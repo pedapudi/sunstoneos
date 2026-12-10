@@ -25,28 +25,28 @@ def main():
         return binary, result
 
     # The default service mask is core 0 alone, today's placement; a build that sets cores 0 to 4 gives every OS task that
-    # mask and leaves core 5 to applications. A build that starts the network keeps the network core (5) from applications
-    # too, and the network task's build puts the radio owner there.
+    # mask and leaves core 5 to applications. A build that starts the network dedicates core 5 to the network owner, which
+    # leaves cores 1 to 4 to applications.
     for name, defines in (('os-space-create', ['-DEXPECTED_SERVICE_MASK=1u', '-DEXPECTED_APPLICATION_MASK=0x3Eu']),
                           ('os-space-create-spread', ['-DA733_SMP_SERVICE_MASK=0x1Fu', '-DEXPECTED_SERVICE_MASK=0x1Fu',
                                                       '-DEXPECTED_APPLICATION_MASK=0x20u']),
-                          ('os-space-create-network', ['-DA733_SMP_NETWORK_CORE=5u', '-DA733_SMP_RADIO_CORE=5u',
-                                                       '-DEXPECTED_SERVICE_MASK=1u', '-DEXPECTED_APPLICATION_MASK=0x1Eu'])):
+                          ('os-space-create-network', ['-DA733_SMP_NETWORK_CORE=5u', '-DEXPECTED_SERVICE_MASK=1u',
+                                                       '-DEXPECTED_APPLICATION_MASK=0x1Eu'])):
         binary, result = build(name, defines)
         print(result.stdout + result.stderr, end='')
         result.check_returncode()
         result = subprocess.run([str(binary)], capture_output=True, text=True, env=harness.environment())
         print(name + ': ' + result.stdout + result.stderr, end='')
         result.check_returncode()
-    # A mask without the service core, or with an A76 core, a mask that leaves applications no A55 core, and a radio core
-    # that is neither the service core nor the network core must not compile (include/a733_smp_placement.h).
+    # A mask without the service core, or with an A76 core, a mask that leaves applications no A55 core, and a dedicated
+    # core on an A76 or inside the service mask must not compile (include/a733_smp_placement.h).
     for defines, refusal in ((['-DA733_SMP_SERVICE_MASK=0x3Eu'], 'the service mask must hold the service core'),
                              (['-DA733_SMP_SERVICE_MASK=0xC1u'], 'the service mask must hold the service core'),
                              (['-DA733_SMP_SERVICE_MASK=0x3Fu'], 'leave no A55 core to applications'),
                              (['-DA733_SMP_SERVICE_MASK=0x1Fu', '-DA733_SMP_NETWORK_CORE=5u'], 'leave no A55 core to applications'),
-                             (['-DA733_SMP_RADIO_CORE=5u'], 'the radio core must be the service core or the network core'),
-                             (['-DA733_SMP_NETWORK_CORE=5u', '-DA733_SMP_RADIO_CORE=4u'],
-                              'the radio core must be the service core or the network core')):
+                             (['-DA733_SMP_NETWORK_CORE=6u'], 'a dedicated core must be an A55 core outside the service mask'),
+                             (['-DA733_SMP_SERVICE_MASK=0x31u', '-DA733_SMP_NETWORK_CORE=5u'],
+                              'a dedicated core must be an A55 core outside the service mask')):
         _, result = build('os-space-create-refused', defines + ['-DEXPECTED_SERVICE_MASK=1u', '-DEXPECTED_APPLICATION_MASK=0u'])
         if result.returncode == 0 or refusal not in result.stderr:
             sys.exit('%s compiled; the placement header must refuse it' % ' '.join(defines))

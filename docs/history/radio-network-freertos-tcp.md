@@ -1,4 +1,7 @@
-# Native IPv4 service over the radio transport
+# Native IPv4 service over the radio transport (historical)
+
+**Historical: this service was removed on 2026-12-09. The board's network is now the network task
+([network-task.md](../network-task.md)). The text below describes the removed FreeRTOS+TCP service as it was.**
 
 The network service runs FreeRTOS+TCP with the native AIC8800 Ethernet
 transport. It implements fixed IPv4 or DHCPv4 addressing, DNS client lookups, ARP,
@@ -81,19 +84,12 @@ two-segment window, and it stalls when the adapter does not re-arm the waiting s
 A production image must link the same adapter, allocator, stack sources,
 configuration, and socket disposal hook with its qualified platform binding.
 
-## Network service tasks run on the service core and the network core; their clients do not
+## Network service tasks run on core 0; their clients do not
 
-A build that starts the network reserves an A55 core for it, the network core, core 5
-([service placement, rule 5](designs/service-placement.md#the-rule)):
-
-- With FreeRTOS+TCP, the IP task runs on the network core. The radio owner, which runs the transport, stays on core 0,
-  the service core, with its interrupt.
-- With the network task, which runs inside the radio owner, the owner and its interrupt run on the network core
-  (`A733_SMP_RADIO_CORE`). Core 0 then carries only the other services, under 1% of it during a 250 Mbit/s download.
-
-The owner runs at priority 4 and the IP task at 3. A client of the service is application code and runs on the
-application cores, 1 to 4 for an A55 task (`A733_SMP_APPLICATION_MASK`, the A55 cores outside the service mask and the
-network core, [include/a733_smp_placement.h](../include/a733_smp_placement.h)).
+The radio owner, which runs the network service and the transport, and the IP task run on core 0, the service core.
+The owner runs at priority 4, above the IP task at 3, so frames drain toward the chip as soon as the IP task produces
+them. A client of the service is application code and runs on the application cores, 1 to 5 for an A55 task
+(`A733_SMP_A55_MASK` less `A733_SMP_SERVICE_MASK`, [include/a733_smp_placement.h](../../include/a733_smp_placement.h)).
 Its requests cross cores into the service, and a full send stream holds the request at the socket until an
 acknowledgement frees room.
 
@@ -173,7 +169,7 @@ Incoming validated Ethernet frames are copied into the fixed pool. Successful
 IP-event admission transfers descriptor ownership to the IP task. Pool
 exhaustion or a full IP queue drops the copied frame and releases any acquired
 descriptor. The adapter consumes the original radio record after this decision.
-The [receive dispatcher](radio-dispatch.md) owns the transport receive path.
+The [receive dispatcher](../radio-dispatch.md) owns the transport receive path.
 It routes command confirmations and security packets to their existing workers,
 copies scan and station events into a bounded queue, and retires complete
 unsupported records. Ambiguous framing or malformed active confirmations retain
@@ -267,7 +263,7 @@ error return; its placeholder result cannot authorize an outgoing SYN after
 that closure.
 The composition's deterministic providers are test inputs only.
 
-The [retained session](radio-session.md#explicit-healthy-reconnect-preserves-the-existing-service)
+The retained session's reconnect (since removed)
 supports explicit healthy reconnect with fixed addressing or DHCP after all socket
 receipts and an IP-task offline fence. It keeps this stack instance and disposes
 old handles before changing association generation. After a clean loss, the
@@ -366,7 +362,7 @@ IP-task and socket-service execution, covered the healthy case and the
 acquisition-timeout case; it has no retained check and models firmware, both
 association generations, wire responses, SDIO hardware and entropy. Physical
 DHCP reconnection remains unqualified. The run is in
-[the evidence file](evidence/radio-network.jsonl).
+[the evidence file](../evidence/radio-network.jsonl).
 
 `SUNSTONE_NET_ADDRESS` waits for address authority and copies sixteen bytes:
 IPv4 address, netmask, gateway, and DNS server, each in network byte order.
@@ -415,7 +411,7 @@ actual stack parsing and callbacks over the SDIO model. No retained check
 repeats it, and the timing margin of the DNS deadline is not established. The
 run does not qualify physical RF, network credentials, entropy or radio
 operation. The cases and figures are in
-[the evidence file](evidence/radio-network.jsonl).
+[the evidence file](../evidence/radio-network.jsonl).
 
 ## One IPv4 listener retains pending and accepted children
 
@@ -506,7 +502,7 @@ disposal and copied result delivery do not establish TCP or RF wire drain.
 
 ## An SNTP client supplies UTC to the RTC service
 
-[drivers/net/sunstone_sntp.c](../drivers/net/sunstone_sntp.c) implements a
+`drivers/net/sunstone_sntp.c` implements a
 Simple Network Time Protocol (SNTP) client, as specified in RFC 4330, over the
 copied socket requests. It runs in a registered client task and holds no stack
 pointer. `sunstone_sntp_start` copies a configuration: the server's IPv4 address
@@ -569,6 +565,6 @@ the last admitted day and past it, the ignored datagrams, a resend with a
 fresh nonce, a late reply that is still valid, and that each failure closes an
 open socket. A host run of the client with the actual socket service,
 FreeRTOS+TCP and DNS over the SDIO model also passed (see
-[the evidence file](evidence/radio-network.jsonl)); it has no retained check.
+[the evidence file](../evidence/radio-network.jsonl)); it has no retained check.
 The emulator has no real network, so physical time accuracy remains
 unqualified.

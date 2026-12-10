@@ -22,7 +22,7 @@ struct a733_radio_events {
 };
 int a733_radio_events_init(struct a733_radio_events *,struct a733_radio_platform *,TaskHandle_t);
 /* Owner-only route validation before the platform starts. No route mutation. The route must name one core, and the
- * owner must run on it, so that its handler and its owner share that core's cache (A733_SMP_RADIO_CORE,
+ * owner must run on it, so that its handler and its owner share that core's cache (A733_SMP_NETWORK_CORE,
  * include/a733_smp_placement.h). */
 int a733_radio_events_begin(struct a733_radio_events *);
 void a733_radio_events_irq(struct a733_radio_events *);

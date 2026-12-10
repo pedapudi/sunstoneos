@@ -30,7 +30,6 @@ def main():
     parser.add_argument('--case', action='append', choices=('host', 'interleave', 'event', 'sdk', 'health'),
                         help='Run only the named fixtures; repeat for independent cases')
     parser.add_argument('--freertos', type=Path, default=cache / 'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2')
-    parser.add_argument('--tcp', type=Path, default=cache / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7')
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -52,9 +51,7 @@ def main():
     os_flags = [ '-Wno-unused-function', '-Iapps/board',
                 '-Iplatform/a733-smp-cached', '-Inetwork/include',
                 '-I' + str(args.freertos / 'include'),
-                '-I' + str(args.freertos / 'portable/GCC/ARM_CR82'),
-                '-I' + str(args.tcp / 'source/include'),
-                '-I' + str(args.tcp / 'source/portable/Compiler/GCC')]
+                '-I' + str(args.freertos / 'portable/GCC/ARM_CR82')]
     sources = {
         'host': ['runtime/npu_app.c', 'apps/npu-sdk/host-check.c'],
         'interleave': ['apps/npu-sdk/interleave-check.c'],

@@ -1,8 +1,8 @@
-# One native task owns radio startup and socket service
+# One native task owns radio startup and the network
 
 The native radio session connects the actual radio platform lifetime to SDIO
 setup, silicon identity, firmware loading, runtime messages, Wi-Fi management,
-packet service and FreeRTOS+TCP sockets. One native FreeRTOS composition passed
+packet service and the network task ([network-task.md](network-task.md)). One native FreeRTOS composition passed
 with modeled MMIO and explicit firmware/association checkpoints. Physical radio
 operation remains unqualified.
 
@@ -66,29 +66,22 @@ Lease duration and renewal margin are immutable session settings. A transfer or
 consumer that prevents a drained boundary until expiry causes retained failure.
 The session does not extend deadlines merely to preserve apparent progress.
 
-## Socket queues use the same polling task
+## The network task runs in the same owner
 
-`sunstone_net_init_owned` creates the existing bounded request and reply queues
-on the running radio task. It does not create a second radio worker.
-`sunstone_net_activate` starts the actual IP stack on that owner, and
-`sunstone_net_poll_owned` performs one existing network and socket-service
-iteration on the recorded task.
+`a733_radio_session_start_network` activates the network task
+(`aic8800_netdev_activate`) on the session's owner task, and each later session
+poll runs one network step (`aic8800_netdev_poll`) on that task. It creates no
+second radio worker. The network task exists only in the event-driven owner,
+which builds with `SUNSTONE_A733_RADIO_IRQ`; without it, `start_network`
+refuses.
 
-Application tasks continue to submit copied requests and receive copied replies
-through `sunstone_net_submit` and `sunstone_net_receive`. Socket handles, event
-copies and packet ownership retain their existing semantics. The IP task may
-queue copied output packets; it never polls the radio or consumes dispatcher
-events. The pre-scheduler network initializer preserves its existing behavior
-for users of that separate entry point.
-
-The socket-service structure includes an owned-polling mode field. Rebuild its
-consumers together with the service; it has no persistent or wire ABI.
-
-The session permits network activation only through its guarded owner path.
 The configuration must name its actual transport, dispatcher and owner task.
-Packet authorization and usable entropy providers remain prerequisites of the
-existing network adapter. A session reporting NETWORK means socket service has
-been activated; current link readiness remains a separate network query.
+Packet authorization and usable entropy providers remain prerequisites. A
+session reporting NETWORK means the network task is active; whether it holds an
+address is a separate query (`net_address`). `a733_radio_session_park_network`
+returns the network to the management layer: the first call stops the task's
+passes and a later call parks it once its last transfer has left. A link loss
+fails the session; nothing reassociates.
 
 ## Association and security require explicit admission
 
@@ -105,140 +98,27 @@ The runtime binding challenge likewise requires a successful real platform-ID
 callback. The session supplies neither an identity stub nor an entropy fallback.
 
 Port authorization can admit ordinary data frames before
-`a733_radio_session_start_network` attaches the socket service; an access point
+`a733_radio_session_start_network` attaches the network; an access point
 may send a broadcast immediately after the port opens. While the session is in
 its management or bootstrap stage, each poll discards one such frame after
 dispatcher polling and counts it in `discarded_data`. A held frame would
 otherwise stop the transport receive parser. The supplicant could then never
 reach its authorized state, and network attachment would never become ready.
-EAPOL frames remain owned by the supplicant. Reconnect discards ordinary frames
-in the same way while the network is offline.
+EAPOL frames remain owned by the supplicant. A parked network discards ordinary
+frames in the same way.
 
 The hardware entropy source has not completed production security qualification.
 Deterministic fixture entropy establishes only software control flow. It does
 not qualify WPA2, TCP sequence unpredictability or a secure physical network.
-
-## Explicit healthy reconnect preserves the existing service
-
-`a733_radio_session_reconnect` requests one bounded reconnect with fixed IPv4
-settings or DHCP. The target is an access point of the current network, also
-called the extended service set (ESS): it has the same SSID and security as the
-current association, while its BSSID and admitted channel may differ. A target
-on another BSSID moves the station to another access point of that network,
-which is host-driven roaming. The recorded owner task supplies the target with
-that access point's own beacon evidence and connection authority. It also
-supplies fresh security configuration or explicit OPEN authority, a disconnect
-reason and an absolute deadline inside the current runtime lease. For WPA2 the
-security configuration carries the RSN element observed in that access point's
-beacon. The session must still be healthy and associated. Clients must first complete every socket CLOSE and
-consume every reply; listener, accept and DNS handoffs must also be finished.
-Admission refuses unresolved transitions, expired deadlines and live client work. It never clears a terminal failure or reloads firmware.
-
-The owner closes socket submission and network output, then waits for the IP
-task to complete the pinned stack's down processing. That task appends a private
-marker to its FIFO queue and acknowledges the requested offline epoch only when
-it receives that marker. The receipt covers earlier receive and output events,
-including an endpoint that was already down. Offline gates suppress subsequent
-output and address publication. The owner then discards only unsent queued
-packets; the retained data worker and its sequence counter survive.
-
-For WPA2, retirement completes controlled-port closure and every key deletion
-while the old station is still associated. The existing transport detaches the
-retired workers only at its drained boundary. A narrowly admitted rearm requires
-confirmed retirement, an empty key ledger, no RSN object, timers or actions, and
-successful detach. Fresh configuration constructs new RSN state for the next
-association generation. No faulted or uncertain worker can be rearmed.
-
-For DHCP, the IP task stops the old DHCP socket and timer during down processing,
-then parks the state machine before acknowledging the offline epoch. A queued
-old timer event cannot restart acquisition. The old lease grants no authority
-while offline; its elapsed time does not become the new acquisition deadline.
-After fresh radio authorization, the owner requests resume for that same epoch.
-The IP task clears old address and lease publication, resets acquisition timing,
-and sends the existing stack's NetworkDown event. The stack creates its new
-transaction and socket. Clients remain closed until a fresh valid ACK publishes
-address authority for the new association. A new address is permitted at this
-explicit boundary because old sockets were disposed before admission. Terminal
-address failures are never cleared; an expiry already in progress may
-conservatively retain the operation.
-
-The existing disconnect worker requires both confirmation and indication. Only
-ordinary DOWN permits the next connect request. After fresh association and
-packet authorization, the owner publishes the new generation and restarts the
-same IP interface. Socket submission reopens only after a new address
-publication. Old handles remain invalid because their actual disposal preceded
-the request and the handle counter never resets. Any deadline, protocol or
-platform failure retains the complete graph.
-
-The native board owner calls `board_radio_reconnect` with an absolute deadline
-at a drained transport boundary, before polling can start another SDIO operation.
-A busy attachment refuses the request without changing the session. Its existing
-`board_radio_poll` advances an accepted operation using the admitted WPA2
-profile and reports PENDING until the address is usable. Socket clients continue
-to use the existing copied request/reply APIs. No USB command is added.
-
-Physical reconnect, RF behavior and entropy quality remain unqualified.
-
-## Clean link loss is recovered without disposing sockets
-
-When the network adapter reports a clean loss (see the
-[network adapter](radio-network.md#security-authority-belongs-to-one-association)),
-the session stays in its network stage and `a733_radio_session_poll` returns
-`A733_SESSION_LOST`. The owner then calls `a733_radio_session_recover` with a
-target and credentials that reconnect would admit, or OPEN authority, and an
-absolute deadline inside the runtime lease. The target may therefore be the lost
-access point or another access point of the same network. Admission requires the link to be
-down rather than unresolved, an idle Wi-Fi worker and data worker, and a
-supplicant that is authorized or in a group-key handshake.
-
-Recovery reuses the reconnect phases with three differences:
-
-- Security retirement skips controlled-port closure and the pairwise-key
-  delete, then deletes the remaining group keys with KEY_DEL. The pinned
-  [disconnect handler](radio-association.md#disconnection-events-preserve-ordering-and-ownership)
-  invalidates the firmware station. The pinned host path never closes the port
-  afterwards, and the reference driver refuses the pairwise delete for an
-  invalid station, so no command for that station is sent. The pinned
-  supplicant's disconnect handling deletes the group keys, which the driver
-  sends as KEY_DEL. The local pairwise record is wiped and the port is recorded
-  closed.
-- No disconnect command is sent, because the link is already down.
-- A refused or failed reassociation that leaves the link down is retried until
-  the deadline. Each attempt starts a new association generation. Rearm therefore
-  accepts any association later than the retired one, not only the next one.
-
-Only that reassociation step is retried. A second loss after reassociation
-succeeds is terminal. During the WPA2 4-way handshake it leaves the network
-adapter without authority to resume. After the adapter resumes, it leaves the
-address unassigned. In both cases recovery cannot finish, and when the recovery
-deadline passes the session faults and retains the complete graph.
-
-During recovery the session keeps servicing socket requests, so their timeouts
-and CLOSE still complete. After the address returns, the same IP interface
-resumes and socket submission reopens. Firmware key and port state after a
-disconnection indication has not been observed on hardware. Loss with
-outstanding work or unresolved roaming still retains the complete graph.
-
-Host compositions of the actual session, network adapter, socket service and
-IP task on modeled MMIO exercised link-loss recovery of an idle OPEN association
-(including refusal of another SSID, security mode, channel or missing evidence,
-and reassociation to a second access point of the same network). They also exercised reconnect of an OPEN session and reconnect of a WPA2 session through `board_radio_reconnect`
-with a fresh four-way handshake and a new TCP exchange. They have no retained
-checks. Firmware upload, initial association, security state, peer firmware,
-entropy and RF effects are modeled, and board startup and `board_radio_poll`
-were not executed. The runs and their figures are in
-[the evidence file](evidence/radio-session.jsonl). The DHCP boundary after
-reconnect is in [radio network](radio-network.md#address-acquisition-and-dns-ownership).
 
 ## A Bluetooth client shares the firmware generation
 
 The firmware upload applies the Bluetooth patch before it loads the Wi-Fi
 image, so a full session also brings up the module's Bluetooth controller.
 `a733_radio_session_bootstrap` reports the completed firmware generation of a
-full session as it does for a bootstrap-only one: in the management and
-online stages and while a reconnect or a loss recovery reassociates. Those
-Wi-Fi stages leave the firmware, runtime and dispatcher unchanged, so a
-Bluetooth client keeps its H4 binding while Wi-Fi recovers. The call
+full session as it does for a bootstrap-only one, in the management and
+online stages. Those Wi-Fi stages leave the firmware, runtime and dispatcher
+unchanged, so a Bluetooth client keeps its H4 binding through them. The call
 requires the session's owner task, so the client runs on that task after the
 session poll ([native Bluetooth](bluetooth-native.md#attachment-to-a-wi-fi-module-owner)).
 The client never polls or retains the session; a session fault ends the
@@ -250,16 +130,12 @@ the owner's own admission accepts, and both must accept. A Bluetooth client
 that adds the wake pins to a platform another owner built authenticates them
 there.
 
-After a healthy reconnect is admitted, the session requests the firmware
-generation and requires the current borrow generation.
-
 ## Faults close admission and preserve outstanding work
 
 A failed actual platform guard stops the host and protocol workers, closes
-network admission and retains resource tokens, firmware, receive records,
-packets, requests and sockets. The owned socket loop may continue delivering
-copied link-loss replies and notifying the IP stack that the interface is down.
-That failed-network path performs no further radio MMIO.
+network admission and retains resource tokens, firmware, receive records and
+packets. The network task is marked failed and takes no further pass, so the
+failed path performs no further radio MMIO.
 
 `a733_radio_session_stop` permanently closes session admission and advances
 shutdown through the existing owner task. It accepts one absolute deadline,
@@ -295,7 +171,8 @@ MMIO. Physical module shutdown and PM2 reset behavior remain unqualified.
 
 The [native fixture](../checks/a733-radio-session.c) runs actual platform,
 PMIC, rail, pin, clock, SDIO and card workers against modeled registers. It uses
-real FreeRTOS tasks and the actual TCP stack and socket queues.
+real FreeRTOS tasks. It has no event-driven owner, so it attaches no network; the
+network task has its own host checks ([network-task.md](network-task.md)).
 
 The fixture executes new session startup through transport setup, identity and
 firmware claim. It then supplies the existing completed-upload checkpoint to
@@ -306,13 +183,12 @@ are not replayed.
 After actual runtime, dispatcher and Wi-Fi attachment, the fixture supplies the
 existing management and association checkpoint to the Wi-Fi worker. It does
 not write session readiness or replace dispatcher ownership. The session then
-attaches packet service, renews the actual runtime/platform bounds, starts its
-owned socket queues and exchanges one TCP payload. Registry contention between
+renews the actual runtime/platform bounds. Registry contention between
 transport renewal and platform authentication must pause all protocol progress
-until both bounds agree. A subsequent actual clock
-lease failure retained the active packet and socket while returning link
-loss through the copied reply queue. Provider-backing alias admission and
-wrong-task polling were also refused.
+until both bounds agree. Network start must refuse without the event-driven
+owner and leave the session whole. A platform guard failure while a received
+frame is in flight must retain the session's resources and name the deciding
+line. Provider-backing alias admission and wrong-task polling are also refused.
 
 After open-port authorization and before network start, the fixture delivers
 one broadcast ARP frame. The session must discard it, and network start must
@@ -321,7 +197,8 @@ retains the session in the same case. Both runs are preserved under
 `~/.cache/sunstoneos/evidence/audit-radio-20261020/`, in `checks-final/session/`
 and `checks-negative4/session/`.
 
-The focused run passed once. Its preserved executable has SHA-256
+The fixture's 2026-10-16 version, which also exchanged one TCP payload through
+FreeRTOS+TCP, passed once. Its preserved executable has SHA-256
 `9d3b52249a9a102697aca8c344530d53b087d876b24f484e220582ea6bf3165b`.
 Inputs, build configuration, copied executable and output are retained under
 `~/.cache/sunstoneos/evidence/radio-session-20261016/initial/`.
@@ -334,7 +211,8 @@ Prior component evidence remains in these directories beneath
 - `radio-platform-20261016/initial/`: actual shared-resource and card composition.
 - `radio-firmware-20261016/`: artifact authentication and upload protocol.
 - `radio-association-20261016/`: management/association transitions and retention.
-- `radio-network-20261016/`: native socket behavior and packet ownership.
+- `radio-network-20261016/`: socket behavior and packet ownership of the removed
+  FreeRTOS+TCP service.
 - `radio-dispatch-20261016/`: exclusive receive ownership and copied events.
 
 The new composition cannot establish physical RF operation or complete

@@ -11,8 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7'],
-    ['--output', '{output}', '--fixture', 'contention', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7'],
+    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'],
+    ['--output', '{output}', '--fixture', 'contention', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'],
 ]
 
 
@@ -24,14 +24,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--freertos', type=Path, required=True)
-    parser.add_argument('--tcp', type=Path, required=True)
     parser.add_argument('--cc', default='/usr/bin/clang-21')
     parser.add_argument('--fixture', choices=['refill', 'contention'], default='refill',
-                        help='contention runs the owner publish path against a threaded IP consumer')
+                        help='contention runs the owner publish path against a second consumer task')
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    freertos, tcp = args.freertos.resolve(), args.tcp.resolve()
+    freertos = args.freertos.resolve()
     commands = []
 
     def run(name, command):
@@ -44,9 +43,6 @@ def main():
         return result.stdout
 
     try:
-        # This accessor is declared in the already pinned FreeRTOS+TCP source.
-        ip_header = tcp / 'source/include/FreeRTOS_IP.h'
-        assert 'TaskHandle_t FreeRTOS_GetIPTaskHandle( void );' in ip_header.read_text()
         common = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                   '-DINCLUDE_xTaskGetCurrentTaskHandle=1', '-DINCLUDE_xTaskGetSchedulerState=1',
                   '-DINCLUDE_xSemaphoreGetMutexHolder=1', '-Iinclude',
@@ -90,7 +86,7 @@ def main():
                 '-MMD', '-MF', str(out / (name + '.d')),
                 '-c', 'drivers/crypto/' + name + '.c', '-o', str(out / (name + '.o'))])
         dependencies = {ROOT / n for n in sources}
-        dependencies.update([Path(__file__).resolve(), ip_header, tcp / 'source/FreeRTOS_IP.c',
+        dependencies.update([Path(__file__).resolve(),
                              ROOT / 'patches/freertos-smp-macro.patch',
                              freertos / 'portable/GCC/ARM_CR82/portmacro.h'])
         for path in out.glob('*.d'):

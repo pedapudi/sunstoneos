@@ -11,8 +11,8 @@ entry, and each entry's handler is classed by its owner:
   (RTC). Its interrupt must be routed to core 0, and the affinity its start function passes to
   xTaskCreateStaticAffinitySet must be core 0 alone. The images built with the service mask spread over cores 0 to 4
   make an owner that takes the service mask visible as 0x1f.
-- The radio owner runs on the core its interrupt is routed to, which a733_radio_events_begin requires: the radio core
-  (A733_SMP_RADIO_CORE), which the placement header allows to be only the service core or the network core.
+- The radio owner, the network owner, runs on the core its interrupt is routed to, which a733_radio_events_begin
+  requires: A733_SMP_NETWORK_CORE, the service core or the core 5 that a build starting the network dedicates to it.
 - An owner bound to a device core (the NPU service) is checked where its binding is made: os_npu_irq_bind and
   checks/latency-npu.py.
 
@@ -64,7 +64,7 @@ CORE0 = {
 }
 RADIO = {
     'os_radio_irq': 'a733_radio_events_begin requires the owner on the route\'s core; apps/os/main.patch pins the owner to '
-                    'A733_SMP_RADIO_CORE, the core of the route',
+                    'A733_SMP_NETWORK_CORE, the core of the route',
 }
 DEVICE = {
     'os_npu_irq': 'bound to the grant core: os_npu_irq_bind and checks/latency-npu.py compare route and owner',

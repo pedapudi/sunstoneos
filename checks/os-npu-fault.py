@@ -58,7 +58,6 @@ parser.add_argument('--case', action='append', choices=(
 args = parser.parse_args()
 out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
 artifacts = json.loads((args.graphs / 'artifacts.json').read_text())
-NETWORK = CACHE / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
 generated = out / 'generated'; generated.mkdir()
 models = ROOT / 'apps/npu-graphs/models-r.json'
 (out / 'artifacts.json').write_text(json.dumps(artifacts))
@@ -69,8 +68,7 @@ for number, name in enumerate(json.loads(models.read_text())['npu_models']):
     for k, path in enumerate(artifacts[name]['inputs']):
         shutil.copy(path, inputs / ('%02d-%d.bin' % (number, k)))
 includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update',
-            ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp',
-            NETWORK / 'include', NETWORK / 'portable/Compiler/GCC']
+            ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 exe = host_rtos.build(out / 'exe', [*UNITS, generated / 'npu-models.c'],
                       'os-npu-fault', defines=DEFINES, includes=includes,
                       flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections', '-fno-pie'],

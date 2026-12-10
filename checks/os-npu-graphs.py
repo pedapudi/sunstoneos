@@ -27,7 +27,6 @@ parser.add_argument('--graphs', type=Path, default=CACHE / 'build/npu-graph-vari
 args = parser.parse_args()
 out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
 artifacts = json.loads((args.graphs / 'artifacts.json').read_text())
-NETWORK = CACHE / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
 UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c', 'drivers/npu/npu_pool.c',
          'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_controller.c', 'drivers/npu/a733_npu_memory.c',
          'drivers/npu/a733_npu_mmu.c', 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c',
@@ -55,8 +54,7 @@ for label, listing in (('a1', 'models-a1.json'), ('a2', 'models-a2.json'), ('b',
         for k, path in enumerate(artifacts[name]['inputs']):
             shutil.copy(path, inputs / ('%02d-%d.bin' % (number, k)))
     includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update',
-                ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp',
-                NETWORK / 'include', NETWORK / 'portable/Compiler/GCC']
+                ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
     exe = host_rtos.build(work / 'exe', [*UNITS, generated / 'npu-models.c'],
                           'os-npu-graphs', defines=DEFINES, includes=includes,
                           flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
@@ -121,8 +119,7 @@ inputs = work / 'inputs'; inputs.mkdir()
 for k, path in enumerate(unseen['inputs']):
     shutil.copy(path, inputs / ('00-%d.bin' % k))
 includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update',
-            ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp',
-            NETWORK / 'include', NETWORK / 'portable/Compiler/GCC']
+            ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 exe = host_rtos.build(work / 'exe', [*UNITS, generated / 'npu-models.c'], 'os-npu-graphs', defines=DEFINES, includes=includes,
                       flags=['-Wno-error', '-w', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
 done = subprocess.run([str(exe), '22', str(inputs)], capture_output=True, text=True, env=environment(), timeout=1800)

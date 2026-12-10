@@ -2,7 +2,9 @@
  * in docs/radio-data.md. No allocation, Linux code, retry loop or key handling. */
 #include "aic8800_data.h"
 #include "aic8800_security.h"
+#ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
+#endif
 #include <string.h>
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0]<<8|p[1]); }
@@ -79,9 +81,17 @@ int aic8800_data_expire(struct aic8800_data *d,const void *owner,uint64_t now)
 /* Packs an ordinary frame after the packed ones, or ahead of all but the frames packed ahead before it, which keeps
  * those in their order. */
 /* The host descriptor's access category and TID (struct hostdesc ac and tid): the vendor sets ac from the TID
- * (rwnx_tid2hwq) and the TID to 0xff for a peer without QoS. */
+ * (rwnx_tid2hwq) and the TID to 0xff for a peer without QoS. Each category sends under the lower of its two TIDs:
+ * 1 for BK (0), 0 for BE (1), 4 for VI (2), 6 for VO (3). */
 static void classify(const struct aic8800_data *d,uint8_t *q,unsigned ac)
-{ q[26]=(uint8_t)ac;q[27]=d->wifi->peer_qos?(ac==3u?6u:0u):0xffu; }
+{ q[26]=(uint8_t)ac;q[27]=d->wifi->peer_qos?(ac==3u?6u:ac==2u?4u:ac==0u?1u:0u):0xffu; }
+/* A frame's 4-byte SDIO header and 28-byte host descriptor at q, around the Ethernet header already at q+12 and the
+ * payload at q+32: every descriptor byte but the header's is written, the host id zero. */
+static void header(const struct aic8800_data *d,uint8_t *q,size_t payload,unsigned ac)
+{
+    memset(q,0,12);memset(q+26,0,6);put16(q,(uint16_t)(28+payload));q[2]=1;q[3]=aic8800_sdio_header_crc(q);
+    put16(q+4,(uint16_t)payload);classify(d,q,ac);q[28]=d->wifi->vif;q[29]=d->wifi->ap_index;
+}
 static void pack(struct aic8800_data *d,const uint8_t *p,size_t n,uint64_t deadline,int ahead,unsigned ac)
 {
     const size_t payload=n-14,length=28+payload,record=(4+length+3)&~(size_t)3;
@@ -94,9 +104,7 @@ static void pack(struct aic8800_data *d,const uint8_t *p,size_t n,uint64_t deadl
             d->ends[k]=d->ends[k-1u]+(uint32_t)record;d->deadlines[k]=d->deadlines[k-1u];d->ahead[k]=d->ahead[k-1u];}
     }
     uint8_t *q=d->request+at;
-    memset(q,0,32);put16(q,(uint16_t)length);q[2]=1;q[3]=aic8800_sdio_header_crc(q);put16(q+4,(uint16_t)payload);
-    memcpy(q+12,p,14);classify(d,q,ac);q[28]=d->wifi->vif;q[29]=d->wifi->ap_index;
-    memcpy(q+32,p+14,payload);memset(q+4+length,0,record-4-length);
+    memcpy(q+12,p,14);memcpy(q+32,p+14,payload);header(d,q,payload,ac);memset(q+4+length,0,record-4-length);
     d->ends[i]=at+(uint32_t)record;d->deadlines[i]=deadline;d->ahead[i]=(uint8_t)!!ahead;++d->frames;
     if(d->frames==1u||deadline<d->deadline)d->deadline=deadline;
 }
@@ -132,15 +140,45 @@ int aic8800_data_send_class(struct aic8800_data *d,const void *owner,const uint8
     if(control)d->result.sequence=d->next_sequence++;
     uint8_t *q=d->request;size_t payload=n-14,length=28+payload;
     memset(q,0,AIC8800_DATA_PACKET_BYTES);
-    put16(q,(uint16_t)length);q[2]=1;q[3]=aic8800_sdio_header_crc(q);
-    put16(q+4,(uint16_t)payload);if(control)put32(q+8,0x80000000u|d->result.sequence);
-    memcpy(q+12,p,14);
-    classify(d,q,control?1u:ac);
-    q[28]=d->wifi->vif;q[29]=d->wifi->ap_index;
-    memcpy(q+32,p+14,payload);
+    memcpy(q+12,p,14);memcpy(q+32,p+14,payload);header(d,q,payload,control?1u:ac);
+    if(control)put32(q+8,0x80000000u|d->result.sequence);
     d->frames=1;d->lent=0;d->ends[0]=(uint32_t)((4+length+3)&~(size_t)3);d->deadlines[0]=deadline;d->request_bytes=0;
     d->ahead[0]=(uint8_t)!!ahead;
     d->last_now=now;d->deadline=deadline;d->completion_deadline=0;d->state=AIC8800_DATA_REQUEST;return 1;
+}
+/* The in-place pair (aic8800_data.h). An ordinary frame joins under the same conditions as in aic8800_data_send_class. */
+static int joinable(const struct aic8800_data *d)
+{
+    if(!d||!d->initialized||d->lent||!port_open(d))return 0;
+    return d->state==AIC8800_DATA_IDLE||(d->state==AIC8800_DATA_REQUEST&&!d->result.eapol&&
+        d->frames<AIC8800_DATA_AGGREGATE&&d->result.generation==d->wifi->association_generation);
+}
+unsigned aic8800_data_room(const struct aic8800_data *d)
+{ return joinable(d)?AIC8800_DATA_AGGREGATE-(d->state==AIC8800_DATA_IDLE?0u:d->frames):0u; }
+uint8_t *aic8800_data_reserve(struct aic8800_data *d,const void *owner,size_t bytes)
+{
+    if(!joinable(d)||d->owner!=owner||bytes<14||bytes>AIC8800_DATA_ETHERNET_BYTES)return 0;
+    /* The record, its 4-byte SDIO header and 28-byte descriptor before a payload of bytes - 14, padded to 4 bytes, and
+     * the transfer's 4-byte end mark (aic8800_data_lend) must fit the request. */
+    const uint32_t at=d->state==AIC8800_DATA_IDLE||!d->frames?0u:d->ends[d->frames-1u];
+    if(at+((bytes+18u+3u)&~(size_t)3)+4u>AIC8800_DATA_REQUEST_BYTES)return 0;
+    return d->request+at+18;
+}
+int aic8800_data_commit(struct aic8800_data *d,const void *owner,size_t bytes,uint64_t now,uint64_t deadline,unsigned ac)
+{
+    uint8_t *f=aic8800_data_reserve(d,owner,bytes);
+    if(!f||now<d->last_now||deadline<=now||!linked(d)||!equal(f+6,d->wifi->mac,6)||be16(f+12)<1536||
+        be16(f+12)==0x888e)return 0;
+    uint8_t *q=f-18;const size_t payload=bytes-14,record=(bytes+18u+3u)&~(size_t)3;
+    memmove(q+12,f,14);header(d,q,payload,ac);memset(q+32+payload,0,record-32-payload);
+    if(d->state==AIC8800_DATA_IDLE){
+        d->result=(struct aic8800_data_result){.generation=d->wifi->association_generation};
+        d->frames=0;d->lent=0;d->request_bytes=0;d->completion_deadline=0;d->state=AIC8800_DATA_REQUEST;
+    }
+    const unsigned i=d->frames;
+    d->ends[i]=start_of(d,i)+(uint32_t)record;d->deadlines[i]=deadline;d->ahead[i]=0;++d->frames;
+    if(!i||deadline<d->deadline)d->deadline=deadline;
+    d->last_now=now;return 1;
 }
 unsigned aic8800_data_ahead(const struct aic8800_data *d)
 {
@@ -163,7 +201,17 @@ unsigned aic8800_data_lend(struct aic8800_data *d,const void *owner,unsigned all
     }
     bytes=(bytes+511u)&~(size_t)511u;
     if(count==d->frames)memset(d->request+end,0,bytes-end);
-    const uint32_t hostid=d->result.eapol?0u:aic8800_ceiling_hostid(d->ceiling);
+    uint32_t hostid=0;
+#ifdef SUNSTONE_RADIO_CEILING
+    /* While the driver-level measurement transmits, its segment decides whether a transfer asks for a confirmation
+     * (aic8800_ceiling.h) in place of confirm, so a segment without confirmations sends none. */
+    if(aic8800_ceiling_active(d->ceiling,CEILING_TX))hostid=d->result.eapol?0u:aic8800_ceiling_hostid(d->ceiling);
+    else
+#endif
+    if(!d->result.eapol&&d->confirm){
+        if(d->confirm_next<AIC8800_DATA_CONFIRM_BASE||d->confirm_next>0x7fffffffu)d->confirm_next=AIC8800_DATA_CONFIRM_BASE;
+        hostid=0x80000000u|d->confirm_next++;
+    }
     if(hostid)put32(d->request+start_of(d,count-1u)+8,hostid);
     d->lent=count;d->request_bytes=bytes;return count;
 }
@@ -258,8 +306,17 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
         uint32_t status=le32(p+4),index=le32(p+8);
         /* Reference indexes modulo 256, which discards the hostid flag. Keep
          * all 31 sequence bits; bit31 may be retained or stripped by firmware. */
-        if(d->state!=AIC8800_DATA_WAITING||(index&0x7fffffffu)!=d->result.sequence||!status)
-            return aic8800_ceiling_confirmed(d->ceiling,index,status)?AIC8800_CODEC_OK:AIC8800_CODEC_UNRELATED;
+        if(d->state!=AIC8800_DATA_WAITING||(index&0x7fffffffu)!=d->result.sequence||!status){
+            if(d->confirm&&(index&0x7fffffffu)>=AIC8800_DATA_CONFIRM_BASE){
+                ++d->confirmations;d->confirm_acked+=(status>>3)&1u;d->confirm_unacked+=(status>>1)&1u;
+                d->confirm_unsent+=(status>>2)&1u;d->confirm_singles+=p[1]==1u;d->confirm_ampdu_sum+=p[1];
+                return AIC8800_CODEC_OK;}
+#ifdef SUNSTONE_RADIO_CEILING
+            /* The measurement's own transfers (aic8800_ceiling_confirmed). */
+            if(aic8800_ceiling_confirmed(d->ceiling,index,status))return AIC8800_CODEC_OK;
+#endif
+            return AIC8800_CODEC_UNRELATED;
+        }
         d->result.raw_status=status;d->result.raw_index=index;d->result.firmware_status_valid=1;
         d->result.tx_done=(uint8_t)(status&1);d->result.retry_required=(uint8_t)((status>>1)&1);
         d->result.software_retry_required=(uint8_t)((status>>2)&1);d->result.acknowledged=(uint8_t)((status>>3)&1);
@@ -268,9 +325,9 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     if((r->transport_type&0x10)||!p||r->record_bytes<60||d->held||!linked(d))return AIC8800_CODEC_UNRELATED;
     size_t n=le16(p);if(n!=r->record_bytes-60||n<24)DROP(RX_DROP_LENGTH);
     uint32_t flags=le32(p+48),status=le32(p+36);
-    /* hw_rxhdr: flags bit 6 upload (the reference forwards only these), bit 1 an 802.11 MPDU, bit 2 four addresses,
-     * bit 7 a monitor record, byte 49 the interface, byte 50 the station; status bits 2-4 the decryption status
-     * (RWNX_RX_HD_DECR_*), bits 5-9 the receive error bits. */
+    /* hw_rxhdr: flags bit 6 upload (the reference forwards only these), bit 5 reorder (the frame belongs to a block-ack
+     * agreement), bit 1 an 802.11 MPDU, bit 2 four addresses, bit 7 a monitor record, byte 49 the interface, byte 50
+     * the station; status bits 2-4 the decryption status (RWNX_RX_HD_DECR_*), bits 5-9 the receive error bits. */
     unsigned decryption=(status>>2)&7;
     if(!(flags&0x40))DROP(RX_DROP_UPLOAD);
     if(flags&0x86)DROP(RX_DROP_MPDU);
@@ -289,7 +346,14 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     unsigned amsdu=(fc&0x0080)&&(m[24]&0x80);
     header+=decryption==1?4:decryption==2||decryption==3?8:0;
     if(n<header+8)DROP(RX_DROP_LENGTH);
-    if(!(m[4]&1))d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+    if(!(m[4]&1)){
+        d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+        const unsigned format=p[12]&15,ampdu=p[3]>>6;
+        if(!d->rx_mpdus||ampdu!=d->rx_ampdu_last)++d->rx_ampdus;
+        d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=d->rx_rate;d->rx_rssi_sum+=(int8_t)p[17];
+        if(fc&0x0800)++d->rx_retries;
+        d->rx_vector=p[12];d->rx_mcs=format<2?(uint8_t)(p[16]>>4):format<4?p[19]:format==4?p[21]:p[24];
+    }
     const int secured=d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP;
     if(amsdu) {
         /* EAPOL is never accepted inside an aggregate. */
@@ -297,7 +361,7 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
         for(size_t at=header;at<n;)if(!(at=subframe(d,m,at,n)))DROP(RX_DROP_PAYLOAD);
         d->frame=(struct aic8800_data_frame){.generation=d->wifi->association_generation,.ethernet=d->ethernet,
             .encrypted=(uint8_t)!!decryption,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index,.sequence=le16(m+22),
-            .tid=(uint8_t)(m[24]&15),.amsdu=1};
+            .tid=(uint8_t)(m[24]&15),.amsdu=1,.reorder=(uint8_t)((flags>>5)&1u)};
         d->amsdu=m;d->amsdu_next=header;d->amsdu_end=n;deliver_subframe(d);
         d->held_record=r->record;d->held=1;return AIC8800_CODEC_UNRELATED;
     }
@@ -310,7 +374,7 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     memcpy(d->ethernet+12,m+header+6,bytes-12);
     d->frame=(struct aic8800_data_frame){.generation=d->wifi->association_generation,.ethernet=d->ethernet,
         .bytes=(uint16_t)bytes,.eapol=(uint8_t)control,.encrypted=(uint8_t)!!decryption,.vif=d->wifi->vif,.ap_index=d->wifi->ap_index,
-        .sequence=le16(m+22),.tid=(fc&0x0080)?(uint8_t)(m[24]&15):0xffu};
+        .sequence=le16(m+22),.tid=(fc&0x0080)?(uint8_t)(m[24]&15):0xffu,.reorder=(uint8_t)((flags>>5)&1u)};
     d->held_record=r->record;d->held=1;return AIC8800_CODEC_UNRELATED;
 }
 void aic8800_data_consumed(struct aic8800_data *d,const void *owner,const uint8_t *record)

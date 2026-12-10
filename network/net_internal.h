@@ -68,6 +68,7 @@ struct net {
     struct net_sock *_Atomic notified;
     struct net_sock control;    /* Frames lwIP makes, and owed TCP resets, as one flow. */
     uint8_t *control_ring;
+    uint32_t control_size;
     uint64_t control_head, control_tail;
     struct net_sock *udp[UDP_BUCKETS];
     struct net_sock *listeners, *all;
@@ -91,6 +92,7 @@ void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw);
 void net_lwip_dhcp(struct net *n);
 /* Run lwIP's cyclic timers for the time that has passed; returns the next moment one must run. */
 uint64_t net_lwip_timers(struct net *n, uint64_t now);
+size_t net_lwip_timer_frames(void);
 /* 1: mac holds the next hop's address; 0: an ARP request went out and the caller must wait; -1: no route. */
 int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6]);
 /* UDP ports are lwIP's, shared with its DHCP and DNS clients: port 0 picks a free ephemeral one. NULL when taken. */

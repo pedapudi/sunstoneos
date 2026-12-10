@@ -1,22 +1,18 @@
-/* Core 0's load per task and per interrupt (include/core_load.h). The image links it with vTaskSwitchContext,
- * vApplicationIRQHandler and xCalculateSleepTime wrapped (cmake/a733-os.cmake, radio-scan).
+/* Core 0's load per task and per interrupt (include/core_load.h). The image links it with vTaskSwitchContext and
+ * vApplicationIRQHandler wrapped (cmake/a733-os.cmake, radio-scan).
  *
  * Core 0 alone writes the totals, in its context switch and its interrupts, with interrupts masked. They only grow. Each
  * update is bracketed by a sequence count, odd while it runs, so core_load_take can copy them from any core: the radio
- * owner that takes the reports runs on core 0 or on the network core (A733_SMP_RADIO_CORE). The taker keeps what it
+ * owner that takes the reports runs on the network core (A733_SMP_NETWORK_CORE), which may be core 0. The taker keeps what it
  * reported last and reports the difference. */
 #include "FreeRTOS.h"
 #include "task.h"
-#include "queue.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "core_load.h"
 
 extern void __real_vTaskSwitchContext(BaseType_t core);
 extern void __real_vApplicationIRQHandler(uint64_t interrupt);
-extern TickType_t __real_xCalculateSleepTime(void);
-extern TaskHandle_t FreeRTOS_GetIPTaskHandle(void);
-extern QueueHandle_t xNetworkEventQueue;
 extern void *volatile pxCurrentTCBs[];
 
 static uint64_t ticks(void){uint64_t v;__asm__ volatile("isb\n mrs %0,cntvct_el0":"=r"(v)::"memory");return v;}
@@ -33,14 +29,10 @@ static struct {
     unsigned depth; uint64_t irq_at;
     uint64_t start_at;            /* core 0's first switch */
 } L;
-/* The IP task, on whichever core it runs: its event wait (set before the wait, cleared when the wait returns), its state
- * (0 running, 1 ready, 2 blocked, 3 not yet seen) and since when, and its time in each state. The state changes only in its
- * own core's switch. */
-static struct { volatile uint8_t waiting, state; volatile uint64_t since, t[3]; } ip={.state=3};
 /* The taker's own state: what each slot had when it was last reported. */
 static struct {
     uint64_t task[CORE_LOAD_TASKS], irq[CORE_LOAD_IRQS]; uint32_t irq_count[CORE_LOAD_IRQS];
-    uint8_t named[CORE_LOAD_TASKS]; uint64_t at; uint32_t ip[3];
+    uint8_t named[CORE_LOAD_TASKS]; uint64_t at;
 } T;
 
 static void update_begin(void)
@@ -56,18 +48,6 @@ static unsigned slot(const void *tcb)
     if(L.tasks<CORE_LOAD_TASKS-1u){L.task[L.tasks].tcb=tcb;return L.tasks++;}
     return CORE_LOAD_TASKS-1u; /* every further task, unnamed */
 }
-/* The IP task leaves or takes a core: its time in the state it leaves. Off the core it is blocked when it waits in its
- * event wait with nothing queued, and ready otherwise: preempted, or woken and not yet run. Its running time includes
- * the interrupts taken on its core. */
-static void ip_switch(const void *before,const void *after,uint64_t now)
-{
-    const void *task=FreeRTOS_GetIPTaskHandle();
-    if(!task||before==after||(before!=task&&after!=task))return;
-    const unsigned state=after==task?0u:
-        ip.waiting&&xNetworkEventQueue&&!uxQueueMessagesWaitingFromISR(xNetworkEventQueue)?2u:1u;
-    if(ip.state<3u)ip.t[ip.state]+=now-ip.since;
-    ip.since=now;ip.state=(uint8_t)state;
-}
 void __wrap_vTaskSwitchContext(BaseType_t core)
 {
     const void *before=portCURRENT_TCB(core);
@@ -75,7 +55,6 @@ void __wrap_vTaskSwitchContext(BaseType_t core)
     const void *after=portCURRENT_TCB(core);
     if(after==before&&(core!=0||L.current))return;
     const uint64_t now=ticks();
-    ip_switch(before,after,now);
     if(core!=0)return;
     update_begin();
     if(L.current)L.task[slot(L.current)].ticks+=now-L.in_at-L.irq_in_current;
@@ -101,22 +80,8 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
     L.irq[i].ticks+=spent;++L.irq[i].count;
     update_end();
 }
-TickType_t __wrap_xCalculateSleepTime(void)
-{
-    ip.waiting=1;
-    return __real_xCalculateSleepTime();
-}
-void core_load_ip_event(void){ip.waiting=0;}
 
 static uint32_t us(uint64_t t){return (uint32_t)(t/TICKS_PER_US);}
-void core_load_ip(uint32_t out[3])
-{
-    /* The IP task's core may change its state meanwhile: a read torn across that change is diagnostic error only. */
-    const unsigned state=ip.state;const uint64_t since=ip.since,now=ticks();
-    uint64_t t[3]={ip.t[0],ip.t[1],ip.t[2]};
-    if(state<3u&&now>since)t[state]+=now-since;
-    for(unsigned i=0;i<3u;++i)out[i]=us(t[i]);
-}
 /* A copy of core 0's totals as of one instant, with the slice of the task it runs charged up to that instant: up to now
  * when core 0 runs the task, and up to the interrupt's entry when it is in one. */
 static struct {
@@ -152,7 +117,6 @@ void core_load_take(struct core_load_report *out)
 {
     memset(out,0,sizeof(*out));
     snapshot();
-    uint32_t ipus[3];core_load_ip(ipus);
     out->span_us=T.at?us(S.now-T.at):S.start_at?us(S.now-S.start_at):0u;T.at=S.now;
     for(unsigned i=0;i<CORE_LOAD_TASKS;++i){
         /* Every task with a slot, and the shared last slot when it has time to report. */
@@ -169,6 +133,4 @@ void core_load_take(struct core_load_report *out)
         out->irq[k].id=S.id[i];out->irq[k].us=us(S.irq[i]-T.irq[i]);out->irq[k].count=S.count[i]-T.irq_count[i];
         T.irq[i]=S.irq[i];T.irq_count[i]=S.count[i];
     }
-    out->ip_run_us=ipus[0]-T.ip[0];out->ip_ready_us=ipus[1]-T.ip[1];out->ip_blocked_us=ipus[2]-T.ip[2];
-    for(unsigned i=0;i<3u;++i)T.ip[i]=ipus[i];
 }

@@ -827,7 +827,7 @@ to the stated scope:
   startup/provider and five host cases under `rtc-single-core-20261018/`. All
   182 compiled repository inputs match integration; no rebuild or test replay
   was needed. Physical service operation remains outstanding. An
-  [SNTP client](radio-network.md#an-sntp-client-supplies-utc-to-the-rtc-service)
+  [SNTP client](history/radio-network-freertos-tcp.md#an-sntp-client-supplies-utc-to-the-rtc-service)
   produces RTC SET requests from network time; no image runs it with the RTC
   service. Independent watchdog evidence is recorded above.
 - RTC alarm ownership: **host-verified only.** The driver refuses stale or
@@ -2266,7 +2266,7 @@ to the stated scope:
   is accepted; all 569 frozen inputs match integration. Physical startup and
   operation remain untested. Entropy qualification, wider modes,
   shutdown and physical topology/recovery remain outstanding.
-  [Native IPv4 networking](radio-network.md) implements UDP/TCP clients and one
+  [Native IPv4 networking](history/radio-network-freertos-tcp.md) implements UDP/TCP clients and one
   admitted IPv4 TCP listener through the actual FreeRTOS+TCP stack. Emulator checks
   cover packet exchange,
   deadlines, socket disposal and association revocation. Native linking passes.
@@ -2276,7 +2276,7 @@ to the stated scope:
   records. DHCP lease authority and copied DNS requests are integrated; four
   focused stack cases and the combined board link pass. Fixed-address and DHCP
   startup profiles pass sanitizer checks. An unexplained earlier DNS deadline
-  miss remains a timing limitation. The [listener application](board-radio.md#an-admitted-listener-verifies-one-copied-application-exchange)
+  miss remains a timing limitation. The listener application (since removed)
   accepts one profile-selected peer IPv4 address, exchanges 1–256 copied bytes each
   way and requires child/listener disposal receipts before terminal USB success.
   Backlog one bounds pending children; cancellation, deadlines and address loss
@@ -2290,7 +2290,7 @@ to the stated scope:
   selection, as classified in `bringup-impact.json`. Root verifies 431 compiled
   dependencies and 161 objects under `root-integration.json`; do not mix current
   objects into that image. Physical networking, entropy quality and RF/wire drain remain
-  unqualified. [Explicit healthy reconnect](radio-session.md#explicit-healthy-reconnect-preserves-the-existing-service)
+  unqualified. Explicit healthy reconnect (since removed)
   now preserves the retained session/IP stack for the same AP with fixed addressing
   or DHCP,
   after every socket reply/disposal and an IP-task offline receipt. Fixed-address
@@ -2334,7 +2334,7 @@ to the stated scope:
   onto a second access point. The board's outgoing client and listener repeat
   a SEND or RECEIVE that timed out during a link loss, keeping reported bytes,
   so an exchange survives recovery; host checks pass. An
-  [SNTP client](radio-network.md#an-sntp-client-supplies-utc-to-the-rtc-service)
+  [SNTP client](history/radio-network-freertos-tcp.md#an-sntp-client-supplies-utc-to-the-rtc-service)
   resolves its server, validates replies and exports an RTC SET request; host
   checks and an actual-stack composition pass, but no image runs it yet.
   WPA3 personal is not usable yet: the SAE exchange runs on a pinned minimal

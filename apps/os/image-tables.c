@@ -86,10 +86,10 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
      * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it, as for a device that
      * a session does not grant. The radio module's line is routed in the radio station's build (SUNSTONE_A733_OS_RADIO_SCAN),
-     * the one image whose sessions start its owner. It goes to the radio owner's core (A733_SMP_RADIO_CORE), where
+     * the one image whose sessions start its owner. It goes to the radio owner's core (A733_SMP_NETWORK_CORE), where
      * a733_radio_events_begin requires it. */
 #if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
-    {194,A733_SMP_RADIO_CORE,0xd8,os_radio_irq},
+    {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
 #endif
     /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
      * Without that service, the I2S stream's line in resident images only: the returning lifetime refuses the audio grant

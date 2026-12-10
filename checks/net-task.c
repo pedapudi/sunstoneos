@@ -71,28 +71,98 @@ static void test_reorder(void)
     rx(&r, 0, 1, 20);
     CHECK(got_is((uint16_t[]){1, 2, 3}, 3));
     CHECK(reorder_deadline(&r) == UINT64_MAX);
-    /* A frame behind the window start, a resend whose gap was skipped, is delivered at once. */
+    CHECK(r.fill_wait_max_us == 10); /* The gap opened at 10 and filled at 20. */
+    CHECK(r.filled_gaps == 1 && r.fill_wait_us == 10);
+    /* A copy of a delivered frame, as the access point resends after a lost block acknowledgement, is dropped, across
+     * the 12-bit wrap too. */
     got_n = 0;
-    rx(&r, 0, 1, 30);
-    CHECK(got_is((uint16_t[]){1}, 1) && r.late_frames == 1);
+    rx(&r, 0, 1, 30), rx(&r, 0, 0, 31), rx(&r, 0, 4095, 32);
+    CHECK(got_n == 0 && r.delivered_duplicates == 3 && r.late_frames == 0);
     /* The hold runs out: the window skips to the first held frame and releases what follows it. */
     got_n = 0;
     rx(&r, 0, 6, 100), rx(&r, 0, 7, 100), rx(&r, 0, 9, 100);
     reorder_timers(&r, 100 + 49999);
     CHECK(got_n == 0);
     reorder_timers(&r, 100 + 50000);
-    CHECK(got_is((uint16_t[]){6, 7}, 2) && r.skipped_gaps == 2); /* Numbers 4 and 5. */
+    CHECK(got_is((uint16_t[]){6, 7}, 2) && r.skipped_gaps == 2 && r.expired_holds == 1); /* Numbers 4 and 5. */
     CHECK(reorder_deadline(&r) == 100 + 50000 + 50000); /* The gap before 9 waits from the skip, as the vendor's. */
+    /* A skipped number that arrives late, a resend after its gap was given up, is delivered once; a second copy, like
+     * a copy of a frame the hold released, is a duplicate. */
+    got_n = 0;
+    rx(&r, 0, 4, 150), rx(&r, 0, 4, 151), rx(&r, 0, 7, 152);
+    CHECK(got_is((uint16_t[]){4}, 1) && r.late_frames == 1 && r.delivered_duplicates == 5);
     /* A frame beyond the window moves it so that the frame is its last number, releasing the held frames below. */
     got_n = 0;
     rx(&r, 0, (uint16_t)(9 + 70), 200);
     CHECK(got_is((uint16_t[]){9}, 1) && r.tid[0].start == (uint16_t)(9 + 70 - 63));
     rx(&r, 0, (uint16_t)(9 + 70 - 63), 210); /* The new start is delivered; 79 waits for the numbers between. */
     CHECK(got_n == 2 && got[1] == 9 + 70 - 63 && r.tid[0].held == 1);
+    /* The numbers the window jumped over were never received: one arriving late is delivered; 9 was delivered. */
+    got_n = 0;
+    rx(&r, 0, 12, 220), rx(&r, 0, 9, 221);
+    CHECK(got_is((uint16_t[]){12}, 1) && r.late_frames == 2 && r.delivered_duplicates == 6);
     /* Other TIDs are independent, and a frame with no TID passes straight through. */
     got_n = 0;
     rx(&r, 5, 100, 0), rx(&r, 5, 102, 0), rx(&r, REORDER_NO_TID, 7, 0);
     CHECK(got_is((uint16_t[]){100, 7}, 2));
+    /* An unmarked frame ends TID 5's agreement: its held frame is delivered, and the window starts again at the next
+     * marked frame, whatever its number. A TID with no window has nothing to flush. */
+    got_n = 0;
+    reorder_flush(&r, 5);
+    reorder_flush(&r, 6);
+    CHECK(got_is((uint16_t[]){102}, 1) && r.flushes == 1 && r.tid[5].held == 0);
+    rx(&r, 5, 900, 300);
+    CHECK(got_is((uint16_t[]){102, 900}, 2) && reorder_deadline(&r) == 210 + 50000);
+    reorder_fini(&r);
+}
+
+/* An MPDU with subframes `parts` (each a 2-byte frame holding its value). */
+static void mpdu(struct reorder *r, unsigned tid, uint16_t seq, const uint16_t *parts, unsigned count, uint64_t now)
+{
+    reorder_begin(r, tid, seq, now);
+    for (unsigned i = 0; i < count; i++) {
+        uint8_t f[2] = {(uint8_t)parts[i], (uint8_t)(parts[i] >> 8)};
+        reorder_add(r, f, 2);
+    }
+    reorder_end(r, now);
+}
+
+/* An A-MSDU is one MPDU: its subframes are held, released and dropped together under its one sequence number. */
+static void test_reorder_amsdu(void)
+{
+    struct reorder r;
+    reorder_init(&r, 50000, 64, collect, NULL, xalloc, xfree);
+    got_n = 0;
+    mpdu(&r, 0, 10, (uint16_t[]){100, 101}, 2, 0); /* In order: delivered as the subframes are added. */
+    CHECK(got_is((uint16_t[]){100, 101}, 2));
+    /* MPDU 12 arrives before 11: both its subframes wait, then follow 11's. */
+    got_n = 0;
+    mpdu(&r, 0, 12, (uint16_t[]){120, 121, 122}, 3, 5);
+    CHECK(got_n == 0 && r.tid[0].held == 1 && r.held_frames == 1);
+    mpdu(&r, 0, 12, (uint16_t[]){120, 121, 122}, 3, 6); /* A copy of the held A-MSDU: all of it dropped. */
+    CHECK(got_n == 0 && r.duplicates == 1);
+    mpdu(&r, 0, 11, (uint16_t[]){110, 111}, 2, 9);
+    CHECK(got_is((uint16_t[]){110, 111, 120, 121, 122}, 5) && r.tid[0].held == 0);
+    CHECK(r.filled_gaps == 1 && r.fill_wait_us == 4);
+    /* A copy of a delivered A-MSDU, resent after a lost block acknowledgement: all of it dropped. */
+    got_n = 0;
+    mpdu(&r, 0, 11, (uint16_t[]){110, 111}, 2, 20), mpdu(&r, 0, 12, (uint16_t[]){120, 121, 122}, 3, 21);
+    CHECK(got_n == 0 && r.delivered_duplicates == 2);
+    /* An MPDU larger than a slot (64 bytes, 16 subframes of 4) goes at once, its number left a gap. */
+    got_n = 0;
+    uint16_t big[17];
+    for (unsigned i = 0; i < 17; i++)
+        big[i] = (uint16_t)(150 + i);
+    mpdu(&r, 0, 15, big, 17, 30);
+    CHECK(got_n == 17 && got[0] == 150 && got[16] == 166 && r.overflows == 1 && r.tid[0].held == 0);
+    /* A begin with an MPDU still open ends it: 13 held at the first begin is complete when 14 begins. */
+    got_n = 0;
+    reorder_begin(&r, 0, 14, 40);
+    reorder_add(&r, (uint8_t[]){140, 0}, 2);
+    reorder_begin(&r, 0, 13, 41);
+    reorder_add(&r, (uint8_t[]){130, 0}, 2);
+    reorder_end(&r, 41);
+    CHECK(got_is((uint16_t[]){130, 140}, 2));
     reorder_fini(&r);
 }
 
@@ -304,7 +374,7 @@ static void attach(struct ss_sock *a, struct net_sock *s)
 static void test_task(void)
 {
     struct net_env env = {.alloc = xalloc, .release = xfree, .wake_app = wake_app, .secret = {7}};
-    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
     memcpy(dev.mac, mac, 6);
     net = net_create(&env, &dev, NULL);
     CHECK(net != NULL);
@@ -419,6 +489,31 @@ static void test_task(void)
     next = net_pass(net, 9000);
     CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02) && next == 9000 + 1000000);
     nframes = 0;
+
+    /* The control ring holds the replies to one receive transfer: with the device taking nothing, a transfer full of
+     * echo requests is answered in full later, and a second transfer before then loses replies, which are counted. */
+    struct net_stats st0, st1;
+    net_stats(net, &st0);
+    uint8_t echo[1480] = {8};
+    size_t per = dev.rx_burst / (1514 + 32), elen;
+    room = 0;
+    for (int burst = 0; burst < 2; burst++) {
+        for (size_t i = 0; i < per; i++) {
+            wr16(echo + 2, 0), wr16(echo + 6, (uint32_t)i);
+            wr16(echo + 2, stcp_csum_fold(stcp_csum_add(0, echo, sizeof echo)));
+            ip_frame(f, &elen, GW, ADDR, 1, 0, echo, sizeof echo);
+            net_rx(net, f, elen, 11000);
+        }
+        net_rx_end(net, 11000);
+        net_pass(net, 11000);
+        net_stats(net, &st1);
+        CHECK(burst ? st1.control_dropped > st0.control_dropped : st1.control_dropped == st0.control_dropped);
+    }
+    room = 64;
+    net_pass(net, 12000);
+    /* The first transfer's replies, and those of the second that fit in the room left. */
+    CHECK(nframes >= per && nframes < 2 * per && frame_len[0] == 1514 && frames[0][34] == 0);
+    nframes = 0;
     net_sock_close(tc);
     net_sock_close(u), net_sock_close(bulk), net_sock_close(ctl), net_sock_close(urgent);
     net_pass(net, 10000);
@@ -428,6 +523,7 @@ static void test_task(void)
 int main(void)
 {
     test_reorder();
+    test_reorder_amsdu();
     test_ring_indices();
     test_ring_threads();
     test_task();

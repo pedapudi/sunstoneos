@@ -37,7 +37,6 @@ import nbg_wide
 artifacts = json.loads((args.graphs / 'artifacts.json').read_text())
 database = json.loads((ROOT / 'tools/npu-fixtures.json').read_text())
 by_name = {m['name']: m for m in database['models']}
-NETWORK = CACHE / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
 # The wide graph: the add graph with 12 inputs and 10 outputs; each tensor of the catalogue entry is the add graph's own.
 add = artifacts['graph-add']
 wide_file = out / 'wide.nb'
@@ -80,7 +79,7 @@ subprocess.run([sys.executable, str(ROOT / 'tools/npu-test-models.py'), '--artif
                 '--models', str(out / 'list.json'), '--model', '0', '--all', '--output', str(generated / 'npu-models.c')],
                check=True, env=env)
 includes = [ROOT / 'apps/os', ROOT / 'checks', generated, ROOT / 'apps/board', ROOT / 'platform/a733-storage-update', ROOT / 'platform/a733-smp-cached',
-            ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp', NETWORK / 'include', NETWORK / 'portable/Compiler/GCC']
+            ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']
 UNITS = ('checks/os-npu-service.c', 'kernel/umem/umem.c', 'drivers/npu/npu_declaration.c', 'drivers/npu/a733_npu_runtime.c', 'drivers/npu/a733_npu_runtime_interim.c',
          'drivers/npu/npu_pool.c', 'drivers/npu/npu_service.c', 'drivers/npu/a733_npu_controller.c', 'drivers/npu/a733_npu_memory.c',
          'drivers/npu/a733_npu_mmu.c', 'drivers/npu/nbg_model.c', 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_checksum.c',

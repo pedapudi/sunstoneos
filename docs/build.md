@@ -83,7 +83,7 @@ with a fixed name in `__FILE__` strings and debug information:
 | Repository checkout | `src` |
 | Build directory | `build` |
 | `FREERTOS_DIR`, `TINYUSB_DIR` | `freertos`, `tinyusb` |
-| `SUNSTONE_TCP_DIR`, `SUNSTONE_RSN_DIR`, `SUNSTONE_NETWORK_C_HEADERS` | `tcp`, `rsn`, `c-headers` |
+| `SUNSTONE_RSN_DIR`, `SUNSTONE_NETWORK_C_HEADERS` | `rsn`, `c-headers` |
 | `MIMUS_DIR`, `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT` | `mimus`, `newlib`, `newlib-smp` |
 | `SUNSTONE_SOURCE_CACHE` (default `~/.cache/sunstoneos/sources`) and its parent | `sources`, `cache` |
 
@@ -272,9 +272,8 @@ retained resources until full board power removal. It still requires the pinned
 model, input and reference files and real platform admission.
 
 The [native board application](board-application.md) is available as
-`sunstone-a733-board` when `SUNSTONE_TCP_DIR`, `SUNSTONE_RSN_DIR` and
-`SUNSTONE_NETWORK_C_HEADERS` identify the authenticated networking sources and
-freestanding C headers. It links USB0 output, USB2 host reads and native radio
+`sunstone-a733-board` when `SUNSTONE_RSN_DIR` and `SUNSTONE_NETWORK_C_HEADERS`
+identify the authenticated supplicant source and freestanding C headers. It links USB0 output, USB2 host reads and native radio
 startup. The default mode requires qualified hardware-watchdog admission.
 `SUNSTONE_BOARD_SUPERVISED=ON` selects the separate mode that leaves the watchdog
 disabled and retains resources until manual power removal. Both modes require

@@ -174,12 +174,8 @@ static struct board_radio_profile profile;
 static unsigned admitted;
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
-/* The board's own radio tasks are privileged by main.c. The stack's IP task (patches/freertos-tcp-event-queue-ledger.patch
- * exports its entry) starts at EL1 too: it uses the stack's storage, which the ledger serves EL1-only
- * (network/include/FreeRTOSIPConfig.h), and its queue operations then need no supervisor call. */
-extern void (*const sunstone_net_ip_task)(void *) __attribute__((weak)); /* absent where the stack is not linked */
-int os_radio_task_privileged(void (*entry)(void *),void *context)
-{return !context&&&sunstone_net_ip_task&&entry==sunstone_net_ip_task;}
+/* The board's own radio tasks are privileged by main.c; the network runs in the radio owner, so the service adds none. */
+int os_radio_task_privileged(void (*entry)(void *),void *context){(void)entry;(void)context;return 0;}
 int os_radio_pins(struct a733_pin_handoff *pins)
 {
     const struct os_session *s=os_session_admitted();

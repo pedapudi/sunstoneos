@@ -4,10 +4,9 @@
 #include "../../include/FreeRTOSConfig.h"
 #undef configSUPPORT_DYNAMIC_ALLOCATION
 #define configSUPPORT_DYNAMIC_ALLOCATION 1
-/* The kernel's own allocations: the network service's sockets, the radio record and the PMU result. The network stack's
- * large storage (its streams, segment table, buffers and event queue) comes from sunstone_net_memory
- * (FreeRTOSIPConfig.h), which in the OS image is the unified ledger. The network models have no ledger and take that
- * storage from this heap; cmake/radio-network.cmake sizes theirs with SUNSTONE_NET_HEAP_BYTES. */
+/* The kernel's own allocations, such as the radio record and the PMU result. The network task's large storage comes from
+ * sunstone_net_memory (network/allocator.c), which in the OS image is the unified ledger. A host model has no ledger and
+ * takes that storage from this heap, sized with SUNSTONE_NET_HEAP_BYTES. */
 #ifdef SUNSTONE_NET_HEAP_BYTES
 #define configTOTAL_HEAP_SIZE SUNSTONE_NET_HEAP_BYTES
 #else
