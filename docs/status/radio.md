@@ -22,7 +22,7 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Bluetooth discovery: BR/EDR inquiry and passive LE scan, reports to the application (the bring-up's calls; `ss_ble_scan` replaces them, LE only) | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth LE application interface, step 1: declared event ring, UUID-filtered unique scan, central link, GATT discovery, long read, write, notifications (`include/sunstone_ble.h`); no controller-to-host flow control (the controller refuses Host Buffer Size) | board-qualified | 300-byte read in 201 ms at a 50 ms interval; during a held ring 35 of 100 notifications dropped and counted, the link still served | [design](../designs/bluetooth-le-api.md), [records](../evidence/radio.jsonl) |
-| Bluetooth LE peripheral with legacy advertising and a declared GATT server | host-tested | ATT discovery, stored and deferred access, per-link subscriptions, notifications and indications | [design](../designs/bluetooth-le-api.md#peripheral) |
+| Bluetooth LE peripheral with legacy advertising and a declared GATT server | board-qualified | One BlueZ central discovered five characteristics, read 300 bytes, wrote stored and deferred values and received a notification and a confirmed indication | [design](../designs/bluetooth-le-api.md#peripheral), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
 | WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
@@ -43,7 +43,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-26 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+27 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -73,4 +73,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796918557860911347-7d253014` | 2026-12-10 | 3-1 | `e5e6a586dba3` | returned | failed | run_total 20.693 s, host_buffer_size_a_status 17, host_buffer_size_b_status 17, host_buffer_size_c_status 17, normal_return 1 |
 | `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
 | `1796933763101959819-cbfcfdbf` | 2026-12-10 | 3-1 | `c41ffe44b2aa` | returned | failed | run_total 20.997 s, bluetooth_ready 1.16835e+07 us, advertising_start 36 us, connections 0 |
+| `1796933909321172563-ef1228c2` | 2026-12-10 | 3-1 | `ddf86e29300e` | returned | passed | run_total 26.989 s, bluetooth_ready 1.16253e+07 us, advertising_start 19012 us, connection 338431 us, application_exchange 4.69654e+06 us, host_exchange 2221.23 ms, characteristics 5, read 300 bytes, matching_writes 2, notification 16 bytes, indication 16 bytes, att_responses 21, frame_drops 0 |
 <!-- evidence-table:end -->

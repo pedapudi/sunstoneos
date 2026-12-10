@@ -1,8 +1,8 @@
 # Bluetooth LE application interface
 
 The central role is board-qualified in run `1796919001405714410-6eddf6f0`.
-The peripheral role is implemented and host-tested. Security and bonds remain
-open. The calls below replace the bring-up's
+The peripheral role is board-qualified in run `1796933909321172563-ef1228c2`.
+Security and bonds remain open. The calls below replace the bring-up's
 `ss_bluetooth_scan`, `ss_bluetooth_report`, `ss_bluetooth_connect` and
 `ss_bluetooth_att_request` ([bluetooth-bringup.md](bluetooth-bringup.md) has
 their board runs); the bring-up's duplicate filter is the scan's unique-report
