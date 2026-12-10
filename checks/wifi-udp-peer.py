@@ -6,7 +6,6 @@ import socket
 from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 
-GATE_RUNS = [[]]
 CHECK_INPUTS = ('apps/wifi-udp-check',)
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('wifi_udp_peer', ROOT / 'apps/wifi-udp-check/host.py')
