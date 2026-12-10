@@ -827,9 +827,9 @@ AUTHORIZED and `security->authorized`
 ([aic8800_supplicant.c:28](../../drivers/net/aic8800_supplicant.c#L28)), so
 `aic8800_network_ready()` is false. `aic8800_network_address()` is defined
 through `ready`
-([aic8800_network.c:57](../../drivers/net/aic8800_network.c#L57)), so
+(`aic8800_network.c:57`, since removed), so
 `accept_stop`, `accept_ip_step` and the DNS START step in
-[sunstone_net.c](../../drivers/net/sunstone_net.c#L32) read the address as
+`sunstone_net.c:32` (since removed) read the address as
 lost. [docs/history/radio-network-freertos-tcp.md](../history/radio-network-freertos-tcp.md) says a rekey only pauses
 data admission. `operation()` already waits while not ready.
 

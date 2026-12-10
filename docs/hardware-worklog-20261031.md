@@ -2276,7 +2276,7 @@ to the stated scope:
   records. DHCP lease authority and copied DNS requests are integrated; four
   focused stack cases and the combined board link pass. Fixed-address and DHCP
   startup profiles pass sanitizer checks. An unexplained earlier DNS deadline
-  miss remains a timing limitation. The [listener application](board-radio.md#an-admitted-listener-verifies-one-copied-application-exchange)
+  miss remains a timing limitation. The listener application (since removed)
   accepts one profile-selected peer IPv4 address, exchanges 1–256 copied bytes each
   way and requires child/listener disposal receipts before terminal USB success.
   Backlog one bounds pending children; cancellation, deadlines and address loss
@@ -2290,7 +2290,7 @@ to the stated scope:
   selection, as classified in `bringup-impact.json`. Root verifies 431 compiled
   dependencies and 161 objects under `root-integration.json`; do not mix current
   objects into that image. Physical networking, entropy quality and RF/wire drain remain
-  unqualified. [Explicit healthy reconnect](radio-session.md#explicit-healthy-reconnect-preserves-the-existing-service)
+  unqualified. Explicit healthy reconnect (since removed)
   now preserves the retained session/IP stack for the same AP with fixed addressing
   or DHCP,
   after every socket reply/disposal and an IP-task offline receipt. Fixed-address

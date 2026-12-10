@@ -62,6 +62,11 @@ set(SUNSTONE_RELAXED_ALIGN
   # The radio protocol and the file system, which parse frames and directory entries from buffers.
   "/drivers/net/(aic8800_[a-z_]*|a733_radio_result|a733_radio_session|a733_radio_platform|a733_radio_entropy)\\.c$"
   "/drivers/storage/(fat32_ro|sdio_card)\\.c$"
+  # The network task, its TCP and lwIP, which work on frames and socket rings in cached memory from the ledger
+  # (sunstone_net_memory, apps/os/large.c).
+  "/network/(net|net_lwip|sockring|reorder)\\.c$"
+  "/network/tcp/[^/]*\\.c$"
+  "/lwip-[^/]+/"
   # The supplicant.
   "/wpa_supplicant-[^/]+/")
 
