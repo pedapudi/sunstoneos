@@ -252,8 +252,41 @@ static void test_internal_stages(void)
     clean();
 }
 
+static unsigned restart_wakes, lifetime;
+void os_application_wake_main(void){++restart_wakes;}
+unsigned board_session_lifetime(void){return lifetime;}
+
+static void test_restart(void)
+{
+    struct ss_shared shared={0};
+    struct conn k={.ring={.sh=&shared,.tx_prod=100}};
+    atomic_store(&ssh.requested,2);
+    ssh.answer=1;
+    lifetime=A733_LIFETIME_RETURN;
+    assert(!os_ssh_restart_allowed());
+    ssh.request.allow_restart=1;
+    lifetime=A733_LIFETIME_RESIDENT;
+    assert(!os_ssh_restart_allowed());
+    lifetime=A733_LIFETIME_RETURN;
+    assert(os_ssh_restart_allowed());
+    os_ssh_restart_reply();
+    restart_progress(&k,20,false);
+    assert(!ss_ssh_restart_requested());
+    restart_progress(&k,0,false);
+    atomic_store(&shared.tx_cons,99);
+    restart_progress(&k,0,false);
+    assert(!ss_ssh_restart_requested()&&!restart_wakes);
+    atomic_store(&shared.tx_cons,100);
+    restart_progress(&k,0,false);
+    assert(ss_ssh_restart_requested()&&restart_wakes==1);
+    atomic_store(&ssh.stop,1);
+    assert(!os_ssh_restart_allowed());
+    atomic_store(&ssh.stop,0);
+}
+
 int main(void)
 {
+    test_restart();
     server.config.pipe_alloc=pvPortMalloc;server.config.pipe_free=vPortFree;
     ssh.app_count=1;ssh.answer=1;ssh.requested=2;
     first.def=second.def=&os_python_command;

@@ -1270,7 +1270,7 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
     if(!resolved)return publish(r,BOARD_RADIO_PENDING);
     /* The serve stage keeps the network up until the fence's bound before the startup deadline, its normal end; the
      * fence then parks the network as at the address stage's end, inside the stage's bound. */
-    if(r->config.serve&&now<r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
+    if(r->config.serve&&!r->serve_ended&&now<r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
         return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
@@ -1432,6 +1432,9 @@ static void owner_calls(struct board_radio *r,int live)
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
             switch(c->op){
+            case SUNSTONE_NET_CALL_END_SERVE:
+                if(r->config.serve){r->serve_ended=true;result=1;}
+                break;
             case SUNSTONE_NET_CALL_LISTEN:
                 s=net_tcp_listen(d->net,c->port,&o,c->backlog);
                 if(s)net_sock_set_app(s,c->task);
