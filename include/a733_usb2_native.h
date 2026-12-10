@@ -40,7 +40,6 @@ struct a733_usb2_ss {
     unsigned ss_u1,ss_u2,ss_burst[2];
     uint8_t ss_bos[256];
 };
-#define A733_USB2_GENERIC_ENDPOINTS 64u
 struct a733_usb2_generic_endpoint {
     uint8_t address,type,interval,interface,alternate;
     uint16_t packet;
@@ -50,7 +49,7 @@ struct a733_usb2_generic {
     uint32_t interfaces,alternates[32];
     uint8_t classes[32];
     uint16_t reports[32];
-    struct a733_usb2_generic_endpoint endpoint[A733_USB2_GENERIC_ENDPOINTS];
+    struct a733_usb2_generic_endpoint *endpoint;
     unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
 struct a733_usb2_descriptor {

@@ -62,34 +62,49 @@ static struct a733_usb2_ss *ss_state(unsigned address)
 
 /* Store endpoint descriptors before class drivers can open them. Resource and
  * DMA limits remain enforced by the controller; a descriptor grants no memory. */
-static int generic_configuration(struct a733_usb2_generic *out,const uint8_t *p,unsigned bytes)
+static int generic_descriptors(struct a733_usb2_generic *g,const uint8_t *p,unsigned bytes)
 {
-    struct a733_usb2_generic g={0};uint32_t alternates[32]={0};
     unsigned current=32,alt=0,expected=0,seen=0,interfaces=0,supported=0;
-    if(bytes<9||p[0]!=9||p[1]!=2||le16(p+2)!=bytes||!p[4]||p[4]>32||p[5]!=1)return 0;
-    for(unsigned at=9;at<bytes;){
-        unsigned n=p[at];if(n<2||n>bytes-at)return 0;
+    for(unsigned at=9;at<bytes;at+=p[at]){
+        unsigned n=p[at];
         const uint8_t *q=p+at;
         if(q[1]==4){
-            if(n!=9||(current<32&&seen!=expected)||q[2]>=32||q[3]>=32||q[4]>15)return 0;
+            if(n!=9||(current<32&&seen!=expected)||q[2]>=32||q[3]>=32||q[4]>30)return 0;
             current=q[2];alt=q[3];expected=q[4];seen=0;
-            if(alternates[current]&(1u<<alt))return 0;alternates[current]|=1u<<alt;
-            if(!alt){++interfaces;g.interfaces|=1u<<current;g.classes[current]=q[5];}
+            if(g->alternates[current]&(1u<<alt))return 0;
+            g->alternates[current]|=1u<<alt;
+            if(!alt){++interfaces;g->interfaces|=1u<<current;g->classes[current]=q[5];}
             supported|=q[5]==3||q[5]==2||q[5]==10||q[5]==14||q[5]==255;
         }else if(q[1]==5){
-            if(n<7||current>=32||++seen>expected||g.endpoints==A733_USB2_GENERIC_ENDPOINTS||
-               q[2]&0x70||!(q[2]&15)||!(q[3]&3)||!le16(q+4))return 0;
-            for(unsigned i=0;i<g.endpoints;++i)if(g.endpoint[i].address==q[2]&&(g.endpoint[i].interface!=current||g.endpoint[i].alternate==alt))return 0;
-            g.endpoint[g.endpoints++]=(struct a733_usb2_generic_endpoint){q[2],q[3]&3,q[6],current,alt,le16(q+4)};
-        }else if(q[1]==0x21&&current<32&&g.classes[current]==3){
+            if(n<7||current>=32||++seen>expected||q[2]&0x70||!(q[2]&15)||!(q[3]&3)||!le16(q+4))return 0;
+            for(unsigned i=0;i<g->endpoints;++i)
+                if(g->endpoint[i].address==q[2]&&
+                   (g->endpoint[i].interface!=current||g->endpoint[i].alternate==alt))return 0;
+            g->endpoint[g->endpoints++]=(struct a733_usb2_generic_endpoint){q[2],q[3]&3,q[6],current,alt,le16(q+4)};
+        }else if(q[1]==0x21&&current<32&&g->classes[current]==3){
             if(n<9||q[5]!=1||q[6]!=0x22||!le16(q+7)||le16(q+7)>CFG_TUH_ENUMERATION_BUFSIZE)return 0;
-            g.reports[current]=le16(q+7);
+            g->reports[current]=le16(q+7);
         }
-        at+=n;
     }
     if(current>=32||seen!=expected||interfaces!=p[4]||!supported)return 0;
-    for(unsigned i=0;i<32;++i)if(alternates[i]&&!(alternates[i]&1))return 0;
-    memcpy(g.alternates,alternates,sizeof(alternates));g.ready=1;*out=g;return 1;
+    for(unsigned i=0;i<32;++i)if(g->alternates[i]&&!(g->alternates[i]&1))return 0;
+    return 1;
+}
+static int generic_configuration(struct a733_usb2_generic *out,const uint8_t *p,unsigned bytes)
+{
+    if(bytes<9||p[0]!=9||p[1]!=2||le16(p+2)!=bytes||!p[4]||p[4]>32||p[5]!=1)return 0;
+    unsigned endpoints=0;
+    for(unsigned at=9;at<bytes;at+=p[at]){
+        if(p[at]<2||p[at]>bytes-at)return 0;
+        endpoints+=p[at+1]==5;
+    }
+    struct a733_usb2_generic g={0};
+    if(endpoints){
+        g.endpoint=usb_host_alloc(endpoints*sizeof(*g.endpoint));
+        if(!g.endpoint)return 0;
+    }
+    if(!generic_descriptors(&g,p,bytes)){usb_host_free(g.endpoint);return 0;}
+    g.ready=1;*out=g;return 1;
 }
 static struct a733_usb2_generic *generic_at(unsigned address)
 {
@@ -273,7 +288,10 @@ static void forget(unsigned address)
     if(address)halt_forget(address);
 #endif
     for(unsigned i=0;i<A733_XHCI_DEVICES;++i)
-        if(!n->core.devices[i].port_ready||n->core.devices[i].detach)memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
+        if(!n->core.devices[i].port_ready||n->core.devices[i].detach){
+            usb_host_free(n->descriptors[i].generic.endpoint);
+            memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
+        }
     for(unsigned i=0;i<A733_USB2_HUBS;++i){
         struct a733_usb2_hub *h=&n->hubs[i];const struct a733_xhci_device *d=h->record?&n->core.devices[h->record-1]:NULL;
         if(h->present&&(!d||!d->port_ready||d->detach))hub_release(h);

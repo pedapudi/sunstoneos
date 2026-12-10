@@ -36,7 +36,7 @@ def main():
                         help='Source checkout supplying the OS broker')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--alias', action='store_true', help='Model the real application RO alias and compile its actual TX adapter')
-    defaults = ['hid', 'hid-large', 'hid-error', 'serial', 'serial-nak-in', 'serial-nak-out', 'serial-cancel', 'serial-lost-control',
+    defaults = ['hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in', 'serial-nak-out', 'serial-cancel', 'serial-lost-control',
                 'serial-in-error', 'serial-in-error-return', 'serial-return-held', 'iso', 'bulk', 'mjpeg', 'format-refusal']
     parser.add_argument('--cases', nargs='+', default=defaults,
                         choices=defaults + ['serial-direct', 'serial-stale'])

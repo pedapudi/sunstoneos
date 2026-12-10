@@ -29,7 +29,7 @@ void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)b
 static struct ss_grant application_grant;
 const struct ss_grant *ss_grant(void){return &application_grant;}
 int ss_live(void){return 1;}
-static unsigned hid_large,hid_error,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
+static unsigned hid_large,hid_error,hid_alternates,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
 static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
@@ -78,6 +78,14 @@ static void make_configuration(void)
         unsigned bytes=hid_large?extended_hid_bytes:sizeof(keyboard_descriptor);
         const uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,(uint8_t)bytes,(uint8_t)(bytes>>8),7,5,0x81,3,8,0,4};
         append(hid,sizeof(hid));
+        if(hid_alternates){
+            configuration[4]=2;
+            for(unsigned i=0;i<24;++i){
+                const uint8_t alt[]={9,4,1,(uint8_t)i,3,0xfe,0,0,0,
+                    7,5,0x82,3,8,0,4,7,5,0x83,3,8,0,4,7,5,0x84,3,8,0,4};
+                append(alt,sizeof(alt));
+            }
+        }
     }else if(fixture_class==2){
         /* Public CP2102 RPLIDAR interface facts; see usb-serial-sources.json. */
         const uint8_t serial[]={9,4,0,0,2,255,0,0,0,7,5,0x81,2,64,0,0,7,5,1,2,64,0,0};
@@ -416,6 +424,7 @@ int main(int argc,char **argv)
 #endif
     assert(argc==2);hid_large=!strcmp(argv[1],"hid-large");
     hid_error=!strcmp(argv[1],"hid-error");
+    hid_alternates=!strcmp(argv[1],"hid-alternates");
     if(hid_error)in_errors=clear_errors=1;
     if(hid_large){
         make_extended_hid();
@@ -450,6 +459,7 @@ int main(int argc,char **argv)
     if(fixture_class==1){
         for(unsigned k=0;k<10000&&!inputs&&!n.failed;++k)poll();assert(inputs==1&&!n.failed);
         if(hid_error)assert(!in_errors&&!clear_errors);
+        if(hid_alternates)assert(n.descriptors[0].generic.endpoints==73);
         puts("PASS generic TinyUSB HID enumeration, report parsing and IRQ completion");
     }else if(fixture_class==2){
         struct ss_usb_serial_buffer b;int got=0;
