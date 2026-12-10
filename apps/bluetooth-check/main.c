@@ -68,10 +68,10 @@ struct bluetooth_check_result {
     struct link_summary link;
 };
 _Static_assert(sizeof(struct peer_input) == 96, "the input tools/bluetooth_peer.py writes");
-_Static_assert(sizeof(struct ss_bluetooth_status) == 232, "the Bluetooth status layout of apps/bluetooth-check/host.py");
+_Static_assert(sizeof(struct ss_bluetooth_status) == 216, "the Bluetooth status layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct scan_summary) == 16, "the scan summary layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct link_summary) == 152, "the link summary layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct bluetooth_check_result) == 416, "bluetooth-check result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct bluetooth_check_result) == 400, "bluetooth-check result size is the --result-bytes of its session");
 
 static struct bluetooth_check_result result;
 static struct ss_ble_event event;

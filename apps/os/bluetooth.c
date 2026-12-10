@@ -815,8 +815,6 @@ static void publish_counts(void)
     s->frames_in=t->frames_in;s->frames_out=t->frames_out;s->frames_dropped=t->frames_dropped;
     s->frames_overflow=t->frames_overflow;s->signal_replies=t->signal_replies;s->smp_replies=t->smp_replies;
     for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,s);
-    /* The host flow control fields (host_length to packets_held_max) stay 0: this controller refuses Host Buffer Size
-     * (include/bt_le.h), so the service runs without it. */
     s->le_acl_length=ble.le.acl_length;s->le_acl_packets=(uint16_t)ble.le.acl_capacity;
 }
 
