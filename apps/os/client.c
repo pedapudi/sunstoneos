@@ -81,6 +81,51 @@ size_t os_usb_port_report(void *out,size_t max)
     if(!(os_usb_failure_state()&8u)||bytes>max)return 0;
     memcpy(out,&port_report,bytes);return bytes;
 }
+
+static atomic_uint inventory_state;
+static struct {
+    uint32_t version,flags,revision,max_slots,max_ports,slots,root_port,portsc,event_trbs;
+    uint32_t slot_capacity,endpoint_contexts,dma_endpoints,isoch_tds,count;
+    struct { uint32_t route; uint8_t slot,address,speed,device_class,vendor[2],product[2]; } devices[A733_XHCI_DEVICES];
+} inventory;
+
+void os_usb_inventory_request(void)
+{
+    atomic_store_explicit(&inventory_state,1,memory_order_release);
+    if(board.handles[4])xTaskNotifyGive(board.handles[4]);
+}
+int os_usb_inventory_ready(void)
+{return atomic_load_explicit(&inventory_state,memory_order_acquire)==2;}
+const void *os_usb_inventory_result(size_t *bytes)
+{
+    *bytes=offsetof(__typeof__(inventory),devices)+inventory.count*sizeof(inventory.devices[0]);
+    return &inventory;
+}
+static void usb_inventory_snapshot(void)
+{
+    if(atomic_load_explicit(&inventory_state,memory_order_acquire)!=1)return;
+    const struct a733_xhci *x=&board.host.core;
+    inventory.version=1;
+    inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
+    inventory.revision=board.host.platform.revision;
+    inventory.max_slots=x->cap_slots;inventory.max_ports=x->cap_ports;
+    inventory.slots=x->event_trbs?a733_xhci_device_count(x):0;inventory.root_port=x->usb2_port;
+    inventory.portsc=x->last_portsc;inventory.event_trbs=x->event_trbs;
+    inventory.slot_capacity=A733_XHCI_DEVICES;inventory.endpoint_contexts=A733_XHCI_ENDPOINTS;
+    inventory.dma_endpoints=A733_XHCI_DMA_ENDPOINTS;inventory.isoch_tds=A733_XHCI_ISOCH_MAX_TDS;
+    for(unsigned i=0;i<inventory.slots;++i){
+        struct a733_usb2_device_report report;
+        if(!a733_usb2_device_report(&board.host,i,&report))continue;
+        const struct a733_xhci_device *d=&x->devices[i];
+        __typeof__(inventory.devices[0]) *entry=&inventory.devices[inventory.count++];
+        entry->route=d->route;entry->slot=(uint8_t)d->slot;entry->address=report.address;
+        entry->speed=report.speed;entry->device_class=report.device[4];
+        memcpy(entry->vendor,report.device+8,sizeof(entry->vendor));
+        memcpy(entry->product,report.device+10,sizeof(entry->product));
+    }
+    atomic_store_explicit(&inventory_state,2,memory_order_release);
+    os_application_wake_main();
+}
 uint32_t os_usb_host_state(void);
 #endif
 #ifdef SUNSTONE_A733_OS_USB_JPEG
@@ -532,6 +577,9 @@ void board_host_task(void *unused)
         if(usb_return_unpublished()){usb_return_wait(0);continue;}
         if(os_quiesce_requested(&usb_quiesce))break;
         if(!board_live(NULL)){why=1;break;}
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+        usb_inventory_snapshot();
+#endif
 #ifdef SUNSTONE_BOARD_USB2_IRQ
         int ready=board_host_irq_before();if(ready<0){why=2;break;}
         if(!ready){host_wait();continue;}

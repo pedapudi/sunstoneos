@@ -15,27 +15,35 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'checks'))
 from harness import Image, hook_addresses, machine
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
+from inventory import decode, failures
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--image', type=Path, required=True)
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=False)
-image = Image(args.image, {'board_application', 'a733_board_session', 'ss_grant', 'a733_typec_native', 'a733_typec',
+image = Image(args.image, {'board_application', 'a733_board_session', 'ss_grant', 'ss_span', 'a733_typec_native', 'a733_typec',
                            'a733_usb2_device_report'})
 rows = []
 cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint',
          'unprepared', 'usb-device-not-ready', 'usb-device-ready', 'ready-after-wake', 'expired-wait',
          'board-dead', 'deadline-registration-failed', 'expired-checkpoint-pending',
          'expired-checkpoint-ready', 'board-lost-checkpoint-ready', 'tick-polling', 'window-board-lost',
-         'attached-mounted', 'attached-mounts-later', 'attached-no-mount', 'cc-rd-ra', 'attached-in-window']
+         'attached-mounted', 'attached-mounts-later', 'attached-no-mount', 'cc-rd-ra', 'attached-in-window',
+         'inventory-empty', 'inventory-attached', 'inventory-over-budget']
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
+INVENTORY_RESULTS = {
+    'inventory-empty': struct.pack('<14I', 1, 0, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 128, 0),
+    'inventory-attached': struct.pack('<15I8B', 1, 3, 0x31a, 64, 2, 64, 1, 3, 641, 127, 31, 508, 128, 1,
+                                     0, 1, 1, 1, 0, 0x40, 0x30, 0x3a, 0x10),
+}
 HOST_STATE = 0x00812361
 # One ESP32-S3 USB-Serial/JTAG record: full speed, CDC comm (2), CDC data (10) and vendor (255) interfaces.
 ESP32 = (bytes([1, 1, 0, 3]) + (7).to_bytes(4, 'little') + bytes.fromhex('120100020ef0014040303a1001010001020301') +
@@ -93,6 +101,16 @@ for case in cases:
     put(run_fact + 8, 5000000, 8)
     put(run_fact + 16, 256, 8)
     put(checkpoint_address, checkpoints)
+    input_fact = 0
+    if case.startswith('inventory-'):
+        spans, data, input_fact = 0x80010100, 0x80010140, 0x80010180
+        payload = struct.pack('<I', 10000000 if case == 'inventory-over-budget' else 2000000)
+        u.mem_write(data, payload)
+        u.mem_write(input_fact, struct.pack('<QQ', data, len(payload)) + hashlib.sha256(payload).digest())
+        put(spans + image.layouts['ss_span']['base'], data, 8)
+        put(spans + image.layouts['ss_span']['bytes'], len(payload), 8)
+        put(grant + image.layouts['ss_grant']['regions'], spans, 8)
+        put(grant + image.layouts['ss_grant']['region_count'], 1)
     wakes = image.address('os_usb_owner_wakes')
     for index, start in enumerate((7, 11, 13)):
         put(wakes + 8 * index, start, 8)
@@ -106,7 +124,7 @@ for case in cases:
              'board_checks': 0, 'counter_reads': 0, 'terminal': None}
     names = ['board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter',
              'os_session_inputs', 'os_session_run', 'application_wait_until_unless', 'vTaskDelay', 'ss_fail',
-             'ss_fail_value', 'ss_finish', 'os_usb_host_state']
+             'ss_fail_value', 'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
     hooks = {image.address(name): name for name in names}
 
     def ret(value=0):
@@ -127,7 +145,7 @@ for case in cases:
             state['board_checks'] += 1
             ret(case != 'board-dead' and not state.get('board_lost') and
                 not (case == 'board-lost-checkpoint-ready' and state['board_checks'] >= 2))
-        elif name == 'ss_progress':
+        elif name in ('ss_progress', 'sunstone_crumb'):
             ret()
         elif name == 'a733_smp_counter':
             state['counter_reads'] += 1
@@ -135,8 +153,8 @@ for case in cases:
                 state['clock_us'] = 11000000
             ret(state['clock_us'] * 24)
         elif name == 'os_session_inputs':
-            put(arg, 0)
-            ret()
+            put(arg, bool(input_fact))
+            ret(input_fact)
         elif name == 'os_session_run':
             ret(run_fact)
         elif name == 'os_usb_host_state':
@@ -146,7 +164,19 @@ for case in cases:
             stop('finished')
         elif name == 'application_wait_until_unless':
             state['waits'] += 1
-            if case in WAKES and state.get('window') is None:
+            if case in INVENTORY_RESULTS:
+                if state['waits'] == 1:
+                    assert arg - state['clock_us'] == 2000000
+                    state['clock_us'] = arg
+                    ret(1)
+                else:
+                    # Model the host owner sealing and publishing its snapshot after the request.
+                    inventory_state = image.address('inventory_state', '/apps/os/client.c')
+                    assert get(inventory_state) == 1
+                    u.mem_write(image.address('inventory', '/apps/os/client.c'), INVENTORY_RESULTS[case])
+                    put(inventory_state, 2)
+                    ret()
+            elif case in WAKES and state.get('window') is None:
                 # The measurement window: the owners wake, then the deadline passes.
                 state['window'] = arg - state['clock_us']
                 for index, count in enumerate(WAKES[case]):
@@ -207,12 +237,22 @@ for case in cases:
                                         'expired-checkpoint-ready', 'board-lost-checkpoint-ready', 'window-board-lost') else
                 'failure-756' if case == 'deadline-registration-failed' else
                 'failure-791' if case in ('usb-device-ready', 'ready-after-wake') else
-                'finished' if case in ('attached-mounted', 'attached-mounts-later', 'attached-in-window') else 'injected')
+                'failure-795' if case == 'inventory-over-budget' else
+                'finished' if case in ('attached-mounted', 'attached-mounts-later', 'attached-in-window') or
+                case in INVENTORY_RESULTS else 'injected')
     assert state['registered'] == 1 and state['terminal'] == expected, (case, state)
     if expected in ('injected', 'checkpoint-wait', 'failure-791', 'finished'):
         assert get(local('finish_by'), 8) == 11000000, (case, 'run deadline missing')
         assert get(grant + image.layouts['ss_grant']['finish_by_us'], 8) == 11000000
-    if expected == 'finished':
+    if case in INVENTORY_RESULTS:
+        assert state['waits'] == 2 and state['finished'] == INVENTORY_RESULTS[case].hex(), (case, state)
+        inventory = decode(bytes.fromhex(state['finished']))
+        assert not failures(inventory), (case, inventory)
+        if case == 'inventory-attached':
+            assert inventory['devices'][0]['product_id'] == 0x103a
+            assert failures({**inventory, 'max_ports': 3})
+            assert failures({**inventory, 'max_slots': 63})
+    elif expected == 'finished':
         # The record ends with six 6-byte endpoint entries, padded to the structure's 4-byte alignment.
         size = (image.layouts['a733_usb2_device_report']['endpoint'] + 36 + 3) & ~3
         header = bytes([1, 1, DEVICE_ID, 0]) + (0x31a).to_bytes(4, 'little')

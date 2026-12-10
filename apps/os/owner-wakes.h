@@ -17,4 +17,8 @@ void os_usb_empty_observe(uint64_t out[5]);
 unsigned os_usb_failure_state(void);
 uint32_t os_usb_host_state(void);
 size_t os_usb_port_report(void *out,size_t max);
+/* The application asks the host owner to seal its inventory after the observation window. */
+void os_usb_inventory_request(void);
+int os_usb_inventory_ready(void);
+const void *os_usb_inventory_result(size_t *bytes);
 #endif

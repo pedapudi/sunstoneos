@@ -324,6 +324,24 @@ static _Noreturn void usb_port_report(void)
     if(!bytes)ss_fail(0x793);
     ss_finish(report,bytes);
 }
+
+static _Noreturn void usb_inventory(uint32_t observation_us)
+{
+    const uint64_t now=a733_smp_counter()/24;
+    const uint64_t end=now+observation_us;
+    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
+    if(!observation_us||end>=board.session.deadline_us||(finish&&end>=finish))ss_fail(0x795);
+    while(a733_smp_counter()/24<end){
+        if(ss_live()<0)ss_fail(0x795);
+        ss_progress();
+        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
+    }
+    os_usb_inventory_request();
+    application_wait_for(os_usb_inventory_ready,0x795);
+    size_t bytes;
+    const void *report=os_usb_inventory_result(&bytes);
+    ss_finish(report,bytes);
+}
 #endif
 /* The OS wait with a condition test after registration (see application_wait_until_unless). */
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){return application_wait_until_unless(until,unless);}
@@ -513,7 +531,7 @@ static void main_entry(void *unused)
         struct storage_digest h;storage_digest_init(&h);
         const uint8_t *p=grant.regions[input].base;size_t left=grant.regions[input].bytes;
         while(left){size_t n=left>4096?4096:left;
-            if(ss_live()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
+            if(application_entry_ready()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
             p+=n;left-=n;ss_progress();}
         uint8_t hash[32];storage_digest_end(&h,hash);
         sunstone_crumb(SUNSTONE_CRUMB_ASSET_DONE,input);
@@ -538,8 +556,14 @@ static void main_entry(void *unused)
      * private owner predicate out of the application's public ABI. */
     extern int os_usb_failure_ready(void);
     application_wait_for(os_usb_failure_ready,0x750);
-    /* The application checks its grant and returns; the launcher then counts the owners' wakes. */
+    /* The application checks its grant and returns. The launcher then takes the requested observation. */
     ss_application.main(&grant);
+    if(count){
+        uint32_t observation_us;
+        if(count!=1||grant.regions[0].bytes!=sizeof(observation_us))ss_fail(0x795);
+        memcpy(&observation_us,grant.regions[0].base,sizeof(observation_us));
+        usb_inventory(observation_us);
+    }
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
 #else

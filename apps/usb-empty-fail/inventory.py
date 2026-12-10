@@ -1,0 +1,42 @@
+"""Decode the USB inventory published after the caller's observation window."""
+import struct
+
+
+HEADER = struct.Struct('<14I')
+DEVICE = struct.Struct('<IBBBBHH')
+FIELDS = ('version', 'flags', 'revision', 'max_slots', 'max_ports', 'slots', 'root_port', 'portsc', 'event_trbs',
+          'slot_capacity', 'endpoint_contexts', 'dma_endpoints', 'isoch_tds', 'count')
+DEVICE_FIELDS = ('route', 'slot', 'address', 'speed', 'device_class', 'vendor_id', 'product_id')
+
+
+def decode(payload):
+    if len(payload) < HEADER.size:
+        raise ValueError('Truncated USB inventory header')
+    result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
+    if result['version'] != 1 or result['flags'] & ~3:
+        raise ValueError('Unsupported USB inventory format')
+    entries = payload[HEADER.size:]
+    if len(entries) != result['count'] * DEVICE.size:
+        raise ValueError('USB inventory size and device count differ')
+    result['devices'] = [dict(zip(DEVICE_FIELDS, entry)) for entry in DEVICE.iter_unpack(entries)]
+    result['typec_attachment'] = bool(result['flags'] & 1)
+    result['controller_capabilities_read'] = bool(result['flags'] & 2)
+    return result
+
+
+def failures(result):
+    if not result['controller_capabilities_read']:
+        if result['typec_attachment'] or result['devices']:
+            return ['The host observed an attachment without reading xHCI capabilities']
+        return []
+    slots = min(result['max_slots'], result['slot_capacity'])
+    endpoints = min(slots * result['endpoint_contexts'], result['dma_endpoints'])
+    events = endpoints + result['max_ports'] + result['isoch_tds'] + 3
+    errors = []
+    if result['slots'] != slots or not 1 <= result['root_port'] <= result['max_ports']:
+        errors.append('Device records or root port disagree with HCSPARAMS1')
+    if result['event_trbs'] < events:
+        errors.append('Event ring is smaller than its declared workload and root port count')
+    if any(not 1 <= device['slot'] <= slots for device in result['devices']):
+        errors.append('Enumerated device has no backed controller slot')
+    return errors
