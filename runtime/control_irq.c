@@ -16,7 +16,7 @@
 #include "a733_gic_priority.h"
 #include "sunstone_control.h"
 #include "control_ring.h"
-#if defined(SUNSTONE_LATENCY) && ( configSS_PARTITIONED_SCHEDULER == 1 )
+#if defined(SUNSTONE_LATENCY)
 #include "sunstone_latency.h"
 #endif
 
@@ -495,7 +495,7 @@ unsigned ulSunstoneControlQuiescent(void)
 #if ( INCLUDE_eTaskGetState == 1 )
 static unsigned task_frame_suspended(TaskHandle_t task)
 {
-#if defined(SUNSTONE_LATENCY) && ( configSS_PARTITIONED_SCHEDULER == 1 )
+#if defined(SUNSTONE_LATENCY)
     return ss_latency_task_suspended(task);
 #else
     return eTaskGetState(task) == eSuspended;

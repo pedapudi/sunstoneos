@@ -20,26 +20,11 @@ Every OS image links the radio station, and it starts in a session that grants t
 | IPv4, DHCP and DNS (address stage, stage limit 6) | board-tested | query 17 ms after the ACK, answered in 31 ms | [radio-wifi.md](../radio-wifi.md), [design](../designs/radio-service-stages.md), open work 1 to 3 |
 | Bluetooth controller over UART1 H4: HCI Reset and identification on the radio owner (`SS_DEVICE_BLUETOOTH`) | board-qualified | Core 5.4 controller identified 38 ms after UART1 opens | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth discovery: BR/EDR inquiry and passive LE scan, reports to the application (the bring-up's calls; `ss_ble_scan` replaces them, LE only) | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
-| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them, step 1 awaiting its board run) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE application interface, step 1: declared event ring, UUID-filtered unique scan, central link, GATT discovery, long read, write, notifications (`include/sunstone_ble.h`); no controller-to-host flow control (the controller refuses Host Buffer Size) | board-qualified | 300-byte read in 201 ms at a 50 ms interval; during a held ring 35 of 100 notifications dropped and counted, the link still served | [design](../designs/bluetooth-le-api.md), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
-| TCP download from a host on the local network through the board's own access point | board-tested, limited by the access point | 15 to 23 Mbit/s with 1.5 to 2.8% of segments lost inside the access point; 201 Mbit/s with no loss through a second access point | [local-network rate](#the-local-network-download-rate-is-the-access-points-forwarding-limit) |
 | WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
-
-## The local-network download rate is the access point's forwarding limit
-
-When the sending host and board join the same access point on its 6 GHz and
-5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
-access point loses 1.5 to 2.8% of segments between the two radios. A separate
-access point for the board raises throughput to 201 Mbit/s with zero
-retransmitted segments. The sending host stays on its access point.
-[Radio evidence](../evidence/radio.jsonl)
-
-The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
-Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
-as the offered rate rises. The board's receive path reports no dropped frames
-or failed aggregate parsing. A public HTTP download through the same access
-point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 
 ## Open work
 
@@ -57,7 +42,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-29 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+31 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -90,4 +75,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796908719435676428-18f6babb` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 56.579 s, reordered_wifi_frames 0, receive_window 2 MiB, median_congestion_window 7 segments, max_congestion_window 43 segments |
 | `1796908939602041380-0c0ea090` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 59.027 s, segment_loss 1.5 %, throughput 17 Mbit/s |
 | `1796909264985528854-cb41312c` | 2026-12-10 | 3-1 | `e0e337060011` | returned | passed | run_total 42.205 s, low_offer_rate 20 Mbit/s, low_offer_datagrams 2500, low_offer_loss 0 %, high_offer_rate 100 Mbit/s, high_offer_loss 5.2 %, datagram_bytes 1500 B |
+| `1796918557860911347-7d253014` | 2026-12-10 | 3-1 | `e5e6a586dba3` | returned | failed | run_total 20.693 s, host_buffer_size_a_status 17, host_buffer_size_b_status 17, host_buffer_size_c_status 17, normal_return 1 |
+| `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
 <!-- evidence-table:end -->
