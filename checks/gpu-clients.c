@@ -133,6 +133,8 @@ static void admission(void)
     struct ss_grant grant={.devices=SS_DEVICE_GPU,.main_core=2,.worker_cores=os_worker_cores(2)},out;
     assert(os_gpu_share_admit(&share,"owner",2,&grant,&out));
     assert(out.main_core==os_first_worker(2)&&out.main_core==3&&out.worker_cores==0&&out.devices==SS_DEVICE_GPU);
+    share.stack_bytes=32768;
+    assert(os_gpu_share_admit(&share,"owner",2,&grant,&out));
     for(unsigned i=0;i<14;++i){struct ss_gpu_share a=share;struct ss_grant g=grant;unsigned owner_priority=2;const char *owner="owner";
         switch(i){case 0:g.worker_cores=0;break;case 1:g.worker_cores=1u<<31;break;case 2:g.worker_cores=1u<<2;break;
         case 3:g.devices=0;break;case 4:g.main_core=8;break;case 5:g.worker_cores=1u<<4|1u<<5;break;   /* not the first worker */

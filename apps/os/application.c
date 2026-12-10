@@ -21,7 +21,6 @@ int os_gpu_queue_quiesce(void);
 static struct ss_grant peer_grant;
 static TaskHandle_t peer_task;
 static StaticTask_t peer_task_state;
-static StackType_t peer_stack[OS_GPU_PEER_STACK_BYTES/sizeof(StackType_t)];
 static atomic_uint peer_ready,peer_done;
 static struct pvr_compute_queue *peer_queue;
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *program)
@@ -523,9 +522,9 @@ const uint64_t *os_large_tag(void);
  * below the interrupt-driven OS service tasks (3 to 5) and level with the storage tasks; configMINIMAL_STACK_SIZE, 512
  * eight-byte words; any Cortex-A55 core but the service core, the affinity of every task the application creates without
  * one (A733_SMP_APPLICATION_MASK). */
-static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={2,4096,A733_SMP_APPLICATION_MASK};
+static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
+    2,configMINIMAL_STACK_SIZE*sizeof(StackType_t),A733_SMP_APPLICATION_MASK};
 static uint32_t main_affinity;
-static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
  * start then checks the A76 boot point (os_cpu_boot_point_needed). */
@@ -558,8 +557,7 @@ static int hook_refused;
 int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity)
 {
     if(!os_space_app_init_active)return -1;
-    const uint64_t most=os_large_main_stack()?UINT64_C(0x200000):sizeof(static_stack);
-    if(!priority||priority>=configMAX_PRIORITIES||stack_bytes<sizeof(static_stack)||stack_bytes>most||
+    if(!priority||priority>=configMAX_PRIORITIES||stack_bytes<configMINIMAL_STACK_SIZE*sizeof(StackType_t)||
        stack_bytes%sizeof(StackType_t)||!affinity||(affinity&~0xffu)){hook_refused=1;return -1;}
     const __typeof__(placement) before=placement;
     placement.priority=priority;placement.stack_bytes=stack_bytes;placement.affinity=affinity;
@@ -631,18 +629,27 @@ int os_application_prepare(void)
         os_space_app_init_active=0;
         if(hook_refused)return 0;
     }
+    uint32_t stack_bytes[]={placement.stack_bytes,0};
+    void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
+    unsigned stack_count=1;
 #ifdef SUNSTONE_A733_OS_GPU
     if (&ss_gpu_share) {
         if (!os_gpu_share_admit(&ss_gpu_share,ss_application.name,placement.priority,&grant,&peer_grant)) return 0;
         grant.worker_cores&=~(1u<<peer_grant.main_core);
+        stack_bytes[stack_count++]=ss_gpu_share.stack_bytes;
+    }
+#endif
+    if(!os_large_application_stacks(stack_bytes,stacks,stack_count))return 0;
+#ifdef SUNSTONE_A733_OS_GPU
+    if (&ss_gpu_share) {
         peer_task=xTaskCreateStaticAffinitySet(peer_entry,ss_gpu_share.name,
             ss_gpu_share.stack_bytes/sizeof(StackType_t),NULL,ss_gpu_share.priority,
-            peer_stack,&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
+            stacks[1],&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
         if (!peer_task) return 0;
     }
 #endif
     main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,placement.stack_bytes/sizeof(StackType_t),NULL,
-        placement.priority,os_large_main_stack()?(StackType_t *)os_large_main_stack():static_stack,&main_task_state,
+        placement.priority,stacks[0],&main_task_state,
         (UBaseType_t)main_affinity);
     if(!main_task)return 0;
     ss_large_attach(main_task);     /* the main task runs in the application's address space */

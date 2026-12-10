@@ -69,10 +69,10 @@ __attribute__((weak)) void os_large_report(const struct large_slot *slot, const 
 static struct app_asid_pool asids;
 static uint16_t owner_asid;
 /* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
- * five extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
+ * four extents of the OS in the application's space (the NPU reservation, the published result record, the
  * thermal reading table and the headset's state). */
 #define LARGE_CAPACITY SS_SESSION_LARGE_MAX
-#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u)
+#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 4u)
 static struct large_slot slots[LARGE_CAPACITY];
 static struct app_region_entry view_entries[LEDGER_CAPACITY];
 /* The ledger of the unified memory allocator (docs/designs/unified-memory.md). Its first entries come from this array;
@@ -92,7 +92,6 @@ static struct app_table_arena arena;
 static struct app_space space;
 static unsigned slot_count;
 static int admitted, ledger_ready;
-static void *main_stack;
 /* An EL0 translation of address in the application's own tables, for a task that is not in them (the NPU service's tasks run
  * in the kernel's table, where upper memory is EL1-only). Without an application space it is the current regime's. */
 int os_large_translate_el0(uintptr_t address, int write, struct aarch64_translation *out)
@@ -105,7 +104,6 @@ int os_large_translate_el0(uintptr_t address, int write, struct aarch64_translat
     *out = (struct aarch64_translation){physical, index == 1 ? 0xffu : index == 2 ? 0x44u : 0u, (unsigned)(d >> 8) & 3};
     return 1;
 }
-void *os_large_main_stack(void) { return main_stack; }
 
 /* The ledger's allocation interface for large_admit_with, and the one-call forms the admission below uses. Every extent
  * is a whole number of 2 MiB blocks on a block boundary, as the space builder maps blocks. Admission runs before the
@@ -248,6 +246,57 @@ static void publish_tables(const void *base, size_t bytes)
     __asm__ volatile("dsb sy" ::: "memory");
 #endif
 }
+
+/* Stack addresses start above the installed DRAM identity map. The two roots
+ * share the lower tables. APTable denies EL0 access through the kernel root,
+ * which still needs access to initialize the task frames. */
+int os_large_application_stacks(const uint32_t *requested, void **stacks, unsigned count)
+{
+    const uint64_t start = APP_REGION_LIMIT, va_end = UINT64_C(1) << 39;
+    uint64_t physical_bytes = 0, virtual_bytes = 0;
+    if (!admitted || !count) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        uint64_t mapped = ((uint64_t)requested[i] + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
+        if (!mapped || mapped + UMEM_PAGE > va_end - start - virtual_bytes) return 0;
+        physical_bytes += mapped;
+        virtual_bytes += mapped + UMEM_PAGE;
+    }
+    const unsigned root_slot = (unsigned)(start / APP_REGION_GIB);
+    const unsigned l2_count = (unsigned)((virtual_bytes + APP_REGION_GIB - 1) / APP_REGION_GIB);
+    const unsigned l3_count = (unsigned)((virtual_bytes + APP_REGION_BLOCK - 1) / APP_REGION_BLOCK);
+    uint64_t *kernel_root = os_kernel_l1_mutable();
+    for (unsigned i = 0; i < l2_count; ++i)
+        if (kernel_root[root_slot + i] || space.root[root_slot + i]) return 0;
+
+    size_t table_bytes = (l2_count + l3_count) * UMEM_PAGE;
+    uint64_t (*l2)[512] = os_owner_memory(table_bytes + physical_bytes, UMEM_PAGE, OS_MEMORY_CACHED);
+    if (!l2) return 0;
+    uint64_t (*l3)[512] = l2 + l2_count;
+    uint64_t physical = (uintptr_t)l2 + table_bytes;
+    for (unsigned i = 0; i < l3_count; ++i)
+        l2[i / 512][i % 512] = (uintptr_t)l3[i] | APP_PTE_TABLE;
+
+    uint64_t offset = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        offset += UMEM_PAGE;  /* A guard has no leaf descriptor or physical backing. */
+        stacks[i] = (void *)(uintptr_t)(start + offset);
+        uint64_t mapped = ((uint64_t)requested[i] + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
+        for (uint64_t end = offset + mapped; offset < end; offset += UMEM_PAGE, physical += UMEM_PAGE)
+            l3[offset / APP_REGION_BLOCK][(offset / UMEM_PAGE) % 512] =
+                KERNEL_BLOCK(physical) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
+    }
+    publish_tables(l2, table_bytes);
+    for (unsigned i = 0; i < l2_count; ++i) {
+        uint64_t descriptor = (uintptr_t)l2[i] | APP_PTE_TABLE;
+        space.root[root_slot + i] = descriptor;
+        kernel_root[root_slot + i] = descriptor | (UINT64_C(1) << 61);
+    }
+    publish_tables(space.root + root_slot, l2_count * sizeof(*space.root));
+    publish_tables(kernel_root + root_slot, l2_count * sizeof(*kernel_root));
+    __asm__ volatile("isb" ::: "memory");
+    return 1;
+}
+
 unsigned os_large_count(void) { return slot_count; }
 const struct large_slot *os_large_slot(unsigned index) { return index < slot_count ? &slots[index] : 0; }
 const struct app_space *os_large_space(void) { return admitted ? &space : 0; }
@@ -271,8 +320,7 @@ int os_large_prepare(void)
     static uint64_t base_l1[512], base_l2[512];
     os_kernel_l1_head(base_l1);
     os_kernel_l2_slot1(base_l2);
-    /* Every application takes its published result record from the ledger, and its main stack too, with a guard block
-     * below. */
+    /* The application's regions and published result record come from the ledger. */
     if (!ledger_prepare()) return large_failed(3);
     os_kernel_l1_head(base_l1);
     os_kernel_l2_slot1(base_l2);
@@ -293,21 +341,6 @@ int os_large_prepare(void)
         unsigned outputs = 0;
         const struct ss_output_fact *out = os_session_outputs(&outputs);
         for (unsigned i = 0; i < outputs; ++i) memset((void *)(uintptr_t)out[i].address, 0, (size_t)out[i].bytes);
-    }
-    /* The main stack: a 2 MiB block that the guard owner holds below it, so that an overflow is an EL0 fault in memory
-     * no space maps. The stack is at the bottom of its own block, whose size bounds the stack the init hook may ask for
-     * (ss_main_task), which runs after the tables are built. In an image without an application, or where no extent is
-     * free, the static stack stays. */
-    if (ss_application.main) {
-        uint64_t base, bytes;
-        if (region_take(0, APP_REGION_GUARD_OWNER, 2 * APP_REGION_BLOCK, 0, &base, &bytes) == 0) {
-            (void)region_give(0, APP_REGION_GUARD_OWNER, base);
-            if (region_take_at(APP_REGION_GUARD_OWNER, base, APP_REGION_BLOCK, 0) == 0 &&
-                region_take_at(owner_asid, base + APP_REGION_BLOCK, APP_REGION_BLOCK, APP_REGION_READ | APP_REGION_WRITE) == 0)
-                main_stack = (void *)(uintptr_t)(base + APP_REGION_BLOCK);
-            else
-                (void)region_give(0, APP_REGION_GUARD_OWNER, base);     /* give back what the pair took */
-        }
     }
     arena = (struct app_table_arena){arena_pages, (uintptr_t)arena_pages, APP_SPACE_PAGES, 0};
     /* Device admission may have converted chunks since the first snapshot. */

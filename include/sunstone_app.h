@@ -90,7 +90,7 @@ struct ss_grant {
 /* Optional fixed composition of two trusted GPU applications. The immutable
  * image defines ss_gpu_share to consent to one shared program and the owner's
  * GPU memory. The peer's task, named name, at priority (at most the main
- * task's) with a stack of stack_bytes (1024 to OS_GPU_PEER_STACK_BYTES, a
+ * task's) with a stack of stack_bytes (at least 1024 bytes and a
  * multiple of 16), receives a GPU-only grant on the first worker core of the
  * owner and runs in the owner's address space, so it reaches the memory the
  * owner's leases name (gpu_queue_context_join). Both applications can address
@@ -508,8 +508,9 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
  * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with
  * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
  * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
- * unless the check ran. stack_bytes is a multiple of 8 from 4096 to 2 MiB, the block the OS maps above an unmapped
- * guard block. In a session with an NPU queue a main task on Cortex-A55 cores runs on the queue's core (ss_grant()->npu_core).
+ * unless the check ran. stack_bytes is a multiple of 8 and at least 4096 bytes. Admission allocates the stack from free
+ * memory and maps it above a guard page. In a session with an NPU queue a main task on Cortex-A55 cores runs on the
+ * queue's core (ss_grant()->npu_core).
  * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
  * start. */
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);

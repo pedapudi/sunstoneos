@@ -1228,13 +1228,13 @@ def main():
     c.failed_with('APPLICATION', 0xe24)
     c.require(int(c.failure['value'], 16) == address + size, 'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
-    # Admission takes the thermal reading table's block (0x50000000) first, then the result record's (0x50200000,
-    # os_result_memory in apps/os/application.c), then the guard block and the stack above it.
+    # The main stack's virtual span starts above installed DRAM and leaves its first page unmapped.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     guard = int(c.failure['value'], 16)
-    c.require(0x50400000 <= guard < 0x50600000, 'the overflow faulted at %#x, not in the guard block 0x50400000..0x50600000' % guard)
+    c.require(0x40000000 <= guard < 0x40001000, 'FAR low word %#x is outside the stack guard page' % guard)
+    c = run_case('main-stack-exceeds-one-block', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G')
+    c.clean()
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main

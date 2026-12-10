@@ -69,28 +69,14 @@ _start:
     mrs x0, sp_el0
     tst x0, #15
     b.ne .Lsp_violation
-    // A task stack lies in image RAM or in the upper memory that the OS maps for its application (0x48000000 to the end
-    // of the installed 12 GiB, 0x340000000, but not the hole 0x79000000..0x80000000), where the main stack comes from the
-    // ledger with a guard block below it. The ledger takes the smallest gap, which can lie beside a region above 2 GiB.
-    ldr x1, =__ram_start
-    cmp x0, x1
-    b.lo .Lsp_violation
-    ldr x1, =__exception_stacks
-    cmp x0, x1
-    b.lo 1f
-    movz x1, #0x4800, lsl #16
-    cmp x0, x1
-    b.lo .Lsp_violation
-    movz x1, #0x7900, lsl #16
-    cmp x0, x1
-    b.lo 1f
-    movz x1, #0x8000, lsl #16
-    cmp x0, x1
-    b.lo .Lsp_violation
-    movz x1, #0x4000, lsl #16
-    movk x1, #0x3, lsl #32
-    cmp x0, x1
-    b.hs .Lsp_violation
+    // A context save needs write access below SP in the interrupted space.
+    sub x0, x0, #16
+    mrs x1, par_el1
+    at s1e1w, x0
+    isb
+    mrs x0, par_el1
+    msr par_el1, x1
+    tbnz x0, #0, .Lsp_violation
 1:  ldp x0, x1, [sp], #16
 .endm
 
@@ -119,12 +105,14 @@ irq_entry:
 .Lsp_violation:
     bl qemu_os_sp_violation
 synchronous_exception:
-    check_task_sp
     stp x0, x1, [sp, #-16]!
     mrs x0, esr_el1
     lsr x0, x0, #26
     cmp x0, #0x15
     b.ne .Lexception
+    ldp x0, x1, [sp], #16
+    check_task_sp
+    stp x0, x1, [sp, #-16]!
     mrs x0, esr_el1
     and x0, x0, #0xffff
     cmp x0, #119
