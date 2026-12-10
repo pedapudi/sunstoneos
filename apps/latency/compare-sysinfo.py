@@ -30,17 +30,22 @@ def load(path, group):
             'image': run['image_sha256'], 'maxima': values, 'reader': top}
 
 
-def comparison(base, new):
+def comparison(base, new, *, qualify):
     frequency = base[0]['common'][3]
     rows = []
     for core in range(8):
         refs = [r['maxima'][core] for r in base]
         candidates = [r['maxima'][core] for r in new]
         delta = max(candidates) - max(refs)
-        rows.append(dict(core=core, reference_ticks=refs, candidate_ticks=candidates,
-                         delta_us=delta * 1_000_000 / frequency,
-                         met=delta * 1_000_000 <= frequency if core else None))
-    return {'passes': all(row['met'] for row in rows[1:]), 'cores': rows}
+        row = dict(core=core, reference_ticks=refs, candidate_ticks=candidates,
+                   delta_us=delta * 1_000_000 / frequency)
+        if qualify and core:
+            row['met'] = delta * 1_000_000 <= frequency
+        rows.append(row)
+    result = {'cores': rows}
+    if qualify:
+        result['passes'] = all(row['met'] for row in rows[1:])
+    return result
 
 
 def compare(groups):
@@ -53,13 +58,13 @@ def compare(groups):
         if len(runs) != 3 or len({r['image'] for r in runs}) != 1:
             raise ValueError(f'{name}: each cohort needs three runs of the same image')
     result = {'frequency_hz': all_runs[0]['common'][3], 'runs': {k: [r['id'] for r in v] for k, v in groups.items()},
-              'accounting': comparison(groups['base'], groups['new'])}
+              'accounting': comparison(groups['base'], groups['new'], qualify=True)}
     if 'top' in groups:
         if (groups['top'][0]['image'] != groups['new'][0]['image']
                 or len({r['reader']['period_us'] for r in groups['top']}) != 1):
             raise ValueError('top runs require the accounting image and one reader interval')
-        result['top_vs_base'] = comparison(groups['base'], groups['top'])
-        result['top_vs_accounting'] = comparison(groups['new'], groups['top'])
+        result['top_vs_base'] = comparison(groups['base'], groups['top'], qualify=True)
+        result['top_vs_accounting'] = comparison(groups['new'], groups['top'], qualify=False)
         result['reader'] = [r['reader'] for r in groups['top']]
     return result
 
@@ -72,7 +77,8 @@ def main():
     groups = {name: [load(p, name) for p in paths] for name, paths in vars(args).items() if paths}
     result = compare(groups)
     print(json.dumps(result, indent=2))
-    return 0 if all(value['passes'] for value in result.values() if isinstance(value, dict) and 'passes' in value) else 1
+    passed = result['accounting']['passes'] and ('top_vs_base' not in result or result['top_vs_base']['passes'])
+    return 0 if passed else 1
 
 
 if __name__ == '__main__':

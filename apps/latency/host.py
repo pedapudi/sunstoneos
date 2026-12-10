@@ -1529,7 +1529,7 @@ def peel_top(payload):
     return payload[:-TOP_REPORT.size], TOP_REPORT.unpack_from(payload, len(payload) - TOP_REPORT.size)
 
 
-def decode_top(words, bounds, frequency):
+def decode_top(words, bounds, frequency, cores):
     (_, period, scans, first, last, end, elapsed, size, cpu, tasks, irqs, mask,
      idle_begin, idle_end, first_idle_at, last_idle_at) = words
     if not period:
@@ -1543,7 +1543,14 @@ def decode_top(words, bounds, frequency):
         raise ValueError('top did not sample every CPU twice or did not observe tasks and interrupts')
     if not first <= first_idle_at < last_idle_at <= end or not 0 <= idle_end - idle_begin <= last_idle_at - first_idle_at:
         raise ValueError('invalid CPU0 idle-time delta during top')
+    wakes = [sum(w['metric'] == 'wake_busy' and first <= w['ready'] <= w['running'] <= end
+                 for w in core['raw_wakes']) for core in cores]
+    if not all(wakes):
+        raise ValueError('top reader window did not overlap a busy wake on each measured core')
     return {'period_us': period, 'scans': scans, 'first_start': first, 'last_start': last,
+            'busy_start_to_first_scan_us': (first - bounds[0]) * 1e6 / frequency,
+            'last_scan_to_busy_end_us': (bounds[1] - end) * 1e6 / frequency,
+            'busy_wakes_in_reader_window_per_cpu': wakes,
             'last_end': end, 'rendered_bytes': size, 'cpu_rows_min': cpu,
             'task_rows_min': tasks, 'irq_rows_min': irqs, 'cpu_sampled_twice': mask,
             'mean_interval_us': (last - first) * 1e6 / (frequency * (scans - 1)),
@@ -1727,7 +1734,7 @@ def decode(payload, dma=False):
     result = {'quantile_method': QUANTILES, 'phase_attribution': 'named phases contain whole intervals; aggregate metrics and sites include gaps and crossings', 'model': False, 'frequency': frequency, 'elapsed_ticks': elapsed,
             'phase_bounds': dict(zip(PHASES, bounds)), 'core_mask': mask, 'stream_mask': stream_mask, 'timer_irq_core_mask': irq_mask, 'dma_jobs': dma_jobs, 'cores': cores}
     if top_tail is not None:
-        result['sysinfo_top'] = decode_top(top_tail, result['phase_bounds']['busy'], frequency)
+        result['sysinfo_top'] = decode_top(top_tail, result['phase_bounds']['busy'], frequency, cores)
     if scheduler_pmu_tail:
         if pmu_tail or control_tail or not scheduler_tail:
             raise ValueError('scheduler PMU report requires its exclusive traced CPU profile')
