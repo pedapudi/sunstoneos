@@ -2031,7 +2031,9 @@ time.sleep(600)
                         original_sleep(.01)
                     os.kill(os.getpid(),signal.SIGTERM)
                 return current
-            with patch.object(board.Queue,'runner_command',return_value=command),patch.object(board,'process_identity',side_effect=interrupt_registration):
+            with (patch.object(board.Queue, 'serve_pinned', board.Queue.serve),
+                  patch.object(board.Queue, 'runner_command', return_value=command),
+                  patch.object(board,'process_identity',side_effect=interrupt_registration)):
                 try:board.main(['--queue',str(shutdown.root),'serve'])
                 except SystemExit as error:assert error.code==143
                 else:raise AssertionError('daemon SIGTERM did not exit')
@@ -2064,7 +2066,9 @@ time.sleep(600)
                 original_sleep(seconds)
             helper=None
             try:
-                with patch.object(board.Queue,'runner_command',return_value=command),patch.object(board.time,'sleep',side_effect=orphan_shutdown):
+                with (patch.object(board.Queue, 'serve_pinned', board.Queue.serve),
+                      patch.object(board.Queue, 'runner_command', return_value=command),
+                      patch.object(board.time,'sleep',side_effect=orphan_shutdown)):
                     try:board.main(['--queue',str(orphan.root),'serve'])
                     except SystemExit as error:assert error.code==143
                     else:raise AssertionError('daemon SIGTERM did not exit')
