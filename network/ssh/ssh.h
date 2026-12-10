@@ -74,6 +74,10 @@ size_t ssh_cmd_read(struct ssh_cmd *cmd, void *data, size_t n);            /* St
 size_t ssh_cmd_readable(const struct ssh_cmd *cmd);
 bool ssh_cmd_input_ended(const struct ssh_cmd *cmd); /* The client sent EOF and every input byte was read. */
 bool ssh_cmd_interrupted(const struct ssh_cmd *cmd); /* Ctrl-C on a terminal, or the client's INT signal. */
+/* A running standalone command can handle terminal Ctrl-C or the SSH INT signal itself.
+ * Call this from step to opt in and consume a pending interrupt once. Lists, pipes, redirection,
+ * watch and disconnect still cancel the run. Raw channels carry literal bytes unchanged. */
+bool ssh_cmd_take_interrupt(struct ssh_cmd *cmd);
 int ssh_cmd_argc(const struct ssh_cmd *cmd);
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i);
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd);
