@@ -1,7 +1,7 @@
 # A network stack built around batches, shared rings and one bus owner
 
-Status: **proposed; nothing in this document is implemented.** Stage 0 (a measurement of the Wi-Fi chip) and stage 1
-(an interrupt-driven SDIO host) are in progress. The owner has two decisions open, listed in the last section.
+Status: **proposed; nothing in this document is implemented.** Stage 0, a measurement of the Wi-Fi chip, is done
+(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. The owner has two decisions open, listed in the last section.
 
 SunstoneOS is a general-purpose real-time operating system built on FreeRTOS SMP. It runs on the Allwinner A733 of the
 Orange Pi Zero 3W, which has six Cortex-A55 cores (numbered 0 to 5) and two Cortex-A76 cores (6 and 7). Its
@@ -187,9 +187,16 @@ This stack does the same.
    priority class has its own sequence numbers, identified by a *traffic identifier* (TID). The driver keeps a store
    of up to 64 frames per TID. A frame that arrives after a gap in its TID's sequence is copied into that store and
    released when the gap fills, or after `reorder_hold`. The vendor's driver does the same with a window of 64 and a
-   timeout of 50 ms (`vendor:aicwf_txrxif.h:193-194`). Without reordering, every resent frame makes the board send
-   duplicate TCP acknowledgements, which the peer reads as packet loss. Copying the frame means no receive buffer
-   stays in use after its pass.
+   timeout of 50 ms (`vendor:aicwf_txrxif.h:193-194`). The 802.11 standard requires the receiver of a block-ack
+   agreement to deliver each TID's frames in sequence order, and this chip's firmware does not reorder
+   ([radio data](../radio-data.md)), so the host must. Without reordering, every resent frame makes the board send
+   duplicate TCP acknowledgements, which the peer reads as packet loss, and a UDP application receives datagrams out
+   of order. Copying the frame means no receive buffer stays in use after its pass.
+
+   The store costs one sequence comparison per frame while frames arrive in order, and its memory is allocated only
+   at the first gap. It is sized for the worst case, because the rate of resent frames depends on the link. On a bench
+   link with no failed transmissions, 2 of 76,149 frames arrived out of order. A robot at the edge of coverage, moving,
+   or sharing the channel resends far more, and then every gap waits up to `reorder_hold`.
 4. A TCP or UDP packet for an open socket goes directly to the stack's own transport layer through a hash lookup on
    its addresses and ports. Everything else goes to lwIP's `ip4_input`.
 5. TCP verifies the checksum and copies the payload into the RX ring at the position its sequence number gives. Data
@@ -395,27 +402,34 @@ Each stage lands separately and is confirmed by a board measurement.
 
 | Stage | Change | Measurement that confirms it |
 | --- | --- | --- |
-| 0 | Driver-level chip test, with no IP stack: prebuilt frames sent as fast as the chip accepts them, a received flood counted and discarded, transmit confirmations requested, and a second access category | The parameters of section 9. If the ceilings are near today's rates, stages 1 and 2 reduce core 0 load and latency only, and stage 3 is justified by TCP quality and the application interface |
+| 0 (done) | Driver-level chip test, with no IP stack: prebuilt frames sent as fast as the chip accepts them, a received flood counted and discarded, transmit confirmations requested, and a second access category | The parameters of section 9. If the ceilings are near today's rates, stages 1 and 2 reduce core 0 load and latency only, and stage 3 is justified by TCP quality and the application interface |
 | 1 | SDIO host driven by interrupts; CMD52 waited for in place; the handler only notifies; read before write; receive status after every transfer | Two interrupts and two wakes per receive pass; every read starts within `hold` plus one transfer of its card interrupt; measured `c_pass` |
 | 2 | Still on FreeRTOS+TCP: frames queued by pointer (six transmit copies become four); socket requests batched; the next transfer started at the end of the current one; `Q` in place of the 16-frame cap and the back-off | Wakes per frame fall from about 1.4 to 2 divided by the frames per pass; core 0 time per frame against section 7; the host's share of latency from the timeline |
 | 3 | Host test harness for the new TCP and UDP; then the device interface, lwIP below the transport, kernel ring sockets and per-TID reordering; FreeRTOS+TCP removed | Throughput at least 90% of stage 0's ceilings in each direction; core 0 per frame within twice the model at the measured frames per pass; the camera stream's 99th-percentile latency with a forced loss of the last segment; almost no duplicate acknowledgements per frame resent on the air |
 | 4 | Application sockets over shared rings, with the POSIX and ring calls; the mimus application ported | Copies per frame on the application core from the CPU's performance counters; the worst wake latency on cores 1 to 7 at full network load within 1 µs of an idle network |
 | 5 | A second device, a USB network adapter | The adapter's line rate with no change above the device interface; core 0 load against section 3.6 |
 
-## 9. What stage 0 measures
+## 9. What stage 0 measured
 
-The design leaves the chip's properties as named parameters.
+The chip's properties are named parameters of the design. A driver-level test with no IP stack measured most of them
+on a bench link: 802.11ac at 80 MHz, MCS 9 throughout ([radio data](../radio-data.md)). A link at longer range or
+with interference has lower rates and more resent frames, so the values below are the chip's ceilings, not the
+operating conditions the design must handle.
 
-| Parameter | Meaning | What it decides |
-| --- | --- | --- |
-| `R_tx`, `R_rx` | Frames per second the chip sustains in each direction | The throughput ceiling, and whether stages 1 to 3 can raise throughput at all |
-| `n_rx` | Frames per receive transfer at full rate | Core 0 cost per frame (section 7) |
-| `burst`, `gap` | Frames freed per release, and time between releases | `Q`, and the latency floor the host cannot lower |
-| `Q` | Most frames from the host in the chip at once | Latency under load. It lies between 16, which cost no throughput at 74 Mbit/s, and 64, one A-MPDU; the chosen value is the smallest that loses no throughput |
-| `confirm` | Whether transmit confirmations for data frames arrive at air completion, and what they cost | Whether buffer release is learned from an event or from a timed reread of the count |
-| `ac` | Whether a frame in a higher access category passes queued best-effort frames | Whether socket priority sets the access category |
-| `bus_wake` | Time of the wake handshake after the bus interface sleeps | Latency on an idle link |
-| `reorder_hold` | Delay of a resent frame behind later frames of its burst | How long the reorder store waits for a gap to fill |
+| Parameter | Meaning | Measured | What it decides |
+| --- | --- | --- | --- |
+| `R_tx` | Frames per second the chip sends | 27,900 (335 Mbit/s) with no cap; 21,900 at a cap of 64; 16,900 at 16 | The send ceiling, about four times today's best upload, so the host is the limit |
+| `R_rx` | Frames per second the chip receives | About 30,000 (360 Mbit/s), 8 frames per read at the median | The receive ceiling |
+| `burst`, `gap` | Frames freed per release, and time between releases | 16 to 32 frames, 0.54 ms apart at the median | How quickly the host learns of free buffers |
+| `Q` | Most frames from the host in the chip at once | A cap of 16 costs 40% of the send rate and a cap of 64 costs 22%. Latency from the end of a transfer to arrival at the peer, p99: 32 ms at 16, 22 ms at 64, 29 ms with none | The trade between throughput and latency under load; set per link from these measurements |
+| `confirm` | Whether transmit confirmations for data frames arrive at air completion | Every one requested arrived, 1.1 to 1.4 ms after its transfer and before the peer received the frame | Buffer release can be learned from an event |
+| `ac` | Whether a higher access category passes queued best-effort frames | Barely: at full rate voice frames wait about as long as best-effort frames | Socket priority still sets the access category, for the access point's benefit, but the host's send order and `Q` carry control latency |
+| `reorder_hold` | Delay of a resent frame behind later frames of its burst | 0.15 and 0.19 ms on the bench link | Starts at the vendor's 50 ms bound until links with frequent resends are measured |
+| `bus_wake` | Time of the wake handshake after the bus interface sleeps | Not yet measured | Latency on an idle link |
+
+For about 5 s after each association the firmware sends single frames, about 420 a second, before it sets up its
+block-ack agreement. The host sends no command that controls this, and the vendor's driver sends none either. An
+application sees this once per association, and again after each roam to another access point.
 
 ## 10. Decisions for the owner
 
