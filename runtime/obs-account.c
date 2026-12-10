@@ -218,6 +218,7 @@ int ss_account_radio_task(struct ss_obs_reader *reader, const char **name, uint6
 static void task_release(void *ctx) { free(((struct ss_account_task *)ctx)->allocation); }
 struct ss_account_task *ss_account_task_create(const char *name)
 {
+    os_obs_drain_retired();
     size_t length = strlen(name);
     void *allocation = calloc(1, sizeof(struct ss_account_task) + 63 + length + 1);
     if (!allocation) return NULL;
