@@ -17,7 +17,7 @@ SOURCES = ('checks/gpu-queue-storage.c', 'drivers/gpu/pvr_compute_queue.c', 'dri
            'drivers/gpu/pvr_compute_context.c', 'drivers/gpu/pvr_compute_programs.c', 'drivers/gpu/pvr_gpu_vm.c',
            'platform/a733/gpu_queue.c', 'platform/a733/gpu_vm_memory.c', 'runtime/device_memory_pool.c',
            'kernel/umem/umem.c', 'runtime/memory.c')
-CHECK_INPUTS = list(SOURCES) + ['include/a733_gpu_queue.h', 'include/gpu_queue.h']
+CHECK_INPUTS = ['include/a733_gpu_queue.h', 'include/gpu_queue.h']
 
 
 def main():

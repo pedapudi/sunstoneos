@@ -8,9 +8,9 @@
 #include "a733_fault.h"
 #include "a733_gpu_backend.h"
 #include "a733_gpu_queue.h"
+struct umem *os_large_umem(void);
 #ifdef SUNSTONE_GPU_RENDER
 #include "a733_gpu_render.h"
-struct umem *os_large_umem(void);
 #endif
 #include "owner-memory.h"
 #include "application.h"
@@ -181,10 +181,12 @@ static int gpu_start_body(unsigned core)
         os_perf_boot_mode()==A733_PERF_LOW ? A733_GPU_LOW_HZ : A733_GPU_CORE_HZ))return start_refused(8);
     if(!a733_gpu_reserved_prepare(&gpu.firmware,OS_GPU_FIRMWARE_OWNER,gpu_firmware,
         (size_t)(gpu_firmware_end-gpu_firmware),400000000))return start_refused(9);
+    gpu.session.ledger=os_large_umem();
+    if(!gpu.session.ledger)return start_refused(10);
     if(!(gpu.component=a733_gpu_queue_prepare(&gpu.session,&gpu.firmware,&gpu.service,OS_GPU_SESSION_OWNER,
                                             os_large_gpu_lease)))return start_refused(10);
 #ifdef SUNSTONE_GPU_RENDER
-    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER,os_large_umem()))
+    if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER,gpu.session.ledger))
         return start_refused(15);
 #endif
     if(!a733_gpu_backend_bind(&gpu.backend,&gpu.service,&gpu.firmware.config,&gpu.firmware.memory,&gpu.power,
