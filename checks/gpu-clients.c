@@ -31,7 +31,7 @@ int aarch64_device_translate_el0(uintptr_t address,int write,struct aarch64_tran
 int pvr_compute_fast_submit(struct pvr_compute_queue *queue,unsigned slot,const struct gpu_queue_job *job,uint32_t *serial)
 {(void)queue;(void)slot;(void)job;(void)serial;assert(!"queued path used fast submission");return -1;}
 int pvr_compute_fast_submit_batch(struct pvr_compute_queue *queue,unsigned slot,const struct gpu_queue_job *jobs,
-    unsigned count,uint32_t *fences,uint32_t *accepted)
+    unsigned count,struct gpu_queue_fence *fences,uint32_t *accepted)
 {(void)queue;(void)slot;(void)jobs;(void)count;(void)fences;(void)accepted;assert(!"queued path used fast batch submission");return -1;}
 int pvr_compute_fast_collect(struct pvr_compute_queue *queue,unsigned slot,uint32_t serial,uint32_t sequence,
     struct gpu_queue_record *out)

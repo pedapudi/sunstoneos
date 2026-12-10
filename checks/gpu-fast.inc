@@ -6,7 +6,7 @@ struct fast_model_job {
     unsigned char snapshot[PVR_COMPUTE_FAST_STRIDE];
     uint64_t doorbell;
 };
-static struct fast_model_job fast_jobs[PVR_COMPUTE_FAST_DEPTH];
+static struct fast_model_job fast_jobs[FAST_MODEL_JOBS];
 static atomic_uint fast_produced,fast_consumed;
 static atomic_uint fast_unlock_request;
 static unsigned fast_recovery_contention;
@@ -43,10 +43,10 @@ static int fast_kick(void *ctx,unsigned offset,unsigned value,unsigned char *com
     uint64_t cdm=word(ring+80,8);
     configASSERT(cdm>=compute->job_gpu+PVR_COMPUTE_QUEUE_CDM);
     uint64_t slot=cdm-compute->job_gpu-PVR_COMPUTE_QUEUE_CDM;
-    configASSERT(!(slot%PVR_COMPUTE_FAST_STRIDE) && slot<PVR_COMPUTE_FAST_DEPTH*PVR_COMPUTE_FAST_STRIDE);
+    configASSERT(!(slot%PVR_COMPUTE_FAST_STRIDE) && slot<compute->fast.capacity*PVR_COMPUTE_FAST_STRIDE);
     unsigned produced=atomic_load(&fast_produced);
-    configASSERT(produced-atomic_load(&fast_consumed)<PVR_COMPUTE_FAST_DEPTH && serial==produced+1);
-    struct fast_model_job *j=&fast_jobs[produced%PVR_COMPUTE_FAST_DEPTH];
+    configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS && serial==produced+1);
+    struct fast_model_job *j=&fast_jobs[produced%FAST_MODEL_JOBS];
     *j=(struct fast_model_job){.serial=serial,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
         .page=compute->job_cpu+slot,.doorbell=now_us()};
     memcpy(j->snapshot,j->page,sizeof(j->snapshot));
@@ -64,7 +64,7 @@ static void fast_model(void *unused)
         }
         unsigned consumed=atomic_load_explicit(&fast_consumed,memory_order_relaxed);
         if (consumed==atomic_load_explicit(&fast_produced,memory_order_acquire)) continue;
-        struct fast_model_job *j=&fast_jobs[consumed%PVR_COMPUTE_FAST_DEPTH];
+        struct fast_model_job *j=&fast_jobs[consumed%FAST_MODEL_JOBS];
         /* Model firmware command acquisition 3 us after the doorbell. Old
          * read offsets remain visible until that acquisition completes. */
         while (now_us()<j->doorbell+3) {}
@@ -102,7 +102,7 @@ static struct gpu_queue_job fast_job(unsigned sequence,unsigned slot)
 }
 static void fast_cases(unsigned c)
 {
-    configASSERT(c>=54 && c<=68 && level()==0);
+    configASSERT(((c>=54 && c<=68) || c==77) && level()==0);
     while (service.irq_masked) vTaskDelay(1);
     if (c==56 || c==58) vTaskPrioritySet(NULL,5);
     else if (c!=66 && c!=68) vTaskSuspend(service.worker);
@@ -125,6 +125,39 @@ static void fast_cases(unsigned c)
         platform_puts("; idle direct queue faults at the forced-idle limit after the HOLD reply\n");platform_exit(0);
     }
 #endif
+    if (c == 77) {
+        struct gpu_queue_job jobs[FAST_MODEL_JOBS];
+        struct gpu_queue_fence fences[FAST_MODEL_JOBS];
+        configASSERT(compute->fast.capacity == FAST_MODEL_JOBS &&
+            session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * PVR_COMPUTE_FAST_STRIDE);
+        for (unsigned i = 0; i < FAST_MODEL_JOBS; ++i) jobs[i] = fast_job(i + 1, i);
+        unsigned retained = 0;
+        const uint64_t deadline = now_us() + 1000000;
+        /* The firmware can consume commands while the application retains
+         * the records. A partial batch may reflect CCCB space rather than
+         * the host's retention capacity. */
+        while (retained < FAST_MODEL_JOBS) {
+            uint32_t accepted = 0;
+            int result = gpu_queue_submit_batch(context, jobs + retained, FAST_MODEL_JOBS - retained,
+                fences + retained, &accepted);
+            configASSERT((result == GPU_QUEUE_OK || result == GPU_QUEUE_BUSY) && now_us() < deadline);
+            retained += accepted;
+        }
+        struct gpu_queue_job more = fast_job(FAST_MODEL_JOBS + 1, FAST_MODEL_JOBS);
+        configASSERT(gpu_queue_submit(context, &more) == GPU_QUEUE_BUSY && compute->fast.used == FAST_MODEL_JOBS);
+        for (unsigned i = FAST_MODEL_JOBS; i-- > 0;) {
+            struct gpu_queue_record record;
+            configASSERT(gpu_queue_wait_fence(fences[i], &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == i + 1);
+        }
+        configASSERT(gpu_queue_submit(context, &more) == GPU_QUEUE_OK);
+        struct gpu_queue_record record;
+        configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+            record.sequence == FAST_MODEL_JOBS + 1 && !compute->fast.used);
+        platform_puts("PASS GPU queue case ");platform_hex(c);
+        platform_puts("; nine retained jobs span two payload pages and collect in reverse order\n");
+        platform_exit(0);
+    }
     if (c==64) {
         uint32_t previous=service.queue.host_write,read=(previous+1)&127;
         set((uint32_t *)(resource(0)+128),read);
@@ -262,7 +295,7 @@ static void fast_cases(unsigned c)
         if (c==62) {
             configASSERT(compute->job_gpu==A733_GPU_QUEUE_JOB_GPU+64 &&
                 compute->job_cpu==(unsigned char *)compute->firmware[5].storage.cpu+64 &&
-                A733_GPU_QUEUE_JOB_BYTES<=A733_GPU_QUEUE_JOB_PAGES*4096u);
+                64 + compute->fast.capacity * PVR_COMPUTE_FAST_STRIDE <= session.job_bytes);
             const unsigned char *root=(const unsigned char *)session.table_extent.cpu;
             uint64_t directory=(word(root+(A733_GPU_QUEUE_JOB_GPU>>30)*4,4)&~UINT64_C(15))<<8;
             const unsigned char *dir=root+(directory-session.table_extent.physical);

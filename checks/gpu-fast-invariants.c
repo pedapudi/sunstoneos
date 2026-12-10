@@ -80,7 +80,9 @@ static _Alignas(64) unsigned char kccb_rets[PVR_CCB_HOST_SLOTS * 4];
 static _Alignas(64) unsigned char cccb_ctrl[PVR_CCCB_CONTROL_BYTES];
 static _Alignas(64) unsigned char cccb_ring[4096];
 static _Alignas(64) uint32_t timeline_word;
-static _Alignas(64) unsigned char job_slots[PVR_COMPUTE_FAST_DEPTH * PVR_COMPUTE_FAST_STRIDE];
+enum { JOBS = 9 };
+static struct pvr_compute_fast_entry entries[JOBS];
+static _Alignas(64) unsigned char job_slots[JOBS * PVR_COMPUTE_FAST_STRIDE];
 static _Alignas(64) unsigned char lease_buf[4096];
 
 static int mock_now_cb(void *ctx, uint64_t *out) { (void)ctx; *out = mock_now; return 1; }
@@ -117,6 +119,7 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     memset(cccb_ctrl, 0, sizeof(cccb_ctrl));
     memset(cccb_ring, 0, sizeof(cccb_ring));
     memset(job_slots, 0, sizeof(job_slots));
+    memset(entries, 0, sizeof(entries));
     timeline_word = 0;
     worker_wakes = client_wakes = cccb_control_reads = cache_cleans = doorbells = 0;
     mock_now = 1000;
@@ -147,6 +150,8 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     q.lease_count = 1;
     q.lease[0] = (struct gpu_queue_lease_info){(uintptr_t)lease_buf, sizeof(lease_buf),
         SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE, 0};
+    q.fast.entry = entries;
+    q.fast.capacity = JOBS;
     q.job_cpu = job_slots;
     q.job_gpu = UINT64_C(0xda00010000);
     q.firmware[5].storage.cpu = &timeline_word;
@@ -199,10 +204,10 @@ int main(void)
     atomic_store(&q.fast.armed_deadline, 101000); /* worker armed for job 1's deadline */
     mock_now = 1050;
     struct gpu_queue_job batch[3] = {make_job(2, 64), make_job(3, 128), make_job(4, 192)};
-    uint32_t fences[3] = {0};
+    struct gpu_queue_fence fences[3] = {0};
     uint32_t accepted = 0;
     assert(pvr_compute_fast_submit_batch(&q, 0, batch, 3, fences, &accepted) == GPU_QUEUE_OK);
-    assert(accepted == 3 && fences[0] == 2 && fences[1] == 3 && fences[2] == 4);
+    assert(accepted == 3 && fences[0].serial == 2 && fences[1].serial == 3 && fences[2].serial == 4);
     assert(worker_wakes == 1 && "later deadlines must not wake already-armed worker");
     assert(doorbells == 4);
 

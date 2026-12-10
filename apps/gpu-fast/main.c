@@ -67,8 +67,9 @@ void gpu_fast_main(const struct ss_grant *grant)
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
     struct bench_result result={.magic=input.magic,.version=2,.payload_cache=input.payload_cache,
         .jobs=input.jobs,.frequency=(uint32_t)frequency};
+    enum { BATCH_JOBS = 4 }; /* Four-way pipeline used by the timing workload. */
     const struct gpu_queue_context_config config={.job_us=200000,.program=&gpu_queue_program,
-        .lease_count=2,.lease={{.address=(uintptr_t)out},{.address=(uintptr_t)in}},
+        .outstanding_jobs=BATCH_JOBS,.lease_count=2,.lease={{.address=(uintptr_t)out},{.address=(uintptr_t)in}},
         .payload_cache=input.payload_cache};
     struct gpu_queue_context context;
     struct gpu_queue_lease_info leases[2];
@@ -111,17 +112,17 @@ void gpu_fast_main(const struct ss_grant *grant)
         if (result.irq_samples) distribution(irq,result.irq_samples,result.irq_wait);
         if (wake_samples) distribution(wake,wake_samples,result.wake);
         result.irq_samples|=wake_samples<<16;
-        struct gpu_queue_job jobs[GPU_QUEUE_DEPTH];
-        struct gpu_queue_fence fences[GPU_QUEUE_DEPTH];
-        for (unsigned i=0;i<GPU_QUEUE_DEPTH;++i) {jobs[i]=job;jobs[i].sequence=++sequence;}
+        struct gpu_queue_job jobs[BATCH_JOBS];
+        struct gpu_queue_fence fences[BATCH_JOBS];
+        for (unsigned i=0;i<BATCH_JOBS;++i) {jobs[i]=job;jobs[i].sequence=++sequence;}
         uint32_t accepted=0;
         uint64_t began=counter(),submission=began;
-        if (gpu_queue_submit_batch(context,jobs,GPU_QUEUE_DEPTH,fences,&accepted)!=GPU_QUEUE_OK || accepted!=GPU_QUEUE_DEPTH) ss_fail(7);
+        if (gpu_queue_submit_batch(context,jobs,BATCH_JOBS,fences,&accepted)!=GPU_QUEUE_OK || accepted!=BATCH_JOBS) ss_fail(7);
         uint64_t cpu=counter()-submission;
         result.depth=accepted;
         for (unsigned i=0;i<input.jobs;++i) {
             if (gpu_queue_wait(context,&record,GPU_QUEUE_WAIT_FOREVER)!=GPU_QUEUE_OK || record.sequence!=WARMUP+SAMPLES+i+1) ss_fail(8);
-            if (i+GPU_QUEUE_DEPTH<input.jobs) {
+            if (i+BATCH_JOBS<input.jobs) {
                 job.sequence=++sequence;
                 submission=counter();
                 int r=gpu_queue_submit(context,&job);

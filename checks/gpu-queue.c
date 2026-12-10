@@ -76,6 +76,7 @@ static int fast_kick(void *,unsigned,unsigned,unsigned char *);
 static void fast_model(void *);
 static void fast_cases(unsigned);
 static void fast_peer(void);
+enum { FAST_MODEL_JOBS = 9 };
 static struct gpu_queue_job fast_job(unsigned,unsigned);
 
 /* GPU and firmware model state. */
@@ -238,7 +239,7 @@ static int kick(void *ctx, uint32_t off, uint32_t value)
 {
     unsigned next = (unsigned)word(resource(0), 4), slot = (next - 1) & 127;
     unsigned char *command = resource(1) + slot * 88;
-    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75) && word(command,4)==(PVR_CCB_MAGIC|101u)) return fast_kick(ctx,off,value,command);
+    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77) && word(command,4)==(PVR_CCB_MAGIC|101u)) return fast_kick(ctx,off,value,command);
 #ifdef PVR_GPU_PERFORMANCE
     if(perf_kick(ctx,next,slot,command))return 1;
 #endif
@@ -278,7 +279,7 @@ static const int8_t *weights_cpu(uint64_t gpu)
 { return (const int8_t *)(uintptr_t)gpu; }
 static void model(void *unused)
 {
-    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75)) fast_model(unused);
+    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77)) fast_model(unused);
     (void)unused;
     for (;;) {
         while (__atomic_load_n(&kicked, __ATOMIC_ACQUIRE) == run) {}
@@ -571,7 +572,7 @@ int __real_aarch64_device_cache(enum aarch64_cache_op, uintptr_t, size_t);
 int __wrap_aarch64_device_cache(enum aarch64_cache_op op, uintptr_t address, size_t bytes)
 {
     ++cache_calls; cache_lines += (bytes + 63) / 64;
-    if (compute && compute->job_cpu && address<(uintptr_t)compute->job_cpu+PVR_COMPUTE_FAST_DEPTH*PVR_COMPUTE_FAST_STRIDE &&
+    if (compute && compute->job_cpu && address<(uintptr_t)compute->job_cpu+compute->fast.capacity*PVR_COMPUTE_FAST_STRIDE &&
         address+bytes>(uintptr_t)compute->job_cpu) ++payload_cache_calls;
     if (address>=FIXTURE_INPUT && address<FIXTURE_INPUT+(12u<<20)) ++dirty_input_cache_calls;
     if (fail_reopen_cache && service.epoch == 2) { fail_reopen_cache = 0; return 0; }
@@ -673,8 +674,8 @@ static void shared_mapping_flags(void)
                 configASSERT(m->flags==expected);++found;++leases;
             }
             configASSERT(found==1);
-        }else if(m->address>=A733_GPU_QUEUE_JOB_GPU && m->address<A733_GPU_QUEUE_JOB_GPU+A733_GPU_QUEUE_JOB_PAGES*4096u){
-            configASSERT(m->flags==(PVR_GPU_VM_READ_ONLY|PVR_GPU_VM_SLC_BYPASS));++job;
+        }else if(m->address==A733_GPU_QUEUE_JOB_GPU){
+            configASSERT(m->bytes==session.job_bytes && m->flags==(PVR_GPU_VM_READ_ONLY|PVR_GPU_VM_SLC_BYPASS));++job;
         }else if(m->address>=A733_GPU_QUEUE_PROGRAM_GPU && m->address<A733_GPU_QUEUE_PROGRAM_GPU+8192){
             configASSERT(m->flags==PVR_GPU_VM_READ_ONLY);++programs;
         }else{
@@ -689,7 +690,7 @@ static void shared_mapping_flags(void)
             configASSERT(found==1);
         }
     }
-    configASSERT(leases==compute->lease_count && job==A733_GPU_QUEUE_JOB_PAGES && programs && state);
+    configASSERT(leases==compute->lease_count && job==1 && programs && state);
     metric("shared-mapping-leases",leases);metric("shared-mapping-state-pages",state);
 }
 /* No accepted CREATE has run here. These calls execute the worker's actual
@@ -698,7 +699,6 @@ static void worker_program_bounds(struct gpu_queue_context_config *creation,
                                   struct gpu_queue_program *boundary)
 {
     static struct a733_gpu_queue owner_before;
-    static unsigned char payload_before[A733_GPU_QUEUE_PAYLOAD_PAGES*4096u];
     static struct device_memory_pool wb_before,nc_before;
     const uintptr_t begin=(uintptr_t)__start_sunstone_gpu_program,end=(uintptr_t)__stop_sunstone_gpu_program;
     configASSERT(end>=begin+4 && !(begin&3) && !(end&3));
@@ -708,9 +708,8 @@ static void worker_program_bounds(struct gpu_queue_context_config *creation,
         {begin-4,4},{end,4},{end-4,8},{UINTPTR_MAX-3,8}
     };
     struct device_memory_pool *wb=a733_memory_reservations_init(),*nc=a733_memory_uncached_init();
-    configASSERT(session.payload_extent.bytes==sizeof(payload_before) && !session.table_lease.generation);
+    configASSERT(!session.payload_lease.generation && !session.firmware_lease.generation && !session.table_lease.generation);
     memcpy(&owner_before,&session,sizeof(session));
-    memcpy(payload_before,(const void *)session.payload_extent.cpu,sizeof(payload_before));
     memcpy(&wb_before,wb,sizeof(wb_before));memcpy(&nc_before,nc,sizeof(nc_before));
     uint64_t cache_before=cache_calls,translations_before=translations;
     unsigned callbacks_before=calls;
@@ -720,7 +719,6 @@ static void worker_program_bounds(struct gpu_queue_context_config *creation,
         candidate.code=(const uint32_t *)invalid[i].code;candidate.code_bytes=invalid[i].bytes;
         configASSERT(!pvr_compute_queue_create(compute,&bad));
         configASSERT(!memcmp(&owner_before,&session,sizeof(session)) &&
-            !memcmp(payload_before,(const void *)session.payload_extent.cpu,sizeof(payload_before)) &&
             !memcmp(&wb_before,wb,sizeof(wb_before)) && !memcmp(&nc_before,nc,sizeof(nc_before)));
         configASSERT(cache_calls==cache_before && translations==translations_before && calls==callbacks_before &&
             service.phase==PVR_GPU_SERVICE_COLD && !service.epoch && !enabled && !running && !kick_step_count);
@@ -738,6 +736,9 @@ static void client(void *unused)
     if(c==72)failure_return_client(c);
 #endif
     struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52?200000:1000000,.program=&program,.lease_count=4};
+    if (c>=53 && c<=68) creation.outstanding_jobs=4;
+    if (c==77) creation.outstanding_jobs=FAST_MODEL_JOBS;
+    if (c==78) creation.outstanding_jobs=A733_GPU_QUEUE_JOB_WINDOW/PVR_COMPUTE_FAST_STRIDE+1;
     if (c==55) creation.priority=GPU_QUEUE_PRIORITY_HIGH;
     if (c==56) creation.job_us=2000;
     if (c==62) creation.payload_cache=GPU_QUEUE_PAYLOAD_UNCACHED;
@@ -750,10 +751,17 @@ static void client(void *unused)
     if(c==38)worker_program_bounds(&creation,&boundary);
     if(c==24)fail_reopen_post=1;
     int created=gpu_queue_context_create(&creation,gpu_queue_slow?60000:3000,&context,leases);
+    if (c==78) {
+        configASSERT(created==GPU_QUEUE_REFUSED && !compute->fast.capacity && !session.payload_lease.generation &&
+            !session.firmware_lease.generation && !enabled && !running && !kick_step_count);
+        platform_puts("PASS GPU queue case ");platform_hex(c);
+        platform_puts("; a declaration beyond the PDS aperture is refused before storage or device access\n");
+        platform_exit(0);
+    }
     if(c>=34 && c<=36){
         configASSERT(created==GPU_QUEUE_REFUSED && service.phase==PVR_GPU_SERVICE_COLD && !service.epoch &&
             !enabled && !running && !kick_step_count && !session.table_lease.generation && !session.requirements.table_pages);
-        configASSERT(session.payload_lease.generation && session.firmware_lease.generation);
+        configASSERT(!session.payload_lease.generation && !session.firmware_lease.generation);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; a lease that names no allocation, more than it holds or memory without GPU access is refused before GPU access\n");platform_exit(0);
     }
@@ -831,7 +839,7 @@ static void client(void *unused)
     if(c>=31)return_client();
 #endif
     if(c==38){
-        configASSERT(*(const uint32_t *)(session.payload_extent.cpu+4096)==*boundary.code && grid_job(0));
+        configASSERT(*(const uint32_t *)(session.payload_extent.cpu+session.program_offset)==*boundary.code && grid_job(0));
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; invalid worker code extents preserve memory, final immutable word creates and runs\n");platform_exit(0);
     }
@@ -1107,7 +1115,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 75);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 78 && gpu_queue_case != 76);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();
@@ -1135,8 +1143,8 @@ void kernel_main(void)
     config.stop = (struct pvr_gpu_stop_ops){boundary_now, read_reg, write_reg, sync_write, sync_read, isolate, NULL};
     config.enable = enable; config.context = &config; config.compute_mode = mode;
     config.irq = (struct pvr_gpu_service_irq_ops){mask, rearm};
-    if (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75)) {config.job_irq_ack=job_irq_ack;config.job_now=job_now;}
-    if (gpu_queue_case>=63 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75)) config.job_kick=job_kick;
+    if (gpu_queue_case==53 || (gpu_queue_case>=54 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77||gpu_queue_case==78))) {config.job_irq_ack=job_irq_ack;config.job_now=job_now;}
+    if (gpu_queue_case>=63 && (gpu_queue_case<=68||gpu_queue_case==73||gpu_queue_case==75||gpu_queue_case==77)) config.job_kick=job_kick;
     if(gpu_queue_case>=41) {
         config.recovery_begin=recovery_admit;
         config.stop.read=recovery_read;config.stop.isolate=recovery_isolate;

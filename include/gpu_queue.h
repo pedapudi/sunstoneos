@@ -5,7 +5,7 @@
  *
  * An application creates one context with one program and up to
  * GPU_QUEUE_LEASES leases of memory it owns. The native path retains
- * up to GPU_QUEUE_DEPTH jobs across all clients and returns one completion
+ * the declared number of outstanding jobs across all clients and returns one completion
  * record per job. A job binds leased ranges in place, gives
  * a grid of workgroups and a small argument block, and carries the
  * application's sequence number. The queue copies the job description, never
@@ -37,9 +37,6 @@ extern "C" {
 #ifndef GPU_QUEUE_CLIENTS
 #define GPU_QUEUE_CLIENTS 2u      /* caller tasks that own a job slot and a completion queue */
 #endif
-#ifndef GPU_QUEUE_DEPTH
-#define GPU_QUEUE_DEPTH 4u        /* jobs retained across all clients */
-#endif
 #ifndef GPU_QUEUE_LEASES
 #define GPU_QUEUE_LEASES 4u       /* leases of granted regions per context */
 #endif
@@ -62,7 +59,7 @@ extern "C" {
  * pages), not a free parameter. */
 #define GPU_QUEUE_PROGRAM_PAGES 2u
 #define GPU_QUEUE_PROGRAM_BYTES (GPU_QUEUE_PROGRAM_PAGES * 4096u - 64u)
-GPU_QUEUE_STATIC_ASSERT(GPU_QUEUE_CLIENTS >= 1 && GPU_QUEUE_DEPTH >= 1 && GPU_QUEUE_LEASES >= 1 &&
+GPU_QUEUE_STATIC_ASSERT(GPU_QUEUE_CLIENTS >= 1 && GPU_QUEUE_LEASES >= 1 &&
     GPU_QUEUE_BINDINGS >= 1 && GPU_QUEUE_ARGUMENT_BYTES % 4 == 0, "GPU queue capacities");
 /* A binding and a lease index are 16-bit fields of the job record; the
  * argument and binding counts are 16-bit fields. */
@@ -176,6 +173,10 @@ struct gpu_queue_context_config {
     struct gpu_queue_lease_request lease[GPU_QUEUE_LEASES];
     uint32_t priority;         /* enum gpu_queue_priority; fixed until destruction */
     uint32_t payload_cache;    /* enum gpu_queue_payload_cache; fixed mapping */
+    /* Retained native jobs, including completed jobs whose records are owed.
+     * Zero uses one payload page of native slots. The worker path has one
+     * outstanding job per client and accepts zero or one here. */
+    uint32_t outstanding_jobs;
 };
 
 /* One buffer range of a job. The program receives the GPU address
@@ -250,7 +251,7 @@ int gpu_queue_submit(struct gpu_queue_context, const struct gpu_queue_job *);
 /* Return the context-bound firmware fence. A nonzero returned serial also
  * identifies retained work after an uncertain kick returns FAULT. */
 int gpu_queue_submit_fence(struct gpu_queue_context,const struct gpu_queue_job *,struct gpu_queue_fence *);
-/* Submit up to DEPTH jobs from one kernel entry, returning a contiguous
+/* Submit up to the context's outstanding job count from one kernel entry, returning a contiguous
  * accepted prefix and one fence per accepted or uncertain job. A non-OK result leaves that
  * prefix owned by the GPU. Slots and declared output ranges remain owned until
  * collected; overlapping output ranges return BUSY. */

@@ -14,13 +14,6 @@ static const uint32_t context_bytes[PVR_COMPUTE_QUEUE_OBJECTS] = {232, 4, 32, 10
 /* Firmware PDS and USC heap bases, programmed by the firmware's system
  * initialization, and the general heap of the pinned native profile. */
 static const uint64_t heap_base[3] = {UINT64_C(0xda00000000), UINT64_C(0xe000000000), UINT64_C(0x8000000000)};
-/* The job pages and the program pages share the first 2 MiB region of their
- * heaps with the context-switch programs (PDS programs from 0xb0000, the USC
- * programs at 0x10000 and 0x60000), so they need no leaf table of their own;
- * each 2 MiB region the session maps costs one table page. */
-#define JOB_GPU (UINT64_C(0xda00000000) + 0x1e0000u)
-#define PROGRAM_GPU (UINT64_C(0xe000000000) + 0x100000u)
-
 static size_t rounded(size_t n) { return (n + PAGE - 1) & ~(size_t)(PAGE - 1); }
 static uint64_t program_address(unsigned i)
 { return heap_base[i < 2 ? 1 : i < PVR_PROGRAM_CDM_RESUME ? 0 : 2] + 0x10000 + i * 0x50000u; }
@@ -68,24 +61,12 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struc
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)service, sizeof(*service)) ||
         !g->prepared || g->memory.phase != A733_GPU_MEMORY_OFFLINE || g->config.compute ||
         g->config.compute_queue || g->config.graphics || g->config.free_lists.count || service->initialized) return NULL;
-    size_t images = 0;
-    for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) images += rounded(pvr_compute_program_bytes[i]);
-    if (images != A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES * PAGE) return failed(s, g);
-    if (!acquire(g->wb_pool, owner, A733_GPU_QUEUE_PAYLOAD_PAGES * PAGE, &s->payload_lease, &s->payload_extent))
-        return failed(s, g);
-    s->stage = ACQUIRED;
-    if (!acquire(g->nc_pool, owner, (PVR_COMPUTE_QUEUE_OBJECTS + A733_GPU_QUEUE_JOB_PAGES - 1u) * PAGE, &s->firmware_lease, &s->firmware_extent))
-        return failed(s, g);
     s->firmware = g; s->owner = owner;
     s->lease_of = lease_of;
     struct pvr_compute_queue *q = &s->component;
     q->owner = s;
-    q->job_cpu = (unsigned char *)s->payload_extent.cpu;
-    q->job_gpu = JOB_GPU;
-    for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i) {
-        q->firmware[i] = child(s->firmware_extent, i * PAGE, PAGE, s->firmware_pages + i);
+    for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i)
         q->firmware_address[i] = 0xc0800000u + i * 0x10000u;
-    }
     if (!pvr_compute_queue_bind(q, service, &g->config)) return failed(s, g);
     g->config.queue_owner = s;
     s->stage = BOUND;
@@ -107,21 +88,56 @@ static int build_context(struct a733_gpu_queue *s)
     return 1;
 }
 
+/* Allocate after lease admission. Each job needs one GPU-visible slot and
+ * one CPU-only record. The ring independently applies backpressure when the
+ * firmware has yet to consume its commands. */
+static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_context_config *c)
+{
+    struct a733_gpu_reserved *g = s->firmware;
+    struct pvr_compute_queue *q = &s->component;
+    const unsigned direct = q->service->config.job_irq_ack != NULL;
+    const unsigned prefix = c->payload_cache == GPU_QUEUE_PAYLOAD_UNCACHED ? 64 : 0;
+    unsigned capacity = c->outstanding_jobs;
+    if (!capacity) {
+        capacity = direct ? (PAGE - prefix) / PVR_COMPUTE_FAST_STRIDE : 1;
+        if (!capacity) capacity = 1; /* A slot larger than one page needs one extent. */
+    }
+    if ((!direct && capacity > 1) || capacity > (A733_GPU_QUEUE_JOB_WINDOW - prefix) / PVR_COMPUTE_FAST_STRIDE)
+        return 0;
+
+    size_t images = 0;
+    for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) images += rounded(pvr_compute_program_bytes[i]);
+    if (images != A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES * PAGE) return 0;
+    const size_t job_bytes = rounded(prefix + (size_t)capacity * PVR_COMPUTE_FAST_STRIDE);
+    const size_t program_offset = prefix ? 0 : job_bytes;
+    const size_t records_offset = program_offset + GPU_QUEUE_PROGRAM_PAGES * PAGE + images;
+    /* The aperture bound also bounds host record storage. */
+    const size_t payload_bytes = records_offset + rounded(capacity * sizeof(*q->fast.entry));
+    const size_t firmware_bytes = (PVR_COMPUTE_QUEUE_OBJECTS - (prefix != 0)) * PAGE + (prefix ? job_bytes : 0);
+    if (!acquire(g->wb_pool, s->owner, payload_bytes, &s->payload_lease, &s->payload_extent) ||
+        !acquire(g->nc_pool, s->owner, firmware_bytes, &s->firmware_lease, &s->firmware_extent)) {
+        failed(s, g);
+        return 0;
+    }
+    s->job_bytes = job_bytes; s->program_offset = program_offset;
+    q->fast.entry = (void *)(s->payload_extent.cpu + records_offset);
+    q->fast.capacity = capacity;
+    for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i) {
+        q->firmware[i] = child(s->firmware_extent, i * PAGE, PAGE, s->firmware_pages + i);
+        q->objects[i] = (struct pvr_mips_object){q->firmware[i].pages, 1, q->firmware_address[i], PVR_MIPS_UNCACHED};
+    }
+    q->job_cpu = (unsigned char *)(prefix ? q->firmware[5].storage.cpu : (void *)s->payload_extent.cpu) + prefix;
+    q->job_gpu = A733_GPU_QUEUE_JOB_GPU + prefix;
+    q->payload_cache = c->payload_cache;
+    return 1;
+}
+
 int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_context_config *c)
 {
     if (!s || s->stage != BOUND || s->component.phase != PVR_COMPUTE_QUEUE_BOUND || !c ||
         !c->lease_count || c->lease_count > GPU_QUEUE_LEASES || c->reserved || c->priority>GPU_QUEUE_PRIORITY_HIGH ||
         c->payload_cache>GPU_QUEUE_PAYLOAD_UNCACHED || (c->payload_cache && !s->component.service->config.job_irq_ack)) return 0;
     struct pvr_compute_queue *q = &s->component;
-    q->priority=c->priority;
-    q->payload_cache=c->payload_cache;
-    if (q->payload_cache==GPU_QUEUE_PAYLOAD_UNCACHED) {
-        /* The first NC cache line belongs only to the firmware timeline. The
-         * retained job slots follow it and continue into the extra uncached
-         * pages that the firmware extent holds after the timeline page. */
-        q->job_cpu=(unsigned char *)q->firmware[5].storage.cpu+64;
-        q->job_gpu=JOB_GPU+64;
-    }
     unsigned count = 0;
     for (unsigned i = 0; i < c->lease_count; ++i) {
         const struct gpu_queue_lease_request *r = &c->lease[i];
@@ -149,6 +165,8 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
             ((a & SS_ACCESS_GPU_WRITE) ? 0 : PVR_GPU_VM_READ_ONLY) |
             ((a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ? PVR_GPU_VM_SLC_BYPASS : 0)};
     }
+    if (!acquire_context(s, c)) return 0;
+    q->priority = c->priority;
     q->lease_count = c->lease_count;
     struct pvr_compute_program_config *p = &s->programs;
     *p = (struct pvr_compute_program_config){.bvnc=PVR_FW_A733_BVNC,
@@ -158,29 +176,26 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
     for (unsigned i=0; i<5; ++i)
         p->excluded[i]=(struct pvr_compute_program_span){q->firmware[i].storage.cpu,context_bytes[i],q->firmware_address[i]};
     unsigned char *payload=(unsigned char *)s->payload_extent.cpu;
-    p->excluded[5]=(struct pvr_compute_program_span){q->payload_cache?q->firmware[5].storage.cpu:payload,
-        A733_GPU_QUEUE_JOB_PAGES*PAGE,JOB_GPU};
-    p->excluded[6]=(struct pvr_compute_program_span){payload+A733_GPU_QUEUE_JOB_PAGES*PAGE,
-        GPU_QUEUE_PROGRAM_PAGES*PAGE,PROGRAM_GPU};
-    for (unsigned i=0; i<A733_GPU_QUEUE_JOB_PAGES; ++i)
-        s->maps[count++]=(struct pvr_gpu_mapping){JOB_GPU+i*PAGE,
-            q->payload_cache?s->firmware_extent.physical+(5u+i)*PAGE:s->payload_extent.physical+i*PAGE,PAGE,12,
-            PVR_GPU_VM_READ_ONLY | PVR_GPU_VM_SLC_BYPASS};
-    for (unsigned i=0; i<GPU_QUEUE_PROGRAM_PAGES; ++i)
-        s->maps[count++]=(struct pvr_gpu_mapping){PROGRAM_GPU+i*PAGE,
-            s->payload_extent.physical+(A733_GPU_QUEUE_JOB_PAGES+i)*PAGE,PAGE,12,PVR_GPU_VM_READ_ONLY};
-    size_t off=(A733_GPU_QUEUE_JOB_PAGES+GPU_QUEUE_PROGRAM_PAGES)*PAGE;
-    for (unsigned i=0; i<PVR_PROGRAM_REGIONS; ++i) {
-        size_t n=pvr_compute_program_bytes[i];
-        if (off+rounded(n)>s->payload_extent.bytes) return 0;
-        q->publish[i]=child(s->payload_extent,off,rounded(n),s->payload_pages+off/PAGE);
-        p->buffers[i]=(struct pvr_compute_program_span){q->publish[i].storage.cpu,n,program_address(i)};
-        for (unsigned k=0; k<q->publish[i].page_count; ++k)
-            s->maps[count++]=(struct pvr_gpu_mapping){program_address(i)+k*PAGE,q->publish[i].pages[k],PAGE,12,
-                i<PVR_PROGRAM_SHARED_A ? PVR_GPU_VM_READ_ONLY : PVR_GPU_VM_SLC_BYPASS};
-        off+=rounded(n);
+    p->excluded[5] = (struct pvr_compute_program_span){
+        q->payload_cache ? q->firmware[5].storage.cpu : payload, s->job_bytes, A733_GPU_QUEUE_JOB_GPU};
+    p->excluded[6] = (struct pvr_compute_program_span){
+        payload + s->program_offset, GPU_QUEUE_PROGRAM_PAGES * PAGE, A733_GPU_QUEUE_PROGRAM_GPU};
+    s->maps[count++] = (struct pvr_gpu_mapping){A733_GPU_QUEUE_JOB_GPU,
+        q->payload_cache ? s->firmware_pages[5] : s->payload_extent.physical, s->job_bytes, 12,
+        PVR_GPU_VM_READ_ONLY | PVR_GPU_VM_SLC_BYPASS};
+    s->maps[count++] = (struct pvr_gpu_mapping){A733_GPU_QUEUE_PROGRAM_GPU,
+        s->payload_extent.physical + s->program_offset, GPU_QUEUE_PROGRAM_PAGES * PAGE, 12, PVR_GPU_VM_READ_ONLY};
+    size_t off = s->program_offset + GPU_QUEUE_PROGRAM_PAGES * PAGE;
+    for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) {
+        const size_t n = pvr_compute_program_bytes[i];
+        const size_t span = rounded(n);
+        q->publish[i] = child(s->payload_extent, off, span,
+            s->payload_pages + (off - s->program_offset) / PAGE - GPU_QUEUE_PROGRAM_PAGES);
+        p->buffers[i] = (struct pvr_compute_program_span){q->publish[i].storage.cpu, n, program_address(i)};
+        s->maps[count++] = (struct pvr_gpu_mapping){program_address(i), s->payload_extent.physical + off, span, 12,
+            i < PVR_PROGRAM_SHARED_A ? PVR_GPU_VM_READ_ONLY : PVR_GPU_VM_SLC_BYPASS};
+        off += span;
     }
-    if (off!=s->payload_extent.bytes) return 0;
     for (unsigned i=1; i<count; ++i) {
         struct pvr_gpu_mapping m=s->maps[i]; unsigned j=i;
         while (j && s->maps[j-1].address>m.address) { s->maps[j]=s->maps[j-1]; --j; }
