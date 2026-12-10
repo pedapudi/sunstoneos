@@ -248,8 +248,9 @@ void ss_account_task_bind(struct ss_account_task *task, unsigned slot, uint64_t 
 }
 void ss_account_task_retire(struct ss_account_task *task)
 {
-    /* retire can run the final release before it returns */
-    ss_obs_retire(&task->writer);
+    /* Idle can destroy a TCB. Revoke its observation without acquiring a task
+     * mutex or freeing memory here. A registry caller reclaims it after pins close. */
+    os_obs_defer_retire(&task->writer);
 }
 
 struct irq_binding { struct ss_account_irq *row; unsigned cpu; struct ss_obs_writer writer; };
