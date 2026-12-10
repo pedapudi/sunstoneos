@@ -172,6 +172,7 @@ struct stcp_info {
     uint64_t bbr_bw, bbr_max_bw; /* Bandwidth used for control, and the filtered maximum, bytes per second. */
     uint32_t bbr_min_rtt_us;
     uint32_t bbr_inflight_hi, bbr_inflight_lo; /* Long-term and short-term inflight bounds; UINT32_MAX when unset. */
+    uint32_t bbr_extra_acked;   /* Aggregation allowance, bytes. */
     uint64_t bbr_rounds, bbr_probe_rtts;
 };
 enum stcp_bbr_state {
