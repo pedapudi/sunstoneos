@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "pvr_sunstone.h"
+#include "common/pvr_device_info.h"
 #include "sunstone_gpu_vulkan.h"
 #include "util/list.h"
 #include "vk_alloc.h"
@@ -347,8 +348,51 @@ static VkResult render_submit(const struct pvr_winsys_render_ctx *base,
    return pvr_ss_call(ss, &req, &reply);
 }
 
-/* pvr_arch_queue.c:117-145 creates all context types with the queue.
- * The service's published job operation currently accepts render submissions.
+struct ss_compute_ctx {
+   struct pvr_winsys_compute_ctx base;
+   uint64_t id;
+};
+
+struct ss_transfer_ctx {
+   struct pvr_winsys_transfer_ctx base;
+   uint64_t id;
+};
+
+static VkResult
+engine_create(struct pvr_winsys *ws,
+              const struct ss_gpu_vk_engine_create *engine,
+              uint64_t *id)
+{
+   struct pvr_ss_winsys *ss = pvr_ss(ws);
+   const struct ss_gpu_vk_request req = {
+      .op = SS_GPU_VK_ENGINE_CREATE,
+      .space = ss->space,
+      .engine = *engine,
+   };
+   struct ss_gpu_vk_reply reply;
+   VkResult result = pvr_ss_call(ss, &req, &reply);
+   if (result == VK_SUCCESS)
+      *id = reply.id;
+   return result;
+}
+
+static VkResult
+engine_submit(struct pvr_winsys *ws, uint64_t id,
+              const struct ss_gpu_vk_dispatch *dispatch)
+{
+   struct pvr_ss_winsys *ss = pvr_ss(ws);
+   const struct ss_gpu_vk_request req = {
+      .op = SS_GPU_VK_ENGINE_SUBMIT,
+      .space = ss->space,
+      .id = id,
+      .dispatch = *dispatch,
+   };
+   struct ss_gpu_vk_reply reply;
+   return pvr_ss_call(ss, &req, &reply);
+}
+
+/* Mesa pvr_drm_job_compute.c:53-79 lists Rogue's context switch registers
+ * in firmware stream order. The service takes the registers without a header.
  */
 static VkResult
 compute_ctx_create(struct pvr_winsys *ws,
@@ -356,26 +400,64 @@ compute_ctx_create(struct pvr_winsys *ws,
                    const struct pvr_device_info *dev_info,
                    struct pvr_winsys_compute_ctx **out)
 {
-   struct pvr_winsys_compute_ctx *ctx = alloc_obj(ws, sizeof(*ctx));
+   if (dev_info->ident.arch != PVR_DEVICE_ARCH_ROGUE)
+      return VK_ERROR_FEATURE_NOT_PRESENT;
+
+   struct ss_compute_ctx *ctx = alloc_obj(ws, sizeof(*ctx));
    if (!ctx)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
-   ctx->ws = ws;
-   *out = ctx;
+   const struct pvr_rogue_winsys_compute_ctx_static_state *state =
+      &info->static_state.rogue;
+   const struct ss_gpu_vk_engine_create engine = {
+      .kind = SS_GPU_VK_COMPUTE,
+      .priority = info->priority,
+      .switch_regs = {
+         state->cdm_ctx_store_pds0,
+         state->cdm_ctx_store_pds1,
+         state->cdm_ctx_terminate_pds,
+         state->cdm_ctx_terminate_pds1,
+         state->cdm_ctx_resume_pds0,
+         state->cdm_ctx_store_pds0_b,
+         state->cdm_ctx_resume_pds0_b,
+      },
+   };
+   VkResult result = engine_create(ws, &engine, &ctx->id);
+   if (result != VK_SUCCESS) {
+      vk_free(ws->alloc, ctx);
+      return result;
+   }
+   ctx->base.ws = ws;
+   *out = &ctx->base;
    return VK_SUCCESS;
 }
 
-static void compute_ctx_destroy(struct pvr_winsys_compute_ctx *ctx)
+static void compute_ctx_destroy(struct pvr_winsys_compute_ctx *base)
 {
-   vk_free(ctx->ws->alloc, ctx);
+   struct ss_compute_ctx *ctx = (struct ss_compute_ctx *)base;
+   drop(base->ws, SS_GPU_VK_ENGINE_DROP, ctx->id);
+   vk_free(base->ws->alloc, ctx);
 }
 
+/* Mesa pvr_drm_job_compute.c:155-215 and include/drm-uapi/pvr_drm.h:1176-1177. */
 static VkResult
-compute_submit(const struct pvr_winsys_compute_ctx *ctx,
+compute_submit(const struct pvr_winsys_compute_ctx *base,
                const struct pvr_winsys_compute_submit_info *info,
-               const struct pvr_device_info *dev_info,
+               UNUSED const struct pvr_device_info *dev_info,
                struct vk_sync *signal)
 {
-   return VK_ERROR_FEATURE_NOT_PRESENT;
+   const struct ss_compute_ctx *ctx = (const struct ss_compute_ctx *)base;
+   const struct ss_gpu_vk_stream stream = {
+      .data = info->fw_stream,
+      .bytes = info->fw_stream_len,
+      .flags = info->flags.prevent_all_overlap | (info->flags.use_single_core << 1),
+   };
+   const struct ss_gpu_vk_dispatch dispatch = {
+      .streams = &stream,
+      .count = 1,
+      .wait = pvr_ss_sync_id(info->wait),
+      .signal = pvr_ss_sync_id(signal),
+   };
+   return engine_submit(base->ws, ctx->id, &dispatch);
 }
 
 static VkResult
@@ -383,26 +465,61 @@ transfer_ctx_create(struct pvr_winsys *ws,
                     const struct pvr_winsys_transfer_ctx_create_info *info,
                     struct pvr_winsys_transfer_ctx **out)
 {
-   struct pvr_winsys_transfer_ctx *ctx = alloc_obj(ws, sizeof(*ctx));
+   struct ss_transfer_ctx *ctx = alloc_obj(ws, sizeof(*ctx));
    if (!ctx)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
-   ctx->ws = ws;
-   *out = ctx;
+   const struct ss_gpu_vk_engine_create engine = {
+      .kind = SS_GPU_VK_TRANSFER,
+      .priority = info->priority,
+   };
+   VkResult result = engine_create(ws, &engine, &ctx->id);
+   if (result != VK_SUCCESS) {
+      vk_free(ws->alloc, ctx);
+      return result;
+   }
+   ctx->base.ws = ws;
+   *out = &ctx->base;
    return VK_SUCCESS;
 }
 
-static void transfer_ctx_destroy(struct pvr_winsys_transfer_ctx *ctx)
+static void transfer_ctx_destroy(struct pvr_winsys_transfer_ctx *base)
 {
-   vk_free(ctx->ws->alloc, ctx);
+   struct ss_transfer_ctx *ctx = (struct ss_transfer_ctx *)base;
+   drop(base->ws, SS_GPU_VK_ENGINE_DROP, ctx->id);
+   vk_free(base->ws->alloc, ctx);
 }
 
+/* Mesa pvr_drm_job_transfer.c:114-172 submits one prepare. The winsys
+ * interface also carries batches (pvr_winsys.h:285-293). Preserve their
+ * order in one request so the first waits and the last signals.
+ */
 static VkResult
-transfer_submit(const struct pvr_winsys_transfer_ctx *ctx,
+transfer_submit(const struct pvr_winsys_transfer_ctx *base,
                 const struct pvr_winsys_transfer_submit_info *info,
-                const struct pvr_device_info *dev_info,
+                UNUSED const struct pvr_device_info *dev_info,
                 struct vk_sync *signal)
 {
-   return VK_ERROR_FEATURE_NOT_PRESENT;
+   const struct ss_transfer_ctx *ctx = (const struct ss_transfer_ctx *)base;
+   struct ss_gpu_vk_stream streams[PVR_TRANSFER_MAX_PREPARES_PER_SUBMIT];
+   if (!info->cmd_count || info->cmd_count > ARRAY_SIZE(streams))
+      return VK_ERROR_UNKNOWN;
+
+   for (uint32_t i = 0; i < info->cmd_count; i++) {
+      const struct pvr_winsys_transfer_cmd *cmd = &info->cmds[i];
+      streams[i] = (struct ss_gpu_vk_stream) {
+         .data = cmd->fw_stream,
+         .bytes = cmd->fw_stream_len,
+         /* include/drm-uapi/pvr_drm.h:1193 */
+         .flags = cmd->flags.use_single_core,
+      };
+   }
+   const struct ss_gpu_vk_dispatch dispatch = {
+      .streams = streams,
+      .count = info->cmd_count,
+      .wait = pvr_ss_sync_id(info->wait),
+      .signal = pvr_ss_sync_id(signal),
+   };
+   return engine_submit(base->ws, ctx->id, &dispatch);
 }
 
 void pvr_ss_job_ops(struct pvr_winsys_ops *ops)
