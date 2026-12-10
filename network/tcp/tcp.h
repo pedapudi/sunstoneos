@@ -39,6 +39,10 @@ struct stcp_params {
     uint32_t keepalive_probes;  /* 9, as Linux. */
     uint32_t initial_window;    /* 10 segments, RFC 6928. */
     enum stcp_cc cc;            /* NewReno (RFC 5681, RFC 6582). */
+    uint32_t reset_ring;        /* Owed resets held between output calls: the most TCP segments one batch of input can
+                                   carry, so a batch never drops one. The network task sets it from its device's receive
+                                   burst; the default of 128 serves the TCP's own host checks. A reset dropped beyond that is sent again when the peer
+                                   retransmits the segment (RFC 9293 3.10.7.1). */
 };
 
 void stcp_params_default(struct stcp_params *p);

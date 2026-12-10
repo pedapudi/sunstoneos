@@ -857,7 +857,7 @@ int main(int argc, char **argv)
 
     struct net_env env = {.alloc = xalloc, .release = xfree, .wake_app = wake_app, .wake_task = wake_task,
                           .secret = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}};
-    dev = (struct net_dev){.ops = &dev_ops, .mtu = 1500};
+    dev = (struct net_dev){.ops = &dev_ops, .mtu = 1500, .rx_burst = RX_XFER_BYTES};
     memcpy(dev.mac, board_mac, 6);
     net = net_create(&env, &dev, NULL);
     /* The vendor's window and timeout (vendor:aicwf_txrxif.h:191-193). */

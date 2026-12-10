@@ -9,7 +9,7 @@ void stcp_params_default(struct stcp_params *p)
         .rto_min_us = 200000, .rto_max_us = 60000000, .rto_initial_us = 1000000, .delack_us = 40000,
         .tlp_max_ack_delay_us = 200000, .time_wait_us = 60000000, .syn_timeout_us = 180000000,
         .data_timeout_us = 100000000, .keepalive_idle_us = 7200000000u, .keepalive_interval_us = 75000000,
-        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_NEWRENO,
+        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_NEWRENO, .reset_ring = 128,
     };
 }
 
@@ -90,9 +90,7 @@ struct stcp_stack *stcp_stack_create(const struct stcp_env *env, const struct st
     memcpy(&s->sip_k1, env->secret + 8, 8);
     s->table_size = 16;
     s->table = stcp_alloc(s, s->table_size * sizeof *s->table);
-    /* Owed resets wait in a ring of one entry per expected segment in a batch: a receive transfer carries at most 112
-     * blocks of 512 bytes (design table 1), so 128 covers a batch of minimum-size segments. */
-    s->reset_cap = 128;
+    s->reset_cap = s->p.reset_ring ? s->p.reset_ring : 1;
     s->resets = stcp_alloc(s, s->reset_cap * sizeof *s->resets);
     if (!s->table || !s->resets) {
         stcp_free(s, s->table, s->table_size * sizeof *s->table);

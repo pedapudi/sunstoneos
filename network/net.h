@@ -39,6 +39,12 @@ struct net_dev {
     void *ctx;
     uint8_t mac[6];
     uint16_t mtu;               /* Largest IPv4 packet; frames are 14 bytes longer. */
+    /* The most bytes one receive transfer delivers, counting each frame 32 bytes longer than it is. Each frame
+     * received makes at most one frame in reply, at most 30 bytes longer with its 2-byte record in the control ring
+     * (an ICMP port unreachable quotes the datagram's IPv4 header and 8 bytes: 70 bytes for a 42-byte datagram), so
+     * this bounds the replies one pass makes. The AIC8800's transfer is at most 57,344 bytes, and each frame in it
+     * takes 60 bytes more (drivers/net/aic8800_runtime.c). */
+    uint32_t rx_burst;
 };
 
 struct net_sock;
@@ -58,7 +64,6 @@ struct net_env {
 struct net_params {
     struct stcp_params tcp;
     uint32_t quantum;           /* Deficit round robin's allowance per round, in bytes: one full frame. */
-    uint32_t control_ring;      /* Bytes of the ring for frames lwIP makes. */
 };
 
 void net_params_default(struct net_params *p);

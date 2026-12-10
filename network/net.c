@@ -7,6 +7,7 @@
 #define ETH 14
 #define IP 20
 #define UDP 8
+#define TCP_MIN 20
 #define DEFAULT_RING (1u << 20)
 #define ST_APP_FAULT 100u       /* Status error code: the application's index was impossible (sockring.h rule 2). */
 
@@ -19,9 +20,6 @@ void net_params_default(struct net_params *p)
 {
     stcp_params_default(&p->tcp);
     p->quantum = 1514;
-    /* lwIP's frames are ARP, DHCP, DNS and ICMP: 64 KiB holds 43 full-size ICMP replies, a ping flood's worth, which
-     * is dropped and counted beyond that (design 3.5 step 2). */
-    p->control_ring = 64 << 10;
 }
 
 static void *nalloc(struct net *n, size_t b) { return n->env.alloc(n->env.ctx, b); }
@@ -236,7 +234,13 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
     n->control.net = n;
     n->control.kind = SK_CONTROL;
     n->control.prio = PRIORITIES - 1; /* ARP, DHCP and resets: other flows depend on them, and they are small. */
-    n->control_ring = nalloc(n, n->p.control_ring);
+    /* lwIP's frames (ARP, ICMP, DHCP, DNS) and the TCP's resets answer a peer that retries, or retry themselves, so
+     * one dropped is sent again and the drop is counted. The rings hold what one pass can make: a reply to every frame
+     * of one receive transfer, and the frames lwIP's timers and ARP requests add. A drop happens only when frames keep
+     * arriving while the device takes none, as in the chip's 12 to 49 ms pauses. */
+    n->control_size = dev->rx_burst + (uint32_t)net_lwip_timer_frames();
+    n->p.tcp.reset_ring = dev->rx_burst / (ETH + IP + TCP_MIN + 32);
+    n->control_ring = nalloc(n, n->control_size);
     struct stcp_env te = {.alloc = tcp_alloc, .release = tcp_release, .event = tcp_event, .pending = tcp_pending,
                           .ring_alloc = tcp_ring_alloc, .ring_release = tcp_ring_release, .ctx = n};
     memcpy(te.secret, env->secret, sizeof te.secret);
@@ -244,7 +248,7 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
     if (!n->tcp || !n->control_ring) {
         if (n->tcp)
             stcp_stack_destroy(n->tcp);
-        nfree(n, n->control_ring, n->p.control_ring);
+        nfree(n, n->control_ring, n->control_size);
         env->release(env->ctx, n, sizeof *n);
         return NULL;
     }
@@ -259,7 +263,7 @@ void net_destroy(struct net *n)
     while (n->all)
         sock_free(n->all);
     net_lwip_fini(n);
-    nfree(n, n->control_ring, n->p.control_ring);
+    nfree(n, n->control_ring, n->control_size);
     n->env.release(n->env.ctx, n, sizeof *n);
 }
 
@@ -386,22 +390,22 @@ static long control_frame(struct net *n, uint8_t *f)
     if (n->control_head == n->control_tail)
         return 0;
     uint8_t h[2];
-    ss_ring_read(n->control_ring, n->p.control_ring, n->control_head, h, 2);
+    ss_ring_read(n->control_ring, n->control_size, n->control_head, h, 2);
     len = (size_t)(h[0] | h[1] << 8);
-    ss_ring_read(n->control_ring, n->p.control_ring, n->control_head + 2, f, len);
+    ss_ring_read(n->control_ring, n->control_size, n->control_head + 2, f, len);
     n->control_head += 2 + len;
     return (long)len;
 }
 
 void net_control_frame(struct net *n, const void *frame, size_t len)
 {
-    if (len > (size_t)n->dev->mtu + ETH || 2 + len > n->p.control_ring - (n->control_tail - n->control_head)) {
+    if (len > (size_t)n->dev->mtu + ETH || 2 + len > n->control_size - (n->control_tail - n->control_head)) {
         n->stats.control_dropped++;
         return;
     }
     uint8_t h[2] = {(uint8_t)len, (uint8_t)(len >> 8)};
-    ss_ring_write(n->control_ring, n->p.control_ring, n->control_tail, h, 2);
-    ss_ring_write(n->control_ring, n->p.control_ring, n->control_tail + 2, frame, len);
+    ss_ring_write(n->control_ring, n->control_size, n->control_tail, h, 2);
+    ss_ring_write(n->control_ring, n->control_size, n->control_tail + 2, frame, len);
     n->control_tail += 2 + len;
     n->stats.from_lwip++;
     flow_activate(&n->control);

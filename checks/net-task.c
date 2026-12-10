@@ -304,7 +304,7 @@ static void attach(struct ss_sock *a, struct net_sock *s)
 static void test_task(void)
 {
     struct net_env env = {.alloc = xalloc, .release = xfree, .wake_app = wake_app, .secret = {7}};
-    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
     memcpy(dev.mac, mac, 6);
     net = net_create(&env, &dev, NULL);
     CHECK(net != NULL);
@@ -418,6 +418,31 @@ static void test_task(void)
     CHECK(tc != NULL);
     next = net_pass(net, 9000);
     CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02) && next == 9000 + 1000000);
+    nframes = 0;
+
+    /* The control ring holds the replies to one receive transfer: with the device taking nothing, a transfer full of
+     * echo requests is answered in full later, and a second transfer before then loses replies, which are counted. */
+    struct net_stats st0, st1;
+    net_stats(net, &st0);
+    uint8_t echo[1480] = {8};
+    size_t per = dev.rx_burst / (1514 + 32), elen;
+    room = 0;
+    for (int burst = 0; burst < 2; burst++) {
+        for (size_t i = 0; i < per; i++) {
+            wr16(echo + 2, 0), wr16(echo + 6, (uint32_t)i);
+            wr16(echo + 2, stcp_csum_fold(stcp_csum_add(0, echo, sizeof echo)));
+            ip_frame(f, &elen, GW, ADDR, 1, 0, echo, sizeof echo);
+            net_rx(net, f, elen, 11000);
+        }
+        net_rx_end(net, 11000);
+        net_pass(net, 11000);
+        net_stats(net, &st1);
+        CHECK(burst ? st1.control_dropped > st0.control_dropped : st1.control_dropped == st0.control_dropped);
+    }
+    room = 64;
+    net_pass(net, 12000);
+    /* The first transfer's replies, and those of the second that fit in the room left. */
+    CHECK(nframes >= per && nframes < 2 * per && frame_len[0] == 1514 && frames[0][34] == 0);
     nframes = 0;
     net_sock_close(tc);
     net_sock_close(u), net_sock_close(bulk), net_sock_close(ctl), net_sock_close(urgent);

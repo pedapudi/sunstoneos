@@ -61,9 +61,25 @@ had nothing to send joins a list of new flows, served before the old flows, and 
 allowance runs out or, once, when it empties. A DNS query, a ping reply or a small control message from an idle socket
 therefore goes ahead of every busy flow of its priority, and the task never inspects which protocol a frame carries.
 
-Frames that lwIP makes (ARP, ICMP, DHCP, DNS) wait in a 64 KiB byte ring served as one flow at the highest priority,
-with the TCP resets that the TCP owes for segments to no connection. 64 KiB holds 43 full-size ICMP replies. A frame
-that does not fit is dropped and counted (`control_dropped`).
+Frames that lwIP makes (ARP, ICMP, DHCP, DNS) wait in a byte ring served as one flow at the highest priority, with
+the resets that the TCP owes for segments to no connection. Every one of these frames answers a peer that retries, or
+retries itself, so dropping one when the ring is full is correct protocol behaviour; the drop is counted
+(`control_dropped`, `resets_dropped`). The rings are sized so that a pass never drops one while the device takes
+frames:
+
+- Each received frame makes at most one frame in reply, at most 28 bytes longer: an ICMP port unreachable quotes the
+  datagram's IPv4 header and 8 bytes, 70 bytes for a 42-byte datagram. With its 2-byte record in the ring a reply is
+  at most 30 bytes longer than the frame it answers.
+- The device declares `rx_burst`, the most bytes one receive transfer delivers with each frame counted 32 bytes
+  longer. The AIC8800's transfer is at most 57,344 bytes, and each frame takes 60 bytes more than its length in it, so
+  its `rx_burst` is 57,344.
+- The control ring is `rx_burst` plus the frames lwIP's timers and ARP requests can add in one pass: a DHCP message,
+  a DNS query per DNS table entry and an ARP request per ARP entry, 2,064 bytes in this configuration. The reset ring
+  holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes, plus 32) that one transfer can carry.
+
+Frames are dropped only when frames keep arriving while the device takes none, as in the chip's pauses of 12 to
+49 ms. A test fills one transfer with full-size echo requests while the device takes nothing, checks that every reply
+is kept, and checks that a second such transfer loses replies and counts them.
 
 A flow whose next hop has no ARP entry is parked: the task asks lwIP to send an ARP request and serves the flow again
 when ARP input arrives. The data waits in the socket's own ring, so lwIP queues nothing (`ARP_QUEUEING 0`). lwIP's own
