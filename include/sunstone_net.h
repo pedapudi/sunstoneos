@@ -33,8 +33,8 @@ struct sunstone_net_reply {
  *  - CLOSE: the service's last use of sock.
  *  - ENTROPY: entropy_bytes bytes from the crypto engine's TRNG into entropy, with the radio's receive statistics at
  *    the call: frames received and the sum of their RSSI. Served before the network starts too.
- *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto);
- *    sock, shared, tx and rx return it.
+ *  - UDP: a UDP socket on an ephemeral port with rings of ring_bytes each way (network/sockring.h ss_sock_sendto),
+ *    once the network has its address, so that no datagram leaves from 0.0.0.0; sock, shared, tx and rx return it.
  * Every completed call returns run, the session's run identity (its epoch, which the runner draws at launch), which a
  * service may announce so that a host pairs with this run and no other. The listener and its connections wake task. The caller keeps the call's memory until state is
  * SUNSTONE_NET_CALL_DONE, and the owner notifies task when it is. */

@@ -53,7 +53,7 @@ def discover(entry, wait_s):
             if not ready:
                 break
             data, source = udp.recvfrom(2048)
-            if len(data) != ANNOUNCE_BYTES or not data.startswith(MAGIC):
+            if len(data) != ANNOUNCE_BYTES or not data.startswith(MAGIC) or source[0] == '0.0.0.0':
                 continue
             run = int.from_bytes(data[len(MAGIC):len(MAGIC) + 8], 'little')
             if run != entry_epoch(entry):

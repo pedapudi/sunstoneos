@@ -1357,7 +1357,7 @@ static void owner_calls(struct board_radio *r,int live)
                 c->rx_frames=t?t->rx_mpdus:0;c->rx_rssi_sum=t?t->rx_rssi_sum:0;
                 done=result=1;
             }else if(!os_ce_entropy_bytes)done=1;
-        }else if(network){
+        }else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
             done=1;
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
