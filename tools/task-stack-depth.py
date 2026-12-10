@@ -22,6 +22,8 @@ An empty target list records a site whose registration path installs no callback
 An omitted site still requires a linked target.
 For routines without compiler records the tool walks their instructions and
 requires a consistent, constant stack displacement on each control-flow path.
+The optional exception_frames list identifies assembly routines entered on
+SP_ELx that temporarily select SP_EL0 to save or restore task registers.
 An unknown frame, unresolved transfer or recursion prevents writing sizes.
 A proven recursion limit goes in "bounded" at the caller and instruction
 offset, with a "target" and the integer "max_active" count. A zero count
@@ -384,28 +386,36 @@ def successors(insn):
     return (operand.imm, following)
 
 
-def disassembled_frame(image, address, instructions, local_jumps):
+def disassembled_frame(image, address, instructions, local_jumps, exception=False):
     """Verify a frame by following AAPCS64 stack-pointer changes through the ELF."""
     function = image.functions[address]
     by_address = {insn.address: insn for insn in instructions}
     depths = {}
-    pending = [(address, 0)]
+    pending = [(address, 0, 1)]
     peak = 0
     while pending:
-        pc, depth = pending.pop()
+        pc, depth, bank = pending.pop()
         if pc in depths:
-            if depths[pc] != depth:
+            if depths[pc] != (depth, bank):
                 raise StackError(f'{image.site(address, pc)}: inconsistent SP at control-flow join')
             continue
-        depths[pc] = depth
+        depths[pc] = (depth, bank)
         if pc not in by_address:
             raise StackError(f'{image.site(address, pc)}: no instruction at SP proof entry')
         insn = by_address[pc]
-        change = stack_change(insn)
+        if insn.mnemonic == 'msr' and insn.op_str.startswith('spsel,'):
+            if not exception or insn.op_str not in ('spsel, #0', 'spsel, #1'):
+                raise StackError(f'{image.site(address, pc)}: unproved stack-bank selection')
+            bank = insn.operands[1].imm
+        if insn.mnemonic == 'msr' and insn.op_str.startswith('sp_el'):
+            raise StackError(f'{image.site(address, pc)}: direct stack-bank write')
+        if not bank and CS_GRP_CALL in insn.groups:
+            raise StackError(f'{image.site(address, pc)}: call while SP_EL0 is selected')
+        change = stack_change(insn) if bank else 0
         if change is None:
             raise StackError(f'{image.site(address, pc)}: unknown SP change in {insn.mnemonic} {insn.op_str}')
-        if not insn.writeback and any(operand.type == ARM64_OP_MEM and operand.mem.base == ARM64_REG_SP and
-                                     operand.mem.disp < 0 for operand in insn.operands):
+        if bank and not insn.writeback and any(operand.type == ARM64_OP_MEM and operand.mem.base == ARM64_REG_SP and
+                                              operand.mem.disp < 0 for operand in insn.operands):
             raise StackError(f'{image.site(address, pc)}: stack access below SP')
         depth -= change
         if depth < 0:
@@ -413,8 +423,9 @@ def disassembled_frame(image, address, instructions, local_jumps):
         peak = max(peak, depth)
         for target in local_jumps.get(pc, successors(insn)):
             if target is not None and address <= target < address + function.size:
-                pending.append((target, depth))
-            elif depth or (target == insn.address + insn.size and insn.mnemonic != 'b'):
+                pending.append((target, depth, bank))
+            elif (depth or (not bank and insn.mnemonic not in ('eret', 'eretaa', 'eretab')) or
+                  (target == insn.address + insn.size and insn.mnemonic != 'b')):
                 raise StackError(f'{image.site(address, pc)}: unbalanced or unterminated SP path')
     return peak
 
@@ -564,7 +575,7 @@ def static_targets(image, instructions, local_jumps):
     return targets
 
 
-def graph(image, roots, specification):
+def graph(image, roots, specification, exception_frames):
     nodes = {}
     problems = {}
     frames = {}
@@ -590,8 +601,13 @@ def graph(image, roots, specification):
             operand = insn.operands[-1]
             if operand.type == ARM64_OP_IMM:
                 targets = [operand.imm]
-                if CS_GRP_CALL not in groups and address <= operand.imm < address + function.size:
-                    continue
+                if address <= operand.imm < address + function.size:
+                    # LLD lowers a branch-and-link to an undefined weak
+                    # symbol to the next instruction. It has no callee.
+                    fallthrough = (insn.mnemonic == 'bl' and operand.imm == insn.address + insn.size and
+                                   operand.imm not in image.functions)
+                    if CS_GRP_CALL not in groups or fallthrough:
+                        continue
             elif insn.address in local_jumps:
                 continue
             else:
@@ -620,11 +636,12 @@ def graph(image, roots, specification):
         if indirect:
             offsets = ', '.join(f'{offset:#x}' for offset in sorted(indirect))
             errors.append(f'{function.label()}: no indirect transfer at {offsets}')
-        if address in image.frames:
+        if address in image.frames and address not in exception_frames:
             frames[address] = image.frames[address]
         else:
             try:
-                frames[address] = derived[address] = disassembled_frame(image, address, instructions, local_jumps)
+                frames[address] = derived[address] = disassembled_frame(
+                    image, address, instructions, local_jumps, exception=address in exception_frames)
             except StackError as error:
                 errors.append(f'{function.label()}: no stack size ({error})')
     return nodes, frames, derived, problems
@@ -740,7 +757,8 @@ def depths(image, spec):
                 roots[name] = image.target(entry)
         except StackError as error:
             report[name] = {'status': 'incomplete', 'errors': [str(error)]}
-    nodes, frames, derived, problems = graph(image, roots.values(), resolved)
+    exception_frames = {image.target(name) for name in spec.get('exception_frames', ())}
+    nodes, frames, derived, problems = graph(image, roots.values(), resolved, exception_frames)
     limits = bounded_transfers(image, nodes, spec)
     nodes = {a: [(b, pc) for b, pc in edges if limits.get((a, b, pc), 1) > 0] for a, edges in nodes.items()}
     unbounded = {a: [(b, pc) for b, pc in edges if (a, b, pc) not in limits] for a, edges in nodes.items()}

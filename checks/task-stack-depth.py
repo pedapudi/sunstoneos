@@ -135,6 +135,28 @@ independent_write:
 
 switch bounded_switch, 0
 switch bypassed_switch, 1
+
+.text
+.global exception_entry
+.type exception_entry,%function
+exception_entry:
+    stp x19, x30, [sp, #-16]!
+    bl assembly_frame
+    ldp x19, x30, [sp], #16
+    msr spsel, #0
+    mov sp, x0
+    eret
+.size exception_entry, .-exception_entry
+
+.global weak_fallthrough
+.type weak_fallthrough,%function
+.weak unlinked_weak_callee
+weak_fallthrough:
+    stp x19, x30, [sp, #-32]!
+    bl unlinked_weak_callee
+    ldp x19, x30, [sp], #32
+    ret
+.size weak_fallthrough, .-weak_fallthrough
 '''
 
 
@@ -167,11 +189,12 @@ def check(args):
     targets = [{'table': 'callbacks', 'offset': offset} for offset in (0, 8)]
     spec = output / 'spec.json'
 
-    def run(name, symbol, transfers=None, error=None, another=None, bounded=None):
+    def run(name, symbol, transfers=None, error=None, another=None, bounded=None, exception_frames=()):
         roots = {'task': symbol}
         if another:
             roots['another'] = another
-        spec.write_text(json.dumps({'roots': roots, 'indirect': transfers or {}, 'bounded': bounded or {}}))
+        spec.write_text(json.dumps({'roots': roots, 'indirect': transfers or {}, 'bounded': bounded or {},
+                                    'exception_frames': exception_frames}))
         result = output / (name + '.json')
         diagnostic = output / (name + '-diagnostics.json')
         command = [sys.executable, str(ROOT / 'tools/task-stack-depth.py'), image,
@@ -222,6 +245,10 @@ def check(args):
     switch = run('bounded-switch', 'bounded_switch')
     assert switch['bytes'] == 96 and switch['path'][-1] == ['assembly_frame', 48]
     run('bypassed-switch', 'bypassed_switch', error='unresolved br x9')
+    exception = run('exception', 'exception_entry', exception_frames=['exception_entry'])
+    assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
+    run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')
+    assert run('weak-fallthrough', 'weak_fallthrough')['bytes'] == 32
     run('dynamic', 'dynamic', error='no stack size')
     print(f'PASS task-stack-depth: {report["bytes"]} bytes through the linked callback table')
 

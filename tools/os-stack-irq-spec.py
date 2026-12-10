@@ -122,6 +122,11 @@ def device_registrations(image, root):
 def complete_irq_spec(image, spec, depths, *, root=ROOT):
     """Extend spec with IRQ routes and linked native driver registrations."""
     mappings = spec.setdefault('indirect', {})
+    handler = 'FreeRTOS_IRQ_Handler'
+    if image.names.get(handler):
+        exception_frames = spec.setdefault('exception_frames', [])
+        if handler not in exception_frames:
+            exception_frames.append(handler)
     routes = irq_routes(image)
     if routes:
         dispatch = image.target('a733_irq_table_dispatch')
