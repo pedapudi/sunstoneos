@@ -266,7 +266,7 @@ A cut therefore leaves the old size, with an orphan or too-long chain that recov
 | FAT32 service | `checks/fat32-rw.py` (every write order, power-loss sweep at write boundaries, recovery), `checks/storage-write-guard.py` (the time guard, formatting), `checks/storage-write-interrupt.py` |
 | whole image | `checks/qemu-os-boot.py` (the write-capable image boots and opens the card in QEMU) |
 
-`tools/integration-gate.py --affected bringup..HEAD` runs the checks a change affects.
+`tools/integration-gate.py --affected main..HEAD` runs the checks a change affects.
 
 **Building an image.** Configure with the cross toolchain and the dependency directories (see `checks/image_dependencies.py`, which prints them), then `-DSUNSTONE_A733_OS=ON -DSUNSTONE_A733_OS_SD_WRITE=ON -DSUNSTONE_APPLICATION=storage-write-test` and the scheduler options of `docs/os-image-history.md`, and build the target `sunstone-a733-os-storage-write-test`. The image is `sunstone-a733-os-storage-write-test.elf`.
 

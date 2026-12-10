@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Land a worker branch on bringup: merge, check by risk, fast-forward and push.
+"""Land a worker branch on main: merge, check by risk, fast-forward and push.
 
   land.py WORKTREE --reason TEXT [--approved-by coordinator] [--full-gate]
 
 A branch that changes only docs/ runs the evidence checks and the link check and no gate. Any other branch
 runs the gate in its affected mode, in a shared integration worktree. With --full-gate, a code landing
-starts the full suite on the bringup tip in the background (tools/full-gate.py). One lander runs at a time.
-The lock is held from the merge through the push. If bringup moves during a gate, the tool merges again and
+starts the full suite on the main tip in the background (tools/full-gate.py). One lander runs at a time.
+The lock is held from the merge through the push. If main moves during a gate, the tool merges again and
 gates again. The tool never resolves a conflict, never deletes files, never rewrites history, never forces a
 push and never pipes git merge output. See docs/landing.md.
 """
@@ -29,7 +29,9 @@ import host_space
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos'))
-BRINGUP_WORKTREE = Path.home() / 'git/sunstoneos-worktrees/bringup'
+# The integration branch and the worktree that has it checked out; every landing tool imports these two names.
+BRANCH = 'main'
+MAIN_WORKTREE = Path.home() / 'git/sunstoneos-worktrees' / BRANCH
 PROTECTED_LIST = 'tools/land-protected.txt'
 ATTEMPTS = 3
 DOCS_ONLY = ['docs/**']
@@ -138,19 +140,23 @@ def run_step(name, command, cwd):
     finish_step(start_step(name, command, cwd))
 
 
-def merge_bringup(worktree, branch):
-    done = git(worktree, 'merge', '--no-edit', '-m', "Merge branch 'bringup' into %s" % branch, 'bringup', check=False)
+def merge_message(branch):
+    return "Merge branch '%s' into %s" % (BRANCH, branch)
+
+
+def merge_main(worktree, branch):
+    done = git(worktree, 'merge', '--no-edit', '-m', merge_message(branch), BRANCH, check=False)
     unmerged = out(worktree, 'diff', '--name-only', '--diff-filter=U')
     if unmerged:
-        raise Refused('the merge of bringup has unmerged paths; resolve them in %s and run the tool again:\n%s'
+        raise Refused('the merge of main has unmerged paths; resolve them in %s and run the tool again:\n%s'
                       % (worktree, unmerged))
     if done.returncode:
-        raise Refused('the merge of bringup failed: %s' % (done.stderr or done.stdout).strip())
+        raise Refused('the merge of main failed: %s' % (done.stderr or done.stdout).strip())
 
 
 def restored_versions(worktree, base, tip, names):
-    """{path: bringup commit} for every path whose landed blob equals one the path had at an earlier commit on bringup's
-    first-parent history but does not have at bringup's tip: the landing would restore an older version of the file.
+    """{path: main commit} for every path whose landed blob equals one the path had at an earlier commit on main's
+    first-parent history but does not have at main's tip: the landing would restore an older version of the file.
 
     One bounded `git log --raw` over the paths in the diff lists the blobs each first-parent commit gave them."""
     wanted = {}
@@ -208,7 +214,7 @@ def integration_tree(args, ref):
         require_clean(tree, 'the integration worktree')
         git(tree, 'checkout', '-q', '--detach', ref)
     else:
-        git(args.bringup_worktree, 'worktree', 'add', '-q', '--detach', str(tree), ref)
+        git(args.main_worktree, 'worktree', 'add', '-q', '--detach', str(tree), ref)
     return tree
 
 
@@ -230,8 +236,8 @@ def prior_gate(args, worktree, tip):
             tree, gate_base = data['tree'], data['base']
         except (OSError, ValueError, KeyError):
             continue
-        # The gate covered every change since a commit that is already on bringup, and its tree is in this repository.
-        if git(worktree, 'cat-file', '-e', tree + '^{tree}', check=False).returncode or not is_ancestor(worktree, gate_base, 'bringup'):
+        # The gate covered every change since a commit that is already on main, and its tree is in this repository.
+        if git(worktree, 'cat-file', '-e', tree + '^{tree}', check=False).returncode or not is_ancestor(worktree, gate_base, BRANCH):
             continue
         paths = out(worktree, 'diff', '--name-only', tree, tip + '^{tree}').splitlines()
         if best is None or len(paths) < len(best[1]):
@@ -260,7 +266,7 @@ def verify(args, worktree, base, tip, names, label):
     prior = prior_gate(args, worktree, tip)
     scope = ['--affected', '%s..%s' % (base, tip)]
     if prior:
-        # The pass becomes the record that the next landing compares with: its evidence starts at the bringup commit merged here.
+        # The pass becomes the record that the next landing compares with: its evidence starts at the main commit merged here.
         scope = ['--changed', *prior[1], '--record-base', base]
         if not prior[1] or not affected_checks(args, tree, prior[1]):
             run_step('checks/gate-inputs.py', args.registry_command + ['--output', str(args.cache / 'build' / ('registry-' + label + '.json'))], tree)
@@ -293,34 +299,34 @@ def verify(args, worktree, base, tip, names, label):
 def land(args):
     worktree = args.worktree.resolve()
     cache = args.cache
-    bringup = args.bringup_worktree
+    main_tree = args.main_worktree
     if args.approved_by not in (None, 'coordinator'):
         raise Refused('--approved-by accepts only: coordinator')
     if not (worktree / '.git').exists():
         raise Refused('%s is not a git worktree' % worktree)
     branch = out(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')
-    if branch in ('HEAD', 'bringup', 'main'):
+    if branch in ('HEAD', BRANCH):
         raise Refused('the worktree is on %s, not a work branch' % branch)
     require_clean(worktree, 'the worktree')
     with Lock(cache / 'land.lock', args.wait):
         for attempt in range(ATTEMPTS):
-            git(bringup, 'fetch', args.remote, 'bringup')
-            if not is_ancestor(bringup, 'FETCH_HEAD', 'bringup'):
-                raise Refused('local bringup does not contain %s/bringup' % args.remote)
-            if out(bringup, 'rev-parse', '--abbrev-ref', 'HEAD') != 'bringup':
-                raise Refused('%s is not on bringup' % bringup)
-            require_clean(bringup, 'the bringup worktree')
-            base = out(worktree, 'rev-parse', 'bringup')
+            git(main_tree, 'fetch', args.remote, BRANCH)
+            if not is_ancestor(main_tree, 'FETCH_HEAD', BRANCH):
+                raise Refused('local %s does not contain %s/%s' % (BRANCH, args.remote, BRANCH))
+            if out(main_tree, 'rev-parse', '--abbrev-ref', 'HEAD') != BRANCH:
+                raise Refused('%s is not on %s' % (main_tree, BRANCH))
+            require_clean(main_tree, 'the main worktree')
+            base = out(worktree, 'rev-parse', BRANCH)
             if not is_ancestor(worktree, base, 'HEAD'):
-                merge_bringup(worktree, branch)
+                merge_main(worktree, branch)
                 require_clean(worktree, 'the worktree after the merge')
             tip = out(worktree, 'rev-parse', 'HEAD')
             if not is_ancestor(worktree, base, tip):
-                raise Refused('the merge result does not descend from bringup %s' % base[:8])
+                raise Refused('the merge result does not descend from main %s' % base[:8])
             if tip == base:
-                raise Refused('the branch has nothing to land beyond bringup')
+                raise Refused('the branch has nothing to land beyond main')
             names = out(worktree, 'diff', '--name-only', base, tip).splitlines()
-            listing = git(worktree, 'show', 'bringup:' + PROTECTED_LIST, check=False)
+            listing = git(worktree, 'show', BRANCH + ':' + PROTECTED_LIST, check=False)
             patterns = protected_patterns(listing.stdout if listing.returncode == 0
                                           else (worktree / PROTECTED_LIST).read_text())
             hits = protected_hits(names, patterns)
@@ -335,28 +341,28 @@ def land(args):
             require_clean(worktree, 'the worktree after the checks')
             if out(worktree, 'rev-parse', 'HEAD') != tip:
                 raise Refused('the branch moved during the checks')
-            if out(worktree, 'rev-parse', 'bringup') != base:
-                print('bringup moved during the checks (attempt %d); merging again' % (attempt + 1))
+            if out(worktree, 'rev-parse', BRANCH) != base:
+                print('%s moved during the checks (attempt %d); merging again' % (BRANCH, attempt + 1))
                 continue
-            if not is_ancestor(bringup, 'bringup', tip):
-                raise Refused('landing %s would not fast-forward bringup' % tip[:8])
-            git(bringup, 'merge', '--ff-only', tip)
-            pushed = git(bringup, 'push', args.remote, 'bringup', check=False)
+            if not is_ancestor(main_tree, BRANCH, tip):
+                raise Refused('landing %s would not fast-forward main' % tip[:8])
+            git(main_tree, 'merge', '--ff-only', tip)
+            pushed = git(main_tree, 'push', args.remote, BRANCH, check=False)
             if pushed.returncode:
-                raise Refused('bringup advanced to %s locally but the push failed; push it by hand:\n%s'
+                raise Refused('main advanced to %s locally but the push failed; push it by hand:\n%s'
                               % (tip[:8], (pushed.stderr or pushed.stdout).strip()))
             record = {'time': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
                       'branch': branch, 'tip': tip, 'gate': label, 'reason': args.reason,
                       'approved_by': args.approved_by}
             with open(cache / 'landings.jsonl', 'a') as log:
                 log.write(json.dumps(record) + '\n')
-            print('landed %s (%s) on bringup; gate %s' % (tip, branch, label))
+            print('landed %s (%s) on main; gate %s' % (tip, branch, label))
             if args.full_gate and label != 'docs-only' and args.full_gate_command:
                 # The full suite runs on the new tip in its own process and blocks nothing.
-                subprocess.Popen(args.full_gate_command + ['--cache', str(cache), '--bringup-worktree', str(bringup)],
+                subprocess.Popen(args.full_gate_command + ['--cache', str(cache), '--main-worktree', str(main_tree)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             return tip
-        raise Refused('bringup kept moving; %d attempts used' % ATTEMPTS)
+        raise Refused('main kept moving; %d attempts used' % ATTEMPTS)
 
 
 def main(argv=None):
@@ -369,7 +375,7 @@ def main(argv=None):
                         help='a file whose older version this landing deliberately restores; repeat for each')
     parser.add_argument('--wait', type=float, default=0, help='seconds to wait for the lock (default: refuse at once)')
     parser.add_argument('--cache', type=Path, default=CACHE)
-    parser.add_argument('--bringup-worktree', type=Path, default=BRINGUP_WORKTREE)
+    parser.add_argument('--main-worktree', type=Path, default=MAIN_WORKTREE)
     parser.add_argument('--remote', default='origin')
     # The commands are replaceable so that checks/land.py can run without a real gate.
     parser.add_argument('--gate-command', default=os.environ.get('LAND_GATE_COMMAND'),

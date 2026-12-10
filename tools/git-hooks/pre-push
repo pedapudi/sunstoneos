@@ -7,7 +7,7 @@ and URL, and standard input holds one line per pushed ref:
 
 For each ref the outgoing commits are those reachable from the local object
 and not from the remote object. A new remote branch has no remote object, so
-its outgoing commits start after the merge base with origin/bringup, and
+its outgoing commits start after the merge base with origin/main, and
 commits on any remote-tracking branch of the same remote are left out. The hook
 reads each outgoing commit once, and checks only the lines that the commit
 adds, plus its message. A merge contributes the lines that differ from every
@@ -30,8 +30,12 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.dont_write_bytecode = True
+import land
+
 ALLOW = 'pre-push: allow'
-BASE = 'origin/bringup'
+BASE = 'origin/' + land.BRANCH
 
 # Patterns for content lines and commit messages. Each is written so that its
 # own source text does not match it, so this file passes its own scan.

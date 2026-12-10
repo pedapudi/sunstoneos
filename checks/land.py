@@ -3,7 +3,7 @@
 
 Covers a code landing gated in affected mode and explicit full-suite opt-in, the reuse of a recorded gate and two landings
 in a row, the docs-only landing that
-runs the evidence and link checks and no gate, a landing after bringup moved during the gate, the unmerged-path,
+runs the evidence and link checks and no gate, a landing after main moved during the gate, the unmerged-path,
 registry, failed-gate, protected-path, dirty-worktree, nothing-to-land and concurrent-lander refusals, the
 coordinator approval of a protected path, tools/full-gate.py, the union merge of the evidence logs, and the
 gate slots of tools/integration-gate.py, and tools/land-queue.py.
@@ -30,7 +30,7 @@ ENV = {**os.environ, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.de
        'GIT_AUTHOR_NAME': 'check', 'GIT_AUTHOR_EMAIL': 'check@example.invalid',
        'GIT_COMMITTER_NAME': 'check', 'GIT_COMMITTER_EMAIL': 'check@example.invalid'}
 
-# Stub gate: records a run, writes the summary the real gate writes, and can fail or move bringup.
+# Stub gate: records a run, writes the summary the real gate writes, and can fail or move main.
 GATE = '''import os, sys
 from pathlib import Path
 cache = Path(os.environ["LAND_CHECK_CACHE"])
@@ -54,10 +54,10 @@ advance = cache / "advance"
 if advance.exists():
     advance.unlink()
     import subprocess
-    bringup = os.environ["LAND_CHECK_BRINGUP"]
-    Path(bringup, "moved.txt").write_text("moved\\n")
-    subprocess.run(["git", "-C", bringup, "add", "moved.txt"], check=True)
-    subprocess.run(["git", "-C", bringup, "commit", "-qm", "moved during the gate"], check=True)
+    main = os.environ["LAND_CHECK_MAIN"]
+    Path(main, "moved.txt").write_text("moved\\n")
+    subprocess.run(["git", "-C", main, "add", "moved.txt"], check=True)
+    subprocess.run(["git", "-C", main, "commit", "-qm", "moved during the gate"], check=True)
 sys.exit(1 if failed else 0)
 '''
 
@@ -105,25 +105,25 @@ class Fixture:
                                       'os.replace(cache / "full-started.tmp", cache / "full-started")\n')
         self.origin = root / 'origin.git'
         git(root, 'init', '-q', '--bare', str(self.origin))
-        self.bringup = root / 'bringup'
-        git(root, 'clone', '-q', str(self.origin), str(self.bringup))
-        git(self.bringup, 'checkout', '-qb', 'bringup')
-        commit(self.bringup, 'tools/land-protected.txt', (ROOT / 'tools/land-protected.txt').read_text(), 'protected list')
-        commit(self.bringup, 'shared.txt', 'base\n', 'base')
-        git(self.bringup, 'push', '-q', 'origin', 'bringup')
+        self.main = root / 'main'
+        git(root, 'clone', '-q', str(self.origin), str(self.main))
+        git(self.main, 'checkout', '-qb', 'main')
+        commit(self.main, 'tools/land-protected.txt', (ROOT / 'tools/land-protected.txt').read_text(), 'protected list')
+        commit(self.main, 'shared.txt', 'base\n', 'base')
+        git(self.main, 'push', '-q', 'origin', 'main')
         self.count = 0
 
     def worker(self, name):
         path = self.root / name
-        git(self.bringup, 'worktree', 'add', '-q', '-b', 'work/' + name, str(path), 'bringup')
+        git(self.main, 'worktree', 'add', '-q', '-b', 'work/' + name, str(path), 'main')
         return path
 
     def land(self, worker, *extra, reason='check', full_gate=None):
         if full_gate is None:
             full_gate = '%s %s' % (sys.executable, self.root / 'full.py')
-        env = {**ENV, 'LAND_CHECK_CACHE': str(self.cache), 'LAND_CHECK_BRINGUP': str(self.bringup)}
+        env = {**ENV, 'LAND_CHECK_CACHE': str(self.cache), 'LAND_CHECK_MAIN': str(self.main)}
         command = [sys.executable, str(LAND), str(worker), '--reason', reason, '--cache', str(self.cache),
-                   '--bringup-worktree', str(self.bringup),
+                   '--main-worktree', str(self.main),
                    '--gate-command', '%s %s' % (sys.executable, self.root / 'gate.py'),
                    '--evidence-command', '%s %s' % (sys.executable, self.root / 'evidence.py'),
                    '--links-command', '%s %s' % (sys.executable, self.root / 'links.py'),
@@ -148,7 +148,7 @@ class Fixture:
         return [json.loads(line) for line in (self.cache / 'landings.jsonl').read_text().splitlines()]
 
     def origin_tip(self):
-        return git(self.origin, 'rev-parse', 'bringup')
+        return git(self.origin, 'rev-parse', 'main')
 
 
 def is_ancestor(cwd, older, newer):
@@ -162,18 +162,18 @@ def passed(name):
 def run(root):
     fx = Fixture(root)
 
-    # A clean landing: bringup moved after the branch was cut, so the tool merges first.
+    # A clean landing: main moved after the branch was cut, so the tool merges first.
     w = fx.worker('clean')
     commit(w, 'feature.txt', 'feature\n', 'feature')
-    commit(fx.bringup, 'other.txt', 'other\n', 'other')
-    git(fx.bringup, 'push', '-q', 'origin', 'bringup')
+    commit(fx.main, 'other.txt', 'other\n', 'other')
+    git(fx.main, 'push', '-q', 'origin', 'main')
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
     tip = git(w, 'rev-parse', 'HEAD')
-    assert git(fx.bringup, 'rev-parse', 'bringup') == tip == fx.origin_tip()
-    assert git(fx.bringup, 'rev-parse', 'HEAD') == tip
+    assert git(fx.main, 'rev-parse', 'main') == tip == fx.origin_tip()
+    assert git(fx.main, 'rev-parse', 'HEAD') == tip
     assert tip in result.stdout and 'land-clean-' in result.stdout, result.stdout
-    assert (fx.bringup / 'feature.txt').exists() and (fx.bringup / 'other.txt').exists()
+    assert (fx.main / 'feature.txt').exists() and (fx.main / 'other.txt').exists()
     record = json.loads((fx.cache / 'landings.jsonl').read_text().splitlines()[-1])
     assert record['tip'] == tip and record['branch'] == 'work/clean' and record['reason'] == 'check'
     assert record['approved_by'] is None and record['gate'].startswith('land-clean-')
@@ -188,11 +188,11 @@ def run(root):
     assert result.returncode and 'nothing to land' in result.stderr, result.stderr
     passed('nothing-to-land refusal')
 
-    # Unmerged paths: refused, merge state left in place, bringup unchanged.
+    # Unmerged paths: refused, merge state left in place, main unchanged.
     w = fx.worker('conflict')
     commit(w, 'shared.txt', 'worker\n', 'worker edit')
-    commit(fx.bringup, 'shared.txt', 'bringup\n', 'bringup edit')
-    git(fx.bringup, 'push', '-q', 'origin', 'bringup')
+    commit(fx.main, 'shared.txt', 'main\n', 'main edit')
+    git(fx.main, 'push', '-q', 'origin', 'main')
     before, runs = fx.origin_tip(), fx.gate_runs()
     result = fx.land(w)
     assert result.returncode and 'unmerged paths' in result.stderr and 'shared.txt' in result.stderr, result.stderr
@@ -273,7 +273,7 @@ def run(root):
     assert fx.origin_tip() == before and fx.gate_runs() == runs
     passed('concurrent lander blocked by the lock')
 
-    # Bringup moves during the gate: merge again and gate again.
+    # Main moves during the gate: merge again and gate again.
     (fx.cache / 'advance').write_text('')
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
@@ -281,8 +281,8 @@ def run(root):
     assert 'merging again' in result.stdout
     tip = git(w, 'rev-parse', 'HEAD')
     assert fx.origin_tip() == tip
-    assert (fx.bringup / 'moved.txt').exists() and (fx.bringup / 'locked.txt').exists()
-    passed('bringup moved during the gate: merged and gated again')
+    assert (fx.main / 'moved.txt').exists() and (fx.main / 'locked.txt').exists()
+    passed('main moved during the gate: merged and gated again')
 
     docs_only(fx)
     background_full_gate(fx)
@@ -296,19 +296,18 @@ def run(root):
 
 
 def land_queue(root):
-    """tools/land-queue.py: entries land in order, an entry already on bringup is skipped, a moved worktree is refused
+    """tools/land-queue.py: entries land in order, an entry already on main is skipped, a moved worktree is refused
     while the next entry still lands, and an add while a runner is active joins that runner."""
     fx = Fixture(root)
-    git(fx.bringup, 'push', '-q', 'origin', 'bringup:main')
     (fx.root / 'slow.py').write_text('import subprocess, sys, time\nfrom pathlib import Path\n'
                                      'while (Path(sys.argv[0]).parent / "cache" / "hold").exists():\n    time.sleep(0.1)\n'
                                      'sys.exit(subprocess.run([sys.executable, str(Path(sys.argv[0]).parent / "gate.py"), *sys.argv[1:]]).returncode)\n')
     stubs = {'gate': 'slow', 'evidence': 'evidence', 'links': 'links', 'registry': 'registry', 'affected': 'affected', 'full-gate': 'full'}
-    land_args = ['--cache', str(fx.cache), '--bringup-worktree', str(fx.bringup)]
+    land_args = ['--cache', str(fx.cache), '--main-worktree', str(fx.main)]
     for option, script in stubs.items():
         land_args += ['--%s-command' % option, '%s %s' % (sys.executable, fx.root / (script + '.py'))]
-    env = {**ENV, 'SUNSTONE_CACHE': str(fx.cache), 'LAND_QUEUE_BRINGUP': str(fx.bringup), 'LAND_CHECK_CACHE': str(fx.cache),
-           'LAND_CHECK_BRINGUP': str(fx.bringup), 'LAND_QUEUE_LAND_ARGS': ' '.join(map(__import__('shlex').quote, land_args))}
+    env = {**ENV, 'SUNSTONE_CACHE': str(fx.cache), 'LAND_QUEUE_MAIN': str(fx.main), 'LAND_CHECK_CACHE': str(fx.cache),
+           'LAND_CHECK_MAIN': str(fx.main), 'LAND_QUEUE_LAND_ARGS': ' '.join(map(__import__('shlex').quote, land_args))}
     tool = [sys.executable, str(ROOT / 'tools/land-queue.py')]
 
     def add(worker, sha):
@@ -341,7 +340,7 @@ def land_queue(root):
     (fx.cache / 'hold').unlink()
     wait_for(['landed', 'landed'])
     assert [r['branch'] for r in fx.records()] == ['work/qa', 'work/qb']
-    assert git(fx.origin, 'rev-parse', 'main') == git(fx.bringup, 'rev-parse', 'bringup') == fx.origin_tip()
+    assert git(fx.main, 'rev-parse', 'main') == fx.origin_tip()
     passed('queued entries land in order under one runner, which a second add joins')
 
     runs = fx.gate_runs()
@@ -355,26 +354,26 @@ def land_queue(root):
     add(after, git(after, 'rev-parse', 'HEAD'))
     wait_for(['landed', 'landed', 'landed', 'refused', 'landed'])
     status = subprocess.run([*tool, 'status'], capture_output=True, text=True, env=env).stdout.splitlines()
-    assert 'already on bringup' in status[2] and 'not the reviewed' in status[3], status
-    assert not is_ancestor(fx.bringup, reviewed, 'bringup') and fx.gate_runs() == runs + 1
-    assert (fx.bringup / 'after.txt').exists() and not (fx.bringup / 'moved.txt').exists()
-    passed('an entry already on bringup is skipped and a moved worktree is refused while the next entry lands')
+    assert 'already on main' in status[2] and 'not the reviewed' in status[3], status
+    assert not is_ancestor(fx.main, reviewed, 'main') and fx.gate_runs() == runs + 1
+    assert (fx.main / 'after.txt').exists() and not (fx.main / 'moved.txt').exists()
+    passed('an entry already on main is skipped and a moved worktree is refused while the next entry lands')
 
 
 def reuse_gate(fx):
     """A landing reuses a passing affected gate: no rerun when nothing it covered changed, a partial rerun when a merged path
     affects a check, a full affected run when no prior gate exists."""
     def agent_gate(worker):
-        env = {**ENV, 'LAND_CHECK_CACHE': str(fx.cache), 'LAND_CHECK_BRINGUP': str(fx.bringup)}
+        env = {**ENV, 'LAND_CHECK_CACHE': str(fx.cache), 'LAND_CHECK_MAIN': str(fx.main)}
         done = subprocess.run([sys.executable, str(fx.root / 'gate.py'), str(worker), 'agent-' + worker.name, '--reason', 'x',
-                               '--affected', 'bringup..HEAD'], env=env, cwd=worker, capture_output=True, text=True)
+                               '--affected', 'main..HEAD'], env=env, cwd=worker, capture_output=True, text=True)
         assert done.returncode == 0, done.stderr
-    def move_bringup(name):
-        commit(fx.bringup, name, 'x\n', 'bringup moves: ' + name)
-        git(fx.bringup, 'push', '-q', 'origin', 'bringup')
-    git(fx.bringup, 'rm', '-q', 'bad.txt')            # the full-gate case left a commit that fails the stub gate
-    git(fx.bringup, 'commit', '-qm', 'remove bad.txt')
-    git(fx.bringup, 'push', '-q', 'origin', 'bringup')
+    def move_main(name):
+        commit(fx.main, name, 'x\n', 'main moves: ' + name)
+        git(fx.main, 'push', '-q', 'origin', 'main')
+    git(fx.main, 'rm', '-q', 'bad.txt')            # the full-gate case left a commit that fails the stub gate
+    git(fx.main, 'commit', '-qm', 'remove bad.txt')
+    git(fx.main, 'push', '-q', 'origin', 'main')
     w = fx.worker('noprior')
     commit(w, 'noprior.txt', 'x\n', 'branch work')
     runs = fx.gate_runs()
@@ -386,7 +385,7 @@ def reuse_gate(fx):
     w = fx.worker('reuse')
     commit(w, 'reuse.txt', 'x\n', 'branch work')
     agent_gate(w)
-    move_bringup('unrelated.txt')
+    move_main('unrelated.txt')
     runs, steps = fx.gate_runs(), len(fx.steps())
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
@@ -397,7 +396,7 @@ def reuse_gate(fx):
     w = fx.worker('partial')
     commit(w, 'partial.txt', 'x\n', 'branch work')
     agent_gate(w)
-    move_bringup('tools/input.py')
+    move_main('tools/input.py')
     runs = fx.gate_runs()
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
@@ -405,7 +404,7 @@ def reuse_gate(fx):
     assert fx.gate_runs() == runs + 1 and '--changed tools/input.py' in args and '--affected' not in args, args
     assert fx.records()[-1]['gate'].startswith('land-partial-')
     passed('a merged path that affects a check reruns only the affected checks')
-    # Two landings in a row. Both branches start from the same bringup commit and each changes one input; the first lands,
+    # Two landings in a row. Both branches start from the same main commit and each changes one input; the first lands,
     # and the second merges it. The first landing's gate records the landed tree, so the second differs from a recorded
     # tree only by its own file and reruns only the check that file affects. Without that record the nearest recorded tree
     # is older, and the first branch's file counts as changed too.
@@ -417,7 +416,7 @@ def reuse_gate(fx):
     landed = fx.records()[-1]['gate']
     record = json.loads((fx.cache / 'build' / ('gate-' + landed) / 'gate-record.json').read_text())
     assert record['tree'] == git(first, 'rev-parse', 'HEAD^{tree}'), record
-    assert is_ancestor(fx.bringup, record['base'], 'bringup') and record['base'] != git(first, 'rev-parse', 'HEAD'), record
+    assert is_ancestor(fx.main, record['base'], 'main') and record['base'] != git(first, 'rev-parse', 'HEAD'), record
     runs = fx.gate_runs()
     result = fx.land(second)
     assert result.returncode == 0, result.stderr
@@ -432,16 +431,16 @@ def reuse_gate(fx):
 
 
 def stale_guard(fx):
-    """A landing that would restore an older version of a file bringup has since changed is refused; a new edit passes, and a
+    """A landing that would restore an older version of a file main has since changed is refused; a new edit passes, and a
     deliberate revert passes with --restores."""
     for name in ('one.txt', 'two.txt'):
-        commit(fx.bringup, 'series/' + name, 'v1 ' + name + '\n', 'series v1')
-    first = git(fx.bringup, 'rev-parse', 'HEAD')
+        commit(fx.main, 'series/' + name, 'v1 ' + name + '\n', 'series v1')
+    first = git(fx.main, 'rev-parse', 'HEAD')
     for name in ('one.txt', 'two.txt'):
-        commit(fx.bringup, 'series/' + name, 'v2 ' + name + '\n', 'series v2')
-    second = git(fx.bringup, 'rev-parse', 'HEAD')
-    git(fx.bringup, 'push', '-q', 'origin', 'bringup')
-    # The stale copy: the branch sets the files back to the content they had before bringup's series landed.
+        commit(fx.main, 'series/' + name, 'v2 ' + name + '\n', 'series v2')
+    second = git(fx.main, 'rev-parse', 'HEAD')
+    git(fx.main, 'push', '-q', 'origin', 'main')
+    # The stale copy: the branch sets the files back to the content they had before main's series landed.
     w = fx.worker('stale')
     for name in ('one.txt', 'two.txt'):
         commit(w, 'series/' + name, 'v1 ' + name + '\n', 'stale copy')
@@ -449,14 +448,14 @@ def stale_guard(fx):
     before, runs = fx.origin_tip(), fx.gate_runs()
     result = fx.land(w)
     assert result.returncode and 'restore older versions' in result.stderr, result.stderr
-    assert 'series/one.txt restores the version of %s' % git(fx.bringup, 'rev-parse', '--short=12', first + '^{commit}') in result.stderr or \
+    assert 'series/one.txt restores the version of %s' % git(fx.main, 'rev-parse', '--short=12', first + '^{commit}') in result.stderr or \
         'series/one.txt restores the version of ' in result.stderr, result.stderr
     assert 'mine.txt' not in result.stderr and fx.origin_tip() == before and fx.gate_runs() == runs
     passed('a landing that restores older versions of files is refused, naming the paths')
     # The same branch lands when the revert is deliberate and named.
     result = fx.land(w, '--restores', 'series/one.txt', '--restores', 'series/two.txt')
     assert result.returncode == 0, result.stderr
-    assert fx.origin_tip() == git(w, 'rev-parse', 'HEAD') and (fx.bringup / 'series/one.txt').read_text() == 'v1 one.txt\n'
+    assert fx.origin_tip() == git(w, 'rev-parse', 'HEAD') and (fx.main / 'series/one.txt').read_text() == 'v1 one.txt\n'
     passed('a deliberate revert lands with --restores')
     # A genuine new edit passes: content no earlier version had.
     w = fx.worker('edit')
@@ -466,10 +465,10 @@ def stale_guard(fx):
     passed('a genuine new edit passes the stale-copy guard')
     # Speed: 167 stale paths are found by one bounded history walk.
     for number in range(167):
-        commit(fx.bringup, 'bulk/f%03d.txt' % number, 'old %d\n' % number, 'bulk old')
+        commit(fx.main, 'bulk/f%03d.txt' % number, 'old %d\n' % number, 'bulk old')
     for number in range(167):
-        commit(fx.bringup, 'bulk/f%03d.txt' % number, 'new %d\n' % number, 'bulk new')
-    git(fx.bringup, 'push', '-q', 'origin', 'bringup')
+        commit(fx.main, 'bulk/f%03d.txt' % number, 'new %d\n' % number, 'bulk new')
+    git(fx.main, 'push', '-q', 'origin', 'main')
     w = fx.worker('bulk')
     for number in range(167):
         (w / 'bulk').mkdir(exist_ok=True)
@@ -531,27 +530,27 @@ def background_full_gate(fx):
             break
         time.sleep(0.1)
     started = (fx.cache / 'full-started').read_text().split()
-    assert 'bringup' in git(fx.bringup, 'rev-parse', '--abbrev-ref', 'HEAD') and str(fx.cache) in started, started
+    assert 'main' in git(fx.main, 'rev-parse', '--abbrev-ref', 'HEAD') and str(fx.cache) in started, started
     passed('an explicit code landing starts the full suite in the background')
 
 
 def full_gate(fx):
-    """The full gate on the bringup tip records its result; a failure names the failing steps and the commit range since the last pass."""
+    """The full gate on the main tip records its result; a failure names the failing steps and the commit range since the last pass."""
     def full():
-        env = {**ENV, 'LAND_CHECK_CACHE': str(fx.cache), 'LAND_CHECK_BRINGUP': str(fx.bringup)}
+        env = {**ENV, 'LAND_CHECK_CACHE': str(fx.cache), 'LAND_CHECK_MAIN': str(fx.main)}
         return subprocess.run([sys.executable, str(ROOT / 'tools/full-gate.py'), '--cache', str(fx.cache),
-                               '--bringup-worktree', str(fx.bringup),
+                               '--main-worktree', str(fx.main),
                                '--gate-command', '%s %s' % (sys.executable, fx.root / 'gate.py')],
                               capture_output=True, text=True, env=env)
     result = full()
     assert result.returncode == 0 and 'PASSED' in result.stdout, result.stdout + result.stderr
     assert '--full' in fx.gate_args()[-1] and '--affected' not in fx.gate_args()[-1]
-    passing = git(fx.bringup, 'rev-parse', 'bringup')
+    passing = git(fx.main, 'rev-parse', 'main')
     good = fx.worker('after-pass')
     commit(good, 'after-pass.txt', 'x\n', 'a landing after the pass')
     assert fx.land(good).returncode == 0
-    commit(fx.bringup, 'bad.txt', 'x\n', 'a commit that breaks the gate')
-    tip = git(fx.bringup, 'rev-parse', 'bringup')
+    commit(fx.main, 'bad.txt', 'x\n', 'a commit that breaks the gate')
+    tip = git(fx.main, 'rev-parse', 'main')
     result = full()
     assert result.returncode == 1 and 'FAILED' in result.stdout, result.stdout + result.stderr
     assert 'failing steps: FAIL kernel' in result.stdout, result.stdout
@@ -565,7 +564,7 @@ def full_gate(fx):
         runs = fx.gate_runs()
         result = full()
     assert result.returncode == 0 and 'another full gate' in result.stdout and fx.gate_runs() == runs
-    passed('full gate on bringup records the result and names the commit range since the last pass')
+    passed('full gate on main records the result and names the commit range since the last pass')
 
 
 def gate_lock(root):
@@ -631,7 +630,7 @@ def union_merge(root):
     """Two branches that each append a record to one evidence log merge without a conflict, and the log validates."""
     root.mkdir()
     repo = root / 'repo'
-    git(root, 'init', '-q', '-b', 'bringup', str(repo))
+    git(root, 'init', '-q', '-b', 'main', str(repo))
     for name in ('tools/evidence.py', 'docs/evidence/schema.json', '.gitattributes'):
         Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
         Path(repo, name).write_text((ROOT / name).read_text())
@@ -642,11 +641,11 @@ def union_merge(root):
     git(repo, 'add', '-A')
     git(repo, 'commit', '-qm', 'base')
     for name in ('one', 'two'):
-        git(repo, 'checkout', '-qb', name, 'bringup')
+        git(repo, 'checkout', '-qb', name, 'main')
         with open(log, 'a') as stream:
             stream.write(json.dumps({**record, 'id': name}) + '\n')
         git(repo, 'commit', '-qam', name)
-        git(repo, 'checkout', '-q', 'bringup')
+        git(repo, 'checkout', '-q', 'main')
     git(repo, 'merge', '-q', '--no-edit', 'one')
     merged = subprocess.run(['git', '-C', str(repo), 'merge', '--no-edit', 'two'], capture_output=True, text=True, env=ENV)
     assert merged.returncode == 0, 'the evidence logs conflicted: ' + merged.stdout

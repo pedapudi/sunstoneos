@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Run the full gate on the bringup tip and record the result with the commit.
+"""Run the full gate on the main tip and record the result with the commit.
 
-  full-gate.py [--cache DIR] [--bringup-worktree DIR] [--gate-command CMD]
+  full-gate.py [--cache DIR] [--main-worktree DIR] [--gate-command CMD]
 
 tools/land.py --full-gate starts this after a code landing; the coordinator can also run it directly. The gate
 runs in its own worktree, detached at the tip, so no landing waits for it. One run at a time: a run that finds
@@ -36,17 +36,17 @@ def failing_steps(summary):
 
 
 def run(args):
-    bringup, cache = args.bringup_worktree, args.cache
-    tip = land.out(bringup, 'rev-parse', 'bringup')
+    main_tree, cache = args.main_worktree, args.cache
+    tip = land.out(main_tree, 'rev-parse', land.BRANCH)
     tree = cache / 'full-gate-tree'
     if tree.exists():
         land.require_clean(tree, 'the full-gate worktree')
         land.git(tree, 'checkout', '-q', '--detach', tip)
     else:
-        land.git(bringup, 'worktree', 'add', '-q', '--detach', str(tree), tip)
+        land.git(main_tree, 'worktree', 'add', '-q', '--detach', str(tree), tip)
     label = 'full-%s-%s' % (tip[:8], datetime.datetime.now().strftime('%m%d-%H%M%S'))
     started = time.monotonic()
-    subprocess.run(land.gate_argv(args, tree) + [str(tree), label, '--reason', 'full gate on bringup %s' % tip[:8], '--full'],
+    subprocess.run(land.gate_argv(args, tree) + [str(tree), label, '--reason', 'full gate on %s %s' % (land.BRANCH, tip[:8]), '--full'],
                    cwd=tree, capture_output=True, text=True)
     summary = cache / 'build' / ('gate-' + label) / 'summary.txt'
     passed = land.gate_passes(summary)
@@ -73,7 +73,7 @@ def main(argv=None):
     host_priority.lower()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--cache', type=Path, default=land.CACHE)
-    parser.add_argument('--bringup-worktree', type=Path, default=land.BRINGUP_WORKTREE)
+    parser.add_argument('--main-worktree', type=Path, default=land.MAIN_WORKTREE)
     parser.add_argument('--gate-command', default=os.environ.get('LAND_GATE_COMMAND'))
     args = parser.parse_args(argv)
     try:

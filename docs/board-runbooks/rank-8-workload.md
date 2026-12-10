@@ -50,7 +50,7 @@ regenerates only the records:
   with the current host tools (`host/software.json`, `84fd5210…`).
 
 The current runner's own loaders (`validate_bundle`, the host profile's
-`load` and `validate_software`, run from `bringup`) accept the bundle, and
+`load` and `validate_software`, run from `main`) accept the bundle, and
 `cpu-prepare.py` binds it to a saved port 3-3 survey offline. Every step is
 in `common/cpu-refreeze.sh`, with its log in `common/cpu-refreeze.log`.
 

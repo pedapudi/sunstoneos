@@ -2027,7 +2027,7 @@ def require_daemon_code(queue_root):
     daemon = Path(running['root'])
     if daemon.resolve() == ROOT.resolve():
         return
-    # The revision the daemon started from, not the checkout's HEAD now: bringup advances while a daemon keeps running.
+    # The revision the daemon started from, not the checkout's HEAD now: main advances while a daemon keeps running.
     revision = running.get('started_revision') or ''
     require(revision, 'daemon.json names no started_revision; restart the daemon')
     differing = []
@@ -2962,7 +2962,7 @@ def main(argv=None):
         while True:
             if args.entry:
                 require(re.fullmatch(r'[0-9]+-[a-f0-9]{8}',args.entry),'Invalid entry ID.')
-                path = queue.root/'entries'/args.entry/'result.json'
+                path = queue.root/'entries'/args.entry/'run/result.json'
                 if path.exists():
                     print(path)
                     return 0

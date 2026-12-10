@@ -2,7 +2,7 @@
 # One glob per line; a line that starts with # is a comment. "*" matches within
 # one path component and "**" matches across components. Every pattern is
 # preceded by a comment that states why the path is protected.
-# tools/land.py reads this file from bringup, not from the branch being landed.
+# tools/land.py reads this file from main, not from the branch being landed.
 
 # The board runner, its image preparation and its power control decide what runs on a board.
 tools/board.py

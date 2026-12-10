@@ -288,7 +288,7 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(sorted(record['checks']), ['focused.py', 'progress.py'])
 
     def test_landing_gate_records_its_tree_with_the_given_base(self):
-        # A --changed pass records its tree only when the caller names the base (tools/land.py passes the merged bringup commit).
+        # A --changed pass records its tree only when the caller names the base (tools/land.py passes the merged main commit).
         base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.source, text=True).strip()
         result = self.run_gate('--changed', 'focused.py', label='plain')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

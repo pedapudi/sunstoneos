@@ -27,14 +27,14 @@ def main():
     spec.loader.exec_module(tool)
     tool.CACHE = out / 'cache'
     root = out / 'worktrees'
-    main_tree = root / 'bringup'
+    main_tree = root / 'main'
     main_tree.mkdir(parents=True)
 
     def git(*args, cwd=main_tree):
         return subprocess.run(['git', '-C', str(cwd), *map(str, args)], check=True,
                               text=True, capture_output=True).stdout
 
-    git('init', '-b', 'bringup')
+    git('init', '-b', 'main')
     git('config', 'user.name', 'Cleanup fixture')
     git('config', 'user.email', 'cleanup@example.invalid')
     (main_tree / 'README').write_text('tracked\n')

@@ -1,6 +1,6 @@
 Build SunstoneOS into a complete, practical FreeRTOS-based OS for the Orange Pi Zero 3W/A733, support all usable onboard hardware, and run ~/git/mimus natively. Proceed autonomously through implementation, physical integration, qualification and subsequent performance optimization.
 
-Work in ~/git/sunstoneos-worktrees/bringup. Read AGENTS.md, docs/goal.md, docs/handoff.md and docs/hardware.md before continuing. Preserve existing work and reuse valid evidence.
+Work in ~/git/sunstoneos-worktrees/main. Read AGENTS.md, docs/goal.md, docs/handoff.md and docs/hardware.md before continuing. Preserve existing work and reuse valid evidence.
 
 1. Prioritize working hardware
 
@@ -74,7 +74,7 @@ Keep GitHub issues, the hardware matrix and handoff current. Let the existing da
 
 Use the writing skill. Never add vendor attribution tags, generated-by notices or assistant co-author tags; preserve required legal notices.
 
-Local commits, issue updates and merges into `bringup` are authorized. The coordinator pushes `bringup` to `origin` under the push rule in AGENTS.md.
+Local commits, issue updates and merges into `main` are authorized. The coordinator pushes `main` to `origin` under the push rule in AGENTS.md.
 
 Continue across intermediate milestones while useful authorized work remains. Ask only for necessary physical actions, genuinely blocking information or actions outside scope. Report usage-limit interruptions explicitly, and resume when the limit resets.
 

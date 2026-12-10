@@ -333,11 +333,11 @@ A warm-return chain that contains a forced-stall link or a native-runner
 link (ranks 7 and 8) needs the patched runner; the unpatched kernel runner
 refuses both kinds. A chain of kernel-mode returns only, or an empty chain,
 needs no patch. Two alternatives work with the unpatched runner
-in `bringup`:
+in `main`:
 
 - Initialize DDR again before step 1, then give step 3 only that DDR
   session and the new survey, with no `--warm-return`.
 - Give step 3 `--signature-path` and no `--warm-return`. The command then
-  runs `tools/check-a733-usb-returning.py` from `bringup` without DDR
+  runs `tools/check-a733-usb-returning.py` from `main` without DDR
   admission. The runner admits on the probe signature at `0x42000000`,
   which the rank 6 result wrote and ranks 7 and 8 restore.

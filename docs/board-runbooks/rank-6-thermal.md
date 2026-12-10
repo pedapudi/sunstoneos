@@ -124,4 +124,4 @@ session and survey (no `--warm-return`), or omit `--ddr-evidence`,
 `--platform-survey` and both `--warm-return` options and use the runner's
 signature path. [The README](README.md#cheapest-valid-order) compares the
 two. Either works with the unpatched `tools/check-a733-kernel.py` in
-`bringup`.
+`main`.

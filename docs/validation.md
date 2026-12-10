@@ -47,9 +47,9 @@ A path that a change deletes or renames also selects `checks/docs-links.py`, whi
 Use the affected-check selector for a worker's Git range:
 
 ```sh
-~/.cache/sunstoneos/venv/bin/python3 -B checks/affected.py bringup..HEAD
+~/.cache/sunstoneos/venv/bin/python3 -B checks/affected.py main..HEAD
 ~/.cache/sunstoneos/venv/bin/python3 -B tools/integration-gate.py "$PWD" affected \
-  --affected bringup..HEAD --build-root "$HOME/.cache/sunstoneos/build/my-task" \
+  --affected main..HEAD --build-root "$HOME/.cache/sunstoneos/build/my-task" \
   --reason 'Run the checks whose inputs changed and one OS baseline'
 ```
 
@@ -94,7 +94,7 @@ runs; report the checks performed, reused evidence and remaining gaps.
 
 A worker builds and runs the checks it changed while it works. The affected
 gate runs once at landing ([landing](landing.md#the-gate-runs-once)). A worker
-may run `--affected bringup..HEAD` once on a clean tree before requesting a
+may run `--affected main..HEAD` once on a clean tree before requesting a
 landing, and the landing reuses that pass. Full-suite runs use an explicit
 `--full` gate invocation, `tools/full-gate.py`, or `tools/land.py --full-gate`.
 Reuse passing results while their relevant inputs remain unchanged.
@@ -676,7 +676,7 @@ not pure-host, or when `checks/index.json` is tracked again.
 
 The token rules also apply to commit messages. The outgoing commits of a ref
 are those that the remote does not have. A new branch is compared with its
-merge base with `origin/bringup`, and the hook leaves out commits that any of
+merge base with `origin/main`, and the hook leaves out commits that any of
 the remote's tracking branches already hold. Only added lines are read, so
 deleting a secret never blocks a push, and a merge contributes only the lines
 that its conflict resolution wrote. The rules match formats, so a variable

@@ -5,7 +5,7 @@
   land-queue.py status
 
 Each entry is checked and landed with tools/land.py --approved-by coordinator; a refusal is recorded and the
-runner goes on. Environment (the check sets these): SUNSTONE_CACHE, LAND_QUEUE_BRINGUP, LAND_QUEUE_LAND_ARGS.
+runner goes on. Environment (the check sets these): SUNSTONE_CACHE, LAND_QUEUE_MAIN, LAND_QUEUE_LAND_ARGS.
 See docs/landing.md.
 """
 import argparse
@@ -17,9 +17,12 @@ import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import land as landing_tool
+
 CACHE = Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos'))
 DIR = CACHE / 'land-queue'
-BRINGUP = Path(os.environ.get('LAND_QUEUE_BRINGUP', Path.home() / 'git/sunstoneos-worktrees/bringup'))
+MAIN = Path(os.environ.get('LAND_QUEUE_MAIN', landing_tool.MAIN_WORKTREE))
 LAND = Path(__file__).resolve().with_name('land.py')
 
 
@@ -27,8 +30,8 @@ def git(cwd, *args):
     return subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True)
 
 
-def on_bringup(sha):
-    return git(BRINGUP, 'merge-base', '--is-ancestor', sha, 'bringup').returncode == 0
+def on_main(sha):
+    return git(MAIN, 'merge-base', '--is-ancestor', sha, landing_tool.BRANCH).returncode == 0
 
 
 class State:
@@ -49,40 +52,37 @@ class State:
 
 
 def reviewed(worktree, sha):
-    """None if the worktree's HEAD is the reviewed SHA plus only land.py's own clean bringup merges, else the reason not."""
+    """None if the worktree's HEAD is the reviewed SHA plus only land.py's own clean merges of main, else the reason not."""
     want = git(worktree, 'rev-parse', sha).stdout.strip()
     head = git(worktree, 'rev-parse', 'HEAD').stdout.strip()
     while head != want:
         parents = git(worktree, 'log', '-1', '--format=%P', head).stdout.split()
-        if (len(parents) != 2 or not git(worktree, 'log', '-1', '--format=%s', head).stdout.startswith("Merge branch 'bringup' into ")
-                or not on_bringup(parents[1])
+        if (len(parents) != 2 or not git(worktree, 'log', '-1', '--format=%s', head).stdout.startswith(landing_tool.merge_message(''))
+                or not on_main(parents[1])
                 or git(worktree, 'merge-tree', '--write-tree', *parents).stdout.strip() !=
                 git(worktree, 'rev-parse', head + '^{tree}').stdout.strip()):
-            return '%s is not the reviewed %s or a clean bringup merge over it' % (head[:12], sha[:12])
+            return '%s is not the reviewed %s or a clean merge of main over it' % (head[:12], sha[:12])
         head = parents[0]
 
 
 def land(entry):
-    if git(BRINGUP, 'status', '--porcelain', '--untracked-files=no').stdout.strip():
-        return 'refused', 'bringup has uncommitted tracked changes'
-    if on_bringup(entry['sha']):
-        return 'landed', 'already on bringup'
+    if git(MAIN, 'status', '--porcelain', '--untracked-files=no').stdout.strip():
+        return 'refused', 'main has uncommitted tracked changes'
+    if on_main(entry['sha']):
+        return 'landed', 'already on main'
     problem = reviewed(entry['worktree'], entry['sha'])
     if problem:
         return 'refused', problem
     restores = [a for p in entry['restores'] for a in ('--restores', p)]
     done = subprocess.run([sys.executable, '-B', str(LAND), entry['worktree'], '--approved-by', 'coordinator', '--reason',
                            entry['reason'], *restores, *shlex.split(os.environ.get('LAND_QUEUE_LAND_ARGS', ''))],
-                          cwd=BRINGUP, capture_output=True, text=True)
+                          cwd=MAIN, capture_output=True, text=True)
     text = done.stdout + done.stderr
     with open(DIR / 'runner.log', 'a') as log:
         log.write('== %s\n%s\n' % (entry['worktree'], text))
     lines = text.strip().splitlines()
     if done.returncode or not any(line.startswith('landed ') for line in lines):
         return 'refused', '\n'.join(lines[-8:])
-    git(BRINGUP, 'fetch', '-q', 'origin')
-    if on_bringup('origin/main'):
-        git(BRINGUP, 'push', '-q', 'origin', 'bringup:main')
     return 'landed', lines[-1]
 
 
