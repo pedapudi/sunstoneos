@@ -42,7 +42,19 @@ int ss_throttled(void) { return 0; }
 int ss_clock_info(char *line, size_t n)
 { return snprintf(line, n, "CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 transitions=4 dsu_mhz=1274 core=0\n"); }
 void vTaskDelay(unsigned ticks) { now += 24000u * ticks; }
-void ss_wait_until(uint64_t absolute_us) { if (absolute_us * 24 > now) now = absolute_us * 24; }
+/* A wake of the main task that arrives while it is not waiting is kept, and its next wait returns at once
+ * (apps/os/application.c, main_wake_pending); any wake hint ends a wait early (include/sunstone_app.h). The model returns
+ * every other wait at once, the first included, so that only a caller that waits again until its time keeps its gap. */
+static unsigned waits;
+void ss_wait_until(uint64_t absolute_us)
+{
+    if (waits++ % 2 == 0) return;
+    if (absolute_us * 24 > now) now = absolute_us * 24;
+}
+/* The idle time before each job that starts with no job in flight: the joined image's gaps must each be at least 20 ms
+ * (apps/npu-graphs/main.c, JOINED_GATED_GAP_US), the time the OS power owner needs to gate the idle NPU. */
+static uint64_t last_done;
+static unsigned long idle_starts;
 _Noreturn void ss_fail_value(uint32_t detail, uint32_t value)
 { printf("FIRST_FAULT detail=%08x value=%08x\n", detail, value); fflush(stdout); _Exit(2); }
 _Noreturn void ss_fail(uint32_t detail) { ss_fail_value(detail, detail); }
@@ -54,6 +66,7 @@ _Noreturn void ss_finish(const void *data, size_t bytes)
 {
     if (!sync_closed && !queue_closed) ss_fail_value(0x75f, 0);
     if (bytes > 1728) ss_fail(0x756);
+    printf("IDLE_STARTS %lu\n", idle_starts); fflush(stdout);
     FILE *f = fopen(destination, "wb");
     if (!f || fwrite(data, 1, bytes, f) != bytes || fclose(f)) abort();
     _Exit(0);
@@ -236,6 +249,7 @@ int ss_npu_queue_submit(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_f
         ring.job_capacity = ring.job_capacity ? 2 * ring.job_capacity : 256;
         ring.jobs = realloc(ring.jobs, ring.job_capacity * sizeof(*ring.jobs));
     }
+    if (ring.job_count && ring.jobs[ring.job_count - 1].done && now - last_done >= 20000u * 24) ++idle_starts;
     ring.jobs[ring.job_count++] = (struct job){h > ring.slots ? SEQUENCE_SLOT : h - 1, ++ring.sequence, after.value, 0, 0};
     ring.owned[group_of(h - 1)] = 1;
     *fence = (struct ss_npu_fence){&ring, ring.sequence};
@@ -255,6 +269,7 @@ int ss_npu_queue_status(struct ss_npu_queue *q, struct ss_npu_fence f)
             compute(&model_graphs[slot], vector(npu_graph_count + slot), ring.in[slot], ring.out[slot]);
         }
         k->done = 1;
+        last_done = now;
     }
     return 1;
 }
