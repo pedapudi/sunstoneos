@@ -124,10 +124,10 @@ def fixture(root, args, image=None, link_check=None):
                    training_record=None, training_record_a=None, training_record_b=None, output=allocation))
     current = root/'current.img'
     shutil.copyfile(backup, current)
-    card = {'kind': 1, 'host': 0, 'cid': [11, 22, 33, 44],
-            'sectors': (128 << 20)//512, 'target': policy['target']}
-    identified = record(root/'card.json', card)
-    sd_status_report = write(root/'status.bin', backup_status(card, 9, 8192))
+    card_identity = {'kind': 1, 'host': 0, 'cid': [11, 22, 33, 44],
+                     'sectors': (128 << 20)//512, 'target': policy['target']}
+    identified = record(root/'card.json', card_identity)
+    sd_status_report = write(root/'status.bin', backup_status(card_identity, 9, 8192))
     return SimpleNamespace(image=image, link_check=link_check, session=raw_path, policy=policy_path,
                            stage2=args.stage2, stage2_elf=args.stage2_elf, boot0=args.boot0, packer=None,
                            allocation=allocation, backup=backup, card_image=current, card=identified, sd_status_report=sd_status_report,
