@@ -19,7 +19,7 @@ a=p.parse_args()
 a.output=a.output.resolve();a.source=a.source.resolve();a.spec=a.spec.resolve()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['include/bt_security.h','include/bt_security_port.h','drivers/bluetooth/bt_security.c','checks/npu-startup-host/FreeRTOS.h','checks/npu-startup-host/task.h','apps/bluetooth/security-source.py','apps/bluetooth/security-source.json','checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/a733_range.h',
+files=['include/bt_security.h','include/bt_security_port.h','drivers/bluetooth/bt_security.c','checks/npu-startup-host/FreeRTOS.h','checks/npu-startup-host/task.h','apps/bluetooth/security-source.py','apps/bluetooth/security-source.json','checks/bt-acl-incoming.c','checks/bt-config-fixture.h','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h','include/a733_range.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-security-return.c','checks/bt-security-return.py','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 manifest={}
 for f in files:
@@ -61,7 +61,7 @@ security_sources=[str(a.output/'security'/('zephyr-'+name+'.c')) for name in ['s
 exe=a.output/'bt-security-return-model'
 log=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-g','-Wno-unused-parameter','-Wno-for-loop-analysis','-Wno-sign-compare','-Ichecks/npu-startup-host','-I'+str(a.output/'security'),'-Iinclude','-I'+str(a.output),
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','drivers/bluetooth/bt_security.c',*security_sources,'checks/bt-security-return.c','-o',str(exe)])
-for case in range(6):log+=run([str(exe),str(case)])
+for case in range(8):log+=run([str(exe),str(case)])
 mutations=[
     ('configuration-admission','!s->stopping&&!s->configured&&!s->count','!s->configured&&!s->count',0,'!s.count'),
     ('disconnect-revocation','c->authenticated=0;c->key_verified=0;c->encrypt=0;',
@@ -91,6 +91,6 @@ for name in ['bt_security']:
 manifest['commands']=commands
 manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,*objects,a.output/'bt-ref.h']}
 manifest['compiler']={'path':cc,'sha256':hashlib.sha256(pathlib.Path(cc).read_bytes()).hexdigest()}
-manifest['result']='Pinned Zephyr SSP/key composition, six ASan/UBSan return cases, two rejected mutations and AArch64 security compilation passed.'
+manifest['result']='Pinned Zephyr SSP/key composition, eight ASan/UBSan return and capacity cases, two rejected mutations and AArch64 security compilation passed.'
 (a.output/'results.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print(log,end='');print(manifest['result'])

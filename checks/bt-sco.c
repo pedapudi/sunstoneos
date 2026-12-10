@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "bt-classic-fixture.h"
 #include "rfcomm-server-fixture.h"
 #include "bt-config-fixture.h"
 #include "bt_sco.h"
@@ -37,7 +38,7 @@ static void audio_config_ready(struct fixture *f,struct bt_acl *a)
         assert(f->hci.configuration_stage==i+1 && f->hci.synchronous_ready==(i==11));
     }
     assert(f->hci.command_tag==18 && bt_hci_configuration_complete(&f->hci));
-    memset(a,0,sizeof(*a));assert(bt_acl_init(a,&f->hci)==1);
+    memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1);
 }
 #include "hfp-audio-fixture.h"
 struct audio_fixture {struct gateway g;struct bt_sco q;unsigned authority,secure;uint64_t link;};
@@ -50,7 +51,7 @@ static void audio_start(struct audio_fixture *f,unsigned listen,unsigned secure)
 {
     memset(f,0,sizeof(*f));establish(&f->g);f->authority=1;f->secure=secure;
     struct bt_sco_binding b={27,1000,2000,audio_current,audio_security,f};
-    assert(bt_sco_init(&f->q,&f->g.rf.d.lower.a,&b)==1);
+    assert(fixture_sco_init(&f->q,&f->g.rf.d.lower.a,&b)==1);
     assert(bt_sco_open(&f->q,&f->g.ag,listen,100000,&f->link)==1 && f->link==1);
     assert(!f->g.ag.indicators[0] && !f->g.ag.indicators[1]);
 }
@@ -285,7 +286,7 @@ static void reopen_cases(void)
     h->records[0].owner=BT_H4_OWNED;reopen_refusal(&f,0);h->records[0].owner=BT_H4_FREE;
     size_t length=h->tx_length,txoffset=h->tx_offset;h->tx_length=1;h->tx_offset=0;
     reopen_refusal(&f,0);h->tx_length=length;h->tx_offset=txoffset;
-    f.q.command_link=0;reopen_refusal(&f,0);f.q.command_link=BT_SCO_LINKS;
+    f.q.command_link=0;reopen_refusal(&f,0);f.q.command_link=FIXTURE_SCO_LINKS;
     security_generation=32;reopen_refusal(&f,-1);security_generation=31;
     f.secure=1;reopen_refusal(&f,-1);f.secure=0;
     ++f.g.ag.link;reopen_refusal(&f,-1);--f.g.ag.link;
@@ -300,7 +301,7 @@ static void reopen_cases(void)
         uint64_t prior=f.link,new_id=0;
         assert(bt_sco_reopen(&f.q,prior,100000,&new_id)==1&&new_id==prior+1);
         assert(f.q.links[0].generation==new_id&&!f.q.links[0].handle_valid&&!f.q.links[0].local_closed);
-        for(unsigned j=1;j<BT_SCO_LINKS;++j)assert(f.q.links[j].phase==BT_SCO_UNUSED);
+        for(unsigned j=1;j<FIXTURE_SCO_LINKS;++j)assert(f.q.links[j].phase==BT_SCO_UNUSED);
         assert(bt_sco_close(&f.q,prior,100000)==-1);
         f.link=new_id;remote(&f,1);enhanced(&f,0,1);complete(&f,0,0,2);close_local(&f,0);
     }

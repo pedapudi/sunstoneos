@@ -5,7 +5,6 @@
 #define BT_AVDTP_PSM 0x19u
 #define BT_AVDTP_SEID 1u
 #define BT_AVDTP_RESPONSE 32u
-#define BT_AVDTP_SLOTS 4u
 #define BT_AVDTP_PAYLOAD 1024u
 /* Stream endpoint states from AVDTP1.3 section 9 for the one SBC sink. */
 enum bt_avdtp_stream { BT_AVDTP_IDLE, BT_AVDTP_CONFIGURED, BT_AVDTP_OPEN,
@@ -34,7 +33,8 @@ struct bt_avdtp {
     uint16_t sequence;
     enum bt_avdtp_stream stream;
     enum bt_avdtp_error error;
-    struct bt_avdtp_media slots[BT_AVDTP_SLOTS];
+    struct bt_avdtp_media *slots;
+    unsigned slot_count;
 };
 /* Zero-init before L2CAP. Acceptor-only A2DP1.3 sink over AVDTP1.3 with one
  * SBC endpoint, SEID1; this side sends no AVDTP commands. Capabilities use
@@ -47,7 +47,8 @@ struct bt_avdtp {
  * and non-reentrant. One task owns all workers; objects and backing are
  * disjoint and stay alive on fault. response_us is1..60000000. Exact1/-1. */
 int bt_avdtp_init(struct bt_avdtp *,struct bt_l2cap *,const uint8_t capabilities[4],uint64_t response_us,
-    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context);
+    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,
+    struct bt_avdtp_media *,unsigned slot_count);
 /* Install beneath the RFCOMM registry like bt_sdp_server_admit. Incoming
  * PSM0x19 reserves the next channel generation as the signaling channel of
  * the only admitted link, then as its media channel after an accepted OPEN.

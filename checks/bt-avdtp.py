@@ -19,7 +19,7 @@ p.add_argument('--output',type=pathlib.Path,required=True)
 a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h',
+files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-l2cap.c','checks/bt-avdtp.c','checks/bt-avdtp.py',
        'include/bt_avdtp.h','drivers/bluetooth/bt_avdtp.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c',
        'include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c','apps/bluetooth/msbc-source.json']
@@ -97,13 +97,13 @@ for name in ['sbc','sbc_primitives']:
     obj=a.output/(name+'.o');objects.append(obj)
     log+=run([cc,'-std=gnu11','-O1','-w','-DSBC_HIGH_PRECISION=1',*sanitize,'-I'+str(sbc),'-c',str(sbc/'sbc'/(name+'.c')),'-o',str(obj)])
 exe=a.output/'bt-avdtp-model'
-log+=run([cc,'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-I'+str(a.output),'-I'+str(sbc),
+log+=run([cc,'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-Ichecks','-I'+str(a.output),'-I'+str(sbc),
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c',
          'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp_server.c','drivers/bluetooth/bt_avdtp.c','checks/bt-avdtp.c',
          *[str(o) for o in objects],'-lm','-o',str(exe)])
 log+=run([str(exe)])
 native=a.output/'bt_avdtp.o'
-log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude',
+log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude','-Ichecks',
           '-c','drivers/bluetooth/bt_avdtp.c','-o',str(native)])
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands

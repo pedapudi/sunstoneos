@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Original acceptor-only AVDTP1.3 sink for one A2DP1.3 SBC stream endpoint. */
 #include "bt_avdtp.h"
-#include "bt_memory.h"
+#include "bt_classic_memory.h"
 enum { DISCOVER=1, GET_CAPABILITIES, SET_CONFIGURATION, GET_CONFIGURATION, RECONFIGURE, OPEN,
     START, CLOSE, SUSPEND, ABORT, SECURITY_CONTROL, GET_ALL_CAPABILITIES };
 enum { GENERAL_REJECT=1, ACCEPT, REJECT };
@@ -24,25 +24,28 @@ static int disjoint(struct bt_avdtp *q)
 {
     if(q->lower_checked)return 1;
     const struct bt_l2cap *l=q->l2cap;
-    if(!bt_range_disjoint_empty(q,sizeof(*q),l,sizeof(*l)) || !bt_range_disjoint_empty(q,sizeof(*q),l->acl,sizeof(*l->acl)) ||
-       !bt_range_disjoint_empty(q,sizeof(*q),l->acl->hci,sizeof(*l->acl->hci)) ||
-       !bt_range_disjoint_empty(q,sizeof(*q),l->acl->hci->transport.binding.uart,sizeof(struct a733_uart)))return 0;
-    for(unsigned i=0;i<l->acl->hci->transport.count;++i)
-        if(!bt_range_disjoint_empty(q,sizeof(*q),l->acl->hci->transport.records[i].storage.bytes,l->acl->hci->transport.records[i].storage.capacity))return 0;
+    size_t bytes=q->slot_count*sizeof(*q->slots);
+    if(!bt_l2cap_storage_disjoint(l,q,sizeof(*q))||!bt_acl_lower_disjoint(l->acl,q,sizeof(*q))||
+       !bt_l2cap_storage_disjoint(l,q->slots,bytes)||!bt_acl_lower_disjoint(l->acl,q->slots,bytes))return 0;
     q->lower_checked=1;return 1;
 }
 int bt_avdtp_init(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t *caps,uint64_t response_us,
-    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context)
+    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,struct bt_avdtp_media *slots,unsigned count)
 {
     if(!q || !l || !caps || !policy || q->initialized || l->state!=BT_L2CAP_OFF || !response_us || response_us>60000000 ||
-       !bt_range_disjoint_empty(q,sizeof(*q),l,sizeof(*l)) || !bt_range_disjoint_empty(q,sizeof(*q),caps,4) ||
+       !count||!bt_classic_span(slots,count,struct bt_avdtp_media)||
+       !bt_range_disjoint(q,sizeof(*q),slots,count*sizeof(*slots))||
+       !bt_range_disjoint(caps,4,slots,count*sizeof(*slots))||
+       !bt_l2cap_storage_disjoint(l,slots,count*sizeof(*slots))||
+       !bt_l2cap_storage_disjoint(l,q,sizeof(*q))||!bt_range_disjoint(q,sizeof(*q),caps,4)||
        (caps[0]&0x3f)!=0x3f || (caps[1]&0xff)!=0xff || caps[2]<2 || caps[3]>250 || caps[2]>caps[3])return -1;
-    *q=(struct bt_avdtp){.l2cap=l,.policy=policy,.context=context,.response_us=response_us,.next_serial=1,.initialized=1};
+    for(unsigned i=0;i<count;++i)slots[i]=(struct bt_avdtp_media){0};
+    *q=(struct bt_avdtp){.l2cap=l,.slots=slots,.slot_count=count,.policy=policy,.context=context,.response_us=response_us,.next_serial=1,.initialized=1};
     cp(q->capabilities,caps,4);return 1;
 }
 static struct bt_l2cap_channel *channel(const struct bt_avdtp *q,uint64_t identity)
 {
-    for(unsigned i=0;identity && i<BT_L2CAP_CHANNELS;++i)if(q->l2cap->channels[i].generation==identity &&
+    for(unsigned i=0;identity && i<q->l2cap->channel_count;++i)if(q->l2cap->channels[i].generation==identity &&
         q->l2cap->channels[i].state!=BT_L2CAP_UNUSED)return &q->l2cap->channels[i];
     return 0;
 }
@@ -57,10 +60,10 @@ int bt_avdtp_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
     if(!incoming)return -1;
     if(allowed!=1)return allowed;
     struct bt_l2cap *l=q->l2cap;unsigned live=0,free=0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(l->acl->links[i].generation==link &&
+    for(unsigned i=0;i<l->acl->link_count;++i)if(l->acl->links[i].generation==link &&
        l->acl->links[i].state==BT_ACL_CONNECTED && !l->acl->links[i].flush_seen)live=1;
     if(!live)return -1;
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i)if(l->channels[i].state==BT_L2CAP_UNUSED)free=1;
+    for(unsigned i=0;i<q->l2cap->channel_count;++i)if(l->channels[i].state==BT_L2CAP_UNUSED)free=1;
     if(!free || l->next_cid>0xffff || l->next_channel==UINT64_MAX || q->closing)return 0;
     if(!q->signal){q->link=link;q->signal=l->next_channel;q->stream=BT_AVDTP_IDLE;return 1;}
     const struct bt_l2cap_channel *s=channel(q,q->signal);
@@ -206,7 +209,7 @@ static void media(struct bt_avdtp *q)
     if(!rx)return;
     const uint8_t *p=rx->bytes+4;unsigned n=(unsigned)rx->length-4,at=12,end=n,valid=0,frames=0;
     struct bt_avdtp_media *slot=0;uint16_t sequence=0;unsigned gap=0;
-    for(unsigned i=0;i<BT_AVDTP_SLOTS;++i)if(!q->slots[i].published){slot=&q->slots[i];break;}
+    for(unsigned i=0;i<q->slot_count;++i)if(!q->slots[i].published){slot=&q->slots[i];break;}
     if(q->stream==BT_AVDTP_STREAMING && !q->closing && n>=13 && (p[0]>>6)==2) {
         /* RTP: skip CSRCs and an extension, remove padding, then the media
          * payload header; fragmented SBC frames are not supported. */
@@ -295,12 +298,12 @@ int bt_avdtp_step(struct bt_avdtp *q,unsigned budget,uint64_t bound)
 const struct bt_avdtp_media *bt_avdtp_media(const struct bt_avdtp *q)
 {
     const struct bt_avdtp_media *m=0;
-    for(unsigned i=0;q && q->initialized && i<BT_AVDTP_SLOTS;++i)if(q->slots[i].published && (!m || q->slots[i].serial<m->serial))m=&q->slots[i];
+    for(unsigned i=0;q && q->initialized && i<q->slot_count;++i)if(q->slots[i].published && (!m || q->slots[i].serial<m->serial))m=&q->slots[i];
     return m;
 }
 int bt_avdtp_release_media(struct bt_avdtp *q,uint64_t serial)
 {
-    for(unsigned i=0;q && q->initialized && serial && i<BT_AVDTP_SLOTS;++i)
+    for(unsigned i=0;q && q->initialized && serial && i<q->slot_count;++i)
         if(q->slots[i].published && q->slots[i].serial==serial){q->slots[i].published=0;return 1;}
     return -1;
 }

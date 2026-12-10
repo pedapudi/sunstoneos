@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bt_hfp_ag.h"
-#include "bt_memory.h"
+#include "bt_classic_memory.h"
 static uint64_t stamp(const struct bt_hfp_ag *q){return q->rfcomm->l2cap->acl->hci->transport.now;}
 static int fail(struct bt_hfp_ag *q,enum bt_hfp_ag_error e)
 {q->error=e;q->phase=BT_HFP_AG_FAULT;return -1;}
@@ -10,14 +10,12 @@ static int identity(const struct bt_hfp_ag *q)
 {return q->rfcomm && q->rfcomm->registry==q->registry && q->rfcomm->link==q->link && q->rfcomm->channel==q->channel;}
 static int external(const struct bt_hfp_ag *q,const void *p,size_t n)
 {
-    const struct bt_h4 *h=&q->rfcomm->l2cap->acl->hci->transport;
-    if(!bt_range_disjoint(q,sizeof(*q),p,n) || !bt_range_disjoint(q->rfcomm,sizeof(*q->rfcomm),p,n) ||
-       !bt_range_disjoint(q->registry,sizeof(*q->registry),p,n) || !bt_range_disjoint(q->rfcomm->l2cap,sizeof(*q->rfcomm->l2cap),p,n) ||
-       !bt_range_disjoint(q->rfcomm->l2cap->acl,sizeof(*q->rfcomm->l2cap->acl),p,n) ||
-       !bt_range_disjoint(q->rfcomm->l2cap->acl->hci,sizeof(*q->rfcomm->l2cap->acl->hci),p,n) ||
-       !bt_range_disjoint(h->binding.uart,sizeof(*h->binding.uart),p,n))return 0;
-    for(unsigned i=0;i<h->count;++i)if(!bt_range_disjoint(h->records[i].storage.bytes,h->records[i].storage.capacity,p,n))return 0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(q->registry->session[i] && !bt_range_disjoint(q->registry->session[i],sizeof(struct bt_rfcomm),p,n))return 0;
+    const struct bt_l2cap *l=q->rfcomm->l2cap;
+    if(!bt_range_disjoint(q,sizeof(*q),p,n)||!bt_range_disjoint(q->rfcomm,sizeof(*q->rfcomm),p,n)||
+       !bt_range_disjoint(q->registry,sizeof(*q->registry),p,n)||
+       !bt_range_disjoint(q->registry->session,q->registry->sessions*sizeof(*q->registry->session),p,n)||
+       !bt_l2cap_storage_disjoint(l,p,n)||!bt_acl_lower_disjoint(l->acl,p,n))return 0;
+    for(unsigned i=0;i<q->registry->sessions;++i)if(q->registry->session[i] && !bt_range_disjoint(q->registry->session[i],sizeof(struct bt_rfcomm),p,n))return 0;
     return 1;
 }
 /* Without call control ring is always zero and this stays internal. */

@@ -3,6 +3,7 @@
  * server. AVDTP and A2DP message bytes are encoded independently here from
  * AVDTP1.3 and A2DP1.3; SBC frames come from the pinned BlueZ libsbc. */
 #define main previous_l2cap_model
+#include "bt-classic-fixture.h"
 #include "avdtp-l2cap-fixture.h"
 #undef main
 #include "bt_avdtp.h"
@@ -41,9 +42,9 @@ static void start(struct local *d)
     connected(&d->lower.f,&d->lower.a,d->lower.link,0x23);
     d->lower.wire_cursor=d->lower.f.tn;d->lower.automatic_credits=1;d->allow=1;
     const struct bt_sdp_ag_profile p={0x10001,0,0x109,0,7,0,0x10002,1};
-    assert(bt_sdp_server_init(&d->server,&d->lower.q,&p,1000,5000,local_policy,d)==1);
-    assert(bt_avdtp_init(&d->sink,&d->lower.q,capabilities,100000,local_policy,d)==1);
-    assert(bt_l2cap_init(&d->lower.q,&d->lower.a,BT_L2CAP_MTU,1000000,60000000,route,d)==1);
+    assert(fixture_sdp_init(&d->server,&d->lower.q,&p,1000,5000,local_policy,d)==1);
+    assert(fixture_avdtp_init(&d->sink,&d->lower.q,capabilities,100000,local_policy,d)==1);
+    assert(fixture_l2cap_init(&d->lower.q,&d->lower.a,BT_L2CAP_MTU,1000000,60000000,route,d)==1);
 }
 /* Peer-initiated channel; returns the local CID or 0 after a refusal. */
 static unsigned connect_channel(struct local *d,unsigned psm,unsigned remote,unsigned expected_result)
@@ -248,7 +249,7 @@ static void local_close(void)
     signal_in(&d.lower,L2CAP_DISCONN_RSP,c->ident,reply,4);
     int r=1;for(unsigned i=0;i<20 && r;++i)r=apoll_result(&d);
     assert(!r && !d.sink.signal && !d.sink.media);
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i)assert(d.lower.q.channels[i].state==BT_L2CAP_UNUSED);
+    for(unsigned i=0;i<FIXTURE_L2CAP_CHANNELS;++i)assert(d.lower.q.channels[i].state==BT_L2CAP_UNUSED);
     const struct l2cap_conn_req req={BT_AVDTP_PSM,0x90};signal_in(&d.lower,L2CAP_CONN_REQ,ident(&d),&req,4);
     c=command_out(&d.lower,out(&d),L2CAP_CONN_RSP);struct l2cap_conn_rsp rsp;memcpy(&rsp,c+1,sizeof(rsp));assert(rsp.result==2);
     puts("AVDTP local close releases media before signaling and refuses new streams");
@@ -258,9 +259,9 @@ static void refusals(void)
     static struct local d;start(&d);struct peer p;
     const uint8_t missing[]={0xef,0xff,2,53},range[]={0xff,0xff,40,30},pool[]={0xff,0xff,1,53},blocks[]={0xff,0x7f,2,53};
     struct bt_avdtp other={0};struct bt_l2cap lower={0};
-    assert(bt_avdtp_init(&other,&lower,missing,1000,local_policy,&d)==-1 && bt_avdtp_init(&other,&lower,range,1000,local_policy,&d)==-1);
-    assert(bt_avdtp_init(&other,&lower,pool,1000,local_policy,&d)==-1 && bt_avdtp_init(&other,&lower,blocks,1000,local_policy,&d)==-1);
-    assert(bt_avdtp_init(&other,&lower,capabilities,0,local_policy,&d)==-1 && bt_avdtp_init(&other,&lower,capabilities,60000001,local_policy,&d)==-1);
+    assert(fixture_avdtp_init(&other,&lower,missing,1000,local_policy,&d)==-1 && fixture_avdtp_init(&other,&lower,range,1000,local_policy,&d)==-1);
+    assert(fixture_avdtp_init(&other,&lower,pool,1000,local_policy,&d)==-1 && fixture_avdtp_init(&other,&lower,blocks,1000,local_policy,&d)==-1);
+    assert(fixture_avdtp_init(&other,&lower,capabilities,0,local_policy,&d)==-1 && fixture_avdtp_init(&other,&lower,capabilities,60000001,local_policy,&d)==-1);
     assert(bt_avdtp_admit(&d.sink,d.lower.link,BT_AVDTP_PSM,0)==-1);
     d.allow=0;connect_channel(&d,BT_AVDTP_PSM,0x70,3);assert(!d.sink.signal);d.allow=1;
     open_signaling(&d,&p);
