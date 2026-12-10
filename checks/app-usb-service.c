@@ -1,13 +1,21 @@
 #include "sunstone_usb_service.h"
 #include "../apps/os/owner-memory.h"
 #include <assert.h>
+#include <stdlib.h>
 /* The depth the application opens the input queue with, and the held memory the open takes: readable at EL0. */
 enum { EVENTS=4 };
 static _Alignas(16) unsigned char queue[EVENTS*(sizeof(struct ss_input_event)+sizeof(unsigned))];
 static unsigned taken,refuse_memory;
+static void *camera_memory;
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {
-    assert(bytes==sizeof(queue)&&access==SS_MEMORY_READ&&base);++taken;
+    assert(base);
+    if(access==(SS_MEMORY_READ|SS_MEMORY_WRITE)){
+        assert(!camera_memory&&bytes>0);
+        camera_memory=calloc(1,(size_t)bytes);assert(camera_memory);
+        *base=camera_memory;return SS_MEMORY_OK;
+    }
+    assert(bytes==sizeof(queue)&&access==SS_MEMORY_READ);++taken;
     if(refuse_memory)return SS_MEMORY_NO_SPACE;
     *base=queue;return SS_MEMORY_OK;
 }
@@ -104,7 +112,11 @@ int main(void)
     while(ss_input_event(&event)==1){}
 
     /* A pinned frame rejects release until the OS finishes its gather. */
-    grant.devices|=SS_DEVICE_USB_CAMERA;os_usb_service_connected(SS_DEVICE_USB_CAMERA);
+    assert(ss_usb_camera_open(6)==-1);
+    grant.devices|=SS_DEVICE_USB_CAMERA;
+    assert(ss_usb_camera_open(0)==-1&&ss_usb_camera_open(UINT32_MAX)==-1);
+    assert(ss_usb_camera_open(6)==1&&ss_usb_camera_open(6)==1&&ss_usb_camera_open(5)==-1);
+    os_usb_service_connected(SS_DEVICE_USB_CAMERA);
     const struct ss_usb_frame_slice slice={(void *)bytes,3};
     const struct ss_usb_camera_frame frame={.token=1,.sequence=2,.slices=&slice,.slice_count=1,.bytes=3};
     struct ss_usb_camera_frame camera;
@@ -113,6 +125,16 @@ int main(void)
     assert(os_usb_service_camera_pin(1,&camera)==1);assert(ss_usb_camera_release(1)==-1);
     os_usb_service_camera_unpin(1);assert(ss_usb_camera_release(1)==1);
     os_usb_service_dispatch();assert(camera_releases==1);
+    struct ss_usb_camera_frame queued=frame;
+    for(unsigned i=0;i<6;++i){
+        queued.token=i+2;queued.sequence=i+3;
+        assert(os_usb_service_frame(&queued)==1);
+        assert(ss_usb_camera_acquire(&camera)==1&&camera.token==queued.token);
+    }
+    queued.token=8;assert(os_usb_service_frame(&queued)==0);
+    os_usb_service_disconnected(SS_DEVICE_USB_CAMERA);
+    for(unsigned i=0;i<6;++i)assert(ss_usb_camera_release(i+2)==1);
+    os_usb_service_dispatch();assert(camera_releases==7);
 
     /* Application exit retains receive memory while zero-copy TX borrows it. */
     value.token=9;assert(os_usb_service_serial(&value)==1);assert(ss_usb_serial_acquire(&out)==1);
@@ -127,5 +149,6 @@ int main(void)
     os_usb_service_dispatch();assert(changes==before_dispatch+1);
     /* A camera disconnect retires only the camera leases; the serial array is larger, so its bound must not index them. */
     os_usb_service_disconnected(SS_DEVICE_USB_CAMERA|SS_DEVICE_USB_SERIAL);
-    assert(ss_usb_serial_write_result(10,&actual)==-1&&actual==0);return 0;
+    assert(ss_usb_serial_write_result(10,&actual)==-1&&actual==0);
+    free(camera_memory);return 0;
 }

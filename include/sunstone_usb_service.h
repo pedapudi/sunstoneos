@@ -37,6 +37,7 @@ int os_usb_service_input(const struct ss_input_event *event);
 int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
 int os_usb_service_camera_pin(uint64_t token,struct ss_usb_camera_frame *frame);
 void os_usb_service_camera_unpin(uint64_t token);
+unsigned os_usb_service_camera_depth(void);
 int os_usb_service_frame(const struct ss_usb_camera_frame *frame);
 void os_usb_service_write_complete(uint64_t sequence, int status, size_t actual);
 #endif

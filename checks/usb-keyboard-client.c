@@ -49,7 +49,11 @@ void os_usb_serial_native_release(uint64_t t){(void)t;assert(0);}
 int os_usb_serial_native_write(uint64_t s,const void *d,size_t b){(void)s;(void)d;(void)b;assert(0);return 0;}
 int os_usb_serial_native_configure(const struct ss_usb_serial_line *l){(void)l;assert(0);return 0;}
 int os_usb_serial_native_configured(void){assert(0);return 0;}
-int a733_usb2_camera_start(struct a733_usb2_native *n){(void)n;assert(0);return -1;}
+int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned frames)
+{(void)n;(void)frames;assert(0);return -1;}
+unsigned os_usb_service_camera_depth(void){return 0;}
+void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
+{(void)bytes;(void)align;(void)attributes;assert(0);return NULL;}
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}
 const struct sunstone_uvc_frame *a733_usb2_camera_acquire(struct a733_usb2_native *n){(void)n;assert(0);return NULL;}
 int a733_usb2_camera_release(struct a733_usb2_native *n,const struct sunstone_uvc_frame *f,uint64_t g,uint64_t s)

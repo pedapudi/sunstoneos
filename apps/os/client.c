@@ -135,6 +135,7 @@ int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
 #include "a733_usb_memory.h"
 #include "sunstone_usb_uvc.h"
 #include "sunstone_uvc_camera.h"
+#include "owner-memory.h"
 int os_usb_serial_native_start(struct sunstone_usb_transport *);
 void os_usb_serial_native_release(uint64_t);
 int os_usb_serial_native_write(uint64_t,const void *,size_t);
@@ -159,22 +160,28 @@ static struct camera_lease {
     const struct sunstone_uvc_frame *frame;
     uint64_t token,generation,sequence;
     struct ss_usb_frame_slice slice[SUNSTONE_UVC_SLICES];
-} camera_lease[SUNSTONE_UVC_FRAMES];
+} *camera_lease;
 static void camera_poll(void)
 {
     if(!(os_session_devices()&SS_DEVICE_USB_CAMERA))return;
+    const unsigned depth=os_usb_service_camera_depth();
+    if(!depth)return;
+    if(!camera_lease){
+        camera_lease=os_owner_memory((uint64_t)depth*sizeof(*camera_lease),0,OS_MEMORY_CACHED);
+        if(!camera_lease){usb_fail();return;}
+    }
     if(!camera_started){
 #if SUNSTONE_A733_OS_USB_JPEG
         if(!a733_usb2_camera_select_format(&board.host,SUNSTONE_UVC_MJPEG))return;
 #endif
-        int r=a733_usb2_camera_start(&board.host);if(r<0){usb_fail();return;}camera_started=r;
+        int r=a733_usb2_camera_start_depth(&board.host,depth);if(r<0){usb_fail();return;}camera_started=r;
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);
     if(!mode){if(camera_connected)os_usb_service_disconnected(SS_DEVICE_USB_CAMERA);camera_connected=0;camera_started=0;return;}
     struct sunstone_camera_mode camera_mode;
     if(sunstone_uvc_camera_mode(mode,&camera_mode)!=1){usb_fail();return;}
     if(!camera_connected){os_usb_service_connected(SS_DEVICE_USB_CAMERA);camera_connected=1;}
-    for(unsigned slot=0;slot<SUNSTONE_UVC_FRAMES;++slot)if(!camera_lease[slot].frame){
+    for(unsigned slot=0;slot<depth;++slot)if(!camera_lease[slot].frame){
         const struct sunstone_uvc_frame *frame=a733_usb2_camera_acquire(&board.host);if(!frame)return;
         struct camera_lease *lease=&camera_lease[slot];
         lease->frame=frame;lease->generation=frame->generation;lease->sequence=frame->sequence;lease->token=++camera_token;
@@ -191,7 +198,7 @@ static void camera_poll(void)
 }
 static void os_usb_camera_native_release(uint64_t token)
 {
-    for(unsigned i=0;i<SUNSTONE_UVC_FRAMES;++i){struct camera_lease *lease=&camera_lease[i];
+    for(unsigned i=0;i<os_usb_service_camera_depth();++i){struct camera_lease *lease=&camera_lease[i];
         if(lease->frame&&lease->token==token){
             if(a733_usb2_camera_release(&board.host,lease->frame,lease->generation,lease->sequence)!=1)usb_fail();
             else lease->frame=NULL;return;

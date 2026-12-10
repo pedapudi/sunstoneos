@@ -10,20 +10,19 @@
 #include "sunstone_usb_uvc.h"
 #include "owner-memory.h"
 /* Lease tables follow the drivers that fill them: every receive buffer of
- * every serial port can be leased at once, and the camera holds its frame ring
- * plus the frame being assembled. A frame has at most SUNSTONE_UVC_SLICES
+ * every serial port can be leased at once. A frame has at most SUNSTONE_UVC_SLICES
  * pages, one per shared data page. The input queue is a depth, not a format
  * limit: the application gives it at ss_input_open, from its report rate and
  * the longest it can be away from ss_input_event. */
 #define serial_SLOTS (SS_USB_SERIAL_PORTS*SS_USB_SERIAL_SLOTS)
-#define camera_SLOTS (SUNSTONE_UVC_FRAMES+1u)
 struct lease { atomic_uint state; uint64_t token; }; /* free, ready, held, release */
 static struct { struct lease lease; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];
 static struct { struct lease lease; struct ss_usb_camera_frame value;
 #ifdef SUNSTONE_USB_APP_ALIAS
     struct ss_usb_frame_slice slices[SUNSTONE_UVC_SLICES];
 #endif
-} camera[camera_SLOTS];
+} *camera;
+static atomic_uint camera_slots,camera_opening;
 /* The queue's events and their epochs, which ss_input_open takes from the ledger. value is published last: the USB task
  * reads mask and epoch only after it sees value. mask is the depth less one. */
 static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
@@ -62,6 +61,27 @@ int ss_input_open(uint32_t events)
     atomic_store_explicit(&input.value,(struct ss_input_event *)m,memory_order_release);return 1;
 }
 static void wake(void){if(ops.wake)ops.wake(context);}
+unsigned os_usb_service_camera_depth(void)
+{return atomic_load_explicit(&camera_slots,memory_order_acquire);}
+int ss_usb_camera_open(unsigned frames)
+{
+    /* Even a one-packet frame needs one retained controller data page. */
+    if(!frames||frames>=A733_XHCI_ISOCH_BUFFERS||!allowed(SS_DEVICE_USB_CAMERA))return -1;
+    unsigned idle=0;
+    if(!atomic_compare_exchange_strong_explicit(&camera_opening,&idle,1,memory_order_acq_rel,memory_order_acquire))
+        return os_usb_service_camera_depth()==frames?1:-1;
+    void *m;
+    if(os_memory_held_acquire((uint64_t)frames*sizeof(*camera),SS_MEMORY_READ|SS_MEMORY_WRITE,&m)!=SS_MEMORY_OK){
+        atomic_store_explicit(&camera_opening,0,memory_order_release);return -1;
+    }
+    camera=m;
+    atomic_store_explicit(&camera_slots,frames,memory_order_release);
+    wake();return 1;
+}
+static int camera_consumer_ready(void)
+{return os_usb_service_camera_depth()||ss_usb_camera_open(1)==1;}
+static int serial_consumer_ready(void){return 1;}
+#define camera_SLOTS os_usb_service_camera_depth()
 static void changed(void){if(ops.changed)ops.changed(context);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c)
 {if(o)ops=*o;else memset(&ops,0,sizeof(ops));if(!ops.leave)ops.enter=NULL;context=c;}
@@ -145,7 +165,7 @@ int os_usb_service_##name(const struct type *v) \
 } \
 int ss_usb_##name##_acquire(struct type *v) \
 { \
-    if(!v||!allowed(device))return -1; \
+    if(!v||!allowed(device)||!name##_consumer_ready())return -1; \
     if(!(atomic_load_explicit(&connected,memory_order_acquire)&device))return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:0; \
     for(unsigned i=0;i<name##_SLOTS;++i){unsigned ready=1;if(atomic_compare_exchange_strong_explicit(&name[i].lease.state,&ready,2,memory_order_acq_rel,memory_order_acquire)){ \
         *v=name[i].value;return 1;}} \

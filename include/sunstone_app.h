@@ -477,6 +477,11 @@ struct ss_usb_camera_frame {
     size_t slice_count, bytes;
     uint32_t width, height, format, reserved;
 };
+/* Declare how many completed camera frames the OS can publish while the
+ * client holds earlier frames. Reserve one additional assembly slot in the
+ * driver. Returns 1 on admission or -1 on refusal. The first acquire opens
+ * one frame for callers that do not declare a depth. */
+int ss_usb_camera_open(unsigned frames);
 int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame);
 int ss_usb_camera_release(uint64_t token);
 struct ss_usb_decoded_frame {
