@@ -169,7 +169,7 @@ def suspend_command(image, caller, site, command):
 
 
 def service_bounds(image, graph, *, root=ROOT):
-    """Exclude deletion waits when all task command transfers are suspend-only."""
+    """Exclude deletion waits for a task with no command or only suspend."""
     scheduler = (root / 'kernel/scheduler/freertos.c').read_text()
     names = re.search(r'enum ssKernelCommand\s*\{([^}]+)\}', scheduler)
     if not names:
@@ -179,8 +179,13 @@ def service_bounds(image, graph, *, root=ROOT):
         return {}
     commands = [(caller, site) for caller, edges in graph.items() for target, site in edges
                 if image.functions[target].name == 'ssKernelCommand']
-    if not commands or any(not suspend_command(image, caller, site, fields.index('SS_K_SUSPEND'))
-                           for caller, site in commands):
+    command_name = 'ssKernelCommand@tasks.c'
+    if command_name not in image.names:
+        return {}
+    command = image.functions[image.target(command_name)]
+    if command.address in graph and (not commands or any(
+            not suspend_command(image, caller, site, fields.index('SS_K_SUSPEND'))
+            for caller, site in commands)):
         return {}
 
     source = scheduler.splitlines()
@@ -206,7 +211,6 @@ def service_bounds(image, graph, *, root=ROOT):
     cleanup = scheduler.count('\n', 0, cleanup_body.start() + cleanup_call.start()) + 1
 
     # Reject an inlined producer outside the checked command wrapper.
-    command = image.functions[image.target('ssKernelCommand@tasks.c')]
     producer_line = next(index for index, line in enumerate(source, 1) if line.strip() == producer)
     image.location(command.address)
     producer_extents = [(start, end) for start, end, filename, line in image.source
