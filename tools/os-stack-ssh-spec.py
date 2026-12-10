@@ -142,6 +142,63 @@ def add_providers(image, spec, source_root=ROOT):
     return spec
 
 
+def ssh_bounds(image, graph, source_root=ROOT):
+    """Return exclusions for a complete graph rooted at the SSH task."""
+    entry = image.target('task@ssh.c')
+    reachable, pending = {entry}, [entry]
+    while pending:
+        for target, _ in graph[pending.pop()]:
+            if target not in reachable:
+                reachable.add(target)
+                pending.append(target)
+    if reachable != graph.keys():
+        raise ValueError('The SSH deletion proof needs a graph from only the SSH task')
+
+    source = (source_root / 'kernel/scheduler/freertos.c').read_text().splitlines()
+    producer = 'cpu->command_delete[slot] |= command == SS_K_DELETE;'
+    obligation_transfer = 'if (cpu->command_delete[slot]) batch->deletion[w] |= bit;'
+    clear_pending = 'cpu->command_delete[slot] = false;'
+    delete_uses = {i: line.strip() for i, line in enumerate(source, 1) if '->command_delete[' in line}
+    if list(delete_uses.values()) != [producer, obligation_transfer, clear_pending, clear_pending]:
+        raise ValueError('The scheduler deletion obligation has changed')
+    producer_line = next(iter(delete_uses))
+    producer_location = f' (freertos.c:{producer_line})'
+    wait_start = source.index('static void ssKernelWaitCleanup(unsigned slot, uint64_t incarnation)')
+    wait_end = source.index('}', wait_start)
+    cleanup = source.index('        ssKernelCleanup();', wait_start, wait_end)
+    cleanup_location = f' (freertos.c:{cleanup + 1})'
+    finish_start = source.index('static void ssKernelCommandsFinish(bool can_wait)')
+    finish_end = source.index('}', finish_start)
+    consumer = 'if (deletion) ssKernelWaitCleanup(slot, incarnation);'
+    waits = [line.strip() for line in source[finish_start:finish_end] if 'ssKernelWaitCleanup(' in line]
+    if waits != [consumer]:
+        raise ValueError('The scheduler deletion wait has changed')
+    producer_entry = image.functions[image.target('ssKernelCommand@tasks.c')]
+    if not any(image.location(insn.address) == producer_location for insn in image.instructions(producer_entry)):
+        raise ValueError('The linked scheduler does not identify its deletion producer')
+
+    result = {}
+    for caller, edges in graph.items():
+        function = image.functions[caller]
+        # A task's command batch starts empty. Waitable commands are detached
+        # for the current task before unlock unmasks interrupts. ISR and self
+        # commands do not enter that batch. No other task can populate it.
+        if function.name in {'ssKernelCommand', 'ssKernelDeleteLocked', 'vTaskDelete', 'prvIdleTask'} or any(
+                image.location(insn.address) == producer_location for insn in image.instructions(function)):
+            raise ValueError(f'The SSH stack can enter task deletion through {function.label()}')
+        for target, site in edges:
+            if image.functions[target].name != 'ssKernelCleanup':
+                continue
+            if function.name != 'ssKernelCommandsFinish' or image.location(site) != cleanup_location:
+                raise ValueError(f'Unexpected SSH cleanup at {image.site(caller, site)}')
+            # The only reachable cleanup edge is the inlined wait, conditional
+            # on this task having produced a deferred deletion obligation.
+            result.setdefault(function.label(), {})[hex(site - caller)] = {
+                'target': image.label(target), 'max_active': 0,
+            }
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
