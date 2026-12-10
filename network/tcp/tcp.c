@@ -1,0 +1,780 @@
+/* The SunstoneOS TCP: stack, connection table, opening and closing, the rings and the timers (network/tcp/tcp.h). */
+#include "tcp_internal.h"
+
+#include <string.h>
+
+void stcp_params_default(struct stcp_params *p)
+{
+    *p = (struct stcp_params){
+        .rto_min_us = 200000, .rto_max_us = 60000000, .rto_initial_us = 1000000, .delack_us = 40000,
+        .tlp_max_ack_delay_us = 200000, .time_wait_us = 60000000, .syn_timeout_us = 180000000,
+        .data_timeout_us = 100000000, .keepalive_idle_us = 7200000000u, .keepalive_interval_us = 75000000,
+        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_NEWRENO,
+    };
+}
+
+void *stcp_alloc(struct stcp_stack *s, size_t bytes) { return s->env.alloc(s->env.ctx, bytes); }
+
+void stcp_free(struct stcp_stack *s, void *p, size_t bytes)
+{
+    if (p)
+        s->env.release(s->env.ctx, p, bytes);
+}
+
+/* SipHash-2-4 (Aumasson and Bernstein), keyed by the stack's secret: the keyed function F of RFC 6528's initial
+ * sequence numbers, the timestamp offsets and the connection table's hash. */
+#define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
+#define SIPROUND \
+    do { \
+        v0 += v1; v1 = ROTL(v1, 13); v1 ^= v0; v0 = ROTL(v0, 32); \
+        v2 += v3; v3 = ROTL(v3, 16); v3 ^= v2; \
+        v0 += v3; v3 = ROTL(v3, 21); v3 ^= v0; \
+        v2 += v1; v1 = ROTL(v1, 17); v1 ^= v2; v2 = ROTL(v2, 32); \
+    } while (0)
+
+uint64_t stcp_siphash(const struct stcp_stack *s, const void *data, size_t n)
+{
+    const uint8_t *in = data;
+    uint64_t v0 = 0x736f6d6570736575ull ^ s->sip_k0, v1 = 0x646f72616e646f6dull ^ s->sip_k1;
+    uint64_t v2 = 0x6c7967656e657261ull ^ s->sip_k0, v3 = 0x7465646279746573ull ^ s->sip_k1;
+    uint64_t b = (uint64_t)n << 56;
+    for (; n >= 8; n -= 8, in += 8) {
+        uint64_t m = 0;
+        for (int i = 0; i < 8; i++)
+            m |= (uint64_t)in[i] << (8 * i);
+        v3 ^= m;
+        SIPROUND;
+        SIPROUND;
+        v0 ^= m;
+    }
+    for (size_t i = 0; i < n; i++)
+        b |= (uint64_t)in[i] << (8 * i);
+    v3 ^= b;
+    SIPROUND;
+    SIPROUND;
+    v0 ^= b;
+    v2 ^= 0xff;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    SIPROUND;
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+struct stcp_stack *stcp_stack_create(const struct stcp_env *env, const struct stcp_params *params)
+{
+    struct stcp_stack *s = env->alloc(env->ctx, sizeof *s);
+    if (!s)
+        return NULL;
+    s->env = *env;
+    if (params)
+        s->p = *params;
+    else
+        stcp_params_default(&s->p);
+    memcpy(&s->sip_k0, env->secret, 8);
+    memcpy(&s->sip_k1, env->secret + 8, 8);
+    s->table_size = 16;
+    s->table = stcp_alloc(s, s->table_size * sizeof *s->table);
+    /* Owed resets wait in a ring of one entry per expected segment in a batch: a receive transfer carries at most 112
+     * blocks of 512 bytes (design table 1), so 128 covers a batch of minimum-size segments. */
+    s->reset_cap = 128;
+    s->resets = stcp_alloc(s, s->reset_cap * sizeof *s->resets);
+    if (!s->table || !s->resets) {
+        stcp_free(s, s->table, s->table_size * sizeof *s->table);
+        stcp_free(s, s->resets, s->reset_cap * sizeof *s->resets);
+        env->release(env->ctx, s, sizeof *s);
+        return NULL;
+    }
+    return s;
+}
+
+static void conn_free(struct stcp_conn *c);
+
+void stcp_stack_destroy(struct stcp_stack *s)
+{
+    while (s->all)
+        conn_free(s->all);
+    while (s->listeners) {
+        struct stcp_listener *l = s->listeners;
+        s->listeners = l->next;
+        stcp_free(s, l, sizeof *l);
+    }
+    stcp_free(s, s->table, s->table_size * sizeof *s->table);
+    stcp_free(s, s->resets, s->reset_cap * sizeof *s->resets);
+    s->env.release(s->env.ctx, s, sizeof *s);
+}
+
+void stcp_stack_params(struct stcp_stack *s, struct stcp_params *out) { *out = s->p; }
+
+static uint32_t tuple_hash(const struct stcp_stack *s, uint32_t laddr, uint16_t lport, uint32_t raddr, uint16_t rport)
+{
+    uint32_t key[3] = {laddr, raddr, (uint32_t)lport << 16 | rport};
+    return (uint32_t)stcp_siphash(s, key, sizeof key);
+}
+
+static void table_insert(struct stcp_stack *s, struct stcp_conn *c)
+{
+    if (s->conn_count + 1 > s->table_size) {
+        /* Grow at a load of one, so a lookup walks about one entry; memory is the only bound. */
+        uint32_t size = s->table_size * 2;
+        struct stcp_conn **t = stcp_alloc(s, size * sizeof *t);
+        if (t) {
+            for (uint32_t i = 0; i < s->table_size; i++)
+                for (struct stcp_conn *e = s->table[i], *next; e; e = next) {
+                    next = e->hash_next;
+                    uint32_t h = tuple_hash(s, e->laddr, e->lport, e->raddr, e->rport) & (size - 1);
+                    e->hash_next = t[h];
+                    t[h] = e;
+                }
+            stcp_free(s, s->table, s->table_size * sizeof *s->table);
+            s->table = t;
+            s->table_size = size;
+        }
+    }
+    uint32_t h = tuple_hash(s, c->laddr, c->lport, c->raddr, c->rport) & (s->table_size - 1);
+    c->hash_next = s->table[h];
+    s->table[h] = c;
+    c->in_table = true;
+    s->conn_count++;
+}
+
+static void table_remove(struct stcp_stack *s, struct stcp_conn *c)
+{
+    if (!c->in_table)
+        return;
+    uint32_t h = tuple_hash(s, c->laddr, c->lport, c->raddr, c->rport) & (s->table_size - 1);
+    for (struct stcp_conn **p = &s->table[h]; *p; p = &(*p)->hash_next)
+        if (*p == c) {
+            *p = c->hash_next;
+            break;
+        }
+    c->in_table = false;
+    s->conn_count--;
+}
+
+static struct stcp_conn *table_find(struct stcp_stack *s, uint32_t laddr, uint16_t lport, uint32_t raddr,
+                                    uint16_t rport)
+{
+    uint32_t h = tuple_hash(s, laddr, lport, raddr, rport) & (s->table_size - 1);
+    for (struct stcp_conn *c = s->table[h]; c; c = c->hash_next)
+        if (c->laddr == laddr && c->lport == lport && c->raddr == raddr && c->rport == rport)
+            return c;
+    return NULL;
+}
+
+uint32_t stcp_ts_now(const struct stcp_conn *c, uint64_t now)
+{
+    /* A 1 ms timestamp clock, as Linux's (linux:include/net/tcp.h:1023), offset per connection (RFC 7323 7.1). */
+    return (uint32_t)(now / 1000) + c->ts_offset;
+}
+
+struct stcp_conn *stcp_conn_new(struct stcp_stack *s, const struct stcp_open *o, uint64_t now)
+{
+    struct stcp_conn *c = stcp_alloc(s, sizeof *c);
+    if (!c)
+        return NULL;
+    c->stack = s;
+    c->laddr = o->local_addr;
+    c->raddr = o->remote_addr;
+    c->lport = o->local_port;
+    c->rport = o->remote_port;
+    c->nodelay = o->nodelay;
+    c->keepalive = o->keepalive;
+    c->mtu = o->mtu ? o->mtu : 1500;
+    c->tx_size = o->tx_size;
+    c->rx_size = o->rx_size;
+    /* Scoreboard records for a ring of full-size segments; smaller segments grow the array (seg_room). */
+    c->seg_cap = o->tx_size / 1024 + 16;
+    /* One received range per 512 bytes of RX ring: every hole between full-size segments fits. A segment that would
+     * need a range beyond these is dropped, which RFC 9293 allows for out-of-order data. */
+    c->ooo_cap = o->rx_size / 512 + 4;
+    c->tx = stcp_alloc(s, c->tx_size);
+    c->rx = stcp_alloc(s, c->rx_size);
+    c->segs = stcp_alloc(s, c->seg_cap * sizeof *c->segs);
+    c->ooo = stcp_alloc(s, c->ooo_cap * sizeof *c->ooo);
+    if (!c->tx || !c->rx || !c->segs || !c->ooo || o->tx_size == 0 || o->rx_size == 0) {
+        stcp_free(s, c->tx, c->tx_size);
+        stcp_free(s, c->rx, c->rx_size);
+        stcp_free(s, c->segs, c->seg_cap * sizeof *c->segs);
+        stcp_free(s, c->ooo, c->ooo_cap * sizeof *c->ooo);
+        stcp_free(s, c, sizeof *c);
+        return NULL;
+    }
+    /* RFC 6528: ISN = M + F(localip, localport, remoteip, remoteport, secretkey), M a 4 us clock. */
+    uint32_t key[4] = {c->laddr, c->raddr, (uint32_t)c->lport << 16 | c->rport, 0};
+    uint64_t f = stcp_siphash(s, key, sizeof key);
+    c->iss = (uint32_t)(now / 4) + (uint32_t)f;
+    c->ts_offset = (uint32_t)(f >> 32);
+    c->snd_una = c->snd_nxt = c->iss;
+    c->rack_fack = c->rack_end_seq = c->recovery_point = c->iss;
+    c->tx_seq = c->iss + 1;
+    /* Window scale: the smallest shift at which the RX ring fits the 16-bit field (RFC 7323 2.2), at most 14. */
+    while (c->rcv_wscale < 14 && (c->rx_size >> c->rcv_wscale) > 65535)
+        c->rcv_wscale++;
+    c->peer_mss = DEFAULT_MSS;
+    c->rto_us = s->p.rto_initial_us;
+    c->reo_wnd_mult = 1;
+    c->cc = s->p.cc;
+    c->last_recv_us = now;
+    c->list_next = s->all;
+    if (s->all)
+        s->all->list_prev = c;
+    s->all = c;
+    return c;
+}
+
+static void conn_free(struct stcp_conn *c)
+{
+    struct stcp_stack *s = c->stack;
+    table_remove(s, c);
+    if (c->pending) {
+        struct stcp_conn **p = &s->pend_head, *prev = NULL;
+        for (; *p && *p != c; prev = *p, p = &(*p)->pend_next)
+            ;
+        if (*p) {
+            *p = c->pend_next;
+            if (s->pend_tail == c)
+                s->pend_tail = prev;
+        }
+    }
+    if (c->list_prev)
+        c->list_prev->list_next = c->list_next;
+    else
+        s->all = c->list_next;
+    if (c->list_next)
+        c->list_next->list_prev = c->list_prev;
+    stcp_free(s, c->tx, c->tx_size);
+    stcp_free(s, c->rx, c->rx_size);
+    stcp_free(s, c->segs, c->seg_cap * sizeof *c->segs);
+    stcp_free(s, c->ooo, c->ooo_cap * sizeof *c->ooo);
+    stcp_free(s, c, sizeof *c);
+}
+
+void stcp_mark_pending(struct stcp_conn *c)
+{
+    struct stcp_stack *s = c->stack;
+    if (c->pending)
+        return;
+    c->pending = true;
+    c->pend_next = NULL;
+    if (s->pend_tail)
+        s->pend_tail->pend_next = c;
+    else
+        s->pend_head = c;
+    s->pend_tail = c;
+}
+
+struct stcp_conn *stcp_pending(struct stcp_stack *s) { return s->pend_head; }
+
+/* Take c off the pending list; stcp_output does this when c has nothing to send. */
+static void unpend(struct stcp_conn *c)
+{
+    struct stcp_stack *s = c->stack;
+    struct stcp_conn **p = &s->pend_head, *prev = NULL;
+    for (; *p && *p != c; prev = *p, p = &(*p)->pend_next)
+        ;
+    if (*p) {
+        *p = c->pend_next;
+        if (s->pend_tail == c)
+            s->pend_tail = prev;
+    }
+    c->pending = false;
+}
+
+void stcp_notify(struct stcp_conn *c, unsigned events)
+{
+    if (c->stack->env.event && events)
+        c->stack->env.event(c->stack->env.ctx, c, events);
+}
+
+void stcp_set_state(struct stcp_conn *c, enum stcp_state state) { c->state = state; }
+
+void stcp_close_with(struct stcp_conn *c, enum stcp_error error)
+{
+    struct stcp_listener *l = c->listener;
+    if (c->state == STCP_CLOSED)
+        return;
+    bool notified = c->state == STCP_TIME_WAIT; /* Entering TIME-WAIT reported the close. */
+    if (c->error == STCP_OK)
+        c->error = error;
+    c->state = STCP_CLOSED;
+    c->rtx_at = c->delack_at = c->keepalive_at = 0;
+    c->rtx_kind = RTX_NONE;
+    table_remove(c->stack, c);
+    if (l && !c->released) {
+        /* Not yet accepted: the listener owned it. A connection already in the accept queue stays there, closed, as
+         * POSIX accept still returns it. */
+        bool queued = false;
+        for (struct stcp_conn *e = l->accept_head; e; e = e->accept_next)
+            queued |= e == c;
+        if (!queued) {
+            l->half_open--;
+            c->released = true;
+        }
+    }
+    if (!notified)
+        stcp_notify(c, STCP_EV_CLOSED);
+}
+
+void stcp_enter_time_wait(struct stcp_conn *c, uint64_t now)
+{
+    c->state = STCP_TIME_WAIT;
+    c->rtx_kind = RTX_TIME_WAIT;
+    c->rtx_at = now + c->stack->p.time_wait_us;
+    c->keepalive_at = 0;
+    stcp_notify(c, STCP_EV_CLOSED);
+}
+
+void stcp_queue_reset(struct stcp_stack *s, uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, uint32_t seq,
+                      uint32_t ack, bool with_ack)
+{
+    if (s->reset_count == s->reset_cap) {
+        s->resets_dropped++;
+        return;
+    }
+    s->resets[(s->reset_head + s->reset_count++) % s->reset_cap] =
+        (struct reset){src, dst, sport, dport, seq, ack, with_ack};
+}
+
+struct stcp_conn *stcp_connect(struct stcp_stack *s, const struct stcp_open *o, uint64_t now)
+{
+    if (table_find(s, o->local_addr, o->local_port, o->remote_addr, o->remote_port))
+        return NULL;
+    struct stcp_conn *c = stcp_conn_new(s, o, now);
+    if (!c)
+        return NULL;
+    table_insert(s, c);
+    c->state = STCP_SYN_SENT;
+    c->syn_needed = true;
+    c->rtx_first_us = now;
+    stcp_mark_pending(c);
+    return c;
+}
+
+struct stcp_listener *stcp_listen(struct stcp_stack *s, const struct stcp_open *o, unsigned backlog)
+{
+    for (struct stcp_listener *l = s->listeners; l; l = l->next)
+        if (l->open.local_port == o->local_port && l->open.local_addr == o->local_addr)
+            return NULL;
+    struct stcp_listener *l = stcp_alloc(s, sizeof *l);
+    if (!l)
+        return NULL;
+    l->stack = s;
+    l->open = *o;
+    l->backlog = backlog ? backlog : 1;
+    l->next = s->listeners;
+    s->listeners = l;
+    return l;
+}
+
+struct stcp_conn *stcp_accept(struct stcp_listener *l)
+{
+    struct stcp_conn *c = l->accept_head;
+    if (!c)
+        return NULL;
+    l->accept_head = c->accept_next;
+    if (!l->accept_head)
+        l->accept_tail = NULL;
+    l->queued--;
+    c->listener = NULL;
+    return c;
+}
+
+void stcp_listener_close(struct stcp_listener *l)
+{
+    struct stcp_stack *s = l->stack;
+    for (struct stcp_listener **p = &s->listeners; *p; p = &(*p)->next)
+        if (*p == l) {
+            *p = l->next;
+            break;
+        }
+    /* Connections not yet accepted are reset (POSIX close of a listening socket). */
+    for (struct stcp_conn *c = s->all; c; c = c->list_next)
+        if (c->listener == l) {
+            c->listener = NULL;
+            c->released = true;
+            stcp_abort(c);
+        }
+    stcp_free(s, l, sizeof *l);
+}
+
+void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc) { c->cc = cc; }
+
+void stcp_shutdown(struct stcp_conn *c)
+{
+    if (c->fin_queued)
+        return;
+    switch (c->state) {
+    case STCP_SYN_SENT:
+        stcp_close_with(c, STCP_ERR_ABORTED);
+        return;
+    case STCP_SYN_RECEIVED:
+    case STCP_ESTABLISHED:
+    case STCP_CLOSE_WAIT:
+        c->fin_queued = true;
+        stcp_mark_pending(c);
+        return;
+    default:
+        return;
+    }
+}
+
+void stcp_abort(struct stcp_conn *c)
+{
+    switch (c->state) {
+    case STCP_SYN_RECEIVED:
+    case STCP_ESTABLISHED:
+    case STCP_FIN_WAIT_1:
+    case STCP_FIN_WAIT_2:
+    case STCP_CLOSE_WAIT:
+        /* RFC 9293 3.10.5: send a reset; the connection is closed once it is out. */
+        c->rst_needed = true;
+        c->error = STCP_ERR_ABORTED;
+        stcp_mark_pending(c);
+        return;
+    default:
+        stcp_close_with(c, STCP_ERR_ABORTED);
+    }
+}
+
+void stcp_release(struct stcp_conn *c)
+{
+    c->released = true;
+    if (c->state == STCP_CLOSED && !c->pending)
+        conn_free(c);
+}
+
+/* Rings. */
+
+static bool can_send_data(const struct stcp_conn *c)
+{
+    return !c->fin_queued && (c->state == STCP_SYN_SENT || c->state == STCP_SYN_RECEIVED ||
+                              c->state == STCP_ESTABLISHED || c->state == STCP_CLOSE_WAIT);
+}
+
+size_t stcp_writable(const struct stcp_conn *c) { return can_send_data(c) ? c->tx_size - c->tx_len : 0; }
+
+size_t stcp_tx_reserve(struct stcp_conn *c, uint8_t **p1, size_t *n1, uint8_t **p2, size_t *n2)
+{
+    size_t free = stcp_writable(c);
+    uint32_t at = (c->tx_idx + c->tx_len) % (c->tx_size ? c->tx_size : 1);
+    size_t first = c->tx_size - at < free ? c->tx_size - at : free;
+    *p1 = c->tx + at;
+    *n1 = first;
+    *p2 = c->tx;
+    *n2 = free - first;
+    return free;
+}
+
+void stcp_tx_commit(struct stcp_conn *c, size_t n)
+{
+    if (n == 0 || n > stcp_writable(c))
+        return;
+    c->tx_len += (uint32_t)n;
+    if (c->state >= STCP_ESTABLISHED)
+        stcp_mark_pending(c);
+}
+
+size_t stcp_send(struct stcp_conn *c, const void *data, size_t n)
+{
+    uint8_t *p1, *p2;
+    size_t n1, n2;
+    size_t free = stcp_tx_reserve(c, &p1, &n1, &p2, &n2);
+    if (n > free)
+        n = free;
+    size_t a = n < n1 ? n : n1;
+    memcpy(p1, data, a);
+    memcpy(p2, (const uint8_t *)data + a, n - a);
+    stcp_tx_commit(c, n);
+    return n;
+}
+
+size_t stcp_readable(const struct stcp_conn *c)
+{
+    uint32_t end = c->fin_in_order ? c->rcv_fin_seq : c->rcv_nxt;
+    return end - c->rx_seq;
+}
+
+bool stcp_rx_eof(const struct stcp_conn *c)
+{
+    return (c->fin_in_order && c->rx_seq == c->rcv_fin_seq) || (c->state == STCP_CLOSED && c->error != STCP_OK);
+}
+
+size_t stcp_rx_peek(struct stcp_conn *c, const uint8_t **p1, size_t *n1, const uint8_t **p2, size_t *n2)
+{
+    size_t avail = stcp_readable(c);
+    size_t first = c->rx_size - c->rx_idx < avail ? c->rx_size - c->rx_idx : avail;
+    *p1 = c->rx + c->rx_idx;
+    *n1 = first;
+    *p2 = c->rx;
+    *n2 = avail - first;
+    return avail;
+}
+
+void stcp_rx_consume(struct stcp_conn *c, size_t n)
+{
+    size_t avail = stcp_readable(c);
+    if (n > avail)
+        n = avail;
+    if (n == 0)
+        return;
+    c->rx_seq += (uint32_t)n;
+    c->rx_idx = (uint32_t)((c->rx_idx + n) % c->rx_size);
+    if (c->state == STCP_CLOSED || c->state == STCP_TIME_WAIT || c->state == STCP_SYN_SENT)
+        return;
+    /* A window update goes at once only when the window advertised has fallen to half the ring or less and would at
+     * least double, as Linux decides after a read (linux:net/ipv4/tcp.c:1596-1611); otherwise the next ACK carries
+     * the larger window. The edge still moves only by the receiver's SWS threshold (stcp_window_to_advertise). */
+    uint32_t current = SEQ_GT(c->rcv_adv, c->rcv_nxt) ? c->rcv_adv - c->rcv_nxt : 0;
+    if (2 * (uint64_t)current <= c->rx_size && stcp_window_to_advertise(c) >= 2 * (uint64_t)current &&
+        stcp_window_to_advertise(c) > current) {
+        c->ack_now = true;
+        stcp_mark_pending(c);
+    }
+}
+
+size_t stcp_recv(struct stcp_conn *c, void *data, size_t n)
+{
+    const uint8_t *p1, *p2;
+    size_t n1, n2;
+    size_t avail = stcp_rx_peek(c, &p1, &n1, &p2, &n2);
+    if (n > avail)
+        n = avail;
+    size_t a = n < n1 ? n : n1;
+    memcpy(data, p1, a);
+    memcpy((uint8_t *)data + a, p2, n - a);
+    stcp_rx_consume(c, n);
+    return n;
+}
+
+/* Timers. */
+
+uint64_t stcp_deadline(const struct stcp_conn *c)
+{
+    uint64_t d = UINT64_MAX;
+    if (c->rtx_at && c->rtx_at < d)
+        d = c->rtx_at;
+    if (c->delack_at && c->delack_at < d)
+        d = c->delack_at;
+    if (c->keepalive_at && c->keepalive_at < d)
+        d = c->keepalive_at;
+    return d;
+}
+
+static void keepalive_timer(struct stcp_conn *c, uint64_t now)
+{
+    const struct stcp_params *p = &c->stack->p;
+    c->keepalive_at = 0;
+    if (!c->keepalive || (c->state != STCP_ESTABLISHED && c->state != STCP_CLOSE_WAIT))
+        return;
+    uint64_t idle_end = c->last_recv_us + p->keepalive_idle_us + (uint64_t)c->keepalive_sent * p->keepalive_interval_us;
+    if (now < idle_end) {
+        c->keepalive_at = idle_end;
+        return;
+    }
+    if (c->keepalive_sent >= p->keepalive_probes) {
+        stcp_close_with(c, STCP_ERR_TIMEOUT);
+        return;
+    }
+    /* RFC 9293 3.8.4: a probe with SEG.SEQ = SND.NXT - 1 and no data, which the peer answers with an ACK. */
+    c->keepalive_sent++;
+    c->probe_needed = true;
+    c->keepalive_at = now + p->keepalive_interval_us;
+    stcp_mark_pending(c);
+}
+
+static void conn_timers(struct stcp_conn *c, uint64_t now)
+{
+    if (c->delack_at && now >= c->delack_at) {
+        c->delack_at = 0;
+        if (c->ack_delayed) {
+            c->ack_now = true;
+            stcp_mark_pending(c);
+        }
+    }
+    if (c->keepalive_at && now >= c->keepalive_at)
+        keepalive_timer(c, now);
+    if (c->rtx_at && now >= c->rtx_at) {
+        if (c->rtx_kind == RTX_TIME_WAIT) {
+            c->rtx_at = 0;
+            c->rtx_kind = RTX_NONE;
+            stcp_close_with(c, STCP_OK);
+        } else {
+            loss_timer(c, now);
+        }
+    }
+}
+
+uint64_t stcp_timers(struct stcp_stack *s, uint64_t now)
+{
+    uint64_t next = UINT64_MAX;
+    for (struct stcp_conn *c = s->all, *n; c; c = n) {
+        n = c->list_next;
+        if (stcp_deadline(c) <= now)
+            conn_timers(c, now);
+        if (c->state == STCP_CLOSED && c->released && !c->pending) {
+            conn_free(c);
+            continue;
+        }
+        uint64_t d = stcp_deadline(c);
+        if (d < next)
+            next = d;
+    }
+    return next;
+}
+
+/* Input demultiplexing (RFC 9293 3.10.7). */
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+static struct stcp_listener *find_listener(struct stcp_stack *s, uint32_t addr, uint16_t port)
+{
+    struct stcp_listener *any = NULL;
+    for (struct stcp_listener *l = s->listeners; l; l = l->next)
+        if (l->open.local_port == port) {
+            if (l->open.local_addr == addr)
+                return l;
+            if (l->open.local_addr == 0)
+                any = l;
+        }
+    return any;
+}
+
+/* RFC 9293 3.10.7.1: a segment to a closed port is answered with a reset, unless it is one. */
+static void reset_for(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
+{
+    uint8_t flags = seg[13];
+    if (flags & TH_RST)
+        return;
+    uint32_t seq = rd32(seg + 4), ack = rd32(seg + 8);
+    uint32_t seglen = (uint32_t)(len - (seg[12] >> 4) * 4u) + !!(flags & TH_SYN) + !!(flags & TH_FIN);
+    if (flags & TH_ACK)
+        stcp_queue_reset(s, dst, src, rd16(seg + 2), rd16(seg), ack, 0, false);
+    else
+        stcp_queue_reset(s, dst, src, rd16(seg + 2), rd16(seg), 0, seq + seglen, true);
+}
+
+void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len, uint64_t now)
+{
+    if (len < TCP_HEADER || (seg[12] >> 4) * 4u < TCP_HEADER || (seg[12] >> 4) * 4u > len)
+        return;
+    /* RFC 9293 3.1 (MUST-2, MUST-3): verify the checksum. */
+    if (stcp_checksum(src, dst, seg, len) != 0)
+        return;
+    uint16_t sport = rd16(seg), dport = rd16(seg + 2);
+    struct stcp_conn *c = table_find(s, dst, dport, src, sport);
+    if (c) {
+        stcp_conn_input(c, seg, len, now);
+        return;
+    }
+    uint8_t flags = seg[13];
+    struct stcp_listener *l = find_listener(s, dst, dport);
+    /* RFC 9293 3.10.7.2 (LISTEN): a RST is ignored, an ACK is reset, and a SYN opens a connection. */
+    if (!l || (flags & (TH_RST | TH_ACK | TH_SYN)) != TH_SYN) {
+        if (!(l && (flags & TH_RST)))
+            reset_for(s, src, dst, seg, len);
+        return;
+    }
+    if (l->queued + l->half_open >= l->backlog)
+        return; /* The peer retransmits its SYN, as with a full Linux backlog. */
+    struct stcp_open o = l->open;
+    o.local_addr = dst;
+    o.remote_addr = src;
+    o.remote_port = sport;
+    c = stcp_conn_new(s, &o, now);
+    if (!c)
+        return;
+    c->listener = l;
+    l->half_open++;
+    table_insert(s, c);
+    c->state = STCP_LISTEN;
+    stcp_conn_input(c, seg, len, now);
+}
+
+void stcp_listener_queue(struct stcp_conn *c);
+void stcp_listener_queue(struct stcp_conn *c)
+{
+    struct stcp_listener *l = c->listener;
+    if (!l)
+        return;
+    l->half_open--;
+    l->queued++;
+    c->accept_next = NULL;
+    if (l->accept_tail)
+        l->accept_tail->accept_next = c;
+    else
+        l->accept_head = c;
+    l->accept_tail = c;
+    stcp_notify(c, STCP_EV_ACCEPT);
+}
+
+/* Output entry points shared with tcp_out.c. */
+size_t stcp_conn_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t now);
+
+size_t stcp_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t now)
+{
+    size_t n = stcp_conn_output(c, buf, room, now);
+    if (n == 0) {
+        unpend(c);
+        if (c->state == STCP_CLOSED && c->released)
+            conn_free(c);
+    }
+    return n;
+}
+
+size_t stcp_output_reset(struct stcp_stack *s, uint8_t *buf, size_t room, uint32_t *src, uint32_t *dst)
+{
+    if (s->reset_count == 0 || room < TCP_HEADER)
+        return 0;
+    struct reset r = s->resets[s->reset_head];
+    s->reset_head = (s->reset_head + 1) % s->reset_cap;
+    s->reset_count--;
+    memset(buf, 0, TCP_HEADER);
+    buf[0] = (uint8_t)(r.sport >> 8), buf[1] = (uint8_t)r.sport;
+    buf[2] = (uint8_t)(r.dport >> 8), buf[3] = (uint8_t)r.dport;
+    for (int i = 0; i < 4; i++) {
+        buf[4 + i] = (uint8_t)(r.seq >> (24 - 8 * i));
+        buf[8 + i] = (uint8_t)(r.ack >> (24 - 8 * i));
+    }
+    buf[12] = 5 << 4;
+    buf[13] = TH_RST | (r.with_ack ? TH_ACK : 0);
+    uint16_t sum = stcp_csum_fold(stcp_csum_add(0, buf, TCP_HEADER) + (r.src >> 16) + (r.src & 0xffff) +
+                                  (r.dst >> 16) + (r.dst & 0xffff) + 6 + TCP_HEADER);
+    buf[16] = (uint8_t)(sum >> 8);
+    buf[17] = (uint8_t)sum;
+    *src = r.src;
+    *dst = r.dst;
+    return TCP_HEADER;
+}
+
+void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote)
+{
+    *local = c->laddr;
+    *remote = c->raddr;
+}
+
+enum stcp_state stcp_state(const struct stcp_conn *c) { return c->state; }
+enum stcp_error stcp_error(const struct stcp_conn *c) { return c->error; }
+
+void stcp_info(const struct stcp_conn *c, struct stcp_info *o)
+{
+    *o = c->stats;
+    o->state = c->state;
+    o->mss = c->smss;
+    o->cwnd = c->cwnd;
+    o->ssthresh = c->ssthresh;
+    o->srtt_us = c->srtt_us;
+    o->rttvar_us = c->rttvar_us;
+    o->rto_us = c->rto_us;
+    o->min_rtt_us = c->min_rtt_us;
+    o->snd_wnd = c->snd_wnd;
+    o->rcv_wnd = c->rcv_adv - c->rcv_nxt;
+    o->in_flight = loss_pipe(c);
+    o->snd_wscale = c->snd_wscale;
+    o->rcv_wscale = c->rcv_wscale;
+    o->sack = c->sack_ok;
+    o->timestamps = c->ts_ok;
+    o->reordering_seen = c->rack_reordering_seen;
+    o->reo_wnd_mult = c->reo_wnd_mult;
+}
