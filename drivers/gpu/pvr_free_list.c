@@ -30,7 +30,7 @@ static int reserved_range(const struct pvr_free_lists *s,const struct pvr_ccb *q
     if (!p->cpu) return !configs[0].first.cpu && !p->physical && !p->lease;
     size_t bytes=(size_t)c->maximum_pages*4096;
     if (!configs[0].first.cpu || ((uintptr_t)p->cpu & 4095) || !p->physical || (p->physical & 4095) ||
-        p->physical>(UINT64_C(1)<<36)-bytes || !p->lease || p->lease>UINT64_MAX-c->maximum_pages ||
+        p->physical>(UINT64_C(1)<<36)-bytes || !p->lease || p->lease>UINT64_MAX-(c->maximum_pages-1u) ||
         !a733_ranges_disjoint_nonempty(p->cpu,bytes,s,sizeof(*s)) ||
         !a733_ranges_disjoint_nonempty(p->cpu,bytes,q,sizeof(*q))) return 0;
     for (size_t j=0; j<(size_t)count+3; ++j) {
@@ -42,7 +42,8 @@ static int reserved_range(const struct pvr_free_lists *s,const struct pvr_ccb *q
         size_t other=(size_t)d->maximum_pages*4096;
         if (!a733_ranges_disjoint_nonempty(p->cpu,bytes,d->first.cpu,other) ||
             !a733_extents_disjoint_prechecked(p->physical,bytes,d->first.physical,other) ||
-            !a733_extents_disjoint_prechecked(p->lease,c->maximum_pages,d->first.lease,d->maximum_pages)) return 0;
+            (p->lease+(c->maximum_pages-1u)>=d->first.lease &&
+             d->first.lease+(d->maximum_pages-1u)>=p->lease)) return 0;
     }
     return 1;
 }

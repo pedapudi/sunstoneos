@@ -226,7 +226,9 @@ int main(int argc,char **argv)
     capacity();
     setup();memset(&manager,0,sizeof(manager));
     configs[0].first=(struct pvr_free_list_page){backing[0],0x10000000,1};
-    configs[1].first=(struct pvr_free_list_page){backing[44],0x10000000+44*4096,45};
+    configs[1].first=(struct pvr_free_list_page){backing[44],0x10000000+44*4096,UINT64_MAX-34};
+    assert(!pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
+    configs[1].first.lease=UINT64_MAX-35; /* 36 legal IDs including UINT64_MAX */
     assert(pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
     /* The scattered test allocator's second physical address differs from the
      * admitted contiguous address. It must be retained before any clear. */
