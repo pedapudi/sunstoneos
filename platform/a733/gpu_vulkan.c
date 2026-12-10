@@ -1,0 +1,558 @@
+/* SPDX-License-Identifier: MIT
+ * Worker side of the Mesa PowerVR winsys. One live MMU catalogue belongs to
+ * each device, one job owns each copied submission and its binary payload
+ * generations, and only the GPU service advances rings or edits mappings.
+ */
+#include "a733_gpu_vulkan.h"
+#include "a733_gpu_render.h"
+#include "a733_gpu_vulkan_space.h"
+#include "a733_gpu_vulkan_target.h"
+#include "pvr_gpu_events.h"
+#include "pvr_gpu_service.h"
+#include "pvr_internal.h"
+#include "pvr_vk_sync.h"
+#include "sunstone_deadline.h"
+#include "sunstone_gpu_vulkan.h"
+#include <stdlib.h>
+#include <string.h>
+
+extern uint16_t os_large_gpu_asid(void);
+extern int os_gpu_vulkan_open(void);
+extern uint64_t os_gpu_vulkan_deadline(void);
+
+struct space {
+    struct space *next;
+    uint64_t id;
+    struct umem_buf storage;
+    struct pvr_fw_object context;
+    struct a733_vk_vm vm;
+    struct a733_vk_targets objects;
+    struct pvr_vk_sync_store sync;
+};
+struct job {
+    struct job *next;
+    struct space *space;
+    struct a733_vk_target *target;
+    struct umem_buf storage;
+    struct pvr_job_sync_refs refs[2];
+    struct pvr_job_stage geom, partial, frag;
+    unsigned char geometry[PVR_JOB_GEOMETRY_BYTES], pr[PVR_JOB_FRAGMENT_BYTES], fragment[PVR_JOB_FRAGMENT_BYTES];
+    uint32_t index, has_fragment, kicked_pair, kicked_tail;
+    uint64_t queued, kicked, deadline;
+};
+enum rpc_state { RPC_IDLE, RPC_STAGED, RPC_ACTIVE, RPC_DONE };
+enum rpc_phase { START, OBJECT, REBIND, FINISH, END_UNMAP, END_SPACE, DEFER_DROP };
+static struct {
+    struct a733_gpu_render *r;
+    struct space *spaces, *space;
+    struct job *jobs, *tail, *running;
+    uint64_t next_id, deadline, epoch;
+    atomic_uint_fast64_t progress;
+    atomic_uint rpc, background, live, lost;
+    enum rpc_phase phase;
+    unsigned flushing;
+    int status;
+    uint32_t submit_us, kick_to_done_us;
+    struct ss_gpu_vk_request request;
+    struct ss_gpu_vk_reply reply;
+    uint64_t predicate_generation;
+    /* The single registered caller writes its private snapshot before RPC_STAGED.
+     * The timeout path retains it until the worker has left the request. */
+    unsigned char raw_geom[PVR_JOB_GEOMETRY_BYTES], raw_pr[PVR_JOB_FRAGMENT_BYTES], raw_frag[PVR_JOB_FRAGMENT_BYTES];
+    struct ss_gpu_vk_point *points;
+} vk;
+
+static int meta(size_t size, struct umem_buf *storage)
+{
+    const struct umem_request req = {.bytes = size, .owner = UMEM_OWNER_KERNEL, .policy = UMEM_WB, .flags = UMEM_RAW};
+    if (umem_alloc(vk.r->ledger, &req, storage)) return 0;
+    if (umem_touch(vk.r->ledger, storage)) { (void)umem_free(vk.r->ledger, storage); return 0; }
+    memset((void *)(uintptr_t)storage->base, 0, size);
+    return 1;
+}
+static int release(struct umem_buf b) { return umem_free(vk.r->ledger, &b) == UMEM_OK; }
+static struct space *lookup(uint64_t id)
+{
+    for (struct space *s = vk.spaces; s; s = s->next) if (s->id == id) return s;
+    return NULL;
+}
+int a733_vk_attach(struct a733_gpu_render *r)
+{
+    if (!r || vk.r) return 0;
+    vk.r = r;
+    return 1;
+}
+int a733_vk_staged(void) { return atomic_load(&vk.rpc) == RPC_STAGED; }
+int a733_vk_objects_live(void) { return atomic_load(&vk.live); }
+int a733_vk_active(void) { return atomic_load(&vk.rpc) == RPC_ACTIVE || atomic_load(&vk.background); }
+uint64_t a733_vk_wake(void)
+{
+    uint64_t until = atomic_load(&vk.rpc) == RPC_ACTIVE ? vk.deadline : UINT64_MAX;
+    if (vk.jobs && vk.jobs->deadline < until) until = vk.jobs->deadline;
+    return until;
+}
+static void background(void)
+{
+    unsigned active = vk.jobs != NULL;
+    for (struct space *s = vk.spaces; s && !active; s = s->next) active = s->objects.growth != NULL;
+    atomic_store(&vk.background, active);
+}
+int a733_vk_begin(uint64_t deadline)
+{
+    if (atomic_load(&vk.lost) || atomic_load(&vk.rpc) != RPC_STAGED || !deadline) return 0;
+    vk.deadline = deadline;
+    vk.epoch = vk.r->service->epoch;
+    vk.phase = START;
+    vk.status = SS_GPU_VK_OK;
+    vk.space = NULL;
+    vk.reply = (struct ss_gpu_vk_reply){0};
+    atomic_store(&vk.rpc, RPC_ACTIVE);
+    vk.r->waiting = 0;
+    return 1;
+}
+static void changed(void)
+{
+    atomic_fetch_add_explicit(&vk.progress, 1, memory_order_release);
+    pvr_gpu_service_notify_clients(vk.r->service);
+}
+static void answer(int status)
+{
+    vk.status = status;
+    vk.predicate_generation = atomic_load(&vk.progress);
+    vk.reply.submit_us = vk.submit_us;
+    vk.reply.kick_to_done_us = vk.kick_to_done_us;
+    atomic_store_explicit(&vk.rpc, RPC_DONE, memory_order_release);
+    pvr_gpu_service_notify_clients(vk.r->service);
+}
+static int lost(void)
+{
+    atomic_store(&vk.lost, 1);
+    if (atomic_load(&vk.rpc) == RPC_ACTIVE || a733_vk_staged()) answer(SS_GPU_VK_LOST);
+    return -1;
+}
+void a733_vk_abort(void) { if (vk.r && (a733_vk_objects_live() || a733_vk_active() || a733_vk_staged())) (void)lost(); }
+
+/* Every retiring MIPS mapping and every removed GPU mapping remains owned
+ * across the single full flush issued here. */
+static int flush(uint64_t deadline)
+{
+    if (!vk.flushing) {
+        if (!pvr_fw_heap_publish(&vk.r->heap) || pvr_gpu_service_mmu_flush(vk.r->service, 1, deadline) < 0)
+            return SS_GPU_VK_LOST;
+        vk.flushing = 1;
+    }
+    const int done = pvr_gpu_service_mmu_flush(vk.r->service, 0, deadline);
+    if (done < 0) return SS_GPU_VK_LOST;
+    if (!done) return SS_GPU_VK_PENDING;
+    vk.flushing = 0;
+    if (!pvr_fw_heap_flushed(&vk.r->heap)) return SS_GPU_VK_LOST;
+    /* REBIND reserved an otherwise empty block for a new binary payload.
+     * Its first reference is installed on the immediate retry. */
+    if (vk.phase != REBIND && !pvr_job_sync_collect(&vk.r->syncs)) return SS_GPU_VK_LOST;
+    return SS_GPU_VK_OK;
+}
+static int need_flush(void)
+{
+    if (vk.r->heap.end_dirty) return 1;
+    for (struct pvr_fw_object *o = vk.r->heap.objects; o; o = o->next) if (o->retiring) return 1;
+    return 0;
+}
+static int new_space(void)
+{
+    const uint16_t owner = os_large_gpu_asid();
+    if (!owner || vk.next_id == UINT64_MAX) return SS_GPU_VK_REFUSED;
+    struct umem_buf record;
+    if (!meta(sizeof(struct space), &record)) return SS_GPU_VK_NO_MEMORY;
+    struct space *s = (void *)(uintptr_t)record.base;
+    s->storage = record;
+    if (!pvr_fw_heap_alloc(&vk.r->heap, &s->context, PVR_FW_OBJECT_DATA, s, PVR_GPU_VM_CONTEXT_BYTES))
+        return release(record) ? SS_GPU_VK_NO_MEMORY : SS_GPU_VK_LOST;
+    s->id = ++vk.next_id;
+    s->next = vk.spaces;
+    vk.spaces = vk.space = s;
+    atomic_store(&vk.live, 1);
+    s->sync.set = &vk.r->syncs;
+    s->objects = (struct a733_vk_targets){.service=vk.r->service, .heap=&vk.r->heap, .vm=&s->vm,
+                                          .vm_record=&s->context, .owner=owner};
+    int status = a733_vk_vm_init(&s->vm, vk.r->ledger, owner, s->context.cpu);
+    if (status != SS_GPU_VK_OK) {
+        if (status == SS_GPU_VK_LOST || !pvr_fw_heap_unmap(&vk.r->heap, &s->context)) return SS_GPU_VK_LOST;
+        vk.phase = END_SPACE;
+        vk.status = status;
+    } else {
+        vk.reply.id = s->id;
+        vk.phase = FINISH;
+    }
+    return SS_GPU_VK_OK;
+}
+static int free_space(struct space *s)
+{
+    struct space **link = &vk.spaces;
+    while (*link != s) link = &(*link)->next;
+    *link = s->next;
+    atomic_store(&vk.live, vk.spaces != NULL);
+    vk.space = NULL;
+    return release(s->storage);
+}
+
+static int submit(struct space *s, uint64_t now)
+{
+    const struct ss_gpu_vk_render *req = &vk.request.render;
+    struct a733_vk_target *t = a733_vk_target_lookup(&s->objects, vk.request.id);
+    if (!t || req->data_index > 1 || t->resets || (req->geom.flags & ~7u) ||
+        !(req->partial.flags & PVR_JOB_PARTIAL_RENDER) || (req->fragment.flags & PVR_JOB_PARTIAL_RENDER) ||
+        (!req->fragment.bytes && (req->frag_wait || req->frag_signal))) return SS_GPU_VK_REFUSED;
+    struct umem_buf record;
+    if (!meta(sizeof(struct job), &record)) return SS_GPU_VK_NO_MEMORY;
+    struct job *j = (void *)(uintptr_t)record.base;
+    j->storage = record; j->space = s; j->target = t; j->index = req->data_index;
+    j->has_fragment = req->fragment.bytes != 0; j->queued = now; j->deadline = vk.deadline;
+    int status = SS_GPU_VK_REFUSED;
+    if (pvr_job_stream_decode(PVR_JOB_GEOMETRY, req->geom.flags, req->geom.data, req->geom.bytes,
+                              j->geometry, sizeof(j->geometry)) &&
+        pvr_job_stream_decode(PVR_JOB_FRAGMENT, req->partial.flags, req->partial.data, req->partial.bytes,
+                              j->pr, sizeof(j->pr)) &&
+        (!j->has_fragment || pvr_job_stream_decode(PVR_JOB_FRAGMENT, req->fragment.flags, req->fragment.data,
+                              req->fragment.bytes, j->fragment, sizeof(j->fragment)))) {
+        status = pvr_vk_sync_bind(&s->sync, req->geom_wait, req->geom_signal, &j->geom, &j->refs[0]);
+        if (status == SS_GPU_VK_OK && j->has_fragment)
+            status = pvr_vk_sync_bind(&s->sync, req->frag_wait, req->frag_signal, &j->frag, &j->refs[1]);
+    }
+    if (status != SS_GPU_VK_OK) {
+        pvr_job_sync_retire(&j->refs[0]); pvr_job_sync_retire(&j->refs[1]);
+        return release(record) ? status : SS_GPU_VK_LOST;
+    }
+    /* Committing to the service queue publishes the signal generations.
+     * Subsequent JOIN/RESET/DROP operations can run before the HW kick. */
+    pvr_job_sync_accepted(&j->refs[0]); pvr_job_sync_accepted(&j->refs[1]);
+    if (vk.tail) vk.tail->next = j; else vk.jobs = j;
+    vk.tail = j;
+    background();
+    return SS_GPU_VK_OK;
+}
+
+static int earlier_on_queue(const struct job *j)
+{
+    for (const struct job *i = vk.jobs; i != j; i = i->next)
+        if (i->space == j->space && i->target->callstack == j->target->callstack) return 1;
+    return 0;
+}
+static int eligible(const struct job *j)
+{
+    return (!j->refs[0].wait.payload || pvr_job_sync_value(j->refs[0].wait)) &&
+           (!j->refs[1].wait.payload || j->refs[1].wait.payload == j->refs[0].signal.payload ||
+            pvr_job_sync_value(j->refs[1].wait));
+}
+static uint32_t duration(uint64_t a, uint64_t b) { return b - a > UINT32_MAX ? UINT32_MAX : (uint32_t)(b - a); }
+static int run_job(uint64_t now)
+{
+    struct job *j = vk.running;
+    if (!j) {
+        for (j = vk.jobs; j; j = j->next)
+            if (eligible(j) && !earlier_on_queue(j)) break;
+        if (!j) return 0;
+        vk.running = j;
+        const uint32_t seq = j->target->sequence, frag = __atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE);
+        if (seq == UINT32_MAX || frag > UINT32_MAX - 1u - j->has_fragment) return lost();
+        j->geom.id = j->partial.id = j->frag.id = seq + 1;
+        j->geom.done = (struct pvr_job_ufo){j->target->timeline_fw[0], seq + 1};
+        j->partial.done = (struct pvr_job_ufo){j->target->timeline_fw[1], frag + 1};
+        if (j->has_fragment) j->frag.done = (struct pvr_job_ufo){j->target->timeline_fw[1], frag + 2};
+    }
+    struct a733_vk_target *t = j->target;
+    if (now >= j->deadline || t->resets) return lost();
+    if (!j->kicked_pair) {
+        enum pvr_cccb_result kick = pvr_job_kick_render_pair(&t->geom, &t->frag, j->geometry, j->pr,
+            t->data_fw[j->index], &j->geom, &j->partial, now, j->deadline);
+        if (kick == PVR_CCCB_AGAIN) return 0;
+        if (kick != PVR_CCCB_OK) return lost();
+        j->kicked_pair = 1;
+        j->kicked = now;
+        ++t->sequence;
+    }
+    if (j->has_fragment && !j->kicked_tail) {
+        enum pvr_cccb_result kick = pvr_job_kick_fragment(&t->frag, j->fragment, t->data_fw[j->index],
+                                                          &j->frag, now, j->deadline);
+        if (kick == PVR_CCCB_AGAIN) return 0;
+        if (kick != PVR_CCCB_OK) return lost();
+        j->kicked_tail = 1;
+    }
+    const uint32_t done = j->has_fragment ? j->frag.done.value : j->partial.done.value;
+    if (__atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE) != done) return 0;
+    if (__atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE) != j->geom.done.value) return lost();
+    for (unsigned i = 0; i < 2; ++i) {
+        if (j->refs[i].signal.payload && !pvr_job_sync_value(j->refs[i].signal)) return lost();
+        pvr_job_sync_retire(&j->refs[i]);
+    }
+    vk.submit_us = duration(j->queued, j->kicked);
+    vk.kick_to_done_us = duration(j->kicked, now);
+    struct job **link = &vk.jobs;
+    struct job *previous = NULL;
+    while (*link != j) { previous = *link; link = &previous->next; }
+    *link = j->next;
+    if (j == vk.tail) vk.tail = previous;
+    vk.running = NULL;
+    if (!release(j->storage) || !pvr_job_sync_progress(&vk.r->syncs)) return lost();
+    atomic_fetch_add(&vk.r->completed, 1);
+    background();
+    changed();
+    return 1;
+}
+
+static int space_jobs(struct space *s, struct a733_vk_target *target)
+{
+    for (struct job *j = vk.jobs; j; j = j->next)
+        if (j->space == s && (!target || j->target == target)) return 1;
+    return 0;
+}
+/* START consumes exactly one request. FINISH publishes any firmware objects
+ * allocated or retired by it. UNMAP and DROP keep their records until the
+ * same flush returns. */
+static int request(uint64_t now)
+{
+    const struct ss_gpu_vk_request *q = &vk.request;
+    struct space *s = lookup(q->space);
+    vk.space = s;
+    if (q->op == SS_GPU_VK_SPACE_CREATE) return q->space ? SS_GPU_VK_REFUSED : new_space();
+    if (!s) return SS_GPU_VK_REFUSED;
+    switch (q->op) {
+    case SS_GPU_VK_SPACE_DROP:
+        if (space_jobs(s, NULL) || !a733_vk_objects_empty(&s->objects) || s->vm.maps ||
+            !pvr_vk_sync_store_empty(&s->sync)) return SS_GPU_VK_REFUSED;
+        if (!pvr_fw_heap_unmap(&vk.r->heap, &s->context)) return SS_GPU_VK_LOST;
+        vk.phase = END_SPACE;
+        return SS_GPU_VK_OK;
+    case SS_GPU_VK_MAP: {
+        const int status = a733_vk_vm_map(&s->vm, &q->map);
+        if (status == SS_GPU_VK_OK) vk.phase = FINISH;
+        return status;
+    }
+    case SS_GPU_VK_UNMAP: {
+        if (space_jobs(s, NULL)) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+        const int status = a733_vk_vm_unmap_begin(&s->vm, &q->map);
+        if (status == SS_GPU_VK_OK) vk.phase = END_UNMAP;
+        return status;
+    }
+    case SS_GPU_VK_TARGET_DROP: {
+        struct a733_vk_target *t = a733_vk_target_lookup(&s->objects, q->id);
+        if (t && space_jobs(s, t)) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+        /* fall through */
+    }
+    case SS_GPU_VK_TARGET_CREATE:
+    case SS_GPU_VK_LIST_CREATE:
+    case SS_GPU_VK_LIST_DROP: {
+        int status = a733_vk_objects_begin(&s->objects, q, &vk.reply, now, vk.deadline);
+        if (status == SS_GPU_VK_PENDING) vk.phase = OBJECT;
+        return status;
+    }
+    case SS_GPU_VK_RENDER: {
+        int status = submit(s, now);
+        if (status == SS_GPU_VK_PENDING && need_flush()) vk.phase = REBIND;
+        return status;
+    }
+    case SS_GPU_VK_SYNC_CREATE: case SS_GPU_VK_SYNC_DROP: case SS_GPU_VK_SYNC_RESET:
+    case SS_GPU_VK_SYNC_MOVE: case SS_GPU_VK_SYNC_VALUE: case SS_GPU_VK_SYNC_SIGNAL:
+    case SS_GPU_VK_SYNC_WAIT: case SS_GPU_VK_SYNC_JOIN: {
+        int status = pvr_vk_sync_dispatch(&s->sync, q, &vk.reply);
+        if (status == SS_GPU_VK_OK && q->op != SS_GPU_VK_SYNC_WAIT && q->op != SS_GPU_VK_SYNC_VALUE) {
+            changed();
+            if (need_flush()) vk.phase = FINISH;
+        } else if (status == SS_GPU_VK_PENDING && q->op != SS_GPU_VK_SYNC_WAIT && need_flush()) {
+            vk.phase = REBIND;
+        }
+        return status;
+    }
+    default: return SS_GPU_VK_REFUSED;
+    }
+}
+
+static int serve(uint64_t now)
+{
+    int status;
+    switch (vk.phase) {
+    case DEFER_DROP:
+        /* The mapping must survive every submitted stream in this address
+         * space. Drain ready jobs before processing the synchronous unmap. */
+        if (space_jobs(vk.space, NULL)) return run_job(now);
+        vk.phase = START;
+        return 1;
+    case START:
+        status = request(now);
+        if (vk.phase != START && (status == SS_GPU_VK_OK || status == SS_GPU_VK_PENDING)) return 1;
+        break;
+    case OBJECT:
+        status = a733_vk_objects_step(&vk.space->objects, now, vk.deadline);
+        if (status == SS_GPU_VK_PENDING) return !vk.space->objects.waiting;
+        break;
+    default:
+        status = flush(vk.deadline);
+        if (status == SS_GPU_VK_PENDING) return 0;
+        if (status != SS_GPU_VK_OK) break;
+        if (vk.phase == REBIND) { vk.phase = START; return 1; }
+        if (vk.phase == END_UNMAP) status = a733_vk_vm_unmap_end(&vk.space->vm);
+        if (vk.phase == END_SPACE) {
+            if (a733_vk_vm_finish(&vk.space->vm) != SS_GPU_VK_OK || !free_space(vk.space)) status = SS_GPU_VK_LOST;
+            else status = vk.status;
+        }
+        break;
+    }
+    if (status == SS_GPU_VK_LOST) return lost();
+    answer(status);
+    return 1;
+}
+int a733_vk_poll(void)
+{
+    if (!a733_vk_active()) return 0;
+    struct pvr_gpu_service *s = vk.r->service;
+    uint64_t now;
+    if (atomic_load(&vk.lost) || s->phase != PVR_GPU_SERVICE_READY || s->epoch != vk.epoch ||
+        s->queue.phase != PVR_CCB_ACTIVE || !pvr_gpu_service_now(s, &now)) return lost();
+    for (struct space *sp = vk.spaces; sp; sp = sp->next) {
+        if (!sp->objects.growth) continue;
+        int status = a733_vk_objects_grow(&sp->objects, now);
+        if (status == SS_GPU_VK_LOST) return lost();
+        background();
+        return status != SS_GPU_VK_PENDING || !sp->objects.grow_waiting;
+    }
+    if (atomic_load(&vk.rpc) == RPC_ACTIVE) {
+        if (now >= vk.deadline) return lost();
+        return serve(now);
+    }
+    if (vk.jobs && now >= vk.jobs->deadline) return lost();
+    return run_job(now);
+}
+int a733_vk_event(const struct pvr_gpu_event *event)
+{
+    if (!vk.spaces) return 0;
+    int handled = 0;
+    for (struct space *s = vk.spaces; s; s = s->next) {
+        if (a733_vk_objects_event(&s->objects, event, vk.deadline)) handled = 1;
+    }
+    /* Firmware broadcasts also affect the replay/compute control paths. */
+    if (handled) { background(); vk.r->waiting = 0; }
+    return handled && !(event->kind == PVR_GPU_EVENT_RESET && (event->data.reset.flags & 2));
+}
+int a733_vk_reset_stopped(void)
+{
+    a733_vk_abort();
+    while (vk.jobs) {
+        struct job *j = vk.jobs;
+        vk.jobs = j->next;
+        pvr_job_sync_retire(&j->refs[0]); pvr_job_sync_retire(&j->refs[1]);
+        if (!release(j->storage)) return 0;
+    }
+    vk.running = vk.tail = NULL;
+    while (vk.spaces) {
+        struct space *s = vk.spaces;
+        if (!pvr_vk_sync_store_finish_stopped(&s->sync) || !a733_vk_objects_reset_stopped(&s->objects) ||
+            a733_vk_vm_reset_stopped(&s->vm) != SS_GPU_VK_OK || !free_space(s)) return 0;
+    }
+    vk.flushing = 0;
+    background();
+    atomic_store(&vk.lost, 0);
+    changed();
+    return 1;
+}
+
+/* App side. All pointers to mutable application data stop here. The worker
+ * owns only the request snapshot and the streams copied into the retained job. */
+static int snapshot_stream(struct ss_gpu_vk_stream *stream, unsigned char *to, size_t capacity)
+{
+    if (!stream->bytes) { stream->data = NULL; return 1; }
+    if (stream->bytes > capacity || !stream->data) return 0;
+    memcpy(to, stream->data, stream->bytes);
+    stream->data = to;
+    return 1;
+}
+static int snapshot(const struct ss_gpu_vk_request *in)
+{
+    vk.request = *in;
+    if (in->op == SS_GPU_VK_RENDER) {
+        struct ss_gpu_vk_render *r = &vk.request.render;
+        if (!snapshot_stream(&r->geom, vk.raw_geom, sizeof(vk.raw_geom)) ||
+            !snapshot_stream(&r->partial, vk.raw_pr, sizeof(vk.raw_pr)) ||
+            !snapshot_stream(&r->fragment, vk.raw_frag, sizeof(vk.raw_frag))) return SS_GPU_VK_REFUSED;
+    }
+    if (in->op == SS_GPU_VK_SYNC_JOIN || in->op == SS_GPU_VK_SYNC_WAIT) {
+        size_t n = in->sync.count;
+        if (n > SIZE_MAX / sizeof(*vk.points) || (n && !in->sync.points)) return SS_GPU_VK_REFUSED;
+        if (n) {
+            vk.points = malloc(n * sizeof(*vk.points));
+            if (!vk.points) return SS_GPU_VK_NO_MEMORY;
+            memcpy(vk.points, in->sync.points, n * sizeof(*vk.points));
+        }
+        vk.request.sync.points = vk.points;
+    }
+    return SS_GPU_VK_OK;
+}
+static void drop_snapshot(void)
+{
+    free(vk.points); vk.points = NULL;
+    atomic_store(&vk.rpc, RPC_IDLE);
+}
+int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *out)
+{
+    if (!in || !out || !vk.r || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING ||
+        xTaskGetCurrentTaskHandle() != vk.r->service->clients[0].task || (unsigned)in->op > SS_GPU_VK_QUERY)
+        return SS_GPU_VK_REFUSED;
+    *out = (struct ss_gpu_vk_reply){0};
+    if (in->op == SS_GPU_VK_QUERY) {
+        out->id = PVR_FW_A733_BVNC; out->value = umem_free_bytes(vk.r->ledger);
+        return SS_GPU_VK_OK;
+    }
+    if (in->op == SS_GPU_VK_SPACE_CREATE) {
+        int status = os_gpu_vulkan_open();
+        if (status != SS_GPU_VK_OK) return status;
+    }
+    if (atomic_load(&vk.lost)) return SS_GPU_VK_LOST;
+    if (atomic_load(&vk.rpc) != RPC_IDLE) return SS_GPU_VK_LOST;
+    const uint64_t end = os_gpu_vulkan_deadline(), now = sunstone_deadline_now_us();
+    if (end <= now) return SS_GPU_VK_TIMEOUT;
+    int status = snapshot(in);
+    if (status != SS_GPU_VK_OK) { drop_snapshot(); return status; }
+    struct pvr_gpu_service *s = vk.r->service;
+    const struct pvr_gpu_service_request m = {PVR_GPU_SERVICE_RENDER_REPLAY, end - now};
+    uint64_t ticket;
+    atomic_store(&vk.rpc, RPC_STAGED);
+    if (!pvr_gpu_service_send_epoch(s, atomic_load_explicit(&s->published_epoch, memory_order_acquire),
+                                    &m, 0, &ticket)) {
+        drop_snapshot();
+        return SS_GPU_VK_REFUSED;
+    }
+    for (;;) {
+        uint64_t seq = pvr_gpu_service_event_sequence(s);
+        if (ticket) {
+            struct pvr_gpu_service_reply reply;
+            if (pvr_gpu_service_collect(s, ticket, &reply, 0)) {
+                ticket = 0;
+                if (reply.result != PVR_GPU_SERVICE_OK) {
+                    drop_snapshot();
+                    return reply.result == PVR_GPU_SERVICE_FAULT ? SS_GPU_VK_LOST : SS_GPU_VK_REFUSED;
+                }
+            }
+        }
+        if (!ticket && atomic_load_explicit(&vk.rpc, memory_order_acquire) == RPC_DONE) break;
+        if (sunstone_deadline_now_us() >= end) return SS_GPU_VK_TIMEOUT;
+        if (pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) return SS_GPU_VK_LOST;
+    }
+    *out = vk.reply; status = vk.status;
+    drop_snapshot();
+    return status;
+}
+int ss_gpu_vk_wait(const struct ss_gpu_vk_request *q, uint64_t absolute_timeout_ns)
+{
+    if (!q || q->op != SS_GPU_VK_SYNC_WAIT) return SS_GPU_VK_REFUSED;
+    uint64_t end = absolute_timeout_ns / 1000 + (absolute_timeout_ns % 1000 != 0);
+    for (;;) {
+        struct ss_gpu_vk_reply reply;
+        int status = ss_gpu_vk_call(q, &reply);
+        if (status != SS_GPU_VK_PENDING) return status;
+        uint64_t session = os_gpu_vulkan_deadline();
+        if (session < end) end = session;
+        if (sunstone_deadline_now_us() >= end) return SS_GPU_VK_TIMEOUT;
+        struct pvr_gpu_service *s = vk.r->service;
+        const uint64_t seq = pvr_gpu_service_event_sequence(s);
+        if (vk.predicate_generation != atomic_load_explicit(&vk.progress, memory_order_acquire)) continue;
+        if (pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) return SS_GPU_VK_LOST;
+    }
+}
