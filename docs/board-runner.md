@@ -304,7 +304,16 @@ also covers physical drivers and launcher inputs outside the host import
 closure. All other files in the session closure belong to the submitted commit
 for session work. Where a policy module uses one of those files, it resolves it
 inside the daemon copy. The runner reports each differing policy path before it
-publishes the entry. Physical helpers, the launcher and its linker script, and
+publishes the entry.
+
+A branch that changes a policy file can still run on a board before it lands,
+once the coordinator has reviewed the change. `board.py approve-policy REVISION
+--reason TEXT` records the Git object ID of every policy file at REVISION that
+differs from the daemon's revision, in `policy-approvals.json` in the queue
+directory. Admission and the claim admit a committed difference whose content
+matches an approved object ID. Any later edit of that file, and any uncommitted
+change, is refused again. Approval admits the reviewed content into the
+submitted image and session; the daemon still executes its own runner code. Physical helpers, the launcher and its linker script, and
 native retirement validators always execute from reviewed sources. Queue
 bookkeeping (`board_image_store`, `gate_slots`, `host_priority`, `host_space`
 and `host_evidence`) also runs with the daemon.
