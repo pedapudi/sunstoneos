@@ -305,7 +305,8 @@ reach the client as channel data and `exit-status` (RFC 4254 section 6.10).
   arrives or its deadline passes. The SSH task never blocks in a command. The first set reads state only: `help`,
   `uptime`, `stats` (where the previous connection's time went: the engine's input with decryption, its commands with
   encryption, the copy to the socket, and the service's waits for input and for socket room, with the count of waits
-  of 10 ms or more; `apps/os/ssh.c` `struct conn_stats`), `net` (the network task's counters and each connection's
+  of 10 ms or more; `apps/os/ssh.c` `struct conn_stats`, in images built with the CMake option `SUNSTONE_SSH_PROFILE`
+  only), `net` (the network task's counters and each connection's
   `stcp_info`), `load` (core time per task, `include/core_load.h`), and `exit`. File commands (`ls`, `cat`, `rm`, `mv`, `mkdir`) come with storage in stage 5.
 - **Application commands** run in the application's own task, on its cores. Their channel is a pair of rings with the
   socket protocol of `network/sockring.h`: the SSH task is the kernel side and the application's task the other. An

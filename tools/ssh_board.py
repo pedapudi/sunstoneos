@@ -15,7 +15,7 @@ and no address reaches known_hosts. Then:
    (status 127), exit 5 (status 5), each timed from the ssh process's start to its exit, which includes the TCP
    connection, key exchange and authentication;
 3. 1 MiB of random bytes through cat, compared byte for byte;
-4. profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
+4. with --profile, for an image built with SUNSTONE_SSH_PROFILE, profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
    congestion window, the board's advertised window, time limited by that window, retransmissions) and records when
    input is taken and output arrives; then the board's stats command reports where the service's time went in that
    connection (apps/os/ssh.c struct conn_stats).
@@ -168,7 +168,7 @@ class Board:
         return proc.returncode, self.clean(stdout), self.clean(stderr), time.monotonic() - start
 
 
-def serve(entry, key, wait_s, result):
+def serve(entry, key, wait_s, result, profile):
     def check(name, ok, detail=''):
         result['checks'].append({'name': name, 'passed': bool(ok), 'detail': detail})
 
@@ -179,6 +179,8 @@ def serve(entry, key, wait_s, result):
     board = Board(address, port, key, known_hosts)
     try:
         tests(board, check, result)
+        if profile:
+            profiles(board, check, result)
     except (OSError, subprocess.TimeoutExpired) as error:
         result['error'] = board.clean(type(error).__name__ + ': ' + str(error))
 
@@ -217,6 +219,8 @@ def tests(board, check, result):
     result['cat_seconds'] = round(took, 3)
     result['cat_mbit_s'] = round(len(data) * 8 / took / 1e6, 2)
 
+
+def profiles(board, check, result):
     result['profile'], details = [], []
     for size in PROFILE_BYTES:
         data = os.urandom(size)
@@ -261,14 +265,15 @@ def main():
     p.add_argument('--key', required=True, help='the Ed25519 private key whose public half the session carries')
     p.add_argument('--out', required=True, help='JSON file for the results')
     p.add_argument('--wait', type=float, default=900, help='seconds to wait for the announce')
+    p.add_argument('--profile', action='store_true', help='profile 1 and 8 MiB transfers (a SUNSTONE_SSH_PROFILE image)')
     a = p.parse_args()
     entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     result = {'checks': []}
     try:
-        serve(a.entry, a.key, a.wait, result)
+        serve(a.entry, a.key, a.wait, result, a.profile)
     except (OSError, TimeoutError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error)
-    result['passed'] = 'error' not in result and len(result['checks']) == 10 and \
+    result['passed'] = 'error' not in result and len(result['checks']) == 9 + a.profile and \
         all(c['passed'] for c in result['checks'])
     tmp = a.out + '.part'
     with open(tmp, 'w') as f:
