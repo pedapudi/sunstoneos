@@ -21,7 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER_DRAM = memory_layout.record()['runner_dram']
 CACHE = Path.home() / '.cache/sunstoneos'
 CONTROL = CACHE/'evidence/wdt-breadcrumbs-1031/control/offline-proof/prepared'
-GPU_TREE = Path.home()/'git/sunstoneos-worktrees/gpu-bisect-1031-crumbs'
+# The ladder-wdt4 build manifest binds the firmware image (SHA-256 54f859f7...ccd0ea8af) to this commit.
+# Its host code reads the original fixed recognition session, GPU receipt and CPU return record.
+LEGACY_RETURN_REVISION = 'fed5813f75958065ced6b252bc47729cb4874038'
 GPU_TEMPLATE = CACHE/'evidence/sol-gpu-completion-1031/prepared'
 CLANG, LLD = Path('/usr/bin/clang-21'), CACHE/'host/usr/bin/ld.lld-21'
 NPU_ENTRY_GATES = {0x070101ac: 1, 0x020025c0: 1 << 6, 0x020025e0: 1 << 18}
@@ -327,6 +329,19 @@ def enters_image(args):
     return not getattr(args, 'boot_once_measure', None)
 
 
+def legacy_host(host_tree, pinned):
+    """Resolve the historical host parser through the same immutable Git store as a queued session."""
+    if host_tree is not None and not pinned:
+        tree = host_tree
+    else:
+        from board_revisions import snapshot
+        store = host_tree.parent if pinned else CACHE/'board-queue/sources'
+        tree = snapshot(store, ROOT, LEGACY_RETURN_REVISION)
+    host = load('legacy_return_records', tree/'apps/os/cpu-return-host.py')
+    require(hasattr(host, 'os_image'), 'This legacy image requires its reviewed CPU-return host parser.')
+    return host
+
+
 def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=True, *, pinned=False):
     tree = host_tree or ROOT
     physical_tree = ROOT if pinned else tree
@@ -378,7 +393,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
     if dma:
         require(generic and symbol_bytes(image, 'os_dma_profile') == struct.pack('<3Q', DMA_MAGIC, 1, 4096),
                 'Unsupported native DMA return profile.')
-    geometry = None
+    geometry = legacy = None
     if kind != 'probe':
         require(generic or 'os_cpu_return_output' in names, 'No returning application result in image.')
         base = load('inspect_image_parts', ROOT/'tools/check-a733-smp.py')
@@ -390,8 +405,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
             if kind == 'gpu-return':
                 require('gpu_receipt' in geometry, 'GPU kind requires the linked GPU return receipt.')
         elif not generic and enters:
-            legacy = load('inspect_legacy', (ROOT if pinned else host_tree or GPU_TREE)/'apps/os/cpu-return-host.py')
-            require(hasattr(legacy, 'os_image'), 'This legacy image requires its reviewed CPU-return host parser.')
+            legacy = legacy_host(host_tree, pinned)
             geometry = legacy.geometry(Path(image))
         if kind=='npu':
             require(uses_npu(names), 'NPU kind requires an application that uses the NPU.')
@@ -405,7 +419,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
     return {'symbols': names, 'watchdog': marker, 'generic': generic,
             'entry_guard': 'os_cpu_return_entry_profile' in names, 'descriptor': descriptor,
             'failure_return': 'os_cpu_return_failure' in names,
-            'report_geometry': geometry, 'dma': dma,
+            'report_geometry': geometry, 'legacy_host': legacy, 'dma': dma,
             'usb_class': 'os_usb_service_dispatch' in names}
 
 
@@ -534,19 +548,31 @@ def policy(info, args, session=None):
         require(isinstance(point, dict) and set(point) == {'block', 'mhz', 'mv'}, 'Invalid operating point.')
         require(approved or reviewed.get(point['block']) == (point['mhz'], point['mv']),
                 'Operating point requires --approved-by coordinator.')
+    decoded = grant = None
     if session is not None and info['generic']:
-        # Only a typed session carries a CPU clock grant, and its extent says so: no image symbol and no trailing bytes.
         host = load('board_policy_records', ROOT/'apps/os/host.py')
         decoded = host.session_decode(session)
         grant = decoded['extents'].get(host.CPU_GRANT)
         if grant:
-            clusters, little, big, changes, perf = struct.unpack_from('<5I', grant, 48)
-            require(0 <= clusters <= 3 and changes <= 64 and perf <= 2 and (not perf or clusters == 3), 'Invalid CPU grant limits.')
+            perf = struct.unpack_from('<I', grant, 64)[0]
+            require(perf <= 2 and (not perf or struct.unpack_from('<I', grant, 48)[0] == 3), 'Invalid CPU grant limits.')
             require(not any(grant[68:96]), 'A CPU grant has no approval bytes: the approval is recorded by --approved-by, not in the session.')
-            require(approved or ((little == reviewed['cpu-l'][0] if clusters & 1 else little == 0) and
-                                (big == reviewed['cpu-b'][0] if clusters & 2 else big == 0)),
-                    'CPU grant outside reviewed operating points requires --approved-by coordinator.')
-        return decoded
+    elif info.get('legacy_host'):
+        # A fixed-format session carries the grant only at particular lengths. Its historical approval digest
+        # belongs to the image ABI. Apply today's operating-point check independently of those bytes.
+        layout = info['legacy_host'].os_image
+        if session is None:
+            template = args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL)
+            session = (template/'board/session-template.bin').read_bytes()
+        if layout.session_layout(session)[1]:
+            grant = session[-layout.GRANT_BYTES:]
+    if grant:
+        clusters, little, big, changes = struct.unpack_from('<4I', grant, 48)
+        require(clusters <= 3 and changes <= 64, 'Invalid CPU grant limits.')
+        require(approved or ((little == reviewed['cpu-l'][0] if clusters & 1 else little == 0) and
+                             (big == reviewed['cpu-b'][0] if clusters & 2 else big == 0)),
+                'CPU grant outside reviewed operating points requires --approved-by coordinator.')
+    return decoded
 
 
 def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
@@ -657,8 +683,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
                 'watchdog': info['watchdog'], 'format': 'probe'}
     template = args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL)
     if not info['generic']:
-        legacy_tree = ROOT if pinned else args.host_tree or GPU_TREE
-        host = load('runner_legacy_host', legacy_tree/'apps/os/cpu-return-host.py')
+        host = info['legacy_host']
         meta = prepare_legacy(host, args.image, template, out, live)
         require(not meta['state_findings'], '; '.join(meta['state_findings']))
         raw = (out / 'board/session.bin').read_bytes()
