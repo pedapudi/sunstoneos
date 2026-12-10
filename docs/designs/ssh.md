@@ -116,17 +116,15 @@ must not be used for keys.
   `sunstone-a733-os-ssh` in `LIBRARIES`, which puts the `ssh` row in the image's start list
   (`apps/os/os-services.h`). Its task starts with the other services, on the service mask
   (`A733_SMP_SERVICE_MASK`), at priority 3, below the radio owner's 4, so the network task's passes run first. It
-  serves once the application calls `ss_ssh_serve` (`include/sunstone_ssh.h`) with its configuration: the port, the
-  authorized keys until stage 5b, and from stage 5 the card's files. No declaration, no server.
+  serves once the application calls `ss_ssh_serve` (`include/sunstone_ssh.h`). The declaration gives the port,
+  connection capacities, login-key source and, for file service, the file buffer sizes.
 - **Network calls.** The network task belongs to the radio owner, so the service asks the owner for a listening
   socket, each accept and each close, and for TRNG bytes, with a `struct sunstone_net_call` that it posts onto a
   lock-free list and the owner performs at its next pass (`apps/board/radio.c` `owner_calls`). The listener and its
   connections wake the service's task. Bytes move on the sockets' rings from the service's own task, as the radio's
   client moves its own.
-- **The service task** sleeps until a socket wake, a call's completion or its earliest deadline; it has no periodic
-  timer. Each connection gets rings of 512 KiB each way, the bandwidth-delay product of 100 Mbit/s at a 40 ms round
-  trip, and TCP holds up to 10 connections before the service accepts them, the number at which OpenSSH's
-  `MaxStartups` starts refusing.
+- **The service task** sleeps until a socket wake, a call's completion or its earliest deadline. TCP takes the
+  application's ring size and pending-open count from the listener declaration.
 - **The radio's serve stage** (`BOARD_RADIO_STAGE_SERVE`, `--radio-stage-limit 8`) runs the address stage and then
   keeps the network up until one fence bound (1 s) before the radio's startup deadline, which ends it normally: the
   network parks inside the stage's bound and the module shuts down in order. The board-run image `ssh-shell`
@@ -238,20 +236,25 @@ The server needs random bytes for its ephemeral X25519 key in each key exchange,
   the TRNG bytes behind it, and no more. A weak host key lets a peer on the network impersonate the board to a client
   that trusts that key; weak ephemeral keys expose the sessions an observer recorded, including past ones. A host key
   made while the TRNG is unqualified is replaced once it is qualified, and clients see one host-key change.
-- **A provisioned host key takes precedence.** From stage 5b, a host key on the card is used whenever it exists, so an
-  owner who makes a key on a trusted computer and copies it to the card depends on the board's entropy only for
-  session keys. The key is an Ed25519 seed of 32 bytes in OpenSSH's private-key format without a passphrase
-  (`openssh-key-v1`, OpenSSH `PROTOCOL.key`) at `/ssh/host_ed25519`, with `/ssh/host_ed25519.pub` in the public-key
-  format beside it, so `ssh-keygen -l -f` prints its fingerprint and the owner can pin the board in `known_hosts`.
-  Without one, the server makes a key and writes both files. Until stage 5b the key is made at start and held in
-  memory, so each boot presents a new host key.
+- **Card identity.** A service declared with `card_identity` requires a provisioned Ed25519 key pair in
+  `/ssh/host_ed25519` and `/ssh/host_ed25519.pub`. The private key uses OpenSSH's unencrypted
+  [private-key format](https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.key).
+  The service derives the public key from the seed and checks it against the private record and its public
+  companion before listening. Missing or invalid key files refuse startup. The owner can pin the public key in
+  `known_hosts`. The session-input test mode generates an ephemeral host key, and card mode keeps the provisioned
+  key across boots. Automatic provisioning requires a qualified source of entropy.
 
 ## 6. Authentication
 
-Only public-key authentication exists. The server reads `/ssh/authorized_keys` on the card when a connection asks to
-authenticate, so a key added on the card takes effect on the next connection. The board-run images of stages 2 to 5
-take the file's bytes from a session input instead, which the application passes to `ss_ssh_serve`; reading it from
-the card comes in stage 5b.
+Only public-key authentication exists. In card mode, the service reads `/ssh/authorized_keys` for each authentication
+request through a FAT32 read cursor that can run while clients hold all file descriptors. A missing, empty or
+unreadable file grants no login. The board test image selects card mode when the write bounds are its only session
+input. A second input supplies the test mode's login keys.
+
+SFTP and the shell can read the public host key. The adapter protects the identity directory by its resolved FAT32
+cluster, covering uppercase names and short aliases. To update the login keys over SFTP, upload the replacement to
+`/ssh/authorized_keys.part-N` with a numeric suffix, then rename it over `/ssh/authorized_keys`. The rename publishes
+the complete file, so an interrupted upload leaves the live authorization file intact.
 
 - **Format.** OpenSSH's `authorized_keys` lines: an optional options field, the key type, the base64 key and a
   comment. Only `ssh-ed25519` lines grant access.
@@ -493,7 +496,7 @@ session input.
 | 3 | `mlkem768x25519-sha256`, the OpenSSH default, offered first | `ssh -v` reports `mlkem768x25519-sha256` and the session of stage 2 repeats |
 | 4 | Application commands over channel rings, with their exit status and interrupt (`exec` and `exit-status` came with stage 2) | The `ssh-shell` image registers `relay`, which copies its input to its output in its own task and exits with the status its argument names: `ssh board relay 7` carries 8 MiB each way intact and exits 7; `ssh -tt board relay` ends with 130 at Ctrl-C; a run whose connection drops mid-transfer is given up and the next run works; the image's result counts the runs by how they ended. The run checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way measured on the link ([status](../status/ssh.md)) |
 | 5 | SFTP and the shell's file commands over the card's FAT32 data partition through the SD owner, and the directory listing in the FAT32 service; needs a card-write approval | In a directory named after the run: `sftp` makes it, puts 8 MiB and 1000 bytes, lists both with their sizes, gets the 8 MiB back with an equal SHA-256, renames the small file over the large one and gets the result, and removes it; `scp` writes a file and replaces it with a shorter one; the shell's `cat`, `ls`, `mv`, `rm` (status 1 and its message for a missing file) and `rmdir` work; the service unmounts the volume clean at its stop. The run checks correctness, not rate, inside the serve stage's 29 s after login |
-| 5b | The provisioned or stored host key and `authorized_keys` from the card | `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented, and the next run presents the same host key; a key added to `/ssh/authorized_keys` logs in at the next connection |
+| 5b | Provisioned Ed25519 host key and `authorized_keys` from the card | `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented, and the next run presents the same host key. Replacing `/ssh/authorized_keys` admits the new key at the next connection. |
 | 6 | AES-256-GCM on the AES and PMULL instructions; the real-time measurement | SFTP rate and core 0 time per MiB with each cipher; the latency workload's worst busy wake on cores 1 to 7 during SFTP against an idle network, three runs each |
 | 7 | `direct-tcpip` to the board's listening sockets, after application sockets exist | `ssh -L` to an application's TCP echo carries 16 MiB intact |
 

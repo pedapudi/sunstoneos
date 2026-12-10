@@ -5,6 +5,7 @@
 #ifndef SUNSTONE_SSH_H
 #define SUNSTONE_SSH_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -46,6 +47,9 @@ struct ss_ssh {
      * the service until ss_ssh_stop returns. */
     unsigned files;
     size_t file_buffer_bytes;
+    /* Use /ssh/host_ed25519 and its public companion from the card. Reload /ssh/authorized_keys at each
+     * authentication. Requires files and an empty in-memory authorized_keys declaration. */
+    bool card_identity;
 };
 #define SS_SSH_ANNOUNCE_MAGIC "sunstone-ssh"
 #define SS_SSH_ANNOUNCE_BYTES (sizeof(SS_SSH_ANNOUNCE_MAGIC) - 1u + 8u + 2u + 32u)
@@ -53,8 +57,9 @@ struct ss_ssh {
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
  * ss_ssh_stop or the session's end. 0 when the image lacks the service, the call repeats, or the arguments are refused.
  * Negative when the card's files could not be served: bits 15:8 name the step (1 memory, 2 the flush buffer's
- * registration, 3 the card's device, 4 the partition, 5 the mount, 6 the file calls) and bits 7:0 hold the FAT32
- * service's status (include/fat32_rw.h FWR_), negated; the service then serves nothing. */
+ * registration, 3 the card's device, 4 the partition, 5 the mount, 6 the file calls, 7 the provisioned host key)
+ * and bits 7:0 hold the FAT32 status (include/fat32_rw.h FWR_) or the host-key step's errno.
+ * The service then serves nothing. */
 int ss_ssh_serve(const struct ss_ssh *config);
 /* Ends the service: every connection ends, which closes its open files and removes unfinished replacements, and a
  * mounted volume is unmounted, its free-space hint and clean flag written. 1 when that succeeded, 0 when the unmount

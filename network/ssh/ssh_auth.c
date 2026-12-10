@@ -17,7 +17,7 @@ static int b64_value(uint8_t ch)
 }
 
 /* Decodes base64 (RFC 4648 4) into out; returns the length, or -1 when the text is not base64 or does not fit. */
-static long b64_decode(const uint8_t *in, size_t n, uint8_t *out, size_t cap)
+long ssh_base64_decode(const uint8_t *in, size_t n, uint8_t *out, size_t cap)
 {
     uint32_t acc = 0;
     unsigned bits = 0;
@@ -59,7 +59,7 @@ static bool line_grants(struct ssh_conn *c, const uint8_t *p, size_t n, const ui
     size_t key = i;
     while (i < n && !is_space(p[i])) i++;
     uint8_t decoded[64];
-    long len = b64_decode(p + key, i - key, decoded, sizeof decoded);
+    long len = ssh_base64_decode(p + key, i - key, decoded, sizeof decoded);
     return len == (long)blob_len && !memcmp(decoded, blob, blob_len);
 }
 
@@ -81,7 +81,7 @@ static bool authorized(struct ssh_conn *c, const uint8_t *blob, size_t blob_len)
 }
 
 /* The key blob of an ssh-ed25519 key: string "ssh-ed25519", string key (32 bytes) (RFC 8709 4). */
-static const uint8_t *ed25519_key(const uint8_t *blob, size_t len)
+const uint8_t *ssh_ed25519_key(const uint8_t *blob, size_t len)
 {
     struct ssh_rd r = { blob, len, false };
     if (!ssh_get_is(&r, "ssh-ed25519")) return NULL;
@@ -126,7 +126,7 @@ bool ssh_userauth(struct ssh_conn *c, const uint8_t *payload, size_t len)
     const uint8_t *blob = ssh_get_string(&r, &blob_len);
     size_t signed_end = len - r.n;      /* The signature covers the request up to here. */
     if (r.bad) { ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "malformed public-key request"); return true; }
-    const uint8_t *key = ed25519_key(blob, blob_len);
+    const uint8_t *key = ssh_ed25519_key(blob, blob_len);
     if (alg_len != 11 || memcmp(alg, "ssh-ed25519", 11) || !key || !authorized(c, blob, blob_len))
         return failure(c, true);
     if (!signed_request) {

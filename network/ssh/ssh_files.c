@@ -4,6 +4,7 @@
 #include "ssh_files.h"
 
 #include <errno.h>
+#include <string.h>
 
 struct ssh_files_dir {
     struct ssh_files_dir *next;
@@ -13,8 +14,43 @@ struct ssh_files_dir {
 
 static struct ssh_files *of(void *ctx) { return ctx; }
 
+enum path_use { PATH_READ, PATH_WRITE, PATH_REPLACE };
+
+/* Compare the resolved directory rather than its spelling so a FAT short name or different case cannot
+ * bypass the identity boundary. All paths reaching this adapter already have their dot components resolved. */
+static int path_access(struct ssh_files *f, const char *path, enum path_use use)
+{
+    if (!f->identity_dir || !path[1]) return 0;
+    char first[FWR_NAME_MAX + 2u];
+    size_t length = 1;
+    while (path[length] && path[length] != '/') ++length;
+    if (length >= sizeof first) return -ENAMETOOLONG;
+    memcpy(first, path, length);
+    first[length] = 0;
+    struct ss_dir dir;
+    int rc = ss_opendir(f->volume, first, &dir);
+    if (rc == -ENOENT || rc == -ENOTDIR) return 0;
+    if (rc < 0) return rc;
+    if (dir.position.first != f->identity_dir) return 0;
+
+    if (use != PATH_WRITE && !strcmp(path, "/ssh/authorized_keys")) return 0;
+    if (use == PATH_READ && !strcmp(path, "/ssh/host_ed25519.pub")) return 0;
+    static const char temporary[] = "/ssh/authorized_keys.part-";
+    if (!strncmp(path, temporary, sizeof temporary - 1u)) {
+        const char *suffix = path + sizeof temporary - 1u;
+        if (*suffix >= '0' && *suffix <= '9') {
+            while (*suffix >= '0' && *suffix <= '9') ++suffix;
+            if (!*suffix) return 0;
+        }
+    }
+    return -EACCES;
+}
+
 static int files_open(void *ctx, const char *path, unsigned flags)
 {
+    const enum path_use use = flags & (SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE) ? PATH_WRITE : PATH_READ;
+    const int access = path_access(of(ctx), path, use);
+    if (access < 0) return access;
     int o = (flags & SSH_FS_WRITE) ? ((flags & SSH_FS_READ) ? SS_O_RDWR : SS_O_WRONLY) : SS_O_RDONLY;
     if (flags & SSH_FS_CREATE) o |= SS_O_CREAT;
     if (flags & SSH_FS_TRUNCATE) o |= SS_O_TRUNC;
@@ -47,6 +83,8 @@ static void to_stat(const struct ss_stat *s, struct ssh_fs_stat *st)
 
 static int files_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
 {
+    const int access = path_access(of(ctx), path, PATH_READ);
+    if (access < 0) return access;
     struct ss_stat s;
     int rc = ss_stat(of(ctx)->volume, path, &s);
     if (!rc) to_stat(&s, st);
@@ -71,6 +109,8 @@ static struct ssh_files_dir **find_dir(struct ssh_files *f, int id)
 static int files_opendir(void *ctx, const char *path)
 {
     struct ssh_files *f = of(ctx);
+    const int access = path_access(f, path, PATH_READ);
+    if (access < 0) return access;
     struct ssh_files_dir *d = f->env->alloc(f->env->ctx, sizeof *d);
     if (!d) return -ENOMEM;
     int rc = ss_opendir(f->volume, path, &d->position);
@@ -105,14 +145,30 @@ static int files_closedir(void *ctx, int dir)
 static int files_remove(void *ctx, const char *path)
 {
     struct ss_stat s;
-    int rc = ss_stat(of(ctx)->volume, path, &s);
+    int rc = path_access(of(ctx), path, PATH_WRITE);
+    if (!rc) rc = ss_stat(of(ctx)->volume, path, &s);
     if (rc) return rc;
     return s.is_directory ? -EISDIR : ss_unlink(of(ctx)->volume, path);
 }
 
-static int files_mkdir(void *ctx, const char *path) { return ss_mkdir(of(ctx)->volume, path); }
-static int files_rmdir(void *ctx, const char *path) { return ss_rmdir(of(ctx)->volume, path); }
-static int files_rename(void *ctx, const char *from, const char *to) { return ss_rename(of(ctx)->volume, from, to); }
+static int files_mkdir(void *ctx, const char *path)
+{
+    int rc = path_access(of(ctx), path, PATH_WRITE);
+    return rc < 0 ? rc : ss_mkdir(of(ctx)->volume, path);
+}
+
+static int files_rmdir(void *ctx, const char *path)
+{
+    int rc = path_access(of(ctx), path, PATH_WRITE);
+    return rc < 0 ? rc : ss_rmdir(of(ctx)->volume, path);
+}
+
+static int files_rename(void *ctx, const char *from, const char *to)
+{
+    int rc = path_access(of(ctx), from, PATH_WRITE);
+    if (!rc) rc = path_access(of(ctx), to, PATH_REPLACE);
+    return rc < 0 ? rc : ss_rename(of(ctx)->volume, from, to);
+}
 
 void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_env *env)
 {

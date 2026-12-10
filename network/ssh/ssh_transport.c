@@ -60,6 +60,7 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     uint8_t seed[32];
     if (config->host_seed) memcpy(seed, config->host_seed, 32);
     else ssh_rng_bytes(&s->rng, seed, 32);
+    s->config.host_seed = NULL;
     crypto_ed25519_key_pair(s->host_secret, s->host_public, seed);   /* Wipes the seed. */
     return s;
 }

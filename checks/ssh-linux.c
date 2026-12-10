@@ -16,6 +16,7 @@
 #include "../network/ssh/ssh.h"
 #include "../network/ssh/ssh_files.h"
 #include "fat32_rw.h"
+#include "monocypher.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -48,9 +49,12 @@ static int entropy(void *ctx, uint8_t out[32]) { (void)ctx; return getrandom(out
 
 static const char *keys_path;
 static uint8_t *keys;
+static bool card_identity;
+static struct ssh_files card_files;
 static int authorized_keys(void *ctx, const uint8_t **data, size_t *n)
 {
     (void)ctx;
+    if (card_identity) return ssh_files_login_keys(&card_files, data, n);
     free(keys);
     keys = NULL;
     FILE *f = fopen(keys_path, "rb");
@@ -199,7 +203,6 @@ static int card_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
 #define CARD_BUFFER_BYTES (16u << 20)
 static struct fwr_volume card_volume;
 static struct ss_fs card_fs;
-static struct ssh_files card_files;
 
 static int card_mount(const char *image, const struct ssh_env *env)
 {
@@ -333,18 +336,29 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--window")) config.channel_window = (uint32_t)strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--sftp-root")) { root = argv[i + 1]; config.fs = &host_fs; }
         else if (!strcmp(argv[i], "--card")) card_image = argv[i + 1];
+        else if (!strcmp(argv[i], "--card-identity")) card_identity = !strcmp(argv[i + 1], "on");
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
-    if (!port_file || !keys_path) { fprintf(stderr, "usage: see the file's comment\n"); return 2; }
+    if (!port_file || (card_identity ? !card_image || keys_path : !keys_path)) {
+        fprintf(stderr, "usage: see the file's comment\n");
+        return 2;
+    }
     static struct ssh_env env = { zalloc, release, entropy, authorized_keys, log_line, NULL };
+    uint8_t seed[32] = {0};
     if (card_image) {
         int r = card_mount(card_image, &env);
         if (r) { fprintf(stderr, "card mount failed: %d\n", r); return 1; }
         config.fs = &card_files.fs;
+        if (card_identity) {
+            r = ssh_files_identity(&card_files, seed);
+            if (r) { fprintf(stderr, "card identity refused: %d\n", r); return 1; }
+            config.host_seed = seed;
+        }
     }
     struct sigaction term = { .sa_handler = on_term };   /* no SA_RESTART: poll returns at the signal */
     sigaction(SIGTERM, &term, NULL);
     struct ssh_server *server = ssh_server_create(&env, &config);
+    crypto_wipe(seed, sizeof seed);
     if (!server) { fprintf(stderr, "server create failed\n"); return 1; }
 
     int lfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -423,6 +437,7 @@ int main(int argc, char **argv)
         if (clients[i]) { close(clients[i]->fd); ssh_conn_free(clients[i]->conn); free(clients[i]); }
     ssh_server_destroy(server);
     if (card_image) {
+        ssh_files_forget_keys(&card_files);
         int r = fwr_unmount(&card_volume);
         fprintf(stderr, r ? "card unmount failed: %d\n" : "card unmounted\n", r);
         return r != 0;

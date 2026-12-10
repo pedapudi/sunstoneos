@@ -20,11 +20,12 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
-| Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key login, shell, exec of built-in commands (stage 2) | board-tested | exec with its TCP connection in at most 0.121 s | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
+| Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key login, shell, exec of built-in commands (stage 2) | board-tested | slowest exec 0.285 s in the file-service image | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
 | `mlkem768x25519-sha256`, the OpenSSH default, offered first (stage 3) | board-tested | negotiated by OpenSSH's default client | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
 | Application commands over channel rings, exit status and interrupt (stage 4) | board-tested | 8 MiB each way intact through `relay` in 3.1 to 3.6 s | [design](../designs/ssh.md#application-commands-run-on-the-applications-cores), [records](../evidence/ssh.jsonl) |
 | Transfer rate over the board's Wi-Fi | board-tested | about 15.6 Mbit/s each way, loss-limited (open work 1) | [records](../evidence/ssh.jsonl) |
 | SFTP, scp and shell file commands | host-tested | blocked by SD platform initialization in the SSH image | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
+| Provisioned host key and card-backed authorization (stage 5b) | host-tested | pinned host key survives a reopen of the FAT32 image. A replacement login key takes effect on the next connection | [host key design](../designs/ssh.md#5-randomness-and-the-host-key) |
 | AES-256-GCM, `direct-tcpip` | open | none | open work 3 and 4 |
 
 ## Open work
@@ -34,9 +35,10 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
    trip; the SSH service works about 5% of the transfer time and otherwise waits for input. The measured rates are
    correct for this host and access point. Volume and rate checks wait for the network's receive-loss work.
 2. Stage 5 needs the SD owner to initialize in the SSH image so the file service can mount the FAT32 partition.
-   Stage 5b adds a provisioned or stored host key and reads `authorized_keys` from the card.
+   Physical verification of the provisioned host key and card-backed authorization depends on that mount.
 3. Stage 6: AES-256-GCM on the AES and PMULL instructions, and the real-time measurement during SFTP.
 4. Stage 7: `direct-tcpip` to the board's listening sockets, after application sockets exist.
+5. Use mDNS for host discovery ([design](../designs/ssh.md#2-layers-and-placement)).
 
 ## Evidence
 

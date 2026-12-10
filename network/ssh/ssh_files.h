@@ -15,9 +15,17 @@ struct ssh_files {
     const struct ssh_env *env;          /* its alloc and release hold each listing's position */
     struct ssh_files_dir *dirs;
     int next_dir;
+    uint32_t identity_dir;              /* First cluster of the reserved /ssh directory, or 0. */
+    uint8_t *login_keys;
+    size_t login_keys_bytes;
 };
 
 /* volume is mounted and initialized (ss_fs_init_files); env outlives f. */
 void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_env *env);
+/* Load a provisioned OpenSSH Ed25519 key and check its public companion. On success protects /ssh
+ * through the served file interface. Returns 0 or a negated errno. */
+int ssh_files_identity(struct ssh_files *f, uint8_t seed[32]);
+int ssh_files_login_keys(struct ssh_files *f, const uint8_t **keys, size_t *bytes);
+void ssh_files_forget_keys(struct ssh_files *f);
 
 #endif

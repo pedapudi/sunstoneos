@@ -15,6 +15,7 @@
 #endif
 #include "ssh.h"
 #include "ssh_drbg.h"
+#include "monocypher.h"
 #ifdef SSH_FILES
 #include "ssh_files.h"
 #include "sunstone_storage.h"
@@ -83,6 +84,7 @@ static struct {
     size_t keys_bytes;
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
+    uint8_t host_seed[32];
     struct sunstone_net_call entropy, listen, accept, udp;
     bool entropy_busy, accept_busy;
     struct ss_sock listener;
@@ -165,6 +167,9 @@ static int entropy(void *ctx,uint8_t out[32])
 static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
 {
     (void)ctx;
+#ifdef SSH_FILES
+    if(ssh.request.card_identity)return ssh_files_login_keys(&ssh.files,data,bytes);
+#endif
     *data=ssh.keys;*bytes=ssh.keys_bytes;
     return 1;
 }
@@ -555,8 +560,12 @@ static void stop_service(void)
         }
     }
     runs_sweep();
+    ssh_server_destroy(ssh.server);ssh.server=NULL;
+    crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
+    release(NULL,ssh.keys,ssh.keys_bytes);ssh.keys=NULL;
     int clean=1;
 #ifdef SSH_FILES
+    ssh_files_forget_keys(&ssh.files);
     if(ssh.fs){clean=fwr_unmount(ssh.volume)==FWR_OK;ssh.fs=NULL;}
 #endif
     ssh.stop_answer=clean;
@@ -583,6 +592,16 @@ static void task(void *unused)
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
     if(ssh.answer&&ssh.request.files)ssh.answer=files_mount();
+#ifdef SSH_FILES
+    if(ssh.answer==1&&ssh.request.card_identity){
+        int r=ssh_files_identity(&ssh.files,ssh.host_seed);
+        if(r<0){
+            (void)fwr_unmount(ssh.volume);
+            ssh.fs=NULL;
+            ssh.answer=files_failed(7,r);
+        }
+    }
+#endif
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
     os_application_wake_task(ssh.waiter);
     if(ssh.answer!=1)park();
@@ -591,20 +610,22 @@ static void task(void *unused)
     ask_entropy();
     while(!done(&ssh.entropy))sleep_or_stop();
     ssh.entropy_busy=false;
-    if(ssh.entropy.result!=1||!seed_first())park();
+    if(ssh.entropy.result!=1||!seed_first()){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
     /* The engine's table: the application's commands first, so a name there replaces any other, then the service's. */
     const size_t count=ssh.app_count+SSH_COMMAND_COUNT;
     ssh.table=count?zalloc(NULL,count*sizeof *ssh.table):NULL;
-    if(count&&!ssh.table)park();
+    if(count&&!ssh.table){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
     for(size_t i=0;i<ssh.app_count;++i)
         ssh.table[i]=(struct ssh_command){ssh.app[i].name,ssh.app[i].help,app_step,(void *)(uintptr_t)i,app_stop};
     for(size_t i=0;i<SSH_COMMAND_COUNT;++i)ssh.table[ssh.app_count+i]=SSH_COMMANDS[i];
     struct ssh_config config={.commands=ssh.table,.command_count=count,.packet_bytes=ssh.request.packet_bytes,
-        .channel_window=ssh.request.tcp_buffer_bytes,.out_bytes=ssh.request.tcp_buffer_bytes};
+        .channel_window=ssh.request.tcp_buffer_bytes,.out_bytes=ssh.request.tcp_buffer_bytes,
+        .host_seed=ssh.request.card_identity?ssh.host_seed:NULL};
 #ifdef SSH_FILES
     if(ssh.fs)config.fs=&ssh.files.fs;
 #endif
     ssh.server=ssh_server_create(&env,&config);
+    crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
         .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
     if(ssh.server)post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);
@@ -693,6 +714,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
 #endif
     if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
        (config->packet_bytes&&(config->packet_bytes<SSH_MIN_PACKET_BYTES||config->packet_bytes>UINT32_MAX/2u))||
+       (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
        (config->command_count&&!config->commands)||config->files>file_limit||
        (config->files&&(!config->file_buffer_bytes||config->file_buffer_bytes%512u||

@@ -43,7 +43,8 @@ GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{
 ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
           'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c',
           'network/ssh/ssh_mlkem.c', 'drivers/storage/storage_digest.c']
-CARD = ['network/ssh/ssh_files.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c']
+CARD = ['network/ssh/ssh_files.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32_rw.c',
+        'drivers/storage/sunstone_fs.c']
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                 'include/fat32_rw.h', 'include/sunstone_fs.h']
@@ -82,8 +83,9 @@ class Server:
         port_file = out / f'{name}.port'
         if port_file.exists():
             port_file.replace(out / f'{name}.port.old')
-        self.proc = subprocess.Popen([str(out / 'ssh-linux'), '--port-file', str(port_file), '--authorized-keys',
-                                      str(keys), *extra], stderr=self.log.open('w'),
+        auth = ['--authorized-keys', str(keys)] if keys else ['--card-identity', 'on']
+        self.proc = subprocess.Popen([str(out / 'ssh-linux'), '--port-file', str(port_file), *auth, *extra],
+                                     stderr=self.log.open('w'),
                                      env={**os.environ, **SANITIZER_ENV})
         for _ in range(200):
             if port_file.exists() and port_file.read_text().strip():
@@ -297,6 +299,85 @@ def card_tests(out, key, port):
           r.stdout == f'- {1000:12}  f.bin\n'.encode() and got.stdout == short.read_bytes(), repr(r.stdout))
 
 
+def provision_card_identity(out, port, key, authorized_keys):
+    host_key = out / 'provisioned-host-key'
+    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'card fixture', '-f', str(host_key)], check=True)
+    batch = out / 'provision-identity'
+    batch.write_text(f'mkdir /ssh\nput {host_key} /ssh/host_ed25519\n'
+                     f'put {host_key.with_suffix(".pub")} /ssh/host_ed25519.pub\n'
+                     f'put {authorized_keys} /ssh/authorized_keys\n')
+    args = ssh_args(out, key, port)
+    r = run(['sftp', *['-P' if a == '-p' else a for a in args[1:-1]], '-b', str(batch), args[-1]])
+    check('card identity: the fixture provisions the key pair and login keys', r.returncode == 0)
+    return host_key.with_suffix('.pub')
+
+
+def card_identity_tests(out, image, public_key, owner, replacement):
+    def pinned(key, port):
+        host_file = out / 'card-known-hosts'
+        public = public_key.read_text()
+        host_file.write_text(f'[127.0.0.1]:{port} {public}')
+        args = ssh_args(out, key, port)
+        args[args.index('StrictHostKeyChecking=accept-new')] = 'StrictHostKeyChecking=yes'
+        args[args.index(f'UserKnownHostsFile={out / "known_hosts"}')] = f'UserKnownHostsFile={host_file}'
+        return args
+
+    server = Server(out, 'card-identity', None, '--card', str(image))
+    try:
+        args = pinned(owner, server.port)
+        r = run([*args, 'echo', 'card'])
+        check('card identity: the pinned host key and card login key authenticate', r.returncode == 0 and r.stdout == b'card\n')
+        incoming = out / 'card-public-key'
+        batch = out / 'check-card-identity'
+        batch.write_text(f'get /ssh/host_ed25519.pub {incoming}\n'
+                         f'put {replacement.with_suffix(".pub")} /ssh/authorized_keys.part-0\n'
+                         'rename /ssh/authorized_keys.part-0 /ssh/authorized_keys\n')
+        r = run(['sftp', *['-P' if a == '-p' else a for a in args[1:-1]], '-b', str(batch), args[-1]])
+        check('card identity: SFTP obtains the matching public key and replaces authorized_keys',
+              r.returncode == 0 and incoming.is_file() and incoming.read_bytes() == public_key.read_bytes(),
+              r.stderr.decode(errors='replace'))
+        denied = run([*args, 'exit', '0'])
+        args = pinned(replacement, server.port)
+        admitted = run([*args, 'exit', '0'])
+        check('card identity: the next login sees the changed authorized_keys',
+              denied.returncode == 255 and admitted.returncode == 0)
+        private_paths = ('/ssh/host_ed25519', '/SSH/host_ed25519', '/ssh/HOST_E~1')
+        denied = [run([*args, 'cat', path]) for path in private_paths]
+        check('card identity: the private key and its aliases are unreadable through shell cat',
+              all(r.returncode == 1 and not r.stdout for r in denied))
+        c = Sftp(args)
+        try:
+            check('card identity: SFTP refuses to open the private key',
+                  c.open(b'/SSH/host_ed25519', 1) is None)
+            direct_truncate = c.open(b'/ssh/authorized_keys', 2 | 8 | 16)
+            check('card identity: authorization updates require an atomic replacement', direct_truncate is None)
+            if direct_truncate is not None:
+                c.close(direct_truncate)
+            open_files = [c.open(b'/f.bin', 1) for _ in range(4)]
+            saturated_login = run([*args, 'exit', '0'])
+            check('card identity: root files and authentication remain available with all file descriptors held',
+                  all(open_files) and saturated_login.returncode == 0)
+            for handle in open_files:
+                if handle is not None:
+                    c.close(handle)
+        finally:
+            c.end()
+        refused = run([*args, 'rm', '/ssh/host_ed25519'])
+        check('card identity: shell file commands cannot remove the private key', refused.returncode == 1)
+    finally:
+        log = server.stop()
+    check('card identity: the first service unmounted cleanly', 'card unmounted' in log)
+
+    server = Server(out, 'card-identity-reopen', None, '--card', str(image))
+    try:
+        r = run([*pinned(replacement, server.port), 'echo', 'reopened'])
+        check('card identity: the same host key and updated authorization survive a reopen',
+              r.returncode == 0 and r.stdout == b'reopened\n')
+    finally:
+        log = server.stop()
+    check('card identity: the reopened service unmounted cleanly', 'card unmounted' in log)
+
+
 class Tamper:
     """A TCP relay that flips one bit of the client's stream at a given offset, past the key exchange."""
     def __init__(self, port, offset):
@@ -466,10 +547,12 @@ def main():
     card = Server(out, 'card', authorized, '--card', str(image))
     try:
         card_tests(out, keys['owner'], card.port)
+        public_key = provision_card_identity(out, card.port, keys['owner'], authorized)
     finally:
         log = card.stop()
     check('card: the server unmounted the volume at its stop', 'card unmounted' in log, log[-400:])
     check('card: no sanitizer report', 'ERROR: AddressSanitizer' not in log and 'runtime error' not in log, log[-2000:])
+    card_identity_tests(out, image, public_key, keys['owner'], keys['stranger'])
     part = work / 'part.img'
     subprocess.run(['dd', f'if={image}', f'of={part}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={CARD_BASE * 512}',
                     f'count={CARD_SECTORS * 512}', 'conv=sparse', 'status=none'], check=True)

@@ -11,8 +11,9 @@
  *
  * Built with SUNSTONE_A733_OS_SD_WRITE (SSH_SHELL_FILES), it also gives the service the card's FAT32 data partition for
  * SFTP and the shell's file commands: the session's first input is then the card's write bounds, which it enables
- * (ss_storage_enable) before ss_ssh_serve, and authorized_keys is the second. After the serve stage it stops the service,
- * which unmounts the volume, and closes the card. */
+ * (ss_storage_enable) before ss_ssh_serve. If there is a second input it provides authorized_keys for the test;
+ * with only the write bounds the service reads its host key and authorized_keys from the card. After the serve stage
+ * the application stops the service, which unmounts the volume, and closes the card. */
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
@@ -118,19 +119,23 @@ void ssh_shell_init(void)
 }
 void ssh_shell_main(const struct ss_grant *grant)
 {
+    if (!grant || !grant->finish_by_us || !grant->region_count) ss_fail(2);
 #ifdef SSH_SHELL_FILES
     const unsigned keys = 1;
 #else
     const unsigned keys = 0;
 #endif
-    if (!grant || !grant->finish_by_us || grant->region_count < keys + 1) ss_fail(2);
     struct ss_ssh ssh = {.pending_opens = PENDING_OPENS,
                          .tcp_buffer_bytes = TCP_BUFFER_BYTES,
-                         .authorized_keys = grant->regions[keys].base,
-                         .authorized_keys_bytes = grant->regions[keys].bytes,
                          .announce = ANNOUNCE_PORT,
                          .commands = commands,
                          .command_count = sizeof commands / sizeof commands[0]};
+    if (grant->region_count > keys) {
+        ssh.authorized_keys = grant->regions[keys].base;
+        ssh.authorized_keys_bytes = grant->regions[keys].bytes;
+    } else {
+        ssh.card_identity = true;
+    }
     result.enabled = result.closed = 2;
 #ifdef SSH_SHELL_FILES
     result.enabled = (uint32_t)ss_storage_enable(grant->regions[0].base, grant->regions[0].bytes);
@@ -141,7 +146,7 @@ void ssh_shell_main(const struct ss_grant *grant)
 #endif
     const uint64_t until = grant->finish_by_us;
     relay_until = until;
-    result.answer = ss_ssh_serve(&ssh);
+    if (result.enabled) result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))

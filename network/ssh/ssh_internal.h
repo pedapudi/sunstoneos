@@ -167,6 +167,8 @@ bool ssh_send(struct ssh_conn *c, const uint8_t *payload, size_t len);
 bool ssh_can_send_data(const struct ssh_conn *c);         /* False during a key exchange (RFC 4253 7.1). */
 void ssh_disconnect(struct ssh_conn *c, unsigned reason, const char *why);
 void ssh_log(struct ssh_conn *c, const char *line);
+long ssh_base64_decode(const uint8_t *in, size_t n, uint8_t *out, size_t cap);
+const uint8_t *ssh_ed25519_key(const uint8_t *blob, size_t len);
 
 /* The connection layer. */
 bool ssh_channel_message(struct ssh_conn *c, uint8_t type, struct ssh_rd *r);  /* False: retry later. */
