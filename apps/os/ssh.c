@@ -67,7 +67,12 @@ static struct {
 
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
-static StackType_t owner_stack[4096];
+/* The deepest call chain, the hybrid key exchange's ML-KEM-768 encapsulation (process_one, ssh_mlkem768_encapsulate,
+ * libcrux's ind_cpa_encrypt and SHAKE-256), takes 36,272 bytes by the frames clang -fstack-usage reports for this
+ * image's flags; a preemption saves about 800 bytes of registers (Q0 to Q31, FPSR, FPCR, X0 to X30, SPSR, ELR) on the
+ * task's stack. 48 KiB leaves about 11 KiB for the C library and FreeRTOS leaves that the measurement does not count
+ * and for a compiler's different inlining. */
+static StackType_t owner_stack[48u * 1024u / sizeof(StackType_t)];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 
