@@ -286,12 +286,19 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         _Alignof(struct a733_clock_leases),_Alignof(struct a733_platform_locks),_Alignof(struct device_memory_pool)};
     for(unsigned i=0;i<sizeof(objects)/sizeof(objects[0]);++i) {
         if((uintptr_t)objects[i]%alignments[i] || !image(objects[i],sizes[i],i!=1 && i!=2)) return 0;
-        if(objects[i]!=c->registry && !a733_clock_storage_disjoint(c->registry,objects[i],sizes[i])) return 0;
         for(unsigned j=0;j<i;++j)
             if(!a733_ranges_disjoint_nonempty(objects[i],sizes[i],objects[j],sizes[j])) return 0;
     }
-    if(!image(c->registry->holders,sizeof(*c->registry->holders)*c->registry->holder_count,1) ||
-       !image((const void *)(uintptr_t)c->fatal,4,0) ||
+    /* Read the holder table description only after admitting the registry. */
+    const struct a733_clock_leases *registry=c->registry;
+    const struct a733_clock_holder *holders=registry->holders;
+    size_t holder_bytes;
+    if(!registry->initialized || (uintptr_t)holders%_Alignof(struct a733_clock_holder) ||
+       __builtin_mul_overflow(sizeof(*holders),registry->holder_count,&holder_bytes) ||
+       !image(holders,holder_bytes,1)) return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(objects[0]);++i)
+        if(!a733_ranges_disjoint_nonempty(objects[i],sizes[i],holders,holder_bytes)) return 0;
+    if(!image((const void *)(uintptr_t)c->fatal,4,0) ||
        (c->fatal_cookie && !image(c->fatal_cookie,1,1)) ||
        !(supervised?a733_dma_startup_supervised_init(&s->startup,c->handoff,c->clock,c->registry,c->locks):
          a733_dma_startup_init(&s->startup,c->handoff,c->clock,c->registry,c->locks))) return 0;

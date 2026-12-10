@@ -203,6 +203,13 @@ void kernel_main(void)
     configASSERT(!a733_dma_pool_session_init(&session,&config));
     configASSERT(!session.admitted && !platform_accesses && !device_accesses);
     handoff.established=A733_DMA_HANDOFF_REQUIRED;
+    struct a733_dma_pool_config bad_registry=config;
+    bad_registry.registry=(struct a733_clock_leases *)(uintptr_t)UINT64_C(0x100000000);
+    configASSERT(!a733_dma_pool_session_init(&session,&bad_registry));
+    registry.holders=(struct a733_clock_holder *)(uintptr_t)UINT64_C(0x100000000);
+    configASSERT(!a733_dma_pool_session_init(&session,&config));
+    registry.holders=clock_holders;
+    configASSERT(!session.admitted && !platform_accesses && !device_accesses);
     configASSERT(a733_dma_pool_session_init(&session,&config));
     configASSERT(session.count==2 && session.extent.bytes==6*4096);
     configASSERT(!device_memory_release(pool,session.lease));
