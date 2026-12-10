@@ -108,7 +108,10 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
             (uint32_t)m[0]<<24|(uint32_t)m[1]<<16|(uint32_t)m[2]<<8|m[3],
             (uint32_t)g[0]<<24|(uint32_t)g[1]<<16|(uint32_t)g[2]<<8|g[3]);
     }
-    t->data->confirm=1;n->initialized=1;return 1;
+    /* Data frames carry host id 0, as the vendor's do (rwnx_tx.c:665-667): a confirmation asked on each transfer made
+     * the access point re-send (docs/radio-data.md). The chip's count of free buffers, read before every transfer,
+     * tells the transport when frames have left (aic8800_sdio_transport.c). */
+    n->initialized=1;return 1;
 }
 /* Hands each data MPDU the transport holds to reordering, or drops it while parked. Reordering follows the vendor
  * (rwnx_rx.c reord_process_unit): only MPDUs the firmware marks for it, and never a group frame, which has its own
@@ -147,7 +150,8 @@ static int drain(struct aic8800_netdev *n)
 /* The measurement's frames on the bus and confirmed (struct aic8800_netdev trace): the committed frames map in order
  * onto the data worker's frames sent or expired since activation, and each ordinary transfer is confirmed in transfer
  * order (docs/radio-data.md), so a transfer's confirmation covers the frames sent up to its end. Transfers seen in one
- * poll are counted as one, so a confirmation covers at least the frames of its own transfer. */
+ * poll are counted as one, so a confirmation covers at least the frames of its own transfer. Without confirmations
+ * (aic8800_data confirm 0, the default) no frame counts as confirmed and the frames in the chip are not sampled. */
 static void trace_progress(struct aic8800_netdev *n)
 {
     const struct aic8800_data *d=n->transport->data;
@@ -166,6 +170,7 @@ static void trace_progress(struct aic8800_netdev *n)
         n->confirmed_frames=n->transfer[at].frames;
     }
     aic8800_tcp_progress(&n->tcp,bus,n->confirmed_frames,sunstone_deadline_now_us());
+    if(!d->confirm)return;
     const uint64_t in_chip=bus-n->confirmed_frames;
     if(in_chip>n->in_chip_max)n->in_chip_max=in_chip>UINT32_MAX?UINT32_MAX:(uint32_t)in_chip;
 }

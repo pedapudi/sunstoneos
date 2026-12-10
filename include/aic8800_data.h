@@ -86,7 +86,10 @@ struct aic8800_data {
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
     struct aic8800_ceiling *ceiling; /* the driver-level measurement (aic8800_ceiling.h), or NULL */
-    /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames: the last frame lent gets the
+    /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames, a measurement only: with a
+     * confirmation asked on each transfer the access point re-sent 10% of its MPDUs to the station and its MCS fell
+     * from 9 to 4-8, against none without (docs/radio-data.md). The vendor asks only for EAPOL and some management
+     * frames (rwnx_tx.c:649-667). The last frame lent gets the
      * host id 0x80000000 | confirm_next, counted from AIC8800_DATA_CONFIRM_BASE (aic8800_data_lend), and its
      * confirmation is counted in confirmations and consumed (aic8800_data_response). A received record ends a hold at
      * the frame cap (aic8800_sdio_transport.c CREDIT), so the confirmation tells the transport when the chip has sent
