@@ -1,7 +1,7 @@
 #include "sunstone_usb_hid.h"
 #include <string.h>
 #include <limits.h>
-#include <stdlib.h>
+#include "usb-host-memory.h"
 
 struct globals {
     uint32_t page, size, count, id;
@@ -38,15 +38,18 @@ static void *grow(void *array,size_t *capacity,size_t count,size_t element)
     if(count>SIZE_MAX/element)return NULL;
     const size_t doubled=*capacity<=SIZE_MAX/element/2?2* *capacity:count;
     size_t next=doubled>count?doubled:count;
-    void *result=realloc(array,next*element);
-    if(result)*capacity=next;
+    void *result=usb_host_alloc(next*element);
+    if(result){
+        if(array){memcpy(result,array,*capacity*element);usb_host_free(array);}
+        *capacity=next;
+    }
     return result;
 }
 static void layout_free(struct sunstone_usb_hid *h)
 {
-    free(h->input);
+    usb_host_free(h->input);
     if(h->layout){
-        free(h->layout->report);free(h->layout->field);free(h->layout->usage);free(h->layout);
+        usb_host_free(h->layout->report);usb_host_free(h->layout->field);usb_host_free(h->layout->usage);usb_host_free(h->layout);
     }
     memset(h,0,sizeof(*h));
 }
@@ -180,7 +183,7 @@ static int parse(struct sunstone_usb_hid *h,const uint8_t *p,size_t bytes,size_t
     for(size_t i=0;i<layout->reports;++i)if(h->numbered&&!layout->report[i].id)goto done;
     ok=1;
 done:
-    free(stack);free(kinds);free(l.usage);
+    usb_host_free(stack);usb_host_free(kinds);usb_host_free(l.usage);
     return ok;
 }
 int sunstone_usb_hid_mount(struct sunstone_usb_hid *h,uint8_t address,uint8_t instance,
@@ -189,8 +192,8 @@ int sunstone_usb_hid_mount(struct sunstone_usb_hid *h,uint8_t address,uint8_t in
     if(!h||h->mounted||!address||address>127||!generation||!descriptor||!bytes||
        bytes>UINT16_MAX||!input_limit||input_limit>UINT16_MAX||!emit)return 0;
     memset(h,0,sizeof(*h));
-    h->layout=calloc(1,sizeof(*h->layout));
-    if(!h->layout||!parse(h,descriptor,bytes,input_limit)||!(h->input=malloc(h->input_bytes))){
+    h->layout=usb_host_zalloc(sizeof(*h->layout));
+    if(!h->layout||!parse(h,descriptor,bytes,input_limit)||!(h->input=usb_host_alloc(h->input_bytes))){
         layout_free(h);return 0;
     }
     h->generation=generation;h->address=address;h->instance=instance;
