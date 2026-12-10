@@ -3,8 +3,8 @@
 Status: **the engine's transport, public-key authentication, shell, exec of built-in commands and SFTP are
 implemented and host-tested against OpenSSH 10.2 (`checks/ssh.py`), with the hybrid key exchange
 `mlkem768x25519-sha256` offered first. The board's SSH service, the network calls it makes
-and the radio's serve stage are implemented and build into the `ssh-shell` image; nothing has run on the board yet.** The [stages](#11-stages) say
-what remains.
+and the radio's serve stage are implemented; stages 2 to 4 are board-tested with the `ssh-shell` image over Wi-Fi
+([status](../status/ssh.md)).** The [stages](#11-stages) say what remains.
 
 The server gives three uses, in this order of delivery:
 
@@ -126,8 +126,8 @@ must not be used for keys.
   `MaxStartups` starts refusing.
 - **The radio's serve stage** (`BOARD_RADIO_STAGE_SERVE`, `--radio-stage-limit 8`) runs the address stage and then
   keeps the network up until one fence bound (1 s) before the radio's startup deadline, which ends it normally: the
-  network parks inside the stage's bound and the module shuts down in order. The board-run image `ssh-shell` (`apps/ssh-shell/main.c`) starts the server and waits for that
-  end.
+  network parks inside the stage's bound and the module shuts down in order. The board-run image `ssh-shell`
+  (`apps/ssh-shell/main.c`) starts the server and waits for that end.
 - **The announce.** The board has no name service, so a host cannot look its address up. When the application sets
   `struct ss_ssh` `announce` to a UDP port, the service opens a UDP socket (the `UDP` network call) and, while no
   connection is open, broadcasts one datagram a second to that port: `sunstone-ssh`, the session's run identity (its
@@ -303,13 +303,62 @@ reach the client as channel data and `exit-status` (RFC 4254 section 6.10).
 - **Built-in commands** run in the SSH task on the service core. Each is a step function: it runs until it has
   written what the channel's window allows or has nothing more to do, and is called again when the window opens, input
   arrives or its deadline passes. The SSH task never blocks in a command. The first set reads state only: `help`,
-  `uptime`, `net` (the network task's counters and each connection's `stcp_info`), `load` (core time per task,
+  `uptime`, `stats` (where the previous connection's time went: the engine's input with decryption, its commands with
+  encryption, the copy to the socket, and the service's waits for input and for socket room, with the count of waits
+  of 10 ms or more; `apps/os/ssh.c` `struct conn_stats`, in images built with the CMake option `SUNSTONE_SSH_PROFILE`
+  only), `net` (the network task's counters and each connection's `stcp_info`), `load` (core time per task,
   `include/core_load.h`), and `exit`. File commands (`ls`, `cat`, `rm`, `mv`, `mkdir`) come with storage in stage 5.
 - **Application commands** run in the application's own task, on its cores. Their channel is a pair of rings with the
   socket protocol of `network/sockring.h`: the SSH task is the kernel side and the application's task the other. An
   application command therefore reads and writes the channel as it would a stream socket, and the SSH task never runs
   application code. This is how a robot's main computer controls the robot: `ssh board arm-status` or a long-lived
   `ssh board telemetry` stream, each a command the application registered.
+
+### Application commands run on the application's cores
+
+An application declares its commands in `struct ss_ssh` when it calls `ss_ssh_serve`: each has a name and a help
+line, which the service copies. A client runs one by name, by `exec` or from the shell, as it runs a built-in one; a
+task of the application takes each run and moves its bytes on its own core. The calls (`include/sunstone_ssh.h`) are
+plain calls, as the application guide describes: atomics on shared memory and a notification of the other side when
+the ring protocol says it sleeps.
+
+```c
+struct ss_ssh_command { const char *name, *help; };
+struct ss_ssh_run *ss_ssh_accept(void *memory, uint32_t input_bytes, uint32_t output_bytes, uint64_t until_us,
+                                 unsigned *command, int *argc, const char *const **argv);
+size_t ss_ssh_read(struct ss_ssh_run *r, void *data, size_t n);     /* 0: nothing now, or input ended */
+size_t ss_ssh_write(struct ss_ssh_run *r, const void *data, size_t n);
+int ss_ssh_wait(struct ss_ssh_run *r, unsigned what, uint64_t until_us);  /* input, room, or the run's end */
+unsigned ss_ssh_state(const struct ss_ssh_run *r);  /* input ended, interrupted (Ctrl-C or INT), gone */
+void ss_ssh_exit(struct ss_ssh_run *r, int status); /* the exit status, after the output written so far */
+```
+
+- **The run's memory.** The accepting task gives the memory for the run's shared page and its two rings of
+  `network/sockring.h`, `SS_SSH_RUN_BYTES(input_bytes, output_bytes)` bytes from `ss_memory_acquire`. EL1 maps all
+  of DRAM at the same address in every space ([application memory](application-memory-layout.md)), so the service
+  reaches it with no mapping change, and the memory is the application's again when `ss_ssh_exit` returns. The run's
+  bookkeeping and its command-line words are in the kernel heap, which EL0 may write
+  ([memory protection](../memory-protection.md)). The service still reads the application's indices as untrusted
+  (`ss_kernel_read`): an impossible index ends the run as if its channel had gone.
+- **Sizes from the round trip.** The client sends at most the channel's window (`channel_window`, 256 KiB) ahead;
+  the service moves input from the channel into the input ring as the ring has room, so the input ring and the window
+  together bound the rate into the command per round trip. 256 KiB each is 420 Mbit/s at the 5 ms round trip measured
+  on the board's Wi-Fi. The output ring decouples the command from the client's window and the cipher.
+- **One copy each way beyond the cipher's.** Input is decrypted in the connection's buffer, kept in the channel's
+  window buffer and copied into the input ring; output is copied from the output ring into the packet and encrypted
+  in place. On a terminal the service turns line feeds into CR LF as it does for built-in commands.
+- **Wakes.** The service publishes input and wakes the application's waiting task only when its wait flag is set; the
+  application's reads and writes wake the service the same way. A run that waits for nothing costs no wake.
+- **Queueing.** A run of a command that no task is accepting waits, as a connection waits in a listener's backlog;
+  memory is the bound. Several tasks may accept, each taking the next run.
+- **Ending.** `ss_ssh_exit` ends the output; the service sends what is in the ring, then `exit-status`, `EOF` and
+  `CLOSE`, and `ss_ssh_exit` returns. A channel that ends first, closed by the client or with its connection, makes the
+  run gone: the engine calls the command's `stop` hook (`network/ssh/ssh.h` `struct ssh_command`), reads and writes
+  return 0, a waiting task returns, and `ss_ssh_exit` returns at once. A run no task took is freed then. Ctrl-C on a
+  terminal, or the client's `INT` signal, sets the interrupted state; the command decides what to do.
+- **The socket calls.** These are the socket calls of
+  [the network stack's application sockets](network-stack.md#8-stages) on the same rings. When those land, a run
+  becomes a stream socket for them and these calls remain as their names for a command.
 
 ### The shell is a line editor over the command table
 
@@ -421,7 +470,7 @@ session input.
 | 1 | This design | None |
 | 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` finds the board by its announce; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
 | 3 | `mlkem768x25519-sha256`, the OpenSSH default, offered first | `ssh -v` reports `mlkem768x25519-sha256` and the session of stage 2 repeats |
-| 4 | `exec`, application commands over channel rings, `exit-status` | `ssh board cat` carries 64 MiB in each direction intact; exit statuses arrive; the SSH task's and the network task's core 0 time per MiB are recorded |
+| 4 | Application commands over channel rings, with their exit status and interrupt (`exec` and `exit-status` came with stage 2) | The `ssh-shell` image registers `relay`, which copies its input to its output in its own task and exits with the status its argument names: `ssh board relay 7` carries 8 MiB each way intact and exits 7; `ssh -tt board relay` ends with 130 at Ctrl-C; a run whose connection drops mid-transfer is given up and the next run works; the image's result counts the runs by how they ended. The run checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way measured on the link ([status](../status/ssh.md)) |
 | 5 | SFTP through the SD owner, the directory listing in the FAT32 owner, the provisioned or stored host key, `authorized_keys` from the card, file commands in the shell; needs a card-write approval | `sftp` puts and gets 64 MiB, lists, renames and removes; SHA-256 matches; `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented. The next run presents the same host key |
 | 6 | AES-256-GCM on the AES and PMULL instructions; the real-time measurement | SFTP rate and core 0 time per MiB with each cipher; the latency workload's worst busy wake on cores 1 to 7 during SFTP against an idle network, three runs each |
 | 7 | `direct-tcpip` to the board's listening sockets, after application sockets exist | `ssh -L` to an application's TCP echo carries 16 MiB intact |
