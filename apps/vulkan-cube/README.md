@@ -46,5 +46,5 @@ clock start, pipeline creation, recording, pixel checks and teardown. The
 five-second return reserve is outside that interval. The decoder reports the first differing
 pixel with its frame number, coordinates and both BGRA values. A Vulkan error
 records its result code, the source line in `cube.c` and the number of completed
-frames. Host validation exercises llvmpipe. An A76 compilation time and a GPU
-receipt require a board run.
+frames. The [board measurement](../../docs/evidence/gpu-vulkan-on-board.jsonl)
+records the A76 compilation time, pixel comparisons and GPU receipt.

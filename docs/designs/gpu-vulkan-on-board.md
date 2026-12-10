@@ -1,6 +1,6 @@
 # Design: Mesa's PowerVR Vulkan driver on the board
 
-**Accepted design.** The board replays one recorded Vulkan frame through the OS render path. The A733 also renders from a context allocated on the live firmware heap and releases an ordinary FENCE with a CPU signal. Host checks cover concurrent contexts, free-list growth, reset routing, GPU VM range edits and C translation of Mesa render, compute and transfer submissions. The AArch64 static SDK includes the off-screen graphics winsys and runtime shim. The first board run requires the application image area and per-task TLS. [Board graphics evidence](gpu-graphics.md)
+The A733 runs Mesa's static PowerVR Vulkan driver from the application image area. It compiles the rotating cube's graphics pipeline on the Cortex-A76 and renders all 60 off-screen frames with a byte-identical llvmpipe comparison. Host checks cover concurrent contexts, free-list growth, reset routing, GPU VM range edits and C translation of Mesa render, compute and transfer submissions. [Vulkan board evidence](../evidence/gpu-vulkan-on-board.jsonl)
 
 Readers are assumed to know Vulkan, the Rogue job model and [gpu-graphics.md](gpu-graphics.md). Mesa paths are relative to `src/` at the pinned revision `86c7176d` (`tools/gpu-conformance.py`, MIT licence). Host figures come from that revision's release build in `~/.cache/sunstoneos/build/gpu-vulkan/`.
 
@@ -59,8 +59,8 @@ link into the application image area. The runtime shim links with newlib in the
 core, and the scheduler allocates a separate ELF TLS block for each task.
 [Build and link commands](../../sdk/mesa/README.md)
 
-The driver link retains 2,881,472 bytes of text, 7,885,005 bytes of read-only
-data, 9,036 bytes of initialized writable data and 9,121 bytes of zeroed data.
+The driver link retains 2,881,472 bytes of text, 7,885,013 bytes of read-only
+data, 9,028 bytes of initialized writable data and 9,121 bytes of zeroed data.
 The SDK manifest records these section totals. The ELF program headers give
 the loader separate executable, read-only and writable application segments.
 [Application memory layout](application-memory-layout.md)
@@ -80,11 +80,10 @@ The pinned driver treats this BVNC as experimental. The fixtures set Mesa's
 `PVR_I_WANT_A_BROKEN_VULKAN_DRIVER` option before opening the instance
 (`imagination/vulkan/pvr_physical_device.c:1252-1261`).
 
-The first board run waits for the A76 clock grant and times
-`vkCreateGraphicsPipelines` with an empty pipeline cache. It submits 60
-off-screen frames with alternating HWRT data and waits on each frame's
-fence. It requires a receipt of 60 completed frames and compares every BGRA
-pixel to llvmpipe, recording differences near edges and in the interior.
+The cube waits for the A76 clock grant and times `vkCreateGraphicsPipelines`
+with an empty pipeline cache. It alternates HWRT data and waits on each
+frame's fence before comparing all BGRA pixels to llvmpipe. The decoder
+distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
 ## The compiler runs on the board
@@ -115,7 +114,7 @@ The driver gaps come first, each landing with a host check, in this order:
 
 The Mesa build for the board follows, then the stages below. Each stage ends with one board run that confirms a prediction.
 
-1. **A rotating cube rendered live.** A vkcube-like application: one cube with a flat colour on each face, a depth buffer, and a uniform matrix per frame. It renders N = 60 frames at known angles and compiles its pipeline on the board. Prerequisites: the code-size limit, the Mesa cross build with the runtime shim, the winsys's buffer, VM, free-list, dataset, render-context and render-submit operations with timeline syncs, and the firmware-object heap. Proof: the GPU receipt counts 60 jobs. Every pixel equals llvmpipe's pixel for the same angle. The run also reports the pipeline compile time and the per-frame time from submit to completion.
+1. **Live off-screen rendering.** The rotating cube uses a flat colour per face, a depth buffer and a uniform matrix per frame. The A76 compiled the graphics pipeline in 12.728 ms. The median time from submit to fence was 704.5 µs, and the longest was 833 µs. All 245,760 pixels across 60 frames matched llvmpipe, and the return receipt counted 60 GPU jobs. [Cube board measurement](../evidence/gpu-vulkan-on-board.jsonl)
 2. **Compute and transfer.** Vulkan compute dispatches and copies through the compute and transfer contexts. Proof: a compute result and a buffer-to-image copy equal their host references.
 3. **Host pipeline cache.** Application pipelines load from a `VkPipelineCache` written on the host. Proof: identical cube pixels and a start-up time without the pipeline compile.
 4. **Memory swapchain.** The SunstoneOS WSI platform with linear swapchain images and present calls. Proof: each presented image equals llvmpipe's frame, read from swapchain memory with no copy by the application.
