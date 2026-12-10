@@ -1040,7 +1040,8 @@ def main():
     c.require(tls_failures == 0 and tls_rounds == 200, 'thread-local failures %d in %d rounds' % (tls_failures, tls_rounds))
     c.require(main_pointer != peer_pointer, 'the two tasks share the thread pointer %#x' % main_pointer)
     segment = [p for p in host.ELFFile(open(tls_elf, 'rb')).iter_segments() if p['p_type'] == 'PT_TLS']
-    c.require(len(segment) == 1 and segment[0]['p_align'] == 64 and segment[0]['p_filesz'] >= 8,
+    c.require(len(segment) == 1 and segment[0]['p_align'] == 64 and segment[0]['p_vaddr'] % 64 == 0 and
+              segment[0]['p_filesz'] >= 8,
               'the image has no PT_TLS segment of the application\'s alignment: %s' % [dict(p.header) for p in segment])
     # Negative control: a restore that leaves TPIDR_EL0 unchanged lets a task use another task's block, or a thread
     # pointer of 0, and the application must not finish clean.
