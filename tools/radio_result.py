@@ -34,7 +34,12 @@ TIMELINE_GAP_HEAD = struct.Struct('<2I2B3H')
 TIMELINE_EVENT = struct.Struct('<IBBH')
 # enum radio_timeline_kind.
 TIMELINE_KINDS = ('none', 'tx_start', 'tx_end', 'rx_status', 'rx_read', 'credit', 'sleep', 'wake', 'enqueue',
-                  'dequeue', 'phase', 'net_submit', 'net_take', 'net_send')
+                  'dequeue', 'phase', 'net_submit', 'net_take', 'net_send', 'ip_event', 'echo_rx', 'echo_take',
+                  'echo_reply', 'echo_write', 'echo_sent', 'echo_ip', 'echo_ip_ready', 'load_span', 'load_name',
+                  'load_task', 'load_irq', 'load_irqs', 'load_ip', 'load_pass', 'load_passes')
+# A kept window's direction: a receive or transmit silence, an echo's time on the board, or the list of every echo event
+# in the current-flow uploads.
+TIMELINE_WINDOWS = ('receive', 'transmit', 'echo', 'echo_list')
 # enum aic8800_wifi_skip (include/aic8800_wifi.h).
 SKIP_REASONS = ('short', 'channel', 'elements', 'other')
 EXCHANGE_PHASES = ('up_reference', 'up_current', 'down', 'stream')
@@ -336,8 +341,8 @@ def decode_timeline_events(raw, count):
 
 
 def decode_timeline(raw):
-    """The event timeline section: the longest silences kept, each with the events around it, and the ring's last
-    events. stream_origin_us is the frame stream's origin on the timeline, which tools/lan_peer.py aligns with its
+    """The event timeline section: the longest silences and echoes kept, each with the events around it, the list of
+    echo events, and the ring's last events. stream_origin_us is the frame stream's origin on the timeline, which tools/lan_peer.py aligns with its
     own clock (None before the stream)."""
     size, logged, silences, origin, tail, gaps, silence_ms = TIMELINE_TRAILER.unpack_from(raw, len(raw) - TIMELINE_TRAILER.size)
     at, kept = 0, []
@@ -348,7 +353,7 @@ def decode_timeline(raw):
         at += TIMELINE_GAP_HEAD.size
         if at + events * TIMELINE_EVENT.size > len(raw):
             raise ValueError('radio result timeline gap events exceed the section')
-        kept.append({'direction': ('receive', 'transmit')[direction] if direction < 2 else direction,
+        kept.append({'direction': TIMELINE_WINDOWS[direction] if direction < len(TIMELINE_WINDOWS) else direction,
                      'phase': EXCHANGE_PHASES[phase - 1] if 1 <= phase <= 4 else phase,
                      'start_us': start, 'end_us': end, 'silence_ms': round((end - start) / 1000, 3),
                      'cut': None if cut == 0xffff else cut,

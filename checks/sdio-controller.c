@@ -40,6 +40,10 @@ struct model {
      * maintenance calls are logged: the phase, buffer and length of each, and where the transfer stood. */
     int dma, late_receive, idst_error, received_late; unsigned fifo_accesses, descriptors_used;
     unsigned syncs; struct { unsigned phase; uint8_t *buffer; size_t bytes; unsigned position; } sync[8];
+    /* Waiting in place: the response reaches RINT only at the cmd_done_after-th RINT read after the command; STATUS
+     * reports DAT0 held for busy_reads reads; clock_step advances the clock by one at every reading of it; rint_reads
+     * counts RINT reads. */
+    unsigned cmd_done_after, cmd_done_due, busy_reads, clock_step, rint_reads;
 };
 static struct model m;
 static struct sunxi_sdio host;
@@ -58,7 +62,7 @@ static void *low_alloc(size_t bytes)
 
 static int now_cb(void *context, uint64_t *out)
 {
-    struct model *x = context; ++x->accesses; *out = x->now; return 1;
+    struct model *x = context; ++x->accesses; x->now += x->clock_step; *out = x->now; return 1;
 }
 static int barrier_cb(void *context) { ++((struct model *)context)->accesses; return 1; }
 #if SDIO_DMA_MODEL
@@ -74,7 +78,7 @@ static int dma_sync_cb(void *context, uint8_t *buffer, size_t bytes, unsigned ph
 static int module_cb(void *context, unsigned divisor)
 {
     struct model *x = context; ++x->accesses; ++x->module_calls;
-    assert(x->regs[0x04 / 4] == 0 && !(x->regs[0x18 / 4] & (1u << 31))); /* Card clock stopped. */
+    assert(!(x->regs[0x04 / 4] & (1u << 16)) && !(x->regs[0x18 / 4] & (1u << 31))); /* Card clock stopped. */
     x->module_divisor = divisor; return !x->fail_module;
 }
 /* The radio's register filter admits every offset the controller core uses (SDC1 at 0x04021000). */
@@ -90,7 +94,10 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
     assert(a733_radio_platform_native_address(UINT32_C(0x04021000) + offset, 0));
     if (offset == 0 && !x->hold_reset) x->regs[0] &= ~7u;
     if (offset == 0x80) { *out = x->regs[offset / 4] | 0x200u; return 1; } /* reserved bits 10:8 read 0x200 on the board */
-    if (offset == 0x38) irq_latch(x);
+    if (offset == 0x38) {
+        irq_latch(x); ++x->rint_reads;
+        if (x->cmd_done_due && !--x->cmd_done_due) x->regs[0x38 / 4] |= 4;
+    }
     if (offset == 0x3c && x->stream) {
         ++x->status_reads;
         unsigned level = (x->arrived - x->position) / 4;
@@ -104,6 +111,7 @@ static int read_cb(void *context, uint32_t offset, uint32_t *out)
         /* Optional fill level: all remaining read words are already buffered. */
         if (x->report_level && x->active && !x->write && !x->stall_fifo)
             *out |= ((x->bytes - x->position) / 4) << 17;
+        if (x->busy_reads) { --x->busy_reads; *out |= 1u << 9; }
         return 1;
     }
     if (offset == 0x200) {
@@ -151,7 +159,8 @@ static int write_cb(void *context, uint32_t offset, uint32_t value)
     assert(command == 3 || command == 5 || command == 7 || command == 52 || command == 53);
     ++x->command_count; x->active = command == 53;
     x->regs[0x20 / 4] = 0;
-    if (!x->no_cmd_done) x->regs[0x38 / 4] |= 4;
+    if (x->cmd_done_after) x->cmd_done_due = x->cmd_done_after;
+    else if (!x->no_cmd_done) x->regs[0x38 / 4] |= 4;
     if (command == 5) {
         assert(!(value & (1u << 8))); /* R4 deliberately has no response CRC. */
         x->regs[0x20 / 4] = (2u << 28) | 0x00ff8000u;
@@ -613,6 +622,59 @@ static void dma(void)
     assert(host.state == SUNXI_SDIO_QUIESCED && !(m.regs[0x80 / 4] & SUNXI_SMHC_DMAC_DEFINED) && !(m.regs[0] & (1u << 5)));
 }
 #endif
+/* Waiting in place (sunxi_sdio.c fast_clock). At 25 MHz a request without data takes 351 card clocks at most, 14 us,
+ * more than a wake, so its response ends it in a later poll. At 200 MHz (1.8 us) the poll that issues it reads RINT until
+ * the response and ends it; a data write's DAT0 busy after data-over is waited for in the same poll; and a controller
+ * that never answers still stops at the request's deadline. A data transfer never unmasks the response: its owner
+ * wakes once, at data-over or an error. */
+static void fast(void)
+{
+    struct sunxi_sdio_request request; struct sunxi_sdio_result result;
+    reset_model(); assert(sunxi_sdio_bind_events(&host)); prepare(); enumerate();
+    assert(sunxi_sdio_widen(&host, 8, m.now + 100));
+    for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_WIDENING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_READY && host.card_hz == 25000000u);
+    m.card[1][4] = 0x5a; m.cmd_done_after = 3;
+    assert(sdio_card_cmd52(&card, 1, 4, 0, 0, 0, &request) && sunxi_sdio_submit(&host, &request, m.now + 100));
+    tick_host(); assert(host.state == SUNXI_SDIO_ACTIVE && (m.regs[0x30 / 4] & 4u));
+    for (unsigned i = 0; i < 4 && host.state == SUNXI_SDIO_ACTIVE; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_DONE && sunxi_sdio_take_result(&host, &result) && result.response == 0x5a);
+
+    assert(sunxi_sdio_retime(&host, SUNXI_SDIO_TUNED, 1, 400000000u, m.now + 100));
+    for (unsigned i = 0; i < 20 && host.state == SUNXI_SDIO_RETIMING; ++i) tick_host();
+    assert(host.state == SUNXI_SDIO_READY && host.card_hz == 200000000u);
+    unsigned reads = m.rint_reads;
+    assert(sdio_card_cmd52(&card, 1, 4, 0, 0, 0, &request) && sunxi_sdio_submit(&host, &request, m.now + 100));
+    tick_host(); /* the response comes at the third RINT read after the command */
+    assert(host.state == SUNXI_SDIO_DONE && m.rint_reads - reads >= 3u);
+    assert(sunxi_sdio_take_result(&host, &result) && result.response == 0x5a && !result.error);
+    m.cmd_done_after = 0;
+
+    /* A write: the response stays masked; data-over ends it, with DAT0 held for three STATUS reads after it. */
+    uint8_t bytes[512]; memset(bytes, 0x3c, sizeof(bytes));
+    assert(sdio_card_cmd53(&card, 1, 0x10, 1, 0, 512, bytes, sizeof(bytes), &request));
+    assert(sunxi_sdio_submit(&host, &request, m.now + 100));
+    tick_host();
+    assert(host.state == SUNXI_SDIO_ACTIVE && !(m.regs[0x30 / 4] & 4u) && (m.regs[0x30 / 4] & 8u) &&
+           (m.regs[0x30 / 4] & SUNXI_SMHC_ERRORS) == SUNXI_SMHC_ERRORS);
+    /* The response is latched in RINT, but masked: the owner sleeps on until data-over. */
+    uint64_t until; assert((m.regs[0x38 / 4] & 4u) && sunxi_sdio_event_prepare(&host, &until) == 0 &&
+                           !(m.regs[0x30 / 4] & 4u));
+    for (unsigned i = 0; i < 4 && !(m.regs[0x38 / 4] & 8u); ++i) tick_host();
+    /* Data-over is raised, DAT0 still held: the poll that sees data-over waits for its release. */
+    assert(host.state == SUNXI_SDIO_ACTIVE && (m.regs[0x38 / 4] & 8u));
+    m.busy_reads = 3; tick_host();
+    assert(host.state == SUNXI_SDIO_DONE && !m.busy_reads && sunxi_sdio_take_result(&host, &result) &&
+           result.transferred == sizeof(bytes) && m.transmitted[511] == 0x3c);
+
+    /* No response and no response timeout: the wait ends at the deadline, the clock read once per 16 RINT reads. */
+    m.no_cmd_done = 1; m.clock_step = 1;
+    assert(sdio_card_cmd52(&card, 1, 4, 0, 0, 0, &request) && sunxi_sdio_submit(&host, &request, m.now + 20));
+    reads = m.rint_reads; tick_host();
+    assert(host.state == SUNXI_SDIO_FAULT && host.result.error == SUNXI_SDIO_TIMEOUT);
+    assert(m.rint_reads - reads >= 16u * 10u);
+    m.no_cmd_done = 0; m.clock_step = 0;
+}
 static void cis_shape(void)
 {
     const uint8_t payloads[][3] = {{0x22, 0, 0}, {0x22, 1, 1}, {0x22, 1, 4}};
@@ -664,15 +726,17 @@ int main(int argc, char **argv)
     } else if (argc == 2 && strcmp(argv[1], "dma") == 0) {
         dma(); puts("SDIO model: descriptor DMA transfers, cache phases, receive-interrupt wait, refusals, IDMAC error and shutdown passed");
 #endif
+    } else if (argc == 2 && strcmp(argv[1], "fast") == 0) {
+        fast(); puts("SDIO model: in-place waits at a fast clock, one wake per data transfer and the deadline bound passed");
     } else if (argc == 2 && strcmp(argv[1], "cis-shape") == 0) {
         cis_shape(); puts("SDIO model: malformed function-extension tuple shapes rejected");
     } else {
         assert(argc == 1);
-        success(); faults(); select_and_io_fault(); cis_shape(); reinit_refusal(); widen(); fifo_threshold(); quiesce();
+        success(); faults(); select_and_io_fault(); cis_shape(); reinit_refusal(); widen(); fifo_threshold(); quiesce(); fast();
 #if SDIO_DMA_MODEL
         dma();
 #endif
-        puts("SDIO model: enumeration, identity transfer, byte/block PIO and DMA, IRQ ownership, four-bit widening and retained faults passed");
+        puts("SDIO model: enumeration, identity transfer, byte/block PIO and DMA, IRQ ownership, four-bit widening, in-place waits and retained faults passed");
     }
     return 0;
 }

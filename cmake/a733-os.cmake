@@ -149,6 +149,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_compile_definitions(radio-scan PRIVATE
     "$<$<BOOL:${SUNSTONE_RADIO_SCAN_FAILURE_TEST}>:SUNSTONE_RADIO_SCAN_FAILURE_TEST=1>")
   add_sunstone_image(sunstone-a733-os-radio-scan LIFETIME ${os_lifetime} APPLICATION radio-scan)
+  # Core 0's load per task and per interrupt for the radio's record (include/core_load.h): core 0 carries the network
+  # service and every housekeeping service, and the record says what each takes.
+  target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
+  target_link_options(sunstone-a733-os-radio-scan PRIVATE
+    -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler -Wl,--wrap=xCalculateSleepTime)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   # The 1 GiB region needs the upper memory mapped, which the table builder does only after the address-test
   # decode check (cmake/a733-smp-cached.cmake).

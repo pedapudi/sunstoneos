@@ -8,6 +8,7 @@
 #include "radio-quiesce.h"
 #include "a733_radio_result.h"
 #include "os_radio_result.h"
+#include "radio_timeline.h"
 #include "sunstone_crumb.h"
 #include <string.h>
 
@@ -17,6 +18,9 @@ struct os_radio_result_descriptor os_radio_result_descriptor __attribute__((used
 /* The record version this image writes. Admission reads it from the image file and refuses the run when the runner's
  * decoder does not read that version (tools/board_images.py radio_record_admission). */
 const uint32_t os_radio_result_version __attribute__((used,retain)) = A733_RADIO_RESULT_VERSION;
+/* The radio's event timeline (apps/board/radio.h): only the image that publishes the record keeps it. */
+static struct radio_timeline timeline;
+struct radio_timeline *board_radio_timeline(void){return &timeline;}
 enum { RUNNING, SCANNED, DOWN, FAILED };
 static _Atomic unsigned state, stage_seen;
 static unsigned published;

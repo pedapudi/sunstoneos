@@ -19,6 +19,7 @@ extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const u
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
+#include "core_load.h"
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 /* The driver-level measurement (aic8800_ceiling.h), which replaces the local exchange's phases in this build. */
@@ -292,11 +293,48 @@ static void phase_close(struct board_radio *r,uint64_t now)
     p->transfers=u32(c[11]-r->phase_base[11]);
 #undef u32
 }
+/* Core 0's load over the phase that ends, into the timeline's list (include/core_load.h), when the image keeps it: the
+ * weak references are null in an image without apps/os/core_load.c. */
+extern void core_load_take(struct core_load_report *) __attribute__((weak));
+extern void core_load_ip(uint32_t us[3]) __attribute__((weak));
+/* The timeline's storage, null in an image without apps/os/radio_scan.c, which alone publishes the record. */
+extern struct radio_timeline *board_radio_timeline(void) __attribute__((weak));
+static void load_follow(struct board_radio *r,unsigned ended)
+{
+    if(!core_load_take||!r->timeline||!r->timeline->started)return;
+    static struct core_load_report load;
+    core_load_take(&load);
+    struct radio_timeline *t=r->timeline;
+    radio_timeline_list(t,RADIO_TL_LOAD_SPAN,ended,0,load.span_us);
+    for(unsigned i=0;i<load.tasks;++i){
+        const unsigned index=load.task[i].index;
+        if(load.task[i].first)for(unsigned h=0;h<2u;++h){
+            const char *n=load.task[i].name+6u*h;uint32_t word;memcpy(&word,n,4);
+            radio_timeline_list(t,RADIO_TL_LOAD_NAME,index|h<<7,(unsigned)(uint8_t)n[4]|(unsigned)(uint8_t)n[5]<<8,word);
+        }
+        radio_timeline_list(t,RADIO_TL_LOAD_TASK,index,ended,load.task[i].us);
+    }
+    for(unsigned i=0;i<load.irqs;++i){
+        const unsigned id=load.irq[i].id<65535u?load.irq[i].id:65535u;
+        radio_timeline_list(t,RADIO_TL_LOAD_IRQ,ended,id,load.irq[i].us);
+        radio_timeline_list(t,RADIO_TL_LOAD_IRQS,ended,id,load.irq[i].count);
+    }
+    radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,0,load.ip_ready_us);
+    radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,1,load.ip_blocked_us);
+    radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,2,load.ip_run_us);
+    struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
+    for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
+        radio_timeline_list(t,RADIO_TL_LOAD_PASS,ended,k,(uint32_t)p->us[k]);
+        radio_timeline_list(t,RADIO_TL_LOAD_PASSES,ended,k,p->n[k]);
+    }
+    *p=(struct radio_timeline_passes){0};
+}
 static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
     if(phase==r->phase_seen)return;
-    radio_timeline_log(&r->timeline,RADIO_TL_PHASE,phase,0);
+    load_follow(r,r->phase_seen-1u<4u?r->phase_seen:0u);
+    radio_timeline_log(r->timeline,RADIO_TL_PHASE,phase,0);
     phase_close(r,now);
     r->phase_seen=phase;
 #ifdef SUNSTONE_RADIO_PROFILE
@@ -324,24 +362,28 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         const unsigned reason=request?2u:t->data&&t->data->state==AIC8800_DATA_REQUEST&&t->credit_until>t->card->host->last_now?1u:
             aic8800_network_tx_depth(&r->session.sockets.network)?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
-        if(!r->timeline.started){
-            radio_timeline_start(&r->timeline,sunstone_deadline_now_us);
-            r->session.transport.timeline=&r->timeline;r->session.sockets.network.timeline=&r->timeline;
+        if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
+            radio_timeline_start(r->timeline,sunstone_deadline_now_us,core_load_ip?core_load_ip:NULL);
+            load_follow(r,0); /* the load from here is the first phase's */
+            r->session.transport.timeline=r->timeline;r->session.sockets.network.timeline=r->timeline;
+        }
 #ifdef SUNSTONE_RADIO_CEILING
+        if(!r->session.sockets.network.ceiling){
             r->session.sockets.network.ceiling=&ceiling;
             if(r->session.transport.data)r->session.transport.data->ceiling=&ceiling;
-#endif
         }
+#endif
         phase_follow(r,blocked);
-        radio_timeline_log(&r->timeline,RADIO_TL_SLEEP,reason,aic8800_network_tx_depth(&r->session.sockets.network));
+        radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,aic8800_network_tx_depth(&r->session.sockets.network));
         const int woke=sunstone_net_wait_owned(&r->session.sockets);
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
-        radio_timeline_log(&r->timeline,RADIO_TL_WAKE,(irq&&irq>=blocked&&irq<=running)|(r->session.sockets.wake_cause&7u)<<1,
+        radio_timeline_log(r->timeline,RADIO_TL_WAKE,(irq&&irq>=blocked&&irq<=running)|(r->session.sockets.wake_cause&7u)<<1,
             r->wake_cause);
         if(r->phase_seen-1u<4u)r->phase_wait[reason]+=running-blocked;
         r->flow.last_wait_reason=(uint8_t)reason;
         if(running-blocked>r->flow.wait_max){r->flow.wait_max=running-blocked;r->flow.wait_reason=(uint8_t)reason;}
         if(irq&&irq>=blocked&&irq<=running){
+            if(!request)aic8800_transport_card_interrupt(&r->session.transport);
             *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
         }else{r->waits.other+=running-blocked;++r->waits.other_wakes;}
         return woke?1:-1;
@@ -795,8 +837,8 @@ static void report_progress(struct board_radio *r)
     a733_radio_report_scan_skips(&r->report,&r->session.wifi.skips);
     /* The timeline is finished once the exchange's phases are over or the radio stops; until then the copy after
      * the last silence may still be filling. */
-    if(r->phase_seen>4u||r->stage==SHUTTING_DOWN||r->stage==DOWN)radio_timeline_finish(&r->timeline);
-    a733_radio_report_timeline(&r->report,&r->timeline);
+    if(r->phase_seen>4u||r->stage==SHUTTING_DOWN||r->stage==DOWN)radio_timeline_finish(r->timeline);
+    a733_radio_report_timeline(&r->report,r->timeline);
     /* Identity is read before the firmware loads; keep the later stage. */
     assoc_update(r);
 }
@@ -1805,7 +1847,7 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
             atomic_store_explicit(&r->data_window,2,memory_order_release);}
         break;}
     case LAN_ACK:atomic_store_explicit(&r->lan_phase,4,memory_order_release);r->lan_origin=now;
-        if(r->timeline.started)r->timeline.stream_origin_us=(uint32_t)(now-r->timeline.origin_us);r->lan_frame=0;r->lan_frame_bytes=LAN_FRAME_BYTES;r->lan_skipped=0;r->lan_step=LAN_STREAM;break;
+        if(r->timeline&&r->timeline->started)r->timeline->stream_origin_us=(uint32_t)(now-r->timeline->origin_us);r->lan_frame=0;r->lan_frame_bytes=LAN_FRAME_BYTES;r->lan_skipped=0;r->lan_step=LAN_STREAM;break;
     case LAN_STREAM:r->lan_frame_bytes+=lan_taken(reply,LAN_FRAME_BYTES-r->lan_frame_bytes);break;
     default: /* the close */
         atomic_store_explicit(&r->lan_phase,5,memory_order_release);

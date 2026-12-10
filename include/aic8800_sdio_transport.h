@@ -52,9 +52,13 @@ struct aic8800_identity_admission {
     uint32_t address, value;
     uint8_t awake, no_outstanding_debug_operations;
 };
-/* The most chip buffers in use at which a data frame may still go (aic8800_sdio_transport.c, data flow control): about
- * the frames one aggregate carries, so the chip can fill an aggregate while a reply waits behind at most that many. */
-#define AIC8800_FRAME_CAP 16u
+/* The most chip buffers in use at which a data frame may still go (aic8800_sdio_transport.c, data flow control): the
+ * frames one A-MPDU carries (the 64-frame block-ack window), so the chip can fill an aggregate while a reply waits behind
+ * at most that many. In the firmware ceiling runs 1796858714874382612-42528839, 1796859109526203886-0eb940be and
+ * 1796859310471302682-8f8cb0ea (docs/designs/network-stack.md, Q) a cap of 16 sent 16,900 frames a second (203 Mbit/s)
+ * with a p99 of 32 ms from a transfer's end to the peer, 64 sent 21,900 (259 Mbit/s) at 22 ms, and no cap 27,900
+ * (335 Mbit/s) at 29 ms: 16 cost a fifth of the send rate against 64 and bought no latency. */
+#define AIC8800_FRAME_CAP 64u
 /* How long a data frame held for buffers waits before the stall probe runs: well beyond any round trip measured on the
  * board (idle ping p50 6 ms, max 40 ms), within which a chip that is sending frees buffers as the peer acknowledges. */
 #define AIC8800_PROBE_AFTER_MS 100u
@@ -90,11 +94,9 @@ struct aic8800_sdio_transport {
      * controller's latch. After a nonempty one the card may still hold its interrupt raised for a further record,
      * and the latch, acknowledged before that read, does not set again: only another status read finds it. */
     uint8_t rx_idle;
-    /* Receive status reads the card's interrupt did not prompt (aic8800_sdio_transport.c, after a data write): rx_read_at
-     * is the host clock of the last status read; unlatched counts the reads made after a data write with no interrupt
-     * latched, those that found records waiting, and the most blocks one found. unlatched_read marks the read in flight
-     * as one. */
-    uint64_t rx_read_at;
+    /* Receive status reads the card's interrupt did not prompt (aic8800_sdio_transport.c, after a data write): unlatched
+     * counts the reads made after a data write with no interrupt latched, those that found records waiting, and the most
+     * blocks one found. unlatched_read marks the read in flight as one. */
     struct { uint32_t reads, found; uint8_t blocks_max; } unlatched;
     uint8_t unlatched_read, rx_status_flags;
     /* The radio's event timeline (radio_timeline.h), when the owner keeps one; NULL logs nothing. */
@@ -260,6 +262,8 @@ int aic8800_transport_finish_security(struct aic8800_sdio_transport *);
  * it advances and must yield when it does not.
  */
 void aic8800_transport_poll(struct aic8800_sdio_transport *);
+/* The owner woke for the radio's interrupt with no request in flight: read the card's interrupt before the pass. */
+void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *);
 /* Sole-owner event planning. Deadlines retain the declared command-credit and
  * IOREADY cadence and settling intervals; a data frame refused for credit waits
  * for a received record or one bus frame time; an empty receive status waits for

@@ -49,12 +49,24 @@ int sunxi_sdio_bind_events(struct sunxi_sdio *h)
 }
 /* The current request's data moves by descriptor DMA. */
 static int dma_request(const struct sunxi_sdio *h){return h->config.dma&&!h->request.pio;}
+/* A request without data ends within the controller's own bound: the command (48 bits), the response timeout that TMOUT
+ * bits 7:0 allow (prepare and retime write 0xff: 255 card clocks) and the response (48 bits), 351 card clocks in all.
+ * Where that is shorter than one interrupt and wake of the owner on the interrupt's core (3.97 us measured,
+ * docs/designs/service-placement.md), from 88.4 MHz of card clock, the owner waits for it in place (sunxi_sdio_poll).
+ * At 200 MHz the bound is 1.8 us and a CMD52 itself about 0.5 us of wire. */
+#define RESPONSE_BOUND_CLOCKS (48u + 255u + 48u)
+#define WAKE_NS 3970u
+static int fast_clock(const struct sunxi_sdio *h)
+{ return (uint64_t)RESPONSE_BOUND_CLOCKS * 1000000000u <= (uint64_t)h->card_hz * WAKE_NS; }
+static int in_place(const struct sunxi_sdio *h) { return !h->request.bytes && fast_clock(h); }
 static uint32_t event_mask(const struct sunxi_sdio *h)
 {
     uint32_t mask=h->sdio_pending?0:SDIO_IRQ;
     if(h->state==SUNXI_SDIO_ACTIVE){
         mask|=ERRORS;
-        if(!h->response_seen)mask|=CMD_DONE;
+        /* A data transfer wakes its owner once, at its end: data-over follows the response, and a missing or failed
+         * response raises an error bit. */
+        if(!h->response_seen&&!h->request.bytes)mask|=CMD_DONE;
         if(h->request.bytes){
             if(!(h->result.interrupts&DATA_OVER))mask|=DATA_OVER;
             if(!dma_request(h)&&h->result.transferred<h->request.bytes)
@@ -113,6 +125,18 @@ static int time_limit(struct sunxi_sdio *h)
     if (h->deadline && now >= h->deadline) { sunxi_sdio_stop(h, SUNXI_SDIO_TIMEOUT); return 0; }
     return 1;
 }
+/* The deadline has not passed and, in a trial, the request has been open less than SUNXI_SDIO_TRIAL_US. */
+static int still_open(struct sunxi_sdio *h)
+{
+    if (!time_limit(h)) return 0;
+    if ((h->state == SUNXI_SDIO_QUEUED || h->state == SUNXI_SDIO_ACTIVE) && h->trial &&
+        h->last_now - h->submitted >= SUNXI_SDIO_TRIAL_US) { (void)trial_end(h, SUNXI_SDIO_TIMEOUT); return 0; }
+    return 1;
+}
+/* While the owner waits in place (fast_clock), the controller's own timeouts end the wait; the clock is read once per
+ * SPIN_READS register reads, so that a controller that ends nothing still stops at the request's deadline without a
+ * clock read beside every register read. */
+#define SPIN_READS 16u
 int sunxi_sdio_init(struct sunxi_sdio *h, const struct sunxi_sdio_config *c)
 {
     if (!a733_span_excl(h, sizeof(*h)) || !a733_span_excl(c, sizeof(*c)) ||
@@ -356,7 +380,7 @@ static void issue_step(struct sunxi_sdio *h)
         if ((h->request.argument & START) && h->timing == SUNXI_SDIO_TUNED && !tuned_write(h, 1)) return;
     }
     /* Preserve persistent SDIO/card interrupt bits; never request auto-CMD12. */
-    uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|CMD_DONE;
+    uint32_t mask=(h->sdio_pending?0:SDIO_IRQ)|ERRORS|(h->request.bytes?0u:CMD_DONE);
     if(h->request.bytes)mask|=DATA_OVER|(dma_request(h)?0u:h->request.argument&START?TX_REQUEST:RX_REQUEST);
     if (!wr(h, RINT, 0xffffu) || (h->events&&!wr(h,IMASK,mask)) || !wr(h, ARG, h->request.argument) ||
         !barrier(h) || !wr(h, CMD, command)) return;
@@ -670,7 +694,17 @@ static void transfer_step(struct sunxi_sdio *h)
         (!(h->result.interrupts & DATA_OVER) || h->result.transferred != h->request.bytes))) return;
     if (!rd(h, STATUS, &status)) return;
     h->result.status = status;
-    if ((h->request.command == 7 || (h->request.bytes && (h->request.argument & START))) && (status & (1u << 9))) return;
+    /* CMD7 and a data write end when the card releases DAT0. At a fast clock that is waited for in place: in run
+     * cd122e86 a data write took 162 us on average from its issue to the owner seeing it end, against about 131 us of
+     * wire for its 8.6 frames at 200 MHz and a wake and an owner pass of about 20 us, so the card rarely holds DAT0 at
+     * data-over, and then briefly. Before, a held DAT0 cost a 50 us observation and a pass. */
+    if (h->request.command == 7 || (h->request.bytes && (h->request.argument & START))) {
+        for (unsigned reads = 1; status & (1u << 9); ++reads) {
+            if (!fast_clock(h) || (!(reads % SPIN_READS) && !still_open(h))) return;
+            if (!rd(h, STATUS, &status)) return;
+            h->result.status = status;
+        }
+    }
     /* Observe late controller errors before accepting a completed transfer. */
     if (!rd(h, RINT, &raw)) return;
     h->result.interrupts |= raw; h->sdio_pending |= (raw & SDIO_IRQ) != 0;
@@ -678,6 +712,17 @@ static void transfer_step(struct sunxi_sdio *h)
     if (!wr(h, RINT, h->result.interrupts & 0xffffu)) return;
     if ((h->request.argument & START) && h->request.bytes && h->timing == SUNXI_SDIO_TUNED && !tuned_write(h, 0)) return;
     h->state = SUNXI_SDIO_DONE;
+}
+/* A request without data at a fast clock (in_place), from its issue to its end in one poll: the raw interrupt bits are
+ * read until the response or an error, a response timeout included, has come, and the transfer step then ends it. */
+static void respond(struct sunxi_sdio *h)
+{
+    for (unsigned reads = 1; h->state == SUNXI_SDIO_ACTIVE; ++reads) {
+        uint32_t raw = 0;
+        if (!h->response_seen && !rd(h, RINT, &raw)) return;
+        if (h->response_seen || (raw & (CMD_DONE | ERRORS))) transfer_step(h);
+        if (h->state == SUNXI_SDIO_ACTIVE && !(reads % SPIN_READS) && !still_open(h)) return;
+    }
 }
 void sunxi_sdio_poll(struct sunxi_sdio *h)
 {
@@ -687,16 +732,14 @@ void sunxi_sdio_poll(struct sunxi_sdio *h)
     enum sunxi_sdio_state state = h->state;
     uint8_t step = h->step, seen = h->response_seen;
     size_t moved = h->result.transferred;
-    if (!time_limit(h)) goto out;
-    if ((h->state == SUNXI_SDIO_QUEUED || h->state == SUNXI_SDIO_ACTIVE) && h->trial &&
-        h->last_now - h->submitted >= SUNXI_SDIO_TRIAL_US) { (void)trial_end(h, SUNXI_SDIO_TIMEOUT); goto out; }
+    if (!still_open(h)) goto out;
     switch (h->state) {
     case SUNXI_SDIO_PREPARING: prepare_step(h); break;
     case SUNXI_SDIO_WIDENING: widen_step(h); break;
     case SUNXI_SDIO_RETIMING: retime_step(h); break;
     case SUNXI_SDIO_QUIESCING: quiesce_step(h); break;
-    case SUNXI_SDIO_QUEUED: issue_step(h); break;
-    case SUNXI_SDIO_ACTIVE: transfer_step(h); break;
+    case SUNXI_SDIO_QUEUED: issue_step(h); if (h->state == SUNXI_SDIO_ACTIVE && in_place(h)) respond(h); break;
+    case SUNXI_SDIO_ACTIVE: if (in_place(h)) respond(h); else transfer_step(h); break;
     case SUNXI_SDIO_READY: {
         uint32_t raw;
         if (rd(h, RINT, &raw)) h->sdio_pending |= (raw & SDIO_IRQ) != 0;
@@ -731,11 +774,20 @@ int sunxi_sdio_ack_irq(struct sunxi_sdio *h)
     if (ok) h->sdio_pending = (raw & SDIO_IRQ) != 0;
     h->entered = 0; return ok;
 }
+static int event_prepare(struct sunxi_sdio *h,uint64_t *until);
+/* One controller call, as a poll is: its time read checks the owner and the deadline once, and the platform may then
+ * admit its register accesses plainly (a733_radio_platform.c host_access). */
 int sunxi_sdio_event_prepare(struct sunxi_sdio *h,uint64_t *until)
 {
     if(!h||!a733_span_excl(until,sizeof(*until))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)until,sizeof(*until))||
        !h->events||h->entered||h->state==SUNXI_SDIO_FAULT)return -1;
+    h->entered=1;
+    const int ready=event_prepare(h,until);
+    h->entered=0;return ready;
+}
+static int event_prepare(struct sunxi_sdio *h,uint64_t *until)
+{
     *until=h->deadline;
     if((h->state==SUNXI_SDIO_QUEUED||h->state==SUNXI_SDIO_ACTIVE)&&h->trial&&
        (!*until||h->submitted+SUNXI_SDIO_TRIAL_US<*until))*until=h->submitted+SUNXI_SDIO_TRIAL_US;

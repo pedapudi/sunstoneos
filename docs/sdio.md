@@ -262,6 +262,45 @@ the value found. The `fifo_threshold` case of `checks/sdio-controller.py` models
 a card that outruns the drain: the 12-block read completes with the threshold
 and fails its CRC without it.
 
+## At a fast clock a register access ends in the poll that issues it
+
+A request without data ends within the controller's own bound: the 48-bit
+command, the response timeout that TMOUT bits 7:0 allow (prepare and retime
+write `0xff`, 255 card clocks) and the 48-bit response, 351 card clocks in all.
+When that is shorter than one interrupt and wake of the owner on the
+interrupt's core, 3.97 us
+([service placement](designs/service-placement.md)), the poll that issues the
+request reads RINT until the response or an error arrives and ends it there.
+That holds from 88.4 MHz of card clock; at the tuned 200 MHz the bound is 1.8 us
+and a CMD52 takes about 0.5 us of wire. A response timeout raises an error bit,
+and the clock is read once every 16 register reads, so a controller that raises
+nothing still stops at the request's deadline. At slower clocks the owner sleeps
+until the response interrupt, as before.
+
+A data transfer keeps the response interrupt masked and wakes its owner once, at
+data-over or an error. A missing or failed response raises an error bit. At a
+fast clock, the poll that sees a write's data-over also waits in place for the
+card to release DAT0. In run `cd122e86` a data write took 162 us on average from
+issue until the owner saw it end, against about 131 us of wire, so the card
+rarely holds DAT0 at data-over, and then only briefly. Before, a held DAT0 cost
+a 50 us observation and another owner pass.
+
+Run `1796859945196202895-83abccf1` measured this against run `cd122e86`, with the
+same image flags and client. In the first current-flow upload a CMD52 took
+5.3 us from issue to the transport seeing it end, against 14.9 us. A transmit
+cycle (count reading, write, status read) took one wake, and the owner's time
+per transfer fell from 501 us to 135 us. Frames per transfer fell from 8.55 to
+1.0 in every phase, though. The frames had been packed while the owner waited
+on these wakes. Without that wait the transport sends each frame as soon as it
+is queued. The chip then sends single-frame PPDUs and holds no queue to
+aggregate, as in the reference upload of
+[radio service stages](designs/radio-service-stages.md), which sent 1.1 MPDUs
+per A-MPDU at one frame per transfer. The uploads fell to 36 and 77 Mbit/s
+(from 78 and 88), and the download to 12 Mbit/s (from 66), with 81 TCP
+retransmissions. The owner's time per frame rose from 59 us to 135 us. A
+transfer needs a batching rule of its own before this can replace the slower
+path.
+
 ## SDIO interrupt acknowledgement belongs to the function owner
 
 The raw SDIO interrupt bit is separate from command completion. Polls retain
@@ -341,7 +380,11 @@ blocks, 14 descriptors) and a 20-byte byte-mode read by descriptor DMA with no
 FIFO access. It checks that the buffer is cleaned before the IDMAC starts and
 invalidated only after the data is in place, that an owner waiting on events
 sleeps until the receive interrupt after data-over, and that unaligned buffers
-are refused. It also covers an IDMAC error and shutdown. On the board, stage 7
+are refused. It also covers an IDMAC error and shutdown. Its `fast` case checks
+that a CMD52 at 25 MHz ends in a later poll and at 200 MHz in the poll that issues
+it, and that a write's response stays masked while its owner waits. It also
+checks that a DAT0 held after data-over is waited for in the same poll, and
+that a request the controller never answers still ends at its deadline. On the board, stage 7
 moved a 4 MiB body by descriptor DMA with no controller fault (entry
 `1796805268294727684-663ac163`).
 

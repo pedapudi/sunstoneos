@@ -26,6 +26,10 @@ static struct {unsigned enabled,pool,queued,received,wedged,asleep,woke;} chip;
 static unsigned wifi_commands;
 /* Function 1 register 2 writes (the host-awake handshake), in order. */
 static uint8_t awake_writes[16];static unsigned awake_count;
+/* The frame cap's cases: a chip 24 buffers above the cap, and the buffers its air frees after a measured hold, a little
+ * more than half the cap so that the next wait falls inside the 10 ms bound. */
+#define CAP_POOL (AIC8800_FRAME_CAP+24u)
+#define DRAINED (AIC8800_FRAME_CAP/2u+AIC8800_FRAME_CAP/16u)
 static unsigned chip_free(void){return chip.wedged?0:chip.pool-chip.queued-chip.received;}
 static int data_write(void *ctx,uint32_t off,uint32_t value)
 {
@@ -243,19 +247,19 @@ static void aggregate_cases(void)
     for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     transport.flow_reference=0;chip.enabled=0;chip.queued=0;
-    /* The frame cap holds data frames, not the frames packed ahead of them. A chip of 40 buffers holds 30 frames it has
-     * received and the host has not yet read, so the count reads 24 in use with 10 free: the cap holds the data frame,
-     * but a TCP acknowledgement packed ahead goes alone, as during a download. */
+    /* The frame cap holds data frames, not the frames packed ahead of them. A chip of CAP_POOL buffers holds 14 more
+     * frames than the cap that it has received and the host has not yet read, so the count reads that many in use with
+     * 10 free: the cap holds the data frame, but a TCP acknowledgement packed ahead goes alone, as during a download. */
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
-    chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=chip.woke=chip.asleep=0;m.card[1][3]=40;
-    pack_frame(0x90,0,m.now+2000);bus_done();assert(transport.credit_pool==40&&aic8800_transport_take_data_result(&transport,&result));
+    chip.enabled=1;chip.pool=CAP_POOL;chip.queued=chip.received=chip.wedged=chip.woke=chip.asleep=0;m.card[1][3]=CAP_POOL;
+    pack_frame(0x90,0,m.now+2000);bus_done();assert(transport.credit_pool==CAP_POOL&&aic8800_transport_take_data_result(&transport,&result));
     idle();chip.queued=0;
     {uint8_t burst[12];cfm(burst,0,0);memset(receive,0,sizeof(receive));memcpy(receive,burst,sizeof(burst));
-     m.card[1][4]=1;chip.received=30;}
+     m.card[1][4]=1;chip.received=AIC8800_FRAME_CAP+14u;}
     const unsigned caps=transport.flow.holds_cap,before=sent_data;
     pack_frame(0x91,0,m.now+2000);pack_frame(0x92,1,m.now+2000);
     for(unsigned i=0;i<1000&&sent_data==before;++i)step();
-    assert(sent_data==before+1&&transfer_frames(first)==1&&first[0]==0x92&&transport.flow.used==30u&&transport.flow.holds_cap==caps);
+    assert(sent_data==before+1&&transfer_frames(first)==1&&first[0]==0x92&&transport.flow.used==AIC8800_FRAME_CAP+14u&&transport.flow.holds_cap==caps);
     chip.enabled=0;chip.queued=chip.received=0;aggregate_case=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
@@ -422,10 +426,9 @@ int main(int argc,char **argv)
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     host.events=0;m.irq_edge=0;m.irq_level=0;m.card[1][3]=3;
     bus_done();assert(sent_data==12&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
-    /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). With the card's interrupt delivered
-     * as an event and the last status read empty, packed frames go back to back with one credit reading each and no
-     * status read while the last read is under RX_READ_AGE_US old (1 ms; 100 ticks while this case runs at 100 ticks per
-     * ms); the last write of the burst is followed by one, and a record that arrives after it raises the latch and is
+    /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). Here every write is followed by
+     * one, since the controller's latch can miss a card interrupt raised during the write: packed frames go with one
+     * credit reading and one status read each, and a record that arrives after the burst raises the latch and is
      * still received. */
     host.events=1;m.allow_irq_ack=1;m.card[1][3]=3;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
@@ -436,7 +439,7 @@ int main(int argc,char **argv)
      for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
      assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
      transport.config.ticks_per_ms=10;
-     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status+1u&&transport.irq_wait);
+     assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status+3u&&transport.irq_wait);
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
      assert(event_owner(record_held,1000)&&transport.trace_status_reads>status+1u);}
     {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
@@ -459,8 +462,8 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     m.irq_level=0;idle();
-    /* The same during an upload, where packed frames keep coming: the record waits behind the writes no longer than
-     * RX_READ_AGE_US (100 ticks here at 100 ticks per ms), not until the last of 40 frames is written. */
+    /* The same during an upload, where packed frames keep coming: the record waits behind one write, not until the
+     * last of 40 frames is written. */
     {const unsigned sent=sent_data;transport.config.ticks_per_ms=100;
      assert(event_owner(waiting_for_interrupt,1000));
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));arrive_on_write=2;
@@ -492,17 +495,18 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     host.events=0;m.irq_edge=0;m.irq_level=0;
-    /* The frame cap. A chip of 40 buffers, read as its capacity at the runtime's first reading, with the air busy (none
-     * leave), and no received rate known: frames go back to back, one reading each, while fewer than AIC8800_FRAME_CAP
-     * buffers are in use. The next frame waits at the cap with 24 buffers still free, well above the reserve, and is read
-     * again one bus frame time later, still held. When the air frees four buffers, with no record or confirmation to say
-     * so, it goes. An air-time cap at an assumed 1 Mbit/s held every frame after the first here. */
+    /* The frame cap. A chip of CAP_POOL buffers (24 more than the cap; the board's reads 127), read as its capacity at
+     * the runtime's first reading, with the air busy (none leave), and no received rate known: frames go back to back,
+     * one reading each, while fewer than AIC8800_FRAME_CAP buffers are in use. The next frame waits at the cap with 24
+     * buffers still free, well above the reserve, and is read again one bus frame time later, still held. When the air
+     * frees four buffers, with no record or confirmation to say so, it goes. An air-time cap at an assumed 1 Mbit/s held
+     * every frame after the first here. */
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
-    data.rx_rate=0;chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=0;m.card[1][3]=40;
+    data.rx_rate=0;chip.enabled=1;chip.pool=CAP_POOL;chip.queued=chip.received=chip.wedged=0;m.card[1][3]=CAP_POOL;
     for(unsigned i=0;i<AIC8800_FRAME_CAP;++i){
         flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
         bus_done();assert(flow_reads==1&&aic8800_transport_take_data_result(&transport,&result));idle();}
-    assert(chip.queued==AIC8800_FRAME_CAP&&transport.credit_pool==40);
+    assert(chip.queued==AIC8800_FRAME_CAP&&transport.credit_pool==CAP_POOL);
     const uint32_t caps=transport.flow.holds_cap,before=sent_data;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     for(unsigned i=0;i<1000&&transport.flow.holds_cap<caps+1u;++i)step();
@@ -511,14 +515,15 @@ int main(int argc,char **argv)
     /* One bus frame time apart (82 ticks), not the reserve's 200 us back-off: the chip has room. */
     assert(flow_read_at-cap_read>=82u&&flow_read_at-cap_read<=90u);
     assert(transport.flow.holds_cap==caps+2u&&transport.flow.reason==2u&&transport.flow.used==AIC8800_FRAME_CAP&&
-        transport.credit_read==40u-AIC8800_FRAME_CAP&&sent_data==before&&data.state==AIC8800_DATA_REQUEST);
+        transport.credit_read==CAP_POOL-AIC8800_FRAME_CAP&&sent_data==before&&data.state==AIC8800_DATA_REQUEST);
     chip.queued-=4;bus_done();
     assert(sent_data==before+1&&transport.flow.used==AIC8800_FRAME_CAP-4u&&aic8800_transport_take_data_result(&transport,&result));
     idle();
     /* The drain measured: 4 buffers freed in the bus frame time after the cap hold. Filled to the cap again, the next
-     * hold reads again when half the cap should have drained at that rate, 8 x 85 / 4 ticks, here bounded by the
-     * vendor's longest back-off step (10 ms, 100 ticks). When the air then frees 9, the next hold waits 8 / 9 of that
-     * interval; a frame for the urgent lane ends that wait at once. */
+     * hold reads again when half the cap should have drained at that rate, half the cap x 85 / 4 ticks, here bounded by
+     * the vendor's longest back-off step (10 ms, 100 ticks). When the air then frees DRAINED, a little more than half
+     * the cap, the next hold waits half the cap / DRAINED of that interval, between one bus frame time and the bound; a
+     * frame for the urgent lane ends that wait at once. */
     assert(transport.drain.freed==4u&&transport.drain.ticks>=82u&&transport.drain.ticks<=90u);
     const uint64_t most=100u;
     for(unsigned round=0;round<2;++round){
@@ -531,9 +536,9 @@ int main(int argc,char **argv)
         const uint64_t expect=want<most?want:most;
         assert(transport.credit_until>=flow_read_at+expect&&transport.credit_until<=flow_read_at+expect+8u);
         if(!round){
-            assert(want>most);chip.queued-=9;
+            assert(want>most);chip.queued-=DRAINED;
             for(unsigned i=0;i<1000&&sent_data==sent;++i)step();
-            assert(sent_data==sent+1&&transport.drain.freed==9u);
+            assert(sent_data==sent+1&&transport.drain.freed==DRAINED);
             bus_done();assert(aic8800_transport_take_data_result(&transport,&result));idle();
             continue;}
         assert(want<most&&want>=82u);
@@ -546,20 +551,20 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<1000&&data.state!=AIC8800_DATA_DONE;++i)step();
         assert(sent_data==sent+2&&aic8800_transport_take_data_result(&transport,&result));idle();
     }
-    /* A count above the capacity counts as none in use. Once the chip has read 60 and its frames have gone, it reads
-     * 40 again with the air idle: the next frame goes. The largest count ever seen, kept as the capacity, would count
-     * 20 in use for good and hold every later frame at the cap. */
-    chip.enabled=0;m.card[1][3]=60;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    /* A count above the capacity counts as none in use. Once the chip has read 20 above its capacity and its frames
+     * have gone, it reads its capacity again with the air idle: the next frame goes. The largest count ever seen, kept
+     * as the capacity, would count 20 in use for good and hold every later frame at the cap. */
+    chip.enabled=0;m.card[1][3]=CAP_POOL+20u;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     bus_done();assert(transport.flow.used==0&&aic8800_transport_take_data_result(&transport,&result));idle();
-    m.card[1][3]=40;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-    bus_done();assert(flow_reads==1&&transport.credit_pool==40&&aic8800_transport_take_data_result(&transport,&result));idle();
+    m.card[1][3]=CAP_POOL;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
+    bus_done();assert(flow_reads==1&&transport.credit_pool==CAP_POOL&&aic8800_transport_take_data_result(&transport,&result));idle();
     chip.enabled=0;chip.queued=0;m.now+=2000;
     /* Power control as the vendor runs it. The runtime starts with the chip allowed to sleep, so the first frame is
      * preceded by the wake request 0x11 to function 1 register 2 and reads of it until bit 0 clears. 30 ms after the
      * last bus transfer, with nothing to send and nothing waiting, the owner's timer lets the chip sleep (0x02); the
      * next frame wakes it again, and so does a received record, after it is handled. */
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
-    chip.enabled=1;chip.pool=40;chip.queued=chip.received=chip.wedged=chip.asleep=0;chip.woke=1;m.card[1][3]=40;
+    chip.enabled=1;chip.pool=CAP_POOL;chip.queued=chip.received=chip.wedged=chip.asleep=0;chip.woke=1;m.card[1][3]=CAP_POOL;
     awake_count=0;assert(transport.power.asleep);
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));bus_done();
     assert(aic8800_transport_take_data_result(&transport,&result));idle();
@@ -584,30 +589,30 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<100&&transport.power.asleep;++i)step();
     assert(!transport.power.asleep&&awake_count==5&&awake_writes[4]==0x11&&transport.power.wakes==3);
     chip.enabled=0;chip.woke=0;m.now+=2000;
-    /* The reference flow control (flow_reference, as at run 2ce0ccea): with the same 16 frames in the chip and 24
+    /* The reference flow control (flow_reference, as at run 2ce0ccea): with the cap's frames in the chip and 24
      * buffers free, the frame goes, since only the reserve holds a frame, and with no hold no stall probe runs. */
-    chip.enabled=1;chip.pool=40;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=chip.asleep=0;
+    chip.enabled=1;chip.pool=CAP_POOL;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=chip.asleep=0;
     transport.flow_reference=1;
     {const unsigned before=sent_data;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
      bus_done();assert(sent_data==before+1&&!transport.probe.stage&&aic8800_transport_take_data_result(&transport,&result)&&
         !result.expired);}
     transport.flow_reference=0;idle();chip.enabled=0;chip.queued=0;m.now+=2000;
-    /* The stall probe, as on the board in run c0eb811d: an asleep chip holds the 16 frames the cap allows, with 24
+    /* The stall probe, as on the board in run c0eb811d: an asleep chip holds the frames the cap allows, with 24
      * buffers free, sends none and delivers nothing. After AIC8800_PROBE_AFTER_MS of the next frame's hold the transport
      * reads function 1 registers 1 to 4, writes the wake request 0x11 to register 2, reads it until bit 0 clears, reads
      * 1 to 4 again and asks the firmware for the access point's station statistics (MM_GET_STA_INFO_REQ with its station
      * index). Here the chip wakes on the request and sends its frames, the firmware answers with a transmit rate and
      * failure count, which the worker keeps, the link stays up and the frame goes. The probe starts at the first reading after the wait, at
      * most one bus frame time (82 ticks here) later, and its own reads take a few ticks more. */
-    chip.enabled=1;chip.pool=40;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=0;chip.asleep=1;
+    chip.enabled=1;chip.pool=CAP_POOL;chip.queued=AIC8800_FRAME_CAP;chip.received=chip.wedged=chip.woke=0;chip.asleep=1;
     m.card[1][1]=m.card[1][2]=m.card[1][4]=0;
     const unsigned probe_sent=sent_data,probe_commands=wifi_commands;const uint64_t probe_start=m.now;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+3000));
     for(unsigned i=0;i<20000&&transport.probe.stage!=4u;++i)step();
     assert(transport.probe.stage==4u&&transport.probe.flags==3u&&transport.probe.wake_reads==1u&&sent_data==probe_sent&&
         m.now-probe_start>=AIC8800_PROBE_AFTER_MS*10u&&m.now-probe_start<AIC8800_PROBE_AFTER_MS*10u+200u);
-    assert(!transport.probe.before[0]&&!transport.probe.before[1]&&transport.probe.before[2]==40u-AIC8800_FRAME_CAP&&
-        transport.probe.after[0]==0x10&&transport.probe.after[1]==0x10&&transport.probe.after[2]==40);
+    assert(!transport.probe.before[0]&&!transport.probe.before[1]&&transport.probe.before[2]==CAP_POOL-AIC8800_FRAME_CAP&&
+        transport.probe.after[0]==0x10&&transport.probe.after[1]==0x10&&transport.probe.after[2]==CAP_POOL);
     for(unsigned i=0;i<1000&&wifi.state!=AIC8800_WIFI_WAITING;++i)step();
     assert(wifi.state==AIC8800_WIFI_WAITING&&wifi_commands==probe_commands+1&&!wifi.probe_answered&&sent_data==probe_sent);
     assert(wifi.expected_cfm==0x76&&wifi.request[16]==wifi.ap_index&&transport.probe.answer==1u);

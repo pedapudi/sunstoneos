@@ -48,10 +48,6 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
  * both one bus frame time apart took 29% of the bus time during the uploads. A received record also ends the
  * wait, because a peer's reply (a TCP acknowledgement, say) follows frames the chip has sent. */
 #define DATA_RESERVE 2u
-/* The longest a received record waits behind a stream of data writes for a status read the card's interrupt did not
- * prompt (TX, after a data write): 1 ms, a tenth of the board's idle round trip (ping p50 4 to 6 ms) and far below a
- * ping's target under load, for about one register read per millisecond while data flows. */
-#define RX_READ_AGE_US 1000u
 /* The stall probe, after the vendor's host-awake handshake (aicwf_sdio.c aicwf_sdiov3_func_init and aicwf_sdio_wakeup,
  * with CONFIG_SDIO_PWRCTRL as its Makefile sets it). For the D80 the host writes 0x11 to function 1 register 2 to wake
  * the chip and reads register 2 until bit 0 clears, at most 50 reads 200 us apart; register 1 bit 4 then shows the
@@ -504,7 +500,9 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
 {
     struct sunxi_sdio_request r = {0};
     uint64_t deadline;
-    if(t->irq_wait&&t->card->host->sdio_pending){t->irq_wait=0;t->wait_until=0;}
+    /* The card has raised its interrupt since a status read found nothing and the transport waited for it. */
+    const int announced=t->irq_wait&&t->card->host->sdio_pending;
+    if(announced){t->irq_wait=0;t->wait_until=0;}
     if (now < t->wait_until) return 1;
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->card->host->events&&t->runtime&&t->phase==RX_STATUS&&event_actions(t))t->phase=RUNTIME_STEP;
@@ -579,6 +577,13 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                 t->tx_bytes=sizeof(t->security->request);
                 memcpy(t->tx,t->security->request,t->tx_bytes);
                 t->security_tx=1;t->phase=CREDIT;
+            } else if(announced) {
+                /* A read goes before a write when the card has announced records: they hold buffers that the next
+                 * credit reading would count as taken, and its frames (a peer's acknowledgements among them) need not
+                 * wait behind an aggregate. Only an interrupt the transport was waiting for counts, so neither a
+                 * stream of received aggregates nor an interrupt the card holds raised keeps queued frames back; the
+                 * status read after each write finds those. */
+                t->phase = RX_STATUS;
             } else if(t->data && t->data->state == AIC8800_DATA_REQUEST &&
                       (!(t->credit_until>now) || aic8800_data_ahead(t->data))) {
                 /* The reading decides how many of the packed frames go (CREDIT); the data worker then lends
@@ -790,7 +795,8 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             } else {
                 /* At the cap, read again when the measured drain has freed half the cap, so the transfer that follows
                  * carries that many frames while the other half keeps the air busy: refilling takes one reading and
-                 * one write, tens of microseconds, against the 1.3 ms the air takes for 8 frames at 74 Mbit/s. At 200
+                 * one write, tens of microseconds, against the 1.4 ms the air takes for half a cap of 64 at 21,900
+                 * frames a second. At 200
                  * MHz a bus frame time is 15 us, and re-reading that often in run 1796848337953452091-81247584 held
                  * frames at the cap 4,969 times in its upload, sent one frame per transfer as each buffer came free,
                  * and spent the owner's time on readings. Without a measurement yet, one bus frame time; at most the
@@ -840,22 +846,14 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
          * it, on its own path beside the transmit thread. Here one owner does both, and the controller's latch may
          * miss a card interrupt raised while a write holds the data lines: the card then keeps its interrupt raised,
          * and the latch does not set again while it does. With nothing else to read the status, received records
-         * (a peer's TCP acknowledgements, a ping) would wait until the transmit queue empties and a timer runs. So
-         * after a data write the status is read unless the card's interrupt is delivered as an event, the last read
-         * found nothing waiting (rx_idle), no interrupt has been latched since, more data frames are packed, and the
-         * last read is less than RX_READ_AGE_US old: received records wait at most that long behind a stream of
-         * writes, and the last write of a burst is always followed by a read. Without the read after a write, ping
-         * p99 under upload rose from 124 ms (run 7df5e6bb) to 205 and 440 ms, and run 8da576ba went 230 ms without
-         * receiving. A command still reads the status for its confirmation. */
-        if(data&&t->card->host->events&&t->rx_idle&&!t->card->host->sdio_pending&&
-            t->data->state==AIC8800_DATA_REQUEST&&now-t->rx_read_at<us_ticks(t,RX_READ_AGE_US)){
-            t->irq_wait=1;t->wait_until=0;t->phase=RUNTIME_STEP;}
-        else{
-            t->unlatched_read=(uint8_t)(data&&t->rx_idle&&!t->card->host->sdio_pending);
-            t->irq_wait=0;t->phase = RX_STATUS;}
+         * (a peer's TCP acknowledgements, a ping) would wait until the transmit queue empties and a timer runs: run
+         * 8da576ba went 230 ms without receiving, with ping p99 under upload at 440 ms. So every write is followed by
+         * a status read, which at a fast clock the controller ends in place (sunxi_sdio_poll) within the same pass. */
+        t->unlatched_read=(uint8_t)(data&&t->rx_idle&&!t->card->host->sdio_pending);
+        t->irq_wait=0;t->phase = RX_STATUS;
         break;}
     case RX_STATUS:
-        t->raw_rx_status = value; trace_count(&t->trace_status_reads); t->rx_read_at = now;
+        t->raw_rx_status = value; trace_count(&t->trace_status_reads);
         radio_timeline_log(t->timeline,RADIO_TL_RX_STATUS,value,t->rx_status_flags);
         if (t->unlatched_read) {
             t->unlatched_read = 0;
@@ -1053,6 +1051,21 @@ static void parse(struct aic8800_sdio_transport *t, uint64_t now)
         t->unrelated = r; t->held = 1;
     } else fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR);
 }
+/* The host has ended the pending request: take its result and act on it. 0 when the transport failed. */
+static int finish_request(struct aic8800_sdio_transport *t, uint64_t *now)
+{
+    A733_PROFILE_FINISHED();
+    if (!sunxi_sdio_take_result(t->card->host, &t->last_result)) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); return 0; }
+    t->pending = 0;
+    if (!observe(t, now)) return 0;
+    A733_PROFILE_BEGIN(completion);
+    completed(t, *now);
+    A733_PROFILE_END(A733_PROFILE_COMPLETED, completion);
+    if(t->state!=AIC8800_TRANSPORT_FAULT&&t->card->host->request.command==53&&
+        t->last_result.error==SUNXI_SDIO_NO_ERROR&&t->last_result.transferred&&
+        t->completed_transfers!=UINT64_MAX)++t->completed_transfers;
+    return 1;
+}
 static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
 {
     uint64_t now;
@@ -1078,35 +1091,33 @@ static void poll_receive(struct aic8800_sdio_transport *t,const void *owner)
         if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
         if (t->card->host->state != SUNXI_SDIO_DONE) goto post;
         A733_PROFILE_END(A733_PROFILE_HOST_DONE, host_poll);
-        A733_PROFILE_FINISHED();
-        if (!sunxi_sdio_take_result(t->card->host, &t->last_result)) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
-        t->pending = 0;
-        if (!observe(t, &now)) goto out;
-        A733_PROFILE_BEGIN(completion);
-        completed(t, now);
-        A733_PROFILE_END(A733_PROFILE_COMPLETED, completion);
-        if(t->state!=AIC8800_TRANSPORT_FAULT&&t->card->host->request.command==53&&
-            t->last_result.error==SUNXI_SDIO_NO_ERROR&&t->last_result.transferred&&
-            t->completed_transfers!=UINT64_MAX)++t->completed_transfers;
+        if (!finish_request(t, &now)) goto out;
         /* Parsing a newly received aggregate starts on the next worker call. */
         if (t->phase == PARSE) goto post;
     }
-    if (t->state == AIC8800_TRANSPORT_SETUP || t->state == AIC8800_TRANSPORT_IDENTITY ||
-        t->state == AIC8800_TRANSPORT_FIRMWARE || t->state == AIC8800_TRANSPORT_RUNTIME) {
-        if (t->phase == PARSE) parse(t, now);
-        else {
-            A733_PROFILE_BEGIN(admission);
-            if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
-            A733_PROFILE_END(A733_PROFILE_ADMIT, admission);
-            /* Issue the request now rather than on the next call: each call costs the owner a whole service step
-             * (about 12 us in run 1796847385247123140-45917259), and a CMD53 write took four of them. */
-            if (t->pending && t->state != AIC8800_TRANSPORT_FAULT) {
-                A733_PROFILE_BEGIN(issue);
-                sunxi_sdio_poll(t->card->host);
-                A733_PROFILE_END(A733_PROFILE_HOST_POLL, issue);
-                if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
-            }
-        }
+    /* Issue the request now rather than on the next call: each call costs the owner a whole service step (about 12 us
+     * in run 1796847385247123140-45917259), and a CMD53 write took four of them. A request the controller ended in
+     * the poll that issued it (a register access at a fast clock, sunxi_sdio_poll) is acted on at once and the next
+     * is admitted, so the register accesses of one bus cycle (a credit reading, the status read after a transfer, the
+     * receive length) cost no service steps and no wakes. A CMD53 ends the call: the controller's interrupt ends it. */
+    for (int chained = 0, stepped = 0; t->state == AIC8800_TRANSPORT_SETUP || t->state == AIC8800_TRANSPORT_IDENTITY ||
+        t->state == AIC8800_TRANSPORT_FIRMWARE || t->state == AIC8800_TRANSPORT_RUNTIME; chained = 1) {
+        if (t->phase == PARSE) { if (!chained) parse(t, now); break; }
+        const uint8_t before = t->phase;
+        A733_PROFILE_BEGIN(admission);
+        if (!admit(t, now)) fail(t, AIC8800_TRANSPORT_HOST_ERROR);
+        A733_PROFILE_END(A733_PROFILE_ADMIT, admission);
+        if (t->state == AIC8800_TRANSPORT_FAULT) break;
+        /* Within a chain, one admission that only chose the next step (RUNTIME_STEP to CREDIT, say) is followed by
+         * the admission of that step; one that waits, or a second choice in a row, ends the chain. */
+        if (!t->pending) { if (chained && !stepped && t->phase != before) { stepped = 1; continue; } break; }
+        stepped = 0;
+        A733_PROFILE_BEGIN(issue);
+        sunxi_sdio_poll(t->card->host);
+        A733_PROFILE_END(A733_PROFILE_HOST_POLL, issue);
+        if (t->card->host->state == SUNXI_SDIO_FAULT) { fail(t, AIC8800_TRANSPORT_HOST_ERROR); goto out; }
+        if (t->card->host->state != SUNXI_SDIO_DONE) break;
+        if (!finish_request(t, &now)) goto out;
     }
 post:
     if (t->state != AIC8800_TRANSPORT_FAULT) (void)observe(t, &now);
@@ -1137,6 +1148,11 @@ static int consume_receive(struct aic8800_sdio_transport *t,const void *owner)
 }
 
 void aic8800_transport_poll(struct aic8800_sdio_transport *t){poll_receive(t,NULL);}
+void aic8800_transport_card_interrupt(struct aic8800_sdio_transport *t)
+{
+    if (t && t->initialized && !t->pending && t->card->host->events && !t->card->host->sdio_pending &&
+        t->card->host->state == SUNXI_SDIO_READY) sunxi_sdio_poll(t->card->host);
+}
 int aic8800_transport_consume(struct aic8800_sdio_transport *t){return consume_receive(t,NULL);}
 void aic8800_transport_poll_receive(struct aic8800_sdio_transport *t,const void *owner)
 {if(owner)poll_receive(t,owner);}
