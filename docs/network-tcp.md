@@ -159,11 +159,11 @@ partner, with no privilege and no user namespace:
 - QEMU's `-netdev dgram` backend carries each Ethernet frame of the guest's virtio-net as one UDP datagram on the
   loopback interface. `checks/net-tcp-linux.c` answers ARP, builds IPv4 headers, and runs the TCP in the same loop as
   the network task: take every waiting frame as one batch, run timers, pull output.
-- The guest is Ubuntu's `linux-image-unsigned-7.0.0-44-generic` 7.0.0-44.44 for amd64, from
-  `http://us.archive.ubuntu.com/ubuntu/pool/main/l/linux/linux-image-unsigned-7.0.0-44-generic_7.0.0-44.44_amd64.deb`
-  (SHA-256 `14f76a15ade308c767be79bf2833f0a4a9460b5e4fc077cee18ac99902ee06d5`), fetched with `apt-get download` and
-  unpacked with `dpkg-deb -x` into `~/.cache/sunstoneos/sources/linux-guest/`. The check refuses a kernel whose SHA-256
-  is not `25cc1d3b4f9c91958a6f35ae3ddf05f640990c08c489f3eea7f661061ef59719`.
+- The guest is Ubuntu's `linux-image-unsigned-7.0.0-44-generic` 7.0.0-44.44 for amd64, pinned in
+  `sources.lock.json` as `linux-guest-kernel`: the package's Launchpad URL and SHA-256, and the SHA-256 of the kernel
+  image inside it. `python3 tools/fetch-sources.py linux-guest-kernel` downloads the package and writes the kernel
+  image to `~/.cache/sunstoneos/sources/linux-guest/extract/boot/`. The check refuses a kernel that differs from the
+  pin.
 - The guest's initramfs holds the host's static BusyBox and `checks/net-tcp-linux-peer.c`, built static. The peer
   serves four commands on port 5001 and prints the kernel's `TCP_INFO` for each connection.
 

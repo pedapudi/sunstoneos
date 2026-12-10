@@ -48,6 +48,21 @@ def main():
     lock["tree"] = {"url": (upstream / "tree.tar.gz").as_uri(), "archive": "tree.tar.gz",
                     "directory": "tree-1", "sha256": digest(buffer.getvalue()),
                     "files": {path: digest(files[path]) for path in ("src/a.c", "src/a.h")}}
+    # A Debian package: an ar archive whose data.tar holds the pinned file.
+    kernel = b"kernel image\n"
+    data_tar = io.BytesIO()
+    with tarfile.open(fileobj=data_tar, mode="w") as bundle:
+        member = tarfile.TarInfo("./boot/vmlinuz")
+        member.size = len(kernel)
+        bundle.addfile(member, io.BytesIO(kernel))
+    deb = b"!<arch>\n"
+    for name, data in (("debian-binary", b"2.0\n"), ("control.tar", b""), ("data.tar", data_tar.getvalue())):
+        deb += f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode() + data + b"\n" * (len(data) & 1)
+    (upstream / "k.deb").write_bytes(deb)
+    lock["deb"] = {"url": (upstream / "k.deb").as_uri(), "archive": "deb/k.deb", "sha256": digest(deb),
+                   "extract": "deb/extract", "artifacts": {"vmlinuz": {"path": "boot/vmlinuz", "sha256": digest(kernel)}}}
+    lock["bad-deb"] = dict(lock["deb"], extract="bad-deb/extract",
+                           artifacts={"vmlinuz": {"path": "boot/vmlinuz", "sha256": "0" * 64}})
     lock["bad"] = {"url": (upstream / "x.c").as_uri(), "archive": "bad/x.c", "sha256": "0" * 64}
     (tree / "sources.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
 
@@ -106,6 +121,14 @@ def main():
     result = fetch("tree", extra=("--verify", str(directory)))
     assert result.returncode == 0, result
     assert result.stdout.split() == [str(directory / path) for path in lock["tree"]["files"]], result
+
+    # A package's pinned file is extracted and verified; a different file is refused and not written.
+    result = fetch("deb")
+    assert result.returncode == 0 and result.stdout.strip() == str(cache / "deb/extract/boot/vmlinuz"), result
+    assert (cache / "deb/extract/boot/vmlinuz").read_bytes() == kernel
+    result = fetch("bad-deb")
+    assert result.returncode != 0 and "Hash mismatch" in result.stderr, result
+    assert not (cache / "bad-deb/extract/boot/vmlinuz").exists()
 
     # Unpinned files may differ; only the compiled files are pinned.
     (directory / "README").write_bytes(b"local note\n")

@@ -2942,5 +2942,28 @@
       "private_include/protocol_prv.h": "267544454d7a807093494254fa9219cfab80169d17b58ead42db2599111896d1",
       "private_include/slip.h": "ca5b7d2f90a23c3908eefb0399eca5a7abfd5beaa3fbfc61e29ccbc969e4a5c5"
     }
+  },
+  "lwip": {
+    "revision": "af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75",
+    "version": "2.2.2 development",
+    "url": "https://codeload.github.com/lwip-tcpip/lwip/tar.gz/af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75",
+    "archive": "lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75.tar.gz",
+    "directory": "lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75",
+    "sha256": "677b9da3abb4f47f1359ccaa87d5b90c2bf1906ae077f8bc693b062b06b53ee4",
+    "license": "BSD-3-Clause"
+  },
+  "linux-guest-kernel": {
+    "version": "7.0.0-44.44",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/linux-image-unsigned-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+    "archive": "linux-guest/linux-image-unsigned-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+    "sha256": "14f76a15ade308c767be79bf2833f0a4a9460b5e4fc077cee18ac99902ee06d5",
+    "license": "GPL-2.0",
+    "extract": "linux-guest/extract",
+    "artifacts": {
+      "vmlinuz": {
+        "path": "boot/vmlinuz-7.0.0-44-generic",
+        "sha256": "25cc1d3b4f9c91958a6f35ae3ddf05f640990c08c489f3eea7f661061ef59719"
+      }
+    }
   }
 }

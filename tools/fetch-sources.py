@@ -2,6 +2,7 @@
 """Fetch pinned source archives into the local development cache."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,41 @@ def extract(source, archive, directory, stamp):
         shutil.rmtree(staging, ignore_errors=True)
 
 
+def deb_members(archive):
+    """The members of a Debian package, an ar archive: name to bytes."""
+    data = Path(archive).read_bytes()
+    if data[:8] != b"!<arch>\n":
+        raise SystemExit(f"{archive} is not an ar archive")
+    members, offset = {}, 8
+    while offset + 60 <= len(data):
+        header = data[offset:offset + 60]
+        name, size = header[:16].decode().strip().rstrip("/"), int(header[48:58])
+        members[name] = data[offset + 60:offset + 60 + size]
+        offset += 60 + size + (size & 1)
+    return members
+
+
+def extract_artifacts(name, source, archive):
+    """Write each pinned file of a Debian package's data archive under the entry's extract directory."""
+    directory = args.cache / source["extract"]
+    pending = {k: v for k, v in source["artifacts"].items()
+               if not (directory / v["path"]).is_file() or digest(directory / v["path"]) != v["sha256"]}
+    if pending:
+        payload = next(v for k, v in deb_members(archive).items() if k.startswith("data.tar"))
+        with tarfile.open(fileobj=io.BytesIO(payload)) as bundle:
+            for item in pending.values():
+                content = bundle.extractfile("./" + item["path"]).read()
+                if hashlib.sha256(content).hexdigest() != item["sha256"]:
+                    raise SystemExit(f"Hash mismatch: {name} {item['path']}")
+                target = directory / item["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                temporary = target.with_name(f"{target.name}.{os.getpid()}.extract")
+                temporary.write_bytes(content)
+                temporary.replace(target)
+    for item in source["artifacts"].values():
+        print(directory / item["path"])
+
+
 if args.verify:
     if len(args.names) != 1 or "files" not in manifest[args.names[0]]:
         parser.error("--verify takes one source name whose lock entry pins files")
@@ -81,7 +117,9 @@ for name in args.names:
             temporary.unlink(missing_ok=True)
     if digest(archive) != source["sha256"]:
         raise SystemExit(f"Cached archive hash mismatch: {archive}")
-    if "directory" in source:
+    if "extract" in source:
+        extract_artifacts(name, source, archive)
+    elif "directory" in source:
         directory = args.cache / source["directory"]
         stamp = directory.with_name(directory.name + ".sha256")
         if not (directory.is_dir() and stamp.is_file()

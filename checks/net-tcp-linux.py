@@ -2,13 +2,14 @@
 """Check the SunstoneOS TCP against Linux's TCP: a stock Linux kernel boots in QEMU, and the host runs the TCP of
 network/tcp as the guest's only link partner over QEMU's "-netdev dgram" backend, which needs no privilege.
 
-The guest kernel is Ubuntu's linux-image-unsigned-7.0.0-44-generic, extracted from its package (docs/network-tcp.md
-gives its source and digests). The runs are an upload, a download, a connection Linux opens to us, and an echo, once on
+The guest kernel is Ubuntu's linux-image-unsigned-7.0.0-44-generic, pinned in sources.lock.json as linux-guest-kernel
+and unpacked by `tools/fetch-sources.py linux-guest-kernel`. The runs are an upload, a download, a connection Linux opens to us, and an echo, once on
 a clean link and once with 1% of frames dropped and 1% delayed by 1 to 3 ms in each direction."""
 import argparse
 import gzip
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -23,7 +24,8 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--kernel', '{cache}/sources/linux-guest/extract/boot/vmlinuz-7.0.0-44-generic', '--output', '{output}']]
-KERNEL_SHA256 = '25cc1d3b4f9c91958a6f35ae3ddf05f640990c08c489f3eea7f661061ef59719'
+KERNEL_SHA256 = json.loads((Path(__file__).resolve().parents[1] / 'sources.lock.json').read_text())[
+    'linux-guest-kernel']['artifacts']['vmlinuz']['sha256']
 SOURCES = ['network/tcp/tcp.c', 'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c',
            'network/tcp/tcp_cc.c']
 CHECK_INPUTS = ['network/tcp', 'checks/net-tcp-linux.c', 'checks/net-tcp-linux-peer.c']
@@ -62,7 +64,7 @@ def main():
     parser.add_argument('--mib', default='16', help='MiB per upload and download')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    assert hashlib.sha256(args.kernel.read_bytes()).hexdigest() == KERNEL_SHA256, 'unexpected guest kernel'
+    assert hashlib.sha256(args.kernel.read_bytes()).hexdigest() == KERNEL_SHA256, 'the guest kernel differs from its pin in sources.lock.json'
     peer = args.output / 'peer'
     subprocess.run([str(harness.CLANG), '-std=c11', '-O2', '-static', '-Wall', '-Wextra', '-Werror',
                     str(ROOT / 'checks/net-tcp-linux-peer.c'), '-o', str(peer)], check=True)
