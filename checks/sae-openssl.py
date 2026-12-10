@@ -58,9 +58,11 @@ def host_library(tree, out, cc):
     subprocess.run(["rm", "-rf", str(build / "tree")], check=True)
     (build / "tree").mkdir()
     (build / "sunstone.conf").write_text(conf)
+    make = ["make", "-j" + os.environ.get("SUNSTONE_OPENSSL_JOBS", "4")]
+    # Generate pinned headers before compiling objects that include them.
     commands = [["perl", str(tree / "Configure"), f"--config={build / 'sunstone.conf'}", name, f"CC={cc}",
                  f"CFLAGS={cflags}"] + options,
-                ["make", "-j" + os.environ.get("SUNSTONE_OPENSSL_JOBS", "4"), "build_generated", "libcrypto.a"]]
+                make + ["build_generated"], make + ["libcrypto.a"]]
     log = []
     for cmd in commands:
         run = subprocess.run(cmd, cwd=build / "tree", capture_output=True, text=True)

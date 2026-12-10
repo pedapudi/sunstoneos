@@ -38,6 +38,7 @@ EXTENTS = abi.abi_enum('include/sunstone_session.h', 'SS_EXTENT_')
 THERMAL, AUDIO, NPU, CPU_GRANT, JPEG, USB_MEMORY, INPUTS, DMA, OUTPUTS, RUN_FACT = (EXTENTS[n] for n in (
     'THERMAL', 'AUDIO', 'NPU', 'CPU_GRANT', 'JPEG', 'USB_MEMORY', 'INPUTS', 'DMA', 'OUTPUTS', 'RUN'))
 LARGE = EXTENTS['LARGE']     # struct ss_large_region per large region (tools/sunstone_abi.py large_records)
+TIME = EXTENTS['TIME']       # struct ss_time_server_fact: the time client's declared server
 RECORDS = {EXTENTS[extent[len('SS_EXTENT_'):]]: {'grant': grant, 'bytes': abi.c_constant(size),
                                                   'magic': abi.c_constant(magic), 'version': abi.c_constant(version)}
            for grant, extent, _field, size, magic, version, _need in abi.os_service_rows('OS_RECORD_ROWS')}
@@ -234,6 +235,14 @@ def session_decode(raw, identity=None, admit=False):
         require(len(value)==856 and value[:PREFIX_BYTES]==raw[:PREFIX_BYTES], 'JPEG extent prefix differs.')
         require(struct.unpack_from('<3Q',value,PREFIX_BYTES)==(0x415337334a504132,4,856), 'Invalid camera JPEG extent header.')
         require(not any(value[768:832]), 'Camera JPEG extent must not fabricate fixture or reference identity.')
+    if TIME in extents:
+        # apps/os/session.c time_server_valid: a unicast address, a port, zero padding, and the radio granted.
+        value = extents[TIME]
+        require(len(value) == 8, 'Invalid time server extent size.')
+        address, (port, reserved) = value[:4], struct.unpack_from('<HH', value, 4)
+        require(port and not reserved and any(address) and address != b'\xff' * 4 and address[0] != 127 and
+                not 224 <= address[0] <= 239, 'The time server extent names no unicast address and port.')
+        require(devices & abi.DEVICES['radio'], 'A time server extent needs the radio device.')
     if identity is not None:
         require(digest.hex() == identity, 'Session image identity differs from the image build ID.')
     run = None
