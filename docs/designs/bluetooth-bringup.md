@@ -117,12 +117,15 @@ configures coexistence.
 
 ## The Bluetooth service is the module's second client on the radio owner
 
-The AIC8800 module has one owner, the radio owner task. An image selects the
-Bluetooth service with the build option `SUNSTONE_A733_OS_BLUETOOTH`, as an image
-selects the NPU client; the session's radio device then starts it, and the
-session format needs no new device bit. The headset service also drives UART1,
-so an image holds one of the two. The Bluetooth service (`apps/os/bluetooth.c`)
-runs on the radio owner task as the module's second client:
+The AIC8800 module has one owner, the radio owner task. Every radio station
+image (`SUNSTONE_A733_OS_RADIO_SCAN`) links the Bluetooth service, and a session
+starts it when the application declares the bluetooth device
+(`SS_DEVICE_BLUETOOTH`, bit 13, `--device bluetooth`), which needs the radio
+device. The headset service also drives UART1, so the session admission grants
+the bluetooth device or the headset, never both (`apps/os/session.c`), and the
+UART1 interrupt goes to whichever the session granted
+(`apps/os/image-tables.c`). The Bluetooth service (`apps/os/bluetooth.c`) runs
+on the radio owner task as the module's second client:
 
 1. It waits until the radio session reports firmware start confirmation with
    the Bluetooth patch applied. The Wi-Fi stages continue independently.

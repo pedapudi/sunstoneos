@@ -156,8 +156,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler -Wl,--wrap=xCalculateSleepTime)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
   # The Bluetooth controller service runs on the radio station's owner (apps/os/bluetooth.c).
-  if(NOT SUNSTONE_A733_OS_BLUETOOTH)
-    message(FATAL_ERROR "bluetooth-check needs SUNSTONE_A733_OS_BLUETOOTH=ON")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "bluetooth-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
   endif()
   add_sunstone_application(bluetooth-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c")

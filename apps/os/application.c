@@ -321,8 +321,6 @@ void os_wifi_credential_poll(void)
 {if((os_application_finished()||!board_live(NULL))&&!os_wifi_credential_wiped())os_wifi_credential_wipe();}
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
 void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_status){0};}
-#endif
-#ifndef SUNSTONE_A733_OS_BLUETOOTH
 int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
 #endif
 int ss_clock_ready(void)

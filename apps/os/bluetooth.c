@@ -1,5 +1,5 @@
-/* Bluetooth controller service, linked into an image built with SUNSTONE_A733_OS_BLUETOOTH and started when the session
- * grants the radio (docs/designs/bluetooth-bringup.md). The AIC8800D80's
+/* Bluetooth controller service, linked into every radio station image and started when the session grants the bluetooth
+ * device, which needs the radio device (docs/designs/bluetooth-bringup.md). The AIC8800D80's
  * Bluetooth controller is reached over UART1 with H4 framing at 1,500,000 baud and RTS/CTS; the radio's SDIO firmware
  * load already configured it (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
  * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
@@ -126,7 +126,8 @@ static int uart_write(void *c,uintptr_t a,uint32_t v){(void)c;wr(a,v);return 1;}
 static int uart_now(void *c,uint64_t *t){(void)c;*t=now_us();return 1;}
 static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 /* The image selects the service; the session's radio grant starts it. */
-static int granted(void){const struct os_session *s=os_session_admitted();return s&&(s->granted&OS_GRANT_RADIO);}
+static int granted(void){const struct os_session *s=os_session_admitted();
+    return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
 static int lock(uint64_t deadline)
 {return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
 static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}

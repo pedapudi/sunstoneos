@@ -44,7 +44,8 @@ enum {
     SS_DEVICE_G2D = 1u << 10,          /* G2D 2D engine, memory to memory */
     SS_DEVICE_VIDEO_DECODE = 1u << 11, /* Video decoder */
     SS_DEVICE_VIDEO_ENCODE = 1u << 12, /* Video encoder */
-    SS_DEVICE_ALL = (1u << 13) - 1
+    SS_DEVICE_BLUETOOTH = 1u << 13,    /* Bluetooth controller of the radio module; needs SS_DEVICE_RADIO */
+    SS_DEVICE_ALL = (1u << 14) - 1
 };
 enum {
     SS_ACCESS_READ = 1u << 0,      /* CPU read at the application's level */
@@ -173,8 +174,8 @@ struct ss_radio_status {
     uint32_t stage, failed, done, reserved;
 };
 void ss_radio_status(struct ss_radio_status *status);
-/* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in an image built with
- * SUNSTONE_A733_OS_BLUETOOTH and a session that grants SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
+/* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a
+ * session that grants SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
  * UART1 H4 at 1,500,000 baud, HCI Reset and the controller's identification. The identification fields are fixed once
  * state leaves STARTING; the scan fields follow the current scan. Times are counter microseconds; the controller's own
  * address is reported only as present or absent. fault is the first failed step (enum in apps/os/bluetooth.c), detail

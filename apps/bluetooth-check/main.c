@@ -3,7 +3,7 @@
  * DISCOVERY_MS each, and finishes with the radio and Bluetooth status and a summary of each scan. The summary counts
  * reports and distinct responders and keeps a histogram of each responder's strongest RSSI; no address leaves the
  * application. The OS then closes UART1, shuts the module down and returns to the host.
- * Its image is built with SUNSTONE_A733_OS_BLUETOOTH, and its session grants the radio device. */
+ * Its session grants the radio and bluetooth devices. */
 #include "sunstone_app.h"
 #include <string.h>
 
@@ -93,7 +93,7 @@ static void discover(unsigned kind, struct scan_summary *s, uint64_t until)
 }
 void bluetooth_check_main(const struct ss_grant *grant)
 {
-    if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_RADIO)) ss_fail(2);
+    if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
     const uint64_t until = grant->finish_by_us;
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);

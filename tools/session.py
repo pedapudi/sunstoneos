@@ -124,7 +124,8 @@ REVIEWED = ROOT / 'tools/cpu-reviewed-points.json'
 # workload word of the board prefix (2 for a session without USB storage, which the control profile carries) and, in the image, that
 # the service is linked.
 GRANTABLE = {'gpu': 'os_gpu_queue_start_entry', 'usb-device': 'board_usb0_task', 'g2d': 'os_g2d_start',
-             'video-decode': 'os_video_decode_start', 'video-encode': 'os_video_encode_start'}
+             'video-decode': 'os_video_decode_start', 'video-encode': 'os_video_encode_start',
+             'bluetooth': 'os_bluetooth_start'}
 DEVICE_PROFILES = {
     'usb-host': ('usb-keyboard', ('os_usb_service_init', 'os_usb_quiesce_start')),
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),

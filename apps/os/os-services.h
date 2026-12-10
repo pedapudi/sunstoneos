@@ -47,7 +47,7 @@
 #define OS_WITH_VIDEO_ENCODE(...)
 #endif
 /* The Bluetooth controller service (apps/os/bluetooth.c), which runs on the radio station's owner. */
-#ifdef SUNSTONE_A733_OS_BLUETOOTH
+#ifdef SUNSTONE_A733_OS_RADIO_SCAN
 #define OS_WITH_BLUETOOTH(...) __VA_ARGS__
 #else
 #define OS_WITH_BLUETOOTH(...)
