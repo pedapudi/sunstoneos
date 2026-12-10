@@ -28,14 +28,15 @@ static int provider_checkpoint_ready(void)
     }
     for(unsigned i=0;i<v->client_count;++i)
         if(v->clients[i].pending)return 0;
+    for(unsigned i=0;i<app.registry.holder_count;++i)
+        if(app.registry.holders[i].token.id || app.registry.holders[i].retained)return 0;
     for(unsigned i=0;i<app.rails.holder_count;++i)
         if(app.rails.holders[i].slot.id || app.rails.holders[i].pins)return 0;
     return xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED &&
         app.used==1 && !app.creating && app.client && app.pmic_task && app.bootstrap_task &&
         app.client!=app.pmic_task && app.client!=app.bootstrap_task && app.pmic_task!=app.bootstrap_task &&
         app.registry.initialized && !atomic_load(&app.registry.failed) &&
-        zero_bytes(app.registry.slots,sizeof(app.registry.slots)) &&
-        app.registry.next_id==1 && !atomic_load(&app.registry.busy) &&
+        app.registry.next_generation==1 && !atomic_load(&app.registry.busy) &&
         app.locks.initialized && !atomic_load(&app.locks.retained) &&
         app.gpu.initialized && !app.gpu.failed && !app.gpu.stage &&
         zero_bytes(app.gpu.leases,sizeof(app.gpu.leases)) &&

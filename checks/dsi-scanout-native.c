@@ -83,7 +83,8 @@ static void application_setup(void)
  const unsigned offsets[]={0x104,0x108,0x10c,0x124,0x130,0x134,0x138};for(unsigned i=0;i<7;++i)m.phy[offsets[i]/4]=input.values[18+i];
  m.de[0x8000/4]=m.de[0x8004/4]=0x10010;m.de[0x8008/4]=0x11;
  pmic_model_setup(&pm);pm.now=100;pm.pmic[0x10]|=2;pm.pmic[0x13]=30;
- assert(a733_clock_leases_init(&providers.shared.clocks,pmic_model_now,&pm));
+ static struct a733_clock_holder clock_holders[3];
+ assert(a733_clock_leases_init(&providers.shared.clocks,pmic_model_now,&pm,A733_CLOCK_HOLDERS(clock_holders)));
  const struct a733_gpu_resource_ops go={pmic_model_now,gpu_read_model,gpu_update_model,gpu_rail_model};assert(a733_gpu_resources_init(&providers.shared.gpu,&go,&pm));
  static struct a733_rail_holder rail_holders[2];
  const struct a733_rail_binding rb={&providers.shared.clocks,&providers.shared.gpu,900,pmic_model_now,&pm};assert(a733_rail_leases_init(&providers.shared.rails,&rb,A733_RAIL_HOLDERS(rail_holders)));

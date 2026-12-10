@@ -312,7 +312,8 @@ void kernel_main(void)
     ccu[0]=0xf8000000u|(99u<<8)|(99u<<16);ccu[0x280/4]=0xf8047f00;
     ccu[0x191c/4]=0x60006;ccu[0x199c/4]=0x60000;
     dma[0x34/4]=3;dma[di(0,8)]=0x41000000;dma[di(1,8)]=0x41000040;
-    configASSERT(a733_clock_leases_init(&clocks,clock_now,NULL));configASSERT(a733_platform_locks_init(&locks,clock_now,NULL));
+    static struct a733_clock_holder clock_holders[4];
+    configASSERT(a733_clock_leases_init(&clocks,clock_now,NULL,A733_CLOCK_HOLDERS(clock_holders)));configASSERT(a733_platform_locks_init(&locks,clock_now,NULL));
     const struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=clock_now,.read=read_reg,.write=write_reg};
     configASSERT(a733_audio_leases_init(&audio,&clocks,7,&backend,NULL));
     configASSERT(a733_audio_parent_init(&parent,&audio.operations,&audio,0,2000000));

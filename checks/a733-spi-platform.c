@@ -8,6 +8,8 @@ struct cell {uintptr_t a;uint32_t v;};
 struct fixture {
     struct a733_spi_platform platform;
     struct a733_clock_leases clocks;
+    struct a733_clock_holder clock_holders[3];
+
     struct a733_pins pins;
     struct cell cells[160];unsigned count;
     uint64_t time,hold_start;
@@ -100,7 +102,7 @@ static int configure(struct fixture *f,enum a733_spi_route route,unsigned lanes,
     struct a733_pin_handoff h={0};h.authorized[r.bank]=a733_pin_bank_mask(r.bank);
     struct a733_pins_operations pins={enter,leave,now,rd,wr};
     assert(a733_pins_init_banks(&f->pins,&pins,f,&h));
-    assert(a733_clock_leases_init(&f->clocks,now,f));
+    assert(a733_clock_leases_init(&f->clocks,now,f,A733_CLOCK_HOLDERS(f->clock_holders)));
     struct a733_spi_platform_config c={.owner=8,.handoff=71,.deadline=100000,.route=route,
         .format={r.port,0,0,0,route&1,500000,2,2,lanes,dma}};
     for(unsigned i=0;i<4;i++){c.expected[i]=(struct a733_pin_config){15,0,0};c.desired[i]=(struct a733_pin_config){r.function,0,0};}

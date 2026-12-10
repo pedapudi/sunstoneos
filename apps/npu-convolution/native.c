@@ -603,8 +603,10 @@ int a733_npu_application_init(TaskHandle_t client)
     uint64_t deadline=a733_observe_identity.deadline/24;
     /* USB0, NPU and power-domain supply verification. */
     static struct a733_rail_holder rail_holders[3];
+    /* PMIC, USB0, NPU and thermal sensor. */
+    static struct a733_clock_holder clock_holders[4];
     if(!a733_counter_clock_init(&app.clock,24000000) ||
-       !a733_clock_leases_init(&app.registry,a733_counter_clock_now,&app.clock) ||
+       !a733_clock_leases_init(&app.registry,a733_counter_clock_now,&app.clock,A733_CLOCK_HOLDERS(clock_holders)) ||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.clock) ||
        !gpu_manager_init())goto failed;
     const struct a733_pins_locks pin_locks={pin_enter,pin_leave,pin_now,&app};

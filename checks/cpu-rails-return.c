@@ -22,8 +22,8 @@ static a733_clock_mask_t clocks(unsigned d)
 { return d == A733_CPU_BIG ? A733_CLOCK_CPU_B : A733_CLOCK_CPU_L | A733_CLOCK_CPU_DSU; }
 static int held(a733_clock_mask_t mask)
 {
-    for (unsigned i = 0; i < A733_CLOCK_CLIENTS; ++i)
-        if (pm.clocks.slots[i].owner == VOLT_OWNER && (pm.clocks.slots[i].exclusive & mask) == mask)
+    for (unsigned i = 0; i < pm.clocks.holder_count; ++i)
+        if (pm.clocks.holders[i].token.owner == VOLT_OWNER && (pm.clocks.holders[i].token.exclusive & mask) == mask)
             return 1;
     return 0;
 }

@@ -8,7 +8,7 @@
 enum { PLATFORM,ADOPT,SETUP,IDENTITY,FIRMWARE,START_RUNTIME,DISPATCH,WIFI,DATA,MANAGEMENT,NETWORK,BOOTSTRAP,ENUMERATED };
 static int platform_outside(struct a733_radio_platform *b,const void *p,size_t n)
 {
-    return a733_ranges_disjoint(b,sizeof(*b),p,n)&&a733_ranges_disjoint(b->clocks,sizeof(*b->clocks),p,n)&&
+    return a733_ranges_disjoint(b,sizeof(*b),p,n)&&a733_clock_storage_disjoint(b->clocks,p,n)&&
         a733_ranges_disjoint(b->pins,sizeof(*b->pins),p,n)&&a733_rail_storage_disjoint(b->rails,p,n)&&
         a733_ranges_disjoint(b->pmic,sizeof(*b->pmic),p,n)&&
         a733_ranges_disjoint(b->rails->binding.gpu,sizeof(*b->rails->binding.gpu),p,n)&&

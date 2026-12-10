@@ -14,6 +14,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR,
                                  UC_ARM64_REG_PSTATE, UC_ARM64_REG_TPIDR_EL1)
@@ -258,8 +259,12 @@ def run(image, session_path, case='accept'):
     s.put(shared + nu['locks'] + L['a733_platform_locks']['initialized'], 1, 4)
     s.put(domains + L['a733_power_domains']['self'], domains)
     s.put(domains + L['a733_power_domains']['pmic'], shared + nu['pmic'])
+    with Path(image).open('rb') as handle:
+        holders, = ELFFile(handle).get_section_by_name('.symtab').get_symbol_by_name('board_clock_holders')
+        holder_count, remainder = divmod(holders['st_size'], 64)
+        assert holder_count and not remainder
     clocks = s.call('a733_clock_leases_init', shared + nu['clocks'], s.addr('a733_counter_clock_now'),
-                    shared + nu['counter'])
+                    shared + nu['counter'], s.addr('board_clock_holders'), holder_count)
     result = {'hooks': s.start_hooks(), 'irq_table_route': routed, 'clock_leases_init': clocks}
     s.refusals.clear()
     value = s.call('board_application_start')

@@ -29,7 +29,7 @@ static const uint32_t parent_mhz[3][8]={
 };
 static int output_disjoint(const struct a733_radio_platform *p,const void *out,size_t bytes)
 {
-    return a733_ranges_disjoint(p,sizeof(*p),out,bytes)&&a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),out,bytes)&&
+    return a733_ranges_disjoint(p,sizeof(*p),out,bytes)&&a733_clock_storage_disjoint(p->clocks,out,bytes)&&
         a733_ranges_disjoint(p->pins,sizeof(*p->pins),out,bytes)&&a733_rail_storage_disjoint(p->rails,out,bytes)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),out,bytes)&&
         a733_ranges_disjoint(p->rails->binding.gpu,sizeof(*p->rails->binding.gpu),out,bytes);
@@ -433,7 +433,7 @@ int a733_radio_platform_init(struct a733_radio_platform *p,const struct a733_rad
         !a733_radio_platform_scopes(c,&shared)||!c->card.supported_ocr||
         (c->card.supported_ocr&~UINT32_C(0x00300000))||!c->card.command_timeout||!c->card.ready_poll_interval||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
-        !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
+        !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
         !a733_rail_storage_disjoint(rails,p,sizeof(*p))||
         !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu)))return 0;
     for(unsigned i=0;i<8;++i) {

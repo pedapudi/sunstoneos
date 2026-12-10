@@ -148,7 +148,9 @@ static void fel(struct cold *c)
     c->ve[0x8e0/4]=0x00033310;c->ve[0x8e4/4]=0x00021320;c->ve[0x8f0/4]=0;
 }
 struct ctx {
-    struct cold *c;struct a733_clock_leases clocks;struct a733_gpu_resource_manager power;
+    struct cold *c;struct a733_clock_leases clocks;
+    struct a733_clock_holder clock_holders[2];
+struct a733_gpu_resource_manager power;
     struct a733_encode_platform_config cfg;struct a733_encode_platform p;
 };
 static int res_read(void *v,uintptr_t a,uint32_t *out)
@@ -171,7 +173,7 @@ static void start(struct ctx *x,struct cold *c,uint32_t policy,uint32_t status,u
     domains_model_setup(0x28,23);
     d.ppu[3][0]|=policy;d.ppu[3][2]|=status;d.ack_us=ack_us;
     c->now=0;
-    assert(a733_clock_leases_init(&x->clocks,cnow,c));
+    assert(a733_clock_leases_init(&x->clocks,cnow,c,A733_CLOCK_HOLDERS(x->clock_holders)));
     struct a733_gpu_resource_ops po={wnow,res_read,unused_update,unused_rail};
     assert(a733_gpu_resources_init(&x->power,&po,c));
     struct a733_gpu_power_resources ready;uint64_t token=0;

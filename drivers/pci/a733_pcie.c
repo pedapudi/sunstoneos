@@ -19,7 +19,7 @@ static const uint32_t parent_mhz[3][8]={
 };
 int a733_pcie_output_outside(const struct a733_pcie *p,const void *v,size_t n)
 {
-    return a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),v,n)&&
+    return a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_clock_storage_disjoint(p->clocks,v,n)&&
         a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_rail_storage_disjoint(p->rails,v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&a733_ranges_disjoint(p->pck,sizeof(*p->pck),v,n)&&
         p->ops.outside(p->cookie,v,n)==1&&a733_pmic_outside(p->pmic,v,n)==1;
@@ -53,7 +53,7 @@ int a733_pcie_init(struct a733_pcie *p,const struct a733_pcie_config *c,
         !o->now||!o->current||!o->admit||!o->enter||!o->leave||!o->retain||
         !o->read||!o->write||!o->outside||!config_valid(c)||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
-        !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
+        !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
         !a733_rail_storage_disjoint(rails,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
         !a733_ranges_disjoint(p,sizeof(*p),pck,sizeof(*pck))||o->outside(cookie,p,sizeof(*p))!=1||
         a733_pmic_outside(pmic,p,sizeof(*p))!=1)return 0;

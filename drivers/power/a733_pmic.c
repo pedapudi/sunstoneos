@@ -63,7 +63,7 @@ int a733_pmic_decode(enum a733_rail rail,uint8_t enable,uint8_t selector,struct 
 }
 static int outside(struct a733_pmic *p,const void *v,size_t n)
 {
-    return a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_ranges_disjoint(v,n,p->clocks,sizeof(*p->clocks)) &&
+    return a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_clock_storage_disjoint(p->clocks,v,n) &&
         a733_rail_storage_disjoint(p->rails,v,n) && a733_ranges_disjoint(v,n,p->pins,sizeof(*p->pins)) &&
         a733_ranges_disjoint(v,n,p->rails->binding.gpu,sizeof(*p->rails->binding.gpu)) && p->pmic_bus_ops.outside(p->cookie,v,n)==1;
 }
@@ -185,7 +185,7 @@ int a733_pmic_init(struct a733_pmic *p,const struct a733_pmic_config *c,
        !c->owner || !c->identity || !c->startup_deadline || !o->now || !o->current || !o->enter ||
        !o->leave || !o->retain || !o->read || !o->write || !o->outside ||
        !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c)) || !a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o)) ||
-       !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks)) || !a733_rail_storage_disjoint(rails,p,sizeof(*p)) ||
+       !a733_clock_storage_disjoint(clocks,p,sizeof(*p)) || !a733_rail_storage_disjoint(rails,p,sizeof(*p)) ||
        !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins)) ||
        !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu)) ||
        o->outside(cookie,p,sizeof(*p))!=1)return 0;

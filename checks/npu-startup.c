@@ -171,7 +171,8 @@ void kernel_main(void)
     platform_init();failure_mode=mode();uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));counter_mhz=frequency/1000000;
     configASSERT(a733_counter_clock_init(&clock_source,(uint32_t)frequency));
-    configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source));
+    static struct a733_clock_holder clock_holders[3];
+    configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source,A733_CLOCK_HOLDERS(clock_holders)));
     configASSERT(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock_source));
     const struct a733_gpu_resource_ops mops={manager_now,manager_read,manager_update,manager_rail};
     configASSERT(a733_gpu_resources_init(&manager,&mops,NULL));

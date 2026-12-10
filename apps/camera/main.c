@@ -53,7 +53,9 @@ void a733_smp_diagnostic_start(void)
  #endif
  /* USB0 and camera supplies. */
  static struct a733_rail_holder rail_holders[2];
- if(!a733_native_usb_init(&app.shared,&s->shared,camera_live,camera_fail,NULL,A733_RAIL_HOLDERS(rail_holders)))platform_panic("camera providers",4);
+ /* PMIC, USB0, sensor TWI and media clocks. */
+ static struct a733_clock_holder clock_holders[4];
+ if(!a733_native_usb_init(&app.shared,&s->shared,camera_live,camera_fail,NULL,A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders)))platform_panic("camera providers",4);
  TaskFunction_t functions[]={pmic,camera_usb0_task,camera_capture_task};
  const char *names[]={"camera-pmic","camera-usb0","camera-owner"};
  for(unsigned i=0;i<3;++i){

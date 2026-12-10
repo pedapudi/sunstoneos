@@ -81,9 +81,11 @@ void a733_smp_diagnostic_start(void)
     if(app.deadline<=GPU_DISPLAY_STOP_RESERVE || a733_smp_counter()/24>=app.deadline-GPU_DISPLAY_STOP_RESERVE)
         platform_panic("GPU display deadline",3);
     app.stop_at=app.deadline-GPU_DISPLAY_STOP_RESERVE;
+    /* PMIC, HDMI, framebuffer, USB0 and GPU parent. */
+    static struct a733_clock_holder clock_holders[5];
     if(!a733_counter_clock_init(&app.counter,24000000) ||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.counter) ||
-       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter))platform_panic("GPU display clock",4);
+       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter,A733_CLOCK_HOLDERS(clock_holders)))platform_panic("GPU display clock",4);
     struct a733_pins_locks pins={enter,leave,now,&app};
     if(!a733_pins_native_init(&app.pin_native,&pins) ||
        !a733_pins_init_banks(&app.pins,&app.pin_native.operations,&app.pin_native,&app.session.pins) ||

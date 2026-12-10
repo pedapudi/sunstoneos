@@ -128,8 +128,8 @@ merge base with the implementation (record `power-authority-host-measurements`).
 | Figure | Value | Budget |
 | --- | --- | --- |
 | Rail status, one-rail token | 41 instructions, 2 lines (16 and 64 live holders) | at most 60, 3 lines |
-| Clock token status | 51 instructions (base 235 to 592; 45 at the design measurement, 6 more for the retained-token test of `a6124e535`) | at most 51, itemized in `CLOCK_STATUS_BUDGET` of `checks/rail-leases-cost.py` |
-| Acquire, poll and release | 362 instructions (16 and 64 live holders) | at most 450 |
+| Clock token status | 49 instructions, 2 lines (42 and 129 live clock holders) | at most 51, itemized in `CLOCK_STATUS_BUDGET` of `checks/rail-leases-cost.py` |
+| Acquire, poll and release | 376 instructions (16 and 64 live rail holders) | at most 450 |
 | Authority check per PMIC transaction | 6 instructions, one acquire load | at most 6 |
 | Ledger storage | 704 B plus 64 B per declared simultaneous holder | at most 1,632 B for the ledger itself |
 | Counter-clock lock acquisitions per snapshot | 0 (base 590) | at most 2 |

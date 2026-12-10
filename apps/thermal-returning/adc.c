@@ -103,7 +103,9 @@ static void probe(void *unused)
     REQUIRE(now(NULL,&start) && a733_deadline_after(start,1500000,&deadline),"counter sample");
     sample_deadline=start+1200000;
     REQUIRE(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock),"locks init");
-    REQUIRE(a733_clock_leases_init(&clocks,a733_counter_clock_now,&clock),"clock leases init");
+    /* PMIC and ADC. */
+    static struct a733_clock_holder clock_holders[2];
+    REQUIRE(a733_clock_leases_init(&clocks,a733_counter_clock_now,&clock,A733_CLOCK_HOLDERS(clock_holders)),"clock leases init");
     struct a733_pins_locks pin_locks={pin_enter,pin_leave,now,NULL};
     REQUIRE(a733_pins_native_init(&pin_native,&pin_locks),"native pins init");
     handoff.authorized[A733_PIN_L]=3;

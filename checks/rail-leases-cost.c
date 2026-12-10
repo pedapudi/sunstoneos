@@ -21,7 +21,13 @@ static int rail(void *v,struct a733_gpu_resource_rail *r,uint64_t d)
 struct a733_clock_leases cost_clocks __attribute__((aligned(64)));
 struct a733_gpu_resource_manager cost_gpu __attribute__((aligned(64)));
 struct a733_rail_leases cost_rails __attribute__((aligned(64)));
-static struct a733_clock_token clocks[128];
+static struct a733_clock_token clocks[144];
+#ifdef A733_CLOCK_HOLDERS
+static struct a733_clock_holder clock_holders[sizeof(clocks)/sizeof(*clocks)];
+unsigned long cost_configurable_clocks=1;
+#else
+unsigned long cost_configurable_clocks=0;
+#endif
 static struct a733_rail_token rails[128];
 #ifdef A733_RAIL_HOLDERS
 static struct a733_rail_holder rail_holders[sizeof(rails)/sizeof(*rails)];
@@ -42,7 +48,11 @@ static unsigned clock_count,rail_count;
 /* Returns 0 on success, else the failing step. */
 int cost_setup(unsigned clock_leases,unsigned rail_leases)
 {
+#ifdef A733_CLOCK_HOLDERS
+    if(!a733_clock_leases_init(&cost_clocks,now,0,clock_holders,clock_leases))return 1;
+#else
     if(!a733_clock_leases_init(&cost_clocks,now,0))return 1;
+#endif
     if(!a733_gpu_resources_init(&cost_gpu,&ops,0))return 2;
     const struct a733_rail_binding b={&cost_clocks,&cost_gpu,99,now,0};
 #ifdef A733_RAIL_HOLDERS

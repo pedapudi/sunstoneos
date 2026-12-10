@@ -406,6 +406,8 @@ static int private_camera_storage(const struct a733_camera_native *n,
         if(!a733_ranges_disjoint(n,sizeof(*n),objects[i],sizes[i]) ||
            !a733_ranges_disjoint_or_empty(metadata,metadata_bytes,objects[i],sizes[i]))return 0;
     return a733_ranges_disjoint_or_empty(metadata,metadata_bytes,n,sizeof(*n)) &&
+        a733_clock_storage_disjoint(c->clocks,n,sizeof(*n)) &&
+        (!metadata_bytes || a733_clock_storage_disjoint(c->clocks,metadata,metadata_bytes)) &&
         a733_rail_storage_disjoint(c->rails,n,sizeof(*n)) &&
         (!metadata_bytes || a733_rail_storage_disjoint(c->rails,metadata,metadata_bytes));
 }

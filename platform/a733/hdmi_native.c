@@ -322,6 +322,8 @@ int a733_hdmi_native_init(struct a733_hdmi_native *n,const struct a733_hdmi_nati
         if(!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j]))return 0;
     for(unsigned i=2;i<sizeof(objects)/sizeof(*objects);++i)
         if(objects[i]!=c->rails && !a733_rail_storage_disjoint(c->rails,objects[i],sizes[i]))return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=c->clocks && !a733_clock_storage_disjoint(c->clocks,objects[i],sizes[i]))return 0;
     n->self=n;n->config=*c;n->sealed=*c;
     n->grant=(struct a733_hdmi_reservation){.generation=c->epoch,.system_owner=c->owner,
         .system_generation=c->epoch,.inactive_epoch=c->epoch,.recovery_epoch=c->recovery,

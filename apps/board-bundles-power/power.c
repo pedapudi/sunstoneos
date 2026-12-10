@@ -372,9 +372,11 @@ static int power_init(TaskFunction_t client, const char *name, unsigned domain_r
     atomic_init(&p->wire_armed, 0);
     atomic_init(&poll_armed, 0);
     p->cost.write_min = UINT32_MAX;
+    /* PMIC, GPU parent, thermal sensor, CPU clock and voltage diagnostic. */
+    static struct a733_clock_holder clock_holders[5];
     if (!a733_counter_clock_init(&p->counter, 24000000) ||
         !a733_platform_locks_init(&p->locks, a733_counter_clock_now, &p->counter) ||
-        !a733_clock_leases_init(&p->clocks, a733_counter_clock_now, &p->counter))
+        !a733_clock_leases_init(&p->clocks, a733_counter_clock_now, &p->counter,A733_CLOCK_HOLDERS(clock_holders)))
         return 0;
     const struct a733_pins_locks pin_locks = {pin_enter, pin_leave, clock_now, NULL};
     p->handoff.authorized[A733_PIN_L] = 3;

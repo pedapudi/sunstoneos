@@ -187,9 +187,11 @@ static int setup(void)
     uint64_t generation = session->generation | 1, owner = session->epoch | 1, handoff = session->lease | 1;
     if (owner == PMIC_OWNER || !generation) return 0;
     atomic_init(&s.failed, 0); atomic_init(&s.pmic_stop, 0); atomic_init(&s.pmic_parked, 0);
+    /* PMIC and SD host. */
+    static struct a733_clock_holder clock_holders[2];
     if (!a733_counter_clock_init(&s.counter, 24000000) ||
         !a733_platform_locks_init(&s.locks, a733_counter_clock_now, &s.counter) ||
-        !a733_clock_leases_init(&s.clocks, a733_counter_clock_now, &s.counter)) return 0;
+        !a733_clock_leases_init(&s.clocks, a733_counter_clock_now, &s.counter,A733_CLOCK_HOLDERS(clock_holders))) return 0;
     s.start = now_us();
     if (s.start == UINT64_MAX || !a733_deadline_after(s.start, END_US, &s.end)) return 0;
     s.handoff.authorized[A733_PIN_L] = 3;      /* PL0/PL1: the PMIC's S_TWI0. */

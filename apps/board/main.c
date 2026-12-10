@@ -16,6 +16,8 @@ extern int os_task_at_el1(void);
 #include "a733_memory_uncached.h"
 #include "platform.h"
 #include "a733_storage_digest.h"
+#include "a733_i2c_bus.h"
+#include "a733_uart_bus.h"
 #include "aarch64_device_memory.h"
 #include <string.h>
 #if defined(SUNSTONE_BOARD_SUPERVISED) && defined(SUNSTONE_BOARD_USB3)
@@ -64,6 +66,50 @@ enum board_rail_holder {
     BOARD_RAIL_HOLDER_COUNT
 };
 static struct a733_rail_holder board_rail_holders[BOARD_RAIL_HOLDER_COUNT];
+
+enum board_clock_holder {
+    BOARD_CLOCK_PMIC,
+    BOARD_CLOCK_USB0,
+    BOARD_CLOCK_TYPEC,
+    BOARD_CLOCK_USB2,
+    BOARD_CLOCK_RADIO,
+    BOARD_CLOCK_RADIO_CE,
+#ifdef SUNSTONE_A733_OS
+    BOARD_CLOCK_SD0,
+    BOARD_CLOCK_THERMAL,
+    BOARD_CLOCK_NPU,
+    BOARD_CLOCK_CPU,
+    BOARD_CLOCK_DMA0,
+    BOARD_CLOCK_AUDIO_REFERENCE,
+    BOARD_CLOCK_AUDIO_PARENT,
+    BOARD_CLOCK_AUDIO_CONTROLLER,
+    BOARD_CLOCK_PWM,
+    BOARD_CLOCK_RTC,
+    BOARD_CLOCK_IOMMU,
+    BOARD_CLOCK_G2D,
+    BOARD_CLOCK_VIDEO_DECODE,
+    BOARD_CLOCK_VIDEO_ENCODE,
+#ifdef SUNSTONE_A733_OS_GPU
+    BOARD_CLOCK_GPU_PARENT,
+#endif
+#ifdef SUNSTONE_A733_OS_RADIO_SCAN
+    BOARD_CLOCK_BLUETOOTH,
+#endif
+#elif defined(SUNSTONE_BOARD_APPLICATION)
+    BOARD_CLOCK_APP_DEVICE,
+    BOARD_CLOCK_APP_IOMMU,
+    BOARD_CLOCK_APP_SENSOR_BUS,
+    BOARD_CLOCK_APP_THERMAL,
+    BOARD_CLOCK_APP_GPU_PARENT,
+    BOARD_CLOCK_APP_NPU,
+#endif
+    BOARD_CLOCK_HOLDER_COUNT
+};
+static struct a733_clock_holder board_clock_holders[BOARD_CLOCK_HOLDER_COUNT
+#ifdef SUNSTONE_A733_OS
+    + A733_I2C_BUS_COUNT + A733_UART_PORT_COUNT
+#endif
+    ];
 static uint64_t service_deadline(void)
 {return atomic_load_explicit(&board.live_until,memory_order_acquire)-10000;}
 int board_live(void *unused)
@@ -427,7 +473,7 @@ void a733_smp_diagnostic_start(void)
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
 #endif
     if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL,
-        A733_RAIL_HOLDERS(board_rail_holders)))platform_panic("board shared providers",4);
+        A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
     TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){

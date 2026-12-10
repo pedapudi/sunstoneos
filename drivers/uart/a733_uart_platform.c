@@ -177,7 +177,7 @@ int a733_uart_platform_init(struct a733_uart_platform *s,
         !a733_uart_route_plan(c->route,&route) || c->format.port!=route.port ||
         c->deferred_irq>1 || c->format.clock_hz!=24000000 || (c->format.auto_flow && !route.flow) ||
         a733_uart_plan(&c->format,&plan)!=1 || !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c)) ||
-        !a733_ranges_disjoint(s,sizeof(*s),o,sizeof(*o)) || !a733_ranges_disjoint(s,sizeof(*s),registry,sizeof(*registry)) ||
+        !a733_ranges_disjoint(s,sizeof(*s),o,sizeof(*o)) || !a733_clock_storage_disjoint(registry,s,sizeof(*s)) ||
         !a733_ranges_disjoint(s,sizeof(*s),pins,sizeof(*pins))) return 0;
     unsigned count=c->format.auto_flow ? 4 : 2;
     unsigned numbers[]={route.tx,route.rx,route.rts,route.cts};

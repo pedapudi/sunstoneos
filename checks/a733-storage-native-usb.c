@@ -56,7 +56,8 @@ void a733_storage_native_worker_task(void *p){(void)p;abort();}
 static void setup(void)
 {
     pmic_model_setup(&power);
-    assert(a733_clock_leases_init(&u->clocks,pmic_model_now,&power));
+    static struct a733_clock_holder clock_holders[2];
+    assert(a733_clock_leases_init(&u->clocks,pmic_model_now,&power,A733_CLOCK_HOLDERS(clock_holders)));
     const struct a733_gpu_resource_ops go={pmic_model_now,pmic_model_gpu_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&u->gpu,&go,&power));
     const struct a733_rail_binding rb={&u->clocks,&u->gpu,900,pmic_model_now,&power};

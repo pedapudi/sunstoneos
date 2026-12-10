@@ -76,7 +76,8 @@ static void setup(void)
     assert(a733_counter_clock_init(&counter,24000000));
     assert(a733_platform_locks_init(&locks,a733_counter_clock_now,&counter));
     locks.deadline=shared_deadline;
-    assert(a733_clock_leases_init(&clocks,a733_counter_clock_now,&counter));
+    static struct a733_clock_holder clock_holders[3];
+    assert(a733_clock_leases_init(&clocks,a733_counter_clock_now,&counter,A733_CLOCK_HOLDERS(clock_holders)));
     const struct a733_gpu_resource_ops gpu_ops={a733_counter_clock_now,forbidden_read,forbidden_update,forbidden_rail};
     assert(a733_gpu_resources_init(&gpu,&gpu_ops,&counter));
     const struct a733_rail_binding rail_binding={&clocks,&gpu,900,a733_counter_clock_now,&counter};

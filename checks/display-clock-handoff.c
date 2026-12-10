@@ -1,14 +1,17 @@
+#include "a733_display_handoff.h"
+static struct a733_display_handoff handoff;
+#define DISPLAY_MODEL_RESOURCE_ID (handoff.clock.id)
 /* Reuse the existing wire/register fixture helpers, not its test entry point. */
 #define s (*bound_scanout)
 #define main unused_scanout_suite
 #include "display-scanout.c"
 #undef main
 #undef s
-#include "a733_display_handoff.h"
-
-static struct a733_display_handoff handoff;
+#undef DISPLAY_MODEL_RESOURCE_ID
 static struct native_model {
     struct a733_clock_leases registry;
+    struct a733_clock_holder clock_holders[4];
+
     struct a733_gpu_resource_manager manager;
     struct a733_media_clock media;
     struct a733_display_pll pll;
@@ -71,7 +74,7 @@ static int consumer_now(void *v,uint64_t *out)
 static int consumer_auth(void *v,const struct display_request *r,const struct display_ownership *o,
                          enum display_phase phase,uint64_t deadline)
 {
-    assert(v==&m && m.now<deadline && o->resources.id==101 && o->resources.generation==101);
+    assert(v==&m && m.now<deadline && o->resources.id==handoff.clock.id && o->resources.generation==handoff.clock.id);
     assert(o->frame.id==102 && o->frame.mapping_generation==6 && o->frame.visibility_generation==7);
     assert(o->frame.device_address==r->frame.device_address && o->frame.cpu_address==r->frame.cpu_address);
     assert(a733_clock_token_status(&n.registry,&handoff.clock)==A733_CLOCK_OK);
@@ -85,7 +88,7 @@ static int admission(void *v,const struct a733_display_handoff_config *c,
                      const struct a733_clock_token *t,uint64_t deadline)
 {
     assert(v==&m && m.now<deadline && c->recovery_generation==3);
-    assert(c->media==&n.media && c->pll==&n.pll && t->id==100);
+    assert(c->media==&n.media && c->pll==&n.pll && t->id==n.pll.config.reservation.token.id);
     assert(c->request.owner==4 && c->request.board_id==8 && c->request.panel_id==9);
     assert(n.pll.config.initial.id==201 && n.pll.config.initial.generation==202);
     assert(n.pll.config.reservation.inactive_epoch==102);
@@ -108,8 +111,7 @@ static void prepare_sources(void)
     n.ccu[0x500/4]=0x03000003;n.ccu[0x580/4]=0x83000001;n.ccu[0x588/4]=0x81000001;
     n.ccu[0x5c0/4]=0xff;n.ccu[0x5e0/4]=0x41055803;n.ccu[0x5e4/4]=0x40302;
     for(unsigned i=0;i<10;++i)n.domains[i][0]=n.domains[i][2]=8;
-    assert(a733_clock_leases_init(&n.registry,source_now,&n));
-    n.registry.next_id=100; /* Fixture identity; acquisition/publication remain real. */
+    assert(a733_clock_leases_init(&n.registry,source_now,&n,A733_CLOCK_HOLDERS(n.clock_holders)));
     const struct a733_gpu_resource_ops go={source_now,source_read,gpu_update,gpu_rail};
     assert(a733_gpu_resources_init(&n.manager,&go,&n));
     uint64_t token;struct a733_gpu_power_resources ready;
@@ -177,8 +179,9 @@ int main(void)
     atomic_store(&n.registry.busy,0);n.auth_pending=1;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && !handoff.resources.id && !handoff.transferred);
     assert(run_handoff()==DISPLAY_SCANOUT_READY);
-    assert(handoff.transferred && handoff.clock.id==101 && n.media.token.id==101 && n.media.transferred && n.pll.transferred);
-    assert(n.pll.config.reservation.token.id==100 && handoff.scanout.ownership.resources.generation==101);
+    assert(handoff.transferred && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id && n.media.transferred && n.pll.transferred);
+    assert(n.pll.config.reservation.token.id==handoff.original.id &&
+        handoff.scanout.ownership.resources.generation==handoff.clock.id);
     assert(a733_clock_token_status(&n.registry,&handoff.original)==A733_CLOCK_INVALID);
     struct a733_clock_token conflict;
     assert(a733_clock_acquire(&n.registry,55,0,A733_CLOCK_DISPLL1,1000000,&conflict)==A733_CLOCK_BUSY);
@@ -188,16 +191,16 @@ int main(void)
     calls=m.calls;n.media.cookie=&m;
     assert(!a733_display_handoff_request(&handoff,DISPLAY_SCANOUT_OBSERVE,m.now+10000));
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED && calls==m.calls);
-    assert(n.registry.failed && handoff.clock.id==101 && n.media.token.id==101);
+    assert(n.registry.failed && handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id);
     puts("actual media/PLL publication and scanout start; copied/duplicate source, BUSY and post-adoption mutation passed");
 
     restore_sources();bind();n.pll.config.context=&m;calls=m.calls;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_FAULT_RETAINED);
-    assert(n.registry.failed && !handoff.transferred && handoff.clock.id==100 && !handoff.resources.id && calls==m.calls);
+    assert(n.registry.failed && !handoff.transferred && handoff.clock.id==handoff.original.id && !handoff.resources.id && calls==m.calls);
     restore_sources();bind();n.late=n.busy_after_publish=1;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && handoff.failed && !handoff.retained);
-    assert(handoff.clock.id==101 && n.media.token.id==101 && n.media.transferred && n.pll.transferred);
-    assert(handoff.scanout.ownership.resources.id==101 && !handoff.scanout.phy.initialized);
+    assert(handoff.clock.id>handoff.original.id && n.media.token.id==handoff.clock.id && n.media.transferred && n.pll.transferred);
+    assert(handoff.scanout.ownership.resources.id==handoff.clock.id && !handoff.scanout.phy.initialized);
     calls=m.calls;before=m.now;
     assert(a733_display_handoff_poll(&handoff)==DISPLAY_SCANOUT_PENDING && m.calls==calls && m.now==before);
     atomic_store(&n.registry.busy,0);

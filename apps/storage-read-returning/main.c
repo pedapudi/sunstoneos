@@ -147,9 +147,11 @@ SDRT_ENTRY int sdrt_setup(void)
     for(unsigned i=0;i<c->reads;++i)
         if(!c->plan[i].blocks||c->plan[i].blocks>sizeof(buffer)/512)return 0;
     atomic_init(&sdrt.failed,0);atomic_init(&sdrt.pmic_stop,0);atomic_init(&sdrt.pmic_parked,0);
+    /* PMIC and SD host. */
+    static struct a733_clock_holder clock_holders[2];
     if(!a733_counter_clock_init(&sdrt.counter,24000000)||
        !a733_platform_locks_init(&sdrt.locks,a733_counter_clock_now,&sdrt.counter)||
-       !a733_clock_leases_init(&sdrt.clocks,a733_counter_clock_now,&sdrt.counter))return 0;
+       !a733_clock_leases_init(&sdrt.clocks,a733_counter_clock_now,&sdrt.counter,A733_CLOCK_HOLDERS(clock_holders)))return 0;
     sdrt.start=now_us();
     if(sdrt.start==UINT64_MAX||!a733_deadline_after(sdrt.start,SDRT_END_US,&sdrt.end))return 0;
     sdrt.handoff.authorized[A733_PIN_L]=3;     /* PL0/PL1: the PMIC's S_TWI0. */

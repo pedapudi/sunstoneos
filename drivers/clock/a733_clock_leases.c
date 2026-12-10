@@ -12,14 +12,8 @@ _Static_assert(sizeof(struct a733_clock_token)==48 && _Alignof(struct a733_clock
 #define OFFSET(type,field,value) _Static_assert(offsetof(struct type,field)==value,"private ABI offset: " #field)
 OFFSET(a733_clock_token,id,0); OFFSET(a733_clock_token,owner,8);
 OFFSET(a733_clock_token,shared,16); OFFSET(a733_clock_token,exclusive,32);
-_Static_assert(sizeof(struct a733_clock_leases)==6224 && _Alignof(struct a733_clock_leases)==16,"private registry ABI");
-OFFSET(a733_clock_leases,busy,0); OFFSET(a733_clock_leases,next_id,8);
-OFFSET(a733_clock_leases,last_now,16); OFFSET(a733_clock_leases,slots,32);
-OFFSET(a733_clock_leases,now,6176); OFFSET(a733_clock_leases,context,6184);
-OFFSET(a733_clock_leases,initialized,6192); OFFSET(a733_clock_leases,failed,6196);
-OFFSET(a733_clock_leases,authority,6200); OFFSET(a733_clock_leases,retained_slots,6208);
 #undef OFFSET
-_Static_assert((A733_CLOCK_CLIENTS&(A733_CLOCK_CLIENTS-1))==0,"slot index is a mask of the identifier");
+_Static_assert(sizeof(struct a733_clock_holder)==64,"one holder per cache line");
 
 static a733_clock_mask_t parents(a733_clock_mask_t mask)
 {
@@ -67,32 +61,32 @@ static enum a733_clock_result clock_check(struct a733_clock_leases *m,uint64_t d
 }
 static int equal(const struct a733_clock_token *a,const struct a733_clock_token *b)
 {return a->id==b->id && a->owner==b->owner && a->shared==b->shared && a->exclusive==b->exclusive;}
-/* An identifier names its slot, (id - 1) mod 128, so lookup compares one slot. */
-static unsigned home(uint64_t id){return (unsigned)((id-1)&(A733_CLOCK_CLIENTS-1));}
-static int is_retained(const struct a733_clock_leases *m,unsigned slot)
-{return slot<A733_CLOCK_CLIENTS && (m->retained_slots[slot/64]>>(slot%64) & 1);}
-static unsigned find(struct a733_clock_leases *m,const struct a733_clock_token *t)
+static struct a733_clock_holder *find(struct a733_clock_leases *m,const struct a733_clock_token *t)
 {
-    if(!t->id || !t->owner)return A733_CLOCK_CLIENTS;
-    const unsigned i=home(t->id);
-    return equal(&m->slots[i],t) ? i : A733_CLOCK_CLIENTS;
+    const unsigned index=(unsigned)t->id&m->index_mask;
+    if(!t->id || !t->owner || index>=m->holder_count)return NULL;
+    struct a733_clock_holder *h=&m->holders[index];
+    return equal(&h->token,t) ? h : NULL;
 }
-/* The smallest unused identifier whose slot is free, or whose slot is the one
- * being replaced. Identifiers stay increasing and are never reused. Returns 0
- * when they are exhausted. */
-static uint64_t next_identifier(struct a733_clock_leases *m,unsigned replaced)
+static uint64_t next_identifier(struct a733_clock_leases *m,unsigned slot)
 {
-    for(uint64_t id=m->next_id;id;++id) {
-        const unsigned i=home(id);
-        if(!m->slots[i].id || i==replaced)return id;
-        if(id-m->next_id>=A733_CLOCK_CLIENTS)return 0;
-    }
-    return 0;
+    if(!m->next_generation || m->next_generation>(UINT64_MAX>>m->index_bits))return 0;
+    return m->next_generation<<m->index_bits|slot;
 }
-int a733_clock_leases_init(struct a733_clock_leases *m,int (*now)(void *,uint64_t *),void *ctx)
+int a733_clock_leases_init(struct a733_clock_leases *m,int (*now)(void *,uint64_t *),void *ctx,
+    struct a733_clock_holder *holders,unsigned count)
 {
-    if(!m || m->initialized || !now)return 0;
-    *m=(struct a733_clock_leases){.next_id=1,.now=now,.context=ctx,.initialized=1};
+    size_t bytes;
+    if(!m || m->initialized || !now || !count || !holders ||
+        ((uintptr_t)holders%_Alignof(struct a733_clock_holder)) ||
+        __builtin_mul_overflow(sizeof(*holders),count,&bytes) ||
+        !a733_ranges_disjoint(m,sizeof(*m),holders,bytes))return 0;
+    const unsigned bits=count>1 ? 32u-(unsigned)__builtin_clz(count-1) : 0u;
+    *m=(struct a733_clock_leases){.next_generation=1,.now=now,.context=ctx,.initialized=1,
+        .holders=holders,.holder_count=count,.index_bits=bits,
+        .index_mask=(unsigned)((UINT64_C(1)<<bits)-1)};
+    for(unsigned i=0;i<count;++i)
+        holders[i]=(struct a733_clock_holder){.token.owner=(uint64_t)i+1};
     atomic_init(&m->busy,0);atomic_init(&m->failed,0);return 1;
 }
 enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *m,uint64_t owner,
@@ -106,98 +100,101 @@ enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *m,uint64_t o
         A733_CLOCK_TWI11|A733_CLOCK_TWI9|A733_CLOCK_S_TWI1|A733_CLOCK_HEADER_TWIS|A733_CLOCK_S_TWI2|A733_CLOCK_USB2|A733_CLOCK_PWM0|A733_CLOCK_GPADC|A733_CLOCK_LRADC;
     if(!owner || !(shared|exclusive) || ((shared|exclusive)&~A733_CLOCK_ALL) ||
         (shared&exclusive) || (shared&local) ||
-        !a733_ranges_disjoint(m,sizeof(*m),out,sizeof(*out)))return A733_CLOCK_INVALID;
+        !a733_clock_storage_disjoint(m,out,sizeof(*out)))return A733_CLOCK_INVALID;
     shared|=parents(shared|exclusive);shared&=~exclusive;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned held=0;
-    for(unsigned i=0;i<A733_CLOCK_CLIENTS;++i) {
-        const struct a733_clock_token *t=&m->slots[i];
+    const unsigned slot=m->free_slot;
+    if(slot==m->holder_count)return leave(m,A733_CLOCK_BUSY);
+    for(unsigned i=0;i<m->holder_count;++i) {
+        const struct a733_clock_token *t=&m->holders[i].token;
         if(!t->id)continue;
-        ++held;
         if((exclusive&(t->shared|t->exclusive)) || (shared&t->exclusive))return leave(m,A733_CLOCK_BUSY);
     }
-    if(held==A733_CLOCK_CLIENTS)return leave(m,A733_CLOCK_BUSY);
-    const uint64_t id=next_identifier(m,A733_CLOCK_CLIENTS);
+    const uint64_t id=next_identifier(m,slot);
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
     struct a733_clock_token t={id,owner,shared,exclusive};
-    m->next_id=id+1;m->slots[home(id)]=t;*out=t;return leave(m,A733_CLOCK_OK);
+    struct a733_clock_holder *h=&m->holders[slot];
+    m->free_slot=(unsigned)h->token.owner;
+    ++m->next_generation;h->token=t;*out=t;return leave(m,A733_CLOCK_OK);
 }
 enum a733_clock_result a733_clock_release(struct a733_clock_leases *m,
     const struct a733_clock_token *token,uint64_t deadline)
 {
-    if(!a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)))return A733_CLOCK_INVALID;
+    if(!a733_clock_storage_disjoint(m,token,sizeof(*token)))return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned slot=find(m,token);
-    if(slot==A733_CLOCK_CLIENTS)return leave(m,A733_CLOCK_INVALID);
-    if(is_retained(m,slot))return leave(m,A733_CLOCK_FAULT);
+    struct a733_clock_holder *h=find(m,token);
+    if(!h)return leave(m,A733_CLOCK_INVALID);
+    if(h->retained)return leave(m,A733_CLOCK_FAULT);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
-    m->slots[slot]=(struct a733_clock_token){0};return leave(m,A733_CLOCK_OK);
+    h->token=(struct a733_clock_token){.owner=m->free_slot};
+    m->free_slot=(unsigned)(h-m->holders);
+    return leave(m,A733_CLOCK_OK);
 }
 enum a733_clock_result a733_clock_publish_audio(struct a733_clock_leases *m,
     const struct a733_clock_token *token,uint64_t deadline,struct a733_clock_token *out)
 {
-    if(!a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)) ||
-        !a733_ranges_disjoint(m,sizeof(*m),out,sizeof(*out)) || !a733_ranges_disjoint(token,sizeof(*token),out,sizeof(*out)))
+    if(!a733_clock_storage_disjoint(m,token,sizeof(*token)) ||
+        !a733_clock_storage_disjoint(m,out,sizeof(*out)) || !a733_ranges_disjoint(token,sizeof(*token),out,sizeof(*out)))
         return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned slot=find(m,token);
-    if(slot==A733_CLOCK_CLIENTS || token->exclusive!=A733_CLOCK_AUDIO_CHANGE ||
+    struct a733_clock_holder *h=find(m,token);
+    if(!h || token->exclusive!=A733_CLOCK_AUDIO_CHANGE ||
         token->shared!=(A733_CLOCK_REF|A733_CLOCK_OSC))return leave(m,A733_CLOCK_INVALID);
-    if(is_retained(m,slot))return leave(m,A733_CLOCK_FAULT);
-    const uint64_t id=next_identifier(m,slot);
+    if(h->retained)return leave(m,A733_CLOCK_FAULT);
+    const uint64_t id=next_identifier(m,(unsigned)(h-m->holders));
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
     struct a733_clock_token t={id,token->owner,parents(A733_CLOCK_AUDIO5)|A733_CLOCK_AUDIO5,0};
-    m->next_id=id+1;m->slots[slot]=(struct a733_clock_token){0};m->slots[home(id)]=t;
+    ++m->next_generation;h->token=t;
     *out=t;return leave(m,A733_CLOCK_OK);
 }
 enum a733_clock_result a733_clock_reclaim_audio(struct a733_clock_leases *m,
     const struct a733_clock_token *token,uint64_t deadline,struct a733_clock_token *out)
 {
-    if(!a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)) ||
-       !a733_ranges_disjoint(m,sizeof(*m),out,sizeof(*out)) ||
+    if(!a733_clock_storage_disjoint(m,token,sizeof(*token)) ||
+       !a733_clock_storage_disjoint(m,out,sizeof(*out)) ||
        !a733_ranges_disjoint(token,sizeof(*token),out,sizeof(*out)))return A733_CLOCK_INVALID;
     const struct a733_clock_token old=*token;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned slot=find(m,&old);
-    if(slot==A733_CLOCK_CLIENTS || old.exclusive ||
+    struct a733_clock_holder *h=find(m,&old);
+    if(!h || old.exclusive ||
        old.shared!=(parents(A733_CLOCK_AUDIO5)|A733_CLOCK_AUDIO5))return leave(m,A733_CLOCK_INVALID);
-    if(is_retained(m,slot))return leave(m,A733_CLOCK_FAULT);
+    if(h->retained)return leave(m,A733_CLOCK_FAULT);
     const a733_clock_mask_t shared=A733_CLOCK_REF|A733_CLOCK_OSC;
-    for(unsigned i=0;i<A733_CLOCK_CLIENTS;++i){
-        const struct a733_clock_token *t=&m->slots[i];
-        if(i==slot || !t->id)continue;
+    for(unsigned i=0;i<m->holder_count;++i){
+        const struct a733_clock_token *t=&m->holders[i].token;
+        if(t==&h->token || !t->id)continue;
         if((A733_CLOCK_AUDIO_CHANGE&(t->shared|t->exclusive)) ||
            (shared&t->exclusive))return leave(m,A733_CLOCK_BUSY);
     }
-    const uint64_t id=next_identifier(m,slot);
+    const uint64_t id=next_identifier(m,(unsigned)(h-m->holders));
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
     struct a733_clock_token next={id,old.owner,shared,A733_CLOCK_AUDIO_CHANGE};
-    m->next_id=id+1;m->slots[slot]=(struct a733_clock_token){0};m->slots[home(id)]=next;
+    ++m->next_generation;h->token=next;
     *out=next;return leave(m,A733_CLOCK_OK);
 }
 enum a733_clock_result a733_clock_publish_stable(struct a733_clock_leases *m,
     const struct a733_clock_token *token,a733_clock_mask_t stable,uint64_t deadline,struct a733_clock_token *out)
 {
     const a733_clock_mask_t supported=A733_CLOCK_PLL_NPU|A733_CLOCK_DISPLL1|A733_CLOCK_USB01_REF|A733_CLOCK_GPADC24M;
-    if(!stable || (stable&~supported) || !a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)) ||
-        !a733_ranges_disjoint(m,sizeof(*m),out,sizeof(*out)) || !a733_ranges_disjoint(token,sizeof(*token),out,sizeof(*out)))
+    if(!stable || (stable&~supported) || !a733_clock_storage_disjoint(m,token,sizeof(*token)) ||
+        !a733_clock_storage_disjoint(m,out,sizeof(*out)) || !a733_ranges_disjoint(token,sizeof(*token),out,sizeof(*out)))
         return A733_CLOCK_INVALID;
     /* Snapshot before any callback; no caller bytes are consulted at commit. */
     const struct a733_clock_token old=*token;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned slot=find(m,&old);
-    if(slot==A733_CLOCK_CLIENTS || (old.exclusive&stable)!=stable)return leave(m,A733_CLOCK_INVALID);
-    if(is_retained(m,slot))return leave(m,A733_CLOCK_FAULT);
-    const uint64_t id=next_identifier(m,slot);
+    struct a733_clock_holder *h=find(m,&old);
+    if(!h || (old.exclusive&stable)!=stable)return leave(m,A733_CLOCK_INVALID);
+    if(h->retained)return leave(m,A733_CLOCK_FAULT);
+    const uint64_t id=next_identifier(m,(unsigned)(h-m->holders));
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
     struct a733_clock_token next=old;
     next.id=id;next.shared|=stable;next.exclusive&=~stable;
     /* No fallible callback or additional refusal after the atomic commit. */
-    m->next_id=id+1;m->slots[slot]=(struct a733_clock_token){0};m->slots[home(id)]=next;
+    ++m->next_generation;h->token=next;
     *out=next;return leave(m,A733_CLOCK_OK);
 }
 /* The return address of the first a733_clock_retain call that failed a registry: a diagnostic. */
@@ -205,19 +202,19 @@ uintptr_t a733_clock_failed_by;
 __attribute__((noinline)) enum a733_clock_result a733_clock_retain(struct a733_clock_leases *m,const struct a733_clock_token *token)
 {
     if(!a733_clock_failed_by)a733_clock_failed_by=(uintptr_t)__builtin_return_address(0);
-    if(!a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)))return A733_CLOCK_INVALID;
+    if(!a733_clock_storage_disjoint(m,token,sizeof(*token)))return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    if(find(m,token)==A733_CLOCK_CLIENTS)return leave(m,A733_CLOCK_INVALID);
+    if(!find(m,token))return leave(m,A733_CLOCK_INVALID);
     return leave(m,fail(m));
 }
 
 enum a733_clock_result a733_clock_retain_token(struct a733_clock_leases *m,const struct a733_clock_token *token)
 {
-    if(!a733_ranges_disjoint(m,sizeof(*m),token,sizeof(*token)))return A733_CLOCK_INVALID;
+    if(!a733_clock_storage_disjoint(m,token,sizeof(*token)))return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned slot=find(m,token);
-    if(slot==A733_CLOCK_CLIENTS)return leave(m,A733_CLOCK_INVALID);
-    m->retained_slots[slot/64]|=UINT64_C(1)<<(slot%64);
+    struct a733_clock_holder *h=find(m,token);
+    if(!h)return leave(m,A733_CLOCK_INVALID);
+    h->retained=1;
     return leave(m,A733_CLOCK_OK);
 }
 
@@ -227,6 +224,6 @@ enum a733_clock_result a733_clock_token_status(struct a733_clock_leases *m,const
 {
     if(!token)return A733_CLOCK_INVALID;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
-    unsigned slot=find(m,token);
-    return leave(m,slot==A733_CLOCK_CLIENTS ? A733_CLOCK_INVALID : is_retained(m,slot) ? A733_CLOCK_FAULT : A733_CLOCK_OK);
+    struct a733_clock_holder *h=find(m,token);
+    return leave(m,!h ? A733_CLOCK_INVALID : h->retained ? A733_CLOCK_FAULT : A733_CLOCK_OK);
 }

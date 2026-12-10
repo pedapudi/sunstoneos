@@ -158,7 +158,9 @@ static int rearm(void *unused)
 static void setup(void)
 {
     const struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
-    check(a733_clock_leases_init(&clocks,now,NULL)&&a733_platform_locks_init(&locks,now,NULL),0x58,0);
+    /* Audio reference, parent and controller. */
+    static struct a733_clock_holder clock_holders[3];
+    check(a733_clock_leases_init(&clocks,now,NULL,A733_CLOCK_HOLDERS(clock_holders))&&a733_platform_locks_init(&locks,now,NULL),0x58,0);
     check(a733_audio_leases_init(&leases,&clocks,7,&backend,NULL),0x59,0);
     unsigned cold=!(i2s_probe_saved.audio&((1u<<31)|(1u<<29)|(1u<<27)));
     check(a733_audio_parent_init(&parent,&leases.operations,&leases,cold,work_deadline/24),0x5a,cold);

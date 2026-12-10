@@ -3,17 +3,11 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "a733_power_authority.h"
+#include "a733_range.h"
 
 typedef unsigned __int128 a733_clock_mask_t;
 #define A733_CLOCK_BIT(n) ((a733_clock_mask_t)1 << (n))
 
-/* 128 simultaneous reservations, including shared and exclusive leases.
- * Exhaustion returns BUSY. Scope capacity and reservation capacity are separate.
- * The slot array occupies 6144 bytes; no dynamic allocation occurs. A token
- * identifier is never reused and names its slot: (id - 1) mod 128.
- * Tokens are private runtime metadata, not a persistent or wire ABI. All
- * producers and consumers must be rebuilt together when this layout changes. */
-#define A733_CLOCK_CLIENTS 128u
 #define A733_CLOCK_OSC       A733_CLOCK_BIT(0)
 #define A733_CLOCK_REF       A733_CLOCK_BIT(1)
 #define A733_CLOCK_PERI0     A733_CLOCK_BIT(2)
@@ -109,10 +103,15 @@ typedef unsigned __int128 a733_clock_mask_t;
 enum a733_clock_result { A733_CLOCK_OK, A733_CLOCK_BUSY, A733_CLOCK_INVALID,
     A733_CLOCK_EXPIRED, A733_CLOCK_FAULT, A733_CLOCK_EXHAUSTED };
 struct a733_clock_token { uint64_t id, owner; a733_clock_mask_t shared, exclusive; };
+struct a733_clock_holder {
+    _Alignas(64) struct a733_clock_token token;
+    unsigned retained;
+};
 struct a733_clock_leases {
     atomic_uint busy;
-    uint64_t next_id, last_now;
-    struct a733_clock_token slots[A733_CLOCK_CLIENTS];
+    uint64_t next_generation, last_now;
+    struct a733_clock_holder *holders;
+    unsigned free_slot, holder_count, index_mask, index_bits;
     int (*now)(void *, uint64_t *);
     void *context;
     uint32_t initialized;
@@ -120,16 +119,25 @@ struct a733_clock_leases {
     /* The rail ledger's state word, bound by a733_rail_leases_init; a registry
      * fault also sets A733_POWER_CLOCK_FAULT there. */
     struct a733_power_authority *authority;
-    uint64_t retained_slots[A733_CLOCK_CLIENTS / 64]; /* tokens retained one by one (a733_clock_retain_token); not a registry fault */
 };
+static inline int a733_clock_storage_disjoint(const struct a733_clock_leases *m,
+    const void *p,size_t bytes)
+{
+    return a733_ranges_disjoint(m,sizeof(*m),p,bytes) &&
+        a733_ranges_disjoint_or_empty(m->holders,sizeof(*m->holders)*m->holder_count,p,bytes);
+}
 /* Private platform object, zero once and initialize before concurrent use.
+ * Supply one holder record per declared simultaneous reservation and reserve
+ * those records exclusively for the registry for its lifetime.
  * now returns exactly 1, uses monotonic microseconds, and must be bounded and
  * non-reentrant. Calls use a nonblocking atomic lock; BUSY never spins.
  * No MMIO, scheduler, allocation, or hardware-state discovery occurs here.
  * Every relevant clock writer must use this ONE registry plus the common
  * register mutex. Legacy resource managers must be bound before coexistence.
  */
-int a733_clock_leases_init(struct a733_clock_leases *, int (*now)(void *,uint64_t *), void *);
+int a733_clock_leases_init(struct a733_clock_leases *, int (*now)(void *,uint64_t *), void *,
+    struct a733_clock_holder *, unsigned holder_count);
+#define A733_CLOCK_HOLDERS(records) (records), (sizeof(records)/sizeof(*(records)))
 /* Privileged owner IDs are trusted registrations, not application input.
  * Shared PLL dependencies expand through REF -> OSC, including VIDEO0, DE,
  * VE0 and VE1. AUDIO2/5 also depend on AUDIO1. VO0 depends on DISPLL1,

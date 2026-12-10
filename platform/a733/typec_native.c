@@ -38,7 +38,7 @@ static int outside(void *p,const void *x,unsigned long bytes)
 {
     struct a733_typec_native *n=p;
     return intact(n)&&a733_ranges_disjoint(n,sizeof(*n),x,bytes)&&
-        a733_ranges_disjoint(n->config.clocks,sizeof(*n->config.clocks),x,bytes)&&
+        a733_clock_storage_disjoint(n->config.clocks,x,bytes)&&
         a733_rail_storage_disjoint(n->config.rails,x,bytes)&&
         a733_ranges_disjoint(n->config.pins,sizeof(*n->config.pins),x,bytes)&&
         a733_ranges_disjoint(n->config.pmic,sizeof(*n->config.pmic),x,bytes)&&
@@ -246,6 +246,8 @@ int a733_typec_native_init(struct a733_typec_native *n,const struct a733_typec_n
     for(unsigned i=0;i<8;i++)for(unsigned j=i+1;j<8;j++)if(!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j]))return 0;
     for(unsigned i=2;i<sizeof(objects)/sizeof(*objects);++i)
         if(objects[i]!=c->rails && !a733_rail_storage_disjoint(c->rails,objects[i],sizes[i]))return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=c->clocks && !a733_clock_storage_disjoint(c->clocks,objects[i],sizes[i]))return 0;
     /* Cold GPIO input/disabled admission only; an inherited output could already
      * be sourcing a partner and must be handled by a separate recovery path. */
     for(unsigned i=0;i<4;i++)if(c->expected[i].function!=0&&c->expected[i].function!=15)return 0;

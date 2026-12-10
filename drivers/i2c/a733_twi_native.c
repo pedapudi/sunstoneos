@@ -141,7 +141,7 @@ int a733_twi_native_init(struct a733_twi_native *n,const struct a733_twi_native_
        c->clocks->now!=c->locks->now || c->clocks->context!=c->locks->context ||
        (c->apb1&~UINT32_C(0x0300001f)) || (c->apb1>>24!=0 && c->apb1>>24!=3) ||
        !a733_ranges_disjoint(n,sizeof(*n),c,sizeof(*c)) ||
-       !a733_ranges_disjoint(n,sizeof(*n),c->clocks,sizeof(*c->clocks)) ||
+       !a733_clock_storage_disjoint(c->clocks,n,sizeof(*n)) ||
        !a733_ranges_disjoint(n,sizeof(*n),c->pins,sizeof(*c->pins)) ||
        !a733_rail_storage_disjoint(c->rails,n,sizeof(*n)) ||
        !a733_ranges_disjoint(n,sizeof(*n),c->rail,sizeof(*c->rail)) ||

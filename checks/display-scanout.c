@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef DISPLAY_MODEL_RESOURCE_ID
+#define DISPLAY_MODEL_RESOURCE_ID 101u
+#endif
 static struct display_scanout s;
 static struct model {
     uint32_t de[0x2ac000/4], lcd[1024], top[16], host[256], phy[128], ccu[2];
@@ -28,7 +31,7 @@ static int now(void *ctx,uint64_t *v){assert(ctx==&m);*v=m.now++;return 1;}
 static int resources(void *ctx,const struct display_request *r,uint64_t deadline,struct display_resource_token *t)
 {
     assert(ctx==&m && m.now<deadline);++m.calls;++m.resource_steps;
-    if(!t->id)*t=(struct display_resource_token){.id=101,.generation=2,.owner=r->owner,.board_id=r->board_id,
+    if(!t->id)*t=(struct display_resource_token){.id=DISPLAY_MODEL_RESOURCE_ID,.generation=2,.owner=r->owner,.board_id=r->board_id,
         .panel_id=r->panel_id,.recovery_generation=3,.scopes=DISPLAY_REQUIRED_SCOPES,.reference_hz=24000000,
         .host_hz=150000000,.hs_hz=r->timing.dsi.hs_hz,.ls_hz=r->timing.dsi.ls_hz};
     else if(m.change_resource)t->generation++;
@@ -37,7 +40,7 @@ static int resources(void *ctx,const struct display_request *r,uint64_t deadline
 static int frame(void *ctx,const struct display_request *r,const struct display_resource_token *rt,
                  uint64_t deadline,struct display_frame_token *t)
 {
-    assert(ctx==&m && rt->id==101 && m.now<deadline);++m.calls;++m.frame_steps;
+    assert(ctx==&m && rt->id==DISPLAY_MODEL_RESOURCE_ID && m.now<deadline);++m.calls;++m.frame_steps;
     *t=(struct display_frame_token){.id=102,.generation=5,.owner=r->owner,.frame_id=r->frame.frame_id,
         .mapping_generation=6,.visibility_generation=7,.cpu_address=r->frame.cpu_address,
         .device_address=r->frame.device_address,.mapped_bytes=r->frame.mapped_bytes,
@@ -49,7 +52,7 @@ static int authenticate(void *ctx,const struct display_request *r,const struct d
                         enum display_phase phase,uint64_t deadline)
 {
     assert(ctx==&m && m.now<deadline);++m.calls;++m.authenticated[phase];
-    assert(o->resources.id==101 && o->resources.generation==2 && o->frame.id==102 && o->frame.generation==5);
+    assert(o->resources.id==DISPLAY_MODEL_RESOURCE_ID && o->resources.generation==2 && o->frame.id==102 && o->frame.generation==5);
     assert(o->frame.mapping_generation==6 && o->frame.visibility_generation==7);
     assert(o->frame.device_address==r->frame.device_address && o->frame.cpu_address==r->frame.cpu_address);
     if(phase==DISPLAY_START_LCD)assert(s.de.state==A733_DE_ARMED && s.dsi.state==A733_DSI_VIDEO_READY);
@@ -70,7 +73,7 @@ static uint32_t *reg(uintptr_t address)
 }
 static int read32(void *ctx,const struct display_resource_token *t,uintptr_t a,uint32_t *v)
 {
-    assert(ctx==&m && t->id==101);++m.calls;
+    assert(ctx==&m && t->id==DISPLAY_MODEL_RESOURCE_ID);++m.calls;
     if(a==0x05508010 && (m.host[4]&1)){
         if(s.phase==DISPLAY_PREPARE_PANEL)m.host[4]&=~1u;
         if(s.phase==DISPLAY_STOP_DSI && (m.host[0x4c/4]&0x10000000) && ++m.stopped_reads==2)m.host[4]&=~1u;
@@ -79,7 +82,7 @@ static int read32(void *ctx,const struct display_resource_token *t,uintptr_t a,u
 }
 static int write32(void *ctx,const struct display_resource_token *t,uintptr_t a,uint32_t v)
 {
-    assert(ctx==&m && t->id==101);++m.calls;
+    assert(ctx==&m && t->id==DISPLAY_MODEL_RESOURCE_ID);++m.calls;
     if(a==A733_DE_BASE+0x8140 && (v&1))assert(s.lcd.state==A733_TCON_READY && s.dsi.state==A733_DSI_VIDEO_READY);
     if(a==A733_TCON_LCD1_BASE && (v&0x80000000))assert(s.de.state==A733_DE_ARMED);
     if(a==0x05508010 && (v&1) && s.phase==DISPLAY_START_DSI)assert(s.lcd.state==A733_TCON_ACTIVE);
@@ -90,10 +93,10 @@ static int write32(void *ctx,const struct display_resource_token *t,uintptr_t a,
     if(m.reenter_write)assert(display_scanout_poll(&s)==DISPLAY_SCANOUT_FAULT_RETAINED);
     return !m.fail_write;
 }
-static int barrier(void *ctx,const struct display_resource_token *t){assert(ctx==&m && t->id==101);++m.calls;return 1;}
+static int barrier(void *ctx,const struct display_resource_token *t){assert(ctx==&m && t->id==DISPLAY_MODEL_RESOURCE_ID);++m.calls;return 1;}
 static int lp_admit(void *ctx,unsigned controller,unsigned lanes,uint64_t lease)
 {
-    assert(ctx==&m && controller==1 && lanes==4 && lease==101 && s.phase==DISPLAY_PREPARE_PANEL);
+    assert(ctx==&m && controller==1 && lanes==4 && lease==DISPLAY_MODEL_RESOURCE_ID && s.phase==DISPLAY_PREPARE_PANEL);
     ++m.calls;return a733_dsi_phy_ready(&s.phy,controller,lanes,lease);
 }
 static int lp_read(void *ctx,uintptr_t a,uint32_t *v){return read32(ctx,&s.ownership.resources,a,v);}
@@ -102,10 +105,10 @@ static int lp_barrier(void *ctx){return barrier(ctx,&s.ownership.resources);}
 static int panel(void *ctx,const struct display_request *r,const struct display_ownership *o,
                  const struct a733_dsi_phy *phy,uint64_t deadline)
 {
-    assert(ctx==&m && r->panel_id==9 && o->resources.id==101 && phy==&s.phy);++m.panel_steps;
+    assert(ctx==&m && r->panel_id==9 && o->resources.id==DISPLAY_MODEL_RESOURCE_ID && phy==&s.phy);++m.panel_steps;
     if(!m.command.initialized){
         struct a733_dsi_config c={.ops={lp_admit,lp_read,lp_write,lp_barrier,now},.context=&m,
-            .lease=101,.controller=1,.lanes=4};
+            .lease=DISPLAY_MODEL_RESOURCE_ID,.controller=1,.lanes=4};
         unsigned char command=0; /* Model panel NOP; no production panel sequence. */
         assert(a733_dsi_init(&m.command,&c));assert(a733_dsi_submit(&m.command,0x05,0,&command,1,deadline));return 0;
     }
@@ -176,7 +179,7 @@ static void lifecycle(void)
     while(s.state==DISPLAY_SCANOUT_PENDING && s.phase!=DISPLAY_DRAIN_DE)tick();
     assert(s.phase==DISPLAY_DRAIN_DE && s.state==DISPLAY_SCANOUT_PENDING);save(&drain_copy);
     drive();assert(s.state==DISPLAY_SCANOUT_STOPPED_RETAINED && m.de_drained && m.output_quiet);
-    assert(s.ownership.resources.id==101 && s.ownership.frame.id==102 && s.phy.state==A733_DSI_PHY_READY);
+    assert(s.ownership.resources.id==DISPLAY_MODEL_RESOURCE_ID && s.ownership.frame.id==102 && s.phy.state==A733_DSI_PHY_READY);
     assert(!display_scanout_prepare(&s,m.now+10000));assert(!display_scanout_request(&s,DISPLAY_SCANOUT_START,m.now+10000));
 }
 static void faults(void)
@@ -191,7 +194,7 @@ static void faults(void)
         if(kind==2)m.late_write=1;
         if(kind==3)m.reenter_write=1;
         drive();assert(s.state==DISPLAY_SCANOUT_FAULT_RETAINED && s.failed_phase==DISPLAY_START_DE);
-        assert(s.ownership.resources.id==101 && s.ownership.frame.id==102 && s.lcd.state==A733_TCON_READY);
+        assert(s.ownership.resources.id==DISPLAY_MODEL_RESOURCE_ID && s.ownership.frame.id==102 && s.lcd.state==A733_TCON_READY);
     }
     restore(active_copy);assert(display_scanout_request(&s,DISPLAY_SCANOUT_STOP,m.now+10000));
     m.host[0x2f0/4]=2;drive();assert(s.state==DISPLAY_SCANOUT_FAULT_RETAINED && s.failed_phase==DISPLAY_STOP_DSI);

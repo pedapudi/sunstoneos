@@ -72,9 +72,11 @@ void a733_smp_diagnostic_start(void)
     if(app.deadline<=2000000||a733_smp_counter()/24>=app.deadline-2000000)
         platform_panic("HDMI time",3);
     app.stop_at=app.deadline-2000000;
+    /* PMIC, HDMI, framebuffer, USB0, audio reference, audio parent and audio controller. */
+    static struct a733_clock_holder clock_holders[7];
     if(!a733_counter_clock_init(&app.counter,24000000)||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.counter)||
-       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter))
+       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter,A733_CLOCK_HOLDERS(clock_holders)))
         platform_panic("HDMI clock",4);
     struct a733_pins_locks pl={enter,leave,now,&app};
     if(!a733_pins_native_init(&app.pin_native,&pl)||

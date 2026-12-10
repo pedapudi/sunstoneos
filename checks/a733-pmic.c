@@ -53,6 +53,8 @@ struct pmic_model_word { uintptr_t address; uint32_t value; };
 struct pmic_model {
     struct a733_pmic provider;
     struct a733_clock_leases clocks;
+    struct a733_clock_holder clock_holders[8];
+
     struct a733_rail_leases rails;
     struct a733_rail_holder rail_holders[A733_PMIC_REQUESTS+4];
     struct a733_gpu_resource_manager gpu;
@@ -233,7 +235,7 @@ static void pmic_model_setup(struct pmic_model *m)
     m->pmic[0x0e]=3;m->pmic[0x10]=0xff;m->pmic[0x21]=0xff;
     m->pmic[0x12]=23;m->pmic[0x13]=m->pmic[0x15]=30;m->pmic[0x19]=100;
     m->pmic[0x2e]=m->pmic[0x2f]=13;
-    assert(a733_clock_leases_init(&m->clocks,pmic_model_now,m));
+    assert(a733_clock_leases_init(&m->clocks,pmic_model_now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     const struct a733_gpu_resource_ops gpu={pmic_model_now,pmic_model_gpu_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&m->gpu,&gpu,m));
     const struct a733_rail_binding binding={&m->clocks,&m->gpu,900,pmic_model_now,m};

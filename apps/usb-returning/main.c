@@ -192,7 +192,9 @@ void kernel_main(void)
     memcpy(config.usb_supply_uv,input.supply_uv,sizeof(input.supply_uv));
     /* USB0 supply. */
     static struct a733_rail_holder rail_holders[1];
-    if(!quiet()||!a733_native_usb_init(&shared,&config,live,fail,NULL,A733_RAIL_HOLDERS(rail_holders)))retained("providers init");
+    /* PMIC and USB0. */
+    static struct a733_clock_holder clock_holders[2];
+    if(!quiet()||!a733_native_usb_init(&shared,&config,live,fail,NULL,A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders)))retained("providers init");
     TaskHandle_t pmic=xTaskCreateStatic(pmic_task,"usb-pmic",4096,NULL,2,stacks[0],&tasks[0]);
     TaskHandle_t usb=xTaskCreateStatic(usb_task,"usb-observe",4096,NULL,2,stacks[1],&tasks[1]);
     if(!pmic||!usb||!a733_native_usb_bind(&shared,pmic,usb))retained("providers bind");

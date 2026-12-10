@@ -338,7 +338,8 @@ static void setup(void)
     for(unsigned i=1;i<=3;i++)common[i*0x100/4]=0x40000;
     locks.initialized=1;locks.now=a733_counter_clock_now;locks.context=&counter;
     locks.mutex[0]=(void *)1;locks.mutex[1]=(void *)2;
-    assert(a733_clock_leases_init(&pm.clocks,a733_counter_clock_now,&counter));
+    static struct a733_clock_holder clock_holders[4];
+    assert(a733_clock_leases_init(&pm.clocks,a733_counter_clock_now,&counter,A733_CLOCK_HOLDERS(clock_holders)));
     struct a733_gpu_resource_ops gpu={pmic_model_now,generic_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&pm.gpu,&gpu,&pm));
     struct a733_rail_binding binding={&pm.clocks,&pm.gpu,900,a733_counter_clock_now,&counter};
