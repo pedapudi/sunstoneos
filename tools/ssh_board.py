@@ -25,8 +25,8 @@ and no address reaches known_hosts. Then:
    the large one (posix-rename@openssh.com) and downloads the result, and removes it; scp writes a 1 MiB file and
    replaces it with a shorter one (the service's replacement file, renamed over the original at close); and the shell
    reads it back (cat), lists the directory with no partial file left (ls), renames (mv), refuses to remove a missing
-   file with status 1 and its message (rm), removes the file and the directory (rm, rmdir), and lists the root without
-   it. The relay was board-tested in stage 4; the serve stage's 29 s after login do not hold both.
+   file with status 1 and its message (rm), removes the file (rm), creates a subdirectory (mkdir), removes both
+   directories (rmdir), and lists the root to confirm the test directory is gone.
 6. with --profile, for an image built with SUNSTONE_SSH_PROFILE, profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
    congestion window, the board's advertised window, time limited by that window, retransmissions) and records when
    input is taken and output arrives; then the board's stats command reports where the service's time went in that
@@ -318,12 +318,14 @@ def file_tests(board, check, result, d, work):
           first.returncode == 0 and second.returncode == 0 and back.stdout == small2.read_bytes() and
           listing.stdout == b'- %12d  f.bin\n' % 1000,
           '%d %d %d bytes %r' % (first.returncode, second.returncode, len(back.stdout), board.clean(listing.stdout)))
+    subdir = d + '/subdir'
     steps = [(['mv', d + '/f.bin', d + '/g.bin'], 0), (['rm', d + '/nope'], 1), (['rm', d + '/g.bin'], 0),
-             (['ls', d], 0), (['rmdir', d], 0), (['ls', '/'], 0)]
+             (['ls', d], 0), (['mkdir', subdir], 0), (['rmdir', subdir, d], 0), (['ls', '/'], 0)]
     runs = [(board.run(cmd)[0], want) for cmd, want in steps]
     statuses = [res.returncode for res, _ in runs]
     result['files']['shell_statuses'] = statuses
-    check('files: the shell renames, refuses to remove a missing file with status 1, removes the file and the directory',
+    check('files: the shell renames and removes the file, reports a missing file with status 1, '
+          'creates a subdirectory and removes both directories',
           statuses == [want for _, want in steps] and runs[1][0].stderr.startswith(('rm: %s/nope: ' % d).encode()) and
           runs[3][0].stdout == b'' and ('%s/' % d[1:]).encode() not in runs[5][0].stdout,
           '%r %r' % (statuses, board.clean(runs[1][0].stderr)))
