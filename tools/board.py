@@ -1991,13 +1991,16 @@ def result_summary(result, limit=1500):
 
 def check_image(args):
     """Apply launch admission and prepare uploads without constructing a USB owner."""
+    source_record = {}
+    if getattr(args, 'session_revision', None):
+        source_record = {'session_revision': args.session_revision, 'policy_revision': revisions.head(ROOT)}
     check_wifi_stage(args)
     wifi = getattr(args, 'wifi', None)
     if wifi:
         load_wifi(wifi)
     if args.kind == 'rail-helper':
         require(images.sha(args.image) == state.RAIL_HELPER_SHA256, 'Rail helper binary differs from the pinned one.')
-        report = {'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
+        report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
                   'preflight': {'admitted': None, 'preflight': 'not applicable', 'reason': 'pinned rail helper'}}
         save(evidence_directory(args.evidence)/'admission.json', report)
         print(json.dumps(report, indent=2))
@@ -2016,7 +2019,7 @@ def check_image(args):
     images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
     if not images.enters_image(args):
         # The card's stage 2 stops before the image: no upload, no session, no result to check.
-        report = {'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image), 'watchdog': info['watchdog'],
+        report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image), 'watchdog': info['watchdog'],
                   'uploads': [], 'preflight': {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}}
         save(evidence/'admission.json', report)
         print(json.dumps(report, indent=2))
@@ -2025,7 +2028,7 @@ def check_image(args):
     require(info.get('native_probe') or info.get('card_fel_recovery') or live.get('words'),
             'Offline application preparation requires --state with captured words.')
     plan = offline_plan(args, info, live, evidence/'bundle')
-    report = {'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
+    report = {**source_record, 'admitted': True, 'physical_access': False, 'image_sha256': images.sha(args.image),
               'watchdog': plan['watchdog'],
               'uploads': [{'address': a, 'file': str(p), 'sha256': images.sha(p)} for a, p in plan['uploads']]}
     verification = images.upload_verification(plan, getattr(args, 'verify', 'readback'))
@@ -2111,11 +2114,12 @@ def preflight_record(args, source, directory):
     if pinned:
         images.policy(info, args)
         images.load('storage_bounds', ROOT/'tools/storage_bounds.py').verify_delivered(args)
-    if not info.get('generic') or info.get('finite_npu') or info.get('native_probe'):
+    typed = info.get('generic') and not info.get('finite_npu') and not info.get('native_probe')
+    if not typed and not pinned:
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'not a typed-session OS image'}
     if not images.enters_image(args):
         return {'admitted': None, 'preflight': 'not applicable', 'reason': 'the run does not enter the image'}
-    words = images.offline_words()
+    words = {} if args.kind in ('probe', 'usb-class') else images.offline_words()
     if words is None:
         return {'admitted': None, 'unavailable': 'no recorded board words on this machine (board_images.offline_words)'}
     frozen = argparse.Namespace(**vars(args))
@@ -2136,6 +2140,8 @@ def preflight_record(args, source, directory):
             if pinned:
                 raise
             return {'admitted': None, 'unavailable': 'session not built offline: %s' % error}
+    if pinned:
+        return check_preflight(args, info, plan)
     return plan.get('host_admission') or {'admitted': None, 'unavailable': 'no host admission in the plan'}
 
 
@@ -2287,6 +2293,7 @@ class Queue:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.serving_revision = None
 
     @contextlib.contextmanager
     def locked(self):
@@ -2430,7 +2437,7 @@ class Queue:
             args.image_origin = source
             args.descriptor = args.descriptor or Path(str(source)+'.board.json')
             args.image = image
-        if args.decode_application:
+        if (args.decode_application or (pinned and args.decoder)) and args.kind != 'rail-helper':
             descriptor = args.descriptor or Path(str(source)+'.board.json')
             manifest = None
             if args.kind == 'npu' and 'ss_result_record' not in images.symbols(source):
@@ -2559,8 +2566,8 @@ class Queue:
                 except (ValueError, OSError) as error:
                     self.refused(state, job, str(error))
                     return None
-            elif job['options'].get('host_tree'):
-                self.refused(state, job, 'This older entry names a mutable host tree. Resubmit to freeze its session revision.')
+            elif self.serving_revision or job['options'].get('host_tree'):
+                self.refused(state, job, 'This entry has no frozen session revision. Resubmit with the branch-aware client.')
                 return None
             if job.get('wifi'):
                 try:
@@ -2817,7 +2824,7 @@ class Queue:
         with os.fdopen(locks['daemon'], 'a') as daemon:
             os.set_inheritable(daemon.fileno(), False)
             source = Path(locks['source_root'])
-            revision = revisions.head(ROOT)
+            revision = self.serving_revision = revisions.head(ROOT)
             with os.fdopen(locks['admission'], 'a'):
                 save(self.root/'daemon.json', {'root': str(ROOT), 'source_root': str(source), 'pid': os.getpid(),
                                               'session_protocol': 1, 'started_revision': revision,

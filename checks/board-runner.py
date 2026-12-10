@@ -30,6 +30,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 import board
 import board_images as images
 
+CHECK_INPUTS = ['tools/board_revisions.py', 'tools/board-policy-paths.txt']
 rows = []
 CARD_GATE = bytes.fromhex('00f020e3') * 6 + bytes(8)
 

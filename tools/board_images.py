@@ -792,6 +792,13 @@ def prepare(args, info, live, out, *, dma_binding=None):
     session = (out/'session.bin').read_bytes()
     admitted = policy(info, args, session)
     if pinned:
+        # A public SDK header can evolve independently, but an active device bit must
+        # still authorize the same hardware in the image and in the policy reader.
+        def active_devices(header):
+            names = ABI.abi_enum(header, 'SS_DEVICE_')
+            return {name: bit for name, bit in names.items() if name != 'ALL' and bit & devices}
+        require(active_devices(tree/'include/sunstone_app.h') == active_devices(ROOT/'include/sunstone_app.h'),
+                'The submitted device grant bits in include/sunstone_app.h differ from board policy.')
         require(session[:len(prefix)] == prefix and (admitted['devices'], admitted['flags']) == (devices, flags),
                 'The encoded session changed the board prefix or device grants.')
         run_kinds = (records.INPUTS, records.OUTPUTS, records.RUN_FACT)
