@@ -444,7 +444,7 @@ static void sample_follow(struct board_radio *r,uint64_t now)
             if(w->answers){const unsigned at=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
                 radio_timeline_list(t,RADIO_TL_SAMPLE,54,ms,w->answer[at].rate);
                 radio_timeline_list(t,RADIO_TL_SAMPLE,55,ms,w->answer[at].failed);}
-            const typeof(tr->sample) *c=&tr->sample;
+            const struct aic8800_transport_sample *c=&tr->sample;
             unsigned median=0;
             for(uint32_t seen=0;median<128u;++median)if((seen+=c->credit_hist[median])*2u>c->credit_reads)break;
             const uint32_t transport[8]={c->credit_reads,c->credit_min,median,c->credit_sum,c->status_reads,c->status_found,

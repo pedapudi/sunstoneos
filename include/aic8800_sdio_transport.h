@@ -122,7 +122,7 @@ struct aic8800_sdio_transport {
      * every flow-control reading (the chip's free buffers, which receive frames not yet read hold as well as the host's
      * own frames) as a count, sum, minimum and histogram; and the receive status reads, those that found records
      * waiting, and the blocks waiting, summed and the most. */
-    struct { uint32_t credit_reads, credit_sum, status_reads, status_found, status_blocks;
+    struct aic8800_transport_sample { uint32_t credit_reads, credit_sum, status_reads, status_found, status_blocks;
         uint16_t credit_hist[128]; uint8_t credit_min, status_blocks_max; } sample;
     /* The chip's drain while full (aic8800_sdio_transport.c, CREDIT): at is the host clock of the last reading that
      * held a frame at the frame cap and value that reading; freed and ticks are the buffers the next reading found
