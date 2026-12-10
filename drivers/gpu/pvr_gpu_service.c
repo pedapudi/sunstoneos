@@ -34,6 +34,7 @@
 #pragma weak a733_gpu_render_objects
 #pragma weak a733_gpu_render_begin
 #pragma weak a733_gpu_render_poll
+#pragma weak a733_gpu_render_event
 #pragma weak a733_gpu_render_active
 #pragma weak a733_gpu_render_busy
 #pragma weak a733_gpu_render_wake
@@ -417,6 +418,9 @@ static int service_event(void *ctx, const unsigned char command[PVR_CCB_COMMAND_
         return 0; /* Includes synchronous event dispatch inside stop/control polls. */
     if (s->config.free_lists.count && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 104u)))
         return pvr_gpu_events_dispatch(&s->free_list_events, s->epoch, command, PVR_CCB_COMMAND_BYTES);
+    /* A replay target's free lists grow on request (pvr_free_list.c). */
+    if (s->config.render_queue && kind == (PVR_CCB_MAGIC | 103u))
+        return a733_gpu_render_event(s->config.render_queue, command);
     return s->config.control.event && s->config.control.event(ctx, command);
 }
 /* Deadline of the pending free-list operation, or 0 when none is pending. */

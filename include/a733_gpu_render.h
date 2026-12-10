@@ -21,6 +21,10 @@ struct pvr_compute_queue;
  * timelines; page 1 holds the geometry and fragment rings. */
 #define A733_GPU_RENDER_OBJECTS UINT32_C(0xc0c00000)
 #define A733_GPU_RENDER_PAGES 2u
+/* A free list of the target: its entries in the memory copy, the pages in it
+ * and the pages held back for growth (drm/imagination's current_pages plus
+ * ready_pages, and ready_pages). */
+struct a733_gpu_render_list { uint32_t *entries; uint32_t active, ready; };
 enum a733_gpu_render_state { A733_GPU_RENDER_IDLE, A733_GPU_RENDER_STAGED, A733_GPU_RENDER_RUNNING,
     A733_GPU_RENDER_DONE, A733_GPU_RENDER_FAILED };
 struct a733_gpu_render {
@@ -41,10 +45,23 @@ struct a733_gpu_render {
     unsigned char geometry_update[8], fragment_fence[8], partial_update[8], fragment_update[8];
     /* The admitted leases: CPU (and physical) address and bytes. */
     uint64_t source, source_bytes, memory, memory_bytes, copied, cleaned, pm_pages, pm_base;
-    uint64_t deadline, kicked, read, epoch, ticket;
+    uint64_t deadline, begun, kicked, epoch, ticket;
+    /* The target: built once, rendered frame by frame, released on RELEASE or
+     * by the next BUILD (rebuild). next_memory is the BUILD's admitted lease. */
+    unsigned target, rebuild;
+    uint32_t frame;
+    struct gpu_render_replay target_request;
+    uint64_t next_memory, next_memory_bytes;
+    /* Free-list growth: the next unused page of the memory lease, requests
+     * from the control poll (bit 0 local, bit 1 global), the staged answer. */
+    struct a733_gpu_render_list lists[2];
+    uint64_t pm_next, image;
+    unsigned grow_pending, grow_staged;
+    uint32_t grow_requests, grown_pages;
+    unsigned char grow_response[PVR_CCB_COMMAND_BYTES];
     struct pvr_ccb_token cleanup_token;
     unsigned cleanup_index, cleanup_sent;
-    atomic_uint_fast64_t completed;   /* replays that ended OK */
+    atomic_uint_fast64_t completed;   /* frames rendered */
     int waiting;                      /* the last step waits for the firmware */
     atomic_uint_fast64_t irq_counter; /* counter at the last GPU interrupt, written by the ISR */
     atomic_uint interrupts;           /* interrupts while the replay runs, counted by the ISR */
@@ -63,6 +80,9 @@ int a733_gpu_render_prepare(struct a733_gpu_render *, struct a733_gpu_reserved *
 unsigned a733_gpu_render_objects(struct a733_gpu_render *, struct pvr_mips_object *, unsigned);
 /* Worker, READY: admit the staged request. */
 int a733_gpu_render_begin(struct a733_gpu_render *, const struct pvr_gpu_service_message *);
+/* Control poll: a firmware event for the render path (free-list growth).
+ * 1 retained for the next step, 0 not the render path's. */
+int a733_gpu_render_event(struct a733_gpu_render *, const unsigned char command[PVR_CCB_COMMAND_BYTES]);
 /* Worker, READY: one bounded step. 1 progressed, 0 waiting on the GPU or
  * firmware, -1 fault (the service fails). */
 int a733_gpu_render_poll(struct a733_gpu_render *);
