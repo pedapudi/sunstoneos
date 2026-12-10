@@ -125,8 +125,8 @@ must not be used for keys.
   trip, and TCP holds up to 10 connections before the service accepts them, the number at which OpenSSH's
   `MaxStartups` starts refusing.
 - **The radio's serve stage** (`BOARD_RADIO_STAGE_SERVE`, `--radio-stage-limit 8`) runs the address stage and then
-  keeps the network up until the radio's startup deadline, which ends it normally: the network parks and the module
-  shuts down in order. The board-run image `ssh-shell` (`apps/ssh-shell/main.c`) starts the server and waits for that
+  keeps the network up until one fence bound (1 s) before the radio's startup deadline, which ends it normally: the
+  network parks inside the stage's bound and the module shuts down in order. The board-run image `ssh-shell` (`apps/ssh-shell/main.c`) starts the server and waits for that
   end.
 - **The announce.** The board has no name service, so a host cannot look its address up. When the application sets
   `struct ss_ssh` `announce` to a UDP port, the service opens a UDP socket (the `UDP` network call) and, while no
