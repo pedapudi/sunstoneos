@@ -62,9 +62,9 @@ static void room(struct aic8800_network *n)
 /* The ceiling's datagram to the peer: its Ethernet header and IPv4 addresses from the board's own frames to the peer,
  * UDP between CEILING_PORT on both ends without a checksum, and the payload's magic, id, the time it was packed and
  * whether it is a VO frame. */
-static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
+static unsigned ceiling_packet(struct aic8800_ceiling *c,uint32_t id,int vo,unsigned ip)
 {
-    const unsigned ip=vo?CEILING_VO_IP_BYTES:CEILING_BE_IP_BYTES;uint8_t *p=c->scratch,*q=p+14;
+    uint8_t *p=c->scratch,*q=p+14;
     memcpy(p,c->ethernet,14);
     memset(q,0,ip);q[0]=0x45;q[2]=(uint8_t)(ip>>8);q[3]=(uint8_t)ip;q[6]=0x40;q[8]=64;q[9]=17;
     if(vo)q[1]=0xc0; /* DSCP CS6, which an access point maps to user priority 6, AC_VO */
@@ -75,6 +75,24 @@ static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
     q[20]=q[22]=(uint8_t)(CEILING_PORT>>8);q[21]=q[23]=(uint8_t)CEILING_PORT;q[24]=(uint8_t)((ip-20u)>>8);q[25]=(uint8_t)(ip-20u);
     const uint32_t words[3]={CEILING_MAGIC_TX,id,aic8800_ceiling_us(c)};memcpy(q+28,words,sizeof(words));q[40]=(uint8_t)!!vo;
     return 14u+ip;
+}
+static unsigned ceiling_datagram(struct aic8800_ceiling *c,uint32_t id,int vo)
+{ return ceiling_packet(c,id,vo,vo?CEILING_VO_IP_BYTES:CEILING_BE_IP_BYTES); }
+/* The RX measurement's small datagrams (CEILING_ACK_US), one per call when due; a lag of more than 5 ms restarts the
+ * schedule rather than sending a burst. */
+static void ceiling_acks(struct aic8800_network *n,struct aic8800_sdio_transport *t)
+{
+    struct aic8800_ceiling *c=n->ceiling;
+    if(!CEILING_ACK_US||!c->have_template)return;
+    const uint32_t us=aic8800_ceiling_us(c);
+    if(!c->ack_started||(us-c->ack_next_us>5000u&&us-c->ack_next_us<0x80000000u)){c->ack_started=1;c->ack_next_us=us;}
+    if(us-c->ack_next_us>=0x80000000u)return;
+    uint64_t deadline;
+    if(!a733_deadline_after(t->card->host->last_now,n->config.tx_timeout,&deadline))return;
+    if(deadline>t->deadline)deadline=t->deadline;
+    const unsigned bytes=ceiling_packet(c,c->acks_packed,0,CEILING_ACK_IP_BYTES);
+    if(aic8800_transport_send_data_class(t,c->scratch,bytes,0,1u,deadline)){
+        ++c->acks_packed;c->ack_next_us+=CEILING_ACK_US;n->active=1;}
 }
 /* The board's TCP frames to the peer give the ceiling its addresses (owner). */
 static void ceiling_template(struct aic8800_ceiling *c,const uint8_t *p,unsigned bytes)
@@ -694,6 +712,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         t->data->ceiling=n->ceiling;
         const unsigned mode=atomic_load_explicit(&n->ceiling->mode,memory_order_acquire);
         if(mode==CEILING_TX){ceiling_send(n,t);return;}
+        if(mode==CEILING_RX)ceiling_acks(n,t);
         if(mode==CEILING_STOP){
             n->ceiling->head.rx_end_us=aic8800_ceiling_us(n->ceiling);n->ceiling->head.rx_dropped=(uint32_t)n->rx_dropped;
             memset(n->ceiling->ethernet,0,14);memset(n->ceiling->source,0,4);memset(n->ceiling->destination,0,4);
