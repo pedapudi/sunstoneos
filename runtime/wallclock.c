@@ -12,6 +12,10 @@
 #elif !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L /* glibc's clockid_t under -std=c11 */
 #endif
+#ifdef SUNSTONE_WALLCLOCK_MODEL
+#define SUNSTONE_COUNTER_MODEL 1
+#endif
+#include "../include/a733_counter_time.h"
 #include "../include/wallclock.h"
 
 #include <errno.h>
@@ -23,6 +27,12 @@
 /* Host checks supply the counter and its frequency, and the POSIX entry points take a prefix so that the host's own stay.
  * A check that never reads the clock links this stopped counter. */
 __attribute__((weak)) void wallclock_model_counter(uint64_t *ticks, uint64_t *hz) { *ticks = 0, *hz = 24000000; }
+uint64_t a733_counter_model_frequency(void)
+{
+    uint64_t ticks, hz;
+    wallclock_model_counter(&ticks, &hz);
+    return hz;
+}
 #define POSIX(name) wallclock_model_##name
 #else
 #define POSIX(name) name
@@ -52,15 +62,14 @@ static struct line writer;  /* The writer's own copy: only the network task chan
 
 uint64_t wallclock_monotonic_ns(void)
 {
-    uint64_t t, hz;
+    uint64_t t;
 #ifdef SUNSTONE_WALLCLOCK_MODEL
+    uint64_t hz;
     wallclock_model_counter(&t, &hz);
 #else
     __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(t)::"memory");
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
 #endif
-    /* CNTFRQ_EL0 is 32 bits wide, so the remainder times 10^9 stays below 2^62: the result is floor(t * 10^9 / hz). */
-    return t / hz * 1000000000u + t % hz * 1000000000u / hz;
+    return a733_counter_time_ns(t);
 }
 
 #define LOAD(field) l->field = atomic_load_explicit(&c->field, memory_order_relaxed)
@@ -235,14 +244,12 @@ int POSIX(clock_getres)(clockid_t id, struct timespec *res)
         return -1;
     }
     if (res) {
-        uint64_t hz;
-#ifdef SUNSTONE_WALLCLOCK_MODEL
-        uint64_t t;
-        wallclock_model_counter(&t, &hz);
-#else
-        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
-#endif
-        to_timespec((int64_t)((1000000000u + hz - 1) / hz), res);
+        const uint64_t hz = a733_counter_time_ready();
+        const uint64_t ns = a733_counter_time_ns(1);
+        /* One tick's approximation is at or below the exact period, within
+         * 2 ns. Round up to the first whole nanosecond that covers it. */
+        const uint64_t period = ns + (ns * hz < 1000000000u) + ((ns + 1) * hz < 1000000000u);
+        to_timespec((int64_t)period, res);
     }
     return 0;
 }
