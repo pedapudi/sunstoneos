@@ -158,15 +158,17 @@ def main():
                                      ROOT / 'patches' / patch])
             source = port / name
             target.replace(source)
-    common_includes = [ROOT / 'platform/qemu-smp', ROOT / 'include', ROOT / 'runtime/include',
+    kernel, kernel_includes, image_flags, kernel_flags = harness.scheduler_kernel(a.freertos, out / 'kernel', port / 'portASM.S')
+    common_includes = [*kernel_includes, ROOT / 'platform/qemu-smp', ROOT / 'include', ROOT / 'runtime/include',
                        a.freertos / 'include', port]
     objects = out / 'objects'
     objects.mkdir()
-    common = [r.compile(src, objects / (Path(src).stem + '.o'), common_includes) for src in
+    common = [r.compile(src, objects / (Path(src).stem + '.o'), common_includes, image_flags) for src in
               [ROOT / 'platform/qemu-smp/start.S', ROOT / 'platform/qemu-smp/platform.c',
                ROOT / 'runtime/memory.c', ROOT / 'arch/aarch64/device_memory.c',
-               a.freertos / 'tasks.c', a.freertos / 'queue.c', a.freertos / 'list.c',
-               port / 'port.c', port / 'portASM.S']]
+               a.freertos / 'list.c', port / 'port.c', port / 'portASM.S']]
+    common += [r.compile(src, objects / (Path(src).stem + '.o'), common_includes, [*image_flags, *kernel_flags])
+               for src in kernel]
     variants = [('current', None)] + [tuple(reversed(item.split(':', 1))) for item in a.compare]
     results = {}
     for label, revision in variants:
@@ -185,12 +187,12 @@ def main():
             pool_source = overlay / 'runtime/device_memory_pool.c'
             includes = [overlay / 'include'] + common_includes
         variant_objects = [
-            r.compile(pool_source, work / 'device_memory_pool.o', includes),
-            r.compile(ROOT / 'checks/memory-architecture-smp.c', work / 'fixture.o', includes, extra),
+            r.compile(pool_source, work / 'device_memory_pool.o', includes, image_flags),
+            r.compile(ROOT / 'checks/memory-architecture-smp.c', work / 'fixture.o', includes, [*image_flags, *extra]),
             r.compile(ROOT / 'checks/memory-architecture-smp-xhci.c', work / 'xhci.o', includes,
-                      ['-Wno-unused-function']),
+                      [*image_flags, '-Wno-unused-function']),
             r.compile(ROOT / 'checks/memory-architecture-smp-camera.c', work / 'camera.o', includes,
-                      ['-DSUNSTONE_CAMERA_MODEL', '-Wno-unused-function']),
+                      [*image_flags, '-DSUNSTONE_CAMERA_MODEL', '-Wno-unused-function']),
         ]
         elf = work / 'memory-architecture-smp.elf'
         r.run('link-' + label, [a.lld, '-nostdlib', '-static', '--gc-sections',

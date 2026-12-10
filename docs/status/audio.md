@@ -4,7 +4,7 @@
 
 I2S0 capture, playback, cyclic cancellation and drain run through the FreeRTOS DMA service, the cyclic stream driver and the native cache adapter.
 
-Every OS image links I2S capture, and it starts in a session that grants the I2S device with a valid audio record. The headset capture service, with the Bluetooth stack and mSBC, is a library linked into an image whose application declares the headset device ([design](../designs/one-os-image.md)).
+Every OS image links I2S capture. A session would start it only by granting the `audio-i2s` device, and `tools/session.py` refuses that grant: `tools/session-facts.json` pins no audio extent and no DMA0 authority. No board run can therefore exercise OS audio; the board-qualified loopback results below come from a standalone probe image. Close this gap together with the DMA service facts ([memory and DMA status](memory-dma.md#dma)) when an application first needs audio or DMA. The headset capture service, with the Bluetooth stack and mSBC, is a library linked into an image whose application declares the headset device ([design](../designs/one-os-image.md)).
 
 **Board-qualified scope:** Internal I2S0 loopback capture and playback, cyclic
 cancellation and drain, and raw-ring overrun pass a returning board diagnostic
@@ -24,9 +24,10 @@ on port 3-3. External microphone and headset operation remain unqualified.
 ## Open work
 
 1. Measure the unguarded DMA ordering margin.
-2. Qualify external microphone and headset operation, including physical pairing, interoperability and safe shutdown.
-3. Keep the generic capture and paced or recorded input services independent of the external recognition application.
-4. Make the HDMI audio variants configure on their own, or state what they need: `-DSUNSTONE_HDMI_AUDIO_STREAM=ON` alone stops with `HDMI streaming requires audio and USB`, and `-DSUNSTONE_HDMI_AUDIO_USB=ON` alone with `HDMI audio observation requires the finite audio profile` (cmake/a733-hdmi-application.cmake).
+2. Pin session facts for the `audio-i2s` device (audio extent, DMA0 authority) so an OS image can run I2S capture on the board.
+3. Qualify external microphone and headset operation, including physical pairing, interoperability and safe shutdown.
+4. Keep the generic capture and paced or recorded input services independent of the external recognition application.
+5. Make the HDMI audio variants configure on their own, or state what they need: `-DSUNSTONE_HDMI_AUDIO_STREAM=ON` alone stops with `HDMI streaming requires audio and USB`, and `-DSUNSTONE_HDMI_AUDIO_USB=ON` alone with `HDMI audio observation requires the finite audio profile` (cmake/a733-hdmi-application.cmake).
 
 ## Evidence
 

@@ -53,7 +53,7 @@ def main():
     index = affected.indexer.generate()
     inputs = gate.load_gate_inputs(index)
     for name, recipe in inputs['images'].items():
-        assert (recipe['configure'] or recipe.get('project')) and recipe['target'] and recipe['elf'].endswith('.elf') and name not in gate.VARIANTS, name
+        assert isinstance(recipe['configure'], list) and recipe['target'] and recipe['elf'].endswith('.elf') and name not in gate.VARIANTS, name
     for name, entry in index.items():
         answers = [key for key in ('runs', 'board', 'waived') if key in entry['gate']]
         assert len(answers) <= 1 and not (entry['pure_host'] and any(a != 'runs' for a in answers)), (name, answers)

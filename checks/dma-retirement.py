@@ -57,6 +57,9 @@ target_compile_definitions(dma-retirement-model PRIVATE npu_service_task_privile
 target_link_options(dma-retirement-model PRIVATE -Wl,--wrap=dma_service_task_privileged -Wl,--wrap=xQueueGenericSend)
 set_target_properties(dma-retirement-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "{ROOT}/platform/qemu-smp/link.ld")
+# The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(smp_kernel DIRECTORY "{ROOT}" DEFINITION smp_build)
+sunstone_scheduler_partitioned_bind(dma-retirement-model "${{smp_kernel}}")
 ''')
     environment = os.environ.copy()
     environment['PATH'] = str(args.lld.absolute().parent) + os.pathsep + environment.get('PATH', '')

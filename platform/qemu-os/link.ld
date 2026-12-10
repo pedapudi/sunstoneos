@@ -14,6 +14,11 @@ SECTIONS {
     .rodata : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) } > CODE
     __ram_start = ORIGIN(RAM);
     .data : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .data*) } > RAM
+    /* The thread-local template (C11 thread_local): each task copies it to the
+     * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
+    .tdata : { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
+    .tbss : { *(.tbss .tbss.*) *(.tcommon) __tbss_end = .; } > RAM
+    __tls_align = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss));
     /* Weak references to absent functions load their address from here; without a place the linker puts the
      * orphan after the table block, which EL1 cannot read. */
     .got : { *(.got*) } > RAM

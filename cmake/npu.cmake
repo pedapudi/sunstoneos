@@ -96,3 +96,9 @@ target_link_options(npu-service-irq-model PRIVATE -nostdlib -static -Wl,--gc-sec
  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/npu-service-irq-model.map")
 set_target_properties(npu-service-irq-model PROPERTIES SUFFIX ".elf"
  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+# The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+foreach(target IN ITEMS npu-service-model npu-service-irq-model)
+  if(TARGET ${target})
+    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
+  endif()
+endforeach()
