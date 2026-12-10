@@ -27,7 +27,7 @@ GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c']
-CASES = ['open-close', 'h264-stream', 'h264-capacity', 'jpeg-stream', 'queue', 'queue-memory', 'hang', 'quiesce', 'quiesce-fault']
+CASES = ['open-close', 'h264-stream', 'h264-capacity', 'jpeg-stream', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce', 'quiesce-fault']
 UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
          'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
          'drivers/storage/storage_digest.c', 'runtime/deadline.c']

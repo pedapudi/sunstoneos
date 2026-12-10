@@ -16,6 +16,7 @@
 #include "a733_power_domains.h"
 #include "a733_video_encode_platform.h"
 #include "a733_video_h264_encode.h"
+#include "cpu-return.h"
 #include "device-fault.h"
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
@@ -51,12 +52,10 @@
 #define VE_MODULE_HZ UINT32_C(624000000)       /* the vendor point, A733_VIDEO_VENDOR_HZ */
 #define VE_CPU 5u                              /* an A55 core: not core 0 (tick, SPIs, PMIC task), 4 (decoder), 6 or 7 */
 #define VE_PRIORITY 3u                         /* scheduler band 1 */
-/* Bound of one open, close or encode, inside the session deadline: the supply verification (5,160 + 100,000 us after
+/* Bound of open and close, inside the session deadline: the supply verification (5,160 + 100,000 us after
  * provider start), the domain transition (10,000 us), the PLL lock wait (about 420 us) and the register sequence. */
-#define VE_CALL_US 500000u
+#define VE_LIFECYCLE_US 500000u
 #define VE_BUSY_US 500u /* the block after the binding gives up on a busy registry or register lock */
-/* The bound on the completion interrupt after the trigger, inside the encode's own VE_CALL_US. */
-#define VE_JOB_US 100000u
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
 #ifdef __aarch64__
@@ -89,6 +88,7 @@ struct ve_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
 /* The application mapping contains requests and published answers. */
 struct ve_record {
     struct ss_video_encode_job job;
+    uint64_t until;
     struct ss_video_encode_done done;
     int result;
 };
@@ -104,7 +104,7 @@ struct ve_slot {
     uint8_t *src,*dst;
     uint32_t in_pages,out_cap;
     struct a733_jpeg_encode_job exec; /* the executor's view of the picture, set when it is prepared */
-    uint64_t in_iova,out_iova,begin_ticks,prepare_ticks;
+    uint64_t in_iova,out_iova,begin_ticks,prepare_ticks,until;
     uint32_t au_bytes;              /* H.264: the access unit the owner copied out */
 };
 /* The H.264 stream's owner state (docs/designs/video-encode.md, "The H.264 service"): the executor on the shared encoder, the
@@ -161,7 +161,23 @@ static StackType_t owner_stack[2048];
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
 static uint64_t owner_us(void){uint64_t t=0;return a733_pmic_now(&providers.shared.pmic,&t)==1?t:0;}
-static uint64_t session_deadline(void){return board.session.deadline_us-10000;}
+static uint64_t session_deadline(void)
+{
+    const uint64_t end=board.session.deadline_us;
+    return !end?UINT64_MAX:end>10000?end-10000:0;
+}
+static uint64_t bound_picture_deadline(uint64_t requested)
+{
+    const struct ss_grant *grant=ss_grant();
+    uint64_t cutoff=grant?grant->finish_by_us:0;
+    if(os_returning()){
+        if(board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US)return 0;
+        const uint64_t returning=board.session.deadline_us-OS_CPU_RETURN_RESERVE_US;
+        if(!cutoff||returning<cutoff)cutoff=returning;
+    }
+    if(!requested||(cutoff&&cutoff<requested))return cutoff;
+    return requested;
+}
 static int timely(void){uint64_t t=lease_now();return t&&t<ve.limit&&board_live(NULL);}
 static void pause_us(uint32_t us){const uint64_t t=now_us()+us;while(now_us()<t)(void)sunstone_deadline_wait_until(t);}
 static int refuse(unsigned step,uint32_t value){return os_device_refuse(&ve.dev,step,value);}
@@ -391,7 +407,7 @@ static int do_open(void)
     }
     ve.queue=memory;
     ve.stream=ve.requested;
-    ve.limit=lease_now()+VE_CALL_US;
+    ve.limit=lease_now()+VE_LIFECYCLE_US;
     if(ve.limit>session_deadline())ve.limit=session_deadline();
     if(tokens()<0)goto refused;
     RECORD(if(!read_words(ve.info.entry)){refuse(VE_STEP_ENTRY_WORDS,0);goto refused;})
@@ -464,12 +480,6 @@ static int gic_words(uint32_t w[3])
     (void)op_leave(NULL);
     return ok;
 }
-static uint32_t encoder_status(void)
-{
-    uint32_t v=0;
-    if(op_enter(NULL,ve.limit)==1){(void)a733_encode_native_read(NULL,VE+0xb1c,&v);(void)op_leave(NULL);}
-    return v;
-}
 static void encode_record(void)
 {
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
@@ -518,7 +528,10 @@ static struct ve_slot *work_of(uint64_t n){return &ve.work[n%VE_WORK_SLOTS];}
 static struct ve_slot *load_work(uint64_t n)
 {
     struct ve_slot *work=work_of(n);
-    if(work->ticket!=n+1u)*work=(struct ve_slot){.ticket=n+1u,.job=record_of(n)->job};
+    if(work->ticket!=n+1u){
+        const struct ve_record *record=record_of(n);
+        *work=(struct ve_slot){.ticket=n+1u,.job=record->job,.until=bound_picture_deadline(record->until)};
+    }
     return work;
 }
 static void fill_geometry(struct ve_slot *f){f->done.width=f->job.width;f->done.height=f->job.height;}
@@ -537,7 +550,8 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
     /* A picture outside the part's parameters is refused, never approximated. */
     const uint32_t fmt=j->format<sizeof(format_of)/sizeof(*format_of)?format_of[j->format]:0;
     const uint32_t planes=fmt?a733_jpeg_encode_input_bytes(j->width,j->height,j->stride,fmt-1u,j->quality):0;
-    if(!planes)r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
+    if(now_us()>=f->until)r=refuse(VE_STEP_ENCODE_TIMEOUT,0);
+    else if(!planes)r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->quality);
     else if(j->input_bytes<planes)r=refuse(VE_STEP_ENCODE_INPUT,2);
     else if((j->input_offset&4095)||(j->output_offset&4095)||!a733_jpeg_encode_output_valid(j->output_bytes)||
             j->input_region==j->output_region)r=refuse(VE_STEP_ENCODE_OUTPUT,3);
@@ -601,24 +615,32 @@ static int irq_arm(void)
     atomic_store(&ve.irq_seen,0);
     atomic_store_explicit(&ve.armed,1,memory_order_release);
     int e=0;
-    for(unsigned i=0;i<100&&!e;++i){e=gicv3_spi_rearm(&ve.gic);if(!e)pause_us(10);}
+    for(unsigned i=0;i<100&&!e&&timely();++i){e=gicv3_spi_rearm(&ve.gic);if(!e)pause_us(10);}
     if(e!=1){atomic_store(&ve.armed,0);return encode_fault(VE_STEP_ENCODE_GIC,(uint32_t)e);}
     return 1;
+}
+/* The owner changes the deadline after retiring the preceding picture and
+ * before any register access for the next one. Its existing device binding
+ * still covers the same token and mapped buffers. */
+static int begin_picture(const struct ve_slot *f)
+{
+    if(now_us()>=f->until)return refuse(VE_STEP_ENCODE_TIMEOUT,0);
+    ve.limit=f->until;
+    if(ve.platform.encoder.bound)ve.platform.encoder.unit.deadline=ve.limit;
+    return irq_precheck();
 }
 /* Start the device on prepared picture f with INTID 80 armed: 1 started, -1 failed after a write (the service is in FAULT)
  * or refused before one. */
 static int frame_start(struct ve_slot *f,unsigned seq)
 {
     const uint64_t from=ss_counter_ticks();
-    if(irq_precheck()!=1)return -1;
+    if(begin_picture(f)!=1)return -1;
     const struct a733_jpeg_encode_job job=f->exec;
     struct a733_jpeg_encode_run *r=&ve.run;
     if(!ve.primed){
         static struct a733_jpeg_encode_ops logged_ops;
         logged_ops=*a733_encode_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
         memset(r,0,sizeof(*r));ve.writes=0;ve.drain_step=0;ve.drain_value=0;
-        /* The stream's deadline: the session's, not one picture's, so later pictures share the first one's binding. */
-        ve.limit=session_deadline();
         if(!a733_jpeg_encode_begin(r,&logged_ops,&ve.platform,&job,ve.limit))return refuse(VE_STEP_ENCODE,2);
         RECORD(const uint64_t p0=ss_counter_ticks();)
         if(advance_to(A733_JPEG_ENCODE_TRIGGER)!=1)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
@@ -642,18 +664,15 @@ static int frame_start(struct ve_slot *f,unsigned seq)
     RECORD(if(seq==0)ve.info.encode.trigger_ticks=trigger;)
     return 1;
 }
-/* Block until INTID 80 (the handler's notification) or the bound; 1 seen. */
+/* The interrupt and its observation share the caller's absolute deadline. */
 static int frame_wait(struct ve_slot *f)
 {
-    const uint64_t until=now_us()+VE_JOB_US;
-    while(!atomic_load_explicit(&ve.irq_seen,memory_order_acquire)){
-        if(now_us()>=until){
-            if(atomic_exchange(&ve.armed,0)&&!atomic_load(&ve.irq_seen))
-                return encode_fault(VE_STEP_ENCODE_TIMEOUT,encoder_status());
-            while(!atomic_load_explicit(&ve.irq_seen,memory_order_acquire))pause_us(1);
-            break;
-        }
-        (void)sunstone_deadline_wait_until(until);
+    while(!atomic_load_explicit(&ve.irq_seen,memory_order_acquire)&&now_us()<f->until){
+        if(sunstone_deadline_wait_until(f->until)==SUNSTONE_DEADLINE_ERROR)break;
+    }
+    if(!atomic_load_explicit(&ve.irq_seen,memory_order_acquire)||now_us()>=f->until){
+        atomic_store(&ve.armed,0);
+        return encode_fault(VE_STEP_ENCODE_TIMEOUT,0);
     }
     f->done.irq_ticks=ve.irq_ticks;
     return 1;
@@ -692,6 +711,7 @@ static void frame_publish(struct ve_slot *f,unsigned seq,uint32_t n,uint64_t fin
     if(!ok){f->result=refuse(VE_STEP_ENCODE_SMALL,n);return;}
     f->dst[n-2]=0xff;f->dst[n-1]=0xd9;
     if(f->job.flags&SS_VIDEO_ENCODE_HASH)storage_digest_bytes(f->dst,n,f->done.sha256);
+    if(now_us()>=f->until){f->result=refuse(VE_STEP_ENCODE_TIMEOUT,0);return;}
     fill_geometry(f);f->done.output_bytes=n;f->done.done_ticks=ss_counter_ticks();
     f->done.sequence=seq;f->done.submit_ticks=f->begin_ticks;
     f->done.busy_ticks=f->prepare_ticks+(f->done.done_ticks-finish_from);
@@ -801,7 +821,8 @@ static int h264_prepare(struct ve_slot *f,unsigned seq)
     int r;
     struct a733_h264_encode_sizes z;
     const uint32_t fmt=j->format<sizeof(format_of)/sizeof(*format_of)?format_of[j->format]:0;
-    if(!fmt||!a733_h264_encode_sizes(j->width,j->height,j->stride,fmt-1u,&z)||j->quality||(j->flags&~(SS_VIDEO_ENCODE_HASH|SS_VIDEO_ENCODE_KEY)))
+    if(now_us()>=f->until)r=refuse(VE_STEP_ENCODE_TIMEOUT,0);
+    else if(!fmt||!a733_h264_encode_sizes(j->width,j->height,j->stride,fmt-1u,&z)||j->quality||(j->flags&~(SS_VIDEO_ENCODE_HASH|SS_VIDEO_ENCODE_KEY)))
         r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->width);
     else if(h->allocated&&(j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format))
         r=refuse(VE_STEP_ENCODE_PARAMS,0x100u|j->width); /* one picture size per open */
@@ -872,7 +893,7 @@ static int h264_start(struct ve_slot *f)
 {
     struct ve_h264 *h=&ve.h264;
     const uint64_t from=ss_counter_ticks();
-    if(irq_precheck()!=1)return -1;
+    if(begin_picture(f)!=1)return -1;
     h->cur=f;h->overflow=0;f->au_bytes=0;
     if(!h->started||(f->job.flags&SS_VIDEO_ENCODE_KEY)||h->ordinal+1u>=A733_H264_ENCODE_GOP_FRAMES){
         struct a733_h264_encode_job job={.input={f->src,f->src},.frames=A733_H264_ENCODE_GOP_FRAMES,.width=h->width,
@@ -882,12 +903,12 @@ static int h264_start(struct ve_slot *f)
         for(unsigned i=0;i<8;++i)
             job.buffers[A733_H264_ENCODE_RING+i]=(struct a733_h264_encode_span){h->scratch[i].iova,h->scratch[i].mapped};
         memset(&h->run,0,sizeof(h->run));ve.writes=0;ve.drain_step=0;ve.drain_value=0;
-        ve.limit=session_deadline();
         if(!a733_h264_encode_begin(&h->run,a733_encode_platform_h264_ops(),&h->plat,&job,ve.limit))return refuse(VE_STEP_ENCODE,2);
         /* The encoder was bound to this owner by the first sequence (and by the open): a later sequence names the same token. */
         h->run.token=VE_TOKEN;
         h->ordinal=0;h->started=1;
     }else{
+        h->run.deadline=ve.limit;
         if(!a733_h264_encode_next(&h->run,f->in_iova))return refuse(VE_STEP_ENCODE,3);
         ++h->ordinal;
     }
@@ -918,6 +939,7 @@ static void h264_publish(struct ve_slot *f,unsigned seq,uint64_t finish_from)
 {
     if(ve.h264.overflow){f->result=refuse(VE_STEP_ENCODE_SMALL,ve.h264.overflow);return;}
     if(f->job.flags&SS_VIDEO_ENCODE_HASH)storage_digest_bytes(f->dst,f->au_bytes,f->done.sha256);
+    if(now_us()>=f->until){f->result=refuse(VE_STEP_ENCODE_TIMEOUT,0);return;}
     fill_geometry(f);f->done.output_bytes=f->au_bytes;f->done.done_ticks=ss_counter_ticks();
     f->done.sequence=seq;f->done.submit_ticks=f->begin_ticks;
     f->done.flags=ve.h264.ordinal?0u:SS_VIDEO_ENCODE_DONE_KEY;
@@ -1003,7 +1025,7 @@ static void stream_run(void)
 static int do_close(void)
 {
     const unsigned faulted=os_device_close_begin(&ve.dev);
-    ve.limit=lease_now()+VE_CALL_US;
+    ve.limit=lease_now()+VE_LIFECYCLE_US;
     if(ve.limit>session_deadline())ve.limit=session_deadline();
     RECORD(const uint32_t at_fault=ve.info.failed;)
     {
@@ -1158,9 +1180,11 @@ int ss_video_encode_open(void)
 int ss_video_encode_close(void){return call(CLOSE_OP,(struct ss_video_encode_stream_config){0});}
 /* One producer task submits and reaps; the owner is the only other party. A slot is the application's until submitted and the
  * owner's until its answer is published (finished), so the two never write one slot at once. */
-int ss_video_encode_submit(const struct ss_video_encode_job *job)
+int ss_video_encode_submit_until(const struct ss_video_encode_job *job,uint64_t deadline_us)
 {
     if(!granted()||!job||atomic_load(&ve.dev.quiesce_wanted)||atomic_load(&ve.dev.phase)!=OS_DEVICE_OPEN)return -1;
+    deadline_us=bound_picture_deadline(deadline_us);
+    if(deadline_us<=now_us())return refuse(VE_STEP_ENCODE_TIMEOUT,0);
     const uint64_t n=atomic_load_explicit(&ve.submitted,memory_order_relaxed);
     if(n-atomic_load_explicit(&ve.reaped,memory_order_acquire)>=ve.stream.outstanding)return 0;
     /* One codec for the open: the two keep different state in the encoder (the JPEG stream's programmed registers, the H.264
@@ -1169,10 +1193,15 @@ int ss_video_encode_submit(const struct ss_video_encode_job *job)
     ve.codec=job->codec+1u;
     struct ve_record *record=record_of(n);
     record->job=*job;
+    record->until=deadline_us;
     ve.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ve.submitted,n+1,memory_order_release);
     xTaskNotifyGive(owner);
     return 1;
+}
+int ss_video_encode_submit(const struct ss_video_encode_job *job)
+{
+    return ss_video_encode_submit_until(job,0);
 }
 int ss_video_encode_reap(struct ss_video_encode_done *out)
 {
@@ -1185,11 +1214,11 @@ int ss_video_encode_reap(struct ss_video_encode_done *out)
     atomic_store_explicit(&ve.reaped,n+1,memory_order_release);
     return r;
 }
-int ss_video_encode_picture(const struct ss_video_encode_job *job)
+int ss_video_encode_picture_until(const struct ss_video_encode_job *job,uint64_t deadline_us)
 {
     if(!job)return -1;
     if(!ve.single){
-        const int r=ss_video_encode_submit(job);
+        const int r=ss_video_encode_submit_until(job,deadline_us);
         if(r==1){ve.single=1;return 0;}
         return r;
     }
@@ -1198,6 +1227,10 @@ int ss_video_encode_picture(const struct ss_video_encode_job *job)
     if(r==0)return 0;
     ve.single=0;ve.last=d;
     return r;
+}
+int ss_video_encode_picture(const struct ss_video_encode_job *job)
+{
+    return ss_video_encode_picture_until(job,0);
 }
 int ss_video_encode_done(struct ss_video_encode_done *out)
 {
