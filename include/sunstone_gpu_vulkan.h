@@ -10,7 +10,7 @@ enum ss_gpu_vk_op {
     SS_GPU_VK_SPACE_CREATE, SS_GPU_VK_SPACE_DROP, SS_GPU_VK_MAP, SS_GPU_VK_UNMAP,
     SS_GPU_VK_LIST_CREATE, SS_GPU_VK_LIST_DROP, SS_GPU_VK_TARGET_CREATE, SS_GPU_VK_TARGET_DROP,
     SS_GPU_VK_RENDER, SS_GPU_VK_SYNC_CREATE, SS_GPU_VK_SYNC_DROP, SS_GPU_VK_SYNC_RESET,
-    SS_GPU_VK_SYNC_MOVE, SS_GPU_VK_SYNC_VALUE, SS_GPU_VK_SYNC_SIGNAL, SS_GPU_VK_SYNC_WAIT, SS_GPU_VK_SYNC_JOIN
+    SS_GPU_VK_SYNC_MOVE, SS_GPU_VK_SYNC_VALUE, SS_GPU_VK_SYNC_SIGNAL, SS_GPU_VK_SYNC_WAIT, SS_GPU_VK_SYNC_JOIN, SS_GPU_VK_QUERY
 };
 enum ss_gpu_vk_status { SS_GPU_VK_OK, SS_GPU_VK_PENDING, SS_GPU_VK_REFUSED, SS_GPU_VK_NO_MEMORY,
                         SS_GPU_VK_LOST, SS_GPU_VK_TIMEOUT };
@@ -54,6 +54,8 @@ struct ss_gpu_vk_reply { uint64_t id, value; uint32_t submit_us, kick_to_done_us
  * and the required MMU invalidation before returning OK. SPACE_CREATE opens
  * the graphics service. All IDs returned in reply.id are opaque. */
 int ss_gpu_vk_call(const struct ss_gpu_vk_request *, struct ss_gpu_vk_reply *);
+/* SYNC_WAIT with an absolute monotonic deadline in nanoseconds. */
+int ss_gpu_vk_wait(const struct ss_gpu_vk_request *, uint64_t absolute_timeout_ns);
 #ifdef __cplusplus
 }
 #endif
