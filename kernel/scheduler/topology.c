@@ -90,7 +90,7 @@ int ss_cpu_topology_validate(const struct ss_cpu_topology *t)
 }
 int ss_cpu_from_mpidr(const struct ss_cpu_topology *t,uint64_t mpidr,unsigned *cpu)
 {
-    if(!t || !cpu || t->cpu_count>SS_CPU_MAX) return SS_TOPOLOGY_INVALID;
+    if(!t || !t->cpus || !cpu || t->cpu_count>SS_CPU_MAX) return SS_TOPOLOGY_INVALID;
     for(size_t i=0;i<t->cpu_count;i++) if(t->cpus[i].affinity==(mpidr & SS_MPIDR_AFFINITY_MASK)) {
         *cpu=(unsigned)i; return SS_TOPOLOGY_OK;
     }
@@ -98,7 +98,7 @@ int ss_cpu_from_mpidr(const struct ss_cpu_topology *t,uint64_t mpidr,unsigned *c
 }
 int ss_cpu_topology_query(const struct ss_cpu_topology *t,struct ss_cpu_info *out,size_t cap,size_t *count)
 {
-    if(!t || !count || t->cpu_count>SS_CPU_MAX) return SS_TOPOLOGY_INVALID;
+    if(!t || !t->cpus || !count || t->cpu_count>SS_CPU_MAX) return SS_TOPOLOGY_INVALID;
     *count=t->cpu_count;
     if(cap<t->cpu_count) return SS_TOPOLOGY_SPACE;
     if(!out) return SS_TOPOLOGY_INVALID;
@@ -108,7 +108,7 @@ int ss_cpu_topology_query(const struct ss_cpu_topology *t,struct ss_cpu_info *ou
 int ss_cpu_work_split(const struct ss_cpu_topology *t,uint64_t units,uint64_t mask,
     uint32_t quantum,struct ss_work_range *out,size_t cap,size_t *count)
 {
-    if(!t || !count || !t->cpu_count || t->cpu_count>SS_CPU_MAX || !quantum ||
+    if(!t || !t->cpus || !t->policy || !count || !t->cpu_count || t->cpu_count>SS_CPU_MAX || !quantum ||
         !mask || (mask & ~(t->policy->application & ~t->policy->reserved))) return SS_TOPOLOGY_INVALID;
     unsigned ids[SS_CPU_MAX], order[SS_CPU_MAX], scratch[SS_CPU_MAX], n=0;
     uint64_t weights=0, shares[SS_CPU_MAX], remainder[SS_CPU_MAX];

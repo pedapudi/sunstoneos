@@ -11,7 +11,7 @@ CONSTRUCTOR_STAGES = (
     'native platform constructor', 'platform constructor', 'PMIC lifetime',
     'PMIC binding', 'performance selection', 'firmware memory', 'queue memory',
     'native backend binding', 'service construction', 'application client binding',
-    'thermal client binding')
+    'thermal client binding', 'render path memory')
 BISECT_STAGES = (None, 'constructor', 'firmware', 'jobs', 'layer')
 
 
@@ -50,7 +50,7 @@ def decode_proof(raw, epoch, generation, require, allow_untouched=False, allow_f
                 'failure_return': True, 'abandoned_outputs': abandoned}
     if version == 2:
         require(allow_untouched and (magic, size, actual, gen, jobs, flags) ==
-                (MAGIC, BYTES, epoch, generation, 0, 0) and 0 <= uv <= 14,
+                (MAGIC, BYTES, epoch, generation, 0, 0) and 0 <= uv < len(CONSTRUCTOR_STAGES),
                 'GPU untouched return is incomplete or not admitted by this image.')
         # Reason zero covers skipped or successful construction without OPEN.
         if uv == 0:

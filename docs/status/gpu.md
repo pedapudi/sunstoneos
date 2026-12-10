@@ -27,7 +27,8 @@ on the admitted ring). General GPU coverage remains unqualified.
 | Operating-point change (600 and 1008 MHz) | host-tested | Three firmware commands per transition | [gpu-performance.md](../designs/gpu-performance.md) |
 | GPU-master traffic counters | host-tested | No board result | [gpu-nsi-traffic.md](../designs/gpu-nsi-traffic.md) |
 | CPU and GPU split of each linear call | open | Predicted saving 3.0 percent (2.0 percent with dispatch cost) against a 5 percent threshold; CPU-only stays selected | `gpu-overlap-prediction` |
-| Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, graphics | open | None | None |
+| Replay of one recorded Vulkan frame (render path) | one triangle qualified on the board | 64 x 64 triangle: every pixel inside the exact model and identical to llvmpipe; 15.4 ms per replay call | [gpu-graphics.jsonl](../evidence/gpu-graphics.jsonl); [gpu-graphics.md](../designs/gpu-graphics.md#the-board-stage-needs-a-render-path-in-the-os-image) |
+| Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, general graphics | open | None | None |
 
 ## Compute roofline
 
@@ -57,7 +58,7 @@ The 104 µs interval is a serial cost per job. Four jobs in flight still complet
 4. Revisit the CPU and GPU split only if a shader reaches about 0.3 times the CPU rate per multiply-accumulate or the dispatch interval falls below 20 us.
 5. Select the fastest qualified shader; the shared byte-split screen is rejected (`gpu-shader-byte-split-screen`).
 6. Explain the 104 us dispatch interval and the 118 us notification tail before changing timing budgets.
-7. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics.
+7. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics beyond the replayed triangle.
 8. Qualify sustained notification-driven lifecycle, no-work idle rates and WFI residency. Preserve the registered GPU stop and returning failure proofs.
 9. Make `-DSUNSTONE_GPU_SINGLE_CORE_APPLICATION=ON` configure on its own, or state what it needs: alone it stops with `Single-core GPU mode requires supervised compute or copied draw` (cmake/a733-gpu-application.cmake).
 
