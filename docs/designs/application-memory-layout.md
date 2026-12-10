@@ -1,6 +1,6 @@
 # Design: application memory sized from the build and the session
 
-Status: **qualified on the board** for the heap from the ledger, the main stack in the ledger, session inputs and outputs in the 48 MiB window, the slot 1 area and the upper memory. Also qualified: preserving runs of those regions, and an NPU pool in the slot 1 area. **Implemented**, host and emulator checked: the layout record, scratch regions, the preservation estimate and budget, and run-time memory requests (board-qualified), which take working memory and heap growth from the ledger. **Open**: the application image area above `0x4800_0000`, a layout record that writes the linker script, a stack pool with a guard block per worker.
+Board qualification covers the ledger heap, session inputs and outputs in the 48 MiB window, the slot 1 area and upper memory, preserving runs of those regions, and an NPU pool in the slot 1 area. Host and emulator checks cover the layout record, scratch regions, preservation budgets and the main stack's guard page. The OS gives the GPU peer the same stack mapping. Guard pages for other tasks and a layout record that writes the linker script remain open.
 
 Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port, [memory-architecture.md](memory-architecture.md) and [large-app-regions.md](large-app-regions.md).
 
