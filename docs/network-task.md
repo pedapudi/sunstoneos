@@ -301,7 +301,14 @@ BBR, the TCP's default since then, uploads slower on the board. In four LAN runs
 1796886381818686069-d3ae29c9) the current-flow upload ran at 21 to 58 Mbit/s after its first second, with no loss,
 against 98 to 205 Mbit/s with CUBIC. The connection waited for its pacing deadline 640 to 700 times a second in that
 upload, and core 0 spent 20 to 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 30.4 to
-46.6 Mbit/s after its first second, overlapped the CUBIC runs. The cause of the slower uploads is not yet known.
+46.6 Mbit/s after its first second, overlapped the CUBIC runs.
+
+Two changes followed: BBR's ACK-aggregation allowance was restored, and data frames stopped asking for transmit
+confirmations ([radio data](radio-data.md)). One LAN run with both (entry 1796888342565645055-e2517f77) uploaded at
+192 Mbit/s in the current flow after its first second, with 2,170 pacing waits a second, and downloaded at
+214 Mbit/s. Core 0 spent 9.3 ms per uploaded megabyte. The run does not separate the two changes' shares. The
+internet HTTP download that followed (entry 1796888420742712023-77810dca) received 90,000,000 bytes at 257 Mbit/s,
+with no MPDU re-sent by the access point.
 
 ## Running the checks
 
@@ -318,7 +325,6 @@ It takes about 15 s.
 
 ## Remaining
 
-- BBR's upload rate on the board, a tenth to a half of CUBIC's in the same exchange.
 - Robot-facing latency under load: the 99th-percentile round trip of the peer's pings during an upload was 46 to
   546 ms on both stacks.
 - The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,
