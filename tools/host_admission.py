@@ -11,13 +11,15 @@ expiry from the image's lifetime). A refusal names the failing term as the board
 (include/a733_admission_refusal.h, tools/a733-crumbs.py).
 
 No device access. The build directory is the CMake build that produced the image (found from the image's path);
-the harness is cached by the image's SHA-256, so a queued copy of the image reuses the harness built at submission.
+a queued run executes the harness frozen with its submission.
 """
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -115,13 +117,13 @@ def contract_magic(profile, lifetime='returning'):
     return words[1]
 
 
-def image_facts(image):
+def image_facts(image, tree=ROOT):
     """Application name, returning contract magic, admitted magics and lifetime of an OS image with an application."""
     with Path(image).open('rb') as stream:
         elf = ELFFile(stream)
         profile = symbol_bytes(elf, 'os_contract_profile')
         marker = symbol_bytes(elf, 'os_cpu_return_watchdog')
-        host = load('host_admission_records', ROOT / 'apps/os/host.py')
+        host = load('host_admission_records', tree / 'apps/os/host.py')
         info = host.image_info(image)
         application, symbols = info['application'], info['symbols']
         if application is None or profile is None or marker is None:
@@ -131,7 +133,7 @@ def image_facts(image):
                 'contract_magics': profile,
                 'profile': [m for m in struct.unpack_from('<%dQ' % (len(profile) // 8), profile) if m],
                 'seconds': struct.unpack_from('<5Q', marker)[4],
-                'session_staging': host.STAGING_BYTES,
+                'session_staging': getattr(host, 'STAGING_BYTES', 1 << 16),
                 'session_storage': host.session_capacity(symbols) if 'os_session_storage_bytes' in symbols else None}
 
 
@@ -158,13 +160,12 @@ def harness_key(image, sources):
     return h.hexdigest()[:24]
 
 
-def own_source(image, build_dir, source):
-    """The source tree the build directory was configured from, after checking that this is the tree the harness compiles.
+def own_source(image, build_dir, source, *, source_tree=None, target=None):
+    """Verify the CMake source path and the build ID carried by the ELF.
 
-    The harness takes its include paths and defines from the build directory, so its sources must come from the same tree: a source
-    given by the caller must be that tree, which must still exist, and the image must carry the build ID that the build directory
-    recorded. Anything else is refused, because mixing the include paths of one tree with the sources of another compiles code
-    that no image ran."""
+    A snapshot build needs the original path to relocate CMake's include flags.
+    A build in the configured source tree also needs its files to exist.
+    """
     cache = Path(build_dir) / 'CMakeCache.txt'
     home = re.search(r'^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$', cache.read_text(), re.M) if cache.is_file() else None
     if not home:
@@ -172,11 +173,12 @@ def own_source(image, build_dir, source):
     tree = Path(home.group(1))
     if Path(source).resolve() != tree.resolve():
         raise Unavailable('the admission sources must come from the tree the image was built from, %s, not %s' % (tree, source))
-    if not (tree / 'CMakeLists.txt').is_file():
+    if source_tree is None and not (tree / 'CMakeLists.txt').is_file():
         raise Unavailable('the source tree %s of the build %s is missing or has moved; rebuild the image' % (tree, build_dir))
     with Path(image).open('rb') as stream:
         carried = symbol_bytes(ELFFile(stream), 'a733_smp_build_id')
-    recorded = Path(build_dir) / 'os-image' / ('' if Path(image).stem == 'sunstone-a733-os' else Path(image).stem) / (Path(image).stem + '-build-id.c')
+    target = target or Path(image).stem
+    recorded = Path(build_dir) / 'os-image' / ('' if target == 'sunstone-a733-os' else target) / (target + '-build-id.c')
     if carried is None or not recorded.is_file() or bytes(int(x, 16) for x in re.findall(r'0x([0-9a-f]{2})', recorded.read_text())) != carried:
         raise Unavailable('the image %s does not carry the build ID that %s recorded; it is not the image of that build' % (image, build_dir))
     return tree
@@ -196,20 +198,50 @@ def source_units(source):
     return [tuple(line.split()) for line in listed.read_text().splitlines() if line.strip() and not line.startswith('#')]
 
 
-def build_harness(image, build=None, cache=None):
-    """Compile the image's admission code into a host executable; returns its path. Cached by image digest."""
+def snapshot_includes(flags, original, snapshot):
+    """Map include directories inside the configured source tree to the corresponding copy at the submitted commit."""
+    def mapped(path):
+        directory = Path(path)
+        return str(snapshot / directory.relative_to(original)) if directory.is_relative_to(original) else path
+
+    result = []
+    for flag in flags:
+        for option in ('-I', '-isystem', '-iquote', '-idirafter'):
+            if flag.startswith(option) and len(flag) > len(option):
+                flag = option + mapped(flag[len(option):])
+                break
+        result.append(mapped(flag))
+    return result
+
+
+def build_harness(image, build=None, cache=None, *, source_tree=None, image_origin=None):
+    """Build with the image's compile definitions and, when supplied, the immutable session checkout's sources and headers."""
     image = Path(image)
     cache = Path(cache) if cache else CACHE / 'preflight'
-    located = find_build(image) if build is None else build
+    # A queue entry renames its copy image.elf. Only the CMake location and target name come from the original path.
+    origin = Path(image_origin) if image_origin is not None else image
+    located = find_build(origin) if build is None else build
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    if source_tree is not None:
+        source_tree = Path(source_tree).resolve()
+        head = run(['git', '-C', source_tree, 'rev-parse', '--verify', 'HEAD^{commit}'])
+        if head.returncode:
+            raise Unavailable('the submitted source tree has no Git revision: %s' % source_tree)
+        pinned = cache / 'sessions' / head.stdout.strip() / digest
+        if not located:
+            if (pinned / 'host_admission').is_file():
+                return pinned / 'host_admission'
+            raise Unavailable('the copied image has no admission harness for the submitted revision; supply the image from its CMake build')
     if not located:
         # An image copied out of its build (a queued submission) finds the harness built when it was submitted.
         for candidate in sorted(cache.glob(digest[:24] + '-*/host_admission'), key=lambda p: p.stat().st_mtime, reverse=True) if cache.is_dir() else []:
             return candidate
         raise Unavailable('the image is not under its CMake build directory and no harness was built at submission')
     build_dir, source = located
-    source = own_source(image, build_dir, source)
-    target = image.stem
+    target = origin.stem
+    original = own_source(image, build_dir, source, source_tree=source_tree, target=target)
+    source = source_tree or original
+    tool_tree = source_tree or ROOT
     output = build_dir / 'os-image' / ('' if target == 'sunstone-a733-os' else target)
     flags = build_dir / 'CMakeFiles/sunstone-a733-os-core.dir/flags.make'
     build_id = output / (target + '-build-id.c')
@@ -217,30 +249,45 @@ def build_harness(image, build=None, cache=None):
         raise Unavailable('the build directory has no os-image build ID or core flags for %s' % target)
     text = flags.read_text()
     defines = re.search(r'^C_DEFINES = (.*)$', text, re.M).group(1).split()
-    includes = re.search(r'^C_INCLUDES = (.*)$', text, re.M).group(1).split()
+    includes = shlex.split(re.search(r'^C_INCLUDES = (.*)$', text, re.M).group(1))
+    if source_tree is not None:
+        includes = snapshot_includes(includes, original, source_tree)
     # A tree from before the returning lifetime became a run-time branch built returning images with
     # SUNSTONE_A733_OS_CPU_RETURN and a patched admission unit; every later image compiles apps/os/admission.c.
     returning = '-DSUNSTONE_A733_OS_CPU_RETURN=1' in defines
     admission = build_dir / 'os-image/return-admission.c' if returning else source / 'apps/os/admission.c'
-    facts = image_facts(image)
+    facts = image_facts(image, tool_tree)
     harness_defines = [*defines, f'-DHOST_SESSION_STAGING_BYTES={facts["session_staging"]}']
     # The image's own tree lists its admission units (apps/os/host-admission-units.txt), so the harness follows a tree that
     # adds one. A unit marked quiet is compiled without the breadcrumb writes: they are aarch64 assembly, and the host keeps
     # no failure record. The NPU declaration check runs with the image's own NPU data, read from its ELF.
     quiet = [d for d in defines if d != '-DSUNSTONE_CRUMBS=1']
-    units = [(admission, defines), (build_id, defines), (ROOT / 'tools/host_admission.c', harness_defines)]
+    units = [(admission, defines), (build_id, defines), (tool_tree / 'tools/host_admission.c', defines)]
     for unit in source_units(source):
         units.append((source / unit[0], quiet if 'quiet' in unit[1:] else defines))
     for path, _ in units:
         if not path.is_file():
             raise Unavailable('missing admission source %s' % path)
-    key = harness_key(image, [p for p, _ in units] + [ROOT / 'tools/host_admission_io.c', ROOT / 'apps/os/host.py',
-                                                    ROOT / 'tools/memory_layout.py', Path(__file__)])
-    out = cache / (digest[:24] + '-' + key[:8])
+    if source_tree is None:
+        key = harness_key(image, [p for p, _ in units] + [tool_tree / 'tools/host_admission_io.c',
+                                                        tool_tree / 'apps/os/host.py', tool_tree / 'tools/memory_layout.py',
+                                                        Path(__file__)])
+        out = cache / (digest[:24] + '-' + key[:8])
+    else:
+        out = pinned
     binary = out / 'host_admission'
     if binary.is_file():
         return binary
     out.mkdir(parents=True, exist_ok=True)
+    with (out / 'build.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not binary.is_file():
+            compile_harness(out, image, source, tool_tree, units, defines, includes)
+    return binary
+
+
+def compile_harness(out, image, source, tool_tree, units, defines, includes):
+    facts = image_facts(image, tool_tree)
     cc = [CLANG, '-std=gnu11', '-O1', '-g', '-w', '-no-pie']
     objects = []
     for path, d in units:
@@ -269,7 +316,7 @@ def build_harness(image, build=None, cache=None):
     if done.returncode:
         raise Unavailable('cannot compile the linked start entries: %s' % done.stderr.strip()[:400])
     objects.append(out / 'starts.o')
-    done = run([*cc, '-c', ROOT / 'tools/host_admission_io.c', '-o', out / 'io.o'])
+    done = run([*cc, '-c', tool_tree / 'tools/host_admission_io.c', '-o', out / 'io.o'])
     if done.returncode:
         raise Unavailable('cannot compile host_admission_io.c: ' + done.stderr.strip()[:400])
     objects.append(out / 'io.o')
@@ -282,9 +329,11 @@ def build_harness(image, build=None, cache=None):
             if done.returncode:
                 raise Unavailable('cannot compile stubs: ' + done.stderr.strip()[:400])
             extra = [out / 'stubs.o']
-        done = run([CLANG, '-no-pie', *objects, *extra, '-o', binary])
+        linked = out / 'host_admission.new'
+        done = run([CLANG, '-no-pie', *objects, *extra, '-o', linked])
         if not done.returncode:
-            return binary
+            linked.replace(out / 'host_admission')
+            return
         missing = sorted(set(re.findall(r'undefined (?:symbol|reference to)[: ]+[`\']?([A-Za-z_][A-Za-z_0-9]*)', done.stderr)))
         if not missing or set(missing) <= set(stubs):
             break
@@ -327,33 +376,38 @@ def evaluate(binary, session, completed, now):
     return {'detail': int(found[1], 16), 'decode': int(found[2]), 'stop': int(found[3], 16)}
 
 
-def explain(detail, image, session, seconds=None):
+def explain(detail, image, session, seconds=None, tree=ROOT):
     """Message for a refusal: the named term and, for the lifetime terms, the run fact's numbers."""
-    crumbs = load('host_admission_crumbs', ROOT / 'tools/a733-crumbs.py')
+    crumbs = load('host_admission_crumbs', tree / 'tools/a733-crumbs.py')
     named = crumbs.refusal_detail(detail)
     text = 'EL3 admission would stop the board with a733_smp_stop(1, %#x): %s' % (detail, named['meaning'] if named else 'unnamed')
     if named and named.get('sub') in ('return_reserve', 'run_deadline'):
-        lifetime = load('host_admission_lifetime', ROOT / 'tools/session_lifetime.py')
-        records = load('host_admission_records', ROOT / 'apps/os/host.py')
+        lifetime = load('host_admission_lifetime', tree / 'tools/session_lifetime.py')
+        records = load('host_admission_records', tree / 'apps/os/host.py')
         try:
             run = records.decode_run(records.session_decode(session)['extents'])
-            lifetime.check(run['run_us'], run['return_reserve_us'], seconds or image_facts(image)['seconds'])
+            lifetime.check(run['run_us'], run['return_reserve_us'], seconds or image_facts(image, tree)['seconds'])
         except (lifetime.LifetimeError, ValueError) as error:
             text += '; ' + str(error)
     return text, named
 
 
-def preflight(image, session, contract, seconds=None, build=None, cache=None, lifetime='returning'):
+def preflight(image, session, contract, seconds=None, build=None, cache=None, lifetime='returning', *,
+              source_tree=None, image_origin=None, binary=None):
     """Run the image's admission on the session and the launcher-completed contract.
 
     Returns {'admitted': True, ...}; raises AdmissionRefused naming the term, or Unavailable when the host
     admission cannot be built (the caller decides whether that blocks)."""
-    facts = image_facts(image)
+    tree = Path(source_tree) if source_tree is not None else ROOT
+    facts = image_facts(image, tree)
     if seconds is None:
         # A version 3 watchdog marker carries no lifetime: the session does (lifetime_seconds of the board prefix at offset 156,
         # include/a733_board_application.h).
         seconds = facts['seconds'] or int.from_bytes(session[156:160], 'little')
-    binary = build_harness(image, build, cache)
+    if binary is None:
+        binary = build_harness(image, build, cache, source_tree=source_tree, image_origin=image_origin)
+    elif not Path(binary).is_file():
+        raise Unavailable('the admission harness frozen with the submission is missing: %s' % binary)
     magic = contract_magic(facts['contract_magics'], lifetime)
     completed, now = completed_contract(contract, seconds, magic)
     result = evaluate(binary, session, completed, now)
@@ -363,7 +417,7 @@ def preflight(image, session, contract, seconds=None, build=None, cache=None, li
     report = {'admitted': detail == 0, 'detail': detail, 'decode_subterm': decode, 'lifetime_seconds': seconds, 'lifetime': lifetime,
               'harness': str(binary)}
     if detail:
-        message, named = explain(detail, image, session, seconds)
+        message, named = explain(detail, image, session, seconds, tree)
         raise AdmissionRefused(message, detail, named['term'] if named else None, named.get('sub') if named else None)
     return report
 

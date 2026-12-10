@@ -60,6 +60,13 @@ def load(name, path):
     return module
 
 
+def admission_only_policy(info, args, session=None):
+    """Decode grants for the host fixture. Its write-capable images never reach a board."""
+    if session is not None:
+        records = load('admission_preflight_policy_records', ROOT / 'apps/os/host.py')
+        return records.session_decode(session)
+
+
 def prepare(board, image, out, inputs=0):
     """The runner's session and contract for the image, as tools/board_images.py builds them."""
     import argparse as ap
@@ -80,7 +87,7 @@ def prepare(board, image, out, inputs=0):
     assert words, 'the captured board words are not on this machine'
     info = images.inspect(image, 'cpu-return')
     keep = images.policy
-    images.policy = lambda *a, **k: None       # a write-capable image needs the coordinator's record; admission does not
+    images.policy = admission_only_policy
     try:
         images.prepare(args, info, {'words': words}, out / 'bundle')
     finally:
@@ -156,6 +163,29 @@ def one_build(build, out):
         template[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(large).digest()
         assert admission.preflight(image, large, template, build=located, cache=cache)['admitted']
         cases.append('typed session larger than the former host mapping')
+
+    # A copied image has no CMake build. A legacy cache identifies harnesses by image digest.
+    # A pinned submission must identify the harness by both its image and source revision.
+    queued_image = work / 'image.elf'
+    shutil.copyfile(image, queued_image)
+    pinned_cache = work / 'harness-cache'
+    legacy = pinned_cache / Path(report['harness']).parent.name
+    legacy.mkdir(parents=True)
+    shutil.copy2(report['harness'], legacy / 'host_admission')
+    try:
+        admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT)
+    except admission.Unavailable as error:
+        assert 'submitted revision' in str(error), str(error)
+    else:
+        raise AssertionError('a copied image used an unversioned admission harness')
+    built = admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT, image_origin=image)
+    assert admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT) == built
+    frozen = work / 'host_admission'
+    shutil.copy2(built, frozen)
+    replay = admission.preflight(queued_image, session, contract, cache=work / 'empty-cache',
+                                 source_tree=ROOT, binary=frozen)
+    assert replay['admitted'] and replay['harness'] == str(frozen), replay
+    cases.append('queued ELF uses its frozen admission harness')
 
     def run(label, expected, run_us=None, reserve_us=None, launcher_seconds=None, edit=None, delay=0, edit_session=None):
         """Run the admission of a variant; expected is None (admitted) or (term, sub) of the board's stop."""
@@ -249,7 +279,7 @@ def submit(board, admission, image, refused_template, located, cache, work, case
 
     queue = board.Queue(work / 'queue')
     keep = board.images.policy
-    board.images.policy = lambda *a, **k: None
+    board.images.policy = admission_only_policy
     try:
         job = queue.submit(arguments('the unchanged image is admitted'))
         assert job['preflight'].get('admitted') is True, job['preflight']
