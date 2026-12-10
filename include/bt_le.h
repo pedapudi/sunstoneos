@@ -53,7 +53,7 @@ struct bt_le_frame { uint16_t length, sent; uint8_t *bytes; };
 struct bt_le_link {
     enum bt_le_link_state state;
     uint16_t handle, want;
-    uint8_t peer_type, peer[6];
+    uint8_t peer_type, peer[6], peripheral;
     /* status: the failed connection's or first refused command's HCI status; reason: the disconnection's. */
     uint8_t status, reason;
     uint64_t connect_by;
@@ -92,7 +92,7 @@ struct bt_le {
      * BT_LE_LINK_BUFFERS(count, att_mtu) bytes. */
     uint8_t *base;
     size_t stride;
-    unsigned count, connecting, next_tx, sending, sending_link;
+    unsigned count, connecting, accepting, next_tx, sending, sending_link;
     uint32_t unknown;  /* ACL packets and completions for handles no link holds */
     /* The command whose completion ended the session with a fault: its opcode in bits 16 to 31, the event code in bits 8
      * to 15 and the status in bits 0 to 7; 0 when the fault had another cause. */
@@ -108,6 +108,9 @@ int bt_le_init(struct bt_le *, struct bt_hci *, uint64_t command_timeout_us, voi
  * the attempt is cancelled and closes with status 0x02. One attempt at a time. 1 accepted, 0 busy, -1 refused. */
 int bt_le_connect(struct bt_le *, unsigned i, uint8_t address_type, const uint8_t address[6],
                   const struct bt_le_params *, uint64_t deadline);
+/* Reserve a free link for one legacy connectable advertisement. Cancellation releases the reservation. */
+int bt_le_accept(struct bt_le *, unsigned i);
+void bt_le_accept_cancel(struct bt_le *);
 /* Disconnect link i with reason 0x13 (remote user terminated connection), or cancel its attempt. 1 accepted, -1 refused. */
 int bt_le_disconnect(struct bt_le *, unsigned i);
 /* Answer link i's pending parameter request: accept with params (NULL: the peer's), or reject.

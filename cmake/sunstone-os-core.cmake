@@ -203,7 +203,7 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
   list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
-    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c)
+    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c drivers/bluetooth/bt_gatts.c)
   # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
   # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
   # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.

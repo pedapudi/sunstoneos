@@ -67,6 +67,7 @@ static int params_valid(const struct bt_le_params *q)
 static void link_reset(struct bt_le_link *l)
 {
     l->status=l->reason=0;l->handle=0;l->want=0;
+    l->peripheral=0;
     l->connected=l->current=(struct bt_le_params){0};l->updates=l->params_changed=0;
     l->request=BT_LE_REQUEST_NONE;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->unacked=0;
@@ -81,7 +82,7 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
        stride<sizeof(struct bt_le_link)+BT_LE_LINK_BUFFERS(count,att_mtu))return -1;
     *le=(struct bt_le){0};
     le->hci=h;le->command_timeout_us=command_timeout_us;
-    le->base=links;le->stride=stride;le->count=count;le->att_mtu=att_mtu;le->connecting=NO_LINK;
+    le->base=links;le->stride=stride;le->count=count;le->att_mtu=att_mtu;le->connecting=le->accepting=NO_LINK;
     le->pdu_max=BT_LE_PDU_MAX(att_mtu);
     for(unsigned i=0;i<count;++i){
         struct bt_le_link *l=at(le,i);
@@ -97,7 +98,7 @@ int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address
                   uint64_t deadline)
 {
     if(!le||i>=le->count||!address||type>1||!q||!params_valid(q))return -1;
-    if(le->state==BT_LE_SETUP||le->connecting!=NO_LINK)return 0;
+    if(le->state==BT_LE_SETUP||le->connecting!=NO_LINK||le->accepting!=NO_LINK)return 0;
     struct bt_le_link *l=at(le,i);
     if(le->state!=BT_LE_IDLE||l->state!=BT_LE_FREE)return -1;
     link_reset(l);
@@ -105,6 +106,14 @@ int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address
     l->want=OP_LE_CREATE_CONNECTION;l->state=BT_LE_CONNECTING;le->connecting=i;
     return 1;
 }
+int bt_le_accept(struct bt_le *le,unsigned i)
+{
+    if(le->state!=BT_LE_IDLE||i>=le->count||at(le,i)->state!=BT_LE_FREE)return -1;
+    if(le->connecting!=NO_LINK||le->accepting!=NO_LINK)return 0;
+    le->accepting=i;
+    return 1;
+}
+void bt_le_accept_cancel(struct bt_le *le){le->accepting=NO_LINK;}
 static void closed(struct bt_le *le,unsigned i);
 int bt_le_disconnect(struct bt_le *le,unsigned i)
 {
@@ -362,14 +371,21 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
 static int connection_complete(struct bt_le *le,const uint8_t *p,unsigned n)
 {
     if(n!=19)return fault(le);
-    const unsigned i=le->connecting;
+    const unsigned status=p[3];
+    const int incoming=!status&&p[6]==1;
+    const unsigned i=incoming?le->accepting:le->connecting;
     if(i==NO_LINK)return -1;
     struct bt_le_link *l=at(le,i);
-    const unsigned status=p[3];
     if(status){l->status=(uint8_t)status;closed(le,i);return 1;}
-    /* The central role, with the advertiser this link asked for. */
-    if(p[6]!=0||p[7]!=l->peer_type||!same(p+8,l->peer,6))return fault(le);
-    le->connecting=NO_LINK;
+    if(incoming){
+        if(l->state!=BT_LE_FREE||p[7]>1)return fault(le);
+        link_reset(l);
+        l->peripheral=1;l->peer_type=p[7];copy(l->peer,p+8,6);
+        bt_le_accept_cancel(le);
+    }else{
+        if(p[6]!=0||p[7]!=l->peer_type||!same(p+8,l->peer,6))return fault(le);
+        le->connecting=NO_LINK;
+    }
     l->handle=le16(p+4)&0xfffu;
     l->current=(struct bt_le_params){le16(p+14),le16(p+14),le16(p+16),le16(p+18)};
     l->connected=l->current;

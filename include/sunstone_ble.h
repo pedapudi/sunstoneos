@@ -211,7 +211,7 @@ extern const struct ss_ble ss_ble;
     SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL)
 #define SS_BLE_DECLARE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_)                         \
     SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_);                                          \
-    static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0])];                     \
+    static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
     SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
                        sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_)
 #endif
