@@ -190,20 +190,33 @@ static void recover_to_ready(void)
     if (r != A733_MMC_READY) fprintf(stderr, "recover: result %d platform stage %u fault line %u refused %u core state %d error %d protocol %u setup %u restart %u step %u\n", (int)r, m.platform.stage, m.platform.fault_line, m.platform.refused, (int)m.platform.core.state, (int)m.platform.core.result.error, m.platform.core.protocol, m.platform.core.setup, m.platform.core.restart, m.platform.core.command_step);
     assert(r == A733_MMC_READY);
 }
+static int (*retention_check)(void *, uintptr_t);
+static int expire_at_retention_check(void *context, uintptr_t token)
+{
+    m.power.now = m.platform.deadline;
+    return retention_check(context, token);
+}
+
 static void attempt_timeout(uint8_t *buffer)
 {
     begin(1, 1, 3);
     assert(settle() == A733_MMC_READY);
-    uint64_t attempt = m.power.now + 10000u;
-    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, attempt) == A733_MMC_PENDING);
-    unsigned commands = u.base.command_count;
-    m.power.now = attempt;
-    assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_ERROR);
-    assert(m.platform.core.result.error == SUNXI_MMC_TIMEOUT && m.platform.core.borrowed == buffer);
-    assert(!m.platform.fault && u.base.command_count == commands);
-    recover_to_ready();
-    assert(!m.platform.fault_why);
-    read_ok(buffer);
+    unsigned commands;
+    for (unsigned during_poll = 0; during_poll <= 1; ++during_poll) {
+        uint64_t attempt = m.power.now + 10000u;
+        assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, attempt) == A733_MMC_PENDING);
+        commands = u.base.command_count;
+        retention_check = m.platform.core.config.ops.retained;
+        if (during_poll) m.platform.core.config.ops.retained = expire_at_retention_check;
+        else m.power.now = attempt;
+        assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_ERROR);
+        m.platform.core.config.ops.retained = retention_check;
+        assert(m.platform.core.result.error == SUNXI_MMC_TIMEOUT && m.platform.core.borrowed == buffer);
+        assert(!m.platform.fault && u.base.command_count == commands);
+        recover_to_ready();
+        assert(!m.platform.fault_why);
+        read_ok(buffer);
+    }
 
     uint64_t caller = m.platform.config.lifetime_deadline_us;
     assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, caller) == A733_MMC_PENDING);

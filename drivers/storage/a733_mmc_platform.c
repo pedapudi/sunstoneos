@@ -347,7 +347,13 @@ static int core_write_fifo(void *v,const uint32_t *words,unsigned n)
 static int core_now(void *v,uint64_t *out)
 {struct a733_mmc_platform *p=v;if(!core_guard(p)){attempt_failure(p);return 0;}*out=p->last_now;return 1;}
 static int core_retained(void *v,uintptr_t token)
-{struct a733_mmc_platform *p=v;return token==(uintptr_t)p&&core_guard(p);}
+{
+    struct a733_mmc_platform *p=v;
+    if(token!=(uintptr_t)p)return 0;
+    if(core_guard(p))return 1;
+    (void)attempt_failure(p);
+    return 0;
+}
 static int core_admit(void *v,uintptr_t token,enum sunxi_mmc_kind kind,uint32_t hz)
 {struct a733_mmc_platform *p=v;return kind==p->config.kind&&hz==800000&&core_retained(v,token);}
 /* Profiles 1-2 use PERI0_400M/4..32. UHS-I adds 400M/2 (100 MHz card clock)
