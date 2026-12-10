@@ -11,7 +11,8 @@ CHECK_INPUTS = ['apps/os/passive-idle-stack.S', 'cmake/sunstone-image.cmake', 'c
                 'patches/freertos-partitioned-port-asm.patch', 'tools/os-passive-idle-stack.py',
                 'tools/os-stack-scheduler-spec.py', 'tools/os-stack-ssh-spec.py', 'tools/os-stack-irq-spec.py',
                 'tools/os-stack-gpu-spec.py', 'tools/os-stack-gpu-worker-spec.py', 'tools/os-stack-service-spec.py',
-                'tools/os-stack-umem-spec.py', 'tools/os-stack-npu-spec.py', 'tools/task-stack-depth.py',
+                'tools/os-stack-umem-spec.py', 'tools/os-stack-npu-spec.py', 'tools/os-stack-dma-spec.py',
+                'tools/task-stack-depth.py',
                 'sources.lock.json']
 GATE_RUNS = [['--image', '{elf:sup}']]
 

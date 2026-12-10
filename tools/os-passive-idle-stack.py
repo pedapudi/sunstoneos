@@ -21,6 +21,7 @@ GPU_WORKER = runpy.run_path(str(TOOLS / 'os-stack-gpu-worker-spec.py'))
 SERVICES = runpy.run_path(str(TOOLS / 'os-stack-service-spec.py'))
 UMEM = runpy.run_path(str(TOOLS / 'os-stack-umem-spec.py'))
 NPU = runpy.run_path(str(TOOLS / 'os-stack-npu-spec.py'))
+DMA = runpy.run_path(str(TOOLS / 'os-stack-dma-spec.py'))
 IDLE = 'prvPassiveIdleTask'
 FIXED_ENTRIES = {
     IDLE: 'os_passive_idle_stack_bytes',
@@ -105,6 +106,7 @@ def stack_proofs(image, roots, source_cache):
         spec, _ = UMEM['complete_umem_spec'](image, spec, depths)
         spec, _ = NPU['complete_npu_spec'](image, spec, depths)
         spec, _ = GPU_WORKER['complete_gpu_worker_spec'](image, spec, depths)
+        spec, _ = DMA['complete_dma_spec'](image, spec, depths)
     graph = linked_graph(image, spec)
     shared = {}
     report = {}
