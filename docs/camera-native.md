@@ -16,6 +16,11 @@ route and DMA controllers. The [native camera application](camera-application.md
 to executable startup and USB output. Physical operation and its protected boot
 admission remain unqualified.
 
+The native continuous-capture constructor takes the slot count and one
+caller-owned metadata record per slot. It acquires both guarded plane spans at
+that depth when the mapped extent fits the image's IOMMU table and memory
+reservation. The finite camera diagnostic declares two slots.
+
 ## Sensor selection and controls
 
 The sensor class uses a generic mode, bus description and driver operations in

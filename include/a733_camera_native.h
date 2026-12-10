@@ -75,7 +75,7 @@ struct a733_camera_native {
     struct a733_twi_native twi_native;
     struct a733_twi twi;
     struct a733_camera_capture capture;
-    struct a733_camera_dma_slot slot_metadata[2]; /* Paired slots of the diagnostic capture. */
+    size_t plane_bytes; /* Full admitted span for each of the two planes. */
     struct camera_sensor_bus sensor_bus;
     const struct camera_sensor_driver *sensor_drivers[16];
     size_t sensor_driver_count;
@@ -104,10 +104,13 @@ int a733_camera_native_init(struct a733_camera_native *,const struct a733_camera
  * controllers. Manual whole-board power removal replaces watchdog admission,
  * never actual reset/drain/exclusion, mapped guards or live ownership. */
 int a733_camera_native_supervised_init(struct a733_camera_native *,const struct a733_camera_native_config *);
-/* Finite supervised continuous mode: two guarded selected-size slots per plane, using
- * the same all-master exclusion and absolute session deadline. No drain or
- * resource release is implemented; stop reaches retained failure. */
-int a733_camera_native_supervised_stream_init(struct a733_camera_native *,const struct a733_camera_native_config *);
+/* Finite supervised continuous mode. The caller supplies a private metadata
+ * record for each of at least two slots. The native owner sizes the guarded
+ * plane spans for those slots and admits them against the IOMMU table and
+ * device-memory reservation. The metadata remains live through stop or fault.
+ * Stop retains the resources pending independent drain proof. */
+int a733_camera_native_supervised_stream_init(struct a733_camera_native *,
+    const struct a733_camera_native_config *,struct a733_camera_dma_slot *,unsigned slots);
 /* Copy one delivered frame into this owner's CPU allocation, at most 4096
  * bytes per call. Poll capture between calls. Returns 0 while awaiting a slot,
  * discarding an admitted frame or copying, 1 after both planes and give, -1

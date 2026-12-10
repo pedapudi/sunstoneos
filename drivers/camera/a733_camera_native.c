@@ -18,7 +18,6 @@
 /* Device addresses: parameters, then the Y and UV planes with their guards. */
 #define PARAMETER_IOVA A733_CAMERA_NATIVE_IOVA
 #define Y_IOVA (PARAMETER_IOVA+PARAMETER_BYTES)
-#define UV_IOVA (Y_IOVA+PLANE_BYTES)
 _Static_assert(TABLE_BYTES+PARAMETER_BYTES+2u*PLANE_BYTES==A733_CAMERA_NATIVE_BYTES,"camera allocation layout");
 _Static_assert(TABLE_BYTES+PARAMETER_BYTES+4u*PLANE_BYTES==A733_CAMERA_NATIVE_STREAM_BYTES,"camera stream allocation layout");
 _Static_assert(PARAMETER_BYTES+4u*PLANE_BYTES <= ((TABLE_BYTES-16384u)/4096u)*4194304u,
@@ -29,7 +28,7 @@ static uintptr_t mclk(const struct a733_camera_native *n){return MCLK1+4u*(n->se
 static unsigned pwdn_pin(const struct a733_camera_native *n){return n->sensor_bus.pwdn.pin;}
 static struct a733_camera_native *instance;
 static size_t plane_span(const struct a733_camera_native *n)
-{return PLANE_BYTES*(n->stream?2u:1u);}
+{return n->plane_bytes;}
 static uint64_t uv_iova(const struct a733_camera_native *n)
 {return Y_IOVA+plane_span(n);}
 #ifdef SUNSTONE_CAMERA_MODEL
@@ -398,8 +397,16 @@ static int boot_valid(const struct a733_camera_boot_record *b,unsigned supervise
     return 1;
 }
 extern int a733_smp_device_preparation_admitted(void);
-static int initialize(struct a733_camera_native *n,const struct a733_camera_native_config *c,unsigned supervised,unsigned stream)
+static int initialize(struct a733_camera_native *n,const struct a733_camera_native_config *c,unsigned supervised,
+                      struct a733_camera_dma_slot *metadata,unsigned slots)
 {
+    const size_t table_coverage=((TABLE_BYTES-16384u)/4096u)*4194304u;
+    const unsigned stream=slots!=0;
+    size_t metadata_bytes;
+    uint64_t planes=(uint64_t)2*PLANE_BYTES*(stream?slots:1u);
+    if(planes>table_coverage-PARAMETER_BYTES || planes>A733_IOMMU_IOVA_LIMIT-Y_IOVA ||
+       (stream && (slots<2 || !metadata || (uintptr_t)metadata%_Alignof(struct a733_camera_dma_slot))) ||
+       __builtin_mul_overflow((size_t)slots,sizeof(*metadata),&metadata_bytes))return 0;
     const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
     unsigned port=c && c->media && c->media->config.camera_mclk_mask==4;
     const struct camera_sensor_bus *wiring=board && port<board->camera_count?&board->camera[port]:NULL;
@@ -445,9 +452,14 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
     struct device_memory_pool *pool=a733_memory_reservations_init();
     if(!pool || !a733_ranges_disjoint(n,sizeof(*n),(void *)pool->backing.cpu,pool->backing.bytes) ||
        !a733_ranges_disjoint(c,sizeof(*c),(void *)pool->backing.cpu,pool->backing.bytes) ||
-       !a733_ranges_disjoint(c->boot,sizeof(*c->boot),(void *)pool->backing.cpu,pool->backing.bytes))return 0;
+       !a733_ranges_disjoint(c->boot,sizeof(*c->boot),(void *)pool->backing.cpu,pool->backing.bytes) ||
+       (stream && (!a733_ranges_disjoint(metadata,metadata_bytes,(void *)pool->backing.cpu,pool->backing.bytes) ||
+        !a733_ranges_disjoint(metadata,metadata_bytes,n,sizeof(*n)) ||
+        !a733_ranges_disjoint(metadata,metadata_bytes,c,sizeof(*c)) ||
+        !a733_ranges_disjoint(metadata,metadata_bytes,c->boot,sizeof(*c->boot)) ||
+        a733_pmic_outside(c->pmic,metadata,metadata_bytes)!=1)))return 0;
     *n=(struct a733_camera_native){.self=n,.config=*c,.boot=*c->boot,.pool=pool,.state=A733_CAMERA_NATIVE_CLOCK,.stream=stream,
-        .port=c->media->config.camera_mclk_mask==4};
+        .port=c->media->config.camera_mclk_mask==4,.plane_bytes=(size_t)(planes/2)};
     n->sensor_bus=bus;
     for(size_t i=0;i<board->camera_sensor_count;i++){
         n->sensor_drivers[i]=camera_sensor_find(board->camera_sensors[i]);
@@ -455,7 +467,7 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
     }
     n->sensor_driver_count=board->camera_sensor_count;
     instance=n;
-    size_t bytes=stream?A733_CAMERA_NATIVE_STREAM_BYTES:A733_CAMERA_NATIVE_BYTES;
+    size_t bytes=TABLE_BYTES+PARAMETER_BYTES+(size_t)planes;
     if(!device_memory_acquire_aligned(n->pool,n->boot.owner,bytes,16384,&n->memory,&n->extent))return fail(n);
     struct device_memory_allocation *a=device_memory_lookup(n->pool,n->memory);
     if(!a || a->state!=DEVICE_MEMORY_CPU)return fail(n);
@@ -479,8 +491,7 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
         .table_words=(void *)p,.table_bytes=TABLE_BYTES,.table_physical=pa,.frame_id=n->boot.lease,
         .receiver={(uint8_t)n->port,(uint8_t)n->port,n->boot.settle,n->boot.deskew,324000000},.mode=selected_mode,
         .sensor_bus=&n->sensor_bus,.sensor_drivers=n->sensor_drivers,.sensor_driver_count=n->sensor_driver_count,
-        .color_bars=n->boot.test_pattern,.slots=stream?sizeof(n->slot_metadata)/sizeof(*n->slot_metadata):0,
-        .slot_bytes=stream?PLANE_BYTES:0,.slot_metadata=stream?n->slot_metadata:NULL,
+        .color_bars=n->boot.test_pattern,.slots=slots,.slot_bytes=stream?PLANE_BYTES:0,.slot_metadata=metadata,
         .sensor={time_read,sensor_acquire,sensor_line,sensor_read,sensor_write,sensor_receiver,no_drain,sensor_write_block,NULL},
         .analog={time_read,analog_admit,analog_read,analog_write},
         .iommu={time_read,mmu_admit,mmu_read,mmu_write,mmu_publish},
@@ -491,11 +502,12 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
     return 1;
 }
 int a733_camera_native_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
-{return initialize(n,c,0,0);}
+{return initialize(n,c,0,NULL,0);}
 int a733_camera_native_supervised_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
-{return initialize(n,c,1,0);}
-int a733_camera_native_supervised_stream_init(struct a733_camera_native *n,const struct a733_camera_native_config *c)
-{return initialize(n,c,1,1);}
+{return initialize(n,c,1,NULL,0);}
+int a733_camera_native_supervised_stream_init(struct a733_camera_native *n,const struct a733_camera_native_config *c,
+    struct a733_camera_dma_slot *metadata,unsigned slots)
+{return slots?initialize(n,c,1,metadata,slots):0;}
 /* A PWDN-only module claims the first fourteen pins; RESETB needs no GPIO. */
 static int pin_acquire(struct a733_camera_native *n)
 {
