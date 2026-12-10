@@ -2060,8 +2060,10 @@ static void data_submit(struct board_radio *r)
  * answer it connects to the peer's LAN_PORT over TCP and runs four phases, which the peer times on its own clock:
  * 1. Idle: the client waits for the peer's 'G' while the peer measures the idle round trip.
  * 2. Upload: LAN_UP_BYTES, sent as fast as the stack takes them.
- * 3. Download: the peer sends LAN_DOWN_BYTES; the client answers 'D' after the last. The record's data section and time
- *    split cover this phase, so they compare with the HTTP exchange's.
+ * 3. Download: the peer sends zero bytes for as long as it chooses, then one nonzero byte; the client answers 'D' after
+ *    that byte. A fixed 4 MiB lasted 0.2 to 1.4 s, inside the sender's slow start, so its rate depended on when the
+ *    first loss fell (12 to 155 Mbit/s with one transport); a duration set by the peer reaches its steady state. The
+ *    record's data section and time split cover this phase, so they compare with the HTTP exchange's.
  * 4. Frames: LAN_FRAMES slots at LAN_FRAME_RATE a second from the stream's origin, a camera's frames. Whenever the stack
  *    has taken the previous frame, the client sends the newest frame whose slot has come; a frame whose slot passed while
  *    another was sending is skipped, as a robot drops a stale image. Each frame is LAN_FRAME_BYTES long and begins with a
@@ -2072,14 +2074,16 @@ static void data_submit(struct board_radio *r)
  * DTIM beacon, 102.4 ms times the DTIM period (commonly 1 to 3), and answers at once. */
 #define LAN_ANSWER_US 500000u
 #define LAN_ATTEMPTS 4u
-/* 4 MiB each way: at the 23.9 Mbit/s a 54 Mbit/s legacy link carries, 1.4 s; at 4 Mbit/s, 8.4 s. */
+/* 4 MiB up: at the 23.9 Mbit/s a 54 Mbit/s legacy link carries, 1.4 s; at 4 Mbit/s, 8.4 s. */
 #define LAN_UP_BYTES 4194304u
-#define LAN_DOWN_BYTES 4194304u
 /* 100 kB frames at 30 per second are 24 Mbit/s, a compressed camera stream; 150 slots are 5 s. */
 #define LAN_FRAME_BYTES 100000u
 #define LAN_FRAMES 150u
 #define LAN_FRAME_RATE 30u
+/* The ask and the answer each carry the run (config.lan_run, little-endian) after the text, so a board pairs only with
+ * the peer started for its own run: two boards run at once, and a peer waits through other runs before its own. */
 static const char lan_ask[]="sunstone-lan-peer?",lan_answer[]="sunstone-lan-peer!";
+#define LAN_NAMED_BYTES (sizeof(lan_ask)-1u+8u)
 /* A build may name the peer (SUNSTONE_LAN_PEER in cmake/sunstone-os-core.cmake) for an access point that drops
  * broadcasts between stations; every second ask then goes to that address. */
 #ifdef SUNSTONE_LAN_PEER
@@ -2119,7 +2123,8 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
         if(ok&&step==LAN_OPEN_UDP){r->lan_handle=reply->handle;r->lan_step=LAN_ASK;return;}
         if(ok&&step==LAN_ASK){++r->lan_attempts;d->flags|=A733_RADIO_DATA_ASKED;r->lan_step=LAN_ANSWER;return;}
         if(ok&&step==LAN_ANSWER)d->flags|=A733_RADIO_DATA_HEARD;
-        if(ok&&step==LAN_ANSWER&&reply->bytes==sizeof(lan_answer)-1u&&!memcmp(reply->payload,lan_answer,reply->bytes)&&
+        if(ok&&step==LAN_ANSWER&&reply->bytes==LAN_NAMED_BYTES&&!memcmp(reply->payload,lan_answer,sizeof(lan_answer)-1u)&&
+           !memcmp(reply->payload+sizeof(lan_answer)-1u,&r->config.lan_run,sizeof(r->config.lan_run))&&
            (reply->address[0]|reply->address[1]|reply->address[2]|reply->address[3])){
             memcpy(r->lan_peer,reply->address,4);r->lan_step=LAN_CLOSE_UDP;return;}
         /* No answer in time, or a datagram that is not the answer: ask again while asks remain. */
@@ -2171,11 +2176,11 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
         r->data_at=now;r->lan_step=LAN_DOWN;atomic_store_explicit(&r->data_window,1,memory_order_release);break;
     case LAN_DOWN:{
         const unsigned n=reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES;
-        if(n>LAN_DOWN_BYTES-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
+        if(n>UINT32_MAX-r->lan_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->lan_step=LAN_CLOSE;break;}
         if(n&&!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;
             atomic_store_explicit(&r->lan_phase,3,memory_order_release);}
         r->lan_bytes+=n;d->body_bytes=r->lan_bytes;
-        if(r->lan_bytes==LAN_DOWN_BYTES){
+        if(n&&reply->payload[n-1u]){
             d->us_body=elapsed_us(r->data_first,now);r->lan_step=LAN_ACK;
             atomic_store_explicit(&r->data_window,2,memory_order_release);}
         break;}
@@ -2240,11 +2245,12 @@ static void lan_submit(struct board_radio *r)
     uint8_t step=3; /* the record's step: 1 open, 2 connect, 3 send, 4 receive, 5 close */
     switch(r->lan_step){
     case LAN_OPEN_UDP:q.operation=SUNSTONE_NET_OPEN_UDP;q.port=0;step=1;break;
-    case LAN_ASK:q.operation=SUNSTONE_NET_SEND;memset(q.address,0xff,4);q.bytes=sizeof(lan_ask)-1u;
+    case LAN_ASK:q.operation=SUNSTONE_NET_SEND;memset(q.address,0xff,4);q.bytes=LAN_NAMED_BYTES;
 #ifdef SUNSTONE_LAN_PEER
         if(r->lan_attempts&1u)memcpy(q.address,lan_named,4);
 #endif
-        memcpy(q.payload,lan_ask,q.bytes);break;
+        memcpy(q.payload,lan_ask,sizeof(lan_ask)-1u);
+        memcpy(q.payload+sizeof(lan_ask)-1u,&r->config.lan_run,sizeof(r->config.lan_run));break;
     case LAN_ANSWER:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;
         if(left>LAN_ANSWER_US/tick_us)q.timeout=(TickType_t)(LAN_ANSWER_US/tick_us);
         break;

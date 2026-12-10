@@ -358,11 +358,14 @@ enum {DATA_COMPLETE,DATA_STATUS,DATA_EXCESS,DATA_TIMEOUT,DATA_DEADLINE,DATA_CASE
 static unsigned data_variant,data_held,data_sent_bytes,data_offset,data_chunk,data_closes;
 static uint8_t data_response[4096];
 static unsigned data_response_bytes,data_header_bytes;
-/* The local measurement peer: it answers the second ask (none in LAN_NONE), sends 'G' ('X' in LAN_BAD_GO), takes
+/* The local measurement peer: it answers the second ask (none in LAN_NONE; every ask, but naming another run, in
+ * LAN_OTHER_RUN, as a peer started for another board or a later run), sends 'G' ('X' in LAN_BAD_GO), takes
  * the upload 1,000 bytes at a time so that requests are taken in part, sends the download in full payloads, takes the
  * ack and then the frames, also 1,000 bytes at a time, and reads each frame's header. In LAN_SKIP the clock jumps
  * 100 ms while the fourth frame is sent. */
-enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_CASES};
+enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_OTHER_RUN,LAN_CASES};
+/* The run the client names (config.lan_run, the session epoch on the board), little-endian, and another run's. */
+static const uint64_t lan_run=UINT64_C(0x1d2c3b4a59687706),lan_other_run=UINT64_C(0x1d2c3b4a59687707);
 static const uint8_t lan_address[4]={0xc0,0xa8,0x2a,0x63};
 /* The peer's side (tools/lan_peer.py): 'G' before each of the BOARD_RADIO_LAN_UPLOADS uploads, the board's station
  * report after each. */
@@ -381,9 +384,9 @@ static int lan_receive(struct sunstone_net_reply *r)
     case SUNSTONE_NET_CLOSE:++lan_closes;break;
     case SUNSTONE_NET_SEND:
         if(q->handle==9){
-            assert(q->port==41730&&!memcmp(q->address,(const uint8_t[4]){255,255,255,255},4)&&q->bytes==18&&
-                !memcmp(q->payload,"sunstone-lan-peer?",18));
-            ++lan_asks;r->stack_result=18;break;
+            assert(q->port==41730&&!memcmp(q->address,(const uint8_t[4]){255,255,255,255},4)&&q->bytes==26&&
+                !memcmp(q->payload,"sunstone-lan-peer?",18)&&!memcmp(q->payload+18,&lan_run,8));
+            ++lan_asks;r->stack_result=26;break;
         }
         if(lan_up<lan_go*4194304u){
             const unsigned left=lan_go*4194304u-lan_up;
@@ -416,9 +419,11 @@ static int lan_receive(struct sunstone_net_reply *r)
     case SUNSTONE_NET_RECEIVE:
         if(q->handle==9){
             assert(q->timeout==500);
-            if(lan_variant==LAN_NONE||lan_asks<2){r->result=SUNSTONE_NET_TIMEOUT;r->stack_result=-11;break;}
-            memcpy(r->address,lan_address,4);r->port=41730;memcpy(r->payload,"sunstone-lan-peer!",18);r->bytes=18;
-            r->stack_result=18;break;
+            if(lan_variant==LAN_NONE||(lan_asks<2&&lan_variant!=LAN_OTHER_RUN)){
+                r->result=SUNSTONE_NET_TIMEOUT;r->stack_result=-11;break;}
+            memcpy(r->address,lan_address,4);r->port=41730;memcpy(r->payload,"sunstone-lan-peer!",18);
+            memcpy(r->payload+18,lan_variant==LAN_OTHER_RUN?&lan_other_run:&lan_run,8);r->bytes=26;
+            r->stack_result=26;break;
         }
         if(lan_go<BOARD_RADIO_LAN_UPLOADS&&lan_reports==lan_go){
             assert(q->bytes==1&&lan_up==lan_go*4194304u);
@@ -427,6 +432,8 @@ static int lan_receive(struct sunstone_net_reply *r)
             assert(lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&q->bytes==SUNSTONE_NET_BYTES);
             const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
             r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
+            /* The peer ends its download with one nonzero byte; every byte before it is zero. */
+            if(lan_down==4194304u)r->payload[want-1u]='E';
         }
         break;
     default:assert(!"local request");
@@ -1103,7 +1110,7 @@ int main(void)
             /* The local peer: with config.lan the client first asks the local network for a measurement peer and runs the
              * measured exchange with it; with no answer after four asks it runs the HTTP exchange. A lan without data
              * is refused. */
-            struct board_radio_config local=data;local.lan=1;local.startup_deadline_us=20000000;
+            struct board_radio_config local=data;local.lan=1;local.lan_run=lan_run;local.startup_deadline_us=20000000;
             local.platform.lifetime_deadline_us=30000000;
             bad=local;bad.data=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
             for(unsigned variant=0;variant<LAN_CASES;++variant){
@@ -1166,10 +1173,16 @@ int main(void)
                 case LAN_BAD_GO:
                     assert(lan_asks==2&&lan_closes==2&&!lan_up&&d->flags==(A733_RADIO_DATA_MALFORMED|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD));
                     break;
+                case LAN_OTHER_RUN:
+                    /* Four asks each answered for another run: the client never connects, and runs the HTTP exchange. */
+                    assert(lan_asks==4&&lan_closes==1&&!lan_go&&data_closes==1);
+                    assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)&&d->status==200&&
+                        d->body_bytes==3000);
+                    break;
                 }
 #ifdef SUNSTONE_A733_RADIO_IRQ
                 /* The local exchange's window is its download: the owner saw it open after the upload. */
-                assert(done->has_timing&&(variant==LAN_BAD_GO||variant==LAN_NONE||
+                assert(done->has_timing&&(variant==LAN_BAD_GO||variant==LAN_NONE||variant==LAN_OTHER_RUN||
                     (done->timing.us_window>=d->us_body&&done->timing.us_window<d->us_body+1000u)));
 #endif
                 uint8_t encoded[1024];size_t n=a733_radio_report_encode(done,encoded,sizeof(encoded));

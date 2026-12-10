@@ -62,6 +62,9 @@ struct board_radio_config {
     /* With data: first ask the local network for a measurement peer (tools/lan_peer.py) by one UDP broadcast, repeated;
      * when one answers, the exchange runs with it in place of the HTTP request (apps/board/radio.c, lan_submit). */
     unsigned lan;
+    /* The run the ask and answer name: the session epoch the runner draws at each launch (tools/session.py), which the
+     * peer reads from the run's session.json. Another run's peer, started early or for another board, does not answer. */
+    uint64_t lan_run;
     /* Stop after enumeration (no four-bit widening, no transport, no firmware), for the smallest
      * probe; the owner then reports BOARD_RADIO_SCANNED with the report at stage enumerated. */
     unsigned enumeration_only;
