@@ -140,6 +140,23 @@ def one_build(build, out):
     assert report['admitted'] and report['lifetime_seconds'] == seconds, report
     cases = ['accepted']
 
+    symbols = host.image_info(image)['symbols']
+    if '__os_sealed_payload' in symbols and host.session_capacity(symbols) > 65 * 1024:
+        wire = host.session_decode(session)
+        services = {kind: data for kind, data in wire['extents'].items()
+                    if kind not in (host.INPUTS, host.OUTPUTS, host.RUN_FACT)}
+        # Use disjoint one-byte outputs to exceed the host model's former 64 KiB mapping.
+        first_output = host.LAYOUT['window'][0]
+        extended_run = {**described, 'outputs': [(first_output + i, 1) for i in range(4096)]}
+        large = host.session_bytes(session[:host.PREFIX_BYTES], services, extended_run, wire['devices'], wire['flags'],
+                                   capacity=host.session_capacity(symbols))
+        assert len(large) > 64 * 1024
+        template = bytearray(contract)
+        struct.pack_into('<Q', template, CONTRACT_DIGEST - 8, len(large))
+        template[CONTRACT_DIGEST:CONTRACT_DIGEST + 32] = hashlib.sha256(large).digest()
+        assert admission.preflight(image, large, template, build=located, cache=cache)['admitted']
+        cases.append('typed session larger than the former host mapping')
+
     def run(label, expected, run_us=None, reserve_us=None, launcher_seconds=None, edit=None, delay=0, edit_session=None):
         """Run the admission of a variant; expected is None (admitted) or (term, sub) of the board's stop."""
         variant = with_run(session, host, run_us, reserve_us)
