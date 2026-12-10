@@ -36,7 +36,7 @@ claimed function's whole region-one window has a Device-nGnRnE mapping after
 BAR assignment and before the first BAR access, and fails without touching
 the BARs otherwise.
 
-DMA uses six pages of the image's non-cacheable pool at
+The image registers one 4096-byte read. DMA uses six pages of the image's non-cacheable pool at
 `0x41c00000..0x41e00000`: the admin and I/O queues, the identify page and the
 data page. The CPU reads them through that non-cacheable mapping, so no cache
 maintenance is involved. The driver refuses pages that end above 4 GiB, because
@@ -44,6 +44,12 @@ the root port's inbound address width is unpublished; the pool lies below
 4 GiB, so the refusal does not fire in this image. A disabled inbound translation unit forwards device
 addresses unchanged, so the controller can reach any address; the admitted
 controller is trusted, as for every PCIe client in this project.
+
+The driver's host model also exercises a four-entry I/O pair with three
+reads, reverse completion order and queue wrap. The requests span 512 B,
+8 KiB and 12 KiB. A separate case reads 514 pages using two Physical Region
+Page list pages. The model refuses requests over the controller's transfer
+limit and a queue declaration over its entry limit.
 
 ## Optional MSI-X wakes the existing owner task
 
