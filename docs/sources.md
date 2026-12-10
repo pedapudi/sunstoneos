@@ -167,8 +167,8 @@ and NPU tools to [issue 9](https://github.com/pedapudi/sunstoneos/issues/9).
 [Issue 11](https://github.com/pedapudi/sunstoneos/issues/11) tracks the final-image
 dependency inventory and unresolved documentation requirements.
 
-The native OS uses source-built FreeRTOS, TinyUSB, Newlib, FreeRTOS+TCP and
-selected wpa_supplicant security code where the application requires them.
+The native OS uses source-built FreeRTOS, TinyUSB, Newlib, lwIP and selected
+wpa_supplicant security code where the application requires them.
 Images with station SAE also link a minimal OpenSSL `libcrypto` built from the
 pinned release, whose archive SHA-256 matches the digest published with the
 release.

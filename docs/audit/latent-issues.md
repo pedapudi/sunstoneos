@@ -830,7 +830,7 @@ through `ready`
 ([aic8800_network.c:57](../../drivers/net/aic8800_network.c#L57)), so
 `accept_stop`, `accept_ip_step` and the DNS START step in
 [sunstone_net.c](../../drivers/net/sunstone_net.c#L32) read the address as
-lost. [docs/radio-network.md](../radio-network.md) says a rekey only pauses
+lost. [docs/history/radio-network-freertos-tcp.md](../history/radio-network-freertos-tcp.md) says a rekey only pauses
 data admission. `operation()` already waits while not ready.
 
 **Failure scenario.** Rekeys typically happen hourly. A long-waiting ACCEPT is

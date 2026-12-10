@@ -1,7 +1,6 @@
 # The network task
 
-**Status: implemented and host-tested; on the board's Wi-Fi path behind the build option `SUNSTONE_NETWORK_TASK`,
-not yet run on a board.** This is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections
+**Status: implemented, host-tested and run on the board: the OS image's Wi-Fi network.** This is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections
 3.1 to 3.6. [On the board](#on-the-board) describes the integration.
 
 The network task is one execution context that owns a network device and every socket on it. Its code is in
@@ -252,8 +251,9 @@ simulation reads 18 to 20, because its access point sends in the chip's releases
 
 ## On the board
 
-With `SUNSTONE_NETWORK_TASK=ON` (`cmake/sunstone-os-core.cmake`), the radio test image runs the network task in place
-of FreeRTOS+TCP. FreeRTOS+TCP stays linked, because the board's sources name it, but its IP task never starts.
+The OS image (`cmake/sunstone-os-core.cmake`) runs the network task as the board's only network. It needs the radio
+owner's event loop, so it exists only in builds that define `SUNSTONE_A733_RADIO_IRQ`; the board image without the OS
+and the Bluetooth image build the radio without that loop, and there the session refuses to start a network.
 
 - `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the session's network stage, on
   core 0 beside the radio's interrupt. A poll steps the transport, and keeps stepping while it parses a received
@@ -267,25 +267,31 @@ of FreeRTOS+TCP. FreeRTOS+TCP stays linked, because the board's sources name it,
 - Each transfer's last frame asks for a transmit confirmation (`aic8800_data.h` `confirm`). The confirmation is a
   received record, which ends a hold at the frame cap as soon as the chip has sent the transfer.
 - Reordering follows the vendor: only frames the firmware marks for it, never a group frame, and an unmarked unicast
-  QoS frame flushes its TID first. The subframes of an A-MSDU after the first carry the first's sequence number, and
-  reordering keeps one frame per number, so they pass straight through behind it.
+  QoS frame flushes its TID first. An A-MSDU is one MPDU with one sequence number, so reordering decides once whether
+  it passes, waits or is dropped, and keeps a waiting A-MSDU's subframes together in one slot until it releases them.
 - The owner sleeps until the radio's interrupt, a task notification or the earliest of the session's, the transport's
   and the task's deadlines (`apps/board/radio.c` `event_work`).
 - The data stage's client (`apps/board/radio.c`) keeps its steps. It moves bytes on the socket rings from its own
   core and sleeps on the task's `wake_app` notification. The owner opens, connects and closes its sockets and starts
   the name lookup, asked through a request word and a notification (`owner_serve`). The exchange's bytes, its
-  phases and its timings are those of the FreeRTOS+TCP build, so `tools/lan_peer.py` and `tools/radio_result.py`
-  serve both builds.
+  phases and its timings are read by `tools/lan_peer.py` and `tools/radio_result.py`.
 
-The option builds the local exchange and the HTTP exchange, whose requests go through the same client operations. The
-TCP profiles and the driver-level measurement (`SUNSTONE_RADIO_CEILING`) use the old service's sockets or queues, and
-the build refuses or skips them. A link loss
-fails the session in place of the old adapter's recovery, and a fixed address has no name server, since the task
-takes its name server from DHCP.
+The image serves the local exchange and the HTTP exchange. A link loss fails the session: nothing reassociates. A
+fixed address has no name server, since the task takes its name server from DHCP.
 
-Both builds record core 0's time per task and per interrupt for each phase (`include/core_load.h`), and the IP
-task's running time wherever it runs. The old stack's network time is the radio owner's core 0 time plus the IP
-task's; the network task's is the radio owner's alone, with the IP task's time 0.
+The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`). The network's time
+is the radio owner's, since the network task runs in it.
+
+The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
+6-second phases against the local peer on the same access point:
+
+- Uploads: 98 to 272 Mbit/s with the network task, 34 to 197 Mbit/s with FreeRTOS+TCP, measured from the end of the
+  first second.
+- Download: 34.0 to 36.7 Mbit/s with the network task, 36.3 to 38.5 Mbit/s with FreeRTOS+TCP, a difference inside
+  the runs' spread.
+- Core 0 during the download: 1,075 to 1,222 ms with the network task, 1,288 to 1,963 ms for the radio owner and the
+  IP task together with FreeRTOS+TCP.
+- FreeRTOS+TCP failed to publish its record in three of four runs.
 
 ## Running the checks
 
@@ -302,7 +308,8 @@ It takes about 15 s.
 
 ## Remaining
 
-- A board run of both builds of the radio test image, and the comparison of their phases.
+- Robot-facing latency under load: the 99th-percentile round trip of the peer's pings during an upload was 46 to
+  546 ms on both stacks.
 - The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,
   and `SO_PRIORITY` from the creating thread.
 - ICMP errors to the TCP (path MTU discovery, RFC 5927 checks).

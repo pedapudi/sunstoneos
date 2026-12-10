@@ -84,11 +84,10 @@ repeated session poll performs its own platform liveness and deadline checks.
 The loop removes tick waits between advancing credit, status, length and
 record-parsing steps without spinning on hardware that is not ready.
 
-Before sockets exist, and while a reconnect or link recovery runs, each
-iteration consumes at most one copied dispatcher event and one diagnostic record.
-The application retains the latest copies and counts; this prevents
-station-event backpressure from blocking startup or reassociation. Otherwise
-socket clients consume event copies through the existing EVENT request.
+Before the network starts, each iteration consumes at most one copied
+dispatcher event and one diagnostic record. The application retains the latest
+copies and counts; this prevents station-event backpressure from blocking
+startup.
 
 When the session reports a clean link loss, the owner calls
 `a733_radio_session_recover` with the profile's target and WPA2 credentials. The
@@ -218,7 +217,7 @@ The image SHA-256 is
 `542cf2dca10fb9b14765a195d39174476a230982e2b86c660b3fa1e681c74cde`.
 The link establishes native composition. It supplies no physical radio evidence;
 bounded DNS timing also remains unqualified as recorded in
-[the network evidence](radio-network.md).
+[the network evidence](history/radio-network-freertos-tcp.md).
 
 ## An admitted listener verifies one copied application exchange
 

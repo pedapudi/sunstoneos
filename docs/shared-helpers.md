@@ -73,7 +73,7 @@ ordinary address. A *wrapping* range is one whose exclusive end does not fit.
 | Disjoint, NULL and wrap refused | Both non-NULL, both ends fit, no shared byte; zero length allowed | `a733_ranges_disjoint` | 53 | the native adapters, the crypto engine and PCIe drivers, `drivers/usb/a733_typec.c`; `bt_range_disjoint()` in `include/bt_memory.h` |
 | Disjoint and nonempty | As above, and both lengths nonzero | `a733_ranges_disjoint_nonempty` | 10 | `drivers/gpu/pvr_cccb.c`, `platform/a733/npu_reserved.c`, `platform/a733/dma_startup.c` |
 | Empty ranges are disjoint | Zero length is disjoint from everything, even NULL | `a733_ranges_disjoint_or_empty` | 1 | `bt_range_disjoint_empty()` in `include/bt_memory.h` |
-| Optional second range | First range required; NULL second range is absent | `a733_ranges_disjoint_optional_second` | 2 | `drivers/net/aic8800_dispatch.c`, `aic8800_network.c` |
+| Optional second range | First range required; NULL second range is absent | `a733_ranges_disjoint_optional_second` | 1 | `drivers/net/aic8800_dispatch.c` |
 | Fail-closed overlap | True when either end wraps or a byte is shared; no NULL rule | `a733_ranges_overlap_or_wrap` (pointers), `a733_extents_overlap_or_wrap` (integers) | 16 | `drivers/display/*.c`, `drivers/camera/*.c`, `drivers/pinctrl/a733_pins.c`, `drivers/iommu/a733_iommu.c` |
 | Fail-closed, empty never overlaps | Zero length never overlaps; otherwise fail-closed | `a733_extents_overlap_nonempty_or_wrap` | 1 | `drivers/display/a733_dsi.c` |
 | Disjoint, wrap refused, no NULL rule | Both ends fit and no shared address | `a733_extents_disjoint_checked` | 3 | `drivers/display/a733_dp.c`, `a733_display_pll.c`, `drivers/gpu/a733_gpu_platform.c` |

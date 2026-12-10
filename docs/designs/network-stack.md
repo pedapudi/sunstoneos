@@ -1,11 +1,11 @@
 # A network stack built around batches, shared rings and one bus owner
 
-Status: **proposed; stage 3 is implemented and host-tested.** Stage 0, a measurement of the Wi-Fi chip, is done
-(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. Stage 3 has two host-tested parts: the TCP,
-against itself in a simulation of the chip and against Linux ([the SunstoneOS TCP](../network-tcp.md)), and the network
-task of sections 3.1 to 3.6 with lwIP, UDP and shared-ring sockets, in a simulation of the chip
-([the network task](../network-task.md)). Neither is connected to the board's driver or in an image yet. The owner has
-two decisions open, listed in the last section.
+Status: **stage 3 is implemented and runs on the board.** Stage 0, a measurement of the Wi-Fi chip, is done
+(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. Stage 3 has two parts: the TCP, tested against
+itself in a simulation of the chip and against Linux ([the SunstoneOS TCP](../network-tcp.md)), and the network task of
+sections 3.1 to 3.6 with lwIP, UDP and shared-ring sockets ([the network task](../network-task.md)). The OS image's
+Wi-Fi network has run on the network task since 2026-12-09, and FreeRTOS+TCP is removed. The owner has one decision open,
+listed in the last section.
 
 SunstoneOS is a general-purpose real-time operating system built on FreeRTOS SMP. It runs on the Allwinner A733 of the
 Orange Pi Zero 3W, which has six Cortex-A55 cores (numbered 0 to 5) and two Cortex-A76 cores (6 and 7). Its
@@ -63,9 +63,9 @@ The firmware itself limits what the host can achieve. In the board records it fr
 to 49 ms between some bursts, and the fastest recorded uploads ran at 72 to 74 Mbit/s
 ([radio service stages](radio-service-stages.md)). Section 9 lists the chip properties that stage 0 measures.
 
-## 2. Today's stack spends its time on structure
+## 2. The FreeRTOS+TCP stack spent its time on structure
 
-Today's stack is FreeRTOS+TCP with a SunstoneOS driver. A board profile of an upload at 78 to 88 Mbit/s on 2026-12-09, whose
+Before stage 3 the stack was FreeRTOS+TCP with a SunstoneOS driver. A board profile of an upload at 78 to 88 Mbit/s on 2026-12-09, whose
 records are not yet in the repository, measured:
 
 - the radio driver's task (the *radio owner*) busy 55 to 93% of core 0, which is 80 to 140 µs of CPU time per frame;
@@ -440,7 +440,8 @@ application sees this once per association, and again after each roam to another
 
 ## 10. Decisions for the owner
 
-1. The stack's own TCP and UDP sockets over lwIP's IP layer, replacing FreeRTOS+TCP. This decision is needed before
-   stage 3.
-2. Protocol work in the network task on core 0, with the three conditions of section 5 for moving the send path to
+The owner chose the stack's own TCP and UDP sockets over lwIP's IP layer in place of FreeRTOS+TCP on 2026-12-09.
+One decision remains open:
+
+1. Protocol work in the network task on core 0, with the three conditions of section 5 for moving the send path to
    the calling thread.
