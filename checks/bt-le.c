@@ -10,7 +10,7 @@
 
 /* Number Of Completed Packets (Core 5.4 Vol 4 Part E 7.7.19). */
 #define EV_COMPLETED_PACKETS 0x13u
-/* Two links with an ATT_MTU of 247: the receive store keeps a share, a PDU being reassembled and the bounded reserve. */
+/* Two links with an ATT_MTU of 247: each receive store holds 7 PDUs of 251 bytes, six of them kept for the bounded kinds. */
 #define MTU 247u
 #define LINKS 2u
 #define STRIDE ((sizeof(struct bt_le_link) + BT_LE_LINK_BUFFERS(LINKS, MTU) + 15u) & ~(size_t)15u)
@@ -48,22 +48,32 @@ static void complete(struct fixture *f,unsigned opcode,const void *ret,unsigned 
     uint8_t p[16]={1,(uint8_t)opcode,(uint8_t)(opcode>>8)};memcpy(p+3,ret,n);
     event(f,HCI_EV_CMD_COMPLETE,p,3+n);
 }
-/* Setup: LE Read Buffer Size (27-byte packets, 3 of them), Host Buffer Size, controller-to-host flow control on for
- * ACL, and the LE event mask with Remote Connection Parameter Request. */
+/* Setup: LE Read Buffer Size (27-byte packets, 3 of them), then the LE event mask with Remote Connection Parameter
+ * Request. No host flow control: this controller refuses Host Buffer Size. */
 static void setup(struct fixture *f,struct bt_le *le)
 {
     init(f);initialize_all(f);
     assert(bt_le_init(le,&f->hci,500,storage,STRIDE,LINKS,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
     size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
     const uint8_t buffers[4]={0,27,0,3};complete(f,0x2002,buffers,4);route(f,le);
-    /* share: one PDU of ATT_MTU + 4 = 251 bytes in 27-byte packets, 10 packets; 20 for the two links. */
-    assert(le->acl_length==27 && le->acl_capacity==3 && le->host_length==27 && le->share==10 && le->reserve==6*251);
-    at=sent(f,le);
-    const uint8_t host[7]={27,0,0,20,0,0,0};command_at(f,at,0x0c33,host,7);
-    const uint8_t ok=0;complete(f,0x0c33,&ok,1);route(f,le);
-    at=sent(f,le);const uint8_t flow=1;command_at(f,at,0x0c31,&flow,1);complete(f,0x0c31,&ok,1);route(f,le);
+    assert(le->acl_length==27 && le->acl_capacity==3);
+    const uint8_t ok=0;
     at=sent(f,le);const uint8_t mask[8]={0x3f};command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
-    assert(le->state==BT_LE_IDLE);
+    assert(le->state==BT_LE_IDLE && bt_le_link(le,0)->rx_capacity==7*251);
+}
+/* A setup command the controller refuses ends the session with a fault that names the command and its status. */
+static void setup_refused(void)
+{
+    static struct fixture f;static struct bt_le le;
+    init(&f);initialize_all(&f);
+    assert(bt_le_init(&le,&f.hci,500,storage,STRIDE,LINKS,MTU)==1);
+    sent(&f,&le);
+    const uint8_t buffers[4]={0,27,0,3};complete(&f,0x2002,buffers,4);route(&f,&le);
+    sent(&f,&le);
+    const uint8_t invalid=0x12;complete(&f,0x2001,&invalid,1);step(&f,64);step(&f,64);
+    const struct bt_h4_record *r=bt_hci_next(&f.hci);
+    assert(r && bt_le_record(&le,r)==-2 && bt_hci_release(&f.hci,r->serial)==1);
+    assert(le.state==BT_LE_FAULT && le.fault_detail==(0x2001u<<16|0x0eu<<8|0x12u));
 }
 static const uint8_t peer[6]={1,2,3,4,5,0xc6};
 /* Link i to the peer as handle, with Linux's parameters. */
@@ -82,59 +92,63 @@ static void connect(struct fixture *f,struct bt_le *le,unsigned i,unsigned handl
     const struct bt_le_link *l=bt_le_link(le,i);
     assert(l->state==BT_LE_CONNECTED && l->handle==handle && l->current.interval_min==0x28 && l->current.supervision==0x2a);
 }
-/* Host Number Of Completed Packets returning count packets of handle, at at. */
-static void returned_at(const struct fixture *f,size_t at,unsigned handle,unsigned count)
-{
-    const uint8_t p[5]={1,(uint8_t)handle,(uint8_t)(handle>>8),(uint8_t)count,(uint8_t)(count>>8)};
-    command_at(f,at,0x0c35,p,5);
-}
 /* Whether the bytes since from contain p. */
 static int contains(const struct fixture *f,size_t from,const void *p,size_t n)
 {
     for(size_t at=from;at+n<=f->tn;++at)if(!memcmp(f->tx+at,p,n))return 1;
     return 0;
 }
-static void flow_control(void)
+/* Without host flow control every packet is taken at once. */
+static void receive_store(void)
 {
     struct fixture f;struct bt_le le;setup(&f,&le);connect(&f,&le,0,0x40);
     struct bt_le_link *l=bt_le_link(&le,0);
-    /* A 247-byte ATT PDU in 27-byte fragments: each fragment is copied and returned while the store keeps room for the
-     * share, so the PDU completes whatever its number of fragments. */
+    /* A 247-byte ATT response in 27-byte fragments is reassembled. */
     uint8_t pdu[251]={247,0,4,0,0x0b};
     for(unsigned i=5;i<251;++i)pdu[i]=(uint8_t)i;
     acl_in(&f,0x2040,pdu,27);
     for(unsigned at=27;at<251;at+=27)acl_in(&f,0x1040,pdu+at,at+27<=251?27:251-at);
     route(&f,&le);
     size_t n=0;const uint8_t *att=bt_le_receive(&le,0,&n);
-    assert(att && n==247 && att[0]==0x0b && att[246]==250 && l->frames_in==1 && !l->held && l->to_return==10);
-    size_t at=sent(&f,&le);returned_at(&f,at,0x40,10);assert(!l->to_return && le.returned==10 && le.returns==1);
-    bt_le_receive_release(&le,0);
-    /* Notifications the upper layer does not take: returned while the store keeps room for the share beside the
-     * reserve, then kept until the link holds its share, which stops the controller. */
+    assert(att && n==247 && att[0]==0x0b && att[246]==250 && l->frames_in==1);
+    bt_le_receive_release(&le,0);assert(!l->rx_used);
+    /* Notifications the upper layer does not take enter while the store keeps 6 x 251 bytes for the bounded kinds:
+     * ten of 24 bytes (1757 - 10 x 24 = 1517 < 1530), then the next is dropped and counted. */
     const uint8_t note[24]={20,0,4,0,0x1b,0x21,0};
-    unsigned sent_packets=0;
-    while(l->held<le.share){acl_in(&f,0x2040,note,24);route(&f,&le);++sent_packets;assert(sent_packets<100);}
-    assert(!l->overflow && l->rx_used==sent_packets*24);
-    assert((le.share-l->held+1)*27+le.reserve>l->rx_capacity-l->rx_used); /* no packet may go back yet */
-    /* Beyond the share (possible while another link leaves packets free) a notification is dropped and returned, an
-     * ATT response kept. */
-    const unsigned early=l->to_return; /* returned before the store filled */
-    acl_in(&f,0x2040,note,24);route(&f,&le);
-    assert(l->overflow==1 && l->held==le.share && l->to_return==early+1);
-    const uint8_t response[9]={5,0,4,0,0x0b,1,2,3,4};acl_in(&f,0x2040,response,9);route(&f,&le);
-    assert(l->overflow==1 && l->frames_in==sent_packets+2 && l->held<=le.share+1 && l->to_return>=early+1);
-    at=sent(&f,&le);returned_at(&f,at,0x40,f.tx[at+7]);
-    /* Taking the PDUs returns the kept packets: every packet received has gone back. */
+    for(unsigned k=0;k<11;++k){acl_in(&f,0x2040,note,24);route(&f,&le);}
+    assert(l->overflow==1 && l->rx_used==10*24 && l->frames_in==11 && !l->dropped);
+    /* A long notification is refused at its first packet and the rest of its packets are skipped. */
+    uint8_t long_note[251]={247,0,4,0,0x1b,0x21,0};
+    acl_in(&f,0x2040,long_note,27);
+    for(unsigned at=27;at<251;at+=27)acl_in(&f,0x1040,long_note+at,at+27<=251?27:251-at);
+    route(&f,&le);
+    assert(l->overflow==2 && !l->skip && l->rx_used==10*24 && !l->dropped);
+    /* A first packet with only the L2CAP header waits for the opcode: a notification is then refused, a response
+     * kept. */
+    acl_in(&f,0x2040,note,4);route(&f,&le);assert(l->undecided && l->rx_used==10*24+4);
+    acl_in(&f,0x1040,note+4,20);route(&f,&le);assert(l->overflow==3 && l->rx_used==10*24 && !l->undecided);
+    const uint8_t response[9]={5,0,4,0,0x0b,1,2,3,4};
+    acl_in(&f,0x2040,response,4);acl_in(&f,0x1040,response+4,5);route(&f,&le);
+    assert(l->frames_in==12 && l->rx_used==10*24+9);
+    /* Bounded kinds keep their room: an indication and a full-size response enter beside the notifications. */
+    const uint8_t indication[8]={4,0,4,0,0x1d,0x21,0,9};acl_in(&f,0x2040,indication,8);
+    acl_in(&f,0x2040,pdu,27);
+    for(unsigned at=27;at<251;at+=27)acl_in(&f,0x1040,pdu+at,at+27<=251?27:251-at);
+    route(&f,&le);
+    assert(l->frames_in==14 && l->overflow==3 && !l->dropped);
+    /* Taking the PDUs frees the store, and notifications enter again. */
+    unsigned taken=0;
+    while(bt_le_receive(&le,0,&n)){bt_le_receive_release(&le,0);++taken;}
+    assert(taken==13 && !l->rx_used); /* ten notifications, two responses and the indication */
+    acl_in(&f,0x2040,note,24);route(&f,&le);assert(l->frames_in==15 && l->overflow==3);
     while(bt_le_receive(&le,0,&n))bt_le_receive_release(&le,0);
-    assert(!l->held && !l->rx_used);
-    at=sent(&f,&le);returned_at(&f,at,0x40,f.tx[at+7]);
-    assert(le.returned==10+sent_packets+2 && !l->to_return);
-    /* A fragment that does not continue a PDU, and a PDU longer than the ATT_MTU allows, are dropped and returned. */
+    /* A fragment that does not continue a PDU, and a PDU longer than the ATT_MTU allows, are dropped; the long PDU's
+     * continuation is skipped. */
     acl_in(&f,0x1040,note,24);
-    uint8_t large[27]={250,0,4,0};acl_in(&f,0x2040,large,27);route(&f,&le);
-    assert(l->dropped==2 && l->to_return==2 && !l->held);
-    puts("LE flow control: fragments reassembled with returns, the share kept under a slow reader, notifications "
-         "beyond it dropped, responses kept, packets returned when taken.");
+    uint8_t large[27]={250,0,4,0};acl_in(&f,0x2040,large,27);acl_in(&f,0x1040,large,27);route(&f,&le);
+    assert(l->dropped==2 && !l->rx_used && l->skip==250-23-27);
+    puts("LE receive store: fragments reassembled, notifications dropped and counted once the bounded room is "
+         "reached, bounded kinds always kept, header-only fragments decided by their opcode.");
 }
 static void link_cases(void)
 {
@@ -198,7 +212,7 @@ static void link_cases(void)
     const uint8_t ok=0;complete(&f,0x200e,&ok,1);route(&f,&le);
     uint8_t refused[19]={1,0x02};event(&f,0x3e,refused,19);route(&f,&le);
     assert(bt_le_link(&le,1)->state==BT_LE_CLOSED && bt_le_link(&le,1)->status==0x02);
-    puts("LE links: setup with flow control, connection, fragmented transmission and credits, both parameter "
+    puts("LE links: setup, connection, fragmented transmission and credits, both parameter "
          "requests, signalling and SMP replies, disconnection and cancellation.");
 }
 
@@ -302,20 +316,10 @@ static void unique(void)
     bt_unique_init(&set,memory,7);assert(!set.capacity && bt_unique_add(&set,0,a)==-1);
     puts("Duplicate filter: one report per address and address type, a full table records nothing.");
 }
-/* The receive store's bound: for every ATT_MTU and every host packet length, the share fits in BT_LE_SHARE_BYTES. */
-static void store_bound(void)
-{
-    for(unsigned mtu=23;mtu<=BT_LE_ATT_MTU_MAX;++mtu)
-        for(unsigned h=27;h<=BT_LE_PACKET_MAX;++h){
-            const unsigned p=BT_LE_PDU_MAX(mtu),share=(p+4+h-1)/h;
-            assert(share*h<=BT_LE_SHARE_BYTES(mtu));
-        }
-    puts("Receive store: the share fits for every ATT_MTU and host packet length.");
-}
 int main(void)
 {
-    store_bound();
-    flow_control();
+    setup_refused();
+    receive_store();
     link_cases();
     gatt();
     unique();

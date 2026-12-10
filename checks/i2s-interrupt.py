@@ -60,6 +60,9 @@ target_link_options(i2s-interrupt-model PRIVATE -nostdlib -static -Wl,--gc-secti
   "-Wl,-T,{ROOT}/platform/qemu-smp/link.ld" "-Wl,-Map,{build}/i2s-interrupt-model.map")
 set_target_properties(i2s-interrupt-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "{ROOT}/platform/qemu-smp/link.ld")
+# The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(smp_kernel DIRECTORY "{ROOT}" DEFINITION smp_build)
+sunstone_scheduler_partitioned_bind(i2s-interrupt-model "${{smp_kernel}}")
 ''')
     environment = os.environ.copy()
     environment['PATH'] = str(args.lld.resolve().parent) + os.pathsep + environment.get('PATH', '')

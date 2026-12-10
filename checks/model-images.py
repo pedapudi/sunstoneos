@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Link every host model image that shares workloads with the OS images, once per tree state.
 
-The latency, partitioned latency, latency control and latency cost models and the CPU reliability model are bare-metal AArch64
+The latency, latency control and latency cost models and the CPU reliability model are bare-metal AArch64
 images that the OS images do not contain: they link the same workload sources (apps/latency, apps/latency-cost,
 apps/cpu-runtime-qualification) against their own platform code, so a change to a kit or SDK function that the workloads call
 (include/sunstone_app.h, apps/os/application.c) can break their link while every OS image builds. The gate builds each image
@@ -14,10 +14,9 @@ from pathlib import Path
 import struct
 
 GATE_RUNS = [['--output', '{output}',
-              '--elf', '{elf:latency-models}',
               '--elf', '{build:latency-models}/latency-partitioned-writes-model.elf',
               '--elf', '{build:latency-models}/latency-partitioned-loads-model.elf',
-              '--elf', '{build:latency-models}/latency-partitioned-pmu-model.elf',
+              '--elf', '{elf:latency-models}',
               '--elf', '{elf:latency-cost-model}',
               '--elf', '{elf:cpu-reliability-model}']]
 EM_AARCH64 = 183

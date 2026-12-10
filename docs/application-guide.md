@@ -75,6 +75,16 @@ An application consists of several tasks:
   application's address space through its task tag (`os_space_inherit` in
   [include/os_space.h](../include/os_space.h)).
 
+**Every task has its own `thread_local` variables.** C11 `thread_local`
+(`_Thread_local`) works in every task, at EL0 and at EL1. When the kernel
+creates a task, it copies the image's thread-local template (the `.tdata` and
+`.tbss` sections of the whole image) to the top of the task's stack and points
+the task's `TPIDR_EL0` at it, as the AArch64 TLS ABI lays it out. The block
+therefore uses stack bytes: a task's stack must hold its own frames plus the
+image's thread-local size, rounded up to the larger of 16 and the template's
+alignment, plus 16. An image with no `thread_local` variable spends none. A task
+may also write `TPIDR_EL0` itself; the kernel keeps the value across switches.
+
 Several OS facilities belong to the main task alone:
 
 - **Supervision.** Only the main task's `ss_progress` calls count. Once the main

@@ -106,6 +106,7 @@ static int bind(unsigned own_index)
     return 1;
 }
 int sunstone_deadline_register(void){return bind(0);}
+int sunstone_deadline_registered(void){TaskHandle_t self;return own(&self)!=NULL;}
 int sunstone_deadline_register_index(unsigned index)
 {
     if(index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)return 0;

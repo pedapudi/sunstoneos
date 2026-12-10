@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -2,27 +2,50 @@
+@@ -2,32 +2,55 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -54,10 +54,15 @@
      } > RAM
 -    .data : { *(.data*) *(.got*) } > RAM
 +    .data : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .data*) *(.got*) } > RAM
+     /* The thread-local template (C11 thread_local): each task copies it to the
+      * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
+     .tdata : { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
+     .tbss : { *(.tbss .tbss.*) *(.tcommon) __tbss_end = .; } > RAM
+     __tls_align = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss));
      .result 0x42000000 (NOLOAD) : {
          __a733_smp_result = .; . += 0x4000; __a733_smp_result_end = .;
      } > MONITOR
-@@ -43,7 +66,7 @@
+@@ -48,7 +71,7 @@
          __tables_start = .; *(.bss.a733_cached_tables) __tables_end = .;
      } > MONITOR
      .bss (NOLOAD) : ALIGN(4096) {
@@ -66,8 +71,8 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -88,5 +111,17 @@
-     } > RAM
+@@ -89,5 +112,17 @@
+     ASSERT(__bss_end <= 0x42000000, "EL1 allocations exceed RAM")
      ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
      ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")
 +    /* The application image area (docs/designs/application-memory-layout.md, "Application image area"): the

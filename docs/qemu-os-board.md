@@ -60,10 +60,9 @@ also check, at every synchronous exception or interrupt taken from a task
 the exception stacks. A violation prints `SP-EL0-VIOLATION` and ends the run
 with status 6.
 
-The check builds the same board with the owner scheduler
-(`configSS_PARTITIONED_SCHEDULER`) for the hello and latency applications. The
-board application changes the core affinity of its first task before the
-scheduler starts. A negative control builds the scheduler without the refusal to
+Every image the check builds runs the owner scheduler, the kernel of every SMP
+image. In the prestart case the board application changes the core affinity of
+its first task before the scheduler starts. A negative control builds the scheduler without the refusal to
 yield while the scheduler is not running and must end with the violation on core
 0.
 
