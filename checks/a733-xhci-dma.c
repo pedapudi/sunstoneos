@@ -283,6 +283,19 @@ static void port_event_lag(void)
     assert((get64(&reg[0x1038/4])&~UINT64_C(15))==x.event_pa+16*x.event_index);
     puts("PASS early disconnect removal preserves the port latch until event retirement");
 }
+static void port_event_race(void)
+{
+    const unsigned before=notice_count,old_index=x.event_index;
+    /* A reset change already holds PSCEG high. A disconnect and a link
+     * change then become visible just before the W1C without a new event. */
+    portsc|=BIT(21);
+    port_change_during_ack=BIT(17)|BIT(22);
+    event(34,UINT64_C(1)<<24,1,0,0,0);
+    UNTIL(x.event_index!=old_index);
+    assert(!port_change_during_ack&&!(portsc&UINT32_C(0xfe0000)));
+    assert(notice_count==before+1&&notices[before].kind==A733_XHCI_REMOVE);
+    puts("PASS a matched port acknowledgment rearms all change bits and observes a concurrent disconnect");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);init_dma(argv[1]);
@@ -293,6 +306,7 @@ int main(int argc,char **argv)
         puts("PASS xHCI event ring relocates a sole segment to a 64 KiB boundary");
     }
     else if(!strcmp(argv[1],"port-event-lag"))port_event_lag();
+    else if(!strcmp(argv[1],"port-event-race"))port_event_race();
     else if(!strcmp(argv[1],"address-reuse"))address_reuse();
     else if(!strcmp(argv[1],"irq-dma"))irq_dma();
     else if(!strcmp(argv[1],"legacy-iso"))legacy_iso();

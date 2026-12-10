@@ -878,6 +878,7 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     return 0;
 }
 static int port(struct a733_xhci *x,int change_event);
+static int port_state(struct a733_xhci *x,uint32_t v,int change_event,int csc_during_ack);
 static int event_step(struct a733_xhci *x)
 {
     if(!barrier(x))return -1;
@@ -908,7 +909,12 @@ static int event_step(struct a733_xhci *x)
                 if(!wr64(x,x->runtime+0x38,event_dequeue(x,0)))return -1;
                 x->irq_events=0;x->irq_asserted=1;
             }
-            if(!wr(x,off,(v&PRESERVE)|(v&PORT_CHANGES)))return -1;
+            /* A different change bit can assert before this write while
+             * PSCEG is still high. Clear the complete W1C field to rearm. */
+            uint32_t after;
+            if(!wr(x,off,(v&PRESERVE)|PORT_CHANGES)||!rd(x,off,&after)||(after&BIT(3)))return -1;
+            if(id==x->usb2_port&&!x->stop_phase&&
+               !port_state(x,after,0,(v&1)&&!(after&1)))return -1;
         }
         return 1;
     }
@@ -916,9 +922,13 @@ static int event_step(struct a733_xhci *x)
 }
 static int port(struct a733_xhci *x,int change_event)
 {
-    struct a733_xhci_device *d=&x->devices[0];
     uint32_t v,offset=x->operational+0x400+(x->usb2_port-1)*16;
-    if(!rd(x,offset,&v)||(v&BIT(3)))return 0;
+    return rd(x,offset,&v)&&!(v&BIT(3))&&port_state(x,v,change_event,0);
+}
+static int port_state(struct a733_xhci *x,uint32_t v,int change_event,int csc_during_ack)
+{
+    struct a733_xhci_device *d=&x->devices[0];
+    const uint32_t offset=x->operational+0x400+(x->usb2_port-1)*16;
     x->last_portsc=v;
     if(x->detaching){x->connected=0;return 1;} /* A new connection waits for the old teardown. */
     /* A connect-status change on an announced port is a detach even when CCS is set again: a device that resets
@@ -927,9 +937,9 @@ static int port(struct a733_xhci *x,int change_event)
      * new connection is announced after the teardown. */
     if(!(v&1)||(x->announced&&(v&BIT(17)))){
         if(!x->announced){x->connected=0;return 1;}
-        /* Only a reported connect-status change starts an orderly detach; a
-         * lost CCS without CSC is uncertain. Children are torn down first. */
-        if(!(v&BIT(17)))return 0;
+        /* An orderly detach requires CSC or a CCS drop observed across this
+         * port's W1C, which can clear a concurrently latched CSC. */
+        if(!(v&BIT(17))&&!csc_during_ack)return 0;
         x->connected=0;x->detaching=1;x->removed=1;
         for(unsigned j=0;j<a733_xhci_device_count(x);++j)if(x->devices[j].port_ready&&!x->devices[j].detach)detach(x,&x->devices[j]);
         notify(x,A733_XHCI_REMOVE,d->address,0,0,0);return 1;

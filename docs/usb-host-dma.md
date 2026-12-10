@@ -49,7 +49,10 @@ endpoint requests admitted by the reported slot count and the image, the
 queued isochronous descriptors and one active command. It accounts for a
 port change per root port, an isochronous overrun, a Stop Endpoint completion
 that races an event, and the free dequeue entry. The owner acknowledges a root
-port only after publishing the dequeue of its event (xHCI 1.2 section 4.19.2). The host
+port only after publishing the dequeue of its event (xHCI 1.2 section 4.19.2).
+It clears the full change field and samples PORTSC again so a change arriving
+during acknowledgment can neither keep generation disabled nor hide a
+connection that dropped during the write. The host
 splits contiguous backing at 64 KiB boundaries, programs up to the controller's
 reported ERST limit, and publishes the dequeue segment index. The [xHCI 1.2 specification, sections 4.9.4,
 4.19.2 and table 6-95](https://www.intel.ie/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=515)

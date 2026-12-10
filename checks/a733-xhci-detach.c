@@ -61,6 +61,7 @@ static int current(void *c){(void)c;return 1;}
 static int live(void *c,uint64_t g,uint64_t d){(void)c;(void)d;return g==7&&!lost?1:-1;}
 static void set_state(uint8_t *ep,unsigned state);
 static int rd(void *c,uint32_t off,uint32_t *v){(void)c;assert(off<0x8000&&!(off&3));if(off==0x440)++portsc_reads;*v=off==0x440?portsc:reg[off/4];return 1;}
+static unsigned port_change_during_ack;
 static int wr(void *c,uint32_t off,uint32_t v)
 {
     (void)c;assert(off<0x8000&&!(off&3));
@@ -69,6 +70,10 @@ static int wr(void *c,uint32_t off,uint32_t v)
     if(off==0x440){
         /* PORTSC (xHCI 1.2 5.4.8): change bits are RW1C, PED is never written, PP is writable, PR starts a reset. */
         assert(!(v&2));
+        if(port_change_during_ack&&(v&UINT32_C(0xfe0000))){
+            if(port_change_during_ack&BIT(17))portsc&=~(1u|2u|(15u<<10));
+            portsc|=port_change_during_ack;port_change_during_ack=0;
+        }
         portsc&=~(v&UINT32_C(0xfe0000));
         if((v&BIT(9))&&!(portsc&BIT(9)))power_stable_at=now+20000;
         portsc=(portsc&~BIT(9))|(v&BIT(9));
