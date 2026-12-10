@@ -8,8 +8,9 @@ initialized by its own a733_video_platform_init from a configuration at the vend
 the stage-1 board run 1794712072331160946-bd447f26 left it, refused in hold B (cold step 4) with PLL_VE0 running and
 open, the module gate open, and reset and bus gate released. The CCU, RTC, R_CCU, GIC, PCK and decoder pages are
 plain registers, and every page the binding uses passes the image's own Device-mapping check, made once at the
-decoder's init: each case translates each of the ten pages once, there, however many registers it accesses. The clock and PCK lease
-registries answer that the decoder's leases are held. Time advances 10 ms per supervisor pass; the supervisor's
+decoder's init: each case translates each of the ten pages once, however many registers it accesses. The clock
+registry answers that its lease is held. The image checks a declared PCK client and its held lease in the modeled
+provider. Time advances 10 ms per supervisor pass; the supervisor's
 shared bound is 3 s (OS_FAILURE_RETURN_US, apps/os/cpu-return.c), after which the image stops at site 0x742 and the
 watchdog reset ends the session.
 
@@ -114,6 +115,8 @@ QUIESCE = {'PENDING': 0, 'DONE': 1, 'FAULT': 2}
 SITE_DECODER = 0x941
 VD_OWNER = 0x5645440000000001
 OSC_PCK, STABLE, COLD_NS_ROM = 1 | 1 << 3, 1, 1
+PCK_CLIENT_ID = 32  # A declared ID above the legacy registry’s range.
+PCK_LEASE_ID = (1 << 1) | 1  # First generation and ordinary-client tag, with no index bits for one declared slot.
 PLL_INHERITED = 1 << 24
 # The board's state after hold B refused (run bd447f26): PLL_VE0 running the vendor profile with its output open,
 # the module gate open at mux 1, reset and bus gate released, the MBUS clock gate opened with its key.
@@ -122,6 +125,7 @@ HOLD_B = {0x220: 0xf9204d00, 0xa88: 0x81000000, 0xa8c: 0x00040004, 0x5e4: 0x0004
 LAYOUTS = {'board_application', 'a733_board_session', 'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
            'ss_video_decode_done',
            'a733_video_platform_config', 'a733_clock_token', 'a733_gpu_resource_lease', 'a733_power_domain_row',
+           'a733_gpu_resource_manager', 'a733_gpu_resource_client',
            'vdec_check_record', 'board_provider', 'a733_native_usb', 'a733_rail_leases', 'a733_power_domains',
            'a733_pmic', 'a733_pmic_config', 'a733_rail_token', 'a733_video_cold_record', 'a733_power_transition',
            'a733_power_service_config', 'video_decode_check_result', 'large_slot'}
@@ -340,7 +344,6 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
         'a733_clock_token_status': lambda m: ret(m, 0),       # A733_CLOCK_OK: the decoder's clock lease is held
-        'a733_gpu_resources_status': lambda m: ret(m, 0),     # A733_GPU_RESOURCE_OK: its PCK lease is held
         'board_live': lambda m: ret(m, 1),
         'os_cpu_return_requested': lambda m: ret(m, state['requested']),
         'os_cpu_return_failing': lambda m: ret(m, 0),
@@ -370,7 +373,21 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
         return uc.reg_read(UC_ARM64_REG_X0)
 
     # The configuration tokens() builds, then the binding's own initialization.
-    put(config_field('clocks'), SCRATCH, 8); put(config_field('power'), SCRATCH, 8)
+    providers = image.address('providers')
+    shared = providers + L['board_provider']['shared']
+    power = shared + L['a733_native_usb']['gpu']
+    manager = L['a733_gpu_resource_manager']
+    client = image.address('pck_clients', '/apps/os/image-tables.c')
+    client_layout = L['a733_gpu_resource_client']
+    put(power + manager['clients'], client, 8)
+    put(power + manager['client_count'], 1, 8)
+    put(power + manager['initialized'], 1)
+    put(client + client_layout['id'], PCK_CLIENT_ID)
+    put(vd + layout['pck_client'], PCK_CLIENT_ID)
+    put(vd + layout['pck_token'], PCK_LEASE_ID, 8)
+    put(config_field('clocks'), SCRATCH, 8)
+    put(config_field('power'), power, 8)
+    put(config_field('power_client'), PCK_CLIENT_ID)
     put(config_field('owner'), VD_OWNER, 8); put(config_field('handoff'), 1, 8)
     put(config_field('module'), 0x81000000); put(config_field('module_hz'), 624_000_000)
     for i, (word, hz) in enumerate(((0, 24_000_000), (0x80000000, 24_000_000), (0x80000000, 24_000_000))):
@@ -385,8 +402,17 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
     clock, token = config_field('clock'), L['a733_clock_token']
     put(clock + token['id'], 1, 8); put(clock + token['owner'], VD_OWNER, 8)
     put(clock + token['shared'], shared, 16); put(clock + token['exclusive'], exclusive, 16)
-    lease, pck_layout = config_field('pck'), L['a733_gpu_resource_lease']
-    put(lease + pck_layout['token'], 1, 8); put(lease + pck_layout['mask'], OSC_PCK); put(lease + pck_layout['mode'], STABLE)
+    pck_layout = L['a733_gpu_resource_lease']
+    for lease in (config_field('pck'), client + client_layout['lease']):
+        put(lease + pck_layout['token'], PCK_LEASE_ID, 8)
+        put(lease + pck_layout['mask'], OSC_PCK)
+        put(lease + pck_layout['mode'], STABLE)
+    if name == 'decode-timeout-closes':
+        put(config_field('power_client'), PCK_CLIENT_ID + 1)
+        assert call(image.address('a733_video_platform_init'), decoder, config, image.address('platform_ops', UNIT), 0) == 0, \
+            (name, 'the binding admitted an undeclared PCK client')
+        assert state['translations'] == 0, (name, 'the refused client reached mapping admission')
+        put(config_field('power_client'), PCK_CLIENT_ID)
     assert call(image.address('a733_video_platform_init'), decoder, config, image.address('platform_ops', UNIT), 0) == 1, \
         (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
@@ -654,7 +680,6 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     L = image.layouts
     put(vd + layout['initialized'], 1)
     put(vd + layout['rail'] + L['a733_rail_token']['id'], 1, 8)
-    put(vd + layout['pck_token'], 1, 8)
     row = vd + layout['row']
     put(row + L['a733_power_domain_row']['domains'], SCRATCH, 8)
     put(row + L['a733_power_domain_row']['notify'], RET, 8)

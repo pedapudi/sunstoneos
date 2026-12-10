@@ -72,12 +72,18 @@ int main(void)
     prepare_sources();struct a733_display_native_config c=fixture();
     assert(a733_display_native_init(&native,&c));
     unsigned start_walks=walks,start_frames=frame_pages,start_tables=table_pages;
+    const struct a733_clock_token original=n.media.token;
     assert(a733_display_native_prepare(&native,m.now+100000));
     assert(run_native()==DISPLAY_SCANOUT_READY);
     assert(walks==start_walks+1);
     assert(frame_pages-start_frames==native.frame_extent.bytes/DEVICE_MEMORY_PAGE);
     assert(table_pages-start_tables==native.table_extent.bytes/DEVICE_MEMORY_PAGE);
-    assert(native.binding.transferred&&native.binding.clock.id==101);
+    assert(native.binding.transferred&&native.binding.original.id==original.id&&
+        native.binding.clock.id!=original.id&&native.binding.clock.id==n.media.token.id&&
+        native.binding.resources.id==native.binding.clock.id&&
+        native.binding.resources.generation==native.binding.clock.id);
+    assert(a733_clock_token_status(&n.registry,&original)==A733_CLOCK_INVALID);
+    assert(a733_clock_token_status(&n.registry,&native.binding.clock)==A733_CLOCK_OK);
     assert(native.binding.scanout.ownership.frame.mapping_generation==c.tables.generation);
     assert(a733_display_native_request(&native,DISPLAY_SCANOUT_START,m.now+100000));
     assert(run_native()==DISPLAY_SCANOUT_ACTIVE);

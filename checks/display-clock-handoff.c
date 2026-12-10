@@ -1,13 +1,5 @@
 #include "a733_display_handoff.h"
 static struct a733_display_handoff handoff;
-#define DISPLAY_MODEL_RESOURCE_ID (handoff.clock.id)
-/* Reuse the existing wire/register fixture helpers, not its test entry point. */
-#define s (*bound_scanout)
-#define main unused_scanout_suite
-#include "display-scanout.c"
-#undef main
-#undef s
-#undef DISPLAY_MODEL_RESOURCE_ID
 static struct native_model {
     struct a733_clock_leases registry;
     struct a733_clock_holder clock_holders[4];
@@ -19,6 +11,14 @@ static struct native_model {
     uint32_t ccu[0x2000/4],domains[10][3],osc,pck;
     unsigned setup,held,retained,reads,writes,late,busy_after_publish,auth_pending;
 } n;
+#define DISPLAY_MODEL_RESOURCE_ID (n.media.token.id)
+/* The register fixture checks the issuing media clock’s live token. */
+#define s (*bound_scanout)
+#define main unused_scanout_suite
+#include "display-scanout.c"
+#undef main
+#undef s
+#undef DISPLAY_MODEL_RESOURCE_ID
 static struct native_model source_checkpoint;
 static struct model *register_checkpoint;
 static struct display_request request_image;
