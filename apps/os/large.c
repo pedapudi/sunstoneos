@@ -417,6 +417,10 @@ static void idle_task_memory(unsigned core, StaticTask_t **tcb, StackType_t **st
 {
     static StaticTask_t idle_tcb[configNUMBER_OF_CORES];
     *words = configMINIMAL_STACK_SIZE;
+#ifdef SUNSTONE_NATIVE_PASSIVE_IDLE_STACK
+    extern const uint32_t os_passive_idle_stack_bytes;
+    if (core) *words = os_passive_idle_stack_bytes / sizeof(StackType_t);
+#endif
     *stack = os_guarded_task_stack(*words);
     *tcb = &idle_tcb[core];
 }

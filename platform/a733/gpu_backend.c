@@ -64,12 +64,18 @@ static int device_pages(void)
 }
 static int output_span(struct a733_gpu_backend *b, const void *p, size_t bytes, int service_output)
 {
+#ifdef SUNSTONE_A733_OS
+    const size_t service_bytes = sizeof(*b->service);
+#else
+    /* The standalone worker places some backend output on its linked stack. */
+    const size_t service_bytes = offsetof(struct pvr_gpu_service, worker_stack);
+#endif
     if (!a733_span_excl_nonempty(p, bytes) || !a733_ranges_disjoint_nonempty(b, sizeof(*b), p, bytes) ||
         (b->external.revoked && !a733_ranges_disjoint_nonempty(b->external.revoked, sizeof(*b->external.revoked), p, bytes)) ||
         !a733_ranges_disjoint_nonempty(b->memory, sizeof(*b->memory), p, bytes) ||
         !a733_ranges_disjoint_nonempty(b->power, sizeof(*b->power), p, bytes) ||
         !a733_ranges_disjoint_nonempty(b->power->manager, sizeof(*b->power->manager), p, bytes) ||
-        (!service_output && !a733_ranges_disjoint_nonempty(b->service, offsetof(struct pvr_gpu_service, worker_stack), p, bytes)) ||
+        (!service_output && !a733_ranges_disjoint_nonempty(b->service, service_bytes, p, bytes)) ||
         !a733_ranges_disjoint_nonempty(b->service->config.firmware, b->service->config.firmware_bytes, p, bytes)) return 0;
     for (unsigned i = 0; i < 3 + PVR_FW_RESOURCE_COUNT; ++i) {
         const struct pvr_mips_buffer *buffer = i < 3 ? &b->memory->firmware[i] : &b->memory->resources[i - 3];

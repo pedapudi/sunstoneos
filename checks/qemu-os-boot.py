@@ -333,6 +333,7 @@ class Image:
         elf = self.work / 'os.elf'
         # Every image counts its deadline registrations (platform/qemu-os/board.c, DEADLINE-OWNERS).
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
+                    '--wrap=vApplicationGetPassiveIdleTaskMemory',
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',

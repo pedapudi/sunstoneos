@@ -35,6 +35,26 @@ TaskHandle_t os_sd_owner_task(void) __attribute__((weak));
 uint32_t os_sd_owner_cores_served(void) __attribute__((weak));   /* only an image with the SD owner has one */
 const uint64_t *os_large_tag(void);
 
+void __real_vApplicationGetPassiveIdleTaskMemory(StaticTask_t **, StackType_t **, configSTACK_DEPTH_TYPE *, BaseType_t);
+
+static int stack_writable(uintptr_t address)
+{
+    uint64_t saved, translation;
+    __asm__ volatile("mrs %0, par_el1\n at s1e1w, %2\n isb\n mrs %1, par_el1\n msr par_el1, %0"
+                     : "=&r"(saved), "=r"(translation) : "r"(address) : "memory");
+    return !(translation & 1);
+}
+
+void __wrap_vApplicationGetPassiveIdleTaskMemory(StaticTask_t **tcb, StackType_t **stack,
+                                                 configSTACK_DEPTH_TYPE *words, BaseType_t index)
+{
+    __real_vApplicationGetPassiveIdleTaskMemory(tcb, stack, words, index);
+    const uintptr_t first = (uintptr_t)*stack;
+    if (!first || !*words || (first & 4095) || !stack_writable(first) ||
+        !stack_writable(first + *words * sizeof(StackType_t) - 1) || stack_writable(first - 1))
+        platform_panic("passive idle stack guard", (unsigned)index);
+}
+
 /* Identity of the image. The session names it and the OS refuses a session
  * that does not (os_session_admitted). */
 const unsigned char a733_smp_build_id[32] = {

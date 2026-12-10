@@ -26,10 +26,12 @@
     cbnz x10, qualification_park
 .endm
 
+.type a733_qualification_terminal_el0, %function
 a733_qualification_terminal_el0:
     svc #0x735
 a733_qualification_terminal_after:
     b a733_qualification_terminal_after
+.size a733_qualification_terminal_el0, .-a733_qualification_terminal_el0
 
 a733_qualification_terminal_privileged:
     // The production vector has classified a 64-bit SVC and restored x0/x1.

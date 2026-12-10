@@ -43,7 +43,9 @@ struct a733_dma_pool_session {
     atomic_uint retire_requested, retired;
     TaskHandle_t bootstrap;
     StaticTask_t bootstrap_state;
+#ifndef SUNSTONE_A733_OS
     StackType_t bootstrap_stack[A733_DMA_POOL_BOOT_STACK];
+#endif
 };
 /* Call at EL1 during serialized boot before scheduling or secondary allocation.
  * Borrow the ONE initialized counter/registry/lock set for the image. All input,

@@ -7,6 +7,7 @@
 #include "dma_address_width.h"
 #ifdef SUNSTONE_A733_OS
 #include "sunstone_deadline.h"
+#include "sunstone_task_stack.h"
 #endif
 
 _Static_assert(A733_DMA_CHANNELS<=DMA_SERVICE_JOBS,"one job per selected channel");
@@ -401,9 +402,15 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
             ++job;
         }
     }
+#ifdef SUNSTONE_A733_OS
+    StackType_t *bootstrap_stack=os_guarded_task_stack(A733_DMA_POOL_BOOT_STACK);
+    if(!bootstrap_stack)goto failed;
+#else
+    StackType_t *bootstrap_stack=s->bootstrap_stack;
+#endif
     creating_bootstrap=1;
     s->bootstrap=xTaskCreateStaticAffinitySet(bootstrap,"dma-boot",A733_DMA_POOL_BOOT_STACK,s,
-        c->priority,s->bootstrap_stack,&s->bootstrap_state,c->affinity);
+        c->priority,bootstrap_stack,&s->bootstrap_state,c->affinity);
     creating_bootstrap=0;
     if(!s->bootstrap || !a733_dma_startup_bind_task(&s->startup,s->bootstrap)) goto failed;
     struct dma_service_protected protected[4];
