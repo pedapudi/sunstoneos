@@ -159,20 +159,6 @@ static void scan(uint64_t until)
         }
     }
 }
-/* One GATT operation: its events go to each(), the result is GATT_DONE's status (0x200 when the link ended). */
-static uint32_t gatt(const struct ss_ble_gatt_op *op, void (*each)(const struct ss_ble_event *), uint64_t *us)
-{
-    const uint64_t t = now(), until = t + OPERATION_US;
-    int r;
-    while (!(r = ss_ble_gatt(link, op))) wait(until);
-    if (r < 0) return 0x200;
-    for (const struct ss_ble_event *e; (e = next(until));) {
-        if (e->type == SS_BLE_EVENT_GATT_DONE) { if (us) *us = now() - t; return e->status; }
-        if (e->type == SS_BLE_EVENT_DISCONNECTED) { result.link.disconnect_reason = e->status; return 0x200; }
-        if (each) each(e);
-    }
-    return 0x200;
-}
 static struct { uint16_t start, end, readable, writable, notifying, cccd; } handles;
 static void service(const struct ss_ble_event *e)
 {
@@ -205,32 +191,53 @@ static void value(const struct ss_ble_event *e)
     for (unsigned i = 0; ok && i < e->length; ++i) ok = e->data[i] == read_byte(i);
     result.link.read_match = ok;
 }
+/* One GATT operation: its events go to the handler of its kind (direct calls, so that no application function's address
+ * is taken), the result is GATT_DONE's status (0x200 when the link ended). */
+static uint32_t gatt(const struct ss_ble_gatt_op *op, uint64_t *us)
+{
+    const uint64_t t = now(), until = t + OPERATION_US;
+    int r;
+    while (!(r = ss_ble_gatt(link, op))) wait(until);
+    if (r < 0) return 0x200;
+    for (const struct ss_ble_event *e; (e = next(until));) {
+        if (e->type == SS_BLE_EVENT_GATT_DONE) { if (us) *us = now() - t; return e->status; }
+        if (e->type == SS_BLE_EVENT_DISCONNECTED) { result.link.disconnect_reason = e->status; return 0x200; }
+        switch (op->kind) {
+        case SS_BLE_DISCOVER_SERVICES: service(e); break;
+        case SS_BLE_DISCOVER_CHARACTERISTICS: characteristic(e); break;
+        case SS_BLE_DISCOVER_DESCRIPTORS: descriptor(e); break;
+        case SS_BLE_READ: value(e); break;
+        default: break;
+        }
+    }
+    return 0x200;
+}
 static void exchange(uint64_t until)
 {
     struct link_summary *l = &result.link;
     struct ss_ble_gatt_op op = {.kind = SS_BLE_DISCOVER_SERVICES, .start = 1, .end = 0xffff, .uuid_length = 16};
     memcpy(op.uuid, in->service, 16);
     uint64_t t = now();
-    l->discover_status = gatt(&op, service, 0);
+    l->discover_status = gatt(&op, 0);
     if (l->discover_status || !handles.start) return;
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_DISCOVER_CHARACTERISTICS, .start = handles.start, .end = handles.end};
-    if ((l->discover_status = gatt(&op, characteristic, 0))) return;
+    if ((l->discover_status = gatt(&op, 0))) return;
     if (!handles.notifying || handles.notifying >= handles.end) { l->discover_status = 0x100; return; }
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_DISCOVER_DESCRIPTORS, .start = (uint16_t)(handles.notifying + 1),
                                  .end = handles.end};
-    if ((l->discover_status = gatt(&op, descriptor, 0))) return;
+    if ((l->discover_status = gatt(&op, 0))) return;
     l->discover_us = now() - t;
     if (!handles.readable || !handles.writable || !handles.cccd) { l->discover_status = 0x100; return; }
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_READ, .handle = handles.readable};
-    l->read_status = gatt(&op, value, &l->read_us);
+    l->read_status = gatt(&op, &l->read_us);
     static uint8_t written[WRITE_BYTES];
     for (unsigned i = 0; i < WRITE_BYTES; ++i) written[i] = write_byte(i);
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.writable, .length = WRITE_BYTES, .data = written};
-    l->write_status = gatt(&op, 0, &l->write_us);
+    l->write_status = gatt(&op, &l->write_us);
     /* Subscribe: notifications on in the Client Characteristic Configuration (Vol 3 Part G 3.3.3.3). */
     static const uint8_t notify[2] = {0x01, 0x00};
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.cccd, .length = 2, .data = notify};
-    l->subscribe_status = gatt(&op, 0, &l->subscribe_us);
+    l->subscribe_status = gatt(&op, &l->subscribe_us);
     if (l->subscribe_status) return;
     /* The hold: no event taken until the ring holds as many as declared and a second has passed. */
     t = now();
