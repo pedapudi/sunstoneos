@@ -75,7 +75,8 @@ frames:
   its `rx_burst` is 57,344.
 - The control ring is `rx_burst` plus the frames lwIP's timers and ARP requests can add in one pass: a DHCP message,
   a DNS query per DNS table entry and an ARP request per ARP entry, 2,064 bytes in this configuration. The reset ring
-  holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes, plus 32) that one transfer can carry.
+  holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes, plus 32) that
+  one transfer can carry.
 
 Frames are dropped only when frames keep arriving while the device takes none, as in the chip's pauses of 12 to
 49 ms. A test fills one transfer with full-size echo requests while the device takes nothing, checks that every reply
@@ -109,7 +110,14 @@ order, and the chip's firmware does not reorder ([radio data](radio-data.md)). `
 - a frame beyond the window moves the window so that the frame is its last number;
 - a frame behind the window start, a resend whose gap was already skipped, is delivered at once, since TCP accepts a
   late segment;
-- a duplicate of a held frame is dropped.
+- a duplicate of a held frame is dropped;
+- a QoS frame that the firmware does not mark for reordering means its TID has no agreement any more, so no later
+  frame will fill the gaps; the driver calls `reorder_flush`, which delivers the TID's held frames in sequence, and the
+  window starts again at the next marked frame (`vendor:rwnx_rx.c:1210-1268`, `2241-2245`).
+
+The store counts the gaps given up after the hold (`expired_holds`) and the longest a filled gap waited
+(`fill_wait_max_us`). Those two figures show whether the 50 ms hold, which is the vendor's value and not a
+measurement, delays received frames on the board.
 
 A frame in order costs one comparison, and the store of 64 frames is allocated at a TID's first gap. Frames without a
 TID pass straight through.
@@ -258,9 +266,9 @@ of FreeRTOS+TCP. FreeRTOS+TCP stays linked, because the board's sources name it,
   its access category as the vendor's `rwnx_tid2hwq` does.
 - Each transfer's last frame asks for a transmit confirmation (`aic8800_data.h` `confirm`). The confirmation is a
   received record, which ends a hold at the frame cap as soon as the chip has sent the transfer.
-- Reordering follows the vendor: only frames the firmware marks for it, never a group frame. The subframes of an
-  A-MSDU after the first carry the first's sequence number, and reordering keeps one frame per number, so they pass
-  straight through behind it.
+- Reordering follows the vendor: only frames the firmware marks for it, never a group frame, and an unmarked unicast
+  QoS frame flushes its TID first. The subframes of an A-MSDU after the first carry the first's sequence number, and
+  reordering keeps one frame per number, so they pass straight through behind it.
 - The owner sleeps until the radio's interrupt, a task notification or the earliest of the session's, the transport's
   and the task's deadlines (`apps/board/radio.c` `event_work`).
 - The data stage's client (`apps/board/radio.c`) keeps its steps. It moves bytes on the socket rings from its own

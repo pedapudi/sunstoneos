@@ -71,6 +71,7 @@ static void test_reorder(void)
     rx(&r, 0, 1, 20);
     CHECK(got_is((uint16_t[]){1, 2, 3}, 3));
     CHECK(reorder_deadline(&r) == UINT64_MAX);
+    CHECK(r.fill_wait_max_us == 10); /* The gap opened at 10 and filled at 20. */
     /* A frame behind the window start, a resend whose gap was skipped, is delivered at once. */
     got_n = 0;
     rx(&r, 0, 1, 30);
@@ -81,7 +82,7 @@ static void test_reorder(void)
     reorder_timers(&r, 100 + 49999);
     CHECK(got_n == 0);
     reorder_timers(&r, 100 + 50000);
-    CHECK(got_is((uint16_t[]){6, 7}, 2) && r.skipped_gaps == 2); /* Numbers 4 and 5. */
+    CHECK(got_is((uint16_t[]){6, 7}, 2) && r.skipped_gaps == 2 && r.expired_holds == 1); /* Numbers 4 and 5. */
     CHECK(reorder_deadline(&r) == 100 + 50000 + 50000); /* The gap before 9 waits from the skip, as the vendor's. */
     /* A frame beyond the window moves it so that the frame is its last number, releasing the held frames below. */
     got_n = 0;
@@ -93,6 +94,14 @@ static void test_reorder(void)
     got_n = 0;
     rx(&r, 5, 100, 0), rx(&r, 5, 102, 0), rx(&r, REORDER_NO_TID, 7, 0);
     CHECK(got_is((uint16_t[]){100, 7}, 2));
+    /* An unmarked frame ends TID 5's agreement: its held frame is delivered, and the window starts again at the next
+     * marked frame, whatever its number. A TID with no window has nothing to flush. */
+    got_n = 0;
+    reorder_flush(&r, 5);
+    reorder_flush(&r, 6);
+    CHECK(got_is((uint16_t[]){102}, 1) && r.flushes == 1 && r.tid[5].held == 0);
+    rx(&r, 5, 900, 300);
+    CHECK(got_is((uint16_t[]){102, 900}, 2) && reorder_deadline(&r) == 210 + 50000);
     reorder_fini(&r);
 }
 

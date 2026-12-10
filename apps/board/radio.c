@@ -365,6 +365,17 @@ static void tcp_trace(struct board_radio *r,unsigned phase)
     uint8_t *b=(uint8_t *)&r->report.host_timeout;
     if(!r->report.has_host_timeout){for(unsigned k=0;k<80u;++k)b[k]=0;for(unsigned k=0;k<8u;++k)b[40u+k]=(uint8_t)"SSTCPTR1"[k];}
     r->report.has_host_timeout=1;
+    /* Receive reordering at the phase's end: gaps given up after the hold, since the connection opened, and the
+     * longest a filled gap waited in the phase, in 100 us, as 16-bit values at offset 32, 36, 58 or 74; at 62, the
+     * agreements ended by an unmarked frame. */
+    struct reorder *ro=&r->session.netdev.reorder;
+    static const uint8_t reorder_at[4]={32,36,58,74};
+    const uint64_t ro_v[3]={ro->expired_holds,ro->fill_wait_max_us/100u,ro->flushes};
+    for(unsigned k=0;k<3u;++k){
+        uint8_t *o=k<2u?b+reorder_at[phase-1u]+2u*k:b+62u;const uint64_t x=ro_v[k]<0xffffu?ro_v[k]:0xffffu;
+        o[0]=(uint8_t)x;o[1]=(uint8_t)(x>>8);
+    }
+    ro->fill_wait_max_us=0;
     if(phase>2u)return;
     uint8_t *at=b+(phase-1u)*16u;
     const uint64_t mss=i.mss?i.mss:1448u;

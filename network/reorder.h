@@ -12,6 +12,8 @@
  *  - A frame behind the window start, a retransmission whose gap was already skipped, is delivered at once: TCP takes
  *    a late segment, where dropping it would cost a retransmission.
  *  - A duplicate of a held frame is dropped.
+ *  - A QoS frame the firmware does not mark ends the TID's agreement: the held frames are delivered in sequence and
+ *    the window starts again at the next marked frame (vendor:rwnx_rx.c:1210-1268, 2241-2245).
  *
  * In order, a frame costs one comparison. The store, 64 frames of up to `frame_max` bytes, is allocated at a TID's
  * first gap. Frames with no TID (non-QoS) pass straight through. */
@@ -46,12 +48,17 @@ struct reorder {
     void (*release)(void *ctx, void *p, size_t bytes);
     uint64_t held_frames, late_frames, duplicates, dropped_no_memory;
     uint64_t skipped_gaps;      /* Sequence numbers given up, by the hold or by a frame beyond the window. */
+    uint64_t expired_holds;     /* Gaps given up because `hold` passed. */
+    uint64_t flushes;           /* Agreements ended by an unmarked frame (reorder_flush). */
+    uint32_t fill_wait_max_us;  /* The longest a gap waited before its frame arrived. */
 };
 
 void reorder_init(struct reorder *r, uint32_t hold_us, uint32_t frame_max, reorder_deliver *deliver, void *ctx,
                   void *(*alloc)(void *, size_t), void (*release)(void *, void *, size_t));
 void reorder_fini(struct reorder *r);
 void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *frame, size_t len, uint64_t now);
+/* Delivers tid's held frames in sequence and forgets its window, before an unmarked frame of that TID is delivered. */
+void reorder_flush(struct reorder *r, unsigned tid);
 /* The earliest moment a held frame must be released, or UINT64_MAX. */
 uint64_t reorder_deadline(const struct reorder *r);
 void reorder_timers(struct reorder *r, uint64_t now);

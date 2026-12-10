@@ -405,7 +405,8 @@ TCP_TRACE_MARK = b'SSTCPTR1'
 
 def decode_tcp_trace(raw):
     """Per upload phase: cwnd and ssthresh in segments, smoothed and minimum RTT in ms, counts since the connection
-    opened, and the owner-wait samples' count with mean and largest KiB in flight and written but unsent."""
+    opened, and the owner-wait samples' count with mean and largest KiB in flight and written but unsent. Per exchange
+    phase: receive reordering's holds given up since the connection opened, and the longest a filled gap waited."""
     out = {}
     for phase, at in (('up_reference', 0), ('up_current', 16)):
         cwnd, ssthresh, srtt, min_rtt, retrans, rto, tlp, recoveries, undone = struct.unpack_from('<5H2B2H', raw, at)
@@ -414,6 +415,10 @@ def decode_tcp_trace(raw):
                       'retransmits': retrans, 'timeouts': rto, 'loss_probes': tlp, 'recoveries': recoveries,
                       'undone': undone, 'samples': n, 'in_flight_kib': {'mean': flight, 'max': flight_max},
                       'unsent_kib': {'mean': unsent, 'max': unsent_max}}
+    for phase, at in zip(EXCHANGE_PHASES, (32, 36, 58, 74)):
+        expired, fill_wait = struct.unpack_from('<2H', raw, at)
+        out.setdefault(phase, {})['reorder'] = {'expired_holds_total': expired, 'fill_wait_max_ms': fill_wait / 10}
+    out['reorder_flushes'] = struct.unpack_from('<H', raw, 62)[0]
     return out
 
 

@@ -102,7 +102,8 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
 }
 /* Hands each data frame the transport holds to reordering, or drops it while parked. Reordering follows the vendor
  * (rwnx_rx.c reord_process_unit): only frames the firmware marks for it, and never a group frame, which has its own
- * sequence numbers. The subframes of an A-MSDU after the first carry the first's sequence number, and reordering keeps
+ * sequence numbers. An unmarked unicast QoS frame first releases its TID's held frames, as the vendor's
+ * reord_flush_tid does: the TID no longer has an agreement, so no later frame would fill their gaps. The subframes of an A-MSDU after the first carry the first's sequence number, and reordering keeps
  * one frame per number, so they pass straight through behind it. */
 static int drain(struct aic8800_netdev *n)
 {
@@ -115,7 +116,9 @@ static int drain(struct aic8800_netdev *n)
         if(n->parked)++n->rx_dropped;
         else{
             aic8800_address_observe(&n->address_trace,0,f.ethernet,f.bytes,t->card->host->last_now);
-            unsigned tid=f.reorder&&f.tid<REORDER_TIDS&&!(f.ethernet[0]&1u)&&!follow?f.tid:REORDER_NO_TID;
+            const int unicast=!(f.ethernet[0]&1u);
+            if(!f.reorder&&f.tid<REORDER_TIDS&&unicast)reorder_flush(&n->reorder,f.tid);
+            unsigned tid=f.reorder&&f.tid<REORDER_TIDS&&unicast&&!follow?f.tid:REORDER_NO_TID;
             if(follow)++n->rx_subframes;
             const uint64_t lost=n->reorder.dropped_no_memory;
             reorder_rx(&n->reorder,tid,(uint16_t)(f.sequence>>4),f.ethernet,f.bytes,n->now);

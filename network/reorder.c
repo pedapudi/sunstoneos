@@ -90,6 +90,8 @@ void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *fr
         d = REORDER_WINDOW - 1;
     }
     if (d == 0) {
+        if (now - t->gap_since > r->fill_wait_max_us)
+            r->fill_wait_max_us = (uint32_t)(now - t->gap_since);
         t->start = (uint16_t)((seq + 1) & SN_MASK);
         r->deliver(r->ctx, frame, len);
         release_run(r, t, now);
@@ -121,6 +123,24 @@ void reorder_rx(struct reorder *r, unsigned tid, uint16_t seq, const uint8_t *fr
         release_run(r, t, now); /* A window moved by this frame may now start at a held one. */
 }
 
+void reorder_flush(struct reorder *r, unsigned tid)
+{
+    if (tid >= REORDER_TIDS || !r->tid[tid].started)
+        return;
+    struct reorder_tid *t = &r->tid[tid];
+    for (unsigned i = 0; i < REORDER_WINDOW && t->held; i++) {
+        unsigned slot = (t->start + i) % REORDER_WINDOW;
+        if (t->len[slot]) {
+            size_t len = t->len[slot];
+            t->len[slot] = 0;
+            t->held--;
+            r->deliver(r->ctx, t->store + (size_t)slot * r->frame_max, len);
+        }
+    }
+    t->started = false;
+    r->flushes++;
+}
+
 uint64_t reorder_deadline(const struct reorder *r)
 {
     uint64_t d = UINT64_MAX;
@@ -137,6 +157,7 @@ void reorder_timers(struct reorder *r, uint64_t now)
         if (!t->held || now < t->gap_since + r->hold_us)
             continue;
         /* The gap is given up: skip to the first held frame and deliver from there. */
+        r->expired_holds++;
         uint16_t to = t->start;
         while (!t->len[to % REORDER_WINDOW]) {
             to = (uint16_t)((to + 1) & SN_MASK);
