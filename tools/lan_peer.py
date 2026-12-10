@@ -11,10 +11,12 @@ run at once, and a peer waits through other workers' runs before its own). The b
 then:
 
 1. measures the idle round trip for IDLE_S with ICMP echoes, then sends 'G';
-2. times the board's UP_BYTES upload, first byte to last, with the board's reference flow control; reads the board's
-   station report (REPORT: b'SSTA', the firmware's rate_info for the station's transmissions and its failed
-   transmissions, little-endian), then sends 'G' and times an UP_BYTES upload with the board's current flow control,
-   followed by its report, twice;
+2. sends the go message, 'G' and UP_S in milliseconds (16 bits, little-endian); the board sends zero bytes for that
+   long, then one nonzero byte. The peer times the upload from its first byte to that byte, with the board's reference
+   flow control, and reads the board's station report (REPORT: b'SSTA', the firmware's rate_info for the station's
+   transmissions and its failed transmissions, little-endian); it then does the same with the board's current flow
+   control. A fixed 4 MiB lasted 0.15 to 1 s, too short for a congestion-controlled sender that lost a segment in its
+   first flight to recover; UP_S gives at least 5 s after the first second;
 3. sends zero bytes for DOWN_S, then one nonzero byte, and times them to the board's 'D', which the board sends after
    that byte. A fixed 4 MiB lasted 0.2 to 1.4 s, inside this host's slow start, so its rate depended on when the first
    loss fell; DOWN_S gives at least 5 s of transfer after the first second;
@@ -71,17 +73,18 @@ ASK = b'sunstone-lan-peer?'
 ANSWER = b'sunstone-lan-peer!'
 RUN_BYTES = 8
 QUEUE = os.path.expanduser('~/.cache/sunstoneos/board-queue')
-UP_BYTES = 4194304
+UP_S = 6.0
 DOWN_S = 6.0
+# Rates are also given from AFTER_S into each transfer to its end, past the sender's start.
+AFTER_S = 1.0
 DOWN_CHUNK_BYTES = 1048576
 FRAME_BYTES = 100000
 FRAMES = 150
 FRAME_RATE = 30
 HEAD = struct.Struct('<4sIII')
 REPORT = struct.Struct('<4sII')
-# Reference flow control, then current twice, so a busy air shows as a difference between the repeats
-# (apps/board/radio.h BOARD_RADIO_LAN_UPLOADS).
-UPLOADS = ('up', 'up_current', 'up_current_2')
+# Reference flow control, then current (apps/board/radio.h BOARD_RADIO_LAN_UPLOADS).
+UPLOADS = ('up', 'up_current')
 # hal_desc.h FORMATMOD_* for union rwnx_rate_ctrl_info formatModTx.
 TX_FORMATS = ['non-HT', 'non-HT-dup-OFDM', 'HT-MF', 'HT-GF', 'VHT', 'HE-SU', 'HE-MU', 'HE-ER']
 # The peer's own choices.
@@ -202,18 +205,21 @@ class Pinger(threading.Thread):
         return result
 
 
-# struct tcp_info (include/uapi/linux/tcp.h), read through tcpi_rcv_wnd (236 bytes; Linux 6.2 or later). Times in
-# microseconds; windows in bytes after scaling.
-TCP_INFO_BYTES = 236
+# struct tcp_info (include/uapi/linux/tcp.h), read through tcpi_total_rto_time (248 bytes; Linux 6.7 or later). Times
+# in microseconds, except total_rto_time in milliseconds; windows in bytes after scaling.
+TCP_INFO_BYTES = 248
 TCP_FIELDS = {'unacked': ('I', 24), 'rtt_us': ('I', 68), 'rttvar_us': ('I', 72), 'snd_cwnd': ('I', 80),
               'rcv_rtt_us': ('I', 92), 'rcv_space': ('I', 96), 'total_retrans': ('I', 100), 'bytes_acked': ('Q', 120),
               'bytes_received': ('Q', 128), 'data_segs_in': ('I', 152), 'data_segs_out': ('I', 156),
               'busy_us': ('Q', 168), 'rwnd_limited_us': ('Q', 176), 'sndbuf_limited_us': ('Q', 184),
-              'snd_wnd': ('I', 228), 'rcv_wnd': ('I', 232)}
+              'bytes_retrans': ('Q', 208), 'dsack_dups': ('I', 216), 'reord_seen': ('I', 220),
+              'rcv_ooopack': ('I', 224), 'snd_wnd': ('I', 228), 'rcv_wnd': ('I', 232), 'total_rto': ('H', 240),
+              'total_rto_recoveries': ('H', 242), 'total_rto_time': ('I', 244)}
 TCP_TIMELINE = ('bytes_acked', 'bytes_received', 'unacked', 'snd_cwnd', 'rtt_us', 'rttvar_us', 'total_retrans')
 # Counters reported as their change over a phase; the rest as p50, p99 and maximum of the samples.
 TCP_COUNTERS = ('total_retrans', 'bytes_acked', 'bytes_received', 'data_segs_in', 'data_segs_out', 'busy_us',
-                'rwnd_limited_us', 'sndbuf_limited_us')
+                'rwnd_limited_us', 'sndbuf_limited_us', 'bytes_retrans', 'dsack_dups', 'reord_seen', 'rcv_ooopack',
+                'total_rto', 'total_rto_recoveries', 'total_rto_time')
 TCP_SAMPLE_S = 0.01
 
 
@@ -288,6 +294,31 @@ def spread(values):
     v = sorted(values)
     def rank(p): return round(v[max(0, math.ceil(p * len(v)) - 1)], 3)
     return {'p50': rank(0.5), 'p99': rank(0.99), 'max': round(v[-1], 3)}
+
+
+def after_rate(received, first, last):
+    """Mbit/s of the receive calls from AFTER_S after first to last, in seconds from the connection."""
+    start = first + AFTER_S
+    got = sum(n for at, n in received if start < at <= last)
+    return round(got * 8 / (last - start) / 1e6, 3) if last > start else None
+
+
+def phase_counters(marks):
+    """Per phase, from TCP_INFO read at its start and the next phase's: its length, the counters' change and their rate
+    a second. In the download this host sends: total_retrans are its retransmitted segments and total_rto its timeouts,
+    with total_rto_time the time spent recovering from them. In the uploads it receives: rcv_ooopack counts segments
+    that arrived out of order, after a lost one."""
+    out = {}
+    for (name, at, info), (_, next_at, next_info) in zip(marks, marks[1:]):
+        if not info or not next_info or next_at <= at:
+            continue
+        seconds = next_at - at
+        entry = {'seconds': round(seconds, 4)}
+        entry.update({key: next_info[key] - info[key] for key in TCP_COUNTERS})
+        entry['per_s'] = {key: round(entry[key] / seconds, 2) for key in
+                          ('total_retrans', 'rcv_ooopack', 'total_rto', 'dsack_dups', 'reord_seen')}
+        out[name] = entry
+    return out
 
 
 def receive_exact(connection, count):
@@ -531,7 +562,7 @@ def serve_ceiling(connection, board):
     return result
 
 
-def serve(entry, wait_s, ceiling=False, tcp_info=True):
+def serve(entry, wait_s, ceiling=False, sample_tcp=True):
     connection, board, asks = discover(now() + wait_s, entry)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -543,36 +574,52 @@ def serve(entry, wait_s, ceiling=False, tcp_info=True):
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
     pinger.start()
     sampler = TcpSampler(connection, pinger)
-    if tcp_info:
+    if sample_tcp:
         sampler.start()
     result = {'asks_answered': asks}
     phases, sent, got = [], [], []
 
+    marks = []  # [phase, time, TCP_INFO] at each phase's start, and at AFTER_S into the download
+
     def phase(name):
         pinger.phase = name
         phases.append([round(now() - connection.start, 6), name])
+        marks.append([name, now(), tcp_info(connection)])
     progress = None  # the upload's first-byte time, bytes and last-byte time, kept if the upload does not finish
     name = UPLOADS[0]
+    pending = bytearray()  # bytes after an upload's end byte: the start of its station report
     try:
         time.sleep(IDLE_S)
         for name in UPLOADS:
             phase(name)
-            connection.sendall(b'G')
+            connection.sendall(b'G' + round(UP_S * 1000).to_bytes(2, 'little'))
             data = connection.recv(1 << 20)
             first = now()
-            count = len(data)
-            progress = [first, count, first]
-            while count < UP_BYTES:
-                chunk = connection.recv(min(1 << 20, UP_BYTES - count))
-                if not chunk:
+            count, ended = 0, False
+            progress = [first, 0, first]
+            while True:
+                if not data:
                     raise EOFError('the board closed during the upload')
-                count += len(chunk)
+                end = next((i for i, byte in enumerate(data) if byte), None)
+                if end is not None:
+                    count += end + 1
+                    pending = bytearray(data[end + 1:])
+                    break
+                count += len(data)
                 progress[1:] = [count, now()]
+                data = connection.recv(1 << 20)
             last = now()
             result[name] = {'bytes': count, 'seconds': round(last - first, 4),
-                            'mbit_s': round(count * 8 / (last - first) / 1e6, 3)}
+                            'mbit_s': round(count * 8 / (last - first) / 1e6, 3),
+                            'after_mbit_s': after_rate(connection.received, first - connection.start,
+                                                       last - connection.start)}
             progress = None
-            magic, rate, failed = REPORT.unpack(receive_exact(connection, REPORT.size))
+            report = pending[:REPORT.size]
+            pending = pending[REPORT.size:]
+            if pending:
+                raise ValueError('bytes after the station report')
+            report += receive_exact(connection, REPORT.size - len(report)) if len(report) < REPORT.size else b''
+            magic, rate, failed = REPORT.unpack(bytes(report))
             if magic != b'SSTA':
                 raise ValueError('station report header')
             result[name]['station'] = {'tx_format': TX_FORMATS[rate >> 11 & 7], 'tx_mcs': rate & 127,
@@ -586,6 +633,8 @@ def serve(entry, wait_s, ceiling=False, tcp_info=True):
             n = connection.send(chunk)
             sent.append([round(now() - connection.start, 6), n])
             count += n
+            if len(marks) and marks[-1][0] == 'down' and now() - start >= AFTER_S:
+                marks.append(['down_after', now(), tcp_info(connection)])
         connection.sendall(b'E')
         count += 1
         if receive_exact(connection, 1) != b'D':
@@ -607,9 +656,14 @@ def serve(entry, wait_s, ceiling=False, tcp_info=True):
                             'mbit_s': round(count * 8 / (last - first) / 1e6, 3) if last > first else None}
     finally:
         sampler.stop.set()
-        if tcp_info:
+        if sample_tcp:
             sampler.join()
         result['tcp'] = sampler.summary()
+        marks.append(['end', now(), tcp_info(connection)])
+        result['tcp_phases'] = phase_counters(marks)
+        if 'down' in result and result['tcp_phases'].get('down_after'):
+            after = result['tcp_phases']['down_after']
+            result['down']['after_mbit_s'] = round(after['bytes_acked'] * 8 / after['seconds'] / 1e6, 3)
         connection.close()
         end = now()
         time.sleep(PING_LOST_S)

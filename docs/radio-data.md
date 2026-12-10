@@ -70,6 +70,15 @@ The lost segments were never sent to the board. Runs 1796863485512209334-8d7fa05
 
 A 4 MiB download, as the peer sent before, lasts 0.2 to 1.4 s, inside the sender's slow start, so its rate follows the moment of the first loss: the same transport downloaded at 19.6 Mbit/s in run 1796863895209127934-a3eb31cb and at 154.6 Mbit/s in run 1796873850490959284-57d2c5db. Short downloads do not compare builds.
 
+Uploads are timed the same way. The peer's go message names a duration, and the board sends zero bytes for that long and
+then one nonzero byte. The peer gives the rate from its first second to that byte, as for the download. A 4 MiB upload
+lasted 0.15 to 1 s. A congestion-controlled sender that lost a segment in its first flight could not recover in that
+time, so the network task's uploads ran at 73 to 97 Mbit/s or 273 to 291 Mbit/s according to whether its first flight
+lost a segment. Two uploads of 6 s, one with each flow control, end the exchange inside the startup deadline; three
+would not. At each phase's start, and 1 s into the download, the peer reads its TCP state once, whether or not it samples
+it through the phase. From those readings it reports per phase its retransmitted segments and timeouts as sender, and
+the segments that reached it out of order as receiver (`tcp_phases`).
+
 An aggregate MSDU (A-MSDU) is recognized, as in the reference SDIO receive path, by the A-MSDU bit in the QoS control field; the hardware A-MSDU flag is not used. Each subframe carries a destination address, a source address, a big-endian MSDU length and an RFC 1042 SNAP MSDU; every subframe except the last is padded to four bytes. The worker validates every subframe before delivering the first: bounds, SNAP prefix, an ordinary EtherType, an Ethernet size of at most 1,514 bytes and a destination that is the local address or a group address. The destination check also rejects the forged A-MSDU of CVE-2020-24588, in which an attacker sets the A-MSDU bit of an ordinary MSDU: the receiver then reads that MSDU's SNAP header, aa:aa:03:00:00:00, as the first subframe's destination, which is a unicast address other than the local one. Relaxing the destination check would make the receive path vulnerable to that attack again. EAPOL is refused inside an aggregate. A valid aggregate is delivered one subframe at a time as separate Ethernet views of the same held record; each consume replaces the view with the next subframe, and the record is released after the last one. Any invalid subframe leaves the whole record opaque.
 
 The Wi-Fi profile claims HT, VHT and HE ([radio-wifi.md](radio-wifi.md)), so access points may send A-MSDUs and block-acknowledged MPDUs. The record keeps the PHY rate of the last unicast data frame, computed from its receive vector as data subcarriers times coded bits per subcarrier times streams over the symbol time, for the formats, bandwidths, guard intervals and resource units of IEEE 802.11-2020. [`checks/aic8800-data.c`](../checks/aic8800-data.c) checks legacy, HT, VHT, HE single-user and HE multi-user vectors against the standard's rates.

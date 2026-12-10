@@ -172,9 +172,11 @@ struct board_radio {
      * STATION_US (radio.c station_poll): sample_due, the next, on the deadline clock. The CPU0 supervisor's stall
      * watch (board_radio_watch) keeps its own state in watch. */
     unsigned lan_round;
-    /* The uploads: one with the reference flow control, then BOARD_RADIO_LAN_UPLOADS - 1 with the current one, so a
-     * busy air shows as a difference between repeats rather than confounding one measurement. */
-#define BOARD_RADIO_LAN_UPLOADS 3u
+    /* The uploads: one with the reference flow control, then one with the current one. Each lasts as long as the
+     * peer's go message asks (lan_up_until), at least 6 s, so a congestion-controlled sender reaches its steady state;
+     * a third would end the exchange past the startup deadline (BOARD_RADIO_STARTUP_US, 50 s). Repeats come from
+     * repeated runs. */
+#define BOARD_RADIO_LAN_UPLOADS 2u
     atomic_uint station_wanted,station_done,sampling;
     uint32_t station_rate[BOARD_RADIO_LAN_UPLOADS],station_failed[BOARD_RADIO_LAN_UPLOADS];
     uint8_t flow_set,station_asking,station_index[BOARD_RADIO_LAN_UPLOADS];
@@ -202,8 +204,8 @@ struct board_radio {
      * cadence, 8 the card not yet ready, 9 the controller's events, 10 the certificate at the final wait, 11 the network
      * task has work (aic8800_netdev_work). */
     uint8_t wake_cause;
-    uint8_t lan_peer[4],lan_head[16];
-    uint64_t lan_handle,lan_at,lan_origin,lan_until;
+    uint8_t lan_peer[4],lan_head[16],lan_go[3];
+    uint64_t lan_handle,lan_at,lan_origin,lan_until,lan_up_until;
     /* The data stage's time split (struct a733_radio_timing): the owner's running wait counts, in microseconds where
      * they are times, and both these and the controller's counts as they stood when the window opened. timing_state:
      * 0 not open, 1 open, 2 closed and recorded in timing. */

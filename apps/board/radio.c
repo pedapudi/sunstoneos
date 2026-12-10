@@ -2058,8 +2058,12 @@ static void data_submit(struct board_radio *r)
  * with a UDP broadcast to LAN_PORT and takes the source of the first exact answer as the peer; the address is erased when
  * the exchange ends and never recorded. With no answer after LAN_ATTEMPTS asks it runs the HTTP exchange instead. With an
  * answer it connects to the peer's LAN_PORT over TCP and runs four phases, which the peer times on its own clock:
- * 1. Idle: the client waits for the peer's 'G' while the peer measures the idle round trip.
- * 2. Upload: LAN_UP_BYTES, sent as fast as the stack takes them.
+ * 1. Idle: the client waits for the peer's go message while the peer measures the idle round trip. The message is
+ *    LAN_GO_BYTES: 'G' and the upload's duration in milliseconds, little-endian.
+ * 2. Upload: zero bytes, as fast as the stack takes them, for the duration the go message names, then one nonzero
+ *    byte. A fixed 4 MiB lasted 0.15 to 1 s, too short for a congestion-controlled sender that lost a segment early to
+ *    recover, so its rate depended on whether the first flight met a loss. The peer then sends another go message for
+ *    the next upload (BOARD_RADIO_LAN_UPLOADS).
  * 3. Download: the peer sends zero bytes for as long as it chooses, then one nonzero byte; the client answers 'D' after
  *    that byte. A fixed 4 MiB lasted 0.2 to 1.4 s, inside the sender's slow start, so its rate depended on when the
  *    first loss fell (12 to 155 Mbit/s with one transport); a duration set by the peer reaches its steady state. The
@@ -2074,8 +2078,12 @@ static void data_submit(struct board_radio *r)
  * DTIM beacon, 102.4 ms times the DTIM period (commonly 1 to 3), and answers at once. */
 #define LAN_ANSWER_US 500000u
 #define LAN_ATTEMPTS 4u
-/* 4 MiB up: at the 23.9 Mbit/s a 54 Mbit/s legacy link carries, 1.4 s; at 4 Mbit/s, 8.4 s. */
-#define LAN_UP_BYTES 4194304u
+/* 'G' and a 16-bit duration; the ceiling build's peer sends 'G' alone. */
+#ifdef SUNSTONE_RADIO_CEILING
+#define LAN_GO_BYTES 1u
+#else
+#define LAN_GO_BYTES 3u
+#endif
 /* 100 kB frames at 30 per second are 24 Mbit/s, a compressed camera stream; 150 slots are 5 s. */
 #define LAN_FRAME_BYTES 100000u
 #define LAN_FRAMES 150u
@@ -2090,7 +2098,8 @@ static const char lan_ask[]="sunstone-lan-peer?",lan_answer[]="sunstone-lan-peer
 static const uint8_t lan_named[4]={SUNSTONE_LAN_PEER};
 #endif
 enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_GO,LAN_UP,LAN_DOWN,LAN_ACK,LAN_STREAM,LAN_CLOSE,
-    LAN_DONE,LAN_STATION,LAN_REPORT,LAN_CEILING_C,LAN_CEILING_TX,LAN_CEILING_X,LAN_CEILING_E,LAN_CEILING_REPORT,LAN_CEILING_K};
+    LAN_DONE,LAN_STATION,LAN_REPORT,LAN_CEILING_C,LAN_CEILING_TX,LAN_CEILING_X,LAN_CEILING_E,LAN_CEILING_REPORT,LAN_CEILING_K,
+    LAN_UP_END};
 /* The ceiling build (aic8800_ceiling.h) runs after the peer's 'G': the client sends 'C' and the owner runs the TX
  * measurement; the client then starts the RX measurement and sends 'X', after which the peer sends UDP until it sends 'E'.
  * The client then sends the report (aic8800_ceiling_report) and closes once the peer answers 'K', since a close discards
@@ -2141,11 +2150,16 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
     }
     switch(step){
     case LAN_OPEN:r->lan_handle=reply->handle;r->lan_step=LAN_CONNECT;break;
-    case LAN_CONNECT:d->us_connect=elapsed_us(r->lan_at,now);r->lan_step=LAN_GO;break;
-    case LAN_GO:
-        if(reply->bytes!=1u||reply->payload[0]!='G'){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
+    case LAN_CONNECT:d->us_connect=elapsed_us(r->lan_at,now);r->lan_bytes=0;r->lan_step=LAN_GO;break;
+    case LAN_GO:{
+        /* The go message may arrive in parts. */
+        const unsigned n=reply->bytes<LAN_GO_BYTES-r->lan_bytes?reply->bytes:LAN_GO_BYTES-r->lan_bytes;
+        memcpy(r->lan_go+r->lan_bytes,reply->payload,n);r->lan_bytes+=n;
+        if(r->lan_bytes<LAN_GO_BYTES)break;
+        r->lan_bytes=0;
+        if(r->lan_go[0]!='G'){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
 #ifdef SUNSTONE_RADIO_CEILING
-        r->lan_step=LAN_CEILING_C;break;
+        r->lan_step=LAN_CEILING_C;break;}
     case LAN_CEILING_C:
         atomic_store_explicit(&r->lan_phase,1,memory_order_release);
         atomic_store_explicit(&ceiling.mode,CEILING_TX,memory_order_release);sunstone_net_event();
@@ -2162,14 +2176,21 @@ static void lan_reply(struct board_radio *r,const struct sunstone_net_reply *rep
     case LAN_CEILING_K:
         if(reply->bytes!=1u||reply->payload[0]!='K')d->flags|=A733_RADIO_DATA_MALFORMED;
         r->lan_step=LAN_CLOSE;break;
-#endif
+#else
+        const unsigned ms=(unsigned)r->lan_go[1]|(unsigned)r->lan_go[2]<<8;
+        if(!ms){d->flags|=A733_RADIO_DATA_MALFORMED;r->lan_step=LAN_CLOSE;break;}
+        r->lan_up_until=now+(uint64_t)ms*1000u;
         r->lan_bytes=0;r->lan_step=LAN_UP;atomic_store_explicit(&r->sampling,1,memory_order_release);
-        atomic_store_explicit(&r->lan_phase,r->lan_round<2u?r->lan_round+1u:2u,memory_order_release);break;
+        atomic_store_explicit(&r->lan_phase,r->lan_round<2u?r->lan_round+1u:2u,memory_order_release);break;}
+#endif
     case LAN_UP:
-        r->lan_bytes+=lan_taken(reply,LAN_UP_BYTES-r->lan_bytes);
-        if(r->lan_bytes==LAN_UP_BYTES){
-            r->lan_bytes=0;++r->lan_round;r->lan_step=LAN_STATION;
-            atomic_store_explicit(&r->station_wanted,r->lan_round,memory_order_release);sunstone_net_event();}
+        r->lan_bytes+=lan_taken(reply,UINT32_MAX-r->lan_bytes);
+        if(now>=r->lan_up_until)r->lan_step=LAN_UP_END;
+        break;
+    case LAN_UP_END:
+        if(reply->stack_result<1)break; /* the end byte again */
+        r->lan_bytes=0;++r->lan_round;r->lan_step=LAN_STATION;
+        atomic_store_explicit(&r->station_wanted,r->lan_round,memory_order_release);sunstone_net_event();
         break;
     case LAN_REPORT:
         if(r->lan_round<LAN_UPLOADS){r->lan_step=LAN_GO;break;}
@@ -2256,9 +2277,9 @@ static void lan_submit(struct board_radio *r)
         break;
     case LAN_OPEN:q.operation=SUNSTONE_NET_OPEN_TCP;q.port=0;step=1;break;
     case LAN_CONNECT:q.operation=SUNSTONE_NET_CONNECT;memcpy(q.address,r->lan_peer,4);step=2;break;
-    case LAN_GO:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=1;step=4;break;
-    case LAN_UP:q.operation=SUNSTONE_NET_SEND;
-        q.bytes=(uint16_t)(LAN_UP_BYTES-r->lan_bytes<SUNSTONE_NET_BYTES?LAN_UP_BYTES-r->lan_bytes:SUNSTONE_NET_BYTES);break;
+    case LAN_GO:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=(uint16_t)(LAN_GO_BYTES-r->lan_bytes);step=4;break;
+    case LAN_UP:q.operation=SUNSTONE_NET_SEND;q.bytes=SUNSTONE_NET_BYTES;break; /* zero bytes */
+    case LAN_UP_END:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='E';break;
     case LAN_DOWN:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;step=4;break;
     case LAN_ACK:q.operation=SUNSTONE_NET_SEND;q.bytes=1;q.payload[0]='D';break;
 #ifdef SUNSTONE_RADIO_CEILING

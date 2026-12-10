@@ -359,7 +359,7 @@ static unsigned data_variant,data_held,data_sent_bytes,data_offset,data_chunk,da
 static uint8_t data_response[4096];
 static unsigned data_response_bytes,data_header_bytes;
 /* The local measurement peer: it answers the second ask (none in LAN_NONE; every ask, but naming another run, in
- * LAN_OTHER_RUN, as a peer started for another board or a later run), sends 'G' ('X' in LAN_BAD_GO), takes
+ * LAN_OTHER_RUN, as a peer started for another board or a later run), sends each go message ('X' for 'G' in LAN_BAD_GO), takes
  * the upload 1,000 bytes at a time so that requests are taken in part, sends the download in full payloads, takes the
  * ack and then the frames, also 1,000 bytes at a time, and reads each frame's header. In LAN_SKIP the clock jumps
  * 100 ms while the fourth frame is sent. */
@@ -367,10 +367,13 @@ enum {LAN_COMPLETE,LAN_NONE,LAN_SKIP,LAN_BAD_GO,LAN_OTHER_RUN,LAN_CASES};
 /* The run the client names (config.lan_run, the session epoch on the board), little-endian, and another run's. */
 static const uint64_t lan_run=UINT64_C(0x1d2c3b4a59687706),lan_other_run=UINT64_C(0x1d2c3b4a59687707);
 static const uint8_t lan_address[4]={0xc0,0xa8,0x2a,0x63};
-/* The peer's side (tools/lan_peer.py): 'G' before each of the BOARD_RADIO_LAN_UPLOADS uploads, the board's station
- * report after each. */
-static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_up,lan_down,lan_acks,lan_frames,lan_frame_at,lan_skipped,lan_jumped,
-    lan_reports;
+/* The peer's side (tools/lan_peer.py): a go message ('G' and the upload's duration in ms) before each of the
+ * BOARD_RADIO_LAN_UPLOADS uploads, the first in two parts; zero bytes until the duration passes, then one nonzero byte;
+ * the board's station report after each. */
+#define LAN_UP_MS 20u
+static unsigned lan_variant,lan_asks,lan_closes,lan_go,lan_go_part,lan_up,lan_ends,lan_down,lan_acks,lan_frames,lan_frame_at,
+    lan_skipped,lan_jumped,lan_reports;
+static uint64_t lan_go_at;
 static int lan_last_slot;
 static uint8_t lan_head[16];
 static int lan_receive(struct sunstone_net_reply *r)
@@ -388,14 +391,19 @@ static int lan_receive(struct sunstone_net_reply *r)
                 !memcmp(q->payload,"sunstone-lan-peer?",18)&&!memcmp(q->payload+18,&lan_run,8));
             ++lan_asks;r->stack_result=26;break;
         }
-        if(lan_up<lan_go*4194304u){
-            const unsigned left=lan_go*4194304u-lan_up;
-            assert(q->bytes==(left<SUNSTONE_NET_BYTES?left:SUNSTONE_NET_BYTES));
-            r->stack_result=q->bytes>1000?1000:q->bytes;lan_up+=(unsigned)r->stack_result;break;
+        if(lan_ends<lan_go){
+            if(q->bytes==1&&q->payload[0]){
+                /* The end byte comes once the duration has passed, and not much later. */
+                assert(time_us>=lan_go_at+LAN_UP_MS*1000u&&time_us<lan_go_at+LAN_UP_MS*1000u+1000u);
+                ++lan_ends;r->stack_result=1;break;
+            }
+            assert(q->bytes==SUNSTONE_NET_BYTES);
+            for(unsigned i=0;i<q->bytes;++i)assert(!q->payload[i]);
+            r->stack_result=1000;lan_up+=1000u;break;
         }
         if(lan_reports<lan_go){
             /* No Wi-Fi worker answers in this model: the report is empty. */
-            assert(lan_up==lan_go*4194304u&&q->bytes==12&&!memcmp(q->payload,"SSTA",4));
+            assert(lan_ends==lan_go&&lan_up&&q->bytes==12&&!memcmp(q->payload,"SSTA",4));
             for(unsigned i=4;i<12;++i)assert(!q->payload[i]);
             ++lan_reports;r->stack_result=12;break;
         }
@@ -426,10 +434,14 @@ static int lan_receive(struct sunstone_net_reply *r)
             r->stack_result=26;break;
         }
         if(lan_go<BOARD_RADIO_LAN_UPLOADS&&lan_reports==lan_go){
-            assert(q->bytes==1&&lan_up==lan_go*4194304u);
-            r->payload[0]=lan_variant==LAN_BAD_GO?'X':'G';r->bytes=1;r->stack_result=1;++lan_go;break;}
+            assert(q->bytes==3u-lan_go_part&&lan_ends==lan_go);
+            const uint8_t go[3]={lan_variant==LAN_BAD_GO?'X':'G',(uint8_t)LAN_UP_MS,(uint8_t)(LAN_UP_MS>>8)};
+            const unsigned n=!lan_go&&!lan_go_part?1u:3u-lan_go_part; /* the first message in two parts */
+            memcpy(r->payload,go+lan_go_part,n);r->bytes=(uint16_t)n;r->stack_result=(int)n;lan_go_part+=n;
+            if(lan_go_part==3u){lan_go_part=0;++lan_go;lan_go_at=time_us;}
+            break;}
         {
-            assert(lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&q->bytes==SUNSTONE_NET_BYTES);
+            assert(lan_ends==BOARD_RADIO_LAN_UPLOADS&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&q->bytes==SUNSTONE_NET_BYTES);
             const unsigned want=4194304u-lan_down<SUNSTONE_NET_BYTES?4194304u-lan_down:SUNSTONE_NET_BYTES;
             r->bytes=(uint16_t)want;r->stack_result=(int)want;lan_down+=want;
             /* The peer ends its download with one nonzero byte; every byte before it is zero. */
@@ -1121,7 +1133,7 @@ int main(void)
                 data_variant=DATA_COMPLETE;data_held=0;data_sent_bytes=0;data_offset=0;data_chunk=0;data_closes=0;
                 int head=snprintf((char *)data_response,sizeof(data_response),"HTTP/1.1 200 OK\r\nContent-Length: 3000\r\n\r\n");
                 data_header_bytes=(unsigned)head;data_response_bytes=data_header_bytes+3000u;
-                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_up=lan_down=lan_acks=lan_frames=lan_frame_at=lan_reports=0;
+                lan_variant=variant;lan_asks=lan_closes=lan_go=lan_go_part=lan_up=lan_ends=lan_down=lan_acks=lan_frames=lan_frame_at=lan_reports=0;
                 lan_skipped=lan_jumped=0;lan_last_slot=-1;lan_submitted=0;
                 unsigned offline_calls=net_offline_calls;
                 assert(board_radio_init(&app,&local));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
@@ -1158,7 +1170,7 @@ int main(void)
                 switch(variant){
                 case LAN_COMPLETE:case LAN_SKIP:
                     /* Two asks, the discovery's close, the stream and the close; the record holds the download. */
-                    assert(lan_asks==2&&lan_closes==2&&lan_up==BOARD_RADIO_LAN_UPLOADS*4194304u&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&lan_acks==1&&
+                    assert(lan_asks==2&&lan_closes==2&&lan_ends==BOARD_RADIO_LAN_UPLOADS&&lan_up&&lan_reports==BOARD_RADIO_LAN_UPLOADS&&lan_down==4194304u&&lan_acks==1&&
                         !lan_frame_at);
                     assert(d->flags==(A733_RADIO_DATA_COMPLETE|A733_RADIO_DATA_LOCAL|A733_RADIO_DATA_ASKED|A733_RADIO_DATA_HEARD)&&!d->result&&!d->status&&
                         !d->header_bytes&&d->body_bytes==4194304u&&d->receives==2850&&d->us_connect==10&&d->us_first&&d->us_body);
