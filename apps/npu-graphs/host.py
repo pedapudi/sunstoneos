@@ -59,6 +59,8 @@ def decode(raw, names=None, sizes=None, faults=(), queue=False, sequence=False):
             result['latency'] = latency_of(raw)
         if idle_of(raw, start):
             result['idle'] = idle_of(raw, start)
+        if gaps_of(raw):
+            result['gaps'] = gaps_of(raw)
         result['clock'] = clock_of(words[9:16])
     result['passed'] = (matched == count - len(faults) and completed == matched and closed == 1 and
                         all(g['status'] == ('fault' if g['index'] in faults else 'match') for g in graphs))
@@ -140,8 +142,9 @@ def queue_rows(result):
     for g in result['graphs']:
         if g['input_bytes'] == 2 and rows and rows[-1].get('link'):
             # The joined row (NPU_GRAPHS_JOINED): the linked pair as one joined sequence of 2 parts. The first joined job ran
-            # with handle 2's input and output zeroed, so both outputs equal the reference only if it ran both parts in
-            # order; then output_bytes control pairs and as many joined jobs, each waited for before the next.
+            # after a 20 ms idle gap, which lets the idle power owner gate the NPU, and with handle 2's input and output
+            # zeroed, so both outputs equal the reference only if it ran both parts in order after the ungate; then
+            # output_bytes control pairs and as many joined jobs, each waited for before the next.
             rounds = g['output_bytes']
             rows.append({'joined': True, 'first_joined_us': g['us'], 'joined_us': g['first_difference'] / 24 / rounds,
                          'pair_us': g['observed'] / 24 / rounds, 'rounds': rounds, 'wrong_first_output_bytes': g['expected'],
@@ -176,6 +179,16 @@ def latency_of(raw):
 
 
 IDLE_MARKER, IDLE_GROUPS, IDLE_JOBS, IDLE_GAPS_US = 0x454c4449, 3, 32, (0, 5000, 20000)
+GAPS_MARKER = 0x53504147
+
+
+def gaps_of(raw):
+    """The joined image (NPU_GRAPHS_JOINED): the times in microseconds of one job after a 20 ms idle gap before the sweep
+    and of one after the sweep, or None."""
+    if struct.unpack_from('<I', raw, 4 * LATENCY_AT + 4)[0] != GAPS_MARKER:
+        return None
+    before, after = struct.unpack_from('<2I', raw, 4 * LATENCY_AT + 8)
+    return {'before_sweep_us': before / 24, 'after_sweep_us': after / 24}
 
 
 def idle_of(raw, start):
@@ -220,6 +233,8 @@ def queue_expectation(depths, jobs, link=True, latency=0, engine_tolerance=None,
     words = []
     for value in words64:
         words += [ANY, ANY] if value is None else [value & 0xffffffff, value >> 32]
+    if joined:  # the gap words: the marker and two measured job times
+        words[LATENCY_AT + 1:LATENCY_AT + 4] = [GAPS_MARKER, ANY, ANY]
     if latency:
         words[LATENCY_AT] = latency
         words[LATENCY_AT + 1:LATENCY_AT + 1 + latency] = [ANY] * latency

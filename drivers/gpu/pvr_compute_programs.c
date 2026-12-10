@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 #include "pvr_compute_programs.h"
+#include "pvr_internal.h"
 #include "a733_range.h"
 #include "pvr_compute_usc.inc"
 _Static_assert(sizeof(usc_store) == PVR_COMPUTE_USC_STORE_BYTES, "USC store size");
@@ -39,11 +40,7 @@ static int heap(const struct pvr_compute_program_heap *h, int relative)
 static int contains(const struct pvr_compute_program_heap *h,
                     const struct pvr_compute_program_span *s)
 { return a733_extent_within(h->base, h->bytes, s->gpu, s->bytes); }
-static void put32(void *p, size_t off, uint32_t v)
-{
-    unsigned char *d = p;
-    for (unsigned i = 0; i < 4; ++i) d[off + i] = (unsigned char)(v >> (8u * i));
-}
+static void put32(void *p, size_t off, uint32_t v) { pvr_put32((unsigned char *)p + off, v); }
 static void copy_words(void *p, const uint32_t *w, size_t n)
 { for (size_t i = 0; i < n; ++i) put32(p, 4 * i, w[i]); }
 static void shared_program(void *p, uint64_t state, uint32_t usc)

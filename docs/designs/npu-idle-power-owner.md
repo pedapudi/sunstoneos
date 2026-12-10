@@ -178,4 +178,11 @@ qualified ones.
   queue closed and the board returned to the ROM; 34 gates and 34 ungates (32 gaps of 20 ms and two gated thermal
   phases), none in the 5 ms gaps; the longest ungate 7 µs. The added latency of 9.75 µs missed the prediction of 2
   to 7 µs, and the thermal comparison does not resolve a saving ("Power saved"). The image under test counted
-  16 deadline slots; the npu row's fourth slot was added after the run.
+  16 deadline slots; the npu row's fourth slot was added after the run. The same image built from main gated as
+  qualified (`1796895505999593045-3607f364`, port 3-1: 34 gates, 9.79 µs added).
+- **Missed gates early in the ring's lifetime.** In the joined image on main, a 20 ms gap that began within about
+  50 ms of the ring opening was not gated, twice: the only gap of `1796895325701133853-24a2792a`, after the sweep
+  and the link pair, and the first gap of `1796895697788934564-053e849b`, before the sweep. The later gaps of that
+  run, about 65 ms and 90 ms after the open, were gated, and so was a joined job's start. All gates of the idle
+  image fall 165 ms or more after its first job. A missed gate costs power, not correctness. The NPU report does
+  not carry the owner's wakes or quiet retries, which would separate a late alarm from a refused gate.

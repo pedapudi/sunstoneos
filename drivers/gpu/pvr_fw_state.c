@@ -4,7 +4,7 @@
  * See LICENSE.pvr for retained terms.
  */
 #include "pvr_fw_state.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include "pvr_ccb.h"
 #include <string.h>
 
@@ -45,16 +45,9 @@ static int separate_outputs(const struct pvr_mips_buffer *b, const struct pvr_mi
         if (!a733_extents_disjoint_prechecked((uintptr_t)b[i].storage.cpu, b[i].storage.bytes, (uintptr_t)input, n)) return 0;
     return 1;
 }
-static int physical_page(uint64_t p)
-{
-    return p && !(p & 4095) && p < (UINT64_C(1) << 36) &&
-           !(p >= UINT64_C(0x1fc00000) && p < UINT64_C(0x1fc04000));
-}
 static void put(void *buffer, uint32_t offset, uint64_t value, unsigned n)
-{
-    unsigned char *p = (unsigned char *)buffer + offset;
-    for (unsigned i = 0; i < n; ++i) p[i] = (unsigned char)(value >> (i * 8));
-}
+{ pvr_putn((unsigned char *)buffer + offset, value, n); }
+#define physical_page pvr_phys_page36_valid
 
 int pvr_fw_state_prepare(const struct pvr_mips_buffer b[PVR_FW_RESOURCE_COUNT],
                          const struct pvr_fw_state_config *config,

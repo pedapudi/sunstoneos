@@ -19,7 +19,7 @@ from harness import Image, machine, save, skip_crumbs
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_queue.c',
-                'drivers/gpu/pvr_compute_fast.c', 'include/pvr_compute_fast.h', 'include/sunstone_notify.h',
+                'drivers/gpu/pvr_compute_queue.c', 'include/pvr_compute_fast.h', 'include/sunstone_notify.h',
                 'apps/gpu-queue-peer/main.c', 'apps/gpu-lifecycle/main.c']
 APP = '/apps/os/application.c'
 TYPES = {'board_application', 'a733_board_session', 'ss_application', 'ss_grant',

@@ -102,8 +102,6 @@ struct pvr_compute_queue {
     uint64_t job_us, deadline, kicked;
     atomic_uint_fast64_t not_after;
     unsigned char command[96], update[8];
-    uint64_t binding0;            /* last PDS binding-0 address */
-    uint32_t groups[3];           /* last PDS group counts */
     struct gpu_queue_job job;     /* the worker's copy */
     /* Shared with the client. */
     atomic_uint slot_state, lost, wake;
@@ -121,6 +119,26 @@ struct pvr_compute_queue {
 
 int pvr_compute_queue_client_view(struct pvr_compute_queue *, unsigned,
     struct pvr_compute_queue_client_view *);
+static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, unsigned client,
+    const struct gpu_queue_job *j, int check_serial)
+{
+    if (!j || !j->bindings || j->bindings > GPU_QUEUE_BINDINGS || j->reserved) return GPU_QUEUE_BINDING;
+    if (j->argument_bytes > GPU_QUEUE_ARGUMENT_BYTES || (q->abi == GPU_QUEUE_ABI_GRID_INLINE &&
+        8u * (j->bindings - 1u) + j->argument_bytes > GPU_QUEUE_INLINE_BYTES)) return GPU_QUEUE_ARGUMENTS;
+    if (!j->groups[0] || !j->groups[1] || !j->groups[2]) return GPU_QUEUE_GRID;
+    struct pvr_compute_queue_client_view v;
+    if (!pvr_compute_queue_client_view(q, client, &v) || !j->sequence ||
+        j->sequence <= atomic_load(v.sequence) || j->sequence == UINT32_MAX ||
+        (check_serial && q->timeline_serial == UINT32_MAX)) return GPU_QUEUE_SEQUENCE;
+    for (unsigned i = 0; i < j->bindings; ++i) {
+        const struct gpu_queue_binding *b = &j->binding[i];
+        if (b->lease >= q->lease_count || b->reserved) return GPU_QUEUE_BINDING;
+        const struct gpu_queue_lease_info *l = &q->lease[b->lease];
+        if (b->address >= l->bytes || b->sync_offset > l->bytes || b->sync_bytes > l->bytes - b->sync_offset)
+            return GPU_QUEUE_RANGE;
+    }
+    return GPU_QUEUE_NO_DETAIL;
+}
 int pvr_compute_queue_clients_idle(struct pvr_compute_queue *);
 int pvr_compute_queue_client_register(struct pvr_compute_queue *, TaskHandle_t);
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *);

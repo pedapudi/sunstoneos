@@ -272,7 +272,8 @@ struct pvr_gpu_service_client {
     StaticQueue_t reply_state;
     uint8_t reply_storage[sizeof(struct pvr_gpu_service_reply)];
 #ifdef SUNSTONE_A733_OS
-    unsigned event_waiting, event_index, event_gave, deadline_registered;
+    atomic_uint event_waiting;
+    unsigned event_index, event_gave, deadline_registered;
 #endif
 };
 /* Private static storage; visible for reservation without a heap. Only the
@@ -303,6 +304,7 @@ struct pvr_gpu_service {
     unsigned recovery_stage, recovery_count;
     enum pvr_gpu_service_phase phase;
     enum pvr_gpu_service_error error;
+    atomic_uint irq_lock;
     unsigned owner, initialized, closed_owner;
     uint64_t closed_epoch;
     atomic_uint_fast64_t published_epoch;
@@ -418,6 +420,10 @@ int pvr_gpu_service_collect(struct pvr_gpu_service *, uint64_t ticket,
  * Queue saturation is safe: an existing request already wakes the worker.
  */
 int pvr_gpu_service_interrupt(struct pvr_gpu_service *, BaseType_t *woken);
+/* Per-GPU interrupt synchronization. Serializes task-side mask/rearm,
+ * service_ack and fast-path seal against the lock-light ISR path. */
+void pvr_gpu_service_irq_lock(struct pvr_gpu_service *);
+void pvr_gpu_service_irq_unlock(struct pvr_gpu_service *);
 BaseType_t pvr_gpu_service_task_privileged(TaskFunction_t, void *);
 /* Worker-only shared monotonic clock for components composed into the service.
  * Returns 1 with a sample no older than any earlier component sample. A failed
@@ -441,4 +447,20 @@ int pvr_gpu_service_compute_input(struct pvr_gpu_service *, uint32_t sequence,
 /* Exact sequence read; stale requests never copy a newer result. */
 int pvr_gpu_service_compute_read_sequence(struct pvr_gpu_service *, uint32_t sequence,
     uint32_t first_word, TickType_t wait, uint64_t *ticket);
+/* Internal core-service hooks shared by workload adapters (pvr_compute_service.c,
+ * pvr_render_service.c). */
+struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *, unsigned *slot);
+uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *);
+int pvr_gpu_service_enqueue(struct pvr_gpu_service *, struct pvr_gpu_service_client *,
+    struct pvr_gpu_service_message *, TickType_t wait, uint64_t *ticket);
+int pvr_gpu_service_deadline(struct pvr_gpu_service *, uint64_t duration);
+void pvr_gpu_service_fault(struct pvr_gpu_service *, enum pvr_gpu_service_error);
+enum pvr_gpu_service_result pvr_compute_service_exec_op(struct pvr_gpu_service *,
+    const struct pvr_gpu_service_message *);
+void pvr_compute_service_fill_reply(struct pvr_gpu_service *,
+    const struct pvr_gpu_service_message *, struct pvr_gpu_service_reply *);
+enum pvr_gpu_service_result pvr_render_service_exec_op(struct pvr_gpu_service *,
+    const struct pvr_gpu_service_message *);
+void pvr_render_service_fill_reply(struct pvr_gpu_service *,
+    const struct pvr_gpu_service_message *, struct pvr_gpu_service_reply *);
 #endif
