@@ -13,11 +13,13 @@
  * interrupt mode: INTID 35 masks itself and notifies the radio owner, the owner steps the worker until it stops making
  * progress and rearms the line. Nothing polls: the owner's wait includes the PM3 gap and the HCI command deadline.
  *
- * The worker sends Reset and five identification reads. The result is published to the application through
- * ss_bluetooth_status. Discovery (ss_bluetooth_scan) then runs on the same owner: an inquiry or a passive LE scan whose
- * responses go to the application one report at a time (ss_bluetooth_report) through a single-producer ring. A full
- * ring leaves the next event in the H4 record pool; once the pool is full the UART stops reading and automatic RTS holds
- * the controller, so no response is dropped. On return the service closes before the radio shuts the module down (os_bluetooth_closed, which
+ * The worker sends Reset and five identification reads; the service then sets the event mask and reads the LE buffers
+ * (drivers/bluetooth/bt_le.c), and publishes the result to the application through ss_bluetooth_status. Discovery
+ * (ss_bluetooth_scan) then runs on the same owner: an inquiry or a passive LE scan whose responses go to the application
+ * one report at a time (ss_bluetooth_report) through a single-producer ring. A full ring leaves the next event in the H4
+ * record pool; once the pool is full the UART stops reading and automatic RTS holds the controller, so no response is
+ * dropped. One LE link in the central role (ss_bluetooth_connect) carries ATT: the application is the ATT client, one
+ * request at a time, and the service answers the peer's ATT requests, LE signalling and pairing requests. On return the service closes before the radio shuts the module down (os_bluetooth_closed, which
  * apps/os/radio.c waits for): the line masked, the FIFOs drained, UART1 in reset and gated, PM3 low, the pins and the
  * clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "os.h"
@@ -32,6 +34,7 @@
 #include "a733_pins.h"
 #include "gicv3_spi.h"
 #include "bt_hci.h"
+#include "bt_le.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
 #include <stdatomic.h>
@@ -62,6 +65,12 @@
  * Inquiry Access Code 0x9e8b33 and inquiry mode 1 (results with RSSI). The LE scan interval and window are Linux's
  * DISCOV_LE_SCAN_INT and DISCOV_LE_SCAN_WIN (0x0012, 11.25 ms; include/net/bluetooth/hci_core.h:2484-2485), chosen
  * there for the LE General Discovery Procedure: equal values scan continuously. */
+/* Linux's HCI_DISCONN_TIMEOUT (2 s, include/net/bluetooth/hci.h): how long a close waits for the link's Disconnection
+ * Complete before it closes the port anyway. */
+#define DISCONNECT_US 2000000u
+/* The ATT transaction timeout (Core 5.4 Vol 3 Part F 3.3.3): a request without its response by then ends ATT on the
+ * link, which is then disconnected. */
+#define ATT_TIMEOUT_US 30000000u
 #define INQUIRY_UNIT_US 1280000u
 #define INQUIRY_UNITS_MAX 0x30u
 #define LE_SCAN_SLOTS 0x0012u
@@ -71,8 +80,11 @@
 
 /* The first failed step, in ss_bluetooth_status.fault. */
 enum fault { F_NONE, F_RADIO, F_PARENT, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN, F_FLUSH, F_WAKE, F_HCI_INIT, F_IRQ_ENABLE,
-    F_GIC, F_HCI, F_DEADLINE, F_RELEASE, F_CLOSE_GIC, F_CLOSE_LINE, F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK };
-enum phase { WAITING, WAKE_LOW, IDENTIFYING, OPEN, CLOSED, RETAINED };
+    F_GIC, F_HCI, F_DEADLINE, F_RELEASE, F_CLOSE_GIC, F_CLOSE_LINE, F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_SETUP,
+    F_LINK };
+/* CONFIGURING: identified; the event mask and the LE buffers follow. CLOSING: the link is disconnecting before the port
+ * closes. */
+enum phase { WAITING, WAKE_LOW, IDENTIFYING, CONFIGURING, OPEN, CLOSING, CLOSED, RETAINED };
 /* How far an open got, and so how far a close must go back. */
 enum stage { S_NONE, S_CLOCK, S_PINS, S_GATE, S_RESET, S_UART, S_IRQ };
 
@@ -88,7 +100,10 @@ static struct {
     struct bt_h4_binding binding;
     struct bt_h4_storage slots[4];
     uint8_t packets[4][1024];
-    uint64_t wake_at, identify_by;
+    uint64_t wake_at, identify_by, close_by;
+    /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
+    unsigned mask_step;
+    uint64_t mask_tag;
     uint32_t inherited_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
     _Atomic uint32_t state;
@@ -97,12 +112,11 @@ static struct {
 
 /* The first failed discovery step, in ss_bluetooth_status.scan_fault. */
 enum scan_fault { SF_NONE, SF_REQUEST, SF_REFUSED, SF_MALFORMED, SF_INQUIRY, SF_TIMEOUT, SF_CLOSED };
-enum scan_step { SC_NONE, SC_MASK, SC_MODE, SC_INQUIRY, SC_INQUIRING, SC_LE_PARAMS, SC_LE_ENABLE, SC_LE_SCANNING,
-    SC_LE_DISABLE };
+enum scan_step { SC_NONE, SC_MODE, SC_INQUIRY, SC_INQUIRING, SC_LE_PARAMS, SC_LE_ENABLE, SC_LE_SCANNING, SC_LE_DISABLE };
 static struct {
     /* Owner only. */
     enum scan_step step;
-    unsigned kind, awaiting, event_mask_set;
+    unsigned kind, awaiting;
     uint16_t op;
     uint64_t tag, end, duration_us;
     /* Owner writes head, the application tail. */
@@ -112,6 +126,24 @@ static struct {
     atomic_uint request_kind;
     _Atomic uint32_t request_ms, kind_requested, state, fault, status, reports;
 } scan;
+
+/* The LE link and its ATT client exchange. att_state: the application writes the request and sets REQUESTED; the owner
+ * sends it (SENT), then stores the response (ANSWERED) or fails it (FAILED); the application's take returns it to
+ * NONE. */
+enum att_state { ATT_NONE, ATT_REQUESTED, ATT_SENT, ATT_ANSWERED, ATT_FAILED };
+static struct {
+    struct bt_le le;
+    /* Owner only. */
+    unsigned started;
+    uint64_t att_by;
+    /* The application's requests, taken by the owner. */
+    atomic_uint connect_wanted, disconnect_wanted;
+    uint8_t connect_type, connect_address[6];
+    _Atomic uint32_t connect_ms, state, att_state;
+    uint8_t request[BT_LE_MTU], response[BT_LE_MTU];
+    _Atomic uint32_t request_length, response_length;
+    uint32_t att_dropped;  /* responses with no matching request */
+} link;
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void)
@@ -246,10 +278,15 @@ static void teardown(void)
     bt.stage=S_NONE;bt.phase=CLOSED;
 }
 static void scan_finish(uint32_t state,enum scan_fault f,uint32_t status);
+static void att_fail(void);
 static void fail(enum fault f,uint32_t detail)
 {
     note(f,detail);
     teardown();
+    const uint32_t l=atomic_load_explicit(&link.state,memory_order_acquire);
+    if(l==SS_BLUETOOTH_LINK_CONNECTING||l==SS_BLUETOOTH_LINK_CONNECTED||l==SS_BLUETOOTH_LINK_CLOSING){
+        att_fail();atomic_store_explicit(&link.state,SS_BLUETOOTH_LINK_FAILED,memory_order_release);
+    }
     if(atomic_load_explicit(&scan.state,memory_order_acquire)==SS_BLUETOOTH_SCAN_RUNNING)
         scan_finish(SS_BLUETOOTH_SCAN_FAILED,SF_CLOSED,f);
     publish(SS_BLUETOOTH_FAILED);
@@ -384,10 +421,8 @@ static void scan_finish(uint32_t state,enum scan_fault f,uint32_t status)
 /* The command for the current step, when none is in flight. */
 static void scan_issue(void)
 {
-    static const uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
     uint8_t p[7]={0};size_t n=0;uint16_t op;
     switch(scan.step){
-    case SC_MASK:op=0x0c01;memcpy(p,mask,8);n=8;break;
     case SC_MODE:op=0x0c45;p[0]=1;n=1;break;
     case SC_INQUIRY:{
         const uint64_t units=(scan.duration_us+INQUIRY_UNIT_US-1)/INQUIRY_UNIT_US;
@@ -408,7 +443,6 @@ static void scan_issue(void)
 static enum scan_step after(enum scan_step step)
 {
     switch(step){
-    case SC_MASK:return scan.kind==SS_BLUETOOTH_INQUIRY?SC_MODE:SC_LE_PARAMS;
     case SC_MODE:return SC_INQUIRY;
     case SC_INQUIRY:return SC_INQUIRING;
     case SC_LE_PARAMS:return SC_LE_ENABLE;
@@ -423,7 +457,7 @@ static void scan_advance(void)
         const unsigned kind=atomic_exchange_explicit(&scan.request_kind,0,memory_order_acq_rel);
         if(!kind)return;
         scan.kind=kind;scan.duration_us=(uint64_t)atomic_load_explicit(&scan.request_ms,memory_order_relaxed)*1000u;
-        scan.step=scan.event_mask_set?after(SC_MASK):SC_MASK;
+        scan.step=kind==SS_BLUETOOTH_INQUIRY?SC_MODE:SC_LE_PARAMS;
     }
     if(scan.step==SC_LE_SCANNING&&now_us()>=scan.end)scan.step=SC_LE_DISABLE;
     if(scan.step==SC_INQUIRING&&now_us()>=scan.end){scan_finish(SS_BLUETOOTH_SCAN_FAILED,SF_TIMEOUT,0);return;}
@@ -468,14 +502,15 @@ static int inquiry_results(const uint8_t *p,unsigned n,int with_rssi)
     return 1;
 }
 /* LE Advertising Report (LE Meta 0x3e, subevent 0x02): Num_Reports reports of event type, address type, address,
- * data length, data and RSSI, in sequence. */
+ * data length, data and RSSI, in sequence. The data goes to the application with the report. */
 static int le_reports(const uint8_t *p,unsigned n)
 {
     if(n<2||!p[3])return MALFORMED;
     const unsigned count=p[3];
     unsigned at=4;
     for(unsigned i=0;i<count;++i){
-        if(at+9>n+2)return MALFORMED;
+        /* Data_Length is 0 to 31 (Vol 4 Part E 7.7.65.2). */
+        if(at+9>n+2||p[at+8]>31)return MALFORMED;
         at+=9+p[at+8]+1;
         if(at>n+2)return MALFORMED;
     }
@@ -486,6 +521,7 @@ static int le_reports(const uint8_t *p,unsigned n)
         struct ss_bluetooth_report r={.kind=SS_BLUETOOTH_LE_PASSIVE,.event_type=p[at],.address_type=p[at+1]};
         memcpy(r.address,p+at+2,6);
         const unsigned length=p[at+8];
+        r.data_length=(uint8_t)length;memcpy(r.data,p+at+9,length);
         r.rssi=(int8_t)p[at+9+length];
         push(&r);at+=10+length;
     }
@@ -503,7 +539,6 @@ static int scan_record(const struct bt_h4_record *rec)
         const unsigned status=event==0x0e?p[5]:p[2];
         scan.awaiting=0;
         if(status){scan_finish(SS_BLUETOOTH_SCAN_FAILED,SF_REFUSED,(uint32_t)scan.op<<8|status);return 1;}
-        if(scan.step==SC_MASK)scan.event_mask_set=1;
         if(scan.step==SC_LE_DISABLE){scan_finish(SS_BLUETOOTH_SCAN_DONE,SF_NONE,0);return 1;}
         if(scan.step==SC_INQUIRY)scan.end=now_us()+scan.duration_us+INQUIRY_UNIT_US+COMMAND_US;
         if(scan.step==SC_LE_ENABLE)scan.end=now_us()+scan.duration_us;
@@ -525,6 +560,136 @@ static int scan_record(const struct bt_h4_record *rec)
     return taken;
 }
 
+/* --- configuration ------------------------------------------------------------------------------------------------- */
+/* After identification: the event mask, then the LE buffers (bt_le_init). The mask is the specification's default (bits
+ * 0 to 44) with LE Meta (bit 61) added, which LE advertising reports and LE connection events need; Linux sets the same
+ * bit. */
+static void configure(void)
+{
+    static const uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
+    if(bt.mask_step==0){
+        const int r=bt_hci_request(&bt.hci,0x0c01,mask,8,now_us()+COMMAND_US);
+        if(r<0)ABANDON(F_SETUP,1);
+        if(r==1){bt.mask_step=1;bt.mask_tag=bt.hci.command_tag;}
+    }
+    if(bt.mask_step==2&&!link.started){
+        if(bt_le_init(&link.le,&bt.hci,COMMAND_US)!=1)ABANDON(F_SETUP,2);
+        link.started=1;
+    }
+}
+/* The event mask's acknowledgement: 1 taken, -1 not it. */
+static int configure_record(const struct bt_h4_record *rec)
+{
+    const uint8_t *p=rec->storage.bytes;
+    if(bt.mask_step!=1||rec->type!=4||rec->length!=6||p[0]!=0x0e||p[1]!=4||rec->tag!=bt.mask_tag||(p[3]|p[4]<<8)!=0x0c01)
+        return -1;
+    if(p[5]){fail(F_SETUP,0x100u|p[5]);return 1;}
+    bt.mask_step=2;
+    return 1;
+}
+
+/* --- link ---------------------------------------------------------------------------------------------------------- */
+static uint32_t link_state(enum bt_le_state s)
+{
+    switch(s){
+    case BT_LE_CONNECTING:case BT_LE_CANCELLING:return SS_BLUETOOTH_LINK_CONNECTING;
+    case BT_LE_CONNECTED:return SS_BLUETOOTH_LINK_CONNECTED;
+    case BT_LE_DISCONNECTING:return SS_BLUETOOTH_LINK_CLOSING;
+    case BT_LE_CLOSED:return SS_BLUETOOTH_LINK_CLOSED;
+    case BT_LE_FAULT:return SS_BLUETOOTH_LINK_FAILED;
+    default:return SS_BLUETOOTH_LINK_IDLE;
+    }
+}
+static void att_fail(void)
+{
+    const uint32_t a=atomic_load_explicit(&link.att_state,memory_order_acquire);
+    if(a==ATT_REQUESTED||a==ATT_SENT){atomic_store_explicit(&link.att_state,ATT_FAILED,memory_order_release);os_application_wake_main();}
+}
+static unsigned le16(const uint8_t *p){return (unsigned)(p[0]|p[1]<<8);}
+/* One ATT PDU from the peer: 1 handled, 0 its reply waits for room. The opcode's method bits classify it
+ * (Vol 3 Part F 3.3.1): odd opcodes are responses, notifications (0x1b) and indications (0x1d); even ones without the
+ * command bit (0x40) are requests, except the confirmation 0x1e. */
+static int att_frame(const uint8_t *p,size_t n)
+{
+    if(!n)return 1;
+    const unsigned op=p[0];
+    if(op==0x1b){++bt.status.att_unsolicited;return 1;}
+    if(op==0x1d){
+        const uint8_t confirm=0x1e;
+        const int q=bt_le_send(&link.le,BT_LE_CID_ATT,&confirm,1);
+        if(q==1)++bt.status.att_unsolicited;
+        return q!=0;
+    }
+    if(op&1u){
+        /* A response belongs to the outstanding request: the next opcode, or Error Response naming it. */
+        const unsigned request=link.request[0];
+        if(atomic_load_explicit(&link.att_state,memory_order_acquire)==ATT_SENT&&
+           (op==request+1u||(op==0x01&&n==5&&p[1]==request))){
+            memcpy(link.response,p,n);
+            atomic_store_explicit(&link.response_length,(uint32_t)n,memory_order_relaxed);
+            atomic_store_explicit(&link.att_state,ATT_ANSWERED,memory_order_release);
+            os_application_wake_main();
+        }else ++link.att_dropped;
+        return 1;
+    }
+    if((op&0x40u)||op==0x1e)return 1; /* commands and confirmations take no response */
+    /* A request to a server with no attributes. Exchange MTU keeps the default 23. The discovery requests find
+     * nothing (Attribute Not Found at their starting handle); reads and writes name a handle that does not exist
+     * (Invalid Handle); anything else is Request Not Supported (Vol 3 Part F 3.4). */
+    uint8_t r[5];size_t m;
+    if(op==0x02&&n==3){r[0]=0x03;r[1]=BT_LE_MTU;r[2]=0;m=3;}
+    else{
+        const unsigned handle=n>=3?le16(p+1):0;
+        const unsigned code=(op==0x04||op==0x06||op==0x08||op==0x10)?0x0a:(op==0x0a||op==0x0c||op==0x12||op==0x16)?0x01:0x06;
+        r[0]=0x01;r[1]=(uint8_t)op;r[2]=(uint8_t)handle;r[3]=(uint8_t)(handle>>8);r[4]=(uint8_t)code;m=5;
+    }
+    const int q=bt_le_send(&link.le,BT_LE_CID_ATT,r,m);
+    if(q==1)++bt.status.att_served;
+    return q!=0;
+}
+/* The application's requests, the received ATT frame, the ATT timeout and the link's next command or frame. */
+static void link_advance(void)
+{
+    if(!link.started)return;
+    struct bt_le *le=&link.le;
+    const uint64_t now=now_us();
+    if(atomic_exchange_explicit(&link.connect_wanted,0,memory_order_acq_rel)){
+        const uint64_t ms=atomic_load_explicit(&link.connect_ms,memory_order_relaxed);
+        bt.status.link_status=bt.status.link_reason=0;bt.status.connected_us=bt.status.closed_us=0;
+        bt.status.connect_us=now;
+        if(bt_le_connect(le,link.connect_type,link.connect_address,now+ms*1000u)!=1){
+            bt.status.link_fault=1;
+            atomic_store_explicit(&link.state,SS_BLUETOOTH_LINK_FAILED,memory_order_release);os_application_wake_main();
+            return;
+        }
+    }
+    if(atomic_exchange_explicit(&link.disconnect_wanted,0,memory_order_acq_rel))(void)bt_le_disconnect(le);
+    if(le->state==BT_LE_CONNECTED&&atomic_load_explicit(&link.att_state,memory_order_acquire)==ATT_REQUESTED){
+        const int q=bt_le_send(le,BT_LE_CID_ATT,link.request,atomic_load_explicit(&link.request_length,memory_order_relaxed));
+        if(q<0)att_fail();
+        if(q==1){link.att_by=now+ATT_TIMEOUT_US;atomic_store_explicit(&link.att_state,ATT_SENT,memory_order_release);}
+    }
+    if(atomic_load_explicit(&link.att_state,memory_order_acquire)==ATT_SENT&&now>=link.att_by){
+        att_fail();(void)bt_le_disconnect(le);
+    }
+    size_t n=0;
+    const uint8_t *p=bt_le_receive(le,&n);
+    if(p&&att_frame(p,n))bt_le_receive_release(le);
+    if(bt_le_advance(le,now)<0)ABANDON(F_LINK,2);
+    const uint32_t before=atomic_load_explicit(&link.state,memory_order_relaxed),state=link_state(le->state);
+    if(state!=before){
+        if(state==SS_BLUETOOTH_LINK_CONNECTED)bt.status.connected_us=now;
+        if(state==SS_BLUETOOTH_LINK_CLOSED||state==SS_BLUETOOTH_LINK_FAILED){bt.status.closed_us=now;att_fail();}
+    }
+    struct ss_bluetooth_status *s=&bt.status;
+    s->link_status=le->status;s->link_reason=le->reason;
+    s->le_acl_length=le->acl_length;s->le_acl_packets=(uint16_t)le->acl_capacity;
+    s->link_interval=le->interval;s->link_latency=le->latency;s->link_supervision=le->supervision;
+    s->frames_in=le->frames_in;s->frames_out=le->frames_out;s->frames_dropped=le->dropped+link.att_dropped;
+    s->signal_replies=le->signal_replies;s->smp_replies=le->smp_replies;
+    if(state!=before){atomic_store_explicit(&link.state,state,memory_order_release);os_application_wake_main();}
+}
+
 /* --- service ------------------------------------------------------------------------------------------------------- */
 void os_bluetooth_irq(void)
 {
@@ -541,8 +706,10 @@ static uint64_t progress(void)
 {
     const struct bt_h4 *t=&bt.hci.transport;
     uint64_t h=t->next_serial;
+    const struct bt_le *le=&link.le;
     const uint64_t words[]={t->tx_offset,t->tx_length,t->staged,t->stage_offset,t->assembling,bt.hci.state,bt.hci.command,
-        bt.hci.stage,bt.hci.command_tag};
+        bt.hci.stage,bt.hci.command_tag,bt.phase,bt.mask_step,le->state,le->want,le->awaiting,le->tx_head,le->tx_tail,
+        le->sending,le->rx_ready,le->rx_length,atomic_load_explicit(&link.att_state,memory_order_relaxed)};
     for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)h=h*0x100000001b3u^words[i];
     return h;
 }
@@ -559,28 +726,38 @@ static void capture_identity(void)
     s->sco_packets=(uint16_t)(id->buffer_size[5]|id->buffer_size[6]<<8);
     unsigned any=0;for(unsigned i=0;i<6;++i)any|=id->address[i];
     s->address_present=any!=0;
-    s->ready_us=now_us();
 }
+static int active(void){return bt.phase==IDENTIFYING||bt.phase==CONFIGURING||bt.phase==OPEN||bt.phase==CLOSING;}
 /* Step the worker until a step changes nothing, releasing every event that no command asked for. */
 static void serve(void)
 {
     atomic_store_explicit(&bt.pending,0,memory_order_release);
-    const uint64_t bound=bt.phase==IDENTIFYING?bt.identify_by:board.session.deadline_us;
+    /* Identification and configuration together are bounded like Linux's whole initialization (IDENTIFY_US). */
+    const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:board.session.deadline_us;
     for(;;){
         if(now_us()>=bound)ABANDON(F_DEADLINE,bt.hci.stage);
         const uint64_t before=progress();
         if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)ABANDON(F_HCI,(uint32_t)bt.hci.state<<8|bt.hci.stage);
         for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
-            const int taken=bt.phase==OPEN?scan_record(r):-1;
-            if(!taken)break; /* the ring is full: the event waits for the application */
+            int taken=bt.phase==CONFIGURING?configure_record(r):-1;
+            if(!active())return;
+            if(taken<0&&(bt.phase==OPEN||bt.phase==CLOSING))taken=scan_record(r);
+            if(taken<0&&link.started){
+                taken=bt_le_record(&link.le,r);
+                if(taken==-2)ABANDON(F_LINK,(uint32_t)r->type<<8|(r->type==4?r->storage.bytes[0]:0u));
+            }
+            if(!taken)break; /* the ring or the link's frame is full: the record waits for the application */
             if(taken<0)++bt.status.unsolicited;
             if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
         }
-        if(bt.phase==OPEN)scan_advance();
+        if(bt.phase==IDENTIFYING&&bt.hci.state==BT_HCI_IDENTIFIED){capture_identity();bt.phase=CONFIGURING;}
+        if(bt.phase==CONFIGURING){configure();if(!active())return;}
+        if(link.started){link_advance();if(!active())return;}
+        if(bt.phase==CONFIGURING&&link.le.state==BT_LE_IDLE){
+            bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);
+        }
+        if(bt.phase==OPEN||bt.phase==CLOSING)scan_advance();
         if(progress()==before)break;
-    }
-    if(bt.phase==IDENTIFYING&&bt.hci.state==BT_HCI_IDENTIFIED){
-        capture_identity();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);
     }
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A full record pool keeps
      * it masked until a release. A level still asserted after the rearm interrupts again at once. */
@@ -613,10 +790,25 @@ void os_bluetooth_poll(void)
             if(bt.phase==IDENTIFYING)serve(); /* sends Reset */
         }
         break;
-    case IDENTIFYING:case OPEN:
+    case IDENTIFYING:case CONFIGURING:
         if(closing)teardown();
         else serve();
         break;
+    case OPEN:
+        if(closing){
+            /* A link is disconnected first, for at most DISCONNECT_US. */
+            const enum bt_le_state s=link.le.state;
+            if(link.started&&(s==BT_LE_CONNECTING||s==BT_LE_CANCELLING||s==BT_LE_CONNECTED||s==BT_LE_DISCONNECTING)){
+                (void)bt_le_disconnect(&link.le);bt.close_by=now_us()+DISCONNECT_US;bt.phase=CLOSING;serve();
+            }else teardown();
+        }else serve();
+        break;
+    case CLOSING:{
+        serve();
+        const enum bt_le_state s=link.le.state;
+        if(bt.phase==CLOSING&&(s==BT_LE_CLOSED||s==BT_LE_IDLE||now_us()>=bt.close_by))teardown();
+        break;
+    }
     default:break;
     }
     if(bt.phase==CLOSED||bt.phase==RETAINED){
@@ -632,12 +824,17 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
     if(!granted())return until;
     uint64_t next=until;
     if(bt.phase==WAKE_LOW&&bt.wake_at<next)next=bt.wake_at;
-    if(bt.phase==IDENTIFYING||bt.phase==OPEN){
-        const uint64_t bound=bt.phase==IDENTIFYING?bt.identify_by:until;
+    if(bt.phase==CLOSING&&bt.close_by<next)next=bt.close_by;
+    if(active()){
+        const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:until;
         const uint64_t h4=bt_h4_deadline(&bt.hci.transport,bound<next?bound:next);
         if(h4&&h4<next)next=h4;
         if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
         if((scan.step==SC_LE_SCANNING||scan.step==SC_INQUIRING)&&scan.end<next)next=scan.end;
+        if(link.started){
+            next=bt_le_next_deadline(&link.le,next);
+            if(atomic_load_explicit(&link.att_state,memory_order_acquire)==ATT_SENT&&link.att_by<next)next=link.att_by;
+        }
     }
     return next;
 }
@@ -688,6 +885,7 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
     status->scan_fault=atomic_load_explicit(&scan.fault,memory_order_relaxed);
     status->scan_status=atomic_load_explicit(&scan.status,memory_order_relaxed);
     status->scan_reports=atomic_load_explicit(&scan.reports,memory_order_relaxed);
+    status->link_state=atomic_load_explicit(&link.state,memory_order_acquire);
     return 1;
 }
 int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms)
@@ -696,7 +894,8 @@ int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms)
        (kind==SS_BLUETOOTH_INQUIRY&&duration_ms>INQUIRY_UNITS_MAX*(INQUIRY_UNIT_US/1000u)))return -1;
     const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
     if(state==SS_BLUETOOTH_FAILED)return -1;
-    if(state!=SS_BLUETOOTH_READY)return 0;
+    if(state!=SS_BLUETOOTH_READY||atomic_load_explicit(&link.state,memory_order_acquire)==SS_BLUETOOTH_LINK_CONNECTING)
+        return 0;
     uint32_t current=atomic_load_explicit(&scan.state,memory_order_acquire);
     if(current==SS_BLUETOOTH_SCAN_RUNNING||!atomic_compare_exchange_strong_explicit(&scan.state,&current,
            SS_BLUETOOTH_SCAN_RUNNING,memory_order_acq_rel,memory_order_acquire))return 0;
@@ -718,4 +917,55 @@ int ss_bluetooth_report(struct ss_bluetooth_report *report)
     /* The owner left an event waiting for room: it continues now. */
     if(atomic_exchange_explicit(&scan.blocked,0,memory_order_acq_rel)&&board.handles[5])xTaskNotifyGive(board.handles[5]);
     return 1;
+}
+static void wake_owner(void){if(board.handles[5])xTaskNotifyGive(board.handles[5]);}
+static int link_busy(uint32_t l)
+{return l==SS_BLUETOOTH_LINK_CONNECTING||l==SS_BLUETOOTH_LINK_CONNECTED||l==SS_BLUETOOTH_LINK_CLOSING;}
+int ss_bluetooth_connect(uint8_t address_type,const uint8_t address[6],uint32_t timeout_ms)
+{
+    if(!granted()||!address||address_type>1||!timeout_ms)return -1;
+    const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
+    if(state==SS_BLUETOOTH_FAILED)return -1;
+    if(state!=SS_BLUETOOTH_READY||atomic_load_explicit(&scan.state,memory_order_acquire)==SS_BLUETOOTH_SCAN_RUNNING)return 0;
+    uint32_t l=atomic_load_explicit(&link.state,memory_order_acquire);
+    if(link_busy(l)||atomic_load_explicit(&link.connect_wanted,memory_order_acquire))return 0;
+    link.connect_type=address_type;memcpy(link.connect_address,address,6);
+    atomic_store_explicit(&link.connect_ms,timeout_ms,memory_order_relaxed);
+    atomic_store_explicit(&link.att_state,ATT_NONE,memory_order_relaxed);
+    /* CONNECTING at once, so that the application's next status read does not see the previous link's end. */
+    if(!atomic_compare_exchange_strong_explicit(&link.state,&l,SS_BLUETOOTH_LINK_CONNECTING,memory_order_acq_rel,
+                                                memory_order_acquire))return 0;
+    atomic_store_explicit(&link.connect_wanted,1,memory_order_release);
+    wake_owner();
+    return 1;
+}
+int ss_bluetooth_disconnect(void)
+{
+    if(!granted()||!link_busy(atomic_load_explicit(&link.state,memory_order_acquire)))return -1;
+    atomic_store_explicit(&link.disconnect_wanted,1,memory_order_release);
+    wake_owner();
+    return 1;
+}
+int ss_bluetooth_att_request(const uint8_t *pdu,size_t n)
+{
+    if(!granted()||!pdu||!n||n>BT_LE_MTU||
+       atomic_load_explicit(&link.state,memory_order_acquire)!=SS_BLUETOOTH_LINK_CONNECTED)return -1;
+    const uint32_t a=atomic_load_explicit(&link.att_state,memory_order_acquire);
+    if(a==ATT_REQUESTED||a==ATT_SENT)return 0;
+    memcpy(link.request,pdu,n);
+    atomic_store_explicit(&link.request_length,(uint32_t)n,memory_order_relaxed);
+    atomic_store_explicit(&link.att_state,ATT_REQUESTED,memory_order_release);
+    wake_owner();
+    return 1;
+}
+int ss_bluetooth_att_response(uint8_t *pdu,size_t capacity)
+{
+    if(!granted()||!pdu)return -1;
+    const uint32_t a=atomic_load_explicit(&link.att_state,memory_order_acquire);
+    if(a==ATT_REQUESTED||a==ATT_SENT)return 0;
+    if(a!=ATT_ANSWERED){atomic_store_explicit(&link.att_state,ATT_NONE,memory_order_relaxed);return -1;}
+    const uint32_t n=atomic_load_explicit(&link.response_length,memory_order_relaxed);
+    memcpy(pdu,link.response,n<capacity?n:capacity);
+    atomic_store_explicit(&link.att_state,ATT_NONE,memory_order_release);
+    return (int)n;
 }

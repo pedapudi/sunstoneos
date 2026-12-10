@@ -130,12 +130,15 @@ static int request(struct bt_hci *h,uint16_t opcode,const uint8_t *p,size_t n,ui
  * Inquiry Cancel, LE Set Scan Parameters and LE Set Scan Enable. Inquiry itself is acknowledged with Command Status. */
 static int discovery_complete(uint16_t op,size_t n)
 {return (op==0x0c01 && n==8) || (op==0x0c45 && n==1) || (op==0x0402 && !n) || (op==0x200b && n==7) || (op==0x200c && n==2);}
+/* LE connection commands (include/bt_le.h): LE Read Buffer Size and LE Create Connection Cancel complete with Command
+ * Complete; LE Create Connection is acknowledged with Command Status and ends with LE Connection Complete. */
+static int le_complete(uint16_t op,size_t n){return (op==0x2002 && !n) || (op==0x200e && !n);}
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
     if(h&&h->security_ack_pending)return 0;
-    const int complete=(op==0x0408 && n==6) || discovery_complete(op,n);
+    const int complete=(op==0x0408 && n==6) || discovery_complete(op,n) || le_complete(op,n);
     if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
-       (op!=0x0401 || n!=5) && !complete)return -1;
+       (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && !complete)return -1;
     int result=request(h,op,p,n,deadline);
     if(result==1 && complete)h->external_command=2;
     return result;

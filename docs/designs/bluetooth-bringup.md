@@ -2,8 +2,9 @@
 
 Status: **stages 1 and 2 board-qualified** (reset and identification, run
 `1796889884602105660-0be27cca`; inquiry and passive LE scan, run
-`1796890370817918806-f8e67c4c`). Stage 3 (one connection) waits for a peer
-device that the owner chooses.
+`1796890370817918806-f8e67c4c`). Stage 3 (one LE connection to this host's
+adapter and one GATT read) is implemented and host-checked; its board run
+follows.
 
 This document is for driver developers and the board coordinator. It states how
 the Orange Pi Zero 3W reaches the Bluetooth controller of its AIC8800D80 module,
@@ -145,17 +146,20 @@ on the radio owner task as the module's second client:
    radio's shutdown waits until UART1 is masked, drained, in reset and gated,
    its pins and clock are returned, and PM3 is low again.
 
-Applications read the controller's state with `ss_bluetooth_status()`. The
-controller's own BD_ADDR is reported only as present or absent.
+After identification the service sets the event mask and reads the LE buffers
+(LE Read Buffer Size), then reports ready. Applications read the controller's
+state with `ss_bluetooth_status()`. The controller's own BD_ADDR is reported
+only as present or absent, and no peer address is reported.
 
 Discovery runs on the same owner. `ss_bluetooth_scan()` starts either a BR/EDR
 inquiry or a passive LE scan, and the application takes each response with
-`ss_bluetooth_report()`: kind, address type, LE event type, RSSI and address.
-The HCI commands and their values, each with its purpose:
+`ss_bluetooth_report()`: kind, address type, LE event type, RSSI, address and,
+for LE, the advertising data (at most 31 bytes, the legacy limit). The HCI
+commands and their values, each with its purpose:
 
 | Command | Value | Purpose |
 | --- | --- | --- |
-| Set Event Mask (0x0c01), once per controller | default bits 0 to 44 plus LE Meta (bit 61) | LE advertising reports arrive inside LE Meta events, which the default mask leaves off |
+| Set Event Mask (0x0c01), once per controller, before ready | default bits 0 to 44 plus LE Meta (bit 61) | LE advertising reports and LE connection events arrive inside LE Meta events, which the default mask leaves off |
 | Write Inquiry Mode (0x0c45) | 1, results with RSSI | the RSSI of each responder without the names that extended results carry |
 | Inquiry (0x0401) | General Inquiry Access Code 0x9e8b33, length from the request in 1.28 s units, unlimited responses | general discovery of BR/EDR devices |
 | LE Set Scan Parameters (0x200b) | passive, interval and window 0x0012 (11.25 ms), public own address, no filter | Linux's values for the LE General Discovery Procedure (`hci_core.h:2484-2485`); equal interval and window scan continuously |
@@ -168,6 +172,33 @@ the H4 record pool; when the pool is full the UART stops reading and automatic
 RTS holds the controller, so a slow application delays reports without losing
 any. An application that stops taking reports fails the scan's next command at
 its 2 s bound.
+
+One LE link in the central role runs on the same owner
+(`drivers/bluetooth/bt_le.c`, the HCI worker's ACL owner). The application
+connects with `ss_bluetooth_connect()` to an address from an LE report and is
+the ATT client through `ss_bluetooth_att_request()` and
+`ss_bluetooth_att_response()`, one request at a time. The service keeps the
+ATT_MTU at 23, the LE default, so every L2CAP frame fits one 27-byte ACL packet
+in each direction. It answers what the peer sends on its own: the peer's ATT
+requests (Exchange MTU with 23; Attribute Not Found for discovery, since this
+host has no attributes; Invalid Handle for reads and writes; Request Not
+Supported otherwise), a Connection Parameter Update Request (rejected: the
+central keeps its parameters), a Pairing or Security Request (Pairing Failed,
+Pairing Not Supported: this host does no pairing yet) and indications
+(confirmed). The commands, each with its purpose:
+
+| Command | Value | Purpose |
+| --- | --- | --- |
+| LE Read Buffer Size (0x2002), once, before ready | none | the LE ACL packet length and count; a count of 0 means LE shares the BR/EDR buffers |
+| LE Create Connection (0x200d) | scan interval and window 0x0060 (60 ms), the advertiser's address and type, public own address, connection interval 0x0018 to 0x0028 (30 to 50 ms), latency 0, supervision timeout 0x002a (420 ms) | Linux's defaults (`hci_alloc_dev`, `net/bluetooth/hci_core.c:2480-2485`); the timeout exceeds the 100 ms that the interval requires |
+| LE Create Connection Cancel (0x200e) | none | ends an attempt at the application's bound |
+| Disconnect (0x0406) | reason 0x13, remote user terminated connection | the application's disconnect and the service's close |
+
+The host sends each frame as an LE-U start packet (packet boundary 0b00, the
+only start a host may send on LE-U) and counts the controller's buffers with
+Number Of Completed Packets. A close disconnects the link first, for at most
+Linux's `HCI_DISCONN_TIMEOUT` of 2 s, and an ATT request without its response
+within the 30 s transaction timeout disconnects the link.
 
 ## Stages, each proven by one board run
 
@@ -214,6 +245,42 @@ without RSSI; their strongest RSSI ranged from -90 to -31 dBm, nine of them
 between -80 and -71 dBm. The image's launch phase took 25.48 s against
 stage 1's 5.00 s: the two 10.24 s scans. The return was normal.
 
-**Stage 3: one connection.** This stage needs a peer device that the owner
-chooses and controls. Connecting to a device found in the scan would touch
-equipment that belongs to someone else, so the stage waits for that choice.
+The 61 reports from 16 advertisers are 45 more than one per advertiser. The
+scan was passive (LE Set Scan Parameters type 0), so the controller sent no scan
+requests and no scan response reached the host: every report is an advertising
+PDU. Advertisers are told apart by address and address type, so an advertiser
+that rotated its resolvable private address during the scan counts as a second
+advertiser, not as a repeat; rotation raises the advertiser count and cannot
+explain the 45. Each of them repeats an address already reported. The
+specification calls a report for an address already reported while scanning
+stays enabled a duplicate, whatever its PDU type or data (Core 5.4 Vol 6 Part B
+4.4.3.5), so the controller's duplicate filter did not hold all 16 advertisers
+for 10.24 s. Two causes fit the counts: a filter table smaller than 16 that
+forgets addresses and reports them again, or a filter keyed on the event type as
+well as the address. Stage 2 kept neither the event type nor the reports per
+advertiser, so its data cannot separate the two. Stage 3's scan keeps reports by
+event type and address type, advertisers by their number of reports, and the
+advertisers reported with more than one event type.
+
+**Stage 3: one connection.** The peer is this host's own adapter, driven
+through BlueZ's D-Bus API by `tools/bluetooth_peer.py` without root. For each
+run the tool draws a random 128-bit service UUID, a characteristic UUID and a
+16-byte value, writes them as the run's 48-byte input, registers a GATT
+service with one readable characteristic holding the value, and advertises
+connectable and undirected every 100 ms with the service UUID and no name. The
+board finds the advertiser by the UUID, so the run's configuration, result and
+evidence hold no address or name.
+
+`apps/bluetooth-check` scans passively for 10.24 s, connects to the first
+connectable advertiser that lists the service, finds the service's handle range
+with ATT Find By Type Value, reads the characteristic by its UUID with ATT Read
+By Type (GATT's Read Using Characteristic UUID), compares the value with the
+input, disconnects and waits for Disconnection Complete. Prediction: the link
+connects within 1 s of the request; both ATT transactions succeed within a few
+connection intervals (30 to 50 ms each); the value matches; Disconnection
+Complete reports reason 0x16 (connection terminated by local host); the peer
+records one read, one connection and one disconnection. Bounds: the attempt has
+Linux's `HCI_LE_CONN_TIMEOUT` of 20 s and each ATT transaction 30 s, both inside
+the application's grant, so a stall fails the run cleanly at the grant's end.
+Budget: ready about 16.8 s into the session, the scan to about 27.1 s, the link
+done by about 29 s, a launch phase of about 16 s against stage 2's 25.48 s.

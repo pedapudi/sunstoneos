@@ -102,7 +102,9 @@ int bt_hci_stopped(const struct bt_hci *);
  * Accept Connection Request (0x0409,7 bytes),
  * Reject Connection Request (0x040a,7 bytes), and discovery: Inquiry (0x0401,5),
  * Inquiry Cancel (0x0402,0), Set Event Mask (0x0c01,8), Write Inquiry Mode
- * (0x0c45,1), LE Set Scan Parameters (0x200b,7) and LE Set Scan Enable (0x200c,2).
+ * (0x0c45,1), LE Set Scan Parameters (0x200b,7) and LE Set Scan Enable (0x200c,2),
+ * and the LE connection commands: LE Read Buffer Size (0x2002,0), LE Create
+ * Connection (0x200d,25) and LE Create Connection Cancel (0x200e,0).
  * A zero-length command still passes a non-null parameter pointer. A registered synchronous owner
  * also uses Read Remote Features0x041b/2, Enhanced Setup0x043d/59,
  * Enhanced Accept0x043e/63 and Reject Synchronous0x042a/7 after audio config.
