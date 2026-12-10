@@ -174,7 +174,7 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*routine)(
 #ifdef SUNSTONE_MESA_THREAD_STACK_BYTES
     if (!n) n = SUNSTONE_MESA_THREAD_STACK_BYTES;
 #endif
-    if (!n || !configSS_PARTITIONED_SCHEDULER) return EAGAIN;
+    if (!n) return EAGAIN;
     if (n < configMINIMAL_STACK_SIZE * sizeof(StackType_t) || n % portBYTE_ALIGNMENT ||
         n / sizeof(StackType_t) > UINT32_MAX) return EINVAL;
 
