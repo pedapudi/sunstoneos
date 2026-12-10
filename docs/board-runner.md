@@ -186,7 +186,10 @@ word and the input length, packed as `<IIQ`.
 facts. Preparation refreshes the JPEG extent's embedded board prefix with
 the outer session identity. The default CPU template supplies the
 cached board, thermal and CPU grant records. GPU ladder images use the cached
-GPU template and the reviewed legacy decoder for their return format. The OS's generic path has no mimus dependency.
+GPU template. For the firmware ladder image the daemon loads the historical
+geometry and retirement parser from the commit recorded in its manifest
+(`fed5813f75958065ced6b252bc47729cb4874038`). The daemon applies its current
+storage classification and CPU operating-point checks to that image. The OS's generic path has no mimus dependency.
 
 The entry inventories its image, decoder, inputs, template and host admission
 executable by SHA-256. The daemon checks them at claim. The rail helper has
@@ -312,7 +315,18 @@ The application decoder reads its repository-relative data from the submitted
 tree. A generated standalone decoder travels with the entry. The C admission
 units and transitively included application, driver, network and platform
 headers supply the image's sizes, constants and declarations to the host build.
-A header can change the application layout without changing a hardware grant.
+This rule covers the remaining headers under `include/`, `apps/` and
+`network/`, including the transitive radio, storage, accelerator and network
+declarations. The remaining driver units define NPU declarations, storage
+digests and thermal record data. Their use in the image or admission build
+follows the submitted sources.
+
+The closure also reaches build tools through path literals. The storage session
+and TOC packagers, the image linker and the NPU model table describe packaged
+inputs. For a boot-slot identity check the daemon uses its own card flattener.
+The CPU qualification, thermal, GPU and NPU report readers used during physical
+capture come from the daemon's return validator. Application payload and radio
+result decoding use the submitted revision.
 
 The queue assumes trusted local developers. Session producers, host admission
 executables and Python decoders run under the board user's account. The file
