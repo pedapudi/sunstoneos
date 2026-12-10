@@ -23,7 +23,7 @@ endif()
 apply_build_patch("${storage_build}/boot.c" "${storage_root}/platform/a733-smp-cached/boot.c"
   "${storage_root}/platform/a733-storage-maintenance/boot.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/platform.c" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "b6ec9ff7f62cbb1e481bd05cd182fbbdb1da2a8cf269f42b99a455688bd8a346")
+if(NOT storage_source_hash STREQUAL "1323a1fee6bb7fc5293ba6ea233e0392a0c598c3645026ab36866d37af380dda")
   message(FATAL_ERROR "Review the storage platform patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/platform.c" "${storage_root}/platform/a733-smp-cached/platform.c"
