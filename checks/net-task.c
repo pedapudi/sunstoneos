@@ -1,0 +1,440 @@
+/* Tests of the network task's parts (docs/network-task.md): receive reordering, the shared-ring protocol (including a
+ * threaded test for lost wakes, run under ThreadSanitizer), and the task itself with a scripted device: ARP and the
+ * flows that wait for it, UDP in both directions with checksums and fragments, the order of output, DHCP's one-shot
+ * deadlines, and an application that publishes an impossible index. */
+#define _GNU_SOURCE
+#include "../network/net.h"
+#include "../network/reorder.h"
+
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static int failures;
+#define CHECK(cond)                                                                                                    \
+    do {                                                                                                               \
+        if (!(cond)) {                                                                                                 \
+            printf("FAIL %s:%d: %s\n", __func__, __LINE__, #cond);                                                     \
+            failures++;                                                                                                \
+        }                                                                                                              \
+    } while (0)
+
+static void *xalloc(void *ctx, size_t n) { (void)ctx; return calloc(1, n); }
+static void xfree(void *ctx, void *p, size_t n) { (void)ctx, (void)n; free(p); }
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }
+static void wr32(uint8_t *p, uint32_t v) { wr16(p, v >> 16), wr16(p + 2, v); }
+
+/* Reordering. */
+
+static uint16_t got[256];
+static unsigned got_n;
+static void collect(void *ctx, const uint8_t *f, size_t len)
+{
+    (void)ctx;
+    CHECK(len == 2);
+    got[got_n++] = (uint16_t)(f[0] | f[1] << 8);
+}
+static void rx(struct reorder *r, unsigned tid, uint16_t seq, uint64_t now)
+{
+    uint8_t f[2] = {(uint8_t)seq, (uint8_t)(seq >> 8)};
+    reorder_rx(r, tid, seq, f, 2, now);
+}
+static bool got_is(const uint16_t *want, unsigned n)
+{
+    if (got_n != n)
+        return false;
+    for (unsigned i = 0; i < n; i++)
+        if (got[i] != want[i])
+            return false;
+    return true;
+}
+
+static void test_reorder(void)
+{
+    struct reorder r;
+    reorder_init(&r, 50000, 64, collect, NULL, xalloc, xfree);
+    /* In order, across the 12-bit wrap. */
+    rx(&r, 0, 4094, 0), rx(&r, 0, 4095, 0), rx(&r, 0, 0, 0);
+    CHECK(got_is((uint16_t[]){4094, 4095, 0}, 3));
+    CHECK(r.tid[0].store == NULL); /* No gap yet, so no store. */
+    /* A gap is held until it fills; a duplicate of a held frame is dropped. */
+    got_n = 0;
+    rx(&r, 0, 2, 10), rx(&r, 0, 3, 11), rx(&r, 0, 3, 12);
+    CHECK(got_n == 0 && r.duplicates == 1);
+    CHECK(reorder_deadline(&r) == 10 + 50000);
+    rx(&r, 0, 1, 20);
+    CHECK(got_is((uint16_t[]){1, 2, 3}, 3));
+    CHECK(reorder_deadline(&r) == UINT64_MAX);
+    /* A frame behind the window start, a resend whose gap was skipped, is delivered at once. */
+    got_n = 0;
+    rx(&r, 0, 1, 30);
+    CHECK(got_is((uint16_t[]){1}, 1) && r.late_frames == 1);
+    /* The hold runs out: the window skips to the first held frame and releases what follows it. */
+    got_n = 0;
+    rx(&r, 0, 6, 100), rx(&r, 0, 7, 100), rx(&r, 0, 9, 100);
+    reorder_timers(&r, 100 + 49999);
+    CHECK(got_n == 0);
+    reorder_timers(&r, 100 + 50000);
+    CHECK(got_is((uint16_t[]){6, 7}, 2) && r.skipped_gaps == 2); /* Numbers 4 and 5. */
+    CHECK(reorder_deadline(&r) == 100 + 50000 + 50000); /* The gap before 9 waits from the skip, as the vendor's. */
+    /* A frame beyond the window moves it so that the frame is its last number, releasing the held frames below. */
+    got_n = 0;
+    rx(&r, 0, (uint16_t)(9 + 70), 200);
+    CHECK(got_is((uint16_t[]){9}, 1) && r.tid[0].start == (uint16_t)(9 + 70 - 63));
+    rx(&r, 0, (uint16_t)(9 + 70 - 63), 210); /* The new start is delivered; 79 waits for the numbers between. */
+    CHECK(got_n == 2 && got[1] == 9 + 70 - 63 && r.tid[0].held == 1);
+    /* Other TIDs are independent, and a frame with no TID passes straight through. */
+    got_n = 0;
+    rx(&r, 5, 100, 0), rx(&r, 5, 102, 0), rx(&r, REORDER_NO_TID, 7, 0);
+    CHECK(got_is((uint16_t[]){100, 7}, 2));
+    reorder_fini(&r);
+}
+
+/* The shared-ring protocol. */
+
+static void test_ring_indices(void)
+{
+    static struct ss_shared sh;
+    static uint8_t tx[64], rx[64];
+    struct ss_kernel k;
+    ss_kernel_init(&k, &sh, tx, 64, rx, 64);
+    atomic_store(&sh.tx_prod, 64);
+    CHECK(ss_kernel_read(&k) && k.tx_seen == 64); /* A full ring is allowed. */
+    atomic_store(&sh.tx_prod, 65);
+    CHECK(!ss_kernel_read(&k)); /* Past what the kernel has taken. */
+    atomic_store(&sh.tx_prod, 63);
+    CHECK(!ss_kernel_read(&k)); /* Backwards. */
+    atomic_store(&sh.tx_prod, 64);
+    k.tx_cons = 10, k.rx_prod = 5;
+    atomic_store(&sh.tx_prod, 74);
+    atomic_store(&sh.rx_cons, 6);
+    CHECK(!ss_kernel_read(&k)); /* Reads past what the kernel wrote. */
+    atomic_store(&sh.rx_cons, 5);
+    CHECK(ss_kernel_read(&k) && k.tx_seen == 74 && k.rx_seen == 5);
+    /* Records wrap. */
+    struct ss_sock a;
+    static struct ss_shared sh2;
+    struct ss_kernel k2;
+    ss_kernel_init(&k2, &sh2, tx, 64, rx, 64);
+    ss_sock_attach(&a, &sh2, tx, rx, NULL, NULL);
+    uint8_t m[40] = {1, 2, 3}, out[40];
+    CHECK(ss_sock_sendto(&a, 0x01020304, 99, m, 40) == 40);
+    CHECK(ss_sock_sendto(&a, 0x01020304, 99, m, 40) == 0); /* 96 bytes do not fit in 64. */
+    k2.rx_prod = 0;
+    ss_ring_write(rx, 64, 60, (uint8_t[]){5, 0, 7, 0, 4, 3, 2, 1}, 8);
+    ss_ring_write(rx, 64, 68, "hello", 5);
+    k2.rx_prod = 73;
+    a.rx_cons = 60;
+    ss_kernel_publish(&k2);
+    uint32_t addr;
+    uint16_t port;
+    CHECK(ss_sock_recvfrom(&a, out, sizeof out, &addr, &port) == 5 && !memcmp(out, "hello", 5) &&
+          addr == 0x01020304 && port == 7);
+}
+
+/* Two threads run the protocol of sockring.h rule 3: an application sends a pattern through the TX ring and reads it
+ * back from the RX ring; the kernel copies one to the other. Each side sleeps on a semaphore when it has nothing to
+ * do, and is posted only when the other finds its flag set. A lost wake leaves both asleep: the wait times out. */
+#define STRESS_BYTES (8u << 20)
+static struct ss_shared stress_sh;
+static uint8_t stress_tx[4096], stress_rx[1024];
+static sem_t kernel_sem, app_sem;
+static atomic_bool stress_lost;
+
+static bool sleep_on(sem_t *s)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += 10;
+    while (sem_timedwait(s, &t))
+        if (errno == ETIMEDOUT) {
+            atomic_store(&stress_lost, true);
+            return false;
+        }
+    return true;
+}
+
+static void post_kernel(void *ctx) { (void)ctx; sem_post(&kernel_sem); }
+
+static struct ss_kernel k;
+
+static void *stress_kernel(void *arg)
+{
+    (void)arg;
+    while (k.rx_prod < STRESS_BYTES && !atomic_load(&stress_lost)) {
+        if (!ss_kernel_read(&k)) {
+            atomic_store(&stress_lost, true);
+            break;
+        }
+        uint64_t n = k.tx_seen - k.tx_cons, room = sizeof stress_rx - (k.rx_prod - k.rx_seen);
+        if (n > room)
+            n = room;
+        uint8_t buf[4096];
+        ss_ring_read(stress_tx, sizeof stress_tx, k.tx_cons, buf, n);
+        ss_ring_write(stress_rx, sizeof stress_rx, k.rx_prod, buf, n);
+        k.tx_cons += n, k.rx_prod += n;
+        if (ss_kernel_publish(&k))
+            sem_post(&app_sem);
+        if (!n && ss_kernel_sleep(&k)) {
+            if (!sleep_on(&kernel_sem))
+                break;
+            ss_kernel_awake(&k);
+        }
+    }
+    return NULL;
+}
+
+static void test_ring_threads(void)
+{
+    sem_init(&kernel_sem, 0, 0);
+    sem_init(&app_sem, 0, 0);
+    /* The kernel writes the sizes before the application sees the page (sockring.h). */
+    ss_kernel_init(&k, &stress_sh, stress_tx, sizeof stress_tx, stress_rx, sizeof stress_rx);
+    struct ss_sock a;
+    ss_sock_attach(&a, &stress_sh, stress_tx, stress_rx, post_kernel, NULL);
+    pthread_t t;
+    pthread_create(&t, NULL, stress_kernel, NULL);
+    uint64_t sent = 0, read = 0;
+    unsigned seed = 1;
+    while (read < STRESS_BYTES && !atomic_load(&stress_lost)) {
+        uint8_t buf[700];
+        size_t want = (size_t)(rand_r(&seed) % sizeof buf) + 1;
+        if (want > STRESS_BYTES - sent)
+            want = (size_t)(STRESS_BYTES - sent);
+        for (size_t i = 0; i < want; i++)
+            buf[i] = (uint8_t)((sent + i) * 7);
+        size_t s = want ? ss_sock_send(&a, buf, want) : 0;
+        sent += s;
+        size_t r = ss_sock_recv(&a, buf, (size_t)(rand_r(&seed) % sizeof buf) + 1);
+        for (size_t i = 0; i < r; i++)
+            if (buf[i] != (uint8_t)((read + i) * 7)) {
+                printf("FAIL ring byte %llu\n", (unsigned long long)(read + i));
+                failures++;
+                atomic_store(&stress_lost, true);
+            }
+        read += r;
+        if (!s && !r) {
+            if (ss_sock_wait_prepare(&a, (sent < STRESS_BYTES ? SS_WAIT_TX : 0) | SS_WAIT_RX) && !sleep_on(&app_sem))
+                break;
+            ss_sock_wait_done(&a);
+        }
+    }
+    sem_post(&kernel_sem);
+    pthread_join(t, NULL);
+    CHECK(!atomic_load(&stress_lost));
+    CHECK(read == STRESS_BYTES);
+    sem_destroy(&kernel_sem);
+    sem_destroy(&app_sem);
+}
+
+/* The task, with a scripted device. */
+
+static const uint8_t mac[6] = {2, 0, 0, 0, 0, 2}, gw_mac[6] = {2, 0, 0, 0, 0, 1};
+#define ADDR 0xc000020au
+#define GW 0xc0000201u
+static struct net *net;
+static uint8_t frames[64][1536];
+static size_t frame_len[64];
+static unsigned frame_prio[64], nframes, room = 64, wakes;
+static uint8_t staging[1536];
+
+static unsigned d_room(void *c) { (void)c; return room - nframes; }
+static uint8_t *d_reserve(void *c, size_t b) { (void)c, (void)b; return staging; }
+static void d_commit(void *c, size_t b, unsigned prio)
+{
+    (void)c;
+    memcpy(frames[nframes], staging, b);
+    frame_len[nframes] = b;
+    frame_prio[nframes++] = prio;
+}
+static void d_flush(void *c) { (void)c; }
+static const struct net_dev_ops ops = {d_room, d_reserve, d_commit, d_flush};
+static void wake_app(void *ctx, struct net_sock *s) { (void)ctx, (void)s; wakes++; }
+
+static void ip_frame(uint8_t *f, size_t *len, uint32_t src, uint32_t dst, uint8_t proto, uint16_t frag,
+                     const uint8_t *payload, size_t n)
+{
+    memcpy(f, mac, 6), memcpy(f + 6, gw_mac, 6), wr16(f + 12, 0x0800);
+    uint8_t *ip = f + 14;
+    memset(ip, 0, 20);
+    ip[0] = 0x45, wr16(ip + 2, (uint32_t)(20 + n)), wr16(ip + 4, 77), wr16(ip + 6, frag), ip[8] = 64, ip[9] = proto;
+    wr32(ip + 12, src), wr32(ip + 16, dst);
+    wr16(ip + 10, stcp_csum_fold(stcp_csum_add(0, ip, 20)));
+    memcpy(ip + 20, payload, n);
+    *len = 34 + n;
+}
+
+static size_t udp_dgram(uint8_t *u, uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, const void *d,
+                        size_t n)
+{
+    wr16(u, sport), wr16(u + 2, dport), wr16(u + 4, (uint32_t)(8 + n)), wr16(u + 6, 0);
+    memcpy(u + 8, d, n);
+    uint32_t sum = (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + 17 + (uint32_t)(8 + n);
+    uint16_t c = stcp_csum_fold(stcp_csum_add(sum, u, 8 + n));
+    wr16(u + 6, c ? c : 0xffff);
+    return 8 + n;
+}
+
+static void arp_reply(uint64_t now)
+{
+    uint8_t f[42];
+    memcpy(f, mac, 6), memcpy(f + 6, gw_mac, 6), wr16(f + 12, 0x0806);
+    uint8_t *a = f + 14;
+    wr16(a, 1), wr16(a + 2, 0x0800), a[4] = 6, a[5] = 4, wr16(a + 6, 2);
+    memcpy(a + 8, gw_mac, 6), wr32(a + 14, GW), memcpy(a + 18, mac, 6), wr32(a + 24, ADDR);
+    net_rx(net, f, sizeof f, now);
+    net_rx_end(net, now);
+}
+
+static void notify(void *s) { net_notify(net, s); }
+
+static void attach(struct ss_sock *a, struct net_sock *s)
+{
+    uint8_t *tx, *rx;
+    struct ss_shared *sh = net_sock_shared(s, &tx, &rx);
+    ss_sock_attach(a, sh, tx, rx, notify, s);
+}
+
+static void test_task(void)
+{
+    struct net_env env = {.alloc = xalloc, .release = xfree, .wake_app = wake_app, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+
+    /* DHCP's one-shot deadlines: the first request goes at once, the next when its timeout runs out, and nothing
+     * wakes the task in between. */
+    net_dhcp_start(net, 0);
+    uint64_t next = net_pass(net, 0);
+    CHECK(nframes == 1 && frame_len[0] > 280 && rd16(frames[0] + 34) == 68 && rd16(frames[0] + 36) == 67);
+    CHECK(next > 0 && next != UINT64_MAX && next % 500000 == 0);
+    nframes = 0;
+    net_pass(net, next - 1);
+    CHECK(nframes == 0);
+    net_pass(net, next);
+    CHECK(nframes == 1); /* The DISCOVER again. */
+    nframes = 0;
+
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    CHECK(net_address(net) == ADDR);
+
+    /* UDP out: the first datagram waits for ARP; the request goes out and the datagram follows the reply. */
+    struct net_sock_opts o = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *u = net_udp_open(net, 5000, &o);
+    CHECK(u && net_sock_port(u) == 5000);
+    CHECK(net_udp_open(net, 5000, &o) == NULL); /* The port is taken, in lwIP's table too. */
+    struct ss_sock a;
+    attach(&a, u);
+    CHECK(ss_sock_sendto(&a, 0xc6336401u, 53, "query", 5) == 5); /* Off the subnet: through the gateway. */
+    net_pass(net, 1000);
+    /* Setting the address announced it (a gratuitous ARP); then the request for the gateway. */
+    CHECK(nframes == 2 && rd32(frames[0] + 38) == ADDR && rd16(frames[1] + 12) == 0x0806 && rd32(frames[1] + 38) == GW);
+    nframes = 0;
+    arp_reply(2000);
+    net_pass(net, 2000);
+    CHECK(nframes == 1 && !memcmp(frames[0], gw_mac, 6) && frames[0][23] == 17);
+    CHECK(rd32(frames[0] + 30) == 0xc6336401u && rd16(frames[0] + 34) == 5000 && rd16(frames[0] + 36) == 53);
+    CHECK(stcp_csum_fold(stcp_csum_add((ADDR >> 16) + (ADDR & 0xffff) + 0xc633 + 0x6401 + 17 + 13, frames[0] + 34,
+                                       13)) == 0);
+    CHECK(atomic_load(&a.sh->tx_cons) == 13);
+    nframes = 0;
+
+    /* UDP in: a good datagram becomes a record; a bad checksum is dropped; no checksum is accepted. */
+    uint8_t u8[1600], f[1600];
+    size_t n, len;
+    n = udp_dgram(u8, GW, ADDR, 53, 5000, "answer", 6);
+    ip_frame(f, &len, GW, ADDR, 17, 0, u8, n);
+    net_rx(net, f, len, 3000);
+    u8[9] ^= 1;
+    ip_frame(f, &len, GW, ADDR, 17, 0, u8, n);
+    net_rx(net, f, len, 3000);
+    n = udp_dgram(u8, GW, ADDR, 54, 5000, "nosum", 5);
+    wr16(u8 + 6, 0);
+    ip_frame(f, &len, GW, ADDR, 17, 0, u8, n);
+    net_rx(net, f, len, 3000);
+    net_rx_end(net, 3000);
+    net_pass(net, 3000);
+    uint8_t m[2000];
+    uint32_t from;
+    uint16_t port;
+    CHECK(ss_sock_recvfrom(&a, m, sizeof m, &from, &port) == 6 && !memcmp(m, "answer", 6) && from == GW && port == 53);
+    CHECK(ss_sock_recvfrom(&a, m, sizeof m, &from, &port) == 5 && !memcmp(m, "nosum", 5) && port == 54);
+    CHECK(ss_sock_recvfrom(&a, m, sizeof m, &from, &port) == -1);
+
+    /* A fragmented datagram: lwIP reassembles it and hands it to the socket. */
+    uint8_t big[1800];
+    for (size_t i = 0; i < sizeof big; i++)
+        big[i] = (uint8_t)(i * 13);
+    n = udp_dgram(u8, GW, ADDR, 55, 5000, big, 1400);
+    uint8_t whole[1500];
+    memcpy(whole, u8, n);
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, whole, 1000);       /* More fragments, offset 0. */
+    net_rx(net, f, len, 4000);
+    ip_frame(f, &len, GW, ADDR, 17, 1000 / 8, whole + 1000, n - 1000);
+    net_rx(net, f, len, 4000);
+    net_rx_end(net, 4000);
+    net_pass(net, 4000);
+    CHECK(ss_sock_recvfrom(&a, m, sizeof m, &from, &port) == 1400 && !memcmp(m, big, 1400) && port == 55);
+
+    /* Output order: a higher priority first; within a priority, a flow that was idle before one that is busy. */
+    struct net_sock_opts hi = {.tx_size = 1 << 16, .rx_size = 4096, .priority = 6};
+    struct net_sock_opts lo = {.tx_size = 1 << 16, .rx_size = 4096};
+    struct net_sock *bulk = net_udp_open(net, 6000, &lo), *ctl = net_udp_open(net, 6001, &lo),
+                    *urgent = net_udp_open(net, 6002, &hi);
+    struct ss_sock b, c, h;
+    attach(&b, bulk), attach(&c, ctl), attach(&h, urgent);
+    room = 2;
+    for (int i = 0; i < 20; i++)
+        ss_sock_sendto(&b, GW, 9, big, 1400);
+    net_pass(net, 5000);
+    CHECK(nframes == 2);
+    nframes = 0;
+    ss_sock_sendto(&c, GW, 9, "ctl", 3);
+    ss_sock_sendto(&h, GW, 9, "hi", 2);
+    net_pass(net, 6000);
+    CHECK(nframes == 2 && rd16(frames[0] + 34) == 6002 && frame_prio[0] == 6 && rd16(frames[1] + 34) == 6001);
+    nframes = 0;
+    room = 64;
+    net_pass(net, 7000);
+    CHECK(nframes == 18);
+    nframes = 0;
+
+    /* An impossible index puts the socket in error and nothing more is taken from it. */
+    atomic_store(&b.sh->tx_prod, atomic_load(&b.sh->tx_prod) + (1u << 17));
+    net_notify(net, bulk);
+    net_pass(net, 8000);
+    CHECK((ss_sock_status(&b) & SS_ST_ERROR) && nframes == 0);
+
+    /* A TCP connect that waits for no ARP (the gateway is known) sends its SYN in the next pass. */
+    struct net_sock_opts t = {0};
+    struct net_sock *tc = net_tcp_connect(net, GW, 80, &t, 9000);
+    CHECK(tc != NULL);
+    next = net_pass(net, 9000);
+    CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02) && next == 9000 + 1000000);
+    nframes = 0;
+    net_sock_close(tc);
+    net_sock_close(u), net_sock_close(bulk), net_sock_close(ctl), net_sock_close(urgent);
+    net_pass(net, 10000);
+    net_destroy(net);
+}
+
+int main(void)
+{
+    test_reorder();
+    test_ring_indices();
+    test_ring_threads();
+    test_task();
+    if (failures) {
+        printf("FAIL: %d\n", failures);
+        return 1;
+    }
+    printf("PASS: all\n");
+    return 0;
+}
