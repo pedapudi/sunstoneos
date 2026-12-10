@@ -85,7 +85,8 @@ static void ceiling_acks(struct aic8800_network *n,struct aic8800_sdio_transport
     struct aic8800_ceiling *c=n->ceiling;
     if(!CEILING_ACK_US||!c->have_template)return;
     const uint32_t us=aic8800_ceiling_us(c);
-    if(!c->ack_started||(us-c->ack_next_us>5000u&&us-c->ack_next_us<0x80000000u)){c->ack_started=1;c->ack_next_us=us;}
+    if(!c->ack_started||(us-c->ack_next_us>5000u&&us-c->ack_next_us<0x80000000u)){
+        c->ack_started=1;c->ack_next_us=us;t->data->confirm=CEILING_ACK_CONFIRM;}
     if(us-c->ack_next_us>=0x80000000u)return;
     uint64_t deadline;
     if(!a733_deadline_after(t->card->host->last_now,n->config.tx_timeout,&deadline))return;

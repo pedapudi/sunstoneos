@@ -513,19 +513,19 @@ static void ceiling_sample(struct board_radio *r,uint64_t now)
 {
     const struct aic8800_data *d=r->session.transport.data;
     if(!r->timeline||!d||atomic_load_explicit(&ceiling.mode,memory_order_acquire)!=CEILING_RX){r->sample_at=0;return;}
-    const uint64_t v[8]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,(uint64_t)d->rx_rssi_sum,r->platform.host.counts.reads,
-        r->platform.host.counts.read_blocks,ceiling.head.rx,d->frames_sent};
-    static const uint8_t measure[8]={16,17,18,20,31,32,66,67};
+    const uint64_t v[10]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,(uint64_t)d->rx_rssi_sum,r->platform.host.counts.reads,
+        r->platform.host.counts.read_blocks,ceiling.head.rx,d->frames_sent,d->confirmations,d->confirm_acked};
+    static const uint8_t measure[10]={16,17,18,20,31,32,66,67,24,48};
     if(r->sample_at&&now-r->sample_at<100000u)return;
     if(r->sample_at){
         const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
-        for(unsigned k=0;k<8u;++k)radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,measure[k],ms,(uint32_t)(v[k]-r->sample_last[k]));
+        for(unsigned k=0;k<10u;++k)radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,measure[k],ms,(uint32_t)(v[k]-r->sample_last[k]));
         radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,25,ms,d->rx_vector);
         radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
         radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
     }else r->sample_origin=now;
     r->sample_at=now;
-    for(unsigned k=0;k<8u;++k)r->sample_last[k]=v[k];
+    for(unsigned k=0;k<10u;++k)r->sample_last[k]=v[k];
 }
 #endif
 static void phase_follow(struct board_radio *r,uint64_t now)

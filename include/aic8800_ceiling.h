@@ -45,6 +45,11 @@ static const struct { uint32_t us; uint8_t cap, vo, confirm; } ceiling_segments[
  * board's own transmissions. 0 sends none. */
 #define CEILING_ACK_US 600u
 #define CEILING_ACK_IP_BYTES 52u
+/* 1: each of those datagrams asks for a transmit confirmation (host id bit 31), as the network task's data transfers
+ * do (aic8800_netdev.c); 0: host id 0, as the vendor's data frames (rwnx_tx.c:665-667). */
+#ifndef CEILING_ACK_CONFIRM
+#define CEILING_ACK_CONFIRM 0
+#endif
 #define CEILING_BE_IP_BYTES 1500u
 #define CEILING_VO_IP_BYTES 100u
 #define CEILING_HOSTID_BASE 0x1000u    /* above any EAPOL sequence number (aic8800_data.c next_sequence) */
