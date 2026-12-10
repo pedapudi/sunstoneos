@@ -72,10 +72,12 @@ static void test_reorder(void)
     CHECK(got_is((uint16_t[]){1, 2, 3}, 3));
     CHECK(reorder_deadline(&r) == UINT64_MAX);
     CHECK(r.fill_wait_max_us == 10); /* The gap opened at 10 and filled at 20. */
-    /* A frame behind the window start, a resend whose gap was skipped, is delivered at once. */
+    CHECK(r.filled_gaps == 1 && r.fill_wait_us == 10);
+    /* A copy of a delivered frame, as the access point resends after a lost block acknowledgement, is dropped, across
+     * the 12-bit wrap too. */
     got_n = 0;
-    rx(&r, 0, 1, 30);
-    CHECK(got_is((uint16_t[]){1}, 1) && r.late_frames == 1);
+    rx(&r, 0, 1, 30), rx(&r, 0, 0, 31), rx(&r, 0, 4095, 32);
+    CHECK(got_n == 0 && r.delivered_duplicates == 3 && r.late_frames == 0);
     /* The hold runs out: the window skips to the first held frame and releases what follows it. */
     got_n = 0;
     rx(&r, 0, 6, 100), rx(&r, 0, 7, 100), rx(&r, 0, 9, 100);
@@ -84,12 +86,21 @@ static void test_reorder(void)
     reorder_timers(&r, 100 + 50000);
     CHECK(got_is((uint16_t[]){6, 7}, 2) && r.skipped_gaps == 2 && r.expired_holds == 1); /* Numbers 4 and 5. */
     CHECK(reorder_deadline(&r) == 100 + 50000 + 50000); /* The gap before 9 waits from the skip, as the vendor's. */
+    /* A skipped number that arrives late, a resend after its gap was given up, is delivered once; a second copy, like
+     * a copy of a frame the hold released, is a duplicate. */
+    got_n = 0;
+    rx(&r, 0, 4, 150), rx(&r, 0, 4, 151), rx(&r, 0, 7, 152);
+    CHECK(got_is((uint16_t[]){4}, 1) && r.late_frames == 1 && r.delivered_duplicates == 5);
     /* A frame beyond the window moves it so that the frame is its last number, releasing the held frames below. */
     got_n = 0;
     rx(&r, 0, (uint16_t)(9 + 70), 200);
     CHECK(got_is((uint16_t[]){9}, 1) && r.tid[0].start == (uint16_t)(9 + 70 - 63));
     rx(&r, 0, (uint16_t)(9 + 70 - 63), 210); /* The new start is delivered; 79 waits for the numbers between. */
     CHECK(got_n == 2 && got[1] == 9 + 70 - 63 && r.tid[0].held == 1);
+    /* The numbers the window jumped over were never received: one arriving late is delivered; 9 was delivered. */
+    got_n = 0;
+    rx(&r, 0, 12, 220), rx(&r, 0, 9, 221);
+    CHECK(got_is((uint16_t[]){12}, 1) && r.late_frames == 2 && r.delivered_duplicates == 6);
     /* Other TIDs are independent, and a frame with no TID passes straight through. */
     got_n = 0;
     rx(&r, 5, 100, 0), rx(&r, 5, 102, 0), rx(&r, REORDER_NO_TID, 7, 0);
