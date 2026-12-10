@@ -126,7 +126,8 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
     for (unsigned i = 0; i < c->lease_count; ++i) {
         const struct gpu_queue_lease_request *r = &c->lease[i];
         /* The memory is the application's, taken with a GPU bit (os_large_gpu_lease): the ledger keeps it apart from
-         * every other extent, the image and the pools, and never gives it back while the session runs. */
+         * every other extent, the image and the pools, and records the lease so that no release gives it back while
+         * the session runs. */
         uint64_t held; unsigned a;
         if (!s->lease_of(r->address, &held, &a)) return 0;
         uint64_t bytes = held;
