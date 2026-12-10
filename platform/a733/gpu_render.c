@@ -391,7 +391,11 @@ static int step(struct a733_gpu_render *r)
     if (r != instance || !a733_gpu_render_active(r)) return 0;
     if (r->phase == FAILED) return -1;
     uint64_t t;
-    if (!admitted(r) || pvr_gpu_service_now(r->service, &t) != 1) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+    /* One line per admission term, so that a failure record names it. */
+    if (r->service->phase != PVR_GPU_SERVICE_READY) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+    if (r->service->epoch != r->epoch) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+    if (r->service->queue.phase != PVR_CCB_ACTIVE) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+    if (pvr_gpu_service_now(r->service, &t) != 1) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
     /* Completion that the GPU reached by the deadline counts, as a job's does. */
     if (t >= r->deadline && r->phase != RENDER) return fault(r, GPU_QUEUE_HANG, __LINE__);
     if (r->grow_pending) {
