@@ -257,7 +257,8 @@ owner's event loop, so it exists only in builds that define `SUNSTONE_A733_RADIO
 and the Bluetooth image build the radio without that loop, and there the session refuses to start a network.
 
 - `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the session's network stage, on
-  core 0 beside the radio's interrupt. A poll steps the transport, and keeps stepping while it parses a received
+  the network core beside the radio's interrupt (core 5 in the OS image, `A733_SMP_NETWORK_CORE`;
+  [service placement](designs/service-placement.md#the-rule)). A poll steps the transport, and keeps stepping while it parses a received
   transfer. It hands each data frame through reordering to `net_rx`, calls `net_rx_end` once the transfer's records
   are exhausted, and runs `net_pass` when a pass is due: a wake from `net_notify`, a received transfer, the pass's
   returned deadline, or room in the data worker after a pass that ran out of it.
@@ -283,7 +284,8 @@ The image serves the local exchange and the HTTP exchange. A link loss fails the
 fixed address has no name server, since the task takes its name server from DHCP.
 
 The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`). The network's time
-is the radio owner's, since the network task runs in it.
+is the radio owner's, since the network task runs in it; with the owner on the network core, core 0's record holds the
+other services alone.
 
 The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
 6-second phases against the local peer on the same access point. The network task's TCP used CUBIC in these runs:
