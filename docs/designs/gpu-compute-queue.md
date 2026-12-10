@@ -32,7 +32,7 @@ build capacity when it is made.
 | --- | --- | --- |
 | Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
 | Caller tasks | `gpu_queue_open` | Build capacity `GPU_QUEUE_CLIENTS` |
-| Jobs retained | submissions in flight | Build capacity `GPU_QUEUE_DEPTH`. The job slots are contiguous in as many payload pages as they need (`A733_GPU_QUEUE_JOB_PAGES`), at most 32: the job pages map at `0xda001e0000` in the PDS heap's first 2 MiB region, which the firmware's context-switch programs also use, and 32 pages reach the end of that region (depth 255 at the default slot size) |
+| Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends no later than the end of its 2 MiB translation region. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
 | Leases per context | `lease_count` | Build capacity `GPU_QUEUE_LEASES`, at most 65,535 (a 16-bit field of the binding record) |
 | Bindings per job | the job's bindings | Build capacity `GPU_QUEUE_BINDINGS`, at most 65,535 (a 16-bit field of the job record) |
 | Argument bytes per job | the job's arguments | Build capacity `GPU_QUEUE_ARGUMENT_BYTES`; the slot grows to hold them |
@@ -40,10 +40,10 @@ build capacity when it is made.
 | Program bytes | the program descriptor | The two 4 KiB program pages of the payload less one cache line (`GPU_QUEUE_PROGRAM_BYTES`); this is the payload layout |
 
 The build capacities are CMake cache variables, `SUNSTONE_GPU_QUEUE_CLIENTS`,
-`_DEPTH`, `_LEASES`, `_BINDINGS`, `_ARGUMENT_BYTES` and `_TABLE_PAGES`, passed as compile
-definitions to the OS and every application. An empty value keeps the header
-default (2, 4, 4, 4, 64 and 32, the smallest values that cover the in-tree
-applications). A request above a capacity is refused at the call that makes
+`_LEASES`, `_BINDINGS`, `_ARGUMENT_BYTES` and `_TABLE_PAGES`, passed as compile
+definitions to the OS and applications. An empty value keeps the header
+defaults of two callers, four leases, four bindings, 64 argument bytes and
+32 table pages. A request above a capacity is refused at the call that makes
 it; the variable to raise has the capacity's name. The job
 record is `32 + 16 * bindings + argument_bytes` bytes, 160 at the defaults.
 
@@ -226,7 +226,7 @@ Every lease maps with 256 KiB GPU pages. BRN 71317 makes the hardware encodings 
 
 `pvr_gpu_vm_build` zeroes the firmware memory-context record and writes the catalogue marker `UINT32_MAX` into it, and requires the table extent to be the planned size. A rebuild while the firmware holds the context would reset a record the firmware owns, so the queue builds the map once, at creation, while the device is COLD:
 
-1. The mapping list is the four leases plus the 4 KiB internal pages (job page, program pages and context-switch programs) at their fixed heap addresses, sorted by address.
+1. The mapping list holds the declared leases and the job, program and context-switch spans at their fixed heap addresses. The worker allocates the spans at CREATE and sorts the mappings by address.
 2. `pvr_gpu_vm_require` plans the tables. The worker acquires the planned table bytes from the GPU write-back pool, at most 32 pages. An exhausted pool refuses the creation before any device access. Pool calls serialize every core in a critical section (`include/device_memory_pool.h:33-35`).
 3. `pvr_gpu_vm_build` writes the tables and the memory-context record; `a733_gpu_vm_memory_publish_begin` and `_poll` clean the table pages.
 

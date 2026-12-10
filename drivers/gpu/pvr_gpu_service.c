@@ -1511,7 +1511,7 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
         }
         uint32_t complete = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
         uint64_t job_end = 0;
-        for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
+        for (unsigned i = 0; i < q->fast.capacity; ++i) {
             const struct pvr_compute_fast_entry *e = &q->fast.entry[i];
             if (e->serial > complete && !e->fault && (!job_end || e->deadline < job_end)) job_end = e->deadline;
         }

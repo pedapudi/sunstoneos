@@ -180,10 +180,31 @@ static int context(struct pvr_compute_queue *q, struct gpu_queue_context c)
 extern int pvr_gpu_call(unsigned, void *) __attribute__((weak));
 enum { FAST_SUBMIT = 1, FAST_COLLECT = 2, FAST_BATCH = 3, FAST_COUNTERS = 4 };
 struct fast_call { struct gpu_queue_context context; struct gpu_queue_job job; struct gpu_queue_record record; uint32_t fence, sequence; };
-struct fast_batch_call { struct gpu_queue_context context; struct gpu_queue_job job[GPU_QUEUE_DEPTH]; uint32_t fence[GPU_QUEUE_DEPTH], count, accepted; };
+struct fast_batch_call {
+    struct gpu_queue_context context;
+    const struct gpu_queue_job *jobs;
+    struct gpu_queue_fence *fences;
+    uint32_t count, accepted;
+};
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
 struct __attribute__((aligned(8))) fast_counters_call { struct gpu_queue_context context; struct a733_nsi_counter_call call; };
 #endif
+
+/* A multi-page array crosses an EL0 boundary. Validate each covered page
+ * before it can be dereferenced at EL1. The caller retains the mappings
+ * and leaves the job descriptions immutable until this call returns. */
+static int batch_span(const void *pointer, size_t bytes, int write)
+{
+    if (!a733_span_excl_nonempty(pointer, bytes)) return 0;
+    const uintptr_t last = (uintptr_t)pointer + bytes - 1;
+    uintptr_t first = (uintptr_t)pointer;
+    struct aarch64_translation t;
+    for (;;) {
+        if (!aarch64_device_translate_el0(first, write, &t)) return 0;
+        if (first / 4096 == last / 4096) return 1;
+        first = (first & ~(uintptr_t)4095) + 4096;
+    }
+}
 
 int pvr_gpu_call_dispatch(unsigned operation, void *argument)
 {
@@ -221,8 +242,21 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
     int live = pvr_compute_queue_runtime_admit();
     if (live != 1) return live < 0 ? GPU_QUEUE_FAULT : GPU_QUEUE_PARKED;
     if (operation == FAST_BATCH) {
-        struct fast_batch_call *b = argument;
-        return pvr_compute_fast_submit_batch(q, b->context.client, b->job, b->count, b->fence, &b->accepted);
+        struct fast_batch_call *batch = argument;
+        const struct fast_batch_call request = *batch;
+        batch->accepted = 0;
+        if (!request.count || request.count > q->fast.capacity ||
+            (uintptr_t)request.jobs % _Alignof(struct gpu_queue_job) ||
+            (uintptr_t)request.fences % _Alignof(struct gpu_queue_fence)) return GPU_QUEUE_REFUSED;
+        const size_t job_bytes = request.count * sizeof(*request.jobs);
+        const size_t fence_bytes = request.count * sizeof(*request.fences);
+        if (!a733_ranges_disjoint_nonempty(request.jobs, job_bytes, request.fences, fence_bytes) ||
+            !a733_ranges_disjoint_nonempty(batch, sizeof(*batch), request.jobs, job_bytes) ||
+            !a733_ranges_disjoint_nonempty(batch, sizeof(*batch), request.fences, fence_bytes) ||
+            !batch_span(request.jobs, job_bytes, 0) || !batch_span(request.fences, fence_bytes, 1))
+            return GPU_QUEUE_REFUSED;
+        return pvr_compute_fast_submit_batch(q, identity.client,
+            request.jobs, request.count, request.fences, &batch->accepted);
     }
     return pvr_compute_fast_submit(q, a->context.client, &a->job, &a->fence);
 }
@@ -378,12 +412,10 @@ int gpu_queue_submit_batch(struct gpu_queue_context c, const struct gpu_queue_jo
     struct pvr_compute_queue *q = instance;
     int r = context(q, c);
     if (r != GPU_QUEUE_OK) return r;
-    if (!q->service->config.job_irq_ack || !pvr_gpu_call || !jobs || !out || !count || count > GPU_QUEUE_DEPTH)
+    if (!q->service->config.job_irq_ack || !pvr_gpu_call || !jobs || !out || !count || count > q->fast.capacity)
         return GPU_QUEUE_REFUSED;
-    struct fast_batch_call call = {.context = c, .count = count};
-    memcpy(call.job, jobs, count * sizeof(*jobs));
+    struct fast_batch_call call = {.context = c, .jobs = jobs, .fences = out, .count = count};
     r = pvr_gpu_call(FAST_BATCH, &call);
-    for (unsigned i = 0; i < call.accepted; ++i) out[i] = (struct gpu_queue_fence){c, call.fence[i], jobs[i].sequence};
     *accepted = call.accepted;
     return r;
 }
