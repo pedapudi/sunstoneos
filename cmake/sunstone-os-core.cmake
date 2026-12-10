@@ -372,7 +372,7 @@ if(SUNSTONE_A733_OS_GPU)
   endif()
   if(SUNSTONE_GPU_VULKAN)
     list(APPEND os_added platform/a733/gpu_vulkan.c platform/a733/gpu_vulkan_space.c
-      platform/a733/gpu_vulkan_target.c platform/a733/gpu_space.c
+      platform/a733/gpu_vulkan_target.c platform/a733/gpu_vulkan_engine.c platform/a733/gpu_space.c
       drivers/gpu/pvr_gpu_vm_space.c drivers/gpu/pvr_vk_sync.c)
   endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
