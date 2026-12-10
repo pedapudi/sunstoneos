@@ -143,6 +143,8 @@ void os_obs_view_begin(struct os_obs_view *v)
         v->previous = v->current;
         v->current = reuse;
         v->baseline = v->sel->rates && !v->begun;
+    } else {
+        v->text.error = 0;
     }
     v->current.len = 0;
     v->previous_index = 0;

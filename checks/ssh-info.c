@@ -287,6 +287,14 @@ static void rate_storage(void)
     assert(os_obs_view_next(full,&line,&n) == -ENOMEM && !fail_realloc);
     os_obs_view_begin(full);
     assert(last_request == COUNT(rows)*one);
+    /* With the inventory and both sample buffers ready, the first visible
+     * task grows the output text for its path. The retry uses the t=100
+     * baseline even though the failed pass already sampled task/0 at t=200. */
+    fail_realloc = true;
+    int rc;
+    do { rc=os_obs_view_next(full,&line,&n); } while (rc>0);
+    assert(rc==-ENOMEM && !fail_realloc && last_request==sizeof "task/0");
+    os_obs_view_begin(full);
     drain(full,out,sizeof out);
     assert(strstr(out,"task/0 cpu=25.0%") && strstr(out,"task/7 cpu=unavailable"));
 
