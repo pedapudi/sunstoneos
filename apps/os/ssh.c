@@ -16,6 +16,7 @@
 #include "ssh.h"
 #include "ssh_drbg.h"
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 uint64_t a733_smp_counter(void);
@@ -99,7 +100,7 @@ static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 
 /* --- application commands (include/sunstone_ssh.h struct ss_ssh_command) ----------------------------------------------
- * A run's bookkeeping and its words live in the kernel heap, which EL0 may write (docs/memory-protection.md), so the
+ * A run's bookkeeping and its words live in the C heap, which EL0 may write (docs/memory-protection.md), so the
  * application's calls reach them; its shared page and rings live in the memory the accepting task gives, which EL1 maps
  * at the same address. The service treats the application's indices as untrusted (ss_kernel_read). Lifetime: the
  * service makes the run at the command's first step and queues it; a task takes it with ss_ssh_accept; after
@@ -213,7 +214,7 @@ static void wake_waiter(struct ss_ssh_run *r)
 static void run_free(struct ss_ssh_run *r)
 {
     for(struct ss_ssh_run **p=&ssh.runs;*p;p=&(*p)->next_run)if(*p==r){*p=r->next_run;break;}
-    vPortFree(r->argv);vPortFree(r);
+    free(r->argv);free(r);
 }
 /* The channel is gone or the application broke the ring protocol: reads and writes end, and a task in ss_ssh_exit or
  * ss_ssh_wait returns. */
@@ -229,10 +230,10 @@ static struct ss_ssh_run *run_new(struct ssh_cmd *cmd)
     const int argc=ssh_cmd_argc(cmd);
     size_t words=0;
     for(int i=0;i<argc;++i)words+=strlen(ssh_cmd_arg(cmd,i))+1u;
-    struct ss_ssh_run *r=pvPortMalloc(sizeof *r);
+    struct ss_ssh_run *r=malloc(sizeof *r);
     const size_t bytes=((size_t)argc+1u)*sizeof(char *)+words;
-    char **argv=pvPortMalloc(bytes);
-    if(!r||!argv){vPortFree(r);vPortFree(argv);return NULL;}
+    char **argv=malloc(bytes);
+    if(!r||!argv){free(r);free(argv);return NULL;}
     memset(r,0,sizeof *r);
     char *w=(char *)(argv+argc+1);
     for(int i=0;i<argc;++i){const size_t n=strlen(ssh_cmd_arg(cmd,i))+1u;memcpy(w,ssh_cmd_arg(cmd,i),n);argv[i]=w;w+=n;}
@@ -613,7 +614,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
         bytes+=strlen(c->name)+1u+(c->help?strlen(c->help):0u)+1u;
     }
     if(config->command_count){
-        struct app_command *app=pvPortMalloc(bytes);
+        struct app_command *app=malloc(bytes);
         if(!app){atomic_store(&ssh.requested,0u);return 0;}
         char *w=(char *)(app+config->command_count);
         for(size_t i=0;i<config->command_count;++i){
