@@ -4,7 +4,7 @@
 #include "sunstone_obs_owner.h"
 #include "irq_table.h"
 #include <errno.h>
-#include <stdio.h>
+#include "ss_obs_path.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -285,8 +285,10 @@ static int register_irq(unsigned cpu, unsigned intid, struct ss_account_irq *row
     struct irq_binding *binding = malloc(sizeof(*binding));
     if (!binding) return -ENOMEM;
     *binding = (struct irq_binding){.row=row,.cpu=cpu};
-    char path[32];
-    snprintf(path,sizeof(path),"irq/%u/%u",cpu,intid);
+    char path[sizeof("irq/4294967295/4294967295")]="irq/";
+    char *part=os_obs_append_u64(path+sizeof("irq/")-1,cpu);
+    *part++='/';
+    os_obs_append_u64(part,intid);
     struct ss_obs_def def = {.path=path,.schema={irq_fields,COUNT(irq_fields)},.read=irq_read,
                              .ctx=binding,.release=free};
     int rc = os_obs_register(&def,&binding->writer);
@@ -345,12 +347,14 @@ static int rt_read(void *ctx, struct os_obs_output *out)
 }
 static int register_rt(void)
 {
-    static const char *const names[] = {"control-isr","control-task","wake-idle","wake-busy"};
+    static const char names[][sizeof("control-task")] = {"control-isr","control-task","wake-idle","wake-busy"};
     for (unsigned cpu=1; cpu<SS_ACCOUNT_CPUS; ++cpu) for (unsigned i=0; i<COUNT(names); ++i) {
         struct rt_binding *r = &rt[cpu][i];
         r->path = i;
-        char path[40];
-        snprintf(path,sizeof(path),"rt/%u/%s",cpu,names[i]);
+        char path[sizeof("rt/4294967295/")-1+sizeof(names[i])]="rt/";
+        char *part=os_obs_append_u64(path+sizeof("rt/")-1,cpu);
+        *part++='/';
+        memcpy(part,names[i],sizeof(names[i]));
         struct ss_obs_def def = {.path=path,.schema={rt_fields,COUNT(rt_fields)},.read=rt_read,.ctx=r};
         int rc = os_obs_register(&def,&r->writer);
         if (rc) return rc;
