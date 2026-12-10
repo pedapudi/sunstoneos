@@ -1175,9 +1175,12 @@ def capture(owner, plan, args):
             decoded['radio_descriptor_sha256'] = hashlib.sha256(copied['radio-descriptor']).hexdigest()
             try:
                 channel = load('radio_result_channel', ROOT/'tools/radio_result_channel.py')
+                layout = memory_layout.record()
+                ledger_records = tuple((low, min(high, RUNNER_DRAM[1]))
+                                       for low, high in (layout['slot1_area'], layout['upper_area']))
                 decoded['radio'], raw_radio = channel.read_record(
                     lambda address, size, name: owner.read(address, size, out/(name + '.bin')),
-                    copied['radio-descriptor'], records.RAM)
+                    copied['radio-descriptor'], records.RAM, ledger_ranges=ledger_records)
                 decoded['radio_capture_sha256'] = hashlib.sha256(raw_radio).hexdigest()
                 decoded['radio_capture_status'] = 'decoded'
             except (ValueError, KeyError, struct.error) as error:

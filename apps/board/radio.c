@@ -5,6 +5,7 @@
 #include "a733_storage_digest.h"
 #include "sunstone_wifi_credential.h"
 #include "sunstone_wifi.h"
+#include "sunstone_net_memory.h"
 #include <string.h>
 #include "a733_radio_profile.h"
 /* Present in the OS image only (apps/os); the association stage fails cleanly without them. */
@@ -76,8 +77,7 @@ static int platform_id(void *context,uint8_t id[16])
         id[4*i+j]=(uint8_t)(source->words[i]>>(8*j));
     return 1;
 }
-/* The report's scan list comes from the FreeRTOS heap that the network stack already uses. */
-static void *report_allocate(void *context,size_t bytes){(void)context;return pvPortMalloc(bytes);}
+static void *report_allocate(void *context,size_t bytes){(void)context;return sunstone_net_memory(bytes);}
 /* The address stage's network random numbers, which the network task takes for its secret when it starts
  * (aic8800_netdev_activate). The owner fills the words from the CE reservoir (address_refill); a missing word refuses
  * the start. */
@@ -106,7 +106,7 @@ static void address_refill(struct board_radio *r)
         r->net_random[put%16u]=word;++put;atomic_store_explicit(&r->net_random_put,put,memory_order_release);
     }
 }
-static void report_release(void *context,void *memory){(void)context;vPortFree(memory);}
+static void report_release(void *context,void *memory){(void)context;sunstone_net_memory_release(memory);}
 int board_radio_init(struct board_radio *r,const struct board_radio_config *input)
 {
     if(!r||r->self||!input||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||

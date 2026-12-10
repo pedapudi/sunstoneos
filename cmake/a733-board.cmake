@@ -132,7 +132,7 @@ target_include_directories(a733-board-usb2-host PRIVATE "${board_root}/drivers/u
   "${board_root}/apps/board" "${board_root}/platform/a733-smp-cached"
   "${board_root}/include" "${board_root}/runtime/include" "${FREERTOS_DIR}/include"
   "${storage_base}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
-list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_4.c")
+list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c")
 if(SUNSTONE_PARTITIONED_SCHEDULER)
   sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")
 endif()
@@ -178,6 +178,7 @@ if(SUNSTONE_BOARD_USB_AUDIO)
  target_compile_definitions(sunstone-a733-board PRIVATE "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_USB_AUDIO=1>")
 endif()
 target_compile_definitions(sunstone-a733-board PRIVATE "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_USB2_DUAL=1;SUNSTONE_BOARD_USB3=1>" SUNSTONE_SECURE_MONITOR=1
+  "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-board>:SUNSTONE_BOARD_RADIO_HEAP=1>"
   SUNSTONE_A733_SMP_DIAGNOSTIC=1 SUNSTONE_A733_USB=1
   A733_SMP_CONTRACT_MAGIC=${board_contract_magic} A733_SMP_RESULT_MAGIC=${board_result_magic})
 target_link_options(sunstone-a733-board PRIVATE -nostdlib -static -Wl,--gc-sections

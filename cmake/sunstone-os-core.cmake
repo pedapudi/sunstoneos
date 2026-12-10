@@ -158,6 +158,7 @@ set(os_build "${CMAKE_CURRENT_BINARY_DIR}/os-image")
 file(MAKE_DIRECTORY "${os_build}")
 get_target_property(os_sources sunstone-a733-board SOURCES)
 list(REMOVE_ITEM os_sources "$<TARGET_OBJECTS:a733-board-usb2-host>"
+  "${os_root}/network/allocator.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c"
   "${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c" "${board_build}/boot.c" "${board_build}/build-id.c"
   "${os_root}/apps/board/admission.c" "${os_root}/apps/board/identity.c"
   "${os_root}/apps/board/client.c" "${os_root}/apps/board/usb0.c" "${os_root}/apps/board/session.c")

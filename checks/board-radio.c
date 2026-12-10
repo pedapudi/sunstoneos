@@ -318,8 +318,8 @@ int a733_ce_entropy_native_init(struct a733_ce_entropy *e,const struct a733_ce_c
     struct a733_clock_leases *l,const struct a733_clock_token *t)
 {(void)e;(void)c;(void)o;(void)x;(void)l;(void)t;assert(0);return 0;}
 /* The profile-level startup takes its scan list from the FreeRTOS heap. */
-void *pvPortMalloc(size_t bytes){return arena_allocate(&allocations,bytes);}
-void vPortFree(void *memory){arena_release(&allocations,memory);}
+void *sunstone_net_memory(size_t bytes){return arena_allocate(&allocations,bytes);}
+void sunstone_net_memory_release(void *memory){arena_release(&allocations,memory);}
 int a733_radio_session_take_record(struct a733_radio_session *s,struct aic8800_dispatch_record *d)
 {assert(s==&app.session&&d==&app.diagnostic);return 1;}
 #ifdef SUNSTONE_A733_RADIO_IRQ

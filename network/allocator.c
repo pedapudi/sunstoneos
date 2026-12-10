@@ -1,9 +1,35 @@
 #include "FreeRTOS.h"
-#include <stddef.h>
+#include "task.h"
+#include "sunstone_net_memory.h"
+#include <stdatomic.h>
 #include <stdint.h>
-/* The pinned kernel heap_4 owns this finite arena. No host heap or ISR allocator. */
-_Alignas(16) uint8_t ucHeap[configTOTAL_HEAP_SIZE];
-/* The network task's large storage (drivers/net/aic8800_netdev.c). The OS image replaces these with the unified ledger
- * (apps/os/large.c); an image without the ledger takes the storage from the heap above. */
-__attribute__((weak)) void *sunstone_net_memory(size_t bytes) { return pvPortMalloc(bytes); }
-__attribute__((weak)) void sunstone_net_memory_release(void *memory) { vPortFree(memory); }
+
+extern uint8_t __device_pool_end[], __uncached_pool_start[];
+static atomic_int prepared;
+
+void *sunstone_net_memory(size_t bytes)
+{
+    int state = atomic_load_explicit(&prepared, memory_order_acquire);
+    if (!state) {
+        taskENTER_CRITICAL();
+        state = atomic_load_explicit(&prepared, memory_order_relaxed);
+        if (!state) {
+            /* The standalone board has no OS ledger. Its write-back device
+             * pool ends on a page boundary below the uncached pool. Everything
+             * between those linker reservations is free write-back RAM. */
+            uintptr_t low = (uintptr_t)__device_pool_end;
+            uintptr_t high = (uintptr_t)__uncached_pool_start;
+            state = -1;
+            if (high > low && !((low | high) & 4095u)) {
+                const HeapRegion_t regions[] = {{__device_pool_end, high - low}, {NULL, 0}};
+                vPortDefineHeapRegions(regions);
+                state = 1;
+            }
+            atomic_store_explicit(&prepared, state, memory_order_release);
+        }
+        taskEXIT_CRITICAL();
+    }
+    return state > 0 ? pvPortMalloc(bytes) : NULL;
+}
+
+void sunstone_net_memory_release(void *memory) { vPortFree(memory); }

@@ -4,14 +4,13 @@
 #include "aic8800_data.h"
 #include "aic8800_supplicant.h"
 #include "sunstone_deadline.h"
+#include "sunstone_net_memory.h"
 #include "task.h"
 #include "a733_radio_profile.h"
 #include <string.h>
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 #endif
-void *sunstone_net_memory(size_t bytes);
-void sunstone_net_memory_release(void *memory);
 /* The network task asks for zeroed memory; the image's allocator may hand out used pages. */
 static void *zeroed(void *ctx,size_t bytes)
 {

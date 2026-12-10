@@ -6,6 +6,7 @@
 #include "application.h"
 #include "sunstone_ssh.h"
 #include "sunstone_net.h"
+#include "sunstone_net_memory.h"
 #include "sunstone_deadline.h"
 #include "a733_smp_placement.h"
 #include "sockring.h"
@@ -18,8 +19,6 @@
 #include <string.h>
 
 uint64_t a733_smp_counter(void);
-void *sunstone_net_memory(size_t bytes);
-void sunstone_net_memory_release(void *memory);
 
 /* Each connection's socket rings, each way: the bandwidth-delay product of 100 Mbit/s at a 40 ms round trip, 500 kB,
  * rounded up. The connection's own output queue is the engine's (struct ssh_config out_bytes). */
