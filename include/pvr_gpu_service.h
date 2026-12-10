@@ -119,6 +119,7 @@ struct pvr_gpu_service_free_list_config {
     unsigned count, minimum_pages;
     uint64_t operation_timeout_us;
     struct pvr_free_list_ops ops;
+    struct pvr_free_list_storage storage;
 };
 
 /* Private platform configuration, copied at init; pointed-to storage stays

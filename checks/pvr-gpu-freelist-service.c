@@ -4,6 +4,8 @@
 #undef kernel_main
 
 static struct pvr_free_list_config list_config;
+static struct pvr_free_list_state list_state;
+static struct pvr_free_list_request list_request;
 static struct pvr_free_list_page list_pages[44];
 static _Alignas(4096) unsigned char list_backing[44][4096];
 static _Alignas(8) unsigned char list_table[44*4], list_record[64];
@@ -183,7 +185,7 @@ void kernel_main(void)
     }
     list_config=(struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST,7,1,100},0x400000000,0xc0200000,28,44,8,25,list_pages};
     config.free_lists=(struct pvr_gpu_service_free_list_config){&list_config,1,25,1000000,
-        {list_allocate,list_publish_page,list_read,list_write,list_publish,list_recover}};
+        {list_allocate,list_publish_page,list_read,list_write,list_publish,list_recover},{&list_state,&list_request}};
     list_config.pages=(void *)config.resources[0].storage.cpu;
     configASSERT(!pvr_gpu_service_init(&service,&config,4,1) && !get(&calls));
     list_config.pages=list_pages;

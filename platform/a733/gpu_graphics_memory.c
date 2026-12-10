@@ -10,6 +10,17 @@ static struct a733_gpu_graphics_memory *graphics_owner;
 #define GPU_BASE UINT64_C(0x8004000000)
 #define TABLE_BASE UINT64_C(0x8006000000)
 static size_t rounded(size_t n) { return (n + 4095) & ~(size_t)4095; }
+static size_t pm_pages(uint32_t global) { return (size_t)global + PVR_RENDER_LOCAL_PAGES; }
+static size_t backing_bytes(uint32_t global)
+{
+    size_t pages = pm_pages(global);
+    return pages * 4096 + rounded(pages * sizeof(struct pvr_free_list_page));
+}
+static struct pvr_free_list_page *page_records(const struct a733_gpu_graphics_memory *s, unsigned list)
+{
+    uintptr_t base = s->backing_extent.cpu + pm_pages(s->profile.render.global_maximum_pages) * 4096;
+    return (struct pvr_free_list_page *)base + (list ? PVR_RENDER_LOCAL_PAGES : 0);
+}
 static int mapped(uintptr_t cpu, size_t bytes, unsigned attr)
 { return a733_gpu_identity_mapped(cpu, bytes, attr, 1); }
 static int private_image(uintptr_t cpu, size_t bytes, uintptr_t pool_start, int write)
@@ -198,7 +209,8 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
 {
     if (!live(s) || s->phase != A733_GPU_GRAPHICS_BOUND || !c || service != s->service ||
         c->graphics != s || c->compute != &s->compute->compute || c->free_lists.count != 2 ||
-        c->free_lists.lists != s->lists || c->free_lists.minimum_pages != PVR_RENDER_LOCAL_PAGES ||
+        c->free_lists.lists != s->lists || c->free_lists.storage.lists != s->list_states ||
+        c->free_lists.storage.requests != s->list_requests || c->free_lists.minimum_pages != PVR_RENDER_LOCAL_PAGES ||
         c->free_lists.operation_timeout_us != s->profile.operation_timeout_us || !parents(s) ||
         s->compute->compute.service != service || s->compute->compute.phase != PVR_COMPUTE_SERVICE_BOUND ||
         !a733_gpu_compute_reserved_admitted(s->compute, s->firmware, s->service) ||
@@ -226,7 +238,7 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
     struct pvr_render_requirements r;
     if (s->fixed_clear>1 || s->draw>PVR_RENDER_BATCH_PROFILE || (s->draw && !s->fixed_clear) ||
         !pvr_render_target_require(&s->profile.render, &r) || memcmp(&r, &s->render, sizeof(r)) ||
-        s->backing_extent.bytes != ((size_t)s->profile.render.global_maximum_pages + 28) * 4096 ||
+        s->backing_extent.bytes != backing_bytes(s->profile.render.global_maximum_pages) ||
         s->payload_extent.bytes != r.payload_bytes + extra_payload(s) ||
         s->shared_extent.bytes != 8192 + rounded(s->profile.render.global_maximum_pages * 4u) +
             (s->fixed_clear ? 12288u : 0u) ||
@@ -250,7 +262,7 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
             TABLE_BASE + i * 4096u, FW_BASE + i * 64u,
             i ? s->profile.initial_pages : 28, maximum,
             i ? s->profile.grow_pages : 0, i ? s->profile.threshold : 0,
-            i ? s->global_pages : s->local_pages};
+            page_records(s,i)};
         struct pvr_gpu_mapping map = {f.gpu_address, s->shared_extent.physical + 4096 + i * 4096u,
             rounded(maximum * 4u), 12, PVR_GPU_VM_FW_PROTECT | PVR_GPU_VM_SLC_BYPASS};
         const struct pvr_free_list_config *actual = s->lists + i;
@@ -338,10 +350,11 @@ static int prepare(struct a733_gpu_graphics_memory *s,
             !a733_extents_disjoint_prechecked((uintptr_t)p[i], n[i], (uintptr_t)g->nc_pool, sizeof(*g->nc_pool))) return 0;
     struct device_memory_lease first; struct device_memory_extent extent;
     if (!device_memory_acquire(g->wb_pool, owner,
-        ((size_t)profile->render.global_maximum_pages + 28) * 4096, &first, &extent)) return 0;
+        backing_bytes(profile->render.global_maximum_pages), &first, &extent)) return 0;
     graphics_owner = s; s->self = (uintptr_t)s; s->firmware = g; s->compute = compute; s->service = service;
     s->owner = owner; s->profile = *profile; s->fixed_clear = fixed_clear; s->draw=draw;s->render = r; s->backing_lease = first; s->backing_extent = extent;
     s->phase = A733_GPU_GRAPHICS_ACQUIRED;
+    memset(page_records(s,0), 0, pm_pages(profile->render.global_maximum_pages) * sizeof(struct pvr_free_list_page));
     device_memory_lookup(g->wb_pool, first)->state = DEVICE_MEMORY_DEVICE;
     if (!acquire(g->wb_pool, owner, r.payload_bytes + extra_payload(s), &s->payload_lease, &s->payload_extent, draw<2) ||
         !acquire(g->nc_pool, owner, 8192 + rounded(profile->render.global_maximum_pages * 4u) + (fixed_clear ? 12288u : 0u),
@@ -359,7 +372,7 @@ static int prepare(struct a733_gpu_graphics_memory *s,
         s->lists[i] = (struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST, i + 1, owner, i + 1},
             TABLE_BASE + i * 4096u, FW_BASE + i * 64u,
             i ? profile->initial_pages : 28, maximum, i ? profile->grow_pages : 0,
-            i ? profile->threshold : 0, i ? s->global_pages : s->local_pages};
+            i ? profile->threshold : 0, page_records(s,i)};
         s->maps[PVR_RENDER_REGIONS + i + fixed_clear] = (struct pvr_gpu_mapping){TABLE_BASE + i * 4096u,
             s->shared_extent.physical + 4096 + i * 4096u, rounded(maximum * 4u), 12,
             PVR_GPU_VM_FW_PROTECT | PVR_GPU_VM_SLC_BYPASS};
@@ -445,7 +458,8 @@ static int prepare(struct a733_gpu_graphics_memory *s,
     struct pvr_mips_boot boot;
     if (!pvr_mips_prepare(g->config.firmware, g->config.firmware_bytes, g->config.firmware_buffers,
                           objects, objects_count, &boot)) return construction_failed(s);
-    g->config.free_lists = (struct pvr_gpu_service_free_list_config){s->lists, 2, 28, profile->operation_timeout_us, operations};
+    g->config.free_lists = (struct pvr_gpu_service_free_list_config){s->lists, 2, 28, profile->operation_timeout_us, operations,
+        {s->list_states, s->list_requests}};
     g->config.context = s; g->config.graphics = s; s->phase = A733_GPU_GRAPHICS_BOUND;
     if (!a733_gpu_graphics_memory_validate(s, &g->config, service)) return construction_failed(s);
     return 1;

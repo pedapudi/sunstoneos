@@ -57,10 +57,12 @@ static void compare(uint32_t width, uint32_t height, uint32_t maximum)
 }
 int main(void)
 {
-    compare(1, 1, 28); compare(64, 64, 32); compare(3840, 2160, 16384); compare(8192, 8192, 16384);
+    compare(1, 1, 28); compare(64, 64, 32); compare(3840, 2160, 16384); compare(8192, 8192, 524288);
     struct pvr_render_requirements untouched, old;
     memset(&untouched, 0xa5, sizeof(untouched)); old = untouched;
     struct pvr_render_profile invalid = {8193, 1, 28};
     assert(!pvr_render_target_require(&invalid, &untouched) && !memcmp(&old, &untouched, sizeof(old)));
+    invalid=(struct pvr_render_profile){64,64,524292};
+    assert(!pvr_render_target_require(&invalid,&untouched) && !memcmp(&old,&untouched,sizeof(old)));
     puts("PASS render target: pinned common/HWRT initializers, Mesa geometry sizing and bounded refusal");
 }

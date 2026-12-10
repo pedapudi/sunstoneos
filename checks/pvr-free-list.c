@@ -5,6 +5,9 @@
 #include <string.h>
 
 static struct pvr_free_lists manager;
+static struct pvr_free_list_state states[2];
+static struct pvr_free_list_request requests[2];
+static const struct pvr_free_list_storage storage={states,requests};
 static struct pvr_gpu_events events;
 static struct pvr_ccb queue;
 static struct pvr_free_list_page pages[2][44];
@@ -77,7 +80,7 @@ static void setup(void)
     const struct pvr_ccb_ops qops={qr,qw,qb,qkick};assert(pvr_ccb_init(&queue,&qops,&manager,7)==PVR_CCB_OK);
     configs[0]=(struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST,0,1,100},0x400000000,0xc0200000,28,44,8,25,pages[0]};
     configs[1]=(struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST,1,2,101},0x500000000,0xc0201000,28,36,8,100,pages[1]};
-    assert(pvr_free_lists_init(&manager,configs,2,25,&ops,&manager,&queue,0,100000));
+    assert(pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
 }
 static enum pvr_free_list_result tick(void)
 {
@@ -132,19 +135,71 @@ static void retained(void)
     assert(pvr_free_lists_poll(&manager,++time_now)==PVR_FREE_LIST_FAULT);
     assert(calls==count && allocated==leases);
 }
+enum { declared_lists=65, large_maximum=16388, initial=4 };
+static struct pvr_free_list_config many_configs[declared_lists];
+static unsigned char *large_backing;
+static int many_allocate(void *ctx,uint64_t epoch,uint64_t owner,uint64_t token,unsigned slot,struct pvr_free_list_page *out)
+{
+    assert(ctx==&manager && epoch==7 && owner==1 && token>=1 && token<=declared_lists && slot<initial);
+    size_t index=(token-1)*initial+slot;
+    *out=(struct pvr_free_list_page){large_backing+index*4096,0x10000000+index*4096,index+1};
+    return 1;
+}
+static uint32_t last_table[large_maximum];
+static int many_write(void *ctx,uint64_t token,enum pvr_free_list_memory kind,uint32_t off,const void *data,size_t bytes)
+{
+    assert(ctx==&manager && token>=1 && token<=declared_lists);
+    if(kind==PVR_FREE_LIST_TABLE) {
+        assert(off+bytes<=many_configs[token-1].maximum_pages*4);
+        if(token==declared_lists) memcpy((unsigned char *)last_table+off,data,bytes);
+    } else assert(off+bytes<=64);
+    return 1;
+}
+static void capacity(void)
+{
+    setup();
+    struct pvr_free_list_state *list_states=calloc(declared_lists,sizeof(*list_states));
+    struct pvr_free_list_request *slots=calloc(declared_lists,sizeof(*slots));
+    struct pvr_free_list_storage room={list_states,slots};
+    large_backing=aligned_alloc(4096,declared_lists*initial*4096);
+    assert(list_states && slots && large_backing);
+    for(unsigned i=0;i<declared_lists;++i) {
+        unsigned maximum=i+1==declared_lists ? large_maximum : initial;
+        many_configs[i]=(struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST,i,1,i+1},
+            0x400000000ull+i*4096,0xc0200000+i*64,initial,maximum,
+            maximum==initial?0:initial,0,calloc(maximum,sizeof(struct pvr_free_list_page))};
+        assert(many_configs[i].pages);
+    }
+    memset(&manager,0,sizeof(manager));
+    struct pvr_free_list_ops many_ops=ops; many_ops.allocate=many_allocate; many_ops.write=many_write;
+    assert(pvr_free_lists_init(&manager,many_configs,declared_lists,room,initial,&many_ops,&manager,&queue,0,100000));
+    assert(pvr_ccb_start(&queue,1)==PVR_CCB_OK);time_now=1;finish();
+    assert(last_table[large_maximum-1]==(0x10000000>>12)+declared_lists*initial-1);
+    const struct pvr_gpu_event_handlers handlers={.grow=pvr_free_lists_event};
+    assert(pvr_gpu_events_init(&events,queue.epoch,NULL,0,&handlers,&manager));
+    events.lookup_free_list=pvr_free_list_lookup;
+    for(unsigned i=0;i<declared_lists;++i) {
+        unsigned char cmd[88]={0};leput(cmd,PVR_CCB_MAGIC|103u,4);leput(cmd+8,i,4);
+        assert(pvr_gpu_events_dispatch(&events,queue.epoch,cmd,sizeof(cmd)));
+        assert(manager.requests[i].lists[0]==i);
+    }
+    assert(manager.request_count==declared_lists);
+    for(unsigned i=0;i<declared_lists;++i) free(many_configs[i].pages);
+    free(slots); free(list_states); free(large_backing);
+}
 static void validation_cases(void)
 {
     setup();memset(&manager,0,sizeof(manager));
     configs[1].gpu_address=configs[0].gpu_address+16;
     unsigned before=calls;
-    assert(!pvr_free_lists_init(&manager,configs,2,25,&ops,&manager,&queue,0,100000));
+    assert(!pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
     assert(!manager.phase && !manager.count && calls==before && !allocated);
     setup();assert(pvr_ccb_start(&queue,10)==PVR_CCB_OK);time_now=10;before=calls;
     assert(pvr_free_lists_poll(&manager,9)==PVR_FREE_LIST_FAULT);
     assert(manager.error==PVR_FREE_LIST_CLOCK && calls==before && !allocated);retained();
     setup();memset(&manager,0,sizeof(manager));
     configs[0].grow_pages=28;configs[0].threshold=100;
-    assert(pvr_free_lists_init(&manager,configs,2,25,&ops,&manager,&queue,0,100000));
+    assert(pvr_free_lists_init(&manager,configs,2,storage,25,&ops,&manager,&queue,0,100000));
     activate();
     struct pvr_free_list ref={.max_pages=44,.initial_num_pages=28,.grow_pages=28,
         .grow_threshold=100,.fw_id=0,.free_list_gpu_addr=configs[0].gpu_address};
@@ -157,6 +212,7 @@ int main(int argc,char **argv)
 {
     if(argc==2 && !strcmp(argv[1],"validation")) {validation_cases();return 0;}
     assert(argc==1);
+    capacity();
 
     setup();activate();assert(allocated==56 && published_pages==56);
     for(unsigned i=0;i<2;++i) {
