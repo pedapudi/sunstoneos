@@ -75,6 +75,16 @@ An application consists of several tasks:
   application's address space through its task tag (`os_space_inherit` in
   [include/os_space.h](../include/os_space.h)).
 
+**Every task has its own `thread_local` variables.** C11 `thread_local`
+(`_Thread_local`) works in every task, at EL0 and at EL1. When the kernel
+creates a task, it copies the image's thread-local template (the `.tdata` and
+`.tbss` sections of the whole image) to the top of the task's stack and points
+the task's `TPIDR_EL0` at it, as the AArch64 TLS ABI lays it out. The block
+therefore uses stack bytes: a task's stack must hold its own frames plus the
+image's thread-local size, rounded up to the larger of 16 and the template's
+alignment, plus 16. An image with no `thread_local` variable spends none. A task
+may also write `TPIDR_EL0` itself; the kernel keeps the value across switches.
+
 Several OS facilities belong to the main task alone:
 
 - **Supervision.** Only the main task's `ss_progress` calls count. Once the main
@@ -202,7 +212,9 @@ The session facts the application relies on:
 - **Outputs** are written by the application and read by the host after a
   returning run. Working memory is not declared: the application takes it with
   `ss_memory_acquire` while it runs ([include/sunstone_app.h](../include/sunstone_app.h)),
-  with GPU access bits for memory a GPU queue leases. The C and C++ heap grows
+  with GPU access bits for memory a GPU address space maps, and
+  `SS_MEMORY_UNCACHED` for memory the CPU and the GPU both write. Memory a GPU
+  queue leases stays until the session ends. The C and C++ heap grows
   from the memory ledger beyond the 1 MiB the image links
   ([application memory layout](designs/application-memory-layout.md)), so
   `malloc` and `new` fail only when the memory is used up.

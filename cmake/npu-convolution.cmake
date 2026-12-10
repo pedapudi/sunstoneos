@@ -44,3 +44,9 @@ if(NPU_CONVOLUTION_FIXTURES)
   set_target_properties(npu-convolution-model PROPERTIES SUFFIX ".elf"
     LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
 endif()
+# The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+foreach(target IN ITEMS npu-convolution-model)
+  if(TARGET ${target})
+    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
+  endif()
+endforeach()
