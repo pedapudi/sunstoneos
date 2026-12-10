@@ -63,6 +63,9 @@ void storage_write_init(void);
 #define SYNC_EVERY (8 * MIB)
 #endif
 #define MAX_FLUSHES 4096u
+/* The longest gap between progress calls that supervision allows. The session builder (tools/storage_session.py) reads it: the owner's wait
+ * is declared blocked up to its bound, and the supervisor finds the application stale one window later. */
+#define PROGRESS_WINDOW_US UINT64_C(2000000)
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
 /* The long modes stop with time left to sync, close, unmount and report: CLOSE_RESERVE_US before the session's own deadline
@@ -500,7 +503,7 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
 void storage_write_init(void)
 {
     ss_main_task(2, 65536, SS_CORE(6));
-    ss_progress_window(2000000);
+    ss_progress_window(PROGRESS_WINDOW_US);
 }
 void storage_write_main(const struct ss_grant *grant)
 {
