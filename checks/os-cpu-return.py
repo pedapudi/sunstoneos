@@ -138,6 +138,25 @@ class Model(prior.Model):
                 matches = [s for s in symbols if s.name == name]
                 assert len(matches) == 1, ('ambiguous local native hook', name)
                 self.local[name] = matches[0]['st_value']
+            stacks, = elf.get_section_by_name('.symtab').get_symbol_by_name('a733_cpu_el1_stacks')
+            self.el1_stack_bytes = stacks['st_size'] // 8
+        self.el1_stack_tops = [self.s['a733_cpu_el1_stacks'] + (c + 1) * self.el1_stack_bytes for c in range(8)]
+        self.el1_stack_used = [0] * 8
+        if 'os_el1_stack_used_bytes' in self.s:
+            # Emulate the guarded EL1 aliases in include/os_memory_tables.h.
+            page = 4096
+            stride = self.el1_stack_bytes + page
+            end = 0x7a000000 - 2 * page
+            mark = struct.pack('<Q', 0xa733e11ed15c0ffe)
+            for core in range(8):
+                top = end - (7 - core) * stride
+                base = top - self.el1_stack_bytes
+                self.uc.mem_map(base, self.el1_stack_bytes)
+                self.uc.mem_write(base, mark * (self.el1_stack_bytes // len(mark)))
+                used = 256 + 16 * core
+                self.put64(top - used, 0)
+                self.el1_stack_tops[core] = top
+                self.el1_stack_used[core] = used
         self.pool_deadline = False
         # The ranges that the OS publishes for the terminal to clean (apps/os/device-ranges.h): two pages, the first with a range in
         # level-1 slot 1 and one in upper memory, the second with one range from another gigabyte, so that the walk crosses a page.
@@ -265,7 +284,7 @@ class Model(prior.Model):
             if c:
                 self.put32(0x07052008 + c * 0x1000, 8)
             self.uc.reg_write(prior.fault.REGS[0], c)
-            self.uc.reg_write(UC_ARM64_REG_SP, self.s['a733_cpu_el1_stacks'] + (c + 1) * 32768)
+            self.uc.reg_write(UC_ARM64_REG_SP, self.el1_stack_tops[c])
             self.uc.reg_write(UC_ARM64_REG_PC, self.s['a733_qualification_terminal_el0'])
             contexts.append(self.uc.context_save())
         return contexts
@@ -395,6 +414,8 @@ def main():
             # sweep, in the image RAM and report words that the runner copies out.
             for core in range(8):
                 assert model.u64(model.report + 688 + core * 1024 + 56) > 0, core
+                # The high-water mark occupies padding in the fixed report.
+                assert model.u64(model.report + 688 + core * 1024 + 776) == model.el1_stack_used[core], core
             walk = image.symbols['os_cpu_return_walk']
             for core in range(8):
                 start, end = model.u64(walk + 16 * core), model.u64(walk + 16 * core + 8)
