@@ -1,0 +1,881 @@
+/* The network task (net.h): receive demultiplexing, frame building, the choice of the next frame, UDP sockets and
+ * the kernel's side of the shared socket rings. */
+#include "net_internal.h"
+
+#include <string.h>
+
+#define ETH 14
+#define IP 20
+#define UDP 8
+#define DEFAULT_RING (1u << 20)
+#define ST_APP_FAULT 100u       /* Status error code: the application's index was impossible (sockring.h rule 2). */
+
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
+static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static void wr16(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 8), p[1] = (uint8_t)v; }
+static void wr32(uint8_t *p, uint32_t v) { wr16(p, v >> 16), wr16(p + 2, v); }
+
+void net_params_default(struct net_params *p)
+{
+    stcp_params_default(&p->tcp);
+    p->quantum = 1514;
+    /* lwIP's frames are ARP, DHCP, DNS and ICMP: 64 KiB holds 43 full-size ICMP replies, a ping flood's worth, which
+     * is dropped and counted beyond that (design 3.5 step 2). */
+    p->control_ring = 64 << 10;
+}
+
+static void *nalloc(struct net *n, size_t b) { return n->env.alloc(n->env.ctx, b); }
+static void nfree(struct net *n, void *p, size_t b)
+{
+    if (p)
+        n->env.release(n->env.ctx, p, b);
+}
+static void *shalloc(struct net *n, size_t b)
+{
+    return n->env.shared_alloc ? n->env.shared_alloc(n->env.ctx, b) : nalloc(n, b);
+}
+static void shfree(struct net *n, void *p, size_t b)
+{
+    if (!p)
+        return;
+    if (n->env.shared_release)
+        n->env.shared_release(n->env.ctx, p, b);
+    else
+        nfree(n, p, b);
+}
+
+/* Scheduling (design 3.5 step 1): strict priority between levels, then deficit round robin in each, with flows
+ * that were idle served first, as RFC 8290 4.2 does with its new and old lists. */
+
+static void fl_push(struct flist *l, struct net_sock *s)
+{
+    s->flow_next = NULL;
+    if (l->tail)
+        l->tail->flow_next = s;
+    else
+        l->head = s;
+    l->tail = s;
+}
+
+static bool fl_remove(struct flist *l, struct net_sock *s)
+{
+    struct net_sock *prev = NULL;
+    for (struct net_sock *x = l->head; x; prev = x, x = x->flow_next)
+        if (x == s) {
+            if (prev)
+                prev->flow_next = s->flow_next;
+            else
+                l->head = s->flow_next;
+            if (l->tail == s)
+                l->tail = prev;
+            return true;
+        }
+    return false;
+}
+
+static void flow_remove(struct net_sock *s)
+{
+    struct net *n = s->net;
+    if (s->list == FL_NEW)
+        fl_remove(&n->fresh[s->prio], s);
+    else if (s->list == FL_OLD)
+        fl_remove(&n->old[s->prio], s);
+    else if (s->list == FL_PARKED) {
+        struct flist l = {n->parked, NULL};
+        fl_remove(&l, s);
+        n->parked = l.head;
+    }
+    s->list = FL_NONE;
+}
+
+static void flow_activate(struct net_sock *s)
+{
+    if (s->list == FL_NEW || s->list == FL_OLD)
+        return;
+    flow_remove(s);
+    s->deficit = (int32_t)s->net->p.quantum;
+    s->list = FL_NEW;
+    fl_push(&s->net->fresh[s->prio], s);
+}
+
+void net_arp_changed(struct net *n)
+{
+    while (n->parked) {
+        struct net_sock *s = n->parked;
+        n->parked = s->flow_next;
+        s->list = FL_NONE;
+        flow_activate(s);
+    }
+}
+
+/* Socket bookkeeping. */
+
+static void poll_add(struct net_sock *s)
+{
+    if (s->polled || !s->mapped || s->faulted)
+        return;
+    s->polled = true;
+    s->poll_next = s->net->polled;
+    s->net->polled = s;
+}
+
+static void mark_dirty(struct net_sock *s)
+{
+    if (s->dirty || !s->mapped)
+        return;
+    s->dirty = true;
+    s->dirty_next = s->net->dirty;
+    s->net->dirty = s;
+}
+
+/* A socket is freed at the end of the pass, once no list the pass walks can hold it. */
+static void bury(struct net_sock *s)
+{
+    flow_remove(s);
+    s->kind = SK_CONTROL; /* Inert from here: the walks below skip it. */
+    s->grave_next = s->net->graves;
+    s->net->graves = s;
+}
+
+static struct net_sock *sock_new(struct net *n, enum sock_kind kind)
+{
+    struct net_sock *s = nalloc(n, sizeof *s);
+    if (s) {
+        s->net = n;
+        s->kind = kind;
+        s->all_next = n->all;
+        if (n->all)
+            n->all->all_prev = s;
+        n->all = s;
+    }
+    return s;
+}
+
+static void sock_free(struct net_sock *s)
+{
+    struct net *n = s->net;
+    if (s->all_prev)
+        s->all_prev->all_next = s->all_next;
+    else
+        n->all = s->all_next;
+    if (s->all_next)
+        s->all_next->all_prev = s->all_prev;
+    if (s->pcb)
+        net_lwip_udp_unbind(s->pcb);
+    shfree(n, s->sh, sizeof *s->sh);
+    shfree(n, s->block, s->ring_bytes);
+    nfree(n, s, sizeof *s);
+}
+
+/* Give the application a shared page for s, over the rings tx and rx. */
+static bool sock_map(struct net_sock *s, uint8_t *tx, uint32_t tx_size, uint8_t *rx, uint32_t rx_size)
+{
+    s->sh = shalloc(s->net, sizeof *s->sh);
+    if (!s->sh)
+        return false;
+    ss_kernel_init(&s->k, s->sh, tx, tx_size, rx, rx_size);
+    s->mapped = true;
+    poll_add(s);
+    mark_dirty(s);
+    return true;
+}
+
+/* TCP's callbacks. */
+
+static void tcp_pending(void *ctx, struct stcp_conn *c)
+{
+    struct net *n = ctx;
+    struct net_sock *s = stcp_context(c);
+    if (!s) {
+        /* A connection a listener created, which sends its SYN-ACK before it is accepted. */
+        s = sock_new(n, SK_TCP);
+        if (!s)
+            return;
+        s->c = c;
+        stcp_set_context(c, s);
+    }
+    flow_activate(s);
+}
+
+static void tcp_event(void *ctx, struct stcp_conn *c, unsigned events)
+{
+    struct net *n = ctx;
+    struct net_sock *s = stcp_context(c);
+    if (events & STCP_EV_ACCEPT)
+        n->accept_waiting = true;
+    if (!s)
+        return;
+    if (events & STCP_EV_CONNECTED)
+        poll_add(s); /* Data the application wrote before the handshake can now be given to TCP. */
+    if (events & STCP_EV_FREE) {
+        s->c = NULL;
+        s->freed_conn = true;
+        flow_remove(s); /* Safe while the scheduler serves s: it removes s from its list again, which is a no-op. */
+        if (!s->mapped || s->app_closed)
+            bury(s);
+    }
+    mark_dirty(s);
+}
+
+static void *tcp_alloc(void *ctx, size_t b) { return nalloc(ctx, b); }
+static void tcp_release(void *ctx, void *p, size_t b) { nfree(ctx, p, b); }
+static void *tcp_ring_alloc(void *ctx, size_t b) { return shalloc(ctx, b); }
+static void tcp_ring_release(void *ctx, void *p, size_t b) { shfree(ctx, p, b); }
+
+struct net *net_create(const struct net_env *env, struct net_dev *dev, const struct net_params *params)
+{
+    struct net *n = env->alloc(env->ctx, sizeof *n);
+    if (!n)
+        return NULL;
+    n->env = *env;
+    if (params)
+        n->p = *params;
+    else
+        net_params_default(&n->p);
+    n->dev = dev;
+    n->control.net = n;
+    n->control.kind = SK_CONTROL;
+    n->control.prio = PRIORITIES - 1; /* ARP, DHCP and resets: other flows depend on them, and they are small. */
+    n->control_ring = nalloc(n, n->p.control_ring);
+    struct stcp_env te = {.alloc = tcp_alloc, .release = tcp_release, .event = tcp_event, .pending = tcp_pending,
+                          .ring_alloc = tcp_ring_alloc, .ring_release = tcp_ring_release, .ctx = n};
+    memcpy(te.secret, env->secret, sizeof te.secret);
+    n->tcp = stcp_stack_create(&te, &n->p.tcp);
+    if (!n->tcp || !n->control_ring) {
+        if (n->tcp)
+            stcp_stack_destroy(n->tcp);
+        nfree(n, n->control_ring, n->p.control_ring);
+        env->release(env->ctx, n, sizeof *n);
+        return NULL;
+    }
+    n->next_port = (uint16_t)(49152 + ((env->secret[0] | env->secret[1] << 8) % 16384));
+    net_lwip_init(n);
+    return n;
+}
+
+void net_destroy(struct net *n)
+{
+    stcp_stack_destroy(n->tcp); /* Frees the listeners, and reports each connection freed to tcp_event. */
+    while (n->all)
+        sock_free(n->all);
+    net_lwip_fini(n);
+    nfree(n, n->control_ring, n->p.control_ring);
+    n->env.release(n->env.ctx, n, sizeof *n);
+}
+
+void net_set_address(struct net *n, uint32_t addr, uint32_t mask, uint32_t gateway)
+{
+    net_lwip_static(n, addr, mask, gateway);
+}
+
+void net_dhcp_start(struct net *n, uint64_t now)
+{
+    n->now = now;
+    net_lwip_dhcp(n);
+}
+
+uint32_t net_address(const struct net *n) { return n->addr; }
+
+void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
+{
+    n->addr = addr;
+    n->mask = mask;
+    n->gw = gw;
+}
+
+void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx, uint64_t now)
+{
+    n->now = now;
+    net_lwip_resolve(n, name, done, ctx);
+}
+
+void net_stats(const struct net *n, struct net_stats *out) { *out = n->stats; }
+
+/* Frames. */
+
+static void ip_header(struct net *n, uint8_t *f, const uint8_t mac[6], uint32_t src, uint32_t dst, uint8_t proto,
+                      size_t payload)
+{
+    memcpy(f, mac, 6);
+    memcpy(f + 6, n->dev->mac, 6);
+    f[12] = 0x08, f[13] = 0x00;
+    uint8_t *ip = f + ETH;
+    memset(ip, 0, IP);
+    ip[0] = 0x45;
+    wr16(ip + 2, (uint32_t)(IP + payload));
+    wr16(ip + 4, n->ip_id++);
+    if (proto == 6)
+        ip[6] = 0x40; /* Don't fragment: TCP sizes its segments to the path (RFC 9293 3.7.2). */
+    ip[8] = 64;
+    ip[9] = proto;
+    wr32(ip + 12, src);
+    wr32(ip + 16, dst);
+    wr16(ip + 10, stcp_csum_fold(stcp_csum_add(0, ip, IP)));
+}
+
+/* The application asked for something impossible: the socket ends in error. */
+static void sock_fault(struct net_sock *s)
+{
+    s->faulted = true;
+    s->k.status |= SS_ST_ERROR | ST_APP_FAULT << SS_ST_ERROR_SHIFT;
+    if (s->c)
+        stcp_abort(s->c);
+    s->k.tx_seen = s->k.tx_cons; /* Nothing more is taken from the TX ring. */
+    mark_dirty(s);
+}
+
+/* The next UDP datagram of s, or 0 when its ring holds none; -1 when it waits for ARP. */
+static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
+{
+    struct ss_kernel *k = &s->k;
+    while (k->tx_seen - k->tx_cons >= SS_RECORD_HEADER) {
+        uint8_t h[SS_RECORD_HEADER];
+        ss_ring_read(k->tx, k->tx_size, k->tx_cons, h, sizeof h);
+        size_t len = (size_t)(h[0] | h[1] << 8);
+        uint16_t port = (uint16_t)(h[2] | h[3] << 8);
+        uint32_t addr = (uint32_t)h[4] | (uint32_t)h[5] << 8 | (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;
+        if (len + SS_RECORD_HEADER > k->tx_seen - k->tx_cons) {
+            sock_fault(s); /* A record longer than what the application published. */
+            return 0;
+        }
+        if (!addr)
+            addr = s->raddr, port = s->rport;
+        uint8_t mac[6];
+        int hop = addr && port && len + IP + UDP <= n->dev->mtu ? net_lwip_next_hop(n, addr, mac) : -1;
+        if (hop == 0)
+            return -1;
+        if (hop < 0) {
+            n->stats.unroutable++; /* No destination, no route or too long: the datagram is dropped, as by Linux. */
+            k->tx_cons += SS_RECORD_HEADER + len;
+            mark_dirty(s);
+            continue;
+        }
+        uint8_t *u = f + ETH + IP;
+        wr16(u, s->lport);
+        wr16(u + 2, port);
+        wr16(u + 4, (uint32_t)(UDP + len));
+        wr16(u + 6, 0);
+        uint32_t sum = (n->addr >> 16) + (n->addr & 0xffff) + (addr >> 16) + (addr & 0xffff) + 17 + UDP + (uint32_t)len;
+        sum = stcp_csum_add(sum, u, UDP);
+        uint64_t at = k->tx_cons + SS_RECORD_HEADER;
+        size_t pos = (size_t)(at % k->tx_size), first = k->tx_size - pos < len ? k->tx_size - pos : len;
+        sum = stcp_csum_copy(u + UDP, k->tx + pos, first, sum, false);
+        sum = stcp_csum_copy(u + UDP + first, k->tx, len - first, sum, first & 1);
+        uint16_t c = stcp_csum_fold(sum);
+        wr16(u + 6, c ? c : 0xffff); /* RFC 768: a computed zero is sent as all ones. */
+        ip_header(n, f, mac, n->addr, addr, 17, UDP + len);
+        k->tx_cons += SS_RECORD_HEADER + len;
+        mark_dirty(s);
+        return (long)(ETH + IP + UDP + len);
+    }
+    return 0;
+}
+
+static long control_frame(struct net *n, uint8_t *f)
+{
+    uint32_t src, dst;
+    size_t len;
+    while ((len = stcp_output_reset(n->tcp, f + ETH + IP, n->dev->mtu - IP, &src, &dst))) {
+        uint8_t mac[6];
+        if (net_lwip_next_hop(n, dst, mac) == 1) {
+            ip_header(n, f, mac, src, dst, 6, len);
+            return (long)(ETH + IP + len);
+        }
+        n->stats.unroutable++; /* A reset to an unresolved address is dropped; the peer's next segment asks again. */
+    }
+    if (n->control_head == n->control_tail)
+        return 0;
+    uint8_t h[2];
+    ss_ring_read(n->control_ring, n->p.control_ring, n->control_head, h, 2);
+    len = (size_t)(h[0] | h[1] << 8);
+    ss_ring_read(n->control_ring, n->p.control_ring, n->control_head + 2, f, len);
+    n->control_head += 2 + len;
+    return (long)len;
+}
+
+void net_control_frame(struct net *n, const void *frame, size_t len)
+{
+    if (len > (size_t)n->dev->mtu + ETH || 2 + len > n->p.control_ring - (n->control_tail - n->control_head)) {
+        n->stats.control_dropped++;
+        return;
+    }
+    uint8_t h[2] = {(uint8_t)len, (uint8_t)(len >> 8)};
+    ss_ring_write(n->control_ring, n->p.control_ring, n->control_tail, h, 2);
+    ss_ring_write(n->control_ring, n->p.control_ring, n->control_tail + 2, frame, len);
+    n->control_tail += 2 + len;
+    n->stats.from_lwip++;
+    flow_activate(&n->control);
+}
+
+/* The next frame of flow s into f: its length, 0 when s has nothing to send, -1 when it waits for ARP. */
+static long flow_frame(struct net *n, struct net_sock *s, uint8_t *f, uint64_t now)
+{
+    switch (s->kind) {
+    case SK_CONTROL:
+        return s == &n->control ? control_frame(n, f) : 0;
+    case SK_UDP:
+        return udp_frame(n, s, f);
+    case SK_TCP: {
+        if (!s->c)
+            return 0;
+        uint32_t src, dst;
+        uint8_t mac[6];
+        stcp_addresses(s->c, &src, &dst);
+        int hop = net_lwip_next_hop(n, dst, mac);
+        if (hop <= 0) {
+            n->stats.unroutable += hop < 0;
+            return -1; /* TCP's own retransmissions bring the flow back; each attempt asks ARP again. */
+        }
+        size_t len = stcp_output(s->c, f + ETH + IP, n->dev->mtu - IP, now);
+        if (!len)
+            return 0;
+        ip_header(n, f, mac, src, dst, 6, len);
+        return (long)(ETH + IP + len);
+    }
+    default:
+        return 0;
+    }
+}
+
+/* Fill the device while it has room. */
+static void output(struct net *n, uint64_t now)
+{
+    struct net_dev *d = n->dev;
+    unsigned room = d->ops->tx_room(d->ctx), sent = 0;
+    while (room) {
+        int prio = PRIORITIES - 1;
+        struct flist *from = NULL;
+        for (; prio >= 0 && !from; prio--)
+            from = n->fresh[prio].head ? &n->fresh[prio] : n->old[prio].head ? &n->old[prio] : NULL;
+        if (!from)
+            break;
+        prio++;
+        struct net_sock *s = from->head;
+        if (s->deficit <= 0) {
+            fl_remove(from, s);
+            s->deficit += (int32_t)n->p.quantum;
+            s->list = FL_OLD;
+            fl_push(&n->old[prio], s);
+            continue;
+        }
+        uint8_t *f = d->ops->tx_reserve(d->ctx, (size_t)d->mtu + ETH);
+        if (!f)
+            break;
+        long len = flow_frame(n, s, f, now);
+        if (len > 0) {
+            d->ops->tx_commit(d->ctx, (size_t)len, s->prio);
+            s->deficit -= (int32_t)len;
+            room--, sent++;
+            continue;
+        }
+        fl_remove(from, s);
+        if (len < 0) {
+            s->list = FL_PARKED;
+            s->flow_next = n->parked;
+            n->parked = s;
+            n->stats.arp_waits++;
+        } else if (from == &n->fresh[prio] && !s->freed_conn) {
+            s->list = FL_OLD; /* RFC 8290 4.2: an empty new flow goes to the old list once, so it cannot jump the queue. */
+            fl_push(&n->old[prio], s);
+        } else {
+            s->list = FL_NONE;
+        }
+    }
+    if (sent) {
+        n->stats.tx_frames += sent;
+        d->ops->tx_flush(d->ctx);
+    }
+}
+
+/* Input. */
+
+void net_tcp_input(struct net *n, uint32_t src, uint32_t dst, const uint8_t *seg, size_t len)
+{
+    stcp_input(n->tcp, src, dst, seg, len, n->now);
+}
+
+static struct net_sock *udp_find(struct net *n, uint16_t port)
+{
+    for (struct net_sock *s = n->udp[port % UDP_BUCKETS]; s; s = s->udp_next)
+        if (s->lport == port)
+            return s;
+    return NULL;
+}
+
+bool net_udp_input(struct net *n, uint32_t src, uint32_t dst, const uint8_t *d, size_t len)
+{
+    if (len < UDP || rd16(d + 4) < UDP || rd16(d + 4) > len)
+        return false;
+    uint16_t sport = rd16(d), dport = rd16(d + 2);
+    struct net_sock *s = udp_find(n, dport);
+    if (!s || (s->raddr && (s->raddr != src || s->rport != sport)))
+        return false; /* lwIP's own clients, or ICMP port unreachable from lwIP. */
+    len = rd16(d + 4);
+    size_t plen = len - UDP;
+    struct ss_kernel *k = &s->k;
+    if (SS_RECORD_HEADER + plen > k->rx_size - (k->rx_prod - k->rx_seen)) {
+        n->stats.udp_rx_dropped++; /* The application has not made room: dropped, as a full socket buffer does. */
+        return true;
+    }
+    uint8_t h[SS_RECORD_HEADER] = {(uint8_t)plen, (uint8_t)(plen >> 8), (uint8_t)sport, (uint8_t)(sport >> 8),
+                                   (uint8_t)src, (uint8_t)(src >> 8), (uint8_t)(src >> 16), (uint8_t)(src >> 24)};
+    uint64_t at = k->rx_prod + SS_RECORD_HEADER;
+    size_t pos = (size_t)(at % k->rx_size), first = k->rx_size - pos < plen ? k->rx_size - pos : plen;
+    uint32_t sum = (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + 17 + (uint32_t)len;
+    sum = stcp_csum_add(sum, d, UDP);
+    sum = stcp_csum_copy(k->rx + pos, d + UDP, first, sum, false);
+    sum = stcp_csum_copy(k->rx, d + UDP + first, plen - first, sum, first & 1);
+    if (rd16(d + 6) && stcp_csum_fold(sum) != 0)
+        return true; /* RFC 768: a bad checksum is discarded; 0 means none was sent. */
+    ss_ring_write(k->rx, k->rx_size, k->rx_prod, h, sizeof h);
+    k->rx_prod += SS_RECORD_HEADER + plen;
+    mark_dirty(s);
+    return true;
+}
+
+void net_rx(struct net *n, const uint8_t *f, size_t len, uint64_t now)
+{
+    n->now = now;
+    n->stats.rx_frames++;
+    if (len < ETH)
+        return;
+    uint16_t type = rd16(f + 12);
+    if (type == 0x0800 && len >= ETH + IP) {
+        const uint8_t *ip = f + ETH;
+        size_t ihl = (ip[0] & 15) * 4u, total = rd16(ip + 2);
+        /* The fast path: an unfragmented TCP or UDP packet to this host (design 3.4 step 4). */
+        if (ip[0] >> 4 == 4 && ihl >= IP && total >= ihl && total <= len - ETH && !(rd16(ip + 6) & 0x3fff) &&
+            n->addr && rd32(ip + 16) == n->addr && stcp_csum_fold(stcp_csum_add(0, ip, ihl)) == 0) {
+            if (ip[9] == 6) {
+                stcp_input(n->tcp, rd32(ip + 12), n->addr, ip + ihl, total - ihl, now);
+                return;
+            }
+            if (ip[9] == 17 && net_udp_input(n, rd32(ip + 12), n->addr, ip + ihl, total - ihl))
+                return;
+        }
+    }
+    if (type != 0x0800 && type != 0x0806)
+        return;
+    n->stats.to_lwip++;
+    net_lwip_input(n, f, len);
+    if (type == 0x0806 && n->parked)
+        net_arp_changed(n);
+}
+
+void net_rx_end(struct net *n, uint64_t now)
+{
+    n->now = now;
+    n->stats.rx_batches++;
+}
+
+/* The pass. */
+
+void net_notify(struct net *n, struct net_sock *s)
+{
+    if (atomic_exchange_explicit(&s->notify_queued, true, memory_order_acq_rel))
+        return;
+    struct net_sock *head = atomic_load_explicit(&n->notified, memory_order_relaxed);
+    do
+        atomic_store_explicit(&s->notify_next, head, memory_order_relaxed);
+    while (!atomic_compare_exchange_weak_explicit(&n->notified, &head, s, memory_order_release, memory_order_relaxed));
+    if (n->env.wake_task)
+        n->env.wake_task(n->env.ctx);
+}
+
+/* Apply what the application published on s. */
+static void sock_take(struct net_sock *s)
+{
+    struct ss_kernel *k = &s->k;
+    if (s->faulted)
+        return;
+    if (!ss_kernel_read(k)) {
+        sock_fault(s);
+        return;
+    }
+    if (s->kind == SK_UDP) {
+        if (k->tx_seen != k->tx_cons)
+            flow_activate(s);
+        return;
+    }
+    if (s->kind != SK_TCP || !s->c)
+        return;
+    size_t take = (size_t)(k->tx_seen - s->tx_committed), room = stcp_writable(s->c);
+    if (take > room)
+        take = room;
+    if (take) {
+        stcp_tx_commit(s->c, take);
+        s->tx_committed += take;
+    }
+    if (k->rx_seen != s->rx_given) {
+        stcp_rx_consume(s->c, (size_t)(k->rx_seen - s->rx_given));
+        s->rx_given = k->rx_seen;
+        mark_dirty(s);
+    }
+    if ((k->request_seen & SS_REQ_SHUTDOWN) && !s->shutdown_sent) {
+        s->shutdown_sent = true;
+        stcp_shutdown(s->c);
+    }
+}
+
+static void sock_publish(struct net_sock *s)
+{
+    struct ss_kernel *k = &s->k;
+    if (s->kind == SK_TCP && s->c) {
+        struct stcp_conn *c = s->c;
+        k->tx_cons = s->tx_committed - stcp_tx_used(c);
+        k->rx_prod = s->rx_given + stcp_readable(c);
+        enum stcp_state st = stcp_state(c);
+        if (st >= STCP_ESTABLISHED || st == STCP_CLOSED)
+            k->status |= SS_ST_CONNECTED;
+        if (stcp_peer_fin(c))
+            k->status |= SS_ST_EOF;
+        if (st == STCP_CLOSED && stcp_error(c) != STCP_OK)
+            k->status |= SS_ST_ERROR | (uint32_t)stcp_error(c) << SS_ST_ERROR_SHIFT;
+    } else if (s->kind == SK_TCP && s->freed_conn && !(k->status & (SS_ST_EOF | SS_ST_ERROR))) {
+        k->status |= SS_ST_ERROR | (uint32_t)STCP_ERR_ABORTED << SS_ST_ERROR_SHIFT;
+    }
+    if (ss_kernel_publish(k) && s->net->env.wake_app)
+        s->net->env.wake_app(s->net->env.ctx, s);
+}
+
+static void accept_queued(struct net *n)
+{
+    n->accept_waiting = false;
+    for (struct net_sock *l = n->listeners; l; l = l->udp_next) {
+        struct stcp_conn *c;
+        while ((c = stcp_accept(l->l))) {
+            struct net_sock *s = stcp_context(c);
+            if (!s && !(s = sock_new(n, SK_TCP))) {
+                stcp_abort(c);
+                stcp_release(c);
+                continue;
+            }
+            s->c = c;
+            stcp_set_context(c, s);
+            bool active = s->list != FL_NONE;
+            flow_remove(s);
+            s->prio = l->opts.priority < PRIORITIES ? l->opts.priority : PRIORITIES - 1;
+            if (active)
+                flow_activate(s);
+            uint8_t *tx, *rx;
+            size_t txs, rxs;
+            stcp_rings(c, &tx, &txs, &rx, &rxs);
+            if (!sock_map(s, tx, (uint32_t)txs, rx, (uint32_t)rxs)) {
+                stcp_abort(c);
+                stcp_release(c);
+                continue;
+            }
+            s->acc_next = NULL;
+            if (l->acc_tail)
+                l->acc_tail->acc_next = s;
+            else
+                l->acc_head = s;
+            l->acc_tail = s;
+            l->k.rx_prod++;
+            mark_dirty(l);
+        }
+    }
+}
+
+uint64_t net_pass(struct net *n, uint64_t now)
+{
+    n->now = now;
+    n->stats.passes++;
+    for (struct net_sock *s = atomic_exchange_explicit(&n->notified, NULL, memory_order_acquire), *next; s; s = next) {
+        next = atomic_load_explicit(&s->notify_next, memory_order_relaxed);
+        atomic_store_explicit(&s->notify_queued, false, memory_order_release);
+        ss_kernel_awake(&s->k);
+        poll_add(s);
+    }
+    stcp_timers(n->tcp, now);
+    uint64_t next = net_lwip_timers(n, now);
+    /* Rule 2: each socket woken or still awake is read once in this pass. */
+    struct net_sock *polled = n->polled;
+    n->polled = NULL;
+    for (struct net_sock *s = polled; s; s = s->poll_next)
+        if (s->kind != SK_CONTROL)
+            sock_take(s);
+    if (n->accept_waiting)
+        accept_queued(n);
+    if (stcp_resets_pending(n->tcp))
+        flow_activate(&n->control);
+    output(n, now);
+    while (n->dirty) {
+        struct net_sock *s = n->dirty;
+        n->dirty = s->dirty_next;
+        s->dirty = false;
+        if (s->kind != SK_CONTROL)
+            sock_publish(s);
+    }
+    /* Rule 3: each socket read this pass goes to sleep unless the application published meanwhile. */
+    for (struct net_sock *s = polled, *nx; s; s = nx) {
+        nx = s->poll_next;
+        s->polled = false;
+        if (s->kind != SK_CONTROL && !s->faulted && !ss_kernel_sleep(&s->k))
+            poll_add(s);
+    }
+    /* A buried socket still on a list for the next pass is freed after that pass. */
+    for (struct net_sock **p = &n->graves, *s; (s = *p);) {
+        if (s->polled || s->dirty || atomic_load_explicit(&s->notify_queued, memory_order_acquire)) {
+            p = &s->grave_next;
+            continue;
+        }
+        *p = s->grave_next;
+        sock_free(s);
+    }
+    uint64_t t = stcp_timers(n->tcp, now);
+    if (t < next)
+        next = t;
+    if (n->polled || atomic_load_explicit(&n->notified, memory_order_relaxed))
+        next = now; /* Work found during this pass waits for the next one. */
+    return next;
+}
+
+/* Sockets. */
+
+static uint32_t ring_size(uint32_t asked) { return asked ? asked : DEFAULT_RING; }
+
+struct net_sock *net_tcp_connect(struct net *n, uint32_t addr, uint16_t port, const struct net_sock_opts *o,
+                                 uint64_t now)
+{
+    if (!n->addr)
+        return NULL;
+    struct stcp_open so = {.local_addr = n->addr, .remote_addr = addr, .remote_port = port,
+                           .tx_size = ring_size(o->tx_size), .rx_size = ring_size(o->rx_size), .mtu = n->dev->mtu,
+                           .nodelay = o->nodelay, .keepalive = o->keepalive};
+    struct stcp_conn *c = NULL;
+    for (unsigned tries = 0; !c && tries < 16384; tries++) {
+        so.local_port = n->next_port;
+        n->next_port = n->next_port == 65535 ? 49152 : n->next_port + 1;
+        c = stcp_connect(n->tcp, &so, now);
+    }
+    if (!c)
+        return NULL;
+    struct net_sock *s = stcp_context(c);
+    if (!s && !(s = sock_new(n, SK_TCP))) {
+        stcp_abort(c);
+        stcp_release(c);
+        return NULL;
+    }
+    s->c = c;
+    stcp_set_context(c, s);
+    if (s->list != FL_NONE)
+        flow_remove(s);
+    s->prio = o->priority < PRIORITIES ? o->priority : PRIORITIES - 1;
+    flow_activate(s);
+    uint8_t *tx, *rx;
+    size_t txs, rxs;
+    stcp_rings(c, &tx, &txs, &rx, &rxs);
+    if (!sock_map(s, tx, (uint32_t)txs, rx, (uint32_t)rxs)) {
+        stcp_abort(c);
+        stcp_release(c);
+        return NULL;
+    }
+    return s;
+}
+
+struct net_sock *net_tcp_listen(struct net *n, uint16_t port, const struct net_sock_opts *o, unsigned backlog)
+{
+    struct stcp_open so = {.local_port = port, .tx_size = ring_size(o->tx_size), .rx_size = ring_size(o->rx_size),
+                           .mtu = n->dev->mtu, .nodelay = o->nodelay, .keepalive = o->keepalive};
+    struct net_sock *s = sock_new(n, SK_LISTEN);
+    if (!s)
+        return NULL;
+    s->l = stcp_listen(n->tcp, &so, backlog);
+    s->opts = *o;
+    s->lport = port;
+    if (!s->l || !sock_map(s, NULL, 0, NULL, 0)) {
+        if (s->l)
+            stcp_listener_close(s->l);
+        sock_free(s);
+        return NULL;
+    }
+    s->udp_next = n->listeners;
+    n->listeners = s;
+    return s;
+}
+
+struct net_sock *net_tcp_accept(struct net_sock *l)
+{
+    struct net_sock *s = l->acc_head;
+    if (!s)
+        return NULL;
+    l->acc_head = s->acc_next;
+    if (!l->acc_head)
+        l->acc_tail = NULL;
+    return s;
+}
+
+struct net_sock *net_udp_open(struct net *n, uint16_t port, const struct net_sock_opts *o)
+{
+    struct net_sock *s = sock_new(n, SK_UDP);
+    if (!s)
+        return NULL;
+    uint32_t tx = ring_size(o->tx_size), rx = ring_size(o->rx_size);
+    s->ring_bytes = (size_t)tx + rx;
+    s->block = shalloc(n, s->ring_bytes);
+    if (!s->block || !(s->pcb = net_lwip_udp_bind(&port)) || !sock_map(s, s->block, tx, s->block + tx, rx)) {
+        sock_free(s);
+        return NULL;
+    }
+    s->lport = port;
+    s->prio = o->priority < PRIORITIES ? o->priority : PRIORITIES - 1;
+    s->udp_next = n->udp[port % UDP_BUCKETS];
+    n->udp[port % UDP_BUCKETS] = s;
+    return s;
+}
+
+void net_udp_connect(struct net_sock *s, uint32_t addr, uint16_t port)
+{
+    s->raddr = addr;
+    s->rport = port;
+}
+
+void net_sock_close(struct net_sock *s)
+{
+    struct net *n = s->net;
+    s->app_closed = true;
+    switch (s->kind) {
+    case SK_TCP:
+        if (s->c) {
+            if (!s->shutdown_sent)
+                stcp_shutdown(s->c);
+            s->shutdown_sent = true;
+            stcp_release(s->c); /* TCP sends the rest and its FIN, then frees the connection (tcp_event buries s). */
+        } else {
+            bury(s);
+        }
+        return;
+    case SK_LISTEN:
+        for (struct net_sock **p = &n->listeners; *p; p = &(*p)->udp_next)
+            if (*p == s) {
+                *p = s->udp_next;
+                break;
+            }
+        stcp_listener_close(s->l);
+        for (struct net_sock *a; (a = net_tcp_accept(s));)
+            net_sock_close(a);
+        bury(s);
+        return;
+    case SK_UDP:
+        for (struct net_sock **p = &n->udp[s->lport % UDP_BUCKETS]; *p; p = &(*p)->udp_next)
+            if (*p == s) {
+                *p = s->udp_next;
+                break;
+            }
+        bury(s);
+        return;
+    default:
+        return;
+    }
+}
+
+struct ss_shared *net_sock_shared(struct net_sock *s, uint8_t **tx, uint8_t **rx)
+{
+    *tx = s->k.tx;
+    *rx = s->k.rx;
+    return s->sh;
+}
+
+struct stcp_conn *net_sock_tcp(struct net_sock *s) { return s->c; }
+uint16_t net_sock_port(const struct net_sock *s) { return s->lport; }

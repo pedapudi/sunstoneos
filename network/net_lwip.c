@@ -1,0 +1,358 @@
+/* lwIP below the network task's own transports (design 4 and 3.6).
+ *
+ * lwIP sees every frame the fast path does not take: ARP, ICMP, fragments, broadcasts and lwIP's own DHCP and DNS
+ * traffic. Its frames go to the task's control flow. Two raw PCBs hand reassembled TCP and UDP datagrams back to the
+ * task's transports.
+ *
+ * lwIP's cyclic timers (lwip:core/timeouts.c:77-113) are run as one-shot deadlines. Each counts ticks of a fixed
+ * period, and running it k times in a row has the effect of k periods passing, so a timer whose next action is known
+ * runs when that action is due, and the others catch up on the ticks they missed whenever lwIP is next used:
+ *  - DHCP's fine timer is due when a request times out (request_timeout ticks of 500 ms), and its coarse timer at
+ *    the lease's renewal, rebinding or expiry (ticks of 60 s); both are read from struct dhcp.
+ *  - DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
+ *  - ARP's and reassembly's timers only age entries, so they catch up before lwIP's tables are used, up to their
+ *    longest age (ARP_MAXAGE, IP_REASS_MAXAGE), past which more ticks change nothing; DNS's catches up its cache
+ *    lifetimes the same way, up to DNS_MAX_TTL.
+ * An idle link therefore wakes for nothing but the DHCP lease. */
+#include "net_internal.h"
+
+#include "lwip/dhcp.h"
+#include "lwip/prot/dhcp.h"
+#include "lwip/dns.h"
+#include "lwip/etharp.h"
+#include "lwip/init.h"
+#include "lwip/ip4_frag.h"
+#include "lwip/netif.h"
+#include "lwip/pbuf.h"
+#include "lwip/raw.h"
+#include "lwip/timeouts.h"
+#include "lwip/udp.h"
+#include "netif/ethernet.h"
+
+#include <string.h>
+
+/* lwIP's state is global, so its port is too: one network task per process uses lwIP. */
+static struct net *g_net;
+static struct netif g_netif;
+static struct raw_pcb *g_raw_tcp, *g_raw_udp;
+static uint8_t *g_linear;           /* One reassembled datagram, for the transports. */
+static uint64_t g_rand;
+static unsigned g_dns_pending;
+/* When each ARP entry was last confirmed for the transports, which read it without refreshing it (see next_hop). */
+static struct {
+    uint32_t addr;
+    uint64_t at;
+} g_arp_used[ARP_TABLE_SIZE];
+
+#define LINEAR_MAX 65535u
+#define HEADER 16u                  /* lwIP's mem_free takes no size; it is kept before the block. */
+
+void *net_lwip_malloc(size_t size)
+{
+    uint8_t *p = g_net->env.alloc(g_net->env.ctx, size + HEADER);
+    if (!p)
+        return NULL;
+    memcpy(p, &size, sizeof size);
+    return p + HEADER;
+}
+
+void *net_lwip_calloc(size_t count, size_t size) { return net_lwip_malloc(count * size); } /* alloc zeroes. */
+
+void net_lwip_free(void *q)
+{
+    if (!q)
+        return;
+    uint8_t *p = (uint8_t *)q - HEADER;
+    size_t size;
+    memcpy(&size, p, sizeof size);
+    g_net->env.release(g_net->env.ctx, p, size + HEADER);
+}
+
+void net_lwip_assert(const char *message, const char *file, int line)
+{
+    (void)message, (void)file, (void)line;
+    __builtin_trap();
+}
+
+uint32_t net_lwip_random(void)
+{
+    g_rand ^= g_rand << 13, g_rand ^= g_rand >> 7, g_rand ^= g_rand << 17;
+    return (uint32_t)(g_rand >> 32);
+}
+
+void sys_timeouts_init(void) {}
+
+/* Timers. */
+
+struct cyclic {
+    void (*run)(void);
+    uint32_t period_ms;
+    uint64_t last;
+};
+
+enum { T_REASS, T_ARP, T_DHCP_COARSE, T_DHCP_FINE, T_DNS, T_COUNT };
+static struct cyclic g_timers[T_COUNT] = {
+    [T_REASS] = {ip_reass_tmr, IP_TMR_INTERVAL, 0},
+    [T_ARP] = {etharp_tmr, ARP_TMR_INTERVAL, 0},
+    [T_DHCP_COARSE] = {dhcp_coarse_tmr, DHCP_COARSE_TIMER_MSECS, 0},
+    [T_DHCP_FINE] = {dhcp_fine_tmr, DHCP_FINE_TIMER_MSECS, 0},
+    [T_DNS] = {dns_tmr, DNS_TMR_INTERVAL, 0},
+};
+
+/* Ticks past which more change nothing, for a timer with no action due. */
+static uint64_t useful_ticks(int t)
+{
+    struct dhcp *d = netif_dhcp_data(&g_netif);
+    switch (t) {
+    case T_REASS:
+        return IP_REASS_MAXAGE + 1;
+    case T_ARP:
+        return ARP_MAXAGE + 1;
+    case T_DNS:
+        return g_dns_pending ? UINT64_MAX : DNS_MAX_TTL + 1;
+    case T_DHCP_FINE:
+        return d && d->state != DHCP_STATE_OFF ? d->request_timeout : 0;
+    default:
+        return d && d->state != DHCP_STATE_OFF ? UINT64_MAX : 0;
+    }
+}
+
+static void catch_up(uint64_t now)
+{
+    for (int t = 0; t < T_COUNT; t++) {
+        struct cyclic *c = &g_timers[t];
+        uint64_t period = (uint64_t)c->period_ms * 1000, ticks = (now - c->last) / period;
+        if (!ticks)
+            continue;
+        c->last += ticks * period;
+        uint64_t runs = useful_ticks(t);
+        for (uint64_t k = 0; k < ticks && k < runs; k++)
+            c->run();
+    }
+}
+
+static uint64_t due(int t)
+{
+    struct cyclic *c = &g_timers[t];
+    struct dhcp *d = netif_dhcp_data(&g_netif);
+    uint64_t period = (uint64_t)c->period_ms * 1000, ticks = UINT64_MAX;
+    if (t == T_DHCP_FINE && d && d->state != DHCP_STATE_OFF && d->request_timeout)
+        ticks = d->request_timeout;
+    if (t == T_DHCP_COARSE && d && d->state != DHCP_STATE_OFF) {
+        if (d->t0_timeout && d->t0_timeout > d->lease_used)
+            ticks = (uint64_t)(d->t0_timeout - d->lease_used);
+        if (d->t2_rebind_time && d->t2_rebind_time < ticks)
+            ticks = d->t2_rebind_time;
+        if (d->t1_renew_time && d->t1_renew_time < ticks)
+            ticks = d->t1_renew_time;
+    }
+    if (t == T_DNS && g_dns_pending)
+        ticks = 1;
+    return ticks == UINT64_MAX ? UINT64_MAX : c->last + ticks * period;
+}
+
+uint64_t net_lwip_timers(struct net *n, uint64_t now)
+{
+    (void)n;
+    catch_up(now);
+    uint64_t next = UINT64_MAX;
+    for (int t = 0; t < T_COUNT; t++)
+        if (due(t) < next)
+            next = due(t);
+    return next;
+}
+
+/* The interface. */
+
+static err_t link_output(struct netif *netif, struct pbuf *p)
+{
+    (void)netif;
+    uint8_t frame[1536];
+    if (p->tot_len > sizeof frame) {
+        g_net->stats.control_dropped++;
+        return ERR_OK;
+    }
+    pbuf_copy_partial(p, frame, p->tot_len, 0);
+    net_control_frame(g_net, frame, p->tot_len);
+    return ERR_OK;
+}
+
+static err_t netif_setup(struct netif *netif)
+{
+    netif->name[0] = 's', netif->name[1] = 's';
+    netif->mtu = g_net->dev->mtu;
+    netif->hwaddr_len = 6;
+    memcpy(netif->hwaddr, g_net->dev->mac, 6);
+    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_LINK_UP;
+    netif->output = etharp_output;
+    netif->linkoutput = link_output;
+    return ERR_OK;
+}
+
+static void status_changed(struct netif *netif)
+{
+    net_address_changed(g_net, lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif))),
+                        lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))),
+                        lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))));
+}
+
+/* A datagram lwIP reassembled, or one the fast path left to it, for the task's own TCP or UDP. */
+static u8_t raw_input(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
+{
+    (void)arg, (void)pcb, (void)addr;
+    if (p->tot_len > LINEAR_MAX || p->tot_len < 20)
+        return 0;
+    pbuf_copy_partial(p, g_linear, p->tot_len, 0);
+    size_t ihl = (g_linear[0] & 15) * 4u;
+    uint32_t src = (uint32_t)g_linear[12] << 24 | (uint32_t)g_linear[13] << 16 | (uint32_t)g_linear[14] << 8 | g_linear[15];
+    uint32_t dst = (uint32_t)g_linear[16] << 24 | (uint32_t)g_linear[17] << 16 | (uint32_t)g_linear[18] << 8 | g_linear[19];
+    if (ihl < 20 || ihl > p->tot_len)
+        return 0;
+    if (g_linear[9] == 6)
+        net_tcp_input(g_net, src, dst, g_linear + ihl, p->tot_len - ihl);
+    else if (!net_udp_input(g_net, src, dst, g_linear + ihl, p->tot_len - ihl))
+        return 0; /* For lwIP's own UDP: DHCP, DNS, or ICMP port unreachable. */
+    pbuf_free(p);
+    return 1;
+}
+
+void net_lwip_init(struct net *n)
+{
+    g_net = n;
+    memset(g_arp_used, 0, sizeof g_arp_used);
+    g_dns_pending = 0;
+    memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
+    g_rand |= 1;
+    g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
+    lwip_init();
+    for (int t = 0; t < T_COUNT; t++)
+        g_timers[t].last = n->now;
+    netif_add(&g_netif, NULL, NULL, NULL, NULL, netif_setup, ethernet_input);
+    netif_set_status_callback(&g_netif, status_changed);
+    netif_set_default(&g_netif);
+    netif_set_up(&g_netif);
+    g_raw_tcp = raw_new(IP_PROTO_TCP);
+    raw_recv(g_raw_tcp, raw_input, NULL);
+    g_raw_udp = raw_new(IP_PROTO_UDP);
+    raw_recv(g_raw_udp, raw_input, NULL);
+}
+
+void net_lwip_fini(struct net *n)
+{
+    dhcp_release_and_stop(&g_netif);
+    dhcp_cleanup(&g_netif);
+    raw_remove(g_raw_tcp);
+    raw_remove(g_raw_udp);
+    netif_remove(&g_netif);
+    n->env.release(n->env.ctx, g_linear, LINEAR_MAX);
+    g_net = NULL;
+}
+
+void net_lwip_input(struct net *n, const uint8_t *frame, size_t len)
+{
+    catch_up(n->now);
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_RAM);
+    if (!p)
+        return;
+    pbuf_take(p, frame, (u16_t)len);
+    if (g_netif.input(p, &g_netif) != ERR_OK)
+        pbuf_free(p);
+}
+
+void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
+{
+    (void)n;
+    dhcp_release_and_stop(&g_netif); /* A fixed address replaces a lease. */
+    ip4_addr_t a, m, g;
+    ip4_addr_set_u32(&a, lwip_htonl(addr));
+    ip4_addr_set_u32(&m, lwip_htonl(mask));
+    ip4_addr_set_u32(&g, lwip_htonl(gw));
+    netif_set_addr(&g_netif, &a, &m, &g);
+}
+
+void net_lwip_dhcp(struct net *n)
+{
+    catch_up(n->now);
+    dhcp_start(&g_netif);
+}
+
+int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
+{
+    if (dst == 0xffffffffu || (n->mask && (dst | n->mask) == 0xffffffffu && ((dst ^ n->addr) & n->mask) == 0)) {
+        memset(mac, 0xff, 6);
+        return 1;
+    }
+    uint32_t hop = n->mask && ((dst ^ n->addr) & n->mask) == 0 ? dst : n->gw;
+    if (!hop || !n->addr)
+        return -1;
+    ip4_addr_t a;
+    ip4_addr_set_u32(&a, lwip_htonl(hop));
+    struct eth_addr *eth;
+    const ip4_addr_t *ip;
+    ssize_t i = etharp_find_addr(&g_netif, &a, &eth, &ip);
+    if (i >= 0) {
+        memcpy(mac, eth->addr, 6);
+        /* lwIP's own output asks again before an entry in use expires (lwip:core/ipv4/etharp.c:765-781); a lookup
+         * does not. So the transports ask again ARP_MAXAGE - 15 seconds after their first use of an entry, which
+         * refreshes it before it expires unless lwIP learned it long before that use. */
+        uint64_t again = (uint64_t)(ARP_MAXAGE - 15) * ARP_TMR_INTERVAL * 1000;
+        if (g_arp_used[i].addr != hop) {
+            g_arp_used[i].addr = hop;
+            g_arp_used[i].at = n->now;
+        } else if (n->now - g_arp_used[i].at >= again) {
+            g_arp_used[i].at = n->now;
+            etharp_request(&g_netif, &a);
+        }
+        return 1;
+    }
+    etharp_query(&g_netif, &a, NULL);
+    return 0;
+}
+
+void *net_lwip_udp_bind(uint16_t *port)
+{
+    struct udp_pcb *pcb = udp_new();
+    if (!pcb)
+        return NULL;
+    if (udp_bind(pcb, IP4_ADDR_ANY, *port) != ERR_OK) {
+        udp_remove(pcb);
+        return NULL;
+    }
+    *port = pcb->local_port;
+    return pcb;
+}
+
+void net_lwip_udp_unbind(void *pcb) { udp_remove(pcb); }
+
+struct lookup {
+    void (*done)(void *ctx, uint32_t addr);
+    void *ctx;
+};
+
+static void dns_found(const char *name, const ip_addr_t *addr, void *arg)
+{
+    (void)name;
+    struct lookup *l = arg;
+    g_dns_pending--;
+    l->done(l->ctx, addr ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))) : 0);
+    net_lwip_free(l);
+}
+
+void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx)
+{
+    catch_up(n->now);
+    struct lookup *l = net_lwip_malloc(sizeof *l);
+    if (!l) {
+        done(ctx, 0);
+        return;
+    }
+    *l = (struct lookup){done, ctx};
+    ip_addr_t a;
+    g_dns_pending++;
+    err_t e = dns_gethostbyname(name, &a, dns_found, l);
+    if (e == ERR_INPROGRESS)
+        return;
+    g_dns_pending--;
+    done(ctx, e == ERR_OK ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&a))) : 0);
+    net_lwip_free(l);
+}
