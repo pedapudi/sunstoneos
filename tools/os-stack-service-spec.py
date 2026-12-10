@@ -21,6 +21,11 @@ LARGE_LOAD = 'apps/os/large_load.c'
 LARGE_SD = 'apps/os/large_sd.c'
 SD_OWNER = 'apps/os/sd_owner.c'
 FAT32 = 'drivers/storage/fat32_ro.c'
+PINS = 'drivers/pinctrl/a733_pins.c'
+NATIVE_PINS = 'drivers/pinctrl/a733_pins_native.c'
+CLOCK_LEASES = 'drivers/clock/a733_clock_leases.c'
+NATIVE_USB = 'platform/a733/native_usb.c'
+RTC = 'drivers/rtc/a733_rtc.c'
 
 REGISTRATIONS = {
     'os_quiesce_register': r'\bos_quiesce_register\(\s*&(\w+)\s*\)',
@@ -29,13 +34,23 @@ REGISTRATIONS = {
     'a733_platform_locks_init': r'\ba733_platform_locks_init\([^,]+,\s*(\w+)\s*,',
     'ss_sock_attach': r'\bss_sock_attach\((?:[^,]*,){4}\s*(\w+)\s*,',
     'net_create': r'\bnet_create\(\s*&(\w+)\s*,',
+    'a733_clock_leases_init': r'\ba733_clock_leases_init\([^,]+,\s*(\w+)\s*,',
+    'a733_pins_init_banks': r'\ba733_pins_init_banks\([^,]+,\s*&([\w.>\-]+)\.operations\s*,\s*&\1\s*,',
+    'a733_pins_native_init': r'\ba733_pins_native_init\([^,]+,\s*&(\w+)\s*\)',
+    'a733_native_usb_init': r'\ba733_native_usb_init\([^,]+,[^,]+,\s*(\w+)\s*,',
+    **dict.fromkeys(('a733_rtc_open', 'a733_rtc_open_rc', 'a733_rtc_open_readonly', 'a733_rtc_quiet_alarm'),
+                     r'\ba733_rtc_\w+\([^,]+,\s*&(\w+)\s*,'),
+    'a733_rtc_select_crystal': r'\ba733_rtc_select_crystal\([^,]+,\s*(\w+)\s*,',
+    'a733_rtc_set_time': r'\ba733_rtc_set_time\((?:[^,]+,){3}\s*(\w+)\s*\)',
 }
 
 
-def path_of(root, filename):
+def path_of(root, filename, *, image_build=None):
     path = Path(filename)
     if path.parts[0] == 'src':
         path = Path(*path.parts[1:])
+    elif image_build is not None and path.parts[0] == 'build':
+        return image_build.joinpath(*path.parts[1:])
     return root / path
 
 
@@ -58,7 +73,7 @@ def installed_callbacks(image, root):
             if not constructor:
                 continue
             match = LOCATION.fullmatch(image.location(instruction.address))
-            path = path_of(root, match[1]) if match else None
+            path = path_of(root, match[1], image_build=image.path.parent) if match else None
             if path is not None and path.is_file():
                 if path not in files:
                     files[path] = path.read_text().splitlines()
@@ -70,6 +85,37 @@ def installed_callbacks(image, root):
                         continue
             raise ValueError(f'Unknown registration for {constructor} at {image.site(function.address, instruction.address)}')
     return direct
+
+
+def pin_callbacks(image, root, direct):
+    """Find the operations and locks installed in the native pin controller."""
+    operations = ('enter', 'leave', 'now', 'read', 'write')
+    pin_fields = {}
+    if direct['a733_pins_init_banks']:
+        source = (root / NATIVE_PINS).read_text()
+        match = re.search(r'n->operations\s*=\s*\(struct a733_pins_operations\)\{([^}]+)\}', source)
+        names = [name.strip() for name in match[1].split(',')] if match else []
+        if len(names) != len(operations):
+            raise ValueError('Native pin operations have changed')
+        pin_fields = {rf'->operations\.{field}\s*\(': {label(image, name, Path(NATIVE_PINS))}
+                      for field, name in zip(operations, names)}
+    locks = {field: set() for field in operations[:3]}
+    for path, registration in direct['a733_pins_native_init']:
+        source = path.read_text()
+        match = re.search(rf'\bstruct a733_pins_locks\s+{registration}\s*=\s*\{{([^}}]+)\}}', source)
+        names = [name.strip() for name in match[1].split(',')] if match else []
+        if len(names) != len(locks) + 1:
+            raise ValueError(f'{path}: unrecognised pin lock registration')
+        for field, name in zip(locks, names):
+            locks[field].add(label(image, name, path))
+    source = (root / RETURN).read_text()
+    locks['now'].update(label(image, name, Path(RETURN)) for name in re.findall(
+        r'providers\.shared\.pin_native\.locks\.now\s*=\s*(\w+)\s*;', source) if name in image.names)
+    return {
+        PINS: pin_fields,
+        NATIVE_PINS: {rf'->locks\.{field}\s*\(': targets for field, targets in locks.items() if targets},
+    }
+
 
 
 def service_callbacks(image, root):
@@ -106,7 +152,26 @@ def service_callbacks(image, root):
             raise ValueError(f'{path}: unrecognised network environment {environment}')
         wakes.update(label(image, name, path) for name in re.findall(r'\.wake_task\s*=\s*(\w+)', match[1])
                      if name != 'NULL')
+    rtc = {name: set() for name in ('now_us', 'read', 'write')}
+    for constructor in ('a733_rtc_open', 'a733_rtc_open_rc', 'a733_rtc_open_readonly', 'a733_rtc_quiet_alarm'):
+        for path, registration in direct[constructor]:
+            source = path.read_text()
+            initializers = re.findall(rf'\bstruct a733_rtc_ops\s+{registration}\s*=\s*\{{([^}}]+)\}}', source)
+            names = {tuple(name.strip() for name in initializer.split(',')) for initializer in initializers}
+            if not names or any(len(row) != len(rtc) for row in names):
+                raise ValueError(f'{path}: unrecognised RTC operation registration')
+            for row in names:
+                for field, name in zip(rtc, row):
+                    if name != 'NULL':
+                        rtc[field].add(label(image, name, path))
+    rtc_pause = {label(image, name, path) for function in ('a733_rtc_select_crystal', 'a733_rtc_set_time')
+                 for path, name in direct[function]}
     return {
+        **pin_callbacks(image, root, direct),
+        CLOCK_LEASES: {r'\bm->now\s*\(': {label(image, name, path)
+                                             for path, name in direct['a733_clock_leases_init']}},
+        RTC: {**{rf'->ops\.{field}\s*\(': targets for field, targets in rtc.items()}, r'\bpause\s*\(': rtc_pause},
+        NATIVE_USB: {r'->live\s*\(': {label(image, name, path) for path, name in direct['a733_native_usb_init']}},
         QUIESCE: {r'\bp->step\s*\(': quiesce['step'], r'\bp->expired\s*\(': quiesce['expired'],
                   r'\bnote\s*\(': quiesce['note']},
         LOCKS: {r'\bp->now\s*\(': lock_now, r'\bp->deadline\s*\(': lock_deadline},
@@ -171,7 +236,7 @@ def service_site(root, error):
 
 def complete_service_spec(image, spec, depths, *, root=ROOT):
     """Add the registrations used at unresolved linked service call sites."""
-    files = {source: (root / source).read_text().splitlines() for source in (LOCKS, QUIESCE, SOCKRING, NET, LARGE_LOAD, FAT32)}
+    files = {source: (root / source).read_text().splitlines() for source in (LOCKS, QUIESCE, SOCKRING, NET, LARGE_LOAD, FAT32, PINS, NATIVE_PINS, CLOCK_LEASES, NATIVE_USB, RTC)}
     callbacks = None
     storage = None
     mappings = spec.setdefault('indirect', {})

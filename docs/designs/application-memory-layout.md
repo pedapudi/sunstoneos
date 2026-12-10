@@ -97,7 +97,7 @@ In that diagnostic build, admission uses the hardware address-translation instru
 
 The native build reads the compiler's `.stack_sizes` records and traces the linked call graph from each registered task entry. For linked routines without a record, including newlib, it verifies the stack adjustments in the machine code. It adds the port's context save, TLS template, alignment and overflow sentinel to a complete bound. The linked size feeds the guarded allocator. The per-image `task-stacks.json` names the longest path or the unresolved transfers for each task. A host check rederives the sizes and compares them with the stored values. [Native stack check](../../checks/os-passive-idle-stack.py)
 
-Secondary idle uses 896 bytes in an image without task TLS, including 48 bytes of C frames and 816 bytes of context. The linked GPU lifecycle and SSH images use 3,808 bytes for primary idle. The GPU lifecycle image uses 3,984 bytes for the supervisor, 7,520 for the radio client, 3,616 for the memory service, 3,584 for the NPU power owner and 2,384 for each returning CPU terminal. The main and peer need at least 15,904 and 14,864 bytes respectively. The peer's 16 KiB declaration supplies its allocation size. The SSH owner uses 37,104 bytes in the native shell image. Its longest path uses 36,256 bytes of call frames, including ML-KEM. The allocator takes ten backing pages and one guard page for that stack.
+Secondary idle uses 896 bytes in an image without task TLS, including 48 bytes of C frames and 816 bytes of context. The linked GPU lifecycle and SSH images use 3,808 bytes for primary idle. The GPU lifecycle image uses 3,984 bytes for the supervisor, 7,520 for the radio client, 3,616 for the memory service, 3,584 for the NPU power owner and 2,384 for each returning CPU terminal. The GPU lifecycle also uses 5,280 bytes for I²C, 5,264 for serial, 4,448 for RTC and 4,016 for the loader. A linked SD-owner image uses 5,504 bytes for the loader. The main and peer need at least 15,904 and 14,864 bytes respectively. The peer's 16 KiB declaration supplies its allocation size. The SSH owner uses 37,104 bytes in the native shell image. Its longest path uses 36,256 bytes of call frames, including ML-KEM. The allocator takes ten backing pages and one guard page for that stack.
 
 The linked graph accounts for recursion on three scheduler paths. The API-mask assertion runs with that mask already raised (`kernel/scheduler/freertos.c:548`), so a nested query returns before the assertion. The failure claim publishes `failing` before calling the pre-scheduler terminal (`apps/os/cpu-return.c:219`), which prevents a second claim. Newlib reclamation can run more scheduler cleanup (`kernel/scheduler/freertos.c:2772`). Each active destructor has cleared a distinct pending bit whose registry slot remains reserved until the destructor returns. The linked completion table bounds the number of active destructors. Primary idle, the SSH owner and tasks whose only task command suspends execution cannot create a deferred deletion obligation. Their stack proofs exclude the corresponding wait and recursive cleanup.
 
@@ -107,9 +107,9 @@ The guarded allocator still uses caller-supplied sizes where a task has an unres
 | --- | --- |
 | Board PMIC, USB device, Type-C, power and USB host | Board provider registrations. |
 | Radio owner | Bus, firmware, connection and network transport providers. |
-| Thermal, I²C, serial, HIO, RTC, G2D, video decode, video encode and audio | Driver providers. |
+| Thermal, HIO, G2D, video decode, video encode and audio | Driver providers and computed dispatch. |
 | Headset client and Bluetooth owner | Controller and audio codec providers. |
-| Large-region loader and SD owner | Storage providers. |
+| SD owner | Card controller and storage providers. |
 | NPU bootstrap, NPU client and NPU worker | Accelerator and runtime providers. |
 | DMA bootstrap, DMA worker and GPU worker | Accelerator operation tables. |
 | TLBI diagnostic | Diagnostic callbacks. |
