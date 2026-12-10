@@ -277,10 +277,10 @@ of FreeRTOS+TCP. FreeRTOS+TCP stays linked, because the board's sources name it,
   phases and its timings are those of the FreeRTOS+TCP build, so `tools/lan_peer.py` and `tools/radio_result.py`
   serve both builds.
 
-The option builds only the local exchange: the HTTP exchange, the TCP profiles and the driver-level measurement
-(`SUNSTONE_RADIO_CEILING`) use the old service's sockets or queues, and the build refuses or skips them. A link loss
-fails the session in place of the old adapter's recovery, and a fixed address has no name server, since the task
-takes its name server from DHCP.
+The option builds the data stage's two exchanges: the local exchange, and the HTTP exchange that runs when no peer
+answers. The TCP profiles and the driver-level measurement (`SUNSTONE_RADIO_CEILING`) use the old service's sockets
+or queues, and the build refuses or skips them. A link loss fails the session in place of the old adapter's recovery,
+and a fixed address has no name server, since the task takes its name server from DHCP.
 
 Both builds record core 0's time per task and per interrupt for each phase (`include/core_load.h`), and the IP
 task's running time wherever it runs. The old stack's network time is the radio owner's core 0 time plus the IP
