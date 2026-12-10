@@ -249,8 +249,8 @@ int aic8800_transport_init(struct aic8800_sdio_transport *t, struct sdio_card *c
                           const struct aic8800_transport_config *cfg)
 {
     if (aic8800_transport_init_refusals(t, c, cfg)) return 0;
-    struct aic8800_sdio_transport initial = {0};
-    initial.card = c; initial.config = *cfg; initial.initialized = 1; *t = initial; return 1;
+    memset(t, 0, sizeof(*t));
+    t->card = c; t->config = *cfg; t->initialized = 1; return 1;
 }
 int aic8800_transport_setup(struct aic8800_sdio_transport *t, uint64_t deadline)
 {
@@ -773,7 +773,7 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             const unsigned room = value > DATA_RESERVE ? value - DATA_RESERVE : 0u;
 #ifdef SUNSTONE_RADIO_CEILING
             /* The ceiling measurement sets its own cap for each of its segments, 0 for none (aic8800_ceiling.h). */
-            const unsigned cap = aic8800_ceiling_active(t->data->ceiling, CEILING_TX) ? t->data->ceiling->cap :
+            const unsigned cap = (t->data && aic8800_ceiling_active(t->data->ceiling, CEILING_TX)) ? t->data->ceiling->cap :
                 t->flow_reference ? 0u : AIC8800_FRAME_CAP;
 #else
             const unsigned cap = t->flow_reference ? 0u : AIC8800_FRAME_CAP;
@@ -1039,7 +1039,7 @@ static void parse(struct aic8800_sdio_transport *t, uint64_t now)
             }
         }
 #ifdef SUNSTONE_AIC8800_RSN
-        if(t->supplicant&&t->data->held&&t->data->held_record==r.record&&t->data->frame.eapol&&
+        if(t->supplicant&&t->data&&t->data->held&&t->data->held_record==r.record&&t->data->frame.eapol&&
             aic8800_supplicant_receive(t->supplicant,&t->data->frame,now)) {
             aic8800_data_consumed(t->data,t,r.record);t->codec_result=AIC8800_CODEC_OK;
         }

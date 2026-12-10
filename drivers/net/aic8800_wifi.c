@@ -1,7 +1,9 @@
 /* Native normal-mode D80 management and passive scan. Published ABI/sequence
  * references and explicit RF/channel admission are in docs/radio-wifi.md. */
 #include "aic8800_wifi.h"
+#include "aic8800_wire.h"
 #include "a733_range.h"
+#include <string.h>
 /* Startup runs in the vendor's order for the D80 (rwnx_cfg80211_init, then ndo_open, in rwnx_main.c): stack start and
  * firmware version, the RF setup, MAC, reset, version, ME configuration, channels, start, coexistence (station), then
  * the interface. The vendor's IP-camera build (CONFIG_FOR_IPCAM, which the Allwinner build enables) also sends a
@@ -13,10 +15,10 @@ enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG
  * alive and carries the station's transmit rate and failed transmissions (lmac_msg.h struct mm_get_sta_info_cfm). */
 static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,2,0x65,6,0x1000,0x1800,0x1803,0x75};
 static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,72,16,10,376,320,4,1};
-static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
-static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
-static void put16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
-static void put32(uint8_t *p,uint32_t v){for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(v>>(8*i));}
+#define le16 aic8800_le16
+#define le32 aic8800_le32
+#define put16 aic8800_put16
+#define put32 aic8800_put32
 void aic8800_wifi_stop(struct aic8800_wifi *w,const void *owner,enum aic8800_wifi_error e)
 {
     if(!w||!w->initialized||w->owner!=owner||w->state==AIC8800_WIFI_FAULT)return;
@@ -48,7 +50,7 @@ int aic8800_wifi_init(struct aic8800_wifi *w,const struct aic8800_wifi_config *c
         if(++bands[v->band]>(v->band?28u:14u))return 0;
         for(unsigned j=0;j<i;++j)if(c->channels[j].frequency==v->frequency)return 0;
     }
-    struct aic8800_wifi initial={0};initial.config=*c;initial.initialized=1;*w=initial;return 1;
+    memset(w,0,sizeof(*w));w->config=*c;w->initialized=1;return 1;
 }
 int aic8800_wifi_claim(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline,uint64_t ticks_per_ms)
 {

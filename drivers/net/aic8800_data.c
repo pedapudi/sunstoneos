@@ -1,16 +1,17 @@
 /* Native packet worker; source ABI and supported receive profile are documented
  * in docs/radio-data.md. No allocation, Linux code, retry loop or key handling. */
 #include "aic8800_data.h"
+#include "aic8800_wire.h"
 #include "aic8800_security.h"
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 #endif
 #include <string.h>
-static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0]|(uint16_t)p[1]<<8); }
-static uint16_t be16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0]<<8|p[1]); }
-static uint32_t le32(const uint8_t *p) { return le16(p)|(uint32_t)le16(p+2)<<16; }
-static void put16(uint8_t *p,uint16_t n) { p[0]=(uint8_t)n;p[1]=(uint8_t)(n>>8); }
-static void put32(uint8_t *p,uint32_t n) { put16(p,(uint16_t)n);put16(p+2,(uint16_t)(n>>16)); }
+#define le16 aic8800_le16
+#define be16 aic8800_be16
+#define le32 aic8800_le32
+#define put16 aic8800_put16
+#define put32 aic8800_put32
 static int equal(const uint8_t *a,const uint8_t *b,unsigned n)
 { for(unsigned i=0;i<n;++i)if(a[i]!=b[i])return 0;return 1; }
 static int linked(const struct aic8800_data *d)

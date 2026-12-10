@@ -1,6 +1,7 @@
 /* Protocol routing follows the pinned SDIO receive and outstanding-command
  * dispatch described in docs/radio-dispatch.md. No reference code is copied. */
 #include "aic8800_dispatch.h"
+#include "aic8800_wire.h"
 #include "aic8800_runtime.h"
 #include "aic8800_security.h"
 #include "aic8800_supplicant.h"
@@ -12,8 +13,8 @@
 #include <string.h>
 /* A scan event copies the frame into the event payload; the scan parser bounds the frame (aic8800_wifi.c, scan_result). */
 _Static_assert(AIC8800_WIFI_FRAME_BYTES<=AIC8800_DATA_ETHERNET_BYTES,"a scan frame fits the dispatcher event payload");
-static uint16_t le16(const uint8_t *p){return (uint16_t)((unsigned)p[0]|(unsigned)p[1]<<8);}
-static uint32_t le32(const uint8_t *p){return (uint32_t)le16(p)|(uint32_t)le16(p+2)<<16;}
+#define le16 aic8800_le16
+#define le32 aic8800_le32
 static void increment(uint64_t *v){if(*v!=UINT64_MAX)++*v;}
 static int independent(const struct aic8800_dispatch *d,const void *p,size_t n)
 {
