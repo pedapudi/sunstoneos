@@ -22,7 +22,7 @@ Final application completion drains work and seals the context before the CPU re
 
 The fixed sharing composition is defined in [the application interface](app-abi.md). The second application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
 
-## Capacities come from the build
+## Context resources and job limits
 
 The application gives its job bound when it creates the context
 (`gpu_queue_context_config.job_us`), and the queue refuses a request above a
@@ -36,14 +36,13 @@ build capacity when it is made.
 | Leases per context | `lease_count` | Build capacity `GPU_QUEUE_LEASES`, at most 65,535 (a 16-bit field of the binding record) |
 | Bindings per job | the job's bindings | Build capacity `GPU_QUEUE_BINDINGS`, at most 65,535 (a 16-bit field of the job record) |
 | Argument bytes per job | the job's arguments | Build capacity `GPU_QUEUE_ARGUMENT_BYTES`; the slot grows to hold them |
-| Translation-table pages | the leases | Build capacity `GPU_QUEUE_TABLE_PAGES`. Context creation counts the root, a directory and a leaf table for each of the three heaps, then one leaf table per 2 MiB and the 1 GiB directory pages of each lease (`pvr_gpu_vm_require`), and refuses a count above the capacity |
-| Program bytes | the program descriptor | The two 4 KiB program pages of the payload less one cache line (`GPU_QUEUE_PROGRAM_BYTES`); this is the payload layout |
+| Translation-table pages | admitted GPU mappings | One root page, one directory per occupied 1 GiB region and one leaf per occupied 2 MiB region. The worker allocates the exact plan from the unified memory ledger. |
+| Program bytes | the program descriptor | The worker allocates 4 KiB pages for the complete USC program plus 32 bytes of instruction prefetch. The GPU instruction address must fit in the 4 GiB USC heap. |
 
 The build capacities are CMake cache variables, `SUNSTONE_GPU_QUEUE_CLIENTS`,
-`_LEASES`, `_BINDINGS`, `_ARGUMENT_BYTES` and `_TABLE_PAGES`, passed as compile
+`_LEASES`, `_BINDINGS` and `_ARGUMENT_BYTES`, passed as compile
 definitions to the OS and applications. An empty value keeps the header
-defaults of two callers, four leases, four bindings, 64 argument bytes and
-32 table pages. A request above a capacity is refused at the call that makes
+defaults of two callers, four leases, four bindings and 64 argument bytes. A request above a capacity is refused at the call that makes
 it; the variable to raise has the capacity's name. The job
 record is `32 + 16 * bindings + argument_bytes` bytes, 160 at the defaults.
 
@@ -52,13 +51,10 @@ context and the program pages are single objects of the queue, and nothing in
 the code counts them. A second context needs its own firmware objects and
 payload pages and is not a capacity change.
 
-The payload holds the job pages, the two program pages and 18 pages of fixed
-program images (the ten regions of `pvr_compute_program_bytes`, whose sizes the
-firmware programs fix; `a733_gpu_queue_prepare` checks the sum). Only the job
-pages depend on a capacity, so `A733_GPU_QUEUE_PAYLOAD_PAGES` is
-`A733_GPU_QUEUE_JOB_PAGES + 2 + 18`, 21 at the defaults. The uncached variant
-keeps its job slots in the firmware extent, which grows by the same number of
-pages less one.
+The write-back payload holds the application program, 18 pages for the ten
+context-switch images, and a CPU record for each retained job. With write-back
+job slots the payload also holds the slots. Uncached job slots share the
+timeline's extent and start after its first cache line.
 
 ## The application interface
 
@@ -121,7 +117,7 @@ A program that uses the inline argument ABI (`GPU_QUEUE_ABI_GRID_INLINE`, `compi
 
 The PDS dispatch program writes these registers once per task, with one extra data write (`DOUTW`) for registers 4-5. The queue programs in this repository use this ABI: the one-element add (`apps/queue-add/vector_add.cl`), the four-elements-per-lane add (`apps/accel-overlap/add4/vector_add4.cl`) and the counter build's two-mode add (`apps/accel-overlap/add4inline`). On the board, loading the four-elements-per-lane add's arguments once per task instead of in every lane ran it 1.54 times as fast ([concurrent-accel.md](concurrent-accel.md#arguments-once-per-task)). The one-element add in this form returned exact outputs over ten owner jobs and one peer job on port 3-1, at a median 119 µs per job against 120 µs for the per-lane form on port 3-3 (entry `1794736423674967053-cdb3e5f2`). A three-task job saves at most 0.74 µs, so per-job work sets its time. The four-elements-per-lane add's inline form has host checks only: it ships only in accel-overlap's GPU-width build, which has not run since the change. Such a job may carry at most 16 block bytes (`GPU_QUEUE_INLINE_BYTES`), for example one binding address and 8 argument bytes. The limit comes from the job page: the dispatch program fills all 16 instruction words of its 64-byte code line. `checks/gpu-queue-inline.py` runs the job writer's PDS data and program through an emulator of the PDS data and dispatch instructions, and compares the registers they write with the registers each compiled program reads.
 
-A program descriptor (`struct gpu_queue_program`) carries the code, its length (at most 8,128 bytes, the limit of `compile.py --session`), the compiler's temporary count, coefficient count and local size, and the three digests the compiler manifest records. The queue checks the descriptor's fields at creation. It cannot check the code's memory behavior: programs are trusted, and source admission is an offline review step (`include/pvr_compute_package.h:26-31`). The local-memory ABI is in [gpu-compute-local-memory.md](gpu-compute-local-memory.md).
+A program descriptor (`struct gpu_queue_program`) carries the code, its byte length, the compiler's temporary count, coefficient count and local size, and the three digests the compiler manifest records. The queue checks the descriptor's fields at creation. It cannot check the code's memory behavior: programs are trusted, and source admission is an offline review step (`include/pvr_compute_package.h:26-31`). The local-memory ABI is in [gpu-compute-local-memory.md](gpu-compute-local-memory.md).
 
 ### The worker repeats every check on its own copy
 
@@ -227,10 +223,10 @@ Every lease maps with 256 KiB GPU pages. BRN 71317 makes the hardware encodings 
 `pvr_gpu_vm_build` zeroes the firmware memory-context record and writes the catalogue marker `UINT32_MAX` into it, and requires the table extent to be the planned size. A rebuild while the firmware holds the context would reset a record the firmware owns, so the queue builds the map once, at creation, while the device is COLD:
 
 1. The mapping list holds the declared leases and the job, program and context-switch spans at their fixed heap addresses. The worker allocates the spans at CREATE and sorts the mappings by address.
-2. `pvr_gpu_vm_require` plans the tables. The worker acquires the planned table bytes from the GPU write-back pool, at most 32 pages. An exhausted pool refuses the creation before any device access. Pool calls serialize every core in a critical section (`include/device_memory_pool.h:33-35`).
+2. `pvr_gpu_vm_require` counts the table pages. The worker allocates them and their physical-address list in one write-back extent from the unified memory ledger. A memory shortage releases the storage acquired during construction so the caller can retry.
 3. `pvr_gpu_vm_build` writes the tables and the memory-context record; `a733_gpu_vm_memory_publish_begin` and `_poll` clean the table pages.
 
-The map then never changes. Reopen restores the memory-context record from the saved root page without rebuilding the tables, and startup still requires MMU-cache completion before READY after reopen or recovery. The mimus mappings need 15 data leaves in one 1 GiB catalogue entry and the planner's 24 table pages (confirmed by the host check). The queue's table, payload and firmware pages come from the pools through the EL1 write-back mapping and the existing publication steps clean them before the GPU reads them.
+The map then never changes. Reopen restores the memory-context record from the saved root page without rebuilding the tables, and startup still requires MMU-cache completion before READY after reopen or recovery. The mimus mappings need 15 data leaves in one 1 GiB catalogue entry and the planner's 24 table pages (confirmed by the host check). The worker cleans the write-back tables and payload before GPU access. Firmware objects use the uncached device mapping. The standalone firmware diagnostic supplies its own reserved pools.
 
 ### Resources for the mimus context
 
@@ -238,11 +234,11 @@ The map then never changes. Reopen restores the memory-context record from the s
 | --- | --- |
 | MIPS firmware objects | 6 |
 | Uncached firmware pages | 6 |
-| Write-back payload pages | 21 |
-| GPU table pages | 24, at most 32 for another application |
+| Write-back payload pages | 22 for one page of job slots, the 7,624-byte USC program, the context-switch images and one page of CPU records |
+| GPU table pages | 24, plus one CPU page for their physical addresses |
 | CPU-side state | `struct pvr_compute_queue`, 2,632 bytes on AArch64, including two caller slots and completion queues; GPU images also reserve a fixed 16 KiB peer task stack |
 
-The GPU holds 79 write-back pages (34 firmware, 21 payload, 24 table) and 51 uncached pages for the mimus layout.
+A 64 MiB lease and a 12 KiB USC program exercise larger table and payload allocations in the AArch64 host check. It walks the last lease translation, checks every code page and the zeroed prefetch page, and retries creation after releasing memory. See `checks/gpu-queue-storage.py`.
 
 ## The interrupt route follows the application's main core
 

@@ -653,7 +653,7 @@ if(SUNSTONE_A733_OS_GPU)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_LINEAR=1)
   # Capacities of the GPU compute queue (include/gpu_queue.h). Empty keeps the header default; the queue
   # refuses an open or a context that asks for more.
-  foreach(name CLIENTS LEASES BINDINGS ARGUMENT_BYTES TABLE_PAGES)
+  foreach(name CLIENTS LEASES BINDINGS ARGUMENT_BYTES)
     set(SUNSTONE_GPU_QUEUE_${name} "" CACHE STRING "GPU compute queue capacity: ${name}")
     if(NOT SUNSTONE_GPU_QUEUE_${name} STREQUAL "")
       target_compile_definitions(sunstone-a733-os-core PRIVATE GPU_QUEUE_${name}=${SUNSTONE_GPU_QUEUE_${name}}u)

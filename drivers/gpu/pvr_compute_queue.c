@@ -634,12 +634,12 @@ int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue
     uint64_t local = (uint64_t)p.local_size[0] * p.local_size[1];
     unsigned common_words = pvr_compute_job_common_words(&p);
     if (!common_words || p.reserved || !p.code || !p.code_bytes || (p.code_bytes & 3) ||
-        p.code_bytes > GPU_QUEUE_PROGRAM_BYTES || p.temps > 252 ||
+        p.temps > 252 ||
         (p.coefficients != 3 && p.coefficients != 7) || !p.local_size[0] || !p.local_size[1] ||
         !p.local_size[2] || local > 32 || local * p.local_size[2] != 32 ||
         !a733_span_excl_nonempty(p.code, p.code_bytes) || begin >= end || code < begin || code >= end ||
         p.code_bytes > end - code) return 0;
-    if (!a733_gpu_queue_create(q->owner, c)) return 0;
+    if (!a733_gpu_queue_create(q->owner, c, p.code_bytes)) return 0;
     unsigned char *program = (unsigned char *)q->owner->payload_extent.cpu + q->owner->program_offset;
     memcpy(program, p.code, p.code_bytes);
     q->task_word = (A733_GPU_QUEUE_PROGRAM_GPU - UINT64_C(0xe000000000)) | ((uint64_t)((p.temps + 3) / 4) << 35);
@@ -675,7 +675,7 @@ int pvr_compute_queue_prepare(struct pvr_compute_queue *q, uint64_t deadline)
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
     if (!aarch64_device_cache(AARCH64_CACHE_CLEAN, q->owner->payload_extent.cpu,
-            q->owner->program_offset + GPU_QUEUE_PROGRAM_PAGES * PAGE)) {
+            q->owner->program_offset + q->owner->program_bytes)) {
         q->error = GPU_QUEUE_MAINTENANCE; return 0;
     }
     q->publish_index = q->publish_page = 0; q->phase = PVR_COMPUTE_QUEUE_PUBLISHING;
