@@ -202,7 +202,9 @@ The session facts the application relies on:
 - **Outputs** are written by the application and read by the host after a
   returning run. Working memory is not declared: the application takes it with
   `ss_memory_acquire` while it runs ([include/sunstone_app.h](../include/sunstone_app.h)),
-  with GPU access bits for memory a GPU queue leases. The C and C++ heap grows
+  with GPU access bits for memory a GPU address space maps, and
+  `SS_MEMORY_UNCACHED` for memory the CPU and the GPU both write. Memory a GPU
+  queue leases stays until the session ends. The C and C++ heap grows
   from the memory ledger beyond the 1 MiB the image links
   ([application memory layout](designs/application-memory-layout.md)), so
   `malloc` and `new` fail only when the memory is used up.

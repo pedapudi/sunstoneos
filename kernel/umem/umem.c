@@ -457,6 +457,16 @@ int umem_describe(const struct umem *u, const struct umem_buf *b, struct umem_ex
     return UMEM_OK;
 }
 
+int umem_device_maps(struct umem *u, const struct umem_buf *b)
+{
+    if (!u || !live(b)) return UMEM_NOT_OWNED;
+    lock(u);
+    int n = live(b) ? 0 : UMEM_NOT_OWNED;
+    if (!n) for (const C *m = b->cell->e.maps; m; m = m->m.next) n += m->m.ops->kind != UMEM_SPACE_CPU;
+    unlock(u);
+    return n;
+}
+
 int umem_touch(struct umem *u, const struct umem_buf *b)
 {
     if (!u || !live(b)) return UMEM_NOT_OWNED;
