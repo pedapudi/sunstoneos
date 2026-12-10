@@ -34,7 +34,7 @@ static struct {
     struct ss_obs_object **entries;      /* sorted by monotonically assigned id */
     size_t count, capacity;
     ss_obs_id last;
-    atomic_bool app_ended;
+    atomic_bool app_ended, deferred;
 } directory;
 
 /* Synchronous failure can interrupt the allocator or the directory itself.
@@ -202,6 +202,55 @@ static void put(struct ss_obs_object *o)
     if (atomic_fetch_sub_explicit(&o->references, 1, memory_order_acq_rel) == 1) destroy(o);
 }
 
+/* Compact the sorted directory once per batch. The directory owns each
+ * removed reference until put() outside its mutex: a release callback may
+ * itself allocate or access the registry. */
+static void collect(bool end_app)
+{
+    struct ss_obs_object *retired = NULL;
+    os_obs_directory_lock();
+    if (end_app) atomic_store_explicit(&directory.app_ended, true, memory_order_release);
+    size_t keep = 0;
+    for (size_t i = 0; i < directory.count; ++i) {
+        struct ss_obs_object *o = directory.entries[i];
+        if (end_app && o->application)
+            atomic_store_explicit(&o->live, false, memory_order_release);
+        if (atomic_load_explicit(&o->live, memory_order_acquire)) {
+            directory.entries[keep++] = o;
+            continue;
+        }
+        o->retired_next = retired;
+        retired = o;
+    }
+    directory.count = keep;
+    os_obs_directory_unlock();
+    while (retired) {
+        struct ss_obs_object *next = retired->retired_next;
+        put(retired);
+        retired = next;
+    }
+}
+
+void os_obs_defer_retire(struct ss_obs_writer *writer)
+{
+    if (!writer || !writer->object || writer->object->publisher != writer) return;
+    struct ss_obs_object *o = writer->object;
+    /* Dropping the live bit can allow a collector already in flight to free
+     * the object and even the writer if its owner's context contains it. */
+    *writer = (struct ss_obs_writer){0};
+    atomic_store_explicit(&o->live, false, memory_order_release);
+    /* Concurrent writers form one release sequence. An acquiring drain sees
+     * every revocation preceding its exchange, including another CPU's. */
+    atomic_exchange_explicit(&directory.deferred, true, memory_order_release);
+}
+
+void os_obs_drain_retired(void)
+{
+    if (atomic_load_explicit(&directory.deferred, memory_order_acquire) &&
+        atomic_exchange_explicit(&directory.deferred, false, memory_order_acquire))
+        collect(false);
+}
+
 static size_t lower_bound(ss_obs_id id)
 {
     size_t lo = 0, hi = directory.count;
@@ -216,7 +265,9 @@ static size_t lower_bound(ss_obs_id id)
 static struct ss_obs_object *lookup(ss_obs_id id)
 {
     size_t i = lower_bound(id);
-    return i < directory.count && directory.entries[i]->id == id ? directory.entries[i] : NULL;
+    if (i == directory.count || directory.entries[i]->id != id) return NULL;
+    struct ss_obs_object *o = directory.entries[i];
+    return atomic_load_explicit(&o->live, memory_order_acquire) ? o : NULL;
 }
 
 /* Return with the directory locked on success. Allocate space before acquiring
@@ -262,6 +313,7 @@ static void decimal_id(char *out, uint64_t id)
 static int register_object(const struct ss_obs_def *def, bool application, struct ss_obs_writer *writer)
 {
     if (!writer || writer->id || !def || !valid_path(def->path, true) || !strchr(def->path, '/')) return -EINVAL;
+    os_obs_drain_retired();
     struct ss_obs_object *o = calloc(1, sizeof(*o));
     if (!o) return -ENOMEM;
     int error = make_schema(o, &def->schema);
@@ -297,7 +349,8 @@ static int register_object(const struct ss_obs_def *def, bool application, struc
         o->id = directory.last + 1;
         if (auto_id) decimal_id(o->path + n, o->id);
         for (size_t i = 0; i < directory.count; ++i)
-            if (!strcmp(directory.entries[i]->path, o->path)) { error = -EEXIST; break; }
+            if (!strcmp(directory.entries[i]->path, o->path) &&
+                atomic_load_explicit(&directory.entries[i]->live, memory_order_acquire)) { error = -EEXIST; break; }
     }
     if (!error) {
         o->ctx = def->ctx;
@@ -348,13 +401,14 @@ int ss_obs_next(struct ss_obs_cursor *cursor, const char *class_name, struct ss_
     if (class_name && !valid_component(class_name, n)) return -EINVAL;
     if (cursor->after == UINT64_MAX) return 0;
     reap_failed_app();
+    os_obs_drain_retired();
     os_obs_directory_lock();
     if (!cursor->last) cursor->last = directory.last;
     int result = 0;
     for (size_t i = lower_bound(cursor->after + 1); i < directory.count; ++i) {
         struct ss_obs_object *o = directory.entries[i];
         if (o->id > cursor->last) break;
-        if (!in_class(o->path, class_name, n)) continue;
+        if (!in_class(o->path, class_name, n) || !atomic_load_explicit(&o->live, memory_order_acquire)) continue;
         entry->path.needed = strlen(o->path) + 1;
         if (!entry->path.data || entry->path.capacity < entry->path.needed) {
             result = -ENOSPC;
@@ -375,6 +429,7 @@ int ss_obs_open(ss_obs_id id, struct ss_obs_reader *reader)
 {
     if (!reader || reader->object) return -EINVAL;
     reap_failed_app();
+    os_obs_drain_retired();
     os_obs_directory_lock();
     struct ss_obs_object *o = lookup(id);
     if (o) {
@@ -550,25 +605,5 @@ void ss_obs_retire(struct ss_obs_writer *writer)
 
 void os_obs_app_end(void)
 {
-    struct ss_obs_object *retired = NULL;
-    os_obs_directory_lock();
-    atomic_store_explicit(&directory.app_ended, true, memory_order_release);
-    size_t keep = 0;
-    for (size_t i = 0; i < directory.count; ++i) {
-        struct ss_obs_object *o = directory.entries[i];
-        if (!o->application) {
-            directory.entries[keep++] = o;
-            continue;
-        }
-        atomic_store_explicit(&o->live, false, memory_order_release);
-        o->retired_next = retired;
-        retired = o;
-    }
-    directory.count = keep;
-    os_obs_directory_unlock();
-    while (retired) {
-        struct ss_obs_object *next = retired->retired_next;
-        put(retired);
-        retired = next;
-    }
+    collect(true);
 }

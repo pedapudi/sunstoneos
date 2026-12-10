@@ -201,6 +201,64 @@ static void live_retirement(void)
     pthread_barrier_destroy(&live.entered); pthread_barrier_destroy(&live.proceed);
 }
 
+/* Simulate two idle CPUs retiring different scheduler tasks while an ordinary
+ * task owns the directory mutex. Revocation and pinned reads cannot sleep,
+ * and each incarnation must survive until both the drain and last close. */
+static void deferred_release(void *opaque)
+{
+    atomic_bool *released = opaque;
+    assert(!atomic_exchange(released,true));
+    /* The callback must run outside the directory mutex. */
+    os_obs_directory_lock();
+    os_obs_directory_unlock();
+}
+
+static void *defer_task(void *opaque)
+{
+    os_obs_defer_retire(opaque);
+    return NULL;
+}
+
+static void deferred_retirement(void)
+{
+    struct ss_obs_writer first = {0}, second = {0}, next = {0};
+    atomic_bool released_a = false, released_b = false;
+    struct ss_obs_def def = {.path="task/a",.ctx=&released_a,.release=deferred_release};
+    assert(!os_obs_register(&def,&first));
+    struct ss_obs_reader held = {0}, stale = {0};
+    const ss_obs_id old_id = first.id;
+    assert(!ss_obs_open(old_id,&held));
+    struct ss_obs_buf desc = buffer(&held,true);
+    def.path = "task/b";
+    def.ctx = &released_b;
+    assert(!os_obs_register(&def,&second));
+    os_obs_directory_lock();
+    pthread_t a, b;
+    assert(!pthread_create(&a,NULL,defer_task,&first));
+    assert(!pthread_create(&b,NULL,defer_task,&second));
+    assert(!pthread_join(a,NULL) && !pthread_join(b,NULL));
+    assert(!first.id && !second.id);
+    assert(ss_obs_schema(&held,&desc) == -ENOENT);
+    assert(!atomic_load(&released_a) && !atomic_load(&released_b));
+    os_obs_directory_unlock();
+
+    /* Reuse the path while a reader still holds the old generation. Creation
+     * drains before allocation, including the second row with no readers. */
+    assert(!os_obs_register(&(struct ss_obs_def){.path="task/a"},&next) && next.id > old_id);
+    assert(atomic_load(&released_b) && !atomic_load(&released_a));
+    assert(ss_obs_open(old_id,&stale) == -ENOENT);
+    char path[8];
+    struct ss_obs_entry entry = {.path={path,sizeof path,0}};
+    struct ss_obs_cursor cursor = {0};
+    assert(ss_obs_next(&cursor,"task",&entry) == 1 && entry.id == next.id);
+    assert(ss_obs_next(&cursor,"task",&entry) == 0);
+    ss_obs_close(&held);
+    assert(atomic_load(&released_a));
+    ss_obs_retire(&next);
+    os_obs_drain_retired();
+    free(desc.data);
+}
+
 static struct ss_obs_writer shared;
 static atomic_bool done;
 static pthread_barrier_t ready;
@@ -263,6 +321,6 @@ static void simultaneous_readers(void)
 
 int main(void)
 {
-    sample_and_schema(); dynamic_sizes(); live_retirement(); simultaneous_readers();
+    sample_and_schema(); dynamic_sizes(); live_retirement(); deferred_retirement(); simultaneous_readers();
     puts("PASS typed registry, concurrent readers, live retirement and app shutdown");
 }
