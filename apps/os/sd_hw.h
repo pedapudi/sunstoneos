@@ -63,9 +63,9 @@ struct a733_storage_bounds;
 #define OS_SD_SESSION_LADDER_US (OS_SD_RECOVERIES * SUNXI_SD_WRITE_BUSY_US + (OS_SD_RECOVERIES - 1u) * (SUNXI_SD_INIT_US + OS_SD_MEASURED_IDENTIFY_US))
 
 #define OS_SD_BOUND_READ_US (OS_SD_STEP_US + OS_SD_READ_WORST_US)
-/* Observe the card-side block count on the owner's recheck timer. Give
- * that observation and the caller's timer one wake allowance each. */
-#define OS_SD_WRITE_PROGRESS_US (OS_SD_WRITE_BLOCK_US + 2u * OS_SD_PAUSE_US)
+/* A sample can fall inside a block. Allow the rest of that block, one
+ * busy interval, the next block, and a wake each for the owner and caller. */
+#define OS_SD_WRITE_PROGRESS_US (SUNXI_SD_WRITE_BUSY_US + 2u * (OS_SD_WIRE_BLOCK_MAX_US + OS_SD_PAUSE_US))
 #define OS_SD_BOUND_WRITE_US (OS_SD_STEP_US + OS_SD_WRITE_PROGRESS_US)
 #define OS_SD_BOUND_LOADER_US (OS_SD_STEP_US + OS_SD_PROGRESS_READ_US)
 #define OS_SD_BOUND_UNIT_US (OS_SD_STEP_US + SUNXI_SD_READ_ACCESS_US + 2u * OS_SD_PAUSE_US + OS_SD_WIRE_BLOCK_MAX_US)

@@ -896,7 +896,7 @@ static uint8_t *blob_copy;                       /* sized from the input at enab
 struct drive {
     enum a733_mmc_platform_result r;
     int (*poll)(void);
-    uint32_t write_blocks, observed_blocks;
+    uint32_t write_bytes, observed_bytes;
     int stopped;
 };
 static int dr_poll(void *c)
@@ -905,15 +905,15 @@ static int dr_poll(void *c)
     if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}
     if (d->poll) return d->poll();
     d->r = a733_mmc_platform_poll(&platform);
-    if (d->write_blocks && !d->stopped && (d->r == A733_MMC_PENDING || d->r == A733_MMC_COMPLETE)) {
+    if (d->write_bytes && !d->stopped && (d->r == A733_MMC_PENDING || d->r == A733_MMC_COMPLETE)) {
         const struct sunxi_mmc_result *result = &platform.core.result;
         if (result->submitted) {
             d->stopped = 1;
             os_sd_write_progress(OS_SD_WRITE_STOP_US + OS_SD_PAUSE_US);
-        } else if (result->transferred_blocks > d->observed_blocks) {
-            d->observed_blocks = result->transferred_blocks;
+        } else if (result->transferred_bytes > d->observed_bytes) {
+            d->observed_bytes = result->transferred_bytes;
             uint64_t allowance = OS_SD_WRITE_PROGRESS_US;
-            if (d->observed_blocks == d->write_blocks)
+            if (d->observed_bytes == d->write_bytes)
                 allowance += OS_SD_WRITE_STOP_US;
             os_sd_write_progress(allowance);
         }
@@ -955,7 +955,7 @@ static void hw_irq_counts(uint32_t entries[8], uint32_t *stray, uint32_t *rechec
 static int dr_live(void *c) { (void)c; return sd_time_left(config.lifetime_deadline_us)&&board_live(NULL); }
 static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks)
 {
-    struct drive d = {.r = A733_MMC_PENDING, .write_blocks = write_blocks};
+    struct drive d = {.r = A733_MMC_PENDING, .write_bytes = write_blocks * SUNXI_MMC_BLOCK_BYTES};
     const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_us};
     if(storage_wait_run(&ops,sd_deadline(deadline))<0)d.r=A733_MMC_ERROR;
     return d.r;

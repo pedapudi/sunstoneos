@@ -203,8 +203,12 @@ static uint32_t diag_word(void)
 static uint64_t bound_from_now(uint64_t bound);
 void os_sd_write_progress(uint64_t allowance_us)
 {
-    if (active_write)
-        atomic_store_explicit(&active_write->write_until_us, bound_from_now(allowance_us), memory_order_release);
+    struct request *r = active_write;
+    if (!r) return;
+    const uint64_t limit = bound_from_now(allowance_us);
+    const uint64_t previous = atomic_exchange_explicit(&r->write_until_us, limit, memory_order_acq_rel);
+    if (limit < previous && r->waiter == os_application_main_task())
+        os_application_wake_task(r->waiter);
 }
 static void serve(struct request *r)
 {
@@ -387,7 +391,7 @@ static uint64_t bound_from_now(uint64_t bound)
 /* The main task's wait for a condition, up to `limit`, in its OS wait (os_application_wait_unless): the supervisor counts
  * the main task as blocked up to the limit plus its progress window, so a wait longer than the window does not stop the
  * watchdog's renewal. A write may replace the limit after the owner observes card progress or begins a bounded recovery.
- * Waking at the previous limit lets the main task observe a replacement without a notification for each block. */
+ * Waking at the previous limit observes an extension. The owner wakes the main task when it shortens a limit. */
 static void main_wait(uint64_t limit, int (*done)(void), const _Atomic uint64_t *write_until_us)
 {
     while (!done()) {

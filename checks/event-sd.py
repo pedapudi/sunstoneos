@@ -222,7 +222,7 @@ def main():
     long_inside = bound_case('16', 'K_READ')
     if 'progress' in selected:
         # A slow open, a slow request: the main task waits longer than its window.
-        for case in (['15'], long_inside, ['20']):
+        for case in (['15'], long_inside, ['20'], ['21']):
             run=subprocess.run([str(exe),*case],capture_output=True,text=True,env=environment(),timeout=60)
             (args.output/f'case-{"-".join(case)}.log').write_text(run.stdout+run.stderr)
             assert not run.returncode,run.stdout+run.stderr
@@ -280,6 +280,8 @@ def main():
                  bound_case('17', 'K_ENABLE', 2), 'stale_now'),
                 # A run with no progress path for its pieces.
                 ('range-without-progress', 'if (write_until_us)\n', 'if (write_until_us && !limit)\n', ['20'], 'healthy_now'),
+                ('shortened-bound-without-wake', 'if (limit < previous && r->waiter == os_application_main_task())',
+                 'if ((void)previous, 0)', ['21'], 'stale_now'),
                 # No term for a loader read served ahead.
                 ('no-loader-term', loader_term, '', bound_case('18', 'K_UNIT'), 'healthy_now'),
                 # The loader term kept after the loader has released the card.
