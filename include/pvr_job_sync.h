@@ -22,7 +22,14 @@ struct pvr_job_sync_set {
 struct pvr_job_sync { struct pvr_sync_payload *payload; };
 enum pvr_sync_kind { PVR_SYNC_BINARY, PVR_SYNC_TIMELINE };
 struct pvr_job_sync_point { struct pvr_job_sync sync; uint64_t value; };
-struct pvr_job_sync_refs { struct pvr_job_sync wait, signal; struct pvr_job_sync *destination; };
+struct pvr_job_sync_refs {
+    struct pvr_job_sync wait, signal;
+    struct pvr_job_sync *destination;
+    /* Optional owner of the destination handle storage, released on either
+     * acceptance or retirement of a staged binding. Payloads remain captured. */
+    void (*release_destination)(void *);
+    void *destination_owner;
+};
 
 int pvr_job_sync_create(struct pvr_job_sync_set *, struct pvr_job_sync *, enum pvr_sync_kind, uint64_t initial);
 void pvr_job_sync_drop(struct pvr_job_sync *);

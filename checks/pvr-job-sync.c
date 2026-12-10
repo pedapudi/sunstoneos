@@ -1,6 +1,6 @@
 /* Run the service-side sync lifecycle on the native ledger and firmware
  * heap. The test worker consumes FENCE/UPDATE pairs through MIPS PTEs. */
-#include "pvr_job_sync.h"
+#include "pvr_vk_sync.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +49,87 @@ static uint32_t *fw_word(struct pvr_job_ufo u)
 static void flush(struct pvr_fw_heap *h)
 { assert(pvr_fw_heap_publish(h) && pvr_fw_heap_flushed(h)); }
 
+static int call(struct pvr_vk_sync_store *store, enum ss_gpu_vk_op op, uint64_t id,
+                struct ss_gpu_vk_sync args, struct ss_gpu_vk_reply *reply)
+{
+    const struct ss_gpu_vk_request req = {.op = op, .id = id, .sync = args};
+    return pvr_vk_sync_dispatch(store, &req, reply);
+}
+
+static void vk_sync_objects(struct pvr_job_sync_set *s)
+{
+    struct pvr_vk_sync_store a = {.set = s}, b = {.set = s};
+    struct ss_gpu_vk_reply reply = {0};
+    const struct ss_gpu_vk_sync none = {0};
+    const uint64_t value = UINT64_C(1) << 45;
+    assert(call(&a, SS_GPU_VK_SYNC_CREATE, 0, (struct ss_gpu_vk_sync){.timeline=1}, &reply) == SS_GPU_VK_OK);
+    uint64_t timeline = reply.id;
+    assert(call(&a, SS_GPU_VK_SYNC_CREATE, 0, none, &reply) == SS_GPU_VK_OK);
+    uint64_t bin = reply.id;
+    assert(call(&b, SS_GPU_VK_SYNC_CREATE, 0, none, &reply) == SS_GPU_VK_OK);
+    uint64_t other = reply.id;
+    assert(call(&a, SS_GPU_VK_SYNC_DROP, other, none, &reply) == SS_GPU_VK_REFUSED);
+    struct ss_gpu_vk_point points[] = {{timeline, value}, {bin, 0}};
+    struct ss_gpu_vk_sync args = {.points = points, .count = 2, .wait_any = 1};
+    assert(call(&a, SS_GPU_VK_SYNC_WAIT, 0, args, &reply) == SS_GPU_VK_PENDING);
+    assert(call(&a, SS_GPU_VK_SYNC_JOIN, bin, (struct ss_gpu_vk_sync){.points=points,.count=1}, &reply) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_SIGNAL, timeline, (struct ss_gpu_vk_sync){.value=value+5}, &reply) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_VALUE, timeline, none, &reply) == SS_GPU_VK_OK && reply.value == value+5);
+    assert(call(&a, SS_GPU_VK_SYNC_WAIT, 0, args, &reply) == SS_GPU_VK_OK);
+    args.wait_any = 0;
+    assert(call(&a, SS_GPU_VK_SYNC_WAIT, 0, args, &reply) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_RESET, timeline, none, &reply) == SS_GPU_VK_REFUSED);
+    assert(call(&a, SS_GPU_VK_SYNC_RESET, bin, none, &reply) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_WAIT, 0, args, &reply) == SS_GPU_VK_PENDING);
+    args.wait_any = 1;
+    assert(call(&a, SS_GPU_VK_SYNC_WAIT, 0, args, &reply) == SS_GPU_VK_OK);
+    points[1].id = other; /* Every ID must belong to this space, even for ANY. */
+    assert(call(&a, SS_GPU_VK_SYNC_WAIT, 0, args, &reply) == SS_GPU_VK_REFUSED);
+    assert(call(&a, SS_GPU_VK_SYNC_DROP, timeline, none, &reply) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_CREATE, 0, none, &reply) == SS_GPU_VK_OK);
+    uint64_t replacement = reply.id;
+    assert(replacement != timeline && !pvr_vk_sync_lookup(&a, timeline));
+
+    enum { MANY = 600 };
+    uint64_t ids[MANY];
+    struct ss_gpu_vk_point joins[MANY];
+    for (unsigned i = 0; i < MANY; ++i) {
+        assert(call(&a, SS_GPU_VK_SYNC_CREATE, 0, (struct ss_gpu_vk_sync){.timeline=1,.value=i}, &reply) == SS_GPU_VK_OK);
+        ids[i] = reply.id;
+        joins[i] = (struct ss_gpu_vk_point){ids[i], i};
+    }
+    assert(call(&a, SS_GPU_VK_SYNC_JOIN, replacement,
+                (struct ss_gpu_vk_sync){.points=joins,.count=MANY}, &reply) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_MOVE, bin, (struct ss_gpu_vk_sync){.source=replacement}, &reply) == SS_GPU_VK_OK);
+    assert(pvr_vk_sync_binary_status(&a, bin) == SS_GPU_VK_OK);
+    assert(pvr_vk_sync_binary_status(&a, replacement) == SS_GPU_VK_PENDING);
+    assert(call(&a, SS_GPU_VK_SYNC_DROP, replacement, none, &reply) == SS_GPU_VK_OK);
+    for (unsigned i = 0; i < MANY; ++i)
+        assert(call(&a, SS_GPU_VK_SYNC_DROP, ids[i], none, &reply) == SS_GPU_VK_OK);
+    flush(s->heap);
+    assert(pvr_job_sync_collect(s));
+
+    /* Drop the last public handle with a kick still staged. Its generation
+     * can then be accepted or retired without a use-after-free. */
+    struct pvr_job_sync_refs bound = {0};
+    struct pvr_job_stage stage = {0};
+    assert(pvr_vk_sync_bind(&a, 0, bin, &stage, &bound) == SS_GPU_VK_OK);
+    assert(call(&a, SS_GPU_VK_SYNC_DROP, bin, none, &reply) == SS_GPU_VK_OK);
+    assert(!pvr_vk_sync_lookup(&a, bin) && !pvr_vk_sync_store_empty(&a));
+    assert(!pvr_vk_sync_store_finish_stopped(&a));
+    pvr_job_sync_accepted(&bound);
+    assert(pvr_vk_sync_store_empty(&a));
+    *fw_word(stage.signal) = 1;
+    pvr_job_sync_retire(&bound);
+    assert(pvr_vk_sync_bind(&b, 0, other, &stage, &bound) == SS_GPU_VK_OK);
+    assert(call(&b, SS_GPU_VK_SYNC_DROP, other, none, &reply) == SS_GPU_VK_OK);
+    pvr_job_sync_retire(&bound); /* proved pre-publication refusal */
+    assert(pvr_vk_sync_store_empty(&b));
+    assert(pvr_job_sync_collect(s));
+    flush(s->heap);
+    assert(pvr_job_sync_collect(s) && !s->blocks);
+}
+
 int main(void)
 {
     struct umem u;
@@ -63,6 +144,7 @@ int main(void)
     assert(pvr_fw_heap_init(&h, &u, &mips));
     struct pvr_ccb queue = {.phase = PVR_CCB_ACTIVE, .ops = {.kick = kick, .barrier = barrier}};
     struct pvr_job_sync_set s = {.heap = &h, .queue = &queue, .notify = notify};
+    vk_sync_objects(&s);
     struct pvr_job_sync a = {0}, b = {0}, t = {0}, joined = {0};
     const uint64_t high = UINT64_C(1) << 32;
     assert(pvr_job_sync_create(&s, &a, PVR_SYNC_BINARY, 0));

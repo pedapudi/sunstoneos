@@ -175,15 +175,23 @@ int pvr_job_sync_bind(struct pvr_job_sync_set *s, struct pvr_job_sync wait, stru
     if (wait.payload) { ++wait.payload->refs; ++wait.payload->waiting; }
     stage->wait = ufo(wait);
     stage->signal = ufo(signal);
-    *r = (struct pvr_job_sync_refs){wait, signal, dst};
+    *r = (struct pvr_job_sync_refs){.wait = wait, .signal = signal, .destination = dst};
     return 1;
+}
+
+static void release_destination(struct pvr_job_sync_refs *r)
+{
+    r->destination = NULL;
+    if (r->release_destination) r->release_destination(r->destination_owner);
+    r->release_destination = NULL;
+    r->destination_owner = NULL;
 }
 
 void pvr_job_sync_accepted(struct pvr_job_sync_refs *r)
 {
     if (r->destination) {
         install(r->destination, r->signal);
-        r->destination = NULL;
+        release_destination(r);
     }
 }
 
@@ -192,7 +200,7 @@ void pvr_job_sync_retire(struct pvr_job_sync_refs *r)
     if (r->wait.payload) --r->wait.payload->waiting;
     pvr_job_sync_drop(&r->wait);
     pvr_job_sync_drop(&r->signal);
-    r->destination = NULL;
+    release_destination(r);
 }
 
 int pvr_job_sync_wake_firmware(struct pvr_ccb *q)
