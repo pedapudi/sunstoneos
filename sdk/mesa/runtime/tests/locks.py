@@ -22,7 +22,7 @@ alloc = args.output.resolve() / 'test-alloc.h'
 alloc.write_text('#include <stddef.h>\nvoid *mutex_test_alloc(size_t);\nvoid mutex_test_free(void *);\n')
 # The A733 SMP-newlib image enables recursive mutexes. Enable that same branch
 # in this one virtual-board image, whose normal profile has no newlib.
-image = os_boot.Image(args.output / 'image', partitioned=True, extra_units=[
+image = os_boot.Image(args.output / 'image', extra_units=[
     (RUNTIME / 'locks.c', (*include, '-include', str(alloc), '-Dmalloc=mutex_test_alloc', '-Dfree=mutex_test_free')),
     (RUNTIME / 'time.c', include), (RUNTIME / 'tests/locks.c', include)])
 app = image.application('mesa-locks', [])
