@@ -7,9 +7,17 @@
  *
  * relay [STATUS] copies its input to its output in the application's relay task, on its own core, through the run's
  * rings (include/sunstone_ssh.h ss_ssh_accept), and exits with STATUS (0 without one) once its input has ended and its
- * output has left; at an interrupt it exits with 130, as a shell's command does at SIGINT. */
+ * output has left; at an interrupt it exits with 130, as a shell's command does at SIGINT.
+ *
+ * Built with SUNSTONE_A733_OS_SD_WRITE (SSH_SHELL_FILES), it also gives the service the card's FAT32 data partition for
+ * SFTP and the shell's file commands: the session's first input is then the card's write bounds, which it enables
+ * (ss_storage_enable) before ss_ssh_serve, and authorized_keys is the second. After the serve stage it stops the service,
+ * which unmounts the volume, and closes the card. */
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
+#ifdef SSH_SHELL_FILES
+#include "sunstone_storage.h"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdlib.h>
@@ -20,6 +28,12 @@
 #define RELAY_RING_BYTES (256u << 10)
 #define RELAY_CORE 3u
 #define RELAY_STACK_WORDS 2048u
+/* The card's files: an upload that replaces a file holds two at once (the new file and, at its close, the original), and
+ * a download beside it a third. Each buffer holds the card's 4 MiB allocation unit while the card writes the one before
+ * it, plus 12 MiB that a client fills in the card's slowest unit write (0.75 s) at up to 16 MB/s, beyond this link's
+ * rate (include/sunstone_fs.h ss_fs_init_files). */
+#define FILES 3u
+#define FILE_BUFFER_BYTES (16u << 20)
 
 void ssh_shell_main(const struct ss_grant *grant);
 void ssh_shell_init(void);
@@ -30,8 +44,12 @@ struct ssh_shell_result {
     uint32_t ended;         /* runs whose input ended and whose output left: the exit status the argument named */
     uint32_t interrupted;   /* runs ended by an interrupt, with 130 */
     uint32_t gone;          /* runs whose channel closed first; ss_ssh_exit freed each */
+    int32_t answer;         /* ss_ssh_serve's: 1, 0, or the files step and status that failed (include/sunstone_ssh.h) */
+    uint32_t enabled;       /* ss_storage_enable's result; 2 in an image without the card's files */
+    uint32_t stopped;       /* ss_ssh_stop's: 1 when the service ended and its volume was unmounted clean */
+    uint32_t closed;        /* ss_storage_close's result; 2 in an image without the card's files */
 };
-_Static_assert(sizeof(struct ssh_shell_result) == 32, "ssh-shell result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct ssh_shell_result) == 48, "ssh-shell result size is the --result-bytes of its session");
 
 static const struct ss_ssh_command commands[] = {
     {"relay", "copy input to output in the application; exit with STATUS"},
@@ -95,15 +113,29 @@ void ssh_shell_init(void)
 }
 void ssh_shell_main(const struct ss_grant *grant)
 {
-    if (!grant || !grant->finish_by_us || grant->region_count < 1) ss_fail(2);
-    const struct ss_ssh ssh = {.authorized_keys = grant->regions[0].base,
-                               .authorized_keys_bytes = grant->regions[0].bytes,
-                               .announce = ANNOUNCE_PORT,
-                               .commands = commands,
-                               .command_count = sizeof commands / sizeof commands[0]};
+#ifdef SSH_SHELL_FILES
+    const unsigned keys = 1;
+#else
+    const unsigned keys = 0;
+#endif
+    if (!grant || !grant->finish_by_us || grant->region_count < keys + 1) ss_fail(2);
+    struct ss_ssh ssh = {.authorized_keys = grant->regions[keys].base,
+                         .authorized_keys_bytes = grant->regions[keys].bytes,
+                         .announce = ANNOUNCE_PORT,
+                         .commands = commands,
+                         .command_count = sizeof commands / sizeof commands[0]};
+    result.enabled = result.closed = 2;
+#ifdef SSH_SHELL_FILES
+    result.enabled = (uint32_t)ss_storage_enable(grant->regions[0].base, grant->regions[0].bytes);
+    if (result.enabled) {
+        ssh.files = FILES;
+        ssh.file_buffer_bytes = FILE_BUFFER_BYTES;
+    }
+#endif
     const uint64_t until = grant->finish_by_us;
     relay_until = until;
-    result.serving = (uint32_t)ss_ssh_serve(&ssh);
+    result.answer = ss_ssh_serve(&ssh);
+    result.serving = result.answer == 1;
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))
         ss_fail(4);
@@ -119,5 +151,9 @@ void ssh_shell_main(const struct ss_grant *grant)
     result.stage = status.stage;
     result.failed = status.failed;
     result.done = status.done;
+    result.stopped = (uint32_t)ss_ssh_stop();
+#ifdef SSH_SHELL_FILES
+    result.closed = (uint32_t)ss_storage_close();   /* enabling opened the card even when it then refused */
+#endif
     ss_finish(&result, sizeof(result));
 }

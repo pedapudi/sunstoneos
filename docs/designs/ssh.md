@@ -86,7 +86,10 @@ must not be used for keys.
   (`docs/status/storage.md`). Files are append-only: opening a non-empty file for writing without `O_APPEND` gives
   `ENOTSUP` (`drivers/storage/sunstone_fs.c:63`) and a writable descriptor cannot seek (`sunstone_fs.c:175`).
   `O_TRUNC` replaces a file atomically. `ss_stat` gives only the size and whether the path is a directory
-  (`include/sunstone_fs.h:49`). **There is no directory listing** at any layer (`include/fat32_rw.h:166-169`).
+  (`include/sunstone_fs.h` `struct ss_stat`). A directory listing came with stage 5: `fwr_opendir` and `fwr_readdir`
+  (`include/fat32_dir.h`) walk a directory's entries and give each one's long name, size and type, and `ss_opendir`
+  and `ss_readdir` give them to callers of the file calls; the caller holds the listing's position, so a listing takes
+  no descriptor.
 - **The SD owner** (`apps/os/sd_owner.c`) is a service task, woken by INTID 193 on core 0, and exists only in images
   built with `SUNSTONE_A733_OS_SD_WRITE` (`cmake/sunstone-os-core.cmake:5`). One task writes a volume; a second
   writer's request is refused (`docs/sd-card.md:250`). Writes stay inside the data partition named by a bounds record
@@ -113,8 +116,8 @@ must not be used for keys.
   `sunstone-a733-os-ssh` in `LIBRARIES`, which puts the `ssh` row in the image's start list
   (`apps/os/os-services.h`). Its task starts with the other services, on the service mask
   (`A733_SMP_SERVICE_MASK`), at priority 3, below the radio owner's 4, so the network task's passes run first. It
-  serves once the application calls `ss_ssh_serve` (`include/sunstone_ssh.h`) with its configuration: the port and,
-  until stage 5, the authorized keys. No declaration, no server.
+  serves once the application calls `ss_ssh_serve` (`include/sunstone_ssh.h`) with its configuration: the port, the
+  authorized keys until stage 5b, and from stage 5 the card's files. No declaration, no server.
 - **Network calls.** The network task belongs to the radio owner, so the service asks the owner for a listening
   socket, each accept and each close, and for TRNG bytes, with a `struct sunstone_net_call` that it posts onto a
   lock-free list and the owner performs at its next pass (`apps/board/radio.c` `owner_calls`). The listener and its
@@ -235,20 +238,20 @@ The server needs random bytes for its ephemeral X25519 key in each key exchange,
   the TRNG bytes behind it, and no more. A weak host key lets a peer on the network impersonate the board to a client
   that trusts that key; weak ephemeral keys expose the sessions an observer recorded, including past ones. A host key
   made while the TRNG is unqualified is replaced once it is qualified, and clients see one host-key change.
-- **A provisioned host key takes precedence.** From stage 5, a host key on the card is used whenever it exists, so an
+- **A provisioned host key takes precedence.** From stage 5b, a host key on the card is used whenever it exists, so an
   owner who makes a key on a trusted computer and copies it to the card depends on the board's entropy only for
   session keys. The key is an Ed25519 seed of 32 bytes in OpenSSH's private-key format without a passphrase
   (`openssh-key-v1`, OpenSSH `PROTOCOL.key`) at `/ssh/host_ed25519`, with `/ssh/host_ed25519.pub` in the public-key
   format beside it, so `ssh-keygen -l -f` prints its fingerprint and the owner can pin the board in `known_hosts`.
-  Without one, the server makes a key and writes both files. Until stage 5 the key is made at start and held in
+  Without one, the server makes a key and writes both files. Until stage 5b the key is made at start and held in
   memory, so each boot presents a new host key.
 
 ## 6. Authentication
 
 Only public-key authentication exists. The server reads `/ssh/authorized_keys` on the card when a connection asks to
-authenticate, so a key added on the card takes effect on the next connection. The board-run images of stages 2 to 4
-take the file's bytes from a session input instead, which the application passes to `ss_ssh_serve`, because those
-images do not mount the card.
+authenticate, so a key added on the card takes effect on the next connection. The board-run images of stages 2 to 5
+take the file's bytes from a session input instead, which the application passes to `ss_ssh_serve`; reading it from
+the card comes in stage 5b.
 
 - **Format.** OpenSSH's `authorized_keys` lines: an optional options field, the key type, the base64 key and a
   comment. Only `ssh-ed25519` lines grant access.
@@ -307,7 +310,9 @@ reach the client as channel data and `exit-status` (RFC 4254 section 6.10).
   encryption, the copy to the socket, and the service's waits for input and for socket room, with the count of waits
   of 10 ms or more; `apps/os/ssh.c` `struct conn_stats`, in images built with the CMake option `SUNSTONE_SSH_PROFILE`
   only), `net` (the network task's counters and each connection's `stcp_info`), `load` (core time per task,
-  `include/core_load.h`), and `exit`. File commands (`ls`, `cat`, `rm`, `mv`, `mkdir`) come with storage in stage 5.
+  `include/core_load.h`), and `exit`. A server that serves files (below) adds the file commands `ls [PATH]`, `cat
+  FILE...`, `mv FROM TO`, `rm PATH...`, `mkdir PATH...` and `rmdir PATH...` (`network/ssh/ssh_commands.c`), over the
+  same volume and with the same paths as SFTP. A failure writes `NAME: PATH: reason` to standard error and exits 1.
 - **Application commands** run in the application's own task, on its cores. Their channel is a pair of rings with the
   socket protocol of `network/sockring.h`: the SSH task is the kernel side and the application's task the other. An
   application command therefore reads and writes the channel as it would a stream socket, and the SSH task never runs
@@ -373,9 +378,19 @@ variable or job control: a command runs to completion or until Ctrl-C, and the p
 The `sftp` subsystem (`network/ssh/ssh_sftp.c`) implements version 3 over a file interface that the server's
 declaration supplies (`struct ssh_fs` in `network/ssh/ssh.h`): open, read and write at an offset, close, stat, a
 directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and negated `errno` results. A server declared
-without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules. On
-the board the interface maps onto the FAT32 read-write path (`sunstone_fs.h`) over the card's data partition, and every
-file call goes to the SD owner task (`apps/os/sd_owner.c`), which stays the card's one writer:
+without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules, and
+a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
+
+On the board the application gives the service the card in its declaration (`struct ss_ssh` `files` and
+`file_buffer_bytes`, `include/sunstone_ssh.h`), after it has enabled the card's writes with the runner's bounds. The
+service never runs the application's code, so it links its own FAT32 service and file calls; `network/ssh/ssh_files.c`
+maps the interface onto them. Before it answers `ss_ssh_serve`, it takes the files' flush buffers from the OS's memory
+and registers them with the SD owner so that the owner writes file data from them without a copy, finds the card's one
+FAT32 partition and sizes the volume's own memory from its boot sector (`fwr_probe`), and mounts the volume, recovering
+it if its dirty flag is set. The file calls run in the SSH task and every card request goes to the SD owner task
+(`apps/os/sd_owner.c`), which stays the card's one writer; the SSH task sleeps until each request is done, so the other
+connections wait for that request, at most one unit write of 0.35 to 0.75 s in the common case. `ss_ssh_stop` ends the
+connections, which closes their files, and unmounts the volume before the application closes the card:
 
 | SFTP | Board file service | Gap |
 | --- | --- | --- |
@@ -384,9 +399,10 @@ file call goes to the SD owner task (`apps/os/sd_owner.c`), which stays the card
 | `OPEN` for writing an existing file without `TRUNC` or `APPEND` | A new file beside it, renamed over it at `CLOSE` by `ss_rename` | None for sequential writes; see below |
 | `STAT`, `LSTAT`, `FSTAT` | `ss_stat`, `ss_fstat` | Size and type; no times. Permissions are reported as `0644` for files and `0755` for directories, the access the server grants |
 | `SETSTAT`, `FSETSTAT` | Size only | A size equal to the current size succeeds; any other size, and permissions, owners and times, get `SSH_FX_OP_UNSUPPORTED` |
-| `REMOVE`, `MKDIR`, `RENAME` | `ss_unlink`, `ss_mkdir`, `ss_rename` | Rename within one directory only (`EXDEV` otherwise); a rename onto an existing name fails, as version 3 requires |
-| `OPENDIR`, `READDIR` | None yet | A directory listing is added to the FAT32 owner in stage 5 |
-| `RMDIR`, `REALPATH` | `ss_unlink` on an empty directory; path normalization in the server | Whether `fwr_unlink` removes an empty directory needs a check |
+| `REMOVE`, `MKDIR`, `RENAME` | `ss_unlink` (a directory gets `EISDIR`), `ss_mkdir`, `ss_rename` | Rename of files within one directory only (`EXDEV` otherwise); a rename onto an existing name fails, as version 3 requires |
+| `posix-rename@openssh.com` | `ss_rename` | The same limits; an existing target is replaced atomically, as `rename(2)` does and OpenSSH's `sftp rename` asks for |
+| `OPENDIR`, `READDIR` | `ss_opendir`, `ss_readdir` | None; names are the long names, a character beyond ASCII shown as `?` |
+| `RMDIR`, `REALPATH` | `ss_rmdir`, which removes an empty directory only; path normalization in the server | None |
 
 OpenSSH 10's `scp` and `sftp put` open an existing destination for writing without `TRUNC`, write it from offset 0,
 and set its size to the bytes written before closing. An append-only file cannot take those writes, so the server
@@ -471,7 +487,8 @@ session input.
 | 2 | Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key authentication, the shell and its built-in commands; the SSH service, its network calls and the radio's serve stage; the host key made at start from the seeded generator; authorized keys from the session input | The `ssh-shell` image with `--radio-stage-limit 8`: `tools/ssh_board.py` finds the board by its announce; its `ssh -tt` logs in over Wi-Fi, runs `help`, `echo` and `uptime`, and exits with status 3; exec requests of `echo`, an unknown command and `exit 5` return 0, 127 and 5, each within 1 s including the TCP connection; 1 MiB through `cat` returns intact; the board returns normally |
 | 3 | `mlkem768x25519-sha256`, the OpenSSH default, offered first | `ssh -v` reports `mlkem768x25519-sha256` and the session of stage 2 repeats |
 | 4 | Application commands over channel rings, with their exit status and interrupt (`exec` and `exit-status` came with stage 2) | The `ssh-shell` image registers `relay`, which copies its input to its output in its own task and exits with the status its argument names: `ssh board relay 7` carries 8 MiB each way intact and exits 7; `ssh -tt board relay` ends with 130 at Ctrl-C; a run whose connection drops mid-transfer is given up and the next run works; the image's result counts the runs by how they ended. The run checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way measured on the link ([status](../status/ssh.md)) |
-| 5 | SFTP through the SD owner, the directory listing in the FAT32 owner, the provisioned or stored host key, `authorized_keys` from the card, file commands in the shell; needs a card-write approval | `sftp` puts and gets 64 MiB, lists, renames and removes; SHA-256 matches; `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented. The next run presents the same host key |
+| 5 | SFTP and the shell's file commands over the card's FAT32 data partition through the SD owner, and the directory listing in the FAT32 service; needs a card-write approval | In a directory named after the run: `sftp` makes it, puts 8 MiB and 1000 bytes, lists both with their sizes, gets the 8 MiB back with an equal SHA-256, renames the small file over the large one and gets the result, and removes it; `scp` writes a file and replaces it with a shorter one; the shell's `cat`, `ls`, `mv`, `rm` (status 1 and its message for a missing file) and `rmdir` work; the service unmounts the volume clean at its stop. The run checks correctness, not rate, inside the serve stage's 29 s after login |
+| 5b | The provisioned or stored host key and `authorized_keys` from the card | `/ssh/host_ed25519.pub` fetched over SFTP equals the key the server presented, and the next run presents the same host key; a key added to `/ssh/authorized_keys` logs in at the next connection |
 | 6 | AES-256-GCM on the AES and PMULL instructions; the real-time measurement | SFTP rate and core 0 time per MiB with each cipher; the latency workload's worst busy wake on cores 1 to 7 during SFTP against an idle network, three runs each |
 | 7 | `direct-tcpip` to the board's listening sockets, after application sockets exist | `ssh -L` to an application's TCP echo carries 16 MiB intact |
 

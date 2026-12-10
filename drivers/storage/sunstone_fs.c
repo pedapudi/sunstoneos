@@ -164,7 +164,7 @@ int64_t ss_lseek(struct ss_fs *fs, int fd, int64_t offset, int whence)
     struct ss_fs_file *f = get(fs, fd);
     if (!f) return -EBADF;
     int64_t size = f->writable ? (int64_t)f->file.size : 0;
-    if (!f->writable) {
+    if (!f->writable && whence == SS_SEEK_END) {           /* only SEEK_END needs a read descriptor's size */
         uint64_t s = 0;
         if (fwr_exists(fs->volume, f->path, &s, NULL)) return -EIO;
         size = (int64_t)s;
@@ -212,6 +212,33 @@ int ss_rename(struct ss_fs *fs, const char *from, const char *to)
     return r == FWR_UNSUPPORTED ? -EXDEV : r ? FAIL(r) : 0;
 }
 int ss_unlink(struct ss_fs *fs, const char *path) { int r = fwr_unlink(fs->volume, path); return r ? FAIL(r) : 0; }
+int ss_opendir(struct ss_fs *fs, const char *path, struct ss_dir *d)
+{
+    if (!fs || !path || !d) return -EINVAL;
+    int r = fwr_opendir(fs->volume, &d->position, path);
+    return r == FWR_INVALID && *path ? -ENOTDIR : r ? FAIL(r) : 0;
+}
+int ss_readdir(struct ss_fs *fs, struct ss_dir *d, char *name, size_t cap, struct ss_stat *st)
+{
+    if (!fs || !d || !name || !cap) return -EINVAL;
+    char entry[FWR_NAME_MAX + 1];
+    uint64_t size = 0;
+    int is_dir = 0, r = fwr_readdir(fs->volume, &d->position, entry, &size, &is_dir);
+    if (r <= 0) return r ? FAIL(r) : 0;
+    const size_t n = strlen(entry);
+    if (n >= cap) return -ENAMETOOLONG;
+    memcpy(name, entry, n + 1);
+    if (st) *st = (struct ss_stat){.size = is_dir ? 0 : size, .is_directory = is_dir};
+    return 1;
+}
+int ss_rmdir(struct ss_fs *fs, const char *path)
+{
+    uint64_t size = 0;
+    int is_dir = 0, r = fwr_exists(fs->volume, path, &size, &is_dir);
+    if (r) return FAIL(r);
+    if (!is_dir) return -ENOTDIR;
+    return (r = fwr_unlink(fs->volume, path)) ? FAIL(r) : 0;
+}
 int ss_mkdir(struct ss_fs *fs, const char *path) { int r = fwr_mkdir(fs->volume, path); return r ? FAIL(r) : 0; }
 
 int ss_stat(struct ss_fs *fs, const char *path, struct ss_stat *st)

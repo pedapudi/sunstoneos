@@ -14,6 +14,10 @@
 #endif
 #include "ssh.h"
 #include "ssh_drbg.h"
+#ifdef SSH_FILES
+#include "ssh_files.h"
+#include "sunstone_storage.h"
+#endif
 #include <stdatomic.h>
 #include <string.h>
 
@@ -71,6 +75,14 @@ static struct {
     struct ss_ssh request;
     TaskHandle_t waiter;
     int answer;
+    _Atomic unsigned stop;          /* ss_ssh_stop: 1 once asked, 2 once done */
+    TaskHandle_t stop_waiter;
+    int stop_answer;
+#ifdef SSH_FILES
+    struct fwr_volume *volume;      /* mounted while the service serves files */
+    struct ss_fs *fs;
+    struct ssh_files files;
+#endif
 
     uint8_t *keys;
     size_t keys_bytes;
@@ -497,6 +509,76 @@ static uint64_t announce(void)
     return ssh.announce_at;
 }
 
+/* The engine's environment; the file adapter keeps a pointer to it. */
+static const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,.authorized_keys=authorized_keys};
+
+#ifdef SSH_FILES
+/* The answer of a files step that failed (include/sunstone_ssh.h ss_ssh_serve). */
+static int files_failed(unsigned step,int status){return -(int)(step<<8|((unsigned)-status&0xffu));}
+/* Mounts the card's FAT32 partition for SFTP and the file commands (struct ss_ssh files): the flush buffers, registered with the
+ * SD owner so that it writes from them without a copy, then the volume's own memory, sized from its boot sector. Every card
+ * request goes to the SD owner task (apps/os/sd_owner.c), the card's one writer, and this task sleeps until it is done. */
+static int files_mount(void)
+{
+    const unsigned files=ssh.request.files;
+    const size_t each=ssh.request.file_buffer_bytes;
+    uint8_t *pool=sunstone_net_memory((size_t)files*each);
+    uint8_t *sector=zalloc(NULL,FWR_SECTOR);
+    if(!pool||!sector)return files_failed(1,0);
+    if(!ss_storage_region(pool,(size_t)files*each))return files_failed(2,0);
+    struct fwr_device device;
+    if(!ss_storage_device(&device))return files_failed(3,0);
+    uint64_t base,sectors;size_t cluster_bytes,bitmap_bytes;
+    int r=fwr_probe(&device,sector,&base,&sectors,&cluster_bytes,&bitmap_bytes);
+    release(NULL,sector,FWR_SECTOR);
+    if(r)return files_failed(4,r);
+    const struct fwr_config c={.device=device,.base=base,.sectors=sectors,.cluster_buffer=zalloc(NULL,cluster_bytes),
+        .cluster_buffer_bytes=cluster_bytes,.fat_window=zalloc(NULL,2u*FWR_FAT_WINDOW_SECTORS*FWR_SECTOR),
+        .recovery_bitmap=zalloc(NULL,bitmap_bytes),.recovery_bitmap_bytes=bitmap_bytes};
+    ssh.volume=zalloc(NULL,sizeof *ssh.volume);
+    ssh.fs=zalloc(NULL,sizeof *ssh.fs);
+    if(!c.cluster_buffer||!c.fat_window||!c.recovery_bitmap||!ssh.volume||!ssh.fs)return files_failed(1,0);
+    if((r=fwr_mount(ssh.volume,&c))){ssh.fs=NULL;return files_failed(5,r);}
+    if((r=ss_fs_init_files(ssh.fs,ssh.volume,pool,each,files))){ssh.fs=NULL;return files_failed(6,FWR_INVALID);}
+    ssh_files_init(&ssh.files,ssh.fs,&env);
+    return 1;
+}
+#else
+static int files_mount(void){return 0;}
+#endif
+
+/* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the
+ * volume, answers, and serves no more. A socket whose close the network does not perform (its serve stage has ended) keeps
+ * its connection's record. */
+static void stop_service(void)
+{
+    for(struct conn *k=ssh.conns;k;k=k->next){
+        if(k->ssh){ssh_conn_free(k->ssh);k->ssh=NULL;}
+        if(!k->closing){
+            ss_sock_shutdown(&k->ring);
+            k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
+            k->closing=true;
+        }
+    }
+    runs_sweep();
+    int clean=1;
+#ifdef SSH_FILES
+    if(ssh.fs){clean=fwr_unmount(ssh.volume)==FWR_OK;ssh.fs=NULL;}
+#endif
+    ssh.stop_answer=clean;
+    atomic_store_explicit(&ssh.stop,2,memory_order_release);
+    os_application_wake_task(ssh.stop_waiter);
+    for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+}
+
+/* The service's waits before it serves: each wake also looks for ss_ssh_stop, so that a service that never served answers it. */
+static void sleep_or_stop(void)
+{
+    if(atomic_load_explicit(&ssh.stop,memory_order_acquire)==1)stop_service();
+    (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+}
+static void park(void){for(;;)sleep_or_stop();}
+
 static void task(void *unused)
 {
     (void)unused;
@@ -506,30 +588,34 @@ static void task(void *unused)
     ssh.keys=ssh.keys_bytes?zalloc(NULL,ssh.keys_bytes):NULL;
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
+    if(ssh.answer&&ssh.request.files)ssh.answer=files_mount();
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
     os_application_wake_task(ssh.waiter);
-    if(!ssh.answer)for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    if(ssh.answer!=1)park();
 
     /* The generator's first seed, then the server and its host key, then the listener. */
     ask_entropy();
-    while(!done(&ssh.entropy))(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    while(!done(&ssh.entropy))sleep_or_stop();
     ssh.entropy_busy=false;
-    if(ssh.entropy.result!=1||!seed_first())for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-    const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,.authorized_keys=authorized_keys};
+    if(ssh.entropy.result!=1||!seed_first())park();
     /* The engine's table: the application's commands first, so a name there replaces any other, then the service's. */
     const size_t count=ssh.app_count+SSH_COMMAND_COUNT;
     ssh.table=count?zalloc(NULL,count*sizeof *ssh.table):NULL;
-    if(count&&!ssh.table)for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    if(count&&!ssh.table)park();
     for(size_t i=0;i<ssh.app_count;++i)
         ssh.table[i]=(struct ssh_command){ssh.app[i].name,ssh.app[i].help,app_step,(void *)(uintptr_t)i,app_stop};
     for(size_t i=0;i<SSH_COMMAND_COUNT;++i)ssh.table[ssh.app_count+i]=SSH_COMMANDS[i];
-    const struct ssh_config config={.commands=ssh.table,.command_count=count};
+    struct ssh_config config={.commands=ssh.table,.command_count=count};
+#ifdef SSH_FILES
+    if(ssh.fs)config.fs=&ssh.files.fs;
+#endif
     ssh.server=ssh_server_create(&env,&config);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,.backlog=SSH_BACKLOG,
         .ring_bytes=SSH_RING_BYTES};
     if(ssh.server)post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);
-    while(!ssh.server||!done(&ssh.listen))(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
-    if(ssh.listen.result!=1)for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    if(!ssh.server)park();
+    while(!done(&ssh.listen))sleep_or_stop();
+    if(ssh.listen.result!=1)park();
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,kernel_call,ssh.listen.sock);
     if(ssh.request.announce){
         ssh.udp=(struct sunstone_net_call){.ring_bytes=SSH_ANNOUNCE_RING};
@@ -537,6 +623,7 @@ static void task(void *unused)
     }
 
     for(;;){
+        if(atomic_load_explicit(&ssh.stop,memory_order_acquire)==1)stop_service();
         runs_sweep();
         if(ssh.entropy_busy&&done(&ssh.entropy)){ssh.entropy_busy=false;if(ssh.entropy.result==1)reseed();}
         if(ssh.accept_busy&&done(&ssh.accept)){
@@ -553,7 +640,7 @@ static void task(void *unused)
         for(struct conn **pk=&ssh.conns,*k;(k=*pk);){
             if(k->closing){
                 if(!done(&k->close)){pk=&k->next;continue;}
-                *pk=k->next;ssh_conn_free(k->ssh);release(NULL,k,sizeof *k);continue;
+                *pk=k->next;if(k->ssh)ssh_conn_free(k->ssh);release(NULL,k,sizeof *k);continue;
             }
             const uint64_t d=service(k);
             const uint8_t *out;
@@ -604,8 +691,16 @@ static int answered(void){return atomic_load_explicit(&ssh.requested,memory_orde
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
+#ifdef SSH_FILES
+    const unsigned file_limit=SS_FS_MAX_FILES;
+#else
+    const unsigned file_limit=0;
+#endif
     if(!owner||!ss_grant()||!config||(config->authorized_keys_bytes&&!config->authorized_keys)||
-       (config->command_count&&!config->commands)||!atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
+       (config->command_count&&!config->commands)||config->files>file_limit||
+       (config->files&&(!config->file_buffer_bytes||config->file_buffer_bytes%512u||
+                        config->file_buffer_bytes>SIZE_MAX/config->files))||
+       !atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
     /* The application's commands, copied here, where its memory is mapped: the service's task does not see it. */
     size_t bytes=config->command_count*sizeof(struct app_command);
     for(size_t i=0;i<config->command_count;++i){
@@ -633,7 +728,19 @@ int ss_ssh_serve(const struct ss_ssh *config)
 }
 
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
-static int serving(void){return answered()&&ssh.answer;}
+static int serving(void){return answered()&&ssh.answer==1;}
+static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
+int ss_ssh_stop(void)
+{
+    unsigned idle=0;
+    if(!owner||!serving()||!atomic_compare_exchange_strong(&ssh.stop,&idle,3u))return 0;
+    ssh.stop_waiter=xTaskGetCurrentTaskHandle();
+    atomic_store_explicit(&ssh.stop,1,memory_order_release);
+    xTaskNotifyGive(owner);
+    while(!stopped())
+        if(os_application_wait_unless(now_us()+1000000u,stopped)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75d);
+    return ssh.stop_answer;
+}
 static int pending_ready(void *ctx){(void)ctx;return __atomic_load_n(&ssh.pending,__ATOMIC_ACQUIRE)!=NULL;}
 struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t output_bytes,uint64_t until_us,
                                  unsigned *command,int *argc,const char *const **argv)
