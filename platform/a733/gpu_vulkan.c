@@ -37,7 +37,7 @@ struct job {
     struct pvr_job_sync_refs refs[2];
     struct pvr_job_stage geom, partial, frag;
     unsigned char geometry[PVR_JOB_GEOMETRY_BYTES], pr[PVR_JOB_FRAGMENT_BYTES], fragment[PVR_JOB_FRAGMENT_BYTES];
-    uint32_t index, has_fragment, kicked_pair, kicked_tail;
+    uint32_t index, has_fragment, kicked_pair, kicked_tail, geometry_reached;
     uint64_t queued, kicked, deadline;
 };
 enum rpc_state { RPC_IDLE, RPC_STAGED, RPC_ACTIVE, RPC_DONE };
@@ -141,6 +141,7 @@ void a733_vk_abort(void) { if (vk.r && (a733_vk_objects_live() || a733_vk_active
 
 /* Every retiring MIPS mapping and every removed GPU mapping remains owned
  * across the single full flush issued here. */
+static int need_flush(void);
 static int flush(uint64_t deadline)
 {
     if (!vk.flushing) {
@@ -155,7 +156,12 @@ static int flush(uint64_t deadline)
     if (!pvr_fw_heap_flushed(&vk.r->heap)) return SS_GPU_VK_LOST;
     /* REBIND reserved an otherwise empty block for a new binary payload.
      * Its first reference is installed on the immediate retry. */
-    if (vk.phase != REBIND && !pvr_job_sync_collect(&vk.r->syncs)) return SS_GPU_VK_LOST;
+    if (vk.phase != REBIND) {
+        if (!pvr_job_sync_collect(&vk.r->syncs)) return SS_GPU_VK_LOST;
+        /* Collect can mark a newly empty block for unmapping. Complete that
+         * invalidation too, before disposing the last owning address space. */
+        if (need_flush()) return SS_GPU_VK_PENDING;
+    }
     return SS_GPU_VK_OK;
 }
 static int need_flush(void)
@@ -250,36 +256,43 @@ static int earlier_on_queue(const struct job *j)
             i->target->lists[0] == j->target->lists[0])) return 1;
     return 0;
 }
-static int eligible(const struct job *j)
+static int tail_ready(const struct job *j)
 {
-    return (!j->refs[0].wait.payload || pvr_job_sync_value(j->refs[0].wait)) &&
-           (!j->refs[1].wait.payload || j->refs[1].wait.payload == j->refs[0].signal.payload ||
-            pvr_job_sync_value(j->refs[1].wait));
+    return !j->refs[1].wait.payload || j->refs[1].wait.payload == j->refs[0].signal.payload ||
+           pvr_job_sync_value(j->refs[1].wait);
+}
+static int ready(const struct job *j)
+{
+    return j->kicked_pair ? tail_ready(j) : !j->refs[0].wait.payload || pvr_job_sync_value(j->refs[0].wait);
 }
 static uint32_t duration(uint64_t a, uint64_t b) { return b - a > UINT32_MAX ? UINT32_MAX : (uint32_t)(b - a); }
+static int prepare_timelines(struct job *j)
+{
+    struct a733_vk_target *t = j->target;
+    uint32_t seq = t->sequence, frag = __atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE);
+    if (__atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE) != seq) return 0;
+    if (seq == UINT32_MAX || frag > UINT32_MAX - 1u - j->has_fragment) {
+        /* The last kick on both rings retired. The upcoming doorbell
+         * publishes both zero stores. External generations are separate. */
+        __atomic_store_n(t->timeline_cpu[0], 0, __ATOMIC_RELEASE);
+        __atomic_store_n(t->timeline_cpu[1], 0, __ATOMIC_RELEASE);
+        t->sequence = seq = frag = 0;
+    }
+    j->geom.id = j->partial.id = j->frag.id = seq + 1;
+    j->geom.done = (struct pvr_job_ufo){t->timeline_fw[0], seq + 1};
+    j->partial.done = (struct pvr_job_ufo){t->timeline_fw[1], frag + 1};
+    if (j->has_fragment) j->frag.done = (struct pvr_job_ufo){t->timeline_fw[1], frag + 2};
+    return 1;
+}
 static int run_job(uint64_t now)
 {
     struct job *j = vk.running;
     if (!j) {
         for (j = vk.jobs; j; j = j->next)
-            if (eligible(j) && !earlier_on_queue(j)) break;
+            if (ready(j) && !earlier_on_queue(j)) break;
         if (!j) return 0;
         vk.running = j;
-        struct a733_vk_target *t = j->target;
-        uint32_t seq = t->sequence, frag = __atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE);
-        if (__atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE) != seq) return lost();
-        if (seq == UINT32_MAX || frag > UINT32_MAX - 1u - j->has_fragment) {
-            /* Only this worker uses these private queue timelines. The last
-             * kick has retired and the next one publishes both zero stores
-             * before the FW doorbell. External Vulkan generations are separate. */
-            __atomic_store_n(t->timeline_cpu[0], 0, __ATOMIC_RELEASE);
-            __atomic_store_n(t->timeline_cpu[1], 0, __ATOMIC_RELEASE);
-            t->sequence = seq = frag = 0;
-        }
-        j->geom.id = j->partial.id = j->frag.id = seq + 1;
-        j->geom.done = (struct pvr_job_ufo){j->target->timeline_fw[0], seq + 1};
-        j->partial.done = (struct pvr_job_ufo){j->target->timeline_fw[1], frag + 1};
-        if (j->has_fragment) j->frag.done = (struct pvr_job_ufo){j->target->timeline_fw[1], frag + 2};
+        if (!j->kicked_pair && !prepare_timelines(j)) return lost();
     }
     struct a733_vk_target *t = j->target;
     if (t->resets || (now >= j->deadline && (!j->kicked_pair || (j->has_fragment && !j->kicked_tail)))) return lost();
@@ -292,19 +305,37 @@ static int run_job(uint64_t now)
         j->kicked = now;
         ++t->sequence;
     }
-    if (j->has_fragment && !j->kicked_tail) {
+    if (j->has_fragment && !j->kicked_tail && tail_ready(j)) {
         enum pvr_cccb_result kick = pvr_job_kick_fragment(&t->frag, j->fragment, t->data_fw[j->index],
                                                           &j->frag, now, j->deadline);
-        if (kick == PVR_CCCB_AGAIN) return 0;
-        if (kick != PVR_CCCB_OK) return lost();
-        j->kicked_tail = 1;
+        if (kick != PVR_CCCB_OK && kick != PVR_CCCB_AGAIN) return lost();
+        j->kicked_tail = kick == PVR_CCCB_OK;
     }
     const uint32_t done = j->has_fragment ? j->frag.done.value : j->partial.done.value;
     const uint32_t f = __atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE);
     const uint32_t g = __atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE);
     if (f > done || f < j->partial.done.value - 1 || g > j->geom.done.value || g < j->geom.done.value - 1)
         return lost();
-    if (f != done) return now < j->deadline ? 0 : lost();
+    if (f != done) {
+        if (now >= j->deadline) return lost();
+        if (!j->geometry_reached && g == j->geom.done.value) {
+            if (j->refs[0].signal.payload && !pvr_job_sync_value(j->refs[0].signal)) return lost();
+            j->geometry_reached = 1;
+            if (!pvr_job_sync_progress(&vk.r->syncs)) return lost();
+            changed();
+            if (!j->kicked_tail && tail_ready(j)) return 1;
+        }
+        /* The partial-render command has consumed its geometry dependency.
+         * A final fragment waiting on another queue leaves no HW command
+         * outstanding. Keep its data and generation refs while that other
+         * queue produces the signal. */
+        if (!j->kicked_tail && !tail_ready(j) && f == j->partial.done.value) {
+            if (g != j->geom.done.value) return lost();
+            vk.running = NULL;
+            return 1;
+        }
+        return 0;
+    }
     if (g != j->geom.done.value) return lost();
     for (unsigned i = 0; i < 2; ++i) {
         if (j->refs[i].signal.payload && !pvr_job_sync_value(j->refs[i].signal)) return lost();
@@ -360,6 +391,9 @@ static int request(uint64_t now)
     }
     case SS_GPU_VK_UNMAP: {
         if (vk.running && vk.running->space == s) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+        /* A shader can refer to any live BO in this space. Keep the whole
+         * mapping generation intact while its submissions await a producer. */
+        if (space_jobs(s, NULL)) return SS_GPU_VK_REFUSED;
         const int status = a733_vk_vm_unmap_begin(&s->vm, &q->map);
         if (status == SS_GPU_VK_OK) vk.phase = END_UNMAP;
         return status;
@@ -425,7 +459,7 @@ static int serve(uint64_t now)
         break;
     default:
         status = flush(vk.deadline);
-        if (status == SS_GPU_VK_PENDING) return 0;
+        if (status == SS_GPU_VK_PENDING) return !vk.flushing;
         if (status != SS_GPU_VK_OK) break;
         if (vk.phase == REBIND) { vk.phase = START; return 1; }
         if (vk.phase == END_UNMAP) status = a733_vk_vm_unmap_end(&vk.space->vm);
@@ -487,7 +521,12 @@ int a733_vk_event(const struct pvr_gpu_event *event)
     }
     /* Firmware broadcasts also affect the replay/compute control paths. */
     if (handled) { background(); vk.r->waiting = 0; }
-    return handled && !(event->kind == PVR_GPU_EVENT_RESET && (event->data.reset.flags & 2));
+    if (event->kind == PVR_GPU_EVENT_RESET) {
+        /* Context 1 is the legacy compute queue. A late event for a retired
+         * renderer cannot identify a compute job in the next epoch. */
+        return !(event->data.reset.flags & 2) && event->data.reset.context != 1;
+    }
+    return handled;
 }
 int a733_vk_reset_stopped(void)
 {
@@ -590,8 +629,12 @@ int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *o
             }
         }
         if (!ticket && atomic_load_explicit(&vk.rpc, memory_order_acquire) == RPC_DONE) break;
-        if (sunstone_deadline_now_us() >= end) return SS_GPU_VK_TIMEOUT;
-        if (pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) return SS_GPU_VK_LOST;
+        if (sunstone_deadline_now_us() >= end ||
+            pvr_gpu_service_wait_event(s, seq, end) == SUNSTONE_DEADLINE_ERROR) {
+            /* The submitted request may still own or publish GPU state. */
+            atomic_store(&vk.lost, 1);
+            return SS_GPU_VK_LOST;
+        }
     }
     *out = vk.reply; status = vk.status;
     drop_snapshot();
