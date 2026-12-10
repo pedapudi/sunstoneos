@@ -215,6 +215,42 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
     return result;
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
+/* The wait of an application task that holds no deadline slot: a task the application created, which the deadline-owner
+ * bound does not count (checks/deadline-owners.py). On CPUs 1 to 7 the kernel's precise wait ends it at until, as it
+ * ends a slot's wait there; on CPU 0 a notification wait to the tick at or after until does. os_wake's notification
+ * ends it early. */
+extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
+static int slotless_wait_until(uint64_t until)
+{
+    const uint64_t key=sunstone_deadline_counter(until);
+    const int outcome=ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(SS_NOTIFY_DEADLINE,key):0;
+    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
+    /* until is in the deadline clock's epoch, which sunstone_deadline_counter converts for the kernel's wait. */
+    const uint64_t now=sunstone_deadline_now_us();
+    if(now>=until)return SUNSTONE_DEADLINE_EXPIRED;
+    const uint64_t ms=(until-now+999u)/1000u;
+    const TickType_t ticks=ms>=portMAX_DELAY/configTICK_RATE_HZ*1000u?portMAX_DELAY-1u:
+                           (TickType_t)(ms*configTICK_RATE_HZ/1000u)+1u;
+    return ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,ticks)?SUNSTONE_DEADLINE_NOTIFIED:SUNSTONE_DEADLINE_EXPIRED;
+}
+/* The main task's condition with its context, for application_wait_until_unless: only the main task writes them. */
+static int (*main_ready)(void *);
+static void *main_ready_context;
+static int main_ready_call(void){return main_ready(main_ready_context);}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+{
+    if(!ready)return SUNSTONE_DEADLINE_ERROR;
+    if(xTaskGetCurrentTaskHandle()==main_task){
+        main_ready=ready;main_ready_context=context;
+        return application_wait_until_unless(until,main_ready_call);
+    }
+    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
+    os_wait_begin(&self);
+    const int result=ready(context)?0:
+        sunstone_deadline_registered()?sunstone_deadline_wait_until(until):slotless_wait_until(until);
+    os_wait_end(&self);
+    return result;
+}
 /* The producer publishes its predicate before os_wake. Registration and the
  * second predicate check in application_wait_until_unless close the race. */
 #if defined(SUNSTONE_A733_OS_GPU) || defined(SUNSTONE_A733_OS_USB_CLASSES) || defined(SUNSTONE_A733_USB_FAILURE_TEST)
