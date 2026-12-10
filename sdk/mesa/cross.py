@@ -161,12 +161,13 @@ def main():
     # Inputs address the patched source and its build. An edited overlay gets
     # a fresh source directory so no previous patch or Meson cache defines it.
     inputs = [Path(__file__), *sorted(HERE.glob('*.patch')), *sorted((HERE / 'winsys').glob('*')),
-              *sorted((HERE / 'runtime/include').rglob('*.h'))]
+              *sorted((HERE / 'runtime/include').rglob('*.h')), ROOT / 'include/sunstone_app.h',
+              ROOT / 'include/sunstone_gpu_vulkan.h']
     key = hashlib.sha256()
     key.update(ARCHIVE_HASH.encode())
     for file in inputs:
         if file.is_file():
-            key.update(file.relative_to(HERE).as_posix().encode())
+            key.update(file.relative_to(ROOT).as_posix().encode())
             key.update(file.read_bytes())
     key.update(os.fsencode(args.newlib.resolve()))
     key.update(os.fsencode(args.smp_newlib.resolve()))
