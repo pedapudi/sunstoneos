@@ -4,7 +4,7 @@
  */
 #include "pvr_gpu_flush.h"
 #include "pvr_gpu_crumb.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include "pvr_fw_state.h"
 
 static int outside(const struct pvr_gpu_flush *s, const void *p, size_t n)
@@ -12,8 +12,7 @@ static int outside(const struct pvr_gpu_flush *s, const void *p, size_t n)
     return a733_span_excl_nonempty(p,n) &&
         a733_extents_disjoint_prechecked((uintptr_t)s,sizeof(*s),(uintptr_t)p,n);
 }
-static void put32(unsigned char *p, uint32_t value)
-{ for (unsigned i=0;i<4;++i) p[i]=(unsigned char)(value>>(8*i)); }
+#define put32 pvr_put32
 
 int pvr_gpu_flush_init(struct pvr_gpu_flush *s, struct pvr_gpu_control *c,
                        const struct pvr_gpu_flush_ops *ops, void *ctx,

@@ -39,8 +39,8 @@ MUTANTS = [
 # Each mutant leaves a record the worker takes (aic8800_wifi_takes) unconsumed, unheld and unstopped, which the dispatcher
 # faults on as claimed but unpublished, as both records did while the dispatcher kept its own copy of the rule.
 MUTANTS += [
-    ("drivers/net/aic8800_wifi.c", "return got?AIC8800_CODEC_UNRELATED:AIC8800_CODEC_OK;",
-     "return AIC8800_CODEC_UNRELATED;", "a skipped scan result is left unrelated"),
+    ("drivers/net/aic8800_wifi.c", "if(got&&event_out)*event_out=AIC8800_WIFI_EVENT_SCAN;",
+     "if(event_out)*event_out=AIC8800_WIFI_EVENT_SCAN;", "a skipped scan result emits a scan event"),
     ("drivers/net/aic8800_wifi.c", "if(p[8]){w->link=AIC8800_WIFI_LINK_UNRESOLVED;goto malformed;}",
      "if(p[8]){w->link=AIC8800_WIFI_LINK_UNRESOLVED;return AIC8800_CODEC_UNRELATED;}", "a roamed connection is left unrelated"),
 ]

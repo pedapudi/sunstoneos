@@ -137,6 +137,7 @@ void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote
  * connection that stcp_output stopped has a pacing deadline among them: when it expires the connection is pending
  * again, so a caller that sleeps until the time returned here and then pulls output needs nothing else for pacing. */
 uint64_t stcp_timers(struct stcp_stack *s, uint64_t now_us);
+uint64_t stcp_next_deadline(const struct stcp_stack *s);
 uint64_t stcp_deadline(const struct stcp_conn *c);
 
 enum stcp_state stcp_state(const struct stcp_conn *c);

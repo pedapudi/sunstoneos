@@ -62,6 +62,10 @@ struct board_radio_config {
     /* With data: first ask the local network for a measurement peer (tools/lan_peer.py) by one UDP broadcast, repeated;
      * when one answers, the exchange runs with it in place of the HTTP request (apps/board/radio.c, lan_submit). */
     unsigned lan;
+    /* The serve stage (BOARD_RADIO_STAGE_SERVE), on an address-stage owner: after the resolve, the network stays up for the
+     * OS services' calls (sunstone_net.h struct sunstone_net_call) until the startup deadline, which ends the stage
+     * normally: the network parks and the module shuts down in order. */
+    unsigned serve;
     /* The run the ask and answer name: the session epoch the runner draws at each launch (tools/session.py), which the
      * peer reads from the run's session.json. Another run's peer, started early or for another board, does not answer. */
     uint64_t lan_run;
@@ -230,6 +234,10 @@ struct board_radio {
     struct tcp_samples {uint64_t n,flight,unsent,flight_max,unsent_max;} tcp_samples[2]; /* radio.c tcp_sample */
 #endif
     atomic_uint net_op,net_done;
+    /* The OS services' calls (radio.c owner_calls): posted onto call_head from any task, taken by the owner into
+     * call_pending in posting order, and kept there until it can perform them. */
+    struct sunstone_net_call *_Atomic call_head;
+    struct sunstone_net_call *call_pending;
     uint32_t net_number,net_addr,net_answer,net_resolving;
     uint16_t net_port;
     uint8_t net_open,net_udp,net_wait,net_posted;
@@ -313,10 +321,13 @@ struct board_radio_profile {
  * a measurement peer on the local network answers first, a measured exchange with that peer. The profile is the address
  * stage's. */
 #define BOARD_RADIO_STAGE_DATA 7u
+/* 8: the address stage, then the network stays up for the OS services' sockets (an SSH server's) until the startup
+ * deadline, which ends the stage normally. The profile is the address stage's. */
+#define BOARD_RADIO_STAGE_SERVE 8u
 static inline int board_radio_stage_associates(unsigned stage)
-{return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_DATA;}
+{return stage>=BOARD_RADIO_STAGE_ASSOCIATE&&stage<=BOARD_RADIO_STAGE_SERVE;}
 static inline int board_radio_stage_addresses(unsigned stage)
-{return stage==BOARD_RADIO_STAGE_ADDRESS||stage==BOARD_RADIO_STAGE_DATA;}
+{return stage==BOARD_RADIO_STAGE_ADDRESS||stage==BOARD_RADIO_STAGE_DATA||stage==BOARD_RADIO_STAGE_SERVE;}
 static inline unsigned board_radio_profile_stage_limit(const struct board_radio_profile *f){return f->network_reserved[0];}
 static inline int board_radio_profile_scan_only(const struct board_radio_profile *f)
 {return f&&f->version==BOARD_RADIO_PROFILE_SCAN_VERSION;}

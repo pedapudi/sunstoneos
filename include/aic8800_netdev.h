@@ -78,8 +78,10 @@ struct aic8800_netdev {
  * fixed address is set. client is the task woken for its sockets (net_env wake_app). */
 int aic8800_netdev_activate(struct aic8800_netdev *,const struct aic8800_network_config *config,TaskHandle_t owner,
     TaskHandle_t client);
-/* One owner pass; 0 once the device has failed. */
+/* One owner pass; 0 once the device has failed. poll_at uses the caller's
+ * timestamp so the wake reads the clock once. */
 int aic8800_netdev_poll(struct aic8800_netdev *);
+int aic8800_netdev_poll_at(struct aic8800_netdev *,uint64_t now);
 /* Work for the owner's next pass at now (microseconds), and its next deadline (UINT64_MAX for none). */
 int aic8800_netdev_work(const struct aic8800_netdev *,uint64_t now);
 uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *);

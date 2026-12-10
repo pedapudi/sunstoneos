@@ -1,4 +1,5 @@
 #include "pvr_render_service.h"
+#include "pvr_compute_service.h"
 #include "a733_gpu_graphics_memory.h"
 #include "a733_gpu_mapping.h"
 #include <string.h>
@@ -553,4 +554,152 @@ int pvr_render_service_poll(struct pvr_render_service *s)
     }
     if(!now(s,&clock) || clock>=s->deadline)return failed(s,PVR_RENDER_SERVICE_CLOCK);
     return s->phase==PVR_RENDER_SERVICE_COMPLETE?1:0;
+}
+
+/* ---- Fixed-render, draw, and texture service request/reply adapter ---- */
+enum pvr_gpu_service_result pvr_render_service_exec_op(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+{
+    struct pvr_render_service *d = s->config.render;
+    const struct pvr_gpu_service_request *r = &m->request;
+    int render_busy = d && d->phase != PVR_RENDER_SERVICE_READY && d->phase != PVR_RENDER_SERVICE_COMPLETE;
+    int compute_busy = s->config.compute && s->config.compute->phase != PVR_COMPUTE_SERVICE_READY &&
+        s->config.compute->phase != PVR_COMPUTE_SERVICE_COMPLETE;
+    if (r->operation == PVR_GPU_SERVICE_RENDER_OUTPUT) {
+        if (!d || (d->owner && d->owner->draw >= 2) || m->render_first_pixel >= 4096 || (m->render_first_pixel & 63)) return PVR_GPU_SERVICE_INVALID;
+        if (m->render_sequence && m->render_sequence != d->sequence) return PVR_GPU_SERVICE_INVALID;
+        return d->phase == PVR_RENDER_SERVICE_COMPLETE ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_BUSY;
+    }
+    if (r->operation == PVR_GPU_SERVICE_TEXTURE) {
+        if (!d || !d->owner || d->owner->draw < 2 || !s->config.compute ||
+            atomic_load_explicit(&d->texture_state, memory_order_acquire) != 2 ||
+            d->texture_ticket != m->ticket || d->texture_client != m->client || d->texture_epoch != s->epoch) return PVR_GPU_SERVICE_INVALID;
+        if (render_busy || compute_busy) return PVR_GPU_SERVICE_BUSY;
+        if (!pvr_gpu_service_deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+        int res = pvr_render_service_texture_request(d, s->deadline);
+        if (res < 0) { pvr_gpu_service_fault(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT; }
+        return res ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
+    }
+    if (render_busy) return PVR_GPU_SERVICE_BUSY;
+    if (r->operation == PVR_GPU_SERVICE_DRAW) {
+        if (!d || !s->config.compute || !d->owner || d->owner->draw != 1 ||
+            atomic_load_explicit(&d->draw_state, memory_order_acquire) != 2 ||
+            d->draw_ticket != m->ticket || d->draw_client != m->client || d->draw_epoch != s->epoch) return PVR_GPU_SERVICE_INVALID;
+        if (compute_busy) return PVR_GPU_SERVICE_BUSY;
+        if (!pvr_gpu_service_deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+        int res = pvr_render_service_draw_next(d, d->draw_previous, d->draw_copy, d->draw_bytes, d->draw_count, s->deadline);
+        if (res < 0) { pvr_gpu_service_fault(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT; }
+        return res ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_INVALID;
+    }
+    if (r->operation != PVR_GPU_SERVICE_RENDER || !d || (d->owner && d->owner->draw)) return PVR_GPU_SERVICE_INVALID;
+    if (d->phase != PVR_RENDER_SERVICE_READY || compute_busy) return PVR_GPU_SERVICE_BUSY;
+    if (!pvr_gpu_service_deadline(s, r->timeout_us)) return PVR_GPU_SERVICE_FAULT;
+    if (pvr_render_service_begin(d, s->deadline) != 1) { pvr_gpu_service_fault(s, PVR_GPU_SERVICE_GRAPHICS); return PVR_GPU_SERVICE_FAULT; }
+    return PVR_GPU_SERVICE_OK;
+}
+void pvr_render_service_fill_reply(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m, struct pvr_gpu_service_reply *reply)
+{
+    struct pvr_render_service *d = s->config.render;
+    if (!d) return;
+    if (m->request.operation == PVR_GPU_SERVICE_DRAW && atomic_load_explicit(&d->draw_state, memory_order_acquire) == 2 &&
+        d->draw_ticket == m->ticket && d->draw_client == m->client)
+        atomic_store_explicit(&d->draw_state, 0, memory_order_release);
+    if (m->request.operation == PVR_GPU_SERVICE_TEXTURE && atomic_load_explicit(&d->texture_state, memory_order_acquire) == 2 &&
+        d->texture_ticket == m->ticket && d->texture_client == m->client) {
+        reply->texture_generation = d->texture_generation; reply->texture_received = d->texture_received;
+        atomic_store_explicit(&d->texture_state, 0, memory_order_release);
+    }
+    reply->render_phase = d->phase; reply->render_error = d->error;
+    reply->render_checked = d->checked; reply->render_sequence = d->sequence;
+    if (m->request.operation == PVR_GPU_SERVICE_RENDER_OUTPUT && reply->result == PVR_GPU_SERVICE_OK) {
+        reply->render_first_pixel = m->render_first_pixel; reply->render_pixel_count = 64;
+        memcpy(reply->render_pixels, d->pixels + m->render_first_pixel, sizeof(reply->render_pixels));
+    }
+}
+static int render_read(struct pvr_gpu_service *s, uint64_t epoch, uint32_t seq, uint32_t first, TickType_t wait, uint64_t *ticket)
+{
+    unsigned slot; struct pvr_gpu_service_client *cl;
+    if (!ticket || wait == portMAX_DELAY || first >= 4096 || (first & 63) || !(cl = pvr_gpu_service_caller(s, &slot))) return 0;
+    struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_RENDER_OUTPUT, 0},
+        .epoch = epoch, .client = slot, .render_first_pixel = first, .render_sequence = seq};
+    return pvr_gpu_service_enqueue(s, cl, &m, wait, ticket);
+}
+int pvr_gpu_service_render_read(struct pvr_gpu_service *s, uint32_t first, TickType_t wait, uint64_t *t)
+{ return render_read(s, pvr_gpu_service_epoch(s), 0, first, wait, t); }
+int pvr_gpu_service_render_read_sequence(struct pvr_gpu_service *s, uint32_t f, uint32_t first, TickType_t wait, uint64_t *t)
+{ return f && render_read(s, pvr_gpu_service_epoch(s), f, first, wait, t); }
+int pvr_gpu_service_render_read_epoch(struct pvr_gpu_service *s, uint64_t epoch, uint32_t f, uint32_t first, TickType_t wait, uint64_t *t)
+{ return epoch && f && render_read(s, epoch, f, first, wait, t); }
+int pvr_gpu_service_draw_next(struct pvr_gpu_service *s, uint64_t epoch, uint32_t prev, const void *verts,
+    size_t bytes, uint32_t count, uint64_t timeout, TickType_t wait, uint64_t *ticket)
+{
+    unsigned slot, empty = 0; struct pvr_gpu_service_client *cl;
+    if (prev >= PVR_RENDER_DRAW_MAX_FRAMES || !epoch || !ticket || !a733_span_excl_nonempty(verts, bytes) ||
+        !pvr_render_draw_vertices_valid(verts, bytes, count) || !timeout || timeout > INT64_MAX || wait == portMAX_DELAY ||
+        !(cl = pvr_gpu_service_caller(s, &slot)) || cl->pending || cl->next_ticket == UINT64_MAX || !s->config.render) return 0;
+    struct pvr_render_service *d = s->config.render;
+    if (!a733_extents_disjoint_prechecked((uintptr_t)verts, bytes, (uintptr_t)d, sizeof(*d)) ||
+        !atomic_compare_exchange_strong_explicit(&d->draw_state, &empty, 1, memory_order_acquire, memory_order_relaxed)) return 0;
+    struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_DRAW, timeout}, .epoch = epoch, .client = slot};
+    memcpy(d->draw_copy, verts, bytes); d->draw_count = count; d->draw_bytes = (uint32_t)bytes;
+    d->draw_ticket = cl->next_ticket + 1; d->draw_client = slot; d->draw_epoch = epoch; d->draw_previous = prev;
+    atomic_store_explicit(&d->draw_state, 2, memory_order_release);
+    if (!pvr_gpu_service_enqueue(s, cl, &m, wait, ticket)) { atomic_store_explicit(&d->draw_state, 0, memory_order_release); return 0; }
+    return 1;
+}
+int pvr_gpu_service_draw(struct pvr_gpu_service *s, uint64_t epoch, const void *v, size_t n, uint32_t cnt, uint64_t to, TickType_t w, uint64_t *t)
+{ return pvr_gpu_service_draw_next(s, epoch, 0, v, n, cnt, to, w, t); }
+int pvr_gpu_service_texture(struct pvr_gpu_service *s, uint64_t epoch, const struct pvr_render_texture_request *req,
+    const void *data, uint64_t timeout, TickType_t wait, uint64_t *ticket)
+{
+    unsigned slot, empty = 0; struct pvr_gpu_service_client *cl; struct pvr_render_texture_layout l;
+    if (!epoch || !ticket || !a733_span_excl_nonempty(req, sizeof(*req)) || !timeout || timeout > INT64_MAX ||
+        wait == portMAX_DELAY || req->operation > PVR_TEXTURE_PRESENT || req->bytes > PVR_RENDER_TEXTURE_CHUNK ||
+        (req->operation == PVR_TEXTURE_WRITE && !a733_span_excl_nonempty(data, req->bytes)) ||
+        !(cl = pvr_gpu_service_caller(s, &slot)) || cl->pending || cl->next_ticket == UINT64_MAX ||
+        !s->config.render || !s->config.graphics || s->config.graphics->draw < 2 || s->config.graphics != s->config.render->owner) return 0;
+    struct pvr_render_service *d = s->config.render;
+    if (!pvr_render_texture_layout_profile(d->owner->profile.render.width, d->owner->profile.render.height, d->owner->draw, &l) ||
+        !a733_extents_disjoint_prechecked((uintptr_t)req, sizeof(*req), (uintptr_t)d, sizeof(*d))) return 0;
+    uintptr_t base = d->owner->payload_extent.cpu + d->owner->render.payload_bytes;
+    if (req->operation == PVR_TEXTURE_WRITE &&
+        (!a733_extents_disjoint_prechecked((uintptr_t)data, req->bytes, (uintptr_t)d, sizeof(*d)) ||
+         !a733_extents_disjoint_prechecked((uintptr_t)data, req->bytes, d->owner->payload_extent.cpu, d->owner->payload_extent.bytes))) return 0;
+    if (!atomic_compare_exchange_strong_explicit(&d->texture_state, &empty, 1, memory_order_acquire, memory_order_relaxed)) return 0;
+    d->texture_request = *req;
+    if (req->operation == PVR_TEXTURE_WRITE) memcpy((void *)(base + l.upload), data, req->bytes);
+    struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_TEXTURE, timeout}, .epoch = epoch, .client = slot};
+    d->texture_ticket = cl->next_ticket + 1; d->texture_client = slot; d->texture_epoch = epoch;
+    atomic_store_explicit(&d->texture_state, 2, memory_order_release);
+    if (!pvr_gpu_service_enqueue(s, cl, &m, wait, ticket)) { atomic_store_explicit(&d->texture_state, 0, memory_order_release); return 0; }
+    return 1;
+}
+static int texture_output_ready(struct pvr_gpu_service *s, uint64_t ticket, unsigned state,
+    struct pvr_render_service **out_d, struct pvr_render_texture_layout *out_l)
+{
+    unsigned slot; struct pvr_gpu_service_client *c = pvr_gpu_service_caller(s, &slot);
+    if (!c || c->pending || !s->config.render || s->owner != slot || s->phase != PVR_GPU_SERVICE_READY) return 0;
+    struct pvr_render_service *d = s->config.render;
+    if (atomic_load_explicit(&d->texture_output_state, memory_order_acquire) != state ||
+        d->texture_output_ticket != ticket || d->texture_output_client != slot ||
+        !pvr_render_texture_layout_profile(d->owner->profile.render.width, d->owner->profile.render.height, d->owner->draw, out_l)) return 0;
+    *out_d = d; return 1;
+}
+int pvr_gpu_service_texture_output(struct pvr_gpu_service *s, uint64_t ticket, const void **data, uint32_t *bytes)
+{
+    struct pvr_render_service *d; struct pvr_render_texture_layout l;
+    if (!ticket || !data || !bytes || !texture_output_ready(s, ticket, 1, &d, &l)) return 0;
+    *data = (const void *)(d->owner->payload_extent.cpu + d->owner->render.payload_bytes + l.download);
+    *bytes = d->texture_output_bytes; return 1;
+}
+int pvr_gpu_service_texture_present(struct pvr_gpu_service *s, uint64_t ticket, struct pvr_render_texture_frame *out)
+{
+    struct pvr_render_service *d; struct pvr_render_texture_layout l; uint32_t stride, bytes;
+    if (!ticket || !out || !texture_output_ready(s, ticket, 2, &d, &l) ||
+        !pvr_render_texture_geometry(d->owner->profile.render.width, d->owner->profile.render.height, &stride, &bytes) ||
+        d->texture_output_bytes != bytes) return 0;
+    uint64_t off = d->owner->render.payload_bytes + l.copy;
+    *out = (struct pvr_render_texture_frame){(const void *)(d->owner->payload_extent.cpu + off),
+        d->owner->payload_extent.physical + off, bytes, d->owner->profile.render.width,
+        d->owner->profile.render.height, stride, d->texture_output_frame};
+    return 1;
 }

@@ -42,7 +42,7 @@ response length at byte 1,336 and response data at byte 1,596.
 | --- | --- | --- |
 | 1,856 | `uint8_t network_dhcp` | Zero selects fixed IPv4; one selects DHCP. |
 | 1,857 | `uint8_t network_dns[4]` | Optional IPv4 DNS server; all zero leaves it unspecified. |
-| 1,861 | `uint8_t network_reserved[3]` | Byte 0 is the stage limit (0 to 7). Byte 1 is one on stage limits 5 to 7, which declare the unqualified bring-up entropy, and zero otherwise. Byte 2 must be zero. |
+| 1,861 | `uint8_t network_reserved[3]` | Byte 0 is the stage limit (0 to 8). Byte 1 is one on stage limits 5 to 8, which declare the unqualified bring-up entropy, and zero otherwise. Byte 2 must be zero. |
 | 1,864 | `uint32_t address_timeout_ticks` | DHCP address acquisition timeout in FreeRTOS ticks. |
 | 1,868 | `uint32_t lease_cap_ticks` | Maximum DHCP lease lifetime in FreeRTOS ticks. |
 

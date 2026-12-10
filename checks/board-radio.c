@@ -210,39 +210,25 @@ static struct sdio_card scan_card;
 static struct sunxi_sdio scan_host;
 static uint64_t scan_now=1000;
 static const struct aic8800_dispatch_event *last_event;
-int aic8800_transport_claim_receive(struct aic8800_sdio_transport *t,const void *owner,size_t bytes)
-{if(!t->initialized||t->receive_owner||!owner||!bytes)return 0;t->receive_owner=owner;t->receive_owner_bytes=bytes;return 1;}
-int aic8800_transport_receive_view(const struct aic8800_sdio_transport *t,const void *owner,const uint8_t **record,size_t *available)
-{if(t->receive_owner!=owner||t->held||t->cursor>=t->rx_bytes)return 0;*record=t->rx+t->cursor;*available=t->rx_bytes-t->cursor;return 1;}
-int aic8800_transport_retire_record(struct aic8800_sdio_transport *t,const void *owner,const uint8_t *record,size_t consumed)
-{if(t->receive_owner!=owner||t->held||record!=t->rx+t->cursor||consumed>t->rx_bytes-t->cursor)return 0;t->cursor+=consumed;return 1;}
-void aic8800_transport_poll_receive(struct aic8800_sdio_transport *t,const void *owner)
+void aic8800_transport_poll(struct aic8800_sdio_transport *t)
 {
-    if(t->receive_owner!=owner||t->held||t->cursor>=t->rx_bytes)return;
-    struct aic8800_sdio_response r;
-    enum aic8800_codec_result c=aic8800_sdio_decode_identity_response(t->rx+t->cursor,t->rx_bytes-t->cursor,AIC8800_IDENTITY_CHIP,&r);
-    if(c==AIC8800_CODEC_UNRELATED)c=aic8800_wifi_response(t->wifi,t,&r,++scan_now);
-    if(t->wifi->state==AIC8800_WIFI_FAULT){t->state=AIC8800_TRANSPORT_FAULT;return;}
-    if(c==AIC8800_CODEC_OK)t->cursor+=r.consumed;
-    else if(c==AIC8800_CODEC_UNRELATED){t->unrelated=r;t->held=1;}
-    else t->state=AIC8800_TRANSPORT_FAULT;
+    while(t->cursor<t->rx_bytes&&!t->rx_paused){
+        struct aic8800_sdio_response r;
+        enum aic8800_codec_result c=aic8800_sdio_decode_identity_response(t->rx+t->cursor,t->rx_bytes-t->cursor,AIC8800_IDENTITY_CHIP,&r);
+        unsigned ev=AIC8800_WIFI_NO_EVENT;
+        if(c==AIC8800_CODEC_UNRELATED)c=aic8800_wifi_response(t->wifi,t,&r,++scan_now,&ev);
+        if(t->wifi->state==AIC8800_WIFI_FAULT||c!=AIC8800_CODEC_OK){t->state=AIC8800_TRANSPORT_FAULT;return;}
+        if(ev==AIC8800_WIFI_EVENT_SCAN&&t->dispatcher)
+            assert(t->dispatch_event(t->dispatcher,AIC8800_DISPATCH_SCAN,0,&t->wifi->result,t->wifi->result.frame,t->wifi->result.frame_bytes)==1);
+        t->cursor+=r.consumed;
+    }
 }
-int aic8800_transport_peek(const struct aic8800_sdio_transport *t,struct aic8800_sdio_response *out)
-{if(!t->held)return 0;*out=t->unrelated;return 1;}
-int aic8800_transport_peek_data(const struct aic8800_sdio_transport *t,struct aic8800_data_frame *out){(void)t;(void)out;return 0;}
-int aic8800_transport_consume_receive(struct aic8800_sdio_transport *t,const void *owner)
-{
-    if(t->receive_owner!=owner||!t->held||t->state==AIC8800_TRANSPORT_FAULT)return 0;
-    aic8800_wifi_consumed(t->wifi,t,t->unrelated.record);t->cursor+=t->unrelated.consumed;t->held=0;return 1;
-}
-void aic8800_transport_fault_receive(struct aic8800_sdio_transport *t,const void *owner)
-{if(t->receive_owner==owner)t->state=AIC8800_TRANSPORT_FAULT;}
 /* The session's receive side after interface setup: the transport in its runtime state, the Wi-Fi worker waiting on
- * a scan it started with the real request path, and the dispatcher owning receive. */
+ * a scan it started with the real request path, and the dispatcher attached. */
 static void scan_receive_start(struct a733_radio_session *s)
 {
     memset(&s->transport,0,sizeof(s->transport));memset(&s->wifi,0,sizeof(s->wifi));memset(&s->dispatcher,0,sizeof(s->dispatcher));
-    scan_card.host=&scan_host;
+    scan_card.host=&scan_host;scan_host.state=SUNXI_SDIO_READY;
     struct aic8800_sdio_transport *t=&s->transport;
     t->initialized=1;t->state=AIC8800_TRANSPORT_RUNTIME;t->card=&scan_card;t->wifi=&s->wifi;
     struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=1,.profile=1,.channel_count=2,
@@ -288,7 +274,7 @@ int a733_radio_session_take_event(struct a733_radio_session *s,struct aic8800_di
         (const uint8_t *)(n==2?"\x02\x00\x00\x00\x00\x02":"\x02\x00\x00\x00\x00\x01"),ssid,ssid_bytes);
     t->cursor=0;
     aic8800_dispatch_poll(&s->dispatcher);
-    assert(t->state==AIC8800_TRANSPORT_RUNTIME&&!s->dispatcher.faulted&&s->dispatcher.event_count==1&&!t->held);
+    assert(t->state==AIC8800_TRANSPORT_RUNTIME&&!s->dispatcher.faulted&&s->dispatcher.event_count==1&&!t->rx_paused);
     assert(aic8800_dispatch_take_event(&s->dispatcher,e));
     /* As aic8800_dispatch.c builds it: no frame pointer, the frame in the payload. */
     assert(e->kind==AIC8800_DISPATCH_SCAN&&!e->metadata.scan.frame&&e->bytes==e->metadata.scan.frame_bytes&&
@@ -432,6 +418,11 @@ struct net_sock *net_tcp_connect(struct net *n,uint32_t addr,uint16_t port,const
     const unsigned peer=addr==ipv4(lan_address)&&port==LAN_PORT?PEER_LOCAL:addr==ipv4(answer)&&port==DATA_PORT?PEER_HTTP:0u;
     assert(peer);return sock_open(peer,o->tx_size,o->rx_size);
 }
+/* The OS services' socket calls (radio.c owner_calls): no service posts one in these builds. */
+struct net_sock *net_tcp_listen(struct net *n,uint16_t port,const struct net_sock_opts *o,unsigned backlog)
+{(void)n;(void)port;(void)o;(void)backlog;assert(0);return NULL;}
+struct net_sock *net_tcp_accept(struct net_sock *listener){(void)listener;assert(0);return NULL;}
+void net_sock_set_app(struct net_sock *s,void *app){(void)s;(void)app;assert(0);}
 struct ss_shared *net_sock_shared(struct net_sock *s,uint8_t **tx,uint8_t **rx)
 {assert(s&&s==net_open);*tx=s->tx;*rx=s->rx;return &s->sh;}
 void net_notify(struct net *n,struct net_sock *s){assert(n==&fake_net&&s&&s==net_open);++net_notifies;}
@@ -728,9 +719,9 @@ int main(void)
         uint64_t before=app.session.transport.completed_transfers;(void)before;
         app.session.transport.pending=1;app.platform.host.state=SUNXI_SDIO_READY;
         assert(!board_radio_shutdown(&app,5000)&&shutdown_calls==0&&app.stage==SCANNED);
-        app.session.transport.pending=0;app.session.transport.held=1;
+        app.session.transport.pending=0;app.session.transport.rx_paused=1;
         assert(!board_radio_shutdown(&app,5000)&&shutdown_calls==0);
-        app.session.transport.held=0;shutdown_ok=0;
+        app.session.transport.rx_paused=0;shutdown_ok=0;
         assert(!board_radio_shutdown(&app,5000)&&shutdown_calls==1&&app.stage==SCANNED);
         shutdown_ok=1;
         assert(board_radio_shutdown(&app,5000)&&shutdown_calls==2&&app.stage==SHUTTING_DOWN);
@@ -887,7 +878,7 @@ int main(void)
                     uint8_t encoded[1024];size_t n=a733_radio_report_encode(&app.report,encoded,sizeof(encoded));
                     assert(n&&!(encoded[37]&16u)&&(encoded[37]&32u)&&!memcmp(encoded+n-sizeof(struct aic8800_transport_trace),&app.report.trace,sizeof(struct aic8800_transport_trace)));
                 }
-                app.session.transport.pending=0;app.session.transport.held=0;app.platform.host.state=SUNXI_SDIO_READY;shutdown_ok=1;
+                app.session.transport.pending=0;app.session.transport.rx_paused=0;app.platform.host.state=SUNXI_SDIO_READY;shutdown_ok=1;
                 assert(board_radio_shutdown(&app,5000));
                 do end=board_radio_poll(&app);while(end==BOARD_RADIO_SCANNED);
                 assert(end==BOARD_RADIO_DOWN&&app.stage==DOWN&&app.wiped);
@@ -940,7 +931,7 @@ int main(void)
                 app.session.stop_requested=1;
                 if(path==STOP_OK)app.platform.stage=RSTAGE_DOWN;
                 else{app.session.fault=1;app.session.fail_line=501;app.session.fail_stage=3;
-                    app.session.transport.pending=1;app.session.transport.held=1;app.platform.host.state=SUNXI_SDIO_ACTIVE;}
+                    app.session.transport.pending=1;app.session.transport.rx_paused=1;app.platform.host.state=SUNXI_SDIO_ACTIVE;}
                 struct a733_radio_session preserved=app.session;
                 enum a733_radio_session_result stopped=path==STOP_OK?A733_SESSION_DOWN:A733_SESSION_RETAINED;
                 end=board_radio_stop_result(&app,stopped);

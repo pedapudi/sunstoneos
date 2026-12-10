@@ -21,13 +21,11 @@
  * SOFTWARE.
  */
 #include "pvr_render_target.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 static uint32_t align(uint32_t n, uint32_t a) { return (n + a - 1) & ~(a - 1); }
-static void put32(unsigned char *p, uint32_t x)
-{ for (unsigned i = 0; i < 4; ++i) p[i] = (unsigned char)(x >> (8 * i)); }
-static void put64(unsigned char *p, uint64_t x)
-{ for (unsigned i = 0; i < 8; ++i) p[i] = (unsigned char)(x >> (8 * i)); }
+#define put32 pvr_put32
+#define put64 pvr_put64
 int pvr_render_target_require(const struct pvr_render_profile *p, struct pvr_render_requirements *out)
 {
     if (!a733_span_excl_nonempty(p, sizeof(*p)) || !a733_span_excl_nonempty(out, sizeof(*out)) ||

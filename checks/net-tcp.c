@@ -1339,6 +1339,54 @@ static void test_deadline_heap(void)
     printf("PASS deadline heap over %d connections (RFC 6298 5)\n", N);
 }
 
+/* Fused RX copy-and-checksum invariants: bad checksums on the in-order fast path
+ * never advance rcv_nxt or corrupt unread/OOO bytes, ring wrap around copies cleanly,
+ * and zero-size rings are rejected before allocating. */
+static void test_fused_rx_invariants(void)
+{
+    fresh();
+    struct stcp_open zero = open_spec(0, 4096);
+    CHECK(stcp_connect(S, &zero, now) == NULL, "zero tx_size rejected");
+    zero = open_spec(4096, 0);
+    CHECK(stcp_connect(S, &zero, now) == NULL, "zero rx_size rejected");
+
+    /* Small RX ring (2048 B) to exercise ring wrap on the fused in-order RX fast path. */
+    struct stcp_conn *c = establish(true, true, 7, 1460, 4096, 2048);
+    uint8_t first[1500], wrap[1000], ooo[200], bad[500], got[2048];
+    for (size_t i = 0; i < sizeof first; i++)
+        first[i] = (uint8_t)(i * 3 + 1);
+    for (size_t i = 0; i < sizeof wrap; i++)
+        wrap[i] = (uint8_t)(i * 5 + 7);
+    for (size_t i = 0; i < sizeof ooo; i++)
+        ooo[i] = (uint8_t)(0xa0 + (i & 0x3f));
+    for (size_t i = 0; i < sizeof bad; i++)
+        bad[i] = (uint8_t)(0x55 ^ i);
+
+    /* Advance ring index to 1500 so the next 1000-byte in-order segment wraps the ring boundary. */
+    peer_data((const char *)first, sizeof first, 0);
+    CHECK(stcp_readable(c) == sizeof first, "first in-order readable");
+    CHECK(stcp_recv(c, got, sizeof first) == sizeof first && memcmp(got, first, sizeof first) == 0, "first bytes");
+    drain();
+
+    /* Place an OOO block ahead at P.nxt + 1000, then send a corrupt in-order segment at P.nxt (500 B). */
+    psend((struct spec){.flags = ACK, .seq = P.nxt + sizeof wrap, .data = ooo, .len = sizeof ooo, .mss = -1, .ws = -1});
+    drain();
+    events_seen = 0;
+    psend((struct spec){.flags = ACK, .seq = P.nxt, .data = bad, .len = sizeof bad, .mss = -1, .ws = -1,
+                        .bad_checksum = true});
+    CHECK(stcp_readable(c) == 0 && !(events_seen & STCP_EV_READABLE), "bad csum on fused fast path ignored");
+    CHECK(drain() == 0, "bad csum emits no ACK");
+
+    /* Now send the real wrapped 1000-byte segment filling right up to the OOO block: both must arrive intact. */
+    peer_data((const char *)wrap, sizeof wrap, 0);
+    P.nxt += sizeof ooo;
+    CHECK(stcp_readable(c) == sizeof wrap + sizeof ooo, "wrap + OOO merged readable");
+    CHECK(stcp_recv(c, got, sizeof wrap + sizeof ooo) == sizeof wrap + sizeof ooo, "read merged");
+    CHECK(memcmp(got, wrap, sizeof wrap) == 0, "wrapped in-order bytes intact");
+    CHECK(memcmp(got + sizeof wrap, ooo, sizeof ooo) == 0, "OOO bytes preserved across bad csum");
+    printf("PASS fused RX fast path (bad checksum, wrap, OOO preservation, zero-size guard)\n");
+}
+
 int main(void)
 {
     stcp_params_default(&params);
@@ -1372,6 +1420,7 @@ int main(void)
     test_checksum_copy();
     test_backlog();
     test_deadline_heap();
+    test_fused_rx_invariants();
     if (S)
         stcp_stack_destroy(S);
     if (failures) {
