@@ -40,6 +40,21 @@ uint64_t a733_cached_table_alias_l3[512] TABLE;
 uint64_t a733_cached_el1_area_l2[2][512] TABLE;
 uint64_t *os_kernel_l1_mutable(void) { return (uint64_t *)(uintptr_t)OS_KERNEL_TABLE_ALIAS_BASE; }
 uint64_t *os_kernel_l2_mutable(void) { return (uint64_t *)(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + 4096); }
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+__attribute__((used, retain)) uint32_t os_el1_stack_used_bytes(unsigned core)
+{
+    if (core >= OS_EL1_STACK_CORES) return UINT32_MAX;
+    uintptr_t base = OS_EL1_STACK_BASE + core * OS_EL1_STACK_STRIDE + OS_EL1_STACK_PAGE;
+    for (unsigned offset = 0; offset < A733_CONTINUE_STACK_BYTES; offset += sizeof(uint64_t)) {
+        uint64_t word;
+        /* The runtime C and exception frames use the same mapping. Inspect
+         * raw memory without assuming the effective type of the frame. */
+        __asm__ volatile("ldr %0, [%1]" : "=r"(word) : "r"(base + offset) : "memory");
+        if (word != OS_EL1_STACK_WATERMARK) return A733_CONTINUE_STACK_BYTES - offset;
+    }
+    return 0;
+}
+#endif
 #endif
 #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
 uint64_t a733_cached_usb_el1_l3[A733_USB_MEMORY_ALIAS_TABLES][512] TABLE;

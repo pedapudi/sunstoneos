@@ -11,6 +11,8 @@
 #define OS_EL1_STACK_STRIDE (OS_EL1_STACK_PAGE + A733_CONTINUE_STACK_BYTES)
 #define OS_EL1_STACK_BASE (OS_KERNEL_TABLE_ALIAS_BASE + OS_KERNEL_TABLE_ALIAS_BYTES - \
                           OS_KERNEL_AREA_ALIAS_COUNT * OS_EL1_STACK_PAGE - OS_EL1_STACK_CORES * OS_EL1_STACK_STRIDE)
+                          OS_EL1_STACK_CORES * OS_EL1_STACK_STRIDE)
+#define OS_EL1_STACK_WATERMARK 0xa733e11ed15c0ffe
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 uint64_t *os_kernel_l1_mutable(void);
@@ -21,5 +23,10 @@ uint64_t *os_kernel_l2_mutable(void);
 #define OS_KERNEL_AREA_ALIAS_INDEX(slot) (508u + (slot))
 static inline uint64_t *os_kernel_area_l2_mutable(unsigned slot)
 { return (uint64_t *)(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + (uint64_t)OS_KERNEL_AREA_ALIAS_INDEX(slot) * 4096); }
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+/* Read at EL1 after the core has entered the scheduler. Returns the span
+ * above the lowest changed word, or UINT32_MAX for an invalid core index. */
+uint32_t os_el1_stack_used_bytes(unsigned core);
+#endif
 #endif
 #endif
