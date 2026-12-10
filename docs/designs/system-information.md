@@ -74,13 +74,21 @@ Sampling a published record needs no directory lock. The writer owns a reference
 removes the name, marks the record dead, and releases the writer's reference after its last publication.
 Open readers keep the observation storage alive until close. A racing read can return its preceding complete sample
 or report retirement. A reader cannot retain an owner's TCB, socket, driver pointer or application buffer.
-Task registration copies the name before scheduling. Task execution state already has an atomic field in the
-scheduler. An open reader pins the observation record. Each metadata read separately pins the scheduler slot by
-incarnation, copies its atomic fields and releases the slot. A closed handle or mismatched incarnation returns
-`-ENOENT`. Idle-task cleanup revokes the record without taking a mutex. A later directory operation unlinks it
-and frees the storage after the last reader closes. Socket close and USB detach
-withdraw their publications before freeing their own state.
-[Scheduler pin, close and drain contract](../../kernel/scheduler/freertos_registry.h)
+
+A shell view retains a reader for each object in its selected classes, in creation order. It reserves its array
+outside the directory lock and takes all references together under the lock. Each subsequent scan checks the
+creation and removal counters. If both are unchanged, it reads the same objects without entering the directory.
+A change rebuilds the list. A failed allocation preserves the previous references and reports the failure.
+Each view releases its own references on replacement or close. [Registry implementation](../../runtime/obs.c)
+
+Task registration copies the name before scheduling. The scheduler keeps its slot storage for the whole boot.
+A task reader checks admission and incarnation, loads the slot's atomic execution state, effective priority and
+affinity, then repeats the identity check. It uses acquire loads throughout. Slot initialization and subsequent
+field updates use release stores. Seeing any field from a later incarnation makes the old close visible to the
+final check. A closed slot or mismatched incarnation returns `-ENOENT`. Readers leave scheduler storage
+untouched. Idle cleanup revokes the observation record without taking a mutex. A directory operation unlinks it
+and releases its storage after the last reader closes. Socket close and USB detach withdraw their own records
+before freeing driver state. [Scheduler metadata and lifetime](../../kernel/scheduler/freertos_registry.c)
 
 The OS binds a publisher to its object at registration. The application entry point derives its namespace from its
 linked identity. It can update and retire only its own records. Registration copies the schema and sizes storage

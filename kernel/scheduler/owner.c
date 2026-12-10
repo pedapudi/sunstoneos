@@ -322,7 +322,9 @@ bool ss_owner_reopen(struct ss_owner_descriptor *d, void *task, uint64_t i,
     if (!owners_drained || atomic_load_explicit(&d->admission, memory_order_acquire)
         || !ss_owner_references_retired(d)) return false;
     d->task = task;
-    atomic_store_explicit(&d->incarnation, i, memory_order_relaxed);
+    /* A metadata reader that recognizes this incarnation must also see the
+     * slot initialization, even if its admission load raced the reopen. */
+    atomic_store_explicit(&d->incarnation, i, memory_order_release);
     atomic_store_explicit(&d->admission, 1, memory_order_release);
     return true;
 }
