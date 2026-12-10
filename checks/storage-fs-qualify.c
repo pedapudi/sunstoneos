@@ -97,6 +97,7 @@ static struct fwr_volume volume;
 static struct ss_fs fs;
 static uint32_t au_sectors;
 static uint64_t part_sectors;
+static int limits_mode;
 
 static int mount_volume(void)
 {
@@ -106,6 +107,7 @@ static int mount_volume(void)
     c.cluster_buffer = cluster_buf; c.cluster_buffer_bytes = sizeof cluster_buf; c.fat_window = window;
     c.recovery_bitmap = bitmap; c.recovery_bitmap_bytes = sizeof bitmap;
     if (getenv("SFQ_MAP")) c.grow_bytes = 64u << 20;     /* the board application's step, on a volume large enough for it */
+    if (limits_mode) c.grow_bytes = SFQ_LIMIT_BYTES;
     int rc = fwr_mount(&volume, &c);
     return rc ? rc : ss_fs_init_files(&fs, &volume, pool, BUFFER, POOL_FILES);
 }
@@ -156,6 +158,33 @@ static void dump(const char *path)
 static struct sfq_env env(void)
 {
     return (struct sfq_env){.fs = &fs, .ticks = model_ticks, .progress = progress, .remount = remount, .buffer = scratch, .buffer_bytes = sizeof scratch};
+}
+
+static int cmd_limits(const char *out)
+{
+    union { struct sfq_result result; uint8_t payload[SFQ_RESULT_BYTES]; } report = {0};
+    struct sfq_result *r = &report.result;
+    r->tag = UINT64_C(0x5346515445535421);
+    r->mode = 4;
+    r->partition_base = part_base;
+    r->limits.partition_sectors = part_sectors;
+    r->limits.card_sectors = card_bytes / 512;
+    r->sdmode[0] = 1;
+    r->sdmode[1] = 50000000;
+    struct sfq_env e = env();
+    limits_mode = 1;
+    assert(mount_volume() == 0);
+    int rc = sfq_limits(&e, &r->limits);
+    if (rc) r->status = 0x22;
+    assert(ss_open(&fs, "/sdk-limit-check", SS_O_RDONLY) == -ENOENT);
+    assert(!fs.files && !fs.writers && !volume.files);
+    assert(fwr_unmount(&volume) == 0);
+    FILE *f = fopen(out, "wb");
+    assert(f && fwrite(report.payload, 1, sizeof report.payload, f) == sizeof report.payload);
+    fclose(f);
+    free(snapshot);
+    free(card);
+    return 0;
 }
 
 static void check_file_limits(void)
@@ -302,6 +331,10 @@ static int cmd_sweep(const char *image, uint64_t cap, uint64_t sync, uint64_t st
 
 int main(int argc, char **argv)
 {
+    if (argc == 7 && !strcmp(argv[1], "limits")) {
+        load(argv[2], strtoull(argv[3], 0, 10), strtoull(argv[4], 0, 10), (uint32_t)strtoul(argv[5], 0, 10));
+        return cmd_limits(argv[6]);
+    }
     if (argc >= 7 && !strcmp(argv[1], "functional")) {
         load(argv[2], strtoull(argv[3], 0, 10), strtoull(argv[4], 0, 10), (uint32_t)strtoul(argv[5], 0, 10));
         return cmd_functional(argv[6]);

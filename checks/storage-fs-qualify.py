@@ -57,11 +57,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--output', type=Path, required=True)
     ap.add_argument('--step', type=int, default=13, help='cut after every STEP-th sector write')
+    ap.add_argument('--limits-only', action='store_true', help='run the board fixture workload and check its result decoder')
     a = ap.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     base = fresh_image(out)
     binary = build(out, APP / 'qualify.c', 'qualify')
+
+    limits_payload = out / 'limits.bin'
+    run(binary, 'limits', base, BASE, PART_SECTORS, AU, limits_payload)
+    limits = host.decode(limits_payload.read_bytes())
+    assert not host.failures(limits), limits
+    assert all(t['max_us'] > 0 for t in limits['limits']['operations'].values()), limits
+    print('nine writers and readers pass across remount on the 278-byte path')
+    if a.limits_only:
+        return
 
     text = run(binary, 'functional', base, BASE, PART_SECTORS, AU, out / 'functional.img')
     assert 'functional step=0 errno=0' in text and 'remounts=2' in text, text
