@@ -125,7 +125,10 @@ sync_wait_many(struct vk_device *device, uint32_t count,
       .op = SS_GPU_VK_SYNC_WAIT, .space = ss->space,
       .sync.wait_any = !!(flags & VK_SYNC_WAIT_ANY),
    };
-   return sync_points(ss, waits, count, &req, absolute_timeout_ns);
+   VkResult result = sync_points(ss, waits, count, &req, absolute_timeout_ns);
+   if (result == VK_ERROR_DEVICE_LOST)
+      p_atomic_set(&ss->lost, true);
+   return result;
 }
 
 static VkResult

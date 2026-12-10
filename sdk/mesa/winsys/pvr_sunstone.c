@@ -168,7 +168,10 @@ pvr_ss_call(struct pvr_ss_winsys *ss, const struct ss_gpu_vk_request *req,
    if (p_atomic_read(&ss->lost) && !release)
       return VK_ERROR_DEVICE_LOST;
    VkResult result = pvr_ss_result(ss_gpu_vk_call(req, reply));
-   if (result == VK_ERROR_DEVICE_LOST || (release && result != VK_SUCCESS)) {
+   /* An RPC deadline can expire after publication of a MAP or a kick.
+    * Only a predicate wait treats expiry as a recoverable Vulkan timeout. */
+   if (result == VK_ERROR_DEVICE_LOST || result == VK_TIMEOUT ||
+       (release && result != VK_SUCCESS)) {
       p_atomic_set(&ss->lost, true);
       return VK_ERROR_DEVICE_LOST;
    }
