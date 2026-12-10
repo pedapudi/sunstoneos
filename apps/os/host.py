@@ -25,6 +25,8 @@ abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
 session_lifetime = module('ss_host_session_lifetime', ROOT / 'tools/session_lifetime.py')
 PREFIX_BYTES, MAX_BYTES = 592, 4096
+LAYOUT = memory_layout.record()
+STAGING_BYTES = LAYOUT['monitor']['range'][0] - LAYOUT['image']['session']
 SESSION_MAGIC, SESSION_VERSION = 0x324e4f4953534553, 1
 BIND_SID = 1
 HEADER = struct.Struct('<QQIIII32s')
@@ -190,7 +192,7 @@ def session_decode(raw, identity=None, admit=False):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
     admit the admission rules of apps/os/session.c apply."""
     raw = bytes(raw)
-    require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
+    require(PREFIX_BYTES + HEADER.size <= len(raw) <= STAGING_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
     require((magic, version, size) == (SESSION_MAGIC, SESSION_VERSION, len(raw)), 'Invalid typed session header.')
     require(not flags & ~BIND_SID and not devices & ~sum(abi.DEVICES.values()), 'Unknown session devices or flags.')
@@ -223,7 +225,6 @@ def session_decode(raw, identity=None, admit=False):
                 'The NPU record declares no slots, in-flight depth or graphs.')
     if LARGE in extents:
         require(len(extents[LARGE]) % abi.LARGE.size == 0 and
-                len(extents[LARGE]) // abi.LARGE.size <= (MAX_BYTES - PREFIX_BYTES - 64) // abi.LARGE.size and
                 all(abi.LARGE.unpack_from(extents[LARGE], i)[0] == i // abi.LARGE.size
                     for i in range(0, len(extents[LARGE]), abi.LARGE.size)), 'Malformed large-region records.')
     if USB_MEMORY in extents:
@@ -289,6 +290,8 @@ def session_bytes(prefix, services, run, devices, flags=0):
         body.extend(bytes((-len(data)) % 8))
     raw = bytes(prefix) + HEADER.pack(SESSION_MAGIC, SESSION_VERSION, PREFIX_BYTES + HEADER.size + len(body),
                                     len(records), devices, flags, bytes(prefix[48:80])) + body
+    # This producer still targets images with a fixed sealed session buffer.
+    require(len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     session_decode(raw, bytes(prefix[48:80]).hex())
     return raw
 
