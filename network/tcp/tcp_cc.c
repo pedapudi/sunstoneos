@@ -127,7 +127,14 @@ void cc_on_ack(struct stcp_conn *c, uint32_t acked, uint32_t prior_flight, uint6
 
 static uint32_t reduced_ssthresh(const struct stcp_conn *c)
 {
+    /* RFC 5681 (4) reduces from FlightSize, which counts the SACKed bytes beyond a hole. With a hole that stays open
+     * while the peer's window is large, FlightSize can be several times cwnd, and the reduction would raise cwnd and
+     * burst into the queue that dropped the segment. Linux reduces from cwnd (linux:net/ipv4/tcp_cong.c:518-523,
+     * tcp_cubic.c:352). The smaller of the two keeps RFC 5681's rule for a sender the application limits and never
+     * raises the window. */
     uint32_t flight = cc_flight_size(c);
+    if (flight > c->cwnd)
+        flight = c->cwnd;
     uint32_t s = c->cc == STCP_CC_CUBIC ? (uint32_t)((uint64_t)flight * CUBIC_BETA_1024 / 1024) : flight / 2;
     return s > 2u * c->smss ? s : 2u * c->smss;
 }

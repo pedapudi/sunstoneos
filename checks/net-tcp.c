@@ -1121,6 +1121,42 @@ static void test_cubic(void)
     printf("PASS CUBIC multiplicative decrease (RFC 9438 4.6)\n");
 }
 
+static void test_reduction_with_open_hole(void)
+{
+    /* A hole that stays open while the peer SACKs everything after it: the sender keeps sending new data within the
+     * pipe, so FlightSize grows past cwnd. A reduction from FlightSize would then raise the window. */
+    fresh();
+    struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 22, 1 << 16);
+    CHECK(c, "established");
+    struct stcp_info i;
+    stcp_info(c, &i);
+    uint32_t mss = i.mss;
+    fill(c, 200 * mss);
+    drain();
+    uint32_t una = out[0].seq, top = out[nout - 1].seq + out[nout - 1].len;
+    for (int k = 0; k < 8; k++) {
+        now += 2000;
+        uint32_t blk[1][2] = {{una + mss, top}};
+        pack(una, 1, (const uint32_t(*)[2])blk);
+        drain();
+        for (unsigned j = 0; j < nout; j++)
+            if (out[j].seq + out[j].len - top < 1u << 30)
+                top = out[j].seq + out[j].len;
+    }
+    stcp_info(c, &i);
+    uint32_t cwnd = i.cwnd;
+    CHECK(i.fast_recoveries == 1 && top - una > 2 * cwnd, "FlightSize %u segments, cwnd %u", (top - una) / mss,
+          cwnd / mss);
+    now = stcp_timers(S, now);
+    stcp_timers(S, now);
+    stcp_info(c, &i);
+    CHECK(i.rto_events == 1, "the hole's retransmission timed out");
+    /* Linux reduces from cwnd (linux:net/ipv4/tcp_cong.c:518-523); RFC 5681 (4) from FlightSize. The smaller holds. */
+    CHECK(i.ssthresh <= cwnd / 2 && i.ssthresh >= 2 * mss, "ssthresh %u segments after cwnd %u", i.ssthresh / mss,
+          cwnd / mss);
+    printf("PASS reduction from the smaller of FlightSize and cwnd (RFC 5681 4)\n");
+}
+
 static void test_checksum_copy(void)
 {
     /* RFC 1071: the checksum of a payload copied in two parts at an odd split equals the plain sum. */
@@ -1208,6 +1244,7 @@ int main(void)
     test_mss_default();
     test_slow_start_and_idle();
     test_cubic();
+    test_reduction_with_open_hole();
     test_checksum_copy();
     test_backlog();
     test_deadline_heap();
