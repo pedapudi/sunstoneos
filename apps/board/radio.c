@@ -18,8 +18,8 @@ extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_NETWORK_TASK
-/* The network task runs in the owner's event-driven passes and serves the data stage's exchanges: the ceiling build
- * drives the old adapter's queues, and the TCP profiles use the old service's sockets. */
+/* The network task runs in the owner's event-driven passes and serves the local exchange only: the ceiling build
+ * drives the old adapter's queues, and the HTTP exchange and the TCP profiles use the old service's sockets. */
 #ifndef SUNSTONE_A733_RADIO_IRQ
 #error "SUNSTONE_NETWORK_TASK needs the radio's interrupt (SUNSTONE_A733_RADIO_IRQ)"
 #endif
@@ -2045,7 +2045,7 @@ static void data_submit(struct board_radio *r)
     case 4:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;break;
     default:q.operation=SUNSTONE_NET_CLOSE;break;
     }
-    uint64_t ticket;int submitted=client_submit(r,&q,&ticket);
+    uint64_t ticket;int submitted=board_radio_submit(r,&q,&ticket);
     volatile uint8_t *copy=q.address;for(unsigned i=0;i<4;++i)copy[i]=0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     r->client_retry=!submitted;
@@ -2109,7 +2109,14 @@ enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_G
 #define LAN_REPORT_BYTES 12u
 /* Discovery has ended without a peer: the HTTP exchange runs with the resolved address. */
 static void lan_fallback(struct board_radio *r)
-{r->lan_step=0;r->data_step=1;atomic_store_explicit(&r->data_window,1,memory_order_release);}
+{
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The network task serves the local exchange only (see the build's refusals above): the exchange ends. */
+    r->lan_step=0;r->data_step=6;
+#else
+    r->lan_step=0;r->data_step=1;atomic_store_explicit(&r->data_window,1,memory_order_release);
+#endif
+}
 static unsigned lan_taken(const struct sunstone_net_reply *reply,unsigned left)
 {return reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;}
 /* One reply of the local exchange. During discovery a failure falls back to the HTTP exchange; after it, a failure ends
