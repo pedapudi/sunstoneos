@@ -1,6 +1,8 @@
 # An SSH server for SunstoneOS
 
-Status: **design; nothing implemented.** Stage 1 of the [stages](#11-stages) below.
+Status: **the engine's transport, public-key authentication, shell and exec of built-in commands are implemented and
+host-tested against OpenSSH 10.2 (`checks/ssh.py`); nothing runs on the board yet.** The [stages](#11-stages) say
+what remains.
 
 The server gives three uses, in this order of delivery:
 
@@ -222,14 +224,19 @@ from the configuration the application declares, or from protocol limits:
 | Memory | Size | Source of the size |
 | --- | --- | --- |
 | TCP rings of a connection | Declared `tx_size`, `rx_size`; the network's default is 1 MiB each | The bandwidth-delay product: 1 MiB is 300 Mbit/s for 27 ms ([the network stack](network-stack.md#32-a-socket-is-a-pair-of-byte-rings-shared-with-the-application)) |
-| Packet buffers of a connection | 35,000 bytes in, 35,000 bytes out, plus 16-byte tags | RFC 4253 section 6.1 |
+| Input buffer of a connection | 35,020 bytes: one packet, its length field and its tag | RFC 4253 section 6.1 |
+| Payload buffer of a connection | 35,064 bytes: a payload being built, or a signed message being checked | RFC 4253 section 6.1 |
+| Output queue of a connection | Declared `out_bytes`, default 128 KiB, at least two full packets | Encrypted packets wait here until the service task copies them into the TCP TX ring |
+| Shell line | Declared `line_bytes`, default 4 KiB | The longest command line a shell takes |
 | Key-exchange state | About 300 bytes, freed after `NEWKEYS` | X25519 keys, the exchange hash input |
-| Channel receive window | Declared by the channel's consumer: the shell's line buffer, the application's channel ring, or the SFTP server's write queue | RFC 4254 section 5.2: the window is the data the server has room to hold, so the peer never sends more than that |
+| Channel receive window | Declared `channel_window`, default 256 KiB, for each session channel; later the application's channel ring or the SFTP server's write queue declares its own | RFC 4254 section 5.2: the window is the data the server has room to hold, so the peer never sends more than that. A client sends at most one window per round trip: 256 KiB is 70 Mbit/s at a 30 ms round trip |
+| Replies held during a key exchange | One allocation per reply | RFC 4253 section 7.1 forbids other messages between the server's `KEXINIT` and its `NEWKEYS`; a reply to a request that arrives then waits |
 | Channel object | Under 256 bytes | |
 
-- **Encryption is the copy.** Outgoing packets are built in the out buffer and encrypted into the TCP TX ring through
-  `stcp_tx_reserve` and `stcp_tx_commit`. Incoming packets are decrypted from the RX ring into the in buffer. Each
-  byte is copied once in each direction, by the cipher.
+- **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
+  and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and
+  decrypted in place. Each byte therefore takes one cipher pass and one copy in each direction; the copy costs a
+  small fraction of the cipher's time.
 - **Channels do not block each other.** Each channel's window is space its consumer already holds, so a packet for a
   channel is always taken from the TCP ring when it arrives, and a stalled channel holds back only its own peer.
 - **Unauthenticated connections.** A peer on the network can open connections without a key, and each one holds its
@@ -317,25 +324,24 @@ the network task's.
 
 ## 10. Host testing against OpenSSH
 
-`checks/ssh.py` builds the engine with Monocypher and a host driver that serves it over a Linux TCP socket on the
-loopback interface. The host's OpenSSH `ssh` and `sftp` connect to it with a key pair and a `known_hosts` file made in
-the check's output directory. This tests the SSH protocol against OpenSSH; the SunstoneOS TCP's agreement with Linux
-on the wire is already tested by `checks/net-tcp-linux.py`. The check covers:
+`checks/ssh.py` builds the engine with Monocypher and the storage digest under AddressSanitizer and
+UndefinedBehaviorSanitizer, with a host driver (`checks/ssh-linux.c`) that serves it on a TCP socket of the loopback
+interface. The host's OpenSSH client connects with key pairs and a `known_hosts` file made in the check's output
+directory. This tests the SSH protocol against OpenSSH; the SunstoneOS TCP's agreement with Linux on the wire is
+tested separately by `checks/net-tcp-linux.py`. The check covers:
 
-- known-answer tests for each primitive: RFC 7748 section 5.2 (X25519), RFC 8032 section 7.1 (Ed25519), RFC 8439
-  section 2.5.2 (Poly1305), RFC 8439 section 2.4.2 (ChaCha20), FIPS 180-4's examples (SHA-256), and the AES-256
-  test cases of the GCM specification (SP 800-38D's reference document); the OpenSSH packet construction itself is
-  checked by interoperation;
-- the shell: a scripted session through `ssh -tt`, with each command's output compared;
-- exec: exit statuses, and 16 MiB through an echo command in each direction compared byte for byte;
-- refusals: a key not in `authorized_keys`, a line with options, a tampered packet (the server disconnects with
-  `MAC_ERROR`), a wrong-length packet, and a peer that never authenticates (closed at the grace time in simulated time);
-- rekeying: `ssh -o RekeyLimit=1M` with 16 MiB of data;
-- SFTP, with a temporary directory behind the file interface: `put`, `get`, `ls`, `rename`, `rm`, `mkdir`, `rmdir`
-  and a pipelined 64 MiB transfer, compared by SHA-256.
+- known-answer tests (`checks/ssh-kat.c`): FIPS 180-4's SHA-256 example, RFC 7748 section 5.2 (X25519), RFC 8032
+  section 7.1 test 1 (Ed25519, and the check refusing an altered signature), RFC 8439 appendix A.1 test vector 1
+  (ChaCha20) and section 2.5.2 (Poly1305), RFC 4251 section 5's mpint examples, and the generator's key erasure;
+- the shell through a terminal (`ssh -tt`): `help`, quoted words, backspace, Ctrl-C of a running `sleep`, and `exit 3`
+  ending the session with status 3;
+- exec: output, status 127 and a message on standard error for an unknown command, and 16 MiB through `cat`
+  compared byte for byte, once with OpenSSH's default key-exchange limit and once with a re-exchange every MiB;
+- refusals: a key granted only by a line with options, a key removed from `authorized_keys` since the previous
+  connection (and one added), a bit flipped on the wire (the server disconnects with `MAC_ERROR`), and a peer that
+  sends its version and nothing more (closed at a 1 s grace time).
 
-The engine and its host driver also run under AddressSanitizer and UndefinedBehaviorSanitizer, and a parser test
-feeds each message type truncated at every byte.
+SFTP, the AES-GCM known-answer tests and application commands join the check at their stages.
 
 ## 11. Stages
 
@@ -382,3 +388,7 @@ rates; the run's deadline is their sum with the margin the record states.
    card must then pass its writes to that task, or the two take the volume in turn.
 5. **User key types.** Only Ed25519 user keys are accepted. RSA keys (`rsa-sha2-256`) would need big-number
    arithmetic for verification.
+6. **A post-quantum key exchange.** OpenSSH 10 warns at each connection whose key exchange is not post-quantum
+   (`WarnWeakCrypto`): a recorded session could be decrypted later by a quantum computer. Offering
+   `mlkem768x25519-sha256` would need an implementation of ML-KEM-768 (FIPS 203), which Monocypher does not
+   provide.
