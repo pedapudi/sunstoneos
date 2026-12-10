@@ -67,3 +67,26 @@
      adrp x2, a733_cached_el1_vectors
      add x2, x2, :lo12:a733_cached_el1_vectors
      msr vbar_el1, x2
+@@ -253,4 +305,5 @@
+     ret
+ .global a733_cached_smc
++.type a733_cached_smc,%function
+ a733_cached_smc:
+     msr daifset, #15
+@@ -261,4 +314,5 @@
+     smc #0
+     b .Lpark
++.size a733_cached_smc,.-a733_cached_smc
+ // In fault-page builds every EL1 vector entry sets x2 = 0x100 | slot first.
+ .global a733_cached_cold_fault
+@@ -421,7 +475,10 @@
+     mov x1, x21
+     bl a733_smp_stop
++.type a733_cached_park,%function
++a733_cached_park:
+ .Lpark:
+     wfe
+     b .Lpark
++.size a733_cached_park,.-a733_cached_park
+ .Ldead:
+     b .Ldead
