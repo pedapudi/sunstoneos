@@ -40,9 +40,8 @@ static void check(int ok,unsigned code){if(!ok){os_check_result=code;__asm__ vol
 static void nominal(void)
 {
     memset(&session,0,sizeof(session));memset(PROFILE,0,sizeof(*PROFILE));
-    PROFILE->magic=BOARD_RADIO_PROFILE_MAGIC;PROFILE->version=BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION;
+    PROFILE->magic=BOARD_RADIO_PROFILE_MAGIC;PROFILE->version=BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION;
     PROFILE->bytes=sizeof(*PROFILE);PROFILE->platform.owner=31;PROFILE->ce.owner=32;
-    PROFILE->tcp_mode=1;PROFILE->peer_address[0]=10;
     session.board.workload=1;session.board.generation=9;session.granted=OS_GRANT_RADIO;
     session.board.radio_profile_address=UINT64_C(0x43000000);session.board.radio_profile_bytes=sizeof(*PROFILE);
     session.thermal_owner=15;session.audio.dma.owner=17;
@@ -77,7 +76,7 @@ void os_check_run(void)
     session.board.workload=0;check(!os_radio_start(),24);
     /* A session that does not grant the radio: no pin is authorized, no profile byte is read (a changed profile and an
      * unreadable translation do not matter) and the start entry has nothing to do. */
-    for(unsigned w=1;w<=3;w+=2){   /* both radio workloads: the full station (1) and the scanning station (3) */
+    for(unsigned w=1;w<=3;w+=2){   /* both radio workloads (1 and 3) */
         nominal();session.board.workload=w;session.granted=0;attributes=0x44;PROFILE->ce.owner=33;
         check(os_radio_pins(&pins)==1&&!pins.authorized[A733_PIN_B]&&os_radio_start()==1,25);
     }
@@ -87,7 +86,7 @@ void os_check_run(void)
     struct a733_board_session *b=&session.board;
     nominal();b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=UINT64_MAX/24;
     check(board_radio_profile_runtime(&out,PROFILE,b,digest)==1,30);
-    check(out.version==BOARD_RADIO_PROFILE_LISTENER_VERSION&&out.platform.handoff==9&&out.ce.handoff==9,31);
+    check(out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&out.platform.handoff==9&&out.ce.handoff==9,31);
     check(out.bootstrap_deadline_us==5000000+OS_RADIO_BOOTSTRAP_US&&out.platform.deadline_us==out.bootstrap_deadline_us&&
         out.ce.deadline_us==out.bootstrap_deadline_us&&out.startup_deadline_us==5000000+OS_RADIO_STARTUP_US,32);
     check(out.platform.lifetime_deadline_us==UINT64_MAX/24-10000&&out.client_deadline_us==out.platform.lifetime_deadline_us,33);
@@ -97,8 +96,13 @@ void os_check_run(void)
     b->deadline_us=5000000+60000000;check(!board_radio_profile_runtime(&out,PROFILE,b,digest),35);
     b->deadline_us=UINT64_MAX/24;PROFILE->client_deadline_us=1;check(!board_radio_profile_runtime(&out,PROFILE,b,digest),36);
     reseal();check(!board_radio_profile_runtime(&out,PROFILE,b,digest),37);
-    nominal();b->deadline_us=UINT64_MAX/24;PROFILE->version=BOARD_RADIO_PROFILE_LISTENER_VERSION;reseal();
-    check(!board_radio_profile_runtime(&out,PROFILE,b,digest),38);
+    /* Every version but the supervised scan upload is refused, the full-station versions 3 to 6 among them, and the
+     * unsupervised scan version 7 is not an upload. */
+    for(unsigned v=3;v<=7;++v){
+        nominal();b->deadline_us=UINT64_MAX/24;PROFILE->version=v;
+        if(v==BOARD_RADIO_PROFILE_LISTENER_VERSION||v==BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION){PROFILE->tcp_mode=1;PROFILE->peer_address[0]=10;}
+        reseal();check(!board_radio_profile_runtime(&out,PROFILE,b,digest),38);
+    }
     /* A supervised session takes the board's bounds: a session that ends its lifetime (60 s in the board prefix) after it
      * starts gets the board's offsets, where they fit before the session's end, and an unbounded session is refused. */
     model_lifetime=A733_LIFETIME_SUPERVISED;
@@ -106,7 +110,7 @@ void os_check_run(void)
     const int fits=BOARD_RADIO_STARTUP_US<BOARD_RADIO_SESSION_US(b)-BOARD_RADIO_CLIENT_MARGIN_US;
     b->session_start_ticks=24*UINT64_C(5000000);b->deadline_us=5000000+BOARD_RADIO_SESSION_US(b);
     check(board_radio_profile_runtime(&out,PROFILE,b,digest)==fits,40);
-    check(!fits||(out.version==BOARD_RADIO_PROFILE_LISTENER_VERSION&&out.bootstrap_deadline_us==5000000+BOARD_RADIO_BOOTSTRAP_US&&
+    check(!fits||(out.version==BOARD_RADIO_PROFILE_SCAN_VERSION&&out.bootstrap_deadline_us==5000000+BOARD_RADIO_BOOTSTRAP_US&&
         out.startup_deadline_us==5000000+BOARD_RADIO_STARTUP_US&&
         out.client_deadline_us==b->deadline_us-BOARD_RADIO_CLIENT_MARGIN_US),41);
     b->deadline_us=UINT64_MAX/24;check(!board_radio_profile_runtime(&out,PROFILE,b,digest),42);

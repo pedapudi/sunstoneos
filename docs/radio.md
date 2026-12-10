@@ -200,8 +200,7 @@ A TCP/IP stack alone does not provide those functions.
 
 | Component | Available primary source | Integration consequence |
 | --- | --- | --- |
-| TCP/IP | [FreeRTOS+TCP][tcp], MIT | Natural first IP-stack candidate; requires a native network interface and buffer ownership rules |
-| Alternative TCP/IP | [lwIP][lwip], BSD-style license | Portable Ethernet interface; requires an OS abstraction and the same radio/authentication work |
+| TCP/IP | [lwIP][lwip], BSD-style license, for ARP, DHCP, DNS, ICMP and UDP, with the repository's own TCP | Used by the network task ([network-task.md](network-task.md)), which supplies the device interface and the event loop |
 | Wi-Fi authentication | [wpa_supplicant 2.12][wpa], BSD license | Port the driver API, event loop, timers, entropy, crypto and EAPOL packet transport; Linux nl80211 is not available |
 | BLE host | [Apache NimBLE][nimble], Apache-2.0 | Includes a FreeRTOS abstraction; BLE coverage does not implement Classic headset profiles |
 | Dual-mode Bluetooth host and profiles | [BlueKitchen BTstack][btstack] | Includes a FreeRTOS run loop, UART H4 transport, and HFP audio-gateway code; its default license restricts use to personal, noncommercial purposes |
@@ -237,8 +236,8 @@ The [SDIO reference audit](radio-sdio-reference.md) identifies the vendor's
 208 MHz target, nominal 200 MHz rounding and missing native UHS sequence.
 
 After electrical and returning-image admission, compare one-bit and four-bit
-identity before firmware/HCI identity, scan, association, traffic, reconnect
-and coexistence. Power management and all supported radio modes remain board
+identity before firmware/HCI identity, scan, association, traffic and
+coexistence. Power management and all supported radio modes remain board
 support requirements. Headset interoperability requires the absent headset.
 Radio performance measurements follow functional hardware qualification.
 
@@ -283,8 +282,7 @@ Candidate stack revisions and inspected license-file hashes:
 
 | Candidate | Revision | License SHA-256 |
 | --- | --- | --- |
-| FreeRTOS+TCP | `b86ad086e9870099bb0ac18a75dcb7f6dd508cc7` | `508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1` |
-| lwIP | `d08f4773edd0182b7910fc8f046eed82ffcd67c9` | `ef4aac92e05e87cd1cdc140870ed52206ba03d4a7fe46c1e11d7ffa6c87d252b` |
+| lwIP | `af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75` | `ef4aac92e05e87cd1cdc140870ed52206ba03d4a7fe46c1e11d7ffa6c87d252b` |
 | Apache NimBLE | `5d1d5bcbc0d7f67b8a46c20512d5cb6db51a3d04` | `4398a18aeb845a13a0aec2ad41695a21e45ac4e3ae02d732d1c29338258cc500` |
 | BTstack | `e38553977a25fb0b55b383c72c289be0975f422c` | `10aa5f952979a9fa2f58bf63c1390c9795b41f8eca405ab975ab926e4d14fc5a` |
 | wpa_supplicant | Release 2.12, `COPYING` | `a87ac4e333d0f120408a9d814e40c3672cd27f365af89b4f2f6631f7a9338953` |
@@ -315,8 +313,7 @@ cached downloads are in `~/.cache/sunstoneos/sources/radio/`.
 [messages]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/lmac_msg.h
 [wifi-commands]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_msg_tx.c
 [firmware]: https://github.com/orangepi-xunlong/firmware/tree/dc163b0ed2e0272d9ee31977a0e0a04884f0ae61/aic8800d80
-[tcp]: https://github.com/FreeRTOS/FreeRTOS-Plus-TCP/tree/b86ad086e9870099bb0ac18a75dcb7f6dd508cc7
-[lwip]: https://github.com/lwip-tcpip/lwip/tree/d08f4773edd0182b7910fc8f046eed82ffcd67c9
+[lwip]: https://github.com/lwip-tcpip/lwip/tree/af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75
 [nimble]: https://github.com/apache/mynewt-nimble/tree/5d1d5bcbc0d7f67b8a46c20512d5cb6db51a3d04
 [btstack]: https://github.com/bluekitchen/btstack/tree/e38553977a25fb0b55b383c72c289be0975f422c
 [btstack-license]: https://github.com/bluekitchen/btstack/blob/e38553977a25fb0b55b383c72c289be0975f422c/LICENSE

@@ -39,12 +39,11 @@ def main():
         reference.append(re.search(r'struct ' + name + r' \{.*?\} __packed;', text, re.S)[0])
     (out / 'bt-ref.h').write_text('\n'.join(reference) + '\n')
     kernel = CACHE / 'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
-    tcp = CACHE / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
     flags = [CLANG, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SANITIZE,
              '-ffunction-sections', '-fdata-sections', '-DSUNSTONE_AIC8800_RSN=1',
              '-DINCLUDE_xSemaphoreGetMutexHolder=1', '-Inetwork/include', '-Iinclude',
              '-I' + str(kernel / 'include'), '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'),
-             '-I' + str(tcp / 'include'), '-I' + str(tcp / 'portable/Compiler/GCC'), '-I' + str(out)]
+             '-I' + str(out)]
     commands = []
 
     def run(label, command):

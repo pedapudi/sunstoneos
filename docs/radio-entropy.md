@@ -1,9 +1,9 @@
 # Radio consumers draw copied bytes from the actual CE entropy service
 
 The radio entropy adapter connects asynchronous A733 crypto-engine requests to
-the synchronous random-byte callbacks used by WPA2 and FreeRTOS+TCP. One radio
-task refills a fixed reservoir. The radio and actual IP task consume copied
-bytes without calling the hardware. Independent source review, the focused
+the synchronous random-byte callbacks used by WPA2 and the network task. One
+radio task refills a fixed reservoir. That task, and one optional second
+consumer task, consume copied bytes without calling the hardware. Independent source review, the focused
 sanitizer composition and native compilation passed. Physical entropy remains
 unqualified.
 
@@ -65,10 +65,11 @@ admission, firmware artifacts, SoC identity and an application coordinator.
 
 ## Synchronous consumers cannot block or access CE
 
-The byte callback matches the existing supplicant interface. The word and
-sequence callbacks match the existing network interface. They accept only the
-recorded owner or the task returned by FreeRTOS+TCP's actual
-`FreeRTOS_GetIPTaskHandle` accessor. No caller-supplied task ID grants access.
+The byte callback matches the supplicant interface and the word callback the
+network task's (`random32` in `aic8800_network_config`). The sequence callback
+derives a TCP initial sequence number; no product image uses it. Every callback
+accepts only the recorded owner or the configuration's `consumer` task, which
+may be absent. No caller-supplied task ID grants access.
 
 Each successful call copies 1–256 fresh bytes and erases the consumed reservoir
 positions. A sequence request consumes a fresh independent 32-bit word; endpoint
@@ -87,11 +88,10 @@ the supplicant byte callback only while a supplicant is entered: for its seed
 and nonces when it first runs, and again after a fixed number of requests
 ([details](radio-security.md#openssl-supplies-the-elliptic-curve-arithmetic)).
 
-The network service treats a temporary word refusal as the failure of one
-FreeRTOS+TCP random-number call and keeps output open. A permanent refusal,
-or any refusal from the sequence callback, closes output. The TCP
-initial-sequence hook cannot report failure, so supplicant byte requests and
-ordinary word requests leave the last 16 reservoir bytes for it. A supplicant
+The network task draws four words, its 16-byte secret, once when it is
+activated, and any refusal refuses the activation. The sequence callback cannot
+report failure to its caller, so supplicant byte requests and ordinary word
+requests leave the last 16 reservoir bytes for it. A supplicant
 request that would reach into those bytes is refused, as during exhaustion.
 Those bytes cover four connection attempts between refills. Reservoir capacity
 does not establish a sustainable network rate or scheduling bound; that depends

@@ -1,10 +1,11 @@
 #include "a733_radio_session.h"
+#include "a733_radio_profile.h"
 #include "a733_range.h"
 #include <string.h>
 #ifndef SUNSTONE_AIC8800_RSN
 #error "Native radio session requires the actual RSN integration"
 #endif
-enum { PLATFORM,ADOPT,SETUP,IDENTITY,FIRMWARE,START_RUNTIME,DISPATCH,WIFI,DATA,MANAGEMENT,NETWORK,BOOTSTRAP,RECONNECT,ENUMERATED };
+enum { PLATFORM,ADOPT,SETUP,IDENTITY,FIRMWARE,START_RUNTIME,DISPATCH,WIFI,DATA,MANAGEMENT,NETWORK,BOOTSTRAP,ENUMERATED };
 static int platform_outside(struct a733_radio_platform *b,const void *p,size_t n)
 {
     return a733_ranges_disjoint(b,sizeof(*b),p,n)&&a733_ranges_disjoint(b->clocks,sizeof(*b->clocks),p,n)&&
@@ -39,12 +40,7 @@ static enum a733_radio_session_result fail_at(struct a733_radio_session *s,unsig
         else if(s->transport.initialized)aic8800_transport_poll(&s->transport);
     }
     (void)a733_radio_platform_retain(s->platform);
-    if(s->sockets.initialized){
-        atomic_store(&s->sockets.failed,1);aic8800_network_fault(&s->sockets.network);
-        /* Failed network polling emits link-down and services copied replies;
-         * it cannot advance the retained transport or discard packet storage. */
-        if(!s->stop_requested)(void)sunstone_net_poll_owned(&s->sockets);
-    }
+    s->netdev.failed=1;
     return A733_SESSION_RETAINED;
 }
 #define fail(s) fail_at((s),(unsigned)__LINE__)
@@ -125,11 +121,7 @@ int a733_radio_session_stop(struct a733_radio_session *s,uint64_t deadline)
 {
     if(!enter(s))return 0;
     if(!deadline||deadline>s->platform->config.lifetime_deadline_us){(void)leave(s,A733_SESSION_PENDING);return 0;}
-    s->stop_requested=1;
-    if(s->sockets.initialized){
-        atomic_store_explicit(&s->sockets.failed,1,memory_order_release);
-        aic8800_network_fault(&s->sockets.network);
-    }
+    s->stop_requested=1;s->netdev.failed=1;
     int ok=a733_radio_platform_stop(s->platform,&s->borrow,deadline);
     if(!ok)(void)fail(s);
     (void)leave(s,A733_SESSION_PENDING);return ok;
@@ -169,73 +161,6 @@ static int discard_data(struct a733_radio_session *s)
     if(!aic8800_dispatch_peek_data(&s->dispatcher,&frame))return 0;
     if(!aic8800_dispatch_consume_data(&s->dispatcher))return -1;
     if(s->discarded_data!=UINT64_MAX)++s->discarded_data;
-    return 1;
-}
-/* Each phase advances one existing bounded worker; the device lifetime and
- * data sequence are never reconstructed. Only the IP task processes its fence. */
-static int reconnect_poll(struct a733_radio_session *s)
-{
-    struct aic8800_sdio_transport *t=&s->transport;uint64_t current;
-    if(!now(s,&current)||current>=s->reconnect_deadline)return 0;
-    /* Sockets survive a loss: keep servicing their requests and timeouts. The
-     * offline adapter polls the dispatcher only to finish an accepted bus
-     * operation or frame, in this task before the phases below, never beside them. */
-    if(s->reconnect_lost&&s->reconnect_phase<7&&!sunstone_net_poll_owned(&s->sockets))return 0;
-    if(s->reconnect_phase==0){
-        if(!aic8800_network_offline_ready(&s->sockets.network))return 1;
-        s->reconnect_phase=1;
-    }
-    if(s->reconnect_phase<7){
-        aic8800_dispatch_poll(&s->dispatcher);
-        int discarded=discard_data(s);
-        if(discarded)return discarded>0; /* Offline old-generation RX is deliberately discarded. */
-    }
-    /* After a clean loss the link is already down: there is nothing to disconnect. */
-    unsigned after_retire=s->reconnect_lost?4:3;
-    if(s->reconnect_phase<=2&&s->wifi.link!=(s->reconnect_lost?AIC8800_WIFI_LINK_DOWN:
-       s->reconnect_target.security==AIC8800_WIFI_OPEN?AIC8800_WIFI_ASSOCIATED_OPEN:AIC8800_WIFI_SECURED))return 0;
-    switch(s->reconnect_phase){
-    case 1:
-        if(t->supplicant){
-            if(aic8800_transport_retire_security(t,s->reconnect_deadline))s->reconnect_phase=2;
-        }else s->reconnect_phase=after_retire;
-        break;
-    case 2:
-        if(t->supplicant->state==AIC8800_SUPPLICANT_RETIRED&&aic8800_transport_finish_security(t))s->reconnect_phase=after_retire;
-        break;
-    case 3:
-        if(aic8800_transport_disconnect(t,s->reconnect_reason,s->reconnect_deadline))s->reconnect_phase=4;
-        break;
-    case 4:
-        if(s->wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return 0;
-        if(s->wifi.link==AIC8800_WIFI_LINK_DOWN&&aic8800_transport_attachment_ready(t)&&
-           aic8800_transport_connect(t,&s->reconnect_target,s->reconnect_deadline))s->reconnect_phase=5;
-        break;
-    case 5:
-        if(s->wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return 0;
-        if(s->wifi.state!=AIC8800_WIFI_READY||!aic8800_transport_attachment_ready(t))break;
-        /* A refused or failed reassociation after loss is retried until the deadline. */
-        if(s->reconnect_lost&&s->wifi.link==AIC8800_WIFI_LINK_DOWN){s->reconnect_phase=4;break;}
-        if(s->reconnect_target.security==AIC8800_WIFI_OPEN){
-            if(s->wifi.link!=AIC8800_WIFI_ASSOCIATED_OPEN)return 0;
-            if(aic8800_transport_authorize_open_data(t,s->reconnect_open))s->reconnect_phase=6;
-        }else{
-            if(s->wifi.link!=AIC8800_WIFI_SECURITY_PENDING)return 0;
-            if(!aic8800_supplicant_rearm(&s->supplicant,&s->security,t,&s->reconnect_security)||
-               !aic8800_transport_start_security(t,&s->security,&s->supplicant,s->reconnect_deadline))return 0;
-            aic8800_security_zero(s->reconnect_security.pmk,sizeof(s->reconnect_security.pmk));s->reconnect_phase=6;
-        }
-        break;
-    case 6:
-        /* A second loss from here on is not retried: the deadline retains all. */
-        if(aic8800_network_resume(&s->sockets.network))s->reconnect_phase=7;
-        break;
-    case 7:
-        if(!sunstone_net_poll_owned(&s->sockets))return 0;
-        if(sunstone_net_resume(&s->sockets)){s->stage=NETWORK;s->reconnect_phase=0;s->reconnect_lost=0;}
-        break;
-    default:return 0;
-    }
     return 1;
 }
 enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session *s)
@@ -332,28 +257,31 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
         else aic8800_dispatch_poll(&s->dispatcher);
         break;
     case MANAGEMENT:case BOOTSTRAP:
-        /* An open port may admit frames before start_network attaches sockets. */
+        /* An open port may admit frames before start_network attaches the network. */
         aic8800_dispatch_poll(&s->dispatcher);
         if(discard_data(s)<0)return leave(s,fail(s));
         break;
-    case RECONNECT:if(!reconnect_poll(s))return leave(s,fail(s));break;
     case NETWORK:{
         const uint64_t began=profile_now(s);
-        const int polled=sunstone_net_poll_owned(&s->sockets);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+        A733_PROFILE_BEGIN(device);
+        const int polled=aic8800_netdev_poll(&s->netdev);
+        A733_PROFILE_END(A733_PROFILE_NETDEV,device);
+#else
+        const int polled=0; /* start_network refuses without the event-driven owner */
+#endif
         ++s->net_calls;s->net_us+=profile_now(s)-began;
         if(!polled)return leave(s,fail(s));
         break;}
     default:return leave(s,fail(s));
     }
-    if(t->state==AIC8800_TRANSPORT_FAULT||s->dispatcher.faulted||
-        (s->sockets.initialized&&atomic_load(&s->sockets.network.failed))){
+    if(t->state==AIC8800_TRANSPORT_FAULT||s->dispatcher.faulted){
         /* The detail names the fault: bits 3:0 the transport error (0 while the transport is live, so a faulted
          * dispatcher or network decided), bits 6:4 the Wi-Fi error. Refusal groups use the detail only in ADOPT. */
         if(!s->fail_detail)s->fail_detail=(t->state==AIC8800_TRANSPORT_FAULT?(unsigned)t->error&15u:0u)|
             ((unsigned)s->wifi.error&7u)<<4;
         return leave(s,fail(s));
     }
-    if(s->stage==NETWORK&&aic8800_network_lost(&s->sockets.network))return leave(s,A733_SESSION_LOST);
     return leave(s,s->stage==NETWORK?A733_SESSION_NETWORK:s->stage==MANAGEMENT?A733_SESSION_MANAGEMENT:A733_SESSION_PENDING);
 }
 static int admission(struct a733_radio_session *s,uint64_t deadline)
@@ -371,7 +299,7 @@ int a733_radio_session_bootstrap(struct a733_radio_session *s,uint64_t *generati
     int result=0;
     /* Wi-Fi association, loss and recovery leave the firmware and runtime
      * that a Bluetooth client of the same module uses unchanged. */
-    if(s->stage==BOOTSTRAP||s->stage==MANAGEMENT||s->stage==NETWORK||s->stage==RECONNECT){
+    if(s->stage==BOOTSTRAP||s->stage==MANAGEMENT||s->stage==NETWORK){
         enum a733_radio_session_result health=live(s);
         if(health==A733_SESSION_RETAINED)result=-1;
         else if(health!=A733_SESSION_BUSY&&!s->renew_pending&&s->firmware.state==AIC8800_FW_START_CONFIRMED&&
@@ -414,19 +342,27 @@ int a733_radio_session_start_security(struct a733_radio_session *s,const struct 
 int a733_radio_session_start_network(struct a733_radio_session *s,const struct sunstone_net_config *config)
 {
     if(!enter(s))return 0;
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    /* The network task runs in this owner's event-driven polls; the client task is woken for its sockets. */
     int ok=outside(s,config,sizeof(*config))&&s->stage==MANAGEMENT&&admission(s,s->deadline)&&
         aic8800_transport_attachment_ready(&s->transport)&&
         config->bootstrap==s->config.owner_task&&config->network.transport==&s->transport&&
-        config->network.dispatcher==&s->dispatcher&&sunstone_net_init_owned(&s->sockets,config)&&
-        sunstone_net_activate(&s->sockets);
-    if(ok)s->stage=NETWORK;else if(s->sockets.initialized)(void)fail(s);
+        config->network.dispatcher==&s->dispatcher&&
+        aic8800_netdev_activate(&s->netdev,&config->network,s->config.owner_task,config->clients[0]);
+    if(ok)s->stage=NETWORK;
+#else
+    (void)config;const int ok=0;
+#endif
     return done(s,ok);
 }
 int a733_radio_session_park_network(struct a733_radio_session *s)
 {
     if(!enter(s))return 0;
-    int ok=!s->stop_requested&&!s->fault&&s->stage==NETWORK&&s->sockets.initialized&&
-        atomic_load(&s->sockets.offline)&&aic8800_network_offline_ready(&s->sockets.network);
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    int ok=!s->stop_requested&&!s->fault&&s->stage==NETWORK&&aic8800_netdev_park(&s->netdev);
+#else
+    int ok=0;
+#endif
     if(ok)s->stage=MANAGEMENT;
     (void)leave(s,A733_SESSION_PENDING);return ok;
 }
@@ -442,51 +378,3 @@ int a733_radio_session_take_scan(struct a733_radio_session *s,struct aic8800_wif
  * its own beacon evidence and credentials. Each access point's RSN element
  * comes from its beacon, so WPA2 supplies a configuration for that access
  * point. The worker checks the BSSID and channel again in the association. */
-static int same_ess(struct a733_radio_session *s,const struct aic8800_wifi_target *target,
-    const struct aic8800_supplicant_config *security,uint64_t open)
-{
-    const struct aic8800_wifi *w=&s->wifi;
-    return outside(s,target,sizeof(*target))&&w->association_generation!=UINT64_MAX&&
-        target->security==w->target.security&&target->channel_index<w->config.channel_count&&
-        target->ssid_bytes==w->target.ssid_bytes&&target->connection_authority&&target->beacon_evidence&&
-        !memcmp(target->ssid,w->target.ssid,target->ssid_bytes)&&
-        ((target->security==AIC8800_WIFI_OPEN&&!security&&open)||
-         (target->security==AIC8800_WIFI_WPA2_PSK_CCMP&&!open&&outside(s,security,sizeof(*security))&&
-          security->beacon_record==target->beacon_evidence&&aic8800_supplicant_config_valid(security)));
-}
-int a733_radio_session_recover(struct a733_radio_session *s,const struct aic8800_wifi_target *target,
-    const struct aic8800_supplicant_config *security,uint64_t open,uint64_t deadline)
-{
-    if(!enter(s))return 0;
-    uint64_t current;
-    if(!now(s,&current)||deadline<=current)return done(s,0);
-    int ok=s->stage==NETWORK&&aic8800_network_lost(&s->sockets.network)&&admission(s,deadline)&&
-        s->wifi.state==AIC8800_WIFI_READY&&s->wifi.link==AIC8800_WIFI_LINK_DOWN&&
-        s->data.state==AIC8800_DATA_IDLE&&same_ess(s,target,security,open)&&
-        (!security||s->supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED||s->supplicant.state==AIC8800_SUPPLICANT_HANDSHAKE);
-    if(ok){
-        s->reconnect_target=*target;if(security)s->reconnect_security=*security;
-        s->reconnect_deadline=deadline;s->reconnect_open=open;s->reconnect_reason=0;
-        s->reconnect_lost=1;s->reconnect_phase=0;s->stage=RECONNECT;
-    }
-    return done(s,ok);
-}
-int a733_radio_session_reconnect(struct a733_radio_session *s,const struct aic8800_wifi_target *target,
-    const struct aic8800_supplicant_config *security,uint64_t open,uint16_t reason,uint64_t deadline)
-{
-    if(!enter(s))return 0;
-    struct aic8800_wifi *w=&s->wifi;uint64_t current;
-    if(!now(s,&current)||deadline<=current)return done(s,0);
-    int ok=s->stage==NETWORK&&admission(s,deadline)&&reason&&
-        w->state==AIC8800_WIFI_READY&&w->link==
-            (w->target.security==AIC8800_WIFI_OPEN?AIC8800_WIFI_ASSOCIATED_OPEN:AIC8800_WIFI_SECURED)&&
-        aic8800_network_address(&s->sockets.network,NULL)&&same_ess(s,target,security,open)&&
-        aic8800_transport_attachment_ready(&s->transport)&&s->data.state==AIC8800_DATA_IDLE&&
-        (!security||(s->supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED&&aic8800_security_open(&s->security)));
-    if(ok&&sunstone_net_offline(&s->sockets)){
-        s->reconnect_target=*target;if(security)s->reconnect_security=*security;
-        s->reconnect_deadline=deadline;s->reconnect_reason=reason;s->reconnect_open=open;
-        s->reconnect_phase=0;s->stage=RECONNECT;
-    }else ok=0;
-    return done(s,ok);
-}

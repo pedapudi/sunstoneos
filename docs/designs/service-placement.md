@@ -1,12 +1,14 @@
-# OS services on a build-time set of A55 cores
+# Declared core placement: service cores, dedicated cores and application cores
 
-Status: **stages 1 and 2 implemented; stage 3 measured: spreading the services does not pay, and the default mask
+Status: **stages 1, 2 and 4 implemented; stage 3 measured: spreading the services does not pay, and the default mask
 stays.** An OS service task created without an explicit affinity runs on the cores of one build-time service mask. The
 default mask is core 0 alone, which is the placement of every image. Stage 2 made the movable services safe off core 0.
 Stage 3 compared the default mask with cores 0, 4 and 5 on the board and found no gain beyond what one run per
 configuration can resolve, so run-time reservation of cores by pinning is not built. That comparison ran without
-network load. Under an upload the IP task on core 0 waited ready for most of its time, so a build that starts the
-network gives the IP task a core of its own (rule 5).
+network load. During an internet download at about 250 Mbit/s the network owner, the radio owner that runs the network
+task, held 44 to 45% of core 0, while every other service, the tick and their interrupts together held under 1%. A
+build that starts the network therefore dedicates core 5 to the network owner and its interrupt (rule 5, stage 4), and
+core 0 is then 0.2% busy during the download.
 
 Terms used throughout:
 
@@ -16,28 +18,39 @@ Terms used throughout:
   and only A55 cores (0 to 5).
 - **Movable service.** A service task that can run on any core of the service mask once stage 2 has made it safe there.
 - **Bound service.** A service task with an explicit affinity that the service mask never changes.
+- **Dedicated core.** An A55 core outside the service mask that the build gives to one owner, because that owner's
+  measured load needs a core of its own.
+- **Application cores.** Every core outside the service mask and the dedicated cores.
 
 ## The rule
 
 1. `os_space_default_affinity` ([os_space.h](../../include/os_space.h)) returns `A733_SMP_SERVICE_MASK` for a task of
-   the kernel's table and `A733_SMP_APPLICATION_MASK`, the A55 cores other than core 0 and the network core, for an
-   application's task. Both constants are in
+   the kernel's table and `A733_SMP_APPLICATION_MASK` for an application's task: the A55 cores outside the service and
+   dedicated cores. Both constants are in
    [a733_smp_placement.h](../../include/a733_smp_placement.h).
 2. `A733_SMP_SERVICE_MASK` defaults to core 0 alone. A build sets another mask with the CMake variable
    `SUNSTONE_SERVICE_MASK`, which defines the constant for every source of the build. The preprocessor refuses a mask
-   without core 0 or with a core outside the A55 cluster.
+   without core 0, a mask with a core outside the A55 cluster, and a mask that with the dedicated cores leaves no A55
+   core to applications.
 3. The mask is fixed for the life of an image. Nothing claims or releases a core at run time, and the scheduler is
    unchanged.
 4. A device interrupt's route is one of its owner's allowed cores. A movable owner's interrupt stays on core 0, which
    every service mask contains, and the handler wakes the owner across cores. A bound owner's interrupt is routed to
    the owner's core.
-5. A build whose OS image starts the network (CMake option `SUNSTONE_A733_OS_RADIO_SCAN`) defines
-   `A733_SMP_NETWORK_CORE` as 5 (`cmake/service-mask.cmake`). The IP task is set to that core alone once the stack has
-   created it (`aic8800_network.c`), and the core is outside `A733_SMP_APPLICATION_MASK`, so no task created without an
-   affinity shares it. The preprocessor refuses a network core in the service mask or outside the A55 cluster. The
-   radio owner and its INTID 194 stay on core 0. Run 1796855735520448700-2129a0dc measured why: in the current-flow
-   upload the owner held 92.8% of core 0 and the IP task 5.5%, and of the time an echo request waited in the IP task's
-   queue (up to 207 ms behind up to 442 events), the IP task was ready but not running for 94%.
+5. A build may dedicate a core to an owner whose measured load needs one (`A733_SMP_DEDICATED_MASK`). Today that
+   owner is the network owner: the radio owner, which runs the network task. Its core, `A733_SMP_NETWORK_CORE`, is the
+   service core unless the build dedicates another. A build whose OS image starts the network (CMake option
+   `SUNSTONE_A733_OS_RADIO_SCAN`) dedicates core 5 (`cmake/service-mask.cmake`). Three places read the constant: the
+   owner's affinity (`apps/os/main.patch`), INTID 194's route (`apps/os/image-tables.c`) and the owner's start check
+   (`a733_radio_events_begin`), so the owner and its interrupt move together. The preprocessor refuses a dedicated core
+   inside the service cores or outside the A55 cluster.
+6. Applications take every core outside the service and dedicated cores, and the real-time bar judges those cores. A
+   task created without an affinity runs on their A55 part: cores 1 to 5 by default, 1 to 4 in a build that starts the
+   network. The A76 cores 6 and 7 are application cores, reserved for no service, but only an explicit placement names
+   them. A task there needs CPU-B at boot0's 1014 MHz point, since a return through FEL resets only the CPU-L and DSU
+   clocks and an earlier image may have left CPU-B raised. The OS checks that point before the scheduler starts when
+   the application places a task on an A76 core (`os_cpu_boot_point_needed`, `apps/os/cpu.c`), and refuses a later A76
+   creation without the check (`ss_task_create_static_affinity_set`).
 
 ## Every service task and where it may run
 
@@ -59,8 +72,7 @@ A local interrupt mask excludes a handler only on its own core.
 | `board-pmic` | core 0, explicit (`apps/board/main.c:410`) | polls every tick | none | `checks/qemu-os-boot.py:608-611`, `checks/power-domains-tree.py:100-105` pin the source text | no handler | core 0: tick poller |
 | `board-usb0` | core 0 (`main.patch`) | INTID 188 handler, notifications and deadlines (`apps/os/usb0-wait.h`) | 188 to core 0 | `checks/service-placement.py` | the owner rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
 | `board-typec`, `board-power` | core 0 (`main.patch`) | INTID 230 handler (PL9, the FUSB302 INT_N), notifications and deadlines (`apps/os/typec-wait.h`) | 230 to core 0 | `checks/service-placement.py` | the provider rearms only after its handler returned on the same core; kernel critical section on both sides | core 0: bound to its handler's core |
-| `board-radio`, `board-net` (radio client) | core 0: explicit for the owner in IRQ images (`main.patch:299`), default for the client | poll every tick (`apps/board/main.c:166-211`); INTID 194 handler in IRQ images | 194 to core 0 | `a733_radio_events_begin` requires `portGET_CORE_ID()==0` (`a733_radio_events.c:35`); `checks/event-misc-radio-wiring.py:46-47` pins the text | kernel critical section on both sides | core 0: tick pollers |
-| the TCP/IP task | core 5 (`A733_SMP_NETWORK_CORE`) in builds that start the network (rule 5); default otherwise | network events, sent from the radio owner and clients across cores | none | none | none | bound to the network core |
+| `board-radio`, `board-net` (radio client) | the owner: `A733_SMP_NETWORK_CORE`, explicit in IRQ images (`main.patch`): core 5 in builds that start the network, core 0 otherwise (rule 5); the client: default | poll every tick (`apps/board/main.c:166-211`); INTID 194 handler in IRQ images | 194 to `A733_SMP_NETWORK_CORE` | `a733_radio_events_begin` requires the owner on the core that `GICD_IROUTER` names for INTID 194, with a targeted route (`a733_radio_events.c`); `checks/event-misc-sdio.py` covers a route to another core, to the owner's core and an untargeted route; `checks/service-placement.py` refuses a route to any core but 0 and 5; `checks/event-misc-radio-wiring.py` pins the text | kernel critical section on both sides | dedicated core in network builds; otherwise core 0, bound to its handler's core |
 | `board-usb2` (USB2 and xHCI host) | core 0, explicit in IRQ images (`apps/board/main.c:413`) | INTID 187 handler | 187 to core 0 | none | kernel critical section on both sides | movable |
 | `board-watchdog` (the supervisor) | core 0, explicit (`main.patch:296`) | precise deadline | none | `cpu-return.c:324` fails with `0x73f` off core 0 | none | core 0 |
 | `os-thermal` | default | INTID 71 handler; precise deadline | 71 to core 0 | `checks/qemu-os-boot.py:872-877,1313-1314` require `thermal_cores=='1'` | kernel critical section on both sides | movable |
@@ -79,7 +91,9 @@ A local interrupt mask excludes a handler only on its own core.
 | `os-cpu-return` terminals | `1 << c` for each core | the supervisor's notifications | none | `cpu-return.c:104` fails with `0x737` off its core | per-core by purpose | bound to each core |
 
 `configUSE_TIMERS` is 0, so the kernel has no timer-service task, and each core's idle task is pinned to that core.
-The tick (PPI 30) and the precise-deadline compare (PPI 27) are handled only on core 0 (`platform.c:144,169,205`).
+Core 0 takes the periodic tick (PPI 30) and the compare of its own precise deadlines (PPI 27)
+(`platform.c:144,171,205`). Cores 1 to 7 each take their own physical timer (PPI 30, `platform.c:200-202`), armed for
+that core's next deadline.
 
 The NPU owners stay on the core of the application's grant, even when the application pins a task there. The direct
 queue needs this: its producer, its lock and its `SCTLR_EL1.UCI` setting share one core with the NPU interrupt. The
@@ -88,15 +102,22 @@ client on another core pays one cross-core wake for each completion wake.
 
 ## What stays on core 0, and why
 
-- **The tick and core 0's own precise-deadline expiry.** Core 0 alone advances global time (`ssKernelTick`), and
-  `platform_tick_setup` asserts that it runs there. A precise wait on cores 1 to 7
-  expires on the waiting core's own timer once the counter epoch is published; only core 0's own precise waits use
-  core 0's compare.
+- **The tick and core 0's own precise-deadline expiry.** `platform_tick_setup` asserts that the tick runs on core 0.
+  Once the counter epoch is published, the tick serves core 0 alone:
+  - every core reads the time from the counter (`ssKernelNow`, `freertos.c:439`);
+  - the tick scans only core 0's deadlines (`ssKernelTick`, `freertos.c:2291`);
+  - each of cores 1 to 7 arms its own timer for its next deadline (`ssKernelLocalArm`, `freertos.c:1468`);
+  - a precise wait on cores 1 to 7 expires on the waiting core (`ss_kernel_own_deadlines`, `runtime/deadline.c:173`).
+
+  A task's timeouts therefore expire on whichever core the task runs, and no global timekeeping work is left to move
+  with a service. During a 250 Mbit/s download the tick took 1.9 ms of core 0 in 2.9 s (0.07%), and the compare of
+  core 0's precise deadlines 0.7 ms.
 - **The supervisor.** The CPU return's close sequence notifies the terminals of cores 1 to 7 and then its own core's
   terminal last, so the priority-7 terminal cannot preempt the other seven notifications (`cpu-return.c:322-327`).
   The sequence fails with `0x73f` on any other core.
-- **The tick pollers:** the PMIC owner, `board-typec`, `board-power` and the radio owner. The radio's client is
-  application code and runs on the A55 application cores (docs/radio-network.md).
+- **The tick pollers:** the PMIC owner, `board-typec`, `board-power` and, where it has no dedicated core, the radio
+  owner. The radio's client is application code and runs on the A55 application cores
+  ([network-task.md](../network-task.md)).
   Each wakes every tick to poll. On another core each would add one wake per millisecond to a core that is otherwise
   idle or running application work. Making them event-driven is open work outside this design. Until then, stage 2
   gives the three that use the default affinity an explicit core-0 affinity.
@@ -142,10 +163,15 @@ The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the W
 - **Changes.** `A733_SMP_SERVICE_MASK` in `a733_smp_placement.h`, with its preprocessor refusals.
   `os_space_default_affinity` returns it for a task of the kernel's table. `cmake/service-mask.cmake` adds the
   `SUNSTONE_SERVICE_MASK` cache variable, empty by default.
-- **Checks.** `checks/os-space-create.py` compiles its host case twice: with the default mask, where a service's
-  default affinity must be core 0, and with cores 0 to 5, where it must be that mask. A mask without core 0 and a mask
-  with an A76 core must fail to compile. The OS image built from the default must have the same scheduler and
-  creation code as before, and `checks/qemu-os-boot.py` still reads `thermal_cores=='1'` and `sdowner_cores=='1'`.
+- **Checks.** `checks/os-space-create.py` compiles its host case three times and checks both default affinities:
+  - the default mask: services on core 0, applications on cores 1 to 5;
+  - cores 0 to 4: services on that mask, applications on core 5;
+  - the default mask with core 5 dedicated to the network owner: applications on cores 1 to 4.
+
+  These must fail to compile: a mask without core 0, a mask with an A76 core, cores 0 to 5 (no A55 core left to
+  applications), cores 0 to 4 with core 5 dedicated (likewise), a dedicated A76 core, and a dedicated core
+  inside the service mask. The OS image built from the default must have the same scheduler and creation code as
+  before, and `checks/qemu-os-boot.py` still reads `thermal_cores=='1'` and `sdowner_cores=='1'`.
 
 ### Stage 2: movable owners made safe off core 0 (implemented)
 
@@ -159,14 +185,15 @@ The sum is about 1,500 to 2,000 cycles, 0.8 to 1.1 µs at 1794 MHz, before the W
   and classes each entry's handler by its owner. A movable owner's interrupt must be routed to core 0. An owner bound to
   core 0 (RTC, I2C, serial, the radio) must have its interrupt routed to core 0. Its start function must also create it
   with affinity core 0 alone. The check reads that affinity from the RTC and serial images built with the mask spread
-  over cores 0 to 5 (`ret-rtc-spread`, `ret-serial-spread`), where an owner created on the service mask reads 0x3f.
+  over cores 0 to 4 (`ret-rtc-spread`, `ret-serial-spread`), where an owner created on the service mask reads 0x1f.
   The GPU owner is in the core-0 class; the NPU owner is checked where its binding is made. A handler in no class is refused. A moved route, a
   core-0 owner on the service mask and an unclassed handler must each be refused, and an RTC owner rebuilt on the
   service mask is refused by the spread image.
-- **QEMU runs.** `checks/qemu-os-boot.py` builds the storage-write image with the mask spread over cores 0 to 5. In
+- **QEMU runs.** `checks/qemu-os-boot.py` builds the storage-write image with the mask spread over cores 0 to 4. In
   the first run the SD owner and the thermal service take that mask and the write enable succeeds. The least-load
-  placement left the SD owner on core 0 there, so a second run moves both services to cores 1 to 5 at the board's
-  start. The SD owner then serves the application's storage calls from core 5, and the enable succeeds. The QEMU board
+  placement left the SD owner on core 0 there, so a second run moves both services to cores 1 to 4 at the board's
+  start. The SD owner then serves the application's storage calls from a core other than core 0, and the enable
+  succeeds. The QEMU board
   has no A733 interrupt sources. The runs therefore cover the owners' task-side work off core 0, and the cross-core
   interrupt wake is first exercised on the board in stage 3.
 - **Emulated G2D path.** `checks/os-g2d-operation.py` runs the image's handler and owner with the kernel critical
@@ -226,6 +253,65 @@ wake; its other wakes are within 3 µs of the control. No throughput figure gain
 NPU owners do not move, and the card bounds SD reads.
 The default mask stays. The candidate mask remains available as a build option
 (`-DSUNSTONE_SERVICE_MASK=0x31u`) for a later workload that loads core 0 with movable services.
+
+### Stage 4: a dedicated core for the network owner (implemented)
+
+**Core 0's load under the network is the radio owner.** In a 250 Mbit/s internet download with the owner on core 0,
+the download phase of 2.92 s divided core 0 as follows (run 1796889290263275647-7e3e0a8e; the second run with the
+owner on core 0 agrees within 0.7 points):
+
+| Work on core 0 | Time | Share |
+| --- | --- | --- |
+| The radio owner, which runs the network task | 1,296 ms | 44.4% |
+| INTID 194, the radio's interrupt (4,837) | 8.6 ms | 0.3% |
+| SGI 0, cross-core wakes (9,679) | 4.7 ms | 0.2% |
+| The thermal service | 5.7 ms | 0.2% |
+| The tick (2,923) | 1.9 ms | 0.07% |
+| The supervisor, and core 0's precise-deadline compare | 2.0 ms | 0.07% |
+| Idle | 1,604 ms | 54.9% |
+
+The tick and deadline expiry follow the waiting core (see "What stays on core 0"). Every service other than
+the owner, with the tick and its interrupts, totals under 0.5% of core 0. Spreading them over more cores would free
+little, so only the owner and its interrupt move.
+
+- **Changes.**
+  - `A733_SMP_NETWORK_CORE` names the network owner's core, and `A733_SMP_DEDICATED_MASK` the dedicated cores
+    (rule 5). Builds that start the network dedicate core 5.
+  - `a733_radio_events_begin` reads INTID 194's route from `GICD_IROUTER`. It refuses an untargeted route and a route
+    to a core other than the caller's, and records the route's core for later calls.
+  - `A733_SMP_APPLICATION_MASK` excludes the service mask as well as the dedicated cores, so that a spread service
+    mask and applications never share an A55 core by default.
+  - `apps/os/core_load.c` publishes core 0's per-task and per-interrupt totals under a sequence count, so the network
+    owner can take core 0's load report from its dedicated core.
+- **Checks.** `checks/os-space-create.py` (stage 1), `checks/service-placement.py` (a route of INTID 194 to any core
+  but 0 and 5 is refused), `checks/event-misc-sdio.py` (the owner's start against a route to another core, to its own
+  core, and an untargeted route) and `checks/event-misc-radio-wiring.py`.
+- **Board measurement.** Two images were built from the network task's source at one revision, with and without
+  the dedicated core. Each ran twice on port 3-1, alternating, at the approved points. The load was an internet download of
+  90,000,000 bytes. The four records are in `docs/evidence/service-placement.jsonl`, entries
+  1796889290263275647-7e3e0a8e, 1796889328999417524-9b9bb7c8, 1796889427023944988-54cec735 and
+  1796889468258010302-f1d435ba, in run order.
+
+| Figure | Owner on core 0, run 1 | Owner on core 0, run 2 | Owner on core 5, run 1 | Owner on core 5, run 2 |
+| --- | --- | --- | --- | --- |
+| Core 0 busy in the download phase | 45.1% | 45.8% | 0.2% | 0.2% |
+| INTID 194 and SGI 0 taken on core 0 | 4,837 and 9,679 | 4,997 and 10,010 | 0 and 247 | 0 and 296 |
+| Download time, rate | 2.874 s, 250.5 Mbit/s | 2.871 s, 250.8 Mbit/s | 2.476 s, 290.8 Mbit/s | 2.798 s, 257.3 Mbit/s |
+| Owner running, share of the phase | 40.3% | 40.7% | 45.6% | 38.7% |
+| Owner time per pass | 118.7 µs | 116.9 µs | 117.4 µs | 116.2 µs |
+| Owner waiting for frames from the chip | 827 ms | 671 ms | 454 ms | 871 ms |
+
+The prediction was core 0 under 1% busy with the owner on core 5, and the download rate unchanged. Core 0 fell from
+45% busy to 0.2%, which is the thermal service and the tick, so 45 points of core 0 are free. The owner's work per pass is the same
+on core 5, an A55 at the same clock. Both core-5 runs finished faster than both core-0 runs. The faster core-5 run,
+2.48 s, lies outside the predicted 2.6 to 3.3 s, while the other lies within the spread of earlier core-0 runs of
+the same image (2.81 to 2.88 s on 2026-12-09). The difference between the runs lies in the owner's wait for frames
+from the chip, which the internet path and the air set. Two runs per configuration therefore show that the rate did
+not fall; they do not establish a gain.
+
+After the network task became the image's only network, one run of the declared placement (core 5 dedicated to the
+network owner) repeated the result: core 0 was 0.2% busy during a 3.085 s download, with no INTID 194 and no radio
+owner on it (entry 1796892115556847192-9d93cc82).
 
 ### Not built: run-time claims by pinning
 

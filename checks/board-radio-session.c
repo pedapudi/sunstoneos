@@ -32,8 +32,6 @@ int aic8800_transport_start_security(struct aic8800_sdio_transport *t,struct aic
 void sunxi_sdio_stop(struct sunxi_sdio *s,enum sunxi_sdio_error e){(void)e;assert(s==&platform.host);++stops;}
 void aic8800_transport_fault_receive(struct aic8800_sdio_transport *t,const void *o){(void)t;(void)o;}
 void aic8800_transport_poll(struct aic8800_sdio_transport *t){(void)t;}
-void aic8800_network_fault(struct aic8800_network *n){assert(n==&subject.sockets.network);atomic_store(&n->failed,1);}
-int sunstone_net_poll_owned(struct sunstone_net *s){assert(s==&subject.sockets);return 1;}
 int main(void)
 {
     platform.clocks=&clocks;platform.pins=&pins;platform.rails=&rails;platform.pmic=&pmic;

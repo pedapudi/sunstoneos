@@ -3,18 +3,12 @@
 if(NOT TARGET sunstone-a733-storage-maintenance)
   include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-storage-maintenance.cmake")
 endif()
-set(SUNSTONE_TCP_DIR "" CACHE PATH "Pinned FreeRTOS+TCP source")
 set(SUNSTONE_RSN_DIR "" CACHE PATH "Pinned wpa_supplicant source")
 set(SUNSTONE_NETWORK_C_HEADERS "" CACHE PATH "Freestanding toolchain C headers")
-if(NOT SUNSTONE_TCP_DIR OR NOT SUNSTONE_RSN_DIR OR NOT SUNSTONE_NETWORK_C_HEADERS)
-  message(FATAL_ERROR "Native board requires pinned TCP/RSN sources and C headers")
+if(NOT SUNSTONE_RSN_DIR OR NOT SUNSTONE_NETWORK_C_HEADERS)
+  message(FATAL_ERROR "Native board requires the pinned RSN source and C headers")
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-execute_process(COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/checks/radio-network.py"
-  --verify-source "${SUNSTONE_TCP_DIR}" RESULT_VARIABLE board_tcp_verify)
-if(NOT board_tcp_verify EQUAL 0)
-  message(FATAL_ERROR "Native board TCP source authentication failed")
-endif()
 include("${SUNSTONE_SOURCE_ROOT}/cmake/radio-security.cmake")
 option(SUNSTONE_BOARD_SUPERVISED "Retained RAM-only board session with manual power-removal recovery" OFF)
 option(SUNSTONE_BOARD_USB_AUDIO "One copied16kHz mono UAC1 block in supervised workload14" OFF)
@@ -61,9 +55,9 @@ foreach(source IN ITEMS
   platform/a733/memory_uncached.c platform/a733/memory_reservations.c runtime/device_memory_pool.c
   apps/board/radio.c drivers/net/a733_radio_session.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
   drivers/net/a733_radio_platform_native.c drivers/net/a733_radio_entropy.c
-  drivers/net/aic8800_network.c drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
+  drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
   drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
-  drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c drivers/net/sunstone_net.c
+  drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c
   drivers/storage/sdio_card.c drivers/storage/sunxi_sdio.c
   drivers/crypto/a733_ce.c drivers/crypto/a733_ce_native.c drivers/crypto/a733_ce_entropy.c
   drivers/crypto/a733_ce_session.c drivers/crypto/a733_ce_hash.c drivers/crypto/a733_ce_cipher.c
@@ -138,42 +132,7 @@ target_include_directories(a733-board-usb2-host PRIVATE "${board_root}/drivers/u
   "${board_root}/apps/board" "${board_root}/platform/a733-smp-cached"
   "${board_root}/include" "${board_root}/runtime/include" "${FREERTOS_DIR}/include"
   "${storage_base}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
-file(GLOB board_tcp_sources "${SUNSTONE_TCP_DIR}/source/*.c")
-set(board_tcp_return "${board_build}/FreeRTOS_TCP_Transmission_IPv4.c")
-apply_build_patch("${board_tcp_return}" "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
-  "${board_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
-list(REMOVE_ITEM board_tcp_sources "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c")
-list(APPEND board_tcp_sources "${board_tcp_return}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${SUNSTONE_TCP_DIR}/source/FreeRTOS_TCP_Transmission_IPv4.c"
-  "${board_root}/patches/freertos-tcp-ipv4-return-checksum.patch")
-# A datagram whose next hop has no ARP entry waits for the ARP reply instead of being dropped, and a received segment
-# is acknowledged when an earlier ACK is still postponed (at least every second segment). TCP data waits in its stream
-# while the network interface has no room for another frame (sunstone_net_tx_room). The IP task's event queue,
-# like the network buffers' descriptors below, takes its storage from sunstone_net_memory when the stack starts, and
-# the unit exports the IP task's entry so that the OS can start it at EL1.
-foreach(held ARP:freertos-tcp-arp-hold UDP_IPv4:freertos-tcp-udp-arp-hold
-    TCP_Transmission:freertos-tcp-send IP:freertos-tcp-event-queue-ledger)
-  string(REPLACE ":" ";" held "${held}")
-  list(GET held 0 held_unit)
-  list(GET held 1 held_patch)
-  apply_build_patch("${board_build}/FreeRTOS_${held_unit}.c" "${SUNSTONE_TCP_DIR}/source/FreeRTOS_${held_unit}.c"
-    "${board_root}/patches/${held_patch}.patch")
-  list(REMOVE_ITEM board_tcp_sources "${SUNSTONE_TCP_DIR}/source/FreeRTOS_${held_unit}.c")
-  list(APPEND board_tcp_sources "${board_build}/FreeRTOS_${held_unit}.c")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${SUNSTONE_TCP_DIR}/source/FreeRTOS_${held_unit}.c" "${board_root}/patches/${held_patch}.patch")
-endforeach()
-# DNS runs in the IP task; use its actual nonblocking socket internals.
-set_property(SOURCE "${SUNSTONE_TCP_DIR}/source/FreeRTOS_DNS.c" APPEND PROPERTY
-  COMPILE_DEFINITIONS DNS_BindSocket=sunstone_net_dns_bind DNS_CloseSocket=sunstone_net_dns_close)
-apply_build_patch("${board_build}/BufferAllocation_1.c" "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c"
-  "${board_root}/patches/freertos-tcp-buffers-ledger.patch")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${SUNSTONE_TCP_DIR}/source/portable/BufferManagement/BufferAllocation_1.c" "${board_root}/patches/freertos-tcp-buffers-ledger.patch")
-list(APPEND board_sources ${board_tcp_sources} "${FREERTOS_DIR}/event_groups.c"
-  "${FREERTOS_DIR}/portable/MemMang/heap_4.c" "${board_build}/BufferAllocation_1.c")
-set_source_files_properties(${board_tcp_sources} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter")
+list(APPEND board_sources "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/portable/MemMang/heap_4.c")
 if(SUNSTONE_PARTITIONED_SCHEDULER)
   sunstone_scheduler_partitioned_sources(board_sources "${storage_base}")
 endif()
@@ -190,12 +149,12 @@ endif()
 sunstone_enable_radio_security(sunstone-a733-board "${SUNSTONE_RSN_DIR}")
 get_target_property(board_all_sources sunstone-a733-board SOURCES)
 list(REMOVE_ITEM board_all_sources "$<TARGET_OBJECTS:a733-board-usb2-host>")
-file(GLOB_RECURSE board_external_headers "${SUNSTONE_TCP_DIR}/source/*.h" "${SUNSTONE_RSN_DIR}/src/*.h"
+file(GLOB_RECURSE board_external_headers "${SUNSTONE_RSN_DIR}/src/*.h"
   "${SUNSTONE_NETWORK_C_HEADERS}/*.h")
 set(board_inputs "${board_cadence_source}" "${board_root}/drivers/usb/host/cadence-source.py" "${board_root}/drivers/usb/host/superspeed.py" ${board_all_sources} ${board_external_headers} ${board_host_sources} ${storage_inputs}
   "${board_root}/apps/board/boot.patch" "${board_root}/drivers/usb/host/hub.patch"
   "${TINYUSB_DIR}/src/host/hub.c" "${CMAKE_CURRENT_LIST_FILE}")
-# The board, its host objects and its network stack also include these private headers.
+# The board and its host objects also include these private headers.
 file(GLOB board_headers "${board_root}/apps/board/*.h" "${board_root}/network/include/*.h"
   "${board_root}/drivers/usb/*.h" "${board_root}/drivers/usb/host/*.h")
 list(APPEND board_inputs ${board_headers} "${board_root}/cmake/radio-security.cmake")
@@ -225,8 +184,7 @@ target_link_options(sunstone-a733-board PRIVATE -nostdlib -static -Wl,--gc-secti
   -Wl,--defsym=__uncached_pool_size=2097152 -Wl,--defsym=__device_pool_size=2097152 "-Wl,-T,${storage_build}/link.ld"
   "-Wl,-Map,${board_build}/image.map")
 target_include_directories(sunstone-a733-board PRIVATE "${board_root}/network/include"
-  "${SUNSTONE_NETWORK_C_HEADERS}" "${SUNSTONE_TCP_DIR}/source/include"
-  "${SUNSTONE_TCP_DIR}/source/portable/Compiler/GCC")
+  "${SUNSTONE_NETWORK_C_HEADERS}")
 set_target_properties(sunstone-a733-board PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${storage_build}/link.ld")
 # Identify the image by its input contents and its effective options, which
 # select code such as the USB2 IRQ path or extended device memory through

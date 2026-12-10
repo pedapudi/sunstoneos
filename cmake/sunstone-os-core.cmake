@@ -206,6 +206,27 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
     set(os_lan_peer "SUNSTONE_LAN_PEER=${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${CMAKE_MATCH_4}")
   endif()
 endif()
+# The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 0 beside the radio's
+# interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It serves the local and HTTP
+# exchanges (apps/board/radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
+# (sources.lock.json).
+set(os_network_task)
+set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src")
+if(NOT EXISTS "${os_lwip}/core/init.c")
+  message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
+endif()
+list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network/reorder.c network/tcp/tcp.c
+  network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
+  network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
+  drivers/net/aic8800_frame_trace.c)
+foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
+    core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
+    core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
+  list(APPEND os_network_task "${os_lwip}/${name}")
+endforeach()
+file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
+list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
+list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
 # The resident progress reports and the returning lifetime's hooks (failure return, PMIC stop, supervisor).
 apply_build_patch("${os_build}/main.c" "${os_root}/apps/board/main.c" "${os_root}/apps/os/main.patch")
 list(REMOVE_ITEM os_sources "${os_root}/apps/board/main.c")
@@ -452,7 +473,7 @@ if(SUNSTONE_LATENCY)
     endif()
   endif()
 endif()
-list(APPEND os_sources "${os_boot_final}" ${os_added})
+list(APPEND os_sources "${os_boot_final}" ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
 # Device implementations are separate object libraries. Each selected owner
 # receives the same OS configuration; the core itself holds shared services.
@@ -617,6 +638,10 @@ endif()
 if(os_include_dirs)
   target_include_directories(sunstone-a733-os-core PRIVATE ${os_include_dirs})
 endif()
+target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${os_lwip}/include")
+# lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
+set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
+  PROPERTIES COMPILE_OPTIONS "-Wno-error")
 target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
 if(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH)
   if(NOT SUNSTONE_APPLICATION)

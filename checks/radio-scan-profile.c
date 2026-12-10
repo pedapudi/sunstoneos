@@ -55,7 +55,12 @@ int main(int argc,char **argv)
         g=f;g.network_reserved[0]=BOARD_RADIO_STAGE_ASSOCIATE;g.network_reserved[1]=1;g.network_dhcp=1;g.address_timeout_ticks=12000;
         g.lease_cap_ticks=600000;assert(!board_radio_profile_network_valid(&g));
         g=f;g.network_reserved[0]=BOARD_RADIO_STAGE_ENUMERATE;assert(board_radio_profile_network_valid(&g));
+        /* The full-station versions are refused, with or without the listener fields they once required. */
         g.version=BOARD_RADIO_PROFILE_VERSION;assert(!board_radio_profile_network_valid(&g));
+        g.version=BOARD_RADIO_PROFILE_SUPERVISED_VERSION;assert(!board_radio_profile_network_valid(&g));
+        g.tcp_mode=1;g.peer_address[0]=10;
+        g.version=BOARD_RADIO_PROFILE_LISTENER_VERSION;assert(!board_radio_profile_network_valid(&g));
+        g.version=BOARD_RADIO_PROFILE_LISTENER_SUPERVISED_VERSION;assert(!board_radio_profile_network_valid(&g));
     }
     a733_clock_mask_t clocks;a733_rail_mask_t rails;
     assert(a733_radio_platform_scopes(&f.platform,&clocks)&&a733_radio_platform_rails(&f.platform,&rails));
