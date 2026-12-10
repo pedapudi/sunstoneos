@@ -89,6 +89,7 @@ static uint8_t *translate(uint64_t iova){for(unsigned i=0;i<span_count;++i)if(io
 /* Memory below the device's physical reach: anonymous pages in the low 2 GiB. */
 void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attributes,uint64_t limit){(void)align;(void)attributes;(void)limit;
     void *p=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT,-1,0);return p==MAP_FAILED?NULL:p;}
+void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){return os_owner_memory_below(bytes,align,attributes,0);}
 static size_t queue_bytes;
 static int fail_queue_alloc;
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
@@ -298,7 +299,7 @@ static void test(void *arg){
         struct ss_video_encode_job j=job(6,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
     }else if(!strcmp(name,"queue")){
-        CHECK(queue_bytes==5*sizeof(struct ve_slot));
+        CHECK(queue_bytes==5*sizeof(struct ve_record)&&(void *)ve.queue!=(void *)ve.work);
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
         for(unsigned k=0;k<6;++k){
             j.input_offset=(uint64_t)k*SLOT_IN;
@@ -313,7 +314,7 @@ static void test(void *arg){
             CHECK(q==1&&d.sequence==k&&*((uint8_t *)(uintptr_t)slots[1].base+k*SLOT_OUT+A733_JPEG_ENCODE_HEADER_BYTES)==k);
             if(k==0)CHECK(ss_video_encode_submit(&j)==1);
         }
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(app_call(ss_video_encode_close)==1&&ve.queue==NULL);
     }else if(!strcmp(name,"hang")){
         withhold_from=2;
         for(unsigned k=0;k<4;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);}

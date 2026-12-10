@@ -86,12 +86,21 @@ enum {
 /* One mapped extent of an application region: its CPU address (the region's memory is identity-mapped, so also its
  * physical address), the device address reserved for it with an unmapped page on each side, and its whole pages. */
 struct ve_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
-/* One submitted picture: its job, the answer and what the owner prepared for it. */
+/* The application mapping contains requests and published answers. */
+struct ve_record {
+    struct ss_video_encode_job job;
+    struct ss_video_encode_done done;
+    int result;
+};
+/* The owner keeps two prepared pictures private: the active picture and the
+ * one it prepares while the encoder is running. */
+enum {VE_WORK_SLOTS=2};
 struct ve_slot {
     struct ss_video_encode_job job;
     struct ss_video_encode_done done;
     int result;                     /* 1 encoded, -1 refused or failed */
     unsigned prepared;              /* 0 not yet, 1 prepared, 2 refused */
+    uint64_t ticket;                /* nonzero, names the loaded submission */
     uint8_t *src,*dst;
     uint32_t in_pages,out_cap;
     struct a733_jpeg_encode_job exec; /* the executor's view of the picture, set when it is prepared */
@@ -119,7 +128,8 @@ static struct {
     struct a733_encode_platform_config config;
     struct a733_encode_platform platform;
     struct a733_jpeg_encode_run run;
-    struct ve_slot *slot;
+    struct ve_record *queue;
+    struct ve_slot *work;
     struct ss_video_encode_stream_config stream,requested;
     struct ve_buffer buffer[2]; /* the application's input and output regions, mapped whole: cpu, device address, bytes */
     uint32_t region[2];
@@ -359,18 +369,27 @@ static int fault(unsigned step,uint32_t value)
     copy_record();
     return fail(step,value);
 }
+static void release_queue(void)
+{
+    if(ve.queue&&os_memory_held_release(ve.queue)==SS_MEMORY_OK)ve.queue=NULL;
+}
 static int do_open(void)
 {
     os_device_open_begin(&ve.dev);
     RECORD(memset(&ve.info,0,sizeof(ve.info));ve.info.magic=VENC_CHECK_INFO_MAGIC;ve.info.bytes=sizeof(ve.info);
         ve.info.requested_ticks=ss_counter_ticks();)
     void *memory;
-    if(os_memory_held_acquire((uint64_t)ve.requested.outstanding*sizeof(*ve.slot),
-                              SS_MEMORY_READ|SS_MEMORY_WRITE,&memory)!=SS_MEMORY_OK){
+    if(ve.queue){
+        release_queue();
+        if(ve.queue){refuse(VE_STEP_ENCODE_MEMORY,ve.requested.outstanding);goto refused;}
+    }
+    if(!ve.work)ve.work=os_owner_memory(VE_WORK_SLOTS*sizeof(*ve.work),0,OS_MEMORY_CACHED);
+    if(!ve.work||os_memory_held_acquire((uint64_t)ve.requested.outstanding*sizeof(*ve.queue),
+                                       SS_MEMORY_READ|SS_MEMORY_WRITE,&memory)!=SS_MEMORY_OK){
         refuse(VE_STEP_ENCODE_MEMORY,ve.requested.outstanding);
         goto refused;
     }
-    ve.slot=memory;
+    ve.queue=memory;
     ve.stream=ve.requested;
     ve.limit=lease_now()+VE_CALL_US;
     if(ve.limit>session_deadline())ve.limit=session_deadline();
@@ -413,11 +432,8 @@ static int do_open(void)
     atomic_store(&ve.dev.phase,OS_DEVICE_OPEN);
     return 1;
 refused:
-    if(ve.slot){
-        (void)os_memory_held_release(ve.slot);
-        ve.slot=NULL;
-        ve.stream.outstanding=0;
-    }
+    release_queue();
+    ve.stream.outstanding=0;
     atomic_store(&ve.dev.phase,OS_DEVICE_CLOSED);
     return -1;
 }
@@ -497,7 +513,14 @@ static int advance_to(enum a733_jpeg_encode_state state)
  * encodes picture n the owner prepares n+1 (header, cache lines); at the interrupt it finishes n, starts n+1 at once and
  * only then does n's remaining work (the output lines, the end-of-image marker, the hash, the answer), which overlaps n+1's
  * encode. */
-static struct ve_slot *slot_of(uint64_t n){return &ve.slot[n%ve.stream.outstanding];}
+static struct ve_record *record_of(uint64_t n){return &ve.queue[n%ve.stream.outstanding];}
+static struct ve_slot *work_of(uint64_t n){return &ve.work[n%VE_WORK_SLOTS];}
+static struct ve_slot *load_work(uint64_t n)
+{
+    struct ve_slot *work=work_of(n);
+    if(work->ticket!=n+1u)*work=(struct ve_slot){.ticket=n+1u,.job=record_of(n)->job};
+    return work;
+}
 static void fill_geometry(struct ve_slot *f){f->done.width=f->job.width;f->done.height=f->job.height;}
 /* Judge and prepare the picture: its parameters against the part, its regions against the application's ledger and the
  * regions already mapped, then the CPU's header and the caches by range. 1 prepared, -1 refused (the slot says why; nothing
@@ -678,8 +701,11 @@ static void frame_publish(struct ve_slot *f,unsigned seq,uint32_t n,uint64_t fin
 }
 static void frame_done(uint64_t n,int result)
 {
-    struct ve_slot *f=slot_of(n);
-    f->result=result;
+    struct ve_record *record=record_of(n);
+    const struct ve_slot *work=work_of(n);
+    record->done=work->ticket==n+1u?work->done:(struct ss_video_encode_done){0};
+    record->done.sequence=(uint32_t)n;
+    record->result=result;
     atomic_store_explicit(&ve.finished,n+1,memory_order_release);
     os_application_wake_task(ve.waiter);
 }
@@ -903,7 +929,7 @@ static void h264_publish(struct ve_slot *f,unsigned seq,uint64_t finish_from)
  * ring is copied out before the next picture starts. */
 static int h264_one(uint64_t n)
 {
-    struct ve_slot *f=slot_of(n);
+    struct ve_slot *f=load_work(n);
     os_device_clear_fault(&ve.dev);
     if(!f->prepared)(void)h264_prepare(f,n);
     if(f->prepared!=1){f->done.sequence=n;frame_done(n,-1);return 1;}
@@ -937,7 +963,7 @@ static void stream_run(void)
         if(!inflight){
             n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
             if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
-            f=slot_of(n);
+            f=load_work(n);
             os_device_clear_fault(&ve.dev);
             if(!f->prepared)(void)frame_prepare(f,n);
             if(f->prepared!=1){f->done.sequence=n;frame_done(n,-1);continue;}
@@ -950,7 +976,7 @@ static void stream_run(void)
         /* The device encodes picture n: prepare the next while it does. */
         struct ve_slot *g=NULL;
         const uint64_t m=n+1;
-        if(m<atomic_load_explicit(&ve.submitted,memory_order_acquire)){g=slot_of(m);if(!g->prepared)(void)frame_prepare(g,m);}
+        if(m<atomic_load_explicit(&ve.submitted,memory_order_acquire)){g=load_work(m);if(!g->prepared)(void)frame_prepare(g,m);}
         if(frame_wait(f)!=1){fail_rest();return;}
         const uint64_t finish_from=ss_counter_ticks();
         uint32_t bytes=0;
@@ -1012,6 +1038,8 @@ static int do_close(void)
     copy_record();
     RECORD(if(faulted)ve.info.failed=at_fault;)
     ve.closed=1;
+    if(!atomic_load(&ve.dev.quiesce_wanted)&&
+       atomic_load_explicit(&ve.reaped,memory_order_acquire)==atomic_load(&ve.submitted))release_queue();
     atomic_store(&ve.dev.phase,OS_DEVICE_CLOSED);
     return faulted?-1:1;
 }
@@ -1139,9 +1167,8 @@ int ss_video_encode_submit(const struct ss_video_encode_job *job)
      * stream's reference pictures). */
     if(job->codec>SS_VIDEO_CODEC_H264||(ve.codec&&ve.codec!=job->codec+1u))return refuse(VE_STEP_ENCODE_PARAMS,0xc0dec000u|job->codec);
     ve.codec=job->codec+1u;
-    struct ve_slot *f=slot_of(n);
-    memset(f,0,sizeof(*f));
-    f->job=*job;f->begin_ticks=ss_counter_ticks();
+    struct ve_record *record=record_of(n);
+    record->job=*job;
     ve.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ve.submitted,n+1,memory_order_release);
     xTaskNotifyGive(owner);
@@ -1152,9 +1179,9 @@ int ss_video_encode_reap(struct ss_video_encode_done *out)
     if(!granted()||!out)return -1;
     const uint64_t n=atomic_load_explicit(&ve.reaped,memory_order_relaxed);
     if(n>=atomic_load_explicit(&ve.finished,memory_order_acquire))return 0;
-    const struct ve_slot *f=slot_of(n);
-    const int r=f->result;
-    *out=f->done;
+    const struct ve_record *record=record_of(n);
+    const int r=record->result;
+    *out=record->done;
     atomic_store_explicit(&ve.reaped,n+1,memory_order_release);
     return r;
 }

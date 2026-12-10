@@ -180,8 +180,10 @@ and the prediction then gets the measured DC rule as a stated, tested model of t
 
 ## Stage 2 so far: streaming on one open, board result
 
-`ss_video_encode_open_stream` reserves one record for each submitted and unreaped picture the client declares.
-`ss_video_encode_submit` and `ss_video_encode_reap` use this queue. `ss_video_encode_picture` submits and reaps one picture through it. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
+`ss_video_encode_open_stream` reserves one application-mapped record for each submitted and unreaped picture the client declares.
+`ss_video_encode_submit` and `ss_video_encode_reap` use this queue. Each record contains a request and its answer.
+The owner copies a request into private memory before resolving its addresses. It needs two private records to overlap
+one JPEG picture's preparation with the preceding picture's encode. `ss_video_encode_picture` submits and reaps one picture through it. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
 costs no mapping; each picture's extents are page aligned, the output capacity is the job's, and the owner cleans the picture's lines and
 cleans-and-invalidates the output's by range. The JPEG writer programs the whole admitted span in the stream size register
 (`ENC+0xb8c`) in bits. Its maximum representable page-aligned capacity is `(UINT32_MAX / 8) & ~4095` bytes. The file,
