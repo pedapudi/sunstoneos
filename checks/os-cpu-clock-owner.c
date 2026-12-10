@@ -28,6 +28,14 @@ static enum a733_cpu_clock_status pending_status=A733_CPU_CLOCK_COMPLETE;
 volatile unsigned os_check_result;
 static void check(int ok,unsigned code)
 {if(!ok){os_check_result=code;__asm__ volatile("brk #0");for(;;){}}}
+#ifdef SUNSTONE_SYSINFO
+static uint64_t observed_hz[A733_CPU_DOMAINS];
+void os_obs_clock(unsigned domain,uint64_t hz,unsigned source)
+{
+    check(domain<A733_CPU_DOMAINS&&source==3,40);
+    observed_hz[domain]=hz;
+}
+#endif
 const struct os_session *os_session_admitted(void){return &session;}
 int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
 /* The performance service (checks/perf-os-model.c models it): a grant without perf never reaches it, in FOLLOW or
@@ -81,7 +89,7 @@ enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_
     check(inspections==2&&requests<3&&end>time_us&&!os_cpu_clock_ready(),4);
     domains[requests]=d;targets[requests++]=target;
     if(selected==2&&requests==1)return A733_CPU_CLOCK_RETAINED;
-    if(d<2)c->applied_mhz[d]=target;
+    c->applied_mhz[d]=target;
     pending=1;return A733_CPU_CLOCK_PENDING;
 }
 /* A settle lowers the cluster's rail to its rate's point: 800 mV for CPU-L at 494 MHz and CPU-B at 1014 MHz in bin 4.
@@ -96,6 +104,7 @@ enum a733_cpu_clock_status model_settle(struct a733_cpu_clock *c,enum a733_cpu_d
 void os_cpu_owner_check(unsigned mode)
 {
     selected=mode;
+    check(os_cpu_admit(),39);
     session.board.epoch=1;session.board.generation=2;session.granted=OS_GRANT_CPU_CLOCK;
     struct a733_cpu_clock_grant_record *g=&session.cpu_clock;
     g->magic=A733_CPU_CLOCK_GRANT_MAGIC;g->version=1;g->bytes=sizeof(*g);g->owner=10;
@@ -152,6 +161,11 @@ void os_cpu_owner_check(unsigned mode)
     check(domains[0]==A733_CPU_BIG&&domains[1]==A733_CPU_LITTLE&&domains[2]==A733_CPU_DSU,16);
     check(targets[0]==2002&&targets[1]==1794&&targets[2]==1274,17);
     check(owner.count==3,18);
+#ifdef SUNSTONE_SYSINFO
+    check(observed_hz[A733_CPU_LITTLE]==UINT64_C(1794000000)&&
+          observed_hz[A733_CPU_BIG]==UINT64_C(2002000000)&&
+          observed_hz[A733_CPU_DSU]==UINT64_C(1274000000),41);
+#endif
     /* FOLLOW without perf: later steps follow the driver and never reach the performance service, so a session
      * without perf makes no readback snapshot (the radio session's board run failed in that service, cpu.c 275). */
     for(unsigned i=0;i<8;++i)check(os_cpu_clock_step(&thermal_policy)==1&&requests==3&&!perf_steps&&!fail_notes,19);
