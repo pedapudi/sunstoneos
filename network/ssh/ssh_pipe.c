@@ -6,6 +6,8 @@
 
 struct pipe_side {
     _Alignas(64) _Atomic uint64_t index;
+    uint64_t peer_seen;
+    size_t position;
     atomic_bool closed, waiting;
     _Atomic(void (*)(void *)) wake;
     void *ctx;
@@ -60,7 +62,8 @@ static uint64_t occupied(const struct ssh_pipe *p)
 
 size_t ssh_pipe_available(const struct ssh_pipe *p, bool output)
 {
-    if (output && atomic_load_explicit(&p->read.closed, memory_order_acquire)) return 0;
+    if (atomic_load_explicit(&p->read.closed, memory_order_acquire) ||
+        (output && atomic_load_explicit(&p->write.closed, memory_order_acquire))) return 0;
     uint64_t used = occupied(p);
     if (used > p->capacity) return 0;
     return output ? p->capacity - (size_t)used : (size_t)used;
@@ -72,13 +75,30 @@ static void invalidate(struct ssh_pipe *p)
     ssh_pipe_end(p, true);
 }
 
+/* Only the endpoint owner updates peer_seen and position. The peer cannot advance more than
+ * one capacity since our last operation. Unsigned differences also cover index wrap. */
+static size_t checked_available(struct ssh_pipe *p, bool output)
+{
+    struct pipe_side *own = output ? &p->write : &p->read, *peer = output ? &p->read : &p->write;
+    if (atomic_load_explicit(&own->closed, memory_order_acquire) ||
+        (output && atomic_load_explicit(&peer->closed, memory_order_acquire))) return 0;
+    uint64_t at = atomic_load_explicit(&own->index, memory_order_relaxed);
+    uint64_t remote = atomic_load_explicit(&peer->index, memory_order_acquire);
+    uint64_t used = output ? at - remote : remote - at;
+    if (used > p->capacity || remote - own->peer_seen > p->capacity) {
+        invalidate(p);
+        return 0;
+    }
+    own->peer_seen = remote;
+    return output ? p->capacity - (size_t)used : (size_t)used;
+}
+
 static size_t span(struct ssh_pipe *p, bool output, uint8_t **ptr)
 {
-    size_t available = ssh_pipe_available(p, output);
-    if (!available && occupied(p) > p->capacity) invalidate(p);
-    size_t pos = atomic_load_explicit(output ? &p->write.index : &p->read.index, memory_order_relaxed) % p->capacity;
+    size_t n = checked_available(p, output);
+    size_t pos = output ? p->write.position : p->read.position;
     *ptr = p->data + pos;
-    return available < p->capacity - pos ? available : p->capacity - pos;
+    return n < p->capacity - pos ? n : p->capacity - pos;
 }
 size_t ssh_pipe_peek(struct ssh_pipe *p, const uint8_t **ptr)
 {
@@ -132,14 +152,15 @@ static void advance(struct ssh_pipe *p, bool output, size_t n)
 {
     if (!n) return;
     struct pipe_side *own = output ? &p->write : &p->read, *peer = output ? &p->read : &p->write;
-    /* A consumer may close between reserve and commit. The admitted span remains valid. */
-    uint64_t at = atomic_load_explicit(&own->index, memory_order_relaxed);
-    uint64_t remote = atomic_load_explicit(&peer->index, memory_order_acquire);
-    uint64_t used = output ? at - remote : remote - at;
-    if (used > p->capacity || n > (output ? p->capacity - used : used)) {
-        invalidate(p);
+    size_t available = checked_available(p, output);
+    if (n > available) {
+        if (!atomic_load_explicit(&own->closed, memory_order_acquire) && !(output && ssh_pipe_broken(p)))
+            invalidate(p);
         return;
     }
+    size_t tail = p->capacity - own->position;
+    own->position = n < tail ? own->position + n : n - tail;
+    uint64_t at = atomic_load_explicit(&own->index, memory_order_relaxed);
     atomic_store_explicit(&own->index, at + n, memory_order_release);
     notify(p, peer);
 }
@@ -154,7 +175,8 @@ void ssh_pipe_end(struct ssh_pipe *p, bool output)
 }
 bool ssh_pipe_eof(const struct ssh_pipe *p)
 {
-    return atomic_load_explicit(&p->write.closed, memory_order_acquire) && !ssh_pipe_available(p, false);
+    return atomic_load_explicit(&p->read.closed, memory_order_acquire) ||
+           (atomic_load_explicit(&p->write.closed, memory_order_acquire) && !ssh_pipe_available(p, false));
 }
 bool ssh_pipe_broken(const struct ssh_pipe *p) { return atomic_load_explicit(&p->read.closed, memory_order_acquire); }
 
@@ -180,8 +202,8 @@ bool ssh_pipe_arm(struct ssh_pipe *p, bool output)
     struct pipe_side *side = output ? &p->write : &p->read;
     atomic_store_explicit(&side->waiting, true, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
-    if (occupied(p) > p->capacity) invalidate(p);
-    if (!ssh_pipe_available(p, output) && !(output ? ssh_pipe_broken(p) : ssh_pipe_eof(p))) return true;
+    if (!checked_available(p, output) && !atomic_load_explicit(&side->closed, memory_order_acquire) &&
+        !(output ? ssh_pipe_broken(p) : ssh_pipe_eof(p))) return true;
     atomic_store_explicit(&side->waiting, false, memory_order_relaxed);
     return false;
 }

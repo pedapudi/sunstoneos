@@ -81,6 +81,7 @@ int main(void)
     p = ssh_pipe_open(&server, 1);
     assert(ssh_pipe_write(p, "x", 1) == 1);
     ssh_pipe_end(p, true);
+    assert(!ssh_pipe_write(p, "y", 1) && !ssh_pipe_arm(p, true));
     assert(!ssh_pipe_eof(p) && ssh_pipe_read(p, buf, 1) == 1 && buf[0] == 'x');
     assert(ssh_pipe_eof(p));
     ssh_pipe_release(p);

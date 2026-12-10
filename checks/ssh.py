@@ -46,7 +46,7 @@ ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/
           'network/ssh/ssh_mlkem.c', 'drivers/storage/storage_digest.c']
 CARD = ['network/ssh/ssh_files.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c']
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
-                'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
+                'checks/ssh-pipe.c', 'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                 'include/fat32_rw.h', 'include/sunstone_fs.h']
 # The card image: one FAT32 partition from sector CARD_BASE, 512 MiB with 4 KiB clusters (FAT32 needs 65525 clusters).
 CARD_BASE = 2048
@@ -72,9 +72,10 @@ def build(out, monocypher):
                                                                     'network/ssh/ssh_drbg.c',
                                                                     'network/ssh/ssh_mlkem.c',
                                                                     'drivers/storage/storage_digest.c']),
+                                ('ssh-pipe', 'checks/ssh-pipe.c', ['network/ssh/ssh_pipe.c']),
                                 ('ssh-editor', 'checks/ssh-editor.c', ['network/ssh/ssh_editor.c']),
                                 ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD)]:
-        subprocess.run([str(harness.CLANG), *flags, str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
+        subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []), str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
                         '-o', str(out / name)], check=True)
 
 
@@ -413,6 +414,7 @@ def main():
         if not shutil.which(tool):
             sys.exit(f'{tool} is missing')
     build(out, args.monocypher)
+    run([str(out / 'ssh-pipe')]).check_returncode()
     subprocess.run([str(out / 'ssh-editor')], check=True, env={**os.environ, **SANITIZER_ENV})
     kat = subprocess.run([str(out / 'ssh-kat')], capture_output=True, text=True, env={**os.environ, **SANITIZER_ENV})
     print(kat.stdout, end='')
