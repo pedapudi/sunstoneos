@@ -64,6 +64,7 @@ def decode(payload):
         control, test, released, pre_geom, pre_frag, resume, blocked = FENCE.unpack_from(payload, image_end)
         comparison = 'inconclusive'
         if (result == release_result == detail == resets == 0 and frames == identical == frame == 3 and
+                (width, height) == (SIZE, SIZE) and row_pitch >= 4 * SIZE and
                 (geometry, fragment) == (3, 6) and out['partial_renders'] == 0 and
                 out.get('pixels_outside_model') == out.get('marked_words') == 0 and 0 < control <= 1000):
             if (released, pre_geom, pre_frag, resume, blocked) == (0, 0, 0, 0, 0) and 0 < test <= 1000:
@@ -76,3 +77,10 @@ def decode(payload):
                         'fragment_before_release': pre_frag, 'release_to_done_us': resume,
                         'dependency_cursor_at_fence': bool(blocked)}
     return out
+
+
+def failures(decoded):
+    fence = decoded.get('fence')
+    if fence and fence['comparison'] == 'inconclusive':
+        return ['The control, wait, release, timelines or pixels did not establish the FENCE comparison.']
+    return []

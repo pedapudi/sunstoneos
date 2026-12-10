@@ -8,6 +8,7 @@ import argparse
 import importlib.util
 import json
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 
@@ -21,6 +22,26 @@ def vulkan_tool():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_fence_result(tool):
+    decoder = runpy.run_path(str(ROOT / 'apps/vulkan-replay/host.py'))
+    # One BUILD and two measured frames, rendered into a linear 64x64 image.
+    header = [0x5052564b, 6, 0, 0, 3, 3, 6, 64, 64, 256, 0, 0, 4096, 3, 3, 0, 450, 0, 0, 0, 0, 0]
+    image = bytes(v for _, rgba in tool.expected()[0] for v in rgba)
+    data = decoder['HEADER'].pack(*header) + bytes(decoder['FRAME'].size * decoder['FRAMES']) + image
+    for comparison, timings in (
+            ('greater-or-equal', (400, 410, 0, 0, 0, 0, 0)),
+            ('equal', (400, 50410, 50010, 2, 4, 400, 1)),
+            ('inconclusive', (400, 50410, 50010, 2, 4, 400, 0)),  # unknown dependency cursor
+            ('inconclusive', (400, 50410, 50010, 3, 4, 400, 1)),  # geometry already done
+            ('inconclusive', (1300, 410, 0, 0, 0, 0, 0))):       # slow control
+        decoded = decoder['decode'](data + decoder['FENCE'].pack(*timings))
+        assert decoded['fence']['comparison'] == comparison, decoded['fence']
+        assert bool(decoder['failures'](decoded)) == (comparison == 'inconclusive')
+    header[1] = 5
+    legacy = decoder['decode'](decoder['HEADER'].pack(*header) + data[decoder['HEADER'].size:])
+    assert 'fence' not in legacy and not decoder['failures'](legacy)
 
 
 def synthetic(tool, version):
@@ -83,6 +104,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     tool = vulkan_tool()
+    check_fence_result(tool)
     assert tool.HEADER.size == 416 and tool.BO_RECORD.size == 32
     packages = [args.output / f'synthetic-v{v}.bin' for v in (1, 2)]
     for version, path in enumerate(packages, 1):
