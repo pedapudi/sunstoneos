@@ -262,6 +262,12 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=radio-scan',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
     ], 'target': 'sunstone-a733-os-radio-scan', 'elf': 'sunstone-a733-os-radio-scan.elf'},
+    # the returning radio image with the SSH service, for the SSH server's board stages
+    'ret-ssh-shell': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=ssh-shell',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+    ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 BUNDLES = {
     'opp33': ['--bundle', '33'],

@@ -6,8 +6,8 @@
  * (RFC 4252) and session channels (RFC 4254) that run commands from one table, either from a shell's command line or
  * from an exec request. Every connection's state is in its own object; nothing here keeps global state or a periodic
  * timer. */
-#ifndef SUNSTONE_SSH_H
-#define SUNSTONE_SSH_H
+#ifndef SUNSTONE_NETWORK_SSH_H
+#define SUNSTONE_NETWORK_SSH_H
 
 #include <stdbool.h>
 #include <stddef.h>

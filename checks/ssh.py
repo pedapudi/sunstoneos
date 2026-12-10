@@ -34,7 +34,7 @@ import harness
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{output}']]
-ENGINE = ['network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
+ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
           'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c',
           'drivers/storage/storage_digest.c']
 CHECK_INPUTS = ['network/ssh', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
@@ -56,6 +56,7 @@ def build(out, monocypher):
              f'-I{ROOT / "network/ssh"}', f'-I{ROOT / "include"}', f'-I{src}', f'-I{src / "optional"}']
     lib = [str(src / 'monocypher.c'), str(src / 'optional/monocypher-ed25519.c')]
     for name, main, sources in [('ssh-kat', 'checks/ssh-kat.c', ['network/ssh/ssh_crypto.c',
+                                                                    'network/ssh/ssh_drbg.c',
                                                                     'drivers/storage/storage_digest.c']),
                                 ('ssh-linux', 'checks/ssh-linux.c', ENGINE)]:
         subprocess.run([str(harness.CLANG), *flags, str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,

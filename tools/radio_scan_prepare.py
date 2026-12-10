@@ -43,14 +43,16 @@ SCAN_SUPERVISED_VERSION = 8
 # enumeration plus the chip-ID words, 3 through the firmware upload, 4 the CE entropy stage alone (the module stays
 # unpowered), 5 association with the stored network and the four-way handshake (unqualified CE entropy, bring-up only),
 # 6 association, then DHCP and one DNS lookup through the leased server (the same entropy), 7 the address stage for the
-# data host, then one HTTP GET over TCP to it. It is a submit-time option (board.py submit --radio-stage-limit N), frozen
+# data host, then one HTTP GET over TCP to it, 8 the address stage, then the network stays up for the OS services' sockets
+# (an SSH server's) until the startup deadline. It is a submit-time option (board.py submit --radio-stage-limit N), frozen
 # in the queue entry.
-STAGE_LIMITS = (0, 1, 2, 3, 4, 5, 6, 7)
+STAGE_LIMITS = (0, 1, 2, 3, 4, 5, 6, 7, 8)
 ASSOCIATE_STAGE = 5
 ADDRESS_STAGE = 6
 DATA_STAGE = 7
-ADDRESSING_STAGES = (ADDRESS_STAGE, DATA_STAGE)
-ASSOCIATING_STAGES = (ASSOCIATE_STAGE, ADDRESS_STAGE, DATA_STAGE)
+SERVE_STAGE = 8
+ADDRESSING_STAGES = (ADDRESS_STAGE, DATA_STAGE, SERVE_STAGE)
+ASSOCIATING_STAGES = (ASSOCIATE_STAGE, ADDRESS_STAGE, DATA_STAGE, SERVE_STAGE)
 STAGE_LIMIT_OFFSET = 1861
 ENTROPY_UNQUALIFIED_OFFSET = 1862   # network_reserved[1]: 1 on the association, address and data stages, else 0
 # The identity the profile expects (raw words, decoded again by the firmware engine): the words the board's module

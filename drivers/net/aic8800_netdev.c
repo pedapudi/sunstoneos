@@ -27,7 +27,12 @@ static void wake_task(void *ctx)
     atomic_store_explicit(&n->wake,1,memory_order_release);
     xTaskNotifyGive(n->owner);
 }
-static void wake_app(void *ctx,struct net_sock *s){(void)s;xTaskNotifyGive(((struct aic8800_netdev *)ctx)->client);}
+/* The task that sleeps on the socket: a service's, when it set one (net_sock_set_app), else the radio's client. */
+static void wake_app(void *ctx,struct net_sock *s)
+{
+    TaskHandle_t app=(TaskHandle_t)net_sock_app(s);
+    xTaskNotifyGive(app?app:((struct aic8800_netdev *)ctx)->client);
+}
 static unsigned tx_room(void *ctx)
 {
     struct aic8800_netdev *n=ctx;
