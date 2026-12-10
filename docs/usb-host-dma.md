@@ -84,8 +84,14 @@ Single-transaction interrupt endpoints support IN and OUT directions.
 
 ## Camera packets share the retained page pool
 
-One isochronous IN stream can keep eight service intervals on its ring. Each
-interval uses a free shared page. Completed intervals move out of the ring
+The command, control, bulk and interrupt paths each serialize one entry
+per ring. Those rings use one pending TRB, one unused dequeue position and
+a Link TRB. An isochronous IN ring has the same two overhead positions
+and one TRB per admitted service interval. The controller follows the
+Link TRB to the ring base and toggles the cycle bit as specified in
+[xHCI 1.2 sections 4.9.2 and 4.9.3](https://www.intel.la/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=175).
+
+Each isochronous interval uses a free shared page. Completed intervals move out of the ring
 queue when `a733_xhci_isoch_acquire` returns their pointer, actual byte count and
 token. The caller can retain these pages as fragments of a camera frame while
 the controller submits later intervals into other pages.

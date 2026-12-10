@@ -302,6 +302,11 @@ static void teardown_command(unsigned j)
     }
     event(33,x->command_pointer,code,0,0,d->slot);
 }
+static uint64_t transfer_key(const struct a733_xhci_endpoint *e)
+{
+    if(!e->pending_trb)return 0;
+    return e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1);
+}
 static void wire(void)
 {
     struct a733_xhci *x=&n.core;
@@ -426,14 +431,14 @@ static void wire(void)
     }
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<3;++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
-        if(e->pending!=2||!e->pending_trb||e->pending_trb==last_transfer[j][i])continue;
+        if(e->pending!=2||!e->pending_trb||transfer_key(e)==last_transfer[j][i])continue;
         if(hub_mode&&!j&&i){
             if(dual_mode)hub_bitmap=(dual_changes[2]?1u<<2:0)|(dual_changes[3]?1u<<3:0);
             if(!hub_bitmap)continue;
             assert(m.now>=n.hubs[0].power_good_deadline&&d->hub_configured&&e->length==1);
             e->bounce[0]=(uint8_t)hub_bitmap;hub_bitmap=0;
         }else if(i&&hold_bulk)continue;
-        last_transfer[j][i]=e->pending_trb;++transfers;unsigned residual=0;
+        last_transfer[j][i]=transfer_key(e);++transfers;unsigned residual=0;
         if(!i){
             if(e->kind==2){
                 memcpy(request,d->setup,8);
@@ -1035,7 +1040,7 @@ int main(int argc,char **argv)
             puts("PASS uncertain/stale EP0 recovery retains before class fallback or caller copy");return 0;
         }
         assert(n.mounted&&!n.failed&&n.blocks==128&&n.block_bytes==512&&commands==6&&recovery_commands==2);
-        assert(tuh_msc_get_maxlun(n.address)==1&&n.core.devices[0].endpoints[0].cycle==0);
+        assert(tuh_msc_get_maxlun(n.address)==1);
         assert(a733_usb2_read_sector(&n,7,m.now+500000));
         for(unsigned i=0;i<10000&&!n.read_complete&&!n.failed;++i)poll();
         assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,sector)==1);
@@ -1253,7 +1258,12 @@ int main(int argc,char **argv)
     /* The burst kept a re-begun service open past the moderation interval: IP asserted for events it had consumed,
      * and the service released EHB without an event to handle. */
     if(irq_moderation)assert(irq_empty);
-    if(!bot_case)assert(n.core.devices[hub_mode?1:0].endpoints[0].cycle==0); /* Enumeration crosses the control Link TRB. */
+    if(!bot_case){
+        const struct a733_xhci_endpoint *control=&n.core.devices[hub_mode?1:0].endpoints[0];
+        /* Enumeration publishes the control ring's final Link TRB. */
+        assert(control->ring_trbs==A733_XHCI_SERIAL_RING_TRBS&&
+               ((control->ring[control->ring_trbs-1].control>>10)&63)==6);
+    }
     if(busy_inject){
         assert(platform_busy>10&&live_busy>100);
         printf("PASS %u platform and %u xHCI BUSY observations mid-sequence; ",platform_busy,live_busy);

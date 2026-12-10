@@ -211,7 +211,7 @@ static struct a733_xhci_endpoint *endpoint_dma_acquire(struct a733_xhci *x,struc
     uint8_t *base=(void *)x->extent.cpu;
     struct a733_xhci_endpoint *e=&d->endpoints[d->endpoint_count++];
     *e=(struct a733_xhci_endpoint){.ring=(void *)(base+ring),.ring_pa=x->extent.physical+ring,
-        .bounce=base+bounce,.bounce_pa=x->extent.physical+bounce,.cycle=1,.dma_pair=pair+1};
+        .bounce=base+bounce,.bounce_pa=x->extent.physical+bounce,.cycle=1,.ring_trbs=A733_XHCI_SERIAL_RING_TRBS,.dma_pair=pair+1};
     x->dma_pairs[pair/64]|=UINT64_C(1)<<(pair%64);
     return e;
 }
@@ -230,7 +230,7 @@ static void pages(struct a733_xhci *x,unsigned j)
     for(unsigned i=0;i<DEVICE_ENDPOINTS;++i){
         struct a733_xhci_endpoint *e=&d->endpoints[i];
         e->ring=(void *)(p+ring_offset(j,i));e->ring_pa=base+ring_offset(j,i);
-        e->bounce=p+bounce_offset(j,i);e->bounce_pa=base+bounce_offset(j,i);e->cycle=1;
+        e->bounce=p+bounce_offset(j,i);e->bounce_pa=base+bounce_offset(j,i);e->cycle=1;e->ring_trbs=A733_XHCI_SERIAL_RING_TRBS;
     }
 }
 /* xHCI 1.2 sections 4.9.4, 5.5.2.3.3, 6.5. Segment backing is
@@ -278,12 +278,12 @@ static int layout(struct a733_xhci *x)
     unsigned slots=x->cap_slots<A733_XHCI_DEVICES?x->cap_slots:A733_XHCI_DEVICES;
     unsigned endpoints=slots*A733_XHCI_ENDPOINTS;
     if(endpoints>A733_XHCI_DMA_ENDPOINTS)endpoints=A733_XHCI_DMA_ENDPOINTS;
-    if(!event_layout(x,endpoints+2*x->cap_ports+A733_XHCI_ISOCH_TDS+3))return 0;
+    if(!event_layout(x,endpoints+2*x->cap_ports+A733_XHCI_ISOCH_MAX_TDS+3))return 0;
     if(x->scratchpads){put64(x->dcbaa,x->erst_pa+64);for(unsigned i=0;i<x->scratchpads;++i)put64(x->scratch+8*i,base+SCRATCH_BASE+4096*i);}
     x->command_cycle=x->event_cycle=1;
     /* Fixed pages avoid cached aliases and keep every DMA pointer stable. */
     _Static_assert(SCRATCH_BASE+8*4096<=(SUNSTONE_USB_HOST_GENERIC?A733_XHCI_DATA_OFFSET:A733_XHCI_MEMORY_BYTES),"retained parent extent");
-    _Static_assert(A733_XHCI_RING_TRBS*sizeof(struct a733_xhci_trb)<=4096,"ring extent");
+    _Static_assert((A733_XHCI_ISOCH_MAX_TDS+2)*sizeof(struct a733_xhci_trb)<=4096,"ring extent");
     _Static_assert(A733_XHCI_TRANSFER_BYTES<=4096,"bounce extent");
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)pages(x,j);
     return barrier(x);
@@ -305,7 +305,12 @@ static int reclaim(struct a733_xhci *x,unsigned j)
     if(x->isoch.device==j+1){
         /* Other devices may retain bulk pages in this shared pool. */
         x->isoch.device=x->isoch.requested=x->isoch.head=x->isoch.count=x->isoch.done=x->isoch.skip=0;
-        memset(x->isoch.state,0,sizeof(x->isoch.state));
+        x->isoch.depth=x->isoch.endpoint=0;
+#if SUNSTONE_USB_HOST_GENERIC
+        usb_host_free(x->isoch.td);x->isoch.td=NULL;
+#else
+        memset(x->isoch.td,0,sizeof(x->isoch.td));
+#endif
     }
     if(d->slot)put64(x->dcbaa+8*d->slot,0);
     memset(p+input_offset(j),0,8192);
@@ -371,21 +376,21 @@ static int childless(const struct a733_xhci *x,unsigned j)
     return 1;
 }
 /* Publish payload before the cycle bit. The last entry is an owned Link TRB.
- * A ring holds one outstanding TD, or at most A733_XHCI_ISOCH_TDS one-TRB
+ * A ring holds one outstanding TD, or the admitted depth of one-TRB
  * isochronous TDs, so a slot is reused only after its completion. */
-static int ring(struct a733_xhci *x,struct a733_xhci_trb *trbs,uint64_t pa,unsigned *index,unsigned *cycle,
+static int ring(struct a733_xhci *x,struct a733_xhci_trb *trbs,uint64_t pa,unsigned entries,unsigned *index,unsigned *cycle,
     uint64_t parameter,uint32_t status,uint32_t control,uint64_t *published)
 {
     unsigned at=*index,c=*cycle;struct a733_xhci_trb *t=&trbs[at];
     t->control=control|(c^1u);t->parameter_lo=(uint32_t)parameter;t->parameter_hi=(uint32_t)(parameter>>32);t->status=status;
-    if(at==A733_XHCI_RING_TRBS-2) {
-        struct a733_xhci_trb *link=&trbs[A733_XHCI_RING_TRBS-1];
+    if(at==entries-2) {
+        struct a733_xhci_trb *link=&trbs[entries-1];
         link->control=TYPE(6)|BIT(1)|(c^1u);link->parameter_lo=(uint32_t)pa;link->parameter_hi=(uint32_t)(pa>>32);link->status=0;
         if(!barrier(x))return 0;link->control=TYPE(6)|BIT(1)|c;
     }
     if(!barrier(x))return 0;t->control=control|c;
     *published=pa+at*16;
-    if(at==A733_XHCI_RING_TRBS-2){*index=0;*cycle=c^1u;}else *index=at+1;
+    if(at==entries-2){*index=0;*cycle=c^1u;}else *index=at+1;
     return barrier(x);
 }
 static int command(struct a733_xhci *x,struct a733_xhci_device *d,unsigned kind,uint32_t flags)
@@ -394,7 +399,7 @@ static int command(struct a733_xhci *x,struct a733_xhci_device *d,unsigned kind,
     /* A command that does not complete within COMMAND_US is a host fault; transfers carry no host deadline. */
     const uint64_t bound=x->lifetime_deadline-x->last_now>COMMAND_US?x->last_now+COMMAND_US:x->lifetime_deadline;
     x->command_kind=kind;x->command_device=(unsigned)(d-x->devices)+1;x->command_deadline=x->deadline<bound?x->deadline:bound;
-    if(!ring(x,x->commands,x->command_pa,&x->command_index,&x->command_cycle,
+    if(!ring(x,x->commands,x->command_pa,A733_XHCI_SERIAL_RING_TRBS,&x->command_index,&x->command_cycle,
        kind==C_ENABLE||kind==C_DISABLE||kind==C_RESET_ENDPOINT||kind==C_STOP?0:kind==C_SET_DEQUEUE?
          (d->endpoints[d->recovering-1].ring_pa+16*d->endpoints[d->recovering-1].index)|d->endpoints[d->recovering-1].cycle:d->input_pa,
        0,TYPE(kind)|flags,&x->command_pointer))return 0;
@@ -466,7 +471,7 @@ static int submit_endpoint(struct a733_xhci *x,struct a733_xhci_device *d,struct
         if(e->kind==T_DATA&&e->direction)control|=BIT(16);
     }
     e->pending=2;
-    if(!ring(x,e->ring,e->ring_pa,&e->index,&e->cycle,parameter,status,control,&e->pending_trb))return 0;
+    if(!ring(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,parameter,status,control,&e->pending_trb))return 0;
     return wr(x,x->doorbell+d->slot*4,e->number);
 }
 /* A TD on a Halted or Stopped endpoint whose dequeue pointer still addresses
@@ -479,16 +484,16 @@ static int finished(struct a733_xhci *x,struct a733_xhci_device *d,struct a733_x
     e->pending=0;e->pending_trb=0;return 1;
 }
 /* Position, counted from head, of the queued TD whose TRB is pointer, or
- * A733_XHCI_ISOCH_TDS when no queued TD has it. */
+ * the admitted depth when no queued TD has it. */
 static unsigned isoch_position(const struct a733_xhci_isoch *s,uint64_t pointer)
 {
-    for(unsigned k=s->done;pointer&&k<s->count;++k)if(s->trb[(s->head+k)%A733_XHCI_ISOCH_TDS]==pointer)return k;
-    return A733_XHCI_ISOCH_TDS;
+    for(unsigned k=s->done;pointer&&k<s->count;++k)if(s->td[(s->head+k)%s->depth].trb==pointer)return k;
+    return s->depth;
 }
 /* The controller passed the queued TDs before position k without data. */
 static void isoch_skip(struct a733_xhci_isoch *s,unsigned k)
 {
-    for(;s->done<k;++s->done){s->state[(s->head+s->done)%A733_XHCI_ISOCH_TDS]=3;++s->dropped;}
+    for(;s->done<k;++s->done){s->td[(s->head+s->done)%s->depth].state=3;++s->dropped;}
 }
 /* After a stop, the TDs still on an isochronous ring end without completions
  * when the dequeue pointer addresses one of them, or the enqueue position. TDs
@@ -498,8 +503,8 @@ static int isoch_finished(struct a733_xhci *x,struct a733_xhci_device *d,struct 
     struct a733_xhci_isoch *s=&x->isoch;
     const uint8_t *c=d->device+e->number*x->context_bytes;
     uint64_t dequeue=((uint64_t)get32(c+8)|((uint64_t)get32(c+12)<<32))&~UINT64_C(15);
-    if((get32(c)&7)!=3||(isoch_position(s,dequeue)==A733_XHCI_ISOCH_TDS&&dequeue!=e->ring_pa+16*e->index))return 0;
-    while(s->done<s->count){s->state[(s->head+s->done)%A733_XHCI_ISOCH_TDS]=3;++s->done;}
+    if((get32(c)&7)!=3||(isoch_position(s,dequeue)==s->depth&&dequeue!=e->ring_pa+16*e->index))return 0;
+    while(s->done<s->count){s->td[(s->head+s->done)%s->depth].state=3;++s->done;}
     e->pending=0;return 1;
 }
 /* Isochronous ring events follow the pinned Linux handle_tx_event. Success and
@@ -523,7 +528,7 @@ static int isoch_event(struct a733_xhci *x,struct a733_xhci_device *d,struct a73
     unsigned k=isoch_position(s,pointer);
     if(code==15){
         if((!pointer||pointer==e->ring_pa+16*e->index)&&(s->done==s->count||s->skip))k=s->count;
-        else if(!pointer||k==A733_XHCI_ISOCH_TDS||(k>s->done&&!s->skip))return 0;
+        else if(!pointer||k==s->depth||(k>s->done&&!s->skip))return 0;
         if(pointer){isoch_skip(s,k);s->skip=0;}
         ++s->overruns;
         if(s->done==s->count){e->pending=0;return 1;}
@@ -531,19 +536,19 @@ static int isoch_event(struct a733_xhci *x,struct a733_xhci_device *d,struct a73
         return d->detach||wr(x,x->doorbell+d->slot*4,e->number);
     }
     if(code>=26&&code<=28)
-        return d->detach&&d->stopping==2&&pointer>=e->ring_pa&&pointer<e->ring_pa+16*A733_XHCI_RING_TRBS;
+        return d->detach&&d->stopping==s->endpoint+1&&pointer>=e->ring_pa&&pointer<e->ring_pa+16*e->ring_trbs;
     if(code==23){
         s->skip=1;
         if(!pointer)return 1;
-        if(k==A733_XHCI_ISOCH_TDS)return 0;
+        if(k==s->depth)return 0;
         isoch_skip(s,k+1);
     }else{
-        if(k==A733_XHCI_ISOCH_TDS||(k>s->done&&!s->skip))return 0;
+        if(k==s->depth||(k>s->done&&!s->skip))return 0;
         isoch_skip(s,k);s->skip=0;
-        unsigned i=(s->head+s->done)%A733_XHCI_ISOCH_TDS;
-        if(!d->detach&&code==1&&!residual){s->bytes[i]=e->packet*(e->burst+1);s->state[i]=2;}
-        else if(!d->detach&&code==13&&residual<=e->packet*(e->burst+1)){s->bytes[i]=e->packet*(e->burst+1)-residual;s->state[i]=2;}
-        else if(code==1||code==13||code==3||code==4||code==36){s->state[i]=3;++s->dropped;}
+        unsigned i=(s->head+s->done)%s->depth;
+        if(!d->detach&&code==1&&!residual){s->td[i].bytes=e->packet*(e->burst+1);s->td[i].state=2;}
+        else if(!d->detach&&code==13&&residual<=e->packet*(e->burst+1)){s->td[i].bytes=e->packet*(e->burst+1)-residual;s->td[i].state=2;}
+        else if(code==1||code==13||code==3||code==4||code==36){s->td[i].state=3;++s->dropped;}
         else return 0;
         ++s->done;
     }
@@ -560,7 +565,7 @@ static int isoch_expired(struct a733_xhci *x)
 {
     const struct a733_xhci_isoch *s=&x->isoch;
     if(!s->device)return 0;
-    const struct a733_xhci_device *d=&x->devices[s->device-1];const struct a733_xhci_endpoint *e=&d->endpoints[1];
+    const struct a733_xhci_device *d=&x->devices[s->device-1];const struct a733_xhci_endpoint *e=&d->endpoints[s->endpoint];
     if(d->detach||e->pending!=6||x->last_now<e->deadline)return 0;
     if(x->irq_mode&&!x->irq_service)return 1;
     if(!barrier(x))return 1;
@@ -572,16 +577,16 @@ static int isoch_refill(struct a733_xhci *x,struct a733_xhci_device *d,struct a7
 {
     struct a733_xhci_isoch *s=&x->isoch;
     if(e->pending!=6)e->deadline=x->lifetime_deadline-x->last_now>ISOCH_US?x->last_now+ISOCH_US:x->lifetime_deadline;
-    while(s->count<A733_XHCI_ISOCH_TDS){
-        unsigned i=(s->head+s->count)%A733_XHCI_ISOCH_TDS;
+    while(s->count<s->depth){
+        unsigned i=(s->head+s->count)%s->depth;
         unsigned buffer=SUNSTONE_USB_HOST_GENERIC?0:i;
         while(buffer<A733_XHCI_ISOCH_BUFFERS&&s->held[buffer])++buffer;
         if(buffer==A733_XHCI_ISOCH_BUFFERS)break;
-        s->buffer[i]=buffer;s->held[buffer]=DMA_ISO_QUEUED;
+        s->td[i].buffer=buffer;s->held[buffer]=DMA_ISO_QUEUED;
         s->owner[buffer]=(unsigned)(d-x->devices)*A733_XHCI_ENDPOINTS+(unsigned)(e-d->endpoints)+1;
-        if(!ring(x,e->ring,e->ring_pa,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
-           TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16),&s->trb[i]))return 0;
-        s->state[i]=1;s->bytes[i]=0;++s->count;
+        if(!ring(x,e->ring,e->ring_pa,e->ring_trbs,&e->index,&e->cycle,(SUNSTONE_USB_HOST_GENERIC?x->extent.physical+ISOCH_BASE:e->bounce_pa)+buffer*A733_XHCI_ISOCH_PACKET,e->packet*(e->burst+1),
+           TYPE(5)|IOC|BIT(2)|BIT(31)|(e->burst<<16),&s->td[i].trb))return 0;
+        s->td[i].state=1;s->td[i].bytes=0;++s->count;
     }
     e->pending=s->count>s->done?6:0;
     return !e->pending||wr(x,x->doorbell+d->slot*4,e->number);
@@ -598,7 +603,7 @@ static int detached_event(struct a733_xhci_device *d,unsigned number,unsigned co
         if(stopped&&d->stopping!=i+1&&e->pending!=11)return 0;
         if((e->pending==2||e->pending==10||e->pending==11)&&pointer==e->pending_trb&&
            (stopped||code==1||code==3||code==4||code==6||code==13||code==36)){e->pending=0;e->pending_trb=0;return 1;}
-        return stopped&&pointer>=e->ring_pa&&pointer<e->ring_pa+16*A733_XHCI_RING_TRBS;
+        return stopped&&pointer>=e->ring_pa&&pointer<e->ring_pa+16*e->ring_trbs;
     }
     return 0;
 }
@@ -631,8 +636,8 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
     struct a733_xhci_device *d=NULL;
     for(unsigned i=0;i<A733_XHCI_DEVICES;++i)if(x->devices[i].slot==slot)d=&x->devices[i];
     if((event->control&BIT(2))||!slot||!d)return 0;
-    if(x->isoch.device==(unsigned)(d-x->devices)+1&&number&&d->endpoints[1].number==number)
-        return isoch_event(x,d,&d->endpoints[1],code,residual,pointer);
+    if(x->isoch.device==(unsigned)(d-x->devices)+1&&number&&d->endpoints[x->isoch.endpoint].number==number)
+        return isoch_event(x,d,&d->endpoints[x->isoch.endpoint],code,residual,pointer);
     if(d->detach)return detached_event(d,number,code,pointer);
     struct a733_xhci_endpoint *e=NULL;
     for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i)if(d->endpoints[i].number==number&&
@@ -642,7 +647,7 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
          * handle_tx_event ignores it). */
         const struct a733_xhci_endpoint *c=&d->endpoints[i];
         if(c->number==number&&c->cancel&&!c->pending&&d->recovering==i+1)
-            return pointer>=c->ring_pa&&pointer<c->ring_pa+16*A733_XHCI_RING_TRBS;
+            return pointer>=c->ring_pa&&pointer<c->ring_pa+16*c->ring_trbs;
     }
     if(!e||e->pending_trb!=pointer||e->aborted)return 0;
     const unsigned index=(unsigned)(e-d->endpoints)+1,cancelling=e->pending;
@@ -1028,9 +1033,10 @@ int a733_xhci_work_pending(const struct a733_xhci *x)
             if(d->detach&&childless(x,j)&&
                (d->detach!=3||!borrowed(x,j)))return 1;
         }
-        if(x->isoch.requested&&x->isoch.count<A733_XHCI_ISOCH_TDS){
+        if(x->isoch.requested&&x->isoch.count<x->isoch.depth){
             const struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
-            if(!d->detach&&d->port_ready==3&&d->endpoints[1].configured&&!d->endpoints[1].aborted)
+            const struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
+            if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted)
                 for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)if(!x->isoch.held[i])return 1;
         }
         /* Once every device record is reclaimed the teardown's last step, and then the announcement of a connection
@@ -1158,8 +1164,9 @@ enum a733_xhci_result a733_xhci_poll(struct a733_xhci *x)
             }
             if(waiting&&!borrowers){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
         }
-        if(x->isoch.requested&&x->isoch.count<A733_XHCI_ISOCH_TDS){
-            struct a733_xhci_device *d=&x->devices[x->isoch.device-1];struct a733_xhci_endpoint *e=&d->endpoints[1];
+        if(x->isoch.requested&&x->isoch.count<x->isoch.depth){
+            struct a733_xhci_device *d=&x->devices[x->isoch.device-1];
+            struct a733_xhci_endpoint *e=&d->endpoints[x->isoch.endpoint];
             if(!d->detach&&d->port_ready==3&&e->configured&&!e->aborted){unsigned before=x->isoch.count;if(!isoch_refill(x,d,e)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}if(x->isoch.count>before)goto done;}
         }
         if(x->detaching){unsigned held=0;for(unsigned j=0;j<A733_XHCI_DEVICES;++j)held|=x->devices[j].detach;if(held)goto done;x->detaching=x->announced=x->removed=x->port_reset=x->speed=0;goto done;}
@@ -1415,6 +1422,7 @@ int a733_xhci_open(struct a733_xhci *x,unsigned address,unsigned ep,unsigned typ
             uint8_t *p=(void *)x->extent.cpu;uint64_t base=x->extent.physical;
             e->ring=(void *)(p+RING_BASE+6*4096);e->ring_pa=base+RING_BASE+6*4096;
             e->bounce=p+BOUNCE_BASE+6*4096;e->bounce_pa=base+BOUNCE_BASE+6*4096;e->cycle=1;
+            e->ring_trbs=A733_XHCI_SERIAL_RING_TRBS;
         }
     }
 #endif
@@ -1463,16 +1471,18 @@ int a733_xhci_open_isoch(struct a733_xhci *x,unsigned address,unsigned ep,
     if(packet*(burst+1)>A733_XHCI_ISOCH_PACKET)return 0;
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(e)return e->packet==packet&&e->burst==burst&&e->transfer_type==1&&e->interval==encoded&&!e->aborted;
-    if(x->isoch.device||(a733_xhci_endpoint_count(d)>1&&d->endpoints[1].opened))return 0;
+    if(x->isoch.device)return 0;
 #if SUNSTONE_USB_HOST_GENERIC
     e=endpoint_dma_acquire(x,d);
     if(!e)return 0;
 #else
+    if(d->endpoints[1].opened)return 0;
     e=&d->endpoints[1];
 #endif
     e->opened=1;e->transfer_type=1;e->interval=encoded;e->burst=burst;
     e->number=dci(ep);e->address=ep;e->packet=packet;e->direction=1;e->deadline=deadline;
-    x->isoch.device=(unsigned)(d-x->devices)+1;return 1;
+    x->isoch.device=(unsigned)(d-x->devices)+1;
+    x->isoch.endpoint=(unsigned)(e-d->endpoints);return 1;
 }
 static struct a733_xhci_endpoint *isoch_endpoint(struct a733_xhci *x,unsigned address,unsigned ep)
 {
@@ -1481,10 +1491,28 @@ static struct a733_xhci_endpoint *isoch_endpoint(struct a733_xhci *x,unsigned ad
        x->isoch.device!=(unsigned)(d-x->devices)+1)return NULL;
     return e;
 }
+int a733_xhci_isoch_start_depth(struct a733_xhci *x,unsigned address,unsigned ep,unsigned depth)
+{
+    struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
+    if(!e||!depth||depth>A733_XHCI_ISOCH_MAX_TDS)return 0;
+    struct a733_xhci_isoch *s=&x->isoch;
+    if(s->requested)return s->depth==depth;
+#if SUNSTONE_USB_HOST_GENERIC
+    s->td=usb_host_zalloc(depth*sizeof(*s->td));
+    if(!s->td)return 0;
+#endif
+    s->depth=depth;
+    e->ring_trbs=depth+2; /* One unused dequeue position plus the Link TRB. */
+    s->requested=1;
+    return 1;
+}
 int a733_xhci_isoch_start(struct a733_xhci *x,unsigned address,unsigned ep)
 {
-    if(!isoch_endpoint(x,address,ep))return 0;
-    x->isoch.requested=1;return 1;
+    struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
+    if(!e)return 0;
+    unsigned depth=A733_XHCI_TRANSFER_BYTES/(e->packet*(e->burst+1));
+    if(depth>A733_XHCI_ISOCH_MAX_TDS)depth=A733_XHCI_ISOCH_MAX_TDS;
+    return a733_xhci_isoch_start_depth(x,address,ep,depth);
 }
 int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
     const uint8_t **data,unsigned *bytes,uint64_t *token)
@@ -1495,9 +1523,9 @@ int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
        !outside(x,token,sizeof(*token))||!checked(x))return -1;
     struct a733_xhci_isoch *s=&x->isoch;
     while(s->done){
-        unsigned i=s->head,state=s->state[i],n=s->bytes[i],buffer=s->buffer[i];
+        unsigned i=s->head,state=s->td[i].state,n=s->td[i].bytes,buffer=s->td[i].buffer;
         if(buffer>=A733_XHCI_ISOCH_BUFFERS||s->held[buffer]!=DMA_ISO_QUEUED){fault(x);return -1;}
-        s->state[i]=0;s->head=(i+1)%A733_XHCI_ISOCH_TDS;--s->count;--s->done;
+        s->td[i].state=0;s->head=(i+1)%s->depth;--s->count;--s->done;
         if(state==3){s->held[buffer]=0;s->owner[buffer]=0;continue;}
         if(state!=2||n>e->packet*(e->burst+1)||!barrier(x)){fault(x);return -1;}
         uint64_t id=lease_token();if(!id){fault(x);return -1;}
@@ -1530,8 +1558,8 @@ int a733_xhci_isoch_take(struct a733_xhci *x,unsigned address,unsigned ep,uint8_
     if(!SUNSTONE_USB_HOST_GENERIC){
         struct a733_xhci_isoch *s=&x->isoch;
         while(s->done){
-            unsigned i=s->head,state=s->state[i],n=s->bytes[i],buffer=s->buffer[i];
-            s->state[i]=0;s->head=(i+1)%A733_XHCI_ISOCH_TDS;--s->count;--s->done;
+            unsigned i=s->head,state=s->td[i].state,n=s->td[i].bytes,buffer=s->td[i].buffer;
+            s->td[i].state=0;s->head=(i+1)%s->depth;--s->count;--s->done;
             s->held[buffer]=0;s->owner[buffer]=0;
             if(state==3)continue;
             if(state!=2||n>e->packet*(e->burst+1)||!barrier(x)){fault(x);return -1;}

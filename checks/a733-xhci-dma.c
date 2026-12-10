@@ -87,23 +87,28 @@ static void bulk_dma(const char *which)
 }
 static void iso_dma(const char *which)
 {
+    assert(a733_xhci_open_interrupt(&x,1,0x83,16,4,now+1000000));
     assert(a733_xhci_open_isoch(&x,1,0x81,1024|(2u<<11),1,now+1000000));
-    struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];
+    assert(x.isoch.endpoint==2);
+    struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];
     UNTIL(e->configured);
     assert(e->packet==1024&&e->burst==2);
     const uint8_t *context=x.devices[0].device+e->number*x.context_bytes;
     assert((get32(context+4)>>16)==1024&&((get32(context+4)>>8)&255)==2);
     assert((get32(context+16)>>16)==3072);
-    assert(a733_xhci_isoch_start(&x,1,0x81));
+    assert(!a733_xhci_isoch_start_depth(&x,1,0x81,A733_XHCI_ISOCH_MAX_TDS+1));
+    assert(a733_xhci_isoch_start_depth(&x,1,0x81,16));
+    UNTIL(x.isoch.count==16);
+    assert(e->ring_trbs==18);
     const uint8_t *pages[700];uint64_t tokens[700];unsigned bytes;
     for(unsigned k=0;k<700;++k){
         UNTIL(x.isoch.count>x.isoch.done);
-        unsigned i=(x.isoch.head+x.isoch.done)%A733_XHCI_ISOCH_TDS;
-        const struct a733_xhci_trb *t=&e->ring[(x.isoch.trb[i]-e->ring_pa)/16];
+        unsigned i=(x.isoch.head+x.isoch.done)%x.isoch.depth;
+        const struct a733_xhci_trb *t=&e->ring[(x.isoch.td[i].trb-e->ring_pa)/16];
         assert(t->status==3072&&((t->control>>16)&15)==2&&!(t->control&(3u<<7)));
         uint8_t *destination=cpu((uint64_t)t->parameter_lo|((uint64_t)t->parameter_hi<<32));
         memset(destination,(uint8_t)k,3072);
-        event(32,x.isoch.trb[i],13,2048,e->number,x.devices[0].slot);
+        event(32,x.isoch.td[i].trb,13,2048,e->number,x.devices[0].slot);
         UNTIL(x.isoch.done);
         assert(a733_xhci_isoch_acquire(&x,1,0x81,&pages[k],&bytes,&tokens[k])==1&&bytes==1024&&pages[k]==destination);
         assert(!a733_xhci_isoch_release(&x,1,0x82,tokens[k]));
@@ -187,11 +192,11 @@ static void legacy_iso(void)
     assert(a733_xhci_isoch_start(&x,1,0x81));
     for(unsigned k=0;k<40;++k){
         UNTIL(x.isoch.count>x.isoch.done);
-        unsigned i=(x.isoch.head+x.isoch.done)%A733_XHCI_ISOCH_TDS;
-        const struct a733_xhci_trb *t=&e->ring[(x.isoch.trb[i]-e->ring_pa)/16];
+        unsigned i=(x.isoch.head+x.isoch.done)%x.isoch.depth;
+        const struct a733_xhci_trb *t=&e->ring[(x.isoch.td[i].trb-e->ring_pa)/16];
         uint8_t *destination=cpu((uint64_t)t->parameter_lo|((uint64_t)t->parameter_hi<<32));
         assert(destination>=e->bounce&&destination+128<=e->bounce+4096);
-        memset(destination,(uint8_t)k,128);event(32,x.isoch.trb[i],13,28,e->number,x.devices[0].slot);
+        memset(destination,(uint8_t)k,128);event(32,x.isoch.td[i].trb,13,28,e->number,x.devices[0].slot);
         UNTIL(x.isoch.done);
         uint8_t output[128],*direct;const uint8_t *view;unsigned bytes;uint64_t token;
         assert(a733_xhci_isoch_acquire(&x,1,0x81,&view,&bytes,&token)==-1);

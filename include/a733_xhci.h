@@ -8,13 +8,10 @@
 #define SUNSTONE_USB_HOST_GENERIC 0
 #endif
 #define A733_XHCI_TRANSFER_BYTES 4096u
-#define A733_XHCI_RING_TRBS 16u
+#define A733_XHCI_SERIAL_RING_TRBS 3u /* One pending TRB, a dequeue gap and a Link TRB. */
 /* Hub tiers below the root port: USB 2.0 section 4.1.1 allows five hubs in
  * series, and the xHCI route string (section 6.2.2) holds five port nibbles. */
 #define A733_XHCI_HUB_TIERS 5u
-/* One isochronous TD is one TRB; the ring keeps half its slots for TDs and
- * the rest for the link TRB and the controller's dequeue lag. */
-#define A733_XHCI_ISOCH_TDS (A733_XHCI_RING_TRBS/2u)
 #define A733_XHCI_DMA_BUFFERS 1u /* Legacy bounce page per endpoint. */
 #if SUNSTONE_USB_HOST_GENERIC
 #include "a733_usb_memory.h"
@@ -43,13 +40,15 @@ _Static_assert(A733_XHCI_DEVICE_BASE<=A733_XHCI_DATA_OFFSET&&A733_XHCI_TAIL_BASE
 #define A733_XHCI_DMA_SHARED (A733_XHCI_DMA_ENDPOINTS-A733_XHCI_DEVICES)
 #define A733_XHCI_ISOCH_PACKET 4096u /* Page stride; service payload <=3072. */
 #define A733_XHCI_ISOCH_BUFFERS (A733_XHCI_DATA_BYTES/A733_XHCI_ISOCH_PACKET)
+#define A733_XHCI_ISOCH_MAX_TDS A733_USB_MAX_TRANSFER_TDS
 #else
 #define A733_XHCI_MEMORY_BYTES 131072u
 #define A733_XHCI_ENDPOINTS 3u
 #define A733_XHCI_DEVICES 3u
 #define A733_XHCI_DMA_ENDPOINTS 7u
 #define A733_XHCI_ISOCH_PACKET 512u
-#define A733_XHCI_ISOCH_BUFFERS 8u /* Metadata for the legacy single bounce page. */
+#define A733_XHCI_ISOCH_BUFFERS (A733_XHCI_TRANSFER_BYTES/A733_XHCI_ISOCH_PACKET)
+#define A733_XHCI_ISOCH_MAX_TDS A733_XHCI_ISOCH_BUFFERS
 #define A733_XHCI_DATA_OFFSET 0u
 #define A733_XHCI_DATA_BYTES 0u /* No public DMA leases in the legacy profile. */
 #endif
@@ -81,6 +80,7 @@ struct a733_xhci_endpoint {
     uint8_t *bounce,*caller;
     uint64_t ring_pa,bounce_pa,pending_trb,deadline;
     unsigned number,address,packet,index,cycle,opened,configured,pending;
+    unsigned ring_trbs;
     unsigned dma_pair; /* Shared ring and bounce page index plus one. */
     unsigned dma_active,dma_offset,dma_shared;
     unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted, recovery queued behind another endpoint's,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk,10 cancel: Stop Endpoint due,11 cancel: Stop Endpoint issued. */
@@ -123,16 +123,20 @@ static inline unsigned a733_xhci_endpoint_count(const struct a733_xhci_device *d
     (void)d;return A733_XHCI_ENDPOINTS;
 #endif
 }
-/* One isochronous IN stream per controller. Entries head..head+count-1
- * (modulo A733_XHCI_ISOCH_TDS) are in TD order; the first done entries have
- * completed and the rest are on the ring. buffer[i] selects a shared NC page.
- * state: 1 on ring, 2 data, 3 no data. skip allows missed-service TD skips.
- * The shared page ledger also serves bulk/interrupt data leases. */
+/* One isochronous IN stream per controller. Entries from head through
+ * count are in TD order, with the first done entries already completed.
+ * The shared page ledger also serves bulk and interrupt data. */
+struct a733_xhci_isoch_td {
+    uint64_t trb;
+    unsigned buffer,bytes,state; /* 1 submitted, 2 data, 3 no data. */
+};
 struct a733_xhci_isoch {
-    unsigned device,requested,head,count,done,skip;
-    unsigned bytes[A733_XHCI_ISOCH_TDS],state[A733_XHCI_ISOCH_TDS];
-    uint64_t trb[A733_XHCI_ISOCH_TDS];
-    unsigned buffer[A733_XHCI_ISOCH_TDS];
+    unsigned device,endpoint,requested,head,count,done,skip,depth;
+#if SUNSTONE_USB_HOST_GENERIC
+    struct a733_xhci_isoch_td *td;
+#else
+    struct a733_xhci_isoch_td td[A733_XHCI_ISOCH_MAX_TDS];
+#endif
     uint64_t token[A733_XHCI_ISOCH_BUFFERS];
     unsigned held[A733_XHCI_ISOCH_BUFFERS],owner[A733_XHCI_ISOCH_BUFFERS],references[A733_XHCI_ISOCH_BUFFERS];
     uint32_t dropped,overruns; /* Intervals without data; empty-ring reports. */
@@ -253,11 +257,9 @@ int a733_xhci_open_interrupt(struct a733_xhci *,unsigned address,unsigned endpoi
  * raw wMaxPacketSize: up to 1023 FS bytes or three 1024-byte HS transactions. */
 int a733_xhci_open_isoch(struct a733_xhci *,unsigned address,unsigned endpoint,
     unsigned packet,unsigned interval,uint64_t deadline);
-/* Start keeping A733_XHCI_ISOCH_TDS one-service-interval TDs (Start Isoch ASAP) on the
- * ring once the endpoint is configured. When a poll finds the event ring empty
- * 100 ms or more after the previous ring activity while TDs are queued, the
- * session is retained. Events posted while the owner did not poll are
- * consumed first, so a late poll alone does not retain the session. */
+/* Start queuing one-service-interval TDs on an admitted isochronous
+ * endpoint. An explicit depth must fit the endpoint ring and data backing. */
+int a733_xhci_isoch_start_depth(struct a733_xhci *,unsigned address,unsigned endpoint,unsigned depth);
 int a733_xhci_isoch_start(struct a733_xhci *,unsigned address,unsigned endpoint);
 /* Copy the oldest completed packet into caller storage and free its entry;
  * the next poll queues a replacement TD. Entries that carried no data are

@@ -32,7 +32,7 @@ static struct {
     uint64_t generation,bulk_token;
     uint8_t *bulk_buffer;
     struct sunstone_uvc_frame *frames;
-    unsigned frame_count;
+    unsigned frame_count,isoch_depth;
 } camera;
 static void camera_poll(void);
 static void transport_retire(void);
@@ -378,7 +378,7 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
     /* Hand completed isochronous packets to the pending class request. Each
      * completion lets the class queue its next request in the same poll. */
     struct a733_usb2_audio *a=&host->audio;
-    for(unsigned k=0;k<A733_XHCI_ISOCH_TDS&&!host->failed&&a->pending_buffer;++k){
+    for(unsigned k=0;k<host->core.isoch.depth&&!host->failed&&a->pending_buffer;++k){
         unsigned bytes=0;int got=a733_xhci_isoch_take(&host->core,a->address,a->endpoint,a->pending_buffer,a->pending_bytes,&bytes);
         if(got<0){lost();break;}
         if(!got)break;
@@ -1294,9 +1294,10 @@ int a733_usb2_audio_start(struct a733_usb2_native *n,uint32_t rate,unsigned chan
     a->rate=rate;a->channels=channels;a->start_deadline=d;a->starting=1;a->written=a->read=0;
     if(!tuh_audio_configure(0,(uint8_t)a->stream,(uint8_t)config)){lost();return 0;}
     a->packet=0;
-    for(unsigned i=0;i<A733_XHCI_DEVICES;++i){
-        const struct a733_xhci_device *dev=&n->core.devices[i];
-        if(dev->address==a->address&&dev->endpoints[1].transfer_type==1)a->packet=dev->endpoints[1].packet;
+    const struct a733_xhci_isoch *iso=&n->core.isoch;
+    if(iso->device){
+        const struct a733_xhci_device *dev=&n->core.devices[iso->device-1];
+        if(dev->address==a->address)a->packet=dev->endpoints[iso->endpoint].packet;
     }
     if(!a->packet||!tuh_audio_start(0,(uint8_t)a->stream)){lost();return 0;}
     return 1;
@@ -1679,7 +1680,7 @@ static void camera_disconnect(uint8_t address)
 }
 /* Even full payloads occupy one retained page each. Reserve the assembler
  * and at least one active transfer when testing the negotiated page budget. */
-static int camera_depth_fits(const struct sunstone_uvc_negotiation *n,unsigned frames)
+static int camera_depth_fits(const struct sunstone_uvc_negotiation *n,unsigned frames,unsigned *isoch_depth)
 {
     const unsigned limit=n->alt.type==1?n->alt.capacity:A733_XHCI_TRANSFER_BYTES;
     unsigned payload=n->payload<limit?n->payload:limit;
@@ -1691,7 +1692,13 @@ static int camera_depth_fits(const struct sunstone_uvc_negotiation *n,unsigned f
         (uint64_t)n->mode.width*n->mode.height*2:n->maximum;
     if(!payload||!bytes||bytes>n->maximum)return 0;
     const uint64_t pages=(bytes+payload-1)/payload;
-    return pages<=(A733_XHCI_ISOCH_BUFFERS-1u)/frames;
+    if(pages>(A733_XHCI_ISOCH_BUFFERS-1u)/frames)return 0;
+    unsigned depth=(unsigned)pages;
+    const unsigned available=A733_XHCI_ISOCH_BUFFERS-(unsigned)pages*frames;
+    if(depth>available)depth=available;
+    if(depth>A733_XHCI_ISOCH_MAX_TDS)depth=A733_XHCI_ISOCH_MAX_TDS;
+    *isoch_depth=n->alt.type==1?depth:0;
+    return 1;
 }
 static void camera_control_done(void *context,unsigned result,size_t actual)
 {
@@ -1702,7 +1709,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     if(next<0){camera.failed=1;camera.starting=0;return;}
     if(next){
         if(camera.negotiation.phase==3){ /* GET_CUR PROBE is complete. */
-            if(!camera_depth_fits(&camera.negotiation,camera.frame_count)){
+            if(!camera_depth_fits(&camera.negotiation,camera.frame_count,&camera.isoch_depth)){
                 camera.failed=1;camera.starting=0;return;
             }
             if(!camera.frames)camera.frames=usb_host_zalloc((size_t)camera.frame_count*sizeof(*camera.frames));
@@ -1726,6 +1733,9 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     struct sunstone_uvc_ops ops={.release=camera_release_packet};
     if(sunstone_uvc_init(&camera.stream,&ops,camera.generation,camera.negotiation.maximum,
         camera.frames,camera.frame_count)<0){camera.failed=1;camera.starting=0;return;}
+    if(a->type==1&&!a733_xhci_isoch_start_depth(&host->core,camera.address,a->endpoint,camera.isoch_depth)){
+        camera.failed=1;camera.starting=0;return;
+    }
     sunstone_uvc_expect_mode(&camera.stream,&camera.negotiation.mode);
     camera.starting=0;camera.active=1;camera.bulk_bytes=0;camera.dropped=host->core.isoch.dropped;
 }
@@ -1785,7 +1795,6 @@ static void camera_poll(void)
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
     if(a->type==1){
         const uint8_t *buffer;unsigned bytes;uint64_t token;
-        if(!a733_xhci_isoch_start(&host->core,camera.address,a->endpoint)){camera.failed=1;camera.active=0;return;}
         int got=a733_xhci_isoch_acquire(&host->core,camera.address,a->endpoint,&buffer,&bytes,&token);
         if(got>0){
             unsigned gap=camera.dropped!=host->core.isoch.dropped;

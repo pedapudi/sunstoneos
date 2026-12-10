@@ -33,7 +33,9 @@
 #define A733_USB_EVENT_OFFSET (3u*4096u)
 /* An isochronous overrun, a racing Stop Endpoint event, a command
  * completion and the free dequeue entry, in addition to the isoch TDs. */
-#define A733_USB_EVENT_EXTRA 11u
+#define A733_USB_LINKED_RING_OVERHEAD 2u /* One dequeue gap and one Link TRB. */
+#define A733_USB_MAX_TRANSFER_TDS (4096u/16u-A733_USB_LINKED_RING_OVERHEAD)
+#define A733_USB_EVENT_EXTRA (A733_USB_MAX_TRANSFER_TDS+3u)
 #define A733_USB_CONTROL_BYTES (A733_USB_EVENT_OFFSET + \
     (((127u*SUNSTONE_USB_HOST_ENDPOINTS+2u*255u+A733_USB_EVENT_EXTRA)*16u+4095u)&~4095u))
 #define A733_USB_RECORD_BASE (A733_USB_CONTROL_BYTES+8u*4096u)

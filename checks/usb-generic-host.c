@@ -39,7 +39,7 @@ static unsigned frame_sent,bulk_sent,hold_data,hold_control;
 /* Transaction errors the device causes: bulk IN TDs, and CLEAR_FEATURE(ENDPOINT_HALT) setups, it leaves unanswered
  * through all three of the controller's retries (xHCI 1.2 section 4.10.2.3: code 4, the endpoint Halted). */
 static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
-static uint64_t seen_iso[A733_XHCI_ISOCH_TDS];
+static uint64_t seen_iso[A733_XHCI_ISOCH_MAX_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
 static uint8_t extended_hid[2048];
@@ -180,16 +180,18 @@ static void generic_wire(void)
         event(33,x->command_pointer,1,0,0,j+1);return;
     }
     if((fixture_class==3||fixture_class==5)&&x->isoch.count&&!frame_sent&&!hold_data){
-        struct a733_xhci_isoch *s=&x->isoch;unsigned k=(s->head+s->done)%A733_XHCI_ISOCH_TDS;
-        if(s->state[k]==1&&seen_iso[k]!=s->trb[k]){
-            seen_iso[k]=s->trb[k];
-            uint8_t *p=dma+A733_XHCI_DATA_OFFSET+s->buffer[k]*4096;
+        struct a733_xhci_isoch *s=&x->isoch;unsigned k=(s->head+s->done)%s->depth;
+        if(s->done<s->count&&s->td[k].state==1){
+            uint8_t *p=dma+A733_XHCI_DATA_OFFSET+s->td[k].buffer*4096;
             struct a733_xhci_device *d=&x->devices[s->device-1];
-            const struct a733_xhci_endpoint *e=&d->endpoints[1];
-            const struct a733_xhci_trb *td=&e->ring[(s->trb[k]-e->ring_pa)/16];
+            const struct a733_xhci_endpoint *e=&d->endpoints[s->endpoint];
+            const struct a733_xhci_trb *td=&e->ring[(s->td[k].trb-e->ring_pa)/16];
+            const uint64_t key=s->td[k].trb|(td->control&1);
+            if(seen_iso[k]==key)return;
+            seen_iso[k]=key;
             unsigned requested=td->status&0x1ffff,count=camera_payload(p,requested);
-            event(32,s->trb[k],count==requested?1:13,requested-count,
-                  d->endpoints[1].number,d->slot);return;
+            event(32,s->td[k].trb,count==requested?1:13,requested-count,
+                  e->number,d->slot);return;
         }
     }
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x->devices[j]);++i){
@@ -200,7 +202,7 @@ static void generic_wire(void)
             uint8_t *c=d->device+e->number*x->context_bytes;rung[d->slot][e->number]=0;
             if((get32(c)&7)==3)put32(c,(get32(c)&~7u)|1);
         }
-        if((e->pending!=2&&e->pending!=10&&e->pending!=11)||!e->pending_trb||e->pending_trb==last_transfer[j][i])continue;
+        if((e->pending!=2&&e->pending!=10&&e->pending!=11)||!e->pending_trb||transfer_key(e)==last_transfer[j][i])continue;
         /* The device NAKs a held request's status stage. */
         if(!i&&hold_control&&e->kind==4)continue;
         if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
@@ -209,13 +211,13 @@ static void generic_wire(void)
            (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1))){
             if(i)--in_errors;else --clear_errors;
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
-            last_transfer[j][i]=e->pending_trb;event(32,e->pending_trb,i?4:6,i?e->length:8,e->number,d->slot);return;
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,i?4:6,i?e->length:8,e->number,d->slot);return;
         }
         if((i&&e->direction&&e->transfer_type==2&&in_errors)||
            (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1)){
             if(i)--in_errors;else --clear_errors;
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
-            last_transfer[j][i]=e->pending_trb;event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
         }
         if(!i&&e->kind==2&&d->setup[0]==2&&d->setup[1]==1){
             /* CLEAR_FEATURE(ENDPOINT_HALT) reaches the device only once the host has reset its endpoint. */
@@ -224,7 +226,7 @@ static void generic_wire(void)
             for(unsigned k=1;k<a733_xhci_endpoint_count(d);++k)if(d->endpoints[k].address==clear_endpoint)
                 assert((get32(d->device+d->endpoints[k].number*x->context_bytes)&7)==3);
         }
-        last_transfer[j][i]=e->pending_trb;++transfers;unsigned actual=e->length;
+        last_transfer[j][i]=transfer_key(e);++transfers;unsigned actual=e->length;
         if(!i){
             if(e->kind==2){memcpy(request,d->setup,8);++control_count;}
             else if(e->kind==3&&e->direction)actual=generic_control_data(e->bounce,e->length);

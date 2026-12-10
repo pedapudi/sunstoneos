@@ -159,12 +159,17 @@ static void command_step(void)
     assert(command_count<64);commands[command_count++]=(typeof(commands[0])){kind,slot,dci};
     event(33,x.command_pointer,code,0,0,slot);
 }
+static uint64_t transfer_key(const struct a733_xhci_endpoint *e)
+{
+    if(!e->pending_trb)return 0;
+    return e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1);
+}
 static void transfer_step(void)
 {
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x.devices[j]);++i){
         struct a733_xhci_device *d=&x.devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
-        if(e->pending!=2||!e->pending_trb||e->pending_trb==last_transfer[j][i]||(hold&BIT(j*4+i)))continue;
-        last_transfer[j][i]=e->pending_trb;
+        if(e->pending!=2||!e->pending_trb||transfer_key(e)==last_transfer[j][i]||(hold&BIT(j*4+i)))continue;
+        last_transfer[j][i]=transfer_key(e);
         if(e->direction&&e->kind!=2&&e->kind!=4){
             const struct a733_xhci_trb *trb=&e->ring[(e->pending_trb-e->ring_pa)/16];
             uint8_t *destination=cpu((uint64_t)trb->parameter_lo|((uint64_t)trb->parameter_hi<<32));
