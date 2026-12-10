@@ -13,6 +13,9 @@
 #define MICROPY_GCREGS_SETJMP 1
 #define MICROPY_NLR_SETJMP 1
 #define MICROPY_HELPER_REPL 1
+#define MICROPY_HAL_HAS_VT100 0
+void mp_hal_move_cursor_back(unsigned columns);
+void mp_hal_erase_line_from_cursor(unsigned columns);
 #define MICROPY_REPL_AUTO_INDENT 1
 #define MICROPY_KBD_EXCEPTION 1
 #define MICROPY_PY_IO 1

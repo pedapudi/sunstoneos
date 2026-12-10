@@ -4,6 +4,20 @@
 #include "py/stream.h"
 #include <errno.h>
 
+/* Readline supplies a column count. The VM integer printer streams its full
+ * decimal representation directly to the terminal. */
+void mp_hal_move_cursor_back(unsigned columns)
+{
+    if (columns <= 4) mp_hal_stdout_tx_strn("\b\b\b\b",columns);
+    else mp_printf(&mp_plat_print,"\x1b[%uD",columns);
+}
+
+void mp_hal_erase_line_from_cursor(unsigned columns)
+{
+    (void)columns;
+    mp_hal_stdout_tx_strn("\x1b[K",3);
+}
+
 /* Upstream's UART stdio blocks for exactly size bytes and converts CR to LF.
  * A pipe has short reads and an EOF. The raw prompt itself uses the character HAL. */
 struct channel_file {
