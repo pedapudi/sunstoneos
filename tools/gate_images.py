@@ -165,8 +165,10 @@ IMAGES = {
     'smp-models': {'configure': [], 'target': ['smp-kernel-model', 'smp-context-model', 'smp8-soak-model'], 'elf': 'smp-kernel-model.elf'},
     'scheduler-control-models': {'configure': [], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
                   'scheduler-objects-qemu', 'scheduler-yield-qemu', 'scheduler-yield-storm-qemu',
-                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu', 'scheduler-admission-qemu'],
+                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu'],
         'elf': 'scheduler-partitioned-qemu.elf'},
+    'scheduler-admission-model': {'configure': [], 'target': 'scheduler-admission-qemu',
+                                  'elf': 'scheduler-admission-qemu.elf'},
     'latency-control-busy-model': {'configure': [
         '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',

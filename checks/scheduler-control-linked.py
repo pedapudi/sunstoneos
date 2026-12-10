@@ -17,7 +17,10 @@ import harness
 from harness import CACHE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--build-dir', '{build:scheduler-control-models}', '--output', '{output}', '--positive', '--perturb']]
+GATE_RUNS = [
+    ['--build-dir', '{build:scheduler-control-models}', '--output', '{output}', '--positive', '--perturb'],
+    ['--build-dir', '{build:scheduler-admission-model}', '--output', '{output}', '--admission'],
+]
 # Perturbation sweep: kernel/scheduler/perturb.h names the sites. Each point delays one site on every core by a
 # number of loop turns; on QEMU's deterministic clock every delay is a different interleaving of the same run.
 # A QEMU run is killed after this many host seconds: the multiple of the slowest measured point that tools/gate-slots.json records. The
@@ -74,6 +77,7 @@ def main():
     parser.add_argument('--qemu', type=Path, default=Path.home() / '.cache/sunstoneos/host/usr/bin/qemu-system-aarch64')
     parser.add_argument('--case', action='append')
     parser.add_argument('--positive', action='store_true', help='run the unmodified linked models first')
+    parser.add_argument('--admission', action='store_true', help='run the image-sized task admission model')
     parser.add_argument('--perturb', action='store_true',
                         help='run the linked models at every perturbation site and delay; each must pass')
     parser.add_argument('--jobs', type=int, default=8, help='concurrent QEMU runs in the perturbation sweep')
@@ -202,6 +206,12 @@ def main():
              'worst_victim': worst[2]}, indent=1))
         return worst[0], worst[1], len(paths), worst[2]
 
+    if args.admission:
+        status, log = execute(build / 'scheduler-admission-qemu.elf', output, 8)
+        assert status == 0 and 'PASS task admission:' in log and 'FAIL' not in log, output / 'qemu.log'
+        print('PASS linked model: scheduler-admission-qemu', flush=True)
+        return
+
     if args.positive:
         plugin = build_plugin()
         for name, marker, cores in (
@@ -212,7 +222,6 @@ def main():
             ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
             ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
             ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
-            ('scheduler-admission-qemu', 'PASS task admission:', 8),
         ):
             directory = output / name
             directory.mkdir(exist_ok=True)
