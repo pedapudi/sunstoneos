@@ -75,6 +75,19 @@ struct fwr_device {
 };
 #define FWR_DEFAULT_AU_SECTORS 128u
 
+/* Split a flush at the device's command capacity and card allocation-unit
+ * edges. The command grid starts at each allocation unit, including when the
+ * final command in a unit is shorter than the controller can carry. */
+static inline uint32_t fwr_write_piece_sectors(uint64_t sector, uint32_t remaining,
+                                               uint32_t command_sectors, uint32_t au_sectors)
+{
+    uint32_t unit = au_sectors ? au_sectors : FWR_DEFAULT_AU_SECTORS;
+    uint32_t offset = (uint32_t)(sector % unit);
+    uint32_t count = command_sectors - offset % command_sectors;
+    if (count > unit - offset) count = unit - offset;
+    return count < remaining ? count : remaining;
+}
+
 struct fwr_config {
     struct fwr_device device;
     uint64_t base, sectors;            /* the partition inside the device */

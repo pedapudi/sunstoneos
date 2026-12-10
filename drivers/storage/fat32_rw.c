@@ -55,29 +55,14 @@ static unsigned bucket(uint32_t count)
     return b;
 }
 
-/* The size of the piece of a write that starts at `sector` with `count` sectors left. Pieces start and end on multiples of the
- * card's write limit, so the card sees aligned pieces whatever the first sector is; with a limit of one unit or more they also end
- * on allocation unit boundaries. */
-static uint32_t next_piece(const struct fwr_volume *v, uint64_t sector, uint32_t count)
-{
-    uint32_t n = v->max_write - (uint32_t)(sector % v->max_write);
-    if (n > count) n = count;
-    if (n < count && v->max_write >= v->au) {
-        uint64_t end = sector + n;
-        uint64_t cut = end - end % v->au;
-        if (cut > sector) n = (uint32_t)(cut - sector);
-    }
-    return n;
-}
-
 static void account(struct fwr_volume *v, uint64_t sector, uint32_t n, int is_data)
 {
     struct fwr_wear *w = &v->wear;
     w->writes++; w->bytes_written += (uint64_t)n * S;
     if (is_data) w->data_bytes += (uint64_t)n * S; else w->metadata_bytes += (uint64_t)n * S;
     w->size_histogram[bucket(n)]++;
-    uint32_t g = v->au < v->max_write ? v->au : v->max_write;
-    if (sector % g == 0 && (sector + n) % g == 0) w->au_aligned_writes++; else w->unaligned_writes++;
+    uint32_t offset = (uint32_t)(sector % v->au), end = offset + n;
+    if (offset % v->max_write == 0 && (end == v->au || end % v->max_write == 0)) w->au_aligned_writes++; else w->unaligned_writes++;
 }
 
 static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, const uint8_t *data, int is_data)
@@ -87,7 +72,7 @@ static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, cons
     int settled = settle(v);
     if (settled) return settled;
     while (count) {
-        uint32_t n = next_piece(v, sector, count);
+        uint32_t n = fwr_write_piece_sectors(sector, count, v->max_write, v->au);
         if (d->yield) d->yield(d->context);
         unsigned phase = FWR_PHASE_DATA;
         if (!is_data) {
@@ -1232,7 +1217,7 @@ static int64_t finish_flight(struct fwr_volume *v, int wait)
     if (st < 0) return latch(f, FWR_IO);
     uint64_t boff = f->written_to & ~(uint64_t)(S - 1), sector = f->flight_sector;
     for (uint32_t left = f->flight_sectors; left;) {
-        uint32_t n = next_piece(v, sector, left);
+        uint32_t n = fwr_write_piece_sectors(sector, left, v->max_write, v->au);
         account(v, sector, n, 1);
         sector += n; left -= n;
     }

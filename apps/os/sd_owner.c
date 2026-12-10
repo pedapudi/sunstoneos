@@ -218,12 +218,7 @@ static void serve(struct request *r)
         const uint8_t *data = r->source;
         ok = 1;
         while (left && ok) {
-            uint32_t n = d->buffer_sectors - (uint32_t)(sector % d->buffer_sectors);
-            if (unit_sectors) {
-                uint32_t unit_left = unit_sectors - (uint32_t)(sector % unit_sectors);
-                if (n > unit_left) n = unit_left;
-            }
-            if (n > left) n = left;
+            uint32_t n = fwr_write_piece_sectors(sector, left, d->buffer_sectors, unit_sectors);
             ok = retirement_write(FWR_PHASE_DATA, r->token) && hw->write_piece(sector, n, data);
             retirement_written(ok);
             if (ok && left > n && os_quiesce_requested(&storage_quiesce)) ok = 0;

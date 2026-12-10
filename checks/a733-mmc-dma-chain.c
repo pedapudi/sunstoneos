@@ -4,6 +4,7 @@
  * platform source to reach the static function and requires: a CMD25 word is accepted while the core has an authenticated DMA write in progress
  * and its chain is exact; it is refused without one; a read-direction word is refused during a write; a changed descriptor is refused. */
 #include "../drivers/storage/a733_mmc_platform.c"
+#include "fat32_rw.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,10 @@ static void layout(unsigned bytes)
 }
 int main(void)
 {
+    assert(fwr_write_piece_sectors(8160, 64, 2040, 8192) == 32);
+    assert(fwr_write_piece_sectors(8192, 32, 2040, 8192) == 32);
+    assert(fwr_write_piece_sectors(8184, 64, 256, 8192) == 8);
+    assert(fwr_write_piece_sectors(120, 64, 2040, 0) == 8);
     static struct a733_mmc_platform p;
     p.base = BASE;
     p.ops.now_us = now; p.ops.read = rd32;
