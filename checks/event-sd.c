@@ -197,13 +197,15 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     switch(kind){
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
     case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US;break;
-    case K_ENABLE: us=OS_SD_STEP_US+(uint64_t)units*OS_SD_READ_WORST_US;break;
-    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+(uint64_t)units*((OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
+    /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
+    case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
+    /* A piece's bound and one progress path, then a progress path's share for each sector. */
+    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_PROGRESS_WRITE_US+(uint64_t)units*((OS_SD_PROGRESS_WRITE_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
     case K_UNIT: us=OS_SD_STEP_US+OS_SD_READ_US+OS_SD_PAUSE_US;break;
     case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
     }
-    return us+(loader_term?OS_SD_STEP_US+OS_SD_READ_WORST_US:0);
+    return us+(loader_term?OS_SD_STEP_US+OS_SD_PROGRESS_READ_US:0);
 }
 /* The main task's setup for the progress and request-bound cases: it owns the application's service record, every
  * service has reported, the owner exists and the card is open. */
@@ -406,12 +408,12 @@ static void test(void *unused)
                mode==16?"1 us inside":"past",(unsigned long long)bound);
     } else if(mode==18){
         /* The image's loader reads the card and has not released it. Its read is posted first, and the owner holds it 1 ms
-         * less than a read's bound; the main task posts its request 1 ms later, and the owner then holds it 1 us less than
+         * less than the loader's term (a step and one progress path: the ladder is walked once, by the loader or by this request); the main task posts its request 1 ms later, and the owner then holds it 1 us less than
          * its kind's own bound. The main task's bound covers both, so the supervisor stays healthy throughout. */
         loader_reads=1;
         main_task_setup();
         assert(start()==1&&ready==1);
-        const uint64_t read=expected_bound(K_READ,0,0),own=expected_bound((enum kind)bound_kind,bound_units,0);
+        const uint64_t read=OS_SD_STEP_US+OS_SD_PROGRESS_READ_US,own=expected_bound((enum kind)bound_kind,bound_units,0);
         const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,1);
         assert(bound==own+read);
         hold_us[0]=read-1000u;hold_us[1]=own-1u;
