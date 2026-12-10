@@ -3,6 +3,10 @@
 #include "application.h"
 #include "../board/application.h"
 #include "a733_dma_pool_session.h"
+#include "device-memory.h"
+#include "device-ranges.h"
+#include "dma_address_width.h"
+#include "owner-memory.h"
 #include "dma_service_i2s_irq.h"
 #include "sunstone_dma.h"
 #include "boot.h"
@@ -18,6 +22,7 @@ __attribute__((used,retain)) const uint64_t os_dma_profile[3]={
 static struct {
     struct a733_dma_handoff handoff;
     struct a733_dma_pool_config config;
+    struct device_memory_pool descriptors;
     struct a733_dma_pool_session pool;
     struct dma_service_i2s_irq irq;
     uint64_t ticket;
@@ -112,6 +117,22 @@ static int mask(void *cookie)
             dma.mask_deadline:dma.mask_now+1000;
         if(sunstone_deadline_wait_until(retry)<0){dma.mask_fault=7;return -1;}
     }
+}
+int os_dma_memory(void);
+int os_dma_memory(void)
+{
+    if(!os_granted(OS_GRANT_DMA))return 1;
+    const struct os_session *s=os_session_admitted();
+    if(!s)return 0;
+    const size_t descriptors=(size_t)__builtin_popcount(s->dma.handoff.service_channels)*DEVICE_MEMORY_PAGE;
+    if(!descriptors)return 0;
+    /* Allocate data before the application page tables are published. Its
+     * writable blocks contain only the copy's input/output, never DMA links. */
+    void *data=os_owner_memory_below(2*descriptors,DEVICE_MEMORY_PAGE,OS_MEMORY_EL0_WRITE,A733_DMA0_DATA_LIMIT);
+    return data && os_device_range_publish((uintptr_t)data,2*descriptors) &&
+        os_device_pool_init(&dma.descriptors,descriptors,1,DEVICE_MEMORY_WRITE_BACK,
+                                       A733_DMA0_DESCRIPTOR_LIMIT) &&
+        a733_dma_pool_session_backing(&dma.descriptors,data,2*descriptors);
 }
 int os_dma_start(void)
 {

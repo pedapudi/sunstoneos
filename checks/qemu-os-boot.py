@@ -117,7 +117,7 @@ EXCLUDED = [
     (r'^apps/os/(irq|supervisor-wait|npu-observe)\.c$|^apps/board/audio\.c$',
      'A733-only paths that platform/qemu-os/platform.c, board.c or absent.c supply'),
     (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
-     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/(cpu_topology_app|memory_unaligned)\.c$',
+     r'cpu_start|fault)\.(c|S)$|^runtime/(cpu_topology_app|memory_unaligned)\.c$',
      'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
     (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
     (r'^runtime/(newlib|newlib_smp|newlib_syscalls_smp)\.c$|^runtime/(cxx_terminate|new_delete)\.cc$',

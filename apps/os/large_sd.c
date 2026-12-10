@@ -14,10 +14,9 @@
 #include "os.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"
-#include "a733_memory_uncached.h"
 #include "a733_el3_mbus.h"
 #include "aarch64_device_memory.h"
-#include "device_memory_pool.h"
+#include "device-memory.h"
 #include "sunxi_smhc.h"
 #include "sd_note.h"
 #include "quiesce.h"
@@ -84,6 +83,7 @@ static struct a733_mmc_platform platform;
 static struct sunxi_mmc_card card;
 static struct sunxi_mmc_result result;
 static volatile struct sunxi_mmc_dma_descriptor *descriptors;
+static struct device_memory_pool descriptor_pool;
 static struct device_memory_lease descriptor_lease;
 static struct os_large_device device;
 static unsigned blocks_in_flight;
@@ -695,9 +695,14 @@ const struct os_large_device *os_large_device(void)
         sd_pause();
     }
 #endif
-    struct device_memory_pool *pool = a733_memory_uncached_init();
     struct device_memory_extent extent;
-    if (!pool || device_memory_acquire(pool, UINT64_C(0x53443044), 4096, &descriptor_lease, &extent) != 1) return DIAGP(3, 0);
+    const size_t descriptor_bytes = SUNXI_MMC_DMA_DESCRIPTORS * sizeof(*descriptors);
+    const size_t pool_bytes = (descriptor_bytes + DEVICE_MEMORY_PAGE - 1) & ~(size_t)(DEVICE_MEMORY_PAGE - 1);
+    /* IDMAC encodes the descriptor table's address in 32 bits at four-byte granularity. */
+    if ((!descriptor_pool.initialized &&
+         !os_device_pool_init(&descriptor_pool, pool_bytes, 1, DEVICE_MEMORY_NON_CACHEABLE, UINT64_C(1) << 34)) ||
+        !device_memory_acquire(&descriptor_pool, UINT64_C(0x53443044), descriptor_bytes,
+                               &descriptor_lease, &extent)) return DIAGP(3, 0);
     descriptors = (volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
     if (!sd_irq_mask_settled()) return DIAGP(12, 0);        /* the platform baseline requires INTID 193 masked */
     for (unsigned start18 = 0;; start18 = 1) {
@@ -812,7 +817,7 @@ void os_large_device_close(void)
 #endif
         return;                             /* uncertain DMA retains its descriptors */
     }
-    if (descriptor_lease.pool && device_memory_release(a733_memory_uncached_init(), descriptor_lease)!=1) {
+    if (descriptor_lease.pool && device_memory_release(&descriptor_pool, descriptor_lease)!=1) {
 #ifndef OS_SD_WRITE
         atomic_store_explicit(&storage_state,SD_FAILED,memory_order_release);
         (void)os_quiesce_fault(&storage_quiesce,SUNSTONE_CRUMB_FAIL_BOARD<<12|0x914,

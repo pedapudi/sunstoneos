@@ -197,6 +197,26 @@ comes from cached ledger memory. OS images reserve no fixed USB link arena;
 legacy diagnostics retain their separate profile. This path is host-tested and
 awaits one empty-port board run ([design](ledger-nc.md)).
 
+OS images take their write-back and non-cacheable device backing from the
+ledger. Crypto Engine entropy needs one write-back descriptor page. The
+non-generic xHCI path needs one controller arena below 4 GiB. SD0 and the radio's
+SDIO controller size descriptor storage from their descriptor formats and
+counts. GPU firmware and its compute queue use at most three write-back and
+two non-cacheable leases, sized from the linked firmware layout and the
+queue's payload and page-table declarations. The firmware pools stay below
+4 GiB, the qualified firmware placement. DMA0 copies take one private
+descriptor page and two application-visible data pages per admitted channel.
+I2S takes one private descriptor page and one page per admitted period per
+channel. The allocator rounds the DMA0 data to the application table's
+2 MiB mapping granularity, so descriptors and data have separate permissions.
+
+Standalone images keep linker reservations because they start the device
+without OS application admission or its ledger. This includes cached memory
+diagnostics and standalone board, GPU, NPU, DMA, I2S, camera, display, G2D, ISP,
+JPEG, video codec, deinterlacer, SPI, UART, PCIe and storage profiles.
+The reservation symbols also remain available to the boot code, with empty
+ranges in OS images.
+
 The application's own task runs some OS code at EL0 (an SDK call that waits, for example). A word that such code reads must stay where EL0 can read it. The NPU owner keeps its four such words in the image and the rest in an EL1-only extent ([one OS image](one-os-image.md), NPU memory).
 
 ## Mappings
@@ -404,7 +424,11 @@ A run that returns a different result changes the device-width table of "Each de
 
 ### Step 3: the device and uncached pools
 
-**Scope.** `device_memory_pool` becomes a thin adapter over the ledger, then each consumer moves to `umem_alloc`: display, camera, DMA services, crypto, the USB host, xHCI, NVMe, G2D, deinterlacer, the video codecs, ISP and the audio services. Rows C4 to C8, C10 (for pool consumers), D2, D4, D6 and D10 fall. `__device_pool_size`, `__uncached_pool_size`, `a733_memory_boot_uncached()`, the 2 MiB block at `0x41c0_0000` and the extended pools go away; `NC` chunks come from the policy conversion. The IOMMU builder takes the span count from its caller, and an IOVA allocator replaces the fixed camera IOVA. The adapter is deleted when its last user moves, and a check forbids new users.
+**Scope.** OS device owners use the ledger as described under Device owners.
+Standalone images require admission before they can use the ledger in place of
+their linked reservations. The remaining design work includes providing an
+IOVA allocator for the camera and letting the IOMMU builder take the span
+count from its caller.
 
 **Host checks.**
 
@@ -412,7 +436,7 @@ A run that returns a different result changes the device-width table of "Each de
 - The IOMMU table walker (`a733_iommu_translate`) over tables built for 100 spans in 40 windows, including a span at physical `0x1_8000_0000`, which the existing check does not cover ([dma-high-memory.md](dma-high-memory.md)).
 - The DMA0 model of `checks/dma-address-width.c` extended with descriptors above 4 GiB and with the derived segment limits.
 - The extended-layout boot comparison in `checks/device-memory-capacity.py` becomes a comparison of the boot table with the ledger's initial state (all `WB`, 1 GiB blocks).
-- A grep check that no image defines `__device_pool_size`.
+- Check that the write-back and non-cacheable linker reservations have zero length in OS images.
 
 **Board run.** One image runs four tests with ledger buffers above 4 GiB:
 

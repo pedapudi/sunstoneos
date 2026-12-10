@@ -3,6 +3,8 @@
 #include "a733_mapping_check.h"
 #include "a733_i2s_platform.h"
 #include "a733_task_context.h"
+#include "app_region.h"
+#include "dma_address_width.h"
 #ifdef SUNSTONE_A733_OS
 #include "sunstone_deadline.h"
 #endif
@@ -15,6 +17,8 @@ static struct device_memory_pool *owned_pool;
 static struct device_memory_lease owned_lease;
 static struct device_memory_extent owned_extent, pool_extent;
 static struct device_memory_allocation owned_record;
+static struct device_memory_pool *ledger_pool;
+static struct device_memory_extent client_data, ram_banks[3];
 static unsigned creating_bootstrap;
 /* Storage outside the image that the OS gave the session for its state: zero bytes until it does. */
 static uintptr_t storage_base;
@@ -48,8 +52,31 @@ int a733_dma_pool_session_storage(const void *p,size_t bytes)
     storage_base=start;storage_bytes=bytes;
     return 1;
 }
+int a733_dma_pool_session_backing(struct device_memory_pool *pool,void *data,size_t bytes)
+{
+    static const struct a733_mapping_rule writable={A733_MAPPING_WRITE,1,{{A733_MAIR_NORMAL_WB,A733_SH_INNER}},0,1};
+    if(!privileged() || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED || instance || ledger_pool ||
+       !pool || !pool->initialized || pool->memory_type!=DEVICE_MEMORY_WRITE_BACK) return 0;
+    const struct device_memory_extent p=pool->backing;
+    uintptr_t start=(uintptr_t)data;
+    /* Shared device leases cannot overlap the image or its monitor. */
+    if(p.cpu<APP_REGION_FLOOR || p.cpu!=p.physical || p.physical>=A733_DMA0_DESCRIPTOR_LIMIT ||
+       p.bytes>A733_DMA0_DESCRIPTOR_LIMIT-p.physical ||
+       !a733_mapping_check_pages(aarch64_device_translate,p.cpu,p.physical,p.bytes,&writable)) return 0;
+    if(bytes){
+        if(start<APP_REGION_FLOOR || (start|bytes)%DEVICE_MEMORY_PAGE || start>=A733_DMA0_DATA_LIMIT ||
+           bytes>A733_DMA0_DATA_LIMIT-start ||
+           !a733_ranges_disjoint_nonempty(data,bytes,(const void *)p.cpu,p.bytes) ||
+           !a733_mapping_check_pages(aarch64_device_translate,start,start,bytes,&writable)) return 0;
+        client_data=(struct device_memory_extent){start,start,bytes};
+    }else if(data)return 0;
+    ledger_pool=pool;
+    return 1;
+}
 static int same_extent(struct device_memory_extent a,struct device_memory_extent b)
 { return a.cpu==b.cpu && a.physical==b.physical && a.bytes==b.bytes; }
+static int contains(struct device_memory_extent e,uintptr_t start,size_t bytes)
+{ return start>=e.cpu && bytes<=e.bytes && start-e.cpu<=e.bytes-bytes; }
 static int parent(const struct a733_dma_pool_session *s)
 {
     if(!s || s!=instance || !s->admitted || s->pool!=owned_pool ||
@@ -64,32 +91,33 @@ static int parent(const struct a733_dma_pool_session *s)
     return r->owner==owned_record.owner && r->generation==owned_record.generation &&
         r->first==owned_record.first && r->pages==owned_record.pages &&
         r->state==DEVICE_MEMORY_DEVICE && s->count && s->count<=DMA_SERVICE_JOBS &&
-        owned_extent.bytes==(size_t)(s->periods?s->count*(s->periods+1):s->count*3)*DEVICE_MEMORY_PAGE &&
+        owned_extent.bytes==(size_t)s->count*DEVICE_MEMORY_PAGE*(s->periods?s->periods+1:client_data.bytes?1:3) &&
         (!s->periods || ((s->count==1 || s->count==2) && s->periods>=2 && s->periods<=A733_I2S_STREAM_PERIODS));
 }
 static int exact_mapping(struct a733_dma_pool_session *s,const struct a733_dma_mapping *m)
 {
-    if(!parent(s) || !m || (unsigned)m->access>A733_DMA_DESCRIPTORS ||
-       (uintptr_t)m->cpu<owned_extent.cpu) return 0;
-    size_t off=(uintptr_t)m->cpu-owned_extent.cpu;
-    if(s->periods){
-        if(off>=owned_extent.bytes || m->bus!=owned_extent.physical+off)return 0;
-        unsigned bank=(unsigned)(off/((s->periods+1)*4096));
-        off%=((s->periods+1)*4096);
-        enum a733_dma_access role=s->count==2?(bank?A733_DMA_READ:A733_DMA_WRITE):
-            s->direction==A733_I2S_RECEIVE?A733_DMA_WRITE:A733_DMA_READ;
-        if(m->access==A733_DMA_DESCRIPTORS){
-            if(!((off==0 && m->bytes==4096) ||
-                 (off%64==0 && off/64<s->periods && m->bytes==64)))return 0;
-        }else if(off<4096 || off%4096 || m->bytes!=4096 ||
-                 m->access!=role)return 0;
-        return a733_dma_native_operations.validate_mapping(&s->native,m);
+    if(!parent(s) || !m || (unsigned)m->access>A733_DMA_DESCRIPTORS) return 0;
+    if(!s->periods){
+        unsigned bank=m->access==A733_DMA_DESCRIPTORS?0:m->access==A733_DMA_READ?1:2;
+        const struct device_memory_extent e=ram_banks[bank];
+        uintptr_t cpu=(uintptr_t)m->cpu;
+        return m->bytes==DEVICE_MEMORY_PAGE && !(cpu%DEVICE_MEMORY_PAGE) &&
+            contains(e,cpu,m->bytes) && m->bus==e.physical+cpu-e.cpu &&
+            a733_dma_native_operations.validate_mapping(&s->native,m);
     }
-    if(m->bytes!=DEVICE_MEMORY_PAGE || off>=owned_extent.bytes || off%DEVICE_MEMORY_PAGE ||
-       m->bus!=owned_extent.physical+off) return 0;
-    unsigned bank=(unsigned)(off/DEVICE_MEMORY_PAGE)/s->count;
-    enum a733_dma_access role=bank==0 ? A733_DMA_DESCRIPTORS : bank==1 ? A733_DMA_READ : A733_DMA_WRITE;
-    return m->access==role && a733_dma_native_operations.validate_mapping(&s->native,m);
+    if((uintptr_t)m->cpu<owned_extent.cpu)return 0;
+    size_t off=(uintptr_t)m->cpu-owned_extent.cpu;
+    if(off>=owned_extent.bytes || m->bus!=owned_extent.physical+off)return 0;
+    unsigned bank=(unsigned)(off/((s->periods+1)*4096));
+    off%=((s->periods+1)*4096);
+    enum a733_dma_access role=s->count==2?(bank?A733_DMA_READ:A733_DMA_WRITE):
+        s->direction==A733_I2S_RECEIVE?A733_DMA_WRITE:A733_DMA_READ;
+    if(m->access==A733_DMA_DESCRIPTORS){
+        if(!((off==0 && m->bytes==4096) ||
+             (off%64==0 && off/64<s->periods && m->bytes==64)))return 0;
+    }else if(off<4096 || off%4096 || m->bytes!=4096 ||
+             m->access!=role)return 0;
+    return a733_dma_native_operations.validate_mapping(&s->native,m);
 }
 static _Noreturn void fail(struct a733_dma_pool_session *s)
 {
@@ -114,11 +142,19 @@ static void write_reg(void *cookie,uintptr_t address,uint32_t value)
 static void cache(void *cookie,enum a733_dma_cache operation,void *cpu,size_t bytes)
 {
     struct a733_dma_pool_session *s=cookie;worker_owner(s);
+    if(!s->periods){
+        uintptr_t start=(uintptr_t)cpu;
+        if(bytes!=DEVICE_MEMORY_PAGE || start%DEVICE_MEMORY_PAGE ||
+           (!contains(ram_banks[0],start,bytes) && !contains(ram_banks[1],start,bytes) &&
+            !contains(ram_banks[2],start,bytes)))fail(s);
+        a733_dma_native_operations.cache(&s->native,operation,cpu,bytes);
+        return;
+    }
     if((uintptr_t)cpu<owned_extent.cpu) fail(s);
     size_t off=(uintptr_t)cpu-owned_extent.cpu;
     int page=bytes==4096 && off%4096==0;
-    size_t local=s->periods?off%((s->periods+1)*4096):off;
-    int descriptor=s->periods && bytes==64 && local%64==0 && local/64<s->periods;
+    size_t local=off%((s->periods+1)*DEVICE_MEMORY_PAGE);
+    int descriptor=bytes==64 && local%64==0 && local/64<s->periods;
     if(off>=owned_extent.bytes || (!page&&!descriptor) || bytes>owned_extent.bytes-off) fail(s);
     a733_dma_native_operations.cache(&s->native,operation,cpu,bytes);
 }
@@ -245,13 +281,10 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
        instance || (uintptr_t)s%_Alignof(struct a733_dma_pool_session) ||
        (uintptr_t)c%_Alignof(struct a733_dma_pool_config) ||
        !a733_ranges_disjoint_nonempty(s,sizeof(*s),c,sizeof(*c))) return 0;
-    struct device_memory_pool *pool=a733_memory_reservations_init();
-    /* This constructor uses the initial in-image pool profile. A later external
-     * carveout requires explicit image-exclusion integration, not subtraction
-     * of an arbitrary pool address from the image boundary below. */
-    if(!pool || pool->backing.cpu<0x41000000 || pool->backing.cpu>=0x42000000 ||
-       pool->backing.physical!=pool->backing.cpu ||
-       pool->backing.bytes>=0x42000000-pool->backing.cpu) return 0;
+    struct device_memory_pool *pool=ledger_pool?ledger_pool:a733_memory_reservations_init();
+    if(!pool)return 0;
+    if(!ledger_pool && (pool->backing.cpu<0x41000000 || pool->backing.cpu>=0x42000000 ||
+       pool->backing.physical!=pool->backing.cpu || pool->backing.bytes>=0x42000000-pool->backing.cpu)) return 0;
     pool_extent=pool->backing;
     if(!image(s,sizeof(*s),1) || !image(c,sizeof(*c),0) || s->admitted || s->count ||
        s->startup.initialized || s->native.initialized || s->service.initialized ||
@@ -292,7 +325,10 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
     for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch)
         if(c->handoff->service_channels&(1u<<ch)) ++s->count;
     s->copy_bytes=c->copy_bytes;
-    if(!device_memory_acquire(pool,c->handoff->allowed.owner,(size_t)(periods?s->count*(periods+1):s->count*3)*4096,
+    size_t bank=(size_t)s->count*DEVICE_MEMORY_PAGE;
+    if(ledger_pool && (stream ? client_data.bytes!=0 : client_data.bytes!=2*bank))return 0;
+    size_t required=bank*(periods?periods+1:client_data.bytes?1:3);
+    if(!device_memory_acquire(pool,c->handoff->allowed.owner,required,
                               &s->lease,&s->extent)) return 0;
     instance=s;owned_pool=pool;owned_lease=s->lease;owned_extent=s->extent;
     s->pool=pool;s->admitted=1;
@@ -338,44 +374,52 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
                !a733_i2s_stream_valid(&stream[j].stream,&s->jobs[j].transfer))goto failed;
         }
     }else{
-    size_t bank=(size_t)s->count*4096;
-    struct dma_memory_window windows[3];
-    const enum a733_dma_access roles[]={A733_DMA_DESCRIPTORS,A733_DMA_READ,A733_DMA_WRITE};
-    for(unsigned i=0;i<3;++i)
-        windows[i]=(struct dma_memory_window){s->extent.cpu+i*bank,s->extent.physical+i*bank,bank,
-            DMA_MEMORY_ROLE(roles[i])};
-    if(!a733_dma_native_init(&s->native,c->handoff->controller,c->handoff->controller,
-        windows,3,NULL,0,c->fatal,c->fatal_cookie)) goto failed;
-    unsigned job=0;
-    for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch) if(c->handoff->service_channels&(1u<<ch)) {
-        uintptr_t desc=s->extent.cpu+job*4096,src=desc+bank,dst=src+bank;
-        uint64_t physical=s->extent.physical+job*4096;
-        s->segments[job]=(struct a733_dma_segment){{physical+bank,0,4,8},
-            {physical+2*bank,0,4,8},s->copy_bytes};
-        s->mappings[job][0]=(struct a733_dma_mapping){(void *)src,physical+bank,4096,A733_DMA_READ};
-        s->mappings[job][1]=(struct a733_dma_mapping){(void *)dst,physical+2*bank,4096,A733_DMA_WRITE};
-        s->jobs[job]=(struct dma_service_job){.kind=DMA_SERVICE_RAM,.channel=ch,
-            .transfer={{(void *)desc,physical,4096,A733_DMA_DESCRIPTORS},
-                       &s->segments[job],1,s->mappings[job],2}};
-        if(!exact_mapping(s,&s->jobs[job].transfer.descriptors) ||
-           !exact_mapping(s,&s->mappings[job][0]) || !exact_mapping(s,&s->mappings[job][1])) goto failed;
-        ++job;
-    }
+        struct dma_memory_window windows[3];
+        const enum a733_dma_access roles[]={A733_DMA_DESCRIPTORS,A733_DMA_READ,A733_DMA_WRITE};
+        struct device_memory_extent data=client_data;
+        if(!data.bytes)data=(struct device_memory_extent){s->extent.cpu+bank,s->extent.physical+bank,2*bank};
+        ram_banks[0]=(struct device_memory_extent){s->extent.cpu,s->extent.physical,bank};
+        ram_banks[1]=(struct device_memory_extent){data.cpu,data.physical,bank};
+        ram_banks[2]=(struct device_memory_extent){data.cpu+bank,data.physical+bank,bank};
+        for(unsigned i=0;i<3;++i)
+            windows[i]=(struct dma_memory_window){ram_banks[i].cpu,ram_banks[i].physical,bank,DMA_MEMORY_ROLE(roles[i])};
+        if(!a733_dma_native_init(&s->native,c->handoff->controller,c->handoff->controller,
+            windows,3,NULL,0,c->fatal,c->fatal_cookie)) goto failed;
+        unsigned job=0;
+        for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch) if(c->handoff->service_channels&(1u<<ch)) {
+            size_t off=job*4096u;
+            uintptr_t desc=ram_banks[0].cpu+off,src=ram_banks[1].cpu+off,dst=ram_banks[2].cpu+off;
+            uint64_t physical=ram_banks[0].physical+off,read=ram_banks[1].physical+off,write=ram_banks[2].physical+off;
+            s->segments[job]=(struct a733_dma_segment){{read,0,4,8},{write,0,4,8},s->copy_bytes};
+            s->mappings[job][0]=(struct a733_dma_mapping){(void *)src,read,4096,A733_DMA_READ};
+            s->mappings[job][1]=(struct a733_dma_mapping){(void *)dst,write,4096,A733_DMA_WRITE};
+            s->jobs[job]=(struct dma_service_job){.kind=DMA_SERVICE_RAM,.channel=ch,
+                .transfer={{(void *)desc,physical,4096,A733_DMA_DESCRIPTORS},
+                           &s->segments[job],1,s->mappings[job],2}};
+            if(!exact_mapping(s,&s->jobs[job].transfer.descriptors) ||
+               !exact_mapping(s,&s->mappings[job][0]) || !exact_mapping(s,&s->mappings[job][1])) goto failed;
+            ++job;
+        }
     }
     creating_bootstrap=1;
     s->bootstrap=xTaskCreateStaticAffinitySet(bootstrap,"dma-boot",A733_DMA_POOL_BOOT_STACK,s,
         c->priority,s->bootstrap_stack,&s->bootstrap_state,c->affinity);
     creating_bootstrap=0;
     if(!s->bootstrap || !a733_dma_startup_bind_task(&s->startup,s->bootstrap)) goto failed;
-    const struct dma_service_protected protected[]={
-        {0x41000000,0x41000000,pool_extent.cpu-0x41000000},
-        {pool_extent.cpu+pool_extent.bytes,pool_extent.physical+pool_extent.bytes,
-            0x42000000-pool_extent.cpu-pool_extent.bytes},
-        {0x42000000,0x42000000,0x200000},
-        {storage_base,storage_base,storage_bytes}};
+    struct dma_service_protected protected[4];
+    unsigned protected_count=0;
+    if(ledger_pool){
+        protected[protected_count++]=(struct dma_service_protected){0x41000000,0x41000000,0x1200000};
+    }else{
+        protected[protected_count++]=(struct dma_service_protected){0x41000000,0x41000000,pool_extent.cpu-0x41000000};
+        protected[protected_count++]=(struct dma_service_protected){pool_extent.cpu+pool_extent.bytes,
+            pool_extent.physical+pool_extent.bytes,0x42000000-pool_extent.cpu-pool_extent.bytes};
+        protected[protected_count++]=(struct dma_service_protected){0x42000000,0x42000000,0x200000};
+    }
+    if(storage_bytes)protected[protected_count++]=(struct dma_service_protected){storage_base,storage_base,storage_bytes};
     const struct dma_service_activation activation={s->bootstrap,prepared,s};
     if(!dma_service_init_deferred(&s->service,&operations,s,c->handoff->controller,
-        c->handoff->service_channels,c->drain_ticks,s->jobs,s->count,protected,storage_bytes?4:3,
+        c->handoff->service_channels,c->drain_ticks,s->jobs,s->count,protected,protected_count,
         c->priority,c->affinity,&activation)) goto failed;
     atomic_store_explicit(&s->state,A733_DMA_POOL_WAITING,memory_order_release);
     return 1;

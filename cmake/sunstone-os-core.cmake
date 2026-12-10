@@ -160,6 +160,7 @@ file(MAKE_DIRECTORY "${os_build}")
 get_target_property(os_sources sunstone-a733-board SOURCES)
 list(REMOVE_ITEM os_sources "$<TARGET_OBJECTS:a733-board-usb2-host>"
   "${os_root}/network/allocator.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c"
+  "${os_root}/platform/a733/memory_reservations.c" "${os_root}/platform/a733/memory_uncached.c"
   "${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c" "${board_build}/boot.c" "${board_build}/build-id.c"
   "${os_root}/apps/board/admission.c" "${os_root}/apps/board/identity.c"
   "${os_root}/apps/board/client.c" "${os_root}/apps/board/usb0.c" "${os_root}/apps/board/session.c")
@@ -175,7 +176,7 @@ list(REMOVE_ITEM os_sources "${storage_build}/continue.S")
 list(APPEND os_sources "${os_build}/continue.S")
 # Retained per-core fault records and their previous-boot report
 # (docs/fault-capture.md); SUNSTONE_A733_FAULT_PAGE enables them.
-set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c
+set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
   kernel/umem/umem_policy.c arch/aarch64/umem_cpu.c
   runtime/cpu_topology_app.c
   apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
@@ -190,7 +191,6 @@ endif()
 set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-sealed.patch" "${os_root}/apps/os/vectors.patch")
 set(os_link_base "${storage_build}/link.ld")
 if(SUNSTONE_A733_OS_USB_CLASSES)
-  list(REMOVE_ITEM os_sources "${os_root}/platform/a733/memory_uncached.c")
   list(APPEND os_added apps/os/usb-memory.c)
 endif()
 # The sealed session's section, last in the read-only CODE block (apps/os/sealed.c).
@@ -606,17 +606,7 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
   endif()
 endforeach()
 get_target_property(os_links sunstone-a733-os-core LINK_OPTIONS)
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,|__uncached_pool_size")
-else()
-  list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,")
-endif()
-# A return-only image can use the legacy WB pool only for GPU or RAM-copy
-# DMA. Returning admission rejects I2S capture, and the OS radio profile
-# selects startup without the legacy crypto engine.
-if(os_return_only AND NOT SUNSTONE_A733_OS_GPU AND NOT SUNSTONE_A733_OS_DMA)
-  list(FILTER os_links EXCLUDE REGEX "__device_pool_size")
-endif()
+list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,|__uncached_pool_size|__device_pool_size")
 list(APPEND os_links "-Wl,-T,${os_build}/link-os.ld")
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_links}")
 get_target_property(os_includes sunstone-a733-os-core INCLUDE_DIRECTORIES)

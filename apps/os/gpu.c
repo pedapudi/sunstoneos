@@ -8,6 +8,7 @@
 #include "a733_fault.h"
 #include "a733_gpu_backend.h"
 #include "a733_gpu_queue.h"
+#include "device-memory.h"
 #ifdef SUNSTONE_GPU_RENDER
 #include "a733_gpu_render.h"
 struct umem *os_large_umem(void);
@@ -38,6 +39,7 @@ struct gpu_wait {
 static struct {
     struct a733_gpu_platform_native native;
     struct a733_gpu_platform power;
+    struct device_memory_pool firmware_wb, firmware_nc;
     struct a733_gpu_reserved firmware;
     struct a733_gpu_queue session;
 #ifdef SUNSTONE_GPU_RENDER
@@ -164,8 +166,18 @@ static int gpu_start_body(unsigned core)
      * performance hooks unbound (config.performance_begin stays null). */
     if(os_perf_enabled()&&!a733_gpu_platform_performance_enable(&gpu.power,
         os_perf_boot_mode()==A733_PERF_LOW ? A733_GPU_LOW_HZ : A733_GPU_CORE_HZ))return start_refused(8);
-    if(!a733_gpu_reserved_prepare(&gpu.firmware,OS_GPU_FIRMWARE_OWNER,gpu_firmware,
-        (size_t)(gpu_firmware_end-gpu_firmware),400000000))return start_refused(9);
+    /* Firmware backing, queue payload and the maximum tables the linked queue
+     * can hold. The NC leases contain firmware resources and queue objects.
+     * Render backing has its own per-object ledger allocations. */
+    const uint64_t physical_limit = UINT64_C(1) << 32; /* Qualified firmware backing width. */
+    const size_t wb_bytes = A733_GPU_RESERVED_WB_BYTES + (size_t)DEVICE_MEMORY_PAGE *
+        (A733_GPU_QUEUE_PAYLOAD_PAGES + A733_GPU_QUEUE_TABLE_PAGES);
+    const size_t nc_bytes = A733_GPU_RESERVED_NC_BYTES + (size_t)DEVICE_MEMORY_PAGE *
+        (PVR_COMPUTE_QUEUE_OBJECTS + A733_GPU_QUEUE_JOB_PAGES - 1u);
+    if(!os_device_pool_init(&gpu.firmware_wb,wb_bytes,3,DEVICE_MEMORY_WRITE_BACK,physical_limit) ||
+       !os_device_pool_init(&gpu.firmware_nc,nc_bytes,2,DEVICE_MEMORY_NON_CACHEABLE,physical_limit) ||
+       !a733_gpu_reserved_prepare_pools(&gpu.firmware,OS_GPU_FIRMWARE_OWNER,gpu_firmware,
+        (size_t)(gpu_firmware_end-gpu_firmware),400000000,&gpu.firmware_wb,&gpu.firmware_nc))return start_refused(9);
     if(!(gpu.component=a733_gpu_queue_prepare(&gpu.session,&gpu.firmware,&gpu.service,OS_GPU_SESSION_OWNER,
                                             os_large_gpu_lease)))return start_refused(10);
 #ifdef SUNSTONE_GPU_RENDER

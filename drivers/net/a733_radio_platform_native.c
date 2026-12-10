@@ -4,7 +4,11 @@
 #include "a733_mmio.h"
 #include "a733_task_context.h"
 #include "a733_mapping_check.h"
+#ifdef SUNSTONE_A733_OS
+#include "owner-memory.h"
+#else
 #include "a733_memory_uncached.h"
+#endif
 #include "sunxi_sdio.h"
 #if INCLUDE_xTaskGetSchedulerState != 1 || INCLUDE_xTaskGetCurrentTaskHandle != 1 || INCLUDE_xSemaphoreGetMutexHolder != 1
 #error "Radio native binding requires scheduler-state, task and mutex-owner APIs"
@@ -142,13 +146,21 @@ int a733_radio_platform_native_dma(struct a733_radio_platform_native *n,
         if(!a||!b||((a|b)&63u)||b>UINTPTR_MAX-a||(uint64_t)a+b>(UINT64_C(1)<<34)||
             !a733_mapping_check_pages(aarch64_device_translate,a,a,b,&wb))return 0;
     }
+#ifdef SUNSTONE_A733_OS
+    /* IDMAC stores a 32-bit word address. The session owns this descriptor
+     * table for the life of the radio and never releases it at runtime. */
+    uintptr_t descriptors=(uintptr_t)os_owner_memory_below(list,64,OS_MEMORY_DEVICE,UINT64_C(1)<<34);
+    if(!descriptors)return 0;
+#else
     struct device_memory_pool *pool=a733_memory_uncached_init();
     struct device_memory_extent extent;
     if(!pool||device_memory_acquire(pool,UINT64_C(0x53443144),list,&n->dma_lease,&extent)!=1)return 0;
     if(extent.cpu!=extent.physical||extent.bytes<list||(extent.cpu&63u)||(uint64_t)extent.cpu+list>(UINT64_C(1)<<34))return 0;
+    uintptr_t descriptors=extent.cpu;
+#endif
     for(unsigned i=0;i<count;++i)n->dma_regions[i]=regions[i];
     n->dma_region_count=count;
-    n->operations.dma=(volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
+    n->operations.dma=(volatile struct sunxi_mmc_dma_descriptor *)descriptors;
     n->operations.dma_sync=radio_dma_sync;
     return 1;
 }

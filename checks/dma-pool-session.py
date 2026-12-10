@@ -14,6 +14,7 @@ import harness  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
+    ['--separate-memory', '--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
 ]
 
 
@@ -25,6 +26,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--build-only', action='store_true')
+    parser.add_argument('--separate-memory', action='store_true')
     for name in ('freertos', 'tinyusb', 'qemu', 'lld'):
         parser.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args()
@@ -78,7 +80,8 @@ target_include_directories(dma-pool-check PRIVATE "{ROOT}/platform/qemu-smp"
   "{ROOT}/include" "{ROOT}/runtime/include" "{args.freertos.resolve()}/include"
   "{build}/sunstone/freertos-smp")
 target_compile_definitions(dma-pool-check PRIVATE INCLUDE_xTaskGetSchedulerState=1
-  INCLUDE_xTaskGetCurrentTaskHandle=1 INCLUDE_xSemaphoreGetMutexHolder=1)
+  INCLUDE_xTaskGetCurrentTaskHandle=1 INCLUDE_xSemaphoreGetMutexHolder=1
+  {"DMA_POOL_SEPARATE_MEMORY=1" if args.separate_memory else ""})
 target_compile_options(dma-pool-check PRIVATE -march=armv8-a -mstrict-align
   -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections
@@ -175,12 +178,12 @@ sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
             'clang_sha256': sha(Path(shutil.which('clang', path=environment['PATH'])).resolve())}, indent=2) + '\n')
         if not args.build_only:
             output = run('execute', [str(args.qemu.resolve()), '-machine', 'virt,gic-version=3',
-                '-icount', 'shift=0,sleep=off', '-cpu', 'cortex-a55', '-smp', '2', '-m', '128M', '-nographic', '-monitor', 'none',
+                '-icount', 'shift=0,sleep=off', '-cpu', 'cortex-a55', '-smp', '2', '-m', '132M' if args.separate_memory else '128M', '-nographic', '-monitor', 'none',
                 '-semihosting-config', 'enable=on,target=native', '-kernel', str(binary)], timeout=30)
             if 'PASS DMA pool session:' not in output:
                 raise RuntimeError('missing selected composition result')
             (out / 'result.json').write_text(json.dumps({'passed': True, 'cores': 2,
-                'parent_pages': 6, 'neighbor_pages': 1,
+                'parent_pages': 2 if args.separate_memory else 6, 'neighbor_pages': 1,
                 'limits': 'Actual native AT/cache/counter and FreeRTOS logic; modeled A733 registers and DMA movement. No physical cache coherence, peripheral drain, handoff or watchdog qualification. Production eight-core entry compiled only.'}, indent=2) + '\n')
     finally:
         (out / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')

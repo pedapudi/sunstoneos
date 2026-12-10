@@ -16,6 +16,8 @@
 #include "a733_audio_leases.h"
 #include "a733_i2s_platform_native.h"
 #include "a733_dma_pool_session.h"
+#include "device-memory.h"
+#include "dma_address_width.h"
 #include "dma_service_i2s_irq.h"
 #include "a733_mapping_check.h"
 #include "a733_task_context.h"
@@ -510,6 +512,13 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
         a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,10000,c->cyclic,A733_I2S_ROUTE_I2S0};
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
         &providers.shared.locks,240000,4096,5,A733_SMP_SERVICE_MASK,dma_fatal,audio};
+    /* Each selected channel owns one descriptor page and one page per
+     * admitted cyclic period. Neither enters the application's page tables. */
+    const size_t stream_bytes=(size_t)__builtin_popcount(audio->dma.service_channels)*
+        (PERIODS+1)*DEVICE_MEMORY_PAGE;
+    static struct device_memory_pool stream_pool;
+    if(!os_device_pool_init(&stream_pool,stream_bytes,1,DEVICE_MEMORY_WRITE_BACK,A733_DMA0_DESCRIPTOR_LIMIT) ||
+       !a733_dma_pool_session_backing(&stream_pool,NULL,0))return 0;
     /* The admitted lifetime chose the handoff's established facts (OS_AUDIO_DMA_ESTABLISHED); the pool takes the same. */
     if(!(os_lifetime()==A733_LIFETIME_RESIDENT?
          a733_dma_pool_session_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes):

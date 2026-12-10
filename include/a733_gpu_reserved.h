@@ -46,4 +46,9 @@ struct a733_gpu_reserved {
  */
 struct pvr_gpu_service_config *a733_gpu_reserved_prepare(struct a733_gpu_reserved *,
     uint64_t owner, const void *firmware, size_t bytes, uint32_t gpu_clock_hz);
+/* The OS supplies pools with verified ledger ownership instead of the
+ * standalone image's linked pools. The same per-lease checks apply. */
+struct pvr_gpu_service_config *a733_gpu_reserved_prepare_pools(struct a733_gpu_reserved *,
+    uint64_t owner, const void *firmware, size_t bytes, uint32_t gpu_clock_hz,
+    struct device_memory_pool *wb, struct device_memory_pool *nc);
 #endif

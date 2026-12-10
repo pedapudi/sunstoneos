@@ -36,8 +36,9 @@ static struct pvr_mips_buffer child(struct device_memory_extent parent,
     return (struct pvr_mips_buffer){{(void *)(parent.cpu + offset), bytes}, pages + first, count};
 }
 
-struct pvr_gpu_service_config *a733_gpu_reserved_prepare(struct a733_gpu_reserved *s,
-    uint64_t owner, const void *firmware, size_t bytes, uint32_t gpu_clock_hz)
+struct pvr_gpu_service_config *a733_gpu_reserved_prepare_pools(struct a733_gpu_reserved *s,
+    uint64_t owner, const void *firmware, size_t bytes, uint32_t gpu_clock_hz,
+    struct device_memory_pool *wb, struct device_memory_pool *nc)
 {
     if (!s || ((uintptr_t)s % _Alignof(struct a733_gpu_reserved)) || !owner ||
         !firmware || !gpu_clock_hz || bytes > PVR_FW_MAX_IMAGE ||
@@ -49,9 +50,12 @@ struct pvr_gpu_service_config *a733_gpu_reserved_prepare(struct a733_gpu_reserve
     struct pvr_fw_plan plan;
     if (!pvr_fw_requirements(firmware, bytes, PVR_FW_A733_BVNC, &plan) ||
         plan.allocation_bytes[0] != 102400 || plan.allocation_bytes[1] != 20480) return NULL;
-    struct device_memory_pool *wb = a733_memory_reservations_init();
-    struct device_memory_pool *nc = a733_memory_uncached_init();
-    if (!wb || !nc ||
+    if (!wb && !nc) {
+        wb = a733_memory_reservations_init();
+        nc = a733_memory_uncached_init();
+    }
+    if (!wb || !nc || wb->memory_type != DEVICE_MEMORY_WRITE_BACK ||
+        nc->memory_type != DEVICE_MEMORY_NON_CACHEABLE ||
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)wb, sizeof(*wb)) ||
         !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)nc, sizeof(*nc)) ||
         !a733_extents_disjoint_prechecked((uintptr_t)firmware, bytes, (uintptr_t)wb, sizeof(*wb)) ||
@@ -88,4 +92,11 @@ struct pvr_gpu_service_config *a733_gpu_reserved_prepare(struct a733_gpu_reserve
                           s->mappings, PVR_FW_RESOURCE_COUNT, &s->boot)) return failed(s);
     s->prepared = 1;
     return c;
+}
+
+struct pvr_gpu_service_config *a733_gpu_reserved_prepare(struct a733_gpu_reserved *s,
+    uint64_t owner, const void *firmware, size_t bytes, uint32_t gpu_clock_hz)
+{
+    return a733_gpu_reserved_prepare_pools(s, owner, firmware, bytes, gpu_clock_hz,
+        NULL, NULL);
 }

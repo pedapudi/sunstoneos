@@ -1,6 +1,8 @@
 /* Actual native memory/startup/service composition on two QEMU CPUs. Only
  * A733 register behavior and DMA bus movement are modeled. */
 #include "a733_dma_pool_session.h"
+#include "aarch64_device_memory.h"
+#include "app_region.h"
 #include "platform.h"
 #include <string.h>
 
@@ -83,9 +85,13 @@ static void cache(void *cookie,enum a733_dma_cache op,void *cpu,size_t bytes)
 {
     configASSERT(cookie==&session.native);worker();configASSERT(bytes==4096);
     ++cache_calls;
-    size_t index=((uintptr_t)cpu-session.extent.cpu)/4096;
-    unsigned bank=(unsigned)index/2,ch=(unsigned)index%2;
-    configASSERT(index<6 && (uintptr_t)cpu==session.extent.cpu+index*4096);
+    unsigned bank=0,ch=0,found=0;
+    for(unsigned j=0;j<session.count;++j) {
+        const void *pages[]={session.jobs[j].transfer.descriptors.cpu,
+            session.mappings[j][0].cpu,session.mappings[j][1].cpu};
+        for(unsigned i=0;i<3;++i) if(cpu==pages[i]) {bank=i;ch=j;++found;}
+    }
+    configASSERT(found==1);
     if(op==A733_DMA_INVALIDATE) {
         configASSERT(bank==2 && ch==0 && !dma[channel_reg(ch,0)] && !(dma[0x30/4]&(1u<<ch)));
         configASSERT(dma[channel_reg(ch,8)]==0);++invalidated[ch];
@@ -182,6 +188,33 @@ static void client(void *unused)
 }
 void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 { (void)task;platform_panic(name,0); }
+#ifdef DMA_POOL_SEPARATE_MEMORY
+/* Extend the virtual platform's identity map with the same permissions as the
+ * OS ledger: private descriptor RAM and a user-writable payload block. */
+static struct device_memory_pool descriptor_pool;
+static struct device_memory_allocation descriptor_records[1];
+static struct device_memory_pool *separate_memory(void)
+{
+    uintptr_t ttbr;
+    __asm__ volatile("mrs %0,ttbr0_el1":"=r"(ttbr));
+    uint64_t *l1=(void *)(ttbr&APP_PTE_ADDR_MASK);
+    uint64_t *l2=(void *)(l1[1]&APP_PTE_ADDR_MASK);
+    const uintptr_t descriptor=APP_REGION_FLOOR, data=descriptor+APP_REGION_BLOCK;
+    const unsigned slot=(descriptor-UINT64_C(0x40000000))/APP_REGION_BLOCK;
+    const uint64_t flags=l2[slot-1]&~APP_PTE_ADDR_MASK;
+    l2[slot]=(descriptor|flags)&~(UINT64_C(1)<<6);
+    l2[slot+1]=data|flags;
+    __asm__ volatile("dsb ishst\n isb":::"memory");
+    struct aarch64_translation result;
+    configASSERT(!aarch64_device_translate_el0(descriptor,0,&result));
+    configASSERT(aarch64_device_translate_el0(data,1,&result) && result.physical==data);
+    configASSERT(device_memory_pool_init_typed(&descriptor_pool,descriptor,descriptor,2*4096,
+        DEVICE_MEMORY_CLASS_NONE,DEVICE_MEMORY_WRITE_BACK,descriptor_records,1));
+    configASSERT(!a733_dma_pool_session_backing(&descriptor_pool,(void *)descriptor,4*4096));
+    configASSERT(a733_dma_pool_session_backing(&descriptor_pool,(void *)data,4*4096));
+    return &descriptor_pool;
+}
+#endif
 void kernel_main(void)
 {
     platform_init();__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
@@ -202,8 +235,17 @@ void kernel_main(void)
     configASSERT(!a733_dma_pool_session_init(&session,&config));
     configASSERT(!session.admitted && !platform_accesses && !device_accesses);
     handoff.established=A733_DMA_HANDOFF_REQUIRED;
+#ifdef DMA_POOL_SEPARATE_MEMORY
+    pool=separate_memory();
+#endif
     configASSERT(a733_dma_pool_session_init(&session,&config));
-    configASSERT(session.count==2 && session.extent.bytes==6*4096);
+    configASSERT(session.count==2);
+#ifdef DMA_POOL_SEPARATE_MEMORY
+    configASSERT(session.extent.cpu==APP_REGION_FLOOR && session.extent.bytes==2*4096);
+    configASSERT((uintptr_t)session.mappings[0][0].cpu==APP_REGION_FLOOR+APP_REGION_BLOCK);
+#else
+    configASSERT(session.extent.bytes==6*4096);
+#endif
     configASSERT(!device_memory_release(pool,session.lease));
     const struct a733_dma_operations *ops=&session.service.controller.operations;
     struct a733_dma_mapping wrong={(void *)neighbor.cpu,neighbor.physical,4096,A733_DMA_READ};

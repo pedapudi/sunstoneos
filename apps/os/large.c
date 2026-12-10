@@ -525,9 +525,11 @@ int os_large_prepare(void)
      * (os_npu_start refuses); it does not stop the application. */
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
-     * (owner-memory.h): the thermal reading table and the headset's state in a session that grants the headset. */
+     * (owner-memory.h): thermal readings, headset state and DMA copy buffers for the granted services. */
+    extern int os_dma_memory(void) __attribute__((weak));
     if (!os_thermal_memory() ||
-        (os_headset_memory && !os_headset_memory())) return large_failed(10);
+        (os_headset_memory && !os_headset_memory()) ||
+        (os_dma_memory && !os_dma_memory())) return large_failed(10);
     /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */
     if (!os_result_memory()) return large_failed(11);
     /* Every output starts zeroed, in the window as in upper memory, which the kernel's tables map at EL1. */

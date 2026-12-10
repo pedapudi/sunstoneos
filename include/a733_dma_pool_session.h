@@ -67,6 +67,11 @@ struct a733_dma_pool_session {
  * any session. The session then accepts state there as it accepts image memory, and its DMA service refuses transfers
  * into those pages as it refuses them into the image. */
 int a733_dma_pool_session_storage(const void *,size_t bytes);
+/* Give the OS session its private write-back descriptor/stream pool. RAM copy
+ * supplies a separate, identity-mapped source and destination span so an EL0
+ * mapping of the data cannot expose descriptors. Stream callers pass no data.
+ * Both reservations last through the session, including retained failures. */
+int a733_dma_pool_session_backing(struct device_memory_pool *,void *data,size_t data_bytes);
 int a733_dma_pool_session_init(struct a733_dma_pool_session *,
                               const struct a733_dma_pool_config *);
 /* Fixed I2S0 consumer of the same native singleton and DMA worker. One selected

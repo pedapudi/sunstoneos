@@ -121,15 +121,15 @@ static int a733_mmc_platform_irq(struct platform_state *p,int on)
 {assert(p==&platform&&!on);++irq_off_calls;if(irq_off_ok)p->irq_mode=0;return irq_off_ok;}
 static struct {uint64_t lifetime_deadline_us;} config={100};
 struct device_memory_lease {void *pool;};
+static struct device_memory_pool {int initialized;} descriptor_pool={1};
 static struct device_memory_lease descriptor_lease={(void *)1};
 enum a733_mmc_platform_result {A733_MMC_ERROR,A733_MMC_PENDING,A733_MMC_BUSY,A733_MMC_CLOSED,A733_MMC_RETAINED};
 static unsigned native_result=A733_MMC_CLOSED,released,retained;
 static enum a733_mmc_platform_result a733_mmc_platform_close(void *p,uint64_t end)
 {(void)p;(void)end;return native_result;}
 static int a733_mmc_platform_retain(void *p){(void)p;++retained;return 1;}
-static void *a733_memory_uncached_init(void){return (void *)1;}
 static int device_memory_release(void *pool,struct device_memory_lease lease)
-{assert(pool&&lease.pool);++released;return close_ok;}
+{assert(pool==&descriptor_pool&&lease.pool);++released;return close_ok;}
 static void vTaskDelay(unsigned tick){(void)tick;}
 static uint64_t now_us(void){return 0;}
 #define PLATX(r) (r)
