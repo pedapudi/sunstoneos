@@ -3,6 +3,7 @@
 #include "os-task.h"
 #include "ssh-files.h"
 #include "ssh_files.h"
+#include "ssh_internal.h"
 #include "sd-file-region.h"
 #include "sunstone_storage.h"
 #include <assert.h>
@@ -15,7 +16,7 @@ static FILE *disk;
 static uint64_t sectors;
 static unsigned writes;
 static int grant;
-static size_t registered;
+static size_t registered, owner_bytes;
 static void *pool, *interrupt_open;
 static const struct ssh_file_ops *ops;
 
@@ -53,8 +54,24 @@ int os_sd_release_file_region(void *base, size_t bytes)
     registered = 0;
     return 1;
 }
-void *sunstone_net_memory(size_t bytes) { assert(!pool); return pool = malloc(bytes); }
-void sunstone_net_memory_release(void *memory) { assert(!registered && memory == pool); free(memory); pool = NULL; }
+union extent_header { size_t bytes; max_align_t alignment; };
+void *sunstone_net_memory(size_t bytes)
+{
+    union extent_header *h = malloc(sizeof *h + bytes);
+    assert(h);
+    h->bytes = bytes;
+    owner_bytes += bytes;
+    if (!pool) pool = h + 1;  /* mount allocates the data pool first */
+    return h + 1;
+}
+void sunstone_net_memory_release(void *memory)
+{
+    union extent_header *h = (union extent_header *)memory - 1;
+    assert(owner_bytes >= h->bytes);
+    owner_bytes -= h->bytes;
+    if (memory == pool) { assert(!registered); pool = NULL; }
+    free(h);
+}
 static void *alloc(void *ctx, size_t bytes)
 {
     if (interrupt_open) {
@@ -81,6 +98,41 @@ static long finish(void *ticket, struct ssh_file_request *out)
     return result;
 }
 
+static void transfer_pair(const struct ssh_fs *f)
+{
+    static uint8_t bytes[SSH_PAYLOAD_MAX];
+    int fd = f->open(f->ctx, "/pair.bin", SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
+    assert(fd >= 0);
+    const size_t baseline = owner_bytes;
+    for (size_t i = 0; i < sizeof bytes; ++i) bytes[i] = (uint8_t)i;
+    struct ssh_file_request r = {.op=SSH_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=bytes,.bytes=sizeof bytes};
+    void *first, *second;
+    assert(!ops->submit(ops->ctx, &r, &first));
+    assert(!ops->submit(ops->ctx, &r, &second));
+    assert(owner_bytes - baseline >= 2 * sizeof bytes);
+    memset(bytes, 0, sizeof bytes);
+    ops->cancel(ops->ctx, second);
+    assert(finish(first, NULL) == sizeof bytes);
+    assert(!f->close(f->ctx, fd));   /* the canceled write precedes this close */
+    assert(owner_bytes == baseline);
+
+    fd = f->open(f->ctx, "/pair.bin", SSH_FS_READ);
+    assert(fd >= 0);
+    r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=0,.bytes=sizeof bytes};
+    assert(!ops->submit(ops->ctx, &r, &first));
+    assert(!ops->submit(ops->ctx, &r, &second));
+    assert(owner_bytes - baseline >= 2 * sizeof bytes);
+    r.data = bytes;
+    assert(finish(first, &r) == sizeof bytes);
+    for (size_t i = 0; i < sizeof bytes; ++i) assert(bytes[i] == (uint8_t)i);
+    vTaskDelay(1);                   /* cancel the second read after it completed */
+    ops->cancel(ops->ctx, second);
+    assert(owner_bytes == baseline);
+    assert(f->read(f->ctx, fd, sizeof bytes, bytes, sizeof bytes) == 0);
+    assert(!f->close(f->ctx, fd));
+    assert(!f->remove(f->ctx, "/pair.bin"));
+}
+
 static void run(void *unused)
 {
     struct ssh_env env = {.alloc=alloc,.release=release};
@@ -94,6 +146,7 @@ static void run(void *unused)
     int dir = f->opendir(f->ctx, "/");
     assert(dir >= 0);
     if (grant) {
+        transfer_pair(f);
         char path[] = "/script.py";
         struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE};
         void *ticket;
@@ -140,7 +193,7 @@ static void run(void *unused)
     assert(f->readdir(f->ctx, dir, bytes, sizeof bytes, &st) == 1 && !strcmp(bytes, "script.py"));
     /* The remaining open file and directory belong to shutdown. */
     assert(os_ssh_files_unmount());
-    assert(!registered && !pool && !os_ssh_file_queue());
+    assert(!registered && !pool && !owner_bytes && !os_ssh_file_queue());
     assert(ops->submit(ops->ctx, &r, &ticket) == -ENODEV);
     assert((writes != 0) == (grant != 0));
 }
