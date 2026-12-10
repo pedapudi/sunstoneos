@@ -3,14 +3,16 @@
 #include "aic8800_wifi.h"
 #include "a733_range.h"
 /* Startup runs in the vendor's order for the D80 (rwnx_cfg80211_init, then ndo_open, in rwnx_main.c): stack start and
- * firmware version, the RF setup, MAC, reset, version, ME configuration, channels, the vendor channel-access setting
- * (aic_ipc_setting), start, coexistence (station), then the interface. docs/radio-wifi.md lists each message. */
-enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, CHANNEL_ACCESS, START,
+ * firmware version, the RF setup, MAC, reset, version, ME configuration, channels, start, coexistence (station), then
+ * the interface. The vendor's IP-camera build (CONFIG_FOR_IPCAM, which the Allwinner build enables) also sends a
+ * channel-access request after the channels (aic_ipc_setting); this driver does not, so the station contends with the
+ * access point's advertised EDCA parameters, as IEEE 802.11 requires. docs/radio-wifi.md lists each message. */
+enum { STACK_START, FW_VERSION, POWER, CALIBRATE, MAC, RESET, VERSION, ME_CONFIG, CHANNELS, START,
     COEX, ADD_IF, SCAN, CONNECT, DISCONNECT, PROBE };
 /* PROBE is MM_GET_STA_INFO_REQ (0x75, sta_idx; rwnx_msg_tx.c rwnx_send_get_sta_info_req): an answer shows the firmware
  * alive and carries the station's transmit rate and failed transmissions (lmac_msg.h struct mm_get_sta_info_cfm). */
-static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,0x7e,2,0x65,6,0x1000,0x1800,0x1803,0x75};
-static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,32,72,16,10,376,320,4,1};
+static const uint16_t ids[]={0x7b,0x80,0x77,0x69,0x73,0,4,0x1400,0x1402,2,0x65,6,0x1000,0x1800,0x1803,0x75};
+static const uint16_t sizes[]={4,1,69,24,4,0,0,112,254,72,16,10,376,320,4,1};
 static uint16_t le16(const uint8_t *p){return (uint16_t)(p[0]|(uint16_t)p[1]<<8);}
 static uint32_t le32(const uint8_t *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static void put16(uint8_t *p,uint16_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
@@ -182,11 +184,6 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
         }
         p[252]=(uint8_t)counts[0];p[253]=(uint8_t)counts[1];break;
     }
-    case CHANNEL_ACCESS:
-        /* The vendor's channel-access setting (aic_ipc_setting, CONFIG_FOR_IPCAM): CHANNEL_ACCESS_REQ with the
-         * best-effort EDCA word 0x138542, 30 retries, rate-control retries 2, 2 and 7, and 1 and 2 Mbit/s removed. The
-         * interface index is still 0 when the vendor sends it, before ADD_IF. */
-        put32(p,1);put32(p+8,0x138542);p[21]=30;p[25]=2;p[26]=2;p[27]=7;p[29]=1;break;
     /* U-APSD timeout 300 ms only when the firmware offers U-APSD (MM_FEAT_UAPSD_BIT, 3), as rwnx_handle_dynparams. */
     case START:put32(p+64,(w->version[5]>>3&1u)?300u:0u);put16(p+68,20);break;
     /* Bluetooth on and null-CTS protection, as ndo_open sends it for a station (rwnx_send_coex_req(hw,0,1)). */

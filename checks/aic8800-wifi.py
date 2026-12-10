@@ -162,10 +162,6 @@ int main(void) {
     channels.chan2G4[0]=(struct mac_chan_def){.freq=2412,.band=0,.flags=CHAN_NO_IR,.tx_power=17};
     channels.chan5G[0]=(struct mac_chan_def){.freq=5180,.band=1,.flags=CHAN_NO_IR|CHAN_RADAR,.tx_power=10};
     emit(ME_CHAN_CONFIG_REQ,&channels,sizeof(channels));
-    /* aic_ipc_setting: CHANNEL_ACCESS_REQ, before the interface exists. */
-    struct mm_set_channel_access_req access={.hwconfig_id=CHANNEL_ACCESS_REQ,.edca={0,0x138542,0,0},.vif_idx=0,
-        .retry_cnt=0x1e,.rc_retry_cnt={2,2,7},.remove_1m2m=1};
-    emit(MM_SET_VENDOR_HWCONFIG_REQ,&access,sizeof(access));
     struct mm_start_req start={.uapsd_timeout=(FEATURES&BIT(MM_FEAT_UAPSD_BIT))?300:0,.lp_clk_accuracy=20};
     emit(MM_START_REQ,&start,sizeof(start));
     struct mm_set_coex_req coex={.bt_on=1,.enable_nullcts=1};emit(MM_SET_COEX_REQ,&coex,sizeof(coex));
@@ -197,7 +193,7 @@ int main(void) {
         packet = header + bytes([crc]) + payload
         assert len(packet) + 4 <= 512
         packets.append(packet.ljust(512, b"\0"))
-    assert len(packets) == 15
+    assert len(packets) == 14
     transcript = out / "transcript.bin"; transcript.write_bytes(b"".join(packets))
     return {"command": cmd, "wrapper_sha256": digest(wrapper), "executable_sha256": digest(executable),
             "parameter_sha256": digest(out / "parameters.bin"), "transcript_sha256": digest(transcript)}
