@@ -399,7 +399,47 @@
        /* Queue submission can be blocked if the kernel CCBs become full,
 --- a/src/imagination/vulkan/pvr_image.c
 +++ b/src/imagination/vulkan/pvr_image.c
-@@ -266,11 +266,13 @@
+@@ -28,7 +28,9 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#ifndef HAVE_SUNSTONEOS
+ #include "drm-uapi/drm_fourcc.h"
++#endif
+ #include "pvr_buffer.h"
+ #include "pvr_device.h"
+ #include "pvr_device_info.h"
+@@ -63,11 +65,13 @@
+    case VK_IMAGE_TILING_LINEAR:
+       image->memlayout = PVR_MEMLAYOUT_LINEAR;
+       break;
++#ifndef HAVE_SUNSTONEOS
+    case VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT:
+       /* Support only LINEAR now */
+       assert(image->vk.drm_format_mod == DRM_FORMAT_MOD_LINEAR);
+       image->memlayout = PVR_MEMLAYOUT_LINEAR;
+       break;
++#endif
+    }
+ }
+ 
+@@ -214,6 +218,7 @@
+ 
+ static unsigned get_pbe_stride_align(const struct pvr_device_info *dev_info);
+ 
++#ifndef HAVE_SUNSTONEOS
+ static VkResult pvr_pick_modifier(const VkImageCreateInfo *pCreateInfo,
+                                   unsigned pbe_stride_align,
+                                   uint64_t *modifier)
+@@ -257,6 +262,7 @@
+ 
+    return VK_SUCCESS;
+ }
++#endif
+ 
+ VkResult pvr_CreateImage(VkDevice _device,
+                          const VkImageCreateInfo *pCreateInfo,
+@@ -266,11 +272,13 @@
     VK_FROM_HANDLE(pvr_device, device, _device);
     struct pvr_image *image;
  
@@ -413,7 +453,23 @@
  
     image =
        vk_image_create(&device->vk, pCreateInfo, pAllocator, sizeof(*image));
-@@ -373,7 +375,7 @@
+@@ -307,6 +315,7 @@
+    image->plane_count = vk_format_get_plane_count(image->vk.format);
+    image->alignment = device->pdevice->ws->page_size;
+ 
++#ifndef HAVE_SUNSTONEOS
+    if (pCreateInfo->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
+       VkResult res = pvr_pick_modifier(pCreateInfo,
+                                        pbe_stride_align,
+@@ -316,6 +325,7 @@
+ 
+       assert(image->vk.drm_format_mod == DRM_FORMAT_MOD_LINEAR);
+    }
++#endif
+ 
+    pvr_image_init_memlayout(image);
+    pvr_image_init_physical_extent(image, pCreateInfo, pbe_stride_align);
+@@ -373,7 +383,7 @@
        VkDeviceSize offset = pBindInfos[i].memoryOffset;
        VkResult result;
  
@@ -424,7 +480,65 @@
                                BIND_IMAGE_MEMORY_SWAPCHAIN_INFO_KHR);
 --- a/src/imagination/vulkan/pvr_formats.c
 +++ b/src/imagination/vulkan/pvr_formats.c
-@@ -857,6 +857,7 @@
+@@ -27,7 +27,9 @@
+ #include <stdint.h>
+ #include <vulkan/vulkan.h>
+ 
++#ifndef HAVE_SUNSTONEOS
+ #include "drm-uapi/drm_fourcc.h"
++#endif
+ #include "hwdef/rogue_hw_utils.h"
+ 
+ #include "pvr_common.h"
+@@ -457,6 +459,7 @@
+    return flags;
+ }
+ 
++#ifndef HAVE_SUNSTONEOS
+ static void pvr_get_drm_format_modifier_properties_list(
+    struct pvr_physical_device *pdevice,
+    VkFormat vk_format,
+@@ -512,6 +515,7 @@
+       UNREACHABLE("Invalid structure type for modifier properties");
+    }
+ }
++#endif
+ 
+ void pvr_GetPhysicalDeviceFormatProperties2(
+    VkPhysicalDevice physicalDevice,
+@@ -542,10 +546,12 @@
+          pFormatProperties3->bufferFeatures = buffer2;
+          break;
+       }
++#ifndef HAVE_SUNSTONEOS
+       case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT:
+       case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT:
+          pvr_get_drm_format_modifier_properties_list(pdevice, format, ext);
+          break;
++#endif
+       default:
+          vk_debug_ignored_stype(sType);
+          break;
+@@ -613,6 +619,10 @@
+    }
+ 
+    if (tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++#ifdef HAVE_SUNSTONEOS
++      result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
++      goto err_unsupported_format;
++#else
+       const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *drm_format_mod_info =
+          vk_find_struct_const(info->pNext,
+                               PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
+@@ -624,6 +634,7 @@
+          result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
+          goto err_unsupported_format;
+       }
++#endif
+    }
+ 
+    tiling_features2 =
+@@ -857,6 +868,7 @@
      */
     if (external_info && external_info->handleType != 0) {
        switch (external_info->handleType) {
@@ -432,7 +546,7 @@
        case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
        case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
           if (!external_props)
-@@ -872,6 +873,7 @@
+@@ -872,6 +884,7 @@
              VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT |
              VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
           break;
@@ -440,7 +554,7 @@
        default:
           return vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
        }
-@@ -922,6 +924,7 @@
+@@ -922,6 +935,7 @@
        goto unsupported;
  
     switch (pExternalBufferInfo->handleType) {
@@ -448,7 +562,7 @@
     case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
     case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
        /* clang-format off */
-@@ -936,6 +939,7 @@
+@@ -936,6 +950,7 @@
           VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
        /* clang-format on */
        return;
@@ -527,20 +641,3 @@
  
  bool pvr_winsys_helper_winsys_heap_finish(struct pvr_winsys_heap *const heap)
  {
---- a/include/drm-uapi/drm_fourcc.h
-+++ b/include/drm-uapi/drm_fourcc.h
-@@ -24,7 +24,14 @@
- #ifndef DRM_FOURCC_H
- #define DRM_FOURCC_H
- 
-+#ifdef HAVE_SUNSTONEOS
-+/* This header describes formats. On SunstoneOS it needs no DRM device API. */
-+#include <stdint.h>
-+typedef uint32_t __u32;
-+typedef uint64_t __u64;
-+#else
- #include "drm.h"
-+#endif
- 
- #if defined(__cplusplus)
- extern "C" {
