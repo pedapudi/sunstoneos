@@ -20,7 +20,7 @@ static void record(void *ctx, unsigned slot, unsigned priority)
     assert(trace_count < 16);
     trace_slots[trace_count] = slot;
     trace_priorities[trace_count++] = priority;
-    if (inject_urgent && trace_count == 1) ss_owner_publish(o, 1, 127, 7);
+    if (inject_urgent && trace_count == 1) ss_owner_publish(o, 1, 127, SS_OWNER_PRIORITIES - 1);
 }
 /* An empty merge reads the inbox line only: eight counts and the spill count. */
 static void scan_costs(void)
@@ -45,7 +45,7 @@ static void scan_costs(void)
     assert(ss_owner_drain(&o, record, &o) == 3);
     inject_urgent = false;
     assert(trace_slots[0] == 0 && trace_priorities[0] == 3);
-    assert(trace_slots[1] == 127 && trace_priorities[1] == 7);
+    assert(trace_slots[1] == 127 && trace_priorities[1] == SS_OWNER_PRIORITIES - 1);
     assert(trace_slots[2] == 1 && trace_priorities[2] == 3);
     assert(entry_loads == 3 && spill_exchanges == 0);
 }
@@ -258,7 +258,7 @@ int main(void)
     retirement_progress();
     ss_owner_init(&owner, 3, &backend);
     struct ss_owner_task a = {.slot=1,.priority=2}, b = {.slot=2,.priority=2};
-    struct ss_owner_task c = {.slot=3,.priority=7};
+    struct ss_owner_task c = {.slot=3,.priority=SS_OWNER_PRIORITIES - 1};
     assert(ss_owner_enqueue(&owner,&a,false));
     assert(ss_owner_enqueue(&owner,&b,false));
     assert(!ss_owner_enqueue(&owner,&a,false));

@@ -146,7 +146,7 @@ extern void ss_owner_test_scan(unsigned kind);
 #endif
 static void detach(struct ss_owner *o, uint16_t entry)
 {
-    unsigned slot = entry & 127u, priority = (entry >> 7) & 7u;
+    unsigned slot = entry & 127u, priority = entry >> 7;
     o->detached[priority][slot / 64] |= UINT64_C(1) << (slot % 64);
 }
 static void merge(struct ss_owner *o)

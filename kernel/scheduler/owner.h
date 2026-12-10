@@ -4,8 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
+#include "../../include/sunstone_task_priorities.h"
 
-#define SS_OWNER_PRIORITIES 8u
+#define SS_OWNER_PRIORITIES SS_TASK_PRIORITY_COUNT
 #define SS_OWNER_SLOTS 128u
 #define SS_OWNER_BATCH 16u
 
@@ -73,7 +74,7 @@ _Static_assert(sizeof(struct ss_owner_inbox) == SS_CACHE_LINE &&
  * fetch back. */
 struct ss_owner {
     /* A local wake and a selection read the current task, the bitmap and one
-     * FIFO. The FIFOs are stored highest priority first, so priorities 7 to 5
+     * FIFO. The FIFOs are stored highest priority first, so the highest three
      * share the first line with current and the bitmap; use ss_owner_ready(). */
     _Alignas(SS_CACHE_LINE) struct ss_owner_task *current;
     uint32_t ready_bitmap;

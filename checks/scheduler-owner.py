@@ -24,7 +24,10 @@ def build_and_check(build, compiler='clang-21', objdump='llvm-objdump-21'):
     binary = build / 'scheduler-owner'
     common = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror']
     sources = [str(ROOT / 'kernel/scheduler/owner.c'), str(ROOT / 'checks/scheduler-owner.c')]
-    run(common + ['-DSS_OWNER_TEST_STATS', '-O1', '-g', '-pthread', '-fsanitize=address,undefined', *sources, '-o', str(binary)], env)
+    # Exercise the highest bit and its urgent outbox hint. The AArch64
+    # code-generation check below still builds the standard image profile.
+    run(common + ['-DSS_OWNER_TEST_STATS', '-DSUNSTONE_TASK_PRIORITY_MAX=31', '-O1', '-g', '-pthread',
+                  '-fsanitize=address,undefined', *sources, '-o', str(binary)], env)
     # The threaded race model stops with the inconclusive status when the host does not schedule its owner thread (checks/scheduler-owner.c);
     # it is run once more, and a second stop is inconclusive (harness.KillInconclusive). Its claim is stated in the owner's own passes.
     done = harness.until_booted(lambda: subprocess.run([str(binary)], text=True, capture_output=True, env=env,

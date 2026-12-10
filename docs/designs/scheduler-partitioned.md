@@ -258,8 +258,10 @@ at the GIC costs the owner nothing more.
 Status: implemented on the A733 and QEMU platforms; the board run that measures
 latency with the masks on and off is pending.
 
-The eight task priorities form three bands: priorities 0 to 3 are band 1, 4
-and 5 are band 2, and 6 and 7 are band 3 (`kernel/scheduler/bands.h`). A
+Task priorities 0 to 3 use band 1, 4 and 5 use band 2, and 6 and above
+use band 3 (`kernel/scheduler/bands.h`). The image's priority count covers
+the standard levels and the highest priority declared by the application.
+The owner selects from a single 32-bit bitmap. A
 publication for a task of band b sends SGI b. The three band SGIs take the
 three lowest usable GIC priority levels, band 1 lowest. While a core runs a
 task of band b, its open mask, the `ICC_PMR_EL1` value it holds outside the

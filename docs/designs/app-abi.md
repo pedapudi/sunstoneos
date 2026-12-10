@@ -61,8 +61,8 @@ The application's code states its identity and placement:
   (`os_worker_cores` in [apps/os/grants.c](../../apps/os/grants.c)). Several
   cores let the main task run on any of them, and the grant's `main_core` is
   `SS_MAIN_CORE_ANY` with no worker cores. The OS creates no worker task; the
-  application creates its own and chooses their affinity. The OS refuses a
-  priority of 8 or more (`configMAX_PRIORITIES`). An application with a main
+  application creates its own and chooses their affinity. The OS admits
+  main task priorities below the image's `configMAX_PRIORITIES`. An application with a main
   task or a task on a Cortex-A76 core is never moved to the A55 cores: its
   start is refused when the CPU boot-point check fails. The heap grows from
   the ledger ([application-memory-layout.md](application-memory-layout.md)).
@@ -286,10 +286,13 @@ supplies the version word, state, total, tag and payload of its own replies.
   capture, and the C and C++ runtime. Each device service (I2S capture,
   headset, GPU) and each selectable OS service (radio station, NPU client) is
   a separate object library.
-- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...])`**:
+- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...] [TASK_PRIORITY_MAX n])`**:
   an object library of the application's sources, compiled with the core's
   flags. `LIBRARIES` lists the OS services that the application links beyond
-  the core's, such as the headset and video decoder.
+  the core's, such as the headset and video decoder. `TASK_PRIORITY_MAX`
+  declares the highest task priority the application uses. The image sizes
+  the priority queues for that declaration and the standard levels 0 to 7.
+  The scheduler's single 32-bit priority bitmap can represent levels 0 to 31.
 - **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the device services and the application,
