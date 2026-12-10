@@ -275,7 +275,7 @@ void kernel_main(void)
     configASSERT(a733_memory_reservations_prepare() && a733_memory_uncached_prepare());model_ready=1;
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
     frame_width=gpu_render_case==4?1280:1920;frame_height=gpu_render_case==4?720:1080;
-    const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000,0,0};
     configASSERT(a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
     configASSERT(a733_gpu_compute_reserved_prepare(&compute,&firmware,&service,10));
     configASSERT(gpu_render_case==4?
