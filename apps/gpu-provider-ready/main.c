@@ -21,9 +21,7 @@ static void unused_gpu(void)
     for (unsigned i = 0; i < A733_POWER_DOMAINS; ++i)
         if (bb_power.domains.domain[i].state != A733_POWER_DOMAIN_UNKNOWN || bb_power.domains.domain[i].count)
             bb_power_fail("GPU readiness domain used");
-    for (unsigned i = 0; i < A733_GPU_RESOURCE_SLOTS; ++i)
-        if (bb_power.gpu.leases[i].mode != A733_GPU_RESOURCE_FREE || bb_power.gpu.leases[i].token)
-            bb_power_fail("GPU readiness resource used");
+    if (!a733_gpu_resources_empty(&bb_power.gpu)) bb_power_fail("GPU readiness resource used");
 }
 
 static unsigned verified(void)
