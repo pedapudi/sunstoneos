@@ -358,6 +358,10 @@ static int records(struct a733_gpu_render *r)
     return 1;
 }
 
+/* The frame's HWRT data: Mesa moves to the dataset's other data after each
+ * frame's fragment job (pvr_arch_job_render.c, rt_data_idx), as the native
+ * renderer does (pvr_render_service.c); frame 1 uses the first. */
+static uint32_t frame_data(const struct a733_gpu_render *r) { return fw(HWRT_DATA + 384 * ((r->frame - 1) & 1)); }
 /* One frame's commands: drm/imagination writes each job's commands at SUBMIT,
  * with the frame's values on the timelines: geometry frame; fragment one less
  * than twice frame at the partial render and twice frame at the fragment
@@ -365,7 +369,7 @@ static int records(struct a733_gpu_render *r)
 static void frame_commands(struct a733_gpu_render *r)
 {
     const uint32_t k = r->frame;
-    pvr_replay_commands(&r->package, fw(HWRT_DATA), fw(GEOMETRY_TIMELINE), k, r->geometry_command,
+    pvr_replay_commands(&r->package, frame_data(r), fw(GEOMETRY_TIMELINE), k, r->geometry_command,
                         r->partial_command, r->fragment_command);
     pvr_put32(r->geometry_update, fw(GEOMETRY_TIMELINE)); pvr_put32(r->geometry_update + 4, k);
     pvr_put32(r->fragment_fence, fw(GEOMETRY_TIMELINE)); pvr_put32(r->fragment_fence + 4, k);
@@ -510,7 +514,7 @@ static int step(struct a733_gpu_render *r)
             {PVR_CCB_MAGIC | 215, 8, 0, 0, r->fragment_fence},
             {PVR_CCB_MAGIC | PVR_CCCB_TASK | 204, PVR_REPLAY_FRAGMENT_BYTES, k0, k0, r->partial_command},
             {PVR_CCB_MAGIC | 213, 8, 0, 0, r->partial_update}};
-        const uint32_t cleanup = fw(HWRT_DATA) + 320;
+        const uint32_t cleanup = frame_data(r) + 320;
         const enum pvr_cccb_result k = pvr_cccb_try_kick_pair(&r->geometry, &r->fragment, geometry, 2, partial, 3,
                                                               &cleanup, 1, t, r->deadline);
         /* A full kernel queue frees a slot when the firmware reads it, which
@@ -528,7 +532,7 @@ static int step(struct a733_gpu_render *r)
         const struct pvr_cccb_command fragment[] = {
             {PVR_CCB_MAGIC | PVR_CCCB_TASK | 203, PVR_REPLAY_FRAGMENT_BYTES, r->frame, r->frame, r->fragment_command},
             {PVR_CCB_MAGIC | 213, 8, 0, 0, r->fragment_update}};
-        const uint32_t cleanup = fw(HWRT_DATA) + 320;
+        const uint32_t cleanup = frame_data(r) + 320;
         const enum pvr_cccb_result k = pvr_cccb_try_kick(&r->fragment, fragment, 2, &cleanup, 1, t, r->deadline);
         if (k == PVR_CCCB_AGAIN) return 0;
         if (k != PVR_CCCB_OK) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
