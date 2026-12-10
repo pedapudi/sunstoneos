@@ -25,6 +25,6 @@ int bt_gatts_validate(const struct ss_ble_attribute *attrs, unsigned count);
  * length describes only the response bytes. A write action names the affected row and uses p[3..n) for the value.
  * A deferred action names the row and read offset, leaving completion to the service. */
 void bt_gatts_request(const struct ss_ble_attribute *attrs, unsigned count, const uint8_t *ccc,
-                      unsigned mtu, const uint8_t *p, size_t n, struct bt_gatts_result *r);
+                      unsigned mtu, unsigned security, const uint8_t *p, size_t n, struct bt_gatts_result *r);
 
 #endif

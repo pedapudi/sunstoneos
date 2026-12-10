@@ -37,6 +37,7 @@ enum { SS_BLE_CENTRAL = 1u, SS_BLE_PERIPHERAL = 2u };
 /* Link events a link can have queued at once, each kind at most once: CONNECTED, DISCONNECTED, PARAMS_UPDATED and
  * PARAM_REQUEST. A parameter change while an earlier PARAMS_UPDATED is still queued is delivered after it is taken. */
 #define SS_BLE_LINK_EVENTS 4u
+#define SS_BLE_SECURITY_EVENTS 3u /* one prompt, encryption result and bond update per secure link */
 /* GATT_DONE status for a response that breaks its procedure's rules (a wrong length, or a discovery that does not
  * advance). */
 #define SS_BLE_GATT_MALFORMED 0x100u
@@ -65,6 +66,11 @@ enum ss_ble_event_type {
     SS_BLE_EVENT_INDICATED,        /* link, value handle, status: zero on confirmation */
     SS_BLE_EVENT_VALUE_SET,        /* value handle: the replacement is visible to peers */
     SS_BLE_EVENT_REPLIED,          /* link, value handle, token: the deferred response was queued */
+    SS_BLE_EVENT_PASSKEY_DISPLAY,  /* token and passkey, displayed as six digits with leading zeros */
+    SS_BLE_EVENT_PASSKEY_REQUEST,  /* token, answered with the passkey entered by the user */
+    SS_BLE_EVENT_NUMERIC_COMPARE,  /* token and passkey, answered after the user compares both displays */
+    SS_BLE_EVENT_ENCRYPTED,        /* status; security reached, restored when a stored key was used */
+    SS_BLE_EVENT_BONDED,           /* status, bond record in data on success */
 };
 /* Connection parameters in the controller's units: interval 1.25 ms, latency in connection events, supervision timeout
  * 10 ms. A request gives the interval range; an event reports the interval in both fields. */
@@ -74,6 +80,7 @@ struct ss_ble_event {
     int8_t rssi;
     uint8_t uuid_length;          /* 2 or 16; 0 without a UUID */
     uint8_t properties;           /* a characteristic's properties (Vol 3 Part G 3.3.1.1) */
+    uint8_t security, restored;   /* ENCRYPTED; notifications and indications carry security at receipt */
     uint8_t address[6];
     uint16_t status, handle, end_handle, value_handle, mtu, length;
     uint32_t dropped;             /* SCAN_REPORT, SCAN_DONE: advertising reports dropped since the previous one;
@@ -84,6 +91,7 @@ struct ss_ble_event {
     uint8_t data[SS_BLE_DATA_MAX];
     uint16_t offset;
     uint32_t token;
+    uint32_t passkey;
 };
 
 #define SS_BLE_ADV_DATA_MAX 31u
@@ -98,6 +106,34 @@ int ss_ble_advertise_stop(void);
 
 enum ss_ble_attribute_kind { SS_BLE_PRIMARY = 1, SS_BLE_CHARACTERISTIC, SS_BLE_VALUE, SS_BLE_CCC };
 enum ss_ble_security_level { SS_BLE_OPEN, SS_BLE_ENCRYPTED, SS_BLE_AUTHENTICATED };
+enum ss_ble_io {
+    SS_BLE_DISPLAY_ONLY, SS_BLE_DISPLAY_YES_NO, SS_BLE_KEYBOARD_ONLY,
+    SS_BLE_NO_INPUT_NO_OUTPUT, SS_BLE_KEYBOARD_DISPLAY,
+};
+#define SS_BLE_SECURITY_HCI 0x200u /* added to a controller error status */
+#define SS_BLE_BOND_FULL 0x101u
+struct ss_ble_bond {
+    uint8_t address_type, address[6], level, has_irk;
+    uint8_t ltk[16], irk[16];
+};
+struct ss_ble_bond_record {
+    struct ss_ble_bond bond;
+    uint16_t ccc_handle;  /* zero for new keys, otherwise the CCC descriptor handle */
+    uint8_t ccc_bits;
+};
+/* Starts pairing or reuses a sufficient stored LTK. A peripheral sends a Security Request.
+ * Completion is ENCRYPTED, or DISCONNECTED if the link closes in flight. */
+int ss_ble_secure(unsigned link, enum ss_ble_security_level level);
+int ss_ble_security_reply(unsigned link, uint32_t token, int accept, uint32_t passkey);
+/* Manage cached keys before connecting or advertising. Import returns 1 for an applied record,
+ * 0 when the declared table is full, or -1 for invalid input or state. */
+int ss_ble_bonds_clear(void);
+int ss_ble_bond_import(const struct ss_ble_bond_record *record);
+/* Load replaces the cached set. Save appends and syncs one record from a BONDED event.
+ * Call these from the application task. They return 0 on success or a negated errno. */
+struct ss_fs;
+int ss_ble_bond_load(struct ss_fs *fs, const char *path);
+int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bond_record *record);
 enum ss_ble_properties {
     SS_BLE_PROP_READ = 0x02, SS_BLE_PROP_WRITE_COMMAND = 0x04, SS_BLE_PROP_WRITE = 0x08,
     SS_BLE_PROP_NOTIFY = 0x10, SS_BLE_PROP_INDICATE = 0x20,
@@ -183,12 +219,12 @@ int ss_ble_event(struct ss_ble_event *event);
 /* --- declaration ------------------------------------------------------------------------------------------------- */
 /* Per-link storage: the service's link state (SS_BLE_LINK_STATE bytes), the receive store and the transmit frames.
  * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
- * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU); the frames are two of att_mtu + 4
- * bytes and two of 32. The size does not depend on the number of links. */
-#define SS_BLE_LINK_STATE 3088u
+ * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU). Transmit uses two ATT frames,
+ * two 32-byte signalling frames and one 69-byte SMP frame. */
+#define SS_BLE_LINK_STATE 3104u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
 #define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
-    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * 7u + 2u * ((att_mtu) + 4u) + 64u + 15u) & ~15u)
+    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * 7u + 2u * ((att_mtu) + 4u) + 64u + 69u + 15u) & ~15u)
 struct ss_ble {
     uint32_t roles, links, events, scan_unique, att_mtu, link_bytes;
     void *link_storage;                   /* links x link_bytes, 16-byte aligned */
@@ -197,24 +233,48 @@ struct ss_ble {
     const struct ss_ble_attribute *attributes;
     uint32_t attribute_count;
     uint8_t *ccc_storage;                /* links x attribute_count bytes */
+    uint32_t security, io, bonds;
+    struct ss_ble_bond *bond_storage;    /* bonds entries */
+    uint8_t *bond_ccc;                   /* bonds x attribute_count bytes */
+    void *security_storage;             /* links x SS_BLE_SECURITY_BYTES bytes */
 };
 /* Weak in the OS: an image whose application declares nothing has no LE service. */
 extern const struct ss_ble ss_ble;
-#define SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_)                                        \
+#define SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, security_)                             \
     static _Alignas(16) uint8_t ss_ble_link_storage_[(links_)][SS_BLE_LINK_BYTES((links_), (att_mtu_))];       \
     static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u +          \
-                                                     (((roles_) & SS_BLE_PERIPHERAL) ? 2u : 0u)];             \
+                                                     (((roles_) & SS_BLE_PERIPHERAL) ? 2u : 0u) +             \
+                                                     ((security_) * SS_BLE_SECURITY_EVENTS * (links_))];      \
     static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u]
-#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_)               \
+#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,               \
+                           security_, io_, bonds_, keys_, saved_ccc_, state_)                                \
     const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                    \
                                   SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,                \
-                                  ss_ble_event_storage_, ss_ble_unique_storage_, (attrs_), (count_), (ccc_)}
+                                  ss_ble_event_storage_, ss_ble_unique_storage_, (attrs_), (count_), (ccc_),  \
+                                  (security_), (io_), (bonds_), (keys_), (saved_ccc_), (state_)}
 #define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                        \
-    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_);                                          \
-    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL)
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL, 0, 0, 0, NULL, NULL, NULL)
 #define SS_BLE_DECLARE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_)                         \
-    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_);                                          \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
     static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
     SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
-                       sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_)
+                       sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 0, 0, 0, NULL, NULL, NULL)
+#define SS_BLE_SECURITY_BYTES 768u
+#define SS_BLE_SECURITY_STORAGE(links_, bonds_)                                                             \
+    static _Alignas(16) uint8_t ss_ble_security_storage_[(links_)][SS_BLE_SECURITY_BYTES];                   \
+    static struct ss_ble_bond ss_ble_bonds_[(bonds_) ? (bonds_) : 1u]
+#define SS_BLE_DECLARE_SECURE(roles_, links_, events_, scan_unique_, att_mtu_, io_, bonds_)                    \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 1);                                      \
+    SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL,                         \
+                       1, io_, bonds_, ss_ble_bonds_, NULL, ss_ble_security_storage_)
+#define SS_BLE_DECLARE_SECURE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_)     \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 1);                                      \
+    SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
+    static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
+    static uint8_t ss_ble_bond_ccc_[((bonds_) ? (bonds_) : 1u) * (sizeof(attrs_) / sizeof((attrs_)[0]))];       \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
+                       sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 1, io_, bonds_,             \
+                       ss_ble_bonds_, ss_ble_bond_ccc_, ss_ble_security_storage_)
 #endif

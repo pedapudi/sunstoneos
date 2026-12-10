@@ -118,15 +118,20 @@ int bt_gatts_validate(const struct ss_ble_attribute *attrs, unsigned count)
     return 1;
 }
 
-static unsigned read_error(const struct ss_ble_attribute *a)
+static unsigned security_error(unsigned required, unsigned reached)
+{
+    if (required <= reached)
+        return 0;
+    return required == SS_BLE_AUTHENTICATED ? INSUFFICIENT_AUTHENTICATION : INSUFFICIENT_ENCRYPTION;
+}
+
+static unsigned read_error(const struct ss_ble_attribute *a, unsigned security)
 {
     if (a->kind == SS_BLE_VALUE && !(a->properties & SS_BLE_PROP_READ))
         return READ_NOT_PERMITTED;
     if (a->kind != SS_BLE_CCC && a->kind != SS_BLE_VALUE)
         return 0;
-    if (a->read_security == SS_BLE_AUTHENTICATED)
-        return INSUFFICIENT_AUTHENTICATION;
-    return a->read_security == SS_BLE_ENCRYPTED ? INSUFFICIENT_ENCRYPTION : 0;
+    return security_error(a->read_security, security);
 }
 
 static const uint8_t *attribute_type(const struct ss_ble_attribute *a, unsigned *length)
@@ -191,9 +196,9 @@ static void error_response(struct bt_gatts_result *r, unsigned op, unsigned hand
 }
 
 static void read_handle(const struct ss_ble_attribute *a, const uint8_t *ccc, unsigned mtu, unsigned op,
-                        unsigned handle, unsigned offset, struct bt_gatts_result *r)
+                        unsigned handle, unsigned offset, unsigned security, struct bt_gatts_result *r)
 {
-    unsigned error = read_error(a);
+    unsigned error = read_error(a, security);
     if (!error && a->kind == SS_BLE_VALUE && a->deferred) {
         r->action = BT_GATTS_READ_DEFERRED;
         r->handle = handle;
@@ -239,14 +244,14 @@ static void find_info(const struct ss_ble_attribute *attrs, unsigned start, unsi
 }
 
 static void find_value(const struct ss_ble_attribute *attrs, unsigned count, const uint8_t *ccc, unsigned start,
-                       unsigned end, unsigned mtu, const uint8_t *p, unsigned n, struct bt_gatts_result *r)
+                       unsigned end, unsigned mtu, const uint8_t *p, unsigned n, unsigned security, struct bt_gatts_result *r)
 {
     unsigned size = 1;
     for (unsigned h = start; h <= end && size + 4 <= mtu; ++h) {
         const struct ss_ble_attribute *a = &attrs[h - 1];
         unsigned type_length;
         const uint8_t *type = attribute_type(a, &type_length);
-        if (!uuid_equal(type, type_length, p + 5, 2) || read_error(a) || a->deferred)
+        if (!uuid_equal(type, type_length, p + 5, 2) || read_error(a, security) || a->deferred)
             continue;
         uint8_t temporary[19];
         unsigned length;
@@ -264,7 +269,7 @@ static void find_value(const struct ss_ble_attribute *attrs, unsigned count, con
 }
 
 static void read_range(const struct ss_ble_attribute *attrs, unsigned count, const uint8_t *ccc, unsigned start,
-                       unsigned end, unsigned mtu, const uint8_t *p, unsigned n, struct bt_gatts_result *r)
+                       unsigned end, unsigned mtu, const uint8_t *p, unsigned n, unsigned security, struct bt_gatts_result *r)
 {
     unsigned op = p[0], uuid_length = n - 5, header = op == ATT_READ_GROUP ? 4 : 2;
     if (op == ATT_READ_GROUP && !uuid_equal(p + 5, uuid_length, primary_uuid, 2)) {
@@ -280,7 +285,7 @@ static void read_range(const struct ss_ble_attribute *attrs, unsigned count, con
         const uint8_t *type = attribute_type(a, &type_length);
         if (!uuid_equal(type, type_length, p + 5, uuid_length))
             continue;
-        unsigned error = read_error(a);
+        unsigned error = read_error(a, security);
         if (error) {
             if (size == 2)
                 error_response(r, op, h, error);
@@ -313,7 +318,7 @@ static void read_range(const struct ss_ble_attribute *attrs, unsigned count, con
     }
 }
 
-static unsigned write_error(const struct ss_ble_attribute *a, const uint8_t *p, unsigned length)
+static unsigned write_error(const struct ss_ble_attribute *a, const uint8_t *p, unsigned length, unsigned security)
 {
     if (a->kind == SS_BLE_VALUE) {
         unsigned prop = p[0] == ATT_WRITE_COMMAND ? SS_BLE_PROP_WRITE_COMMAND : SS_BLE_PROP_WRITE;
@@ -322,10 +327,9 @@ static unsigned write_error(const struct ss_ble_attribute *a, const uint8_t *p, 
     } else if (a->kind != SS_BLE_CCC || p[0] == ATT_WRITE_COMMAND) {
         return WRITE_NOT_PERMITTED;
     }
-    if (a->write_security == SS_BLE_AUTHENTICATED)
-        return INSUFFICIENT_AUTHENTICATION;
-    if (a->write_security == SS_BLE_ENCRYPTED)
-        return INSUFFICIENT_ENCRYPTION;
+    unsigned error = security_error(a->write_security, security);
+    if (error)
+        return error;
     if (a->kind == SS_BLE_VALUE)
         return length > a->capacity ? INVALID_VALUE_LENGTH : 0;
     if (length != 2)
@@ -334,9 +338,9 @@ static unsigned write_error(const struct ss_ble_attribute *a, const uint8_t *p, 
 }
 
 static void write_value(const struct ss_ble_attribute *a, unsigned handle, const uint8_t *p,
-                        unsigned length, struct bt_gatts_result *r)
+                        unsigned length, unsigned security, struct bt_gatts_result *r)
 {
-    unsigned error = write_error(a, p, length);
+    unsigned error = write_error(a, p, length, security);
     if (error) {
         error_response(r, p[0], handle, error);
         return;
@@ -354,7 +358,7 @@ static void write_value(const struct ss_ble_attribute *a, unsigned handle, const
 }
 
 void bt_gatts_request(const struct ss_ble_attribute *attrs, unsigned count, const uint8_t *ccc,
-                      unsigned mtu, const uint8_t *p, size_t n, struct bt_gatts_result *r)
+                      unsigned mtu, unsigned security, const uint8_t *p, size_t n, struct bt_gatts_result *r)
 {
     r->action = BT_GATTS_REPLY;
     r->handle = r->offset = r->length = 0;
@@ -378,9 +382,9 @@ void bt_gatts_request(const struct ss_ble_attribute *attrs, unsigned count, cons
         } else if (!handle || handle > count) {
             error_response(r, op, handle, INVALID_HANDLE);
         } else if (op == ATT_READ || op == ATT_READ_BLOB) {
-            read_handle(&attrs[handle - 1], ccc, mtu, op, handle, n == 5 ? get16(p + 3) : 0, r);
+            read_handle(&attrs[handle - 1], ccc, mtu, op, handle, n == 5 ? get16(p + 3) : 0, security, r);
         } else {
-            write_value(&attrs[handle - 1], handle, p, (unsigned)n - 3, r);
+            write_value(&attrs[handle - 1], handle, p, (unsigned)n - 3, security, r);
         }
         return;
     case ATT_FIND_INFO:
@@ -401,9 +405,9 @@ void bt_gatts_request(const struct ss_ble_attribute *attrs, unsigned count, cons
         if (op == ATT_FIND_INFO)
             find_info(attrs, handle, end, mtu, r);
         else if (op == ATT_FIND_VALUE)
-            find_value(attrs, count, ccc, handle, end, mtu, p, (unsigned)n, r);
+            find_value(attrs, count, ccc, handle, end, mtu, p, (unsigned)n, security, r);
         else
-            read_range(attrs, count, ccc, handle, end, mtu, p, (unsigned)n, r);
+            read_range(attrs, count, ccc, handle, end, mtu, p, (unsigned)n, security, r);
         if (!r->length && r->action == BT_GATTS_REPLY)
             error_response(r, op, handle, ATTRIBUTE_NOT_FOUND);
         return;

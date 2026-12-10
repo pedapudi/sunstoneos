@@ -372,9 +372,10 @@ static void gatt_server(void)
     assert(!bt_gatts_validate(table, count));
     table[3].kind = SS_BLE_CCC;
     struct bt_gatts_result r;
+    unsigned security = SS_BLE_OPEN;
 #define SERVER(...) do { \
         const uint8_t pdu[] = {__VA_ARGS__}; \
-        bt_gatts_request(table, count, ccc, 23, pdu, sizeof(pdu), &r); \
+        bt_gatts_request(table, count, ccc, 23, security, pdu, sizeof(pdu), &r); \
     } while (0)
 #define EXPECT(...) do { \
         const uint8_t expected[] = {__VA_ARGS__}; \
@@ -408,6 +409,16 @@ static void gatt_server(void)
     EXPECT(0x01, 0x0c, 3, 0, 0x07);
     SERVER(0x0a, 9, 0);
     EXPECT(0x01, 0x0a, 9, 0, 0x0f);
+    security = SS_BLE_ENCRYPTED;
+    SERVER(0x0a, 9, 0);
+    assert(r.pdu[0] == 0x0b && r.length > 1);
+    table[8].read_security = SS_BLE_AUTHENTICATED;
+    SERVER(0x0a, 9, 0);
+    EXPECT(0x01, 0x0a, 9, 0, 0x05);
+    security = SS_BLE_AUTHENTICATED;
+    SERVER(0x0a, 9, 0);
+    assert(r.pdu[0] == 0x0b && r.length > 1);
+    security = SS_BLE_OPEN;
     SERVER(0x0a, 3);
     EXPECT(0x01, 0x0a, 0, 0, 0x04);
     SERVER(0x10, 1, 0, 9, 0, 0x03, 0x28);
