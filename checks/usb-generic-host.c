@@ -29,7 +29,7 @@ void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)b
 static struct ss_grant application_grant;
 const struct ss_grant *ss_grant(void){return &application_grant;}
 int ss_live(void){return 1;}
-static unsigned hid_large,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
+static unsigned hid_large,hid_error,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
 static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
@@ -196,6 +196,12 @@ static void generic_wire(void)
         if(!i&&hold_control&&e->kind==4)continue;
         if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
         if(i&&(hold_data||(fixture_class==1&&hid_reports)||(fixture_class==2&&bulk_sent&&e->direction)||(fixture_class==4&&frame_sent)))continue;
+        if(hid_error&&((i&&e->direction&&e->transfer_type==3&&in_errors)||
+           (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1))){
+            if(i)--in_errors;else --clear_errors;
+            uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
+            last_transfer[j][i]=e->pending_trb;event(32,e->pending_trb,i?4:6,i?e->length:8,e->number,d->slot);return;
+        }
         if((i&&e->direction&&e->transfer_type==2&&in_errors)||
            (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1)){
             if(i)--in_errors;else --clear_errors;
@@ -409,6 +415,8 @@ int main(int argc,char **argv)
     assert(alias==(void *)A733_USB_MEMORY_APP_START);
 #endif
     assert(argc==2);hid_large=!strcmp(argv[1],"hid-large");
+    hid_error=!strcmp(argv[1],"hid-error");
+    if(hid_error)in_errors=clear_errors=1;
     if(hid_large){
         make_extended_hid();
         struct sunstone_usb_hid state={0};
@@ -441,6 +449,7 @@ int main(int argc,char **argv)
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
     if(fixture_class==1){
         for(unsigned k=0;k<10000&&!inputs&&!n.failed;++k)poll();assert(inputs==1&&!n.failed);
+        if(hid_error)assert(!in_errors&&!clear_errors);
         puts("PASS generic TinyUSB HID enumeration, report parsing and IRQ completion");
     }else if(fixture_class==2){
         struct ss_usb_serial_buffer b;int got=0;

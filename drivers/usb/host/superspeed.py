@@ -105,8 +105,9 @@ bool a733_tinyusb_hid_receive(uint8_t daddr, uint8_t idx, uint8_t *buffer, uint1
 bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {""")
         s=replace(s,'    TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);',"""#if SUNSTONE_USB_HOST_GENERIC
     if(p_hid->input){
-      if(result==XFER_RESULT_SUCCESS)
-        tuh_hid_report_received_cb(daddr,idx,p_hid->input,(uint16_t)xferred_bytes);
+      // The owner rearms after terminal completion. Failed bytes are not input.
+      tuh_hid_report_received_cb(daddr,idx,p_hid->input,
+          result==XFER_RESULT_SUCCESS?(uint16_t)xferred_bytes:0);
       return true;
     }
 #endif

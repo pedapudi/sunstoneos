@@ -34,7 +34,7 @@ rollover reports also preserve state and return a separate result. Reports with
 different IDs retain independent held states. The decoder publishes the union,
 so releasing one report ID cannot release a key still held by another.
 Detachment releases every held key and button before publishing the detach
-event. The state contains no retained descriptor or report-buffer pointers.
+event. The decoder retains the parsed layout and owns its receive buffer.
 
 ## Report descriptors size decoder storage
 

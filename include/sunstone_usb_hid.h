@@ -20,7 +20,7 @@ typedef void (*sunstone_hid_emit)(void *,const struct sunstone_hid_event *);
 struct sunstone_hid_layout;
 /* Caller-owned, zero-initialized state; all operations run on one USB owner task.
  * emit copies the event before returning and must not reenter this interface.
- * The transport owns TinyUSB and DMA buffers; no pointer into a report survives.
+ * The decoder owns the parsed layout and a buffer for the transport to fill.
  */
 struct sunstone_usb_hid {
     uint64_t generation;
