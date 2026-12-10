@@ -26,7 +26,9 @@ static void bulk_dma(const char *which)
 #if SUNSTONE_USB_HOST_GENERIC
     assert(a733_xhci_open_interrupt(&x,1,0x83,16,4,now+1000000));
     UNTIL(x.devices[0].endpoints[3].configured);
-    assert(!a733_xhci_open_interrupt(&x,1,0x84,16,4,now+1000000));
+    assert(a733_xhci_open_interrupt(&x,1,0x84,16,4,now+1000000));
+    UNTIL(x.devices[0].endpoints[4].configured);
+    assert(x.devices[0].endpoints[4].bounce!=x.devices[0].endpoints[3].bounce);
 #endif
     uint8_t *pages[A733_XHCI_ISOCH_BUFFERS];uint64_t tokens[A733_XHCI_ISOCH_BUFFERS];unsigned cap;
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i){
@@ -140,21 +142,23 @@ static void six_records(void)
     assert(a733_xhci_mark_hub(&x,1)&&a733_xhci_hub_configure(&x,1,7,0,0)&&
            a733_xhci_open_interrupt(&x,1,0x81,1,12,now+1000000));
     UNTIL(x.devices[0].hub_configured);
-    /* A hub has at most seven ports in this core, so one hub binds seven children. */
+    /* This hub declares seven ports and can bind seven children. */
     for(unsigned j=1;j<A733_XHCI_DEVICES&&j<8;++j){
         assert(a733_xhci_bind_child(&x,1,j,3,now+1000000));
         UNTIL(x.devices[j].port_ready==3);enumerate(j+1);open_bulk(j+1);bulk_read(j+1,0x20+j);
-        for(unsigned k=0;k<j;++k)for(unsigned e=0;e<A733_XHCI_ENDPOINTS;++e){
-            assert(x.devices[j].endpoints[e].ring!=x.devices[k].endpoints[e].ring);
-            assert(x.devices[j].endpoints[e].bounce!=x.devices[k].endpoints[e].bounce);
-        }
+        for(unsigned k=0;k<j;++k)
+            for(unsigned e=0;e<a733_xhci_endpoint_count(&x.devices[j]);++e)
+                for(unsigned f=0;f<a733_xhci_endpoint_count(&x.devices[k]);++f){
+                    assert(x.devices[j].endpoints[e].ring!=x.devices[k].endpoints[f].ring);
+                    assert(x.devices[j].endpoints[e].bounce!=x.devices[k].endpoints[f].bounce);
+                }
     }
     assert(!a733_xhci_bind_child(&x,1,8,3,now+1000000));
     /* Every record's pages are distinct, aligned and inside the parent lease. */
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
         const struct a733_xhci_device *d=&x.devices[j];
         assert(d->input>=(uint8_t *)x.extent.cpu&&d->device+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES&&d->device==d->input+4096);
-        for(unsigned e=0;e<A733_XHCI_ENDPOINTS;++e){
+        for(unsigned e=0;e<a733_xhci_endpoint_count(d);++e){
             const struct a733_xhci_endpoint *p=&d->endpoints[e];
             assert(!((uintptr_t)p->ring&4095)&&p->bounce+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES);
             assert((uint8_t *)p->ring+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES);

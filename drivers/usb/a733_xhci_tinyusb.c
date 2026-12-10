@@ -1378,7 +1378,7 @@ static void transport_retire(void)
 
 /* Cancels wait for the host step, after TinyUSB has drained its events, so a control request is never between
  * stages when the core sees it. One transfer per endpoint is outstanding, so one cancel per endpoint bounds the list. */
-#define TRANSPORT_CANCELS (A733_XHCI_DEVICES*A733_XHCI_ENDPOINTS)
+#define TRANSPORT_CANCELS A733_XHCI_DMA_ENDPOINTS
 static struct { unsigned used,address,endpoint; } transport_cancels[TRANSPORT_CANCELS];
 static int transport_cancel(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep)
 {
@@ -1420,7 +1420,7 @@ static void transport_cancels_run(void)
  * clear means the device refuses it; the caller then gets the error. A cancel or abort ends the recovery and the
  * caller's transfer; a disconnect ends both with the device. */
 enum { HALT_IDLE,HALT_CLEAR_DUE,HALT_CLEARING,HALT_REARM_DUE,HALT_REARMED };
-#define HALT_RECORDS (A733_XHCI_DEVICES*A733_XHCI_ENDPOINTS)
+#define HALT_RECORDS A733_XHCI_DMA_ENDPOINTS
 #define HALT_RETRY_MAX_MS 1000u
 static struct halt_record {
     unsigned used,state,address,endpoint,direct,bytes,moved,retry_ms;

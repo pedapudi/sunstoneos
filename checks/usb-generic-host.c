@@ -192,7 +192,7 @@ static void generic_wire(void)
                   d->endpoints[1].number,d->slot);return;
         }
     }
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
+    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x->devices[j]);++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
         /* A doorbell restarts a Stopped endpoint (xHCI 1.2 section 4.6.9): a new TD after a cancel. Nothing else does,
          * so a teardown's Stop holds until its completion is consumed. */
@@ -221,7 +221,7 @@ static void generic_wire(void)
             /* CLEAR_FEATURE(ENDPOINT_HALT) reaches the device only once the host has reset its endpoint. */
             assert(!d->setup[2]&&!d->setup[3]&&!d->setup[5]&&!d->setup[6]&&!d->setup[7]);
             clear_endpoint=d->setup[4];++clear_halts;
-            for(unsigned k=1;k<A733_XHCI_ENDPOINTS;++k)if(d->endpoints[k].address==clear_endpoint)
+            for(unsigned k=1;k<a733_xhci_endpoint_count(d);++k)if(d->endpoints[k].address==clear_endpoint)
                 assert((get32(d->device+d->endpoints[k].number*x->context_bytes)&7)==3);
         }
         last_transfer[j][i]=e->pending_trb;++transfers;unsigned actual=e->length;
@@ -275,7 +275,7 @@ static void serial_step(void){poll();os_usb_serial_native_poll();os_usb_service_
 /* The serial device's bulk IN TD on the ring, or 0. */
 static uint64_t serial_in_trb(void)
 {
-    for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i){const struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
+    for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i){const struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
         if(e->direction&&e->transfer_type==2&&e->pending==2)return e->pending_trb;}
     return 0;
 }
@@ -482,7 +482,7 @@ int main(int argc,char **argv)
         assert(ss_usb_serial_write(1,b.data,b.bytes)==1);
         if(direct_write){
             assert(!gate_held);unsigned on_ring=0;
-            for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i){struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
+            for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i){struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
                 if(e->address==1&&e->pending==2)on_ring=1;}
             assert(on_ring); /* No dispatch or owner poll between caller and doorbell. */
         }

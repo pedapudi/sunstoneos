@@ -23,7 +23,7 @@
  * most 127, the addresses of a USB bus; init also honours the controller's
  * MaxSlots) and SUNSTONE_USB_HOST_ENDPOINTS (EP0 included, at most 31). Each
  * record owns a context pair and, per endpoint, a ring page and a bounce page. */
-#define A733_XHCI_ENDPOINTS SUNSTONE_USB_HOST_ENDPOINTS
+#define A733_XHCI_ENDPOINTS 31u /* xHCI 1.2 section 6.2.2: context indices 1 to 31. */
 #define A733_XHCI_PAGE 4096u
 #define A733_XHCI_CONTEXT_PAGES 2u
 #define A733_XHCI_DEVICE_BYTES A733_USB_RECORD_BYTES
@@ -39,7 +39,8 @@
 #define A733_XHCI_TAIL_BASE A733_USB_TAIL_BASE
 #define A733_XHCI_DEVICES SUNSTONE_USB_HOST_DEVICES
 _Static_assert(A733_XHCI_DEVICE_BASE<=A733_XHCI_DATA_OFFSET&&A733_XHCI_TAIL_BASE<=A733_XHCI_MEMORY_BYTES,"control pages precede the data pool");
-#define A733_XHCI_DMA_ENDPOINTS (A733_XHCI_DEVICES*A733_XHCI_ENDPOINTS)
+#define A733_XHCI_DMA_ENDPOINTS (A733_XHCI_DEVICES*SUNSTONE_USB_HOST_ENDPOINTS)
+#define A733_XHCI_DMA_SHARED (A733_XHCI_DMA_ENDPOINTS-A733_XHCI_DEVICES)
 #define A733_XHCI_ISOCH_PACKET 4096u /* Page stride; service payload <=3072. */
 #define A733_XHCI_ISOCH_BUFFERS (A733_XHCI_DATA_BYTES/A733_XHCI_ISOCH_PACKET)
 #else
@@ -80,6 +81,7 @@ struct a733_xhci_endpoint {
     uint8_t *bounce,*caller;
     uint64_t ring_pa,bounce_pa,pending_trb,deadline;
     unsigned number,address,packet,index,cycle,opened,configured,pending;
+    unsigned dma_pair; /* Shared ring and bounce page index plus one. */
     unsigned dma_active,dma_offset,dma_shared;
     unsigned kind,direction,length,aborted,transfer_type,interval,burst; /* pending:0 idle,1 queued,2 on ring,3 reset recovery,4 dequeue recovery,5 halted, recovery queued behind another endpoint's,6 isochronous TDs on ring,7 awaiting bulk clear,8 stop idle bulk,9 configure idle bulk,10 cancel: Stop Endpoint due,11 cancel: Stop Endpoint issued. */
     /* A recovery's caller result: cancel set by a733_xhci_cancel (result 3, with cancel_bytes sent for OUT), error the
@@ -106,8 +108,21 @@ struct a733_xhci_device {
     unsigned halts,halt_code,halt_endpoint,halt_state;
     unsigned detach,stopping; /* detach:1 stopping endpoints,2 disabling slot; stopping:endpoint index+1. */
     uint8_t setup[8];
+#if SUNSTONE_USB_HOST_GENERIC
+    struct a733_xhci_endpoint ep0,*endpoints;
+    unsigned endpoint_count,endpoint_capacity;
+#else
     struct a733_xhci_endpoint endpoints[A733_XHCI_ENDPOINTS];
+#endif
 };
+static inline unsigned a733_xhci_endpoint_count(const struct a733_xhci_device *d)
+{
+#if SUNSTONE_USB_HOST_GENERIC
+    return d->endpoint_count;
+#else
+    (void)d;return A733_XHCI_ENDPOINTS;
+#endif
+}
 /* One isochronous IN stream per controller. Entries head..head+count-1
  * (modulo A733_XHCI_ISOCH_TDS) are in TD order; the first done entries have
  * completed and the rest are on the ring. buffer[i] selects a shared NC page.
@@ -162,6 +177,9 @@ struct a733_xhci {
     uint64_t reset_deadline,stop_deadline,halt_deadline;
     unsigned stop_phase; /* Private return state; the startup phase remains provenance. */
     struct a733_xhci_device devices[A733_XHCI_DEVICES];
+#if SUNSTONE_USB_HOST_GENERIC
+    uint64_t dma_pairs[(A733_XHCI_DMA_SHARED+63u)/64u];
+#endif
     struct a733_xhci_isoch isoch;
 };
 
