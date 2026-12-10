@@ -29,10 +29,6 @@ void heap_test_init(void);
 
 extern void *_sbrk(ptrdiff_t change);
 extern size_t runtime_heap_peak(void);
-/* The C library is not linked into the virtual board; sbrk reaches its reentrancy structure through this pointer. */
-static struct _reent test_reent;
-struct _reent *_impure_ptr = &test_reent;
-
 #define TAG_OK UINT64_C(0x48454150204f4b)       /* "HEAP OK" */
 #define TAG_BAD UINT64_C(0x48454150204241)      /* "HEAP BA" */
 #define MIB (1u << 20)
@@ -102,9 +98,12 @@ void heap_test_init(void)
 void heap_test_main(const struct ss_grant *grant)
 {
     const uint64_t mode = ((const uint64_t *)grant->regions[HEAP_TEST_REGION_INPUT].base)[0];
-    uint8_t *const linked = _sbrk(0);                        /* the linked heap's start: nothing has grown it */
-    if (mode == 0 && (char *)linked != __heap_start) ss_fail(0xe0c);
-    uint8_t *const base = _sbrk(MIB);                        /* more than the linked heap holds: a block of the ledger */
+    uint8_t *const linked = _sbrk(0);
+    /* Consume the remaining linked heap so the first MiB must come from the
+     * ledger, regardless of how much memory the boot's constructors took. */
+    if ((char *)linked < __heap_start || (char *)linked > __heap_end ||
+        _sbrk(__heap_end - (char *)linked) != linked) ss_fail(0xe0c);
+    uint8_t *const base = _sbrk(MIB);
     if (base == (uint8_t *)-1 || (char *)base < __heap_end) ss_fail(0xe01);
     heap_base = base;
     if (mode == 1) {
@@ -157,7 +156,7 @@ void heap_test_main(const struct ss_grant *grant)
     for (size_t i = 0; i < 2 * MIB / 8; i += 4096) fold |= c[i];
     if (fold) finish(TAG_BAD, 7, fold, 0, 0);
     /* More memory than the machine has: refused with ENOMEM. */
-    test_reent._errno = 0;
+    _REENT->_errno = 0;
     if (_sbrk((ptrdiff_t)(INT64_C(1) << 40)) != (void *)-1) finish(TAG_BAD, 9, 0, 0, 0);
-    finish(TAG_OK, (uintptr_t)base, runtime_heap_peak(), (uint64_t)test_reent._errno, (uintptr_t)linked);
+    finish(TAG_OK, (uintptr_t)base, runtime_heap_peak(), (uint64_t)_REENT->_errno, (uintptr_t)linked);
 }

@@ -125,8 +125,3 @@ const struct os_sd_hw *os_sd_open_owner(void)
                            owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed, release_write_region};
     return &hw;
 }
-
-/* The boot-time CPU observation snapshot is not published on this board, as in the first board runs of the A76 return image
- * (the call returned 0 for core 6): the application then takes its C SHA-256 path. */
-#include "sunstone_app.h"
-int ss_cpu_observations(unsigned core, struct ss_cpu_observation *out) { (void)core; (void)out; return 0; }

@@ -3,7 +3,7 @@
 
 The image is the OS as it is built for the A733 (apps/os, apps/board, the
 thermal, power-domain, clock-lease and rail-lease drivers, the precise-wait
-runtime and a real application) on the FreeRTOS SMP port, with a virtual board
+runtime, the system registry, SMP newlib and a real application) on the FreeRTOS SMP port, with a virtual board
 under platform/qemu-os in place of the A733 hardware. The board description
 supplies the sealed session and launch contract that the stage-2 loader seals,
 a model of the thermal sensors with scripted temperatures and timing, the PMIC
@@ -82,7 +82,9 @@ DEFINES = ['-DSUNSTONE_A733_OS=1', '-DSUNSTONE_A733_SMP_DIAGNOSTIC=1', '-DSUNSTO
            '-DSUNSTONE_BOARD_SUPERVISED=1', '-DSUNSTONE_BOARD_USB2_DUAL=1', '-DSUNSTONE_TASK_DEADLINES=1',
            '-DSUNSTONE_A733_IRQ_TABLE=1', '-DSUNSTONE_CRUMBS=1', '-DSUNSTONE_DEADLINE_IMAGE_SLOTS=1',
            # The patched tasks.c gives each core's current-task entry a cache line (include/sunstone_current_tcb.h).
-           '-DportCURRENT_TCB_SHIFT=6']
+           '-DportCURRENT_TCB_SHIFT=6', '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_SYSINFO_LOG=1',
+           '-DSUNSTONE_SYSINFO_ACCOUNT=1', '-DSUNSTONE_SYSINFO_NET=1',
+           '-DSUNSTONE_NEWLIB=1', '-DSUNSTONE_SMP_NEWLIB=1', '-D__DYNAMIC_REENT__=1']
 CFLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-mgeneral-regs-only', '-ffreestanding',
           '-fno-builtin', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
           '-ffunction-sections', '-fdata-sections', '-O2', '-g', '-Wall', '-Wextra', '-include', 'stdint.h']
@@ -117,11 +119,10 @@ EXCLUDED = [
     (r'^apps/os/(irq|supervisor-wait|npu-observe)\.c$|^apps/board/audio\.c$',
      'A733-only paths that platform/qemu-os/platform.c, board.c or absent.c supply'),
     (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
-     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/(cpu_topology_app|memory_unaligned)\.c$',
+     r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/memory_unaligned\.c$',
      'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
     (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
-    (r'^runtime/(newlib|newlib_smp|newlib_syscalls_smp)\.c$|^runtime/(cxx_terminate|new_delete)\.cc$',
-     'the C and C++ libraries: the virtual board links none (snprintf.c); a case adds runtime/newlib.c itself'),
+    (r'^runtime/(cxx_terminate|new_delete)\.cc$', 'the virtual board links C applications and uses the OS SMP C library'),
 ]
 # Sources the virtual board links that the image does not: apps/board/main.c, which the image links patched as
 # os-image/main.c, and the GPU call stub.
@@ -181,7 +182,7 @@ def qemu_sources(work):
 QUOTE_A733 = {'drivers/gpu/a733_gpu_resources_native.c', 'drivers/i2c/a733_i2c.c'}
 # The virtual board.
 BOARD_SOURCES = ['platform/qemu-os/start.S', 'platform/qemu-os/platform.c', 'platform/qemu-os/board.c', 'platform/qemu-os/lifetime.c',
-                 'platform/qemu-os/mmio.c', 'platform/qemu-os/absent.c', 'platform/qemu-os/snprintf.c']
+                 'platform/qemu-os/mmio.c', 'platform/qemu-os/absent.c']
 
 
 # The session options of each linked image's application (Image.application), which session_for reads.
@@ -256,10 +257,10 @@ class Image:
         first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include']
         return ['-I' + str(p) for p in (
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
-            ROOT / 'platform/a733-smp-cached', ROOT / 'include', ROOT / 'runtime/include',
-            self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include',
+            ROOT / 'platform/a733-smp-cached', ROOT / 'include',
+            self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include', ROOT / 'network',
             rsn / 'src', rsn / 'src/utils')] + [
-            '-isystem', str(next((CACHE / 'host').glob('arm-gnu-toolchain-*/aarch64-none-elf/include')))]
+            '-isystem', str(self.libc.parent.parent / 'include')]
 
     def compile_all(self, units, generated):
         self.work.mkdir(parents=True, exist_ok=True)
@@ -308,11 +309,16 @@ class Image:
         tables = ('-DSUNSTONE_APPLICATION_NAME="%s"' % name, '-DSUNSTONE_APPLICATION_ENTRY=%s' % cname)
         return generated, units, '--wrap=%s_main' % cname, session, tables
 
-    def build(self, application, services_source=None, define=(), cache=None, wraps=()):
+    def build(self, application, services_source=None, define=(), cache=None, wraps=(), linker=None):
         """Link the image; returns the ELF path."""
         generated, app_units, wrap, session, tables = application
         k = self.prepare_kernel()
-        sources = qemu_sources(self.work.parent / 'os-image-sources')
+        configuration = self.work.parent / 'os-image-sources'
+        sources = qemu_sources(configuration)
+        link = shlex.split((configuration / 'build/CMakeFiles' / (IMAGE_TARGET + '.dir') / 'link.txt').read_text())
+        self.libc = next(Path(arg) for arg in link if arg.endswith('/libc.a'))
+        libgcc = next(Path(arg) for arg in link if arg.endswith('/libgcc.a'))
+        heap = next(arg.split('=')[-1] for arg in link if '--defsym=__runtime_heap_size=' in arg)
         units = [(ROOT / s, ('-iquote', str(ROOT / 'platform/a733')) if s in QUOTE_A733 else
                   tables if s == 'apps/os/image-tables.c' else ())
                  for s in sources + BOARD_SOURCES + [e for e in self.extra_sources if e not in sources]]
@@ -335,8 +341,9 @@ class Image:
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
-                    '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
-                    '-o', elf, *objects], self.log)
+                    '-T', linker or ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
+                    '--wrap=_impure_ptr', '--defsym=__runtime_heap_size=' + heap,
+                    '-o', elf, *objects, self.libc, libgcc], self.log)
         assert done.returncode == 0, 'link failed:\n' + done.stderr
         SESSIONS[elf] = session
         return elf
@@ -676,7 +683,7 @@ def main():
         application = image.application('el0-abort', ['checks/qemu-os/el0-abort-main.c'])
         return image.build(application)
 
-    def build_thread_local(name, keep_pointer=True):
+    def build_thread_local(name, keep_pointer=True, phase=32, zero_only=False):
         """The thread-local application. Without keep_pointer, the port's context restore
         leaves TPIDR_EL0 as it was (the negative control)."""
         class Unrestored(Image):
@@ -688,9 +695,17 @@ def main():
                 assert text.count(restore) == 1, 'the port no longer restores TPIDR_EL0 in one place'
                 port.write_text(text.replace(restore, ''))
                 return k
-        image = (Image if keep_pointer else Unrestored)(out / name)
+        image_type = Image if keep_pointer else Unrestored
+        image = image_type(out / name, extra_defines=['-DQEMU_TLS_ZERO_ONLY=1'] if zero_only else [])
+        # Exercise legal first-byte offsets of the fixture's 64-byte-aligned
+        # PT_TLS independently of the sizes of the kernel and libc data.
+        image.work.mkdir(parents=True, exist_ok=True)
+        linker = image.work / 'tls.ld'
+        text = (ROOT / 'platform/qemu-os/link.ld').read_text()
+        assert text.count('.tdata :') == 1
+        linker.write_text(text.replace('.tdata :', f'.tdata (ALIGN(., 64) + {phase}) :'))
         application = image.application('thread-local', ['checks/qemu-os/thread-local-main.c'])
-        return image.build(application)
+        return image.build(application, linker=linker)
 
     def build_large(name, large):
         """An application whose session lists large regions, on the board with 4 GiB of RAM and the upper map."""
@@ -755,13 +770,13 @@ def main():
     def build_heap(name):
         """An application whose heap grows beyond the linked 4096 bytes, so that the ledger serves it (step 1 of
         docs/designs/application-memory-layout.md). The C library's sbrk is linked in; its allocator is not."""
-        image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'], extra_sources=['runtime/newlib.c'])
+        image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'])
         application = image.application('heap-test', ['checks/qemu-os/heap-main.c'])
         return image.build(application)
 
     def build_heap_ctor(name):
         """The heap application whose static constructor takes a block from sbrk before the main task runs."""
-        image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1', '-DSUNSTONE_NEWLIB=1'], extra_sources=['runtime/newlib.c'])
+        image = Image(out / name, extra_defines=['-DQEMU_OS_UPPER=1'])
         application = image.application('heap-test', ['checks/qemu-os/heap-ctor-main.c'])
         return image.build(application)
 
@@ -812,6 +827,8 @@ def main():
         latency_direct_elf = pool.submit(build_latency_direct)
         el0_elf = pool.submit(build_el0_abort)
         tls_elf = pool.submit(build_thread_local, 'build-thread-local')
+        tls_aligned = pool.submit(build_thread_local, 'build-thread-local-aligned', phase=0)
+        tls_zero = pool.submit(build_thread_local, 'build-thread-local-zero', phase=8, zero_only=True)
         tls_unrestored_elf = pool.submit(build_thread_local, 'build-thread-local-unrestored', False)
         facts_elf = pool.submit(build_facts)
         large_elf = pool.submit(build_large, 'build-large', large_region(LARGE_FILE, LARGE_DIGEST))
@@ -1015,15 +1032,24 @@ def main():
     # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
     # interrupt and every delay of the peer; each keeps its own block and thread pointer. The image's thread-local
     # template is the PT_TLS segment that the port's linker script lays out.
-    c = run_case('thread-local', tls_elf, scenario(usb_ready_ms=usb_delay_ms))
-    c.clean()
-    c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
-    tls_failures, tls_rounds, main_pointer, peer_pointer = struct.unpack('<4Q', bytes.fromhex(c.finished['result'])[:32])
-    c.require(tls_failures == 0 and tls_rounds == 200, 'thread-local failures %d in %d rounds' % (tls_failures, tls_rounds))
-    c.require(main_pointer != peer_pointer, 'the two tasks share the thread pointer %#x' % main_pointer)
-    segment = [p for p in host.ELFFile(open(tls_elf, 'rb')).iter_segments() if p['p_type'] == 'PT_TLS']
-    c.require(len(segment) == 1 and segment[0]['p_align'] == 64 and segment[0]['p_filesz'] >= 8,
-              'the image has no PT_TLS segment of the application\'s alignment: %s' % [dict(p.header) for p in segment])
+    tls_cases = [('thread-local', tls_elf, 32), ('thread-local-aligned', tls_aligned.result(), 0),
+                 ('thread-local-zero', tls_zero.result(), 0)]
+    for name, elf, phase in tls_cases:
+        c = run_case(name, elf, scenario(usb_ready_ms=usb_delay_ms))
+        c.clean()
+        c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
+        failures, rounds, main, peer, first = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
+        c.require(failures == 0 and rounds == 200, 'thread-local failures %d in %d rounds' % (failures, rounds))
+        c.require(main and peer and main != peer and not ((main | peer) & 63), 'task thread pointers %#x %#x' % (main, peer))
+        with open(elf, 'rb') as stream:
+            image = host.ELFFile(stream)
+            tls = next(p for p in image.iter_segments() if p['p_type'] == 'PT_TLS')
+            value = image.get_section_by_name('.symtab').get_symbol_by_name('value')[0]
+            expected = 16 + (tls['p_vaddr'] - 16) % tls['p_align'] + value['st_value']
+            c.require(tls['p_align'] == 64 and tls['p_vaddr'] % 64 == phase and first - main == expected,
+                      'PT_TLS first byte %#x, symbol offset %d, observed TP offset %d' %
+                      (tls['p_vaddr'], value['st_value'], first - main))
+            c.require((tls['p_filesz'] == 0) == (name == 'thread-local-zero'), 'unexpected TLS initializer size')
     # Negative control: a restore that leaves TPIDR_EL0 unchanged lets a task use another task's block, or a thread
     # pointer of 0, and the application must not finish clean.
     c = run_case('thread-local-unrestored', tls_unrestored_elf, scenario(usb_ready_ms=usb_delay_ms))
@@ -1168,7 +1194,7 @@ def main():
     c.require(c.main is None and not lines(c.output, 'LARGE-ADMITTED'), 'the application started although the ledger refused its regions')
     c.require(c.failure is not None, 'the refusal left no failure record')
 
-    # The heap beyond the linked 4096 bytes grows from the ledger (step 1 of docs/designs/application-memory-layout.md). The
+    # The heap beyond the image's startup reservation grows from the ledger (step 1 of docs/designs/application-memory-layout.md). The
     # memory the ledger hands out may hold a pattern from an earlier owner; the heap must reach the application zeroed.
     stale = bytes([0xa5]) * (8 << 20)
     stale_at = [(0x50000000, stale), (0x50800000, stale), (0x51000000, stale)]
@@ -1210,7 +1236,7 @@ def main():
     c = run_case('heap-constructor-allocates', heap_ctor.result(), scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', stale_at)
     c.clean()
     tag, block, dirty, own, peak, linked = struct.unpack('<6Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x4354524f48454150 and block == linked and dirty == 0 and own == linked + 1024 and peak == 2048,
+    c.require(tag == 0x4354524f48454150 and linked <= block and dirty == 0 and own >= block + 1024 and peak == own + 1024 - linked,
               'constructor result tag %#x block %#x dirty %d main block %#x peak %d linked heap %#x' % (tag, block, dirty, own, peak, linked))
     # Memory that ss_memory_acquire takes above the 48 MiB window lies in level-1 slot 1 and is mapped for its application alone.
     c = run_case('memory-in-slot-1', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G')

@@ -363,6 +363,10 @@ void kernel_main(void)
     put(&l, " epoch="); put_dec(&l, c.epoch); put(&l, " workload="); put_dec(&l, board_session_snapshot()->workload);
     put(&l, " t_us="); put_dec(&l, now_us());
     flush(&l);
+    /* This board creates its monitor before the production board's tasks.
+     * Admission of the first TCB already allocates its observation record. */
+    extern void runtime_smp_init(void);
+    runtime_smp_init();
     configASSERT(xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, monitor_stack,
         &monitor_task, 1u << 1));
     a733_smp_diagnostic_start();

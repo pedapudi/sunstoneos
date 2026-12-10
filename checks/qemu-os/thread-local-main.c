@@ -20,7 +20,11 @@
 void thread_local_main(const struct ss_grant *grant);
 void thread_local_init(void);
 
+#ifdef QEMU_TLS_ZERO_ONLY
+#define INITIAL UINT64_C(0)
+#else
 #define INITIAL UINT64_C(0x5453544c494e4954)
+#endif
 #define ROUNDS 200u
 #define BLOCK_BYTES 192u
 
@@ -99,6 +103,6 @@ void thread_local_main(const struct ss_grant *grant)
     if (!holds(0xa1)) ++failures;
     const uintptr_t stack = (uintptr_t)peer_stack;
     if (peer_pointer < stack || peer_pointer >= stack + sizeof(peer_stack)) ++failures;
-    const uint64_t result[4] = {failures, peer_rounds, thread_pointer(), peer_pointer};
+    const uint64_t result[] = {failures, peer_rounds, thread_pointer(), peer_pointer, (uintptr_t)&value};
     ss_finish(result, sizeof(result));
 }
