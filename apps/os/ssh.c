@@ -10,6 +10,7 @@
 #include "a733_smp_placement.h"
 #include "sockring.h"
 #ifdef SUNSTONE_SSH_PROFILE
+#include "a733_counter_time.h"
 #include "boot.h"
 #endif
 #include "ssh.h"
@@ -369,21 +370,20 @@ static char *put_u64(char *p,uint64_t v)
     while(n)*p++=d[--n];
     return p;
 }
-static uint64_t ticks_us(uint64_t t){return t/(A733_SMP_COUNTER_HZ/1000000u);}
 static int stats_cmd(struct ssh_cmd *cmd)
 {
     static const char *const names[ST_STAGES]={"input","poll","copy","wait-input","wait-room"};
     const struct conn_stats *st=&ssh.last;
     char text[640],*p=text;
-    p=put_text(p,"us ");p=put_u64(p,ticks_us(st->last-st->first));
+    p=put_text(p,"us ");p=put_u64(p,a733_counter_time_us(st->last-st->first));
     p=put_text(p," bytes-in ");p=put_u64(p,st->in_bytes);p=put_text(p," bytes-out ");p=put_u64(p,st->out_bytes);
     p=put_text(p," packets-in ");p=put_u64(p,st->packets_in);p=put_text(p," packets-out ");p=put_u64(p,st->packets_out);
     p=put_text(p," passes ");p=put_u64(p,st->passes);p=put_text(p,"\n");
     for(unsigned i=0;i<ST_STAGES;++i){
-        p=put_text(p,names[i]);p=put_text(p," us ");p=put_u64(p,ticks_us(st->ticks[i]));
+        p=put_text(p,names[i]);p=put_text(p," us ");p=put_u64(p,a733_counter_time_us(st->ticks[i]));
         if(i>=ST_WAIT_INPUT){
             p=put_text(p," waits ");p=put_u64(p,st->waits[i]);p=put_text(p," over-10ms ");p=put_u64(p,st->long_waits[i]);
-            p=put_text(p," longest-us ");p=put_u64(p,ticks_us(st->longest[i]));
+            p=put_text(p," longest-us ");p=put_u64(p,a733_counter_time_us(st->longest[i]));
         }
         p=put_text(p,"\n");
     }

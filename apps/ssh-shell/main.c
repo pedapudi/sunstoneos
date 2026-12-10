@@ -13,6 +13,7 @@
  * SFTP and the shell's file commands: the session's first input is then the card's write bounds, which it enables
  * (ss_storage_enable) before ss_ssh_serve, and authorized_keys is the second. After the serve stage it stops the service,
  * which unmounts the volume, and closes the card. */
+#include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
 #ifdef SSH_SHELL_FILES
@@ -144,7 +145,7 @@ void ssh_shell_main(const struct ss_grant *grant)
         if (ss_live() < 0) ss_fail(1);
         ss_progress();
         ss_radio_status(&status);
-        if (ss_counter_ticks() / 24 >= until) ss_fail(2);
+        if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
         if (status.done) break;
         ss_wait_until(until);
     }
