@@ -13,6 +13,7 @@
 #include "task.h"
 #include "event_groups.h"
 #include "sd_hw.h"
+#include "sd-file-region.h"
 #include "quiesce.h"
 #include "cpu-return.h"
 #include "os_space.h"
@@ -33,7 +34,7 @@
 #include "sunstone_notify.h"
 #define WAIT_INDEX SS_NOTIFY_REQUEST_WAIT   /* notification index a caller sleeps on; index 0 is the owner's */
 
-enum kind { K_READ, K_ASYNC_READ, K_WRITE, K_ENABLE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE };
+enum kind { K_READ, K_ASYNC_READ, K_WRITE, K_ENABLE, K_UNIT, K_REGION, K_CLOSE, K_TRANSACTION, K_CLASSIFIED_WRITE, K_WRITE_RANGE, K_RELEASE_REGION };
 struct request {
     enum kind kind;
     uint64_t sector;
@@ -234,6 +235,9 @@ static void serve(struct request *r)
         break;
     case K_UNIT: ok = hw->allocation_unit(&r->value); break;
     case K_REGION: ok = hw->set_write_region(r->buffer, r->bytes); break;
+    case K_RELEASE_REGION:
+        ok = !transaction.active && !transaction.failed && hw->release_write_region(r->buffer, r->bytes);
+        break;
     case K_CLOSE:
         if(writes_enabled&&(atomic_load_explicit(&retirement,memory_order_acquire)&255u))break;
         hw->close();ok=hw->closed&&hw->closed();
@@ -391,6 +395,7 @@ static uint64_t request_bound_us(const struct request *r)
         [K_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},     [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},
         [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US, OS_SD_BOUND_BACKUP_FIRST_US},
         [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0, 0},       [K_REGION] = {OS_SD_BOUND_STEP_US, 0, 0},
+        [K_RELEASE_REGION] = {OS_SD_BOUND_STEP_US, 0, 0},
         [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0, 0}, [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0, 0},
         [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_RANGE_US, OS_SD_BOUND_WRITE_SECTOR_US, 0},   /* a piece's bound and a progress path, then a progress path's share for each sector of the run (count) */
     };
@@ -613,6 +618,16 @@ static int writer_device(struct fwr_device *d)
                              .au_sectors = unit_sectors, .max_write_sectors = OS_SD_WRITE_PIECE_SECTORS,
                              .transaction=writer_transaction,.write_classified=writer_classified};
     return 1;
+}
+
+int os_sd_file_writable(void)
+{
+    return !!(atomic_load_explicit(&retirement, memory_order_acquire) >> 32);
+}
+int os_sd_release_file_region(void *base, size_t bytes)
+{
+    struct request r = { .kind = K_RELEASE_REGION, .buffer = base, .bytes = bytes };
+    return post(&writer_slot, &r, 1);
 }
 
 /* --- the application kit (include/sunstone_storage.h) ------------------------------------------------------------------- */
