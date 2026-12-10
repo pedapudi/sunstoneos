@@ -74,7 +74,9 @@ CASES = {1: 'grid replay, exact sums', 2: 'grid replay, pattern sums', 3: 'grid 
          74: 'failure return preserves lost queue ownership',
          75: 'failure return preserves a producer transport lock',
          77: 'caller-declared nine retained records span multiple payload pages',
-         78: 'caller declaration exceeding the retained payload aperture'}
+         78: 'caller declaration exceeding the retained payload aperture',
+         79: 'two independent raw contexts use one power lifetime and cleanly release their objects',
+         80: 'a secondary hang resets both rings, preserves the primary and retires the failed context'}
 COUNTED = ('aarch64_device_translate', 'aarch64_device_cache', 'vTaskEnterCritical', 'vTaskEnterCriticalFromISR',
            'xQueueGenericSend', 'xQueueReceive', 'xQueueGenericSendFromISR', 'gicv3_spi_mask', 'gicv3_spi_rearm',
            'advance', 'external', 'now', 'gpu_queue_submit', 'gpu_queue_wait', 'kick',
@@ -257,7 +259,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--fixture', type=Path, help='External generic tensor/job JSON; default is an eight-job synthetic grid')
-    parser.add_argument('--cases', nargs='*', type=int, choices=sorted(CASES), default=[*range(1, 25), 77, 78])
+    parser.add_argument('--cases', nargs='*', type=int, choices=sorted(CASES), default=[*range(1, 25), 77, 78, 79, 80])
     parser.add_argument('--trace', nargs='*', type=int, default=[], help='cases to run instrumented')
     parser.add_argument('--latency', action='store_true', help='Enable latency hooks and check client receipt samples')
     parser.add_argument('--timing', action='store_true', help='compile optional GPU IRQ counter capture')
@@ -300,7 +302,7 @@ def main():
     extra = ' '.join('"%s"' % (ROOT / p) for p in (
         'checks/gpu-queue.c', 'platform/a733/gpu_memory.c', 'platform/a733/gpu_reserved.c',
         'platform/a733/gpu_queue.c', 'kernel/umem/umem.c', 'drivers/gpu/pvr_compute_queue.c',
-        'drivers/gpu/gpu_queue.c', 'runtime/gpu_call.S', 'drivers/gpu/gicv3_spi.c'))
+        'drivers/gpu/gpu_queue.c', 'drivers/gpu/pvr_fw_heap.c', 'runtime/gpu_call.S', 'drivers/gpu/gicv3_spi.c'))
     if performance:
         extra += ' \"%s\"' % (ROOT / 'drivers/gpu/pvr_gpu_clock.c')
     if args.latency:

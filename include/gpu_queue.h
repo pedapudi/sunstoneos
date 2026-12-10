@@ -228,10 +228,17 @@ struct gpu_queue_record {
 };
 GPU_QUEUE_STATIC_ASSERT(sizeof(struct gpu_queue_record) == 16, "completion record");
 
-/* Once per boot, by the owner task. Waits at most wait_ticks for the device to open and the
- * context to become ready. If supplied, info receives one entry per lease. */
+/* The owner creates a context and waits at most wait_ticks for it to become
+ * ready. The first context opens the device and may be shared with admitted
+ * peers. Later contexts use the open device and belong to the owner task.
+ * If supplied, info receives one entry per lease. A timeout leaves the
+ * request pending for the next creation call to collect. */
 int gpu_queue_context_create(const struct gpu_queue_context_config *, uint32_t wait_ticks,
                              struct gpu_queue_context *, struct gpu_queue_lease_info *info);
+/* Destroy an additional context after collecting all its records. The worker
+ * waits for firmware cleanup and translation invalidation before releasing
+ * its memory. A timeout leaves destruction pending for the next call. */
+int gpu_queue_context_destroy(struct gpu_queue_context, uint32_t wait_ticks);
 /* A peer task registered by immutable image admission joins the owner
  * context and receives its shared leases. It uses the same trusted program
  * and map, with independent application sequences and completion records. */

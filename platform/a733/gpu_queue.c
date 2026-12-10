@@ -61,15 +61,30 @@ static struct pvr_compute_queue *failed(struct a733_gpu_queue *s, struct a733_gp
     s->stage = FAILED;
     return NULL;
 }
+static int drop_leases(struct a733_gpu_queue *s)
+{
+    struct pvr_compute_queue *q = &s->component;
+    while (q->lease_count) {
+        const uint64_t address = q->lease[q->lease_count - 1].address;
+        if (s->lease_drop && !s->lease_drop(s, address)) return 0;
+        --q->lease_count;
+    }
+    return 1;
+}
 /* No table root or firmware address has been published while CREATE runs.
  * A memory shortage can release its private operands and retry the request. */
 static int cancel_create(struct a733_gpu_queue *s)
 {
-    if ((s->payload_memory.generation && umem_free(s->ledger, &s->payload_memory) != UMEM_OK) ||
+    if (!drop_leases(s) ||
+        (s->payload_memory.generation && umem_free(s->ledger, &s->payload_memory) != UMEM_OK) ||
         (s->table_memory.generation && umem_free(s->ledger, &s->table_memory) != UMEM_OK) ||
         (s->payload_lease.generation && !device_memory_release(s->firmware->wb_pool, s->payload_lease)) ||
         (s->table_lease.generation && !device_memory_release(s->firmware->wb_pool, s->table_lease)) ||
         (s->firmware_lease.generation && !device_memory_release(s->firmware->nc_pool, s->firmware_lease))) {
+        failed(s, s->firmware);
+        return 0;
+    }
+    if (s->allocation.id && !pvr_fw_heap_unmap(s->heap, &s->allocation)) {
         failed(s, s->firmware);
         return 0;
     }
@@ -80,6 +95,7 @@ static int cancel_create(struct a733_gpu_queue *s)
     s->component.lease = NULL;
     s->component.lease_count = 0;
     s->maps = NULL;
+    s->payload_pages = NULL;
     s->map_count = 0;
     return 0;
 }
@@ -91,7 +107,9 @@ static int admit_programs(void *ctx, const struct pvr_compute_program_config *p)
 }
 
 struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struct a733_gpu_reserved *g,
-    struct pvr_gpu_service *service, uint32_t owner, int (*lease_of)(uint64_t, uint64_t *, unsigned *))
+    struct pvr_gpu_service *service, uint32_t owner,
+    int (*lease_of)(const void *, uint64_t, uint64_t *, unsigned *),
+    int (*lease_drop)(const void *, uint64_t))
 {
     if (!s || !g || !service || !owner || s->stage || !lease_of ||
         (uintptr_t)s % _Alignof(struct a733_gpu_queue) ||
@@ -103,6 +121,7 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struc
         g->config.compute_queue || g->config.graphics || g->config.free_lists.count || service->initialized) return NULL;
     s->firmware = g; s->owner = owner;
     s->lease_of = lease_of;
+    s->lease_drop = lease_drop;
     struct pvr_compute_queue *q = &s->component;
     q->owner = s;
     for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i)
@@ -113,6 +132,77 @@ struct pvr_compute_queue *a733_gpu_queue_prepare(struct a733_gpu_queue *s, struc
     return q;
 }
 
+struct pvr_compute_queue *a733_gpu_queue_prepare_live(struct a733_gpu_queue *s,
+    const struct a733_gpu_queue *primary, struct pvr_fw_heap *heap)
+{
+    if (!s || !primary || s == primary || s->stage || !primary->ledger || !primary->lease_of ||
+        !primary->firmware || primary->firmware->config.compute_queue != &primary->component ||
+        !primary->component.service || primary->component.service->phase != PVR_GPU_SERVICE_READY ||
+        !heap || heap->ledger != primary->ledger || heap->table != &primary->firmware->memory.firmware[2])
+        return NULL;
+    s->firmware = primary->firmware;
+    s->ledger = primary->ledger;
+    s->owner = primary->owner;
+    s->lease_of = primary->lease_of;
+    s->lease_drop = primary->lease_drop;
+    s->heap = heap;
+    s->component.service = primary->component.service;
+    s->component.transport_owner = primary->firmware->config.compute_queue;
+    s->component.owner = s;
+    s->component.phase = PVR_COMPUTE_QUEUE_BOUND;
+    s->stage = BOUND;
+    return &s->component;
+}
+
+struct pvr_compute_queue *a733_gpu_queue_alloc_live(struct a733_gpu_queue *primary, struct pvr_fw_heap *heap)
+{
+    struct umem *ledger = primary->ledger;
+    const struct umem_request request = {.bytes=sizeof(*primary), .policy=UMEM_WB,
+        .owner=UMEM_OWNER_KERNEL, .flags=UMEM_RAW};
+    struct umem_buf buffer;
+    if (!ledger || umem_alloc(ledger, &request, &buffer) != UMEM_OK) return NULL;
+    if (umem_touch(ledger, &buffer) != UMEM_OK) {
+        (void)umem_free(ledger, &buffer);
+        return NULL;
+    }
+    struct a733_gpu_queue *s = (void *)(uintptr_t)buffer.base;
+    memset(s, 0, sizeof(*s));
+    struct pvr_compute_queue *q = a733_gpu_queue_prepare_live(s, primary, heap);
+    if (!q) {
+        (void)umem_free(ledger, &buffer);
+        return NULL;
+    }
+    s->host_memory = buffer;
+    q->clients = &s->live_client;
+    q->client_count = q->client_capacity = 1;
+    s->live_client.task = primary->component.clients[0].task;
+    s->live_client.completions = xQueueCreateStatic(1, sizeof(struct gpu_queue_record),
+        s->live_client.completion_storage, &s->live_client.completion_state);
+    if (!s->live_client.completions) {
+        (void)umem_free(ledger, &buffer);
+        return NULL;
+    }
+    atomic_store(&s->live_client.slot_state, PVR_COMPUTE_QUEUE_CLOSED);
+    q->create_done = 1;
+    return q;
+}
+
+int a733_gpu_queue_free_live(struct a733_gpu_queue *s)
+{
+    if (!s || !s->host_memory.cell || s->allocation.id || s->component.lease_count ||
+        s->payload_memory.cell || s->table_memory.cell) return 0;
+    struct umem_buf b = s->host_memory;
+    return umem_free(s->ledger, &b) == UMEM_OK;
+}
+
+int a733_gpu_queue_release_live(struct a733_gpu_queue *s)
+{
+    if (!s || !s->heap || s->allocation.id || s->component.fast.used ||
+        atomic_load(&s->component.fast.enabled)) return 0;
+    (void)cancel_create(s);
+    return !s->component.lease_count && !s->payload_memory.cell && !s->table_memory.cell;
+}
+
 static int build_context(struct a733_gpu_queue *s)
 {
     struct pvr_compute_buffer contexts[5];
@@ -121,7 +211,8 @@ static int build_context(struct a733_gpu_queue *s)
                                                 s->component.firmware_address[i]};
     if (!pvr_compute_programs_build(&s->programs, &s->program_result)) return 0;
     static const unsigned priority[]={1,0,2};
-    struct pvr_compute_config c = {.bvnc=PVR_FW_A733_BVNC, .priority=priority[s->component.priority], .context_id=1, .owner_id=s->owner};
+    struct pvr_compute_config c = {.bvnc=PVR_FW_A733_BVNC, .priority=priority[s->component.priority],
+        .context_id=s->heap ? s->allocation.id : 1, .owner_id=s->owner};
     memcpy(c.switch_registers, s->program_result.switch_registers, sizeof(c.switch_registers));
     if (!pvr_compute_context_build(&c, contexts)) return 0;
     s->component.resume = s->program_result.cdm_resume_address;
@@ -155,28 +246,36 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     const unsigned prefix = c->payload_cache == GPU_QUEUE_PAYLOAD_UNCACHED ? 64 : 0;
     size_t images = 0;
     for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) images += rounded(pvr_compute_program_bytes[i]);
-    if (images != A733_GPU_QUEUE_PROGRAM_IMAGE_PAGES * PAGE) return 0;
     const size_t job_bytes = rounded(prefix + (size_t)capacity * stride);
     const size_t program_offset = prefix ? 0 : job_bytes;
     const size_t records_offset = program_offset + program_bytes + images;
     const size_t leases_offset = records_offset + capacity * sizeof(*q->fast.entry);
     const size_t maps_offset = leases_offset + c->lease_count * sizeof(*q->lease);
     const unsigned map_count = c->lease_count + 2 + PVR_PROGRAM_REGIONS;
-    const size_t bindings_offset = maps_offset + map_count * sizeof(*s->maps);
+    const size_t pages_offset = maps_offset + map_count * sizeof(*s->maps);
+    const size_t bindings_offset = pages_offset + images / PAGE * sizeof(*s->payload_pages);
     const size_t bindings_bytes = max_bindings * sizeof(struct gpu_queue_binding);
     const unsigned client_slots = q->service->config.job_irq_ack ? 0 : q->client_count;
     const size_t args_offset = bindings_offset + (capacity + client_slots) * bindings_bytes;
     const size_t payload_bytes = rounded(args_offset + client_slots * max_argument_bytes);
     const size_t firmware_bytes = (PVR_COMPUTE_QUEUE_OBJECTS - (prefix != 0)) * PAGE + (prefix ? job_bytes : 0);
-    if (!acquire_wb(s, payload_bytes, &s->payload_memory, &s->payload_lease, &s->payload_extent) ||
-        !acquire(g->nc_pool, s->owner, firmware_bytes, &s->firmware_lease, &s->firmware_extent)) {
+    if (!acquire_wb(s, payload_bytes, &s->payload_memory, &s->payload_lease, &s->payload_extent))
+        return cancel_create(s);
+    if (s->heap) {
+        if (!pvr_fw_heap_alloc(s->heap, &s->allocation, PVR_FW_OBJECT_COMPUTE, q, firmware_bytes))
+            return cancel_create(s);
+        s->firmware_extent = (struct device_memory_extent){
+            (uintptr_t)s->allocation.cpu, s->allocation.buffer.base, s->allocation.buffer.bytes};
+    } else if (!acquire(g->nc_pool, s->owner, firmware_bytes, &s->firmware_lease, &s->firmware_extent)) {
         return cancel_create(s);
     }
     s->job_bytes = job_bytes; s->program_offset = program_offset; s->program_bytes = program_bytes;
     q->fast.entry = (void *)(s->payload_extent.cpu + records_offset);
     q->fast.capacity = capacity;
+    q->admitted_jobs = capacity;
     q->lease = (void *)(s->payload_extent.cpu + leases_offset);
     s->maps = (void *)(s->payload_extent.cpu + maps_offset);
+    s->payload_pages = (void *)(s->payload_extent.cpu + pages_offset);
     s->map_count = map_count;
     q->job_stride = stride;
     q->max_bindings = max_bindings;
@@ -193,6 +292,7 @@ static int acquire_context(struct a733_gpu_queue *s, const struct gpu_queue_cont
     }
     for (unsigned i = 0; i < PVR_COMPUTE_QUEUE_OBJECTS; ++i) {
         q->firmware[i] = child(s->firmware_extent, i * PAGE, PAGE, s->firmware_pages + i);
+        if (s->heap) q->firmware_address[i] = s->allocation.address + i * PAGE;
         q->objects[i] = (struct pvr_mips_object){q->firmware[i].pages, 1, q->firmware_address[i], PVR_MIPS_UNCACHED};
     }
     q->job_cpu = (unsigned char *)(prefix ? q->firmware[5].storage.cpu : (void *)s->payload_extent.cpu) + prefix;
@@ -216,7 +316,8 @@ static int request_span(const struct gpu_queue_lease_request *requests, unsigned
 
 int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_context_config *c, uint32_t code_bytes)
 {
-    if (!s || s->stage != BOUND || s->component.phase != PVR_COMPUTE_QUEUE_BOUND || !c || !c->program ||
+    if (!s || s->stage != BOUND || s->component.phase != PVR_COMPUTE_QUEUE_BOUND || s->allocation.id ||
+        !c || !c->program ||
         !c->lease_count || c->lease_count > LEASE_ADDRESS_BYTES / BLOCK ||
         (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) ||
         (!c->max_bindings && c->max_argument_bytes) || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
@@ -254,7 +355,9 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
          * every other extent, the image and the pools, and records the lease so that no release gives it back while
          * the session runs. */
         uint64_t held; unsigned a;
-        if (!s->lease_of(r->address, &held, &a)) return cancel_create(s);
+        if (!s->lease_of(s, r->address, &held, &a)) return cancel_create(s);
+        q->lease[i].address = r->address;
+        q->lease_count = i + 1;
         uint64_t bytes = held;
         if (r->bytes) { if (r->bytes > held) return cancel_create(s); bytes = r->bytes; }
         const uint64_t address = r->address;
@@ -274,7 +377,6 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
             ((a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ? PVR_GPU_VM_SLC_BYPASS : 0)};
     }
     q->priority = c->priority;
-    q->lease_count = c->lease_count;
     struct pvr_compute_program_config *p = &s->programs;
     *p = (struct pvr_compute_program_config){.bvnc=PVR_FW_A733_BVNC,
         .pds={heap_base[0],UINT64_C(1)<<32}, .usc={heap_base[1],USC_HEAP_BYTES},
@@ -325,7 +427,7 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
         device_memory_lookup(s->firmware->wb_pool, s->payload_lease)->state = DEVICE_MEMORY_DEVICE;
         device_memory_lookup(s->firmware->wb_pool, s->table_lease)->state = DEVICE_MEMORY_DEVICE;
     }
-    device_memory_lookup(s->firmware->nc_pool, s->firmware_lease)->state = DEVICE_MEMORY_DEVICE;
+    if (!s->heap) device_memory_lookup(s->firmware->nc_pool, s->firmware_lease)->state = DEVICE_MEMORY_DEVICE;
     s->stage=BUILT;
     return 1;
 }
