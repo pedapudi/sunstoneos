@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Verify the passive idle size written into the native OS image."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['apps/os/passive-idle-stack.S', 'cmake/sunstone-image.cmake', 'cmake/sunstone-os-core.cmake',
+                'patches/freertos-partitioned-port-asm.patch', 'tools/os-passive-idle-stack.py',
+                'tools/task-stack-depth.py']
+GATE_RUNS = [['--image', '{elf:sup}']]
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', type=Path, required=True)
+    args = parser.parse_args()
+    subprocess.run(
+        [sys.executable, '-B', str(ROOT / 'tools/os-passive-idle-stack.py'), str(args.image), '--verify'],
+        check=True,
+    )
