@@ -92,6 +92,8 @@ uint32_t net_lwip_random(void)
 
 void sys_timeouts_init(void) {}
 
+uint16_t sunstone_ip4_next_id(void) { return g_net->ip_id++; }
+
 /* Timers. */
 
 struct cyclic {

@@ -101,8 +101,10 @@ task computes the UDP checksum over the record and emits fragments with one
 identification value and offsets in eight-byte units. Each fragment is copied
 from the ring directly into the device's transmit buffer. The sender retains
 the record until the final fragment is committed. The IPv4 identification
-counter advances for UDP datagrams that can be fragmented. It wraps after
-65,536 such datagrams, without tracking earlier identifiers per destination.
+counter advances for datagrams that can be fragmented, including those made by
+lwIP. It wraps after 65,536 allocations. A receiver may still hold an earlier
+datagram with the same addresses, protocol and identification when the counter
+wraps within its reassembly lifetime.
 [RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791#section-3.1),
 [RFC 768](https://www.rfc-editor.org/rfc/rfc768).
 

@@ -4,6 +4,7 @@
 #include "lwip/ip_addr.h"
 #include "lwip/pbuf.h"
 
+uint16_t sunstone_ip4_next_id(void);
 void sunstone_reass_advance(unsigned ticks);
 unsigned sunstone_reass_next_ticks(void);
 void sunstone_reass_clear(void);

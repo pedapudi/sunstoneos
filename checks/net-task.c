@@ -790,6 +790,15 @@ static void test_dns_config_and_expiry(void)
     struct dns_result r = {0};
     net_resolve(net, "long.example", got_dns, &r, 2000);
     net_pass(net, 2000);
+    uint16_t query_id = rd16(frames[find_udp_frame(53)] + 18);
+    struct net_sock_opts opts = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *socket = net_udp_open(net, 5000, &opts);
+    struct ss_sock client;
+    attach(&client, socket);
+    CHECK(ss_sock_sendto(&client, servers[0], 5001, "x", 1) == 1);
+    net_pass(net, 2001);
+    CHECK(rd16(frames[find_udp_frame(5001)] + 18) == (uint16_t)(query_id + 1));
+    net_sock_close(socket);
     dns_answer(servers[0], 0, 2, 3000);
     net_pass(net, 3000);
     dns_answer(servers[1], 0, 2, 4000);
