@@ -76,5 +76,4 @@ int pvr_compute_fast_submit_batch(struct pvr_compute_queue *, unsigned, const st
 int pvr_compute_fast_collect(struct pvr_compute_queue *,unsigned,uint32_t serial,uint32_t sequence,
     struct gpu_queue_record *);
 int pvr_compute_fast_poll(struct pvr_compute_queue *);
-int pvr_compute_fast_recovered(struct pvr_compute_queue *);
 #endif

@@ -154,6 +154,8 @@ enum pvr_ccb_result pvr_ccb_submit(struct pvr_ccb *q, const void *command,
 
 static inline uint32_t direct_read32(const volatile unsigned char *addr)
 {
+    /* Arm ARM B2.3 / Linux dma_rmb() (arch/arm64/include/asm/io.h readl):
+     * DMB OSHLD orders Normal-NC READ_OFFSET load before later ring reuses. */
 #if defined(__aarch64__)
     return a733_mmio_read32_dmb_oshld_after((uintptr_t)addr);
 #else
@@ -164,6 +166,8 @@ static inline uint32_t direct_read32(const volatile unsigned char *addr)
 }
 static inline void direct_write32_release(volatile unsigned char *addr, uint32_t value)
 {
+    /* Arm ARM B2.3 / Linux drivers/gpu/drm/imagination/pvr_ccb.c dma_wmb():
+     * DMB OSHST orders Normal-NC command/return stores before WRITE_OFFSET. */
 #if defined(__aarch64__)
     a733_mmio_write32_dmb_oshst_before((uintptr_t)addr, value);
 #else
@@ -173,11 +177,11 @@ static inline void direct_write32_release(volatile unsigned char *addr, uint32_t
 }
 static inline void direct_barrier(void)
 {
+    /* Arm ARM B2.3 / Linux wmb() (drivers/gpu/drm/imagination/pvr_ccb.c):
+     * DSB SY completes Normal-NC WRITE_OFFSET before the Device-nGnRnE doorbell. */
 #if defined(__aarch64__)
     a733_mmio_dsb_sy();
 #else
-    /* Pure-host transport fixtures have ordinary shared RAM. Native A733
-     * doorbell publication below requires completion through DSB SY. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 #endif
 }

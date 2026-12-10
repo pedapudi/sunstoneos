@@ -1,4 +1,5 @@
 #include "pvr_gpu_service.h"
+#include "pvr_internal.h"
 #include "pvr_gpu_crumb.h"
 #include "a733_range.h"
 #include "pvr_compute_service.h"
@@ -127,6 +128,8 @@ BaseType_t pvr_gpu_service_task_privileged(TaskFunction_t entry, void *argument)
 
 static const struct pvr_mips_buffer *buffer(const struct pvr_gpu_service_config *c, unsigned i)
 { return i < 3 ? &c->firmware_buffers[i] : &c->resources[i - 3]; }
+static int disjoint(const void *a, size_t an, const void *b, size_t bn)
+{ return a733_extents_disjoint_prechecked((uintptr_t)a, an, (uintptr_t)b, bn); }
 static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c)
 {
     const struct pvr_gpu_service_free_list_config *f = &c->free_lists;
@@ -136,24 +139,19 @@ static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu
         !f->ops.allocate || !f->ops.publish_page || !f->ops.read || !f->ops.write ||
         !f->ops.publish || !f->ops.recover_targets ||
         !a733_span_excl_nonempty(f->lists, f->count * sizeof(*f->lists))) return 0;
-    /* Include immutable list configs and the common ops/config object in the
-     * cross-component checks before any firmware builder can modify backing. */
     for (unsigned i = 0; i <= f->count; ++i) {
         const void *ptr = i == f->count ? (const void *)f->lists : f->lists[i].pages;
-        size_t bytes = i == f->count ? f->count * sizeof(*f->lists) :
-            (size_t)f->lists[i].maximum_pages * sizeof(*f->lists[i].pages);
+        size_t bytes = i == f->count ? f->count * sizeof(*f->lists) : (size_t)f->lists[i].maximum_pages * 8;
         if ((i < f->count && f->lists[i].maximum_pages > PVR_FREE_LIST_MAX_PAGES) ||
-            !a733_span_excl_nonempty(ptr, bytes) || !a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)s, sizeof(*s)) ||
-            !a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)c, sizeof(*c)) ||
-            !a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)c->firmware, c->firmware_bytes)) return 0;
-        if (i < f->count && !a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)f->lists, f->count * sizeof(*f->lists))) return 0;
+            !a733_span_excl_nonempty(ptr, bytes) || !disjoint(ptr, bytes, s, sizeof(*s)) ||
+            !disjoint(ptr, bytes, c, sizeof(*c)) || !disjoint(ptr, bytes, c->firmware, c->firmware_bytes)) return 0;
+        if (i < f->count && !disjoint(ptr, bytes, f->lists, f->count * sizeof(*f->lists))) return 0;
         for (unsigned j = 0; j < i && j < f->count; ++j)
-            if (!a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)f->lists[j].pages,
-                    (size_t)f->lists[j].maximum_pages * sizeof(*f->lists[j].pages))) return 0;
+            if (!disjoint(ptr, bytes, f->lists[j].pages, (size_t)f->lists[j].maximum_pages * 8)) return 0;
         for (unsigned j = 0; j < 3 + PVR_FW_RESOURCE_COUNT; ++j) {
             const struct pvr_mips_buffer *b = buffer(c, j);
-            if (!a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)b->storage.cpu, b->storage.bytes) ||
-                !a733_extents_disjoint_prechecked((uintptr_t)ptr, bytes, (uintptr_t)b->pages, b->page_count * sizeof(uint64_t))) return 0;
+            if (!disjoint(ptr, bytes, b->storage.cpu, b->storage.bytes) ||
+                !disjoint(ptr, bytes, b->pages, b->page_count * 8)) return 0;
         }
     }
     return 1;
@@ -162,37 +160,32 @@ static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_c
 {
     struct pvr_fw_plan plan;
     if (!a733_span_excl_nonempty(s, sizeof(*s)) || !a733_span_excl_nonempty(c, sizeof(*c)) ||
-        !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)c, sizeof(*c)) ||
-        !a733_span_excl_nonempty(c->firmware, c->firmware_bytes) ||
-        !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)c->firmware, c->firmware_bytes) ||
+        !disjoint(s, sizeof(*s), c, sizeof(*c)) || !a733_span_excl_nonempty(c->firmware, c->firmware_bytes) ||
+        !disjoint(s, sizeof(*s), c->firmware, c->firmware_bytes) ||
         !pvr_fw_requirements(c->firmware, c->firmware_bytes, PVR_FW_A733_BVNC, &plan) ||
         c->state.bvnc != PVR_FW_A733_BVNC || !c->state.gpu_clock_hz ||
         c->state.clusters != 1 || c->state.slc_kilobytes != 16) return 0;
-    /* Cross-component alias checks precede every write. The individual builders
-     * validate their own subsets; neither alone knows all output allocations. */
     for (unsigned i = 0; i < 3 + PVR_FW_RESOURCE_COUNT; ++i) {
         const struct pvr_mips_buffer *b = buffer(c, i);
         size_t expected = i < 2 ? plan.allocation_bytes[i] : i == 2 ? PVR_MIPS_TABLE_BYTES :
             pvr_fw_state_layout((enum pvr_fw_resource)(i - 3))->allocation_bytes;
         if (b->storage.bytes != expected || b->page_count != expected / PVR_MIPS_PAGE_BYTES ||
             !a733_span_excl_nonempty(b->storage.cpu, expected) ||
-            !a733_span_excl_nonempty(b->pages, b->page_count * sizeof(uint64_t)) ||
-            !a733_extents_disjoint_prechecked((uintptr_t)s, sizeof(*s), (uintptr_t)b->pages, b->page_count * sizeof(uint64_t)) ||
-            !a733_extents_disjoint_prechecked((uintptr_t)b->storage.cpu, expected, (uintptr_t)s, sizeof(*s)) ||
-            !a733_extents_disjoint_prechecked((uintptr_t)b->storage.cpu, expected, (uintptr_t)c, sizeof(*c)) ||
-            !a733_extents_disjoint_prechecked((uintptr_t)b->storage.cpu, expected, (uintptr_t)c->firmware, c->firmware_bytes)) return 0;
+            !a733_span_excl_nonempty(b->pages, b->page_count * 8) ||
+            !disjoint(s, sizeof(*s), b->pages, b->page_count * 8) ||
+            !disjoint(b->storage.cpu, expected, s, sizeof(*s)) ||
+            !disjoint(b->storage.cpu, expected, c, sizeof(*c)) ||
+            !disjoint(b->storage.cpu, expected, c->firmware, c->firmware_bytes)) return 0;
         for (unsigned j = 0; j < 3 + PVR_FW_RESOURCE_COUNT; ++j) {
             const struct pvr_mips_buffer *a = buffer(c, j);
-            /* Validate lengths before pointer arithmetic even for later entries. */
             if (a->page_count > PVR_FW_MAX_ALLOCATION / PVR_MIPS_PAGE_BYTES ||
-                !a733_span_excl_nonempty(a->pages, a->page_count * sizeof(uint64_t)) ||
-                !a733_extents_disjoint_prechecked((uintptr_t)b->storage.cpu, expected, (uintptr_t)a->pages, a->page_count * sizeof(uint64_t))) return 0;
-            if (j < i && !a733_extents_disjoint_prechecked((uintptr_t)b->storage.cpu, expected, (uintptr_t)a->storage.cpu, a->storage.bytes)) return 0;
+                !a733_span_excl_nonempty(a->pages, a->page_count * 8) ||
+                !disjoint(b->storage.cpu, expected, a->pages, a->page_count * 8)) return 0;
+            if (j < i && !disjoint(b->storage.cpu, expected, a->storage.cpu, a->storage.bytes)) return 0;
         }
         for (unsigned p = 0; p < b->page_count; ++p) {
             uint64_t pa = b->pages[p];
-            if (!pa || (pa & 4095) || pa >= (UINT64_C(1) << 36) ||
-                (pa >= 0x1fc00000 && pa < 0x1fc04000)) return 0;
+            if (!pvr_phys_page36_valid(pa)) return 0;
             for (unsigned j = 0; j <= i; ++j) {
                 const struct pvr_mips_buffer *a = buffer(c, j);
                 unsigned count = j == i ? p : a->page_count;
@@ -200,8 +193,7 @@ static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_c
             }
         }
     }
-    if (c->compute && (c->compute->service != s ||
-        c->compute->phase != PVR_COMPUTE_SERVICE_BOUND)) return 0;
+    if (c->compute && (c->compute->service != s || c->compute->phase != PVR_COMPUTE_SERVICE_BOUND)) return 0;
     if (c->render && (!c->graphics || c->render != &c->graphics->submission)) return 0;
     if (c->compute_queue && (c->compute || c->graphics || c->free_lists.count ||
         c->compute_queue->service != s || c->compute_queue->phase != PVR_COMPUTE_QUEUE_BOUND)) return 0;
@@ -395,8 +387,7 @@ static int service_event(void *ctx, const unsigned char command[PVR_CCB_COMMAND_
         if (!handled) return 0;
         if (handled==2) return 1;
     }
-    uint32_t kind = (uint32_t)command[0] | (uint32_t)command[1] << 8 |
-                    (uint32_t)command[2] << 16 | (uint32_t)command[3] << 24;
+    uint32_t kind = pvr_get32(command);
     if (kind == (PVR_CCB_MAGIC | 107u))
         return pvr_gpu_events_dispatch(&s->statistics_events, s->epoch, command, PVR_CCB_COMMAND_BYTES);
     if (s->graphics_events_retired && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 104u)))
@@ -781,36 +772,31 @@ static void advance_locked(struct pvr_gpu_service *s)
     if (!interrupt_mask(s)) { fail(s, PVR_GPU_SERVICE_INTERRUPT); return; }
     int rearm = 0;
     switch (s->phase) {
-    case PVR_GPU_SERVICE_BUILDING: {
-        if (!opening_clock(s)) return;
-        enum pvr_free_list_result r = free_list_progress(s, 0);
-        if (r == PVR_FREE_LIST_FAULT || !opening_clock(s)) return;
-        if (r == PVR_FREE_LIST_OK) (void)publish_resources(s);
-        return;
-    }
-    case PVR_GPU_SERVICE_PUBLISHING_GRAPHICS: {
-        if (!opening_clock(s)) return;
-        int r = a733_gpu_graphics_memory_poll(s->config.graphics);
-        if (r < 0) { fail(s, PVR_GPU_SERVICE_GRAPHICS); return; }
-        if (!opening_clock(s)) return;
-        if (r == 1) (void)publish_compute(s);
-        return;
-    }
-    case PVR_GPU_SERVICE_PUBLISHING: {
-        if (!opening_clock(s)) return;
-        int r = s->config.compute_queue ? pvr_compute_queue_publish(s->config.compute_queue) :
-            pvr_compute_service_poll(s->config.compute);
-        if (r < 0) { fail(s, PVR_GPU_SERVICE_COMPUTATION); return; }
-        if (!opening_clock(s)) return;
-        if (r == 1) (void)enable_firmware(s);
-        return;
-    }
+    case PVR_GPU_SERVICE_BUILDING:
+    case PVR_GPU_SERVICE_PUBLISHING_GRAPHICS:
+    case PVR_GPU_SERVICE_PUBLISHING:
     case PVR_GPU_SERVICE_ENABLING: {
         if (!opening_clock(s)) return;
-        int r = s->config.power.poll(s->config.context);
-        if (r != 0 && r != 1) { fail(s, PVR_GPU_SERVICE_ENABLE); return; }
-        if (!opening_clock(s)) return;
-        if (r == 1 && !start_firmware(s)) return;
+        int r = 0; enum pvr_gpu_service_error err = PVR_GPU_SERVICE_COMPUTATION;
+        if (s->phase == PVR_GPU_SERVICE_BUILDING) {
+            enum pvr_free_list_result fl = free_list_progress(s, 0);
+            if (fl == PVR_FREE_LIST_FAULT) return;
+            r = fl == PVR_FREE_LIST_OK;
+        } else if (s->phase == PVR_GPU_SERVICE_PUBLISHING_GRAPHICS) {
+            err = PVR_GPU_SERVICE_GRAPHICS; r = a733_gpu_graphics_memory_poll(s->config.graphics);
+        } else if (s->phase == PVR_GPU_SERVICE_PUBLISHING) {
+            r = s->config.compute_queue ? pvr_compute_queue_publish(s->config.compute_queue) :
+                pvr_compute_service_poll(s->config.compute);
+        } else {
+            err = PVR_GPU_SERVICE_ENABLE; r = s->config.power.poll(s->config.context);
+            if (r != 0 && r != 1) r = -1;
+        }
+        if (r < 0) { fail(s, err); return; }
+        if (!opening_clock(s) || r != 1) return;
+        if (s->phase == PVR_GPU_SERVICE_BUILDING) (void)publish_resources(s);
+        else if (s->phase == PVR_GPU_SERVICE_PUBLISHING_GRAPHICS) (void)publish_compute(s);
+        else if (s->phase == PVR_GPU_SERVICE_PUBLISHING) (void)enable_firmware(s);
+        else (void)start_firmware(s);
         return;
     }
     case PVR_GPU_SERVICE_STARTING: {
@@ -1039,13 +1025,6 @@ static void advance_locked(struct pvr_gpu_service *s)
     if (s->phase == PVR_GPU_SERVICE_STOPPED) s->owner = PVR_GPU_SERVICE_CLIENTS;
     if (rearm && !interrupt_rearm(s)) fail(s, PVR_GPU_SERVICE_INTERRUPT);
 }
-static void advance(struct pvr_gpu_service *s)
-{
-    struct pvr_compute_queue *q=s->config.compute_queue;
-    if (q && s->config.job_irq_ack && !pvr_compute_fast_lock(q)) return;
-    advance_locked(s);
-    if (q && s->config.job_irq_ack) pvr_compute_fast_unlock(q);
-}
 /* This predicate also governs a lifecycle caller's BUSY recheck. A false
  * sample never grants ownership; CLOSE repeats it under the transport lock. */
 static int close_ready(const struct pvr_gpu_service *s)
@@ -1075,23 +1054,26 @@ int pvr_gpu_service_close_ready(struct pvr_gpu_service *s)
     return close_ready(s);
 }
 #endif
-static enum pvr_gpu_service_result op_park(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+static enum pvr_gpu_service_result op_stopped_owner(struct pvr_gpu_service *s,
+    const struct pvr_gpu_service_message *m, int supported)
 {
     if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
     if (m->client != s->closed_owner || !s->closed_epoch || m->epoch != s->closed_epoch) return PVR_GPU_SERVICE_DENIED;
-    if (!s->config.park) return PVR_GPU_SERVICE_INVALID;
+    if (!supported) return PVR_GPU_SERVICE_INVALID;
     if (s->phase != PVR_GPU_SERVICE_STOPPED) return PVR_GPU_SERVICE_BUSY;
-    if (!deadline(s, m->request.timeout_us)) return PVR_GPU_SERVICE_FAULT;
-    s->phase = PVR_GPU_SERVICE_PARKING;
-    return PVR_GPU_SERVICE_OK;
+    return deadline(s, m->request.timeout_us) ? PVR_GPU_SERVICE_OK : PVR_GPU_SERVICE_FAULT;
+}
+static enum pvr_gpu_service_result op_park(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
+{
+    enum pvr_gpu_service_result r = op_stopped_owner(s, m, s->config.park != NULL);
+    if (r == PVR_GPU_SERVICE_OK) s->phase = PVR_GPU_SERVICE_PARKING;
+    return r;
 }
 static enum pvr_gpu_service_result op_dispose(struct pvr_gpu_service *s, const struct pvr_gpu_service_message *m)
 {
 #ifdef SUNSTONE_GPU_LIFECYCLE
-    if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
-    if (m->client != s->closed_owner || !s->closed_epoch || m->epoch != s->closed_epoch) return PVR_GPU_SERVICE_DENIED;
-    if (s->phase != PVR_GPU_SERVICE_STOPPED) return PVR_GPU_SERVICE_BUSY;
-    if (!deadline(s, m->request.timeout_us)) return PVR_GPU_SERVICE_FAULT;
+    enum pvr_gpu_service_result r = op_stopped_owner(s, m, 1);
+    if (r != PVR_GPU_SERVICE_OK) return r;
     if (a733_gpu_disposal_begin(s, m->epoch) != 1) return PVR_GPU_SERVICE_INVALID;
     s->phase = PVR_GPU_SERVICE_DISPOSING;
     return PVR_GPU_SERVICE_OK;
@@ -1264,8 +1246,7 @@ static int step_locked(struct pvr_gpu_service *s)
 {
     enum pvr_gpu_service_phase phase = s->phase;
     uint64_t before = progress(s);
-    if (s->config.job_irq_ack) advance_locked(s);
-    else advance(s);
+    advance_locked(s);
     if (s->phase == PVR_GPU_SERVICE_FAILED) return 0;
 #ifdef SUNSTONE_A733_OS
     if((s->phase==PVR_GPU_SERVICE_STARTING && s->start.wait.next_wait_us) ||

@@ -255,7 +255,91 @@ int main(void)
     /* 32 jobs on a 4096-byte ring (~136 bytes/job) wraps ~1 time -> 2 reads (mask+read), not 64. */
     assert(cccb_control_reads >= 2 && cccb_control_reads <= 6);
 
-    printf("PASS fast-path host invariants: local_words, wake_coalesce, cccb_cache (reads=%u/38 jobs)\n",
-        cccb_control_reads);
+    /* 4. Exhaustive interleaving model check of the Dekker notification protocol
+     * (pvr_gpu_service_notify_clients vs pvr_gpu_service_wait_event) with 1 and 2
+     * concurrent producers, both blocking and racing with timeout. */
+    struct dekker_state {
+        unsigned p1, p2, c;       /* program counters: p=0..3, c=0..5 */
+        unsigned seq, waiting, gave, notify, crit_owner; /* crit_owner: 0=none, 1=c */
+        unsigned p1_seen, p2_seen, c_changed, c_woke;
+    };
+    unsigned long dekker_states = 0, dekker_terminals = 0;
+    /* Iterative explicit DFS stack to explore every atomic interleaving. */
+    struct dekker_state stack[256];
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        int two_prod = (mode & 1) != 0, allow_timeout = (mode & 2) != 0;
+        unsigned sp = 0;
+        stack[sp++] = (struct dekker_state){.p1 = 0, .p2 = two_prod ? 0 : 3, .c = 0};
+        while (sp) {
+            struct dekker_state s = stack[--sp];
+            ++dekker_states;
+            int progressed = 0;
+            /* Producer 1 steps (0: fetch_add seq, 1: load waiting, 2: crit deliver) */
+            if (s.p1 == 0) {
+                struct dekker_state n = s; n.seq++; n.p1 = 1; stack[sp++] = n; progressed = 1;
+            } else if (s.p1 == 1) {
+                struct dekker_state n = s; n.p1_seen = n.waiting; n.p1 = n.p1_seen ? 2 : 3;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.p1 == 2 && !s.crit_owner) {
+                struct dekker_state n = s;
+                if (n.waiting) { n.gave = 1; n.notify = 1; }
+                n.p1 = 3; stack[sp++] = n; progressed = 1;
+            }
+            /* Producer 2 steps */
+            if (s.p2 == 0) {
+                struct dekker_state n = s; n.seq++; n.p2 = 1; stack[sp++] = n; progressed = 1;
+            } else if (s.p2 == 1) {
+                struct dekker_state n = s; n.p2_seen = n.waiting; n.p2 = n.p2_seen ? 2 : 3;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.p2 == 2 && !s.crit_owner) {
+                struct dekker_state n = s;
+                if (n.waiting) { n.gave = 1; n.notify = 1; }
+                n.p2 = 3; stack[sp++] = n; progressed = 1;
+            }
+            /* Consumer steps matching pvr_gpu_service_wait_event line-for-line:
+             * c=0: enter crit, waiting=1, gave=0
+             * c=1: load seq -> c_changed
+             * c=2: if changed: waiting=0, exit crit -> done (c=5); else exit crit -> sleep (c=3)
+             * c=3: wait_until (consume notify -> c=4, or timeout if allowed -> c=4)
+             * c=4: crit cleanup: waiting=0; if gave { notify=0; gave=0; } -> done (c=5) */
+            if (s.c == 0 && !s.crit_owner) {
+                struct dekker_state n = s; n.crit_owner = 1; n.waiting = 1; n.gave = 0; n.c = 1;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.c == 1) {
+                struct dekker_state n = s; n.c_changed = (n.seq != 0); n.c = 2;
+                stack[sp++] = n; progressed = 1;
+            } else if (s.c == 2) {
+                struct dekker_state n = s; n.crit_owner = 0;
+                if (n.c_changed) { n.waiting = 0; n.c_woke = 1; n.c = 5; }
+                else { n.c = 3; }
+                stack[sp++] = n; progressed = 1;
+            } else if (s.c == 3) {
+                if (s.notify) {
+                    struct dekker_state n = s; n.notify = 0; n.c_woke = 1; n.c = 4;
+                    stack[sp++] = n; progressed = 1;
+                } else if (allow_timeout) {
+                    struct dekker_state n = s; n.c = 4;
+                    stack[sp++] = n; progressed = 1;
+                }
+            } else if (s.c == 4 && !s.crit_owner) {
+                struct dekker_state n = s; n.waiting = 0;
+                if (n.gave) { n.notify = 0; n.gave = 0; }
+                n.c = 5; stack[sp++] = n; progressed = 1;
+            }
+            if (!progressed) {
+                /* Terminal state: must NEVER deadlock in sleep, must NEVER leak notify/waiting/gave. */
+                assert(s.p1 == 3 && s.p2 == 3 && s.c == 5 && "lost wakeup or deadlock in Dekker wait_event");
+                if (!allow_timeout) assert(s.c_woke == 1);
+                assert(s.waiting == 0 && s.gave == 0 && s.notify == 0 && "leaked notification after wait_event");
+                ++dekker_terminals;
+            }
+            assert(sp < 250);
+        }
+    }
+    assert(dekker_terminals > 500);
+
+    printf("PASS fast-path host invariants: local_words, wake_coalesce, cccb_cache (reads=%u/38 jobs), "
+           "dekker_model (%lu states, %lu terminal interleavings)\n",
+        cccb_control_reads, dekker_states, dekker_terminals);
     return 0;
 }

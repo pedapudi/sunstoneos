@@ -154,8 +154,8 @@ enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *s,const struct pvr_ccc
     if (!s || now<s->last_now || deadline<=now ||
         !pvr_cccb_begin(s,commands,count,NULL,0,deadline)) return PVR_CCCB_INVALID;
     s->last_now=now;
-    /* Cached s->read is a lower bound on firmware progress: skip uncached
-     * control reads when cached space already holds this command group. */
+    /* Firmware only advances CCCB_CONTROL.read forward, so cached s->read is a
+     * conservative lower bound on free space; refresh on insufficient space. */
     uint32_t mask=s->size-1, remaining=s->size-s->write, required=s->total;
     if (required+PVR_CCCB_HEADER_BYTES>remaining) required+=remaining;
     if (((s->read-s->write+mask)&mask)<required) {

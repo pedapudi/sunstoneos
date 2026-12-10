@@ -1,5 +1,5 @@
 /* Unified PowerVR compute queue: queued worker-polled and direct caller-submitted
- * ring paths share admission, slot staging, cache maintenance, CCCB encoding,
+ * paths share slot init, admission, staging, cache maintenance, CCCB encoding,
  * completion validation, fault latching, and recovery. */
 #include "pvr_compute_queue.h"
 #include "pvr_gpu_service.h"
@@ -34,34 +34,29 @@ int pvr_compute_queue_client_view(struct pvr_compute_queue *q, unsigned client,
             &q->client_owed, &q->application_sequence, &q->not_after, &q->slot};
         return 1;
     }
-    if (!q->peer.completions || !q->peer.task) return 0;
+    if (!q->peer.completions) return 0;
     *out = (struct pvr_compute_queue_client_view){q->peer.completions, &q->peer.slot_state,
         &q->peer.client_owed, &q->peer.sequence, &q->peer.not_after, &q->peer.slot};
     return 1;
 }
-
 int pvr_compute_queue_clients_idle(struct pvr_compute_queue *q)
 {
     if (!q) return 0;
     for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
         struct pvr_compute_queue_client_view v;
-        if (!pvr_compute_queue_client_view(q, i, &v)) {
-            if (!i) return 0;
-            continue;
-        }
-        unsigned state = atomic_load(v.slot_state);
-        if ((state != PVR_COMPUTE_QUEUE_IDLE && state != PVR_COMPUTE_QUEUE_CLOSED) ||
+        if (!pvr_compute_queue_client_view(q, i, &v)) { if (!i) return 0; continue; }
+        unsigned s = atomic_load(v.slot_state);
+        if ((s != PVR_COMPUTE_QUEUE_IDLE && s != PVR_COMPUTE_QUEUE_CLOSED) ||
             atomic_load(v.client_owed) || uxQueueMessagesWaiting(v.completions)) return 0;
     }
     return 1;
 }
 
-/* ---- Shared low-level ring, barrier, cache, staging, and fault helpers ---- */
-
+/* ---- Shared ring I/O, barriers, cache maintenance, staging, and faults ---- */
 static inline uint32_t read_nc32_acquire(const volatile void *addr)
 {
-    /* Arm ARM B2.3 / Linux readl(): DMB OSHLD orders a Normal-NC load from
-     * firmware-updated DRAM before later CPU reads or reclaimed-ring writes. */
+    /* Arm ARM B2.3 / Linux dma_rmb() (arch/arm64/include/asm/io.h): DMB OSHLD
+     * orders a Normal-NC firmware load before later CPU reads or ring reuse. */
 #if defined(__aarch64__)
     return a733_mmio_read32_dmb_oshld_after((uintptr_t)addr);
 #elif defined(__arm__)
@@ -72,13 +67,10 @@ static inline uint32_t read_nc32_acquire(const volatile void *addr)
     return v;
 #endif
 }
-
 static uint32_t timeline(const struct pvr_compute_queue *q)
 { return *(const volatile uint32_t *)q->firmware[TIMELINE].storage.cpu; }
-
 static int ring_now(void *ctx, uint64_t *now)
 { return pvr_gpu_service_now(((struct pvr_compute_queue *)ctx)->service, now); }
-
 static int ring_read(void *ctx, enum pvr_cccb_region r, uint32_t off, void *out, size_t n)
 {
     struct pvr_compute_queue *q = ctx;
@@ -87,7 +79,6 @@ static int ring_read(void *ctx, enum pvr_cccb_region r, uint32_t off, void *out,
     memcpy(out, &v, 4);
     return 1;
 }
-
 static int ring_write(void *ctx, enum pvr_cccb_region r, uint32_t off, const void *in, size_t n)
 {
     struct pvr_compute_queue *q = ctx;
@@ -98,25 +89,19 @@ static int ring_write(void *ctx, enum pvr_cccb_region r, uint32_t off, const voi
         (volatile unsigned char *)q->firmware[r == PVR_CCCB_CONTROL ? CONTROL : RING].storage.cpu + off;
     const unsigned char *s = in;
     if (!((off | n) & 7)) {
-        if (!((uintptr_t)s & 7)) {
-            const unsigned char *aligned = __builtin_assume_aligned(s, 8);
-            for (size_t i = 0; i < n; i += 8) {
-                uint64_t v; __builtin_memcpy(&v, aligned + i, 8); *(volatile uint64_t *)(d + i) = v;
-            }
-        } else for (size_t i = 0; i < n; i += 8) {
+        for (size_t i = 0; i < n; i += 8) {
             uint64_t v; __builtin_memcpy(&v, s + i, 8); *(volatile uint64_t *)(d + i) = v;
         }
     } else for (size_t i = 0; i < n; ++i) d[i] = s[i];
     return 1;
 }
-
 static int ring_barrier(void *ctx, enum pvr_ccb_barrier kind)
 {
     (void)ctx;
     if ((unsigned)kind > PVR_CCB_DEVICE_COMPLETE) return 0;
-    /* Linux drivers/gpu/drm/imagination/pvr_cccb.c: dma_wmb() (DMB OSHST)
-     * orders Normal-NC CCCB bytes before the Normal-NC KCCB KICK command;
-     * DMB OSHLD orders cursor reads; DSB SY completes device boundaries. */
+    /* Arm ARM B2.3 / Linux drivers/gpu/drm/imagination/pvr_cccb.c: dma_wmb()
+     * (DMB OSHST) orders Normal-NC CCCB bytes before the Normal-NC KCCB KICK;
+     * dma_rmb() (DMB OSHLD) orders cursor reads; DSB SY guards Device MMIO. */
 #if defined(__aarch64__)
     if (kind == PVR_CCB_ACQUIRE) __asm__ volatile("dmb oshld" ::: "memory");
     else if (kind == PVR_CCB_RELEASE) __asm__ volatile("dmb oshst" ::: "memory");
@@ -128,21 +113,17 @@ static int ring_barrier(void *ctx, enum pvr_ccb_barrier kind)
 #endif
     return 1;
 }
-
 static int latch_fault(struct pvr_compute_queue *q, unsigned error, uint32_t input, unsigned line)
 {
     unsigned unclaimed = 0;
-    if (atomic_compare_exchange_strong_explicit(&q->fast.fault_claimed, &unclaimed, 1,
-            memory_order_acq_rel, memory_order_relaxed)) {
-        q->fast.fault_observed = input;
-        q->fast.fault_submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
-        q->fast.fault_line = line;
-        atomic_store_explicit(&q->fast.irq_error, error, memory_order_release);
-        return 1;
-    }
-    return 0;
+    if (!atomic_compare_exchange_strong_explicit(&q->fast.fault_claimed, &unclaimed, 1,
+            memory_order_acq_rel, memory_order_relaxed)) return 0;
+    q->fast.fault_observed = input;
+    q->fast.fault_submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
+    q->fast.fault_line = line;
+    atomic_store_explicit(&q->fast.irq_error, error, memory_order_release);
+    return 1;
 }
-
 static int fast_fail(struct pvr_compute_queue *q, unsigned detail, uint32_t input, unsigned line)
 {
     if (latch_fault(q, detail, input, line))
@@ -151,17 +132,14 @@ static int fast_fail(struct pvr_compute_queue *q, unsigned detail, uint32_t inpu
     return GPU_QUEUE_FAULT;
 }
 #define FAST_FAIL(q, d, i) fast_fail((q), (d), (i), __LINE__)
-
-static int fault(struct pvr_compute_queue *q, unsigned detail)
-{ q->error = detail; return -1; }
-
-static int fast_clock_now(struct pvr_compute_queue *q, uint64_t *now)
+static int fault(struct pvr_compute_queue *q, unsigned detail) { q->error = detail; return -1; }
+static int queue_now(struct pvr_compute_queue *q, int direct, uint64_t *now)
 {
+    if (!direct) return pvr_gpu_service_now(q->service, now) == 1;
     if (!q->service->config.job_now(q->service->config.context, now) || *now < q->fast.last_now) return 0;
     q->fast.last_now = *now;
     return 1;
 }
-
 static int cache_range(const struct gpu_queue_lease_info *l, uint64_t off, uint64_t bytes, int output)
 {
     if (!bytes || (output ? !(l->access & SS_ACCESS_GPU_WRITE) : !(l->access & SS_ACCESS_WRITE))) return 1;
@@ -169,43 +147,65 @@ static int cache_range(const struct gpu_queue_lease_info *l, uint64_t off, uint6
     return aarch64_device_cache(output ? AARCH64_CACHE_CLEAN_INVALIDATE : AARCH64_CACHE_CLEAN,
         (uintptr_t)(l->address + first), (size_t)(end - first));
 }
-
 static int maintain(const struct pvr_compute_queue *q, const struct gpu_queue_job *job, int output)
 {
-    for (unsigned i = 0; i < job->bindings; ++i) {
-        const struct gpu_queue_binding *b = &job->binding[i];
-        if (!cache_range(&q->lease[b->lease], b->sync_offset, b->sync_bytes, output)) return 0;
-    }
+    for (unsigned i = 0; i < job->bindings; ++i)
+        if (!cache_range(&q->lease[job->binding[i].lease], job->binding[i].sync_offset,
+                job->binding[i].sync_bytes, output)) return 0;
     return 1;
 }
-
-/* Single slot-staging path used by both queued and direct submission. */
-static int stage_slot(struct pvr_compute_queue *q, unsigned slot_index, unsigned char *page, uint64_t gpu,
-    const struct gpu_queue_job *job, int full_pds_rebuild, int skip_payload_cache)
+static int finish_job_output(struct pvr_compute_queue *q, const struct gpu_queue_job *job,
+    uint64_t kicked, uint64_t completed, uint64_t deadline, uint32_t *duration_out)
 {
+    if (completed < kicked || completed >= deadline) return GPU_QUEUE_HANG;
+    if (!maintain(q, job, 1)) return GPU_QUEUE_MAINTENANCE;
+    ++q->completed_jobs;
+    *duration_out = (uint32_t)(completed - kicked);
+    return 0;
+}
+static void init_slot_pds(struct pvr_compute_queue *q, unsigned char *slot, uint64_t gpu,
+    unsigned index, uint64_t b0)
+{
+    const uint32_t zero[3] = {0, 0, 0};
+    pvr_compute_job_grid_pds_abi(slot, q->abi, q->task_word, zero,
+        q->abi == GPU_QUEUE_ABI_GRID_INLINE ? 0 : gpu + PVR_COMPUTE_QUEUE_ARGUMENTS, b0);
+    pvr_compute_job_fence_pds(slot + PVR_COMPUTE_QUEUE_FENCE);
+    q->fast.payload[index].binding0 = b0;
+}
+/* Unified admission, pre/post-stage deadline check, slot encoding and cache maintenance.
+ * Returns: 0 = staged (now/deadline filled), >0 = refused detail, -1 = service fault, -2 = cache fault. */
+static int prepare_job(struct pvr_compute_queue *q, unsigned client, unsigned slot_index,
+    unsigned char *page, uint64_t gpu, const struct gpu_queue_job *job, int direct,
+    uint64_t *now_out, uint64_t *deadline_out)
+{
+    unsigned detail = pvr_compute_queue_admit_job(q, client, job, 1);
+    uint64_t now;
+    if (!direct || job->not_after_us) {
+        if (!queue_now(q, direct, &now)) return -1;
+        if (job->not_after_us && now >= job->not_after_us) detail = GPU_QUEUE_DEADLINE;
+    }
+    if (detail) return (int)detail;
     uint64_t *last_b0 = &q->fast.payload[slot_index].binding0;
     uint32_t *last_groups = q->fast.payload[slot_index].groups;
-    uint64_t binding0 = q->lease[job->binding[0].lease].address + job->binding[0].address;
-    int pointer_changed = *last_b0 != binding0;
-    int groups_changed = q->coefficients == 7 && memcmp(last_groups, job->groups, sizeof(job->groups));
+    uint64_t b0 = q->lease[job->binding[0].lease].address + job->binding[0].address;
+    int ptr_chg = *last_b0 != b0;
+    int grp_chg = q->coefficients == 7 && memcmp(last_groups, job->groups, sizeof(job->groups));
     const int inline_block = q->abi == GPU_QUEUE_ABI_GRID_INLINE;
-    if (pointer_changed || groups_changed) {
-        if (full_pds_rebuild) {
+    if (ptr_chg || grp_chg) {
+        if (!direct) {
             const uint32_t zero[3] = {0, 0, 0};
-            pvr_compute_job_grid_pds_abi(page,q->abi,q->task_word,q->coefficients==7?job->groups:zero,
-                inline_block?0:gpu+PVR_COMPUTE_QUEUE_ARGUMENTS,binding0);
+            pvr_compute_job_grid_pds_abi(page, q->abi, q->task_word, q->coefficients == 7 ? job->groups : zero,
+                inline_block ? 0 : gpu + PVR_COMPUTE_QUEUE_ARGUMENTS, b0);
         } else {
-            if (pointer_changed) *(uint64_t *)(page + 96) = binding0;
-            if (groups_changed)
-                for (unsigned i = 0; i < 3; ++i) *(uint32_t *)(page + 48 + 4 * i) = job->groups[i];
+            if (ptr_chg) *(uint64_t *)(page + 96) = b0;
+            if (grp_chg) for (unsigned i = 0; i < 3; ++i) *(uint32_t *)(page + 48 + 4 * i) = job->groups[i];
         }
-        *last_b0 = binding0;
+        *last_b0 = b0;
         memcpy(last_groups, job->groups, sizeof(job->groups));
     }
     unsigned bytes = 0;
     if (inline_block) {
-        /* Inline block lands in PDS data line bytes 64-127; admission already checked size. */
-        (void)pvr_compute_job_grid_inline(page,q->lease,job);
+        (void)pvr_compute_job_grid_inline(page, q->lease, job);
     } else {
         unsigned char *args = page + PVR_COMPUTE_QUEUE_ARGUMENTS;
         for (unsigned i = 1; i < job->bindings; ++i)
@@ -213,18 +213,23 @@ static int stage_slot(struct pvr_compute_queue *q, unsigned slot_index, unsigned
         bytes = 8 * (job->bindings - 1) + job->argument_bytes;
         memcpy(args + 8 * (job->bindings - 1), job->arguments, job->argument_bytes);
     }
-    const int line1 = pointer_changed || inline_block;
     uint32_t pds = (uint32_t)(gpu - UINT64_C(0xda00000000));
-    (void)pvr_compute_job_grid_cdm_data(page + PVR_COMPUTE_QUEUE_CDM, pds,
-        pds + PVR_COMPUTE_QUEUE_FENCE, job->groups, q->common_words, pvr_compute_job_pds_data_units(q->abi));
-    if (!maintain(q, job, 0)) return 0;
-    if (skip_payload_cache) return 1;
-    if ((line1 || groups_changed) && !aarch64_device_cache(AARCH64_CACHE_CLEAN,
-            (uintptr_t)page + (groups_changed ? 0 : 64), groups_changed && line1 ? 128 : 64)) return 0;
-    return aarch64_device_cache(AARCH64_CACHE_CLEAN, (uintptr_t)page + PVR_COMPUTE_QUEUE_CDM,
-        (PVR_COMPUTE_QUEUE_ARGUMENTS - PVR_COMPUTE_QUEUE_CDM + bytes + 63) & ~63u);
+    (void)pvr_compute_job_grid_cdm_data(page + PVR_COMPUTE_QUEUE_CDM, pds, pds + PVR_COMPUTE_QUEUE_FENCE,
+        job->groups, q->common_words, pvr_compute_job_pds_data_units(q->abi));
+    if (!maintain(q, job, 0)) return -2;
+    if (!(direct && q->payload_cache)) {
+        const int line1 = ptr_chg || inline_block;
+        if ((line1 || grp_chg) && !aarch64_device_cache(AARCH64_CACHE_CLEAN,
+                (uintptr_t)page + (grp_chg ? 0 : 64), grp_chg && line1 ? 128 : 64)) return -2;
+        if (!aarch64_device_cache(AARCH64_CACHE_CLEAN, (uintptr_t)page + PVR_COMPUTE_QUEUE_CDM,
+                (PVR_COMPUTE_QUEUE_ARGUMENTS - PVR_COMPUTE_QUEUE_CDM + bytes + 63) & ~63u)) return -2;
+    }
+    if (!queue_now(q, direct, &now)) return -1;
+    if (job->not_after_us && now >= job->not_after_us) return GPU_QUEUE_DEADLINE;
+    if (!a733_deadline_after(now, q->job_us, deadline_out)) return -1;
+    *now_out = now;
+    return 0;
 }
-
 static void prepare_commands(const struct pvr_compute_queue *q, uint64_t gpu, uint32_t ext_ref,
     uint32_t int_ref, uint32_t serial, unsigned char cmd[96], unsigned char upd[8],
     struct pvr_cccb_command out[2])
@@ -236,7 +241,6 @@ static void prepare_commands(const struct pvr_compute_queue *q, uint64_t gpu, ui
     out[0] = (struct pvr_cccb_command){PVR_CCB_MAGIC | PVR_CCCB_TASK | 205u, 96, ext_ref, int_ref, cmd};
     out[1] = (struct pvr_cccb_command){PVR_CCB_MAGIC | 213u, 8, 0, 0, upd};
 }
-
 static int post(struct pvr_compute_queue *q, uint32_t sequence, unsigned result,
     unsigned detail, uint32_t duration)
 {
@@ -255,15 +259,13 @@ static int post(struct pvr_compute_queue *q, uint32_t sequence, unsigned result,
     return 1;
 }
 
-/* ---- Direct caller-owned lock, snapshot, submission, and collection ---- */
-
+/* ---- Direct caller-owned lock, ISR snapshot, submission, and collection ---- */
 int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 {
     unsigned unlocked = 0;
     return atomic_compare_exchange_strong_explicit(&q->fast.locked, &unlocked, 1,
         memory_order_acquire, memory_order_relaxed);
 }
-
 static void notify_waiters(struct pvr_compute_queue *q)
 {
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
@@ -277,7 +279,6 @@ static void notify_waiters(struct pvr_compute_queue *q)
             xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
     }
 }
-
 void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
 {
     atomic_store_explicit(&q->fast.locked, 0, memory_order_release);
@@ -288,7 +289,6 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i)
         waiting |= atomic_load_explicit(&q->fast.lock_waiter[i], memory_order_acquire) |
             atomic_load_explicit(&q->fast.waiter[i], memory_order_acquire);
-    /* A waiter published after this test sees the released lock in its recheck. */
     if (waiting) { taskENTER_CRITICAL(); notify_waiters(q); taskEXIT_CRITICAL(); }
     if (atomic_load_explicit(&q->lifecycle_waiting, memory_order_acquire))
         pvr_gpu_service_notify_clients(q->service);
@@ -296,7 +296,6 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     notify_waiters(q);
 #endif
 }
-
 unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
 #ifdef SUNSTONE_GPU_FAST_TIMING
     , uint64_t irq_counter
@@ -304,26 +303,20 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
     )
 {
     if (!atomic_load_explicit(&q->fast.enabled, memory_order_acquire)) return 0;
-    /* Device EVENT clear completed before this acquire, matching pvr_device.c. */
     uint32_t value = read_nc32_acquire(q->firmware[TIMELINE].storage.cpu);
     uint32_t submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_relaxed);
-    if (value < completed || value > submitted) {
-        latch_fault(q, GPU_QUEUE_TIMELINE, value, __LINE__);
-        return 0;
-    }
+    if (value < completed || value > submitted) { latch_fault(q, GPU_QUEUE_TIMELINE, value, __LINE__); return 0; }
     if (value > completed) {
         uint64_t now;
-        if (!q->service->config.job_now ||
-            !q->service->config.job_now(q->service->config.context, &now) ||
+        if (!q->service->config.job_now || !q->service->config.job_now(q->service->config.context, &now) ||
             value - completed > PVR_COMPUTE_FAST_DEPTH) {
-            latch_fault(q, GPU_QUEUE_SERVICE, value, __LINE__);
-            return 0;
+            latch_fault(q, GPU_QUEUE_SERVICE, value, __LINE__); return 0;
         }
-        for (unsigned serial = completed; serial < value; ++serial) {
-            atomic_store_explicit(&q->fast.done_us[serial % PVR_COMPUTE_FAST_DEPTH], now, memory_order_relaxed);
+        for (unsigned s = completed; s < value; ++s) {
+            atomic_store_explicit(&q->fast.done_us[s % PVR_COMPUTE_FAST_DEPTH], now, memory_order_relaxed);
 #ifdef SUNSTONE_GPU_FAST_TIMING
-            atomic_store_explicit(&q->fast.irq_counter[serial % PVR_COMPUTE_FAST_DEPTH], irq_counter, memory_order_relaxed);
+            atomic_store_explicit(&q->fast.irq_counter[s % PVR_COMPUTE_FAST_DEPTH], irq_counter, memory_order_relaxed);
 #endif
         }
         atomic_store_explicit(&q->fast.completed, value, memory_order_release);
@@ -337,7 +330,6 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
     }
     return mask;
 }
-
 void pvr_compute_fast_notify_mask(struct pvr_compute_queue *q, unsigned mask, BaseType_t *woken)
 {
     for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
@@ -346,7 +338,6 @@ void pvr_compute_fast_notify_mask(struct pvr_compute_queue *q, unsigned mask, Ba
         else xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
     }
 }
-
 void pvr_compute_fast_snapshot(struct pvr_compute_queue *q, BaseType_t *woken
 #ifdef SUNSTONE_GPU_FAST_TIMING
     , uint64_t irq_counter
@@ -360,15 +351,13 @@ void pvr_compute_fast_snapshot(struct pvr_compute_queue *q, BaseType_t *woken
         );
     if (mask) pvr_compute_fast_notify_mask(q, mask, woken);
 }
-
 void pvr_compute_fast_ready(struct pvr_compute_queue *q)
 {
     const struct pvr_gpu_service_config *c = &q->service->config;
     if (c->job_kick) q->service->queue.direct = (struct pvr_ccb_direct){
         c->resources[PVR_FW_HOST_CONTROL].storage.cpu, c->resources[PVR_FW_HOST_COMMANDS].storage.cpu,
         c->resources[PVR_FW_RETURNS].storage.cpu, c->job_kick, c->context};
-    q->fast.task[0] = q->service->clients[0].task;
-    q->fast.task[1] = q->peer.task;
+    q->fast.task[0] = q->service->clients[0].task; q->fast.task[1] = q->peer.task;
     atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
     atomic_store_explicit(&q->fast.completed, q->timeline_serial, memory_order_release);
 #ifdef SUNSTONE_A733_OS
@@ -378,7 +367,6 @@ void pvr_compute_fast_ready(struct pvr_compute_queue *q)
     atomic_store_explicit(&q->fast.enabled, 1, memory_order_release);
     pvr_gpu_service_irq_unlock(q->service);
 }
-
 void pvr_compute_fast_seal(struct pvr_compute_queue *q)
 {
     q->service->queue.direct = (struct pvr_ccb_direct){0};
@@ -389,7 +377,6 @@ void pvr_compute_fast_seal(struct pvr_compute_queue *q)
     atomic_store_explicit(&q->fast.enabled, 0, memory_order_release);
     pvr_gpu_service_irq_unlock(q->service);
 }
-
 static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job)
 {
     for (unsigned n = 0; n < PVR_COMPUTE_FAST_DEPTH; ++n) {
@@ -411,46 +398,36 @@ static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_j
     }
     return 0;
 }
-
 static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const struct gpu_queue_job *job,
     uint32_t *fence, unsigned *arm_owner)
 {
-    if (pvr_compute_queue_admit_job(q, client, job, 1)) return GPU_QUEUE_REFUSED;
     unsigned index = q->fast.head;
-    if (q->fast.entry[index].serial || conflicts(q, job)) return GPU_QUEUE_BUSY;
-    uint64_t now;
-    if (job->not_after_us) {
-        if (!fast_clock_now(q, &now)) return FAST_FAIL(q, GPU_QUEUE_SERVICE, job->sequence);
-        if (now >= job->not_after_us) return GPU_QUEUE_REFUSED;
-    }
+    if (q->fast.entry[index].serial || conflicts(q, job))
+        return pvr_compute_queue_admit_job(q, client, job, 1) ? GPU_QUEUE_REFUSED : GPU_QUEUE_BUSY;
+    uint64_t now = 0, deadline = 0;
     unsigned char *page = q->job_cpu + index * PVR_COMPUTE_FAST_STRIDE;
     uint64_t gpu = q->job_gpu + index * PVR_COMPUTE_FAST_STRIDE;
-    if (!stage_slot(q, index, page, gpu, job, 0, (int)q->payload_cache))
-        return FAST_FAIL(q, GPU_QUEUE_MAINTENANCE, job->sequence);
-    if (!fast_clock_now(q, &now) || UINT64_MAX - now < q->job_us)
-        return FAST_FAIL(q, GPU_QUEUE_SERVICE, job->sequence);
-    if (job->not_after_us && now >= job->not_after_us) return GPU_QUEUE_REFUSED;
+    int staged = prepare_job(q, client, index, page, gpu, job, 1, &now, &deadline);
+    if (staged > 0) return GPU_QUEUE_REFUSED;
+    if (staged < 0) return FAST_FAIL(q, staged == -2 ? GPU_QUEUE_MAINTENANCE : GPU_QUEUE_SERVICE, job->sequence);
     uint32_t serial = q->timeline_serial + 1;
     unsigned char command[96], update[8];
     struct pvr_cccb_command commands[2];
     prepare_commands(q, gpu, job->sequence, serial, serial, command, update, commands);
     struct pvr_compute_fast_entry *e = &q->fast.entry[index];
-    *e = (struct pvr_compute_fast_entry){.job = *job, .kicked = now, .deadline = now + q->job_us,
+    *e = (struct pvr_compute_fast_entry){.job = *job, .kicked = now, .deadline = deadline,
         .serial = serial, .client = client};
-    /* Publish fence ownership before KICK: firmware may interrupt on another core immediately. */
     atomic_store_explicit(&q->fast.submitted, serial, memory_order_release);
-    enum pvr_cccb_result sent = pvr_cccb_try_submit(&q->client, commands, 2, now, e->deadline);
+    enum pvr_cccb_result sent = pvr_cccb_try_submit(&q->client, commands, 2, now, deadline);
     if (sent == PVR_CCCB_AGAIN || sent == PVR_CCCB_INVALID) {
         e->serial = 0;
         atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
         return sent == PVR_CCCB_AGAIN ? GPU_QUEUE_BUSY : GPU_QUEUE_REFUSED;
     }
-    /* An uncertain doorbell retains this entry for isolation and recovery. */
-    q->fast.head = (index + 1) % PVR_COMPUTE_FAST_DEPTH;
-    ++q->fast.used;
+    q->fast.head = (index + 1) % PVR_COMPUTE_FAST_DEPTH; ++q->fast.used;
     q->timeline_serial = serial; q->sequence = job->sequence;
     q->active_client = client; q->owed = 1;
-    q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->kicked = now; q->deadline = e->deadline;
+    q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->kicked = now; q->deadline = deadline;
     struct pvr_compute_queue_client_view v;
     (void)pvr_compute_queue_client_view(q, client, &v);
     atomic_store(v.sequence, job->sequence);
@@ -460,13 +437,12 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
     *fence = serial;
 #ifdef SUNSTONE_A733_OS
     uint64_t armed = atomic_load_explicit(&q->fast.armed_deadline, memory_order_relaxed);
-    if (!armed || e->deadline < armed) *arm_owner = 1;
+    if (!armed || deadline < armed) *arm_owner = 1;
 #else
     (void)arm_owner;
 #endif
     return sent == PVR_CCCB_OK ? GPU_QUEUE_OK : FAST_FAIL(q, GPU_QUEUE_SERVICE, job->sequence);
 }
-
 int pvr_compute_fast_submit_batch(struct pvr_compute_queue *q, unsigned client,
     const struct gpu_queue_job *jobs, unsigned count, uint32_t *fences, uint32_t *accepted)
 {
@@ -483,11 +459,7 @@ int pvr_compute_fast_submit_batch(struct pvr_compute_queue *q, unsigned client,
     for (unsigned i = 0; i < count; ++i) {
         fences[i] = 0;
         int r = submit_one_locked(q, client, &jobs[i], &fences[i], &arm_owner);
-        if (r != GPU_QUEUE_OK) {
-            if (r == GPU_QUEUE_FAULT && fences[i] && accepted) ++*accepted;
-            result = r;
-            break;
-        }
+        if (r != GPU_QUEUE_OK) { if (r == GPU_QUEUE_FAULT && fences[i] && accepted) ++*accepted; result = r; break; }
         if (accepted) ++*accepted;
     }
 out:
@@ -502,14 +474,9 @@ out:
 #endif
     return result;
 }
-
 int pvr_compute_fast_submit(struct pvr_compute_queue *q, unsigned client,
     const struct gpu_queue_job *job, uint32_t *fence)
-{
-    uint32_t accepted = 0;
-    return pvr_compute_fast_submit_batch(q, client, job, 1, fence, &accepted);
-}
-
+{ uint32_t accepted = 0; return pvr_compute_fast_submit_batch(q, client, job, 1, fence, &accepted); }
 int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint32_t serial,
     uint32_t sequence, struct gpu_queue_record *out)
 {
@@ -525,29 +492,23 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     unsigned wake_owner = 0;
 #endif
     if (!e) goto done;
-    if (!e->fault && (atomic_load(&q->fast.irq_error) || atomic_load(&q->recovering))) {
+    if (!e->fault && (atomic_load(&q->fast.irq_error) || atomic_load(&q->recovering) ||
+            e->serial > atomic_load_explicit(&q->fast.completed, memory_order_acquire))) {
         result = PVR_COMPUTE_FAST_PENDING; goto done;
     }
-    if (!e->fault && e->serial > atomic_load_explicit(&q->fast.completed, memory_order_acquire)) {
-        result = PVR_COMPUTE_FAST_PENDING; goto done;
-    }
-    uint64_t completed = atomic_load_explicit(&q->fast.done_us[(e->serial - 1) % PVR_COMPUTE_FAST_DEPTH],
-        memory_order_relaxed);
-    if (!e->fault && (completed < e->kicked || completed >= e->deadline)) {
-        FAST_FAIL(q, GPU_QUEUE_HANG, e->serial); result = PVR_COMPUTE_FAST_PENDING; goto done;
-    }
-    if (!e->fault && !maintain(q, &e->job, 1)) {
-        FAST_FAIL(q, GPU_QUEUE_MAINTENANCE, e->serial); result = PVR_COMPUTE_FAST_PENDING; goto done;
+    uint32_t duration = 0;
+    if (!e->fault) {
+        uint64_t completed = atomic_load_explicit(&q->fast.done_us[(e->serial - 1) % PVR_COMPUTE_FAST_DEPTH], memory_order_relaxed);
+        int ferr = finish_job_output(q, &e->job, e->kicked, completed, e->deadline, &duration);
+        if (ferr) { FAST_FAIL(q, (unsigned)ferr, e->serial); result = PVR_COMPUTE_FAST_PENDING; goto done; }
     }
     result = e->fault ? GPU_QUEUE_FAULT : GPU_QUEUE_OK;
-    *out = (struct gpu_queue_record){e->job.sequence, (uint16_t)result, (uint16_t)e->fault,
-        e->fault ? 0 : (uint32_t)(completed - e->kicked), 0};
+    *out = (struct gpu_queue_record){e->job.sequence, (uint16_t)result, (uint16_t)e->fault, duration, 0};
 #ifdef SUNSTONE_GPU_FAST_TIMING
     atomic_store_explicit(&q->fast.last_irq[client], e->fault ? 0 :
         atomic_load_explicit(&q->fast.irq_counter[(e->serial - 1) % PVR_COMPUTE_FAST_DEPTH], memory_order_relaxed),
         memory_order_release);
 #endif
-    if (!e->fault) ++q->completed_jobs;
     e->serial = 0; --q->fast.used;
     if (!q->fast.used && !atomic_load(&q->recovering) &&
         (q->phase == PVR_COMPUTE_QUEUE_IN_FLIGHT || q->phase == PVR_COMPUTE_QUEUE_READY)) {
@@ -561,8 +522,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     struct pvr_compute_queue_client_view v;
     (void)pvr_compute_queue_client_view(q, client, &v);
     if (atomic_fetch_sub(v.client_owed, 1) == 1)
-        atomic_store(v.slot_state, atomic_load(&q->fast.enabled) ?
-            PVR_COMPUTE_QUEUE_IDLE : PVR_COMPUTE_QUEUE_CLOSED);
+        atomic_store(v.slot_state, atomic_load(&q->fast.enabled) ? PVR_COMPUTE_QUEUE_IDLE : PVR_COMPUTE_QUEUE_CLOSED);
 done:
 #ifdef SUNSTONE_A733_OS
     wake_owner = result == PVR_COMPUTE_FAST_PENDING &&
@@ -575,14 +535,13 @@ done:
 #endif
     return result;
 }
-
 int pvr_compute_fast_poll(struct pvr_compute_queue *q)
 {
     unsigned error = atomic_load_explicit(&q->fast.irq_error, memory_order_acquire);
     if (error) { q->error = error; return -1; }
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
     uint64_t now;
-    if (!fast_clock_now(q, &now)) { FAST_FAIL(q, GPU_QUEUE_SERVICE, q->timeline_serial); return -1; }
+    if (!queue_now(q, 1, &now)) { FAST_FAIL(q, GPU_QUEUE_SERVICE, q->timeline_serial); return -1; }
     struct pvr_compute_fast_entry *first = NULL;
     for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
         struct pvr_compute_fast_entry *e = &q->fast.entry[i];
@@ -595,26 +554,7 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     return 0;
 }
 
-int pvr_compute_fast_recovered(struct pvr_compute_queue *q)
-{
-    pvr_compute_fast_seal(q);
-    for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
-        struct pvr_compute_fast_entry *e = &q->fast.entry[i];
-        if (e->serial) e->fault = q->error ? q->error : GPU_QUEUE_RESET;
-    }
-    for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-        atomic_store_explicit(&q->fast.fault_through[i], q->timeline_serial, memory_order_seq_cst);
-        if (atomic_exchange_explicit(&q->fast.waiter[i], 0, memory_order_seq_cst) && q->fast.task[i])
-            xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
-    }
-    atomic_store(&q->fast.irq_error, 0);
-    atomic_store(&q->fast.fault_claimed, 0);
-    q->reset_pending = 0; q->held = 0; q->owed = 0; q->phase = PVR_COMPUTE_QUEUE_READY;
-    return 1;
-}
-
 /* ---- Lifecycle, queued worker submission, and recovery ---- */
-
 int pvr_compute_queue_bind(struct pvr_compute_queue *q, struct pvr_gpu_service *g,
     struct pvr_gpu_service_config *c)
 {
@@ -627,11 +567,9 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *q, struct pvr_gpu_service *
     if (!q->completions) return 0;
     atomic_store(&q->slot_state, PVR_COMPUTE_QUEUE_CLOSED);
     atomic_store(&q->peer.slot_state, PVR_COMPUTE_QUEUE_CLOSED);
-    q->phase = PVR_COMPUTE_QUEUE_BOUND;
-    c->compute_queue = q;
+    q->phase = PVR_COMPUTE_QUEUE_BOUND; c->compute_queue = q;
     return 1;
 }
-
 int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue_context_config *c)
 {
     if (!q || !c || q->phase != PVR_COMPUTE_QUEUE_BOUND || q->service->phase != PVR_GPU_SERVICE_COLD ||
@@ -658,20 +596,12 @@ int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue
     memcpy(page + A733_GPU_QUEUE_JOB_PAGES * PAGE, p.code, p.code_bytes);
     q->task_word = (A733_GPU_QUEUE_PROGRAM_GPU - UINT64_C(0xe000000000)) | ((uint64_t)((p.temps + 3) / 4) << 35);
     q->coefficients = p.coefficients; q->common_words = common_words; q->job_us = c->job_us; q->abi = p.abi;
-    const uint32_t zero[3] = {0, 0, 0};
-    const int inline_block = p.abi == GPU_QUEUE_ABI_GRID_INLINE;
     uint64_t b0 = q->lease[0].address;
-    q->fast.payload[0].binding0 = b0;
-    pvr_compute_job_grid_pds_abi(page,p.abi,q->task_word,zero,
-        inline_block?0:A733_GPU_QUEUE_JOB_GPU+PVR_COMPUTE_QUEUE_ARGUMENTS,b0);
-    pvr_compute_job_fence_pds(page + PVR_COMPUTE_QUEUE_FENCE);
+    init_slot_pds(q, page, A733_GPU_QUEUE_JOB_GPU, 0, b0);
     if (q->service->config.job_irq_ack) for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
         unsigned char *slot = q->job_cpu + i * PVR_COMPUTE_FAST_STRIDE;
         memset(slot, 0, PVR_COMPUTE_FAST_STRIDE);
-        pvr_compute_job_grid_pds_abi(slot,p.abi,q->task_word,zero,
-            inline_block?0:q->job_gpu+i*PVR_COMPUTE_FAST_STRIDE+PVR_COMPUTE_QUEUE_ARGUMENTS,b0);
-        pvr_compute_job_fence_pds(slot + PVR_COMPUTE_QUEUE_FENCE);
-        q->fast.payload[i].binding0 = b0;
+        init_slot_pds(q, slot, q->job_gpu + i * PVR_COMPUTE_FAST_STRIDE, i, b0);
     }
     memset(q->command, 0, sizeof(q->command));
     pvr_compute_job_command(q->command, 0, A733_GPU_QUEUE_JOB_GPU + PVR_COMPUTE_QUEUE_CDM, q->resume);
@@ -680,21 +610,19 @@ int pvr_compute_queue_create(struct pvr_compute_queue *q, const struct gpu_queue
     q->generation = 1; q->phase = PVR_COMPUTE_QUEUE_CREATED;
     return 1;
 }
-
 unsigned pvr_compute_queue_objects(struct pvr_compute_queue *q, struct pvr_mips_object *out, unsigned n)
 {
     if (!q || !out || n < PVR_COMPUTE_QUEUE_OBJECTS) return 0;
     memcpy(out, q->objects, sizeof(q->objects));
     return PVR_COMPUTE_QUEUE_OBJECTS;
 }
-
 int pvr_compute_queue_prepare(struct pvr_compute_queue *q, uint64_t deadline)
 {
     if (!q || q->phase != PVR_COMPUTE_QUEUE_CREATED || !q->service->epoch) return 0;
     q->epoch = q->service->epoch; q->deadline = deadline;
     if (!q->create_done) q->owed = 1;
     *(volatile uint32_t *)q->firmware[TIMELINE].storage.cpu = q->timeline_serial;
-    /* DSB SY: initial timeline word must complete to DRAM before firmware boot. */
+    /* Arm ARM B2.3: DSB SY completes initial timeline store to DRAM before firmware boot. */
 #if defined(__aarch64__) || defined(__arm__)
     a733_mmio_dsb_sy();
 #else
@@ -706,7 +634,6 @@ int pvr_compute_queue_prepare(struct pvr_compute_queue *q, uint64_t deadline)
     q->publish_index = q->publish_page = 0; q->phase = PVR_COMPUTE_QUEUE_PUBLISHING;
     return 1;
 }
-
 int pvr_compute_queue_publish(struct pvr_compute_queue *q)
 {
     if (!q || q->epoch != q->service->epoch) return -1;
@@ -731,7 +658,6 @@ int pvr_compute_queue_publish(struct pvr_compute_queue *q)
     q->phase = PVR_COMPUTE_QUEUE_PUBLISHED;
     return 1;
 }
-
 static int drive_to_kick(struct pvr_compute_queue *q)
 {
     while (q->client.phase >= PVR_CCCB_SPACE && q->client.phase <= PVR_CCCB_SUBMIT) {
@@ -739,8 +665,6 @@ static int drive_to_kick(struct pvr_compute_queue *q)
             uint64_t now;
             if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
             if (now >= q->job.not_after_us) {
-                /* No kernel KICK exists before SUBMIT accepts it. Discard
-                 * private ring bytes while preserving the published cursor. */
                 q->client.phase = PVR_CCCB_IDLE; q->client.cursor = q->client.write;
                 struct pvr_compute_queue_client_view v;
                 if (!pvr_compute_queue_client_view(q, q->active_client, &v)) return fault(q, GPU_QUEUE_SERVICE);
@@ -756,13 +680,11 @@ static int drive_to_kick(struct pvr_compute_queue *q)
             return fault(q, q->client.error == PVR_CCCB_TIMEOUT ? GPU_QUEUE_HANG : GPU_QUEUE_SERVICE);
         if (q->client.phase == phase && q->client.cursor == cursor && q->client.index == index) break;
     }
-    if (q->client.phase == PVR_CCCB_WAIT && !q->kicked) {
-        if (pvr_gpu_service_now(q->service, &q->kicked) != 1 ||
-            !a733_deadline_after(q->kicked, q->job_us, &q->deadline)) return fault(q, GPU_QUEUE_SERVICE);
-    }
+    if (q->client.phase == PVR_CCCB_WAIT && !q->kicked &&
+        (pvr_gpu_service_now(q->service, &q->kicked) != 1 || !a733_deadline_after(q->kicked, q->job_us, &q->deadline)))
+        return fault(q, GPU_QUEUE_SERVICE);
     return 1;
 }
-
 static int take(struct pvr_compute_queue *q)
 {
     struct pvr_compute_queue_client_view v = {0};
@@ -776,34 +698,30 @@ static int take(struct pvr_compute_queue *q)
             if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
             if (now < end) continue;
         }
-        if (atomic_compare_exchange_strong(v.slot_state, &state, PVR_COMPUTE_QUEUE_TAKEN)) {
-            selected = client; break;
-        }
+        if (atomic_compare_exchange_strong(v.slot_state, &state, PVR_COMPUTE_QUEUE_TAKEN)) { selected = client; break; }
     }
     if (selected == 2) return 0;
     q->active_client = selected; q->next_client = (selected + 1) % 2;
     q->job = *v.slot; q->owed = 1; atomic_store(v.not_after, 0);
     q->crumb_pending = 1;
     sunstone_crumb(q->active_client ? SUNSTONE_CRUMB_GPU_PEER_SUBMIT : SUNSTONE_CRUMB_GPU_SUBMIT, q->job.sequence);
-    unsigned detail = pvr_compute_queue_admit_job(q, q->active_client, &q->job, 1);
-    uint64_t now;
-    if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
-    if (q->job.not_after_us && now >= q->job.not_after_us) detail = GPU_QUEUE_DEADLINE;
-    if (detail) {
-        atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
-        return post(q, q->job.sequence, GPU_QUEUE_REFUSED, detail, 0);
+    if (timeline(q) != q->timeline_serial || q->client.phase != PVR_CCCB_IDLE) {
+        unsigned detail = pvr_compute_queue_admit_job(q, q->active_client, &q->job, 1);
+        uint64_t now;
+        if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
+        if (q->job.not_after_us && now >= q->job.not_after_us) detail = GPU_QUEUE_DEADLINE;
+        if (detail) { atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE); return post(q, q->job.sequence, GPU_QUEUE_REFUSED, detail, 0); }
+        return fault(q, GPU_QUEUE_TIMELINE);
     }
-    if (timeline(q) != q->timeline_serial || q->client.phase != PVR_CCCB_IDLE) return fault(q, GPU_QUEUE_TIMELINE);
-    unsigned char *page = (unsigned char *)q->owner->payload_extent.cpu;
-    if (!stage_slot(q, 0, page, A733_GPU_QUEUE_JOB_GPU, &q->job, 1, 0))
-        return fault(q, GPU_QUEUE_MAINTENANCE);
-    if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
-    if (q->job.not_after_us && now >= q->job.not_after_us) {
+    uint64_t now = 0, deadline = 0;
+    int staged = prepare_job(q, q->active_client, 0, (unsigned char *)q->owner->payload_extent.cpu,
+        A733_GPU_QUEUE_JOB_GPU, &q->job, 0, &now, &deadline);
+    if (staged > 0) {
         atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
-        return post(q, q->job.sequence, GPU_QUEUE_REFUSED, GPU_QUEUE_DEADLINE, 0);
+        return post(q, q->job.sequence, GPU_QUEUE_REFUSED, (unsigned)staged, 0);
     }
-    if (!a733_deadline_after(now, q->job_us, &q->deadline)) return fault(q, GPU_QUEUE_SERVICE);
-    q->timeline_previous = q->timeline_serial;
+    if (staged < 0) return fault(q, staged == -2 ? GPU_QUEUE_MAINTENANCE : GPU_QUEUE_SERVICE);
+    q->deadline = deadline; q->timeline_previous = q->timeline_serial;
     struct pvr_cccb_command commands[2];
     prepare_commands(q, A733_GPU_QUEUE_JOB_GPU, 1, 1, ++q->timeline_serial, q->command, q->update, commands);
     q->previous_sequence = atomic_load(v.sequence); atomic_store(v.sequence, q->job.sequence);
@@ -812,7 +730,6 @@ static int take(struct pvr_compute_queue *q)
     if (!pvr_cccb_begin(&q->client, commands, 2, NULL, 0, q->deadline)) return fault(q, GPU_QUEUE_SERVICE);
     return drive_to_kick(q);
 }
-
 static int complete(struct pvr_compute_queue *q)
 {
     if (q->client.phase != PVR_CCCB_WAIT && q->client.phase != PVR_CCCB_IDLE) return drive_to_kick(q);
@@ -830,12 +747,12 @@ static int complete(struct pvr_compute_queue *q)
     if (q->client.phase == PVR_CCCB_IDLE) {
         uint32_t value = timeline(q);
         if (value == q->timeline_serial) {
-            uint32_t duration = (uint32_t)(now - q->kicked);
-            if (!maintain(q, &q->job, 1)) return fault(q, GPU_QUEUE_MAINTENANCE);
+            uint32_t duration = 0;
+            int ferr = finish_job_output(q, &q->job, q->kicked, now, q->deadline, &duration);
+            if (ferr) return fault(q, (unsigned)ferr);
             if (pvr_gpu_service_now(q->service, &now) != 1) return fault(q, GPU_QUEUE_SERVICE);
             if (now >= q->deadline) return fault(q, GPU_QUEUE_HANG);
             q->phase = PVR_COMPUTE_QUEUE_READY;
-            ++q->completed_jobs;
             struct pvr_compute_queue_client_view v;
             if (!pvr_compute_queue_client_view(q, q->active_client, &v)) return fault(q, GPU_QUEUE_SERVICE);
             atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_IDLE);
@@ -845,15 +762,13 @@ static int complete(struct pvr_compute_queue *q)
     }
     return 0;
 }
-
 int pvr_compute_queue_poll(struct pvr_compute_queue *q)
 {
     if (!q || q->phase == PVR_COMPUTE_QUEUE_FAILED || q->epoch != q->service->epoch) return -1;
     if (q->phase == PVR_COMPUTE_QUEUE_PUBLISHED) {
         static const struct pvr_cccb_ops ops = {ring_now, ring_read, ring_write, ring_barrier};
         if (!pvr_cccb_init(&q->client, &ops, q, &q->service->queue, RING_BYTES,
-                q->firmware_address[CONTEXT], q->deadline))
-            return fault(q, GPU_QUEUE_SERVICE);
+                q->firmware_address[CONTEXT], q->deadline)) return fault(q, GPU_QUEUE_SERVICE);
         q->phase = PVR_COMPUTE_QUEUE_FORMAT;
     }
     if (q->phase == PVR_COMPUTE_QUEUE_FORMAT) {
@@ -877,7 +792,6 @@ int pvr_compute_queue_poll(struct pvr_compute_queue *q)
     if (q->phase == PVR_COMPUTE_QUEUE_IN_FLIGHT) return complete(q);
     return fault(q, GPU_QUEUE_SERVICE);
 }
-
 int pvr_compute_queue_event(struct pvr_compute_queue *q, const unsigned char command[88])
 {
     struct pvr_gpu_event event;
@@ -888,57 +802,45 @@ int pvr_compute_queue_event(struct pvr_compute_queue *q, const unsigned char com
     if (event.kind == PVR_GPU_EVENT_RESET) { q->error = GPU_QUEUE_RESET; q->reset_pending = 1; return 2; }
     return 1;
 }
-
 void pvr_compute_queue_abort(struct pvr_compute_queue *q)
 {
     if (!q || q->phase == PVR_COMPUTE_QUEUE_FAILED) return;
     if (q->service->config.job_irq_ack) pvr_compute_fast_seal(q);
     q->phase = PVR_COMPUTE_QUEUE_FAILED;
     if (q->client.phase != PVR_CCCB_NEW) (void)pvr_cccb_abort(&q->client);
-    atomic_store(&q->lost, 1);
-    atomic_store(&q->recovering, 0);
+    atomic_store(&q->lost, 1); atomic_store(&q->recovering, 0);
     if (q->service->config.job_irq_ack) for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i)
         if (q->fast.task[i]) xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
 }
-
+#define REC_FAIL(code, val) do { pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, (code), __LINE__, (val), PVR_GPU_CRUMB_HERE()); return 0; } while (0)
 int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
 {
     if (!q) return 0;
-    if (!atomic_load(&q->recovering) || atomic_load(&q->lost) ||
-        q->service->phase != PVR_GPU_SERVICE_RECOVERING) {
-        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, 1, __LINE__,
-            (uint32_t)q->service->phase << 16 | !!atomic_load(&q->lost) << 1 |
-            !!atomic_load(&q->recovering), PVR_GPU_CRUMB_HERE());
-        return 0;
-    }
-    if (!a733_gpu_backend_stopped(q->service->config.context, q->service)) {
-        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, 2, __LINE__,
-            (uint32_t)q->service->stop.phase << 16 | q->service->stop.isolation_observed,
-            PVR_GPU_CRUMB_HERE());
-        return 0;
-    }
-    if (q->service->config.job_irq_ack) return pvr_compute_fast_recovered(q);
-    if (q->owed) {
+    if (!atomic_load(&q->recovering) || atomic_load(&q->lost) || q->service->phase != PVR_GPU_SERVICE_RECOVERING)
+        REC_FAIL(1, (uint32_t)q->service->phase << 16 | !!atomic_load(&q->lost) << 1 | !!atomic_load(&q->recovering));
+    if (!a733_gpu_backend_stopped(q->service->config.context, q->service))
+        REC_FAIL(2, (uint32_t)q->service->stop.phase << 16 | q->service->stop.isolation_observed);
+    if (q->service->config.job_irq_ack) {
+        pvr_compute_fast_seal(q);
+        for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i)
+            if (q->fast.entry[i].serial) q->fast.entry[i].fault = q->error ? q->error : GPU_QUEUE_RESET;
+        for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
+            atomic_store_explicit(&q->fast.fault_through[i], q->timeline_serial, memory_order_seq_cst);
+            if (atomic_exchange_explicit(&q->fast.waiter[i], 0, memory_order_seq_cst) && q->fast.task[i])
+                xTaskNotifyGiveIndexed(q->fast.task[i], PVR_COMPUTE_FAST_NOTIFY);
+        }
+        atomic_store(&q->fast.irq_error, 0); atomic_store(&q->fast.fault_claimed, 0); q->owed = 0;
+    } else if (q->owed) {
         struct pvr_compute_queue_client_view v;
-        if (!pvr_compute_queue_client_view(q, q->active_client, &v)) {
-            pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, 3, __LINE__, q->active_client, PVR_GPU_CRUMB_HERE());
-            return 0;
-        }
-        if (atomic_load(v.slot_state) != PVR_COMPUTE_QUEUE_TAKEN) {
-            pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, 4, __LINE__,
-                atomic_load(v.slot_state), PVR_GPU_CRUMB_HERE());
-            return 0;
-        }
+        if (!pvr_compute_queue_client_view(q, q->active_client, &v)) REC_FAIL(3, q->active_client);
+        if (atomic_load(v.slot_state) != PVR_COMPUTE_QUEUE_TAKEN) REC_FAIL(4, atomic_load(v.slot_state));
         atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_CLOSED);
-        if (post(q, q->job.sequence, GPU_QUEUE_FAULT, q->error, 0) != 1) {
-            pvr_gpu_crumb_fail(PVR_GPU_CRUMB_RECOVERY, 5, __LINE__, q->job.sequence, PVR_GPU_CRUMB_HERE());
-            return 0;
-        }
+        if (post(q, q->job.sequence, GPU_QUEUE_FAULT, q->error, 0) != 1) REC_FAIL(5, q->job.sequence);
     }
     q->reset_pending = 0; q->held = 0; q->phase = PVR_COMPUTE_QUEUE_READY;
     return 1;
 }
-
+#undef REC_FAIL
 int pvr_compute_queue_close(struct pvr_compute_queue *q)
 {
     if (!q || q->phase != PVR_COMPUTE_QUEUE_READY || q->owed ||
@@ -954,7 +856,6 @@ int pvr_compute_queue_close(struct pvr_compute_queue *q)
     if (q->service->config.job_irq_ack) pvr_compute_fast_seal(q);
     return 1;
 }
-
 int pvr_compute_queue_quiesce(struct pvr_compute_queue *q, uint32_t *abandoned)
 {
     if (!q || !abandoned || !atomic_load(&q->final_close) ||
@@ -967,9 +868,9 @@ int pvr_compute_queue_quiesce(struct pvr_compute_queue *q, uint32_t *abandoned)
         if (direct) {
             if (atomic_load(v.client_owed)) {
                 struct gpu_queue_record record;
-                int result = pvr_compute_fast_collect(q, i, 0, 0, &record);
-                if (result == GPU_QUEUE_OK) ++*abandoned;
-                else if (result == GPU_QUEUE_FAULT) return -1;
+                int r = pvr_compute_fast_collect(q, i, 0, 0, &record);
+                if (r == GPU_QUEUE_OK) ++*abandoned;
+                else if (r == GPU_QUEUE_FAULT) return -1;
             }
             continue;
         }
@@ -984,7 +885,6 @@ int pvr_compute_queue_quiesce(struct pvr_compute_queue *q, uint32_t *abandoned)
     if (direct) pvr_compute_fast_unlock(q);
     return idle;
 }
-
 int pvr_compute_queue_deadline(const struct pvr_compute_queue *q, uint64_t *out)
 {
     if (!q || !out) return 0;
@@ -1006,7 +906,6 @@ int pvr_compute_queue_deadline(const struct pvr_compute_queue *q, uint64_t *out)
     *out = end;
     return 1;
 }
-
 int pvr_compute_queue_submitting(const struct pvr_compute_queue *q)
 {
     return q && (q->phase == PVR_COMPUTE_QUEUE_PUBLISHED || q->phase == PVR_COMPUTE_QUEUE_FORMAT ||
@@ -1014,13 +913,11 @@ int pvr_compute_queue_submitting(const struct pvr_compute_queue *q)
          (atomic_load(&q->slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED ||
           (q->peer.completions && atomic_load(&q->peer.slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED))));
 }
-
 uint64_t pvr_compute_queue_progress(const struct pvr_compute_queue *q)
 {
     return q ? (uint64_t)q->phase | (uint64_t)q->client.phase << 8 |
         (uint64_t)q->client.cursor << 16 | (uint64_t)q->sequence << 32 : 0;
 }
-
 int pvr_compute_queue_hold(struct pvr_compute_queue *q)
 {
     if (!q || atomic_load(&q->lost)) return 0;
@@ -1029,12 +926,9 @@ int pvr_compute_queue_hold(struct pvr_compute_queue *q)
         atomic_load(&q->slot_state) != PVR_COMPUTE_QUEUE_RESERVED &&
         (!q->peer.completions || atomic_load(&q->peer.slot_state) != PVR_COMPUTE_QUEUE_RESERVED);
 }
-
 int pvr_compute_queue_release(struct pvr_compute_queue *q)
 { if (!q || !q->held || atomic_load(&q->lost)) return 0; q->held = 0; return 1; }
-
 int pvr_compute_queue_reopen(struct pvr_compute_queue *q)
 { return q ? a733_gpu_queue_reopen(q->owner) : 0; }
-
 int pvr_compute_queue_wake(struct pvr_compute_queue *q)
 { if (!q) return 0; atomic_store(&q->wake, 0); return 1; }

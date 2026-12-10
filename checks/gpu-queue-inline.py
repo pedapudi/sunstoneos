@@ -77,10 +77,9 @@ def queue_calls():
     """The unified compute queue takes all slot encoders through the ABI."""
     path = 'drivers/gpu/pvr_compute_queue.c'
     text = (ROOT / path).read_text()
-    for call in ('pvr_compute_job_grid_pds_abi(page,p.abi',
-                 'pvr_compute_job_grid_pds_abi(slot,p.abi',
-                 'pvr_compute_job_grid_pds_abi(page,q->abi',
-                 'pvr_compute_job_grid_inline(page,q->lease,job)',
+    for call in ('pvr_compute_job_grid_pds_abi(slot, q->abi',
+                 'pvr_compute_job_grid_pds_abi(page, q->abi',
+                 'pvr_compute_job_grid_inline(page, q->lease, job)',
                  'pvr_compute_job_pds_data_units(q->abi)'):
         if text.count(call) != 1:
             raise SystemExit(f'FAIL {path} does not call {call} once')
