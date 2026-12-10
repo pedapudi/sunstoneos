@@ -344,6 +344,10 @@ static void load_follow(struct board_radio *r,unsigned ended)
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,0,load.ip_ready_us);
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,1,load.ip_blocked_us);
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,2,load.ip_run_us);
+    const struct aic8800_tcp_trace *tcp=&r->session.sockets.network.tcp;
+    for(unsigned k=0;k<AIC8800_TCP_COUNTS;++k)radio_timeline_list(t,RADIO_TL_TCP_COUNT,k,ended,tcp->count[k]);
+    const uint64_t replaced=r->session.sockets.network.acks_replaced;
+    radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,replaced>UINT32_MAX?UINT32_MAX:(uint32_t)replaced);
     struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
     for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
         radio_timeline_list(t,RADIO_TL_LOAD_PASS,ended,k,(uint32_t)p->us[k]);
@@ -1739,13 +1743,15 @@ static int radio_authorize(void *cookie,const struct a733_radio_platform_config 
 /* The address stage's one lookup (BOARD_RADIO_STAGE_ADDRESS): an A query for this name through the leased DNS server. */
 static const char address_name[]="example.com";
 /* The data stage's exchange (BOARD_RADIO_STAGE_DATA): Cloudflare's public speed-test endpoint over plain HTTP, which
- * returns exactly the requested number of bytes. The client resolves the host's name in place of address_name. 4 MiB
- * takes about 1.4 s at the 24 Mbit/s a 54 Mbit/s legacy link carries, so the sender's ramp to the full window, two or
- * three round trips, is under 5% of the body time; at the 1 Mbit/s of a 4-segment window it takes 34 s, inside the
- * startup deadline. */
+ * returns exactly the requested number of bytes. The client resolves the host's name in place of address_name. The
+ * object is the one a host on the same router downloads for comparison, 90,000,000 bytes: 2.6 s at that host's 282
+ * Mbit/s, and 21 s at the 35 Mbit/s the board reached from a local peer, inside the startup deadline. A 4 MiB body ended
+ * inside the sender's slow start, so its rate followed the moment of the first loss (docs/radio-data.md). The body is
+ * counted and discarded; a download slower than the deadline allows ends there, and its rate is read from the byte
+ * samples (RADIO_TL_DATA_BYTES). */
 static const char data_name[]="speed.cloudflare.com";
-static const char data_request[]="GET /__down?bytes=4194304 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
-#define DATA_BODY_BYTES 4194304u
+static const char data_request[]="GET /__down?bytes=90000000 HTTP/1.1\r\nHost: speed.cloudflare.com\r\nConnection: close\r\n\r\n";
+#define DATA_BODY_BYTES 90000000u
 /* A scan-only profile (version 7) needs no entropy qualification, crypto engine,
  * credential or TCP exchange, and association_timeout_us bounds its scan. Every
  * other field keeps its meaning. */
@@ -1978,6 +1984,7 @@ static void data_finish(struct board_radio *r)
     {volatile uint8_t *asked=r->net_q.address;for(unsigned i=0;i<4;++i)asked[i]=0;*(volatile uint32_t *)&r->net_addr=0;}
 #endif
     r->data.step=6;atomic_store_explicit(&r->data_window,2,memory_order_release);
+    atomic_store_explicit(&r->lan_phase,5,memory_order_release); /* the phases end */
     atomic_store_explicit(&r->data_done,1,memory_order_release);
     sunstone_net_event(); /* wakes the owner */
 }
@@ -1985,7 +1992,7 @@ static void data_finish(struct board_radio *r)
 static void data_received(struct board_radio *r,const uint8_t *p,unsigned n,uint64_t now)
 {
     struct a733_radio_data *d=&r->data;
-    if(!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;}
+    if(!d->receives++){d->us_first=elapsed_us(r->data_at,now);r->data_first=now;r->data_sample_ms=0;}
     unsigned i=0;
     for(;i<n&&r->data_match<4;++i){
         if(d->header_bytes<sizeof(r->data_head))r->data_head[d->header_bytes]=p[i];
@@ -2001,7 +2008,12 @@ static void data_received(struct board_radio *r,const uint8_t *p,unsigned n,uint
     if(d->flags&(A733_RADIO_DATA_MALFORMED|A733_RADIO_DATA_STATUS)){r->data_step=5;return;}
     if(n-i>r->config.data_body_bytes-d->body_bytes){d->flags|=A733_RADIO_DATA_EXCESS;r->data_step=5;return;}
     d->body_bytes+=n-i;
-    if(r->data_match==4&&d->body_bytes==r->config.data_body_bytes){d->us_body=elapsed_us(r->data_first,now);r->data_step=5;}
+    /* The body received by each 100 ms from the first byte, for the rate after the sender's start. */
+    const uint32_t ms=elapsed_us(r->data_first,now)/1000u;
+    if(r->timeline&&ms>=r->data_sample_ms){
+        radio_timeline_list(r->timeline,RADIO_TL_DATA_BYTES,0,ms,d->body_bytes);r->data_sample_ms=ms-ms%100u+100u;}
+    if(r->data_match==4&&d->body_bytes==r->config.data_body_bytes){d->us_body=elapsed_us(r->data_first,now);r->data_step=5;
+        if(r->timeline)radio_timeline_list(r->timeline,RADIO_TL_DATA_BYTES,1,ms,d->body_bytes);}
 }
 /* One reply of the exchange. A failed reply ends it, through the close when a socket is open. */
 static void data_reply(struct board_radio *r,const struct sunstone_net_reply *reply,uint64_t now)
@@ -2017,7 +2029,9 @@ static void data_reply(struct board_radio *r,const struct sunstone_net_reply *re
     case 2:d->us_connect=elapsed_us(r->data_at,now);r->data_step=3;break;
     case 3:{unsigned left=r->config.data_request_bytes-r->data_sent;
         r->data_sent+=reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;
-        if(r->data_sent==r->config.data_request_bytes)r->data_step=4;break;}
+        /* The response is the download phase (3), timed and loaded by the owner as the local exchange's is. */
+        if(r->data_sent==r->config.data_request_bytes){r->data_step=4;atomic_store_explicit(&r->lan_phase,3,memory_order_release);}
+        break;}
     case 4:data_received(r,reply->payload,reply->bytes<=SUNSTONE_NET_BYTES?reply->bytes:SUNSTONE_NET_BYTES,now);break;
     default:
         r->data_handle=0;r->data_step=6;

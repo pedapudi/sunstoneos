@@ -246,6 +246,67 @@ void vApplicationIPNetworkEventHook_Multi(eIPCallbackEvent_t event,NetworkEndPoi
 }
 static uint16_t be16(const uint8_t *p){return (uint16_t)(p[0]<<8|p[1]);}
 static uint32_t be32(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
+/* An IPv4 TCP segment's header, or NULL: *payload its data bytes. */
+static const uint8_t *tcp_header(const uint8_t *p,size_t bytes,unsigned *payload)
+{
+    if(bytes<54||p[12]!=8||p[13]!=0||(p[14]>>4)!=4||p[23]!=6)return NULL;
+    const unsigned ihl=(p[14]&15u)*4u,total=be16(p+16);
+    if(ihl<20||14u+total>bytes||total<ihl+20u)return NULL;
+    const uint8_t *tcp=p+14+ihl;const unsigned header=(tcp[12]>>4)*4u;
+    if(header<20||total<ihl+header)return NULL;
+    *payload=total-ihl-header;return tcp;
+}
+/* struct aic8800_tcp_trace, receive side: one frame handed to the stack. Owner task. */
+static void tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
+{
+    unsigned length;const uint8_t *tcp=tcp_header(p,bytes,&length);
+    if(!tcp||!length)return;
+    const uint32_t peer=be32(p+26);const uint16_t from=be16(tcp),to=be16(tcp+2);
+    if(!k->have_peer){k->peer=peer;k->peer_port=from;k->local_port=to;k->have_peer=1;}
+    else if(peer!=k->peer||from!=k->peer_port||to!=k->local_port)return;
+    const uint32_t seq=be32(tcp+4),end=seq+length;
+    ++k->count[AIC8800_TCP_SEGMENTS];
+    if(!k->have_next){k->next=seq;k->have_next=1;}
+    if((int32_t)(end-k->next)<=0){++k->count[AIC8800_TCP_DUPLICATES];return;}
+    if((int32_t)(seq-k->next)>0){
+        ++k->count[AIC8800_TCP_OUT_OF_ORDER];
+        for(unsigned i=0;i<k->ranges;++i)
+            if((int32_t)(seq-k->end[i])<=0&&(int32_t)(end-k->start[i])>=0){
+                if((int32_t)(seq-k->start[i])<0)k->start[i]=seq;
+                if((int32_t)(end-k->end[i])>0)k->end[i]=end;
+                return;
+            }
+        if(k->ranges<AIC8800_TCP_RANGES){k->start[k->ranges]=seq;k->end[k->ranges]=end;++k->ranges;}
+        else ++k->count[AIC8800_TCP_RANGES_FULL];
+        return;
+    }
+    const unsigned gaps=k->ranges;k->next=end;
+    for(unsigned i=0;i<k->ranges;)
+        if((int32_t)(k->start[i]-k->next)<=0){
+            if((int32_t)(k->end[i]-k->next)>0)k->next=k->end[i];
+            --k->ranges;k->start[i]=k->start[k->ranges];k->end[i]=k->end[k->ranges];i=0;
+        }else ++i;
+    if(gaps)++k->count[AIC8800_TCP_FILLS];
+}
+/* struct aic8800_tcp_trace, transmit side: one frame the stack writes. IP task. */
+static void tcp_sent(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
+{
+    unsigned length;const uint8_t *tcp=tcp_header(p,bytes,&length);
+    if(!tcp)return;
+    const unsigned header=(tcp[12]>>4)*4u;
+    if(tcp[13]&0x02u)for(unsigned at=20;at+2<=header;){
+        const uint8_t kind=tcp[at];
+        if(!kind)break;
+        if(kind==1){++at;continue;}
+        if(tcp[at+1]<2||at+tcp[at+1]>header)break;
+        if(kind==3&&tcp[at+1]==3)k->count[AIC8800_TCP_WINDOW_SCALE]=tcp[at+2]+1u;
+        at+=tcp[at+1];
+    }
+    if(length||tcp[13]!=0x10u)return;
+    const uint32_t window=be16(tcp+14);
+    if(!k->count[AIC8800_TCP_ACKS]++||window<k->count[AIC8800_TCP_WINDOW_MIN])k->count[AIC8800_TCP_WINDOW_MIN]=window;
+    k->count[AIC8800_TCP_WINDOW_LAST]=window;
+}
 static uint16_t bump(uint16_t v){return v==UINT16_MAX?v:(uint16_t)(v+1u);}
 int aic8800_address_private(const uint8_t a[4])
 {return a[0]==10||(a[0]==172&&(a[1]&0xf0u)==16)||(a[0]==192&&a[1]==168);}
@@ -340,6 +401,7 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
     struct aic8800_network *n=interface->pvArgument;BaseType_t result=pdFAIL;
     if(descriptor&&descriptor->pucEthernetBuffer&&descriptor->xDataLength>=14&&descriptor->xDataLength<=1514&&aic8800_network_ready(n)) {
         const uint8_t *p=descriptor->pucEthernetBuffer;
+        if(n->timeline)tcp_sent(&n->tcp,p,descriptor->xDataLength);
         if(!(p[12]==0x88&&p[13]==0x8e)&&(aic8800_network_address(n,NULL)||
             (n->config.dhcp&&!atomic_load(&n->address_failed)&&address_expired(n)==0&&dhcp_packet(p,descriptor->xDataLength)))) {
             struct aic8800_network_packet packet={.generation=n->generation,.queued=xTaskGetTickCount(),.bytes=(uint16_t)descriptor->xDataLength};
@@ -541,6 +603,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         NetworkBufferDescriptor_t *buffer=aic8800_network_ready(n)?pxGetNetworkBufferWithDescriptor(frame.bytes,0):NULL;
         if(buffer){
             memcpy(buffer->pucEthernetBuffer,frame.ethernet,frame.bytes);buffer->xDataLength=frame.bytes;
+            if(n->timeline)tcp_received(&n->tcp,frame.ethernet,frame.bytes);
             buffer->pxInterface=&n->interface;buffer->pxEndPoint=&n->endpoint;
             IPStackEvent_t event={eNetworkRxEvent,buffer};
             const int echo=n->timeline?echo_sequence(frame.ethernet,frame.bytes,8):-1;

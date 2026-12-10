@@ -69,6 +69,12 @@ enum radio_timeline_kind {
                           * microseconds so, on whichever core it runs */
     RADIO_TL_LOAD_PASS,  /* a the phase, b the kind of owner pass (enum radio_timeline_pass), us their microseconds */
     RADIO_TL_LOAD_PASSES,/* a the phase, b the kind of owner pass, us how many */
+    /* The HTTP exchange's download, kept in the list only (apps/board/radio.c data_received): every 100 ms from the
+     * first response byte, b the milliseconds since it and us not a time but the body bytes received by then. */
+    RADIO_TL_DATA_BYTES,
+    /* The network adapter's TCP counts when a phase ends (struct aic8800_tcp_trace in aic8800_network.h), kept in the
+     * list only: a the count (enum aic8800_tcp_count), b the phase that ended, us its value since the network started. */
+    RADIO_TL_TCP_COUNT,
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };
