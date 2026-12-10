@@ -154,7 +154,7 @@ static void performance_client(void)
     size_t untouched=0;
     while(untouched<sizeof(service.worker_stack) && ((const unsigned char *)service.worker_stack)[untouched]==0xa5)++untouched;
     metric("worker-stack-bytes",sizeof(service.worker_stack));metric("worker-stack-untouched",untouched);
-    metric("service-bytes",sizeof(service));metric("request-queue-bytes",sizeof(service.request_storage));
+    metric("service-bytes",sizeof(service));metric("request-queue-bytes",PVR_GPU_SERVICE_REQUESTS(service.client_count) * sizeof(struct pvr_gpu_service_message));
     metric("performance-hold-us",perf_elapsed[A733_PERF_HOLD]);metric("performance-rate-us",perf_elapsed[A733_PERF_RATE]);
     metric("performance-voltage-us",perf_elapsed[A733_PERF_VOLTAGE]);metric("performance-release-us",perf_elapsed[A733_PERF_RELEASE]);
     metric("performance-read-us",perf_elapsed[A733_PERF_READ]);

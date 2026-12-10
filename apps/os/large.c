@@ -70,9 +70,13 @@ static struct app_asid_pool asids;
 static uint16_t owner_asid;
 /* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
  * five extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
- * thermal reading table and the headset's state). */
+ * thermal reading table and the headset's state). A GPU image can also map the GPU service's client table. */
 #define LARGE_CAPACITY SS_SESSION_LARGE_MAX
-#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u)
+enum { LEDGER_CAPACITY = SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u
+#ifdef SUNSTONE_A733_OS_GPU
+    + 1u
+#endif
+};
 static struct large_slot slots[LARGE_CAPACITY];
 static struct app_region_entry view_entries[LEDGER_CAPACITY];
 /* The ledger of the unified memory allocator (docs/designs/unified-memory.md). Its first entries come from this array;
@@ -284,6 +288,9 @@ int os_large_prepare(void)
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
      * (owner-memory.h): the thermal reading table and the headset's state in a session that grants the headset. */
+#ifdef SUNSTONE_A733_OS_GPU
+    os_gpu_client_memory();
+#endif
     if (!os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
     /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */

@@ -15,7 +15,7 @@ a=p.parse_args();a.output.mkdir(parents=True,exist_ok=True)
 link=['-Wl,--wrap=ulTaskGenericNotifyTake']
 def build(source,name,baseline=False):
     target=host_rtos.build(a.output,['checks/gpu-clients.c',source,'apps/os/gpu-share.c','apps/os/grants.c'],name,
-        defines=['GPU_CLIENT_BASELINE=1'] if baseline else [],includes=[ROOT/'apps/os'],link=link,
+        defines=['GPU_CLIENT_BASELINE=1','PVR_GPU_SERVICE_CLIENTS=PVR_GPU_SERVICE_NO_CLIENT'] if baseline else [],includes=[ROOT/'apps/os'],link=link,
         flags=['-w'] if source!=ROOT/'drivers/gpu/gpu_queue.c' else [])
     return host_rtos.run(target)
 old=subprocess.check_output(['git','show',a.baseline+':drivers/gpu/gpu_queue.c'],cwd=ROOT)

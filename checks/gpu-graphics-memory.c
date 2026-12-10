@@ -121,6 +121,7 @@ static void client(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init(); configASSERT(gpu_graphics_memory_case <= 2);
     struct device_memory_pool *wb = a733_memory_reservations_init(), *nc = a733_memory_uncached_init();
     configASSERT(wb && nc);
@@ -177,7 +178,7 @@ void kernel_main(void)
     c->control = (struct pvr_gpu_control_ops){now, read32, write32, compat, NULL};
     c->stop = (struct pvr_gpu_stop_ops){now, read_reg, write_reg, sync_write, sync_read, unavailable,NULL};
     c->enable = refuse_power; c->compute_mode = unavailable;
-    configASSERT(pvr_gpu_service_init(&service, c, 3, 1));
+    configASSERT(pvr_gpu_service_init(&service, c, 3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t task = xTaskCreateStaticAffinitySet(client, "graphics-check", 4096, NULL, 2,
         client_stack, &client_state, 2);
     configASSERT(task && pvr_gpu_service_bind(&service, 0, task));

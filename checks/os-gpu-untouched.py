@@ -45,7 +45,6 @@ if 'os_gpu_bisect_configuration' in im.symbols:
 def require(ok,why):
  if not ok:raise ValueError(why)
 def field(base,typ,n):return base+im.layouts[typ][n]
-client_count=int(re.search(r'#define PVR_GPU_SERVICE_CLIENTS (\d+)u',(ROOT/'include/pvr_gpu_service.h').read_text())[1])
 steps={3:'pvr_compute_queue_client_bind',4:'a733_gpu_platform_native_init',5:'a733_gpu_platform_init',6:'a733_pmic_identity',7:'a733_gpu_platform_bind_pmic',
  9:'a733_gpu_reserved_prepare',10:'a733_gpu_queue_prepare',11:'a733_gpu_backend_bind',12:'pvr_gpu_service_init',13:'pvr_gpu_service_bind'}
 cases=[('constructor-'+str(n),n,None) for n in (1,2,3,4,5,6,7,9,10,11,12,13)]
@@ -89,6 +88,9 @@ for name,fail_step,mutation in cases:
   slot=field(previous,'a733_fault_report','slot');sf(slot,'a733_fault_record','info',int(re.search(r'#define A733_FAULT_KIND_EXIT (\d+)',(ROOT/'include/a733_fault.h').read_text())[1]),8)
   sf(slot,'a733_fault_record','status',5,8);sf(slot,'a733_fault_record','detail',0x4750554c,8)
  state={'time_us':1000000,'scheduler':1,'suspended':False,'worker_ready':False,'worker_state':None,'setup':[],'getter':0,'queue_reads':0}
+ clients=0x80014000;client_count=2  # application and thermal task, no peer
+ put(im.address('client_table','/apps/os/gpu.c'),clients,8)
+ put(im.address('client_table_bytes','/apps/os/gpu.c'),client_count*sizes['pvr_gpu_service_client']+(client_count+2)*sizes['pvr_gpu_service_message'],8)
  hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
  def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(cpu,address,size,unused):
@@ -119,10 +121,10 @@ for name,fail_step,mutation in cases:
     for key,val in [('service',service),('power',power),('memory',field(field(gpu,'gpu_private','firmware'),'a733_gpu_reserved','memory'))]:sf(backend,'a733_gpu_backend',key,val,8)
    elif stage==12:
     sf(service,'pvr_gpu_service','initialized',1);sf(service,'pvr_gpu_service','worker',0x4567,8);sf(service,'pvr_gpu_service','requests',0x8200,8)
-    sf(service,'pvr_gpu_service','owner',client_count);sf(service,'pvr_gpu_service','irq_masked',1)
-    clients=field(service,'pvr_gpu_service','clients')
+    sf(service,'pvr_gpu_service','owner',0xffffffff);sf(service,'pvr_gpu_service','irq_masked',1)
+    sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',client_count)
     for i in range(client_count):sf(clients+i*client_size,'pvr_gpu_service_client','replies',0x8300+i*16,8)
-   elif stage==13:sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','task',0x1234,8)
+   elif stage==13:sf(clients,'pvr_gpu_service_client','task',0x1234,8)
    ret(field(field(gpu,'gpu_private','firmware'),'a733_gpu_reserved','config') if stage==9 else component if stage==10 else enums['A733_PMIC_READY'] if stage==6 else 1)
  u.hook_add(UC_HOOK_CODE,hook)
  def call(fn,arg=0,arg1=0,arg2=0):
@@ -150,7 +152,7 @@ for name,fail_step,mutation in cases:
   if 'refused-create' in name:
    sf(component,'pvr_compute_queue','create_done',2)
    sf(component,'pvr_compute_queue','create_pending',2 if name.endswith('pending2') else 1)
-   sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','next_ticket',1,8)
+   sf(clients,'pvr_gpu_service_client','next_ticket',1,8)
    if name.endswith('failed'):sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_FAILED'])
  if mutation:
   direct={'started':'started','opened':'opened','ticket':'accepted_ticket','epoch':'epoch','runtime-fault':'failed'}
@@ -160,7 +162,7 @@ for name,fail_step,mutation in cases:
   elif mutation=='lost':sf(component,'pvr_compute_queue','lost',1)
   elif mutation=='service-error':sf(service,'pvr_gpu_service','error',1)
   elif mutation=='backend-error':sf(backend,'a733_gpu_backend','error',1)
-  elif mutation=='client-task':sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','task',0x9999,8)
+  elif mutation=='client-task':sf(clients,'pvr_gpu_service_client','task',0x9999,8)
   elif mutation=='close-ticket':sf(component,'pvr_compute_queue','close_ticket',1,8)
   elif mutation=='published-epoch':sf(service,'pvr_gpu_service','published_epoch',1,8)
   elif mutation=='service-owner':sf(service,'pvr_gpu_service','owner',0)
@@ -174,7 +176,7 @@ for name,fail_step,mutation in cases:
   elif mutation.startswith('row-'):sf(row,'a733_power_domain_row',{'row-request':'request','row-state':'state','row-count':'counted'}[mutation],1)
   elif mutation=='backend-deadline':sf(backend,'a733_gpu_backend','deadline',1,8)
   elif mutation=='service-epoch':sf(service,'pvr_gpu_service','epoch',1,8)
-  elif mutation=='reply-pending':sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','pending',1,8)
+  elif mutation=='reply-pending':sf(clients,'pvr_gpu_service_client','pending',1,8)
   elif mutation=='manual-closed':sf(gpu,'gpu_private','manual_closed',1)
   elif mutation in ('backend-recovering','backend-recovery_write','backend-recovery_reset'):
    sf(backend,'a733_gpu_backend',mutation[len('backend-'):],1)

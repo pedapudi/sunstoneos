@@ -473,7 +473,7 @@ static void lifecycle_cases(unsigned c)
         if (c==40) {
             configASSERT(atomic_load(&compute->peer.slot_state)==PVR_COMPUTE_QUEUE_SUBMITTED);
             atomic_store(&hold_slot,0);
-            const struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_CLIENTS,.ticket=PVR_GPU_SERVICE_QUEUE_WAKE};
+            const struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_NO_CLIENT,.ticket=PVR_GPU_SERVICE_QUEUE_WAKE};
             configASSERT(xQueueSend(service.requests,&wake,0)==pdTRUE);
         }
         if ((c>=44 && c<=46) || c==49) {
@@ -906,7 +906,7 @@ static void client(void *unused)
             configASSERT(service.phase == PVR_GPU_SERVICE_READY && !stopping && !kick_step_count &&
                          atomic_load(&compute->slot_state) == PVR_COMPUTE_QUEUE_SUBMITTED);
             atomic_store(&hold_slot, 0);
-            const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_CLIENTS,
+            const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_NO_CLIENT,
                                                          .ticket = PVR_GPU_SERVICE_QUEUE_WAKE};
             configASSERT(xQueueSend(service.requests, &wake, 0) == pdTRUE);
             TickType_t wait_start = xTaskGetTickCount();
@@ -1100,6 +1100,7 @@ void fixture_unused(void)
 
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 3);
     platform_init(); first_publish = 0;
 #ifdef SUNSTONE_LATENCY
     uint64_t frequency;
@@ -1151,7 +1152,7 @@ void kernel_main(void)
 #ifdef GPU_QUEUE_RETURNING
     config.park=final_park;
 #endif
-    configASSERT(pvr_gpu_service_init(&service, &config, 4, 1));
+    configASSERT(pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)));
     TaskHandle_t a = xTaskCreateStaticAffinitySet(client, "client", 4096, NULL, 3, queue_stacks[0], &queue_tasks[0], 1);
     TaskHandle_t m = xTaskCreateStaticAffinitySet(model, "model", 4096, NULL, 6, queue_stacks[1], &queue_tasks[1], 2);
     configASSERT(a && m && pvr_gpu_service_bind(&service, 0, a));

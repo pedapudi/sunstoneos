@@ -379,7 +379,7 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
     if(!s||!s->service||!s->config||s->service->phase!=PVR_GPU_SERVICE_READY||
        s->service->config.compute!=s||
        ((s->service->config.graphics||s->service->config.render||s->service->config.free_lists.count)&&
-        !s->service->graphics_cleanup_count)||s->service->owner>=PVR_GPU_SERVICE_CLIENTS||
+        !s->service->graphics_cleanup_count)||s->service->owner>=s->service->client_count||
        (s->phase!=PVR_COMPUTE_SERVICE_READY&&s->phase!=PVR_COMPUTE_SERVICE_COMPLETE)||
        atomic_load_explicit(&s->input_state,memory_order_acquire))return 0;
     s->deadline=deadline;

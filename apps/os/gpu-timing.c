@@ -187,7 +187,7 @@ BaseType_t __wrap_xQueueReceive(QueueHandle_t q,void *out,TickType_t wait)
     BaseType_t result=__real_xQueueReceive(q,out,wait);
     if(result==pdTRUE && track && active) {
         const struct pvr_gpu_service_message *m=out;
-        if(m->client==PVR_GPU_SERVICE_CLIENTS && !m->ticket) {
+        if(m->client==PVR_GPU_SERVICE_NO_CLIENT && !m->ticket) {
             ++active->public.worker_irq_wakes;
             active->public.ticks[GPU_TIMING_WORKER_RECEIVE_BEGIN]=begin;
             gpu_queue_timing_stamp(GPU_TIMING_WORKER_WAKE);

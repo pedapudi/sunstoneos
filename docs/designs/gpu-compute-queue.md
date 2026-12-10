@@ -195,7 +195,7 @@ The slot state, the lost flag and the wake flag are atomics, and every access on
 2. The client exchanges the wake flag with 1. If the old value was 0, it sends one wake message to the worker's request queue.
 3. The worker, on that message, stores 0 to the wake flag, then loads the slot state. If the state is SUBMITTED, it takes the job.
 
-All these operations fall in one total order. Either the worker's clear precedes the client's exchange, which then reads 0 and sends, or the client's store precedes the worker's load, which then sees SUBMITTED. In both cases the worker takes the job, so it can wait with `portMAX_DELAY` when idle. The request queue holds `PVR_GPU_SERVICE_CLIENTS + 2` messages: one per client (each client has one pending request), one for the coalesced interrupt wake and one for the queue's wake, so a wake send never finds the queue full.
+All these operations fall in one total order. Either the worker's clear precedes the client's exchange, which then reads 0 and sends, or the client's store precedes the worker's load, which then sees SUBMITTED. In both cases the worker takes the job, so it can wait with `portMAX_DELAY` when idle. At admission the GPU service allocates one reply slot per registered client. Its request queue has space for one outstanding request per client, one coalesced interrupt wake and one compute-queue wake.
 
 ### The performance hold names no client
 

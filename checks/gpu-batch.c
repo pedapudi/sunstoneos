@@ -297,6 +297,7 @@ static void batch_client(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<3);
     configASSERT(!a733_memory_reservations_init() && !a733_memory_uncached_init());
     configASSERT(a733_memory_reservations_prepare() && a733_memory_uncached_prepare());model_ready=1;
@@ -313,7 +314,7 @@ void kernel_main(void)
     c->start=(struct pvr_gpu_start_ops){now,read_reg,write_reg,started,publish};
     c->control=(struct pvr_gpu_control_ops){now,irq_read,irq_write,compat,NULL};
     c->stop=(struct pvr_gpu_stop_ops){now,batch_read_reg,write_reg,sync_write,sync_read,batch_isolate,NULL};
-    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3,1));
+    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t t=xTaskCreateStaticAffinitySet(batch_client,"batch-check",4096,NULL,2,client_stack,&client_state,2);
     configASSERT(t && pvr_gpu_service_bind(&service,0,t));vTaskStartScheduler();platform_panic("scheduler",0);
 }

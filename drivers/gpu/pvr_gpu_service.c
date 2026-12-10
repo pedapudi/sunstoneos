@@ -98,7 +98,7 @@ static void irq_unlock_from_isr(struct pvr_gpu_service *s,UBaseType_t saved)
 /* The caller holds the critical section. */
 static void deliver_waiting_clients(struct pvr_gpu_service *s)
 {
-    for(unsigned i=0;i<PVR_GPU_SERVICE_CLIENTS;++i){
+    for(unsigned i=0;i<s->client_count;++i){
         struct pvr_gpu_service_client *c=&s->clients[i];
         if(atomic_load_explicit(&c->event_waiting,memory_order_relaxed)){
             c->event_gave=1;
@@ -112,7 +112,7 @@ void pvr_gpu_service_notify_clients(struct pvr_gpu_service *s)
      * event_waiting so zero-waiter fast collects never take the SMP lock. */
     atomic_fetch_add_explicit(&s->event_sequence,1,memory_order_seq_cst);
     unsigned waiting=0;
-    for(unsigned i=0;i<PVR_GPU_SERVICE_CLIENTS;++i)
+    for(unsigned i=0;i<s->client_count;++i)
         waiting|=atomic_load_explicit(&s->clients[i].event_waiting,memory_order_seq_cst);
     if(waiting){
         taskENTER_CRITICAL();
@@ -140,7 +140,8 @@ static const struct pvr_mips_buffer *buffer(const struct pvr_gpu_service_config 
 { return i < 3 ? &c->firmware_buffers[i] : &c->resources[i - 3]; }
 static int disjoint(const void *a, size_t an, const void *b, size_t bn)
 { return a733_extents_disjoint_prechecked((uintptr_t)a, an, (uintptr_t)b, bn); }
-static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c)
+static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c,
+                                 const void *table, size_t table_bytes)
 {
     const struct pvr_gpu_service_free_list_config *f = &c->free_lists;
     if (!f->count) return 1;
@@ -156,7 +157,8 @@ static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu
         size_t bytes = v.bytes;
         if ((i >= 3 && f->lists[i-3].maximum_pages > PVR_PM_MAX_FREELIST_PAGES) ||
             !a733_span_excl_nonempty(ptr, bytes) || !disjoint(ptr, bytes, s, sizeof(*s)) ||
-            !disjoint(ptr, bytes, c, sizeof(*c)) || !disjoint(ptr, bytes, c->firmware, c->firmware_bytes)) return 0;
+            !disjoint(ptr, bytes, table, table_bytes) || !disjoint(ptr, bytes, c, sizeof(*c)) ||
+            !disjoint(ptr, bytes, c->firmware, c->firmware_bytes)) return 0;
         for (size_t j = 0; j < i; ++j) {
             struct pvr_free_list_span prev = pvr_free_list_metadata(f->lists, f->count, f->storage, j);
             if (!disjoint(ptr, bytes, prev.cpu, prev.bytes)) return 0;
@@ -169,12 +171,15 @@ static int free_list_allocations(struct pvr_gpu_service *s, const struct pvr_gpu
     }
     return 1;
 }
-static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c)
+static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c,
+                       const void *table, size_t table_bytes)
 {
     struct pvr_fw_plan plan;
     if (!a733_span_excl_nonempty(s, sizeof(*s)) || !a733_span_excl_nonempty(c, sizeof(*c)) ||
         !disjoint(s, sizeof(*s), c, sizeof(*c)) || !a733_span_excl_nonempty(c->firmware, c->firmware_bytes) ||
         !disjoint(s, sizeof(*s), c->firmware, c->firmware_bytes) ||
+        !disjoint(table, table_bytes, c, sizeof(*c)) || !disjoint(table, table_bytes, s, sizeof(*s)) ||
+        !disjoint(table, table_bytes, c->firmware, c->firmware_bytes) ||
         !pvr_fw_requirements(c->firmware, c->firmware_bytes, PVR_FW_A733_BVNC, &plan) ||
         c->state.bvnc != PVR_FW_A733_BVNC || !c->state.gpu_clock_hz ||
         c->state.clusters != 1 || c->state.slc_kilobytes != 16) return 0;
@@ -185,6 +190,8 @@ static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_c
         if (b->storage.bytes != expected || b->page_count != expected / PVR_MIPS_PAGE_BYTES ||
             !a733_span_excl_nonempty(b->storage.cpu, expected) ||
             !a733_span_excl_nonempty(b->pages, b->page_count * 8) ||
+            !disjoint(table, table_bytes, b->pages, b->page_count * 8) ||
+            !disjoint(table, table_bytes, b->storage.cpu, expected) ||
             !disjoint(s, sizeof(*s), b->pages, b->page_count * 8) ||
             !disjoint(b->storage.cpu, expected, s, sizeof(*s)) ||
             !disjoint(b->storage.cpu, expected, c, sizeof(*c)) ||
@@ -212,7 +219,7 @@ static int allocations(struct pvr_gpu_service *s, const struct pvr_gpu_service_c
         c->compute_queue->service != s || c->compute_queue->phase != PVR_COMPUTE_QUEUE_BOUND)) return 0;
     if (c->render_queue && (!c->compute_queue || c->render_queue->service != s)) return 0;
     if (c->graphics && !a733_gpu_graphics_memory_validate(c->graphics, c, s)) return 0;
-    return free_list_allocations(s, c);
+    return free_list_allocations(s, c, table, table_bytes);
 }
 /* Interrupt state is shared with an ISR that may run on another core.
  * The per-GPU IRQ lock masks local API-safe interrupts and serializes ISR,
@@ -295,7 +302,7 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
     irq_unlock_from_isr(s, saved);
     if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
     if (send_wake) {
-        const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_CLIENTS};
+        const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_NO_CLIENT};
         if (xQueueSendFromISR(s->requests, &wake, woken) != pdTRUE) {
             UBaseType_t again = irq_lock_from_isr(s);
             s->irq_wake_pending = 0;
@@ -1077,7 +1084,7 @@ static void advance_locked(struct pvr_gpu_service *s)
     }
     default: return;
     }
-    if (s->phase == PVR_GPU_SERVICE_STOPPED) s->owner = PVR_GPU_SERVICE_CLIENTS;
+    if (s->phase == PVR_GPU_SERVICE_STOPPED) s->owner = PVR_GPU_SERVICE_NO_CLIENT;
     if (rearm && !interrupt_rearm(s)) fail(s, PVR_GPU_SERVICE_INTERRUPT);
 }
 /* This predicate also governs a lifecycle caller's BUSY recheck. A false
@@ -1152,7 +1159,7 @@ static enum pvr_gpu_service_result op_open(struct pvr_gpu_service *s, const stru
         }
     }
     if (s->phase == PVR_GPU_SERVICE_FAILED) return PVR_GPU_SERVICE_FAULT;
-    if (s->owner != PVR_GPU_SERVICE_CLIENTS) return PVR_GPU_SERVICE_BUSY;
+    if (s->owner != PVR_GPU_SERVICE_NO_CLIENT) return PVR_GPU_SERVICE_BUSY;
 #ifdef SUNSTONE_GPU_LIFECYCLE
     if (s->phase == PVR_GPU_SERVICE_DISPOSED) {
         if (m->client != s->closed_owner || s->epoch == UINT64_MAX) return PVR_GPU_SERVICE_DENIED;
@@ -1354,7 +1361,7 @@ unsigned pvr_gpu_service_quiesce(struct pvr_gpu_service *s,uint64_t end)
     atomic_store_explicit(&s->config.compute_queue->final_close,1,memory_order_release);
     s->quiesce.deadline=end;
     atomic_store_explicit(&s->quiesce.state,1,memory_order_release);
-    const struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_CLIENTS,.ticket=PVR_GPU_SERVICE_QUEUE_WAKE};
+    const struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_NO_CLIENT,.ticket=PVR_GPU_SERVICE_QUEUE_WAKE};
     /* A full request queue already wakes the worker. */
     (void)request_send(s,&wake,0);
     return 1;
@@ -1600,15 +1607,15 @@ static void worker(void *argument)
             s->yield_running = 0;
             if (!worker_idle_wait(s, &message)) continue;
         }
-        if (message.client == PVR_GPU_SERVICE_CLIENTS && !message.ticket) {
+        if (message.client == PVR_GPU_SERVICE_NO_CLIENT && !message.ticket) {
             pvr_gpu_service_irq_lock(s);
             s->irq_wake_pending = 0;
             pvr_gpu_service_irq_unlock(s);
             continue;
         }
-        if (message.client == PVR_GPU_SERVICE_CLIENTS && message.ticket == PVR_GPU_SERVICE_QUEUE_WAKE &&
+        if (message.client == PVR_GPU_SERVICE_NO_CLIENT && message.ticket == PVR_GPU_SERVICE_QUEUE_WAKE &&
             s->config.compute_queue) { pvr_compute_queue_wake(s->config.compute_queue); continue; }
-        configASSERT(message.client < PVR_GPU_SERVICE_CLIENTS && message.ticket);
+        configASSERT(message.client < s->client_count && message.ticket);
         struct pvr_gpu_service_reply reply = {.ticket = message.ticket};
 #ifdef PVR_GPU_PERFORMANCE
         if (message.request.operation == PVR_GPU_SERVICE_PERFORMANCE &&
@@ -1633,8 +1640,14 @@ static void worker(void *argument)
     }
 }
 int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service_config *c,
-                         UBaseType_t priority, UBaseType_t affinity)
+                         UBaseType_t priority, UBaseType_t affinity, void *table, size_t bytes)
 {
+    const size_t entry = sizeof(struct pvr_gpu_service_client) + sizeof(struct pvr_gpu_service_message);
+    const size_t wakes = 2 * sizeof(struct pvr_gpu_service_message);
+    if (!a733_span_excl_nonempty(table, bytes) || (uintptr_t)table % _Alignof(struct pvr_gpu_service_client) ||
+        bytes <= wakes || (bytes - wakes) % entry) return 0;
+    size_t count = (bytes - wakes) / entry;
+    if (count > PVR_GPU_SERVICE_NO_CLIENT || (UBaseType_t)(count + 2) != count + 2) return 0;
     if (!s || instance || s->initialized || !c || !priority || priority >= configMAX_PRIORITIES ||
         !affinity || (affinity >> configNUMBER_OF_CORES) ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED ||
@@ -1648,20 +1661,23 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
         c->control.now != c->start.now || !c->control.read32 || !c->control.write32 || !c->control.compat ||
         c->stop.now != c->start.now || !c->stop.read || !c->stop.write ||
         !c->stop.sync_write || !c->stop.sync_read || !c->stop.isolate ||
-        (!!c->irq.mask != !!c->irq.rearm) || !allocations(s, c)) return 0;
+        (!!c->irq.mask != !!c->irq.rearm) || !allocations(s, c, table, bytes)) return 0;
 #ifdef PVR_GPU_PERFORMANCE
     if(c->performance_begin && (!c->compute_queue || c->compute || c->render || c->free_lists.count ||
         !c->performance_poll || !c->performance_rate || !c->performance_client ||
-        c->performance_client>=PVR_GPU_SERVICE_CLIENTS || !c->performance_clock.now ||
+        c->performance_client>=count || !c->performance_clock.now ||
         !c->performance_clock.sync_write || !c->performance_clock.sync_read ||
         !c->performance_clock.power_state || !c->performance_clock.publish))return 0;
     atomic_init(&s->performance.published,0);
 #endif
-    s->config = *c; s->owner = PVR_GPU_SERVICE_CLIENTS; s->irq_masked = 1;
-    s->requests = xQueueCreateStatic(PVR_GPU_SERVICE_REQUESTS, sizeof(struct pvr_gpu_service_message),
-                                     s->request_storage, &s->request_state);
+    s->config = *c; s->owner = PVR_GPU_SERVICE_NO_CLIENT; s->irq_masked = 1;
+    s->client_count = (unsigned)count;
+    s->clients = table;
+    memset(s->clients, 0, count * sizeof(*s->clients));
+    s->requests = xQueueCreateStatic(PVR_GPU_SERVICE_REQUESTS(count), sizeof(struct pvr_gpu_service_message),
+                                     (uint8_t *)table + count * sizeof(*s->clients), &s->request_state);
     configASSERT(s->requests);
-    for (unsigned i = 0; i < PVR_GPU_SERVICE_CLIENTS; ++i) {
+    for (unsigned i = 0; i < s->client_count; ++i) {
         struct pvr_gpu_service_client *client = &s->clients[i];
         client->replies = xQueueCreateStatic(1, sizeof(struct pvr_gpu_service_reply),
                                             client->reply_storage, &client->reply_state);
@@ -1679,10 +1695,10 @@ int pvr_gpu_service_init(struct pvr_gpu_service *s, const struct pvr_gpu_service
 }
 int pvr_gpu_service_bind(struct pvr_gpu_service *s, unsigned slot, TaskHandle_t task)
 {
-    if (!s || s != instance || !s->initialized || slot >= PVR_GPU_SERVICE_CLIENTS || !task ||
+    if (!s || s != instance || !s->initialized || slot >= s->client_count || !task ||
         task == s->worker || s->clients[slot].task ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
-    for (unsigned i = 0; i < PVR_GPU_SERVICE_CLIENTS; ++i)
+    for (unsigned i = 0; i < s->client_count; ++i)
         if (s->clients[i].task == task) return 0;
     s->clients[slot].task = task; return 1;
 }
@@ -1691,7 +1707,7 @@ struct pvr_gpu_service_client *pvr_gpu_service_caller(struct pvr_gpu_service *s,
     if (!s || s != instance || !s->initialized ||
         xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return NULL;
     TaskHandle_t task = xTaskGetCurrentTaskHandle();
-    for (unsigned i = 0; i < PVR_GPU_SERVICE_CLIENTS; ++i)
+    for (unsigned i = 0; i < s->client_count; ++i)
         if (s->clients[i].task == task) { *slot = i; return &s->clients[i]; }
     return NULL;
 }

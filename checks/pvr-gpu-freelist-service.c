@@ -166,6 +166,7 @@ static void list_owner(void *arg)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();memset(arena,0xa5,sizeof(arena));memset(list_backing,0xa5,sizeof(list_backing));
     config.firmware=gpu_firmware;config.firmware_bytes=(size_t)(gpu_firmware_end-gpu_firmware);
     config.state=(struct pvr_fw_state_config){PVR_FW_A733_BVNC,123456789,1,16};
@@ -187,12 +188,12 @@ void kernel_main(void)
     config.free_lists=(struct pvr_gpu_service_free_list_config){&list_config,1,25,1000000,
         {list_allocate,list_publish_page,list_read,list_write,list_publish,list_recover},{&list_state,&list_request}};
     list_config.pages=(void *)config.resources[0].storage.cpu;
-    configASSERT(!pvr_gpu_service_init(&service,&config,4,1) && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service,&config,4, 1, &service_table, sizeof(service_table)) && !get(&calls));
     list_config.pages=list_pages;
     config.free_lists.lists=(void *)config.resources[0].storage.cpu;
-    configASSERT(!pvr_gpu_service_init(&service,&config,4,1) && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service,&config,4, 1, &service_table, sizeof(service_table)) && !get(&calls));
     config.free_lists.lists=&list_config;
-    configASSERT(pvr_gpu_service_init(&service,&config,4,1) && !get(&calls));
+    configASSERT(pvr_gpu_service_init(&service,&config,4, 1, &service_table, sizeof(service_table)) && !get(&calls));
     TaskHandle_t a=xTaskCreateStaticAffinitySet(list_owner,"list-owner",4096,NULL,5,stacks[0],&tasks[0],1);
     configASSERT(a && pvr_gpu_service_bind(&service,0,a));
     configASSERT(xTaskCreateStaticAffinitySet(list_peer,"list-peer",4096,NULL,5,stacks[1],&tasks[1],2));
