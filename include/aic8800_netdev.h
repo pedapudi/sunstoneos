@@ -45,6 +45,8 @@ struct aic8800_netdev {
 #define AIC8800_NETDEV_TRANSFERS 64u
     struct { uint64_t count,frames; } transfer[AIC8800_NETDEV_TRANSFERS];
     unsigned transfer_head,transfer_tail;
+    /* The host's frames in the chip, put on the bus and not yet confirmed: the most over the sampler's interval. */
+    uint32_t in_chip_max;
 };
 /* On the owner task, with the transport idle and the data port open (aic8800_transport_attachment_ready). The
  * network's secret takes four words from config->random32; DHCP starts when config->dhcp asks for it, otherwise the

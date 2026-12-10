@@ -437,29 +437,49 @@ static void tcp_sample(struct board_radio *r)
  * beside the air, the acknowledgements and the round trip. Measures 0 to 15 are the TCP tracker's interval
  * (aic8800_network.h enum aic8800_tcp_sample), then over the interval: 16 unicast data MPDUs, 17 their A-MPDUs,
  * 18 those resent (Retry bit), 19 the sum of their PHY rates in Mbit/s, 20 the sum of their RSSI in dBm (as int32),
- * 21 frames delivered to the stack, 22 MPDUs reordering held, 23 frames on the bus, 24 transfer confirmations; and at
- * the sample: 25 the last MPDU's format and bandwidth byte, 26 its MCS byte, 27 the body bytes received, 28 the
- * interval in microseconds. */
+ * 21 frames delivered to the stack, 22 MPDUs reordering held, 23 frames on the bus, 24 transfer confirmations,
+ * 29 flow-control readings that held a frame at the frame cap, 30 at the reserve, 31 CMD53 reads, 32 their blocks,
+ * 33 the owner's wait from the radio's interrupt to running (us), 34 the owner's wakes by the interrupt, 35 its waits
+ * on the card (us), 36 its waits with nothing queued (us); from the transport's interval (aic8800_sdio_transport.h
+ * sample): 37 flow-control readings, 38 their minimum, 39 their median, 40 their sum, 41 receive status reads,
+ * 42 those that found records, 43 the blocks found, 44 the most found at once; 45 the most host frames in the chip
+ * (on the bus, not confirmed) and 46 at the sample; and at the sample: 25 the last MPDU's format and bandwidth byte,
+ * 26 its MCS byte, 27 the body bytes received, 28 the interval in microseconds. */
 static void sample_follow(struct board_radio *r,uint64_t now)
 {
     if(!r->timeline||r->phase_seen!=3u){r->sample_at=0;return;}
     struct aic8800_netdev *n=&r->session.netdev;const struct aic8800_data *d=r->session.transport.data;
     if(!n->initialized||!d)return;
-    const uint64_t v[9]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
-        n->reorder.held_frames,aic8800_netdev_sent(n),d->confirmations};
+    struct aic8800_sdio_transport *tr=&r->session.transport;
+    const uint64_t v[17]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
+        n->reorder.held_frames,aic8800_netdev_sent(n),d->confirmations,tr->flow.holds_cap,tr->flow.holds_reserve,
+        r->platform.host.counts.reads,r->platform.host.counts.read_blocks,r->waits.sched,r->waits.irq_wakes,
+        r->waits.card,r->waits.idle};
     if(!r->sample_at||now-r->sample_at>=100000u){
         if(r->sample_at){
             struct radio_timeline *t=r->timeline;const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
             for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,k,ms,n->tcp.sample[k]);
             for(unsigned k=0;k<9u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,16u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            for(unsigned k=9;k<17u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,20u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            const typeof(tr->sample) *c=&tr->sample;
+            unsigned median=0;
+            for(uint32_t seen=0;median<128u;++median)if((seen+=c->credit_hist[median])*2u>c->credit_reads)break;
+            const uint32_t transport[8]={c->credit_reads,c->credit_min,median,c->credit_sum,c->status_reads,c->status_found,
+                c->status_blocks,c->status_blocks_max};
+            for(unsigned k=0;k<8u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,37u+k,ms,transport[k]);
+            const struct aic8800_data *dd=d;
+            radio_timeline_list(t,RADIO_TL_SAMPLE,45,ms,n->in_chip_max);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,46,ms,(uint32_t)(dd->frames_sent-n->sent_base+dd->frames_expired-
+                n->expired_base-n->confirmed_frames));
             radio_timeline_list(t,RADIO_TL_SAMPLE,25,ms,d->rx_vector);
             radio_timeline_list(t,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
             radio_timeline_list(t,RADIO_TL_SAMPLE,27,ms,(uint32_t)r->data.body_bytes);
             radio_timeline_list(t,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
         }else r->sample_origin=now;
         r->sample_at=now;
-        for(unsigned k=0;k<9u;++k)r->sample_last[k]=v[k];
+        for(unsigned k=0;k<17u;++k)r->sample_last[k]=v[k];
         for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)n->tcp.sample[k]=0;
+        memset(&tr->sample,0,sizeof(tr->sample));n->in_chip_max=0;
     }
 }
 #endif

@@ -166,6 +166,8 @@ static void trace_progress(struct aic8800_netdev *n)
         n->confirmed_frames=n->transfer[at].frames;
     }
     aic8800_tcp_progress(&n->tcp,bus,n->confirmed_frames,sunstone_deadline_now_us());
+    const uint64_t in_chip=bus-n->confirmed_frames;
+    if(in_chip>n->in_chip_max)n->in_chip_max=in_chip>UINT32_MAX?UINT32_MAX:(uint32_t)in_chip;
 }
 int aic8800_netdev_poll(struct aic8800_netdev *n)
 {

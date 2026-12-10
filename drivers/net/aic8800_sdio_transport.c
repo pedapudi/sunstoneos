@@ -742,6 +742,8 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         t->phase = RUNTIME_STEP; break;
     case CREDIT:
         radio_timeline_log(t->timeline,RADIO_TL_CREDIT,value,t->data_tx);
+        if (!t->sample.credit_reads++ || value < t->sample.credit_min) t->sample.credit_min = value;
+        t->sample.credit_sum += value; ++t->sample.credit_hist[value & 0x7fu];
         /* The chip's capacity: its first reading once the runtime starts, before any data or command has gone, when
          * every buffer is free. */
         if (t->state == AIC8800_TRANSPORT_RUNTIME && !t->credit_pool) t->credit_pool = value;
@@ -854,6 +856,10 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
         break;}
     case RX_STATUS:
         t->raw_rx_status = value; trace_count(&t->trace_status_reads);
+        ++t->sample.status_reads;
+        if (value & 0x7fu) {
+            ++t->sample.status_found; t->sample.status_blocks += value & 0x7fu;
+            if ((value & 0x7fu) > t->sample.status_blocks_max) t->sample.status_blocks_max = (uint8_t)(value & 0x7fu); }
         radio_timeline_log(t->timeline,RADIO_TL_RX_STATUS,value,t->rx_status_flags);
         if (t->unlatched_read) {
             t->unlatched_read = 0;
