@@ -8,6 +8,7 @@
  * The bandwidth is a figure only for an image at the approved top operating points (run it in the OS image
  * with the CPU grant in its session); the result records the counter and the clock record is the host's. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #ifdef SUNSTONE_LARGE_REGION_SD_COUNTERS
@@ -51,6 +52,7 @@ __attribute__((noinline)) static uint64_t bw_read(const uint64_t *p, size_t byte
 }
 
 static StaticTask_t peer_state;
+SS_LINKED_TASKS(workers, peer_state);
 static StackType_t peer_stack[512];
 static TaskHandle_t main_handle, peer_handle;
 static void peer(void *unused)

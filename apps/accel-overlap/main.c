@@ -22,6 +22,7 @@
  * 100 ms period. The counts latch at each period end, so both banks are sampled 3 ms before and 2 ms after each of five
  * period ends, with the jobs collected so far, and the devices stop after the last sample. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_npu_queue_service.h"
 #include "gpu_queue.h"
@@ -139,6 +140,7 @@ static struct accel_overlap_sweep_result sweep_result;  /* its base is copied fr
 static uint32_t chase_histogram[HISTOGRAM];
 static atomic_uint chase_run, chase_done, chase_ready;
 static StaticTask_t chase_tcb;
+SS_LINKED_TASKS(chase, chase_tcb);
 static StackType_t chase_stack[1024];
 static TaskHandle_t chase_task;
 static struct accel_overlap_sweep *chase_phase;
@@ -177,6 +179,8 @@ static atomic_uint_fast64_t pipeline_end, stream_sweeps;
 static atomic_uint gpu_outstanding;     /* GPU jobs submitted and not yet collected */
 static atomic_uint npu_ready;
 static StaticTask_t npu_tcb, stream_tcb[STREAM_WORKERS];
+SS_LINKED_TASKS(producer, npu_tcb);
+SS_LINKED_TASKS(streams, stream_tcb);
 static StackType_t npu_stack[4096], stream_stack[STREAM_WORKERS][1024];
 static TaskHandle_t npu_task, main_task, stream_task[STREAM_WORKERS];
 static struct accel_overlap_phase *current;

@@ -8,6 +8,7 @@
  * reading below the sender's is a backward reading; the result counts them and keeps the smallest and largest margin,
  * receiver minus sender in counter ticks, for each direction of each pair. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -31,6 +32,7 @@ _Static_assert(sizeof(struct skew_result) <= 4096, "the result fits the session'
 
 static struct skew_result result;
 static StaticTask_t state[SKEW_CORES];
+SS_LINKED_TASKS(workers, state);
 static StackType_t stack[SKEW_CORES][1024];
 static TaskHandle_t workers[SKEW_CORES], controller;
 static struct {

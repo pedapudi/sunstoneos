@@ -6,6 +6,31 @@
 #include "application.h"
 #include "irq_table.h"
 #include "a733_smp_placement.h"
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+#include "../board/application.h"
+#include "sunstone_task_capacity.h"
+#include <limits.h>
+
+SS_LINKED_TASKS(board, board.tasks);
+extern const unsigned __start_sunstone_task_counts[], __stop_sunstone_task_counts[];
+extern int ss_kernel_admit_owner_tasks(unsigned count);
+
+#ifndef SUNSTONE_APPLICATION_TASK_COUNT
+#define SUNSTONE_APPLICATION_TASK_COUNT 0u
+#endif
+_Static_assert(SUNSTONE_APPLICATION_TASK_COUNT <= UINT_MAX - configNUMBER_OF_CORES,
+               "The application's declared task count exceeds the scheduler's index type");
+
+int os_scheduler_tasks_prepare(void)
+{
+    unsigned count = configNUMBER_OF_CORES + SUNSTONE_APPLICATION_TASK_COUNT;
+    for (const unsigned *part = __start_sunstone_task_counts; part != __stop_sunstone_task_counts; ++part) {
+        if (*part > UINT_MAX - count) return 0;
+        count += *part;
+    }
+    return ss_kernel_admit_owner_tasks(count);
+}
+#endif
 #ifdef SUNSTONE_APPLICATION_ENTRY
 #define ENTRY_(name, suffix) name##suffix
 #define ENTRY(name, suffix) ENTRY_(name, suffix)

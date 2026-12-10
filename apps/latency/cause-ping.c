@@ -1,4 +1,5 @@
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_latency.h"
@@ -28,6 +29,7 @@ static struct {
 static struct latency_cause_ping_report result;
 static TaskHandle_t tasks[3];
 static StaticTask_t task_state[3];
+SS_LINKED_TASKS(ping, task_state);
 static StackType_t task_stack[3][1024];
 static const unsigned task_core[3] = {0, 1, 6};
 #define FINISH_TURN UINT64_MAX

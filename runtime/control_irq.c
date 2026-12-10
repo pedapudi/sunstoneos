@@ -11,6 +11,7 @@
  * A core arms its timer from its own first interrupt after ulSunstoneControlStart, because the redistributor
  * and the virtual timer are configured by the core that owns them. Core 0 keeps the task-deadline timer. */
 #include "FreeRTOS.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include <stdint.h>
 #include "a733_gic_priority.h"
@@ -367,6 +368,8 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
 int ulSunstoneControlTaskPrivileged(void (*entry)(void *), void *context) { (void)context; return entry == task_path; }
 #endif
 static StaticTask_t consumer_task, path_task[CORES];
+SS_LINKED_TASKS(control_consumer, consumer_task);
+SS_LINKED_TASKS(control_paths, path_task);
 static StackType_t path_stack[CORES][512];
 static StackType_t consumer_stack[512];
 static TaskHandle_t consumer_handle;

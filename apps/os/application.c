@@ -1,6 +1,7 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "os-task.h"
 #include "os_space.h"
@@ -21,6 +22,7 @@ int os_gpu_queue_quiesce(void);
 static struct ss_grant peer_grant;
 static TaskHandle_t peer_task;
 static StaticTask_t peer_task_state;
+SS_LINKED_TASKS(gpu_peer, peer_task_state);
 static StackType_t peer_stack[OS_GPU_PEER_STACK_BYTES/sizeof(StackType_t)];
 static atomic_uint peer_ready,peer_done;
 static struct pvr_compute_queue *peer_queue;
@@ -563,6 +565,7 @@ static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
 static uint32_t main_affinity;
 static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
+SS_LINKED_TASKS(application_main, main_task_state);
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
  * start then checks the A76 boot point (os_cpu_boot_point_needed). */
 static unsigned a76_placed;

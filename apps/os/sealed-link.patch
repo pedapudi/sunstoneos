@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -2,21 +2,43 @@
+@@ -2,21 +2,49 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -21,7 +21,13 @@
 +    /* Read-only data has its own 2 MiB block, which EL1 and EL0 map
 +     * read-only and execute-never (docs/memory-protection.md); text keeps
 +     * the CODE block, so each stays one level-2 block entry. */
-+    .rodata : { *(.rodata*) *(.gcc_except_table*) } > RODATA
++    .rodata : {
++        *(.rodata*) *(.gcc_except_table*)
++        . = ALIGN(4);
++        __start_sunstone_task_counts = .;
++        KEEP(*(sunstone_task_counts))
++        __stop_sunstone_task_counts = .;
++    } > RODATA
      sunstone_gpu_program : ALIGN(4) {
          __start_sunstone_gpu_program = .;
          KEEP(*(sunstone_gpu_program))

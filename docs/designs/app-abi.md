@@ -286,13 +286,17 @@ supplies the version word, state, total, tag and payload of its own replies.
   capture, and the C and C++ runtime. Each device service (I2S capture,
   headset, GPU) and each selectable OS service (radio station, NPU client) is
   a separate object library.
-- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...] [TASK_PRIORITY_MAX n])`**:
+- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...] [TASK_PRIORITY_MAX n] [TASK_COUNT n])`**:
   an object library of the application's sources, compiled with the core's
   flags. `LIBRARIES` lists the OS services that the application links beyond
   the core's, such as the headset and video decoder. `TASK_PRIORITY_MAX`
   declares the highest task priority the application uses. The image sizes
   the priority queues for that declaration and the standard levels 0 to 7.
   The scheduler's single 32-bit priority bitmap can represent levels 0 to 31.
+  Use `SS_LINKED_TASKS(name, storage)` from `sunstone_task_capacity.h` beside
+  a static task control block or array to include its capacity in the image.
+  `TASK_COUNT` covers application workers outside those contributions,
+  including tasks awaiting retirement. The OS counts the main task separately.
 - **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the device services and the application,

@@ -69,10 +69,10 @@ __attribute__((weak)) void os_large_report(const struct large_slot *slot, const 
 static struct app_asid_pool asids;
 static uint16_t owner_asid;
 /* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
- * five extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
- * thermal reading table and the headset's state). */
+ * six extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
+ * thermal reading table, the headset's state and the scheduler backing). */
 #define LARGE_CAPACITY SS_SESSION_LARGE_MAX
-#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u)
+#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 6u)
 static struct large_slot slots[LARGE_CAPACITY];
 static struct app_region_entry view_entries[LEDGER_CAPACITY];
 /* The ledger of the unified memory allocator (docs/designs/unified-memory.md). Its first entries come from this array;
@@ -93,6 +93,9 @@ static struct app_space space;
 static unsigned slot_count;
 static int admitted, ledger_ready;
 static void *main_stack;
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+static uint64_t scheduler_memory_base, scheduler_memory_bytes;
+#endif
 /* An EL0 translation of address in the application's own tables, for a task that is not in them (the NPU service's tasks run
  * in the kernel's table, where upper memory is EL1-only). Without an application space it is the current regime's. */
 int os_large_translate_el0(uintptr_t address, int write, struct aarch64_translation *out)
@@ -362,6 +365,44 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
     if ((admitted && (attributes & (OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE))) || !ledger_prepare()) return 0;
     return os_owner_memory_from_below(&ledger, bytes, align, attributes, physical_limit);
 }
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align)
+{
+    if (scheduler_memory_base) return NULL;
+    void *memory = os_owner_memory(bytes, align, OS_MEMORY_EL0_WRITE);
+    if (!memory) return NULL;
+    scheduler_memory_base = (uintptr_t)memory;
+    scheduler_memory_bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1);
+    return memory;
+}
+
+static uint64_t *scheduler_kernel_block(uint64_t pa)
+{
+    unsigned slot = (unsigned)(pa / APP_REGION_GIB);
+    struct umem_policy_table *table = slot == 1 ? &kernel_table : &policy_map.split[slot - 2];
+    return table->l2 ? &table->l2[(pa - table->base) / APP_REGION_BLOCK] : NULL;
+}
+
+int os_scheduler_publish_memory(void)
+{
+    if (!scheduler_memory_base) return 0;
+    uint64_t end = scheduler_memory_base + scheduler_memory_bytes;
+    /* The app root, if built, used the ledger grant. Idle and other untagged
+     * tasks need the same access in the kernel root before they enter EL0. */
+    for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK) {
+        uint64_t *entry = scheduler_kernel_block(pa);
+        if (!entry || *entry != KERNEL_BLOCK(pa)) return 0;
+    }
+    for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK)
+        umem_cpu_el1.store(umem_cpu_el1.ctx, scheduler_kernel_block(pa), KERNEL_BLOCK(pa) | APP_PTE_AP_EL0_RW);
+    umem_cpu_el1.dsb_ish(umem_cpu_el1.ctx);
+    for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK)
+        umem_cpu_el1.tlbi_va_all_asids(umem_cpu_el1.ctx, pa);
+    umem_cpu_el1.dsb_ish(umem_cpu_el1.ctx);
+    umem_cpu_el1.isb(umem_cpu_el1.ctx);
+    return 1;
+}
+#endif
 /* The network task's large storage (drivers/net/aic8800_netdev.c): its buffers and socket rings, taken when the radio owner
  * starts the network or a socket first needs them, so an image that never starts the network takes none. */
 void *sunstone_net_memory(size_t bytes) { return os_owner_memory(bytes, 0, OS_MEMORY_CACHED); }

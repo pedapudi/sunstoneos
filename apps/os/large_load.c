@@ -4,6 +4,7 @@
  * kernel's table, so the application's read-only mapping does not matter, and it runs before the application's
  * main task is released (the application waits in ss_large_wait). */
 #include "FreeRTOS.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include "app_large.h"
 #include "a733_storage_digest.h"
@@ -13,6 +14,7 @@
 
 #define PRIORITY 2
 static StaticTask_t task_state;
+SS_LINKED_TASKS(large_load, task_state);
 static StackType_t task_stack[2048];
 static struct fat32 volume;
 static struct storage_digest digest;

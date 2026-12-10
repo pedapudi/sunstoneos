@@ -1,5 +1,6 @@
 /* Force two switches per round trip, including exception save and restore. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_latency.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -12,6 +13,8 @@ void latency_cost_init(void);
 static struct cost_result result;
 struct cost_irq_control latency_cost_irq;
 static StaticTask_t sender_state[8], receiver_state[8];
+SS_LINKED_TASKS(latency_sender, sender_state);
+SS_LINKED_TASKS(latency_receiver, receiver_state);
 static StackType_t sender_stack[8][1024], receiver_stack[8][1024];
 static TaskHandle_t sender_task[8], receiver_task[8];
 static struct { _Alignas(64) volatile uint64_t value; } switch_count[8];

@@ -9,6 +9,7 @@
  * g2d_handle_irq (g2d.c 802-812). The engine's buffers are the application's large regions, mapped for master 10
  * through the OS image's IOMMU owner (apps/os/iommu.h) at the first operation after an open and unmapped at the close. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_clock_reference.h"
@@ -111,6 +112,7 @@ static struct {
     uint64_t irq_ticks;
 } g2d={.dev={.site=0x931,.owner=&owner}};
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(g2d, owner_tcb);
 static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
