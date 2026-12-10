@@ -52,7 +52,7 @@ static uint32_t *word(const struct pvr_sync_payload *p)
 int pvr_job_sync_create(struct pvr_job_sync_set *s, struct pvr_job_sync *sync, enum pvr_sync_kind kind,
                         uint64_t initial)
 {
-    if (!s || s->failed || !s->heap || !s->heap->ledger || !s->queue || !s->notify ||
+    if (!s || s->failed || !s->heap || !s->heap->ledger || s->heap->failed || !s->queue || !s->notify ||
         !sync || sync->payload || (kind != PVR_SYNC_BINARY && kind != PVR_SYNC_TIMELINE) ||
         (kind == PVR_SYNC_BINARY && initial > 1)) return 0;
     struct pvr_sync_block *b = s->blocks;
@@ -252,12 +252,12 @@ static int progress(struct pvr_job_sync_set *s, int wake)
 }
 int pvr_job_sync_progress(struct pvr_job_sync_set *s)
 {
-    return s && !s->failed && progress(s, 0);
+    return s && s->heap && !s->heap->failed && !s->failed && s->notify && progress(s, 0);
 }
 
 int pvr_job_sync_signal(struct pvr_job_sync_set *s, struct pvr_job_sync *dst, uint64_t value)
 {
-    if (!s || s->failed || !dst || !member(s, *dst) ||
+    if (!s || s->failed || !s->heap || s->heap->failed || !dst || !member(s, *dst) ||
         (dst->payload->kind == PVR_SYNC_TIMELINE && value <= dst->payload->value)) return 0;
     struct pvr_job_sync_point signal = {.value = value};
     if (!next_signal(s, dst, &signal.sync)) return 0;
@@ -271,7 +271,7 @@ int pvr_job_sync_signal(struct pvr_job_sync_set *s, struct pvr_job_sync *dst, ui
 int pvr_job_sync_join(struct pvr_job_sync_set *s, const struct pvr_job_sync_point *waits, size_t n,
                       struct pvr_job_sync *dst, uint64_t value)
 {
-    if (!s || s->failed || !dst || !member(s, *dst) || (n && !waits) ||
+    if (!s || s->failed || !s->heap || s->heap->failed || !dst || !member(s, *dst) || (n && !waits) ||
         n > (SIZE_MAX - sizeof(struct pvr_sync_join)) / sizeof(*waits)) return 0;
     for (size_t i = 0; i < n; ++i) if (!member(s, waits[i].sync)) return 0;
     struct pvr_job_sync_point signal = {.value = value};
@@ -297,7 +297,7 @@ int pvr_job_sync_join(struct pvr_job_sync_set *s, const struct pvr_job_sync_poin
 
 int pvr_job_sync_collect(struct pvr_job_sync_set *s)
 {
-    if (!s || s->failed || s->heap->failed || s->heap->publishing) return 0;
+    if (!s || s->failed || !s->heap || s->heap->failed || s->heap->publishing) return 0;
     struct pvr_sync_block **link = &s->blocks;
     while (*link) {
         struct pvr_sync_block *b = *link;
@@ -314,19 +314,22 @@ int pvr_job_sync_collect(struct pvr_job_sync_set *s)
     return 1;
 }
 
-void pvr_job_sync_finish_stopped(struct pvr_job_sync_set *s)
+int pvr_job_sync_finish_stopped(struct pvr_job_sync_set *s)
 {
+    if (!s || !s->heap || !s->heap->ledger) return 0;
+    for (struct pvr_sync_block *b = s->blocks; b; b = b->next)
+        if (b->words.buffer.cell) return 0;
     while (s->joins) {
         struct pvr_sync_join *j = s->joins;
         s->joins = j->next;
         release_join(s, j);
     }
-    for (struct pvr_sync_block *b = s->blocks; b; b = b->next)
-        if (b->words.buffer.cell) return;
     while (s->blocks) {
-        struct pvr_sync_block *b = s->blocks;
+        struct pvr_sync_block *b = s->blocks, *next = b->next;
         struct umem_buf storage = b->metadata;
-        s->blocks = b->next;
-        (void)umem_free(s->heap->ledger, &storage);
+        if (umem_free(s->heap->ledger, &storage) != UMEM_OK) { s->failed = 1; return 0; }
+        s->blocks = next;
     }
+    s->failed = 0;
+    return 1;
 }

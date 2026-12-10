@@ -149,8 +149,9 @@ int main(void)
     assert(!pvr_job_sync_signal(&s, &b, 0));
     assert(s.failed && !pvr_job_sync_collect(&s) && h.objects && h.objects->buffer.cell);
     assert(!pvr_job_sync_bind(&s, b, NULL, &consumer, &sr));
+    assert(!pvr_job_sync_finish_stopped(&s));
     assert(pvr_fw_heap_reset_stopped(&h));
-    pvr_job_sync_finish_stopped(&s);
+    assert(pvr_job_sync_finish_stopped(&s) && !s.failed);
     assert(!s.blocks && !s.joins && !h.objects && !umem_check(&u));
     assert(notifications > MANY);
     free(cells);

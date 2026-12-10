@@ -55,7 +55,7 @@ int pvr_job_sync_progress(struct pvr_job_sync_set *); /* worker on completion IR
  * to return their host metadata. After firmware STOP and heap reset_stopped,
  * abandon handles and references and release all remaining host records. */
 int pvr_job_sync_collect(struct pvr_job_sync_set *);
-void pvr_job_sync_finish_stopped(struct pvr_job_sync_set *);
+int pvr_job_sync_finish_stopped(struct pvr_job_sync_set *);
 
 /* After a CPU store into an NC sync word, order it before an uncounted GP
  * MTS kick so firmware rechecks queues stalled on a FENCE. */
