@@ -23,9 +23,9 @@ static int now(void *ctx,uint64_t *value)
 { assert(ctx==&native);++clock_calls;*value=1000000;return mode!=5; }
 static void emit(void *ctx,const struct sunstone_hid_event *event)
 {
-    assert(ctx==&marker&&event->type==SUNSTONE_HID_ATTACH&&event->address==CFG_TUH_DEVICE_MAX&&
+    assert(ctx==&marker&&(event->type==SUNSTONE_HID_ATTACH||event->type==SUNSTONE_HID_DETACH)&&event->address==CFG_TUH_DEVICE_MAX&&
            event->instance==CFG_TUH_HID-1&&event->generation==1);
-    ++mounted;
+    if(event->type==SUNSTONE_HID_ATTACH)++mounted;
 }
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
@@ -55,8 +55,10 @@ bool tusb_rhport_init(uint8_t port,const tusb_rhport_init_t *init)
     }else assert(!allocations&&!allocated);
     return mode!=2;
 }
+bool a733_tinyusb_hid_receive(uint8_t address,uint8_t instance,uint8_t *buffer,uint16_t bytes)
+{ assert(address==CFG_TUH_DEVICE_MAX&&instance==CFG_TUH_HID-1&&buffer&&bytes==8);++receives;return true; }
 bool tuh_hid_receive_report(uint8_t address,uint8_t instance)
-{ assert(address==CFG_TUH_DEVICE_MAX&&instance==CFG_TUH_HID-1);++receives;return true; }
+{(void)address;(void)instance;assert(0);return false;}
 unsigned a733_xhci_device_speed(const struct a733_xhci *core,unsigned address)
 { (void)core;(void)address;assert(0);return 0; }
 void a733_xhci_lost(struct a733_xhci *core) { assert(core==&native.core);++lost_calls; }
@@ -89,6 +91,14 @@ int main(int argc,char **argv)
     if(mode==4)assert(!allocations);
     if(mode==2||mode==5)assert(allocated&&allocations==1&&native.failed&&lost_calls==2);
     if(mode==5)assert(!initializations);
+    if(mode==0){
+        struct sunstone_usb_hid *h=&allocated[CFG_TUH_DEVICE_MAX-1][CFG_TUH_HID-1];
+        tuh_hid_umount_cb(CFG_TUH_DEVICE_MAX,CFG_TUH_HID-1);
+        assert(h->mounted); /* TinyUSB's early class callback must preserve the transfer destination. */
+        assert(sunstone_usb_hid_unmount(h,h->generation));
+        assert(!allocated[CFG_TUH_DEVICE_MAX-1][CFG_TUH_HID-1].mounted);
+    }
+    free(allocated);
     printf("{\"case\":\"%s\",\"devices\":%u,\"hid_bytes\":%zu,\"allocations\":%u,\"initializations\":%u,\"mounted\":%u}\n",
            argv[1],CFG_TUH_DEVICE_MAX,taken,allocations,initializations,mounted);
     return 0;

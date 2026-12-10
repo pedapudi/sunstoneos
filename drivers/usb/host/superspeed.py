@@ -36,6 +36,36 @@ bool msch_xfer_cb(uint8_t dev_addr,''')
     }''')
     change('class/msc/msc_host.c',msc)
     def hid(s):
+        s=replace(s,'  uint16_t epin_size;',"""#if SUNSTONE_USB_HOST_GENERIC
+  uint8_t *input;
+#endif
+  uint16_t epin_size;""")
+        s=replace(s,'bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {',"""#if SUNSTONE_USB_HOST_GENERIC
+/* Native Report protocol receives into the owning interface's parsed length. */
+bool a733_tinyusb_hid_receive(uint8_t daddr, uint8_t idx, uint8_t *buffer, uint16_t bytes) {
+  hidh_interface_t *hid=get_hid_itf(daddr,idx);
+  TU_VERIFY(hid && hid->ep_in && buffer && bytes);
+  TU_VERIFY(usbh_edpt_claim(daddr,hid->ep_in));
+  if(!usbh_edpt_xfer(daddr,hid->ep_in,buffer,bytes)){
+    usbh_edpt_release(daddr,hid->ep_in);
+    return false;
+  }
+  hid->input=buffer;
+  return true;
+}
+#endif
+
+bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {""")
+        s=replace(s,'    TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);',"""#if SUNSTONE_USB_HOST_GENERIC
+    if(p_hid->input){
+      if(result==XFER_RESULT_SUCCESS)
+        tuh_hid_report_received_cb(daddr,idx,p_hid->input,(uint16_t)xferred_bytes);
+      return true;
+    }
+#endif
+    TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);""")
+        s=replace(s,'const uint16_t desc_len    = tu_le16toh(xfer->setup->wLength);',
+                    'const uint16_t desc_len = xfer->actual_len == tu_le16toh(xfer->setup->wLength) ? (uint16_t)xfer->actual_len : 0;')
         s=replace(s,'desc_itf->bNumEndpoints * sizeof(tusb_desc_endpoint_t));',
           'desc_itf->bNumEndpoints * (sizeof(tusb_desc_endpoint_t) + (tuh_speed_get(daddr)==TUSB_SPEED_SUPER?6:0)));')
         s=replace(s,'    p_desc = tu_desc_next(p_desc);\n  }\n\n  // Assume bNumDescriptors','''    p_desc = tu_desc_next(p_desc);

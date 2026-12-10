@@ -22,6 +22,7 @@ static struct sunstone_usb_hid generic_hid[CFG_TUH_DEVICE_MAX][CFG_TUH_HID];
 static sunstone_hid_emit input_emit;
 static void *input_context;
 static uint64_t hid_generation;
+extern bool a733_tinyusb_hid_receive(uint8_t,uint8_t,uint8_t *,uint16_t);
 static struct {
     struct sunstone_uvc_catalog catalog;
     struct sunstone_uvc stream;
@@ -78,7 +79,7 @@ static int generic_configuration(struct a733_usb2_generic *out,const uint8_t *p,
             for(unsigned i=0;i<g.endpoints;++i)if(g.endpoint[i].address==q[2]&&(g.endpoint[i].interface!=current||g.endpoint[i].alternate==alt))return 0;
             g.endpoint[g.endpoints++]=(struct a733_usb2_generic_endpoint){q[2],q[3]&3,q[6],current,alt,le16(q+4)};
         }else if(q[1]==0x21&&current<32&&g.classes[current]==3){
-            if(n<9||q[5]!=1||q[6]!=0x22||!le16(q+7)||le16(q+7)>1024)return 0;
+            if(n<9||q[5]!=1||q[6]!=0x22||!le16(q+7)||le16(q+7)>CFG_TUH_ENUMERATION_BUFSIZE)return 0;
             g.reports[current]=le16(q+7);
         }
         at+=n;
@@ -862,6 +863,16 @@ void hcd_device_close(uint8_t port,uint8_t address)
     if(!address&&a733_xhci_retire_zero(&host->core))return;
     if(!a733_xhci_detach(&host->core,address)){lost();return;}
     forget(address);
+#if SUNSTONE_USB_HOST_GENERIC
+    /* Detach revokes bounced caller destinations before freeing report storage.
+     * TinyUSB's class-unmount callback runs before hcd_device_close. */
+    if(host->generic_host&&address&&address<=CFG_TUH_DEVICE_MAX){
+        for(unsigned i=0;i<CFG_TUH_HID;++i){
+            struct sunstone_usb_hid *state=&generic_hid[address-1][i];
+            (void)sunstone_usb_hid_unmount(state,state->generation);
+        }
+    }
+#endif
 }
 
 bool hcd_edpt_open(uint8_t port,uint8_t address,const tusb_desc_endpoint_t *e)
@@ -1086,8 +1097,9 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
     if(owner()&&generic_at(address)){
         if(!address||address>CFG_TUH_DEVICE_MAX||instance>=CFG_TUH_HID||hid_generation==UINT64_MAX){lost();return;}
         struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
-        if(sunstone_usb_hid_mount(state,address,instance,++hid_generation,descriptor,bytes,input_emit,input_context))
-            (void)tuh_hid_receive_report(address,instance);
+        if(sunstone_usb_hid_mount(state,address,instance,++hid_generation,descriptor,bytes,
+            A733_XHCI_TRANSFER_BYTES,input_emit,input_context))
+            (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);
         return;
     }
 #endif
@@ -1101,10 +1113,7 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
 void tuh_hid_umount_cb(uint8_t address,uint8_t instance)
 {
 #if SUNSTONE_USB_HOST_GENERIC
-    if(owner()&&host->generic_host&&address&&address<=CFG_TUH_DEVICE_MAX&&instance<CFG_TUH_HID){
-        struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
-        (void)sunstone_usb_hid_unmount(state,state->generation);return;
-    }
+    if(owner()&&host->generic_host&&address&&address<=CFG_TUH_DEVICE_MAX&&instance<CFG_TUH_HID)return;
 #endif
     if(!owner()||!host->hid_seen||address!=host->hid_address||instance){lost();return;}
     withdraw_hid();mounted_update();
@@ -1116,7 +1125,7 @@ void tuh_hid_report_received_cb(uint8_t address,uint8_t instance,const uint8_t *
     if(generic_at(address)&&address&&address<=CFG_TUH_DEVICE_MAX&&instance<CFG_TUH_HID){
         struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
         (void)sunstone_usb_hid_report(state,state->generation,report,bytes);
-        (void)tuh_hid_receive_report(address,instance);return;
+        (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);return;
     }
 #endif
     uint64_t now;struct a733_usb2_hid *h=&host->hid;

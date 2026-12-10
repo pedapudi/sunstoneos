@@ -29,7 +29,7 @@ void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)b
 static struct ss_grant application_grant;
 const struct ss_grant *ss_grant(void){return &application_grant;}
 int ss_live(void){return 1;}
-static unsigned fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
+static unsigned hid_large,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
 static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
@@ -41,6 +41,30 @@ static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
 static uint64_t seen_iso[A733_XHCI_ISOCH_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
+static uint8_t extended_hid[2048];
+static unsigned extended_hid_bytes;
+static void hid_append(const uint8_t *bytes,size_t n)
+{
+    assert(n<=sizeof(extended_hid)-extended_hid_bytes);
+    memcpy(extended_hid+extended_hid_bytes,bytes,n);
+    extended_hid_bytes+=n;
+}
+static void make_extended_hid(void)
+{
+#define ITEM(...) hid_append((const uint8_t[]){__VA_ARGS__},sizeof((const uint8_t[]){__VA_ARGS__}))
+    ITEM(5,1,9,6,0xa1,1,5,7,0x15,0,0x25,1);
+    for(unsigned i=0;i<5;++i)ITEM(0xa4);
+    for(unsigned i=0;i<5;++i)ITEM(0xb4);
+    for(unsigned i=0;i<8;++i)ITEM(0xa1,0);
+    for(unsigned i=1;i<=9;++i)ITEM(0x85,(uint8_t)i,0x75,1,0x95,1,9,4,0x81,2);
+    for(unsigned i=0;i<33;++i)ITEM(9,(uint8_t)(4+i));
+    ITEM(0x95,33,0x81,2,0x95,1);
+    for(unsigned i=0;i<49;++i)ITEM(9,4,0x81,2);
+    ITEM(0x96,0xbd,1,0x81,1); /* Pad to 528 bits plus the ID byte. */
+    for(unsigned i=0;i<480;++i)ITEM(0x35,0); /* Physical ranges with no effect on input. */
+    for(unsigned i=0;i<9;++i)ITEM(0xc0);
+#undef ITEM
+}
 static const uint8_t keyboard_descriptor[]={
   5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
   0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,
@@ -51,7 +75,8 @@ static void make_configuration(void)
 {
     const uint8_t config[]={9,2,0,0,1,1,0,0x80,50};append(config,sizeof(config));
     if(fixture_class==1){
-        const uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(keyboard_descriptor),0,7,5,0x81,3,8,0,4};
+        unsigned bytes=hid_large?extended_hid_bytes:sizeof(keyboard_descriptor);
+        const uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,(uint8_t)bytes,(uint8_t)(bytes>>8),7,5,0x81,3,8,0,4};
         append(hid,sizeof(hid));
     }else if(fixture_class==2){
         /* Public CP2102 RPLIDAR interface facts; see usb-serial-sources.json. */
@@ -98,8 +123,8 @@ static unsigned generic_control_data(uint8_t *p,unsigned count)
         uint8_t dev[]={18,1,0,2,0,0,0,64,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
         if(fixture_class==2){dev[8]=0xc4;dev[9]=0x10;dev[10]=0x60;dev[11]=0xea;dev[16]=3;}
         const uint8_t language[]={4,3,9,4};
-        const uint8_t *src=request[3]==1?dev:request[3]==2?configuration:request[3]==0x22?keyboard_descriptor:language;
-        unsigned size=request[3]==1?sizeof(dev):request[3]==2?configuration_bytes:request[3]==0x22?sizeof(keyboard_descriptor):sizeof(language);
+        const uint8_t *src=request[3]==1?dev:request[3]==2?configuration:request[3]==0x22?(hid_large?extended_hid:keyboard_descriptor):language;
+        unsigned size=request[3]==1?sizeof(dev):request[3]==2?configuration_bytes:request[3]==0x22?(hid_large?extended_hid_bytes:sizeof(keyboard_descriptor)):sizeof(language);
         assert(count<=size);memcpy(p,src,count);
     }else if(fixture_class>=3&&request[0]==0xa1&&request[1]==0x81){
         assert(count==34);memcpy(p,probe,count);put32(p+18,614400);put32(p+22,fixture_class==4?4096:3072);
@@ -194,7 +219,11 @@ static void generic_wire(void)
             uint64_t destination=td->parameter_lo|((uint64_t)td->parameter_hi<<32);
             assert(destination>=MODEL_PHYSICAL&&destination+e->length<=MODEL_PHYSICAL+sizeof(dma));
             uint8_t *p=dma+(destination-MODEL_PHYSICAL);
-            if(fixture_class==1){assert(e->length==8);memset(p,0,8);p[2]=4;++hid_reports;}
+            if(fixture_class==1){
+                assert(e->length==(hid_large?67u:8u));memset(p,0,e->length);
+                if(hid_large){p[0]=9;p[1]=1;}else p[2]=4;
+                ++hid_reports;
+            }
             else if(fixture_class==2&&e->direction){actual=64;for(unsigned k=0;k<actual;++k)p[k]=(uint8_t)(k*17+3);received_pa=destination;++bulk_sent;}
             else if(fixture_class==2){
                 if(tx_ready_at&&m.now<tx_ready_at){last_transfer[j][i]=0;return;}
@@ -379,7 +408,14 @@ int main(int argc,char **argv)
                     MAP_SHARED|MAP_FIXED_NOREPLACE,fd,A733_USB_MEMORY_DATA_OFFSET);
     assert(alias==(void *)A733_USB_MEMORY_APP_START);
 #endif
-    assert(argc==2);fixture_class=!strcmp(argv[1],"hid")?1:!strncmp(argv[1],"serial",6)?2:!strcmp(argv[1],"iso")?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
+    assert(argc==2);hid_large=!strcmp(argv[1],"hid-large");
+    if(hid_large){
+        make_extended_hid();
+        struct sunstone_usb_hid state={0};
+        assert(!sunstone_usb_hid_mount(&state,1,0,1,extended_hid,extended_hid_bytes,66,input,NULL));
+        assert(!state.layout&&!state.input&&!state.mounted);
+    }
+    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strcmp(argv[1],"iso")?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     application_grant.devices=SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA;
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
