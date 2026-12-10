@@ -27,7 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { SS_BLE_CENTRAL = 1u };
+enum { SS_BLE_CENTRAL = 1u, SS_BLE_PERIPHERAL = 2u };
 /* ATT_MTU's largest value, as Linux's BT_ATT_MAX_LE_MTU: it carries the largest attribute value, 512 bytes
  * (Vol 3 Part F 3.2.9), in any ATT PDU. The largest value one ATT PDU carries is ATT_MTU - 3. */
 #define SS_BLE_ATT_MTU_MAX 517u
@@ -54,6 +54,14 @@ enum ss_ble_event_type {
     SS_BLE_EVENT_GATT_DONE,        /* link; status: 0 done, the peer's ATT error code, or SS_BLE_GATT_MALFORMED */
     SS_BLE_EVENT_NOTIFICATION,     /* link, handle, data */
     SS_BLE_EVENT_INDICATION,       /* link, handle, data; the service has confirmed it */
+    SS_BLE_EVENT_ADV_STARTED,      /* status: controller status, zero on enable */
+    SS_BLE_EVENT_ADV_DONE,         /* status: controller status, zero on stop or connection */
+    SS_BLE_EVENT_WRITTEN,          /* link, value handle and written data */
+    SS_BLE_EVENT_READ_REQUEST,     /* link, value handle, offset, token */
+    SS_BLE_EVENT_WRITE_REQUEST,    /* link, value handle, data, token */
+    SS_BLE_EVENT_SUBSCRIBED,       /* link, value handle, status: CCC bits */
+    SS_BLE_EVENT_NOTIFIED,         /* link, value handle, status: zero when queued for transmission */
+    SS_BLE_EVENT_INDICATED,        /* link, value handle, status: zero on confirmation */
 };
 /* Connection parameters in the controller's units: interval 1.25 ms, latency in connection events, supervision timeout
  * 10 ms. A request gives the interval range; an event reports the interval in both fields. */
@@ -71,7 +79,44 @@ struct ss_ble_event {
     struct ss_ble_params params;
     uint8_t uuid[16];             /* little-endian, as ATT carries it */
     uint8_t data[SS_BLE_DATA_MAX];
+    uint16_t offset;
+    uint32_t token;
 };
+
+#define SS_BLE_ADV_DATA_MAX 31u
+struct ss_ble_advertising {
+    uint16_t interval_min, interval_max;  /* 0.625 ms units, 0x0020 to 0x4000 */
+    uint8_t connectable, length, scan_length;
+    uint8_t data[SS_BLE_ADV_DATA_MAX], scan_response[SS_BLE_ADV_DATA_MAX];
+};
+/* One legacy procedure. A connectable procedure ends after accepting one connection. */
+int ss_ble_advertise(const struct ss_ble_advertising *advertising);
+int ss_ble_advertise_stop(void);
+
+enum ss_ble_attribute_kind { SS_BLE_PRIMARY = 1, SS_BLE_CHARACTERISTIC, SS_BLE_VALUE, SS_BLE_CCC };
+enum ss_ble_security_level { SS_BLE_OPEN, SS_BLE_ENCRYPTED, SS_BLE_AUTHENTICATED };
+enum ss_ble_properties {
+    SS_BLE_PROP_READ = 0x02, SS_BLE_PROP_WRITE_COMMAND = 0x04, SS_BLE_PROP_WRITE = 0x08,
+    SS_BLE_PROP_NOTIFY = 0x10, SS_BLE_PROP_INDICATE = 0x20,
+};
+/* Handles are table indices plus one. A characteristic declaration immediately precedes its value.
+ * A value with notify or indicate immediately precedes its CCC. Supply a GAP primary service for
+ * a peripheral. UUIDs on primary and value entries are 2 or 16 octets in ATT byte order.
+ * A stored value has capacity bytes at data and a mutable length initialized by the application.
+ * The service owns data and length after startup. A deferred value has no data or length. */
+struct ss_ble_attribute {
+    uint8_t kind, uuid_length, properties, read_security, write_security, deferred;
+    uint8_t uuid[16];
+    uint16_t capacity;
+    uint16_t *length;
+    uint8_t *data;
+};
+int ss_ble_gatt_set(uint16_t handle, const void *data, uint16_t length);
+/* Reply with the current value starting at the event offset, or an ATT error status. A successful
+ * write reply carries no data. The token identifies the request even after a link number is reused. */
+int ss_ble_gatt_reply(unsigned link, uint32_t token, uint8_t status, const void *data, uint16_t length);
+int ss_ble_notify(unsigned link, uint16_t handle, const void *data, uint16_t length);
+int ss_ble_indicate(unsigned link, uint16_t handle, const void *data, uint16_t length);
 
 /* A scan: passive or active, the interval and window in 0.625 ms units (4 to 0x4000, window <= interval), and the
  * duration. Filters, applied before a report is queued: unique (each advertiser once, keyed on address and address type
@@ -146,14 +191,27 @@ struct ss_ble {
     void *link_storage;                   /* links x link_bytes, 16-byte aligned */
     struct ss_ble_event *event_storage;   /* events + SS_BLE_LINK_EVENTS x links + 1 entries */
     uint64_t *unique_storage;             /* scan_unique entries */
+    const struct ss_ble_attribute *attributes;
+    uint32_t attribute_count;
+    uint8_t *ccc_storage;                /* links x attribute_count bytes */
 };
 /* Weak in the OS: an image whose application declares nothing has no LE service. */
 extern const struct ss_ble ss_ble;
-#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                         \
+#define SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_)                                        \
     static _Alignas(16) uint8_t ss_ble_link_storage_[(links_)][SS_BLE_LINK_BYTES((links_), (att_mtu_))];       \
-    static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u];          \
-    static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u];                              \
-    const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                  \
-                                  SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,              \
-                                  ss_ble_event_storage_, ss_ble_unique_storage_}
+    static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u +          \
+                                                     (((roles_) & SS_BLE_PERIPHERAL) ? 2u : 0u)];             \
+    static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u]
+#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_)               \
+    const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                    \
+                                  SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,                \
+                                  ss_ble_event_storage_, ss_ble_unique_storage_, (attrs_), (count_), (ccc_)}
+#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                        \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_);                                          \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL)
+#define SS_BLE_DECLARE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_)                         \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_);                                          \
+    static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0])];                     \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
+                       sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_)
 #endif
