@@ -14,7 +14,8 @@ static uint8_t payload[4093];
 
 static void wake(void *ctx) { assert(!sem_post(&((struct endpoint *)ctx)->event)); }
 static void drop(void *ctx) { ++((struct endpoint *)ctx)->drops; }
-static void shared_free(void *p) { ++freed; free(p); }
+static void *allocate(void *ctx, size_t bytes) { (void)ctx; return malloc(bytes); }
+static void release(void *ctx, void *p, size_t bytes) { (void)ctx; (void)bytes; ++freed; free(p); }
 
 static void take(struct endpoint *side)
 {
@@ -42,7 +43,7 @@ static void *produce(void *arg)
 
 int main(void)
 {
-    struct ssh_server server = {.config = {.pipe_alloc = malloc, .pipe_free = shared_free}};
+    struct ssh_server server = {.env = {.alloc = allocate, .release = release}};
     for (size_t i = 0; i < sizeof payload; ++i) payload[i] = (uint8_t)(i ^ (i >> 8));
     assert(!sem_init(&reader.event, 0, 0) && !sem_init(&writer.event, 0, 0));
     struct ssh_pipe *p = ssh_pipe_open(&server, 3);

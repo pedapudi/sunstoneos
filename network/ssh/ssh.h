@@ -38,6 +38,8 @@ struct ssh_command {
 struct ssh_pipe;
 struct ssh_pipe *ssh_cmd_pipe(const struct ssh_cmd *, bool output);
 void ssh_cmd_require_pipe(struct ssh_cmd *, bool output, size_t bytes);
+/* The application worker uses both command streams from its own address space. */
+void ssh_cmd_application_io(struct ssh_cmd *, size_t input_bytes, size_t output_bytes);
 struct ssh_pipe *ssh_pipe_open(struct ssh_server *, size_t bytes);
 void ssh_pipe_end(struct ssh_pipe *, bool output);
 uint64_t ssh_pipe_index(const struct ssh_pipe *, bool output);
@@ -162,8 +164,10 @@ struct ssh_config {
     int (*admit_pipeline)(void *ctx, struct ssh_cmd *const *stages, size_t count);
     int (*bind_pipeline)(void *ctx, struct ssh_cmd *const *stages, size_t count);
     void (*wake_shell)(void *ctx);
-    void *(*pipe_alloc)(size_t);
-    void (*pipe_free)(void *);
+    /* Only edges touched by an application worker need its read/write mapping.
+     * Shell and interpreter edges use the engine environment's allocation pair. */
+    void *(*app_pipe_alloc)(void *ctx, size_t bytes);
+    void (*app_pipe_release)(void *ctx, void *memory, size_t bytes);
 };
 
 struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh_config *config);

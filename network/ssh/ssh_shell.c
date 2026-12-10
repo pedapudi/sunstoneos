@@ -305,13 +305,10 @@ static int admit(struct ssh_chan *ch, struct pipeline *j)
         if (s->config.admit_pipeline(s->env.ctx, cmds, j->count)) return error(p, NULL, "pipeline busy\n", 1);
         for (size_t i = 0; i < j->count; ++i) cmds[i]->admitted = true;
     }
+    size_t default_bytes = s->config.pipe_bytes ? s->config.pipe_bytes : ch->window;
     for (size_t i = 1; i < j->count; ++i) {
-        size_t cap = cmds[i - 1]->output_bytes;
-        if (cap < cmds[i]->input_bytes) cap = cmds[i]->input_bytes;
-        if (!cap) cap = s->config.pipe_bytes ? s->config.pipe_bytes : ch->window;
-        struct ssh_pipe *edge = ssh_pipe_open(s, cap);
-        if (!edge) return error(p, NULL, "out of memory\n", 1);
-        cmds[i - 1]->output = cmds[i]->input = edge;
+        if (!ssh_pipe_connect(s, cmds[i - 1], cmds[i], default_bytes))
+            return error(p, NULL, "out of memory\n", 1);
     }
     j->admitted = true;
     return 0;

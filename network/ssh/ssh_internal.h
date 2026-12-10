@@ -93,11 +93,16 @@ struct ssh_cmd {
     char **argv;                /* argc + 1 pointers into words, allocated for each command line. */
     struct ssh_pipe *input, *output;
     size_t input_bytes, output_bytes;
+    bool application_io;
     uint64_t state[4];
     uint64_t wake_us, period_us, next_us;
     bool started, finished, admitted, handles_interrupt;
     int status;
 };
+
+/* Join adjacent commands with one appropriately sized and mapped edge. */
+struct ssh_pipe *ssh_pipe_connect(struct ssh_server *, struct ssh_cmd *producer, struct ssh_cmd *consumer,
+                                  size_t default_bytes);
 
 struct ssh_chan {
     struct ssh_chan *next;
