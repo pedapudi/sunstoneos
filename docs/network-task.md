@@ -100,7 +100,9 @@ and UDP's eight-byte header. For a record larger than the link MTU, the network
 task computes the UDP checksum over the record and emits fragments with one
 identification value and offsets in eight-byte units. Each fragment is copied
 from the ring directly into the device's transmit buffer. The sender retains
-the record until the final fragment is committed.
+the record until the final fragment is committed. The IPv4 identification
+counter advances for UDP datagrams that can be fragmented. It wraps after
+65,536 such datagrams, without tracking earlier identifiers per destination.
 [RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791#section-3.1),
 [RFC 768](https://www.rfc-editor.org/rfc/rfc768).
 

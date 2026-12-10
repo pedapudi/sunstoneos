@@ -526,6 +526,9 @@ static void test_udp_fragments(void)
     struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7}};
     struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
     memcpy(dev.mac, mac, 6);
+    dev.mtu = 67;
+    CHECK(net_create(&env, &dev, NULL) == NULL);
+    dev.mtu = 1500;
     net = net_create(&env, &dev, NULL);
     CHECK(net != NULL);
     net_set_address(net, ADDR, 0xffffff00u, GW);

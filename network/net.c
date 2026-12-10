@@ -16,6 +16,7 @@
 #define IP_MORE_FRAGMENTS 0x2000u
 #define IP_DONT_FRAGMENT 0x4000u
 #define IP_FRAGMENT_UNIT 8u
+#define IPV4_MIN_MTU (60u + IP_FRAGMENT_UNIT) /* Maximum header plus minimum fragment, RFC 791 §3.2. */
 #define TCP_MIN 20
 #define DEFAULT_RING (1u << 20)
 #define ST_APP_FAULT 100u       /* Status error code: the application's index was impossible (sockring.h rule 2). */
@@ -231,7 +232,7 @@ static void tcp_ring_release(void *ctx, void *p, size_t b) { shfree(ctx, p, b); 
 
 struct net *net_create(const struct net_env *env, struct net_dev *dev, const struct net_params *params)
 {
-    if (dev->mtu < IP + UDP || dev->mtu > UINT16_MAX - ETH)
+    if (dev->mtu < IPV4_MIN_MTU || dev->mtu > UINT16_MAX - ETH)
         return NULL;
     struct net *n = env->alloc(env->ctx, sizeof *n);
     if (!n)
@@ -404,7 +405,7 @@ static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
         if (!addr)
             addr = s->raddr, port = s->rport;
         uint8_t mac[6];
-        int hop = n->addr && addr && port ? net_lwip_next_hop(n, addr, mac) : -1;
+        int hop = addr && port ? net_lwip_next_hop(n, addr, mac) : -1;
         if (hop == 0)
             return -1;
         if (hop < 0) {
@@ -455,7 +456,7 @@ static long control_frame(struct net *n, uint8_t *f)
     while ((len = stcp_output_reset(n->tcp, f + ETH + IP, n->dev->mtu - IP, &src, &dst))) {
         uint8_t mac[6];
         if (net_lwip_next_hop(n, dst, mac) == 1) {
-            ip_header(n, f, mac, src, dst, 6, len, n->ip_id++, IP_DONT_FRAGMENT);
+            ip_header(n, f, mac, src, dst, 6, len, 0, IP_DONT_FRAGMENT);
             return (long)(ETH + IP + len);
         }
         n->stats.unroutable++; /* A reset to an unresolved address is dropped; the peer's next segment asks again. */
@@ -506,7 +507,7 @@ static long flow_frame(struct net *n, struct net_sock *s, uint8_t *f, uint64_t n
         size_t len = stcp_output(s->c, f + ETH + IP, n->dev->mtu - IP, now);
         if (!len)
             return 0;
-        ip_header(n, f, mac, src, dst, 6, len, n->ip_id++, IP_DONT_FRAGMENT);
+        ip_header(n, f, mac, src, dst, 6, len, 0, IP_DONT_FRAGMENT);
         return (long)(ETH + IP + len);
     }
     default:

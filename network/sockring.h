@@ -74,7 +74,7 @@ size_t ss_sock_rx_peek(struct ss_sock *s, const uint8_t **p1, size_t *n1, const 
 void ss_sock_rx_consume(struct ss_sock *s, size_t n);
 size_t ss_sock_send(struct ss_sock *s, const void *data, size_t n);
 size_t ss_sock_recv(struct ss_sock *s, void *data, size_t n);
-/* A datagram: 0 when the TX ring has no room for it, else n. */
+/* A datagram: returns n, or 0 if n exceeds the IPv4 limit or the TX ring lacks space. */
 size_t ss_sock_sendto(struct ss_sock *s, uint32_t addr, uint16_t port, const void *data, size_t n);
 /* The next datagram, truncated to n: its length, or -1 when none waits. */
 long ss_sock_recvfrom(struct ss_sock *s, void *data, size_t n, uint32_t *addr, uint16_t *port);
