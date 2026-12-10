@@ -43,7 +43,7 @@ static bool cancelled(void)
 static void wait_until(uint64_t time)
 {
     /* Never jump out of wait. Its caller may have an armed log subscription. */
-    if (cancelled() || atomic_load(&service.signal)) return;
+    if (cancelled()) return;
     if (time==UINT64_MAX) (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     else (void)sunstone_deadline_wait_until(time);
 }
@@ -107,13 +107,16 @@ static void interpreter(void *unused)
         const struct ss_python_io io={.fs=service.fs,.cwd=job.cwd,.input=get_byte,.output=put_bytes,
             .poll=poll_io,.interrupt=interrupt,.cancelled=cancelled,.now_us=sunstone_deadline_now_us,.wait=wait_until};
         if (phase==ORPHAN || !sunstone_deadline_register()) job.result=1;
+        /* Leave the FreeRTOS minimum task stack for native calls, exception delivery
+         * and the scheduler frame below the last bytecode recursion check. */
         else job.result=ss_python_run(&io,job.heap,service.heap_bytes,(uint8_t *)service.stack+service.stack_bytes,
-                                      service.stack_bytes,job.script,job.raw);
+                                      service.stack_bytes-configMINIMAL_STACK_SIZE*sizeof(StackType_t),job.script,job.raw);
         if (job.in_outer) ssh_pipe_end(job.in,false);
         if (job.out_outer) ssh_pipe_end(job.out,true);
+        void (*wake_ssh)(void)=service.wake_ssh;
         unsigned running=RUNNING;
         if (!atomic_compare_exchange_strong(&service.phase,&running,DONE)) release_job();
-        service.wake_ssh();
+        wake_ssh();
     }
 }
 int os_python_task_privileged(void (*entry)(void *),void *ctx)
@@ -123,7 +126,7 @@ int os_python_task_privileged(void (*entry)(void *),void *ctx)
 int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs *fs,void (*wake)(void))
 {
     if (!heap || !stack || !ring || !wake || service.enabled) return 0;
-    if (stack < configMINIMAL_STACK_SIZE * sizeof(StackType_t) || stack%sizeof(StackType_t) || stack/sizeof(StackType_t)>UINT32_MAX) return 0;
+    if (stack <= configMINIMAL_STACK_SIZE * sizeof(StackType_t) || stack%sizeof(StackType_t) || stack/sizeof(StackType_t)>UINT32_MAX) return 0;
     if (service.worker && stack!=service.stack_bytes) return 0;
     if (!service.worker) {
         service.stack=os_owner_memory(stack,0,OS_MEMORY_CACHED);
