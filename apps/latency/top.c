@@ -11,6 +11,7 @@
 static struct latency_top_report *result;
 static atomic_bool stopped;
 static TickType_t period;
+static unsigned cpus_seen;
 
 void latency_top_init(const struct ss_grant *grant, struct latency_top_report *report)
 {
@@ -33,9 +34,6 @@ static void record_scan(const struct os_obs_scan *scan, uint64_t start, uint64_t
 {
     if (!result->scans) {
         result->first_start = start;
-        result->first_end = end;
-        result->first_idle_ticks = scan->cpu0_idle_ticks;
-        result->cpu_mask = scan->cpu_mask;
         result->cpu_rows_min = scan->cpu_rows;
         result->task_rows_min = scan->task_rows;
         result->irq_rows_min = scan->irq_rows;
@@ -45,12 +43,19 @@ static void record_scan(const struct os_obs_scan *scan, uint64_t start, uint64_t
     result->last_end = end;
     result->scan_ticks += end - start;
     result->rendered_bytes += bytes;
-    result->cpu_mask &= scan->cpu_mask;
+    result->cpu_sampled_twice |= cpus_seen & scan->cpu_mask;
+    cpus_seen |= scan->cpu_mask;
     if (scan->cpu_rows < result->cpu_rows_min) result->cpu_rows_min = scan->cpu_rows;
     if (scan->task_rows < result->task_rows_min) result->task_rows_min = scan->task_rows;
     if (scan->irq_rows < result->irq_rows_min) result->irq_rows_min = scan->irq_rows;
-    result->last_idle_ticks = scan->cpu0_idle_ticks;
-    result->idle_samples += scan->cpu0_idle_valid;
+    if (scan->cpu0_idle_valid) {
+        if (!result->first_idle_at) {
+            result->first_idle_ticks = scan->cpu0_idle_ticks;
+            result->first_idle_at = scan->cpu0_sample_ticks;
+        }
+        result->last_idle_ticks = scan->cpu0_idle_ticks;
+        result->last_idle_at = scan->cpu0_sample_ticks;
+    }
 }
 
 void latency_top_run(void)

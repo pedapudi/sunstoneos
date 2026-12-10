@@ -1531,30 +1531,24 @@ def peel_top(payload):
 
 def decode_top(words, bounds, frequency):
     (_, period, scans, first, last, end, elapsed, size, cpu, tasks, irqs, mask,
-     idle_begin, idle_end, idle_samples, first_end) = words
+     idle_begin, idle_end, first_idle_at, last_idle_at) = words
     if not period:
         if any(words[2:]):
             raise ValueError('disabled top reader reported activity')
         return {'period_us': 0, 'scans': 0}
-    if (scans < 2 or not bounds[0] <= first < first_end <= last < end <= bounds[1] or
+    if (scans < 2 or not bounds[0] <= first < last < end <= bounds[1] or
             not size or not 0 < elapsed <= end - first):
         raise ValueError('fewer than two complete top scans with output inside the busy phase')
-    if mask != 0xff or cpu != 8 or not tasks or not irqs or idle_samples != scans:
-        raise ValueError('top did not read each CPU, tasks, interrupts and CPU0 idle time on every scan')
-    if not 0 <= idle_end - idle_begin <= end - first:
+    if mask != 0xff or cpu > 8 or not tasks or not irqs:
+        raise ValueError('top did not sample every CPU twice or did not observe tasks and interrupts')
+    if not first <= first_idle_at < last_idle_at <= end or not 0 <= idle_end - idle_begin <= last_idle_at - first_idle_at:
         raise ValueError('invalid CPU0 idle-time delta during top')
-    # Each idle value was read somewhere between the start and end of its scan.
-    # Their sample interval lies between the two inner and the two outer stamps.
-    idle = idle_end - idle_begin
-    shortest = last - first_end
-    longest = end - first
     return {'period_us': period, 'scans': scans, 'first_start': first, 'last_start': last,
             'last_end': end, 'rendered_bytes': size, 'cpu_rows_min': cpu,
-            'task_rows_min': tasks, 'irq_rows_min': irqs, 'cpu_mask': mask,
+            'task_rows_min': tasks, 'irq_rows_min': irqs, 'cpu_sampled_twice': mask,
             'mean_interval_us': (last - first) * 1e6 / (frequency * (scans - 1)),
             'scan_wall_time_us': elapsed * 1e6 / frequency,
-            'cpu0_busy_percent_range': [max(0, 100 * (1 - idle / shortest)) if shortest else 0,
-                                        100 * (1 - idle / longest)]}
+            'cpu0_busy_percent': 100 * (1 - (idle_end - idle_begin) / (last_idle_at - first_idle_at))}
 
 
 def decode(payload, dma=False):
