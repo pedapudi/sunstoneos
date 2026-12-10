@@ -27,7 +27,7 @@ of 0.2% is a tenth of that threshold.
 | Delivery counters | 48 bytes | Bytes delivered, the time of the last delivery, the send time of the segment delivered last, bytes ever marked lost, the end of an application-limited period, and the latest sample. |
 | Per transmitted segment | 32 bytes, so a record grows from 16 to 48 | The delivery counters when the segment was sent, the bytes in flight after it was sent and the bytes lost before it was sent. |
 | Pacing | 24 bytes | The pacing rate, the earliest departure time of the next data segment in nanoseconds, and the pacing deadline. |
-| BBR model and state machine | 232 bytes | The fields of sections 2.4 to 2.13 of the draft, without the aggregation estimate. |
+| BBR model and state machine | 256 bytes | The fields of sections 2.4 to 2.13 of the draft. |
 
 The delivery counters and the per-segment fields are kept for every connection, whatever its congestion control, so
 `stcp_info` reports a delivery rate for all of them.
@@ -73,9 +73,17 @@ its acknowledgement, counted with the delivered count (5.5.1).
 - **The short-term bounds** on bandwidth and inflight follow the delivery rate and delivered volume of the last round
   whenever a round outside a probe has a loss: each becomes the larger of the latest measurement and 0.7 times its
   previous value (5.5.10.3). The next probe discards them.
+- **The aggregation allowance** is the largest excess of acknowledged bytes over the bytes expected at the estimated
+  bandwidth, over the last 10 rounds, or one round in Startup (5.5.9). It is added to the congestion window, so the
+  sender keeps sending through the silence before an aggregated ACK. It covers a link whose ACKs arrive further apart
+  than the window lasts at the estimated bandwidth: there a probe cannot put more data in flight, so the estimate
+  never rises above the rate the flow already has. Without the allowance, uploads on the board ran at 21 to
+  58 Mbit/s against 98 to 205 with CUBIC ([the network task](../network-task.md)). No board run has yet measured
+  the uploads with it.
 
 The bandwidth used for control is the smaller of the maximum bandwidth and its short-term bound. The congestion window
-is the estimated bandwidth times the minimum RTT, times the state's window gain. It is at least three pacing quanta and
+is the estimated bandwidth times the minimum RTT, times the state's window gain, plus the aggregation allowance. It is
+at least three pacing quanta and
 at least 4 segments, and at most the inflight bounds that the state applies (the table of 5.6.1).
 
 The minimum RTT starts from the handshake's RTT only when the SYN was sent once. After a retransmitted SYN the RTT
@@ -181,24 +189,12 @@ Every constant of the algorithm is the draft's default. None is fitted to the si
 | Full-pipe test | 25% growth, 3 rounds | Three rounds give the receiver time to open its window. |
 | Startup loss exit | 6 loss events in a round | Ignores a single burst of losses. |
 | Pacing margin | 1% | Keeps the average rate just under the bottleneck's. |
+| Aggregation window | 10 rounds | Remembers the largest recent burst of ACKs across several probing cycles. |
 | Pacing quantum | 1 ms, at least 2 segments | See the pacing section; the draft's default, checked against the chip's 0.54 ms release interval and the 16 µs pass. |
 | Window floor in quanta | 3 | See the pacing section. |
 
 ## Differences from the draft
 
-- **No aggregation allowance.** The draft adds to the window the largest recent excess of acknowledged bytes over the
-  bytes expected at the estimated bandwidth (5.5.9), so that a sender keeps sending through the silence before an
-  aggregated ACK. On the board's link the allowance has nothing to cover and costs drops:
-  - the chip and the access point deliver in bursts 0.54 ms apart, which the window of two round trips and the floor
-    of three quanta, 3 ms of data, already span;
-  - the link also pauses for 12 to 49 ms, and the ACKs that follow a pause read as aggregation. The allowance then
-    lets the sender fill the queue during the next pause, when the link delivers nothing.
-
-  In the two-endpoint simulation, a download with the allowance lost 1,069 to 1,585 segments at the access point's
-  queue in 9 s over three seeds, against 416 to 533 without it and 464 to 583 for NewReno. The download ran at 333 to
-  345 Mbit/s with the allowance and 314 to 345 without. An upload was 4% slower with the allowance, and 16% slower
-  at 0.2% loss. A path whose ACKs arrive more than a round
-  trip and more than 3 ms apart while it still delivers would need the allowance; the board has shown none.
 - **The bandwidth filter advances once in a cycle.** The draft's pseudocode for `BBRAdaptLongTermModel` never leaves the
   phase in which it advances the filter, so the filter would advance every round and forget each probe's samples
   within two rounds. Its text (5.5.6) and Linux's BBRv3 advance once, one round after a probe ends, and so does this
@@ -211,8 +207,8 @@ Every constant of the algorithm is the draft's default. None is fitted to the si
 - **Without SACK, duplicate ACKs are not counted as deliveries.** The draft allows the estimate (4.1.3.4.1). Every
   peer the board has met negotiates SACK.
 - **A spurious retransmission timeout is not undone.** This TCP has no F-RTO for any algorithm.
-- **The bandwidth filter is two fixed slots**, one for each cycle, as in Linux, in place of a general windowed-maximum
-  filter.
+- **The filters are fixed slots.** The bandwidth filter has one slot for each of two cycles, and the aggregation
+  filter has two slots of five rounds, as in Linux, in place of a general windowed-maximum filter.
 
 ## Checks
 
