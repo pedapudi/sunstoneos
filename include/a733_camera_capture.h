@@ -50,7 +50,7 @@ struct a733_camera_capture_config {
     void *context; /* Shared by the supplied platform callbacks. */
     struct a733_capture_span memory[3]; /* READ parameters; WRITE Y and UV. */
     uint32_t *table_words; /* Exclusive CPU/physical arena, 16KiB aligned. */
-    size_t table_bytes; /* Zero keeps the legacy 32KiB arena; otherwise typed capacity. */
+    size_t table_bytes; /* Capacity of the reserved table arena. */
     uint64_t table_physical,frame_id;
     struct a733_csi_config receiver; /* Matching port/parser 0 or 1. */
     /* Negotiated sensor mode in UYVY or YUYV; sets every controller's frame
@@ -107,6 +107,7 @@ enum a733_capture_state {
 #define A733_CAPTURE_QUIET_US 100000u
 struct a733_camera_capture {
     struct a733_camera_capture_config config;
+    struct a733_iommu_span spans[3];
     struct a733_iommu_tables tables;
     struct camera_sensor sensor;
     struct a733_camera_platform analog;

@@ -66,9 +66,9 @@ __attribute__((noinline)) int deinterlace_allocate(void)
         memset(deinterlace.flag_output,0,md_bytes());
     }
     if(!a733_deinterlace_commands(&deinterlace.plan,&deinterlace.session))return 0;
-    struct a733_iommu_span spans[5]={
-        {A733_DEINTERLACE_SOURCE_IOVA,(uintptr_t)deinterlace.input,deinterlace.rounded,A733_IOMMU_READ},
-        {A733_DEINTERLACE_OUTPUT_IOVA,(uintptr_t)deinterlace.output,deinterlace.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE}};
+    static struct a733_iommu_span spans[5];
+    spans[0]=(struct a733_iommu_span){A733_DEINTERLACE_SOURCE_IOVA,(uintptr_t)deinterlace.input,deinterlace.rounded,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){A733_DEINTERLACE_OUTPUT_IOVA,(uintptr_t)deinterlace.output,deinterlace.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE};
     if(motion()){
         spans[2]=(struct a733_iommu_span){A733_DEINTERLACE_CURRENT_IOVA,(uintptr_t)deinterlace.current,deinterlace.rounded,A733_IOMMU_READ};
         /* Repeated jobs alternate which MD flag buffer DI writes. */
@@ -76,7 +76,7 @@ __attribute__((noinline)) int deinterlace_allocate(void)
             A733_IOMMU_READ|(deinterlace.session.repeats?A733_IOMMU_WRITE:0)};
         spans[4]=(struct a733_iommu_span){deinterlace.session.mode==A733_DEINTERLACE_TNR?A733_DEINTERLACE_TNR_FLAG_OUT_IOVA:A733_DEINTERLACE_FLAG_OUT_IOVA,(uintptr_t)deinterlace.flag_output,md_rounded(),A733_IOMMU_READ|A733_IOMMU_WRITE};
     }
-    if(a733_iommu_build(&deinterlace.tables,deinterlace.table,(uintptr_t)deinterlace.table,spans,motion()?5:2)!=1)return 0;
+    if(a733_iommu_build(&deinterlace.tables,deinterlace.table,32768,(uintptr_t)deinterlace.table,spans,motion()?5:2)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<allocations();++i){struct device_memory_allocation *a=device_memory_lookup(deinterlace.pool,deinterlace.leases[i]);
         if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

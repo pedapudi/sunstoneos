@@ -305,7 +305,7 @@ static int setup_with(const struct ov5640_mode *mode,unsigned port,unsigned slot
     struct a733_camera_capture_config c={
         .ops={now,global_acquire,handoff,packet_quiet},.context=&model,
         .memory={{parameters,0x48000000,0x50000000,4096},image[0],image[1]},
-        .table_words=table,.table_physical=0x4f000000,.frame_id=19,
+        .table_words=table,.table_bytes=sizeof(table),.table_physical=0x4f000000,.frame_id=19,
         .receiver={(uint8_t)port,(uint8_t)port,42,(uint8_t)(port?7:2),324000000},.mode=*mode,
         .sensor_bus=&bus,.sensor_drivers=camera_sensor_drivers,.sensor_driver_count=camera_sensor_driver_count,
         .slots=slots,.slot_bytes=slot_bytes,.slot_metadata=slots?metadata:NULL,.color_bars=1,

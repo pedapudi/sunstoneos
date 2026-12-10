@@ -108,10 +108,15 @@ def image_data(raw):
               'plane','slot','table','source','output','bytes','pool_start','pool_end')
         profile=dict(zip(keys,struct.unpack('<14I2Q',value)))
         k=profile['size'];require(0<=k<len(modes),'Unsupported camera size enum')
-        w,h=modes[k];plane=w*h;slot=page(plane)+4096;table=36864 if k==9 else 32768
-        require(profile['stream'] in (0,1),'Unsupported camera operation')
-        source=table+8192+(4 if profile['stream'] else 2)*slot
-        expected=(0x43414d50,1,k,w,h,0,0x3631564e,profile['stream'],plane,slot,table,source,2*plane,72,first,last)
+        w,h=modes[k];plane=w*h;slot=page(plane)+4096
+        require(profile['stream'] in (0,1) and profile['version'] in (1,2),'Unsupported camera profile')
+        mapped=8192+(4 if profile['stream'] else 2)*slot
+        if profile['version']==1:
+            table=36864 if k==9 else 32768
+        else:
+            table=16384+4096*((mapped+(1<<22)-1)//(1<<22))
+        source=table+mapped
+        expected=(0x43414d50,profile['version'],k,w,h,0,0x3631564e,profile['stream'],plane,slot,table,source,2*plane,72,first,last)
         require(tuple(profile.values())==expected,'Camera immutable geometry differs')
         profile['legacy']=False
     large=not profile['legacy'] and profile['source']+page(profile['output'])>2097152

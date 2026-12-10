@@ -142,9 +142,9 @@ int a733_display_native_init(struct a733_display_native *n,const struct a733_dis
     }
     struct device_memory_extent f,t;enum device_memory_state fs,ts;
     if(!device_memory_describe(c->pool,c->frame,&f,&fs)||!device_memory_describe(c->pool,c->tables,&t,&ts)||
-       fs!=DEVICE_MEMORY_DEVICE||ts!=DEVICE_MEMORY_DEVICE||t.bytes!=A733_IOMMU_TABLE_BYTES||
+       fs!=DEVICE_MEMORY_DEVICE||ts!=DEVICE_MEMORY_DEVICE||t.bytes!=c->iommu->tables.bytes||
        c->iommu->tables.words!=(void *)t.cpu||c->iommu->tables.physical!=t.physical||
-       c->iommu->tables.count!=1||c->iommu->tables.spans[0].iova!=c->request.frame.device_address||
+       c->iommu->tables.count!=1||!c->iommu->tables.spans||c->iommu->tables.spans[0].iova!=c->request.frame.device_address||
        c->iommu->tables.spans[0].physical!=f.physical||c->iommu->tables.spans[0].bytes!=f.bytes||
        c->iommu->tables.spans[0].access!=A733_IOMMU_READ||c->request.frame.cpu_address!=f.cpu||
        c->request.frame.mapped_bytes!=f.bytes)return 0;

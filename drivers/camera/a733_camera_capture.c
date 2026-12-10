@@ -141,11 +141,11 @@ static int callbacks(const struct a733_camera_capture_config *c){
 }
 static int initialize(struct a733_camera_capture *s,const struct a733_camera_capture_config *c,unsigned supervised){
     const struct camera_mode *mode=c?&c->mode:NULL;
-    size_t table_bytes=c && c->table_bytes?c->table_bytes:A733_IOMMU_TABLE_BYTES;
+    size_t table_bytes=c?c->table_bytes:0;
     struct a733_camera_format format={mode?mode->width:0,mode?mode->height:0,
         (uint8_t)(mode && mode->format==CAMERA_YUYV?A733_CAMERA_YUYV:A733_CAMERA_UYVY)};
     size_t metadata_bytes;
-    if((table_bytes!=A733_IOMMU_TABLE_BYTES && table_bytes!=A733_IOMMU_LARGE_TABLE_BYTES) ||
+    if(!table_bytes ||
        !s || !c || s->initialized || s->state!=A733_CAPTURE_NEW ||
        (mode->format!=CAMERA_UYVY && mode->format!=CAMERA_YUYV) ||
        !mode->pixel_hz || !a733_camera_format_valid(&format) ||
@@ -184,7 +184,8 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
         spans[i]=(struct a733_iommu_span){m->iova,m->physical,m->bytes,i?A733_IOMMU_WRITE:A733_IOMMU_READ};
     }
     s->config=*c;s->initialized=1;
-    if(a733_iommu_build_sized(&s->tables,c->table_words,table_bytes,c->table_physical,spans,3)!=1)return fail(s);
+    for(unsigned i=0;i<3;++i)s->spans[i]=spans[i];
+    if(a733_iommu_build(&s->tables,c->table_words,table_bytes,c->table_physical,s->spans,3)!=1)return fail(s);
     struct a733_camera_platform_ops a={clock_read,analog_admit,analog_read,analog_write};
     struct a733_iommu_ops i={clock_read,mmu_admit,mmu_read,mmu_write,mmu_publish};
     struct camera_sensor_bus_ops o={clock_read,sensor_acquire,sensor_line,sensor_read,sensor_write,sensor_receiver,sensor_release,

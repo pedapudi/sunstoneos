@@ -117,7 +117,7 @@ static int memory_io(void *v,uint64_t token,uint32_t off,uint32_t *value,uint64_
 static int memory_read(void *v,uint64_t t,uint32_t o,uint32_t *p,uint64_t d){return memory_io(v,t,o,p,d,0);}
 static int memory_write(void *v,uint64_t t,uint32_t o,uint32_t p,uint64_t d){return memory_io(v,t,o,&p,d,1);}
 static int publish(void *v,uint64_t token,const void *p,size_t n,uint64_t deadline)
-{return v==&dsi&&token==dsi.session.authority&&p==(void *)dsi.table_extent.cpu&&n==32768&&deadline==dsi.deadline&&barrier(v)?1:-1;}
+{return v==&dsi&&token==dsi.session.authority&&p==(void *)dsi.table_extent.cpu&&n==dsi.table_extent.bytes&&deadline==dsi.deadline&&barrier(v)?1:-1;}
 static int scanout_auth(void *v,const struct a733_display_native_config *c,uint64_t deadline)
 {return v==&dsi&&c==&dsi.native.config&&deadline==dsi.deadline&&authority()&&
  c->media==&dsi.media&&c->pll==&dsi.pll&&c->iommu==&dsi.iommu&&c->pool==dsi.pool&&
@@ -191,8 +191,10 @@ static int setup_pins(void)
 static int reserve_bank(void)
 {
  dsi.pool=a733_memory_uncached_init();if(!dsi.pool)return 0;
- if(!device_memory_acquire_aligned(dsi.pool,dsi.session.owner,32768,16384,&dsi.tables,&dsi.table_extent)||
- !device_memory_acquire(dsi.pool,dsi.session.owner,dsi_bank_bytes(&dsi.session),&dsi.frame,&dsi.frame_extent))return 0;
+ const size_t bank=dsi_bank_bytes(&dsi.session);
+ if(!bank || !device_memory_acquire_aligned(dsi.pool,dsi.session.owner,A733_IOMMU_ALIGNED_SPAN_TABLE_BYTES(bank),
+ A733_IOMMU_DIRECTORY_BYTES,&dsi.tables,&dsi.table_extent)||
+ !device_memory_acquire(dsi.pool,dsi.session.owner,bank,&dsi.frame,&dsi.frame_extent))return 0;
  memset((void *)dsi.frame_extent.cpu,0,dsi.frame_extent.bytes);return 1;
 }
 static int allocate(void)
@@ -211,8 +213,9 @@ static int allocate(void)
   * this sealed value, and no CPU writes it afterwards. frame_hash is that
   * admitted hash rather than a second measurement of the bank. */
  else memcpy(dsi.frame_hash,dsi.session.replay.hashes[0],32);
- struct a733_iommu_span span={0x10000000,dsi.frame_extent.physical,dsi.frame_extent.bytes,A733_IOMMU_READ};
- struct a733_iommu_tables tables;if(a733_iommu_build(&tables,(void *)dsi.table_extent.cpu,dsi.table_extent.physical,&span,1)!=1||!barrier(&dsi))return 0;
+ static struct a733_iommu_span span;
+ span=(struct a733_iommu_span){0x10000000,dsi.frame_extent.physical,dsi.frame_extent.bytes,A733_IOMMU_READ};
+ struct a733_iommu_tables tables;if(a733_iommu_build(&tables,(void *)dsi.table_extent.cpu,dsi.table_extent.bytes,dsi.table_extent.physical,&span,1)!=1||!barrier(&dsi))return 0;
  struct a733_iommu_ops ops={now,memory_admit,memory_read,memory_write,publish};
  if(a733_iommu_init_display(&dsi.iommu,&ops,&dsi,&tables)!=1||a733_iommu_open(&dsi.iommu,dsi.deadline)!=1)return 0;
  device_memory_lookup(dsi.pool,dsi.frame)->state=DEVICE_MEMORY_DEVICE;device_memory_lookup(dsi.pool,dsi.tables)->state=DEVICE_MEMORY_DEVICE;return 1;

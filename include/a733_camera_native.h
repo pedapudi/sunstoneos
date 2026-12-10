@@ -75,6 +75,7 @@ struct a733_camera_native {
     struct a733_twi_native twi_native;
     struct a733_twi twi;
     struct a733_camera_capture capture;
+    size_t table_bytes;
     size_t plane_bytes; /* Full admitted span for each of the two planes. */
     struct camera_sensor_bus sensor_bus;
     const struct camera_sensor_driver *sensor_drivers[16];

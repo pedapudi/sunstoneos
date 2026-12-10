@@ -46,10 +46,12 @@ static struct a733_display_native_config fixture(void)
     if(replay_bytes)request_image.frame.mapped_bytes=replay_fixture*(replay_bytes+4096);
     struct device_memory_lease frame_lease,table_lease;struct device_memory_extent f,t;
     assert(device_memory_acquire(&pool,4,request_image.frame.mapped_bytes,&frame_lease,&f));
-    assert(device_memory_acquire_aligned(&pool,4,A733_IOMMU_TABLE_BYTES,16384,&table_lease,&t));
+    static struct a733_iommu_span span;
+    span=(struct a733_iommu_span){request_image.frame.device_address,f.physical,f.bytes,A733_IOMMU_READ};
+    size_t bytes=a733_iommu_table_bytes(&span,1);
+    assert(device_memory_acquire_aligned(&pool,4,bytes,A733_IOMMU_DIRECTORY_BYTES,&table_lease,&t));
     if(replay_bytes)assert(a733_de_ring_build((void *)(f.cpu+replay_fixture*replay_bytes),request_image.frame.device_address,replay_bytes,replay_fixture));
-    struct a733_iommu_span span={request_image.frame.device_address,f.physical,f.bytes,A733_IOMMU_READ};
-    assert(a733_iommu_build(&iommu.tables,(void *)t.cpu,t.physical,&span,1)==1);
+    assert(a733_iommu_build(&iommu.tables,(void *)t.cpu,t.bytes,t.physical,&span,1)==1);
     request_image.frame.cpu_address=f.cpu;
     device_memory_lookup(&pool,frame_lease)->state=DEVICE_MEMORY_DEVICE;
     device_memory_lookup(&pool,table_lease)->state=DEVICE_MEMORY_DEVICE;
@@ -96,7 +98,9 @@ int main(void)
     assert(!native.binding.transferred);assert(!native.binding.scanout.phy.initialized);
     c=fixture();assert(a733_display_native_init(&native,&c));
     assert(a733_display_native_prepare(&native,m.now+100000));assert(run_native()==DISPLAY_SCANOUT_READY);
-    ++iommu.tables.spans[0].physical;
+    struct a733_iommu_span wrong=iommu.tables.spans[0];
+    ++wrong.physical;
+    iommu.tables.spans=&wrong;
     assert(a733_display_native_request(&native,DISPLAY_SCANOUT_START,m.now+100000));
     assert(run_native()==DISPLAY_SCANOUT_FAULT_RETAINED&&native.binding.scanout.de.state!=A733_DE_ARMED);
     c=fixture();assert(a733_display_native_init(&native,&c));
@@ -106,7 +110,7 @@ int main(void)
     /* In-place table corruption is found by the full walk of the next request. */
     c=fixture();assert(a733_display_native_init(&native,&c));
     assert(a733_display_native_prepare(&native,m.now+100000));assert(run_native()==DISPLAY_SCANOUT_READY);
-    ((uint32_t *)native.table_extent.cpu)[A733_IOMMU_TABLE_BYTES/8]^=1;
+    ((uint32_t *)native.table_extent.cpu)[native.table_extent.bytes/8]^=1;
     assert(a733_display_native_request(&native,DISPLAY_SCANOUT_START,m.now+100000));
     assert(run_native()==DISPLAY_SCANOUT_FAULT_RETAINED&&native.binding.scanout.de.state!=A733_DE_ARMED);
     puts("mapping denial before publication or a later request, changed live IOMMU mapping and corrupted table words before DE start refuse access");
