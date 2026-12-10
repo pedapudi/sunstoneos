@@ -10,6 +10,7 @@
 
 #define LOAD(p) atomic_load_explicit((p), memory_order_relaxed)
 #define STORE(p,v) atomic_store_explicit((p),(v),memory_order_relaxed)
+#define PUBLISH(p,v) atomic_store_explicit((p),(v),memory_order_release)
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 struct core {
     _Alignas(64) _Atomic unsigned seq;
@@ -116,7 +117,37 @@ void ss_account_switch_in(unsigned cpu, struct ss_account_task *task, bool idle)
 }
 
 extern void vApplicationIRQHandler(uint64_t);
-void ss_account_irq_dispatch(uint64_t intid, uint64_t nesting)
+static inline uint64_t irq_time(void)
+{
+#ifdef SS_ACCOUNT_HOST
+    return now();
+#else
+    /* The Arm CNTVCT_EL0 register orders reads of this counter on the same
+     * PE. Both edges run on this CPU. This statistical interval does not
+     * wait for unrelated loads and stores or timestamp an MMIO completion. */
+    uint64_t t;
+    __asm__ volatile("mrs %0,cntvct_el0":"=r"(t)::"memory");
+    return t;
+#endif
+}
+
+/* An IRQ writer owns this CPU's line. If a relaxed reader sees any changed
+ * payload word, the word's release store synchronizes with its acquire fence
+ * in valid(). The odd mark therefore precedes its final sequence check.
+ * The even release publishes the complete update to the next reader. */
+static inline unsigned irq_begin(struct core *c)
+{
+    unsigned sequence = c->next_seq;
+    STORE(&c->seq,sequence+1u);
+    return sequence+2u;
+}
+static inline void irq_end(struct core *c,unsigned completed)
+{
+    c->next_seq=completed;
+    PUBLISH(&c->seq,completed);
+}
+
+static __attribute__((always_inline)) inline void account_interrupt(uint64_t intid,uint64_t nesting,bool original)
 {
     unsigned cpu = this_core();
     if (intid >= 1020u) { vApplicationIRQHandler(intid); return; }
@@ -128,22 +159,64 @@ void ss_account_irq_dispatch(uint64_t intid, uint64_t nesting)
         row = index >= 0 ? &ss_account_spi[index] : NULL;
     }
     if (!nesting) {
-        begin(c);
-        STORE(&c->irq_start, now());
-        STORE(&c->in_irq, true);
-        if (row) STORE(&row->count, LOAD(&row->count) + 1);
-        end(c);
-    } else if (row) STORE(&row->count, LOAD(&row->count) + 1);
+        if (original) {
+            begin(c);
+            STORE(&c->irq_start,now());
+            STORE(&c->in_irq,true);
+            if (row) STORE(&row->count,LOAD(&row->count)+1u);
+            end(c);
+        } else {
+            unsigned completed=irq_begin(c);
+            PUBLISH(&c->irq_start,irq_time());
+            PUBLISH(&c->in_irq,true);
+            if (row) PUBLISH(&row->count,LOAD(&row->count)+1u);
+            irq_end(c,completed);
+        }
+    } else if (row) {
+        if (original) STORE(&row->count,LOAD(&row->count)+1u);
+        else PUBLISH(&row->count,LOAD(&row->count)+1u);
+    }
     vApplicationIRQHandler(intid);
     disable_irq(); /* handler may have admitted nested interrupts */
     if (!nesting) {
-        begin(c);
-        uint64_t used = now() - LOAD(&c->irq_start);
-        STORE(&c->irq_total, LOAD(&c->irq_total) + used);
-        if (row) STORE(&row->outer_ticks, LOAD(&row->outer_ticks) + used);
-        STORE(&c->in_irq, false);
-        end(c);
+        if (original) {
+            begin(c);
+            uint64_t used=now()-LOAD(&c->irq_start);
+            STORE(&c->irq_total,LOAD(&c->irq_total)+used);
+            if (row) STORE(&row->outer_ticks,LOAD(&row->outer_ticks)+used);
+            STORE(&c->in_irq,false);
+            end(c);
+        } else {
+            unsigned completed=irq_begin(c);
+            uint64_t used=irq_time()-LOAD(&c->irq_start);
+            PUBLISH(&c->irq_total,LOAD(&c->irq_total)+used);
+            if (row) PUBLISH(&row->outer_ticks,LOAD(&row->outer_ticks)+used);
+            PUBLISH(&c->in_irq,false);
+            irq_end(c,completed);
+        }
     }
+}
+
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+/* Both paths share the same ELF, handlers, rows and reader. Session init
+ * chooses once before scheduling. Production contains only the new path. */
+static _Atomic bool original_irq_accounting;
+void ss_account_benchmark_irq_mode(bool original)
+{ atomic_store_explicit(&original_irq_accounting,original,memory_order_relaxed); }
+static __attribute__((noinline)) void irq_original(uint64_t id,uint64_t nesting)
+{ account_interrupt(id,nesting,true); }
+static __attribute__((noinline)) void irq_published(uint64_t id,uint64_t nesting)
+{ account_interrupt(id,nesting,false); }
+#endif
+
+void ss_account_irq_dispatch(uint64_t intid, uint64_t nesting)
+{
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+    if (LOAD(&original_irq_accounting)) irq_original(intid,nesting);
+    else irq_published(intid,nesting);
+#else
+    account_interrupt(intid,nesting,false);
+#endif
 }
 int ss_account_cpu(unsigned cpu, struct ss_account_cpu *out)
 {
