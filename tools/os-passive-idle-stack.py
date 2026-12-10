@@ -78,7 +78,8 @@ def linked_graph(image, spec):
     indirect = {image.target(caller): {int(offset, 0): entries for offset, entries in sites.items()}
                 for caller, sites in spec.get('indirect', {}).items()}
     roots = [entry for entry in spec['roots'].values() if entry in image.functions]
-    return ANALYZER['graph'](image, roots, indirect)[0]
+    exception_frames = {image.target(name) for name in spec.get('exception_frames', ())}
+    return ANALYZER['graph'](image, roots, indirect, exception_frames)[0]
 
 
 def stack_proofs(image, roots, source_cache):

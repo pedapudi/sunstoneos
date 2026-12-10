@@ -607,12 +607,11 @@ int os_application_deadline(void)
 }
 int os_large_prepare(void);
 const uint64_t *os_large_tag(void);
-/* The main task's placement (ss_main_task), with the defaults of an application that makes no placement call: priority 2,
- * below the interrupt-driven OS service tasks (3 to 5) and level with the storage tasks; configMINIMAL_STACK_SIZE, 512
- * eight-byte words; any Cortex-A55 core but the service core, the affinity of every task the application creates without
- * one (A733_SMP_APPLICATION_MASK). */
+/* Without a placement call, the main task uses the linked stack bound when
+ * available, priority 2 alongside the storage tasks, and the application
+ * affinity shared by tasks without an explicit placement. */
 static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
-    2,configMINIMAL_STACK_SIZE*sizeof(StackType_t),A733_SMP_APPLICATION_MASK};
+    2,0,A733_SMP_APPLICATION_MASK};
 static uint32_t main_affinity;
 static StaticTask_t main_task_state;
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
@@ -716,6 +715,7 @@ int os_application_prepare(void)
     uint32_t main_measured=os_main_app_stack_bytes;
     if(main_measured>stack_bytes[0])stack_bytes[0]=main_measured;
 #endif
+    if(!stack_bytes[0])stack_bytes[0]=configMINIMAL_STACK_SIZE*sizeof(StackType_t);
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
 #ifdef SUNSTONE_A733_OS_GPU
