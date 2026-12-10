@@ -39,6 +39,9 @@ int ss_video_encode_caps(struct ss_video_encode_caps *out);
 /* Open: reserve the declared number of submitted and unreaped pictures, power the encoder and check its identity. */
 struct ss_video_encode_stream_config {
     uint32_t outstanding;
+    /* Maximum H.264 access unit in bytes. Zero uses the output region's
+     * capacity, limited by the encoder's bitstream size register. */
+    uint32_t h264_picture_bytes;
 };
 int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
 /* Default configuration used by ss_video_encode_open. */

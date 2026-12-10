@@ -112,7 +112,7 @@ static void make_slot(unsigned i,uint64_t bytes){
  * --- the encoder's register window, model ---------------------------------------------------------------------------------- */
 void os_video_encode_irq(void);
 static uint32_t veregs[0x400];
-static unsigned triggers,withhold_from=~0u,jpeg_payload=200u;
+static unsigned triggers,withhold_from=~0u,jpeg_payload=200u,h264_payload;
 static void raise(void *unused){(void)unused;os_video_encode_irq();}
 static void put(uint32_t o,uint32_t v){
     if(o==0xb1c){veregs[o/4]&=~(v&15u);return;}
@@ -123,7 +123,7 @@ static void put(uint32_t o,uint32_t v){
     /* The source's marker: the first luma byte of the picture. */
     uint8_t *src=translate(veregs[0xa78/4]),*ring=translate((uint64_t)veregs[0xb80/4]<<8);
     assert(src&&ring);
-    const unsigned start=veregs[0xb88/4]/8u,count=jpeg?jpeg_payload:src[0]>=200u?5000u:150u+src[0]; /* a marker of 200 or more makes a payload that a 4 KiB output cannot hold */
+    const unsigned start=veregs[0xb88/4]/8u,count=jpeg?jpeg_payload:h264_payload?h264_payload:src[0]>=200u?5000u:150u+src[0]; /* a marker of 200 or more makes a payload that a 4 KiB output cannot hold */
     assert((uint64_t)(start+count)*8u<=veregs[0xb8c/4]);
     for(unsigned i=0;i<count;++i)ring[start+i]=(uint8_t)(i?0x55:src[0]);
     veregs[0xb90/4]=(start+count)*8u;
@@ -196,6 +196,11 @@ static int open_deep(void)
 {
     return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=5});
 }
+static int open_large_h264(void)
+{
+    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){
+        .outstanding=2,.h264_picture_bytes=6*SLOT_OUT});
+}
 static void open_service(int (*open)(void)){
     CHECK(os_video_encode_start()==1);
     const int r=app_call(open);
@@ -219,7 +224,10 @@ static void test(void *arg){
         exit(0);
     }
     make_slot(0,32u<<20);make_slot(1,6u<<20);
-    open_service(!strcmp(name,"queue")?open_deep:ss_video_encode_open);
+    int (*open)(void)=ss_video_encode_open;
+    if(!strcmp(name,"queue"))open=open_deep;
+    if(!strcmp(name,"h264-capacity"))open=open_large_h264;
+    open_service(open);
     CHECK(model_opens==1);
     struct ss_video_encode_caps caps;CHECK(ss_video_encode_caps(&caps)==1);
     CHECK(caps.codecs==3&&caps.h264_width_min==96&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
@@ -251,6 +259,23 @@ static void test(void *arg){
         fill(16,640,480,77);{struct ss_video_encode_job j=job(16,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);
          struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);CHECK(q==1&&!(d.flags&1));}
         CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&detached);
+    }else if(!strcmp(name,"h264-capacity")){
+        h264_payload=2*SLOT_OUT+4096u;
+        struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
+        j.output_bytes=6*SLOT_OUT;
+        for(unsigned k=0;k<3;++k){
+            fill(0,640,480,(uint8_t)(k+10));
+            CHECK(ss_video_encode_submit(&j)==1);
+            struct ss_video_encode_done d;
+            int q;
+            do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+            CHECK(q==1&&d.sequence==k&&d.output_bytes>h264_payload);
+            CHECK(veregs[0xb8c/4]==j.output_bytes*8u);
+            CHECK(veregs[0xb84/4]-veregs[0xb80/4]==j.output_bytes/256u-1u);
+            CHECK(veregs[0xb88/4]==(k?72u:80u));
+            CHECK(find_marker(out_of(0),d.output_bytes,(uint8_t)(k+10))!=~0u);
+        }
+        CHECK(app_call(ss_video_encode_close)==1);
     }else if(!strcmp(name,"jpeg-stream")){
         verify=verify_jpeg;
         stream(6,320,240,SS_VIDEO_CODEC_JPEG,~0u,a,r);

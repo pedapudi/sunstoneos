@@ -349,8 +349,13 @@ only, mapped whole, as for JPEG) and those nine extents. Each picture is served 
 4. the fault scan of master 3, the ring's range dropped from the cache, the parameter sets (IDR) and the entropy data copied into the application's output region;
 5. the answer: size, status, stamps, and `SS_VIDEO_ENCODE_DONE_KEY` for an IDR picture.
 
-A picture that does not fit its output slot is refused (the stream goes on, and the application sees the sizes in the answer); a picture needing more than 2 MiB cannot be written (the ring is 4 MiB and
-the executor starts a picture at most 2 MiB into it).
+The H.264 stream declaration can give the maximum size of a complete Annex B access unit, including the parameter sets.
+A zero declaration uses the registered output region's capacity, up to the stream size register's page-aligned limit of
+`(UINT32_MAX / 8) & ~4095` bytes. The owner maps a private bitstream ring for one access unit because it copies each picture
+before starting the next one. The executor starts at offset zero when the remaining contiguous space would run out.
+A picture whose finished access unit exceeds its job's output span is refused without copying it. The stream continues if
+the access unit fit the private ring.
+[Allwinner encoder register definitions](https://github.com/allwinner-zh/media-codec/blob/a912bbe300d522e199001bd903bab22e54eff37b/sunxi-cedarx/SOURCE/vencoder/include/video_enc_reg.h#L52-L56).
 
 ### Board results (640 by 480 and 1280 by 720, PLL_VE1 at 624 MHz, 36 pictures each, port 3-1)
 

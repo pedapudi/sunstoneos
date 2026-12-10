@@ -6,8 +6,8 @@
 /* One IDR picture followed by P pictures. The pinned library inserts its next
  * IDR after 30 pictures, so one sequence never exceeds that key interval. */
 #define A733_H264_ENCODE_GOP_FRAMES 30u
-#define A733_H264_ENCODE_RING_BYTES 4194304u
-#define A733_H264_ENCODE_OUTPUT_BYTES 2097152u /* the most one picture may occupy: a picture starts at most 2 MiB into the 4 MiB ring */
+/* ENC STMVSIZE at 0xb8c takes the ring capacity in bits. DMA backing is page-aligned. */
+#define A733_H264_ENCODE_MAX_RING_BYTES (UINT32_MAX / 8u & ~4095u)
 /* The picture sizes the executor admits. The pinned library fails to initialise below 72 by 48 and its harness has only been
  * compared from 96 by 48 up, so smaller pictures are refused; the largest is the 36,864 macroblocks of H.264 level 5.2
  * (4096 by 2304). Odd sides are refused: the stream crops in units of two pixels. */
@@ -42,6 +42,7 @@ struct a733_h264_encode_job {
     const uint8_t *input[2];
     struct a733_h264_encode_span buffers[A733_H264_ENCODE_BUFFERS];
     unsigned frames;
+    uint32_t picture_bytes; /* largest Annex B access unit, including parameter sets */
     uint32_t width,height,stride,format; /* format: the A733_JPEG_FORMAT_* codes, shared with the picture encoder */
 };
 /* Each picture starts after its predecessor's copied range. The ring is
@@ -91,7 +92,7 @@ void a733_h264_encode_pair(const struct a733_h264_encode_job *,unsigned ordinal,
 #define A733_H264_ENCODE_FAST_PAIRS 13u
 void a733_h264_encode_fast_pairs(const struct a733_h264_encode_job *,unsigned ordinal,size_t cursor,uint32_t pairs[A733_H264_ENCODE_FAST_PAIRS][2]);
 /* Ring offset of the picture after one ending at end. */
-size_t a733_h264_encode_cursor(size_t);
+size_t a733_h264_encode_cursor(const struct a733_h264_encode_job *,size_t end);
 int a733_h264_encode_begin(struct a733_h264_encode_run *,const struct a733_h264_encode_ops *,
     void *,const struct a733_h264_encode_job *,uint64_t);
 int a733_h264_encode_poll(struct a733_h264_encode_run *);

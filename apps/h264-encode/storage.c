@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "a733_h264_encode_application.h"
 #include "a733_storage_digest.h"
 #include <string.h>
 static const size_t bytes[A733_H264_ENCODE_BUFFERS]={462848,462848,4194304,
@@ -11,7 +12,7 @@ int h264_encode_storage_init(struct h264_encode_storage *s,struct device_memory_
     if(!s||s->initialized||!wb||!nc||wb==nc||!owner)return 0;
     s->initialized=1;s->wb=wb;s->nc=nc;
     for(unsigned i=0;i<3;++i){
-      struct device_memory_extent e;size_t size=i?1048576:925696;
+      struct device_memory_extent e;size_t size=i?A733_H264_ENCODE_OUTPUT_CAPACITY:925696;
       if(!device_memory_acquire_aligned(wb,owner,size,4096,&s->wb_leases[i],&e)||
          e.bytes!=size||e.cpu%4096)return 0;
       if(!i)s->upload=(void *)e.cpu;else s->copies[i-1]=(void *)e.cpu;
@@ -34,6 +35,7 @@ int h264_encode_storage_init(struct h264_encode_storage *s,struct device_memory_
      * Those internal pages are mapped RW; outer guards remain unmapped. */
     spans[7]=(struct a733_iommu_span){iovas[7],(uintptr_t)s->buffers[7],28672,A733_IOMMU_READ|A733_IOMMU_WRITE};
     s->job.input[0]=s->buffers[0];s->job.input[1]=s->buffers[1];
+    s->job.picture_bytes=A733_H264_ENCODE_OUTPUT_CAPACITY;
     s->job.width=640;s->job.height=480;s->job.stride=640;s->job.format=0;
     return a733_iommu_build(&s->tables,s->table,(uintptr_t)s->table,spans,8)==1;
 }

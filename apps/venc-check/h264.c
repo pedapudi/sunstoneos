@@ -56,7 +56,7 @@ _Static_assert(VENC_H264_PICTURES == 36u && VENC_H264_FILES == 3145728u, "apps/v
 
 static int open_stream(void)
 {
-    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=VE_H264_QUEUE});
+    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=VE_H264_QUEUE,.h264_picture_bytes=VENC_H264_SLOT_OUT});
 }
 
 static int finish_call(int (*call)(void))
