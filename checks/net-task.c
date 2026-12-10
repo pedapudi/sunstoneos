@@ -830,6 +830,16 @@ static void test_dns_config_and_expiry(void)
     net_resolve(net, "missing.example", got_dns, &r, 120000002);
     CHECK(r.calls == 4 && r.answer == 0);
 
+    net_pass(net, 180000000);
+    dhcp_answer(5, servers, 3, 180000001);
+    net_pass(net, 180000001);
+    CHECK(lwip_ntohl(ip4_addr_get_u32(dns_getserver(0))) == servers[0]);
+    nframes = 0;
+    net_pass(net, 240000000);
+    dhcp_answer(6, NULL, 0, 240000001);
+    net_pass(net, 240000001);
+    CHECK(net_address(net) == 0 && ip_addr_isany(dns_getserver(0)));
+
     /* Stop DHCP's lease timers before advancing to the 31-bit TTL boundary. */
     net_set_address(net, ADDR, 0xffffff00u, GW);
     const uint64_t expiry = 5000 + UINT64_C(0x7fffffff) * 1000000;

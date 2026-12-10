@@ -228,12 +228,13 @@ list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
+set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
     core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
   get_filename_component(unit "${name}" NAME)
-  set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
-  if(EXISTS "${lwip_patch}")
+  if(name IN_LIST lwip_patched_sources)
+    set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
     set(lwip_unit "${os_build}/lwip-${unit}")
     apply_build_patch("${lwip_unit}" "${os_lwip}/${name}" "${lwip_patch}")
     list(APPEND os_external_inputs "${os_lwip}/${name}")

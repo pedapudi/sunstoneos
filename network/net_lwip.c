@@ -138,10 +138,8 @@ static void catch_up(uint64_t now)
             continue;
         }
         if (t == T_DNS) {
-            while (ticks && g_dns_pending) {
-                --ticks;
-                dns_tmr();
-            }
+            if (g_dns_pending)
+                dns_tmr(); /* One retry step when due. Missed periods do not send a burst. */
             continue;
         }
         uint64_t runs = useful_ticks(t);
@@ -217,7 +215,10 @@ static err_t netif_setup(struct netif *netif)
 
 static void status_changed(struct netif *netif)
 {
-    net_address_changed(g_net, lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif))),
+    const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
+    if (!address)
+        sunstone_dns_set_servers(NULL, 0);
+    net_address_changed(g_net, address,
                         lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))),
                         lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))));
 }
