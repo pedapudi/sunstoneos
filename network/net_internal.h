@@ -63,7 +63,6 @@ struct net {
     uint16_t ip_id, next_port;
 
     struct flist fresh[PRIORITIES], old[PRIORITIES];
-    uint8_t active_prios; /* Bit i is set while fresh[i].head or old[i].head is non-NULL. */
     struct net_sock *parked;
     struct net_sock *polled, *dirty, *graves;
     struct net_sock *_Atomic notified;

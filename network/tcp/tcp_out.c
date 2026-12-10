@@ -78,21 +78,11 @@ static uint64_t tail_copy(uint8_t *dst, const uint8_t *src, size_t n)
 uint32_t stcp_csum_add(uint32_t sum, const uint8_t *p, size_t n)
 {
     uint64_t acc0 = 0, acc1 = 0;
-    for (; n >= 16; p += 16, n -= 16) {
-        uint64_t w0, w1;
-        memcpy(&w0, p, 8);
-        memcpy(&w1, p + 8, 8);
-        acc0 += (uint32_t)w0;
-        acc1 += w0 >> 32;
-        acc0 += (uint32_t)w1;
-        acc1 += w1 >> 32;
-    }
-    if (n >= 8) {
+    for (; n >= 8; p += 8, n -= 8) {
         uint64_t w;
         memcpy(&w, p, 8);
         acc0 += (uint32_t)w;
         acc1 += w >> 32;
-        p += 8, n -= 8;
     }
     uint64_t acc = acc0 + acc1 + tail_bytes(p, n);
     return fold((uint64_t)sum + to_be16_sum(fold(acc)));

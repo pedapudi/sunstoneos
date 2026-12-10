@@ -71,24 +71,14 @@ static bool fl_remove(struct flist *l, struct net_sock *s)
     return false;
 }
 
-static void prio_sync(struct net *n, uint8_t prio)
-{
-    if (n->fresh[prio].head || n->old[prio].head)
-        n->active_prios |= (uint8_t)(1u << prio);
-    else
-        n->active_prios &= (uint8_t)~(1u << prio);
-}
-
 static void flow_remove(struct net_sock *s)
 {
     struct net *n = s->net;
-    if (s->list == FL_NEW) {
+    if (s->list == FL_NEW)
         fl_remove(&n->fresh[s->prio], s);
-        prio_sync(n, s->prio);
-    } else if (s->list == FL_OLD) {
+    else if (s->list == FL_OLD)
         fl_remove(&n->old[s->prio], s);
-        prio_sync(n, s->prio);
-    } else if (s->list == FL_PARKED) {
+    else if (s->list == FL_PARKED) {
         struct flist l = {n->parked, NULL};
         fl_remove(&l, s);
         n->parked = l.head;
@@ -104,7 +94,6 @@ static void flow_activate(struct net_sock *s)
     s->deficit = (int32_t)s->net->p.quantum;
     s->list = FL_NEW;
     fl_push(&s->net->fresh[s->prio], s);
-    s->net->active_prios |= (uint8_t)(1u << s->prio);
 }
 
 void net_arp_changed(struct net *n)
@@ -298,16 +287,6 @@ void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t g
     n->gw = gw;
 }
 
-static uint16_t ipv4_csum20(const uint8_t *ip)
-{
-    uint32_t s = 0;
-    for (unsigned i = 0; i < IP; i += 2)
-        s += ((uint32_t)ip[i] << 8) | ip[i + 1];
-    s = (s & 0xffffu) + (s >> 16);
-    s = (s & 0xffffu) + (s >> 16);
-    return (uint16_t)~s;
-}
-
 void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx, uint64_t now)
 {
     n->now = now;
@@ -335,7 +314,7 @@ static void ip_header(struct net *n, uint8_t *f, const uint8_t mac[6], uint32_t 
     ip[9] = proto;
     wr32(ip + 12, src);
     wr32(ip + 16, dst);
-    wr16(ip + 10, ipv4_csum20(ip));
+    wr16(ip + 10, stcp_csum_fold(stcp_csum_add(0, ip, IP)));
 }
 
 /* The application asked for something impossible: the socket ends in error. */
@@ -468,10 +447,13 @@ static void output(struct net *n, uint64_t now)
     struct net_dev *d = n->dev;
     unsigned room = d->ops->tx_room(d->ctx), sent = 0;
     while (room) {
-        if (!n->active_prios)
+        int prio = PRIORITIES - 1;
+        struct flist *from = NULL;
+        for (; prio >= 0 && !from; prio--)
+            from = n->fresh[prio].head ? &n->fresh[prio] : n->old[prio].head ? &n->old[prio] : NULL;
+        if (!from)
             break;
-        int prio = 31 - __builtin_clz((unsigned)n->active_prios);
-        struct flist *from = n->fresh[prio].head ? &n->fresh[prio] : &n->old[prio];
+        prio++;
         struct net_sock *s = from->head;
         if (s->deficit <= 0) {
             fl_remove(from, s);
@@ -502,7 +484,6 @@ static void output(struct net *n, uint64_t now)
         } else {
             s->list = FL_NONE;
         }
-        prio_sync(n, (uint8_t)prio);
     }
     if (sent) {
         n->stats.tx_frames += sent;
@@ -568,8 +549,7 @@ void net_rx(struct net *n, const uint8_t *f, size_t len, uint64_t now)
         size_t ihl = (ip[0] & 15) * 4u, total = rd16(ip + 2);
         /* The fast path: an unfragmented TCP or UDP packet to this host (design 3.4 step 4). */
         if (ip[0] >> 4 == 4 && ihl >= IP && total >= ihl && total <= len - ETH && !(rd16(ip + 6) & 0x3fff) &&
-            n->addr && rd32(ip + 16) == n->addr &&
-            (ihl == IP ? ipv4_csum20(ip) : stcp_csum_fold(stcp_csum_add(0, ip, ihl))) == 0) {
+            n->addr && rd32(ip + 16) == n->addr && stcp_csum_fold(stcp_csum_add(0, ip, ihl)) == 0) {
             if (ip[9] == 6) {
                 stcp_input(n->tcp, rd32(ip + 12), n->addr, ip + ihl, total - ihl, now);
                 return;
