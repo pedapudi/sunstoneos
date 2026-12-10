@@ -727,7 +727,9 @@ uint64_t net_pass(struct net *n, uint64_t now)
         *p = s->grave_next;
         sock_free(s);
     }
-    uint64_t t = stcp_timers(n->tcp, now);
+    uint64_t t = stcp_next_deadline(n->tcp);
+    if (t <= now)
+        t = stcp_timers(n->tcp, now);
     if (t < next)
         next = t;
     if (n->polled || atomic_load_explicit(&n->notified, memory_order_relaxed))

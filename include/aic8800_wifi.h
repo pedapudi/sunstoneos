@@ -92,11 +92,10 @@ struct aic8800_wifi {
     struct aic8800_wifi_target target;
     struct aic8800_wifi_station_event station_event;
     enum aic8800_wifi_link link;
-    const uint8_t *station_record;
     uint64_t association_generation; /* Never reused during this lifetime. */
     uint8_t ap_index, peer_qos;
     uint16_t disconnect_reason;
-    uint8_t station_held, station_accepted, station_indicated;
+    uint8_t station_accepted, station_indicated;
     uint8_t station_payload[852];
     const void *owner;
     enum aic8800_wifi_state state;
@@ -106,7 +105,6 @@ struct aic8800_wifi {
     struct aic8800_wifi_scan_result result;
     struct aic8800_wifi_scan_summary summary;
     struct aic8800_wifi_scan_skips skips;
-    const uint8_t *held_record;
     uint16_t last_cfm_id, last_cfm_bytes, expected_cfm;
     uint16_t max_stations;
     /* is_5g_support from MM_SET_STACK_START_CFM. */
@@ -130,7 +128,7 @@ struct aic8800_wifi {
      * connection indication reports them (lmac_msg.h struct sm_connect_ind ac_param). */
     uint32_t ap_edca[4], reported_edca[4];
     uint8_t ap_edca_found;
-    uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done, held;
+    uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done;
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
 /* Zero storage, once only, no hardware access. All effects/resources remain
@@ -160,8 +158,8 @@ int aic8800_wifi_sent(struct aic8800_wifi *, const void *owner);
  * event or stops on it, and never returns it unrelated. Also the dispatcher's claim (aic8800_dispatch.c), so the two
  * agree. p is NULL when the parser cannot bound the parameters; NULL w takes nothing. */
 int aic8800_wifi_takes(const struct aic8800_wifi *, uint16_t id, const uint8_t *p, size_t bytes);
+enum aic8800_wifi_event_kind { AIC8800_WIFI_NO_EVENT = 0, AIC8800_WIFI_EVENT_SCAN = 1, AIC8800_WIFI_EVENT_STATION = 2 };
 enum aic8800_codec_result aic8800_wifi_response(struct aic8800_wifi *, const void *owner,
-    const struct aic8800_sdio_response *, uint64_t now);
-void aic8800_wifi_consumed(struct aic8800_wifi *, const void *owner, const uint8_t *record);
+    const struct aic8800_sdio_response *, uint64_t now, unsigned *event_out);
 void aic8800_wifi_stop(struct aic8800_wifi *, const void *owner, enum aic8800_wifi_error);
 #endif

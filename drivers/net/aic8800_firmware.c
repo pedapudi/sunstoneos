@@ -1,7 +1,9 @@
 /* Native artifact-bound radio firmware engine. Protocol/artifact identities and
  * SHA-256 specification references are documented in docs/radio-firmware.md. */
 #include "aic8800_firmware.h"
+#include "aic8800_wire.h"
 #include "a733_range.h"
+#include <string.h>
 
 enum { LOAD_ADID, LOAD_BT_PATCH, APPLY_BT_TABLE, LOAD_WIFI, READ_POINTERS,
     APPLY_WIFI_PATCH, START_WIFI };
@@ -20,10 +22,8 @@ static const char *const hashes[] = {
  * word at 0xb4 as that table sets it with 5 GHz, the AMSDU receive word, and the default user flags. */
 static const uint32_t patch_pairs[][2] = { {0x00b4,0xf3010001}, {0x0170,0x0100000a}, {0x0188,0x00000001} };
 #define PATCH_PAIRS ((unsigned)(sizeof(patch_pairs)/sizeof(patch_pairs[0])))
-static uint32_t le32(const uint8_t *p)
-{ return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
-static void put32(uint8_t *p, uint32_t v)
-{ for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
+#define le32 aic8800_le32
+#define put32 aic8800_put32
 static unsigned nibble(char c) { return c <= '9' ? (unsigned)(c - '0') : (unsigned)(c - 'a' + 10); }
 static void hash_init(struct aic8800_firmware *f)
 { storage_digest_init(&f->digest); f->hash_offset = 0; }
@@ -56,8 +56,9 @@ int aic8800_firmware_init(struct aic8800_firmware *f, const struct aic8800_firmw
         for (unsigned j=0;j<i;++j)
             if (a733_extents_overlap_prechecked((uintptr_t)b->data,b->bytes,(uintptr_t)c->blobs[j].data,c->blobs[j].bytes)) return 0;
     }
-    struct aic8800_firmware initial={0}; initial.config=*c;initial.config.identity=id;
-    initial.initialized=1;initial.h_variant=id.is_h;*f=initial;return 1;
+    memset(f, 0, sizeof(*f));
+    f->config = *c; f->config.identity = id;
+    f->initialized = 1; f->h_variant = id.is_h; return 1;
 }
 int aic8800_firmware_claim(struct aic8800_firmware *f, const struct aic8800_radio_identity *id,
     const void *owner, uint64_t last_now, uint64_t deadline, uint64_t delay)
