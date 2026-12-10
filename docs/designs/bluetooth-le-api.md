@@ -1,7 +1,7 @@
 # Bluetooth LE application interface
 
-Status: **design, approved**; step 1 implemented in `include/sunstone_ble.h`
-and awaiting its board run. The calls below replace the bring-up's
+Status: **design, approved**; step 1 (central role) board-qualified in run
+`1796919001405714410-6eddf6f0`; steps 2 and 3 to come. The calls below replace the bring-up's
 `ss_bluetooth_scan`, `ss_bluetooth_report`, `ss_bluetooth_connect` and
 `ss_bluetooth_att_request` ([bluetooth-bringup.md](bluetooth-bringup.md) has
 their board runs); the bring-up's duplicate filter is the scan's unique-report
@@ -82,7 +82,9 @@ the specification gives each kind of event.
   are never lost. Notifications and ATT commands, which the protocol lets the
   peer send without limit, enter only beside that room. When it is full they
   are dropped with all their packets, counted in the session's status, and the
-  link's next `NOTIFICATION` event carries the number dropped. The store holds
+  link's next `NOTIFICATION` event carries the number dropped. That event can be
+  one already waiting when the drops began, so the count says how many were
+  lost, not exactly where. The store holds
   seven PDUs of the largest size the link accepts: ATT_MTU, or 65 bytes for
   the Security Manager if that is larger, plus the 4-byte L2CAP header. A
   reader that needs every notification declares enough data entries for the

@@ -19,7 +19,9 @@
  * A full queue never stops the service. Received data waits in the service for a free entry. Responses, indications
  * and the peer's requests, which the protocol limits to one outstanding at a time, always have room and are never
  * lost. Notifications, which a peer may send without limit, are dropped when the service has no room left, and the
- * next NOTIFICATION event of that link carries the number dropped. Advertising reports that find no free entry are
+ * link's next NOTIFICATION event carries the number dropped. That event may be one that was already waiting when the
+ * drops began, so the dropped ones can follow it in the peer's order; a reader that needs the exact place numbers its
+ * notifications, as the peer of apps/bluetooth-check does. Advertising reports that find no free entry are
  * dropped and counted in the next SCAN_REPORT or SCAN_DONE event.
  * Addresses are little-endian, as the controller reports them. */
 #include <stddef.h>
@@ -65,7 +67,7 @@ struct ss_ble_event {
     uint16_t status, handle, end_handle, value_handle, mtu, length;
     uint32_t dropped;             /* SCAN_REPORT, SCAN_DONE: advertising reports dropped since the previous one;
                                    * NOTIFICATION: the link's notifications and ATT commands dropped since the
-                                   * previous NOTIFICATION */
+                                   * previous NOTIFICATION event was queued */
     struct ss_ble_params params;
     uint8_t uuid[16];             /* little-endian, as ATT carries it */
     uint8_t data[SS_BLE_DATA_MAX];
