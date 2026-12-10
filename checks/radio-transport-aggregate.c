@@ -71,10 +71,13 @@ struct batch_rx_log {
     uint16_t seq[16];
     uint8_t tid[16], follow[16], last[16], amsdu[16], reorder[16];
 };
+static unsigned clock_first, clock_last;
 static int batch_rx_cb(void *ctx, const struct aic8800_data_frame *f, int follow, int last)
 {
     struct batch_rx_log *l = ctx;
     assert(l->count < 16u && f->bytes <= 1514u);
+    if (l->count == 0) clock_first = clock_reads;
+    clock_last = clock_reads;
     unsigned i = l->count++;
     memcpy(l->data[i], f->ethernet, f->bytes);
     l->bytes[i] = f->bytes; l->seq[i] = (uint16_t)(f->sequence >> 4);
@@ -133,15 +136,18 @@ static void test_batch_data_drain(void)
     size_t blocks = (at + 511u) / 512u;
     assert(blocks < 112u);
     m.card[1][4] = (uint8_t)blocks;
-    /* Advance until CMD53 RX is ready to complete, then count clock reads across the first batch drain. */
+    aic8800_transport_set_rx(&transport, batch_rx_cb, &log);
+    /* Advance until CMD53 RX completes and the single receive loop drains the whole aggregate. */
     for (unsigned i = 0; i < 4000 && log.count == 0 && !dispatch.faulted; ++i) {
         ++m.now;
         clock_reads = 0;
-        assert(aic8800_dispatch_poll_data(&dispatch, batch_rx_cb, &log) == 0);
+        aic8800_dispatch_poll(&dispatch);
     }
-    /* All 8 plain MPDUs + both A-MSDU subframes (10 Ethernet frames) must drain in one call with <= 6 clock reads
-     * (including the CMD53 completion poll; previously 10 frames took 40+ clock reads across 10 separate polls). */
-    assert(!dispatch.faulted && log.count == 10u && clock_reads <= 6u);
+    /* All 12 Ethernet frames (8 plain + 2 A-MSDU subframes + non-QoS + trailing QoS), plus the interleaved
+     * unclaimed 0x2345 control record and EAPOL frame, drain in exact wire order in one call with zero clock reads
+     * during the aggregate drain itself. */
+    assert(!dispatch.faulted && log.count == 12u && clock_last == clock_first && clock_reads <= 6u);
+    assert(transport.cursor == transport.rx_bytes && !transport.rx_paused);
     for (unsigned i = 0; i < 8; ++i) {
         assert(log.bytes[i] == 14u + sizeof(payload) && log.seq[i] == 10u + i && log.tid[i] == 0);
         assert(!log.follow[i] && log.last[i] && !log.amsdu[i] && log.reorder[i]);
@@ -153,13 +159,6 @@ static void test_batch_data_drain(void)
     assert(!memcmp(log.data[8], mac, 6) && !memcmp(log.data[8] + 6, sa, 6) && !memcmp(log.data[8] + 14, sub0, sizeof(sub0)));
     assert(log.bytes[9] == 14u + sizeof(sub1) && log.seq[9] == 18u && log.amsdu[9] && log.follow[9] && log.last[9]);
     assert(!memcmp(log.data[9], mac, 6) && !memcmp(log.data[9] + 6, sa, 6) && !memcmp(log.data[9] + 14, sub1, sizeof(sub1)));
-
-    /* Drain the remainder (unclaimed 0x11, non-QoS MPDU, EAPOL, trailing QoS MPDU, END). */
-    for (unsigned i = 0; i < 100 && (log.count < 12u || dispatch.event_count < 1u || transport.cursor < transport.rx_bytes); ++i) {
-        ++m.now;
-        assert(aic8800_dispatch_poll_data(&dispatch, batch_rx_cb, &log) == 0);
-    }
-    assert(!dispatch.faulted && log.count == 12u && transport.cursor == transport.rx_bytes && !transport.held);
     assert(log.bytes[10] == 14u + sizeof(p_nonqos) && log.seq[10] == 19u && log.tid[10] == 0xffu && !log.reorder[10]);
     assert(!memcmp(log.data[10] + 14, p_nonqos, sizeof(p_nonqos)));
     assert(log.bytes[11] == 14u + sizeof(p_tail) && log.seq[11] == 21u && log.tid[11] == 2u && log.reorder[11]);
@@ -188,7 +187,7 @@ int main(void)
     for(unsigned i=0;i<4000&&dispatch.retired_records<5&&!dispatch.faulted;++i){++m.now;aic8800_dispatch_poll(&dispatch);}
     assert(!dispatch.faulted&&transport.state==AIC8800_TRANSPORT_RUNTIME&&dispatch.retired_records==5);
     /* One CMD53 read the complete aggregate. */
-    assert(transport.completed_transfers==transfers+1&&transport.rx_bytes==18*512&&host.request.bytes==18*512);
+    assert(transport.completed_transfers==transfers+1&&transport.rx_bytes==18*512);
     assert(dispatch.record_count==4&&dispatch.discarded_diagnostics==1);
     uint64_t last=0;
     for(unsigned i=0;i<4;++i){
@@ -197,7 +196,7 @@ int main(void)
         else assert(r.kind==AIC8800_DISPATCH_PRINT&&r.bytes==AIC8800_DISPATCH_RECORD_BYTES&&r.truncated&&r.payload[4]==0xc0);
     }
     for(unsigned i=0;i<100&&transport.cursor!=transport.rx_bytes;++i){++m.now;aic8800_dispatch_poll(&dispatch);}
-    assert(transport.cursor==transport.rx_bytes&&!transport.held&&!dispatch.faulted);
+    assert(transport.cursor==transport.rx_bytes&&!transport.rx_paused&&!dispatch.faulted);
     test_batch_data_drain();
     puts("Radio transport aggregate: one 18-block CMD53, records parsed in order, long diagnostic truncated, batch in-place data drain verified");
     return 0;

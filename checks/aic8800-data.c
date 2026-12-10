@@ -54,6 +54,34 @@ static int data_write(void *ctx,uint32_t off,uint32_t value)
     }
     return ok;
 }
+static struct {
+    unsigned count;
+    struct aic8800_data_frame frames[8];
+    uint8_t bytes[8][1514];
+    int follow[8], last[8];
+} rx_log;
+static struct { unsigned count; uint16_t last_id; uint8_t last_type; } raw_log;
+static unsigned raw_mark;
+static uint8_t free_credit_on_rx;
+static int on_data_rx(void *ctx, const struct aic8800_data_frame *f, int follow, int last)
+{
+    (void)ctx;
+    if (rx_log.count < 8u) {
+        unsigned k = rx_log.count;
+        rx_log.frames[k] = *f;
+        memcpy(rx_log.bytes[k], f->ethernet, f->bytes);
+        rx_log.frames[k].ethernet = rx_log.bytes[k];
+        rx_log.follow[k] = follow; rx_log.last[k] = last;
+    }
+    ++rx_log.count;
+    return 1;
+}
+static void on_data_unclaimed(void *ctx, const struct aic8800_sdio_response *r)
+{
+    (void)ctx;
+    ++raw_log.count; raw_log.last_id = r->message_id; raw_log.last_type = r->transport_type;
+    if (free_credit_on_rx) { m.card[1][3] = free_credit_on_rx; free_credit_on_rx = 0; }
+}
 static void checkpoint(int secure)
 {
     reset_model();host.state=SUNXI_SDIO_READY;host.card_hz=375000;
@@ -81,6 +109,9 @@ static void checkpoint(int secure)
     wifi.target.security=secure?AIC8800_WIFI_WPA2_PSK_CCMP:AIC8800_WIFI_OPEN;
     assert(aic8800_data_init(&data));assert(aic8800_transport_start_data(&transport,&data));
     assert(!aic8800_data_init(&data));sent_data=0;uncertain_write=late_bus=0;
+    memset(&rx_log,0,sizeof(rx_log));memset(&raw_log,0,sizeof(raw_log));raw_mark=0;
+    aic8800_transport_set_rx(&transport,on_data_rx,NULL);
+    aic8800_transport_set_unclaimed(&transport,on_data_unclaimed,NULL);
 }
 static void frame(int control)
 {
@@ -114,15 +145,21 @@ static unsigned event_owner(int (*done)(void),uint64_t limit)
     }
     return 0;
 }
-static int record_held(void){return transport.held;}
+static int record_seen(void){return raw_log.count>raw_mark;}
 static int waiting_for_interrupt(void){return transport.irq_wait&&transport.rx_idle&&!host.sdio_pending;}
 static void cfm(uint8_t *p,uint32_t status,uint32_t index)
 {memset(p,0,12);p[0]=8;p[2]=0x12;put32(p+4,status);put32(p+8,index);}
+static void wait_rx(unsigned n)
+{
+    unsigned base=rx_log.count;
+    for(unsigned i=0;i<1000&&rx_log.count<base+n&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
+    assert(rx_log.count==base+n);
+}
 static void raw(void)
 {
-    until_held();struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));
-    unsigned commands=m.command_count;step();assert(m.command_count==commands);
-    assert(aic8800_transport_consume(&transport));idle();
+    unsigned rbase=raw_log.count,dbase=rx_log.count;
+    for(unsigned i=0;i<1000&&raw_log.count==rbase&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
+    assert(raw_log.count==rbase+1u&&rx_log.count==dbase);idle();
 }
 /* QoS MPDU carrying a two-subframe A-MSDU: IPv4 with four and six payload
  * bytes, the first padded to four bytes. Optional damage tests refusal. */
@@ -142,16 +179,16 @@ static unsigned amsdu(uint8_t *record,unsigned damage)
 }
 static void amsdu_cases(void)
 {
-    uint8_t record[256];struct aic8800_data_frame view;
-    rx(record,amsdu(record,0));until_held();
-    assert(aic8800_transport_peek_data(&transport,&view)&&!view.eapol&&view.bytes==18);
-    assert(!memcmp(view.ethernet,wifi.mac,6)&&!memcmp(view.ethernet+6,wifi.target.bssid,6));
-    assert(view.ethernet[12]==8&&view.ethernet[13]==0&&view.ethernet[14]==1&&view.ethernet[17]==4);
-    size_t cursor=transport.cursor;
-    assert(aic8800_transport_consume(&transport)&&transport.held&&transport.cursor==cursor);
-    assert(aic8800_transport_peek_data(&transport,&view)&&view.bytes==20&&view.ethernet[0]==0xff);
-    assert(view.ethernet[6]==9&&view.ethernet[14]==0x40&&view.ethernet[19]==0x45);
-    assert(aic8800_transport_consume(&transport)&&!data.held);idle();
+    uint8_t record[256];
+    memset(&rx_log,0,sizeof(rx_log));
+    rx(record,amsdu(record,0));wait_rx(2);
+    const struct aic8800_data_frame *v0=&rx_log.frames[0],*v1=&rx_log.frames[1];
+    assert(!v0->eapol&&v0->bytes==18&&!rx_log.follow[0]&&!rx_log.last[0]);
+    assert(!memcmp(v0->ethernet,wifi.mac,6)&&!memcmp(v0->ethernet+6,wifi.target.bssid,6));
+    assert(v0->ethernet[12]==8&&v0->ethernet[13]==0&&v0->ethernet[14]==1&&v0->ethernet[17]==4);
+    assert(v1->bytes==20&&v1->ethernet[0]==0xff&&rx_log.follow[1]&&rx_log.last[1]);
+    assert(v1->ethernet[6]==9&&v1->ethernet[14]==0x40&&v1->ethernet[19]==0x45);
+    idle();
     for(unsigned damage=1;damage<=2;++damage){rx(record,amsdu(record,damage));raw();}
 }
 /* The PHY rate kept from a unicast record's receive vector, in Mbit/s rounded down: IEEE 802.11-2020 rate tables. */
@@ -177,8 +214,7 @@ static void rate_cases(void)
     for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
         unsigned n=amsdu(record,0);record[12]=cases[i].v12;record[16]=cases[i].v16;record[18]=cases[i].v18;
         record[19]=cases[i].v19;record[21]=cases[i].v21;record[23]=cases[i].v23;record[24]=cases[i].v24;
-        data.rx_rate=0xee;rx(record,n);until_held();assert(data.rx_rate==cases[i].mbit);
-        assert(aic8800_transport_consume(&transport)&&aic8800_transport_consume(&transport)&&!data.held);idle();
+        data.rx_rate=0xee;memset(&rx_log,0,sizeof(rx_log));rx(record,n);wait_rx(2);assert(data.rx_rate==cases[i].mbit);idle();
     }
 }
 /* The records of the last transfer: each frame's first payload byte, at most 64; returns the frames before the end
@@ -294,7 +330,7 @@ static void in_place_cases(void)
     assert(aic8800_transport_take_data_result(&transport,&result)&&result.bus_transferred);idle();
     uint8_t notice[12];cfm(notice,1,0x80000000u|AIC8800_DATA_CONFIRM_BASE);chip.queued=0;rx(notice,sizeof(notice));
     for(unsigned i=0;i<1000&&!data.confirmations;++i)step();
-    assert(data.confirmations==1&&!transport.held&&transport.state==AIC8800_TRANSPORT_RUNTIME);
+    assert(data.confirmations==1&&!transport.rx_paused&&transport.state==AIC8800_TRANSPORT_RUNTIME);
     transport.flow_reference=0;chip.enabled=0;chip.queued=0;aggregate_case=0;
     checkpoint(0);frame(0);assert(aic8800_transport_authorize_open_data(&transport,5));
 }
@@ -315,9 +351,8 @@ int main(int argc,char **argv)
         checkpoint(1);frame(1);assert(aic8800_transport_send_data(&transport,ethernet,18,m.now+2000));bus_done();
         uint8_t record[24]={0},loss[]={3,0,1,0,0,0};message(record,0x1805,loss,6);rx(record,sizeof(record));
         for(unsigned i=0;i<400&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
-        struct aic8800_sdio_response r;struct aic8800_wifi_station_event e;
-        assert(aic8800_transport_peek(&transport,&r)&&r.message_id==0x1805);
-        assert(aic8800_transport_peek_station(&transport,&e)&&e.kind==AIC8800_WIFI_DISCONNECTION);
+        assert(raw_log.count==1&&raw_log.last_id==0x1805);
+        assert(wifi.station_event.kind==AIC8800_WIFI_DISCONNECTION);
         assert(data.error==AIC8800_DATA_LINK_ERROR&&data.result.bus_transferred);retained_fault();
         puts("AIC data: unsolicited disconnect retains the raw and parsed event during uncertain EAPOL TX");return 0;
     }
@@ -336,13 +371,11 @@ int main(int argc,char **argv)
     assert(aic8800_transport_take_data_result(&transport,&result));
     assert(result.eapol&&result.bus_transferred&&result.firmware_status_valid&&result.tx_done&&result.acknowledged);
     assert(!result.retry_required&&!result.software_retry_required&&result.raw_index==0x80000000u);
-    rx(rx_packet,128);until_held();struct aic8800_data_frame view;
-    assert(aic8800_transport_peek_data(&transport,&view)&&view.eapol&&view.bytes==18&&view.generation==1);
-    assert(!memcmp(view.ethernet,wifi.mac,6)&&!memcmp(view.ethernet+6,wifi.target.bssid,6));
-    assert(view.ethernet[12]==0x88&&view.ethernet[14]==2);
-    unsigned commands=m.command_count;step();assert(m.command_count==commands);
-    assert(!aic8800_transport_peek_data(&transport,(void *)data.ethernet));
-    assert(aic8800_transport_consume(&transport));idle();assert(!data.held);
+    memset(&rx_log,0,sizeof(rx_log));rx(rx_packet,128);wait_rx(1);
+    const struct aic8800_data_frame *view=&rx_log.frames[0];
+    assert(view->eapol&&view->bytes==18&&view->generation==1);
+    assert(!memcmp(view->ethernet,wifi.mac,6)&&!memcmp(view->ethernet+6,wifi.target.bssid,6));
+    assert(view->ethernet[12]==0x88&&view->ethernet[14]==2);idle();
     /* Monitor, other-interface and non-data records, a CCMP status whose security header does not fit the frame, and
      * malformed EAPOL stay raw. */
     const unsigned offsets[]={36,48,49,60,95};
@@ -352,15 +385,13 @@ int main(int argc,char **argv)
     /* As in the reference host (rwnx_rx.c), the hardware A-MSDU flag yields to the QoS control's and the LLC header is
      * not checked: these records are delivered. */
     const unsigned taken[]={48,84};const uint8_t flips[]={1,1};
-    for(unsigned i=0;i<2;++i){uint8_t record[128];memcpy(record,rx_packet,128);record[taken[i]]^=flips[i];rx(record,128);
-        until_held();assert(aic8800_transport_peek_data(&transport,&view));assert(aic8800_transport_consume(&transport));idle();}
+    for(unsigned i=0;i<2;++i){uint8_t record[128];memcpy(record,rx_packet,128);record[taken[i]]^=flips[i];
+        memset(&rx_log,0,sizeof(rx_log));rx(record,128);wait_rx(1);idle();}
     /* QoS without reorder/AMSDU has a bounded two-byte header extension. */
     uint8_t qos[128];memcpy(qos,rx_packet,128);memmove(qos+86,qos+84,12);qos[84]=qos[85]=0;qos[60]|=0x80;qos[0]+=2;
-    rx(qos,128);until_held();assert(aic8800_transport_peek_data(&transport,&view)&&view.bytes==18);
-    assert(aic8800_transport_consume(&transport));idle();
+    memset(&rx_log,0,sizeof(rx_log));rx(qos,128);wait_rx(1);assert(rx_log.frames[0].bytes==18);idle();
     /* A reorder-flagged MPDU is delivered in arrival order. */
-    qos[48]|=0x20;rx(qos,128);until_held();assert(aic8800_transport_peek_data(&transport,&view)&&view.bytes==18);
-    assert(aic8800_transport_consume(&transport));idle();
+    qos[48]|=0x20;memset(&rx_log,0,sizeof(rx_log));rx(qos,128);wait_rx(1);assert(rx_log.frames[0].bytes==18);idle();
     cfm(reply,9,0);rx(reply,12);raw(); /* stale CFM cannot complete another packet */
 
     checkpoint(0);frame(0);assert(!aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
@@ -373,8 +404,8 @@ int main(int argc,char **argv)
     assert(!aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000)&&!data.open_authority);
     assert(aic8800_transport_authorize_open_data(&transport,6));
     uint8_t ip[128];memcpy(ip,rx_packet,128);ip[90]=8;ip[91]=0;
-    rx(ip,128);until_held();assert(aic8800_transport_peek_data(&transport,&view)&&!view.eapol&&view.generation==2);
-    assert(aic8800_transport_consume(&transport));idle();
+    memset(&rx_log,0,sizeof(rx_log));rx(ip,128);wait_rx(1);
+    assert(!rx_log.frames[0].eapol&&rx_log.frames[0].generation==2);idle();
     amsdu_cases();rate_cases();
     wifi.link=AIC8800_WIFI_LINK_UNRESOLVED;step();assert(!data.open_authority&&data.state==AIC8800_DATA_IDLE);
 
@@ -395,8 +426,7 @@ int main(int argc,char **argv)
         if(i==2){uint8_t burst[12];cfm(burst,0,0);memset(receive,0,sizeof(receive));memcpy(receive,burst,sizeof(burst));
             m.card[1][4]=1;chip.received=6;}
         assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-        for(unsigned j=0;j<1000&&!data.result.bus_transferred&&!chip.wedged&&transport.state!=AIC8800_TRANSPORT_FAULT;++j){
-            step();if(transport.held)raw();}
+        for(unsigned j=0;j<1000&&!data.result.bus_transferred&&!chip.wedged&&transport.state!=AIC8800_TRANSPORT_FAULT;++j)step();
         assert(!chip.wedged&&data.result.bus_transferred&&aic8800_transport_take_data_result(&transport,&result));idle();}
     assert(sent_data==4&&chip.queued==4&&flow_reads>=5);chip.enabled=0;
     /* A reading at the reserve ends the frame's turn. The next reading comes after the vendor's back-off
@@ -432,11 +462,12 @@ int main(int argc,char **argv)
      for(unsigned i=0;i<400&&flow_reads<reads+3u;++i)step();
      assert(flow_reads>=reads+3u&&transport.trace_status_reads==status&&sent_data==9);}
     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
-    const unsigned wakes=event_owner(record_held,1000);
+    raw_mark=raw_log.count;
+    const unsigned wakes=event_owner(record_seen,1000);
     printf("credit stall: owner wakes to the held record %u, sent %u, data state %d, phase %u, irq_wait %u\n",
         wakes,sent_data,(int)data.state,transport.phase,transport.irq_wait);
     assert(wakes&&wakes<20&&sent_data==9&&data.state==AIC8800_DATA_REQUEST);
-    raw();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==10&&aic8800_transport_take_data_result(&transport,&result));idle();
+    idle();host.events=0;m.card[1][3]=3;bus_done();assert(sent_data==10&&aic8800_transport_take_data_result(&transport,&result));idle();
     /* A frame that waits past its deadline for buffers while the chip still delivers frames (a busy medium) is dropped
      * alone: the worker finishes it unsent and the next frame goes. */
     m.card[1][3]=2;flow_reads=0;assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+300));
@@ -453,12 +484,11 @@ int main(int argc,char **argv)
     host.events=1;m.irq_edge=1;m.irq_seen=0;m.card[1][3]=2;
     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;rx_more=1;
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-    assert(event_owner(record_held,1000));
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
-    {const unsigned wakes=event_owner(record_held,1000);
+    raw_mark=raw_log.count;assert(event_owner(record_seen,1000));
+    raw_mark=raw_log.count;
+    {const unsigned wakes=event_owner(record_seen,1000);
      printf("raised interrupt: owner wakes to the second record %u, data state %d\n",wakes,(int)data.state);
      assert(wakes&&wakes<20&&!rx_more&&data.state==AIC8800_DATA_REQUEST);}
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     host.events=0;m.irq_edge=0;m.irq_level=0;m.card[1][3]=3;
     bus_done();assert(sent_data==12&&aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     /* After a data write the vendor reads no receive status (aicwf_sdio_tx_process). Here every write is followed by
@@ -476,8 +506,7 @@ int main(int argc,char **argv)
      transport.config.ticks_per_ms=10;
      assert(sent_data==16&&flow_reads==3&&transport.trace_status_reads==status+3u&&transport.irq_wait);
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;
-     assert(event_owner(record_held,1000)&&transport.trace_status_reads>status+1u);}
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
+     raw_mark=raw_log.count;assert(event_owner(record_seen,1000)&&transport.trace_status_reads>status+1u);}
     m.irq_level=0;idle();
     /* A record whose interrupt the latch missed: the card raised it while a write held the data lines and holds it
      * raised, so the latch does not set. The status read after the write finds the record, where without it the
@@ -486,14 +515,13 @@ int main(int argc,char **argv)
      assert(event_owner(waiting_for_interrupt,1000));
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));arrive_on_write=1;
      assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
-     const uint64_t from=m.now;
-     for(unsigned i=0;i<100&&!transport.held;++i)step();
+     const uint64_t from=m.now;raw_mark=raw_log.count;
+     for(unsigned i=0;i<100&&raw_log.count==raw_mark;++i)step();
      printf("missed latch: record received %llu ticks after the frame was handed over, %u unprompted reads\n",
          (unsigned long long)(m.now-from),(unsigned)transport.unlatched.reads);
-     assert(transport.held&&sent_data==sent+1u&&m.now-from<60u&&transport.unlatched.found==found+1u&&
+     assert(raw_log.count>raw_mark&&sent_data==sent+1u&&m.now-from<60u&&transport.unlatched.found==found+1u&&
          transport.unlatched.blocks_max>=1u);
      m.irq_edge=0;}
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     m.irq_level=0;idle();
@@ -503,13 +531,12 @@ int main(int argc,char **argv)
      assert(event_owner(waiting_for_interrupt,1000));
      cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));arrive_on_write=2;
      for(unsigned i=0;i<40;++i)assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+4000));
-     uint64_t arrived=0;
-     for(unsigned i=0;i<2000&&!transport.held;++i){step();if(!arrived&&sent_data==sent+2u)arrived=m.now;}
+     uint64_t arrived=0;raw_mark=raw_log.count;
+     for(unsigned i=0;i<2000&&raw_log.count==raw_mark;++i){step();if(!arrived&&sent_data==sent+2u)arrived=m.now;}
      printf("missed latch during an upload: record received %llu ticks after it arrived, %u of 40 frames written\n",
          (unsigned long long)(m.now-arrived),sent_data-sent);
-     assert(arrived&&transport.held&&m.now-arrived<=130u&&sent_data-sent<40u);
+     assert(arrived&&raw_log.count>raw_mark&&m.now-arrived<=130u&&sent_data-sent<40u);
      m.irq_edge=0;}
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     for(unsigned i=0;i<4000&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);
     transport.config.ticks_per_ms=10;m.irq_level=0;idle();
@@ -520,13 +547,11 @@ int main(int argc,char **argv)
     assert(aic8800_transport_send_data(&transport,ethernet,sizeof(ethernet),m.now+2000));
     for(unsigned i=0;i<100&&!(transport.credit_until>m.now);++i)step();
     cfm(notice,0,0);memset(receive,0,sizeof(receive));memcpy(receive,notice,sizeof(notice));m.card[1][4]=1;rx_more=1;
-    assert(event_owner(record_held,1000));
-    m.card[1][3]=3;
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
-    {const uint64_t from=m.now;const unsigned wakes=event_owner(record_held,1000);
+    free_credit_on_rx=3;raw_mark=raw_log.count;assert(event_owner(record_seen,1000));
+    raw_mark=raw_log.count;
+    {const uint64_t from=m.now;const unsigned wakes=event_owner(record_seen,1000);
      /* Read straight after the write (24 ticks here), not when the idle chip's sleep timer next reads it (325). */
      assert(wakes&&!rx_more&&sent_data==58&&m.now-from<100u);}
-    {struct aic8800_data_frame f;assert(!aic8800_transport_peek_data(&transport,&f));assert(aic8800_transport_consume(&transport));}
     for(unsigned i=0;i<100&&data.state!=AIC8800_DATA_DONE;++i)step();
     assert(aic8800_transport_take_data_result(&transport,&result)&&!result.expired);idle();
     host.events=0;m.irq_edge=0;m.irq_level=0;
