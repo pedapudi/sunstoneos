@@ -165,30 +165,47 @@ controller's status (0x09, Connection Limit Exceeded).
 
 ## Peripheral
 
-- **Advertise:** `ss_ble_advertise(const struct ss_ble_advertising *)`: legacy
-  advertising (31 bytes of data and of scan response), connectable or not,
-  interval range; `ss_ble_advertise_stop()`. A connection from a central
-  arrives as `CONNECTED`.
-- **GATT server:** the declared table lists services, each with characteristics
-  that give a UUID, properties, the security level each access needs, and either
-  a value in application memory or the deferred flag. The service answers reads
-  of a stored value itself, so a read costs no round trip to the application;
-  `ss_ble_gatt_set` replaces a value between reads. A write to a stored value
-  updates it and queues `WRITTEN`. A deferred characteristic queues
-  `READ_REQUEST` or `WRITE_REQUEST`, which the application answers with
-  `ss_ble_gatt_reply` within ATT's 30 s transaction timeout (Vol 3 Part F
-  3.3.3). Zephyr (`BT_GATT_SERVICE_DEFINE`, `gatt.h:843`) and NimBLE
-  (`ble_gatts_add_svcs` with `struct ble_gatt_svc_def`, `ble_gatt.h:867,1064`)
-  both take a static table and call an access function per read or write
-  (`bt_gatt_attr_read_func_t`, `gatt.h:169`; `access_cb`, `ble_gatt.h:841`).
-  This interface keeps the static table and replaces the access function with a
-  stored value or a deferred request.
-- **Notify and indicate:** `ss_ble_notify(link, handle, data)` and
-  `ss_ble_indicate(...)`, the latter with an `INDICATED` event on the peer's
-  confirmation. The service holds each link's Client Characteristic
-  Configuration values and refuses a notification the peer has not enabled
-  (Zephyr `bt_gatt_notify_cb`, `bt_gatt_indicate`; NimBLE `ble_gatts_notify`,
-  `ble_gatts_indicate`, `ble_gatt.h:718,803`).
+**Advertising.** `ss_ble_advertise` copies the interval range and up to 31
+bytes each of advertising and scan response data. The radio owner sends
+parameters, advertising data, scan response data and enable, in that order
+(Core 5.4, Vol 4 Part E §§7.8.5–7.8.9). It reports enable or refusal in
+`ADV_STARTED` and termination in `ADV_DONE`. A connectable advertisement
+reserves a link until it stops or an incoming connection consumes it.
+Connection Complete identifies the peripheral role and implicitly disables
+legacy advertising (§7.7.65.1 and §7.8.9). The application can then advertise
+again. Zephyr v4.2.1 uses the same commands in
+[`le_adv_start_legacy`](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.1/subsys/bluetooth/host/adv.c)
+and supports automatic resumption. SunstoneOS exposes one explicit procedure
+at a time and serializes advertising, scanning and initiation.
+
+**Server table.** `SS_BLE_DECLARE_SERVER` adds the attribute table and
+per-link Client Characteristic Configuration (CCC) storage to `ss_ble`.
+Table order assigns 16-bit handles starting at one. Services declare group
+ranges, characteristic declarations point to the next value handle, and
+notify or indicate characteristics have a CCC descriptor. A peripheral
+declares a Generic Access service with its device name and appearance
+(Vol 3 Part C §12, Part F §3.2, Part G §§3.1–3.3). The radio owner responds
+to discovery, reads and writes on the fixed ATT bearer, using the negotiated
+MTU for response packing and offsets for Read Blob (Vol 3 Part F §3.4).
+Prepared writes and pairing belong to later work. An access that requires
+encryption or authentication returns the corresponding ATT error in step 2.
+
+**Application access.** NimBLE 1.8.0
+[`ble_gatts_register_chr`](https://github.com/apache/mynewt-nimble/blob/nimble_1_8_0_tag/nimble/host/src/ble_gatts.c#L759)
+registers the same on-wire attribute types and dispatches values through an
+access callback. The radio owner serves SunstoneOS stored values directly.
+`ss_ble_gatt_set` posts a replacement and a peer write queues `WRITTEN`.
+Deferred values send `READ_REQUEST` or `WRITE_REQUEST` with a reply token
+and offset. `ss_ble_gatt_reply` completes the request within the 30 s ATT
+transaction timeout (Vol 3 Part F §3.3.3). Deferred writes use Write Request.
+The link retains a request when the event ring is full. Write Commands can
+be dropped and counted under the receive-store policy above.
+
+**Server updates.** CCC bits belong to the connection and start at zero
+(Vol 3 Part G §3.3.3.3). The owner checks the matching bit before sending
+`ss_ble_notify` or `ss_ble_indicate` and reports a refused operation in its
+completion event. Only one indication may await confirmation per link
+(Vol 3 Part F §§3.3.2, 3.4.7). Its `INDICATED` event marks confirmation.
 
 ## Security
 
