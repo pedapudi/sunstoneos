@@ -385,13 +385,19 @@ def expected():
 
 
 def compare(image, build):
-    """Exact background, interior colours within one step per channel (one
-    rounding of the interpolated value), and the same comparison for the
-    llvmpipe reference; then the pixel count where the image and the
-    reference differ."""
+    """compare_pixels for an image file."""
     data = Path(image).read_bytes()
     if len(data) != SIZE * SIZE * 4:
         raise SystemExit(f'{image}: {len(data)} bytes, expected {SIZE * SIZE * 4}')
+    result = compare_pixels(data, build, Path(image).resolve() != (build / 'reference.rgba').resolve())
+    return {'image': str(image), **result}
+
+
+def compare_pixels(data, build, reference=True):
+    """Exact background, interior colours within one step per channel (one
+    rounding of the interpolated value), and the same comparison for the
+    llvmpipe reference when BUILD holds it; then the pixel count where the
+    image and the reference differ."""
     model, clear = expected()
 
     def check(pixels):
@@ -404,12 +410,12 @@ def compare(image, build):
                 bad.append((i % SIZE, i // SIZE, kind, got, rgba))
         return bad
     bad = check(data)
-    result = {'image': str(image), 'pixels_outside_model': len(bad), 'first': bad[:4],
+    result = {'pixels_outside_model': len(bad), 'first': bad[:4],
               'inside': sum(k == 'inside' for k, _ in model), 'edge': sum(k == 'edge' for k, _ in model),
               'marked_words': sum(struct.unpack_from('<I', data, 4 * i)[0] & 0xff000000 == 0x5a000000 and
                                   struct.unpack_from('<I', data, 4 * i)[0] & 0xffffff == i for i in range(SIZE * SIZE))}
     ref = build / 'reference.rgba'
-    if ref.exists() and Path(image).resolve() != ref.resolve():
+    if reference and ref.exists():
         r = ref.read_bytes()
         result['reference_outside_model'] = len(check(r))
         result['pixels_differing_from_reference'] = sum(data[4 * i:4 * i + 4] != r[4 * i:4 * i + 4]

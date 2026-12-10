@@ -9,7 +9,12 @@
 #ifdef SUNSTONE_A733_CACHED_DEVICES
 #include "a733_cached_devices.h"
 #endif
-static uint64_t tick_interval,next_tick,diagnostic_deadline;
+/* Keep CPU0's mutable tick compare on its own 64-byte line away from the
+ * read-mostly diagnostic deadline that all eight cores inspect on every IRQ.
+ * `used` keeps each whole line: without it the compiler keeps only the words
+ * read, drops the padding, and the next object shares the tick's line. */
+static struct { uint64_t interval, next, pad[6]; } tick_state __attribute__((aligned(64), used));
+static struct { uint64_t deadline, pad[7]; } diagnostic_state __attribute__((aligned(64), used));
 static uint32_t probe_lock,probe_count,probe_arrived[8],probe_finished[8],probe_release;
 struct a733_smp_core_result a733_smp_core_results[8] __attribute__((aligned(128)));
 extern uint64_t a733_smp_diagnostic_deadline(void);
@@ -30,11 +35,17 @@ extern void a733_smp_diagnostic_start(void);
 static unsigned core(void)
 {uint64_t c;__asm__ volatile("mrs %0, tpidr_el1":"=r"(c));return (unsigned)c;}
 /* A bounded exclusive pair avoids the kernel's unlimited spin until inter-core
- * exclusion has been exercised. Every loop has the common boot deadline. */
-static int probe_take(uint64_t deadline)
+ * exclusion has been exercised. Every loop is bounded by the common boot
+ * deadline converted once to counter ticks. */
+static uint64_t deadline_to_counter(uint64_t deadline_us)
 {
-    for(unsigned attempt=0;attempt<1000000;++attempt) {
-        if(a733_smp_counter()/24>=deadline)return 0;
+    const uint64_t ticks_per_us=A733_SMP_COUNTER_HZ/1000000u;
+    return deadline_us>UINT64_MAX/ticks_per_us?UINT64_MAX:deadline_us*ticks_per_us;
+}
+static int probe_take(uint64_t deadline_ticks)
+{
+    for(;;) {
+        if(a733_smp_counter()>=deadline_ticks)return 0;
         uint32_t old,failed;
         __asm__ volatile("ldaxr %w0,[%2]\n cbnz %w0,1f\n mov %w1,#1\n"
             "stlxr %w0,%w1,[%2]\n b 2f\n1: clrex\n2:"
@@ -42,16 +53,16 @@ static int probe_take(uint64_t deadline)
         if(!old)return 1;
         __asm__ volatile("yield");
     }
-    return 0;
 }
 int a733_smp_pre_scheduler(unsigned long c,uint64_t epoch,uint64_t deadline)
 {
     if(c>=8 || !epoch)return 0;
+    const uint64_t deadline_ticks=deadline_to_counter(deadline);
     __atomic_store_n(&probe_arrived[c],1,__ATOMIC_RELEASE);
     for(unsigned i=0;i<8;++i)while(!__atomic_load_n(&probe_arrived[i],__ATOMIC_ACQUIRE))
-        if(a733_smp_counter()/24>=deadline)return 0;
+        if(a733_smp_counter()>=deadline_ticks)return 0;
     for(unsigned i=0;i<32;++i) {
-        if(!probe_take(deadline))return 0;
+        if(!probe_take(deadline_ticks))return 0;
         uint32_t before=probe_count;
         __asm__ volatile("dmb sy":::"memory");
         probe_count=before+1;
@@ -60,12 +71,12 @@ int a733_smp_pre_scheduler(unsigned long c,uint64_t epoch,uint64_t deadline)
     __atomic_store_n(&probe_finished[c],1,__ATOMIC_RELEASE);
     if(!c) {
         for(unsigned i=0;i<8;++i)while(!__atomic_load_n(&probe_finished[i],__ATOMIC_ACQUIRE))
-            if(a733_smp_counter()/24>=deadline)return 0;
+            if(a733_smp_counter()>=deadline_ticks)return 0;
         if(probe_count!=256)return 0;
         __atomic_store_n(&probe_release,1,__ATOMIC_RELEASE);
     }
     while(!__atomic_load_n(&probe_release,__ATOMIC_ACQUIRE))
-        if(a733_smp_counter()/24>=deadline)return 0;
+        if(a733_smp_counter()>=deadline_ticks)return 0;
 #ifdef SUNSTONE_A733_PERF_SESSION
     if(!a733_perf_pre_scheduler((unsigned)c,deadline))return 0;
 #endif
@@ -134,7 +145,7 @@ void a733_smp_primary_el1(void)
 #endif
     __asm__ volatile("dsb sy":::"memory");
     while(*(volatile uint32_t *)r&8)a733_smp_startup_check();
-    diagnostic_deadline=a733_smp_diagnostic_deadline();
+    diagnostic_state.deadline=a733_smp_diagnostic_deadline();
     for(unsigned c=0;c<8;++c)vInterruptCore(0,c);
     a733_smp_diagnostic_start();
     a733_cached_smc(4,1);
@@ -142,12 +153,12 @@ void a733_smp_primary_el1(void)
 void platform_tick_setup(void)
 {
     configASSERT(core()==0);
-    tick_interval=A733_SMP_COUNTER_HZ/configTICK_RATE_HZ;
+    tick_state.interval=A733_SMP_COUNTER_HZ/configTICK_RATE_HZ;
     const uint64_t epoch=a733_smp_counter();
-    next_tick=epoch;platform_tick_ack();
+    tick_state.next=epoch;platform_tick_ack();
 #if configSS_PARTITIONED_SCHEDULER
     /* Tick n of kernel time begins at epoch + n periods. */
-    ss_kernel_timebase(epoch,tick_interval);
+    ss_kernel_timebase(epoch,tick_state.interval);
 #endif
     uint64_t one=1;
     __asm__ volatile("msr cntp_ctl_el0,%0\n isb"::"r"(one):"memory");
@@ -161,13 +172,14 @@ static inline uint64_t tick_due(void)
 #define TICK_CALLS_PER_IRQ 3u
 void platform_tick_ack(void)
 {
-    next_tick+=tick_interval;
-    __asm__ volatile("msr cntp_cval_el0,%0\n isb"::"r"(next_tick):"memory");
+    tick_state.next+=tick_state.interval;
+    __asm__ volatile("msr cntp_cval_el0,%0\n isb"::"r"(tick_state.next):"memory");
 }
 void vApplicationIRQHandler(uint64_t interrupt)
 {
     unsigned c=core();
-    if(a733_smp_counter()>=diagnostic_deadline)a733_smp_exit_privileged(3,interrupt);
+    const uint64_t deadline=diagnostic_state.deadline;
+    if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
     if(interrupt==30 && !c) {
 #ifdef SUNSTONE_A733_PERF_SESSION
         a733_perf_tick_irq();
@@ -189,7 +201,7 @@ void vApplicationIRQHandler(uint64_t interrupt)
                 _Static_assert(TICK_CALLS_PER_IRQ==3u,"one comparison counts the due periods");
                 uint64_t now;
                 __asm__ volatile("mrs %0, cntpct_el0":"=r"(now)::"memory");
-                unsigned due=1u+(now>=next_tick && now-next_tick>=tick_interval);
+                unsigned due=1u+(now>=tick_state.next && now-tick_state.next>=tick_state.interval);
                 while(due--) {
                     __asm__ volatile("msr daifset,#2":::"memory");
                     ++a733_smp_core_results[c].ticks;FreeRTOS_Tick_Handler();

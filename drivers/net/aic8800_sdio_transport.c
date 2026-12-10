@@ -630,6 +630,7 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
     A733_PROFILE_END(A733_PROFILE_SUBMIT, submit);
     if (r.command == 53 && (r.argument >> 31)) A733_PROFILE_ISSUED(A733_PROFILE_CMD53_WRITE);
     else if (r.command == 52) A733_PROFILE_ISSUED(A733_PROFILE_CMD52);
+    else if (r.command == 53) A733_PROFILE_ISSUED(A733_PROFILE_CMD53_READ);
     t->pending = 1; return 1;
 }
 static void advanced(struct aic8800_sdio_transport *t)
@@ -1203,7 +1204,9 @@ static void poll_step(struct aic8800_sdio_transport *t, uint64_t now, int read_c
     }
     for (int chained = 0, stepped = 0; active_state(t); chained = 1) {
         if (t->phase == PARSE) {
+            A733_PROFILE_BEGIN(parse);
             drain_rx(t, now);
+            A733_PROFILE_END(A733_PROFILE_PARSE, parse);
             if (t->state == AIC8800_TRANSPORT_FAULT || t->phase == PARSE ||
                 (t->wifi && t->wifi->completion_deadline) ||
                 (t->security && t->security->completion_deadline) ||
