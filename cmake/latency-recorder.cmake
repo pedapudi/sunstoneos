@@ -15,3 +15,9 @@ target_link_options(latency-recorder-model PRIVATE -nostdlib -static -Wl,--gc-se
 set_target_properties(latency-recorder-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${SUNSTONE_SOURCE_ROOT}/platform/qemu-smp/link.ld")
 sunstone_enable_latency_port(latency-recorder-model)
+# The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+foreach(target IN ITEMS latency-recorder-model)
+  if(TARGET ${target})
+    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
+  endif()
+endforeach()

@@ -119,7 +119,7 @@ EXCLUDED = [
     (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
      r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/(cpu_topology_app|memory_unaligned)\.c$',
      'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
-    (r'^kernel/scheduler/', 'the partitioned scheduler: Image adds it for partitioned images'),
+    (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
     (r'^runtime/(newlib|newlib_smp|newlib_syscalls_smp)\.c$|^runtime/(cxx_terminate|new_delete)\.cc$',
      'the C and C++ libraries: the virtual board links none (snprintf.c); a case adds runtime/newlib.c itself'),
 ]
@@ -194,14 +194,14 @@ class Image:
     Objects are shared between the images of one run when their source and
     flags are the same."""
 
-    def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False, partitioned=False,
-                 board_source=None, replace=None, extra_units=()):
+    def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False,
+                 board_source=None, replace=None, extra_units=(), scheduler_dir=None):
         self.work = Path(work)
         # Further replacements of image sources ({repository path: file}) and units outside the repository.
         self.replace = {ROOT / k: Path(v) for k, v in (replace or {}).items()}
         self.extra_units = list(extra_units)
-        # False, True, or the directory holding a replacement kernel/scheduler/freertos.c.
-        self.partitioned = partitioned
+        # A directory holding a replacement kernel/scheduler/freertos.c, searched before kernel/scheduler; None keeps the repository's file.
+        self.scheduler_dir = Path(scheduler_dir) if scheduler_dir else None
         # Every image admits both lifetimes; the scenario's lifetime picks one at launch. The resident supervisor
         # renews WDT0 while every service reports.
         self.extra_sources = list(extra_sources)
@@ -232,9 +232,6 @@ class Image:
         else:
             for name, source in (('port.c', 'port-priv.c'), ('portASM.S', 'portASM-gpu.S'), ('portmacro.h', 'portmacro-base.h')):
                 shutil.copy(k / source, k / name)
-        if not self.partitioned:
-            self.patch(k / 'tasks.c', self.kernel / 'tasks.c', 'freertos-smp-tasks.patch')
-            return k
         # The private owner scheduler (cmake/scheduler-partitioned.cmake, sunstone_scheduler_partitioned_prepare).
         self.patch(k / 'tasks-smp.c', self.kernel / 'tasks.c', 'freertos-smp-tasks.patch')
         include = k / 'include'
@@ -256,7 +253,7 @@ class Image:
     def includes(self, generated):
         sources = CACHE / 'sources/radio/stacks'
         rsn = [d for d in sorted(sources.glob('wpa_supplicant-*')) if d.is_dir()][0]
-        first = [*([Path(self.partitioned)] if self.partitioned is not True else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include'] if self.partitioned else []
+        first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include']
         return ['-I' + str(p) for p in (
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include', ROOT / 'runtime/include',
@@ -267,8 +264,7 @@ class Image:
     def compile_all(self, units, generated):
         self.work.mkdir(parents=True, exist_ok=True)
         flags = CFLAGS + self.defines + self.includes(generated)
-        if self.partitioned:
-            flags += ['-DconfigSS_PARTITIONED_SCHEDULER=1', '-march=armv8.1-a+lse']
+        flags += ['-march=armv8.1-a+lse']
         objects, jobs = [], []
         for source, extra in units:
             source = Path(source)
@@ -323,14 +319,11 @@ class Image:
         assert 'apps/os/image-tables.c' in sources, 'the OS image no longer links apps/os/image-tables.c'
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
-                  (k / 'portASM.S', ()), (k / 'queue.c' if self.partitioned else self.kernel / 'queue.c', ()),
+                  (k / 'portASM.S', ()), (k / 'queue.c', ()),
                   (self.kernel / 'list.c', ())]
-        if not self.partitioned:
-            units += [(self.kernel / 'event_groups.c', ())]      # the SD owner's ready bit (apps/os/sd_owner.c)
-        if self.partitioned:
-            units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
-            units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
-                      ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
+        units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
+        units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
+                  ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
         replaced = {ROOT / 'apps/os/services.c': self.services_source, ROOT / 'apps/board/main.c': self.board_source,
                     **self.replace}
         # A replacement includes its original's quoted headers from the original's directory.
@@ -671,17 +664,11 @@ def main():
         application = image.application('latency', ['apps/latency/native.c', mutated], run_us=12_000_000, result_bytes=65536)
         return image.build(application)
 
-    def build_partitioned(name, latency=False, scheduler=True, board=None):
-        """The same board composition on the private owner scheduler (configSS_PARTITIONED_SCHEDULER)."""
-        if latency:
-            image = Image(out / name, extra_defines=['-DSUNSTONE_LATENCY=1'],
-                          extra_sources=['runtime/latency.c',
-                                         'runtime/latency_irq.c'], latency=True, partitioned=scheduler)
-            application = image.application('latency', ['apps/latency/native.c', 'apps/latency/workload.c'],
-                                            run_us=12_000_000, result_bytes=65536)
-        else:
-            image = Image(out / name, partitioned=scheduler, board_source=board)
-            application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
+    def build_prestart_yield(scheduler, board):
+        """The hello-compute image on an older kernel/scheduler directory and a board whose first task changes its core
+        affinity before the scheduler starts."""
+        image = Image(out / 'build-prestart-yield', scheduler_dir=scheduler, board_source=board)
+        application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
         return image.build(application)
 
     def build_el0_abort():
@@ -690,7 +677,7 @@ def main():
         return image.build(application)
 
     def build_thread_local(name, keep_pointer=True):
-        """The thread-local application on the owner scheduler. Without keep_pointer, the port's context restore
+        """The thread-local application. Without keep_pointer, the port's context restore
         leaves TPIDR_EL0 as it was (the negative control)."""
         class Unrestored(Image):
             def prepare_kernel(self):
@@ -701,7 +688,7 @@ def main():
                 assert text.count(restore) == 1, 'the port no longer restores TPIDR_EL0 in one place'
                 port.write_text(text.replace(restore, ''))
                 return k
-        image = (Image if keep_pointer else Unrestored)(out / name, partitioned=True)
+        image = (Image if keep_pointer else Unrestored)(out / name)
         application = image.application('thread-local', ['checks/qemu-os/thread-local-main.c'])
         return image.build(application)
 
@@ -816,10 +803,7 @@ def main():
 
     old_scheduler = unguarded_prestart_scheduler(out / 'prestart-yield-scheduler')
     with ThreadPoolExecutor(max_workers=8) as pool:
-        partitioned_elf = pool.submit(build_partitioned, 'build-partitioned')
-        partitioned_latency_elf = pool.submit(build_partitioned, 'build-partitioned-latency', True)
-        prestart_elf = pool.submit(build_partitioned, 'build-prestart-yield', False, old_scheduler,
-                                   a55_board(out / 'prestart-yield-board'))
+        prestart_elf = pool.submit(build_prestart_yield, old_scheduler, a55_board(out / 'prestart-yield-board'))
         os_elf = pool.submit(build_hello, 'build-os', args.services_source)
         no_usb_elf = pool.submit(build_hello, 'build-no-usb', None, False)
         (out / 'build-reverted').mkdir()
@@ -857,9 +841,9 @@ def main():
         large_elf, large_big_elf, large_6g_elf, large_nodigest_elf = large_elf.result(), large_big_elf.result(), large_6g_elf.result(), large_nodigest_elf.result()
         storage_write_elf = storage_write_elf.result()
         latency_direct_elf = latency_direct_elf.result()
-        os_elf, control_elf, latency_elf, el0_elf, partitioned_elf, partitioned_latency_elf, prestart_elf, facts_elf = (
+        os_elf, control_elf, latency_elf, el0_elf, prestart_elf, facts_elf = (
             os_elf.result(), control_elf.result(), latency_elf.result(), el0_elf.result(),
-            partitioned_elf.result(), partitioned_latency_elf.result(), prestart_elf.result(), facts_elf.result())
+            prestart_elf.result(), facts_elf.result())
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
     tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
@@ -1047,24 +1031,14 @@ def main():
               struct.unpack('<Q', bytes.fromhex(c.finished['result'])[:8])[0] != 0,
               'the application finished clean without the TPIDR_EL0 restore')
 
-    # 9. The private owner scheduler on the same board. The board's first task changes its core
-    # affinity before the scheduler starts, and the cores enter with an SP_EL0 that lies in the
-    # read-only code block (platform/qemu-os/start.S). The vectors check SP_EL0 at every exception
-    # taken from a task, which is where the port saves a context: it must lie in a task stack.
-    c = run_case('partitioned-normal-start', partitioned_elf, scenario(usb_ready_ms=usb_delay_ms))
-    c.clean()
-    c.require(c.main is not None and c.main['name'] == 'hello-compute' and c.main['live'] == '1'
-              and int(c.main['core']) < 6, 'the application did not reach its main entry with the OS live')
-    c.require(c.finished is not None and c.finished['status'] == '1'
-              and bytes.fromhex(c.finished['result']) == expected, 'the application did not finish with the right result')
-    c = run_case('partitioned-latency-main-entry', partitioned_latency_elf, scenario(linger_us=1, usb_ready_ms=usb_delay_ms), None)
-    c.clean()
-    c.require(c.main is not None and c.main['name'] == 'latency' and c.main['core'] == '6' and c.main['live'] == '1',
-              'latency did not reach its main entry on core 6')
+    # 9. The board's first task changes its core affinity before the scheduler starts, and the cores enter
+    # with an SP_EL0 that lies in the read-only code block (platform/qemu-os/start.S). The vectors check
+    # SP_EL0 at every exception taken from a task, which is where the port saves a context: it must lie in a
+    # task stack. The normal-start and latency-main-entry cases above run clean under that check.
     # Negative control: the scheduler as it was when the board run failed, with the PMIC task placed as it was then
     # (a55_board). The first yield is taken before any task has installed its stack, on core 0, with SP_EL0 in the
     # code block.
-    c = run_case('partitioned-prestart-yield-reverted', prestart_elf, scenario(usb_ready_ms=usb_delay_ms))
+    c = run_case('prestart-yield-reverted', prestart_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.require(c.status == 6 and lines(c.output, 'SP-EL0-VIOLATION'), 'the old scheduler passed the SP_EL0 check')
     violation = lines(c.output, 'SP-EL0-VIOLATION')[0]
     c.require(violation['core'] == '0' and 0x41000000 <= int(violation['SP_EL0'], 16) < 0x41200000,
@@ -1484,8 +1458,8 @@ def main():
     summary = {'large_region_switch_cost': switch_cost, 'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
                'qemu_sha256': hashlib.sha256(QEMU.read_bytes()).hexdigest(),
                'images': {p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, tls_elf, partitioned_elf,
-                                    partitioned_latency_elf, prestart_elf, facts_elf)},
+                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, tls_elf,
+                                    prestart_elf, facts_elf)},
                'cases': [{'name': r.name, 'status': r.status, 'wall_seconds': round(r.seconds, 3),
                           'failure': r.failure and r.failure['line'], 'main': r.main and r.main['line'],
                           'deadline_owners': r.owners and r.owners['line'],

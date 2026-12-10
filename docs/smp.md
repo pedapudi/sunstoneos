@@ -108,9 +108,11 @@ supervised eight-core board session, as
 
 ### Measured cost
 
-[checks/smp-port-cost.py](../checks/smp-port-cost.py) builds a two-core QEMU
-image with the port, task and privileged-task patches and counts
-`INST_RETIRED` under `-icount shift=0`, where the count is exact. Idle tasks
+A two-core QEMU image with the port, task and privileged-task patches of the
+plain FreeRTOS SMP kernel counted `INST_RETIRED` under `-icount shift=0`, where
+the count is exact. Neither that kernel nor its check (`checks/smp-port-cost.py`)
+exists any more; the SMP port calls the partitioned owner scheduler, and the
+records of the measurement are in `docs/evidence/multicore-performance-1025.jsonl`. Idle tasks
 wait in `WFI`, so an idle core retires almost no instructions. Each figure is
 the least of 16 samples, minus an empty region; the round trip is the mean of
 256. Cortex-A55 and Cortex-A76 models give identical counts. The base tree is
@@ -125,8 +127,8 @@ the integration branch before these changes.
 | Notification that wakes a higher-priority task on the same core, to its first instruction | 2,779 | 1,320 |
 | Cross-core notification round trip, instructions on both cores | 29,236 | 12,191 |
 
-The check fails if any operation retires more instructions than in the base
-result, or if the round trip falls by less than 30%; it fell by 58%. The
+The acceptance rule was that no operation retires more instructions than in the
+base result and that the round trip falls by at least 30%; it fell by 58%. The
 design's targets of 100 instructions for the EL1 pair, 180 for the EL0 pair and
 800 for the switch are not met. About 170 of the 296 instructions of the EL1
 pair are the four calls to `vPortRecursiveLock`, which keep their `configASSERT`
@@ -150,10 +152,6 @@ critical-section calls use the supervisor path for the mask.
 
 ```sh
 cache="$HOME/.cache/sunstoneos"
-python3 checks/smp-port-cost.py --output "$cache/evidence/smp-port-cost-base" \
-  --root <base source tree>
-python3 checks/smp-port-cost.py --output "$cache/evidence/smp-port-cost" \
-  --baseline "$cache/evidence/smp-port-cost-base/result.json"
 python3 checks/a733-smp-cached.py --evidence "$cache/evidence/smp-cached-count" \
   --image <a733-smp-cached-diagnostic.elf> --count
 ```
@@ -210,12 +208,12 @@ in a handler takes `SVC 117`. A handler that interrupted an EL0 task writes
 the register without `ISB`, an EL1 task writes it with `ISB`, and a core
 without a resumed task takes the supervisor call.
 
-In QEMU (`checks/smp-port-cost.py`), the EL1 cross-core round trip falls from
+In QEMU (the removed `checks/smp-port-cost.py`), the EL1 cross-core round trip falls from
 12,191 to 11,994 instructions and every other operation is unchanged. The new
 EL0 round trip rises from 14,127 to 14,169 instructions: the EL0 send path is
 5 instructions longer, and QEMU's lock-wait interleaving amplifies a longer
 send, as a control build with five no-ops in the base send path shows (EL0
-round trip 14,147, EL1 12,240). The check allows 24 instructions per EL0 send.
+round trip 14,147, EL1 12,240). The rule allowed 24 instructions per EL0 send.
 
 ### One cached base builds every cached eight-core image
 

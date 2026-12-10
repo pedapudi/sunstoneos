@@ -31,8 +31,6 @@
 /* A task created without an affinity: an OS service runs on the service core, an application's task on the A55 cluster. */
 #define configTASK_DEFAULT_CORE_AFFINITY os_space_default_affinity(portCURRENT_TCB(portGET_CORE_ID()))
 #endif
-#define configCORES_SHARE_TYPE(a, b) \
-    ((((A733_SMP_A55_MASK >> (a)) ^ (A733_SMP_A55_MASK >> (b))) & 1u) == 0u)
 /* Publications use the band SGIs 1-3 (kernel/scheduler/bands.h). */
 #define configSS_BAND_SGIS 1
 #define configINTERRUPT_CONTROLLER_BASE_ADDRESS 0x080b0000UL

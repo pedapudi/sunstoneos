@@ -1,19 +1,17 @@
 --- queue.c
 +++ queue.c
-@@ -36,6 +36,12 @@
+@@ -36,6 +36,10 @@
  
  #include "FreeRTOS.h"
  #include "task.h"
 +
-+#if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +#define SS_FREERTOS_OBJECT_TRANSLATION 1
 +#define SS_FREERTOS_OBJECT_EXPR pxQueue
 +#include "freertos.h"
-+#endif
  #include "queue.h"
  
  #if ( configUSE_CO_ROUTINES == 1 )
-@@ -703,7 +709,7 @@
+@@ -703,7 +707,7 @@
           * calling task is the mutex holder, but not a good way of determining the
           * identity of the mutex holder, as the holder may change between the
           * following critical section exiting and the function returning. */
@@ -22,7 +20,7 @@
          {
              if( pxSemaphore->uxQueueType == queueQUEUE_IS_MUTEX )
              {
-@@ -2205,7 +2211,7 @@
+@@ -2205,7 +2209,7 @@
  
      configASSERT( xQueue );
  
@@ -31,152 +29,120 @@
      {
          uxReturn = ( ( Queue_t * ) xQueue )->uxMessagesWaiting;
      }
-@@ -3156,6 +3162,9 @@
+@@ -3156,6 +3160,7 @@
           *  time a yield will be performed.  If an item is added to the queue while
           *  the queue is locked, and the calling task blocks on the queue, then the
           *  calling task will be immediately unblocked when the queue is unlocked. */
-+#if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +        ssKernelObjectSuspendOn( pxQueue );
-+#endif
          prvLockQueue( pxQueue );
  
          if( pxQueue->uxMessagesWaiting == ( UBaseType_t ) 0U )
-@@ -3169,6 +3178,9 @@
+@@ -3169,6 +3174,7 @@
          }
  
          prvUnlockQueue( pxQueue );
-+#if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +        ( void ) ssKernelObjectResumeOn();
-+#endif
  
          traceRETURN_vQueueWaitForMessageRestricted();
      }
 --- event_groups.c
 +++ event_groups.c
-@@ -37,6 +37,12 @@
+@@ -37,6 +37,10 @@
  /* FreeRTOS includes. */
  #include "FreeRTOS.h"
  #include "task.h"
 +
-+#if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +#define SS_FREERTOS_OBJECT_TRANSLATION 1
 +#define SS_FREERTOS_OBJECT_EXPR pxEventBits
 +#include "freertos.h"
-+#endif
  #include "timers.h"
  #include "event_groups.h"
  
-@@ -566,9 +572,17 @@
+@@ -566,9 +570,11 @@
          pxListEnd = listGET_END_MARKER( pxList );
          vTaskSuspendAll();
          {
-+            #if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +                ListItem_t xWalkCursor;
 +                UBaseType_t uxWalkMask = ssKernelObjectWalkBegin( &xWalkCursor, pxList );
-+            #endif
              traceEVENT_GROUP_SET_BITS( xEventGroup, uxBitsToSet );
  
 -            pxListItem = listGET_HEAD_ENTRY( pxList );
-+            #if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +                pxListItem = ssKernelObjectWalkNext( &xWalkCursor, pxListEnd );
-+            #else
-+                pxListItem = listGET_HEAD_ENTRY( pxList );
-+            #endif
  
              /* Set the bits. */
              pxEventBits->uxEventBits |= uxBitsToSet;
-@@ -576,7 +590,9 @@
+@@ -576,7 +582,6 @@
              /* See if the new bit value should unblock any tasks. */
              while( pxListItem != pxListEnd )
              {
 -                pxNext = listGET_NEXT( pxListItem );
-+                #if ( configSS_PARTITIONED_SCHEDULER == 0 )
-+                    pxNext = listGET_NEXT( pxListItem );
-+                #endif
                  uxBitsWaitedFor = listGET_LIST_ITEM_VALUE( pxListItem );
                  xMatchFound = pdFALSE;
  
-@@ -629,7 +645,13 @@
+@@ -629,7 +634,9 @@
                  /* Move onto the next list item.  Note pxListItem->pxNext is not
                   * used here as the list item may have been removed from the event list
                   * and inserted into the ready/pending reading list. */
 -                pxListItem = pxNext;
-+                #if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +                    ( void ) pxNext;
 +                    uxWalkMask = ssKernelObjectWalkStep( uxWalkMask );
 +                    pxListItem = ssKernelObjectWalkNext( &xWalkCursor, pxListEnd );
-+                #else
-+                    pxListItem = pxNext;
-+                #endif
              }
  
              /* Clear any bits that matched when the eventCLEAR_EVENTS_ON_EXIT_BIT
-@@ -638,6 +660,9 @@
+@@ -638,6 +645,7 @@
  
              /* Snapshot resulting bits. */
              uxReturnBits = pxEventBits->uxEventBits;
-+            #if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +                ssKernelObjectWalkEnd( &xWalkCursor, uxWalkMask );
-+            #endif
          }
          ( void ) xTaskResumeAll();
  
-@@ -660,6 +685,9 @@
+@@ -660,6 +668,7 @@
  
          vTaskSuspendAll();
          {
-+            #if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +                UBaseType_t uxWalkMask = ssKernelObjectWalkEnter();
-+            #endif
              traceEVENT_GROUP_DELETE( xEventGroup );
  
              while( listCURRENT_LIST_LENGTH( pxTasksWaitingForBits ) > ( UBaseType_t ) 0 )
-@@ -668,7 +696,13 @@
+@@ -668,7 +677,9 @@
                   * and cannot therefore have any bits set. */
                  configASSERT( pxTasksWaitingForBits->xListEnd.pxNext != ( const ListItem_t * ) &( pxTasksWaitingForBits->xListEnd ) );
                  vTaskRemoveFromUnorderedEventList( pxTasksWaitingForBits->xListEnd.pxNext, eventUNBLOCKED_DUE_TO_BIT_SET );
--            }
-+                #if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +                    uxWalkMask = ssKernelObjectWalkStep( uxWalkMask );
-+                #endif
-+            }
-+            #if ( configSS_PARTITIONED_SCHEDULER == 1 )
+             }
 +                ssKernelObjectWalkLeave( uxWalkMask );
-+            #endif
          }
          ( void ) xTaskResumeAll();
  
 --- stream_buffer.c
 +++ stream_buffer.c
-@@ -37,6 +37,12 @@
+@@ -37,6 +37,10 @@
  /* FreeRTOS includes. */
  #include "FreeRTOS.h"
  #include "task.h"
 +
-+#if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +#define SS_FREERTOS_OBJECT_TRANSLATION 1
 +#define SS_FREERTOS_OBJECT_EXPR pxStreamBuffer
 +#include "freertos.h"
-+#endif
  #include "stream_buffer.h"
  
  /* The MPU ports require MPU_WRAPPERS_INCLUDED_FROM_API_FILE to be defined
 --- timers.c
 +++ timers.c
-@@ -36,6 +36,12 @@
+@@ -36,6 +36,10 @@
  
  #include "FreeRTOS.h"
  #include "task.h"
 +
-+#if ( configSS_PARTITIONED_SCHEDULER == 1 )
 +#define SS_FREERTOS_OBJECT_TRANSLATION 1
 +#define SS_FREERTOS_OBJECT_EXPR pxTimer
 +#include "freertos.h"
-+#endif
  #include "queue.h"
  #include "timers.h"
  
-@@ -783,7 +789,7 @@
+@@ -783,7 +787,7 @@
          TickType_t xTimeNow;
          BaseType_t xTimerListsWereSwitched;
  
@@ -185,7 +151,7 @@
          {
              /* Obtain the time now to make an assessment as to whether the timer
               * has expired or not.  If obtaining the time causes the lists to switch
-@@ -797,7 +803,7 @@
+@@ -797,7 +801,7 @@
                  /* The tick count has not overflowed, has the timer expired? */
                  if( ( xListWasEmpty == pdFALSE ) && ( xNextExpireTime <= xTimeNow ) )
                  {
@@ -194,7 +160,7 @@
                      prvProcessExpiredTimer( xNextExpireTime, xTimeNow );
                  }
                  else
-@@ -817,7 +823,7 @@
+@@ -817,7 +821,7 @@
  
                      vQueueWaitForMessageRestricted( xTimerQueue, ( xNextExpireTime - xTimeNow ), xListWasEmpty );
  
@@ -203,7 +169,7 @@
                      {
                          /* Yield to wait for either a command to arrive, or the
                           * block time to expire.  If a command arrived between the
-@@ -833,7 +839,7 @@
+@@ -833,7 +837,7 @@
              }
              else
              {
@@ -212,7 +178,7 @@
              }
          }
      }
-@@ -1118,7 +1124,7 @@
+@@ -1118,7 +1122,7 @@
          /* Check that the list from which active timers are referenced, and the
           * queue used to communicate with the timer service, have been
           * initialised. */
@@ -221,7 +187,7 @@
          {
              if( xTimerQueue == NULL )
              {
-@@ -1160,7 +1166,7 @@
+@@ -1160,7 +1164,7 @@
                  mtCOVERAGE_TEST_MARKER();
              }
          }

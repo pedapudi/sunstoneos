@@ -2,7 +2,7 @@
 
 **Status: implemented.**
 
-The partitioned fork is the default kernel in SMP images, and `-DSUNSTONE_PARTITIONED_SCHEDULER=OFF` builds the global FIFO-lock kernel as a control. The design is [the scheduler design](../designs/scheduler-partitioned.md); the priority map and tick are in [the scheduler timekeeping design](../designs/scheduler-realtime.md); hardware values that the interrupt and mask paths assert (GIC priority views, routes, CPU identity) are in [the A733 hardware facts](../hardware/a733-facts.md). The lock status is in [FIFO kernel locks](scheduler-locks.md), the timing budgets in [latency](latency.md) and the topology queries in [CPU topology](cpu-topology.md).
+The partitioned fork is the kernel of every SMP image. The design is [the scheduler design](../designs/scheduler-partitioned.md); the priority map and tick are in [the scheduler timekeeping design](../designs/scheduler-realtime.md); hardware values that the interrupt and mask paths assert (GIC priority views, routes, CPU identity) are in [the A733 hardware facts](../hardware/a733-facts.md). The lock status is in [FIFO kernel locks](scheduler-locks.md), the timing budgets in [latency](latency.md) and the topology queries in [CPU topology](cpu-topology.md).
 
 The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µs, control bodies at 3.125 to 20.375 µs and task-lock wait at up to 9.792 µs. Its instrumented CPU0 tick reaches 165.917 µs and busy task wake reaches 210.417 µs. The tick and wake path remain open. [The measurement record](../evidence/scheduler-latency-measurement.jsonl), entry `1794497365941804086-44d410dc`, defines the PMU windows and observer costs; these figures do not qualify the production task-wake percentile.
 

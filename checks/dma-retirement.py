@@ -48,10 +48,6 @@ foreach(source IN LISTS sources)
   endif()
   list(APPEND absolute_sources "${{source}}")
 endforeach()
-# Every SMP image runs the partitioned kernel (cmake/scheduler-partitioned.cmake), whose scheduler state reads
-# suspended inside a critical section; the model links it, as the OS image does, in place of upstream tasks.c.
-get_directory_property(smp_kernel DIRECTORY "{ROOT}" DEFINITION smp_build)
-list(TRANSFORM absolute_sources REPLACE "^${{FREERTOS_DIR}}/tasks\\.c$" "${{smp_kernel}}/tasks.c")
 add_executable(dma-retirement-model ${{absolute_sources}})
 foreach(property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_OPTIONS)
   get_target_property(value dma-service-model ${{property}})
@@ -61,10 +57,9 @@ target_compile_definitions(dma-retirement-model PRIVATE npu_service_task_privile
 target_link_options(dma-retirement-model PRIVATE -Wl,--wrap=dma_service_task_privileged -Wl,--wrap=xQueueGenericSend)
 set_target_properties(dma-retirement-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "{ROOT}/platform/qemu-smp/link.ld")
+# The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(smp_kernel DIRECTORY "{ROOT}" DEFINITION smp_build)
 sunstone_scheduler_partitioned_bind(dma-retirement-model "${{smp_kernel}}")
-# The generated kernel keeps upstream SMP helpers that the owner scheduler never calls; -Werror would refuse them.
-set_property(SOURCE "${{smp_kernel}}/tasks.c" APPEND PROPERTY COMPILE_OPTIONS
-  -Wno-unused-function -Wno-unused-variable -Wno-unused-const-variable)
 ''')
     environment = os.environ.copy()
     environment['PATH'] = str(args.lld.absolute().parent) + os.pathsep + environment.get('PATH', '')
@@ -84,7 +79,6 @@ set_property(SOURCE "${{smp_kernel}}/tasks.c" APPEND PROPERTY COMPILE_OPTIONS
                     '-DCMAKE_TOOLCHAIN_FILE=' + str(ROOT / 'cmake/aarch64-clang.cmake'),
                     '-DFREERTOS_DIR=' + str(args.freertos.resolve()),
                     '-DTINYUSB_DIR=' + str(args.tinyusb.resolve()), '-DSUNSTONE_LLD=' + str(args.lld.absolute()),
-                    '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',
                     '-DCMAKE_EXE_LINKER_FLAGS=--ld-path=' + str(args.lld.absolute())]),
                 ('build', ['cmake', '--build', str(build), '--target', 'dma-retirement-model', '-j6'])):
             result = run(name, command)
