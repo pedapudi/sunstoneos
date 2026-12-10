@@ -104,12 +104,7 @@ def session_for(image, scratch, bounds=None, inputs=0):
         path.write_bytes(b'x')
         values += ['--input', str(path)]
     args = parser.parse_args(values)
-    keep = images.policy
-    images.policy = lambda *a, **k: None          # a write-capable image needs the coordinator's record; the session does not
-    try:
-        images.prepare(args, images.inspect(image, 'cpu-return'), {'words': words}, Path(scratch) / 'bundle')
-    finally:
-        images.policy = keep
+    images.prepare(args, images.inspect(image, 'cpu-return'), {'words': words}, Path(scratch) / 'bundle')
     return (Path(scratch) / 'bundle/session.bin').read_bytes()
 
 
