@@ -2,7 +2,9 @@
  * orders and a window which accepts one byte per step. */
 #include "../apps/os/ssh-control.h"
 #include "sunstone_net.h"
+#include <arpa/inet.h>
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,6 +20,7 @@ struct ssh_cmd {
 static struct sunstone_net_call *pending;
 static unsigned allocations, releases, restarts;
 static bool restart_allowed;
+static const uint32_t peer_address = UINT32_C(0xc0000201);  /* RFC 5737 TEST-NET-1 */
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return (void *)1; }
 void *sunstone_net_memory(size_t bytes) { allocations++; return malloc(bytes); }
 void sunstone_net_memory_release(void *ptr) { releases++; free(ptr); }
@@ -29,7 +32,7 @@ static void answer(enum sunstone_net_result e)
 {
     assert(pending);
     struct sunstone_net_query *q = pending->query;
-    q->status=e; q->address=0xc0000201; q->elapsed=45;
+    q->status=e; q->address=peer_address; q->elapsed=45;
     pending->result=e==SUNSTONE_NET_OK;
     atomic_store(&pending->state,SUNSTONE_NET_CALL_DONE);
     pending=NULL;
@@ -82,11 +85,16 @@ int main(void)
     c=command("ping");
     assert(c.def->step(&c)==SSH_CMD_MORE);
     answer(SUNSTONE_NET_OK);
-    assert(flush(&c)==0 && !strcmp(c.out,"192.0.2.1 45 us\n"));
+    struct in_addr peer = {.s_addr=htonl(peer_address)};
+    char address[INET_ADDRSTRLEN], expected[INET_ADDRSTRLEN + sizeof " 45 us\n"];
+    assert(inet_ntop(AF_INET,&peer,address,sizeof address));
+    snprintf(expected,sizeof expected,"%s 45 us\n",address);
+    assert(flush(&c)==0 && !strcmp(c.out,expected));
     c=command("nslookup");
     assert(c.def->step(&c)==SSH_CMD_MORE);
     answer(SUNSTONE_NET_OK);
-    assert(flush(&c)==0 && !strcmp(c.out,"192.0.2.1\n"));
+    snprintf(expected,sizeof expected,"%s\n",address);
+    assert(flush(&c)==0 && !strcmp(c.out,expected));
 
     c=command("nslookup");
     assert(c.def->step(&c)==SSH_CMD_MORE);

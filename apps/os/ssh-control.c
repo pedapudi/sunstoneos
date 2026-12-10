@@ -118,7 +118,8 @@ static int query(struct ssh_cmd *cmd)
             r->query.status == SUNSTONE_NET_ADDRESS_LOST ? "interface has no address\n" : "request failed\n";
         return failure(cmd, reason, 1);
     }
-    char line[sizeof "255.255.255.255 18446744073709551615 us\n"];
+    /* Four decimal octets, three dots, and the longest unsigned microsecond count. */
+    char line[4 * 3 + 3 + sizeof " 18446744073709551615 us\n"];
     char *p = line;
     for (unsigned i = 0; i < 4; ++i) {
         if (i) *p++ = '.';
