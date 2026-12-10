@@ -1,7 +1,9 @@
 # A network stack built around batches, shared rings and one bus owner
 
-Status: **proposed; nothing in this document is implemented.** Stage 0, a measurement of the Wi-Fi chip, is done
-(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. The owner has two decisions open, listed in the last section.
+Status: **proposed; only the TCP is implemented.** Stage 0, a measurement of the Wi-Fi chip, is done
+(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. The TCP of stage 3 is implemented and
+host-tested, against itself in a simulation of the chip and against Linux ([the SunstoneOS TCP](../network-tcp.md));
+it is not yet in an image. The owner has two decisions open, listed in the last section.
 
 SunstoneOS is a general-purpose real-time operating system built on FreeRTOS SMP. It runs on the Allwinner A733 of the
 Orange Pi Zero 3W, which has six Cortex-A55 cores (numbered 0 to 5) and two Cortex-A76 cores (6 and 7). Its
