@@ -118,6 +118,8 @@ The linked graph reports a cycle from the scheduler mask assertion (`kernel/sche
 
 The first primary and secondary EL3 stacks start with translation disabled. They use physical addresses before an invalid PTE can prevent access. The early primary stack has 16 KiB and the early secondary entry stacks have 4 KiB per core. The EL0 fault-return path also keeps its dedicated 2 KiB emergency backing per core. These paths have no board high-water measurements in this design.
 
+The optional background-load tasks, control measurement consumer and per-core control measurement tasks keep linked stacks. These tasks are created by the running application and inherit its address space. Their guard mapping and stack bounds remain open.
+
 ## What EL0 reaches and what changes in the tables
 
 **Per-application tables.** `app_space_build()` copies the kernel's level-1 table and gives the application's regions EL0 access. Slots 2 and above map as 1 GiB blocks where a slot is one region's, or as 2 MiB blocks where a gigabyte is shared. Slot 1 (`0x4000_0000..0x8000_0000`) is built from `base_l2`, the kernel's 512 level-2 entries (`include/app_region.h`). Each application gets its own copy of slot 1's level-2 page (4 KiB) that keeps the kernel's 64 EL0 blocks below `0x4800_0000` unchanged and rewrites the blocks at and above from the application's extents, so the uncached block at `0x41c0_0000`, the device pools and the monitor interval keep their attributes; a host check compares them entry by entry.
