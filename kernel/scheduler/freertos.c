@@ -2166,18 +2166,8 @@ static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
         s->notify_finished = false;
         ssKernelBlock(ticks, true, SS_K_NOTIFICATION);
         configASSERT(s->generation == generation);
-    } else {
-        s->generation = generation;
-        struct ss_notification_finish result = ss_notification_wait_finish(&guard, &s->notify_wait,
-                                          generation, clear_exit, decrement, !ticks);
         ss_notification_gate_end(&guard);
         portCLEAR_INTERRUPT_MASK(irq);
-        if (matched) *matched = result.matched && result.condition;
-        return result.value;
-    }
-    ss_notification_gate_end(&guard);
-    portCLEAR_INTERRUPT_MASK(irq);
-    if (block) {
         portYIELD();
         /* The expiry made this task ready after it set the flag, and the
          * switch that resumed it orders that store before this load. */
@@ -2185,10 +2175,11 @@ static uint32_t ssKernelNotifyWait(UBaseType_t index, uint32_t clear_entry,
             if (matched) *matched = false;
             return s->notify_value;
         }
-    }
-    irq = portSET_INTERRUPT_MASK();
-    ss_notification_gate_begin(&s->notification[index], NULL, &guard);
-    bool timeout = !ticks || atomic_load_explicit(&s->outcome, memory_order_acquire) != SS_K_EVENT_READY;
+        irq = portSET_INTERRUPT_MASK();
+        ss_notification_gate_begin(&s->notification[index], NULL, &guard);
+    } else s->generation = generation;
+    /* A wait that did not block finishes under the gate it entered with. */
+    bool timeout = !ticks || (block && atomic_load_explicit(&s->outcome, memory_order_acquire) != SS_K_EVENT_READY);
     struct ss_notification_finish result = ss_notification_wait_finish(&guard, &s->notify_wait,
                                       generation, clear_exit, decrement, timeout);
     ss_notification_gate_end(&guard);
