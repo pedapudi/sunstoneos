@@ -113,6 +113,7 @@ static int release_list(struct a733_vk_targets *o, struct a733_vk_list *l)
         l->blocks = block.next;
     }
     if (l->entries && a733_vk_vm_unpin(o->vm, l->cfg.address, (uint64_t)l->cfg.maximum * 4) != SS_GPU_VK_OK) return 0;
+    l->entries = NULL;
     struct umem_buf storage = l->storage;
     return umem_free(u, &storage) == UMEM_OK;
 }
@@ -131,8 +132,22 @@ static int release_target(struct a733_vk_targets *o, struct a733_vk_target *t)
 static int pin(struct a733_vk_targets *o, struct a733_vk_target *t, uint64_t va,
                size_t bytes, unsigned alignment, unsigned flags)
 {
-    if (!va || (va & (alignment-1)) || !bytes || t->pin_count >= sizeof(t->pins)/sizeof(*t->pins) ||
-        !a733_vk_vm_cpu(o->vm, va, bytes, flags) || a733_vk_vm_pin(o->vm, va, bytes) != SS_GPU_VK_OK) return 0;
+    if (!va || (va & (alignment-1)) || !bytes || t->pin_count >= sizeof(t->pins)/sizeof(*t->pins)) return 0;
+    void *cpu = a733_vk_vm_cpu(o->vm,va,bytes,flags);
+    if (!cpu || (!flags && a733_vk_vm_cpu(o->vm,va,bytes,SS_GPU_VK_PM_PROTECT))) return 0;
+    /* Firmware uses protected list entry words as physical page numbers.
+     * A writable context or HWRT suballocation must not alias those words,
+     * even via another VA of the same BO. The first nine target inputs are
+     * mutable backing spans; the remaining pins are read-only PDS programs. */
+    for (const struct a733_vk_list *l = o->lists; l; l = l->next)
+        if (!a733_extents_disjoint_prechecked((uintptr_t)cpu,bytes,(uintptr_t)l->entries,
+                                              (uint64_t)l->cfg.maximum*4)) return 0;
+    for (unsigned i = 0; i < t->pin_count && i < 1 + PVR_RENDER_REGIONS + 2; ++i) {
+        const size_t n = t->pins[i].bytes;
+        void *other = a733_vk_vm_cpu(o->vm,t->pins[i].va,n,0);
+        if (!other || !a733_extents_disjoint_prechecked((uintptr_t)cpu,bytes,(uintptr_t)other,n)) return 0;
+    }
+    if (a733_vk_vm_pin(o->vm,va,bytes) != SS_GPU_VK_OK) return 0;
     t->pins[t->pin_count].va = va;
     t->pins[t->pin_count++].bytes = bytes;
     return 1;
@@ -257,6 +272,13 @@ static int create_list(struct a733_vk_targets *o, const struct ss_gpu_vk_list *r
     for (struct a733_vk_list *l = o->lists; l; l = l->next)
         if (!a733_extents_disjoint_prechecked((uintptr_t)entries,bytes,(uintptr_t)l->entries,
                                               (uint64_t)l->cfg.maximum*4)) return SS_GPU_VK_REFUSED;
+    for (struct a733_vk_target *t = o->targets; t; t = t->next)
+        for (unsigned i = 0; i < t->pin_count; ++i) {
+            size_t n = t->pins[i].bytes;
+            void *cpu = a733_vk_vm_cpu(o->vm,t->pins[i].va,n,0);
+            if (!cpu || !a733_extents_disjoint_prechecked((uintptr_t)entries,bytes,(uintptr_t)cpu,n))
+                return SS_GPU_VK_REFUSED;
+        }
     struct umem_buf storage;
     struct a733_vk_list *l = new_metadata(o->heap->ledger,sizeof(*l),&storage);
     if (!l) return SS_GPU_VK_NO_MEMORY;
@@ -436,7 +458,8 @@ int a733_vk_objects_event(struct a733_vk_targets *o, const struct pvr_gpu_event 
     }
     if (event->kind != PVR_GPU_EVENT_GROW) return 0;
     struct a733_vk_list *l = list_lookup(o,event->data.id);
-    if (!l || l->queued) return 0;
+    if (!l) return 0;
+    if (l->queued) { lost(o); return -1; }
     if (o->growth_tail) o->growth_tail->grow_next = l;
     else o->growth = l;
     o->growth_tail = l;
@@ -469,6 +492,13 @@ int a733_vk_objects_grow(struct a733_vk_targets *o, uint64_t now)
     l->grow_next = NULL;
     return o->growth ? SS_GPU_VK_PENDING : SS_GPU_VK_OK;
 }
+uint64_t a733_vk_objects_wake(const struct a733_vk_targets *o)
+{
+    uint64_t wake = UINT64_MAX;
+    for (const struct a733_vk_list *l = o->growth; l; l = l->grow_next)
+        if (l->deadline < wake) wake = l->deadline;
+    return wake;
+}
 int a733_vk_objects_empty(const struct a733_vk_targets *o)
 {
     return o && !o->phase && !o->targets && !o->lists && !o->growth;
@@ -476,6 +506,14 @@ int a733_vk_objects_empty(const struct a733_vk_targets *o)
 int a733_vk_objects_reset_stopped(struct a733_vk_targets *o)
 {
     if (!o || !o->heap || o->heap->objects || o->heap->publishing) return 0;
+    /* A failed page-table edit refuses normal unpin. The stopped VM's
+     * disposal discards its pins and releases every ledger device mapping. */
+    if (o->vm && o->vm->lost) {
+        if (o->target) o->target->pin_count = 0;
+        if (o->list) o->list->entries = NULL;
+        for (struct a733_vk_target *t = o->targets; t; t = t->next) t->pin_count = 0;
+        for (struct a733_vk_list *l = o->lists; l; l = l->next) l->entries = NULL;
+    }
     if (!release_current(o)) return 0;
     while (o->targets) { o->target = o->targets; if (!release_current(o)) return 0; }
     while (o->lists) { o->list = o->lists; if (!release_current(o)) return 0; }

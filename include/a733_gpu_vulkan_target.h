@@ -43,8 +43,10 @@ struct a733_vk_target *a733_vk_target_lookup(struct a733_vk_targets *, uint64_t 
 int a733_vk_objects_begin(struct a733_vk_targets *, const struct ss_gpu_vk_request *,
                           struct ss_gpu_vk_reply *, uint64_t now, uint64_t deadline);
 int a733_vk_objects_step(struct a733_vk_targets *, uint64_t now, uint64_t deadline);
+/* Event returns one for consumed, zero for foreign, negative on a protocol fault. */
 int a733_vk_objects_event(struct a733_vk_targets *, const struct pvr_gpu_event *, uint64_t deadline);
 int a733_vk_objects_grow(struct a733_vk_targets *, uint64_t now);
+uint64_t a733_vk_objects_wake(const struct a733_vk_targets *);
 int a733_vk_objects_empty(const struct a733_vk_targets *);
 /* Only after stopped firmware and pvr_fw_heap_reset_stopped, before VM teardown. */
 int a733_vk_objects_reset_stopped(struct a733_vk_targets *);
