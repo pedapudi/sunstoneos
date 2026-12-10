@@ -25,8 +25,9 @@ alloc.write_text('#include <stddef.h>\nvoid *mutex_test_alloc(size_t);\nvoid mut
 libgcc = next((os_boot.CACHE / 'host').glob('arm-gnu-toolchain-*/lib/gcc/aarch64-none-elf/14.3.1/libgcc.a'))
 image = os_boot.Image(args.output / 'image', extra_units=[
     (RUNTIME / 'locks.c', (*include, '-include', str(alloc), '-Dmalloc=mutex_test_alloc', '-Dfree=mutex_test_free')),
-    (RUNTIME / 'time.c', include), (RUNTIME / 'tests/locks.c', include)], extra_libraries=[libgcc])
+    (RUNTIME / 'time.c', include)], extra_libraries=[libgcc])
 app = image.application('mesa-locks', [])
+app[1].append((RUNTIME / 'tests/locks.c', include))
 (app[0] / 'FreeRTOSConfig.h').write_text(
     '#include "' + str(ROOT / 'platform/qemu-os/FreeRTOSConfig.h') + '"\n'
     '#undef configUSE_RECURSIVE_MUTEXES\n#define configUSE_RECURSIVE_MUTEXES 1\n')
@@ -37,4 +38,4 @@ output, status, seconds = os_boot.boot(elf, session, contract, os_boot.scenario(
 case = os_boot.Case('mesa-locks', output, status, seconds, log)
 case.clean()
 assert bytes.fromhex(case.finished['result']) == struct.pack('<5I', 0, 1, 2, 1, 2), case.finished
-print('PASS Mesa pthread mutex, once, condition, timeout, reader/writer lock and barrier on three guest CPUs')
+print('PASS application constructor TLS and Mesa pthread synchronization on three guest CPUs')

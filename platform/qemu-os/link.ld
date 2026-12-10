@@ -49,6 +49,12 @@ SECTIONS {
      * objects, which checks/qemu-os-boot.py links as libsunstone-app.a, in their own 2 MiB blocks from 0x80000000. */
     .app_text : { __app_image_start = .; *libsunstone-app.a:*(.text .text.*) } > APP
     .app_rodata : ALIGN(0x200000) { __app_rodata_start = .; *libsunstone-app.a:*(.rodata .rodata.*) } > APP
+    .app_task_init_array : ALIGN(8) {
+        __app_task_init_start = .;
+        KEEP(*libsunstone-app.a:*(SORT_BY_INIT_PRIORITY(.sunstone_task_init_array.*)))
+        KEEP(*libsunstone-app.a:*(.sunstone_task_init_array))
+        __app_task_init_end = .;
+    } > APP
     .app_data : ALIGN(0x200000) { __app_data_start = .; *libsunstone-app.a:*(.data .data.*) } > APP
     .app_bss (NOLOAD) : ALIGN(64) {
         __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;

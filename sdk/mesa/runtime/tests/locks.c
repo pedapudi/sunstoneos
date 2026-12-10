@@ -34,6 +34,18 @@ static unsigned failures;
 #define VERIFY(expr) do { if (!(expr)) __atomic_fetch_add(&failures, 1, __ATOMIC_RELAXED); } while (0)
 static void initialize(void) { ++once_calls; vTaskDelay(2); }
 
+static _Thread_local volatile unsigned constructor_state;
+static void initialize_in_task(void)
+{
+    VERIFY(xTaskGetCurrentTaskHandle() != NULL);
+    VERIFY(constructor_state == 0);
+    VERIFY(!pthread_mutex_lock(&lock));
+    constructor_state = 23;
+    VERIFY(!pthread_mutex_unlock(&lock));
+}
+static void (*const task_initializer)(void)
+    __attribute__((used, section(".sunstone_task_init_array"))) = initialize_in_task;
+
 static void worker(void *arg)
 {
     (void)arg;
@@ -60,6 +72,7 @@ void mesa_locks_init(void) { ss_main_task(2, 8192, SS_CORE(2)); }
 void mesa_locks_main(const struct ss_grant *grant)
 {
     (void)grant;
+    VERIFY(constructor_state == 23);
     pthread_condattr_t a;
     VERIFY(!pthread_condattr_init(&a));
     VERIFY(!pthread_condattr_setclock(&a, CLOCK_MONOTONIC));

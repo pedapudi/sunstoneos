@@ -35,6 +35,7 @@ OPTIONS = (
 CC = Path('/usr/bin/clang-21')
 CXX = Path('/usr/bin/clang++-21')
 AR = Path('/usr/bin/llvm-ar-21')
+OBJCOPY = Path('/usr/bin/llvm-objcopy-21')
 LLD = HOST['CACHE'] / 'host/usr/lib/llvm-21/bin/ld.lld'
 
 
@@ -121,22 +122,33 @@ def link_driver(build, target):
     call([LLD, '-r', '--gc-sections', '-u', 'vk_icdGetInstanceProcAddr',
           '-u', 'vk_icdNegotiateLoaderICDInterfaceVersion', '-u', 'vk_icdGetPhysicalDeviceProcAddr',
           '--whole-archive', build / DRIVER, '--no-whole-archive', '-o', obj])
-    archive = target / 'libsunstone_mesa_sdk.a'
-    call([AR, 'rcs', archive, obj])
     size = dict(text=0, rodata=0, data=0, bss=0)
+    constructors = []
     with obj.open('rb') as stream:
         elf = ELFFile(stream)
         assert elf['e_machine'] == 'EM_AARCH64' and elf['e_type'] == 'ET_REL'
         for section in elf.iter_sections():
+            if section['sh_type'] == 'SHT_INIT_ARRAY':
+                suffix = section.name.removeprefix('.init_array')
+                # Ordinary data avoids creating a second ELF startup array.
+                constructors.extend(['--set-section-type', f'{section.name}=1',
+                                     '--rename-section', f'{section.name}=.sunstone_task_init_array{suffix}'
+                                                         ',alloc,load,readonly,data,contents'])
             flags = section['sh_flags']
             if flags & SH_FLAGS.SHF_ALLOC:
-                kind = ('bss' if section['sh_type'] == 'SHT_NOBITS' else
+                kind = ('rodata' if section['sh_type'] == 'SHT_INIT_ARRAY' else
+                        'bss' if section['sh_type'] == 'SHT_NOBITS' else
                         'text' if flags & SH_FLAGS.SHF_EXECINSTR else
                         'data' if flags & SH_FLAGS.SHF_WRITE else 'rodata')
                 size[kind] += section['sh_size']
         symbols = elf.get_section_by_name('.symtab')
         assert symbols.get_symbol_by_name('pvr_rogue_CreateGraphicsPipelines')
         assert symbols.get_symbol_by_name('vk_icdGetInstanceProcAddr')
+    # Mesa constructors use the running application's TLS and pthread locks.
+    if constructors:
+        call([OBJCOPY, *constructors, obj])
+    archive = target / 'libsunstone_mesa_sdk.a'
+    call([AR, 'rcs', archive, obj])
     return archive, size
 
 

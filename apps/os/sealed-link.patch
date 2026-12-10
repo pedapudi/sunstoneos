@@ -71,7 +71,7 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -93,5 +116,17 @@
+@@ -93,5 +116,23 @@
      } > RAM
      ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
      ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")
@@ -82,6 +82,12 @@
 +     * library, C++ runtime and OS services the application calls stay in the core above. */
 +    .app_text : { __app_image_start = .; *libsunstone-app.a:*(.text .text.*) } > APP
 +    .app_rodata : ALIGN(0x200000) { __app_rodata_start = .; *libsunstone-app.a:*(.rodata .rodata.*) } > APP
++    .app_task_init_array : ALIGN(8) {
++        __app_task_init_start = .;
++        KEEP(*libsunstone-app.a:*(SORT_BY_INIT_PRIORITY(.sunstone_task_init_array.*)))
++        KEEP(*libsunstone-app.a:*(.sunstone_task_init_array))
++        __app_task_init_end = .;
++    } > APP
 +    .app_data : ALIGN(0x200000) { __app_data_start = .; *libsunstone-app.a:*(.data .data.*) } > APP
 +    .app_bss (NOLOAD) : ALIGN(64) {
 +        __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;
