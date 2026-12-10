@@ -4,7 +4,7 @@
 [network stack design](designs/network-stack.md#8-stages). [The network task](network-task.md), also host-tested,
 carries it with lwIP below and shared-ring sockets above; the board's driver is not yet connected to either.
 
-The TCP is in `network/tcp/`. It is about 2,800 lines of C11 that include only the C library's headers. It takes TCP
+The TCP is in `network/tcp/`. It is about 4,000 lines of C11 that include only the C library's headers. It takes TCP
 segments with the two IPv4 addresses of the pseudo-header and a monotonic clock in microseconds, and it returns TCP
 segments. The network stack's own code is in `network/`, so the TCP is there. It depends on nothing else in the
 OS, so the host checks compile the same files the image will. Paths beginning `linux:` are in the Linux source at
@@ -23,8 +23,9 @@ buffers or segment lists:
 - The receive window is the free space in the RX ring. The window scale is the smallest shift that covers the ring,
   at most 14.
 
-The send side keeps one 16-byte record per segment sent: its sequence number, length, flags (SACKed, lost,
-retransmitted) and transmit time. RACK, the RFC 6675 scoreboard and the RTT samples all read this array. It starts
+The send side keeps one 48-byte record per segment sent: its sequence number, length, flags (SACKed, lost,
+retransmitted), transmit time, and the connection's delivery counters at that time. RACK, the RFC 6675 scoreboard,
+the RTT samples and the delivery-rate samples all read this array. It starts
 with one record per 1,024 bytes of TX ring and doubles when a connection has more segments in flight, so small
 segments are limited by cwnd and the peer's window. The table of received ranges has one entry per 512 bytes of RX
 ring, enough for a hole between every two full-size segments. A segment that would need more is dropped, which RFC
@@ -40,7 +41,10 @@ The public interface is `network/tcp/tcp.h`:
   its own flow lists need not poll `stcp_pending`.
 - `stcp_timers` runs every expired deadline and returns the next one. Each connection has one-shot deadlines (the
   retransmission timer, delayed ACK, keepalive), with no periodic tick. The connections are kept in a binary heap by
-  their earliest deadline, so a call costs time in proportion to the deadlines that expired.
+  their earliest deadline, so a call costs time in proportion to the deadlines that expired. A connection that pacing
+  holds back has a pacing deadline among them. `stcp_output` returns 0 for it, and `stcp_timers` reports it pending
+  again when a quantum of data may depart, so a caller that sleeps until the time `stcp_timers` returns paces without
+  any other call.
 - `stcp_rings` gives a connection's two rings, which the network task maps to the application, and `STCP_EV_FREE`
   reports a connection about to be freed.
 - `stcp_send`, `stcp_recv` and the reserve, commit, peek and consume calls give the application the rings, either
@@ -72,19 +76,22 @@ gives one ACK.
 | RTT estimation, retransmission timeout and back-off | RFC 6298 2, 5 | `rtt_and_rto` |
 | NewReno for peers without SACK | RFC 5681 3.2, RFC 6582 3.2 | `newreno` |
 | Slow start by bytes acknowledged, initial window 10, restart after idle | RFC 5681 3.1, 4.1, RFC 6928 | `slow_start_and_idle` |
-| CUBIC, the default congestion control; NewReno by `stcp_set_cc` | RFC 9438 | `cubic` |
+| CUBIC | RFC 9438 | `cubic` |
+| BBR, the default: delivery-rate samples, pacing through the connection's deadline, no reduction at a single loss | `draft-ietf-ccwg-bbr-05` 4.1, 5; [the design](designs/tcp-bbr.md) | `bbr`, and the simulations |
 | Undo of a reduction that D-SACKs show was spurious | RFC 3708 3; `linux:net/ipv4/tcp_input.c:2959-2972` | simulation and Linux runs only |
 | Listen backlog | | `backlog` |
 
-Each test prints the RFC sections it checks. The tests of RFC 5681's and RFC 6675's halving set NewReno on their
-connection. CUBIC is the default, as in Linux: after a loss it grows the window with elapsed time, where NewReno grows it
-one segment a round trip. On the board's LAN, with a round trip of about 7 ms, a NewReno connection that lost a segment
-in its first flight sent 5 segments a round trip and gained one more each round trip; its 4 MiB uploads ran at 73 to
-97 Mbit/s, against 273 to 291 when the first flight lost nothing (runs 1796880281152042978-d6571ac0,
-1796880372080249827-5fe78a59 and 1796880172691683106-f5644b8a).
+Each test prints the RFC sections it checks. Choices where the RFCs leave room, and where this TCP follows Linux:
 
-Choices where the RFCs leave room, and where this TCP follows Linux:
-
+- **BBR is the default congestion control**, and NewReno and CUBIC are selectable in the stack's parameters and with
+  `stcp_set_cc`. NewReno and CUBIC reduce at every loss, so the 0.2% random loss of the site's access point holds them
+  near 40 Mbit/s. [The design](designs/tcp-bbr.md) gives BBR's parameters and its differences from the draft. Only
+  BBR paces. The scripted tests other than `bbr` run NewReno or CUBIC, whose window arithmetic they check.
+  NewReno grows the window one segment a round trip after a loss, which is slow to refill a path whose round trip is a
+  few milliseconds. On the board's LAN, with a round trip of about 7 ms, NewReno connections that lost a segment in
+  their first flight sent 5 segments a round trip and gained one more each round trip; their 4 MiB uploads ran at 73 to
+  97 Mbit/s, against 273 to 291 Mbit/s when the first flight lost nothing (runs 1796880281152042978-d6571ac0,
+  1796880372080249827-5fe78a59 and 1796880172691683106-f5644b8a).
 - **Minimum retransmission timeout of 200 ms** (`linux:include/net/tcp.h:162`). RFC 6298 asks for 1 s. The chip's
   buffer releases stop for 12 to 49 ms at a time, so a shorter floor would fire spuriously.
 - **Delayed ACK of at most 40 ms** (`linux:include/net/tcp.h:154`).
@@ -123,21 +130,35 @@ The paths follow the chip's measured behaviour ([radio data path](radio-data.md)
 
 A 64-byte control message goes every 10 ms on a second connection with `nodelay`, beside the bulk flow, and its
 latency is measured. Every delivered byte is checked against the sent pattern. Results of 10 s runs (the first second is
-warm-up), NewReno unless stated:
+warm-up), with the congestion control of the sending endpoint:
 
 | Run | Throughput | Retransmitted | Recoveries (undone) | Control p50 / p99 |
 | --- | --- | --- | --- | --- |
-| Upload, no loss | 337.6 Mbit/s | 0% | 0 | 2.5 / 45.2 ms |
-| Upload, 1% loss | 44.9 Mbit/s | 0.99% | 343 (0) | 1.5 / 4.6 ms |
+| Upload, no loss, NewReno | 337.6 Mbit/s | 0% | 0 | 2.5 / 45.2 ms |
+| Upload, no loss, BBR | 342.8 Mbit/s | 0% | 0 | 2.5 / 44.9 ms |
+| Upload, 0.2% loss, NewReno | 97.4 Mbit/s | 0.21% | 171 (0) | 1.5 / 4.3 ms |
+| Upload, 0.2% loss, CUBIC | 92.7 Mbit/s | 0.23% | 173 (0) | 1.5 / 5.2 ms |
+| Upload, 0.2% loss, BBR | 337.5 Mbit/s | 0.22% | 469 (0) | 2.2 / 42.6 ms |
+| Upload, 1% loss, NewReno | 44.9 Mbit/s | 0.99% | 343 (0) | 1.5 / 4.6 ms |
 | Upload, 1% loss, CUBIC | 42.7 Mbit/s | 1.01% | 333 (0) | 1.5 / 14.6 ms |
-| Upload, 2% reordered | 296.7 Mbit/s | 0.02% | 66 (38) | 1.8 / 41.4 ms |
-| Download, no loss | 335.0 Mbit/s | 0.03% | 12 (0) | 4.0 / 80.5 ms |
-| Download, 1% loss | 43.9 Mbit/s | 1.03% | 341 (0) | 1.5 / 14.6 ms |
-| Download, 2% reordered | 300.3 Mbit/s | 0.03% | 94 (66) | 1.7 / 50.2 ms |
+| Upload, 1% loss, BBR | 322.8 Mbit/s | 1.08% | 1,099 (1) | 1.7 / 44.1 ms |
+| Upload, 2% reordered, NewReno | 296.7 Mbit/s | 0.02% | 66 (38) | 1.8 / 41.4 ms |
+| Upload, 2% reordered, BBR | 324.7 Mbit/s | 0.03% | 83 (41) | 2.5 / 44.7 ms |
+| Download, no loss, NewReno | 335.0 Mbit/s | 0.03% | 12 (0) | 4.0 / 80.5 ms |
+| Download, no loss, BBR | 312.7 Mbit/s | 0.09% | 23 (0) | 4.2 / 75.2 ms |
+| Download, 0.2% loss, NewReno | 94.2 Mbit/s | 0.23% | 172 (0) | 1.5 / 21.1 ms |
+| Download, 0.2% loss, BBR | 338.9 Mbit/s | 0.27% | 449 (0) | 2.2 / 54.5 ms |
+| Download, 1% loss, NewReno | 43.9 Mbit/s | 1.03% | 341 (0) | 1.5 / 14.6 ms |
+| Download, 1% loss, BBR | 299.5 Mbit/s | 1.04% | 1,132 (1) | 1.5 / 46.0 ms |
+| Download, 2% reordered, NewReno | 300.3 Mbit/s | 0.03% | 94 (66) | 1.7 / 50.2 ms |
+| Download, 2% reordered, BBR | 310.5 Mbit/s | 0.03% | 78 (35) | 3.4 / 82.3 ms |
 
-No run had a retransmission timeout. With 1% random loss, throughput is what loss-based congestion control allows: the
-Mathis bound 1.22 · MSS / (RTT · √p) is 45 Mbit/s at the simulated 3 ms RTT. Reordering costs 10% to 12% of the
-lossless rate. RACK's reordering window grows only after the first D-SACK, so early reorderings start recoveries that
+No run had a retransmission timeout. With random loss, NewReno and CUBIC reach what loss-based congestion control
+allows: the Mathis bound 1.22 · MSS / (RTT · √p) is 45 Mbit/s at 1% loss and the simulated 3 ms RTT, and 2.2 times
+that at 0.2%. BBR keeps at least 94% of its lossless rate at both loss rates, because neither reaches its 2% threshold. A BBR
+recovery retransmits the lost segment and does not reduce the window, so its count of recoveries is the count of
+losses. With BBR the control flow's p99 under loss is the chip's pauses, as in the lossless runs, because the chip
+stays full. For NewReno, reordering costs 10% to 12% of the lossless rate. RACK's reordering window grows only after the first D-SACK, so early reorderings start recoveries that
 halve cwnd; the undo restores cwnd when every retransmission of a recovery is reported as a duplicate. The control flow's p99 under a lossless bulk flow is the
 queue the bulk flow builds plus the chip's pauses.
 
@@ -165,8 +186,75 @@ ACK per batch at the 64-frame queue; at 256 frames the two policies overlap. The
 costs pass time and a slot in the board's chip; the runs do not separate the two costs. The drops come from the
 congestion window growing past the path's capacity plus the queue, which loss-based congestion control does until it
 loses a segment. The access point releases frames in the chip's bursts whatever the sender does, so a burst from the
-sender lands in a queue that the bottleneck drains at its own pace. Removing the drops needs a controller that keeps
-no standing queue, such as a delay-based one; that is outside this stage.
+sender lands in a queue that the bottleneck drains at its own pace. The table is for a NewReno sender. A BBR sender
+keeps no standing queue and still loses as many segments here, 416 to 533 in 9 s over three seeds against 464 to 583:
+its window of two round trips keeps arriving during the access point's 12 to 49 ms pauses.
+
+## The bottleneck simulation compares the congestion controls
+
+`checks/net-tcp-bottleneck-sim.c` sends bulk data on one or more connections through one bottleneck: a queue of a fixed
+number of packets that drops arrivals when full and drains at a fixed bit rate, then random loss, then a propagation
+delay. Each connection has its own congestion control, the sender's application keeps every TX ring full, and every
+delivered byte is checked. The rate counts IPv4 packet bytes, so 1,448-byte segments carry at most 289.6 Mbit/s of data
+through a 300 Mbit/s bottleneck. Queue time is the time a packet spends in the queue, its own transmission included:
+0.04 ms for one packet at 300 Mbit/s. The figures below are for 300 Mbit/s and a 7 ms round trip.
+
+**Random loss of 0.2%**, a 256-packet queue, 20 s runs measured after 2 s, three seeds:
+
+| Sender | Goodput, 0.2% loss | Goodput, no loss | Queue time without loss, p50 / p99 |
+| --- | --- | --- | --- |
+| BBR | 256.5, 257.5, 260.1 Mbit/s | 282.3 Mbit/s | 0.08 / 6.0 ms |
+| CUBIC | 50.1, 50.4, 51.4 Mbit/s | 289.6 Mbit/s | 8.1 / 10.2 ms |
+
+BBR carries 89% of what the link can at 0.2% loss and 97% without loss. Its lossless shortfall is the 1% pacing
+margin, the phase of each cycle paced at 0.9, and ProbeRTT. [The design](designs/tcp-bbr.md#response-to-loss-and-to-a-queue)
+derives the further 9% under loss. CUBIC fills the queue to send at the full rate and holds a standing queue of 6 to
+10 ms; BBR's queue is empty at the median.
+
+**A shallow queue shared with a CUBIC flow.** Two flows, 60 s runs measured after 10 s, started together and 3 s
+apart; the mixed pairs ran in both orders, so each mixed row is four runs and each other row two:
+
+| Queue | Flows | Share of goodput | Total goodput | Dropped at the queue | Queue time p10 / p50 |
+| --- | --- | --- | --- | --- | --- |
+| 32 packets (1.28 ms) | BBR and CUBIC | BBR 46% to 48%, CUBIC 52% to 54% | 281 to 282 Mbit/s | 0.07% to 0.09% | 0.08 / 0.20 ms |
+| 32 packets | CUBIC and CUBIC | 50% each | 282 Mbit/s | 0.03% | 0.04 to 0.08 / 0.44 ms |
+| 32 packets | BBR and BBR | 49% to 51% | 285 Mbit/s | 0.15% to 0.17% | 0.08 to 0.12 / 0.36 to 0.64 ms |
+| 64 packets (2.56 ms) | BBR and CUBIC | BBR 53% to 54%, CUBIC 46% to 47% | 287 to 288 Mbit/s | 0.08% | 0.20 to 0.24 / 1.3 ms |
+| 64 packets | CUBIC and CUBIC | 49% to 51% | 289 Mbit/s | 0.02% | 0.16 to 0.24 / 1.5 ms |
+| 64 packets | BBR and BBR | 58% and 42%; 47% and 53% | 285 to 286 Mbit/s | 0.24% to 0.29% | 0.20 to 0.24 / 1.2 to 1.3 ms |
+
+BBR does not starve the CUBIC flow: CUBIC keeps 46% to 54%. The queue is no fuller with a BBR flow than with two
+CUBIC flows. A BBR flow beside a CUBIC flow causes three to four times the drops of a CUBIC pair, still under 0.1%,
+because each of its probes pushes the queue to overflow once; two BBR flows cause up to 0.29%. Two BBR flows in the
+64-packet queue stayed as far apart as 58% and 42% over the 50 s measured.
+
+**The bottleneck rate falls from 300 to 100 Mbit/s at 10 s**, 256-packet queue, one flow:
+
+| Period | BBR goodput | BBR queue time p50 | BBR drops | CUBIC goodput | CUBIC queue time p50 | CUBIC drops |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 to 10 s | 283.5 Mbit/s | 0.08 ms | 0 | 289.6 Mbit/s | 8.2 ms | 2 |
+| 10 to 11 s | 91.4 Mbit/s | 13.6 ms | 152 | 97.2 Mbit/s | 27.8 ms | 82 |
+| 11 to 14 s | 96.4 Mbit/s | 13.5 ms | 118 | 96.5 Mbit/s | 23.1 ms | 1 |
+| 14 to 20 s | 94.0 Mbit/s | 0.24 ms | 0 | 96.5 Mbit/s | 26.7 ms | 1 |
+
+The new rate carries at most 96.5 Mbit/s of data. BBR delivers at that rate from the first second, but its bandwidth
+filter remembers the old rate for two probing cycles, here 4 s. Until then its window, sized for the old rate, keeps
+13.6 ms of queue, and each return to the old estimate overflows the queue once: after ProbeRTT and at the next probe.
+After 4 s the queue is empty at the median. CUBIC keeps a standing queue of 23 to 28 ms for as long as the flow lasts.
+With a 32-packet queue BBR lost 7.9% of its segments in the first second after the fall and CUBIC 4.8%.
+
+**Host cost.** The same simulation times the sender's calls with `--cost`, on an Intel Core Ultra 7 270K Plus with
+clang 21 at `-O2`, one flow at 300 Mbit/s:
+
+| Sender | `stcp_input`, for each ACK | `stcp_output`, for each data segment sent |
+| --- | --- | --- |
+| BBR | 62 ns | 72 ns |
+| CUBIC | 72 ns | 88 ns |
+
+An ACK here acknowledges two segments. The `stcp_output` figure includes the copy and checksum of 1,448 bytes and the
+calls that return nothing because pacing or the window holds the data. BBR's model update is integer arithmetic with
+a few divisions for each ACK, and it costs no more than CUBIC here. Why CUBIC's calls take longer was not
+investigated. The board's cores have not been timed.
 
 ## Interoperation with Linux
 
@@ -181,29 +269,36 @@ partner, with no privilege and no user namespace:
   image inside it. `python3 tools/fetch-sources.py linux-guest-kernel` downloads the package and writes the kernel
   image to `~/.cache/sunstoneos/sources/linux-guest/extract/boot/`. The check refuses a kernel that differs from the
   pin.
+- Ubuntu builds Linux's BBR as a module outside the kernel image. The package `linux-modules-7.0.0-44-generic` of the
+  same version is pinned as `linux-guest-modules`, with the SHA-256 of `tcp_bbr.ko.zst` inside it, and
+  `python3 tools/fetch-sources.py linux-guest-modules` writes the module beside the kernel image. The check refuses a
+  module that differs from the pin, and the guest's init loads it.
 - The guest's initramfs holds the host's static BusyBox and `checks/net-tcp-linux-peer.c`, built static. The peer
-  serves four commands on port 5001 and prints the kernel's `TCP_INFO` for each connection.
+  serves five commands on port 5001, one of which changes the guest's congestion control, and prints the kernel's
+  `TCP_INFO` and congestion control for each connection.
 
 Each run is an upload, a download, a connection that Linux opens to this TCP, and 2,000 (300 when impaired) 64-byte
-echoes. It runs once on a clean link and once with 1% of frames dropped and 1% delayed by 1 to 3 ms in each direction.
-The check passes when every byte arrives intact at both ends, each connection closes in order, and Linux reports SACK,
-timestamps and window scaling negotiated on every connection. Two runs, with 16 MiB transfers (4 MiB for the
-connection Linux opens) on a host loopback with an RTT of about 0.1 to 0.4 ms, gave:
+echoes. There are four runs: a clean link and a link with 1% of frames dropped and 1% delayed by 1 to 3 ms in each
+direction, each with Linux's CUBIC and then with Linux's BBR, which is BBRv1. This TCP runs BBR in all four. The bridge
+waits for the stack's next deadline to the microsecond, as the network task does. The check passes when every byte
+arrives intact at both ends, each connection closes in order, Linux reports SACK, timestamps and window scaling
+negotiated on every connection, and Linux reports the congestion control each run selected. Two executions, with
+16 MiB transfers (4 MiB for the connection Linux opens) on a host loopback with an RTT of about 0.1 to 0.5 ms, gave,
+in Mbit/s:
 
-| Transfer | Clean link | Impaired link |
-| --- | --- | --- |
-| Upload to Linux | 2,239 and 1,294 Mbit/s | 2,097 and 2,040 Mbit/s; 241 and 225 retransmitted, 55 and 51 recoveries undone |
-| Download from Linux | 2,865 and 2,553 Mbit/s | 545 and 2,077 Mbit/s |
-| Linux connects to this TCP | 4,933 and 2,947 Mbit/s | 3,086 and 2,488 Mbit/s |
-| 64-byte echo round trip, p50 / p99 | 1.40 / 1.65 and 1.19 / 1.50 ms | 1.63 / 4.81 and 1.20 / 208 ms |
+| Transfer | Linux CUBIC, clean | Linux CUBIC, impaired | Linux BBR, clean | Linux BBR, impaired |
+| --- | --- | --- | --- | --- |
+| Upload to Linux | 2,476 and 2,472 | 2,623 and 3,046 | 3,414 and 1,621 | 2,572 and 3,138 |
+| Download from Linux | 2,801 and 2,941 | 2,325 and 3,249 | 4,054 and 3,736 | 2,116 and 1,462 |
+| Linux connects to this TCP | 3,130 and 3,287 | 3,393 and 3,970 | 3,128 and 4,550 | 2,482 and 3,834 |
+| 64-byte echo round trip, p50 / p99 | 1.27 / 1.60 and 1.43 / 2.00 ms | 1.60 / 204 and 1.85 / 205 ms | 1.14 / 1.62 and 1.72 / 2.03 ms | 1.37 / 4.05 and 1.78 / 4.92 ms |
 
 A transfer lasts tens of milliseconds, so a single 200 ms retransmission timeout on either side sets its rate, and the
-rates say little beyond completion. The clean upload had one timeout in each run and retransmitted 154 and 105
-segments. The loopback path drops runs of frames when the guest's receive queue or the UDP socket buffer overflows;
-Linux counted 393 out-of-order segments in the first run. On the impaired link, the echo connection had 3 and 5
-retransmission timeouts in 300 messages. A lost message with nothing after it waits for the timeout, because RFC 8985
-adds the 200 ms delayed-ACK allowance to the loss probe when one segment is in flight, which makes the probe no
-earlier than the timeout.
+rates say little beyond completion. The uploads had at most one timeout each and retransmitted 230 to 552 segments on
+the clean link: the loopback path drops runs of frames when the guest's receive queue or the UDP socket buffer
+overflows. On the impaired link, the echo connection had 1 to 7 retransmission timeouts in 300 messages. A lost
+message with nothing after it waits for the timeout, because RFC 8985 adds the 200 ms delayed-ACK allowance to the
+loss probe when one segment is in flight, which makes the probe no earlier than the timeout.
 
 The runs show that this TCP and Linux's agree on the wire. They complete the handshake in both directions and
 negotiate every option. Each side recovers the other's losses with SACK, and both close cleanly. The runs do not show
@@ -213,12 +308,22 @@ rates on the board: the loopback has neither the chip's bursts nor its pauses.
 
 ```
 python3 checks/net-tcp.py --output DIR
+python3 tools/fetch-sources.py linux-guest-kernel linux-guest-modules
 python3 checks/net-tcp-linux.py --kernel ~/.cache/sunstoneos/sources/linux-guest/extract/boot/vmlinuz-7.0.0-44-generic --output DIR
 ```
 
-`net-tcp.py` builds the scripted tests and a short simulation with AddressSanitizer and UndefinedBehaviorSanitizer,
-then runs the simulation scenarios above at `-O2` and asserts that every byte was delivered intact and that the
-lossless upload keeps the chip fed. `net-tcp-linux.py` uses KVM when `/dev/kvm` is writable and takes about 10 s.
+`net-tcp.py` builds the scripted tests and short runs of both simulations with AddressSanitizer and
+UndefinedBehaviorSanitizer. It then runs the two-endpoint scenarios above at `-O2` and asserts that every byte was
+delivered intact and that the lossless uploads keep the chip fed. Last it runs the bottleneck simulation and asserts
+three results at 300 Mbit/s and 7 ms:
+
+- with 0.2% random loss, BBR carries at least 75% of what the link can and at least three times what CUBIC does;
+- beside a BBR flow in a 32-packet queue, a CUBIC flow keeps at least 35% of the goodput, and the 10th percentile of
+  queue time is at most a quarter of the full queue's;
+- after the rate falls to a third, BBR carries at least 90% of the new rate, and from 4 s after the fall its median
+  queue time is at most a tenth of the full queue's.
+
+`net-tcp-linux.py` uses KVM when `/dev/kvm` is writable and takes about 20 s.
 
 ## Remaining
 
@@ -227,3 +332,19 @@ The network task that carries this TCP, with lwIP, UDP, the shared-ring sockets 
 
 - ICMP: path MTU discovery and the RFC 5927 checks on ICMP errors.
 - Undo of a spurious retransmission timeout (F-RTO, RFC 5682) and SYN cookies.
+
+Open for BBR:
+
+- **The board.** BBR has run only in the host simulations and against Linux on a loopback. The 300 Mbit/s cases stand
+  for the site's path; no board run has measured BBR's rate, its pacing wakes or its cost on core 0.
+- **A queue that pauses.** The access point's queue stops for 12 to 49 ms at a time, and a sender's window keeps
+  arriving meanwhile. In the two-endpoint simulation a BBR sender loses as many segments there as NewReno. In
+  [the network task's](network-task.md) simulation, whose access point model differs, a BBR sender on the wired side
+  lost 445 to 521 segments in 10 s where NewReno lost 83 to 199, at 307 to 310 Mbit/s against 306 to 318. That
+  simulation's wired peer therefore stays on NewReno, so that its SACK counts measure the driver's reordering. The
+  board's own uploads do not meet this case, because its chip holds the sender back instead of dropping.
+- **Rate after a fall.** For two probing cycles after the bottleneck rate falls, BBR's window keeps a queue sized for
+  the old rate. The draft's filter length sets this.
+- **The timestamp RTT sample.** A retransmitted segment's RTT comes from the timestamp echo in whole milliseconds, and
+  an echo of the current millisecond gives RACK's minimum RTT a sample of 1 µs. BBR does not use these samples; the
+  delivery-rate sampler's plausibility test does, and is weaker after one.

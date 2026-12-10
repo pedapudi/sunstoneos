@@ -255,9 +255,37 @@ static size_t send_syn(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t 
     struct out o = {.seq = c->iss, .flags = TH_SYN | (c->state == STCP_SYN_RECEIVED ? TH_ACK : 0), .syn = true};
     size_t n = emit(c, buf, room, &o, now);
     if (retransmission)
-        seg_mark_lost(c, g); /* So the retransmission is counted in flight once, as any other. */
+        seg_mark_lost(c, g, now); /* So the retransmission is counted in flight once, as any other. */
     loss_on_send(c, g, retransmission, now);
     return n;
+}
+
+/* Pacing (docs/designs/tcp-bbr.md; draft-ietf-ccwg-bbr-05 5.6.2). pace_next_ns is the earliest departure time of the
+ * next data segment; each data segment sent moves it on by its length over the pacing rate. Nanoseconds, because a
+ * full segment at 1 Gbit/s takes 11.6 us. */
+
+static uint64_t pace_ns(const struct stcp_conn *c, uint32_t bytes) { return (uint64_t)bytes * 1000000000u / c->pace_rate; }
+
+static bool pace_blocked(const struct stcp_conn *c, uint64_t now) { return c->pace_rate && now * 1000u < c->pace_next_ns; }
+
+/* A data segment of n bytes departs now. A sender pulled later than its departure time catches up by at most one
+ * quantum, so its long-run rate stays the pacing rate whenever it is pulled. */
+static void pace_charge(struct stcp_conn *c, uint32_t n, uint64_t now)
+{
+    uint64_t now_ns = now * 1000u, credit = pace_ns(c, pace_quantum(c) - c->smss);
+    if (c->pace_next_ns + credit < now_ns)
+        c->pace_next_ns = now_ns - credit;
+    c->pace_next_ns += pace_ns(c, n);
+}
+
+/* Pacing holds data back: set the deadline at which a whole quantum may depart. Waking for each segment would cost
+ * a pass of the network task every 39 us at 300 Mbit/s; a quantum is at least 1 ms. ACKs that arrive sooner pull
+ * what the credit allows by then. The deadline is later than now, so a caller never spins on it. */
+static void pace_wait(struct stcp_conn *c, uint64_t now)
+{
+    uint64_t at = (c->pace_next_ns + pace_ns(c, pace_quantum(c) - c->smss) + 999u) / 1000u;
+    c->pace_at = at > now ? at : now + 1;
+    c->stats.pacing_waits++;
 }
 
 static size_t send_record(struct stcp_conn *c, uint8_t *buf, size_t room, struct seg *g, bool retransmission,
@@ -272,6 +300,8 @@ static size_t send_record(struct stcp_conn *c, uint8_t *buf, size_t room, struct
     size_t n = emit(c, buf, room, &o, now);
     loss_on_send(c, g, retransmission, now);
     c->stats.bytes_sent += o.datalen;
+    if (c->pace_rate && o.datalen)
+        pace_charge(c, o.datalen, now);
     return n;
 }
 
@@ -343,6 +373,9 @@ size_t stcp_conn_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t
     if (payload > room - TCP_HEADER - (c->ts_ok ? TS_OPTION_SPACE : 0))
         payload = (uint32_t)(room - TCP_HEADER - (c->ts_ok ? TS_OPTION_SPACE : 0));
     uint32_t wnd_end = c->snd_una + c->snd_wnd;
+    /* Data segments wait for their pacing departure time; everything else below goes at once. */
+    bool paced_out = pace_blocked(c, now), pace_waiting = false;
+    c->pace_at = 0;
 
     /* 1. Retransmit the first lost segment while the window allows (RFC 6675 NextSeg (1), 5 (C)). As Linux, a segment
      * that starts beyond a shrunken peer window waits, unless it is the first unacknowledged one
@@ -351,10 +384,14 @@ size_t stcp_conn_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t
     if (g && (SEQ_LT(g->seq, wnd_end) || g->seq == c->snd_una)) {
         uint32_t pipe = loss_pipe(c);
         if (pipe + g->len <= c->cwnd || pipe == 0 || c->rtx_head_now) {
-            c->rtx_head_now = false;
-            return send_record(c, buf, room, g, true, now);
+            if (!paced_out) {
+                c->rtx_head_now = false;
+                return send_record(c, buf, room, g, true, now);
+            }
+            pace_waiting = true;
+        } else {
+            c->cwnd_limited = true;
         }
-        c->cwnd_limited = true;
     }
 
     /* 2. A loss probe (RFC 8985 7.3): new data if the peer's window allows, else the last segment again. */
@@ -386,12 +423,23 @@ size_t stcp_conn_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t
         }
     }
 
+    /* The sender is application-limited when it could send a full segment and has none (draft-ietf-ccwg-bbr-05
+     * 4.1.2.4): delivery-rate samples of what is now in flight then say what the application offered, not what the
+     * path can carry. A sender held by the peer's window or by the device is limited by the path. */
+    if (synced && avail < payload && !paced_out && !pace_waiting && c->lost_bytes == c->rtx_bytes &&
+        c->state >= STCP_ESTABLISHED && loss_pipe(c) < c->cwnd)
+        rate_app_limited(c);
+
     /* 3. New data, and the FIN after it. */
     bool fin_pending = c->fin_queued && c->snd_nxt == data_end && synced &&
                        (c->state == STCP_ESTABLISHED || c->state == STCP_CLOSE_WAIT);
     if ((avail || fin_pending) && seg_room(c)) {
-        /* RFC 5681 4.1: after an idle period longer than the RTO, restart from the initial window. */
-        if (c->snd_una == c->snd_nxt && c->last_send_us && now - c->last_send_us > c->rto_us) {
+        if (c->cc == STCP_CC_BBR) {
+            /* BBR keeps its window over an idle period and restarts at the estimated bandwidth. */
+            if (c->snd_una == c->snd_nxt && c->app_limited)
+                bbr_on_idle_restart(c, now);
+        } else if (c->snd_una == c->snd_nxt && c->last_send_us && now - c->last_send_us > c->rto_us) {
+            /* RFC 5681 4.1: after an idle period longer than the RTO, restart from the initial window. */
             uint32_t iw = c->stack->p.initial_window * c->smss;
             if (c->cwnd > iw)
                 c->cwnd = iw;
@@ -410,8 +458,10 @@ size_t stcp_conn_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t
                               (c->max_snd_wnd && n >= c->max_snd_wnd / 2));
         if (n == 0 && fin_pending && wnd_room >= 1 && (cw_room > 0 || pipe == 0))
             return send_new(c, buf, room, 0, true, now);
-        if (send)
+        if (send && !paced_out)
             return send_new(c, buf, room, n, fin, now);
+        if (send)
+            pace_waiting = true;
         uint32_t want = avail < payload ? avail : payload;
         if (cw_room < want && cw_room <= wnd_room)
             c->cwnd_limited = true;
@@ -421,6 +471,9 @@ size_t stcp_conn_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t
             c->rtx_at = now + c->rto_us;
         }
     }
+
+    if (pace_waiting)
+        pace_wait(c, now);
 
     /* 4. A window or keepalive probe: an ACK one below SND.UNA, which the peer must answer (RFC 9293 3.8.4); Linux
      * probes a zero window the same way (linux:net/ipv4/tcp_output.c:4599). */

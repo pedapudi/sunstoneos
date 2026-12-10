@@ -22,6 +22,8 @@ static unsigned failures;
         } \
     } while (0)
 
+#define SEQ_AFTER(a, b) ((int32_t)((uint32_t)(a) - (uint32_t)(b)) > 0)
+
 static void dump(void);
 static uint64_t now;
 static struct stcp_stack *S;
@@ -657,7 +659,6 @@ static void test_rtt_and_rto(void)
     fresh();
     struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 16, 1 << 16);
     CHECK(c, "established");
-    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     /* RFC 6298 (2.2): the SYN's round trip (10 ms) is the first sample: SRTT = R, RTTVAR = R / 2, and the RTO is
@@ -680,7 +681,6 @@ static void test_rtt_and_rto(void)
     /* No SACK: no loss probe, so the RTO fires. */
     fresh();
     c = establish(false, true, 7, 1460, 1 << 16, 1 << 16);
-    stcp_set_cc(c, STCP_CC_NEWRENO);
     fill(c, 3 * i.mss);
     drain();
     first = out[0].seq;
@@ -702,7 +702,6 @@ static void test_sack_recovery(void)
     fresh();
     struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 20, 1 << 16);
     CHECK(c, "established");
-    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     uint32_t mss = i.mss;
@@ -857,7 +856,6 @@ static void test_newreno(void)
     fresh();
     struct stcp_conn *c = establish(false, true, 7, 1460, 1 << 20, 1 << 16);
     CHECK(c, "established");
-    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     uint32_t mss = i.mss;
@@ -1132,7 +1130,6 @@ static void test_reduction_with_open_hole(void)
     fresh();
     struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 22, 1 << 16);
     CHECK(c, "established");
-    stcp_set_cc(c, STCP_CC_NEWRENO); /* RFC 5681 and RFC 6675's halving; CUBIC is the stack's default. */
     struct stcp_info i;
     stcp_info(c, &i);
     uint32_t mss = i.mss;
@@ -1194,6 +1191,125 @@ static void test_backlog(void)
     printf("PASS listen backlog\n");
 }
 
+/* BBR (docs/designs/tcp-bbr.md): the pacing deadline, delivery-rate samples from cumulative and selective ACKs, the
+ * application-limited mark, and a loss that does not reduce the window. */
+static void test_bbr(void)
+{
+    params.cc = STCP_CC_BBR;
+    fresh();
+    struct stcp_conn *c = establish(true, true, 7, 1460, 1 << 22, 1 << 16);
+    params.cc = STCP_CC_NEWRENO;
+    CHECK(c, "established");
+    struct stcp_info i;
+    stcp_info(c, &i);
+    uint32_t mss = i.mss, iw = 10 * mss;
+    /* The handshake took 10 ms, so the first pacing rate is 2.77 initial windows per 10 ms. */
+    uint64_t rate = i.pacing_rate;
+    CHECK(rate == (uint64_t)iw * 100 * 277 / 100, "initial pacing rate %" PRIu64, rate);
+    CHECK(i.bbr_state == STCP_BBR_STARTUP && i.bbr_min_rtt_us == 10000, "state %u min_rtt %u", i.bbr_state,
+          i.bbr_min_rtt_us);
+    uint32_t quantum = rate / 1000 > 2 * mss ? (uint32_t)(rate / 1000) : 2 * mss;
+    fill(c, 60 * mss);
+    uint32_t una = P.ack, sent = 0;
+    uint64_t t0 = now;
+    unsigned wakes = 0;
+    for (;;) {
+        drain();
+        sent += count_data() * mss;
+        /* The sender is never ahead of its rate by more than a quantum. */
+        CHECK(sent <= rate * (now - t0) / 1000000 + quantum, "%u bytes in %" PRIu64 " us", sent, now - t0);
+        if (sent >= iw)
+            break;
+        /* Pacing stopped it: the connection is off the pending list, and its deadline, which stcp_timers returns as
+         * the caller's next wake, is at most a quantum away. Running the timers at the deadline makes it pending. */
+        CHECK(count_data() >= 1 && stcp_pending(S) == NULL, "%u segments, pending %p", count_data(),
+              (void *)stcp_pending(S));
+        uint64_t d = stcp_timers(S, now);
+        CHECK(d == stcp_deadline(c) && d > now && d - now <= 1000000ull * quantum / rate + 1, "deadline in %" PRIu64 " us",
+              d - now);
+        now = d;
+        stcp_timers(S, now);
+        CHECK(stcp_pending(S) == c, "pending at the pacing deadline");
+        wakes++;
+    }
+    /* The initial window went out at the pacing rate, less the first quantum, which needs no wait. */
+    uint64_t paced = 1000000ull * (iw - quantum) / rate;
+    CHECK(now - t0 >= paced && now - t0 <= 1000000ull * iw / rate, "initial window in %" PRIu64 " us, %u wakes", now - t0,
+          wakes);
+    /* The window, not pacing, holds the rest: the next deadline is the loss probe's, two smoothed RTTs away. */
+    CHECK(stcp_timers(S, now) >= now + 10000, "deadline in %" PRIu64 " us", stcp_timers(S, now) - now);
+
+    /* A cumulative ACK of five segments, 10 ms after the first was sent: five segments were delivered in the 10 ms
+     * since the flight started (draft-ietf-ccwg-bbr-05 4.1.2.3). */
+    stcp_info(c, &i);
+    uint64_t delivered0 = i.bytes_delivered;
+    now = t0 + 10000;
+    pack(una + 5 * mss, 0, NULL);
+    stcp_info(c, &i);
+    CHECK(i.bytes_delivered == delivered0 + 5 * mss, "delivered %" PRIu64, i.bytes_delivered - delivered0);
+    CHECK(i.delivery_rate == 5ull * mss * 1000000 / 10000, "delivery rate %" PRIu64, i.delivery_rate);
+    CHECK(!i.app_limited, "data is waiting, so the sender is not application-limited");
+    /* The rest of the flight 2 ms later: ten segments in 12 ms. No segment was sent in between. */
+    now += 2000;
+    pack(una + 10 * mss, 0, NULL);
+    stcp_info(c, &i);
+    CHECK(i.delivery_rate == 10ull * mss * 1000000 / 12000, "delivery rate %" PRIu64, i.delivery_rate);
+    CHECK(i.bbr_max_bw == 10ull * mss * 1000000 / 12000, "max bandwidth %" PRIu64, i.bbr_max_bw);
+    una += 10 * mss;
+
+    /* Let the next flight out, through as many pacing deadlines as it takes. */
+    unsigned flight = 0;
+    for (int k = 0; k < 40; k++) {
+        drain();
+        flight += count_data();
+        uint64_t d = stcp_timers(S, now);
+        if (stcp_deadline(c) != d || d > now + 2000)
+            break;
+        now = d;
+        stcp_timers(S, now);
+    }
+    CHECK(flight >= 8, "second flight of %u segments", flight);
+    /* A SACK of three segments beyond the first delivers three, and marks the first lost. BBR saves its state and
+     * does not reduce the window (5.6.4.4). The cumulative ACK that follows delivers only the segment not yet
+     * counted. */
+    stcp_info(c, &i);
+    delivered0 = i.bytes_delivered;
+    uint32_t cwnd0 = i.cwnd;
+    now += 10000;
+    uint32_t b[1][2] = {{una + mss, una + 4 * mss}};
+    pack(una, 1, (const uint32_t(*)[2])b);
+    stcp_info(c, &i);
+    CHECK(i.bytes_delivered == delivered0 + 3 * mss, "delivered by SACK %" PRIu64, i.bytes_delivered - delivered0);
+    CHECK(i.fast_recoveries == 1 && i.bytes_lost == mss, "recoveries %" PRIu64 ", lost %" PRIu64, i.fast_recoveries,
+          i.bytes_lost);
+    CHECK(i.cwnd >= cwnd0, "cwnd %u after a loss, %u before", i.cwnd, cwnd0);
+    drain();
+    CHECK(count_data() >= 1 && out[0].seq == una, "the lost segment is retransmitted first");
+    stcp_info(c, &i);
+    CHECK(i.retransmits == 1, "retransmits %" PRIu64, i.retransmits);
+    now += 10000;
+    pack(una + 4 * mss, 0, NULL);
+    stcp_info(c, &i);
+    CHECK(i.bytes_delivered == delivered0 + 4 * mss, "delivered %" PRIu64, i.bytes_delivered - delivered0);
+
+    /* Acknowledge everything until the ring is empty: a sender with nothing to send is application-limited. */
+    for (int k = 0; k < 2000 && stcp_tx_used(c); k++) {
+        drain();
+        for (unsigned j = 0; j < nout; j++)
+            if (out[j].len && SEQ_AFTER(out[j].seq + out[j].len, una))
+                una = out[j].seq + out[j].len;
+        now += 1000;
+        stcp_timers(S, now);
+        if (k % 5 == 4)
+            pack(una, 0, NULL);
+    }
+    drain();
+    stcp_info(c, &i);
+    CHECK(stcp_tx_used(c) == 0 && i.app_limited, "ring %zu bytes, app-limited %d", stcp_tx_used(c), i.app_limited);
+    CHECK(i.rto_events == 0, "timeouts %" PRIu64, i.rto_events);
+    printf("PASS BBR pacing deadline, delivery-rate samples, loss without reduction (draft-ietf-ccwg-bbr-05 4.1, 5.6)\n");
+}
+
 /* The deadline heap: stcp_timers returns the earliest deadline of many connections, and runs only the expired ones. */
 static void test_deadline_heap(void)
 {
@@ -1226,6 +1342,8 @@ static void test_deadline_heap(void)
 int main(void)
 {
     stcp_params_default(&params);
+    /* The tests below check the window arithmetic of NewReno and CUBIC; the BBR tests select BBR themselves. */
+    params.cc = STCP_CC_NEWRENO;
     test_active_open();
     test_passive_open();
     test_closed_port();
@@ -1250,6 +1368,7 @@ int main(void)
     test_slow_start_and_idle();
     test_cubic();
     test_reduction_with_open_hole();
+    test_bbr();
     test_checksum_copy();
     test_backlog();
     test_deadline_heap();

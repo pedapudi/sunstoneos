@@ -9,7 +9,7 @@ void stcp_params_default(struct stcp_params *p)
         .rto_min_us = 200000, .rto_max_us = 60000000, .rto_initial_us = 1000000, .delack_us = 40000,
         .tlp_max_ack_delay_us = 200000, .time_wait_us = 60000000, .syn_timeout_us = 180000000,
         .data_timeout_us = 100000000, .keepalive_idle_us = 7200000000u, .keepalive_interval_us = 75000000,
-        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_CUBIC, .reset_ring = 128,
+        .keepalive_probes = 9, .initial_window = 10, .cc = STCP_CC_BBR, .reset_ring = 128,
     };
 }
 
@@ -399,7 +399,7 @@ void stcp_close_with(struct stcp_conn *c, enum stcp_error error)
     if (c->error == STCP_OK)
         c->error = error;
     c->state = STCP_CLOSED;
-    c->rtx_at = c->delack_at = c->keepalive_at = 0;
+    c->rtx_at = c->delack_at = c->keepalive_at = c->pace_at = 0;
     c->rtx_kind = RTX_NONE;
     stcp_deadline_sync(c);
     table_remove(c->stack, c);
@@ -423,7 +423,7 @@ void stcp_enter_time_wait(struct stcp_conn *c, uint64_t now)
     c->state = STCP_TIME_WAIT;
     c->rtx_kind = RTX_TIME_WAIT;
     c->rtx_at = now + c->stack->p.time_wait_us;
-    c->keepalive_at = 0;
+    c->keepalive_at = c->pace_at = 0;
     stcp_deadline_sync(c);
     stcp_notify(c, STCP_EV_CLOSED);
 }
@@ -506,7 +506,13 @@ void stcp_listener_close(struct stcp_listener *l)
     stcp_free(s, l, sizeof *l);
 }
 
-void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc) { c->cc = cc; }
+void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc)
+{
+    c->cc = cc;
+    /* An accepted connection has finished its handshake: set the new algorithm's state up again. */
+    if (c->state >= STCP_ESTABLISHED)
+        cc_init(c, c->last_recv_us);
+}
 
 void stcp_shutdown(struct stcp_conn *c)
 {
@@ -682,6 +688,8 @@ uint64_t stcp_deadline(const struct stcp_conn *c)
         d = c->delack_at;
     if (c->keepalive_at && c->keepalive_at < d)
         d = c->keepalive_at;
+    if (c->pace_at && c->pace_at < d)
+        d = c->pace_at;
     return d;
 }
 
@@ -709,6 +717,11 @@ static void keepalive_timer(struct stcp_conn *c, uint64_t now)
 
 static void conn_timers(struct stcp_conn *c, uint64_t now)
 {
+    /* The pacing deadline: a quantum may depart, so the connection has something to send again. */
+    if (c->pace_at && now >= c->pace_at) {
+        c->pace_at = 0;
+        stcp_mark_pending(c);
+    }
     if (c->delack_at && now >= c->delack_at) {
         c->delack_at = 0;
         if (c->ack_delayed) {
@@ -916,4 +929,10 @@ void stcp_info(const struct stcp_conn *c, struct stcp_info *o)
     o->timestamps = c->ts_ok;
     o->reordering_seen = c->rack_reordering_seen;
     o->reo_wnd_mult = c->reo_wnd_mult;
+    o->bytes_delivered = c->delivered;
+    o->bytes_lost = c->lost_total;
+    o->delivery_rate = c->delivery_rate;
+    o->app_limited = c->app_limited != 0;
+    o->pacing_rate = c->pace_rate;
+    bbr_info(c, o);
 }

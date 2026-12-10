@@ -1,11 +1,11 @@
-/* Congestion control: NewReno (RFC 5681, RFC 6582) and CUBIC (RFC 9438) behind one interface. Windows are in bytes.
- * Loss recovery itself (which segment to send, and when) is RFC 6675's and RACK-TLP's, in tcp_loss.c; these functions
- * only set cwnd and ssthresh. */
+/* Congestion control: NewReno (RFC 5681, RFC 6582) and CUBIC (RFC 9438) behind one interface, which also dispatches
+ * to BBR (tcp_bbr.c). Windows are in bytes. Loss recovery itself (which segment to send, and when) is RFC 6675's and
+ * RACK-TLP's, in tcp_loss.c; these functions only set cwnd and ssthresh. */
 #include "tcp_internal.h"
 
 uint32_t cc_flight_size(const struct stcp_conn *c) { return c->snd_nxt - c->snd_una; }
 
-void cc_init(struct stcp_conn *c)
+void cc_init(struct stcp_conn *c, uint64_t now)
 {
     /* RFC 6928: IW = min(10 * MSS, max(2 * MSS, 14600)), with the segment count a stack parameter. */
     uint32_t smss = c->smss, iw = c->stack->p.initial_window * smss, cap = 2 * smss > 14600 ? 2 * smss : 14600;
@@ -15,6 +15,12 @@ void cc_init(struct stcp_conn *c)
     c->ssthresh = UINT32_MAX; /* RFC 5681 3.1: arbitrarily high. */
     c->ca_acked = 0;
     c->cubic = (struct cubic){0};
+    /* Only BBR paces; the others send as the window opens. */
+    c->bbr = (struct bbr){0};
+    c->pace_rate = 0;
+    c->pace_at = 0;
+    if (c->cc == STCP_CC_BBR)
+        bbr_init(c, now);
 }
 
 static uint64_t cube_root(uint64_t x)
@@ -154,6 +160,10 @@ static void cubic_reduce(struct stcp_conn *c)
 void cc_on_loss(struct stcp_conn *c, uint64_t now)
 {
     (void)now;
+    if (c->cc == STCP_CC_BBR) {
+        bbr_on_recovery(c);
+        return;
+    }
     if (c->cc == STCP_CC_CUBIC)
         cubic_reduce(c);
     /* RFC 5681 (4) and RFC 6675 5 step (4.2): ssthresh = cwnd = max(FlightSize / 2, 2 SMSS); CUBIC uses beta 0.7
@@ -165,6 +175,10 @@ void cc_on_loss(struct stcp_conn *c, uint64_t now)
 
 void cc_on_rto(struct stcp_conn *c)
 {
+    if (c->cc == STCP_CC_BBR) {
+        bbr_on_rto(c);
+        return;
+    }
     if (c->cc == STCP_CC_CUBIC) {
         cubic_reduce(c);
         c->cubic.w_max = 0; /* RFC 9438 4.8: K = 0 and W_max = cwnd at the start of the next stage. */

@@ -374,7 +374,7 @@ int main(int argc, char **argv)
 
     struct stcp_params p;
     stcp_params_default(&p);
-    p.cc = !strcmp(cc, "cubic") ? STCP_CC_CUBIC : STCP_CC_NEWRENO;
+    p.cc = !strcmp(cc, "cubic") ? STCP_CC_CUBIC : !strcmp(cc, "bbr") ? STCP_CC_BBR : STCP_CC_NEWRENO;
     struct stcp_env env = {.alloc = xalloc, .release = xfree, .event = accept_events};
     memcpy(env.secret, "simulation-key!!", 16);
     A = (struct ep){.name = "A", .addr = 0x0a000002, .out = &up};

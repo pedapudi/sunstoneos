@@ -2957,5 +2957,19 @@
         "sha256": "25cc1d3b4f9c91958a6f35ae3ddf05f640990c08c489f3eea7f661061ef59719"
       }
     }
+  },
+  "linux-guest-modules": {
+    "version": "7.0.0-44.44",
+    "url": "https://launchpad.net/ubuntu/+archive/primary/+files/linux-modules-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+    "archive": "linux-guest/linux-modules-7.0.0-44-generic_7.0.0-44.44_amd64.deb",
+    "sha256": "f337c0089e5cf7dcb9bc8bd5fd42bafac09a24cfdf24b6b3edebe0fd82714df2",
+    "license": "GPL-2.0",
+    "extract": "linux-guest/extract",
+    "artifacts": {
+      "tcp_bbr": {
+        "path": "usr/lib/modules/7.0.0-44-generic/kernel/net/ipv4/tcp_bbr.ko.zst",
+        "sha256": "888b19055ad152c96b9c56a1621b0849e0538a38a3d8192bb92cb7e5e57eadd2"
+      }
+    }
   }
 }

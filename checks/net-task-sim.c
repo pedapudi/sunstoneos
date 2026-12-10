@@ -863,7 +863,14 @@ int main(int argc, char **argv)
     /* The vendor's window and timeout (vendor:aicwf_txrxif.h:191-193). */
     reorder_init(&ro, 50000, MAXF, deliver, NULL, xalloc, xfree);
     struct stcp_env penv = {.alloc = xalloc, .release = xfree, .secret = {9, 9, 9}};
-    peer = stcp_stack_create(&penv, NULL);
+    /* The peer stands for a wired host with a loss-based congestion control, as the Linux hosts the board was
+     * measured against. The download's count of SACKs for each resent frame is compared across runs, and a BBR sender
+     * adds SACKs of its own: it loses three to five times the segments at the access point's queue that NewReno does
+     * (docs/network-tcp.md). */
+    struct stcp_params pparams;
+    stcp_params_default(&pparams);
+    pparams.cc = STCP_CC_NEWRENO;
+    peer = stcp_stack_create(&penv, &pparams);
     struct stcp_open lo = {.local_addr = PEER_ADDR, .local_port = BULK_PORT, .tx_size = 4 << 20, .rx_size = 4 << 20,
                            .mtu = 1500};
     if (!opt_download)

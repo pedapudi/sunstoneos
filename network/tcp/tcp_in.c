@@ -85,10 +85,9 @@ static void ack_now(struct stcp_conn *c)
 
 static void set_established(struct stcp_conn *c, uint64_t now)
 {
-    (void)now;
     c->state = STCP_ESTABLISHED;
     c->rtx_first_us = 0;
-    cc_init(c);
+    cc_init(c, now);
     if (c->keepalive)
         c->keepalive_at = now + c->stack->p.keepalive_idle_us;
     void stcp_listener_queue(struct stcp_conn *c);

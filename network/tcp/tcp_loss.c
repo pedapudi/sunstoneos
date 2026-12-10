@@ -15,7 +15,7 @@ uint32_t loss_pipe(const struct stcp_conn *c)
     return pipe > dup ? pipe - dup : 0;
 }
 
-void seg_mark_lost(struct stcp_conn *c, struct seg *g)
+void seg_mark_lost(struct stcp_conn *c, struct seg *g, uint64_t now)
 {
     if (g->flags & SEG_SACKED)
         return;
@@ -26,6 +26,9 @@ void seg_mark_lost(struct stcp_conn *c, struct seg *g)
     if (!(g->flags & SEG_LOST)) {
         g->flags |= SEG_LOST;
         c->lost_bytes += g->len;
+        c->lost_total += g->len;
+        if (c->cc == STCP_CC_BBR)
+            bbr_on_lost(c, g, now);
     }
 }
 
@@ -155,7 +158,7 @@ static bool rack_detect_loss(struct stcp_conn *c, uint32_t reo_wnd, uint64_t now
             continue; /* Already waiting for its retransmission. */
         int64_t remaining = (int64_t)(g->xmit_us + c->rack_rtt_us + reo_wnd) - (int64_t)now;
         if (remaining <= 0) {
-            seg_mark_lost(c, g);
+            seg_mark_lost(c, g, now);
             lost = true;
         } else if ((uint64_t)remaining > timeout) {
             timeout = (uint64_t)remaining;
@@ -254,6 +257,7 @@ void loss_on_send(struct stcp_conn *c, struct seg *g, bool retransmission, uint6
             c->rtx_first_us = now;
     }
     c->stats.segs_out++;
+    rate_on_send(c, g, now);
     /* RFC 6298 5.1: start the RTO if it is not running. */
     if (c->rtx_kind == RTX_NONE || c->rtx_kind == RTX_PERSIST) {
         c->rto_base_us = now;
@@ -274,6 +278,8 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
     bool dsack = false, sacked_new = false;
     struct sack_block b[4];
     unsigned n = 0;
+    struct rate_sample rs;
+    rate_begin(c, &rs);
 
     /* RFC 2883 4: a first block below the cumulative ACK, or inside the second block, reports a duplicate. */
     for (unsigned i = 0; i < nblocks; i++) {
@@ -296,6 +302,8 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
                         c->cwnd = c->undo_cwnd;
                     if (c->undo_ssthresh > c->ssthresh)
                         c->ssthresh = c->undo_ssthresh;
+                    if (c->cc == STCP_CC_BBR)
+                        bbr_on_undo(c);
                     c->stats.undone++;
                 }
             }
@@ -324,8 +332,10 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
     while (c->seg_count) {
         struct seg *g = seg_at(c, 0);
         if (SEQ_LEQ(seg_end(g), ack)) {
-            if (!(g->flags & SEG_SACKED))
+            if (!(g->flags & SEG_SACKED)) {
                 rack_deliver(c, g, now);
+                rate_deliver(c, g, &rs, now);
+            }
             newest_xmit = g->xmit_us;
             newest_clean = !(g->flags & SEG_EVER_RTX);
             seg_unaccount(c, g);
@@ -337,6 +347,10 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
         if (SEQ_GT(ack, g->seq)) {
             /* A partial acknowledgement of one segment: the rest stays as a shorter record. */
             uint32_t d = ack - g->seq;
+            if (!(g->flags & SEG_SACKED)) {
+                c->delivered += d;
+                c->delivered_us = now;
+            }
             seg_unaccount(c, g);
             if (g->flags & SEG_SYN) {
                 g->flags &= (uint8_t)~SEG_SYN;
@@ -382,6 +396,7 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
             if (SEQ_LT(g->seq, b[k].start) || (g->flags & SEG_SACKED))
                 continue;
             rack_deliver(c, g, now);
+            rate_deliver(c, g, &rs, now);
             seg_unaccount(c, g);
             g->flags = (uint8_t)((g->flags & (SEG_SYN | SEG_FIN | SEG_EVER_RTX)) | SEG_SACKED);
             c->sacked_bytes += g->len;
@@ -395,6 +410,8 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
         exiting = true;
         c->in_recovery = c->in_rto_recovery = false;
         c->reno_dupacks = 0;
+        if (c->cc == STCP_CC_BBR)
+            bbr_on_recovery_exit(c);
     }
 
     if (c->sack_ok) {
@@ -407,12 +424,12 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
             c->reno_dupacks++;
         if (c->reno_dupacks == DUPTHRESH && !c->in_recovery && !c->in_rto_recovery &&
             SEQ_GEQ(c->snd_una, c->recovery_point)) {
-            seg_mark_lost(c, seg_at(c, 0));
+            seg_mark_lost(c, seg_at(c, 0), now);
             enter_recovery(c, now);
         }
     } else if (acked && c->in_recovery && c->seg_count) {
         /* RFC 6582 3.2 step 5: a partial ACK retransmits the next unacknowledged segment, at once. */
-        seg_mark_lost(c, seg_at(c, 0));
+        seg_mark_lost(c, seg_at(c, 0), now);
         c->rtx_head_now = true;
     }
 
@@ -430,8 +447,15 @@ void loss_on_ack(struct stcp_conn *c, uint32_t ack, const struct sack_block *blo
         }
     }
 
-    if (acked && !c->in_recovery)
+    /* The delivery-rate sample of this ACK, after its deliveries and the losses it revealed. BBR takes every ACK that
+     * delivered data or marked a loss, in recovery too; the window-based algorithms grow outside recovery. */
+    rate_generate(c, &rs);
+    if (c->cc == STCP_CC_BBR) {
+        if (rs.newly_acked || rs.newly_lost)
+            bbr_on_ack(c, &rs, now);
+    } else if (acked && !c->in_recovery) {
         cc_on_ack(c, acked, prior_flight, now);
+    }
 
     if (acked && pto_allowed(c))
         c->pto_at = now + pto_us(c);
@@ -529,7 +553,7 @@ void loss_timer(struct stcp_conn *c, uint64_t now)
             c->sacked_bytes -= g->len;
             c->sacked_segs--;
         }
-        seg_mark_lost(c, g);
+        seg_mark_lost(c, g, now);
     }
     c->reno_dupacks = 0;
     c->undo_valid = false;

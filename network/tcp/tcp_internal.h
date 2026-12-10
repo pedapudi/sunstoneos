@@ -32,6 +32,11 @@ struct seg {
     uint8_t flags;
     uint8_t unused;
     uint64_t xmit_us;           /* Most recent transmission. */
+    /* The connection's delivery state at that transmission, for the delivery-rate sample its acknowledgement gives
+     * (draft-ietf-ccwg-bbr-05 4.1.2.2). */
+    uint64_t delivered, delivered_us, first_send_us;
+    uint32_t tx_in_flight;      /* Bytes in flight just after it was sent. */
+    uint32_t lost;              /* Low 32 bits of the bytes marked lost before it was sent. */
 };
 #define SEG_SYN 0x01
 #define SEG_FIN 0x02
@@ -39,6 +44,7 @@ struct seg {
 #define SEG_LOST 0x08           /* Marked lost; with SEG_RTX, its retransmission is in flight. */
 #define SEG_RTX 0x10            /* A retransmission is in flight (counted in pipe). */
 #define SEG_EVER_RTX 0x20       /* Retransmitted at least once (RACK's Segment.retransmitted). */
+#define SEG_APP_LIMITED 0x40    /* Sent while the sender was limited by the application. */
 
 struct range { uint32_t start, end; };
 
@@ -55,6 +61,54 @@ struct cubic {
     uint32_t cwnd_prior;
     uint64_t rem;               /* Bytes times bytes, below one increment of cwnd. */
     uint64_t last_us;           /* Last ACK seen, to take application-limited time out of the epoch. */
+};
+
+/* The delivery-rate sample of one ACK (draft-ietf-ccwg-bbr-05 2.2 and 4.1.2.1.3). Volumes are bytes, times are
+ * microseconds, the rate is bytes per second. */
+struct rate_sample {
+    bool has_data;              /* The ACK delivered at least one whole segment. */
+    bool app_limited;
+    uint64_t prior_delivered, prior_us; /* Of the most recently sent segment delivered. */
+    uint64_t send_elapsed_us, ack_elapsed_us, last_xmit_us;
+    uint32_t last_end_seq;
+    uint32_t tx_in_flight, prior_lost;
+    uint32_t rtt_us;            /* From the most recently sent segment never retransmitted; UINT32_MAX when none. */
+    uint64_t delivered_before, lost_before; /* The connection's counters when the ACK arrived. */
+    /* Filled by rate_generate. */
+    uint64_t delivery_rate;     /* 0 when the ACK gives no reliable sample. */
+    uint32_t delivered, interval_us;
+    uint32_t newly_acked, newly_lost;
+    uint32_t lost;              /* Marked lost while the sampled segment was in flight. */
+};
+
+/* BBR's model and state machine. The names follow draft-ietf-ccwg-bbr-05 sections 2.4 to 2.13; inflight_hi and
+ * inflight_lo are its inflight_longterm and inflight_shortterm, bw_lo its bw_shortterm. UINT64_MAX and UINT32_MAX
+ * stand for the draft's Infinity. */
+struct bbr {
+    bool ready;                 /* Initialized, at the end of the handshake. */
+    uint8_t state;              /* enum stcp_bbr_state. */
+    uint8_t ack_phase;
+    uint16_t pacing_gain, cwnd_gain; /* Hundredths. */
+    uint64_t bw, max_bw, bw_hi[2], bw_lo, bw_latest;
+    uint32_t inflight_hi, inflight_lo, inflight_latest;
+    uint32_t min_rtt_us, probe_rtt_min_us;
+    uint64_t min_rtt_stamp, probe_rtt_min_stamp, probe_rtt_done_stamp;
+    uint64_t next_round_delivered, loss_round_delivered, round_count, drain_start_round;
+    uint32_t rounds_since_probe;
+    bool round_start, loss_round_start, loss_in_round, idle_restart;
+    bool probe_rtt_expired, probe_rtt_round_done, bw_probe_samples, cwnd_limited_round, cwnd_limited_prev;
+    bool full_bw_reached, full_bw_now;
+    uint8_t full_bw_count, loss_events_in_round;
+    uint64_t full_bw;
+    uint64_t cycle_stamp;
+    uint32_t bw_probe_wait_us;
+    uint32_t bw_probe_up_rounds, bw_probe_up_acks, probe_up_cnt;
+    uint32_t prior_cwnd;
+    uint8_t undo_state;
+    uint64_t undo_bw_lo;
+    uint32_t undo_inflight_lo, undo_inflight_hi;
+    uint32_t rng;
+    uint64_t probe_rtts;
 };
 
 struct stcp_conn {
@@ -118,6 +172,20 @@ struct stcp_conn {
     uint32_t recovery_point;
     uint64_t last_send_us;
     struct cubic cubic;
+    struct bbr bbr;
+
+    /* Delivery-rate sampling (tcp_rate.c), kept for every algorithm. */
+    uint64_t delivered;         /* Bytes acknowledged cumulatively or selectively. */
+    uint64_t delivered_us;      /* When delivered last grew, or when the current flight started. */
+    uint64_t first_send_us;     /* Send time of the segment delivered last, or of the first segment of a flight. */
+    uint64_t app_limited;       /* The delivered count that ends an application-limited period; 0 when none. */
+    uint64_t lost_total;        /* Bytes ever marked lost. */
+    uint64_t delivery_rate;     /* The latest sample. */
+
+    /* Pacing (tcp_out.c). pace_rate 0 means not paced. */
+    uint64_t pace_rate;         /* Bytes per second. */
+    uint64_t pace_next_ns;      /* Earliest departure of the next data segment. */
+    uint64_t pace_at;           /* Deadline at which a quantum may depart, 0 when off. */
 
     /* Receive side. */
     uint32_t irs, rcv_nxt, rcv_adv;   /* rcv_adv: the right edge of the window advertised so far, never moved back. */
@@ -223,13 +291,41 @@ void loss_arm(struct stcp_conn *c, uint64_t now);
 void rtt_sample(struct stcp_conn *c, uint32_t rtt_us, uint64_t now);
 uint32_t loss_pipe(const struct stcp_conn *c);
 struct seg *loss_next_retransmit(struct stcp_conn *c);
-void seg_mark_lost(struct stcp_conn *c, struct seg *g);
+void seg_mark_lost(struct stcp_conn *c, struct seg *g, uint64_t now);
 
 /* tcp_cc.c */
-void cc_init(struct stcp_conn *c);
+void cc_init(struct stcp_conn *c, uint64_t now);
 void cc_on_ack(struct stcp_conn *c, uint32_t acked, uint32_t prior_flight, uint64_t now);
 void cc_on_loss(struct stcp_conn *c, uint64_t now);
 void cc_on_rto(struct stcp_conn *c);
 uint32_t cc_flight_size(const struct stcp_conn *c);
+
+/* tcp_rate.c: delivery-rate samples. */
+void rate_on_send(struct stcp_conn *c, struct seg *g, uint64_t now);
+void rate_begin(const struct stcp_conn *c, struct rate_sample *rs);
+void rate_deliver(struct stcp_conn *c, const struct seg *g, struct rate_sample *rs, uint64_t now);
+void rate_generate(struct stcp_conn *c, struct rate_sample *rs);
+void rate_app_limited(struct stcp_conn *c);
+
+/* tcp_bbr.c */
+void bbr_init(struct stcp_conn *c, uint64_t now);
+void bbr_on_ack(struct stcp_conn *c, const struct rate_sample *rs, uint64_t now);
+void bbr_on_lost(struct stcp_conn *c, const struct seg *g, uint64_t now);
+void bbr_on_recovery(struct stcp_conn *c);
+void bbr_on_rto(struct stcp_conn *c);
+void bbr_on_recovery_exit(struct stcp_conn *c);
+void bbr_on_undo(struct stcp_conn *c);
+void bbr_on_idle_restart(struct stcp_conn *c, uint64_t now);
+void bbr_info(const struct stcp_conn *c, struct stcp_info *o);
+
+/* The pacing quantum in bytes: 1 ms of data at the pacing rate and at least two segments
+ * (draft-ietf-ccwg-bbr-05 5.6.3, without its 64 KB ceiling, which is the size limit of a segmentation-offload
+ * packet). A paced connection may send one quantum back to back, and its pacing deadline is the time at which a
+ * whole quantum may depart, so pacing wakes the caller at most once a millisecond. */
+static inline uint32_t pace_quantum(const struct stcp_conn *c)
+{
+    uint64_t q = c->pace_rate / 1000u;
+    return q < 2u * c->smss ? 2u * c->smss : q > UINT32_MAX / 4 ? UINT32_MAX / 4 : (uint32_t)q;
+}
 
 #endif
