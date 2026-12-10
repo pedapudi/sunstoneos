@@ -20,6 +20,7 @@ static struct {
     const struct ssh_fs *fs;
     atomic_uint phase;
     atomic_bool cancel, signal;
+    _Atomic uint64_t signal_input_end;
     bool enabled;
 } service;
 static struct {
@@ -47,13 +48,24 @@ static void wait_until(uint64_t time)
     if (time==UINT64_MAX) (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     else (void)sunstone_deadline_wait_until(time);
 }
+/* Terminal INT clears typeahead entered before the signal. Only the reader
+ * advances the read index; data arriving after the producer's snapshot survives. */
+static bool take_signal(void)
+{
+    if (!atomic_exchange_explicit(&service.signal,false,memory_order_acquire)) return false;
+    uint64_t end=atomic_load_explicit(&service.signal_input_end,memory_order_acquire);
+    uint64_t read=ssh_pipe_index(job.in,false);
+    if (end>read) ssh_pipe_consume(job.in,(size_t)(end-read));
+    return true;
+}
 static int get_byte(void)
 {
     const uint8_t *bytes;
     for (;;) {
         ss_python_io_events();
-        if (atomic_exchange(&service.signal,false)) return 3; /* INT at the idle prompt */
+        if (take_signal()) return 3; /* INT at the idle prompt */
         if (ssh_pipe_peek(job.in,&bytes)) {
+            if (atomic_load_explicit(&service.signal,memory_order_acquire)) continue;
             int c=*bytes;
             ssh_pipe_consume(job.in,1);
             return c;
@@ -81,7 +93,7 @@ static size_t put_bytes(const char *data,size_t n)
 }
 static bool interrupt(int ch)
 {
-    if (atomic_exchange(&service.signal,false)) return true;
+    if (take_signal()) return true;
     const uint8_t *p;
     if (ssh_pipe_peek(job.in,&p) && *p==(uint8_t)ch) {
         ssh_pipe_consume(job.in,1);
@@ -257,7 +269,11 @@ static int step(struct ssh_cmd *cmd)
         atomic_store_explicit(&service.phase,RUNNING,memory_order_release);
         wake_python(NULL);
     }
-    if (ssh_cmd_take_interrupt(cmd)) { atomic_store(&service.signal,true); wake_python(NULL); }
+    if (ssh_cmd_take_interrupt(cmd)) {
+        atomic_store(&service.signal_input_end,ssh_pipe_index(job.in,true));
+        atomic_store_explicit(&service.signal,true,memory_order_release);
+        wake_python(NULL);
+    }
     pump(cmd);
     if (atomic_load_explicit(&service.phase,memory_order_acquire)!=DONE ||
         (job.out_outer && !ssh_pipe_eof(job.out))) return SSH_CMD_MORE;
