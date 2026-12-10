@@ -131,7 +131,12 @@ int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved 
 #endif
 }
 int a733_gpu_render_objects_live(const struct a733_gpu_render *r)
-{ return atomic_load_explicit(&r->targets_live, memory_order_acquire) != 0; }
+{
+#ifdef SUNSTONE_GPU_VULKAN
+    if (a733_vk_objects_live()) return 1;
+#endif
+    return atomic_load_explicit(&r->targets_live, memory_order_acquire) != 0;
+}
 int a733_gpu_render_active(const struct a733_gpu_render *r)
 {
 #ifdef SUNSTONE_GPU_VULKAN
@@ -148,7 +153,8 @@ uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
     if (r->fence_wake && r->fence_wake < wake) wake = r->fence_wake;
     if (r->growth && r->growth->deadline < wake) wake = r->growth->deadline;
 #ifdef SUNSTONE_GPU_VULKAN
-    if (a733_vk_wake() < wake) wake = a733_vk_wake();
+    const uint64_t live_wake = a733_vk_wake();
+    if (live_wake < wake) wake = live_wake;
 #endif
     return wake;
 }
@@ -340,7 +346,11 @@ int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command
     struct pvr_gpu_event e;
     if (r != instance || pvr_gpu_event_decode(command, PVR_CCB_COMMAND_BYTES, &e) != PVR_GPU_EVENT_DECODE_OK) return 0;
 #ifdef SUNSTONE_GPU_VULKAN
-    if (a733_vk_event(&e)) return 1;
+    if (a733_vk_objects_live()) {
+        /* Live and replay spaces cannot coexist. An unrecognized live ID
+         * must never be interpreted as a replay list or target pointer. */
+        return a733_vk_event(&e);
+    }
 #endif
     if (e.kind == PVR_GPU_EVENT_RESET) {
         if (e.data.reset.flags & 2) {

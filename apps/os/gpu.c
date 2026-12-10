@@ -333,6 +333,29 @@ int os_gpu_vulkan_open(void)
         return SS_GPU_VK_LOST;
     return os_thermal_throttled() ? SS_GPU_VK_PENDING : SS_GPU_VK_OK;
 }
+#ifdef SUNSTONE_GPU_VULKAN
+static int graphics_temperature_ready(void)
+{
+    return !os_thermal_throttled() || !os_gpu_vulkan_deadline();
+}
+int os_gpu_vulkan_admit(void)
+{
+    for (;;) {
+        uint64_t seq = pvr_gpu_service_event_sequence(&gpu.service);
+        int rc = os_gpu_vulkan_open();
+        if (rc != SS_GPU_VK_PENDING) return rc;
+        uint64_t end = os_gpu_vulkan_deadline();
+        if (!end) return SS_GPU_VK_LOST;
+        if (os_thermal_throttled()) {
+            /* A thermal transition wakes the main application task. */
+            if (os_application_wait_unless(end, graphics_temperature_ready) == SUNSTONE_DEADLINE_ERROR)
+                return SS_GPU_VK_LOST;
+        } else if (atomic_load(&gpu.component->create_pending) && !atomic_load(&gpu.component->create_done)) {
+            if (pvr_gpu_service_wait_event(&gpu.service, seq, end) == SUNSTONE_DEADLINE_ERROR) return SS_GPU_VK_LOST;
+        }
+    }
+}
+#endif
 #endif
 static int runtime_close(void)
 {

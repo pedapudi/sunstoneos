@@ -17,7 +17,7 @@
 #include <string.h>
 
 extern uint16_t os_large_gpu_asid(void);
-extern int os_gpu_vulkan_open(void);
+extern int os_gpu_vulkan_admit(void);
 extern uint64_t os_gpu_vulkan_deadline(void);
 
 struct space {
@@ -41,12 +41,12 @@ struct job {
     uint64_t queued, kicked, deadline;
 };
 enum rpc_state { RPC_IDLE, RPC_STAGED, RPC_ACTIVE, RPC_DONE };
-enum rpc_phase { START, OBJECT, REBIND, FINISH, END_UNMAP, END_SPACE, DEFER_DROP };
+enum rpc_phase { START, OBJECT, REBIND, FINISH, END_UNMAP, END_SPACE, DEFER_DROP, PM_CREATE };
 static struct {
     struct a733_gpu_render *r;
     struct space *spaces, *space;
     struct job *jobs, *tail, *running;
-    uint64_t next_id, deadline, epoch;
+    uint64_t next_id, deadline, epoch, request_until, capacity;
     atomic_uint_fast64_t progress;
     atomic_uint rpc, background, live, lost;
     enum rpc_phase phase;
@@ -62,13 +62,15 @@ static struct {
     struct ss_gpu_vk_point *points;
 } vk;
 
-static int meta(size_t size, struct umem_buf *storage)
+static void *meta(size_t size, struct umem_buf *storage)
 {
     const struct umem_request req = {.bytes = size, .owner = UMEM_OWNER_KERNEL, .policy = UMEM_WB, .flags = UMEM_RAW};
     if (umem_alloc(vk.r->ledger, &req, storage)) return 0;
     if (umem_touch(vk.r->ledger, storage)) { (void)umem_free(vk.r->ledger, storage); return 0; }
-    memset((void *)(uintptr_t)storage->base, 0, size);
-    return 1;
+    const struct umem_hooks *hooks = &vk.r->ledger->hooks;
+    void *p = hooks->phys_to_virt ? hooks->phys_to_virt(hooks->ctx, storage->base) : (void *)(uintptr_t)storage->base;
+    if (!p) { (void)umem_free(vk.r->ledger, storage); return NULL; }
+    return memset(p, 0, size);
 }
 static int release(struct umem_buf b) { return umem_free(vk.r->ledger, &b) == UMEM_OK; }
 static struct space *lookup(uint64_t id)
@@ -78,7 +80,8 @@ static struct space *lookup(uint64_t id)
 }
 int a733_vk_attach(struct a733_gpu_render *r)
 {
-    if (!r || vk.r) return 0;
+    if (!r || !r->ledger || vk.r) return 0;
+    vk.capacity = r->ledger->usable_bytes;
     vk.r = r;
     return 1;
 }
@@ -89,6 +92,10 @@ uint64_t a733_vk_wake(void)
 {
     uint64_t until = atomic_load(&vk.rpc) == RPC_ACTIVE ? vk.deadline : UINT64_MAX;
     if (vk.jobs && vk.jobs->deadline < until) until = vk.jobs->deadline;
+    for (struct space *s = vk.spaces; s; s = s->next) {
+        const uint64_t growth = a733_vk_objects_wake(&s->objects);
+        if (growth < until) until = growth;
+    }
     return until;
 }
 static void background(void)
@@ -100,7 +107,7 @@ static void background(void)
 int a733_vk_begin(uint64_t deadline)
 {
     if (atomic_load(&vk.lost) || atomic_load(&vk.rpc) != RPC_STAGED || !deadline) return 0;
-    vk.deadline = deadline;
+    vk.deadline = deadline < vk.request_until ? deadline : vk.request_until;
     vk.epoch = vk.r->service->epoch;
     vk.phase = START;
     vk.status = SS_GPU_VK_OK;
@@ -162,8 +169,8 @@ static int new_space(void)
     const uint16_t owner = os_large_gpu_asid();
     if (!owner || vk.next_id == UINT64_MAX) return SS_GPU_VK_REFUSED;
     struct umem_buf record;
-    if (!meta(sizeof(struct space), &record)) return SS_GPU_VK_NO_MEMORY;
-    struct space *s = (void *)(uintptr_t)record.base;
+    struct space *s = meta(sizeof(*s), &record);
+    if (!s) return SS_GPU_VK_NO_MEMORY;
     s->storage = record;
     if (!pvr_fw_heap_alloc(&vk.r->heap, &s->context, PVR_FW_OBJECT_DATA, s, PVR_GPU_VM_CONTEXT_BYTES))
         return release(record) ? SS_GPU_VK_NO_MEMORY : SS_GPU_VK_LOST;
@@ -203,8 +210,8 @@ static int submit(struct space *s, uint64_t now)
         !(req->partial.flags & PVR_JOB_PARTIAL_RENDER) || (req->fragment.flags & PVR_JOB_PARTIAL_RENDER) ||
         (!req->fragment.bytes && (req->frag_wait || req->frag_signal))) return SS_GPU_VK_REFUSED;
     struct umem_buf record;
-    if (!meta(sizeof(struct job), &record)) return SS_GPU_VK_NO_MEMORY;
-    struct job *j = (void *)(uintptr_t)record.base;
+    struct job *j = meta(sizeof(*j), &record);
+    if (!j) return SS_GPU_VK_NO_MEMORY;
     j->storage = record; j->space = s; j->target = t; j->index = req->data_index;
     j->has_fragment = req->fragment.bytes != 0; j->queued = now; j->deadline = vk.deadline;
     int status = SS_GPU_VK_REFUSED;
@@ -216,7 +223,8 @@ static int submit(struct space *s, uint64_t now)
                               req->fragment.bytes, j->fragment, sizeof(j->fragment)))) {
         status = pvr_vk_sync_bind(&s->sync, req->geom_wait, req->geom_signal, &j->geom, &j->refs[0]);
         if (status == SS_GPU_VK_OK && j->has_fragment)
-            status = pvr_vk_sync_bind(&s->sync, req->frag_wait, req->frag_signal, &j->frag, &j->refs[1]);
+            status = pvr_vk_sync_bind_after(&s->sync, req->frag_wait, req->frag_signal, &j->refs[0],
+                                            &j->frag, &j->refs[1]);
     }
     if (status != SS_GPU_VK_OK) {
         pvr_job_sync_retire(&j->refs[0]); pvr_job_sync_retire(&j->refs[1]);
@@ -252,15 +260,24 @@ static int run_job(uint64_t now)
             if (eligible(j) && !earlier_on_queue(j)) break;
         if (!j) return 0;
         vk.running = j;
-        const uint32_t seq = j->target->sequence, frag = __atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE);
-        if (seq == UINT32_MAX || frag > UINT32_MAX - 1u - j->has_fragment) return lost();
+        struct a733_vk_target *t = j->target;
+        uint32_t seq = t->sequence, frag = __atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE) != seq) return lost();
+        if (seq == UINT32_MAX || frag > UINT32_MAX - 1u - j->has_fragment) {
+            /* Only this worker uses these private queue timelines. The last
+             * kick has retired and the next one publishes both zero stores
+             * before the FW doorbell. External Vulkan generations are separate. */
+            __atomic_store_n(t->timeline_cpu[0], 0, __ATOMIC_RELEASE);
+            __atomic_store_n(t->timeline_cpu[1], 0, __ATOMIC_RELEASE);
+            t->sequence = seq = frag = 0;
+        }
         j->geom.id = j->partial.id = j->frag.id = seq + 1;
         j->geom.done = (struct pvr_job_ufo){j->target->timeline_fw[0], seq + 1};
         j->partial.done = (struct pvr_job_ufo){j->target->timeline_fw[1], frag + 1};
         if (j->has_fragment) j->frag.done = (struct pvr_job_ufo){j->target->timeline_fw[1], frag + 2};
     }
     struct a733_vk_target *t = j->target;
-    if (now >= j->deadline || t->resets) return lost();
+    if (t->resets || (now >= j->deadline && (!j->kicked_pair || (j->has_fragment && !j->kicked_tail)))) return lost();
     if (!j->kicked_pair) {
         enum pvr_cccb_result kick = pvr_job_kick_render_pair(&t->geom, &t->frag, j->geometry, j->pr,
             t->data_fw[j->index], &j->geom, &j->partial, now, j->deadline);
@@ -278,8 +295,12 @@ static int run_job(uint64_t now)
         j->kicked_tail = 1;
     }
     const uint32_t done = j->has_fragment ? j->frag.done.value : j->partial.done.value;
-    if (__atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE) != done) return 0;
-    if (__atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE) != j->geom.done.value) return lost();
+    const uint32_t f = __atomic_load_n(t->timeline_cpu[1], __ATOMIC_ACQUIRE);
+    const uint32_t g = __atomic_load_n(t->timeline_cpu[0], __ATOMIC_ACQUIRE);
+    if (f > done || f < j->partial.done.value - 1 || g > j->geom.done.value || g < j->geom.done.value - 1)
+        return lost();
+    if (f != done) return now < j->deadline ? 0 : lost();
+    if (g != j->geom.done.value) return lost();
     for (unsigned i = 0; i < 2; ++i) {
         if (j->refs[i].signal.payload && !pvr_job_sync_value(j->refs[i].signal)) return lost();
         pvr_job_sync_retire(&j->refs[i]);
@@ -317,25 +338,33 @@ static int request(uint64_t now)
     if (!s) return SS_GPU_VK_REFUSED;
     switch (q->op) {
     case SS_GPU_VK_SPACE_DROP:
-        if (space_jobs(s, NULL) || !a733_vk_objects_empty(&s->objects) || s->vm.maps ||
+        if (space_jobs(s, NULL) || !a733_vk_objects_empty(&s->objects) || s->vm.maps || s->vm.pm_objects ||
             !pvr_vk_sync_store_empty(&s->sync)) return SS_GPU_VK_REFUSED;
         if (!pvr_fw_heap_unmap(&vk.r->heap, &s->context)) return SS_GPU_VK_LOST;
         vk.phase = END_SPACE;
         return SS_GPU_VK_OK;
+    case SS_GPU_VK_PM_BO_CREATE:
+        vk.phase = PM_CREATE;
+        return SS_GPU_VK_PENDING;
+    case SS_GPU_VK_PM_BO_DROP:
+        return a733_vk_vm_pm_drop(&s->vm, q->id);
     case SS_GPU_VK_MAP: {
         const int status = a733_vk_vm_map(&s->vm, &q->map);
         if (status == SS_GPU_VK_OK) vk.phase = FINISH;
         return status;
     }
     case SS_GPU_VK_UNMAP: {
-        if (space_jobs(s, NULL)) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+        if (vk.running && vk.running->space == s) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
         const int status = a733_vk_vm_unmap_begin(&s->vm, &q->map);
         if (status == SS_GPU_VK_OK) vk.phase = END_UNMAP;
         return status;
     }
     case SS_GPU_VK_TARGET_DROP: {
         struct a733_vk_target *t = a733_vk_target_lookup(&s->objects, q->id);
-        if (t && space_jobs(s, t)) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+        if (t && space_jobs(s, t)) {
+            if (vk.running && vk.running->target == t) { vk.phase = DEFER_DROP; return SS_GPU_VK_PENDING; }
+            return SS_GPU_VK_REFUSED;
+        }
         /* fall through */
     }
     case SS_GPU_VK_TARGET_CREATE:
@@ -371,14 +400,19 @@ static int serve(uint64_t now)
     int status;
     switch (vk.phase) {
     case DEFER_DROP:
-        /* The mapping must survive every submitted stream in this address
-         * space. Drain ready jobs before processing the synchronous unmap. */
-        if (space_jobs(vk.space, NULL)) return run_job(now);
+        /* A running job can still issue DMA. A queued wait on another
+         * queue's semaphore must leave the owner free to submit its
+         * producer. Vulkan requires the caller to keep referenced BOs live. */
+        if (vk.running) return run_job(now);
         vk.phase = START;
         return 1;
     case START:
         status = request(now);
         if (vk.phase != START && (status == SS_GPU_VK_OK || status == SS_GPU_VK_PENDING)) return 1;
+        break;
+    case PM_CREATE:
+        status = a733_vk_vm_pm_create(&vk.space->vm, vk.request.map.bytes, &vk.reply.id);
+        if (status == SS_GPU_VK_PENDING) return 1;
         break;
     case OBJECT:
         status = a733_vk_objects_step(&vk.space->objects, now, vk.deadline);
@@ -391,7 +425,8 @@ static int serve(uint64_t now)
         if (vk.phase == REBIND) { vk.phase = START; return 1; }
         if (vk.phase == END_UNMAP) status = a733_vk_vm_unmap_end(&vk.space->vm);
         if (vk.phase == END_SPACE) {
-            if (a733_vk_vm_finish(&vk.space->vm) != SS_GPU_VK_OK || !free_space(vk.space)) status = SS_GPU_VK_LOST;
+            if ((vk.space->vm.space.ledger && a733_vk_vm_finish(&vk.space->vm) != SS_GPU_VK_OK) ||
+                !free_space(vk.space)) status = SS_GPU_VK_LOST;
             else status = vk.status;
         }
         break;
@@ -414,6 +449,12 @@ int a733_vk_poll(void)
         background();
         return status != SS_GPU_VK_PENDING || !sp->objects.grow_waiting;
     }
+    /* Charge completed work before answering a waiter observing its signal. */
+    if (vk.running && vk.running->kicked_pair && (!vk.running->has_fragment || vk.running->kicked_tail)) {
+        struct job *j = vk.running;
+        uint32_t expected = j->has_fragment ? j->frag.done.value : j->partial.done.value;
+        if (__atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE) >= expected) return run_job(now);
+    }
     if (atomic_load(&vk.rpc) == RPC_ACTIVE) {
         if (now >= vk.deadline) return lost();
         return serve(now);
@@ -425,8 +466,19 @@ int a733_vk_event(const struct pvr_gpu_event *event)
 {
     if (!vk.spaces) return 0;
     int handled = 0;
+    /* The application window bounds firmware work even between requests.
+     * When the device supplies a narrower GROW bound, start it at this event. */
+    uint64_t end = vk.deadline;
+    struct pvr_gpu_service *service = vk.r->service;
+    uint64_t budget = service->config.free_lists.operation_timeout_us;
+    if (budget) {
+        uint64_t operation_end = a733_deadline_after_saturating(service->last_now, budget);
+        if (operation_end < end) end = operation_end;
+    }
     for (struct space *s = vk.spaces; s; s = s->next) {
-        if (a733_vk_objects_event(&s->objects, event, vk.deadline)) handled = 1;
+        int found = a733_vk_objects_event(&s->objects, event, end);
+        if (found < 0) { (void)lost(); atomic_store(&vk.background, 1); vk.r->waiting = 0; return 1; }
+        if (found) handled = 1;
     }
     /* Firmware broadcasts also affect the replay/compute control paths. */
     if (handled) { background(); vk.r->waiting = 0; }
@@ -493,15 +545,15 @@ static void drop_snapshot(void)
 int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *out)
 {
     if (!in || !out || !vk.r || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING ||
-        xTaskGetCurrentTaskHandle() != vk.r->service->clients[0].task || (unsigned)in->op > SS_GPU_VK_QUERY)
+        xTaskGetCurrentTaskHandle() != vk.r->service->clients[0].task || (unsigned)in->op > SS_GPU_VK_PM_BO_DROP)
         return SS_GPU_VK_REFUSED;
     *out = (struct ss_gpu_vk_reply){0};
     if (in->op == SS_GPU_VK_QUERY) {
-        out->id = PVR_FW_A733_BVNC; out->value = umem_free_bytes(vk.r->ledger);
+        out->id = PVR_FW_A733_BVNC; out->value = vk.capacity;
         return SS_GPU_VK_OK;
     }
-    if (in->op == SS_GPU_VK_SPACE_CREATE) {
-        int status = os_gpu_vulkan_open();
+    if (in->op == SS_GPU_VK_SPACE_CREATE || in->op == SS_GPU_VK_RENDER) {
+        int status = os_gpu_vulkan_admit();
         if (status != SS_GPU_VK_OK) return status;
     }
     if (atomic_load(&vk.lost)) return SS_GPU_VK_LOST;
@@ -513,6 +565,7 @@ int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *o
     struct pvr_gpu_service *s = vk.r->service;
     const struct pvr_gpu_service_request m = {PVR_GPU_SERVICE_RENDER_REPLAY, end - now};
     uint64_t ticket;
+    vk.request_until = end;
     atomic_store(&vk.rpc, RPC_STAGED);
     if (!pvr_gpu_service_send_epoch(s, atomic_load_explicit(&s->published_epoch, memory_order_acquire),
                                     &m, 0, &ticket)) {

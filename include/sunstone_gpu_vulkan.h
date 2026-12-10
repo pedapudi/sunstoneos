@@ -10,13 +10,17 @@ enum ss_gpu_vk_op {
     SS_GPU_VK_SPACE_CREATE, SS_GPU_VK_SPACE_DROP, SS_GPU_VK_MAP, SS_GPU_VK_UNMAP,
     SS_GPU_VK_LIST_CREATE, SS_GPU_VK_LIST_DROP, SS_GPU_VK_TARGET_CREATE, SS_GPU_VK_TARGET_DROP,
     SS_GPU_VK_RENDER, SS_GPU_VK_SYNC_CREATE, SS_GPU_VK_SYNC_DROP, SS_GPU_VK_SYNC_RESET,
-    SS_GPU_VK_SYNC_MOVE, SS_GPU_VK_SYNC_VALUE, SS_GPU_VK_SYNC_SIGNAL, SS_GPU_VK_SYNC_WAIT, SS_GPU_VK_SYNC_JOIN, SS_GPU_VK_QUERY
+    SS_GPU_VK_SYNC_MOVE, SS_GPU_VK_SYNC_VALUE, SS_GPU_VK_SYNC_SIGNAL, SS_GPU_VK_SYNC_WAIT, SS_GPU_VK_SYNC_JOIN, SS_GPU_VK_QUERY,
+    SS_GPU_VK_PM_BO_CREATE, SS_GPU_VK_PM_BO_DROP
 };
 enum ss_gpu_vk_status { SS_GPU_VK_OK, SS_GPU_VK_PENDING, SS_GPU_VK_REFUSED, SS_GPU_VK_NO_MEMORY,
                         SS_GPU_VK_LOST, SS_GPU_VK_TIMEOUT };
 enum ss_gpu_vk_bo_flags { SS_GPU_VK_BYPASS_CACHE = 1u, SS_GPU_VK_PM_PROTECT = 2u };
 struct ss_gpu_vk_point { uint64_t id, value; };
 struct ss_gpu_vk_stream { const void *data; uint32_t bytes, flags; };
+/* Unprotected MAP uses an ss_memory_acquire block. PM_BO_CREATE takes bytes
+ * and returns an opaque id in reply.id. PM_PROTECT MAP uses that id as block.
+ * No application CPU address exists for this backing. */
 struct ss_gpu_vk_map { uint64_t block, offset, bytes, va; uint32_t flags; };
 struct ss_gpu_vk_list { uint64_t va; uint32_t initial, maximum, grow, threshold; };
 struct ss_gpu_vk_target {
