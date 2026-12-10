@@ -53,7 +53,7 @@ struct bt_le_frame { uint16_t length, sent; uint8_t *bytes; };
 struct bt_le_link {
     enum bt_le_link_state state;
     uint16_t handle, want;
-    uint8_t peer_type, peer[6], peripheral;
+    uint8_t peer_type, peer[6], peripheral, confirmed;
     /* status: the failed connection's or first refused command's HCI status; reason: the disconnection's. */
     uint8_t status, reason;
     uint64_t connect_by;
@@ -93,6 +93,9 @@ struct bt_le {
     uint8_t *base;
     size_t stride;
     unsigned count, connecting, accepting, next_tx, sending, sending_link;
+    uint16_t reject_handle;
+    unsigned reject;
+    uint64_t reject_by;
     uint32_t unknown;  /* ACL packets and completions for handles no link holds */
     /* The command whose completion ended the session with a fault: its opcode in bits 16 to 31, the event code in bits 8
      * to 15 and the status in bits 0 to 7; 0 when the fault had another cause. */

@@ -23,7 +23,8 @@ The Bluetooth controller service runs on the radio owner task
 (`apps/os/bluetooth.c`) and performs every HCI, L2CAP, ATT and Security Manager
 step. No application code runs on that task.
 
-- **Requests.** Each call checks its arguments, posts one request and returns at
+- **Requests.** One application task posts requests and takes events. Each call
+  checks its arguments, posts one request and returns at
   once: 1 posted, 0 busy (retry after the next event), -1 invalid. A request
   that completes later reports its result as an event that carries the request's
   link and operation.
@@ -194,7 +195,8 @@ encryption or authentication returns the corresponding ATT error in step 2.
 [`ble_gatts_register_chr`](https://github.com/apache/mynewt-nimble/blob/nimble_1_8_0_tag/nimble/host/src/ble_gatts.c#L759)
 registers the same on-wire attribute types and dispatches values through an
 access callback. The radio owner serves SunstoneOS stored values directly.
-`ss_ble_gatt_set` posts a replacement and a peer write queues `WRITTEN`.
+`ss_ble_gatt_set` posts a replacement and `VALUE_SET` confirms publication.
+A peer write queues `WRITTEN`.
 Deferred values send `READ_REQUEST` or `WRITE_REQUEST` with a reply token
 and offset. `ss_ble_gatt_reply` completes the request within the 30 s ATT
 transaction timeout (Vol 3 Part F §3.3.3). Deferred writes use Write Request.

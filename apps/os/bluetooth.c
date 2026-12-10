@@ -203,6 +203,7 @@ static struct {
 #define ADV_NO_LINK UINT32_MAX
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
+static unsigned le16(const uint8_t *p){return (unsigned)(p[0]|p[1]<<8);}
 static uint64_t lease_now(void)
 {
     uint64_t t=0;
@@ -706,25 +707,29 @@ static void adv_advance(void)
 static int adv_record(const struct bt_h4_record *rec)
 {
     const uint8_t *p=rec->storage.bytes;
-    if(!adv.awaiting||rec->type!=4||rec->length!=6||p[0]!=0x0e||p[1]!=4||
-       rec->tag!=adv.tag||(p[3]|p[4]<<8)!=adv.op)return -1;
+    if(!adv.awaiting||rec->type!=4||rec->length<6||rec->tag!=adv.tag)return -1;
+    unsigned status;
+    if(p[0]==0x0e&&le16(p+3)==adv.op)status=rec->length==6?p[5]:0x1f;
+    else if(p[0]==0x0f&&le16(p+4)==adv.op)status=p[2]?p[2]:0x1f;
+    else return -1;
     adv.awaiting=0;
-    const unsigned status=p[5];
     if(adv.step==ADV_DISABLE){
-        if(status&&!adv.connected)fail(F_LINK,(uint32_t)adv.op<<16|0x0e00u|status);
+        if(status)fail(F_LINK,(uint32_t)adv.op<<16|(uint32_t)p[0]<<8|status);
         else adv_finish(0);
     }else if(status)adv_finish(status);
     else if(adv.step==ADV_ENABLE){
         adv.step=ADV_ACTIVE;
         adv_event(SS_BLE_EVENT_ADV_STARTED,0);
-        if(adv.connected)adv_finish(0);
+        if(adv.connected)adv.step=ADV_DISABLE;
     }else ++adv.step;
     return 1;
 }
 static void adv_connected(void)
 {
     adv.link=ADV_NO_LINK;adv.connected=1;
-    if(adv.step==ADV_ACTIVE)adv_finish(0);
+    /* Legacy completion has no advertising set identifier. Disable also when it may belong to a
+     * procedure whose stop completed before the event arrived. Disabling an inactive set is valid. */
+    if(adv.step==ADV_ACTIVE)adv.step=ADV_DISABLE;
 }
 
 /* --- configuration ------------------------------------------------------------------------------------------------- */
@@ -776,7 +781,6 @@ static int configure_record(const struct bt_h4_record *rec)
 static int configured_done(void){return bt.mask_step==2&&(!&ss_ble||(ble.declared&&ble.le.state==BT_LE_IDLE));}
 
 /* --- links --------------------------------------------------------------------------------------------------------- */
-static unsigned le16(const uint8_t *p){return (unsigned)(p[0]|p[1]<<8);}
 static void set_params(struct ss_ble_params *to,const struct bt_le_params *from)
 {*to=(struct ss_ble_params){from->interval_min,from->interval_max,from->latency,from->supervision};}
 static uint8_t *link_ccc(unsigned i)
@@ -799,26 +803,24 @@ static int server_response(unsigned i,const uint8_t *p,size_t n)
     if(sent==1)++bt.status.att_served;
     return sent==1;
 }
-static int server_confirmation(unsigned i,struct link *k,size_t n)
+static void server_confirmation(unsigned i,struct link *k)
 {
-    if(n!=1||!k->indication_by)return 1;
-    if(!data_room()){
-        /* The confirmation is in the receive store. Only the application event still needs room. */
-        k->indication_by=UINT64_MAX;
-        return 0;
+    if(k->le.confirmed){
+        k->le.confirmed=0;
+        if(k->indication_by)k->indication_by=UINT64_MAX;
     }
+    if(k->indication_by!=UINT64_MAX||!data_room())return;
     struct ss_ble_event *e=slot(SS_BLE_EVENT_INDICATED,i);
     e->handle=k->indication_handle;
     k->indication_by=0;
     atomic_store_explicit(&k->indicating,0,memory_order_release);
     push();
-    return 1;
 }
 static int att_server(unsigned i,const uint8_t *p,size_t n)
 {
     struct link *k=link_at(i);
     const unsigned op=p[0];
-    if(op==0x1e)return server_confirmation(i,k,n);
+    if(op==0x1e)return 1; /* only the complete one-byte confirmation closes the transaction */
     const int request=!(op&0x40u);
     if(request){
         if(k->deferred_op)return 1; /* The peer may have only one request outstanding on this bearer. */
@@ -898,10 +900,13 @@ static void server_reply(unsigned i,struct link *k,struct server_request *w)
         if(length)memcpy(p+n,w->data,length);
         n+=length;
     }
-    if(!server_response(i,p,n))return;
+    if(!data_room()||!server_response(i,p,n))return;
+    struct ss_ble_event *e=slot(SS_BLE_EVENT_REPLIED,i);
+    e->handle=k->deferred_handle;e->token=w->token;e->status=w->status;
     k->deferred_op=0;k->request_by=0;
     atomic_store_explicit(&k->server_token,0,memory_order_release);
     atomic_store_explicit(&w->action,SERVER_IDLE,memory_order_release);
+    push();
 }
 static void server_update(unsigned i,struct link *k,struct server_request *w,unsigned action,uint64_t now)
 {
@@ -1039,6 +1044,7 @@ static void link_service(unsigned i,uint64_t now)
             if(ss_ble.attribute_count)memset(link_ccc(i),0,ss_ble.attribute_count);
         }
         if(l->peripheral&&!k->connected_queued)link_connected(i);
+        server_confirmation(i,k);
         const unsigned tx=atomic_load_explicit(&k->server_tx.action,memory_order_acquire);
         if(tx==SERVER_REPLY)server_reply(i,k,&k->server_tx);
         /* Received PDUs, in order, while each finds what it needs. */
@@ -1079,9 +1085,12 @@ static void link_service(unsigned i,uint64_t now)
 static void links_advance(void)
 {
     if(!ble.declared)return;
-    if(atomic_load_explicit(&ble.set.action,memory_order_acquire)==SERVER_SET){
+    if(atomic_load_explicit(&ble.set.action,memory_order_acquire)==SERVER_SET&&data_room()){
         store_value(&ss_ble.attributes[ble.set.handle-1],ble.set.data,ble.set.length);
+        struct ss_ble_event *e=slot(SS_BLE_EVENT_VALUE_SET,ADV_NO_LINK);
+        e->handle=ble.set.handle;
         atomic_store_explicit(&ble.set.action,SERVER_IDLE,memory_order_release);
+        push();
     }
     const uint64_t now=now_us();
     for(unsigned i=0;i<ble.le.count;++i)link_service(i,now);
@@ -1116,7 +1125,7 @@ static uint64_t progress(void)
     uint64_t h=t->next_serial;
     const uint64_t words[]={t->tx_offset,t->tx_length,t->staged,t->stage_offset,t->assembling,bt.hci.state,bt.hci.command,
         bt.hci.stage,bt.hci.command_tag,bt.phase,bt.mask_step,scan.step,scan.awaiting,adv.step,adv.awaiting,
-        le->state,le->setup,le->awaiting,
+        le->state,le->setup,le->awaiting,le->reject,
         le->sending,le->acl_credits,atomic_load_explicit(&ble.head,memory_order_relaxed)};
     for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)h=h*0x100000001b3u^words[i];
     if(ble.declared)for(unsigned i=0;i<le->count;++i){
@@ -1218,7 +1227,7 @@ static int links_closed(void)
 }
 static int bluetooth_idle(void)
 {
-    return links_closed()&&adv.step==ADV_IDLE&&!atomic_load_explicit(&adv.wanted,memory_order_acquire);
+    return links_closed()&&!ble.le.reject&&adv.step==ADV_IDLE&&!atomic_load_explicit(&adv.wanted,memory_order_acquire);
 }
 void os_bluetooth_poll(void)
 {

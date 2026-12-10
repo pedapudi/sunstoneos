@@ -326,6 +326,8 @@ void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_st
 int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
 int ss_ble_scan(const struct ss_ble_scan *scan){(void)scan;return -1;}
 int ss_ble_scan_stop(void){return -1;}
+int ss_ble_advertise(const struct ss_ble_advertising *advertising){(void)advertising;return -1;}
+int ss_ble_advertise_stop(void){return -1;}
 int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss_ble_params *params,uint32_t timeout_ms,
                    unsigned *link)
 {(void)address_type;(void)address;(void)params;(void)timeout_ms;(void)link;return -1;}
@@ -333,6 +335,14 @@ int ss_ble_disconnect(unsigned link){(void)link;return -1;}
 int ss_ble_param_reply(unsigned link,int accept,const struct ss_ble_params *params)
 {(void)link;(void)accept;(void)params;return -1;}
 int ss_ble_gatt(unsigned link,const struct ss_ble_gatt_op *op){(void)link;(void)op;return -1;}
+int ss_ble_gatt_set(uint16_t handle,const void *data,uint16_t length)
+{(void)handle;(void)data;(void)length;return -1;}
+int ss_ble_gatt_reply(unsigned link,uint32_t token,uint8_t status,const void *data,uint16_t length)
+{(void)link;(void)token;(void)status;(void)data;(void)length;return -1;}
+int ss_ble_notify(unsigned link,uint16_t handle,const void *data,uint16_t length)
+{(void)link;(void)handle;(void)data;(void)length;return -1;}
+int ss_ble_indicate(unsigned link,uint16_t handle,const void *data,uint16_t length)
+{(void)link;(void)handle;(void)data;(void)length;return -1;}
 int ss_ble_event(struct ss_ble_event *event){(void)event;return 0;}
 #endif
 int ss_clock_ready(void)

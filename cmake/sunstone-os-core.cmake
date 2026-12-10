@@ -498,8 +498,8 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      # The radio station's Bluetooth controller service keeps the H4 transport, the HCI worker, the LE links, the GATT client and the scan duplicate filter in the core.
-      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le|unique|gatt)\\.c$"))
+      # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
+      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le|unique|gatts?)\\.c$"))
         set(selected TRUE)
       endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")

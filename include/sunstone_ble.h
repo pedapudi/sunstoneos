@@ -3,7 +3,8 @@
 /* Bluetooth LE for applications (docs/designs/bluetooth-le-api.md). The Bluetooth controller service runs on the radio
  * owner task and does every HCI, L2CAP and ATT step; no application code runs there. The application posts requests,
  * each of which returns at once (1 posted, 0 busy: retry after the next event, -1 invalid or failed), and takes events
- * from one queue with ss_ble_event. Queuing an event wakes the task that takes events, so its ss_wait_until returns
+ * from one queue with ss_ble_event. One application task posts requests and takes events. Queuing an event wakes it,
+ * so its ss_wait_until returns
  * early.
  *
  * A session uses Bluetooth by granting SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO, and the application declares what it
@@ -43,7 +44,7 @@ enum { SS_BLE_CENTRAL = 1u, SS_BLE_PERIPHERAL = 2u };
 enum ss_ble_event_type {
     SS_BLE_EVENT_SCAN_REPORT = 1,  /* address, address_type, event_type, rssi; data: advertising data */
     SS_BLE_EVENT_SCAN_DONE,        /* status: 0, or the controller's HCI status for a refused command */
-    SS_BLE_EVENT_CONNECTED,        /* link, address, address_type, params, mtu; status nonzero: the attempt failed */
+    SS_BLE_EVENT_CONNECTED,        /* link, address, params and mtu; event_type: role; status nonzero on failure */
     SS_BLE_EVENT_DISCONNECTED,     /* link; status: the HCI reason. Ends any GATT operation on the link. */
     SS_BLE_EVENT_PARAMS_UPDATED,   /* link, params */
     SS_BLE_EVENT_PARAM_REQUEST,    /* link, params: the peer's request; answer with ss_ble_param_reply */
@@ -62,6 +63,8 @@ enum ss_ble_event_type {
     SS_BLE_EVENT_SUBSCRIBED,       /* link, value handle, status: CCC bits */
     SS_BLE_EVENT_NOTIFIED,         /* link, value handle, status: zero when queued for transmission */
     SS_BLE_EVENT_INDICATED,        /* link, value handle, status: zero on confirmation */
+    SS_BLE_EVENT_VALUE_SET,        /* value handle: the replacement is visible to peers */
+    SS_BLE_EVENT_REPLIED,          /* link, value handle, token: the deferred response was queued */
 };
 /* Connection parameters in the controller's units: interval 1.25 ms, latency in connection events, supervision timeout
  * 10 ms. A request gives the interval range; an event reports the interval in both fields. */
@@ -182,7 +185,7 @@ int ss_ble_event(struct ss_ble_event *event);
  * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
  * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU); the frames are two of att_mtu + 4
  * bytes and two of 32. The size does not depend on the number of links. */
-#define SS_BLE_LINK_STATE 3072u
+#define SS_BLE_LINK_STATE 3088u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
 #define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
     ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * 7u + 2u * ((att_mtu) + 4u) + 64u + 15u) & ~15u)

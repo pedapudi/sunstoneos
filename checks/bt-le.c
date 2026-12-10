@@ -217,6 +217,43 @@ static void link_cases(void)
          "requests, signalling and SMP replies, disconnection and cancellation.");
 }
 
+static void peripheral_cases(void)
+{
+    struct fixture f;struct bt_le le;setup(&f,&le);
+    const uint8_t incoming[19]={1,0,0x40,0,1,1,1,2,3,4,5,0xc6,0x28,0,0,0,0x2a,0,0};
+    assert(bt_le_accept(&le,0)==1&&bt_le_accept(&le,1)==0);
+    event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+    const struct bt_le_link *l=bt_le_link(&le,0);
+    assert(l->state==BT_LE_CONNECTED&&l->peripheral&&l->handle==0x40&&l->peer_type==1);
+    const uint8_t write[8]={4,0,4,0,0x12,1,0,7}, confirm[5]={1,0,4,0,0x1e};
+    acl_in(&f,0x2040,write,sizeof(write));
+    acl_in(&f,0x2040,confirm,4);
+    acl_in(&f,0x1040,confirm+4,1);
+    route(&f,&le);
+    size_t n=0;
+    const uint8_t *p=bt_le_receive(&le,0,&n);
+    assert(l->confirmed&&p&&n==4&&!memcmp(p,write+4,n));
+    bt_le_receive_release(&le,0);
+    assert(!bt_le_receive(&le,0,&n));
+    const uint8_t gone[4]={0,0x40,0,0x13};
+    event(&f,HCI_EV_DISCONN_COMPLETE,gone,sizeof(gone));route(&f,&le);
+    bt_le_link_free(&le,0);
+    /* A connection completing after the host has released its advertising reservation. */
+    assert(bt_le_accept(&le,0)==1);
+    bt_le_accept_cancel(&le);
+    event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+    const size_t at=sent(&f,&le);
+    const uint8_t disconnect[3]={0x40,0,0x13};
+    command_at(&f,at,0x0406,disconnect,sizeof(disconnect));
+    cs(&f,0x0406,1,0);route(&f,&le);
+    assert(le.reject&&l->state==BT_LE_FREE);
+    event(&f,HCI_EV_DISCONN_COMPLETE,gone,sizeof(gone));route(&f,&le);
+    assert(!le.reject&&bt_le_accept(&le,0)==1);
+    event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+    assert(l->state==BT_LE_CONNECTED&&!l->confirmed&&l->peripheral);
+    puts("LE peripheral: incoming connection, confirmation behind an ATT request, late connection retirement and link reuse.");
+}
+
 /* --- GATT client --------------------------------------------------------------------------------------------------- */
 static void request_is(const struct bt_gatt *g,const void *p,size_t n)
 {size_t m=0;const uint8_t *r=bt_gatt_request(g,&m);assert(r && m==n && !memcmp(r,p,n));}
@@ -422,6 +459,7 @@ int main(void)
     setup_refused();
     receive_store();
     link_cases();
+    peripheral_cases();
     gatt();
     gatt_server();
     unique();
