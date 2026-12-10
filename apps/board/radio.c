@@ -26,6 +26,7 @@ enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN }
 #ifdef SUNSTONE_RADIO_CEILING
 #error "SUNSTONE_NETWORK_TASK has no driver-level measurement (SUNSTONE_RADIO_CEILING)"
 #endif
+static int task_ready(struct board_radio *r);
 #endif
 #ifdef SUNSTONE_A733_RADIO_IRQ
 #include "sunstone_deadline.h"
@@ -444,7 +445,11 @@ int board_radio_client_wait(struct board_radio *r)
         ((r->lan_step||r->data_step)&&!atomic_load_explicit(&r->data_done,memory_order_acquire)))&&
        !atomic_load_explicit(&r->failed,memory_order_acquire)&&atomic_load_explicit(&r->network_started,memory_order_acquire)){
         /* A reply is queued, or the resolve or the data exchange's next request is still to be submitted. */
+#ifdef SUNSTONE_NETWORK_TASK
+        if(r->client_pending){if(task_ready(r))return 1;until=event_min(until,r->net_until);}
+#else
         if(r->client_pending&&uxQueueMessagesWaiting(r->session.sockets.clients[0].reply_queue))return 1;
+#endif
         if(!r->client_pending&&!r->client_retry&&(!r->client_ticket||r->lan_step||r->data_step)){
             /* The frame stream waits for its next slot; every other step submits at once. */
             if(!r->lan_until||sunstone_deadline_now_us()>=r->lan_until)return 1;
@@ -463,7 +468,12 @@ int board_radio_client_wait(struct board_radio *r)
     }
     if(sunstone_deadline_now_us()>=until)return -1;
     /* A wake time (lan_until) that passed meanwhile is work; the client's own bound passing ends it. */
+#ifdef SUNSTONE_NETWORK_TASK
+    {const int c=certify(os_radio_client_blocked_until,until);
+     if(c)return c>0&&(until==r->lan_until||(r->client_pending&&until==r->net_until))?1:-1;}
+#else
     {const int c=certify(os_radio_client_blocked_until,until);if(c)return c>0&&until==r->lan_until?1:-1;}
+#endif
     if(sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR)return -1;
     r->client_retry=0;return 1;
 #else
@@ -1126,6 +1136,130 @@ static enum board_radio_result address_poll(struct board_radio *r,enum a733_radi
     address_record(r,AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED);
     r->stage=SCANNED;report_progress(r);return publish(r,BOARD_RADIO_SCANNED);
 }
+#ifdef SUNSTONE_NETWORK_TASK
+/* The client's operations on the network task (struct board_radio net_*). The owner acts on the four that change the
+ * task's sockets; the client moves bytes and waits on the rings itself. Addresses are in host order on the task's side
+ * and in network order in the requests and replies. */
+enum { NET_OP_UDP=1,NET_OP_TCP,NET_OP_CLOSE,NET_OP_RESOLVE };
+static uint32_t host_order(const uint8_t a[4]){return (uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3];}
+static void network_order(uint32_t v,uint8_t a[4])
+{a[0]=(uint8_t)(v>>24);a[1]=(uint8_t)(v>>16);a[2]=(uint8_t)(v>>8);a[3]=(uint8_t)v;}
+static void owner_answer(struct board_radio *r,unsigned number,enum sunstone_net_result result)
+{
+    atomic_store_explicit(&r->net_done,number<<8|((unsigned)result+1u),memory_order_release);
+    xTaskNotifyGive(r->config.network.clients[0]);
+}
+static void owner_resolved(void *context,uint32_t address)
+{
+    struct board_radio *r=context;
+    r->net_answer=address;owner_answer(r,r->net_resolving,address?SUNSTONE_NET_OK:SUNSTONE_NET_IO);
+}
+/* Owner: the client's operation, once the network task can take it. A resolve waits for the lease, which brings the
+ * name server. */
+static void owner_serve(struct board_radio *r)
+{
+    struct aic8800_netdev *d=&r->session.netdev;
+    const unsigned op=atomic_load_explicit(&r->net_op,memory_order_acquire),number=op>>8;
+    if(!op||!d->initialized||d->failed||d->parked)return;
+    const uint64_t now=sunstone_deadline_now_us();
+    if((op&255u)==NET_OP_RESOLVE&&!net_address(d->net))return;
+    atomic_store_explicit(&r->net_op,0,memory_order_relaxed);
+    switch(op&255u){
+    case NET_OP_RESOLVE:
+        r->net_resolving=number;++r->net_resolves;
+        net_resolve(d->net,r->net_name,owner_resolved,r,now);
+        break;
+    case NET_OP_UDP:case NET_OP_TCP:
+        r->net_socket=(op&255u)==NET_OP_UDP?net_udp_open(d->net,0,NULL):
+            net_tcp_connect(d->net,r->net_addr,r->net_port,NULL,now);
+        owner_answer(r,number,r->net_socket?SUNSTONE_NET_OK:SUNSTONE_NET_IO);
+        break;
+    default:
+        if(r->net_socket)net_sock_close(r->net_socket);
+        r->net_socket=NULL;owner_answer(r,number,SUNSTONE_NET_OK);
+        break;
+    }
+    d->next=0; /* a pass sends what the operation produced */
+}
+/* Client: an operation for the owner, which a task notification wakes. */
+static void client_post(struct board_radio *r,unsigned op)
+{
+    r->net_posted=1;
+    atomic_store_explicit(&r->net_op,r->net_number<<8|op,memory_order_release);
+    xTaskNotifyGive(r->events.owner);
+}
+static void client_kernel_call(void *context)
+{struct board_radio *r=context;net_notify(r->session.netdev.net,r->net_socket);}
+/* As board_radio_submit: starts the operation and gives its ticket. */
+static int task_submit(struct board_radio *r,const struct sunstone_net_request *q,uint64_t *ticket)
+{
+    if(q->operation==SUNSTONE_NET_RESOLVE&&q->bytes>=sizeof(r->net_name))return 0;
+    r->net_q=*q;r->net_number=(r->net_number+1u)&0xffffffu;if(!r->net_number)r->net_number=1;
+    *ticket=r->net_number;r->net_posted=0;r->net_wait=0;
+    r->net_until=sunstone_deadline_now_us()+(uint64_t)q->timeout*(1000000u/configTICK_RATE_HZ);
+    switch(q->operation){
+    case SUNSTONE_NET_OPEN_UDP:r->net_udp=1;client_post(r,NET_OP_UDP);break;
+    case SUNSTONE_NET_OPEN_TCP:r->net_udp=0;break;
+    case SUNSTONE_NET_CONNECT:r->net_addr=host_order(q->address);r->net_port=q->port;client_post(r,NET_OP_TCP);break;
+    case SUNSTONE_NET_CLOSE:if(r->net_open){r->net_open=0;client_post(r,NET_OP_CLOSE);}break;
+    case SUNSTONE_NET_RESOLVE:
+        memcpy(r->net_name,q->payload,q->bytes);r->net_name[q->bytes]=0;client_post(r,NET_OP_RESOLVE);break;
+    default:break;
+    }
+    return 1;
+}
+/* As board_radio_receive without a wait: 1 with the reply once the operation has ended, 0 while it waits. A wait on
+ * the rings is left in net_wait for task_ready. */
+static int task_receive(struct board_radio *r,struct sunstone_net_reply *y)
+{
+    const struct sunstone_net_request *q=&r->net_q;
+    memset(y,0,sizeof(*y));y->ticket=r->net_number;y->handle=1;
+    if(r->net_wait){ss_sock_wait_done(&r->net_sock);r->net_wait=0;}
+    const int late=sunstone_deadline_now_us()>=r->net_until;
+    if(r->net_posted){
+        const unsigned done=atomic_load_explicit(&r->net_done,memory_order_acquire);
+        if(done>>8!=r->net_number){if(!late)return 0;r->net_posted=0;y->result=SUNSTONE_NET_TIMEOUT;return 1;}
+        r->net_posted=0;y->result=(enum sunstone_net_result)((done&255u)-1u);
+        if(q->operation==SUNSTONE_NET_RESOLVE){if(y->result==SUNSTONE_NET_OK)network_order(r->net_answer,y->address);return 1;}
+        if(q->operation==SUNSTONE_NET_CLOSE||y->result!=SUNSTONE_NET_OK)return 1;
+        uint8_t *tx,*rx;struct ss_shared *sh=net_sock_shared(r->net_socket,&tx,&rx);
+        ss_sock_attach(&r->net_sock,sh,tx,rx,client_kernel_call,r);r->net_open=1;
+        if(q->operation==SUNSTONE_NET_OPEN_UDP)return 1;
+    }
+    if(q->operation==SUNSTONE_NET_OPEN_TCP||q->operation==SUNSTONE_NET_CLOSE){y->result=SUNSTONE_NET_OK;return 1;}
+    if(!r->net_open){y->result=SUNSTONE_NET_INVALID;return 1;}
+    const uint32_t status=ss_sock_status(&r->net_sock);
+    unsigned wait=SS_WAIT_RX;
+    if(q->operation==SUNSTONE_NET_CONNECT){
+        if(status&SS_ST_CONNECTED){y->result=SUNSTONE_NET_OK;return 1;}
+    }else if(q->operation==SUNSTONE_NET_SEND){
+        const size_t n=r->net_udp?ss_sock_sendto(&r->net_sock,host_order(q->address),q->port,q->payload,q->bytes):
+            ss_sock_send(&r->net_sock,q->payload,q->bytes);
+        if(n){y->result=SUNSTONE_NET_OK;y->stack_result=(int)n;return 1;}
+        wait=SS_WAIT_TX;
+    }else if(r->net_udp){
+        uint32_t address;uint16_t port;
+        const long n=ss_sock_recvfrom(&r->net_sock,y->payload,q->bytes,&address,&port);
+        if(n>=0){y->result=SUNSTONE_NET_OK;y->bytes=(uint16_t)((size_t)n<q->bytes?(size_t)n:q->bytes);
+            y->port=port;network_order(address,y->address);return 1;}
+    }else{
+        const size_t n=ss_sock_recv(&r->net_sock,y->payload,q->bytes);
+        if(n){y->result=SUNSTONE_NET_OK;y->bytes=(uint16_t)n;return 1;}
+        if(status&SS_ST_EOF){y->result=SUNSTONE_NET_IO;return 1;}
+    }
+    if(status&SS_ST_ERROR){y->result=SUNSTONE_NET_IO;return 1;}
+    if(late){y->result=SUNSTONE_NET_TIMEOUT;return 1;}
+    r->net_wait=(uint8_t)wait;return 0;
+}
+/* The client has something to do for its pending operation: an answer, a ring ready, or its bound passed. Otherwise
+ * the ring's wait flag is set, so the network task's next publication wakes the client. */
+static int task_ready(struct board_radio *r)
+{
+    if(sunstone_deadline_now_us()>=r->net_until)return 1;
+    if(r->net_posted)return atomic_load_explicit(&r->net_done,memory_order_acquire)>>8==r->net_number;
+    return !r->net_wait||!ss_sock_wait_prepare(&r->net_sock,r->net_wait);
+}
+#endif
 static enum board_radio_result poll_once(struct board_radio *r);
 /* One owner pass; the event build also counts the pass and its time (struct a733_radio_phase). */
 enum board_radio_result board_radio_poll(struct board_radio *r)
@@ -1251,6 +1385,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(a733_radio_session_take_record(&r->session,&r->diagnostic)&&
             r->diagnostic_records!=UINT64_MAX)++r->diagnostic_records;
     }
+#ifdef SUNSTONE_NETWORK_TASK
+    if(r->stage==ONLINE&&result==A733_SESSION_NETWORK)owner_serve(r);
+#endif
     if(r->stage==ONLINE&&r->config.address)return address_poll(r,result,now);
     if(r->stage==ONLINE){
         if(result==A733_SESSION_LOST&&!recover(r,now))return retain(r);
@@ -1692,10 +1829,22 @@ static int listener_poll(struct board_radio *r)
     return 0;
 }
 static uint32_t elapsed_us(uint64_t from,uint64_t to){return to<=from?0u:to-from>UINT32_MAX?UINT32_MAX:(uint32_t)(to-from);}
+#ifdef SUNSTONE_NETWORK_TASK
+/* The client's wakes of the owner and its operations, which the old service's calls name below. */
+#define sunstone_net_event() xTaskNotifyGive(r->events.owner)
+#define client_submit task_submit
+#define client_receive(r,reply,wait) task_receive((r),(reply))
+#else
+#define client_submit board_radio_submit
+#define client_receive board_radio_receive
+#endif
 /* The data stage's exchange has ended: the peer's address is erased and the owner is woken. */
 static void data_finish(struct board_radio *r)
 {
     volatile uint8_t *peer=r->data_peer,*local=r->lan_peer;for(unsigned i=0;i<4;++i)peer[i]=local[i]=0;
+#ifdef SUNSTONE_NETWORK_TASK
+    {volatile uint8_t *asked=r->net_q.address;for(unsigned i=0;i<4;++i)asked[i]=0;*(volatile uint32_t *)&r->net_addr=0;}
+#endif
     r->data.step=6;atomic_store_explicit(&r->data_window,2,memory_order_release);
     atomic_store_explicit(&r->data_done,1,memory_order_release);
     sunstone_net_event(); /* wakes the owner */
@@ -1816,7 +1965,12 @@ enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_G
 /* Discovery has ended without a peer: the HTTP exchange runs with the resolved address. */
 static void lan_fallback(struct board_radio *r)
 {
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The network task serves the local exchange only (see the build's refusals above): the exchange ends. */
+    r->lan_step=0;r->data_step=6;
+#else
     r->lan_step=0;r->data_step=1;atomic_store_explicit(&r->data_window,1,memory_order_release);
+#endif
 }
 static unsigned lan_taken(const struct sunstone_net_reply *reply,unsigned left)
 {return reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;}
@@ -1990,7 +2144,7 @@ static void lan_submit(struct board_radio *r)
         break;}
     default:q.operation=SUNSTONE_NET_CLOSE;step=5;break;
     }
-    uint64_t ticket;int submitted=board_radio_submit(r,&q,&ticket);
+    uint64_t ticket;int submitted=client_submit(r,&q,&ticket);
     volatile uint8_t *copy=q.address;for(unsigned i=0;i<4;++i)copy[i]=0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     r->client_retry=!submitted;
@@ -2010,7 +2164,7 @@ static int address_client(struct board_radio *r)
        !atomic_load_explicit(&r->network_started,memory_order_acquire))return 0;
     if(r->client_pending){
         struct sunstone_net_reply reply;
-        if(!board_radio_receive(r,&reply,0))return 0;
+        if(!client_receive(r,&reply,0))return 0;
         r->client_pending=0;
         if(r->lan_step||r->data_step){
             uint64_t now;if(!a733_counter_clock_now(&r->config.shared->counter,&now))now=0;
@@ -2034,7 +2188,7 @@ static int address_client(struct board_radio *r)
         struct sunstone_net_request request={.operation=SUNSTONE_NET_RESOLVE,.timeout=r->config.resolve_timeout,
             .bytes=(uint16_t)r->config.resolve_bytes};
         memcpy(request.payload,r->config.resolve_name,r->config.resolve_bytes);
-        uint64_t ticket;int submitted=board_radio_submit(r,&request,&ticket);
+        uint64_t ticket;int submitted=client_submit(r,&request,&ticket);
 #ifdef SUNSTONE_A733_RADIO_IRQ
         r->client_retry=!submitted;
 #endif
@@ -2055,6 +2209,9 @@ int board_radio_client_poll(struct board_radio *r)
         atomic_store_explicit(&r->trail_client,(r->lan_step&15u)<<5|(taken/131072u<31u?taken/131072u:31u),memory_order_relaxed);
         return result;
     }
+#ifdef SUNSTONE_NETWORK_TASK
+    return -1; /* the TCP profiles use the old service's sockets (see the build's refusals above) */
+#endif
     if(!r||r->self!=r||!r->constructed||!r->startup_profile||
         xTaskGetCurrentTaskHandle()!=r->config.network.clients[0])return -1;
     if(atomic_load_explicit(&r->failed,memory_order_acquire)||

@@ -213,6 +213,22 @@ struct board_radio {
      * for admitting recovery after a clean loss is first reported. */
     unsigned recovering;
     uint64_t loss_deadline,recoveries;
+#ifdef SUNSTONE_NETWORK_TASK
+    /* The client's operation on the network task (aic8800_netdev.h), one at a time, as the service's requests
+     * (sunstone_net.h) so the exchange's steps stay the same. Bytes move on the socket's rings from the client's core;
+     * the owner opens, connects, closes and resolves (radio.c owner_serve), asked through net_op and answered through
+     * net_done (the operation's number << 8 | its result + 1), each followed by a task notification. */
+    struct sunstone_net_request net_q;
+    struct ss_sock net_sock;
+    struct net_sock *net_socket;
+    atomic_uint net_op,net_done;
+    uint32_t net_number,net_addr,net_answer,net_resolving;
+    uint16_t net_port;
+    uint8_t net_open,net_udp,net_wait,net_posted;
+    uint64_t net_until;
+    char net_name[SUNSTONE_NET_NAME_BYTES];
+    unsigned net_resolves;
+#endif
 };
 /* The native event image replaces the radio owner's final tick wait with
  * this call. The reference composition returns 0 and keeps its old policy.
