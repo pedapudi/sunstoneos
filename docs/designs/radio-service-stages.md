@@ -672,9 +672,11 @@ Status: **implemented; not yet run on the board.**
 
 `--radio-stage-limit 8` (`BOARD_RADIO_STAGE_SERVE`) runs the address stage with the same profile and bounds. Once its
 resolve has replied, the network stays up for the OS services' calls (`struct sunstone_net_call` in
-`include/sunstone_net.h`) until the startup deadline, instead of parking at once. The deadline ends the stage normally:
-the network parks without a DHCP release, the session returns to the management layer, and the module shuts down in
-order, as at the end of the address stage. A resolve that has not replied by the deadline fails the stage as it does
+`include/sunstone_net.h`) until one fence bound (1 s, `ADDRESS_FENCE_BOUND_US`) before the startup deadline, instead
+of parking at once. That point ends the stage normally: the network parks without a DHCP release inside the stage's
+bound, the session returns to the management layer, and the module shuts down in order, as at the end of the address
+stage. (Ending at the deadline itself would leave the fence no time: the owner's stage bound would fire first and fail
+the stage.) A resolve that has not replied by the deadline fails the stage as it does
 in the address stage. The SSH server is the first service that uses it ([the SSH design](ssh.md#2-layers-and-placement)):
 its listening socket, accepts, closes, its announce's UDP socket and TRNG bytes are calls that the radio owner
 performs at its next pass (`apps/board/radio.c` `owner_calls`), and the sockets wake the service's own task

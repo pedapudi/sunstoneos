@@ -1,6 +1,8 @@
 .section .text.a733_smp_boot,"ax"
+#if defined(SUNSTONE_A733_OS)
 .weak __app_bss_start
 .weak __app_bss_end
+#endif
 .global a733_smp_entry
 .type a733_smp_entry,%function
 a733_smp_entry:
@@ -38,6 +40,7 @@ a733_smp_entry:
     str xzr, [x0], #8
     b .Lclear
 .Lmonitor:
+#if defined(SUNSTONE_A733_OS)
     /* The application image area's bss (docs/designs/application-memory-layout.md): the loaders write only file bytes.
      * Both symbols are zero in an image without the area. */
     ldr x0, =__app_bss_start
@@ -48,6 +51,7 @@ a733_smp_entry:
     str xzr, [x0], #8
     b .Lclear_app
 .Lmonitor_bss:
+#endif
     ldr x0, =__monitor_bss_start
     ldr x1, =__monitor_bss_end
 .Lclear_monitor:

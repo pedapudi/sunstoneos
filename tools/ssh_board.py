@@ -11,8 +11,9 @@ never logs in to another run's board. It pins the announced host key under an al
 and no address reaches known_hosts. Then:
 
 1. a shell session through a terminal at a human pace: help, echo with a quoted argument, uptime, exit 3;
-2. exec requests: echo (status 0 and its output), an unknown command (status 127), exit 5 (status 5), each timed from
-   the ssh process's start to its exit, which includes the TCP connection, key exchange and authentication;
+2. exec requests: echo (status 0 and its output, with the negotiated key exchange read from ssh -v), an unknown command
+   (status 127), exit 5 (status 5), each timed from the ssh process's start to its exit, which includes the TCP
+   connection, key exchange and authentication;
 3. 1 MiB of random bytes through cat, compared byte for byte.
 
 The output holds results, counts and durations only: no address, name or MAC. The board's address is replaced in any
@@ -84,9 +85,10 @@ class Board:
         text = data.decode(errors='replace') if isinstance(data, bytes) else data
         return text.replace(self.address, '<board>')
 
-    def run(self, command, data=b'', timeout=30):
+    def run(self, command, data=b'', timeout=30, verbose=False):
         start = time.monotonic()
-        r = subprocess.run([*self.base, *command], input=data, capture_output=True, timeout=timeout)
+        r = subprocess.run([*self.base[:-1], *(['-v'] if verbose else []), self.base[-1], *command], input=data,
+                           capture_output=True, timeout=timeout)
         return r, time.monotonic() - start
 
     def shell(self):
@@ -128,10 +130,13 @@ def tests(board, check, result):
     check('exit ends the shell with its status', code == 3, str(code))
 
     exec_times = []
-    r, took = board.run(['echo', 'one', 'two'])
+    r, took = board.run(['echo', 'one', 'two'], verbose=True)
     exec_times.append(took)
     check('exec echo exits 0 with its output', r.returncode == 0 and r.stdout == b'one two\n',
-          '%d %r' % (r.returncode, board.clean(r.stdout + r.stderr)))
+          '%d %r' % (r.returncode, board.clean(r.stdout)))
+    kex = re.search(rb'kex: algorithm: (\S+)', r.stderr)
+    result['kex'] = kex.group(1).decode() if kex else None
+    check('the key exchange is mlkem768x25519-sha256', result['kex'] == 'mlkem768x25519-sha256', str(result['kex']))
     r, took = board.run(['no-such-command'])
     exec_times.append(took)
     check('an unknown command exits 127', r.returncode == 127 and b'no-such-command: unknown command' in r.stderr,
@@ -162,7 +167,7 @@ def main():
         serve(a.entry, a.key, a.wait, result)
     except (OSError, TimeoutError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error)
-    result['passed'] = 'error' not in result and len(result['checks']) == 8 and \
+    result['passed'] = 'error' not in result and len(result['checks']) == 9 and \
         all(c['passed'] for c in result['checks'])
     tmp = a.out + '.part'
     with open(tmp, 'w') as f:

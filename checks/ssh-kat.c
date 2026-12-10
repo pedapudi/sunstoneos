@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int failures;
 
@@ -49,8 +50,32 @@ static void expect(const char *name, const char *section, const uint8_t *got, co
     failures += !ok;
 }
 
-int main(void)
+static bool read_exact(const char *path, uint8_t *out, size_t n)
 {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t got = fread(out, 1, n, f);
+    int extra = fgetc(f);
+    fclose(f);
+    return got == n && extra == EOF;
+}
+
+/* ssh-kat --mlkem EK RANDOM OUT: the engine's ML-KEM-768 encapsulation of the 1,184-byte encapsulation key EK with the
+ * 32 bytes of RANDOM, written to OUT as the ciphertext followed by the shared secret; exit status 2 when the key fails
+ * the modulus check. checks/ssh.py decapsulates OUT with OpenSSL, an independent implementation. */
+static int mlkem(char **argv)
+{
+    uint8_t ek[SSH_MLKEM768_PUBLIC], random[32], out[SSH_MLKEM768_CIPHERTEXT + 32];
+    if (!read_exact(argv[0], ek, sizeof ek) || !read_exact(argv[1], random, sizeof random)) return 1;
+    if (!ssh_mlkem768_encapsulate(ek, random, out, out + SSH_MLKEM768_CIPHERTEXT)) return 2;
+    FILE *f = fopen(argv[2], "wb");
+    if (!f || fwrite(out, 1, sizeof out, f) != sizeof out) return 1;
+    return fclose(f) ? 1 : 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 5 && !strcmp(argv[1], "--mlkem")) return mlkem(argv + 2);
     uint8_t out[64], a[32], b[32];
 
     storage_digest_bytes("abc", 3, out);

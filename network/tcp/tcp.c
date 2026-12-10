@@ -2,6 +2,12 @@
 #include "tcp_internal.h"
 
 #include <string.h>
+#ifdef SUNSTONE_RADIO_PROFILE
+#include "a733_radio_profile.h" /* the radio owner's diagnostic profile (include/a733_radio_profile.h) */
+#else
+#define A733_PROFILE_BEGIN(name) do{}while(0)
+#define A733_PROFILE_END(region,name) do{}while(0)
+#endif
 
 void stcp_params_default(struct stcp_params *p)
 {
@@ -830,6 +836,7 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
             uint32_t rcv_space = (uint32_t)((c->rx_seq + c->rx_size) - c->rcv_nxt);
             if (seq == c->rcv_nxt && datalen <= rcv_space && SEQ_LEQ(seq + datalen, c->rcv_adv) &&
                 (c->ooo_count == 0 || SEQ_LEQ(seq + datalen, c->ooo[0].start))) {
+                A733_PROFILE_BEGIN(copy);
                 uint32_t sum = stcp_pseudo_sum(src, dst, len);
                 sum = stcp_csum_add(sum, seg, hl);
                 uint32_t at = (uint32_t)(((uint64_t)c->rx_idx + (seq - c->rx_seq)) % c->rx_size);
@@ -837,6 +844,7 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
                 sum = stcp_csum_copy(c->rx + at, seg + hl, first, sum, false);
                 if (datalen > first)
                     sum = stcp_csum_copy(c->rx, seg + hl + first, datalen - first, sum, first & 1);
+                A733_PROFILE_END(A733_PROFILE_TCP_COPY, copy);
                 if (stcp_csum_fold(sum) != 0)
                     return;
                 copied = true;

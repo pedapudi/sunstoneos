@@ -1111,6 +1111,49 @@ int main(void)
                 for(size_t i=0;i+4<=sizeof(app);++i)assert(memcmp((const uint8_t *)&app+i,answer,4));
             }
             session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;resolver=-1;
+            /* The serve stage: after a resolved address the network stays up for the OS services' sockets until one fence
+             * bound before the startup deadline, which is its normal end; the fence then parks the network inside the
+             * stage's bound and the stage ends at SCANNED with no deadline in the record. A startup deadline that leaves
+             * the fence no bound is refused. */
+            {
+                struct board_radio_config serve=addr;serve.serve=1;serve.platform.lifetime_deadline_us=10000000;
+                serve.startup_deadline_us=5000000;
+                struct board_radio_config bad=serve;bad.startup_deadline_us=ADDRESS_FENCE_BOUND_US;
+                a733_radio_report_release(&app.report);memset(&app,0,sizeof(app));
+                assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+                bad=serve;bad.address=0;assert(!board_radio_init(&app,&bad));memset(&app,0,sizeof(app));
+                report_used=0;scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);
+                platform_steps=0;entropy_is_ready=0;entropy_is_failed=0;scan_events_left=0;scan_finished=0;abort_model=0;
+                ce_bytes=0;ce_draws=0;network_admit=0;resolver=-1;resolve_done=NULL;net_has_address=1;park_ok=1;
+                unsigned parks=park_calls;
+                assert(board_radio_init(&app,&serve));scheduler=taskSCHEDULER_RUNNING;time_us=100;app.session.dispatcher.initialized=1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);scan_events_left=3;
+                (void)board_radio_poll(&app);scan_finished=1;(void)board_radio_poll(&app);entropy_is_ready=1;
+                (void)board_radio_poll(&app);assert(app.stage==CONNECTING&&app.cand_found);
+                app.session.wifi.link=AIC8800_WIFI_SECURITY_PENDING;(void)board_radio_poll(&app);assert(app.stage==SECURING);
+                app.session.wifi.link=AIC8800_WIFI_SECURED;app.session.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+                time_us=500;ce_bytes=64;network_admit=1;
+                for(unsigned i=0;i<3&&app.stage!=ONLINE;++i)(void)board_radio_poll(&app);
+                assert(app.stage==ONLINE&&app.operation_deadline==serve.startup_deadline_us);
+                ce_bytes=8;session_result=A733_SESSION_NETWORK;
+                assert(client_poll()==0&&app.client_pending&&app.net_q.operation==SUNSTONE_NET_RESOLVE);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+                resolver=1;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
+                assert(client_poll()==0&&!app.client_pending&&atomic_load(&app.address_result)==SUNSTONE_NET_OK+1u);
+                /* Resolved: the network stays up, with no fence, until the serve stage's end. */
+                const uint64_t end=serve.startup_deadline_us-ADDRESS_FENCE_BOUND_US;
+                time_us=end-1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks&&!app.address_offline);
+                /* Its end: the fence parks the network, inside the stage's bound. */
+                time_us=end;park_ok=0;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks+1);
+                park_ok=1;session_result=A733_SESSION_MANAGEMENT;time_us=end+1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&park_calls==parks+2);
+                const struct aic8800_address_record *a=&board_radio_report(&app)->address;
+                assert(board_radio_report(&app)->has_address&&!(a->flags&AIC8800_ADDRESS_DEADLINE)&&
+                    (a->flags&(AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED))==(AIC8800_ADDRESS_PUBLISHED|AIC8800_ADDRESS_FENCED));
+            }
+            session_result=A733_SESSION_MANAGEMENT;ce_bytes=0;resolver=-1;
             /* The data stage: after a resolved address the client opens a TCP connection to it on port 80, sends the
              * request, receives the header and exactly the body's bytes, and closes; the owner waits for the exchange
              * before the fence, and the record's data section follows the address section. */
