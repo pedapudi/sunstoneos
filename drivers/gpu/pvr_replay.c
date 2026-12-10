@@ -135,14 +135,18 @@ void pvr_replay_hwrt(const struct pvr_replay_package *r, uint32_t common_fw, uin
         pvr_put64(d + 264, pvr_get64(a + 24));                             /* rtc */
     }
 }
+/* Ready pages are held back for growth: the threshold's share of the
+ * pages, at most grow_pages, in fours (calculate_free_list_ready_pages). */
+static uint32_t ready_share(const struct pvr_replay_free_list *f, uint32_t pages)
+{
+    uint32_t ready = (uint32_t)((uint64_t)pages * f->threshold / 100);
+    if (ready > f->grow) ready = f->grow;
+    return ready & ~3u;
+}
 void pvr_replay_free_list(const struct pvr_replay_free_list *f, uint32_t id,
     unsigned char record[PVR_REPLAY_FREE_LIST_BYTES], uint32_t *first)
 {
-    /* Ready pages are held back for growth: the threshold's share of the
-     * pages, at most grow_pages, in fours (calculate_free_list_ready_pages). */
-    uint32_t ready = (uint32_t)((uint64_t)f->initial * f->threshold / 100);
-    if (ready > f->grow) ready = f->grow;
-    ready &= ~3u;
+    const uint32_t ready = ready_share(f, f->initial);
     const uint32_t current = f->initial - ready;
     memset(record, 0, PVR_REPLAY_FREE_LIST_BYTES);
     pvr_put64(record, f->address);
@@ -161,4 +165,23 @@ void pvr_replay_commands(const struct pvr_replay_package *r, uint32_t hwrt, uint
     memcpy(fragment, r->fragment, PVR_REPLAY_FRAGMENT_BYTES);
     pvr_put32(geometry + 4, hwrt); pvr_put32(partial + 4, hwrt); pvr_put32(fragment + 4, hwrt);
     pvr_put32(geometry + 84, timeline); pvr_put32(geometry + 88, frame - 1);
+}
+uint32_t pvr_replay_grow(const struct pvr_replay_free_list *f, uint32_t firmware, uint32_t available,
+    uint32_t *active, uint32_t *ready, uint32_t *start, unsigned char response[PVR_CCB_COMMAND_BYTES])
+{
+    /* The firmware has consumed the ready pages before it asks: all active
+     * pages are current until the growth holds a share back again. */
+    uint32_t delta = 0;
+    *ready = 0;
+    if (f->grow && *active <= f->maximum && f->grow <= f->maximum - *active && f->grow <= available) {
+        /* New pages go below the ones in use (pvr_free_list_insert_node_locked). */
+        *start = f->maximum - *active - f->grow;
+        *active += f->grow; delta = f->grow;
+        *ready = ready_share(f, *active);
+    }
+    memset(response, 0, PVR_CCB_COMMAND_BYTES);
+    pvr_put32(response, PVR_CCB_MAGIC | 110u);
+    pvr_put32(response + 8, firmware); pvr_put32(response + 12, delta);
+    pvr_put32(response + 16, *active); pvr_put32(response + 20, *ready);
+    return delta;
 }

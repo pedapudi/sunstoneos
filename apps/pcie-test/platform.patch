@@ -1,9 +1,9 @@
 --- platform.c
 +++ pcie-test-platform.c
 @@ -145,6 +145,8 @@
- {
      unsigned c=core();
-     if(a733_smp_counter()>=diagnostic_deadline)a733_smp_exit_privileged(3,interrupt);
+     const uint64_t deadline=diagnostic_state.deadline;
+     if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
 +    extern void pcie_test_application_irq(void);
 +    if(interrupt==185){pcie_test_application_irq();return;}
      if(interrupt==30 && !c) {

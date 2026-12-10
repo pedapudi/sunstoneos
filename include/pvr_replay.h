@@ -5,6 +5,7 @@
  * at CREATE_HWRT_DATASET, CREATE_FREE_LIST and SUBMIT. Pure byte work, no
  * memory ownership: the render path (platform/a733/gpu_render.c) admits the
  * memory and places the records. */
+#include "pvr_ccb.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -60,6 +61,14 @@ void pvr_replay_free_list(const struct pvr_replay_free_list *, uint32_t id,
 /* The three commands with the fields the kernel fills: the HWRT data address
  * in each, and the geometry command's partial-render fence, the geometry
  * timeline at one less than this frame's value (pvr_queue.c). */
+/* Growth on the firmware's request, as pvr_free_list_process_grow_req does:
+ * the firmware has consumed the list's ready pages; when grow pages fit under
+ * the list's maximum and in the available pages, the list gains them and holds
+ * back its ready share again. Writes the FREELIST_GROW_UPDATE command for the
+ * record at firmware and returns the pages added (0 when refused); *start is
+ * the entry index of the first new page. */
+uint32_t pvr_replay_grow(const struct pvr_replay_free_list *, uint32_t firmware, uint32_t available,
+    uint32_t *active, uint32_t *ready, uint32_t *start, unsigned char response[PVR_CCB_COMMAND_BYTES]);
 void pvr_replay_commands(const struct pvr_replay_package *, uint32_t hwrt_data_firmware,
     uint32_t geometry_timeline, uint32_t frame, unsigned char geometry[PVR_REPLAY_GEOMETRY_BYTES],
     unsigned char partial_render[PVR_REPLAY_FRAGMENT_BYTES],

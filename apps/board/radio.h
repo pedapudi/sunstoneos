@@ -63,8 +63,8 @@ struct board_radio_config {
      * when one answers, the exchange runs with it in place of the HTTP request (apps/board/radio.c, lan_submit). */
     unsigned lan;
     /* The serve stage (BOARD_RADIO_STAGE_SERVE), on an address-stage owner: after the resolve, the network stays up for the
-     * OS services' calls (sunstone_net.h struct sunstone_net_call) until the startup deadline, which ends the stage
-     * normally: the network parks and the module shuts down in order. */
+     * OS services' calls (sunstone_net.h struct sunstone_net_call) until one fence bound before the startup deadline,
+     * which ends the stage normally: the network parks inside the stage's bound and the module shuts down in order. */
     unsigned serve;
     /* The run the ask and answer name: the session epoch the runner draws at each launch (tools/session.py), which the
      * peer reads from the run's session.json. Another run's peer, started early or for another board, does not answer. */

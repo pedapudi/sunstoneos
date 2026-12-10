@@ -150,6 +150,9 @@ After identification the service sets the event mask and reads the LE buffers
 state with `ss_bluetooth_status()`. The controller's own BD_ADDR is reported
 only as present or absent, and no peer address is reported.
 
+The application calls named in this section and the next are the bring-up's;
+[bluetooth-le-api.md](bluetooth-le-api.md) replaces them.
+
 Discovery runs on the same owner. `ss_bluetooth_scan()` starts either a BR/EDR
 inquiry or a passive LE scan, and the application takes each response with
 `ss_bluetooth_report()`: kind, address type, LE event type, RSSI, address and,
@@ -290,8 +293,17 @@ scan heard the peer 10 times. The link connected 67 ms after the request, at a
 100 ms, about two intervals each, and the value matched. Disconnection Complete
 came 49 ms after the request with reason 0x16, and no frame was dropped. Two
 predictions missed. The link ended with a 3000 ms supervision timeout instead
-of the 420 ms requested: no L2CAP signalling arrived, so a link-layer parameter
-update changed it, and the summary does not record which side asked. The peer
+of the 420 ms requested, and the run's records cannot say which side set it:
+the status kept only the link's last parameters, with no count of LE Connection
+Update Complete events. The records do narrow it. No L2CAP signalling arrived,
+so the peer's host did not ask. A peer's link-layer request (Core 5.4 Vol 6
+Part B 5.1.7.2) for a timeout other than the 420 ms this host gave must reach
+the host, and with the LE Remote Connection Parameter Request event masked, as
+it is by default, the central's link layer must reject it. A conforming
+controller therefore either set 3000 ms in Connection Complete itself or
+started an update of its own. The status now also keeps the parameters that
+LE Connection Complete reported and the number of successful updates, which
+the next run decodes as `at_connection` and `updates`. The peer
 tool's count record is missing: its process ended before writing it, and both
 of its exit paths wrote the record when tested afterwards.
 
@@ -300,3 +312,9 @@ from 20 advertisers (92 ADV_IND and 16 ADV_NONCONN_IND), and no advertiser was
 reported under two event types. A filter keyed on the event type would not
 repeat an advertiser that keeps one type, so the controller's duplicate filter
 forgets addresses: its table holds fewer than the 20 advertisers heard.
+The host therefore filters duplicates itself for a scan that asks for it
+(`ss_bluetooth_scan_unique`, `drivers/bluetooth/bt_unique.c`): a table that the
+application supplies holds each delivered advertiser's address and address
+type, and a report whose pair is already in it is dropped and counted.
+bluetooth-check scans that way, so its next run reports each advertiser once
+and counts the controller's repeats as `repeats_dropped`.
