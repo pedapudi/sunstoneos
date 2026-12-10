@@ -196,6 +196,37 @@ wide_switch signed_switch, 0, 0, 0
 wide_switch bypassed_base, 0, 1, 0
 wide_switch clobbered_base, 0, 0, 1
 
+.macro narrow_switch name, copy_index
+.global \\name
+.type \\name,%function
+\\name:
+    stp x19, x30, [sp, #-16]!
+    cmp w0, #2
+    cmp w0, #1
+    b.hi .Lnarrow_done\\@
+.if \\copy_index
+    mov w0, w0
+.endif
+    adr x8, .Lnarrow_table\\@
+    adr x9, .Lnarrow_case\\@
+    ldrb w10, [x8, x0]
+    add x9, x9, x10, lsl #2
+    br x9
+.Lnarrow_case\\@:
+    bl assembly_frame
+.Lnarrow_done\\@:
+    ldp x19, x30, [sp], #16
+    ret
+.size \\name, .-\\name
+.pushsection .rodata.fixture,"a"
+.Lnarrow_table\\@:
+    .byte 0, (.Lnarrow_done\\@ - .Lnarrow_case\\@) / 4
+.popsection
+.endm
+
+narrow_switch copied_index, 1
+narrow_switch narrow_index, 0
+
 .text
 .global exception_entry
 .type exception_entry,%function
@@ -310,6 +341,8 @@ def check(args):
     assert run('signed-switch', 'signed_switch')['bytes'] == 80
     run('bypassed-base', 'bypassed_base', error='unresolved br x9')
     run('clobbered-base', 'clobbered_base', error='unresolved br x9')
+    assert run('copied-index', 'copied_index')['bytes'] == 64
+    run('narrow-index', 'narrow_index', error='unresolved br x9')
     exception = run('exception', 'exception_entry', exception_frames=['exception_entry'])
     assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')

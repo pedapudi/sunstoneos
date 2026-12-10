@@ -444,7 +444,7 @@ SWITCH_OFFSETS = {
 }
 
 
-def switch_cases(image, block, compare, guard, jump, carried):
+def switch_cases(image, block, compare, before_compare, guard, jump, carried):
     """Decode Clang's read-only relative offsets after cmp/b.hi."""
     if (compare.mnemonic != 'cmp' or guard.mnemonic != 'b.hi' or
             len(compare.operands) != 2 or compare.operands[0].type != ARM64_OP_REG or
@@ -453,7 +453,15 @@ def switch_cases(image, block, compare, guard, jump, carried):
     upper = immediate(compare.operands[1])
     if upper is None:
         return None
-    index = register_name(compare, compare.operands[0].reg)
+    register = compare.operands[0].reg
+    index = register_name(compare, register)
+    # A W compare bounds the low half. The addressing register needs an X
+    # compare or a W write that clears the high half before the load.
+    prior_writes = before_compare.regs_access()[1] if before_compare is not None else ()
+    full_index = compare.reg_name(register).startswith('x') or (
+        register in prior_writes and before_compare.address + before_compare.size == compare.address and
+        not any(before_compare.reg_name(reg) == 'nzcv' for reg in prior_writes))
+    indices = {index: full_index}
     definitions = {}
     bases = {}
     tables = {}
@@ -464,6 +472,8 @@ def switch_cases(image, block, compare, guard, jump, carried):
 
     for insn in block:
         operands = insn.operands
+        if insn.mnemonic == 'adr':
+            bases[insn.address] = operands[1].imm
         if insn.mnemonic == 'add' and len(operands) == 3 and operands[2].type == ARM64_OP_IMM:
             page = operand_definition(insn, operands[1])
             offset = immediate(operands[2])
@@ -481,7 +491,7 @@ def switch_cases(image, block, compare, guard, jump, carried):
                 base = carried_base[0]
             if (base is not None and not field.mem.disp and field.shift.type in (0, ARM64_SFT_LSL) and
                     field.shift.value == scale and not field.ext and not insn.writeback and
-                    register_name(insn, field.mem.index) == index and index not in definitions):
+                    indices.get(register_name(insn, field.mem.index), False)):
                 table = image.read_only_at(base, entry.size * (upper + 1))
                 if table is not None:
                     offsets = [offset for offset, in entry.iter_unpack(table)]
@@ -497,8 +507,15 @@ def switch_cases(image, block, compare, guard, jump, carried):
                 offsets, claim = tables[load.address]
                 targets = {code_base.operands[1].imm + (offset << operands[2].shift.value) for offset in offsets}
                 dispatches[insn.address] = (targets, claim)
+        checked_copy = (insn.mnemonic == 'mov' and len(operands) == 2 and
+                        all(op.type == ARM64_OP_REG and insn.reg_name(op.reg).startswith('w') for op in operands) and
+                        register_name(insn, operands[1].reg) in indices)
         for register in insn.regs_access()[1]:
-            definitions[register_name(insn, register)] = insn
+            reg = register_name(insn, register)
+            definitions[reg] = insn
+            indices.pop(reg, None)
+        if checked_copy:
+            indices[register_name(insn, operands[0].reg)] = True
     definition = definitions.get(register_name(jump, jump.operands[0].reg))
     return dispatches.get(definition.address) if definition is not None else None
 
@@ -509,7 +526,8 @@ def flags_definition(instructions, position):
         insn = instructions[i]
         if any(group in insn.groups for group in (CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET)):
             break
-        if any(insn.reg_name(reg) == 'nzcv' for reg in insn.regs_access()[1]):
+        if ((insn.mnemonic == 'msr' and insn.op_str.startswith('nzcv,')) or
+                any(insn.reg_name(reg) == 'nzcv' for reg in insn.regs_access()[1])):
             return i
     return None
 
@@ -581,7 +599,9 @@ def local_switches(image, instructions):
                     check = instructions[compare_index:position]
                     contiguous = all(a.address + a.size == b.address for a, b in zip(check, [*check[1:], insn]))
                     block = instructions[block_start:position]
-                    decoded = switch_cases(image, block, compare, guard, insn, carried) if contiguous else None
+                    before_compare = instructions[compare_index - 1] if compare_index else None
+                    decoded = (switch_cases(image, block, compare, before_compare, guard, insn, carried)
+                               if contiguous else None)
                     if decoded is not None and decoded[0] <= addresses:
                         targets, claim = decoded
                         register = compare.operands[0].reg
@@ -589,12 +609,6 @@ def local_switches(image, instructions):
                         intervening = instructions[compare_index + 1:block_start - 1]
                         stable = not any(register_name(step, reg) == index for step in intervening
                                          for reg in step.regs_access()[1])
-                        if compare.reg_name(register).startswith('w'):
-                            # A W-register bound also constrains the X-register
-                            # address index if every entry executes a W write.
-                            before = instructions[compare_index - 1] if compare_index else None
-                            stable &= (before is not None and before.address + before.size == compare.address and
-                                       register in before.regs_access()[1])
                         if stable:
                             guarded = {entry.address for entry in check} | {insn.address}
                             switches[insn.address] = (targets, guarded, claim)
