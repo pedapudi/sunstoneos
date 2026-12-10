@@ -116,46 +116,55 @@ static int event(struct aic8800_dispatch *d,const struct aic8800_sdio_response *
     else if(!aic8800_transport_consume_receive(t,d)){d->terminal_event_record=r->record;fault(d);}
     return 1;
 }
-static int poll_dispatch(struct aic8800_dispatch *d,aic8800_data_rx_fn cb,void *ctx)
+static void after_poll(struct aic8800_dispatch *d)
 {
-    int rc=0;
-    if(!d||!d->initialized||d->entered||d->faulted)return 0;
-    struct aic8800_sdio_transport *t=d->transport;d->entered=1;
-    if(t->receive_owner!=d){fault(d);goto out;}
-    if(!t->pending&&!t->held&&t->cursor<t->rx_bytes&&before_parse(d))goto out;
-    if(cb){
-        rc=aic8800_transport_poll_data(t,d,cb,ctx);
-        if(rc<0)goto out;
-    }else aic8800_transport_poll_receive(t,d);
+    struct aic8800_sdio_transport *t=d->transport;
     if(t->state==AIC8800_TRANSPORT_FAULT){
         d->faulted=1;struct aic8800_sdio_response terminal;
         if(aic8800_transport_peek(t,&terminal))(void)event(d,&terminal);
-        goto out;
+        return;
     }
-    if(!t->held)goto out;
+    if(!t->held)return;
     struct aic8800_sdio_response r=t->unrelated;
-    if(event(d,&r))goto out;
-    if(t->data&&t->data->held&&t->data->held_record==r.record&&!t->data->frame.eapol)goto out; /* Actual Ethernet consumer owns the record. */
+    if(event(d,&r))return;
+    if(t->data&&t->data->held&&t->data->held_record==r.record&&!t->data->frame.eapol)return; /* Actual Ethernet consumer owns the record. */
     if(r.has_message&&claimed_message(d,r.message_id,r.parameters,r.parameter_bytes)){
         /* An owned response which did not complete or publish an event cannot
          * be silently retired as an unrelated record. */
-        fault(d);goto out;
+        fault(d);return;
     }
     if((r.transport_type&0x7f)==0x12&&t->data&&t->data->state==AIC8800_DATA_WAITING&&
         (r.record_bytes<12||(le32(r.record+8)&0x7fffffff)==t->data->result.sequence)){
-        fault(d);goto out;
+        fault(d);return;
     }
     enum aic8800_dispatch_record_kind kind=!(r.transport_type&0x10)?AIC8800_DISPATCH_UNSUPPORTED_DATA:
         (r.transport_type&0x7f)==0x13?AIC8800_DISPATCH_PRINT:AIC8800_DISPATCH_UNCLAIMED;
     if(diagnostic(d,&r,kind)){
         if(!aic8800_transport_consume_receive(t,d))fault(d);else increment(&d->retired_records);
     }
+}
+void aic8800_dispatch_poll(struct aic8800_dispatch *d)
+{
+    if(!d||!d->initialized||d->entered||d->faulted)return;
+    struct aic8800_sdio_transport *t=d->transport;d->entered=1;
+    if(t->receive_owner!=d){fault(d);goto out;}
+    if(!t->pending&&!t->held&&t->cursor<t->rx_bytes&&before_parse(d))goto out;
+    aic8800_transport_poll_receive(t,d);
+    after_poll(d);
+out:d->entered=0;
+}
+int aic8800_dispatch_poll_data(struct aic8800_dispatch *d,aic8800_data_rx_fn cb,void *ctx)
+{
+    int rc=0;
+    if(!d||!d->initialized||d->entered||d->faulted)return 0;
+    struct aic8800_sdio_transport *t=d->transport;d->entered=1;
+    if(t->receive_owner!=d){fault(d);goto out;}
+    if(!t->pending&&!t->held&&t->cursor<t->rx_bytes&&before_parse(d))goto out;
+    rc=aic8800_transport_poll_data(t,d,cb,ctx);
+    if(rc>=0)after_poll(d);
 out:d->entered=0;
     return rc;
 }
-void aic8800_dispatch_poll(struct aic8800_dispatch *d){(void)poll_dispatch(d,NULL,NULL);}
-int aic8800_dispatch_poll_data(struct aic8800_dispatch *d,aic8800_data_rx_fn cb,void *ctx)
-{return poll_dispatch(d,cb,ctx);}
 int aic8800_dispatch_take_event(struct aic8800_dispatch *d,struct aic8800_dispatch_event *out)
 {
     if(!d||!d->initialized||d->entered||!d->event_count||!independent(d,out,sizeof(*out)))return 0;
