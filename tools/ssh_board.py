@@ -15,7 +15,11 @@ and no address reaches known_hosts. Then:
    (status 127), exit 5 (status 5), each timed from the ssh process's start to its exit, which includes the TCP
    connection, key exchange and authentication;
 3. 1 MiB of random bytes through cat, compared byte for byte;
-4. with --profile, for an image built with SUNSTONE_SSH_PROFILE, profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
+4. the application's relay command (apps/ssh-shell/main.c), which copies input to output in the application's own
+   task: 8 MiB each way intact with the exit status its argument names; through a terminal, Ctrl-C ends it with 130;
+   a run whose connection drops mid-transfer is given up, and the next run works (the board's result counts the runs
+   by how they ended);
+5. with --profile, for an image built with SUNSTONE_SSH_PROFILE, profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
    congestion window, the board's advertised window, time limited by that window, retransmissions) and records when
    input is taken and output arrives; then the board's stats command reports where the service's time went in that
    connection (apps/os/ssh.c struct conn_stats).
@@ -44,6 +48,10 @@ MAGIC = b'sunstone-ssh'
 ANNOUNCE_BYTES = len(MAGIC) + 8 + 2 + 32
 ALIAS = 'sunstone-board'
 CAT_BYTES = 1 << 20
+# The relay's transfer checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way
+# measured on this link (docs/status/ssh.md).
+RELAY_BYTES = 8 << 20
+CHECKS = 13
 SAMPLE_S = 0.01
 LONG_GAP_MS = 10.0  # as the board's SSH_LONG_WAIT_TICKS: a stall at a Wi-Fi round trip
 # ss -ti fields kept from each sample; the rest (addresses among them) are dropped.
@@ -219,6 +227,37 @@ def tests(board, check, result):
     result['cat_seconds'] = round(took, 3)
     result['cat_mbit_s'] = round(len(data) * 8 / took / 1e6, 2)
 
+    data = os.urandom(RELAY_BYTES)
+    r, took = board.run(['relay', '7'], data, timeout=90)
+    check('8 MiB through the application relay arrives intact', r.stdout == data, '%d bytes back' % len(r.stdout))
+    check('the relay exits with the status its argument names', r.returncode == 7, str(r.returncode))
+    result['relay_seconds'] = round(took, 3)
+    result['relay_mbit_s'] = round(len(data) * 8 / took / 1e6, 2)
+
+    proc = subprocess.Popen([*board.base[:-1], '-tt', board.base[-1], 'relay'], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(1.0)
+    proc.stdin.write(b'abc\r')
+    proc.stdin.flush()
+    time.sleep(0.5)
+    proc.stdin.write(b'\x03')
+    proc.stdin.flush()
+    out, _ = proc.communicate(timeout=20)
+    check('Ctrl-C through a terminal ends the relay with 130', proc.returncode == 130,
+          '%s %r' % (proc.returncode, board.clean(out)[-80:]))
+
+    proc = subprocess.Popen([*board.base, 'relay'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    proc.stdin.write(data[:256 << 10])
+    proc.stdin.flush()
+    time.sleep(1.0)
+    proc.kill()
+    proc.wait(10)
+    time.sleep(0.5)
+    r, _ = board.run(['relay', '3'], data[:64 << 10], timeout=30)
+    check('after a run whose connection dropped, the next relay run works', r.returncode == 3 and
+          r.stdout == data[:64 << 10], '%d, %d bytes back' % (r.returncode, len(r.stdout)))
+
 
 def profiles(board, check, result):
     result['profile'], details = [], []
@@ -273,7 +312,7 @@ def main():
         serve(a.entry, a.key, a.wait, result, a.profile)
     except (OSError, TimeoutError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error)
-    result['passed'] = 'error' not in result and len(result['checks']) == 9 + a.profile and \
+    result['passed'] = 'error' not in result and len(result['checks']) == CHECKS + a.profile and \
         all(c['passed'] for c in result['checks'])
     tmp = a.out + '.part'
     with open(tmp, 'w') as f:

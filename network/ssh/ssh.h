@@ -27,6 +27,9 @@ struct ssh_command {
     const char *help;           /* One line for the shell's help command. */
     int (*step)(struct ssh_cmd *cmd);
     void *ctx;                  /* Passed back by ssh_cmd_ctx. */
+    /* Called once, or NULL, when the channel ends while the command runs (the client closed it, or the connection
+     * ended): step is not called again, and the command's state goes with the channel. */
+    void (*stop)(struct ssh_cmd *cmd);
 };
 
 /* What a running command sees. Output goes to the channel within the client's window; input is the channel's data. */

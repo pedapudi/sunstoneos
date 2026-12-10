@@ -197,7 +197,12 @@ void os_application_usb_changed(void)
 /* A wake-up reaches only a task that has registered its wait (os_wake). An event that happens after the caller tested its
  * condition and before it registered finds no waiter, and the wait would last to its deadline. unless() tests the
  * condition again once the wait is registered: the event is then either seen by that test or delivered to the waiter. */
+static int application_wait_until_ready(uint64_t until,int (*ready)(void *),void *context);
+static int call_unless(void *context){int (*const *unless)(void)=context;return (*unless)();}
 static int application_wait_until_unless(uint64_t until,int (*unless)(void))
+{return application_wait_until_ready(until,unless?call_unless:NULL,&unless);}
+/* As application_wait_until_unless, with a condition that takes a context. */
+static int application_wait_until_ready(uint64_t until,int (*ready)(void *),void *context)
 {
     if(xTaskGetCurrentTaskHandle()==main_task){
         uint64_t limit=board.session.deadline_us;
@@ -209,7 +214,7 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
     struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
     os_wait_begin(&self);
     const int kept=xTaskGetCurrentTaskHandle()==main_task&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
-    const int result=kept||(unless&&unless())?0:sunstone_deadline_wait_until(until);
+    const int result=kept||(ready&&ready(context))?0:sunstone_deadline_wait_until(until);
     os_wait_end(&self);
     return result;
 }
@@ -290,6 +295,8 @@ static _Noreturn void usb_port_report(void)
 #endif
 /* The OS wait with a condition test after registration (see application_wait_until_unless). */
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){return application_wait_until_unless(until,unless);}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+{return application_wait_until_ready(until,ready,context);}
 static int application_entry_ready(void)
 {
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
