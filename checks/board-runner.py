@@ -30,6 +30,7 @@ sys.path.insert(0,str(ROOT/'tools'))
 import board
 import board_images as images
 
+CHECK_INPUTS = ['tools/board_revisions.py', 'tools/board-policy-paths.txt']
 rows = []
 CARD_GATE = bytes.fromhex('00f020e3') * 6 + bytes(8)
 
@@ -586,8 +587,8 @@ def card_recovery_cases(out,image=None):
     assert plan['format']=='card-fel-recovery' and plan['launch']==['exe','0x52000']
     assert len(plan['uploads'])==2 and all(recovery.GATE<=a<recovery.SRAM_END for a,_ in plan['uploads'])
     assert not (fixture.parent/'prepared/request.bin').exists() and not (fixture.parent/'prepared/report-zero.bin').exists()
-    assert 'tools/card_recovery.py' in board.session_files()
-    assert recovery.FEL_ICACHE_PATCH in board.session_files()
+    policy = (ROOT/'tools/board-policy-paths.txt').read_text().splitlines()
+    assert 'tools/card_recovery.py' in policy and recovery.FEL_ICACHE_PATCH in policy
     args.evidence=fixture.parent/'check';args.queue=fixture.parent/'offline-queue';args.state=None
     with contextlib.redirect_stdout(io.StringIO()):assert board.check_image(args)==0
     passed('card-recovery-ARM32-ELF-policy-nonce-offline-check-and-daemon-closure')
@@ -2057,7 +2058,9 @@ time.sleep(600)
                         original_sleep(.01)
                     os.kill(os.getpid(),signal.SIGTERM)
                 return current
-            with patch.object(board.Queue,'runner_command',return_value=command),patch.object(board,'process_identity',side_effect=interrupt_registration):
+            with (patch.object(board.Queue, 'serve_pinned', board.Queue.serve),
+                  patch.object(board.Queue, 'runner_command', return_value=command),
+                  patch.object(board,'process_identity',side_effect=interrupt_registration)):
                 try:board.main(['--queue',str(shutdown.root),'serve'])
                 except SystemExit as error:assert error.code==143
                 else:raise AssertionError('daemon SIGTERM did not exit')
@@ -2090,7 +2093,9 @@ time.sleep(600)
                 original_sleep(seconds)
             helper=None
             try:
-                with patch.object(board.Queue,'runner_command',return_value=command),patch.object(board.time,'sleep',side_effect=orphan_shutdown):
+                with (patch.object(board.Queue, 'serve_pinned', board.Queue.serve),
+                      patch.object(board.Queue, 'runner_command', return_value=command),
+                      patch.object(board.time,'sleep',side_effect=orphan_shutdown)):
                     try:board.main(['--queue',str(orphan.root),'serve'])
                     except SystemExit as error:assert error.code==143
                     else:raise AssertionError('daemon SIGTERM did not exit')
@@ -2764,61 +2769,151 @@ def removed_cases(out):
     passed('record-names-the-image-source-revision-and-the-daemon-revision')
 
 
+def model_branch_runs(runner):
+    """Supply a native probe receipt to the real runner in the disposable repository."""
+    from functools import partial
+    from unittest.mock import Mock
+    import board_probe as probe
+    runner.port_idle = lambda port: True
+    def backend(args, evidence, result):
+        owner = Mock(spec=runner.Live)
+        owner.args, owner.evidence, owner.record = args, evidence, result
+        owner.dma_binding, owner.journal_error, owner.armed = None, None, False
+        owner.locked.return_value = contextlib.nullcontext()
+        owner.prepare.side_effect = lambda info: runner.Live.prepare(owner, info)
+        def launch(plan):
+            (evidence/'at-launch').touch()
+            release = Path(os.environ['PROBE_RETURN'])
+            while not release.exists():
+                time.sleep(.05)
+            return 'returned'
+        def capture(plan):
+            payload = struct.pack('<4I', 10, 20, 30, 40)
+            receipt = struct.pack('<16Q', probe.RESULT_MAGIC, 1, 128, plan['epoch'], plan['generation'],
+                                  plan['lease'], 0, len(payload), probe.fnv(payload), 7, 0xfe, 24, 48, 0, 0, probe.COMPLETE)
+            def read(address, size, path):
+                data = {probe.RECEIPT: receipt, plan['marker']['payload_address']: payload}[address]
+                assert len(data) == size
+                path.write_bytes(data)
+                return data
+            owner.read.side_effect = read
+            return runner.images.capture(owner, plan, args)
+        owner.launch.side_effect, owner.capture.side_effect = launch, capture
+        return owner
+    runner.run_image = partial(runner.run_image, backend=backend)
+
+
 def daemon_code_cases(out):
-    """A check or submission whose session files differ from the daemon's checkout is refused, naming the files."""
-    import shutil, subprocess
-    root=out/'daemon-code';root.mkdir()
-    daemon=root/'daemon'
-    for name in board.session_files():
-        (daemon/name).parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(board.ROOT/name,daemon/name)
-    env={**os.environ,'GIT_AUTHOR_NAME':'c','GIT_AUTHOR_EMAIL':'c@e.invalid','GIT_COMMITTER_NAME':'c','GIT_COMMITTER_EMAIL':'c@e.invalid',
-         'GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_SYSTEM':os.devnull}
-    def git(*a):return subprocess.run(['git','-C',str(daemon),*a],check=True,capture_output=True,text=True,env=env).stdout.strip()
-    # The daemon started from a revision whose session files are older; the checkout has advanced since, and its HEAD now holds
-    # exactly the files of the tree under test. A comparison with HEAD would pass; the daemon still runs the older revision.
-    older=['tools/board_images.py','apps/os/host.py']
-    saved={name:(daemon/name).read_bytes() for name in older}
-    for name in older:(daemon/name).write_text('# an older copy\n')
-    git('init','-q');git('add','-A');git('commit','-qm','older session files');started=git('rev-parse','HEAD')
-    for name in older:(daemon/name).write_bytes(saved[name])
-    git('commit','-qam','the checkout advanced');advanced=git('rev-parse','HEAD');assert advanced!=started
-    queue=board.Queue(root/'state');record=queue.root/'daemon.json'
-    args=arguments(root,submit=True);args.queue=queue.root
-    with patch.object(images,'inspect',return_value={'generic':False}),patch.object(board,'port_idle',return_value=True):
-        record.write_text(json.dumps({'root':str(daemon),'started_revision':advanced}))
-        queue.submit(args);board.require_daemon_code(queue.root)
-        passed('daemon-code-identical-files-pass-submit-and-check')
-        record.write_text(json.dumps({'root':str(daemon),'started_revision':started}))
-        for action in (lambda:queue.submit(args),lambda:board.check_image(args)):
-            try:action()
-            except ValueError as error:
-                message=str(error)
-                assert started[:12] in message and 'apps/os/host.py, tools/board_images.py;' in message,message
-                assert message.endswith('land them and restart the daemon first'),message
-            else:raise AssertionError('a pre-flight on files the daemon does not run was accepted')
-        assert len(list((queue.root/'entries').glob('*/entry.json')))==1,'a refused submission was queued'
-        passed('daemon-code-started-revision-not-head-decides-submit-and-check')
-        # The comparison is what the session depends on (board.session_content): a header whose daemon copy differs only in
-        # comments, text layout and a function declaration passes; one whose struct or macro differs is refused by name.
-        header='apps/board/radio.h';current=(board.ROOT/header).read_text()
-        assert header in board.session_files() and 'unsigned serve;' in current and '#define BOARD_RADIO_STAGE_SERVE ' in current
-        def started_with(text):
-            (daemon/header).write_text(text);git('commit','-qam','a variant of '+header);return git('rev-parse','HEAD')
-        cosmetic=current.replace('unsigned serve;','unsigned   serve; /* a changed comment */')+'\nint an_unrelated_call(void);\n'
-        for text,accepted in ((cosmetic,True),(current.replace('unsigned serve;','unsigned serve, extra;'),False),
-                              (re.sub(r'(#define BOARD_RADIO_STAGE_SERVE )(\S+)',r'\g<1>(\2 + 1)',current),False)):
-            record.write_text(json.dumps({'root':str(daemon),'started_revision':started_with(text)}))
-            try:board.require_daemon_code(queue.root)
-            except ValueError as error:
-                assert not accepted and 'differ: %s;'%header in str(error),str(error)
-            else:assert accepted,'a changed layout or constant in %s was accepted'%header
-        (daemon/header).write_text(current);git('commit','-qam','restore')
-        passed('daemon-code-comments-and-declarations-pass-layout-and-constants-refused')
-        record.write_text(json.dumps({'root':str(daemon)}))
-        try:board.require_daemon_code(queue.root)
-        except ValueError as error:assert 'no started_revision' in str(error),str(error)
-        else:raise AssertionError('a daemon record without its started revision was accepted')
-        passed('daemon-code-record-without-started-revision-refused')
+    """Check and run a worker's public ABI on the idle-following daemon, with modeled probe bytes."""
+    root = (out/'daemon-code').resolve()
+    home = root/'home'
+    main = home/'git/sunstoneos-worktrees/main'
+    main.parent.mkdir(parents=True)
+    queue = root/'queue'
+    cache = home/'.cache/sunstoneos'
+    cache.mkdir(parents=True)
+    (cache/'venv').symlink_to(Path(sys.executable).parent.parent, target_is_directory=True)
+    env = {**os.environ, 'HOME':str(home), 'SUNSTONE_CACHE':str(cache), 'PROBE_RETURN':str(root/'release'),
+           'GIT_AUTHOR_NAME':'fixture', 'GIT_AUTHOR_EMAIL':'fixture@example.invalid',
+           'GIT_COMMITTER_NAME':'fixture', 'GIT_COMMITTER_EMAIL':'fixture@example.invalid'}
+    def git(tree, *args):
+        return subprocess.run(['git', '-C', tree, *args], env=env, text=True, capture_output=True, check=True).stdout.strip()
+    git(root, 'clone', '--quiet', '--shared', '--no-checkout', str(ROOT), str(main))
+    git(main, 'checkout', '-q', '-B', 'main', git(ROOT, 'rev-parse', 'HEAD'))
+    script = main/'tools/board.py'
+    entry = "if __name__=='__main__':"
+    source = script.read_text()
+    assert source.count(entry) == 1
+    script.write_text(source.replace(entry, entry + """
+    runpy.run_path(str(ROOT/'checks/board-runner.py'))['model_branch_runs'](sys.modules[__name__])"""))
+    decoder = Path('apps/model-radio/host.py')
+    (main/decoder).parent.mkdir()
+    (main/decoder).write_text(r"""from pathlib import Path
+import re
+import struct
+
+def decode(payload):
+    header = Path(__file__).resolve().parents[2] / 'include/sunstone_app.h'
+    fields = re.search(r'struct ss_radio_status \{\s*uint32_t ([^;]+);', header.read_text())[1].split(', ')
+    return dict(zip(fields, struct.unpack('<4I', payload)))
+""")
+    git(main, 'add', 'tools/board.py', str(decoder))
+    git(main, 'commit', '-qm', 'Model probe reads on both runner revisions')
+    started = git(main, 'rev-parse', 'HEAD')
+    worker = root/'worker'
+    git(main, 'worktree', 'add', '-q', '-b', 'worker', str(worker), 'HEAD')
+    sdk = worker/'include/sunstone_app.h'
+    original = sdk.read_text()
+    initial = 'stage, failed, done, reserved'
+    changed = 'stage, failed, reserved, done'
+    assert initial in original
+    sdk.write_text(original.replace(initial, changed))
+    git(worker, 'commit', '-qam', 'Change the application result layout')
+    submitted = git(worker, 'rev-parse', 'HEAD')
+    image = images.load('branch_probe_fixture', ROOT/'checks/board-usb-class.py').fixture(root, host=False)
+    def command(tree, *args):
+        return [sys.executable, '-B', str(tree/'tools/board.py'), '--queue', str(queue), *map(str,args)]
+    def cli(tree, *args, success=True):
+        done = subprocess.run(command(tree, *args), cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+        assert (done.returncode == 0) == success, (args, done.stdout, done.stderr)
+        return done
+    with (root/'daemon.log').open('w') as log:
+        daemon = subprocess.Popen(command(main, 'serve'), cwd=main, env=env, stdout=log, stderr=subprocess.STDOUT)
+    record = queue/'daemon.json'
+    def wait_for(observe):
+        deadline = time.monotonic() + 60
+        while daemon.poll() is None and time.monotonic() < deadline:
+            if observe():
+                return
+            time.sleep(.05)
+        raise AssertionError((daemon.poll(), (root/'daemon.log').read_text(),
+                              [p.read_text() for p in queue.glob('entries/*/runner.log')]))
+    def revision():
+        return json.loads(record.read_text())['started_revision'] if record.is_file() else None
+    common = [image, '--kind','probe', '--port','3-1', '--verify','readback', '--decoder',worker/decoder]
+    submit = ['submit', *common, '--no-wait', '--worker','fixture', '--hypothesis','Decode the four captured words.',
+              '--reference','docs/board-runner.md#submit-a-frozen-image-and-hypothesis']
+    try:
+        wait_for(lambda: revision() == started)
+        cli(worker, 'check', *common, '--evidence', root/'checked')
+        assert json.loads((root/'checked/admission.json').read_text())['admitted']
+        first = Path(cli(worker, *submit).stdout.splitlines()[-1])
+        wait_for((first.parent/'at-launch').is_file)
+
+        # Advance the ref while the first child owns the port, then publish a second submission.
+        git(main, 'commit', '-q', '--allow-empty', '-m', 'Advance main while a run is active')
+        advanced = git(main, 'rev-parse', 'HEAD')
+        second = Path(cli(worker, *submit).stdout.splitlines()[-1])
+        entry = json.loads((second.parent.parent/'entry.json').read_text())
+        assert entry['state'] == 'queued' and entry['session_revision'] == submitted
+        assert not second.exists() and revision() == started
+
+        policy = 'tools/cpu-reviewed-points.json'
+        points = json.loads((worker/policy).read_text())
+        points['points']['cpu-l'][1] += 1
+        (worker/policy).write_text(json.dumps(points))
+        sdk.write_text(original)
+        git(worker, 'commit', '-qam', 'Change a reviewed operating point and advance the worker ABI')
+        for args in (['check', *common, '--evidence', root/'refused'], submit):
+            refused = cli(worker, *args, success=False)
+            assert policy in refused.stderr, refused.stderr
+        assert len(list(queue.glob('entries/*/entry.json'))) == 2
+        (root/'release').touch()
+        wait_for(lambda: revision() == advanced)
+        assert json.loads(record.read_text())['pid'] == daemon.pid
+        assert advanced[:12] in (root/'daemon.log').read_text()
+        for result_path in (first, second):
+            result = json.loads(result_path.read_text())
+            assert result['outcome'] == 'returned', result
+            assert result['decoded'] == {'stage':10,'failed':20,'reserved':30,'done':40}, result
+            assert result['host_tree_git_revision'] == submitted and result['daemon_git_revision'] == started
+        passed('submitted-ABI-admitted-and-decoded-after-the-worker-branch-advances')
+        passed('policy-path-named-by-check-and-submit')
+        passed('daemon-exec-follows-main-after-running-and-queued-children-finish')
+    finally:
+        (root/'release').touch()
+        daemon.terminate()
+        daemon.wait(timeout=10)
 
 
 def main():
