@@ -12,6 +12,7 @@ from elftools.elf.elffile import ELFFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE_CACHE = Path.home() / '.cache/sunstoneos/sources'
 SCHEDULER = 'kernel/scheduler/'
 APPLICATION = 'apps/os/application.c'
 # Diagnostics describe inlined call sites using the original C source line.
@@ -86,10 +87,10 @@ def application_callbacks(image, root):
     return {name: sorted(set(targets)) for name, targets in out.items()}
 
 
-def newlib_stdio(image, root):
+def newlib_stdio(image, root, source_cache):
     """Collect linked FILE operations installed by the pinned newlib constructors."""
     lock = json.loads((root / 'sources.lock.json').read_text())['newlib']
-    libc = Path.home() / '.cache/sunstoneos/sources' / lock['directory'] / 'newlib/libc'
+    libc = source_cache / lock['directory'] / 'newlib/libc'
     files = {}
     callbacks = {}
     for directory in (libc / 'stdio', libc / 'stdio64'):
@@ -143,12 +144,12 @@ def targets(image, caller, path, line, callbacks, application):
     return None
 
 
-def complete_scheduler_spec(image, spec, depths, *, root=ROOT):
+def complete_scheduler_spec(image, spec, depths, *, root=ROOT, source_cache=SOURCE_CACHE):
     """Add only known registrations, retaining any existing site annotations."""
     spec = deepcopy(spec)
     callbacks = scheduler_callbacks(root)
     application = application_callbacks(image, root)
-    libc, stdio = newlib_stdio(image, root)
+    libc, stdio = newlib_stdio(image, root, source_cache)
     files = {path.relative_to(root).as_posix(): path.read_text().splitlines()
              for path in (root / SCHEDULER).glob('*.c')}
     files[APPLICATION] = (root / APPLICATION).read_text().splitlines()
@@ -255,11 +256,13 @@ def main():
     parser.add_argument('--spec', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--diagnostics', type=Path)
+    parser.add_argument('--source-cache', type=Path, default=SOURCE_CACHE)
     args = parser.parse_args()
     # Keep analysis and symbol lookup on the same Image/StackError types.
     analyzer = runpy.run_path(str(ROOT / 'tools/task-stack-depth.py'))
     image = analyzer['Image'](args.image)
-    spec, report = complete_scheduler_spec(image, json.loads(args.spec.read_text()), analyzer['depths'])
+    spec, report = complete_scheduler_spec(image, json.loads(args.spec.read_text()), analyzer['depths'],
+                                           source_cache=args.source_cache)
     args.output.write_text(json.dumps(spec, indent=2) + '\n')
     if args.diagnostics:
         args.diagnostics.write_text(json.dumps(report, indent=2) + '\n')
