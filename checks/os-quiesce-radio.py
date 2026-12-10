@@ -325,6 +325,13 @@ static void module_step(void){++module_polls;}
 static int module_pending(void){return headset_pending;}
 static void (*os_module_poll)(void)=module_step;
 static int (*os_headset_quiesce_pending)(void)=module_pending;
+/* The Bluetooth controller service (apps/os/bluetooth.c): polled on every pass, and the owner parks only once it has
+ * closed its port. */
+static unsigned bluetooth_open,bluetooth_polls;
+static void bluetooth_step(void){++bluetooth_polls;}
+static int bluetooth_closed(void){return !bluetooth_open;}
+static void (*os_bluetooth_poll)(void)=bluetooth_step;
+static int (*os_bluetooth_closed)(void)=bluetooth_closed;
 static int os_granted(unsigned grant){assert(grant==OS_GRANT_HEADSET);return headset;}
 static void os_wifi_credential_poll(void){++credentials;}
 static int board_live(void *unused){assert(!unused);return live;}
@@ -350,13 +357,13 @@ static void board_fail_at(uint32_t site,uint32_t value,const void *caller){(void
 static void pass(unsigned request,unsigned done,unsigned pending,unsigned result,unsigned admitted)
 {
     requested=request;terminal=done;headset_pending=pending;quiesce_result=result;live=admitted;
-    board_polls=quiesce_polls=module_polls=scan_steps=delays=parks=progress=credentials=external=revokes=0;
+    board_polls=quiesce_polls=module_polls=bluetooth_polls=scan_steps=delays=parks=progress=credentials=external=revokes=0;
     atomic_store(&board.radio_result,0);atomic_store(&providers.shared.pmic_ready,1);
     if(!setjmp(pass_end))radio_owner(NULL);
     assert(credentials==1&&!external&&!revokes&&!board_fails);
-    assert(module_polls==headset);
+    assert(module_polls==headset&&bluetooth_polls==1);
     unsigned stopped=done||(request&&result==2);
-    assert(parks==(stopped&&!pending)&&delays==!parks&&progress==!parks);
+    assert(parks==(stopped&&!pending&&!bluetooth_open)&&delays==!parks&&progress==!parks);
     assert(board_polls==(!request&&!done)&&scan_steps==board_polls);
     assert(quiesce_polls==(request&&!done));
 }
@@ -369,6 +376,9 @@ int main(void)
     pass(1,0,0,2,1); /* Immediate terminal result still polls the shared module. */
     pass(1,0,1,1,0); /* Return bypasses the old external-failure path too. */
     pass(0,0,1,1,1); /* Normal admission still polls radio and its observer. */
+    bluetooth_open=1;
+    pass(1,1,0,2,1); /* A terminal radio does not park while Bluetooth still holds UART1. */
+    bluetooth_open=0;
     headset=0;pass(0,0,1,1,1);
     return 0;
 }

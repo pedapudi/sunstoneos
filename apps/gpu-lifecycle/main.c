@@ -136,6 +136,8 @@ void gpu_lifecycle_main(const struct ss_grant *grant)
     ++result.opens;
 #if GPU_LIFECYCLE_PEER
     if (!gpu_queue_peer_wait(WAIT_TICKS)) ss_fail(11);
+    /* The peer's job was in flight at the reset: it must have seen GPU_QUEUE_RESET and resubmitted. */
+    if (gpu_queue_peer_resets() != 1) ss_fail(14);
     result.peer_jobs = 1;
 #endif
     const uint32_t first = 2, last = 2;

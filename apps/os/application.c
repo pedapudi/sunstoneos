@@ -322,6 +322,14 @@ void os_wifi_credential_poll(void)
 {if((os_application_finished()||!board_live(NULL))&&!os_wifi_credential_wiped())os_wifi_credential_wipe();}
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
 void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_status){0};}
+int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
+int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms){(void)kind;(void)duration_ms;return -1;}
+int ss_bluetooth_report(struct ss_bluetooth_report *report){(void)report;return 0;}
+int ss_bluetooth_connect(uint8_t address_type,const uint8_t address[6],uint32_t timeout_ms)
+{(void)address_type;(void)address;(void)timeout_ms;return -1;}
+int ss_bluetooth_disconnect(void){return -1;}
+int ss_bluetooth_att_request(const uint8_t *pdu,size_t n){(void)pdu;(void)n;return -1;}
+int ss_bluetooth_att_response(uint8_t *pdu,size_t capacity){(void)pdu;(void)capacity;return -1;}
 #endif
 int ss_clock_ready(void)
 {

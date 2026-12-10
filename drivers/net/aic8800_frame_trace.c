@@ -2,9 +2,10 @@
  * (aic8800_tcp_trace.h) and the address stage's DHCP and DNS exchange (aic8800_address_trace.h). */
 #include "aic8800_tcp_trace.h"
 #include "aic8800_address_trace.h"
+#include "aic8800_wire.h"
 #include <string.h>
-static uint16_t be16(const uint8_t *p){return (uint16_t)(p[0]<<8|p[1]);}
-static uint32_t be32(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
+#define be16 aic8800_be16
+#define be32 aic8800_be32
 /* An IPv4 TCP segment's header, or NULL: *payload its data bytes. */
 static const uint8_t *tcp_header(const uint8_t *p,size_t bytes,unsigned *payload)
 {

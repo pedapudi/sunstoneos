@@ -47,7 +47,7 @@ struct aic8800_data {
     enum aic8800_data_error error;
     uint64_t last_now, deadline, completion_deadline, open_authority, open_generation;
     uint32_t next_sequence;
-    uint8_t initialized, held;
+    uint8_t initialized;
     /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
      * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
@@ -79,11 +79,7 @@ struct aic8800_data {
     /* Ordinary frames put on the bus, frames dropped unsent at their deadline, and the transfers that carried them,
      * since the worker started: the adapter counts from these. */
     uint64_t frames_sent, frames_expired, transfers;
-    const uint8_t *held_record;
-    const uint8_t *amsdu; /* Held A-MSDU MPDU in the transport receive buffer. */
-    size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
-    struct aic8800_data_frame frame;
     /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames, a measurement only: with a
      * confirmation asked on each transfer the access point re-sent 10% of its MPDUs to the station and its MCS fell
      * from 9 to 4-8, against none without (docs/radio-data.md). The vendor asks only for EAPOL and some management
@@ -105,7 +101,6 @@ struct aic8800_data {
     uint64_t confirm_acked, confirm_unacked, confirm_unsent, confirm_singles, confirm_ampdu_sum;
     /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
     _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
-    uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
 };
 _Static_assert(AIC8800_DATA_PACKET_BYTES%64u==0,"the data frame is whole cache lines");
 /* Pure initialization of fresh zero storage. Single privileged transport owner,
@@ -150,10 +145,22 @@ unsigned aic8800_data_lend(struct aic8800_data *, const void *, unsigned allowed
 unsigned aic8800_data_ahead(const struct aic8800_data *);
 /* The lent transfer completed: its frames leave, the rest move to the front. DONE when none is left. */
 int aic8800_data_sent(struct aic8800_data *, const void *);
-enum aic8800_codec_result aic8800_data_response(struct aic8800_data *, const void *,
-    const struct aic8800_sdio_response *, uint64_t);
-/* Releases the record, or replaces the view with the next A-MSDU subframe. */
-void aic8800_data_consumed(struct aic8800_data *, const void *, const uint8_t *);
+/* Receive callback invoked directly from the transport's single RX loop.
+ * follow is 1 on continuation subframes of an A-MSDU; last is 1 on a plain MPDU
+ * or the final subframe. Returns 1 when consumed, 0 on event-queue backpressure
+ * (EAPOL only), or -1 on consumer fault. */
+typedef int (*aic8800_data_rx_fn)(void *ctx, const struct aic8800_data_frame *frame, int follow, int last);
+/* Handles a firmware TX confirmation record (transport type 0x12). Returns 1
+ * when consumed, 0 when unrelated, or -1 when an active EAPOL confirmation is
+ * malformed or carries a zero status. */
+int aic8800_data_tx_cfm(struct aic8800_data *, const void *owner, const uint8_t *record, size_t record_bytes);
+/* Parses one 802.11 data record in-place inside mutable RX buffer storage
+ * (rewriting the 12-byte Ethernet DA/SA directly before the EtherType) and
+ * delivers its Ethernet frame or A-MSDU subframes directly to cb. Returns 1
+ * when consumed, 0 when dropped as unsupported (incrementing rx_drop), -1 on
+ * consumer fault, or -2 on EAPOL backpressure (leaving record untouched). */
+int aic8800_data_rx(struct aic8800_data *, const void *owner, uint8_t *record, size_t record_bytes,
+    aic8800_data_rx_fn cb, void *ctx);
 void aic8800_data_stop(struct aic8800_data *, const void *, enum aic8800_data_error);
 /* An ordinary (not EAPOL) frame still waiting to be sent at its deadline is dropped: the worker finishes it as DONE
  * with result.expired set and stays usable. The owner calls it only while no transfer has borrowed the request. */
