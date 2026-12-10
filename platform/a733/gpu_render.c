@@ -36,6 +36,9 @@ enum { CONTEXT = 0, GEOMETRY_STATE = 704, FRAGMENT_STATE = 864, GEOMETRY_CONTROL
 /* Free-list identities in the firmware's events; drm/imagination numbers its
  * firmware objects from one. */
 enum { LOCAL_ID = 1, GLOBAL_ID = 2 };
+/* The render context's identity in the firmware's events; the compute
+ * queue's context is 1 (gpu_queue.c). */
+enum { RENDER_CONTEXT_ID = 2 };
 /* A target's objects are released as drm/imagination destroys them, with the
  * CLEANUP command and a wait for its return (pvr_fw_structure_cleanup): the
  * fragment and geometry contexts (pvr_queue_cleanup_fw_context), the HWRT
@@ -120,14 +123,17 @@ static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, 
     pvr_gpu_service_notify_clients(r->service);
 }
 /* A device fault: the service fails and the replay's memory stays retained. */
+/* The board failure record names the faulting line. Its detail is 0x400,
+ * which marks the render path among queue failures, plus the queue detail
+ * and, at bits 8 to 10, a firmware reset seen during the replay (bit 10)
+ * with its flags (page fault, all contexts). The value is the reset's
+ * (reset_value) when one was seen, else the phase, the frame and the low
+ * bytes of both timelines. */
 static int fault(struct a733_gpu_render *r, unsigned detail, unsigned line)
 {
     if (r->phase != FAILED) {
-        /* The board failure record names this line: 0x400 marks the render
-         * path among queue failures; the value packs the phase, the frame
-         * and the low bytes of both timelines. */
-        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_QUEUE, 0x400u | (detail & 0x3ffu), line,
-            (uint32_t)r->phase << 28 | (r->frame & 0xfffu) << 16 |
+        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_QUEUE, 0x400u | (r->reset_flags & 7u) << 8 | (detail & 0xffu), line,
+            r->reset_flags ? r->reset_value : (uint32_t)r->phase << 28 | (r->frame & 0xfffu) << 16 |
             (__atomic_load_n((uint32_t *)object(r, GEOMETRY_TIMELINE), __ATOMIC_ACQUIRE) & 0xffu) << 8 |
             (__atomic_load_n((uint32_t *)object(r, FRAGMENT_TIMELINE), __ATOMIC_ACQUIRE) & 0xffu),
             PVR_GPU_CRUMB_HERE());
@@ -186,7 +192,7 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
         atomic_store_explicit(&r->state, A733_GPU_RENDER_IDLE, memory_order_release);
         return 0;
     }
-    r->waiting = 0;
+    r->waiting = 0; r->reset_pending = 0; r->reset_flags = 0; r->reset_value = 0;
     atomic_store_explicit(&r->interrupts, 0, memory_order_relaxed); r->deadline = deadline; r->epoch = r->service->epoch;
     r->result = (struct gpu_render_result){0};
     r->begun = counter();
@@ -208,14 +214,27 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
     atomic_store_explicit(&r->state, A733_GPU_RENDER_RUNNING, memory_order_release);
     return 1;
 }
-/* A FREELIST_GROW request for one of the target's lists (pvr_fwccb.c). The
- * control poll calls this; the next replay step answers, after the poll. */
+/* The target's events, from the control poll; the next replay step acts on
+ * them. A FREELIST_GROW request for one of its lists (pvr_free_list.c), and a
+ * CONTEXT_RESET_NOTIFICATION naming its context: the firmware reset the
+ * render, which the replay reports as a fault with the firmware's reason.
+ * Any reset seen while the replay runs is kept for the failure record. */
 int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command[PVR_CCB_COMMAND_BYTES])
 {
     struct pvr_gpu_event e;
     if (r != instance || !a733_gpu_render_active(r) || !r->target ||
-        pvr_gpu_event_decode(command, PVR_CCB_COMMAND_BYTES, &e) != PVR_GPU_EVENT_DECODE_OK ||
-        e.kind != PVR_GPU_EVENT_GROW || (e.data.id != LOCAL_ID && e.data.id != GLOBAL_ID)) return 0;
+        pvr_gpu_event_decode(command, PVR_CCB_COMMAND_BYTES, &e) != PVR_GPU_EVENT_DECODE_OK) return 0;
+    if (e.kind == PVR_GPU_EVENT_RESET) {
+        /* Reason, engine and job, or the low word of the faulting address
+         * when the firmware reports a page fault. */
+        r->reset_value = e.data.reset.flags & 1 ? (uint32_t)e.data.reset.fault_address :
+            e.data.reset.reason << 24 | (e.data.reset.engine & 0xffu) << 16 | (e.data.reset.job & 0xffffu);
+        r->reset_flags = 4u | (e.data.reset.flags & 3u);
+        if (e.data.reset.context != RENDER_CONTEXT_ID && !(e.data.reset.flags & 2)) return 0;
+        r->reset_pending = 1;
+        return 1;
+    }
+    if (e.kind != PVR_GPU_EVENT_GROW || (e.data.id != LOCAL_ID && e.data.id != GLOBAL_ID)) return 0;
     r->grow_pending |= e.data.id == LOCAL_ID ? 1u : 2u;
     return 1;
 }
@@ -314,7 +333,7 @@ static int records(struct a733_gpu_render *r)
     /* Linux copies the recorded static state into the first geometry core's
      * slot only (init_render_fw_objs); the second stays zero. */
     struct pvr_render_context_config c = {.bvnc = PVR_FW_A733_BVNC, .callstack = p->callstack, .priority = 1,
-        .context_id = 2, .owner_id = (uint32_t)r->owner};
+        .context_id = RENDER_CONTEXT_ID, .owner_id = (uint32_t)r->owner};
     memcpy(c.switch_registers, p->switch_registers, sizeof(p->switch_registers));
     const struct pvr_compute_buffer regions[PVR_RENDER_CONTEXT_REGIONS] = {
         {object(r, CONTEXT), PVR_RENDER_CONTEXT_BYTES, fw(CONTEXT)},
@@ -398,6 +417,7 @@ static int step(struct a733_gpu_render *r)
     if (pvr_gpu_service_now(r->service, &t) != 1) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
     /* Completion that the GPU reached by the deadline counts, as a job's does. */
     if (t >= r->deadline && r->phase != RENDER) return fault(r, GPU_QUEUE_HANG, __LINE__);
+    if (r->reset_pending) return fault(r, GPU_QUEUE_RESET, __LINE__);
     if (r->grow_pending) {
         const int g = grow(r, t);
         return g < 0 ? fault(r, GPU_QUEUE_SERVICE, __LINE__) : g;

@@ -405,22 +405,23 @@ static int service_event(void *ctx, const unsigned char command[PVR_CCB_COMMAND_
 {
     struct pvr_gpu_service *s = instance;
     if (!s || ctx != s->config.context || s->phase == PVR_GPU_SERVICE_FAILED) return 0;
+    uint32_t kind = pvr_get32(command);
+    /* A replay target's events: growth of its free lists (pvr_free_list.c)
+     * and resets of its context, before the compute paths see them. */
+    if (s->config.render_queue && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 105u)) &&
+        a733_gpu_render_event(s->config.render_queue, command)) return 1;
     if (s->config.compute && !pvr_compute_service_event(s->config.compute, command)) return 0;
     if (s->config.compute_queue) {
         int handled=pvr_compute_queue_event(s->config.compute_queue,command);
         if (!handled) return 0;
         if (handled==2) return 1;
     }
-    uint32_t kind = pvr_get32(command);
     if (kind == (PVR_CCB_MAGIC | 107u))
         return pvr_gpu_events_dispatch(&s->statistics_events, s->epoch, command, PVR_CCB_COMMAND_BYTES);
     if (s->graphics_events_retired && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 104u)))
         return 0; /* Includes synchronous event dispatch inside stop/control polls. */
     if (s->config.free_lists.count && (kind == (PVR_CCB_MAGIC | 103u) || kind == (PVR_CCB_MAGIC | 104u)))
         return pvr_gpu_events_dispatch(&s->free_list_events, s->epoch, command, PVR_CCB_COMMAND_BYTES);
-    /* A replay target's free lists grow on request (pvr_free_list.c). */
-    if (s->config.render_queue && kind == (PVR_CCB_MAGIC | 103u))
-        return a733_gpu_render_event(s->config.render_queue, command);
     return s->config.control.event && s->config.control.event(ctx, command);
 }
 /* Deadline of the pending free-list operation, or 0 when none is pending. */
