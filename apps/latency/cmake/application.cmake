@@ -16,6 +16,12 @@ add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
+option(SUNSTONE_LATENCY_SYSINFO_TOP "Run the shell's top reader during the busy wake measurement" OFF)
+if(SUNSTONE_LATENCY_SYSINFO_TOP)
+  target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../top.c" "${SUNSTONE_SOURCE_ROOT}/apps/os/obs-view.c")
+  target_include_directories(${latency_name} PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os")
+  target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_SYSINFO_TOP=1)
+endif()
 if(SUNSTONE_LATENCY_CONTROL)
   target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../control.c")
   target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_CONTROL=1
