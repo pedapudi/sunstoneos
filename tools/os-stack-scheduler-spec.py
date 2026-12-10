@@ -16,6 +16,7 @@ SCHEDULER = 'kernel/scheduler/'
 APPLICATION = 'apps/os/application.c'
 # Diagnostics describe inlined call sites using the original C source line.
 CALL = re.compile(r'(.+)\+(0x[0-9a-f]+) \(([^:()]+):(\d+)\): unresolved (?:br|blr) ')
+FILE_CALLBACK = r'_(?:read|write|seek(?:64)?|close)'
 
 
 def linked(image, name, file=None):
@@ -81,7 +82,30 @@ def application_callbacks(image, root):
                 out[function].extend(linked(image, name, source.name))
     out['application_wait_event'].extend(linked(image, 'call_unless', 'application.c'))
     out['call_unless'].extend(out['application_wait_for'])
+    out['application_wait_until_unless'] = out['call_unless']
     return {name: sorted(set(targets)) for name, targets in out.items()}
+
+
+def newlib_stdio(image, root):
+    """Collect linked FILE operations installed by the pinned newlib constructors."""
+    lock = json.loads((root / 'sources.lock.json').read_text())['newlib']
+    libc = Path.home() / '.cache/sunstoneos/sources' / lock['directory'] / 'newlib/libc'
+    files = {}
+    callbacks = {}
+    for directory in (libc / 'stdio', libc / 'stdio64'):
+        for path in sorted(directory.glob('*.c')):
+            source = path.read_text()
+            files[path.name] = source.splitlines()
+            for field, expression in re.findall(rf'(?:->|\.)({FILE_CALLBACK})\s*=(?!=)\s*([^;]+);', source):
+                if re.fullmatch(rf'\s*\w+->{field}\s*', expression):
+                    continue  # vfprintf copies the operation from the original FILE.
+                assignment = re.fullmatch(r'\s*(?:[^?]+\?\s*)?(\w+)\s*(?::\s*NULL\s*)?', expression)
+                if assignment is None:
+                    raise ValueError(f'{path.name}: unrecognised FILE operation {expression!r}')
+                name, = assignment.groups()
+                if name != 'NULL':
+                    callbacks.setdefault(field, set()).update(linked(image, name, path.name))
+    return files, callbacks
 
 
 def targets(image, caller, path, line, callbacks, application):
@@ -124,6 +148,7 @@ def complete_scheduler_spec(image, spec, depths, *, root=ROOT):
     spec = deepcopy(spec)
     callbacks = scheduler_callbacks(root)
     application = application_callbacks(image, root)
+    libc, stdio = newlib_stdio(image, root)
     files = {path.relative_to(root).as_posix(): path.read_text().splitlines()
              for path in (root / SCHEDULER).glob('*.c')}
     files[APPLICATION] = (root / APPLICATION).read_text().splitlines()
@@ -138,12 +163,17 @@ def complete_scheduler_spec(image, spec, depths, *, root=ROOT):
                 continue
             caller, offset, filename, number = call.groups()
             path = next((p for p in files if filename == p or filename.endswith('/' + p)), None)
-            if path is None and filename != 'reent.c':
+            path = path or filename
+            if path not in files and path not in libc and path != 'reent.c':
                 continue
-            lines = files.get(path, ())
+            lines = files.get(path, libc.get(path, ()))
             number = int(number)
             line = lines[number - 1] if 0 < number <= len(lines) else ''
-            target = targets(image, caller, path or filename, line, callbacks, application)
+            if path in libc:
+                field = re.search(rf'->({FILE_CALLBACK})\s*\(', line)
+                target = (sorted(stdio.get(field[1], ())) or None) if field else None
+            else:
+                target = targets(image, caller, path, line, callbacks, application)
             if target is not None:
                 sites = mappings.setdefault(caller, {})
                 if offset not in sites:
