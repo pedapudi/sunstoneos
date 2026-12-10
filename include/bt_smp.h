@@ -72,6 +72,7 @@ void bt_smp_complete(struct bt_smp *, unsigned status, const uint8_t *, size_t, 
 int bt_smp_reply(struct bt_smp *, int accept, unsigned passkey);
 void bt_smp_encrypted(struct bt_smp *, int enabled, uint64_t now);
 int bt_smp_active(const struct bt_smp *);
+int bt_smp_can_restore(const struct bt_smp *);
 uint64_t bt_smp_deadline(const struct bt_smp *, uint64_t until);
 const uint8_t *bt_smp_ltk(const struct bt_smp *);
 const struct bt_smp_bond *bt_smp_bond(const struct bt_smp *);

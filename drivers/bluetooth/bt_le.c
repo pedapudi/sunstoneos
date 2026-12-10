@@ -493,7 +493,8 @@ static int setup_command(struct bt_le *le,uint64_t now)
     switch(le->setup){
     case SETUP_BUFFERS:return issue(le,OP_LE_READ_BUFFER_SIZE,NO_LINK,p,0,now);
     case SETUP_EVENTS:
-        p[0]=le->security?LE_EVENTS|0xc0u:LE_EVENTS; /* Read Local P-256 and Generate DHKey complete */
+        p[0]=LE_EVENTS;
+        if(le->security){p[0]|=0x80u;p[1]=1u;} /* P-256 and DHKey complete, bits 7 and 8 */
         return issue(le,OP_LE_SET_EVENT_MASK,NO_LINK,p,8,now);
     default:return 1;
     }

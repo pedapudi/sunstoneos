@@ -219,6 +219,9 @@ class Peer:
         self.loop = GLib.MainLoop()
         self.deadline = time.monotonic() + args.seconds
         self.fixture_uuid, self.rendezvous_uuid, self.board_uuid = (uuid.uuid4() for _ in range(3))
+        # A distinct advertising UUID prevents a reconnect to a stale advertisement
+        # from before BlueZ refreshed the GATT server. The GATT UUID stays the same.
+        self.reconnect_uuid = uuid.UUID(int=self.fixture_uuid.int ^ 1)
         self.bus = None
         self.stopped = False
         self.advertised = self.served = self.agent_registered = self.discovering = self.filtered = False
@@ -468,6 +471,7 @@ class Peer:
         self.record['stage'] = 'encrypted-board-write'
         self.call(target.WriteValue, payload, dbus.Dictionary({'type': 'request'}, signature='sv'))
         self.record['protected_write'] = True
+        self.call(self.interface(self.device, DEVICE).Disconnect)
 
     def run(self):
         self.prepare()
@@ -482,6 +486,7 @@ class Peer:
         # unchanged CCC on the next link. Removing the GATT application clears
         # those CCCs without touching the bond.
         self.retire_server()
+        self.advertisement.service = str(self.reconnect_uuid)
         self.serve()
         self.record['stage'] = 'reconnect-rendezvous'
         self.hid_exchange(reconnect=True)

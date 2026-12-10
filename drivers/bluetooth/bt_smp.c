@@ -764,6 +764,11 @@ int bt_smp_active(const struct bt_smp *s)
     return s->phase != IDLE;
 }
 
+int bt_smp_can_restore(const struct bt_smp *s)
+{
+    return s->phase == IDLE || s->phase == SEND_SECURITY_REQUEST || s->phase == WAIT_REQUEST;
+}
+
 uint64_t bt_smp_deadline(const struct bt_smp *s, uint64_t until)
 {
     return s->deadline && s->deadline < until ? s->deadline : until;

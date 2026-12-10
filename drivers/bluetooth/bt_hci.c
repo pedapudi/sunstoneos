@@ -139,7 +139,8 @@ static int advertising_complete(uint16_t op,size_t n)
 static int le_complete(uint16_t op,size_t n)
 {
     return (op==0x2001 && n==8) || (op==0x2002 && !n) ||
-        (op==0x200e && !n) || (op==0x2020 && n==14) || (op==0x2021 && n==3);
+        (op==0x200e && !n) || (op==0x2020 && n==14) || (op==0x2021 && n==3) ||
+        (op==0x2018 && !n) || (op==0x201a && n==18) || (op==0x201b && n==2);
 }
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
@@ -147,7 +148,8 @@ int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64
     const int complete=(op==0x0408 && n==6) || discovery_complete(op,n) || le_complete(op,n) ||
         advertising_complete(op,n);
     if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
-       (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) && !complete)return -1;
+       (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) &&
+       (op!=0x2019 || n!=28) && (op!=0x2025 || n) && (op!=0x2026 || n!=64) && !complete)return -1;
     int result=request(h,op,p,n,deadline);
     if(result==1 && complete)h->external_command=2;
     return result;

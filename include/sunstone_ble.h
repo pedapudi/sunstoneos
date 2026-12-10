@@ -112,6 +112,7 @@ enum ss_ble_io {
 };
 #define SS_BLE_SECURITY_HCI 0x200u /* added to a controller error status */
 #define SS_BLE_BOND_FULL 0x101u
+#define SS_BLE_BOND_EXISTS 0x102u /* A saved identity can only be replaced after proving its current key. */
 struct ss_ble_bond {
     uint8_t address_type, address[6], level, has_irk;
     uint8_t ltk[16], irk[16];

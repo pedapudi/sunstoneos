@@ -103,7 +103,8 @@ class MockBlueZ(dbus.service.Object):
             services = set(properties['ServiceUUIDs'])
             services.remove(hid.HID)
             self.test.assertEqual(len(services), 1)
-            self.test.assertEqual(uuid.UUID(services.pop()), self.peer.fixture_uuid)
+            expected = self.peer.fixture_uuid if self.registrations == 1 else self.peer.reconnect_uuid
+            self.test.assertEqual(uuid.UUID(services.pop()), expected)
             reply()
             self.rendezvous()
 
@@ -212,6 +213,10 @@ class MockBlueZ(dbus.service.Object):
         self.test.assertEqual(bytes(payload), self.peer.board_uuid.bytes[::-1])
         self.test.assertEqual(options['type'], 'request')
         self.writes += 1
+
+    @dbus.service.method(hid.DEVICE)
+    def Disconnect(self):
+        self.test.assertEqual(self.writes, 1)
 
 
 class PeerTest(unittest.TestCase):
