@@ -76,6 +76,9 @@ struct a733_radio_platform_ops {
      * every access in full. */
     int (*read_owned)(void *,uintptr_t,uint32_t *);
     int (*write_owned)(void *,uintptr_t,uint32_t);
+    /* Optional: the clock and its dynamic bound, without the owner check of now_us. The platform calls it only inside
+     * one controller call whose owner it has checked (a733_radio_platform.c host_time). NULL checks every read. */
+    int (*now_owned)(void *,uint64_t *);
 };
 /* Optional single-owner Bluetooth wake pins. The existing physical admission
  * callback must authenticate this exact immutable extension too. PM2 remains
@@ -147,8 +150,10 @@ struct a733_radio_platform {
     struct a733_radio_host_timeout host_timeout;
     uint32_t selected_mhz[3],initial_module,initial_bus,running_module;
     unsigned initialized,stage,fault,held,retained,core_call,rail_count,rail_index,rail_retained;
-    /* The controller's last time read passed the owner and deadline checks (host_time). */
+    /* The controller's last time read passed the owner and deadline checks (host_time), and the controller call
+     * (sunxi_sdio.calls) whose owner was checked. */
     unsigned host_checked;
+    uint32_t checked_call;
     unsigned four_bit,card_pending,bus_interface,bus_speed,uhs_support,drive_strength,power_on,rail_verify,guard_done,first_run_guard;
     /* The bus point: point, the one being tried (enum in a733_radio_platform.c: 0 25 MHz, 1 50 MHz high speed, 2
      * 150 MHz SDR104, 3 200 MHz SDR104); host_point, the controller's; card_select, the card's CCCR 0x13 bus speed

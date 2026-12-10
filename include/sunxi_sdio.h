@@ -92,6 +92,9 @@ struct sunxi_sdio {
     uint64_t progress; /* Owner-only count of polls that changed state or moved FIFO words. */
     uint32_t version, card_hz;
     uint8_t step, response_seen, sdio_pending, entered, initialized, wide, divisor;
+    /* Raised at the entry of every controller call (sunxi_sdio_poll, sunxi_sdio_ack_irq, sunxi_sdio_event_prepare), so
+     * that a platform can tell the accesses of one call from those of the next. */
+    uint32_t calls;
     /* sunxi_sdio_trial: while set, a request that ends in a controller or response error, or is still open
      * SUNXI_SDIO_TRIAL_US after it was accepted, ends in DONE with the error in its result instead of a fault, and
      * dirty is set: the controller may be mid-transfer, and only sunxi_sdio_retime, which begins with a controller

@@ -1,9 +1,10 @@
 --- platform.c
 +++ spi-platform.c
-@@ -145,4 +145,6 @@
+@@ -145,5 +145,7 @@
  {
      unsigned c=core();
 +    extern void spi_interrupt(void);
 +    if(interrupt==59&&!c){spi_interrupt();return;}
-     if(a733_smp_counter()>=diagnostic_deadline)a733_smp_exit_privileged(3,interrupt);
+     const uint64_t deadline=diagnostic_state.deadline;
+     if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
      if(interrupt==30 && !c) {

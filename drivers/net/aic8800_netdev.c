@@ -144,6 +144,7 @@ static int ceiling_holds(const struct aic8800_netdev *n){(void)n;return 0;}
 #endif
 static void tx_commit(void *ctx,size_t bytes,unsigned priority)
 {
+    A733_PROFILE_BEGIN(packed);
     /* The 802.1D user priority's access category (lmac_mac.h enum mac_ac: 0 BK, 1 BE, 2 VI, 3 VO), as the vendor's
      * rwnx_tid2hwq maps a frame's priority. */
     static const uint8_t ac[8]={1,0,0,1,2,2,3,3};
@@ -159,6 +160,7 @@ static void tx_commit(void *ctx,size_t bytes,unsigned priority)
     if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline))++n->tx_frames;
     else{++n->tx_refused;n->refused=1;}
     if(n->room)--n->room;
+    A733_PROFILE_END(A733_PROFILE_NET_TX,packed);
 }
 static void tx_flush(void *ctx){aic8800_transport_data_flush(((struct aic8800_netdev *)ctx)->transport);}
 static const struct net_dev_ops ops={tx_room,tx_reserve,tx_commit,tx_flush};
