@@ -1,5 +1,10 @@
 #ifndef SUNSTONE_LATENCY_H
 #define SUNSTONE_LATENCY_H
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+#include <stdbool.h>
+/* The diagnostic chooses once before arming the latency recorder. */
+void ss_account_benchmark_irq_mode(bool original);
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

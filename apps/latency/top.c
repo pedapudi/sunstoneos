@@ -4,7 +4,8 @@
 #include "obs-view.h"
 #include "sunstone_latency.h"
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
-#include "ss_account.h"
+#include "sunstone_obs.h"
+#include <errno.h>
 #endif
 #include "FreeRTOS.h"
 #include "task.h"
@@ -105,3 +106,34 @@ void latency_top_stop(void)
 {
     atomic_store_explicit(&stopped, true, memory_order_release);
 }
+
+
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+/* Read the finished interrupt totals after all timed wake workers have stopped. */
+void latency_top_capture_irqs(void)
+{
+    struct ss_obs_cursor cursor = {0};
+    char path[sizeof("irq/7/4294967295")];
+    struct ss_obs_entry entry = {.path = {.data = path, .capacity = sizeof(path)}};
+    int rc;
+    while ((rc = ss_obs_next(&cursor, "irq", &entry)) > 0) {
+        if (strncmp(path, "irq/", 4) || path[4] < '0' || path[4] > '7' || path[5] != '/')
+            ss_fail(0xb13);
+        unsigned cpu = (unsigned)(path[4] - '0');
+        struct ss_obs_reader reader = {0};
+        if (ss_obs_open(entry.id, &reader)) ss_fail(0xb14);
+        struct {
+            struct ss_obs_row header;
+            struct ss_obs_cell fields[2];
+        } row;
+        struct ss_obs_buf buffer = {.data = &row, .capacity = sizeof(row)};
+        do rc = ss_obs_read(&reader, &buffer); while (rc == -EAGAIN);
+        ss_obs_close(&reader);
+        if (rc || row.header.count != 2 || !row.fields[0].present || !row.fields[1].present)
+            ss_fail(0xb15);
+        result->count[cpu] += row.fields[0].value;
+        result->outer_ticks[cpu] += row.fields[1].value;
+    }
+    if (rc < 0) ss_fail(0xb16);
+}
+#endif

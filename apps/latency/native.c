@@ -140,6 +140,9 @@ void latency_main(const struct ss_grant *grant)
     ss_latency_cause_arm();
 #endif
     latency_workload_run(&result.latency);
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+    latency_top_capture_irqs();
+#endif
     if (!at_top()) ss_fail(0xb03);
     ss_activity_end(1);
     ss_finish(&result, sizeof(result));
