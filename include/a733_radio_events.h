@@ -13,7 +13,8 @@ struct a733_radio_events {
     struct gicv3_spi irq;
     atomic_uint pending,failed;
     unsigned initialized,started,registered,masked,retired;
-    uint64_t wakes,interrupts,deadline_wakes;
+    uint64_t wakes,deadline_wakes;
+    _Atomic uint64_t interrupts;
     /* The microsecond clock (sunstone_deadline_now_us) at the first interrupt since the owner last cleared it: the
      * handler sets it only from zero, and the owner exchanges it for zero around its waits. */
     _Atomic uint64_t irq_us;

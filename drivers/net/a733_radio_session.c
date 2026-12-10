@@ -70,14 +70,9 @@ static int next_lease(struct a733_radio_session *s,uint64_t current,uint64_t *de
     *deadline=s->config.runtime_lease_us>end-current?end:current+s->config.runtime_lease_us;
     return *deadline>current;
 }
-static enum a733_radio_session_result renew(struct a733_radio_session *s)
+static enum a733_radio_session_result renew(struct a733_radio_session *s,uint64_t current)
 {
-    uint64_t current,next;
-    if(!now(s,&current))return fail(s);
-    if(current>=s->deadline)return fail(s);
-    /* poll has already authenticated this exact newly adopted bound. */
-    if(s->renew_pending){s->renew_pending=0;return A733_SESSION_PENDING;}
-    if(s->deadline-current>s->config.renew_margin_us)return A733_SESSION_PENDING;
+    uint64_t next;
     if(!next_lease(s,current,&next))return fail(s);
     if(next<=s->deadline)return A733_SESSION_PENDING;
     /* The transport validates its old deadline and actual drained boundary.
@@ -90,6 +85,15 @@ static enum a733_radio_session_result renew(struct a733_radio_session *s)
         return r;
     }
     return s->transport.state==AIC8800_TRANSPORT_FAULT?fail(s):A733_SESSION_PENDING;
+}
+static int session_runtime_ready(const struct a733_radio_session *s)
+{
+    return s->firmware.state==AIC8800_FW_START_CONFIRMED&&s->firmware.bt_patch_applied&&
+        s->runtime.state==AIC8800_RUNTIME_RECEIVING&&s->transport.state==AIC8800_TRANSPORT_RUNTIME&&
+        s->transport.card==&s->platform->card&&s->transport.firmware==&s->firmware&&
+        s->firmware.owner==&s->transport&&s->transport.runtime==&s->runtime&&s->runtime.owner==&s->transport&&
+        s->transport.receive_owner==&s->dispatcher&&s->dispatcher.initialized&&!s->dispatcher.faulted&&
+        s->dispatcher.transport==&s->transport&&(!s->firmware.binding_required||s->runtime.binding_confirmed);
 }
 static int initialize(struct a733_radio_session *s,struct a733_radio_platform *p,
     const struct a733_radio_session_config *c,unsigned bootstrap)
@@ -140,13 +144,7 @@ int a733_radio_session_stop_release(struct a733_radio_session *s)
 int a733_radio_session_stop_held(struct a733_radio_session *s)
 {
     if(!enter(s))return -1;
-    if(!s->stop_requested||s->fault||s->platform->stop_released||
-       s->firmware.state!=AIC8800_FW_START_CONFIRMED||!s->firmware.bt_patch_applied||
-       s->runtime.state!=AIC8800_RUNTIME_RECEIVING||s->transport.state!=AIC8800_TRANSPORT_RUNTIME||
-       s->transport.card!=&s->platform->card||s->transport.firmware!=&s->firmware||
-       s->firmware.owner!=&s->transport||s->transport.runtime!=&s->runtime||s->runtime.owner!=&s->transport||
-       s->transport.receive_owner!=&s->dispatcher||!s->dispatcher.initialized||s->dispatcher.faulted||
-       s->dispatcher.transport!=&s->transport||(s->firmware.binding_required&&!s->runtime.binding_confirmed)){
+    if(!s->stop_requested||s->fault||s->platform->stop_released||!session_runtime_ready(s)){
         (void)leave(s,A733_SESSION_PENDING);return -1;
     }
     enum a733_radio_platform_result r=a733_radio_platform_stop_held(s->platform,&s->borrow);
@@ -202,15 +200,32 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
      * sets to its pass budget (500 us; the radio profiles renew 5 to 7 s ahead), so a provider failure goes unseen here for at most that
      * long. Proving on every poll cost 14 of each poll's 24 us (run 4ca6244c), about 40 polls per data frame. */
     uint64_t current=0;
+    int have_now=0,proven=0;
     /* A renewed bound that the platform has not yet accepted (renew_pending) is always proved. */
-    const int proven=s->config.proof_us&&s->proven_at&&!s->renew_pending&&now(s,&current)&&current-s->proven_at<s->config.proof_us;
+    if(s->config.proof_us&&s->proven_at&&!s->renew_pending){
+        if(!now(s,&current))return leave(s,fail(s));
+        have_now=1;
+        proven=current-s->proven_at<s->config.proof_us;
+    }
     enum a733_radio_session_result health=A733_SESSION_PENDING;
     if(!proven){
         health=live(s);
         if(health!=A733_SESSION_PENDING){s->proven_at=0;return leave(s,health);}
-        if(s->config.proof_us&&now(s,&current))s->proven_at=current;
+        if(s->config.proof_us||s->stage>=DISPATCH){
+            if(!now(s,&current))return leave(s,fail(s));
+            have_now=1;
+            if(s->config.proof_us)s->proven_at=current;
+        }
     }
-    if(s->stage>=DISPATCH){health=renew(s);if(health!=A733_SESSION_PENDING)return leave(s,health);}
+    if(s->stage>=DISPATCH){
+        if(!have_now){if(!now(s,&current))return leave(s,fail(s));have_now=1;}
+        if(current>=s->deadline)return leave(s,fail(s));
+        /* poll has already authenticated this exact newly adopted bound. */
+        if(s->renew_pending)s->renew_pending=0;
+        else if(s->deadline-current<=s->config.renew_margin_us){
+            health=renew(s,current);if(health!=A733_SESSION_PENDING)return leave(s,health);
+        }
+    }
     struct aic8800_sdio_transport *t=&s->transport;
     switch(s->stage){
     case ADOPT:
@@ -262,7 +277,7 @@ enum a733_radio_session_result a733_radio_session_poll(struct a733_radio_session
         if(discard_data(s)<0)return leave(s,fail(s));
         break;
     case NETWORK:{
-        const uint64_t began=profile_now(s);
+        const uint64_t began=have_now?current:profile_now(s);
 #ifdef SUNSTONE_A733_RADIO_IRQ
         A733_PROFILE_BEGIN(device);
         const int polled=aic8800_netdev_poll(&s->netdev);
@@ -302,14 +317,7 @@ int a733_radio_session_bootstrap(struct a733_radio_session *s,uint64_t *generati
     if(s->stage==BOOTSTRAP||s->stage==MANAGEMENT||s->stage==NETWORK){
         enum a733_radio_session_result health=live(s);
         if(health==A733_SESSION_RETAINED)result=-1;
-        else if(health!=A733_SESSION_BUSY&&!s->renew_pending&&s->firmware.state==AIC8800_FW_START_CONFIRMED&&
-            s->firmware.bt_patch_applied&&s->runtime.state==AIC8800_RUNTIME_RECEIVING&&
-            s->transport.state==AIC8800_TRANSPORT_RUNTIME&&s->transport.card==&s->platform->card&&
-            s->transport.firmware==&s->firmware&&s->firmware.owner==&s->transport&&
-            s->transport.runtime==&s->runtime&&s->runtime.owner==&s->transport&&
-            s->transport.receive_owner==&s->dispatcher&&s->dispatcher.initialized&&!s->dispatcher.faulted&&
-            s->dispatcher.transport==&s->transport&&
-            (!s->firmware.binding_required||s->runtime.binding_confirmed)){
+        else if(health!=A733_SESSION_BUSY&&!s->renew_pending&&session_runtime_ready(s)){
             *generation=s->borrow.generation;result=1;
         }
     }
