@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include "../network/net.h"
 #include "../network/reorder.h"
+#include "lwip/dns.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -692,6 +693,146 @@ static void test_udp_reassembly(void)
     CHECK(memory.bytes == 0);
 }
 
+static unsigned find_udp_frame(uint16_t dport)
+{
+    for (unsigned i = 0; i < nframes; ++i)
+        if (frames[i][23] == 17 && rd16(frames[i] + 36) == dport)
+            return i;
+    CHECK(false);
+    return 0;
+}
+
+static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, uint64_t now)
+{
+    const uint8_t *request = frames[find_udp_frame(67)] + 42;
+    uint8_t message[300] = {2, 1, 6}, wire[320], frame[360];
+    memcpy(message + 4, request + 4, 4);
+    memcpy(message + 28, request + 28, 16);
+    wr32(message + 16, ADDR);
+    wr32(message + 236, 0x63825363);
+    uint8_t *o = message + 240;
+    *o++ = 53, *o++ = 1, *o++ = (uint8_t)type;
+    *o++ = 54, *o++ = 4, wr32(o, GW), o += 4;
+    *o++ = 51, *o++ = 4, wr32(o, 7200), o += 4;
+    *o++ = 58, *o++ = 4, wr32(o, 60), o += 4;
+    *o++ = 1, *o++ = 4, wr32(o, 0xffffff00u), o += 4;
+    *o++ = 3, *o++ = 4, wr32(o, GW), o += 4;
+    if (count) {
+        uint8_t addresses[12];
+        CHECK(count <= sizeof addresses / 4);
+        for (size_t i = 0; i < count; ++i)
+            wr32(addresses + i * 4, servers[i]);
+        /* Concatenate repeats even when a server spans option boundaries. */
+        *o++ = 6, *o++ = 2, memcpy(o, addresses, 2), o += 2;
+        *o++ = 6, *o++ = (uint8_t)(4 * count - 2);
+        memcpy(o, addresses + 2, 4 * count - 2), o += 4 * count - 2;
+    }
+    *o++ = 255;
+    size_t len = udp_dgram(wire, GW, UINT32_MAX, 67, 68, message, (size_t)(o - message)), frame_bytes;
+    ip_frame(frame, &frame_bytes, GW, UINT32_MAX, 17, 0, wire, len);
+    nframes = 0;
+    net_rx(net, frame, frame_bytes, now);
+}
+
+struct dns_result { unsigned calls; uint32_t answer; };
+
+static void got_dns(void *ctx, uint32_t answer)
+{
+    struct dns_result *r = ctx;
+    ++r->calls;
+    r->answer = answer;
+}
+
+static void dns_answer(uint32_t server, uint32_t ttl, unsigned rcode, uint64_t now)
+{
+    const unsigned i = find_udp_frame(53);
+    const uint8_t *query = frames[i];
+    CHECK(rd32(query + 30) == server);
+    uint16_t port = rd16(query + 34);
+    uint8_t message[300], packet[320], frame[360];
+    size_t n = frame_len[i] - 42;
+    CHECK(n < sizeof message - 16);
+    memcpy(message, query + 42, n);
+    message[2] = 0x81;
+    message[3] = (uint8_t)(0x80 | rcode);
+    wr16(message + 6, !rcode);
+    if (!rcode) {
+        uint8_t *a = message + n;
+        wr16(a, 0xc00c), wr16(a + 2, 1), wr16(a + 4, 1);
+        wr32(a + 6, ttl), wr16(a + 10, 4), wr32(a + 12, GW);
+        n += 16;
+    }
+    size_t len = udp_dgram(packet, server, ADDR, 53, port, message, n), frame_bytes;
+    ip_frame(frame, &frame_bytes, server, ADDR, 17, 0, packet, len);
+    nframes = 0;
+    net_rx(net, frame, frame_bytes, now);
+}
+
+static void test_dns_config_and_expiry(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    const uint32_t servers[] = {0xc6336401u, 0xc6336402u, 0xc6336403u};
+    net_dhcp_start(net, 0);
+    net_pass(net, 0);
+    dhcp_answer(2, servers, 3, 1000);
+    net_pass(net, 1000);
+    dhcp_answer(5, servers, 3, 2000);
+    net_pass(net, 2000);
+    CHECK(net_address(net) == ADDR && lwip_ntohl(ip4_addr_get_u32(dns_getserver(2))) == servers[2]);
+    nframes = 0;
+    arp_reply(2000);
+
+    struct dns_result r = {0};
+    net_resolve(net, "long.example", got_dns, &r, 2000);
+    net_pass(net, 2000);
+    dns_answer(servers[0], 0, 2, 3000);
+    net_pass(net, 3000);
+    dns_answer(servers[1], 0, 2, 4000);
+    net_pass(net, 4000);
+    dns_answer(servers[2], 0x7fffffffu, 0, 5000);
+    CHECK(r.calls == 1 && r.answer == GW);
+
+    net_resolve(net, "uncached.example", got_dns, &r, 6000);
+    net_pass(net, 6000);
+    dns_answer(servers[0], 0x80000001u, 0, 7000);
+    CHECK(r.calls == 2 && r.answer == GW);
+    net_resolve(net, "uncached.example", got_dns, &r, 7000);
+    net_pass(net, 7000);
+    CHECK(r.calls == 2);
+    dns_answer(servers[0], 0, 0, 8000);
+    CHECK(r.calls == 3 && r.answer == GW);
+
+    net_pass(net, 60000000);
+    arp_reply(60000001);
+    net_pass(net, 60000001);
+    dhcp_answer(5, servers + 1, 1, 60000002);
+    net_pass(net, 60000002);
+    CHECK(lwip_ntohl(ip4_addr_get_u32(dns_getserver(0))) == servers[1] && ip_addr_isany(dns_getserver(1)));
+    nframes = 0;
+    net_pass(net, 120000000);
+    dhcp_answer(5, NULL, 0, 120000001);
+    net_pass(net, 120000001);
+    CHECK(ip_addr_isany(dns_getserver(0)));
+    net_resolve(net, "missing.example", got_dns, &r, 120000002);
+    CHECK(r.calls == 4 && r.answer == 0);
+
+    /* Stop DHCP's lease timers before advancing to the 31-bit TTL boundary. */
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    const uint64_t expiry = 5000 + UINT64_C(0x7fffffff) * 1000000;
+    net_resolve(net, "long.example", got_dns, &r, expiry - 1);
+    CHECK(r.calls == 5 && r.answer == GW);
+    net_resolve(net, "long.example", got_dns, &r, expiry);
+    CHECK(r.calls == 6 && r.answer == 0);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+    nframes = 0;
+}
+
 int main(void)
 {
     test_reorder();
@@ -701,6 +842,7 @@ int main(void)
     test_task();
     test_udp_fragments();
     test_udp_reassembly();
+    test_dns_config_and_expiry();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;

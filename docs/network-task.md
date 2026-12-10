@@ -172,13 +172,22 @@ running one k times in a row has the effect of k periods passing. So:
 
 - DHCP's fine timer is due when a request times out, and its coarse timer at the lease's renewal, rebinding or
   expiry; both deadlines are read from `struct dhcp`.
-- DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
-- ARP's timer only ages entries, so they catch up on the ticks they missed before lwIP next runs, up
-  to their longest age, past which more ticks change nothing. DNS's timer catches up its cache lifetimes the same
-  way, up to `DNS_MAX_TTL` of one hour.
+- DNS retries outstanding queries on one-second deadlines. A cached answer expires at its
+  arrival time plus the resource record's TTL. Lookup checks the monotonic expiry time
+  directly. A zero TTL or a TTL with the high bit set permits only the current answer.
+  [RFC 1035 §3.2.1](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.1),
+  [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8).
+- ARP ages entries the next time the task uses lwIP.
+- IPv4 reassembly schedules the earliest expiration of any incomplete datagram.
 
-An idle link therefore wakes the task only for the DHCP lease. lwIP keeps global state, so one process holds one task
-with lwIP.
+The resolver uses the server list from the accepted DHCP acknowledgment. The
+DHCP parser concatenates the DNS option's fragments in message order and
+allocates resolver storage for the resulting addresses. A renewal replaces
+the prior list. [RFC 2132 §3.8](https://www.rfc-editor.org/rfc/rfc2132#section-3.8),
+[RFC 3396 §4](https://www.rfc-editor.org/rfc/rfc3396#section-4).
+
+A link with no outstanding requests or fragments wakes the task for the DHCP lease.
+lwIP keeps global state, so one process holds one task.
 
 ## Tests
 

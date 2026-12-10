@@ -33,8 +33,8 @@
 #define LWIP_AUTOIP 0
 #define LWIP_IGMP 0
 #define LWIP_DNS 1
-#define DNS_MAX_SERVERS 2
-#define DNS_MAX_TTL 3600    /* Cached names expire within an hour, which bounds the catch-up of the DNS timer. */
+/* The DHCP parser forwards each server option fragment to the resolver port. */
+#define LWIP_DHCP_MAX_DNS_SERVERS 0
 #define IP_REASSEMBLY 1
 #define IP_FRAG 1
 #define ETHARP_SUPPORT_STATIC_ENTRIES 0

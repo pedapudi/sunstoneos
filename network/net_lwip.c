@@ -12,7 +12,7 @@
  *  - DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
  *  - ARP catches up before its table is used, up to its longest age.
  *  - Reassembly frees pending fragments when their datagram expires.
- *  - DNS's cache catches up before lookup, up to DNS_MAX_TTL.
+ *  - DNS checks cached records against monotonic expiration times.
  * An idle link with no pending datagrams wakes for the DHCP lease. */
 #include "net_internal.h"
 #include "lwip/sunstone_lwip_port.h"
@@ -40,6 +40,9 @@ static struct raw_pcb *g_raw_tcp, *g_raw_udp;
 static uint8_t *g_linear;           /* One reassembled datagram, for the transports. */
 static uint64_t g_rand;
 static unsigned g_dns_pending;
+static bool g_closing;
+static uint8_t *g_dhcp_dns;
+static size_t g_dhcp_dns_bytes, g_dhcp_dns_capacity;
 /* When each ARP entry was last confirmed for the transports, which read it without refreshing it (see next_hop). */
 static struct {
     uint32_t addr;
@@ -103,7 +106,7 @@ static struct cyclic g_timers[T_COUNT] = {
     [T_ARP] = {etharp_tmr, ARP_TMR_INTERVAL, 0},
     [T_DHCP_COARSE] = {dhcp_coarse_tmr, DHCP_COARSE_TIMER_MSECS, 0},
     [T_DHCP_FINE] = {dhcp_fine_tmr, DHCP_FINE_TIMER_MSECS, 0},
-    [T_DNS] = {dns_tmr, DNS_TMR_INTERVAL, 0},
+    [T_DNS] = {NULL, DNS_TMR_INTERVAL, 0},
 };
 
 /* Ticks past which more change nothing, for a timer with no action due. */
@@ -113,8 +116,6 @@ static uint64_t useful_ticks(int t)
     switch (t) {
     case T_ARP:
         return ARP_MAXAGE + 1;
-    case T_DNS:
-        return g_dns_pending ? UINT64_MAX : DNS_MAX_TTL + 1;
     case T_DHCP_FINE:
         return d && d->state != DHCP_STATE_OFF ? d->request_timeout : 0;
     default:
@@ -132,6 +133,13 @@ static void catch_up(uint64_t now)
         c->last += ticks * period;
         if (t == T_REASS) {
             sunstone_reass_advance(ticks > IP_REASS_MAXAGE ? IP_REASS_MAXAGE + 1u : (unsigned)ticks);
+            continue;
+        }
+        if (t == T_DNS) {
+            while (ticks && g_dns_pending) {
+                --ticks;
+                dns_tmr();
+            }
             continue;
         }
         uint64_t runs = useful_ticks(t);
@@ -248,6 +256,7 @@ void net_lwip_init(struct net *n)
     g_net = n;
     memset(g_arp_used, 0, sizeof g_arp_used);
     g_dns_pending = 0;
+    g_closing = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
     g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
@@ -266,6 +275,9 @@ void net_lwip_init(struct net *n)
 
 void net_lwip_fini(struct net *n)
 {
+    g_closing = true;
+    sunstone_dns_clear();
+    sunstone_dhcp_dns_discard();
     sunstone_reass_clear();
     dhcp_release_and_stop(&g_netif);
     dhcp_cleanup(&g_netif);
@@ -291,6 +303,7 @@ void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 {
     (void)n;
     dhcp_release_and_stop(&g_netif); /* A fixed address replaces a lease. */
+    sunstone_dns_set_servers(NULL, 0);
     ip4_addr_t a, m, g;
     ip4_addr_set_u32(&a, lwip_htonl(addr));
     ip4_addr_set_u32(&m, lwip_htonl(mask));
@@ -368,6 +381,10 @@ static void dns_found(const char *name, const ip_addr_t *addr, void *arg)
 
 void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx)
 {
+    if (g_closing) {
+        done(ctx, 0);
+        return;
+    }
     catch_up(n->now);
     struct lookup *l = net_lwip_malloc(sizeof *l);
     if (!l) {
@@ -383,4 +400,52 @@ void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, u
     g_dns_pending--;
     done(ctx, e == ERR_OK ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&a))) : 0);
     net_lwip_free(l);
+}
+
+
+uint64_t sunstone_dns_now_us(void) { return g_net->now; }
+
+/* The option decoder can deliver repeated option fragments, including
+ * overloaded option fields, before DHCP validates the lease. */
+int sunstone_dhcp_dns_option(const struct pbuf *packet, uint16_t offset, uint16_t bytes, uint16_t limit)
+{
+    if (!g_dhcp_dns) {
+        g_dhcp_dns = net_lwip_malloc(limit);
+        if (!g_dhcp_dns)
+            return 0;
+        g_dhcp_dns_capacity = limit;
+    }
+    if (bytes > g_dhcp_dns_capacity - g_dhcp_dns_bytes ||
+        pbuf_copy_partial(packet, g_dhcp_dns + g_dhcp_dns_bytes, bytes, offset) != bytes)
+        return 0;
+    g_dhcp_dns_bytes += bytes;
+    return 1;
+}
+
+int sunstone_dhcp_dns_commit(void)
+{
+    _Static_assert(sizeof(ip_addr_t) == 4, "DHCP supplies IPv4 addresses");
+    if (g_dhcp_dns_bytes % sizeof(ip_addr_t) != 0)
+        return 0;
+    size_t count = g_dhcp_dns_bytes / sizeof(ip_addr_t);
+    ip_addr_t *servers = count ? net_lwip_malloc(g_dhcp_dns_bytes) : NULL;
+    if (count && !servers)
+        return 0;
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        ip_addr_t addr;
+        memcpy(&addr, g_dhcp_dns + i * sizeof addr, sizeof addr);
+        if (!ip_addr_isany(&addr))
+            servers[used++] = addr;
+    }
+    sunstone_dhcp_dns_discard();
+    sunstone_dns_set_servers(servers, used);
+    return 1;
+}
+
+void sunstone_dhcp_dns_discard(void)
+{
+    net_lwip_free(g_dhcp_dns);
+    g_dhcp_dns = NULL;
+    g_dhcp_dns_bytes = g_dhcp_dns_capacity = 0;
 }

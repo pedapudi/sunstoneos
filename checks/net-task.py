@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--sources', '{cache}/sources', '--output', '{output}']]
 CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'network/net_lwip.c', 'network/lwip',
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
-                'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4_frag.c.patch', 'sources.lock.json']
+                'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4_frag.c.patch',
+                'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'sources.lock.json']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
            'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
