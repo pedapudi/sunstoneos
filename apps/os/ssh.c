@@ -254,12 +254,15 @@ static void run_free(struct ss_ssh_run *r)
     vPortFree(r->argv);
     vPortFree(r);
 }
-/* The channel is gone or the application broke the ring protocol: reads and writes end, and a task in ss_ssh_exit or
- * ss_ssh_wait returns. */
-static void run_gone(struct ss_ssh_run *r)
+/* The task sees an interrupt distinctly from disconnect or invalid indices.
+ * In both cases the run stops consuming bytes and releases its waiter. */
+static void run_stop(struct ss_ssh_run *r,unsigned reason)
 {
-    if(r->kernel.sh){r->kernel.status|=SS_ST_ERROR;(void)ss_kernel_publish(&r->kernel);}
-    atomic_fetch_or_explicit(&r->state,SS_SSH_GONE,memory_order_release);
+    if(reason==SS_SSH_GONE&&r->kernel.sh){
+        r->kernel.status|=SS_ST_ERROR;
+        (void)ss_kernel_publish(&r->kernel);
+    }
+    atomic_fetch_or_explicit(&r->state,reason,memory_order_release);
     atomic_store_explicit(&r->done,1,memory_order_release);
     wake_waiter(r);
 }
@@ -326,7 +329,7 @@ static int app_step(struct ssh_cmd *cmd)
     if(atomic_load_explicit(&r->done,memory_order_acquire))return SSH_CMD_MORE; /* gone: stop comes next */
     const unsigned exited=atomic_load_explicit(&r->exited,memory_order_acquire);
     struct ss_kernel *k=&r->kernel;
-    if(k->sh&&!ss_kernel_read(k)){run_gone(r);state[0]=0;return 1;}
+    if(k->sh&&!ss_kernel_read(k)){run_stop(r,SS_SSH_GONE);state[0]=0;return 1;}
     for(size_t room,have;!r->input&&(room=k->rx_size-(size_t)(k->rx_prod-k->rx_seen))&&(have=ssh_cmd_readable(cmd));){
         const size_t at=(size_t)(k->rx_prod%k->rx_size),wrap=k->rx_size-at;
         size_t n=room<have?room:have;if(n>wrap)n=wrap;
@@ -369,10 +372,8 @@ static void app_stop(struct ssh_cmd *cmd)
     }
     taskEXIT_CRITICAL();
     ssh_cmd_state(cmd)[0]=0;
-    if(taken){
-        if(ssh_cmd_interrupted(cmd))atomic_fetch_or_explicit(&r->state,SS_SSH_INTERRUPTED,memory_order_release);
-        run_gone(r);
-    }else run_free(r);
+    if(taken)run_stop(r,ssh_cmd_interrupted(cmd)?SS_SSH_INTERRUPTED:SS_SSH_GONE);
+    else run_free(r);
 }
 /* Reserve the application tasks before opening any redirections. An acceptor can
  * time out while an open is outstanding. Binding below checks the whole set before
@@ -962,7 +963,8 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
 
 static bool gone(const struct ss_ssh_run *r)
 {
-    return (atomic_load_explicit(&r->state,memory_order_acquire)&SS_SSH_GONE)||
+    return atomic_load_explicit(&r->done,memory_order_acquire)||
+           (atomic_load_explicit(&r->state,memory_order_acquire)&SS_SSH_GONE)||
            (r->output&&ssh_pipe_broken(r->output));
 }
 
@@ -983,7 +985,7 @@ unsigned ss_ssh_state(const struct ss_ssh_run *r)
     if(!r)return SS_SSH_GONE;
     unsigned st=atomic_load_explicit(&r->state,memory_order_acquire);
     const uint32_t status=r->app.sh?ss_sock_status(&r->app):0;
-    if((status&SS_ST_ERROR)||(r->output&&ssh_pipe_broken(r->output)))st|=SS_SSH_GONE;
+    if((status&SS_ST_ERROR)||(!(st&SS_SSH_INTERRUPTED)&&r->output&&ssh_pipe_broken(r->output)))st|=SS_SSH_GONE;
     if(r->input?ssh_pipe_eof(r->input):
        ((status&SS_ST_EOF)&&atomic_load_explicit(&r->app.sh->rx_prod,memory_order_acquire)==r->app.rx_cons))
         st|=SS_SSH_INPUT_ENDED;
