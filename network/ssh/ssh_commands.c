@@ -2,7 +2,6 @@
  * such as the network's counters and core load, through the server's command table. */
 #include "ssh_internal.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 
 /* Writes a line of at most 255 bytes once the channel has room for all of it; false until then. */
@@ -25,7 +24,13 @@ static int help(struct ssh_cmd *cmd)
         /* A built-in command that the table replaces is listed once, with the table's entry. */
         if (*next >= s->config.command_count && ssh_find_command(s, def->name) != def) { ++*next; continue; }
         char line[256];
-        snprintf(line, sizeof line, "%-10s %s\n", def->name, def->help ? def->help : "");
+        struct ssh_text t;
+        ssh_text_init(&t, line, sizeof line);
+        ssh_text_str(&t, def->name);
+        ssh_text_pad(&t, 10);
+        ssh_text_str(&t, " ");
+        ssh_text_str(&t, def->help ? def->help : "");
+        ssh_text_str(&t, "\n");
         if (!say(cmd, line)) return SSH_CMD_MORE;
         ++*next;
     }
@@ -73,7 +78,11 @@ static int uptime(struct ssh_cmd *cmd)
 {
     char line[64];
     uint64_t s = ssh_cmd_now(cmd) / 1000000;
-    snprintf(line, sizeof line, "up %llu s\n", (unsigned long long)s);
+    struct ssh_text t;
+    ssh_text_init(&t, line, sizeof line);
+    ssh_text_str(&t, "up ");
+    ssh_text_u64(&t, s, 0);
+    ssh_text_str(&t, " s\n");
     return say(cmd, line) ? 0 : SSH_CMD_MORE;
 }
 

@@ -60,6 +60,37 @@ void ssh_put_string(struct ssh_wr *w, const void *p, size_t n)
 
 void ssh_put_cstring(struct ssh_wr *w, const char *s) { ssh_put_string(w, s, strlen(s)); }
 
+void ssh_text_init(struct ssh_text *t, char *buf, size_t cap)
+{
+    t->p = buf;
+    t->cap = cap;
+    t->n = 0;
+    if (cap) buf[0] = 0;
+}
+static void text_char(struct ssh_text *t, char ch)
+{
+    if (t->n + 1 >= t->cap) return;
+    t->p[t->n++] = ch;
+    t->p[t->n] = 0;
+}
+void ssh_text_strn(struct ssh_text *t, const char *s, size_t max)
+{
+    for (size_t i = 0; i < max && s[i]; i++) text_char(t, s[i]);
+}
+void ssh_text_str(struct ssh_text *t, const char *s) { ssh_text_strn(t, s, SIZE_MAX); }
+void ssh_text_u64(struct ssh_text *t, uint64_t v, unsigned width)
+{
+    char digits[20];
+    unsigned n = 0;
+    do digits[n++] = (char)('0' + v % 10); while ((v /= 10));
+    for (unsigned i = n; i < width; i++) text_char(t, ' ');
+    while (n) text_char(t, digits[--n]);
+}
+void ssh_text_pad(struct ssh_text *t, size_t column)
+{
+    while (t->n < column && t->n + 1 < t->cap) text_char(t, ' ');
+}
+
 /* RFC 4251 5: two's complement, big-endian, no needless leading bytes, and a zero byte before a set high bit. */
 void ssh_put_mpint(struct ssh_wr *w, const uint8_t *be, size_t n)
 {

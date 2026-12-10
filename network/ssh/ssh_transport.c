@@ -5,7 +5,6 @@
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
-#include <stdio.h>
 
 static const char KEX_NAMES[] = "curve25519-sha256,curve25519-sha256@libssh.org";
 static const char KEX_STRICT[] = "kex-strict-s-v00@openssh.com";
@@ -155,7 +154,12 @@ void ssh_disconnect(struct ssh_conn *c, unsigned reason, const char *why)
 {
     if (c->phase == PH_DONE) return;
     char line[160];
-    snprintf(line, sizeof line, "disconnect %u: %s", reason, why);
+    struct ssh_text t;
+    ssh_text_init(&t, line, sizeof line);
+    ssh_text_str(&t, "disconnect ");
+    ssh_text_u64(&t, reason, 0);
+    ssh_text_str(&t, ": ");
+    ssh_text_str(&t, why);
     ssh_log(c, line);
     if (c->phase == PH_PACKETS) {
         uint8_t b[128];
@@ -240,7 +244,13 @@ static bool send_kexinit(struct ssh_conn *c)
     ssh_put_u8(&w, SSH_MSG_KEXINIT);
     ssh_put_bytes(&w, cookie, sizeof cookie);
     char kex[128];
-    snprintf(kex, sizeof kex, c->first_kex_done ? "%s" : "%s,%s", KEX_NAMES, KEX_STRICT);
+    struct ssh_text t;
+    ssh_text_init(&t, kex, sizeof kex);
+    ssh_text_str(&t, KEX_NAMES);
+    if (!c->first_kex_done) {
+        ssh_text_str(&t, ",");
+        ssh_text_str(&t, KEX_STRICT);
+    }
     const char *lists[10] = { kex, HOSTKEY_NAME, CIPHER_NAME, CIPHER_NAME, MAC_NAME, MAC_NAME, "none", "none", "", "" };
     for (unsigned i = 0; i < 10; i++) ssh_put_cstring(&w, lists[i]);
     ssh_put_u8(&w, 0);

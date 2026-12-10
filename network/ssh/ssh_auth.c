@@ -5,7 +5,6 @@
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
-#include <stdio.h>
 
 static int b64_value(uint8_t ch)
 {
@@ -154,7 +153,11 @@ bool ssh_userauth(struct ssh_conn *c, const uint8_t *payload, size_t len)
     if (w.bad || crypto_ed25519_check(raw, key, w.p, w.n)) return failure(c, true);
     c->authenticated = true;
     char line[96];
-    snprintf(line, sizeof line, "authenticated with an ssh-ed25519 key after %u failures", c->auth_failures);
+    struct ssh_text t;
+    ssh_text_init(&t, line, sizeof line);
+    ssh_text_str(&t, "authenticated with an ssh-ed25519 key after ");
+    ssh_text_u64(&t, c->auth_failures, 0);
+    ssh_text_str(&t, " failures");
     ssh_log(c, line);
     uint8_t ok = SSH_MSG_USERAUTH_SUCCESS;
     ssh_send(c, &ok, 1);

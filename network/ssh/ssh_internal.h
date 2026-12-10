@@ -186,4 +186,21 @@ void ssh_sftp_free(struct ssh_chan *ch);
 /* Authentication. */
 bool ssh_userauth(struct ssh_conn *c, const uint8_t *payload, size_t len);
 
+/* Text built in a fixed buffer, always terminated and cut where the buffer ends. The engine formats its few lines with
+ * these, not with the C library's printf family, which in newlib converts floating point and so uses the FP and SIMD
+ * registers; the OS image builds the service with -mgeneral-regs-only and its exception path must not reach them
+ * (checks/irq-general-regs.py). n counts the characters stored. */
+struct ssh_text {
+    char *p;
+    size_t cap, n;
+};
+void ssh_text_init(struct ssh_text *t, char *buf, size_t cap);
+/* At most max characters of s. */
+void ssh_text_strn(struct ssh_text *t, const char *s, size_t max);
+void ssh_text_str(struct ssh_text *t, const char *s);
+/* v in decimal, right-aligned with spaces to width characters. */
+void ssh_text_u64(struct ssh_text *t, uint64_t v, unsigned width);
+/* Spaces until the text is column characters long. */
+void ssh_text_pad(struct ssh_text *t, size_t column);
+
 #endif

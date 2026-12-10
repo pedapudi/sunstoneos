@@ -4,7 +4,6 @@
 #include "ssh_internal.h"
 
 #include <errno.h>
-#include <stdio.h>
 
 enum {
     FXP_INIT = 1, FXP_VERSION = 2, FXP_OPEN = 3, FXP_CLOSE = 4, FXP_READ = 5, FXP_WRITE = 6, FXP_LSTAT = 7,
@@ -172,9 +171,14 @@ static void put_attrs(struct ssh_wr *w, const struct ssh_fs_stat *st)
 static void put_longname(struct ssh_wr *w, const char *name, const struct ssh_fs_stat *st)
 {
     char line[600];
-    int n = snprintf(line, sizeof line, "%s    1 board    board    %12llu %s", st->directory ? "drwxr-xr-x" : "-rw-r--r--",
-                     (unsigned long long)st->size, name);
-    ssh_put_string(w, line, n < 0 ? 0 : (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+    struct ssh_text t;
+    ssh_text_init(&t, line, sizeof line);
+    ssh_text_str(&t, st->directory ? "drwxr-xr-x" : "-rw-r--r--");
+    ssh_text_str(&t, "    1 board    board    ");
+    ssh_text_u64(&t, st->size, 12);
+    ssh_text_str(&t, " ");
+    ssh_text_str(&t, name);
+    ssh_put_string(w, line, t.n);
 }
 
 static struct sftp_handle *handle_of(struct ssh_chan *ch, struct ssh_rd *r)
@@ -225,7 +229,12 @@ static void drop_handle(struct ssh_chan *ch, struct sftp_handle *gone)
 static char *copy_string(const struct ssh_env *env, const char *s, const char *suffix, uint32_t n, size_t *bytes)
 {
     char tail[24] = "";
-    if (suffix) snprintf(tail, sizeof tail, "%s%u", suffix, n);
+    if (suffix) {
+        struct ssh_text t;
+        ssh_text_init(&t, tail, sizeof tail);
+        ssh_text_str(&t, suffix);
+        ssh_text_u64(&t, n, 0);
+    }
     *bytes = strlen(s) + strlen(tail) + 1;
     char *out = env->alloc(env->ctx, *bytes);
     if (out) { memcpy(out, s, strlen(s)); memcpy(out + strlen(s), tail, strlen(tail) + 1); }

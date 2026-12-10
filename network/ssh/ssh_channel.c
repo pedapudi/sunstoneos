@@ -2,7 +2,6 @@
  * an exec request (docs/designs/ssh.md 7, 8). */
 #include "ssh_internal.h"
 
-#include <stdio.h>
 
 #define DATA_HEADER 9u          /* type, recipient channel, string length */
 #define EXT_HEADER 13u          /* the same with the data type code */
@@ -200,8 +199,11 @@ static bool start_line(struct ssh_chan *ch, const char *line, size_t len)
     const struct ssh_command *def = ssh_find_command(ch->conn->server, ch->cmd.argv[0]);
     if (!def) {
         char msg[96];
-        int n = snprintf(msg, sizeof msg, "%.64s: unknown command\n", ch->cmd.argv[0]);
-        ssh_chan_write(ch, (const uint8_t *)msg, (size_t)n, true);
+        struct ssh_text t;
+        ssh_text_init(&t, msg, sizeof msg);
+        ssh_text_strn(&t, ch->cmd.argv[0], 64);
+        ssh_text_str(&t, ": unknown command\n");
+        ssh_chan_write(ch, (const uint8_t *)msg, t.n, true);
         end_command(ch);
         return false;
     }
