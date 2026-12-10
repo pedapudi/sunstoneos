@@ -21,6 +21,17 @@ static int now(void *cookie,uint64_t *v)
     struct a733_radio_platform_native *n=cookie;
     return current(n)&&a733_platform_lock_live(n->locks)&&n->locks->now(n->locks->context,v);
 }
+/* The clock and the dynamic bound with one reading, without the owner check: the platform calls it only inside a
+ * controller call whose owner it has checked (a733_radio_platform.c host_time). Outside a return the bound is zero
+ * (a733_platform_lock_live). */
+static int now_owned(void *cookie,uint64_t *v)
+{
+    struct a733_radio_platform_native *n=cookie;
+    struct a733_platform_locks *l=n->locks;
+    if(!l->now(l->context,v))return 0;
+    const uint64_t limit=l->deadline?l->deadline(l->context):0;
+    return !limit||*v<limit;
+}
 static int admit(void *cookie,const struct a733_radio_platform_config *c,const struct a733_clock_token *t)
 {
     struct a733_radio_platform_native *n=cookie;
@@ -148,7 +159,7 @@ int a733_radio_platform_native_init(struct a733_radio_platform_native *n,
     if(!n||n->initialized||!locks||!locks->initialized||!task||!admission)return 0;
     n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
     n->operations=(struct a733_radio_platform_ops){now,current,admit,enter,leave,retain,read32,write32,barrier,NULL,NULL,
-        read_owned,write_owned};
+        read_owned,write_owned,now_owned};
     n->initialized=1;return 1;
 }
 int a733_radio_platform_native_extend(struct a733_radio_platform_native *n,

@@ -80,9 +80,18 @@ static int radio_pin_write(void *v,uintptr_t a,uint32_t value)
         assert(r.enabled_ticks-r.pins_ticks>=10000*24);r.enabled_at=r.power.now;}
     return result;
 }
+/* Owner checks and clock reads, counted: the clock read that skips the owner check (now_owned) is taken only inside a
+ * controller call whose owner the platform has checked. */
+static unsigned owner_checks,owned_now_reads,checked_now_reads;
 static int radio_now(void *v,uint64_t *out)
-{*out=((struct radio_model *)v)->power.now;return 1;}
-static int radio_current(void *v){return !((struct radio_model *)v)->power.worker;}
+{++checked_now_reads;*out=((struct radio_model *)v)->power.now;return 1;}
+static int radio_current(void *v){++owner_checks;return !((struct radio_model *)v)->power.worker;}
+static int radio_now_owned(void *v,uint64_t *out)
+{
+    struct radio_model *m=v;
+    assert(m->radio.host.entered&&m->radio.checked_call==m->radio.host.calls&&!m->power.worker);
+    ++owned_now_reads;*out=m->power.now;return 1;
+}
 static int radio_admit(void *v,const struct a733_radio_platform_config *c,const struct a733_clock_token *t)
 {
     struct radio_model *m=v;
@@ -274,7 +283,7 @@ static int radio_try_setup(enum a733_radio_rail supply)
         .card={.supported_ocr=0x00300000,.command_timeout=20000,.ready_poll_interval=100}};
     for(unsigned i=0;i<8;++i)config.desired[i].function=i<6?2:i==6?0:1;
     const struct a733_radio_platform_ops ops={radio_now,radio_current,radio_admit,radio_enter,
-        radio_leave,radio_retain,radio_read,radio_write,radio_barrier,NULL,NULL,radio_read_owned,radio_write_owned};
+        radio_leave,radio_retain,radio_read,radio_write,radio_barrier,NULL,NULL,radio_read_owned,radio_write_owned,radio_now_owned};
     int ok=a733_radio_platform_init(&r.radio,&config,&ops,&r,&r.power.clocks,
         &r.power.pins,&r.power.rails,&r.power.provider);
     if(ok&&guard_config)assert(a733_radio_platform_first_run_guard(&r.radio)&&!a733_radio_platform_first_run_guard(&r.radio));
@@ -364,8 +373,11 @@ int main(void)
     assert(sdio_card_cmd52(card,1,0x40,1,1,0x7a,&request));
     assert(sunxi_sdio_submit(&r.radio.host,&request,deadline));
     assert(a733_radio_platform_live(&r.radio,&token,deadline+1)==A733_RADIO_INVALID);
-    for(unsigned i=0;i<20 && r.radio.host.state!=SUNXI_SDIO_DONE;++i){++r.power.now;sunxi_sdio_poll(&r.radio.host);}
+    /* One owner check per controller call, at its first time read; every read of the call then takes the owned clock. */
+    owner_checks=owned_now_reads=checked_now_reads=0;unsigned polls=0;
+    for(unsigned i=0;i<20 && r.radio.host.state!=SUNXI_SDIO_DONE;++i){++r.power.now;sunxi_sdio_poll(&r.radio.host);++polls;}
     assert(sunxi_sdio_take_result(&r.radio.host,&result) && !result.error && result.response==0x7a);
+    assert(owner_checks==polls&&!checked_now_reads&&owned_now_reads>polls);
     r.power.now=deadline+1;deadline=r.power.now+1000;
     assert(a733_radio_platform_live(&r.radio,&token,deadline)==A733_RADIO_READY);
     *pmic_model_word(&r.power,0x07025040)|=1;unsigned level=9;
@@ -666,6 +678,15 @@ int main(void)
     assert(r.radio.settled_hz==50000000 && (r.radio.card.ocr&(1u<<24)) && !r.tune_commands && r.radio.tried==3);
     assert(r.radio.shared&A733_CLOCK_PERI0);
     assert(a733_radio_platform_borrow(&r.radio,80,&token,&card) && card==&r.radio.card);
+    /* A controller call by another task, after one by the owner, is checked again at its own first time read: it takes
+     * neither the owned clock nor a register, and the controller stops. */
+    {struct sunxi_sdio_request request;
+     assert(sdio_card_cmd52(card,1,0x40,1,1,0x7a,&request)&&sunxi_sdio_submit(&r.radio.host,&request,r.power.now+1000));
+     owner_checks=0;++r.power.now;sunxi_sdio_poll(&r.radio.host);assert(owner_checks==1&&owned_now_reads);
+     const unsigned reads=owned_now_reads,accesses=r.accesses,owned=owned_accesses;
+     r.power.worker=1;++r.power.now;sunxi_sdio_poll(&r.radio.host);r.power.worker=0;
+     assert(owner_checks==2&&owned_now_reads==reads&&r.accesses==accesses&&owned_accesses==owned&&
+            r.radio.host.state==SUNXI_SDIO_FAULT);}
     /* Too late after the first poll; a missing 400 MHz branch stops before any
      * module or controller write. */
     assert(!a733_radio_platform_four_bit(&r.radio));

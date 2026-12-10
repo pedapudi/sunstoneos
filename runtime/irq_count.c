@@ -94,11 +94,7 @@ unsigned long ulSunstoneIrqCount(unsigned core, unsigned id)
     if (core >= CORES || id >= IDS) return 0;
     return __atomic_load_n(&counts[core][id], __ATOMIC_RELAXED);
 }
-/* The partitioned scheduler defines these (kernel/scheduler/freertos.c); the global kernel
- * has no such regions, so the application reads zero. */
-__attribute__((weak)) unsigned long ulSunstoneKernelPmu(unsigned core, unsigned region, unsigned counter)
-{ (void)core; (void)region; (void)counter; return 0; }
-__attribute__((weak)) unsigned long ulSunstoneSgiSite(unsigned sender, unsigned index, unsigned long *site, unsigned *target)
-{ (void)sender; (void)index; *site = 0; *target = 0; return 0; }
+/* The partitioned scheduler defines these (kernel/scheduler/freertos.c); with the global
+ * kernel the application reads zero. */
 __attribute__((weak)) unsigned long ulSunstoneIdleWaiting(unsigned core) { (void)core; return 0; }
 __attribute__((weak)) unsigned long ulSunstoneIdlePulls(void) { return 0; }

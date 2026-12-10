@@ -161,6 +161,8 @@ void ss_control_forward(struct ss_control *, unsigned); /* stale old-owner hint 
  * broadcast activation hint. Keep the lifetime pin until route_put and every
  * slot publication/SGI finish. Never retry a failed routing admission. */
 bool ss_control_route_pin(struct ss_control *, unsigned, struct ss_control_route *);
+bool ss_control_route_pin_with(struct ss_control *, const struct ss_owner_backend *,
+                               unsigned, struct ss_control_route *);
 void ss_control_route_put(struct ss_control_route *);
 /* Bounded hint only; caller commits donation under object protocol first. */
 void ss_control_repair(struct ss_control *, unsigned);
