@@ -307,6 +307,37 @@ def main():
     overlap = extents + [{'first_sector': 40968, 'bytes': 100, 'load': 0x41000800, 'kind': 2, 'sha256': '00' * 32}]
     assert slots.check_header(slots.pack_header('A', 5, 0x41000000, overlap), 'A', CARD_SECTORS)[0] == 'fields'
     cases.append('header-rules-match-loader')
+
+    # The application image area: one extent of kind 3 after extent 0, loaded inside app_area; never a second one,
+    # never extent 0, never outside the area, never overlapping another extent in memory or on the card.
+    area_base, area_limit = slots.AREA_BASE, slots.AREA_LIMIT
+    area = extents + [{'first_sector': 40968, 'bytes': 3 << 21, 'load': area_base, 'kind': slots.AREA, 'sha256': '00' * 32}]
+    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, area), 'A', CARD_SECTORS)
+    assert state == 'valid' and parsed['extents'][1]['kind'] == slots.AREA, state
+    tail = [{'first_sector': 40968, 'bytes': 4096, 'load': area_limit - 4096, 'kind': slots.AREA, 'sha256': '00' * 32}]
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, extents + tail), 'A', CARD_SECTORS)[0] == 'valid'
+    second = area + [{'first_sector': 60000, 'bytes': 4096, 'load': area_base + (8 << 20), 'kind': slots.AREA, 'sha256': '00' * 32}]
+    for name, wrong in (('second-area', second),
+                        ('area-first', [dict(area[1], first_sector=40960), dict(extents[0], first_sector=60000)]),
+                        ('below-area', extents + [dict(area[1], load=area_base - 4096)]),
+                        ('above-area', extents + [dict(tail[0], load=area_limit - 4095)]),
+                        ('asset-in-area', extents + [dict(area[1], kind=slots.ASSET)]),
+                        ('area-in-load-window', extents + [dict(area[1], load=0x44000000, bytes=4096)]),
+                        ('area-card-overlap', extents + [dict(area[1], first_sector=40960)]),
+                        ('unknown-kind', extents + [dict(area[1], kind=4)])):
+        entry = 0x41000000 if name != 'area-first' else area_base
+        assert slots.check_header(slots.pack_header('A', 5, entry, wrong), 'A', CARD_SECTORS)[0] == 'fields', name
+    (out / 'area1').write_bytes(bytes(range(256)) * 64)
+    tool('plan', '--allocation', allocation, '--card-image', working,
+         '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
+         '--asset', '%s@0x44000000' % (out / 'asset1'), '--area', '%s@%#x' % (out / 'area1', area_base),
+         '--output', out / 'plan-area')
+    planned = json.loads((out / 'plan-area' / 'plan.json').read_text())
+    assert [(e['kind'], e['load']) for e in planned['extents']] == [(1, 0x41000000), (2, 0x44000000), (3, area_base)], planned
+    refused(lambda: tool('plan', '--allocation', allocation, '--card-image', working,
+                         '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
+                         '--area', '%s@%#x' % (out / 'area1', area_limit - 4096), '--output', out / 'plan-area-beyond'))
+    cases.append('area-extent-rules-match-loader')
     log.close()
     (out / 'result.json').write_text(json.dumps({
         'passed': True, 'cases': cases, 'block_devices_opened': False,
