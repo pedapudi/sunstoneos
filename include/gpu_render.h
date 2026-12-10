@@ -31,7 +31,10 @@ struct gpu_render_replay {
  * kick_to_done_us spans the combined kick to the observed timelines. */
 struct gpu_render_result {
     uint16_t result, detail;
-    uint32_t geometry_timeline, fragment_timeline, kick_to_done_us;
+    uint32_t geometry_timeline, fragment_timeline;
+    /* From the first kick to the worker's read of both timelines, split at
+     * the last GPU interrupt before that read (UINT32_MAX when none). */
+    uint32_t kick_to_done_us, kick_to_irq_us, irq_to_read_us;
     int64_t partial_renders;
     uint64_t image;
     uint32_t width, height, row_pitch, reserved;

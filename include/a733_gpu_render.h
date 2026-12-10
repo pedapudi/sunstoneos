@@ -35,7 +35,6 @@ struct a733_gpu_render {
     struct a733_gpu_vm_memory vm;
     struct pvr_gpu_vm_requirements requirements;
     struct pvr_cccb geometry, fragment;
-    struct pvr_cccb_pair pair;
     struct pvr_replay_package package;
     unsigned char geometry_command[PVR_REPLAY_GEOMETRY_BYTES];
     unsigned char partial_command[PVR_REPLAY_FRAGMENT_BYTES], fragment_command[PVR_REPLAY_FRAGMENT_BYTES];
@@ -43,6 +42,7 @@ struct a733_gpu_render {
     /* The admitted leases: CPU (and physical) address and bytes. */
     uint64_t source, source_bytes, memory, memory_bytes, copied, cleaned, pm_pages, pm_base;
     uint64_t deadline, kicked, epoch, ticket;
+    atomic_uint_fast64_t irq_counter; /* counter at the last GPU interrupt, written by the ISR */
     uint32_t phase, error, line;
     atomic_uint state; /* enum a733_gpu_render_state; app and worker */
     struct gpu_render_replay request;
@@ -62,11 +62,13 @@ int a733_gpu_render_begin(struct a733_gpu_render *, const struct pvr_gpu_service
  * firmware, -1 fault (the service fails). */
 int a733_gpu_render_poll(struct a733_gpu_render *);
 /* Worker: whether the replay runs, and the time the worker must next look at
- * it: the deadline while the GPU renders, otherwise 1 ms later at most. */
+ * it: the deadline, because every wait ends with a firmware interrupt. */
 int a733_gpu_render_active(const struct a733_gpu_render *);
 /* Active with CPU work or a firmware acceptance pending, not GPU rendering. */
 int a733_gpu_render_busy(const struct a733_gpu_render *);
 uint64_t a733_gpu_render_wake(const struct a733_gpu_render *, uint64_t now);
+/* Interrupt routine, while active: stamp the interrupt for the result. */
+void a733_gpu_render_interrupt(struct a733_gpu_render *);
 /* Completed render jobs, for the GPU return receipt: 1 after a replay that
  * finished OK, otherwise 0. */
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *);

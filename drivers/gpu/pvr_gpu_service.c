@@ -38,6 +38,7 @@
 #pragma weak a733_gpu_render_busy
 #pragma weak a733_gpu_render_wake
 #pragma weak a733_gpu_render_abort
+#pragma weak a733_gpu_render_interrupt
 #pragma weak pvr_compute_fast_snapshot
 #pragma weak pvr_compute_fast_snapshot_locked
 #pragma weak pvr_compute_fast_notify_mask
@@ -246,6 +247,11 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
 #endif
     if (!s || s != instance || !s->initialized || !s->config.irq.mask || !woken) return 0;
     SS_LATENCY_EVENT_BEGIN(SS_LAT_GPU);
+    /* A replay's completion is acquired by the worker: while one runs, the
+     * interrupt takes the event path, wakes it and stamps its arrival. */
+    struct a733_gpu_render *render=s->config.render_queue;
+    const int rendering=render && a733_gpu_render_active(render);
+    if (rendering) a733_gpu_render_interrupt(render);
     UBaseType_t saved = irq_lock_from_isr(s);
     struct pvr_compute_queue *q=s->config.compute_queue;
     unsigned notify_mask=0;
@@ -261,11 +267,8 @@ int pvr_gpu_service_interrupt(struct pvr_gpu_service *s, BaseType_t *woken)
             /* Event queue work belongs to the service. A job-only interrupt
              * leaves delivery enabled and never traverses that task. */
             const volatile uint32_t *events=s->config.resources[PVR_FW_EVENT_CONTROL].storage.cpu;
-            /* A replay's completion is acquired by the worker: while one
-             * runs, the interrupt takes the event path and wakes it. */
-            struct a733_gpu_render *render=s->config.render_queue;
             if (!atomic_load_explicit(&q->fast.irq_error,memory_order_acquire) && events[0]==events[32] &&
-                !(render && a733_gpu_render_active(render))) {
+                !rendering) {
                 irq_unlock_from_isr(s,saved);
                 if (notify_mask) pvr_compute_fast_notify_mask(q,notify_mask,woken);
                 return 1;
@@ -1282,8 +1285,7 @@ static uint64_t progress(const struct pvr_gpu_service *s)
         s->config.render_queue ? s->config.render_queue->phase : 0,
         s->config.render_queue ? s->config.render_queue->copied + s->config.render_queue->cleaned : 0,
         s->config.render_queue ? s->config.render_queue->vm.cursor : 0,
-        s->config.render_queue ? s->config.render_queue->pair.phase : 0,
-        s->config.render_queue ? s->config.render_queue->geometry.cursor + s->config.render_queue->fragment.cursor : 0};
+        s->config.render_queue ? s->config.render_queue->geometry.write + s->config.render_queue->fragment.write : 0};
     uint64_t hash = UINT64_C(0xcbf29ce484222325);
     for (unsigned i = 0; i < sizeof(values) / sizeof(*values); ++i)
         hash = (hash ^ values[i]) * UINT64_C(0x100000001b3);
