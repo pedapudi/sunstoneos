@@ -310,7 +310,10 @@ static void load_follow(struct board_radio *r,unsigned ended)
         radio_timeline_list(t,RADIO_TL_LOAD_IRQS,ended,id,load.irq[i].count);
     }
     const struct aic8800_netdev *d=&r->session.netdev;const struct reorder *o=&d->reorder;
-    const struct aic8800_tcp_trace *tcp=&d->tcp;const uint64_t replaced=0;
+    const struct aic8800_tcp_trace *tcp=&d->tcp;
+    /* The exchange connection's pacing waits since it opened (struct stcp_info), 0 with no connection. */
+    uint64_t pacing_waits=0;
+    {struct stcp_conn *c=r->net_socket?net_sock_tcp(r->net_socket):NULL;if(c){struct stcp_info i;stcp_info(c,&i);pacing_waits=i.pacing_waits;}}
     /* The reordering counts, in this order (tools/radio_result.py reads them by index). */
     const uint64_t reorder_counts[]={o->held_frames,o->late_frames,o->duplicates,o->delivered_duplicates,o->skipped_gaps,
         o->expired_holds,o->flushes,o->filled_gaps,o->fill_wait_us,o->fill_wait_max_us,o->dropped_no_memory,d->rx_frames,
@@ -318,7 +321,7 @@ static void load_follow(struct board_radio *r,unsigned ended)
     for(unsigned k=0;k<sizeof(reorder_counts)/sizeof(reorder_counts[0]);++k)
         radio_timeline_list(t,RADIO_TL_REORDER_COUNT,k,ended,reorder_counts[k]>UINT32_MAX?UINT32_MAX:(uint32_t)reorder_counts[k]);
     for(unsigned k=0;k<AIC8800_TCP_COUNTS;++k)radio_timeline_list(t,RADIO_TL_TCP_COUNT,k,ended,tcp->count[k]);
-    radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,replaced>UINT32_MAX?UINT32_MAX:(uint32_t)replaced);
+    radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,pacing_waits>UINT32_MAX?UINT32_MAX:(uint32_t)pacing_waits);
     struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
     for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
         radio_timeline_list(t,RADIO_TL_LOAD_PASS,ended,k,(uint32_t)p->us[k]);

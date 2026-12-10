@@ -68,8 +68,9 @@ enum radio_timeline_kind {
     /* The HTTP exchange's download, kept in the list only (apps/board/radio.c data_received): every 100 ms from the
      * first response byte, b the milliseconds since it and us not a time but the body bytes received by then. */
     RADIO_TL_DATA_BYTES,
-    /* The network adapter's TCP counts when a phase ends (struct aic8800_tcp_trace in aic8800_network.h), kept in the
-     * list only: a the count (enum aic8800_tcp_count), b the phase that ended, us its value since the network started. */
+    /* The network task's TCP counts when a phase ends (struct aic8800_tcp_trace in aic8800_tcp_trace.h), kept in the
+     * list only: a the count (enum aic8800_tcp_count), b the phase that ended, us its value since the network started.
+     * a = AIC8800_TCP_COUNTS is the exchange connection's pacing waits since it opened (struct stcp_info). */
     RADIO_TL_TCP_COUNT,
     /* The network task's receive reordering when a phase ends (network/reorder.h, include/aic8800_netdev.h), kept in
      * the list only: a the count (apps/board/radio.c reorder_counts), b the phase that ended, us its value since the
