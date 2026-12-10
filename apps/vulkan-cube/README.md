@@ -40,7 +40,10 @@ to `tools/session.py build` as repeated `--input` arguments in this order.
 5. `edge-mask.bin` contains one bit per pixel in frame and row order, least significant bit first. A set bit means the pixel centre is less than one pixel from a visible face edge.
 
 Grant the session the GPU and the CPU clock. Reserve 1,724 bytes for the
-result and select `host.py` as its decoder. It reports the first differing
+result and select `host.py` as its decoder. The 60 fences have 200 ms each.
+A `--run-us 16000000` session reserves the remaining four seconds for the
+clock start, pipeline creation, recording, pixel checks and teardown. The
+five-second return reserve is outside that interval. The decoder reports the first differing
 pixel with its frame number, coordinates and both BGRA values. A Vulkan error
 records its result code, the source line in `cube.c` and the number of completed
 frames. Host validation exercises llvmpipe. An A76 compilation time and a GPU
