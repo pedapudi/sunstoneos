@@ -35,15 +35,19 @@ static int native_auth(void *v,const struct a733_display_native_config *c,uint64
 static struct a733_display_native_config fixture(void)
 {
     restore_sources();memset(&native,0,sizeof(native));memset(&pool,0,sizeof(pool));memset(&iommu,0,sizeof(iommu));
-    unsigned pool_bytes=replay_fixture?8*1024*1024:4*1024*1024;
+    if(replay_fixture>2){
+        request_image.timing.dsi.height=600;
+        request_image.frame.mapped_bytes=(uint64_t)request_image.frame.pitch*600;
+    }
+    unsigned pool_bytes=replay_fixture?16*1024*1024:4*1024*1024;
     free(pool_storage);pool_storage=aligned_alloc(16384,pool_bytes);assert(pool_storage);
     assert(device_memory_pool_init(&pool,(uintptr_t)pool_storage,0x60000000,pool_bytes));
     uint64_t replay_bytes=replay_fixture?request_image.frame.mapped_bytes:0;
-    if(replay_bytes)request_image.frame.mapped_bytes=2*replay_bytes+8192;
+    if(replay_bytes)request_image.frame.mapped_bytes=replay_fixture*(replay_bytes+4096);
     struct device_memory_lease frame_lease,table_lease;struct device_memory_extent f,t;
     assert(device_memory_acquire(&pool,4,request_image.frame.mapped_bytes,&frame_lease,&f));
     assert(device_memory_acquire_aligned(&pool,4,A733_IOMMU_TABLE_BYTES,16384,&table_lease,&t));
-    if(replay_bytes)assert(a733_de_replay_build((void *)(f.cpu+2*replay_bytes),request_image.frame.device_address,replay_bytes));
+    if(replay_bytes)assert(a733_de_ring_build((void *)(f.cpu+replay_fixture*replay_bytes),request_image.frame.device_address,replay_bytes,replay_fixture));
     struct a733_iommu_span span={request_image.frame.device_address,f.physical,f.bytes,A733_IOMMU_READ};
     assert(a733_iommu_build(&iommu.tables,(void *)t.cpu,t.physical,&span,1)==1);
     request_image.frame.cpu_address=f.cpu;
@@ -118,12 +122,12 @@ int main(void)
     puts("wrong-task admission has no effects; uncertain native write retains the common mutex and terminal polling makes no MMIO");
     /* Replay authenticates before changing phase and again inside DE admit.
      * Its immutable ring needs one full walk across both checks. */
-    replay_fixture=1;c=fixture();assert(a733_display_native_init(&native,&c));
+    replay_fixture=5;c=fixture();assert(a733_display_native_init(&native,&c));
     assert(a733_display_native_prepare(&native,m.now+100000));assert(run_native()==DISPLAY_SCANOUT_READY);
     assert(a733_display_native_request(&native,DISPLAY_SCANOUT_START,m.now+100000));
     assert(run_native()==DISPLAY_SCANOUT_ACTIVE);
     before=walks;start_frames=frame_pages;start_tables=table_pages;
-    assert(a733_display_native_replay(&native,1,m.now+100000));
+    assert(a733_display_native_replay(&native,replay_fixture-1,m.now+100000));
     assert(walks==before+1);
     assert(a733_display_native_poll(&native)==DISPLAY_SCANOUT_PENDING);
     assert(a733_display_native_poll(&native)==DISPLAY_SCANOUT_PENDING);
@@ -131,6 +135,6 @@ int main(void)
     assert(walks==before+1);
     assert(frame_pages-start_frames==native.frame_extent.bytes/DEVICE_MEMORY_PAGE);
     assert(table_pages-start_tables==native.table_extent.bytes/DEVICE_MEMORY_PAGE);
-    puts("two-frame replay admission validates each mapping once across the scanout phase change; hardware completion is outside this case");
+    puts("five-frame replay admission validates each mapping once across the scanout phase change; hardware completion is outside this case");
     free(pool_storage);free(register_checkpoint);return 0;
 }

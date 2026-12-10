@@ -120,6 +120,7 @@ enum a733_de_state a733_de_poll(struct a733_de *);
  * the readback shows it clear, bounded by the request deadline. The replay
  * functions without "ring" in their name build and check the original
  * two-slot bank. */
+/* commands covers slots whole CPU pages retained by the caller. */
 int a733_de_ring_build(void *commands,uint64_t bank_iova,uint64_t frame_bytes,unsigned slots);
 int a733_de_ring_valid(const void *commands,uint64_t bank_iova,uint64_t frame_bytes,unsigned slots);
 int a733_de_replay_build(void *commands,uint64_t bank_iova,uint64_t frame_bytes);
