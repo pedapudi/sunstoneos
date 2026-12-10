@@ -236,16 +236,6 @@ static int read_words(uint32_t *out)
 }
 
 #endif
-/* The PCK600 provider client: one the session's board, NPU and GPU clients do not use. G2D takes the highest such
- * client, so the decoder takes the lowest. */
-#define VD_GPU_CLIENT 7u
-static unsigned pck_client(void)
-{
-    const struct os_session *s=os_session_admitted();
-    for(unsigned c=0;c<A733_GPU_RESOURCE_CLIENTS;++c)
-        if(s&&c!=s->board.pck_client&&c!=VD_GPU_CLIENT&&!(os_granted(OS_GRANT_NPU)&&c==s->npu.pck_client))return c;
-    return A733_GPU_RESOURCE_CLIENTS;
-}
 static int tokens(void)
 {
     while(!vd.rail.id){
@@ -278,8 +268,7 @@ static int tokens(void)
         if(r!=A733_CLOCK_OK)return refuse(VD_STEP_CLOCK,r);
     }
     while(!vd.pck_token){
-        vd.pck_client=pck_client();
-        if(vd.pck_client>=A733_GPU_RESOURCE_CLIENTS)return refuse(VD_STEP_PCK,0xff);
+        vd.pck_client=os_pck_media_client(OS_PCK_VIDEO_DECODE);
         struct a733_gpu_power_resources ready={0};
         enum a733_gpu_resource_result r=a733_gpu_resources_acquire(c->power,vd.pck_client,
             A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,session_deadline(),&vd.pck_token,&ready);

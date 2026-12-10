@@ -253,7 +253,7 @@ static int step(void)
  case 1:{int r=setup_pins();if(r!=1)return r;++dsi.stage;return 0;}
  case 2:{struct a733_gpu_power_resources ready;enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&providers.shared.gpu,(unsigned)dsi.session.pck_client,A733_GPU_RESOURCE_PCK,dsi.deadline,&dsi.pck_token,&ready);
  if(r==A733_GPU_RESOURCE_BUSY)return 0;if(r!=A733_GPU_RESOURCE_OK)return -1;
- dsi.pck=providers.shared.gpu.leases[dsi.session.pck_client];
+ dsi.pck=(struct a733_gpu_resource_lease){dsi.pck_token,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,A733_GPU_RESOURCE_STABLE};
  struct a733_media_clock_config c={.owner=dsi.session.owner,.handoff=dsi.session.board.generation,.deadline_us=dsi.deadline,.groups=A733_MEDIA_DE|A733_MEDIA_VO0|A733_MEDIA_IOMMU};
  memcpy(c.fabric,dsi.session.board.fabric,sizeof(c.fabric));memcpy(c.rate_hz,dsi.session.board.fabric_hz,sizeof(c.rate_hz));
  const struct a733_media_clock_ops ops={now,media_auth,enter,leave,retain,media_read,media_write};

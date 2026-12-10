@@ -28,7 +28,7 @@ static int config_valid(const struct a733_pcie_config *c)
 {
     if(!c->owner||!c->identity||!c->topology||!c->deadline||
         c->lifetime_deadline<c->deadline||c->lifetime_deadline>UINT64_MAX-100000||
-        c->pck_client>=A733_GPU_RESOURCE_CLIENTS||c->link_speed<1||c->link_speed>3)return 0;
+        c->link_speed<1||c->link_speed>3)return 0;
     for(unsigned i=0;i<4;++i) {
         if(!a733_pin_config_valid_banked(A733_PIN_D,20+i,c->inherited[i]))return 0;
         if(i==2 ? c->inherited[i].function!=1 :
@@ -48,7 +48,7 @@ int a733_pcie_init(struct a733_pcie *p,const struct a733_pcie_config *c,
 {
     if(!p||p->self||!c||!o||!clocks||!pins||!rails||!pmic||!pck||
         !clocks->initialized||!pins->initialized||rails->self!=rails||pmic->self!=pmic||
-        !pck->initialized||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
+        !a733_gpu_resources_client(pck,c->pck_client)||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||pmic->pins!=pins||
         !o->now||!o->current||!o->admit||!o->enter||!o->leave||!o->retain||
         !o->read||!o->write||!o->outside||!config_valid(c)||

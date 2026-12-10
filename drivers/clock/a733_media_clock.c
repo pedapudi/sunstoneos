@@ -43,7 +43,7 @@ int a733_media_clock_init(struct a733_media_clock *p,const struct a733_media_clo
         !o->now_us || !o->authorize || !o->enter || !o->leave || !o->retain || !o->read || !o->write ||
         !c->owner || !c->handoff || !c->deadline_us || !c->groups || (c->groups&~A733_MEDIA_ALL) ||
         (c->camera_mclk_mask&~6u) || (c->camera_mclk_mask && !(c->groups&VI)) ||
-        client>=A733_GPU_RESOURCE_CLIENTS || !pck->token || pck->mode!=A733_GPU_RESOURCE_STABLE ||
+        !a733_gpu_resources_client(manager,client) || !pck->token || pck->mode!=A733_GPU_RESOURCE_STABLE ||
         pck->mask!=(A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK)) return 0;
     const void *objects[]={p,c,o,registry,manager,pck};
     const size_t sizes[]={sizeof(*p),sizeof(*c),sizeof(*o),sizeof(*registry),sizeof(*manager),sizeof(*pck)};

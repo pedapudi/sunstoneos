@@ -45,7 +45,7 @@ static int supported(uint32_t revision)
 static int valid(const struct a733_usb2_platform_config *c)
 {
     if(!c->owner||!c->identity||!c->topology||!c->deadline||c->lifetime_deadline<c->deadline||
-        c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->pck_client>=A733_GPU_RESOURCE_CLIENTS||c->supply_uv[0]!=c->supply_uv[1])return 0;
+        c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->supply_uv[0]!=c->supply_uv[1])return 0;
     for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
     if(c->revision&&!supported(c->revision))return 0;
     for(unsigned i=0;i<3;++i){unsigned m=parent_mhz[i][(c->fabric[i]>>24)&7],d=(c->fabric[i]&31)+1;
@@ -59,7 +59,7 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
     struct a733_typec *typec)
 {
     if(!p||p->self||!c||!o||!clocks||!rails||!pmic||!pck||!typec||
-        !clocks->initialized||rails->self!=rails||pmic->self!=pmic||!pck->initialized||
+        !clocks->initialized||rails->self!=rails||pmic->self!=pmic||!a733_gpu_resources_client(pck,c->pck_client)||
         typec->self!=typec||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||!valid(c)||!o->now||!o->current||
         (c->superspeed&&(!o->read16||!o->write16||typec->config.source_ma<900))||

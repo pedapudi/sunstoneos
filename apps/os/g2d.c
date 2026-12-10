@@ -160,16 +160,6 @@ static int peri0_ready(const uint32_t *w)
         24*n==300*div&&rd(CCU+0xa8,&sdm0)&&!(sdm0&0x80000000)&&rd(CCU+0xac,&sdm1)&&!(sdm1&0x8e000000)&&
         (w[SS_G2D_CCU_PERI0_GATES]&0x0a300a30)==0x0a300a30&&(w[SS_G2D_CCU_PERI0_STATUS]&0x0a300000)==0x0a300000;
 }
-/* The GPU queue's fixed PCK600 client (apps/os/os.h, defined only in an image that links the queue). */
-#define G2D_GPU_CLIENT 7u
-/* The PCK600 provider client: one the session's board, NPU and GPU clients do not use. */
-static unsigned pck_client(void)
-{
-    const struct os_session *s=os_session_admitted();
-    for(unsigned c=A733_GPU_RESOURCE_CLIENTS;c-->0;)
-        if(s&&c!=s->board.pck_client&&c!=G2D_GPU_CLIENT&&!(os_granted(OS_GRANT_NPU)&&c==s->npu.pck_client))return c;
-    return A733_GPU_RESOURCE_CLIENTS;
-}
 static int tokens(void)
 {
     while(!g2d.rail.id){
@@ -191,8 +181,7 @@ static int tokens(void)
         if(r!=A733_CLOCK_OK)return refuse(G2D_STEP_CLOCK,r);
     }
     while(!g2d.pck_token){
-        g2d.pck_client=pck_client();
-        if(g2d.pck_client>=A733_GPU_RESOURCE_CLIENTS)return refuse(G2D_STEP_PCK,0xff);
+        g2d.pck_client=os_pck_media_client(OS_PCK_G2D);
         struct a733_gpu_power_resources ready={0};
         enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&providers.shared.gpu,g2d.pck_client,
             A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,session_deadline(),&g2d.pck_token,&ready);

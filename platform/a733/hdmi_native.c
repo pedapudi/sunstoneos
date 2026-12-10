@@ -306,7 +306,7 @@ int a733_hdmi_native_init(struct a733_hdmi_native *n,const struct a733_hdmi_nati
         (c->request.source==A733_HDMI_FRAMEBUFFER&&c->recovery_mode!=A733_HDMI_SUPERVISED_FRAMEBUFFER)||
         (c->request.source==A733_HDMI_PATTERN&&(c->pixel_source||c->pixel_context))||
         !c->request.initial.id||!c->request.initial.generation||
-        c->pck_client>=A733_GPU_RESOURCE_CLIENTS||
+        !a733_gpu_resources_client(c->pck,c->pck_client)||
         !c->locks->initialized||c->locks->now!=a733_counter_clock_now||
         !a733_ranges_disjoint(n,sizeof(*n),c->locks->context,sizeof(struct a733_counter_clock))||
         !a733_ranges_disjoint(c,sizeof(*c),c->locks->context,sizeof(struct a733_counter_clock))||

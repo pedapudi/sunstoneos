@@ -49,6 +49,10 @@ static struct os_session session;
 static int live=1,detached,model_closes,model_close_faulted,model_opens,iommu_scan_result=1;
 const struct os_session *os_session_admitted(void){return &session;}
 int os_granted(unsigned m){(void)m;return 0;}
+unsigned os_pck_media_client(enum os_pck_media_client role){assert(role==OS_PCK_VIDEO_ENCODE);return 16;}
+const struct a733_gpu_resource_lease *a733_gpu_resources_client(
+    const struct a733_gpu_resource_manager *m,unsigned id)
+{assert(id==16);return &m->leases[0];}
 int board_live(void *p){(void)p;return live;}
 const struct ss_grant *ss_grant(void){
     static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE,.finish_by_us=900000000u};return &g;}

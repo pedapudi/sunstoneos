@@ -58,6 +58,10 @@ enum a733_native_usb_denial { A733_NATIVE_USB_DENIAL_NONE,
 int a733_native_usb_init(struct a733_native_usb *,const struct a733_native_usb_config *,
     int (*)(void *),void (*)(void *),void *,struct a733_rail_holder *,unsigned,
     struct a733_clock_holder *,unsigned);
+int a733_native_usb_init_clients(struct a733_native_usb *,const struct a733_native_usb_config *,
+    int (*)(void *),void (*)(void *),void *,struct a733_rail_holder *,unsigned,
+    struct a733_clock_holder *,unsigned,
+    struct a733_gpu_resource_client *,size_t);
 /* A null USB task binds only the PMIC/GPU providers; binding remains one-shot. */
 int a733_native_usb_bind(struct a733_native_usb *,TaskHandle_t,TaskHandle_t);
 int a733_native_usb_step(struct a733_native_usb *);
