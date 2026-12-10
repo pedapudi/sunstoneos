@@ -437,8 +437,15 @@ def register_name(insn, register):
     return name[1:] if name and name[0] in 'wx' else name
 
 
-def switch_cases(image, block, compare, guard, jump):
-    """Decode Clang's unsigned byte-offset switch after cmp/b.hi."""
+SWITCH_OFFSETS = {
+    'ldrb': (struct.Struct('<B'), 0, 2),
+    'ldrh': (struct.Struct('<H'), 1, 2),
+    'ldrsw': (struct.Struct('<i'), 2, 0),
+}
+
+
+def switch_cases(image, block, compare, guard, jump, carried):
+    """Decode Clang's read-only relative offsets after cmp/b.hi."""
     if (compare.mnemonic != 'cmp' or guard.mnemonic != 'b.hi' or
             len(compare.operands) != 2 or compare.operands[0].type != ARM64_OP_REG or
             compare.operands[1].type != ARM64_OP_IMM):
@@ -452,34 +459,44 @@ def switch_cases(image, block, compare, guard, jump):
     tables = {}
     dispatches = {}
 
-    def operand_definition(insn, operand, mnemonic):
-        if operand.type != ARM64_OP_REG:
-            return None
-        definition = definitions.get(register_name(insn, operand.reg))
-        return definition if definition is not None and definition.mnemonic == mnemonic else None
+    def operand_definition(insn, operand):
+        return definitions.get(register_name(insn, operand.reg)) if operand.type == ARM64_OP_REG else None
 
     for insn in block:
         operands = insn.operands
         if insn.mnemonic == 'add' and len(operands) == 3 and operands[2].type == ARM64_OP_IMM:
-            page = operand_definition(insn, operands[1], 'adrp')
+            page = operand_definition(insn, operands[1])
             offset = immediate(operands[2])
-            if page is not None and offset is not None and insn.reg_name(operands[0].reg).startswith('x'):
+            if (page is not None and page.mnemonic == 'adrp' and offset is not None and
+                    insn.reg_name(operands[0].reg).startswith('x')):
                 bases[insn.address] = page.operands[1].imm + offset
-        if insn.mnemonic == 'ldrb' and len(operands) == 2 and operands[1].type == ARM64_OP_MEM:
+        if insn.mnemonic in SWITCH_OFFSETS and len(operands) == 2 and operands[1].type == ARM64_OP_MEM:
+            entry, scale, _ = SWITCH_OFFSETS[insn.mnemonic]
             field = operands[1]
-            base = definitions.get(register_name(insn, field.mem.base))
-            if (base is not None and base.address in bases and not field.mem.disp and
-                    not field.shift.type and not field.ext and not insn.writeback and
+            reg = register_name(insn, field.mem.base)
+            definition = definitions.get(reg)
+            base = bases.get(definition.address) if definition is not None else None
+            carried_base = carried.get(reg) if definition is None else None
+            if carried_base:
+                base = carried_base[0]
+            if (base is not None and not field.mem.disp and field.shift.type in (0, ARM64_SFT_LSL) and
+                    field.shift.value == scale and not field.ext and not insn.writeback and
                     register_name(insn, field.mem.index) == index and index not in definitions):
-                table = image.read_only_at(bases[base.address], upper + 1)
+                table = image.read_only_at(base, entry.size * (upper + 1))
                 if table is not None:
-                    tables[insn.address] = table
-        if (insn.mnemonic == 'add' and len(operands) == 3 and operands[2].shift.type == ARM64_SFT_LSL and
-                operands[2].shift.value == 2 and insn.reg_name(operands[0].reg).startswith('x')):
-            code_base = operand_definition(insn, operands[1], 'adr')
-            load = operand_definition(insn, operands[2], 'ldrb')
-            if code_base is not None and load is not None and load.address in tables:
-                dispatches[insn.address] = {code_base.operands[1].imm + 4 * offset for offset in tables[load.address]}
+                    offsets = [offset for offset, in entry.iter_unpack(table)]
+                    claim = (insn.address, reg, carried_base) if carried_base else None
+                    tables[insn.address] = (offsets, claim)
+        if (insn.mnemonic == 'add' and len(operands) == 3 and operands[2].type == ARM64_OP_REG and
+                operands[2].shift.type in (0, ARM64_SFT_LSL) and not operands[2].ext and
+                insn.reg_name(operands[0].reg).startswith('x')):
+            code_base = operand_definition(insn, operands[1])
+            load = operand_definition(insn, operands[2])
+            if (code_base is not None and code_base.mnemonic == 'adr' and load is not None and
+                    load.address in tables and operands[2].shift.value == SWITCH_OFFSETS[load.mnemonic][2]):
+                offsets, claim = tables[load.address]
+                targets = {code_base.operands[1].imm + (offset << operands[2].shift.value) for offset in offsets}
+                dispatches[insn.address] = (targets, claim)
         for register in insn.regs_access()[1]:
             definitions[register_name(insn, register)] = insn
     definition = definitions.get(register_name(jump, jump.operands[0].reg))
@@ -497,13 +514,61 @@ def flags_definition(instructions, position):
     return None
 
 
+def carried_table_bases(instructions):
+    """Find a constant address assigned to a preserved register."""
+    preserved = {str(number) for number in range(19, 30)}
+    candidates = defaultdict(lambda: defaultdict(dict))
+    for page, add in zip(instructions, instructions[1:]):
+        if (page.mnemonic != 'adrp' or add.mnemonic != 'add' or page.address + page.size != add.address or
+                len(add.operands) != 3 or add.operands[0].type != ARM64_OP_REG or
+                add.operands[1].type != ARM64_OP_REG or add.operands[2].type != ARM64_OP_IMM):
+            continue
+        register = page.operands[0].reg
+        if add.operands[0].reg == register == add.operands[1].reg:
+            reg = register_name(page, register)
+            offset = immediate(add.operands[2])
+            if reg in preserved and offset is not None:
+                candidates[reg][page.operands[1].imm + offset][page.address] = add.address
+    return {reg: next(iter(bases.items())) for reg, bases in candidates.items() if len(bases) == 1}
+
+
+def preserved_table_base(instructions, local_jumps, claim):
+    """Check that each reachable table load has its constant base."""
+    load, register, (_, pages) = claim
+    adds = set(pages.values())
+    by_address = {insn.address: insn for insn in instructions}
+    pending = [(instructions[0].address, None)]
+    visited = set()
+    while pending:
+        address, definition = pending.pop()
+        if (address, definition) in visited:
+            continue
+        visited.add((address, definition))
+        if address == load and definition != 'base':
+            return False
+        insn = by_address[address]
+        if address in pages:
+            definition = pages[address]
+        elif address in adds and address == definition:
+            definition = 'base'
+        elif any(register_name(insn, reg) == register for reg in insn.regs_access()[1]):
+            definition = None
+        for target in local_jumps.get(address, successors(insn)):
+            if target in by_address:
+                pending.append((target, definition))
+    return True
+
+
 def local_switches(image, instructions):
     """Prove the dispatch is range-checked and each case stays in the routine."""
+    if not any(insn.mnemonic == 'br' for insn in instructions):
+        return {}
     block_start = 0
     switches = {}
     transfers = set()
     indirect = set()
     addresses = {insn.address for insn in instructions}
+    carried = carried_table_bases(instructions)
     for position, insn in enumerate(instructions):
         groups = insn.groups
         if insn.mnemonic == 'br':
@@ -516,8 +581,9 @@ def local_switches(image, instructions):
                     check = instructions[compare_index:position]
                     contiguous = all(a.address + a.size == b.address for a, b in zip(check, [*check[1:], insn]))
                     block = instructions[block_start:position]
-                    targets = switch_cases(image, block, compare, guard, insn) if contiguous else None
-                    if targets and targets <= addresses:
+                    decoded = switch_cases(image, block, compare, guard, insn, carried) if contiguous else None
+                    if decoded is not None and decoded[0] <= addresses:
+                        targets, claim = decoded
                         register = compare.operands[0].reg
                         index = register_name(compare, register)
                         intervening = instructions[compare_index + 1:block_start - 1]
@@ -530,15 +596,22 @@ def local_switches(image, instructions):
                             stable &= (before is not None and before.address + before.size == compare.address and
                                        register in before.regs_access()[1])
                         if stable:
-                            switches[insn.address] = (targets, {entry.address for entry in check} | {insn.address})
+                            guarded = {entry.address for entry in check} | {insn.address}
+                            switches[insn.address] = (targets, guarded, claim)
         if CS_GRP_JUMP in groups or CS_GRP_CALL in groups or CS_GRP_RET in groups:
             block_start = position + 1
             if insn.operands and insn.operands[-1].type == ARM64_OP_IMM:
                 transfers.add(insn.operands[-1].imm)
     if set(switches) != indirect:
         return {}
-    transfers.update(target for targets, _ in switches.values() for target in targets)
-    return {site: targets for site, (targets, guarded) in switches.items() if not guarded & transfers}
+    transfers.update(target for targets, _, _ in switches.values() for target in targets)
+    if any(guarded & transfers for _, guarded, _ in switches.values()):
+        return {}
+    local_jumps = {site: targets for site, (targets, _, _) in switches.items()}
+    # Include the candidate case edges so loops are checked for base clobbers.
+    if any(claim and not preserved_table_base(instructions, local_jumps, claim) for _, _, claim in switches.values()):
+        return {}
+    return local_jumps
 
 
 def static_targets(image, instructions, local_jumps):

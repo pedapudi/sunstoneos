@@ -142,6 +142,60 @@ switch bounded_switch, 0, 0
 switch bypassed_switch, 1, 0
 switch clobbered_switch, 0, 1
 
+.macro wide_switch name, half, skip_base, clobber_base
+.global \\name
+.type \\name,%function
+\\name:
+    stp x19, x30, [sp, #-32]!
+    str x27, [sp, #16]
+.if \\skip_base
+    cbz x1, .Lhead\\@
+.endif
+    adrp x27, .Lwide_table\\@
+    add x27, x27, :lo12:.Lwide_table\\@
+.Lhead\\@:
+    mov x19, x0
+    bl assembly_frame
+    cmp x19, #1
+    b.hi .Lwide_done\\@
+.if \\half
+    adr x9, .Lcase_before\\@
+    ldrh w10, [x27, x19, lsl #1]
+    add x9, x9, x10, lsl #2
+.else
+    adr x9, .Lcase_after\\@
+    ldrsw x10, [x27, x19, lsl #2]
+    add x9, x9, x10
+.endif
+    br x9
+.Lcase_before\\@:
+.if \\clobber_base
+    mov x27, x0
+.endif
+    mov x0, #1
+    b .Lhead\\@
+.Lcase_after\\@:
+.Lwide_done\\@:
+    ldr x27, [sp, #16]
+    ldp x19, x30, [sp], #32
+    ret
+.size \\name, .-\\name
+.pushsection .rodata.fixture,"a"
+.balign 4
+.Lwide_table\\@:
+.if \\half
+    .hword 0, (.Lcase_after\\@ - .Lcase_before\\@) / 4
+.else
+    .word .Lcase_before\\@ - .Lcase_after\\@, 0
+.endif
+.popsection
+.endm
+
+wide_switch halfword_switch, 1, 0, 0
+wide_switch signed_switch, 0, 0, 0
+wide_switch bypassed_base, 0, 1, 0
+wide_switch clobbered_base, 0, 0, 1
+
 .text
 .global exception_entry
 .type exception_entry,%function
@@ -252,6 +306,10 @@ def check(args):
     assert switch['bytes'] == 112 and switch['path'][-1] == ['assembly_frame', 48]
     run('bypassed-switch', 'bypassed_switch', error='unresolved br x9')
     run('clobbered-switch', 'clobbered_switch', error='unresolved br x9')
+    assert run('halfword-switch', 'halfword_switch')['bytes'] == 80
+    assert run('signed-switch', 'signed_switch')['bytes'] == 80
+    run('bypassed-base', 'bypassed_base', error='unresolved br x9')
+    run('clobbered-base', 'clobbered_base', error='unresolved br x9')
     exception = run('exception', 'exception_entry', exception_frames=['exception_entry'])
     assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')
