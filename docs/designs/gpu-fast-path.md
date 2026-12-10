@@ -29,6 +29,22 @@ UPDATE has no interrupt-request field. The reference handler scans active timeli
 - Wait registration is publish, recheck, block: a completion between registration and blocking leaves a task notification pending, and an interrupt before registration is caught by the recheck. Output cache acquisition runs in the collecting caller after its fence. Notification index 1 belongs to GPU waits, and index 0 stays available to other task users.
 - The service keeps startup, shutdown, thermal parking, recovery and cleanup. It seals direct admission before power changes and drains accepted fences before it releases device ownership. A watchdog deadline schedules failure handling only and never turns a missing fence into success. The slow watchdog checks CPU fence state once per tick and never acquires a firmware timeline to complete a job, so a missing completion interrupt faults at the job deadline and follows the isolation protocol. Failed isolation retains every slot and buffer. The GPU stays powered while accepted work exists, and idle power policy and voltage and clock transitions belong to the lifecycle owner.
 
+## Recovery fails the timed-out job and resets the others
+
+When the oldest uncollected job passes its deadline, the service's deadline check latches `GPU_QUEUE_HANG` and records that job's serial as guilty. Recovery stops and restarts the GPU. The guilty job's fence then fails with `GPU_QUEUE_HANG`. Every other job in flight at the reset fails with `GPU_QUEUE_RESET`, whether its owner is the same client or another. The driver never replays a job: a client that receives `GPU_QUEUE_RESET` may resubmit after the context reopens, and its fence reports only the new run. A device error that names no job, such as an impossible timeline value, fails every job in flight with that error.
+
+The rule follows the Linux scheduler and the PowerVR driver of the board kernel (`linux-orangepi` at `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`):
+
+- `drm_sched_stop()` takes the timed-out job as the bad job (`drivers/gpu/drm/scheduler/sched_main.c:438`), and `drm_sched_increase_karma()` marks that job's entity guilty once its count of timeouts passes the scheduler's hang limit (`:1183-1206`). A guilty entity's later jobs end with `-ECANCELED` (`sched_entity.c:478-480`).
+- `drm_sched_resubmit_jobs()` is deprecated because replaying jobs after a reset conflicts with fence and memory-management rules (`sched_main.c:559-575`).
+- After a hard reset, `pvr_queue_start()` marks every context that still had unfinished jobs as faulty (`bsp/drivers/gpu/imagination/pvr_queue.c:790-815`), and `pvr_queue_job_init()` then refuses that context's submissions with `-EIO` (`:1120-1121`). The same function writes the timeline so that pending fences signal, without an error.
+
+SunstoneOS differs from the PowerVR driver in two respects. Jobs lost to the reset report `GPU_QUEUE_RESET` instead of signalling as complete. The context stays usable after it reopens, because its jobs carry no state between submissions.
+
+A recovered hang is recorded in breadcrumbs, and the recovery stop breadcrumb carries the guilty serial. A recovery that cannot start fails the service, which writes the board failure record.
+
+The recovery qualification image (`SUNSTONE_A733_OS_GPU_RECOVERY_TEST`) makes the interrupt snapshot observe no completion until the first one, so the owner's first job reaches its deadline on the caller-side path while the peer's job is in flight behind it. Board run `1796896618589387531-fc82b0f4` returned normally. The owner's first job failed with `GPU_QUEUE_HANG` and one recovery followed. The peer's job failed with `GPU_QUEUE_RESET`, and its resubmission, with new inputs, produced all 65 sums. The owner's next job completed with checksum 8,840.
+
 ## Mapping and cache
 
 Mappings and the initial MMU invalidation happen once at context creation. Per-job maintenance covers the declared dirty input ranges and the acquired output ranges, and CPU output translations stay read-only. Large dirty ranges can exceed the submission budget independently of ring cost, so ring publication is measured separately and maintenance is included in the end-to-end CPU measurement. Payloads default to write-back.
@@ -39,7 +55,7 @@ Mappings and the initial MMU invalidation happen once at context creation. Per-j
 | --- | --- | --- |
 | Submission wall time, median (guarded ring, then admitted ring) | 13.458 µs, then 3.833 µs | `1793563967717509980-ac170b9a`, `1793567368102223375-02dbc4e4` in [gpu.jsonl](../evidence/gpu.jsonl) |
 | Empty-job round trip, median; pipeline at depth four | about 104 µs; 9,540 jobs/s | `1793567368102223375-02dbc4e4` |
-| IRQ C-entry to notification return: median, 99th percentile, maximum | 2.292 µs, 8.167 µs, 118 µs | `1793567368102223375-02dbc4e4` |
+| IRQ C-entry to notification return: median, 99th percentile, maximum | 4.792 µs, 6.0 µs, 152 µs, with the per-GPU interrupt lock; 4.625 µs, 14.042 µs, 290 µs on the same port without it; 2.292 µs, 8.167 µs, 118 µs on the 2026-11-01 build | `1796895965976080167-c713f619`, `1796896122150278060-bab6fece`, `1793567368102223375-02dbc4e4` |
 | Submission wall time maximum | 51.875 µs | `1793567368102223375-02dbc4e4` |
 | Share of aggregate job time inside device scheduling and shader execution; time in 154 reference jobs | 94.6%; 339.188 ms | `1793561022387122671-06be5388`, `1793560651607761780-3cb221f5` |
 | Uncached against write-back payloads | saves 0.208 µs at the median, no tail gain | `1793564171325300569-9135052d` |

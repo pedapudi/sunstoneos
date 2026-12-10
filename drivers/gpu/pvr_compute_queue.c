@@ -848,9 +848,9 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
          * lost its execution to the reset and fails with GPU_QUEUE_RESET; its
          * submitter decides whether to resubmit, and the driver never replays it.
          * Linux marks the context with unfinished jobs faulty after a reset
-         * (drivers/gpu/imagination/pvr_queue.c:796-811) and drm_sched deprecates
-         * resubmission (sched_main.c:560-575). Without a guilty job (a device
-         * error) every job carries that error. */
+         * (bsp/drivers/gpu/imagination/pvr_queue.c:790-815), and drm_sched
+         * deprecates resubmission (drivers/gpu/drm/scheduler/sched_main.c:559-575).
+         * Without a guilty job (a device error) every job carries that error. */
         const uint32_t guilty = q->fast.guilty;
         for (unsigned i = 0; i < PVR_COMPUTE_FAST_DEPTH; ++i) {
             struct pvr_compute_fast_entry *e = &q->fast.entry[i];
