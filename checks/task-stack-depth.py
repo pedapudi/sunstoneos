@@ -34,6 +34,8 @@ static unsigned small(unsigned n)
 }
 
 callback const callbacks[] = {large, small};
+struct options { unsigned mode; struct { callback run; } table; };
+const struct options named_callbacks = {0, {large}};
 unsigned apply(callback run, unsigned n) { return run(n) + 1; }
 
 unsigned entry(unsigned n)
@@ -53,18 +55,65 @@ unsigned dynamic(unsigned n)
 }
 '''
 
+ASSEMBLY = '''
+.section .rodata.fixture,"a"
+.balign 8
+.type fixed_callback,%object
+fixed_callback: .quad assembly_frame
+.size fixed_callback, .-fixed_callback
+
+.text
+.global fixed_entry
+.type fixed_entry,%function
+fixed_entry:
+    adrp x8, fixed_callback
+    ldr x8, [x8, :lo12:fixed_callback]
+    br x8
+.size fixed_entry, .-fixed_entry
+
+.global assembly_frame
+.type assembly_frame,%function
+assembly_frame:
+    cbz x0, 1f
+    stp x19, x30, [sp, #-48]!
+    mov x19, x0
+    ldp x19, x30, [sp], #48
+1:  ret
+.size assembly_frame, .-assembly_frame
+
+.global unbalanced
+.type unbalanced,%function
+unbalanced:
+    cbz x0, 1f
+    sub sp, sp, #16
+1:  b 1b
+.size unbalanced, .-unbalanced
+
+.global independent_write
+.type independent_write,%function
+independent_write:
+    adr x8, assembly_frame
+    mov w8, w0
+    br x8
+.size independent_write, .-independent_write
+'''
+
 
 def check(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     source = output / 'task.c'
     source.write_text(SOURCE)
+    assembly = output / 'frame.S'
+    assembly.write_text(ASSEMBLY)
     obj = output / 'task.o'
+    frame_obj = output / 'frame.o'
     image = output / 'task.elf'
     subprocess.run([args.clang, '--target=aarch64-none-elf', '-O2', '-ffreestanding', '-fno-inline',
-                    '-fno-optimize-sibling-calls', '-fstack-size-section', '-fstack-usage',
+                    '-g', '-fno-optimize-sibling-calls', '-fstack-size-section', '-fstack-usage',
                     '-c', source, '-o', obj], check=True)
-    subprocess.run([args.lld, '-e', 'entry', obj, '-o', image], check=True)
+    subprocess.run([args.clang, '--target=aarch64-none-elf', '-c', assembly, '-o', frame_obj], check=True)
+    subprocess.run([args.lld, '-e', 'entry', obj, frame_obj, '-o', image], check=True)
 
     frames = {}
     for line in obj.with_suffix('.su').read_text().splitlines():
@@ -79,15 +128,19 @@ def check(args):
     targets = [{'table': 'callbacks', 'offset': offset} for offset in (0, 8)]
     spec = output / 'spec.json'
 
-    def run(name, symbol, transfers=None, error=None):
-        spec.write_text(json.dumps({'roots': {'task': symbol}, 'indirect': transfers or {}}))
+    def run(name, symbol, transfers=None, error=None, another=None):
+        roots = {'task': symbol}
+        if another:
+            roots['another'] = another
+        spec.write_text(json.dumps({'roots': roots, 'indirect': transfers or {}}))
         result = output / (name + '.json')
+        diagnostic = output / (name + '-diagnostics.json')
         command = [sys.executable, str(ROOT / 'tools/task-stack-depth.py'), image,
-                   '--spec', spec, '--output', result]
+                   '--spec', spec, '--output', result, '--diagnostics', diagnostic]
         process = subprocess.run(command, capture_output=True, text=True)
         if error:
             assert process.returncode == 1 and error in process.stderr, process.stderr
-            return None
+            return json.loads(diagnostic.read_text())
         if process.returncode:
             raise RuntimeError(process.stderr)
         return json.loads(result.read_text())['task']
@@ -96,11 +149,21 @@ def check(args):
     assert report['bytes'] == sum(frames[name] for name in ('entry', 'apply', 'large'))
     assert report['path'][-1] == ['large@task.c', frames['large']]
     assert report['bytes'] > 4096
+    array = run('array', 'entry', {'apply': {site: [{'table': 'callbacks', 'array': True}]}})
+    assert array == report
+    field = run('field', {'table': 'named_callbacks', 'field': 'table.run'})
+    assert field['bytes'] == frames['large']
+    fixed = run('fixed', 'fixed_entry')
+    assert fixed['bytes'] == 48 and fixed['path'][-1] == ['assembly_frame', 48]
     run('missing-targets', 'entry', error='unresolved blr')
     run('stale-site', 'entry', {'apply': {site: targets, '0x0': targets}}, error='no indirect transfer')
     run('bad-field', 'entry', {'apply': {site: [{'table': 'callbacks', 'offset': 16}]}},
         error='outside symbol extent')
-    run('recursion', 'cycle', error='recursion through cycle -> cycle')
+    recursive = run('recursion', 'cycle', error='recursion through cycle+', another='fixed_entry')
+    assert 'task.c:' in recursive['task']['errors'][0]
+    assert recursive['another']['disassembled_frames']['assembly_frame'] == 48
+    run('unbalanced', 'unbalanced', error='inconsistent SP at control-flow join')
+    run('independent-write', 'independent_write', error='unresolved br x8')
     run('dynamic', 'dynamic', error='no stack size')
     print(f'PASS task-stack-depth: {report["bytes"]} bytes through the linked callback table')
 

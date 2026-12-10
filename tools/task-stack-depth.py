@@ -14,9 +14,14 @@ table and resolves a branch at offset 0x18 through a device operations table.
     {"roots": {"main": {"table": "ss_application", "offset": 16}},
      "indirect": {"start_device": {"0x18": [{"table": "device_ops", "offset": 8}]}}}
 
-A pointer field with "nullable": true can be zero at an indirect call. The
-specification must enumerate every installed target at each site. A missing
-stack record, unresolved transfer or recursion prevents writing any sizes.
+A pointer field with "nullable": true can be zero at an indirect call. A table
+can name a DWARF "field" instead of a byte offset, or use "array": true to read
+all of its pointer entries. The specification must enumerate every installed
+target at sites where the instructions cannot prove an immutable target.
+For routines without compiler records the tool walks their instructions and
+requires a consistent, constant stack displacement on each control-flow path.
+An unknown frame, unresolved transfer or recursion prevents writing sizes.
+Use --diagnostics to identify which task entries need another proof.
 """
 
 import argparse
@@ -27,13 +32,41 @@ import json
 from pathlib import Path
 import struct
 
-from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM, CS_GRP_CALL, CS_GRP_JUMP
-from capstone.arm64 import ARM64_OP_IMM
+from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM, CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET
+from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG, ARM64_REG_SP, ARM64_SFT_LSL
+from elftools.dwarf.dwarf_expr import DWARFExprParser
 from elftools.elf.elffile import ELFFile
 
 
 class StackError(ValueError):
     pass
+
+
+def type_of(die):
+    die = die.get_DIE_from_attribute('DW_AT_type')
+    while die.tag in ('DW_TAG_const_type', 'DW_TAG_volatile_type', 'DW_TAG_typedef'):
+        die = die.get_DIE_from_attribute('DW_AT_type')
+    return die
+
+
+def pointer_members(record, offset=0, prefix=''):
+    if record.tag not in ('DW_TAG_structure_type', 'DW_TAG_union_type'):
+        return
+    for member in record.iter_children():
+        if member.tag != 'DW_TAG_member':
+            continue
+        spelling = member.attributes.get('DW_AT_name')
+        location = member.attributes.get('DW_AT_data_member_location')
+        if not spelling or not location or not isinstance(location.value, int):
+            continue
+        name = prefix + spelling.value.decode()
+        field_offset = offset + location.value
+        kind = type_of(member)
+        if kind.tag == 'DW_TAG_pointer_type' and 'DW_AT_type' in kind.attributes:
+            if type_of(kind).tag == 'DW_TAG_subroutine_type':
+                yield name, field_offset
+        else:
+            yield from pointer_members(kind, field_offset, name + '.')
 
 
 def stack_sizes(data):
@@ -77,6 +110,7 @@ class Symbol:
 
 class Image:
     def __init__(self, path):
+        self.path = path
         self.names = defaultdict(set)
         self.functions = {}
         self.sections = {}
@@ -124,6 +158,8 @@ class Image:
         self.disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
         self.disassembler.detail = True
         self.marks = {section: sorted(marks) for section, marks in self.mapping.items()}
+        self.source = None
+        self.members = {}
 
     def symbol(self, name):
         entries = self.names.get(name, ())
@@ -139,22 +175,89 @@ class Image:
             raise StackError(f'{symbol.label()}+{offset:#x}: outside symbol extent')
         return data[start:start + size]
 
-    def target(self, spec, optional=False):
+    def immutable_table(self, name):
+        symbol = self.symbol(name)
+        if symbol.kind != 'STT_OBJECT' or symbol.section not in self.read_only:
+            raise StackError(f'{name}: expected a read-only object')
+        return symbol
+
+    def pointer_at(self, address):
+        if address % 8:
+            return None
+        for section in self.read_only:
+            start, data = self.sections[section]
+            if start <= address <= start + len(data) - 8:
+                return struct.unpack_from('<Q', data, address - start)[0]
+        return None
+
+    def field(self, symbol, name):
+        """Find a member of the linked variable's type using its DWARF location."""
+        if symbol not in self.members:
+            self.members[symbol] = self.find_fields(symbol)
+        offsets = self.members[symbol].get(name, set())
+        if len(offsets) != 1:
+            raise StackError(f'{symbol.label()}.{name}: expected one linked function-pointer offset')
+        return next(iter(offsets))
+
+    def find_fields(self, symbol):
+        offsets = defaultdict(set)
+        with self.path.open('rb') as stream:
+            elf = ELFFile(stream)
+            if not elf.has_dwarf_info():
+                raise StackError(f'{symbol.label()}: named fields need DWARF')
+            dwarf = elf.get_dwarf_info()
+            for unit in dwarf.iter_CUs():
+                unit_name = unit.get_top_DIE().attributes.get('DW_AT_name')
+                if symbol.file and unit_name and Path(unit_name.value.decode()).name != Path(symbol.file).name:
+                    continue
+                parser = DWARFExprParser(unit.structs)
+                for die in unit.iter_DIEs():
+                    if die.tag != 'DW_TAG_variable':
+                        continue
+                    name, loc = map(die.attributes.get, ('DW_AT_name', 'DW_AT_location'))
+                    if not name or name.value.decode() != symbol.name or loc is None:
+                        continue
+                    if not isinstance(loc.value, (bytes, list)):
+                        continue
+                    ops = parser.parse_expr(loc.value)
+                    if len(ops) != 1 or ops[0].op_name not in ('DW_OP_addr', 'DW_OP_addrx'):
+                        continue
+                    address, = ops[0].args
+                    if ops[0].op_name == 'DW_OP_addrx':
+                        address = dwarf.get_addr(unit, address)
+                    if address == symbol.address:
+                        for name, offset in pointer_members(type_of(die)):
+                            offsets[name].add(offset)
+        return offsets
+
+    def targets(self, spec, optional=False):
         if isinstance(spec, str):
-            address = self.symbol(spec).address
+            addresses = [self.symbol(spec).address]
         else:
-            table = self.symbol(spec['table'])
-            offset = spec['offset']
-            if table.kind != 'STT_OBJECT' or table.section not in self.read_only:
-                raise StackError(f'{table.label()}: expected a read-only object')
-            if (table.address + offset) % 8:
-                raise StackError(f'{table.label()}+{offset:#x}: unaligned pointer field')
-            address, = struct.unpack('<Q', self.read(table, offset, 8))
-            if not address and optional and spec.get('nullable') is True:
-                return None
-        if address not in self.functions:
-            raise StackError(f'{spec}: {address:#x} is not a sized function entry')
-        return address
+            table = self.immutable_table(spec['table'])
+            if spec.get('array') is True:
+                if table.size % 8 or table.size == 0:
+                    raise StackError(f'{table.label()}: expected complete pointer entries')
+                offsets = range(0, table.size, 8)
+            else:
+                offsets = [self.field(table, spec['field']) if 'field' in spec else spec['offset']]
+            addresses = []
+            for offset in offsets:
+                if (table.address + offset) % 8:
+                    raise StackError(f'{table.label()}+{offset:#x}: unaligned pointer field')
+                address, = struct.unpack('<Q', self.read(table, offset, 8))
+                if address or not optional or spec.get('nullable') is not True:
+                    addresses.append(address)
+        for address in addresses:
+            if address not in self.functions:
+                raise StackError(f'{spec}: {address:#x} is not a sized function entry')
+        return addresses
+
+    def target(self, spec):
+        addresses = self.targets(spec)
+        if len(addresses) != 1:
+            raise StackError(f'{spec}: expected one function')
+        return addresses[0]
 
     def label(self, address):
         return self.functions[address].label()
@@ -176,74 +279,316 @@ class Image:
             begin = stop
             mark += 1
 
+    def site(self, function, address):
+        return f'{self.label(function)}+{address - function:#x}{self.location(address)}'
+
+    def location(self, address):
+        if self.source is None:
+            intervals = []
+            with self.path.open('rb') as stream:
+                elf = ELFFile(stream)
+                if elf.has_dwarf_info():
+                    dwarf = elf.get_dwarf_info()
+                    for unit in dwarf.iter_CUs():
+                        program = dwarf.line_program_for_CU(unit)
+                        if program is None:
+                            continue
+                        previous = None
+                        for entry in program.get_entries():
+                            state = entry.state
+                            if state is None:
+                                continue
+                            if previous and previous.address < state.address:
+                                index = previous.file - (program.header.version < 5)
+                                if previous.line and 0 <= index < len(program.header.file_entry):
+                                    filename = program.header.file_entry[index].name.decode(errors='replace')
+                                    intervals.append((previous.address, state.address, filename, previous.line))
+                            previous = None if state.end_sequence else state
+            self.source = sorted(set(intervals))
+        index = bisect_right(self.source, (address, 1 << 64)) - 1
+        if index >= 0:
+            start, end, name, line = self.source[index]
+            if start <= address < end:
+                return f' ({name}:{line})'
+        return ''
+
+
+def immediate(operand):
+    if operand.shift.type == ARM64_SFT_LSL:
+        return operand.imm << operand.shift.value
+    if operand.shift.type == 0:
+        return operand.imm
+    return None
+
+
+def stack_change(insn):
+    """The change in SP, or None for a write whose displacement is unknown."""
+    operands = insn.operands
+    if (insn.mnemonic in ('add', 'sub') and len(operands) == 3 and
+            all(o.type == ARM64_OP_REG and o.reg == ARM64_REG_SP for o in operands[:2]) and
+            operands[2].type == ARM64_OP_IMM):
+        value = immediate(operands[2])
+        return None if value is None else (value if insn.mnemonic == 'add' else -value)
+    if insn.writeback:
+        for index, operand in enumerate(operands):
+            if operand.type == ARM64_OP_MEM and operand.mem.base == ARM64_REG_SP:
+                if index + 1 == len(operands):
+                    return operand.mem.disp
+                update = operands[index + 1]
+                return update.imm if update.type == ARM64_OP_IMM else None
+    written = insn.regs_access()[1]
+    return None if any(insn.reg_name(reg) in ('sp', 'wsp') for reg in written) else 0
+
+
+def successors(insn):
+    """The local continuation addresses. None denotes a transfer out of the routine."""
+    groups = insn.groups
+    if CS_GRP_RET in groups or insn.mnemonic in ('eret', 'eretaa', 'eretab', 'drps'):
+        return (None,)
+    following = insn.address + insn.size
+    if CS_GRP_CALL in groups or CS_GRP_JUMP not in groups:
+        return (following,)
+    operand = insn.operands[-1]
+    if operand.type != ARM64_OP_IMM:
+        return (None,)
+    if insn.mnemonic == 'b':
+        return (operand.imm,)
+    return (operand.imm, following)
+
+
+def disassembled_frame(image, address, instructions):
+    """Verify a frame by following AAPCS64 stack-pointer changes through the ELF."""
+    function = image.functions[address]
+    by_address = {insn.address: insn for insn in instructions}
+    depths = {}
+    pending = [(address, 0)]
+    peak = 0
+    while pending:
+        pc, depth = pending.pop()
+        if pc in depths:
+            if depths[pc] != depth:
+                raise StackError(f'{image.site(address, pc)}: inconsistent SP at control-flow join')
+            continue
+        depths[pc] = depth
+        if pc not in by_address:
+            raise StackError(f'{image.site(address, pc)}: no instruction at SP proof entry')
+        insn = by_address[pc]
+        change = stack_change(insn)
+        if change is None:
+            raise StackError(f'{image.site(address, pc)}: unknown SP change in {insn.mnemonic} {insn.op_str}')
+        if not insn.writeback and any(operand.type == ARM64_OP_MEM and operand.mem.base == ARM64_REG_SP and
+                                     operand.mem.disp < 0 for operand in insn.operands):
+            raise StackError(f'{image.site(address, pc)}: stack access below SP')
+        depth -= change
+        if depth < 0:
+            raise StackError(f'{image.site(address, pc)}: SP exceeds its entry value')
+        peak = max(peak, depth)
+        for target in successors(insn):
+            if target is not None and address <= target < address + function.size:
+                pending.append((target, depth))
+            elif depth or (target == insn.address + insn.size and insn.mnemonic != 'b'):
+                raise StackError(f'{image.site(address, pc)}: unbalanced or unterminated SP path')
+    return peak
+
+
+def static_targets(image, instructions):
+    """Resolve constant addresses loaded in the same basic block as an indirect transfer."""
+    starts = {destination for insn in instructions if CS_GRP_JUMP in insn.groups and CS_GRP_CALL not in insn.groups
+              for destination in successors(insn) if destination is not None}
+    constants = {}
+    targets = {}
+    indirect_jumps = []
+    end_block = False
+    for insn in instructions:
+        if end_block or insn.address in starts:
+            constants.clear()
+        groups, operands = insn.groups, insn.operands
+        transfer = CS_GRP_CALL in groups or CS_GRP_JUMP in groups
+        if transfer and operands[-1].type == ARM64_OP_REG:
+            if insn.mnemonic in ('br', 'blr'):
+                target = constants.get(insn.reg_name(operands[0].reg))
+                if target in image.functions:
+                    targets[insn.address] = target
+            if CS_GRP_CALL not in groups:
+                indirect_jumps.append(insn.address)
+        value = None
+        if insn.mnemonic in ('adr', 'adrp'):
+            value = operands[1].imm
+        elif (insn.mnemonic in ('add', 'sub') and len(operands) == 3 and operands[1].type == ARM64_OP_REG
+              and operands[2].type == ARM64_OP_IMM and insn.reg_name(operands[1].reg) in constants):
+            offset = immediate(operands[2])
+            if offset is not None:
+                value = constants[insn.reg_name(operands[1].reg)] + (offset if insn.mnemonic == 'add' else -offset)
+        elif insn.mnemonic == 'mov' and operands[1].type == ARM64_OP_REG:
+            value = constants.get(insn.reg_name(operands[1].reg))
+        elif insn.mnemonic == 'ldr' and len(operands) == 2 and not insn.writeback:
+            field = operands[1]
+            if field.type == ARM64_OP_IMM:
+                value = image.pointer_at(field.imm)
+            elif field.type == ARM64_OP_MEM and not field.mem.index:
+                base = constants.get(insn.reg_name(field.mem.base))
+                if base is not None:
+                    value = image.pointer_at(base + field.mem.disp)
+        for reg in insn.regs_access()[1]:
+            name = insn.reg_name(reg)
+            constants.pop(name, None)
+            if name.startswith('w'):
+                constants.pop('x' + name[1:], None)
+        if value is not None and operands[0].type == ARM64_OP_REG and insn.reg_name(operands[0].reg).startswith('x'):
+            constants[insn.reg_name(operands[0].reg)] = value
+        end_block = transfer or CS_GRP_RET in groups
+    # A computed branch to an internal label could bypass the constant load.
+    if any(site not in targets for site in indirect_jumps):
+        return {}
+    return targets
+
+
+def graph(image, roots, specification):
+    nodes = {}
+    problems = {}
+    frames = {}
+    derived = {}
+    pending = list(roots)
+    while pending:
+        address = pending.pop()
+        if address in nodes:
+            continue
+        function = image.functions[address]
+        instructions = list(image.instructions(function))
+        indirect = specification.get(address, {}).copy()
+        edges = nodes[address] = []
+        errors = problems[address] = []
+        inferred = static_targets(image, instructions) if any(
+            (CS_GRP_CALL in insn.groups or CS_GRP_JUMP in insn.groups) and insn.operands[-1].type == ARM64_OP_REG
+            for insn in instructions) else {}
+        for insn in instructions:
+            groups = insn.groups
+            if CS_GRP_CALL not in groups and CS_GRP_JUMP not in groups:
+                continue
+            operand = insn.operands[-1]
+            if operand.type == ARM64_OP_IMM:
+                targets = [operand.imm]
+                if CS_GRP_CALL not in groups and address <= operand.imm < address + function.size:
+                    continue
+            else:
+                options = indirect.pop(insn.address - address, None)
+                proved = inferred.get(insn.address)
+                if options:
+                    try:
+                        targets = [callee for target in options for callee in image.targets(target, optional=True)]
+                    except StackError as error:
+                        errors.append(f'{image.site(address, insn.address)}: {error}')
+                        continue
+                    if proved is not None and proved not in targets:
+                        errors.append(f'{image.site(address, insn.address)}: specified targets omit linked target '
+                                      f'{image.label(proved)}')
+                elif proved is not None:
+                    targets = [proved]
+                else:
+                    errors.append(f'{image.site(address, insn.address)}: unresolved {insn.mnemonic} {insn.op_str}')
+                    continue
+            for target in targets:
+                if target in image.functions:
+                    edges.append((target, insn.address))
+                    pending.append(target)
+                else:
+                    errors.append(f'{image.site(address, insn.address)}: no sized function at target {target:#x}')
+        if indirect:
+            offsets = ', '.join(f'{offset:#x}' for offset in sorted(indirect))
+            errors.append(f'{function.label()}: no indirect transfer at {offsets}')
+        if address in image.frames:
+            frames[address] = image.frames[address]
+        else:
+            try:
+                frames[address] = derived[address] = disassembled_frame(image, address, instructions)
+            except StackError as error:
+                errors.append(f'{function.label()}: no stack size ({error})')
+    return nodes, frames, derived, problems
+
+
+def postorder(nodes, roots):
+    seen = set()
+    order = []
+    for root in roots:
+        if root in seen:
+            continue
+        seen.add(root)
+        active = [(root, iter(nodes[root]))]
+        while active:
+            caller, edges = active[-1]
+            edge = next(edges, None)
+            if edge is None:
+                order.append(caller)
+                active.pop()
+            elif edge[0] not in seen:
+                seen.add(edge[0])
+                active.append((edge[0], iter(nodes[edge[0]])))
+    return order
+
+
+def components(nodes):
+    """Partition the linked graph into strongly connected groups."""
+    reverse = {address: [] for address in nodes}
+    for caller, edges in nodes.items():
+        for target, pc in edges:
+            reverse[target].append((caller, pc))
+    seen = set()
+    for root in reversed(postorder(nodes, nodes)):
+        if root in seen:
+            continue
+        group = {root}
+        pending = [root]
+        while pending:
+            for predecessor, _ in reverse[pending.pop()]:
+                if predecessor not in seen and predecessor not in group:
+                    group.add(predecessor)
+                    pending.append(predecessor)
+        yield group
+        seen.update(group)
+
 
 def depths(image, spec):
     resolved = {}
-    errors = []
     for function, entries in spec.get('indirect', {}).items():
         address = image.target(function)
         if address in resolved:
             raise StackError(f'{function}: indirect transfers specified twice')
         resolved[address] = {int(offset, 0): targets for offset, targets in entries.items()}
-
-    def edges(address):
-        function = image.functions[address]
-        indirect = resolved.get(address, {}).copy()
-        for instruction in image.instructions(function):
-            groups = instruction.groups
-            if CS_GRP_CALL not in groups and CS_GRP_JUMP not in groups:
-                continue
-            offset = instruction.address - address
-            operand = instruction.operands[-1]
-            if operand.type != ARM64_OP_IMM:
-                options = indirect.pop(offset, None)
-                if not options:
-                    errors.append(f'{function.label()}+{offset:#x}: unresolved {instruction.mnemonic} '
-                                  f'{instruction.op_str}')
-                else:
-                    for target in options:
-                        callee = image.target(target, optional=True)
-                        if callee is not None:
-                            yield callee
-                continue
-            target = operand.imm
-            if CS_GRP_CALL not in groups and function.address <= target < function.address + function.size:
-                continue
-            if target not in image.functions:
-                errors.append(f'{function.label()}+{offset:#x}: no sized function at target {target:#x}')
-            else:
-                yield target
-        if indirect:
-            offsets = ', '.join(f'{offset:#x}' for offset in sorted(indirect))
-            errors.append(f'{function.label()}: no indirect transfer at {offsets}')
-
-    memo = {}
-    active = {}
-
-    def peak(address):
-        if address in memo:
-            return memo[address]
-        if address in active:
-            cycle = list(active)[active[address]:] + [address]
-            errors.append('recursion through ' + ' -> '.join(map(image.label, cycle)))
-            return 0, []
-        active[address] = len(active)
-        frame = image.frames.get(address)
-        if frame is None:
-            errors.append(f'{image.label(address)}: no stack size')
-            frame = 0
-        size, path = max((peak(callee) for callee in sorted(set(edges(address)))), default=(0, []))
-        del active[address]
-        memo[address] = frame + size, [(image.label(address), frame), *path]
-        return memo[address]
-
-    roots = spec['roots']
-    if not roots:
+    if not spec['roots']:
         raise StackError('no stack entries specified')
-    results = {name: dict(zip(('bytes', 'path'), peak(image.target(entry)))) for name, entry in roots.items()}
-    if errors:
-        raise StackError('\n  '.join(['incomplete stack graph', *errors]))
-    return results
+    roots = {}
+    report = {}
+    for name, entry in spec['roots'].items():
+        try:
+            roots[name] = image.target(entry)
+        except StackError as error:
+            report[name] = {'status': 'incomplete', 'errors': [str(error)]}
+    nodes, frames, derived, problems = graph(image, roots.values(), resolved)
+    recursive = {}
+    for group in components(nodes):
+        cycle_sites = [(caller, pc, target) for caller in sorted(group)
+                       for target, pc in nodes[caller] if target in group]
+        if cycle_sites:
+            sites = '\n    '.join(f'{image.site(caller, pc)} -> {image.label(target)}'
+                                  for caller, pc, target in cycle_sites)
+            first = cycle_sites[0][0]
+            # All reachable entries for this group can reach all of its edges.
+            recursive[first] = f'recursion through {sites}'
+
+    for name, root in roots.items():
+        order = postorder(nodes, (root,))
+        errors = [error for address in order for error in problems[address]]
+        errors.extend(recursive[address] for address in order if address in recursive)
+        if errors:
+            report[name] = {'status': 'incomplete', 'errors': errors}
+        else:
+            best = {}
+            for address in order:
+                size, path = max((best[child] for child, _ in nodes[address]), default=(0, []))
+                best[address] = frames[address] + size, [(image.label(address), frames[address]), *path]
+            report[name] = {'status': 'proven', 'bytes': best[root][0], 'path': best[root][1]}
+        report[name]['disassembled_frames'] = {image.label(a): derived[a] for a in order if a in derived}
+    return report
 
 
 def main():
@@ -251,11 +596,18 @@ def main():
     parser.add_argument('image', type=Path)
     parser.add_argument('--spec', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--diagnostics', type=Path, help='write per-task results including incomplete proofs')
     args = parser.parse_args()
     try:
-        results = depths(Image(args.image), json.loads(args.spec.read_text()))
+        report = depths(Image(args.image), json.loads(args.spec.read_text()))
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.exit(1, f'{args.image}: {error}\n')
+    if args.diagnostics:
+        args.diagnostics.write_text(json.dumps(report, indent=2) + '\n')
+    errors = dict.fromkeys(error for entry in report.values() for error in entry.get('errors', ()))
+    if errors:
+        parser.exit(1, f'{args.image}: ' + '\n  '.join(['incomplete stack graph', *errors]) + '\n')
+    results = {name: {k: entry[k] for k in ('bytes', 'path')} for name, entry in report.items()}
     args.output.write_text(json.dumps(results, indent=2) + '\n')
 
 
