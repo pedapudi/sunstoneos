@@ -45,6 +45,8 @@ MOVABLE = {
     'os_video_encode_irq': 'atomics and a distributor mask; the owner already runs on core 5',
     'os_dma0_irq': 'atomics, and the kernel critical section for a returning service',
     'os_audio_irq': 'atomics, and the kernel critical section for a returning service',
+    'os_bluetooth_irq': 'atomics and a distributor mask: the handler masks INTID 35 and notifies the radio owner, which '
+                        'rearms the line after its HCI steps (apps/os/bluetooth.c)',
 }
 # Owners bound to core 0, with the start function whose task creation the check reads (None: pinned elsewhere).
 CORE0 = {
