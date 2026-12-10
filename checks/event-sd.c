@@ -202,7 +202,7 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     /* A piece's bound and one progress path, then a progress path's share for each sector. */
     case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_PROGRESS_WRITE_US+(uint64_t)units*((OS_SD_PROGRESS_WRITE_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
     case K_UNIT: us=OS_SD_STEP_US+OS_SD_READ_US+OS_SD_PAUSE_US;break;
-    case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
+    case K_REGION: case K_RELEASE_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
     }
     return us+(loader_term?OS_SD_STEP_US+OS_SD_PROGRESS_READ_US:0);
