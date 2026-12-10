@@ -249,7 +249,7 @@ def main():
     if 'bounds' in selected:
         # Every kind the main task waits for (the asynchronous read is posted without a wait), and the enable with no
         # backup sector and with two: held 1 us inside its bound, and past it.
-        waited = [(k, 0) for k in kinds if k != 'K_ASYNC_READ'] + [('K_ENABLE', 2)]
+        waited = [(k, 0) for k in kinds if k != 'K_ASYNC_READ'] + [('K_ENABLE', 1), ('K_ENABLE', 2), ('K_WRITE_RANGE', 256)]
         cases = [bound_case(m, k, u) for m in ('16', '17') for k, u in waited]
         cases += [bound_case('17', 'K_UNIT', loader=2),            # the loader has released the card: no loader term
                   bound_case('18', 'K_UNIT'), bound_case('18', 'K_WRITE')]   # behind a loader read
@@ -259,8 +259,9 @@ def main():
             assert not run.returncode,(case,run.stdout+run.stderr)
             logs.append(run.stdout.strip())
         table = function(owner, 'request_bound_us')
-        lookup = 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;'
-        loader_term = 'if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_READ_US;'
+        lookup = ('uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us + '
+                  '(r->count ? bound[r->kind].first_unit_us : 0);')
+        loader_term = 'if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_LOADER_US;'
         assert table.count(lookup) == 1 and table.count(loader_term) == 1, 'request_bound_us changed its form'
         # (name, replacement of the lookup or the loader term, the case it must fail, the sampler that must catch it)
         for name, old, new, case, sampler in (
@@ -270,6 +271,15 @@ def main():
                 ('one-longest-bound', lookup, '(void)bound; uint64_t us = OS_SD_BOUND_WRITE_US;', bound_case('17', 'K_UNIT'), 'stale_now'),
                 # The enable bounded without its backup sector re-reads.
                 ('enable-without-reads', lookup, 'uint64_t us = bound[r->kind].fixed_us;', bound_case('16', 'K_ENABLE', 2), 'healthy_now'),
+                # The enable without the first sector's ladder walk: its progress paths alone are shorter than a failing read.
+                ('enable-without-ladder', lookup, 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;',
+                 bound_case('16', 'K_ENABLE', 2), 'healthy_now'),
+                # Every unit walks the ladder: the sum of worst paths that the state machine does not allow.
+                ('ladder-per-unit', lookup, 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * (bound[r->kind].per_unit_us + bound[r->kind].first_unit_us + OS_SD_READ_WORST_US);',
+                 bound_case('17', 'K_ENABLE', 2), 'stale_now'),
+                # A run with no progress path for its pieces.
+                ('range-without-progress', lookup, 'uint64_t us = bound[r->kind].fixed_us + (r->kind == K_WRITE_RANGE ? 0 : (uint64_t)r->count * bound[r->kind].per_unit_us);',
+                 bound_case('16', 'K_WRITE_RANGE', 256), 'healthy_now'),
                 # No term for a loader read served ahead.
                 ('no-loader-term', loader_term, '', bound_case('18', 'K_UNIT'), 'healthy_now'),
                 # The loader term kept after the loader has released the card.

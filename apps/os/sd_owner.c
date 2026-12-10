@@ -382,20 +382,20 @@ static void main_wait(uint64_t limit, int (*done)(void))
 /* Set when the loader has released the card (os_large_device_close): it posts no request after that. */
 static atomic_int loader_done;
 /* How long the main task may wait for request r, from its post to its finish (apps/os/sd_hw.h derives each term): the
- * bound of r's kind, a term per unit of r->count for the enable, whose count is the backup sectors it re-reads, and one
- * loader request served ahead while the image's loader may still read the card. */
+ * bound of r's kind; a term per unit of r->count (the enable's backup sectors it re-reads, a run's sectors), with the first
+ * unit's extra for the ladder's walk; and one loader request served ahead while the image's loader may still read the card. */
 static uint64_t request_bound_us(const struct request *r)
 {
-    static const struct { uint64_t fixed_us, per_unit_us; } bound[] = {
-        [K_READ] = {OS_SD_BOUND_READ_US, 0},          [K_ASYNC_READ] = {OS_SD_BOUND_READ_US, 0},
-        [K_WRITE] = {OS_SD_BOUND_WRITE_US, 0},        [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_US, 0},
-        [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US},
-        [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0},          [K_REGION] = {OS_SD_BOUND_STEP_US, 0},
-        [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0},   [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0},
-        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_US, OS_SD_BOUND_WRITE_SECTOR_US},   /* a piece's bound, and a piece's share for each sector of the run (count) */
+    static const struct { uint64_t fixed_us, per_unit_us, first_unit_us; } bound[] = {
+        [K_READ] = {OS_SD_BOUND_READ_US, 0, 0},       [K_ASYNC_READ] = {OS_SD_BOUND_READ_US, 0, 0},
+        [K_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},     [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},
+        [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US, OS_SD_BOUND_BACKUP_FIRST_US},
+        [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0, 0},       [K_REGION] = {OS_SD_BOUND_STEP_US, 0, 0},
+        [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0, 0}, [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0, 0},
+        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_RANGE_US, OS_SD_BOUND_WRITE_SECTOR_US, 0},   /* a piece's bound and a progress path, then a progress path's share for each sector of the run (count) */
     };
-    uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us;
-    if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_READ_US;
+    uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us + (r->count ? bound[r->kind].first_unit_us : 0);
+    if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_LOADER_US;
     return us;
 }
 static _Atomic(struct request *) main_request;      /* the main task's request while it waits for it (post) */
