@@ -215,7 +215,8 @@ static int application_wait_condition(uint64_t until,int (*ready)(void *),void *
     const int kept=main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     int result=SUNSTONE_DEADLINE_NOTIFIED;
     if(!kept&&(!ready||!ready(context)))
-        result=main?sunstone_deadline_wait_until(until):sunstone_deadline_task_wait_until(until);
+        result=main?sunstone_deadline_wait_until(until):
+                    sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     os_wait_end(&self);
     return result;
 }
@@ -452,7 +453,8 @@ static void peer_entry(void *unused)
     (void)unused;
     while (!atomic_load_explicit(&peer_ready,memory_order_acquire)) {
         if (!peer_within_session()) ss_fail(0x759);
-        if(sunstone_deadline_task_wait_until(board.session.deadline_us)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
+        if(sunstone_deadline_task_wait_until(board.session.deadline_us,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
+            ss_fail(0x758);
     }
     ss_gpu_share.main(&peer_grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
