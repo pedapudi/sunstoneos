@@ -98,12 +98,18 @@ struct ssh_program {
     int status;
 };
 
+static void stop_stage(struct ssh_cmd *cmd)
+{
+    if ((cmd->started || cmd->admitted) && cmd->def && cmd->def->stop) cmd->def->stop(cmd);
+    cmd->admitted = cmd->started = false;
+}
+
 static void finish_stage(struct ssh_cmd *cmd, int status, bool cancel)
 {
     if (cmd->finished) return;
+    if (cancel) stop_stage(cmd);
     ssh_pipe_end(cmd->input, false);
     ssh_pipe_end(cmd->output, true);
-    if (cancel && (cmd->started || cmd->admitted) && cmd->def && cmd->def->stop) cmd->def->stop(cmd);
     cmd->admitted = cmd->started = false;
     cmd->finished = true;
     cmd->status = status;
@@ -112,7 +118,9 @@ static void finish_stage(struct ssh_cmd *cmd, int status, bool cancel)
 
 static void release_job(struct ssh_program *p, struct pipeline *j)
 {
-    for (size_t i = 0; i < j->count; ++i) finish_stage(p->order[j->first + i], 130, true);
+    /* Deliver cancellation to every live worker before a pipe close can be mistaken for its cause. */
+    for (size_t i = 0; i < j->count; ++i) stop_stage(p->order[j->first + i]);
+    for (size_t i = 0; i < j->count; ++i) finish_stage(p->order[j->first + i], 130, false);
     for (size_t i = 0; i < j->count; ++i) {
         struct ssh_cmd *cmd = p->order[j->first + i];
         ssh_pipe_release(cmd->output);

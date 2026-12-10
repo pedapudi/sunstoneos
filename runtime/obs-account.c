@@ -4,7 +4,7 @@
 #include "sunstone_obs_owner.h"
 #include "irq_table.h"
 #include <errno.h>
-#include <stdio.h>
+#include "ss_obs_path.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -218,6 +218,7 @@ int ss_account_radio_task(struct ss_obs_reader *reader, const char **name, uint6
 static void task_release(void *ctx) { free(((struct ss_account_task *)ctx)->allocation); }
 struct ss_account_task *ss_account_task_create(const char *name)
 {
+    os_obs_drain_retired();
     size_t length = strlen(name);
     void *allocation = calloc(1, sizeof(struct ss_account_task) + 63 + length + 1);
     if (!allocation) return NULL;
@@ -248,8 +249,9 @@ void ss_account_task_bind(struct ss_account_task *task, unsigned slot, uint64_t 
 }
 void ss_account_task_retire(struct ss_account_task *task)
 {
-    /* retire can run the final release before it returns */
-    ss_obs_retire(&task->writer);
+    /* Idle can destroy a TCB. Revoke its observation without acquiring a task
+     * mutex or freeing memory here. A registry caller reclaims it after pins close. */
+    os_obs_defer_retire(&task->writer);
 }
 
 struct irq_binding { struct ss_account_irq *row; unsigned cpu; struct ss_obs_writer writer; };
@@ -283,8 +285,10 @@ static int register_irq(unsigned cpu, unsigned intid, struct ss_account_irq *row
     struct irq_binding *binding = malloc(sizeof(*binding));
     if (!binding) return -ENOMEM;
     *binding = (struct irq_binding){.row=row,.cpu=cpu};
-    char path[32];
-    snprintf(path,sizeof(path),"irq/%u/%u",cpu,intid);
+    char path[sizeof("irq/4294967295/4294967295")]="irq/";
+    char *part=os_obs_append_u64(path+sizeof("irq/")-1,cpu);
+    *part++='/';
+    os_obs_append_u64(part,intid);
     struct ss_obs_def def = {.path=path,.schema={irq_fields,COUNT(irq_fields)},.read=irq_read,
                              .ctx=binding,.release=free};
     int rc = os_obs_register(&def,&binding->writer);
@@ -343,12 +347,14 @@ static int rt_read(void *ctx, struct os_obs_output *out)
 }
 static int register_rt(void)
 {
-    static const char *const names[] = {"control-isr","control-task","wake-idle","wake-busy"};
+    static const char names[][sizeof("control-task")] = {"control-isr","control-task","wake-idle","wake-busy"};
     for (unsigned cpu=1; cpu<SS_ACCOUNT_CPUS; ++cpu) for (unsigned i=0; i<COUNT(names); ++i) {
         struct rt_binding *r = &rt[cpu][i];
         r->path = i;
-        char path[40];
-        snprintf(path,sizeof(path),"rt/%u/%s",cpu,names[i]);
+        char path[sizeof("rt/4294967295/")-1+sizeof(names[i])]="rt/";
+        char *part=os_obs_append_u64(path+sizeof("rt/")-1,cpu);
+        *part++='/';
+        memcpy(part,names[i],sizeof(names[i]));
         struct ss_obs_def def = {.path=path,.schema={rt_fields,COUNT(rt_fields)},.read=rt_read,.ctx=r};
         int rc = os_obs_register(&def,&r->writer);
         if (rc) return rc;
