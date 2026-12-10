@@ -69,7 +69,7 @@ def main():
     assert u.reg_read(UC_ARM64_REG_PC) == 0x413ffff0, 'worker did not finish'
     line = u.reg_read(UC_ARM64_REG_X0)
     assert not line, f'FAIL gpu-render-objects.c line {line}'
-    print('PASS concurrent render targets, HWRT alternation, routed growth and reset, cleanup and receipt')
+    print('PASS render targets, growth, reset routing, both modeled FENCE comparisons and binary UPDATE retirement')
 
 
 if __name__ == '__main__':
