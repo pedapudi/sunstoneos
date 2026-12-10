@@ -564,7 +564,9 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
         /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive
          * as task notifications, which end the wait as the radio's interrupt does. */
+        A733_PROFILE_BEGIN(prepared);
         const int work=event_work(r);
+        A733_PROFILE_END(A733_PROFILE_EVENT_WORK,prepared);
         const int woke=work<0?0:work?1:sunstone_deadline_wait_until(r->event_until)!=SUNSTONE_DEADLINE_ERROR;
         const unsigned cause=work?1u:0u;
         const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);

@@ -1,6 +1,7 @@
 #include "a733_clock_reference.h"
 #include "a733_radio_platform.h"
 #include "a733_range.h"
+#include "a733_radio_profile.h"
 #include "sunxi_smhc.h"
 #define CCU UINT32_C(0x02002000)
 #define SDC UINT32_C(0x04021000)
@@ -295,7 +296,9 @@ static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,un
     if(owned_call(p)){
         unsigned expected=0;
         if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
+        A733_PROFILE_BEGIN(access);
         const int ok=(writing?p->ops.write_owned(p->cookie,SDC+off,*v):p->ops.read_owned(p->cookie,SDC+off,v))==1;
+        A733_PROFILE_END(A733_PROFILE_REGISTER,access);
         if(!ok)fail(p);
         atomic_store_explicit(&p->busy,0,memory_order_release);
         return ok;
@@ -308,7 +311,9 @@ static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,un
             !atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
         entered=1;
     }
+    A733_PROFILE_BEGIN(access);
     int ok=timely(p)&&(writing?p->ops.write(p->cookie,SDC+off,*v):p->ops.read(p->cookie,SDC+off,v))==1&&timely(p);
+    A733_PROFILE_END(A733_PROFILE_REGISTER,access);
     if(!ok)fail(p);
     if(entered)atomic_store_explicit(&p->busy,0,memory_order_release);
     return ok;
@@ -365,7 +370,9 @@ static int host_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phas
 {
     struct a733_radio_platform *p=cookie;
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
+    A733_PROFILE_BEGIN(sync);
     if(p->ops.dma_sync(p->cookie,buffer,bytes,phase)!=1){fail(p);return 0;}
+    A733_PROFILE_END(phase==SUNXI_SDIO_DMA_BEFORE?A733_PROFILE_DMA_CLEAN:A733_PROFILE_DMA_INVALIDATE,sync);
     return 1;
 }
 int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *until)
