@@ -24,6 +24,10 @@
 #include <stdlib.h>
 
 #define ANNOUNCE_PORT 41731u
+/* The network stack's 300 Mbit/s target at the 5 ms round trip measured on the SSH test link. */
+#define TCP_BUFFER_BYTES (UINT64_C(300000000) * 5000u / (8u * 1000000u))
+/* The board harness opens one TCP connection at a time. */
+#define PENDING_OPENS 1u
 /* The run's rings: the input ring bounds the input to 256 KiB per round trip, 420 Mbit/s at the 5 ms round trip
  * measured on the board's Wi-Fi; the output ring is the same size. */
 #define RELAY_RING_BYTES (256u << 10)
@@ -120,7 +124,9 @@ void ssh_shell_main(const struct ss_grant *grant)
     const unsigned keys = 0;
 #endif
     if (!grant || !grant->finish_by_us || grant->region_count < keys + 1) ss_fail(2);
-    struct ss_ssh ssh = {.authorized_keys = grant->regions[keys].base,
+    struct ss_ssh ssh = {.pending_opens = PENDING_OPENS,
+                         .tcp_buffer_bytes = TCP_BUFFER_BYTES,
+                         .authorized_keys = grant->regions[keys].base,
                          .authorized_keys_bytes = grant->regions[keys].bytes,
                          .announce = ANNOUNCE_PORT,
                          .commands = commands,

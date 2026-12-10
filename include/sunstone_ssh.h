@@ -18,6 +18,12 @@ struct ss_ssh_command {
 
 struct ss_ssh {
     uint16_t port;                      /* 0: 22 */
+    /* Simultaneous opens the listener must hold while the service accepts them. TCP takes its pending-open limit here. */
+    unsigned pending_opens;
+    /* Bytes in each TCP ring. Size from the intended byte rate times the path's round-trip time. */
+    uint32_t tcp_buffer_bytes;
+    /* Largest received SSH wire packet, 0 for RFC 4253 section 6.1's mandatory 35,000 bytes. */
+    uint32_t packet_bytes;
     /* The public keys that may log in, in OpenSSH's authorized_keys format; only ssh-ed25519 lines without options
      * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
     const void *authorized_keys;

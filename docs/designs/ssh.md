@@ -271,7 +271,8 @@ from the configuration the application declares, or from protocol limits:
 
 | Memory | Size | Source of the size |
 | --- | --- | --- |
-| TCP rings of a connection | Declared `tx_size`, `rx_size`; the network's default is 1 MiB each | The bandwidth-delay product: 1 MiB is 300 Mbit/s for 27 ms ([the network stack](network-stack.md#32-a-socket-is-a-pair-of-byte-rings-shared-with-the-application)) |
+| TCP rings of a connection | The application's `tcp_buffer_bytes` per direction | The `ssh-shell` image declares 187,500 bytes, the product of 300 Mbit/s and the test link's 5 ms round trip |
+| Pending TCP opens | The application's `pending_opens` | Holds the expected burst through TCP handshake and the socket accept queue. The sequential board fixture opens one connection at a time |
 | Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | RFC 4253 section 6.1 requires at least 35,000 bytes |
 | Payload buffer of a connection | The input size plus 36 bytes | A signed authentication request can prepend a 32-byte session identifier with its four-byte string length (RFC 4252 section 7) |
 | Output queue of a connection | Declared `out_bytes`, at least two full packets | An output packet can wait while the server generates a reply |

@@ -26,12 +26,6 @@ uint64_t a733_smp_counter(void);
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
 
-/* Each connection's socket rings, each way: the bandwidth-delay product of 100 Mbit/s at a 40 ms round trip, 500 kB,
- * rounded up. The connection's own output queue is the engine's (struct ssh_config out_bytes). */
-#define SSH_RING_BYTES (512u << 10)
-/* Connections TCP holds before the service accepts them: OpenSSH's MaxStartups starts refusing unauthenticated
- * connections at 10. */
-#define SSH_BACKLOG 10u
 /* The service runs below the radio owner (priority 4, apps/board/main.c), so the network task's passes come first. */
 #define SSH_PRIORITY 3u
 /* The generator is reseeded from the TRNG at each accepted connection, so a key exchange's secrets come from bytes the
@@ -605,13 +599,14 @@ static void task(void *unused)
     for(size_t i=0;i<ssh.app_count;++i)
         ssh.table[i]=(struct ssh_command){ssh.app[i].name,ssh.app[i].help,app_step,(void *)(uintptr_t)i,app_stop};
     for(size_t i=0;i<SSH_COMMAND_COUNT;++i)ssh.table[ssh.app_count+i]=SSH_COMMANDS[i];
-    struct ssh_config config={.commands=ssh.table,.command_count=count};
+    struct ssh_config config={.commands=ssh.table,.command_count=count,.packet_bytes=ssh.request.packet_bytes,
+        .channel_window=ssh.request.tcp_buffer_bytes,.out_bytes=ssh.request.tcp_buffer_bytes};
 #ifdef SSH_FILES
     if(ssh.fs)config.fs=&ssh.files.fs;
 #endif
     ssh.server=ssh_server_create(&env,&config);
-    ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,.backlog=SSH_BACKLOG,
-        .ring_bytes=SSH_RING_BYTES};
+    ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
+        .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
     if(ssh.server)post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);
     if(!ssh.server)park();
     while(!done(&ssh.listen))sleep_or_stop();
@@ -696,7 +691,9 @@ int ss_ssh_serve(const struct ss_ssh *config)
 #else
     const unsigned file_limit=0;
 #endif
-    if(!owner||!ss_grant()||!config||(config->authorized_keys_bytes&&!config->authorized_keys)||
+    if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
+       (config->packet_bytes&&(config->packet_bytes<SSH_MIN_PACKET_BYTES||config->packet_bytes>UINT32_MAX/2u))||
+       (config->authorized_keys_bytes&&!config->authorized_keys)||
        (config->command_count&&!config->commands)||config->files>file_limit||
        (config->files&&(!config->file_buffer_bytes||config->file_buffer_bytes%512u||
                         config->file_buffer_bytes>SIZE_MAX/config->files))||
