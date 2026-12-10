@@ -50,6 +50,14 @@ def reg(name):
     return UC_ARM64_REG_X0 + int(name[1:])
 
 
+def free_upper_slot(image):
+    """First whole gigabyte after any linked application image."""
+    if image.symbols.get('__app_image_end', set()) - {0}:
+        end = image.address('__app_image_end')
+        return max(2 * GIB, (end + GIB - 1) & ~(GIB - 1))
+    return 2 * GIB
+
+
 class Model:
     def __init__(self, image, variant='normal'):
         self.image, self.variant = image, variant
@@ -452,9 +460,12 @@ def run_case(name, image):
         return dict(refused_chunks=2, cache_and_table_operations=0)
     if name == 'coalesced-root-refusal':
         model.bootstrap()
+        chunk = free_upper_slot(image)
         root = 0x47000000
         model.u.mem_write(root, bytes(model.u.mem_read(model.root, 4096)))
-        model.write_words(root + 2 * 8, [2 * GIB | KERNEL_FLAGS | (1 << 6)])
+        descriptor = root + (chunk // GIB) * 8
+        coalesced = chunk | KERNEL_FLAGS | (1 << 6)
+        model.write_words(descriptor, [coalesced])
         model.roots.append(root)
         space = image.address('space', unit='apps/os/large.c')
         model.write_words(space + model.field('app_space', 'root'), [root])
@@ -462,11 +473,11 @@ def run_case(name, image):
         model.u.mem_write(admitted, (1).to_bytes(width, 'little'))
         operations = model.operations.copy()
         free_before = model.read(model.ledger + model.field('umem', 'free_bytes'))
-        result, _ = model.request(2 * GIB, 1)
+        result, _ = model.request(chunk, 1)
         assert result == -6 and not model.conversions and model.operations == operations
-        assert model.policy_byte(2 * GIB) == 0
+        assert model.policy_byte(chunk) == 0
         assert model.read(model.ledger + model.field('umem', 'free_bytes')) == free_before
-        assert model.read(root + 2 * 8) == 2 * GIB | KERNEL_FLAGS | (1 << 6)
+        assert model.read(descriptor) == coalesced
         return dict(status=result, cache_and_table_operations=0, unchanged_policy=0)
     assert name == 'pinned-reservations'
     # Data that a host placed in a session's output: 8 MiB at 0x4a000000 (apps/slot1-test).

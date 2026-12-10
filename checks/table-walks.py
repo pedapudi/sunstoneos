@@ -101,10 +101,7 @@ class PublicationModel(LEDGER.Model):
         return super().code(u, address, size, unused)
 
     def reserve_region(self):
-        base = 0x80000000
-        if self.image.symbols.get('__app_image_end', set()) - {0}:
-            end = self.image.address('__app_image_end')
-            base = max(base, (end + LEDGER.GIB - 1) & ~(LEDGER.GIB - 1))
+        base = LEDGER.free_upper_slot(self.image)
         owner = self.read(self.image.address('owner_asid', unit='apps/os/large.c'), 2)
         assert owner, 'prepared ledger has no application ASID'
         request, result = LEDGER.SCRATCH, LEDGER.SCRATCH + 256
