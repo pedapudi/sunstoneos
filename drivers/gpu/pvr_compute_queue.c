@@ -395,6 +395,7 @@ void pvr_compute_fast_seal(struct pvr_compute_queue *q)
 }
 static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job)
 {
+    if (!q->fast.used) return 0;
     for (unsigned n = 0; n < q->fast.capacity; ++n) {
         const struct pvr_compute_fast_entry *e = &q->fast.entry[n];
         if (!e->serial) continue;
@@ -479,13 +480,10 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
         atomic_load(&q->final_close) || q->service->phase != PVR_GPU_SERVICE_READY) goto out;
     result = GPU_QUEUE_OK;
     for (unsigned i = 0; i < count; ++i) {
-        /* Validate, stage and retain the same job snapshot. The caller
-         * owns the input array for the duration of this synchronous call. */
-        const struct gpu_queue_job job = jobs[i];
         uint32_t serial = 0;
-        int r = submit_one_locked(q, client, &job, &serial, &arm_owner);
+        int r = submit_one_locked(q, client, &jobs[i], &serial, &arm_owner);
         if (serial) {
-            if (fences) fences[i] = (struct gpu_queue_fence){{q->generation, client}, serial, job.sequence};
+            if (fences) fences[i] = (struct gpu_queue_fence){{q->generation, client}, serial, jobs[i].sequence};
             if (single_serial) *single_serial = serial;
             ++*accepted;
         }
@@ -519,11 +517,14 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
 {
     if (!pvr_compute_fast_lock(q)) return GPU_QUEUE_BUSY;
     if (atomic_load(&q->lost)) { pvr_compute_fast_unlock(q); return GPU_QUEUE_FAULT; }
+    const uint32_t pending = atomic_load_explicit(&q->fast.pending[client], memory_order_relaxed);
+    const uint32_t target = serial ? serial : pending;
     struct pvr_compute_fast_entry *e = NULL;
-    for (unsigned i = 0; i < q->fast.capacity; ++i)
-        if (q->fast.entry[i].serial && q->fast.entry[i].client == client &&
-            (!serial || (q->fast.entry[i].serial == serial && q->fast.entry[i].job.sequence == sequence)) &&
-            (!e || q->fast.entry[i].serial < e->serial)) e = &q->fast.entry[i];
+    if (target && q->fast.capacity) {
+        struct pvr_compute_fast_entry *slot = &q->fast.entry[(target - 1) % q->fast.capacity];
+        if (slot->serial == target && slot->client == client && (!serial || slot->job.sequence == sequence))
+            e = slot;
+    }
     int result = GPU_QUEUE_REFUSED;
 #ifdef SUNSTONE_A733_OS
     unsigned wake_owner = 0;
@@ -551,13 +552,19 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
         (q->phase == PVR_COMPUTE_QUEUE_IN_FLIGHT || q->phase == PVR_COMPUTE_QUEUE_READY)) {
         q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0;
     }
-    uint32_t next = 0;
-    for (unsigned i = 0; i < q->fast.capacity; ++i)
-        if (q->fast.entry[i].serial && q->fast.entry[i].client == client &&
-            (!next || q->fast.entry[i].serial < next)) next = q->fast.entry[i].serial;
-    atomic_store_explicit(&q->fast.pending[client], next, memory_order_release);
     struct pvr_compute_queue_client_view v;
     (void)pvr_compute_queue_client_view(q, client, &v);
+    if (target == pending) {
+        uint32_t next = 0;
+        if (atomic_load_explicit(v.client_owed, memory_order_relaxed) > 1) {
+            for (unsigned i = 0; i < q->fast.capacity; ++i) {
+                const struct pvr_compute_fast_entry *entry = &q->fast.entry[i];
+                if (entry->serial && entry->client == client && (!next || entry->serial < next))
+                    next = entry->serial;
+            }
+        }
+        atomic_store_explicit(&q->fast.pending[client], next, memory_order_release);
+    }
     if (atomic_fetch_sub(v.client_owed, 1) == 1)
         atomic_store(v.slot_state, atomic_load(&q->fast.enabled) ? PVR_COMPUTE_QUEUE_IDLE : PVR_COMPUTE_QUEUE_CLOSED);
 done:

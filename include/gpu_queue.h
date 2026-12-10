@@ -251,10 +251,11 @@ int gpu_queue_submit(struct gpu_queue_context, const struct gpu_queue_job *);
 /* Return the context-bound firmware fence. A nonzero returned serial also
  * identifies retained work after an uncertain kick returns FAULT. */
 int gpu_queue_submit_fence(struct gpu_queue_context,const struct gpu_queue_job *,struct gpu_queue_fence *);
-/* Submit up to the context's outstanding job count from one kernel entry, returning a contiguous
- * accepted prefix and one fence per accepted or uncertain job. A non-OK result leaves that
- * prefix owned by the GPU. Slots and declared output ranges remain owned until
- * collected; overlapping output ranges return BUSY. */
+/* Submit up to the context's outstanding job count from one kernel entry.
+ * Keep jobs immutable and both arrays mapped and disjoint until return.
+ * The accepted prefix includes fences for accepted or uncertain jobs.
+ * Slots and output ranges remain owned until collection. An overlapping
+ * output range returns BUSY. */
 int gpu_queue_submit_batch(struct gpu_queue_context,const struct gpu_queue_job *,uint32_t count,
     struct gpu_queue_fence *,uint32_t *accepted);
 /* Collect a specific fence, including out of submission order. */

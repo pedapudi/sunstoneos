@@ -238,7 +238,7 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
     }
 #endif
     if (operation == FAST_COLLECT)
-        return pvr_compute_fast_collect(q, a->context.client, a->fence, a->sequence, &a->record);
+        return pvr_compute_fast_collect(q, identity.client, a->fence, a->sequence, &a->record);
     int live = pvr_compute_queue_runtime_admit();
     if (live != 1) return live < 0 ? GPU_QUEUE_FAULT : GPU_QUEUE_PARKED;
     if (operation == FAST_BATCH) {
@@ -258,7 +258,7 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
         return pvr_compute_fast_submit_batch(q, identity.client,
             request.jobs, request.count, request.fences, &batch->accepted);
     }
-    return pvr_compute_fast_submit(q, a->context.client, &a->job, &a->fence);
+    return pvr_compute_fast_submit(q, identity.client, &a->job, &a->fence);
 }
 static int direct_submit(struct gpu_queue_context c, const struct gpu_queue_job *job, uint32_t *fence)
 {
