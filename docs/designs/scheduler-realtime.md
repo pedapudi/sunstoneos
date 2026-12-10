@@ -287,6 +287,8 @@ admitted:true, and the first miss ends the stage without a retry.
 In a product, the scheme assignment would follow the real-time set that the
 board and application declarations name, as for core isolation above.
 
+<a id="each-cores-current-task-has-its-own-cache-line"></a>
+
 ### Each core's current task uses a line owned by that core
 
 Status: **measured**, one cause-build run on port 3-3 with the partition above
