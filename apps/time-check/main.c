@@ -1,0 +1,89 @@
+/* time-check: the application of the wall clock's board run (docs/designs/wall-clock.md). Its session grants the radio and
+ * declares a time server; the radio station runs to the serve stage, so the network stays up while the network task's
+ * time client takes the server's time.
+ *
+ * The application reads CLOCK_REALTIME and CLOCK_MONOTONIC before the first synchronization, waits in ss_time_wait for
+ * the clock's changes, reads both clocks again, with time() and gettimeofday(), at the first step it sees, and records
+ * the status of every sample the client takes until SAMPLES have come (the burst's eight) or the session's finish draws
+ * near. It finishes with those records and the radio status. No address leaves the application. */
+#define _POSIX_C_SOURCE 200809L /* clock_gettime and gettimeofday, as portable POSIX code asks for them */
+#include "sunstone_app.h"
+#include "sunstone_time.h"
+#include <sys/time.h>
+#include <time.h>
+
+void time_check_main(const struct ss_grant *grant);
+void time_check_init(void);
+
+#define SAMPLES 8u
+/* The finish keeps this much of the session before its end: the radio's shutdown and the return follow. */
+#define FINISH_MARGIN_US 15000000u
+
+struct sample {
+    int64_t last_offset_ns, offset_ns, frequency_ppb;
+    uint64_t last_delay_ns, est_error_ns, max_error_ns, monotonic_ns, samples, steps; /* monotonic_ns: when seen */
+    uint32_t synchronized, source, stratum, reserved;
+};
+struct time_check_result {
+    struct ss_radio_status radio;
+    int64_t before_realtime_ns, before_monotonic_ns;    /* before any server: equal, the epoch plus uptime */
+    int64_t step_realtime_ns, step_monotonic_ns;        /* at the first step seen; zero without one */
+    int64_t step_time_s, step_timeofday_us;             /* time() and gettimeofday() just after */
+    uint32_t taken, missed, waits, reserved;            /* samples recorded, samples passed between two looks, wakes */
+    struct sample sample[SAMPLES];
+};
+_Static_assert(sizeof(struct time_check_result) == 16 + 48 + 16 + SAMPLES * 88, "the time-check result layout");
+
+static int64_t ns(const struct timespec *t) { return (int64_t)t->tv_sec * 1000000000 + t->tv_nsec; }
+
+void time_check_init(void)
+{
+    ss_main_task(2, 4096, SS_CORE(2));
+}
+
+void time_check_main(const struct ss_grant *grant)
+{
+    if (!grant || !grant->finish_by_us || grant->finish_by_us < FINISH_MARGIN_US)
+        ss_fail(2);
+    const uint64_t until = grant->finish_by_us - FINISH_MARGIN_US;
+    static struct time_check_result result;
+    struct timespec real, mono;
+    if (clock_gettime(CLOCK_REALTIME, &real) || clock_gettime(CLOCK_MONOTONIC, &mono))
+        ss_fail(3);
+    result.before_realtime_ns = ns(&real);
+    result.before_monotonic_ns = ns(&mono);
+    struct ss_time_status status;
+    ss_time_status(&status);
+    uint64_t seen = status.samples;
+    for (;;) {
+        if (ss_live() < 0)
+            ss_fail(1);
+        ss_progress();
+        ss_time_status(&status);
+        if (clock_gettime(CLOCK_MONOTONIC, &mono))
+            ss_fail(3);
+        const uint64_t now = (uint64_t)ns(&mono) / 1000u;
+        if (status.steps && !result.step_realtime_ns) {
+            struct timeval tv;
+            if (clock_gettime(CLOCK_REALTIME, &real) || gettimeofday(&tv, NULL))
+                ss_fail(4);
+            result.step_realtime_ns = ns(&real);
+            result.step_monotonic_ns = ns(&mono);
+            result.step_time_s = (int64_t)time(NULL);
+            result.step_timeofday_us = (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+        }
+        if (status.samples != seen && result.taken < SAMPLES) {
+            result.missed += (uint32_t)(status.samples - seen - 1u);
+            seen = status.samples;
+            result.sample[result.taken++] = (struct sample){status.last_offset_ns, status.offset_ns, status.frequency_ppb,
+                status.last_delay_ns, status.est_error_ns, status.max_error_ns, (uint64_t)ns(&mono), status.samples,
+                status.steps, status.synchronized, status.source, status.stratum, 0};
+        }
+        ss_radio_status(&result.radio);
+        if (result.taken == SAMPLES || result.radio.done || now >= until)
+            break;
+        result.waits++;
+        (void)ss_time_wait(status.generation, now + 1000000u < until ? now + 1000000u : until);
+    }
+    ss_finish(&result, sizeof result);
+}

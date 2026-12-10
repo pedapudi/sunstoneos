@@ -33,3 +33,11 @@ int _getpid_r(struct _reent *context) { (void)context; return 1; }
 int _kill_r(struct _reent *context, int pid, int signal) {
     (void)pid; (void)signal; context->_errno = ENOSYS; return -1;
 }
+/* gettimeofday and time: the wall clock (runtime/wallclock.c), in the images that link it. */
+struct timeval;
+extern int wallclock_timeval(struct timeval *tv) __attribute__((weak));
+int _gettimeofday_r(struct _reent *context, struct timeval *tv, void *tz) {
+    (void)tz;
+    if (!wallclock_timeval) { context->_errno = ENOSYS; return -1; }
+    return tv ? wallclock_timeval(tv) : 0;
+}
