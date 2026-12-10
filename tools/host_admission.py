@@ -262,7 +262,7 @@ def build_harness(image, build=None, cache=None, *, source_tree=None, image_orig
     # adds one. A unit marked quiet is compiled without the breadcrumb writes: they are aarch64 assembly, and the host keeps
     # no failure record. The NPU declaration check runs with the image's own NPU data, read from its ELF.
     quiet = [d for d in defines if d != '-DSUNSTONE_CRUMBS=1']
-    units = [(admission, defines), (build_id, defines), (tool_tree / 'tools/host_admission.c', defines)]
+    units = [(admission, defines), (build_id, defines), (tool_tree / 'tools/host_admission.c', harness_defines)]
     for unit in source_units(source):
         units.append((source / unit[0], quiet if 'quiet' in unit[1:] else defines))
     for path, _ in units:
