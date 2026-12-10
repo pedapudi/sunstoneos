@@ -75,6 +75,10 @@ enum radio_timeline_kind {
     /* The network adapter's TCP counts when a phase ends (struct aic8800_tcp_trace in aic8800_network.h), kept in the
      * list only: a the count (enum aic8800_tcp_count), b the phase that ended, us its value since the network started. */
     RADIO_TL_TCP_COUNT,
+    /* The network task's receive reordering when a phase ends (network/reorder.h, include/aic8800_netdev.h), kept in
+     * the list only: a the count (apps/board/radio.c reorder_counts), b the phase that ended, us its value since the
+     * network started. */
+    RADIO_TL_REORDER_COUNT,
     RADIO_TL_KINDS
 };
 struct radio_timeline_event { uint32_t us; uint8_t kind, a; uint16_t b; };

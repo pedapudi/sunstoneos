@@ -33,6 +33,12 @@ struct aic8800_netdev {
      * the data worker refused. Reordering counts its own (struct reorder) and the data worker its transfers. */
     uint64_t rx_frames,rx_dropped,rx_subframes,rx_transfers,tx_frames,tx_refused;
     uint64_t sent_base; /* the data worker's frames_sent at activation */
+    /* Measurement, set by the radio client's image when it keeps a timeline (apps/board/radio.c): the TCP order and
+     * acknowledgements of the frames handed to net_rx and committed (aic8800_network.h struct aic8800_tcp_trace), and
+     * the A-MSDU subframes after the first delivered at once while their first was held or dropped by reordering. */
+    uint8_t trace;
+    struct aic8800_tcp_trace tcp;
+    uint64_t rx_follow_bypass;
 };
 /* On the owner task, with the transport idle and the data port open (aic8800_transport_attachment_ready). The
  * network's secret takes four words from config->random32; DHCP starts when config->dhcp asks for it, otherwise the

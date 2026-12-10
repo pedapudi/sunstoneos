@@ -51,7 +51,8 @@ struct aic8800_network_packet {uint64_t generation;TickType_t queued;uint16_t by
  * acknowledgements the stack wrote (the adapter may replace one queued; aic8800_network acks_replaced).
  * WINDOW_MIN, WINDOW_LAST: the smallest and the last window field of those acknowledgements, unscaled.
  * WINDOW_SCALE: the window scale the stack's SYN offered, plus 1 (0: none seen). The receive side runs on the owner
- * and the transmit side on the IP task; each writes only its own counts. */
+ * and the transmit side on the IP task (both on the owner in the network task's device); each writes only its own
+ * counts. */
 enum aic8800_tcp_count { AIC8800_TCP_SEGMENTS, AIC8800_TCP_OUT_OF_ORDER, AIC8800_TCP_FILLS, AIC8800_TCP_DUPLICATES,
     AIC8800_TCP_RANGES_FULL, AIC8800_TCP_ACKS, AIC8800_TCP_WINDOW_MIN, AIC8800_TCP_WINDOW_LAST, AIC8800_TCP_WINDOW_SCALE,
     AIC8800_TCP_COUNTS };
@@ -62,6 +63,10 @@ struct aic8800_tcp_trace {
     uint8_t have_peer, have_next, ranges;
     uint32_t count[AIC8800_TCP_COUNTS];
 };
+/* One Ethernet frame handed to the stack, and one the stack writes (aic8800_network.c; the network task's device
+ * calls them too, aic8800_netdev.c). */
+void aic8800_tcp_received(struct aic8800_tcp_trace *,const uint8_t *frame,size_t bytes);
+void aic8800_tcp_sent(struct aic8800_tcp_trace *,const uint8_t *frame,size_t bytes);
 struct aic8800_network {
     struct aic8800_network_config config;
     struct aic8800_dispatch local_dispatcher;

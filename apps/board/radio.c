@@ -18,8 +18,8 @@ extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_NETWORK_TASK
-/* The network task runs in the owner's event-driven passes and serves the local exchange only: the ceiling build
- * drives the old adapter's queues, and the HTTP exchange and the TCP profiles use the old service's sockets. */
+/* The network task runs in the owner's event-driven passes and serves the local and HTTP exchanges: the ceiling build
+ * drives the old adapter's queues, and the TCP profiles use the old service's sockets. */
 #ifndef SUNSTONE_A733_RADIO_IRQ
 #error "SUNSTONE_NETWORK_TASK needs the radio's interrupt (SUNSTONE_A733_RADIO_IRQ)"
 #endif
@@ -344,9 +344,20 @@ static void load_follow(struct board_radio *r,unsigned ended)
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,0,load.ip_ready_us);
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,1,load.ip_blocked_us);
     radio_timeline_list(t,RADIO_TL_LOAD_IP,ended,2,load.ip_run_us);
+#ifdef SUNSTONE_NETWORK_TASK
+    const struct aic8800_netdev *d=&r->session.netdev;const struct reorder *o=&d->reorder;
+    const struct aic8800_tcp_trace *tcp=&d->tcp;const uint64_t replaced=0;
+    /* The reordering counts, in this order (tools/radio_result.py reads them by index). */
+    const uint64_t reorder_counts[]={o->held_frames,o->late_frames,o->duplicates,o->delivered_duplicates,o->skipped_gaps,
+        o->expired_holds,o->flushes,o->filled_gaps,o->fill_wait_us,o->fill_wait_max_us,o->dropped_no_memory,d->rx_frames,
+        d->rx_subframes,d->rx_follow_bypass};
+    for(unsigned k=0;k<sizeof(reorder_counts)/sizeof(reorder_counts[0]);++k)
+        radio_timeline_list(t,RADIO_TL_REORDER_COUNT,k,ended,reorder_counts[k]>UINT32_MAX?UINT32_MAX:(uint32_t)reorder_counts[k]);
+#else
     const struct aic8800_tcp_trace *tcp=&r->session.sockets.network.tcp;
-    for(unsigned k=0;k<AIC8800_TCP_COUNTS;++k)radio_timeline_list(t,RADIO_TL_TCP_COUNT,k,ended,tcp->count[k]);
     const uint64_t replaced=r->session.sockets.network.acks_replaced;
+#endif
+    for(unsigned k=0;k<AIC8800_TCP_COUNTS;++k)radio_timeline_list(t,RADIO_TL_TCP_COUNT,k,ended,tcp->count[k]);
     radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,replaced>UINT32_MAX?UINT32_MAX:(uint32_t)replaced);
     struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
     for(unsigned k=0;k<RADIO_PASS_KINDS;++k){
@@ -1306,6 +1317,7 @@ static void owner_serve(struct board_radio *r)
          * for the client to write ahead: 2 MiB. With 1 MiB, uploads filled the ring with unacknowledged data while the
          * round trip under load reached 84 ms (run 273289ef). */
         static const struct net_sock_opts exchange={.tx_size=2u<<20,.rx_size=2u<<20};
+        if((op&255u)==NET_OP_TCP&&r->timeline)d->trace=1; /* the timeline's TCP counts (load_follow) */
         r->net_socket=(op&255u)==NET_OP_UDP?net_udp_open(d->net,0,NULL):
             net_tcp_connect(d->net,r->net_addr,r->net_port,&exchange,now);
         owner_answer(r,number,r->net_socket?SUNSTONE_NET_OK:SUNSTONE_NET_IO);
@@ -2059,7 +2071,7 @@ static void data_submit(struct board_radio *r)
     case 4:q.operation=SUNSTONE_NET_RECEIVE;q.bytes=SUNSTONE_NET_BYTES;break;
     default:q.operation=SUNSTONE_NET_CLOSE;break;
     }
-    uint64_t ticket;int submitted=board_radio_submit(r,&q,&ticket);
+    uint64_t ticket;int submitted=client_submit(r,&q,&ticket);
     volatile uint8_t *copy=q.address;for(unsigned i=0;i<4;++i)copy[i]=0;
 #ifdef SUNSTONE_A733_RADIO_IRQ
     r->client_retry=!submitted;
@@ -2115,12 +2127,7 @@ enum {LAN_OPEN_UDP=1,LAN_ASK,LAN_ANSWER,LAN_CLOSE_UDP,LAN_OPEN,LAN_CONNECT,LAN_G
 /* Discovery has ended without a peer: the HTTP exchange runs with the resolved address. */
 static void lan_fallback(struct board_radio *r)
 {
-#ifdef SUNSTONE_NETWORK_TASK
-    /* The network task serves the local exchange only (see the build's refusals above): the exchange ends. */
-    r->lan_step=0;r->data_step=6;
-#else
     r->lan_step=0;r->data_step=1;atomic_store_explicit(&r->data_window,1,memory_order_release);
-#endif
 }
 static unsigned lan_taken(const struct sunstone_net_reply *reply,unsigned left)
 {return reply->stack_result>0&&(unsigned)reply->stack_result<left?(unsigned)reply->stack_result:left;}

@@ -208,7 +208,7 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
 endif()
 # The network task (docs/network-task.md) in place of FreeRTOS+TCP on the radio's data path: the radio owner runs it on
 # core 0 beside the radio's interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It
-# serves the local exchange only (apps/board/radio.c). FreeRTOS+TCP stays linked, since the board's sources name it,
+# serves the local and HTTP exchanges (apps/board/radio.c). FreeRTOS+TCP stays linked, since the board's sources name it,
 # but its IP task never starts. OFF builds the FreeRTOS+TCP path unchanged.
 option(SUNSTONE_NETWORK_TASK "Run the network task in place of FreeRTOS+TCP on the radio's data path" OFF)
 set(os_network_task)

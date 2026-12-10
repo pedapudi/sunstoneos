@@ -257,7 +257,7 @@ static const uint8_t *tcp_header(const uint8_t *p,size_t bytes,unsigned *payload
     *payload=total-ihl-header;return tcp;
 }
 /* struct aic8800_tcp_trace, receive side: one frame handed to the stack. Owner task. */
-static void tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
+void aic8800_tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
 {
     unsigned length;const uint8_t *tcp=tcp_header(p,bytes,&length);
     if(!tcp||!length)return;
@@ -289,7 +289,7 @@ static void tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t byt
     if(gaps)++k->count[AIC8800_TCP_FILLS];
 }
 /* struct aic8800_tcp_trace, transmit side: one frame the stack writes. IP task. */
-static void tcp_sent(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
+void aic8800_tcp_sent(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
 {
     unsigned length;const uint8_t *tcp=tcp_header(p,bytes,&length);
     if(!tcp)return;
@@ -401,7 +401,7 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
     struct aic8800_network *n=interface->pvArgument;BaseType_t result=pdFAIL;
     if(descriptor&&descriptor->pucEthernetBuffer&&descriptor->xDataLength>=14&&descriptor->xDataLength<=1514&&aic8800_network_ready(n)) {
         const uint8_t *p=descriptor->pucEthernetBuffer;
-        if(n->timeline)tcp_sent(&n->tcp,p,descriptor->xDataLength);
+        if(n->timeline)aic8800_tcp_sent(&n->tcp,p,descriptor->xDataLength);
         if(!(p[12]==0x88&&p[13]==0x8e)&&(aic8800_network_address(n,NULL)||
             (n->config.dhcp&&!atomic_load(&n->address_failed)&&address_expired(n)==0&&dhcp_packet(p,descriptor->xDataLength)))) {
             struct aic8800_network_packet packet={.generation=n->generation,.queued=xTaskGetTickCount(),.bytes=(uint16_t)descriptor->xDataLength};
@@ -603,7 +603,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         NetworkBufferDescriptor_t *buffer=aic8800_network_ready(n)?pxGetNetworkBufferWithDescriptor(frame.bytes,0):NULL;
         if(buffer){
             memcpy(buffer->pucEthernetBuffer,frame.ethernet,frame.bytes);buffer->xDataLength=frame.bytes;
-            if(n->timeline)tcp_received(&n->tcp,frame.ethernet,frame.bytes);
+            if(n->timeline)aic8800_tcp_received(&n->tcp,frame.ethernet,frame.bytes);
             buffer->pxInterface=&n->interface;buffer->pxEndPoint=&n->endpoint;
             IPStackEvent_t event={eNetworkRxEvent,buffer};
             const int echo=n->timeline?echo_sequence(frame.ethernet,frame.bytes,8):-1;
