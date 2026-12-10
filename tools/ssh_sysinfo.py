@@ -3,14 +3,13 @@ from contextlib import contextmanager
 import hashlib
 import os
 import ipaddress
-import pty
 import re
 import select
 import socket
 import subprocess
 import threading
 import time
-import tty
+from mpremote_ssh import serial_bridge
 
 FIXTURE = 'app/ssh-shell/fixture'
 AUTHENTICATED = b'authenticated with an ssh-ed25519 key after 0 failures'
@@ -230,22 +229,10 @@ def interrupt_script(board, source):
 
 def mpremote_exec(board, mpremote):
     """Connect the two ends of a local raw PTY to OpenSSH and the upstream mpremote CLI."""
-    master, slave = pty.openpty()
-    try:
-        tty.setraw(slave)
-        with subprocess.Popen([*board.base[:-1], '-T', board.base[-1], 'python --raw'],
-                              stdin=master, stdout=master, stderr=subprocess.DEVNULL) as ssh:
-            try:
-                code = f'import sunstone; print(sunstone.get("{FIXTURE}")[1]["relay_core"])'
-                result = subprocess.run([mpremote, 'connect', 'port:' + os.ttyname(slave), 'exec', code],
-                                        capture_output=True, timeout=10)
-                require(result.returncode == 0 and result.stdout.strip() == b'3', 'mpremote raw execution failed')
-            finally:
-                ssh.terminate()
-                ssh.wait(2)
-    finally:
-        os.close(master)
-        os.close(slave)
+    with serial_bridge([*board.base[:-1], '-T', board.base[-1], 'python --raw'], stderr=subprocess.DEVNULL) as port:
+        code = f'import sunstone; print(sunstone.get("{FIXTURE}")[1]["relay_core"])'
+        result = subprocess.run([mpremote, 'connect', port, 'exec', code], capture_output=True, timeout=10)
+        require(result.returncode == 0 and result.stdout.strip() == b'3', 'mpremote raw execution failed')
 
 
 def exercises(board, epoch, mpremote, result, check):
