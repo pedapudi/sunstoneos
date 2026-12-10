@@ -38,7 +38,7 @@ static int sensor_write(void *p,uint64_t t,uint8_t a,uint16_t r,uint8_t v,uint64
 static int sensor_before_stream(void *p,uint64_t d){
     BEGIN;
     return !s->streaming ||
-        (a733_camera_dma_stream(&s->dma,s->config.slots,s->config.slot_bytes,s->status_us,d)==1 && live(s))?1:-1;
+        (a733_camera_dma_stream(&s->dma,s->config.slot_metadata,s->config.slots,s->config.slot_bytes,s->status_us,d)==1 && live(s))?1:-1;
 }
 static int sensor_write_block(void *p,uint64_t t,uint8_t a,uint16_t r,const uint8_t *v,unsigned n,uint64_t d){
     BEGIN;return CALL(sensor,write_block,t,a,r,v,n,d);
@@ -96,7 +96,7 @@ static int dma_stream_start(void *p,uint64_t t,uint64_t d){
 static int dma_sync_slot(void *p,uint64_t t,unsigned slot,uint64_t d){
     BEGIN;
     if(!s->streaming || t!=s->dma.token || s->dma.state!=A733_CAM_DMA_STREAMING ||
-       slot>=s->dma.ring.count || s->dma.ring.state[slot]!=A733_SLOT_SYNC)return -1;
+       slot>=s->dma.ring.count || s->dma.ring.slots[slot].state!=A733_SLOT_SYNC)return -1;
     return CALL(dma,sync_slot,t,slot,d);
 }
 static int stopped(void *p,uint64_t t,uint64_t d){
@@ -144,11 +144,18 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
     size_t table_bytes=c && c->table_bytes?c->table_bytes:A733_IOMMU_TABLE_BYTES;
     struct a733_camera_format format={mode?mode->width:0,mode?mode->height:0,
         (uint8_t)(mode && mode->format==CAMERA_YUYV?A733_CAMERA_YUYV:A733_CAMERA_UYVY)};
+    size_t metadata_bytes;
     if((table_bytes!=A733_IOMMU_TABLE_BYTES && table_bytes!=A733_IOMMU_LARGE_TABLE_BYTES) ||
        !s || !c || s->initialized || s->state!=A733_CAPTURE_NEW ||
        (mode->format!=CAMERA_UYVY && mode->format!=CAMERA_YUYV) ||
-       !mode->pixel_hz || !a733_camera_format_valid(&format) || c->slots>A733_CAMERA_DMA_SLOTS ||
+       !mode->pixel_hz || !a733_camera_format_valid(&format) ||
+       __builtin_mul_overflow((size_t)c->slots,sizeof(*c->slot_metadata),&metadata_bytes) ||
+       (!c->slots != !c->slot_metadata) ||
        (c->slots && (c->slots<2 || !c->dma.sync_slot || (c->slot_bytes&4095) ||
+        (uintptr_t)c->slot_metadata%_Alignof(struct a733_camera_dma_slot) ||
+        a733_ranges_overlap_or_wrap(s,sizeof(*s),c->slot_metadata,metadata_bytes) ||
+        a733_ranges_overlap_or_wrap(c,sizeof(*c),c->slot_metadata,metadata_bytes) ||
+        a733_ranges_overlap_or_wrap(c->table_words,table_bytes,c->slot_metadata,metadata_bytes) ||
         c->slot_bytes<a733_camera_plane_bytes(&format) ||
         c->slot_bytes>c->memory[1].bytes/c->slots || c->slot_bytes>c->memory[2].bytes/c->slots)) ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),c,sizeof(*c)) ||
@@ -168,7 +175,8 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
            m->bytes<(i?a733_camera_plane_bytes(&format):4096u) || (m->bytes&4095) || m->bytes>SIZE_MAX ||
            a733_ranges_overlap_or_wrap(s,sizeof(*s),m->cpu,(size_t)m->bytes) ||
            a733_ranges_overlap_or_wrap(c,sizeof(*c),m->cpu,(size_t)m->bytes) ||
-           a733_ranges_overlap_or_wrap(c->table_words,table_bytes,m->cpu,(size_t)m->bytes))
+           a733_ranges_overlap_or_wrap(c->table_words,table_bytes,m->cpu,(size_t)m->bytes) ||
+           a733_ranges_overlap_or_wrap(c->slot_metadata,metadata_bytes,m->cpu,(size_t)m->bytes))
             return -1;
         for(unsigned j=0;j<i;j++)
             if(a733_ranges_overlap_or_wrap(c->memory[j].cpu,(size_t)c->memory[j].bytes,m->cpu,(size_t)m->bytes))

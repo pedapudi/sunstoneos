@@ -192,10 +192,10 @@ same memory is written again.
 
 ## Continuous capture delivers complete ring slots
 
-A configuration with `slots` set to 2, 3 or 4 divides both image spans into
-that many frame slots of `slot_bytes` each. `slot_bytes` is a multiple of 4096
-that covers one plane, so no cache line holds bytes of two slots, and the
-slots must fit both spans. `a733_camera_capture_open_stream` runs the same
+The configuration declares at least two frame slots and supplies one
+metadata record per slot. Each slot holds `slot_bytes` in both image spans.
+The slot size is a multiple of 4096 and covers one plane, so no cache line
+holds bytes from two slots. `a733_camera_capture_open_stream` runs the same
 preparation as a still image, except that the receiver uses continuous video
 capture (`VCAP`) and the DMA enters its ring mode immediately before the
 sensor's frame-enable write. The coordinator returns 1 from each poll once

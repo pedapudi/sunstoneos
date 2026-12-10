@@ -354,8 +354,8 @@ static int dma_sync(void *v,uint64_t t,uint64_t d)
 static int dma_sync_slot(void *v,uint64_t t,unsigned slot,uint64_t d)
 {
     struct a733_camera_native *n=v;
-    if(!n->stream || t!=n->boot.lease || slot>=2 ||
-       n->capture.dma.ring.state[slot]!=A733_SLOT_SYNC)return -1;
+    if(!n->stream || t!=n->boot.lease || slot>=n->capture.dma.ring.count ||
+       n->capture.dma.ring.slots[slot].state!=A733_SLOT_SYNC)return -1;
     uintptr_t p=n->extent.cpu+TABLE_BYTES+PARAMETER_BYTES+slot*PLANE_BYTES;
     for(unsigned plane=0;plane<2;++plane)
         if(cache(n,AARCH64_CACHE_INVALIDATE,p+plane*plane_span(n),A733_CAMERA_NATIVE_PLANE_BYTES,d)!=1)return -1;
@@ -479,7 +479,8 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
         .table_words=(void *)p,.table_bytes=TABLE_BYTES,.table_physical=pa,.frame_id=n->boot.lease,
         .receiver={(uint8_t)n->port,(uint8_t)n->port,n->boot.settle,n->boot.deskew,324000000},.mode=selected_mode,
         .sensor_bus=&n->sensor_bus,.sensor_drivers=n->sensor_drivers,.sensor_driver_count=n->sensor_driver_count,
-        .color_bars=n->boot.test_pattern,.slots=stream?2:0,.slot_bytes=stream?PLANE_BYTES:0,
+        .color_bars=n->boot.test_pattern,.slots=stream?sizeof(n->slot_metadata)/sizeof(*n->slot_metadata):0,
+        .slot_bytes=stream?PLANE_BYTES:0,.slot_metadata=stream?n->slot_metadata:NULL,
         .sensor={time_read,sensor_acquire,sensor_line,sensor_read,sensor_write,sensor_receiver,no_drain,sensor_write_block,NULL},
         .analog={time_read,analog_admit,analog_read,analog_write},
         .iommu={time_read,mmu_admit,mmu_read,mmu_write,mmu_publish},
@@ -660,7 +661,7 @@ int a733_camera_native_stream_copy(struct a733_camera_native *n,struct device_me
         }
         n->copy_slot=slot;n->copy_bytes=0;n->copy_destination=destination;n->copy_active=1;
     }
-    if(n->copy_slot>=2 || n->capture.dma.ring.state[n->copy_slot]!=A733_SLOT_HELD){
+    if(n->copy_slot>=n->capture.dma.ring.count || n->capture.dma.ring.slots[n->copy_slot].state!=A733_SLOT_HELD){
         n->entered=0;return fail(n);
     }
     unsigned plane=n->copy_bytes/A733_CAMERA_NATIVE_PLANE_BYTES;

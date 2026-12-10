@@ -59,11 +59,13 @@ struct a733_camera_capture_config {
     const struct camera_sensor_bus *sensor_bus;
     const struct camera_sensor_driver *const *sensor_drivers;
     size_t sensor_driver_count;
-    /* Continuous capture only: 2..A733_CAMERA_DMA_SLOTS ring slots, each
-     * taking slot_bytes (a multiple of 4096 covering one plane) of both
-     * image spans. Zero keeps the single-image paths. */
-    uint8_t slots;
+    /* At least two continuous-capture slots, each taking slot_bytes
+     * (page aligned) in each image span and an entry in slot_metadata.
+     * The metadata is private CPU memory retained for the capture lifetime.
+     * Zero slots with null metadata selects single-image capture. */
+    unsigned slots;
     uint32_t slot_bytes;
+    struct a733_camera_dma_slot *slot_metadata;
     int color_bars;
     /* Existing native components execute through these platform operations.
      * now_us members are ignored in favor of the shared clock above.

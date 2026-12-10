@@ -75,6 +75,7 @@ struct a733_camera_native {
     struct a733_twi_native twi_native;
     struct a733_twi twi;
     struct a733_camera_capture capture;
+    struct a733_camera_dma_slot slot_metadata[2]; /* Paired slots of the diagnostic capture. */
     struct camera_sensor_bus sensor_bus;
     const struct camera_sensor_driver *sensor_drivers[16];
     size_t sensor_driver_count;

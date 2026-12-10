@@ -130,7 +130,7 @@ static void stream_engine(void)
     if(writing_frame && pm.now>=frame_end){
         for(unsigned plane=0;plane<2;++plane){
             unsigned slot=latched[plane];
-            assert(camera.capture.dma.ring.state[slot]<A733_SLOT_SYNC);
+            assert(camera.capture.dma.ring.slots[slot].state<A733_SLOT_SYNC);
             for(unsigned i=0;i<A733_CAMERA_NATIVE_PLANE_BYTES;++i)device_image[(plane*2+slot)*A733_CAMERA_SLOT_BYTES+i]=payload(frames,plane,i);
         }
         ++frames;dma[0x254/4]|=2;writing_frame=0;
@@ -142,7 +142,7 @@ static void stream_engine(void)
             uint64_t base=camera.capture.config.memory[plane+1].iova;
             assert(address>=base && (address-base)%A733_CAMERA_SLOT_BYTES==0 && (address-base)/A733_CAMERA_SLOT_BYTES<2);
             latched[plane]=(unsigned)((address-base)/A733_CAMERA_SLOT_BYTES);
-            assert(camera.capture.dma.ring.state[latched[plane]]<A733_SLOT_SYNC);
+            assert(camera.capture.dma.ring.slots[latched[plane]].state<A733_SLOT_SYNC);
         }
         dma[0x254/4]|=0x80;writing_frame=1;uint64_t period=(uint64_t)camera.capture.config.mode.htotal*camera.capture.config.mode.vtotal*1000000/camera.capture.config.mode.pixel_hz;
         frame_end=next_frame+period*3/4;next_frame+=period;
@@ -248,7 +248,7 @@ int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t bytes)
         uintptr_t offset=a-camera.extent.cpu-A733_CAMERA_TABLE_BYTES-8192;
         unsigned plane=(unsigned)(offset/(2*A733_CAMERA_SLOT_BYTES));unsigned slot=(unsigned)((offset%(2*A733_CAMERA_SLOT_BYTES))/A733_CAMERA_SLOT_BYTES);
         assert(plane<2 && slot<2 && offset%A733_CAMERA_SLOT_BYTES==0 && bytes==A733_CAMERA_NATIVE_PLANE_BYTES);
-        assert(camera.capture.dma.ring.state[slot]==A733_SLOT_SYNC);
+        assert(camera.capture.dma.ring.slots[slot].state==A733_SLOT_SYNC);
         assert(!writing_frame || latched[plane]!=slot);
         assert(((uint64_t)dma[(plane?0x228:0x220)/4]<<2)!=camera.capture.config.memory[plane+1].iova+slot*A733_CAMERA_SLOT_BYTES);
         ++cache_syncs;if(mode==23)return 0;
@@ -534,7 +534,7 @@ static void stream_case(void)
     }else{
         routing_checks();
         assert(ready && !camera.copy_active && camera.copy_bytes==A733_CAMERA_FRAME_BYTES && copy_calls==2*((A733_CAMERA_NATIVE_PLANE_BYTES+4095)/4096));
-        unsigned frame=camera.capture.dma.ring.sequence[camera.copy_slot]-1;
+        unsigned frame=camera.capture.dma.ring.slots[camera.copy_slot].sequence-1;
         for(unsigned plane=0;plane<2;++plane)for(unsigned i=0;i<A733_CAMERA_NATIVE_PLANE_BYTES;++i)
             assert(((uint8_t *)out.cpu)[plane*A733_CAMERA_NATIVE_PLANE_BYTES+i]==payload(frame,plane,i));
         assert(max_status_gap<camera.capture.status_us);
@@ -544,7 +544,7 @@ static void stream_case(void)
         }
         assert(got==1 && view.plane[0] && view.plane[1] && !view.spans && !view.span_count);
         assert(view.bytes[0]==A733_CAMERA_NATIVE_PLANE_BYTES && view.stride[0]==A733_CAMERA_WIDTH);
-        assert(camera.capture.dma.ring.state[adapter.slot]==A733_SLOT_HELD);
+        assert(camera.capture.dma.ring.slots[adapter.slot].state==A733_SLOT_HELD);
         assert(endpoint.ops->release(endpoint.context,view.token+1,boot.deadline_us)==-1);
         assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==1);
         assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==-1);
