@@ -3,6 +3,9 @@
 #include "top.h"
 #include "obs-view.h"
 #include "sunstone_latency.h"
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+#include "ss_account.h"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -15,11 +18,24 @@ static unsigned cpus_seen;
 
 void latency_top_init(const struct ss_grant *grant, struct latency_top_report *report)
 {
-    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(uint64_t))
+    struct {
+        uint64_t period_us;
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+        uint64_t original_irq_writer;
+#endif
+    } options;
+    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(options))
         ss_fail(0xb10);
+    memcpy(&options, grant->regions[0].base, sizeof(options));
     result = report;
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+    if (options.original_irq_writer > 1) ss_fail(0xb12);
+    ss_account_benchmark_irq_mode(options.original_irq_writer != 0);
+    result->magic = UINT64_C(0x5353495251415430) + options.original_irq_writer;
+#else
     result->magic = UINT64_C(0x5353544f50524e31);
-    memcpy(&result->period_us, grant->regions[0].base, sizeof(result->period_us));
+#endif
+    result->period_us = options.period_us;
     if (result->period_us > SUNSTONE_LATENCY_RUN_US)
         ss_fail(0xb11);
     period = (result->period_us * configTICK_RATE_HZ + 999999) / 1000000;
