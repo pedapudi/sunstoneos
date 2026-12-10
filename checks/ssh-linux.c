@@ -275,7 +275,7 @@ static const struct ssh_command commands[] = { { "hold", "discard input until it
 int main(int argc, char **argv)
 {
     const char *port_file = NULL, *card_image = NULL;
-    struct ssh_config config = { .commands = commands, .command_count = 1 };
+    struct ssh_config config = { .commands = commands, .command_count = 1, .history_bytes = 4096, .pipe_bytes = 17 };
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--port-file")) port_file = argv[i + 1];
         else if (!strcmp(argv[i], "--authorized-keys")) keys_path = argv[i + 1];
