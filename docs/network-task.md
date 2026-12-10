@@ -1,0 +1,249 @@
+# The network task
+
+**Status: implemented and host-tested; not yet connected to the board's Wi-Fi driver or linked into an image.** This
+is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections 3.1 to 3.6, apart from the
+board integration. The board integration waits for the interrupt-driven SDIO host of stage 1.
+
+The network task is one execution context that owns a network device and every socket on it. Its code is in
+`network/`:
+
+| File | Contents |
+| --- | --- |
+| `net.h`, `net.c`, `net_internal.h` | The task: device interface, receive demultiplexing, frame building, output order, UDP sockets, the kernel's side of the socket rings |
+| `net_lwip.c`, `lwip/lwipopts.h`, `lwip/arch/cc.h` | lwIP below the transports: IPv4, ARP, ICMP, fragment reassembly, DHCP and DNS |
+| `sockring.h`, `sockring.c` | The protocol of the rings a socket shares with its application, both sides |
+| `reorder.h`, `reorder.c` | 802.11 receive reordering per traffic identifier, for the driver |
+| `tcp/` | [The SunstoneOS TCP](network-tcp.md) |
+
+None of these files include an OS header, so the host checks compile the same files an image will. Paths beginning
+`lwip:` are in the `src/` directory of lwIP at commit af676ca (version 2.2.2 development), pinned in
+`sources.lock.json` as `lwip` and fetched by `python3 tools/fetch-sources.py lwip`.
+
+## The task works in passes
+
+A device driver calls `net_rx` for each frame of one receive transfer and `net_rx_end` after the last. The task then
+calls `net_pass`, which:
+
+1. takes the sockets that applications notified (`net_notify`), runs expired TCP deadlines and lwIP's due timers;
+2. reads each awake socket's application indices once;
+3. chooses frames while the device has room, and starts the transfer;
+4. publishes each changed socket's indices and wakes the applications that sleep on them;
+5. puts each socket it read to sleep unless its application published meanwhile;
+6. returns the next deadline, or the current time when work arrived during the pass.
+
+No code in the task sets a periodic timer. The driver sleeps until an interrupt, a notification or the returned
+deadline. A task with nothing due does not wake: in the simulation below, two idle seconds after the DHCP lease and a
+DNS lookup took no pass.
+
+## A device has four operations and two upcalls
+
+`struct net_dev_ops` is design section 3.6's interface:
+
+- `tx_room` gives the frames the device accepts now. For the Wi-Fi chip it is the smallest of three bounds: the cap
+  `Q` less the chip's buffers in use, the free buffers less the firmware's reserve of 2, and the 64 frames of one
+  transfer.
+- `tx_reserve` gives space for one frame in the buffer the device transfers from, and gives the same space again until
+  `tx_commit`. The task builds each frame there directly, copying a TCP or UDP payload from its socket ring while it
+  sums the checksum, so a payload is copied once on the way out.
+- `tx_commit` ends the frame and passes the sending socket's priority (0 to 7), for the 802.11 access category.
+- `tx_flush` starts the transfer of the committed frames.
+- `net_rx` and `net_rx_end` carry received frames the other way. A frame passed to `net_rx` is valid only during the
+  call.
+
+Received frames are Ethernet II. The driver reorders them first (below), since only it sees the 802.11 sequence
+numbers.
+
+## Output order: priority, then deficit round robin with idle flows first
+
+Each socket with something to send is a flow. Flows of a higher priority (`SO_PRIORITY`) always go first. Within a
+priority, deficit round robin gives each flow 1,514 bytes per round, one full frame. As in RFC 8290 4.2, a flow that
+had nothing to send joins a list of new flows, served before the old flows, and moves to the old list when its
+allowance runs out or, once, when it empties. A DNS query, a ping reply or a small control message from an idle socket
+therefore goes ahead of every busy flow of its priority, and the task never inspects which protocol a frame carries.
+
+Frames that lwIP makes (ARP, ICMP, DHCP, DNS) wait in a 64 KiB byte ring served as one flow at the highest priority,
+with the TCP resets that the TCP owes for segments to no connection. 64 KiB holds 43 full-size ICMP replies. A frame
+that does not fit is dropped and counted (`control_dropped`).
+
+A flow whose next hop has no ARP entry is parked: the task asks lwIP to send an ARP request and serves the flow again
+when ARP input arrives. The data waits in the socket's own ring, so lwIP queues nothing (`ARP_QUEUEING 0`). lwIP's own
+output asks again for an ARP entry in use before it expires (`lwip:core/ipv4/etharp.c:765-781`), and a lookup does
+not, so the task sends that request itself `ARP_MAXAGE - 15` seconds after it first uses an entry.
+
+## Receiving: a direct path for TCP and UDP, lwIP for the rest
+
+An IPv4 packet that is unfragmented, addressed to this host, with a valid header checksum, goes straight to the TCP or
+to a UDP socket. Everything else, including ARP, ICMP, broadcasts, fragments and the replies to lwIP's DHCP and DNS
+clients, is copied into a pbuf and given to lwIP. Two raw PCBs hand reassembled TCP and UDP datagrams back to the
+task's transports (`lwip:core/ipv4/ip4.c:731` calls raw input before the protocol switch). The UDP one declines a
+datagram for a port the task does not serve, so lwIP's clients still receive theirs.
+
+UDP ports belong to lwIP: each task socket binds an lwIP PCB that holds its port and receives nothing. lwIP's DHCP
+and DNS clients then cannot take a port a socket uses, nor a socket take theirs.
+
+## Receive reordering per TID
+
+Under a block-ack agreement an 802.11 receiver must deliver each traffic identifier's (TID's) frames in sequence
+order, and the chip's firmware does not reorder ([radio data](radio-data.md)). `reorder.c` follows the vendor's driver
+(`vendor:rwnx_rx.c:1398-1466`, `1642-1665`, window and timeout at `aicwf_txrxif.h:191-193`):
+
+- a frame at the window start is delivered with the held frames that follow it;
+- a frame inside the 64-number window is copied into the TID's store until the gap before it fills, or until 50 ms
+  after the gap was first held, when the window skips to the first held frame;
+- a frame beyond the window moves the window so that the frame is its last number;
+- a frame behind the window start, a resend whose gap was already skipped, is delivered at once, since TCP accepts a
+  late segment;
+- a duplicate of a held frame is dropped.
+
+A frame in order costs one comparison, and the store of 64 frames is allocated at a TID's first gap. Frames without a
+TID pass straight through.
+
+## The socket rings and their protocol
+
+A socket is a page of indices and two rings shared with the application (design section 3.2; `sockring.h` states the
+rules in full):
+
+- **Indices.** Each side owns one index of each ring and publishes it in the page. Indices count bytes from the
+  socket's start in 64 bits. The application writes one cache line of the page and the kernel the other. The kernel
+  keeps its own indices privately and never reads them back from the page.
+- **Validation.** The kernel reads the application's indices once per pass. An index that moves backwards, or past
+  what the other side's index allows, puts the socket in error with code 100; the task then reads that socket no more
+  and aborts its connection.
+- **Barriers and flags.** To sleep, a side sets its flag, executes a full barrier, and checks the ring again. To
+  publish, a side writes its index, executes a full barrier, and reads the other side's flag. Either the sleeper sees
+  the new index or the publisher sees the flag, so no wake is lost. A side wakes the other only when it finds the flag
+  set.
+
+A TCP socket's rings are the TCP's own rings (`stcp_rings`), so the application writes straight into the ring the TCP
+sends from, and reads from the ring the TCP receives into. The kernel's TX index is the stream bytes acknowledged and
+its RX index the bytes received in order. A UDP socket's rings hold records: an 8-byte header (length, port and IPv4
+address, little-endian) and the payload. A listener's RX index counts the connections waiting for `net_tcp_accept`,
+with no ring behind it.
+
+## lwIP's timers run as one-shot deadlines
+
+lwIP is configured with `NO_SYS`, `LWIP_TCP 0`, `MEM_CUSTOM_ALLOCATOR` on the task's allocator with `MEMP_MEM_MALLOC`,
+and `LWIP_TIMERS_CUSTOM`. Its cyclic timers each count ticks of a fixed period (`lwip:core/timeouts.c:77-113`), and
+running one k times in a row has the effect of k periods passing. So:
+
+- DHCP's fine timer is due when a request times out, and its coarse timer at the lease's renewal, rebinding or
+  expiry; both deadlines are read from `struct dhcp`.
+- DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
+- ARP's and reassembly's timers only age entries, so they catch up on the ticks they missed before lwIP next runs, up
+  to their longest age, past which more ticks change nothing. DNS's timer catches up its cache lifetimes the same
+  way, up to `DNS_MAX_TTL` of one hour.
+
+An idle link therefore wakes the task only for the DHCP lease. lwIP keeps global state, so one process holds one task
+with lwIP.
+
+## Tests
+
+`checks/net-task.c` tests the parts:
+
+- every reordering rule above, across the 12-bit sequence wrap;
+- index validation and wrapping records in the rings;
+- two threads running the ring protocol on 8 MiB through a 4 KiB and a 1 KiB ring, each sleeping on a semaphore that
+  the other posts only when it finds the flag set; a lost wake leaves both asleep and fails after 10 s. It runs under
+  ThreadSanitizer;
+- the task with a scripted device: DHCP's resend at its one-shot deadline and no pass before it, a UDP datagram that
+  waits for ARP and follows the reply, checksums in both directions, a fragmented datagram reassembled by lwIP, the
+  output order, an application that publishes an impossible index, and a TCP SYN.
+
+`checks/net-task-sim.c` runs the task in simulated time against a model of the Wi-Fi chip. A board application on
+another core drives a TCP bulk flow and a UDP echo every 10 ms through the ring protocol. A peer on the wired side of
+the access point runs the same TCP with minimal ARP, DHCP, DNS and UDP echo servers. The board leases its address,
+resolves the peer's name and resolves the gateway before the traffic starts. Every byte is checked at the receiver.
+
+The chip model takes each property from a measurement ([design](designs/network-stack.md) sections 1, 7 and 9;
+[radio data](radio-data.md)):
+
+- 127 buffers, shared by the host's frames and received frames not yet read; 2 stay free for the firmware. The host
+  reads the free count at each pass and keeps at most `Q` of its frames in the chip.
+- Releases of 16 to 32 frames 0.54 ms apart; 1% of releases are followed by a pause of 12 to 49 ms, as in the TCP's
+  simulation. Those figures were measured with the chip never empty; when it is, the model starts the next release
+  0.54 ms after a frame enters.
+- A confirmation, requested on the last frame of each transfer, arrives as a received record 1.1 to 1.4 ms after the
+  transfer, or at the frame's release if later. The peer receives the frame 1.0 to 1.6 ms after the confirmation.
+- 3 µs to set up a transfer and 15 µs per 1,536 bytes on the bus, 1.5 µs per register read; 16 µs per pass and
+  4.2 µs per frame of CPU time (section 7); 5 µs from an interrupt to the task and 5.9 µs to wake an application.
+- Towards the board, the access point holds 256 frames, drops on overflow and sends in releases like the chip's. This
+  pattern is an assumption: no measurement records how the access point sends. A frame resent on the air arrives in
+  the next release, behind later frames of its TID.
+
+At each release, when the chip holds fewer of the host's frames than the release could free, the simulation records
+why: a transfer was carrying frames; the host was at `Q`; the chip had freed buffers that the host had not yet read
+of; or TCP had nothing to send. It also records how long the chip held none of the host's frames, and why.
+
+### At Q = 16 the cap binds; at Q = 64 the chip does
+
+Uploads, 10 s each after a 1 s warm-up, three seeds:
+
+| `Q` | Confirmations | Throughput, Mbit/s | Release capacity unused | Chip empty of host frames | UDP echo p50 / p99 |
+| --- | --- | --- | --- | --- | --- |
+| 16 | yes | 130, 130, 132 | 33%, all at `Q` | about 62% of the time, waiting for the host to read the free count | 4.2 / 5.3 ms |
+| 16 | no | 93, 94, 99 | 33%, all at `Q` | about 71% | 3.6 / 7.2 ms |
+| 64 | yes | 317, 318, 326 | 3%, frames still on the bus | about 1% | 4.4 / 48 to 54 ms |
+| 64 | no | 244, 253, 255 | 7%: 3% on the bus, 4% freed but not yet read | about 20% | 4.6 / 44 to 47 ms |
+| none (125) | yes | 325, 332, 332 | 1% | about 0.4% | 5.7 / 53 to 69 ms |
+
+The empty-chip shares come from one seed each.
+
+- **At `Q` = 16** every release frees the host's 16 frames and empties the chip, which then waits for the host to
+  learn of the free buffers, write 16 more, and reach the next release. The cap binds. Without confirmations the host
+  learns only from the peer's ACKs and loses another 28%.
+- **At `Q` = 64** the releases free 97% of what they could, so the chip's own release rate binds. The task is busy
+  65% of the time, of which 45 points are bus transfers, with 18 frames written and 10 read per pass. The CPU share
+  is therefore about 20%, and the hold of design section 3.3 is not needed: the chip binds before core 0 does.
+- **Confirmations** carry the host's knowledge of free buffers. At `Q` = 64, throughput is 22% lower without them.
+- **The UDP echo** waits for one frame per busy flow ahead of it. Its p99 under a bulk upload is the chip's 12 to 49 ms
+  pauses, which no host order can shorten.
+
+The board's uploads went from 86 Mbit/s at a cap of 16 to 218 to 243 Mbit/s at 64, so the board agrees that the cap
+bound at 16. The simulation's rates are higher than the board's: at `Q` = 64 its chip sends 27,000 to 28,000 frames
+per second, against the 21,900 that the driver-level measurement reached at the same cap. The release model frees up
+to 32 frames whatever the chip holds, while the measured rate falls as the cap shrinks, so the model lacks how the
+firmware's aggregation depends on the frames it holds. The simulation is not fitted to the board, so its rates
+compare host choices, and the shares above show which resource binds.
+
+### Reordering removes the SACKs that resent frames cause
+
+Downloads with frames resent on the air, three seeds:
+
+| Frames resent | Driver reordering | Throughput, Mbit/s | ACKs with SACK blocks per resent frame | Peer's fast recoveries (undone) |
+| --- | --- | --- | --- | --- |
+| none | yes | 308, 329, 341 | none resent; 109 to 120 SACK ACKs from 77 to 164 drops at the access point | 13 to 14 (0) |
+| 1% | yes | 304, 317, 323 | 0.04 | 12 (0) |
+| 1% | no | 308, 316, 326 | 0.90 | 36 to 53 (24 to 40) |
+| 5% | yes | 300, 305, 325 | 0.01 | 12 (0) |
+| 5% | no | 293, 300, 314 | 0.59 | 82 to 85 (68 to 72) |
+
+With reordering, a resent frame causes no more SACKs than the access point's drops already do. Without it, almost
+every resent frame makes the board acknowledge with SACK blocks, and the peer starts recoveries that D-SACKs later
+undo. Throughput barely differs because the undo restores the window, and a resent frame waits one release, 0.54 ms,
+in the store.
+
+One figure does not match the board. The board reads about 8 frames per receive transfer at the median; the
+simulation reads 18 to 20, because its access point sends in the chip's releases of 16 to 32. The model receives
+27,000 to 31,000 frames per second, near the board's 30,000.
+
+## Running the checks
+
+```
+python3 tools/fetch-sources.py lwip
+python3 checks/net-task.py --sources ~/.cache/sunstoneos/sources --output DIR
+```
+
+The check builds lwIP from the pinned source, runs the unit tests under AddressSanitizer with UndefinedBehaviorSanitizer
+and under ThreadSanitizer, runs two short simulations under the first two, and then runs the scenarios above at
+`-O2`. It asserts that every byte arrives intact, that the idle task takes no pass, that the cap is the main cause of
+short releases at `Q` = 16 and no cause at 64, and that reordering cuts the SACKs per resent frame at least tenfold.
+It takes about 15 s.
+
+## Remaining
+
+- The board driver: the SDIO transport behind `net_dev_ops`, reordering on its receive path, and the confirmation on
+  each transfer's last frame.
+- The OS side: the task's thread and wake, the application's mapping of the socket pages, the POSIX and ring calls of
+  stage 4, and `SO_PRIORITY` from the creating thread.
+- ICMP errors to the TCP (path MTU discovery, RFC 5927 checks).
+- An application that notifies the task without publishing costs a pass each time; nothing limits that rate yet.

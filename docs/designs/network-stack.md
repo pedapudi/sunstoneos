@@ -1,9 +1,11 @@
 # A network stack built around batches, shared rings and one bus owner
 
-Status: **proposed; only the TCP is implemented.** Stage 0, a measurement of the Wi-Fi chip, is done
-(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. The TCP of stage 3 is implemented and
-host-tested, against itself in a simulation of the chip and against Linux ([the SunstoneOS TCP](../network-tcp.md));
-it is not yet in an image. The owner has two decisions open, listed in the last section.
+Status: **proposed; stage 3 is implemented and host-tested.** Stage 0, a measurement of the Wi-Fi chip, is done
+(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. Stage 3 has two host-tested parts: the TCP,
+against itself in a simulation of the chip and against Linux ([the SunstoneOS TCP](../network-tcp.md)), and the network
+task of sections 3.1 to 3.6 with lwIP, UDP and shared-ring sockets, in a simulation of the chip
+([the network task](../network-task.md)). Neither is connected to the board's driver or in an image yet. The owner has
+two decisions open, listed in the last section.
 
 SunstoneOS is a general-purpose real-time operating system built on FreeRTOS SMP. It runs on the Allwinner A733 of the
 Orange Pi Zero 3W, which has six Cortex-A55 cores (numbered 0 to 5) and two Cortex-A76 cores (6 and 7). Its
@@ -15,7 +17,8 @@ This document describes a network stack for that purpose. It assumes the reader 
 interrupts, and the basics of TCP/IP. Terms beyond that are explained where they first appear. Paths are relative to
 the repository root unless they begin with `vendor:`, which stands for the chip vendor's Linux driver at
 `~/.cache/sunstoneos/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv/`, or `lwip:`, which stands for the
-`src/` directory of the lwIP source at `~/.cache/sunstoneos/sources/lwip/lwip/` (commit af676ca), or `linux:`, which
+`src/` directory of the lwIP source at
+`~/.cache/sunstoneos/sources/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/` (pinned in `sources.lock.json`), or `linux:`, which
 stands for the Linux source at `~/.cache/sunstoneos/sources/linux-net/linux/` (commit e844957). Linux is under the GPL,
 so this design takes behaviour from it and copies no code.
 

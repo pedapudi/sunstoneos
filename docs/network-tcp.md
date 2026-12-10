@@ -1,8 +1,8 @@
 # The SunstoneOS TCP
 
 **Status: implemented and host-tested; not yet linked into any image.** This is the first part of stage 3 of the
-[network stack design](designs/network-stack.md#8-stages). The device interface, lwIP below the transport and the kernel
-ring sockets, which put it in the OS image, are the rest of that stage (see the last section).
+[network stack design](designs/network-stack.md#8-stages). [The network task](network-task.md), also host-tested,
+carries it with lwIP below and shared-ring sockets above; the board's driver is not yet connected to either.
 
 The TCP is in `network/tcp/`. It is about 2,800 lines of C11 that include only the C library's headers. It takes TCP
 segments with the two IPv4 addresses of the pseudo-header and a monotonic clock in microseconds, and it returns TCP
@@ -36,8 +36,13 @@ The public interface is `network/tcp/tcp.h`:
 - `stcp_pending` names a connection with something to send. `stcp_output` writes that connection's next segment into
   the caller's frame buffer. The payload is copied from the TX ring while its checksum is summed, so the data is read
   once. Output is pulled this way when the device has room, which lets the network task choose which flow sends next.
+  The environment's `pending` callback reports each connection that gains something to send, so a caller that keeps
+  its own flow lists need not poll `stcp_pending`.
 - `stcp_timers` runs every expired deadline and returns the next one. Each connection has one-shot deadlines (the
-  retransmission timer, delayed ACK, keepalive), with no periodic tick.
+  retransmission timer, delayed ACK, keepalive), with no periodic tick. The connections are kept in a binary heap by
+  their earliest deadline, so a call costs time in proportion to the deadlines that expired.
+- `stcp_rings` gives a connection's two rings, which the network task maps to the application, and `STCP_EV_FREE`
+  reports a connection about to be freed.
 - `stcp_send`, `stcp_recv` and the reserve, commit, peek and consume calls give the application the rings, either
   by copy or in place.
 
@@ -87,6 +92,11 @@ Each test prints the RFC sections it checks. Choices where the RFCs leave room, 
   application that sends little does not inflate it.
 - **A duplicate ACK without SACK counts as one delivered segment** in the NewReno pipe, as Linux's `tcp_add_reno_sack`
   does (`linux:net/ipv4/tcp_input.c:2489`).
+- **A reduction starts from the smaller of FlightSize and cwnd.** RFC 5681 (4) uses FlightSize, which counts the
+  SACKed bytes beyond a hole and can be several times cwnd while the peer's window is large; the reduction would then
+  raise cwnd. Linux reduces from cwnd (`linux:net/ipv4/tcp_cong.c:518-523`, `tcp_cubic.c:352`). In the network task's
+  simulation without receive reordering, reducing from FlightSize alone made the peer retransmit 250,781
+  segments in a 10 s download, against 956 with the smaller value. The scripted test `reduction_with_open_hole` checks the reduction after a timeout.
 - **The minimum RTT is a windowed minimum over 10 s**, the window of Linux's BBR filter
   (`linux:net/ipv4/tcp_bbr.c:136`), so a move to a longer path is followed.
 
@@ -111,17 +121,17 @@ warm-up), NewReno unless stated:
 | Run | Throughput | Retransmitted | Recoveries (undone) | Control p50 / p99 |
 | --- | --- | --- | --- | --- |
 | Upload, no loss | 337.6 Mbit/s | 0% | 0 | 2.5 / 45.2 ms |
-| Upload, 1% loss | 44.7 Mbit/s | 1.00% | 352 (0) | 1.5 / 14.5 ms |
-| Upload, 1% loss, CUBIC | 43.6 Mbit/s | 1.00% | 336 (0) | 1.5 / 4.6 ms |
-| Upload, 2% reordered | 322.4 Mbit/s | 0.02% | 77 (42) | 2.1 / 43.7 ms |
+| Upload, 1% loss | 44.9 Mbit/s | 0.99% | 343 (0) | 1.5 / 4.6 ms |
+| Upload, 1% loss, CUBIC | 42.7 Mbit/s | 1.01% | 333 (0) | 1.5 / 14.6 ms |
+| Upload, 2% reordered | 296.7 Mbit/s | 0.02% | 66 (38) | 1.8 / 41.4 ms |
 | Download, no loss | 335.0 Mbit/s | 0.03% | 12 (0) | 4.0 / 80.5 ms |
-| Download, 1% loss | 45.0 Mbit/s | 1.02% | 352 (0) | 1.5 / 4.6 ms |
-| Download, 2% reordered | 314.2 Mbit/s | 0.29% | 104 (65) | 3.3 / 64.2 ms |
+| Download, 1% loss | 43.9 Mbit/s | 1.03% | 341 (0) | 1.5 / 14.6 ms |
+| Download, 2% reordered | 300.3 Mbit/s | 0.03% | 94 (66) | 1.7 / 50.2 ms |
 
 No run had a retransmission timeout. With 1% random loss, throughput is what loss-based congestion control allows: the
-Mathis bound 1.22 · MSS / (RTT · √p) is 45 Mbit/s at the simulated 3 ms RTT. Reordering costs 4% to 6% of the
-lossless rate, because RACK's reordering window grows after the first D-SACK and the undo restores cwnd when every
-retransmission of a recovery is reported as a duplicate. The control flow's p99 under a lossless bulk flow is the
+Mathis bound 1.22 · MSS / (RTT · √p) is 45 Mbit/s at the simulated 3 ms RTT. Reordering costs 10% to 12% of the
+lossless rate. RACK's reordering window grows only after the first D-SACK, so early reorderings start recoveries that
+halve cwnd; the undo restores cwnd when every retransmission of a recovery is reported as a duplicate. The control flow's p99 under a lossless bulk flow is the
 queue the bulk flow builds plus the chip's pauses.
 
 The simulated chip moves about 30,000 frames per second, more than the 21,900 frames per second that the board reached
@@ -137,14 +147,14 @@ three 10 s runs with different random seeds:
 
 | Access point queue | ACK policy | Throughput, Mbit/s | Drops at the queue | Data segments sent per ACK, mean |
 | --- | --- | --- | --- | --- |
-| 256 frames | One per batch | 334, 341, 354 | 464, 541, 560 | 23.8 |
-| 256 frames | Every second segment | 314, 317, 329 | 419, 483, 734 | 2.0 |
-| 64 frames | One per batch | 293, 294, 303 | 1,972, 2,083, 2,183 | 18.7 to 19.0 |
-| 64 frames | Every second segment | 276, 278, 287 | 2,003, 2,226, 2,293 | 2.0 |
+| 256 frames | One per batch | 326, 337, 341 | 464, 511, 583 | 23.8 |
+| 256 frames | Every second segment | 311, 336, 340 | 425, 485, 688 | 2.0 |
+| 64 frames | One per batch | 294, 295, 303 | 1,997, 2,083, 2,183 | 18.7 to 19.0 |
+| 64 frames | Every second segment | 275, 278, 286 | 2,200, 2,205, 2,212 | 2.0 |
 
 One ACK per batch makes the sender send about 20 segments per ACK instead of 2, because the receiver takes a whole
-chip burst as one batch. The queue drops at the same rate with either policy, and throughput is 5% to 7% higher with
-one ACK per batch. The receiver that acknowledges every second segment sends ten times as many ACKs, each of which
+chip burst as one batch. The queue drops at the same rate with either policy. Throughput is about 6% higher with one
+ACK per batch at the 64-frame queue; at 256 frames the two policies overlap. The receiver that acknowledges every second segment sends ten times as many ACKs, each of which
 costs pass time and a slot in the board's chip; the runs do not separate the two costs. The drops come from the
 congestion window growing past the path's capacity plus the queue, which loss-based congestion control does until it
 loses a segment. The access point releases frames in the chip's bursts whatever the sender does, so a burst from the
@@ -175,15 +185,15 @@ connection Linux opens) on a host loopback with an RTT of about 0.1 to 0.4 ms, g
 
 | Transfer | Clean link | Impaired link |
 | --- | --- | --- |
-| Upload to Linux | 4,204 and 3,841 Mbit/s | 2,497 and 1,982 Mbit/s; 231 and 257 retransmitted, 64 and 74 recoveries undone |
-| Download from Linux | 4,137 and 2,690 Mbit/s | 318 and 2,140 Mbit/s |
-| Linux connects to this TCP | 3,293 and 5,604 Mbit/s | 3,843 and 2,531 Mbit/s |
-| 64-byte echo round trip, p50 / p99 | 1.32 / 1.82 and 1.15 / 1.51 ms | 1.44 / 4.98 and 1.14 / 204 ms |
+| Upload to Linux | 2,239 and 1,294 Mbit/s | 2,097 and 2,040 Mbit/s; 241 and 225 retransmitted, 55 and 51 recoveries undone |
+| Download from Linux | 2,865 and 2,553 Mbit/s | 545 and 2,077 Mbit/s |
+| Linux connects to this TCP | 4,933 and 2,947 Mbit/s | 3,086 and 2,488 Mbit/s |
+| 64-byte echo round trip, p50 / p99 | 1.40 / 1.65 and 1.19 / 1.50 ms | 1.63 / 4.81 and 1.20 / 208 ms |
 
 A transfer lasts tens of milliseconds, so a single 200 ms retransmission timeout on either side sets its rate, and the
-rates say little beyond completion. The clean upload had one timeout in each run and retransmitted 54 and 121
+rates say little beyond completion. The clean upload had one timeout in each run and retransmitted 154 and 105
 segments. The loopback path drops runs of frames when the guest's receive queue or the UDP socket buffer overflows;
-Linux counted 224 out-of-order segments in the first run. On the impaired link, the echo connection had 4
+Linux counted 393 out-of-order segments in the first run. On the impaired link, the echo connection had 3 and 5
 retransmission timeouts in 300 messages. A lost message with nothing after it waits for the timeout, because RFC 8985
 adds the 200 ms delayed-ACK allowance to the loss probe when one segment is in flight, which makes the probe no
 earlier than the timeout.
@@ -203,13 +213,10 @@ python3 checks/net-tcp-linux.py --kernel ~/.cache/sunstoneos/sources/linux-guest
 then runs the simulation scenarios above at `-O2` and asserts that every byte was delivered intact and that the
 lossless upload keeps the chip fed. `net-tcp-linux.py` uses KVM when `/dev/kvm` is writable and takes about 10 s.
 
-## Remaining for the network task
+## Remaining
 
-- The device interface, lwIP's IPv4 below the transport, and the scheduler that pulls `stcp_output` across
-  connections in deficit round robin.
+The network task that carries this TCP, with lwIP, UDP, the shared-ring sockets and the deadline heap, is described in
+[the network task](network-task.md). Still missing from the TCP:
+
 - ICMP: path MTU discovery and the RFC 5927 checks on ICMP errors.
-- Kernel ring sockets over shared memory, which map the TX and RX rings to the application.
-- UDP sockets.
-- A heap of connection deadlines in place of the linear scan in `stcp_timers`. The scan is cheap for tens of
-  connections and costs time in proportion to their number.
 - Undo of a spurious retransmission timeout (F-RTO, RFC 5682) and SYN cookies.
