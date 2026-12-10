@@ -587,8 +587,7 @@ int a733_gpu_render_reset_stopped(struct a733_gpu_render *r)
         pvr_job_sync_drop(&r->targets->completion);
         if (!drop_target(r, r->targets)) return 0;
     }
-    pvr_job_sync_finish_stopped(&r->syncs);
-    r->syncs.failed = 0;
+    if (!pvr_job_sync_finish_stopped(&r->syncs)) return 0;
     r->fence_wake = 0;
     r->phase = IDLE;
     return 1;
