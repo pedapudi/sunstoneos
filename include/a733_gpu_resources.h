@@ -69,7 +69,7 @@ struct a733_gpu_resource_manager {
     struct a733_gpu_resource_ops ops;
     void *context;
     atomic_uint busy;
-    uint64_t next_token, last_now, deadline;
+    uint64_t next_token, last_now, deadline, client_index_mask;
     struct a733_gpu_resource_client *clients;
     size_t client_count;
     struct a733_gpu_resource_lease leases[A733_GPU_RESOURCE_CLIENTS];

@@ -37,9 +37,10 @@ One manager owns the following resource inventory:
 | GPU local resources | One owner controls GPU clock/reset and CORE6 policy/PWCR; TOP5 uses the shared owner’s row |
 
 Trusted privileged clients declare their IDs and lease storage at provider
-construction. Lease tokens increase monotonically. The legacy constructor
-registers IDs 0 through 15 for existing standalone callers. Rail guards have
-separate records. Stable leases share matching resources. Parent-clock
+construction. Ordinary lease tokens increase monotonically. The legacy constructor
+registers IDs 0 through 15 for existing standalone callers. A declared
+client's token identifies its record, so a status check validates one record.
+Rail guards have separate records and tokens. Stable leases share matching resources. Parent-clock
 and bus-clock requests also reserve the oscillator. GPU-local ownership requires
 all resources and excludes a second GPU owner. LOCAL explicitly includes CORE6
 at `0x07066000`; an older admission granting only TOP5 is insufficient. The

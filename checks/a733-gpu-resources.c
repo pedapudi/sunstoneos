@@ -124,6 +124,7 @@ static void declared_clients(void)
         assert(acquire(clients[i].id,A733_GPU_RESOURCE_PCK,&tokens[i])==A733_GPU_RESOURCE_OK);
         struct a733_gpu_resource_lease observed=clients[i].lease;
         assert(a733_gpu_resources_status(&manager,clients[i].id,&observed)==A733_GPU_RESOURCE_OK);
+        assert(a733_gpu_resources_status(&manager,clients[(i+1)%20].id,&observed)==A733_GPU_RESOURCE_INVALID);
     }
     assert(a733_gpu_resources_change(&manager,16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_BUSY);
     struct a733_gpu_rail_guard guard={0};
@@ -134,7 +135,15 @@ static void declared_clients(void)
     for(unsigned i=0;i<20;++i)
         assert(a733_gpu_resources_release(&manager,clients[i].id,tokens[i],10000)==A733_GPU_RESOURCE_OK);
     assert(a733_gpu_resources_empty(&manager));
-    puts("PASS PCK declared sparse IDs, twenty live clients, separate rail guards and undeclared-ID refusal");
+    assert(acquire(16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_OK);
+    assert(a733_gpu_resources_release(&manager,16,tokens[0],10000)==A733_GPU_RESOURCE_INVALID);
+    assert(a733_gpu_resources_release(&manager,16,token,10000)==A733_GPU_RESOURCE_OK);
+    manager.next_token=UINT64_MAX;
+    calls=model.calls;
+    assert(acquire(16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_BUSY);
+    assert(a733_gpu_rail_guard_acquire(&manager,0,&guard)==A733_GPU_RESOURCE_BUSY);
+    assert(model.calls==calls && a733_gpu_resources_empty(&manager));
+    puts("PASS PCK declared sparse IDs, twenty live clients, exact token lookup, bridge isolation and overflow refusal");
 }
 int main(int argc, char **argv)
 {
