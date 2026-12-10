@@ -1,0 +1,54 @@
+# SSH server
+
+**Status: implemented.**
+
+The SSH engine (`network/ssh`) gives a shell, exec of built-in and application commands, and SFTP, with the hybrid key
+exchange `mlkem768x25519-sha256` offered first ([design](../designs/ssh.md)). The OS's SSH service (`apps/os/ssh.c`)
+runs it on the service core over the radio owner's network calls. An application starts it with `ss_ssh_serve` and
+runs its own commands in its own tasks through two rings per run (`include/sunstone_ssh.h`).
+
+**Software evidence:** host, against OpenSSH 10.2 (`checks/ssh.py`).
+
+**Board-qualified scope:** None. The `ssh-shell` image is board-tested on the Orange Pi Zero 3W over Wi-Fi, with the
+radio's serve stage (`--radio-stage-limit 8`) keeping the network up for 49 s of a 60 s session: OpenSSH logs in with
+`mlkem768x25519-sha256` and a per-run Ed25519 key; the shell, exec and its exit statuses, 1 MiB through `cat`, and the
+application's `relay` command all work. `relay` carries 8 MiB each way intact, returns the exit status its argument
+names, ends with 130 at Ctrl-C, and its run is given up when the connection drops mid-transfer. The host key comes
+from the CE TRNG, which is unqualified, so no production key may come from it ([radio status](radio.md)).
+
+## Capabilities
+
+| Capability | Status | Key figure | Evidence or design |
+| --- | --- | --- | --- |
+| Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key login, shell, exec of built-in commands (stage 2) | board-tested | exec with its TCP connection in at most 0.121 s | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
+| `mlkem768x25519-sha256`, the OpenSSH default, offered first (stage 3) | board-tested | negotiated by OpenSSH's default client | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
+| Application commands over channel rings, exit status and interrupt (stage 4) | board-tested | 8 MiB each way intact through `relay` in 3.56 s | [design](../designs/ssh.md#application-commands-run-on-the-applications-cores), [records](../evidence/ssh.jsonl) |
+| Transfer rate over the board's Wi-Fi | board-tested | about 15.6 Mbit/s each way, loss-limited (open work 1) | [records](../evidence/ssh.jsonl) |
+| SFTP and scp | host-tested | none on the board | [design](../designs/ssh.md#11-stages), open work 2 |
+| AES-256-GCM, `direct-tcpip` | open | none | open work 3 and 4 |
+
+## Open work
+
+1. Measure the rate on a link without loss. Host to board, this host's link loses about 2.8% of TCP segments in the
+   access point's bridge from its 6 GHz side to its 5 GHz side, which bounds TCP near 16 Mbit/s at the 5 ms round
+   trip; the SSH service works about 5% of the transfer time and otherwise waits for input. The measured rates are
+   correct for this host and access point. Volume and rate checks wait for the network's receive-loss work.
+2. Stage 5: SFTP through the SD owner, with the provisioned or stored host key and `authorized_keys` from the card;
+   needs a card-write approval.
+3. Stage 6: AES-256-GCM on the AES and PMULL instructions, and the real-time measurement during SFTP.
+4. Stage 7: `direct-tcpip` to the board's listening sockets, after application sockets exist.
+
+## Evidence
+
+Board results are records in `docs/evidence/ssh.jsonl`; add one with `tools/evidence.py add`.
+
+<!-- evidence-table:begin -->
+4 records in `docs/evidence/ssh.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+
+| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1796904850797253630-fc4d1d37` | 2026-12-10 | 3-1 | `b384354451b7` | returned | failed | run_total 71.856 s, host_checks_passed 9 checks, announce_wait 23 s |
+| `1796905281004011131-f1eb80bf` | 2026-12-10 | 3-1 | `5b59bd7980b5` | returned | passed | run_total 75.656 s, host_checks_passed 9 checks, announce_wait 23 s, exec_max 0.121 s, cat_1mib 1.581 s |
+| `1796908960926201247-bf556749` | 2026-12-10 | 3-1 | `afe7db2d4d91` | returned | passed | run_total 74.539 s, host_to_board_8mib 15.49 Mbit/s, board_to_host_8mib 15.64 Mbit/s, transfer_8mib 4.458 s |
+| `1796910268155817421-69b91919` | 2026-12-10 | 3-1 | `fd45ec0f7140` | returned | passed | run_total 70.98 s, host_checks_passed 13 checks, relay_8mib 3.558 s, relay_rate 18.86 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 22.1 s |
+<!-- evidence-table:end -->

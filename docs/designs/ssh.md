@@ -3,8 +3,8 @@
 Status: **the engine's transport, public-key authentication, shell, exec of built-in commands and SFTP are
 implemented and host-tested against OpenSSH 10.2 (`checks/ssh.py`), with the hybrid key exchange
 `mlkem768x25519-sha256` offered first. The board's SSH service, the network calls it makes
-and the radio's serve stage are implemented and build into the `ssh-shell` image; nothing has run on the board yet.** The [stages](#11-stages) say
-what remains.
+and the radio's serve stage are implemented; stages 2 to 4 are board-tested with the `ssh-shell` image over Wi-Fi
+([status](../status/ssh.md)).** The [stages](#11-stages) say what remains.
 
 The server gives three uses, in this order of delivery:
 
