@@ -75,7 +75,7 @@ def main():
     entry = symbol('board_identity_prepare')
     length = symbols['board_identity_prepare'][0][1]
     hooks = {symbol('board_session_snapshot'): 'snapshot', symbol('board_session_sealed'): 'sealed',
-             symbol('a733_smp_counter'): 'counter',
+             symbol('os_session_sealed_bytes'): 'sealed-bytes', symbol('a733_smp_counter'): 'counter',
              symbol('a733_board_session_valid'): 'valid', symbol('a733_cpu_coherence_publish'): 'publish'}
     if headset:
         hooks[symbol('os_headset_profile_valid')] = 'profile'
@@ -132,6 +132,8 @@ def main():
                     ret(SESSION)
                 elif kind == 'sealed':
                     ret(SEALED)
+                elif kind == 'sealed-bytes':
+                    ret(len(sealed))
                 elif kind == 'counter':
                     ret(1000)
                 elif kind == 'valid':
