@@ -281,14 +281,19 @@ static void notify_waiters(struct pvr_compute_queue *q)
 }
 void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
 {
-    atomic_store_explicit(&q->fast.locked, 0, memory_order_release);
+    /* Store-buffering pair with direct_wait_core, which stores lock_waiter or
+     * waiter and then loads locked: both sides are seq_cst, so at least one
+     * side sees the other. Release/acquire alone permits both to miss (an
+     * RCpc LDAPR may pass the earlier STLR); on armv8-a both compile to
+     * STLR/LDAR either way. */
+    atomic_store_explicit(&q->fast.locked, 0, memory_order_seq_cst);
 #ifdef SUNSTONE_A733_OS
     if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_acq_rel))
         xTaskNotifyGive(q->service->worker);
     unsigned waiting = 0;
     for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i)
-        waiting |= atomic_load_explicit(&q->fast.lock_waiter[i], memory_order_acquire) |
-            atomic_load_explicit(&q->fast.waiter[i], memory_order_acquire);
+        waiting |= atomic_load_explicit(&q->fast.lock_waiter[i], memory_order_seq_cst) |
+            atomic_load_explicit(&q->fast.waiter[i], memory_order_seq_cst);
     if (waiting) { taskENTER_CRITICAL(); notify_waiters(q); taskEXIT_CRITICAL(); }
     if (atomic_load_explicit(&q->lifecycle_waiting, memory_order_acquire))
         pvr_gpu_service_notify_clients(q->service);
@@ -319,11 +324,13 @@ unsigned pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
             atomic_store_explicit(&q->fast.irq_counter[s % PVR_COMPUTE_FAST_DEPTH], irq_counter, memory_order_relaxed);
 #endif
         }
-        atomic_store_explicit(&q->fast.completed, value, memory_order_release);
+        /* Store-buffering pair with direct_wait_core (store waiter, load
+         * completed): seq_cst on both sides, as in pvr_compute_fast_unlock. */
+        atomic_store_explicit(&q->fast.completed, value, memory_order_seq_cst);
     }
     unsigned mask = 0;
     for (unsigned i = 0; i < GPU_QUEUE_CLIENTS; ++i) {
-        unsigned target = atomic_load_explicit(&q->fast.waiter[i], memory_order_acquire);
+        unsigned target = atomic_load_explicit(&q->fast.waiter[i], memory_order_seq_cst);
         if (target && target <= value && atomic_compare_exchange_strong_explicit(
                 &q->fast.waiter[i], &target, 0, memory_order_acq_rel, memory_order_relaxed))
             mask |= 1u << i;
