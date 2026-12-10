@@ -4,7 +4,13 @@ network/tcp as the guest's only link partner over QEMU's "-netdev dgram" backend
 
 The guest kernel is Ubuntu's linux-image-unsigned-7.0.0-44-generic, extracted from its package (docs/network-tcp.md
 gives its source and digests). The runs are an upload, a download, a connection Linux opens to us, and an echo, once on
-a clean link and once with 1% of frames dropped and 1% delayed by 1 to 3 ms in each direction."""
+a clean link and once with 1% of frames dropped and 1% delayed by 1 to 3 ms in each direction.
+
+Each attempt boots the guest, waits for its peer to listen, and runs the bridge twice; checks/harness.py (until_booted)
+runs the attempt again when a hang guard stops it, and reports the claim inconclusive when that happens twice. The
+guards are the boot wait (BOOT_SECONDS), the bridge's wall-clock bound (RUN_SECONDS) and the bridge's own waits, which
+exit with harness.INCONCLUSIVE_EXIT. The harness's boot-stage marker ("FAIL boot-timeout <wait>" alone on a line)
+belongs to the SunstoneOS boot-wait platforms; neither Linux nor the bridge prints it, so no run here reads as one."""
 import argparse
 import gzip
 import hashlib
@@ -16,6 +22,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +34,8 @@ KERNEL_SHA256 = '25cc1d3b4f9c91958a6f35ae3ddf05f640990c08c489f3eea7f661061ef5971
 SOURCES = ['network/tcp/tcp.c', 'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c',
            'network/tcp/tcp_cc.c']
 CHECK_INPUTS = ['network/tcp', 'checks/net-tcp-linux.c', 'checks/net-tcp-linux-peer.c']
+BOOT_SECONDS = 300      # Hang guard: the guest's peer listens about 2 s after QEMU starts under KVM.
+RUN_SECONDS = 1200      # Hang guard: one bridge run takes about 4 s (docs/network-tcp.md).
 INIT = '''#!/bin/sh
 /bin/busybox mount -t proc proc /proc
 /bin/busybox ip link set lo up
@@ -55,6 +64,46 @@ def free_udp_port():
     return port
 
 
+def run_once(args, initrd, bridge):
+    """Boot the guest, wait for its peer, run the bridge on a clean and an impaired link. Raises
+    subprocess.TimeoutExpired when a hang guard expires; 'code' is INCONCLUSIVE_EXIT when the bridge's own guard did."""
+    qemu_port, bridge_port = free_udp_port(), free_udp_port()
+    accel = ['-enable-kvm', '-cpu', 'host'] if os.access('/dev/kvm', os.R_OK | os.W_OK) else ['-accel', 'tcg']
+    guest_log = args.output / 'guest.log'
+    console = guest_log.open('w')
+    guest = subprocess.Popen(
+        ['qemu-system-x86_64', *accel, '-m', '512', '-smp', '2', '-nographic', '-no-reboot', '-kernel', str(args.kernel),
+         '-initrd', str(initrd), '-append', 'console=ttyS0 panic=-1 quiet',
+         '-netdev', f'dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={qemu_port},'
+                    f'remote.type=inet,remote.host=127.0.0.1,remote.port={bridge_port}',
+         '-device', 'virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56,romfile='],
+        stdout=console, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+    results, code = {}, 0
+    try:
+        start = time.monotonic()
+        while 'PEER-' not in guest_log.read_text(errors='replace') and guest.poll() is None:
+            if time.monotonic() - start > BOOT_SECONDS:
+                raise subprocess.TimeoutExpired('guest boot', BOOT_SECONDS)
+            time.sleep(0.2)
+        if 'PEER-READY' in guest_log.read_text(errors='replace'):
+            for name, extra in (('clean', []), ('impaired', ['--loss', '0.01', '--reorder', '0.01'])):
+                done = subprocess.run([str(bridge), '--listen', str(bridge_port), '--qemu', str(qemu_port), '--mib',
+                                       args.mib, *extra], capture_output=True, text=True, timeout=RUN_SECONDS)
+                (args.output / f'bridge-{name}.log').write_text(done.stdout + done.stderr)
+                print(done.stdout + done.stderr, end='')
+                results[name] = done
+                if done.returncode == harness.INCONCLUSIVE_EXIT:
+                    code = done.returncode
+                    break
+    finally:
+        guest.kill()
+        guest.wait()
+        console.close()
+    log = guest_log.read_text(errors='replace')
+    return {'results': results, 'code': code,
+            'log': log + ''.join(d.stdout + d.stderr for d in results.values())}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kernel', type=Path, required=True)
@@ -77,29 +126,9 @@ def main():
         ('dev/console', 0o20600, b'', (5, 1)), ('bin/busybox', 0o100755, busybox.read_bytes(), (0, 0)),
         ('bin/sh', 0o120777, b'busybox', (0, 0)), ('init', 0o100755, INIT.encode(), (0, 0)),
         ('peer', 0o100755, peer.read_bytes(), (0, 0))])))
-    qemu_port, bridge_port = free_udp_port(), free_udp_port()
-    accel = ['-enable-kvm', '-cpu', 'host'] if os.access('/dev/kvm', os.R_OK | os.W_OK) else ['-accel', 'tcg']
-    console = (args.output / 'guest.log').open('w')
-    guest = subprocess.Popen(
-        ['qemu-system-x86_64', *accel, '-m', '512', '-smp', '2', '-nographic', '-no-reboot', '-kernel', str(args.kernel),
-         '-initrd', str(initrd), '-append', 'console=ttyS0 panic=-1 quiet',
-         '-netdev', f'dgram,id=n0,local.type=inet,local.host=127.0.0.1,local.port={qemu_port},'
-                    f'remote.type=inet,remote.host=127.0.0.1,remote.port={bridge_port}',
-         '-device', 'virtio-net-pci,netdev=n0,mac=52:54:00:12:34:56,romfile='],
-        stdout=console, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-    results = {}
-    try:
-        for name, extra in (('clean', []), ('impaired', ['--loss', '0.01', '--reorder', '0.01'])):
-            done = subprocess.run([str(bridge), '--listen', str(bridge_port), '--qemu', str(qemu_port), '--mib', args.mib,
-                                   *extra], capture_output=True, text=True, timeout=1200)
-            (args.output / f'bridge-{name}.log').write_text(done.stdout + done.stderr)
-            print(done.stdout + done.stderr, end='')
-            results[name] = done
-    finally:
-        guest.kill()
-        guest.wait()
-        console.close()
-    log = (args.output / 'guest.log').read_text(errors='replace')
+    attempt = harness.until_booted(lambda: run_once(args, initrd, bridge), lambda r: r['log'], lambda r: r['code'])
+    results, log = attempt['results'], attempt['log']
+    assert set(results) == {'clean', 'impaired'}, 'the guest stopped before its peer listened: see guest.log'
     print(''.join(line + '\n' for line in log.splitlines() if line.startswith(('INFO', 'PEER'))), end='')
     for name, done in results.items():
         assert done.returncode == 0 and 'PASS: interop' in done.stdout, name

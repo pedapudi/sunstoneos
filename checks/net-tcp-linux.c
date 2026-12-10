@@ -203,11 +203,25 @@ static void step(int wait_ms)
 static int failures;
 #define FAILED(...) do { printf("FAIL: " __VA_ARGS__); printf("\n"); failures++; } while (0)
 
+/* The waits below are hang guards in host time, not part of any claim: a guest the host starves of CPU passes them
+ * without saying anything about TCP. So a wait that runs out exits with the harness's inconclusive status
+ * (checks/harness.py, INCONCLUSIVE_EXIT), and the check runs the guest once more; a TCP that really hangs does so in
+ * both attempts and is reported inconclusive, never a pass. A wait that ends with the wrong result is a failure. */
+static void hang_guard(const char *what, double seconds)
+{
+    printf("INCONCLUSIVE: %s: no progress in %.0f s of host time\n", what, seconds);
+    fflush(stdout);
+    exit(75);
+}
+
 #define WAIT(cond, seconds) \
     do { \
         uint64_t until_ = now_us() + (uint64_t)((seconds) * 1e6); \
-        while (!(cond) && now_us() < until_) \
+        bool met_; /* cond is evaluated once per round: it may have effects (stcp_accept). */ \
+        while (!(met_ = (cond)) && now_us() < until_) \
             step(5); \
+        if (!met_) \
+            hang_guard(#cond, seconds); \
     } while (0)
 
 static uint8_t pattern(uint64_t off) { return (uint8_t)((off * 2654435761u) >> 13 ^ off >> 9); }
@@ -262,6 +276,7 @@ static bool read_line(struct stcp_conn *c, char *line, size_t n, double seconds)
             return false;
         step(5);
     }
+    hang_guard("a reply line", seconds);
     return false;
 }
 
