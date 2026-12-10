@@ -1,0 +1,304 @@
+/* Drive the registered Mesa API and native worker. The firmware model walks
+ * published MIPS translations and applies each UFO in the kicked CCCBs. */
+#define exercise exercise_replay
+#define xTaskGetSchedulerState replay_scheduler_state
+#define pvr_ccb_submit_noreply model_submit
+#include "gpu-render-objects.c"
+#undef pvr_ccb_submit_noreply
+#undef xTaskGetSchedulerState
+#undef exercise
+#include "a733_gpu_vulkan.h"
+#include "pvr_render_target.h"
+#include "sunstone_deadline.h"
+#include "sunstone_gpu_vulkan.h"
+#include <stdlib.h>
+
+struct streams {
+    uint32_t geom_flags, pr_flags, frag_flags;
+    unsigned char geom[40], pr[384], frag[384];
+};
+static const struct streams *input;
+static TaskHandle_t current_task;
+static uint64_t ticket_seq;
+static int ticket_pending;
+static uint32_t pair_count, frame_context[4], frame_hwrt[4];
+static uint64_t geom_word[4];
+static unsigned hold_second_tail, interrupt_at_admission;
+
+BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
+uint16_t os_large_gpu_asid(void) { return 3; }
+int os_gpu_vulkan_admit(void) { return SS_GPU_VK_OK; }
+uint64_t os_gpu_vulkan_deadline(void) { return 50000; }
+uint64_t sunstone_deadline_now_us(void) { return service.last_now; }
+
+/* Only one registered caller owns a request snapshot in this device API. */
+static struct umem_buf snapshot_allocation;
+void *malloc(size_t bytes)
+{
+    const struct umem_request req = {.bytes = bytes, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW};
+    if (!bytes || snapshot_allocation.cell || umem_alloc(&ledger, &req, &snapshot_allocation) != UMEM_OK)
+        return NULL;
+    return (void *)(uintptr_t)snapshot_allocation.base;
+}
+void free(void *p)
+{
+    if (!p) return;
+    if (p != (void *)(uintptr_t)snapshot_allocation.base || umem_free(&ledger, &snapshot_allocation) != UMEM_OK)
+        fail_line = __LINE__;
+    snapshot_allocation = (struct umem_buf){0};
+}
+
+int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s, uint64_t epoch,
+        const struct pvr_gpu_service_request *req, TickType_t wait, uint64_t *ticket)
+{
+    if (s != &service || epoch != s->epoch || !req || req->operation != PVR_GPU_SERVICE_RENDER_REPLAY ||
+        wait || ticket_pending || !a733_vk_staged()) return 0;
+    const struct pvr_gpu_service_message msg = {.request = *req};
+    if (!a733_gpu_render_begin(&renderer, &msg)) return 0;
+    if (interrupt_at_admission) {
+        interrupt_at_admission = 0;
+        if (pending_count != 1 || !service_pending() || pending_count) return 0;
+    }
+    ticket_pending = 1;
+    *ticket = ++ticket_seq;
+    return 1;
+}
+int pvr_gpu_service_collect(struct pvr_gpu_service *s, uint64_t ticket, struct pvr_gpu_service_reply *r, TickType_t wait)
+{
+    if (s != &service || !ticket_pending || ticket != ticket_seq || wait) return 0;
+    ticket_pending = 0;
+    *r = (struct pvr_gpu_service_reply){.result = PVR_GPU_SERVICE_OK};
+    return 1;
+}
+uint64_t pvr_gpu_service_event_sequence(struct pvr_gpu_service *s) { return s->last_now; }
+int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t seq, uint64_t deadline)
+{
+    if (s != &service || seq > s->last_now || s->last_now >= deadline) return SUNSTONE_DEADLINE_EXPIRED;
+    if (!a733_gpu_render_active(&renderer)) { s->last_now = deadline; return SUNSTONE_DEADLINE_EXPIRED; }
+    return a733_gpu_render_poll(&renderer) < 0 ? SUNSTONE_DEADLINE_ERROR : SUNSTONE_DEADLINE_NOTIFIED;
+}
+
+enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q, const void *cmd, uint64_t now, uint64_t deadline)
+{
+    const unsigned char *kick = cmd;
+    if (pvr_get32(kick) == (PVR_CCB_MAGIC | 117)) {
+        const unsigned char *ctx = lookup(pvr_get32(kick + 8));
+        CHECK_FW(ctx && pair_count < 4);
+        const unsigned char *ctrl = lookup(pvr_get32(ctx)), *ring = lookup(pvr_get32(ctx + 4));
+        CHECK_FW(ctrl && ring);
+        uint32_t pos = pvr_get32(ctrl + 4), end = pvr_get32(kick + 12), mask = pvr_get32(kick + 16);
+        unsigned found = 0;
+        while (pos != end) {
+            CHECK_FW(pos + PVR_CCCB_HEADER_BYTES <= mask + 1);
+            uint32_t type = pvr_get32(ring + pos), bytes = pvr_get32(ring + pos + 4);
+            CHECK_FW(bytes <= mask && pos + PVR_CCCB_HEADER_BYTES + bytes <= mask + 1);
+            if (type == (PVR_CCB_MAGIC | PVR_CCCB_TASK | 201)) {
+                const unsigned char *geom = ring + pos + PVR_CCCB_HEADER_BYTES;
+                CHECK_FW(!found && bytes == PVR_JOB_GEOMETRY_BYTES);
+                frame_context[pair_count] = pvr_get32(ctx + 140);
+                frame_hwrt[pair_count] = pvr_get32(geom + 4);
+                geom_word[pair_count] = pvr_get64(geom + 16);
+                found = 1;
+            }
+            pos = (pos + PVR_CCCB_HEADER_BYTES + bytes) & mask;
+        }
+        CHECK_FW(found);
+        ++pair_count;
+    }
+    if (hold_second_tail && pair_count == 2 && pvr_get32(kick) == (PVR_CCB_MAGIC | 101)) {
+        CHECK_FW(!pending_count);
+        memcpy(pending[pending_count++], kick+8, 32);
+        hold_second_tail = 0;
+        return PVR_CCB_OK;
+    }
+    return model_submit(q, cmd, now, deadline);
+}
+
+static struct ss_gpu_vk_reply reply;
+static int call(struct ss_gpu_vk_request req) { return ss_gpu_vk_call(&req, &reply); }
+static uint64_t space_id;
+static int operation(enum ss_gpu_vk_op op, uint64_t id)
+{
+    return call((struct ss_gpu_vk_request){.op = op, .space = space_id, .id = id});
+}
+static int value(uint64_t id, uint64_t expected)
+{
+    return operation(SS_GPU_VK_SYNC_VALUE, id) == SS_GPU_VK_OK && reply.value == expected;
+}
+static struct ss_gpu_vk_request render(uint64_t target, struct streams *s)
+{
+    return (struct ss_gpu_vk_request){.op = SS_GPU_VK_RENDER, .space = space_id, .id = target,
+        .render = {.geom = {s->geom,sizeof(s->geom),s->geom_flags}, .partial = {s->pr,sizeof(s->pr),s->pr_flags},
+                   .fragment = {s->frag,sizeof(s->frag),s->frag_flags}}};
+}
+static int prepare(void)
+{
+    const struct umem_range ram = {0x50000000, 32 << 20};
+    const struct umem_hooks hooks = {.maintain = maintain, .convert_chunk = convert};
+    CHECK(umem_init(&ledger, &hooks, cells, sizeof(cells)/umem_cell_bytes(), policy, ram.offset, sizeof(policy),
+                    &ram, 1) == UMEM_OK);
+    for (unsigned i = 0; i < 4; ++i) table_pages[i] = (uintptr_t)cpu_table + PAGE * i;
+    table = (struct pvr_mips_buffer){{cpu_table, sizeof(cpu_table)}, table_pages, 4};
+    firmware.prepared = 1;
+    firmware.config.compute_queue = &queue;
+    firmware.memory.firmware[2] = table;
+    CHECK(a733_gpu_render_prepare(&renderer, &firmware, &service, &queue, 1, &ledger));
+    service.phase = PVR_GPU_SERVICE_READY;
+    atomic_store(&service.published_epoch, 1);
+    service.epoch = service.queue.epoch = 1;
+    service.queue.phase = PVR_CCB_ACTIVE;
+    service.queue.ops.kick = kick_model;
+    service.queue.ops.barrier = release_barrier;
+    service.clients[0].task = (TaskHandle_t)1;
+    return 0;
+}
+
+unsigned exercise(const struct streams *raw)
+{
+    input = raw;
+    unsigned rc = prepare();
+    if (rc) return rc;
+    CHECK(operation(SS_GPU_VK_QUERY, 0) == SS_GPU_VK_REFUSED);
+    current_task = service.clients[0].task;
+    CHECK(operation(SS_GPU_VK_QUERY, 0) == SS_GPU_VK_OK && reply.id == PVR_FW_A733_BVNC);
+    uint64_t initial = ledger.free_bytes + ledger.meta_bytes;
+    CHECK(operation(SS_GPU_VK_SPACE_CREATE, 0) == SS_GPU_VK_OK && (space_id = reply.id));
+
+    const uint64_t va = UINT64_C(0x8000000000), pm = va + UMEM_CHUNK, pds = UINT64_C(0xda00000000);
+    const uint64_t addresses[] = {va, pm, pds};
+    struct umem_buf bo[3] = {0};
+    uint64_t private_id = 0;
+    struct ss_gpu_vk_request maps[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const struct umem_request rq = {.bytes = UMEM_CHUNK, .align = UMEM_CHUNK, .owner = os_large_gpu_asid(),
+            .policy = UMEM_NC, .access = SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ |
+                SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED};
+        if (i == 1) {
+            CHECK(call((struct ss_gpu_vk_request){.op=SS_GPU_VK_PM_BO_CREATE,.space=space_id,
+                       .map.bytes=UMEM_CHUNK}) == SS_GPU_VK_OK && (private_id = reply.id));
+        } else {
+            CHECK(umem_alloc(&ledger, &rq, bo+i) == UMEM_OK && umem_prepare_step(&ledger, bo+i, UMEM_CHUNK) == 1);
+        }
+        maps[i] = (struct ss_gpu_vk_request){.op = SS_GPU_VK_MAP, .space = space_id,
+            .map = {.block = i == 1 ? private_id : bo[i].base, .bytes = UMEM_CHUNK, .va = addresses[i],
+                    .flags = SS_GPU_VK_BYPASS_CACHE | (i == 1 ? SS_GPU_VK_PM_PROTECT : 0)}};
+        CHECK(call(maps[i]) == SS_GPU_VK_OK && (i == 1 || umem_device_maps(&ledger, bo+i) == 1));
+        maps[i].op = SS_GPU_VK_UNMAP;
+    }
+    struct ss_gpu_vk_request target = {.op = SS_GPU_VK_TARGET_CREATE, .space = space_id};
+    const uint32_t pages[] = {32, 512};
+    for (unsigned i = 0; i < 2; ++i) {
+        const struct ss_gpu_vk_request q = {.op = SS_GPU_VK_LIST_CREATE, .space = space_id,
+            .list = {.va = pm + i*PAGE, .initial = pages[i], .maximum = pages[i]}};
+        CHECK(call(q) == SS_GPU_VK_OK && (target.target.lists[i] = reply.id));
+    }
+    CHECK(call(maps[1]) == SS_GPU_VK_REFUSED);
+    struct ss_gpu_vk_target *t = &target.target;
+    struct pvr_render_requirements z;
+    CHECK(pvr_render_target_sizes(64, 64, pages[0]+pages[1], &z));
+    t->priority = 1;
+    pvr_put32(t->hwrt+8,z.bytes[PVR_RENDER_TPC]);
+    pvr_put32(t->hwrt+88,64); pvr_put32(t->hwrt+92,64);
+    pvr_put32(t->hwrt+96,1); pvr_put32(t->hwrt+100,1); pvr_put32(t->hwrt+128,z.region_headers);
+    const unsigned offsets[] = {16, 0, 32, 56, 48, 72};
+    uint64_t targets[2], local_lists[2] = {t->lists[0],0};
+    for (unsigned i = 0; i < 2; ++i) {
+        /* Each framebuffer owns its dataset and local list. Both share the
+         * same device-wide global list. */
+        if (i) {
+            const struct ss_gpu_vk_request list = {.op=SS_GPU_VK_LIST_CREATE,.space=space_id,
+                .list={.va=pm+2*PAGE,.initial=pages[0],.maximum=pages[0]}};
+            CHECK(call(list) == SS_GPU_VK_OK && (local_lists[i] = reply.id));
+        }
+        t->lists[0] = local_lists[i];
+        const uint64_t context = va+i*32*PAGE;
+        t->callstack = context;
+        t->switch_regs[0] = context + PAGE; t->switch_regs[2] = context + 2*PAGE;
+        for (unsigned j = 0; j < PVR_RENDER_REGIONS; ++j) {
+            uint64_t base = j == PVR_RENDER_MLIST0 || j == PVR_RENDER_MLIST1 ? pm : va;
+            pvr_put64(t->hwrt + offsets[j], base + (8+32*i+j)*PAGE);
+        }
+        CHECK(call(target) == SS_GPU_VK_OK && (targets[i] = reply.id));
+    }
+    CHECK(targets[0] != targets[1]);
+    CHECK(operation(SS_GPU_VK_LIST_DROP, t->lists[1]) == SS_GPU_VK_REFUSED);
+    CHECK(call(maps[2]) == SS_GPU_VK_REFUSED);
+
+    uint64_t ready, moved, done, timeline;
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (ready = reply.id));
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (moved = reply.id));
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (done = reply.id));
+    const uint64_t base = UINT64_C(1)<<40;
+    CHECK(call((struct ss_gpu_vk_request){.op = SS_GPU_VK_SYNC_CREATE, .space = space_id,
+               .sync = {.timeline = 1, .value = base}}) == SS_GPU_VK_OK && (timeline = reply.id));
+
+    /* Enqueue A while its input has no producer. The owner can move A's
+     * dependency and queue its producer on B, a different Mesa render context. */
+    struct streams copied = *input;
+    struct ss_gpu_vk_request a = render(targets[0], &copied);
+    a.render.geom_wait = ready; a.render.frag_signal = done;
+    CHECK(call(a) == SS_GPU_VK_OK && !a733_gpu_render_poll(&renderer) && !pair_count);
+    memset(copied.geom, 0xff, sizeof(copied.geom));
+    const struct ss_gpu_vk_point joined = {done, 0}, point = {timeline, base+1};
+    CHECK(call((struct ss_gpu_vk_request){.op = SS_GPU_VK_SYNC_JOIN,.id = timeline,.space = space_id,
+               .sync = {.value = point.value, .points = &joined, .count = 1}}) == SS_GPU_VK_OK);
+    CHECK(call((struct ss_gpu_vk_request){.op = SS_GPU_VK_SYNC_MOVE,.id = moved,.space = space_id,
+               .sync = {.source = ready}}) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, ready) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_VALUE, ready) == SS_GPU_VK_REFUSED);
+    CHECK(value(timeline, base) && !pair_count);
+    struct streams producer = *input;
+    struct ss_gpu_vk_request b = render(targets[1], &producer);
+    b.render.frag_signal = moved;
+    CHECK(call(b) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, moved) == SS_GPU_VK_OK);
+    hold_second_tail = 1;
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && pair_count == 1);
+    CHECK(!a733_gpu_render_poll(&renderer) && pair_count == 2 && pending_count == 1);
+    CHECK(a733_gpu_render_completed(&renderer) == 1 && !hold_second_tail);
+    /* The modeled interrupt writes the external word after the next wait is
+     * admitted but before its service predicate runs. Its reply must already
+     * include the completed job in the receipt. */
+    interrupt_at_admission = 1;
+    const struct ss_gpu_vk_request binary = {.op=SS_GPU_VK_SYNC_WAIT,.space=space_id,.sync={.points=&joined,.count=1}};
+    CHECK(ss_gpu_vk_wait(&binary,UINT64_MAX) == SS_GPU_VK_OK && !interrupt_at_admission);
+    CHECK(a733_gpu_render_completed(&renderer) == 2 && operation(SS_GPU_VK_SYNC_DROP, done) == SS_GPU_VK_OK);
+    const struct ss_gpu_vk_request wait = {.op=SS_GPU_VK_SYNC_WAIT,.space=space_id,.sync={.points=&point,.count=1}};
+    CHECK(ss_gpu_vk_wait(&wait, UINT64_MAX) == SS_GPU_VK_OK);
+    CHECK(value(timeline, base+1) && a733_gpu_render_completed(&renderer) == 2 && pair_count == 2);
+    CHECK(frame_context[0] == targets[1] && frame_context[1] == targets[0] && waits_seen == 1);
+    CHECK(geom_word[0] == pvr_get64(input->geom+8) && geom_word[1] == geom_word[0]);
+    /* Reuse A's second HWRT and retire on the partial-render timeline. */
+    struct ss_gpu_vk_request third = render(targets[0], &producer);
+    third.render.fragment = (struct ss_gpu_vk_stream){0};
+    CHECK(call(third) == SS_GPU_VK_REFUSED); /* A finished slot 0 */
+    third.render.data_index = 1;
+    CHECK(call(third) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_TARGET_DROP, targets[0]) == SS_GPU_VK_REFUSED);
+    CHECK(a733_gpu_render_poll(&renderer) == 1);
+    CHECK(pair_count == 3 && frame_context[2] == targets[0] && frame_hwrt[2] == frame_hwrt[1]+384);
+    CHECK(a733_gpu_render_completed(&renderer) == 3 && !pending_count && !fail_line);
+    /* Finishing the geometry-only work uses the same data slot. */
+    struct ss_gpu_vk_request fourth = render(targets[0], &producer);
+    CHECK(call(fourth) == SS_GPU_VK_REFUSED); /* A is still filling slot 1 */
+    fourth.render.data_index = 1;
+    CHECK(call(fourth) == SS_GPU_VK_OK && a733_gpu_render_poll(&renderer) == 1);
+    CHECK(pair_count == 4 && frame_hwrt[3] == frame_hwrt[2] && a733_gpu_render_completed(&renderer) == 4);
+    CHECK(operation(SS_GPU_VK_TARGET_DROP, targets[0]) == SS_GPU_VK_OK);
+    CHECK(call(third) == SS_GPU_VK_REFUSED);
+    CHECK(operation(SS_GPU_VK_TARGET_DROP, targets[1]) == SS_GPU_VK_OK);
+    for (unsigned i = 0; i < 2; ++i) CHECK(operation(SS_GPU_VK_LIST_DROP, local_lists[i]) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_LIST_DROP, t->lists[1]) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, timeline) == SS_GPU_VK_OK);
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(call(maps[i]) == SS_GPU_VK_OK);
+        if (i == 1) CHECK(operation(SS_GPU_VK_PM_BO_DROP, private_id) == SS_GPU_VK_OK);
+        else CHECK(!umem_device_maps(&ledger, bo+i) && umem_free(&ledger, bo+i) == UMEM_OK);
+    }
+    CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_OK && !a733_vk_objects_live());
+    CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_REFUSED);
+    CHECK(!renderer.syncs.blocks && !renderer.heap.objects && !snapshot_allocation.cell && !fail_line);
+    CHECK(ledger.free_bytes + ledger.meta_bytes == initial);
+    return 0;
+}
