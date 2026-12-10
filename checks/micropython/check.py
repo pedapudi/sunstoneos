@@ -43,6 +43,14 @@ print('pass')
     r = subprocess.run([vm], cwd=root, input=raw, stdout=subprocess.PIPE, check=True, timeout=10)
     assert b"MPY: soft reboot\r\nraw REPL;" in r.stdout and b"False" in r.stdout, r.stdout
 
+    (directory / "catch.py").write_text(
+        "try:\n print('ready')\n while True: pass\nexcept KeyboardInterrupt:\n print('caught')\nprint('alive')\n")
+    with subprocess.Popen([vm, "catch.py"], cwd=root, stdout=subprocess.PIPE) as child:
+        assert child.stdout.readline().strip() == b"ready"
+        os.kill(child.pid, signal.SIGINT)
+        assert child.communicate(timeout=10)[0].split() == [b"caught", b"alive"]
+        assert child.returncode == 0
+
     for sig, script in [(signal.SIGINT, "while True: pass"),
                         (signal.SIGTERM, "while True:\n try:\n  while True: pass\n except: pass")]:
         (directory / "loop.py").write_text("print('ready')\n" + script + "\n")
