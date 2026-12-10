@@ -28,17 +28,18 @@ Every OS image links the radio station, and it starts in a session that grants t
 
 ## The local-network download rate is the access point's forwarding limit
 
-When the sending host and the board are associated with the same access point, the host on 6 GHz and the board on 5 GHz channel 149, a TCP download from the host to the board runs at 15 to 23 Mbit/s. The access point drops 1.5 to 2.8% of the host's segments between its two radios, before it sends them to the board. A loss-based TCP sender at that loss rate and a 5 ms round trip is limited to about 20 Mbit/s (the Mathis bound, 1.22 × MSS / (RTT × √p)). The same loss appears on the SSH serve stage. The board receives every frame the access point sends.
+When the sending host and board join the same access point on its 6 GHz and
+5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
+access point loses 1.5 to 2.8% of segments between the two radios. A separate
+access point for the board raises throughput to 201 Mbit/s with zero
+retransmitted segments. The sending host stays on its access point.
+[Radio evidence](../evidence/radio.jsonl)
 
-The evidence, from the measurement peer on the host (`tools/lan_peer.py`) and the board's records:
-
-- **The access point the board joins separates the rates.** In the one fast run (entry 1796888342565645055-e2517f77) the board joined a second access point on the same channel, at −39 dBm, and the download ran at 201 Mbit/s with none of 106,973 segments retransmitted. In every slow run the board joined the host's own access point at −30 to −31 dBm. Entry 1796899519993420512-320df89d ran the fast run's image on the host's access point and reached 20 Mbit/s, so the image does not separate the rates. The host stayed associated with its access point throughout.
-- **The board's receive is clean.** In the slow runs the board received VHT MCS 9 at 80 MHz with no 802.11 retries, and its receive path counted no dropped frame. In entry 1796908719435676428-18f6babb its reorder buffer held no frame, so the access point's 802.11 sequence numbers had no gap. The board's TCP saw 7 to 11% of segments arrive after a gap, and the host's retransmissions filled those gaps; at most 10 segments a run arrived twice.
-- **The loss does not depend on the flight size or on pacing.** In entry 1796908719435676428-18f6babb the host's congestion window was 7 segments at the median and 43 at most, and the board's advertised window, its full 2 MiB receive ring, never limited the host. About 2% of segments were lost whether 0 to 4 or 40 to 44 segments were in flight; the first loss came in the host's initial 10-segment window. With the host's TCP paced by Linux (entry 1796908939602041380-0c0ea090) the loss was 1.5% and the rate 17 Mbit/s.
-- **The access point drops before it packs frames for the board, and the drop depends on the offered rate.** In entry 1796909264985528854-cb41312c the host sent sequence-numbered 1,500-byte UDP datagrams to the board's driver-level receive measurement (`include/aic8800_ceiling.h`), one at a time. At 20 Mbit/s none of 2,500 was lost. At 100 Mbit/s 5.2% were lost, with no gap in the 802.11 sequence numbers; most lost datagrams lay between two complete A-MSDUs (several datagrams packed into one 802.11 frame) of four datagrams each.
-- **Traffic from the internet through the same access point is not affected.** A 90,000,000-byte HTTP download from a public host (entry 1796905477842725053-3c76e330) ran at 240 Mbit/s with 24 of 62,201 segments arriving after a gap. That traffic is packed two datagrams to an A-MSDU, as the local traffic is.
-
-The board's A-MSDU receive matches the vendor's (`rwnx_rx.c` `rwnx_rxdataind_aicwf` and `rwnx_rxdata_process_amsdu`). Both take the A-MSDU bit from the QoS control field and split one buffer into subframes. Each subframe is a destination, a source, a length and an RFC 1042 header, padded to four bytes except the last, which ends at the frame's end (IEEE 802.11-2020 9.3.2.2.2). `drivers/net/aic8800_data.c` checks every subframe before it delivers any and delivers them all. It drops a malformed A-MSDU whole and counts the drop; that count was 0 in every run. `drivers/net/aic8800_netdev.c` and `network/reorder.c` keep every subframe of an MPDU under its one sequence number. The station advertises a 7,935-byte HT A-MSDU and an 11,454-byte VHT MPDU, as the vendor does, and its reorder store holds 11,454 bytes per MPDU.
+The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
+Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
+as the offered rate rises. The board's receive path reports no dropped frames
+or failed aggregate parsing. A public HTTP download through the same access
+point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 
 ## Open work
 
@@ -56,7 +57,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-23 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+29 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -80,7 +81,13 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796747141052374431-c4c9e84d` | 2026-12-08 | 3-1 | `20ab705efeed` | returned | failed | run_total 25.347 s |
 | `1796747268403234937-2074617f` | 2026-12-08 | 3-1 | `17611547593e` | returned | failed | run_total 34.524 s |
 | `1796886247402774358-bb878b7e` | 2026-12-09 | 3-1 | `8a411e916794` | returned | passed | run_total 37.322 s, body_bytes 9e+07 B, throughput 117.7 Mbit/s, tcp_duplicate_segments 4, reorder_copies_dropped 0 |
+| `1796888342565645055-e2517f77` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 57.252 s, throughput 201 Mbit/s, segments 106973, retransmitted_segments 0 |
 | `1796889884602105660-0be27cca` | 2026-12-10 | 3-1 | `9c0fe39ed981` | returned | passed | run_total 20.06 s, hci_version 13, lmp_version 13, manufacturer 2875 raw, acl_mtu 1021 bytes, acl_packets 9, sco_mtu 255 bytes, sco_packets 4, le_supported 1, address_present 1, open_to_ready_us 38318 us, firmware_seen_us 1.15389e+07 us, unsolicited 0, pm2_function 15 raw, normal_return 1 |
 | `1796890370817918806-f8e67c4c` | 2026-12-10 | 3-1 | `fa72163e9fc2` | returned | passed | run_total 41.09 s, inquiry_reports 0, inquiry_distinct 0, le_reports 61, le_distinct 16, le_rssi_below_minus80 2, le_rssi_minus80_to_minus71 9, le_rssi_minus70_to_minus51 3, le_rssi_minus50_to_minus31 2, overflow 0, launch_s 25.48 s, normal_return 1 |
+| `1796899519993420512-320df89d` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 56.894 s, throughput 20 Mbit/s |
 | `1796904924722117037-595a496e` | 2026-12-10 | 3-3 | `21111039a787` | returned | passed | run_total 31.175 s, launch_s 15.77 s, connect_ms 67.1 ms, find_ms 119.9 ms, read_ms 100.3 ms, close_ms 48.6 ms, interval_ms 50 ms, latency 0, supervision_ms 3000 ms, value_match 1, disconnect_reason 22, frames_in 4, frames_out 4, frames_dropped 0, att_served 2, target_reports 10, le_reports 108, le_distinct 20, le_adv_ind 92, le_adv_nonconn_ind 16, le_multi_type_responders 0, normal_return 1 |
+| `1796905477842725053-3c76e330` | 2026-12-10 | 3-1 | `dec67ee30508` | returned | passed | run_total 34.969 s, throughput 240 Mbit/s, bytes_received 9e+07 B, segments 62201, segments_after_gap 24 |
+| `1796908719435676428-18f6babb` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 56.579 s, reordered_wifi_frames 0, receive_window 2 MiB, median_congestion_window 7 segments, max_congestion_window 43 segments |
+| `1796908939602041380-0c0ea090` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 59.027 s, segment_loss 1.5 %, throughput 17 Mbit/s |
+| `1796909264985528854-cb41312c` | 2026-12-10 | 3-1 | `e0e337060011` | returned | passed | run_total 42.205 s, low_offer_rate 20 Mbit/s, low_offer_datagrams 2500, low_offer_loss 0 %, high_offer_rate 100 Mbit/s, high_offer_loss 5.2 %, datagram_bytes 1500 B |
 <!-- evidence-table:end -->
