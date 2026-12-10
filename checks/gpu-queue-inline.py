@@ -74,19 +74,18 @@ def records():
 
 
 def queue_calls():
-    """Both queue paths take the slot encoders through the ABI."""
-    for path, calls in (('drivers/gpu/pvr_compute_queue.c', ('pvr_compute_job_grid_pds_abi(page,p.abi',
-                                                             'pvr_compute_job_grid_pds_abi(slot,p.abi',
-                                                             'pvr_compute_job_grid_pds_abi(page,q->abi',
-                                                             'pvr_compute_job_grid_inline(page,q->lease,job)',
-                                                             'pvr_compute_job_pds_data_units(q->abi)')),
-                        ('drivers/gpu/pvr_compute_fast.c', ('pvr_compute_queue_stage_slot(',))):
-        text = (ROOT / path).read_text()
-        for call in calls:
-            if text.count(call) != 1:
-                raise SystemExit(f'FAIL {path} does not call {call} once')
-        if 'pvr_compute_job_grid_pds(' in text or 'pvr_compute_job_grid_cdm(' in text:
-            raise SystemExit(f'FAIL {path} calls an encoder that ignores the ABI')
+    """The unified compute queue takes all slot encoders through the ABI."""
+    path = 'drivers/gpu/pvr_compute_queue.c'
+    text = (ROOT / path).read_text()
+    for call in ('pvr_compute_job_grid_pds_abi(page,p.abi',
+                 'pvr_compute_job_grid_pds_abi(slot,p.abi',
+                 'pvr_compute_job_grid_pds_abi(page,q->abi',
+                 'pvr_compute_job_grid_inline(page,q->lease,job)',
+                 'pvr_compute_job_pds_data_units(q->abi)'):
+        if text.count(call) != 1:
+            raise SystemExit(f'FAIL {path} does not call {call} once')
+    if 'pvr_compute_job_grid_pds(' in text or 'pvr_compute_job_grid_cdm(' in text:
+        raise SystemExit(f'FAIL {path} calls an encoder that ignores the ABI')
 
 
 def build(output, sources):

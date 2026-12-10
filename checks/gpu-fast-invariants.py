@@ -20,7 +20,6 @@ def run_host_invariants(output):
     binary = output / 'gpu-fast-invariants'
     sources = [
         ROOT / 'checks/gpu-fast-invariants.c',
-        ROOT / 'drivers/gpu/pvr_compute_fast.c',
         ROOT / 'drivers/gpu/pvr_compute_queue.c',
         ROOT / 'drivers/gpu/pvr_compute_job.c',
         ROOT / 'drivers/gpu/pvr_cccb.c',

@@ -102,8 +102,6 @@ struct pvr_compute_queue {
     uint64_t job_us, deadline, kicked;
     atomic_uint_fast64_t not_after;
     unsigned char command[96], update[8];
-    uint64_t binding0;            /* last PDS binding-0 address */
-    uint32_t groups[3];           /* last PDS group counts */
     struct gpu_queue_job job;     /* the worker's copy */
     /* Shared with the client. */
     atomic_uint slot_state, lost, wake;
@@ -141,10 +139,6 @@ static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, 
     }
     return GPU_QUEUE_NO_DETAIL;
 }
-int pvr_compute_queue_maintain(const struct pvr_compute_queue *, const struct gpu_queue_job *, int output);
-int pvr_compute_queue_stage_slot(const struct pvr_compute_queue *, unsigned char *page, uint64_t gpu,
-    uint64_t *last_binding0, uint32_t last_groups[3], const struct gpu_queue_job *,
-    int full_pds_rebuild, int skip_payload_cache);
 int pvr_compute_queue_clients_idle(struct pvr_compute_queue *);
 int pvr_compute_queue_client_register(struct pvr_compute_queue *, TaskHandle_t);
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *);
