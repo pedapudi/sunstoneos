@@ -95,7 +95,7 @@ struct ssh_cmd {
     size_t input_bytes, output_bytes;
     uint64_t state[4];
     uint64_t wake_us, period_us, next_us;
-    bool started, finished, admitted;
+    bool started, finished, admitted, handles_interrupt;
     int status;
 };
 

@@ -166,6 +166,13 @@ bool ssh_cmd_input_ended(const struct ssh_cmd *cmd)
     return cmd->input ? ssh_pipe_eof(cmd->input) : cmd->chan->eof_in && !cmd->chan->in_len;
 }
 bool ssh_cmd_interrupted(const struct ssh_cmd *cmd) { return cmd->chan->interrupted; }
+bool ssh_cmd_take_interrupt(struct ssh_cmd *cmd)
+{
+    cmd->handles_interrupt = true;
+    bool pending = cmd->chan->interrupted;
+    cmd->chan->interrupted = false;
+    return pending;
+}
 int ssh_cmd_argc(const struct ssh_cmd *cmd) { return cmd->argc; }
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i) { return i >= 0 && i < cmd->argc ? cmd->argv[i] : NULL; }
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd) { return cmd->def->ctx; }

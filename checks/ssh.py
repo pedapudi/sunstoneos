@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import struct
 import os
+import select
 from pathlib import Path
 import shutil
 import socket
@@ -160,6 +161,28 @@ def pipelines(owner, root):
           and b'no-such: unknown command' in r.stderr, repr(r))
     r = command('cd folder | cat')
     check('cd requires one command', r.returncode == 2, repr(r))
+    for line, catches in [('trap-int', True), ('trap-int | cat', False),
+                          ('trap-int; echo unwanted', False), ('watch 1 trap-int', False)]:
+        proc = subprocess.Popen([*owner[:-1], '-tt', owner[-1], line], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def reply():
+            assert select.select([proc.stdout], [], [], 10)[0], f'{line} did not reply'
+            return proc.stdout.readline()
+
+        try:
+            ready = reply()
+            for _ in range(2 if catches else 1):
+                proc.stdin.write(bytes([3]))
+                proc.stdin.flush()
+                if catches:
+                    assert reply() == b'caught\r\n'
+            out, _ = proc.communicate(timeout=10)
+            check('foreground interrupt handling in ' + line, ready == b'ready\r\n' and out == b''
+                  and proc.returncode == (42 if catches else 130), repr((ready, out, proc.returncode)))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
     r = command('help | cat')
     check('a formatted help row crosses a tiny ring', r.returncode == 0 and b'copy input, or FILE...' in r.stdout)
     r = command('echo short | echo early')
