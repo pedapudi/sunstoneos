@@ -20,7 +20,7 @@ struct a733_vk_target {
     struct umem_buf storage;
     struct pvr_fw_object fw;
     struct pvr_gpu_service *service;
-    struct { uint64_t va; size_t bytes; } pins[9]; /* callstack, eight HWRT addresses */
+    struct { uint64_t va; size_t bytes; } pins[1 + 6 + 2 + 4 * 3]; /* callstack, HWRT, state and switch PDS pointers */
     unsigned pin_count;
 };
 
