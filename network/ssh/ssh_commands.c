@@ -125,8 +125,9 @@ static int ls(struct ssh_cmd *cmd)
         if (rc < 0) return fail(cmd, path, rc);
         if (!s.directory) {
             if (ssh_cmd_room(cmd) < LS_LINE_BYTES) return SSH_CMD_MORE;
-            const char *leaf = strrchr(path, '/');
-            ls_line(cmd, leaf + 1, &s);
+            size_t leaf = strlen(path);
+            while (path[leaf - 1] != '/') leaf--;   /* a file's normalized path has a "/" before its name */
+            ls_line(cmd, path + leaf, &s);
             return 0;
         }
         if ((rc = fs->opendir(fs->ctx, path)) < 0) return fail(cmd, path, rc);
