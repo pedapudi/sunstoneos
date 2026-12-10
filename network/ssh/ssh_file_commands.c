@@ -252,8 +252,10 @@ static bool read_file(struct ssh_cmd *cmd, struct file_state *s)
         s->bytes = s->position = 0;
     }
     if (!s->ticket) {
-        size_t room = edge ? ssh_pipe_reserve(edge, &s->read_target) : ssh_cmd_room(cmd);
-        if (!room) return false;
+        /* The channel availability calls arm the pipe and recheck before the shell sleeps. */
+        size_t room = ssh_cmd_room(cmd);
+        if (room && edge) room = ssh_pipe_reserve(edge, &s->read_target);
+        if (!room) return edge && ssh_pipe_broken(edge);
         s->requested = room < SSH_PAYLOAD_MAX ? room : SSH_PAYLOAD_MAX;
         if (!edge) {
             if (!file_buffer(cmd, s, s->requested)) return true;
@@ -270,8 +272,10 @@ static bool read_file(struct ssh_cmd *cmd, struct file_state *s)
     else if (!n) s->phase = CLOSE;
     else {
         s->offset += (size_t)n;
-        if (edge) ssh_pipe_commit(edge, (size_t)n);
-        else s->bytes = (size_t)n;
+        if (edge) {
+            ssh_pipe_commit(edge, (size_t)n);
+            ++cmd->chan->progress;
+        } else s->bytes = (size_t)n;
     }
     return true;
 }
@@ -279,9 +283,9 @@ static bool read_file(struct ssh_cmd *cmd, struct file_state *s)
 static bool write_file(struct ssh_cmd *cmd, struct file_state *s)
 {
     struct ssh_pipe *edge = ssh_cmd_pipe(cmd, false);
-    const uint8_t *src;
+    const uint8_t *src = NULL;
     if (edge) {
-        size_t span = ssh_pipe_peek(edge, &src);
+        size_t span = ssh_cmd_readable(cmd) ? ssh_pipe_peek(edge, &src) : 0;
         if (!s->ticket) s->requested = span < SSH_PAYLOAD_MAX ? span : SSH_PAYLOAD_MAX;
     } else {
         if (s->bytes == s->position) {
@@ -308,8 +312,10 @@ static bool write_file(struct ssh_cmd *cmd, struct file_state *s)
     if (n <= 0 || (size_t)n > s->requested) failure(cmd, s, n < 0 ? (int)n : -EIO);
     else {
         s->offset += (size_t)n;
-        if (edge) ssh_pipe_consume(edge, (size_t)n);
-        else s->position += (size_t)n;
+        if (edge) {
+            ssh_pipe_consume(edge, (size_t)n);
+            ++cmd->chan->progress;
+        } else s->position += (size_t)n;
     }
     return true;
 }
