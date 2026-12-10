@@ -38,12 +38,12 @@ int a733_irq_table_row(unsigned id, unsigned c) { return id==71 && c==1 ? 0 : -1
 void *__real_malloc(size_t);
 void __real_free(void *);
 union allocation { size_t bytes; max_align_t alignment; };
-static size_t retained, peak;
+static size_t retained;
 void *__wrap_malloc(size_t n)
 {
     union allocation *p=__real_malloc(sizeof(*p)+n);
     if (!p) return NULL;
-    p->bytes=n; retained+=n; if (retained>peak) peak=retained;
+    p->bytes=n; retained+=n;
     return p+1;
 }
 void *__wrap_calloc(size_t a, size_t b)
@@ -61,6 +61,25 @@ void __wrap_free(void *data)
     retained-=p->bytes;
     __real_free(p);
 }
+#ifdef SS_OBS_TEST_PORT_HEAP
+#include "FreeRTOS.h"
+#include "task.h"
+_Alignas(16) uint8_t ucHeap[configTOTAL_HEAP_SIZE];
+/* This fixture drives all eight simulated owners from a single host thread. */
+void vTaskSuspendAll(void) {}
+BaseType_t xTaskResumeAll(void) { return pdFALSE; }
+void vPortEnterCritical(void) {}
+void vPortExitCritical(void) {}
+void host_assert_failed(const char *file,unsigned line)
+{ fprintf(stderr,"kernel assertion at %s:%u\n",file,line); abort(); }
+static size_t used(void)
+{
+    assert(!retained); /* the OS-owned rows must allocate exclusively from heap_4 */
+    return configTOTAL_HEAP_SIZE-xPortGetFreeHeapSize();
+}
+#else
+static size_t used(void) { return retained; }
+#endif
 static struct ss_obs_reader find(const char *class_name,const char *path)
 {
     struct ss_obs_cursor cur={0};
@@ -103,13 +122,17 @@ void vApplicationIRQHandler(uint64_t id)
 }
 int main(void)
 {
-    const size_t start=retained;
+#ifdef SS_OBS_TEST_PORT_HEAP
+    void *first=pvPortMalloc(1); /* heap_4 initializes its free list on first use */
+    assert(first); vPortFree(first);
+#endif
+    const size_t start=used();
     assert(!ss_account_start());
-    printf("48 private IRQ, 1 routed IRQ and 28 RT rows request %zu retained bytes, peak %zu\n",retained-start,peak);
-    size_t rows=retained;
+    printf("48 private IRQ, 1 routed IRQ and 28 RT rows occupy %zu bytes\n",used()-start);
+    size_t rows=used();
     struct ss_account_task *a=ss_account_task_create("control");
-    assert(a);
-    printf("task with 7-byte name requests %zu bytes\n",retained-rows);
+    assert(a && (uintptr_t)a%64==0);
+    printf("task with 7-byte name occupies %zu bytes\n",used()-rows);
     ss_account_task_bind(a,4,5,3,3);
     task=find("task",NULL);
     struct ss_obs_reader irq=find("irq","irq/1/71"), nested=find("irq","irq/1/1");
@@ -167,6 +190,6 @@ int main(void)
     core_load_take(&other,&load);
     assert(!load.tasks);
     core_load_close(&timeline); core_load_close(&other);
-    assert(retained==rows);
+    assert(used()==rows);
     puts("continuous runtime, nested IRQ exclusion, migration, retirement and RT publication passed");
 }
