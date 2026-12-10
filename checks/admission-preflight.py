@@ -140,6 +140,29 @@ def one_build(build, out):
     assert report['admitted'] and report['lifetime_seconds'] == seconds, report
     cases = ['accepted']
 
+    # A copied image has no CMake build. A legacy cache identifies harnesses by image digest.
+    # A pinned submission must identify the harness by both its image and source revision.
+    queued_image = work / 'image.elf'
+    shutil.copyfile(image, queued_image)
+    pinned_cache = work / 'harness-cache'
+    legacy = pinned_cache / Path(report['harness']).parent.name
+    legacy.mkdir(parents=True)
+    shutil.copy2(report['harness'], legacy / 'host_admission')
+    try:
+        admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT)
+    except admission.Unavailable as error:
+        assert 'submitted revision' in str(error), str(error)
+    else:
+        raise AssertionError('a copied image used an unversioned admission harness')
+    built = admission.build_harness(image, located, pinned_cache, source_tree=ROOT)
+    assert admission.build_harness(queued_image, cache=pinned_cache, source_tree=ROOT) == built
+    frozen = work / 'host_admission'
+    shutil.copy2(built, frozen)
+    replay = admission.preflight(queued_image, session, contract, cache=work / 'empty-cache',
+                                 source_tree=ROOT, binary=frozen)
+    assert replay['admitted'] and replay['harness'] == str(frozen), replay
+    cases.append('queued ELF uses its frozen admission harness')
+
     def run(label, expected, run_us=None, reserve_us=None, launcher_seconds=None, edit=None, delay=0, edit_session=None):
         """Run the admission of a variant; expected is None (admitted) or (term, sub) of the board's stop."""
         variant = with_run(session, host, run_us, reserve_us)
