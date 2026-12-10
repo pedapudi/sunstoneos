@@ -102,6 +102,17 @@ SECTIONS {
     run([harness.LLD, '-T', out / 'rodata.ld', out / 'image.o', '-o', out / 'rodata.elf'])
     _, address, _ = tool.image_parts(out / 'rodata.elf')
     assert 0x41200000 <= address < 0x41400000, hex(address)
+    # A file-backed application segment can also pass the runtime image parser.
+    area_start, area_end = tool.APP_AREA
+    area = out / 'app-area.S'
+    area.write_text('.section .app_text,"ax"\nret\n')
+    run([harness.CLANG, '--target=aarch64-none-elf', '-c', area, '-o', out / 'app-area.o'])
+    script = rodata.replace('MEMORY {', f'MEMORY {{\n    APP (rx) : ORIGIN = {area_start:#x}, LENGTH = {area_end - area_start:#x}')
+    script = script.replace('SECTIONS {', 'SECTIONS {\n    .app_text : { *(.app_text) } > APP')
+    (out / 'app-area.ld').write_text(script)
+    run([harness.LLD, '-T', out / 'app-area.ld', out / 'image.o', out / 'app-area.o', '-o', out / 'app-area.elf'])
+    segments, _, _ = tool.image_parts(out / 'app-area.elf')
+    assert any(s['address'] == area_start and s['memory_bytes'] == len(s['data']) == 4 for s in segments)
     # The runner's launch request takes the same bounds as the image check.
     spec = importlib.util.spec_from_file_location('image_parts_board', ROOT / 'apps/board/prepare.py')
     board = importlib.util.module_from_spec(spec)
@@ -126,7 +137,10 @@ SECTIONS {
             end = symbols.get_symbol_by_name('__uncached_pool_end')[0]['st_value']
         assert start == end, 'ledger USB image reserves a linked NC pool'
         segments, _, identity = tool.image_parts(path)
-        assert len(identity) == 32 and all(s['address'] + s['memory_bytes'] <= 0x42200000 for s in segments)
+        assert len(identity) == 32
+        for segment in segments:
+            start = segment['address']
+            assert start + segment['memory_bytes'] <= 0x42200000 or area_start <= start
 
     harness.refused(lambda: check_ledger(out / 'usb.elf'), 'reserves a linked NC pool', AssertionError)
     ledger_images = []

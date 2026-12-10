@@ -40,6 +40,12 @@ enum app_region_status {
 
 enum { APP_REGION_READ = 1, APP_REGION_WRITE = 2 };   /* EL0 access declared */
 
+/* Whether descriptor is the kernel's level-2 block of the application image area at physical (docs/designs/
+ * application-memory-layout.md, "Application image area"; platform/a733-smp-cached/memory.c, area_tables). The kernel's table
+ * maps the area as it maps the image's own blocks, for every task: text read-only and executable at EL1 and EL0, read-only
+ * data read-only, data read-write at EL1 and EL0. Each is the EL1-only upper block with only those fields changed. */
+int app_region_image_block(uint64_t descriptor, uint64_t physical);
+
 /* The owner of a guard block: memory that an application's space never maps, kept from every other region. */
 #define APP_REGION_GUARD_OWNER 0xffffu
 /* The owner of the kernel's own reservations (the NPU pool): memory that no application's space maps either. */

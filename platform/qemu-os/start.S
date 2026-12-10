@@ -4,6 +4,8 @@
  * first board failure and 0x5c0f a finished application's result word. Here
  * they call the board's records in board.c. */
 .section .text.boot, "ax"
+.weak __app_bss_start
+.weak __app_bss_end
 .global _start
 _start:
     msr daifset, #0xf
@@ -44,9 +46,18 @@ _start:
     ldr x1, =__bss_end
 .Lclear:
     cmp x0, x1
-    b.hs .Lprimary
+    b.hs .Lclear_app_start
     str xzr, [x0], #8
     b .Lclear
+    /* The application image area's bss, as on the A733 (platform/a733-smp-cached/start.S). */
+.Lclear_app_start:
+    ldr x0, =__app_bss_start
+    ldr x1, =__app_bss_end
+.Lclear_app:
+    cmp x0, x1
+    b.hs .Lprimary
+    str xzr, [x0], #8
+    b .Lclear_app
 .Lprimary:
     bl kernel_main
 .Lpark:

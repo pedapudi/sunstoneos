@@ -36,6 +36,8 @@ uint64_t a733_cached_el3_l3[512] TABLE;
 uint64_t a733_cached_el1_l1[512] TABLE, a733_cached_el1_l2[512] TABLE;
 #if defined(SUNSTONE_A733_OS)
 uint64_t a733_cached_table_alias_l3[512] TABLE;
+/* The level-2 pages of slots 2 and 3, used when the application image area lies in them (area_tables). */
+uint64_t a733_cached_el1_area_l2[2][512] TABLE;
 uint64_t *os_kernel_l1_mutable(void) { return (uint64_t *)(uintptr_t)OS_KERNEL_TABLE_ALIAS_BASE; }
 uint64_t *os_kernel_l2_mutable(void) { return (uint64_t *)(uintptr_t)(OS_KERNEL_TABLE_ALIAS_BASE + 4096); }
 #endif
@@ -97,6 +99,42 @@ __attribute__((weak)) int a733_dram_decode_check(const struct a733_dram_range *r
     (void)ranges; (void)count; (void)scratch; (void)scratch_words;
     return 0;
 }
+
+#if defined(SUNSTONE_A733_OS)
+/* The application image area (docs/designs/application-memory-layout.md, "Application image area"): the link script places
+ * the application's text, read-only data, and data with bss in 2 MiB blocks from __app_image_start. An image without the
+ * area leaves the symbols undefined, and they are zero. */
+extern const char __app_image_start[] __attribute__((weak)), __app_rodata_start[] __attribute__((weak)),
+    __app_data_start[] __attribute__((weak)), __app_image_end[] __attribute__((weak));
+/* Each level-1 slot the area occupies becomes a level-2 table of 2 MiB blocks with the slot's attributes, mapped as the
+ * image's own blocks are: text read-only and executable at EL1 and EL0 (AP[2:1] = 0b11, PXN and UXN clear), read-only data
+ * read-only and execute-never, data read-write at EL1 and EL0 and execute-never. Every task reaches them, whatever its
+ * space, as it reaches the core's blocks: kernel code that runs in any task links and unlinks the application's task
+ * records, which lie in its bss. The slot must be mapped already: the DRAM decode check passed there. */
+static int area_tables(void)
+{
+    const uint64_t text = (uintptr_t)__app_image_start, rodata = (uintptr_t)__app_rodata_start,
+                   data = (uintptr_t)__app_data_start, end = (uintptr_t)__app_image_end;
+    if (text == end) return 1;
+    if (((text | rodata | data | end) & UINT64_C(0x1fffff)) || text < UINT64_C(0x80000000) || rodata < text ||
+        data < rodata || end < data || end > UINT64_C(0x100000000)) return 0;
+    for (uint64_t slot = text >> 30; slot <= (end - 1) >> 30; ++slot) {
+        const uint64_t block = a733_cached_el1_l1[slot];
+        if ((block & 3) != 1) return 0;
+        uint64_t *page = a733_cached_el1_area_l2[slot - 2];
+        for (unsigned j = 0; j < 512; ++j) {
+            const uint64_t pa = (slot << 30) + (uint64_t)j * 0x200000;
+            uint64_t d = (block & ~UINT64_C(0x0000ffffc0000000)) | pa;
+            if (pa >= text && pa < rodata) d = (d | (UINT64_C(3) << 6)) & ~(BIT(53) | BIT(54));
+            else if (pa >= rodata && pa < data) d |= UINT64_C(3) << 6;
+            else if (pa >= data && pa < end) d |= UINT64_C(1) << 6;
+            page[j] = d;
+        }
+        a733_cached_el1_l1[slot] = (uintptr_t)page | 3;
+    }
+    return 1;
+}
+#endif
 
 int a733_cached_memory_prepare(void)
 {
@@ -276,6 +314,9 @@ int a733_cached_memory_prepare(void)
     }
 #endif
     #if defined(SUNSTONE_A733_OS)
+    if (!area_tables()) return 0;
+    #endif
+    #if defined(SUNSTONE_A733_OS)
     /* No EL0 or executable view of the monitor is introduced. The walker and
      * this EL1 data alias use the same Inner Shareable write-back policy. */
     for (unsigned i = 0; i < 512; ++i) a733_cached_table_alias_l3[i] = 0;
@@ -286,6 +327,8 @@ int a733_cached_memory_prepare(void)
     for (unsigned i = 0; i < A733_USB_MEMORY_ALIAS_TABLES; ++i)
         a733_cached_table_alias_l3[2 + i] = (uintptr_t)a733_cached_usb_el1_l3[i] | table_flags;
     #endif
+    for (unsigned slot = 2; slot < 4; ++slot)
+        a733_cached_table_alias_l3[OS_KERNEL_AREA_ALIAS_INDEX(slot)] = (uintptr_t)a733_cached_el1_area_l2[slot - 2] | table_flags;
     a733_cached_el1_l2[(OS_KERNEL_TABLE_ALIAS_BASE - 0x40000000) >> 21] =
         (uintptr_t)a733_cached_table_alias_l3 | 3;
     #endif
@@ -296,7 +339,8 @@ int a733_cached_memory_prepare(void)
     uint64_t sum = 0;
     for (unsigned i = 0; i < 512; ++i) sum += a733_cached_el1_l1[i] + a733_cached_el1_l2[i];
     #if defined(SUNSTONE_A733_OS)
-    for (unsigned i = 0; i < 512; ++i) sum += a733_cached_table_alias_l3[i];
+    for (unsigned i = 0; i < 512; ++i)
+        sum += a733_cached_table_alias_l3[i] + a733_cached_el1_area_l2[0][i] + a733_cached_el1_area_l2[1][i];
     #endif
     #if defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
     for(unsigned table=0;table<A733_USB_MEMORY_ALIAS_TABLES;++table)
