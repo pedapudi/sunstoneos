@@ -26,9 +26,10 @@ struct replay_result {
     uint32_t geometry_timeline, fragment_timeline, kick_to_done_us, width;
     uint32_t height, row_pitch, partial_renders_low, partial_renders_high;
     uint32_t elapsed_us, package_bytes, kick_to_irq_us, irq_to_read_us;
+    uint32_t interrupts;
     uint8_t image[IMAGE_BYTES];
 };
-_Static_assert(sizeof(struct replay_result) == 64 + IMAGE_BYTES, "replay result");
+_Static_assert(sizeof(struct replay_result) == 68 + IMAGE_BYTES, "replay result");
 
 void vulkan_replay_init(void)
 {
@@ -63,13 +64,14 @@ void vulkan_replay_main(const struct ss_grant *grant)
     __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(ended)::"memory");
     ss_progress();
     static struct replay_result result;
-    result = (struct replay_result){.magic = UINT32_C(0x5052564b), .version = 2, .result = (uint32_t)r,
+    result = (struct replay_result){.magic = UINT32_C(0x5052564b), .version = 3, .result = (uint32_t)r,
         .detail = out.detail, .geometry_timeline = out.geometry_timeline, .fragment_timeline = out.fragment_timeline,
         .kick_to_done_us = out.kick_to_done_us, .width = out.width, .height = out.height, .row_pitch = out.row_pitch,
         .partial_renders_low = (uint32_t)out.partial_renders,
         .partial_renders_high = (uint32_t)((uint64_t)out.partial_renders >> 32),
         .elapsed_us = (uint32_t)((ended - began) * 1000000u / frequency), .package_bytes = (uint32_t)bytes,
-        .kick_to_irq_us = out.kick_to_irq_us, .irq_to_read_us = out.irq_to_read_us};
+        .kick_to_irq_us = out.kick_to_irq_us, .irq_to_read_us = out.irq_to_read_us,
+        .interrupts = out.interrupts};
     if (r == GPU_QUEUE_OK && out.width == 64 && out.height == 64 && out.row_pitch >= 256)
         for (unsigned y = 0; y < 64; ++y)
             memcpy(result.image + 256 * y, (const uint8_t *)(uintptr_t)out.image + (uint64_t)out.row_pitch * y, 256);

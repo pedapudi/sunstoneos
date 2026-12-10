@@ -96,7 +96,10 @@ uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
 int a733_gpu_render_busy(const struct a733_gpu_render *r)
 { return a733_gpu_render_active(r) && !r->waiting; }
 void a733_gpu_render_interrupt(struct a733_gpu_render *r)
-{ atomic_store_explicit(&r->irq_counter, counter(), memory_order_relaxed); }
+{
+    atomic_store_explicit(&r->irq_counter, counter(), memory_order_relaxed);
+    atomic_fetch_add_explicit(&r->interrupts, 1, memory_order_relaxed);
+}
 
 static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, unsigned line)
 {
@@ -156,7 +159,8 @@ int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_servic
     }
     r->source = src->address; r->source_bytes = c.package_bytes;
     r->memory = mem->address; r->memory_bytes = mem->bytes;
-    r->copied = r->cleaned = 0; r->waiting = 0; r->deadline = deadline; r->epoch = r->service->epoch;
+    r->copied = r->cleaned = 0; r->waiting = 0;
+    atomic_store_explicit(&r->interrupts, 0, memory_order_relaxed); r->deadline = deadline; r->epoch = r->service->epoch;
     r->result = (struct gpu_render_result){0};
     r->phase = COPY;
     atomic_store_explicit(&r->state, A733_GPU_RENDER_RUNNING, memory_order_release);
@@ -414,6 +418,7 @@ static int step(struct a733_gpu_render *r)
             r->result.kick_to_done_us = us(read - r->kicked);
             r->result.kick_to_irq_us = irq >= r->kicked && irq <= read ? us(irq - r->kicked) : UINT32_MAX;
             r->result.irq_to_read_us = irq >= r->kicked && irq <= read ? us(read - irq) : UINT32_MAX;
+            r->result.interrupts = atomic_load_explicit(&r->interrupts, memory_order_relaxed);
             r->phase = INVALIDATE;
             return 1;
         }

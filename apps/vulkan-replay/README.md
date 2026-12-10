@@ -9,8 +9,9 @@ copies the package into the GPU-written memory, maps every recorded buffer at
 its recorded GPU address, adds the parameter-manager pages and submits the
 geometry, partial-render and fragment commands.
 
-The result is a 64-byte header (call result and detail, both timelines, kick to
-completion in microseconds, the firmware's partial-render count, the image
+The result is a 68-byte header (call result and detail, both timelines, kick to
+completion in microseconds split at the last GPU interrupt, the number of GPU
+interrupts during the replay, the firmware's partial-render count, the image
 size) and the 64 x 64 RGBA image. `host.py` checks the image against the exact
 model and the llvmpipe reference of `tools/gpu-vulkan.py`.
 

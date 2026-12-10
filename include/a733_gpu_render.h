@@ -44,6 +44,7 @@ struct a733_gpu_render {
     uint64_t deadline, kicked, epoch, ticket;
     int waiting;                      /* the last step waits for the firmware */
     atomic_uint_fast64_t irq_counter; /* counter at the last GPU interrupt, written by the ISR */
+    atomic_uint interrupts;           /* interrupts while the replay runs, counted by the ISR */
     uint32_t phase, error, line;
     atomic_uint state; /* enum a733_gpu_render_state; app and worker */
     struct gpu_render_replay request;

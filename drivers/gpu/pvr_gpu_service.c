@@ -1299,6 +1299,15 @@ static int step_locked(struct pvr_gpu_service *s)
     uint64_t before = progress(s);
     advance_locked(s);
     if (s->phase == PVR_GPU_SERVICE_FAILED) return 0;
+    /* A READY step whose control poll left events pending (the firmware
+     * raised its interrupt again while the step drained them) keeps the
+     * interrupt masked. Step again at once, as drm/imagination's interrupt
+     * thread loops while pvr_fw_irq_pending(); sleeping masked would hide
+     * completions until the masked retry timer. A rearm the GIC deferred
+     * keeps that timer, which spaces its bounded attempts. */
+    if (phase == PVR_GPU_SERVICE_READY && s->phase == PVR_GPU_SERVICE_READY && s->config.irq.mask &&
+        s->irq_masked && !s->irq_fault && !s->irq_deferred && s->control.phase == PVR_GPU_CONTROL_READY)
+        return 1;
 #ifdef SUNSTONE_A733_OS
     if((s->phase==PVR_GPU_SERVICE_STARTING && s->start.wait.next_wait_us) ||
        (s->phase==PVR_GPU_SERVICE_STOPPING && s->stop.wait.next_wait_us))return 0;

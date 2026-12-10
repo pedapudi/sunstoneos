@@ -37,7 +37,8 @@ struct gpu_render_result {
     uint32_t kick_to_done_us, kick_to_irq_us, irq_to_read_us;
     int64_t partial_renders;
     uint64_t image;
-    uint32_t width, height, row_pitch, reserved;
+    uint32_t width, height, row_pitch;
+    uint32_t interrupts; /* GPU interrupts taken while the replay ran */
 };
 
 /* Owner task only, after gpu_queue_context_create, once per boot: the render
