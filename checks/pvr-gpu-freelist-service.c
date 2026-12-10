@@ -184,7 +184,7 @@ void kernel_main(void)
         for(unsigned p=0;p<n/4096;++p)pages[page++]=(uintptr_t)(arena+byte+p*4096);
         guards[i]=arena+byte+n;byte+=n+4096;
     }
-    list_config=(struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST,7,1,100},0x400000000,0xc0200000,28,44,8,25,list_pages};
+    list_config=(struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST,7,1,100},0x400000000,0xc0200000,28,44,8,25,.pages=list_pages};
     config.free_lists=(struct pvr_gpu_service_free_list_config){&list_config,1,25,1000000,
         {list_allocate,list_publish_page,list_read,list_write,list_publish,list_recover},{&list_state,&list_request}};
     list_config.pages=(void *)config.resources[0].storage.cpu;

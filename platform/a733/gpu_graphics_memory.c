@@ -21,6 +21,12 @@ static struct pvr_free_list_page *page_records(const struct a733_gpu_graphics_me
     uintptr_t base = s->backing_extent.cpu + pm_pages(s->profile.render.global_maximum_pages) * 4096;
     return (struct pvr_free_list_page *)base + (list ? PVR_RENDER_LOCAL_PAGES : 0);
 }
+static struct pvr_free_list_page first_page(const struct a733_gpu_graphics_memory *s, unsigned list)
+{
+    size_t offset=list ? PVR_RENDER_LOCAL_PAGES * 4096u : 0;
+    return (struct pvr_free_list_page){(void *)(s->backing_extent.cpu+offset),s->backing_extent.physical+offset,
+        ((uint64_t)list<<32)+1};
+}
 /* Table storage is walked by the MMU. Only the CPU reads the trailing vector
  * of physical page addresses used by the VM builder. */
 static size_t table_bytes(const struct pvr_gpu_vm_requirements *r)
@@ -270,7 +276,7 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
             TABLE_BASE + i * 4096u, FW_BASE + i * 64u,
             i ? s->profile.initial_pages : 28, maximum,
             i ? s->profile.grow_pages : 0, i ? s->profile.threshold : 0,
-            page_records(s,i)};
+            page_records(s,i),first_page(s,i)};
         struct pvr_gpu_mapping map = {f.gpu_address, s->shared_extent.physical + 4096 + i * 4096u,
             rounded(maximum * 4u), 12, PVR_GPU_VM_FW_PROTECT | PVR_GPU_VM_SLC_BYPASS};
         const struct pvr_free_list_config *actual = s->lists + i;
@@ -279,6 +285,7 @@ int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
             actual->gpu_address != f.gpu_address || actual->firmware_address != f.firmware_address ||
             actual->initial_pages != f.initial_pages || actual->maximum_pages != f.maximum_pages ||
             actual->grow_pages != f.grow_pages || actual->threshold != f.threshold || actual->pages != f.pages ||
+            memcmp(&actual->first,&f.first,sizeof(f.first)) ||
             memcmp(&map, s->maps + PVR_RENDER_REGIONS + i + s->fixed_clear, sizeof(map))) return 0;
     }
     if (s->draw>=2) {
@@ -389,7 +396,7 @@ static int prepare(struct a733_gpu_graphics_memory *s,
         s->lists[i] = (struct pvr_free_list_config){{PVR_GPU_RESOURCE_FREELIST, i + 1, owner, i + 1},
             TABLE_BASE + i * 4096u, FW_BASE + i * 64u,
             i ? profile->initial_pages : 28, maximum, i ? profile->grow_pages : 0,
-            i ? profile->threshold : 0, page_records(s,i)};
+            i ? profile->threshold : 0, page_records(s,i),first_page(s,i)};
         s->maps[PVR_RENDER_REGIONS + i + fixed_clear] = (struct pvr_gpu_mapping){TABLE_BASE + i * 4096u,
             s->shared_extent.physical + 4096 + i * 4096u, rounded(maximum * 4u), 12,
             PVR_GPU_VM_FW_PROTECT | PVR_GPU_VM_SLC_BYPASS};
