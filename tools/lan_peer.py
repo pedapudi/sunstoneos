@@ -464,7 +464,7 @@ class CeilingReceiver(threading.Thread):
             self.other += 1
 
 
-def serve_ceiling(connection, board):
+def serve_ceiling(connection, board, blast_s=CEILING_BLAST_S):
     origin = connection.start
     result = {'asks_answered': None}
     marks = {}
@@ -490,7 +490,7 @@ def serve_ceiling(connection, board):
         struct.pack_into('<I', payload, 0, CEILING_MAGIC_RX)
         sent = errors = 0
         start = now()
-        end = start + CEILING_BLAST_S
+        end = start + blast_s
         while True:
             struct.pack_into('<I', payload, 4, sent)
             try:
@@ -531,13 +531,13 @@ def serve_ceiling(connection, board):
     return result
 
 
-def serve(entry, wait_s, ceiling=False, tcp_info=True):
+def serve(entry, wait_s, ceiling=False, tcp_info=True, blast_s=CEILING_BLAST_S):
     connection, board, asks = discover(now() + wait_s, entry)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     connection.settimeout(60)
     if ceiling:
-        result = serve_ceiling(connection, board)
+        result = serve_ceiling(connection, board, blast_s)
         result['asks_answered'] = asks
         return result
     pinger = Pinger({'board': board, 'gateway': default_gateway()})
@@ -633,11 +633,13 @@ def main():
                    help="the run's board queue entry: its ID, or the result path board.py submit --no-wait prints")
     p.add_argument('--wait', type=float, default=600, help='seconds to wait for the board to ask and connect')
     p.add_argument('--ceiling', action='store_true', help='serve the driver-level measurement (aic8800_ceiling.h)')
+    p.add_argument('--blast-s', type=float, default=CEILING_BLAST_S,
+                   help='with --ceiling, seconds to send datagrams to the board (default %(default)s)')
     p.add_argument('--no-tcp-info', action='store_true', help='do not sample TCP_INFO (it takes the socket lock)')
     a = p.parse_args()
     entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     try:
-        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info)
+        result = serve(a.entry, a.wait, a.ceiling, not a.no_tcp_info, a.blast_s)
     except (OSError, TimeoutError) as error:
         result = {'error': type(error).__name__ + ': ' + str(error)}
     tmp = a.out + '.part'

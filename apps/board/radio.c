@@ -503,6 +503,31 @@ static void sample_follow(struct board_radio *r,uint64_t now)
     }
 }
 #endif
+#ifdef SUNSTONE_RADIO_CEILING
+/* The driver-level measurement's receive phase every 100 ms, into the timeline's list (RADIO_TL_SAMPLE), with the
+ * download's measure numbers where they mean the same: over the interval, 16 unicast data MPDUs, 17 their A-MPDUs,
+ * 18 those resent (Retry bit), 20 the sum of their RSSI in dBm (as int32), 31 CMD53 reads and 32 their blocks, 66 the
+ * peer's datagrams counted (aic8800_ceiling.h head.rx), 67 frames the board put on the bus; at the sample, 25 the last
+ * MPDU's format and bandwidth byte, 26 its MCS byte and 28 the interval in microseconds. */
+static void ceiling_sample(struct board_radio *r,uint64_t now)
+{
+    const struct aic8800_data *d=r->session.transport.data;
+    if(!r->timeline||!d||atomic_load_explicit(&ceiling.mode,memory_order_acquire)!=CEILING_RX){r->sample_at=0;return;}
+    const uint64_t v[8]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,(uint64_t)d->rx_rssi_sum,r->platform.host.counts.reads,
+        r->platform.host.counts.read_blocks,ceiling.head.rx,d->frames_sent};
+    static const uint8_t measure[8]={16,17,18,20,31,32,66,67};
+    if(r->sample_at&&now-r->sample_at<100000u)return;
+    if(r->sample_at){
+        const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
+        for(unsigned k=0;k<8u;++k)radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,measure[k],ms,(uint32_t)(v[k]-r->sample_last[k]));
+        radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,25,ms,d->rx_vector);
+        radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
+        radio_timeline_list(r->timeline,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
+    }else r->sample_origin=now;
+    r->sample_at=now;
+    for(unsigned k=0;k<8u;++k)r->sample_last[k]=v[k];
+}
+#endif
 static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
@@ -566,6 +591,9 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         phase_follow(r,blocked);
 #ifdef SUNSTONE_NETWORK_TASK
         sample_follow(r,blocked);
+#endif
+#ifdef SUNSTONE_RADIO_CEILING
+        ceiling_sample(r,blocked);
 #endif
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
 #ifdef SUNSTONE_NETWORK_TASK
