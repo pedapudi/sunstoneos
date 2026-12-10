@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 #include "pvr_compute_job.h"
+#include "pvr_internal.h"
 #include "gpu_queue.h"
 #include "a733_range.h"
 #include <string.h>
@@ -40,14 +41,10 @@ unsigned pvr_compute_job_result_words(const struct pvr_compute_job_config *c)
 {return c->package?c->package->output_bytes/4:PVR_COMPUTE_JOB_WORDS;}
 static int gpu(uint64_t a,size_t n)
 { return a && n && a<(UINT64_C(1)<<40) && n<=(UINT64_C(1)<<40)-a; }
-static uint32_t get32(const void *p,size_t off)
-{ const unsigned char *b=p;return (uint32_t)b[off]|(uint32_t)b[off+1]<<8|(uint32_t)b[off+2]<<16|(uint32_t)b[off+3]<<24; }
-static uint64_t get64(const void *p,size_t off)
-{ return get32(p,off)|((uint64_t)get32(p,off+4)<<32); }
-static void put32(void *p,size_t off,uint32_t v)
-{ unsigned char *b=p;for(unsigned i=0;i<4;++i)b[off+i]=(unsigned char)(v>>(8*i)); }
-static void put64(void *p,size_t off,uint64_t v)
-{ put32(p,off,(uint32_t)v);put32(p,off+4,(uint32_t)(v>>32)); }
+static uint32_t get32(const void *p,size_t off) { return pvr_get32((const unsigned char *)p + off); }
+static uint64_t get64(const void *p,size_t off) { return pvr_get64((const unsigned char *)p + off); }
+static void put32(void *p,size_t off,uint32_t v) { pvr_put32((unsigned char *)p + off, v); }
+static void put64(void *p,size_t off,uint64_t v) { pvr_put64((unsigned char *)p + off, v); }
 /* A 64-bit DOUTW constant: DOUTW writes data word 0 to the even destination
  * register and word 1 to the odd one, as Mesa's end-of-tile and clear-colour
  * DOUTWs use it (pvr_pds.c:570-573 and 3238-3247), and the USC programs take

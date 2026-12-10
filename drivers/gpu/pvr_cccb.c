@@ -4,7 +4,7 @@
  * See LICENSE.pvr for retained terms.
  */
 #include "pvr_cccb.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
 static int outside(const struct pvr_cccb *s, const void *p, size_t n)
@@ -12,10 +12,8 @@ static int outside(const struct pvr_cccb *s, const void *p, size_t n)
     return a733_ranges_disjoint_nonempty(s,sizeof(*s),p,n) &&
         a733_ranges_disjoint_nonempty(s->queue,sizeof(*s->queue),p,n);
 }
-static void put32(unsigned char *p, uint32_t v)
-{ for (unsigned i=0;i<4;++i) p[i]=(unsigned char)(v>>(8*i)); }
-static uint32_t get32(const unsigned char *p)
-{ return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+#define put32 pvr_put32
+#define get32 pvr_get32
 static int type_valid(uint32_t type)
 {
     uint32_t id=type&0x7fff;

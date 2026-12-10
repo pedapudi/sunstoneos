@@ -4,7 +4,7 @@
  * See LICENSE.pvr for retained terms.
  */
 #include "pvr_ccb.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include "a733_mmio.h"
 #include "pvr_gpu_crumb.h"
 #include <string.h>
@@ -26,10 +26,7 @@ static int outside(const struct pvr_ccb *q, const void *p, size_t bytes)
 {
     return a733_ranges_disjoint_nonempty(q, sizeof(*q), p, bytes);
 }
-static uint32_t u32(const unsigned char *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
+#define u32 pvr_get32
 static int command_valid(const unsigned char *p)
 {
     uint32_t type = u32(p);

@@ -4,9 +4,9 @@
  * Copyright (c) 2022-2025 Imagination Technologies Ltd. See LICENSE.pvr.
  */
 #include "pvr_render_job.h"
+#include "pvr_internal.h"
 #include <string.h>
-static void put(unsigned char *p, uint64_t v, unsigned n)
-{ for(unsigned i=0;i<n;i++) p[i]=(unsigned char)(v>>(i*8)); }
+#define put pvr_putn
 int pvr_render_job_build_frame(const struct pvr_render_program_image *p,
     uint32_t hwrt,uint32_t gufo,uint32_t fufo,uint32_t sequence,struct pvr_render_job_image *out)
 {

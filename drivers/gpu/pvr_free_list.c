@@ -4,15 +4,13 @@
  * See LICENSE.pvr.
  */
 #include "pvr_free_list.h"
-#include "a733_range.h"
+#include "pvr_internal.h"
 #include <string.h>
 
 enum { ZERO_TABLE, ALLOCATE, ZERO_PAGE, PUBLISH_PAGE, INSERT, INIT_RECORD,
        REBUILD, READ_CURRENT, WRITE_STACK, CLEAR_COUNTS, RECOVER_TARGETS, SEND, WAIT };
-static void put(unsigned char *p, uint64_t value, unsigned n)
-{ for (unsigned i=0;i<n;++i) p[i]=(unsigned char)(value>>(8*i)); }
-static uint32_t get(const unsigned char *p)
-{ return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+#define put pvr_putn
+#define get pvr_get32
 static unsigned reserve(const struct pvr_free_list_state *l, unsigned pages)
 {
     uint64_t n=(uint64_t)pages*l->config.threshold/100;
