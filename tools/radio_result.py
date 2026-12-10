@@ -36,7 +36,7 @@ TIMELINE_EVENT = struct.Struct('<IBBH')
 TIMELINE_KINDS = ('none', 'tx_start', 'tx_end', 'rx_status', 'rx_read', 'credit', 'sleep', 'wake', 'enqueue',
                   'dequeue', 'phase', 'net_submit', 'net_take', 'net_send', 'ip_event', 'echo_rx', 'echo_take',
                   'echo_reply', 'echo_write', 'echo_sent', 'echo_ip', 'echo_ip_ready', 'load_span', 'load_name',
-                  'load_task', 'load_irq', 'load_irqs', 'load_ip', 'load_pass', 'load_passes', 'data_bytes', 'tcp_count', 'reorder_count', 'profile')
+                  'load_task', 'load_irq', 'load_irqs', 'load_ip', 'load_pass', 'load_passes', 'data_bytes', 'tcp_count', 'reorder_count', 'profile', 'sample')
 # A kept window's direction: a receive or transmit silence, an echo's time on the board, or the list of every echo event
 # in the current-flow uploads.
 TIMELINE_WINDOWS = ('receive', 'transmit', 'echo', 'echo_list')

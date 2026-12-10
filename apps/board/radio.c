@@ -432,6 +432,37 @@ static void tcp_sample(struct board_radio *r)
     if(unsent>m->unsent_max)m->unsent_max=unsent;
 }
 #endif
+#ifdef SUNSTONE_NETWORK_TASK
+/* The download phase every 100 ms, into the timeline's list (RADIO_TL_SAMPLE), so a change in the rate can be set
+ * beside the air, the acknowledgements and the round trip. Measures 0 to 15 are the TCP tracker's interval
+ * (aic8800_network.h enum aic8800_tcp_sample), then over the interval: 16 unicast data MPDUs, 17 their A-MPDUs,
+ * 18 those resent (Retry bit), 19 the sum of their PHY rates in Mbit/s, 20 the sum of their RSSI in dBm (as int32),
+ * 21 frames delivered to the stack, 22 MPDUs reordering held, 23 frames on the bus, 24 transfer confirmations; and at
+ * the sample: 25 the last MPDU's format and bandwidth byte, 26 its MCS byte, 27 the body bytes received, 28 the
+ * interval in microseconds. */
+static void sample_follow(struct board_radio *r,uint64_t now)
+{
+    if(!r->timeline||r->phase_seen!=3u){r->sample_at=0;return;}
+    struct aic8800_netdev *n=&r->session.netdev;const struct aic8800_data *d=r->session.transport.data;
+    if(!n->initialized||!d)return;
+    const uint64_t v[9]={d->rx_mpdus,d->rx_ampdus,d->rx_retries,d->rx_rate_sum,(uint64_t)d->rx_rssi_sum,n->rx_frames,
+        n->reorder.held_frames,aic8800_netdev_sent(n),d->confirmations};
+    if(!r->sample_at||now-r->sample_at>=100000u){
+        if(r->sample_at){
+            struct radio_timeline *t=r->timeline;const unsigned ms=(unsigned)((now-r->sample_origin)/1000u);
+            for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,k,ms,n->tcp.sample[k]);
+            for(unsigned k=0;k<9u;++k)radio_timeline_list(t,RADIO_TL_SAMPLE,16u+k,ms,(uint32_t)(v[k]-r->sample_last[k]));
+            radio_timeline_list(t,RADIO_TL_SAMPLE,25,ms,d->rx_vector);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,26,ms,d->rx_mcs);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,27,ms,(uint32_t)r->data.body_bytes);
+            radio_timeline_list(t,RADIO_TL_SAMPLE,28,ms,(uint32_t)(now-r->sample_at));
+        }else r->sample_origin=now;
+        r->sample_at=now;
+        for(unsigned k=0;k<9u;++k)r->sample_last[k]=v[k];
+        for(unsigned k=0;k<AIC8800_TCPS_COUNT;++k)n->tcp.sample[k]=0;
+    }
+}
+#endif
 static void phase_follow(struct board_radio *r,uint64_t now)
 {
     const unsigned phase=atomic_load_explicit(&r->lan_phase,memory_order_acquire);
@@ -493,6 +524,9 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
         }
 #endif
         phase_follow(r,blocked);
+#ifdef SUNSTONE_NETWORK_TASK
+        sample_follow(r,blocked);
+#endif
         radio_timeline_log(r->timeline,RADIO_TL_SLEEP,reason,NETWORK_DEPTH);
 #ifdef SUNSTONE_NETWORK_TASK
         /* As the service's wait (sunstone_net.c worker_wait) without its request queue: the client's requests arrive

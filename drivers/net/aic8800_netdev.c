@@ -48,7 +48,7 @@ static void tx_commit(void *ctx,size_t bytes,unsigned priority)
     uint64_t deadline;
     if(!a733_deadline_after(now,n->tx_timeout,&deadline)||deadline>t->deadline)deadline=t->deadline;
     aic8800_address_observe(&n->address_trace,1,n->frame,bytes,now);
-    if(n->trace)aic8800_tcp_sent(&n->tcp,n->frame,bytes);
+    if(n->trace)aic8800_tcp_sent(&n->tcp,n->frame,bytes,now,n->tx_frames);
     if(aic8800_transport_data_commit(t,bytes,ac[priority&7u],deadline))++n->tx_frames;
     else{++n->tx_refused;n->refused=1;}
     if(n->room)--n->room;
@@ -58,7 +58,7 @@ static const struct net_dev_ops ops={tx_room,tx_reserve,tx_commit,tx_flush};
 static void deliver(void *ctx,const uint8_t *frame,size_t len)
 {
     struct aic8800_netdev *n=ctx;
-    if(n->trace)aic8800_tcp_received(&n->tcp,frame,len);
+    if(n->trace)aic8800_tcp_received(&n->tcp,frame,len,n->now);
     A733_PROFILE_BEGIN(input);
     net_rx(n->net,frame,len,n->now);++n->rx_frames;++n->received;
     A733_PROFILE_END(A733_PROFILE_NET_RX,input);
@@ -80,6 +80,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     memset(n,0,sizeof(*n));
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
+    n->expired_base=t->data->frames_expired;
     struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};
     for(unsigned i=0;i<4u;++i){
         uint32_t w;
@@ -143,6 +144,29 @@ static int drain(struct aic8800_netdev *n)
     }
     return 1;
 }
+/* The measurement's frames on the bus and confirmed (struct aic8800_netdev trace): the committed frames map in order
+ * onto the data worker's frames sent or expired since activation, and each ordinary transfer is confirmed in transfer
+ * order (docs/radio-data.md), so a transfer's confirmation covers the frames sent up to its end. Transfers seen in one
+ * poll are counted as one, so a confirmation covers at least the frames of its own transfer. */
+static void trace_progress(struct aic8800_netdev *n)
+{
+    const struct aic8800_data *d=n->transport->data;
+    if(!n->trace_based){n->trace_based=1;n->confirm_base=d->confirmations;n->transfer_base=n->transfer_seen=d->transfers;}
+    const uint64_t bus=d->frames_sent-n->sent_base+d->frames_expired-n->expired_base;
+    if(d->transfers!=n->transfer_seen){
+        n->transfer_seen=d->transfers;
+        if(n->transfer_head-n->transfer_tail==AIC8800_NETDEV_TRANSFERS)++n->transfer_tail;
+        const unsigned at=n->transfer_head++%AIC8800_NETDEV_TRANSFERS;
+        n->transfer[at].count=d->transfers-n->transfer_base;n->transfer[at].frames=bus;
+    }
+    const uint64_t confirmed=d->confirmations-n->confirm_base;
+    for(;n->transfer_tail!=n->transfer_head;++n->transfer_tail){
+        const unsigned at=n->transfer_tail%AIC8800_NETDEV_TRANSFERS;
+        if(n->transfer[at].count>confirmed)break;
+        n->confirmed_frames=n->transfer[at].frames;
+    }
+    aic8800_tcp_progress(&n->tcp,bus,n->confirmed_frames,sunstone_deadline_now_us());
+}
 int aic8800_netdev_poll(struct aic8800_netdev *n)
 {
     if(!n||!n->initialized||n->failed)return 0;
@@ -180,6 +204,7 @@ int aic8800_netdev_poll(struct aic8800_netdev *n)
         A733_PROFILE_END(A733_PROFILE_NET_PASS,passed);
         n->starved=n->refused||!n->room;
     }
+    if(n->trace)trace_progress(n);
     return 1;
 }
 int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)

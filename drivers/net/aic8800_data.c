@@ -331,7 +331,14 @@ enum aic8800_codec_result aic8800_data_response(struct aic8800_data *d,const voi
     unsigned amsdu=(fc&0x0080)&&(m[24]&0x80);
     header+=decryption==1?4:decryption==2||decryption==3?8:0;
     if(n<header+8)DROP(RX_DROP_LENGTH);
-    if(!(m[4]&1))d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+    if(!(m[4]&1)){
+        d->rx_rate=rx_rate(p); /* unicast: group frames go at a basic rate */
+        const unsigned format=p[12]&15,ampdu=p[3]>>6;
+        if(!d->rx_mpdus||ampdu!=d->rx_ampdu_last)++d->rx_ampdus;
+        d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=d->rx_rate;d->rx_rssi_sum+=(int8_t)p[17];
+        if(fc&0x0800)++d->rx_retries;
+        d->rx_vector=p[12];d->rx_mcs=format<2?(uint8_t)(p[16]>>4):format<4?p[19]:format==4?p[21]:p[24];
+    }
     const int secured=d->wifi->target.security==AIC8800_WIFI_WPA2_PSK_CCMP;
     if(amsdu) {
         /* EAPOL is never accepted inside an aggregate. */

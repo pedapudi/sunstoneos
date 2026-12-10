@@ -37,8 +37,14 @@ struct aic8800_netdev {
     uint64_t sent_base; /* the data worker's frames_sent at activation */
     /* Measurement, set by the radio client's image when it keeps a timeline (apps/board/radio.c): the TCP order and
      * acknowledgements of the frames handed to net_rx and committed (aic8800_network.h struct aic8800_tcp_trace). */
-    uint8_t trace;
+    uint8_t trace,trace_based;
     struct aic8800_tcp_trace tcp;
+    /* The data worker's counts when the measurement began, and its transfers not yet confirmed (aic8800_netdev.c
+     * trace_progress). */
+    uint64_t expired_base,confirm_base,transfer_base,transfer_seen,confirmed_frames;
+#define AIC8800_NETDEV_TRANSFERS 64u
+    struct { uint64_t count,frames; } transfer[AIC8800_NETDEV_TRANSFERS];
+    unsigned transfer_head,transfer_tail;
 };
 /* On the owner task, with the transport idle and the data port open (aic8800_transport_attachment_ready). The
  * network's secret takes four words from config->random32; DHCP starts when config->dhcp asks for it, otherwise the

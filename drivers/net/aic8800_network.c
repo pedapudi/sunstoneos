@@ -256,14 +256,48 @@ static const uint8_t *tcp_header(const uint8_t *p,size_t bytes,unsigned *payload
     if(header<20||total<ihl+header)return NULL;
     *payload=total-ihl-header;return tcp;
 }
+/* A segment's timestamp option (RFC 7323): 1 with its value and echo. */
+static int tcp_stamp(const uint8_t *tcp,uint32_t *value,uint32_t *echo)
+{
+    const unsigned header=(tcp[12]>>4)*4u;
+    for(unsigned at=20;at+2<=header;){
+        const uint8_t kind=tcp[at];
+        if(!kind)break;
+        if(kind==1){++at;continue;}
+        if(tcp[at+1]<2||at+tcp[at+1]>header)break;
+        if(kind==8&&tcp[at+1]==10){*value=be32(tcp+at+2);*echo=be32(tcp+at+6);return 1;}
+        at+=tcp[at+1];
+    }
+    return 0;
+}
+static void sample_time(uint32_t *s,unsigned n,unsigned sum,unsigned max,uint64_t us)
+{
+    const uint32_t v=us>UINT32_MAX?UINT32_MAX:(uint32_t)us;
+    ++s[n];s[sum]+=v;if(v>s[max])s[max]=v;
+}
 /* struct aic8800_tcp_trace, receive side: one frame handed to the stack. Owner task. */
-void aic8800_tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
+void aic8800_tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes,uint64_t now)
 {
     unsigned length;const uint8_t *tcp=tcp_header(p,bytes,&length);
     if(!tcp||!length)return;
     const uint32_t peer=be32(p+26);const uint16_t from=be16(tcp),to=be16(tcp+2);
     if(!k->have_peer){k->peer=peer;k->peer_port=from;k->local_port=to;k->have_peer=1;}
     else if(peer!=k->peer||from!=k->peer_port||to!=k->local_port)return;
+    if(now){
+        ++k->sample[AIC8800_TCPS_SEGMENTS];
+        if(!k->pending_since)k->pending_since=now;
+        uint32_t value,echo;
+        if(tcp_stamp(tcp,&value,&echo))
+            for(unsigned i=0;i<k->stamps&&i<AIC8800_TCP_STAMPS;++i){
+                const unsigned at=(k->stamps-1u-i)%AIC8800_TCP_STAMPS;
+                if(k->stamp[at]!=echo)continue;
+                const uint64_t rtt=now-k->stamp_at[at];
+                uint32_t *s=k->sample;const uint32_t v=rtt>UINT32_MAX?UINT32_MAX:(uint32_t)rtt;
+                if(!s[AIC8800_TCPS_RTT_N]++||v<s[AIC8800_TCPS_RTT_MIN])s[AIC8800_TCPS_RTT_MIN]=v;
+                s[AIC8800_TCPS_RTT_SUM]+=v;if(v>s[AIC8800_TCPS_RTT_MAX])s[AIC8800_TCPS_RTT_MAX]=v;
+                break;
+            }
+    }
     const uint32_t seq=be32(tcp+4),end=seq+length;
     ++k->count[AIC8800_TCP_SEGMENTS];
     if(!k->have_next){k->next=seq;k->have_next=1;}
@@ -288,8 +322,9 @@ void aic8800_tcp_received(struct aic8800_tcp_trace *k,const uint8_t *p,size_t by
         }else ++i;
     if(gaps)++k->count[AIC8800_TCP_FILLS];
 }
-/* struct aic8800_tcp_trace, transmit side: one frame the stack writes. IP task. */
-void aic8800_tcp_sent(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
+/* struct aic8800_tcp_trace, transmit side: one frame the stack writes, the frame_index-th the device committed. IP task
+ * (the owner in the network task's device). */
+void aic8800_tcp_sent(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes,uint64_t now,uint64_t frame_index)
 {
     unsigned length;const uint8_t *tcp=tcp_header(p,bytes,&length);
     if(!tcp)return;
@@ -306,6 +341,42 @@ void aic8800_tcp_sent(struct aic8800_tcp_trace *k,const uint8_t *p,size_t bytes)
     const uint32_t window=be16(tcp+14);
     if(!k->count[AIC8800_TCP_ACKS]++||window<k->count[AIC8800_TCP_WINDOW_MIN])k->count[AIC8800_TCP_WINDOW_MIN]=window;
     k->count[AIC8800_TCP_WINDOW_LAST]=window;
+    if(!now||!k->have_peer||be16(tcp)!=k->local_port||be16(tcp+2)!=k->peer_port)return;
+    uint32_t *s=k->sample;
+    ++s[AIC8800_TCPS_ACKS];
+    const uint32_t ack=be32(tcp+8);
+    if(k->have_ack&&(int32_t)(ack-k->last_ack)>0){
+        const uint32_t acked=ack-k->last_ack;s[AIC8800_TCPS_ACKED_SUM]+=acked;
+        if(acked>s[AIC8800_TCPS_ACKED_MAX])s[AIC8800_TCPS_ACKED_MAX]=acked;
+    }
+    if(!k->have_ack||(int32_t)(ack-k->last_ack)>0){k->last_ack=ack;k->have_ack=1;}
+    if(k->pending_since){
+        const uint64_t delay=now-k->pending_since;k->pending_since=0;
+        const uint32_t v=delay>UINT32_MAX?UINT32_MAX:(uint32_t)delay;
+        s[AIC8800_TCPS_ACK_DELAY_SUM]+=v;if(v>s[AIC8800_TCPS_ACK_DELAY_MAX])s[AIC8800_TCPS_ACK_DELAY_MAX]=v;
+    }
+    uint32_t value,echo;
+    if(tcp_stamp(tcp,&value,&echo)&&(!k->stamps||k->stamp[(k->stamps-1u)%AIC8800_TCP_STAMPS]!=value)){
+        const unsigned at=k->stamps%AIC8800_TCP_STAMPS;k->stamp[at]=value;k->stamp_at[at]=now;++k->stamps;}
+    /* The oldest entry gives way when the flight is full; its times are then not taken. */
+    if(k->flight_next-k->flight_confirmed>=AIC8800_TCP_FLIGHT){
+        ++k->flight_confirmed;if(k->flight_bus<k->flight_confirmed)k->flight_bus=k->flight_confirmed;}
+    const unsigned at=(unsigned)(k->flight_next++%AIC8800_TCP_FLIGHT);
+    k->flight[at].at=now;k->flight[at].frame=frame_index;
+}
+void aic8800_tcp_progress(struct aic8800_tcp_trace *k,uint64_t bus_frames,uint64_t confirmed_frames,uint64_t now)
+{
+    for(;k->flight_bus<k->flight_next;++k->flight_bus){
+        const unsigned at=(unsigned)(k->flight_bus%AIC8800_TCP_FLIGHT);
+        if(k->flight[at].frame>=bus_frames)break;
+        sample_time(k->sample,AIC8800_TCPS_BUS_N,AIC8800_TCPS_BUS_SUM,AIC8800_TCPS_BUS_MAX,now-k->flight[at].at);
+    }
+    for(;k->flight_confirmed<k->flight_bus;++k->flight_confirmed){
+        const unsigned at=(unsigned)(k->flight_confirmed%AIC8800_TCP_FLIGHT);
+        if(k->flight[at].frame>=confirmed_frames)break;
+        sample_time(k->sample,AIC8800_TCPS_CONFIRM_N,AIC8800_TCPS_CONFIRM_SUM,AIC8800_TCPS_CONFIRM_MAX,
+            now-k->flight[at].at);
+    }
 }
 static uint16_t bump(uint16_t v){return v==UINT16_MAX?v:(uint16_t)(v+1u);}
 int aic8800_address_private(const uint8_t a[4])
@@ -401,7 +472,7 @@ static BaseType_t output(NetworkInterface_t *interface,NetworkBufferDescriptor_t
     struct aic8800_network *n=interface->pvArgument;BaseType_t result=pdFAIL;
     if(descriptor&&descriptor->pucEthernetBuffer&&descriptor->xDataLength>=14&&descriptor->xDataLength<=1514&&aic8800_network_ready(n)) {
         const uint8_t *p=descriptor->pucEthernetBuffer;
-        if(n->timeline)aic8800_tcp_sent(&n->tcp,p,descriptor->xDataLength);
+        if(n->timeline)aic8800_tcp_sent(&n->tcp,p,descriptor->xDataLength,0,0);
         if(!(p[12]==0x88&&p[13]==0x8e)&&(aic8800_network_address(n,NULL)||
             (n->config.dhcp&&!atomic_load(&n->address_failed)&&address_expired(n)==0&&dhcp_packet(p,descriptor->xDataLength)))) {
             struct aic8800_network_packet packet={.generation=n->generation,.queued=xTaskGetTickCount(),.bytes=(uint16_t)descriptor->xDataLength};
@@ -603,7 +674,7 @@ void aic8800_network_poll(struct aic8800_network *n)
         NetworkBufferDescriptor_t *buffer=aic8800_network_ready(n)?pxGetNetworkBufferWithDescriptor(frame.bytes,0):NULL;
         if(buffer){
             memcpy(buffer->pucEthernetBuffer,frame.ethernet,frame.bytes);buffer->xDataLength=frame.bytes;
-            if(n->timeline)aic8800_tcp_received(&n->tcp,frame.ethernet,frame.bytes);
+            if(n->timeline)aic8800_tcp_received(&n->tcp,frame.ethernet,frame.bytes,0);
             buffer->pxInterface=&n->interface;buffer->pxEndPoint=&n->endpoint;
             IPStackEvent_t event={eNetworkRxEvent,buffer};
             const int echo=n->timeline?echo_sequence(frame.ethernet,frame.bytes,8):-1;

@@ -52,6 +52,14 @@ struct aic8800_data {
     /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
      * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
+    /* Since the worker started, the accepted unicast data MPDUs: their count, the A-MPDUs they came in (a change of
+     * the receive header's 2-bit A-MPDU counter, struct hw_vect ampdu_cnt), those with the Retry bit (the access point
+     * sent them again), and the sums of their PHY rates in Mbit/s and of their RSSI in dBm (receive vector 1 rssi1). The
+     * last one's format and bandwidth byte (vector 1 byte 0) and its format's MCS byte (HT MCS, VHT and HE MCS and
+     * streams; the legacy rate code for legacy). */
+    uint64_t rx_mpdus,rx_ampdus,rx_retries,rx_rate_sum;
+    int64_t rx_rssi_sum;
+    uint8_t rx_vector,rx_mcs,rx_ampdu_last;
     /* Received data records for this station that the receive path refused, by the check that refused them
      * (aic8800_data.c, enum rx_drop): a record the host drops is otherwise retired as an unclaimed diagnostic and
      * leaves no other count. */
