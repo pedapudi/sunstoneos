@@ -45,10 +45,11 @@ def main():
     # owner (apps/os/image-tables.c).
     app=(ROOT/'apps/os/image-tables.c').read_text()
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\nextern void os_radio_irq(void);\n#endif' in app
-    assert '#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)\n    {194,0,0xd8,os_radio_irq},\n#endif' in app
-    # Every board task but USB2 with its interrupt, the radio owner (index 5) among them, runs on core 0, which
-    # a733_radio_events_begin requires.
-    assert '#ifdef SUNSTONE_BOARD_USB2_IRQ\n        if(i!=4)\n#endif\n        vTaskCoreAffinitySet(board.handles[i],1);' in source
+    # The line goes to the radio core, and the radio owner (index 5) runs there, as a733_radio_events_begin requires; every
+    # other board task but USB2 with its interrupt runs on core 0.
+    assert '#if defined(SUNSTONE_A733_RADIO_IRQ) && defined(SUNSTONE_A733_OS_RADIO_SCAN)\n    {194,A733_SMP_RADIO_CORE,0xd8,os_radio_irq},\n#endif' in app
+    assert ('#ifdef SUNSTONE_BOARD_USB2_IRQ\n        if(i!=4)\n#endif\n'
+            '        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_RADIO_CORE:1u);') in source
     assert 'if(!radio_ready_notified&&board.handles[5])' in source
     assert source.index('pmic_ready,1,memory_order_release')<source.index('radio_ready_notified=1;xTaskNotifyGive(board.handles[5])')
     cmake=(ROOT/'cmake/sunstone-os-core.cmake').read_text()
