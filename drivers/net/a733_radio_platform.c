@@ -1,6 +1,7 @@
 #include "a733_clock_reference.h"
 #include "a733_radio_platform.h"
 #include "a733_range.h"
+#include "a733_radio_profile.h"
 #include "sunxi_smhc.h"
 #define CCU UINT32_C(0x02002000)
 #define SDC UINT32_C(0x04021000)
@@ -261,9 +262,8 @@ static void host_timeout_capture(struct a733_radio_platform *p,uint64_t seen)
     for(unsigned i=0;i<7u;++i)if(p->ops.read(p->cookie,SDC+off[i],to[i])!=1)return;
     c->state|=16384u;
 }
-static int host_time(void *cookie,uint64_t *out)
+static int host_time_checked(struct a733_radio_platform *p,uint64_t *out)
 {
-    struct a733_radio_platform *p=cookie;
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
     const uint64_t seen=p->host.last_now; /* sunxi_sdio_time records this reading only after it returns */
     p->host_checked=0;
@@ -277,6 +277,13 @@ static int host_time(void *cookie,uint64_t *out)
         sunxi_sdio_stop(&p->host,SUNXI_SDIO_TIMEOUT);fail(p);return 0;
     }
     p->host_checked=1;*out=p->last_now;return 1;
+}
+static int host_time(void *cookie,uint64_t *out)
+{
+    A733_PROFILE_BEGIN(clock);
+    const int ok=host_time_checked(cookie,out);
+    A733_PROFILE_END(A733_PROFILE_HOST_TIME,clock);
+    return ok;
 }
 /* Inside one controller call (sunxi_sdio_poll, sunxi_sdio_ack_irq, sunxi_sdio_event_prepare), whose entry read the
  * time through host_time and so checked the owner task and the deadline, SDC1's own registers are accessed plainly, as
@@ -295,7 +302,9 @@ static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,un
     if(owned_call(p)){
         unsigned expected=0;
         if(!atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
+        A733_PROFILE_BEGIN(access);
         const int ok=(writing?p->ops.write_owned(p->cookie,SDC+off,*v):p->ops.read_owned(p->cookie,SDC+off,v))==1;
+        A733_PROFILE_END(A733_PROFILE_REGISTER,access);
         if(!ok)fail(p);
         atomic_store_explicit(&p->busy,0,memory_order_release);
         return ok;
@@ -308,7 +317,9 @@ static int host_access(struct a733_radio_platform *p,uint32_t off,uint32_t *v,un
             !atomic_compare_exchange_strong_explicit(&p->busy,&expected,1,memory_order_acquire,memory_order_relaxed))return 0;
         entered=1;
     }
+    A733_PROFILE_BEGIN(access);
     int ok=timely(p)&&(writing?p->ops.write(p->cookie,SDC+off,*v):p->ops.read(p->cookie,SDC+off,v))==1&&timely(p);
+    A733_PROFILE_END(A733_PROFILE_REGISTER,access);
     if(!ok)fail(p);
     if(entered)atomic_store_explicit(&p->busy,0,memory_order_release);
     return ok;
@@ -365,7 +376,9 @@ static int host_dma_sync(void *cookie,uint8_t *buffer,size_t bytes,unsigned phas
 {
     struct a733_radio_platform *p=cookie;
     if(p->fault||p->ops.current(p->cookie)!=1)return 0;
+    A733_PROFILE_BEGIN(sync);
     if(p->ops.dma_sync(p->cookie,buffer,bytes,phase)!=1){fail(p);return 0;}
+    A733_PROFILE_END(phase==SUNXI_SDIO_DMA_BEFORE?A733_PROFILE_DMA_CLEAN:A733_PROFILE_DMA_INVALIDATE,sync);
     return 1;
 }
 int a733_radio_platform_event_prepare(struct a733_radio_platform *p,uint64_t *until)

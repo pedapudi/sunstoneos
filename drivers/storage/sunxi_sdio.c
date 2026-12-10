@@ -3,6 +3,12 @@
 #include "sunxi_sdio.h"
 #include "sunxi_smhc.h"
 #include "a733_range.h"
+#ifdef SUNSTONE_RADIO_PROFILE
+#include "a733_radio_profile.h" /* the radio owner's diagnostic profile (include/a733_radio_profile.h) */
+#else
+#define A733_PROFILE_BEGIN(name) do{}while(0)
+#define A733_PROFILE_END(region,name) do{}while(0)
+#endif
 
 #define GCTRL SUNXI_SMHC_GCTRL
 #define CLKCR SUNXI_SMHC_CLKCR
@@ -699,11 +705,13 @@ static void transfer_step(struct sunxi_sdio *h)
      * wire for its 8.6 frames at 200 MHz and a wake and an owner pass of about 20 us, so the card rarely holds DAT0 at
      * data-over, and then briefly. Before, a held DAT0 cost a 50 us observation and a pass. */
     if (h->request.command == 7 || (h->request.bytes && (h->request.argument & START))) {
+        A733_PROFILE_BEGIN(busy);
         for (unsigned reads = 1; status & (1u << 9); ++reads) {
             if (!fast_clock(h) || (!(reads % SPIN_READS) && !still_open(h))) return;
             if (!rd(h, STATUS, &status)) return;
             h->result.status = status;
         }
+        A733_PROFILE_END(A733_PROFILE_WRITE_BUSY, busy);
     }
     /* Observe late controller errors before accepting a completed transfer. */
     if (!rd(h, RINT, &raw)) return;
@@ -717,12 +725,14 @@ static void transfer_step(struct sunxi_sdio *h)
  * read until the response or an error, a response timeout included, has come, and the transfer step then ends it. */
 static void respond(struct sunxi_sdio *h)
 {
+    A733_PROFILE_BEGIN(waited);
     for (unsigned reads = 1; h->state == SUNXI_SDIO_ACTIVE; ++reads) {
         uint32_t raw = 0;
         if (!h->response_seen && !rd(h, RINT, &raw)) return;
         if (h->response_seen || (raw & (CMD_DONE | ERRORS))) transfer_step(h);
         if (h->state == SUNXI_SDIO_ACTIVE && !(reads % SPIN_READS) && !still_open(h)) return;
     }
+    A733_PROFILE_END(A733_PROFILE_RESPOND, waited);
 }
 void sunxi_sdio_poll(struct sunxi_sdio *h)
 {
