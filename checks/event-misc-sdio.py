@@ -53,12 +53,12 @@ def main():
             'missing_timer_mutation_rejected':True,'limits':'Supplicant action step is modeled; actual observation, timer dispatch and transport execute.'},indent=2)+'\n')
         print('PASS idle transport dispatches due RSN timer');return
     if a.composition_only:
-        cache=CACHE/'sources';tcp=cache/'radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
-        kernel=cache/'FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
         exe=host_rtos.build(a.output/'build',['checks/event-misc-radio-composition.c','drivers/storage/storage_digest.c',
-            # board-radio.c's scan events come from the real codec, Wi-Fi scan parser and dispatcher.
-            'drivers/net/aic8800_sdio_codec.c','drivers/net/aic8800_wifi.c','drivers/net/aic8800_dispatch.c'],'composition',shim=False,
-            includes=[ROOT/'checks',ROOT/'network/include',tcp/'include',tcp/'portable/Compiler/GCC'],
+            # board-radio.c's scan events come from the real codec, Wi-Fi scan parser and dispatcher, and its sockets
+            # are the real rings.
+            'drivers/net/aic8800_sdio_codec.c','drivers/net/aic8800_wifi.c','drivers/net/aic8800_dispatch.c',
+            'network/sockring.c'],'composition',shim=False,
+            includes=[ROOT/'checks',ROOT/'network/include'],
             defines=['SUNSTONE_A733_RADIO_IRQ=1','SUNSTONE_AIC8800_RSN=1','INCLUDE_xSemaphoreGetMutexHolder=1'],
             flags=['-ffunction-sections','-fdata-sections'],link=['-Wl,--gc-sections'])
         r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
@@ -74,9 +74,8 @@ def main():
         transport=(ROOT/'drivers/net/aic8800_sdio_transport.c').read_text()
         (a.output/'radio-protocol-deadline.inc').write_text(re.search(r'#define POWER_IDLE_MS .*\n',transport)[0]+''.join(module.function(transport,n) for n in
             ('power_quiet','power_sleep_at','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
-        tcp=CACHE/'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
         exe=host_rtos.build(a.output/'build',['checks/event-misc-radio-plan.c','runtime/deadline.c'],'plan',
-            includes=[a.output,ROOT/'apps/board',ROOT/'network/include',tcp/'include',tcp/'portable/Compiler/GCC'],
+            includes=[a.output,ROOT/'apps/board',ROOT/'network/include'],
             defines=['SUNSTONE_A733_RADIO_IRQ=1','SUNSTONE_AIC8800_RSN=1'])
         r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
         (a.output/'plan.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
@@ -86,41 +85,39 @@ def main():
     if a.client_only:
         spec=importlib.util.spec_from_file_location('events',ROOT/'checks/event-misc-application.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        board=(ROOT/'apps/board/radio.c').read_text();net=(ROOT/'drivers/net/sunstone_net.c').read_text()
-        production=module.function(board,'certify')+module.function(board,'board_radio_client_wait')+'\n'+''.join(module.function(net,n) for n in
-            ('sunstone_net_event','net_now_us','independent','client','client_ready','client_gate_enter','client_gate_leave',
-             'publish_reply','sunstone_net_submit','sunstone_net_resume'))
+        board=(ROOT/'apps/board/radio.c').read_text()
+        # task_ready is declared before its definition; the definition is the one with a body.
+        ready=board[board.index('static int task_ready(struct board_radio *r)\n{'):]
+        production=module.function(board,'event_min')+module.function(board,'certify')+module.function(ready,'task_ready')+\
+            module.function(board,'board_radio_client_wait')
         (a.output/'radio-client-events.inc').write_text(production)
-        tcp=CACHE/'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
-        includes=[a.output,ROOT/'apps/board',ROOT/'network/include',tcp/'include',tcp/'portable/Compiler/GCC']
-        sources=['checks/event-misc-radio-client.c','runtime/deadline.c']
+        includes=[a.output,ROOT/'apps/board',ROOT/'network/include']
+        sources=['checks/event-misc-radio-client.c','runtime/deadline.c','network/sockring.c']
         exe=host_rtos.build(a.output/'build',sources,'client-events',includes=includes,
-            defines=['SUNSTONE_A733_RADIO_IRQ=1','configUSE_APPLICATION_TASK_TAG=1'],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
-        for name,args in [('os',[]),('tagged',['tagged'])]:
-            r=subprocess.run([str(exe),*args],text=True,capture_output=True,env=environment(),timeout=30)
-            (a.output/(name+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
+            defines=['SUNSTONE_A733_RADIO_IRQ=1'],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
+        r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
+        (a.output/'os.log').write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
         mutant=production.replace('if(sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR)return -1;','vTaskDelay(1);')
         assert mutant!=production;(a.output/'radio-client-events.inc').write_text(mutant)
         exe=host_rtos.build(a.output/'mutant',sources,'client-tick-mutant',includes=includes,
-            defines=['SUNSTONE_A733_RADIO_IRQ=1','configUSE_APPLICATION_TASK_TAG=1'],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
+            defines=['SUNSTONE_A733_RADIO_IRQ=1'],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
         r=subprocess.run([str(exe)],text=True,capture_output=True,env=environment(),timeout=30)
         (a.output/'mutant.log').write_text(r.stdout+r.stderr);assert r.returncode
         (a.output/'radio-client-events.inc').write_text(production)
         (a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'idle_poll_wakes_per_second_before':1000,
-            'idle_poll_wakes_per_second_after':0,'tagged_and_os_clients':True,'tick_mutation_rejected':True},indent=2)+'\n')
-        print('PASS radio client idle/reply/capacity and notification indices');return
+            'idle_poll_wakes_per_second_after':0,'tick_mutation_rejected':True},indent=2)+'\n')
+        print('PASS radio client sleeps until an answer, a ring publication, a slot or its bound');return
     if a.native_only:
         units=['apps/board/radio.c','drivers/net/a733_radio_events.c','drivers/net/a733_radio_platform.c',
-               'drivers/net/a733_radio_platform_native.c','drivers/net/aic8800_sdio_transport.c','drivers/storage/sunxi_sdio.c','drivers/net/sunstone_net.c']
+               'drivers/net/a733_radio_platform_native.c','drivers/net/aic8800_sdio_transport.c','drivers/storage/sunxi_sdio.c']
         kernel=CACHE/'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
-        tcp=CACHE/'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
         headers=CACHE/'host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'
         flags=[str(host_rtos.CLANG),'--target=aarch64-none-elf','-mcpu=cortex-a55','-std=c11','-O2',
                '-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-mgeneral-regs-only','-include','stdint.h',
                '-DSUNSTONE_A733_RADIO_IRQ=1','-DSUNSTONE_AIC8800_RSN=1','-DconfigUSE_APPLICATION_TASK_TAG=1','-DINCLUDE_xSemaphoreGetMutexHolder=1',
                '-DINCLUDE_xTaskGetSchedulerState=1','-DINCLUDE_xTaskGetCurrentTaskHandle=1',
                '-I'+str(ROOT/'network/include'),'-I'+str(ROOT/'include'),'-I'+str(kernel/'include'),
-               '-I'+str(kernel/'portable/GCC/ARM_AARCH64_SRE'),'-I'+str(tcp/'include'),'-I'+str(tcp/'portable/Compiler/GCC'),
+               '-I'+str(kernel/'portable/GCC/ARM_AARCH64_SRE'),
                '-isystem',str(headers)]
         commands=[]
         for index,unit in enumerate(units):
@@ -129,7 +126,7 @@ def main():
             (a.output/(str(index)+'.log')).write_text(r.stdout+r.stderr);assert not r.returncode,r.stderr
         (a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'commands':commands,
             'native_selected_sources':units,'limits':'Selected event branch compiles; image routing and OS task waits are root integration inputs.'},indent=2)+'\n')
-        print('PASS seven native SDIO event branch compilation units');return
+        print('PASS six native SDIO event branch compilation units');return
     if a.retirement_only:
         units=['drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c','drivers/storage/sunxi_sdio.c',
                'drivers/storage/sdio_card.c','drivers/clock/a733_clock_leases.c','drivers/power/a733_rail_leases.c',

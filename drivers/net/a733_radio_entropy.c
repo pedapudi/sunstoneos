@@ -1,8 +1,5 @@
 #include "a733_radio_entropy.h"
 #include "a733_range.h"
-/* Public FreeRTOS+TCP 4.4.2 accessor, declared in FreeRTOS_IP.h. Keeping this
- * declaration local avoids importing the stack configuration into CE users. */
-extern TaskHandle_t FreeRTOS_GetIPTaskHandle(void);
 
 static int contains(const void *a,size_t n,const void *p,size_t bytes)
 {return a && n && bytes && n<=UINTPTR_MAX-(uintptr_t)a && (uintptr_t)p>=(uintptr_t)a &&
@@ -169,7 +166,7 @@ static int draw(void *cookie,uint8_t *out,size_t bytes,size_t reserve)
     if(!identity(s) || !bytes || bytes>A733_CE_ENTROPY_MAX || !outside(s,out,bytes) ||
         xTaskGetSchedulerState()!=taskSCHEDULER_RUNNING)return -1;
     TaskHandle_t current=xTaskGetCurrentTaskHandle();
-    if(!current || (current!=s->config.owner && current!=FreeRTOS_GetIPTaskHandle()))return -1;
+    if(!current || (current!=s->config.owner && current!=s->config.consumer))return -1;
     for(unsigned attempt=1;!lock(&s->reservoir_busy);++attempt)
         if(attempt==RESERVOIR_ATTEMPTS)return healthy(s)?0:-1;
     if(!healthy(s)) {

@@ -26,11 +26,10 @@ subprocess.run([str(Path.home()/'.cache/sunstoneos/venv/bin/python3'),'-B',
     str(ROOT/'apps/bluetooth/security-source.py'),'--source',
     str(Path.home()/'.cache/sunstoneos/sources/bluetooth-security-zephyr-v4.2.1'),'--output',str(security)],
     check=True,env=environment())
-network=Path.home()/'.cache/sunstoneos/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
 defines=['SUNSTONE_A733_OS=1','SUNSTONE_A733_OS_HEADSET_IRQ=1','SUNSTONE_A733_FAULT_PAGE=1',
     'SUNSTONE_BLUETOOTH_HEADSET=1','SUNSTONE_AIC8800_RSN=1']
 includes=[ROOT/'apps/os',ROOT/'apps/board',ROOT/'apps/bluetooth',ROOT/'network/include',
-    network/'include',network/'portable/Compiler/GCC',security]
+    security]
 sources=['checks/os-headset-uart-events.c','apps/os/quiesce.c','runtime/deadline.c',
     'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c']
 exe=host_rtos.build(a.output/'host',sources,'headset-uart',defines=defines,includes=includes,

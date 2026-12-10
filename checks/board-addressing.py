@@ -12,7 +12,7 @@ import struct
 import sys
 import subprocess
 GATE_RUNS = [
-    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7'],
+    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'],
 ]
 if not __debug__:raise SystemExit('checks require assertions; unset PYTHONOPTIMIZE and do not pass -O')
 ROOT=Path(__file__).resolve().parents[1]
@@ -24,7 +24,7 @@ def load(name,path):
 def host_checks():
     prepare=load('addressing_prepare',ROOT/'apps/board/prepare.py')
     observe=load('addressing_observe',ROOT/'apps/board/observe.py')
-    raw=bytearray(1872);struct.pack_into('<QII',raw,0,0x3152464f52545353,4,1872)
+    raw=bytearray(1872);struct.pack_into('<QII',raw,0,0x3152464f52545353,8,1872)
     struct.pack_into('<4Q',raw,432,0x43010000,0x43020000,0x43030000,0x43040000)
     struct.pack_into('<4Q',raw,464,1708,28468,23272,341260)
     struct.pack_into('<H',raw,1336,7)
@@ -42,36 +42,41 @@ def host_checks():
             except (RuntimeError,ValueError):assert not valid
             else:assert valid
     for policy in (0,1):
-        struct.pack_into('<B4s3sII',raw,1856,policy,b'\x09\x00\x00\x09',bytes(3),0xffffffff if policy else 0,0xffffffff if policy else 0)
+        # The address stage (6) asks for DHCP and declares unqualified entropy; fixed addressing is stage 0.
+        struct.pack_into('<B4s3sII',raw,1856,policy,b'\x09\x00\x00\x09',bytes((6,1,0)) if policy else bytes(3),0xffffffff if policy else 0,0xffffffff if policy else 0)
         check(raw,True)
-    for offset,value in ((1856,2),(1861,1),(1862,1),(1863,1)):
+    for offset,value in ((1856,2),(1861,8),(1862,0),(1863,1)):
         bad=bytearray(raw);bad[offset]=value;check(bad,False)
     for offset in (1864,1868):
         bad=bytearray(raw);struct.pack_into('<I',bad,offset,0);check(bad,False)
     bad=bytearray(raw);bad[1856]=0;check(bad,False)
     bad=bytearray(raw);struct.pack_into('<I',bad,8,2);check(bad,False)
+    # The full-station versions are refused, with the listener fields they once required where those applied.
+    for version in (3,4,5,6):
+        bad=bytearray(raw);struct.pack_into('<I',bad,8,version);check(bad,False)
+        if version in (5,6):
+            struct.pack_into('<H',bad,1338,1);bad[1328:1332]=bytes((10,0,0,1));check(bad,False)
     bad=bytearray(raw[:1856]);struct.pack_into('<II',bad,8,2,1856);check(bad,False)
     record,frame=bind(raw);bad=bytearray(raw);bad[1857]^=1
     try:observe.decode(frame,record,bad)
     except ValueError:pass
     else:raise AssertionError('changed DNS must invalidate authenticated profile')
     # Watchdog observation uses the distinct runtime profile version.
-    runtime=bytearray(raw);struct.pack_into('<I',runtime,8,3)
+    runtime=bytearray(raw);struct.pack_into('<I',runtime,8,7)
     record,frame=bind(runtime);struct.pack_into('<3Q',record,0,0x41533733424f4131,1,592)
     struct.pack_into('<I',record,400,1);frame=bytearray(frame);struct.pack_into('<I',frame,8,0)
     assert observe.decode(frame,record,runtime)['verified_radio_bytes']==7
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    for name in ('output','freertos','tcp'):parser.add_argument('--'+name,type=Path,required=True)
+    for name in ('output','freertos'):parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--cc',default='/usr/bin/clang-21');a=parser.parse_args()
     out=a.output.resolve();out.mkdir(parents=True,exist_ok=False)
     common=['-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-DSUNSTONE_AIC8800_RSN=1',
         '-DSUNSTONE_BOARD_SUPERVISED=1','-DINCLUDE_xSemaphoreGetMutexHolder=1',
         '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer',
         '-Inetwork/include','-Iinclude','-Iruntime/include','-Iplatform/a733-smp-cached',
-        '-I'+str(a.freertos/'include'),'-I'+str(a.freertos/'portable/GCC/ARM_AARCH64_SRE'),
-        '-I'+str(a.tcp/'source/include'),'-I'+str(a.tcp/'source/portable/Compiler/GCC')]
+        '-I'+str(a.freertos/'include'),'-I'+str(a.freertos/'portable/GCC/ARM_AARCH64_SRE')]
     commands=[]
     def run(label,command):
         commands.append(list(map(str,command)))

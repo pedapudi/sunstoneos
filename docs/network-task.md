@@ -1,8 +1,7 @@
 # The network task
 
-**Status: implemented and host-tested; not yet connected to the board's Wi-Fi driver or linked into an image.** This
-is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections 3.1 to 3.6, apart from the
-board integration. The board integration waits for the interrupt-driven SDIO host of stage 1.
+**Status: implemented, host-tested and run on the board: the OS image's Wi-Fi network.** This is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections
+3.1 to 3.6. [On the board](#on-the-board) describes the integration.
 
 The network task is one execution context that owns a network device and every socket on it. Its code is in
 `network/`:
@@ -61,9 +60,26 @@ had nothing to send joins a list of new flows, served before the old flows, and 
 allowance runs out or, once, when it empties. A DNS query, a ping reply or a small control message from an idle socket
 therefore goes ahead of every busy flow of its priority, and the task never inspects which protocol a frame carries.
 
-Frames that lwIP makes (ARP, ICMP, DHCP, DNS) wait in a 64 KiB byte ring served as one flow at the highest priority,
-with the TCP resets that the TCP owes for segments to no connection. 64 KiB holds 43 full-size ICMP replies. A frame
-that does not fit is dropped and counted (`control_dropped`).
+Frames that lwIP makes (ARP, ICMP, DHCP, DNS) wait in a byte ring served as one flow at the highest priority, with
+the resets that the TCP owes for segments to no connection. Every one of these frames answers a peer that retries, or
+retries itself, so dropping one when the ring is full is correct protocol behaviour; the drop is counted
+(`control_dropped`, `resets_dropped`). The rings are sized so that a pass never drops one while the device takes
+frames:
+
+- Each received frame makes at most one frame in reply, at most 28 bytes longer: an ICMP port unreachable quotes the
+  datagram's IPv4 header and 8 bytes, 70 bytes for a 42-byte datagram. With its 2-byte record in the ring a reply is
+  at most 30 bytes longer than the frame it answers.
+- The device declares `rx_burst`, the most bytes one receive transfer delivers with each frame counted 32 bytes
+  longer. The AIC8800's transfer is at most 57,344 bytes, and each frame takes 60 bytes more than its length in it, so
+  its `rx_burst` is 57,344.
+- The control ring is `rx_burst` plus the frames lwIP's timers and ARP requests can add in one pass: a DHCP message,
+  a DNS query per DNS table entry and an ARP request per ARP entry, 2,064 bytes in this configuration. The reset ring
+  holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes, plus 32) that
+  one transfer can carry.
+
+Frames are dropped only when frames keep arriving while the device takes none, as in the chip's pauses of 12 to
+49 ms. A test fills one transfer with full-size echo requests while the device takes nothing, checks that every reply
+is kept, and checks that a second such transfer loses replies and counts them.
 
 A flow whose next hop has no ARP entry is parked: the task asks lwIP to send an ARP request and serves the flow again
 when ARP input arrives. The data waits in the socket's own ring, so lwIP queues nothing (`ARP_QUEUEING 0`). lwIP's own
@@ -93,7 +109,14 @@ order, and the chip's firmware does not reorder ([radio data](radio-data.md)). `
 - a frame beyond the window moves the window so that the frame is its last number;
 - a frame behind the window start, a resend whose gap was already skipped, is delivered at once, since TCP accepts a
   late segment;
-- a duplicate of a held frame is dropped.
+- a duplicate of a held frame is dropped;
+- a QoS frame that the firmware does not mark for reordering means its TID has no agreement any more, so no later
+  frame will fill the gaps; the driver calls `reorder_flush`, which delivers the TID's held frames in sequence, and the
+  window starts again at the next marked frame (`vendor:rwnx_rx.c:1210-1268`, `2241-2245`).
+
+The store counts the gaps given up after the hold (`expired_holds`) and the longest a filled gap waited
+(`fill_wait_max_us`). Those two figures show whether the 50 ms hold, which is the vendor's value and not a
+measurement, delays received frames on the board.
 
 A frame in order costs one comparison, and the store of 64 frames is allocated at a TID's first gap. Frames without a
 TID pass straight through.
@@ -195,6 +218,7 @@ The empty-chip shares come from one seed each.
   65% of the time, of which 45 points are bus transfers, with 18 frames written and 10 read per pass. The CPU share
   is therefore about 20%, and the hold of design section 3.3 is not needed: the chip binds before core 0 does.
 - **Confirmations** carry the host's knowledge of free buffers. At `Q` = 64, throughput is 22% lower without them.
+  The model does not include their cost on the air, which is larger: the board now sends data without them (below).
 - **The UDP echo** waits for one frame per busy flow ahead of it. Its p99 under a bulk upload is the chip's 12 to 49 ms
   pauses, which no host order can shorten.
 
@@ -226,6 +250,66 @@ One figure does not match the board. The board reads about 8 frames per receive 
 simulation reads 18 to 20, because its access point sends in the chip's releases of 16 to 32. The model receives
 27,000 to 31,000 frames per second, near the board's 30,000.
 
+## On the board
+
+The OS image (`cmake/sunstone-os-core.cmake`) runs the network task as the board's only network. It needs the radio
+owner's event loop, so it exists only in builds that define `SUNSTONE_A733_RADIO_IRQ`; the board image without the OS
+and the Bluetooth image build the radio without that loop, and there the session refuses to start a network.
+
+- `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the session's network stage, on
+  core 0 beside the radio's interrupt. A poll steps the transport, and keeps stepping while it parses a received
+  transfer. It hands each data frame through reordering to `net_rx`, calls `net_rx_end` once the transfer's records
+  are exhausted, and runs `net_pass` when a pass is due: a wake from `net_notify`, a received transfer, the pass's
+  returned deadline, or room in the data worker after a pass that ran out of it.
+- Frames are built in place in the data worker's request (`aic8800_data_reserve`, `aic8800_data_commit`), with the
+  descriptor `pack` writes. `tx_room` is the frames the worker can pack now, 0 while a transfer has borrowed the
+  request; the transport's own credit reading still decides how many go in each transfer. A frame's priority gives
+  its access category as the vendor's `rwnx_tid2hwq` does.
+- Data frames ask for no transmit confirmation and carry host id 0, as the vendor's do. With a confirmation asked on
+  each transfer, the access point re-sent 10% of its MPDUs to the board and its MCS fell from 9 to 4 to 8
+  ([radio data](radio-data.md)). The chip's free-buffer count, read before every transfer, tells the transport when
+  frames have left. `aic8800_data.h` `confirm` still asks for them, as a measurement option.
+- Reordering follows the vendor: only frames the firmware marks for it, never a group frame, and an unmarked unicast
+  QoS frame flushes its TID first. An A-MSDU is one MPDU with one sequence number, so reordering decides once whether
+  it passes, waits or is dropped, and keeps a waiting A-MSDU's subframes together in one slot until it releases them.
+- The owner sleeps until the radio's interrupt, a task notification or the earliest of the session's, the transport's
+  and the task's deadlines (`apps/board/radio.c` `event_work`).
+- The data stage's client (`apps/board/radio.c`) keeps its steps. It moves bytes on the socket rings from its own
+  core and sleeps on the task's `wake_app` notification. The owner opens, connects and closes its sockets and starts
+  the name lookup, asked through a request word and a notification (`owner_serve`). The exchange's bytes, its
+  phases and its timings are read by `tools/lan_peer.py` and `tools/radio_result.py`.
+
+The image serves the local exchange and the HTTP exchange. A link loss fails the session: nothing reassociates. A
+fixed address has no name server, since the task takes its name server from DHCP.
+
+The image records core 0's time per task and per interrupt for each phase (`include/core_load.h`). The network's time
+is the radio owner's, since the network task runs in it.
+
+The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
+6-second phases against the local peer on the same access point. The network task's TCP used CUBIC in these runs:
+
+- Uploads: 98 to 272 Mbit/s with the network task, 34 to 197 Mbit/s with FreeRTOS+TCP, measured from the end of the
+  first second.
+- Download: 34.0 to 36.7 Mbit/s with the network task, 36.3 to 38.5 Mbit/s with FreeRTOS+TCP, a difference inside
+  the runs' spread.
+- Core 0 during the download: 1,075 to 1,222 ms with the network task, 1,288 to 1,963 ms for the radio owner and the
+  IP task together with FreeRTOS+TCP.
+- FreeRTOS+TCP failed to publish its record in three of four runs.
+
+BBR, the TCP's default since then, uploads slower on the board. In four LAN runs on 2026-12-09 (entries
+1796884579924709197-82e3e1c6, 1796886174998264973-9d1e3c4c, 1796886320432810919-0aa5e3b3 and
+1796886381818686069-d3ae29c9) the current-flow upload ran at 21 to 58 Mbit/s after its first second, with no loss,
+against 98 to 205 Mbit/s with CUBIC. The connection waited for its pacing deadline 640 to 700 times a second in that
+upload, and core 0 spent 20 to 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 30.4 to
+46.6 Mbit/s after its first second, overlapped the CUBIC runs.
+
+Two changes followed: BBR's ACK-aggregation allowance was restored, and data frames stopped asking for transmit
+confirmations ([radio data](radio-data.md)). One LAN run with both (entry 1796888342565645055-e2517f77) uploaded at
+192 Mbit/s in the current flow after its first second, with 2,170 pacing waits a second, and downloaded at
+214 Mbit/s. Core 0 spent 9.3 ms per uploaded megabyte. The run does not separate the two changes' shares. The
+internet HTTP download that followed (entry 1796888420742712023-77810dca) received 90,000,000 bytes at 257 Mbit/s,
+with no MPDU re-sent by the access point.
+
 ## Running the checks
 
 ```
@@ -241,9 +325,9 @@ It takes about 15 s.
 
 ## Remaining
 
-- The board driver: the SDIO transport behind `net_dev_ops`, reordering on its receive path, and the confirmation on
-  each transfer's last frame.
-- The OS side: the task's thread and wake, the application's mapping of the socket pages, the POSIX and ring calls of
-  stage 4, and `SO_PRIORITY` from the creating thread.
+- Robot-facing latency under load: the 99th-percentile round trip of the peer's pings during an upload was 46 to
+  546 ms on both stacks.
+- The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,
+  and `SO_PRIORITY` from the creating thread.
 - ICMP errors to the TCP (path MTU discovery, RFC 5927 checks).
 - An application that notifies the task without publishing costs a pass each time; nothing limits that rate yet.

@@ -1321,7 +1321,7 @@ verifier and `storage_digest.c`.
 verification below 100 ms. Replace both private copies with
 `storage_digest.c`, which means adding it to the radio source lists in
 [cmake/a733-board.cmake](../../cmake/a733-board.cmake) and
-[cmake/radio-network.cmake](../../cmake/radio-network.cmake).
+`cmake/radio-network.cmake` (since removed).
 
 **Expected gain.** About 6 s off radio startup and about 60 lines of duplicated
 code.
@@ -1361,7 +1361,7 @@ with and without coalescing, and the command count must fall from 2880 to about
 ### Copy Ethernet frames fewer times
 
 **Finding:** `radio-net-14` (low).
-**Files:** [drivers/net/aic8800_network.c](../../drivers/net/aic8800_network.c),
+**Files:** `drivers/net/aic8800_network.c` (since removed),
 [drivers/net/aic8800_data.c](../../drivers/net/aic8800_data.c).
 
 **Current behavior.** A transmitted frame is copied five times and a received

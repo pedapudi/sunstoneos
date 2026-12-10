@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Check the radio coordinator and changed session admission without protocol replay."""
+"""Check the radio coordinator and changed session admission without protocol replay.
+
+apps/board/radio.c ships in two builds: the board image's, without the radio's interrupt and with no network, and the
+OS image's (SUNSTONE_A733_RADIO_IRQ), whose client exchanges run on the network task. checks/board-radio.c is built and
+run once for each."""
 import argparse
 import hashlib
 import json
@@ -11,7 +15,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
-    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tcp', '{cache}/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'],
+    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'],
 ]
 
 
@@ -21,9 +25,8 @@ def digest(path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ['output', 'freertos', 'tcp', 'headers']:
+    for name in ['output', 'freertos', 'headers']:
         p.add_argument('--' + name, type=Path, required=True)
-    p.add_argument('--listener-only',action='store_true',help='Only the new listener profile and client sequence')
     p.add_argument('--cc', default='/usr/bin/clang-21')
     p.add_argument('--reuse-digest', type=Path,
                    help='Reuse only an unchanged preserved digest object from a stopped batch')
@@ -37,7 +40,7 @@ def main():
         dependencies = {Path(__file__).resolve(), ROOT / 'docs/board-radio.md'}
         dependencies.update(ROOT / path for path in [
             'apps/board/radio.c', 'apps/board/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/board/identity.h',
-            'checks/board-radio.c', 'checks/board-radio-session.c','checks/board-radio-listener.c','apps/board/radio_profile.c',
+            'checks/board-radio.c', 'checks/board-radio-session.c', 'network/sockring.c', 'network/sockring.h',
             'drivers/net/a733_radio_session.c', 'include/a733_radio_session.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
             'drivers/net/a733_radio_entropy.c', 'include/a733_radio_entropy.h',
@@ -70,12 +73,10 @@ def main():
 
     try:
         common = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                  '-DSUNSTONE_AIC8800_RSN=1', *(['-DSUNSTONE_BOARD_SUPERVISED=1'] if a.listener_only else []), '-DINCLUDE_xSemaphoreGetMutexHolder=1',
+                  '-DSUNSTONE_AIC8800_RSN=1', '-DINCLUDE_xSemaphoreGetMutexHolder=1',
                   '-ffunction-sections', '-fdata-sections',
                   '-Inetwork/include', '-Iinclude', '-I' + str(a.freertos / 'include'),
-                  '-I' + str(a.freertos / 'portable/GCC/ARM_AARCH64_SRE'),
-                  '-I' + str(a.tcp / 'source/include'),
-                  '-I' + str(a.tcp / 'source/portable/Compiler/GCC')]
+                  '-I' + str(a.freertos / 'portable/GCC/ARM_AARCH64_SRE')]
         digest_object = out / 'host-digest.o'
         if a.reuse_digest:
             prior = a.reuse_digest.resolve()
@@ -94,25 +95,30 @@ def main():
             run('host-digest', [a.cc, *common, '-fsanitize=address,undefined', '-MMD', '-MF',
                 str(out / 'host-digest.d'), '-c', 'drivers/storage/storage_digest.c', '-o', str(digest_object)])
         artifacts.append(digest_object)
-        # The scan events of board-radio come from the real codec, Wi-Fi scan parser and dispatcher.
+        # The scan events of board-radio come from the real codec, Wi-Fi scan parser and dispatcher; the event build's
+        # sockets are the real rings of network/sockring.c.
         producers = []
-        for source in ['drivers/net/aic8800_sdio_codec.c', 'drivers/net/aic8800_wifi.c', 'drivers/net/aic8800_dispatch.c']:
+        for source in ['drivers/net/aic8800_sdio_codec.c', 'drivers/net/aic8800_wifi.c', 'drivers/net/aic8800_dispatch.c',
+                       'network/sockring.c']:
             obj = out / ('host-' + Path(source).stem + '.o')
             run('host-' + Path(source).stem, [a.cc, *common, '-fsanitize=address,undefined', '-MMD', '-MF',
                 str(out / ('host-' + Path(source).stem + '.d')), '-c', source, '-o', str(obj)])
             artifacts.append(obj)
             producers.append(str(obj))
-        for name in (['board-radio-listener'] if a.listener_only else ['board-radio', 'board-radio-session']):
+        builds = {'board-radio': ('checks/board-radio.c', []),
+                  'board-radio-event': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
+                  'board-radio-session': ('checks/board-radio-session.c', [])}
+        for name, (source, defines) in builds.items():
             artifact = out / name
             obj = out / (name + '.o')
-            run(name + '-build', [a.cc, *common, '-fsanitize=address,undefined',
+            run(name + '-build', [a.cc, *common, *defines, '-fsanitize=address,undefined',
                 '-fno-omit-frame-pointer', '-MMD', '-MF', str(out / (name + '.d')),
-                '-c', 'checks/' + name + '.c', '-o', str(obj)])
+                '-c', source, '-o', str(obj)])
             artifacts.append(obj)
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
                 str(obj), str(digest_object), *(producers if name != 'board-radio-session' else []), '-o', str(artifact)])
             artifacts.append(artifact)
-        for index, source in enumerate([] if a.listener_only else ['apps/board/radio.c', 'drivers/net/a733_radio_session.c',
+        for index, source in enumerate(['apps/board/radio.c', 'drivers/net/a733_radio_session.c',
                                         'drivers/net/aic8800_sdio_transport.c',
                                         'drivers/net/a733_radio_entropy.c','drivers/net/a733_radio_platform.c','drivers/net/a733_radio_result.c']):
             artifact = out / ('native-' + str(index) + '.o')
@@ -122,11 +128,13 @@ def main():
                 str(out / ('native-' + str(index) + '.d')), '-c', source, '-o', str(artifact)])
             artifacts.append(artifact)
         preserve()
-        for name in (['board-radio-listener'] if a.listener_only else ['board-radio', 'board-radio-session']):
-            for variant in (range(5) if a.listener_only else (None,)):
-                assert 'PASS board radio' in run(name+('-'+str(variant) if variant is not None else ''), [str(out / name)]+([str(variant)] if variant is not None else []))
+        for name in builds:
+            assert 'PASS board radio' in run(name, [str(out / name)])
         (out / 'result.json').write_text(json.dumps({'passed': True,
-            'scope': ('Actual new listener profile conversion/client with modeled socket replies; nominal, repeated exchange timeouts and peer/late/address failures, both closes' if a.listener_only else 'Actual coordinator/profile admission/client and session busy admission/retention with modeled lower protocol observations; five actual native source compilations.'),
+            'scope': 'Actual coordinator/profile admission and session busy admission/retention with modeled lower protocol '
+                     'observations, in the board and event builds; the event build runs the address, HTTP and local '
+                     'exchanges against a network task faked at net.h over the real socket rings; six actual native '
+                     'source compilations.',
             'limits': 'No physical SID, CE quality, RF, firmware transfer, WPA2 or IPv4 hardware qualification.'}, indent=2) + '\n')
     finally:
         preserve()

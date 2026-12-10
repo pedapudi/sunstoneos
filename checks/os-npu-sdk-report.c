@@ -69,6 +69,9 @@ void board_fail_note(uint32_t site,uint32_t value,const void *caller)
 void board_fail(void *context)
 {assert(!context);board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0,NULL);++failed;}
 void ss_npu_service_fail(void){++failed;}
+/* The application retires the mailbox at its finish, right after its close here; it runs nothing after the close. */
+int ss_npu_service_retired(void){return (int)native_closed;}
+int os_npu_reopen(void){assert(0);return -1;}
 int ss_npu_service_step(void)
 {
     uint8_t output[8]={0};int result;

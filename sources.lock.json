@@ -776,7 +776,9 @@
     "revision": "86c7176d2dd0065555521bf8c61f208bf53c75d6",
     "url": "https://gitlab.freedesktop.org/mesa/mesa/-/archive/86c7176d2dd0065555521bf8c61f208bf53c75d6/mesa-86c7176d2dd0065555521bf8c61f208bf53c75d6.tar.gz",
     "archive": "gpu-compute-producer/mesa-86c7176d2dd0065555521bf8c61f208bf53c75d6.tar.gz",
-    "sha256": "ca5e3ac4b61b8dc659cc489c7eb3c7bcc750f6820fbf39f0b831ac87fb00da58"
+    "sha256": "ca5e3ac4b61b8dc659cc489c7eb3c7bcc750f6820fbf39f0b831ac87fb00da58",
+    "license": "MIT",
+    "role": "host tools only: shader compiler, llvmpipe reference renderer, PowerVR Vulkan driver on the DRM shim"
   },
   "camera-bsp-drivers-vin-platform-sun60iw2_vin_cfg-h": {
     "revision": "2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f",
@@ -2144,14 +2146,6 @@
         "transform": "Base64 decode the source response."
       }
     }
-  },
-  "freertos-tcp": {
-    "revision": "b86ad086e9870099bb0ac18a75dcb7f6dd508cc7",
-    "version": "4.4.2",
-    "url": "https://codeload.github.com/FreeRTOS/FreeRTOS-Plus-TCP/tar.gz/b86ad086e9870099bb0ac18a75dcb7f6dd508cc7",
-    "archive": "radio/stacks/FreeRTOS-Plus-TCP-b86ad086.tar.gz",
-    "sha256": "60a2eea0de133948bb9a12f09abcba8e47800c3bbf61fe42fc7db6af453f142a",
-    "license": "MIT"
   },
   "board-pins-pinctrl-sun60iw2-r-c": {
     "revision": "2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f",
