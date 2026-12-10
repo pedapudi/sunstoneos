@@ -41,41 +41,45 @@ void os_observe_socket(struct ss_obs_writer *w, bool udp, bool listening, const 
     publish(w, "socket/", fields, LENGTH(fields), values, now);
 }
 
-void os_observe_wifi(unsigned stage, unsigned link, const struct net *net, uint64_t now)
+void os_observe_wifi(unsigned stage, unsigned link, bool fault, const struct net *net, uint64_t now)
 {
+    static const char *const stages[] = {"starting", "connecting", "securing", "online", "scanning", "scanned",
+        "shutting-down", "down"};
     static const char *const links[] = {"down", "connecting", "associated-open", "security-pending",
         "disconnecting", "unresolved", "secured"};
     static const struct ss_obs_field fields[] = {
-        U64("stage", "", SS_OBS_GAUGE, "Radio owner stage"),
-        ENUM("link", links, "Station link state"),
+        ENUM("stage", stages, "Radio owner stage"),
+        ENUM("link", links, "Last station link state"),
         U64("received", "bytes", SS_OBS_COUNTER, "Ethernet bytes received by the network task"),
         U64("sent", "bytes", SS_OBS_COUNTER, "Ethernet bytes committed to the device"),
         {"addressed", SS_OBS_BOOL, "", SS_OBS_GAUGE, "IPv4 address assigned", 0, NULL, 0},
+        {"fault", SS_OBS_BOOL, "", SS_OBS_GAUGE, "Radio owner reported failure", 0, NULL, 0},
     };
     static struct ss_obs_writer writer;
     static unsigned old_stage, old_link;
-    static bool old_network, old_addressed;
+    static bool old_network, old_addressed, old_fault;
     static uint64_t old_rx, old_tx;
     struct net_stats stats = {0};
     if (net) net_stats(net, &stats);
     bool addressed = net && net_address(net);
     if (writer.object && old_stage == stage && old_link == link && old_network == !!net &&
-        old_addressed == addressed && old_rx == stats.rx_bytes && old_tx == stats.tx_bytes) return;
+        old_addressed == addressed && old_fault == fault && old_rx == stats.rx_bytes && old_tx == stats.tx_bytes) return;
     struct ss_obs_value values[LENGTH(fields)] = {number(stage), number(link)};
     if (net) {
         values[2] = number(stats.rx_bytes);
         values[3] = number(stats.tx_bytes);
         values[4] = (struct ss_obs_value){.present=true,.as.boolean=addressed};
     }
+    values[5] = (struct ss_obs_value){.present=true,.as.boolean=fault};
     if (publish(&writer, "net/wifi0", fields, LENGTH(fields), values, now)) {
         old_stage = stage; old_link = link; old_network = !!net; old_addressed = addressed;
-        old_rx = stats.rx_bytes; old_tx = stats.tx_bytes;
+        old_rx = stats.rx_bytes; old_tx = stats.tx_bytes; old_fault = fault;
     }
 }
 
 void os_observe_bt(unsigned state, unsigned links, unsigned fault, uint64_t now)
 {
-    static const char *const states[] = {"starting", "ready", "failed"};
+    static const char *const states[] = {"waiting", "wake-low", "identifying", "configuring", "open", "closing", "closed", "retained"};
     static const struct ss_obs_field fields[] = {
         ENUM("state", states, "Bluetooth controller status"),
         U64("links", "", SS_OBS_GAUGE, "Open LE application links"),

@@ -74,7 +74,8 @@ void os_radio_scan_step(struct board_radio *r, int result)
     }
     const struct a733_radio_report *seen = board_radio_report(r);
 #ifdef SUNSTONE_SYSINFO_NET
-    if (seen) os_observe_wifi(seen->head.stage, r->session.wifi.link,
+    os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->session.wifi.link,
+        result == BOARD_RADIO_RETAINED || result == BOARD_RADIO_INVALID,
         r->session.netdev.initialized ? r->session.netdev.net : NULL, a733_smp_counter() / 24);
 #endif
     if (seen) atomic_store_explicit(&stage_seen, seen->head.stage, memory_order_release);
