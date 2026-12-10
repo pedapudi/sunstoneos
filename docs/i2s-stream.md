@@ -372,7 +372,10 @@ native audio application. A completed `CAPTURED_COPY` grants the driver's privat
 staging buffer; `dma_service_copy_period` copies it into the client ring before
 the exact ticket is returned. The OS never reads cyclic DMA pages directly.
 A full client ring drops the completed copy and still returns its ticket.
-The next delivered frame offset exposes that gap.
+The next delivered frame offset exposes that gap. The declared span holds the
+PCM slots and one record per slot. Finite capture acquires a single ledger
+allocation for the declared maximum PCM, the last DMA period's padding, and
+the number of complete periods needed for the session's frame count.
 
 Finite mode remains the default. Selecting cyclic mode does not establish the
 physical completion/reuse ordering described above. Existing OS session tools

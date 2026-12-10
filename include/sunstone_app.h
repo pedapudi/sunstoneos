@@ -236,10 +236,11 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
- * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames <= 2^24. The OS
- * takes a buffer of SS_CAPTURE_HEADROOM bytes plus max_frames frames (at
- * least 8,192 bytes, in whole pages) from the memory ledger, readable and
- * writable by the application's tasks and held until the session ends;
+ * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames. The OS
+ * takes a buffer from the memory ledger for SS_CAPTURE_HEADROOM bytes,
+ * max_frames frames and the period padding and records required by I2S.
+ * The application's tasks can read and write its PCM and headroom. The
+ * capture service holds the allocation until the session ends and
  * ss_memory_release refuses it. With the I2S device, bits must be 16 (the
  * DMA descriptors fix the sample width before the scheduler starts, and only
  * 16-bit capture has board evidence), the rate must divide the 24.576 MHz

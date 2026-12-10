@@ -11,15 +11,17 @@ static unsigned event_waits,event_hints,event_available,event_idle;
 #include "os-image-audio-model.h"
 enum { CAPTURE_MAX_FRAMES=80000, CAPTURE_BYTES=2*CAPTURE_MAX_FRAMES };
 uint8_t os_check_pcm[2][CAPTURE_BYTES];
-/* The capture buffer, which ss_capture_open holds from the memory service: the headroom and CAPTURE_MAX_FRAMES 16-bit mono
- * frames in whole pages, readable and writable at EL0. held_refuse makes the service refuse. */
-static _Alignas(4) uint8_t capture_storage[SS_CAPTURE_HEADROOM+40*OS_AUDIO_PERIOD_CAPACITY];
+/* The memory service model grants one aligned capture span or reports exhaustion. */
+enum { MODELED_SLOTS=65 };
+static _Alignas(8) uint8_t capture_storage[SS_CAPTURE_HEADROOM+
+    MODELED_SLOTS*(OS_AUDIO_PERIOD_CAPACITY+sizeof(struct os_audio_period))];
 static unsigned held_acquires,held_releases,held_refuse;
+static size_t held_bytes;
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {
-    check(bytes==sizeof(capture_storage)&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&base&&!held_acquires,233);
-    if(held_refuse)return SS_MEMORY_NO_SPACE;
-    ++held_acquires;*base=capture_storage;return SS_MEMORY_OK;
+    check(bytes&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&base&&!held_acquires,233);
+    if(held_refuse||bytes>sizeof(capture_storage))return SS_MEMORY_NO_SPACE;
+    ++held_acquires;held_bytes=(size_t)bytes;*base=capture_storage;return SS_MEMORY_OK;
 }
 int os_memory_held_release(void *base){check(base==capture_storage&&held_acquires,234);--held_acquires;++held_releases;return SS_MEMORY_OK;}
 static const struct ss_audio_format capture_format={16000,1,16,16000,CAPTURE_MAX_FRAMES};
@@ -152,7 +154,7 @@ BaseType_t xTaskGenericNotify(TaskHandle_t task,UBaseType_t index,uint32_t value
 const uint32_t os_check_rates[]={7999,8000,11025,12000,16000,22050,24000,32000,44100,48000,
     64000,88200,96000,128000,176400,192000,192001,384000};
 uint8_t os_check_accepted[sizeof(os_check_rates)/sizeof(os_check_rates[0])];
-static _Alignas(8) uint8_t ring_buffer[OS_AUDIO_RING_CAPACITY*OS_AUDIO_PERIOD_CAPACITY];
+static _Alignas(8) uint8_t ring_buffer[MODELED_SLOTS*(OS_AUDIO_PERIOD_CAPACITY+sizeof(struct os_audio_period))];
 
 static void reset(void)
 {
@@ -173,7 +175,10 @@ static void reset(void)
 }
 static struct os_audio_stream_config config(uint32_t rate,unsigned channels,unsigned bits,
     uint32_t period_bytes,uint32_t periods)
-{return (struct os_audio_stream_config){{rate,(uint8_t)channels,(uint8_t)bits,{0}},period_bytes,periods,ring_buffer,0};}
+{
+    return (struct os_audio_stream_config){.format={rate,(uint8_t)channels,(uint8_t)bits,{0}},
+        .period_bytes=period_bytes,.periods=periods,.buffer=ring_buffer,.buffer_bytes=sizeof(ring_buffer)};
+}
 static unsigned count(char op){unsigned n=0;for(unsigned i=0;i<logged;++i)n+=log[i]==op;return n;}
 /* Stream task steps and adapter requests in turn, until generation g is
  * captured: 1, or -1 once the adapter refuses. */
@@ -347,8 +352,8 @@ void os_check_run(unsigned selected,unsigned samples)
         struct os_audio_stream_config bad[]={config(16000,3,16,4096,4),config(16000,1,24,4096,4),
             config(16000,0,16,4096,4),config(16000,1,16,0,4),config(16000,1,16,4100,4),
             config(16000,1,16,4098,4),config(16000,1,16,1000,4),config(48000,2,16,1002,4),
-            config(48000,2,32,4088,4),config(16000,1,16,4096,1),
-            config(16000,1,16,4096,OS_AUDIO_RING_CAPACITY+1),config(16000,1,16,4096,4),
+            config(48000,2,32,4088,4),config(16000,1,16,4096,0),
+            config(16000,1,16,4096,MODELED_SLOTS+1),config(16000,1,16,4096,4),
             config(16000,1,16,4096,4),config(16000,1,16,4096,4),config(44100,2,16,4096,4),
             /* Shorter than 8 ms: 7 ms at 8 kHz, 5.3 ms at 192 kHz. */
             config(8000,1,16,112,2),config(192000,2,32,4096,8),config(192000,1,32,4096,8)};
@@ -356,8 +361,8 @@ void os_check_run(unsigned selected,unsigned samples)
         for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i){reset();check(!configure(&bad[i]),90+i);}
         struct os_audio_stream_config inside=config(16000,1,16,4096,2);
         inside.buffer=(uint8_t *)audio;reset();check(!configure(&inside),110);
-        /* Valid edges: the capacity, the most slots, small stereo periods. */
-        struct os_audio_stream_config good[]={config(16000,1,16,4096,OS_AUDIO_RING_CAPACITY),
+        /* Valid edges include a ring larger than the old fixed array. */
+        struct os_audio_stream_config good[]={config(16000,1,16,4096,MODELED_SLOTS),
             config(8000,1,16,128,2),config(192000,1,16,4096,8),config(96000,2,16,4096,3)};
         for(unsigned i=0;i<sizeof(good)/sizeof(good[0]);++i){reset();check(configure(&good[i]),111+i);}
         /* Configured once only. */
@@ -415,10 +420,10 @@ void os_check_run(unsigned selected,unsigned samples)
         /* The stream's run-time configuration: one ring, before the first run, with the binding's container width,
          * period size and mode; the DMA service's copy of the stream profile takes the rate and channels. */
         struct os_audio_stream_config bind=config(16000,1,16,4096,0),ring48=config(48000,2,16,4096,4);
-        bind.buffer=NULL;
+        bind.buffer=NULL;bind.buffer_bytes=0;
         check(!os_audio_stream_configure(&ring48)&&configure(&bind)&&os_audio_stream_start()==-1,240);
         struct os_audio_stream_config wrong[]={config(48000,2,32,4096,4),config(48000,2,16,2048,4),ring48,
-            config(44100,1,16,4096,4),config(48000,2,16,4096,1),ring48,config(192000,2,16,4096,4)};
+            config(44100,1,16,4096,4),config(48000,2,16,4096,0),ring48,config(192000,2,16,4096,4)};
         wrong[2].cyclic=1;wrong[5].buffer=NULL;
         for(unsigned i=0;i<sizeof(wrong)/sizeof(wrong[0]);++i)check(!os_audio_stream_configure(&wrong[i]),241+i);
         const struct a733_i2s_format *service=&audio->pool.service.jobs[0].stream.stream.format;
@@ -438,13 +443,8 @@ void os_check_run(unsigned selected,unsigned samples)
         check(ss_capture(1,&pcm,&bytes)<0&&os_audio_stream_start()==-1&&ss_capture_open(NULL)==-1,256);
         const struct ss_audio_format bad[]={{7999,1,16,1,80000},{192001,1,16,1,80000},{16000,0,16,1,80000},
             {16000,3,16,1,80000},{16000,1,8,1,80000},{16000,1,24,1,80000},{16000,1,32,1,80000},{16000,1,16,0,80000},
-            {16000,1,16,2,1},{16000,1,16,1,(UINT32_C(1)<<24)+1},{16000,1,16,16001,80000},{16000,1,16,1,15999}};
+            {16000,1,16,2,1},{16000,1,16,16001,80000},{16000,1,16,1,15999}};
         for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i)check(ss_capture_open(&bad[i])==-1&&!held_acquires,260+i);
-        /* More periods than the ring holds: 64 whole pages and one frame. */
-        session.audio.capture_samples=OS_AUDIO_RING_CAPACITY*(OS_AUDIO_PERIOD_CAPACITY/2)+1;
-        const struct ss_audio_format long_capture={16000,1,16,1,UINT32_C(1)<<24};
-        check(ss_capture_open(&long_capture)==-1&&!held_acquires,280);
-        session.audio.capture_samples=samples;
         held_refuse=1;check(ss_capture_open(&capture_format)==-1&&!held_acquires&&!audio->client.buffer,281);held_refuse=0;
         const struct ss_audio_format unplanned={44100,1,16,1,CAPTURE_MAX_FRAMES};
         check(ss_capture_open(&unplanned)==-1&&!held_acquires&&held_releases==1&&!audio->client.buffer,282);
@@ -453,6 +453,24 @@ void os_check_run(unsigned selected,unsigned samples)
               service->rate_hz==16000&&service->channels==1,283);
         struct ss_audio_format other=capture_format;other.max_frames=CAPTURE_MAX_FRAMES-1;
         check(ss_capture_open(&capture_format)==1&&ss_capture_open(&other)==-1&&held_acquires==1&&held_releases==1,284);
+        os_check_result=1;return;
+    }
+    if(mode==23){
+        session.granted=OS_GRANT_AUDIO;
+        check(os_capture_start(),285);
+        session.audio.capture_samples=MODELED_SLOTS*(OS_AUDIO_PERIOD_CAPACITY/2)+1;
+        const struct ss_audio_format too_large={16000,1,16,1,session.audio.capture_samples};
+        check(ss_capture_open(&too_large)==-1&&!held_acquires,286);
+        session.audio.capture_samples-=OS_AUDIO_PERIOD_CAPACITY/2;
+        const struct ss_audio_format large={16000,1,16,1,session.audio.capture_samples};
+        memset(capture_storage,0xa5,SS_CAPTURE_HEADROOM);
+        check(ss_capture_open(&large)==1&&held_acquires&&held_bytes==sizeof(capture_storage)&&
+              audio->client.periods==MODELED_SLOTS,287);
+        check(capture_run(1,&pcm,&bytes)==1&&pcm==capture_storage+SS_CAPTURE_HEADROOM&&
+              bytes==2u*session.audio.capture_samples,288);
+        const uint8_t *data=pcm;
+        for(size_t i=0;i<bytes;++i)check(data[i]==sample(1,i/OS_AUDIO_PERIOD_CAPACITY,i%OS_AUDIO_PERIOD_CAPACITY),289);
+        for(unsigned i=0;i<SS_CAPTURE_HEADROOM;++i)check(capture_storage[i]==0xa5,290);
         os_check_result=1;return;
     }
     session.audio.capture_samples=samples;session.granted=OS_GRANT_AUDIO;

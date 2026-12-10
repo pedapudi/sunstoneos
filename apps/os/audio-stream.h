@@ -26,8 +26,6 @@
 
 /* Largest period: one DMA page (A733_I2S_PERIOD_CAPACITY). */
 #define OS_AUDIO_PERIOD_CAPACITY 4096u
-/* Most ring slots in the client buffer. */
-#define OS_AUDIO_RING_CAPACITY 64u
 /* Shortest period. The stream task takes one DMA service request per 1 ms
  * kernel tick and each request is answered on its next pass, so a period
  * costs up to four ticks (GET and PUT); four DMA periods absorb delays. A
@@ -50,16 +48,18 @@ struct os_audio_stream_config {
     /* Whole frames, a multiple of 8 sample accesses, at most
      * OS_AUDIO_PERIOD_CAPACITY bytes and at least OS_AUDIO_MIN_PERIOD_US. */
     uint32_t period_bytes;
-    /* Ring slots, 2 to OS_AUDIO_RING_CAPACITY. Slot i starts at
-     * buffer + i * period_bytes. 0 with a null buffer: no ring yet. */
+    /* Slot i starts at buffer + i * period_bytes. A null buffer and zero
+     * periods and buffer_bytes defer ring setup until configure. */
     uint32_t periods;
-    /* periods * period_bytes bytes, 4-byte aligned, owned by the client and
-     * never moved; only the stream task writes it while a run is active. */
+    /* PCM slots followed by period records. Align to struct os_audio_period.
+     * The client keeps the buffer reserved for the session and writes none
+     * of its bytes while a run is active. */
     uint8_t *buffer;
     /* 0 finite periods; 1 hardware-linked RX with guarded staging copies.
      * Physical cyclic use requires measured DMA completion/reuse ordering
      * (docs/i2s-stream.md); choosing this mode establishes no such evidence. */
     unsigned cyclic;
+    size_t buffer_bytes; /* Complete span, including the period records. */
 };
 /* One delivered period. data lies in the client's buffer and stays valid
  * until the client releases it. The two counter-clock times bracket the
@@ -71,6 +71,17 @@ struct os_audio_period {
     uint64_t first_frame;
     uint64_t observed_before_us, observed_after_us;
 };
+
+/* Buffer size for a PCM span and one record per declared period. Aligning the
+ * PCM span allows the final records to follow the PCM without another allocation. */
+static inline size_t os_audio_stream_buffer_bytes(size_t pcm, uint32_t periods)
+{
+    const size_t mask=_Alignof(struct os_audio_period)-1;
+    if(pcm>SIZE_MAX-mask)return 0;
+    const size_t padded=(pcm+mask)&~mask;
+    if((size_t)periods>(SIZE_MAX-padded)/sizeof(struct os_audio_period))return 0;
+    return padded+(size_t)periods*sizeof(struct os_audio_period);
+}
 
 /* Start entry, EL1 before the scheduler: validate the configuration and bind
  * the clock, pins, DMA service and interrupt for it. 1 opened, 0 refused. */
