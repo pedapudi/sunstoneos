@@ -140,8 +140,9 @@ def queue_rows(result):
     for g in result['graphs']:
         if g['input_bytes'] == 2 and rows and rows[-1].get('link'):
             # The joined row (NPU_GRAPHS_JOINED): the linked pair as one joined sequence of 2 parts. The first joined job ran
-            # with handle 2's input and output zeroed, so both outputs equal the reference only if it ran both parts in
-            # order; then output_bytes control pairs and as many joined jobs, each waited for before the next.
+            # after a 20 ms idle gap, which lets the idle power owner gate the NPU, and with handle 2's input and output
+            # zeroed, so both outputs equal the reference only if it ran both parts in order after the ungate; then
+            # output_bytes control pairs and as many joined jobs, each waited for before the next.
             rounds = g['output_bytes']
             rows.append({'joined': True, 'first_joined_us': g['us'], 'joined_us': g['first_difference'] / 24 / rounds,
                          'pair_us': g['observed'] / 24 / rounds, 'rounds': rounds, 'wrong_first_output_bytes': g['expected'],

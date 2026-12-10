@@ -60,6 +60,10 @@ void npu_graphs_init(void)
 #ifndef JOINED_ROUNDS
 #define JOINED_ROUNDS 64u
 #endif
+/* The idle gap before the first joined job. The EL0 queue's power owner gates the NPU clocks once the queue has been idle for
+ * 10 ms, checked at most 10 ms after the last completion (docs/designs/npu-idle-power-owner.md), so after 20 ms the first
+ * joined job starts from the gated state and its doorbell ungates the NPU before the joined fetch. */
+#define JOINED_GATED_GAP_US 20000u
 #endif
 static void queue_fault(unsigned stage, uint32_t value) { ss_fail_value((0xb0u << 8) | stage, value); }
 /* Graph i of the model list: the OS image links none, so every graph is one the application carries and registers. */
@@ -363,7 +367,8 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
          * output equals the reference only if the one job ran handle 1, then, after its flush and stall, handle 2. Record i
          * holds 2 parts (input_bytes), JOINED_ROUNDS jobs (output_bytes), the ticks of the first joined job (ticks) and of
          * JOINED_ROUNDS joined jobs (first_difference) and of as many control pairs (observed), each waited for before the
-         * next, and the wrong bytes of handle 1's output (expected) and of handle 2's (differing_bytes). */
+         * next, and the wrong bytes of handle 1's output (expected) and of handle 2's (differing_bytes). The first joined job
+         * follows an idle gap of JOINED_GATED_GAP_US, so it also runs the ungate. */
         struct npu_graph_record *j = &receipt.graph[records];
         j->index = records; j->input_bytes = 2; j->output_bytes = JOINED_ROUNDS; j->status = NPU_GRAPH_NOT_RUN;
         struct ss_npu_tensor middle, last;
@@ -373,6 +378,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         if (!ss_npu_queue_dirty(q, h2, SS_NPU_INPUT, 0, 0, middle.bytes) || !ss_npu_queue_dirty(q, h2, SS_NPU_OUTPUT, 0, 0, last.bytes))
             queue_fault(25, 0);
         uint64_t pair_ticks = 0, joined_ticks = 0;
+        ss_wait_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
         for (unsigned round = 0; round <= 2 * JOINED_ROUNDS; ++round) {
             /* Round 0: the discriminating joined job. Then JOINED_ROUNDS control pairs and JOINED_ROUNDS joined jobs. */
             const int pair = round >= 1 && round <= JOINED_ROUNDS;
