@@ -19,6 +19,9 @@ struct ss_obs_def {
     void (*release)(void *ctx);
 };
 int os_obs_register(const struct ss_obs_def *, struct ss_obs_writer *);
+/* An OS owner may project one of its live rows (for example, just one CPU).
+ * Keep the reader open until the caller finishes accessing the context. */
+void *os_obs_reader_context(const struct ss_obs_reader *, int (*expected_read)(void *, struct os_obs_output *));
 int os_obs_set(struct os_obs_output *, size_t field, struct ss_obs_value);
 void os_obs_app_end(void);
 #ifdef __cplusplus

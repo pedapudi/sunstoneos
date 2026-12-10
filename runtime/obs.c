@@ -386,6 +386,14 @@ int ss_obs_schema(struct ss_obs_reader *reader, struct ss_obs_buf *buf)
     return 0;
 }
 
+void *os_obs_reader_context(const struct ss_obs_reader *reader, int (*expected_read)(void *, struct os_obs_output *))
+{
+    if (!reader || !reader->object || !expected_read) return NULL;
+    struct ss_obs_object *o = reader->object;
+    if (o->read != expected_read || !atomic_load_explicit(&o->live, memory_order_acquire)) return NULL;
+    return o->ctx;
+}
+
 int os_obs_set(struct os_obs_output *out, size_t index, struct ss_obs_value value)
 {
     if (!out || !out->row || !out->schema || index >= out->schema->count) return -EINVAL;

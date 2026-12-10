@@ -182,12 +182,14 @@ static void live_retirement(void)
     const struct ss_obs_def d = {.path="irq/4/30",.schema={&f,1},.read=live_read,.ctx=&live,.release=live_release};
     struct ss_obs_writer w = {0};
     assert(!os_obs_register(&d,&w) && ss_obs_open(w.id,&live.reader) == 0);
+    assert(os_obs_reader_context(&live.reader,live_read) == &live);
+    assert(!os_obs_reader_context(&live.reader,NULL));
     live.buf = buffer(&live.reader,false);
     pthread_t t;
     assert(!pthread_create(&t,NULL,read_in_flight,NULL));
     pthread_barrier_wait(&live.entered);
     ss_obs_retire(&w);
-    assert(!atomic_load(&live.released));
+    assert(!atomic_load(&live.released) && !os_obs_reader_context(&live.reader,live_read));
     pthread_barrier_wait(&live.proceed);
     assert(!pthread_join(t,NULL));
     assert(ss_obs_read(&live.reader,&live.buf) == -ENOENT);
