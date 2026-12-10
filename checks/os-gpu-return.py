@@ -84,6 +84,8 @@ for case in cases:
     sf(submitter,'pvr_compute_queue_client','client_owed',case=='unconsumed-record')
     sf(submitter,'pvr_compute_queue_client','completions',0x8800,8)
     sf(service,'pvr_gpu_service','worker',0x4567,8)
+    sf(service,'pvr_gpu_service','clients',0x80006000,8)
+    sf(service,'pvr_gpu_service','client_count',1)
     sf(component,'pvr_compute_queue','sequence',0 if zero_jobs else 7)
     sf(component,'pvr_compute_queue','completed_jobs',0 if zero_jobs else 7)
     sf(submitter,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
