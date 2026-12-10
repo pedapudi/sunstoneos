@@ -110,7 +110,7 @@ A joined sequence runs several resident graphs as one NPU job with one completio
 - **When.** The direct queue accepts commands only before its first job, so the ring refuses a registration after the first submit and holds submits and close while a registration is pending.
 - **Limit.** The declared count bounds the sequences, and a sequence names each resident graph at most once, so it has at most `slots` parts.
 
-On the board (port 3-3, NPU at 852 MHz and 800 mV, A55 submitting core at 1,794 MHz), two graph-relu slots linked output to input and joined into one sequence matched the reference in both outputs. Its first job ran with the second graph's input and output zeroed, so a match requires both parts in order in one job. A joined job took 10.41 µs on average over 64 jobs, against 12.17 µs for the same pair submitted as two dependent jobs (`1796748664211591031-22b42392`).
+On the board (port 3-3, NPU at 852 MHz and 800 mV, A55 submitting core at 1,794 MHz), two graph-relu slots linked output to input and joined into one sequence matched the reference in both outputs. Its first job ran with the second graph's input and output zeroed, so a match requires both parts in order in one job. A joined job took 10.41 µs on average over 64 jobs, against 12.17 µs for the same pair submitted as two dependent jobs (`1796748664211591031-22b42392`). With the idle power owner, a joined job that starts after the owner has gated the NPU ungates at its doorbell and matches the reference in both outputs; it took 22.96 µs, against 12.54 µs for a first joined job that started with the clocks on (port 3-1, `1796895697788934564-053e849b`, `1796895325701133853-24a2792a`).
 
 ## Open work
 
