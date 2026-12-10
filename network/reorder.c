@@ -47,7 +47,8 @@ static void deliver_slot(struct reorder *r, struct reorder_tid *t, unsigned slot
     const uint8_t *p = slot_at(r, t, slot);
     const size_t bytes = t->len[slot];
     t->len[slot] = 0;
-    t->held--;
+    if (!--t->held)
+        r->held_mask &= (uint8_t)~(1u << (unsigned)(t - r->tid));
     for (size_t at = 0; at + 2 <= bytes;) {
         const size_t len = (size_t)p[at] | (size_t)p[at + 1] << 8;
         r->deliver(r->ctx, p + at + 2, len);
@@ -121,10 +122,12 @@ static enum reorder_verdict decide(struct reorder *r, unsigned tid, uint16_t seq
         d = REORDER_WINDOW - 1;
     }
     if (d == 0) {
-        if (now - t->gap_since > r->fill_wait_max_us)
-            r->fill_wait_max_us = (uint32_t)(now - t->gap_since);
+        uint64_t wait = now >= t->gap_since ? now - t->gap_since : 0;
+        uint32_t wait32 = wait > UINT32_MAX ? UINT32_MAX : (uint32_t)wait;
+        if (wait32 > r->fill_wait_max_us)
+            r->fill_wait_max_us = wait32;
         r->filled_gaps++;
-        r->fill_wait_us += now - t->gap_since;
+        r->fill_wait_us += wait;
         pass(t, true);
         r->release_after = true; /* The held MPDUs that follow go after this one's subframes. */
         return REORDER_PASS;
@@ -193,8 +196,10 @@ void reorder_end(struct reorder *r, uint64_t now)
     struct reorder_tid *t = &r->tid[r->open_tid];
     if (r->verdict == REORDER_HOLD && r->bytes) {
         t->len[r->slot] = (uint16_t)r->bytes;
-        if (!t->held++)
+        if (!t->held++) {
             t->gap_since = now;
+            r->held_mask |= (uint8_t)(1u << r->open_tid);
+        }
         r->held_frames++;
         if (t->len[t->start % REORDER_WINDOW])
             release_run(r, t, now); /* A window moved by this MPDU may now start at a held one. */
@@ -226,16 +231,23 @@ void reorder_flush(struct reorder *r, unsigned tid)
 
 uint64_t reorder_deadline(const struct reorder *r)
 {
+    if (!r->held_mask)
+        return UINT64_MAX;
     uint64_t d = UINT64_MAX;
-    for (unsigned i = 0; i < REORDER_TIDS; i++)
-        if (r->tid[i].held && r->tid[i].gap_since + r->hold_us < d)
+    for (unsigned m = r->held_mask; m; m &= m - 1) {
+        unsigned i = (unsigned)__builtin_ctz(m);
+        if (r->tid[i].gap_since + r->hold_us < d)
             d = r->tid[i].gap_since + r->hold_us;
+    }
     return d;
 }
 
 void reorder_timers(struct reorder *r, uint64_t now)
 {
-    for (unsigned i = 0; i < REORDER_TIDS; i++) {
+    if (!r->held_mask)
+        return;
+    for (unsigned m = r->held_mask; m; m &= m - 1) {
+        unsigned i = (unsigned)__builtin_ctz(m);
         struct reorder_tid *t = &r->tid[i];
         if (!t->held || now < t->gap_since + r->hold_us)
             continue;

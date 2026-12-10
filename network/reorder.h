@@ -70,7 +70,7 @@ struct reorder {
     uint64_t overflows;         /* Held MPDUs larger than a slot, delivered at once with their gap left open. */
     /* The MPDU between reorder_begin and reorder_end. */
     bool open, release_after;   /* release_after: it filled the gap at the window start, so held MPDUs follow it. */
-    uint8_t verdict, open_tid;
+    uint8_t verdict, open_tid, held_mask; /* held_mask: bit i is set while tid[i].held > 0. */
     uint16_t slot;
     uint32_t bytes;
 };

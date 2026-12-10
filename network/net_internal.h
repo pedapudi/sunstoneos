@@ -63,6 +63,11 @@ struct net {
     uint16_t ip_id, next_port;
 
     struct flist fresh[PRIORITIES], old[PRIORITIES];
+    uint8_t active_prios; /* Bit i is set while fresh[i].head or old[i].head is non-NULL. */
+    /* 1-entry next-hop ARP cache; invalidated on ARP input, address change, or after 1 s. */
+    uint32_t arp_cache_dst;
+    uint8_t arp_cache_mac[6];
+    uint64_t arp_cache_until;
     struct net_sock *parked;
     struct net_sock *polled, *dirty, *graves;
     struct net_sock *_Atomic notified;
