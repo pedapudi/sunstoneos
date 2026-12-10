@@ -209,6 +209,16 @@ class Image:
         self.sites = resolved
         self.stop = set(create)
         self.register = {a for name in REGISTER for a in self.byname.get(name, ())}
+        self.peer_entries = self.gpu_peer_entries()
+        # The OS calls these entries through the immutable linked application declarations.
+        main = struct.unpack('<3Q', self.read(self.symbols['ss_application']['st_value'], 24))[2]
+        for entry in self.byname.get('main_entry', ()):
+            if main:
+                assert main in self.funcs
+                self.calls[entry].add(main)
+        for entry in self.byname.get('peer_entry', ()):
+            assert all(peer in self.funcs for peer in self.peer_entries)
+            self.calls[entry].update(self.peer_entries)
         self.reached = {}
 
     def read(self, address, size):
@@ -269,6 +279,22 @@ class Image:
             text = self.read(name, 64)
             rows.append((text[:text.index(0)].decode(), start))
         return rows
+
+    def gpu_peer_entries(self):
+        """The main callbacks in the image's ss_gpu_shares or ss_gpu_share declaration."""
+        share = self.symbols.get('ss_gpu_shares')
+        if share and share['st_value']:
+            records, count = struct.unpack('<QI', self.read(share['st_value'], 12))
+        else:
+            share = self.symbols.get('ss_gpu_share')
+            records = share['st_value'] if share else 0
+            count = int(bool(records))
+        if not count:
+            return []
+        layout = struct.Struct('<QIIQQ')  # struct ss_gpu_share, include/sunstone_app.h
+        raw = self.read(records, count * layout.size)
+        assert len(raw) == count * layout.size, 'GPU peer declarations span more than linked application data'
+        return [row[3] for row in layout.iter_unpack(raw)]
 
     def tasks(self, roots, boundary=frozenset()):
         """The registering tasks created from roots and from the tasks those create: {(creation, entry)}. The search
@@ -348,16 +374,11 @@ def analyse(image):
         covered |= image.reach(e)
     # The tasks of each registering creation: one, or the elements of its TCB array.
     counts, arrays = {}, []
-    peers = 0
-    if 'ss_gpu_shares' in image.symbols and image.symbols['ss_gpu_shares']['st_value']:
-        declaration = image.symbols['ss_gpu_shares']
-        peers = struct.unpack_from('<I', image.read(declaration['st_value'], declaration['st_size']), 8)[0]
-    elif 'ss_gpu_share' in image.symbols and image.symbols['ss_gpu_share']['st_value']:
-        peers = 1
+    peers = len(image.peer_entries)
     for here, e in everything:
         counts[(here, e)] = 1
         key = image.name(e)
-        if key == "peer_entry":
+        if image.funcs[e][0] == 'peer_entry':
             counts[(here, e)] = peers
         if key in ARRAYS:
             function, array, _ = ARRAYS[key]
