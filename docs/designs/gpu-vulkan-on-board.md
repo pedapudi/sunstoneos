@@ -1,6 +1,6 @@
 # Design: Mesa's PowerVR Vulkan driver on the board
 
-The board replays one recorded Vulkan frame through the OS render path. The memory ledger, GPU VM range edits, live firmware-object heap and C translation of Mesa render, compute and transfer submissions have host checks. Application-facing Vulkan requires the Mesa cross-build and the service bindings listed below. [Board graphics evidence](gpu-graphics.md)
+**Accepted design.** The board replays one recorded Vulkan frame through the OS render path. The memory ledger, GPU VM range edits, live firmware-object heap and C translation of Mesa render, compute and transfer submissions have host checks. Application-facing Vulkan requires the Mesa cross-build and the service bindings listed below. [Board graphics evidence](gpu-graphics.md)
 
 Readers are assumed to know Vulkan, the Rogue job model and [gpu-graphics.md](gpu-graphics.md). Mesa paths are relative to `src/` at the pinned revision `86c7176d` (`tools/gpu-conformance.py`, MIT licence). Host figures come from that revision's release build in `~/.cache/sunstoneos/build/gpu-vulkan/`.
 
