@@ -62,8 +62,16 @@ _start:
 // exception stacks. A value left from the boot stages, such as an address in
 // the code block, would make the save fault on the board. A violation ends
 // the run with its own record. This is the board's check, not the kernel's.
-.macro check_task_sp
+.macro check_task_sp allow_el0_data_abort=0
     stp x0, x1, [sp, #-16]!
+    .if \allow_el0_data_abort
+    // A guard fault can leave SP_EL0 in the unmapped page. The data-abort
+    // path records FAR without saving the task's context on that stack.
+    mrs x0, esr_el1
+    lsr x0, x0, #26
+    cmp x0, #0x24
+    b.eq 1f
+    .endif
     mrs x0, spsr_el1
     tbnz x0, #0, 1f
     mrs x0, sp_el0
@@ -105,14 +113,12 @@ irq_entry:
 .Lsp_violation:
     bl qemu_os_sp_violation
 synchronous_exception:
+    check_task_sp 1
     stp x0, x1, [sp, #-16]!
     mrs x0, esr_el1
     lsr x0, x0, #26
     cmp x0, #0x15
     b.ne .Lexception
-    ldp x0, x1, [sp], #16
-    check_task_sp
-    stp x0, x1, [sp, #-16]!
     mrs x0, esr_el1
     and x0, x0, #0xffff
     cmp x0, #119
