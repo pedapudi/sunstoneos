@@ -170,13 +170,16 @@ def offline_words(path=None):
     return words
 
 
-def preflight_admission(image, session, contract, seconds, lifetime='returning'):
+def preflight_admission(image, session, contract, seconds, lifetime='returning', *, source_tree=None, binary=None, image_origin=None):
     """Run the image's own EL3 admission (tools/host_admission.py) on the session and contract about to be sent.
 
     A refusal raises AdmissionRefusal naming the failing term. When the host admission cannot be built for this image,
     the result says so and nothing is decided."""
-    admission = load('runner_host_admission', ROOT/'tools/host_admission.py')
+    admission = load('runner_host_admission', (source_tree or ROOT)/'tools/host_admission.py')
     try:
+        if source_tree is not None:
+            return admission.preflight(image, session, contract, seconds, lifetime=lifetime,
+                                       source_tree=source_tree, binary=binary, image_origin=image_origin)
         return admission.preflight(image, session, contract, seconds, lifetime=lifetime)
     except admission.AdmissionRefused as error:
         raise AdmissionRefusal('Host admission refuses this session before any board access: %s' % error)
@@ -252,8 +255,7 @@ def radio_record_admission(image, names, decoder=None):
     version = struct.unpack('<I', symbol_bytes(image, 'os_radio_result_version'))[0] \
         if 'os_radio_result_version' in names else 2
     require(version in decoder.VERSIONS,
-            'The image writes radio result record version %d; this runner decodes versions %s. Land the decoder '
-            'that reads it (tools/radio_result.py) and restart the daemon first.'
+            'The image writes radio result record version %d; its session decoder decodes versions %s.'
             % (version, ', '.join(str(v) for v in decoder.VERSIONS)))
     return version
 
@@ -325,9 +327,10 @@ def enters_image(args):
     return not getattr(args, 'boot_once_measure', None)
 
 
-def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=True):
+def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=True, *, pinned=False):
     tree = host_tree or ROOT
-    host = load('board_records', tree / 'apps/os/host.py')
+    physical_tree = ROOT if pinned else tree
+    host = load('board_records', physical_tree / 'apps/os/host.py')
     names = symbols(image) if Path(image).read_bytes()[:4] == b'\x7fELF' else {}
     descriptor = descriptor or {}
     if descriptor:
@@ -355,8 +358,7 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
         return {'symbols':names,'watchdog':native['watchdog'],'generic':False,'entry_guard':False,
                 'descriptor':descriptor,'native_probe':native,'usb_class':usb_class}
     if kind == 'npu' and 'ss_result_record' not in names:
-        tree = host_tree or ROOT
-        finite = load('inspect_npu_irq', tree/'apps/npu-interrupt/host.py').finite
+        finite = load('inspect_npu_irq', physical_tree/'apps/npu-interrupt/host.py').finite
         if manifest is None:
             manifest = json.loads((Path(image).parent/'manifest.json').read_bytes())
         facts = finite_npu_info(image, host, finite, manifest)
@@ -382,13 +384,14 @@ def inspect(image, kind, descriptor=None, host_tree=None, manifest=None, enters=
         base = load('inspect_image_parts', ROOT/'tools/check-a733-smp.py')
         base.image_parts(Path(image))
         if generic and enters:
-            host.result_geometry(image)
-            returning = load('inspect_return_geometry', tree/'apps/os/cpu-return-host.py')
+            load('image_result_layout', tree/'apps/os/host.py').result_geometry(image)
+            returning = load('inspect_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
             geometry = returning.geometry(Path(image))
             if kind == 'gpu-return':
                 require('gpu_receipt' in geometry, 'GPU kind requires the linked GPU return receipt.')
         elif not generic and enters:
-            legacy = load('inspect_legacy', (host_tree or GPU_TREE)/'apps/os/cpu-return-host.py')
+            legacy = load('inspect_legacy', (ROOT if pinned else host_tree or GPU_TREE)/'apps/os/cpu-return-host.py')
+            require(hasattr(legacy, 'os_image'), 'This legacy image requires its reviewed CPU-return host parser.')
             geometry = legacy.geometry(Path(image))
         if kind=='npu':
             require(uses_npu(names), 'NPU kind requires an application that uses the NPU.')
@@ -471,7 +474,7 @@ def bind_dma_identity(admission, args, identity):
 
 
 def policy(info, args, session=None):
-    """Approval adds authority; it never creates a storage grant or a backup."""
+    """Check board policy. For a typed session return its daemon-decoded grants and run description."""
     d = info['descriptor']
     approved = args.approved_by == 'coordinator'
     if getattr(args, 'lifetime', 'returning') == 'resident':
@@ -502,7 +505,8 @@ def policy(info, args, session=None):
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),
             '--radio-stage-limit applies only to the radio scan image.')
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
-        radio_record_admission(args.image, info['symbols'])
+        decoder_tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
+        radio_record_admission(args.image, info['symbols'], load('radio_session_decoder', decoder_tree/'tools/radio_result.py'))
     if 'usb_vbus_probe_profile' in info.get('symbols', {}):
         require(approved and args.port == '3-1', 'PL8 VBUS probe requires coordinator approval on port 3-1.')
     if info.get('usb_class'):
@@ -532,8 +536,9 @@ def policy(info, args, session=None):
                 'Operating point requires --approved-by coordinator.')
     if session is not None and info['generic']:
         # Only a typed session carries a CPU clock grant, and its extent says so: no image symbol and no trailing bytes.
-        host = load('board_policy_records', (args.host_tree or ROOT) / 'apps/os/host.py')
-        grant = host.session_decode(session)['extents'].get(host.CPU_GRANT)
+        host = load('board_policy_records', ROOT/'apps/os/host.py')
+        decoded = host.session_decode(session)
+        grant = decoded['extents'].get(host.CPU_GRANT)
         if grant:
             clusters, little, big, changes, perf = struct.unpack_from('<5I', grant, 48)
             require(0 <= clusters <= 3 and changes <= 64 and perf <= 2 and (not perf or clusters == 3), 'Invalid CPU grant limits.')
@@ -541,6 +546,7 @@ def policy(info, args, session=None):
             require(approved or ((little == reviewed['cpu-l'][0] if clusters & 1 else little == 0) and
                                 (big == reviewed['cpu-b'][0] if clusters & 2 else big == 0)),
                     'CPU grant outside reviewed operating points requires --approved-by coordinator.')
+        return decoded
 
 
 def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
@@ -596,13 +602,33 @@ def launcher(out, size, mode, seconds=60, tree=ROOT, magic=0x415337334f534331):
     require(0 < (out / 'launch.bin').stat().st_size <= 0xc00, 'Launcher exceeds SRAM reservation.')
 
 
+def submitted_run_regions(records, decoded, inputs, out, image):
+    """Derive FEL uploads and preservation spans from the outgoing session and the original inputs."""
+    run = records.decode_run(decoded['extents'])
+    records.run_placed(run)
+    require(len(inputs) == len(run['inputs']), 'The encoded session changed the number of frozen inputs.')
+    uploads = []
+    for i, ((address, size, digest), data) in enumerate(zip(run['inputs'], inputs)):
+        path = out/f'input-{i}.bin'
+        require(len(data) == size and hashlib.sha256(data).hexdigest() == digest and sha(path) == digest,
+                f'The encoded session or its upload differs from frozen input {i}.')
+        uploads.append({'address': address, 'bytes': size, 'name': path.name})
+    outputs = [{'address': a, 'bytes': n} for a, n in run['outputs']]
+    app = memory_layout.app_extents(image)
+    require(all(r['address'] + r['bytes'] <= a or a + n <= r['address']
+                for r in uploads + outputs for a, n in app), 'A run input or output overlaps the linked application.')
+    return uploads, outputs
+
+
 def prepare(args, info, live, out, *, dma_binding=None):
+    pinned = bool(getattr(args, 'session_revision', None))
+    tree = getattr(args, 'host_tree', None) or ROOT
+    physical_tree = ROOT if pinned else tree
     if npu_on_required(info):
         validate_npu_on(live.get('words', {}))
     if info.get('finite_npu'):
-        tree = args.host_tree or ROOT
-        finite = load('prepare_npu_irq', tree/'apps/npu-interrupt/host.py').finite
-        helper = load('prepare_npu_development', tree/'apps/npu-finite/development.py')
+        finite = load('prepare_npu_irq', physical_tree/'apps/npu-interrupt/host.py').finite
+        helper = load('prepare_npu_development', physical_tree/'apps/npu-finite/development.py')
         require(not args.input and not getattr(args, 'decoder', None),
                 'Finite NPU images use linked inputs and their native result decoder.')
         manifest, session = finite_npu_files(args)
@@ -619,8 +645,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
         return load('prepare_card_fel_recovery', ROOT/'tools/card_recovery.py').prepare(info['card_fel_recovery'],args.input,out)
     dev = load('runner_dev', ROOT / 'tools/board_state.py')
     base = load('runner_base', ROOT / 'tools/check-a733-smp.py')
-    tree = args.host_tree or ROOT
-    records = load('runner_records', tree / 'apps/os/host.py')
+    # The daemon reads and rebinds the hardware grants; the submitted producer encodes them.
+    records = load('runner_records', physical_tree/'apps/os/host.py')
     if args.kind == 'probe':
         out.mkdir()
         raw = Path(args.image).read_bytes()
@@ -631,8 +657,8 @@ def prepare(args, info, live, out, *, dma_binding=None):
                 'watchdog': info['watchdog'], 'format': 'probe'}
     template = args.template or (GPU_TEMPLATE if args.kind == 'gpu-return' else CONTROL)
     if not info['generic']:
-        tree = args.host_tree or GPU_TREE
-        host = load('runner_legacy_host', tree / 'apps/os/cpu-return-host.py')
+        legacy_tree = ROOT if pinned else args.host_tree or GPU_TREE
+        host = load('runner_legacy_host', legacy_tree/'apps/os/cpu-return-host.py')
         meta = prepare_legacy(host, args.image, template, out, live)
         require(not meta['state_findings'], '; '.join(meta['state_findings']))
         raw = (out / 'board/session.bin').read_bytes()
@@ -654,7 +680,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
                 'DMA preparation requires frozen authority bound to the original USB instance.')
     dma_authority = admission.authority if admission is not None else None
     raw = admission.session if admission is not None else session_path.read_bytes()
-    application = records.image_info(args.image)['application']
+    application = load('session_image_info', tree/'apps/os/host.py').image_info(args.image)['application']
     if struct.unpack_from('<Q', raw, 592)[0] == records.SESSION_MAGIC:
         old = records.session_decode(raw)
         # The template's run description passes through: its input addresses, outputs, deadlines and result size.
@@ -730,12 +756,25 @@ def prepare(args, info, live, out, *, dma_binding=None):
         count = len(template_run['inputs']) if template_run else 0
         inputs = [(template/f'input-{i}.bin').read_bytes() for i in range(count)]
     producer = load('runner_session_prepare', tree/'apps/os/prepare.py')
-    meta = producer.prepare(args.image, prefix, services, inputs, out, devices=devices, flags=flags,
-                            npu_pool=records.parse_npu_pool(getattr(args, 'npu_pool', None)), run=template_run)
+    pool = records.parse_npu_pool(getattr(args, 'npu_pool', None))
+    prefix = bytes(prefix)
+    services = {k: bytes(v) for k, v in services.items()}
+    expected_services = records.set_npu_pool_request(services, *pool) if pinned else None
+    meta = producer.prepare(args.image, prefix, dict(services), list(inputs), out, devices=devices, flags=flags,
+                            npu_pool=pool, run=template_run)
     if dma_authority is not None:
         write(out/'dma-authority.json', dma_authority)
     session = (out/'session.bin').read_bytes()
-    policy(info, args, session)
+    admitted = policy(info, args, session)
+    if pinned:
+        require(session[:len(prefix)] == prefix and (admitted['devices'], admitted['flags']) == (devices, flags),
+                'The encoded session changed the board prefix or device grants.')
+        run_kinds = (records.INPUTS, records.OUTPUTS, records.RUN_FACT)
+        require({k: v for k, v in admitted['extents'].items() if k not in run_kinds} == expected_services,
+                'The encoded session changed the admitted service grants.')
+        input_uploads, outputs = submitted_run_regions(records, admitted, inputs, out, args.image)
+    else:
+        input_uploads, outputs = meta['uploads'], meta['outputs']
     lifetime = getattr(args, 'lifetime', 'returning')
     # The linked profile supplies authority; a command-line selection cannot add a lifetime.
     magic = load('runner_host_admission', ROOT/'tools/host_admission.py').contract_magic(
@@ -745,18 +784,20 @@ def prepare(args, info, live, out, *, dma_binding=None):
         watchdog['session_seconds'] = session_lifetime
     if lifetime == 'resident':
         watchdog['mode'] = 0x41
-    launcher(out, len(session), watchdog['mode'], watchdog['session_seconds'], tree, magic)
+    launcher(out, len(session), watchdog['mode'], watchdog['session_seconds'], physical_tree, magic)
     board = load('runner_request', ROOT/'apps/board/prepare.py')
     request, contract = board.request_bytes(address, identity, epoch, generation, lease, session)
     request = struct.pack('<Q', 0x415337334f534c31) + request[8:]
     contract = bytearray(contract)
     struct.pack_into('<Q', contract, 184, len(session))
-    host_admission = preflight_admission(args.image, session, bytes(contract), watchdog['session_seconds'], lifetime)
+    host_admission = preflight_admission(args.image, session, bytes(contract), watchdog['session_seconds'], lifetime,
+                                         source_tree=tree if pinned else None, binary=getattr(args, 'admission_harness', None),
+                                         image_origin=getattr(args, 'image_origin', None))
     uploads = []
     for i, part in enumerate(parts):
         if part['data']:
             uploads.append((part['address'], write(out/f'segment-{i}.bin', part['data'])))
-    uploads += [(u['address'], out/u['name']) for u in meta['uploads']]
+    uploads += [(u['address'], out/u['name']) for u in input_uploads]
     radio_regions = []
     if radio_profile is not None:
         for radio_address, radio_name, radio_data in radio_profile[1]:
@@ -768,18 +809,18 @@ def prepare(args, info, live, out, *, dma_binding=None):
     uploads += [(0x41f00000, out/'session.bin'), (0x42000000, write(out/'result-zero.bin', blank)),
                 (0x42004000, write(out/'contract.bin', contract)), (0x52c00, write(out/'request.bin', request)),
                 (0x52d00, write(out/'report-zero.bin', bytes(128))), (0x52000, out/'launch.bin')]
-    returning = load('prepare_return_geometry', tree/'apps/os/cpu-return-host.py')
-    plan = dict(meta, epoch=epoch, generation=generation, uploads=uploads, launch=['exe', '0x52000'],
+    returning = load('prepare_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
+    plan = dict(epoch=epoch, generation=generation, uploads=uploads, launch=['exe', '0x52000'],
                 host_admission=host_admission, watchdog=watchdog, lifetime=lifetime, format='generic', geometry=geometry,
-                return_host=returning, input_regions=list(meta['uploads']) + list(meta['outputs']) + radio_regions,
+                return_host=returning, input_regions=input_uploads + outputs + radio_regions,
                 image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image))
     if getattr(args, 'wifi', None):
-        credential_session(session, host_admission, records.abi.DEVICES['radio'])
+        credential_session(session, host_admission, ABI.DEVICES['radio'])
         # The credential is a separate input, uploaded by the runner from memory (Live.deliver_credential); it is not
         # a file of the bundle. Only its extent is known here, so the preservation list can cover it.
         wifi = load('runner_wifi_credential', ROOT/'tools/wifi-credential.py')
         plan['credential'] = {'address': wifi.RECORD_ADDRESS, 'bytes': wifi.RECORD_BYTES}
-    plan['cpu_grant_raises'] = cpu_grant_raises(services.get(records.CPU_GRANT))
+    plan['cpu_grant_raises'] = cpu_grant_raises(admitted['extents'].get(records.CPU_GRANT))
     plan['preserve_regions'] = preservation_regions(plan)
     validate_uploads(plan)
     return plan
@@ -1177,9 +1218,12 @@ def capture(owner, plan, args):
             decoded['radio_descriptor_sha256'] = hashlib.sha256(copied['radio-descriptor']).hexdigest()
             try:
                 channel = load('radio_result_channel', ROOT/'tools/radio_result_channel.py')
+                tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
                 decoded['radio'], raw_radio = channel.read_record(
                     lambda address, size, name: owner.read(address, size, out/(name + '.bin')),
-                    copied['radio-descriptor'], records.RAM)
+                    copied['radio-descriptor'], records.RAM,
+                    radio=load('capture_radio_decoder', tree/'tools/radio_result.py'),
+                    entropy=load('capture_entropy_decoder', tree/'tools/ce_probe_result.py'))
                 decoded['radio_capture_sha256'] = hashlib.sha256(raw_radio).hexdigest()
                 decoded['radio_capture_status'] = 'decoded'
             except (ValueError, KeyError, struct.error) as error:
@@ -1201,19 +1245,21 @@ def capture(owner, plan, args):
                 decoded['cpu_clock_error'] = str(error)
         decoded['output_capture_sha256'] = hashlib.sha256(copied['output-record']).hexdigest()
         try:
+            application = (load('capture_application_layout', args.host_tree/'apps/os/host.py')
+                           if getattr(args, 'session_revision', None) else records.host)
             if owner.record.get('failure_return'):
                 # The image returned after its first failure. The record is
                 # the failure result, never an application result.
                 valid = False
                 try:
-                    decoded['failure'], payload = records.host.decode_failure(
+                    decoded['failure'], payload = application.decode_failure(
                         copied['output-record'], plan['epoch'], plan['generation'])
                     decoded['output_capture_status'] = 'failure'
                 except (ValueError, KeyError, struct.error) as error:
                     decoded.update(output_capture_status='failure-record-absent', output_error=str(error))
             else:
                 require('result-record' in copied, published_error or 'The fixed result record publishes no record.')
-                payload = records.host.decode_result(copied['result-record'], plan['epoch'], plan['generation'])
+                payload = application.decode_result(copied['result-record'], plan['epoch'], plan['generation'])
                 decoded['output_capture_status'] = 'decoded'
         except (ValueError, KeyError, struct.error) as error:
             valid = False
