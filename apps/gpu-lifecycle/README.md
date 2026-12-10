@@ -21,12 +21,18 @@ peer application shares the first cycle, uses separate ranges in the same
 GPU allocations and completes before the owner closes the GPU.
 
 The recovery image withholds completion observations for the owner's first
-normal vector job until its ordinary 200,000-microsecond deadline expires. It
-requires that job's `FAULT` record with detail `HANG`, waits for recovery to
-restart the GPU, then checks a second job with a new sequence. The peer queues
-its own job during the owner's first job and acknowledges accepted submission
-within 50 scheduler ticks, before the owner waits for its fault. The peer must
-then finish across the recovery.
+normal vector job until its ordinary 200,000-microsecond deadline expires. On
+the caller-side path the interrupt snapshot observes no completion until the
+first one; on the queued path the service withholds it. The image requires
+that job's `FAULT` record with detail `HANG`, waits for recovery to restart the
+GPU, then checks a second job with a new sequence. The peer submits its own
+job during the owner's first job and acknowledges accepted submission within
+50 scheduler ticks, before the owner waits for its fault. That job is in
+flight at the reset, so it fails with detail `RESET`. The peer resubmits it
+once with new inputs and verifies the new sums. The owner fails the run with
+detail 14 unless the peer saw exactly that reset. The rule that recovery
+fails only the timed-out job is in
+[gpu-fast-path.md](../../docs/designs/gpu-fast-path.md#recovery-fails-the-timed-out-job-and-resets-the-others).
 This test requires the qualification-only
 `SUNSTONE_A733_OS_GPU_RECOVERY_TEST` build option. It does not establish
 recovery from a GPU that never becomes idle; uncertain idle state retains the

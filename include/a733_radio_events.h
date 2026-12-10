@@ -15,7 +15,8 @@ struct a733_radio_events {
     unsigned initialized,started,registered,masked,retired;
     /* The core the route names, read at the first begin; the owner runs there (a733_radio_events_begin). */
     unsigned core;
-    uint64_t wakes,interrupts,deadline_wakes;
+    uint64_t wakes,deadline_wakes;
+    _Atomic uint64_t interrupts;
     /* The microsecond clock (sunstone_deadline_now_us) at the first interrupt since the owner last cleared it: the
      * handler sets it only from zero, and the owner exchanges it for zero around its waits. */
     _Atomic uint64_t irq_us;

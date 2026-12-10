@@ -41,6 +41,9 @@ struct pvr_compute_fast {
     atomic_uint_fast64_t irq_counter[PVR_COMPUTE_FAST_DEPTH],last_irq[GPU_QUEUE_CLIENTS],last_wake[GPU_QUEUE_CLIENTS];
 #endif
     uint32_t fault_observed, fault_submitted, fault_line;
+    /* The serial whose deadline expired, or 0. Recovery fails this job with the
+     * latched error and every other job in flight with GPU_QUEUE_RESET. */
+    uint32_t guilty;
     TaskHandle_t task[GPU_QUEUE_CLIENTS]; /* Immutable after CREATE. */
     struct pvr_compute_fast_entry entry[PVR_COMPUTE_FAST_DEPTH];
     struct {uint64_t binding0;uint32_t groups[3];} payload[PVR_COMPUTE_FAST_DEPTH];

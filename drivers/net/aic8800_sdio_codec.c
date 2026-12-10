@@ -3,26 +3,12 @@
  * aic_bsp_8800d80.c,aic_bsp_export.h}. See docs/radio-codec.md.
  */
 #include "aic8800_sdio_codec.h"
+#include "aic8800_wire.h"
 #include "a733_range.h"
 
-static uint16_t le16(const uint8_t *p)
-{
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
-
-static uint32_t le32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static void put32(uint8_t *p, uint32_t value)
-{
-    p[0] = (uint8_t)value;
-    p[1] = (uint8_t)(value >> 8);
-    p[2] = (uint8_t)(value >> 16);
-    p[3] = (uint8_t)(value >> 24);
-}
+#define le16 aic8800_le16
+#define le32 aic8800_le32
+#define put32 aic8800_put32
 
 static int address_for(enum aic8800_identity_register which, uint32_t *address)
 {

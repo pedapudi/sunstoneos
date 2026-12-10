@@ -81,23 +81,26 @@ static void started(void)
     assert(!transport.power.starting&&transport.power.asleep&&m.card[1][2]==0x11&&m.card[1][7]==1&&
         transport.power.runtime_awake==0x10);
 }
-/* An early challenge leaves the start sequence until binding is confirmed (until_confirmed). */
-static void fresh(int early){fresh_begin(early);if(!early)started();}
-static void until_held(void)
+static struct { unsigned count; uint8_t type[8], has_msg[8], byte60[8]; uint16_t id[8]; size_t rec[8], cons[8]; } rt_ulog;
+static void on_rt_unclaimed(void *ctx, const struct aic8800_sdio_response *e)
 {
-    for(unsigned i=0;i<1000&&!transport.held&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
-    assert(transport.held);
+    (void)ctx;
+    if (rt_ulog.count < 8u) {
+        unsigned k = rt_ulog.count;
+        rt_ulog.type[k] = e->transport_type; rt_ulog.has_msg[k] = e->has_message;
+        rt_ulog.id[k] = e->message_id; rt_ulog.rec[k] = e->record_bytes; rt_ulog.cons[k] = e->consumed;
+        rt_ulog.byte60[k] = e->record_bytes > 60 ? e->record[60] : 0;
+    }
+    ++rt_ulog.count;
 }
+/* An early challenge leaves the start sequence until binding is confirmed (until_confirmed). */
+static void fresh(int early){fresh_begin(early);memset(&rt_ulog,0,sizeof(rt_ulog));aic8800_transport_set_unclaimed(&transport,on_rt_unclaimed,NULL);if(!early)started();}
 static void until_confirmed(void)
 {
     for(unsigned i=0;i<1000&&!runtime.binding_confirmed&&transport.state!=AIC8800_TRANSPORT_FAULT;++i) {
         /* Nothing of the start sequence before binding is confirmed when the challenge came early. */
         if(runtime.binding_seen&&transport.power.starting)assert(!m.card[1][2]&&!m.card[1][7]);
         step();
-        if(transport.held) {
-            struct aic8800_sdio_response e;assert(aic8800_transport_peek(&transport,&e));
-            assert(e.transport_type==0x13);assert(aic8800_transport_consume(&transport));
-        }
     }
     assert(runtime.binding_confirmed&&runtime.binding_status==0&&platform_calls==1&&binding_transmissions==1);
 }
@@ -111,7 +114,6 @@ static void retained_fault(void)
     assert(transport.state==AIC8800_TRANSPORT_FAULT&&runtime.state==AIC8800_RUNTIME_FAULT);
     unsigned accesses=m.accesses;step();assert(m.accesses==accesses);
     assert(!aic8800_transport_renew_runtime(&transport,m.now+10000));
-    assert(!aic8800_transport_consume(&transport));
 }
 static void algorithm_vectors(const char *path)
 {
@@ -153,24 +155,18 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     receive[0]=17;receive[2]=0x80;receive[60]=0xa5;
     message(receive+80,0x0417,challenge_bytes,16);
     uint8_t stale_status=0;message(receive+112,0x0416,&stale_status,1);m.card[1][4]=1;
-    until_held();struct aic8800_sdio_response e;assert(aic8800_transport_peek(&transport,&e));
-    assert(!e.has_message&&e.record_bytes==77&&e.consumed==80&&e.record[60]==0xa5);
-    unsigned before=m.command_count;step();assert(m.command_count==before&&!runtime.binding_seen);
-    assert(!aic8800_transport_renew_runtime(&transport,m.now+20000));
-    assert(!aic8800_transport_peek(&transport,(void *)runtime.request));
-    assert(aic8800_transport_consume(&transport));until_held();
-    assert(aic8800_transport_peek(&transport,&e)&&e.message_id==0x0416);
-    assert(!runtime.binding_confirmed&&!binding_transmissions);
-    assert(aic8800_transport_consume(&transport));until_confirmed();idle();
+    until_confirmed();idle();
+    assert(rt_ulog.count>=2&&!rt_ulog.has_msg[0]&&rt_ulog.rec[0]==77&&rt_ulog.cons[0]==80&&rt_ulog.byte60[0]==0xa5);
+    assert(rt_ulog.has_msg[1]&&rt_ulog.id[1]==0x0416);
     assert(aic8800_transport_renew_runtime(&transport,transport.deadline+1000));
-    /* Continue receiving after binding, retaining TX confirmation and duplicate. */
+    /* Continue receiving after binding, forwarding TX confirmation and duplicate challenge in order. */
+    memset(&rt_ulog,0,sizeof(rt_ulog));
     memset(receive,0,sizeof(receive));receive[0]=4;receive[2]=0x12;put32(receive+4,0x12345678);
     message(receive+8,0x0417,challenge_bytes,16);m.card[1][4]=1;
-    until_held();assert(aic8800_transport_peek(&transport,&e)&&e.transport_type==0x12);
-    assert(aic8800_transport_consume(&transport));until_held();
-    assert(aic8800_transport_peek(&transport,&e)&&e.message_id==0x0417);
+    for(unsigned i=0;i<1000&&rt_ulog.count<2&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
+    assert(rt_ulog.count==2&&rt_ulog.type[0]==0x12&&rt_ulog.id[1]==0x0417);
     assert(platform_calls==1&&binding_transmissions==1);
-    m.now=transport.deadline;step();assert(aic8800_transport_peek(&transport,&e));retained_fault();
+    m.now=transport.deadline;step();retained_fault();
 
     fresh(1);until_confirmed();idle();started();
     /* Renewal observes the current clock, refusing a stale idle lease. */
@@ -186,26 +182,18 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     for(unsigned i=0;i<10&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
     assert(runtime.error==AIC8800_RUNTIME_CHALLENGE_ERROR&&!binding_transmissions);retained_fault();
     fresh(1);binding_status=7;
-    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT;++i) {
-        step();if(transport.held)assert(aic8800_transport_consume(&transport));
-    }
+    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
     assert(runtime.binding_status==7&&runtime.error==AIC8800_RUNTIME_BINDING_REJECTED);retained_fault();
     fresh(1);binding_reply=2;
-    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT&&!runtime.binding_confirmed;++i) {
-        step();if(transport.held)assert(aic8800_transport_consume(&transport));
-    }
+    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT&&!runtime.binding_confirmed;++i)step();
     assert(runtime.binding_confirmed&&runtime.binding_status==0&&runtime.state==AIC8800_RUNTIME_RECEIVING);
     fresh(1);binding_reply=3;
-    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT;++i) {
-        step();if(transport.held)assert(aic8800_transport_consume(&transport));
-    }
+    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT;++i)step();
     assert(transport.error==AIC8800_TRANSPORT_MESSAGE_ERROR&&!runtime.binding_confirmed);retained_fault();
     /* DBG_BINDING_IND's 16 challenge bytes are read; a longer indication is accepted, a shorter one refused. */
     fresh(0);memset(receive,0,sizeof(receive));
     {uint8_t longer[20]={0};memcpy(longer,challenge_bytes,16);message(receive,0x0417,longer,20);}m.card[1][4]=1;
-    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT&&!runtime.binding_confirmed;++i) {
-        step();if(transport.held)assert(aic8800_transport_consume(&transport));
-    }
+    for(unsigned i=0;i<1000&&transport.state!=AIC8800_TRANSPORT_FAULT&&!runtime.binding_confirmed;++i)step();
     assert(runtime.binding_confirmed&&binding_transmissions==1);
     fresh(1);binding_reply=0;
     for(unsigned i=0;i<500&&runtime.state!=AIC8800_RUNTIME_WAITING;++i)step();
@@ -222,6 +210,7 @@ int AIC8800_RUNTIME_FIXTURE_MAIN(int argc,char **argv)
     assert(transport.codec_result==AIC8800_CODEC_TRUNCATED&&transport.cursor==0);retained_fault();
 
     /* Firmware handoff retains the first challenge; subsequent events remain raw. */
+    struct aic8800_sdio_response e;
     struct aic8800_firmware f={.initialized=1,.state=AIC8800_FW_START_CONFIRMED,.deadline=100};f.owner=&f;
     uint8_t record[32]={0};message(record,0x0417,challenge_bytes,16);
     assert(aic8800_firmware_response(&f,&f,record,32,1,&e)==AIC8800_CODEC_UNRELATED);

@@ -89,7 +89,7 @@ int bt_h4_acl(struct bt_h4 *q, uint16_t handle_flags, const uint8_t *p, size_t n
 {
     unsigned pb=(handle_flags>>12)&3u;
     if(!q || !n || n>65535 || !a733_span_incl_or_empty(p,n) || !deadline ||
-       (handle_flags&0xc000u) || (handle_flags&0xfffu)>0xeffu || (pb!=1 && pb!=2) ||
+       (handle_flags&0xc000u) || (handle_flags&0xfffu)>0xeffu || pb==3 ||
        !bt_range_disjoint_empty(p,n,q,sizeof(*q))) return -1;
     if(q->state!=BT_H4_ACTIVE) return -1;
     if(!bt_range_disjoint_empty(p,n,q->binding.uart,sizeof(*q->binding.uart))) return -1;

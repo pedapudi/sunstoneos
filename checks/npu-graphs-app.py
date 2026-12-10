@@ -12,6 +12,8 @@ The application is built with the vectors, the session's NPU bounds and the mode
   Its receipt must equal the board expectation (apps/npu-graphs/host.py queue_expectation for k = 1 to 128, 1,000 jobs, and
   the link), with no refusal for k up to 64 and refusals for k = 128;
 - the one-run-each image: graph-add and graph-relu with the bounds of apps/npu-graphs/npu.json. Both graphs must match.
+The joined image's three idle gaps each last 20 ms although the model ends every other wait early, as the OS may
+(include/sunstone_app.h, ss_wait_until); a gap that waits only once is cut short (mutation single-wait).
 graph-add under 31 names is refused as a queue image: its linked pair cannot reproduce the reference. Negative and mutation cases: a queue list
 shorter than the 31 declared slots has the open refused (fault 0xb001); a main.c that opens the ring without registering
 faults the same way, and one that guards on the graphs the OS image links (none) faults at 0xa100.
@@ -131,7 +133,11 @@ wrong = matches(raw, host.queue_expectation(DEPTHS, 1000, joined=64))
 assert not wrong, ('joined receipt differs from the board expectation', wrong[:8])
 rows = host.decode(raw, queue=True)['queue']
 assert rows[-2]['link'] and rows[-1]['joined'] and rows[-1]['status'] == 'match' and rows[-1]['rounds'] == 64, rows[-2:]
-print('joined image: the linked pair as one joined sequence matches the reference; receipt equals the board expectation')
+# Its three gaps (before the sweep, after it, before the first joined job) each leave the NPU idle for 20 ms, although the
+# model, like the OS, ends every other wait early.
+assert 'IDLE_STARTS 3\n' in text, text
+print('joined image: the linked pair as one joined sequence matches the reference; receipt equals the board expectation;'
+      ' three 20 ms idle gaps')
 # Mutation: a session that states no sequence refuses an open that asks for one (fault 0xb001, the answer -1).
 status, text, raw = image('joined-undeclared', names, aliases / 'models.json', APP / 'npu-queue.json', True,
                           defines=['NPU_GRAPHS_JOINED=1'])
@@ -184,4 +190,14 @@ for case, queue, listed, database, bounds, old, new, detail in (
     status, text, raw = image(case, listed, database, bounds, queue, main=mutant)
     assert status == 2 and 'FIRST_FAULT detail=0000' + detail in text, (case, text)
     print('mutation %s: fault 0x%s' % (case, detail))
+# Mutation: a gap that waits once, as the joined image did on the board, keeps only one of its three 20 ms idle gaps.
+source = a.main.read_text()
+old = '    while (ss_counter_ticks() / 24 < until_us) ss_wait_until(until_us);'
+assert source.count(old) == 1
+mutant = a.output / 'single-wait-main.c'
+mutant.write_text(source.replace(old, '    ss_wait_until(until_us);'))
+status, text, raw = image('single-wait', names, aliases / 'models.json', APP / 'npu-joined.json', True, main=mutant,
+                          defines=['NPU_GRAPHS_JOINED=1'])
+assert status == 0 and 'IDLE_STARTS 3\n' not in text, text
+print('PASS mutation single-wait: a gap that waits once is cut short by a kept wake')
 print('PASS npu-graphs application on the host model')

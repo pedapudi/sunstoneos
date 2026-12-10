@@ -5,6 +5,8 @@
 
 void ss_ring_read(const uint8_t *ring, uint32_t size, uint64_t at, void *out, size_t n)
 {
+    if (!n)
+        return;
     size_t pos = (size_t)(at % size), first = size - pos < n ? size - pos : n;
     memcpy(out, ring + pos, first);
     memcpy((uint8_t *)out + first, ring, n - first);
@@ -12,6 +14,8 @@ void ss_ring_read(const uint8_t *ring, uint32_t size, uint64_t at, void *out, si
 
 void ss_ring_write(uint8_t *ring, uint32_t size, uint64_t at, const void *in, size_t n)
 {
+    if (!n)
+        return;
     size_t pos = (size_t)(at % size), first = size - pos < n ? size - pos : n;
     memcpy(ring + pos, in, first);
     memcpy(ring, (const uint8_t *)in + first, n - first);

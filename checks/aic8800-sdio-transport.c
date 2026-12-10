@@ -178,31 +178,33 @@ static void identity(uint64_t duration)
     a.record = 0; assert(!aic8800_transport_read_identity(&transport, &a, m.now + duration));
     a.record = 1; assert(aic8800_transport_read_identity(&transport, &a, m.now + duration));
 }
+static struct { unsigned count; uint8_t types[8], byte4[8]; uint32_t addrs[8], vals[8]; size_t rec_bytes[8]; } ulog;
+static void on_unclaimed(void *ctx, const struct aic8800_sdio_response *r)
+{
+    (void)ctx;
+    if (ulog.count < 8u) {
+        unsigned k = ulog.count;
+        ulog.types[k] = r->transport_type; ulog.addrs[k] = r->address; ulog.vals[k] = r->value;
+        ulog.rec_bytes[k] = r->record_bytes; ulog.byte4[k] = r->record_bytes > 4 ? r->record[4] : 0;
+    }
+    ++ulog.count;
+}
 static void stopped(void)
 {
     assert(transport.state == AIC8800_TRANSPORT_FAULT && host.state == SUNXI_SDIO_FAULT);
     unsigned before = m.accesses;
     aic8800_transport_poll(&transport); assert(m.accesses == before);
     assert(!aic8800_transport_setup(&transport, m.now + 1000));
-    assert(!aic8800_transport_consume(&transport));
 }
 static void good(void)
 {
     begin(AIC8800_PAD_WRITE_80); ready_delay = 1; setup();
+    memset(&ulog, 0, sizeof(ulog)); aic8800_transport_set_unclaimed(&transport, on_unclaimed, NULL);
     assert(pad_writes == 2 && m.card[0][0xf1] == 0x80 && enable_reads >= 3);
     add_unrelated = 1; identity(2000);
-    for (unsigned i = 0; i < 300 && !transport.held; ++i) step();
-    assert(transport.held && transmissions == 1 && receive_commands == 1);
-    struct aic8800_sdio_response event;
-    assert(aic8800_transport_peek(&transport, &event));
-    assert(event.address == 0x12345678 && event.value == 0xabcdef12);
-    uint8_t saved[4096]; memcpy(saved, transport.rx, sizeof(saved));
-    unsigned commands = m.command_count;
-    for (unsigned i = 0; i < 5; ++i) step();
-    assert(m.command_count == commands && !memcmp(saved, transport.rx, sizeof(saved)));
-    assert(aic8800_transport_consume(&transport));
-    for (unsigned i = 0; i < 300 && transport.state == AIC8800_TRANSPORT_IDENTITY; ++i) step();
+    for (unsigned i = 0; i < 600 && transport.state == AIC8800_TRANSPORT_IDENTITY; ++i) step();
     assert(transport.state == AIC8800_TRANSPORT_COMPLETE && transmissions == 3 && receive_commands == 3);
+    assert(ulog.count == 1 && ulog.addrs[0] == 0x12345678 && ulog.vals[0] == 0xabcdef12);
     assert(transport.identity.revision == 3 && transport.identity.is_h && transport.identity.subrevision == 7);
     assert(transport.identity.known_revision && credit_reads >= 5);
     assert(transport.setup_confirmation.address == 0xdeadbeef &&
@@ -252,11 +254,9 @@ static void errors(void)
     assert(transport.error == AIC8800_TRANSPORT_HOST_ERROR && transport.last_result.transferred == 4);
     assert(host.request.data == transport.rx && transport.rx[0] == 20 && transport.pending); stopped();
 
-    begin(AIC8800_PAD_KEEP); setup(); add_unrelated = 1; identity(2000);
-    while (!transport.held && transport.state == AIC8800_TRANSPORT_IDENTITY) step();
-    assert(transport.held); m.now = transport.deadline; step();
-    struct aic8800_sdio_response retained;
-    assert(aic8800_transport_peek(&transport, &retained) && retained.address == 0x12345678);
+    begin(AIC8800_PAD_KEEP); setup(); drop_setup_confirmation = 1; identity(2000);
+    for (unsigned i = 0; i < 300 && !transmissions; ++i) step();
+    assert(transmissions == 1); m.now = transport.deadline; step();
     assert(transport.error == AIC8800_TRANSPORT_TIMEOUT); stopped();
 }
 /* Ten blocks exceed the former 4,096-byte buffer. One CMD53 reads the whole
@@ -264,18 +264,14 @@ static void errors(void)
  * timeout for each started 4,096 bytes. */
 static void aggregate(void)
 {
-    begin(AIC8800_PAD_KEEP); setup(); large_aggregate = 1; identity(2000);
+    begin(AIC8800_PAD_KEEP); setup(); large_aggregate = 1;
+    memset(&ulog, 0, sizeof(ulog)); aic8800_transport_set_unclaimed(&transport, on_unclaimed, NULL);
+    identity(2000);
     uint64_t transfers = transport.completed_transfers;
-    for (unsigned i = 0; i < 3; ++i) {
-        for (unsigned j = 0; j < 1000 && !transport.held && transport.state == AIC8800_TRANSPORT_IDENTITY; ++j) step();
-        struct aic8800_sdio_response event;
-        assert(transport.held && aic8800_transport_peek(&transport, &event));
-        assert(event.transport_type == 0x13 && event.record_bytes == 1504 && event.record[4] == 0x61 + i);
-        assert(transport.rx_bytes == 5120 && transport.cursor == 1504u * i && receive_commands == 1);
-        assert(aic8800_transport_consume(&transport));
-    }
     for (unsigned i = 0; i < 1000 && !transport.setup_confirmed && transport.state == AIC8800_TRANSPORT_IDENTITY; ++i) step();
-    assert(transport.setup_confirmed && transport.cursor == 4536 && receive_commands == 1);
+    assert(transport.setup_confirmed && receive_commands == 1 && ulog.count == 3);
+    for (unsigned i = 0; i < 3; ++i)
+        assert(ulog.types[i] == 0x13 && ulog.rec_bytes[i] == 1504 && ulog.byte4[i] == 0x61 + i);
     /* One transmit and one receive transfer; the timeout covers two units. */
     assert(transport.completed_transfers - transfers >= 2 && large_read_timeout > 100 && large_read_timeout <= 200);
     for (unsigned i = 0; i < 1000 && transport.state == AIC8800_TRANSPORT_IDENTITY; ++i) step();
@@ -321,60 +317,42 @@ static unsigned consume_clock_mode;
 static int consume_now(void *context, uint64_t *out)
 {
     ++consume_observations;
-    assert(transport.entered); /* Counter callbacks cannot reenter retirement. */
-    assert(!aic8800_transport_consume(&transport));
+    assert(transport.entered); /* Counter callbacks cannot reenter poll. */
+    uint64_t p = transport.progress;
+    aic8800_transport_poll(&transport);
+    assert(transport.progress == p);
     if (consume_clock_mode == 3) {
         ++m.accesses; return 0;
     }
-    if (consume_clock_mode == 4 && consume_observations == 2)
-        m.now = transport.deadline;
     return now_cb(context, out);
 }
 static void consume_deadline(void)
 {
-    /* Hold an actual unrelated bootstrap reply, rather than fabricating the
-     * cursor or record ownership. Each case owns a fresh modeled card. */
+    /* Verify monotonic clock, deadline, counter failure and reentry guard on
+     * the single poll path. Mode 4 passes a caller's reading older than the
+     * host's last one, as the session does after its lease renewal reads the
+     * clock: that is no regression and must not fault. */
     for (unsigned mode = 0; mode < 5; ++mode) {
-        begin(AIC8800_PAD_KEEP); setup(); add_unrelated = 1; identity(2000);
-        for (unsigned i = 0; i < 300 && !transport.held; ++i) step();
-        assert(transport.held && transmissions == 1 && receive_commands == 1);
-        size_t cursor = transport.cursor, consumed = transport.unrelated.consumed;
-        uint64_t progress = transport.progress;
-        unsigned commands = m.command_count, words = m.words, accesses = m.accesses;
-        uint8_t saved[sizeof(transport.rx)]; memcpy(saved, transport.rx, sizeof(saved));
+        begin(AIC8800_PAD_KEEP); setup(); drop_setup_confirmation = 1; identity(2000);
+        for (unsigned i = 0; i < 300 && !transmissions; ++i) step();
+        assert(transmissions == 1 && transport.state == AIC8800_TRANSPORT_IDENTITY);
+        unsigned commands = m.command_count;
         consume_observations = 0; consume_clock_mode = mode;
         host.config.ops.now = consume_now;
         if (mode == 1) m.now = transport.deadline;
         if (mode == 2) m.now = host.last_now - 1;
-        int result = aic8800_transport_consume(&transport);
-        assert(!transport.entered && m.command_count == commands && m.words == words);
-        assert(!memcmp(saved, transport.rx, sizeof(saved)));
-        assert(consume_observations == (mode == 0 || mode == 4 ? 2u : 1u));
-        assert(m.accesses - accesses == consume_observations);
-        if (mode == 0) {
-            assert(result && transport.state == AIC8800_TRANSPORT_IDENTITY);
-            assert(!transport.held && transport.cursor == cursor + consumed);
-            assert(transport.progress == progress + 1);
-            assert(!aic8800_transport_consume(&transport)); /* Exactly once. */
+        if (mode == 0 || mode == 4) ++m.now;
+        if (mode == 4) aic8800_transport_poll_at(&transport, host.last_now - 1);
+        else aic8800_transport_poll(&transport);
+        assert(!transport.entered && (mode == 4 || consume_observations >= 1u));
+        if (mode == 0 || mode == 4) {
+            assert(transport.state == AIC8800_TRANSPORT_IDENTITY);
         } else {
-            assert(!result);
-            assert(transport.error == (mode == 1 || mode == 4 ?
-                AIC8800_TRANSPORT_TIMEOUT : AIC8800_TRANSPORT_HOST_ERROR));
-            assert(host.result.error == (mode == 1 || mode == 4 ? SUNXI_SDIO_TIMEOUT :
+            assert(m.command_count == commands);
+            assert(transport.error == (mode == 1 ? AIC8800_TRANSPORT_TIMEOUT : AIC8800_TRANSPORT_HOST_ERROR));
+            assert(host.result.error == (mode == 1 ? SUNXI_SDIO_TIMEOUT :
                 mode == 2 ? SUNXI_SDIO_CLOCK_ERROR : SUNXI_SDIO_IO_ERROR));
-            if (mode == 4) {
-                /* A late final observation retains the already retired state. */
-                assert(!transport.held && transport.cursor == cursor + consumed);
-                assert(transport.progress == progress + 1);
-            } else {
-                assert(transport.held && transport.cursor == cursor);
-                assert(transport.progress == progress);
-                struct aic8800_sdio_response event;
-                assert(aic8800_transport_peek(&transport, &event));
-                assert(event.address == 0x12345678 && event.value == 0xabcdef12);
-            }
             stopped();
-            assert(m.accesses - accesses == consume_observations);
         }
     }
 }
