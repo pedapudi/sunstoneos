@@ -19,6 +19,7 @@
 #include "lwip/dhcp.h"
 #include "lwip/prot/dhcp.h"
 #include "lwip/dns.h"
+#include "lwip/prot/dns.h"
 #include "lwip/etharp.h"
 #include "lwip/init.h"
 #include "lwip/ip4_frag.h"
@@ -214,6 +215,17 @@ static u8_t raw_input(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_a
         return 0; /* For lwIP's own UDP: DHCP, DNS, or ICMP port unreachable. */
     pbuf_free(p);
     return 1;
+}
+
+/* The bytes of frames that lwIP makes in one pass besides replies, each with its 2-byte record: a DHCP message, a DNS
+ * query for every table entry, and an ARP request for every ARP entry. */
+size_t net_lwip_timer_frames(void)
+{
+    const size_t eth = 14, ip = 20, udp = 8, record = 2;
+    const size_t dhcp = eth + ip + udp + sizeof(struct dhcp_msg) + record;
+    const size_t dns = eth + ip + udp + SIZEOF_DNS_HDR + DNS_MAX_NAME_LENGTH + 2 + 4 + record;
+    const size_t arp = eth + SIZEOF_ETHARP_HDR + record;
+    return dhcp + DNS_TABLE_SIZE * dns + ARP_TABLE_SIZE * arp;
 }
 
 void net_lwip_init(struct net *n)

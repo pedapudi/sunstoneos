@@ -12,7 +12,7 @@ static struct aic8800_firmware ready_firmware;
 static struct sunxi_sdio ready_host;
 static struct sdio_card ready_card;
 static struct model ready_model;
-static uint8_t transcript[15][512];
+static uint8_t transcript[14][512];
 static unsigned command_at, scan_count;
 static int drop_scan, corrupt_result, fail_scan_tx, final_status;
 static int late_completion_clock(void *ctx,uint64_t *now)
@@ -40,7 +40,7 @@ static int wifi_write(void *ctx,uint32_t off,uint32_t value)
     if(fail_scan_tx&&off==0x200&&m.write&&m.position==4){++m.accesses;return 0;}
     int result=write_cb(ctx,off,value);
     if(off!=0x200||!m.write||m.position!=m.bytes)return result;
-    assert(command_at<15&&m.bytes==512&&!memcmp(m.transmitted,transcript[command_at],512));++command_at;
+    assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,transcript[command_at],512));++command_at;
     uint16_t id=(uint16_t)(m.transmitted[8]|(uint16_t)m.transmitted[9]<<8);
     memset(receive,0,sizeof(receive));uint8_t p[28]={0};unsigned n=0,at=0;uint16_t cfm=id+1;
     if(id==0x69){n=16;for(unsigned i=0;i<4;++i)put32(p+4*i,0x200000+i*0x1000);}
@@ -70,7 +70,7 @@ static void restore_ready(void)
 {
     m=ready_model;host=ready_host;card=ready_card;transport=ready_transport;
     runtime=ready_runtime;firmware=ready_firmware;wifi=ready_wifi;
-    memset(receive,0,sizeof(receive));command_at=14;scan_count=0;
+    memset(receive,0,sizeof(receive));command_at=13;scan_count=0;
     drop_scan=corrupt_result=fail_scan_tx=final_status=0;
 }
 static void wifi_fault(void)
@@ -109,7 +109,7 @@ static struct aic8800_wifi_config length_config={.rf_profile_record=1,.channel_p
 static enum aic8800_codec_result length_case(struct aic8800_wifi *w,unsigned phase,uint16_t id,const uint8_t *p,unsigned n)
 {
     memset(w,0,sizeof(*w));assert(aic8800_wifi_init(w,&length_config));assert(aic8800_wifi_claim(w,&transport,1,100000,1));
-    w->state=AIC8800_WIFI_WAITING;w->phase=phase;w->expected_cfm=phase==13?0x1009:(phase==14?0x1801:id);
+    w->state=AIC8800_WIFI_WAITING;w->phase=phase;w->expected_cfm=phase==12?0x1009:(phase==13?0x1801:id);
     w->vif=1;w->max_vifs=4;w->max_stations=8;w->command_deadline=100000;w->link=AIC8800_WIFI_CONNECTING;
     struct aic8800_sdio_response r={.has_message=1,.message_id=id,.parameter_bytes=n,.parameters=p};
     return aic8800_wifi_response(w,&transport,&r,2);
@@ -123,8 +123,8 @@ static void confirmation_lengths(void)
 {
     static struct aic8800_wifi w;static uint8_t p[1024];
     /* The startup phases follow the vendor's order (aic8800_wifi.c): stack start 0, firmware version 1, power 2,
-     * calibration 3, MAC 4, reset 5, version 6, ME configuration 7, channels 8, channel access 9, start 10,
-     * coexistence 11, interface 12, then scan 13 and connect 14. MM_SET_STACK_START_CFM: is_5g_support, read. */
+     * calibration 3, MAC 4, reset 5, version 6, ME configuration 7, channels 8, start 9, coexistence 10,
+     * interface 11, then scan 12 and connect 13. MM_SET_STACK_START_CFM: is_5g_support, read. */
     memset(p,0,sizeof(p));p[0]=1;
     assert(length_case(&w,0,0x7c,p,2)==AIC8800_CODEC_OK&&w.state==AIC8800_WIFI_PREPARING&&w.band_5g==1);
     length_refused(&w,0,0x7c,p,0);
@@ -142,27 +142,38 @@ static void confirmation_lengths(void)
     length_refused(&w,6,0x05,p,26);
     /* MM_ADD_IF_CFM: status and inst_nbr. */
     memset(p,0,sizeof(p));p[1]=1;
-    assert(length_case(&w,12,0x07,p,2)==AIC8800_CODEC_OK&&w.state==AIC8800_WIFI_READY&&w.vif==1);
-    length_refused(&w,12,0x07,p,1);
+    assert(length_case(&w,11,0x07,p,2)==AIC8800_CODEC_OK&&w.state==AIC8800_WIFI_READY&&w.vif==1);
+    length_refused(&w,11,0x07,p,1);
     /* SCANU_START_CFM: vif_idx, status and result_cnt. */
     memset(p,0,sizeof(p));p[0]=1;p[2]=3;
-    assert(length_case(&w,13,0x1001,p,3)==AIC8800_CODEC_OK&&w.scan_done&&w.summary.reported_results==3);
-    length_refused(&w,13,0x1001,p,2);
+    assert(length_case(&w,12,0x1001,p,3)==AIC8800_CODEC_OK&&w.scan_done&&w.summary.reported_results==3);
+    length_refused(&w,12,0x1001,p,2);
     /* SM_CONNECT_CFM: status. */
     memset(p,0,sizeof(p));
-    assert(length_case(&w,14,0x1801,p,1)==AIC8800_CODEC_OK&&w.station_accepted);
-    length_refused(&w,14,0x1801,p,0);
+    assert(length_case(&w,13,0x1801,p,1)==AIC8800_CODEC_OK&&w.station_accepted);
+    length_refused(&w,13,0x1801,p,0);
     /* SM_CONNECT_IND: read through ac_param, which ends at byte 852. A refused association (status 1) is
      * judged without the target checks; a longer indication is held at the 852 bytes read. */
     memset(p,0,sizeof(p));p[0]=1;p[9]=1;
-    assert(length_case(&w,14,0x1802,p,852)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.station_event.bytes==852);
+    assert(length_case(&w,13,0x1802,p,852)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.station_event.bytes==852);
     assert(w.link==AIC8800_WIFI_LINK_DOWN&&w.state!=AIC8800_WIFI_FAULT);
-    assert(length_case(&w,14,0x1802,p,900)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.station_event.bytes==852);
-    length_refused(&w,14,0x1802,p,851);
+    assert(length_case(&w,13,0x1802,p,900)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.station_event.bytes==852);
+    length_refused(&w,13,0x1802,p,851);
+    /* The access point's EDCA parameters come from the WMM parameter element of its association response, each record
+     * to its hardware queue by ACI (best effort 1, background 0, video 2, voice 3), and the firmware's report from
+     * ac_param: here the WMM specification's default access point values. */
+    {
+        static const uint8_t wmm[26]={221,24,0x00,0x50,0xf2,2,1,1,0,0, 0x03,0xa4,0,0, 0x27,0xa4,0,0, 0x42,0x43,94,0,
+            0x62,0x32,47,0};
+        memset(p,0,sizeof(p));p[0]=1;p[9]=1;p[16]=sizeof(wmm);memcpy(p+20,wmm,sizeof(wmm));put32(p+836+4,0x138542);
+        assert(length_case(&w,13,0x1802,p,852)==AIC8800_CODEC_UNRELATED&&w.ap_edca_found);
+        assert(w.ap_edca[0]==0xa47&&w.ap_edca[1]==0xa43&&w.ap_edca[2]==0x5e432&&w.ap_edca[3]==0x2f322);
+        assert(w.reported_edca[1]==0x138542&&!w.reported_edca[0]);
+    }
     /* SM_DISCONNECT_IND: reason, vif_idx, ft_over_ds and reassoc; the sixth byte is padding. */
     memset(p,0,sizeof(p));p[2]=1;
-    assert(length_case(&w,14,0x1805,p,5)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.link==AIC8800_WIFI_LINK_DOWN);
-    length_refused(&w,14,0x1805,p,4);
+    assert(length_case(&w,13,0x1805,p,5)==AIC8800_CODEC_UNRELATED&&w.station_held&&w.link==AIC8800_WIFI_LINK_DOWN);
+    length_refused(&w,13,0x1805,p,4);
 
     /* MM_KEY_ADD_CFM: status and hw_key_idx. The board's firmware sends these two bytes alone (run 6, entry
      * 1794745255109339882-f869332f); the reference struct's two alignment bytes are not read. */
@@ -262,7 +273,7 @@ static void claim_agreement(void)
 int main(int argc,char **argv)
 {
     assert(argc==3||(argc==4&&!strcmp(argv[3],"completion-deadline")));FILE *f=fopen(argv[1],"rb");assert(f);
-    assert(fread(transcript,512,15,f)==15&&fgetc(f)==EOF);assert(!fclose(f));
+    assert(fread(transcript,512,14,f)==14&&fgetc(f)==EOF);assert(!fclose(f));
     f=fopen(argv[2],"rb");assert(f);assert(fread(challenge_bytes,1,16,f)==16);assert(!fclose(f));
     if(argc==4) {
         /* The transport observes after parsing; isolate that closing boundary
@@ -270,7 +281,7 @@ int main(int argc,char **argv)
         struct aic8800_wifi_config c={.rf_profile_record=1,.channel_policy_record=2,
             .profile=1,.channel_count=1,.channels={{2412,0,1,17}}};
         assert(aic8800_wifi_init(&wifi,&c));assert(aic8800_wifi_claim(&wifi,&transport,1,100,1));
-        wifi.state=AIC8800_WIFI_WAITING;wifi.phase=13;wifi.vif=1;wifi.summary.accepted=1;
+        wifi.state=AIC8800_WIFI_WAITING;wifi.phase=12;wifi.vif=1;wifi.summary.accepted=1;
         uint8_t bytes[3]={1,0,0};struct aic8800_sdio_response r={.has_message=1,.message_id=0x1001,
             .parameter_bytes=3,.parameters=bytes};
         assert(aic8800_wifi_response(&wifi,&transport,&r,99)==AIC8800_CODEC_OK);
@@ -298,7 +309,7 @@ int main(int argc,char **argv)
     assert(aic8800_wifi_init(&wifi,&c));assert(!aic8800_wifi_init(&wifi,&c));
     {unsigned tries=0;while(tries<200&&!aic8800_transport_start_wifi(&transport,&wifi,m.now+8000)){step();++tries;}assert(tries<200);} /* after the runtime's 5 ms wake */
     for(unsigned i=0;i<3000&&wifi.state!=AIC8800_WIFI_READY;++i)step();
-    assert(wifi.state==AIC8800_WIFI_READY&&command_at==14&&runtime.binding_confirmed);
+    assert(wifi.state==AIC8800_WIFI_READY&&command_at==13&&runtime.binding_confirmed);
     /* Management confirmations count toward the trace's slowest confirmation (here all answer at once). */
     assert(transport.trace_slow_id&&transport.trace_slow_ms<10u);
     assert(wifi.calibration_addresses[3]==0x203000&&wifi.mac[0]==2&&wifi.mac[5]==5);

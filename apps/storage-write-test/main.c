@@ -4,7 +4,7 @@
  * It runs only in an image built with SUNSTONE_A733_OS_SD_WRITE, on the runner's bounded-write admission: the first input is the
  * admitted bounds blob (tools/storage_bounds.py), which the OS verifies against the card before any write. The second input
  * selects a mode (a little-endian u32, then a u64):
- *   0  create the file, sync, close, unmount and report (no read-back); a time guard (guard_expired: CLOSE_RESERVE_US before the session's deadline) stops the write, syncs and
+ *   0  create the file, sync, close, unmount and report (no read-back); a time guard (guard_expired: one ladder walk and the progress window before the session's deadline) stops the write, syncs and
  *      closes, and reports E_TIMEOUT with the bytes written;
  *   5  continue the file to FILE_BYTES: the existing file must be a whole number of CHUNKs and at most FILE_BYTES, and its first CHUNK must be the
  *      stream's; the stream then appends from that offset under the same guard, with the per-phase timings (volume_size is the size found);
@@ -39,6 +39,7 @@
  * time, and the measured CPU clock. Rates are figures only for an image at the approved top operating points. */
 #include "sunstone_app.h"
 #include "fat32_rw.h"
+#include "../os/sd_hw.h"                          /* the owner's ladder walk (OS_SD_SESSION_LADDER_US), for the time guard */
 #include <string.h>
 
 void storage_write_main(const struct ss_grant *grant);
@@ -63,14 +64,19 @@ void storage_write_init(void);
 #define SYNC_EVERY (8 * MIB)
 #endif
 #define MAX_FLUSHES 4096u
+/* The longest gap between progress calls that supervision allows. The session builder (tools/storage_session.py) reads it: the owner's wait
+ * is declared blocked up to its bound, and the supervisor finds the application stale one window later. */
+#define PROGRESS_WINDOW_US UINT64_C(2000000)
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
-/* The long modes stop with time left to sync, close, unmount and report: CLOSE_RESERVE_US before the session's own deadline
- * (grant->finish_by_us, which the OS derives from the session's run deadline and the session lifetime). The guard is therefore a
- * function of the declared lifetime; no figure here is fitted to it. A build may set GUARD_US to stop that long after the phase began
- * instead (the host guard checks, which scale the file and the guard down). */
+/* The long modes stop issuing writes when one walk of the SD ladder and the progress window no longer fit before the session's own
+ * deadline (grant->finish_by_us, which the OS derives from the session's run deadline and the session lifetime). That is the end of the
+ * test's own work: the session holds its own work, one ladder walk and the window (tools/storage_session.py), so the sync, the close and
+ * the report that follow have the time a failing card's recovery takes, and a request that hangs ends at its bound before the session
+ * does. The guard is therefore a function of the declared lifetime and the owner's constants; no figure here is fitted to it. A build may
+ * set CLOSE_RESERVE_US (the host guard checks) or GUARD_US to stop that long after the phase began instead. */
 #ifndef CLOSE_RESERVE_US
-#define CLOSE_RESERVE_US UINT64_C(6000000)
+#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)
 #endif
 #ifdef GUARD_US
 static int guard_expired(uint64_t since_ticks) { return (ss_counter_ticks() - since_ticks) * 1000000u / COUNTER_HZ >= GUARD_US; }
@@ -500,7 +506,7 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
 void storage_write_init(void)
 {
     ss_main_task(2, 65536, SS_CORE(6));
-    ss_progress_window(2000000);
+    ss_progress_window(PROGRESS_WINDOW_US);
 }
 void storage_write_main(const struct ss_grant *grant)
 {

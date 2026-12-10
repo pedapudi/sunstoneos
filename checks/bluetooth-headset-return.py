@@ -67,14 +67,12 @@ def main():
         scan_source = scan_source.replace(name, value)
     (out / 'headset-scan-step.h').write_text(scan_source + '\n')
     kernel = CACHE / 'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
-    tcp = CACHE / 'sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
     flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', *SANITIZE,
              '-ffunction-sections', '-fdata-sections', '-I' + str(ROOT / 'include')]
     upper = ['-DSUNSTONE_AIC8800_RSN=1', '-DINCLUDE_xSemaphoreGetMutexHolder=1',
              '-DSUNSTONE_BLUETOOTH_HEADSET=1', '-I' + str(ROOT / 'network/include'),
              '-I' + str(ROOT / 'apps/bluetooth'), '-I' + str(kernel / 'include'),
-             '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'), '-I' + str(tcp / 'include'),
-             '-I' + str(tcp / 'portable/Compiler/GCC'), '-I' + str(a.build / 'os-image/bluetooth')]
+             '-I' + str(kernel / 'portable/GCC/ARM_AARCH64_SRE'), '-I' + str(a.build / 'os-image/bluetooth')]
     commands = []
 
     def run(label, command, succeeds=True):

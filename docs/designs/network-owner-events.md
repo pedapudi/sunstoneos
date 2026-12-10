@@ -1,55 +1,12 @@
 # Network and SDIO owners wait for events
 
-Status: socket and native SDIO event paths are implemented and host-tested.
+Status: the native SDIO event path is implemented and host-tested. The socket
+owner's event path was removed on 2026-12-09 with FreeRTOS+TCP; the network now
+runs inside the radio owner ([network-task.md](../network-task.md)).
 The native source closure compiles with `SUNSTONE_A733_RADIO_IRQ=1`.
 The image must select its generated INTID 194 route, source binding and owner
 wait before it can run the event path. Physical interrupt delivery, FIFO service
 margin and retirement remain unqualified.
-
-## Software publications wake the socket owner
-
-A network configuration may supply `sunstone_net_event_source`. Its bind
-callback must establish the transport's interrupt ownership for the worker.
-Its deadline callback supplies the earliest absolute transport or protocol
-deadline in counter microseconds. Its ready-work callback identifies software
-or FIFO work remaining after a bounded transport pass. A supervised native provider also includes
-its immutable session end and the owner's blocked-service certificate.
-The event profile refuses construction when the precise deadline runtime is
-absent or any callback is missing. A failed binding retains the service and
-parks its standalone worker. An owned session receives a failed activation.
-
-Requests, cancellation, transport interrupts, DNS results, socket events and
-socket disposal notify the owner. The worker checks authoritative state after
-every notification. It drains queued requests as software work, then blocks
-until the earliest transport deadline or outstanding request deadline. With no
-pending timer it blocks indefinitely. A timer that matures during wait setup
-receives one immediate service pass. An unchanged expired transport deadline
-after that pass is a provider failure, preventing a busy loop. Ready transport
-work drains before sleeping. RX consumption, TX completion and packet disposal
-publish another hint so coalesced enqueue notifications cannot strand a packet.
-
-An IP-task queue submission arms the client's backpressure bit before attempting
-the nonblocking send. The IP event-dequeue hook consumes those bits and wakes
-the owner when capacity becomes available. Publication before send covers
-capacity becoming free during a failed send. Bind, close, DNS and accept retries
-use the same path. No unrelated socket or transport event is required to retry.
-
-Request admission converts the declared tick duration once and adds it to the
-current microsecond timestamp. Expiry comparisons use that absolute deadline,
-including DNS and accepted-socket handoffs. Conversion overflow refuses the
-request before queue publication. An expired accept handoff classifies its
-deadline once, then waits for the IP task's disposal acknowledgment. Timeout
-cannot release an accepted socket or its reserved identity.
-
-The pinned FreeRTOS+TCP socket wake callback runs before its event-group bits
-are set. The callback therefore records the BOUND event before notifying the
-owner. A higher-priority owner can safely observe bind completion immediately.
-Accepted children receive the same callback; disposal is published only after
-the stack's final access. The source is FreeRTOS+TCP revision
-`b86ad086e9870099bb0ac18a75dcb7f6dd508cc7`, `FreeRTOS_IP.c`
-`eSocketBindEvent`, and `FreeRTOS_Sockets.c` `vSocketWakeUpUser` and
-`FREERTOS_SO_WAKEUP_CALLBACK`. The [network source record](../radio-network.md)
-defines the pinned stack and license.
 
 ## Native SDIO retains the image's interrupt ownership
 
@@ -141,23 +98,6 @@ power, handler and backing storage. The binding changes no voltage, rail or
 firmware operation. An image without the binding retains its polling reference.
 
 ## Host checks cover idle sleep and publication races
-
-`checks/event-misc-network.py` executes the production request publications,
-socket-event capture and wait selection with the real FreeRTOS host kernel and
-precise deadline runtime. The owner remains blocked throughout a one-second
-idle observation. It wakes for a request, cancellation, a modeled interrupt and
-a socket bind publication. A request submitted 123 µs after a tick expires
-2,000 µs after submission. An expired accepted-socket fence stays asleep for
-its publication. Invalid elapsed provider deadlines and overflowing request
-durations are refused. Full IP-queue cases cover bind and close, including
-capacity becoming free during a failed send. Bounded ready work drains without
-sleeping. Reintroducing an idle tick delay or removing the backpressure
-subscription makes the check fail.
-
-The real TCP/UDP generation-revocation model also passes with the socket
-callbacks enabled. It exercises the existing polling reference. It does not
-execute the event profile's native transport provider or establish physical
-interrupt latency, throughput, recovery or idle power.
 
 `checks/event-misc-sdio.py` runs the actual controller and interrupt owner with
 the real FreeRTOS host kernel. The owner stays blocked during a full idle second.

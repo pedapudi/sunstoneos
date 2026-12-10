@@ -2008,7 +2008,7 @@ def session_files():
             candidates += [os.path.normpath(m) for m in SESSION_LITERAL.findall(text) if not m.startswith('/')]
             candidates += ['tools/%s.py' % m for m in SESSION_IMPORT.findall(text)]
         elif path.suffix in ('.c', '.h', '.S', '.inc'):
-            candidates += ['include/'+m for m in SESSION_INCLUDE.findall(text)]
+            candidates += [os.path.normpath('include/'+m) for m in SESSION_INCLUDE.findall(text)]
             candidates += [os.path.relpath(os.path.normpath(path.parent/m), ROOT) for m in SESSION_INCLUDE.findall(text)]
         stack += [c for c in candidates if (ROOT/c).is_file()]
     return sorted(seen)

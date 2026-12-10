@@ -60,12 +60,14 @@ set(SUNSTONE_RELAXED_ALIGN
   # The NPU graph decoder and assembler, the runtime that places the graphs and the service ring.
   "/drivers/npu/(nbg_assembly|nbg_checksum|nbg_model|nbg_relocation|a733_npu_runtime|a733_npu_runtime_interim|npu_idle|npu_pool|npu_queue|npu_service)\\.c$"
   # The radio protocol and the file system, which parse frames and directory entries from buffers.
-  "/drivers/net/(aic8800_[a-z_]*|sunstone_net|a733_radio_result|a733_radio_session|a733_radio_platform|a733_radio_entropy)\\.c$"
+  "/drivers/net/(aic8800_[a-z_]*|a733_radio_result|a733_radio_session|a733_radio_platform|a733_radio_entropy)\\.c$"
   "/drivers/storage/(fat32_ro|sdio_card)\\.c$"
-  # The network stack and the supplicant.
-  "/FreeRTOS-Plus-TCP-[^/]+/"
-  # The stack sources patched at build time (patches/freertos-tcp-*.patch), compiled from copies in the build directory.
-  "/(FreeRTOS_(TCP_Transmission_IPv4|TCP_Transmission|ARP|UDP_IPv4|IP)|BufferAllocation_1)\\.c$"
+  # The network task, its TCP and lwIP, which work on frames and socket rings in cached memory from the ledger
+  # (sunstone_net_memory, apps/os/large.c).
+  "/network/(net|net_lwip|sockring|reorder)\\.c$"
+  "/network/tcp/[^/]*\\.c$"
+  "/lwip-[^/]+/"
+  # The supplicant.
   "/wpa_supplicant-[^/]+/")
 
 # The strict memory routines are tuned for the Cortex-A55 although they stay strict: the tuned loops copy 1.7 times faster

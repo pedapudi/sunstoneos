@@ -22,6 +22,9 @@ int a733_radio_events_prepare(struct a733_radio_events *e,uint64_t *until)
 {assert(e==&radio.events);(void)until;return 0;}
 int aic8800_transport_event_work(const struct aic8800_sdio_transport *t,uint64_t now)
 {(void)t;(void)now;return ready;}
+/* No network task runs in this plan: it has no work and no deadline. */
+int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now){(void)n;(void)now;return 0;}
+uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n){(void)n;return UINT64_MAX;}
 #include "radio-protocol-deadline.inc"
 #include "radio-plan-events.inc"
 static void owner(void *unused)

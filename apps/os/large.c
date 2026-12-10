@@ -362,8 +362,8 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
     if ((admitted && (attributes & (OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE))) || !ledger_prepare()) return 0;
     return os_owner_memory_from_below(&ledger, bytes, align, attributes, physical_limit);
 }
-/* The network stack's large storage (network/include/FreeRTOSIPConfig.h): taken when the radio owner starts the stack or a
- * socket first needs it, so an image that never starts the network takes none. A closed socket gives its streams back. */
+/* The network task's large storage (drivers/net/aic8800_netdev.c): its buffers and socket rings, taken when the radio owner
+ * starts the network or a socket first needs them, so an image that never starts the network takes none. */
 void *sunstone_net_memory(size_t bytes) { return os_owner_memory(bytes, 0, OS_MEMORY_CACHED); }
 void sunstone_net_memory_release(void *memory)
 {

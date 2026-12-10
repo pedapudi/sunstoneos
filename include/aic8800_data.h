@@ -12,6 +12,11 @@ struct aic8800_ceiling;
  * takes 1,532 bytes, so 64 of them and the end mark fit in 64 x 1,536. Each frame takes one of the chip's buffers. */
 #define AIC8800_DATA_AGGREGATE 64u
 #define AIC8800_DATA_REQUEST_BYTES (AIC8800_DATA_AGGREGATE*AIC8800_DATA_PACKET_BYTES)
+/* A host id with bit 31 set asks the firmware for a transmit confirmation, which returns the id as its index (the
+ * vendor's need_cfm, aic8800_fdrv/rwnx_tx.c; there bit 30 without bit 31 carries a fixed rate instead). EAPOL frames
+ * number theirs from 0 (aic8800_data_send_class). Ordinary transfers number theirs from AIC8800_DATA_CONFIRM_BASE: no
+ * EAPOL sequence reaches it, since a handshake and each group rekey send two frames. */
+#define AIC8800_DATA_CONFIRM_BASE 0x1000u
 enum aic8800_data_state { AIC8800_DATA_IDLE, AIC8800_DATA_REQUEST,
     AIC8800_DATA_WAITING, AIC8800_DATA_DONE, AIC8800_DATA_FAULT };
 enum aic8800_data_error { AIC8800_DATA_NO_ERROR, AIC8800_DATA_TIME_ERROR,
@@ -30,6 +35,9 @@ struct aic8800_data_frame {
     uint8_t eapol, vif, ap_index, encrypted;
     uint16_t sequence; /* the 802.11 sequence control: sequence number << 4 | fragment number */
     uint8_t tid, amsdu; /* the QoS TID, 0xff for a non-QoS frame; a subframe of an A-MSDU */
+    /* The firmware marks it for reordering (hw_rxhdr flags_need_reord): its TID has a block-ack agreement, under which
+     * frames may arrive out of sequence (vendor rwnx_rx.c rwnx_rxdataind_aicwf reorders only these). */
+    uint8_t reorder;
 };
 struct aic8800_data {
     const void *owner;
@@ -43,6 +51,14 @@ struct aic8800_data {
     /* The PHY rate of the last unicast data frame accepted for this station, from its receive vector, in Mbit/s rounded
      * down (255 at most), 0 before any or for an undefined rate code. */
     uint8_t rx_rate;
+    /* Since the worker started, the accepted unicast data MPDUs: their count, the A-MPDUs they came in (a change of
+     * the receive header's 2-bit A-MPDU counter, struct hw_vect ampdu_cnt), those with the Retry bit (the access point
+     * sent them again), and the sums of their PHY rates in Mbit/s and of their RSSI in dBm (receive vector 1 rssi1). The
+     * last one's format and bandwidth byte (vector 1 byte 0) and its format's MCS byte (HT MCS, VHT and HE MCS and
+     * streams; the legacy rate code for legacy). */
+    uint64_t rx_mpdus,rx_ampdus,rx_retries,rx_rate_sum;
+    int64_t rx_rssi_sum;
+    uint8_t rx_vector,rx_mcs,rx_ampdu_last;
     /* Received data records for this station that the receive path refused, by the check that refused them
      * (aic8800_data.c, enum rx_drop): a record the host drops is otherwise retired as an unclaimed diagnostic and
      * leaves no other count. */
@@ -68,7 +84,25 @@ struct aic8800_data {
     size_t amsdu_next,amsdu_end;
     struct aic8800_data_result result;
     struct aic8800_data_frame frame;
+    /* Set by an owner that wants the firmware to confirm each transfer of ordinary frames, a measurement only: with a
+     * confirmation asked on each transfer the access point re-sent 10% of its MPDUs to the station and its MCS fell
+     * from 9 to 4-8, against none without (docs/radio-data.md). The vendor asks only for EAPOL and some management
+     * frames (rwnx_tx.c:649-667). The last frame lent gets the
+     * host id 0x80000000 | confirm_next, counted from AIC8800_DATA_CONFIRM_BASE (aic8800_data_lend), and its
+     * confirmation is counted in confirmations and consumed (aic8800_data_response). A received record ends a hold at
+     * the frame cap (aic8800_sdio_transport.c CREDIT), so the confirmation tells the transport when the chip has sent
+     * the transfer. */
+    uint8_t confirm;
+    uint32_t confirm_next;
+    uint64_t confirmations;
+#ifdef SUNSTONE_RADIO_CEILING
     struct aic8800_ceiling *ceiling; /* the driver-level measurement (aic8800_ceiling.h), or NULL */
+#endif
+    /* Those confirmations by their status (hal_desc.h union rwnx_hw_txstatus): acknowledged by the peer, sent and not
+     * acknowledged after the chip's retries (retry_required), not sent (sw_retry_required); and by the size of the
+     * A-MPDU that carried the transfer's last frame (struct tx_cfm_tag ampdu_size: 1 a singleton, 0 not the last of
+     * its A-MPDU): singletons, and the sizes summed. */
+    uint64_t confirm_acked, confirm_unacked, confirm_unsent, confirm_singles, confirm_ampdu_sum;
     /* The CMD53 write of the packed frames: whole 64-byte lines, which descriptor DMA reads. */
     _Alignas(64) uint8_t request[AIC8800_DATA_REQUEST_BYTES];
     uint8_t ethernet[AIC8800_DATA_ETHERNET_BYTES];
@@ -96,11 +130,19 @@ int aic8800_data_send(struct aic8800_data *, const void *, const uint8_t *, size
 /* As aic8800_data_send; an ordinary frame with ahead set goes in front of the frames packed (a ping's reply or a TCP
  * acknowledgement from the adapter's urgent queue). */
 int aic8800_data_send_ahead(struct aic8800_data *, const void *, const uint8_t *, size_t, uint64_t, uint64_t, int ahead);
-/* As aic8800_data_send_ahead, in access category ac (lmac_mac.h enum mac_ac: 1 BE, 3 VO), with the category's TID
- * (0 for BE, 6 for VO) when the peer has QoS. */
+/* As aic8800_data_send_ahead, in access category ac (lmac_mac.h enum mac_ac: 0 BK, 1 BE, 2 VI, 3 VO), with the
+ * category's TID (1 for BK, 0 for BE, 4 for VI, 6 for VO) when the peer has QoS. */
 int aic8800_data_send_class(struct aic8800_data *, const void *, const uint8_t *, size_t, uint64_t, uint64_t, int ahead,
     unsigned ac);
 void aic8800_data_observe(struct aic8800_data *, const void *, uint64_t);
+/* In-place packing for a stack that builds each frame where it goes. Room is the ordinary frames the worker can pack
+ * now: 0 while a transfer has borrowed the request, while an EAPOL frame is in it or while the port is closed. Reserve
+ * returns where the next frame's Ethernet header goes, with room for bytes (14 to AIC8800_DATA_ETHERNET_BYTES), or
+ * NULL; the payload that follows the header lands 4-byte aligned. Commit packs the frame written there, after the frames
+ * already packed, with the same checks and descriptor as aic8800_data_send_class, in access category ac. */
+unsigned aic8800_data_room(const struct aic8800_data *);
+uint8_t *aic8800_data_reserve(struct aic8800_data *, const void *, size_t bytes);
+int aic8800_data_commit(struct aic8800_data *, const void *, size_t bytes, uint64_t now, uint64_t deadline, unsigned ac);
 /* Lends the first frames packed, at most allowed (at least 1), to one transfer: writes its end mark and sets
  * request_bytes. Returns the frames lent, 0 when nothing can be lent. */
 unsigned aic8800_data_lend(struct aic8800_data *, const void *, unsigned allowed);

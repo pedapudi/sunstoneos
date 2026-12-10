@@ -19,10 +19,7 @@ check, and so does a board source that the image links already.
 Cases: normal start to the first application and its normal finish; the zero
 sealed deadline that refused every application wait with failure 0x757
 (negative control: the check must fail with the earlier apps/os/services.c);
-sensors not yet read at application start; an OS service that fails to start;
-the image's FreeRTOS+TCP carrying one TCP stream over its loopback interface
-with its storage from the ledger's EL1-only blocks (checks/qemu-os/network.c),
-and the same with the IP task left at EL0, which must fault.
+sensors not yet read at application start; an OS service that fails to start.
 
 Every case also counts the image's deadline-owner registrations. The board
 wraps sunstone_deadline_register and reports, before each exit, how many tasks
@@ -100,9 +97,10 @@ IMAGE_TARGET = 'sunstone-a733-os'
 IMAGE_CONFIGURE = ['-DSUNSTONE_APPLICATION=', '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
                    '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
 EXCLUDED = [
-    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/allocator\.c$|'
+    (r'^drivers/net/|^apps/board/radio\.c$|^apps/os/radio_profile(_supervised)?\.c$|^network/|'
      r'^apps/os/identity\.c$',
-     'the AIC8800 radio, its SDIO transport and network stack, and the chip-ID read: the virtual board has no radio '
+     'the AIC8800 radio, its SDIO transport and the network task (which runs in the radio owner), and the chip-ID '
+     'read: the virtual board has no radio '
      '(platform/qemu-os/absent.c); apps/os/radio.c is linked and stays ungranted'),
     (r'^drivers/crypto/', 'the Crypto Engine, which the virtual board does not model'),
     (r'^drivers/usb/(?!a733_usb_platform\.c$)|^apps/os/usb0\.c$|^apps/os/client\.c$|^platform/a733/typec_native\.c$',
@@ -182,12 +180,6 @@ def qemu_sources(work):
 # Units that include the A733 platform's boot.h.
 QUOTE_A733 = {'drivers/gpu/a733_gpu_resources_native.c', 'drivers/i2c/a733_i2c.c'}
 # The virtual board.
-# The stack's units patched at build time, in the order cmake/a733-board.cmake applies them.
-TCP_PATCHES = [('FreeRTOS_TCP_Transmission_IPv4.c', 'freertos-tcp-ipv4-return-checksum.patch'),
-               ('FreeRTOS_ARP.c', 'freertos-tcp-arp-hold.patch'), ('FreeRTOS_UDP_IPv4.c', 'freertos-tcp-udp-arp-hold.patch'),
-               ('FreeRTOS_TCP_Transmission.c', 'freertos-tcp-send.patch'),
-               ('FreeRTOS_IP.c', 'freertos-tcp-event-queue-ledger.patch'),
-               ('portable/BufferManagement/BufferAllocation_1.c', 'freertos-tcp-buffers-ledger.patch')]
 BOARD_SOURCES = ['platform/qemu-os/start.S', 'platform/qemu-os/platform.c', 'platform/qemu-os/board.c', 'platform/qemu-os/lifetime.c',
                  'platform/qemu-os/mmio.c', 'platform/qemu-os/absent.c', 'platform/qemu-os/snprintf.c']
 
@@ -263,14 +255,13 @@ class Image:
 
     def includes(self, generated):
         sources = CACHE / 'sources/radio/stacks'
-        tcp = [d for d in sorted(sources.glob('FreeRTOS-Plus-TCP-*')) if d.is_dir()][0]
         rsn = [d for d in sorted(sources.glob('wpa_supplicant-*')) if d.is_dir()][0]
         first = [*([Path(self.partitioned)] if self.partitioned is not True else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include'] if self.partitioned else []
         return ['-I' + str(p) for p in (
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include', ROOT / 'runtime/include',
             self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include',
-            tcp / 'source/include', tcp / 'source/portable/Compiler/GCC', rsn / 'src', rsn / 'src/utils')] + [
+            rsn / 'src', rsn / 'src/utils')] + [
             '-isystem', str(next((CACHE / 'host').glob('arm-gnu-toolchain-*/aarch64-none-elf/include')))]
 
     def compile_all(self, units, generated):
@@ -603,17 +594,6 @@ def reverted_services(work):
     return path
 
 
-def reverted_radio(work):
-    """apps/os/radio.c as it was before the stack's IP task was named among the tasks that start at EL1: the task
-    starts at EL0 and faults on its first write to the stack's ledger storage."""
-    source = (ROOT / 'apps/os/radio.c').read_text()
-    fixed = '{return !context&&&sunstone_net_ip_task&&entry==sunstone_net_ip_task;}'
-    assert source.count(fixed) == 1, 'apps/os/radio.c no longer names the IP task'
-    path = Path(work) / 'radio-reverted.c'
-    path.write_text(source.replace(fixed, '{(void)entry;(void)context;return 0;}'))
-    return path
-
-
 def unguarded_prestart_scheduler(work):
     """The directory of a kernel/scheduler/freertos.c from before the owner scheduler refused to
     yield or wait for an owner while the scheduler is not running (round 10 of the series).
@@ -806,28 +786,6 @@ def main():
         application = image.application('memory-test', ['checks/qemu-os/memory-main.c'], run_us=60_000_000)
         return image.build(application)
 
-    def build_network(name, radio_source=None):
-        """The image's FreeRTOS+TCP over its loopback interface, with the stack's storage from the ledger
-        (checks/qemu-os/network.c). The stack's units are those the image links, patched as cmake/a733-board.cmake
-        patches them; radio_source replaces apps/os/radio.c for the control."""
-        tcp = [d for d in sorted((CACHE / 'sources/radio/stacks').glob('FreeRTOS-Plus-TCP-*')) if d.is_dir()][0] / 'source'
-        image = Image(out / name, extra_defines=['-DipconfigUSE_LOOPBACK=1'], extra_sources=['checks/qemu-os/network.c'],
-                      replace={'apps/os/radio.c': radio_source} if radio_source else None)
-        patched = image.work / 'tcp'
-        patched.mkdir(parents=True, exist_ok=True)
-        units = {f: f for f in sorted(tcp.glob('*.c'))}
-        for unit, patch in TCP_PATCHES:
-            source = tcp / unit
-            output = patched / Path(unit).name
-            image.patch(output, units.get(source, source), patch)
-            units[source] = output
-        quiet = ('-Wno-unused-parameter',)
-        image.extra_units = [(u, quiet) for u in units.values()] + [
-            (tcp / 'portable/NetworkInterface/loopback/loopbackNetworkInterface.c', quiet)]
-        application = image.application('network-test', ['checks/qemu-os/network-main.c'], run_us=60_000_000)
-        return image.build(application, wraps=('pvPortMalloc', 'vPortFree', 'a733_storage_native_task_privileged',
-                                                'a733_smp_diagnostic_start'))
-
     def build_upper():
         """The same application taking 1 GiB, which lies in level-1 slot 2, above the unmapped hole (step 6b)."""
         image = Image(out / 'build-upper', extra_defines=['-DQEMU_OS_UPPER=1', '-DSLOT1_BYTES=0x40000000'])
@@ -873,10 +831,6 @@ def main():
         tlbi_elfs = {k: pool.submit(build_tlbi, 'build-tlbi-%d-%d' % k, *k).result() for k in ((0, 1), (1, 1), (2, 10), (3, 1))}
         upper_elf = pool.submit(build_upper).result()
         memory_elf = pool.submit(build_memory).result()
-        network_elf = pool.submit(build_network, 'build-network').result()
-        (out / 'build-network-reverted-radio').mkdir()
-        network_reverted_elf = pool.submit(build_network, 'build-network-reverted',
-                                           reverted_radio(out / 'build-network-reverted-radio')).result()
         usb_race_elf = pool.submit(build_usb_race).result()
         wake_race_elf = pool.submit(build_wake_race).result()
         storage_write_space_elf = pool.submit(build_storage_write_space).result()
@@ -1316,22 +1270,6 @@ def main():
     c = run_case('memory-read-only-write-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the read-only memory faulted at %s' % c.failure['value'])
-
-    # The image's FreeRTOS+TCP carries one TCP stream over its loopback interface with its storage from the ledger, whose
-    # blocks are EL1-only: the IP task must start at EL1 (os_radio_task_privileged). Without it, the IP task's first write
-    # to that storage is an EL0 fault.
-    c = run_case('network-loopback', network_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
-    c.clean()
-    tag, received, mismatches, status = struct.unpack('<4Q', bytes.fromhex(c.finished['result']))
-    c.require(tag == 0x4e4554574f524b and status == 0 and received == 1 << 20 and mismatches == 0,
-              'network result %#x status %d, %d bytes, %d mismatches' % (tag, status, received, mismatches))
-    c = run_case('network-loopback-ip-task-el0', network_reverted_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000),
-                 heap_input(0), '4G')
-    # The board's synchronous exception report: a write permission fault from EL0 (ESR 0x9200004e, as on the A733
-    # in entries 1796801766270039757-b450279d and 1796802000202220091-e1e7549c) in the ledger's blocks above 256 MiB.
-    fault = re.search(r'EXCEPTION ESR=0x0*9200004e ELR=0x[0-9a-f]+ FAR=0x([0-9a-f]+)', c.output)
-    c.require(c.finished is None and fault is not None and int(fault.group(1), 16) >= 0x50000000,
-              'the IP task at EL0 did not fault on the ledger storage: %s' % c.output[-400:])
 
     # The transport becomes ready between the main task's liveness test and its wait: the wake-up finds no waiter, and the
     # task must still start, not sleep to the session deadline.

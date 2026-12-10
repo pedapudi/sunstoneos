@@ -39,8 +39,7 @@ subprocess.run([str(Path.home()/'.cache/sunstoneos/venv/bin/python3'),'-B',
     str(ROOT/'apps/bluetooth/security-source.py'),'--source',
     str(Path.home()/'.cache/sunstoneos/sources/bluetooth-security-zephyr-v4.2.1'),'--output',str(security)],
     check=True,env=environment())
-network=Path.home()/'.cache/sunstoneos/sources/radio/stacks/FreeRTOS-Plus-TCP-b86ad086e9870099bb0ac18a75dcb7f6dd508cc7/source'
-upper_includes=[ROOT/'apps/bluetooth',ROOT/'network/include',network/'include',network/'portable/Compiler/GCC',security]
+upper_includes=[ROOT/'apps/bluetooth',ROOT/'network/include',security]
 upper_defines=['SUNSTONE_BLUETOOTH_HEADSET=1','SUNSTONE_AIC8800_RSN=1']
 upper_sources=['checks/event-uart-headset-deadline.c','apps/bluetooth/bluetooth.c',
     'drivers/bluetooth/bt_h4.c','drivers/uart/a733_uart.c']

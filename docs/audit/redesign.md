@@ -810,7 +810,7 @@ Findings: `runtime-memory-5`, `runtime-memory-7`, `runtime-memory-8`,
    paths), and make `device_memory_lookup` return a `const` record.
 3. Merge `memmove` into `runtime/memory.c` and remove every explicit
    `memmove.c` entry in the same change, including the indirect one in
-   [cmake/radio-network.cmake](../../cmake/radio-network.cmake).
+   `cmake/radio-network.cmake` (since removed).
 4. Remove `dma_reserved.[ch]` and `a733_memory_dma_init`, keep the allocator
    and pool-policy parts of the host check, and point the reservation
    documentation at the pool-session and service path.
