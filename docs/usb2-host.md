@@ -28,7 +28,12 @@ see [Two hub tiers](#two-usb2-hub-tiers-share-the-three-device-records),
 [Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
 and [Audio capture](#an-isochronous-in-stream-carries-usb-audio-class-1-capture).
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
-endpoints and LUN 0. Storage configuration descriptors must contain the standard
+endpoints. The host allocates capacity records using GET MAX LUN and probes
+each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
+field allows units 0 through 15. A read selects a unit with a known capacity
+and 512-byte blocks. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
+
+Storage configuration descriptors must contain the standard
 32-byte configuration/interface/endpoint sequence for USB2, or the 44-byte
 sequence with two immediate SuperSpeed endpoint companions for Gen1. The direct
 Gen1 keyboard uses one 40-byte configuration with an immediate interrupt

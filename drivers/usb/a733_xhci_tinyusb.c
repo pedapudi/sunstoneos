@@ -248,7 +248,7 @@ static void forget(unsigned address)
     if(n->control_buffer&&n->control_address==address){n->control_buffer=NULL;n->control_bytes=0;}
     if(!address)return;
     if(n->msc_seen&&address==n->address){
-        withdraw_msc();n->msc_seen=n->msc_in=n->msc_out=n->blocks=n->block_bytes=0;
+        withdraw_msc();n->msc_seen=n->msc_in=n->msc_out=n->msc_luns=n->blocks=n->block_bytes=0;
         n->bot_tag=n->bot_total=n->bot_received=0;n->bot_buffer=NULL;
         n->bot_recovery=n->bot_retried=0;
         n->bot_phase=n->bot_opcode=n->bot_stage=n->bot_endpoint=n->bot_requested=n->bot_status=0;
@@ -346,13 +346,13 @@ static int bot_submit(unsigned ep,uint8_t *buffer,unsigned bytes)
 {
     struct a733_usb2_native *n=host;if(n->bot_stage||n->bot_recovery)return 0;
     if(!n->bot_phase){
-        if((ep&128)||bytes!=31||!buffer||le32(buffer)!=UINT32_C(0x43425355)||buffer[13]||
+        if((ep&128)||bytes!=31||!buffer||le32(buffer)!=UINT32_C(0x43425355)||buffer[13]>=n->msc_luns||
             (buffer[12]&127)||buffer[14]>16||!buffer[14])return 0;
         unsigned op=buffer[15],length=le32(buffer+8),cdb=buffer[14];
         if((length&&buffer[12]!=128)||length>A733_XHCI_TRANSFER_BYTES)return 0;
         if(!((op==0&&length==0&&cdb==6)||(op==3&&length==18&&cdb==6)||
             (op==0x12&&length==36&&cdb==6)||(op==0x25&&length==8&&cdb==10)||
-            (op==0x28&&length==512&&cdb==10&&n->read_pending)))return 0;
+            (op==0x28&&length==512&&cdb==10&&n->read_pending&&buffer[13]==n->read_lun)))return 0;
         n->bot_tag=le32(buffer+4);n->bot_total=length;n->bot_received=0;n->bot_opcode=op;n->bot_stage=1;
     }else if(n->bot_phase==1){if(!(ep&128)||bytes!=n->bot_total||!buffer)return 0;n->bot_stage=2;}
     else if(n->bot_phase==2){if(!(ep&128)||bytes!=13||!buffer)return 0;n->bot_stage=3;}
@@ -548,7 +548,7 @@ static int control_response(const struct a733_xhci_notice *e)
            !n->msc_seen||e->address!=n->address||memcmp(s,max_lun,8)||
            device->control_stage||device->endpoints[0].pending||
            device->endpoints[0].pending_trb||device->endpoints[0].caller)return 0;
-        n->control_buffer=NULL;n->control_bytes=0;return 1;
+        n->msc_luns=1;n->control_buffer=NULL;n->control_bytes=0;return 1;
     }
     if(e->result)return 0;
     if(!p){
@@ -650,7 +650,10 @@ static int control_response(const struct a733_xhci_notice *e)
             return 1;
         }
     }
-    if(s[0]==0xa1&&s[1]==0xfe)return desc->kind==A733_USB2_DEVICE_MSC&&bytes==1&&p[0]==0;
+    if(s[0]==0xa1&&s[1]==0xfe){
+        if(desc->kind!=A733_USB2_DEVICE_MSC||bytes!=1||p[0]>15)return 0; /* BOT 1.0 section 3.2. */
+        n->msc_luns=(unsigned)p[0]+1;return 1;
+    }
     /* UAC1 Feature Unit GET_CUR/MIN/MAX/RES values; hcd_setup_send bounded
      * the request and the length matched it exactly. */
     if(s[0]==0xa1&&s[1]>=0x81&&s[1]<=0x84)return desc->kind==A733_USB2_DEVICE_AUDIO;
@@ -1054,7 +1057,11 @@ void tuh_msc_mount_cb(uint8_t address)
 {
     if(!owner()||!host->msc_seen||address!=host->address||host->msc_mounted||host->bot_phase||host->bot_stage){lost();return;}
     host->blocks=tuh_msc_get_block_count(address,0);host->block_bytes=tuh_msc_get_block_size(address,0);
-    if(!host->blocks||host->block_bytes!=512||host->bot_status){lost();return;}
+    if(!host->msc_luns||tuh_msc_get_maxlun(address)!=host->msc_luns){lost();return;}
+    unsigned readable=0;
+    for(unsigned i=0;i<host->msc_luns;++i)
+        readable|=tuh_msc_get_block_count(address,(uint8_t)i)&&tuh_msc_get_block_size(address,(uint8_t)i)==512;
+    if(!readable){lost();return;}
     host->address=address;host->msc_mounted=1;host->read_failed=host->read_pending=host->read_complete=0;mounted_update();
 }
 /* TinyUSB closes a class only while removing its device; the device close
@@ -1067,20 +1074,29 @@ void tuh_msc_umount_cb(uint8_t address)
 static bool read_complete(uint8_t address,const tuh_msc_complete_data_t *d)
 {
     if(!owner()||address!=host->address||!host->read_pending||!d||d->user_arg!=(uintptr_t)host||
-        d->scsi_data!=host->sector||host->bot_phase||host->bot_stage||host->bot_opcode!=0x28||
+        d->scsi_data!=host->sector||d->cbw->lun!=host->read_lun||host->bot_phase||host->bot_stage||host->bot_opcode!=0x28||
         host->bot_received!=512||host->bot_status||d->csw->status){lost();return false;}
     host->read_complete=1;return true;
 }
-int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t d)
+unsigned a733_usb2_luns(struct a733_usb2_native *n)
+{return n==host&&owner()&&n->msc_mounted?n->msc_luns:0;}
+uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *n,unsigned lun)
+{
+    if(lun>=a733_usb2_luns(n)||tuh_msc_get_block_size((uint8_t)n->address,(uint8_t)lun)!=512)return 0;
+    return tuh_msc_get_block_count((uint8_t)n->address,(uint8_t)lun);
+}
+int a733_usb2_read_lun_sector(struct a733_usb2_native *n,unsigned lun,uint32_t lba,uint64_t d)
 {
     uint64_t now;if(n!=host||!clock_now(&now)||!n->msc_mounted||n->read_pending||n->read_complete||
-        n->read_failed||lba>=n->blocks||d<=now||d>n->platform.config.lifetime_deadline)return 0;
+        n->read_failed||lba>=a733_usb2_lun_sectors(n,lun)||d<=now||d>n->platform.config.lifetime_deadline)return 0;
     if(n->core.ops.live(n->core.context,n->core.generation,d)!=1)return 0;
     if(!a733_xhci_read_recovery(&n->core,n->address))return 0;
-    n->read_deadline=d;n->read_pending=1;n->bot_retried=0;
-    if(!tuh_msc_read10((uint8_t)n->address,0,n->sector,lba,1,read_complete,(uintptr_t)n)){lost();return 0;}
+    n->read_deadline=d;n->read_pending=1;n->bot_retried=0;n->read_lun=lun;
+    if(!tuh_msc_read10((uint8_t)n->address,(uint8_t)lun,n->sector,lba,1,read_complete,(uintptr_t)n)){lost();return 0;}
     return 1;
 }
+int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t d)
+{return a733_usb2_read_lun_sector(n,0,lba,d);}
 int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t out[512])
 {
     uint64_t now;if(n!=host||!clock_now(&now)||n->read_failed)return -1;

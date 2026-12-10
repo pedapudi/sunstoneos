@@ -33,7 +33,6 @@
 #define CFG_TUH_HID_EPIN_BUFSIZE 64
 #define CFG_TUH_HID_EPOUT_BUFSIZE 64
 #define CFG_TUH_HID_SET_PROTOCOL_ON_ENUM (!SUNSTONE_USB_HOST_GENERIC)
-#define CFG_TUH_MSC_MAXLUN 1
 /* The USB Audio Class host is linked only into images that also build the
  * pinned class/audio/audio_host.c and define SUNSTONE_USB_HOST_AUDIO=1. */
 #ifndef SUNSTONE_USB_HOST_AUDIO

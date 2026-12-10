@@ -140,6 +140,7 @@ struct a733_usb2_native {
     unsigned stop_phase;
     uint64_t stop_deadline;
     uint32_t blocks,block_bytes,bot_tag,bot_total,bot_received;
+    unsigned msc_luns,read_lun;
     unsigned bot_phase,bot_opcode,bot_stage,bot_endpoint,bot_requested,bot_status;
     unsigned bot_recovery,bot_retried; /* One reset/retry per mounted READ10. */
     uint8_t *bot_buffer,*control_buffer;
@@ -180,9 +181,15 @@ void a733_usb2_native_leave(struct a733_usb2_native *);
  * Zero means invalid. A deadline does not establish hardware completion. */
 uint64_t a733_usb2_host_deadline(struct a733_usb2_native *);
 int a733_usb2_host_work_pending(struct a733_usb2_native *);
-/* Read one logical512-byte sector from LUN0. Driver-owned backing persists;
+/* Number of reported logical units. Capacity is zero for an unavailable unit
+ * or a unit with a block size other than 512 bytes. Owner task only. */
+unsigned a733_usb2_luns(struct a733_usb2_native *);
+uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *,unsigned lun);
+/* Read one logical 512-byte sector. Driver-owned backing persists;
  * no caller address reaches DMA. Result copies only after successful READ10
  * data plus command status and a fresh live attachment observation. */
+int a733_usb2_read_lun_sector(struct a733_usb2_native *,unsigned lun,uint32_t lba,uint64_t deadline);
+/* Compatibility entry for LUN 0. */
 int a733_usb2_read_sector(struct a733_usb2_native *,uint32_t lba,uint64_t deadline);
 int a733_usb2_read_result(struct a733_usb2_native *,uint8_t out[512]);
 /* Same actual owner task. One interrupt IN request at a time; caller storage

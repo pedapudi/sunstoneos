@@ -15,6 +15,53 @@ def prepare(source,out):
     change('common/tusb_types.h',lambda s:replace(s,'TUSB_SPEED_HIGH = 2,','TUSB_SPEED_HIGH = 2,\n  TUSB_SPEED_SUPER = 3,'))
     change('tusb.c',lambda s:replace(replace(s,'{"Full", "Low", "High"}','{"Full", "Low", "High", "Super"}'),'if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed', 'if (speed == TUSB_SPEED_SUPER) {\n        TU_ASSERT(max_packet_size == 1024);\n      } else if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed'))
     def msc(s):
+        s=replace(s,'#include "tusb_option.h"','#include "tusb_option.h"\n#include <stdlib.h>')
+        s=replace(s,'} capacity[CFG_TUH_MSC_MAXLUN];','} *capacity;')
+        s=replace(s,'  return p_msc->capacity[lun].block_',
+                    '  TU_VERIFY(p_msc->capacity && lun < p_msc->max_lun, 0);\n  return p_msc->capacity[lun].block_')
+        s=replace(s,'  const uint32_t block_size = p_msc->capacity[lun].block_size;',
+                    '  TU_VERIFY(p_msc->capacity && lun < p_msc->max_lun);\n'
+                    '  const uint32_t block_size = p_msc->capacity[lun].block_size;\n  TU_VERIFY(block_size);')
+        s=replace(s,'  tu_memclr(p_msc, sizeof(msch_interface_t));',
+                    '  free(p_msc->capacity);\n  tu_memclr(p_msc, sizeof(msch_interface_t));')
+        s=replace(s,'  // MAXLUN\'s response is minus 1 by specs, STALL means 1',"""  // BOT 1.0 section 3.2: the reply names the last LUN. A STALL means LUN 0.
+  TU_VERIFY(xfer->result==XFER_RESULT_STALLED ||
+      (xfer->result==XFER_RESULT_SUCCESS && xfer->actual_len==1 && usbh_get_enum_buf()[0]<=15),);""")
+        s=replace(s,'  // TODO multiple LUN support',
+                    '  p_msc->capacity=calloc(p_msc->max_lun,sizeof(*p_msc->capacity));\n  TU_VERIFY(p_msc->capacity,);')
+        s=replace(s,'static bool config_test_unit_ready_complete(uint8_t dev_addr, tuh_msc_complete_data_t const* cb_data) {',
+                    """static bool config_next_lun(uint8_t dev_addr, uint8_t lun) {
+  msch_interface_t* p_msc = get_itf(dev_addr);
+  if (++lun < p_msc->max_lun)
+    return tuh_msc_test_unit_ready(dev_addr,lun,config_test_unit_ready_complete,0);
+  p_msc->mounted = true;
+  tuh_msc_mount_cb(dev_addr);
+  usbh_driver_set_config_complete(dev_addr, p_msc->itf_num);
+  return true;
+}
+
+static bool config_test_unit_ready_complete(uint8_t dev_addr, tuh_msc_complete_data_t const* cb_data) {""")
+        s=replace(s,'    // TODO limit number of retries',
+                    '    // The adapter bounds selection by the attachment deadline.')
+        s=replace(s,'  TU_ASSERT(csw->status == 0);\n  TU_ASSERT(tuh_msc_test_unit_ready',
+                    """  if (csw->status != 0) return config_next_lun(dev_addr,cbw->lun);
+  const uint8_t *sense=cb_data->scsi_data;
+  // A vacant slot has no capacity. Retry UNIT ATTENTION and temporary
+  // NOT READY under the attachment deadline.
+  const unsigned key=sense[2]&15;
+  if (key!=SCSI_SENSE_UNIT_ATTENTION && !(key==SCSI_SENSE_NOT_READY && sense[12]==4))
+    return config_next_lun(dev_addr,cbw->lun);
+  TU_ASSERT(tuh_msc_test_unit_ready""")
+        s=replace(s,'  TU_ASSERT(csw->status == 0);\n  msch_interface_t* p_msc',
+                    '  if (csw->status != 0) return config_next_lun(dev_addr,cbw->lun);\n  msch_interface_t* p_msc')
+        s=replace(s,"""  // Mark enumeration is complete
+  p_msc->mounted = true;
+  tuh_msc_mount_cb(dev_addr);
+
+  // notify usbh that driver enumeration is complete
+  usbh_driver_set_config_complete(dev_addr, p_msc->itf_num);
+
+  return true;""","""  return config_next_lun(dev_addr,cbw->lun);""")
         s=replace(s,'bool msch_xfer_cb(uint8_t dev_addr,','''extern bool a733_tinyusb_bot_recover(uint8_t daddr);
 /* Called only after the board adapter completes its bounded reset sequence. */
 bool a733_tinyusb_msc_retry(uint8_t daddr) {

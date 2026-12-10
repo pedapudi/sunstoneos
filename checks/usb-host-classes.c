@@ -315,7 +315,7 @@ static int request(struct dev *d)
     }else if(d->kind==HUB&&s[0]==0xa0&&s[1]==0){d->data_len=4;memset(d->data,0,4);}
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
-    }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=0;}
+    }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=has("invalid-lun")?16:has("many-luns")?15:0;}
     else if(d->kind==AUDIO&&s[0]==0xa1&&s[1]>=0x82&&s[1]<=0x84){
         /* Volume minimum -32 dB, maximum 0 dB, resolution 1 dB. */
         const unsigned v=s[1]==0x82?0xe000:s[1]==0x83?0:0x100;
@@ -402,11 +402,13 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             if(e->type==2){assert(length==31);memcpy(d->cbw,buffer,31);d->msc_phase=get32(d->cbw+8)?1:2;complete(slot,dci,e,t,1,0);continue;}
             if(d->msc_phase==1){
                 unsigned op=d->cbw[15];memset(buffer,0,length);
-                if(op==0x25){const uint8_t capacity[]={0,0,0,127,0,0,2,0};memcpy(buffer,capacity,8);}
-                else if(op==0x28)for(unsigned k=0;k<512;++k)buffer[k]=(uint8_t)(k*17+3);
+                if(op==0x25){const uint8_t capacity[]={0,0,0,(uint8_t)(127+d->cbw[13]),0,0,2,0};memcpy(buffer,capacity,8);}
+                else if(op==3){assert(has("many-luns")&&d->cbw[13]==1&&length==18);buffer[0]=0x70;buffer[2]=2;buffer[12]=0x3a;}
+                else if(op==0x28)for(unsigned k=0;k<512;++k)buffer[k]=(uint8_t)(k*17+3+d->cbw[13]);
                 d->msc_phase=2;complete(slot,dci,e,t,1,0);
             }else{
                 assert(length==13);memset(buffer,0,13);put32(buffer,0x53425355);put32(buffer+4,get32(d->cbw+4));
+                if(has("many-luns")&&!d->cbw[15]&&d->cbw[13]==1)buffer[12]=1;
                 d->msc_phase=0;complete(slot,dci,e,t,1,0);
             }
         }else if(e->type==7){
@@ -512,14 +514,15 @@ static void retained(void)
 }
 static void attach_root(void){root->present=1;reg[0x440/4]|=BIT(17);port_event();}
 static void unplug_root(void){root->present=0;root_enabled=0;reg[0x440/4]|=BIT(17);port_event();}
-static void read_sector(void)
+static void read_lun(unsigned lun)
 {
     uint8_t sector[512];memset(sector,0x5a,sizeof(sector));
-    assert(a733_usb2_read_sector(&n,7,m.now+2000000));
+    assert(lun?a733_usb2_read_lun_sector(&n,lun,7,m.now+2000000):a733_usb2_read_sector(&n,7,m.now+2000000));
     for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();
     if(n.failed||a733_usb2_read_result(&n,sector)!=1)FAIL("sector read failed");
-    for(unsigned k=0;k<512;++k)assert(sector[k]==(uint8_t)(k*17+3));
+    for(unsigned k=0;k<512;++k)assert(sector[k]==(uint8_t)(k*17+3+lun));
 }
+static void read_sector(void){read_lun(0);}
 static void hid_reports(struct dev *d,unsigned speed)
 {
     for(unsigned k=0;k<4;++k){
@@ -605,14 +608,28 @@ int main(int argc,char **argv)
                 FAIL("refusal after the wrong slot");
             puts("PASS a hub below the admitted tiers is refused before its child receives a slot; the session is retained");return 0;
         }
-        until_mounted();
         struct dev *leaf=tier->child[3];
+        if(has("invalid-lun")){
+            retained();
+            assert(!leaf->cbw[0]&&!n.msc_mounted);
+            puts("PASS GET MAX LUN above the BOT limit is rejected before SCSI commands");
+            return 0;
+        }
+        until_mounted();
         slot_fields(tier,2,0,0);slot_fields(leaf,0x32,leaf->speed<3?tier->slot:0,leaf->speed<3?3:0);
         if(has("hid-ls")){
             assert(get32(output(leaf->slot))&BIT(25)?tier->protocol==2:tier->protocol==1);
             hid_reports(leaf,2);puts("PASS low-speed keyboard below two hub tiers uses the second hub's TT and returns four reports");return 0;
         }
         read_sector();
+        if(has("many-luns")){
+            assert(a733_usb2_luns(&n)==16);
+            assert(a733_usb2_lun_sectors(&n,0)==128&&a733_usb2_lun_sectors(&n,1)==0);
+            assert(a733_usb2_lun_sectors(&n,15)==143&&a733_usb2_lun_sectors(&n,16)==0);
+            assert(!a733_usb2_read_lun_sector(&n,1,0,m.now+2000000));
+            assert(!a733_usb2_read_lun_sector(&n,16,0,m.now+2000000));
+            read_lun(15);
+        }
         if(has("leaf-unplug")){
             unsigned leaf_slot=leaf->slot;unplug_child(tier,3);
             for(unsigned i=0;i<30000&&(n.mounted||n.core.devices[2].port_ready);++i)assert(poll()>=0);
