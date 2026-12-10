@@ -17,7 +17,7 @@
  * context pages (a 64-byte input context holds 33 contexts and a device
  * context 32: 2112 and 2048 bytes) and, per endpoint, one ring page and one
  * bounce page. The controller pages (DCBAA, command and event rings, ERST,
- * scratchpad array: 16 KiB) and eight scratchpad pages come first, then
+ * scratchpad array) and eight scratchpad pages come first, then
  * records fill the space before the data pool and the rest follow it.
  * SUNSTONE_USB_HOST_ENDPOINTS counts EP0 and is at most 31, the endpoint
  * contexts of an xHCI device context (xHCI 6.2.2); SUNSTONE_USB_HOST_DEVICES is
@@ -28,7 +28,13 @@
 #endif
 #define A733_USB_MEMORY_RETAINED_BYTES 0x300000u
 #define A733_USB_RECORD_BYTES (4096u*(2u+SUNSTONE_USB_HOST_ENDPOINTS*2u))
-#define A733_USB_RECORD_BASE (16384u+8u*4096u)
+/* The USB address field and HCSPARAMS1 port field bound the largest
+ * event segment before the controller's actual limits can be read. */
+#define A733_USB_EVENT_OFFSET (3u*4096u)
+#define A733_USB_EVENT_EXTRA 10u /* Eight isochronous TDs, command completion and ERDP headroom. */
+#define A733_USB_CONTROL_BYTES (A733_USB_EVENT_OFFSET + \
+    (((127u*SUNSTONE_USB_HOST_ENDPOINTS+255u+A733_USB_EVENT_EXTRA)*16u+4095u)&~4095u))
+#define A733_USB_RECORD_BASE (A733_USB_CONTROL_BYTES+8u*4096u)
 #define A733_USB_HEAD_RECORDS ((A733_USB_MEMORY_DATA_OFFSET-A733_USB_RECORD_BASE)/A733_USB_RECORD_BYTES)
 #define A733_USB_TAIL_BASE (A733_USB_MEMORY_DATA_OFFSET+A733_USB_MEMORY_DATA_BYTES)
 /* Records the arena as linked holds beside the retained leases. */

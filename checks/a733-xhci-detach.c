@@ -100,7 +100,7 @@ static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remainin
     *t=(struct a733_xhci_trb){(uint32_t)pointer,(uint32_t)(pointer>>32),(code<<24)|remaining,
         (slot<<24)|(endpoint<<16)|(type<<10)|event_cycle};
     if(irq_model&&x.irq_mode){reg[0x44/4]|=BIT(3);reg[0x1020/4]|=1;}
-    if(++events==A733_XHCI_EVENT_TRBS){events=0;event_cycle^=1;}
+    if(++events==x.event_trbs){events=0;event_cycle^=1;}
 }
 static uint8_t *context(unsigned slot){assert(slot&&slot<=A733_XHCI_DEVICES&&(slots&BIT(slot)));return cpu(get64(x.dcbaa+8*slot));}
 static struct a733_xhci_endpoint *endpoint_number(struct a733_xhci_device *d,unsigned number)

@@ -74,8 +74,8 @@ JPEG leases and rounds to complete 2 MiB chunks:
 
 | Device records, four endpoints each | Parent bytes | Ledger backing |
 | --- | --- | --- |
-| 24 | `0x4fe000` | 8 MiB |
-| 127 | `0x904000` | 14 MiB |
+| 24 | `0x508000` | 10 MiB |
+| 127 | `0x90e000` | 14 MiB |
 
 The boot constructor obtains NC backing below 4 GiB and validates its identity
 translations. It then binds only the payload pages at

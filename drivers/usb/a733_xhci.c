@@ -11,6 +11,9 @@
 #define IOC BIT(5)
 #if SUNSTONE_USB_HOST_GENERIC
 #define ISOCH_BASE A733_XHCI_DATA_OFFSET
+#define EVENT_OFFSET A733_USB_EVENT_OFFSET
+#define ERST_OFFSET 8192u
+#define EVENT_BYTES (A733_XHCI_CONTROL_BYTES-EVENT_OFFSET)
 #define SCRATCH_BASE A733_XHCI_SCRATCH_BASE
 /* Device j's block: input and device context pages, then one ring page and
  * the bounce pages of each endpoint. The first A733_XHCI_HEAD_DEVICES blocks
@@ -27,6 +30,9 @@ static uint32_t bounce_offset(unsigned j,unsigned i)
 {return block_offset(j)+8192+4096*A733_XHCI_ENDPOINTS+4096*A733_XHCI_DMA_BUFFERS*i;}
 #define DEVICE_ENDPOINTS A733_XHCI_ENDPOINTS
 #else
+#define EVENT_OFFSET 8192u
+#define ERST_OFFSET 12288u
+#define EVENT_BYTES 4096u
 #define RING_BASE (16384u+A733_XHCI_DEVICES*8192u)
 #define BOUNCE_BASE (RING_BASE+A733_XHCI_DMA_ENDPOINTS*4096u)
 #define ISOCH_BASE (BOUNCE_BASE+A733_XHCI_DMA_ENDPOINTS*A733_XHCI_DMA_BUFFERS*4096u)
@@ -186,11 +192,22 @@ static int layout(struct a733_xhci *x)
     memset(p,0,A733_XHCI_MEMORY_BYTES);
     x->dcbaa=p;x->dcbaa_pa=base;
     x->commands=(void *)(p+4096);x->command_pa=base+4096;
-    x->events=(void *)(p+8192);x->event_pa=base+8192;
-    x->erst=p+12288;x->erst_pa=base+12288;
-    x->scratch=p+12352;
-    put64(x->erst,x->event_pa);put32(x->erst+8,A733_XHCI_EVENT_TRBS);
-    if(x->scratchpads){put64(x->dcbaa,base+12352);for(unsigned i=0;i<x->scratchpads;++i)put64(x->scratch+8*i,base+SCRATCH_BASE+4096*i);}
+    x->events=(void *)(p+EVENT_OFFSET);x->event_pa=base+EVENT_OFFSET;
+    x->erst=p+ERST_OFFSET;x->erst_pa=base+ERST_OFFSET;
+    x->scratch=x->erst+64;
+    /* One completion per admitted endpoint and one active command. The
+     * isochronous endpoint can complete all its queued TDs and report an
+     * overrun. Root port-change events are latched per port. Leave the entry
+     * at ERDP free (xHCI 1.2 section 4.9.4). */
+    unsigned slots=x->cap_slots<A733_XHCI_DEVICES?x->cap_slots:A733_XHCI_DEVICES;
+    unsigned events=slots*A733_XHCI_ENDPOINTS+x->cap_ports+A733_XHCI_ISOCH_TDS+2;
+    if(events<16)events=16; /* xHCI 1.2 table 6-95. */
+    unsigned bytes=events*sizeof(*x->events);
+    if(events>4096||bytes>EVENT_BYTES||bytes>65536-(x->event_pa&65535)||
+       (bytes<=4096&&bytes>4096-(x->event_pa&4095)))return 0;
+    x->event_trbs=events;
+    put64(x->erst,x->event_pa);put32(x->erst+8,events);
+    if(x->scratchpads){put64(x->dcbaa,x->erst_pa+64);for(unsigned i=0;i<x->scratchpads;++i)put64(x->scratch+8*i,base+SCRATCH_BASE+4096*i);}
     x->command_cycle=x->event_cycle=1;
     /* Fixed pages avoid cached aliases and keep every DMA pointer stable. */
     _Static_assert(SCRATCH_BASE+8*4096<=(SUNSTONE_USB_HOST_GENERIC?A733_XHCI_DATA_OFFSET:A733_XHCI_MEMORY_BYTES),"retained parent extent");
@@ -769,7 +786,7 @@ static int event_step(struct a733_xhci *x)
     const struct a733_xhci_trb event={p->parameter_lo,p->parameter_hi,p->status,control};
     unsigned type=(control>>10)&63;
     /* Release the consumed event before callbacks. No callback may reenter. */
-    if(++x->event_index==A733_XHCI_EVENT_TRBS){x->event_index=0;x->event_cycle^=1;}
+    if(++x->event_index==x->event_trbs){x->event_index=0;x->event_cycle^=1;}
     if(x->irq_mode)++x->irq_events;
     else if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index+8))return -1;
     if(type==32)return transfer_event(x,&event)?1:-1;
@@ -859,11 +876,13 @@ static int capabilities(struct a733_xhci *x)
 {
     uint32_t first,hcs,hcs2,hcc,db,rt;
     if(!rd(x,0,&first)||!rd(x,4,&hcs)||!rd(x,8,&hcs2)||!rd(x,16,&hcc)||!rd(x,20,&db)||!rd(x,24,&rt))return 0;
-    unsigned version=first>>16,cap=first&255;
+    unsigned version=first>>16,cap=first&255,ports=hcs>>24;
+    unsigned port_register_end=cap+0x400+16*ports;
     if(version<0x100||version>0x120||cap<0x20||(cap&3)||cap>0x100||!(hcs&255)||!((hcs>>8)&0x7ff)||
-       !(hcs>>24)||(hcs>>24)>32||db&3||rt&31||db<0x1000||db>=MAX_OFFSET-1024||rt<0x1000||rt>=MAX_OFFSET-64||
+       !ports||db&3||rt&31||db<0x1000||db<port_register_end||db>=MAX_OFFSET-1024||
+       rt<0x1000||rt<port_register_end||rt>=MAX_OFFSET-64||
        !(db+4*((hcs&255)+1)<=rt||rt+64<=db))return 0;
-    x->cap_slots=hcs&255;x->cap_ports=hcs>>24;x->scratchpads=((hcs2>>16)&0x3e0)|((hcs2>>27)&31);
+    x->cap_slots=hcs&255;x->cap_ports=ports;x->scratchpads=((hcs2>>16)&0x3e0)|((hcs2>>27)&31);
     if(x->scratchpads>8||(!(hcc&1)&&x->extent.physical+x->extent.bytes>DMA_ADDRESS_32BIT_LIMIT))return 0;
     x->context_bytes=hcc&4?64:32;x->operational=cap;x->doorbell=db;x->runtime=rt;x->port_power_control=!!(hcc&8);
     if(!rd(x,12,&hcs2))return 0;x->root_u1=hcs2&255;x->root_u2=hcs2>>16;
@@ -1674,9 +1693,9 @@ int a733_xhci_interrupt_finish(struct a733_xhci *x)
     if(!rd(x,x->operational+4,&status)||(status&(1|BIT(2)|BIT(11)|BIT(12)))||!barrier(x)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
     int ready=(x->events[x->event_index].control&1)==x->event_cycle;
     if(ready){
-        /* Publish progress before the fixed32-entry ring can fill. The final
+        /* Publish progress before the event ring can fill. The final
          * advancement is combined with EHB release, never duplicated. */
-        if(x->irq_events>=A733_XHCI_EVENT_TRBS/2){
+        if(x->irq_events>=x->event_trbs/2){
             if(!wr64(x,x->runtime+0x38,x->event_pa+16*x->event_index)){if(!x->fault_line)x->fault_line=__LINE__;goto failed;}
             x->irq_events=0;
         }

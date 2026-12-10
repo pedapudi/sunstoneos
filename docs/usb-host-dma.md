@@ -15,7 +15,7 @@ The lease is sized from the device count in
 [a733_usb_memory.h](../include/a733_usb_memory.h). A record takes
 `4 KiB * (2 + 2 * endpoints)`: two context pages, and one ring page and one
 copy-buffer page per endpoint, EP0 included (40 KiB at the default four
-endpoints). The controller pages (16 KiB) and eight scratch pages come first,
+endpoints). The controller pages and eight scratch pages come first,
 then the records that fit before the 4 MiB shared data pool, then the rest
 after it. `A733_USB_MEMORY_PARENT_FOR(n)` gives the lease for `n` records and
 `A733_USB_MEMORY_ARENA_FOR(n)` the backing allocation: the lease plus
@@ -24,9 +24,9 @@ The OS build setting `SUNSTONE_USB_HOST_DEVICES` sets 1 to 127 records, defaulti
 initialization also checks its actual MaxSlots. Shared OS and TinyUSB objects
 use the same value (`cmake/usb-host-devices.cmake`).
 `SUNSTONE_USB_HOST_ENDPOINTS` sets 2 to 31 endpoint contexts per device,
-defaulting to four. At 24 devices the parent is `0x4fe000` bytes and the ledger
-backing is 8 MiB. At 127 devices the parent is `0x904000` bytes (5 records before
-the shared pool, 122 after it) and the backing is 14 MiB. Placement is a ledger
+defaulting to four. At 24 devices the parent is `0x508000` bytes and the ledger
+backing is 10 MiB. At 127 devices the parent is `0x90e000` bytes (four records before
+the shared pool, 123 after it) and the backing is 14 MiB. Placement is a ledger
 result below 4 GiB; OS images reserve no fixed linked USB arena.
 CPU-only HID parser state uses cached ledger memory sized by the same count.
 `checks/a733-xhci-dma.py --devices 127` checks controller geometry;
@@ -34,6 +34,14 @@ CPU-only HID parser state uses cached ledger memory sized by the same count.
 allocation, mapping and refusal paths. Every page retains its admitted address
 for the lease's lifetime. The parent stays
 DEVICE-owned during operation and is never returned to the allocator.
+
+The controller programs the event segment from the maximum outstanding
+endpoint requests admitted by the reported slot count and the image, the
+queued isochronous descriptors, one active command and a latched change per
+reported root port. The segment reserves a free dequeue entry and room for
+an isochronous overrun. The [xHCI 1.2 specification, sections 4.9.4,
+4.19.2 and table 6-95](https://www.intel.ie/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=515)
+defines the dequeue, event and segment-size rules.
 
 ## Bulk and interrupt transfers retain completed pages
 

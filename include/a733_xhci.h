@@ -9,7 +9,6 @@
 #endif
 #define A733_XHCI_TRANSFER_BYTES 4096u
 #define A733_XHCI_RING_TRBS 16u
-#define A733_XHCI_EVENT_TRBS 32u
 /* Hub tiers below the root port: USB 2.0 section 4.1.1 allows five hubs in
  * series, and the xHCI route string (section 6.2.2) holds five port nibbles. */
 #define A733_XHCI_HUB_TIERS 5u
@@ -28,7 +27,7 @@
 #define A733_XHCI_PAGE 4096u
 #define A733_XHCI_CONTEXT_PAGES 2u
 #define A733_XHCI_DEVICE_BYTES A733_USB_RECORD_BYTES
-#define A733_XHCI_CONTROL_BYTES 16384u /* DCBAA, command ring, event ring, ERST and scratchpad array. */
+#define A733_XHCI_CONTROL_BYTES A733_USB_CONTROL_BYTES
 #define A733_XHCI_SCRATCH_PAGES 8u
 #define A733_XHCI_SCRATCH_BASE A733_XHCI_CONTROL_BYTES
 #define A733_XHCI_DEVICE_BASE A733_USB_RECORD_BASE
@@ -154,6 +153,7 @@ struct a733_xhci {
     uint32_t last_portsc; /* The root port's last PORTSC read, for the same report. */
     uint64_t reset_started;
     unsigned context_bytes,scratchpads,cap_slots,cap_ports,usb2_port,ext_cursor,ext_steps,speed;
+    unsigned event_trbs;
     unsigned command_index,command_cycle,event_index,event_cycle,command_kind,command_device,default_device;
     unsigned port_reset,connected,extra_endpoint_owner,require_ss,usb3_port,usb3_slot_type,usb3_seen;
     unsigned root_u1,root_u2,usb2_companion_port,companion_root;

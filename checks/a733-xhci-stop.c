@@ -75,7 +75,7 @@ static int stop_step(uint64_t deadline)
     now+=100;reset_step();
     if(!is("command-timeout"))command_step();
     if(is("wrong-completion")&&x.command_kind&&last_command==x.command_pointer){
-        unsigned i=events?events-1:A733_XHCI_EVENT_TRBS-1;
+        unsigned i=events?events-1:x.event_trbs-1;
         x.events[i].parameter_lo^=16; /* Wrong command TRB identity. */
     }
     if(a733_xhci_stop_draining(&x)&&!x.irq_service&&(reg[0x1020/4]&1))

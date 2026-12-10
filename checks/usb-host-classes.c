@@ -173,15 +173,15 @@ static unsigned iso_miss_kind,iso_silent,iso_tds_missed;
 /* Overrun at the next interval: after the refill, without a TRB pointer, or
  * with the Event Ring Full code 21 in place of Ring Overrun 15. */
 static unsigned iso_late_overrun,iso_overrun_no_trb,iso_overrun_code=15;
-static uint8_t *event_ring(void){return cpu(get64(cpu(get64(&reg[0x1030/4]),16)),16*A733_XHCI_EVENT_TRBS);}
+static uint8_t *event_ring(void){return cpu(get64(cpu(get64(&reg[0x1030/4]),16)),16*n.core.event_trbs);}
 static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remaining,unsigned dci,unsigned slot)
 {
     uint64_t erdp=get64(&reg[0x1038/4])&~UINT64_C(15),base=get64(cpu(get64(&reg[0x1030/4]),16));
     unsigned consumed=(unsigned)((erdp-base)/16);
-    if((event_index+1)%A733_XHCI_EVENT_TRBS==consumed)FAIL("event ring full");
+    if((event_index+1)%n.core.event_trbs==consumed)FAIL("event ring full");
     uint8_t *t=event_ring()+16*event_index;
     put64(t,pointer);put32(t+8,(code<<24)|remaining);put32(t+12,(slot<<24)|(dci<<16)|(type<<10)|event_cycle);
-    if(++event_index==A733_XHCI_EVENT_TRBS){event_index=0;event_cycle^=1;}
+    if(++event_index==n.core.event_trbs){event_index=0;event_cycle^=1;}
     ++events_made;
 }
 /* The core reads PORTSC on every poll; before Run/Stop the event ring is not yet published. */

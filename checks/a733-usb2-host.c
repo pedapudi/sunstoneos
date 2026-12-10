@@ -185,7 +185,7 @@ static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remainin
     struct a733_xhci_trb *t=&n.core.events[events];assert((t->control&1)!=event_cycle);
     *t=(struct a733_xhci_trb){(uint32_t)pointer,(uint32_t)(pointer>>32),(code<<24)|remaining,
         (slot<<24)|(endpoint<<16)|(type<<10)|event_cycle};
-    if(++events==A733_XHCI_EVENT_TRBS){events=0;event_cycle^=1;}
+    if(++events==n.core.event_trbs){events=0;event_cycle^=1;}
     signal_irq();
 }
 static void control_data(uint8_t *p,unsigned count)
@@ -1174,9 +1174,13 @@ int main(int argc,char **argv)
         puts("PASS hub removal of an enabled port/second leaf/overcurrent/stall retains both slots and refuses copied output");return 0;
     }
     if(burst){
-        for(unsigned i=0;i<20;++i)event(34,UINT64_C(1)<<24,1,0,0,0);
-        unsigned old=irq_advances;for(unsigned i=0;i<24;++i)assert(poll()>=0);
-        assert(irq_advances>=old+2&&!n.core.irq_service);
+        unsigned backlog=n.core.event_trbs-1;
+        for(unsigned i=0;i<backlog;++i)event(34,UINT64_C(1)<<24,1,0,0,0);
+        unsigned old=irq_advances;
+        uint64_t ready=m.now>imod_at?m.now:imod_at;
+        uint64_t limit=ready+100u*(backlog+2);
+        while(m.now<limit&&(n.core.event_index!=events||n.core.irq_service))assert(poll()>=0);
+        assert(irq_advances>=old+2&&!n.core.irq_service&&n.core.event_index==events);
     }
     if(gate){
         event(34,UINT64_C(1)<<24,1,0,0,0);unsigned at=n.core.event_index;
@@ -1185,7 +1189,10 @@ int main(int argc,char **argv)
     }
     if(overflow){
         assert(a733_usb2_read_sector(&n,7,m.now+500000));hold_bulk=1;
-        event(37,0,21,0,0,0);assert(poll()<0&&n.failed&&n.core.failed);
+        event(37,0,21,0,0,0);
+        uint64_t limit=(m.now>imod_at?m.now:imod_at)+200;
+        while(!n.failed&&m.now<limit)(void)poll();
+        assert(n.failed&&n.core.failed);
         assert(a733_usb2_read_result(&n,result)<0);
         for(unsigned i=0;i<512;++i)assert(result[i]==0x5a);
         puts("PASS IRQ event-ring full retains DMA before class completion/caller copy");return 0;
