@@ -329,8 +329,10 @@ static int consume_now(void *context, uint64_t *out)
 static void consume_deadline(void)
 {
     /* Verify monotonic clock, deadline, counter failure and reentry guard on
-     * the single poll path. */
-    for (unsigned mode = 0; mode < 4; ++mode) {
+     * the single poll path. Mode 4 passes a caller's reading older than the
+     * host's last one, as the session does after its lease renewal reads the
+     * clock: that is no regression and must not fault. */
+    for (unsigned mode = 0; mode < 5; ++mode) {
         begin(AIC8800_PAD_KEEP); setup(); drop_setup_confirmation = 1; identity(2000);
         for (unsigned i = 0; i < 300 && !transmissions; ++i) step();
         assert(transmissions == 1 && transport.state == AIC8800_TRANSPORT_IDENTITY);
@@ -339,10 +341,11 @@ static void consume_deadline(void)
         host.config.ops.now = consume_now;
         if (mode == 1) m.now = transport.deadline;
         if (mode == 2) m.now = host.last_now - 1;
-        if (mode == 0) ++m.now;
-        aic8800_transport_poll(&transport);
-        assert(!transport.entered && consume_observations >= 1u);
-        if (mode == 0) {
+        if (mode == 0 || mode == 4) ++m.now;
+        if (mode == 4) aic8800_transport_poll_at(&transport, host.last_now - 1);
+        else aic8800_transport_poll(&transport);
+        assert(!transport.entered && (mode == 4 || consume_observations >= 1u));
+        if (mode == 0 || mode == 4) {
             assert(transport.state == AIC8800_TRANSPORT_IDENTITY);
         } else {
             assert(m.command_count == commands);

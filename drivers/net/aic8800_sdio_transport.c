@@ -1184,6 +1184,9 @@ static void poll_step(struct aic8800_sdio_transport *t, uint64_t now, int read_c
     size_t cursor = t->cursor;
     uint64_t host_progress = t->card->host->progress;
     unsigned timer_fired = 0; int did_cmd53 = 0;
+    /* A caller's reading taken before another call read the clock (the session's lease renewal, say) is older than
+     * the host's last reading but is no clock regression: the later reading stands. */
+    if (!read_clock && now < t->card->host->last_now) now = t->card->host->last_now;
     if (!(read_clock ? observe(t, &now) : observe_at(t, now))) goto out;
 #ifdef SUNSTONE_AIC8800_RSN
     if(t->card->host->events)timer_fired=(unsigned)event_timers(t,now);

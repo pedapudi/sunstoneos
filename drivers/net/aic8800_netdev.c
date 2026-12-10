@@ -230,7 +230,11 @@ static int rx_frame(void *ctx,const struct aic8800_data_frame *f,int follow,int 
     if(n->parked){++n->rx_dropped;return 1;}
 #ifdef SUNSTONE_RADIO_CEILING
     /* The receive measurement counts and takes the peer's datagrams; the network task never sees them. */
-    if(aic8800_ceiling_received(n->ceiling,f->ethernet,f->bytes,f->sequence,f->tid,f->amsdu))return 1;
+    /* An MPDU's last subframe still closes the reordering the first one opened. */
+    if(aic8800_ceiling_received(n->ceiling,f->ethernet,f->bytes,f->sequence,f->tid,f->amsdu)){
+        if(last)reorder_end(&n->reorder,n->now);
+        return 1;
+    }
 #endif
     A733_PROFILE_BEGIN(drained);
     aic8800_address_observe(&n->address_trace,0,f->ethernet,f->bytes,n->transport->card->host->last_now);

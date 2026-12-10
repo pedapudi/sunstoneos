@@ -35,7 +35,12 @@ static enum a733_radio_session_result fail_at(struct a733_radio_session *s,unsig
     if(line&&!s->fail_line){s->fail_line=line;s->fail_stage=s->stage|(s->fail_detail<<9);}
     s->fault=1;
     sunxi_sdio_stop(&s->platform->host,SUNXI_SDIO_CARD_ERROR);
-    if(!s->stop_requested&&s->transport.initialized)aic8800_transport_fault(&s->transport);
+    /* At runtime the receive loop stops as a message fault; before it, a poll finds the stopped host and records the
+     * host error, so a failed bootstrap names its own cause. */
+    if(!s->stop_requested&&s->transport.initialized){
+        if(!s->dispatcher.initialized)aic8800_transport_poll(&s->transport);
+        else if(s->transport.state==AIC8800_TRANSPORT_RUNTIME)aic8800_transport_fault(&s->transport);
+    }
     (void)a733_radio_platform_retain(s->platform);
     s->netdev.failed=1;
     return A733_SESSION_RETAINED;
