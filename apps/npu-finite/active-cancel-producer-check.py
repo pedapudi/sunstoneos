@@ -91,18 +91,31 @@ class Model:
             self.field(ids,'a733_observe_identity',name,value)
         start,end=self.image.address('__device_pool_start'),self.image.address('__device_pool_end')
         assert end-start==2097152
-        assert self.call('device_memory_pool_init',self.pool,start,start,end-start)==1
+        if 'allocation_capacity' in self.L['device_memory_pool']:
+            records=self.image.address('__device_pool_records_start')
+            record_end=self.image.address('__device_pool_records_end')
+            count=(end-start)//4096
+            assert record_end-records==count*self.image.layout_sizes['device_memory_allocation']
+            assert self.call('device_memory_pool_init_typed',self.pool,start,start,end-start,0,0,records,count)==1
+        else:
+            assert self.call('device_memory_pool_init',self.pool,start,start,end-start)==1
         model=self.image.address('a733_npu_application_model');size=self.get(self.image.address('a733_npu_application_model_bytes'))
         assert self.call('a733_npu_reserved_prepare',self.reserved,31,model,size,0x03600000,
             self.image.address('fatal',unit='apps/npu-convolution/native.c'),0)==self.c
         R=self.L['a733_npu_reserved']
-        for name,kind,width in (('lease','device_memory_lease',32),('extent','device_memory_extent',24)):
-            self.u.mem_write(self.app+self.A[name],bytes(self.u.mem_read(self.reserved+R[name],width)))
+        for name,kind in (('lease','device_memory_lease'),('extent','device_memory_extent')):
+            data=self.u.mem_read(self.reserved+R[name],self.image.layout_sizes[kind])
+            self.u.mem_write(self.app+self.A[name],bytes(data))
         self.put(self.app+self.A['pool'],self.pool)
-        self.u.mem_write(self.app+self.A['backing'],bytes(self.u.mem_read(self.pool+self.L['device_memory_pool']['backing'],24)))
+        backing=self.pool+self.L['device_memory_pool']['backing']
+        self.u.mem_write(self.app+self.A['backing'],bytes(self.u.mem_read(backing,self.image.layout_sizes['device_memory_extent'])))
         lease=self.reserved+R['lease'];slot=self.get(lease+self.L['device_memory_lease']['slot'],4)
-        allocation=self.pool+self.L['device_memory_pool']['allocations']+slot*32
-        self.u.mem_write(self.app+self.A['allocation'],bytes(self.u.mem_read(allocation,32)))
+        records=self.pool+self.L['device_memory_pool']['allocations']
+        if 'allocation_capacity' in self.L['device_memory_pool']:
+            records=self.get(records)
+        record_bytes=self.image.layout_sizes['device_memory_allocation']
+        allocation=records+slot*record_bytes
+        self.u.mem_write(self.app+self.A['allocation'],bytes(self.u.mem_read(allocation,record_bytes)))
         self.put(self.app+self.A['used'],1,4)
         for name,handle in self.handles.items():
             if name in ('client','bootstrap','pmic'):self.put(self.app+self.A[name+'_task' if name!='client' else name],handle)
@@ -188,7 +201,9 @@ class Model:
             if device!=0xe010a000:
                 self.pending_event=self.time+2400
                 if device==0xe0004000:
-                    output=self.get(self.c+self.L['npu_convolution']['buffers']+4*32)
+                    buffer_size=self.image.layout_sizes['a733_npu_buffer']
+                    buffer=self.c+self.L['npu_convolution']['buffers']+4*buffer_size
+                    output=self.get(buffer+self.L['a733_npu_buffer']['cpu'])
                     reference=self.image.address('a733_npu_application_reference')
                     size=self.get(self.image.address('a733_npu_application_reference_bytes'))
                     raw=bytearray(self.u.mem_read(reference,size))
@@ -341,7 +356,7 @@ def main():
     parser.add_argument('--case',action='append',choices=('nominal','wrong-output','fetch-outside','ack-timeout','checkpoint-pll','omit-dsb'))
     args=parser.parse_args();args.evidence.mkdir(parents=True,exist_ok=False)
     image=harness.Image(args.native/'image.elf',layout_names=());image.path=args.native/'image.elf'
-    chosen={}
+    chosen={};image.layout_sizes={}
     with image.path.open('rb') as stream:
         for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
             unit=cu.get_top_DIE().attributes['DW_AT_name'].value.decode()
@@ -352,7 +367,9 @@ def main():
                 if priority<chosen.get(name,0):continue
                 fields={d.attributes['DW_AT_name'].value.decode():d.attributes['DW_AT_data_member_location'].value for d in die.iter_children()
                     if d.tag=='DW_TAG_member' and 'DW_AT_name' in d.attributes and 'DW_AT_data_member_location' in d.attributes}
-                if fields:image.layouts[name]=fields;chosen[name]=priority
+                if fields:
+                    image.layouts[name]=fields;chosen[name]=priority
+                    image.layout_sizes[name]=die.attributes['DW_AT_byte_size'].value
     host=module('active_cancel_producer_host',ROOT/'apps/npu-finite/host.py');geometry=host.image_profile(image.path.read_bytes(),{})[4]
     results=[]
     for name in args.case or ('nominal','wrong-output','fetch-outside','ack-timeout','checkpoint-pll','omit-dsb'):
