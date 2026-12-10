@@ -190,8 +190,9 @@ struct board_radio {
     struct a733_radio_phases phases;
     uint8_t has_phases;
     /* The data path's event timeline (radio_timeline.h): started at the owner's first wait online, logged by the
-     * transport, the network and the owner, and carried in the record. */
-    struct radio_timeline timeline;
+     * transport, the network and the owner, and carried in the record. Its storage, about 400 KiB, belongs to the
+     * image that publishes the record (apps/os/radio_scan.c board_radio_timeline); NULL in every other image. */
+    struct radio_timeline *timeline;
     /* Why event_work last answered work or a matured deadline, for the timeline's wake events: 0 it did not, 1 a
      * software event, 2 the caller's limit, 3 the station sample due, 4 the certificate refused with the deadline
      * passed (platform waits), 5 the transport has work, 6 a deadline passed, 7 the certificate at the observation
