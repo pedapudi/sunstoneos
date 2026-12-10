@@ -3,8 +3,10 @@
 #define exercise exercise_replay
 #define xTaskGetSchedulerState replay_scheduler_state
 #define pvr_ccb_submit_noreply model_submit
+#define pvr_gpu_service_notify_clients replay_notify_clients
 #include "gpu-render-objects.c"
 #undef pvr_ccb_submit_noreply
+#undef pvr_gpu_service_notify_clients
 #undef xTaskGetSchedulerState
 #undef exercise
 #include "a733_gpu_vulkan.h"
@@ -21,8 +23,9 @@ static const struct streams *input;
 static TaskHandle_t current_task;
 static uint64_t ticket_seq;
 static int ticket_pending;
-static uint32_t pair_count, frame_context[4], frame_hwrt[4];
-static uint64_t geom_word[4];
+enum { FRAME_COUNT = 7 };
+static uint32_t pair_count, frame_context[FRAME_COUNT], frame_hwrt[FRAME_COUNT];
+static uint64_t geom_word[FRAME_COUNT], notifications;
 static unsigned hold_second_tail, interrupt_at_admission;
 
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
@@ -71,12 +74,19 @@ int pvr_gpu_service_collect(struct pvr_gpu_service *s, uint64_t ticket, struct p
     *r = (struct pvr_gpu_service_reply){.result = PVR_GPU_SERVICE_OK};
     return 1;
 }
-uint64_t pvr_gpu_service_event_sequence(struct pvr_gpu_service *s) { return s->last_now; }
+void pvr_gpu_service_notify_clients(struct pvr_gpu_service *s) { if (s == &service) ++notifications; }
+uint64_t pvr_gpu_service_event_sequence(struct pvr_gpu_service *s) { (void)s; return notifications; }
 int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t seq, uint64_t deadline)
 {
-    if (s != &service || seq > s->last_now || s->last_now >= deadline) return SUNSTONE_DEADLINE_EXPIRED;
-    if (!a733_gpu_render_active(&renderer)) { s->last_now = deadline; return SUNSTONE_DEADLINE_EXPIRED; }
-    return a733_gpu_render_poll(&renderer) < 0 ? SUNSTONE_DEADLINE_ERROR : SUNSTONE_DEADLINE_NOTIFIED;
+    if (s != &service || seq > notifications || s->last_now >= deadline) return SUNSTONE_DEADLINE_EXPIRED;
+    do {
+        if (!a733_gpu_render_active(&renderer)) { s->last_now = deadline; return SUNSTONE_DEADLINE_EXPIRED; }
+        if (a733_gpu_render_poll(&renderer) < 0) return SUNSTONE_DEADLINE_ERROR;
+        if (s->last_now >= deadline) return SUNSTONE_DEADLINE_EXPIRED;
+        /* A CPU blocked in the stage wait resumes when the worker notifies
+         * its owner. The simulated worker can perform several steps first. */
+    } while (seq == notifications);
+    return SUNSTONE_DEADLINE_NOTIFIED;
 }
 
 enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q, const void *cmd, uint64_t now, uint64_t deadline)
@@ -84,7 +94,7 @@ enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q, const void *cmd, u
     const unsigned char *kick = cmd;
     if (pvr_get32(kick) == (PVR_CCB_MAGIC | 117)) {
         const unsigned char *ctx = lookup(pvr_get32(kick + 8));
-        CHECK_FW(ctx && pair_count < 4);
+        CHECK_FW(ctx && pair_count < FRAME_COUNT);
         const unsigned char *ctrl = lookup(pvr_get32(ctx)), *ring = lookup(pvr_get32(ctx + 4));
         CHECK_FW(ctrl && ring);
         uint32_t pos = pvr_get32(ctrl + 4), end = pvr_get32(kick + 12), mask = pvr_get32(kick + 16);
@@ -287,8 +297,59 @@ unsigned exercise(const struct streams *raw)
     fourth.render.data_index = 1;
     CHECK(call(fourth) == SS_GPU_VK_OK && a733_gpu_render_poll(&renderer) == 1);
     CHECK(pair_count == 4 && frame_hwrt[3] == frame_hwrt[2] && a733_gpu_render_completed(&renderer) == 4);
+    /* G signals A, its final fragment waits for B. The owner waits for a
+     * timeline JOIN of A before submitting the independent queue's render
+     * that waits for A and signals B. All firmware waits are binary. */
+    uint64_t geometry_done, release_fragment, fragment_done;
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (geometry_done = reply.id));
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (release_fragment = reply.id));
+    CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (fragment_done = reply.id));
+    const struct ss_gpu_vk_point geometry_point = {geometry_done,0}, phase_point = {timeline,base+2};
+    CHECK(call((struct ss_gpu_vk_request){.op=SS_GPU_VK_SYNC_JOIN,.space=space_id,.id=timeline,
+               .sync={.value=phase_point.value,.points=&geometry_point,.count=1}}) == SS_GPU_VK_OK);
+    /* No persistent object pins this alias. The opaque streams may still
+     * address it while any stage of this submission is outstanding. */
+    struct ss_gpu_vk_request shader_alias = maps[0];
+    shader_alias.op = SS_GPU_VK_MAP;
+    shader_alias.map.va += 5*UMEM_CHUNK;
+    shader_alias.map.bytes = PAGE;
+    CHECK(call(shader_alias) == SS_GPU_VK_OK && umem_device_maps(&ledger, bo) == 2);
+    shader_alias.op = SS_GPU_VK_UNMAP;
+    struct ss_gpu_vk_request split = render(targets[0], &producer);
+    split.render.geom_signal = geometry_done;
+    split.render.frag_wait = release_fragment;
+    split.render.frag_signal = fragment_done;
+    CHECK(call(split) == SS_GPU_VK_OK);
+    const struct ss_gpu_vk_request geometry_wait = {.op=SS_GPU_VK_SYNC_WAIT,.space=space_id,
+                                                    .sync={.points=&phase_point,.count=1}};
+    CHECK(ss_gpu_vk_wait(&geometry_wait, (service.last_now+200)*1000) == SS_GPU_VK_OK);
+    CHECK(pair_count == 5 && frame_context[4] == targets[0] && !pending_count);
+    CHECK(value(geometry_done,1) && value(release_fragment,0) && value(fragment_done,0));
+    CHECK(a733_gpu_render_completed(&renderer) == 4);
+    CHECK(call(shader_alias) == SS_GPU_VK_REFUSED && umem_device_maps(&ledger, bo) == 2);
+    struct ss_gpu_vk_request unblock = render(targets[1], &producer);
+    unblock.render.data_index = 1;
+    unblock.render.geom_wait = geometry_done;
+    unblock.render.frag_signal = release_fragment;
+    CHECK(call(unblock) == SS_GPU_VK_OK);
+    const struct ss_gpu_vk_point finished = {fragment_done,0};
+    const struct ss_gpu_vk_request final_wait = {.op=SS_GPU_VK_SYNC_WAIT,.space=space_id,
+                                                  .sync={.points=&finished,.count=1}};
+    CHECK(ss_gpu_vk_wait(&final_wait, (service.last_now+200)*1000) == SS_GPU_VK_OK);
+    CHECK(pair_count == 6 && frame_context[5] == targets[1] && !pending_count && !fail_line);
+    CHECK(a733_gpu_render_completed(&renderer) == 6 && value(release_fragment,1));
+    CHECK(call(shader_alias) == SS_GPU_VK_OK && umem_device_maps(&ledger, bo) == 1);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, geometry_done) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, release_fragment) == SS_GPU_VK_OK);
+    CHECK(operation(SS_GPU_VK_SYNC_DROP, fragment_done) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_TARGET_DROP, targets[0]) == SS_GPU_VK_OK);
     CHECK(call(third) == SS_GPU_VK_REFUSED);
+    CHECK(event(105, targets[0], 0)); /* consume a late renderer reset without handing it to compute */
+    CHECK(!event(105, 1, 0)); /* context 1 still belongs to the compute queue */
+    struct ss_gpu_vk_request last = render(targets[1], &producer);
+    CHECK(call(last) == SS_GPU_VK_OK && a733_gpu_render_poll(&renderer) == 1);
+    CHECK(pair_count == FRAME_COUNT && frame_context[6] == targets[1]);
+    CHECK(a733_gpu_render_completed(&renderer) == FRAME_COUNT && !fail_line);
     CHECK(operation(SS_GPU_VK_TARGET_DROP, targets[1]) == SS_GPU_VK_OK);
     for (unsigned i = 0; i < 2; ++i) CHECK(operation(SS_GPU_VK_LIST_DROP, local_lists[i]) == SS_GPU_VK_OK);
     CHECK(operation(SS_GPU_VK_LIST_DROP, t->lists[1]) == SS_GPU_VK_OK);
