@@ -6,13 +6,15 @@
  */
 #include "pvr_replay.h"
 #include "pvr_internal.h"
+#include "pvr_job_stream.h"
 #include <string.h>
 
 #define VA_LIMIT (UINT64_C(1) << 40)
 static uint64_t page_round(uint64_t n) { return (n + PVR_REPLAY_PAGE - 1) & ~(uint64_t)(PVR_REPLAY_PAGE - 1); }
 struct pvr_replay_buffer pvr_replay_buffer_at(const void *package, uint32_t i)
 {
-    const unsigned char *r = (const unsigned char *)package + PVR_REPLAY_HEADER_BYTES + i * PVR_REPLAY_RECORD_BYTES;
+    const unsigned char *p = package;
+    const unsigned char *r = p + pvr_get32(p + 12) + (size_t)i * PVR_REPLAY_RECORD_BYTES;
     return (struct pvr_replay_buffer){pvr_get64(r), pvr_get64(r + 8), pvr_get64(r + 16), pvr_get32(r + 24)};
 }
 /* The span [address, address + bytes) lies inside one buffer. */
@@ -32,18 +34,33 @@ static int free_list_valid(const void *package, uint32_t count, const struct pvr
         !((f->initial | f->maximum | f->grow) & 3) && (f->initial < f->maximum ? f->grow != 0 : f->grow == 0) &&
         !(f->address & 15) && inside(package, count, f->address, 4 * (uint64_t)f->maximum);
 }
+/* The geometry and both fragment jobs name the same target. For a BXM
+ * stream without extensions, the first stream word is its full length. */
+static int read_job(enum pvr_job_kind kind, int partial, const unsigned char **next, const unsigned char *end,
+                    void *command, size_t capacity)
+{
+    const unsigned char *p = *next;
+    if ((size_t)(end - p) < 12) return 0;
+    const uint32_t flags = pvr_get32(p), bytes = pvr_get32(p + 4);
+    if (bytes > (size_t)(end - p - 4) || !!(flags & PVR_JOB_PARTIAL_RENDER) != partial ||
+        !pvr_job_stream_decode(kind, flags, p + 4, bytes, command, capacity)) return 0;
+    *next = p + 4 + bytes;
+    return 1;
+}
 int pvr_replay_parse(const void *package, uint64_t bytes, struct pvr_replay_package *out)
 {
     const unsigned char *p = package;
-    if (!p || !out || bytes < PVR_REPLAY_HEADER_BYTES || memcmp(p, "SSVKRP01", 8) ||
-        pvr_get32(p + 8) != 1 || pvr_get32(p + 12) != PVR_REPLAY_HEADER_BYTES) return 0;
+    if (!p || !out || bytes < PVR_REPLAY_HEADER_BYTES || memcmp(p, "SSVKRP01", 8)) return 0;
+    const uint32_t version = pvr_get32(p + 8), header = pvr_get32(p + 12);
+    if ((version != 1 && version != 2) || (version == 1 && header != 1488) ||
+        header < PVR_REPLAY_HEADER_BYTES || header > bytes) return 0;
     struct pvr_replay_package r = {0};
     r.buffers = pvr_get32(p + 16); r.image_buffer = pvr_get32(p + 20); r.image_offset = pvr_get32(p + 24);
     r.row_pitch = pvr_get32(p + 28); r.width = pvr_get32(p + 32); r.height = pvr_get32(p + 36);
-    if (!r.buffers || r.buffers > (bytes - PVR_REPLAY_HEADER_BYTES) / PVR_REPLAY_RECORD_BYTES) return 0;
-    uint64_t at = page_round(PVR_REPLAY_HEADER_BYTES + (uint64_t)r.buffers * PVR_REPLAY_RECORD_BYTES), last = 0;
+    if (!r.buffers || r.buffers > (bytes - header) / PVR_REPLAY_RECORD_BYTES) return 0;
+    uint64_t at = page_round(header + (uint64_t)r.buffers * PVR_REPLAY_RECORD_BYTES), last = 0;
     for (uint32_t i = 0; i < r.buffers; ++i) {
-        const unsigned char *q = p + PVR_REPLAY_HEADER_BYTES + i * PVR_REPLAY_RECORD_BYTES;
+        const unsigned char *q = p + header + (size_t)i * PVR_REPLAY_RECORD_BYTES;
         struct pvr_replay_buffer b = pvr_replay_buffer_at(p, i);
         /* Contents follow one another on whole pages; GPU addresses rise. */
         if (b.offset != at || !b.bytes || b.bytes > bytes || b.offset > bytes - b.bytes ||
@@ -64,9 +81,16 @@ int pvr_replay_parse(const void *package, uint64_t bytes, struct pvr_replay_pack
         if (!free_list_valid(p, r.buffers, lists[i])) return 0;
     }
     memcpy(r.hwrt, p + 280, sizeof(r.hwrt));
-    memcpy(r.geometry, p + 416, sizeof(r.geometry));
-    memcpy(r.partial_render, p + 528, sizeof(r.partial_render));
-    memcpy(r.fragment, p + 1008, sizeof(r.fragment));
+    if (version == 1) {
+        memcpy(r.geometry, p + 416, sizeof(r.geometry));
+        memcpy(r.partial_render, p + 528, sizeof(r.partial_render));
+        memcpy(r.fragment, p + 1008, sizeof(r.fragment));
+    } else {
+        const unsigned char *job = p + PVR_REPLAY_HEADER_BYTES, *end = p + header;
+        if (!read_job(PVR_JOB_GEOMETRY, 0, &job, end, r.geometry, sizeof(r.geometry)) ||
+            !read_job(PVR_JOB_FRAGMENT, 1, &job, end, r.partial_render, sizeof(r.partial_render)) ||
+            !read_job(PVR_JOB_FRAGMENT, 0, &job, end, r.fragment, sizeof(r.fragment)) || job != end) return 0;
+    }
     /* The two lists of one dataset never overlap (free lists are distinct
      * objects in drm/imagination). */
     if (r.global.address < r.local.address + 4 * (uint64_t)r.local.maximum &&

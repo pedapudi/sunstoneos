@@ -28,12 +28,16 @@ SD_ALLOCATION_UNITS = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
                        16384, 24576, 32768, 49152, 65536, 131072)
 SLOT_MAGIC = int.from_bytes(b'AS73SLOT', 'big')
 VERSION, EXTENTS, IMAGE, ASSET = 1, 4, 1, 2
+# The application image area's extent: the image's load segments from app_area[0], copied as one span
+# (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
+AREA = 3
 # Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
 # docs/designs/card-boot.md, stage 4). Only an image that stops itself may carry it: the linked stop-on-finish
 # profile (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes.
 AUTONOMOUS = 1
 STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 1, 0x5000)
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
+AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')
 EXTENT = struct.Struct('<QQQII32s')
 ALLOCATION_KIND = 'a733-boot-slot-allocation'
@@ -95,13 +99,16 @@ def check_header(raw, slot, card_sectors):
                 return 'fields', None
             continue
         size = sectors(length)
-        if (kind != (ASSET if i else IMAGE) or reserved or not length
-                or length > LOAD_LIMIT - LOAD_BASE or first < BOOT_AREA_SECTORS
+        area = i and kind == AREA
+        base, limit = (AREA_BASE, AREA_LIMIT) if area else (LOAD_BASE, LOAD_LIMIT)
+        if ((not area and kind != (ASSET if i else IMAGE)) or reserved or not length
+                or first < BOOT_AREA_SECTORS
                 or first > card_sectors or size > card_sectors - first
-                or load < LOAD_BASE or load > LOAD_LIMIT or length > LOAD_LIMIT - load):
+                or load < base or load > limit or length > limit - load):
             return 'fields', None
         for other in extents:
-            if not (load + length <= other['load'] or other['load'] + other['bytes'] <= load) or not (
+            if (area and other['kind'] == AREA) or not (
+                    load + length <= other['load'] or other['load'] + other['bytes'] <= load) or not (
                     first + size <= other['first_sector']
                     or other['first_sector'] + sectors(other['bytes']) <= first):
                 return 'fields', None
@@ -385,8 +392,10 @@ def plan(args):
         if session_path:
             loads.append(((Path(session_path), 0x41f00000), ASSET))
         loads += [(parse_load(a), ASSET) for a in args.asset]
+        if getattr(args, 'area', None):
+            loads.append((parse_load(args.area), AREA))
         if len(loads) > EXTENTS:
-            raise ValueError('A slot holds one image and at most three assets')
+            raise ValueError('A slot holds one image and at most three assets or area extents')
         payload, extents, sector = bytearray(), [], region['first']
         for (path, load), kind in loads:
             data = bound_session if session_path and load == 0x41f00000 and Path(path) == Path(session_path) else Path(path).read_bytes()
@@ -539,6 +548,8 @@ def main(argv=None):
     p.add_argument('--image', required=True, metavar='PATH@LOAD')
     p.add_argument('--entry', required=True, type=address)
     p.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
+    p.add_argument('--area', metavar='PATH@LOAD',
+                   help='The application image area: the bytes of the image\'s load segments from LOAD, gaps zero')
     p.add_argument('--os-session', help='Unassigned zero-epoch typed OS session; bind its slot generation')
     p.add_argument('--legacy-os-session', action='store_true', help='Use the historical fixed recorded OS session layout')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')

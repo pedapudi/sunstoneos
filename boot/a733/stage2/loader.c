@@ -31,9 +31,14 @@
 #define SLOT_EXTENTS 4u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
+/* The application image area: the image's load segments from 0x80000000,
+ * copied as one extent (app_area in tools/memory_layout.py). */
+#define EXTENT_AREA 3u
 #define BOOT_AREA_SECTORS UINT64_C(40960) /* boot0 and the TOC1 container. */
 #define LOAD_BASE UINT64_C(0x41000000)
 #define LOAD_LIMIT UINT64_C(0x47000000)   /* The monitor reservation begins here. */
+#define AREA_BASE UINT64_C(0x80000000)
+#define AREA_LIMIT UINT64_C(0x100000000)
 #define SDC0 UINT64_C(0x04020000)
 #define CHUNK_BYTES (128u * 1024u)
 #define OPEN_US 2000000u
@@ -256,7 +261,8 @@ static int dma_range(const void *buffer,size_t bytes)
     uintptr_t first=(uintptr_t)buffer;
     return !(first&63u) && bytes && !(bytes&511u) && bytes<=CHUNK_BYTES &&
         (a733_extent_within((uintptr_t)chunk,sizeof(chunk),first,bytes) ||
-         a733_extent_within(LOAD_BASE,LOAD_LIMIT-LOAD_BASE,first,bytes));
+         a733_extent_within(LOAD_BASE,LOAD_LIMIT-LOAD_BASE,first,bytes) ||
+         a733_extent_within(AREA_BASE,AREA_LIMIT-AREA_BASE,first,bytes));
 }
 /* Entry owns the uncached physical ranges. These barriers transfer ownership;
  * the core calls AFTER only after OWN, IDMAC idle and both reset completions. */
@@ -379,20 +385,24 @@ static int zero(const void *p, size_t n)
 }
 static int disjoint(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
 { return a + an <= b || b + bn <= a; }
+/* Extent 0 is the image, below the monitor. Any later extent is an asset in
+ * the same range, or the one extent of the application image area. */
 static int extent_valid(const struct slot_header *h, unsigned i)
 {
     const struct slot_extent *e = &h->extent[i];
     uint64_t sectors = (e->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
     uint64_t total = card.card.sectors;
-    if (e->kind != (i ? EXTENT_ASSET : EXTENT_IMAGE) || e->reserved || !e->bytes ||
-        e->bytes > LOAD_LIMIT - LOAD_BASE || e->first_sector < BOOT_AREA_SECTORS ||
+    int area = i && e->kind == EXTENT_AREA;
+    uint64_t base = area ? AREA_BASE : LOAD_BASE, limit = area ? AREA_LIMIT : LOAD_LIMIT;
+    if ((!area && e->kind != (i ? EXTENT_ASSET : EXTENT_IMAGE)) || e->reserved || !e->bytes ||
+        e->first_sector < BOOT_AREA_SECTORS ||
         e->first_sector > total || sectors > total - e->first_sector ||
-        e->load < LOAD_BASE || e->load > LOAD_LIMIT || e->bytes > LOAD_LIMIT - e->load)
+        !a733_extent_within(base, limit - base, e->load, e->bytes))
         return 0;
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
         uint64_t other = (o->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
-        if (!disjoint(e->load, e->bytes, o->load, o->bytes) ||
+        if ((area && o->kind == EXTENT_AREA) || !disjoint(e->load, e->bytes, o->load, o->bytes) ||
             !disjoint(e->first_sector, sectors, o->first_sector, other)) return 0;
     }
     return 1;

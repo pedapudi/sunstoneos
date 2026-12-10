@@ -84,11 +84,16 @@ SHA-256 of bytes 0..479.
 | 320..479 | Reserved, zero |
 | 480..511 | SHA-256 of bytes 0..479 |
 
-Extent 0 has kind 1 and holds the runtime image; extents 1..3 have kind 2 and
-hold assets. Unused extents are zero. Every used extent must start at or
-beyond sector 40960 and end within the card. Its load range must lie in
-`0x41000000..0x47000000`, below the monitor reservation that holds the loader.
-Within one header, extents may not overlap on the card or in memory.
+Extent 0 has kind 1 and holds the runtime image. Extents 1..3 have kind 2 and
+hold assets, except that at most one of them may have kind 3 and hold the
+[application image area](designs/application-memory-layout.md#application-image-area):
+the image's load segments from `0x80000000`, with zero gaps between them.
+Unused extents are zero. Every used extent must start at or beyond sector
+40960 and end within the card. The load range of a kind 1 or kind 2 extent
+must lie in `0x41000000..0x47000000`, below the monitor reservation that holds
+the loader; that of a kind 3 extent must lie in `0x80000000..0x100000000`, the
+area of `tools/memory_layout.py`. Within one header, extents may not overlap on
+the card or in memory.
 
 ## The loader selects the newest verified slot
 
@@ -313,7 +318,7 @@ board and optional grant generation both equal the selected slot generation.
 
 The OS image's armed boot reads WDT0, the redirect words and the FEL flag
 back against this contract before it admits it. A slot has one image and at
-most three assets. [Cold OS preparation](designs/autonomous-card-os.md) combines
+most three further extents: assets, and at most one area extent. [Cold OS preparation](designs/autonomous-card-os.md) combines
 both models in one span at `0x44000000`, preserving their fixed addresses.
 The other two assets are the session and the WAV. `boot-slots.py plan
 --os-session` accepts an unassigned zero-epoch recorded template and binds
@@ -343,7 +348,9 @@ against and applies to.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
    --image os.bin@0x41000000 --entry 0x41000000 --asset base.mimus@0x44000000
-   --container PREFIX.manifest.json --output install`. The plan orders the slot
+   --container PREFIX.manifest.json --output install`. An image with an
+   application image area adds `--area area.bin@0x80000000`, the bytes that
+   `flat_area` in `apps/os/card.py` builds from its program headers. The plan orders the slot
    payload, then its header, then boot0 and the TOC1 package, so the new
    monitor is written only after a valid slot exists.
 4. Apply the plan to the working copy and run `boot-slots.py verify` on it.
