@@ -11,6 +11,7 @@
 #include "a733_range.h"
 #include "aarch64_device_memory.h"
 #include "pvr_compute_queue.h"
+#include "pvr_gpu_crumb.h"
 #include "pvr_gpu_events.h"
 #include "pvr_gpu_service.h"
 #include "pvr_internal.h"
@@ -122,6 +123,14 @@ static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, 
 static int fault(struct a733_gpu_render *r, unsigned detail, unsigned line)
 {
     if (r->phase != FAILED) {
+        /* The board failure record names this line: 0x400 marks the render
+         * path among queue failures; the value packs the phase, the frame
+         * and the low bytes of both timelines. */
+        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_QUEUE, 0x400u | (detail & 0x3ffu), line,
+            (uint32_t)r->phase << 28 | (r->frame & 0xfffu) << 16 |
+            (__atomic_load_n((uint32_t *)object(r, GEOMETRY_TIMELINE), __ATOMIC_ACQUIRE) & 0xffu) << 8 |
+            (__atomic_load_n((uint32_t *)object(r, FRAGMENT_TIMELINE), __ATOMIC_ACQUIRE) & 0xffu),
+            PVR_GPU_CRUMB_HERE());
         r->phase = FAILED; r->error = detail;
         if (r->geometry.phase) (void)pvr_cccb_abort(&r->geometry);
         if (r->fragment.phase) (void)pvr_cccb_abort(&r->fragment);
