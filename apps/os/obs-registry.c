@@ -1,4 +1,6 @@
 #include "application.h"
+#include "../board/application.h"
+#include <stdbool.h>
 #include "semphr.h"
 #include <stdatomic.h>
 
@@ -8,6 +10,11 @@ static _Atomic(SemaphoreHandle_t) directory_mutex;
 const char *os_obs_app_name(void)
 {
     return ss_application.name;
+}
+
+bool os_obs_app_lifetime_ended(void)
+{
+    return os_application_finished() || atomic_load_explicit(&board.fatal, memory_order_acquire);
 }
 
 /* Startup registration runs serially on the boot CPU before scheduling.

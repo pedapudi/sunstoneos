@@ -11,6 +11,8 @@
 static pthread_mutex_t directory = PTHREAD_MUTEX_INITIALIZER;
 void os_obs_directory_lock(void) { assert(!pthread_mutex_lock(&directory)); }
 void os_obs_directory_unlock(void) { assert(!pthread_mutex_unlock(&directory)); }
+static atomic_bool failed;
+bool os_obs_app_lifetime_ended(void) { return atomic_load(&failed); }
 const char *os_obs_app_name(void) { return "fixture"; }
 
 static struct ss_obs_buf buffer(struct ss_obs_reader *reader, bool schema)
@@ -244,11 +246,18 @@ static void simultaneous_readers(void)
     struct ss_obs_reader r = {0}, missing = {0};
     assert(!ss_obs_open(shared.id,&r));
     struct ss_obs_buf desc = buffer(&r,true);
-    os_obs_app_end();
+    /* Failure may happen while this same task owns the registry lock. A
+     * pinned read and a revoked publication must both return without it. */
+    os_obs_directory_lock();
+    atomic_store(&failed, true);
+    assert(ss_obs_schema(&r,&desc) == -ENOENT);
+    assert(ss_obs_publish(&shared,&(struct ss_obs_sample){0}) == -ENOENT);
+    os_obs_directory_unlock();
     assert(ss_obs_schema(&r,&desc) == -ENOENT && ss_obs_open(shared.id,&missing) == -ENOENT);
     struct ss_obs_writer fresh = {0};
     assert(ss_app_obs_register("too-late",&schema,&fresh) == -ENOENT);
     assert(ss_obs_publish(&shared,&(struct ss_obs_sample){0}) == -ENOENT);
+    os_obs_app_end(); /* normal finish is idempotent after failure cleanup */
     ss_obs_retire(&shared); ss_obs_close(&r); free(desc.data);
 }
 
