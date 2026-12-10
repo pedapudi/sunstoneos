@@ -61,7 +61,7 @@ records:
   current host tools (`host/software.json`, `75a1559a…`).
 
 The current runner's own loaders (`validate_bundle`, the host profile's
-`load` and `validate_software`, run from `bringup`) accept the bundle, and
+`load` and `validate_software`, run from `main`) accept the bundle, and
 `cpu-prepare.py` binds it to a saved port 3-3 survey offline. Every step is
 in `common/cpu-refreeze.sh`, with its log in `common/cpu-refreeze.log`.
 

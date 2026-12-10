@@ -33,6 +33,8 @@ from pathlib import Path
 
 CACHE = Path.home() / ".cache/sunstoneos"
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import land
 BUILD, TRASH, EVIDENCE = CACHE / "build", CACHE / "trash", CACHE / "evidence"
 # Agent session scratch directories: claude-UID under the system temporary directory.
 ALLOWED = [BUILD, TRASH, Path(tempfile.gettempdir()) / ("claude-%d" % os.getuid())]
@@ -132,7 +134,7 @@ def worktree_dirty(path):
     return None
 
 
-def worktree_plan(repository=ROOT, root=None, base='bringup'):
+def worktree_plan(repository=ROOT, root=None, base=land.BRANCH):
     root = Path(root or Path.home() / 'git/sunstoneos-worktrees').resolve()
     raw = worktree_git(repository, 'worktree', 'list', '--porcelain')
     records = [dict((line.split(' ', 1) + [''])[:2] for line in block.splitlines())
@@ -147,7 +149,7 @@ def worktree_plan(repository=ROOT, root=None, base='bringup'):
         reasons = []
         if path.parent != root or path.is_symlink():
             reasons.append('outside the fixed worktree root')
-        if path == Path(repository).resolve() or record.get('branch') in ('refs/heads/bringup', 'refs/heads/main'):
+        if path == Path(repository).resolve() or record.get('branch') in ('refs/heads/' + land.BRANCH,):
             reasons.append('principal or current worktree')
         if 'locked' in record or 'prunable' in record:
             reasons.append('locked or stale registration')

@@ -284,4 +284,4 @@ Options outside the 16 variants (`GPU`, `DMA`, `USB_CLASSES`, `USB_JPEG`, `SD_WR
 
 - The session layout change touches the EL3 admission code and the host tools that build sessions (`apps/os/host.py`, `tools/gate_session.py`, `tools/host_admission.py`). Every session format change has to be checked against the stage-2 loader's rules (656 to 4,096 bytes, no extent read).
 - Lifetime selection from the contract magic puts a branch in EL3 code that arms or leaves the watchdog, and the returning lifetime adds lifetime branches to the EL3 stop handler and fatal vector. The trace-equality check of the returning lifetime (`checks/el3-stop-trace.py`) guards the supervised and resident stop paths.
-- Two other streams change files this work touches: `work/gate-streamline-1103` (`checks/gate-inputs.json`, `tools/land.py`) and `work/timing-checks-1103` (QEMU checks). I merge `bringup` before each series.
+- Two other streams change files this work touches: `work/gate-streamline-1103` (`checks/gate-inputs.json`, `tools/land.py`) and `work/timing-checks-1103` (QEMU checks). I merge `main` before each series.

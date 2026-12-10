@@ -270,7 +270,7 @@ def main(argv=None):
     parser.add_argument('--record-base', metavar='COMMIT',
                         help='with --changed: on a pass, write gate-record.json with COMMIT as its base. The caller states that every '
                         'check the paths do not affect has passed on a tree that differs from this one only by those paths '
-                        '(tools/land.py passes the bringup commit it merged)')
+                        '(tools/land.py passes the main commit it merged)')
     parser.add_argument('--full', action='store_true', help='explicit broad integration milestone: all core and application central targets, every OS variant and all listed checks')
     parser.add_argument('--cache', type=Path, default=Path(os.environ.get('SUNSTONE_CACHE', Path.home() / '.cache/sunstoneos')))
     parser.add_argument('--build-root', type=Path, help='build and gate evidence directory; defaults to CACHE/build')
@@ -1020,7 +1020,7 @@ def main(argv=None):
         return conclude(1)
     record_base = args.record_base or ((affected_plan or {}).get('revisions') or [None])[0]
     if affected_plan and record_base and not changes:
-        # tools/land.py reuses this pass for a landing: the tree it ran on, the commit on bringup that the pass's evidence starts
+        # tools/land.py reuses this pass for a landing: the tree it ran on, the commit on main that the pass's evidence starts
         # from, and the checks it selected with their inputs. A landing gate (--changed with --record-base) writes one too, so the
         # next landing compares its tree with the tree that landed last (docs/landing.md, "The gate runs once").
         tree_hash = subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=source, text=True).strip()

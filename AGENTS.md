@@ -206,7 +206,7 @@ in a design or status document.
   Never use bare `git stash`; set work aside in a temporary commit.
 - Add no generated-by notices, vendor attribution tags or assistant co-author
   lines to project files, commits or pull requests.
-- Only the coordinator pushes, and only `bringup` to `origin` after an
+- Only the coordinator pushes, and only `main` to `origin` after an
   integration passes its builds and checks. Workers do not push. The pre-push
   hook `tools/git-hooks/pre-push` scans outgoing commits for credentials and
   session scratch paths.

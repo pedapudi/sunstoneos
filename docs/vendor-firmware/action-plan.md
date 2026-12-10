@@ -16,7 +16,7 @@ hardware works and is tuned, so firmware replacement appears only in the
 
 The four vendor-binary documents describe each binary's behaviour with blob
 offsets; the backsolves compare the vendor sequence with SunstoneOS step by
-step. Each document is merged into `bringup` or still on the branch shown.
+step. Each document is merged into `main` or still on the branch shown.
 
 | Document | Covers | Location until merged |
 | --- | --- | --- |

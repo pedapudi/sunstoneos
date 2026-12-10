@@ -39,7 +39,7 @@ SD profile 3 requires `--allow-sd-1v8` when preparing inputs and when launching 
 | [tools/storage-update.py](../tools/storage-update.py), [tools/storage-read-returning.py](../tools/storage-read-returning.py) | Preserve card bytes and prepare bounded native updates; prepare and decode bounded SD0 reads without device access. |
 | [tools/host_space.py](../tools/host_space.py), [tools/host_priority.py](../tools/host_priority.py) | Keep the gate, the landing and the board runner off `/tmp`, refuse to start where space is short, and set the scheduling priority of host processes that share the machine with the runner. |
 | [tools/integration-gate.py](../tools/integration-gate.py) | Runs explicitly selected builds and checks; never launches a board. See [validation](validation.md#select-the-integration-gate-explicitly). |
-| [tools/land.py](../tools/land.py) | Merges a worker branch into `bringup`, runs the gate and the validators, fast-forwards and pushes. |
+| [tools/land.py](../tools/land.py) | Merges a worker branch into `main`, runs the gate and the validators, fast-forwards and pushes. |
 | [tools/git-hooks/pre-push](../tools/git-hooks/pre-push) | Refuses a push whose outgoing commits add secrets, credential files, session paths or assistant credits. |
 | [tools/evidence.py](../tools/evidence.py) | Validates evidence records against the schema, the queue and the status files. See [evidence](evidence.md). |
 | [checks/check-index.py](../checks/check-index.py), [checks/affected.py](../checks/affected.py), [checks/gate-inputs.py](../checks/gate-inputs.py) | Classify checks as pure-host or input-needing and select the checks a change affects; check that each input-needing check declares its gate runs. |

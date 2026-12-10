@@ -656,7 +656,7 @@ from the stage 1 defaults, or `large_regions`:
 ### Stage 7: main-task attributes come from code, and the manifest is deleted
 
 **Status: implemented and host-gated; the board runs wait for the runner.** The
-board runner prepares a session with the host tools of the bringup tree, and
+board runner prepares a session with the host tools of the main tree, and
 those tools read the manifest section, so an image built at this stage can run on
 the board only once this stage has landed. The construction:
 

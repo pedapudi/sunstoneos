@@ -404,7 +404,7 @@ Every input and step of the three launches compares as follows:
 
 | Item | 2026-10-18 (returned) | 2026-10-23 and 2026-10-24 (no return) |
 | --- | --- | --- |
-| Runner | `7ca22b0` | `210818b`; current `bringup` |
+| Runner | `7ca22b0` | `210818b`; current `main` |
 | FEL transactions to `exe 0x52000` | 31: backups, uploads with readback, launch | Same order, addresses and sizes |
 | Launcher at `0x52000` | SHA-256 `2b0641c2…` | Same |
 | Native segments | `c29a8952…`, `360d6e73…`, `55b5a6e3…` | Same |
