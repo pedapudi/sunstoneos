@@ -21,8 +21,9 @@ uint64_t sunstone_deadline_now_us(void)
 uint64_t sunstone_deadline_counter(uint64_t until)
 {
     const uint64_t f=frequency();
-    if(until/1000000u>(UINT64_MAX-f)/f)return UINT64_MAX;
-    return until/1000000u*f+(until%1000000u*f+999999u)/1000000u;
+    const uint64_t whole=until/1000000u, part=(until%1000000u*f+999999u)/1000000u;
+    if(whole>(UINT64_MAX-1-part)/f)return 0;
+    return whole*f+part;
 }
 void sunstone_deadline_kick(void)
 {

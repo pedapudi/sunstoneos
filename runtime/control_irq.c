@@ -12,6 +12,11 @@
  * and the virtual timer are configured by the core that owns them. Core 0 keeps the task-deadline timer. */
 #include "FreeRTOS.h"
 #include "task.h"
+#ifdef SUNSTONE_CONTROL_TEST
+#define SUNSTONE_COUNTER_MODEL 1
+#define a733_counter_model_frequency ss_control_test_frequency
+#endif
+#include "a733_counter_time.h"
 #include <stdint.h>
 #include "a733_gic_priority.h"
 #include "sunstone_control.h"
@@ -69,7 +74,6 @@ static unsigned measurement_mode, requested_mask, stop_requested, consumer_parke
 static uint64_t frequency_hz;
 #ifdef SUNSTONE_CONTROL_TEST
 extern uint64_t ss_control_test_counter(void);
-extern uint64_t ss_control_test_frequency(void);
 extern void ss_control_test_program(unsigned, uint64_t, uint64_t);
 extern uint64_t ss_control_test_irq_mask(void);
 extern void ss_control_test_irq_restore(uint64_t);
@@ -411,13 +415,7 @@ unsigned ulSunstoneControlStartPathsMode(const unsigned *cores, const unsigned *
 {
     if (!cores || !rate_hz || !paths || n > CORES - FIRST_CORE ||
         mode & ~SS_CONTROL_HISTOGRAM_ONLY || __atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE)) return 0;
-    uint64_t frequency;
-#ifdef SUNSTONE_CONTROL_TEST
-    frequency = ss_control_test_frequency();
-#else
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
-#endif
-    if (!frequency || frequency > UINT32_MAX) return 0;
+    const uint64_t frequency = a733_counter_time_ready();
     if (__atomic_load_n(&running, __ATOMIC_ACQUIRE) && mode != measurement_mode) return 0;
     unsigned admitted = 0;
     for (unsigned i = 0; i < n; ++i)
@@ -532,7 +530,7 @@ static uint32_t ticks_to_ns(unsigned core, uint32_t ticks)
 {
     const uint64_t frequency = __atomic_load_n(&frequency_hz, __ATOMIC_ACQUIRE);
     if (!frequency) return 0;
-    const uint64_t ns = (uint64_t)ticks * UINT64_C(1000000000) / frequency;
+    const uint64_t ns = a733_counter_time_ns(ticks);
     if (ns > UINT32_MAX) { error(&state[core], SS_CONTROL_ERROR_NS_RANGE); return UINT32_MAX; }
     return (uint32_t)ns;
 }
@@ -540,9 +538,7 @@ static uint64_t ticks_to_us(uint64_t ticks)
 {
     const uint64_t frequency = __atomic_load_n(&frequency_hz, __ATOMIC_ACQUIRE);
     if (!frequency) return 0;
-    const uint64_t seconds = ticks / frequency;
-    if (seconds > UINT64_MAX / UINT64_C(1000000)) return UINT64_MAX;
-    return seconds * UINT64_C(1000000) + (ticks % frequency) * UINT64_C(1000000) / frequency;
+    return a733_counter_time_us(ticks);
 }
 unsigned ulSunstoneControlMetricRead(unsigned core, unsigned path, unsigned kind,
                                     struct ss_control_metric *out)
