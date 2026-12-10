@@ -61,7 +61,7 @@ The driver link retains 2,880,252 bytes of text, 7,885,005 bytes of read-only
 data, 9,036 bytes of initialized writable data and 9,121 bytes of zeroed data.
 The SDK manifest records these section totals. The maintained app image needs
 the application image area because the current 2 MiB code and read-only blocks
-cannot hold it. [Application image area](application-memory-layout.md#application-image-area)
+cannot hold it. [Application memory layout](application-memory-layout.md)
 
 The winsys exposes one session-granted BXM-4-64 GPU. It creates a GPU
 address space per logical device, populates the heaps and submits the
