@@ -156,8 +156,10 @@ function(add_sunstone_image target)
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-ssh-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-irq-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-gpu-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-gpu-worker-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-service-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-umem-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-npu-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"

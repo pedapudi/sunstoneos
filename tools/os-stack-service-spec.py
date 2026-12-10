@@ -25,6 +25,7 @@ PINS = 'drivers/pinctrl/a733_pins.c'
 NATIVE_PINS = 'drivers/pinctrl/a733_pins_native.c'
 CLOCK_LEASES = 'drivers/clock/a733_clock_leases.c'
 NATIVE_USB = 'platform/a733/native_usb.c'
+NATIVE_TYPEC = 'platform/a733/typec_native.c'
 RTC = 'drivers/rtc/a733_rtc.c'
 
 REGISTRATIONS = {
@@ -175,6 +176,7 @@ def service_callbacks(image, root):
         QUIESCE: {r'\bp->step\s*\(': quiesce['step'], r'\bp->expired\s*\(': quiesce['expired'],
                   r'\bnote\s*\(': quiesce['note']},
         LOCKS: {r'\bp->now\s*\(': lock_now, r'\bp->deadline\s*\(': lock_deadline},
+        NATIVE_TYPEC: {r'\blocks->now\s*\(': lock_now, r'\blocks->deadline\s*\(': lock_deadline},
         SOCKRING: {r'\bs->kernel_call\s*\(': sockets},
         NET: {r'\b\w+->env\.wake_task\s*\(': wakes},
     }
@@ -236,7 +238,9 @@ def service_site(root, error):
 
 def complete_service_spec(image, spec, depths, *, root=ROOT):
     """Add the registrations used at unresolved linked service call sites."""
-    files = {source: (root / source).read_text().splitlines() for source in (LOCKS, QUIESCE, SOCKRING, NET, LARGE_LOAD, FAT32, PINS, NATIVE_PINS, CLOCK_LEASES, NATIVE_USB, RTC)}
+    sources = (LOCKS, QUIESCE, SOCKRING, NET, LARGE_LOAD, FAT32,
+               PINS, NATIVE_PINS, CLOCK_LEASES, NATIVE_USB, NATIVE_TYPEC, RTC)
+    files = {source: (root / source).read_text().splitlines() for source in sources}
     callbacks = None
     storage = None
     mappings = spec.setdefault('indirect', {})
