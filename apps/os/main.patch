@@ -359,7 +359,12 @@
      }
  }
  #else
-@@ -396,7 +568,9 @@
+@@ -396,7 +568,14 @@
++#ifdef SUNSTONE_SMP_NEWLIB
++    /* Task admission allocates observation records from newlib, including for the first board task. */
++    extern void runtime_smp_init(void);
++    runtime_smp_init();
++#endif
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
@@ -370,7 +375,7 @@
      TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -411,10 +585,19 @@
+@@ -411,10 +590,19 @@
          board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1

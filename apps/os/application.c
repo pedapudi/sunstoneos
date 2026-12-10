@@ -616,9 +616,6 @@ int os_application_prepare(void)
     const struct os_session *s=os_session_admitted();
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     if(!ss_application.main){
-#ifdef SUNSTONE_SMP_NEWLIB
-        void runtime_smp_init(void);runtime_smp_init();
-#endif
 #ifdef SUNSTONE_NEWLIB
         runtime_init();
 #endif
@@ -650,9 +647,6 @@ int os_application_prepare(void)
         grant.finish_by_us=board.session.deadline_us-run->return_reserve_us;
     }
     atomic_store_explicit(&prepared,1,memory_order_release);
-#ifdef SUNSTONE_SMP_NEWLIB
-    void runtime_smp_init(void);runtime_smp_init();
-#endif
 #ifdef SUNSTONE_NEWLIB
     /* The static constructors run only here, after os_large_prepare attached the ledger's region as the C library's
      * heap: a constructor that allocates takes its memory from that heap (checks/qemu-os-boot.py,
