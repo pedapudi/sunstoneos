@@ -45,13 +45,15 @@ static int sdk_register(const void *graph,size_t bytes,unsigned *entry)
 static int sdk_register_refusal(void)
 {return os_npu_runtime_for_sdk?(int)os_npu_runtime_for_sdk->register_refusal:SS_NPU_REGISTER_NOT_ADMISSIBLE;}
 /* The existing privileged slot owner services the application's mailbox. */
-static unsigned sdk_loaded,sdk_model;
+static unsigned sdk_loaded,sdk_model,sdk_closed;
 static int sdk_run(unsigned model,const void *input,size_t input_bytes,
                    void *output,size_t output_bytes,uint64_t timeout)
 {
     if(!os_npu_runtime_for_sdk||model>=atomic_load_explicit(&os_npu_runtime_for_sdk->count,memory_order_acquire))return 0;
     struct npu_runtime_tensor t;
     int r;
+    /* After a CLOSE and its local stop the NPU starts again for this run; the slot kept its loaded graph. */
+    if(sdk_closed){r=os_npu_reopen();if(r!=1)return r;sdk_closed=0;}
     if(!sdk_loaded||sdk_model!=model||!os_npu_tensor(NBG_INPUT,0,&t)) {
         sdk_loaded=0;r=os_npu_load(model);if(r!=1)return r;
         sdk_model=model;sdk_loaded=1;
@@ -95,7 +97,6 @@ static void sdk_fault(struct ss_npu_fault_info *out)
     out->canary_crc=os_npu_last_fault.canary_crc;out->marks=os_npu_last_fault.marks;
     out->window_ms=os_npu_last_fault.window_ms;
 }
-static unsigned sdk_closed;
 /* A model's description from the plan the runtime decoded when it admitted the graph. */
 static int sdk_info(unsigned index,struct ss_npu_model *out)
 {
@@ -108,8 +109,15 @@ static int sdk_info(unsigned index,struct ss_npu_model *out)
     out->inputs=p->inputs;out->outputs=p->outputs;out->input_bytes=inputs;out->output_bytes=outputs;
     return 1;
 }
+/* CLOSE completes once the NPU has stopped locally, so the application's close covers the whole stop. */
 static int sdk_close(void)
-{int r=os_npu_close();if(r==1)sdk_closed=1;return r;}
+{
+    if(sdk_closed)return 1;
+    int r=os_npu_close();if(r!=1)return r;
+    sdk_closed=1;
+    while(!os_npu_stopped())if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
+    return 1;
+}
 int os_npu_sdk_bind(const struct npu_runtime *runtime)
 {
     if(!runtime)return 0;
@@ -139,13 +147,15 @@ void os_npu_client_task(void *unused)
     }
     if(ss_application.main) {
         /* Application completion must follow ss_npu_close. Thermal stop also
-         * closes this slot through its sole owner. */
+         * closes this slot through its sole owner. Between a CLOSE and the
+         * application's finish (ss_npu_service_retire) a run may start the NPU
+         * again; a queue's CLOSE is final. */
         while(!os_npu_stopping()) {
             if(os_npu_progress()!=1||ss_npu_service_step()<0)RETAIN(0x603);
             if(queued&&os_npu_queue_sdk_step()<0)RETAIN(0x604);
             if(queued&&os_npu_queue_sdk_closed()){sdk_closed=1;goto wait_stop;}
-            if(sdk_closed)goto wait_stop;
-            if(os_npu_stopped())goto done;
+            if(sdk_closed&&(queued||ss_npu_service_retired()))goto wait_stop;
+            if(os_npu_stopped()&&!sdk_closed)goto done;
             if(os_npu_wait()!=1)RETAIN(0x606);
         }
         if(queued)os_npu_queue_sdk_fail();

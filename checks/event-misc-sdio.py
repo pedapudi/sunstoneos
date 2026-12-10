@@ -177,7 +177,10 @@ def main():
         (a.output/(name+'.log')).write_text(r.stdout+r.stderr)
         results.append({'case':name,'returncode':r.returncode})
         return r
-    for name,args in [('normal',()),('refusal',('refusal',)),('missing',('missing',)),('late-error',('late-error',))]:
+    # The route cases: the owner starts only on the core INTID 194 is routed to (A733_SMP_NETWORK_CORE).
+    for name,args in [('normal',()),('refusal',('refusal',)),('missing',('missing',)),('late-error',('late-error',)),
+                      ('route-core',('route-core',)),('route-other-core',('route-other-core',)),
+                      ('route-not-targeted',('route-not-targeted',))]:
         r=run(name,args);assert r.returncode==0,r.stderr
     mutant=production.replace('int result=sunstone_deadline_wait_until(until);','vTaskDelay(1);int result=SUNSTONE_DEADLINE_NOTIFIED;')
     assert mutant!=production;(a.output/'radio-events.inc').write_text(mutant)
