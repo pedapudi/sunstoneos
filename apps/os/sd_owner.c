@@ -44,6 +44,7 @@ struct request {
     TaskHandle_t waiter;
     uint32_t value, token;
     unsigned event, operation, phase;
+    _Atomic uint64_t write_until_us;
     atomic_int done;               /* 0 pending, 1 succeeded, -1 failed */
 };
 static _Atomic(struct request *) loader_slot, writer_slot;
@@ -56,6 +57,11 @@ static EventGroupHandle_t ready_group;
 static StaticTask_t owner_tcb;
 static StackType_t owner_stack[OWNER_STACK_WORDS];
 static const struct os_sd_hw *hw;
+static struct request *active_write; /* The owner alone accesses this pointer. */
+static int is_write(enum kind kind)
+{
+    return kind == K_WRITE || kind == K_CLASSIFIED_WRITE || kind == K_WRITE_RANGE;
+}
 static atomic_int ready, closed;           /* 0 starting, 1 open, -1 failed */
 static uint32_t unit_sectors;
 static _Atomic uint64_t idle_us, wake_count, first_us;
@@ -194,10 +200,20 @@ static uint32_t diag_word(void)
     return (uint32_t)(os_sd_diag[0] & 0xff) | (uint32_t)(os_sd_diag[1] & 0xffff) << 8 | (uint32_t)(os_sd_diag[2] & 7) << 24 |
            (uint32_t)(os_sd_diag[3] & 7) << 28;
 }
+static uint64_t bound_from_now(uint64_t bound);
+void os_sd_write_progress(uint64_t allowance_us)
+{
+    if (active_write)
+        atomic_store_explicit(&active_write->write_until_us, bound_from_now(allowance_us), memory_order_release);
+}
 static void serve(struct request *r)
 {
     const struct os_large_device *d = hw->device;
     int ok = 0;
+    if (is_write(r->kind)) {
+        active_write = r;
+        os_sd_write_progress(OS_SD_BOUND_WRITE_US);
+    }
     switch (r->kind) {
     case K_READ: ok = d->sync.read(d->sync.context, r->sector, r->count, r->buffer) == 1; break;
     case K_ASYNC_READ:
@@ -249,6 +265,7 @@ static void serve(struct request *r)
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(APPLICATION) | aux << 16, diag_word(), SUNSTONE_CRUMB_HERE());
     }
     /* A failed async read reports -1 from poll; the proxy's poll reads the stored result. */
+    active_write = NULL;
     finish(r, ok);
 }
 
@@ -369,30 +386,33 @@ static uint64_t bound_from_now(uint64_t bound)
 }
 /* The main task's wait for a condition, up to `limit`, in its OS wait (os_application_wait_unless): the supervisor counts
  * the main task as blocked up to the limit plus its progress window, so a wait longer than the window does not stop the
- * watchdog's renewal. The main task reports progress before each wait, as application_wait_for does, so that a wake from
- * another OS event leaves no stale record between two waits; the limit is fixed, so the waits end at it. */
-static void main_wait(uint64_t limit, int (*done)(void))
+ * watchdog's renewal. A write may replace the limit after the owner observes card progress or begins a bounded recovery.
+ * Waking at the previous limit lets the main task observe a replacement without a notification for each block. */
+static void main_wait(uint64_t limit, int (*done)(void), const _Atomic uint64_t *write_until_us)
 {
-    while (!done() && sunstone_deadline_now_us() < limit) {
+    while (!done()) {
+        if (write_until_us)
+            limit = atomic_load_explicit(write_until_us, memory_order_acquire);
+        if (sunstone_deadline_now_us() >= limit) return;
         board_service_progress(OS_SERVICE_APPLICATION);
         if (os_application_wait_unless(limit, done) == SUNSTONE_DEADLINE_ERROR) return;
     }
 }
 /* Set when the loader has released the card (os_large_device_close): it posts no request after that. */
 static atomic_int loader_done;
-/* How long the main task may wait for request r, from its post to its finish (apps/os/sd_hw.h derives each term): the
+/* How long the main task may wait for request r before its first expected progress (apps/os/sd_hw.h derives each term): the
  * bound of r's kind; a term per unit of r->count (the enable's backup sectors it re-reads, a run's sectors), with the first
  * unit's extra for the ladder's walk; and one loader request served ahead while the image's loader may still read the card. */
 static uint64_t request_bound_us(const struct request *r)
 {
     static const struct { uint64_t fixed_us, per_unit_us, first_unit_us; } bound[] = {
         [K_READ] = {OS_SD_BOUND_READ_US, 0, 0},       [K_ASYNC_READ] = {OS_SD_BOUND_READ_US, 0, 0},
-        [K_WRITE] = {OS_SD_BOUND_WRITE_BASE_US, OS_SD_BOUND_WRITE_BLOCK_US, 0},
-        [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_BASE_US, OS_SD_BOUND_WRITE_BLOCK_US, 0},
+        [K_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},
+        [K_CLASSIFIED_WRITE] = {OS_SD_BOUND_WRITE_US, 0, 0},
         [K_ENABLE] = {OS_SD_BOUND_STEP_US, OS_SD_BOUND_BACKUP_SECTOR_US, OS_SD_BOUND_BACKUP_FIRST_US},
         [K_UNIT] = {OS_SD_BOUND_UNIT_US, 0, 0},       [K_REGION] = {OS_SD_BOUND_STEP_US, 0, 0},
         [K_TRANSACTION] = {OS_SD_BOUND_STEP_US, 0, 0}, [K_CLOSE] = {OS_SD_BOUND_CLOSE_US, 0, 0},
-        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_RANGE_US, OS_SD_BOUND_WRITE_SECTOR_US, 0},   /* command/AU boundary overhead and transfer time per sector */
+        [K_WRITE_RANGE] = {OS_SD_BOUND_WRITE_US, 0, 0},
     };
     uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * bound[r->kind].per_unit_us + (r->count ? bound[r->kind].first_unit_us : 0);
     if (os_large_reads_card() && !atomic_load(&loader_done)) us += OS_SD_BOUND_LOADER_US;
@@ -411,7 +431,8 @@ static void wait_request(struct request *r)
 {
     if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
         atomic_store(&main_request, r);
-        main_wait(bound_from_now(request_bound_us(r)), main_request_done);
+        if (is_write(r->kind)) main_wait(0, main_request_done, &r->write_until_us);
+        else main_wait(bound_from_now(request_bound_us(r)), main_request_done, NULL);
         atomic_store(&main_request, NULL);
     }
     while (!atomic_load_explicit(&r->done, memory_order_acquire)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
@@ -424,6 +445,7 @@ static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
     }
     atomic_fetch_or(&caller_core_mask, 1u << portGET_CORE_ID());
     atomic_init(&r->done, 0);
+    atomic_init(&r->write_until_us, is_write(r->kind) ? bound_from_now(request_bound_us(r)) : 0);
     r->waiter = wait || r->kind == K_ASYNC_READ || r->kind == K_WRITE_RANGE ? xTaskGetCurrentTaskHandle() : NULL;
     struct request *none = NULL;
     int posted=atomic_compare_exchange_strong(slot,&none,r);
@@ -465,7 +487,7 @@ static int wait_ready(void)
     TaskHandle_t self = xTaskGetCurrentTaskHandle();
     if (self == os_application_main_task()) {
         atomic_store(&main_waiting, self);
-        main_wait(limit, open_published);
+        main_wait(limit, open_published, NULL);
         atomic_store(&main_waiting, NULL);
         if (open_published() || sunstone_deadline_now_us() >= limit) return atomic_load(&ready) == 1;
     }

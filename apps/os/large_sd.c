@@ -290,6 +290,9 @@ static int configure(unsigned start18)
     config = (struct a733_mmc_platform_config){.owner = owner, .handoff = s->lease | 1, .topology = generation ^ owner,
         .deadline_us = opened_by, .lifetime_deadline_us = s->deadline_us, .kind = SUNXI_MMC_SD,
         .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .start_1v8 = (uint8_t)start18, .dma = descriptors, .dma_slots = descriptor_slots,
+#ifdef OS_SD_WRITE
+        .write_dma_segment = SUNXI_MMC_BLOCK_BYTES,
+#endif
         /* Board description: CLDO5 supplies VCC18-PF for 1.8 V signalling (docs/clock-audit.md), so the PF bank's supply is switchable. */
         .pf_switchable = 1};
     if (!config.topology || !fabric()) return 0;
@@ -556,7 +559,7 @@ static uint64_t read_deadline;
 #endif
 /* One request at a time into dma, to completion or failure; the loader's metadata reads. */
 #ifdef OS_SD_WRITE
-static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us);
+static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks);
 static int sd_irq_mask_settled(void);
 static uint32_t recheck_for(uint32_t blocks, int write);
 #endif
@@ -574,7 +577,7 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
         } while(r==A733_MMC_BUSY&&board_live(NULL));
         if (r != A733_MMC_PENDING) return DIAG(30, PLATX(r));
 #ifdef OS_SD_WRITE
-        r = drive_platform(deadline, recheck_for(count, 0));
+        r = drive_platform(deadline, recheck_for(count, 0), 0);
 #else
         r=read_drive(deadline);
 #endif
@@ -705,10 +708,19 @@ const struct os_large_device *os_large_device(void)
 #endif
     struct device_memory_pool *pool = a733_memory_uncached_init();
     struct device_memory_extent extent;
-    if (!pool || device_memory_acquire(pool, UINT64_C(0x53443044), DEVICE_MEMORY_PAGE, &descriptor_lease, &extent) != 1) return DIAGP(3, 0);
+    size_t descriptor_bytes = DEVICE_MEMORY_PAGE;
+#ifdef OS_SD_WRITE
+    /* Preserve the staging span with one IDMAC completion per write block. */
+    descriptor_bytes = (OS_SD_SECTORS + 1u) * SUNXI_SMHC_DMA_DESCRIPTOR_BYTES;
+#endif
+    if (!pool || device_memory_acquire(pool, UINT64_C(0x53443044), descriptor_bytes, &descriptor_lease, &extent) != 1) return DIAGP(3, 0);
     descriptors = (volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
-    descriptor_slots = extent.bytes / sizeof *descriptors;
+    descriptor_slots = descriptor_bytes / sizeof *descriptors;
+#ifdef OS_SD_WRITE
+    buffer_bytes = (size_t)sunxi_mmc_dma_write_blocks(descriptor_slots, SUNXI_MMC_BLOCK_BYTES) * SUNXI_MMC_BLOCK_BYTES;
+#else
     buffer_bytes = (size_t)sunxi_mmc_dma_blocks(descriptor_slots) * SUNXI_MMC_BLOCK_BYTES;
+#endif
     buffers = os_owner_memory_below(SD_BUFFER_COUNT * buffer_bytes, 64, OS_MEMORY_CACHED,
                                     UINT64_C(1) << 34);
     if (!buffers) {
@@ -881,20 +893,38 @@ _Static_assert(OS_SD_RECOVERIES == A733_MMC_RECOVERIES,
 static uint8_t *blob_copy;                       /* sized from the input at enable time, kept for the image's lifetime */
 
 /* The wait loop: poll, then sleep on the interrupt or a one-shot timer, as the core's hint says. */
-struct drive { enum a733_mmc_platform_result r; int (*poll)(void); };
+struct drive {
+    enum a733_mmc_platform_result r;
+    int (*poll)(void);
+    uint32_t write_blocks, observed_blocks;
+    int stopped;
+};
 static int dr_poll(void *c)
 {
     struct drive *d = c;
     if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}
     if (d->poll) return d->poll();
     d->r = a733_mmc_platform_poll(&platform);
+    if (d->write_blocks && !d->stopped && (d->r == A733_MMC_PENDING || d->r == A733_MMC_COMPLETE)) {
+        const struct sunxi_mmc_result *result = &platform.core.result;
+        if (result->submitted) {
+            d->stopped = 1;
+            os_sd_write_progress(OS_SD_WRITE_STOP_US + OS_SD_PAUSE_US);
+        } else if (result->transferred_blocks > d->observed_blocks) {
+            d->observed_blocks = result->transferred_blocks;
+            uint64_t allowance = OS_SD_WRITE_PROGRESS_US;
+            if (d->observed_blocks == d->write_blocks)
+                allowance += OS_SD_WRITE_STOP_US;
+            os_sd_write_progress(allowance);
+        }
+    }
     return d->r != A733_MMC_PENDING && d->r != A733_MMC_BUSY;
 }
-/* Check for a missed interrupt before the attempt can expire. A
- * write has a separate stop allowance after its block busy interval. */
+/* Observe returned write descriptors before the per-block busy allowance
+ * expires, even if no command-completion interrupt has arrived. */
 static uint32_t recheck_for(uint32_t blocks, int write)
 {
-    return write ? SUNXI_SD_WRITE_BUSY_US : (uint32_t)(read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES) / 2u);
+    return write ? SUNXI_SD_WRITE_BUSY_US / 2u : (uint32_t)(read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES) / 2u);
 }
 static volatile enum sunxi_mmc_wait last_hint;
 static _Atomic uint64_t recheck_count;
@@ -923,9 +953,9 @@ static void hw_irq_counts(uint32_t entries[8], uint32_t *stray, uint32_t *rechec
     *stray = atomic_load(&irq_stray_count);
 }
 static int dr_live(void *c) { (void)c; return sd_time_left(config.lifetime_deadline_us)&&board_live(NULL); }
-static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us)
+static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks)
 {
-    struct drive d = {A733_MMC_PENDING, NULL};
+    struct drive d = {.r = A733_MMC_PENDING, .write_blocks = write_blocks};
     const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_us};
     if(storage_wait_run(&ops,sd_deadline(deadline))<0)d.r=A733_MMC_ERROR;
     return d.r;
@@ -934,7 +964,7 @@ static int async_value;
 static int async_poll(void) { async_value = sd_poll(NULL); return async_value != 0; }
 static int hw_wait_async(void)
 {
-    struct drive d = {A733_MMC_PENDING, async_poll};
+    struct drive d = {.r = A733_MMC_PENDING, .poll = async_poll};
     const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_for(blocks_in_flight, 0)};
     async_value = 0;
     /* sd_poll can consume more than one attempt. The outer wait covers
@@ -961,7 +991,7 @@ static int hw_allocation_unit(uint32_t *sectors)
         r=a733_mmc_platform_sd_status(&platform,status,sd_deadline(deadline));
     } while(r==A733_MMC_BUSY&&board_live(NULL));
     if (r != A733_MMC_PENDING) return 0;
-    r = drive_platform(deadline, recheck_for(1, 0));
+    r = drive_platform(deadline, recheck_for(1, 0), 0);
     if (r != A733_MMC_COMPLETE) return DIAG(35, PLATX(r));
     do {
         if(!sd_time_left(deadline))return DIAG(36,PLATX(A733_MMC_ERROR));
@@ -1049,6 +1079,7 @@ static int hw_write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
     /* A recoverable error (a controller, card or timeout error, a CRC status error or a busy timeout among them) identifies the card again, which tunes again, and on
      * the second one in a row steps the mode down (a733_mmc_platform_recover); the same piece, the same sectors and data, is then written again, inside the same bounds. */
     for (unsigned attempt = 0;; ++attempt) {
+        os_sd_write_progress(OS_SD_BOUND_WRITE_US);
         uint64_t transfer_us = sunxi_mmc_wire_us(card.card_hz, card.bus_width, count, SUNXI_MMC_BLOCK_BYTES);
         uint64_t deadline = sd_attempt_deadline((uint64_t)count * SUNXI_SD_WRITE_BUSY_US + OS_SD_WRITE_STOP_US + transfer_us);
         do {
@@ -1056,8 +1087,11 @@ static int hw_write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
             r=a733_mmc_platform_write_dma(&platform,&authority,A733_BOUNDED_WRITE_TOKEN,sector,count,dma,sd_deadline(deadline));
         } while(r==A733_MMC_BUSY&&board_live(NULL));
         if (r != A733_MMC_PENDING) return write_fail(33, r, sector, count);
-        r = drive_platform(deadline, recheck_for(count, 1));
-        if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES && recover_blocking()) continue;
+        r = drive_platform(deadline, recheck_for(count, 1), count);
+        if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES) {
+            os_sd_write_progress(OS_SD_RECOVERY_US);
+            if (recover_blocking()) continue;
+        }
         break;
     }
     if (r != A733_MMC_COMPLETE) return write_fail(34, r, sector, count);

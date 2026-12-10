@@ -63,18 +63,11 @@ struct a733_storage_bounds;
 #define OS_SD_SESSION_LADDER_US (OS_SD_RECOVERIES * SUNXI_SD_WRITE_BUSY_US + (OS_SD_RECOVERIES - 1u) * (SUNXI_SD_INIT_US + OS_SD_MEASURED_IDENTIFY_US))
 
 #define OS_SD_BOUND_READ_US (OS_SD_STEP_US + OS_SD_READ_WORST_US)
-#define OS_SD_BOUND_WRITE_BASE_US (OS_SD_STEP_US + OS_SD_WRITE_FIXED_US)
-#define OS_SD_BOUND_WRITE_BLOCK_US (OS_SD_RECOVERIES * OS_SD_WRITE_BLOCK_US)
-#define OS_SD_BOUND_WRITE_US (OS_SD_BOUND_WRITE_BASE_US + OS_SD_SECTORS * OS_SD_BOUND_WRITE_BLOCK_US)
+/* Observe the card-side block count on the owner's recheck timer. Give
+ * that observation and the caller's timer one wake allowance each. */
+#define OS_SD_WRITE_PROGRESS_US (OS_SD_WRITE_BLOCK_US + 2u * OS_SD_PAUSE_US)
+#define OS_SD_BOUND_WRITE_US (OS_SD_STEP_US + OS_SD_WRITE_PROGRESS_US)
 #define OS_SD_BOUND_LOADER_US (OS_SD_STEP_US + OS_SD_PROGRESS_READ_US)
-#define OS_SD_BOUND_WRITE_RANGE_US (OS_SD_BOUND_WRITE_US + 2u * OS_SD_PROGRESS_WRITE_US)
-/* SD Status AU_SIZE begins at 16 KiB (SD 9.10 table 4-47). An unaligned
- * range can clip at both a unit boundary and a command-grid boundary.
- * Charge the stop/status/recovery overhead for both, plus each sector's
- * transfer on the one possible retry after a successful piece. */
-#define OS_SD_MIN_AU_SECTORS (16u * 1024u / 512u)
-#define OS_SD_PROGRESS_WRITE_OVERHEAD_US (2u * (OS_SD_WRITE_STOP_US + OS_SD_PAUSE_US) + OS_SD_RECOVERY_US)
-#define OS_SD_BOUND_WRITE_SECTOR_US (2u * OS_SD_WRITE_BLOCK_US + (2u * OS_SD_PROGRESS_WRITE_OVERHEAD_US + OS_SD_MIN_AU_SECTORS - 1u) / OS_SD_MIN_AU_SECTORS)
 #define OS_SD_BOUND_UNIT_US (OS_SD_STEP_US + SUNXI_SD_READ_ACCESS_US + 2u * OS_SD_PAUSE_US + OS_SD_WIRE_BLOCK_MAX_US)
 #define OS_SD_BOUND_STEP_US OS_SD_STEP_US
 #define OS_SD_BOUND_BACKUP_SECTOR_US OS_SD_PROGRESS_READ_US
@@ -114,6 +107,8 @@ struct os_sd_hw {
 /* Open the card in the calling task (it becomes the owner) and return the hardware operations; NULL on failure. */
 const struct os_sd_hw *os_sd_open_owner(void);
 void os_sd_close_owner(void);
+/* Owner-only update after a write advances or enters bounded recovery. */
+void os_sd_write_progress(uint64_t allowance_us);
 /* The read-only open and close under their write-image names (large_sd.c). */
 const struct os_large_device *os_sd_open_owner_device(void);
 void os_sd_close_owner_device(void);

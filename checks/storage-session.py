@@ -8,8 +8,7 @@ walk of the ladder, not one per piece (apps/os/sd_hw.h). Cases:
   machine    a model of the recover policy walks the ladder: it makes the 8 calls of A733_MMC_RECOVERIES (7 restarts and a refusal), a
              completed read resets the count, and no sequence of errors costs a session more than one ladder plus a progress path
              for each error that a completed read follows (the model is run over all error patterns of up to 12 pieces);
-  bounds     each kind's bound covers the model's worst path for its units and is the unit's progress path, and a loader read served
-             ahead is covered by the larger of the two walks;
+  bounds     read and enable allowances cover their modeled work, and write supervision covers one interval without block progress;
   session    the storage-write run deadline is own work + one ladder walk + the progress window, the lifetime derived from it admits
              it, tools/session.py preserves an explicit caller deadline;
   sources    the application defines the progress window it declares to supervision, and the guard of the long modes stops one ladder walk and the window before the session's end, and the owner waits up to the request's bound.
@@ -62,14 +61,12 @@ def terms(c):
     assert (c['OS_SD_READ_WORST_US'], c['OS_SD_WRITE_WORST_US'], c['OS_SD_OPEN_BOUND_US']) == (read_worst, write_worst, opened), c
     progress_read, progress_write = 2 * (read + pause) + recovery, 2 * (write + pause) + recovery
     assert (c['OS_SD_PROGRESS_READ_US'], c['OS_SD_PROGRESS_WRITE_US']) == (progress_read, progress_write)
-    overhead = 2 * (500_000 + 2 * pause) + recovery
-    sector = 2 * (500_000 + wire) + -(-2 * overhead // 32)
-    block = tries * (500_000 + wire)
-    write_base = step + write_worst - blocks * block
-    expected = {'K_READ': (step + read_worst, 0, 0), 'K_ASYNC_READ': (step + read_worst, 0, 0), 'K_WRITE': (write_base, block, 0),
-                'K_CLASSIFIED_WRITE': (write_base, block, 0), 'K_ENABLE': (step, progress_read, read_worst - progress_read),
+    gap = 500_000 + wire + 2 * pause
+    assert c['OS_SD_WRITE_PROGRESS_US'] == gap
+    expected = {'K_READ': (step + read_worst, 0, 0), 'K_ASYNC_READ': (step + read_worst, 0, 0), 'K_WRITE': (step + gap, 0, 0),
+                'K_CLASSIFIED_WRITE': (step + gap, 0, 0), 'K_ENABLE': (step, progress_read, read_worst - progress_read),
                 'K_UNIT': (step + 100_000 + wire + 2 * pause, 0, 0), 'K_REGION': (step, 0, 0), 'K_TRANSACTION': (step, 0, 0),
-                'K_CLOSE': (step + gic * pause + close_worst, 0, 0), 'K_WRITE_RANGE': (step + write_worst + 2 * progress_write, sector, 0)}
+                'K_CLOSE': (step + gic * pause + close_worst, 0, 0), 'K_WRITE_RANGE': (step + gap, 0, 0)}
     assert table(c) == expected, (table(c), expected)
     assert c['OS_SD_BOUND_LOADER_US'] == step + progress_read
     kinds = re.search(r'enum kind \{([^}]*)\}', (ROOT / 'apps/os/sd_owner.c').read_text()).group(1).replace(' ', '').split(',')
@@ -153,19 +150,9 @@ def bounds(c):
         enable = t['K_ENABLE'][0] + n * t['K_ENABLE'][1] + t['K_ENABLE'][2]
         assert enable == c['OS_SD_STEP_US'] + c['OS_SD_READ_WORST_US'] + (n - 1) * c['OS_SD_PROGRESS_READ_US']
     assert t['K_ENABLE'][0] == c['OS_SD_STEP_US']                       # a scratch blob lists none: the step only
-    for sectors in (1, 256, 257, 16384):
-        # An interval beginning at the last sector of an AU can meet both
-        # grids. Count the resulting pieces and sum progress per piece.
-        units = 32
-        pieces = 1 + -(-(sectors - 1) // units)
-        run = t['K_WRITE_RANGE'][0] + sectors * t['K_WRITE_RANGE'][1]
-        edges = (pieces - 1) * c['OS_SD_PROGRESS_WRITE_OVERHEAD_US']
-        assert run >= c['OS_SD_STEP_US'] + c['OS_SD_WRITE_WORST_US'] + edges + 2 * (sectors - 1) * c['OS_SD_WRITE_BLOCK_US']
-    # A loader read served ahead: the walk is spent by it or by this request. Either way the total is covered by this request's own
-    # walk and the loader's progress path.
-    for own_walk, own_progress in ((c['OS_SD_WRITE_WORST_US'], c['OS_SD_PROGRESS_WRITE_US']), (c['OS_SD_READ_WORST_US'], c['OS_SD_PROGRESS_READ_US'])):
-        covered = c['OS_SD_STEP_US'] + own_walk + c['OS_SD_BOUND_LOADER_US']
-        assert covered >= c['OS_SD_STEP_US'] + c['OS_SD_READ_WORST_US'] + own_progress, (own_walk, own_progress)
+    for kind in ('K_WRITE', 'K_CLASSIFIED_WRITE', 'K_WRITE_RANGE'):
+        assert t[kind] == (c['OS_SD_STEP_US'] + c['OS_SD_WRITE_PROGRESS_US'], 0, 0)
+    assert c['OS_SD_BOUND_LOADER_US'] == c['OS_SD_STEP_US'] + c['OS_SD_PROGRESS_READ_US']
     return 6
 
 
@@ -192,7 +179,8 @@ def sources():
     assert 'ss_progress_window(PROGRESS_WINDOW_US);' in app
     assert '#define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)' in app, 'the guard is not derived from the ladder walk and the window'
     owner = (ROOT / 'apps/os/sd_owner.c').read_text()
-    assert 'main_wait(bound_from_now(request_bound_us(r)), main_request_done);' in owner
+    assert 'main_wait(0, main_request_done, &r->write_until_us);' in owner
+    assert 'main_wait(bound_from_now(request_bound_us(r)), main_request_done, NULL);' in owner
     mmc = (ROOT / 'drivers/storage/a733_mmc_platform.c').read_text()
     assert 'if(errors>=2){' in mmc and 'if(taken)p->recover_errors=0;' in mmc and 'if(!timing)return A733_MMC_INVALID;' in mmc, \
         'the recovery policy that the model and the bounds rest on has changed'

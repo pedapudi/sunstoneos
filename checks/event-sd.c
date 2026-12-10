@@ -94,6 +94,8 @@ static uint32_t unit_sectors;
 static _Atomic(struct request *) loader_slot,writer_slot;
 static struct request loader_async;
 static void finish(struct request *,int);
+static struct request *active_write;
+static void model_write(struct request *r);
 /* How long the owner holds each request it serves in the request-bound cases, in the order it serves them. */
 static uint64_t hold_us[2];
 static void serve(struct request *r)
@@ -109,6 +111,7 @@ static void serve(struct request *r)
         uint64_t until=now_us()+hold_us[index];
         while(now_us()<until)assert(sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR);
     }
+    if(mode==20)model_write(r);
     finish(r,1);
     if(mode==0)xTaskNotifyGiveIndexed(test_task,SS_NOTIFY_DEADLINE);
 }
@@ -153,6 +156,17 @@ extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c define
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 #include "event-sd-production.h"
+
+static void model_write(struct request *r)
+{
+    assert(sunstone_deadline_register());
+    active_write=r;
+    for(unsigned block=0;block<8;++block){
+        os_sd_write_progress(OS_SD_WRITE_PROGRESS_US);
+        assert(sunstone_deadline_wait_until(now_us()+250000u)==SUNSTONE_DEADLINE_EXPIRED);
+    }
+    active_write=NULL;
+}
 /* The supervisor's verdict on the application while its main task waits: a sample in the shim's script task, where every
  * other service reports progress first. */
 static unsigned healthy_samples;
@@ -201,11 +215,10 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     uint64_t us=0;
     switch(kind){
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
-    case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_FIXED_US+(uint64_t)units*OS_SD_BOUND_WRITE_BLOCK_US;break;
+    case K_WRITE: case K_CLASSIFIED_WRITE: case K_WRITE_RANGE:
+        us=OS_SD_STEP_US+OS_SD_WRITE_BLOCK_US+2u*OS_SD_PAUSE_US;break;
     /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
     case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
-    /* A piece's bound and one progress path, then a progress path's share for each sector. */
-    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+2u*OS_SD_PROGRESS_WRITE_US+(uint64_t)units*OS_SD_BOUND_WRITE_SECTOR_US;break;
     case K_UNIT: us=OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;break;
     case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
@@ -437,6 +450,16 @@ static void test(void *unused)
         assert(healthy_samples==samples);
         board_service_progress(OS_SERVICE_APPLICATION);assert(os_services_healthy(now_us())==1);
         printf("PASS kind %u behind a loader read: the main task's bound of %llu us covers both\n",bound_kind,(unsigned long long)bound);
+    } else if(mode==20){
+        main_task_setup();
+        assert(start()==1&&ready==1);
+        const uint64_t from=now_us();
+        board.session.deadline_us=from+3000000u;
+        const unsigned samples=healthy_every(from+250000u,from+2000000u);
+        struct request r={.kind=K_WRITE_RANGE,.count=2040};
+        assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+2000000u);
+        assert(healthy_samples==samples);
+        puts("PASS a long write renews supervision only at observed block boundaries");
     } else if(mode==8){
         xTaskNotifyGive(test_task); /* The application's index zero remains owned by it. */
         owner=owner_task=host_task_create("sd-async",owner_main,NULL,2);

@@ -99,7 +99,7 @@ def main():
     production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+waits+'\n'+
                   function(owner,'owner_open_allowed')+'\n'+function(owner,'publish_ready')+'\n'+
                   function(owner,'open_card')+'\n'+entry+'\n'+
-                  '\n'.join(function(owner,n) for n in ('bound_from_now','main_wait','open_published','main_request_done'))+'\n'+
+                  '\n'.join(function(owner,n) for n in ('is_write','bound_from_now','os_sd_write_progress','main_wait','open_published','main_request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
                   function(owner,'proxy_poll')+'\n'+function(owner,'finish')+'\n'+backups+'\n'+
                   function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+function(owner,'os_large_device_close')+'\n'+
@@ -219,10 +219,10 @@ def main():
     # A request-bound case: (mode, kind name, count, loader state); see checks/event-sd.c modes 16 to 18.
     def bound_case(mode, kind, units=0, loader=0):
         return [mode, str(kinds[kind]), str(units), str(loader)]
-    long_inside = bound_case('16', 'K_WRITE')
+    long_inside = bound_case('16', 'K_READ')
     if 'progress' in selected:
         # A slow open, a slow request: the main task waits longer than its window.
-        for case in (['15'], long_inside):
+        for case in (['15'], long_inside, ['20']):
             run=subprocess.run([str(exe),*case],capture_output=True,text=True,env=environment(),timeout=60)
             (args.output/f'case-{"-".join(case)}.log').write_text(run.stdout+run.stderr)
             assert not run.returncode,run.stdout+run.stderr
@@ -232,7 +232,7 @@ def main():
         main_open = 'if (self == os_application_main_task()) {'
         main_piece = 'if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {\n        atomic_store(&main_request, r);'
         # One OS wait only: the wake at 1.6 s ends it, and the main task then waits for the bit undeclared.
-        loop = 'while (!done() && sunstone_deadline_now_us() < limit) {'
+        loop = 'while (!done()) {'
         for name, text, case in (('open-wait-undeclared', production.replace(main_open, 'if (0) {'), ['15']),
                                  ('one-os-wait', production.replace(loop, loop.replace('while', 'if', 1)), ['15']),
                                  ('request-wait-undeclared', production.replace(main_piece, main_piece.replace(
@@ -269,7 +269,7 @@ def main():
                 # One bound for every kind, the 2.5 s of one write piece after one loader read without recovery.
                 ('one-fixed-bound', lookup, '(void)bound; uint64_t us = UINT64_C(2500000);', long_inside, 'healthy_now'),
                 # One bound for every kind, the longest: a short request held past its own bound is not caught.
-                ('one-longest-bound', lookup, '(void)bound; uint64_t us = OS_SD_BOUND_WRITE_US;', bound_case('17', 'K_UNIT'), 'stale_now'),
+                ('one-longest-bound', lookup, '(void)bound; uint64_t us = OS_SD_BOUND_READ_US;', bound_case('17', 'K_UNIT'), 'stale_now'),
                 # The enable bounded without its backup sector re-reads.
                 ('enable-without-reads', lookup, 'uint64_t us = bound[r->kind].fixed_us;', bound_case('16', 'K_ENABLE', 2), 'healthy_now'),
                 # The enable without the first sector's ladder walk: its progress paths alone are shorter than a failing read.
@@ -279,8 +279,7 @@ def main():
                 ('ladder-per-unit', lookup, 'uint64_t us = bound[r->kind].fixed_us + (uint64_t)r->count * (bound[r->kind].per_unit_us + bound[r->kind].first_unit_us + OS_SD_READ_WORST_US);',
                  bound_case('17', 'K_ENABLE', 2), 'stale_now'),
                 # A run with no progress path for its pieces.
-                ('range-without-progress', lookup, 'uint64_t us = bound[r->kind].fixed_us + (r->kind == K_WRITE_RANGE ? 0 : (uint64_t)r->count * bound[r->kind].per_unit_us);',
-                 bound_case('16', 'K_WRITE_RANGE', 256), 'healthy_now'),
+                ('range-without-progress', 'if (write_until_us)\n', 'if (write_until_us && !limit)\n', ['20'], 'healthy_now'),
                 # No term for a loader read served ahead.
                 ('no-loader-term', loader_term, '', bound_case('18', 'K_UNIT'), 'healthy_now'),
                 # The loader term kept after the loader has released the card.
