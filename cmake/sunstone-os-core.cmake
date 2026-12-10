@@ -8,6 +8,7 @@ option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
 option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retirement" OFF)
 option(SUNSTONE_A733_OS_RADIO_SCAN "Radio station that scans and returns: board workload 3, no USB host, scan-only profile, normal return" OFF)
 option(SUNSTONE_A733_OS_GPU "OS GPU compute queue" OFF)
+option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_G2D_CONVERT_VARIANTS "G2D convert variants for the g2d-convert board stage only (include/a733_g2d_convert.h)" OFF)
 if(SUNSTONE_G2D_CONVERT_VARIANTS AND NOT SUNSTONE_APPLICATION STREQUAL "g2d-convert")
   message(FATAL_ERROR "SUNSTONE_G2D_CONVERT_VARIANTS is for the g2d-convert board stage only")
@@ -202,7 +203,8 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
-  list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c)
+  list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
+    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c)
   # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
   # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
   # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
@@ -497,8 +499,8 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      # The radio station's Bluetooth controller service keeps the H4 transport and HCI worker in the core.
-      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le)\\.c$"))
+      # The radio station's Bluetooth controller service keeps the H4 transport, the HCI worker, the LE links, the GATT client and the scan duplicate filter in the core.
+      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le|unique|gatt)\\.c$"))
         set(selected TRUE)
       endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
@@ -585,6 +587,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
     "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
+  if(SUNSTONE_SSH_PROFILE)
+    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_PROFILE=1)
+  endif()
   list(APPEND os_external_inputs ${os_ssh_sources})
 endif()
 add_library(sunstone-os-settings INTERFACE)

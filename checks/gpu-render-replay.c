@@ -148,13 +148,50 @@ int main(int argc, char **argv)
     if (r.buffers > 1)
         mutants += refused(p, bytes, rec + PVR_REPLAY_RECORD_BYTES, 8, pvr_replay_buffer_at(p, 0).address); /* overlap */
 
+    /* Growth as pvr_free_list_process_grow_req and pvr_free_list_grow do it:
+     * the firmware consumed the ready pages; grow_pages more when they fit
+     * under the maximum and in the available pages, entries just below the
+     * pages in use, the ready share held back again; the response carries
+     * delta, the list's pages and the ready pages. */
+    unsigned grown = 0;
+    {
+        const struct pvr_replay_free_list *g = &r.global;
+        uint32_t active = g->initial, ready = 0, start = 0, steps = 0;
+        unsigned char response[PVR_CCB_COMMAND_BYTES];
+        while (g->grow && active + g->grow <= g->maximum && steps < 4) {
+            const uint32_t before = active;
+            const uint32_t delta = pvr_replay_grow(g, 0xc0c007c0u, g->grow, &active, &ready, &start, response);
+            uint32_t expect_ready = (uint32_t)((uint64_t)active * g->threshold / 100);
+            if (expect_ready > g->grow) expect_ready = g->grow;
+            expect_ready &= ~3u;
+            CHECK(delta == g->grow && active == before + g->grow && ready == expect_ready);
+            CHECK(start == g->maximum - before - g->grow);
+            CHECK(pvr_get32(response) == (PVR_CCB_MAGIC | 110u) && pvr_get32(response + 4) == 0 &&
+                  pvr_get32(response + 8) == 0xc0c007c0u && pvr_get32(response + 12) == delta &&
+                  pvr_get32(response + 16) == active && pvr_get32(response + 20) == ready);
+            ++steps; ++grown;
+        }
+        /* Too few pages left: no growth, every page current. */
+        const uint32_t before = active;
+        CHECK(pvr_replay_grow(g, 0xc0c007c0u, g->grow ? g->grow - 1 : 0, &active, &ready, &start, response) == 0 &&
+              active == before && ready == 0 && pvr_get32(response + 12) == 0 && pvr_get32(response + 16) == before);
+        /* At the maximum: none. */
+        uint32_t full = g->maximum, full_ready = 4;
+        CHECK(pvr_replay_grow(g, 1, UINT32_MAX, &full, &full_ready, &start, response) == 0 && full == g->maximum);
+        /* A list without growth (the local list) never grows. */
+        const struct pvr_replay_free_list *l = &r.local;
+        uint32_t local = l->initial, local_ready = 0;
+        CHECK(l->grow || pvr_replay_grow(l, 1, UINT32_MAX, &local, &local_ready, &start, response) == 0);
+        CHECK(pvr_get32(response + 12) == 0);
+    }
     printf("{\"buffers\": %u, \"bytes\": %llu, \"width\": %u, \"height\": %u, "
            "\"common_fields_matched\": %u, \"recorded_common_fields\": %u, \"data_words_matched\": %u, "
            "\"global_current\": %u, \"global_ready\": %u, \"local_current\": %u, \"local_ready\": %u, "
-           "\"pm_pages\": %u, \"tpc_size\": %u, \"native_tpc_size\": %u, \"refused_mutants\": %u}\n",
+           "\"pm_pages\": %u, \"tpc_size\": %u, \"native_tpc_size\": %u, \"refused_mutants\": %u, "
+           "\"growth_steps\": %u}\n",
            r.buffers, (unsigned long long)bytes, r.width, r.height, common_same, recorded_fields, data_same,
            current_pages[0], ready_pages[0], current_pages[1], ready_pages[1], r.global.initial + r.local.initial,
-           pvr_get32(a + 8), need.bytes[PVR_RENDER_TPC], mutants);
+           pvr_get32(a + 8), need.bytes[PVR_RENDER_TPC], mutants, grown);
     free(p);
     return 0;
 }

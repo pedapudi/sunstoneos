@@ -136,6 +136,10 @@ int umem_handoff(struct umem *, const struct umem_buf *, enum umem_state from, e
 int umem_map(struct umem *, const struct umem_buf *, const struct umem_space_ops *, void *space,
              uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address);
 int umem_unmap(struct umem *, const struct umem_buf *, const struct umem_space_ops *, void *space, uint64_t address);
+/* The number of the buffer's mappings in device spaces (a GPU context, an NPU directory, an IOMMU bank), which make
+ * umem_free refuse it; UMEM_NOT_OWNED for a stale handle. A caller that must not change a CPU mapping of a buffer it
+ * cannot free asks first. */
+int umem_device_maps(struct umem *, const struct umem_buf *);
 
 /* The handle of the allocated extent that starts at base (a kernel path that knows the address, not the handle). */
 int umem_lookup(struct umem *, uint64_t base, struct umem_buf *out);

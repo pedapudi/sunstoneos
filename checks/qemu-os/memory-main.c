@@ -5,7 +5,10 @@
  *           acquired, written at both ends and released; and the refusals: a second release, a release of the input
  *           region, of an address inside an acquired extent, an acquire of no bytes and a write-only acquire. The result
  *           is {tag, first base, second base, nonzero words seen, worker status, 1 GiB base, the five refusals packed in
- *           bytes 0 to 4 as negated statuses}.
+ *           bytes 0 to 4 as negated statuses, the GPU memory word}. The GPU memory word holds negated statuses in bytes
+ *           0 to 4: the acquire and release of 2 MiB that the GPU may read, which no queue leases; the acquire of 2 MiB
+ *           uncached that both the CPU and the GPU may write; its release; and a write-back acquire with CPU and GPU
+ *           write. Byte 5 counts the words of the uncached memory that did not read back as written.
  *   mode 1: acquire 64 MiB, release it and read its first byte: an EL0 fault at that address.
  *   mode 2: acquire 64 MiB read-only, read it, then write its first byte: an EL0 fault at that address. */
 #include "sunstone_app.h"
@@ -60,7 +63,7 @@ void memory_test_main(const struct ss_grant *grant)
         }
         ss_fail(0xe04);
     }
-    uint64_t result[7] = {TAG};
+    uint64_t result[8] = {TAG};
     if (ss_memory_acquire(256 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE, &p)) ss_fail(0xe05);
     result[1] = (uintptr_t)p;
     volatile uint64_t *w = p;
@@ -91,5 +94,20 @@ void memory_test_main(const struct ss_grant *grant)
     };
     for (unsigned i = 0; i < 5; ++i) result[6] |= (uint64_t)(uint8_t)-refusals[i] << (8 * i);
     if (ss_memory_release(p)) ss_fail(0xe0b);
+    void *gpu, *both, *refused;
+    int gpu_status[5];
+    gpu_status[0] = ss_memory_acquire(2 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &gpu);
+    gpu_status[1] = gpu_status[0] ? 0 : ss_memory_release(gpu);
+    gpu_status[2] = ss_memory_acquire(2 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_WRITE | SS_MEMORY_UNCACHED, &both);
+    uint64_t mismatched = 0;
+    if (!gpu_status[2]) {
+        volatile uint64_t *u = both;
+        for (uint64_t i = 0; i < 2 * MIB / 8; i += 64) u[i] = ~i;
+        for (uint64_t i = 0; i < 2 * MIB / 8; i += 64) mismatched += u[i] != ~i;
+    }
+    gpu_status[3] = gpu_status[2] ? 0 : ss_memory_release(both);
+    gpu_status[4] = ss_memory_acquire(2 * MIB, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_WRITE, &refused);
+    for (unsigned i = 0; i < 5; ++i) result[7] |= (uint64_t)(uint8_t)-gpu_status[i] << (8 * i);
+    result[7] |= (mismatched < 255 ? mismatched : 255) << 40;
     ss_finish(result, sizeof result);
 }

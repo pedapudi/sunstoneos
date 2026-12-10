@@ -1269,13 +1269,16 @@ def main():
     # and only memory the call returned can be given back.
     c = run_case('memory-acquire-release', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(0), '4G')
     c.clean()
-    tag, first, second, nonzero, worker, gib, refusals = struct.unpack('<6Qq', bytes.fromhex(c.finished['result']))
+    tag, first, second, nonzero, worker, gib, refusals, gpu = struct.unpack('<6QqQ', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4d454d4f5259 and first and second and not (first | second | gib) & 0x1fffff,
               'memory result %#x, bases %#x %#x %#x' % (tag, first, second, gib))
     c.require(nonzero == 0, '%d words of the second acquire were not zero' % nonzero)
     c.require(worker == 0, 'the worker task\'s acquire and release returned %d' % worker)
     # Second release, the input region, an address inside an extent: not owned (3); no bytes, write-only access: invalid (1).
     c.require(refusals == 0x0101030303, 'refusals %#x' % refusals)
+    # GPU memory that no queue leases is given back; uncached memory takes CPU and GPU write and reads back what the CPU
+    # wrote; write-back memory refuses CPU and GPU write together (invalid, 1).
+    c.require(gpu == 0x0100000000, 'GPU memory word %#x' % gpu)
     c = run_case('memory-released-faults', memory_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
     c.failed_with('APPLICATION', 0xe24)
     c.require(not int(c.failure['value'], 16) & 0x1fffff, 'the released memory faulted at %s' % c.failure['value'])

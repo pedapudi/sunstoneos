@@ -315,9 +315,12 @@ def case_board_hold(home):
     runner = Process(code % (str(ROOT / 'tools'), str(home), 60))
     try:
         assert runner.line(WAIT) == 'HELD'
-        waiter = Process("import sys,time; sys.path.insert(0,%r); import gate_slots; t=time.time(); "
+        # The waiter reports STARTED before it waits, so the hold below is measured from the wait's start and not from
+        # the interpreter's start, which takes over half a second on a host loaded by other gates.
+        waiter = Process("import sys,time; sys.path.insert(0,%r); import gate_slots; t=time.time(); print('STARTED', flush=True); "
                          "gate_slots.wait_for_board(%r, announce=None); print('WAITED %%.2f' %% (time.time()-t), flush=True)"
                          % (str(ROOT / 'tools'), str(home)))
+        assert waiter.line(WAIT) == 'STARTED'
         assert waiter.line(1.0) is None, 'a step started beside a runner in its FEL work'
         runner.release()
         assert runner.line(WAIT) == 'FREE'
