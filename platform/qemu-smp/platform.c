@@ -112,6 +112,9 @@ static void local_init(void) {
     uint64_t sctlr;
     __asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
     sctlr |= (1UL << 12) | (1UL << 2) | 1;
+#if configUSE_PASSIVE_IDLE_HOOK
+    sctlr |= 1UL << 16; /* SCTLR_EL1.nTWI permits the idle task's EL0 WFI. */
+#endif
     __asm__ volatile("msr sctlr_el1, %0\n isb" :: "r"(sctlr) : "memory");
     uintptr_t r = GICR + core() * 0x20000, s = r + 0x10000;
     write32(r + 0x14, read32(r + 0x14) & ~2U);

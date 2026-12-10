@@ -77,6 +77,11 @@ static unsigned wait_turn(uint64_t expected, uint64_t deadline)
         if (value > expected) return LATENCY_CAUSE_PING_SEQUENCE;
         if (!(++polls & TIMEOUT_POLL_MASK) && now() >= deadline)
             return LATENCY_CAUSE_PING_TIMEOUT;
+#ifdef SUNSTONE_LATENCY_MODEL
+        /* Single-threaded QEMU ends this vCPU's turn on YIELD. Let the
+         * peer run without spending a whole guest-time slice polling. */
+        __asm__ volatile("yield");
+#endif
     }
 }
 static unsigned wait_counter(unsigned core, uint64_t deadline)

@@ -6,6 +6,9 @@ and back. The check compares the conversion with the exact floor(t * 10^6 / f), 
 other rates, at the ends of the range and at 200,000 pseudo-random values each: the conversion is never below the exact value, exceeds it
 by at most one below 2^63 ticks, and equals it below 2^63 / d ticks at a whole d MHz. It requires the conversion to be
 nondecreasing and the inverse to return the first counter value that reaches a microsecond.
+The nanosecond conversion stays within -2 ns and +1 ns of exact time through 12 years at 24 MHz, remains
+nondecreasing at the 64-bit limits, and saturates when nanoseconds no longer fit.
+The NPU elapsed clock preserves fractional time across samples and low-56-bit wraps at explicit counter rates.
 
 platform/a733/counter_clock.c runs with a modeled exception level, core number and counter
 (SUNSTONE_COUNTER_MODEL). The cases: readings rise with the counter; a reading below its core's history faults the
@@ -20,7 +23,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['include/a733_counter_time.h', 'include/a733_counter_clock.h', 'platform/a733/counter_clock.c',
-                'runtime/deadline-a733.c', 'checks/counter-time.py']
+                'include/counter_clock.h', 'runtime/counter_clock.c', 'runtime/deadline-a733.c', 'checks/counter-time.py']
 GATE_RUNS = [['--output', '{output}']]
 
 TEST = r'''
@@ -47,10 +50,52 @@ uint64_t a733_counter_model_ticks(void)
 #include "a733_counter_clock.h"
 #include "a733_counter_time.h"
 #include "counter_clock.inc"
+#include "elapsed_counter_clock.inc"
 
 static uint64_t state=0x9e3779b97f4a7c15ull;
 static uint64_t next(void){state^=state<<13;state^=state>>7;state^=state<<17;return state;}
 static uint64_t exact(uint64_t t,uint64_t hz){return (uint64_t)(((unsigned __int128)t*1000000u)/hz);}
+
+static void nanoseconds(void)
+{
+    const uint64_t hz = 24000000, twelve_years = hz * (12u * 36525u / 100u * UINT64_C(86400));
+    model_hz = hz;
+    atomic_store(&a733_counter_time_state.hz, 0);
+    const uint64_t saturation = (uint64_t)(((unsigned __int128)UINT64_MAX * hz) / 1000000000u);
+    for (unsigned i = 0; i < 100000; ++i) {
+        const uint64_t t = i < 1000 ? i : i < 2000 ? twelve_years - (i - 1000) : next() % (twelve_years + 1);
+        const uint64_t ns = a733_counter_time_ns(t);
+        const unsigned __int128 exact_num = (unsigned __int128)t * 1000000000u;
+        const unsigned __int128 actual_num = (unsigned __int128)ns * hz;
+        assert(actual_num + 2 * hz >= exact_num && actual_num < exact_num + hz);
+        assert(ns <= a733_counter_time_ns(t + 1));
+        const uint64_t edge = i < 1000 ? saturation - 500 + i : next() >> (i % 64);
+        assert(a733_counter_time_ns(edge) <= a733_counter_time_ns(edge + 1));
+    }
+    assert(a733_counter_time_ns(0) == 0);
+    assert(a733_counter_time_ns(UINT64_MAX - 1) == UINT64_MAX);
+    assert(a733_counter_time_ns(UINT64_MAX) == UINT64_MAX);
+}
+
+static void elapsed_clock(uint32_t hz)
+{
+    const uint64_t mask = (UINT64_C(1) << 56) - 1;
+    uint64_t start = mask - 4, counter = start;
+    unsigned __int128 total = 0;
+    struct counter_clock elapsed = {0};
+    assert(counter_clock_start(&elapsed, hz, counter));
+    for (unsigned i = 0; i < 10000; ++i) {
+        const uint64_t step = i < 256 ? 1 : next() >> 9;
+        counter = (counter + step) & mask;
+        total += step;
+        assert(counter_clock_sample(&elapsed, counter));
+        assert(elapsed.microseconds == (uint64_t)(total * 1000000u / hz));
+        assert(elapsed.remainder == (uint64_t)(total * 1000000u % hz));
+    }
+    const uint64_t us = elapsed.microseconds, remainder = elapsed.remainder;
+    assert(!counter_clock_sample(&elapsed, counter - 1));
+    assert(elapsed.previous == counter && elapsed.microseconds == us && elapsed.remainder == remainder);
+}
 
 static void conversion(uint64_t hz)
 {
@@ -101,7 +146,13 @@ int main(void)
 {
     static const uint64_t rates[]={24000000,1000000,19200000,25000000,50000000,54000000,100000000,4294967295u,
                                    32768000,1000001};
-    for(unsigned i=0;i<sizeof rates/sizeof rates[0];++i)conversion(rates[i]);
+    for(unsigned i=0;i<sizeof rates/sizeof rates[0];++i){
+        conversion(rates[i]);
+        elapsed_clock((uint32_t)rates[i]);
+    }
+    elapsed_clock(1);
+    elapsed_clock(999999);
+    nanoseconds();
     {uint64_t m,v;assert(!a733_counter_time_parameters(999999,&m,&v)&&!a733_counter_time_parameters(UINT64_C(1)<<32,&m,&v));}
     /* 24 MHz is a plain division by 24 in the range of a board's life. */
     model_hz=24000000;atomic_store(&a733_counter_time_state.hz,0);
@@ -138,7 +189,7 @@ int main(void)
     for(unsigned i=0;i<8;++i){w[i]=(struct worker){i,200000};assert(!pthread_create(&ids[i],NULL,reader,&w[i]));}
     for(unsigned i=0;i<8;++i)assert(!pthread_join(ids[i],NULL));
     assert(!atomic_load(&shared.failed));
-    puts("PASS counter conversion at ten rates, inverse, per-core history fault, stalled caller, eight readers");
+    puts("PASS counter conversion at ten rates, inverse, nanosecond bounds, elapsed wrap and carry, counter history");
     return 0;
 }
 '''
@@ -157,7 +208,9 @@ def main():
         (work / 'include').mkdir(parents=True, exist_ok=True)
         (work / 'include/a733_counter_time.h').write_text(time_header)
         (work / 'include/a733_counter_clock.h').write_text((ROOT / 'include/a733_counter_clock.h').read_text())
+        (work / 'include/counter_clock.h').write_text((ROOT / 'include/counter_clock.h').read_text())
         (work / 'counter_clock.inc').write_text(clock_source)
+        (work / 'elapsed_counter_clock.inc').write_text((ROOT / 'runtime/counter_clock.c').read_text())
         (work / 'test.c').write_text(TEST)
         exe = work / 'test'
         subprocess.run(['clang-21', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DSUNSTONE_COUNTER_MODEL',
