@@ -2772,6 +2772,22 @@ def daemon_code_cases(out):
             else:raise AssertionError('a pre-flight on files the daemon does not run was accepted')
         assert len(list((queue.root/'entries').glob('*/entry.json')))==1,'a refused submission was queued'
         passed('daemon-code-started-revision-not-head-decides-submit-and-check')
+        # The comparison is what the session depends on (board.session_content): a header whose daemon copy differs only in
+        # comments, text layout and a function declaration passes; one whose struct or macro differs is refused by name.
+        header='apps/board/radio.h';current=(board.ROOT/header).read_text()
+        assert header in board.session_files() and 'unsigned serve;' in current and '#define BOARD_RADIO_STAGE_SERVE ' in current
+        def started_with(text):
+            (daemon/header).write_text(text);git('commit','-qam','a variant of '+header);return git('rev-parse','HEAD')
+        cosmetic=current.replace('unsigned serve;','unsigned   serve; /* a changed comment */')+'\nint an_unrelated_call(void);\n'
+        for text,accepted in ((cosmetic,True),(current.replace('unsigned serve;','unsigned serve, extra;'),False),
+                              (re.sub(r'(#define BOARD_RADIO_STAGE_SERVE )(\S+)',r'\g<1>(\2 + 1)',current),False)):
+            record.write_text(json.dumps({'root':str(daemon),'started_revision':started_with(text)}))
+            try:board.require_daemon_code(queue.root)
+            except ValueError as error:
+                assert not accepted and 'differ: %s;'%header in str(error),str(error)
+            else:assert accepted,'a changed layout or constant in %s was accepted'%header
+        (daemon/header).write_text(current);git('commit','-qam','restore')
+        passed('daemon-code-comments-and-declarations-pass-layout-and-constants-refused')
         record.write_text(json.dumps({'root':str(daemon)}))
         try:board.require_daemon_code(queue.root)
         except ValueError as error:assert 'no started_revision' in str(error),str(error)

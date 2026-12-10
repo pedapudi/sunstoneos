@@ -111,11 +111,11 @@ static int exit_cmd(struct ssh_cmd *cmd)
 }
 
 const struct ssh_command ssh_builtin_commands[] = {
-    { "help", "list the commands", help, NULL },
-    { "echo", "write the arguments", echo, NULL },
-    { "cat", "copy input to output", cat, NULL },
-    { "uptime", "time since the board started", uptime, NULL },
-    { "sleep", "wait SECONDS", sleep_cmd, NULL },
-    { "exit", "end the session", exit_cmd, NULL },
+    { "help", "list the commands", help, NULL, NULL },
+    { "echo", "write the arguments", echo, NULL, NULL },
+    { "cat", "copy input to output", cat, NULL, NULL },
+    { "uptime", "time since the board started", uptime, NULL, NULL },
+    { "sleep", "wait SECONDS", sleep_cmd, NULL, NULL },
+    { "exit", "end the session", exit_cmd, NULL, NULL },
 };
 const size_t ssh_builtin_count = sizeof ssh_builtin_commands / sizeof ssh_builtin_commands[0];

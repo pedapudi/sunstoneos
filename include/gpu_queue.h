@@ -153,8 +153,10 @@ struct gpu_queue_program {
  *   from the zeroing and earlier reads, and each job's declared range after
  *   the timeline;
  * - CPU read and GPU read: no maintenance (an input was published at boot).
- * Such memory is never released, so the GPU's map, which never changes, stays
- * valid. */
+ * The OS records each lease as a mapping in the memory ledger, so
+ * ss_memory_release refuses the memory for the rest of the session and the
+ * GPU's map, which never changes, stays valid. Uncached memory
+ * (SS_MEMORY_UNCACHED) is refused: the maintenance above assumes write-back. */
 struct gpu_queue_lease_request { uint64_t address, bytes; };
 struct gpu_queue_lease_info {
     uint64_t address;          /* CPU, physical and GPU address */
