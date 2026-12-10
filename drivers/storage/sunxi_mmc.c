@@ -267,6 +267,7 @@ int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode
         deadline <= h->last_us || !h->config.ops.sd_module || (h->state != SUNXI_MMC_READY && !sunxi_mmc_recoverable(h))) return 0;
     struct sunxi_mmc fresh = {0};
     fresh.config = h->config; fresh.initialized = 1; fresh.irq_taken = h->irq_taken; fresh.irq_context = h->irq_context; fresh.last_us = h->last_us;
+    fresh.borrowed = h->borrowed; fresh.borrowed_bytes = h->borrowed_bytes;
     fresh.card.signal_1v8 = h->card.signal_1v8; fresh.card.mode_steps = h->card.mode_steps;
     for (unsigned i = 0; i < SUNXI_MMC_MODE_LOG; ++i) fresh.card.mode_log[i] = h->card.mode_log[i];
     fresh.reenter = h->card.signal_1v8; fresh.ceil1 = (uint8_t)(ceiling + 1); fresh.sdr25_only = ceiling < 2;
@@ -293,9 +294,14 @@ static void restart_step(struct sunxi_mmc *h)
         if (!rd(h, 0x18, &v) || (v & START)) return;
         if (!rd(h, 0x38, &v) || !wr(h, 0x38, v & 0xffffu) || !wr(h, 4, 0) || !rd(h, 4, &v)) return;
         if (v) { fault(h, SUNXI_MMC_CONTROLLER); return; }
+        if (h->borrowed && h->config.dma) {
+            if (!rd(h, SUNXI_SMHC_DMAC, &v) || (v & SUNXI_SMHC_DMAC_DEFINED) ||
+                !rd(h, SUNXI_SMHC_IDST, &v) || SUNXI_SMHC_IDST_STATE(v) || !fence(h)) return;
+        }
         if (h->config.ops.sd_module(h->config.context, h->config.token, SUNXI_MMC_MODULE_IDENT) != 1) { fault(h, SUNXI_MMC_IO); return; }
         ++h->restart; return;
     default:
+        h->borrowed = NULL; h->borrowed_bytes = 0;
         h->restart = 0; h->restarted = 1; h->setup = 0; return;
     }
 }

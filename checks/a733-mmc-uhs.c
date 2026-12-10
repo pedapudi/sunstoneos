@@ -185,10 +185,13 @@ static enum a733_mmc_platform_result failed_read(uint8_t *buffer)
 }
 static void recover_to_ready(void)
 {
+    uint8_t *borrowed=m.platform.core.borrowed;
+    size_t bytes=m.platform.core.borrowed_bytes;
     assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_PENDING);
+    assert(m.platform.core.borrowed==borrowed && m.platform.core.borrowed_bytes==bytes);
     enum a733_mmc_platform_result r = settle();
     if (r != A733_MMC_READY) fprintf(stderr, "recover: result %d platform stage %u fault line %u refused %u core state %d error %d protocol %u setup %u restart %u step %u\n", (int)r, m.platform.stage, m.platform.fault_line, m.platform.refused, (int)m.platform.core.state, (int)m.platform.core.result.error, m.platform.core.protocol, m.platform.core.setup, m.platform.core.restart, m.platform.core.command_step);
-    assert(r == A733_MMC_READY);
+    assert(r == A733_MMC_READY && !m.platform.core.borrowed && !m.platform.core.borrowed_bytes);
 }
 static int (*retention_check)(void *, uintptr_t);
 static int expire_at_retention_check(void *context, uintptr_t token)
@@ -224,6 +227,26 @@ static void attempt_timeout(uint8_t *buffer)
     m.power.now = caller;
     assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_RETAINED);
     assert(m.platform.core.borrowed == buffer && m.platform.fault && u.base.command_count == commands);
+
+    /* An expired attempt cannot be recovered after losing the pin lease. */
+    begin(1, 1, 3); assert(settle()==A733_MMC_READY);
+    uint64_t attempt=m.power.now+10000u;
+    assert(a733_mmc_platform_read(&m.platform,8,8,buffer,4096,attempt)==A733_MMC_PENDING);
+    m.platform.pin.id^=UINT64_C(1)<<63;
+    m.power.now=attempt;commands=u.base.command_count;
+    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED);
+    assert(m.platform.core.borrowed==buffer && m.platform.fault && u.base.command_count==commands);
+
+    /* If the recovery expires before its first reset, IDMAC still owns the buffer. */
+    begin(1, 1, 3); assert(settle()==A733_MMC_READY);
+    attempt=m.power.now+10000u;
+    assert(a733_mmc_platform_read(&m.platform,8,8,buffer,4096,attempt)==A733_MMC_PENDING);
+    m.power.now=attempt;
+    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_ERROR);
+    assert(a733_mmc_platform_recover(&m.platform,attempt+10u)==A733_MMC_PENDING);
+    assert(m.platform.core.borrowed==buffer && m.platform.core.borrowed_bytes==4096);
+    assert(uhs_step()==A733_MMC_RETAINED);
+    assert(m.platform.core.borrowed==buffer && m.platform.core.borrowed_bytes==4096);
 }
 
 /* A write that faulted: the core is in FAULT with a write running, the way the platform meets a CRC status error or a busy timeout of a bounded write. The platform
