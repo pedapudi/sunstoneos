@@ -13,6 +13,7 @@
 #include "a733_mapping_check.h"
 #include "a733_gpu_platform_native.h"
 #include "pvr_gpu_crumb.h"
+#include "pvr_internal.h"
 #include "pvr_compute_queue.h"
 #ifdef SUNSTONE_GPU_NSI_PMU
 #include "a733_gpu_nsi_pmu.h"
@@ -21,15 +22,20 @@
 /* The first backend error records its statement in the breadcrumb record
  * (pvr_gpu_crumb.h, unit BACKEND) before the service sees the failure. */
 #define fail(b, error) fail_at((b), (error), __LINE__, PVR_GPU_CRUMB_HERE())
-static int fail_at(struct a733_gpu_backend *b, enum a733_gpu_backend_error error,
-                   unsigned line, const void *here)
+static int fail_value_at(struct a733_gpu_backend *b, enum a733_gpu_backend_error error,
+                         unsigned line, uint32_t value, const void *here)
 {
     unsigned expected = 0;
     if (atomic_compare_exchange_strong_explicit(&b->error, &expected, error, memory_order_release, memory_order_relaxed))
-        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_BACKEND, error, line,
-            ((uint32_t)b->phase & 0xffu) << 24 | (b->identity_step & 0xffu) << 16 |
-            ((uint32_t)b->service->phase & 0xffu) << 8 | (b->service->control.phase & 0xffu), here);
+        pvr_gpu_crumb_fail(PVR_GPU_CRUMB_BACKEND, error, line, value, here);
     return 0;
+}
+static int fail_at(struct a733_gpu_backend *b, enum a733_gpu_backend_error error,
+                   unsigned line, const void *here)
+{
+    return fail_value_at(b, error, line,
+        ((uint32_t)b->phase & 0xffu) << 24 | (b->identity_step & 0xffu) << 16 |
+        ((uint32_t)b->service->phase & 0xffu) << 8 | (b->service->control.phase & 0xffu), here);
 }
 static int healthy(struct a733_gpu_backend *b)
 {
@@ -723,7 +729,12 @@ static uint32_t performance_rate(void *context)
 static int event(void *context, const unsigned char command[PVR_CCB_COMMAND_BYTES])
 {
     struct a733_gpu_backend *b = context;
-    return active(b) && ((b->external.event && b->external.event(b->external.context, command)) || fail(b, A733_GPU_BACKEND_EVENT));
+    if (!active(b)) return 0;
+    if (b->external.event && b->external.event(b->external.context, command)) return 1;
+    /* No owner took the event: the record names it, the low byte of its
+     * type and the low 24 bits of its first payload word. */
+    return fail_value_at(b, A733_GPU_BACKEND_EVENT, __LINE__,
+        (pvr_get32(command) & 0xffu) << 24 | (pvr_get32(command + 8) & 0xffffffu), PVR_GPU_CRUMB_HERE());
 }
 static int isolate(void *context)
 {

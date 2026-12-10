@@ -1,7 +1,8 @@
 # An SSH server for SunstoneOS
 
 Status: **the engine's transport, public-key authentication, shell, exec of built-in commands and SFTP are
-implemented and host-tested against OpenSSH 10.2 (`checks/ssh.py`). The board's SSH service, the network calls it makes
+implemented and host-tested against OpenSSH 10.2 (`checks/ssh.py`), with the hybrid key exchange
+`mlkem768x25519-sha256` offered first. The board's SSH service, the network calls it makes
 and the radio's serve stage are implemented and build into the `ssh-shell` image; nothing has run on the board yet.** The [stages](#11-stages) say
 what remains.
 
@@ -124,8 +125,8 @@ must not be used for keys.
   trip, and TCP holds up to 10 connections before the service accepts them, the number at which OpenSSH's
   `MaxStartups` starts refusing.
 - **The radio's serve stage** (`BOARD_RADIO_STAGE_SERVE`, `--radio-stage-limit 8`) runs the address stage and then
-  keeps the network up until the radio's startup deadline, which ends it normally: the network parks and the module
-  shuts down in order. The board-run image `ssh-shell` (`apps/ssh-shell/main.c`) starts the server and waits for that
+  keeps the network up until one fence bound (1 s) before the radio's startup deadline, which ends it normally: the
+  network parks inside the stage's bound and the module shuts down in order. The board-run image `ssh-shell` (`apps/ssh-shell/main.c`) starts the server and waits for that
   end.
 - **The announce.** The board has no name service, so a host cannot look its address up. When the application sets
   `struct ss_ssh` `announce` to a UDP port, the service opens a UDP socket (the `UDP` network call) and, while no
@@ -143,7 +144,7 @@ must not be used for keys.
 | Layer | Implemented | Refused or not offered |
 | --- | --- | --- |
 | Transport, RFC 4253 | Version exchange; binary packets up to 35,000 bytes, the size every implementation must accept (section 6.1); `KEXINIT`, key exchange, `NEWKEYS`; rekeying at the peer's request, and by the server at 2^31 packets in either direction, so that the 32-bit sequence number never wraps under one key (RFC 4344 section 3.1); `IGNORE`, `DEBUG`, `UNIMPLEMENTED`, `DISCONNECT`; strict key exchange (`kex-strict-s-v00@openssh.com`, OpenSSH `PROTOCOL` 1.10) | Compression; any algorithm below that is not listed |
-| Key exchange | `curve25519-sha256` (RFC 8731), also under its older name `curve25519-sha256@libssh.org` | Diffie-Hellman groups, NIST curves, post-quantum hybrids |
+| Key exchange | `mlkem768x25519-sha256` (draft-ietf-sshm-mlkem-hybrid-kex), offered first; `curve25519-sha256` (RFC 8731), also under its older name `curve25519-sha256@libssh.org` | Diffie-Hellman groups, NIST curves, other post-quantum hybrids |
 | Host key | `ssh-ed25519` (RFC 8709) | RSA, ECDSA, certificates |
 | Ciphers | `chacha20-poly1305@openssh.com` (OpenSSH `PROTOCOL.chacha20poly1305`); `aes256-gcm@openssh.com` (RFC 5647 with OpenSSH's naming, stage 6) | CBC and CTR modes; separate MACs, since both ciphers authenticate |
 | Authentication, RFC 4252 | `none` (answered with the method list), `publickey` with `ssh-ed25519` keys, including the query without a signature (`PK_OK`) | Passwords, keyboard-interactive, host-based |
@@ -167,9 +168,21 @@ non-authenticating cipher, which the list does not contain.
 | Exchange hash and key derivation | SHA-256 (FIPS 180-4) | `storage_digest` |
 | Cipher | ChaCha20 with a 64-bit nonce, and Poly1305 (RFC 8439 primitives, OpenSSH's construction) | Monocypher `crypto_chacha20_djb`, `crypto_poly1305` |
 | Cipher, stage 6 | AES-256 in GCM (FIPS 197, SP 800-38D) | New: the CPU's AES and PMULL instructions |
-| Key agreement, stage 3 | `mlkem768x25519-sha256`: ML-KEM-768 (FIPS 203) combined with X25519 | To be chosen at stage 3: an implementation written from FIPS 203, or a vetted portable one under a compatible licence, recorded here |
+| Key agreement, hybrid | `mlkem768x25519-sha256`: ML-KEM-768 (FIPS 203) encapsulation combined with X25519; K is SHA-256 of the two shared secrets, sent as a string | libcrux's portable ML-KEM-768 (`third_party/libcrux-mlkem768`), wrapped by `network/ssh/ssh_mlkem.c` |
 | Random bytes | Hash_DRBG with SHA-256 seeded from the TRNG (section 5); a ChaCha20 keystream with fast key erasure in the engine, fed from it | New: `network/ssh/ssh_drbg.c`, `network/ssh/ssh_crypto.c` |
 | Comparison of tags and keys | Constant time | Monocypher `crypto_verify16`, `crypto_verify32` |
+
+**libcrux** supplies ML-KEM-768. It is Cryspen's C, extracted from Rust whose correctness and secret independence
+are proved with hax and F*, in the single header that OpenSSH 10.2p1 ships and uses for the same exchange
+(`libcrux_mlkem768_sha3.h`, extracted from libcrux revision 84c5d87b3092c59294345aa269ceefe0eb97cc35; MIT, with
+parts MIT or Apache-2.0, of which SunstoneOS takes MIT; the licence is beside it in `third_party/libcrux-mlkem768`).
+Writing ML-KEM from FIPS 203 was the alternative; the number-theoretic transform, the sampling and the compression are
+where an implementation goes wrong without failing an interoperability test, and this code is both verified and the
+one OpenSSH's own client runs. The header includes nothing and calls only `memcpy`, `memset` and `memcmp`; the four
+OpenSSH names it expects (`fatal_f` and three byte-order conversions) are defined in the wrapper. `checks/ssh.py`
+decapsulates the wrapper's ciphertexts with OpenSSL's independent ML-KEM, and checks that an encapsulation key with a
+coefficient at or above q is refused (FIPS 203 7.2). The key exchange through the encapsulation is the service's
+deepest call chain, 36,272 bytes of stack, which sizes the service task's stack (`apps/os/ssh.c`).
 
 **Monocypher 4.0.2** supplies the curve arithmetic and the stream cipher. Writing X25519 and Ed25519 from the RFCs
 is possible, but their field arithmetic is where carry errors and data-dependent timing occur, and neither shows up
@@ -440,4 +453,4 @@ The owner decided these on 2026-12-10.
 5. **User key types.** Ed25519 only for now.
 6. **A post-quantum key exchange.** `mlkem768x25519-sha256`, the current OpenSSH default, is added once the shell works
    on the board (stage 3), implemented from FIPS 203 or taken from a vetted portable implementation with a compatible
-   licence; section 4 records which.
+   licence. It is libcrux's verified ML-KEM-768 under the MIT licence (section 4).

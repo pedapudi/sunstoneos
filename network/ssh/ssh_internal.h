@@ -148,6 +148,7 @@ struct ssh_conn {
     struct ssh_dir rx, tx;
     /* Key exchange. */
     bool kexinit_sent, kexinit_received, reply_sent, newkeys_sent, first_kex_done, strict, ignore_next;
+    bool hybrid;    /* The negotiated exchange is mlkem768x25519-sha256. */
     uint8_t *kexinit_ours, *kexinit_peer;
     size_t kexinit_ours_len, kexinit_peer_len;
     uint8_t session_id[32];
@@ -182,6 +183,13 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
 bool ssh_sftp_start(struct ssh_chan *ch);
 bool ssh_sftp_poll(struct ssh_chan *ch);
 void ssh_sftp_free(struct ssh_chan *ch);
+
+/* ML-KEM-768 (ssh_mlkem.c): the encapsulation of the hybrid key exchange. False when the public key fails FIPS 203's
+ * modulus check. */
+#define SSH_MLKEM768_PUBLIC 1184u
+#define SSH_MLKEM768_CIPHERTEXT 1088u
+bool ssh_mlkem768_encapsulate(const uint8_t pk[SSH_MLKEM768_PUBLIC], const uint8_t random[32],
+                              uint8_t ct[SSH_MLKEM768_CIPHERTEXT], uint8_t shared[32]);
 
 /* Authentication. */
 bool ssh_userauth(struct ssh_conn *c, const uint8_t *payload, size_t len);

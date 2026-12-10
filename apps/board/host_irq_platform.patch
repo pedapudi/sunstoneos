@@ -1,9 +1,9 @@
 --- platform.c
 +++ host-irq-platform.c
 @@ -154,6 +154,12 @@
- {
      unsigned c=core();
-     if(a733_smp_counter()>=diagnostic_deadline)a733_smp_exit_privileged(3,interrupt);
+     const uint64_t deadline=diagnostic_state.deadline;
+     if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
 +#ifndef SUNSTONE_BOARD_USB2_IRQ
 +#error The private host interrupt dispatcher requires its matching application.
 +#endif
