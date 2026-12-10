@@ -59,6 +59,20 @@ int umem_policy_split(struct umem_el1_map *p, unsigned slot)
     return 0;
 }
 
+int umem_policy_adopt(struct umem_el1_map *p, unsigned slot, uint64_t *page)
+{
+    if (!p || !page || slot < 2 || slot >= 2 + UMEM_POLICY_UPPER_SLOTS || p->spaces || (p->l1[slot] & 3) != 3) return -1;
+    unsigned i = slot - 2;
+    if (p->split_mask & (1u << i)) return 0;
+    uint64_t base = (uint64_t)slot << 30;
+    for (unsigned j = 0; j < 512; ++j)
+        if ((page[j] & 3) != 1 || (page[j] & UINT64_C(0x0000ffffffe00000)) != base + (uint64_t)j * BLOCK) return -1;
+    p->split[i] = (struct umem_policy_table){page, base, 0};
+    umem_policy_add_table(p, &p->split[i]);
+    p->split_mask |= 1u << i;
+    return 0;
+}
+
 static uint64_t *entry_of(struct umem_policy_table *t, uint64_t chunk)
 {
     if (chunk < t->base || chunk - t->base >= UMEM_GIB) return 0;
