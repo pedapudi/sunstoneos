@@ -160,6 +160,8 @@ static void collect_target(struct a733_gpu_render *r)
     r->result.resets += t->resets;
     if (t->resets) r->result.reset_value = t->reset_value;
     t->resets = 0;
+    t->reset_flags = 0;
+    t->reset_value = 0;
 }
 
 static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, unsigned line)
