@@ -226,6 +226,7 @@ static int submit(struct space *s, uint64_t now)
             status = pvr_vk_sync_bind_after(&s->sync, req->frag_wait, req->frag_signal, &j->refs[0],
                                             &j->frag, &j->refs[1]);
     }
+    if (status == SS_GPU_VK_OK && !a733_vk_target_hwrt_accept(t, j->index, j->has_fragment)) status = SS_GPU_VK_REFUSED;
     if (status != SS_GPU_VK_OK) {
         pvr_job_sync_retire(&j->refs[0]); pvr_job_sync_retire(&j->refs[1]);
         return release(record) ? status : SS_GPU_VK_LOST;
@@ -239,10 +240,14 @@ static int submit(struct space *s, uint64_t now)
     return SS_GPU_VK_OK;
 }
 
+/* A logical Mesa queue and a dataset's shared region-header/PM backing each
+ * carry state across submissions. Preserve both orders when selecting a
+ * ready job from another queue to fulfil a wait-before-signal. */
 static int earlier_on_queue(const struct job *j)
 {
     for (const struct job *i = vk.jobs; i != j; i = i->next)
-        if (i->space == j->space && i->target->callstack == j->target->callstack) return 1;
+        if (i->space == j->space && (i->target->callstack == j->target->callstack ||
+            i->target->lists[0] == j->target->lists[0])) return 1;
     return 0;
 }
 static int eligible(const struct job *j)
