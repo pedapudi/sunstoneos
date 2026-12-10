@@ -393,8 +393,10 @@ span operations for commands that copy bytes themselves. Terminal translation ha
 [Command operations](../../network/ssh/ssh_channel.c) · [Ring spans and wait handshake](../../network/sockring.h)
 
 Allocate edges at pipeline admission from the endpoints' declared byte requirements. An edge satisfying two
-minimum capacities takes the larger one. Bind a cross-task edge in memory mapped to its two endpoints for the run's lifetime. An application run
-uses that edge directly in its existing read/write API. Validate peer indices before using a span. A single application command keeps its existing queue. For a pipeline, reserve its application
+minimum capacities takes the larger one. The SSH service takes rings used by built-ins and the interpreter from
+the unified memory ledger. For an edge that an application reads or writes, the memory service maps the
+reservation into the application's address space and holds it until the last endpoint releases it. An application
+run uses that edge directly in its existing read/write API. Validate peer indices before using a span. A single application command keeps its existing queue. For a pipeline, reserve its application
 acceptors and interpreter together before starting stages. Waiting `ss_ssh_accept` calls supply application ring
 sizes. If admission cannot supply all workers, release the reservations and report busy. A single worker cannot drain its own blocked upstream command.
 
