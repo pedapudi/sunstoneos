@@ -9,7 +9,6 @@ static struct a733_usb2_native *host;
 #if SUNSTONE_USB_HOST_GENERIC
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_uvc.h"
-#include "host/usb-host-memory.h"
 #include "sunstone_usb_serial.h"
 #include "host/usbh_pvt.h"
 #if defined(SUNSTONE_USB_LEDGER_MEMORY) && SUNSTONE_USB_LEDGER_MEMORY
