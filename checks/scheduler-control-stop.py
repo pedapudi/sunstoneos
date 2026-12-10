@@ -91,7 +91,7 @@ def main():
         run(binary, case)
     disabled = build('no-task-state', ['-DINCLUDE_eTaskGetState=0'])
     run(disabled, 'suspended-query-disabled')
-    diagnostic = ['-DSUNSTONE_LATENCY=1', '-DconfigSS_PARTITIONED_SCHEDULER=1']
+    diagnostic = ['-DSUNSTONE_LATENCY=1']
     acknowledged = build('saved-frame-ack', diagnostic)
     run(acknowledged, 'suspension-frame-ack')
 

@@ -39,10 +39,6 @@
 #define configTASK_DEFAULT_CORE_AFFINITY os_space_default_affinity(portCURRENT_TCB(portGET_CORE_ID()))
 #endif
 #endif
-/* Cores 0-5 are Cortex-A55 and cores 6-7 Cortex-A76. A woken task's tie
- * between idle cores keeps the waking core only within its own type. */
-#define configCORES_SHARE_TYPE(a, b) \
-    ((((A733_SMP_A55_MASK >> (a)) ^ (A733_SMP_A55_MASK >> (b))) & 1u) == 0u)
 #define INCLUDE_vTaskDelete 1
 /* The patched port obtains the primary redistributor from discovery. */
 #define configINTERRUPT_CONTROLLER_BASE_ADDRESS 0

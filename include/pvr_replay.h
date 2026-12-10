@@ -9,7 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PVR_REPLAY_HEADER_BYTES 1488u
+#define PVR_REPLAY_HEADER_BYTES 416u /* through the HWRT arguments, common to both versions */
 #define PVR_REPLAY_RECORD_BYTES 32u
 #define PVR_REPLAY_PAGE 4096u
 #define PVR_REPLAY_GEOMETRY_BYTES 112u

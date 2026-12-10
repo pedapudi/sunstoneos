@@ -772,7 +772,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
     plan = dict(meta, epoch=epoch, generation=generation, uploads=uploads, launch=['exe', '0x52000'],
                 host_admission=host_admission, watchdog=watchdog, lifetime=lifetime, format='generic', geometry=geometry,
                 return_host=returning, input_regions=list(meta['uploads']) + list(meta['outputs']) + radio_regions,
-                image_ram=returning.IMAGE_RAM)
+                image_ram=returning.IMAGE_RAM, app_extents=memory_layout.app_extents(args.image))
     if getattr(args, 'wifi', None):
         credential_session(session, host_admission, records.abi.DEVICES['radio'])
         # The credential is a separate input, uploaded by the runner from memory (Live.deliver_credential); it is not
@@ -844,6 +844,8 @@ def preservation_regions(plan):
                 for name in ('monitor', 'cached_writable')]
     extents += [(r['address'], r['bytes']) for r in geo['application_regions']]
     extents += [(r['address'], r['bytes']) for r in plan['input_regions']]
+    # The image's application area (tools/memory_layout.py app_extents): uploaded, so backed up and restored too.
+    extents += list(plan.get('app_extents', ()))
     if plan.get('credential'):
         extents.append((plan['credential']['address'], plan['credential']['bytes']))
     merged = []

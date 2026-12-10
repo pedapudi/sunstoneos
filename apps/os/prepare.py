@@ -92,11 +92,16 @@ def prepare(image, prefix, services, inputs, output, *, devices, flags=0, npu_po
     image = Path(image).read_bytes()
     prefix = bytes(prefix)
     values = [bytes(data) for data in inputs]
+    # The image's application area is memory no input or output may take (docs/designs/application-memory-layout.md).
+    taken = host.memory_layout.app_extents(image)
     if run is None:
-        run = host.run_description(values)
+        run = host.run_description(values, taken=taken)
     else:
         require(len(run['inputs']) == len(values), 'Input count differs from the run description.')
         run = dict(run, inputs=[(entry[0], data) for entry, data in zip(run['inputs'], values)])
+    spans = [(entry[0], max(1, len(entry[1]))) for entry in run['inputs']] + [(a, n) for a, n in run['outputs']]
+    require(all(a + n <= low or low + size <= a for a, n in spans for low, size in taken),
+            'An input or output of the run description lies in the image\'s application area.')
     facts, uploads = host.input_facts(run)
     # A placement request exists only when the caller passes one; the template's own words never carry over.
     services = host.set_npu_pool_request(services, *npu_pool)

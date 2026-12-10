@@ -65,6 +65,11 @@ def record():
         # The upper memory above the unmapped hole 0x79000000..0x80000000: level-1 slots 2 to 12, to the end of the installed
         # memory. A run's input or output may lie here too, in 2 MiB blocks (docs/designs/application-memory-layout.md, step 6b).
         'upper_area': (0x80000000, 0x340000000),
+        # The application image area (docs/designs/application-memory-layout.md, "Application image area"): the link
+        # places the application's text, read-only data and data from its first byte, each part on a 2 MiB boundary,
+        # and the image's program headers give its extent (app_extents). It ends below 4 GiB, the reach of the FEL
+        # upload's and the stage-2 loader's 32-bit addresses. Inputs and outputs in the upper memory go around it.
+        'app_area': (0x80000000, 0x100000000),
         # The part of DRAM that the board runner backs up, restores and uploads into: all that FEL addresses, since its
         # read and write commands carry 32-bit addresses (docs/designs/application-memory-layout.md).
         'runner_dram': (0x40000000, 0x100000000),
@@ -77,6 +82,28 @@ def record():
         # (runtime/newlib.c, docs/designs/application-manifest-removal.md, stage 5).
         'heap_base': MIB,
     }
+
+
+def app_extents(path):
+    """path: a file name or the image's bytes. The memory an ELF image's load segments take in the application image area: one (address, bytes) per segment, in
+    whole 2 MiB blocks, in address order. An image without such segments takes none. Read from the program headers."""
+    import struct
+    data = bytes(path) if isinstance(path, (bytes, bytearray)) else open(path, 'rb').read()
+    if data[:6] != b'\x7fELF\x02\x01':
+        raise ValueError('%s is not a little-endian ELF64 file' % path)
+    phoff, = struct.unpack_from('<Q', data, 32)
+    phentsize, phnum = struct.unpack_from('<HH', data, 54)
+    low, high = record()['app_area']
+    out = []
+    for i in range(phnum):
+        kind, _, _, _, physical, _, memsz, _ = struct.unpack_from('<IIQQQQQQ', data, phoff + i * phentsize)
+        if kind == 1 and memsz and low <= physical:
+            end = -(-(physical + memsz) // BLOCK) * BLOCK
+            if physical % BLOCK or end > high:
+                raise ValueError('%s: application segment [%#x, %#x) is not on 2 MiB blocks inside the area'
+                                 % (path, physical, physical + memsz))
+            out.append((physical, end - physical))
+    return sorted(out)
 
 
 def extent(pair):
