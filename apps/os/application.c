@@ -331,7 +331,7 @@ static _Noreturn void usb_inventory(uint32_t observation_us)
     const uint64_t now=a733_smp_counter()/24;
     const uint64_t end=now+observation_us;
     const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
-    if(!observation_us||end>=board.session.deadline_us||(finish&&end>=finish))ss_fail(0x795);
+    if(!observation_us||end>=board.session.deadline_us-10000||(finish&&end>=finish))ss_fail(0x795);
     while(a733_smp_counter()/24<end){
         if(ss_live()<0)ss_fail(0x795);
         ss_progress();

@@ -21,6 +21,8 @@ def decode(payload):
     result['devices'] = [dict(zip(DEVICE_FIELDS, entry)) for entry in DEVICE.iter_unpack(entries)]
     result['typec_attachment'] = bool(result['flags'] & 1)
     result['controller_capabilities_read'] = bool(result['flags'] & 2)
+    result['controller_capacity_check'] = ('reported' if result['controller_capabilities_read'] else
+                                           'unavailable before Type-C attachment')
     return result
 
 
@@ -39,4 +41,6 @@ def failures(result):
         errors.append('Event ring is smaller than its declared workload and root port count')
     if any(not 1 <= device['slot'] <= slots for device in result['devices']):
         errors.append('Enumerated device has no backed controller slot')
+    if result['portsc'] & 1 and not result['devices']:
+        errors.append('Connected root port has no completed enumeration')
     return errors
