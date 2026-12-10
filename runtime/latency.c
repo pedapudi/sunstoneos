@@ -337,12 +337,14 @@ void ss_latency_snapshot(struct ss_latency_core out[8])
 {
     for (unsigned c = 0; c < 8; ++c) out[c] = ss_latency_results[c];
 }
-void ss_latency_record_at(unsigned core, unsigned region, uint64_t start,
-                          uint64_t end, uintptr_t site)
+/* Mask, IRQ and lock probes record in this leaf while interrupts may be
+ * excluded. Only the public interface also publishes accepted task wakes. */
+static struct ss_latency_metric *record_metric(unsigned core, unsigned region,
+                                              uint64_t start, uint64_t end, uintptr_t site)
 {
     if (core >= 8 || region >= SS_LAT_METRICS ||
         !__atomic_load_n(&ss_latency_frequency, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&local[core].frozen, __ATOMIC_RELAXED) || end < start) return;
+        __atomic_load_n(&local[core].frozen, __ATOMIC_RELAXED) || end < start) return NULL;
     struct ss_latency_metric *m = &ss_latency_results[core].metric[region];
     const uint64_t elapsed = end - start;
     histogram_record(core, region, start, elapsed, site);
@@ -352,16 +354,24 @@ void ss_latency_record_at(unsigned core, unsigned region, uint64_t start,
         m->start = start;
         m->site = site;
     }
-#ifdef SUNSTONE_SYSINFO_ACCOUNT
-    if (region == SS_LAT_SCHED_IDLE || region == SS_LAT_SCHED_BUSY)
-        ss_account_rt_publish(core, region == SS_LAT_SCHED_IDLE ? SS_ACCOUNT_WAKE_IDLE : SS_ACCOUNT_WAKE_BUSY,
-                              end, m->count, m->maximum, 0, 0);
-#endif
     if (elapsed > limits[region] && !m->first_over_ticks) {
         m->first_over_start = start;
         m->first_over_ticks = elapsed;
         m->first_over_site = site;
     }
+    return m;
+}
+void ss_latency_record_at(unsigned core, unsigned region, uint64_t start,
+                          uint64_t end, uintptr_t site)
+{
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    struct ss_latency_metric *m = record_metric(core, region, start, end, site);
+    if (m && (region == SS_LAT_SCHED_IDLE || region == SS_LAT_SCHED_BUSY))
+        ss_account_rt_publish(core, region == SS_LAT_SCHED_IDLE ? SS_ACCOUNT_WAKE_IDLE : SS_ACCOUNT_WAKE_BUSY,
+                              end, m->count, m->maximum, 0, 0);
+#else
+    record_metric(core, region, start, end, site);
+#endif
 }
 void ss_latency_record(unsigned core, unsigned region, uint64_t start, uintptr_t site)
 { ss_latency_record_at(core, region, start, ss_latency_now(), site); }
@@ -382,7 +392,7 @@ void ss_latency_timer_irq(unsigned core, uint64_t due, uint64_t now, uintptr_t s
         __atomic_store_n(&l->timer_now, now, __ATOMIC_RELAXED);
         return;
     }
-    ss_latency_record_at(core, SS_LAT_IRQ, due, now, site);
+    record_metric(core, SS_LAT_IRQ, due, now, site);
 }
 void ss_latency_timer_flush(unsigned core)
 {
@@ -393,7 +403,7 @@ void ss_latency_timer_flush(unsigned core)
     const uint64_t due = l->timer_due, site = l->timer_site;
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     const uint64_t now = __atomic_exchange_n(&l->timer_now, 0, __ATOMIC_RELAXED);
-    ss_latency_record_at(core, SS_LAT_IRQ, due, now, site);
+    record_metric(core, SS_LAT_IRQ, due, now, site);
 }
 
 #ifdef SUNSTONE_LATENCY_SWEEP
@@ -505,7 +515,7 @@ void ss_latency_mask_close(unsigned core, uintptr_t site)
 #ifdef SUNSTONE_LATENCY_SWEEP
             if (end >= local[core].mask_start) sweep_record(core, local[core].mask_site, site, end - local[core].mask_start, local[core].span_wait);
 #endif
-            ss_latency_record_at(core, SS_LAT_MASKED, local[core].mask_start, end, local[core].mask_site);
+            record_metric(core, SS_LAT_MASKED, local[core].mask_start, end, local[core].mask_site);
 #ifdef SUNSTONE_LATENCY_PMU
             struct ss_latency_site_pmu counts = {0, 0, 0, 0, 0, 0};
             if (local[core].pmu_span) {
@@ -533,7 +543,7 @@ void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start, uint
     unsigned p = interval_phase(start, 0);
     if (p < SS_LAT_PHASES) ++lock_counts[core].phase[p][lock];
     if (l->lock_depth[lock]++ == 0) {
-        ss_latency_record_at(core, SS_LAT_LOCK_WAIT0 + 2 * lock, start, now, site);
+        record_metric(core, SS_LAT_LOCK_WAIT0 + 2 * lock, start, now, site);
         if (l->mask_active && now > start) l->span_wait += now - start;
         l->lock_start[lock] = now;
         l->lock_site[lock] = site;
@@ -545,7 +555,7 @@ void ss_latency_lock_releasing(unsigned core, unsigned lock, uintptr_t site)
     struct local_state *l = &local[core];
     if (--l->lock_depth[lock] == 0 && enabled(core)) {
         const uint64_t end = ss_latency_now();
-        ss_latency_record_at(core, SS_LAT_LOCK_HOLD0 + 2 * lock,
+        record_metric(core, SS_LAT_LOCK_HOLD0 + 2 * lock,
                              l->lock_start[lock], end, l->lock_site[lock]);
         if (lock == 1) {
 #ifdef SUNSTONE_LATENCY_PMU
@@ -604,7 +614,7 @@ void ss_latency_gpu_received(unsigned client)
     /* Clients can share a core. Serialize only their metric update; the end
      * timestamp precedes this instrumentation's additional critical section. */
     taskENTER_CRITICAL();
-    ss_latency_record_at(current_core(), SS_LAT_GPU, start, end,
+    record_metric(current_core(), SS_LAT_GPU, start, end,
                           (uintptr_t)__builtin_return_address(0));
     taskEXIT_CRITICAL();
 }
