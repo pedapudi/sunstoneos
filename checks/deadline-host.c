@@ -80,7 +80,7 @@ uint64_t sunstone_deadline_counter(uint64_t until)
 {return local_worker?until*24:UINT64_MAX;}
 int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until)
 {
-    assert(local_worker&&index==0&&until>host_time_us()*24);
+    assert(local_worker&&index==2&&until>host_time_us()*24);
     ++local_takes;
     return 1;
 }
@@ -90,19 +90,19 @@ static void unregistered_worker(void *unused)
     TaskHandle_t self=xTaskGetCurrentTaskHandle();
     const uint64_t until=host_time_us()+200;
     const unsigned fires=timer_fires;
-    host_irq_at(until-100,hint,self);
-    assert(sunstone_deadline_task_wait_until(until)==SUNSTONE_DEADLINE_NOTIFIED);
+    host_irq_at(until-100,hint_index2,self);
+    assert(sunstone_deadline_task_wait_until(until,2)==SUNSTONE_DEADLINE_NOTIFIED);
     assert(host_time_us()==until-100);
-    assert(sunstone_deadline_task_wait_until(until)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(sunstone_deadline_task_wait_until(until,2)==SUNSTONE_DEADLINE_EXPIRED);
     assert(host_time_us()>=until&&!sunstone_deadline_owner_slot(self));
     assert(timer_fires==fires);
     local_worker=true;
-    xTaskNotifyGive(self);
+    xTaskNotifyGiveIndexed(self,2);
     uint64_t now=host_time_us();
-    assert(sunstone_deadline_task_wait_until(now-1)==SUNSTONE_DEADLINE_EXPIRED);
-    assert(sunstone_deadline_task_wait_until(now)==SUNSTONE_DEADLINE_EXPIRED);
-    assert(!local_takes&&ulTaskNotifyTake(pdTRUE,0)==1&&host_time_us()==now);
-    assert(sunstone_deadline_task_wait_until(now+1)==SUNSTONE_DEADLINE_NOTIFIED&&local_takes==1);
+    assert(sunstone_deadline_task_wait_until(now-1,2)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(sunstone_deadline_task_wait_until(now,2)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(!local_takes&&ulTaskNotifyTakeIndexed(2,pdTRUE,0)==1&&host_time_us()==now);
+    assert(sunstone_deadline_task_wait_until(now+1,2)==SUNSTONE_DEADLINE_NOTIFIED&&local_takes==1);
     local_worker=false;
     worker_done=1;
     vTaskSuspend(NULL);

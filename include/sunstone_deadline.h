@@ -35,11 +35,12 @@ int sunstone_deadline_register(void);
  * notification array, or for a task that already registered with another index. */
 int sunstone_deadline_register_index(unsigned index);
 int sunstone_deadline_wait_until(uint64_t absolute_us);
-/* A task that needs no supervision record can wait without registering.
+/* A task that needs no supervision record can wait on the supplied index
+ * without registering.
  * The kernel's local timer ends the wait on secondary cores. When the
  * local path is unavailable, the task uses its notification and a tick
  * timeout. A registered task publishes and observes its existing record. */
-int sunstone_deadline_task_wait_until(uint64_t absolute_us);
+int sunstone_deadline_task_wait_until(uint64_t absolute_us,unsigned index);
 /* 1 when the calling task holds a slot (sunstone_deadline_register), else 0. */
 int sunstone_deadline_registered(void);
 /* Immutable owner identity and a certificate of its latest admitted wait.
