@@ -1,21 +1,93 @@
 /* ssh-shell: the application of the SSH server's board stages (docs/designs/ssh.md 11). It starts the SSH service
- * with the session's first input as authorized_keys, then waits, as radio-scan does, until the radio station has
- * finished its serve stage (apps/board/radio.h BOARD_RADIO_STAGE_SERVE) or failed, and finishes with the radio's
- * summary. A host logs in over the board's Wi-Fi while the serve stage keeps the network up; it learns the board's
- * address from the service's announce to ANNOUNCE_PORT (tools/ssh_board.py).
- * It requires the radio device, which grants it the OS radio station. */
+ * with the session's first input as authorized_keys and its one command, relay, then waits, as radio-scan does, until
+ * the radio station has finished its serve stage (apps/board/radio.h BOARD_RADIO_STAGE_SERVE) or failed, and finishes
+ * with the radio's summary and the relay's counts. A host logs in over the board's Wi-Fi while the serve stage keeps
+ * the network up; it learns the board's address from the service's announce to ANNOUNCE_PORT (tools/ssh_board.py).
+ * It requires the radio device, which grants it the OS radio station.
+ *
+ * relay [STATUS] copies its input to its output in the application's relay task, on its own core, through the run's
+ * rings (include/sunstone_ssh.h ss_ssh_accept), and exits with STATUS (0 without one) once its input has ended and its
+ * output has left; at an interrupt it exits with 130, as a shell's command does at SIGINT. */
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include <stdlib.h>
 
 #define ANNOUNCE_PORT 41731u
+/* The run's rings: the input ring bounds the input to 256 KiB per round trip, 420 Mbit/s at the 5 ms round trip
+ * measured on the board's Wi-Fi; the output ring is the same size. */
+#define RELAY_RING_BYTES (256u << 10)
+#define RELAY_CORE 3u
+#define RELAY_STACK_WORDS 2048u
 
 void ssh_shell_main(const struct ss_grant *grant);
 void ssh_shell_init(void);
 
 struct ssh_shell_result {
     uint32_t stage, failed, done, serving;
+    uint32_t runs;          /* relay runs taken */
+    uint32_t ended;         /* runs whose input ended and whose output left: the exit status the argument named */
+    uint32_t interrupted;   /* runs ended by an interrupt, with 130 */
+    uint32_t gone;          /* runs whose channel closed first; ss_ssh_exit freed each */
 };
-_Static_assert(sizeof(struct ssh_shell_result) == 16, "ssh-shell result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct ssh_shell_result) == 32, "ssh-shell result size is the --result-bytes of its session");
+
+static const struct ss_ssh_command commands[] = {
+    {"relay", "copy input to output in the application; exit with STATUS"},
+};
+static struct ssh_shell_result result;
+static uint64_t relay_until;
+static StackType_t relay_stack[RELAY_STACK_WORDS];
+static StaticTask_t relay_tcb;
+static uint8_t buffer[16u << 10];
+
+/* One run: moves bytes until the input ends with every byte written, an interrupt, or the channel's end. */
+static int relay(struct ss_ssh_run *run, int status)
+{
+    size_t have = 0, sent = 0;
+    for (;;) {
+        int moved = 0;
+        if (sent < have) {
+            const size_t n = ss_ssh_write(run, buffer + sent, have - sent);
+            sent += n;
+            moved |= n != 0;
+        }
+        if (sent == have) {
+            have = ss_ssh_read(run, buffer, sizeof buffer);
+            sent = 0;
+            moved |= have != 0;
+        }
+        const unsigned state = ss_ssh_state(run);
+        if (state & SS_SSH_GONE) { ++result.gone; return 1; }
+        if (state & SS_SSH_INTERRUPTED) { ++result.interrupted; return 130; }
+        if (sent == have && (state & SS_SSH_INPUT_ENDED)) { ++result.ended; return status; }
+        if (!moved && !ss_ssh_wait(run, sent < have ? SS_SSH_ROOM : SS_SSH_INPUT, relay_until)) {
+            ++result.gone;  /* the session's work has ended */
+            return 1;
+        }
+    }
+}
+
+static void relay_task(void *unused)
+{
+    (void)unused;
+    void *memory = NULL;
+    if (ss_memory_acquire(SS_SSH_RUN_BYTES(RELAY_RING_BYTES, RELAY_RING_BYTES), SS_MEMORY_READ | SS_MEMORY_WRITE,
+                          &memory) != SS_MEMORY_OK)
+        ss_fail(3);
+    for (;;) {
+        unsigned command;
+        int argc;
+        const char *const *argv;
+        struct ss_ssh_run *run = ss_ssh_accept(memory, RELAY_RING_BYTES, RELAY_RING_BYTES, relay_until, &command,
+                                               &argc, &argv);
+        if (!run) break;  /* the session's work has ended */
+        ++result.runs;
+        ss_ssh_exit(run, relay(run, argc > 1 ? atoi(argv[1]) & 255 : 0));
+    }
+    for (;;) vTaskSuspend(NULL);
+}
 
 void ssh_shell_init(void)
 {
@@ -26,9 +98,15 @@ void ssh_shell_main(const struct ss_grant *grant)
     if (!grant || !grant->finish_by_us || grant->region_count < 1) ss_fail(2);
     const struct ss_ssh ssh = {.authorized_keys = grant->regions[0].base,
                                .authorized_keys_bytes = grant->regions[0].bytes,
-                               .announce = ANNOUNCE_PORT};
-    const uint32_t serving = (uint32_t)ss_ssh_serve(&ssh);
+                               .announce = ANNOUNCE_PORT,
+                               .commands = commands,
+                               .command_count = sizeof commands / sizeof commands[0]};
     const uint64_t until = grant->finish_by_us;
+    relay_until = until;
+    result.serving = (uint32_t)ss_ssh_serve(&ssh);
+    if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
+                                                              relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))
+        ss_fail(4);
     struct ss_radio_status status;
     for (;;) {
         if (ss_live() < 0) ss_fail(1);
@@ -38,6 +116,8 @@ void ssh_shell_main(const struct ss_grant *grant)
         if (status.done) break;
         ss_wait_until(until);
     }
-    const struct ssh_shell_result result = {status.stage, status.failed, status.done, serving};
+    result.stage = status.stage;
+    result.failed = status.failed;
+    result.done = status.done;
     ss_finish(&result, sizeof(result));
 }

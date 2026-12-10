@@ -129,8 +129,8 @@ static void await_fifo_release(struct ss_control *c, unsigned cpu, unsigned slot
         (atomic_fetch_and_explicit(&s->waiters, ~bit, memory_order_acq_rel) & bit))
         ss_control_wake(c, cpu, slot);
 }
-bool ss_control_route_pin(struct ss_control *c, unsigned slot,
-                           struct ss_control_route *out)
+bool ss_control_route_pin_with(struct ss_control *c, const struct ss_owner_backend *backend,
+                                unsigned slot, struct ss_control_route *out)
 {
     *out = (struct ss_control_route){0};
     struct ss_control_slot *s = &c->slot[slot];
@@ -142,7 +142,7 @@ bool ss_control_route_pin(struct ss_control *c, unsigned slot,
     uint64_t epoch = word >> ROUTE_SHIFT;
     uint64_t previous = atomic_fetch_add_explicit(&s->route_readers[epoch & 1],
                                                  1, memory_order_acq_rel);
-    ss_owner_barrier(c->backend);
+    ss_owner_barrier(backend);
     struct ss_control_route route = { c, epoch, slot, (unsigned)(word & 0xff) };
     if (!(previous & ROUTE_CLOSED) &&
         atomic_load_explicit(&s->route_word, memory_order_acquire) == word) {
@@ -151,6 +151,11 @@ bool ss_control_route_pin(struct ss_control *c, unsigned slot,
     }
     ss_control_route_put(&route);
     return false;
+}
+bool ss_control_route_pin(struct ss_control *c, unsigned slot,
+                           struct ss_control_route *out)
+{
+    return ss_control_route_pin_with(c, c->backend, slot, out);
 }
 void ss_control_route_put(struct ss_control_route *route)
 {
@@ -377,20 +382,8 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
         s->retained = true;
     }
     if (cpu == s->owner && s->retained && c->ops.prepare &&
-        !c->ops.prepare(c->ops.context, cpu, slot)) {
-#ifdef SUNSTONE_SCHED_PMU
-        (void)ss_sched_pmu_end_scope(cpu,&pmu_scope);
-#endif
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        trace_record.stamp[2] = ss_sched_trace_now();
-#endif
-        unlock(c, s);
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-        trace_record.stamp[3] = trace_record.stamp[4] = ss_sched_trace_now();
-        ss_sched_trace_record(cpu, &trace_record);
-#endif
-        return;
-    }
+        !c->ops.prepare(c->ops.context, cpu, slot))
+        goto out_unlock;
     if (s->phase == 3 && cpu == s->transfer.old_owner &&
         route_drained(s, s->transfer.route_epoch)) {
         if (!c->ops.drained || c->ops.drained(c->ops.context, cpu, slot)) {
@@ -426,18 +419,7 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
             (void)route_close(s);
             if (!c->ops.apply(c->ops.context, slot, task, &s->desired)) {
                 if (!c->ops.deferred || !c->ops.deferred(c->ops.context, slot)) hint(c, cpu, slot);
-#ifdef SUNSTONE_SCHED_PMU
-                (void)ss_sched_pmu_end_scope(cpu,&pmu_scope);
-#endif
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-                trace_record.stamp[2] = ss_sched_trace_now();
-#endif
-                unlock(c, s);
-#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-                trace_record.stamp[3] = trace_record.stamp[4] = ss_sched_trace_now();
-                ss_sched_trace_record(cpu, &trace_record);
-#endif
-                return;
+                goto out_unlock;
             }
             atomic_store_explicit(&s->applied, s->desired.sequence, memory_order_release);
             s->phase = 0; s->retained = false; put = true;
@@ -485,6 +467,7 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
             }
         }
     } else hint(c, s->owner, slot);
+out_unlock:
 #ifdef SUNSTONE_SCHED_PMU
     (void)ss_sched_pmu_end_scope(cpu,&pmu_scope);
 #endif
@@ -502,7 +485,7 @@ static void consume(struct ss_control *c, unsigned cpu, unsigned slot)
      * waiters. Only post-unlock lifetime work can require another event. */
     if (put || retire) ss_owner_event(c->backend);
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
-    trace_record.stamp[4] = ss_sched_trace_now();
+    trace_record.stamp[4] = (put || retire) ? ss_sched_trace_now() : trace_record.stamp[3];
     ss_sched_trace_record(cpu, &trace_record);
 #endif
 }

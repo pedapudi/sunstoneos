@@ -10,6 +10,7 @@
 #include "a733_mapping_check.h"
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
+#include "sunstone_ble.h"
 #include "sunstone_deadline.h"
 #include "sunstone_wifi_credential.h"
 #ifdef SUNSTONE_A733_OS_GPU
@@ -214,6 +215,42 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
     return result;
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
+/* The wait of an application task that holds no deadline slot: a task the application created, which the deadline-owner
+ * bound does not count (checks/deadline-owners.py). On CPUs 1 to 7 the kernel's precise wait ends it at until, as it
+ * ends a slot's wait there; on CPU 0 a notification wait to the tick at or after until does. os_wake's notification
+ * ends it early. */
+extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
+static int slotless_wait_until(uint64_t until)
+{
+    const uint64_t key=sunstone_deadline_counter(until);
+    const int outcome=ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(SS_NOTIFY_DEADLINE,key):0;
+    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
+    /* until is in the deadline clock's epoch, which sunstone_deadline_counter converts for the kernel's wait. */
+    const uint64_t now=sunstone_deadline_now_us();
+    if(now>=until)return SUNSTONE_DEADLINE_EXPIRED;
+    const uint64_t ms=(until-now+999u)/1000u;
+    const TickType_t ticks=ms>=portMAX_DELAY/configTICK_RATE_HZ*1000u?portMAX_DELAY-1u:
+                           (TickType_t)(ms*configTICK_RATE_HZ/1000u)+1u;
+    return ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,ticks)?SUNSTONE_DEADLINE_NOTIFIED:SUNSTONE_DEADLINE_EXPIRED;
+}
+/* The main task's condition with its context, for application_wait_until_unless: only the main task writes them. */
+static int (*main_ready)(void *);
+static void *main_ready_context;
+static int main_ready_call(void){return main_ready(main_ready_context);}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+{
+    if(!ready)return SUNSTONE_DEADLINE_ERROR;
+    if(xTaskGetCurrentTaskHandle()==main_task){
+        main_ready=ready;main_ready_context=context;
+        return application_wait_until_unless(until,main_ready_call);
+    }
+    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
+    os_wait_begin(&self);
+    const int result=ready(context)?0:
+        sunstone_deadline_registered()?sunstone_deadline_wait_until(until):slotless_wait_until(until);
+    os_wait_end(&self);
+    return result;
+}
 /* The producer publishes its predicate before os_wake. Registration and the
  * second predicate check in application_wait_until_unless close the race. */
 #if defined(SUNSTONE_A733_OS_GPU) || defined(SUNSTONE_A733_OS_USB_CLASSES) || defined(SUNSTONE_A733_USB_FAILURE_TEST)
@@ -323,13 +360,16 @@ void os_wifi_credential_poll(void)
 #ifndef SUNSTONE_A733_OS_RADIO_SCAN
 void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_status){0};}
 int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
-int ss_bluetooth_scan(unsigned kind,uint32_t duration_ms){(void)kind;(void)duration_ms;return -1;}
-int ss_bluetooth_report(struct ss_bluetooth_report *report){(void)report;return 0;}
-int ss_bluetooth_connect(uint8_t address_type,const uint8_t address[6],uint32_t timeout_ms)
-{(void)address_type;(void)address;(void)timeout_ms;return -1;}
-int ss_bluetooth_disconnect(void){return -1;}
-int ss_bluetooth_att_request(const uint8_t *pdu,size_t n){(void)pdu;(void)n;return -1;}
-int ss_bluetooth_att_response(uint8_t *pdu,size_t capacity){(void)pdu;(void)capacity;return -1;}
+int ss_ble_scan(const struct ss_ble_scan *scan){(void)scan;return -1;}
+int ss_ble_scan_stop(void){return -1;}
+int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss_ble_params *params,uint32_t timeout_ms,
+                   unsigned *link)
+{(void)address_type;(void)address;(void)params;(void)timeout_ms;(void)link;return -1;}
+int ss_ble_disconnect(unsigned link){(void)link;return -1;}
+int ss_ble_param_reply(unsigned link,int accept,const struct ss_ble_params *params)
+{(void)link;(void)accept;(void)params;return -1;}
+int ss_ble_gatt(unsigned link,const struct ss_ble_gatt_op *op){(void)link;(void)op;return -1;}
+int ss_ble_event(struct ss_ble_event *event){(void)event;return 0;}
 #endif
 int ss_clock_ready(void)
 {

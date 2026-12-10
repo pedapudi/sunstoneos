@@ -3,6 +3,7 @@
 #include "host_rtos.h"
 #include "radio.h"
 #include "sunstone_deadline.h"
+#include "a733_radio_profile.h" /* the production event work's profile marks, which compile to nothing here */
 #include <assert.h>
 #include <stdio.h>
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };

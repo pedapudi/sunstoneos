@@ -1,0 +1,154 @@
+#ifndef SUNSTONE_BLE_H
+#define SUNSTONE_BLE_H
+/* Bluetooth LE for applications (docs/designs/bluetooth-le-api.md). The Bluetooth controller service runs on the radio
+ * owner task and does every HCI, L2CAP and ATT step; no application code runs there. The application posts requests,
+ * each of which returns at once (1 posted, 0 busy: retry after the next event, -1 invalid or failed), and takes events
+ * from one queue with ss_ble_event. Queuing an event wakes the task that takes events, so its ss_wait_until returns
+ * early.
+ *
+ * A session uses Bluetooth by granting SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO, and the application declares what it
+ * needs with SS_BLE_DECLARE(roles, links, events, scan_unique, att_mtu), which defines the constant ss_ble and the
+ * storage the service uses. A central with one link, 64 queue entries, 256 advertisers per unique scan and an ATT_MTU
+ * of 247 declares SS_BLE_DECLARE(SS_BLE_CENTRAL, 1, 64, 256, 247).
+ *
+ * links: LE connections at once. events: queue entries for data events and scan reports; the queue adds
+ * SS_BLE_LINK_EVENTS entries per link for the link events and one for SCAN_DONE, which are never dropped.
+ * scan_unique: advertisers a scan with unique reports tells apart. att_mtu: the ATT_MTU offered in Exchange MTU, 23 to
+ * 517.
+ *
+ * A full queue never stops the service. Received data waits in the service and then in the controller, which holds
+ * the peer (HCI controller-to-host flow control, Core 5.4 Vol 4 Part E 4.2): a slow reader delays its own data and
+ * loses none of it. Advertising reports that find no free entry are dropped and counted in the next queued event.
+ * Addresses are little-endian, as the controller reports them. */
+#include <stddef.h>
+#include <stdint.h>
+
+enum { SS_BLE_CENTRAL = 1u };
+/* ATT_MTU's largest value, as Linux's BT_ATT_MAX_LE_MTU: it carries the largest attribute value, 512 bytes
+ * (Vol 3 Part F 3.2.9), in any ATT PDU. The largest value one ATT PDU carries is ATT_MTU - 3. */
+#define SS_BLE_ATT_MTU_MAX 517u
+#define SS_BLE_VALUE_MAX 512u
+#define SS_BLE_DATA_MAX (SS_BLE_ATT_MTU_MAX - 3u)
+/* Link events a link can have queued at once, each kind at most once: CONNECTED, DISCONNECTED, PARAMS_UPDATED and
+ * PARAM_REQUEST. A parameter change while an earlier PARAMS_UPDATED is still queued is delivered after it is taken. */
+#define SS_BLE_LINK_EVENTS 4u
+/* GATT_DONE status for a response that breaks its procedure's rules (a wrong length, or a discovery that does not
+ * advance). */
+#define SS_BLE_GATT_MALFORMED 0x100u
+
+enum ss_ble_event_type {
+    SS_BLE_EVENT_SCAN_REPORT = 1,  /* address, address_type, event_type, rssi; data: advertising data */
+    SS_BLE_EVENT_SCAN_DONE,        /* status: 0, or the controller's HCI status for a refused command */
+    SS_BLE_EVENT_CONNECTED,        /* link, address, address_type, params, mtu; status nonzero: the attempt failed */
+    SS_BLE_EVENT_DISCONNECTED,     /* link; status: the HCI reason. Ends any GATT operation on the link. */
+    SS_BLE_EVENT_PARAMS_UPDATED,   /* link, params */
+    SS_BLE_EVENT_PARAM_REQUEST,    /* link, params: the peer's request; answer with ss_ble_param_reply */
+    SS_BLE_EVENT_GATT_SERVICE,     /* link, handle..end_handle, uuid */
+    SS_BLE_EVENT_GATT_CHARACTERISTIC, /* link, handle (declaration), value_handle, properties, uuid */
+    SS_BLE_EVENT_GATT_DESCRIPTOR,  /* link, handle, uuid */
+    SS_BLE_EVENT_GATT_VALUE,       /* link, handle, data: a read's value */
+    SS_BLE_EVENT_GATT_DONE,        /* link; status: 0 done, the peer's ATT error code, or SS_BLE_GATT_MALFORMED */
+    SS_BLE_EVENT_NOTIFICATION,     /* link, handle, data */
+    SS_BLE_EVENT_INDICATION,       /* link, handle, data; the service has confirmed it */
+};
+/* Connection parameters in the controller's units: interval 1.25 ms, latency in connection events, supervision timeout
+ * 10 ms. A request gives the interval range; an event reports the interval in both fields. */
+struct ss_ble_params { uint16_t interval_min, interval_max, latency, supervision; };
+struct ss_ble_event {
+    uint8_t type, link, address_type, event_type;
+    int8_t rssi;
+    uint8_t uuid_length;          /* 2 or 16; 0 without a UUID */
+    uint8_t properties;           /* a characteristic's properties (Vol 3 Part G 3.3.1.1) */
+    uint8_t address[6];
+    uint16_t status, handle, end_handle, value_handle, mtu, length;
+    uint32_t dropped;             /* advertising reports dropped since the previous queued event */
+    struct ss_ble_params params;
+    uint8_t uuid[16];             /* little-endian, as ATT carries it */
+    uint8_t data[SS_BLE_DATA_MAX];
+};
+
+/* A scan: passive or active, the interval and window in 0.625 ms units (4 to 0x4000, window <= interval), and the
+ * duration. Filters, applied before a report is queued: unique (each advertiser once, keyed on address and address type
+ * as Vol 6 Part B 4.4.3.5 defines a duplicate, and a scan response once more), a service UUID that the advertising data
+ * must list (uuid_length 2 or 16), an address (match_address), and a lowest RSSI. A unique scan uses the declaration's
+ * scan_unique table; once it is full, reports of further advertisers are queued without the filter. A scan ends with
+ * SCAN_DONE, after duration_ms or ss_ble_scan_stop. No connection attempt runs during a scan. */
+struct ss_ble_scan {
+    uint8_t active, unique, uuid_length, match_address, address_type;
+    int8_t min_rssi;              /* -128: no lower bound */
+    uint8_t address[6];
+    uint16_t interval, window;
+    uint32_t duration_ms;
+    uint8_t uuid[16];
+};
+int ss_ble_scan(const struct ss_ble_scan *scan);
+int ss_ble_scan_stop(void);
+
+/* Connect as central to an advertiser: address_type 0 public or 1 random. params NULL takes Linux's defaults (interval
+ * 30 to 50 ms, latency 0, supervision 420 ms). *link receives the link number. Without a connection by timeout_ms the
+ * attempt is cancelled and CONNECTED reports status 0x02 (Unknown Connection Identifier). One attempt at a time, and
+ * none during a scan. CONNECTED follows the ATT_MTU exchange and reports the ATT_MTU agreed. A link number is free
+ * again once its CONNECTED with a nonzero status or its DISCONNECTED is taken. */
+int ss_ble_connect(uint8_t address_type, const uint8_t address[6], const struct ss_ble_params *params,
+                   uint32_t timeout_ms, unsigned *link);
+/* Disconnect with reason 0x13 (remote user terminated connection), or cancel an attempt; DISCONNECTED follows. */
+int ss_ble_disconnect(unsigned link);
+/* Answer a PARAM_REQUEST: accept with the parameters to use (NULL: the peer's), or reject. A request left unanswered
+ * ends the link once the peer's procedure times out (40 s, Vol 6 Part B 5.2). */
+int ss_ble_param_reply(unsigned link, int accept, const struct ss_ble_params *params);
+
+/* One GATT client operation on a link at a time (ATT allows one outstanding request per bearer, Vol 3 Part F 3.3.2).
+ * Results arrive as GATT_* events and the operation ends with GATT_DONE. Discovery covers start..end; a discovery that
+ * finds nothing more ends with status 0. READ reads a value of up to 512 bytes, with Read Blob after a full first
+ * response. READ_BY_UUID reads the values of the characteristics with uuid in start..end. WRITE writes up to mtu - 3
+ * bytes and waits for the Write Response; WRITE_COMMAND does not wait and ends once sent. Subscribing is a WRITE of
+ * 0x0001 (notifications) or 0x0002 (indications) to the Client Characteristic Configuration descriptor (UUID 0x2902)
+ * that DISCOVER_DESCRIPTORS finds. A request without a response in 30 s ends ATT on the link (Vol 3 Part F 3.3.3),
+ * which the service then disconnects. */
+enum ss_ble_gatt_kind {
+    SS_BLE_DISCOVER_SERVICES = 1,  /* primary services, all or those with uuid */
+    SS_BLE_DISCOVER_CHARACTERISTICS,
+    SS_BLE_DISCOVER_DESCRIPTORS,
+    SS_BLE_READ,
+    SS_BLE_READ_BY_UUID,
+    SS_BLE_WRITE,
+    SS_BLE_WRITE_COMMAND,
+};
+struct ss_ble_gatt_op {
+    uint8_t kind, uuid_length;
+    uint16_t start, end, handle, length;
+    uint8_t uuid[16];
+    const uint8_t *data;
+};
+int ss_ble_gatt(unsigned link, const struct ss_ble_gatt_op *op);
+
+/* 1 with the oldest queued event copied, 0 when none is queued. One task takes events; its first call makes it the one
+ * that queuing wakes (before that, the application's main task). */
+int ss_ble_event(struct ss_ble_event *event);
+
+/* --- declaration ------------------------------------------------------------------------------------------------- */
+/* Per-link storage: the service's link state (SS_BLE_LINK_STATE bytes), the receive store and the transmit frames.
+ * The store holds the link's share of host packets, at most P + 4 + 251 bytes for P the larger of att_mtu and 65 (the
+ * Security Manager's longest PDU), a PDU being reassembled, and with more than one link one PDU of each of six kinds
+ * that the protocol limits to one outstanding; the frames are two of att_mtu + 4 bytes and two of 32. */
+#define SS_BLE_LINK_STATE 3072u
+#define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
+#define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
+    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * (2u + ((links) > 1u ? 6u : 0u)) + 251u +               \
+      2u * ((att_mtu) + 4u) + 64u + 15u) & ~15u)
+struct ss_ble {
+    uint32_t roles, links, events, scan_unique, att_mtu, link_bytes;
+    void *link_storage;                   /* links x link_bytes, 16-byte aligned */
+    struct ss_ble_event *event_storage;   /* events + SS_BLE_LINK_EVENTS x links + 1 entries */
+    uint64_t *unique_storage;             /* scan_unique entries */
+};
+/* Weak in the OS: an image whose application declares nothing has no LE service. */
+extern const struct ss_ble ss_ble;
+#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                         \
+    static _Alignas(16) uint8_t ss_ble_link_storage_[(links_)][SS_BLE_LINK_BYTES((links_), (att_mtu_))];       \
+    static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u];          \
+    static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u];                              \
+    const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                  \
+                                  SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,              \
+                                  ss_ble_event_storage_, ss_ble_unique_storage_}
+#endif

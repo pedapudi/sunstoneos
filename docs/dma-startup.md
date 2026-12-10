@@ -12,7 +12,7 @@ the boot authority's assertions; it cannot establish that remote firmware stoppe
 or that earlier memory transactions drained. Those facts require independent
 board evidence before physical execution.
 
-## One physical counter history covers admission and register locks
+## One counter clock serves admission and register locks
 
 The [counter provider](../platform/a733/counter_clock.c) supplies absolute
 microseconds from `CNTPCT_EL0`. Initialization checks `CNTFRQ_EL0` against the
@@ -22,38 +22,42 @@ program the counter or reset its time origin.
 One platform-lifetime object must supply `a733_counter_clock_now` to the clock
 registry, shared register locks, and every startup callback. Adapter initialization
 checks that the registry and lock service use the same function and object.
-The counter's lower bound therefore includes samples taken inside authority
-admission and mutex waits. Separate per-component histories cannot hide an
-intermediate regression.
 
-Each call reads the counter after an instruction barrier, as Linux
-`__arch_counter_get_cntpct` does, with no lock and no interrupt mask. The
-shared history holds the largest sample and only rises: a caller raises it to
-its own sample with a compare-and-swap, or reports the history when its sample
-is not above it. A failed compare-and-swap reloads the history and samples the
-counter again, so a caller interrupted or stalled between its sample and its
-update can neither lower the history nor delay another caller. Every caller
-therefore observes nondecreasing time. Each sample is taken after the history
-that it is compared with was loaded, so a sample below the history shows only
-the skew between cores' counter reads. Up to 100 microseconds of it reports
-the history, and a larger backward step permanently faults the provider, as do
-a frequency change and a conversion overflow. Failure preserves the caller's
-output. All consumers must retain their outstanding resources when time
-becomes uncertain.
+Each call reads the counter with no lock and no interrupt mask: an instruction
+barrier, the counter, and a load whose address depends on the value read, so
+that later loads and stores are ordered after the read (Linux
+`__arch_counter_get_cntpct` and `arch_counter_enforce_ordering`). Readings by
+different cores need no shared history:
 
-At the native 24 MHz rate, conversion to microseconds divides by the constant
-24 and cannot overflow; other admitted rates, such as the emulator's, keep the
-checked general conversion. The history word is at least 64 bytes from the
-fault flag that every caller reads, so the two never share a cache line.
-No host contention check remains. The provider is designed so that no
-caller faults and each caller observes nondecreasing time, also when the
-threads' counters differ by up to 21 ticks. A caller stopped after its counter
-sample delays and faults no other caller and returns current time when it resumes. An injected regression, a step one tick beyond the skew bound and
-a changed counter frequency each latch the fault.
+- The DSU distributes one count to every core (Arm DynamIQ Shared Unit TRM
+  r3p0, section A2.2).
+- On the board, every pair of the eight cores passed a cache line 100,000 times
+  through a release store and an acquire load, each side reading the counter
+  this way. No core read the counter below the reading the other core made
+  before the handoff. The smallest margin was 3 ticks, 125 ns
+  ([apps/counter-skew](../apps/counter-skew/main.c), run
+  1796904871766763029-1e90496b).
+- No counter erratum applies. Linux enables its counter workarounds by
+  device-tree property, CPU or ACPI table, and the vendor A733 timer node names
+  none.
 
-This provider is for privileged platform operations. It requires a stable,
-synchronized architectural physical counter across participating CPUs. The
-emulator checks do not qualify physical secondary-core counter behavior.
+Every core keeps its own history of its largest reading, on a cache line that
+only that core writes. A caller raises its core's history to its sample with a
+compare-and-swap. A failed compare-and-swap reloads the history and samples the
+counter again, so a caller interrupted between its sample and its update by
+another task on its core neither lowers the history nor faults. A sample below
+its core's history is a backward step of the counter and permanently faults
+the provider. Failure preserves the caller's output. All consumers must retain
+their outstanding resources when time becomes uncertain.
+
+The conversion to microseconds is the OS's one conversion
+([include/a733_counter_time.h](../include/a733_counter_time.h)), which the
+deadline clock ([runtime/deadline-a733.c](../runtime/deadline-a733.c)) also
+uses. It multiplies by a constant prepared once from `CNTFRQ_EL0` and shifts.
+At 24 MHz it equals the counter divided by 24 for about 500 years of counter
+time. `checks/counter-time.py` compares it with the exact quotient at ten
+rates. It also runs the provider with a modeled counter and core number: a
+backward step on one core, a stalled caller, and eight concurrent readers.
 
 ## The copied handoff authorizes an exact controller configuration
 
