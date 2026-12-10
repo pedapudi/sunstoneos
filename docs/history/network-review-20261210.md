@@ -1,5 +1,7 @@
 # Network Stack and AIC8800 Wi-Fi Driver Review
 
+**Historical: an external model's review and rewrite plan for the receive path, from 2026-12-10, kept as written. The rewrite was merged with review fixes (branch work/net-rx-review-1210); the code and its checks are the current reference.**
+
 This document reviews the AIC8800 SDIO Wi-Fi driver, radio session manager, radio interrupt coordinator, network task, reorder buffer, socket rings, and SunstoneOS TCP stack (`stcp`). It records the interfaces and hardware invariants the code must preserve, the defects found in the current implementation, and the target structure for the rewrite.
 
 Files in scope (8,845 lines of C across 22 source files, plus their headers):
