@@ -256,13 +256,20 @@ static int sd_module(void *context,uintptr_t token,unsigned divisor)
     return token==(uintptr_t)&card && admitted && a733_stage2_time_valid() &&
         a733_stage2_card_module(divisor)==1 && a733_stage2_time_valid();
 }
+/* Checking the offset rejects addresses on both sides of the window.
+ * These windows end below UINT64_MAX and callers pass nonempty extents. */
+static inline int payload_within(uint64_t base,uint64_t span,uint64_t first,uint64_t bytes)
+{
+    uint64_t offset=first-base;
+    return offset<span && bytes<=span-offset;
+}
 static int dma_range(const void *buffer,size_t bytes)
 {
     uintptr_t first=(uintptr_t)buffer;
     return !(first&63u) && bytes && !(bytes&511u) && bytes<=CHUNK_BYTES &&
-        (a733_extent_within((uintptr_t)chunk,sizeof(chunk),first,bytes) ||
-         a733_extent_within(LOAD_BASE,LOAD_LIMIT-LOAD_BASE,first,bytes) ||
-         a733_extent_within(AREA_BASE,AREA_LIMIT-AREA_BASE,first,bytes));
+        (payload_within((uintptr_t)chunk,sizeof(chunk),first,bytes) ||
+         payload_within(LOAD_BASE,LOAD_LIMIT-LOAD_BASE,first,bytes) ||
+         payload_within(AREA_BASE,AREA_LIMIT-AREA_BASE,first,bytes));
 }
 /* Entry owns the uncached physical ranges. These barriers transfer ownership;
  * the core calls AFTER only after OWN, IDMAC idle and both reset completions. */
@@ -392,12 +399,15 @@ static int extent_valid(const struct slot_header *h, unsigned i)
     const struct slot_extent *e = &h->extent[i];
     uint64_t sectors = (e->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
     uint64_t total = card.card.sectors;
-    int area = i && e->kind == EXTENT_AREA;
-    uint64_t base = area ? AREA_BASE : LOAD_BASE, limit = area ? AREA_LIMIT : LOAD_LIMIT;
-    if ((!area && e->kind != (i ? EXTENT_ASSET : EXTENT_IMAGE)) || e->reserved || !e->bytes ||
+    if (i ? e->kind < EXTENT_ASSET || e->kind > EXTENT_AREA : e->kind != EXTENT_IMAGE)
+        return 0;
+    int area = e->kind == EXTENT_AREA;
+    uint64_t base = area ? AREA_BASE : LOAD_BASE;
+    uint64_t span = area ? AREA_LIMIT-AREA_BASE : LOAD_LIMIT-LOAD_BASE;
+    if (e->reserved || !e->bytes ||
         e->first_sector < BOOT_AREA_SECTORS ||
         e->first_sector > total || sectors > total - e->first_sector ||
-        !a733_extent_within(base, limit - base, e->load, e->bytes))
+        !payload_within(base, span, e->load, e->bytes))
         return 0;
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
@@ -421,7 +431,7 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
         if (i < h->count ? !extent_valid(h, i) : !zero(&h->extent[i], sizeof(h->extent[i])))
             return HEADER_FIELDS;
     const struct slot_extent *image = &h->extent[0];
-    if ((h->entry & 3) || h->entry < image->load || h->entry - image->load >= image->bytes)
+    if ((h->entry & 3) || !payload_within(image->load,image->bytes,h->entry,1))
         return HEADER_FIELDS;
     return HEADER_VALID;
 }
