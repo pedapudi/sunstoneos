@@ -1,6 +1,6 @@
 /* The OS's UTC clock (include/wallclock.h) and the POSIX clocks that read it (include/sunstone_time.h). */
 #define _POSIX_C_SOURCE 200809L
-#include "wallclock.h"
+#include "../include/wallclock.h"
 
 #include <errno.h>
 #include <stdatomic.h>
