@@ -79,6 +79,10 @@ static void job_submit_cases(void)
     unsigned char gc[sizeof(struct rogue_fwif_cmd_geom)] = {0}, pc[sizeof(struct rogue_fwif_cmd_frag)] = {0};
     unsigned char fc[sizeof(struct rogue_fwif_cmd_frag)] = {0};
     const uint32_t hwrt = 0xc0410080;
+    struct job_ring other = {0};
+    init_job_ring(&other, 0xc0430098);
+    assert(pvr_job_kick_render_pair(&g.client, &other.client, gc, pc, hwrt, &gs, &ps, now, 10000) == PVR_CCCB_INVALID);
+    assert(!g.client.write && !other.client.write && !kicks);
     /* A full KCCB withholds the combined kick and both published cursors. */
     queue.host_write = PVR_CCB_HOST_SLOTS - 1;
     put(qmem[PVR_CCB_HOST_CONTROL], queue.host_write);
