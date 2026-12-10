@@ -20,22 +20,54 @@ static int critical;
 #include "ssh.c"
 
 enum { READER = 1, WRITER };
+/* The ssh-shell board fixture declares 256 KiB per relay or interpreter ring. */
+#define BOARD_RING_BYTES (256u << 10)
+enum pool { KERNEL_HEAP, OWNER_LEDGER, APP_LEDGER, POOLS };
+struct allocation { _Alignas(max_align_t) size_t bytes; enum pool pool; };
+static size_t charged[POOLS];
+static unsigned live[POOLS];
+static bool refuse_mapping;
 static uint64_t clock_us;
 static uintptr_t current_task;
-static unsigned wake_count[WRITER+1],live_allocations;
+static unsigned wake_count[WRITER+1];
 static void (*on_wait)(void);
 static bool interrupted,python_busy;
 
-void *pvPortMalloc(size_t n)
+static void *take(enum pool pool,size_t n,size_t unit)
 {
-    void *p=malloc(n);
-    if(p)++live_allocations;
-    return p;
+    assert(!critical&&n&&!(unit&(unit-1)));
+    size_t bytes=(n+unit-1)&~(unit-1);
+    if(pool==KERNEL_HEAP&&bytes>configTOTAL_HEAP_SIZE-charged[pool])return NULL;
+    struct allocation *header=malloc(sizeof *header+bytes);
+    assert(header);
+    header->pool=pool;
+    header->bytes=bytes;
+    charged[pool]+=bytes;
+    ++live[pool];
+    return header+1;
 }
-void vPortFree(void *p)
+static void give(enum pool pool,void *base)
 {
-    if(p){assert(live_allocations);--live_allocations;free(p);}
+    if(!base)return;
+    assert(!critical);
+    struct allocation *header=(struct allocation *)base-1;
+    assert(header->pool==pool&&live[pool]&&charged[pool]>=header->bytes);
+    charged[pool]-=header->bytes;
+    --live[pool];
+    free(header);
 }
+void *pvPortMalloc(size_t n){return take(KERNEL_HEAP,n,sizeof(uintptr_t));}
+void vPortFree(void *p){give(KERNEL_HEAP,p);}
+void *sunstone_net_memory(size_t n){return take(OWNER_LEDGER,n,UMEM_PAGE);}
+void sunstone_net_memory_release(void *p){give(OWNER_LEDGER,p);}
+int os_memory_held_acquire(uint64_t n,unsigned access,void **base)
+{
+    assert(access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
+    if(refuse_mapping)return SS_MEMORY_NO_SPACE;
+    *base=take(APP_LEDGER,n,OS_MEMORY_EL0_BLOCK);
+    return SS_MEMORY_OK;
+}
+int os_memory_held_release(void *p){give(APP_LEDGER,p);return SS_MEMORY_OK;}
 uint64_t sunstone_deadline_now_us(void){return clock_us;}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)current_task;}
 void os_application_wake_task(TaskHandle_t t){assert((uintptr_t)t<=WRITER);++wake_count[(uintptr_t)t];}
@@ -64,11 +96,6 @@ int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *ctx)
  * fails here; a direct SDK transfer touches only the edge. */
 const struct ssh_command *ssh_cmd_definition(const struct ssh_cmd *c){return c->def;}
 uint64_t *ssh_cmd_state(struct ssh_cmd *c){return c->state;}
-void ssh_cmd_require_pipe(struct ssh_cmd *c,bool output,size_t n)
-{
-    size_t *bytes=output?&c->output_bytes:&c->input_bytes;
-    if(n>*bytes)*bytes=n;
-}
 struct ssh_pipe *ssh_cmd_pipe(const struct ssh_cmd *c,bool output){return output?c->output:c->input;}
 int ssh_cmd_argc(const struct ssh_cmd *c){return c->argc;}
 const char *ssh_cmd_arg(const struct ssh_cmd *c,int i){return c->argv[i];}
@@ -97,13 +124,14 @@ static struct ssh_server server;
 static struct ssh_pipe *edge;
 static struct ss_ssh_run *reader,*writer;
 static char *words[]={"relay","literal word",NULL};
-static _Alignas(64) uint8_t worker_memory[2][192];
-static bool timeout_during_setup;
+static _Alignas(64) uint8_t worker_memory[2][SS_SSH_RUN_BYTES(BOARD_RING_BYTES,BOARD_RING_BYTES)];
+static bool timeout_during_setup,internal_stages;
 static struct ssh_pipe *source_edge,*sink_edge;
 
 static void clean(void)
 {
-    assert(!ssh.acceptors&&!ssh.runs&&!live_allocations&&!critical&&!python_busy);
+    assert(!ssh.acceptors&&!ssh.runs&&!critical&&!python_busy);
+    for(unsigned p=0;p<POOLS;++p)assert(!live[p]&&!charged[p]);
 }
 
 static struct ss_ssh_run *accept_as(unsigned task,uint64_t deadline)
@@ -114,7 +142,8 @@ static struct ss_ssh_run *accept_as(unsigned task,uint64_t deadline)
     uintptr_t previous=current_task;
     current_task=task;
     /* Different input and output capacities expose reversed endpoint bindings. */
-    struct ss_ssh_run *r=ss_ssh_accept(worker_memory[task-1],task+5,task+7,deadline,&id,&argc,&argv);
+    uint32_t in=internal_stages?BOARD_RING_BYTES:task+5,out=internal_stages?BOARD_RING_BYTES:task+7;
+    struct ss_ssh_run *r=ss_ssh_accept(worker_memory[task-1],in,out,deadline,&id,&argc,&argv);
     if(r)assert(id==0&&argc==2&&argv[2]==NULL&&!strcmp(argv[1],words[1]));
     current_task=previous;
     return r;
@@ -123,12 +152,17 @@ static struct ss_ssh_run *accept_as(unsigned task,uint64_t deadline)
 static void admit_both(void)
 {
     assert(admit_pipeline(NULL,stages,2)==0);
-    assert(first.output_bytes==9&&second.input_bytes==6);
+    assert(first.output_bytes==(internal_stages?BOARD_RING_BYTES:9)&&second.input_bytes==(internal_stages?BOARD_RING_BYTES:6));
     assert(!ssh.acceptors->bound&&!ssh.acceptors->next->bound);
-    edge=ssh_pipe_open(&server,first.output_bytes);
-    assert(edge);
-    first.output=second.input=edge;
-    first.input=source_edge;second.output=sink_edge;
+    assert(first.application_io&&second.application_io);
+    edge=ssh_pipe_connect(&server,&first,&second,BOARD_RING_BYTES);
+    assert(edge&&charged[APP_LEDGER]==OS_MEMORY_EL0_BLOCK&&!live[OWNER_LEDGER]);
+    if(internal_stages){
+        struct ssh_cmd source={0},sink={0};
+        source_edge=ssh_pipe_connect(&server,&source,&first,BOARD_RING_BYTES);
+        sink_edge=ssh_pipe_connect(&server,&second,&sink,BOARD_RING_BYTES);
+        assert(source_edge&&sink_edge&&charged[APP_LEDGER]==3*OS_MEMORY_EL0_BLOCK);
+    }
     if(!timeout_during_setup)assert(bind_pipeline(NULL,stages,2)==0);
 }
 
@@ -233,9 +267,7 @@ static void test_cancel(void)
  * wait and exit paths must work without an outer channel's ss_shared page. */
 static void test_internal_stages(void)
 {
-    source_edge=ssh_pipe_open(&server,16);
-    sink_edge=ssh_pipe_open(&server,16);
-    assert(source_edge&&sink_edge);
+    internal_stages=true;
     start_pair(false);
     assert(!writer->app.sh&&!reader->app.sh&&!run_live(writer)&&!run_live(reader));
     char b;
@@ -249,6 +281,7 @@ static void test_internal_stages(void)
     current_task=WRITER;ss_ssh_exit(writer,0);
     runs_sweep();
     source_edge=sink_edge=NULL;
+    internal_stages=false;
     clean();
 }
 
@@ -284,10 +317,39 @@ static void test_restart(void)
     atomic_store(&ssh.stop,0);
 }
 
+/* The command table supplies the native allocation callbacks. The host channel
+ * uses the board's regular SSH allocator for service-private storage as well. */
+const struct ssh_command os_ssh_info_commands[]={{.name="ps"}};
+const struct ssh_command os_ssh_control_commands[]={{.name="ping"}};
+const size_t os_ssh_info_command_count=1,os_ssh_control_command_count=1;
+bool os_ssh_info_complete(void *ctx,const char *command,const char *prefix,
+                          void (*emit)(void *,const char *),void *emit_ctx){return false;}
+
+static void test_ring_memory(void)
+{
+    server.env=(struct ssh_env){.alloc=zalloc,.release=release};
+    assert(configure_commands(&server.config));
+    release(NULL,ssh.table,server.config.command_count*sizeof *ssh.table);
+    ssh.table=NULL;server.config.commands=NULL;server.config.command_count=0;
+    struct ssh_pipe *in=ssh_pipe_open(&server,BOARD_RING_BYTES),*out=ssh_pipe_open(&server,BOARD_RING_BYTES);
+    assert(in&&out&&live[OWNER_LEDGER]==2&&!live[APP_LEDGER]&&!live[KERNEL_HEAP]);
+    assert(charged[OWNER_LEDGER]==2*(BOARD_RING_BYTES+UMEM_PAGE));
+    ssh_pipe_retain(in);
+    ssh_pipe_release(in);assert(live[OWNER_LEDGER]==2);
+    ssh_pipe_release(out);ssh_pipe_release(in);clean();
+    struct ssh_cmd from={0},to={0};
+    assert(ssh_pipe_connect(&server,&from,&to,BOARD_RING_BYTES)&&live[OWNER_LEDGER]==1);
+    ssh_pipe_release(from.output);from.output=to.input=NULL;
+    ssh_cmd_application_io(&from,BOARD_RING_BYTES,BOARD_RING_BYTES);
+    refuse_mapping=true;
+    assert(!ssh_pipe_connect(&server,&from,&to,BOARD_RING_BYTES)&&!from.output&&!to.input);
+    refuse_mapping=false;
+    clean();
+}
 int main(void)
 {
     test_restart();
-    server.config.pipe_alloc=pvPortMalloc;server.config.pipe_free=vPortFree;
+    test_ring_memory();
     ssh.app_count=1;ssh.answer=1;ssh.requested=2;
     first.def=second.def=&os_python_command;
     assert(admit_pipeline(NULL,stages,2)==-EBUSY);clean();

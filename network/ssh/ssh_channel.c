@@ -114,11 +114,6 @@ static void return_window(struct ssh_chan *ch)
 /* The command interface. */
 
 struct ssh_pipe *ssh_cmd_pipe(const struct ssh_cmd *cmd, bool output) { return output ? cmd->output : cmd->input; }
-void ssh_cmd_require_pipe(struct ssh_cmd *cmd, bool output, size_t bytes)
-{
-    size_t *req = output ? &cmd->output_bytes : &cmd->input_bytes;
-    if (*req < bytes) *req = bytes;
-}
 const struct ssh_command *ssh_cmd_definition(const struct ssh_cmd *cmd) { return cmd->def; }
 uint64_t ssh_cmd_refresh_us(const struct ssh_cmd *cmd) { return cmd->chan->conn->server->config.refresh_us; }
 

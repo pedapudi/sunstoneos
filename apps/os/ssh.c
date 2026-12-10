@@ -403,8 +403,7 @@ static int reserve_app(struct ssh_cmd *cmd)
     taskEXIT_CRITICAL();
     if(!in){run_free(r);return -EBUSY;}
     ssh_cmd_state(cmd)[0]=(uintptr_t)r;
-    ssh_cmd_require_pipe(cmd,false,in);
-    ssh_cmd_require_pipe(cmd,true,out);
+    ssh_cmd_application_io(cmd,in,out);
     return 0;
 }
 
@@ -683,6 +682,20 @@ static uint64_t announce(void)
 static const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,
     .authorized_keys=authorized_keys,.log=os_log_ssh};
 
+/* The memory owner maps these extents into the application's ASID. Its hold
+ * survives the accepting task until the last endpoint releases the edge. */
+static void *app_pipe_alloc(void *ctx,size_t bytes)
+{
+    (void)ctx;
+    void *base=NULL;
+    return os_memory_held_acquire(bytes,SS_MEMORY_READ|SS_MEMORY_WRITE,&base)==SS_MEMORY_OK?base:NULL;
+}
+static void app_pipe_release(void *ctx,void *base,size_t bytes)
+{
+    (void)ctx;(void)bytes;
+    (void)os_memory_held_release(base);
+}
+
 static int configure_commands(struct ssh_config *config)
 {
     size_t count = ssh.app_count;
@@ -713,7 +726,7 @@ static int configure_commands(struct ssh_config *config)
     *config = (struct ssh_config){.commands=ssh.table, .command_count=used,
         .history_bytes=ssh.request.history_bytes, .refresh_us=ssh.request.refresh_us,
         .complete_object=os_ssh_info_complete, .admit_pipeline=admit_pipeline, .bind_pipeline=bind_pipeline,
-        .pipe_alloc=pvPortMalloc, .pipe_free=vPortFree, .wake_shell=wake_service};
+        .app_pipe_alloc=app_pipe_alloc, .app_pipe_release=app_pipe_release, .wake_shell=wake_service};
 #ifdef SSH_FILES
     config->fs = os_ssh_file_system();
     config->files = os_ssh_file_queue();

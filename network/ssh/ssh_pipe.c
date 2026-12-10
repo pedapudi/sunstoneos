@@ -19,27 +19,57 @@ struct ssh_pipe {
     _Atomic unsigned refs;
     size_t capacity;
     void *base;
-    void (*free_shared)(void *);
-    void (*free_local)(void *, void *, size_t);
+    void (*release)(void *, void *, size_t);
     void *env_ctx;
     void (*wake_shell)(void *);
     uint8_t data[];
 };
 
-struct ssh_pipe *ssh_pipe_open(struct ssh_server *s, size_t bytes)
+static struct ssh_pipe *open_pipe(struct ssh_server *s, size_t bytes, bool application_io)
 {
     /* The shared-heap allocator need not return a whole cache line's alignment. */
     const size_t align = _Alignof(struct ssh_pipe);
     if (!bytes || bytes > SIZE_MAX - sizeof(struct ssh_pipe) - (align - 1)) return NULL;
     size_t total = sizeof(struct ssh_pipe) + bytes + align - 1;
-    if (!!s->config.pipe_alloc != !!s->config.pipe_free) return NULL;
-    void *base = s->config.pipe_alloc ? s->config.pipe_alloc(total) : s->env.alloc(s->env.ctx, total);
+    void *(*alloc)(void *, size_t) = application_io ? s->config.app_pipe_alloc : s->env.alloc;
+    void (*release)(void *, void *, size_t) = application_io ? s->config.app_pipe_release : s->env.release;
+    if (!alloc || !release) return NULL;
+    void *base = alloc(s->env.ctx, total);
     if (!base) return NULL;
     struct ssh_pipe *p = (void *)(((uintptr_t)base + align - 1) & ~(uintptr_t)(align - 1));
-    *p = (struct ssh_pipe){ .capacity = bytes, .base = base, .free_shared = s->config.pipe_free,
-        .free_local = s->env.release, .env_ctx = s->env.ctx, .wake_shell = s->config.wake_shell };
+    *p = (struct ssh_pipe){ .capacity = bytes, .base = base, .release = release,
+        .env_ctx = s->env.ctx, .wake_shell = s->config.wake_shell };
     atomic_init(&p->refs, 1);
     return p;
+}
+
+struct ssh_pipe *ssh_pipe_open(struct ssh_server *s, size_t bytes)
+{
+    return open_pipe(s, bytes, false);
+}
+
+void ssh_cmd_require_pipe(struct ssh_cmd *cmd, bool output, size_t bytes)
+{
+    size_t *req = output ? &cmd->output_bytes : &cmd->input_bytes;
+    if (*req < bytes) *req = bytes;
+}
+
+void ssh_cmd_application_io(struct ssh_cmd *cmd, size_t input_bytes, size_t output_bytes)
+{
+    cmd->application_io = true;
+    ssh_cmd_require_pipe(cmd, false, input_bytes);
+    ssh_cmd_require_pipe(cmd, true, output_bytes);
+}
+
+struct ssh_pipe *ssh_pipe_connect(struct ssh_server *s, struct ssh_cmd *producer, struct ssh_cmd *consumer,
+                                  size_t default_bytes)
+{
+    size_t cap = producer->output_bytes;
+    if (cap < consumer->input_bytes) cap = consumer->input_bytes;
+    struct ssh_pipe *edge = open_pipe(s, cap ? cap : default_bytes,
+                                      producer->application_io || consumer->application_io);
+    if (edge) producer->output = consumer->input = edge;
+    return edge;
 }
 
 void ssh_pipe_retain(struct ssh_pipe *p) { atomic_fetch_add_explicit(&p->refs, 1, memory_order_relaxed); }
@@ -48,8 +78,7 @@ void ssh_pipe_release(struct ssh_pipe *p)
     if (!p || atomic_fetch_sub_explicit(&p->refs, 1, memory_order_acq_rel) != 1) return;
     if (p->read.release_ctx) p->read.release_ctx(p->read.ctx);
     if (p->write.release_ctx) p->write.release_ctx(p->write.ctx);
-    if (p->free_shared) p->free_shared(p->base);
-    else p->free_local(p->env_ctx, p->base, sizeof *p + p->capacity + _Alignof(struct ssh_pipe) - 1);
+    p->release(p->env_ctx, p->base, sizeof *p + p->capacity + _Alignof(struct ssh_pipe) - 1);
 }
 
 size_t ssh_pipe_capacity(const struct ssh_pipe *p) { return p->capacity; }

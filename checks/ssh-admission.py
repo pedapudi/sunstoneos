@@ -7,7 +7,8 @@ import host_rtos
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/ssh.c', 'apps/os/python-service.h', 'include/sunstone_ssh.h',
+CHECK_INPUTS = ['apps/os/ssh.c', 'apps/os/python-service.h', 'apps/os/owner-memory.h', 'apps/ssh-shell/main.c',
+                'include/umem.h', 'include/sunstone_ssh.h',
                 'network/ssh', 'network/sockring.c', 'network/sockring.h',
                 'checks/ssh-admission.c', 'checks/host_rtos.py', 'checks/host']
 
