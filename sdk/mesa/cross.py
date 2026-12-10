@@ -69,7 +69,8 @@ def cross_file(path, newlib, smp):
     gcc_lib = newlib / 'lib/gcc/aarch64-none-elf/14.3.1'
     c = ['--target=aarch64-none-elf', '-march=armv8.1-a+lse', '-mtune=cortex-a76',
          '-ffunction-sections', '-fdata-sections', '-ftls-model=local-exec',
-         '-DHAVE_SUNSTONEOS=1', '-D_GNU_SOURCE', '-I' + str(HERE / 'runtime/include'),
+         '-DHAVE_SUNSTONEOS=1', '-D_GNU_SOURCE', '-D__DYNAMIC_REENT__=1',
+         '-I' + str(HERE / 'runtime/include'),
          '-isystem', str(smp / 'aarch64-none-elf/include'), '-isystem', str(sysroot / 'include'),
          '-idirafter', str(ROOT / 'include'), '-include', 'alloca.h']
     cxx = ['-fno-use-cxa-atexit', '-isystem', str(sysroot / 'include/c++/14.3.1'),
