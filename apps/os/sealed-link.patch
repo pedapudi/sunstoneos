@@ -71,8 +71,8 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -89,5 +112,17 @@
-     ASSERT(__bss_end <= 0x42000000, "EL1 allocations exceed RAM")
+@@ -93,5 +116,17 @@
+     } > RAM
      ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
      ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")
 +    /* The application image area (docs/designs/application-memory-layout.md, "Application image area"): the
