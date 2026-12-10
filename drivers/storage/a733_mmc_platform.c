@@ -31,7 +31,7 @@ static int outside(const struct a733_mmc_platform *p,const void *v,size_t n)
 {
     return (!p->config.dma||a733_ranges_disjoint((const void *)p->config.dma,
         p->config.dma_slots*sizeof(*p->config.dma),v,n))&&a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),v,n)&&
-        a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_ranges_disjoint(p->rails,sizeof(*p->rails),v,n)&&
+        a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_rail_storage_disjoint(p->rails,v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&
         a733_ranges_disjoint(p->rails->binding.gpu,sizeof(*p->rails->binding.gpu),v,n)&&p->ops.outside(p->cookie,v,n)==1&&a733_pmic_outside(p->pmic,v,n)==1;
 }
@@ -423,7 +423,7 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
        pmic->rails!=rails||pmic->pins!=pins||
        a733_pmic_outside(pmic,p,sizeof(*p))!=1||!a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||
        !a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||!a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||
-       !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||!a733_ranges_disjoint(p,sizeof(*p),rails,sizeof(*rails))||
+       !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||!a733_rail_storage_disjoint(rails,p,sizeof(*p))||
        !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
        !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu))||o->outside(cookie,p,sizeof(*p))!=1)return 0;
     if(c->dma) {
@@ -435,7 +435,7 @@ int a733_mmc_platform_init(struct a733_mmc_platform *p,const struct a733_mmc_pla
            !a733_ranges_disjoint(p,sizeof(*p),(const void *)a,n)||
            !a733_ranges_disjoint(clocks,sizeof(*clocks),(const void *)a,n)||
            !a733_ranges_disjoint(pins,sizeof(*pins),(const void *)a,n)||
-           !a733_ranges_disjoint(rails,sizeof(*rails),(const void *)a,n)||
+           !a733_rail_storage_disjoint(rails,(const void *)a,n)||
            !a733_ranges_disjoint(pmic,sizeof(*pmic),(const void *)a,n)||
            !a733_ranges_disjoint(rails->binding.gpu,sizeof(*rails->binding.gpu),(const void *)a,n)||
            a733_pmic_outside(pmic,(const void *)a,n)!=1||o->outside(cookie,(const void *)a,n)!=1)return 0;

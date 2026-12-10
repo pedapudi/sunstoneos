@@ -336,6 +336,8 @@ int a733_npu_application_runtime_init(TaskHandle_t client,const struct npu_runti
        !p->command_admission || b->pmic.owner!=p->pmic_owner || b->pmic.identity!=p->pmic_evidence || b->pmic.startup_deadline)return 0;
     app.used=1;app.client=client;
     uint64_t deadline=a733_observe_identity.deadline/24;
+    /* NPU and power-domain supply verification. */
+    static struct a733_rail_holder rail_holders[2];
     if(!a733_counter_clock_init(&app.clock,24000000) ||
        !a733_clock_leases_init(&app.registry,a733_counter_clock_now,&app.clock) ||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.clock) ||
@@ -345,7 +347,7 @@ int a733_npu_application_runtime_init(TaskHandle_t client,const struct npu_runti
         p->bridge_owner,a733_counter_clock_now,&app.clock};
     if(!a733_pins_native_init(&app.pin_native,&pin_locks) ||
        !a733_pins_init_banks(&app.pins,&app.pin_native.operations,&app.pin_native,&b->pins) ||
-       !a733_rail_leases_init(&app.rails,&rail_binding) || !runtime_prepare(models,count))goto failed;
+       !a733_rail_leases_init(&app.rails,&rail_binding,A733_RAIL_HOLDERS(rail_holders)) || !runtime_prepare(models,count))goto failed;
     /* The power service runs below the bootstrap, on A55 core 0. */
     app.pmic_task=xTaskCreateStaticAffinitySet(pmic_task,"npu-pmic",4096,&app,3,app.stack[0],&app.task[0],1);
     app.bootstrap_task=xTaskCreateStaticAffinitySet(bootstrap,"npu-boot",4096,&app,4,app.stack[1],&app.task[1],1);

@@ -85,7 +85,9 @@ void a733_smp_diagnostic_start(void)
     if(!a733_gpu_resources_init(&app.pck,&app.pck_native.operations,&app.pck_native))
         platform_panic("HDMI PCK",6);
     struct a733_rail_binding rb={&app.clocks,&app.pck,app.session.generation,a733_counter_clock_now,&app.counter};
-    if(!a733_rail_leases_init(&app.rails,&rb))platform_panic("HDMI rails",7);
+    /* HDMI, USB0 and domain supply verification. */
+    static struct a733_rail_holder rail_holders[3];
+    if(!a733_rail_leases_init(&app.rails,&rb,A733_RAIL_HOLDERS(rail_holders)))platform_panic("HDMI rails",7);
     TaskFunction_t functions[]={pmic_task,hdmi_output_task
 #if SUNSTONE_HDMI_AUDIO_USB
         ,hdmi_audio_usb_task

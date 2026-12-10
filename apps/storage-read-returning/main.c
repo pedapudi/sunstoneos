@@ -161,7 +161,9 @@ SDRT_ENTRY int sdrt_setup(void)
     sdrt.gpu_native.operations.now=clock_now;
     if(!a733_gpu_resources_init(&sdrt.gpu,&sdrt.gpu_native.operations,&sdrt.gpu_native))return 0;
     const struct a733_rail_binding rb={&sdrt.clocks,&sdrt.gpu,c->generation,a733_counter_clock_now,&sdrt.counter};
-    if(!a733_rail_leases_init(&sdrt.rails,&rb))return 0;
+    /* SD host supply. */
+    static struct a733_rail_holder rail_holders[1];
+    if(!a733_rail_leases_init(&sdrt.rails,&rb,A733_RAIL_HOLDERS(rail_holders)))return 0;
     sdrt.pmic_config=(struct a733_pmic_config){.owner=SDRT_PMIC_OWNER,.identity=c->generation,
         .startup_deadline=sdrt.end,.pins={c->pmic_pins[0],c->pmic_pins[1]}};
     sdrt.config=(struct a733_mmc_platform_config){.owner=c->owner,.handoff=c->handoff,.topology=c->topology,

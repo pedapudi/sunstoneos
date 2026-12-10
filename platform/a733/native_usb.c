@@ -141,7 +141,8 @@ int a733_native_usb_step(struct a733_native_usb *n)
     atomic_store_explicit(&n->usb_prepared,1,memory_order_release);return 1;
 }
 int a733_native_usb_init(struct a733_native_usb *n,const struct a733_native_usb_config *b,
-    int (*live)(void *),void (*fail)(void *),void *context)
+    int (*live)(void *),void (*fail)(void *),void *context,
+    struct a733_rail_holder *rail_holders,unsigned rail_holder_count)
 {
     if(!n||!b||!live||!fail||n->used||!b->identity||!b->usb.owner||!b->pmic.owner||
        b->usb.owner==b->pmic.owner||b->usb.handoff!=b->identity||b->pmic.identity!=b->identity||
@@ -161,7 +162,7 @@ int a733_native_usb_init(struct a733_native_usb *n,const struct a733_native_usb_
     n->gpu_native.operations.now=gpu_now;
     if(!a733_gpu_resources_init(&n->gpu,&n->gpu_native.operations,&n->gpu_native))return 0;
     struct a733_rail_binding rb={&n->clocks,&n->gpu,b->identity,a733_counter_clock_now,&n->counter};
-    if(!a733_rail_leases_init(&n->rails,&rb))return 0;
+    if(!a733_rail_leases_init(&n->rails,&rb,rail_holders,rail_holder_count))return 0;
     return 1;
 }
 int a733_native_usb_bind(struct a733_native_usb *n,TaskHandle_t pmic,TaskHandle_t usb)

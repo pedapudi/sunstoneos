@@ -75,7 +75,9 @@ void a733_smp_diagnostic_start(void)
  app.session=app.admitted;app.deadline=a733_cached_runtime[0].diagnostic_deadline/24;
  struct i2s_session *s=&app.session;
  s->shared.pmic.startup_deadline=s->shared.usb.deadline_us=s->dma.allowed.deadline_us=app.deadline;
- if(!a733_native_usb_init(&app.shared,&s->shared,i2s_live,i2s_fail,NULL))platform_panic("I2S providers",3);
+ /* USB0 supply. */
+ static struct a733_rail_holder rail_holders[1];
+ if(!a733_native_usb_init(&app.shared,&s->shared,i2s_live,i2s_fail,NULL,A733_RAIL_HOLDERS(rail_holders)))platform_panic("I2S providers",3);
  TaskFunction_t functions[]={pmic,i2s_usb0_task,i2s_client_task};const char *names[]={"i2s-pmic","i2s-usb0","i2s-client"};
  for(unsigned i=0;i<3;++i){app.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,4,app.stacks[i],&app.tasks[i]);
   if(!app.handles[i])platform_panic("I2S tasks",4);}

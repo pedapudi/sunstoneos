@@ -229,7 +229,7 @@ static int ledger_failed(void)
 static int released(void)
 {
     for(unsigned i=0;i<A733_CLOCK_CLIENTS;++i)if(pm.clocks.slots[i].owner==4242)return 0;
-    for(unsigned i=0;i<A733_RAIL_CLIENTS;++i)if(pm.rails.slots[i].id)return 0;
+    for(unsigned i=0;i<pm.rails.holder_count;++i)if(pm.rails.holders[i].slot.id)return 0;
     return !cpu.clock.id && !cpu.rail.id && !atomic_load(&pm.clocks.failed) && !ledger_failed();
 }
 static unsigned first(unsigned pmic)

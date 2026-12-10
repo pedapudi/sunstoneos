@@ -85,7 +85,8 @@ static void application_setup(void)
  pmic_model_setup(&pm);pm.now=100;pm.pmic[0x10]|=2;pm.pmic[0x13]=30;
  assert(a733_clock_leases_init(&providers.shared.clocks,pmic_model_now,&pm));
  const struct a733_gpu_resource_ops go={pmic_model_now,gpu_read_model,gpu_update_model,gpu_rail_model};assert(a733_gpu_resources_init(&providers.shared.gpu,&go,&pm));
- const struct a733_rail_binding rb={&providers.shared.clocks,&providers.shared.gpu,900,pmic_model_now,&pm};assert(a733_rail_leases_init(&providers.shared.rails,&rb));
+ static struct a733_rail_holder rail_holders[2];
+ const struct a733_rail_binding rb={&providers.shared.clocks,&providers.shared.gpu,900,pmic_model_now,&pm};assert(a733_rail_leases_init(&providers.shared.rails,&rb,A733_RAIL_HOLDERS(rail_holders)));
  struct a733_pin_handoff handoff={0};handoff.authorized[A733_PIN_L]=3;
  assert(board_application_pins(&handoff));
  const struct a733_pins_operations po={pmic_model_pin_enter,pmic_model_pin_leave,pmic_model_now,pmic_model_pin_read,pmic_model_pin_write};

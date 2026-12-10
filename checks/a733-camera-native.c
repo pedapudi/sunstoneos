@@ -342,7 +342,8 @@ static void setup(void)
     struct a733_gpu_resource_ops gpu={pmic_model_now,generic_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&pm.gpu,&gpu,&pm));
     struct a733_rail_binding binding={&pm.clocks,&pm.gpu,900,a733_counter_clock_now,&counter};
-    assert(a733_rail_leases_init(&pm.rails,&binding));
+    static struct a733_rail_holder rail_holders[2];
+    assert(a733_rail_leases_init(&pm.rails,&binding,A733_RAIL_HOLDERS(rail_holders)));
     struct a733_pins_operations pins={pmic_model_pin_enter,pmic_model_pin_leave,pmic_model_now,pin_read,pin_write};
     struct a733_pin_handoff handoff={0};
     for(unsigned b=1;b<A733_PIN_BANKS;b++)handoff.authorized[b]=a733_pin_bank_mask(b);

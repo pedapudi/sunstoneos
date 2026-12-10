@@ -601,6 +601,8 @@ int a733_npu_application_init(TaskHandle_t client)
        !p->command_admission || b->pmic.owner!=p->pmic_owner || b->pmic.identity!=p->pmic_evidence || b->pmic.startup_deadline)return 0;
     app.used=1;app.client=client;
     uint64_t deadline=a733_observe_identity.deadline/24;
+    /* USB0, NPU and power-domain supply verification. */
+    static struct a733_rail_holder rail_holders[3];
     if(!a733_counter_clock_init(&app.clock,24000000) ||
        !a733_clock_leases_init(&app.registry,a733_counter_clock_now,&app.clock) ||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.clock) ||
@@ -610,7 +612,7 @@ int a733_npu_application_init(TaskHandle_t client)
         p->bridge_owner,a733_counter_clock_now,&app.clock};
     if(!a733_pins_native_init(&app.pin_native,&pin_locks) ||
        !a733_pins_init_banks(&app.pins,&app.pin_native.operations,&app.pin_native,&b->pins) ||
-       !a733_rail_leases_init(&app.rails,&rail_binding) ||
+       !a733_rail_leases_init(&app.rails,&rail_binding,A733_RAIL_HOLDERS(rail_holders)) ||
 #ifndef SUNSTONE_NPU_SINGLE_CORE
        a733_clock_acquire(&app.registry,p->usb_owner,A733_CLOCK_FABRIC,
            A733_CLOCK_USB0|A733_CLOCK_USB01_REF,deadline,&app.usb)!=A733_CLOCK_OK

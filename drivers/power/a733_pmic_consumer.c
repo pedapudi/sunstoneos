@@ -54,7 +54,7 @@ static int equal(const struct a733_pmic_snapshot *a,const struct a733_pmic_snaps
 int a733_pmic_consumer_storage(struct a733_pmic *p,const void *v,size_t n)
 {
     return p && p->self==p && p->rails && p->clocks && p->pins &&
-        a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_ranges_disjoint(v,n,p->rails,sizeof(*p->rails)) &&
+        a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_rail_storage_disjoint(p->rails,v,n) &&
         a733_ranges_disjoint(v,n,p->clocks,sizeof(*p->clocks)) && a733_ranges_disjoint(v,n,p->pins,sizeof(*p->pins)) &&
         a733_ranges_disjoint(v,n,p->rails->binding.gpu,sizeof(*p->rails->binding.gpu)) &&
         a733_pmic_outside(p,v,n)==1;

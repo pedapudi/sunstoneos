@@ -46,8 +46,8 @@ static void empty_requests(void)
         bb_power.domains.supply_request.id ||
         atomic_load_explicit(&bb_power.pmic.queued, memory_order_acquire))
         bb_power_fail("GPU readiness rail accounting");
-    for (unsigned i = 0; i < A733_RAIL_CLIENTS; ++i)
-        if (rails->slots[i].id || rails->pins[i]) bb_power_fail("GPU readiness rail retained");
+    for (unsigned i = 0; i < rails->holder_count; ++i)
+        if (rails->holders[i].slot.id || rails->holders[i].pins) bb_power_fail("GPU readiness rail retained");
     for (unsigned i = 0; i < A733_RAIL_BORROWS; ++i)
         if (rails->borrows[i].id) bb_power_fail("GPU readiness borrow retained");
     for (unsigned i = 0; i < A733_RAIL_COUNT; ++i)

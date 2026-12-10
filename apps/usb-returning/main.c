@@ -190,7 +190,9 @@ void kernel_main(void)
     config.usb.cold_reference=A733_USB_ROM_DEVICE;
     memcpy(config.usb.fabric,input.fabric,sizeof(input.fabric));memcpy(config.usb.rate_hz,input.rate,sizeof(input.rate));
     memcpy(config.usb_supply_uv,input.supply_uv,sizeof(input.supply_uv));
-    if(!quiet()||!a733_native_usb_init(&shared,&config,live,fail,NULL))retained("providers init");
+    /* USB0 supply. */
+    static struct a733_rail_holder rail_holders[1];
+    if(!quiet()||!a733_native_usb_init(&shared,&config,live,fail,NULL,A733_RAIL_HOLDERS(rail_holders)))retained("providers init");
     TaskHandle_t pmic=xTaskCreateStatic(pmic_task,"usb-pmic",4096,NULL,2,stacks[0],&tasks[0]);
     TaskHandle_t usb=xTaskCreateStatic(usb_task,"usb-observe",4096,NULL,2,stacks[1],&tasks[1]);
     if(!pmic||!usb||!a733_native_usb_bind(&shared,pmic,usb))retained("providers bind");

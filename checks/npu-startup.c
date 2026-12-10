@@ -176,7 +176,8 @@ void kernel_main(void)
     const struct a733_gpu_resource_ops mops={manager_now,manager_read,manager_update,manager_rail};
     configASSERT(a733_gpu_resources_init(&manager,&mops,NULL));
     const struct a733_rail_binding binding={&registry,&manager,900,a733_counter_clock_now,&clock_source};
-    configASSERT(a733_rail_leases_init(&rails,&binding));
+    static struct a733_rail_holder rail_holders[2];
+    configASSERT(a733_rail_leases_init(&rails,&binding,A733_RAIL_HOLDERS(rail_holders)));
     pmic.config.startup_deadline=deadline();
     domains=(struct a733_power_domains){.self=&domains,.pmic=&pmic,.ops={owner_read,owner_write,owner_notify},.context=&domains};
     ccu[0]=0xf8000000|(99<<16)|(99<<8);

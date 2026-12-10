@@ -119,7 +119,7 @@ static int core_outside(void *cookie,const void *p,size_t z)
         a733_ranges_disjoint(n->locks,sizeof(*n->locks),p,z)&&a733_ranges_disjoint(n->parent_pool,sizeof(*n->parent_pool),p,z)&&
         (own_dma||a733_ranges_disjoint((void *)n->backing.cpu,n->backing.bytes,p,z))&&
         a733_ranges_disjoint(n->platform.clocks,sizeof(*n->platform.clocks),p,z)&&
-        a733_ranges_disjoint(n->platform.rails,sizeof(*n->platform.rails),p,z)&&
+        a733_rail_storage_disjoint(n->platform.rails,p,z)&&
         a733_ranges_disjoint(n->platform.pmic,sizeof(*n->platform.pmic),p,z)&&
         a733_ranges_disjoint(n->platform.pck,sizeof(*n->platform.pck),p,z)&&
         a733_ranges_disjoint(n->platform.typec,sizeof(*n->platform.typec),p,z)&&
@@ -180,7 +180,7 @@ int a733_usb2_native_init(struct a733_usb2_native *n,const struct a733_usb2_plat
         !a733_ranges_disjoint(n,sizeof(*n),c,sizeof(*c))||!a733_ranges_disjoint(n,sizeof(*n),locks,sizeof(*locks))||
         !a733_ranges_disjoint(n,sizeof(*n),pool,sizeof(*pool))||!clocks||!rails||!pmic||!pck||!typec||
         !clocks->initialized||rails->self!=rails||pmic->self!=pmic||!pck->initialized||typec->self!=typec||
-        !a733_ranges_disjoint(n,sizeof(*n),clocks,sizeof(*clocks))||!a733_ranges_disjoint(n,sizeof(*n),rails,sizeof(*rails))||
+        !a733_ranges_disjoint(n,sizeof(*n),clocks,sizeof(*clocks))||!a733_rail_storage_disjoint(rails,n,sizeof(*n))||
         !a733_ranges_disjoint(n,sizeof(*n),pmic,sizeof(*pmic))||!a733_ranges_disjoint(n,sizeof(*n),pck,sizeof(*pck))||
         !a733_ranges_disjoint(n,sizeof(*n),typec,sizeof(*typec))||
         a733_pmic_outside(pmic,n,sizeof(*n))!=1||

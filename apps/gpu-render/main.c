@@ -455,7 +455,9 @@ void a733_smp_diagnostic_start(void)
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
     memcpy(b.usb_supply_uv,s->usb_supply_uv,sizeof(b.usb_supply_uv));
     memcpy(b.usb.fabric,s->fabric,sizeof(b.usb.fabric));memcpy(b.usb.rate_hz,s->fabric_hz,sizeof(b.usb.rate_hz));
-    if(!a733_native_usb_init(&app.shared,&b,gpu_application_live,gpu_application_fail,NULL))platform_panic("GPU shared providers",3);
+    /* USB0, GPU PMIC observation, GPU voltage change and domain supply verification. */
+    static struct a733_rail_holder rail_holders[4];
+    if(!a733_native_usb_init(&app.shared,&b,gpu_application_live,gpu_application_fail,NULL,A733_RAIL_HOLDERS(rail_holders)))platform_panic("GPU shared providers",3);
     TaskFunction_t functions[]={pmic,gpu_application_usb,client};
     const char *names[]={"gpu-pmic","gpu-usb","gpu-client"};
     for(unsigned i=0;i<3;++i){

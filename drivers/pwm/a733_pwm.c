@@ -121,7 +121,7 @@ int a733_pwm_init(struct a733_pwm *p,const struct a733_pwm_config *c,const struc
  pmic->rails!=rails||a733_pmic_outside(pmic,p,sizeof(*p))!=1||o->outside(cookie,p,sizeof(*p))!=1||
  !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
  !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
- !a733_ranges_disjoint(p,sizeof(*p),rails,sizeof(*rails))||!a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
+ !a733_rail_storage_disjoint(rails,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
  !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu)))return 0;
  *p=(struct a733_pwm){.config=*c,.plan=plan,.ops=*o,.cookie=cookie,.clocks=clocks,.pins=pins,.rails=rails,.pmic=pmic,.shared=shared};
  atomic_init(&p->busy,0);p->initialized=1;return 1;

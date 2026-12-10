@@ -118,7 +118,9 @@ int a733_storage_native_start(const struct a733_storage_native_boot *b,struct a7
     for(unsigned i=0;i<4;++i)atomic_init(&n->transport.accepted_hash[i],0);
     struct a733_native_usb_config providers={.identity=b->identity,.pmic=b->pmic,.pins=b->pins,.usb=b->usb};
     memcpy(providers.usb_supply_uv,b->usb_supply_uv,sizeof(providers.usb_supply_uv));
-    if(!a733_native_usb_init(&n->providers,&providers,providers_live,providers_fail,n))return 0;
+    /* USB0 and SD host supplies. */
+    static struct a733_rail_holder rail_holders[2];
+    if(!a733_native_usb_init(&n->providers,&providers,providers_live,providers_fail,n,A733_RAIL_HOLDERS(rail_holders)))return 0;
     TaskFunction_t functions[3]={a733_storage_native_pmic_task,a733_storage_native_worker_task,a733_storage_native_usb_task};
     const char *names[3]={"storage-pmic","storage","storage-usb"};
     for(unsigned i=0;i<3;++i) {

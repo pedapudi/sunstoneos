@@ -34,6 +34,36 @@ static uint8_t runtime_profile_digest[32];
 #ifndef SUNSTONE_BOARD_SUPERVISED
 static uint64_t seen_progress;
 #endif
+
+/* One holder for each supplier that can keep a token in this composition. */
+enum board_rail_holder {
+    BOARD_RAIL_DOMAIN_VERIFY,
+    BOARD_RAIL_USB0,
+    BOARD_RAIL_TYPEC,
+    BOARD_RAIL_USB2,
+    BOARD_RAIL_RADIO,
+#ifdef SUNSTONE_A733_OS
+    BOARD_RAIL_SD0,
+    BOARD_RAIL_NPU,
+    BOARD_RAIL_CPU_CLOCK,
+    BOARD_RAIL_PERF_SNAPSHOT,
+    BOARD_RAIL_G2D,
+    BOARD_RAIL_VIDEO_DECODE,
+    BOARD_RAIL_VIDEO_ENCODE,
+#ifdef SUNSTONE_A733_OS_GPU
+    BOARD_RAIL_GPU_PMIC,
+    BOARD_RAIL_GPU_VOLTAGE,
+#endif
+#elif defined(SUNSTONE_BOARD_APPLICATION)
+    /* The standalone kit can combine GPU and NPU with an application. */
+    BOARD_RAIL_APP_DEVICE,
+    BOARD_RAIL_APP_GPU_PMIC,
+    BOARD_RAIL_APP_GPU_VOLTAGE,
+    BOARD_RAIL_APP_NPU,
+#endif
+    BOARD_RAIL_HOLDER_COUNT
+};
+static struct a733_rail_holder board_rail_holders[BOARD_RAIL_HOLDER_COUNT];
 static uint64_t service_deadline(void)
 {return atomic_load_explicit(&board.live_until,memory_order_acquire)-10000;}
 int board_live(void *unused)
@@ -396,7 +426,8 @@ void a733_smp_diagnostic_start(void)
 #ifdef SUNSTONE_BOARD_APPLICATION
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
 #endif
-    if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL))platform_panic("board shared providers",4);
+    if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL,
+        A733_RAIL_HOLDERS(board_rail_holders)))platform_panic("board shared providers",4);
     TaskFunction_t functions[]={pmic,board_usb0_task,typec,power,board_host_task,radio_owner,radio_client,supervise};
     const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
     for(unsigned i=0;i<8;++i){

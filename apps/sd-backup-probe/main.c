@@ -254,7 +254,9 @@ static int setup(void)
     s.gpu_native.operations.now = clock_now;
     if (!a733_gpu_resources_init(&s.gpu, &s.gpu_native.operations, &s.gpu_native)) return 0;
     const struct a733_rail_binding rb = {&s.clocks, &s.gpu, generation, a733_counter_clock_now, &s.counter};
-    if (!a733_rail_leases_init(&s.rails, &rb)) return 0;
+    /* SD host supply. */
+    static struct a733_rail_holder rail_holders[1];
+    if (!a733_rail_leases_init(&s.rails, &rb,A733_RAIL_HOLDERS(rail_holders))) return 0;
     s.pmic_config = (struct a733_pmic_config){.owner = PMIC_OWNER, .identity = generation,
         .startup_deadline = s.end, .pins = {{2, 1, 1}, {2, 1, 1}}};
     s.config = (struct a733_mmc_platform_config){.owner = owner, .handoff = handoff, .topology = generation ^ owner,

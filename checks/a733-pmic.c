@@ -54,6 +54,7 @@ struct pmic_model {
     struct a733_pmic provider;
     struct a733_clock_leases clocks;
     struct a733_rail_leases rails;
+    struct a733_rail_holder rail_holders[A733_PMIC_REQUESTS+4];
     struct a733_gpu_resource_manager gpu;
     struct a733_pins pins;
     struct a733_pmic_lifetime lifetime;
@@ -236,7 +237,7 @@ static void pmic_model_setup(struct pmic_model *m)
     const struct a733_gpu_resource_ops gpu={pmic_model_now,pmic_model_gpu_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&m->gpu,&gpu,m));
     const struct a733_rail_binding binding={&m->clocks,&m->gpu,900,pmic_model_now,m};
-    assert(a733_rail_leases_init(&m->rails,&binding));
+    assert(a733_rail_leases_init(&m->rails,&binding,A733_RAIL_HOLDERS(m->rail_holders)));
     const struct a733_pins_operations pin_ops={pmic_model_pin_enter,pmic_model_pin_leave,
         pmic_model_now,pmic_model_pin_read,pmic_model_pin_write};
     struct a733_pin_handoff handoff={0};

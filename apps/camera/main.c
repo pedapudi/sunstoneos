@@ -51,7 +51,9 @@ void a733_smp_diagnostic_start(void)
  app.window=(struct a733_watchdog_window){s->deadline_us,s->guard_us,s->rtc_control,s->rtc_divider,s->rtc_source};
  if(!a733_watchdog_hw_admit(&app.window))platform_panic("camera recovery",3);
  #endif
- if(!a733_native_usb_init(&app.shared,&s->shared,camera_live,camera_fail,NULL))platform_panic("camera providers",4);
+ /* USB0 and camera supplies. */
+ static struct a733_rail_holder rail_holders[2];
+ if(!a733_native_usb_init(&app.shared,&s->shared,camera_live,camera_fail,NULL,A733_RAIL_HOLDERS(rail_holders)))platform_panic("camera providers",4);
  TaskFunction_t functions[]={pmic,camera_usb0_task,camera_capture_task};
  const char *names[]={"camera-pmic","camera-usb0","camera-owner"};
  for(unsigned i=0;i<3;++i){

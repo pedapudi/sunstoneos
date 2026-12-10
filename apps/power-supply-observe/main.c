@@ -92,7 +92,9 @@ static void probe(void *unused)
     gpu_native.operations.now=now;
     REQUIRE(a733_gpu_resources_init(&gpu,&gpu_native.operations,&gpu_native),"GPU metadata init");
     struct a733_rail_binding binding={&clocks,&gpu,1,a733_counter_clock_now,&clock};
-    REQUIRE(a733_rail_leases_init(&rails,&binding),"rail ledger init");
+    /* Supply observer. */
+    static struct a733_rail_holder rail_holders[1];
+    REQUIRE(a733_rail_leases_init(&rails,&binding,A733_RAIL_HOLDERS(rail_holders)),"rail ledger init");
     REQUIRE(a733_pmic_native_init(&native,&locks,xTaskGetCurrentTaskHandle()),"native PMIC init");
     config.owner=2; config.identity=1; config.startup_deadline=deadline;
     const uintptr_t observed[]={0x07025000,0x07025014,0x07025024,0x0708300c,

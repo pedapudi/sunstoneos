@@ -3,20 +3,17 @@
 #include "a733_range.h"
 #include <stddef.h>
 
-_Static_assert(sizeof(struct a733_rail_slot)==32,"one holder slot is half a line");
+_Static_assert(sizeof(struct a733_rail_holder)==64,"one holder per cache line");
 _Static_assert(sizeof(struct a733_rail_borrow_slot)==32,"one borrow slot is half a line");
 _Static_assert(offsetof(struct a733_rail_leases,self)==64 && offsetof(struct a733_rail_leases,busy)<128,
     "status reads the state word line and one header line");
-_Static_assert(offsetof(struct a733_rail_leases,slots)%64==0,"holder slots do not straddle lines");
 _Static_assert(sizeof(struct a733_rail_leases)<=1632,"ledger storage budget");
-_Static_assert(A733_RAIL_CLIENTS==(1u<<A733_RAIL_SLOT_BITS) && A733_RAIL_CLIENTS<=32,"slot index bits");
 _Static_assert(A733_RAIL_BORROWS<=(1u<<A733_RAIL_BORROW_BITS),"borrow index bits");
-#define GENERATIONS (UINT64_MAX>>A733_RAIL_SLOT_BITS)
 #define BORROW_GENERATIONS (UINT64_MAX>>A733_RAIL_BORROW_BITS)
 
 static int external(const struct a733_rail_leases *m,const void *p,size_t n)
 {
-    return a733_ranges_disjoint(m,sizeof(*m),p,n) &&
+    return a733_rail_storage_disjoint(m,p,n) &&
         a733_ranges_disjoint(m->binding.clocks,sizeof(*m->binding.clocks),p,n) &&
         a733_ranges_disjoint(m->binding.gpu,sizeof(*m->binding.gpu),p,n);
 }
@@ -47,26 +44,40 @@ static a733_rail_mask_t expand(a733_rail_mask_t mask)
 }
 /* The exact holder slot of t, or NULL. One slot is compared: the identifier
  * names its slot and is never reused. */
-static struct a733_rail_slot *find(struct a733_rail_leases *m,const struct a733_rail_token *t)
+static struct a733_rail_holder *find(struct a733_rail_leases *m,const struct a733_rail_token *t)
 {
-    struct a733_rail_slot *s=&m->slots[t->id&(A733_RAIL_CLIENTS-1)];
-    return t->id && s->id==t->id && s->owner==t->owner && s->shared==t->shared &&
-        s->exclusive==t->exclusive ? s : NULL;
+    const unsigned index=(unsigned)t->id&m->index_mask;
+    if(!t->id || index>=m->holder_count)return NULL;
+    struct a733_rail_holder *h=&m->holders[index];
+    const struct a733_rail_slot *s=&h->slot;
+    return s->id==t->id && s->owner==t->owner && s->shared==t->shared &&
+        s->exclusive==t->exclusive ? h : NULL;
 }
-static unsigned slot_index(const struct a733_rail_leases *m,const struct a733_rail_slot *s)
-{return (unsigned)(s-m->slots);}
-int a733_rail_leases_init(struct a733_rail_leases *m,const struct a733_rail_binding *binding)
+int a733_rail_leases_init(struct a733_rail_leases *m,const struct a733_rail_binding *binding,
+    struct a733_rail_holder *holders,unsigned count)
 {
-    if(!m || m->self || !a733_ranges_disjoint(m,sizeof(*m),binding,sizeof(*binding)))return 0;
+    size_t bytes;
+    if(!m || m->self || !count || !holders ||
+        ((uintptr_t)holders%_Alignof(struct a733_rail_holder)) ||
+        __builtin_mul_overflow(sizeof(*holders),count,&bytes) ||
+        !a733_ranges_disjoint(m,sizeof(*m),binding,sizeof(*binding)) ||
+        !a733_ranges_disjoint(m,sizeof(*m),holders,bytes) ||
+        !a733_ranges_disjoint(binding,sizeof(*binding),holders,bytes))return 0;
     const struct a733_rail_binding b=*binding;
     if(!b.clocks || !b.gpu || !b.bridge_owner || !b.now || !b.clocks->initialized ||
         !b.gpu->initialized || atomic_load(&b.clocks->failed) || b.gpu->failed || b.clocks->authority ||
         b.now!=b.clocks->now || b.context!=b.clocks->context ||
         !a733_ranges_disjoint(m,sizeof(*m),b.clocks,sizeof(*b.clocks)) ||
         !a733_ranges_disjoint(m,sizeof(*m),b.gpu,sizeof(*b.gpu)) ||
-        !a733_ranges_disjoint(b.clocks,sizeof(*b.clocks),b.gpu,sizeof(*b.gpu)))return 0;
-    *m=(struct a733_rail_leases){.self=m,.free_slots=UINT32_MAX>>(32-A733_RAIL_CLIENTS),
+        !a733_ranges_disjoint(b.clocks,sizeof(*b.clocks),b.gpu,sizeof(*b.gpu)) ||
+        !a733_ranges_disjoint(b.clocks,sizeof(*b.clocks),holders,bytes) ||
+        !a733_ranges_disjoint(b.gpu,sizeof(*b.gpu),holders,bytes))return 0;
+    const unsigned bits=count>1 ? 32u-(unsigned)__builtin_clz(count-1) : 0u;
+    *m=(struct a733_rail_leases){.self=m,.holders=holders,.holder_count=count,
+        .index_mask=(unsigned)((UINT64_C(1)<<bits)-1),.index_bits=bits,
         .next_generation=1,.next_borrow=1,.binding=b,.sealed_now=b.now,.sealed_context=b.context};
+    for(unsigned i=0;i<count;++i)
+        holders[i]=(struct a733_rail_holder){.slot.owner=(uint64_t)i+1};
     atomic_init(&m->authority.word,0);atomic_init(&m->busy,0);
     b.clocks->authority=&m->authority;
     return 1;
@@ -79,14 +90,15 @@ enum a733_rail_result a733_rail_acquire(struct a733_rail_leases *m,uint64_t owne
     shared=expand(shared);exclusive=expand(exclusive);shared&=~exclusive;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
-    if((exclusive&(m->shared_held|m->exclusive_held)) || (shared&m->exclusive_held) || !m->free_slots)
+    if((exclusive&(m->shared_held|m->exclusive_held)) || (shared&m->exclusive_held) || m->free_slot==m->holder_count)
         return leave(m,A733_RAIL_BUSY);
-    if(m->next_generation>GENERATIONS)return leave(m,A733_RAIL_EXHAUSTED);
+    if(!m->next_generation || m->next_generation>(UINT64_MAX>>m->index_bits))return leave(m,A733_RAIL_EXHAUSTED);
     r=time_check(m,deadline);if(r!=A733_RAIL_READY)return leave(m,r);
-    const unsigned i=(unsigned)__builtin_ctz(m->free_slots);
-    const struct a733_rail_token t={m->next_generation++<<A733_RAIL_SLOT_BITS|i,owner,shared,exclusive};
-    m->slots[i]=(struct a733_rail_slot){t.id,owner,shared,exclusive};
-    m->free_slots&=~(UINT32_C(1)<<i);
+    const unsigned i=m->free_slot;
+    struct a733_rail_holder *h=&m->holders[i];
+    m->free_slot=(unsigned)h->slot.owner;
+    const struct a733_rail_token t={m->next_generation++<<m->index_bits|i,owner,shared,exclusive};
+    h->slot=(struct a733_rail_slot){t.id,owner,shared,exclusive};
     m->exclusive_held|=exclusive;m->shared_held|=shared;
     for(a733_rail_mask_t bits=shared;bits;bits&=bits-1)++m->sharers[__builtin_ctzll(bits)];
     *out=t;return leave(m,A733_RAIL_PENDING);
@@ -101,11 +113,10 @@ enum a733_rail_result a733_rail_status(struct a733_rail_leases *m,const struct a
     if(!find(m,t))return leave(m,A733_RAIL_INVALID);
     return leave(m,faulted(m) ? A733_RAIL_RETAINED : A733_RAIL_READY);
 }
-static enum a733_rail_result pin(struct a733_rail_leases *m,struct a733_rail_slot *s)
+static enum a733_rail_result pin(struct a733_rail_holder *h)
 {
-    uint8_t *p=&m->pins[slot_index(m,s)];
-    if(*p==UINT8_MAX)return A733_RAIL_BUSY;
-    ++*p;return A733_RAIL_READY;
+    if(h->pins==UINT32_MAX)return A733_RAIL_BUSY;
+    ++h->pins;return A733_RAIL_READY;
 }
 enum a733_rail_result a733_rail_borrow(struct a733_rail_leases *m,const struct a733_rail_token *t,
     a733_rail_mask_t rails,struct a733_rail_borrow *out)
@@ -113,8 +124,8 @@ enum a733_rail_result a733_rail_borrow(struct a733_rail_leases *m,const struct a
     if(!m || m->self!=m || !rails || (rails&~A733_RAIL_ALL) || !t || !external(m,out,sizeof(*out)) ||
         !a733_ranges_disjoint(t,sizeof(*t),out,sizeof(*out)))return A733_RAIL_INVALID;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    struct a733_rail_slot *s=find(m,t);
-    if(!s || (rails&~(s->shared|s->exclusive)))return leave(m,A733_RAIL_INVALID);
+    struct a733_rail_holder *h=find(m,t);
+    if(!h || (rails&~(h->slot.shared|h->slot.exclusive)))return leave(m,A733_RAIL_INVALID);
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
     unsigned free=A733_RAIL_BORROWS;
     for(unsigned i=0;i<A733_RAIL_BORROWS;++i) {
@@ -124,7 +135,7 @@ enum a733_rail_result a733_rail_borrow(struct a733_rail_leases *m,const struct a
     }
     if(free==A733_RAIL_BORROWS)return leave(m,A733_RAIL_BUSY);
     if(m->next_borrow>BORROW_GENERATIONS)return leave(m,A733_RAIL_EXHAUSTED);
-    r=pin(m,s);if(r!=A733_RAIL_READY)return leave(m,r);
+    r=pin(h);if(r!=A733_RAIL_READY)return leave(m,r);
     const struct a733_rail_borrow b={m->next_borrow++<<A733_RAIL_BORROW_BITS|free,*t,rails};
     m->borrows[free]=(struct a733_rail_borrow_slot){b.id,t->id,out,rails};
     *out=b;return leave(m,A733_RAIL_READY);
@@ -139,10 +150,10 @@ static enum a733_rail_result borrowed(struct a733_rail_leases *m,const struct a7
     if(bs->id!=b->id || bs->address!=b || bs->rails!=b->rails || bs->parent!=b->parent.id)
         return leave(m,A733_RAIL_INVALID);
     /* A pinned parent cannot be released, so a mismatch is corruption. */
-    struct a733_rail_slot *s=find(m,&b->parent);
-    if(!s || !m->pins[slot_index(m,s)])return leave(m,fault(m));
+    struct a733_rail_holder *h=find(m,&b->parent);
+    if(!h || !h->pins)return leave(m,fault(m));
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
-    if(end){--m->pins[slot_index(m,s)];*bs=(struct a733_rail_borrow_slot){0};}
+    if(end){--h->pins;*bs=(struct a733_rail_borrow_slot){0};}
     return leave(m,A733_RAIL_READY);
 }
 enum a733_rail_result a733_rail_borrow_status(struct a733_rail_leases *m,const struct a733_rail_borrow *b)
@@ -154,19 +165,19 @@ enum a733_rail_result a733_rail_pin(struct a733_rail_leases *m,const struct a733
 {
     if(!m || m->self!=m || !t || !rails || (rails&~A733_RAIL_ALL))return A733_RAIL_INVALID;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    struct a733_rail_slot *s=find(m,t);
-    if(!s || (rails&~(s->shared|s->exclusive)))return leave(m,A733_RAIL_INVALID);
+    struct a733_rail_holder *h=find(m,t);
+    if(!h || (rails&~(h->slot.shared|h->slot.exclusive)))return leave(m,A733_RAIL_INVALID);
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
-    return leave(m,pin(m,s));
+    return leave(m,pin(h));
 }
 enum a733_rail_result a733_rail_unpin(struct a733_rail_leases *m,const struct a733_rail_token *t)
 {
     if(!m || m->self!=m || !t)return A733_RAIL_INVALID;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    struct a733_rail_slot *s=find(m,t);if(!s)return leave(m,A733_RAIL_INVALID);
-    if(!m->pins[slot_index(m,s)])return leave(m,fault(m));
+    struct a733_rail_holder *h=find(m,t);if(!h)return leave(m,A733_RAIL_INVALID);
+    if(!h->pins)return leave(m,fault(m));
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
-    --m->pins[slot_index(m,s)];return leave(m,A733_RAIL_READY);
+    --h->pins;return leave(m,A733_RAIL_READY);
 }
 enum a733_rail_result a733_rail_floor(struct a733_rail_leases *m,const struct a733_rail_token *t,
     enum a733_rail rail,uint32_t observed_uv,uint32_t *floor_uv)
@@ -174,8 +185,8 @@ enum a733_rail_result a733_rail_floor(struct a733_rail_leases *m,const struct a7
     if(!m || m->self!=m || !t || !floor_uv || !observed_uv ||
        (rail!=A733_RAIL_DCDC3 && rail!=A733_RAIL_DCDC5))return A733_RAIL_INVALID;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    struct a733_rail_slot *s=find(m,t);
-    if(!s || !(s->exclusive&A733_RAIL_BIT(rail)))return leave(m,A733_RAIL_INVALID);
+    struct a733_rail_holder *h=find(m,t);
+    if(!h || !(h->slot.exclusive&A733_RAIL_BIT(rail)))return leave(m,A733_RAIL_INVALID);
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
     uint32_t *f=&m->floor_uv[rail==A733_RAIL_DCDC5];
     if(!*f)*f=observed_uv;
@@ -185,17 +196,17 @@ enum a733_rail_result a733_rail_release(struct a733_rail_leases *m,const struct 
 {
     if(!m || m->self!=m || !t)return A733_RAIL_INVALID;
     enum a733_rail_result r=enter(m);if(r!=A733_RAIL_READY)return r;
-    struct a733_rail_slot *s=find(m,t);if(!s)return leave(m,A733_RAIL_INVALID);
+    struct a733_rail_holder *h=find(m,t);if(!h)return leave(m,A733_RAIL_INVALID);
     if(faulted(m))return leave(m,A733_RAIL_RETAINED);
-    const unsigned i=slot_index(m,s);
-    if(m->pins[i])return leave(m,A733_RAIL_BUSY);
+    if(h->pins)return leave(m,A733_RAIL_BUSY);
     r=time_check(m,deadline);if(r!=A733_RAIL_READY)return leave(m,r);
-    m->exclusive_held&=~s->exclusive;
-    for(a733_rail_mask_t bits=s->shared;bits;bits&=bits-1) {
+    m->exclusive_held&=~h->slot.exclusive;
+    for(a733_rail_mask_t bits=h->slot.shared;bits;bits&=bits-1) {
         const unsigned rail=(unsigned)__builtin_ctzll(bits);
         if(!--m->sharers[rail])m->shared_held&=~(UINT64_C(1)<<rail);
     }
-    *s=(struct a733_rail_slot){0};m->free_slots|=UINT32_C(1)<<i;
+    h->slot=(struct a733_rail_slot){.owner=m->free_slot};
+    m->free_slot=(unsigned)(h-m->holders);
     return leave(m,A733_RAIL_READY);
 }
 enum a733_rail_result a733_rail_retain(struct a733_rail_leases *m,const struct a733_rail_token *t)
