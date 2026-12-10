@@ -8,7 +8,28 @@
    TUH_EPBUF_DEF(ctrl_buf, CFG_TUH_HUB_BUFSIZE);
  } hub_epbuf_t;
 
-@@ -188,7 +187,7 @@
+@@ -47,12 +46,18 @@
+ CFG_TUH_MEM_SECTION static hub_epbuf_t hub_epbufs[CFG_TUH_HUB];
+
+
++#if SUNSTONE_USB_HOST_GENERIC
++#define HUB_INDEX_START 0
++#else
++#define HUB_INDEX_START CFG_TUH_DEVICE_MAX
++#endif
++
+ TU_ATTR_ALWAYS_INLINE static inline hub_interface_t* get_hub_itf(uint8_t daddr) {
+-  return &hub_itfs[daddr-1-CFG_TUH_DEVICE_MAX];
++  return &hub_itfs[daddr-1-HUB_INDEX_START];
+ }
+
+ TU_ATTR_ALWAYS_INLINE static inline hub_epbuf_t* get_hub_epbuf(uint8_t daddr) {
+-  return &hub_epbufs[daddr-1-CFG_TUH_DEVICE_MAX];
++  return &hub_epbufs[daddr-1-HUB_INDEX_START];
+ }
+
+ // last port GET_STATUS response, kept in ctrl_buf until the next data-stage request to this hub
+@@ -188,7 +193,7 @@
    (void)rhport;
    TU_VERIFY(TUSB_CLASS_HUB == itf_desc->bInterfaceClass && 0 == itf_desc->bInterfaceSubClass, 0);
 
@@ -17,7 +38,16 @@
    uint16_t       drv_len    = itf_ep_len;
    TU_ASSERT(drv_len <= max_len, 0);
 
-@@ -231,13 +230,17 @@
+@@ -222,7 +227,7 @@
+ }
+
+ void hub_close(uint8_t dev_addr) {
+-  TU_VERIFY(dev_addr > CFG_TUH_DEVICE_MAX, );
++  TU_VERIFY(dev_addr>HUB_INDEX_START && dev_addr<=HUB_INDEX_START+CFG_TUH_HUB, );
+   hub_interface_t* p_hub = get_hub_itf(dev_addr);
+
+   if (p_hub->ep_in) {
+@@ -231,13 +236,17 @@
    }
  }
 
@@ -37,7 +67,7 @@
      usbh_edpt_release(daddr, p_hub->ep_in);
      return false;
    }
-@@ -249,6 +252,12 @@
+@@ -249,6 +258,12 @@
  // Set Configure
  //--------------------------------------------------------------------+
  static void config_set_port_power (tuh_xfer_t* xfer);
@@ -50,7 +80,7 @@
  static void config_port_power_complete (tuh_xfer_t* xfer);
  static void config_get_hub_descriptor(tuh_xfer_t* xfer);
 
-@@ -279,9 +288,9 @@
+@@ -279,9 +294,9 @@
        .direction = TUSB_DIR_IN
      },
      .bRequest = HUB_REQUEST_GET_DESCRIPTOR,
@@ -62,7 +92,7 @@
    };
 
    xfer->setup       = &request;
-@@ -298,16 +307,70 @@
+@@ -298,16 +313,70 @@
    hub_interface_t* p_hub = get_hub_itf(daddr);
    hub_epbuf_t* p_epbuf = get_hub_epbuf(daddr);
 
@@ -137,7 +167,7 @@
  }
 
  static void config_port_power_complete (tuh_xfer_t* xfer) {
-@@ -327,7 +390,7 @@
+@@ -327,7 +396,7 @@
    } else {
      // power next port
      uint8_t const hub_port = (uint8_t) (xfer->setup->wIndex + 1);
@@ -146,7 +176,7 @@
    }
  }
 
-@@ -355,22 +418,15 @@
+@@ -355,22 +424,15 @@
    if (result == XFER_RESULT_SUCCESS) {
      p_hub->poll_failed_count = 0;
      hub_epbuf_t *p_epbuf = get_hub_epbuf(daddr);

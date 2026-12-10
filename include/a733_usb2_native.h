@@ -11,9 +11,7 @@ struct sunstone_uvc_mode;
 typedef void (*a733_usb2_input_emit)(void *,const struct sunstone_hid_event *);
 struct a733_platform_locks;
 #define A733_USB2_HID_REPORT_BYTES 64u
-#if SUNSTONE_USB_HOST_GENERIC
-#define A733_USB2_HUBS A733_XHCI_DEVICES /* Any device record can be a hub. */
-#else
+#if !SUNSTONE_USB_HOST_GENERIC
 #define A733_USB2_HUBS 2u /* Hub states: the root-port hub and one hub below it. */
 #endif
 #define A733_USB2_AUDIO_ALTERNATES 4u
@@ -124,9 +122,14 @@ struct a733_usb2_native {
     uint64_t mount_deadline,mount_budget;
     enum a733_usb2_device_kind kind;
     struct a733_usb2_hid hid;
-    struct a733_usb2_hub hubs[A733_USB2_HUBS];
     struct a733_usb2_audio audio;
+#if SUNSTONE_USB_HOST_GENERIC
+    struct a733_usb2_hub *hubs;
+    struct a733_usb2_descriptor *descriptors;
+#else
+    struct a733_usb2_hub hubs[A733_USB2_HUBS];
     struct a733_usb2_descriptor descriptors[A733_XHCI_DEVICES];
+#endif
     /* Admission options set before the first poll. hub_tiers N (at most
      * A733_XHCI_HUB_TIERS) admits USB2 high-speed hubs nested down to tier N-1
      * below the root-port hub; bus_powered_hubs admits USB2 hubs

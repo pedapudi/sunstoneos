@@ -166,7 +166,7 @@ static uint64_t transfer_key(const struct a733_xhci_endpoint *e)
 }
 static void transfer_step(void)
 {
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x.devices[j]);++i){
+    for(unsigned j=0;j<a733_xhci_device_count(&x);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x.devices[j]);++i){
         struct a733_xhci_device *d=&x.devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
         if(e->pending!=2||!e->pending_trb||transfer_key(e)==last_transfer[j][i]||(hold&BIT(j*4+i)))continue;
         last_transfer[j][i]=transfer_key(e);
@@ -189,7 +189,7 @@ static enum a733_xhci_result step(void){now+=100;reset_step();command_step();tra
 #define UNTIL(c) do{for(unsigned n_=0;!(c);++n_){enum a733_xhci_result r_=step();\
     if(r_==A733_XHCI_RETAINED||r_==A733_XHCI_INVALID||n_>4000){fprintf(stderr,"line %d: result %d\n",__LINE__,r_);abort();}}}while(0)
 static struct a733_xhci_device *device(unsigned address)
-{for(unsigned j=0;j<A733_XHCI_DEVICES;++j)if(x.devices[j].address==address&&x.devices[j].port_ready&&!x.devices[j].detach)return &x.devices[j];assert(0);return NULL;}
+{for(unsigned j=0;j<a733_xhci_device_count(&x);++j)if(x.devices[j].address==address&&x.devices[j].port_ready&&!x.devices[j].detach)return &x.devices[j];assert(0);return NULL;}
 static void expect(unsigned base,unsigned address,unsigned endpoint,unsigned bytes)
 {
     UNTIL(notice_count>base);const struct a733_xhci_notice *n=&notices[base];

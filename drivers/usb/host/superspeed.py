@@ -128,6 +128,39 @@ bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {""")
         return s
     change('class/hid/hid_host.c',hid)
     def host(s):
+        s=replace(s,'#define TOTAL_DEVICES   (CFG_TUH_DEVICE_MAX + CFG_TUH_HUB)', '''#if SUNSTONE_USB_HOST_GENERIC
+// A hub and a function use the same USB address space.
+#define TOTAL_DEVICES CFG_TUH_DEVICE_MAX
+#define HUB_INDEX_START 0
+extern unsigned a733_tinyusb_slot_count(void);
+#else
+#define TOTAL_DEVICES (CFG_TUH_DEVICE_MAX + CFG_TUH_HUB)
+#define HUB_INDEX_START CFG_TUH_DEVICE_MAX
+#endif''')
+        s=replace(s,'  return (CFG_TUH_HUB > 0) && (daddr > CFG_TUH_DEVICE_MAX); //-V560', '''#if SUNSTONE_USB_HOST_GENERIC
+  const usbh_device_t *dev=get_device(daddr);
+  return dev && dev->desc_device.bDeviceClass==TUSB_CLASS_HUB;
+#else
+  return (CFG_TUH_HUB > 0) && (daddr > CFG_TUH_DEVICE_MAX); //-V560
+#endif''')
+        s=replace(s,'dev_id - CFG_TUH_DEVICE_MAX', 'dev_id - HUB_INDEX_START')
+        s=replace(s,'h_id + 1 + CFG_TUH_DEVICE_MAX', 'h_id + 1 + HUB_INDEX_START')
+        s=replace(s,'      TU_ASSERT(new_addr != 0,);', '''      if (!new_addr) {
+        is_enum_failed = true;
+        break;
+      }''')
+        s=replace(s,'      new_dev->bus_info = *dev0_bus;',
+                    '      new_dev->bus_info = *dev0_bus;\n      new_dev->desc_device.bDeviceClass = desc_device->bDeviceClass;')
+        s=replace(s,'  uint8_t start;\n  uint8_t end;\n\n  if ( is_hub ) {', '''#if SUNSTONE_USB_HOST_GENERIC
+  const uint8_t start=0;
+  const unsigned slots=a733_tinyusb_slot_count();
+  const uint8_t end=slots<TOTAL_DEVICES?slots:TOTAL_DEVICES;
+#else
+  uint8_t start;
+  uint8_t end;
+
+  if ( is_hub ) {''')
+        s=replace(s,'    end   = start + CFG_TUH_DEVICE_MAX;\n  }', '    end   = start + CFG_TUH_DEVICE_MAX;\n  }\n#endif')
         s=replace(s,'bool tuh_task_event_ready(void) {','''/* Owner-serialized metadata for the native one-shot deadline waiter. */
 uint32_t a733_tinyusb_next_timeout_ms(uint32_t now_ms) {
   uint32_t next=UINT32_MAX;

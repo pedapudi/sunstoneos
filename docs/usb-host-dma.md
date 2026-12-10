@@ -24,16 +24,20 @@ then the records that fit before the 4 MiB shared data pool, then the rest
 after it. `A733_USB_MEMORY_PARENT_FOR(n)` gives the lease for `n` records and
 `A733_USB_MEMORY_ARENA_FOR(n)` the backing allocation: the lease plus
 the 3 MiB kept for retained JPEG buffers, in whole 2 MiB blocks.
-The OS build setting `SUNSTONE_USB_HOST_DEVICES` sets 1 to 127 records, defaulting to 24; controller
-initialization also checks its actual MaxSlots. Shared OS and TinyUSB objects
-use the same value (`cmake/usb-host-devices.cmake`).
+The OS reserves up to 127 records before reading the controller so it can
+publish the payload alias before starting the scheduler. USB 2.0 section
+4.1.1 defines the 127 nonzero wire addresses. Controller initialization reads
+`HCSPARAMS1.MaxSlots`, limits `CONFIG.MaxSlotsEn` to the backed slots, and
+allocates cached device, hub and descriptor records for that count. Hubs and
+functions share the admitted wire addresses. Images with a smaller DMA memory
+budget can declare it with `SUNSTONE_USB_HOST_DEVICES`.
 `SUNSTONE_USB_HOST_ENDPOINTS` controls backing bytes per record, with one
 pair reserved for EP0 and the other pairs shared across device records. It
 defaults to four pairs. At 24 devices the parent is `0x508000` bytes and the ledger
 backing is 10 MiB. At 127 devices the parent is `0x90e000` bytes (four records before
 the shared pool, 123 after it) and the backing is 14 MiB. Placement is a ledger
 result below 4 GiB; OS images reserve no fixed linked USB arena.
-CPU-only HID parser state uses cached ledger memory sized by the same count.
+CPU-only HID parser state uses cached ledger memory sized by the admitted address count.
 `checks/a733-xhci-dma.py --devices 127` checks controller geometry;
 `checks/usb-ledger-memory.py` and `checks/usb-ledger-alias.py` check the OS
 allocation, mapping and refusal paths. Every page retains its admitted address

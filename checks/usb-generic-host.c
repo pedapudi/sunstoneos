@@ -155,7 +155,7 @@ static void generic_wire(void)
 {
     struct a733_xhci *x=&n.core;
     if(x->command_kind&&x->command_pointer!=last_command){
-        unsigned j=x->command_device-1;assert(j<A733_XHCI_DEVICES);struct a733_xhci_device *d=&x->devices[j];
+        unsigned j=x->command_device-1;assert(j<a733_xhci_device_count(x));struct a733_xhci_device *d=&x->devices[j];
         if(d->detach&&(x->command_kind==10||x->command_kind==14||x->command_kind==15)){teardown_command(j);return;}
         /* A cancel's Stop Endpoint and a recovery's Reset Endpoint on a live device behave as under teardown. */
         if(x->command_kind==14||x->command_kind==15){teardown_command(j);return;}
@@ -194,7 +194,7 @@ static void generic_wire(void)
                   e->number,d->slot);return;
         }
     }
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x->devices[j]);++i){
+    for(unsigned j=0;j<a733_xhci_device_count(x);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x->devices[j]);++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
         /* A doorbell restarts a Stopped endpoint (xHCI 1.2 section 4.6.9): a new TD after a cancel. Nothing else does,
          * so a teardown's Stop holds until its completion is consumed. */
@@ -259,6 +259,7 @@ static void released(void *context,unsigned device,uint64_t token)
 {(void)context;assert(device==SS_DEVICE_USB_SERIAL);os_usb_serial_native_release(token);}
 static int write_serial(void *context,uint64_t sequence,const void *data,size_t bytes)
 {if(direct_write)assert(gate_held);return usb_write(context,sequence,data,bytes);}
+extern bool model_usb_address_space(unsigned slots);
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t);
 static int client_enter(void *context)
 {(void)context;assert(!gate_held);if(gate_busy)return 0;gate_held=1;return 1;}
@@ -443,6 +444,15 @@ int main(int argc,char **argv)
         .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
     make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_generic_enable(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
+    if(!strcmp(argv[1],"address-space")){
+        registers[0x440/4]=0; /* Keep the root port empty while testing admission. */
+        registers[1]=(1u<<24)|(1u<<8)|127;
+        for(unsigned i=0;i<1000&&!n.failed&&registers[0x78/4]!=127;++i)poll();
+        assert(!n.failed&&registers[0x78/4]==127&&a733_xhci_device_count(&n.core)==127);
+        assert(n.hubs&&n.descriptors&&model_usb_address_space(127));
+        puts("PASS MaxSlots enables 127 real records and functions and hubs share the highest wire address");
+        return 0;
+    }
     unsigned deferred_timers=0,ready_batches=0;
     for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k){
         poll();
@@ -457,7 +467,7 @@ int main(int argc,char **argv)
         }
     }
     if(n.failed||!tuh_mounted(1))fprintf(stderr,"enumeration failed class%u phase%u controls%u time%llu\n",fixture_class,n.core.phase,control_count,(unsigned long long)m.now);
-    assert(!n.failed&&tuh_mounted(1));
+    assert(!n.failed&&tuh_mounted(1)&&a733_xhci_device_count(&n.core)==1);
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
     if(fixture_class==1){
         for(unsigned k=0;k<10000&&!inputs&&!n.failed;++k)poll();assert(inputs==1&&!n.failed);

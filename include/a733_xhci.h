@@ -180,12 +180,25 @@ struct a733_xhci {
     unsigned irq_mode,irq_service,irq_events,irq_asserted;
     uint64_t reset_deadline,stop_deadline,halt_deadline;
     unsigned stop_phase; /* Private return state; the startup phase remains provenance. */
-    struct a733_xhci_device devices[A733_XHCI_DEVICES];
 #if SUNSTONE_USB_HOST_GENERIC
+    struct a733_xhci_device root_device,*devices;
+    unsigned device_count;
     uint64_t dma_pairs[(A733_XHCI_DMA_SHARED+63u)/64u];
+#else
+    struct a733_xhci_device devices[A733_XHCI_DEVICES];
 #endif
     struct a733_xhci_isoch isoch;
 };
+
+static inline unsigned a733_xhci_device_count(const struct a733_xhci *x)
+{
+#if SUNSTONE_USB_HOST_GENERIC
+    return x->device_count;
+#else
+    (void)x;
+    return A733_XHCI_DEVICES;
+#endif
+}
 
 /* Called after the actual USB2 platform is prepared, before publishing DMA
  * pointers. The pre-scheduler constructor supplies its own CPU-state NC pool
