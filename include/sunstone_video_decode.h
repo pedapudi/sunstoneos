@@ -13,6 +13,7 @@ extern "C" {
 #endif
 /* Open: power, cold start and identity. */
 int ss_video_decode_open(void);
+int ss_video_decode_open_until(uint64_t deadline_us);
 /* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). The decoder then stays
  * closed for the rest of the board's power lifetime: a later open is refused. After an open that failed past its first
  * write, close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the session can

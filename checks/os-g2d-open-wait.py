@@ -12,7 +12,7 @@ hold words that g2d.c's entry checks accept (PERI0 enabled and locked, its 300M 
 reset, INTID 83 quiet); they are not a board measurement. The open is stopped at its first CCU write, the first step
 after the row's ON answer.
 
-Bounds, with T the time the open starts and limit the open's deadline, min(T + 500,000 us, the session end - 10 ms):
+Bounds, with T the time the open starts and limit the open's deadline, min(T + 850,000 us, the session end - 10 ms):
 - the supply wait ends at limit: the startup deadline the supply deadline is anchored at is the session deadline,
   which lies past limit;
 - the row wait ends at min(request time + 10,000 + 2,000 us, limit).
@@ -69,7 +69,7 @@ CCU, R_CCU, PCK1, RTC, GICD = 0x02002000, 0x07010000, 0x07061000, 0x07090000, 0x
 STUBS, STACK = 0x60100000, 0x60800000
 PMIC_NOW, NOTIFY = STUBS, STUBS + 0x100
 T0 = 2_000_000
-CALL_US = 500_000                      # G2D_CALL_US
+OPEN_ALLOWANCE_US = 850_000            # Deadline submitted by the modeled caller.
 PCK_BOUND_US, TICK_US = 10_000, 1000
 DCDC2_VERIFIED = 1 << 2                # A733_POWER_DCDC2_VERIFIED
 GENERATION_MASK = 0xffffffff >> 3      # A733_POWER_ROW_GENERATION_MASK
@@ -85,7 +85,7 @@ TRANSITION = {'policy_before': 0xa5a50100, 'status_before': 0x100, 'policy_writt
               'spin_reads': 3, 'commands': 1}
 MUTANTS = [
     ('const uint64_t until=a733_power_supply_deadline(&providers.domains,g2d.limit);',
-     'const uint64_t until=now_us()+G2D_CALL_US;', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
+     'const uint64_t until=now_us()+500000u;', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
     ('const uint64_t row_limit=a733_power_row_deadline(&providers.domains,now_us(),g2d.limit);',
      'const uint64_t row_limit=now_us()+A733_POWER_PCK_BOUND_US+4000;', 'row wait on the fixed 14 ms', {'row-timeout'}),
 ]
@@ -164,6 +164,7 @@ def run_case(image, parts, fields, enums, name, verified=None, answer=None, sess
     row = field('row')
     RL = L['a733_power_domain_row']
     put(row + RL['domains'], domains, 8); put(row + RL['notify'], NOTIFY, 8); put(row + RL['domain'], 1)
+    put(field('job_deadline'), T0 + OPEN_ALLOWANCE_US, 8)
     put(field('dev.phase'), enums['OS_DEVICE_CLOSED']); put(field('op'), enums['OPEN_OP']); put(field('request'), enums['POSTED'])
 
     state = {'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
@@ -283,7 +284,7 @@ def run_case(image, parts, fields, enums, name, verified=None, answer=None, sess
 def expect(record, enums, verified=None, answer=None, session=60_000_000, clock_fails=False):
     """The bounds and outcome the case must show; an empty list when it does."""
     problems = []
-    limit = min(T0 + CALL_US, session - 10_000)
+    limit = min(T0 + OPEN_ALLOWANCE_US, session - 10_000)
     supply = 0 if clock_fails else limit
     if record['register_writes']:
         problems.append(f"no register may be written before the row's ON answer: {record['register_writes'][:6]}")

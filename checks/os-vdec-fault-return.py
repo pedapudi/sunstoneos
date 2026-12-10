@@ -49,7 +49,7 @@ words and the published nonsecure boot ROM mapped:
   A733_POWER_SUPPLY_BUDGET_US + one tick, anchored at the PMIC startup deadline or now); once DCDC2 is verified,
   on the PCK600 bound plus two ticks. Past that bound the open is refused with step VD_STEP_ROW_TIMEOUT: the service
   ends CLOSED with no register written and no close, and the binding drops the open's deadline so that a reopen runs.
-- row-wait-deadline: the same open, but the call deadline (VD_CALL_US) passes during the supply wait, so the binding
+- row-wait-deadline: the same open, but the caller's open deadline passes during the supply wait, so the binding
   refuses the open at its deadline with the row still pending. The service records the same step,
   VD_STEP_ROW_TIMEOUT, and ends the same way.
 - record-layout: every member offset of the board record (struct vdec_check_record, with the binding's cold record,
@@ -102,7 +102,7 @@ ROM_SHA256 = '95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169'
 FEL = {0x220: 0x41305a00, 0x22c: 0x30000000, 0x580: 0x80000000, 0x588: 0x80000000, 0x5c0: 0x110103ff,
        0x5e0: 0xf1055803, 0x5e4: 0x4, 0x1b10: 0x00020000, 0x1918: 0x00030003, 0x1998: 0x00030000}
 SETTLE_US, BUDGET_US, PCK_BOUND_US, TICK_US = 5160, 100000, 10000, 1000
-CALL_US = 500000  # VD_CALL_US, the open's deadline
+OPEN_ALLOWANCE_US = 850_000  # Deadline submitted by the modeled caller.
 DCDC2_VERIFIED = 1 << 2
 BOUND_US, PASS_US = 3_000_000, 10_000
 # The pages a733_video_unit_native_map checks, once per boot from the decoder's init, each with one write
@@ -668,6 +668,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
     put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
     authority = shared + L['a733_native_usb']['rails'] + L['a733_rail_leases']['authority']
+    put(vd + layout['job_deadline'], state['time'] + OPEN_ALLOWANCE_US, 8)
     put(vd + layout['op'], enums['OPEN_OP']); put(vd + layout['request'], enums['POSTED'])
     rows = []
 
@@ -685,7 +686,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     target, at = state['waits'][-1]
     rows.append(target - at)                                   # before verification: the supply budget
     if at_deadline:
-        state['time'] += CALL_US + TICK_US
+        state['time'] += OPEN_ALLOWANCE_US + TICK_US
         resume()                                               # past the open's deadline: refused, then the idle block
     else:
         put(authority, get(authority) | DCDC2_VERIFIED)

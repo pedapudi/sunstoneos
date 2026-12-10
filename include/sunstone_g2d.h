@@ -204,6 +204,7 @@ int ss_g2d_run(const struct ss_g2d_job *job, struct ss_g2d_done *done);
 int ss_g2d_run_until(const struct ss_g2d_job *,struct ss_g2d_done *,uint64_t deadline_us);
 /* Power, clock and reset the engine (the vendor's g2d_open order) and read its identity. */
 int ss_g2d_open(struct ss_g2d_info *info);
+int ss_g2d_open_until(struct ss_g2d_info *,uint64_t deadline_us);
 /* Gate and reset the engine (the vendor's g2d_release order). The DE_SYS reset is asserted only when the DE and DI
  * gates read closed. The power domain stays on. */
 int ss_g2d_close(struct ss_g2d_closed *closed);
