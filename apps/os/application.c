@@ -224,7 +224,8 @@ static int slotless_wait_until(uint64_t until)
     const uint64_t key=sunstone_deadline_counter(until);
     const int outcome=ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(SS_NOTIFY_DEADLINE,key):0;
     if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
-    const uint64_t now=a733_smp_counter()/24;
+    /* until is in the deadline clock's epoch, which sunstone_deadline_counter converts for the kernel's wait. */
+    const uint64_t now=sunstone_deadline_now_us();
     if(now>=until)return SUNSTONE_DEADLINE_EXPIRED;
     const uint64_t ms=(until-now+999u)/1000u;
     const TickType_t ticks=ms>=portMAX_DELAY/configTICK_RATE_HZ*1000u?portMAX_DELAY-1u:
