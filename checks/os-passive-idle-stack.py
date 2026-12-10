@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/passive-idle-stack.S', 'cmake/sunstone-image.cmake', 'cmake/sunstone-os-core.cmake',
                 'patches/freertos-partitioned-port-asm.patch', 'tools/os-passive-idle-stack.py',
                 'tools/os-stack-scheduler-spec.py', 'tools/os-stack-ssh-spec.py', 'tools/os-stack-irq-spec.py',
-                'tools/task-stack-depth.py', 'sources.lock.json']
+                'tools/os-stack-gpu-spec.py', 'tools/os-stack-service-spec.py',
+                'tools/os-stack-umem-spec.py', 'tools/task-stack-depth.py', 'sources.lock.json']
 GATE_RUNS = [['--image', '{elf:sup}']]
 
 

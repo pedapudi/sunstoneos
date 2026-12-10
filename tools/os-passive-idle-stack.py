@@ -16,6 +16,9 @@ ANALYZER = runpy.run_path(str(TOOLS / 'task-stack-depth.py'))
 SCHEDULER = runpy.run_path(str(TOOLS / 'os-stack-scheduler-spec.py'))
 SSH = runpy.run_path(str(TOOLS / 'os-stack-ssh-spec.py'))
 IRQ = runpy.run_path(str(TOOLS / 'os-stack-irq-spec.py'))
+GPU = runpy.run_path(str(TOOLS / 'os-stack-gpu-spec.py'))
+SERVICES = runpy.run_path(str(TOOLS / 'os-stack-service-spec.py'))
+UMEM = runpy.run_path(str(TOOLS / 'os-stack-umem-spec.py'))
 IDLE = 'prvPassiveIdleTask'
 FIXED_ENTRIES = {
     IDLE: 'os_passive_idle_stack_bytes',
@@ -95,18 +98,31 @@ def stack_proofs(image, roots, source_cache):
         previous = sum(len(sites) for sites in spec.get('indirect', {}).values())
         spec, _ = SCHEDULER['complete_scheduler_spec'](image, spec, depths, source_cache=source_cache)
         spec, _ = IRQ['complete_irq_spec'](image, spec, depths)
-    isolated = {'prvIdleTask', ssh_entry} & roots.keys()
-    group = {**spec, 'roots': {name: entry for name, entry in roots.items() if name not in isolated}}
-    group['bounded'] = SCHEDULER['scheduler_bounds'](image, linked_graph(image, group))
-    report = depths(image, group)
-    for name in sorted(isolated):
-        single = {**spec, 'roots': {name: roots[name]}}
-        graph = linked_graph(image, single)
-        single['bounded'] = SCHEDULER['scheduler_bounds'](image, graph, primary_idle=name == 'prvIdleTask')
-        if name == ssh_entry:
-            for caller, sites in SSH['ssh_bounds'](image, graph).items():
-                single['bounded'].setdefault(caller, {}).update(sites)
-        report.update(depths(image, single))
+        spec, _ = GPU['complete_gpu_spec'](image, spec, depths)
+        spec, _ = SERVICES['complete_service_spec'](image, spec, depths)
+        spec, _ = UMEM['complete_umem_spec'](image, spec, depths)
+    graph = linked_graph(image, spec)
+    shared = {}
+    report = {}
+    for name, entry in roots.items():
+        if entry not in graph:
+            shared[name] = entry
+            continue
+        closure = {caller: graph[caller] for caller in ANALYZER['postorder'](graph, (entry,))}
+        primary = name == 'prvIdleTask'
+        overrides = (SSH['ssh_bounds'](image, closure) if name == ssh_entry else
+                     SERVICES['service_bounds'](image, closure))
+        if not (primary or overrides):
+            shared[name] = entry
+            continue
+        limits = SCHEDULER['scheduler_bounds'](image, closure, primary_idle=primary)
+        for caller, sites in overrides.items():
+            limits.setdefault(caller, {}).update(sites)
+        report.update(depths(image, {**spec, 'roots': {name: entry}, 'bounded': limits}))
+    if shared:
+        group = {**spec, 'roots': shared}
+        group['bounded'] = SCHEDULER['scheduler_bounds'](image, linked_graph(image, group))
+        report.update(depths(image, group))
     return report
 
 

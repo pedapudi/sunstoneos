@@ -125,6 +125,7 @@ class Image:
         self.sections = {}
         self.read_only = set()
         self.mapping = defaultdict(dict)
+        self.function_analysis = {}
         with path.open('rb') as source:
             elf = ELFFile(source)
             if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian or elf['e_type'] != 'ET_EXEC':
@@ -593,6 +594,69 @@ def static_targets(image, instructions, local_jumps):
     return targets
 
 
+def analyze_function(image, address, specification, exception):
+    """Read transfers and frame information for one function in the current graph."""
+    function = image.functions[address]
+    instructions = list(image.instructions(function))
+    indirect = specification.copy()
+    edges = []
+    errors = []
+    local_jumps = local_switches(image, instructions)
+    inferred = static_targets(image, instructions, local_jumps) if any(
+        (CS_GRP_CALL in insn.groups or CS_GRP_JUMP in insn.groups) and insn.operands[-1].type == ARM64_OP_REG
+        for insn in instructions) else {}
+    for insn in instructions:
+        groups = insn.groups
+        if CS_GRP_CALL not in groups and CS_GRP_JUMP not in groups:
+            continue
+        operand = insn.operands[-1]
+        if operand.type == ARM64_OP_IMM:
+            targets = [operand.imm]
+            if address <= operand.imm < address + function.size:
+                # LLD lowers a branch-and-link to an undefined weak
+                # symbol to the next instruction. It has no callee.
+                fallthrough = (insn.mnemonic == 'bl' and operand.imm == insn.address + insn.size and
+                               operand.imm not in image.functions)
+                if CS_GRP_CALL not in groups or fallthrough:
+                    continue
+        elif insn.address in local_jumps:
+            continue
+        else:
+            options = indirect.pop(insn.address - address, None)
+            proved = inferred.get(insn.address)
+            if options is not None:
+                try:
+                    targets = [callee for target in options for callee in image.targets(target, optional=True)]
+                except StackError as error:
+                    errors.append(f'{image.site(address, insn.address)}: {error}')
+                    continue
+                if proved is not None and proved not in targets:
+                    errors.append(f'{image.site(address, insn.address)}: specified targets omit linked target '
+                                  f'{image.label(proved)}')
+            elif proved is not None:
+                targets = [proved]
+            else:
+                errors.append(f'{image.site(address, insn.address)}: unresolved {insn.mnemonic} {insn.op_str}')
+                continue
+        for target in targets:
+            if target in image.functions:
+                edges.append((target, insn.address))
+            else:
+                errors.append(f'{image.site(address, insn.address)}: no sized function at target {target:#x}')
+    if indirect:
+        offsets = ', '.join(f'{offset:#x}' for offset in sorted(indirect))
+        errors.append(f'{function.label()}: no indirect transfer at {offsets}')
+    derived = exception or address not in image.frames
+    frame = image.frames.get(address)
+    if derived:
+        try:
+            frame = disassembled_frame(image, address, instructions, local_jumps, exception=exception)
+        except StackError as error:
+            errors.append(f'{function.label()}: no stack size ({error})')
+            frame = None
+    return edges, errors, frame, derived
+
+
 def graph(image, roots, specification, exception_frames):
     nodes = {}
     problems = {}
@@ -603,65 +667,21 @@ def graph(image, roots, specification, exception_frames):
         address = pending.pop()
         if address in nodes:
             continue
-        function = image.functions[address]
-        instructions = list(image.instructions(function))
-        indirect = specification.get(address, {}).copy()
-        edges = nodes[address] = []
-        errors = problems[address] = []
-        local_jumps = local_switches(image, instructions)
-        inferred = static_targets(image, instructions, local_jumps) if any(
-            (CS_GRP_CALL in insn.groups or CS_GRP_JUMP in insn.groups) and insn.operands[-1].type == ARM64_OP_REG
-            for insn in instructions) else {}
-        for insn in instructions:
-            groups = insn.groups
-            if CS_GRP_CALL not in groups and CS_GRP_JUMP not in groups:
-                continue
-            operand = insn.operands[-1]
-            if operand.type == ARM64_OP_IMM:
-                targets = [operand.imm]
-                if address <= operand.imm < address + function.size:
-                    # LLD lowers a branch-and-link to an undefined weak
-                    # symbol to the next instruction. It has no callee.
-                    fallthrough = (insn.mnemonic == 'bl' and operand.imm == insn.address + insn.size and
-                                   operand.imm not in image.functions)
-                    if CS_GRP_CALL not in groups or fallthrough:
-                        continue
-            elif insn.address in local_jumps:
-                continue
-            else:
-                options = indirect.pop(insn.address - address, None)
-                proved = inferred.get(insn.address)
-                if options is not None:
-                    try:
-                        targets = [callee for target in options for callee in image.targets(target, optional=True)]
-                    except StackError as error:
-                        errors.append(f'{image.site(address, insn.address)}: {error}')
-                        continue
-                    if proved is not None and proved not in targets:
-                        errors.append(f'{image.site(address, insn.address)}: specified targets omit linked target '
-                                      f'{image.label(proved)}')
-                elif proved is not None:
-                    targets = [proved]
-                else:
-                    errors.append(f'{image.site(address, insn.address)}: unresolved {insn.mnemonic} {insn.op_str}')
-                    continue
-            for target in targets:
-                if target in image.functions:
-                    edges.append((target, insn.address))
-                    pending.append(target)
-                else:
-                    errors.append(f'{image.site(address, insn.address)}: no sized function at target {target:#x}')
-        if indirect:
-            offsets = ', '.join(f'{offset:#x}' for offset in sorted(indirect))
-            errors.append(f'{function.label()}: no indirect transfer at {offsets}')
-        if address in image.frames and address not in exception_frames:
-            frames[address] = image.frames[address]
-        else:
-            try:
-                frames[address] = derived[address] = disassembled_frame(
-                    image, address, instructions, local_jumps, exception=address in exception_frames)
-            except StackError as error:
-                errors.append(f'{function.label()}: no stack size ({error})')
+        indirect = specification.get(address, {})
+        exception = address in exception_frames
+        key = exception, json.dumps(indirect, sort_keys=True) if indirect else ''
+        cached = image.function_analysis.get(address)
+        if cached is None or cached[0] != key:
+            cached = key, analyze_function(image, address, indirect, exception)
+            image.function_analysis[address] = cached
+        edges, errors, frame, from_code = cached[1]
+        nodes[address] = edges
+        problems[address] = errors
+        if frame is not None:
+            frames[address] = frame
+            if from_code:
+                derived[address] = frame
+        pending.extend(target for target, _ in edges)
     return nodes, frames, derived, problems
 
 

@@ -150,15 +150,20 @@ function(add_sunstone_image target)
   sunstone_application_closure(${IMAGE_APPLICATION} closure_inputs closure_settings "")
   list(APPEND app_inputs ${closure_inputs})
   endif()
-  list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
-    "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"
-    "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake"
-    "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S"
+  set(stack_tools
     "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-scheduler-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-ssh-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-irq-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-gpu-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-service-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-umem-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
+  list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
+    "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"
+    "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake"
+    "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S"
+    ${stack_tools})
   list(REMOVE_DUPLICATES inputs)
   set(identity "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
   set(identity_text "sunstone-image-1;${name};${IMAGE_LIFETIME};${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION}")
@@ -191,12 +196,8 @@ function(add_sunstone_image target)
   get_filename_component(cache_root "${SUNSTONE_SOURCE_CACHE}/.." ABSOLUTE)
   find_program(SUNSTONE_STACK_PYTHON NAMES python3 HINTS "${cache_root}/venv/bin" REQUIRED)
   set(stack_size_tool "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py")
-  set(stack_graph_tool "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S")
-  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${stack_size_tool}" "${stack_graph_tool}"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-scheduler-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-ssh-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-irq-spec.py"
+  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${stack_tools}
     "${SUNSTONE_SOURCE_ROOT}/sources.lock.json")
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${SUNSTONE_STACK_PYTHON}" -B "${stack_size_tool}"
