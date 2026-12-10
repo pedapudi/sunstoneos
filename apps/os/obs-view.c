@@ -1,7 +1,7 @@
 /* Shell rendering of typed registry snapshots. Clients only retain copies. */
 #include "obs-view.h"
 #include "obs-text.h"
-#include "sunstone_obs.h"
+#include "sunstone_obs_owner.h"
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -50,11 +50,18 @@ struct observations {
     struct observation *v;
     size_t len, capacity;
 };
+typedef int next_row_fn(struct os_obs_view *, const char *, const char **, size_t *);
+static next_row_fn cursor_row, inventory_row;
+
 struct os_obs_view {
-    const struct selection *sel;
-    char *filter;
+    next_row_fn *next_row;
     struct ss_obs_cursor cursor;
     struct ss_obs_entry entry;
+    const struct selection *sel;
+    char *filter;
+    struct os_obs_inventory inventory;
+    size_t index;
+    int refresh_error;
     struct ss_obs_buf schema, row;
     size_t group, previous_index;
     struct observations previous, current;
@@ -98,6 +105,7 @@ struct os_obs_view *os_obs_view_open(const char *command, const char *filter)
     struct os_obs_view *v = calloc(1, sizeof *v);
     if (!v) return NULL;
     v->sel = sel;
+    v->next_row = sel->rates ? inventory_row : cursor_row;
     if (filter) {
         size_t n = strlen(filter) + 1;
         v->filter = malloc(n);
@@ -105,6 +113,11 @@ struct os_obs_view *os_obs_view_open(const char *command, const char *filter)
         memcpy(v->filter, filter, n);
     }
     return v;
+}
+
+void os_obs_view_use_cursor(struct os_obs_view *v)
+{
+    if (!v->begun) v->next_row = cursor_row;
 }
 
 void os_obs_view_begin(struct os_obs_view *v)
@@ -115,7 +128,10 @@ void os_obs_view_begin(struct os_obs_view *v)
     v->current.len = 0;
     v->previous_index = 0;
     v->group = 0;
+    v->index = 0;
     v->cursor = (struct ss_obs_cursor){0};
+    if (v->next_row == inventory_row)
+        v->refresh_error = os_obs_inventory_refresh(&v->inventory, v->sel->classes);
     v->scan = (struct os_obs_scan){0};
     v->baseline = v->sel->rates && !v->begun;
     v->begun = true;
@@ -138,6 +154,7 @@ void os_obs_view_close(struct os_obs_view *v)
     free(v->previous.v);
     free(v->current.v);
     free(v->entry.path.data);
+    os_obs_inventory_close(&v->inventory);
     free(v->schema.data);
     free(v->row.data);
     free(v);
@@ -292,37 +309,11 @@ static bool matches(const char *path, const char *filter)
     return !strncmp(path, filter, n) && (!path[n] || path[n] == '/' || (n && filter[n-1] == '/'));
 }
 
-int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
+static int read_row(struct os_obs_view *v, struct ss_obs_reader *reader, const char *group,
+                    ss_obs_id id, const char *path, const char **line, size_t *bytes)
 {
-    *line = NULL;
-    *bytes = 0;
-    if (!v->begun) return -EINVAL;
-    if (v->done) return 0;
-    const char *group = v->sel->classes ? v->sel->classes[v->group] : NULL;
-    int rc = next_entry(&v->cursor, group, &v->entry);
-    if (rc == -ENOSPC) return 1; /* The first candidate retired while its path buffer grew. */
-    if (rc < 0) return rc;
-    if (!rc) {
-        if (group && v->sel->classes[++v->group]) { v->cursor = (struct ss_obs_cursor){0}; return 1; }
-        v->done = true;
-        if (v->filter && !v->matched) return -ENOENT;
-        if (!v->matched && !v->baseline) {
-            *line = "no objects\n";
-            *bytes = strlen(*line);
-            return 1;
-        }
-        return 0;
-    }
-    const char *path = v->entry.path.data;
-    if (!accepts(v->sel, path) || !matches(path, v->filter)) return 1;
-
-    struct ss_obs_reader reader = {0};
-    rc = ss_obs_open(v->entry.id, &reader);
-    if (!rc) {
-        rc = read_record(&reader, &v->schema, ss_obs_schema);
-        if (!rc) rc = read_record(&reader, &v->row, ss_obs_read);
-        ss_obs_close(&reader);
-    }
+    int rc = read_record(reader, &v->schema, ss_obs_schema);
+    if (!rc) rc = read_record(reader, &v->row, ss_obs_read);
     if (rc == -ENOENT) return 1;
     if (rc && rc != -EAGAIN) return rc;
     v->matched = true;
@@ -334,7 +325,7 @@ int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
     } else {
         const struct ss_obs_schema_info *s = v->schema.data;
         const struct ss_obs_row *r = v->row.data;
-        if (s->count != r->count || r->id != v->entry.id) return -EIO;
+        if (s->count != r->count || r->id != id) return -EIO;
         count_row(v, path, r);
         if (v->sel->rates) {
             bool visible = true;
@@ -355,6 +346,63 @@ int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
     *line = v->text.s;
     *bytes = v->text.len;
     return 1;
+}
+
+/* One-shot commands only pin the record they are about to sample. */
+static int cursor_row(struct os_obs_view *v, const char *group, const char **line, size_t *bytes)
+{
+    int rc = next_entry(&v->cursor, group, &v->entry);
+    if (rc == -ENOSPC) return 1; /* First candidate retired while its path buffer grew. */
+    if (rc != 1) return rc;
+    const char *path = v->entry.path.data;
+    if (!accepts(v->sel, path) || !matches(path, v->filter)) return 1;
+    struct ss_obs_reader reader = {0};
+    rc = ss_obs_open(v->entry.id, &reader);
+    if (rc) return rc == -ENOENT ? 1 : rc;
+    rc = read_row(v, &reader, group, v->entry.id, path, line, bytes);
+    ss_obs_close(&reader);
+    return rc;
+}
+
+/* Periodic commands hold one inventory across samples. Within each requested
+ * class they consume the same creation order as an individual cursor. */
+static int inventory_row(struct os_obs_view *v, const char *group, const char **line, size_t *bytes)
+{
+    size_t n = strlen(group);
+    while (v->index < v->inventory.count) {
+        struct ss_obs_reader *reader = v->inventory.readers + v->index++;
+        ss_obs_id id;
+        const char *path = os_obs_reader_path(reader, &id);
+        if (!path || strncmp(path, group, n) || path[n] != '/') continue;
+        if (!matches(path, v->filter)) return 1;
+        return read_row(v, reader, group, id, path, line, bytes);
+    }
+    return 0;
+}
+
+int os_obs_view_next(struct os_obs_view *v, const char **line, size_t *bytes)
+{
+    *line = NULL;
+    *bytes = 0;
+    if (!v->begun) return -EINVAL;
+    if (v->done) return 0;
+    if (v->refresh_error) return v->refresh_error;
+    const char *group = v->sel->classes ? v->sel->classes[v->group] : NULL;
+    int rc = v->next_row(v, group, line, bytes);
+    if (rc) return rc;
+    if (group && v->sel->classes[++v->group]) {
+        v->cursor = (struct ss_obs_cursor){0};
+        v->index = 0;
+        return 1;
+    }
+    v->done = true;
+    if (v->filter && !v->matched) return -ENOENT;
+    if (!v->matched && !v->baseline) {
+        *line = "no objects\n";
+        *bytes = strlen(*line);
+        return 1;
+    }
+    return 0;
 }
 
 bool os_ssh_info_complete(void *ctx, const char *command, const char *prefix,
