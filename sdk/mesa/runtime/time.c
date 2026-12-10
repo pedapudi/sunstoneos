@@ -1,4 +1,5 @@
-/* Time calls used by Mesa's src/c11/impl/time.c and src/util/os_time.c. */
+/* Relative waits used by Mesa's src/c11/impl/time.c and src/util/os_time.c.
+ * The OS supplies clock_gettime() in runtime/wallclock.c. */
 #include <errno.h>
 #include <signal.h>
 #include <time.h>
@@ -11,20 +12,6 @@
 /* ss_counter_ticks() and ss_wait_until() share the A733 24 MHz counter. */
 #define COUNTER_HZ UINT64_C(24000000)
 #define NS_PER_SEC UINT64_C(1000000000)
-
-int clock_gettime(clockid_t id, struct timespec *ts)
-{
-    if (!ts) { errno = EFAULT; return -1; }
-    if (id != CLOCK_MONOTONIC && id != CLOCK_MONOTONIC_RAW) {
-        /* GPU sessions supply elapsed time only. They have no UTC epoch. */
-        errno = id == CLOCK_REALTIME ? ENOTSUP : EINVAL;
-        return -1;
-    }
-    uint64_t ticks = ss_counter_ticks();
-    ts->tv_sec = (time_t)(ticks / COUNTER_HZ);
-    ts->tv_nsec = (long)((ticks % COUNTER_HZ) * NS_PER_SEC / COUNTER_HZ);
-    return 0;
-}
 
 int nanosleep(const struct timespec *request, struct timespec *remaining)
 {

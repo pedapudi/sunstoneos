@@ -195,11 +195,12 @@ class Image:
     flags are the same."""
 
     def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False,
-                 board_source=None, replace=None, extra_units=(), scheduler_dir=None):
+                 board_source=None, replace=None, extra_units=(), scheduler_dir=None, extra_libraries=()):
         self.work = Path(work)
         # Further replacements of image sources ({repository path: file}) and units outside the repository.
         self.replace = {ROOT / k: Path(v) for k, v in (replace or {}).items()}
         self.extra_units = list(extra_units)
+        self.extra_libraries = list(extra_libraries)
         # A directory holding a replacement kernel/scheduler/freertos.c, searched before kernel/scheduler; None keeps the repository's file.
         self.scheduler_dir = Path(scheduler_dir) if scheduler_dir else None
         # Every image admits both lifetimes; the scenario's lifetime picks one at launch. The resident supervisor
@@ -346,7 +347,7 @@ class Image:
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
-                    '-o', elf, *objects, '--whole-archive', archive, '--no-whole-archive'], self.log)
+                    '-o', elf, *objects, '--whole-archive', archive, '--no-whole-archive', *self.extra_libraries], self.log)
         assert done.returncode == 0, 'link failed:\n' + done.stderr
         SESSIONS[elf] = session
         return elf
