@@ -41,6 +41,16 @@
 #define ATT_COMMAND 0x40u
 /* Setup steps, in order. */
 enum { SETUP_BUFFERS = 1, SETUP_HOST_BUFFERS, SETUP_FLOW, SETUP_EVENTS, SETUP_DONE };
+#ifdef BT_LE_HOST_BUFFER_PROBE
+/* A diagnostic build only (docs/designs/bluetooth-le-api.md, "A full ring"): the controller refused Host Buffer Size
+ * (251, 0, 1, 0) with 0x11. Three parameter sets, each with its own hypothesis, go in one run, each answered by its own
+ * Command Complete: (a) the synchronous fields as the controller's own SCO buffers, 255 bytes x 4; (b) two ACL packets
+ * instead of one; (c) Zephyr v4.2.1's values for a host-only build with SMP and one connection (CONFIG_BT_BUF_ACL_RX_SIZE
+ * 69; BT_BUF_HCI_ACL_RX_COUNT = 10 event buffers + 2 ACL - 1 - 1 = 10). The first accepted set is sent again so that it is
+ * the one in force, then Set Controller To Host Flow Control. The setup then ends with a fault whose detail holds the
+ * four statuses, a in bits 24 to 31, b, c, and flow control in bits 0 to 7 (0xff when not sent). */
+static const uint8_t probe_sets[3][7]={{251,0,255,1,0,4,0},{251,0,0,2,0,0,0},{69,0,0,10,0,0,0}};
+#endif
 #define NO_LINK 0xffffffffu
 
 /* The drivers build freestanding, without the C library. */
@@ -94,6 +104,9 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
     }
     h->acl_owner=le;
     le->setup=SETUP_BUFFERS;le->state=BT_LE_SETUP;
+#ifdef BT_LE_HOST_BUFFER_PROBE
+    le->probe[3]=0xff;
+#endif
     return 1;
 }
 int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address[6],const struct bt_le_params *q,
@@ -337,7 +350,27 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         le->setup=SETUP_HOST_BUFFERS;
         return 1;
     }
+#ifdef BT_LE_HOST_BUFFER_PROBE
+    case OP_HOST_BUFFER_SIZE:case OP_SET_FLOW:{
+        if(event!=EV_COMMAND_COMPLETE)return refused(le,event,status);
+        if(le->op==OP_SET_FLOW){le->probe[3]=(uint8_t)status;goto probed;}
+        if(le->probe_at<3)le->probe[le->probe_at]=(uint8_t)status;
+        else if(status){le->probe[3]=0xfe;goto probed;} /* the accepted set refused when sent again */
+        unsigned first=0;
+        while(first<3&&le->probe[first])++first;
+        if(++le->probe_at<3)return 1;
+        if(first==3)goto probed;
+        if(le->probe_at==3&&first!=2)return 1; /* send the first accepted set again */
+        le->setup=SETUP_FLOW;
+        return 1;
+    probed:
+        le->fault_detail=(uint32_t)le->probe[0]<<24|(uint32_t)le->probe[1]<<16|(uint32_t)le->probe[2]<<8|le->probe[3];
+        return fault(le);
+    }
+    case OP_LE_SET_EVENT_MASK:
+#else
     case OP_HOST_BUFFER_SIZE:case OP_SET_FLOW:case OP_LE_SET_EVENT_MASK:
+#endif
         if(event!=EV_COMMAND_COMPLETE||status)return refused(le,event,status);
         if(++le->setup==SETUP_DONE)le->state=BT_LE_IDLE;
         return 1;
@@ -444,6 +477,11 @@ static int setup_command(struct bt_le *le,uint64_t now)
     switch(le->setup){
     case SETUP_BUFFERS:return issue(le,OP_LE_READ_BUFFER_SIZE,NO_LINK,p,0,now);
     case SETUP_HOST_BUFFERS:
+#ifdef BT_LE_HOST_BUFFER_PROBE
+        if(le->probe_at<3)return issue(le,OP_HOST_BUFFER_SIZE,NO_LINK,probe_sets[le->probe_at],7,now);
+        {unsigned first=0;while(le->probe[first])++first;
+         return issue(le,OP_HOST_BUFFER_SIZE,NO_LINK,probe_sets[first],7,now);}
+#endif
         /* ACL packets of host_length bytes, no synchronous packets, share x links ACL packets. */
         put16(p,le->host_length);p[2]=0;put16(p+3,le->share*le->count);put16(p+5,0);
         return issue(le,OP_HOST_BUFFER_SIZE,NO_LINK,p,7,now);
