@@ -60,6 +60,13 @@ def load(name, path):
     return module
 
 
+def admission_only_policy(info, args, session=None):
+    """Decode grants for the host fixture. Its write-capable images never reach a board."""
+    if session is not None:
+        records = load('admission_preflight_policy_records', ROOT / 'apps/os/host.py')
+        return records.session_decode(session)
+
+
 def prepare(board, image, out, inputs=0):
     """The runner's session and contract for the image, as tools/board_images.py builds them."""
     import argparse as ap
@@ -80,7 +87,7 @@ def prepare(board, image, out, inputs=0):
     assert words, 'the captured board words are not on this machine'
     info = images.inspect(image, 'cpu-return')
     keep = images.policy
-    images.policy = lambda *a, **k: None       # a write-capable image needs the coordinator's record; admission does not
+    images.policy = admission_only_policy
     try:
         images.prepare(args, info, {'words': words}, out / 'bundle')
     finally:
@@ -255,7 +262,7 @@ def submit(board, admission, image, refused_template, located, cache, work, case
 
     queue = board.Queue(work / 'queue')
     keep = board.images.policy
-    board.images.policy = lambda *a, **k: None
+    board.images.policy = admission_only_policy
     try:
         job = queue.submit(arguments('the unchanged image is admitted'))
         assert job['preflight'].get('admitted') is True, job['preflight']

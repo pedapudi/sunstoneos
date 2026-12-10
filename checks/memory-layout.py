@@ -169,8 +169,9 @@ def check_consumers(record):
         require(False, 'a half-formed request %r is accepted' % (bad,))
     require(host_records.parse_npu_pool('0x180000000:0x4000000') == (0x180000000, 0x4000000) and host_records.parse_npu_pool(None) == (0, 0),
             'the request text does not parse')
+    runner = (ROOT / 'tools/board_images.py').read_text()
     require('set_npu_pool_request' in (ROOT / 'apps/os/prepare.py').read_text() and
-            'npu_pool=records.parse_npu_pool' in (ROOT / 'tools/board_images.py').read_text(),
+            "pool = records.parse_npu_pool(getattr(args, 'npu_pool', None))" in runner and 'npu_pool=pool' in runner,
             'the session preparation does not set the request from its explicit argument')
     # What the run publishes: the list head and first page, the terminal walk's counters and the placement guard.
     import struct
