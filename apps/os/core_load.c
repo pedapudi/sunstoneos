@@ -1,6 +1,7 @@
 /* Read the radio timeline's core-0 projection of the system counters. */
 #include "core_load.h"
 #include "ss_account.h"
+#include "os_obs_memory.h"
 #include "sunstone_obs.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -23,7 +24,7 @@ static void forget_before(struct core_load_item **at, uint64_t id, uint32_t *tak
         struct core_load_item *old = *at;
         *at = old->next;
         if (old->slot < CORE_LOAD_TASKS-1) *taken &= ~(UINT32_C(1) << old->slot);
-        free(old);
+        os_obs_free(old);
     }
 }
 void core_load_close(struct core_load_cursor *cursor)
@@ -53,7 +54,7 @@ static void scan(struct core_load_item **head, struct core_load_report *out,
         forget_before(head,e.id,&taken);
         struct core_load_item *p=*head;
         if (!p || p->id!=e.id) {
-            p=calloc(1,sizeof(*p));
+            p=os_obs_calloc(1,sizeof(*p));
             if (!p) return;
             p->id=e.id;
             p->next=*head;
