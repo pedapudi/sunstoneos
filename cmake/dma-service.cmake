@@ -27,3 +27,9 @@ target_link_options(dma-service-model PRIVATE -nostdlib -static -Wl,--gc-section
   "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/dma-service-model.map")
 set_target_properties(dma-service-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+# The SMP port runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+foreach(target IN ITEMS dma-service-model)
+  if(TARGET ${target})
+    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
+  endif()
+endforeach()

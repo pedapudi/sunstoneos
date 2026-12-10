@@ -95,6 +95,9 @@ target_compile_definitions(dma-copy-cached PRIVATE SUNSTONE_SECURE_MONITOR=1
   INCLUDE_xTaskGetSchedulerState=1 INCLUDE_xTaskGetCurrentTaskHandle=1 INCLUDE_xSemaphoreGetMutexHolder=1)
 get_target_property(options dma-pool-check COMPILE_OPTIONS)
 target_compile_options(dma-copy-cached PRIVATE ${{options}} -mgeneral-regs-only)
+# The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(smp_kernel DIRECTORY "{ROOT}" DEFINITION smp_build)
+sunstone_scheduler_partitioned_bind(dma-pool-check "${{smp_kernel}}")
 ''')
     environment = os.environ.copy()
     environment['PATH'] = str(args.lld.resolve().parent) + os.pathsep + environment.get('PATH', '')

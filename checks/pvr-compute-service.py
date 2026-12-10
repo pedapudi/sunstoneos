@@ -68,6 +68,9 @@ endforeach()
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/sunstone/gpu-service-port.c" PROPERTIES
  COMPILE_DEFINITIONS "npu_service_task_privileged=pvr_gpu_service_task_privileged")
 set_target_properties(compute-model PROPERTIES SUFFIX ".elf")
+# The model links the SMP port, which runs the partitioned kernel only (cmake/scheduler-partitioned.cmake).
+get_directory_property(smp_kernel DIRECTORY "ROOT" DEFINITION smp_build)
+sunstone_scheduler_partitioned_bind(compute-model "${smp_kernel}")
 '''.replace('ROOT', str(root)).replace('EXTRA', ' '.join('"' + str(root / p) + '"' for p in extra))
     if a.package:
         assert a.expected and a.package.stat().st_size==8288

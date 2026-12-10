@@ -17,9 +17,7 @@ extern void _start(void);
 extern volatile uint8_t ucPrimaryCoreInitDoneFlag;
 extern volatile uint8_t ucSecondaryCoresReadyFlags[];
 extern void FreeRTOS_SGI_Handler(void);
-#if configSS_PARTITIONED_SCHEDULER
 extern void ss_kernel_timebase(uint64_t epoch, uint64_t period);
-#endif
 /* With local timers, PPI 30 on cores 1-7 is each core's own scheduler timer
  * (kernel/scheduler/freertos.c). */
 #if configSS_LOCAL_TIMERS
@@ -201,10 +199,8 @@ void platform_tick_setup(void) {
     tick_interval = frequency() / configTICK_RATE_HZ;
     const uint64_t epoch = counter();
     next_tick = epoch; platform_tick_ack();
-#if configSS_PARTITIONED_SCHEDULER
     /* Tick n of kernel time begins at epoch + n periods. */
     ss_kernel_timebase(epoch, tick_interval);
-#endif
     uint64_t enable = 1;
     __asm__ volatile("msr cntp_ctl_el0, %0\n isb" :: "r"(enable) : "memory");
 }

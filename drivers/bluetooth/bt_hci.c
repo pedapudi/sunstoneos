@@ -130,13 +130,12 @@ static int request(struct bt_hci *h,uint16_t opcode,const uint8_t *p,size_t n,ui
  * Inquiry Cancel, LE Set Scan Parameters and LE Set Scan Enable. Inquiry itself is acknowledged with Command Status. */
 static int discovery_complete(uint16_t op,size_t n)
 {return (op==0x0c01 && n==8) || (op==0x0c45 && n==1) || (op==0x0402 && !n) || (op==0x200b && n==7) || (op==0x200c && n==2);}
-/* LE connection commands (include/bt_le.h) that complete with Command Complete: Set Controller To Host Flow Control,
- * Host Buffer Size, LE Set Event Mask, LE Read Buffer Size, LE Create Connection Cancel and the two answers to LE Remote
- * Connection Parameter Request. LE Create Connection and LE Connection Update are acknowledged with Command Status and
- * end with their LE events. */
+/* LE connection commands (include/bt_le.h) that complete with Command Complete: LE Set Event Mask, LE Read Buffer
+ * Size, LE Create Connection Cancel and the two answers to LE Remote Connection Parameter Request. LE Create Connection
+ * and LE Connection Update are acknowledged with Command Status and end with their LE events. */
 static int le_complete(uint16_t op,size_t n)
 {
-    return (op==0x0c31 && n==1) || (op==0x0c33 && n==7) || (op==0x2001 && n==8) || (op==0x2002 && !n) ||
+    return (op==0x2001 && n==8) || (op==0x2002 && !n) ||
         (op==0x200e && !n) || (op==0x2020 && n==14) || (op==0x2021 && n==3);
 }
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
@@ -148,15 +147,6 @@ int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64
     int result=request(h,op,p,n,deadline);
     if(result==1 && complete)h->external_command=2;
     return result;
-}
-int bt_hci_host_completed(struct bt_hci *h,const uint8_t *p,size_t n,uint64_t deadline)
-{
-    if(!h || h->self!=h || !deadline || !p || n<5 || n!=1u+4u*p[0] || !bt_range_disjoint_empty(h,sizeof(*h),p,n))
-        return -1;
-    if(h->state!=BT_HCI_IDENTIFIED || h->stop_requested || !h->acl_owner)return -1;
-    if(h->transport.tx_offset<h->transport.tx_length)return 0;
-    const int accepted=bt_h4_command(&h->transport,0x0c35,p,n,deadline);
-    return accepted==1 ? 1 : accepted==0 ? 0 : fail(h);
 }
 int bt_hci_scan_disable(struct bt_hci *h,uint64_t deadline)
 {
