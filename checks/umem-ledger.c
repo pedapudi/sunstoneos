@@ -337,13 +337,16 @@ static void case_maps(void)
     CHECK(umem_map(&ledger, &a, &dev_ops, &npu, MIB, MIB, UMEM_PROT_READ, &dva) == 0 && dva == 0x100000 + MIB, "device map", dva, 0);
     CHECK(umem_map(&ledger, &a, &dev_ops, &npu, a.bytes, 1, UMEM_PROT_READ, &dva) == UMEM_INVALID, "map outside the buffer", 0, 0);
     CHECK(umem_map(&ledger, &a, &dev_ops, &npu, 0, MIB, UMEM_PROT_WRITE, &dva) == UMEM_INVALID, "write-only map", 0, 0);
+    CHECK(umem_device_maps(&ledger, &a) == 1, "one device mapping beside the cpu mapping", 0, 0);
     CHECK(umem_free(&ledger, &a) == UMEM_BUSY && cpu.unmaps == 0, "free is refused while a device mapping lives", 0, 0);
     npu.busy = 1;
     CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, 0x100000 + MIB) == UMEM_BUSY && npu.unmaps == 0, "unmap waits for quiesce", 0, 0);
     npu.busy = 0;
     CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, 0x100000 + MIB) == 0 && npu.unmaps == 1 && npu.flushes == 1, "unmap", 0, 0);
     CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, 0x100000 + MIB) == UMEM_NOT_OWNED, "second unmap", 0, 0);
+    CHECK(umem_device_maps(&ledger, &a) == 0, "no device mapping after the unmap", 0, 0);
     CHECK(umem_free(&ledger, &a) == 0 && cpu.unmaps == 1 && cpu.flushes == 1, "free unmaps the cpu mapping", cpu.unmaps, 0);
+    CHECK(umem_device_maps(&ledger, &a) == UMEM_NOT_OWNED, "device mappings of a freed buffer", 0, 0);
     /* The CPU wrote it through the mapping, so the extent frees dirty and the next owner's buffer is cleaned. */
     struct umem_buf b;
     uint64_t c0 = cleaned_bytes;
