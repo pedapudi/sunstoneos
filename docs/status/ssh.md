@@ -9,7 +9,7 @@ runs its own commands in its own tasks through two rings per run (`include/sunst
 
 **Software evidence:** host, against OpenSSH 10.2 (`checks/ssh.py`).
 
-**Board-qualified scope:** None. The `ssh-shell` image is board-tested on the Orange Pi Zero 3W over Wi-Fi, with the
+**Board-tested scope.** The `ssh-shell` image is board-tested on the Orange Pi Zero 3W over Wi-Fi, with the
 radio's serve stage (`--radio-stage-limit 8`) keeping the network up for 49 s of a 60 s session: OpenSSH logs in with
 `mlkem768x25519-sha256` and a per-run Ed25519 key; the shell, exec and its exit statuses, 1 MiB through `cat`, and the
 application's `relay` command all work. `relay` carries 8 MiB each way intact, returns the exit status its argument
@@ -24,7 +24,7 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
 | `mlkem768x25519-sha256`, the OpenSSH default, offered first (stage 3) | board-tested | negotiated by OpenSSH's default client | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
 | Application commands over channel rings, exit status and interrupt (stage 4) | board-tested | 8 MiB each way intact through `relay` in 3.1 to 3.6 s | [design](../designs/ssh.md#application-commands-run-on-the-applications-cores), [records](../evidence/ssh.jsonl) |
 | Transfer rate over the board's Wi-Fi | board-tested | about 15.6 Mbit/s each way, loss-limited (open work 1) | [records](../evidence/ssh.jsonl) |
-| SFTP and scp | host-tested | none on the board | [design](../designs/ssh.md#11-stages), open work 2 |
+| SFTP, scp and shell file commands | host-tested | blocked by SD platform initialization in the SSH image | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
 | AES-256-GCM, `direct-tcpip` | open | none | open work 3 and 4 |
 
 ## Open work
@@ -33,8 +33,8 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
    access point's bridge from its 6 GHz side to its 5 GHz side, which bounds TCP near 16 Mbit/s at the 5 ms round
    trip; the SSH service works about 5% of the transfer time and otherwise waits for input. The measured rates are
    correct for this host and access point. Volume and rate checks wait for the network's receive-loss work.
-2. Stage 5: SFTP through the SD owner, with the provisioned or stored host key and `authorized_keys` from the card;
-   needs a card-write approval.
+2. Stage 5 needs the SD owner to initialize in the SSH image so the file service can mount the FAT32 partition.
+   Stage 5b adds a provisioned or stored host key and reads `authorized_keys` from the card.
 3. Stage 6: AES-256-GCM on the AES and PMULL instructions, and the real-time measurement during SFTP.
 4. Stage 7: `direct-tcpip` to the board's listening sockets, after application sockets exist.
 
@@ -43,7 +43,7 @@ from the CE TRNG, which is unqualified, so no production key may come from it ([
 Board results are records in `docs/evidence/ssh.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-5 records in `docs/evidence/ssh.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+6 records in `docs/evidence/ssh.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -52,4 +52,5 @@ Board results are records in `docs/evidence/ssh.jsonl`; add one with `tools/evid
 | `1796908960926201247-bf556749` | 2026-12-10 | 3-1 | `afe7db2d4d91` | returned | passed | run_total 74.539 s, host_to_board_8mib 15.49 Mbit/s, board_to_host_8mib 15.64 Mbit/s, transfer_8mib 4.458 s |
 | `1796910268155817421-69b91919` | 2026-12-10 | 3-1 | `fd45ec0f7140` | returned | passed | run_total 70.98 s, host_checks_passed 13 checks, relay_8mib 3.558 s, relay_rate 18.86 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 22.1 s |
 | `1796911405921688557-d415b13a` | 2026-12-10 | 3-1 | `4eed5e48623a` | returned | passed | run_total 71.406 s, host_checks_passed 13 checks, relay_8mib 3.113 s, relay_rate 21.56 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 13.1 s |
+| `1796923041955210815-8690499c` | 2026-12-10 | 3-1 | `29cdf06ea3c4` | watchdog-reset | failed | run_total 72.661 s, host_checks_passed 9 checks, file_checks_passed 0 checks, announce_wait 25.656 s, exec_max 0.285 s, cat_1mib 1.197 s, storage_open_stage 6 |
 <!-- evidence-table:end -->
