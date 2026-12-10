@@ -615,6 +615,7 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
 { (void)task; platform_panic(name, 0); }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 9);
     platform_init(); memset(arena, 0xa5, sizeof(arena));
 #ifdef SUNSTONE_GPU_NATIVE_MEMORY
     uint64_t ttbr;
@@ -663,16 +664,16 @@ void kernel_main(void)
     configASSERT(page == 79 && byte == sizeof(arena));
     struct pvr_mips_buffer saved = config.resources[0];
     config.resources[0].storage.cpu = config.firmware_buffers[0].storage.cpu;
-    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1) && !service.initialized && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)) && !service.initialized && !get(&calls));
     config.resources[0] = saved;
     uint64_t pa = pages[34]; pages[34] = pages[0];
-    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1) && !service.initialized && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)) && !service.initialized && !get(&calls));
     pages[34] = pa;
 #ifdef SUNSTONE_GPU_ASYNC_POWER
     config.enable = enable;
-    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1) && !service.initialized && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)) && !service.initialized && !get(&calls));
     config.enable = NULL; config.power.poll = NULL;
-    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1) && !service.initialized && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)) && !service.initialized && !get(&calls));
     config.power.poll = enable_poll;
 #endif
 #ifdef SUNSTONE_GPU_NATIVE_MEMORY
@@ -690,12 +691,24 @@ void kernel_main(void)
     configASSERT(a733_gpu_memory_init(&memory, config.firmware_buffers, config.resources));
     configASSERT(memory.phase == A733_GPU_MEMORY_OFFLINE);
 #endif
-    configASSERT(pvr_gpu_service_init(&service, &config, 4, 1) && !get(&calls));
+    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table) - 1));
+    configASSERT(pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)) && !get(&calls));
+    configASSERT(service.client_count == 9 && uxQueueSpacesAvailable(service.requests) == PVR_GPU_SERVICE_REQUESTS(9));
     TaskHandle_t a = xTaskCreateStaticAffinitySet(owner, "owner", 4096, NULL, 5, stacks[0], &tasks[0], 1);
     TaskHandle_t b = xTaskCreateStaticAffinitySet(peer, "peer", 4096, NULL, 5, stacks[1], &tasks[1], 2);
     configASSERT(a && b && !pvr_gpu_service_bind(&service, 0, service.worker));
     configASSERT(pvr_gpu_service_bind(&service, 0, a) && !pvr_gpu_service_bind(&service, 1, a));
-    configASSERT(pvr_gpu_service_bind(&service, 1, b));
+    /* The last of nine distinct privileged tasks exercises the usual request
+     * and reply path as the peer. The others stay suspended in this fixture. */
+    static StaticTask_t idle_tasks[7];
+    static StackType_t idle_stacks[7][configMINIMAL_STACK_SIZE];
+    for (unsigned i = 0; i < 7; ++i) {
+        TaskHandle_t t = xTaskCreateStaticAffinitySet(peer, "idle client", configMINIMAL_STACK_SIZE,
+            NULL, 1, idle_stacks[i], &idle_tasks[i], 1);
+        configASSERT(t && pvr_gpu_service_bind(&service, 1 + i, t));
+        vTaskSuspend(t);
+    }
+    configASSERT(pvr_gpu_service_bind(&service, 8, b) && !pvr_gpu_service_bind(&service, 9, b));
     configASSERT(xTaskCreateStaticAffinitySet(supervisor, "supervisor", 4096, NULL, 6, stacks[2], &tasks[2], 2));
     vTaskStartScheduler(); platform_panic("scheduler returned", 0);
 }

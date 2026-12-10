@@ -53,7 +53,9 @@ for case in a.case or CASES:
     task=image.address('main_task_state','/apps/os/application.c');put(image.address('main_task','/apps/os/application.c'),task,8)
     sf(board,'board_application','live_until',60000000,8);sf(session,'a733_board_session','deadline_us',60000000,8)
     state={'time':100,'operation':None,'ticket':0,'requests':[],'deadlines':[],'waits':0,'creates':0,'delays':0}
+    clients=0x80010000
     if case!='unconstructed':
+        sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',2)
         put(image.address('os_gpu_client_task','/apps/os/gpu.c'),task,8)
         sf(gpu,'gpu_private','started',1);sf(gpu,'gpu_private','component',q,8)
         sf(gpu,'gpu_private','opened',1);sf(gpu,'gpu_private','epoch',3,8)
@@ -84,9 +86,9 @@ for case in a.case or CASES:
         if case in ('pending-client','pending-request','pending-reply','irq-wake','irq-deferred'):
             sf(gpu,'gpu_private','opened',0);sf(gpu,'gpu_private','parked',1);sf(gpu,'gpu_private','manual_closed',1)
             sf(q,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED'])
-            if case=='pending-client':sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','pending',1,8)
+            if case=='pending-client':sf(clients,'pvr_gpu_service_client','pending',1,8)
             if case=='pending-request':sf(service,'pvr_gpu_service','requests',0x9900,8)
-            if case=='pending-reply':sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','replies',0x9910,8)
+            if case=='pending-reply':sf(clients,'pvr_gpu_service_client','replies',0x9910,8)
             if case=='irq-wake':sf(service,'pvr_gpu_service','irq_wake_pending',1)
             if case=='irq-deferred':sf(service,'pvr_gpu_service','irq_deferred',1)
         if case in ('cold','refused-create','pending-create'):

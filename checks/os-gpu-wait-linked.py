@@ -119,7 +119,8 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     image.layouts.update(Image(a.image,['pvr_gpu_service_reply']).layouts)
     hook_addresses(u,hooks,hook)
     sf(q,'pvr_compute_queue','service',service,8)
-    clients=field(service,'pvr_gpu_service','clients')
+    clients=0x80060000
+    sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',1)
     sf(clients,'pvr_gpu_service_client','task',0x1234,8)
     sf(q,'pvr_compute_queue','completions',0x5678,8)
     sf(service,'pvr_gpu_service','requests',0x6789,8)

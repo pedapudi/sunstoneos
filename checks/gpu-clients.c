@@ -39,7 +39,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *queue,unsigned slot,uint3
 int pvr_gpu_service_bind(struct pvr_gpu_service *s,unsigned slot,TaskHandle_t task)
 {
     if (!task || s->clients[slot].task || task==s->worker) return 0;
-    for (unsigned i=0;i<PVR_GPU_SERVICE_CLIENTS;++i) if(s->clients[i].task==task)return 0;
+    for (unsigned i=0;i<s->client_count;++i) if(s->clients[i].task==task)return 0;
     s->clients[slot].task=task;return 1;
 }
 int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s,uint64_t epoch,
@@ -104,6 +104,8 @@ static void initialize(void)
     q.completions=xQueueCreateStatic(1,sizeof(struct gpu_queue_record),owner_storage,&owner_state);
     requests_queue=xQueueCreateStatic(1,sizeof(struct pvr_gpu_service_request),requests_storage,&requests_state);
     q.slot_state=PVR_COMPUTE_QUEUE_IDLE;q.peer.slot_state=PVR_COMPUTE_QUEUE_IDLE;
+    static struct pvr_gpu_service_client clients[3];
+    service.clients=clients;service.client_count=3;
     service.clients[0].task=owner_task;service.worker=worker_task;service.requests=requests_queue;
     assert(xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED);
     assert(pvr_compute_queue_client_bind(&q));

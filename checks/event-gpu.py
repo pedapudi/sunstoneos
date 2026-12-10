@@ -82,7 +82,9 @@ def run(image_path, case):
     put(irq_ops, 0x80000200)
     fast = field(queue, 'pvr_compute_queue', 'fast')
     set_field(fast, 'pvr_compute_fast', 'enabled', 1, 4)
-    client = field(service, 'pvr_gpu_service', 'clients')
+    client = 0x80030000
+    set_field(service, 'pvr_gpu_service', 'clients', client)
+    set_field(service, 'pvr_gpu_service', 'client_count', 1, 4)
     set_field(client, 'pvr_gpu_service_client', 'task', task)
     if case in ('job-deadline', 'completed-job', 'during-arm'):
         entry = field(fast, 'pvr_compute_fast', 'entry')

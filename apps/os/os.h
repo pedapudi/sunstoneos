@@ -290,6 +290,7 @@ struct board_radio;
 struct board_radio *os_board_radio(void);
 void os_module_poll(void);
 #ifdef SUNSTONE_A733_OS_GPU
+void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
 #define OS_GPU_SESSION_OWNER UINT32_C(0x4f534731)

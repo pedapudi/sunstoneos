@@ -37,7 +37,7 @@ int pvr_compute_queue_client_register(struct pvr_compute_queue *q, TaskHandle_t 
 }
 static int caller(struct pvr_compute_queue *q, unsigned client)
 {
-    if (!q || client >= GPU_QUEUE_CLIENTS || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return 0;
+    if (!q || !q->service->clients || client >= GPU_QUEUE_CLIENTS || xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) return 0;
     TaskHandle_t expected = client ? q->peer.task : q->service->clients[0].task;
     return expected && expected==xTaskGetCurrentTaskHandle();
 }
@@ -349,7 +349,7 @@ int gpu_queue_submit(struct gpu_queue_context c, const struct gpu_queue_job *job
     *v.slot = *job; atomic_store(v.not_after, job->not_after_us);
     atomic_store(v.client_owed, 1); atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_SUBMITTED);
     if (!atomic_exchange(&q->wake, 1)) {
-        const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_CLIENTS, .ticket = PVR_GPU_SERVICE_QUEUE_WAKE};
+        const struct pvr_gpu_service_message wake = {.client = PVR_GPU_SERVICE_NO_CLIENT, .ticket = PVR_GPU_SERVICE_QUEUE_WAKE};
         configASSERT(xQueueSend(q->service->requests, &wake, 0) == pdTRUE);
 #ifdef SUNSTONE_A733_OS
         xTaskNotifyGive(q->service->worker);

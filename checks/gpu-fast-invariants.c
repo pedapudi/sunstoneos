@@ -121,6 +121,9 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     worker_wakes = client_wakes = cccb_control_reads = cache_cleans = doorbells = 0;
     mock_now = 1000;
 
+    static struct pvr_gpu_service_client client;
+    memset(&client, 0, sizeof(client));
+    svc.clients = &client; svc.client_count = 1;
     svc.initialized = 1;
     svc.phase = PVR_GPU_SERVICE_READY;
     svc.worker = (TaskHandle_t)(uintptr_t)0x1000;

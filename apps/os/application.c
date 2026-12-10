@@ -26,6 +26,7 @@ static atomic_uint peer_ready,peer_done;
 static struct pvr_compute_queue *peer_queue;
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *program)
 {return !peer_task || program==ss_gpu_share.program;}
+unsigned os_application_gpu_peer_count(void) { return &ss_gpu_share != NULL; }
 int os_application_gpu_share_bind(struct pvr_compute_queue *q)
 {
     if (!peer_task) return 1;

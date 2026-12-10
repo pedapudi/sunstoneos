@@ -29,11 +29,11 @@ struct a733_gpu_render;
 struct pvr_render_texture_request;
 struct pvr_render_texture_frame;
 
-#define PVR_GPU_SERVICE_CLIENTS 8u
-/* Wake messages carry client PVR_GPU_SERVICE_CLIENTS. Ticket 0 is the
+#define PVR_GPU_SERVICE_NO_CLIENT ((unsigned)-1)
+/* Wake messages carry PVR_GPU_SERVICE_NO_CLIENT. Ticket 0 is the
  * interrupt handler's; the compute queue coalesces its own wake ticket. */
 #define PVR_GPU_SERVICE_QUEUE_WAKE 1u
-#define PVR_GPU_SERVICE_REQUESTS (PVR_GPU_SERVICE_CLIENTS + 2u)
+#define PVR_GPU_SERVICE_REQUESTS(clients) ((size_t)(clients) + 2u)
 #define PVR_GPU_SERVICE_STACK_WORDS 4096u
 #define PVR_GPU_SERVICE_IRQ_REARM_ATTEMPTS 32u
 /* Worker pacing, in microseconds. Steps that progress continue without waiting
@@ -282,6 +282,16 @@ struct pvr_gpu_service_client {
     unsigned event_index, event_gave, deadline_registered;
 #endif
 };
+/* Each registered caller holds at most one uncollected ticket. Two more
+ * request entries carry the coalesced interrupt and compute-queue wakes. */
+#define PVR_GPU_SERVICE_TABLE_BYTES(clients) \
+    ((size_t)(clients) * sizeof(struct pvr_gpu_service_client) + \
+     PVR_GPU_SERVICE_REQUESTS(clients) * sizeof(struct pvr_gpu_service_message))
+/* A standalone image whose callers are fixed at link time. */
+#define PVR_GPU_SERVICE_TABLE(name, count) \
+    struct { struct pvr_gpu_service_client clients[count]; \
+             uint8_t requests[PVR_GPU_SERVICE_REQUESTS(count) * sizeof(struct pvr_gpu_service_message)]; } name
+
 /* Private static storage; visible for reservation without a heap. Only the
  * worker may access the controllers or backing after scheduler startup. */
 struct pvr_gpu_service {
@@ -343,8 +353,8 @@ struct pvr_gpu_service {
     uint64_t yield_start, longest_yield_us;
     QueueHandle_t requests;
     StaticQueue_t request_state;
-    uint8_t request_storage[PVR_GPU_SERVICE_REQUESTS * sizeof(struct pvr_gpu_service_message)];
-    struct pvr_gpu_service_client clients[PVR_GPU_SERVICE_CLIENTS];
+    struct pvr_gpu_service_client *clients;
+    unsigned client_count;
     TaskHandle_t worker;
     StaticTask_t worker_state;
     StackType_t worker_stack[PVR_GPU_SERVICE_STACK_WORDS];
@@ -368,10 +378,12 @@ int pvr_gpu_service_close_ready(struct pvr_gpu_service *);
  * The SMP port must grant EL1t only through the internal worker hook below.
  * Client handles must remain live, never deleted/reused. Current shared
  * mappings enforce cooperative API ownership, not malicious-task isolation.
- * Init validates allocation spans without changing buffers or invoking ops.
+ * table is private storage of exactly PVR_GPU_SERVICE_TABLE_BYTES(n) bytes
+ * for the n declared clients, retained until the service stops permanently.
+ * Init validates allocation spans before changing buffers or invoking ops.
  */
 int pvr_gpu_service_init(struct pvr_gpu_service *, const struct pvr_gpu_service_config *,
-                         UBaseType_t priority, UBaseType_t affinity);
+                         UBaseType_t priority, UBaseType_t affinity, void *table, size_t bytes);
 int pvr_gpu_service_bind(struct pvr_gpu_service *, unsigned slot, TaskHandle_t);
 /* One supervisor caller; nonblocking. The absolute deadline is immutable
  * after the first request. Returns the acquired quiesce state above. */

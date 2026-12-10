@@ -140,7 +140,7 @@ static void invalid_drafts(void)
     struct pvr_gpu_service_message message={.request={PVR_GPU_SERVICE_STATUS,0},.ticket=1};
     unsigned filled=0;while(xQueueSend(service.requests,&message,0)==pdTRUE)++filled;
     /* The request queue also reserves wakes for the interrupt and compute queue. */
-    configASSERT(filled==PVR_GPU_SERVICE_REQUESTS && !pvr_gpu_service_texture(&service,1,&q,NULL,1000000,0,&ticket));
+    configASSERT(filled==PVR_GPU_SERVICE_REQUESTS(service.client_count) && !pvr_gpu_service_texture(&service,1,&q,NULL,1000000,0,&ticket));
     configASSERT(!atomic_load(&graphics.submission.texture_state) && !service.clients[0].pending);
     for(unsigned i=0;i<filled;++i)configASSERT(xQueueReceive(service.requests,&message,0)==pdTRUE);
     vTaskResume(service.worker);
@@ -247,6 +247,7 @@ static void texture_client(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<8);
     configASSERT(!a733_memory_reservations_init() && !a733_memory_uncached_init());
     if (gpu_render_case >= 6) {
@@ -286,7 +287,7 @@ void kernel_main(void)
     c->start=(struct pvr_gpu_start_ops){now,read_reg,write_reg,started,publish};
     c->control=(struct pvr_gpu_control_ops){now,irq_read,irq_write,compat,NULL};
     c->stop=(struct pvr_gpu_stop_ops){now,texture_read_reg,write_reg,sync_write,sync_read,texture_isolate,NULL};
-    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3,1));
+    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t t=xTaskCreateStaticAffinitySet(texture_client,"texture-check",4096,NULL,2,client_stack,&client_state,2);
     configASSERT(t && pvr_gpu_service_bind(&service,0,t));vTaskStartScheduler();platform_panic("scheduler",0);
 }
