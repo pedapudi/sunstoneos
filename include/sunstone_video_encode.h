@@ -43,6 +43,9 @@ struct ss_video_encode_stream_config {
      * capacity, limited by the encoder's bitstream size register. */
     uint32_t h264_picture_bytes;
 };
+/* The deadline is in absolute counter microseconds. Zero uses the application's finish time.
+ * A resident application without a finish time supplies an explicit deadline. */
+int ss_video_encode_open_stream_until(const struct ss_video_encode_stream_config *config, uint64_t deadline_us);
 int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
 /* Default configuration used by ss_video_encode_open. */
 #define SS_VIDEO_ENCODE_QUEUE 4u

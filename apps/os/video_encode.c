@@ -52,9 +52,6 @@
 #define VE_MODULE_HZ UINT32_C(624000000)       /* the vendor point, A733_VIDEO_VENDOR_HZ */
 #define VE_CPU 5u                              /* an A55 core: not core 0 (tick, SPIs, PMIC task), 4 (decoder), 6 or 7 */
 #define VE_PRIORITY 3u                         /* scheduler band 1 */
-/* Bound of open and close, inside the session deadline: the supply verification (5,160 + 100,000 us after
- * provider start), the domain transition (10,000 us), the PLL lock wait (about 420 us) and the register sequence. */
-#define VE_LIFECYCLE_US 500000u
 #define VE_BUSY_US 500u /* the block after the binding gives up on a busy registry or register lock */
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
@@ -153,7 +150,7 @@ static struct {
     struct os_device_fault dev;
     atomic_uint request;
     unsigned op;int result;
-    uint64_t limit;
+    uint64_t limit,requested_until;
     TaskHandle_t waiter;
 } ve={.dev={.site=0x961,.owner=&owner},.gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
@@ -167,19 +164,35 @@ static uint64_t session_deadline(void)
     const uint64_t end=board.session.deadline_us;
     return !end?UINT64_MAX:end>10000?end-10000:0;
 }
-static uint64_t bound_picture_deadline(uint64_t requested)
+static uint64_t grant_deadline(uint64_t requested)
 {
     const struct ss_grant *grant=ss_grant();
-    uint64_t cutoff=grant?grant->finish_by_us:0;
+    const uint64_t cutoff=grant?grant->finish_by_us:0;
+    return requested&&(!cutoff||requested<cutoff)?requested:cutoff;
+}
+static uint64_t bound_work_deadline(uint64_t requested)
+{
+    uint64_t cutoff=session_deadline();
     if(os_returning()){
         if(board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US)return 0;
-        const uint64_t returning=board.session.deadline_us-OS_CPU_RETURN_RESERVE_US;
-        if(!cutoff||returning<cutoff)cutoff=returning;
+        cutoff=board.session.deadline_us-OS_CPU_RETURN_RESERVE_US;
     }
-    if(!requested||(cutoff&&cutoff<requested))return cutoff;
-    return requested;
+    const uint64_t until=grant_deadline(requested);
+    return until<cutoff?until:cutoff;
+}
+static uint64_t close_deadline(void)
+{
+    const uint64_t session=session_deadline();
+    uint64_t until=os_cpu_return_deadline_us();
+    if(!until){
+        const uint64_t at=lease_now();
+        until=at>UINT64_MAX-OS_FAILURE_RETURN_US?UINT64_MAX:at+OS_FAILURE_RETURN_US;
+    }
+    return until<session?until:session;
 }
 static int timely(void){uint64_t t=lease_now();return t&&t<ve.limit&&board_live(NULL);}
+static int opening(void)
+{return !atomic_load_explicit(&ve.dev.quiesce_wanted,memory_order_acquire)&&timely();}
 static void pause_us(uint32_t us){const uint64_t t=now_us()+us;while(now_us()<t)(void)sunstone_deadline_wait_until(t);}
 static int refuse(unsigned step,uint32_t value){return os_device_refuse(&ve.dev,step,value);}
 static int fail(unsigned step,uint32_t value){return os_device_fail(&ve.dev,step,value,ve.platform.encoder.unit.uncertain);}
@@ -311,13 +324,13 @@ static int tokens(void)
     while(!ve.rail.id){
         enum a733_rail_result r=a733_rail_acquire(&providers.shared.rails,VE_OWNER,A733_RAIL_BIT(A733_RAIL_DCDC2),0,
             session_deadline(),&ve.rail);
-        if(r==A733_RAIL_BUSY&&timely()){pause_us(50);continue;}
+        if(r==A733_RAIL_BUSY&&opening()){pause_us(50);continue;}
         if(r!=A733_RAIL_READY&&r!=A733_RAIL_PENDING)return refuse(VE_STEP_RAIL,r);
     }
     for(;;){
         enum a733_rail_result r=a733_rail_poll(&providers.shared.rails,&ve.rail);
         if(r==A733_RAIL_READY)break;
-        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||!timely())return refuse(VE_STEP_RAIL,r);
+        if((r!=A733_RAIL_BUSY&&r!=A733_RAIL_PENDING)||!opening())return refuse(VE_STEP_RAIL,r);
         pause_us(50);
     }
     const struct os_session *s=os_session_admitted();
@@ -334,7 +347,7 @@ static int tokens(void)
     while(!c->clock.id){
         enum a733_clock_result r=a733_clock_acquire(c->clocks,VE_OWNER,scopes,a733_encode_platform_exclusive(c),
             session_deadline(),&c->clock);
-        if(r==A733_CLOCK_BUSY&&timely()){pause_us(50);continue;}
+        if(r==A733_CLOCK_BUSY&&opening()){pause_us(50);continue;}
         if(r!=A733_CLOCK_OK)return refuse(VE_STEP_CLOCK,r);
     }
     while(!ve.pck_token){
@@ -343,7 +356,7 @@ static int tokens(void)
         struct a733_gpu_power_resources ready={0};
         enum a733_gpu_resource_result r=a733_gpu_resources_acquire(c->power,ve.pck_client,
             A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,session_deadline(),&ve.pck_token,&ready);
-        if(r==A733_GPU_RESOURCE_BUSY&&timely()){ve.pck_token=0;pause_us(50);continue;}
+        if(r==A733_GPU_RESOURCE_BUSY&&opening()){ve.pck_token=0;pause_us(50);continue;}
         if(r==A733_GPU_RESOURCE_FAULT)return fail(VE_STEP_PCK,r|ve.pck_client<<8);
         if(r!=A733_GPU_RESOURCE_OK){ve.pck_token=0;return refuse(VE_STEP_PCK,r|ve.pck_client<<8);}
     }
@@ -395,6 +408,8 @@ static int do_open(void)
     os_device_open_begin(&ve.dev);
     RECORD(memset(&ve.info,0,sizeof(ve.info));ve.info.magic=VENC_CHECK_INFO_MAGIC;ve.info.bytes=sizeof(ve.info);
         ve.info.requested_ticks=ss_counter_ticks();)
+    ve.limit=bound_work_deadline(ve.requested_until);
+    if(!opening()){refuse(VE_STEP_ENTRY,0);goto refused;}
     void *memory;
     if(ve.queue){
         release_queue();
@@ -408,15 +423,19 @@ static int do_open(void)
     }
     ve.queue=memory;
     ve.stream=ve.requested;
-    ve.limit=lease_now()+VE_LIFECYCLE_US;
-    if(ve.limit>session_deadline())ve.limit=session_deadline();
+    if(!opening()){refuse(VE_STEP_ENTRY,0);goto refused;}
     if(tokens()<0)goto refused;
     RECORD(if(!read_words(ve.info.entry)){refuse(VE_STEP_ENTRY_WORDS,0);goto refused;})
     RECORD(ve.info.row_request_us=owner_us();)
     uint64_t supply_bound=0,verified_bound=0;
     for(;;){
-        const int r=a733_video_encoder_open(&ve.platform.encoder,ve.limit);
-        const struct a733_video_encoder *p=&ve.platform.encoder;
+        struct a733_video_encoder *p=&ve.platform.encoder;
+        if(atomic_load_explicit(&ve.dev.quiesce_wanted,memory_order_acquire)){
+            if(a733_video_encoder_cancel(p)!=A733_VIDEO_OPEN_REFUSED)return fault(VE_STEP_COLD,p->cold_step);
+            refuse(VE_STEP_ROW_TIMEOUT,p->cold_step);
+            goto refused;
+        }
+        const int r=a733_video_encoder_open(p,ve.limit);
         const enum a733_power_row_state s=a733_power_domain_state(&ve.row);
         RECORD(if(s!=A733_POWER_ROW_IDLE&&s!=A733_POWER_ROW_PENDING&&!ve.info.row_state){
             ve.info.row_state=s;ve.info.row_seen_us=owner_us();
@@ -531,7 +550,7 @@ static struct ve_slot *load_work(uint64_t n)
     struct ve_slot *work=work_of(n);
     if(work->ticket!=n+1u){
         const struct ve_record *record=record_of(n);
-        *work=(struct ve_slot){.ticket=n+1u,.job=record->job,.until=bound_picture_deadline(record->until)};
+        *work=(struct ve_slot){.ticket=n+1u,.job=record->job,.until=bound_work_deadline(record->until)};
     }
     return work;
 }
@@ -665,20 +684,18 @@ static int frame_start(struct ve_slot *f,unsigned seq)
     RECORD(if(seq==0)ve.info.encode.trigger_ticks=trigger;)
     return 1;
 }
-/* An early return can start while the device is running. Reserve the close
- * budget from the supervisor's cutoff before continuing the interrupt wait. */
-static uint64_t quiesce_deadline(uint64_t until,uint64_t reserve)
-{
-    if(!atomic_load(&ve.dev.quiesce_wanted))return until;
-    const uint64_t end=os_cpu_return_deadline_us();
-    if(!end)return until;
-    const uint64_t cutoff=end>reserve?end-reserve:0;
-    return cutoff<until?cutoff:until;
-}
+/* On return, retire an interrupt already observed, within the shutdown
+ * deadline. A picture still waiting for its interrupt goes to the fault
+ * close, which resets the encoder before detaching its mappings. */
 static int frame_wait(struct ve_slot *f)
 {
     for(;;){
-        const uint64_t until=quiesce_deadline(f->until,VE_LIFECYCLE_US);
+        const int returning=atomic_load_explicit(&ve.dev.quiesce_wanted,memory_order_acquire);
+        uint64_t until=f->until;
+        if(returning){
+            const uint64_t end=close_deadline();
+            if(end<until)until=end;
+        }
         if(now_us()>=until)break;
         if(atomic_load_explicit(&ve.irq_seen,memory_order_acquire)){
             if(until<f->until){
@@ -690,7 +707,7 @@ static int frame_wait(struct ve_slot *f)
             f->done.irq_ticks=ve.irq_ticks;
             return 1;
         }
-        if(sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR)break;
+        if(returning||sunstone_deadline_wait_until(until)==SUNSTONE_DEADLINE_ERROR)break;
     }
     atomic_store(&ve.armed,0);
     return encode_fault(VE_STEP_ENCODE_TIMEOUT,0);
@@ -1056,8 +1073,7 @@ static void stream_run(void)
 static int do_close(void)
 {
     const unsigned faulted=os_device_close_begin(&ve.dev);
-    ve.limit=quiesce_deadline(lease_now()+VE_LIFECYCLE_US,0);
-    if(ve.limit>session_deadline())ve.limit=session_deadline();
+    ve.limit=close_deadline();
     RECORD(const uint32_t at_fault=ve.info.failed;)
     {
         atomic_store(&ve.armed,0);
@@ -1175,11 +1191,11 @@ int os_video_encode_start(void)
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int granted(void){const struct ss_grant *g=ss_grant();return g&&(g->devices&SS_DEVICE_VIDEO_ENCODE)&&owner;}
-static int call(unsigned op,struct ss_video_encode_stream_config config)
+static int call(unsigned op,struct ss_video_encode_stream_config config,uint64_t deadline_us)
 {
     if(!granted()||atomic_load(&ve.dev.quiesce_wanted))return -1;
     const unsigned state=atomic_load_explicit(&ve.request,memory_order_acquire);
-    if(state&&(ve.op!=op||!same_stream(ve.requested,config)))return -1;
+    if(state&&(ve.op!=op||!same_stream(ve.requested,config)||ve.requested_until!=deadline_us))return -1;
     if(state==DONE){
         const int r=ve.result;
         atomic_store_explicit(&ve.request,0,memory_order_release);
@@ -1187,6 +1203,7 @@ static int call(unsigned op,struct ss_video_encode_stream_config config)
     }
     if(state==POSTED)return 0;
     ve.requested=config;
+    ve.requested_until=deadline_us;
     ve.op=op;ve.waiter=xTaskGetCurrentTaskHandle();
     atomic_store_explicit(&ve.request,POSTED,memory_order_release);
     xTaskNotifyGive(owner);
@@ -1203,24 +1220,28 @@ int ss_video_encode_caps(struct ss_video_encode_caps *out)
         .h264_height_min=A733_H264_ENCODE_MIN_HEIGHT,.h264_max_macroblocks=A733_H264_ENCODE_MAX_MACROBLOCKS};
     return 1;
 }
-int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config)
+int ss_video_encode_open_stream_until(const struct ss_video_encode_stream_config *config,uint64_t deadline_us)
 {
     if(!config||!config->outstanding||
        (config->h264_picture_bytes&&(config->h264_picture_bytes<4096u||
         config->h264_picture_bytes>A733_H264_ENCODE_MAX_RING_BYTES)))return -1;
-    return call(OPEN_OP,*config);
+    return call(OPEN_OP,*config,deadline_us);
+}
+int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config)
+{
+    return ss_video_encode_open_stream_until(config,0);
 }
 int ss_video_encode_open(void)
 {
     return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=SS_VIDEO_ENCODE_QUEUE});
 }
-int ss_video_encode_close(void){return call(CLOSE_OP,(struct ss_video_encode_stream_config){0});}
+int ss_video_encode_close(void){return call(CLOSE_OP,(struct ss_video_encode_stream_config){0},0);}
 /* One producer task submits and reaps; the owner is the only other party. A slot is the application's until submitted and the
  * owner's until its answer is published (finished), so the two never write one slot at once. */
 int ss_video_encode_submit_until(const struct ss_video_encode_job *job,uint64_t deadline_us)
 {
     if(!granted()||!job||atomic_load(&ve.dev.quiesce_wanted)||atomic_load(&ve.dev.phase)!=OS_DEVICE_OPEN)return -1;
-    deadline_us=bound_picture_deadline(deadline_us);
+    deadline_us=grant_deadline(deadline_us);
     if(deadline_us<=now_us())return refuse(VE_STEP_ENCODE_TIMEOUT,0);
     const uint64_t n=atomic_load_explicit(&ve.submitted,memory_order_relaxed);
     if(n-atomic_load_explicit(&ve.reaped,memory_order_acquire)>=ve.stream.outstanding)return 0;

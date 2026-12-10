@@ -187,13 +187,16 @@ one JPEG picture's preparation with the preceding picture's encode. The owner pr
 only when their output spans are disjoint. Applications keep output spans separate until reaping their answers.
 `ss_video_encode_picture` submits and reaps one picture.
 
-`ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute deadline in counter microseconds.
-The plain calls use the session's application finish time. Returning sessions limit the deadline to the CPU return cutoff
-so that the encoder and its mappings can still be closed after a fault. A resident application without a finish time
-supplies an explicit deadline. The owner uses each picture's deadline for the queued work, register accesses, interrupt
-wait and result publication. If a queued picture expires before it starts, the owner reports the refusal and leaves the encoder open.
-If a return starts while a picture is in flight, the supervisor wakes the encoder owner. The owner shortens the wait to preserve
-the time for closing the encoder.
+`ss_video_encode_open_stream_until`, `ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute
+deadline in counter microseconds. The plain calls use the session's application finish time. An application without a finish
+time supplies the deadline explicitly. Returning sessions limit the deadline to the CPU return cutoff. The open also observes
+the power provider's supply and transition deadlines. Each picture's deadline covers queued work, register accesses, the
+interrupt wait and result publication. An expired queued picture is refused before starting the encoder.
+
+The encoder closes by the supervisor's return deadline. A manual close uses the OS failure-return allowance, clipped to the
+session guard. If a return starts while the owner is waiting for an encoder interrupt, the supervisor wakes the owner.
+The owner can retire an interrupt it has already observed. A picture still waiting for its interrupt takes the fault close,
+which resets the encoder before detaching its mappings.
 
 The owner maps each application region once for the device. Every picture's extents are page aligned.
 The owner cleans the input cache lines and cleans and invalidates the output cache lines by range.

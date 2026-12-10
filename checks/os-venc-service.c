@@ -53,7 +53,8 @@ int board_live(void *p){(void)p;return live;}
 const struct ss_grant *ss_grant(void){
     static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE,.finish_by_us=900000000u};return &g;}
 unsigned board_session_lifetime(void){return A733_LIFETIME_RETURN;}
-static uint64_t model_return_deadline;
+static uint64_t model_return_deadline,model_open_ready_at,model_open_limit,model_close_limit;
+static unsigned model_open_calls,model_open_cancelled;
 uint64_t os_cpu_return_deadline_us(void){return model_return_deadline;}
 uint64_t ss_counter_ticks(void){return host_counter();}
 int os_quiesce_register(struct os_quiesce *q){(void)q;return 1;}
@@ -76,9 +77,28 @@ enum a733_gpu_resource_result a733_gpu_resources_acquire(struct a733_gpu_resourc
 #define a733_video_encoder_open model_encoder_open
 #define a733_video_encoder_close model_encoder_close
 #define a733_video_encoder_cancel model_encoder_cancel
-int model_encoder_open(struct a733_video_encoder *p,uint64_t d){(void)d;++model_opens;p->checked=p->admitted=1;p->unit.token=0x5645450000000001ull;p->version=1;return 1;}
-int model_encoder_cancel(struct a733_video_encoder *p){(void)p;return A733_VIDEO_OPEN_REFUSED;}
-int model_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned faulted){(void)d;++model_closes;model_close_faulted=(int)faulted;p->quiesced=1;p->checked=p->prepared=0;return 1;}
+int model_encoder_open(struct a733_video_encoder *p,uint64_t d)
+{
+    model_open_limit=d;
+    ++model_open_calls;
+    if(host_time_us()>=d)return A733_VIDEO_OPEN_REFUSED;
+    if(host_time_us()<model_open_ready_at)return 0;
+    ++model_opens;
+    p->checked=p->admitted=1;
+    p->unit.token=0x5645450000000001ull;
+    p->version=1;
+    return 1;
+}
+int model_encoder_cancel(struct a733_video_encoder *p){(void)p;++model_open_cancelled;return A733_VIDEO_OPEN_REFUSED;}
+int model_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned faulted)
+{
+    model_close_limit=d;
+    ++model_closes;
+    model_close_faulted=(int)faulted;
+    p->quiesced=1;
+    p->checked=p->prepared=0;
+    return 1;
+}
 /* The interrupt controller: the line is armed by rearm and the handler masks it. */
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;return 1;}
 int gicv3_spi_masked(const struct gicv3_spi *g){(void)g;return 1;}
@@ -197,6 +217,11 @@ static void verify_jpeg(unsigned k,const struct ss_video_encode_done *d,const ui
     CHECK(d->width==320&&d->height==240&&au[0]==0xff&&au[1]==0xd8);
     CHECK(find_marker(au,d->output_bytes,(uint8_t)(10+k))!=~0u);
 }
+static uint64_t caller_open_deadline;
+static int open_timed(void)
+{
+    return ss_video_encode_open_stream_until(&(const struct ss_video_encode_stream_config){.outstanding=2},caller_open_deadline);
+}
 static int open_deep(void)
 {
     return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=5});
@@ -217,6 +242,40 @@ static void test(void *arg){
     board.session.deadline_us=1000000000ull;session.board.generation=1;session.board.fabric[1]=session.board.fabric[2]=0x80000000u;
     for(unsigned i=0;i<3;++i)session.board.fabric_hz[i]=24000000u;providers.domains.self=&providers.domains;
     providers.shared.pmic.pmic_bus_ops.now=pmic_now;
+    if(!strcmp(name,"open-deadline")){
+        CHECK(os_video_encode_start()==1);
+        const uint64_t start=sunstone_deadline_now_us();
+        model_open_ready_at=start+600000u;
+        caller_open_deadline=start+50000u;
+        CHECK(app_call(open_timed)==-1&&model_opens==0&&ve.queue==NULL);
+        CHECK(model_open_limit==caller_open_deadline);
+        caller_open_deadline=start+900000u;
+        CHECK(app_call(open_timed)==1&&model_opens==1&&model_open_limit==caller_open_deadline);
+        CHECK(sunstone_deadline_now_us()>=model_open_ready_at);
+        const uint64_t before=sunstone_deadline_now_us();
+        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
+        CHECK(model_close_limit>=before+OS_FAILURE_RETURN_US&&
+              model_close_limit<=sunstone_deadline_now_us()+OS_FAILURE_RETURN_US+1u);
+        printf("PASS %s\n",name);
+        exit(0);
+    }
+    if(!strcmp(name,"quiesce-open")){
+        CHECK(os_video_encode_start()==1);
+        const uint64_t start=sunstone_deadline_now_us();
+        model_open_ready_at=start+600000u;
+        caller_open_deadline=start+900000u;
+        CHECK(open_timed()==0);
+        while(!model_open_calls)vTaskDelay(1);
+        struct os_quiesce q={0};
+        enum os_quiesce_result state;
+        while((state=quiesce_step(&q))==OS_QUIESCE_PENDING){
+            CHECK(sunstone_deadline_now_us()<model_open_ready_at);
+            vTaskDelay(1);
+        }
+        CHECK(state==OS_QUIESCE_DONE&&model_open_cancelled==1&&model_opens==0&&model_closes==0);
+        printf("PASS %s\n",name);
+        exit(0);
+    }
     if(!strcmp(name,"queue-memory")){
         fail_queue_alloc=1;
         CHECK(os_video_encode_start()==1&&app_call(open_deep)==-1);
@@ -383,7 +442,7 @@ static void test(void *arg){
         CHECK(ss_video_encode_submit(&j)==1);
         while(!triggers)vTaskDelay(1);
         const uint64_t begin=sunstone_deadline_now_us();
-        model_return_deadline=begin+VE_LIFECYCLE_US+2000u;
+        model_return_deadline=begin+700000u;
         struct os_quiesce q={0};
         enum os_quiesce_result state;
         while((state=quiesce_step(&q))==OS_QUIESCE_PENDING){
@@ -391,7 +450,7 @@ static void test(void *arg){
             vTaskDelay(1);
         }
         struct ss_video_encode_done d;
-        CHECK(state==OS_QUIESCE_DONE&&model_closes==1&&model_close_faulted);
+        CHECK(state==OS_QUIESCE_DONE&&model_closes==1&&model_close_faulted&&model_close_limit==model_return_deadline);
         CHECK(ss_video_encode_reap(&d)==-1);
     }else if(!strcmp(name,"quiesce-fault")){
         withhold_from=2;
