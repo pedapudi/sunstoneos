@@ -253,10 +253,10 @@ if "temperature" in fields:
     print(fields["temperature"])
 ```
 
-The returning SSH fixture adds **209,184 bytes** of code and read-only data with
-`SUNSTONE_MICROPYTHON=ON`. The otherwise identical AArch64 links add 180,832 bytes in `.text`,
-28,352 in `.rodata`, zero in `.data` and 1,920 in `.bss` (ELF SHA-256 prefixes `981399958c7a` with
-Python and `df38a496e038` without). The fixture declares a separate 256 KiB GC heap per invocation,
+The returning SSH fixture adds **209,456 bytes** of code and read-only data with
+`SUNSTONE_MICROPYTHON=ON`. The otherwise identical AArch64 links add 181,024 bytes in `.text`,
+28,432 in `.rodata`, zero in `.data` and 1,920 in `.bss` (ELF SHA-256 prefixes `347696514366` with
+Python and `b8d0684ea092` without). The fixture declares a separate 256 KiB GC heap per invocation,
 a 32 KiB worker stack and 256 KiB per outer stream ring. [Image declarations](../../apps/ssh-shell/main.c)
 
 The bridge accepts a configured OpenSSH host followed by an upstream `mpremote` command.
