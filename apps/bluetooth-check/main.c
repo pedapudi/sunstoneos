@@ -8,8 +8,9 @@
  * connects to the first advertiser, discovers the service, its characteristics and the notifying characteristic's
  * Client Characteristic Configuration descriptor, reads the readable value (a long read), writes a 200-byte value,
  * subscribes, and then reads no event until the OS has queued as many as the declaration allows and a second more: the
- * peer's further notifications wait under flow control. It then takes every notification, checks each one's sequence
- * and content, and disconnects. It finishes with the radio and Bluetooth status and a summary of the scan and the
+ * OS drops the peer's further notifications and counts them, and the UART never stops. It then takes every queued
+ * notification, checks each one's sequence and content and the dropped count it carries, reads the value again to show
+ * the link still serves, and disconnects. It finishes with the radio and Bluetooth status and a summary of the scan and the
  * link. No address, name or value leaves the application. Its session grants the radio and bluetooth devices. */
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
@@ -55,7 +56,8 @@ struct link_summary {
     uint32_t service_found, characteristics, descriptors, discover_status;
     uint32_t read_status, read_length, read_match, write_status;
     uint32_t subscribe_status, notifications, in_order, content_ok;
-    uint32_t hold_events, held_reached, params_updated, param_requests;
+    uint32_t hold_events, overflow, params_updated, param_requests;
+    uint32_t dropped_reported, reread_status;
     uint16_t interval, latency, supervision, reserved;
     uint64_t connect_us, discover_us, read_us, write_us, subscribe_us, notify_us, close_us;
 };
@@ -68,8 +70,8 @@ struct bluetooth_check_result {
 _Static_assert(sizeof(struct peer_input) == 96, "the input tools/bluetooth_peer.py writes");
 _Static_assert(sizeof(struct ss_bluetooth_status) == 232, "the Bluetooth status layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct scan_summary) == 16, "the scan summary layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct link_summary) == 144, "the link summary layout of apps/bluetooth-check/host.py");
-_Static_assert(sizeof(struct bluetooth_check_result) == 408, "bluetooth-check result size is the --result-bytes of its session");
+_Static_assert(sizeof(struct link_summary) == 152, "the link summary layout of apps/bluetooth-check/host.py");
+_Static_assert(sizeof(struct bluetooth_check_result) == 416, "bluetooth-check result size is the --result-bytes of its session");
 
 static struct bluetooth_check_result result;
 static struct ss_ble_event event;
@@ -100,6 +102,7 @@ static void notification(const struct ss_ble_event *e)
 {
     struct link_summary *l = &result.link;
     ++l->notifications;
+    l->dropped_reported += e->dropped;
     if (e->length != in->length || e->length < 2) return;
     const unsigned seq = (unsigned)(e->data[0] | e->data[1] << 8);
     if (seq == expected_seq) ++l->in_order;
@@ -142,7 +145,6 @@ static void scan(uint64_t until)
     struct ss_ble_scan s = {.unique = 1, .uuid_length = 16, .min_rssi = -128, .interval = SCAN_SLOTS,
                             .window = SCAN_SLOTS, .duration_ms = DISCOVERY_MS};
     memcpy(s.uuid, in->service, 16);
-    result.scan.done_status = 0x200;
     int r;
     while (!(r = ss_ble_scan(&s))) wait(until);
     if (r < 0) return;
@@ -186,10 +188,12 @@ static void descriptor(const struct ss_ble_event *e)
 static void value(const struct ss_ble_event *e)
 {
     if (e->type != SS_BLE_EVENT_GATT_VALUE) return;
+    static unsigned reads;
     result.link.read_length = e->length;
     unsigned ok = e->length == READ_BYTES;
     for (unsigned i = 0; ok && i < e->length; ++i) ok = e->data[i] == read_byte(i);
-    result.link.read_match = ok;
+    /* The second read, after the notifications, must match as well. */
+    result.link.read_match = reads++ ? result.link.read_match & ok : ok;
 }
 /* One GATT operation: its events go to the handler of its kind (direct calls, so that no application function's address
  * is taken), the result is GATT_DONE's status (0x200 when the link ended). */
@@ -251,9 +255,10 @@ static void exchange(uint64_t until)
         wait(full_at ? full_at + HOLD_US : now() + 50000);
     }
     l->hold_events = s.events_max;
-    l->held_reached = s.packets_held_max;
-    /* Then every notification, or as many as arrive before the close reserve. */
-    while (l->notifications < in->notifications) {
+    /* Then every queued notification, until each of the peer's is received or counted as dropped, or the close reserve. */
+    for (;;) {
+        if (ss_bluetooth_status(&s) != 1) ss_fail(3);
+        if (l->notifications + s.frames_overflow >= in->notifications) break;
         if (ss_ble_event(&event) == 1) {
             if (background(&event)) continue;
             if (event.type == SS_BLE_EVENT_DISCONNECTED) { l->disconnect_reason = event.status; return; }
@@ -263,11 +268,13 @@ static void exchange(uint64_t until)
         wait(limit);
     }
     l->notify_us = now() - t;
+    l->overflow = s.frames_overflow;
+    op = (struct ss_ble_gatt_op){.kind = SS_BLE_READ, .handle = handles.readable};
+    l->reread_status = gatt(&op, 0);
 }
 static void connect_and_exchange(uint64_t until)
 {
     struct link_summary *l = &result.link;
-    l->connect_status = l->discover_status = l->read_status = l->write_status = l->subscribe_status = 0x200;
     if (!result.scan.found) return;
     const uint64_t t = now();
     int r;
@@ -294,6 +301,11 @@ void bluetooth_check_main(const struct ss_grant *grant)
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
     in = grant->regions[0].base;
+    /* Every step starts as not reached, so a run that stops early never reads as a success. */
+    struct link_summary *l = &result.link;
+    l->connect_status = l->discover_status = l->read_status = l->write_status = l->subscribe_status = 0x200;
+    l->reread_status = 0x200;
+    result.scan.done_status = 0x200;
     const uint64_t until = grant->finish_by_us;
     for (;;) {
         if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
