@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "pvr_sunstone.h"
 #include "pvr_device.h"
+#include "util/u_atomic.h"
 #include "vk_alloc.h"
 
 struct pvr_ss_sync {
@@ -118,6 +119,8 @@ sync_wait_many(struct vk_device *device, uint32_t count,
                uint64_t absolute_timeout_ns)
 {
    struct pvr_ss_winsys *ss = device_winsys(device);
+   if (p_atomic_read(&ss->lost))
+      return VK_ERROR_DEVICE_LOST;
    struct ss_gpu_vk_request req = {
       .op = SS_GPU_VK_SYNC_WAIT, .space = ss->space,
       .sync.wait_any = !!(flags & VK_SYNC_WAIT_ANY),

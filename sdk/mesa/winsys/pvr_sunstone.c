@@ -7,6 +7,7 @@
 #include "pvr_sunstone.h"
 #include "common/pvr_device_info.h"
 #include "hwdef/rogue_hw_utils.h"
+#include "util/u_atomic.h"
 #include "vk_alloc.h"
 #include "vk_log.h"
 
@@ -158,7 +159,20 @@ pvr_ss_call(struct pvr_ss_winsys *ss, const struct ss_gpu_vk_request *req,
             struct ss_gpu_vk_reply *reply)
 {
    assert(!req->space || req->space == ss->space);
-   return pvr_ss_result(ss_gpu_vk_call(req, reply));
+   /* Destruction hooks return void to Mesa. Preserve their failure for
+    * subsequent submitters. The service can still retire objects and confirms
+    * that each VM unmap has flushed before userspace reuses its pages. */
+   bool release = req->op == SS_GPU_VK_TARGET_DROP || req->op == SS_GPU_VK_LIST_DROP ||
+                  req->op == SS_GPU_VK_SYNC_DROP || req->op == SS_GPU_VK_UNMAP ||
+                  req->op == SS_GPU_VK_SPACE_DROP;
+   if (p_atomic_read(&ss->lost) && !release)
+      return VK_ERROR_DEVICE_LOST;
+   VkResult result = pvr_ss_result(ss_gpu_vk_call(req, reply));
+   if (result == VK_ERROR_DEVICE_LOST || (release && result != VK_SUCCESS)) {
+      p_atomic_set(&ss->lost, true);
+      return VK_ERROR_DEVICE_LOST;
+   }
+   return result;
 }
 
 void

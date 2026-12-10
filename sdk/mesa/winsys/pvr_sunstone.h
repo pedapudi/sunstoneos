@@ -12,6 +12,7 @@ struct pvr_ss_winsys {
    struct pvr_winsys_ops ops;
    uint64_t space;
    uint64_t bvnc, heap_bytes;
+   bool lost;
    pthread_mutex_t lock;
    struct pvr_ss_memory *memory;
 };
