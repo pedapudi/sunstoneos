@@ -25,7 +25,7 @@ static inline uint32_t sunxi_mmc_dma_blocks(size_t slots)
 /* A configuration owns the whole chain area, including the zero descriptor. */
 static inline int sunxi_mmc_dma_span(uintptr_t address, size_t slots)
 {
-    const uint64_t end = UINT64_C(1) << 34;
+    const uint64_t end = UINTPTR_MAX < (UINT64_C(1) << 34) ? UINTPTR_MAX : (UINT64_C(1) << 34);
     return slots >= 2 && address && !(address & 63u) && address < end &&
         slots <= (end - address) / sizeof(struct sunxi_mmc_dma_descriptor);
 }

@@ -190,20 +190,26 @@ int sunxi_mmc_init(struct sunxi_mmc *h, const struct sunxi_mmc_config *c)
         (c->sd_profile==UHS&&(!UHS_ON||!c->ops.sd_signal)) ||
         !c->voltage_mask || (c->voltage_mask & ~0x00300000u)) return 0;
     if (c->dma) {
-        if (!c->ops.dma_sync || !sunxi_mmc_dma_span((uintptr_t)c->dma, c->dma_slots)) return 0;
+        uintptr_t base = (uintptr_t)c->dma;
+        if (!c->ops.dma_sync || !sunxi_mmc_dma_span(base, c->dma_slots)) return 0;
         size_t bytes = c->dma_slots * sizeof *c->dma;
-        if (!a733_ranges_disjoint(h, sizeof(*h), (const void *)c->dma, bytes) ||
-            !a733_ranges_disjoint(c, sizeof(*c), (const void *)c->dma, bytes)) return 0;
+        /* The object spans and descriptor span passed admission above. */
+        if (a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), base, bytes) ||
+            a733_extents_overlap_prechecked((uintptr_t)c, sizeof(*c), base, bytes)) return 0;
     } else if (c->dma_slots) return 0;
-    if (c->pio_snapshot) {
+    /* Read-only builds cannot borrow write-snapshot memory. */
+    if (!WRITE_ON && c->pio_snapshot) return 0;
+    if (WRITE_ON && c->pio_snapshot) {
         if (c->pio_snapshot_bytes < SUNXI_MMC_BLOCK_BYTES ||
             !a733_ranges_disjoint(h, sizeof(*h), c->pio_snapshot, c->pio_snapshot_bytes) ||
             !a733_ranges_disjoint(c, sizeof(*c), c->pio_snapshot, c->pio_snapshot_bytes) ||
             (c->dma && !a733_ranges_disjoint((const void *)c->dma, c->dma_slots * sizeof *c->dma,
                                              c->pio_snapshot, c->pio_snapshot_bytes))) return 0;
     } else if (c->pio_snapshot_bytes) return 0;
-    struct sunxi_mmc fresh = {0};
-    fresh.config = *c; fresh.initialized = 1; *h = fresh; return 1;
+    *h = (struct sunxi_mmc){0};
+    h->config = *c;
+    h->initialized = 1;
+    return 1;
 }
 int sunxi_mmc_observe_s18(struct sunxi_mmc *h)
 {
@@ -328,13 +334,18 @@ int sunxi_mmc_read(struct sunxi_mmc *h, uint64_t first, uint32_t blocks,
                    uint8_t *buffer, size_t bytes, uint64_t deadline)
 {
     unsigned dma = h && h->config.dma;
+    uintptr_t base = (uintptr_t)buffer;
+    /* Init admitted the owned spans, and the buffer must pass its own check. */
     if (!h || !h->initialized || h->entered || h->state != SUNXI_MMC_READY ||
         deadline <= h->last_us || !blocks || blocks > (dma ? sunxi_mmc_dma_blocks(h->config.dma_slots) : SUNXI_MMC_COMMAND_BLOCKS) ||
         bytes != (size_t)blocks * 512u || !a733_span_excl(buffer, bytes) ||
-        (dma && (((uintptr_t)buffer & 63u) || (uint64_t)(uintptr_t)buffer > (UINT64_C(1) << 34)-bytes ||
-                 !a733_ranges_disjoint(buffer,bytes,(const void *)h->config.dma,h->config.dma_slots*sizeof(*h->config.dma)))) ||
-        a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)buffer, bytes) ||
-        (h->config.pio_snapshot && !a733_ranges_disjoint(buffer, bytes, h->config.pio_snapshot, h->config.pio_snapshot_bytes)) ||
+        (dma && ((base & 63u) || base > (UINT64_C(1) << 34) - bytes ||
+                 a733_extents_overlap_prechecked(base, bytes, (uintptr_t)h->config.dma,
+                                                h->config.dma_slots * sizeof *h->config.dma))) ||
+        a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), base, bytes) ||
+        (WRITE_ON && h->config.pio_snapshot &&
+         a733_extents_overlap_prechecked(base, bytes, (uintptr_t)h->config.pio_snapshot,
+                                        h->config.pio_snapshot_bytes)) ||
         first >= h->card.sectors || blocks > h->card.sectors - first) return 0;
     uint64_t last = first + blocks - 1;
     if ((h->card.sector_addressed && last > UINT32_MAX) ||
