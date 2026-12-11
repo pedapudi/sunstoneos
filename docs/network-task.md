@@ -335,8 +335,8 @@ The OS image replaced FreeRTOS+TCP with the network task after alternating runs 
 BBR, the TCP's default since then, uploads slower on the board. In four LAN runs on 2026-12-09 (entries
 1796884579924709197-82e3e1c6, 1796886174998264973-9d1e3c4c, 1796886320432810919-0aa5e3b3 and
 1796886381818686069-d3ae29c9) the current-flow upload ran at 21 to 58 Mbit/s after its first second, with no loss,
-against 98 to 205 Mbit/s with CUBIC. The connection waited for its pacing deadline 640 to 700 times a second in that
-upload, and core 0 spent 20 to 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 30.4 to
+against 98 to 205 Mbit/s with CUBIC. The pacing gate blocked 640 to 700 output calls per second in that upload,
+including calls triggered by incoming ACKs. Core 0 spent 20 to 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 30.4 to
 46.6 Mbit/s after its first second, overlapped the CUBIC runs.
 
 Two changes followed: BBR's ACK-aggregation allowance was restored, and data frames stopped asking for transmit

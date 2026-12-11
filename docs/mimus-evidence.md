@@ -63,7 +63,8 @@ maps its code, heap, models and arena as Normal memory with alignment checking
 off, so it needs no strict alignment. Builtins let the compiler inline
 fixed-size copies; the bench recognition library no longer calls `memcpy` for
 any constant size of 16 bytes or less. Floating-point contraction stays
-disabled, and LSE atomics stay off as in the rest of the system. The dot-product
+disabled. These library options disable LSE for this build of the engine. The
+partitioned OS builds with `-march=armv8.1-a+lse`. The dot-product
 extension stays off until the cores' `ID_AA64ISAR0_EL1` values are recorded and
 an int8 kernel exists to use it. Boot, monitor, driver and application sources
 keep the shared options. Recognition output matches the host reference in the

@@ -1,7 +1,7 @@
 # Model-based congestion control for the SunstoneOS TCP
 
-Status: **implemented and host-tested; not yet run on the board.** The results are in
-[the TCP's status](../network-tcp.md#the-bottleneck-simulation-compares-the-congestion-controls).
+BBR is the default on the board. The network task documents the LAN upload measurements.
+[Board results](../network-task.md) and [simulation results](../network-tcp.md#the-bottleneck-simulation-compares-the-congestion-controls)
 
 This document is for developers of the SunstoneOS TCP in `network/tcp/` ([the TCP](../network-tcp.md)). It specifies the
 TCP's default congestion control, of the BBR family, in `tcp_bbr.c`, `tcp_rate.c` and the pacing code of `tcp_out.c`.
@@ -127,8 +127,9 @@ full segment takes 11.6 µs.
   deadline expires, `stcp_timers` marks the connection pending through the environment's `pending` callback, and the
   task pulls it. The deadline is always later than the time `stcp_output` was called with.
 - **The deadline is the time at which a whole quantum may depart.** A quantum is 1 ms of data at the pacing rate and
-  at least two segments (5.6.3). A paced connection therefore wakes the task at most once a millisecond for pacing,
-  however high the rate.
+  at least two segments (5.6.3). Pacing deadlines wake the task at most once a millisecond per connection.
+  Incoming ACKs also trigger output calls. The `pacing_waits` counter includes any output call stopped by pacing,
+  including those triggered by ACKs.
 - **ACKs that arrive between deadlines send what the credit allows** in the pass that processes them. A connection
   whose ACKs arrive more often than once a millisecond, which is the case on the board's link, never waits for the
   pacing deadline.
