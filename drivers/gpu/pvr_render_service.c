@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "pvr_render_service.h"
 #include "pvr_compute_service.h"
 #include "a733_gpu_graphics_memory.h"
@@ -99,7 +100,16 @@ int pvr_render_service_cleanup_prepare(struct pvr_render_service *s,uint64_t dea
     } else {
         if(s->sequence || geometry || fragment || s->geometry.phase!=PVR_CCCB_NEW ||
            s->fragment.phase!=PVR_CCCB_NEW)return 0;
-        const struct pvr_cccb_ops geom={now,geom_read,geom_write,barrier},frag={now,frag_read,frag_write,barrier};
+        const struct pvr_cccb_ops geom = {
+            SS_STACK_BIND(pvr_cccb_ops.now, now),
+            SS_STACK_BIND(pvr_cccb_ops.read, geom_read),
+            SS_STACK_BIND(pvr_cccb_ops.write, geom_write),
+            SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
+        const struct pvr_cccb_ops frag = {
+            SS_STACK_BIND(pvr_cccb_ops.now, now),
+            SS_STACK_BIND(pvr_cccb_ops.read, frag_read),
+            SS_STACK_BIND(pvr_cccb_ops.write, frag_write),
+            SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
         if(!pvr_cccb_init(&s->geometry,&geom,s,&g->queue,2048,s->owner->render_object.address,deadline) ||
            !pvr_cccb_init(&s->fragment,&frag,s,&g->queue,2048,s->owner->render_object.address+152,deadline))
             return failed(s,PVR_RENDER_SERVICE_QUEUE);
@@ -126,8 +136,16 @@ int pvr_render_service_begin(struct pvr_render_service *s,uint64_t deadline)
     uintptr_t shared=a733_gpu_graphics_memory_render_shared(s->owner);
     if(__atomic_load_n((uint32_t *)(shared+1408),__ATOMIC_ACQUIRE) ||
         __atomic_load_n((uint32_t *)(shared+1412),__ATOMIC_ACQUIRE)) return 0;
-    static const struct pvr_cccb_ops geom={now,geom_read,geom_write,barrier};
-    static const struct pvr_cccb_ops frag={now,frag_read,frag_write,barrier};
+    static const struct pvr_cccb_ops geom = {now,geom_read,geom_write,barrier};
+    SS_STACK_TARGET(pvr_cccb_ops.now, now);
+    SS_STACK_TARGET(pvr_cccb_ops.read, geom_read);
+    SS_STACK_TARGET(pvr_cccb_ops.write, geom_write);
+    SS_STACK_TARGET(pvr_cccb_ops.barrier, barrier);
+    static const struct pvr_cccb_ops frag = {now,frag_read,frag_write,barrier};
+    SS_STACK_TARGET(pvr_cccb_ops.now, now);
+    SS_STACK_TARGET(pvr_cccb_ops.read, frag_read);
+    SS_STACK_TARGET(pvr_cccb_ops.write, frag_write);
+    SS_STACK_TARGET(pvr_cccb_ops.barrier, barrier);
     s->deadline=deadline;
     if(!pvr_cccb_init(&s->geometry,&geom,s,&g->queue,2048,A733_GPU_RENDER_FW,deadline) ||
         !pvr_cccb_init(&s->fragment,&frag,s,&g->queue,2048,A733_GPU_RENDER_FW+152,deadline)) {

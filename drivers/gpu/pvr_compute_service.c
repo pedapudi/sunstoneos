@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "pvr_compute_service.h"
 #include "pvr_render_service.h"
 #include "pvr_internal.h"
@@ -340,7 +341,11 @@ int pvr_compute_service_begin(struct pvr_compute_service *s,uint64_t deadline)
         if(!pvr_compute_job_repeat(&s->job,deadline))return fail(s,PVR_COMPUTE_SERVICE_JOB);
         s->phase=PVR_COMPUTE_SERVICE_RUNNING;return 1;
     }
-    const struct pvr_cccb_ops ops={clock_now,read_client,write_client,barrier};
+    const struct pvr_cccb_ops ops = {
+        SS_STACK_BIND(pvr_cccb_ops.now, clock_now),
+        SS_STACK_BIND(pvr_cccb_ops.read, read_client),
+        SS_STACK_BIND(pvr_cccb_ops.write, write_client),
+        SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
     if(!pvr_cccb_init(&s->client,&ops,s,&s->service->queue,
         (uint32_t)s->config->job->programs->excluded[3].bytes,s->config->firmware_address[0],deadline))
         return fail(s,PVR_COMPUTE_SERVICE_QUEUE);
@@ -400,7 +405,11 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
        !io_span(s,0,0,PVR_COMPUTE_CONTEXT_BYTES,1)||!read_fence(s,&completed)||completed!=expected||!timely(s))
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     if(s->client.phase==PVR_CCCB_NEW) {
-        const struct pvr_cccb_ops ops={clock_now,read_client,write_client,barrier};
+        const struct pvr_cccb_ops ops = {
+            SS_STACK_BIND(pvr_cccb_ops.now, clock_now),
+            SS_STACK_BIND(pvr_cccb_ops.read, read_client),
+            SS_STACK_BIND(pvr_cccb_ops.write, write_client),
+            SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
         if(!pvr_cccb_init(&s->client,&ops,s,&s->service->queue,
             (uint32_t)s->config->job->programs->excluded[3].bytes,s->config->firmware_address[0],deadline))
             return fail(s,PVR_COMPUTE_SERVICE_QUEUE);

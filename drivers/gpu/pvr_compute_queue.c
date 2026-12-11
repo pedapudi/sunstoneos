@@ -1,6 +1,7 @@
 /* Unified PowerVR compute queue: queued worker-polled and direct caller-submitted
  * paths share slot init, admission, staging, cache maintenance, CCCB encoding,
  * completion validation, fault latching, and recovery. */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_compute_queue.h"
 #include "pvr_gpu_service.h"
 #include "gpu_queue_dispatch_probe.h"
@@ -1006,6 +1007,10 @@ int pvr_compute_queue_poll(struct pvr_compute_queue *q)
     if (!q || q->phase == PVR_COMPUTE_QUEUE_FAILED || q->epoch != q->service->epoch) return -1;
     if (q->phase == PVR_COMPUTE_QUEUE_PUBLISHED) {
         static const struct pvr_cccb_ops ops = {ring_now, ring_read, ring_write, ring_barrier};
+        SS_STACK_TARGET(pvr_cccb_ops.now, ring_now);
+        SS_STACK_TARGET(pvr_cccb_ops.read, ring_read);
+        SS_STACK_TARGET(pvr_cccb_ops.write, ring_write);
+        SS_STACK_TARGET(pvr_cccb_ops.barrier, ring_barrier);
         /* The ring occupies one GPU page. Use the mapped capacity up to the
          * firmware interface's maximum CCCB size. */
         size_t ring_bytes = q->firmware[RING].storage.bytes;

@@ -3,6 +3,7 @@
  * pvr_fw.c and pvr_rogue_fwif.h. Copyright (c) 2023 Imagination Technologies Ltd.
  * See LICENSE.pvr for retained terms.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_ccb.h"
 #include "pvr_internal.h"
 #include "a733_mmio.h"
@@ -38,7 +39,7 @@ static int command_valid(const unsigned char *p)
 static int read32(struct pvr_ccb *q, enum pvr_ccb_region r, uint32_t offset, uint32_t *out)
 {
     unsigned char bytes[4];
-    if (!q->ops.read(q->context, r, offset, bytes, 4)) return 0;
+    if (!SS_STACK_CALL(pvr_ccb_ops.read, q->ops.read)(q->context, r, offset, bytes, 4)) return 0;
     *out = u32(bytes);
     return 1;
 }
@@ -46,11 +47,11 @@ static int write32(struct pvr_ccb *q, enum pvr_ccb_region r, uint32_t offset, ui
 {
     unsigned char bytes[4];
     for (unsigned i = 0; i < 4; ++i) bytes[i] = (unsigned char)(value >> (i * 8));
-    return q->ops.write(q->context, r, offset, bytes, 4);
+    return SS_STACK_CALL(pvr_ccb_ops.write, q->ops.write)(q->context, r, offset, bytes, 4);
 }
 static int barrier(struct pvr_ccb *q, enum pvr_ccb_barrier b)
 {
-    return q->ops.barrier(q->context, b);
+    return SS_STACK_CALL(pvr_ccb_ops.barrier, q->ops.barrier)(q->context, b);
 }
 static enum pvr_ccb_result fail(struct pvr_ccb *q)
 {
@@ -102,7 +103,7 @@ enum pvr_ccb_result pvr_ccb_init(struct pvr_ccb *q, const struct pvr_ccb_ops *op
         for (uint32_t offset = 0; offset < size;) {
             size_t bytes = size - offset;
             if (bytes > sizeof(zero)) bytes = sizeof(zero);
-            if (!q->ops.write(context, (enum pvr_ccb_region)r, offset, zero, bytes)) return PVR_CCB_FAULT;
+            if (!SS_STACK_CALL(pvr_ccb_ops.write, q->ops.write)(context, (enum pvr_ccb_region)r, offset, zero, bytes)) return PVR_CCB_FAULT;
             offset += (uint32_t)bytes;
         }
     }
@@ -144,12 +145,12 @@ enum pvr_ccb_result pvr_ccb_submit(struct pvr_ccb *q, const void *command,
     if (q->serial == UINT64_MAX) return fail(q);
     struct pvr_ccb_slot *slot = &q->slots[old];
     *slot = (struct pvr_ccb_slot){++q->serial, deadline, PENDING, 0};
-    if (!q->ops.write(q->context, PVR_CCB_HOST_COMMANDS, old * PVR_CCB_COMMAND_BYTES,
+    if (!SS_STACK_CALL(pvr_ccb_ops.write, q->ops.write)(q->context, PVR_CCB_HOST_COMMANDS, old * PVR_CCB_COMMAND_BYTES,
                       command, PVR_CCB_COMMAND_BYTES) ||
         !write32(q, PVR_CCB_RETURNS, old * 4, 0) || !barrier(q, PVR_CCB_RELEASE)) return fail(q);
     q->host_write = next;
     if (!write32(q, PVR_CCB_HOST_CONTROL, WRITE_OFFSET, next) ||
-        !barrier(q, PVR_CCB_RELEASE) || !q->ops.kick(q->context, 0x0b00, 0) ||
+        !barrier(q, PVR_CCB_RELEASE) || !SS_STACK_CALL(pvr_ccb_ops.kick, q->ops.kick)(q->context, 0x0b00, 0) ||
         !barrier(q, PVR_CCB_DEVICE_COMPLETE)) return fail(q);
     *token = (struct pvr_ccb_token){q->epoch, slot->serial, old};
     return PVR_CCB_OK;
@@ -233,7 +234,7 @@ static enum pvr_ccb_result submit_direct(struct pvr_ccb *q,const void *command,u
 #endif
     direct_write32_release(q->direct.control+WRITE_OFFSET,next);
     direct_barrier();
-    if (q->direct.doorbell(q->direct.context)!=1) return direct_fault(q,3,read,__LINE__);
+    if (SS_STACK_CALL(pvr_gpu_service_config.job_kick, q->direct.doorbell)(q->direct.context)!=1) return direct_fault(q,3,read,__LINE__);
     return PVR_CCB_OK;
 }
 enum pvr_ccb_result pvr_ccb_submit_noreply(struct pvr_ccb *q,const void *command,uint64_t now,uint64_t deadline)
@@ -303,7 +304,7 @@ enum pvr_ccb_result pvr_ccb_receive(struct pvr_ccb *q, void *event)
         read != q->firmware_read) return fail(q);
     if (read == write) return PVR_CCB_AGAIN;
     if (!barrier(q, PVR_CCB_ACQUIRE) ||
-        !q->ops.read(q->context, PVR_CCB_FIRMWARE_COMMANDS, read * PVR_CCB_COMMAND_BYTES,
+        !SS_STACK_CALL(pvr_ccb_ops.read, q->ops.read)(q->context, PVR_CCB_FIRMWARE_COMMANDS, read * PVR_CCB_COMMAND_BYTES,
                      q->last_event, PVR_CCB_COMMAND_BYTES) || !command_valid(q->last_event)) return fail(q);
     uint32_t type = u32(q->last_event);
     uint32_t next = (read + 1) & (PVR_CCB_FIRMWARE_SLOTS - 1);
