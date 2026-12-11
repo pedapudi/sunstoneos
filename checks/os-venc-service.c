@@ -72,11 +72,24 @@ int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const voi
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
+uint64_t sunstone_deadline_counter(uint64_t until){return until*24u;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
 static int pmic_now(void *c,uint64_t *t){(void)c;*t=host_time_us()+1;return 1;}
 int a733_platform_lock_enter(struct a733_platform_locks *l,enum a733_platform_lock w,uint64_t d){(void)l;(void)w;(void)d;return 1;}
 void a733_platform_lock_leave(struct a733_platform_locks *l,enum a733_platform_lock w){(void)l;(void)w;}
-int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t n){(void)op;(void)a;(void)n;return 1;}
+static uintptr_t input_cache_at, cache_delay_at;
+static size_t clean_bytes;
+int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t n)
+{
+    if(op==AARCH64_CACHE_CLEAN){
+        if(a==input_cache_at)clean_bytes=n;
+        if(a==cache_delay_at){
+            cache_delay_at=0;
+            host_advance_us(3000);
+        }
+    }
+    return 1;
+}
 enum a733_rail_result a733_rail_acquire(struct a733_rail_leases *r,uint64_t o,a733_rail_mask_t m,a733_rail_mask_t f,uint64_t d,struct a733_rail_token *t){(void)r;(void)o;(void)m;(void)f;(void)d;t->id=1;return A733_RAIL_READY;}
 enum a733_rail_result a733_rail_poll(struct a733_rail_leases *r,const struct a733_rail_token *t){(void)r;(void)t;return A733_RAIL_READY;}
 enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *c,uint64_t o,a733_clock_mask_t s,a733_clock_mask_t x,uint64_t d,struct a733_clock_token *t){(void)c;(void)d;t->id=1;t->owner=o;t->shared=s;t->exclusive=x;return A733_CLOCK_OK;}
@@ -111,7 +124,13 @@ int model_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned faulted
 }
 /* The interrupt controller: the line is armed by rearm and the handler masks it. */
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;return 1;}
-int gicv3_spi_masked(const struct gicv3_spi *g){(void)g;return 1;}
+static unsigned mask_busy, mask_reads;
+static int mask_result=1;
+int gicv3_spi_masked(const struct gicv3_spi *g)
+{
+    (void)g;
+    return ++mask_reads <= mask_busy ? 0 : mask_result;
+}
 int gicv3_spi_rearm(const struct gicv3_spi *g){(void)g;return 1;}
 /* The IOMMU owner: device addresses are handed out in order; spans are kept so the device model can read the pictures. */
 static struct a733_iommu_span spans[16];static unsigned span_count;static uint64_t next_iova=0x10000000;
@@ -148,6 +167,7 @@ static void make_slot(unsigned i,uint64_t bytes){
 void os_video_encode_irq(void);
 static uint32_t veregs[0x400];
 static unsigned triggers,withhold_from=~0u,jpeg_payload=200u,h264_payload,irq_delay_us=200u;
+static size_t input_dma_bytes;
 static void raise(void *unused){(void)unused;os_video_encode_irq();}
 static void put(uint32_t o,uint32_t v){
     if(o==0xb1c){veregs[o/4]&=~(v&15u);return;}
@@ -158,6 +178,8 @@ static void put(uint32_t o,uint32_t v){
     /* The source's marker: the first luma byte of the picture. */
     uint8_t *src=translate(veregs[0xa78/4]),*ring=translate((uint64_t)veregs[0xb80/4]<<8);
     assert(src&&ring);
+    if(input_dma_bytes&&(!translate((uint64_t)veregs[0xa78/4]+input_dma_bytes-1u)||
+       input_cache_at!=(uintptr_t)src||clean_bytes<input_dma_bytes))iommu_scan_result=0;
     const unsigned start=veregs[0xb88/4]/8u,count=jpeg?jpeg_payload:h264_payload?h264_payload:src[0]>=200u?5000u:150u+src[0]; /* a marker of 200 or more makes a payload that a 4 KiB output cannot hold */
     assert((uint64_t)(start+count)*8u<=veregs[0xb8c/4]);
     for(unsigned i=0;i<count;++i)ring[start+i]=(uint8_t)(i?0x55:src[0]);
@@ -297,7 +319,11 @@ static void test(void *arg){
         printf("PASS %s\n",name);
         exit(0);
     }
-    make_slot(0,32u<<20);make_slot(1,6u<<20);
+    const int padded_jpeg=!strcmp(name,"jpeg-padding"),padded_h264=!strcmp(name,"h264-padding");
+    const unsigned padded_width=1920,padded_height=1080,padded_rows=1088;
+    const unsigned padded_extent=padded_width*(padded_height+padded_rows/2);
+    const unsigned padded_pages=(padded_extent+4095u)&~4095u;
+    make_slot(0,padded_jpeg||padded_h264?padded_pages:32u<<20);make_slot(1,6u<<20);
     int (*open)(void)=ss_video_encode_open;
     if(!strcmp(name,"queue"))open=open_deep;
     if(!strcmp(name,"h264-capacity"))open=open_large_h264;
@@ -306,11 +332,78 @@ static void test(void *arg){
     struct ss_video_encode_caps caps;CHECK(ss_video_encode_caps(&caps)==1);
     CHECK(caps.codecs==3&&caps.h264_width_min==96&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
     struct ss_video_encode_done a[16];int r[16];
-    if(!strcmp(name,"open-close")){
+    if(padded_jpeg||padded_h264){
+        struct ss_video_encode_job j=job(0,padded_width,padded_height,
+            padded_h264?SS_VIDEO_CODEC_H264:SS_VIDEO_CODEC_JPEG,0);
+        const unsigned nominal_pages=(j.input_bytes+4095u)&~4095u;
+        j.input_offset=padded_pages-nominal_pages;
+        input_dma_bytes=padded_extent;
+        input_cache_at=slots[0].base+j.input_offset;
+        CHECK(ss_video_encode_submit(&j)==1);
+        struct ss_video_encode_done d;
+        int q;
+        do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+        uint32_t step=0;
+        CHECK(q==-1&&triggers==0&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_INPUT);
+        j.input_offset=0;
+        input_cache_at=slots[0].base;
+        clean_bytes=0;
+        CHECK(ss_video_encode_submit(&j)==1);
+        do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+        CHECK(q==1&&triggers==1&&iommu_scan_result==1&&clean_bytes>=input_dma_bytes);
         CHECK(app_call(ss_video_encode_close)==1);
+    }else if(!strcmp(name,"late-owner")){
+        for(unsigned i=0;i<3;++i)fill(i,640,480,(uint8_t)i+10);
+        cache_delay_at=slots[0].base+2*SLOT_IN;
+        const struct ss_video_encode_job warm=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
+        const struct ss_video_encode_job late=job(1,640,480,SS_VIDEO_CODEC_JPEG,0);
+        const struct ss_video_encode_job next=job(2,640,480,SS_VIDEO_CODEC_JPEG,0);
+        const uint64_t cutoff=sunstone_deadline_now_us()+1000;
+        CHECK(ss_video_encode_submit(&warm)==1);
+        CHECK(ss_video_encode_submit_until(&late,cutoff)==1);
+        CHECK(ss_video_encode_submit(&next)==1);
+        struct ss_video_encode_done d;
+        int q;
+        for(unsigned i=0;i<3;++i){
+            do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+            CHECK(d.sequence==i&&q==(i==1?-1:1));
+            if(i==1){
+                uint32_t step=0;
+                CHECK(d.irq_ticks&&d.irq_ticks<cutoff*24);
+                CHECK(ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_RESULT_LATE);
+            }
+        }
+        CHECK(triggers==3&&cache_delay_at==0);
+        CHECK(app_call(ss_video_encode_close)==1&&!model_close_faulted);
+    }else if(!strcmp(name,"submit-fault")){
+        const struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
+        const struct ss_video_encode_job wrong=job(1,640,480,SS_VIDEO_CODEC_H264,0);
+        iommu_scan_result=0;
+        host_advance_us(1);
+        CHECK(ss_video_encode_submit(&j)==1);
+        CHECK(triggers==1);
+        CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us())==-1);
+        CHECK(ss_video_encode_submit(&wrong)==-1);
+        struct ss_video_encode_done d;
+        int q;
+        do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+        uint32_t step=0;
+        CHECK(q==-1&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_IOMMU_FAULT);
+        CHECK(app_call(ss_video_encode_close)==-1&&model_close_faulted);
+    }else if(!strcmp(name,"open-close")){
+        mask_busy=2;
+        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(mask_reads==3);
         CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
         CHECK(app_call(ss_video_encode_open)==-1); /* the encoder stays closed for the power lifetime */
         CHECK(model_opens==1);
+    }else if(!strcmp(name,"close-mask-busy")||!strcmp(name,"close-mask-enabled")){
+        const unsigned busy_forever=!strcmp(name,"close-mask-busy");
+        mask_busy=busy_forever ? 200 : 2;
+        mask_result=-1;
+        CHECK(app_call(ss_video_encode_close)==-1);
+        CHECK(mask_reads==(busy_forever ? 200u : 3u));
+        CHECK(model_closes==0&&atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
     }else if(!strcmp(name,"h264-stream")){
         verify=verify_h264;
         stream(9,640,480,SS_VIDEO_CODEC_H264,5,a,r);

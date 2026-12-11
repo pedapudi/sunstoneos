@@ -42,13 +42,13 @@ static uint64_t pwdn_released,identity_read,busy_until;
 #define IMAGE_BYTES A733_CAMERA_IMAGE_BYTES(STREAM?STREAM_SLOTS:1u)
 #define EXPECTED_TABLE_BYTES A733_CAMERA_TABLE_BYTES_FOR_SLOTS(STREAM?STREAM_SLOTS:1u)
 static uint64_t next_frame,frame_end,status_at,max_status_gap;
-static unsigned latched[2],writing_frame,copy_calls;
+static unsigned latched[2],writing_frame;
 static void stream_engine(void);
 static FILE *trace; /* Optional record of every modeled register write. */
 /* Modes 15-18 discard two images before the readable one. Mode 16 changes
  * DMA status, mode 17 reports a packet during the quiet interval and mode 18
  * drops the SCAP rewrite; each must fault during the first rearm. */
-#define DISCARDS (mode>=15 && mode<=18?2u:0u)
+#define DISCARDS ((mode>=15 && mode<=18) || mode==24?2u:0u)
 /* Physical base of the device pool, whose CPU alias stays at 0x48000000.
  * Mode 19 places the camera allocation at 6 GiB; mode 20 makes it cross
  * 2^34, which the IOMMU entries cannot encode. */
@@ -510,73 +510,70 @@ static void stream_case(void)
     assert(endpoint.ops->enumerate(endpoint.context,0,&selected)==1 && selected.format==SUNSTONE_CAMERA_NV16);
     assert(endpoint.ops->enumerate(endpoint.context,1,&selected)==0);
 
-    struct device_memory_lease output;struct device_memory_extent out;
     assert(camera.extent.bytes==EXPECTED_TABLE_BYTES+8192+IMAGE_BYTES);
-    assert(device_memory_acquire(&pool,boot.owner,A733_CAMERA_FRAME_BYTES,&output,&out));
     struct sunstone_camera_mode incompatible=selected;incompatible.format=SUNSTONE_CAMERA_YUYV;
     assert(endpoint.ops->start(endpoint.context,&incompatible,boot.deadline_us)==-1);
-    int result=0,ready=0;
-    for(unsigned poll=0;poll<20000 && !ready && result>=0;++poll){
-        result=adapter.started?a733_camera_native_poll(&camera):endpoint.ops->start(endpoint.context,&selected,boot.deadline_us);
-        if(result==1){
-            if(mode==22 && camera.copy_active && camera.copy_bytes>=4096)dma[0x254/4]|=4;
-            if(mode==24 && camera.copy_active && camera.copy_bytes>=4096){
-                struct device_memory_lease wrong=output;++wrong.generation;
-                unsigned before=camera.copy_bytes;
-                assert(a733_camera_native_stream_copy(&camera,wrong)==-1 && camera.copy_bytes==before);
-                mode=21; /* Continue only with the original, still pinned lease. */
-            }
-            unsigned before=camera.copy_bytes;
-            int copied=a733_camera_native_stream_copy(&camera,output);
-            assert(copied>=0);
-            if(camera.copy_bytes>before)++copy_calls;
-            if(copied)ready=1;
-        }
-        if((!pm.i2c_held || pm.provider.held) && result>=0)assert(pmic_model_step(&pm)!=A733_PMIC_RETAINED);
+    int result=0;
+    while(!result){
+        result=endpoint.ops->start(endpoint.context,&selected,boot.deadline_us);
+        if(!pm.i2c_held || pm.provider.held)assert(pmic_model_step(&pm)!=A733_PMIC_RETAINED);
         pm.now+=1000;
         if(camera.capture.sensor.wait_until>pm.now)pm.now=camera.capture.sensor.wait_until;
+        assert(pm.now<boot.deadline_us);
     }
-    fprintf(stderr,"stream result=%d time=%llu state=%u capture=%u sensor=%u DMA=%u frames=%u bytes=%u owed=%u gap=%llu\n",
-        result,(unsigned long long)pm.now,camera.state,camera.capture.state,camera.capture.sensor.state,
-        camera.capture.dma.state,frames,camera.copy_bytes,camera.capture.dma.ring.owed,(unsigned long long)max_status_gap);
+    assert(result==1);
+    assert(a733_camera_native_stream_irq_enable(&camera)==1 && dma[0x250/4]==A733_CAMERA_DMA_EVENTS);
+    if(mode==28){
+        /* Exercise the independently leased application view through the
+         * deeper ring, including a slot beyond the smaller profile. */
+        unsigned visited=0;
+        while(!visited){
+            struct sunstone_camera_frame view;
+            int got=endpoint.ops->next(endpoint.context,&view,boot.deadline_us);
+            assert(got>=0 && pm.now<boot.deadline_us);pm.now+=1000;
+            if(!got)continue;
+            assert(view.plane[0] && view.plane[1] && !view.spans && !view.span_count);
+            assert(view.bytes[0]==A733_CAMERA_NATIVE_PLANE_BYTES && view.stride[0]==A733_CAMERA_WIDTH);
+            assert(camera.capture.dma.ring.slots[adapter.slot].state==A733_SLOT_HELD);
+            assert(endpoint.ops->release(endpoint.context,view.token+1,boot.deadline_us)==-1);
+            assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==1);
+            assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==-1);
+            visited=adapter.slot>=4;
+        }
+    }
+    const uint8_t *planes[2]={NULL,NULL};
+    int ready=0;
+    while(!ready && result>=0){
+        if(mode==22 && frames)dma[0x254/4]|=4;
+        result=a733_camera_native_poll(&camera);
+        if(result==1){
+            ready=a733_camera_native_stream_snapshot(&camera,planes);
+            assert(ready>=0);
+        }
+        if(!ready)assert(!planes[0] && !planes[1]);
+        pm.now+=1000;assert(pm.now<boot.deadline_us);
+    }
     if(mode==22 || mode==23){
         assert(!ready && result<0 && camera.state==A733_CAMERA_NATIVE_FAULT);
-        if(mode==22)assert(camera.copy_active && camera.copy_bytes<A733_CAMERA_FRAME_BYTES);
     }else{
         routing_checks();
-        assert(ready && !camera.copy_active && camera.copy_bytes==A733_CAMERA_FRAME_BYTES && copy_calls==2*((A733_CAMERA_NATIVE_PLANE_BYTES+4095)/4096));
-        unsigned frame=camera.capture.dma.ring.slots[camera.copy_slot].sequence-1;
-        for(unsigned plane=0;plane<2;++plane)for(unsigned i=0;i<A733_CAMERA_NATIVE_PLANE_BYTES;++i)
-            assert(((uint8_t *)out.cpu)[plane*A733_CAMERA_NATIVE_PLANE_BYTES+i]==payload(frame,plane,i));
-        assert(max_status_gap<camera.capture.status_us);
-        struct sunstone_camera_frame view;int got=0;
-        for(unsigned i=0;i<20000 && !got;i++){
-            got=endpoint.ops->next(endpoint.context,&view,boot.deadline_us);assert(got>=0);pm.now+=1000;
-        }
-        assert(got==1 && view.plane[0] && view.plane[1] && !view.spans && !view.span_count);
-        assert(view.bytes[0]==A733_CAMERA_NATIVE_PLANE_BYTES && view.stride[0]==A733_CAMERA_WIDTH);
-        assert(camera.capture.dma.ring.slots[adapter.slot].state==A733_SLOT_HELD);
-        assert(endpoint.ops->release(endpoint.context,view.token+1,boot.deadline_us)==-1);
-        assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==1);
-        assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==-1);
-        if(mode==28){
-            unsigned visited=0;
-            while(!visited){
-                got=endpoint.ops->next(endpoint.context,&view,boot.deadline_us);
-                assert(got>=0 && pm.now<boot.deadline_us);pm.now+=1000;
-                if(!got)continue;
-                if(adapter.slot>=4)visited=1;
-                assert(endpoint.ops->release(endpoint.context,view.token,boot.deadline_us)==1);
-            }
-        }
-        assert(endpoint.ops->stop(endpoint.context,boot.deadline_us)==0);
+        assert(ready && !camera.capture.dma.ring.held && max_status_gap<camera.capture.status_us);
+        uintptr_t base=camera.extent.cpu+camera.table_bytes+8192;
+        size_t offset=(uintptr_t)planes[0]-base;
+        assert(offset%A733_CAMERA_SLOT_BYTES==0);
+        unsigned slot=(unsigned)(offset/A733_CAMERA_SLOT_BYTES);
+        assert(slot<STREAM_SLOTS && planes[1]==planes[0]+camera.plane_bytes);
+        assert(camera.capture.dma.ring.active!=slot && camera.capture.dma.ring.next!=slot);
+        assert(camera.capture.state==A733_CAPTURE_SENSOR_STOP);
+        unsigned sequence=camera.capture.dma.ring.slots[slot].sequence;
+        if(mode!=28)assert(sequence==DISCARDS+1);
         for(unsigned i=0;i<100 && camera.state!=A733_CAMERA_NATIVE_FAULT;++i){
-            (void)endpoint.ops->stop(endpoint.context,boot.deadline_us);pm.now+=1000;
+            (void)a733_camera_native_poll(&camera);pm.now+=1000;
         }
         assert(camera.state==A733_CAMERA_NATIVE_FAULT && sensor[0x4202]==15 && sensor[0x300e]==0x40);
         assert(!camera.capture.quiet && !camera.capture.drained && (parser[3]&3)==2);
         for(unsigned plane=0;plane<2;++plane)for(unsigned i=0;i<A733_CAMERA_NATIVE_PLANE_BYTES;++i)
-            assert(((uint8_t *)out.cpu)[plane*A733_CAMERA_NATIVE_PLANE_BYTES+i]==payload(frame,plane,i));
+            assert(planes[plane][i]==payload(sequence-1,plane,i));
     }
     unsigned before=io_count;assert(a733_camera_native_poll(&camera)==-1 && io_count==before);
     struct sunstone_camera_frame dead;
@@ -584,8 +581,8 @@ static void stream_case(void)
     assert(endpoint.ops->stop(endpoint.context,boot.deadline_us)==-1 && io_count==before);
     assert(camera.memory.generation && !device_memory_release(&pool,camera.memory));
     printf("PORT %u register_accesses=%u register_writes=%u cache_acquisitions=%u\n",camera_port,io_count,writes,cache_syncs);
-    printf("PASS native stream frames=%u copy_calls=%u bytes=%u max_status_gap_us=%llu retained=1 drain=0\n",
-        frames,copy_calls,camera.copy_bytes,(unsigned long long)max_status_gap);
+    printf("PASS native stream frames=%u snapshot=%d max_status_gap_us=%llu retained=1 drain=0\n",
+        frames,ready,(unsigned long long)max_status_gap);
 }
 int main(int argc,char **argv)
 {

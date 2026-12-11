@@ -226,6 +226,11 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
         midw=A733_G2D_VSU_MAX_INPUT;hd0=midw<<16|w;hd1=midw<<15|((w+1)>>1);
     }
     if(!packed&&h>=oh<<2){midh=oh<<2;vd=midh<<16|h;}
+    /* The step has 19 fractional bits and four integer bits. Promote before
+     * shifting so a full 8192-row input does not wrap to zero. */
+    const uint32_t hstep=(uint32_t)(((uint64_t)midw<<19)/ow);
+    const uint32_t vstep=(uint32_t)(((uint64_t)midh<<19)/oh);
+    if((hstep|vstep)>=(1u<<23))return 0;
     memset(memory,0,capacity);uint8_t *p=memory;
     struct g2d_mixer_ovl_v_reg *v=(void *)(p+128);
     struct g2d_mixer_bld_reg *b=(void *)(p+384);
@@ -245,7 +250,7 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
      * coefficient access and the YUV filter type, the luma steps at full rate, the chroma at half width with the
      * horizontal step register at half the luma's, Lanczos banks for both horizontal filters and the vertical one,
      * and every phase 0. The packed case (339-360) differs in filter_type 0 (287-290) and the linear vertical bank. */
-    const uint32_t hstep=(midw<<19)/ow,vstep=(midh<<19)/oh,cw=(midw+1)>>1;
+    const uint32_t cw=(midw+1)>>1;
     const int linear=packed&&!(variant&1u);
     vs->vs_ctrl.dwval=linear?0x101:0x10101;vs->out_size.dwval=size;vs->glb_alpha.dwval=255;
     vs->y_ch_size.dwval=(midw-1)|((midh-1)<<16);

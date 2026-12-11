@@ -46,20 +46,51 @@ int aarch64_device_translate_el0(uintptr_t address, int write, struct aarch64_tr
 }
 #undef TRANSLATE
 
-int aarch64_device_cache(enum aarch64_cache_op operation, uintptr_t cpu, size_t bytes)
+static inline int cache_op_valid(enum aarch64_cache_op operation)
 {
-    unsigned stride = aarch64_device_cache_stride();
-    if (!stride || !cpu || !bytes || (cpu & 63) || (bytes & 63) || cpu > UINTPTR_MAX - bytes ||
-        (operation != AARCH64_CACHE_CLEAN && operation != AARCH64_CACHE_CLEAN_INVALIDATE &&
-         operation != AARCH64_CACHE_INVALIDATE)) return 0;
-    __asm__ volatile("dsb sy" ::: "memory");
-    uintptr_t end = cpu + bytes;
-    for (uintptr_t address = cpu; address < end; address += stride) {
+    return operation == AARCH64_CACHE_CLEAN || operation == AARCH64_CACHE_CLEAN_INVALIDATE ||
+           operation == AARCH64_CACHE_INVALIDATE;
+}
+
+static inline void cache_lines(enum aarch64_cache_op operation, uintptr_t address, uintptr_t end, unsigned stride)
+{
+    for (; address < end; address += stride) {
         if (operation == AARCH64_CACHE_CLEAN)
             __asm__ volatile("dc cvac, %0" :: "r"(address) : "memory");
         else if (operation == AARCH64_CACHE_CLEAN_INVALIDATE)
             __asm__ volatile("dc civac, %0" :: "r"(address) : "memory");
         else __asm__ volatile("dc ivac, %0" :: "r"(address) : "memory");
+    }
+}
+
+int aarch64_device_cache(enum aarch64_cache_op operation, uintptr_t cpu, size_t bytes)
+{
+    unsigned stride = aarch64_device_cache_stride();
+    if (!stride || !cpu || !bytes || (cpu & 63) || (bytes & 63) || cpu > UINTPTR_MAX - bytes ||
+        !cache_op_valid(operation)) return 0;
+    __asm__ volatile("dsb sy" ::: "memory");
+    cache_lines(operation, cpu, cpu + bytes, stride);
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 1;
+}
+
+int aarch64_device_cache_rect(enum aarch64_cache_op operation, uintptr_t cpu, size_t row_bytes,
+                              size_t row_stride, size_t rows)
+{
+    const unsigned stride = aarch64_device_cache_stride();
+    const uintptr_t max_end = UINTPTR_MAX & ~(uintptr_t)63;
+    if (!stride || !cpu || !rows || !row_bytes || row_bytes > row_stride ||
+        cpu > max_end || row_bytes > max_end - cpu ||
+        rows - 1 > (max_end - cpu - row_bytes) / row_stride || !cache_op_valid(operation)) return 0;
+
+    __asm__ volatile("dsb sy" ::: "memory");
+    uintptr_t maintained = 0;
+    for (size_t row = 0; row < rows; ++row) {
+        const uintptr_t start = cpu + row * row_stride;
+        const uintptr_t first = start & ~(uintptr_t)63;
+        const uintptr_t end = (start + row_bytes + 63) & ~(uintptr_t)63;
+        cache_lines(operation, first > maintained ? first : maintained, end, stride);
+        maintained = end;
     }
     __asm__ volatile("dsb sy" ::: "memory");
     return 1;

@@ -5,7 +5,9 @@ for the exposed TYPEC24 connector. The native provider selects a fixed USB
 source/data-host role at default current. It supplies a fresh attachment token
 to the USB2 host controller. An optional USB Power Delivery (PD) profile negotiates
 a fixed 5 V contract and four-lane DisplayPort alternate mode. Both profiles
-remain physically unqualified.
+have different physical evidence. Port 3-3 has attached USB source runs
+with an ESP32-S3. The DisplayPort profile needs a physical sink run.
+See [USB evidence](status/usb.md#evidence).
 
 The implementation uses the shared byte I2C engine on S_TWI1, the native pin
 manager, common clock and rail leases, and read-only PMIC snapshots. It performs
@@ -42,19 +44,18 @@ the published Linux driver's default-current CC thresholds: code 4 for Ra and
 code 38 for the Rd/open boundary, with a 100 µs settling interval after a
 measurement change. CC means configuration channel; Rd identifies a sink
 termination, and Ra identifies a cable termination. The first profile accepts
-one Rd and an open other CC pin. It excludes cables requiring VCONN cable power
-and audio/debug accessories.
+one Rd and an open other CC pin. It also supplies default current to a USB
+2.0 debug accessory that presents Rd on both CC lines. It excludes audio
+accessories and cables that require VCONN.
 
 The A733 manual section 18.11.7 gives S_TWI1 the TWI0 register map at
 `0x07084000`. Its R_CCU word `0x0701019c` uses gate bit 1 and reset bit 17.
 S_TWI0's additional PMU registers are absent from the S_TWI1 map and are never
-probed. The native adapter requires APBS1 source 0, raw DCXO, with divider 1.
-Manual section 4.2.5.3 and the pinned CCU driver identify this source separately
-from source 4, the normalized 24 MHz reference. Under its OSC/APBS1 leases,
-the provider verifies XO_CTRL0 enabled/stable bits and decodes the raw
-24, 19.2 or 26 MHz rate with `a733_clock_dcxo_hz`. It derives the I2C divider
-from that rate and does not retune the shared parent. It observes both local gate/reset bits
-clear, releases reset, enables the gate, and programs a source-derived divider
+probed. The native adapter accepts APBS1 with divider 1 and either source 0
+or source 4. Manual section 4.2.5.3 and the pinned CCU driver identify source 0
+as raw DCXO and source 4 as the normalized 24 MHz reference. Under its
+OSC/APBS1/REF leases, the provider verifies the selected reference against the
+oscillator and clock registers and derives the I2C divider from that rate. It observes both local gate/reset bits clear, releases reset, enables the gate, and programs a source-derived divider
 at or below 100 kHz. Legacy, autonomous driver, DMA, FIFO and IRQ conditions
 must be inactive before transactions begin.
 
@@ -91,7 +92,8 @@ until toggling stops on a result and INT_N falls. It then reads INTERRUPTA,
 which clears the interrupt, and the result in STATUS1A. After toggling stops it
 reads INTERRUPTA once more, so INT_N is high before VBUS can rise.
 It classifies both CC pins, then requires 120 ms of a stable Rd comparator result.
-The comparator-change interrupt latches while masked, so one read at the end of
+A contact that opens before the debounce starts returns the provider to
+source toggling. The comparator-change interrupt latches while masked, so one read at the end of
 the 120 ms finds a change at any time in the window and restarts attachment.
 It rechecks the other CC pin and
 measures low VBUS before requesting the GPIO task to enable the switch.

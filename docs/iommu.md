@@ -239,8 +239,13 @@ The owner holds the IOMMU for one OS-image lifetime. A device service attaches
 its masters with their spans, maps and unmaps buffers while attached, and detaches
 its masters in its quiesce step after draining them. Each span is a run of whole
 pages with an IOVA below 4 GiB (`A733_IOMMU_IOVA_LIMIT`), a physical address in
-DRAM below 2^34, and read, write or both permissions. Calls are synchronous; the
-OS-image wiring serializes them.
+DRAM below 2^34, and read, write or both permissions. The first caller initializes
+the owner and device address allocator before publishing the mutex that
+serializes calls. Address reservations advance until the image retires. The
+last detach releases page tables, while another service can still hold a
+reservation that it has yet to attach. When an attach fails after taking
+ownership, the service keeps the backing memory and detaches its masters
+after the normal fault drain.
 
 - **First attach.** The owner takes the `A733_CLOCK_IOMMU_SYS` lease. It then
   records both banks' enable, interrupt status and walk status words, and the
@@ -289,13 +294,20 @@ OS-image wiring serializes them.
   releases every table and returns the clock lease. Linux has no disable path;
   its suspend only gates the clocks. If a bank does not read back disabled,
   the owner keeps the tables and the lease, because the bank may still walk them.
-- **Faults.** Device interrupts stay disabled. A scan reads both banks' status
-  and walk words and one master's micro status, address and data words into
-  that master's fault record. Any failed register access or table allocation
-  leaves the owner in its fault state for the lifetime; later attaches are
-  refused, and detach still runs. The owner keeps the first failure's step and
-  register offset, and for a register that does not read back its write, the
-  value read.
+- **Faults.** Device interrupts stay disabled. A scan reads both banks for
+  permission and page-walk faults and reads the requested master's micro
+  status. The low bits in the bank words identify the sources within that
+  bank. The owner records every identified master's status, error address and
+  data before it clears shared status. Linux `sunxi-iommu-v2.c:1400–1407`
+  names the clear sequence. The owner acknowledges each recorded walk level
+  through `0x84`, clears asserted micro alarms through their `0x34`
+  registers and pulses the corresponding master bits at bank offset `0x10`.
+  A scan reports a fault for a master until its next attach. The device
+  service retires its operation, and reattachment invalidates the new spans
+  or flushes both banks. A failed register access, an unowned fault source or
+  a failed table allocation prevents subsequent attaches. The owner retains
+  the step and address of the first failure, plus the observed value for a
+  failed readback.
 
 The owner is the only IOMMU programmer in an OS image. The OS build refuses
 `SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
@@ -324,11 +336,16 @@ first, that a later attach failing among its micro writes leaves every master
 detachable, that G2D and the camera masters attach in either order with the same
 two prefetch words written once, that a model whose two prefetch offsets name one
 register fails the first attach at bank 0's second readback, and that a link of the owner with drivers/iommu/a733_iommu.c
-fails. A
-mutant that installs a second directory for the decoder's attach fails the
-test, because G2D's pages no longer walk from bank 1. No board run has used the
-owner yet; the later-attach, map, unmap and partial-detach sequences follow the
-Linux source and have host evidence only.
+fails. A mutant that installs a second directory for the decoder's attach
+fails the test because G2D's pages no longer walk from bank 1.
+
+The fault model checks concurrent faults in one bank, a walk fault in the
+other bank and reattachment after detach. The [mutex check](../checks/os-iommu-mutex.py)
+pauses initialization in the linked image and verifies that two concurrent
+callers receive distinct device addresses. The G2D and video board records
+cover the owner in their respective workloads. Fault acknowledgment and
+concurrent initialization have host evidence. [G2D board records](evidence/g2d.jsonl),
+[video board records](evidence/video.jsonl).
 
 ## Sources and focused evidence
 

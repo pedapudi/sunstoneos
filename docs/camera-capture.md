@@ -193,8 +193,10 @@ same memory is written again.
 
 ## Continuous capture delivers complete ring slots
 
-The configuration declares at least two frame slots and supplies one
-metadata record per slot. Each slot holds `slot_bytes` in both image spans.
+The configuration declares at least three frame slots and supplies one
+metadata record per slot. At a frame start, the hardware latches the active
+slot, the previous slot awaits delivery, and a third slot can be programmed
+for the next start. Each slot holds `slot_bytes` in both image spans.
 The slot size is a multiple of 4096 and covers one plane, so no cache line
 holds bytes from two slots. `a733_camera_capture_open_stream` runs the same
 preparation as a still image, except that the receiver uses continuous video
@@ -248,12 +250,10 @@ clock tolerance and 2 µs for whole-microsecond clock readings. The QVGA mode's
 33.3 ms period gives 16.5 ms. Consecutive DMA status reads are at most four
 polls apart, plus one poll for each pending slot invalidation: after a frame
 start the acknowledgement and two address writes come before the next read,
-and an invalidation that is still pending delays the read. The owner must therefore poll more often than every eighth of a frame
-period. If two status reads lie further apart than the interval, two frame
-starts may have merged into one observation and the count may be short. A short count
-would let a late flag pay for a frame the device is still writing. The DMA
-then marks the count unknown, and from that point every frame is dropped, as
-after merged flags, until the owner stops the stream. The DMA's first
+and a pending invalidation delays the read. The owner advances these operations
+before sleeping. An interval overrun may have hidden a frame start and let a
+late flag pay for a frame the device is still writing. The DMA records an
+unknown count, faults and retains its resources. The DMA's first
 interval starts with a clock reading immediately before the sensor write
 that enables frame transmission, when no frame can have started.
 
@@ -267,8 +267,8 @@ write therefore consume only the absolute preparation deadline. DMA already
 owns the image spans and has programmed slot zero during that preparation.
 
 The frame-enable transfer, its readbacks and the DMA start callback remain
-inside the first interval. If they exceed it, the first status read marks
-the count unknown and subsequent frames are dropped with every slot retained.
+inside the first interval. If they exceed it, the first status read records
+an unknown count and faults with every slot retained.
 A failed interval clock prevents the frame-enable write. An uncertain write,
 bad readback or expired deadline faults and retains every lease. The interval
 is never restarted after transmission is enabled. Actual startup timing still
@@ -300,20 +300,17 @@ Whether the address registers latch at frame start, and whether frame done
 precedes the next frame start in every mode, needs a module on the board. The
 1080p and QSXGA modes have only 24 lines of vertical blanking, so a frame-done
 flag after the next start is most likely there; it drops frames.
-The [native application](camera-application.md#finite-streaming-copies-one-frame-and-retains-the-hardware)
-can select a finite supervised stream with two guarded slots per plane. Its
-owner polls once per tick and copies a selected slot in 4 KiB pieces, polling
-capture between pieces. The native binding invalidates each completed slot
-before it becomes readable. It holds the source slot through the complete
-copy and gives it back before requesting sensor stop.
+The [native application](camera-application.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
+uses a supervised stream with three guarded slots per plane. DMA0 interrupt
+149 wakes the owner for frame start and frame done. A mode-derived timer also
+wakes it to check the maximum interval between status reads if no interrupt
+arrives. It exports one completed slot and leaves the streaming state before
+another poll can program that slot.
 
-The native packet-quiescence and transaction-drain providers still refuse.
-After sensor stop, the application therefore reports copied output with
-retained hardware and no drain proof. No parser-stop write, resource release
-or ROM return follows that refusal. The CPU-driven USB0 transport reads only
-the separate immutable copy; all other system-IOMMU DMA masters remain
-excluded. Concurrent DMA masters require the shared-master policy described
-above.
+The packet-quiescence and transaction-drain providers refuse. The image
+retains the parser, DMA mappings and hardware leases after the sensor stop
+attempt. CPU-driven USB0 reads the immutable slot. Other system-IOMMU DMA
+masters remain excluded.
 
 ## Faults retain resources without automatic rollback
 
@@ -369,20 +366,15 @@ the sensor-write adapter. Stack provisioning must also include the called
 leaf controllers and platform callbacks. These are
 static build facts, not performance measurements.
 
-No host check covers continuous capture. The native controllers run it in a
-320 × 240 mode with three slots. The frame engine latches the address registers
-at each frame start, writes each frame's own payload into the latched slots at
-frame end and raises the frame-done flag. A late frame writes its last 64 bytes
-per plane and raises frame done a set delay after the next frame start. The
-coordinator delivers only complete frames that match their frame-start count,
-names no invalidated slot in either address register, the frame in progress or a late frame. It also drops frames it cannot attribute, saturates its owed-frame count
-instead of wrapping, and faults and retains every lease on an error flag, a
-failed invalidation, an overdue clock or an unrenewed stream past its open
-deadline. For each port's nominal twelve-start case the coordinator uses 5,229
-clock calls, 355 sensor accesses, 408 DMA accesses and eleven slot
-synchronizations; its object is 8,752 bytes. Opening initializes the ring once
-and no per-frame operation or copy is added. These are software-model and build
-results recorded in [camera-capture.jsonl](evidence/camera-capture.jsonl); no
-camera hardware was used. Exact commands, inputs, executable artifacts and
+The [continuous capture check](../checks/a733-camera-stream.py) exercises both
+ports and both YUV422 byte orders. Its frame engine latches the address
+registers at each frame start and writes each frame's own payload. The check
+verifies that the device cannot write a slot after it passes to the consumer.
+In the diagnostic profile, a consumer that immediately returns each slot
+receives 999 complete frames over 1,000 starts. The final start still owns
+the in-progress slot. The model also exercises delayed and coalesced flags,
+address-write races, stalled owners, count overflow, cache failure and
+deadline expiry. These checks model address latching and frame timing.
+Physical operation requires an attached module. Historical commands, inputs and
 snapshots are retained under
 `~/.cache/sunstoneos/evidence/camera-capture-20261016/`.

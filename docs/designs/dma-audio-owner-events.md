@@ -136,18 +136,16 @@ wake it. Its registered deadline certificate covers the idle service window.
 The source-counted idle timer rate falls from four wakes per second to zero
 before session expiry.
 
-The standalone Bluetooth owner retains its 1 ms H4 service cadence through
-absolute compares. An early notification ends the wait without moving the
-next cadence boundary. That owner still has 1,000 timer observations per second.
-The shared-radio composition retains the radio owner's scheduling policy.
+The UART polling profile observes H4 every 1 ms using absolute compares. A
+notification ends the wait early without moving the next cadence boundary.
+See [UART platform ownership](../uart-platform.md) and [the H4 service budget](../uart.md).
 
-UART hardware provides interrupts. The current Bluetooth composition uses the
-UART platform's polling profile, whose GIC source remains masked; see
-[UART platform ownership](../uart-platform.md) and [the H4 service
-budget](../uart.md). Deferred delivery requires an admitted root-owned interrupt
-route, a mask-only ISR, synchronization and transport rearm. Those integrations
-are absent. Precise transport polling is an intermediate state and does not
-satisfy interrupt-driven Bluetooth ownership.
+The OS headset build requires a UART1 profile with deferred delivery and an
+admitted interrupt route. The ISR masks the SPI and wakes the Bluetooth owner.
+The owner classifies the UART state, services H4 and rearms the SPI. When the
+radio owns the same module, the IRQ wakes its owner and the Bluetooth companion
+services the UART in that task. The service budget reserves the time for UART
+FIFO fill or receive timeout before the interrupt. See [the UART event design](bluetooth-uart-events.md).
 
 `os_headset_wake_record` contains two consecutive six-counter records in the
 DMA format: the segment client, then the standalone Bluetooth owner. The client

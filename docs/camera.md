@@ -246,12 +246,12 @@ The [capture coordinator](camera-capture.md) accepts any UYVY or YUYV mode;
 the native application selects its UYVY size at build time. Both still and finite
 streaming support the full range with [bounded reservations](designs/camera-native-modes.md).
 
-The [supervised stream application](camera-application.md#finite-streaming-copies-one-frame-and-retains-the-hardware)
-uses continuous capture into two slots per plane. It consumes any requested
-discard frames, holds one completed slot while copying its NV16 payload, and
-publishes the complete immutable copy through USB. It then requests sensor
-stop and retains all hardware and source memory because packet quiescence and
-transaction drain remain unproved. Output availability does not establish
+The [supervised stream application](camera-application.md#finite-streaming-exports-one-frame-and-retains-the-hardware)
+uses continuous capture into three slots per plane. It consumes any requested
+discard frames, selects one completed NV16 frame, then requests sensor stop
+before the slot can be reused. USB reads the image from that slot. Hardware
+and source memory remain retained because packet quiescence and transaction
+drain remain unproved. Output availability does not establish
 successful shutdown, resource release or safe restart; the
 [stop audit](camera-stop.md) records the missing completion contracts.
 Native, application and host checks cover this finite stream path with modeled

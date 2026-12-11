@@ -7,7 +7,8 @@ UVC probe/commit and bulk or isochronous reception. The OS application kit
 grants these classes separately. Completed serial data and camera payload
 spans remain in retained DMA memory until application release.
 The [class design](designs/usb-host-classes.md) describes ownership and traffic
-budgets. Physical device operation and sustained traffic remain unqualified.
+budgets. The attached ESP32-S3 has passing CDC-ACM runs at full speed.
+Sustained traffic and other peripherals remain open. See [USB status](status/usb.md).
 
 The narrower profiles below remain separate admission choices. Their copied
 storage, raw HID and audio APIs preserve their existing contracts.
@@ -225,7 +226,8 @@ These encodings follow Intel xHCI 1.2 section 6.2.3.6 and Table 6-12, including
 its required downward rounding for full/low-speed interrupt endpoints. The xHCI
 controller schedules periodic bus transactions. CPU completion handling
 uses the optional CPU interrupt completion profile below or the existing
-polling profile. Physical INTID 187 delivery remains unqualified.
+polling profile. The returning CDC-ACM runs on port 3-3 exercise INTID 187.
+Physical HID transfer timing remains open. See [USB status](status/usb.md).
 
 `a733_usb2_hid_receive` queues one report under the owner's absolute deadline.
 An idle HID endpoint may NAK until that deadline without inheriting the shorter
@@ -246,10 +248,10 @@ cancellation permanently closes admission and retains all DMA backing. A
 reported disconnect ends the outstanding receive without a report; a later
 attachment can mount and receive again, and report sequence numbers keep
 increasing across attachments.
-A report transfer that ends with USB Transaction Error delivers no callback;
-the session is retained at most 1 s later, as described in
-[Detach disables the slot before its pages are reused](#detach-disables-the-slot-before-its-pages-are-reused).
-The application has no endpoint-stall recovery path.
+A report transfer with a USB Transaction Error starts xHCI endpoint recovery
+as soon as the owner consumes its event. Reset Endpoint and Set TR Dequeue
+retire the failed transfer. The generic class path also clears a matched
+device-side halt before rearming the endpoint.
 
 The native board task preserves its storage behavior and selects HID by the
 actual enumerated class. It collects four reports into an immutable 512-byte
@@ -265,11 +267,10 @@ The native path links the pinned TinyUSB hub driver. It admits one directly
 attached high-speed USB2 hub with one downstream device in the single-leaf
 profile. The device may be a low-, full- or high-speed HID interface or a
 high-speed mass storage device.
-The single application device and hub use separate TinyUSB address ranges:
-with `CFG_TUH_DEVICE_MAX=2` and `CFG_TUH_HUB=2`, leaves use logical addresses 1
-and 2 and hubs use addresses 3 and 4; a single hub receives address 3. The original frozen single-leaf image used
-`CFG_TUH_DEVICE_MAX=1` and hub address 2. Physical xHCI slots are bound from actual Enable Slot
-completions and are never inferred from those logical addresses.
+Leaves and hubs use separate TinyUSB address ranges. The legacy parser
+configures six leaf records and two hub records in TinyUSB. The generic OS
+host sizes both ranges from its xHCI device capacity. Enable Slot
+completions bind physical slots independently of these logical addresses.
 
 A high-speed hub uses a transaction translator (TT) for low/full-speed traffic.
 Hub device descriptors must declare the single-TT or multi-TT high-speed
@@ -355,7 +356,8 @@ source/hardware/kernel boundaries remain explicit. Evidence is retained under
 ## CPU interrupts wake the existing host owner
 
 The supervised board build can select `SUNSTONE_BOARD_USB2_IRQ=ON`.
-Its USB owner task is pinned to CPU0. The pinned A733 device tree routes
+The supervised standalone USB owner runs on CPU0. The OS leaves its USB
+owner unpinned while CPU0 receives the interrupt. The pinned A733 device tree routes
 xHCI2 at 0x06a00000 through SPI 155, level high: architectural INTID 187.
 Private EL3 boot code checks the authenticated workload and inherited interrupt
 state, then installs Group1NS, level-high, CPU0 routing and the API-safe priority.
@@ -369,16 +371,20 @@ mask propagation and deactivation before claiming the matching notification.
 Claim and mask checks share one critical section, so a later interrupt remains
 pending for a subsequent checked service entry.
 
-The task enables xHCI global interrupt generation and primary-interrupter IE only
-after the controller reaches its active state. It owns any startup event backlog
-before first GIC rearm. Each service clears USBSTS.EINT before IMAN.IP, with
+After the controller enters its active state, the owner programs the primary
+interrupter's IMOD interval, then enables its IE and global interrupt
+generation. xHCI 1.2 sections 4.17.2 and 5.5.2.2 define 250 ns units and a reset
+interval of 4000 units, or 1 ms. The owner programs 160 units, or 40 µs, using
+the same interval as the Linux platform driver. It reads back the interval
+before enabling interrupts. The owner drains any startup backlog before first
+GIC rearm. [Linux v6.12 xHCI platform driver](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-plat.c#L228-L229). Each service clears USBSTS.EINT before IMAN.IP, with
 readback, following xHCI 1.2 sections 4.17, 5.4.2 and 5.5.2 and the pinned Linux
 `xhci_irq` ordering. All event TRBs retain their existing cycle, pointer, slot,
 endpoint, residual and generation checks. Unknown events, including event-ring
 full or lost-event errors, close admission and retain backing.
 
 Service consumes one event per core poll. Intermediate ERDP updates free space
-after sixteen events when more remain; the final advancement clears EHB only
+after half the ring when more events remain. The final advancement clears EHB only
 after observing an empty ring. A post-release ring and IP check captures an
 event arriving during rearm; continued service acknowledges a newly asserted
 EINT/IP before further drain.
@@ -386,27 +392,24 @@ EINT/IP before further drain.
 An assertion can find nothing left to handle, and that is not a fault. The
 controller judges the ring by the published ERDP (xHCI 1.2 sections 4.17.2,
 5.5.2.2 and 5.5.2.3.3). A service re-begun after a release runs with EHB clear
-and publishes ERDP only when it ends. If the moderation interval (1 ms at reset)
-expires first, IP and EINT assert for events that service has already consumed.
-That was the "interrupt with no event to handle" which failed run
-1796805434855087347-d1c92c80; `irq-moderation` in `checks/a733-usb2-host.c`
-reproduces it. An event TRB that is not yet visible when its interrupt arrives
-gives the same signature. Each service therefore publishes ERDP with EHB
-released whenever it consumed events or saw an assertion. The controller then
-asserts again for any event still behind ERDP.
+and publishes ERDP only when it ends. If moderation expires first, IP and
+EINT can assert for events that service has already consumed. An event TRB
+that becomes visible after its interrupt gives the same signature. Each
+service publishes ERDP with EHB released whenever it consumed events or saw
+an assertion. The controller then asserts again for any event still behind
+ERDP. The `irq-moderation` host case covers this race.
 The task rearms the GIC only after the empty check, inside a critical section
 that excludes a newly published notification. RWP, deactivation and rearm waits
 have a fixed retry limit. Every failure stops the binding with its GIC source
 masked and retains the controller, contexts, rings and copied backing. Masking
 is not evidence of stopped or drained external transactions.
 
-The owner uses FreeRTOS task notifications with a one-tick safety wake. TinyUSB
-timers, queued commands and TD submission still progress without another IRQ;
-only event consumption is gated by the owned interrupt service. Batches yield
-after thirty-two owner iterations, and independent Type-C power tasks remain
-runnable. Published HID/storage payloads and their host transport are unchanged.
-Derived applications refuse the optional IRQ configure flag and continue using
-their separate polling builds.
+The OS owner waits on FreeRTOS task notifications and the earliest
+controller or TinyUSB deadline through `sunstone_deadline_wait_until`.
+Timers, queued commands and transfer submissions progress without another
+xHCI IRQ. The owned interrupt service gates event consumption. The OS owner
+yields after thirty-two ready iterations. Derived images with their separate
+polling builds do not enable the board IRQ option.
 
 Focused sanitizer checks run actual xHCI/TinyUSB MSC and all three admitted HID
 speeds with modeled IRQ status, EINT/IP acknowledgement, EHB-release races,
@@ -818,13 +821,11 @@ teardown the port is unannounced; a later connection sends a new ATTACH notice
 and enumerates again on the same pages and slot numbers. A cleared child record
 can be bound again by `a733_xhci_bind_child`.
 
-A transfer completing with USB Transaction Error or Split Transaction Error
-retires its TD and halts the endpoint. A disconnect can report this error before
-its port change. The core therefore revokes the caller destination and holds
-that endpoint without a class completion. A detach that follows resets the
-endpoint. Otherwise the session is retained 1 s after the error, or earlier at
-the TD's own deadline. The 1 s limit covers a hub status interval of up to
-256 ms and the port status request that follows it.
+A USB Transaction Error or Split Transaction Error halts the endpoint. The
+core starts Reset Endpoint and Set TR Dequeue when it consumes the error event.
+It reports the retired transfer to the owner, with any bytes xHCI reports
+transferred for a data endpoint. The class handles device-side halt recovery
+when supported. A pending port change still tears the slot down.
 
 Teardown waits for an Address Device command that is still in flight. A
 successful completion, or a USB Transaction Error completion after teardown has
@@ -894,15 +895,9 @@ power, so hub topologies need separate evidence before reuse.
 with address and undefined-behavior sanitizers. Successful cases detach and
 reattach a direct device with a bulk read on each attachment, replace a hub
 child while the hub status TD stays outstanding, and detach a hub with its
-child. Further successful cases cover a stop that races a halt, a held
-transaction error before disconnect, and a child detach while its Address
-Device command is in flight, with either a successful or a Transaction Error
-completion. Retention cases cover a missing CSC, Type-C loss, a stop that never
-completes, a failed Disable Slot, a transfer event for a disabled slot, and a
-held error without disconnect on a bulk TD and on a hub status TD whose deadline
-is the session lifetime. In each held-error case, retention follows 1 s after
-the error. The model checks that contexts and rings keep their contents until
-Disable Slot completes.
+child. The controller model checks that contexts and rings keep their
+contents until Disable Slot completes. A separate generic-host serial case
+exercises immediate recovery from a bulk IN transaction error.
 
 `checks/a733-usb2-host.py` runs the adapter, the actual TinyUSB classes and the
 core together against a controller model that completes Stop Endpoint, Reset
@@ -1147,30 +1142,29 @@ DMA visibility, isochronous timing and interrupt delivery remain unqualified.
 ## Required wider modes and physical qualification
 
 The implementation supports the bounded storage, HID, hub and audio capture
-profiles above. It refuses:
+profiles above. The generic OS host also supports CDC-ACM, selected serial
+bridges and UVC. The bounded profile refuses:
 
 - low/full-speed mass storage and richer mass-storage configurations;
 - more than two USB2 hub tiers and a hub below a SuperSpeed hub;
 - more than two leaves, or two leaves of the same class;
 - interrupt OUT, high-bandwidth periodic transfers, isochronous OUT and more
   than one isochronous stream;
-- USB Audio Class 2, CDC-ACM and other device classes, and other SuperSpeed HID
-  profiles;
+- USB Audio Class 2 and additional SuperSpeed HID profiles;
 - Gen2, streams, nonstandard speed-ID tables and more than eight scratchpads.
 
 GET_MAX_LUN protocol-stall recovery is implemented for the admitted storage
 profile. Mounted READ10 supports one matched bulk stall through the bounded BOT
-reset sequence. Other bulk stalls, control stalls and uncertain recovery retain
-the session. Generic clear-halt and recovery from invalid or phase-error status
-blocks remain unsupported. These are implementation limits.
+reset sequence. BOT recovery from invalid or phase-error status blocks
+remains open. The generic host has matched endpoint halt recovery for
+admitted bulk and interrupt transfers.
 
 The generic host sizes its device records from `SUNSTONE_USB_HOST_DEVICES` (up
 to the 127 addresses of a USB bus), and its USB memory lease from that count
 ([USB host DMA](usb-host-dma.md)); the legacy profile keeps three records.
-Further required work includes classes such as CDC-ACM, simultaneous enumeration on
-the USB2 and SuperSpeed roots, longer application audio capture, wider xHCI endpoint modes, physical interrupt
-qualification,
-USB2 device/OTG roles, wider SuperSpeed classes and topology, Type-C role/PD
+Further work includes simultaneous enumeration on the USB2 and SuperSpeed
+roots, longer application audio capture, wider xHCI endpoint modes, physical
+interrupt measurements for other peripherals, USB2 device/OTG roles, wider SuperSpeed classes and topology, Type-C role/PD
 negotiation where electrically supported, safe shutdown/drain, adoption of a
 new Type-C attachment generation and wider BOT error recovery for storage. DisplayPort lane ownership must be coordinated with display users.
 USB0 host capability requires an electrically valid route; USB1 needs a physical
@@ -1258,9 +1252,8 @@ qualification needs available supervised recovery, reviewed board/rail/Type-C
 admission, the exposed TYPEC24 data connector, an electrically suitable adapter,
 a supported directly attached HID device and a way to produce known reports.
 VBUS shutdown, device enumeration, report timing and observed report contents
-remain physically unqualified. Both microSD cards remain preserved. Physical CPU
-interrupt delivery and device replacement after a Type-C attachment change
-remain required work.
+remain physically unqualified for HID. The attached CDC-ACM case exercises
+CPU interrupt delivery on port 3-3.
 
 ## Offline topology, power and audio evidence
 
