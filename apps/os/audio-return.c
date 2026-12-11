@@ -22,7 +22,6 @@
 #define BUS_GATE UINT32_C(1)
 #define BUS_MASK (RESET_RELEASE|BUS_GATE)
 #define MBUS_GATE UINT32_C(1)
-#define MBUS_CRITICAL UINT32_C(0x40302)
 #define CHANNELS UINT32_C(0xffff)
 #define RX_CHANNEL UINT32_C(1)
 #define AUTO_GATE UINT32_C(4)
@@ -82,8 +81,10 @@ static int audio_consumers_closed(void)
 
 static int dma_gates(int enabled)
 {
+    /* The returning standalone probe proved Secure writes to the single
+     * DMA0 gate. Other bits in this CCU word belong to other devices. */
     return (rd(DMA_BUS)&BUS_MASK)==(enabled?BUS_MASK:0)&&
-        (rd(MBUS)&(MBUS_GATE|MBUS_CRITICAL))==(MBUS_CRITICAL|(enabled?MBUS_GATE:0));
+        (rd(MBUS)&MBUS_GATE)==(enabled?MBUS_GATE:0);
 }
 
 static int dma_quiet(void)
@@ -105,12 +106,22 @@ static int update(uintptr_t address,uint32_t mask,uint32_t value)
     return rd(address)==wanted;
 }
 
+static unsigned cold_baseline(void)
+{
+    if(!dma_gates(0))return 1;
+    if(!i2s_closed())return 8;
+    if(!e902_held())return 9;
+    if(!spi_quiet())return 10;
+    return 0;
+}
+
 unsigned os_audio_return_check(void)
 {
     if(board_session_lifetime()!=A733_LIFETIME_RETURN||os_session_devices()!=SS_DEVICE_AUDIO_I2S)return 0;
     /* Generic security setup skips DMA0 only in this gated, reset baseline.
      * Stop before that setup can touch an unexpectedly running controller. */
-    if(!dma_gates(0)||!i2s_closed()||!e902_held()||!spi_quiet())return 1;
+    const unsigned baseline=cold_baseline();
+    if(baseline)return baseline;
     saved.requested=1;
     return 0;
 }
@@ -118,7 +129,9 @@ unsigned os_audio_return_check(void)
 unsigned os_audio_return_prepare(uint64_t deadline)
 {
     if(!saved.requested)return 0;
-    if(saved.active||!dma_gates(0)||!i2s_closed()||!e902_held()||!spi_quiet())return 2;
+    if(saved.active)return 2;
+    const unsigned baseline=cold_baseline();
+    if(baseline)return baseline;
     /* Hold the already asserted reset for the DMA platform's 20 us minimum. */
     saved.pll=rd(AUDIO_PLL);
     if((saved.pll&(BIT(31)|BIT(29)|BIT(27)))||!audio_consumers_closed())return 7;

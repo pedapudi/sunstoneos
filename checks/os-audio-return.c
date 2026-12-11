@@ -14,7 +14,7 @@
 #define E902_BGR 0x0701021cu
 #define SPI_PENDING 0x03400210u
 
-static uint32_t bus,mbus=0x40302,e902,pending,gate=0x20002,pll,i2s_module;
+static uint32_t bus,mbus=0x4,e902,pending,gate=0x20002,pll,i2s_module;
 static uint32_t dma[0x500/4]={ [0x20/4]=0xa54a, [0x34/4]=0xffff, [0x38/4]=0xffff };
 static unsigned dma_reads,writes,ignore_security;
 static uint32_t devices=SS_DEVICE_AUDIO_I2S;
@@ -64,11 +64,13 @@ int main(int argc,char **argv)
         assert(!writes&&!dma_reads);
         return 0;
     }
-    if(!strcmp(test,"running")||!strcmp(test,"remote")||!strcmp(test,"pending")){
-        if(!strcmp(test,"running"))bus=0x10001;
-        if(!strcmp(test,"remote"))e902=0x10003;
-        if(!strcmp(test,"pending"))pending=1u<<15;
-        assert(os_audio_return_check()==1&&!writes&&!dma_reads);
+    unsigned refused=0;
+    if(!strcmp(test,"running")){bus=0x10001;refused=1;}
+    if(!strcmp(test,"i2s-live")){i2s_module=1u<<31;refused=8;}
+    if(!strcmp(test,"remote")){e902=0x10003;refused=9;}
+    if(!strcmp(test,"pending")){pending=1u<<15;refused=10;}
+    if(refused){
+        assert(os_audio_return_check()==refused&&!writes&&!dma_reads);
         return 0;
     }
     assert(!os_audio_return_check()&&!writes&&!dma_reads);
@@ -107,7 +109,7 @@ int main(int argc,char **argv)
     assert(!strcmp(test,"nominal"));
     assert(!os_audio_return_restore(24000));
     assert(gate==0x20002);
-    assert(!bus&&mbus==0x40302&&dma[0x20/4]==0xa54a&&dma[0x28/4]==0);
+    assert(!bus&&mbus==0x4&&dma[0x20/4]==0xa54a&&dma[0x28/4]==0);
     assert(dma[0x34/4]==0xffff&&dma[0x38/4]==0xffff);
     return 0;
 }
