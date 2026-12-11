@@ -110,7 +110,7 @@ Queues, event groups and stream buffers lock their own hashed slot instead of th
 Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`. Earlier prose evidence is in [the historical log](../history/status-scheduler-20261101.md).
 
 <!-- evidence-table:begin -->
-223 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+224 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -337,4 +337,5 @@ Board results are records in `docs/evidence/scheduler.jsonl` (runs and their sum
 | `1796954507004879980-2f791207` | 2026-12-11 | 3-1 | `e6f58415001c` | returned | passed | run_total 25.627 s, cpu0_busy_max 40.4167 µs, cpu1_busy_max 11.6667 µs, cpu2_busy_max 13.0417 µs, cpu3_busy_max 12.5 µs, cpu4_busy_max 36.7083 µs, cpu5_busy_max 41.8333 µs, cpu6_busy_max 21.7083 µs, cpu7_busy_max 18.7917 µs, cpu5_selected_tick_remote_notifications 0 notifications, cpu0_completed_passes 13 passes, cpu0_mean_pass_wall 619.676 µs |
 | `1796954539244447370-843b0683` | 2026-12-11 | 3-1 | `8ce4a5ea6777` | returned | passed | run_total 25.912 s, cpu0_busy_max 60.7917 µs, cpu1_busy_max 14.8333 µs, cpu2_busy_max 12.3333 µs, cpu3_busy_max 14.125 µs, cpu4_busy_max 37.9167 µs, cpu5_busy_max 64.2917 µs, cpu6_busy_max 23.0417 µs, cpu7_busy_max 22.1667 µs, cpu5_selected_tick_remote_notifications 1 notifications, cpu0_completed_passes 13 passes, cpu0_mean_pass_wall 638.753 µs |
 | `1796954571611665181-dd34caea` | 2026-12-11 | 3-1 | `8ec1fcfd0927` | returned | passed | run_total 24.78 s, cpu0_busy_max 45.75 µs, cpu1_busy_max 11.7917 µs, cpu2_busy_max 12.0833 µs, cpu3_busy_max 12.0417 µs, cpu4_busy_max 36.5833 µs, cpu5_busy_max 36.25 µs, cpu6_busy_max 21.4583 µs, cpu7_busy_max 18.875 µs, cpu5_selected_tick_remote_notifications 0 notifications, cpu0_completed_passes 13 passes, cpu0_mean_pass_wall 624.779 µs |
+| `1796968195862565056-633a2e98` | 2026-12-11 | 3-1 | `3c29f2effb29` | returned | passed | run_total 26.071 s, cpu0_busy_mean 28.9076 us, cpu0_busy_max 84.5833 us, cpu1_busy_mean 9.94531 us, cpu1_busy_max 14.4167 us, cpu2_busy_mean 9.83529 us, cpu2_busy_max 13.1667 us, cpu3_busy_mean 10.041 us, cpu3_busy_max 15.4583 us, cpu4_busy_mean 32.0433 us, cpu4_busy_max 40.9167 us, cpu5_busy_mean 31.9131 us, cpu5_busy_max 38.7083 us, cpu6_busy_mean 16.3968 us, cpu6_busy_max 21.5 us, cpu7_busy_mean 16.7956 us, cpu7_busy_max 21.75 us, top_scans 13, top_pass_mean 1427.94 us |
 <!-- evidence-table:end -->
