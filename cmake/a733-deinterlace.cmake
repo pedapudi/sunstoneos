@@ -25,11 +25,13 @@ sunstone_board_application(deinterlace BOOT "${deinterlace_build}/boot.c"
  TAG "runtime-native-di301-weave-initial-motion1;supervised20;NV12-640x480;private-copy;extended-NC-guards"
  CONTRACT_MAGIC 0x4153373344494331ULL RESULT_MAGIC 0x4153373344495231ULL
  DEFINITIONS SUNSTONE_A733_EXTENDED_DEVICE_MEMORY=1 A733_BOARD_SUPERVISED_SECONDS=20
+  SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_TASK_DEADLINES=1
  PROFILE deinterlace-supervised-v1 WORKLOAD copied-NV12-offline-weave-motion-or-fixed-tnr
  SOURCES platform/a733/device_memory_layout.c apps/deinterlace/main.c apps/deinterlace/input.c
   apps/deinterlace/memory.c apps/deinterlace/native.c apps/deinterlace/usb.c
   apps/deinterlace/admission.c apps/deinterlace/snapshot.c drivers/deinterlace/a733_deinterlace.c
-  drivers/iommu/a733_iommu.c "${di_generated}/di301_alg.c" "${di_generated}/di-formats.c"
+  drivers/iommu/a733_iommu.c drivers/gpu/gicv3_spi.c platform/a733-smp-cached/irq_table.c
+  runtime/deadline.c runtime/deadline-a733.c "${di_generated}/di301_alg.c" "${di_generated}/di-formats.c"
  INCLUDES "${di_generated}" drivers/deinterlace
  INPUTS ${di_generated_inputs} apps/deinterlace/adapt.py apps/deinterlace/extended-boot.patch
   apps/deinterlace/extended-link.patch platform/a733-smp-cached/link-devices.ld

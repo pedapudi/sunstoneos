@@ -6,9 +6,41 @@
 #include "a733_mmio.h"
 #include "a733_range.h"
 #include "boot.h"
+#include "gicv3_spi.h"
+#include "irq_table.h"
+#include "sunstone_deadline.h"
 #include <string.h>
 struct deinterlace_application deinterlace;
 #define CCU UINT32_C(0x02002000)
+#define DI_START (A733_DEINTERLACE_BASE + 0x10u)
+#define DI_IRQ (A733_DEINTERLACE_BASE + 0x14u)
+#define DI_STATUS (A733_DEINTERLACE_BASE + 0x18u)
+#define DI_FINISH 1u
+#define DI_BUSY (1u << 8)
+#define DI_MASTER (1u << 9)
+#define DI_INTID 84u
+#define DI_SPI_WORD (4u * (DI_INTID / 32u))
+#define DI_SPI_BIT (1u << (DI_INTID % 32u))
+#define GICD UINT32_C(0x03400000)
+#define GIC_SETTLE_US 100000u /* Match the monitor GIC RWP deadline. */
+static const struct gicv3_spi spi = {GICD, DI_INTID};
+enum irq_delivery { IRQ_IDLE, IRQ_FINISH_HINT, IRQ_FAULT };
+
+static void complete_irq(void)
+{
+    const unsigned valid = gicv3_spi_mask(&spi) && atomic_load_explicit(&deinterlace.armed, memory_order_acquire);
+    atomic_store_explicit(&deinterlace.irq, valid ? IRQ_FINISH_HINT : IRQ_FAULT, memory_order_release);
+    if (deinterlace.handle) {
+        BaseType_t woken = pdFALSE;
+        vTaskNotifyGiveFromISR(deinterlace.handle, &woken);
+        portYIELD_FROM_ISR(woken);
+    }
+}
+
+const struct a733_irq_route a733_irq_routes[] = {
+    {DI_INTID, 0, A733_IRQ_TABLE_MIN_PRIORITY, complete_irq},
+};
+const unsigned a733_irq_route_count = 1;
 static uint64_t deadline(void){return board.session.deadline_us-10000;}
 static int now(void *v,uint64_t *out)
 {return v==&deinterlace&&board_live(NULL)&&a733_counter_clock_now(&providers.shared.counter,out)==1;}
@@ -27,7 +59,7 @@ static int di_address(uintptr_t address,unsigned writing,uint32_t value)
  if(address<A733_DEINTERLACE_BASE||address>=A733_DEINTERLACE_BASE+0x40000)return 1;
  unsigned off=(unsigned)(address-A733_DEINTERLACE_BASE);
  if(off==0x10)return !writing||value==1;
- if(off==0x14)return !writing||!(value&1);
+ if(off==0x14)return 1;
  if(off==0x18)return !writing||value==1;
  size_t n;const struct a733_deinterlace_word *w=deinterlace.session.mode==A733_DEINTERLACE_TNR?
   a733_deinterlace_tnr_words(&n):a733_deinterlace_words(&n);
@@ -54,15 +86,38 @@ static int update(uintptr_t a,uint32_t mask,uint32_t value)
 {
     uint32_t v,r;return load(a,&v)&&store(a,(v&~mask)|(value&mask))&&load(a,&r)&&r==((v&~mask)|(value&mask));
 }
+static int wait_us(uint64_t until)
+{
+    if (until > deadline()) until = deadline();
+    while (sunstone_deadline_now_us() < until)
+        if (sunstone_deadline_wait_until(until) == SUNSTONE_DEADLINE_ERROR) return 0;
+    return live();
+}
 static int enter(void)
-{return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline());}
+{
+    const uint64_t tick_us = (1000000u + configTICK_RATE_HZ - 1u) / configTICK_RATE_HZ;
+    for (;;) {
+        const int locked = a733_platform_lock_step(&providers.shared.locks, A733_PLATFORM_REGISTER_LOCK, deadline());
+        if (locked != 0) return locked == 1;
+        /* The mutex wakes a contended waiter on release. Near the deadline
+         * the provider cannot block for a whole tick, so retry on the counter. */
+        const uint64_t t = sunstone_deadline_now_us();
+        if (t >= deadline()) return 0;
+        if (deadline() - t < tick_us && !wait_us(t + 10)) return 0;
+    }
+}
 static void leave(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
+static int retain(void)
+{
+    (void)a733_platform_lock_retain(&providers.shared.locks, A733_PLATFORM_REGISTER_LOCK);
+    return -1;
+}
 static int iommu_read(void *v,uint64_t token,uint32_t off,uint32_t *out,uint64_t d)
 {return v==&deinterlace&&token==deinterlace.session.authority&&d==deadline()&&off<0x20000&&!(off&3)&&load(A733_IOMMU_BASE+off,out)?1:-1;}
 static int iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64_t d)
 {
     uint32_t ignored;if(iommu_read(v,token,off,&ignored,d)!=1||enter()!=1)return -1;
-    if(!store(A733_IOMMU_BASE+off,value))return -1;leave();return 1;
+    if(!store(A733_IOMMU_BASE+off,value))return retain();leave();return 1;
 }
 static int publish(void *v,uint64_t token,const void *p,size_t n,uint64_t d)
 {
@@ -84,10 +139,9 @@ static int parents(void)
 {
     uint32_t xo,ref,peri;
     if(!load(0x07090160,&xo)||!load(CCU,&ref)||!a733_clock_ref24_valid(xo,ref)||
-       !load(CCU+0xa0,&peri)||(peri&0xff000002)!=0xfe000000||
+       !load(CCU+0xa0,&peri)||!a733_clock_peri0_valid(peri)||
        !bits(CCU+0xa8,0x80000000,0)||!bits(CCU+0xac,0x8e000000,0))return 0;
-    unsigned n=((peri>>8)&255)+1,div=(((peri>>20)&7)+1)*2;
-    if(n<53||n>105||24*n!=600*div||!bits(CCU+0x1908,0x0a000a00,0x0a000a00)||
+    if(!bits(CCU+0x1908,0x0a000a00,0x0a000a00)||
        !bits(CCU+0x1988,0x0a000000,0x0a000000))return 0;
     /* Stable domain1 and fabric leaf gates are inherited under authority. */
     if(!bits(0x07061000,15,8)||!bits(0x07061008,15,8)||
@@ -100,23 +154,22 @@ static int parents(void)
 }
 static int clocks(void)
 {
-    if(!live()||!parents())return -1;
-    int r=enter();if(!r)return 0;if(r!=1)return -1;
-    /* Every uncertain write retains the shared register mutex. No reset is
-     * asserted; initial inherited traffic has already been drained/excluded. */
-    static const struct {unsigned offset,mask,value;} changes[]={
-      {0xa74,0x10000,0x10000},{0xa24,0x10000,0x10000},
-      {0xa20,0x0700001f,A733_DEINTERLACE_MODULE},{0xa24,1,1},{0xa20,0x80000000,0x80000000}};
-    if(!deinterlace.clock_step){
-      if(!bits(CCU+0xa20,0x80000000,0))return -1;
-      /* MOTION admits the reset-held lifetime used by the pinned Linux
-       * disable/enable sequence. Never assert/reset an inherited live engine. */
-      if(deinterlace.session.mode!=A733_DEINTERLACE_WEAVE&&
-         !bits(CCU+0xa24,0x10001,0))return -1;
+    if (enter() != 1) return -1;
+    /* A refusal before the first write has no uncertain register state. */
+    if (!parents() || !bits(CCU + 0xa20, 0x80000000, 0) ||
+        (deinterlace.session.mode != A733_DEINTERLACE_WEAVE && !bits(CCU + 0xa24, 0x10001, 0))) {
+        leave();
+        return -1;
     }
-    if(!parents()||!update(CCU+changes[deinterlace.clock_step].offset,changes[deinterlace.clock_step].mask,
-       changes[deinterlace.clock_step].value))return -1;
-    ++deinterlace.clock_step;leave();return deinterlace.clock_step==5?1:0;
+    /* Vendor di_clk_enable: shared and dedicated reset, rate, bus, module. */
+    static const struct { unsigned offset, mask, value; } changes[] = {
+        {0xa74, 0x10000, 0x10000}, {0xa24, 0x10000, 0x10000},
+        {0xa20, 0x0700001f, A733_DEINTERLACE_MODULE}, {0xa24, 1, 1}, {0xa20, 0x80000000, 0x80000000},
+    };
+    for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i)
+        if (!update(CCU + changes[i].offset, changes[i].mask, changes[i].value)) return retain();
+    leave();
+    return 1;
 }
 static int setup(void)
 {
@@ -147,92 +200,154 @@ static int setup(void)
        a733_iommu_open(&deinterlace.iommu,deadline())!=1)return -1;
     return 1;
 }
+static int spi_quiet(void)
+{
+    const uint64_t until = sunstone_deadline_now_us() + GIC_SETTLE_US;
+    while (live()) {
+        const int masked = gicv3_spi_masked(&spi);
+        if (masked < 0) return 0;
+        if (masked == 1) {
+            uint32_t active, pending;
+            if (!load(GICD + 0x300 + DI_SPI_WORD, &active) ||
+                !load(GICD + 0x200 + DI_SPI_WORD, &pending)) return 0;
+            if (!((active | pending) & DI_SPI_BIT)) return 1;
+        }
+        /* GIC RWP and EOI have no completion notification. */
+        const uint64_t t = sunstone_deadline_now_us();
+        if (t >= until || !wait_us(until - t < 10 ? until : t + 10)) return 0;
+    }
+    return 0;
+}
+
 static int launch(void)
 {
- if(!deinterlace_guards()||!a733_deinterlace_plan_valid(&deinterlace.plan)||!parents())return -1;
- int r=enter();if(r!=1)return r<0?-1:0;
- size_t count;const struct a733_deinterlace_word *w=a733_deinterlace_words(&count);
- if(deinterlace.session.mode==A733_DEINTERLACE_WEAVE)count=A733_DEINTERLACE_WEAVE_WORDS;
- if(deinterlace.session.mode==A733_DEINTERLACE_TNR)w=a733_deinterlace_tnr_words(&count);
- if(!deinterlace.command_step){
-  /* Source disabled, inherited work excluded by admission. Clear only stale
-   * finish before arming this one operation; never reset or infer bus drain. */
-  if(!bits(A733_DEINTERLACE_BASE+0x18,0x100,0)||
-   !bits(A733_DEINTERLACE_BASE+0x10,1,0)||
-   !update(A733_DEINTERLACE_BASE+0x14,1,0)||
-   !store(A733_DEINTERLACE_BASE+0x18,1)||
-   !bits(A733_DEINTERLACE_BASE+0x18,0x101,0))return -1;
- }
- if(deinterlace.command_step<count){
-  const struct a733_deinterlace_word *row=w+deinterlace.command_step;
-  if(!update(A733_DEINTERLACE_BASE+row->offset,row->mask,deinterlace.plan.words[row->offset/4]))return -1;
-  ++deinterlace.command_step;leave();return 0;
- }
- if(!bits(A733_DEINTERLACE_BASE+0x14,1,0)||
-  !bits(A733_DEINTERLACE_BASE+0x18,0x101,0)||
-  !store(A733_DEINTERLACE_BASE+0x10,1))return -1;
- deinterlace.armed=1;deinterlace.strengths[deinterlace.job]=(uint8_t)deinterlace.plan.words[0x4000/4];
- leave();return 1;
+    if (!deinterlace_guards() || !a733_deinterlace_plan_valid(&deinterlace.plan) || !parents() ||
+        !spi_quiet() || enter() != 1) return 0;
+    if (!bits(DI_STATUS, DI_BUSY, 0) || !bits(DI_START, 1, 0)) {
+        leave();
+        return 0;
+    }
+    if (!update(DI_IRQ, DI_FINISH, 0) || !store(DI_STATUS, DI_FINISH) || !bits(DI_STATUS, DI_FINISH | DI_BUSY, 0))
+        return retain();
+    size_t count;
+    const struct a733_deinterlace_word *words = a733_deinterlace_words(&count);
+    if (deinterlace.session.mode == A733_DEINTERLACE_WEAVE) count = A733_DEINTERLACE_WEAVE_WORDS;
+    if (deinterlace.session.mode == A733_DEINTERLACE_TNR) words = a733_deinterlace_tnr_words(&count);
+    for (size_t i = 0; i < count; ++i) {
+        const struct a733_deinterlace_word *row = &words[i];
+        if (!update(A733_DEINTERLACE_BASE + row->offset, row->mask, deinterlace.plan.words[row->offset / 4]))
+            return retain();
+    }
+    atomic_store_explicit(&deinterlace.irq, IRQ_IDLE, memory_order_relaxed);
+    atomic_store_explicit(&deinterlace.armed, 1, memory_order_release);
+    if (!update(DI_IRQ, DI_FINISH, DI_FINISH) || gicv3_spi_rearm(&spi) != 1 || !store(DI_START, 1))
+        return retain();
+    deinterlace.strengths[deinterlace.job] = (uint8_t)deinterlace.plan.words[0x4000 / 4];
+    leave();
+    return 1;
 }
+
+static int finish(void)
+{
+    unsigned irq;
+    while ((irq = atomic_load_explicit(&deinterlace.irq, memory_order_acquire)) == IRQ_IDLE) {
+        if (!live()) return 0;
+        if (sunstone_deadline_wait_until(deadline()) == SUNSTONE_DEADLINE_ERROR) return 0;
+    }
+    if (irq != IRQ_FINISH_HINT || !atomic_load_explicit(&deinterlace.armed, memory_order_acquire) || enter() != 1)
+        return 0;
+    uint32_t status;
+    if (!load(DI_STATUS, &status) || (status & (DI_FINISH | DI_BUSY)) != DI_FINISH || !bits(DI_START, 1, 0)) {
+        leave();
+        return 0;
+    }
+    if (!update(DI_IRQ, DI_FINISH, 0) || !store(DI_STATUS, DI_FINISH) || !bits(DI_STATUS, DI_FINISH | DI_BUSY, 0))
+        return retain();
+    leave();
+    atomic_store_explicit(&deinterlace.armed, 0, memory_order_release);
+    if (!spi_quiet()) return 0;
+    deinterlace.status = status;
+    deinterlace.complete = 1;
+    return 1;
+}
+
 /* The finish interrupt of the pinned driver reads these after every job.
  * Values land in the CPU register image, which DI never reads. */
 static int statistics(void)
 {
- size_t n;const struct a733_deinterlace_word *w=a733_deinterlace_statistics(&n);
- for(size_t i=0;i<n;++i)if(!load(A733_DEINTERLACE_BASE+w[i].offset,&deinterlace.plan.words[w[i].offset/4]))return 0;
- return 1;
+    size_t n;
+    const struct a733_deinterlace_word *words = a733_deinterlace_statistics(&n);
+    for (size_t i = 0; i < n; ++i)
+        if (!load(A733_DEINTERLACE_BASE + words[i].offset, &deinterlace.plan.words[words[i].offset / 4])) return 0;
+    return 1;
 }
+
 static int stable(void)
 {
- uint32_t status;
- return deinterlace.armed&&deinterlace.complete&&live()&&deinterlace_guards()&&
-  bits(A733_DEINTERLACE_BASE+0x14,1,0)&&load(A733_DEINTERLACE_BASE+0x18,&status)&&
-  (status&0x101)==1;
+    return deinterlace.complete && live() && deinterlace_guards() &&
+        atomic_load_explicit(&deinterlace.irq, memory_order_acquire) == IRQ_FINISH_HINT &&
+        bits(DI_IRQ, DI_FINISH, 0) && bits(DI_STATUS, DI_FINISH | DI_BUSY, 0);
 }
-static int step(void)
+
+static int iommu_ready(void)
 {
- if(!deinterlace.stage){int r=setup();if(r==1)deinterlace.stage=1;return r<0?-1:0;}
- if(deinterlace.stage==1){int r=a733_iommu_poll(&deinterlace.iommu);if(r!=1)return r;
-  deinterlace.stage=2;return 0;}
- if(deinterlace.stage==2){int r=launch();if(r<0)return -1;if(r==1)deinterlace.stage=3;return 0;}
- if(deinterlace.stage==3){uint32_t status;if(!load(A733_DEINTERLACE_BASE+0x18,&status))return -1;
-  if(!(status&1))return 0;
-  if(!deinterlace.armed||(status&0x100))return -1;
-  deinterlace.status=status;deinterlace.complete=1;
-  if(deinterlace.job<deinterlace.session.repeats&&!statistics())return -1;
-  if(a733_iommu_scan(&deinterlace.iommu,deadline())!=1)return -1;deinterlace.stage=4;return 0;}
- int r=a733_iommu_poll(&deinterlace.iommu);if(r!=1)return r;
- if(deinterlace.iommu.fault.scanned_masters!=0x200||!stable())return -1;
- uint8_t *copy=deinterlace.payload+(size_t)deinterlace.job*deinterlace.bytes;
- if(deinterlace.copied<deinterlace.bytes){size_t n=deinterlace.bytes-deinterlace.copied;if(n>32768)n=32768;
-  __asm__ volatile("dsb sy":::"memory");memcpy(copy+deinterlace.copied,deinterlace.output+deinterlace.copied,n);
-  __asm__ volatile("dsb sy":::"memory");if(!stable())return -1;deinterlace.copied+=n;
-  if(a733_iommu_scan(&deinterlace.iommu,deadline())!=1)return -1;return 0;}
- /* Recheck both immutable DMA inputs against the retained authenticated
-  * upload; neither source span may be CPU-written after publication. */
- if(!deinterlace_inputs_intact())return -1;
- if(deinterlace.job<deinterlace.session.repeats){
-  /* Generate the next plan from the statistics before touching any buffer,
-   * then retire and refill. Every refusal retains all resources. */
-  if(!stable()||!a733_deinterlace_next(&deinterlace.plan,&deinterlace.session)||
-     !deinterlace_refill()||!stable())return -1;
-  ++deinterlace.job;deinterlace.copied=0;deinterlace.complete=0;deinterlace.status=0;
-  deinterlace.armed=0;deinterlace.command_step=0;deinterlace.stage=2;return 0;
- }
- uint8_t hash[32];storage_digest_bytes(deinterlace.supplied.bytes,
-   a733_deinterlace_input_bytes(&deinterlace.session),hash);
- if(memcmp(hash,deinterlace.session.fixture,32)||!stable())return -1;
- storage_digest_bytes(deinterlace.payload,a733_deinterlace_jobs(&deinterlace.session)*deinterlace.bytes,deinterlace.digest);
- if(!stable())return -1;deinterlace.guards_ok=1;return 1;
+    int r;
+    while ((r = a733_iommu_poll(&deinterlace.iommu)) == 0)
+        if (!wait_us(deinterlace.iommu.wait_until)) return 0;
+    return r == 1;
 }
+
+static int scan(void)
+{
+    return a733_iommu_scan(&deinterlace.iommu, deadline()) == 1 && iommu_ready() &&
+        deinterlace.iommu.fault.scanned_masters == DI_MASTER;
+}
+
+static int capture(void)
+{
+    const uint64_t provider_interval_us = (1000000u + configTICK_RATE_HZ - 1u) / configTICK_RATE_HZ;
+    while (!deinterlace_input_ready(&deinterlace.supplied)) {
+        if (!live() || sunstone_deadline_wait_until(deadline()) == SUNSTONE_DEADLINE_ERROR) return 0;
+    }
+    /* The PMIC owner advances asynchronous reads on ticks. Only startup
+     * waits at that provider cadence. */
+    while (!atomic_load_explicit(&providers.shared.pmic_ready, memory_order_acquire))
+        if (!wait_us(sunstone_deadline_now_us() + provider_interval_us)) return 0;
+    int r;
+    while ((r = setup()) == 0)
+        if (!wait_us(sunstone_deadline_now_us() + provider_interval_us)) return 0;
+    if (r != 1 || !iommu_ready()) return 0;
+    for (;; ++deinterlace.job) {
+        const int more = deinterlace.job < deinterlace.session.repeats;
+        if (launch() != 1 || finish() != 1 || (more && !statistics()) || !scan() || !stable()) return 0;
+        uint8_t *copy = deinterlace.payload + (size_t)deinterlace.job * deinterlace.bytes;
+        memcpy(copy, deinterlace.output, deinterlace.bytes);
+        __asm__ volatile("dsb sy" ::: "memory");
+        if (!scan() || !stable() || !deinterlace_inputs_intact()) return 0;
+        if (!more) break;
+        if (!a733_deinterlace_next(&deinterlace.plan, &deinterlace.session) || !deinterlace_refill() || !stable())
+            return 0;
+        deinterlace.complete = 0;
+        deinterlace.status = 0;
+    }
+    uint8_t hash[32];
+    storage_digest_bytes(deinterlace.supplied.bytes, a733_deinterlace_input_bytes(&deinterlace.session), hash);
+    if (memcmp(hash, deinterlace.session.fixture, 32) || !stable()) return 0;
+    storage_digest_bytes(deinterlace.payload, a733_deinterlace_jobs(&deinterlace.session) * deinterlace.bytes, deinterlace.digest);
+    if (!stable()) return 0;
+    deinterlace.guards_ok = 1;
+    return 1;
+}
+
 void deinterlace_task(void *unused)
 {
-    (void)unused;for(;;){
-        if(!atomic_load_explicit(&deinterlace.result,memory_order_acquire)){
-            if(!live())atomic_store_explicit(&deinterlace.result,2,memory_order_release);
-            else if(atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)&&deinterlace_input_ready(&deinterlace.supplied)){
-                int r=step();if(r)atomic_store_explicit(&deinterlace.result,r==1?1:2,memory_order_release);
-            }
-        }vTaskDelay(1);
-    }
+    (void)unused;
+    const int copied = sunstone_deadline_register() && capture();
+    /* Keep live or uncertain DI/DMA state and mappings owned. Mask the SPI
+     * on failure so a late finish cannot restart or interrupt the session. */
+    if (!copied && atomic_exchange_explicit(&deinterlace.armed, 0, memory_order_acq_rel))
+        (void)gicv3_spi_mask(&spi);
+    atomic_store_explicit(&deinterlace.result, copied ? 1u : 2u, memory_order_release);
+    /* The USB result stays immutable while this retained application owns it. */
+    for (;;) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }

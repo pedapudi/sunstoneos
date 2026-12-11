@@ -5,8 +5,16 @@
 -    if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
 +    extern int deinterlace_session_prepare(const struct a733_smp_contract *);
 +    if(!deinterlace_session_prepare(&admission))a733_smp_stop(3,0x30b);
-+    /* Polled deinterlacing and USB0 must have no inherited enable, pending or active IRQ. */
++    /* DI301 and USB0 must have no inherited enable, pending or active IRQ. */
 +    if(((read32(0x03400108)|read32(0x03400208)|read32(0x03400308))&0x00100000)||
 +       ((read32(0x03400114)|read32(0x03400214)|read32(0x03400314))&0x70000000))
 +        a733_smp_stop(3,0x30b);
      if(a733_cpu_coherence_publish(A733_STORAGE_SESSION_ADDRESS,4096,admission.startup_deadline)!=1)
+@@ -99,4 +103,7 @@
+     write32(0x03400000,(ctlr&~7u)|0x30);wait_clear(0x03400000,1u<<31);
++    extern int a733_irq_table_route(uint64_t, uint64_t (*)(void));
++    const int routed = a733_irq_table_route(admission.startup_deadline, a733_smp_counter);
++    if (routed != 1) a733_smp_stop(3, routed == 2 ? 0x311 : 0x310);
+     write32(0x03400000,(ctlr&~7u)|0x33);wait_clear(0x03400000,1u<<31);
+     if((read32(0x03400000)&0x73)!=0x33)a733_smp_stop(2,3);
+     uint64_t mpidr;__asm__ volatile("mrs %0, mpidr_el1":"=r"(mpidr));
