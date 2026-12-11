@@ -8,7 +8,7 @@
 static const uint8_t serial_payload[] = {0x53, 0x75, 0x6e, 0x73, 0x74, 0x6f, 0x6e, 0x65};
 static const uint8_t keyboard[] = {1, 0, 0, 4, 0, 0, 0, 0, 0};
 static const uint8_t gamepad[] = {2, 1, 2, 0xfd};
-enum { CLOSE_US = 5000000, PAYLOAD = 128 };
+enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, PAYLOAD = 128 };
 /* One peer, two HID channels, one saved identity, and event room for SSP,
  * SDP and link events before the consumer starts. */
 SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 8, PAYLOAD);
@@ -64,10 +64,13 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
     const uint64_t started = now();
     if (!grant || !(grant->devices & SS_DEVICE_BLUETOOTH) || !grant->region_count ||
         grant->regions[0].bytes != sizeof(struct fixture_input) ||
-        grant->finish_by_us <= started + CLOSE_US)
+        grant->finish_by_us <= started + CLOSE_US + LINK_CLOSE_US)
         ss_fail(1);
     const struct fixture_input *input = grant->regions[0].base;
     const uint64_t deadline = grant->finish_by_us - CLOSE_US;
+    /* Leave the owner's one-second ACL retirement window before we stop
+     * accepting its terminal event. */
+    const uint64_t connect_by = deadline - LINK_CLOSE_US;
     uint32_t expected_serial = sizeof(serial_payload);
     if (input->profile != SS_CLASSIC_HID && input->profile != SS_CLASSIC_SPP)
         ss_fail(2);
@@ -92,8 +95,10 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             break;
         }
         if (!requested) {
+            const uint64_t at = now();
+            if (at >= connect_by) { result.status = 4; break; }
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
-                &peer, (enum ss_classic_profile)input->profile, NULL, 0, 0, deadline - now());
+                &peer, (enum ss_classic_profile)input->profile, NULL, 0, 0, connect_by - at);
             if (requested < 0) { result.status = 4; break; }
         }
         while (requested == 1) {
