@@ -696,25 +696,48 @@ def preserved_table_base(instructions, local_jumps, claim):
     load, register, (_, pages) = claim
     adds = set(pages.values())
     by_address = {insn.address: insn for insn in instructions}
-    pending = [(instructions[0].address, None)]
-    visited = set()
+    start = instructions[0].address
+    incoming = {start: {}}
+    pending = [start]
+
+    def full_register(insn, operand):
+        if operand.type != ARM64_OP_REG:
+            return None
+        name = insn.reg_name(operand.reg)
+        if name in ('fp', 'lr') or (name.startswith('x') and name[1:].isdigit()):
+            return register_name(insn, operand.reg)
+        return None
+
     while pending:
-        address, definition = pending.pop()
-        if (address, definition) in visited:
-            continue
-        visited.add((address, definition))
-        if address == load and definition != 'base':
+        address = pending.pop()
+        before = incoming[address]
+        if address == load and before.get(register) != 'base':
             return False
         insn = by_address[address]
+        written = {register_name(insn, reg) for reg in insn.regs_access()[1]}
+        after = {reg: definition for reg, definition in before.items() if reg not in written}
+        if CS_GRP_CALL in insn.groups:
+            operand = insn.operands[-1]
+            if operand.type == ARM64_OP_IMM and operand.imm in by_address:
+                return False
+            after = {reg: definition for reg, definition in after.items() if reg in PRESERVED_REGISTERS}
         if address in pages:
-            definition = pages[address]
-        elif address in adds and address == definition:
-            definition = 'base'
-        elif any(register_name(insn, reg) == register for reg in insn.regs_access()[1]):
-            definition = None
+            after[register] = pages[address]
+        elif address in adds and before.get(register) == address:
+            after[register] = 'base'
+        elif insn.mnemonic == 'mov' and len(insn.operands) == 2:
+            destination, source = (full_register(insn, operand) for operand in insn.operands)
+            if destination in written and source in before:
+                after[destination] = before[source]
         for target in local_jumps.get(address, successors(insn)):
-            if target in by_address:
-                pending.append((target, definition))
+            if target not in by_address:
+                continue
+            previous = incoming.get(target)
+            # Keep only register values established by every incoming path.
+            merged = after if previous is None else dict(previous.items() & after.items())
+            if previous != merged:
+                incoming[target] = merged
+                pending.append(target)
     return True
 
 

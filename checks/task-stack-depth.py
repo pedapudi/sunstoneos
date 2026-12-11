@@ -189,7 +189,7 @@ switch clobbered_switch, 0, 1
 .type \\name,%function
 \\name:
     stp x19, x30, [sp, #-32]!
-    str x27, [sp, #16]
+    stp x27, x28, [sp, #16]
 .if \\skip_base
     cbz x1, .Lhead\\@
 .endif
@@ -211,14 +211,29 @@ switch clobbered_switch, 0, 1
 .endif
     br x9
 .Lcase_before\\@:
-.if \\clobber_base
+.if \\clobber_base == 1
     mov x27, x0
+.elseif \\clobber_base == 4
+    mov x10, x27
+    mov x27, xzr
+    bl assembly_frame
+    mov x27, x10
+.elseif \\clobber_base
+    mov x28, x27
+    mov x27, xzr
+.if \\clobber_base == 3
+    cbz x0, .Lrestore_base\\@
+    mov w28, w0
+.Lrestore_base\\@:
+.endif
+    bl assembly_frame
+    mov x27, x28
 .endif
     mov x0, #1
     b .Lhead\\@
 .Lcase_after\\@:
 .Lwide_done\\@:
-    ldr x27, [sp, #16]
+    ldp x27, x28, [sp, #16]
     ldp x19, x30, [sp], #32
     ret
 .size \\name, .-\\name
@@ -237,6 +252,9 @@ wide_switch halfword_switch, 1, 0, 0
 wide_switch signed_switch, 0, 0, 0
 wide_switch bypassed_base, 0, 1, 0
 wide_switch clobbered_base, 0, 0, 1
+wide_switch restored_base, 1, 0, 2
+wide_switch partially_clobbered_base, 1, 0, 3
+wide_switch caller_saved_base, 1, 0, 4
 
 .macro narrow_switch name, copy_index
 .global \\name
@@ -503,6 +521,9 @@ def check(args):
     assert run('signed-switch', 'signed_switch')['bytes'] == 80
     run('bypassed-base', 'bypassed_base', error='unresolved br x9')
     run('clobbered-base', 'clobbered_base', error='unresolved br x9')
+    assert run('restored-base', 'restored_base')['bytes'] == 80
+    run('partially-clobbered-base', 'partially_clobbered_base', error='unresolved br x9')
+    run('caller-saved-base', 'caller_saved_base', error='unresolved br x9')
     assert run('copied-index', 'copied_index')['bytes'] == 64
     run('narrow-index', 'narrow_index', error='unresolved br x9')
     assert run('checked-taken-switch', 'checked_taken_switch')['bytes'] == 64
