@@ -346,6 +346,9 @@ int bt_security_start(struct bt_security *s,uint64_t generation)
     struct bt_conn *c=connection(s,generation);struct bt_acl_link *l=c?actual(s,c):NULL;
     if(!l||l->state!=BT_ACL_CONNECTED||!l->handle_valid)return -1;
     if(c->refusal)return 0;
+    /* This entry secures a selected service. Core 5.4 Vol 3 Part C 6.5.3.1
+     * calls this General Bonding, as does Zephyr's L2CAP channel security. */
+    atomic_set_bit(c->flags,BT_CONN_BR_GENERAL_BONDING);
     c->handle=l->handle;s->entered=1;int result=bt_ssp_start_security(c);s->entered=0;
     return result==0?1:result==-EBUSY?0:fault(s);
 }

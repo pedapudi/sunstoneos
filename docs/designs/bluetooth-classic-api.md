@@ -36,7 +36,8 @@ pairing and authentication statuses. The payload uses
 `ss_classic_pairing_trace` and contains no address, passkey or key material.
 
 The radio task advances HCI, ACL and L2CAP once before it advances the
-selected profile. Authentication and encrypted transport precede the
+selected profile. Fresh pairing during service setup uses General Bonding
+under Bluetooth Core 5.4 Vol. 3 Part C §6.5.3.1. Authentication and encryption precede the
 profile's service discovery. After HID service discovery, the application
 receives the descriptor and the owner opens the control channel followed by
 the interrupt channel. HID input events carry the report bytes, including

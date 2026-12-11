@@ -66,12 +66,13 @@ static void confirmation(struct fixture *f,struct bt_acl *a,struct bt_security *
     memcpy(complete+4,address,6);
     event(f,HCI_EV_CMD_COMPLETE,complete,sizeof(complete));astep(a);
     event(f,0x31,address,6);astep(a);
-    uint8_t capabilities[]={0,0,0,0,0,0,0x03,0,0x02};
+    /* Core 5.4 Vol 3 Part C 6.5.3.1: service setup uses General Bonding. */
+    uint8_t capabilities[]={0,0,0,0,0,0,0x03,0,0x04};
     memcpy(capabilities,address,6);
     security_command(f,a,s,0x042b,capabilities,sizeof(capabilities));
     complete[1]=0x2b;
     event(f,HCI_EV_CMD_COMPLETE,complete,sizeof(complete));astep(a);
-    capabilities[8]=0x04; /* The peer offers General Bonding. */
+    /* The peer also offers General Bonding. */
     event(f,0x32,capabilities,sizeof(capabilities));astep(a);
     uint8_t request[10]={0};
     memcpy(request,address,6);
@@ -84,7 +85,7 @@ static void confirmation(struct fixture *f,struct bt_acl *a,struct bt_security *
         .steps=SS_CLASSIC_PAIR_AUTH_REQUEST|SS_CLASSIC_PAIR_KEY_REQUEST|
             SS_CLASSIC_PAIR_KEY_NEGATIVE|SS_CLASSIC_PAIR_LOCAL_IO|SS_CLASSIC_PAIR_REMOTE_IO|
             SS_CLASSIC_PAIR_CONFIRM_REQUEST|SS_CLASSIC_PAIR_CONFIRM_REPLY,
-        .local_io=3,.local_auth=2,.remote_io=3,.remote_auth=4,
+        .local_io=3,.local_auth=4,.remote_io=3,.remote_auth=4,
     };
     assert(!memcmp(&s->trace,&trace,sizeof(trace)));
 }
