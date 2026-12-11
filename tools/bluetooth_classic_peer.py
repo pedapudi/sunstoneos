@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """Emulate a Classic HID device or RFCOMM serial peer through BlueZ."""
 import argparse
+from errno import EAGAIN, EALREADY, EINPROGRESS, EINTR
 import json
 from math import ceil
 from pathlib import Path
 import signal
 import socket
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -26,6 +28,10 @@ MANAGER = 'org.bluez.ProfileManager1'
 KEYBOARD = bytes.fromhex('a1010000040000000000')
 GAMEPAD = bytes.fromhex('a1020102fd')
 SERIAL = b'Sunstone'
+HID_CONTROL_PSM, HID_INTERRUPT_PSM = 0x11, 0x13
+HID_DEVICE_INITIATES = 0x80
+BT_SECURITY_MEDIUM = 2  # Linux include/net/bluetooth/bluetooth.h
+SOCKET_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
 # A keyboard with six key codes, then a game pad with one button and X/Y.
 REPORT_MAP = (
     '05010906a1018501050719e029e715002501750195088102950175088101'
@@ -161,6 +167,7 @@ class ClassicPeer(Peer):
         self.devices = {}
         self.selected_device = None
         self.identity_central = None
+        self.inbound_identified = False
 
     def stop(self):
         if self.identity_central is not None:
@@ -216,6 +223,7 @@ class ClassicPeer(Peer):
             if states != scope.prior.get(scope.device, (False, False, False)):
                 raise FixtureError('test-board-state-changed')
             self.keep_identified(central, receipt, clear_stale_test_bond, replace_fixture_bond)
+            self.inbound_identified = True
         finally:
             scope.bus.close()
             publish_input(self.args.record, (json.dumps(self.record, sort_keys=True) + '\n').encode())
@@ -255,16 +263,22 @@ class ClassicPeer(Peer):
     def added(self, path, interfaces):
         if DEVICE in interfaces:
             self.devices[path] = dict(interfaces[DEVICE])
+            if path == self.selected_device:
+                self.loop.quit()
 
     def removed(self, path, interfaces):
         if DEVICE in interfaces:
             self.devices.pop(path, None)
+            if path == self.selected_device:
+                self.loop.quit()
 
     def observe(self, interface, changed, invalidated, path):
         properties = self.devices.setdefault(path, {})
         properties.update(changed)
         for name in invalidated:
             properties.pop(name, None)
+        if path == self.selected_device:
+            self.loop.quit()
 
     def witness(self, event):
         counts = self.record.setdefault('pairing_callbacks', {})
@@ -428,15 +442,105 @@ class ClassicPeer(Peer):
             self.serial(channel)
         self.wait(lambda: all(profile.channel is None for profile in profiles), 'disconnect')
 
+    def hid_writable(self, channel, operation, stage):
+        result = []
+
+        def ready(unused, events):
+            try:
+                error = channel.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if error or events & SOCKET_END:
+                    raise FixtureError(stage + '-socket')
+                result.append(operation())
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            except (OSError, FixtureError) as error:
+                result.append(error)
+            self.loop.quit()
+            return GLib.SOURCE_REMOVE
+
+        watch = GLib.io_add_watch(channel.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_OUT | SOCKET_END, ready)
+        try:
+            deadline = min(self.deadline, time.monotonic() + identity.METHOD_SECONDS)
+            self.wait(lambda: bool(result), stage, deadline)
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        if isinstance(result[0], Exception):
+            raise result[0]
+        return result[0]
+
+    def open_hid_channel(self, local, remote, psm):
+        channel = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+        try:
+            channel.setblocking(False)
+            channel.setsockopt(socket.SOL_BLUETOOTH, socket.BT_SECURITY, bytes((BT_SECURITY_MEDIUM, 0)))
+            channel.bind((local, 0, 0, socket.BDADDR_BREDR))
+            error = channel.connect_ex((remote, psm, 0, socket.BDADDR_BREDR))
+            if error in (EINPROGRESS, EAGAIN, EALREADY, EINTR):
+                self.hid_writable(channel, lambda: None, 'hid-connect')
+            elif error:
+                raise FixtureError('hid-connect-socket')
+            address, port = channel.getpeername()[:2]
+            level, key_size = channel.getsockopt(socket.SOL_BLUETOOTH, socket.BT_SECURITY, 2)
+            if address.upper() != remote.upper() or port != psm or level < BT_SECURITY_MEDIUM or not key_size:
+                raise FixtureError('hid-channel-security')
+        except BaseException:
+            channel.close()
+            raise
+        self.record['channels'] += 1
+        return channel
+
+    def exchange_initiated_hid(self):
+        target = self.selected_device
+
+        def fresh_classic_bond(properties):
+            return (properties.get('Connected') and properties.get('Bonded') and
+                    not properties.get('Trusted', True) and properties.get('AddressType') == 'public')
+
+        self.wait(lambda: fresh_classic_bond(self.devices.get(target, {})), 'hid-board-bond')
+        self.claim(target, self.bluez, pairing=False)
+        properties = self.properties()
+        if not fresh_classic_bond(properties):
+            raise FixtureError('hid-board-bond-changed')
+        self.record['bonded'] = True
+        self.record['stage'] = 'hid-bonded'
+        local = str(self.call(self.adapter_properties.Get, ADAPTER, 'Address'))
+        remote = str(properties['Address'])
+        with self.open_hid_channel(local, remote, HID_CONTROL_PSM):
+            self.record['stage'] = 'hid-control'
+            with self.open_hid_channel(local, remote, HID_INTERRUPT_PSM) as interrupt:
+                self.record['stage'] = 'hid-interrupt'
+                for packet in (KEYBOARD, GAMEPAD):
+                    if self.hid_writable(interrupt, lambda: interrupt.send(packet), 'hid-report') != len(packet):
+                        raise FixtureError('short-report')
+                    self.record['reports'] += 1
+                self.wait(lambda: not self.devices.get(target, {}).get('Connected'), 'hid-disconnect')
+
     def run(self):
+        initiates = self.args.hid_device_initiates
+        if initiates and (not self.inbound_identified or self.selected_device is None):
+            raise FixtureError('hid-inbound-identity-required')
         self.setup()
         self.record['stage'] = 'register'
-        if self.args.profile == 'hid':
+        payload_profile = 1 if self.args.profile == 'hid' else 2
+        if initiates:
+            if self.selected_device in self.prior_bonds or self.devices.get(self.selected_device, {}).get('Connected'):
+                raise FixtureError('hid-board-state-changed')
+            service = uuid.uuid4()
+            # BlueZ publishes the SDP record without a listener when neither
+            # PSM nor Channel is specified. The HID protocol still uses both
+            # assigned PSMs, opened outbound by the fixture after bonding.
+            self.register('hid_service', service, ServiceRecord=service_record(service, 'hid'))
+            self.register_marker()
+            if str(service) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
+                raise FixtureError('hid-sdp-not-registered')
+            payload_profile |= HID_DEVICE_INITIATES
+        elif self.args.profile == 'hid':
             service = uuid.uuid4()
             profiles = (
-                self.register('control', service, PSM=dbus.UInt16(0x11),
+                self.register('control', service, PSM=dbus.UInt16(HID_CONTROL_PSM),
                               ServiceRecord=service_record(service, 'hid')),
-                self.register('interrupt', uuid.uuid4(), PSM=dbus.UInt16(0x13)),
+                self.register('interrupt', uuid.uuid4(), PSM=dbus.UInt16(HID_INTERRUPT_PSM)),
             )
             self.register_marker()
         else:
@@ -445,10 +549,13 @@ class ClassicPeer(Peer):
         self.require_marker()
         self.enable('Pairable')
         self.enable('Discoverable')
-        payload = self.fixture_uuid.bytes[::-1] + bytes([1 if self.args.profile == 'hid' else 2, 8])
+        payload = self.fixture_uuid.bytes[::-1] + bytes([payload_profile, 8])
         publish_input(self.args.input, payload)
         self.record['stage'] = 'exchange'
-        self.exchange(profiles)
+        if initiates:
+            self.exchange_initiated_hid()
+        else:
+            self.exchange(profiles)
         self.record['stage'] = 'complete'
 
     def close(self):
@@ -480,6 +587,8 @@ def main():
     parser.add_argument('--seconds', type=int, default=1800)
     parser.add_argument('--serial-stream-bytes', type=int, default=0,
                         help='Send this many patterned bytes after the serial trigger.')
+    parser.add_argument('--hid-device-initiates', action='store_true',
+                        help='open authenticated HID channels to the verified board')
     identity_input = parser.add_mutually_exclusive_group()
     identity_input.add_argument('--identify-input', type=Path,
                                 help='publish a board peripheral input and bind the Classic peer to its LE identity')
@@ -493,6 +602,8 @@ def main():
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
+    if args.hid_device_initiates and (args.profile != 'hid' or not args.identify_central_input):
+        parser.error('--hid-device-initiates requires --profile hid and --identify-central-input')
     if args.clear_stale_test_bond and not (args.identify_input or args.identify_central_input):
         parser.error('--clear-stale-test-bond requires an identity input')
     if args.replace_identified_fixture_bond and not args.identify_central_input:

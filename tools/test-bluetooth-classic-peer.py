@@ -2,16 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise Classic service authorization on an isolated D-Bus session."""
 
+from errno import EINPROGRESS
+import socket
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
+from xml.etree import ElementTree
 
 import dbus
 import dbus.mainloop.glib
 import dbus.service
 
-from bluetooth_classic_peer import ClassicPeer, FixtureError, MANAGER, PairingAgent, Rejected
+from bluetooth_classic_peer import (
+    BT_SECURITY_MEDIUM, GAMEPAD, HID_CONTROL_PSM, HID_INTERRUPT_PSM, KEYBOARD,
+    ClassicPeer, FixtureError, GLib, MANAGER, PairingAgent, Rejected,
+)
 from bluetooth_hid_peer import AGENT, AGENT_PATH
 import bluetooth_central as identity
 import bluetooth_peer as inbound_identity
@@ -258,9 +264,146 @@ def exercise_inbound_identity():
         other_bus.close()
 
 
+def exercise_initiated_hid(secure):
+    selected = '/org/bluez/controller/fixture_peer'
+    other = '/org/bluez/controller/other_peer'
+    args = SimpleNamespace(seconds=5, input='unused', profile='hid', hid_device_initiates=True)
+    record = {'reports': 0, 'channels': 0}
+    peer = ClassicPeer(args, record)
+    peer.bluez = 'test-daemon'
+    peer.selected_device = selected
+    peer.adapter_properties = SimpleNamespace(Get=lambda interface, name: (
+        list(services) if name == 'UUIDs' else 'fixture-source'))
+    peer.call = lambda method, *arguments: method(*arguments)
+    peer.properties = lambda: peer.devices[selected]
+    pairs, services, endpoints = [], {}, []
+    available = [socket.socketpair(type=socket.SOCK_SEQPACKET) for _ in range(2)]
+
+    def register(name, service, **options):
+        assert name in ('hid_service', 'inquiry_marker')
+        assert options.keys() == {'ServiceRecord'}
+        services[str(service)] = ElementTree.fromstring(options['ServiceRecord'])
+
+    def disconnected():
+        assert all(channel.fileno() >= 0 for channel in endpoints)
+        peer.observe(identity.DEVICE, {'Connected': False}, [], selected)
+        return GLib.SOURCE_REMOVE
+
+    class Channel:
+        def __init__(self):
+            self.channel, witness = available[len(pairs)]
+            endpoints.append(self.channel)
+            pairs.append(witness)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *unused):
+            self.close()
+
+        def close(self):
+            self.channel.close()
+
+        def fileno(self):
+            return self.channel.fileno()
+
+        def setblocking(self, value):
+            assert value is False
+            self.channel.setblocking(value)
+
+        def setsockopt(self, level, name, value):
+            assert (level, name, value) == (socket.SOL_BLUETOOTH, socket.BT_SECURITY,
+                                            bytes((BT_SECURITY_MEDIUM, 0)))
+
+        def bind(self, addr):
+            assert addr == ('fixture-source', 0, 0, socket.BDADDR_BREDR)
+
+        def connect_ex(self, endpoint):
+            assert endpoint == ('selected-board', (HID_CONTROL_PSM, HID_INTERRUPT_PSM)[len(endpoints) - 1],
+                                0, socket.BDADDR_BREDR)
+            assert peer.devices[selected]['Bonded']
+            self.endpoint = endpoint
+            return EINPROGRESS
+
+        def getsockopt(self, level, name, length=None):
+            if (level, name) == (socket.SOL_SOCKET, socket.SO_ERROR):
+                return 0
+            assert (level, name, length) == (socket.SOL_BLUETOOTH, socket.BT_SECURITY, 2)
+            return bytes((BT_SECURITY_MEDIUM, 16 if secure or self.endpoint[1] == HID_CONTROL_PSM else 0))
+
+        def getpeername(self):
+            return self.endpoint
+
+        def send(self, data):
+            assert self.endpoint[1] == HID_INTERRUPT_PSM
+            if data == GAMEPAD:
+                GLib.idle_add(disconnected)
+            return self.channel.send(data)
+
+    def create(family, kind, protocol):
+        assert (family, kind, protocol) == (socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+        return Channel()
+
+    def pair_other():
+        peer.observe(identity.DEVICE, {'Connected': True, 'Bonded': True}, [], other)
+        assert not pairs
+        props = dict(Connected=True, Bonded=False, AddressType='public', Trusted=False, Address='selected-board')
+        peer.observe(identity.DEVICE, props, [], selected)
+        GLib.idle_add(pair_selected)
+        return GLib.SOURCE_REMOVE
+
+    def pair_selected():
+        assert not pairs
+        peer.observe(identity.DEVICE, {'Bonded': True}, [], selected)
+        return GLib.SOURCE_REMOVE
+
+    def publish(path, data):
+        assert path == args.input and data == peer.fixture_uuid.bytes[::-1] + b'\x81\x08'
+        assert len(services) == 2
+        marker = services[str(peer.fixture_uuid)]
+        assert marker.find("attribute[@id='0x0004']") is None
+        record = next(value for key, value in services.items() if key != str(peer.fixture_uuid))
+        assert record.find("attribute[@id='0x0001']/sequence/uuid[@value='0x1124']") is not None
+        assert record.find("attribute[@id='0x0004']//uint16[@value='0x0011']") is not None
+        assert record.find("attribute[@id='0x000d']//uint16[@value='0x0013']") is not None
+        assert record.find("attribute[@id='0x0206']//text[@encoding='hex']") is not None
+        GLib.idle_add(pair_other)
+
+    try:
+        with (patch.object(peer, 'setup'), patch.object(peer, 'register', side_effect=register),
+              patch.object(peer, 'enable'), patch('bluetooth_classic_peer.publish_input', side_effect=publish),
+              patch('bluetooth_classic_peer.socket', SimpleNamespace(**{**vars(socket), 'socket': create}))):
+            try:
+                peer.run()
+            except FixtureError as error:
+                assert str(error) == 'hid-inbound-identity-required'
+            else:
+                raise AssertionError('HID initiation admitted without inbound identity')
+            peer.inbound_identified = True
+            try:
+                peer.run()
+            except FixtureError as error:
+                assert not secure and str(error) == 'hid-channel-security'
+            else:
+                assert secure and record['stage'] == 'complete'
+        assert record['bonded'] and peer.created_bond == selected
+        assert record['reports'] == (2 if secure else 0) and len(pairs) == 2
+        assert all(channel.fileno() == -1 for channel in endpoints)
+        assert pairs[0].recv(64) == b''
+        if secure:
+            assert pairs[1].recv(64) == KEYBOARD and pairs[1].recv(64) == GAMEPAD
+        assert pairs[1].recv(64) == b''
+    finally:
+        for channel, witness in available:
+            channel.close()
+            witness.close()
+
+
 if __name__ == '__main__':
     exercise()
     exercise_identity()
     exercise_bearer_selection()
     exercise_inbound_identity()
-    print('Classic service authorization and LE identity check passed')
+    exercise_initiated_hid(secure=True)
+    exercise_initiated_hid(secure=False)
+    print('Classic service authorization, LE identity and outbound HID checks passed')
