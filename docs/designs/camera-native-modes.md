@@ -25,7 +25,7 @@ and USB wire layouts carry no additional fields: the image identity
 authenticates the profile, and each USB response carries the total payload
 length. Preserved VGA images form an explicit legacy profile.
 
-## Guarded planes and one owned output copy
+## Guarded planes and retained output
 
 For width W and height H, payload P = W * H, page-rounded payload
 Q = ceil(P / 4096) * 4096, and slot S = Q + 4096. Each slot holds P image bytes,
@@ -33,29 +33,29 @@ page-rounding padding, and one 4096-byte guard. Copy and USB lengths use P,
 never Q or S, which handles sizes whose payload is not a multiple of a page.
 
 The source allocation contains the IOMMU tables, 8192 parameter bytes, and two
-guarded slots for still capture or four for the two-slot stream. The parameter
-allocation keeps its parameter page and 4096-byte guard. A separate CPU-owned
-allocation holds 2 * P output bytes, rounded to complete pages by the
-allocator. The arena contains a 16 KiB root and a 4 KiB leaf for each distinct 4 MiB
-window covered by the parameters and source slots.
+guarded slots for still capture or six for the three-slot stream. The parameter
+allocation includes its 4096-byte guard. Still capture uses a separate CPU-owned
+allocation, rounded to complete pages, for 2 × P output bytes. Stream output
+stays in the retired slot. The arena contains a 16 KiB root and a 4 KiB leaf
+for each 4 MiB window covered by the parameters and source slots.
 
 | Size | Plane payload | Slot including padding and guard | Still total | Stream total |
 | --- | ---: | ---: | ---: | ---: |
-| 160 by 120 | 19,200 | 24,576 | 118,784 | 167,936 |
-| 176 by 144 | 25,344 | 32,768 | 147,456 | 212,992 |
-| 320 by 240 | 76,800 | 81,920 | 348,160 | 512,000 |
-| 640 by 480 | 307,200 | 311,296 | 1,265,664 | 1,888,256 |
-| 720 by 480 | 345,600 | 352,256 | 1,425,408 | 2,129,920 |
-| 720 by 576 | 414,720 | 421,888 | 1,703,936 | 2,547,712 |
-| 1024 by 768 | 786,432 | 790,528 | 3,182,592 | 4,763,648 |
-| 1280 by 720 | 921,600 | 925,696 | 3,723,264 | 5,574,656 |
-| 1920 by 1080 | 2,073,600 | 2,080,768 | 8,339,456 | 12,505,088 |
-| 2592 by 1944 | 5,038,848 | 5,046,272 | 20,209,664 | 30,310,400 |
+| 160 by 120 | 19,200 | 24,576 | 118,784 | 176,128 |
+| 176 by 144 | 25,344 | 32,768 | 147,456 | 225,280 |
+| 320 by 240 | 76,800 | 81,920 | 348,160 | 520,192 |
+| 640 by 480 | 307,200 | 311,296 | 1,265,664 | 1,896,448 |
+| 720 by 480 | 345,600 | 352,256 | 1,425,408 | 2,142,208 |
+| 720 by 576 | 414,720 | 421,888 | 1,703,936 | 2,560,000 |
+| 1024 by 768 | 786,432 | 790,528 | 3,182,592 | 4,775,936 |
+| 1280 by 720 | 921,600 | 925,696 | 3,723,264 | 5,586,944 |
+| 1920 by 1080 | 2,073,600 | 2,080,768 | 8,339,456 | 12,521,472 |
+| 2592 by 1944 | 5,038,848 | 5,046,272 | 20,209,664 | 30,334,976 |
 
-Totals include tables, parameters, source slots, and page-rounded output. A
-compact pool may lose up to 12288 bytes more to the source allocation's 16 KiB
-alignment; the maximum profile starts at an aligned fixed address and loses
-none.
+Totals include tables, parameters and source slots. Still totals also include
+the page-rounded output allocation. The source allocation's 16 KiB alignment
+can consume up to 12,288 bytes in the compact pool. The maximum profile's
+fixed pool address is already aligned.
 
 Images whose operation fits use the 2 MiB compact pool. Larger images use a
 camera-only 32 MiB write-back pool at the half-open physical and identity CPU
@@ -68,26 +68,25 @@ The largest stream has this layout:
 
 | Object | Physical and CPU range | Bytes |
 | --- | --- | ---: |
-| Directory and five leaf tables | `0x48000000..0x48009000` | 36,864 |
-| Parameters and guard | `0x48009000..0x4800b000` | 8,192 |
-| Y slot 0 | `0x4800b000..0x484db000` | 5,046,272 |
-| Y slot 1 | `0x484db000..0x489ab000` | 5,046,272 |
-| UV slot 0 | `0x489ab000..0x48e7b000` | 5,046,272 |
-| UV slot 1 | `0x48e7b000..0x4934b000` | 5,046,272 |
-| Owned output copy | `0x4934b000..0x49ce8000` | 10,080,256 |
-| Unallocated remainder | `0x49ce8000..0x4a000000` | 3,244,032 |
+| Directory and eight leaf tables | `0x48000000..0x4800c000` | 49,152 |
+| Parameters and guard | `0x4800c000..0x4800e000` | 8,192 |
+| Y slot 0 | `0x4800e000..0x484de000` | 5,046,272 |
+| Y slot 1 | `0x484de000..0x489ae000` | 5,046,272 |
+| Y slot 2 | `0x489ae000..0x48e7e000` | 5,046,272 |
+| UV slot 0 | `0x48e7e000..0x4934e000` | 5,046,272 |
+| UV slot 1 | `0x4934e000..0x4981e000` | 5,046,272 |
+| UV slot 2 | `0x4981e000..0x49cee000` | 5,046,272 |
+| Unallocated remainder | `0x49cee000..0x4a000000` | 3,219,456 |
 
-The source allocation is 20,230,144 bytes. The output contains 10,077,696 image
-bytes and 2560 bytes of allocator padding. Each source slot has 3328 padding
-bytes followed by the 4096-byte guard. Guard and prefetch evidence is a
-separate admission requirement; padding does not establish it.
+The source allocation is 30,334,976 bytes. The exported frame contains
+10,077,696 image bytes. Each source plane slot has 3328 padding bytes followed
+by the 4096-byte guard. The device's access beyond the image payload remains
+a physical qualification condition.
 
 Device addresses start at `0x10000000` for parameters. Y starts at
-`0x10002000`; UV starts after both Y slots. The final mapped byte is below
-`0x11342000`, so five 4 MiB windows suffice. All camera IOVAs stay below 4 GiB;
-all backing stays below 2 GiB and within the 34-bit physical bound. The
-parameter span is read-only to the device, and the plane spans are write-only.
-Tables and the output copy have no camera IOVA. CPU aliases resolve to the
+`0x10002000` and UV follows all three Y slots. The final mapped byte is below
+`0x11ce2000`, within eight 4 MiB windows. The parameter span is read-only to
+the device and the plane spans are write-only. CPU aliases resolve to the
 allocated physical spans with write-back attributes.
 
 ## IOMMU capacity
@@ -142,67 +141,39 @@ physical startup time follows from the memory estimate.
 
 ## Bounded delivery and retained stop
 
-Still capture copies each payload into its owned output allocation. Finite
-streaming keeps one delivered slot HELD while copying at most 4096 bytes per
-owner step, with capture polling before each copy. The maximum frame needs 2462
-copy steps. DMA may drop frames into its active slot while the held slot stays
-protected. Giving a slot back requires the slot lease; size selection creates
-no post-stop reuse authority.
+Still capture copies each payload into an owned output allocation. Finite
+streaming requests sensor stop while exporting one completed slot that no DMA
+address register can name. Resources and mappings stay allocated through
+stop and fault.
 
-USB reads only the completed immutable output copy. The maximum frame needs
-2461 requests of at most 4096 bytes, the last short when necessary. The host
-bounds pending status requests separately from the geometry-derived payload
-request count, under the absolute deadline, persists every byte and reports the
-selected dimensions. Response framing uses the version's 72- or 80-byte header,
-including short transfers.
+USB reads the completed immutable frame. The largest frame takes 2,461
+requests of at most 4,096 bytes, ending with a 1,536-byte response payload.
+The host derives the payload request count from the validated geometry and
+bounds all transfers by one absolute deadline. Responses include the wire
+version's 72- or 80-byte header.
 
-Successful finite copying requests sensor stop and reports retained status
-because packet drain is unavailable. Pre-admission refusal has no device effect.
-Uncertain sensor, DMA, IOMMU, cache, cancellation, or deadline failure retains
-the applicable allocations and leases, and the whole-board power-removal
-condition governs recovery.
+The packet-drain provider refuses after the sensor stop attempt. The stream
+reports retained status and forbids reuse before whole-board power removal.
 
 Receiver settle and deskew are explicit per-port admission inputs. A larger mode
 has its source-derived lane rate and needs matching physical timing evidence,
 which neither the cached reference nor modeled images provide.
 
-## Cost
+## Work and validation
 
-VGA keeps its arena, copies, register sequence, and payload length. The largest
-table scan and publication grows from 8192 to 9216 words (12.5 percent) for the
-fifth window. Large-pool preparation needs sixteen address translations and adds
-sixteen descriptors per CPU translation regime, in existing table pages. A
-session makes two allocations and none per frame. Native streaming makes one
-copy into output with bounded 4096-byte work per owner step; USB keeps its
-response copy and service loop. Admission fills the guarded source area, at
-most 20,185,088 bytes. Cache maintenance covers the admitted source spans and
-the delivered payloads. Physical cache-operation duration and the resulting DMA
-status gap are qualification conditions; an exceeded interval faults.
+A still session makes two allocations and copies the completed image. The
+stream allocates its source once and USB copies requested bytes from the
+retired slot. Admission fills the guarded source area. At completion the
+consumer invalidates only the delivered payloads. The largest stream scans
+12,288 words in its IOMMU table arena. Physical cache-operation time and the
+maximum interval between DMA status samples need board measurement.
 
-## Checks and qualified figures
-
-Compiled native still and stream paths run every size with the actual mode
-derivation, plane and slot layout, table builder and provider callbacks. They
-check complete output lengths and first and last payload bytes, including page
-tails, guard exclusion, a held slot, and refusal after an overdue DMA interval.
-The IOMMU fixture covers twelve spans in twelve windows, a span crossing a
-window boundary, high physical addresses, aliases and corrupted leaf entries.
-A short arena leaves the output unchanged. The CPU memory fixture compares every EL1 and EL3
-entry, permissions and exact pool preparation, and refuses a missing session
-admission or wrong endpoints. The default VGA, maximum still and maximum stream
-ELFs run profile, image and session admission, DDR-range binding, loader
-segment selection, USB output and full host capture, including wrong geometry,
-truncated output, a short final packet, and a wrong header version.
-
-| Figure | Value | Record |
-| --- | --- | --- |
-| Largest stream source allocation; output allocation | 20,230,144 B; 10,080,256 B | [camera-native-modes.jsonl](../evidence/camera-native-modes.jsonl) `camera-native-modes-software` |
-| Largest table scan | 9,216 words | same |
-| Maximum-frame copy steps; USB requests | 2,462; 2,461 | same |
-
-[Native evidence](../camera-native.md#all-native-sizes-use-bounded-memory-and-complete-output)
-and [application evidence](../camera-application.md#image-bound-sizes-and-full-frame-usb-capture)
-describe layout, execution and complete still and stream payloads.
+The [layout check](../../checks/a733-camera-native.py) verifies the mode and
+IOMMU layout for all ten sizes. The [composition model](../../checks/a733-camera-stream.py)
+checks frame ownership and loss accounting. The [application check](../../checks/camera-application.py)
+covers the stream's interrupt handoff, stop retention and USB response bytes.
+Historical layout and host packaging records are in
+[camera-native-modes.jsonl](../evidence/camera-native-modes.jsonl).
 
 ## Shared scope and limitations
 

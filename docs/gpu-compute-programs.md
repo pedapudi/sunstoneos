@@ -107,8 +107,8 @@ Configure the pinned source with the following Meson options, then build only
 -Dshader-cache=disabled -Dglvnd=disabled --wrap-mode=nodownload
 ```
 
-This builds `mesa_clc`, compiles the published OpenCL kernels to SPIR-V, and runs
-`pco_clc` with the upstream `PCO_DEBUG=no_pred_cf` setting. Kernels ending in
+The hashes below come from a build that compiled the published OpenCL kernels
+to SPIR-V with `mesa_clc` and ran `pco_clc` with `PCO_DEBUG=no_pred_cf`. Kernels ending in
 `_common` use Mesa's common instruction profile. No unsupported device option or
 substitute shader was supplied. The resulting USC code has these identities:
 
@@ -116,6 +116,13 @@ substitute shader was supplied. The resulting USC code has these identities:
 | --- | --- |
 | Store | `e714ee57e8df229297c96d8a25cbdff5059c945e9414302b913c76ad22ad5992` |
 | Load | `ac7e9fd6a11d9acf7bfeae7ef3fc3faa3e6109431b56be6e2130bcc9e4878eed` |
+
+The offline application compiler now follows Mesa's default. PCO predicates
+eligible single-block conditional bodies and keeps control-flow instructions
+for nesting and operations without suitable execution predicates.
+`compile.py compile --no-predicated-cf` reproduces captures compiled with the
+old setting. The manifest records the selected mode. See pinned Mesa
+`src/imagination/pco/pco_cf.c:55–114`.
 
 The focused check consumes the existing compiler output; it never rebuilds the
 compiler automatically:

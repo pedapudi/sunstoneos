@@ -20,6 +20,14 @@ IMAGES = {
     'ret-vdec': {'configure': [
         '-DSUNSTONE_APPLICATION=vdec-check',
     ], 'target': 'sunstone-a733-os-vdec-check', 'elf': 'sunstone-a733-os-vdec-check.elf'},
+    'standalone-jpeg': {'configure': ['-DSUNSTONE_JPEG_FIXTURE=ON'],
+                       'target': 'sunstone-a733-jpeg', 'elf': 'sunstone-a733-jpeg.elf'},
+    'standalone-h264': {'project': 'apps/h264', 'board_project': True, 'configure': [],
+                       'target': 'sunstone-a733-h264', 'elf': 'sunstone-a733-h264.elf'},
+    'standalone-hevc': {'project': 'apps/hevc', 'board_project': True, 'configure': [
+        '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
+        '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
+    ], 'target': 'sunstone-a733-hevc', 'elf': 'sunstone-a733-hevc.elf'},
     # the returning video encoder check image (apps/venc-check, docs/designs/video-encode.md)
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',

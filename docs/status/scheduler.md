@@ -4,7 +4,20 @@
 
 The partitioned fork is the kernel of every SMP image. The design is [the scheduler design](../designs/scheduler-partitioned.md); the priority map and tick are in [the scheduler timekeeping design](../designs/scheduler-realtime.md); hardware values that the interrupt and mask paths assert (GIC priority views, routes, CPU identity) are in [the A733 hardware facts](../hardware/a733-facts.md). The lock status is in [FIFO kernel locks](scheduler-locks.md), the timing budgets in [latency](latency.md) and the topology queries in [CPU topology](cpu-topology.md).
 
-The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µs, control bodies at 3.125 to 20.375 µs and task-lock wait at up to 9.792 µs. Its instrumented CPU0 tick reaches 165.917 µs and busy task wake reaches 210.417 µs. The tick and wake path remain open. [The measurement record](../evidence/scheduler-latency-measurement.jsonl), entry `1794497365941804086-44d410dc`, defines the PMU windows and observer costs; these figures do not qualify the production task-wake percentile.
+The real-time wake bar measures each secondary core separately under memory
+load. In the partitioned diagnostic with `top` on CPU0, local timers cut
+CPU5's three-run maximum from 67.458 to 36.500 µs. Both images used L3
+partition `0x1e` and skipped IRQ FP saves. The experimental CPU0-only
+partition `0xe1` gave 41.833 µs with local timers. Shipped images leave L3
+unpartitioned. [Scheduler board records](../evidence/scheduler.jsonl)
+
+With unpartitioned L3 and IRQ FP saving, all seven cores met the +1 µs
+bar in three interleaved pairs with `top` on CPU0 and streams on CPUs 4–7.
+Each secondary's mean fell by 0.361–1.783 µs. CPU5's maximum fell from
+41.625 to 37.667 µs. The largest increases were 0.583 µs on CPU1 and
+0.125 µs on CPU3. CPU0 is outside the bar. Its maximum increased from
+93.875 to 101.333 µs while its mean fell from 29.240 to 28.141 µs.
+[Control and candidate evidence](../evidence/scheduler.jsonl)
 
 **Software evidence:** host, emulator, source.
 
@@ -15,7 +28,7 @@ The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µ
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
 | Owner scheduler: per-core queues, remote wake, notifications, migration, descriptors | qualified on the board | Exact recognition in all soaks; no stop in 16 soaks after the exit fix | `scheduler-owner-exit-guard-validation`; [design](../designs/scheduler-partitioned.md) |
-| Control path above the API mask | qualified on the board | Wake latency maximum 3.6 µs, jitter maximum 3.4 µs at 10 kHz | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` |
+| Control path above the API mask | Board-tested with Mimus. Streaming jitter remains open. | Wake latency maximum 3.6 µs and jitter maximum 3.4 µs at 10 kHz without the four streaming workers | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` |
 | Task path (woken task) wake latency | qualified on the board; target not met | Maximum 23.5 to 31.5 µs, p99.99 19.7 to 24.5 µs | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` |
 | Model cost of the interrupts | qualified on the board | 0.02 to 0.06 percent of recognition time per kHz | `scheduler-robot-target-results` |
 | Owner exit work under the API mask, exit guard | qualified on the board | 3.6 µs control maximum; QEMU storm case 18 of 18 passes | `scheduler-owner-exit-guard-validation`, `scheduler-partitioned-storm-qemu` |
@@ -113,7 +126,7 @@ Queues, event groups and stream buffers lock their own hashed slot instead of th
 Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`. Earlier prose evidence is in [the historical log](../history/status-scheduler-20261101.md).
 
 <!-- evidence-table:begin -->
-223 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+230 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -340,4 +353,11 @@ Board results are records in `docs/evidence/scheduler.jsonl` (runs and their sum
 | `1796954507004879980-2f791207` | 2026-12-11 | 3-1 | `e6f58415001c` | returned | passed | run_total 25.627 s, cpu0_busy_max 40.4167 µs, cpu1_busy_max 11.6667 µs, cpu2_busy_max 13.0417 µs, cpu3_busy_max 12.5 µs, cpu4_busy_max 36.7083 µs, cpu5_busy_max 41.8333 µs, cpu6_busy_max 21.7083 µs, cpu7_busy_max 18.7917 µs, cpu5_selected_tick_remote_notifications 0 notifications, cpu0_completed_passes 13 passes, cpu0_mean_pass_wall 619.676 µs |
 | `1796954539244447370-843b0683` | 2026-12-11 | 3-1 | `8ce4a5ea6777` | returned | passed | run_total 25.912 s, cpu0_busy_max 60.7917 µs, cpu1_busy_max 14.8333 µs, cpu2_busy_max 12.3333 µs, cpu3_busy_max 14.125 µs, cpu4_busy_max 37.9167 µs, cpu5_busy_max 64.2917 µs, cpu6_busy_max 23.0417 µs, cpu7_busy_max 22.1667 µs, cpu5_selected_tick_remote_notifications 1 notifications, cpu0_completed_passes 13 passes, cpu0_mean_pass_wall 638.753 µs |
 | `1796954571611665181-dd34caea` | 2026-12-11 | 3-1 | `8ec1fcfd0927` | returned | passed | run_total 24.78 s, cpu0_busy_max 45.75 µs, cpu1_busy_max 11.7917 µs, cpu2_busy_max 12.0833 µs, cpu3_busy_max 12.0417 µs, cpu4_busy_max 36.5833 µs, cpu5_busy_max 36.25 µs, cpu6_busy_max 21.4583 µs, cpu7_busy_max 18.875 µs, cpu5_selected_tick_remote_notifications 0 notifications, cpu0_completed_passes 13 passes, cpu0_mean_pass_wall 624.779 µs |
+| `1796968195862565056-633a2e98` | 2026-12-11 | 3-1 | `3c29f2effb29` | returned | passed | run_total 26.071 s, cpu0_busy_mean 28.9076 us, cpu0_busy_max 84.5833 us, cpu1_busy_mean 9.94531 us, cpu1_busy_max 14.4167 us, cpu2_busy_mean 9.83529 us, cpu2_busy_max 13.1667 us, cpu3_busy_mean 10.041 us, cpu3_busy_max 15.4583 us, cpu4_busy_mean 32.0433 us, cpu4_busy_max 40.9167 us, cpu5_busy_mean 31.9131 us, cpu5_busy_max 38.7083 us, cpu6_busy_mean 16.3968 us, cpu6_busy_max 21.5 us, cpu7_busy_mean 16.7956 us, cpu7_busy_max 21.75 us, top_scans 13, top_pass_mean 1427.94 us |
+| `1796968501082843576-0a620f0d` | 2026-12-11 | 3-1 | `3c29f2effb29` | returned | passed | run_total 25.314 s, top_scans 13, top_pass_mean 1415.91 us, cpu0_busy_mean 29.1602 us, cpu0_busy_max 92 us, cpu1_busy_mean 9.77572 us, cpu1_busy_max 12.6667 us, cpu2_busy_mean 9.80501 us, cpu2_busy_max 15.5417 us, cpu3_busy_mean 9.7679 us, cpu3_busy_max 12.875 us, cpu4_busy_mean 32.0622 us, cpu4_busy_max 40.7917 us, cpu5_busy_mean 31.9089 us, cpu5_busy_max 38.4167 us, cpu6_busy_mean 16.3343 us, cpu6_busy_max 21.0417 us, cpu7_busy_mean 17.0335 us, cpu7_busy_max 21.5 us |
+| `1796968639615087581-6a23c878` | 2026-12-11 | 3-1 | `0316de16b145` | returned | passed | run_total 25.752 s, top_scans 13, top_pass_mean 1429.26 us, cpu0_busy_mean 27.5684 us, cpu0_busy_max 78.4167 us, cpu1_busy_mean 9.27474 us, cpu1_busy_max 12.9583 us, cpu2_busy_mean 9.2002 us, cpu2_busy_max 12.1667 us, cpu3_busy_mean 9.28776 us, cpu3_busy_max 12.125 us, cpu4_busy_mean 30.4297 us, cpu4_busy_max 37.2917 us, cpu5_busy_mean 29.3669 us, cpu5_busy_max 36.9583 us, cpu6_busy_mean 15.6859 us, cpu6_busy_max 20.25 us, cpu7_busy_mean 16.0986 us, cpu7_busy_max 19.1667 us |
+| `1796968716703122209-3d7fb0a4` | 2026-12-11 | 3-1 | `3c29f2effb29` | returned | passed | run_total 25.524 s, top_scans 13, top_pass_mean 1397.91 us, cpu0_busy_mean 29.6175 us, cpu0_busy_max 93.875 us, cpu1_busy_mean 9.93457 us, cpu1_busy_max 13.75 us, cpu2_busy_mean 9.83724 us, cpu2_busy_max 13.2083 us, cpu3_busy_mean 9.87598 us, cpu3_busy_max 13.6667 us, cpu4_busy_mean 31.8053 us, cpu4_busy_max 39.875 us, cpu5_busy_mean 32.125 us, cpu5_busy_max 41.625 us, cpu6_busy_mean 16.5833 us, cpu6_busy_max 20.625 us, cpu7_busy_mean 16.9271 us, cpu7_busy_max 21.4583 us |
+| `1796968826552615034-c359c192` | 2026-12-11 | 3-1 | `0316de16b145` | returned | passed | run_total 26.364 s, top_scans 13, top_pass_mean 1452.54 us, cpu0_busy_mean 28.4736 us, cpu0_busy_max 86.375 us, cpu1_busy_mean 9.58724 us, cpu1_busy_max 13.875 us, cpu2_busy_mean 9.69987 us, cpu2_busy_max 12.875 us, cpu3_busy_mean 9.66862 us, cpu3_busy_max 13.7917 us, cpu4_busy_mean 30.4538 us, cpu4_busy_max 40.4583 us, cpu5_busy_mean 30.556 us, cpu5_busy_max 37.6667 us, cpu6_busy_mean 16.1875 us, cpu6_busy_max 20.6667 us, cpu7_busy_mean 16.6943 us, cpu7_busy_max 20.2083 us |
+| `1796968858502458766-f48c253e` | 2026-12-11 | 3-1 | `3c29f2effb29` | returned | passed | run_total 25.69 s, top_scans 13, top_pass_mean 1389.82 us, cpu0_busy_mean 28.9411 us, cpu0_busy_max 88.875 us, cpu1_busy_mean 10.0055 us, cpu1_busy_max 14.125 us, cpu2_busy_mean 10.0524 us, cpu2_busy_max 13.0417 us, cpu3_busy_mean 9.95378 us, cpu3_busy_max 12.9583 us, cpu4_busy_mean 32.1312 us, cpu4_busy_max 40.5417 us, cpu5_busy_mean 31.9548 us, cpu5_busy_max 39 us, cpu6_busy_mean 16.4408 us, cpu6_busy_max 21.4167 us, cpu7_busy_mean 17.0534 us, cpu7_busy_max 21.375 us |
+| `1796968889740205350-25e92f64` | 2026-12-11 | 3-1 | `0316de16b145` | returned | passed | run_total 25.284 s, top_scans 13, top_pass_mean 1444.65 us, cpu0_busy_mean 28.3815 us, cpu0_busy_max 101.333 us, cpu1_busy_mean 9.53353 us, cpu1_busy_max 14.7083 us, cpu2_busy_mean 9.4987 us, cpu2_busy_max 12.1667 us, cpu3_busy_mean 9.55957 us, cpu3_busy_max 12.7917 us, cpu4_busy_mean 30.9059 us, cpu4_busy_max 38.75 us, cpu5_busy_mean 30.7152 us, cpu5_busy_max 37 us, cpu6_busy_mean 15.8275 us, cpu6_busy_max 19.6667 us, cpu7_busy_mean 16.6247 us, cpu7_busy_max 21 us |
 <!-- evidence-table:end -->

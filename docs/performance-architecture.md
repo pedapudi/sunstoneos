@@ -185,18 +185,14 @@ design states its period and the condition that removes it.
 
 ### 1.4 Re-hashing immutable buffers on every request
 
-**Where.** [drivers/npu/npu_convolution.c](../drivers/npu/npu_convolution.c)
-`publish` calls `unchanged(c, 1)` for every job. It hashes the NN descriptor
-buffer and the coefficient (or PPU) buffer with a portable C SHA-256, hashes
-the command stream prefix and checks every later eight-byte word of the stream
-allocation. The comment above `unchanged` gives the reason: the shared SMP
-mappings cannot stop another privileged writer.
+**Where.** The standalone model session checks immutable data with SHA-256 on
+each job in [npu_session.c](../drivers/npu/npu_session.c). The finite convolution
+adapter hashes at OPEN and CLOSE. The OS runtime uses CRC32C for its interim
+command, table and read-only checks.
 
-**Cost.** For the catalogued convolution models the immutable buffers are a
-few hundred bytes, so the per-job hash is small. Larger models make it
-proportional to model size: at an estimated 15–25 cycles per byte for portable
-SHA-256 on the A55, each mebibyte of coefficients adds about 8–14 ms per
-inference at 1.8 GHz and 30–50 ms at the 494 MHz boot clock.
+**Cost.** For a portable SHA-256 at 15–25 cycles per byte on the A55, one
+mebibyte adds about 8–14 ms at 1.8 GHz or 30–50 ms at 494 MHz. This estimate
+applies to the standalone session.
 
 **Lighter design.** Hash once at admission, then remove the writers. Map the
 verified model, coefficient and command regions read-only at EL1 and EL0 after
@@ -302,9 +298,8 @@ and states the consumer latency that forces it.
 **Where.**
 
 - [platform/a733/counter_clock.c](../platform/a733/counter_clock.c)
-  `a733_counter_clock_now`: every time read on every core that advances the
-  shared history writes one cache line with a compare-and-swap. The read takes
-  no lock and no interrupt mask
+  `a733_counter_clock_now`: an advancing sample updates the calling core's
+  history with a compare-and-swap. The read takes no lock or interrupt mask
   ([multicore-performance-1025.md](designs/multicore-performance-1025.md)).
   Locks, the clock registry, DMA, USB, the NPU, the PMIC and the watchdog all
   read time through it.
@@ -496,7 +491,7 @@ state what the multicore work must reach.
 | --- | --- | --- |
 | Critical-section enter and exit pair, EL1 task, cached eight-core image | Not measured; the port takes task and ISR spinlocks with `DSB SY` and `DMB SY` around each access ([docs/audit/performance.md](audit/performance.md), "Lighten the SMP spinlock and separate per-core state") | At most 100 instructions in the QEMU SMP model, no `DSB SY`, no `SVC` |
 | Context switch, task notification to the woken task on the same core | Not measured | At most 800 instructions including FPU state, in the QEMU SMP model |
-| Counter-clock read | A global ticket lock with interrupts masked (counted) | One `ISB`, one `MRS` and a per-caller compare |
+| Counter-clock read | `ISB`, `MRS`, a dependent load and a per-core history compare-and-swap on an advancing sample | One counter sample in the uncontended path |
 | Tick-driven wake-ups per idle service task | One per tick for most board services ([docs/audit/performance.md](audit/performance.md), "Keep service tasks off recognition cores") | Zero, except watchdog renewal at its required period |
 | Cache lines written by more than one core in the scheduler fast path | Five arrays sharing lines | Zero |
 

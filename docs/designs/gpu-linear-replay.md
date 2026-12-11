@@ -1,4 +1,4 @@
-# Recorded linear-layer grids reach 3.13 GMAC/s
+# Recorded linear-layer grids reach 3.20 GMAC/s
 
 The `gpu-linear-replay` application submits the 148 job grids from the
 reference Mimus recognition recording over the raw GPU queue. The paired
@@ -50,7 +50,7 @@ same physical index adds a further 7.2% in the measured replay. The inner
 loop uses 14 IDX0 writes after these passes, down from 19. [Board evidence](../evidence/gpu-linear-replay.jsonl)
 
 The 16.128 GMAC/s architectural bound assumes every lane issues a MAC each
-clock. The final shader issues 231 groups for 64 MACs. After accounting for
+clock. The packed indexed shader issues 231 groups for 64 MACs. After accounting for
 padding to 591,765,504 executed MACs, its ideal issue time is 132.43 ms,
 equivalent to 4.27 useful GMAC/s. The measured time leaves 48.39 ms above
 that floor for launch, data service and other stalls. The 75 temporaries
@@ -72,3 +72,7 @@ integer phase ceiling. [Board evidence](../evidence/gpu-linear-replay.jsonl)
 | 179 × 176 × 48 × 1 | 16 | 2.2261 | 2.4959 |
 | 90 × 176 × 112 × 1 | 16 | 2.2455 | 2.7077 |
 | 90 × 176 × 368 × 1 | 1 | 2.5104 | 3.1663 |
+
+The packed program leads all nine shapes with the default SLC policy at
+3.199 useful GMAC/s. The [operand-layout analysis](gpu-operand-layout.md)
+explains the coefficient access counts and the CPU placement result.

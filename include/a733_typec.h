@@ -72,7 +72,7 @@ struct a733_typec {
     unsigned step,substep,transaction,measuring,candidate,polarity,cc[2],
         measure_result,classification_step,irq_level,
         debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
-        /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at the end of
+        /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at either measurement in
          * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed; in SAFE0
          * the attached line read open before VBUS was applied. */
         dropped[5],

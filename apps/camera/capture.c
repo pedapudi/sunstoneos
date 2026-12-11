@@ -4,6 +4,39 @@
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include <string.h>
+#ifdef SUNSTONE_CAMERA_STREAM
+#include "gicv3_spi.h"
+#include "irq_table.h"
+#include <limits.h>
+
+static const struct gicv3_spi camera_irq={0x03400000,149};
+/* The task and the ISR share the scheduler's SMP critical section. */
+static int camera_irq_masked=1,camera_irq_failed;
+static void camera_dma_interrupt(void)
+{
+ UBaseType_t saved=taskENTER_CRITICAL_FROM_ISR();
+ camera_irq_masked=1;
+ if(!gicv3_spi_mask(&camera_irq))camera_irq_failed=1;
+ BaseType_t woken=pdFALSE;
+ vTaskNotifyGiveFromISR(app.handles[2],&woken);
+ taskEXIT_CRITICAL_FROM_ISR(saved);
+ portYIELD_FROM_ISR(woken);
+}
+const struct a733_irq_route a733_irq_routes[]={
+ {149,0,A733_IRQ_TABLE_MIN_PRIORITY,camera_dma_interrupt}
+};
+const unsigned a733_irq_route_count=1;
+
+static void camera_stream_mask(void)
+{
+ taskENTER_CRITICAL();
+ if(!camera_irq_masked){
+  (void)gicv3_spi_mask(&camera_irq);
+  camera_irq_masked=1;
+ }
+ taskEXIT_CRITICAL();
+}
+#endif
 static int current(void)
 {return xTaskGetCurrentTaskHandle()==app.handles[2]&&camera_live(NULL)&&
  !atomic_load_explicit(&app.cancel,memory_order_acquire);}
@@ -101,10 +134,9 @@ int camera_capture_step(void)
   int r=a733_camera_native_poll(&app.camera);
   if(r<0)return fault();if(!r)return 0;
 #ifdef SUNSTONE_CAMERA_STREAM
-  r=a733_camera_native_stream_copy(&app.camera,app.output);
+  r=a733_camera_native_stream_snapshot(&app.camera,app.stream_plane);
   if(r<0)return fault();if(!r)return 0;
   app.output_ready=1;
-  if(a733_camera_native_stream_stop(&app.camera)!=1)return fault();
   app.stage=7;return 0;
 #else
   ++app.stage;return 0;
@@ -115,7 +147,7 @@ int camera_capture_step(void)
   /* Sensor stop advances, then the absent packet/drain proof retains. */
   if(a733_camera_native_poll(&app.camera)<0)return fault();
   return 0;
-#endif
+#else
  case 4:case 5:{
   unsigned plane=app.stage-4;
   if(a733_camera_native_copy(&app.camera,plane,0,app.output,
@@ -124,20 +156,81 @@ int camera_capture_step(void)
  case 6:
   if(!current())return fault();
   atomic_store_explicit(&app.result,2,memory_order_release);return 1;
+#endif
  default:return fault();
  }
 }
+#ifdef SUNSTONE_CAMERA_STREAM
+static int camera_stream_wait(void)
+{
+ const struct a733_camera_dma *dma=&app.camera.capture.dma;
+ /* Finish all owner work, including address writes and slot invalidation,
+  * before sleeping. A new level remains pending across the rearm. */
+ if(dma->index || dma->ring.syncing!=UINT_MAX)return 1;
+ taskENTER_CRITICAL();
+ int r=camera_irq_failed?-1:camera_irq_masked?gicv3_spi_rearm(&camera_irq):1;
+ if(r==1)camera_irq_masked=0;
+ taskEXIT_CRITICAL();
+ if(r!=1)return r;
+
+ /* The sticky status bits cannot count merged starts. Keep the short
+  * watchdog sample required by the frame-ownership proof even when no
+  * device interrupts arrive. The second half covers dispatch and MMIO. */
+ const uint64_t sample=dma->ring.status_at+dma->ring.interval/2;
+ const uint64_t now=a733_smp_counter()/24;
+ if(now<sample){
+  TickType_t ticks=(TickType_t)((sample-now)*configTICK_RATE_HZ/1000000u);
+  (void)ulTaskNotifyTake(pdTRUE,ticks?ticks:1);
+ }
+ return 1;
+}
+#endif
 void camera_capture_task(void *unused)
-{(void)unused;for(;;){(void)camera_capture_step();vTaskDelay(1);}}
+{
+ (void)unused;
+#ifdef SUNSTONE_CAMERA_STREAM
+ int irq_enabled=0;
+ for(;;){
+  int r=camera_capture_step();
+  if(r>=0&&app.stage==3&&app.camera.capture.state==A733_CAPTURE_STREAMING){
+   if(!irq_enabled){
+    if(a733_camera_native_stream_irq_enable(&app.camera)!=1){
+     (void)fault();
+     continue;
+    }
+    irq_enabled=1;
+   }
+   if(camera_stream_wait()>=0)continue;
+   (void)fault();
+  }
+  if(irq_enabled){
+   camera_stream_mask();
+   irq_enabled=0;
+  }
+  vTaskDelay(atomic_load_explicit(&app.result,memory_order_acquire)>=3?portMAX_DELAY:1);
+ }
+#else
+ for(;;){(void)camera_capture_step();vTaskDelay(1);}
+#endif
+}
 int camera_output(unsigned offset,void *out,unsigned bytes)
 {
  if(!out||bytes>4096||offset>CAMERA_FRAME_BYTES||bytes>CAMERA_FRAME_BYTES-offset||
     !camera_live(NULL)||atomic_load_explicit(&app.cancel,memory_order_acquire)||
     (atomic_load_explicit(&app.result,memory_order_acquire)!=2 &&
      atomic_load_explicit(&app.result,memory_order_acquire)!=4))return 0;
- /* Output is CPU-owned and immutable; the USB task does not access allocator
-  * metadata concurrently with the owner. Publication follows both plane copies. */
+#ifdef SUNSTONE_CAMERA_STREAM
+ /* The published slot cannot be programmed again once stream stop starts. */
+ if(offset<A733_CAMERA_NATIVE_PLANE_BYTES){
+  unsigned y_bytes=A733_CAMERA_NATIVE_PLANE_BYTES-offset;
+  if(y_bytes>bytes)y_bytes=bytes;
+  memcpy(out,app.stream_plane[0]+offset,y_bytes);
+  out=(uint8_t *)out+y_bytes;offset+=y_bytes;bytes-=y_bytes;
+ }
+ if(bytes)memcpy(out,app.stream_plane[1]+offset-A733_CAMERA_NATIVE_PLANE_BYTES,bytes);
+#else
  memcpy(out,(const void *)(app.pixels.cpu+offset),bytes);
+#endif
  return camera_live(NULL)&&!atomic_load_explicit(&app.cancel,memory_order_acquire)&&
   (atomic_load_explicit(&app.result,memory_order_acquire)==2 ||
    atomic_load_explicit(&app.result,memory_order_acquire)==4);

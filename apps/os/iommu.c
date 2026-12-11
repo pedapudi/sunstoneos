@@ -13,6 +13,7 @@
 #include "umem.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
+#include <stdatomic.h>
 #include <string.h>
 
 #define IOMMU_OWNER UINT64_C(0x494f4d4d00000001) /* "IOMM", lease owner of the IOMMU clock */
@@ -27,7 +28,7 @@ static struct {
     struct a733_iommu_owner owner;
     struct a733_clock_token clock;
     uint64_t next_iova, limit;
-    SemaphoreHandle_t mutex;
+    _Atomic(SemaphoreHandle_t) mutex;
     StaticSemaphore_t mutex_storage;
 } iommu;
 
@@ -99,23 +100,24 @@ static int clock_lease(void *c, int take)
 }
 static const struct a733_iommu_owner_ops ops = {clock_now, reg_read, reg_write, table, release, publish, clock_lease};
 
-/* The mutex is created at the first call; the start entries run before any service task, one at a time. */
+/* The first caller publishes the mutex after initializing the state it protects. */
 static int enter(void)
 {
-    if(!iommu.mutex) {
+    SemaphoreHandle_t mutex = atomic_load_explicit(&iommu.mutex, memory_order_acquire);
+    if(!mutex) {
         taskENTER_CRITICAL();
-        if(!iommu.mutex) {
-            iommu.mutex = xSemaphoreCreateMutexStatic(&iommu.mutex_storage);
-            if(iommu.mutex && !iommu.owner.initialized && a733_iommu_owner_init(&iommu.owner, &ops, NULL) != 1)
-                iommu.mutex = NULL;
-            iommu.next_iova = IOVA_BASE; iommu.limit = A733_IOMMU_IOVA_LIMIT;
+        mutex = atomic_load_explicit(&iommu.mutex, memory_order_acquire);
+        if(!mutex && (iommu.owner.initialized || a733_iommu_owner_init(&iommu.owner, &ops, NULL) == 1)) {
+            mutex = xSemaphoreCreateMutexStatic(&iommu.mutex_storage);
+            iommu.next_iova = IOVA_BASE;
+            iommu.limit = A733_IOMMU_IOVA_LIMIT;
+            atomic_store_explicit(&iommu.mutex, mutex, memory_order_release);
         }
         taskEXIT_CRITICAL();
-        if(!iommu.mutex) return 0;
     }
-    return xSemaphoreTake(iommu.mutex, pdMS_TO_TICKS(IOMMU_CALL_US / 1000)) == pdTRUE;
+    return mutex && xSemaphoreTake(mutex, pdMS_TO_TICKS(IOMMU_CALL_US / 1000)) == pdTRUE;
 }
-static void leave(void) { (void)xSemaphoreGive(iommu.mutex); }
+static void leave(void) { (void)xSemaphoreGive(atomic_load_explicit(&iommu.mutex, memory_order_relaxed)); }
 
 int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova)
 {
@@ -129,7 +131,9 @@ int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova)
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
     if(!enter()) return -1;
-    const int r = a733_iommu_owner_attach(&iommu.owner, masters, s, count);
+    const uint16_t prior = iommu.owner.attached;
+    int r = a733_iommu_owner_attach(&iommu.owner, masters, s, count);
+    if(r < 0 && (iommu.owner.attached & masters & ~prior)) r = OS_IOMMU_ATTACH_RETAINED;
     leave();
     return r;
 }
@@ -151,15 +155,16 @@ int os_iommu_detach(uint16_t masters)
 {
     if(!enter()) return -1;
     const int r = a733_iommu_owner_detach(&iommu.owner, masters);
-    if(r == 1 && !iommu.owner.attached) iommu.next_iova = IOVA_BASE;
     leave();
     return r;
 }
 int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out)
 {
+    if(out) *out = (struct a733_iommu_owner_fault){0};
     if(!enter()) return -1;
     const int r = a733_iommu_owner_scan(&iommu.owner, master);
-    if(r >= 0 && out && master < A733_IOMMU_OWNER_MASTERS) *out = iommu.owner.faults[master];
+    if(out && master < A733_IOMMU_OWNER_MASTERS && (iommu.owner.attached >> master & 1))
+        *out = iommu.owner.faults[master];
     leave();
     return r;
 }

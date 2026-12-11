@@ -12,6 +12,8 @@ The application is built with the vectors, the session's NPU bounds and the mode
   Its receipt must equal the board expectation (apps/npu-graphs/host.py queue_expectation for k = 1 to 128, 1,000 jobs, and
   the link), with no refusal for k up to 64 and refusals for k = 128;
 - the one-run-each image: graph-add and graph-relu with the bounds of apps/npu-graphs/npu.json. Both graphs must match.
+- the chain rescale converts signed 16-bit codes across fractional positions, including shifts that saturate or round to
+  zero. The undefined-behavior sanitizer covers the arithmetic.
 The joined image's three idle gaps each last 20 ms although the model ends every other wait early, as the OS may
 (include/sunstone_app.h, ss_wait_until); a gap that waits only once is cut short (mutation single-wait).
 graph-add under 31 names is refused as a queue image: its linked pair cannot reproduce the reference. Negative and mutation cases: a queue list
@@ -32,7 +34,7 @@ CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
                 'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
                 'apps/npu-graphs/npu.json', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
-                'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c',
+                'tools/npu_graph_layout.py', 'checks/npu-graphs-app/sdk.c', 'checks/npu-graphs-app/rescale.c',
                 'apps/os/admission.c')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CLANG = '/usr/bin/clang-21'
@@ -107,6 +109,15 @@ def matches(raw, spec):
              if not (w == s if isinstance(s, int) else s['min'] <= w <= s['max'])]
     return wrong
 
+
+# The chain arithmetic runs independently of the modeled accelerator and its fixtures.
+rescale = a.output / 'rescale'
+run([CLANG, '-std=gnu11', '-O1', '-g', '-fsanitize=undefined', '-fno-sanitize-recover=undefined',
+     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-DNPU_GRAPHS_QUEUE=1', '-DNPU_GRAPHS_CHAIN=1',
+     '-DAPP_MAIN="' + str(a.main.resolve()) + '"', '-I' + str(MODEL), '-I' + str(ROOT / 'include'),
+     str(MODEL / 'rescale.c'), '-o', str(rescale)])
+run([str(rescale)])
+print('PASS chain rescale saturation and rounding across signed 32-bit fractional positions')
 
 # The queue image: graph-relu under 31 names, the database and artifacts as the board image is built from them.
 aliases = a.output / 'aliases'

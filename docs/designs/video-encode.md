@@ -1,8 +1,9 @@
 # Design: the video encoder service and its cold start
 
-Status: the cold start, the OS service, the class interface and the venc-check application are implemented, host-modeled and
-linked into an image that passes the host admission; no board run has happened. Stage 1 of the encoder work ends with one JPEG encode on a board; this document fixes what stage 1 builds so that
-stages 2 (repeated frames) and 3 (H.264) need no new structure.
+The OS encoder service uses PLL_VE1 at 624 MHz and receives completion on
+INTID 80. Board runs cover cold start, JPEG encoding and H.264 streams at
+640 by 480 and 1280 by 720. The [video status](../status/video.md) identifies
+the evidence and its scope.
 
 ## Purpose and shape
 
@@ -15,10 +16,12 @@ per-part facts (register values, supported sizes and formats) stay behind it in 
 description supplies the clock and the interrupt. A second encoder part would add a binding and a description entry,
 not a change to the interface.
 
-Buffers belong to the application through the memory ledger. The owner never copies a frame: it maps the
-application's input region read-only and its output region write-only for the encoder's IOMMU master (master 3),
-checks the extents against the regions, and detaches them when the application releases them. Completion is the
-encoder's interrupt (INTID 80), delivered to the owner task, which wakes the caller. Nothing polls the device.
+The owner maps the application's input region read-only for IOMMU master 3.
+For JPEG the owner maps the output region with read and write access, and
+the encoder writes entropy data into it directly. H.264 writes into the
+owner's bitstream ring and the owner copies each access unit to the
+application's output region. Closing the service retires the device and
+detaches its mappings. INTID 80 wakes the owner to acknowledge completion.
 
 ## The cold start of the encoder
 
@@ -76,29 +79,28 @@ and 21 mutants.
 
 ## The service and the interface
 
-`include/sunstone_video_encode.h` is the class interface: `ss_video_encode_caps`, `open`, `close`, `ss_video_encode_jpeg`,
-`done`, `fault` and `wait`, with the decoder's conventions (each call returns 1, 0 or -1 and is repeated after
-`ss_video_encode_wait`). A job names the picture format, size and quality; the part reports what it accepts through
-`caps`, and a request outside it is refused with the step `ENCODE_PARAMS`. The first part accepts one geometry, NV12 at
-640 by 480 and quality 75, because the vendor trace that the executor programs from covers that picture only
-([jpeg-encode-native.md](../jpeg-encode-native.md)); a request for another size is refused, not approximated.
+The declarations in `include/sunstone_video_encode.h` cover capability
+queries, opening and closing the service, and submitting and reaping queued
+pictures. `ss_video_encode_picture` submits and reaps a single picture.
+Each job supplies a codec, format, dimensions and input and output spans.
+The JPEG executor admits the dimensions and formats listed by
+`ss_video_encode_caps`. The H.264 executor fixes its dimensions and format
+when it allocates reconstruction buffers for the first admitted picture.
 
-`apps/os/video_encode.c` is the owner. It is a service library that an image links when its application lists
-`sunstone-a733-os-video-encode` in LIBRARIES. The shared video unit core is its own library, linked once for an image that
-carries the decoder, the encoder or both (cmake/sunstone-image.cmake); an image with both links and has 12 start entries. The owner task runs at priority 3 on core 5. The service differs from the
-decoder's in three places:
+Images that use the service link `sunstone-a733-os-video-encode`. The owner
+runs at priority 3 on core 5. An image that also uses the decoder links
+the shared video unit core once.
 
-- **Buffers.** The application owns the picture and the output file as large regions of its ledger. The owner stages the
-  picture in a guarded non-cacheable buffer below the IOMMU's physical limit, maps it read-only, and maps its own output
-  buffer for master 3, so the device never sees an application region. The copy costs the owner's CPU time, which
-  `busy_ticks` reports; mapping the application's regions directly would remove it and needs cache maintenance on
-  write-back memory, which stage 2 takes up.
-- **Completion.** The owner arms INTID 80, writes the trigger and blocks. The handler masks the line and notifies the owner,
-  which polls the status word once, acknowledges it by writing the nibble back (the level-triggered line drops), checks that it
-  reads clear, reads the bit count and runs the fault scan before it copies the file. The executor gained the acknowledgment
-  and read-back states for this.
-- **File.** The part writes entropy data after the 623-byte header that the owner places at the start of its output buffer;
-  the owner appends the end-of-image marker, copies the file into the application's region and hashes it.
+The owner arms INTID 80 before it triggers the encode. The handler masks
+the line and publishes the interrupt timestamp. The owner acknowledges
+the device status, checks that it cleared, reads the bit count and checks
+the IOMMU fault status before publishing the picture. A synchronous
+submit refusal is recorded by the submitting task. The owner writes the
+service's own fault fields.
+
+For JPEG the owner writes the 623-byte header before it starts the device
+and appends the end-of-image marker after completion. The caller can
+request a SHA-256 digest of the file.
 
 ## Board stages
 
@@ -193,13 +195,23 @@ time supplies the deadline explicitly. Returning sessions limit the deadline to 
 the power provider's supply and transition deadlines. Each picture's deadline covers queued work, register accesses, the
 interrupt wait and result publication. An expired queued picture is refused before starting the encoder.
 
-The encoder closes by the supervisor's return deadline. A manual close uses the OS failure-return allowance, clipped to the
-session guard. If a return starts while the owner is waiting for an encoder interrupt, the supervisor wakes the owner.
-The owner can retire an interrupt it has already observed. A picture still waiting for its interrupt takes the fault close,
-which resets the encoder before detaching its mappings.
+The interrupt timestamp determines whether hardware completed within the
+picture's deadline. The owner uses the session-clipped cleanup deadline to
+drain a completed picture. A result published past its deadline reports
+`ENCODE_RESULT_LATE`
+and the stream can continue. A picture whose interrupt missed the
+deadline takes the fault close, which resets the encoder before detaching
+its mappings. The supervisor's return deadline bounds this cleanup when a
+return is in progress.
 
-The owner maps each application region once for the device. Every picture's extents are page aligned.
-The owner cleans the input cache lines and cleans and invalidates the output cache lines by range.
+The owner validates page-aligned backing for the complete input
+macroblocks before it starts the device and cleans the cache lines of
+that extent. Plane bases still use the active height. For 1920 by 1080
+NV12 with a 1,920-byte stride, the last chroma row of the 1,088-row
+macroblock extent ends at byte 3,118,080, an additional 7,680 bytes beyond
+the active planes. The backing therefore needs 3,121,152 bytes after
+rounding to a 4 KiB page. The owner cleans and invalidates the JPEG output
+range before the device writes.
 The JPEG writer programs the whole admitted span in the stream size register
 (`ENC+0xb8c`) in bits. Its maximum representable page-aligned capacity is `(UINT32_MAX / 8) & ~4095` bytes. The file,
 including the CPU-written end marker, must fit the job's span.
@@ -266,10 +278,11 @@ picture of the grid (checks/video-encode-grid.py compares the executor with the 
 | ENC+0xbe4 | the 128 quantiser words, luma then chroma in natural order: (q >> 1) << 16, then 65536 / q + 1 limited to 0xffff |
 | the file | the 623-byte header, with the two tables of the quality (the standard tables scaled by 5000 / q below 50, 200 - 2 q from there, rounded and limited to 1 to 255), the frame header's height and width, and the standard Huffman tables |
 
-The chroma at stride * height and the third plane at a quarter beyond it describe NV12 and NV21 as well (the library programs the same
-addresses for every format); the board runs confirmed the four layouts. The part reads whole 16 by 16 blocks: the right-hand columns of a
-partial block come from the stride's padding and the bottom rows from whatever follows the picture, and the header's size crops them. A picture whose
-height is not a multiple of 8 therefore has a last block row that the host cannot predict; the host judges the blocks that lie inside.
+The library programs the same three plane addresses for all four layouts.
+The register traces vary the supplied stride and show that it changes
+plane bases. The programmed macroblock column count still follows the
+picture width. Board results use the width rounded up to 16 as the
+stride. Numerical output with a wider stride remains unmeasured.
 
 **Stream starts.** A picture after the first writes the job words, then the size and format words only when they differ from the previous picture's,
 then the DC reciprocals and the 128 quantiser words only when its quality differs (checks/video-encode-stream.py proves the register file equals the
@@ -355,7 +368,9 @@ service copies the parameter sets to the front of every IDR access unit.
 
 One coded sequence is an IDR picture and up to 29 predicted ones (the 12-bit counters and the library's own key interval); `SS_VIDEO_ENCODE_KEY` starts a new sequence at
 any picture and the owner starts one after the 29th. The picture size is fixed for the open: the first picture's size sets the sizes of the owner's buffers,
-which the part's reconstruction memory requires. The owner takes the ring (4 MiB, cached memory with its lines maintained by range), the two reconstructions,
+which the part's reconstruction memory requires. The cached bitstream ring
+is sized from the declared access unit capacity, rounded up to a page. The owner
+also takes the two reconstructions,
 the two auxiliary and line buffers and the miscellaneous buffer from the ledger once, each between two device pages that no master maps, and attaches master 3 with the application's input region (read
 only, mapped whole, as for JPEG) and those nine extents. Each picture is served alone, on the shared encoder's cold start and identity:
 

@@ -26,6 +26,7 @@ against the close prediction (module gate, reset and bus gate closed, PLL_VE0 di
 """
 import hashlib
 import struct
+from statistics import median
 
 HEADER = struct.Struct('<10I3Q')
 WORDS = ('pll_ref', 'rtc_osc', 'ahb', 'nsi', 'mbus', 'pll_ve0', 'pll_ve0_p0', 'pll_ve0_p1', 'pll_gates', 'pll_status',
@@ -69,6 +70,9 @@ FIXTURE_SHA256 = 'd31a703609ea58038f8b5a352ee6ac3a1e02ccb0b39d74d4f124a57cff16c8
 # The device addresses the image hands out (apps/os/iommu.c IOVA_BASE, apps/os/video_decode.c buffer): the input,
 # luma and chroma buffers in that order, one mapped page each, each between two unmapped pages.
 IOVAS = [0x10001000, 0x10004000, 0x10007000]
+STREAM_IOVAS = [0x10001000, 0x11003000, 0x11203000]
+FRAMES = 64
+FRAME_TIMING = struct.Struct('<II')
 JPEG_DONE = 11  # enum a733_video_jpeg_state
 DONE_MAGIC = 0x454e4456
 
@@ -122,12 +126,13 @@ FAILED_FLAGS = ('failed', 'mutex-held', 'uncertain', 'late')
 
 
 def decode(payload):
-    if len(payload) != SIZE:
-        raise ValueError(f'vdec-check result is {len(payload)} bytes, not {SIZE}.')
-    (magic, stage, status, open_result, close_result, fault_step, fault_value, decode_result, clock_ready, _,
+    (magic, stage, status, open_result, close_result, fault_step, fault_value, decode_result, clock_ready, frames,
      clock0, clock1, clock_ticks) = HEADER.unpack_from(payload)
-    if magic != CHECK_MAGIC or stage != 2:
+    if magic != CHECK_MAGIC or stage not in (2, 3):
         raise ValueError('vdec-check result has an unknown header.')
+    expected = SIZE if stage == 2 else SIZE + FRAMES * FRAME_TIMING.size
+    if len(payload) != expected or frames > FRAMES or (stage == 2 and frames):
+        raise ValueError(f'vdec-check has {len(payload)} bytes and {frames} frames for stage {stage}.')
     signed = lambda x: x - (1 << 32) if x >> 31 else x
     out = {'stage': stage, 'status': STATUS.get(status, status), 'open_result': signed(open_result),
            'close_result': signed(close_result), 'decode_result': signed(decode_result),
@@ -140,7 +145,16 @@ def decode(payload):
     done['sha256'] = bytes(done['sha256']).hex()
     out['done'] = done
     r = unpack(payload, HEADER.size + DONE_SIZE, RECORD)
-    pixels = payload[HEADER.size + DONE_SIZE + RECORD_SIZE:]
+    pixels = payload[HEADER.size + DONE_SIZE + RECORD_SIZE:SIZE]
+    if stage == 3:
+        times = list(FRAME_TIMING.iter_unpack(payload[SIZE:]))[:frames]
+        requests = [req / TICKS_PER_US for req, _ in times]
+        engine = [irq / TICKS_PER_US for _, irq in times]
+        out['stream'] = {'frames': frames, 'request_us': requests, 'trigger_to_irq_us': engine}
+        if frames > 1:
+            out['stream'].update(first_request_us=requests[0], warm_request_p50_us=median(requests[1:]),
+                                 warm_request_max_us=max(requests[1:]), warm_engine_p50_us=median(engine[1:]))
+
     # Hexadecimal text: the runner stores the decoded record in result.json.
     out['pixels'] = pixels.hex()
     out['pixels_sha256'] = hashlib.sha256(pixels).hexdigest()
@@ -204,6 +218,10 @@ def log_failures(dec, write_log):
     # The two words the board reads: the format word folded into write 651, the status word acknowledged in 660.
     expected[651] = (expected[651][0], expected[651][1], (dec['format_old'] & ~0x77 & 0xffffffff) | 0x22)
     expected[660] = (expected[660][0], expected[660][1], dec['status'] & 0xf)
+    source, luma, chroma = dec['iova']
+    for i, value in ((130, luma), (131, chroma), (647, source + dec['mapped'][0] - 1),
+                     (657, (source & 0x0ffffff0) | (source >> 28) | 0x70000000)):
+        expected[i] = (*expected[i][:2], value)
     got = dec['log'][:dec['writes']]
     bad = [i for i in range(min(len(got), LOG)) if tuple(got[i]) != expected[i]]
     out = [f"write {i}: {got[i][0]:#x}/{got[i][1]} {got[i][2]:#x}, model {expected[i][0]:#x}/{expected[i][1]} "
@@ -237,9 +255,13 @@ def decode_failures(d, write_log=None):
     want(not (dec['gic'][0] | dec['gic'][1] | dec['gic'][2]) & INTID_81, f"INTID 81 after the decode {dec['gic']}")
     want(dec['scan'] == [1, 1], f"IOMMU scans {dec['scan']}, faults {dec['iommu_fault']}")
     want(dec['guard'] == 0, f"guard {dec['guard']:#x}")
-    want(dec['iova'] == IOVAS and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
+    want(dec['iova'] == (STREAM_IOVAS if d['stage'] == 3 else IOVAS) and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
     want((dec['width'], dec['height'], dec['stride'], dec['rows'], dec['file_bytes'], dec['output_bytes']) ==
          (48, 32, 64, 32, 520, PIXELS), 'picture geometry differs')
+    if d['stage'] == 3:
+        stream = d['stream']
+        want(stream['frames'] == FRAMES and all(req >= irq > 0 for req, irq in
+             zip(stream['request_us'], stream['trigger_to_irq_us'])), f"verified stream frames {stream['frames']}")
     if write_log is not None:
         out += log_failures(dec, write_log)
     return out

@@ -708,8 +708,8 @@ static void closed(void)
 #ifdef PVR_GPU_PERFORMANCE
 #include "gpu-performance-service.inc"
 #endif
-/* CPU maintenance does not evict GPU SLC lines. Shared mutable mappings
- * bypass SLC; immutable model and program mappings may remain cached. */
+/* Raw data leases use the same SLC policy across contexts. Job records
+ * and firmware context state have their own mapping flags. */
 static void shared_mapping_flags(void)
 {
     unsigned leases=0,job=0,programs=0,state=0;
@@ -719,8 +719,7 @@ static void shared_mapping_flags(void)
             unsigned found=0;
             for(unsigned j=0;j<compute->lease_count;++j)if(m->address==compute->lease[j].address){
                 unsigned access=compute->lease[j].access;
-                uint32_t expected=(access&SS_ACCESS_GPU_WRITE?0:PVR_GPU_VM_READ_ONLY) |
-                    (access&(SS_ACCESS_WRITE|SS_ACCESS_GPU_WRITE)?PVR_GPU_VM_SLC_BYPASS:0);
+                uint32_t expected=(access&SS_ACCESS_GPU_WRITE)?0:PVR_GPU_VM_READ_ONLY;
                 configASSERT(m->flags==expected);++found;++leases;
             }
             configASSERT(found==1);

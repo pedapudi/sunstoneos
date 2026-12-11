@@ -416,8 +416,11 @@ struct ss_input_event {
 int ss_input_open(uint32_t events);
 /* Take the oldest event: 1 with *event, 0 when none is queued, -1 before
  * ss_input_open, without the grant, or after the device disconnected. A full
- * queue fails the session. */
+ * queue drops incoming events while preserving queued events. */
 int ss_input_event(struct ss_input_event *event);
+/* Copy the cumulative overflow count since ss_input_open. Returns 1, or -1
+ * before the queue opens or without a keyboard or mouse grant. */
+int ss_input_dropped(uint64_t *events);
 /* Main application task: sleep until a class completion or wait_us expires.
  * Call the class operation again after waking; notifications may coalesce. */
 void ss_usb_wait(uint32_t wait_us);

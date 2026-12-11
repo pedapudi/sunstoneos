@@ -19,7 +19,7 @@
 #include "a733_clock_reference.h"
 #include "a733_platform_locks.h"
 #include "a733_mmio.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "quiesce.h"
 #include "sunstone_board.h"
 #include "sunstone_deadline.h"
@@ -254,12 +254,7 @@ static int teardown(struct bus *b,enum stage stage,int check_idle,uint64_t limit
     if(stage>=S_IRQ){
         wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN);
         atomic_store_explicit(&b->live,0,memory_order_release);
-        int r=gicv3_spi_mask(&b->gic);
-        for(unsigned tries=0;r==1&&tries<200;++tries){
-            r=gicv3_spi_masked(&b->gic);
-            if(r==1)break;
-            if(r==0)delay_us(10);
-        }
+        const int r=os_gic_mask_wait(&b->gic);
         if(r!=1){fail(b,F_CLOSE_GIC,(uint32_t)r);return 0;}
     }
     if(stage>=S_GATE){
@@ -415,6 +410,18 @@ static void start_transfer(struct bus *b)
         os_application_wake_task(b->waiter);
     }
 }
+/* A close on one bus can consume a wake posted to another bus during RWP. */
+static int request_pending(void)
+{
+    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
+        if(!(routed_mask&(1u<<n)))continue;
+        const struct bus *b=&buses[n];
+        if(atomic_load_explicit(&b->command,memory_order_acquire)!=NO_COMMAND||
+           (atomic_load_explicit(&b->phase,memory_order_acquire)==OPEN&&
+            atomic_load_explicit(&b->transfer,memory_order_acquire)==SUBMITTED))return 1;
+    }
+    return 0;
+}
 static void owner_task_body(void)
 {
     for(;;){
@@ -445,6 +452,7 @@ static void owner_task_body(void)
             if(phase!=CLOSED)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
+        if(quit!=atomic_load_explicit(&quiesce_wanted,memory_order_acquire)||request_pending())continue;
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }

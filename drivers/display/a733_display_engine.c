@@ -247,7 +247,15 @@ enum a733_de_state a733_de_poll(struct a733_de *d)
     if (d->entered) { fail(d, A733_DE_REENTRY); return d->state; }
     d->entered = 1;
     if (!time_ok(d)) goto out;
-    if(d->action==A733_DE_REPLAY){(void)replay_poll(d);goto out;}
+    if(d->action==A733_DE_REPLAY){
+        /* Advance through ready operations. A stalled step needs a hardware
+         * event, and a retry of the frame-end clear returns to the caller. */
+        unsigned previous;
+        do {
+            previous=d->step;
+        } while(replay_poll(d) && d->state==A733_DE_PENDING && d->step>previous);
+        goto out;
+    }
     unsigned step = d->step;
     unsigned check_count = COUNT(common) + (d->action == A733_DE_PREPARE ? COUNT(cold) : 1);
     unsigned write_count = d->action == A733_DE_PREPARE ? IMAGE_WORDS + COUNT(setup) :

@@ -2,7 +2,9 @@
 
 **Status: implemented.**
 
-Native HDMI, DSI, DisplayPort, immutable scanout and retained G2D paths have host and model evidence. Native images need a reviewed watchdog return path. No MIPI panel is attached or selected.
+The native display paths implement HDMI, DSI and DisplayPort scanout.
+Physical display timing and sink output are open. The retained images need
+a reviewed return path. No MIPI panel is attached or selected.
 
 **Software evidence:** host, source.
 
@@ -13,14 +15,15 @@ Native HDMI, DSI, DisplayPort, immutable scanout and retained G2D paths have hos
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
 | G2D command builder and display-ring CPU span validation | host-tested | accepted pages byte-identical to the earlier builder | [design](../designs/display-command-admission.md), `display-command-admission-host` |
-| DisplayPort, four lanes at 5.4 Gb/s, 1280 by 720 at 60 Hz | host-tested | 22 matching PHY traces, 1483 modeled preparation operations | [design](../designs/displayport-top-rate.md), `displayport-top-rate-host` |
+| DisplayPort, four lanes at 5.4 Gb/s, 1280 by 720 at 60 Hz | implemented | 22 matching PHY traces and 1483 preparation operations in archived models | [design](../designs/displayport-top-rate.md), `displayport-top-rate-host` |
 | OS-image G2D fill through IOMMU master 10, INTID 83 completion ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 420 by 271 surface, CRC as predicted; launch to interrupt 11.5 us | `1794714427314630502-a44050c7` |
 | OS-image G2D copy, unconverted and ARGB8888 to BGRA8888, two operations in one session ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 395 by 257 surfaces, CRC and 12 samples as predicted; alpha-0 pixels written as 0; launch to interrupt 130.5 us for 32,148 pixels | `1794725199336568290-5c9e9da6` |
 | OS-image G2D copy of alpha-0 pixels on four alternative blender configurations ([g2d-os.md](../g2d-os.md#copy-paths)) | board-measured on 3-1 | none copies exactly: three write 0x00000000 like the vendor path, and the premultiplied words multiply colour by alpha | `1794732202569746479-c9b5e324` |
 | OS-image G2D rotate of ARGB8888 at 0, 90, 180 and 270 degrees through the rotate module ([g2d-os.md](../g2d-os.md#first-rotate-stage)) | board-qualified on 3-1 | 96 by 40 rectangle, every CRC as predicted, alpha-0 pixels copied exactly; 90 turns clockwise; launch to interrupt 16 to 23 us | `1794743298175050163-4ed14c80` |
 | OS-image G2D convert of NV16 camera frames to RGB with scaling, four YUV-to-RGB tables derived from the BT.601 and BT.709 matrices ([g2d-os.md](../g2d-os.md#third-conversion-stage)) | board-qualified on 3-1 | 640 by 480 in 1050 us (292 Mpixel/s) with every table, every CRC as predicted; luma 0 to 255 kept through csc0, rounding to nearest; scales to 320 by 240 and 224 by 224 in 1039 us, equal to the scaler model; one A76 in scalar C without NEON 2478 us | `1794754244027087094-2256ed85`, `1794752244516494656-bd8feb22`, `1794749218366895381-6f184f31` |
 | OS-image G2D convert of packed 4:2:2 frames (YUYV, UYVY, YVYU, VYUY) to RGB with vertical scaling through the vendor's linear vertical bank ([g2d-os.md](../g2d-os.md#packed-conversion-stage)) | board-measured on 3-1 | 640 by 480 YUYV and UYVY in 1050 us (292 Mpixel/s), every CRC as predicted, codes 0x20 and 0x21 are YUYV and UYVY; the 224 by 250 linear scale equals the model, edge rows included; the Lanczos vertical variant never finished (100 ms timeout); the random-frame scales did not run | `1794764737608773205-864354f2` |
-| HDMI, DSI, immutable scanout and retained G2D paths | host-tested | none | [g2d.md](../g2d.md), [displayport-native.md](../displayport-native.md) |
+| HDMI output controller and retained G2D images | implemented | archived host results | [HDMI framebuffer](../hdmi-framebuffer.md), [G2D](../g2d.md) |
+| Immutable DE replay and DSI scanout composition | host-tested | ordered RCQ replay and separate frame-end observation in register models | [display engine](../display-engine.md), [scanout](../display-scanout.md) |
 | Visible sink output and physical pixels | open | none | open work 1 and 2 |
 
 ## Display outputs
@@ -29,11 +32,19 @@ Native HDMI, DSI, DisplayPort, immutable scanout and retained G2D paths have hos
 
 **Software evidence:** host, source.
 
-The display engine's scanout and composition, HDMI, MIPI DSI and DisplayPort have host and model evidence only. No sink output, panel or physical pixel is qualified on either board. See [g2d.md](../g2d.md) and [displayport-native.md](../displayport-native.md).
+The display engine check compares register images with the vendor source.
+The native DSI host fixture models ownership, PHY and timing setup.
+HDMI and DisplayPort output lack physical timing or sink evidence.
+The current GPU-to-HDMI replay image needs an admitted HDMI link and a
+supervised lifetime with whole-board power removal.
+[Display engine](../display-engine.md), [native DisplayPort](../displayport-native.md),
+[GPU-to-HDMI preparation](../gpu-display-preparation.md).
 
 ## G2D
 
 **Board-qualified scope:** the OS-image G2D service on port 3-1: open and close (run `1794705812820143004-c987f8e7`), one ARGB8888 fill through IOMMU master 10 with INTID 83 completion (run `1794714427314630502-a44050c7`), two copies in one session, one converting ARGB8888 to BGRA8888 (run `1794725199336568290-5c9e9da6`), exact ARGB8888 rotates at 0, 90, 180 and 270 degrees through the rotate module (run `1794743298175050163-4ed14c80`), and NV16-to-ARGB8888 conversion of a 640 by 480 frame with all four derived tables through csc0, plus scaling to 320 by 240 and 224 by 224 (run `1794754244027087094-2256ed85`).
+
+The two 395 by 257 blits on port 3-1 use 282 by 114 and 172 by 48 rectangles. With rectangle cache maintenance, the first owner request took 1,031 µs, including 359 µs to attach the IOMMU. The second took 106 µs with the mapping warm. G2D ran at 300 MHz and completed the operations in 131 and 38 µs from launch to interrupt. Both output and source CRCs matched. [Paired board records](../evidence/display-g2d.jsonl)
 
 **Software evidence:** host, source.
 
@@ -52,8 +63,7 @@ The OS-image service is described in [g2d-os.md](../g2d-os.md). Exact copies of 
    - Then parse the UVC colour-matching descriptor through the camera class interface, so that the matrix and range come from the camera.
    - Then convert MJPEG frames, which ss_usb_camera_decode turns into I420 (code 0x2a), through the engine.
 6. Close the window in which an application request posted just before a quiesce opens the device after the quiesce closed it. The request's post (`call` in apps/os/g2d.c and apps/os/video_decode.c) tests `quiesce_wanted` and then posts; a quiesce that sets `quiesce_wanted` between the test and the post finds no request, and the owner's next `serve` opens the device. Next step: refuse an OPEN in `serve` while `quiesce_wanted` is set, and add the interleaving to checks/os-g2d-fault-return.py and checks/os-vdec-fault-return.py.
-7. Make the INTID-masked wait in each close retry. In `do_close` of apps/os/g2d.c and apps/os/video_decode.c the loop `for(i=0;r==1&&i<200;++i){r=gicv3_spi_masked(..);if(r==1)break;if(r==0)pause_us(10);}` exits after the first 0, so a distributor that does not yet report the line masked fails the close at once. Next step: loop while `r==0`, and add a case in which the distributor reports masked on the second read.
-8. Measure a NEON conversion on one A76 once applications may build with FP and SIMD registers, since the engine is 2.5 times faster than scalar C only; then RGB888 output, NV12 input, NV12 and YUV420 camera rotation, flips on the board, a mixer job and a rotate in one session (the stray masking), other pixel sizes and translucent solid backgrounds.
+7. Measure a SIMD conversion on one A76. The existing board comparison used scalar C. RGB888 output, NV12 input, YUV rotation, flips, mixed mixer and rotation jobs and translucent solid backgrounds still need physical evidence.
 
 ## Evidence
 
@@ -62,7 +72,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-display-g2d-20261101.md).
 
 <!-- evidence-table:begin -->
-12 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+15 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -78,4 +88,7 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1794752244516494656-bd8feb22` | 2026-11-15 | 3-1 | `40ef88476734` | returned | passed | run_total 24.082 s, launch_to_irq_vendor 1050.79 us, launch_to_irq_csc0 1049.21 us, launch_to_irq_scale_320 1039.33 us, launch_to_irq_scale_224 1038.38 us, engine_rate 292.4 Mpixel/s, cpu_first 2670.5 us, cpu_best 2646.46 us |
 | `1794754244027087094-2256ed85` | 2026-11-15 | 3-1 | `5157921030ce` | returned | passed | run_total 28.557 s, launch_to_irq_bt709_full 1050.54 us, launch_to_irq_bt601_full 1049.13 us, launch_to_irq_bt709_limited 1049 us, launch_to_irq_bt601_limited 1049.04 us, launch_to_irq_scale_320 1039.63 us, launch_to_irq_scale_224 1037.88 us, engine_rate 292.4 Mpixel/s, cpu_first 2478 us, cpu_best 2478 us |
 | `1794764737608773205-864354f2` | 2026-11-15 | 3-1 | `1fcf2fb55387` | returned | failed | run_total 24.331 s, op1_engine_us 1050.4 us, op2_engine_us 1048.3 us, op3_engine_us 1038.8 us, op1_mpixel_per_s 292.5, cpu_best_us 2536.5 us, total_run_s 24.33 s |
+| `1796968959550030953-49f5315a` | 2026-12-11 | 3-1 | `2246fbdc42a8` | returned | passed | run_total 23.088 s, first_owner 1147 us, first_attach 358 us, warm_owner 294.5 us, first_engine 131.458 us, warm_engine 38.167 us |
+| `1796969589177965052-4ea1af11` | 2026-12-11 | 3-1 | `3eae07efae40` | returned | passed | run_total 24.57 s, first_owner 1149.12 us, first_attach 360 us, warm_owner 297.458 us, first_engine 130.958 us, warm_engine 38.333 us |
+| `1796969668721552047-b4090851` | 2026-12-11 | 3-1 | `d3918e51fa7e` | returned | passed | run_total 22.95 s, first_owner 1031.25 us, first_attach 359 us, warm_owner 105.708 us, first_engine 131.167 us, warm_engine 37.917 us |
 <!-- evidence-table:end -->
