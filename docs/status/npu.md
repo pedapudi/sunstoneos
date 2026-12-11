@@ -20,6 +20,7 @@ The NPU path is implemented: native model decoding, mappings, shared-provider st
 | Graph kinds NN, SP, ACT, transpose, shader | qualified on the board | byte-equal to the simulator | `npu-status-board-scope` |
 | EL0 queue, 31 slots, depth 64, backpressure (the depth is the declared `in_flight` since the one-image NPU series) | qualified on the board | relu 5.45 µs per job, 183,400 jobs/s; add 10.4 µs | [resources](../designs/npu-resources.md), `npu-status-runs-and-queue` |
 | Joined command sequences on the EL0 ring (`npu.sequences`) | qualified on the board | two linked relu graphs as one job: 10.41 µs against 12.17 µs as two dependent jobs, outputs equal to the reference; from the gated idle state the joined job ungates and matches (23.38 µs) | [resources](../designs/npu-resources.md#joined-command-sequences), `1796748664211591031-22b42392`, `1796896511913674791-f6838835` |
+| NPU command and timeout declarations | qualified on the board for one-fetch jobs. Multi-fetch joining and thermal drain checked on the host | 520 KiB declared command budget, 1.5 s caller timeout, 40 exact outputs through 20 local stops | [resources](../designs/npu-resources.md), `1796954556489889631-9102f56e` |
 | Run-time graph registration and links | qualified on the board | 31 graphs registered by the application in 12.5 ms, none linked into the OS | `npu-status-runs-and-queue`, `1793935520100554658-94afd2bd` |
 | Externally supplied models | qualified on the board | 18 graphs, 22.75 ms per pass | `npu-resources-external-models` |
 | Long attention layers (184 to 276 frames in 92-row blocks) | qualified on the board | 4.83 ms and 8.00 ms per job | `npu-status-long-attention-layers` |
@@ -70,7 +71,7 @@ The remaining NPU levers first, each with its saving and risk, then the qualific
 Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` records hold the results that earlier status prose described. Earlier prose evidence is in [the historical log](../history/status-npu-20261101.md).
 
 <!-- evidence-table:begin -->
-112 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+114 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -186,4 +187,6 @@ Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` recor
 | `1796895505999593045-3607f364` | 2026-12-10 | 3-1 | `8cc009f2b62d` | returned | passed | run_total 33.574 s, idle_gates 34, idle_resumes 34, ungate_max 7 us, job_after_5ms_p50 6.88 us, job_after_20ms_p50 16.67 us, added_p50 9.79 us, cpu_l_mhz 1794 MHz |
 | `1796895697788934564-053e849b` | 2026-12-10 | 3-1 | `aff19753c96f` | returned | failed | run_total 19.355 s, before_sweep_job 7.33 us, after_sweep_job 19.58 us, first_joined_job 22.96 us, joined_job 10.46 us, dependent_pair 12.24 us, idle_gates 2, idle_resumes 2, ungate_max 7 us, wrong_bytes 0, cpu_l_mhz 1794 MHz |
 | `1796896511913674791-f6838835` | 2026-12-10 | 3-3 | `d355a78a147f` | returned | passed | run_total 20.434 s, idle_gates 3, idle_resumes 3, ungate_max 7 us, before_sweep_job 20.17 us, after_sweep_job 17.54 us, first_joined_job 23.38 us, joined_job 10.46 us, dependent_pair 12.24 us, wrong_bytes 0, cpu_l_mhz 1794 MHz |
+| `1796954447746298538-647795e8` | 2026-12-11 | 3-3 | `9f974ed0079a` | returned | passed | run_total 24.262 s, joined_job 10.365 us, dependent_pair 12.184 us, first_joined_job 22.625 us, wrong_bytes 0 |
+| `1796954556489889631-9102f56e` | 2026-12-11 | 3-3 | `e5e42c03eb46` | returned | passed | run_total 23.038 s, exact_outputs 40, wrong_bytes 0, starts 20, stops 20, slowest_run 6.615 ms, cycles 145.999 ms, close_and_stop_max 101.125 us |
 <!-- evidence-table:end -->

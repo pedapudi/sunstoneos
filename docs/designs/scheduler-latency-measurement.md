@@ -9,6 +9,20 @@ interrupt-exit and lock-wait intervals when `SUNSTONE_SCHED_LATENCY_TRACE` is
 enabled. The recorder uses the architectural virtual counter and preserves raw
 ticks. The result contains its counter frequency.
 
+## Real-time wake qualification uses local timers
+
+`ret-latency-bar` releases CPU0 from its tick. Each of CPUs 1–7 expires
+its own one-tick wait on the local timer while CPUs 4–7 stream memory.
+Build both sides of a latency comparison with this release mask (`0x01`).
+The precise-wait and NPU fixtures retain mask `0x21` to exercise CPU5's
+cross-core notification from CPU0, alongside the local timeout paths.
+
+The board bar retains its L3 allocation of one way group for CPUs 0–3
+and three for CPUs 4–7. DSU scheme IDs restrict L3 allocations. Cache
+coherence traffic and memory-controller bandwidth remain shared. The
+[scheduler evidence](../evidence/scheduler.jsonl) records the core-0 load
+comparison and the local timer and DSU allocation trials.
+
 ## The reference sequence preserves task ownership and interrupt ordering
 
 The FreeRTOS reference is revision

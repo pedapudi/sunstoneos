@@ -20,7 +20,7 @@ struct nbg_checksum { uint32_t stored, computed; };
  * references to itself are invalid. HEADER AND DIRECTORY BYTES ARE NOT COVERED.
  * A match is not target admission, trusted model identity, or command validation.
  *
- * Caller supplies stable readable bytes, at most 256 MiB, and a writable result
+ * Caller supplies stable readable bytes and a writable result
  * disjoint from the file. Input may be unaligned. A stored zero is compared
  * normally; it never disables verification. MATCH returns the format's primary
  * stored/computed pair. MISMATCH returns the first failing pair, checking the

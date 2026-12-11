@@ -8,7 +8,6 @@
 #define NBG_MODEL_FIXED_SECTION_COUNT 27u
 #define NBG_MODEL_DIRECTORY_VERSION 0x20000u
 #define NBG_MODEL_DIRECTORY_HEADER_BYTES 48u
-#define NBG_MODEL_MAX_BYTES (256u * 1024u * 1024u)
 
 /* Serialized section order, independent of SDK in-memory structure order. */
 enum nbg_section_id {

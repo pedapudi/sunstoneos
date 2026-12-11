@@ -94,23 +94,21 @@ IMAGES = {
         '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_APPLICATION=latency',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # the latency image of the cores 1-7 bar on the board: CPU0's tick releases CPU0 and CPU5 (mask 0x21), CPUs 4-7 stream,
-    # with the cause, wake-segment, restore-span and scheduler traces and the L3 partition of the stage 5 baseline; the other
-    # cores' wake tasks wait one tick on their own deadlines
+    # the board's cores 1-7 latency bar: CPU0's tick releases CPU0, and each other core waits one tick on its local timer;
+    # CPUs 4-7 stream, with cause, wake-segment, restore-span and scheduler traces and the stage 5 L3 partition
     'ret-latency-bar': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_APPLICATION=latency',
         '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_L3_PARTITION=ON',
-        '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21',
+        '-DSUNSTONE_LATENCY_RELEASE_MASK=0x01',
         '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # the same image whose wake tasks outside the release mask wait with the precise deadline wait (runtime/deadline.c) for the
-    # same phase (apps/latency/workload.c, SUNSTONE_LATENCY_PRECISE)
+    # exercise CPU5's remote tick release alongside the local precise deadline wait (runtime/deadline.c)
     'ret-latency-bar-precise': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_LATENCY=ON',

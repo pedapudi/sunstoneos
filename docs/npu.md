@@ -358,8 +358,8 @@ Run the host inspector with a downloaded model path:
 python3 tools/inspect-nbg.py /path/to/network_binary.nb
 ```
 
-It accepts format `0x1001e`, limits input to 256 MiB, and emits JSON. It reads
-little-endian fields explicitly. The fixed header occupies 592 bytes and
+It reads the little-endian fields of format `0x1001e` and emits JSON. It maps the file and checks section ranges against
+the mapped span. The fixed header occupies 592 bytes and
 contains 27 section descriptors after byte 376. Their serialized order differs
 from the inspection executable's in-memory structure order.
 
