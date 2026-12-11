@@ -14,6 +14,10 @@ UndefinedBehaviorSanitizer, runs the primitives' known-answer tests, then serves
   file with a shorter and a longer one; and, from a client in this script speaking SFTP version 3 directly, the
   original's tail kept after a partial overwrite, the original kept when a connection ends mid-write, a write away
   from the file's end refused, and ".." stopping at the served root;
+- the same over a FAT32 card image through the board's file code (checks/ssh-linux.c --card): sftp's upload, listing,
+  download, rename over an existing file (posix-rename@openssh.com) and removal; scp replacing a file; a long name; the
+  shell's ls, cat, mv, rm, mkdir and rmdir with an error's message and status; a connection that ends mid-write; and
+  at the server's stop, a clean unmount that fsck.fat -n accepts;
 - refusals: a key not in authorized_keys, a line with options, a key removed from the file since the last connection,
   a packet altered on the wire, and a peer that never authenticates within the grace time.
 
@@ -39,8 +43,14 @@ GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{
 ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
           'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c',
           'network/ssh/ssh_mlkem.c', 'drivers/storage/storage_digest.c']
+CARD = ['network/ssh/ssh_files.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32_rw.c',
+        'drivers/storage/sunstone_fs.c']
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
-                'checks/ssh-linux.c', 'checks/ssh-kat.c']
+                'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
+                'include/fat32_rw.h', 'include/sunstone_fs.h']
+# The card image: one FAT32 partition from sector CARD_BASE, 512 MiB with 4 KiB clusters (FAT32 needs 65525 clusters).
+CARD_BASE = 2048
+CARD_SECTORS = 1 << 20
 SANITIZER_ENV = {**harness.SANITIZER_ENV, 'ASAN_OPTIONS': 'detect_leaks=1'}
 
 failures = []
@@ -62,7 +72,7 @@ def build(out, monocypher):
                                                                     'network/ssh/ssh_drbg.c',
                                                                     'network/ssh/ssh_mlkem.c',
                                                                     'drivers/storage/storage_digest.c']),
-                                ('ssh-linux', 'checks/ssh-linux.c', ENGINE)]:
+                                ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD)]:
         subprocess.run([str(harness.CLANG), *flags, str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
                         '-o', str(out / name)], check=True)
 
@@ -73,8 +83,9 @@ class Server:
         port_file = out / f'{name}.port'
         if port_file.exists():
             port_file.replace(out / f'{name}.port.old')
-        self.proc = subprocess.Popen([str(out / 'ssh-linux'), '--port-file', str(port_file), '--authorized-keys',
-                                      str(keys), *extra], stderr=self.log.open('w'),
+        auth = ['--authorized-keys', str(keys)] if keys else ['--card-identity', 'on']
+        self.proc = subprocess.Popen([str(out / 'ssh-linux'), '--port-file', str(port_file), *auth, *extra],
+                                     stderr=self.log.open('w'),
                                      env={**os.environ, **SANITIZER_ENV})
         for _ in range(200):
             if port_file.exists() and port_file.read_text().strip():
@@ -114,7 +125,7 @@ def shell_session(out, key, port):
     elapsed = time.monotonic() - start
     text = stdout.decode(errors='replace')
     (out / 'shell.txt').write_text(text)
-    check('shell lists the commands', 'cat        copy input to output\r\n' in text)
+    check('shell lists the commands', 'cat        copy input, or FILE..., to output\r\n' in text)
     check('shell groups quoted words', 'a  b c\r\n' in text)
     check('shell line editing erases with backspace', 'edited\r\n' in text and 'ecjo' in text)
     check('Ctrl-C interrupts a running command', elapsed < 15, f'{elapsed:.1f} s')
@@ -220,6 +231,153 @@ def sftp_tests(out, key, port, root):
         (root / name).replace(out / f'{name}.served')
 
 
+def card_image(path):
+    """A disk image with an MBR naming one FAT32 partition (type 0x0c), as the board's card has."""
+    with open(path, 'wb') as f:
+        f.truncate((CARD_BASE + CARD_SECTORS) * 512)
+    subprocess.run(['/usr/sbin/mkfs.fat', '-F', '32', '-s', '8', '-n', 'SUNSTONE', '--offset', str(CARD_BASE), str(path),
+                    str(CARD_SECTORS // 2)], check=True, capture_output=True)
+    with open(path, 'r+b') as f:
+        f.seek(446)
+        f.write(bytes([0, 0, 0, 0, 0x0c, 0, 0, 0]) + struct.pack('<II', CARD_BASE, CARD_SECTORS) + bytes(48) + b'\x55\xaa')
+
+
+def card_tests(out, key, port):
+    """SFTP and the shell's file commands over the card image; the files are checked over SSH itself."""
+    args = ssh_args(out, key, port)
+    upload = out / 'card-upload.bin'
+    upload.write_bytes(os.urandom(20_000_000))
+    short = out / 'card-short.bin'
+    short.write_bytes(os.urandom(1000))
+    down, down2, down3 = out / 'card-down.bin', out / 'card-down2.bin', out / 'card-down3.bin'
+    for p in (down, down2, down3):
+        if p.exists():
+            p.replace(out / f'{p.name}.old')
+    batch = out / 'card-batch'
+    batch.write_text(f'mkdir d\ncd d\nput {upload} up.bin\nput {short} "A long name.bin"\nls -l\nget up.bin {down}\n'
+                     f'rename "A long name.bin" up.bin\nget up.bin {down2}\nls\nrm up.bin\ncd ..\nrmdir d\n')
+    sftp = ['sftp', *['-P' if a == '-p' else a for a in args[1:-1]], '-b', str(batch), args[-1]]
+    r = run(sftp)
+    listing = r.stdout.decode(errors='replace')
+    after = run([*args, 'ls', '/'])
+    check('card: sftp makes a directory, uploads, lists, downloads, renames over a file and removes',
+          r.returncode == 0 and down.read_bytes() == upload.read_bytes() and down2.read_bytes() == short.read_bytes() and
+          ' 20000000 ' in listing and 'A long name.bin' in listing and after.returncode == 0 and b' d/' not in after.stdout,
+          listing[-600:] + r.stderr.decode(errors='replace')[-400:] + repr(after))
+    scp = ['scp', *['-P' if a == '-p' else a for a in args[1:-1]]]
+    target = f'{args[-1]}:/f.bin'
+    ok = []
+    for src in (upload, short, upload):
+        r = run([*scp, str(src), target])
+        got = run([*args, 'cat', '/f.bin'])
+        ok.append(r.returncode == 0 and got.returncode == 0 and got.stdout == src.read_bytes())
+    check('card: scp replaces a file with a shorter and then a longer one', all(ok), str(ok))
+    r = run([*scp, target, str(down3)])
+    check('card: scp downloads', r.returncode == 0 and down3.read_bytes() == upload.read_bytes())
+
+    steps = [(['mkdir', '/s'], 0), (['mv', '/f.bin', '/s.bin'], 0), (['ls', '/'], 0), (['cat', '/s.bin'], 0),
+             (['rm', '/nope'], 1), (['rmdir', '/'], 1), (['rm', '/s'], 1), (['ls', '/s.bin'], 0), (['rm', '/s.bin'], 0),
+             (['rmdir', '/s'], 0), (['ls'], 0)]
+    results = [(run([*args, *cmd]), want) for cmd, want in steps]
+    statuses = [res.returncode == want for res, want in results]
+    root = results[2][0].stdout.decode(errors='replace')
+    check('card: the shell makes, renames, lists, writes and removes files with their statuses',
+          all(statuses) and f'd {0:12}  s/\n' in root and f'- {20_000_000:12}  s.bin\n' in root and
+          results[3][0].stdout == upload.read_bytes() and
+          results[4][0].stderr.startswith(b'rm: /nope: ') and results[7][0].stdout == f'- {20_000_000:12}  s.bin\n'.encode() and
+          results[10][0].stdout == b'', f'{statuses} {root!r} {results[4][0].stderr!r} {results[10][0].stdout!r}')
+
+    r = run([*scp, str(short), target])
+    c = Sftp(args)
+    h = c.open(b'/f.bin', 2)
+    c.write(h, 0, b'zz')
+    c.end()
+    time.sleep(0.3)
+    r = run([*args, 'ls', '/'])
+    got = run([*args, 'cat', '/f.bin'])
+    check('card: a connection that ends mid-write leaves the original and no partial file',
+          r.stdout == f'- {1000:12}  f.bin\n'.encode() and got.stdout == short.read_bytes(), repr(r.stdout))
+
+
+def provision_card_identity(out, port, key, authorized_keys):
+    host_key = out / 'provisioned-host-key'
+    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'card fixture', '-f', str(host_key)], check=True)
+    batch = out / 'provision-identity'
+    batch.write_text(f'mkdir /ssh\nput {host_key} /ssh/host_ed25519\n'
+                     f'put {host_key.with_suffix(".pub")} /ssh/host_ed25519.pub\n'
+                     f'put {authorized_keys} /ssh/authorized_keys\n')
+    args = ssh_args(out, key, port)
+    r = run(['sftp', *['-P' if a == '-p' else a for a in args[1:-1]], '-b', str(batch), args[-1]])
+    check('card identity: the fixture provisions the key pair and login keys', r.returncode == 0)
+    return host_key.with_suffix('.pub')
+
+
+def card_identity_tests(out, image, public_key, owner, replacement):
+    def pinned(key, port):
+        host_file = out / 'card-known-hosts'
+        public = public_key.read_text()
+        host_file.write_text(f'[127.0.0.1]:{port} {public}')
+        args = ssh_args(out, key, port)
+        args[args.index('StrictHostKeyChecking=accept-new')] = 'StrictHostKeyChecking=yes'
+        args[args.index(f'UserKnownHostsFile={out / "known_hosts"}')] = f'UserKnownHostsFile={host_file}'
+        return args
+
+    server = Server(out, 'card-identity', None, '--card', str(image))
+    try:
+        args = pinned(owner, server.port)
+        r = run([*args, 'echo', 'card'])
+        check('card identity: the pinned host key and card login key authenticate', r.returncode == 0 and r.stdout == b'card\n')
+        incoming = out / 'card-public-key'
+        batch = out / 'check-card-identity'
+        batch.write_text(f'get /ssh/host_ed25519.pub {incoming}\n'
+                         f'put {replacement.with_suffix(".pub")} /ssh/authorized_keys.part-0\n'
+                         'rename /ssh/authorized_keys.part-0 /ssh/authorized_keys\n')
+        r = run(['sftp', *['-P' if a == '-p' else a for a in args[1:-1]], '-b', str(batch), args[-1]])
+        check('card identity: SFTP obtains the matching public key and replaces authorized_keys',
+              r.returncode == 0 and incoming.is_file() and incoming.read_bytes() == public_key.read_bytes(),
+              r.stderr.decode(errors='replace'))
+        denied = run([*args, 'exit', '0'])
+        args = pinned(replacement, server.port)
+        admitted = run([*args, 'exit', '0'])
+        check('card identity: the next login sees the changed authorized_keys',
+              denied.returncode == 255 and admitted.returncode == 0)
+        private_paths = ('/ssh/host_ed25519', '/SSH/host_ed25519', '/ssh/HOST_E~1')
+        denied = [run([*args, 'cat', path]) for path in private_paths]
+        check('card identity: the private key and its aliases are unreadable through shell cat',
+              all(r.returncode == 1 and not r.stdout for r in denied))
+        c = Sftp(args)
+        try:
+            check('card identity: SFTP refuses to open the private key',
+                  c.open(b'/SSH/host_ed25519', 1) is None)
+            direct_truncate = c.open(b'/ssh/authorized_keys', 2 | 8 | 16)
+            check('card identity: authorization updates require an atomic replacement', direct_truncate is None)
+            if direct_truncate is not None:
+                c.close(direct_truncate)
+            open_files = [c.open(b'/f.bin', 1) for _ in range(4)]
+            saturated_login = run([*args, 'exit', '0'])
+            check('card identity: root files and authentication remain available with all file descriptors held',
+                  all(open_files) and saturated_login.returncode == 0)
+            for handle in open_files:
+                if handle is not None:
+                    c.close(handle)
+        finally:
+            c.end()
+        refused = run([*args, 'rm', '/ssh/host_ed25519'])
+        check('card identity: shell file commands cannot remove the private key', refused.returncode == 1)
+    finally:
+        log = server.stop()
+    check('card identity: the first service unmounted cleanly', 'card unmounted' in log)
+
+    server = Server(out, 'card-identity-reopen', None, '--card', str(image))
+    try:
+        r = run([*pinned(replacement, server.port), 'echo', 'reopened'])
+        check('card identity: the same host key and updated authorization survive a reopen',
+              r.returncode == 0 and r.stdout == b'reopened\n')
+    finally:
+        log = server.stop()
+    check('card identity: the reopened service unmounted cleanly', 'card unmounted' in log)
+
+
 class Tamper:
     """A TCP relay that flips one bit of the client's stream at a given offset, past the key exchange."""
     def __init__(self, port, offset):
@@ -302,6 +460,10 @@ def main():
     kat = subprocess.run([str(out / 'ssh-kat')], capture_output=True, text=True, env={**os.environ, **SANITIZER_ENV})
     print(kat.stdout, end='')
     check('known-answer tests', kat.returncode == 0)
+    budget = subprocess.run([str(out / 'ssh-linux'), '--packet-budget'], capture_output=True, text=True,
+                            env={**os.environ, **SANITIZER_ENV})
+    check('a declared 64 KiB packet fits, and the connection refuses insufficient backing memory',
+          budget.returncode == 0, budget.stderr)
     mlkem_against_openssl(out)
 
     keys = {}
@@ -378,6 +540,24 @@ def main():
     check("a running command's stop hook runs once when its connection drops", log.count('hold stopped') == 1,
           str(log.count('hold stopped')))
     check('no sanitizer report', 'ERROR: AddressSanitizer' not in log and 'runtime error' not in log)
+
+    work = harness.ram_directory('ssh-card-')
+    image = work / 'card.img'
+    card_image(image)
+    card = Server(out, 'card', authorized, '--card', str(image))
+    try:
+        card_tests(out, keys['owner'], card.port)
+        public_key = provision_card_identity(out, card.port, keys['owner'], authorized)
+    finally:
+        log = card.stop()
+    check('card: the server unmounted the volume at its stop', 'card unmounted' in log, log[-400:])
+    check('card: no sanitizer report', 'ERROR: AddressSanitizer' not in log and 'runtime error' not in log, log[-2000:])
+    card_identity_tests(out, image, public_key, keys['owner'], keys['stranger'])
+    part = work / 'part.img'
+    subprocess.run(['dd', f'if={image}', f'of={part}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={CARD_BASE * 512}',
+                    f'count={CARD_SECTORS * 512}', 'conv=sparse', 'status=none'], check=True)
+    r = subprocess.run(['/usr/sbin/fsck.fat', '-n', str(part)], capture_output=True, text=True)
+    check('card: fsck.fat -n finds the volume clean', r.returncode == 0, r.stdout[-600:] + r.stderr[-300:])
 
     grace = Server(out, 'grace', authorized, '--grace-ms', '1000')
     try:

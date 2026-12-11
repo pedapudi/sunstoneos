@@ -155,6 +155,12 @@ struct fwr_file {
     uint32_t flight_sectors;
 };
 
+/* Where a device's one FAT32 volume lies and the memory its mount needs (struct fwr_config): the partition's first sector and
+ * length from the MBR (its one entry of type 0x0b or 0x0c), and from the volume's boot sector the cluster size, which
+ * cluster_buffer must hold, and the recovery bitmap's bytes. sector is a FWR_SECTOR-byte buffer for the two reads. FWR_OK; FWR_IO;
+ * FWR_NOT_FOUND when the MBR does not hold exactly one FAT32 partition; or the status fwr_mount would give for the boot sector. */
+int fwr_probe(const struct fwr_device *, uint8_t sector[FWR_SECTOR], uint64_t *base, uint64_t *sectors, size_t *cluster_bytes,
+              size_t *recovery_bitmap_bytes);
 /* Mount. A volume whose FAT[1] dirty flag is set is recovered first (needs recovery_bitmap). */
 int fwr_mount(struct fwr_volume *, const struct fwr_config *);
 /* Writes the FSInfo hint, then clears the dirty flag. FWR_BUSY while files are open. */
@@ -167,6 +173,7 @@ int fwr_rename(struct fwr_volume *, const char *from, const char *to);
 
 int fwr_mkdir(struct fwr_volume *, const char *path);
 int fwr_unlink(struct fwr_volume *, const char *path);
+/* FWR_OK with the entry's size and type; "/" (or "") is the root directory, of size 0. */
 int fwr_exists(struct fwr_volume *, const char *path, uint64_t *size, int *is_directory);
 
 /* Open for writing. FWR_O_CREATE fails when the path exists; FWR_O_APPEND continues an
@@ -213,6 +220,8 @@ struct fwr_cursor {
     uint32_t first, cluster;
 };
 int fwr_read_cursor(struct fwr_volume *, struct fwr_cursor *, const char *path, uint64_t offset, void *out, size_t n, size_t *got);
+
+/* Directory listings: include/fat32_dir.h. */
 
 const struct fwr_wear *fwr_wear(const struct fwr_volume *);
 /* 1 when a write of count sectors at an absolute sector lies wholly inside the FAT copies, the

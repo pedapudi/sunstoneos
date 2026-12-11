@@ -497,6 +497,18 @@ struct stcp_conn *stcp_accept(struct stcp_listener *l)
     return c;
 }
 
+struct stcp_conn *stcp_accept_handoff(struct stcp_listener *l)
+{
+    struct stcp_conn *c = stcp_accept(l);
+    if (c) ++l->handed_off;
+    return c;
+}
+
+void stcp_accept_done(struct stcp_listener *l)
+{
+    --l->handed_off;
+}
+
 void stcp_listener_close(struct stcp_listener *l)
 {
     struct stcp_stack *s = l->stack;
@@ -870,7 +882,7 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
             reset_for(s, src, dst, seg, len);
         return;
     }
-    if (l->queued + l->half_open >= l->backlog)
+    if (l->queued + l->half_open + l->handed_off >= l->backlog)
         return; /* The peer retransmits its SYN, as with a full Linux backlog. */
     struct stcp_open o = l->open;
     o.local_addr = dst;

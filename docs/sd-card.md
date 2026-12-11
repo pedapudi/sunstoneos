@@ -169,6 +169,11 @@ A failure survives a watchdog reset only as two words in RTC memory: a value wor
 | 37 to 40 | a recovery that did not finish: restart refused, identification again, card query, interrupt re-armed | below |
 | 41, 42 | the re-opening of a card found at 1.8 V: its read, its close | |
 
+The detail for stage 6 is the line of the failed check in `drivers/storage/a733_mmc_platform.c` at the build's
+revision. The platform checks bindings, descriptor memory, pin configuration and PMIC identity before its first
+controller operation. The PMIC identity query reads the immutable lifetime and the atomic provider fault flag
+while the PMIC owner can continue processing transactions.
+
 - **Stages 33 and 34, detail** (`sd_note.h:os_sd_where_detail`, 26 bits): the `RINTSTS` bits 15:1 of both reads taken at the fault in 14:0; the bus timing in 16:15; the IDMAC descriptor reached in 22:17 (62 unreadable, 63 outside the list); the core error, clamped to 7, in 25:23. **Aux** (`os_sd_where_aux`): the 512-byte blocks the card side had taken, `SMHC_TBC0 / 512`, in 8:0; the IDMAC error bits (`sunxi_mmc.h:sunxi_mmc_idst4`: fatal bus error, descriptor unavailable, card-error summary, abnormal summary) in 12:9; the piece's size class (0: one sector, 1: two to 32, 2: 33 to 255, 3: 256) in 14:13. The core reads `TBC0` (`0x48`), `TBC1` (`0x4c`) and the current host descriptor (`0x90`) in `sunxi_mmc.c:write_where`.
 - **Stages 37 to 40, value** (`sd_note.h:os_sd_first_fault`, the session's first fault): `RINTSTS` bits 15:2 of both reads in 13:0; bit 18 (write-busy timeout) in bit 14; the source line of the check that raised the fault (`result.fault_line`, `sunxi_mmc.c:fault_at`) in 25:15. **Aux** (`os_sd_recover_aux`): the platform's result in 2:0 and its fault flag in 3; the `board_live` refusal bits (fatal, service window, session deadline) in 6:4; the owner's lifetime deadline passed in 7; the first fault's size class in 9:8 and IDMAC bits in 13:10; in 14, whether the loop ended on a platform result and not on `board_live()` or the lifetime. The aux of the first stop is kept (`large_sd.c:write_fail` does not overwrite it).
 - **The maintenance hook.** A stop with a non-zero status that left no other note writes one with value `0xfc01` (EL1) or `0xfc03` (EL3); a clean exit leaves none (`apps/board/stop_note.h`).

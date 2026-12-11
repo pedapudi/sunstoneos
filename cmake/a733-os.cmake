@@ -180,9 +180,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
-  # while the SSH service serves; built like radio-scan, with the SSH service linked.
+  # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
+  # it serves the card's files too (stage 5): the session's first input is then the card's write bounds, which the runner
+  # admits with the coordinator's approval record (tools/storage_bounds.py).
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs SUNSTONE_A733_OS_RADIO_SCAN=ON and Monocypher (tools/fetch-sources.py monocypher)")
+  endif()
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c" PROPERTIES COMPILE_DEFINITIONS SSH_SHELL_FILES=1)
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
@@ -394,6 +399,12 @@ elseif(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
   add_subdirectory("${SUNSTONE_SOURCE_ROOT}/sdk/mesa" "${CMAKE_BINARY_DIR}/mesa-sdk")
   add_subdirectory("${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}" "${CMAKE_BINARY_DIR}/${SUNSTONE_APPLICATION}")
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
+elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
+  if(NOT SUNSTONE_A733_OS_GPU)
+    message(FATAL_ERROR "The raw GPU context check requires SUNSTONE_A733_OS_GPU=ON")
+  endif()
+  add_sunstone_application(gpu-contexts SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-contexts/main.c")
+  add_sunstone_image(sunstone-a733-os-gpu-contexts LIFETIME ${os_lifetime} APPLICATION gpu-contexts)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   if(NOT SUNSTONE_A733_OS_GPU)
     message(FATAL_ERROR "GPU lifecycle requires SUNSTONE_A733_OS_GPU=ON")

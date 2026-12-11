@@ -706,8 +706,9 @@ const struct os_large_device *os_large_device(void)
         if (!a733_mmc_platform_native_init_selected(&native, &providers.shared.locks, xTaskGetCurrentTaskHandle(), SUNXI_MMC_SD,
                 A733_MMC_EMMC_SDC2, admit, &platform)) return DIAGP(5, 0);
         native.operations.dma_sync = dma_sync;
-        if (!a733_mmc_platform_init(&platform, &config, &native.operations, &native, &providers.shared.clocks,
-                &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic)) return DIAGP(6, 0);
+        unsigned init_line = a733_mmc_platform_init_detail(&platform, &config, &native.operations,
+                &native, &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
+        if (init_line) return DIAGP(6, init_line);
         opened = 1;
         /* Identification polls for up to a millisecond per wake and yields so that the PMIC task can answer. */
         for (;;) {
