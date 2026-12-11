@@ -180,9 +180,15 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "bluetooth-hid-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
   endif()
+  set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c")
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_card.c")
+    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
+      PROPERTIES COMPILE_DEFINITIONS BLUETOOTH_HID_CARD_BONDS=1)
+  endif()
   add_sunstone_application(bluetooth-hid-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c"
+            "${ble_hid_bond_disk}"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)

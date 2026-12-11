@@ -5,6 +5,9 @@ import struct
 HEADER = struct.Struct('<IIi5I2Q')
 CENTRAL = struct.Struct('<8IQ')
 RESULT_BYTES = HEADER.size + 2 * CENTRAL.size
+SD = struct.Struct('<4Q')
+SD_RESULT_BYTES = RESULT_BYTES + SD.size
+SD_FIELDS = ('phase', 'file_bytes', 'data_written', 'metadata_written')
 STAGES = (
     'starting', 'first-scan', 'first-connect', 'first-rendezvous', 'first-pair', 'first-hid', 'first-close',
     'bond-reload', 'second-scan', 'second-connect', 'second-rendezvous', 'second-encrypt', 'second-hid',
@@ -20,15 +23,15 @@ def inputs():
 
 
 def decode(payload):
-    if len(payload) != RESULT_BYTES:
-        raise ValueError(f'Bluetooth HID result is {len(payload)} bytes, expected {RESULT_BYTES}.')
+    if len(payload) not in (RESULT_BYTES, SD_RESULT_BYTES):
+        raise ValueError(f'Bluetooth HID result is {len(payload)} bytes, expected {RESULT_BYTES} or {SD_RESULT_BYTES}.')
     (stage, error, detail, loaded, peripheral_connected, peripheral_security, peripheral_bonds,
      protected_writes, elapsed, peripheral_us) = HEADER.unpack_from(payload)
     if stage >= len(STAGES) or error >= len(ERRORS):
         raise ValueError('Bluetooth HID result has an unknown stage or error.')
     first = dict(zip(PHASE_FIELDS, CENTRAL.unpack_from(payload, HEADER.size)))
     second = dict(zip(PHASE_FIELDS, CENTRAL.unpack_from(payload, HEADER.size + CENTRAL.size)))
-    return {
+    result = {
         'stage': STAGES[stage], 'error': ERRORS[error], 'detail': detail, 'bond_reloaded': loaded,
         'first_link': first, 'second_link': second, 'elapsed_us': elapsed,
         'peripheral': {
@@ -36,13 +39,48 @@ def decode(payload):
             'protected_writes': protected_writes, 'elapsed_us': peripheral_us,
         },
     }
+    if len(payload) == SD_RESULT_BYTES:
+        result['sd'] = dict(zip(SD_FIELDS, SD.unpack_from(payload, RESULT_BYTES)))
+    return result
 
 
-def expected(_):
+def expected(phase=None):
     hid = {'connected': 1, 'security': 1, 'report_maps': 1, 'keyboard': 1, 'mouse': 1, 'disconnect_reason': 0x16}
+    if phase in ('pair', 'restore'):
+        restore = phase == 'restore'
+        inactive = dict.fromkeys(PHASE_FIELDS, 0)
+        return {
+            'stage': 'complete', 'error': 'none', 'detail': 0, 'bond_reloaded': int(restore),
+            'first_link': inactive if restore else {**hid, 'restored': 0, 'bonds': 1},
+            'second_link': {**hid, 'restored': 1, 'bonds': 0} if restore else inactive,
+            'peripheral': {'connected': 0, 'security': 0, 'bonds': 0, 'protected_writes': 0, 'elapsed_us': 0},
+            'sd': {'phase': 2 if restore else 1, 'file_bytes': 52, 'data_written': 0 if restore else 512,
+                   **({'metadata_written': 0} if restore else {})},
+        }
     return {
         'stage': 'complete', 'error': 'none', 'detail': 0, 'bond_reloaded': 1,
         'first_link': {**hid, 'restored': 0, 'bonds': 1},
         'second_link': {**hid, 'restored': 1, 'bonds': 0},
         'peripheral': {'connected': 1, 'security': 1, 'bonds': 1, 'protected_writes': 1},
     }
+
+
+def failures(result):
+    phase = None
+    if 'sd' in result:
+        phase = {1: 'pair', 2: 'restore'}.get(result['sd']['phase'])
+        if phase is None:
+            return ['Unknown SD bond phase.']
+
+    def compare(actual, wanted, prefix=''):
+        errors = []
+        for field, value in wanted.items():
+            name = prefix + field
+            got = actual.get(field)
+            if isinstance(value, dict) and isinstance(got, dict):
+                errors.extend(compare(got, value, name + '.'))
+            elif got != value:
+                errors.append(f'{name} was {got!r}, expected {value!r}.')
+        return errors
+
+    return compare(result, expected(phase))

@@ -281,6 +281,16 @@ Report Map. The client also runs discovery and subscription after reconnect.
 Protocol. It saves and reloads a bond through the SDK file API on a
 RAM-backed FAT32 volume for the read-only returning session. A board run
 qualified Just Works in both roles and encrypted reconnect with the reloaded
-bond. BlueZ emulated the keyboard and mouse. Physical HID peripherals and bond
-persistence across a board restart still need qualification.
+bond. BlueZ emulated the keyboard and mouse.
+
+The SD-write build of the fixture uses an admitted scratch-card FAT32 data
+partition. The pair phase creates a fresh bond file through the SDK, then
+syncs the file and unmounts and closes the card before the runner retires the
+session. The restore phase opens the card with writes disabled, loads the
+same file before connecting, and requires the stored-key encryption event
+and both protected HID reports. It fails on a new bond event or any card
+write. One BlueZ fixture process retains its bond across both sessions.
+
+Physical HID peripherals and bond persistence across a board power cycle
+still need qualification.
 [Radio evidence](../evidence/radio.jsonl)
