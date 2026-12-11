@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_A733_PMIC_H
 #define SUNSTONE_A733_PMIC_H
 #include "a733_rail_leases.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_pins.h"
 #define A733_PMIC_REQUESTS 8u
 enum a733_pmic_status {
@@ -95,9 +96,9 @@ int a733_pmic_init(struct a733_pmic *,const struct a733_pmic_config *,
  * clock backing. Each returns the adapter's result: 1 on success. Outside
  * returns 0 for a provider whose operations are not set. */
 static inline int a733_pmic_now(const struct a733_pmic *p,uint64_t *out)
-{return p->pmic_bus_ops.now(p->cookie,out);}
+{return SS_STACK_CALL(a733_pmic_ops.now, p->pmic_bus_ops.now)(p->cookie,out);}
 static inline int a733_pmic_outside(const struct a733_pmic *p,const void *v,size_t n)
-{return p->pmic_bus_ops.outside ? p->pmic_bus_ops.outside(p->cookie,v,n) : 0;}
+{return p->pmic_bus_ops.outside ? SS_STACK_CALL(a733_pmic_ops.outside, p->pmic_bus_ops.outside)(p->cookie,v,n) : 0;}
 /* Before concurrency, once: submit calls kick(context) after queuing a
  * request, and domains names the power-domain owner whose supply record the
  * GPU supply consumer reads and on which the GPU platform registers its

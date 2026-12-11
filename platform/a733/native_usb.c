@@ -163,16 +163,23 @@ static int native_usb_init(struct a733_native_usb *n,const struct a733_native_us
     n->used=1;n->boot=*b;n->live=live;n->fail=fail;n->context=context;
     atomic_init(&n->pmic_ready,0);atomic_init(&n->usb_prepared,0);
     if(!a733_counter_clock_init(&n->counter,24000000)||
-       !a733_platform_locks_init(&n->locks,a733_counter_clock_now,&n->counter)||
-       !a733_clock_leases_init(&n->clocks,a733_counter_clock_now,&n->counter,clock_holders,clock_holder_count))return 0;
-    struct a733_pins_locks pl={enter,leave,now,n};
+       !a733_platform_locks_init(&n->locks,SS_STACK_BIND(a733_platform_locks.now, a733_counter_clock_now),&n->counter)||
+       !a733_clock_leases_init(&n->clocks,SS_STACK_BIND(a733_clock_leases.now, a733_counter_clock_now),
+           &n->counter,clock_holders,clock_holder_count))return 0;
+    struct a733_pins_locks pl={
+        SS_STACK_BIND(a733_pin_lock.enter, enter),
+        SS_STACK_BIND(a733_pin_lock.leave, leave),
+        SS_STACK_BIND(a733_pin_lock.now, now),
+        n,
+    };
     if(!a733_pins_native_init(&n->pin_native,&pl)||
        !a733_pins_init_banks(&n->pins,&n->pin_native.operations,&n->pin_native,&n->boot.pins)||
        !a733_gpu_resources_native_init(&n->gpu_native,&n->locks.callbacks))return 0;
     n->gpu_native.operations.now=gpu_resource_clock;
     if(!a733_gpu_resources_init_clients(&n->gpu,&n->gpu_native.operations,&n->gpu_native,pck_clients,pck_client_count))
         return 0;
-    struct a733_rail_binding rb={&n->clocks,&n->gpu,b->identity,a733_counter_clock_now,&n->counter};
+    struct a733_rail_binding rb={&n->clocks,&n->gpu,b->identity,
+        SS_STACK_BIND(a733_rail_binding.now, a733_counter_clock_now),&n->counter};
     if(!a733_rail_leases_init(&n->rails,&rb,rail_holders,rail_holder_count))return 0;
     return 1;
 }
