@@ -27,6 +27,7 @@ PMIC = runpy.run_path(str(TOOLS / 'os-stack-pmic-spec.py'))
 TYPEC = runpy.run_path(str(TOOLS / 'os-stack-typec-spec.py'))
 THERMAL = runpy.run_path(str(TOOLS / 'os-stack-thermal-spec.py'))
 USB0 = runpy.run_path(str(TOOLS / 'os-stack-usb0-spec.py'))
+SD = runpy.run_path(str(TOOLS / 'os-stack-sd-spec.py'))
 IDLE = 'prvPassiveIdleTask'
 FIXED_ENTRIES = {
     IDLE: 'os_passive_idle_stack_bytes',
@@ -117,6 +118,7 @@ def stack_proofs(image, roots, source_cache):
         spec, _ = TYPEC['complete_typec_spec'](image, spec, depths)
         spec, _ = THERMAL['complete_thermal_spec'](image, spec, depths)
         spec, _ = USB0['complete_usb0_spec'](image, spec, depths, source_cache=source_cache)
+        spec, _ = SD['complete_sd_spec'](image, spec, depths)
     graph = linked_graph(image, spec)
     shared = {}
     report = {}

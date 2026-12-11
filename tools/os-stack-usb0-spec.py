@@ -92,13 +92,15 @@ def platform_operations(image, root):
 
 
 def register_definition(instructions, index, register):
+    alias = instructions[index].reg_name(register).lstrip('wx')
     jumps = {op.operands[-1].imm for op in instructions if CS_GRP_JUMP in op.groups and
              op.operands[-1].type == ARM64_OP_IMM}
     for previous, op in zip(reversed(instructions[:index]), reversed(instructions[1:index + 1])):
         if op.address in jumps or CS_GRP_CALL in previous.groups or CS_GRP_JUMP in previous.groups:
             break
-        if register in previous.regs_access()[1]:
-            return previous
+        written = previous.regs_access()[1]
+        if any(previous.reg_name(reg).lstrip('wx') == alias for reg in written):
+            return previous if register in written else None
     return None
 
 
