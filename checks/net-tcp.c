@@ -1206,6 +1206,48 @@ static void test_backlog(void)
     printf("PASS listen backlog\n");
 }
 
+static void *budget_ring_alloc(void *ctx, size_t bytes)
+{
+    size_t *available = ctx;
+    if (bytes > *available)
+        return NULL;
+    void *ring = calloc(1, bytes);
+    if (ring)
+        *available -= bytes;
+    return ring;
+}
+
+static void budget_ring_release(void *ctx, void *ring, size_t bytes)
+{
+    *(size_t *)ctx += bytes;
+    free(ring);
+}
+
+static void test_socket_ring_budget(void)
+{
+    /* A declaration one byte above the former 512 KiB SSH ring size. */
+    const uint32_t ring_bytes = (512u << 10) + 1u;
+    const size_t both_rings = 2u * ring_bytes;
+    size_t available = both_rings - 1;
+    const struct stcp_env env = {.ctx = &available, .alloc = xalloc, .release = xfree,
+                                 .ring_alloc = budget_ring_alloc, .ring_release = budget_ring_release};
+    struct stcp_stack *stack = stcp_stack_create(&env, NULL);
+    CHECK(stack, "allocate TCP stack");
+    const struct stcp_open opts = open_spec(ring_bytes, ring_bytes);
+    const bool refused = !stcp_connect(stack, &opts, now) && available == both_rings - 1;
+    available++;
+    struct stcp_conn *conn = stcp_connect(stack, &opts, now);
+    uint8_t *tx, *rx;
+    size_t tx_bytes = 0, rx_bytes = 0;
+    if (conn)
+        stcp_rings(conn, &tx, &tx_bytes, &rx, &rx_bytes);
+    const bool admitted = tx_bytes == ring_bytes && rx_bytes == ring_bytes && available == 0;
+    stcp_stack_destroy(stack);
+    CHECK(refused, "a shortage of one byte refuses the socket and releases the first ring");
+    CHECK(admitted && available == both_rings, "both rings get the declared size and return it on teardown");
+    printf("PASS declared socket ring budget\n");
+}
+
 /* BBR (docs/designs/tcp-bbr.md): the pacing deadline, delivery-rate samples from cumulative and selective ACKs, the
  * application-limited mark, and a loss that does not reduce the window. */
 static void test_bbr(void)
@@ -1434,6 +1476,7 @@ int main(void)
     test_bbr();
     test_checksum_copy();
     test_backlog();
+    test_socket_ring_budget();
     test_deadline_heap();
     test_fused_rx_invariants();
     if (S)
