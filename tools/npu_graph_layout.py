@@ -3,8 +3,9 @@
 regions(paths) builds tools/npu_graph_layout.c with drivers/npu/nbg_model.c, nbg_assembly.c, nbg_relocation.c and
 nbg_checksum.c (cached under ~/.cache/sunstoneos/host-tools by the digest of those sources) and returns, for each graph, its
 read, write and constant region bytes: the input allocations; the memory pool and the output allocations; the descriptors,
-coefficients and dynamic input. A graph registered after admission must fit regions of the declared tensor_bytes for its
-reads and for its writes (drivers/npu/a733_npu_runtime.c), so the write region, which holds the pool, is part of that bound.
+coefficients and dynamic input. The command field counts the assembled stream, including LINKs, before padding.
+For run-time registration, the declared tensor_bytes budget applies to both read and write regions, including the pool
+in the write region (drivers/npu/a733_npu_runtime.c).
 """
 import hashlib
 import os
@@ -34,7 +35,7 @@ def tool():
 
 
 def regions(paths):
-    """[{'read': bytes, 'write': bytes, 'constant': bytes}] for each graph file, in order."""
+    """[{'read': bytes, 'write': bytes, 'constant': bytes, 'command': bytes}] for each graph file, in order."""
     if not paths:
         return []
     done = subprocess.run([str(tool()), *map(str, paths)], capture_output=True, text=True)
