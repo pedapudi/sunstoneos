@@ -268,9 +268,26 @@ are in `apps/bluetooth/security-source.json`. The adapter preserves original
 source license notices and the Apache license. It removes platform includes and
 logging registration, supplies fixed copied command buffers and connection
 lookups, and reuses the original security-level decision body. No Zephyr runtime
-or second Bluetooth transport runs on the board. Keys remain in RAM until full
-power removal. Replacement pairing and authenticated-key replacement retain a
-failure before changing existing proof.
+or second Bluetooth transport runs on the board. The legacy headset profile
+keeps its keys in RAM. Its security worker can also accept persisted keys
+before any link starts and export verified bonds to its application.
+
+The application task loads Classic records with `ss_classic_bond_load` and
+saves them with `ss_classic_bond_save`. The same FAT32 file can also contain
+LE records written through `ss_ble_bond_save`. Each record carries a
+transport tag and a checksum. A Classic record contains the peer identity,
+a 128-bit BR/EDR Link Key, and the authentication and Secure Connections
+flags. Its identity remains separate from an LE identity with the same
+address bytes. An application can load as many Classic identities as its
+declared table holds. Each save synchronizes the file through the SDK.
+
+The Classic owner copies loaded candidates into its registered key table.
+After a link proves authentication, encryption and encryption-key size,
+the owner can tell the application whether it used a cached key. The owner
+rejects a replacement Link Key Notification for an existing key. The host
+checks exercise the import and restored HCI exchange, and save and load
+both record types in separate processes on a FAT32 image. Physical
+qualification of Classic bond persistence is pending.
 
 An integrated headset application can register Classic capacity with
 `SS_BLUETOOTH_CLASSIC_DECLARE(links, channels, synchronous_links, pairings)`
