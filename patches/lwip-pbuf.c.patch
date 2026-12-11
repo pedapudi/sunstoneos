@@ -1,0 +1,19 @@
+--- pbuf.c
++++ pbuf.c
+@@ -69,6 +69,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #include "lwip/pbuf.h"
+ #include "lwip/stats.h"
+@@ -769,7 +770,7 @@
+       if ((p->flags & PBUF_FLAG_IS_CUSTOM) != 0) {
+         struct pbuf_custom *pc = (struct pbuf_custom *)p;
+         LWIP_ASSERT("pc->custom_free_function != NULL", pc->custom_free_function != NULL);
+-        pc->custom_free_function(p);
++        SS_STACK_CALL(lwip_pbuf.custom_free, pc->custom_free_function)(p);
+       } else
+ #endif /* LWIP_SUPPORT_CUSTOM_PBUF */
+       {

@@ -277,7 +277,8 @@ list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wal
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
-set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c)
+set(lwip_patched_sources core/dns.c core/netif.c core/pbuf.c core/raw.c core/udp.c
+  core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c netif/ethernet.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
     core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)

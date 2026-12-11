@@ -1,0 +1,19 @@
+--- raw.c
++++ raw.c
+@@ -46,6 +46,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #if LWIP_RAW /* don't build if not configured for use in lwipopts.h */
+ 
+@@ -175,7 +176,7 @@
+ #endif
+         ret = RAW_INPUT_DELIVERED;
+         /* the receive callback function did not eat the packet? */
+-        eaten = pcb->recv(pcb->recv_arg, pcb, p, ip_current_src_addr());
++        eaten = SS_STACK_CALL(lwip_raw.recv, pcb->recv)(pcb->recv_arg, pcb, p, ip_current_src_addr());
+         if (eaten != 0) {
+           /* receive function ate the packet */
+           p = NULL;

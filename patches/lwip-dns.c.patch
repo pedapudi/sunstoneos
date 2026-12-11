@@ -1,6 +1,14 @@
 --- dns.c
 +++ dns.c
-@@ -93,6 +93,7 @@
+@@ -85,6 +85,7 @@
+  *----------------------------------------------------------------------------*/
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #if LWIP_DNS /* don't build if not configured for use in lwipopts.h */
+ 
+@@ -93,6 +94,7 @@
  #include "lwip/mem.h"
  #include "lwip/memp.h"
  #include "lwip/dns.h"
@@ -8,7 +16,7 @@
  #include "lwip/prot/dns.h"
  
  #include <string.h>
-@@ -112,18 +113,8 @@
+@@ -112,19 +114,9 @@
  #define DNS_PORT_ALLOWED(port) ((port) >= 1024)
  #endif
  
@@ -21,13 +29,14 @@
 -
  #if DNS_TABLE_SIZE > 255
  #error DNS_TABLE_SIZE must fit into an u8_t
--#endif
+ #endif
 -#if DNS_MAX_SERVERS > 255
 -#error DNS_MAX_SERVERS must fit into an u8_t
- #endif
+-#endif
  
  /* The number of parallel requests (i.e. calls to dns_gethostbyname
-@@ -218,11 +209,12 @@
+  * that cannot be answered from the DNS table.
+@@ -218,11 +210,12 @@
  
  /** DNS table entry */
  struct dns_table_entry {
@@ -42,7 +51,7 @@
    u8_t  tmr;
    u8_t  retries;
    u8_t  seqno;
-@@ -298,7 +290,60 @@
+@@ -298,7 +291,60 @@
  static u8_t                   dns_seqno;
  static struct dns_table_entry dns_table[DNS_TABLE_SIZE];
  static struct dns_req_entry   dns_requests[DNS_MAX_REQUESTS];
@@ -104,7 +113,16 @@
  
  #if LWIP_IPV4
  const ip_addr_t dns_mquery_v4group = DNS_MQUERY_IPV4_GROUP_INIT;
-@@ -354,18 +399,25 @@
+@@ -341,7 +387,7 @@
+ 
+     /* initialize DNS client */
+     udp_bind(dns_pcbs[0], IP_ANY_TYPE, 0);
+-    udp_recv(dns_pcbs[0], dns_recv, NULL);
++    udp_recv(dns_pcbs[0], SS_STACK_BIND(lwip_udp.recv, dns_recv), NULL);
+   }
+ #endif
+ 
+@@ -354,18 +400,25 @@
   * @ingroup dns
   * Initialize one of the DNS servers.
   *
@@ -120,13 +138,12 @@
 -      dns_servers[numdns] = (*dnsserver);
 -    } else {
 -      dns_servers[numdns] = *IP_ADDR_ANY;
--    }
 +  if (numdns >= dns_server_count) {
 +    size_t count = (size_t)numdns + 1;
 +    ip_addr_t *servers = (ip_addr_t *)mem_calloc(count, sizeof *servers);
 +    if (!servers) {
 +      return;
-+    }
+     }
 +    if (dns_server_count) {
 +      MEMCPY(servers, dns_servers, dns_server_count * sizeof *servers);
 +    }
@@ -137,7 +154,7 @@
    }
  }
  
-@@ -380,11 +432,7 @@
+@@ -380,11 +433,7 @@
  const ip_addr_t *
  dns_getserver(u8_t numdns)
  {
@@ -150,7 +167,7 @@
  }
  
  /**
-@@ -633,7 +681,7 @@
+@@ -633,7 +682,7 @@
    namelen = LWIP_MIN(hostnamelen, DNS_MAX_NAME_LENGTH - 1);
    /* Walk through name list, return entry if found. If not, return NULL. */
    for (i = 0; i < DNS_TABLE_SIZE; ++i) {
@@ -159,7 +176,7 @@
          (lwip_strnicmp(name, dns_table[i].name, namelen) == 0) &&
          !dns_table[i].name[namelen] &&
          LWIP_DNS_ADDRTYPE_MATCH_IP(dns_addrtype, dns_table[i].ipaddr)) {
-@@ -778,8 +826,7 @@
+@@ -778,8 +827,7 @@
  
    LWIP_DEBUGF(DNS_DEBUG, ("dns_send: dns_servers[%"U16_F"] \"%s\": request\n",
                            (u16_t)(entry->server_idx), entry->name));
@@ -169,7 +186,7 @@
  #if LWIP_DNS_SUPPORT_MDNS_QUERIES
        && !entry->is_mdns
  #endif
-@@ -864,9 +911,12 @@
+@@ -864,9 +912,12 @@
  #endif /* LWIP_DNS_SUPPORT_MDNS_QUERIES */
      {
        dst_port = DNS_SERVER_PORT;
@@ -183,7 +200,33 @@
  
      /* free pbuf */
      pbuf_free(p);
-@@ -1045,7 +1095,7 @@
+@@ -905,7 +956,7 @@
+     udp_remove(pcb);
+     return NULL;
+   }
+-  udp_recv(pcb, dns_recv, NULL);
++  udp_recv(pcb, SS_STACK_BIND(lwip_udp.recv, dns_recv), NULL);
+   return pcb;
+ }
+ 
+@@ -980,14 +1031,14 @@
+ #if ((LWIP_DNS_SECURE & LWIP_DNS_SECURE_NO_MULTIPLE_OUTSTANDING) != 0)
+   for (i = 0; i < DNS_MAX_REQUESTS; i++) {
+     if (dns_requests[i].found && (dns_requests[i].dns_table_idx == idx)) {
+-      (*dns_requests[i].found)(dns_table[idx].name, addr, dns_requests[i].arg);
++      SS_STACK_CALL(lwip_dns.found, dns_requests[i].found)(dns_table[idx].name, addr, dns_requests[i].arg);
+       /* flush this entry */
+       dns_requests[i].found = NULL;
+     }
+   }
+ #else
+   if (dns_requests[idx].found) {
+-    (*dns_requests[idx].found)(dns_table[idx].name, addr, dns_requests[idx].arg);
++    SS_STACK_CALL(lwip_dns.found, dns_requests[idx].found)(dns_table[idx].name, addr, dns_requests[idx].arg);
+   }
+   dns_requests[idx].found = NULL;
+ #endif
+@@ -1045,7 +1096,7 @@
    u8_t ret = 0;
  
    if (pentry) {
@@ -192,7 +235,7 @@
        ret = 1;
      }
    }
-@@ -1076,6 +1126,7 @@
+@@ -1076,6 +1127,7 @@
        entry->txid = dns_create_txid();
        entry->state = DNS_STATE_ASKING;
        entry->server_idx = 0;
@@ -200,7 +243,7 @@
        entry->tmr = 1;
        entry->retries = 0;
  
-@@ -1120,8 +1171,7 @@
+@@ -1120,8 +1172,7 @@
        }
        break;
      case DNS_STATE_DONE:
@@ -210,7 +253,7 @@
          LWIP_DEBUGF(DNS_DEBUG, ("dns_check_entry: \"%s\": flush\n", entry->name));
          /* flush this entry, there cannot be any related pending entries in this state */
          entry->state = DNS_STATE_UNUSED;
-@@ -1163,14 +1213,16 @@
+@@ -1163,14 +1214,16 @@
    ip_addr_debug_print_val(DNS_DEBUG, entry->ipaddr);
    LWIP_DEBUGF(DNS_DEBUG, ("\n"));
  
@@ -233,7 +276,7 @@
      /* RFC 883, page 29: "Zero values are
         interpreted to mean that the RR can only be used for the
         transaction in progress, and should not be cached."
-@@ -1237,7 +1289,7 @@
+@@ -1237,7 +1290,7 @@
          {
            /* Check whether response comes from the same network address to which the
               question was sent. (RFC 5452) */
@@ -242,7 +285,7 @@
              goto ignore_packet; /* ignore this packet */
            }
          }
-@@ -1644,7 +1696,7 @@
+@@ -1644,7 +1697,7 @@
  #endif /* LWIP_DNS_SUPPORT_MDNS_QUERIES */
    {
      /* prevent calling found callback if no server is set, return error instead */
