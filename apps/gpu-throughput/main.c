@@ -3,6 +3,8 @@
 #include "gpu_queue.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include <stddef.h>
+#include <string.h>
 
 extern const struct gpu_queue_program *const fp32_baseline, *const fp32_grouped;
 extern const struct gpu_queue_program *const integer_baseline, *const integer_grouped;
@@ -17,9 +19,11 @@ enum {
 #define WAIT_TICKS pdMS_TO_TICKS(1000)
 
 struct integer_input {
-    uint32_t argument[8];
     int8_t weight[CHANNELS][K];
     int16_t activation[ROWS][K];
+};
+struct integer_arguments {
+    uint32_t shape, rows, strides, tag;
 };
 union kernel_input {
     float fp[FP_LANES][6];
@@ -69,14 +73,6 @@ static void fill_integer(struct integer_input *input)
     for (unsigned c = 0; c < CHANNELS; ++c)
         for (unsigned i = 0; i < K; ++i)
             input->weight[c][i] = c < 2 ? (c ? 127 : -128) : (int)((97u * i + 67u * c) % 256) - 128;
-    const uint64_t weight = (uintptr_t)input->weight, activation = (uintptr_t)input->activation;
-    input->argument[0] = (uint32_t)weight;
-    input->argument[1] = weight >> 32;
-    input->argument[2] = (uint32_t)activation;
-    input->argument[3] = activation >> 32;
-    input->argument[4] = K | (CHANNELS << 16);
-    input->argument[5] = ROWS;
-    input->argument[6] = K | ((K * sizeof(int16_t)) << 16);
 }
 
 static unsigned verify_fp(const float input[FP_LANES][6], const volatile float output[FP_LANES][2])
@@ -114,26 +110,40 @@ static void measure(struct gpu_queue_context context, unsigned variant, union ke
 {
     const int integer = variant >= 2;
     const unsigned offset = (variant % 2) * FP_OUTPUT_BYTES;
-    const unsigned input_bytes = integer ? sizeof(input->integer) : sizeof(input->fp);
+    struct integer_arguments arguments = {
+        .shape = K | (CHANNELS << 16), .rows = ROWS,
+        .strides = K | ((K * sizeof(int16_t)) << 16),
+    };
+    /* Binding zero goes to unified registers 2–3. Grid-inline puts the
+     * second binding's address in registers 0–1. Grid puts its argument
+     * record there: weight pointer, activation pointer, then these words. */
     struct gpu_queue_job job = {
-        .bindings = 2,
+        .bindings = integer ? 3 : 2,
+        .argument_bytes = integer ? sizeof(arguments) : 0,
         .groups = {integer ? CHANNELS / 16 : FP_GROUPS, integer ? ROWS / 32 : 1, 1},
-        .binding = {{.lease = 0, .sync_bytes = input_bytes},
-                    {.lease = 1, .address = offset, .sync_offset = offset,
-                     .sync_bytes = integer ? INTEGER_OUTPUT_BYTES : FP_OUTPUT_BYTES}},
+        .binding = {{.lease = 0, .address = offset, .sync_offset = offset,
+                     .sync_bytes = integer ? INTEGER_OUTPUT_BYTES : FP_OUTPUT_BYTES},
+                    {.lease = 1, .sync_bytes = integer ? sizeof(input->integer.weight) : sizeof(input->fp)},
+                    {.lease = 1, .address = offsetof(struct integer_input, activation),
+                     .sync_offset = offsetof(struct integer_input, activation),
+                     .sync_bytes = sizeof(input->integer.activation)}},
     };
     uint32_t samples[SAMPLES];
     struct kernel_stats *stats = &result->kernel[variant];
     stats->macs_per_job = integer ? ROWS * CHANNELS * K : FP_LANES * FP_STEPS * 2;
     for (unsigned n = 0; n < WARMUP + SAMPLES; ++n) {
         job.sequence = n + 1;
-        if (integer) input->integer.argument[7] = (variant + 1) * (WARMUP + SAMPLES) + job.sequence;
+        if (integer) {
+            arguments.tag = (variant + 1) * (WARMUP + SAMPLES) + job.sequence;
+            memcpy(job.arguments, &arguments, sizeof(arguments));
+        }
         struct gpu_queue_fence fence;
-        struct gpu_queue_record record;
+        struct gpu_queue_record record = {0};
         int submitted = variant || n ? gpu_queue_submit_fence(context, &job, &fence) :
             submit_first(context, &job, &fence);
         check(submitted, 3 + 16 * variant);
-        check(gpu_queue_wait_fence(fence, &record, WAIT_TICKS), 4);
+        int waited = gpu_queue_wait_fence(fence, &record, WAIT_TICKS);
+        if (waited != GPU_QUEUE_OK) ss_fail_value(4 + 16 * variant, (unsigned)waited | (record.detail << 8));
         if (record.sequence != job.sequence || record.result != GPU_QUEUE_OK || !record.kick_to_done_us)
             ss_fail(5);
         ++result->total_jobs;
@@ -147,15 +157,17 @@ static void measure(struct gpu_queue_context context, unsigned variant, union ke
             }
             samples[index] = sample;
         }
-        /* Operands remain resident; only the integer tag changes. */
-        job.binding[0].sync_bytes = integer ? sizeof(input->integer.argument) : 0;
+        /* The input buffers remain resident. The queue publishes the tag
+         * from the job's own argument record for each integer dispatch. */
+        job.binding[1].sync_bytes = 0;
+        job.binding[2].sync_bytes = 0;
         ss_progress();
     }
     stats->minimum_us = samples[0];
     stats->median_us = (samples[SAMPLES / 2 - 1] + samples[SAMPLES / 2]) / 2;
     stats->maximum_us = samples[SAMPLES - 1];
     stats->checked_words = integer ?
-        verify_integer(&input->integer, output + offset, input->integer.argument[7]) :
+        verify_integer(&input->integer, output + offset, arguments.tag) :
         verify_fp(input->fp, (const void *)(output + offset));
 }
 
@@ -172,6 +184,9 @@ void gpu_throughput_main(const struct ss_grant *grant)
     const struct gpu_queue_program *const programs[VARIANTS] = {
         fp32_baseline, fp32_grouped, integer_baseline, integer_grouped,
     };
+    for (unsigned variant = 0; variant < VARIANTS; ++variant)
+        if (programs[variant]->abi != (variant < 2 ? GPU_QUEUE_ABI_GRID_INLINE : GPU_QUEUE_ABI_GRID))
+            ss_fail_value(14, variant);
     void *in, *out;
     if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count ||
         ss_memory_acquire(sizeof(union kernel_input), SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ, &in)
@@ -181,7 +196,7 @@ void gpu_throughput_main(const struct ss_grant *grant)
     union kernel_input *input = in;
     struct gpu_queue_context_config config = {
         .job_us = 200000, .outstanding_jobs = 1, .lease_count = 2,
-        .lease = {{.address = (uintptr_t)in}, {.address = (uintptr_t)out}},
+        .lease = {{.address = (uintptr_t)out}, {.address = (uintptr_t)in}},
         .program = programs[0],
     };
     struct throughput_result result = {

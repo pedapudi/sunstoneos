@@ -16,9 +16,11 @@ python3 -B apps/gpu-program/compile.py compile --profile 3 --session --queue-pro
 ```
 
 Use `checks/pvr-compute-fp32.cl` for `fp32-baseline` and `fp32-grouped`.
+Add `--inline-arguments` for these variants so the kernel sees the input
+pointer directly in unified registers 0–1.
 Use `sunstoneos/shaders/pvr_mimus_linear.cl` from mimus revision
 `f0f39344788c656ed0e5c20818e00b1bd054db84` for `integer-baseline` and
-`integer-grouped`. The `*-baseline` variants use the pinned build and the
+`integer-grouped` with the grid argument record. The `*-baseline` variants use the pinned build and the
 `*-grouped` variants use the overlay. Keep the emitted binaries, manifests
 and headers in the local build cache.
 
