@@ -194,13 +194,13 @@ static void amsdu_cases(void)
 /* The PHY rate kept from a unicast record's receive vector, in Mbit/s rounded down: IEEE 802.11-2020 rate tables. */
 static void rate_cases(void)
 {
-    static const struct {uint8_t v12,v16,v18,v19,v21,v23,v24,mbit;} cases[]={
+    static const struct {uint8_t v12,v16,v18,v19,v21,v23,v24;uint16_t mbit;} cases[]={
         {0x00,0x20,0,0,0,0,0,5},      /* DSSS/CCK code 2: 5.5 Mbit/s */
         {0x00,0xc0,0,0,0,0,0,54},     /* OFDM code 12 */
         {0x02,0,0x04,7,0,0,0,72},     /* HT-MF MCS 7, 20 MHz, short GI: 72.2 */
         {0x12,0,0,7,0,0,0,135},       /* HT-MF MCS 7, 40 MHz, long GI */
         {0x02,0,0,15,0,0,0,130},      /* HT-MF MCS 15: two streams of MCS 7 */
-        {0x24,0,0x04,0,0x09,0,0,255}, /* VHT MCS 9, 80 MHz, short GI: 433.3 saturates */
+        {0x24,0,0x04,0,0x09,0,0,433}, /* VHT MCS 9, 80 MHz, short GI */
         {0x04,0,0,0,0x08,0,0,78},     /* VHT MCS 8, 20 MHz, long GI */
         {0x05,0,0,0,0,0,0x0b,143},    /* HE-SU MCS 11, 20 MHz, 0.8 us GI: 143.4 */
         {0x05,0,0x04,0,0,0,0x07,81},  /* HE-SU MCS 7, 1.6 us GI: 81.2 */
@@ -214,7 +214,11 @@ static void rate_cases(void)
     for(unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);++i) {
         unsigned n=amsdu(record,0);record[12]=cases[i].v12;record[16]=cases[i].v16;record[18]=cases[i].v18;
         record[19]=cases[i].v19;record[21]=cases[i].v21;record[23]=cases[i].v23;record[24]=cases[i].v24;
-        data.rx_rate=0xee;memset(&rx_log,0,sizeof(rx_log));rx(record,n);wait_rx(2);assert(data.rx_rate==cases[i].mbit);idle();
+        const uint64_t before=data.rx_rate_sum;
+        data.rx_rate=0xee;memset(&rx_log,0,sizeof(rx_log));rx(record,n);wait_rx(2);
+        assert(data.rx_rate==(cases[i].mbit>255?255:cases[i].mbit));
+        assert(data.rx_rate_sum-before==cases[i].mbit);
+        idle();
     }
 }
 /* The records of the last transfer: each frame's first payload byte, at most 64; returns the frames before the end

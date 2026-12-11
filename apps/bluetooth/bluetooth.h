@@ -97,6 +97,7 @@ struct bluetooth_application {
     unsigned stage,iteration_live,host_wake,attached,resident;
     uint64_t started;
     atomic_uint failed,result_lock,result;
+    atomic_uint owner_pending; /* Software work posted by the headset client. */
     /* Stop runs on the original owner. release/peer publish the shared-module
      * handshake; phase and deadline never restart after a terminal result. */
     atomic_uint stop_release,stop_peer;

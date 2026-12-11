@@ -753,8 +753,9 @@ void a733_vk_account_stopped(void)
     }
     if (done) {
         atomic_fetch_add(&vk.r->completed, done);
-        /* The receipt counts each completed command. Telemetry completes
-         * the submission only after it observes the final command. */
+        /* A dispatch submission can span several firmware commands and
+         * batches. dispatch_index advances only when run_dispatch observes
+         * completions, so the submission is complete when these finish its last. */
         if (!j->engine || j->dispatch_index + done == j->dispatch_count)
             os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
     }

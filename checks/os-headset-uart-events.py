@@ -56,7 +56,7 @@ controls=[
      'short-rx','short_timeout'),
     ('clear-unclassified','if(encoded&&empty&&!unclassified){','if(encoded){',
      'repeat-irq','atomic_load(&headset_irq.since)==1000124'),
-    ('drop-software-event','++os_headset_irq_record.software_passes;xTaskNotifyGive(headset.owner);',
+    ('drop-software-event','++os_headset_irq_record.software_passes;wake_owner();',
      '++os_headset_irq_record.software_passes;',
      'chain','!layers'),
     ('rx-ready-tx-suppression','headset_irq.armed&&!headset_irq.masked&&(uart->ier&2u)&&',
