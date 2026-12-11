@@ -325,6 +325,9 @@ enum a733_npu_platform_result npu_runtime_restart_poll(struct npu_runtime *);
  * an interim integrity check or a controller fault retains every slot. */
 int npu_runtime_send(struct npu_runtime *, unsigned slot, enum npu_service_operation, unsigned model,
                      uint64_t timeout_us, TickType_t wait, uint64_t *ticket);
+/* SUBMIT also expires at the given absolute time in the runtime's checked A733 counter clock. */
+int npu_runtime_submit_until(struct npu_runtime *, unsigned slot, uint64_t timeout_us, uint64_t until_us,
+                             TickType_t wait, uint64_t *ticket);
 int npu_runtime_collect(struct npu_runtime *, unsigned slot, uint64_t ticket,
                         struct npu_service_reply *, TickType_t wait);
 /* Slot client only, while the slot is READY and no request is pending:

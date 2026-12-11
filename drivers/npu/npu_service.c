@@ -1254,7 +1254,8 @@ int npu_service_runtime(struct npu_service *s, const struct npu_service_runtime 
     s->runtime = &state;
     return 1;
 }
-int npu_service_start(struct npu_service *s, unsigned client, unsigned command, uint64_t timeout)
+int npu_service_start(struct npu_service *s, unsigned client, unsigned command, uint64_t timeout,
+                      int (*clock_us)(void *, uint64_t *), void *clock)
 {
     struct a733_npu_controller *c = &s->controller;
     if (!s->runtime || client >= s->client_count || !s->irq_bound ||
@@ -1265,7 +1266,21 @@ int npu_service_start(struct npu_service *s, unsigned client, unsigned command, 
         !command_allowed(s, client, command)) return -1;
     int masked = irq_mask(s);
     if (masked != 1) return masked < 0 || c->state == A733_NPU_FAULT ? -1 : 0;
-    if (!a733_npu_submit(c, &s->commands[command], timeout) && c->state != A733_NPU_FAULT) return -1;
+    uint64_t sampled = 0, available = 0;
+    const uint64_t until = s->member[client].wait.submit_until_us;
+    if (until) {
+        uint64_t now;
+        /* Both clocks use the A733 counter. The native clock starts at adapter
+         * initialization. Sample it first and allow one microsecond for their
+         * different rounding phases, so the translated cutoff cannot be later. */
+        sampled = s->ops.microseconds(s->cookie);
+        if (!clock_us || !clock_us(clock, &now)) return -1;
+        if (now >= until || until - now <= 1) return 2;
+        available = until - now - 1;
+    }
+    const int started = a733_npu_submit_bounded(c, &s->commands[command], timeout, sampled, available);
+    if (started < 0) return 2;
+    if (!started && c->state != A733_NPU_FAULT) return -1;
     /* A faulted start stays attributed to its member and is retained. */
     s->member[client].state = MEMBER_RUNNING; s->running = client;
     if(__builtin_expect(s->observe!=NULL,0)&&c->state==A733_NPU_RUNNING)s->observe(s->observe_cookie,s,1);
@@ -1384,15 +1399,17 @@ static struct npu_service_client *caller(struct npu_service *s, unsigned *slot)
         if (s->clients[i].task == task) { *slot = i; return &s->clients[i]; }
     return NULL;
 }
-int npu_service_send(struct npu_service *s, const struct npu_service_request *request,
-                      TickType_t wait, uint64_t *ticket)
+int npu_service_send_until(struct npu_service *s, const struct npu_service_request *request, uint64_t until,
+                           TickType_t wait, uint64_t *ticket)
 {
-    if (!request || !ticket || wait == portMAX_DELAY) return 0;
+    if (!request || !ticket || wait == portMAX_DELAY ||
+        (until && (!s || !s->runtime || request->operation != NPU_SERVICE_SUBMIT))) return 0;
     unsigned slot;
     struct npu_service_client *c = caller(s, &slot);
     if (!c || c->pending || c->next_ticket == UINT64_MAX ||
         atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE) return 0;
-    struct npu_service_message m = {*request, c->next_ticket + 1, slot};
+    struct npu_service_message m = {.request = *request, .ticket = c->next_ticket + 1,
+                                    .submit_until_us = until, .client = slot};
     c->pending = m.ticket;
     if (xQueueSend(s->requests, &m, wait) != pdTRUE) { c->pending = 0; return 0; }
     c->next_ticket = m.ticket; *ticket = m.ticket;
@@ -1402,6 +1419,11 @@ int npu_service_send(struct npu_service *s, const struct npu_service_request *re
     if(s->irq_bound)xTaskNotifyGive(s->worker);
 #endif
     return 1;
+}
+int npu_service_send(struct npu_service *s, const struct npu_service_request *request,
+                     TickType_t wait, uint64_t *ticket)
+{
+    return npu_service_send_until(s, request, 0, wait, ticket);
 }
 int npu_service_collect(struct npu_service *s, uint64_t ticket,
                          struct npu_service_reply *reply, TickType_t wait)

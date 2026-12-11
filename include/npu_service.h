@@ -28,7 +28,8 @@ enum npu_service_result {
     NPU_SERVICE_BUSY, NPU_SERVICE_FAULT,
     /* Runtime mode only: the job failed with an NPU MMU exception, the service has reset the NPU (or is doing so)
      * and the session stays usable. The reply carries fault A733_NPU_MMU and the status and address. */
-    NPU_SERVICE_JOB_FAULT
+    NPU_SERVICE_JOB_FAULT,
+    NPU_SERVICE_EXPIRED /* Bounded runtime SUBMIT expired before borrowing the buffers. */
 };
 /* Progress marks of one fault, kept for the failure record (docs/reference-backsolve-npu.md, "NPU MMU exceptions").
  * The service worker sets the first group, the client the second. Cleared when a SUBMIT is sent. */
@@ -64,7 +65,7 @@ struct npu_service_reply {
 };
 struct npu_service_message {
     struct npu_service_request request;
-    uint64_t ticket;
+    uint64_t ticket, submit_until_us;
     unsigned client;
 };
 /* Private per-client record in shared mode; one outstanding job each. */
@@ -350,11 +351,14 @@ int npu_service_share(struct npu_service *);
 int npu_service_runtime(struct npu_service *, const struct npu_service_runtime *, void *context);
 /* Worker only, from a runtime callback. start masks the interrupt and
  * submits command for client, whose request is held, while the controller is
- * READY with no job: 1 started, 0 mask deferred (retry later), -1 refused or
- * faulted. release sends client's held reply with result and state.
+ * READY with no job: 1 started, 0 mask deferred (retry later), 2 expired
+ * before borrowing the command, -1 refused or faulted. The checked absolute
+ * clock is used only for requests with a session cutoff. release sends the
+ * client's held reply with result and state.
  * retain faults the controller after a runtime integrity failure, which then
  * releases every held reply with FAULT and refuses all later requests. */
-int npu_service_start(struct npu_service *, unsigned client, unsigned command, uint64_t timeout_us);
+int npu_service_start(struct npu_service *, unsigned client, unsigned command, uint64_t timeout_us,
+                      int (*clock_us)(void *, uint64_t *), void *clock);
 void npu_service_release(struct npu_service *, unsigned client, enum npu_service_result,
                          enum a733_npu_state);
 void npu_service_retain(struct npu_service *);
@@ -392,6 +396,9 @@ unsigned npu_service_irq_completions(const struct npu_service *);
  * No client request is needed to advance completion/deadlines. Fault retains
  * session ownership/resources. REAP consumes one result; only successful CLOSE
  * releases the session. Task abandonment does not release pinned resources. */
+/* Bounded SUBMIT in runtime mode. submit_until_us uses the runtime's checked absolute clock. */
+int npu_service_send_until(struct npu_service *, const struct npu_service_request *, uint64_t submit_until_us,
+                           TickType_t wait, uint64_t *ticket);
 int npu_service_send(struct npu_service *, const struct npu_service_request *,
                       TickType_t wait, uint64_t *ticket);
 int npu_service_collect(struct npu_service *, uint64_t ticket,

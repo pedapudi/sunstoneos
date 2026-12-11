@@ -182,17 +182,28 @@ int a733_npu_open(struct a733_npu_controller *c, const struct a733_npu_ops *ops,
     return ready_to_start(c) && trigger(c);
 }
 
-int a733_npu_submit(struct a733_npu_controller *c, const struct a733_npu_command *cmd,
-                    uint64_t timeout)
+int a733_npu_submit_bounded(struct a733_npu_controller *c, const struct a733_npu_command *cmd,
+                            uint64_t timeout, uint64_t sampled_us, uint64_t cutoff_us)
 {
     if (!c || c->state != A733_NPU_READY || !command_valid(cmd) || !duration(timeout)) return 0;
+    const uint64_t start = c->ops.microseconds(c->cookie);
+    if (cutoff_us) {
+        const uint64_t elapsed = start - sampled_us;
+        if (elapsed >= cutoff_us) return -1;
+        if (cutoff_us - elapsed < timeout) timeout = cutoff_us - elapsed;
+    }
     c->job = *cmd; c->bootstrap = 0; c->irq_seen = 0;
-    c->start = c->ops.microseconds(c->cookie); c->timeout = timeout;
+    c->start = start; c->timeout = timeout;
     c->state = A733_NPU_RUNNING;
     int published = c->ops.publish(c->cookie, &c->mmu, &c->job, 0);
     if (published != 1) return fail(c, published < 0 ? A733_NPU_COUNTER : A733_NPU_MEMORY);
     c->ops.barrier(c->cookie);
     return trigger(c);
+}
+
+int a733_npu_submit(struct a733_npu_controller *c, const struct a733_npu_command *cmd, uint64_t timeout)
+{
+    return a733_npu_submit_bounded(c, cmd, timeout, 0, 0);
 }
 
 int a733_npu_recover(struct a733_npu_controller *c, const struct a733_npu_command *boot, uint64_t timeout,
@@ -207,10 +218,10 @@ int a733_npu_recover(struct a733_npu_controller *c, const struct a733_npu_comman
     /* The fault state refuses every register access; the recovery leaves it first. A failed access faults again. */
     c->job.token = 0; c->state = A733_NPU_CLOSED; c->fault = A733_NPU_NO_FAULT; c->mmu_stage = 0;
     if (!read_reg(c, 0x3a8, &value) || !write_reg(c, 0x3a8, value | 8u)) return 0;
-    c->ops.delay(c->cookie, 100);
+    c->ops.delay(c->cookie, A733_NPU_RECOVERY_CANCEL_INTERVAL_US);
     if (!read_reg(c, 0x3a8, &value) || !write_reg(c, 0x3a8, value & ~8u)) return 0;
-    for (unsigned tries = 0; tries < 200; ++tries) {
-        c->ops.delay(c->cookie, 100);
+    for (unsigned tries = 0; tries < A733_NPU_RECOVERY_CANCEL_POLLS; ++tries) {
+        c->ops.delay(c->cookie, A733_NPU_RECOVERY_CANCEL_INTERVAL_US);
         if (!read_reg(c, 0x3a8, &value)) return 0;
         if (value & 16u) { if (cancel_seen) *cancel_seen = 1; break; }
     }

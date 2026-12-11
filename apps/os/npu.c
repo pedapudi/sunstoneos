@@ -12,6 +12,7 @@
 #include "app_large.h"
 #include "device-ranges.h"
 #include "application.h"
+#include "cpu-return.h"
 #include "sunstone_crumb.h"
 #include "boot.h"
 #include "sunstone_npu_service.h"
@@ -411,6 +412,18 @@ static void stopped_wait(void)
 }
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
+static uint64_t submit_wait_limit(uint64_t end)
+{
+    uint64_t finish=os_application_finish_by_us();
+    if(os_returning()){
+        const uint64_t cutoff=os_cpu_return_cutoff()/24;
+        const uint64_t margin=OS_NPU_RETIREMENT_MARGIN_TICKS/24;
+        if(!finish||cutoff<finish)finish=cutoff;
+        if(finish<=margin)return 0;
+        finish-=margin;
+    }
+    return finish&&finish<end?finish:end;
+}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
  * wrappers never retry a submission or free its windows. */
 static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
@@ -420,25 +433,38 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     struct watch_failure why;
     if(!watch(&now,&why))return fail_watch(op,model,0,NULL,&why);
     BOARD_PROGRESS(OS_SERVICE_NPU);
-    uint64_t end=npu.end,word=atomic_load_explicit(&npu.gate,memory_order_acquire);
-    if((word&STOP)&&(word>>3)<end)end=word>>3;
-    if(end<=now)return FAIL_REQUEST(op,model,0,NULL,end,now);
+    uint64_t end=wait_limit(),submit_until=0;
+    if(op==NPU_SERVICE_SUBMIT){
+        end=submit_wait_limit(end);
+        /* An MMU exception may need the vendor cancel handshake followed by
+         * the same bootstrap timeout used for OPEN. Leave that time before
+         * the application, session or thermal work deadline. */
+        const uint64_t recovery=RT.service.runtime->open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
+        if(end<=now||end-now<=recovery)return 0;
+        submit_until=end-recovery;
+        if(timeout>submit_until-now)timeout=submit_until-now;
+        if(timeout>INT64_MAX)timeout=INT64_MAX;
+        RT.service.runtime->marks=0;
+    } else {
+        if(end<=now)return FAIL_REQUEST(op,model,0,NULL,end,now);
 #ifdef SUNSTONE_NPU_FAULT_HOOK
-    const uint64_t window=8000000; /* wait for the controller verdict in fault images */
+        const uint64_t window=8000000; /* wait for the controller verdict in fault images */
 #else
-    const uint64_t window=2000000;
+        const uint64_t window=2000000;
 #endif
-    if(end-now>window)end=now+window;
+        if(end-now>window)end=now+window;
+    }
     npu.window_ms=(uint32_t)((end-now)/1000);
-    if(op==NPU_SERVICE_SUBMIT&&RT.service.runtime)RT.service.runtime->marks=0;
-    if(!npu_runtime_send(&RT,0,op,model,timeout,0,&ticket))
+    const int sent=submit_until?npu_runtime_submit_until(&RT,0,timeout,submit_until,0,&ticket):
+        npu_runtime_send(&RT,0,op,model,timeout,0,&ticket);
+    if(!sent)
         return FAIL_REQUEST(op,model,0,NULL,1,atomic_load_explicit(&RT.slot[0].state,memory_order_acquire));
     if(RT.service.runtime)RT.service.runtime->marks|=NPU_MARK_COLLECT;
     int collected;
     while(!(collected=npu_runtime_collect(&RT,0,ticket,&reply,0))){
         /* Recheck the authoritative reply before testing expiry. The service
          * publishes the queue entry before notifying this task. */
-        if(!clock_now(&now)||now>=end||wait_until(end,1,0)!=1)break;
+        if(!clock_now(&now)||now>=end||now>=wait_limit()||wait_until(end,1,0)!=1)break;
     }
     if(!collected) {
 #ifdef SUNSTONE_NPU_FAULT_HOOK
@@ -455,6 +481,8 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     }
     if(RT.service.runtime)RT.service.runtime->marks|=NPU_MARK_WOKE;
     if(reply.ticket!=ticket)return FAIL_REQUEST(op,model,ticket,&reply,ticket,reply.ticket);
+    if(op==NPU_SERVICE_SUBMIT&&reply.result==NPU_SERVICE_EXPIRED&&reply.state==A733_NPU_READY&&
+        reply.fault==A733_NPU_NO_FAULT)return 0;
     if(reply.result==NPU_SERVICE_JOB_FAULT&&reply.fault==A733_NPU_MMU&&op==NPU_SERVICE_SUBMIT) {
         /* An NPU MMU exception failed this job; the service recovers the NPU and the session goes on. The fault is
          * published for the application (os_npu_last_fault) and the call returns 2. */
@@ -585,7 +613,7 @@ void os_npu_queue_end(void){complete();}
 int os_npu_submit(uint64_t timeout)
 {
     const struct os_session *s=os_session();
-    if(!caller()||!npu.opened||!timeout||timeout>1000000||!s||!claim())return 0;
+    if(!caller()||!npu.opened||!timeout||!s||!claim())return 0;
     int result=call(NPU_SERVICE_SUBMIT,0,timeout);
     complete();
 #ifdef SUNSTONE_NPU_FAULT_HOOK

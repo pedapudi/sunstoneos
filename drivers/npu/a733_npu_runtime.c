@@ -1018,9 +1018,13 @@ static void start(struct npu_runtime *rt, unsigned i)
 {
     ++rt->counters.steps[NPU_RUNTIME_STEP_START];
     uint64_t since = clock_us(rt);
-    int started = npu_service_start(&rt->service, i, i + 1, rt->slot[i].timeout_us);
+    int started = npu_service_start(&rt->service, i, i + 1, rt->slot[i].timeout_us,
+                                    a733_counter_clock_now, rt->startup->providers.counter);
     timed(rt, NPU_RUNTIME_STEP_START, since);
-    if (started > 0) {
+    if (started == 2) {
+        set_state(&rt->slot[i], NPU_RUNTIME_READY);
+        npu_service_release(&rt->service, i, NPU_SERVICE_EXPIRED, A733_NPU_READY);
+    } else if (started == 1) {
         set_state(&rt->slot[i], NPU_RUNTIME_RUNNING);
         rt->last_started = i; ++rt->counters.jobs;
     } else if (started < 0) {
@@ -1476,8 +1480,8 @@ static struct npu_runtime_slot *client_identity(struct npu_runtime *rt, unsigned
 }
 static struct npu_runtime_slot *client(struct npu_runtime *rt, unsigned slot)
 {return good(rt) ? client_identity(rt,slot) : NULL;}
-int npu_runtime_send(struct npu_runtime *rt, unsigned slot, enum npu_service_operation op, unsigned model,
-                     uint64_t timeout, TickType_t wait, uint64_t *ticket)
+static int send(struct npu_runtime *rt, unsigned slot, enum npu_service_operation op, unsigned model,
+                uint64_t timeout, uint64_t until, TickType_t wait, uint64_t *ticket)
 {
     struct npu_runtime_slot *s = client(rt, slot);
     if (!s || (rt->resident && slot) || rt->service.direct || s->closed || s->pending || !ticket || wait == portMAX_DELAY ||
@@ -1502,11 +1506,21 @@ int npu_runtime_send(struct npu_runtime *rt, unsigned slot, enum npu_service_ope
     default: return 0;
     }
     uint64_t t;
-    if (!npu_service_send(&rt->service, &r, wait, &t)) return 0;
+    if (!npu_service_send_until(&rt->service, &r, until, wait, &t)) return 0;
     s->pending = t; s->pending_operation = op;
     if (op == NPU_SERVICE_OPEN) s->opened = 1;
     *ticket = t;
     return 1;
+}
+int npu_runtime_send(struct npu_runtime *rt, unsigned slot, enum npu_service_operation op, unsigned model,
+                     uint64_t timeout, TickType_t wait, uint64_t *ticket)
+{
+    return send(rt, slot, op, model, timeout, 0, wait, ticket);
+}
+int npu_runtime_submit_until(struct npu_runtime *rt, unsigned slot, uint64_t timeout, uint64_t until,
+                             TickType_t wait, uint64_t *ticket)
+{
+    return until && send(rt, slot, NPU_SERVICE_SUBMIT, 0, timeout, until, wait, ticket);
 }
 int npu_runtime_collect(struct npu_runtime *rt, unsigned slot, uint64_t ticket,
                         struct npu_service_reply *out, TickType_t wait)
