@@ -524,7 +524,8 @@ unsigned ss_control_drain_excluding(struct ss_control *c, unsigned cpu, uint64_t
                     visited[w] |= bit;
                     consume(c, cpu, slot); ++count;
                     c->cursor[cpu].value = (slot + 1) & (SS_OWNER_SLOTS-1);
-                    if (c->ops.pause && SS_STACK_CALL(control.ops.pause, c->ops.pause)(c->ops.context, cpu)) return count;
+                    __typeof__(c->ops.pause) pause = SS_STACK_LOAD(control.ops.pause, c->ops.pause);
+                    if (pause && pause(c->ops.context, cpu)) return count;
                 }
             }
         }

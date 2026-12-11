@@ -10,19 +10,19 @@ static long sync_file_call(const struct ssh_fs *fs, struct ssh_file_request *r)
     if (!fs) return -ENODEV;
     void *ctx = fs->ctx;
     switch (r->op) {
-    case SSH_FILE_OPEN:     return SS_STACK_CALL(ssh_fs.open, fs->open)(ctx, r->path, r->flags);
-    case SSH_FILE_READ:     return SS_STACK_CALL(ssh_fs.read, fs->read)(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_WRITE:    return SS_STACK_CALL(ssh_fs.write, fs->write)(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_CLOSE:    return SS_STACK_CALL(ssh_fs.close, fs->close)(ctx, r->fd);
-    case SSH_FILE_STAT:     return SS_STACK_CALL(ssh_fs.stat, fs->stat)(ctx, r->path, &r->st);
-    case SSH_FILE_FSTAT:    return SS_STACK_CALL(ssh_fs.fstat, fs->fstat)(ctx, r->fd, &r->st);
-    case SSH_FILE_OPENDIR:  return SS_STACK_CALL(ssh_fs.opendir, fs->opendir)(ctx, r->path);
-    case SSH_FILE_READDIR:  return SS_STACK_CALL(ssh_fs.readdir, fs->readdir)(ctx, r->fd, r->data, r->bytes, &r->st);
-    case SSH_FILE_CLOSEDIR: return SS_STACK_CALL(ssh_fs.closedir, fs->closedir)(ctx, r->fd);
-    case SSH_FILE_REMOVE:   return SS_STACK_CALL(ssh_fs.remove, fs->remove)(ctx, r->path);
-    case SSH_FILE_MKDIR:    return SS_STACK_CALL(ssh_fs.mkdir, fs->mkdir)(ctx, r->path);
-    case SSH_FILE_RMDIR:    return SS_STACK_CALL(ssh_fs.rmdir, fs->rmdir)(ctx, r->path);
-    case SSH_FILE_RENAME:   return SS_STACK_CALL(ssh_fs.rename, fs->rename)(ctx, r->path, r->path2);
+    case SSH_FILE_OPEN:     return SS_STACK_LOAD(ssh_fs.open, fs->open)(ctx, r->path, r->flags);
+    case SSH_FILE_READ:     return SS_STACK_LOAD(ssh_fs.read, fs->read)(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_WRITE:    return SS_STACK_LOAD(ssh_fs.write, fs->write)(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_CLOSE:    return SS_STACK_LOAD(ssh_fs.close, fs->close)(ctx, r->fd);
+    case SSH_FILE_STAT:     return SS_STACK_LOAD(ssh_fs.stat, fs->stat)(ctx, r->path, &r->st);
+    case SSH_FILE_FSTAT:    return SS_STACK_LOAD(ssh_fs.fstat, fs->fstat)(ctx, r->fd, &r->st);
+    case SSH_FILE_OPENDIR:  return SS_STACK_LOAD(ssh_fs.opendir, fs->opendir)(ctx, r->path);
+    case SSH_FILE_READDIR:  return SS_STACK_LOAD(ssh_fs.readdir, fs->readdir)(ctx, r->fd, r->data, r->bytes, &r->st);
+    case SSH_FILE_CLOSEDIR: return SS_STACK_LOAD(ssh_fs.closedir, fs->closedir)(ctx, r->fd);
+    case SSH_FILE_REMOVE:   return SS_STACK_LOAD(ssh_fs.remove, fs->remove)(ctx, r->path);
+    case SSH_FILE_MKDIR:    return SS_STACK_LOAD(ssh_fs.mkdir, fs->mkdir)(ctx, r->path);
+    case SSH_FILE_RMDIR:    return SS_STACK_LOAD(ssh_fs.rmdir, fs->rmdir)(ctx, r->path);
+    case SSH_FILE_RENAME:   return SS_STACK_LOAD(ssh_fs.rename, fs->rename)(ctx, r->path, r->path2);
     case SSH_FILE_SYNC:     return -ENOSYS;
     }
     return -EINVAL;

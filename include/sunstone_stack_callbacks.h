@@ -7,7 +7,7 @@
  * SS_STACK_TABLE and SS_STACK_ARRAY describe immutable linked tables.
  * A literal zero explicitly records that a registration installs no
  * target. Slot names are unquoted tokens, such as resource.clock. */
-#ifdef SUNSTONE_STACK_CALLBACK_METADATA
+#if defined(SUNSTONE_STACK_CALLBACK_METADATA) && defined(__aarch64__)
 
 #ifdef __cplusplus
 #define SS_STACK_AUTO auto
