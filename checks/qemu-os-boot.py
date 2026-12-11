@@ -1205,6 +1205,13 @@ def main():
     c.require(tag == 0x48454150204f4b and base and not base & 0x1fffff and peak == 3 << 20 and error == 12,
               'heap result tag %#x base %#x peak %#x errno %d' % (tag, base, peak, error))
     heap_base = base
+    c = run_case('heap-grows-past-blocked-end', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(5), '4G', stale_at)
+    c.clean()
+    c.require(c.finished is not None and c.finished['status'] == '1', 'the heap application did not finish')
+    tag, hole, base, blocker, growth = struct.unpack('<5Q', bytes.fromhex(c.finished['result']))
+    c.require(tag == 0x48454150204f4b and base == hole + (4 << 20) and blocker == base + (2 << 20)
+              and growth >= blocker + (2 << 20),
+              'heap result tag %#x hole %#x base %#x blocker %#x growth %#x' % (tag, hole, base, blocker, growth))
     # A task that is in no application space creates a task: the child stays out, and its read of the heap is a
     # permission fault at the first byte.
     c = run_case('heap-other-space-faults', heap_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(1), '4G', stale_at)

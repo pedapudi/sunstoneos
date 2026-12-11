@@ -485,14 +485,13 @@ static int space_map(void *s, const struct umem_buf *b, uint64_t offset, uint64_
 static int space_unmap(void *s, uint64_t address, uint64_t bytes)
 { return app_space_set_access(s, &arena, &umem_cpu_el1, address, bytes, 0) ? UMEM_HW : UMEM_OK; }
 static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space_unmap, space_flush, 0};
-/* At EL1, in one task at a time (the memory service). The extent is whole 2 MiB blocks on a block boundary, zeroed and
- * cleaned 2 MiB at a time outside the ledger's lock, then mapped; at, when not 0, is the address it must start at. */
+/* The memory service acquires whole 2 MiB blocks, prepares them outside the ledger's lock, and then maps the extent. */
 /* The extent's access record marks memory a device class holds (os_memory_held_acquire): the bit is above the SS_ACCESS_*
  * bits and no space builder maps it, which read only the CPU bits. */
 #define HELD 0x80u
 _Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)),
                "the held mark is outside the access bits");
-static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, uint64_t *base,
+static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap_end, uint64_t *base,
                    struct os_memory_prepare_times *times)
 {
     const unsigned cpu = access & (APP_REGION_READ | APP_REGION_WRITE), uncached = access & SS_ACCESS_UNCACHED;
@@ -500,13 +499,18 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, 
      * it; non-cacheable memory has no lines, so it may be written by both (include/sunstone_app.h). */
     if (!admitted || !bytes || bytes > APP_REGION_LIMIT - APP_REGION_FLOOR || !base || !(cpu & APP_REGION_READ) ||
         (access & ~(unsigned)(cpu | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)) ||
-        ((access & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE) && !uncached) || (at & (APP_REGION_BLOCK - 1)) ||
+        ((access & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE) && !uncached) ||
         (held && (access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)))) return UMEM_INVALID;
     struct umem_buf b;
     struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
-                             .owner = owner_asid, .access = (uint8_t)(access | (held ? HELD : 0)), .base = at,
-                             .flags = at ? UMEM_AT : 0, .policy = uncached ? UMEM_NC : UMEM_WB};
+                             .owner = owner_asid, .access = (uint8_t)(access | (held ? HELD : 0)), .base = heap_end,
+                             .phys_min = heap_end, .policy = uncached ? UMEM_NC : UMEM_WB};
+    if (heap_end && !(heap_end & (APP_REGION_BLOCK - 1))) r.flags |= UMEM_AT;
     int s = umem_alloc(&ledger, &r, &b);
+    if (s && (r.flags & UMEM_AT)) {
+        r.flags &= ~UMEM_AT;
+        s = umem_alloc(&ledger, &r, &b);
+    }
     if (s) return s;
     if (times) {
         /* Each new acquire zeroes its entire extent before issuing any clean. */
@@ -531,9 +535,9 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, 
     *base = address;
     return UMEM_OK;
 }
-int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base,
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t heap_end, uint64_t *base,
                      struct os_memory_prepare_times *times)
-{ return acquire(bytes, access, 0, at, base, times); }
+{ return acquire(bytes, access, 0, heap_end, base, times); }
 int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base)
 { return acquire(bytes, access, 1, 0, base, NULL); }
 /* Only an extent that os_large_acquire mapped has the space's mapping record, so the stack, the regions and the NPU pool,

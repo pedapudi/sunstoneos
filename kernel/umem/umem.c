@@ -204,21 +204,25 @@ static C *carve(struct umem *u, C *f, uint64_t s, uint64_t bytes)
     return a;
 }
 
-/* The first start in free extent f that satisfies the constraints, or 0 with *ok clear. */
-static int fits(const C *f, uint64_t bytes, uint64_t align, uint64_t phys_max, uint64_t window, uint64_t *start)
+struct bounds { uint64_t min, max, window; };
+
+/* Find the first admissible start. For policy conversion, use only chunks that are entirely free. */
+static int fits(const C *f, uint64_t bytes, uint64_t align, const struct bounds *b, int whole_chunks, uint64_t *start)
 {
-    uint64_t end = f->e.base + f->e.bytes, s = align_up(f->e.base, align);
-    if (window) {
-        if (bytes > window) return 0;
-        for (int i = 0; i < 2; ++i) {
-            if ((s & ~(window - 1)) == ((s + bytes - 1) & ~(window - 1))) break;
-            s = align_up(s, window);
-            s = align_up(s, align);
-        }
+    uint64_t lo = f->e.base, hi = lo + f->e.bytes;
+    if (whole_chunks) {
+        lo = align_up(lo, UMEM_CHUNK);
+        hi &= ~(UMEM_CHUNK - 1);
     }
-    if (s < f->e.base || s > end || bytes > end - s) return 0;
-    if (phys_max && s + bytes > phys_max) return 0;
-    if (window && (s & ~(window - 1)) != ((s + bytes - 1) & ~(window - 1))) return 0;
+    if (lo < b->min) lo = b->min;
+    if (b->max && hi > b->max) hi = b->max;
+    uint64_t s = align_up(lo, align);
+    if (b->window) {
+        if (bytes > b->window) return 0;
+        /* Crossing a window implies align is smaller than the window, so the next boundary also satisfies align. */
+        if (bytes > b->window - (s & (b->window - 1))) s = align_up(s, b->window);
+    }
+    if (s < lo || s > hi || bytes > hi - s) return 0;
     *start = s;
     return 1;
 }
@@ -226,32 +230,32 @@ static int fits(const C *f, uint64_t bytes, uint64_t align, uint64_t phys_max, u
 /* Segregated fit: every extent of a class above the request's holds the request, so the scan starts there and a plain
  * request takes the first extent it meets. Extents of the request's own class are scanned last, because some of them
  * are smaller than the request. */
-static C *scan_class(struct umem *u, unsigned policy, unsigned c, uint64_t bytes, uint64_t align, uint64_t phys_max,
-                     uint64_t window, uint64_t *start)
+static C *scan_class(struct umem *u, unsigned policy, unsigned c, uint64_t bytes, uint64_t align,
+                     const struct bounds *b, int whole_chunks, uint64_t *start)
 {
     for (C *f = u->free_head[policy][c]; f; f = f->e.next) {
         ++u->steps;
-        if (f->e.bytes >= bytes && fits(f, bytes, align, phys_max, window, start)) return f;
+        if (f->e.bytes >= bytes && fits(f, bytes, align, b, whole_chunks, start)) return f;
     }
     return 0;
 }
-static C *search(struct umem *u, unsigned policy, uint64_t bytes, uint64_t align, uint64_t phys_max,
-                 uint64_t window, uint64_t *start)
+static C *search(struct umem *u, unsigned policy, uint64_t bytes, uint64_t align, const struct bounds *b,
+                 int whole_chunks, uint64_t *start)
 {
-    unsigned c0 = size_class(bytes / UMEM_PAGE);
+    const unsigned c0 = size_class((whole_chunks ? align_up(bytes, UMEM_CHUNK) : bytes) / UMEM_PAGE);
     if (u->exact_first) {
-        C *f = scan_class(u, policy, c0, bytes, align, phys_max, window, start);
+        C *f = scan_class(u, policy, c0, bytes, align, b, whole_chunks, start);
         if (f) return f;
     }
     for (unsigned c = c0 + 1; c < UMEM_CELL_CLASSES; ++c) {
-        C *f = scan_class(u, policy, c, bytes, align, phys_max, window, start);
+        C *f = scan_class(u, policy, c, bytes, align, b, whole_chunks, start);
         if (f) return f;
     }
-    return scan_class(u, policy, c0, bytes, align, phys_max, window, start);
+    return scan_class(u, policy, c0, bytes, align, b, whole_chunks, start);
 }
 
 /* ---- run-time growth ---- */
-static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, uint64_t phys_max, uint64_t window,
+static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, const struct bounds *b,
                         unsigned policy, uint16_t owner, int at, uint64_t at_base, int convert, C **out);
 
 static int grow(struct umem *u)
@@ -259,7 +263,7 @@ static int grow(struct umem *u)
     if (u->growing) return UMEM_NO_META;
     C *page;
     u->growing = 1;
-    int r = alloc_locked(u, UMEM_PAGE, UMEM_PAGE, 0, 0, UMEM_WB, UMEM_OWNER_KERNEL, 0, 0, 0, &page);
+    int r = alloc_locked(u, UMEM_PAGE, UMEM_PAGE, &(struct bounds){0}, UMEM_WB, UMEM_OWNER_KERNEL, 0, 0, 0, &page);
     u->growing = 0;
     if (r) return UMEM_NO_META;
     page->e.flags |= E_META | E_READY | E_TOUCHED;
@@ -315,7 +319,7 @@ static int convert_range(struct umem *u, uint64_t lo, uint64_t hi, unsigned poli
 }
 
 /* ---- allocation ---- */
-static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, uint64_t phys_max, uint64_t window,
+static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, const struct bounds *b,
                         unsigned policy, uint16_t owner, int at, uint64_t at_base, int convert, C **out)
 {
     uint64_t s = 0;
@@ -326,22 +330,17 @@ static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, uint64_t
             if (f && (f->e.flags & E_FREE) && f->e.policy == policy && at_base + bytes <= f->e.base + f->e.bytes) { s = at_base; break; }
             f = 0;
         } else {
-            if (bytes >= UMEM_GIB && align < UMEM_GIB) f = search(u, policy, bytes, UMEM_GIB, phys_max, window, &s);
-            if (!f) f = search(u, policy, bytes, align, phys_max, window, &s);
+            if (bytes >= UMEM_GIB && align < UMEM_GIB) f = search(u, policy, bytes, UMEM_GIB, b, 0, &s);
+            if (!f) f = search(u, policy, bytes, align, b, 0, &s);
             if (f) break;
         }
         if (attempt || !convert) break;
         /* No extent of this policy: convert chunks of free memory, once. */
         uint64_t lo, hi;
-        if (at) {
-            lo = at_base & ~(UMEM_CHUNK - 1); hi = align_up(at_base + bytes, UMEM_CHUNK);
-        } else {
-            uint64_t k = align_up(bytes, UMEM_CHUNK);
-            uint64_t ca = align > UMEM_CHUNK ? align : UMEM_CHUNK, cs;
-            C *g = search(u, !policy, k, ca, phys_max, window, &cs);
-            if (!g) return UMEM_NO_SPACE;
-            lo = cs; hi = cs + k;
-        }
+        uint64_t cs = at_base;
+        if (!at && !search(u, !policy, bytes, align, b, 1, &cs)) return UMEM_NO_SPACE;
+        lo = cs & ~(UMEM_CHUNK - 1);
+        hi = align_up(cs + bytes, UMEM_CHUNK);
         int r = convert_range(u, lo, hi, policy);
         if (r) return r;
     }
@@ -379,18 +378,18 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
     uint64_t align = rq->align > UMEM_PAGE ? rq->align : UMEM_PAGE;
     uint64_t da = device_align(rq->device_mask, bytes);
     if (da > align) align = da;
-    uint64_t phys_max = rq->phys_max;
+    struct bounds b = {rq->phys_min, rq->phys_max, rq->window};
     for (unsigned d = 0; d < UMEM_DEVICES; ++d)
-        if ((rq->device_mask >> d) & 1u && (!phys_max || u->device_limit[d] < phys_max)) phys_max = u->device_limit[d];
+        if ((rq->device_mask >> d) & 1u && (!b.max || u->device_limit[d] < b.max)) b.max = u->device_limit[d];
     int at = (rq->flags & UMEM_AT) != 0;
-    if (at && ((rq->base & (UMEM_PAGE - 1)) || (rq->base & (align - 1)) || rq->base + bytes < rq->base ||
-               (phys_max && rq->base + bytes > phys_max) ||
-               (rq->window && (rq->base & ~(rq->window - 1)) != ((rq->base + bytes - 1) & ~(rq->window - 1))))) return UMEM_INVALID;
+    if (at && (rq->base < b.min || (rq->base & (align - 1)) || rq->base + bytes < rq->base ||
+               (b.max && rq->base + bytes > b.max) ||
+               (b.window && (rq->base & ~(b.window - 1)) != ((rq->base + bytes - 1) & ~(b.window - 1))))) return UMEM_INVALID;
     lock(u);
     int r = ensure(u, 8);
     C *a = 0;
     u->exact_first = (rq->flags & UMEM_REUSE) != 0;
-    if (!r) r = alloc_locked(u, bytes, align, phys_max, rq->window, rq->policy, rq->owner, at, rq->base,
+    if (!r) r = alloc_locked(u, bytes, align, &b, rq->policy, rq->owner, at, rq->base,
                              !(rq->flags & UMEM_NO_CONVERT), &a);
     u->exact_first = 0;
     if (!r) {
@@ -619,9 +618,10 @@ int umem_largest(struct umem *u, const struct umem_request *rq, uint64_t *base, 
     lock(u);
     for (unsigned c = 0; c < UMEM_CELL_CLASSES; ++c)
         for (C *f = u->free_head[rq->policy][c]; f; f = f->e.next) {
-            uint64_t s = align_up(f->e.base, align), end = f->e.base + f->e.bytes;
+            uint64_t lo = f->e.base > rq->phys_min ? f->e.base : rq->phys_min;
+            uint64_t s = align_up(lo, align), end = f->e.base + f->e.bytes;
             if (phys_max && end > phys_max) end = phys_max;
-            if (s >= end) continue;
+            if (s < lo || s >= end) continue;
             if (rq->window) {
                 uint64_t w_end = (s & ~(rq->window - 1)) + rq->window;
                 if (end > w_end) end = w_end;

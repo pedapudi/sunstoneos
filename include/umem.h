@@ -51,6 +51,7 @@ enum { UMEM_AT = 1, UMEM_REUSE = 2, UMEM_NO_CONVERT = 4, UMEM_RAW = 8 };
 struct umem_request {
     uint64_t bytes;
     uint64_t align;          /* power of two, at least a page; 0 is a page */
+    uint64_t phys_min;       /* inclusive lower bound of the extent's base */
     uint64_t phys_max;       /* exclusive upper bound of the extent; 0 is no bound beyond the devices' */
     uint64_t window;         /* power of two: the extent may not cross a multiple of it; 0 is none */
     uint64_t base;           /* with UMEM_AT: the pinned address */
@@ -147,7 +148,7 @@ int umem_lookup(struct umem *, uint64_t base, struct umem_buf *out);
  * Refused with UMEM_BUSY unless the buffer is CPU-held and unmapped. The caller's handle keeps the old size; read the
  * new one with umem_describe. */
 int umem_trim(struct umem *, const struct umem_buf *, uint64_t new_bytes);
-/* The largest extent a request with these constraints (policy, align, phys_max, window, device_mask) could take:
+/* The largest extent a request with these constraints (policy, align, phys_min, phys_max, window, device_mask) could take:
  * *base is where it starts and *bytes its length. A following umem_alloc with UMEM_AT at *base takes exactly that. */
 int umem_largest(struct umem *, const struct umem_request *constraints, uint64_t *base, uint64_t *bytes);
 /* Owner of the byte at pa (0 when free or outside the ledger). */

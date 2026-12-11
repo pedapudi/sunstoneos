@@ -13,7 +13,8 @@
  *           application's space, and the main task reads what the grandchild wrote.
  *   mode 2: write the byte after the 2 MiB block: it must fault.
  *   mode 3: a worker task of the application writes the heap that the main task reads; no call attaches it. The
- *           main task waits on a flag the worker sets. */
+ *           main task waits on a flag the worker sets.
+ *   mode 5: release a hole below the heap, block growth at its end, and grow into a free extent above it. */
 #include "sunstone_app.h"
 
 void heap_test_main(const struct ss_grant *grant);
@@ -99,9 +100,29 @@ void heap_test_init(void)
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
+static void grow_past_blocker(void)
+{
+    const unsigned access = SS_MEMORY_READ | SS_MEMORY_WRITE;
+    /* The 4 MiB hole is one size class above the 2 MiB growth request, so an unconstrained search picks it first. */
+    void *hole, *blocker;
+    if (ss_memory_acquire(4 * MIB, access, &hole) != SS_MEMORY_OK) ss_fail(0xe0d);
+    volatile uint64_t *heap = _sbrk(MIB);
+    if (heap == (void *)-1 || (uintptr_t)heap != (uintptr_t)hole + 4 * MIB) ss_fail(0xe0e);
+    const uintptr_t end = (uintptr_t)heap + 2 * MIB;
+    if (ss_memory_acquire(2 * MIB, access, &blocker) != SS_MEMORY_OK || (uintptr_t)blocker != end) ss_fail(0xe0f);
+    heap[0] = UINT64_C(0x6f6c642068656170);
+    if (ss_memory_release(hole) != SS_MEMORY_OK) ss_fail(0xe10);
+    volatile uint64_t *next = _sbrk(2 * MIB);
+    if (next == (void *)-1 || (uintptr_t)next < end + 2 * MIB)
+        finish(TAG_BAD, (uintptr_t)hole, (uintptr_t)heap, (uintptr_t)blocker, (uintptr_t)next);
+    if (next[0] || next[2 * MIB / sizeof(*next) - 1] || heap[0] != UINT64_C(0x6f6c642068656170)) ss_fail(0xe11);
+    finish(TAG_OK, (uintptr_t)hole, (uintptr_t)heap, (uintptr_t)blocker, (uintptr_t)next);
+}
+
 void heap_test_main(const struct ss_grant *grant)
 {
     const uint64_t mode = ((const uint64_t *)grant->regions[HEAP_TEST_REGION_INPUT].base)[0];
+    if (mode == 5) grow_past_blocker();
     uint8_t *const linked = _sbrk(0);                        /* the linked heap's start: nothing has grown it */
     if (mode == 0 && (char *)linked != __heap_start) ss_fail(0xe0c);
     uint8_t *const base = _sbrk(MIB);                        /* more than the linked heap holds: a block of the ledger */

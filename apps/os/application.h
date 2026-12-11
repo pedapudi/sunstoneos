@@ -25,7 +25,7 @@ size_t os_application_result_capacity(void);
 int os_result_memory(void);
 /* Run-time memory at EL1 (apps/os/large.c), for the memory service (apps/os/memory.c): a umem status. */
 struct os_memory_prepare_times { uint64_t zero_ticks, clean_ticks; };
-int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base,
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t heap_end, uint64_t *base,
                      struct os_memory_prepare_times *times);
 /* The native memory benchmark's form of ss_memory_acquire, with preparation times in counter ticks. */
 int sunstone_memory_acquire_measured(uint64_t bytes, unsigned access, void **base, struct os_memory_prepare_times *times);

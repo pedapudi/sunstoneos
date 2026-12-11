@@ -128,6 +128,7 @@ static void model_take(const struct umem_buf *b, const struct umem_request *r)
     uint64_t align = r->align > UMEM_PAGE ? r->align : UMEM_PAGE;
     CHECK(!(b->base & (align - 1)), "alignment", b->base, align);
     CHECK(b->bytes >= r->bytes && b->bytes - r->bytes < UMEM_PAGE, "rounding", b->bytes, r->bytes);
+    CHECK(b->base >= r->phys_min, "phys_min", b->base, r->phys_min);
     if (r->phys_max) CHECK(b->base + b->bytes <= r->phys_max, "phys_max", b->base + b->bytes, r->phys_max);
     if (r->window) CHECK((b->base & ~(r->window - 1)) == ((b->base + b->bytes - 1) & ~(r->window - 1)), "window", b->base, r->window);
     CHECK(!(b->base >= HOLE_LO && b->base < HOLE_HI) && b->base >= LOW && b->base + b->bytes <= DRAM_END, "range", b->base, b->bytes);
@@ -209,6 +210,38 @@ static void case_basic(void)
     struct umem_extent e[64];
     unsigned kernel = umem_extents_of(&ledger, UMEM_OWNER_KERNEL, e, 64);
     CHECK(kernel == 0 || ledger.meta_bytes == kernel * UMEM_PAGE, "metadata pages are kernel-owned", kernel, ledger.meta_bytes);
+}
+
+static void case_lower_bound(void)
+{
+    model_reset(UMEM_MIN_CELLS);
+    struct umem_buf b;
+    struct umem_request r = {
+        .bytes = 2 * UMEM_PAGE, .owner = 1, .phys_min = HOLE_HI + 3 * UMEM_PAGE - 1,
+        .phys_max = HOLE_HI + 6 * UMEM_PAGE, .window = 4 * UMEM_PAGE
+    };
+    CHECK(alloc_ready(r, &b) == UMEM_OK && b.base == HOLE_HI + 4 * UMEM_PAGE, "lower bound with a window", b.base, 0);
+    model_take(&b, &r);
+    r.flags = UMEM_AT;
+    r.base = HOLE_HI;
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_INVALID, "pinned below the lower bound", 0, 0);
+    r.flags = 0;
+    r.phys_min = UINT64_MAX;
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_NO_SPACE, "lower bound rounding cannot wrap", 0, 0);
+
+    r = (struct umem_request){
+        .bytes = UMEM_PAGE, .owner = 2, .policy = UMEM_NC,
+        .phys_min = LOW + UMEM_PAGE + 1, .phys_max = LOW + 3 * UMEM_PAGE
+    };
+    CHECK(alloc_ready(r, &b) == UMEM_OK && b.base == LOW + 2 * UMEM_PAGE && converts == 1,
+          "conversion of the free chunk containing the lower bound", b.base, converts);
+    model_take(&b, &r);
+
+    r = (struct umem_request){.phys_min = DRAM_END - 2 * UMEM_PAGE + 1};
+    uint64_t base, bytes;
+    CHECK(umem_largest(&ledger, &r, &base, &bytes) == UMEM_OK && base == DRAM_END - UMEM_PAGE && bytes == UMEM_PAGE,
+          "largest extent above the lower bound", base, bytes);
+    CHECK(umem_check(&ledger) == UMEM_OK, "lower bound preserves the ledger", umem_check(&ledger), 0);
 }
 
 static void case_handles(void)
@@ -594,7 +627,7 @@ static void case_scale(void)
 int main(void)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
-        {"basic", case_basic}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
+        {"basic", case_basic}, {"lower-bound", case_lower_bound}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
         {"maps", case_maps}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
         {"random", case_random}, {"scale", case_scale},
     };

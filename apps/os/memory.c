@@ -24,7 +24,7 @@
 #define SERVICE_PRIORITY (tskIDLE_PRIORITY + 1)
 
 struct request {
-    uint64_t bytes, base;      /* base: the address to release, or for an acquire the one it must start at (0 anywhere) */
+    uint64_t bytes, base;      /* base is the address to release, or the current heap end when growing the heap */
     unsigned access, release, held;   /* held: memory a device class takes and gives back (os_memory_held_acquire) */
     int status;
     struct os_memory_prepare_times *times;
@@ -140,18 +140,13 @@ int os_memory_held_release(void *base)
     struct request r = {.base = (uintptr_t)base, .release = 1, .held = 1};
     return post(&r);
 }
-/* The C library's heap beyond its linked part (runtime/newlib.c): read-write memory at end when it is free, so that the
- * heap stays one extent, else anywhere above end. Memory below end is given back: the allocator cannot use it. A task
- * calls it from sbrk, which the allocator's lock serializes; before the scheduler runs nothing can serve it. */
+/* Grow the C library's heap with read-write memory, at its end if free or above it. The allocator lock serializes
+ * calls from sbrk. The memory service runs only after the scheduler starts. */
 int runtime_heap_grow(uintptr_t end, size_t bytes, uintptr_t *base)
 {
     if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING || !base) return 0;
-    const unsigned access = SS_MEMORY_READ | SS_MEMORY_WRITE;
-    struct request at = {.bytes = bytes, .access = access, .base = end};
-    if (post(&at) == SS_MEMORY_OK) { *base = (uintptr_t)at.base; return 1; }
-    struct request any = {.bytes = bytes, .access = access};
-    if (post(&any) != SS_MEMORY_OK) return 0;
-    if (any.base < end) { struct request back = {.base = any.base, .release = 1}; (void)post(&back); return 0; }
-    *base = (uintptr_t)any.base;
+    struct request r = {.bytes = bytes, .access = SS_MEMORY_READ | SS_MEMORY_WRITE, .base = end};
+    if (post(&r) != SS_MEMORY_OK) return 0;
+    *base = (uintptr_t)r.base;
     return 1;
 }
