@@ -76,15 +76,20 @@ static struct os_audio_state {
     uint32_t capture_samples,capture_sequence;
     uint64_t capture_first;
     unsigned capturing;
+    atomic_uint capture_milestone;
     atomic_uint_fast64_t events;
     uint64_t request_event,await_sequence;
     uint64_t pending,held,first,frames;
     struct dma_service_reply reply;
     uint64_t return_deadline;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    struct audio_io_sample {uintptr_t address;uint32_t value;unsigned kind;} last_io;
+#endif
 } *audio;
 /* One client posts scalar requests. The EL1 owner keeps buffer authority
  * and stream indices in audio, which the application's tables exclude. */
 enum { CAPTURE_EMPTY,CAPTURE_FILL,CAPTURE_OPEN,CAPTURE_READY,CAPTURE_REFUSED };
+enum { MILE_BOOT,MILE_POOL_READY,MILE_CONFIGURED,MILE_ACTIVE,MILE_PERIOD,MILE_STOPPED };
 static struct {
     atomic_uint open,request,done;
     atomic_uint rate_channels;
@@ -120,15 +125,25 @@ static void audio_event(void *cookie,unsigned event)
 }
 static void await_event(void)
 {audio->await_sequence=audio->request_event;audio->await_event=1;}
-static void fail(void)
+enum { FAIL_STEP=1,FAIL_LIVE,FAIL_DMA };
+static void fail_with(unsigned stage,unsigned cause,uint32_t detail,const void *where)
 {
+    const unsigned milestone=atomic_load_explicit(&audio->capture_milestone,memory_order_acquire);
+    const uint32_t site=SUNSTONE_CRUMB_FAIL_BOARD<<12|(0xa20u|stage)|cause<<16|milestone<<19;
     atomic_store_explicit(&audio->failed,1,memory_order_release);
-    if(!os_quiesce_fault(&audio_quiesce,SUNSTONE_CRUMB_FAIL_SITE(BOARD),
-        0x100u|audio->stage,SUNSTONE_CRUMB_HERE()))board_fail(NULL);
+    if(!os_quiesce_fault(&audio_quiesce,site,detail,where)){
+        board_fail_note(site|SUNSTONE_CRUMB_FAIL_RETURN,detail,where);
+        board_fail(NULL);
+    }
 }
+static void fail(void)
+{fail_with(audio->stage,FAIL_STEP,(uint32_t)audio->reply.phase<<16|audio->reply.result,SUNSTONE_CRUMB_HERE());}
 static _Noreturn void dma_fatal(void *unused)
 {
-    (void)unused;fail();
+    (void)unused;
+    /* The DMA worker or bootstrap owns this path. Its pool publication is
+     * safe to sample without reading the audio owner's current stream stage. */
+    fail_with(31,FAIL_DMA,atomic_load_explicit(&audio->pool.state,memory_order_acquire),SUNSTONE_CRUMB_HERE());
     if(os_cpu_return_failing()||os_quiesce_requested(&audio_quiesce))
         for(;;)vTaskSuspend(NULL);
     platform_panic("OS retained DMA",1);
@@ -181,9 +196,39 @@ static int mapped(uintptr_t a,int write)
     return a733_mapping_check(aarch64_device_translate,a,a,write?&writable:&readable);
 }
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
-{return v==audio&&worker()&&mapped(a,0)&&a733_audio_native_read(NULL,a,out)==1;}
+{
+    if(v!=audio||!worker())return 0;
+    const int ok=mapped(a,0)&&a733_audio_native_read(NULL,a,out)==1;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    audio->last_io=(struct audio_io_sample){a,ok?*out:0,ok?1u:3u};
+#endif
+    return ok;
+}
 static int write_reg(void *v,uintptr_t a,uint32_t value)
-{return v==audio&&worker()&&mapped(a,1)&&a733_audio_native_write(NULL,a,value)==1;}
+{
+    if(v!=audio||!worker())return 0;
+    const int ok=mapped(a,1)&&a733_audio_native_write(NULL,a,value)==1;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    audio->last_io=(struct audio_io_sample){a,value,ok?2u:4u};
+#endif
+    return ok;
+}
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+void a733_i2s_fault_observed(const struct a733_i2s_stream *s,uintptr_t caller)
+{
+    if(!audio||s->profile.cookie!=&audio->binding)return;
+    const uintptr_t address=audio->last_io.address;
+    unsigned bank=0,word=0;
+    if(address>=0x02002000u&&address<0x02004000u){bank=1;word=(address-0x02002000u)/4;}
+    if(address>=A733_I2S0_BASE&&address<A733_I2S0_BASE+0x78u){bank=2;word=(address-A733_I2S0_BASE)/4;}
+    if(address==0x07090160u)bank=3;
+    const unsigned aux=bank|audio->last_io.kind<<2|audio->binding.stage<<5;
+    /* The native stream supplies the real failing return address. The
+     * register value is the last sample already taken by the audio owner. */
+    board_fail_note(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|word|aux<<16,
+        audio->last_io.value,(const void *)caller);
+}
+#endif
 /* One copied request at a time; 1 OK, 0 not yet answered or BUSY, -1 refused. */
 static int request(enum dma_service_operation operation,uint64_t timeout,uint64_t period)
 {
@@ -230,7 +275,8 @@ static int step(void)
     case POOL:{
         unsigned state=atomic_load_explicit(&audio->pool.state,memory_order_acquire);
         if(state==A733_DMA_POOL_FAILED)return -1;
-        if(state==A733_DMA_POOL_READY)audio->stage=IDLE;
+        if(state==A733_DMA_POOL_READY){audio->stage=IDLE;
+            atomic_store_explicit(&audio->capture_milestone,MILE_POOL_READY,memory_order_release);}
         return 0;}
     case IDLE:{
         if(returning){audio->stage=audio->reap?REAP:RETURN_POOL;return 0;}
@@ -284,6 +330,7 @@ static int step(void)
         }else memcpy(slot,audio->pool.stream_mappings[p.slot].cpu,audio->client.period_bytes);
         if(audio->ring)audio->ring[(n-audio->first)%audio->client.periods]=(struct os_audio_period){
             slot,audio->client.period_bytes,p.frames,p.first_frame,p.observed_before_us,p.observed_after_us};
+        if(n==audio->first)atomic_store_explicit(&audio->capture_milestone,MILE_PERIOD,memory_order_release);
         atomic_store_explicit(&audio->written,n+1,memory_order_release);
         return 0;}
     case CHECK:
@@ -344,7 +391,11 @@ static int pass(void)
        os_quiesce_result(&audio_quiesce)!=OS_QUIESCE_PENDING)return 0;
     unsigned stage=audio->stage,parent=audio->parent.stage,retire=audio->parent.retire_stage;
     uint64_t pending=audio->pending,wait=audio->parent.wait_since;
-    if(!live()){fail();return 0;}
+    if(!live()){
+        uint32_t refusal=board_live_refusal();
+        if(atomic_load_explicit(&audio->failed,memory_order_acquire))refusal|=UINT32_C(1)<<31;
+        fail_with(stage,FAIL_LIVE,refusal,SUNSTONE_CRUMB_HERE());return 0;
+    }
     const int capture_progress=audio->capture_pcm&&!os_cpu_return_requested()&&
         !os_quiesce_requested(&audio_quiesce)&&capture_step();
     if(step()<0){fail();return 0;}
@@ -579,6 +630,7 @@ static int capture_open(void)
     set_client(&c,&wire,frames,NULL);
     audio->pool.service.jobs[0].stream.stream.format=wire;
     audio->capture_bytes=bytes;
+    atomic_store_explicit(&audio->capture_milestone,MILE_CONFIGURED,memory_order_release);
     capture_app.pcm=audio->capture_pcm;
     capture_app.bytes=bytes;
     return 1;
@@ -599,10 +651,12 @@ static int capture_step(void)
         audio->capture_first=first;
         audio->capture_sequence=sequence;
         audio->capturing=1;
+        atomic_store_explicit(&audio->capture_milestone,MILE_ACTIVE,memory_order_release);
     }
     if(atomic_load_explicit(&audio->written,memory_order_acquire)-audio->capture_first<
         audio->client.periods||os_audio_stream_stop()!=1)return 0;
     audio->capturing=0;
+    atomic_store_explicit(&audio->capture_milestone,MILE_STOPPED,memory_order_release);
     atomic_store_explicit(&capture_app.done,audio->capture_sequence,memory_order_release);
     capture_notify();
     return 1;
@@ -644,6 +698,9 @@ int os_audio_capture_read(uint32_t sequence,void **pcm,size_t *bytes)
     return 1;
 }
 
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+__attribute__((used,retain)) const uint8_t os_audio_return_pin_profile[]={5,6,8};
+#endif
 int os_audio_stream_open(const struct os_audio_stream_config *c)
 {
     const struct os_session *s=os_session_admitted();
@@ -665,7 +722,11 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     if(audio->capture_pcm)capture_task=audio->handle;
     struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
     struct a733_pin_request pins[3];
-    static const unsigned pb[3]={5,6,8};
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    const uint8_t *pb=os_audio_return_pin_profile;
+#else
+    static const uint8_t pb[3]={5,6,8};
+#endif
     for(unsigned i=0;i<3;++i){
         pins[i]=(struct a733_pin_request){pb[i],
             {a->inherited[i][0],a->inherited[i][1],a->inherited[i][2]},{3,0,0}};

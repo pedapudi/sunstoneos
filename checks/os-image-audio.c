@@ -35,6 +35,10 @@ static struct os_session session;
 static struct ss_grant grant={.devices=SS_DEVICE_AUDIO_I2S};
 const struct ss_grant *ss_grant(void){return &grant;}
 int ss_live(void){return board_up&&!board_failed?1:-1;}
+static uint32_t failure_site,failure_detail;
+void board_fail_note(uint32_t site,uint32_t detail,const void *where)
+{(void)where;failure_site=site;failure_detail=detail;}
+uint32_t board_live_refusal(void){return board_failed?1u<<28:!board_up?1u<<29:0;}
 const struct os_session *os_session_admitted(void){return &session;}
 int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
 /* The provider, pin and DMA-pool constructors are outside this model, as in
@@ -187,7 +191,7 @@ static void reset(void)
     mask_mode=mask_attempts=mask_reads=mask_publications=late_irqs=model_critical=model_delays=0;
     memset(&providers,0,sizeof(providers));audio->handle=(TaskHandle_t)(uintptr_t)1;
     phase=DMA_SERVICE_CLOSED;produced=puts_done=reaps=closes=opens=silent=logged=0;
-    sent=held_ticket=0;board_up=1;board_failed=0;parent_polls=0;
+    sent=held_ticket=0;board_up=1;board_failed=0;parent_polls=0;failure_site=failure_detail=0;
     for(unsigned i=0;i<PERIODS;++i)audio->pool.stream_mappings[i].cpu=memory[i];
     atomic_store(&audio->pool.state,A733_DMA_POOL_READY);
 }
@@ -444,6 +448,16 @@ void os_check_run(unsigned selected,unsigned samples)
         os_check_result=1;return;
     }
     if(mode==22){
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        /* Preserve the actual low-level caller, register address and value
+         * before the DMA status reply can reduce it to RECOVERY. */
+        const struct a733_i2s_stream opened={.profile.cookie=&audio->binding};
+        audio->binding.stage=5;
+        audio->last_io=(struct audio_io_sample){A733_I2S0_BASE+20,0x40301,1};
+        a733_i2s_fault_observed(&opened,0x41000000);
+        check((failure_site&0xfff)==5&&(failure_site>>16&0x7ff)==(5u<<5|1u<<2|2u)&&
+              failure_detail==0x40301,296);
+#endif
         /* The stream's run-time configuration: one ring, before the first run, with the binding's container width,
          * period size and mode; the DMA service's copy of the stream profile takes the rate and channels. */
         struct os_audio_stream_config bind=config(16000,1,16,4096,0),ring48=config(48000,2,16,4096,4);
@@ -519,6 +533,8 @@ void os_check_run(unsigned selected,unsigned samples)
         check(audio->stage==OPENING&&!audio->pending&&reports==REPORTS(12),74);
         board_up=0;pass();pass();
         check(board_failed&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        check((failure_site&0xfff)==(0xa20|OPENING)&&(failure_site>>16&7)==FAIL_LIVE&&
+              (failure_site>>19&7)==MILE_ACTIVE&&failure_detail==UINT32_C(1)<<29,295);
         os_check_result=1;return;
     }
     if(mode==3){

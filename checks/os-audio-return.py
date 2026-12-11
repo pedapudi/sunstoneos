@@ -7,7 +7,7 @@ import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['{elf:ret-audio}', '{output}']]
+GATE_RUNS = [['{elf:ret-audio}', '{output}', '--control', '{elf:sup}']]
 
 
 def load(name, path):
@@ -21,6 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path, help='the returning audio fixture ELF under its CMake build')
     parser.add_argument('out', type=Path, help='the output directory for the model and its session')
+    parser.add_argument('--control', type=Path, help='the ordinary OS fixture without the Secure audio profile')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     model = args.out / 'audio-el3-model'
@@ -33,6 +34,15 @@ def main():
 
     session = load('session_tool', 'tools/session.py')
     producer = dict(clock_grant=True, devices=('audio-i2s',), device_profile='audio-i2s', run_us=2500000)
+    if args.control:
+        symbols, _ = session.read_symbols(args.control)
+        assert 'os_audio_return_pin_profile' not in symbols
+        try:
+            session.build(args.control, args.out, **producer)
+        except session.SessionError as failure:
+            assert 'cannot be granted' in str(failure) or 'not a returning OS image' in str(failure) or 'no application' in str(failure)
+        else:
+            raise AssertionError('returning audio was granted to the ordinary OS fixture')
     session.build(args.image, args.out, **producer)
     raw = (args.out / 'template/session.bin').read_bytes()
     host = session.records()
