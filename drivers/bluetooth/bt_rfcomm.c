@@ -407,7 +407,15 @@ int bt_rfcomm_step(struct bt_rfcomm *q,unsigned budget,uint64_t bound)
     if(!q || q->phase==BT_RFCOMM_OFF || q->phase==BT_RFCOMM_FAULT)return -1;
     if(q->phase==BT_RFCOMM_CLOSED)return 0;
     if(!authorized(q))return fault(q,BT_RFCOMM_SECURITY);
-    if(bt_l2cap_step(q->l2cap,budget,bound)!=1 || transmit_results(q)!=1)return fault(q,BT_RFCOMM_LOWER);
+    if(bt_l2cap_step(q->l2cap,budget,bound)!=1)return fault(q,BT_RFCOMM_LOWER);
+    return bt_rfcomm_pump(q);
+}
+int bt_rfcomm_pump(struct bt_rfcomm *q)
+{
+    if(!q || q->phase==BT_RFCOMM_OFF || q->phase==BT_RFCOMM_FAULT)return -1;
+    if(q->phase==BT_RFCOMM_CLOSED)return 0;
+    if(!authorized(q))return fault(q,BT_RFCOMM_SECURITY);
+    if(transmit_results(q)!=1)return fault(q,BT_RFCOMM_LOWER);
     if(q->incoming && !q->channel) {
         if(!adopt(q)) {
             if(clock_now(q)>=q->deadline){q->error=BT_RFCOMM_EXPIRED;q->phase=BT_RFCOMM_CLOSED;return 0;}

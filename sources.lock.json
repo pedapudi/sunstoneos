@@ -2401,6 +2401,34 @@
     "sha256": "84a9e250d78469e8fac22a785f19c00ff35d53066ebc3183f2c7cec80111af30",
     "license": "Apache-2.0"
   },
+  "esp-idf-v5.5.1-classic-hidh_conn.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/stack/hid/hidh_conn.c",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/hidh_conn.c",
+    "sha256": "78d70d6ab5d8e370e243b1ef622a58abee18af69271e9452fa555f2a3484ecec",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-classic-hiddefs.h": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/stack/include/stack/hiddefs.h",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/hiddefs.h",
+    "sha256": "04f713d8d4ba103335c9076321d9cbb6d75aaab381cd194147ecfead70172fbb",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-classic-bta_jv_act.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/bta/jv/bta_jv_act.c",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/bta_jv_act.c",
+    "sha256": "ae0de3374b179be80b6eaa00b9118753547ef0444e2db2fbe2a32a676cb04219",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-classic-esp_spp_api.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/api/esp_spp_api.c",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/esp_spp_api.c",
+    "sha256": "f85c748cf760bc3c11461497f0c9e6a8fcdf0d36855ac2990c4b84890cee7a29",
+    "license": "Apache-2.0"
+  },
   "esp-idf-v5.5.1-nimble-hidh.c": {
     "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
     "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/esp_hid/src/nimble_hidh.c",

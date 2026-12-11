@@ -82,6 +82,8 @@ int bt_rfcomm_listen(struct bt_rfcomm *,struct bt_rfcomm_registry *,uint64_t lin
  * explicit close can recover a protocol fault only while the lower stack and
  * security authority still permit transport. No resynchronization or retries. */
 int bt_rfcomm_step(struct bt_rfcomm *,unsigned uart_budget,uint64_t deadline);
+/* Process RFCOMM after the common Classic owner has stepped L2CAP. */
+int bt_rfcomm_pump(struct bt_rfcomm *);
 /* Copies one nonempty serial-data frame. Local deadline can cancel QUEUED
  * data; accepted lower copies may finish afterward and remain owned until
  * controller retirement. RETIRED is transport retirement, not peer delivery. */

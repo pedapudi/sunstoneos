@@ -16,6 +16,13 @@ ESP-IDF v5.5.1
 The NimBLE HID host source carries the following copyright:
 Copyright (c) 2017-2024 Espressif Systems (Shanghai) CO LTD.
 
+The Bluedroid Classic HID host worker adapts code from the following:
+Copyright (C) 2002-2012 Broadcom Corporation.
+
+The Bluedroid Serial Port Profile adapter adapts code from the following:
+Copyright (C) 2006-2012 Broadcom Corporation.
+Copyright (c) 2015-2025 Espressif Systems (Shanghai) CO LTD.
+
 The source pins are in sources.lock.json.
 
 TinyCrypt from the Zephyr v4.2.1 manifest

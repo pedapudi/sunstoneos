@@ -243,6 +243,12 @@ int bt_sdp_step(struct bt_sdp *q,unsigned budget,uint64_t bound)
     if(!q || q->phase==BT_SDP_OFF || q->phase==BT_SDP_FAULT)return -1;
     if(q->phase==BT_SDP_CLOSED)return 0;
     if(bt_l2cap_step(q->l2cap,budget,bound)!=1)return fault(q);
+    return bt_sdp_pump(q);
+}
+int bt_sdp_pump(struct bt_sdp *q)
+{
+    if(!q || q->phase==BT_SDP_OFF || q->phase==BT_SDP_FAULT)return -1;
+    if(q->phase==BT_SDP_CLOSED)return 0;
     if(transmit_result(q)!=1)return -1;
     const struct bt_l2cap_channel *c=channel(q);if(!c || c->link!=q->link)return fault(q);
     uint64_t now=q->l2cap->acl->hci->transport.now;
