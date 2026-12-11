@@ -11,7 +11,7 @@ import subprocess
 
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE, arm64_const as reg
-from harness import environment, machine
+from harness import environment, load_segments, machine, map_segments
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:headset}', '--output', '{output}']]
@@ -59,8 +59,7 @@ def native_layout(build, output):
 def image_parts(image):
     with image.open('rb') as source:
         elf = ELFFile(source)
-        segments = [(segment['p_vaddr'], segment.data()) for segment in elf.iter_segments()
-                    if segment['p_type'] == 'PT_LOAD']
+        segments = load_segments(elf)
         symbols = {symbol.name: symbol['st_value'] for symbol in elf.get_section_by_name('.symtab').iter_symbols()
                    if symbol['st_value'] and symbol['st_info']['type'] == 'STT_FUNC'}
     for name in ('os_headset_identity', 'os_headset_profile_valid',
@@ -72,10 +71,8 @@ def image_parts(image):
 def native_identity(parts, layout, raw, uploads, copy_address=None):
     segments, symbols = parts
     cpu = machine()
-    cpu.mem_map(0x41000000, 0x6000000)
-    cpu.mem_map(0x50000000, 0x100000)
-    for address, data in segments:
-        cpu.mem_write(address, data)
+    buffers = [(address, len(data)) for address, data in uploads]
+    map_segments(cpu, segments, extra=[(0x50000000, 0x100000), *buffers])
     for address, data in uploads:
         cpu.mem_write(address, data)
     session, sentinel = 0x50001000, 0x500ff000

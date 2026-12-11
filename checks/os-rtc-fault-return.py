@@ -40,7 +40,7 @@ import hashlib
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores, map_segments
 
 GATE_RUNS = [['--image', '{elf:ret-rtc}', '--output', '{output}']]
 UNIT = '/apps/os/rtc.c'
@@ -74,14 +74,10 @@ class Registers:
             self.words[offset] = value
 
 
-def run_case(image, parts, layout, enums, name, request, rtc_words, stuck=(), tick_after_open=False, pending=False,
+def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_after_open=False, pending=False,
              close_mask_fails=False, schedule=None, sequence=()):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(NOTE, (0xd65f03c0).to_bytes(4, 'little'))             # ret
@@ -247,8 +243,6 @@ def main():
     layout, enums = {'a733_rtc': image.layouts['a733_rtc']}, {}
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
         for cu in elf.get_dwarf_info().iter_CUs():
             unit = cu.get_top_DIE().attributes['DW_AT_name'].value.decode()
             for die in cu.iter_DIEs():
@@ -271,7 +265,7 @@ def main():
     ]
     rows, failures = [], []
     for name, request, options in cases:
-        row = run_case(image, parts, layout, enums, name, request, dict(RTC_WORDS), **options)
+        row = run_case(image, layout, enums, name, request, dict(RTC_WORDS), **options)
         problems = []
         closes = name not in ('arm-write-fails', 'close-step-fails', 'reopen-write-retained')
         want = {'read-incoherent': 'A733_RTC_RETAINED', 'armed-line-refused': 'A733_RTC_ARMED',
@@ -317,12 +311,12 @@ def main():
     # The quiesce step on the supervisor's core placed at every point among the close's stores to the words it reads,
     # with its loads straddling one or more of them: no placement may report the fault of a close that succeeds.
     base = ('open-line-pending', None, {'pending': True})
-    writer_events = run_case(image, parts, layout, enums, *base[:2], dict(RTC_WORDS), **base[2],
+    writer_events = run_case(image, layout, enums, *base[:2], dict(RTC_WORDS), **base[2],
                              schedule=(0, 0, 0))['events']['writer']
     sweep = [(w, k, b) for w in range(writer_events + 1) for k in range(4) for b in range(w, writer_events + 1)]
     races = []
     for schedule in sweep:
-        row = run_case(image, parts, layout, enums, *base[:2], dict(RTC_WORDS), **base[2], schedule=schedule)
+        row = run_case(image, layout, enums, *base[:2], dict(RTC_WORDS), **base[2], schedule=schedule)
         if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['OS_DEVICE_CLOSED']:
             races.append({'schedule': schedule, 'events': row['events'], 'notes': row['notes'], 'phase': row['phase']})
     rows.append({'case': 'quiesce-among-close-stores', 'writer_events': writer_events, 'schedules': len(sweep),

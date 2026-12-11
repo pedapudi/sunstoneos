@@ -17,7 +17,7 @@ and FreeRTOS form one ELF image.
 - **One application per image.** An image holds zero or one primary
   application. A GPU application may add one trusted GPU peer, a second entry
   point that shares the primary's GPU context and memory
-  ([GPU peer](designs/app-abi.md#two-trusted-gpu-applications-share-one-admitted-memory-map)).
+  ([GPU peer](designs/app-abi.md#trusted-gpu-tasks-share-one-admitted-memory-map)).
 - **Entry points.** The application defines `<name>_main(const struct ss_grant *)`
   and, optionally, `<name>_init(void)`, with `-` in the name written as `_`, and
   declares them itself. The name is the one given to `add_sunstone_application`.

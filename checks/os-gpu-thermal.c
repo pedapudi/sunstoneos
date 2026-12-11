@@ -39,6 +39,10 @@ int pvr_compute_queue_clients_idle(struct pvr_compute_queue *q){return !q->owed;
 int board_live(void *unused)
 {(void)unused;return !atomic_load(&board.fatal)&&time_us<board.session.deadline_us&&time_us<atomic_load(&board.live_until);}
 int os_thermal_throttled(void){return throttled;}
+uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
+{check(s == &gpu.service, 56); return model_epoch;}
+uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
+{return atomic_load(&r->completed);}
 /* The supervised lifetime: the returning cutoff (apps/os/cpu-return.c) is outside this model and its branch is not taken. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 uint64_t os_cpu_return_cutoff(void){return UINT64_MAX;}
@@ -122,6 +126,9 @@ int pvr_gpu_service_send_epoch(struct pvr_gpu_service *s,uint64_t epoch,
         /* The service publishes STOPPED 2 ms later. It never answers in the deadline modes,
          * never stops in close-shared-status-budget, and publishes once in retire-close-busy. */
         if(mode!=3&&mode!=9&&mode!=14&&(mode!=8||closes==1))publish_at(time_us+2000);
+    }else if (request->operation == PVR_GPU_SERVICE_RENDER_OPEN) {
+        check(mode == 16 && model_phase == PVR_GPU_SERVICE_COLD && request->timeout_us, 57);
+        ++opens; ++model_epoch; model_phase = PVR_GPU_SERVICE_READY;
     }else if(request->operation==PVR_GPU_SERVICE_OPEN){
         check(model_phase==PVR_GPU_SERVICE_STOPPED&&request->timeout_us,6);
         ++opens;++model_epoch;model_phase=PVR_GPU_SERVICE_READY;
@@ -147,6 +154,7 @@ int pvr_gpu_service_collect(struct pvr_gpu_service *s,uint64_t ticket,
     pending=0;return 1;
 }
 static int result_value;
+static void render_open_entry(void *unused){(void)unused;result_value=os_gpu_vulkan_open();}
 static void thermal_entry(void *unused){(void)unused;result_value=os_gpu_queue_thermal();}
 static void retire_entry(void *unused){(void)unused;result_value=os_gpu_queue_retire();}
 /* Wrong-client modes call from a task that is not the GPU client. */
@@ -222,6 +230,20 @@ static void scenario(void *unused)
         gpu.component->owed=1;throttled=1;publish_at(time_us+1000);
         check(caller(thermal_entry)==-1&&gpu.failed&&!sends&&gpu.component->owed,40);
         check(time_us==1000100&&event_waits==2&&event_wakes==1&&deadline_wakes==1,45);
+    }else if(mode==16){
+        gpu.opened=0;gpu.epoch=model_epoch=0;model_phase=PVR_GPU_SERVICE_COLD;
+        check(os_gpu_vulkan_deadline()==2990000,58);
+        host_call(other_task,render_open_entry,NULL);
+        check(result_value==SS_GPU_VK_REFUSED&&!sends,59);
+        gpu.manual_closed=1;check(os_gpu_vulkan_open()==SS_GPU_VK_REFUSED&&!sends,60);gpu.manual_closed=0;
+        throttled=1;check(os_gpu_vulkan_open()==SS_GPU_VK_PENDING&&!sends,61);throttled=0;
+        atomic_store(&gpu.component->create_pending,1);
+        check(os_gpu_vulkan_open()==SS_GPU_VK_PENDING&&!sends,62);
+        atomic_store(&gpu.component->create_pending,0);
+        check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&gpu.opened&&gpu.epoch==1&&opens==1,63);
+        check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&sends==1&&!gpu.component->create_done,64);
+        atomic_store(&board.live_until,time_us);
+        check(!os_gpu_vulkan_deadline()&&os_gpu_vulkan_open()==SS_GPU_VK_LOST&&sends==1,65);
     }else check(0,23);
     }
 int main(int argc,char **argv)

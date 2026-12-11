@@ -49,6 +49,8 @@ struct pvr_replay_buffer pvr_replay_buffer_at(const void *package, uint32_t i);
 /* The HWRT common record (88 bytes) and its two data records (384 bytes),
  * from the recorded arguments, as pvr_hwrt.c builds them for this core:
  * 16-pixel tiles and parameter format 2. Free list 0 is local, 1 global. */
+void pvr_hwrt_records(const unsigned char args[PVR_REPLAY_HWRT_ARGS_BYTES], uint32_t common_firmware,
+    uint32_t local_firmware, uint32_t global_firmware, unsigned char common[88], unsigned char data[2][384]);
 void pvr_replay_hwrt(const struct pvr_replay_package *, uint32_t common_firmware,
     uint32_t local_firmware, uint32_t global_firmware, unsigned char common[88],
     unsigned char data[2][384]);

@@ -1,0 +1,275 @@
+/* SPDX-License-Identifier: MIT */
+#include "cube.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define DEVICE_API(X) \
+    X(GetDeviceQueue) X(CreateImage) X(GetImageMemoryRequirements) X(AllocateMemory) X(BindImageMemory) \
+    X(CreateImageView) X(CreateRenderPass) X(CreateFramebuffer) X(CreateShaderModule) X(CreatePipelineLayout) \
+    X(CreateGraphicsPipelines) X(CreateBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory) X(MapMemory) \
+    X(UnmapMemory) X(CreateCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) \
+    X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CmdBindPipeline) X(CmdBindVertexBuffers) X(CmdPushConstants) \
+    X(CmdDraw) X(CreateFence) X(QueueSubmit) X(WaitForFences) X(ResetFences) X(ResetCommandPool) \
+    X(GetImageSubresourceLayout) X(DestroyFence) X(DestroyCommandPool) X(DestroyBuffer) X(FreeMemory) \
+    X(DestroyPipeline) X(DestroyPipelineLayout) X(DestroyShaderModule) X(DestroyFramebuffer) X(DestroyRenderPass) \
+    X(DestroyImageView) X(DestroyImage) X(DestroyDevice)
+
+struct driver {
+#define MEMBER(name) PFN_vk##name name;
+    DEVICE_API(MEMBER)
+#undef MEMBER
+    VkPhysicalDeviceMemoryProperties memory;
+    VkDevice d;
+};
+struct attachment { VkImage image; VkDeviceMemory memory; VkImageView view; };
+struct vertex { float position[4], colour[4]; };
+
+static VkResult allocate(struct driver *v, const VkMemoryRequirements *req, VkMemoryPropertyFlags want,
+                         VkDeviceMemory *memory)
+{
+    for (uint32_t i = 0; i < v->memory.memoryTypeCount; ++i) {
+        if (!(req->memoryTypeBits & (1u << i)) || (v->memory.memoryTypes[i].propertyFlags & want) != want) continue;
+        const VkMemoryAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+            .allocationSize = req->size, .memoryTypeIndex = i};
+        return v->AllocateMemory(v->d, &info, NULL, memory);
+    }
+    return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+static VkResult attachment(struct driver *v, int depth, struct attachment *a)
+{
+    const VkImageCreateInfo info = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = depth ? VK_FORMAT_D16_UNORM : VK_FORMAT_B8G8R8A8_UNORM,
+        .extent = {CUBE_SIZE, CUBE_SIZE, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = depth ? VK_IMAGE_TILING_OPTIMAL : VK_IMAGE_TILING_LINEAR,
+        .usage = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT};
+    VkResult r = v->CreateImage(v->d, &info, NULL, &a->image);
+    if (r != VK_SUCCESS) return r;
+    VkMemoryRequirements req;
+    v->GetImageMemoryRequirements(v->d, a->image, &req);
+    r = allocate(v, &req, depth ? 0 : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &a->memory);
+    if (r != VK_SUCCESS) return r;
+    r = v->BindImageMemory(v->d, a->image, a->memory, 0);
+    if (r != VK_SUCCESS) return r;
+    const VkImageViewCreateInfo view = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = a->image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = info.format,
+        .subresourceRange = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+    return v->CreateImageView(v->d, &view, NULL, &a->view);
+}
+
+static void vertices(struct vertex *out)
+{
+    /* Two triangles per face, four shared corners. Give the six faces the
+     * six non-black/non-white RGB cube corners. */
+    const unsigned corner[] = {0, 1, 2, 1, 3, 2};
+    for (unsigned face = 0; face < 6; ++face) {
+        const unsigned axis = face / 2;
+        for (unsigned i = 0; i < 6; ++i, ++out) {
+            out->position[axis] = (face & 1) ? 1.f : -1.f;
+            out->position[(axis + 1) % 3] = (corner[i] & 1) ? 1.f : -1.f;
+            out->position[(axis + 2) % 3] = (corner[i] & 2) ? 1.f : -1.f;
+            for (unsigned c = 0; c < 3; ++c) out->colour[c] = (float)(((face + 1) >> c) & 1u);
+            out->position[3] = out->colour[3] = 1.f;
+        }
+    }
+}
+
+void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, struct cube_result *out)
+{
+    *out = (struct cube_result){.magic = CUBE_MAGIC, .version = 1};
+    VkInstance instance = VK_NULL_HANDLE;
+    struct driver v = {0};
+    struct attachment colour = {0}, depth = {0};
+    VkRenderPass pass = VK_NULL_HANDLE;
+    VkFramebuffer framebuffer = VK_NULL_HANDLE;
+    VkShaderModule shaders[2] = {0};
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkBuffer vertex_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory vertex_memory = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    void *pixels = NULL;
+    PFN_vkDestroyInstance destroy_instance = NULL;
+#define CHECK(call) do { VkResult status = (call); if (status != VK_SUCCESS) { \
+    out->vk_result = status; out->failure_line = __LINE__; goto cleanup; } } while (0)
+#define INSTANCE(name) PFN_vk##name name = (PFN_vk##name)gipa(instance, "vk" #name); \
+    if (!name) { CHECK(VK_ERROR_INITIALIZATION_FAILED); }
+    INSTANCE(CreateInstance);
+    const VkApplicationInfo application = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
+    const VkInstanceCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &application};
+    CHECK(CreateInstance(&ici, NULL, &instance));
+    INSTANCE(DestroyInstance);
+    destroy_instance = DestroyInstance;
+    INSTANCE(EnumeratePhysicalDevices); INSTANCE(GetPhysicalDeviceProperties); INSTANCE(GetPhysicalDeviceMemoryProperties);
+    INSTANCE(GetPhysicalDeviceQueueFamilyProperties); INSTANCE(CreateDevice); INSTANCE(GetDeviceProcAddr);
+    uint32_t count = 1;
+    VkPhysicalDevice physical;
+    VkResult listed = EnumeratePhysicalDevices(instance, &count, &physical);
+    if (listed != VK_INCOMPLETE) CHECK(listed);
+    if (!count) CHECK(VK_ERROR_INITIALIZATION_FAILED);
+    VkPhysicalDeviceProperties properties;
+    GetPhysicalDeviceProperties(physical, &properties);
+    memcpy(out->device, properties.deviceName, sizeof(out->device));
+    out->driver_version = properties.driverVersion;
+    GetPhysicalDeviceMemoryProperties(physical, &v.memory);
+    uint32_t n = 0;
+    GetPhysicalDeviceQueueFamilyProperties(physical, &n, NULL);
+    VkQueueFamilyProperties *families = calloc(n, sizeof(*families));
+    if (!families) CHECK(VK_ERROR_OUT_OF_HOST_MEMORY);
+    GetPhysicalDeviceQueueFamilyProperties(physical, &n, families);
+    uint32_t family = 0;
+    while (family < n && !(families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) ++family;
+    free(families);
+    if (family == n) CHECK(VK_ERROR_FEATURE_NOT_PRESENT);
+    float priority = 1;
+    const VkDeviceQueueCreateInfo qci = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+    const VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci};
+    CHECK(CreateDevice(physical, &di, NULL, &v.d));
+#define LOAD(name) v.name = (PFN_vk##name)GetDeviceProcAddr(v.d, "vk" #name);
+    DEVICE_API(LOAD)
+#undef LOAD
+#define REQUIRE(name) if (!v.name) { CHECK(VK_ERROR_INITIALIZATION_FAILED); }
+    DEVICE_API(REQUIRE)
+#undef REQUIRE
+    VkQueue queue;
+    v.GetDeviceQueue(v.d, family, 0, &queue);
+    CHECK(attachment(&v, 0, &colour));
+    CHECK(attachment(&v, 1, &depth));
+    VkAttachmentDescription attachments[2] = {
+        {.format = VK_FORMAT_B8G8R8A8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+         .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, .finalLayout = VK_IMAGE_LAYOUT_GENERAL},
+        {.format = VK_FORMAT_D16_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+         .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE, .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL}};
+    VkAttachmentReference cref = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference zref = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription sub = {.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1,
+        .pColorAttachments = &cref, .pDepthStencilAttachment = &zref};
+    VkSubpassDependency host_read = {.srcSubpass = 0, .dstSubpass = VK_SUBPASS_EXTERNAL,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, .dstStageMask = VK_PIPELINE_STAGE_HOST_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    VkRenderPassCreateInfo rp = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 2,
+        .pAttachments = attachments, .subpassCount = 1, .pSubpasses = &sub, .dependencyCount = 1, .pDependencies = &host_read};
+    CHECK(v.CreateRenderPass(v.d, &rp, NULL, &pass));
+    VkImageView views[] = {colour.view, depth.view};
+    VkFramebufferCreateInfo fb = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = pass,
+        .attachmentCount = 2, .pAttachments = views, .width = CUBE_SIZE, .height = CUBE_SIZE, .layers = 1};
+    CHECK(v.CreateFramebuffer(v.d, &fb, NULL, &framebuffer));
+    VkPipelineShaderStageCreateInfo stages[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        VkShaderModuleCreateInfo sm = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            .codeSize = scene->shader_bytes[i], .pCode = scene->shaders[i]};
+        CHECK(v.CreateShaderModule(v.d, &sm, NULL, &shaders[i]));
+        stages[i] = (VkPipelineShaderStageCreateInfo){.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+            .stage = i ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_VERTEX_BIT, .module = shaders[i], .pName = "main"};
+    }
+    VkPushConstantRange matrix = {VK_SHADER_STAGE_VERTEX_BIT, 0, 16 * sizeof(float)};
+    VkPipelineLayoutCreateInfo pl = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pushConstantRangeCount = 1, .pPushConstantRanges = &matrix};
+    CHECK(v.CreatePipelineLayout(v.d, &pl, NULL, &layout));
+    VkVertexInputBindingDescription binding = {0, sizeof(struct vertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    VkVertexInputAttributeDescription attrs[] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(struct vertex, colour)}};
+    VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
+        .vertexAttributeDescriptionCount = 2, .pVertexAttributeDescriptions = attrs};
+    VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+        .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+    VkViewport viewport = {0, 0, CUBE_SIZE, CUBE_SIZE, 0, 1};
+    VkRect2D rect = {{0, 0}, {CUBE_SIZE, CUBE_SIZE}};
+    VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+        .viewportCount = 1, .pViewports = &viewport, .scissorCount = 1, .pScissors = &rect};
+    VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE, .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+        .lineWidth = 1};
+    VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+    VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+        .depthTestEnable = VK_TRUE, .depthWriteEnable = VK_TRUE, .depthCompareOp = VK_COMPARE_OP_LESS};
+    VkPipelineColorBlendAttachmentState ba = {.colorWriteMask = 0xf};
+    VkPipelineColorBlendStateCreateInfo bs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+        .attachmentCount = 1, .pAttachments = &ba};
+    VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .stageCount = 2,
+        .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
+        .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &bs,
+        .layout = layout, .renderPass = pass};
+    uint64_t start = cube_now_us();
+    CHECK(v.CreateGraphicsPipelines(v.d, VK_NULL_HANDLE, 1, &pi, NULL, &pipeline));
+    out->compile_us = (uint32_t)(cube_now_us() - start);
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+        .size = 36 * sizeof(struct vertex), .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT};
+    CHECK(v.CreateBuffer(v.d, &bi, NULL, &vertex_buffer));
+    VkMemoryRequirements req;
+    v.GetBufferMemoryRequirements(v.d, vertex_buffer, &req);
+    CHECK(allocate(&v, &req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &vertex_memory));
+    CHECK(v.BindBufferMemory(v.d, vertex_buffer, vertex_memory, 0));
+    void *mesh;
+    CHECK(v.MapMemory(v.d, vertex_memory, 0, VK_WHOLE_SIZE, 0, &mesh));
+    vertices(mesh);
+    v.UnmapMemory(v.d, vertex_memory);
+    CHECK(v.MapMemory(v.d, colour.memory, 0, VK_WHOLE_SIZE, 0, &pixels));
+    VkImageSubresource level = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+    VkSubresourceLayout rows;
+    v.GetImageSubresourceLayout(v.d, colour.image, &level, &rows);
+    VkCommandPoolCreateInfo cp = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family};
+    CHECK(v.CreateCommandPool(v.d, &cp, NULL, &pool));
+    VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+    VkCommandBuffer cmd;
+    CHECK(v.AllocateCommandBuffers(v.d, &ca, &cmd));
+    VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    CHECK(v.CreateFence(v.d, &fi, NULL, &fence));
+    VkClearValue clear[2] = {{.color.float32 = {0, 0, 0, 1}}, {.depthStencil = {1, 0}}};
+    VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    VkRenderPassBeginInfo rb = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass,
+        .framebuffer = framebuffer, .renderArea = rect, .clearValueCount = 2, .pClearValues = clear};
+    VkDeviceSize offset = 0;
+    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
+    for (unsigned f = 0; f < CUBE_FRAMES; ++f) {
+        if (f) {
+            CHECK(v.ResetCommandPool(v.d, pool, 0));
+            CHECK(v.ResetFences(v.d, 1, &fence));
+        }
+        CHECK(v.BeginCommandBuffer(cmd, &begin));
+        v.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+        v.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        v.CmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, matrix.size, scene->matrix[f]);
+        v.CmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer, &offset);
+        v.CmdDraw(cmd, 36, 1, 0, 0);
+        v.CmdEndRenderPass(cmd);
+        CHECK(v.EndCommandBuffer(cmd));
+        start = cube_now_us();
+        CHECK(v.QueueSubmit(queue, 1, &submit, fence));
+        /* The existing render session budgets 200 ms per job. If its fence
+         * is still pending, the service must retain the submitted objects. */
+        VkResult done = v.WaitForFences(v.d, 1, &fence, VK_TRUE, UINT64_C(200000000));
+        if (done != VK_SUCCESS) { out->vk_result = done; out->failure_line = __LINE__; return; }
+        out->frame[f].submit_us = (uint32_t)(cube_now_us() - start);
+        cube_pixels(f, out->frame + f, (const unsigned char *)pixels + rows.offset, rows.rowPitch);
+        ++out->frames;
+    }
+cleanup:
+    if (pixels) v.UnmapMemory(v.d, colour.memory);
+    if (fence) v.DestroyFence(v.d, fence, NULL);
+    if (pool) v.DestroyCommandPool(v.d, pool, NULL);
+    if (vertex_buffer) v.DestroyBuffer(v.d, vertex_buffer, NULL);
+    if (vertex_memory) v.FreeMemory(v.d, vertex_memory, NULL);
+    if (pipeline) v.DestroyPipeline(v.d, pipeline, NULL);
+    if (layout) v.DestroyPipelineLayout(v.d, layout, NULL);
+    for (unsigned i = 0; i < 2; ++i) if (shaders[i]) v.DestroyShaderModule(v.d, shaders[i], NULL);
+    if (framebuffer) v.DestroyFramebuffer(v.d, framebuffer, NULL);
+    if (pass) v.DestroyRenderPass(v.d, pass, NULL);
+    struct attachment *images[] = {&colour, &depth};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (images[i]->view) v.DestroyImageView(v.d, images[i]->view, NULL);
+        if (images[i]->image) v.DestroyImage(v.d, images[i]->image, NULL);
+        if (images[i]->memory) v.FreeMemory(v.d, images[i]->memory, NULL);
+    }
+    if (v.d && v.DestroyDevice) v.DestroyDevice(v.d, NULL);
+    if (instance && destroy_instance) destroy_instance(instance, NULL);
+}

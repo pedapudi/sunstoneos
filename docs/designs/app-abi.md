@@ -40,7 +40,10 @@ inputs, results and host operations.
   `tools/dev-run.py` builds the typed session for the image and runs it. Its
   default image is hello-compute built with the CPU-return lifetime.
 
-An application that uses the queue gives its job bound when it creates the context, and the queue refuses a request above the build's capacities ([capacities](gpu-compute-queue.md#capacities-come-from-the-build)).
+An application gives its deadline and retained job count when it creates the
+compute context. The driver sizes its job storage from that declaration.
+The legacy queue's remaining record bounds are in the compute design.
+[Compute context resources and job limits](gpu-compute-queue.md#context-resources-and-job-limits)
 
 ## The application and the session state what a run needs
 

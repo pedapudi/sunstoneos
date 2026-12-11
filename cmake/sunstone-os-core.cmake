@@ -414,6 +414,11 @@ if(SUNSTONE_A733_OS_GPU)
     list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
       drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
   endif()
+  if(SUNSTONE_GPU_VULKAN)
+    list(APPEND os_added platform/a733/gpu_vulkan.c platform/a733/gpu_vulkan_space.c
+      platform/a733/gpu_vulkan_target.c platform/a733/gpu_vulkan_engine.c platform/a733/gpu_space.c
+      drivers/gpu/pvr_gpu_vm_space.c drivers/gpu/pvr_vk_sync.c)
+  endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
   if(SUNSTONE_ACCEL_NSI_COUNTERS)
@@ -715,6 +720,9 @@ if(SUNSTONE_A733_OS_GPU)
   endif()
   if(SUNSTONE_GPU_RENDER)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_RENDER=1)
+  endif()
+  if(SUNSTONE_GPU_VULKAN)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_VULKAN=1)
   endif()
   set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_platform_native.c" TARGET_DIRECTORY sunstone-a733-os-core
     PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")

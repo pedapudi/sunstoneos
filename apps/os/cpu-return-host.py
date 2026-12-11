@@ -141,8 +141,9 @@ def geometry(image):
     output = host.result_geometry(image)
     require(RAM[0] <= output['address'] < output['address'] + output['bytes'] <= RAM[1],
             'Copied result geometry differs.')
+    # The image's application image area (tools/memory_layout.py app_extents) is uploaded, so it is backed up as well.
     result.update(application_regions=host.backup_regions(image), output_address=output['address'],
-                  output_bytes=output['bytes'])
+                  output_bytes=output['bytes'], app_extents=memory_layout.app_extents(image))
     symbols = linked_symbols(image)
     if 'os_cpu_return_rail_uv' in symbols:
         address, size = symbols['os_cpu_return_rail_uv']
@@ -410,7 +411,7 @@ def run_once(tx, launch, ready, bundle, p, evidence, record, journal, *, extents
     # SRAM; only these copied DRAM bytes may be restored after native return.
     if extents is None:
         extents = [(r['address'], r['bytes']) for r in q['application_regions']]
-    extents = [IMAGE_RAM, *extents] + [(item['address'], item['bytes']) for item in p['_inputs']]
+    extents = [IMAGE_RAM, *q.get('app_extents', ()), *extents] + [(item['address'], item['bytes']) for item in p['_inputs']]
     backups = []
     record.update(dirty=True, dram_restored=False, cpu_rail_restoration_pending=True)
     if '_approved_rail_helper' in p:

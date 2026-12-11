@@ -135,14 +135,14 @@ SS_STATIC_ASSERT(sizeof(struct ss_result) == 56 && offsetof(struct ss_result, st
  * before it and 3 for a software-detected fault. Generation is zero when the
  * failure precedes the sealed session. */
 #define SS_FAILURE_MAGIC UINT64_C(0x3130454c49414653) /* "SFAILE01" */
-#define SS_FAILURE_VERSION 1u
+#define SS_FAILURE_VERSION 2u
 enum { SS_FAILURE_RUNNING = 1, SS_FAILURE_STARTUP = 2, SS_FAILURE_FAULT = 3 };
 struct ss_failure {
     uint64_t magic;
     uint32_t version, context;
-    uint32_t site, value;
+    uint64_t value;
     uint64_t caller;
-    uint32_t core, reserved;
+    uint32_t core, site;
     uint64_t counter;                /* generic counter ticks at the failure */
 };
 SS_STATIC_ASSERT(sizeof(struct ss_failure) == 48 && offsetof(struct ss_failure, caller) == 24 &&

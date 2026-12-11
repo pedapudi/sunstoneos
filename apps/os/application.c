@@ -110,6 +110,8 @@ static atomic_uint prepared,finished,usb_ready,activity_generation;
 static atomic_uint_fast64_t observed_until;
 static struct a733_typec_token attachment;
 static TaskHandle_t main_task;
+extern void (*const __app_task_init_start[])(void) __attribute__((weak));
+extern void (*const __app_task_init_end[])(void) __attribute__((weak));
 /* The main task, for the virtual board's tests that give it a notification the OS would not (platform/qemu-os). */
 TaskHandle_t os_application_main_task(void){return main_task;}
 /* 1 when the caller runs at EL1: a privileged task (the NPU's bootstrap, client and worker among them) or an exception
@@ -628,6 +630,9 @@ static void main_entry(void *unused)
         if(!grant.finish_by_us||limit<grant.finish_by_us)grant.finish_by_us=limit;
     }
     atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
+    /* Opted-in constructors run with the same task, TLS and grant as main. */
+    for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
+        (*entry)();
 #ifdef SUNSTONE_A733_OS_GPU
     for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
     atomic_store_explicit(&peer_ready, 1, memory_order_release);

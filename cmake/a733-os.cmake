@@ -1,6 +1,9 @@
 # Select one application of the native OS core. An empty selection builds the
 # same OS services with no application task.
 set(SUNSTONE_APPLICATION "" CACHE STRING "Registered OS application name; empty builds only OS services")
+if(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
+  set(SUNSTONE_GPU_VULKAN ON)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-os-core.cmake")
 if(NOT TARGET sunstone-a733-os-core)
   return()
@@ -417,6 +420,13 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
   add_sunstone_application(vulkan-replay
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vulkan-replay/main.c")
   add_sunstone_image(sunstone-a733-os-vulkan-replay LIFETIME ${os_lifetime} APPLICATION vulkan-replay)
+elseif(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
+  if(NOT SUNSTONE_GPU_RENDER)
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires SUNSTONE_GPU_RENDER=ON")
+  endif()
+  add_subdirectory("${SUNSTONE_SOURCE_ROOT}/sdk/mesa" "${CMAKE_BINARY_DIR}/mesa-sdk")
+  add_subdirectory("${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}" "${CMAKE_BINARY_DIR}/${SUNSTONE_APPLICATION}")
+  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
   if(NOT SUNSTONE_A733_OS_GPU)
     message(FATAL_ERROR "The raw GPU context check requires SUNSTONE_A733_OS_GPU=ON")
