@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 import signal
 import socket
+from types import SimpleNamespace
 import uuid
 
 import dbus
 import dbus.service
 from gi.repository import GLib
 
+import bluetooth_central as identity
 from bluetooth_hid_peer import (
     ADAPTER, AGENT, AGENT_PATH, BLUEZ, DEVICE, OBJECT_MANAGER, PROPERTIES,
     FixtureError, Peer, Rejected, publish_input,
@@ -155,6 +157,55 @@ class ClassicPeer(Peer):
         self.saved_properties = {}
         self.prior_bonds = set()
         self.devices = {}
+        self.selected_device = None
+        self.identity_central = None
+
+    def stop(self):
+        if self.identity_central is not None:
+            self.identity_central.stop()
+        return super().stop()
+
+    def identify(self, inputs, clear_stale_test_bond):
+        central = identity.Central()
+        self.identity_central = central
+        receipt = {'checks': {}, 'cleanup_errors': []}
+        self.record['identity'] = receipt
+        args = SimpleNamespace(input=inputs, seconds=self.args.seconds,
+                               observe_prior_bond=True, require_new_connection=True)
+        try:
+            try:
+                identity.run(args, central, receipt)
+            except identity.FixtureError as error:
+                raise FixtureError(str(error)) from error
+        finally:
+            try:
+                central.close(receipt)
+            finally:
+                self.identity_central = None
+                publish_input(self.args.record, (json.dumps(self.record, sort_keys=True) + '\n').encode())
+        if receipt['cleanup_errors'] or not receipt.get('disconnected'):
+            raise FixtureError('identity-disconnect')
+        prior = receipt['prior_bond']
+        if not prior['public_identity']:
+            raise FixtureError('identity-transport-mismatch')
+        self.selected_device = central.device
+        if all(prior[key] is False for key in ('device_paired', 'device_bonded', 'device_trusted')):
+            return
+        if not clear_stale_test_bond:
+            raise FixtureError('identified-board-has-prior-bond')
+        if (prior['device_trusted'] is not False or prior['classic_bonded'] is not True or
+                prior['le_paired'] is not False or prior['le_bonded'] is not False):
+            raise FixtureError('test-bond-removal-not-scoped')
+        # The held Device path came from the nonce and passed the full GATT
+        # read/write exchange. RemoveDevice affects both bearers, so require
+        # an explicit request and an observed empty LE bearer first.
+        after = central.manager.GetManagedObjects(timeout=identity.METHOD_SECONDS)
+        current = after.get(self.selected_device, {})
+        if identity.prior_bond(current) != prior:
+            raise FixtureError('test-board-state-changed')
+        central.interface(central.adapter, ADAPTER).RemoveDevice(
+            dbus.ObjectPath(self.selected_device), timeout=identity.METHOD_SECONDS)
+        receipt['cleared_test_bond'] = True
 
     def added(self, path, interfaces):
         if DEVICE in interfaces:
@@ -176,6 +227,9 @@ class ClassicPeer(Peer):
 
     def claim(self, device, sender, pairing):
         if sender != self.bluez:
+            raise Rejected()
+        if self.selected_device is not None and device != self.selected_device:
+            self.witness('different-fixture-peer')
             raise Rejected()
         if self.device not in (None, device) or device in self.prior_bonds:
             self.witness('ineligible-peer')
@@ -381,9 +435,15 @@ def main():
     parser.add_argument('--seconds', type=int, default=1800)
     parser.add_argument('--serial-stream-bytes', type=int, default=0,
                         help='Send this many patterned bytes after the serial trigger.')
+    parser.add_argument('--identify-input', type=Path,
+                        help='publish a peripheral fixture input and bind the Classic peer to its LE identity')
+    parser.add_argument('--clear-stale-test-bond', action='store_true',
+                        help='after the identification exchange, remove only a confirmed Classic-only test bond')
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
+    if args.clear_stale_test_bond and not args.identify_input:
+        parser.error('--clear-stale-test-bond requires --identify-input')
     if not 0 <= args.serial_stream_bytes <= 0xffffffff or (args.serial_stream_bytes and args.profile != 'spp'):
         parser.error('--serial-stream-bytes requires SPP and a 32-bit byte count')
     record = {'stage': 'prepare', 'channels': 0, 'reports': 0, 'serial_bytes': 0,
@@ -392,6 +452,8 @@ def main():
     for number in (signal.SIGINT, signal.SIGTERM):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, number, peer.stop)
     try:
+        if args.identify_input:
+            peer.identify(args.identify_input, args.clear_stale_test_bond)
         peer.run()
     except FixtureError as error:
         record['errors'].append(str(error))

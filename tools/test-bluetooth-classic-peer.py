@@ -3,14 +3,16 @@
 """Exercise Classic service authorization on an isolated D-Bus session."""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import dbus
 import dbus.mainloop.glib
 import dbus.service
 
-from bluetooth_classic_peer import ClassicPeer, MANAGER, PairingAgent, Rejected
+from bluetooth_classic_peer import ClassicPeer, FixtureError, MANAGER, PairingAgent, Rejected
 from bluetooth_hid_peer import AGENT, AGENT_PATH
+import bluetooth_central as identity
 
 
 class Profiles(dbus.service.Object):
@@ -71,12 +73,61 @@ def exercise():
         assert peer.record['pairing_callbacks'] == {
             'service-authorization-request': 5, 'ineligible-peer': 2,
             'service-bond-not-ready': 1, 'peer-admitted': 1, 'service-authorized': 2}
+        peer.selected_device = board
+        refuse(bluez_bus, other, interrupt)
+        assert peer.record['pairing_callbacks']['different-fixture-peer'] == 1
     finally:
         bluez_bus.close()
         peer_bus.close()
         other_bus.close()
 
 
+def exercise_identity():
+    device = '/org/bluez/controller/fixture_peer'
+    attributes = {identity.DEVICE: {'AddressType': 'public', 'Paired': True, 'Bonded': True,
+                                    'Trusted': False, 'Connected': False},
+                  identity.CLASSIC_BEARER: {'Paired': True, 'Bonded': True},
+                  identity.LE_BEARER: {'Paired': False, 'Bonded': False}}
+    removed = []
+
+    class Central:
+        def __init__(self):
+            self.device = device
+            self.adapter = device.rpartition('/')[0]
+            self.manager = SimpleNamespace(GetManagedObjects=lambda **args: {device: attributes})
+
+        def close(self, receipt):
+            receipt['disconnected'] = True
+
+        def interface(self, path, name):
+            assert path == self.adapter and name == identity.ADAPTER
+            return SimpleNamespace(RemoveDevice=lambda target, **args: removed.append(target))
+
+    def run(args, central, receipt):
+        assert args.observe_prior_bond and args.require_new_connection
+        receipt['stage'] = 'complete'
+        receipt['prior_bond'] = identity.prior_bond(attributes)
+
+    args = SimpleNamespace(seconds=10, record='unused')
+    with (patch.object(identity, 'Central', Central), patch.object(identity, 'run', run),
+          patch('bluetooth_classic_peer.publish_input') as publish):
+        peer = ClassicPeer(args, {})
+        peer.identify('unused', clear_stale_test_bond=True)
+        assert removed == [device] and peer.selected_device == device
+        assert peer.record['identity']['cleared_test_bond']
+        assert device.encode() not in publish.call_args.args[1]
+        del attributes[identity.LE_BEARER]
+        peer = ClassicPeer(args, {})
+        try:
+            peer.identify('unused', clear_stale_test_bond=True)
+        except FixtureError as error:
+            assert str(error) == 'test-bond-removal-not-scoped'
+        else:
+            raise AssertionError('unknown LE bearer state admitted bond removal')
+        assert removed == [device]
+
+
 if __name__ == '__main__':
     exercise()
+    exercise_identity()
     print('Classic service authorization passed for both HID channels and refused unrelated requests')
