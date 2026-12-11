@@ -9,7 +9,7 @@ card on port 3-3 passed exact FAT32 write and read-back at both clocks. Port 3-1
 and 3.3 V, including a 512 MiB file with append, interruption recovery and read-back. Returning PIO and DMA reads
 restored controller state, clocks, pins and saved RAM. Autonomous power-up on port 3-3 boots the flagged slot and
 publishes a result on return to FEL ([card boot, stage 4](../designs/card-boot.md#stage-4-autonomous-power-on)).
-The [card write rules](../goal.md#4-preserve-recovery-and-storage) require a host backup and an approved target range.
+The card write rules in section 4 of [the goal](../goal.md) require a host backup and an approved target range.
 
 The registered return owner finishes the issued transfer and refuses new
 requests. Read-only state, an untouched write session or a completed consistent
