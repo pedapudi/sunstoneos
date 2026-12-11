@@ -335,7 +335,7 @@ class Image:
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
                   (k / 'portASM.S', ()), (k / 'queue.c', ()),
-                  (self.kernel / 'list.c', ()), (self.kernel / 'portable/MemMang/heap_4.c', ())]
+                  (self.kernel / 'list.c', ())]
         units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
         units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
                   ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
