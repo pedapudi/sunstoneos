@@ -5,15 +5,17 @@
  * run, and detaches them from its close or quiesce path after draining them; the last detach disables both banks and
  * returns the IOMMU clock lease. Device addresses come from os_iommu_iova, so that every master's spans share the one
  * directory without overlap. Calls are serialized and bounded; each returns 1 done or -1 refused or failed. */
-#include "../../drivers/iommu/a733_iommu_owner.h"
+#include "iommu-space.h"
 
-/* Reserve bytes (a page multiple) of device address space below A733_IOMMU_IOVA_LIMIT, aligned to align (a power of
- * two, at least a page). The space is handed out in address order and reused from its start once every master has
- * detached. */
-int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova);
+/* Reserve bytes (a whole number of pages) for masters, with guard bytes left unmapped on each side.
+ * The mapped address is aligned to align (a power of two, at least a page).
+ * The span passed to attach or map must cover exactly that address and length. */
+int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova, struct os_iommu_iova *,
+                  uint16_t masters, uint64_t guard);
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *, unsigned count);
-int os_iommu_map(const struct a733_iommu_span *, unsigned count);
-int os_iommu_unmap(const struct a733_iommu_span *, unsigned count);
+int os_iommu_map(const struct a733_iommu_span *, unsigned count, uint16_t masters);
+/* Cancel an unpublished reservation, or unmap and release a published one once its masters have drained. */
+int os_iommu_release(struct os_iommu_iova *);
 int os_iommu_detach(uint16_t masters);
 /* Read master's fault words into out: 1 none, 0 a fault recorded, -1 failed. */
 int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out);

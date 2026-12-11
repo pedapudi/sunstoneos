@@ -11,6 +11,8 @@ import pathlib
 import shutil
 import subprocess
 import sys
+CHECK_INPUTS = ['apps/os/iommu-space.c', 'apps/os/iommu-space.h', 'checks/a733-iommu-owner.c',
+                'drivers/iommu/a733_iommu_owner.c', 'drivers/iommu/a733_iommu.c']
 GATE_RUNS = [['--evidence', '{output}']]
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -36,11 +38,14 @@ mutant = a.evidence / 'a733_iommu_owner_second_directory.c'
 mutant.write_text(text.replace(later, second))
 
 
-def build(source, name):
+space = root / 'apps/os/iommu-space.c'
+
+
+def build(source, name, allocator=space):
     binary = a.evidence / name
     command = [cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                '-fno-sanitize-recover=all', '-Iinclude', '-Idrivers/iommu', '-DA733_IOMMU_CROSS_CHECK', str(source),
-               'drivers/iommu/a733_iommu.c', 'checks/a733-iommu-owner.c', '-o', str(binary)]
+               '-Iapps/os', str(allocator), 'drivers/iommu/a733_iommu.c', 'checks/a733-iommu-owner.c', '-o', str(binary)]
     done = subprocess.run(command, cwd=root, capture_output=True, text=True)
     if done.returncode:
         sys.exit(done.stderr)
@@ -56,6 +61,18 @@ done = build(mutant, 'second-directory')
 if done.returncode != 1 or 'FAIL' not in done.stdout:
     sys.exit('the second-directory mutant was not detected:\n' + done.stdout + done.stderr)
 print('mutant (second directory) detected: %d failed conditions' % done.stdout.count('FAIL '))
+
+# Restore the former bump placement while retaining the same device register and table operations.
+bump = a.evidence / 'iommu-space-bump.c'
+bump.write_text(space.read_text().replace('uint64_t left = OS_IOMMU_IOVA_BASE;',
+                                        'static uint64_t next = OS_IOMMU_IOVA_BASE; uint64_t left = next;')
+                .replace('*iova = at;', '*iova = at; next = range->end;')
+                .replace('left = (*slot)->end;', 'if(left < (*slot)->end) left = (*slot)->end;'))
+done = build(owner, 'bump', allocator=bump)
+(a.evidence / 'bump.txt').write_text(done.stdout + done.stderr)
+if done.returncode != 1 or 'IOVA churn: 59 operations,' not in done.stdout:
+    sys.exit('the original bump allocator did not exhaust at the expected operation:\n' + done.stdout + done.stderr)
+print(next(line for line in done.stdout.splitlines() if line.startswith('IOVA churn:')).replace('IOVA churn:', 'Bump allocator:'))
 
 # One IOMMU programmer per image: a link of the owner with drivers/iommu/a733_iommu.c, as an OS image with USB JPEG
 # would make, must fail on their shared symbol; each file alone links.

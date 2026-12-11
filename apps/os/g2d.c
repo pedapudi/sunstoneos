@@ -95,9 +95,10 @@ static struct {
     struct gicv3_spi gic;
     uint8_t *rcq;
     uint64_t rcq_iova;
+    struct os_iommu_iova rcq_range;
     /* The large regions mapped for master 10: one per region an operation names (a job names its output and, for a
      * blit, its source), each with the access its role needs. region is the index + 1, 0 for an unused entry. */
-    struct {uint32_t region;struct a733_iommu_span span;} maps[2];
+    struct {uint32_t region;struct a733_iommu_span span;struct os_iommu_iova range;} maps[2];
     unsigned attached;
     /* Written by the interrupt handler, read by the owner after the wake. armed is the kind of the operation in
      * flight (A733_G2D_IRQ_MIXER or A733_G2D_IRQ_ROTATE), 0 for none. stray_finishes counts finishes of the other
@@ -346,9 +347,11 @@ static int do_close(void)
     }
     /* The owner's record decides: a first attach that faulted after its clock lease records master 10 as attached
      * before any of its writes, although the service never saw the attach complete. */
-    if(g2d.attached||(os_iommu_owner()->attached>>G2D_MASTER&1u)){
+    if(g2d.attached||(os_iommu_owner()->attached>>G2D_MASTER&1u)||g2d.rcq_range.masters||
+       g2d.maps[0].range.masters||g2d.maps[1].range.masters){
         if(os_iommu_detach(1u<<G2D_MASTER)!=1)return fail(G2D_STEP_CLOSE_DETACH,os_iommu_owner()->fault_step);
-        g2d.attached=0;memset(g2d.maps,0,sizeof(g2d.maps));
+        g2d.attached=0;
+        for(unsigned i=0;i<2;++i)g2d.maps[i].region=0;
     }
     if(ccu(G2D_STEP_CLOSE+1,CCU+0xa40,0x80000000,0)<0||ccu(G2D_STEP_CLOSE+2,CCU+0xa44,1u,0)<0||
        ccu(G2D_STEP_CLOSE+3,CCU+0xa44,1u<<16,0)<0)return -1;
@@ -409,7 +412,13 @@ static void record_owner(struct ss_g2d_done *d)
 }
 /* The operation's regions mapped for master 10, with the command page: an attach at the open's first operation; later,
  * an unmap of each mapped region the operation does not use with the same access, then a map of each one missing. */
-static void unreserve(const unsigned *slots,unsigned n){for(unsigned k=0;k<n;++k)g2d.maps[slots[k]].region=0;}
+static void unreserve(const unsigned *slots,unsigned n)
+{
+    for(unsigned k=0;k<n;++k){
+        (void)os_iommu_release(&g2d.maps[slots[k]].range);
+        g2d.maps[slots[k]].region=0;
+    }
+}
 static int map_regions(const struct need *need,unsigned count)
 {
     struct ss_g2d_done *d=&g2d.done;
@@ -421,7 +430,7 @@ static int map_regions(const struct need *need,unsigned count)
             for(unsigned k=0;k<count;++k)
                 if(g2d.maps[i].region==need[k].region+1&&g2d.maps[i].span.access==need[k].access){keep=1;present|=1u<<k;}
             if(keep)continue;
-            if(os_iommu_unmap(&g2d.maps[i].span,1)!=1){
+            if(os_iommu_release(&g2d.maps[i].range)!=1){
                 record_owner(d);
                 return fail(G2D_STEP_RUN_MAP,os_iommu_owner()->fault_step<<20|(os_iommu_owner()->fault_word&0xfffff));
             }
@@ -437,14 +446,14 @@ static int map_regions(const struct need *need,unsigned count)
         while(i<2&&g2d.maps[i].region)++i;
         if(i==2){unreserve(slots,n);return run_refuse(G2D_STEP_RUN_IOVA,0xfffe);}
         fresh[n]=(struct a733_iommu_span){0,l->base,l->bytes,need[k].access};
-        if(os_iommu_iova(l->bytes,UINT64_C(0x200000),&fresh[n].iova)!=1){
+        if(os_iommu_iova(l->bytes,UINT64_C(0x200000),&fresh[n].iova,&g2d.maps[i].range,1u<<G2D_MASTER,0)!=1){
             unreserve(slots,n);return run_refuse(G2D_STEP_RUN_IOVA,need[k].region);
         }
         /* Reserved for this region now, so the next missing region takes the other entry; published on success. */
         g2d.maps[i].region=UINT32_MAX;slots[n++]=i;
     }
     if(!g2d.attached){
-        if(os_iommu_iova(G2D_RCQ_BYTES,G2D_RCQ_BYTES,&g2d.rcq_iova)!=1){
+        if(os_iommu_iova(G2D_RCQ_BYTES,G2D_RCQ_BYTES,&g2d.rcq_iova,&g2d.rcq_range,1u<<G2D_MASTER,0)!=1){
             unreserve(slots,n);return run_refuse(G2D_STEP_RUN_IOVA,0xffff);
         }
         fresh[n]=(struct a733_iommu_span){g2d.rcq_iova,(uint64_t)(uintptr_t)g2d.rcq,G2D_RCQ_BYTES,A733_IOMMU_READ};
@@ -465,7 +474,10 @@ static int map_regions(const struct need *need,unsigned count)
             unreserve(slots,n);
             /* A refusal with no write leaves the IOMMU closed; anything else is a fault of the session. The fault
              * value keeps the owner's step and the whole 17-bit register offset. */
-            if(o->state!=A733_IOMMU_OWNER_FAULT)return run_refuse(G2D_STEP_RUN_ATTACH,o->refused_word);
+            if(o->state!=A733_IOMMU_OWNER_FAULT){
+                (void)os_iommu_release(&g2d.rcq_range);
+                return run_refuse(G2D_STEP_RUN_ATTACH,o->refused_word);
+            }
             return fail(G2D_STEP_RUN_ATTACH,o->fault_step<<20|(o->fault_word&0xfffff));
         }
         d->attach_us=now_us()-t0;
@@ -473,7 +485,7 @@ static int map_regions(const struct need *need,unsigned count)
         /* The prefetch words the attach wrote and read back, for the record (docs/iommu.md); all ones when the read
          * was refused, which no prefetch word can be. */
         if(os_iommu_prefetch(d->iommu_prefetch)!=1)d->iommu_prefetch[0]=d->iommu_prefetch[1]=UINT32_MAX;
-    }else if(n&&os_iommu_map(fresh,n)!=1){
+    }else if(n&&os_iommu_map(fresh,n,1u<<G2D_MASTER)!=1){
         unreserve(slots,n);
         record_owner(d);
         return fail(G2D_STEP_RUN_MAP,os_iommu_owner()->fault_step<<20|(os_iommu_owner()->fault_word&0xfffff));

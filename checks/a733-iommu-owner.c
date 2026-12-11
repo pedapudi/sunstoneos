@@ -30,13 +30,15 @@
  * Built with -DMUTANT_SECOND_DIRECTORY (checks/a733-iommu-owner.py), the decoder's attach installs a second
  * directory; case 2 or 3 must fail. */
 #include "a733_iommu_owner.h"
+#include "../apps/os/iommu-space.h"
+#include "dma_address_width.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define ARENA_PHYSICAL UINT64_C(0x48000000)
-#define ARENA_BYTES (1u << 20)
+#define ARENA_BYTES (A733_IOMMU_IOVA_LIMIT / A733_IOMMU_WINDOW_BYTES * A733_IOMMU_LEAF_BYTES + 49152u)
 #define REGS 0x20000u
 static _Alignas(16384) uint8_t arena[ARENA_BYTES];
 static size_t arena_used;
@@ -137,6 +139,69 @@ static unsigned writes_since(unsigned from)
     unsigned n = 0;
     for(unsigned i = from; i < traced; ++i) n += trace[i].op == 'W';
     return n;
+}
+
+/* Alternate large G2D regions with the decoder still attached, as the OS services do. */
+static void space_churn(void)
+{
+    const uint16_t g2d_master = 1u << 10, decoder_masters = (1u << 6) | (1u << 7);
+    const uint64_t page = 4096, alignment = 2u << 20, region_bytes = 64u << 20;
+    struct os_iommu_space space = {0};
+    struct os_iommu_iova region = {0}, command = {0}, decoder = {0}, pending = {0};
+    struct a733_iommu_span g2d[] = {{0, 0x80000000, region_bytes, 3}, {0, 0x84000000, page, 1}};
+    struct a733_iommu_span decode = {0, 0x88000000, page, 2};
+    arena_used = traced = 0;
+    memset(regs, 0, sizeof(regs));
+    CHECK(a733_iommu_owner_init(&space.owner, &ops, NULL) == 1);
+    CHECK(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) == 1);
+    CHECK(os_iommu_space_reserve(&space, page, page, &g2d[1].iova, &command, g2d_master, 0) == 1);
+    CHECK(os_iommu_space_attach(&space, g2d_master, g2d, 2) == 1);
+    CHECK(os_iommu_space_reserve(&space, page, page, &decode.iova, &decoder, decoder_masters, page) == 1);
+    unsigned mark = traced;
+    CHECK(os_iommu_space_attach(&space, 1u << 6, &decode, 1) == -1 && traced == mark);
+    CHECK(os_iommu_space_attach(&space, decoder_masters, &decode, 1) == 1);
+    CHECK(os_iommu_space_map(&space, g2d_master, &decode, 1) == -1);
+    CHECK(os_iommu_space_detach(&space, 1u << 6) == -1);
+
+    const uint64_t first = g2d[0].iova;
+    uint64_t high = decoder.end, pa;
+    unsigned completed = 0;
+    for(; completed < 1000; ++completed) {
+        if(completed) {
+            if(os_iommu_space_release(&space, &region) != 1) break;
+            CHECK(walk(10, g2d[0].iova, 1, &pa) == -1);
+            g2d[0].physical = completed % 2 ? 0x90000000 : 0x80000000;
+            if(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) != 1 ||
+               os_iommu_space_map(&space, g2d_master, g2d, 1) != 1) break;
+        }
+        if(region.end > high) high = region.end;
+        CHECK(walks(10, g2d, 2) && walks(6, &decode, 1) && walks(7, &decode, 1));
+        CHECK(walk(6, decode.iova - page, 1, &pa) == -1 && walk(6, decode.iova + page, 1, &pa) == -1);
+    }
+    printf("IOVA churn: %u operations, highest reserved end 0x%" PRIx64 "\n", completed, high);
+    CHECK(completed == 1000 && high == decoder.end && g2d[0].iova == first);
+    if(completed != 1000) return;
+
+    /* A partial detach returns both its published and pending addresses. The decoder keeps its table and mapping. */
+    uint64_t unused;
+    CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == 1);
+    CHECK(os_iommu_space_detach(&space, g2d_master) == 1);
+    CHECK(!region.masters && !command.masters && !pending.masters && space.ranges == &decoder);
+    CHECK(walks(6, &decode, 1) && walk(6, first, 1, &pa) == -1);
+    CHECK(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) == 1 &&
+          g2d[0].iova == first);
+    CHECK(os_iommu_space_attach(&space, g2d_master, g2d, 1) == 1);
+    CHECK(walks(10, g2d, 1));
+
+    /* Fail readback of the cache invalidation's final clear. No address can be handed out after that failure. */
+    stuck_offset = 0x1006c; stuck_value = 1;
+    CHECK(os_iommu_space_release(&space, &region) == -1 && space.owner.state == A733_IOMMU_OWNER_FAULT);
+    CHECK(region.masters == g2d_master && space.ranges == &region);
+    CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == -1);
+    stuck_offset = UINT32_MAX;
+    CHECK(os_iommu_space_detach(&space, g2d_master) == 1 && region.masters == g2d_master);
+    CHECK(walks(6, &decode, 1));
+    CHECK(os_iommu_space_detach(&space, decoder_masters) == 1 && !clock_held && releases == allocations);
 }
 
 static void offline_layout(void)
@@ -398,6 +463,8 @@ int main(void)
         prefetch_shared = 0;
         CHECK(a733_iommu_owner_detach(&q, 1u << 10) == 1 && !clock_held && releases == allocations);
     }
+
+    if(!failures) space_churn();
 
     printf("%s: %u register accesses, %u table allocations, %u directories\n", failures ? "FAIL" : "PASS", traced,
            allocations, directories);

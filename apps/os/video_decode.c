@@ -70,7 +70,7 @@ enum {
 };
 /* One decoder buffer: an allocation of a guard page, the mapped pages and a guard page, and its device addresses,
  * likewise reserved with an unmapped page on each side. */
-struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
+struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;struct os_iommu_iova range;};
 const struct large_slot *os_large_slot(unsigned index);
 static TaskHandle_t owner;
 static struct {
@@ -410,9 +410,9 @@ static int buffer(struct vd_buffer *b,uint32_t used)
     const uint64_t bytes=(uint64_t)mapped+2u*VD_GUARD;
     uint8_t *a=os_owner_memory_below(bytes,4096,OS_MEMORY_DEVICE,A733_IOMMU_PHYSICAL_LIMIT);
     uint64_t iova=0;
-    if(!a||os_iommu_iova(bytes,4096,&iova)!=1)return 0;
+    if(!a||os_iommu_iova(mapped,4096,&iova,&b->range,A733_VIDEO_DEC_MASTERS,VD_GUARD)!=1)return 0;
     memset(a,VD_POISON,(size_t)bytes);
-    *b=(struct vd_buffer){a+VD_GUARD,iova+VD_GUARD,mapped,used};
+    b->cpu=a+VD_GUARD;b->iova=iova;b->mapped=mapped;b->used=used;
     return 1;
 }
 /* 0 when every guard byte, and every plane byte past the padded plane, still holds the poison; otherwise the buffer
@@ -504,7 +504,7 @@ static int do_decode(void)
     uint8_t *dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
     if((uintptr_t)src<(uintptr_t)dst+j->output_bytes&&(uintptr_t)dst<(uintptr_t)src+j->input_bytes)
         return refuse(VD_STEP_DECODE_OUTPUT,1);
-    /* The open's one decode: its buffers and device addresses stay reserved for the session. */
+    /* The open's one decode: its buffers stay with the owner, with device addresses until close. */
     vd.decoded=1;
     struct vd_buffer *b=vd.buffer;
     if(!buffer(&b[0],j->input_bytes))return refuse(VD_STEP_DECODE_MEMORY,0);
@@ -616,7 +616,7 @@ static int do_close(void)
         }
         if(faulted)pause_us(VD_BUSY_US);
     }
-    if(vd.attached){
+    if(vd.attached||vd.buffer[0].range.masters||vd.buffer[1].range.masters||vd.buffer[2].range.masters){
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();RECORD(if(faulted)vd.info.failed=at_fault;)
             return fail(VD_STEP_CLOSE_DETACH,1);}
         vd.attached=0;

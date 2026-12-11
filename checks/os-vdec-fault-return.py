@@ -89,7 +89,7 @@ import struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
-                                 UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3)
+                                 UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X5)
 from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores
 
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
@@ -131,7 +131,7 @@ LAYOUTS = {'board_application', 'a733_board_session', 'a733_video_decoder', 'a73
            'a733_power_service_config', 'video_decode_check_result', 'large_slot'}
 # The decode case's memory: the application's two large regions and the owner's allocations.
 REGIONS, ARENA = 0x61000000, 0x61200000
-IOVA_BASE = 0x10000000  # apps/os/iommu.c
+IOVA_BASE = 0x10000000  # apps/os/iommu-space.h
 VERSION_E0, VERSION_E4 = 0x00033310, 0x00021320  # identity 0x0003331000021320, the board's (run 6b3ec3f5)
 
 
@@ -567,8 +567,9 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
 
     def iova(m):
         n, align, out = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
-        at = -(-alloc['iova'] // align) * align
-        alloc['iova'] = at + n
+        guard = m.reg_read(UC_ARM64_REG_X5)
+        at = -(-(alloc['iova'] + guard) // align) * align
+        alloc['iova'] = at + n + guard
         put(out, at, 8)
         ret(m, 1)
 

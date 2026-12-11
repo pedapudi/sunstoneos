@@ -239,8 +239,10 @@ The owner holds the IOMMU for one OS-image lifetime. A device service attaches
 its masters with their spans, maps and unmaps buffers while attached, and detaches
 its masters in its quiesce step after draining them. Each span is a run of whole
 pages with an IOVA below 4 GiB (`A733_IOMMU_IOVA_LIMIT`), a physical address in
-DRAM below 2^34, and read, write or both permissions. Calls are synchronous; the
-OS-image wiring serializes them.
+DRAM below 2^34, and read, write or both permissions. The OS serializes
+each call. Services supply one reservation record per live address range.
+The allocator takes the first aligned gap between live reservations. Pending
+reservations and unmapped guard pages also occupy address space.
 
 - **First attach.** The owner takes the `A733_CLOCK_IOMMU_SYS` lease. It then
   records both banks' enable, interrupt status and walk status words, and the
@@ -279,11 +281,13 @@ OS-image wiring serializes them.
   among those writes still lets a detach return them to bypass.
 - **Unmap.** The owner clears the entries, then invalidates the TLB and the
   page-walk cache over each span. Linux invalidates before clearing; clearing
-  first means no walk can cache a cleared entry after the invalidation.
-  Second-level tables stay allocated until the last detach.
+  first prevents later walks from caching the old entries. The allocator
+  releases the addresses after both invalidations finish. Second-level tables
+  stay allocated until the last detach.
 - **Detach.** The owner reads each detached master's fault words into its
-  fault record, then returns the master to bypass; Linux's detach changes no
-  register. After the last master, the owner flushes every master whose micro
+  fault record, then returns the master to bypass. If another master remains
+  attached, the OS unmaps the detached masters' spans and releases their
+  reservations. After the last master, the owner flushes every master whose micro
   registers it wrote in the lifetime, including masters detached earlier and
   USB, then disables both banks,
   releases every table and returns the clock lease. Linux has no disable path;
@@ -295,7 +299,8 @@ OS-image wiring serializes them.
   leaves the owner in its fault state for the lifetime; later attaches are
   refused, and detach still runs. The owner keeps the first failure's step and
   register offset, and for a register that does not read back its write, the
-  value read.
+  value read. An unresolved hardware update retains the affected reservations
+  and prevents further allocation for that IOMMU lifetime.
 
 The owner is the only IOMMU programmer in an OS image. The OS build refuses
 `SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
@@ -324,11 +329,15 @@ first, that a later attach failing among its micro writes leaves every master
 detachable, that G2D and the camera masters attach in either order with the same
 two prefetch words written once, that a model whose two prefetch offsets name one
 register fails the first attach at bank 0's second readback, and that a link of the owner with drivers/iommu/a733_iommu.c
-fails. A
-mutant that installs a second directory for the decoder's attach fails the
-test, because G2D's pages no longer walk from bank 1. No board run has used the
-owner yet; the later-attach, map, unmap and partial-detach sequences follow the
-Linux source and have host evidence only.
+fails. A mutant that installs a second directory for the decoder's attach
+fails because G2D's pages no longer walk from bank 1. The register and walk
+model also checks 1,000 G2D operations alternating between 64 MiB regions with
+both decoder masters attached. The highest reserved address stays at
+`0x14004000` (exclusive). Restoring bump allocation exhausts the space
+on operation 60. The model also checks decoder mappings and guard pages
+through G2D detach, and reservation retention after an invalidation readback
+failure. The later-attach, unmap, reuse and partial-detach sequences have host
+evidence.
 
 ## Sources and focused evidence
 

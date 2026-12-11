@@ -115,7 +115,15 @@ int gicv3_spi_masked(const struct gicv3_spi *g){(void)g;return 1;}
 int gicv3_spi_rearm(const struct gicv3_spi *g){(void)g;return 1;}
 /* The IOMMU owner: device addresses are handed out in order; spans are kept so the device model can read the pictures. */
 static struct a733_iommu_span spans[16];static unsigned span_count;static uint64_t next_iova=0x10000000;
-int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova){next_iova=(next_iova+align-1)&~(align-1);*iova=next_iova;next_iova+=bytes;return 1;}
+int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova,struct os_iommu_iova *range,uint16_t masters,uint64_t guard)
+{
+    assert(masters==A733_VIDEO_ENC_MASTERS);
+    (void)range;
+    *iova=(next_iova+guard+align-1)&~(align-1);
+    next_iova=*iova+bytes+guard;
+    return 1;
+}
+int os_iommu_release(struct os_iommu_iova *range){(void)range;return 1;}
 int os_iommu_attach(uint16_t m,const struct a733_iommu_span *s,unsigned n){assert(m==A733_VIDEO_ENC_MASTERS&&n<=16);memcpy(spans,s,n*sizeof *s);span_count=n;return 1;}
 int os_iommu_detach(uint16_t m){assert(m==A733_VIDEO_ENC_MASTERS);detached=1;span_count=0;return 1;}
 int os_iommu_scan(unsigned m,struct a733_iommu_owner_fault *f){assert(m==3);memset(f,0,sizeof *f);return iommu_scan_result;}
