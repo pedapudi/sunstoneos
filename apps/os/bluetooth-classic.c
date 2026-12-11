@@ -265,7 +265,7 @@ uint32_t os_classic_fault_site(void)
 static int begin_security(void)
 {
     const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
-    struct bt_security_policy policy = {.deadline = classic.deadline,
+    struct bt_security_policy policy = {.deadline = classic.deadline, .report_refusal = 1,
         .allow_just_works = classic.peer.allow_just_works, .minimum_level = classic.peer.minimum_security};
     memcpy(policy.peer, classic.peer.address, sizeof(policy.peer));
     memcpy(policy.pin, classic.peer.pin, sizeof(policy.pin));
@@ -293,6 +293,21 @@ static int secure_link(void)
          * the controller's refusal without retaining the HCI transport. */
         classic.disconnect_status = connected->status ? connected->status : 0x02;
         classic.state = DISCONNECTING;
+        return 1;
+    }
+    const int refusal = bt_security_refusal(&classic.security, classic.link);
+    if (refusal < 0) return -1;
+    if (refusal) {
+        classic.disconnect_status = (uint32_t)refusal;
+        if (connected->state == BT_ACL_CLOSED) {
+            classic.state = DISCONNECTING;
+        } else {
+            const uint64_t by = limit(classic.acl.hci->transport.now, CLASSIC_RTX_US);
+            uint64_t unset = 0;
+            (void)atomic_compare_exchange_strong_explicit(&classic.closing_by, &unset, by,
+                memory_order_release, memory_order_relaxed);
+            classic.state = CLOSING;
+        }
         return 1;
     }
     if (connected->state != BT_ACL_CONNECTED)
@@ -797,9 +812,11 @@ int ss_classic_send(const void *data, size_t length, uint64_t timeout)
 int ss_classic_disconnect(uint64_t timeout)
 {
     if (!timeout || !atomic_load_explicit(&classic.ready, memory_order_acquire)) return -1;
-    if (atomic_load_explicit(&classic.closing_by, memory_order_acquire)) return 0;
-    atomic_store_explicit(&classic.closing_by, limit(sunstone_deadline_now_us(), timeout),
-                          memory_order_release);
+    const uint64_t by = limit(sunstone_deadline_now_us(), timeout);
+    uint64_t unset = 0;
+    if (!atomic_compare_exchange_strong_explicit(&classic.closing_by, &unset, by,
+                                                  memory_order_release, memory_order_relaxed))
+        return 0;
     os_classic_notify();
     return 1;
 }

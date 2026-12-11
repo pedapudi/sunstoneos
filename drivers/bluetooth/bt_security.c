@@ -121,6 +121,23 @@ static int queue(struct bt_security *s,unsigned op,const uint8_t *p,unsigned n)
     void *out=net_buf_add(b,n);if(!out&&n)return -1;if(n)memcpy(out,p,n);
     return bt_hci_cmd_send_sync((uint16_t)op,b,NULL)==0?1:fault(s);
 }
+/* Core 5.4 Vol 4 Part E 7.1.15 leaves detachment after authentication
+ * failure to the host. Pairing and authentication may both report failure
+ * for the same attempt, including while the host's Disconnect is pending. */
+static int record_refusal(struct bt_security *s,const struct bt_h4_record *r)
+{
+    const uint8_t *p=r->storage.bytes;
+    for(unsigned i=0;i<s->acl->link_count;++i){
+        struct bt_conn *c=&s->connections[i];
+        const struct bt_acl_link *l=&s->acl->links[i];
+        if(!c->attached || l->generation!=c->acl_generation || !l->handle_valid ||
+           (!c->refusal && l->state!=BT_ACL_CONNECTED) || c->authenticated)continue;
+        if(p[0]==0x06 ? l->handle!=le16(p+3) : memcmp(c->br.dst.val,p+3,6)!=0)continue;
+        if(!c->refusal)c->refusal=p[2];
+        return release(s,r);
+    }
+    return fault(s);
+}
 static int event(void *ctx,const struct bt_h4_record *r)
 {
     struct bt_security *s=ctx;if(r->type!=4)return 0;
@@ -190,13 +207,14 @@ static int event(void *ctx,const struct bt_h4_record *r)
     default:return 0;
     }
     if(!live(s)||!s->configured||n!=expected)return fault(s);
+    if(s->policy.report_refusal&&(e==0x06||e==0x36)&&p[2])return record_refusal(s,r);
     if(s->stopping && e!=0x06 && e!=0x18 && e!=0x36 && e!=0x3b)return fault(s);
     struct bt_conn *c=e==0x06?bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR):
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
     if(!c)return fault(s);
     /* No repair/rekey lifecycle is admitted in this controller lifetime.
      * Existing key or derived proof cannot survive a replacement handshake. */
-    if((e!=0x06&&c->authenticated)||(e==0x18&&c->br.link_key)){
+    if(c->refusal||(e!=0x06&&c->authenticated)||(e==0x18&&c->br.link_key)){
         bt_conn_unref(c);return fault(s);
     }
     if(e==0x06){if(p[2]||c->authenticated){bt_conn_unref(c);return fault(s);}c->authenticated=1;}
@@ -219,7 +237,7 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
     if(!s||active||!a||!a->hci||a->state!=BT_ACL_ACTIVE||!task||task!=xTaskGetCurrentTaskHandle()||
         !recovery||!policy||!timeout||timeout>60000000||policy->deadline<=a->hci->transport.now||
         policy->minimum_level<2||policy->minimum_level>3||policy->allow_just_works>1||
-        policy->pin[16]||!(a->hci->identity.features[6]&8)||
+        policy->report_refusal>1||policy->pin[16]||!(a->hci->identity.features[6]&8)||
         (atomic_load_explicit(recovery,memory_order_acquire)&4)||
         !bt_acl_lower_disjoint(a,s,sizeof(*s))||
         !bt_range_disjoint_empty(s,sizeof(*s),policy,sizeof(*policy))||!bt_range_disjoint_empty(s,sizeof(*s),recovery,sizeof(*recovery)))return -1;
@@ -288,8 +306,16 @@ int bt_security_start(struct bt_security *s,uint64_t generation)
     if(!live(s)||s->stopping||!s->configured||s->entered)return -1;
     struct bt_conn *c=connection(s,generation);struct bt_acl_link *l=c?actual(s,c):NULL;
     if(!l||l->state!=BT_ACL_CONNECTED||!l->handle_valid)return -1;
+    if(c->refusal)return 0;
     c->handle=l->handle;s->entered=1;int result=bt_ssp_start_security(c);s->entered=0;
     return result==0?1:result==-EBUSY?0:fault(s);
+}
+int bt_security_refusal(struct bt_security *s,uint64_t generation)
+{
+    if(!live(s))return -1;
+    const struct bt_conn *c=connection(s,generation);
+    if(!c)return -1;
+    return s->pending||s->count ? 0 : c->refusal;
 }
 int bt_security_service(struct bt_security *s,uint64_t deadline)
 {
@@ -356,7 +382,7 @@ static struct bt_conn *verified(struct bt_security *s,uint64_t link)
 {
     struct bt_conn *c=connection(s,link);
     const struct bt_acl_link *l=c?actual(s,c):NULL;
-    if(!l||l->state!=BT_ACL_CONNECTED||!c->authenticated||!c->encrypt||!c->key_verified||
+    if(!l||l->state!=BT_ACL_CONNECTED||c->refusal||!c->authenticated||!c->encrypt||!c->key_verified||
         !c->br.link_key||c->sec_level<c->required_sec_level)return NULL;
     return c;
 }

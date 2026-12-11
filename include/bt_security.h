@@ -13,6 +13,7 @@ struct bt_security_policy {
     uint8_t peer[6],pin[17];
     unsigned allow_just_works,minimum_level;
     uint64_t deadline;
+    unsigned report_refusal;
 };
 struct bt_security {
     const struct bt_security *self;
@@ -62,6 +63,9 @@ int bt_security_step(struct bt_security *,unsigned budget,uint64_t deadline);
  * command work after their step, never advances HCI a second time. */
 int bt_security_service(struct bt_security *,uint64_t deadline);
 int bt_security_start(struct bt_security *,uint64_t acl_generation);
+/* Auth/pairing HCI status for the attached generation once commands retire.
+ * Zero while pending or absent. A negative return means owner or link fault. */
+int bt_security_refusal(struct bt_security *,uint64_t acl_generation);
 /* Close new pairing/configuration admission without dropping copied commands,
  * accepted acknowledgements or keys. Existing service/ACL callbacks drain
  * accepted work under the earlier of this bound and their original deadlines.

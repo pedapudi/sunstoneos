@@ -6,7 +6,7 @@
 #include <stdlib.h>
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (TaskHandle_t)(uintptr_t)1;}
 static void setup(struct fixture *f,struct bt_acl *a,struct bt_security *s,atomic_uint *recovery,
-                  struct bt_keys_link_key *keys,unsigned count)
+                  struct bt_keys_link_key *keys,unsigned count,unsigned report_refusal)
 {
     init(f);
     const unsigned ops[]={HCI_OP_RESET,HCI_OP_READ_LOCAL_VERSION,HCI_OP_READ_LOCAL_COMMANDS,
@@ -19,7 +19,8 @@ static void setup(struct fixture *f,struct bt_acl *a,struct bt_security *s,atomi
         for(unsigned j=0;j<4 && f->hci.stage==i;++j)step(f,64);
     }
     memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1);
-    struct bt_security_policy policy={.peer={1,2,3,4,5,6},.allow_just_works=1,.minimum_level=2,.deadline=10000};
+    struct bt_security_policy policy={.peer={1,2,3,4,5,6},.allow_just_works=1,.minimum_level=2,.deadline=10000,
+        .report_refusal=report_refusal};
     memset(s,0,sizeof(*s));atomic_init(recovery,0);
     static struct bt_conn connections[FIXTURE_ACL_LINKS];
     assert(bt_security_init(s,a,xTaskGetCurrentTaskHandle(),recovery,&policy,500,connections,keys,count)==1);
@@ -134,13 +135,52 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     assert(!memcmp(&result,&bond,sizeof(result)));
     assert(bt_security_bond(s,gen+1,&result,&restored)==0);
 }
+static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,unsigned mode)
+{
+    configured(f,a,s);
+    uint64_t gen=begin_connect(f,a,1);
+    assert(bt_security_attach(s,gen)==1);
+    connected(f,a,gen,0x23);
+    assert(bt_security_start(s,gen)==1);
+    const uint8_t handle[]={0x23,0};
+    security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,handle,sizeof(handle));
+    cs(f,BT_HCI_OP_AUTH_REQUESTED,1,0);astep(a);
+    confirmation(f,a,s,s->policy.peer);
+    const uint8_t auth[]={0x05,0x23,0}; /* Authentication Failure. */
+    uint8_t pairing[]={0x05,0,0,0,0,0,0};
+    memcpy(pairing+1,s->policy.peer,6);
+    if(mode==2)++pairing[1];
+    if(mode==1)event(f,0x06,auth,sizeof(auth));
+    else event(f,0x36,pairing,sizeof(pairing));
+    if(mode>=2){
+        assert(bt_acl_step(a,64,10000)==-1 && s->fatal && a->fault_record);
+        return;
+    }
+    astep(a);
+    assert(bt_security_refusal(s,gen)==0x05 && !s->fatal);
+    struct ss_classic_bond bond={0};
+    unsigned restored=9;
+    assert(!bt_security_bond(s,gen,&bond,&restored) && restored==9);
+    assert(bt_acl_disconnect(a,gen,3000)==1);
+    astep(a);astep(a);
+    assert(f->hci.opcode==HCI_OP_DISCONNECT);
+    cs(f,HCI_OP_DISCONNECT,1,0);astep(a);
+    /* The other completion can follow Disconnect's Command Status. */
+    if(mode==0)event(f,0x06,auth,sizeof(auth));
+    else event(f,0x36,pairing,sizeof(pairing));
+    astep(a);
+    assert(bt_security_refusal(s,gen)==0x05 && !s->fatal);
+    disconnect_event(f,0x23);astep(a);
+    assert(bt_security_stop(s,3000)==1 && bt_acl_stop(a,3000)==1);
+    assert(bt_acl_quiescent(a)==1 && bt_security_quiescent(s)==1);
+}
 int main(int argc,char **argv)
 {
     (void)incoming_regression_main;assert(argc==2);unsigned which=(unsigned)atoi(argv[1]);
     struct fixture f;struct bt_acl a;struct bt_security s;atomic_uint recovery;
     enum { KEYS = 5 };
     struct bt_keys_link_key keys[KEYS];
-    setup(&f,&a,&s,&recovery,keys,KEYS);
+    setup(&f,&a,&s,&recovery,keys,KEYS,which>=12 && which<=14);
     if(which==0){
         f.current=0;assert(bt_security_stop(&s,3000)==1);f.current=1;
         assert(bt_security_service(&s,3000)==1 && !s.count && !s.pending && !s.configured);
@@ -173,6 +213,8 @@ int main(int argc,char **argv)
         assert(bt_security_import_bond(&s,&record)==-1);
     }else if(which==8 || which==9 || which==10 || which==11){
         secure_bond(&f,&a,&s,which==9 || which==11,which>=10);
+    }else if(which>=12 && which<=15){
+        refused_bond(&f,&a,&s,which-12);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);

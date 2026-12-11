@@ -19,6 +19,8 @@ enum ss_classic_event_type {
     SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND,
 };
 
+/* For SS_CLASSIC_DISCONNECTED, status holds the HCI error when a controller
+ * reports page, pairing or authentication failure. */
 struct ss_classic_event {
     enum ss_classic_event_type type;
     uint32_t status, restored;

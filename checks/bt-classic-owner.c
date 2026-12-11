@@ -5,7 +5,7 @@
 SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 64);
 
 static struct bt_hci controller;
-static unsigned notice;
+static unsigned notice, refusal;
 static struct bt_acl_link page;
 
 void os_application_wake_main(void)
@@ -26,6 +26,12 @@ int bt_security_start(struct bt_security *s, uint64_t id)
     (void)id;
     assert(!"No security command may use a failed page");
     return -1;
+}
+
+int bt_security_refusal(struct bt_security *s, uint64_t id)
+{
+    assert(s == &classic.security && id == page.generation);
+    return (int)refusal;
 }
 
 int bt_security_bond(struct bt_security *s, uint64_t id, struct ss_classic_bond *bond, unsigned *restored)
@@ -83,6 +89,15 @@ int main(void)
     assert(notice == 1 && event && event->type == SS_CLASSIC_DISCONNECTED &&
            event->status == 4 && !event->length);
     assert(ss_classic_event_release(event) == 1 && ss_classic_event() == NULL);
+
+    page.state = BT_ACL_CONNECTED;
+    page.handle_valid = 1;
+    classic.state = CONNECTING;
+    refusal = 5;
+    assert(secure_link() == 1 && classic.state == CLOSING && classic.disconnect_status == 5);
+    assert(atomic_load(&classic.closing_by) == classic.deadline);
+    assert(!classic.auth_started && !classic.encrypted && !classic.failure);
+    atomic_store(&classic.closing_by, 0);
 
     controller.last_status = 0x0c;
     controller.opcode = 0x1004;

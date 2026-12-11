@@ -27,6 +27,11 @@ The encryption event carries the key provenance. Fresh pairing publishes a
 bond event with the link key for the application to save through
 [the bond file API](../../include/sunstone_bonds.h).
 
+If the controller reports a pairing or authentication failure, the owner
+closes the ACL connection and publishes `SS_CLASSIC_DISCONNECTED` with the
+HCI status. A page failure has the same event status and no ACL handle to
+close.
+
 The radio task advances HCI, ACL and L2CAP once before it advances the
 selected profile. Authentication and encrypted transport precede the
 profile's service discovery. After HID service discovery, the application
