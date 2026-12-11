@@ -66,7 +66,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-45 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+46 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -115,4 +115,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796953843192016973-0aa84382` | 2026-12-11 | 3-1 | `f84fa23041a8` | returned | failed | run_total 37.043 s, peer_channels 0, hci_status 0 x05, application_us 1.18177e+07 us |
 | `1796967804437487012-3c5ce9a9` | 2026-12-11 | 3-3 | `8b3dede6c5e1` | returned | passed | run_total 24.784 s, application_us 3.7474e+06 µs, link_us 2.5841e+06 µs, fresh_bonds 1, keyboard_reports 1, mouse_reports 1, bond_file_bytes 52 B, sd_data_written 512 B, sd_metadata_written 4096 B, interval_us 50000 µs |
 | `1796967858319896069-d6161329` | 2026-12-11 | 3-3 | `8b3dede6c5e1` | returned | passed | run_total 24.122 s, application_us 3.03873e+06 µs, link_us 1.88156e+06 µs, file_imports 1, restored_encryption 1, fresh_bonds 0, keyboard_reports 1, mouse_reports 1, bond_file_bytes 52 B, sd_data_written 0 B, sd_metadata_written 0 B, interval_us 50000 µs |
+| `1796968027500978704-a8394b0e` | 2026-12-11 | 3-3 | `814c83820f05` | watchdog-reset | failed | run_total 61.615 s, peer_channels 0, pairing_callbacks 0, last_hci_opcode 1041 |
 <!-- evidence-table:end -->
