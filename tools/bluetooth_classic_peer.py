@@ -3,6 +3,7 @@
 """Emulate a Classic HID device or RFCOMM serial peer through BlueZ."""
 import argparse
 import json
+from math import ceil
 from pathlib import Path
 import signal
 import socket
@@ -191,7 +192,7 @@ class ClassicPeer(Peer):
     def identify_inbound(self, inputs, clear_stale_test_bond, replace_fixture_bond):
         receipt = inbound_identity.empty_record()
         self.record['identity'] = receipt
-        timeout = GLib.timeout_add_seconds(self.args.seconds, self.loop.quit)
+        timeout = GLib.timeout_add_seconds(ceil(self.args.seconds), self.loop.quit)
         try:
             try:
                 scope = inbound_identity.serve(SimpleNamespace(input=inputs), receipt, self.loop, identify=True)
