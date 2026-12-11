@@ -139,8 +139,11 @@ The AVRCP controller is board-qualified with an emulated player. The run
 received accepted press and release responses and the peer recorded one Play
 call. With the emulated Classic HID device, the board verified a 94-byte
 descriptor and received both a keyboard report and a gamepad report on
-device-initiated channels. The A2DP source sent four SBC frames and the
-emulated sink verified the 332 compressed bytes. The HFP gateway captured 512
-contiguous samples of the 500 Hz tone after the four control exchanges.
-The peer sends signed 16-bit PCM in 48-byte packets every 3 ms.
-A2DP sink media reception is host-tested. [Board records](../evidence/radio.jsonl)
+device-initiated channels. Both A2DP directions transferred four SBC frames
+totaling 332 compressed bytes. For sink qualification, BlueZ paired the
+peer and the source fixture sent AVDTP signaling and media directly over two
+encrypted L2CAP channels. The fixture began configuration after holding
+signaling open for 30 seconds. BlueZ's Media API supplied the emulated sink
+for source qualification. The HFP gateway captured 512 contiguous samples
+of the 500 Hz tone after the four control exchanges. The peer sends signed
+16-bit PCM in 48-byte packets every 3 ms. [Board records](../evidence/radio.jsonl)

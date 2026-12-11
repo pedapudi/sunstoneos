@@ -33,7 +33,7 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Bluetooth AVRCP controller | board-qualified with an emulated player | Two accepted Play responses produced one Play call on the peer. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
 | Bluetooth Classic HID host | board-qualified with an emulated device | The app checked a 94-byte descriptor and received one keyboard report and one gamepad report over encrypted, device-initiated channels. | [design](../designs/bluetooth-classic-api.md#connecting-and-reading-input), [records](../evidence/radio.jsonl) |
 | Bluetooth A2DP source | board-qualified with an emulated sink | The peer verified four 48 kHz joint stereo SBC frames totaling 332 compressed bytes over an encrypted stream. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
-| Bluetooth A2DP sink | host-tested | The native and BlueZ fixtures check the negotiated format and the received SBC frames. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
+| Bluetooth A2DP sink | board-qualified with an emulated source | After BlueZ pairing, the app verified four SBC frames totaling 332 compressed bytes over encrypted AVDTP. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP gateway with CVSD capture | board-qualified with an emulated Hands-Free unit | The peer completed four AT exchanges. The board received 512 contiguous 8 kHz samples of a 500 Hz tone with zero packet loss in the capture window. | [design](../designs/bluetooth-classic-api.md#hands-free-audio-capture-over-the-radio-owner), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
@@ -73,7 +73,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-71 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+72 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -148,4 +148,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796972805845895866-27a911ba` | 2026-12-11 | 3-1 | `1383e9e6bd17` | returned | passed | run_total 23.054 s, rx_phy 2, tx_phy 2, link_layer_octets 251 B, board_received 65536 B, peer_received 65536 B, board_payload_rate 75862 B/s, peer_payload_rate 83839.5 B/s, hci_event_cpu 0.115513 us, hci_acl_cpu 0.086723 us, owner_event_cpu 0.397989 us, owner_acl_cpu 1.02274 us, app_latency_mean 14.7387 us, app_latency_max 17.6667 us, dropped 0, normal_return 1 |
 | `1796972982931603844-5f5b7260` | 2026-12-11 | 3-3 | `1028462945e4` | watchdog-reset | failed | run_total 65.634 s, acl_stage 1, h4_error 0, uart_error 0, launch_time 52.4248 s, fresh_fel 1 |
 | `1796973535090467211-f702d57e` | 2026-12-11 | 3-3 | `717079275198` | watchdog-reset | failed | run_total 77.851 s, fresh_bonds 1, media_packets 0, fresh_fel 1 |
+| `1796973866267385981-041e53a2` | 2026-12-11 | 3-3 | `717079275198` | returned | passed | run_total 68.116 s, signaling_delay 30 s, encrypted_channels 2, fresh_bonds 1, sbc_frames 4, sbc_bytes 332 B, rtp_packets 1, application_media 42.7442 s, normal_return 1 |
 <!-- evidence-table:end -->
