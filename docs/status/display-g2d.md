@@ -2,7 +2,9 @@
 
 **Status: implemented.**
 
-Native HDMI, DSI, DisplayPort, immutable scanout and retained G2D paths have host and model evidence. Native images need a reviewed watchdog return path. No MIPI panel is attached or selected.
+The native display paths implement HDMI, DSI and DisplayPort scanout.
+Physical display timing and sink output are open. The retained images need
+a reviewed return path. No MIPI panel is attached or selected.
 
 **Software evidence:** host, source.
 
@@ -13,14 +15,15 @@ Native HDMI, DSI, DisplayPort, immutable scanout and retained G2D paths have hos
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
 | G2D command builder and display-ring CPU span validation | host-tested | accepted pages byte-identical to the earlier builder | [design](../designs/display-command-admission.md), `display-command-admission-host` |
-| DisplayPort, four lanes at 5.4 Gb/s, 1280 by 720 at 60 Hz | host-tested | 22 matching PHY traces, 1483 modeled preparation operations | [design](../designs/displayport-top-rate.md), `displayport-top-rate-host` |
+| DisplayPort, four lanes at 5.4 Gb/s, 1280 by 720 at 60 Hz | implemented | 22 matching PHY traces and 1483 preparation operations in archived models | [design](../designs/displayport-top-rate.md), `displayport-top-rate-host` |
 | OS-image G2D fill through IOMMU master 10, INTID 83 completion ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 420 by 271 surface, CRC as predicted; launch to interrupt 11.5 us | `1794714427314630502-a44050c7` |
 | OS-image G2D copy, unconverted and ARGB8888 to BGRA8888, two operations in one session ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 395 by 257 surfaces, CRC and 12 samples as predicted; alpha-0 pixels written as 0; launch to interrupt 130.5 us for 32,148 pixels | `1794725199336568290-5c9e9da6` |
 | OS-image G2D copy of alpha-0 pixels on four alternative blender configurations ([g2d-os.md](../g2d-os.md#copy-paths)) | board-measured on 3-1 | none copies exactly: three write 0x00000000 like the vendor path, and the premultiplied words multiply colour by alpha | `1794732202569746479-c9b5e324` |
 | OS-image G2D rotate of ARGB8888 at 0, 90, 180 and 270 degrees through the rotate module ([g2d-os.md](../g2d-os.md#first-rotate-stage)) | board-qualified on 3-1 | 96 by 40 rectangle, every CRC as predicted, alpha-0 pixels copied exactly; 90 turns clockwise; launch to interrupt 16 to 23 us | `1794743298175050163-4ed14c80` |
 | OS-image G2D convert of NV16 camera frames to RGB with scaling, four YUV-to-RGB tables derived from the BT.601 and BT.709 matrices ([g2d-os.md](../g2d-os.md#third-conversion-stage)) | board-qualified on 3-1 | 640 by 480 in 1050 us (292 Mpixel/s) with every table, every CRC as predicted; luma 0 to 255 kept through csc0, rounding to nearest; scales to 320 by 240 and 224 by 224 in 1039 us, equal to the scaler model; one A76 in scalar C without NEON 2478 us | `1794754244027087094-2256ed85`, `1794752244516494656-bd8feb22`, `1794749218366895381-6f184f31` |
 | OS-image G2D convert of packed 4:2:2 frames (YUYV, UYVY, YVYU, VYUY) to RGB with vertical scaling through the vendor's linear vertical bank ([g2d-os.md](../g2d-os.md#packed-conversion-stage)) | board-measured on 3-1 | 640 by 480 YUYV and UYVY in 1050 us (292 Mpixel/s), every CRC as predicted, codes 0x20 and 0x21 are YUYV and UYVY; the 224 by 250 linear scale equals the model, edge rows included; the Lanczos vertical variant never finished (100 ms timeout); the random-frame scales did not run | `1794764737608773205-864354f2` |
-| HDMI, DSI, immutable scanout and retained G2D paths | host-tested | none | [g2d.md](../g2d.md), [displayport-native.md](../displayport-native.md) |
+| HDMI output controller and retained G2D images | implemented | archived host results | [HDMI framebuffer](../hdmi-framebuffer.md), [G2D](../g2d.md) |
+| Immutable DE replay and DSI scanout composition | host-tested | ordered RCQ replay and separate frame-end observation in register models | [display engine](../display-engine.md), [scanout](../display-scanout.md) |
 | Visible sink output and physical pixels | open | none | open work 1 and 2 |
 
 ## Display outputs
@@ -29,7 +32,13 @@ Native HDMI, DSI, DisplayPort, immutable scanout and retained G2D paths have hos
 
 **Software evidence:** host, source.
 
-The display engine's scanout and composition, HDMI, MIPI DSI and DisplayPort have host and model evidence only. No sink output, panel or physical pixel is qualified on either board. See [g2d.md](../g2d.md) and [displayport-native.md](../displayport-native.md).
+The display engine check compares register images with the vendor source.
+The native DSI host fixture models ownership, PHY and timing setup.
+HDMI and DisplayPort output lack physical timing or sink evidence.
+The current GPU-to-HDMI replay image needs an admitted HDMI link and a
+supervised lifetime with whole-board power removal.
+[Display engine](../display-engine.md), [native DisplayPort](../displayport-native.md),
+[GPU-to-HDMI preparation](../gpu-display-preparation.md).
 
 ## G2D
 

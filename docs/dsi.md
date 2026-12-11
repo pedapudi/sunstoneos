@@ -6,10 +6,11 @@ loads command SRAM, starts the instruction engine, and observes local completion
 AArch64 compilation passes; no host check remains. Physical signaling and panel operation
 remain unqualified. No panel has been selected.
 
-The [controller API](../include/a733_dsi.h) requires a prepared host and physical
-layer (PHY). Its platform authority callback must authenticate their combined
-lifetime ownership. The production authority provider, PHY setup, display
-scanout and panel configuration remain unimplemented.
+The controller API requires a prepared host and physical layer (PHY).
+The native scanout application binds a display session to the PHY, video
+timing, display engine and selected panel commands. The session needs a fitted
+panel and independently qualified electrical and clock authority.
+[Controller API](../include/a733_dsi.h), [scanout](display-scanout.md).
 
 ## Register ownership follows the shared host and PHY reset
 
@@ -100,9 +101,9 @@ After another barrier it waits for the engine's start bit to clear.
 
 `ENGINE_DONE` reports local instruction-engine completion. Panel reception,
 command acceptance and resulting display state require separate evidence.
-The source identifies transmit-status bits as unreliable; they are not used
-as a substitute for panel responses. ACK packets, bus turnaround (BTA), reads,
-video transmission and concurrent command/video operation remain outstanding.
+The source identifies transmit-status bits as unreliable. Panel acknowledgments,
+bus turnaround and read transactions remain outstanding in this command
+transport. The display coordinator supports a separate video mode.
 
 Successful completion retains the lease. The owner explicitly reaps the result
 before another submission. A failed or late callback, clock regression,
@@ -124,10 +125,11 @@ a high-speed output limit of 1 GHz and a low-speed output limit of 1.2 GHz.
 Those specified limits do not establish a qualified board or panel lane rate.
 Native compilation passes. Physical signaling remains unqualified.
 
-Required work includes cold PLL setup, shared power/clock/reset admission,
-video transmission, TCON routing/timing, display-engine buffer ownership and
-scanout, interrupts, panel power/reset and commands, and backlight control.
-Panel timings and power requirements remain separate configuration inputs.
+The scanout application composes display PLL and media-clock admission,
+timing-controller routing, immutable framebuffer ownership and panel command
+sequencing. Each session supplies panel timings and power requirements.
+Physical PLL operation, signaling, interrupt delivery and panel behavior
+remain unqualified.
 
 ## No host check compares packets and register images
 
