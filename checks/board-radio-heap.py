@@ -21,7 +21,8 @@ def main():
     args = parser.parse_args()
     board = harness.Image(args.board, layout_names=())
     os = harness.Image(args.os, layout_names=())
-    assert not ({'ucHeap', 'pvPortMalloc', 'vPortFree'} & os.symbols.keys())
+    assert 'ucHeap' not in os.symbols
+    assert {'pvPortMalloc', 'vPortFree'} <= os.symbols.keys(), 'the OS needs its ledger-backed shared heap'
     assert 'ucHeap' not in board.symbols
 
     uc = harness.machine()
@@ -61,7 +62,7 @@ def main():
     assert call('sunstone_net_memory', high - low) == 0
     call('sunstone_net_memory_release', first)
     assert call('sunstone_net_memory', size) == first
-    print('PASS standalone radio heap: linked span, large allocation, exhaustion, reuse and no OS kernel heap')
+    print('PASS standalone radio heap: linked span, large allocation, exhaustion, reuse and OS heap symbols')
 
 
 if __name__ == '__main__':
