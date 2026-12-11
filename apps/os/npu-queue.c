@@ -213,7 +213,8 @@ static int open_queue(void *unused,unsigned depth)
     if(rt&&edges_ready&&!edges_prepared){
         for(unsigned i=0;i<rt->slots;++i){
             if(os_npu_stopping()){os_npu_queue_end();return 0;}
-            const int r=npu_runtime_load_resident(rt,i,i,os_npu_queue_load_wait);
+            const int r=npu_runtime_load_resident(rt,i,i,
+                SS_STACK_BIND(npu_runtime_load_resident.wait, os_npu_queue_load_wait));
             if(r<0)return QFAIL(0x703);
             if(!r){os_npu_queue_end();return 0;}
         }

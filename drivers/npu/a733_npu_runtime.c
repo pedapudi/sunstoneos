@@ -1272,7 +1272,7 @@ int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned mo
     s->model = model; s->resident_load = 1; set_state(s, NPU_RUNTIME_LOADING);
     xTaskNotifyGive(rt->service.worker);
     while (state(s) == NPU_RUNTIME_LOADING && good(rt))
-        if (!wait()) return -1;
+        if (!SS_STACK_CALL(npu_runtime_load_resident.wait, wait)()) return -1;
     if (state(s) != NPU_RUNTIME_READY || !good(rt)) return -1;
     /* Workspace and padding initialize once, before any device can use them. */
     memset((void *)s->read.cpu, 0, s->read.bytes);
