@@ -333,6 +333,17 @@ enum a733_npu_state a733_npu_advance(struct a733_npu_controller *c, int sample_e
      * profile samples it between jobs, the next completion's read attributes
      * it, and close refuses it. */
     if (!read_reg(c, 4, &c->last_idle) || (c->last_idle & IDLE_ALL) != IDLE_ALL) return c->state;
+    /* A job may have raised its completion while the interrupt was masked
+     * for cancellation. Once idle, drain that event before releasing it. */
+    if (canceled) {
+        if (!read_reg(c, 0x10, &value)) return c->state;
+        if (value & EVENT_MMU) {
+            c->mmu_stage = 1;
+            if (mmu_capture(c)) fail(c, A733_NPU_MMU);
+            return c->state;
+        }
+        if (value & ~EVENT_DONE) { fail(c, A733_NPU_IRQ); return c->state; }
+    }
     c->ops.barrier(c->cookie);
     int finished = c->ops.finish(c->cookie, &c->job, canceled);
     if (finished != 1) {

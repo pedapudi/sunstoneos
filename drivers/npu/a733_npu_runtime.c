@@ -693,7 +693,7 @@ static int finish(void *cookie, const struct a733_npu_command *command, int canc
     if (same_command(command, &rt->commands[0]))
         return a733_npu_native_operations.finish(&rt->native, command, canceled) ? 1 : fault(rt);
     struct npu_runtime_slot *s = slot_of(rt, command);
-    if (!s || canceled || state(s) != NPU_RUNTIME_RUNNING || !npu_runtime_tables_intact(rt)) return fault(rt);
+    if (!s || state(s) != NPU_RUNTIME_RUNNING || !npu_runtime_tables_intact(rt)) return fault(rt);
     const struct nbg_assembly_layout *l = &s->layout;
     for (unsigned j = 0; j < l->outputs; ++j) {
         const struct nbg_assembly_buffer *b = &s->targets[NBG_ALLOC_INPUT + l->inputs + j];
@@ -1008,10 +1008,10 @@ static int check_step(struct npu_runtime *rt)
         return 1;
     }
     set_state(s, NPU_RUNTIME_READY);
-    const unsigned job_fault = s->faulted;
-    s->faulted = 0;
-    npu_service_release(&rt->service, index, job_fault ? NPU_SERVICE_JOB_FAULT : NPU_SERVICE_OK,
-                        job_fault ? A733_NPU_FAULT : A733_NPU_DONE);
+    const enum npu_service_result outcome = s->outcome;
+    npu_service_release(&rt->service, index, outcome,
+                        outcome == NPU_SERVICE_OK ? A733_NPU_DONE :
+                        outcome == NPU_SERVICE_CANCELED ? A733_NPU_DRAINED : A733_NPU_FAULT);
     return 1;
 }
 
@@ -1124,15 +1124,15 @@ static int request(void *cookie, unsigned client, const struct npu_service_reque
     set_state(s, NPU_RUNTIME_QUEUED);
     return 1;
 }
-static void finished(void *cookie, unsigned client, int faulted)
+static void finished(void *cookie, unsigned client, enum npu_service_result outcome)
 {
     struct npu_runtime *rt = cookie;
-    /* faulted 2: the job failed with an NPU MMU exception and the service recovers the NPU. The slot goes through the
-     * same check of its read-only region as after a finished job, and its output is not used. */
-    if ((faulted && faulted != 2) || client >= rt->slots || state(&rt->slot[client]) != NPU_RUNTIME_RUNNING) {
+    if (outcome == NPU_SERVICE_FAULT || client >= rt->slots || state(&rt->slot[client]) != NPU_RUNTIME_RUNNING) {
         fault(rt); return;
     }
-    if (faulted == 2) { ++rt->counters.faulted_jobs; rt->slot[client].faulted = 1; }
+    /* Success, an MMU exception and a confirmed cancel all check the slot's read-only bytes before the reply. */
+    if (outcome == NPU_SERVICE_JOB_FAULT) ++rt->counters.faulted_jobs;
+    rt->slot[client].outcome = outcome;
     rt->slot[client].finished = ++rt->finishes;
     set_state(&rt->slot[client], NPU_RUNTIME_FINISHED);
 }

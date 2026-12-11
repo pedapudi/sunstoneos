@@ -332,6 +332,8 @@ int ss_npu_model_find(const char *name,unsigned *index);
  * task bounds hardware SUBMIT to the caller's positive timeout_us and the time
  * remaining for the job in the session. Queue, OPEN, LOAD and CLOSE have
  * separate waits. If no time remains for a new job, the service refuses it.
+ * After hardware completes, the service must make the output coherent and
+ * verify the graph's read-only bytes within the remaining session time.
  * A failed service permanently retains the request and buffers until session
  * teardown. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */

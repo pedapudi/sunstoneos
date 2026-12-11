@@ -268,8 +268,9 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now)
         next=(end<<3)|(old&ACCEPTED)|(stop?STOP:allow?ALLOW:0);
     } while(!atomic_compare_exchange_weak_explicit(&npu.gate,&old,next,memory_order_acq_rel,memory_order_acquire));
     if(!((old^next)&(STOP|ALLOW)))return;
-    /* Freshness alone updates admission time. Policy changes wake both owners;
-     * requests and final retirement publish their own notifications. */
+    /* Fresh readings update admission time. Policy changes wake the owners.
+     * A terminal STOP also wakes the worker to drain an outstanding job. */
+    if(stop&&npu.device)npu_service_runtime_stop(&RT.service,next>>3);
     if(npu.client)xTaskNotifyGive(npu.client);
     if(npu.bootstrap)xTaskNotifyGive(npu.bootstrap);
 }
@@ -492,8 +493,9 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     }
     if(RT.service.runtime)RT.service.runtime->marks|=NPU_MARK_WOKE;
     if(reply.ticket!=ticket)return FAIL_REQUEST(op,model,ticket,&reply,ticket,reply.ticket);
-    if(op==NPU_SERVICE_SUBMIT&&reply.result==NPU_SERVICE_EXPIRED&&reply.state==A733_NPU_READY&&
-        reply.fault==A733_NPU_NO_FAULT)return 0;
+    if(op==NPU_SERVICE_SUBMIT&&reply.fault==A733_NPU_NO_FAULT&&
+        ((reply.result==NPU_SERVICE_EXPIRED&&reply.state==A733_NPU_READY)||
+         (reply.result==NPU_SERVICE_CANCELED&&reply.state==A733_NPU_DRAINED)))return 0;
     if(reply.result==NPU_SERVICE_JOB_FAULT&&reply.fault==A733_NPU_MMU&&op==NPU_SERVICE_SUBMIT) {
         /* An NPU MMU exception failed this job; the service recovers the NPU and the session goes on. The fault is
          * published for the application (os_npu_last_fault) and the call returns 2. */

@@ -168,6 +168,9 @@ static unsigned long_run; /* case 26: many jobs through one session, which sets 
 /* Case 34: the cycles asked for and completed, the cold refusals seen, and the results of a failed reopen. */
 static unsigned restart_cycles, restart_done, restart_cold_refused, restart_failed;
 static int restart_reopen_result = 1;
+static unsigned stop_during_job;
+static int stopped_job_result;
+static uint64_t thermal_stop_at;
 static void restart_client(void);
 static unsigned long_jobs_done;
 static unsigned fault_case; /* case 25: descriptors aimed at unmapped addresses; each such job must fail alone and the NPU recover */
@@ -228,7 +231,14 @@ static int register_write(void *cookie, unsigned offset, uint32_t value)
         if (value & 8) model.cancel_asserted = 1;
         else if (model.cancel_asserted) {
             model.cancel_asserted = 0;
-            if (!getenv("NPU_NO_CANCEL")) model.regs[0x3a8 / 4] |= 16u;
+            if (!getenv("NPU_NO_CANCEL")) {
+                model.regs[0x3a8 / 4] |= 16u;
+                if (stop_during_job) {
+                    model.running = 0;
+                    model.regs[1] = IDLE;
+                    model.regs[0x10 / 4] |= 1u; /* steady completion raced the masked cancel */
+                }
+            }
         }
     }
     if (offset == 0x3a4) {
@@ -786,8 +796,17 @@ static void restart_client(void)
         write_inputs();
         const char *submit_us = getenv("SUBMIT_US");
         const uint64_t before = host_time_us();
-        assert(os_npu_submit(submit_us ? strtoull(submit_us, NULL, 10) : 1000000) == 1);
-        assert(host_time_us() - before >= job_us);
+        const int result = os_npu_submit(submit_us ? strtoull(submit_us, NULL, 10) : 1000000);
+        if (stop_during_job) {
+            stopped_job_result = result;
+            assert(thermal_stop_at && host_time_us() - thermal_stop_at <= A733_NPU_RECOVERY_CANCEL_US + 1000);
+            if (getenv("NPU_NO_CANCEL")) return;
+            assert(result == 0 && rt->service.controller.state == A733_NPU_DRAINED &&
+                   !rt->service.controller.job.token && !rt->slot[0].pending && !model.running);
+            assert(os_npu_submit(1000000) == 0 && model.triggers == 2);
+        } else {
+            assert(result == 1 && host_time_us() - before >= job_us);
+        }
         assert(os_npu_close() == 1);
         while (!os_npu_stopped()) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
         restart_done = cycle + 1;
@@ -821,8 +840,27 @@ static uint32_t canary_now(void)
 static void verify(void *unused)
 {
     (void)unused;
-    for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited)
+    for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited) {
+        if (stop_during_job && !thermal_stop_at && model.running && !model.bootstrap) {
+            thermal_stop_at = host_time_us();
+            os_npu_thermal(0, 1, 0, thermal_stop_at);
+        }
         vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (stop_during_job) {
+        const struct npu_runtime *rt = &RT;
+        assert(thermal_stop_at && model.triggers == 2 && !npu.jobs);
+        if (getenv("NPU_NO_CANCEL")) {
+            assert(stopped_job_result == -1 && board_failures && model.running &&
+                   rt->service.controller.state == A733_NPU_FAULT && rt->service.controller.job.token &&
+                   atomic_load(&npu.signals.runtime_failed) && !os_npu_stopped());
+            puts("PASS thermal STOP retains the DMA resources when the NPU never acknowledges cancellation");
+        } else {
+            assert(stopped_job_result == 0 && finished && !board_failures && os_npu_stopped() && irq_stops == 1);
+            puts("PASS thermal STOP cancels a longer SUBMIT, drains its event and buffers, and closes the NPU");
+        }
+        return;
+    }
     if (fault_case) {
         /* One line for each job and one summary; the driver (os-npu-service.py) judges them against the scenario. */
         for (unsigned i = 0; i < fault_jobs; ++i)
@@ -1090,7 +1128,10 @@ int main(int argc, char **argv)
         printf("declarations: one slot %zu bytes, four slots %zu bytes; every refusal names its resource\n", one, many);
         return 0;
     }
-    if (mode == 34) restart_cycles = (unsigned)strtoul(getenv("CYCLES") ? getenv("CYCLES") : "20", NULL, 0);
+    if (mode == 34) {
+        restart_cycles = (unsigned)strtoul(getenv("CYCLES") ? getenv("CYCLES") : "20", NULL, 0);
+        stop_during_job = getenv("STOP_DURING_JOB") != NULL;
+    }
     assert(mode == 20 || mode == 21 || mode == 26 || mode == 27 || mode == 28 || mode == 30 || mode == 33 || mode == 34 || ((mode == 22 || mode == 25) && argc == 3));
     if (argc == 3) input_directory = argv[2];
     if (mode == 21) bootstrap_us = 30000;

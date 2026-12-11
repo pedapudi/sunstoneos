@@ -153,7 +153,7 @@ struct npu_runtime_slot {
     unsigned tensor_capacity;
     uint32_t stream_bytes, end_mark, address_crc, readonly_crc, crc;
     uint64_t timeout_us, finished;
-    unsigned faulted; /* the job failed with an NPU MMU exception: its reply is a job fault */
+    enum npu_service_result outcome; /* completion to publish after checking the read-only regions */
     /* Client-written fields stay on their own cache lines. */
     _Alignas(64) TaskHandle_t client;
     uint64_t pending;

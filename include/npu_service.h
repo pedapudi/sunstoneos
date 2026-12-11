@@ -29,7 +29,8 @@ enum npu_service_result {
     /* Runtime mode only: the job failed with an NPU MMU exception, the service has reset the NPU (or is doing so)
      * and the session stays usable. The reply carries fault A733_NPU_MMU and the status and address. */
     NPU_SERVICE_JOB_FAULT,
-    NPU_SERVICE_EXPIRED /* Bounded runtime SUBMIT expired before borrowing the buffers. */
+    NPU_SERVICE_EXPIRED, /* Bounded runtime SUBMIT expired before borrowing the buffers. */
+    NPU_SERVICE_CANCELED /* Thermal stop canceled and drained a bounded runtime SUBMIT. */
 };
 /* Progress marks of one fault, kept for the failure record (docs/reference-backsolve-npu.md, "NPU MMU exceptions").
  * The service worker sets the first group, the client the second. Cleared when a SUBMIT is sent. */
@@ -111,16 +112,16 @@ struct npu_service_irq_ops {
  * member's LOAD or SUBMIT: return 1 to hold the reply until
  * npu_service_release, or 0 with *result for an immediate reply. step runs at
  * most one bounded step of the runtime's bulk work and returns 1 when it did
- * work, 0 when none remains. finished reports a completed job of client,
- * already reaped, whose reply stays held; with faulted set it reports a
- * controller fault, client being NPU_SERVICE_NONE when no job ran.
+ * work, 0 when none remains. finished reports the result of a completed,
+ * canceled or faulted job before sending the held reply. On a controller
+ * fault, client is NPU_SERVICE_NONE when no job ran.
  * closed reports a member's successful CLOSE. idle_hint enables the
  * idle-register completion hint while interrupt delivery is unqualified. */
 struct npu_service_runtime {
     int (*request)(void *, unsigned client, const struct npu_service_request *,
                    enum npu_service_result *);
     int (*step)(void *);
-    void (*finished)(void *, unsigned client, int faulted);
+    void (*finished)(void *, unsigned client, enum npu_service_result);
     void (*closed)(void *, unsigned client);
     unsigned idle_hint;
 };
@@ -137,6 +138,7 @@ struct npu_service_runtime_state {
     volatile uint32_t marks;   /* npu_service_mark bits of the last fault */
     unsigned recoveries;       /* MMU exceptions recovered from */
     uint64_t open_timeout_us;  /* the bootstrap timeout of OPEN, reused by recovery */
+    atomic_uint_fast64_t stop_by_us; /* terminal thermal STOP, published by the OS thermal owner */
     uint32_t fault_status, fault_address; /* the MMU capture of the job whose reply is held */
 };
 struct npu_service_direct {
@@ -349,6 +351,13 @@ int npu_service_share(struct npu_service *);
  * active; full idle then runs the masked interrupt progress sequence as for a
  * notification. A controller fault releases every held reply with FAULT. */
 int npu_service_runtime(struct npu_service *, const struct npu_service_runtime *, void *context);
+/* Wake the worker to stop admitting bounded SUBMITs and drain an outstanding one by the thermal cutoff. */
+static inline void npu_service_runtime_stop(struct npu_service *s, uint64_t until)
+{
+    if (!s->runtime) return;
+    atomic_store_explicit(&s->runtime->stop_by_us, until, memory_order_release);
+    xTaskNotifyGive(s->worker);
+}
 /* Worker only, from a runtime callback. start masks the interrupt and
  * submits command for client, whose request is held, while the controller is
  * READY with no job: 1 started, 0 mask deferred (retry later), 2 expired

@@ -25,8 +25,8 @@ static int runtime_request(void *ctx,unsigned client,const struct npu_service_re
     enum npu_service_result *result)
 {(void)ctx;(void)client;(void)r;*result=NPU_SERVICE_INVALID;return 0;}
 static int runtime_step(void *ctx){(void)ctx;return 0;}
-static void runtime_finished(void *ctx,unsigned client,int fault)
-{(void)ctx;(void)client;configASSERT(fault);++runtime_failed;}
+static void runtime_finished(void *ctx,unsigned client,enum npu_service_result result)
+{(void)ctx;(void)client;configASSERT(result==NPU_SERVICE_FAULT);++runtime_failed;}
 static void runtime_close(void *ctx,unsigned client)
 {(void)ctx;configASSERT(client==0);++runtime_closed;}
 static const struct npu_service_runtime runtime_hooks={

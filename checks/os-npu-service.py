@@ -101,6 +101,10 @@ print(done.stdout.strip().splitlines()[-1])
 # readings do not admit is refused and leaves the NPU stopped; an interrupt or a startup that does not restart fails the lifetime
 # with its record.
 for name, env in (('restart', {}), ('submit longer than two seconds', {'CYCLES': '1', 'SUBMIT_US': '3000000', 'JOB_US': '2500000'}),
+                  ('thermal STOP drains a long job', {'CYCLES': '1', 'STOP_DURING_JOB': '1',
+                                                      'SUBMIT_US': '9000000', 'JOB_US': '8000000'}),
+                  ('thermal STOP without ACK retains buffers', {'CYCLES': '1', 'STOP_DURING_JOB': '1',
+                                                              'SUBMIT_US': '9000000', 'JOB_US': '8000000', 'NPU_NO_CANCEL': '1'}),
                   ('restart, thermal refusal', {'RESTART_COLD': '1', 'CYCLES': '4'}),
                   ('restart, interrupt refuses', {'RESTART_IRQ_REFUSE': '1', 'CYCLES': '3'}),
                   ('restart, startup retained', {'RESTART_STARTUP_RETAIN': '1', 'CYCLES': '3'})):
