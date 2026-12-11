@@ -97,7 +97,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c')
-VECTORS = ('a733_cached_el1_vectors', 'a733_cached_el1_bhb_vectors')
+VECTORS = ('a733_cached_el1_vectors',)
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
 # (name, the unit that defines it) -> (the units that may take its address, why).
@@ -170,15 +170,12 @@ class Image:
         self.names, self.sized, self.address, self.symbols = {}, {}, {}, collections.defaultdict(set)
         self.objects = {}
         self.vector_tables = {}
-        self.speculation_mitigations = 1
         for section in elf.iter_sections():
             if section.header.sh_type != 'SHT_SYMTAB':
                 continue
             for symbol in section.iter_symbols():
                 kind, value = symbol['st_info']['type'], symbol['st_value']
-                if symbol.name == 'a733_speculation_mitigations':
-                    assert symbol['st_shndx'] == 'SHN_ABS' and value in (0, 1)
-                    self.speculation_mitigations = value
+                assert symbol.name not in ('a733_speculation_mitigations', 'a733_cached_el1_bhb_vectors'), symbol.name
                 if kind == 'STT_OBJECT' and symbol.name == APPLICATION:
                     self.objects[symbol.name] = (value, symbol['st_size'])
                 if kind == 'STT_OBJECT' and symbol.name in VECTORS:
@@ -433,8 +430,8 @@ def scan(image, address, cache):
 
 
 def vector_entries(image):
-    """Walk the slots of each installed EL1 vector table to the first named branch targets."""
-    tables = VECTORS[:1 + image.speculation_mitigations]
+    """Walk the slots of the installed EL1 vector table to the first named branch targets."""
+    tables = VECTORS
     assert set(image.vector_tables) == set(tables), image.vector_tables
     bases = set()
     for name in tables:

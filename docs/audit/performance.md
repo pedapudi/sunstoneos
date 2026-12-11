@@ -648,10 +648,7 @@ One critical-section enter and exit pair costs four SVCs. The interrupt-mask
 path writes the GIC priority mask and then runs `DSB SY` and `ISB`. Upstream
 `vTaskEnterCriticalFromISR` and `portEND_SWITCHING_ISR` call `portGET_CORE_ID`,
 so interrupt handlers also take SVCs, although the patched
-`ucPortGetCoreIDFromIsr` already reads `tpidr_el1` directly. Every SVC and IRQ
-on every core also runs `clear_bhb`, a 24-iteration branch loop plus `DSB SY`
-and `ISB`. This loop mitigates Spectre-BHB, a branch-history attack, for the
-A76.
+`ucPortGetCoreIDFromIsr` already reads `tpidr_el1` directly.
 
 **Proposed change.**
 
@@ -663,11 +660,6 @@ A76.
    register in the context-switch restore path, before the return to the task.
    This keeps the migration safety that SVC 118 provides. Do not share one
    register between the core ID and the reentrancy pointer.
-4. Run `clear_bhb` only on cores 6–7 and on the EL3-entry and fault paths
-   (`continue.S` lines 228 and 243). Removing it from A55 handlers needs a
-   citation from Arm's list of affected CPUs.
-   [platform/a733/cpu_coherence.c](../../platform/a733/cpu_coherence.c) line 42
-   already sets the requirement only for the A76.
 
 **Expected gain.** An estimated 150–300 cycles per SVC and a few microseconds
 per queue send and receive pair. Unmeasured.
@@ -1938,7 +1930,7 @@ section of [docs/mimus.md](../mimus.md).
 
 1. Generalize the mimus engine beyond two workers with unequal shares
    (`smp-3`, `x-concurrency-2`).
-2. After measuring them, reduce SVC, barrier and branch-history costs in the SMP
+2. After measuring them, reduce SVC and barrier costs in the SMP
    port (`smp-4`, `smp-5`, `x-concurrency-7`).
 
 After Stage 5, re-profile on the board. If warm recognition is still above

@@ -13,20 +13,21 @@ with streaming and worst-case task-wake latency remain open.
 
 The shipped exception settings leave L3 unpartitioned and save IRQ FP
 state. Under these settings and the same local-timer workload, removing
-redundant IRQ stack traffic and narrowing branch-history clearing and the
-local PMR restore met the +1 µs bar on all seven secondary cores. Refer to
-the scheduler status for CPU0 and per-core changes.
+redundant IRQ stack traffic and narrowing the local PMR restore met the +1 µs
+bar on all seven secondary cores. Refer to the scheduler status for CPU0 and
+per-core changes.
 [Scheduler timing scope](scheduler.md)
 
-### A76 speculation settings and A55 wake tails
+### A76 memory traffic lengthens A55 wake tails
 
-With the same unpaced fixture and `top` on CPU0, the OFF one-shot
-profile showed no A76 wake or stream gain over ON with periodic CPU0.
-CPU6 and CPU7 streamed at 2.301 and 2.652 GB/s with ON and at 2.320
-and 2.600 GB/s with OFF. Their maximum wakes rose from 12.833 and
-12.333 µs to 13.000 and 13.708 µs. CPU4 and CPU5 maxima rose from
-36.292 and 39.667 µs to 38.250 and 43.042 µs. The A733 default keeps
-mitigations enabled. [Security settings](security.md)
+In the unpaced four-stream fixture with `top` on CPU0, removing the former
+Cortex-A76 speculative-execution mitigations produced no Cortex-A76 wake or
+stream gain. CPU6 and CPU7 streamed at 2.301 and 2.652 GB/s with mitigations
+enabled and at 2.320 and 2.600 GB/s without them. Their maximum wakes moved
+from 12.833 and 12.333 µs to 13.000 and 13.708 µs. CPU4 and CPU5 maxima moved
+from 36.292 and 39.667 µs to 38.250 and 43.042 µs. SunstoneOS omits these
+mitigations under its single trusted-application model.
+[Security settings](security.md)
 
 With CPU0 running `top`, the same unpartitioned image ran three
 interleaved trials at each of two A76 stream rates. At CPU6 and CPU7
@@ -42,9 +43,9 @@ its A76 rates. The paced run let the two A55 streams complete more
 sweeps, so it did not hold the entire memory traffic mix constant.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
-### CPU0 one-shot timer with mitigations enabled
+### CPU0 one-shot timer wakes
 
-With mitigations ON throughout, one-shot reduced quiet PPI30
+In the board comparison of CPU0 timer modes, one-shot reduced quiet PPI30
 interrupts from 100 to 10 per 100 ms. Three periodic runs passed the
 measurement checks. Across the two accepted one-shot runs, CPU3
 rose from 9.375 to 10.917 µs and CPU4 rose from 34.917 to 35.958 µs.
