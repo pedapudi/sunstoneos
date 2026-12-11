@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import struct
 import time
 
 import dbus
@@ -39,6 +40,11 @@ CAPABILITIES = bytes.fromhex('3f ff 02 fa')
 RTP_HEADER = 12
 SBC_HEADER = 1
 MAX_FRAMES = 15
+AVDTP_PSM = 0x19
+AVDTP_DISCOVER, AVDTP_GET_CAPABILITIES, AVDTP_SET_CONFIGURATION = 1, 2, 3
+AVDTP_OPEN, AVDTP_START, AVDTP_ACCEPT = 6, 7, 2
+AVDTP_MEDIA_TRANSPORT, AVDTP_MEDIA_CODEC = 1, 7
+L2CAP_OPTIONS = 1  # Linux net/bluetooth/l2cap.h
 
 
 def frame_length(data, offset):
@@ -253,7 +259,7 @@ class AudioPeer(ClassicPeer):
         self.media = self.interface(self.adapter, MEDIA)
         self.bus.add_signal_receiver(self.transport_changed, bus_name=BLUEZ, signal_name='PropertiesChanged',
                                      dbus_interface=PROPERTIES, arg0=TRANSPORT, path_keyword='path')
-        if self.args.role != 'control':
+        if self.args.role != 'control' and not self.args.direct_avdtp:
             self.endpoint = Endpoint(self)
             profile_uuid = SOURCE if self.args.role == 'source' else SINK
             self.call(self.media.RegisterEndpoint, dbus.ObjectPath(PATH + '/endpoint'),
@@ -443,9 +449,99 @@ class AudioPeer(ClassicPeer):
                 GLib.source_remove(timer)
         self.record['after_bond_delay_elapsed'] = True
 
+    def avdtp_exchange(self, channel, label, signal_id, parameters=b''):
+        packet = bytes((label << 4, signal_id)) + parameters
+        if self.hid_writable(channel, lambda: channel.send(packet), 'avdtp-command') != len(packet):
+            raise FixtureError('avdtp-command-short-write')
+
+        replies = []
+
+        def read(unused, events):
+            try:
+                replies.append(channel.recv(256) if events & GLib.IO_IN else b'')
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            except OSError:
+                replies.append(b'')
+            self.loop.quit()
+            return GLib.SOURCE_REMOVE
+
+        watch = GLib.io_add_watch(channel.fileno(), GLib.PRIORITY_DEFAULT,
+                                  GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, read)
+        try:
+            self.wait(lambda: bool(replies), 'avdtp-response', min(self.deadline, time.monotonic() + METHOD_SECONDS))
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        reply = replies[0]
+        if reply[:2] != bytes((label << 4 | AVDTP_ACCEPT, signal_id)):
+            raise FixtureError('avdtp-response')
+        return reply[2:]
+
+    def avdtp_supports_fixture(self, capabilities):
+        transport = False
+        codec = None
+        while capabilities:
+            if len(capabilities) < 2 or len(capabilities) < 2 + capabilities[1]:
+                raise FixtureError('avdtp-capabilities')
+            category, length = capabilities[:2]
+            data, capabilities = capabilities[2:2 + length], capabilities[2 + length:]
+            if category == AVDTP_MEDIA_TRANSPORT:
+                if length or transport:
+                    raise FixtureError('avdtp-capabilities')
+                transport = True
+            elif category == AVDTP_MEDIA_CODEC and length == 6 and data[:2] == b'\x00\x00':
+                if codec is not None:
+                    raise FixtureError('avdtp-capabilities')
+                codec = data[2:]
+        try:
+            return transport and codec is not None and choose_sbc(codec, self.capabilities) == self.capabilities
+        except FixtureError:
+            return False
+
+    def direct_avdtp_source(self):
+        if self.selected_device is None or self.device != self.selected_device:
+            raise FixtureError('avdtp-board-identity-required')
+        properties = self.properties()
+        if (properties.get('AddressType') != 'public' or not properties.get('Connected') or
+                not self.bond_present(properties) or properties.get('Trusted', True)):
+            raise FixtureError('avdtp-board-bond-changed')
+        local = str(self.call(self.adapter_properties.Get, ADAPTER, 'Address'))
+        remote = str(properties['Address'])
+        self.record['source_selection'] = 'direct-avdtp'
+        self.record['stage'] = 'avdtp-signaling'
+        # The Classic socket helper checks the selected address, PSM and
+        # negotiated encryption on each outbound BR/EDR channel.
+        with self.open_hid_channel(local, remote, AVDTP_PSM) as signaling:
+            endpoints = self.avdtp_exchange(signaling, 0, AVDTP_DISCOVER)
+            if len(endpoints) % 2:
+                raise FixtureError('avdtp-discovery')
+            remote_sinks = [bytes((seid & 0xfc,)) for seid, kind in zip(endpoints[::2], endpoints[1::2])
+                            if 1 <= seid >> 2 <= 0x3e and not seid & 3 and kind == 8]
+            if len(remote_sinks) != 1:
+                raise FixtureError('avdtp-sink-selection')
+            sink, = remote_sinks
+            caps = self.avdtp_exchange(signaling, 1, AVDTP_GET_CAPABILITIES, sink)
+            if not self.avdtp_supports_fixture(caps):
+                raise FixtureError('avdtp-sbc-fixture')
+            # Local SEID 1, Media Transport, Audio/SBC Media Codec.
+            config = sink + b'\x04\x01\x00\x07\x06\x00\x00' + self.capabilities
+            if (self.avdtp_exchange(signaling, 2, AVDTP_SET_CONFIGURATION, config) or
+                    self.avdtp_exchange(signaling, 3, AVDTP_OPEN, sink)):
+                raise FixtureError('avdtp-response-length')
+            self.record['sbc_configuration'] = self.capabilities.hex()
+            self.record['stage'] = 'avdtp-media'
+            with self.open_hid_channel(local, remote, AVDTP_PSM) as media:
+                if self.avdtp_exchange(signaling, 4, AVDTP_START, sink):
+                    raise FixtureError('avdtp-response-length')
+                # Linux struct l2cap_options begins with omtu and imtu.
+                write_mtu, read_mtu = struct.unpack('=HH', media.getsockopt(socket.SOL_L2CAP, L2CAP_OPTIONS, 4))
+                self.transfer(media, read_mtu, write_mtu)
+                self.wait(lambda: self.board_closed, 'board-disconnect')
+
     def run(self):
         self.prepare()
-        self.record['stage'] = 'endpoint-registered'
+        self.record['stage'] = 'marker-registered' if self.args.direct_avdtp else 'endpoint-registered'
         if self.args.role in ('source', 'control'):
             self.wait(lambda: self.device is not None, 'board-connection')
             self.record['stage'] = 'board-bond'
@@ -455,6 +551,9 @@ class AudioPeer(ClassicPeer):
         if self.args.role == 'control':
             self.wait(lambda: self.record['play'] >= self.args.play, 'media-play')
             self.wait(lambda: self.board_closed, 'board-disconnect')
+        elif self.args.direct_avdtp:
+            self.delay_source()
+            self.direct_avdtp_source()
         else:
             if self.args.role == 'source':
                 self.delay_source()
@@ -507,6 +606,8 @@ def main():
     parser.add_argument('--seconds', type=float, default=60)
     parser.add_argument('--after-bond-seconds', type=float, default=0,
                         help='delay source profile setup after bonding with the identified board')
+    parser.add_argument('--direct-avdtp', action='store_true',
+                        help='stream directly over authenticated L2CAP to the identified board')
     parser.add_argument('--record', type=Path, required=True)
     args = parser.parse_args()
     if args.replace_identified_fixture_bond and not args.identify_central_input:
@@ -516,6 +617,8 @@ def main():
     if (not math.isfinite(args.after_bond_seconds) or args.after_bond_seconds < 0 or
             (args.after_bond_seconds and (args.role != 'source' or not args.identify_central_input))):
         parser.error('--after-bond-seconds requires a nonnegative delay, --role source and --identify-central-input')
+    if args.direct_avdtp and (args.role != 'source' or not args.identify_central_input or args.play):
+        parser.error('--direct-avdtp is for the identified source-only fixture')
     if (args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30 or args.play < 0 or
             args.role == 'source' and not args.sbc or
             args.role == 'sink' and (not args.packets or args.packets < 1) or

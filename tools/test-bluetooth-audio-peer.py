@@ -139,7 +139,8 @@ class BlueZ(dbus.service.Object):
     def GetAll(self, interface):
         assert interface == audio.DEVICE
         return {'Connected': dbus.Boolean(self.connected), 'Bonded': dbus.Boolean(self.bonded),
-                'Trusted': dbus.Boolean(False)}
+                'Trusted': dbus.Boolean(False), 'Address': dbus.String('fixture-board'),
+                'AddressType': dbus.String('public')}
 
     @dbus.service.method(audio.PROPERTIES, in_signature='ss', out_signature='v')
     def Get(self, interface, field):
@@ -367,6 +368,50 @@ class BlueZ(dbus.service.Object):
         self.connected = False
         self.changed({'Connected': dbus.Boolean(False)})
 
+    def open_direct_avdtp(self, unused_local, remote, psm):
+        assert self.source_selection == 'direct-avdtp' and remote == 'fixture-board' and psm == audio.AVDTP_PSM
+        assert self.bonded and self.connected and self.endpoint is None
+        if self.sockets:
+            assert self.direct_commands == 4
+            return self.sockets[2]
+        signaling, board_signaling = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        media, board_media = socket.socketpair(type=socket.SOCK_SEQPACKET)
+
+        class Media(socket.socket):
+            def getsockopt(self, level, option, length):
+                assert (level, option, length) == (socket.SOL_L2CAP, audio.L2CAP_OPTIONS, 4)
+                return struct.pack('=HH', 672, 672)
+
+        media = Media(fileno=media.detach())
+        self.sockets = signaling, board_signaling, media, board_media
+        self.direct_commands = 0
+        commands = (
+            (b'\x00\x01', b'\x02\x01\x04\x08'),
+            (b'\x10\x02\x04', b'\x12\x02\x01\x00\x07\x06\x00\x00' + audio.CAPABILITIES),
+            (b'\x20\x03\x04\x04\x01\x00\x07\x06\x00\x00' + self.fixture[:4], b'\x22\x03'),
+            (b'\x30\x06\x04', b'\x32\x06'),
+            (b'\x40\x07\x04', b'\x42\x07'),
+        )
+
+        def respond(unused, events):
+            assert events & audio.GLib.IO_IN
+            request, reply = commands[self.direct_commands]
+            assert board_signaling.recv(64) == request
+            board_signaling.sendall(reply)
+            self.direct_commands += 1
+            return self.direct_commands < len(commands)
+
+        def capture(unused, events):
+            assert events & audio.GLib.IO_IN and self.direct_commands == len(commands)
+            data, frames, _ = audio.read_packet(board_media.recv(672))
+            assert data == self.fixture[4:] and frames == 4
+            self.disconnected()
+            return audio.GLib.SOURCE_REMOVE
+
+        for channel, handler in ((board_signaling, respond), (board_media, capture)):
+            audio.GLib.io_add_watch(channel.fileno(), audio.GLib.PRIORITY_DEFAULT, audio.GLib.IO_IN, handler)
+        return signaling
+
     @dbus.service.method(audio.TRANSPORT, out_signature='hqq')
     def Acquire(self):
         self.sockets = socket.socketpair(type=socket.SOCK_SEQPACKET)
@@ -400,7 +445,8 @@ def exercise(role, fixture, source_selection=None):
     args = SimpleNamespace(role=role, seconds=5, sbc=fixture if role != 'control' else None,
                            peer_file=None, packets=1, play=int(role == 'control'),
                            inquiry_periods=8, input=Path('mock-audio-input.bin'),
-                           digest=None, after_bond_seconds=0.002 if source_selection == 'explicit-endpoint' else 0)
+                           digest=None, after_bond_seconds=0.002 if source_selection == 'explicit-endpoint' else 0,
+                           direct_avdtp=source_selection == 'direct-avdtp')
     record = {'packets': 0, 'sbc_bytes': 0, 'frames': 0, 'play': 0, 'cleanup_errors': []}
     peer = fake.peer = audio.AudioPeer(args, record)
     if role == 'source':
@@ -412,7 +458,8 @@ def exercise(role, fixture, source_selection=None):
         fake.defer(fake.pair)
 
     try:
-        with patch.object(audio, 'publish_input', side_effect=publish):
+        with (patch.object(audio, 'publish_input', side_effect=publish),
+              patch.object(peer, 'open_hid_channel', side_effect=fake.open_direct_avdtp)):
             peer.run()
     except audio.FixtureError as error:
         if fake.error:
@@ -436,7 +483,10 @@ def exercise(role, fixture, source_selection=None):
     else:
         assert record['packets'] == 1 and record['frames'] == 4 and record['sbc_bytes'] == 332
     if role == 'source':
-        if source_selection == 'explicit-endpoint':
+        if source_selection == 'direct-avdtp':
+            assert record['source_selection'] == source_selection and fake.direct_commands == 5
+            assert not fake.connect_calls and not fake.explicit_configurations
+        elif source_selection == 'explicit-endpoint':
             assert record['source_selection'] == source_selection
             assert record['after_bond_delay_elapsed']
             assert record['compatible_sink_endpoints'] == fake.explicit_configurations == 1
@@ -535,6 +585,7 @@ def main():
         exercise(role, args.sbc)
     exercise('source', args.sbc, 'explicit-endpoint')
     exercise('source', args.sbc, 'foreign-endpoint')
+    exercise('source', args.sbc, 'direct-avdtp')
     exercise_hfp()
     exercise_unpublished_hfp()
     print('Classic audio peer roles, scoped A2DP endpoint selection and missing HFP advertisement checks passed.')
