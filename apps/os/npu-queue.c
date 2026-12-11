@@ -209,7 +209,12 @@ static int open_queue(void *unused,unsigned depth)
     struct npu_runtime *rt=os_npu_queue_runtime();
     /* Slot i holds graph i of the image catalogue: load them now (the first open), then make the image's own links. */
     if(rt&&edges_ready&&!edges_prepared){
-        for(unsigned i=0;i<rt->slots;++i){const int r=npu_runtime_load_resident(rt,i,i);if(r<0)return QFAIL(0x703);if(!r){os_npu_queue_end();return 0;}}
+        for(unsigned i=0;i<rt->slots;++i){
+            if(os_npu_stopping()){os_npu_queue_end();return 0;}
+            const int r=npu_runtime_load_resident(rt,i,i,os_npu_queue_load_wait);
+            if(r<0)return QFAIL(0x703);
+            if(!r){os_npu_queue_end();return 0;}
+        }
         if(!os_npu_queue_prepare_edges(rt))return QFAIL(0x704);
     }
     if(!rt||!edges_prepared||
