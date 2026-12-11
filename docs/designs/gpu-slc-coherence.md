@@ -98,3 +98,26 @@ allocator reads bit 1 as CPU mapping and uses bit 2 for GPU cache bypass
 (`pvr_bo.h:97–118`, `pvr_bo.c:273–286`, `winsys/pvr_winsys.h:99–116`).
 The SDK overlay uses `PVR_BO_ALLOC_FLAG_GPU_UNCACHED` to express the
 intended bypass on the resume buffer.
+
+## Recognition grid replay isolates writable activation leases
+
+The raw replay has two sealed model inputs, one CPU-written activation
+lease and one GPU-written output lease. The model inputs already use
+the SLC. The cache experiment allows the activation lease to use the
+SLC while retaining GPU read-only protection. The CPU still cleans the
+written range before every kick. The output leases retain SLC bypass
+and the driver invalidates their CPU lines after collection. The replay
+writes each activation at the same backing address for the next job
+and checks every sum and lane tag after its fence.
+
+On the 148 original grids, the unchanged original shader moves from
+2.581 to 3.287 GMAC/s when the activation lease uses the SLC. That is
+20.38% of the 16.128 GMAC/s integer phase ceiling. The tiled,
+predicated program moves from 2.915 to 2.950 GMAC/s, and neither of
+the other coefficient-staged variants gains more than 1.4%. This
+difference implicates repeated global activation reads in the original
+shader's time. Padding, address generation, unpacking and memory
+operations still take group slots outside the integer multiply. The
+board run checks the specific cache handoff for these programs, not the
+frequency of memory requests or the firmware's cache operations.
+[Recognition cache evidence](../evidence/gpu-slc-coherence.jsonl)
