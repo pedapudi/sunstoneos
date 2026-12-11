@@ -20,14 +20,11 @@
 /* Bound of one call, inside which the clock lease and the mutex are taken: a call's own register work takes well under
  * a millisecond (two 10 us waits per span). */
 #define IOMMU_CALL_US 50000u
-/* The first device address handed out; the page at 0 stays unmapped. */
-#define IOVA_BASE UINT64_C(0x10000000)
 
 struct umem *os_large_umem(void);
 static struct {
-    struct a733_iommu_owner owner;
+    struct os_iommu_space space;
     struct a733_clock_token clock;
-    uint64_t next_iova, limit;
     _Atomic(SemaphoreHandle_t) mutex;
     StaticSemaphore_t mutex_storage;
 } iommu;
@@ -107,10 +104,8 @@ static int enter(void)
     if(!mutex) {
         taskENTER_CRITICAL();
         mutex = atomic_load_explicit(&iommu.mutex, memory_order_acquire);
-        if(!mutex && (iommu.owner.initialized || a733_iommu_owner_init(&iommu.owner, &ops, NULL) == 1)) {
+        if(!mutex && (iommu.space.owner.initialized || a733_iommu_owner_init(&iommu.space.owner, &ops, NULL) == 1)) {
             mutex = xSemaphoreCreateMutexStatic(&iommu.mutex_storage);
-            iommu.next_iova = IOVA_BASE;
-            iommu.limit = A733_IOMMU_IOVA_LIMIT;
             atomic_store_explicit(&iommu.mutex, mutex, memory_order_release);
         }
         taskEXIT_CRITICAL();
@@ -119,42 +114,49 @@ static int enter(void)
 }
 static void leave(void) { (void)xSemaphoreGive(atomic_load_explicit(&iommu.mutex, memory_order_relaxed)); }
 
-int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova)
+int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova, struct os_iommu_iova *range,
+                  uint16_t masters, uint64_t guard)
 {
-    if(!iova || !bytes || (bytes & 4095) || align < 4096 || (align & (align - 1)) || !enter()) return -1;
-    const uint64_t at = (iommu.next_iova + align - 1) & ~(align - 1);
-    int r = -1;
-    if(at >= iommu.next_iova && at < iommu.limit && bytes <= iommu.limit - at) { *iova = at; iommu.next_iova = at + bytes; r = 1; }
+    if(!enter()) return -1;
+    const int r = os_iommu_space_reserve(&iommu.space, bytes, align, iova, range, masters, guard);
     leave();
     return r;
 }
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
     if(!enter()) return -1;
-    const uint16_t prior = iommu.owner.attached;
-    int r = a733_iommu_owner_attach(&iommu.owner, masters, s, count);
-    if(r < 0 && (iommu.owner.attached & masters & ~prior)) r = OS_IOMMU_ATTACH_RETAINED;
+    const uint16_t prior = iommu.space.owner.attached;
+    int r = os_iommu_space_attach(&iommu.space, masters, s, count);
+    if(r < 0 && (iommu.space.owner.attached & masters & ~prior)) r = OS_IOMMU_ATTACH_RETAINED;
     leave();
     return r;
 }
-int os_iommu_map(const struct a733_iommu_span *s, unsigned count)
+int os_iommu_map(const struct a733_iommu_span *s, unsigned count, uint16_t masters)
 {
     if(!enter()) return -1;
-    const int r = a733_iommu_owner_map(&iommu.owner, s, count);
+    const int r = os_iommu_space_map(&iommu.space, masters, s, count);
     leave();
     return r;
 }
-int os_iommu_unmap(const struct a733_iommu_span *s, unsigned count)
+int os_iommu_unmap(struct os_iommu_iova *range)
 {
     if(!enter()) return -1;
-    const int r = a733_iommu_owner_unmap(&iommu.owner, s, count);
+    const int r = os_iommu_space_unmap(&iommu.space, range);
+    leave();
+    return r;
+}
+int os_iommu_release(struct os_iommu_iova *range)
+{
+    if(range && !range->masters) return 1;
+    if(!enter()) return -1;
+    const int r = os_iommu_space_release(&iommu.space, range);
     leave();
     return r;
 }
 int os_iommu_detach(uint16_t masters)
 {
     if(!enter()) return -1;
-    const int r = a733_iommu_owner_detach(&iommu.owner, masters);
+    const int r = os_iommu_space_detach(&iommu.space, masters);
     leave();
     return r;
 }
@@ -162,9 +164,9 @@ int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out)
 {
     if(out) *out = (struct a733_iommu_owner_fault){0};
     if(!enter()) return -1;
-    const int r = a733_iommu_owner_scan(&iommu.owner, master);
-    if(out && master < A733_IOMMU_OWNER_MASTERS && (iommu.owner.attached >> master & 1))
-        *out = iommu.owner.faults[master];
+    const int r = a733_iommu_owner_scan(&iommu.space.owner, master);
+    if(out && master < A733_IOMMU_OWNER_MASTERS && (iommu.space.owner.attached >> master & 1))
+        *out = iommu.space.owner.faults[master];
     leave();
     return r;
 }
@@ -172,9 +174,9 @@ int os_iommu_prefetch(uint32_t words[2])
 {
     if(!words || !enter()) return -1;
     /* Only while active: the owner holds the clock lease, so the banks are clocked. */
-    const int r = iommu.owner.state == A733_IOMMU_OWNER_ACTIVE && reg_read(NULL, 0x2c, &words[0]) == 1 &&
+    const int r = iommu.space.owner.state == A733_IOMMU_OWNER_ACTIVE && reg_read(NULL, 0x2c, &words[0]) == 1 &&
         reg_read(NULL, A733_IOMMU_BANK_BYTES + 0x2c, &words[1]) == 1 ? 1 : -1;
     leave();
     return r;
 }
-const struct a733_iommu_owner *os_iommu_owner(void) { return &iommu.owner; }
+const struct a733_iommu_owner *os_iommu_owner(void) { return &iommu.space.owner; }

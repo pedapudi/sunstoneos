@@ -76,7 +76,7 @@ enum {
 };
 /* One decoder buffer: an allocation of a guard page, the mapped pages and a guard page, and its device addresses,
  * likewise reserved with an unmapped page on each side. */
-struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped;};
+struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped;struct os_iommu_iova range;};
 static const uint32_t capacity[3]={VD_MAX_INPUT,VD_MAX_LUMA,VD_MAX_LUMA/2u};
 const struct large_slot *os_large_slot(unsigned index);
 static TaskHandle_t owner;
@@ -418,12 +418,16 @@ static uint32_t cache_bytes(uint32_t bytes){return (bytes+63u)&~63u;}
  * mapped as capacity grows, and the apertures are reused for every frame. */
 static int reserve_buffers(void)
 {
-    if(vd.buffer[0].iova)return 1;
-    uint64_t iova;
-    if(os_iommu_iova((uint64_t)capacity[0]+capacity[1]+capacity[2]+6u*VD_GUARD,4096,&iova)!=1)return 0;
+    if(vd.buffer[0].range.masters)return 1;
     for(unsigned i=0;i<3;++i){
-        vd.buffer[i].iova=iova+VD_GUARD;
-        iova+=(uint64_t)capacity[i]+2u*VD_GUARD;
+        struct vd_buffer *b=&vd.buffer[i];
+        if(os_iommu_iova(capacity[i],4096,&b->iova,&b->range,A733_VIDEO_DEC_MASTERS,VD_GUARD)==1)continue;
+        int released=1;
+        for(unsigned j=0;j<i;++j){
+            if(os_iommu_release(&vd.buffer[j].range)==1)vd.buffer[j].iova=0;
+            else released=0;
+        }
+        return released?0:-1;
     }
     return 1;
 }
@@ -446,12 +450,9 @@ static int grow_buffer(unsigned i,uint32_t used)
     uint8_t *a=os_owner_memory_below((uint64_t)mapped+2u*VD_GUARD,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
     if(!a)return 0;
     uint8_t *old=b->cpu;
-    if(vd.attached){
-        const struct a733_iommu_span old_span=buffer_span(b,i);
-        if(os_iommu_unmap(&old_span,1)!=1){
-            (void)os_owner_private_memory_release(a);
-            return -1;
-        }
+    if(vd.attached&&os_iommu_unmap(&b->range)!=1){
+        (void)os_owner_private_memory_release(a);
+        return -1;
     }
     RECORD(memset(a,VD_POISON,VD_GUARD);memset(a+VD_GUARD+mapped,VD_POISON,VD_GUARD);)
     b->cpu=a+VD_GUARD;
@@ -459,7 +460,7 @@ static int grow_buffer(unsigned i,uint32_t used)
     if(old&&!os_owner_private_memory_release(old-VD_GUARD))return -1;
     if(vd.attached){
         const struct a733_iommu_span span=buffer_span(b,i);
-        if(os_iommu_map(&span,1)!=1)return -1;
+        if(os_iommu_map(&span,1,A733_VIDEO_DEC_MASTERS)!=1)return -1;
     }
     return 1;
 }
@@ -573,7 +574,8 @@ static int do_decode(void)
         grown=grow_buffer(i,used[i]);
         if(grown!=1)return grown<0?decode_fault(VD_STEP_DECODE_MEMORY,i):refuse(VD_STEP_DECODE_MEMORY,i);
     }
-    if(!reserve_buffers())return refuse(VD_STEP_DECODE_MEMORY,3);
+    const int reserved=reserve_buffers();
+    if(reserved!=1)return reserved<0?decode_fault(VD_STEP_DECODE_MEMORY,3):refuse(VD_STEP_DECODE_MEMORY,3);
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)b[0].cpu,input_bytes))
         return decode_fault(VD_STEP_DECODE_MEMORY,0);
     uint32_t maintained[3]={input_bytes,cache_bytes(used[1]),cache_bytes(used[2])};
@@ -680,7 +682,7 @@ static int do_close(void)
         }
         if(faulted)pause_us(VD_BUSY_US);
     }
-    if(vd.attached){
+    if(vd.attached||vd.buffer[0].range.masters||vd.buffer[1].range.masters||vd.buffer[2].range.masters){
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();RECORD(if(faulted)vd.info.failed=at_fault;)
             return fail(VD_STEP_CLOSE_DETACH,1);}
         vd.attached=0;
