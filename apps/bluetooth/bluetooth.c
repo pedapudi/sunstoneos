@@ -190,7 +190,7 @@ static int prepare(struct bluetooth_application *a,const struct bluetooth_profil
     a->started=start;a->deadline=end-10000;a->hci_deadline=start+hci_offset(p);
     a->bootstrap_deadline=start+(a->resident?BLUETOOTH_RESIDENT_BOOTSTRAP_US:bootstrap_offset(p));
     atomic_init(&a->failed,1);atomic_init(&a->result_lock,0);atomic_init(&a->result,0);
-    atomic_init(&a->stop_release,0);atomic_init(&a->stop_peer,0);
+    atomic_init(&a->stop_release,0);atomic_init(&a->stop_peer,0);atomic_init(&a->owner_pending,0);
     a->uart_config=p->uart;a->uart_config.handoff=shared->boot.identity;a->uart_config.startup_deadline_us=start+2000000;
     for(unsigned i=0;i<BT_HCI_BOOT_RX_RECORDS;++i)
         a->boot_records[i].storage=(struct bt_h4_storage){a->boot_packets[i],BT_H4_EVENT_BYTES};

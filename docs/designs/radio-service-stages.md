@@ -306,9 +306,9 @@ profile without them, and a profile that sets DHCP at any other stage. The seque
 
 1. Authorization ends association as in stage 5: the transport trace is captured and the PMK copy is erased. The address
    stage's bound starts.
-2. The owner starts the station network, the pinned FreeRTOS+TCP stack over the AIC8800 data path, once the transport
-   is idle and the IP task's random-number ring (below) holds four words. The stack's DHCP client sends its first
-   discover 250 ms later.
+2. The owner starts the station network over the AIC8800 data path. The current network task uses lwIP for DHCP,
+   DNS and IP, and SunstoneOS TCP for connections. The FreeRTOS+TCP setup below describes the original address-stage
+   implementation. [The network task](../network-task.md)
 3. The owner's notification wakes the radio client task, which submits one `SUNSTONE_NET_RESOLVE` for `example.com`.
    The network service holds the request until a lease is published, then sends one A query to the first DNS server the
    lease names and waits for the response. The client zeroes any returned address before it stores the reply.
@@ -674,7 +674,7 @@ adapter now polls the dispatcher until the transport's request and its own frame
 
 ## The serve stage keeps the network up for the OS services' sockets
 
-Status: **implemented; not yet run on the board.**
+The board has run the serve stage with the SSH shell and SFTP. [SSH evidence](../evidence/ssh.jsonl)
 
 `--radio-stage-limit 8` (`BOARD_RADIO_STAGE_SERVE`) runs the address stage with the same profile and bounds. Once its
 resolve has replied, the network stays up for the OS services' calls (`struct sunstone_net_call` in
