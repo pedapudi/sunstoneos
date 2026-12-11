@@ -676,7 +676,12 @@ static __attribute__((noinline)) int consumer(struct bluetooth_application *a)
  * the counters and the request word after every wake-up. */
 static __attribute__((noinline)) void wake(void){if(voice.segment_consumer)xTaskNotifyGive((TaskHandle_t)voice.segment_consumer);}
 static void owner_wake(struct bluetooth_application *a)
-{if(a->uart.config.deferred_irq&&a->owner)xTaskNotifyGive(a->owner);}
+{
+    if(a->uart.config.deferred_irq&&a->owner){
+        atomic_store_explicit(&a->owner_pending,1,memory_order_release);
+        xTaskNotifyGive(a->owner);
+    }
+}
 int bluetooth_headset_segment_bind(struct bluetooth_application *a,void *consumer)
 {
     if(!bluetooth_headset_repeated(a)||!consumer||voice.segment_consumer||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;

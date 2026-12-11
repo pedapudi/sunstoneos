@@ -153,7 +153,7 @@ static int prepare(struct bluetooth_application *a,const struct bluetooth_profil
     a->started=start;a->deadline=end-10000;a->hci_deadline=start+hci_offset(p);
     a->bootstrap_deadline=start+(a->resident?BLUETOOTH_RESIDENT_BOOTSTRAP_US:bootstrap_offset(p));
     atomic_init(&a->failed,1);atomic_init(&a->result_lock,0);atomic_init(&a->result,0);
-    atomic_init(&a->stop_release,0);atomic_init(&a->stop_peer,0);
+    atomic_init(&a->stop_release,0);atomic_init(&a->stop_peer,0);atomic_init(&a->owner_pending,0);
     a->uart_config=p->uart;a->uart_config.handoff=shared->boot.identity;a->uart_config.startup_deadline_us=start+2000000;
     for(unsigned i=0;i<4;++i)a->slots[i]=(struct bt_h4_storage){a->packets[i],sizeof(a->packets[i])};
     return a733_uart_platform_native_init(&a->uart_native,&shared->locks,owner,1,uart_admit,a)&&

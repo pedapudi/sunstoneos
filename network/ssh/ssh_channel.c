@@ -68,13 +68,23 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
     size_t used = 0, out = 0;
     bool lf = false, cr = ch->previous_cr;
     if (ch->pending_lf) p[header + out++] = '\n';
-    while (used < n && out < limit) {
-        if (ch->pty && !cr && data[used] == '\n') {
-            p[header + out++] = '\r';
-            if (out == limit) { ++used; lf = true; break; }
+    if (!ch->pty) {
+        const size_t room = limit - out;
+        used = n < room ? n : room;
+        if (used) {
+            memcpy(p + header + out, data, used);
+            cr = data[used - 1] == '\r';
+            out += used;
         }
-        cr = data[used] == '\r';
-        p[header + out++] = data[used++];
+    } else {
+        while (used < n && out < limit) {
+            if (!cr && data[used] == '\n') {
+                p[header + out++] = '\r';
+                if (out == limit) { ++used; lf = true; break; }
+            }
+            cr = data[used] == '\r';
+            p[header + out++] = data[used++];
+        }
     }
     p[0] = err ? SSH_MSG_CHANNEL_EXTENDED_DATA : SSH_MSG_CHANNEL_DATA;
     ssh_put_be32(p + 1, ch->peer_id);
