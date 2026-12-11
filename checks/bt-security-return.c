@@ -80,6 +80,13 @@ static void confirmation(struct fixture *f,struct bt_acl *a,struct bt_security *
     complete[1]=0x2c;
     event(f,HCI_EV_CMD_COMPLETE,complete,sizeof(complete));astep(a);
     assert(!s->pending && !s->count && !s->connections[0].authenticated);
+    const struct ss_classic_pairing_trace trace={
+        .steps=SS_CLASSIC_PAIR_AUTH_REQUEST|SS_CLASSIC_PAIR_KEY_REQUEST|
+            SS_CLASSIC_PAIR_KEY_NEGATIVE|SS_CLASSIC_PAIR_LOCAL_IO|SS_CLASSIC_PAIR_REMOTE_IO|
+            SS_CLASSIC_PAIR_CONFIRM_REQUEST|SS_CLASSIC_PAIR_CONFIRM_REPLY,
+        .local_io=3,.local_auth=2,.remote_io=3,.remote_auth=4,
+    };
+    assert(!memcmp(&s->trace,&trace,sizeof(trace)));
 }
 static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,int use_saved,int sc)
 {
@@ -133,6 +140,13 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
     assert(bt_security_bond(s,gen,&result,&restored)==1 && restored==(unsigned)use_saved);
     assert(!memcmp(&result,&bond,sizeof(result)));
+    const unsigned terminal=SS_CLASSIC_PAIR_AUTH_COMPLETE|SS_CLASSIC_PAIR_ENCRYPTION|SS_CLASSIC_PAIR_KEY_SIZE;
+    assert((s->trace.steps&terminal)==terminal && !s->trace.auth_status && s->trace.encryption==encrypted[3]);
+    if(use_saved)
+        assert((s->trace.steps&SS_CLASSIC_PAIR_KEY_REPLY) && !(s->trace.steps&SS_CLASSIC_PAIR_NEW_KEY));
+    else
+        assert((s->trace.steps&SS_CLASSIC_PAIR_NEW_KEY) && s->trace.key_type==
+            (sc ? BT_LK_UNAUTH_COMBINATION_P256 : BT_LK_UNAUTH_COMBINATION_P192));
     assert(bt_security_bond(s,gen+1,&result,&restored)==0);
 }
 static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,unsigned mode)
@@ -158,6 +172,10 @@ static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *
     }
     astep(a);
     assert(bt_security_refusal(s,gen)==0x05 && !s->fatal);
+    if(mode==1)
+        assert((s->trace.steps&SS_CLASSIC_PAIR_AUTH_COMPLETE) && s->trace.auth_status==0x05);
+    else
+        assert((s->trace.steps&SS_CLASSIC_PAIR_SSP_COMPLETE) && s->trace.ssp_status==0x05);
     struct ss_classic_bond bond={0};
     unsigned restored=9;
     assert(!bt_security_bond(s,gen,&bond,&restored) && restored==9);

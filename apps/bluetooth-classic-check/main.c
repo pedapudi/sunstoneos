@@ -21,8 +21,9 @@ struct fixture_result {
     uint32_t descriptor, keyboard, gamepad, serial_in, serial_out, disconnected;
     uint32_t failure_event, failure_detail;
     uint64_t elapsed_us, connected_us, data_us;
+    struct ss_classic_pairing_trace pairing;
 };
-_Static_assert(sizeof(struct fixture_result) == 80, "host result layout");
+_Static_assert(sizeof(struct fixture_result) == 96, "host result layout");
 
 static uint64_t now(void)
 {
@@ -112,6 +113,10 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                 break;
             case SS_CLASSIC_DISCONNECTED:
                 ++result.disconnected;
+                if (event->length == sizeof(result.pairing))
+                    memcpy(&result.pairing, event->data, sizeof(result.pairing));
+                else if (event->length)
+                    result.status = 16;
                 break;
             default:
                 result.status = 12;

@@ -30,7 +30,10 @@ bond event with the link key for the application to save through
 If the controller reports a pairing or authentication failure, the owner
 closes the ACL connection and publishes `SS_CLASSIC_DISCONNECTED` with the
 HCI status. A page failure has the same event status and no ACL handle to
-close.
+close. After an ACL attempt the event carries the observed pairing stages,
+the local and remote I/O and authentication requirements, and the controller's
+pairing and authentication statuses. The payload uses
+`ss_classic_pairing_trace` and contains no address, passkey or key material.
 
 The radio task advances HCI, ACL and L2CAP once before it advances the
 selected profile. Authentication and encrypted transport precede the

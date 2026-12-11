@@ -19,8 +19,37 @@ enum ss_classic_event_type {
     SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND,
 };
 
+enum ss_classic_pairing_step {
+    SS_CLASSIC_PAIR_AUTH_REQUEST = 1u << 0,
+    SS_CLASSIC_PAIR_KEY_REQUEST = 1u << 1,
+    SS_CLASSIC_PAIR_KEY_REPLY = 1u << 2,
+    SS_CLASSIC_PAIR_KEY_NEGATIVE = 1u << 3,
+    SS_CLASSIC_PAIR_LOCAL_IO = 1u << 4,
+    SS_CLASSIC_PAIR_REMOTE_IO = 1u << 5,
+    SS_CLASSIC_PAIR_CONFIRM_REQUEST = 1u << 6,
+    SS_CLASSIC_PAIR_CONFIRM_REPLY = 1u << 7,
+    SS_CLASSIC_PAIR_CONFIRM_NEGATIVE = 1u << 8,
+    SS_CLASSIC_PAIR_SSP_COMPLETE = 1u << 9,
+    SS_CLASSIC_PAIR_AUTH_COMPLETE = 1u << 10,
+    SS_CLASSIC_PAIR_NEW_KEY = 1u << 11,
+    SS_CLASSIC_PAIR_ENCRYPTION = 1u << 12,
+    SS_CLASSIC_PAIR_KEY_SIZE = 1u << 13,
+    SS_CLASSIC_PAIR_PIN_REQUEST = 1u << 14,
+    SS_CLASSIC_PAIR_IO_NEGATIVE = 1u << 15,
+};
+
+/* HCI protocol values from this attempt. A field is present only when its
+ * step bit is set. Reply bits mean the controller acknowledged the command.
+ * This record carries no address, passkey or key material. */
+struct ss_classic_pairing_trace {
+    uint16_t steps;
+    uint8_t local_io, local_oob, local_auth, remote_io, remote_oob, remote_auth;
+    uint8_t ssp_status, auth_status, key_type, encryption;
+};
+
 /* For SS_CLASSIC_DISCONNECTED, status holds the HCI error when a controller
- * reports page, pairing or authentication failure. */
+ * reports page, pairing or authentication failure. After an ACL attempt its
+ * payload is an ss_classic_pairing_trace. Inquiry failure has no payload. */
 struct ss_classic_event {
     enum ss_classic_event_type type;
     uint32_t status, restored;

@@ -590,7 +590,8 @@ static int advance(void)
     case DISCONNECTING:
         if (closing_by && now >= closing_by) return -1;
         if (link() && link()->state != BT_ACL_CLOSED) return 0;
-        if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0, NULL, 0) != 1) return 0;
+        if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0,
+                    &classic.security.trace, sizeof(classic.security.trace)) != 1) return 0;
         classic.state = TERMINAL;
         break;
     case TERMINAL:

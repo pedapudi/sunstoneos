@@ -70,10 +70,14 @@ class PairingAgent(dbus.service.Object):
 
     @dbus.service.method(AGENT, in_signature='o', sender_keyword='sender')
     def RequestAuthorization(self, device, sender):
+        if sender == self.peer.bluez:
+            self.peer.witness('authorization-request')
         self.peer.claim(device, sender, pairing=True)
 
-    @dbus.service.method(AGENT, in_signature='ou')
-    def RequestConfirmation(self, device, passkey):
+    @dbus.service.method(AGENT, in_signature='ou', sender_keyword='sender')
+    def RequestConfirmation(self, device, passkey, sender):
+        if sender == self.peer.bluez:
+            self.peer.witness('numeric-comparison-refused')
         raise Rejected()
 
     @dbus.service.method(AGENT)
@@ -148,17 +152,30 @@ class ClassicPeer(Peer):
         for name in invalidated:
             properties.pop(name, None)
 
+    def witness(self, event):
+        counts = self.record.setdefault('pairing_callbacks', {})
+        counts[event] = counts.get(event, 0) + 1
+
     def claim(self, device, sender, pairing):
-        if sender != self.bluez or self.device not in (None, device) or device in self.prior_bonds:
+        if sender != self.bluez:
+            raise Rejected()
+        if self.device not in (None, device) or device in self.prior_bonds:
+            self.witness('ineligible-peer')
             raise Rejected()
         if self.device is None:
             # BlueZ's agent method is already a D-Bus callback. A nested
             # GetAll on that connection cannot dispatch its own reply.
             props = self.devices.get(device, {})
-            if not props.get('Connected') or props.get('Trusted') or 'Bonded' not in props:
+            if not props.get('Connected'):
+                self.witness('connection-property-not-ready')
+                raise Rejected()
+            if props.get('Trusted') or 'Bonded' not in props:
+                self.witness('bond-property-ineligible')
                 raise Rejected()
             if pairing == bool(props['Bonded']):
+                self.witness('unexpected-bond-state')
                 raise Rejected()
+            self.witness('peer-admitted')
             self.device = self.created_bond = device
             self.loop.quit()
 
@@ -293,7 +310,7 @@ def main():
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
     record = {'stage': 'prepare', 'channels': 0, 'reports': 0, 'serial_bytes': 0,
-              'bonded': False, 'errors': [], 'cleanup_errors': []}
+              'bonded': False, 'pairing_callbacks': {}, 'errors': [], 'cleanup_errors': []}
     peer = ClassicPeer(args, record)
     for number in (signal.SIGINT, signal.SIGTERM):
         GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, number, peer.stop)

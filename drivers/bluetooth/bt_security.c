@@ -121,6 +121,40 @@ static int queue(struct bt_security *s,unsigned op,const uint8_t *p,unsigned n)
     void *out=net_buf_add(b,n);if(!out&&n)return -1;if(n)memcpy(out,p,n);
     return bt_hci_cmd_send_sync((uint16_t)op,b,NULL)==0?1:fault(s);
 }
+static void trace_reply(struct ss_classic_pairing_trace *t, const struct bt_security_command *q)
+{
+    switch(q->opcode) {
+    case BT_HCI_OP_AUTH_REQUESTED: t->steps |= SS_CLASSIC_PAIR_AUTH_REQUEST; break;
+    case BT_HCI_OP_LINK_KEY_REPLY: t->steps |= SS_CLASSIC_PAIR_KEY_REPLY; break;
+    case BT_HCI_OP_LINK_KEY_NEG_REPLY: t->steps |= SS_CLASSIC_PAIR_KEY_NEGATIVE; break;
+    case BT_HCI_OP_IO_CAPABILITY_REPLY:
+        t->steps |= SS_CLASSIC_PAIR_LOCAL_IO;
+        t->local_io=q->bytes[6]; t->local_oob=q->bytes[7]; t->local_auth=q->bytes[8];
+        break;
+    case BT_HCI_OP_IO_CAPABILITY_NEG_REPLY: t->steps |= SS_CLASSIC_PAIR_IO_NEGATIVE; break;
+    case BT_HCI_OP_USER_CONFIRM_REPLY: t->steps |= SS_CLASSIC_PAIR_CONFIRM_REPLY; break;
+    case BT_HCI_OP_USER_CONFIRM_NEG_REPLY: t->steps |= SS_CLASSIC_PAIR_CONFIRM_NEGATIVE; break;
+    case 0x1408: t->steps |= SS_CLASSIC_PAIR_KEY_SIZE; break;
+    }
+}
+
+static void trace_event(struct ss_classic_pairing_trace *t, const uint8_t *p)
+{
+    switch(p[0]) {
+    case 0x06: t->steps |= SS_CLASSIC_PAIR_AUTH_COMPLETE; t->auth_status=p[2]; break;
+    case 0x08: t->steps |= SS_CLASSIC_PAIR_ENCRYPTION; t->encryption=p[5]; break;
+    case 0x16: t->steps |= SS_CLASSIC_PAIR_PIN_REQUEST; break;
+    case 0x17: t->steps |= SS_CLASSIC_PAIR_KEY_REQUEST; break;
+    case 0x18: t->steps |= SS_CLASSIC_PAIR_NEW_KEY; t->key_type=p[24]; break;
+    case 0x32:
+        t->steps |= SS_CLASSIC_PAIR_REMOTE_IO;
+        t->remote_io=p[8]; t->remote_oob=p[9]; t->remote_auth=p[10];
+        break;
+    case 0x33: t->steps |= SS_CLASSIC_PAIR_CONFIRM_REQUEST; break;
+    case 0x36: t->steps |= SS_CLASSIC_PAIR_SSP_COMPLETE; t->ssp_status=p[2]; break;
+    }
+}
+
 /* Core 5.4 Vol 4 Part E 7.1.15 leaves detachment after authentication
  * failure to the host. Pairing and authentication may both report failure
  * for the same attempt, including while the host's Disconnect is pending. */
@@ -133,6 +167,7 @@ static int record_refusal(struct bt_security *s,const struct bt_h4_record *r)
         if(!c->attached || l->generation!=c->acl_generation || !l->handle_valid ||
            (!c->refusal && l->state!=BT_ACL_CONNECTED) || c->authenticated)continue;
         if(p[0]==0x06 ? l->handle!=le16(p+3) : memcmp(c->br.dst.val,p+3,6)!=0)continue;
+        trace_event(&s->trace,p);
         if(!c->refusal)c->refusal=p[2];
         return release(s,r);
     }
@@ -163,6 +198,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
             if(expected==10&&memcmp(p+6,q->bytes,6))return fault(s);
         }
         if(release(s,r)!=1||bt_hci_security_acknowledge(s->acl->hci,s,s->tag)!=1)return fault(s);
+        trace_reply(&s->trace,q);
         s->pending=0;s->first=(s->first+1)%BT_SECURITY_COMMANDS;--s->count;
         if(!s->configured)++s->configuration_stage;
         return 1;
@@ -189,6 +225,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
         if(s->stopping){bt_conn_unref(c);return release(s,r);}
         if(!c->authenticated||!c->encrypt||c->encrypt>2||!c->br.link_key||
             (!!(c->br.link_key->flags&BT_LINK_KEY_SC)!=(c->encrypt==2))){bt_conn_unref(c);return fault(s);}
+        trace_event(&s->trace,p);
         uint8_t handle[2]={(uint8_t)c->handle,(uint8_t)(c->handle>>8)};
         int result=queue(s,0x1408,handle,2);bt_conn_unref(c);if(result!=1)return -1;return release(s,r);
     }
@@ -220,6 +257,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
     if(e==0x06){if(p[2]||c->authenticated){bt_conn_unref(c);return fault(s);}c->authenticated=1;}
     if(e==0x18&&p[24]!=0&&p[24]!=4&&p[24]!=5&&p[24]!=7&&p[24]!=8){bt_conn_unref(c);return fault(s);}
     if(s->stopping && e==0x06){bt_conn_unref(c);return release(s,r);}
+    trace_event(&s->trace,p);
     const unsigned before=s->count;
     struct net_buf input={.data=(uint8_t *)(uintptr_t)(p+2),.len=n};consume(&input);
     if(e==0x18 && c->br.link_key)c->key_generated=1;
@@ -299,6 +337,7 @@ int bt_security_attach(struct bt_security *s,uint64_t generation)
         .required_sec_level=s->policy.minimum_level,.sec_level=BT_SECURITY_L1};
     memcpy(c->br.dst.val,l->peer.address,6);
     atomic_set_bit(c->flags,BT_CONN_BR_BONDABLE);
+    s->trace=(struct ss_classic_pairing_trace){0};
     return 1;
 }
 int bt_security_start(struct bt_security *s,uint64_t generation)

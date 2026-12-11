@@ -2,14 +2,26 @@
 
 import struct
 
-RESULT = struct.Struct('<14I3Q')
+RESULT = struct.Struct('<14I3QH10B4x')
 FIELDS = ('status', 'profile', 'connected', 'encrypted', 'restored', 'bonded',
           'descriptor', 'keyboard', 'gamepad', 'serial_in', 'serial_out', 'disconnected',
-          'failure_event', 'failure_detail', 'elapsed_us', 'connected_us', 'data_us')
+          'failure_event', 'failure_detail', 'elapsed_us', 'connected_us', 'data_us',
+          'pairing_steps', 'local_io', 'local_oob', 'local_auth',
+          'remote_io', 'remote_oob', 'remote_auth', 'ssp_status', 'auth_status',
+          'key_type', 'encryption')
+
+PAIRING_STEPS = ('auth_requested', 'link_key_requested', 'link_key_supplied', 'link_key_missing',
+                 'local_io_replied', 'remote_io_received', 'confirmation_requested',
+                 'confirmation_accepted', 'confirmation_rejected', 'ssp_complete',
+                 'auth_complete', 'link_key_received', 'encrypted', 'key_size_verified',
+                 'pin_requested', 'local_io_rejected')
 
 
 def decode(payload):
-    return dict(zip(FIELDS, RESULT.unpack(payload)))
+    record = dict(zip(FIELDS, RESULT.unpack(payload)))
+    record['pairing_events'] = [name for bit, name in enumerate(PAIRING_STEPS)
+                                if record['pairing_steps'] & (1 << bit)]
+    return record
 
 
 def failures(result):

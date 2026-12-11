@@ -3,7 +3,7 @@
 #define SUNSTONE_BT_SECURITY_H
 #include "bt_acl.h"
 #include "bt_security_port.h"
-#include "sunstone_bonds.h"
+#include "sunstone_classic.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -21,6 +21,7 @@ struct bt_security {
     TaskHandle_t owner;
     atomic_uint *recovery;
     struct bt_security_policy policy;
+    struct ss_classic_pairing_trace trace;
     struct bt_conn *connections;
     struct bt_keys_link_key *keys;
     unsigned key_count;
