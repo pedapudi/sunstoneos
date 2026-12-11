@@ -11,6 +11,9 @@ BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
 SCAN = struct.Struct('<4I')
 LINK = struct.Struct('<22I4H7Q')
 PERIPHERAL = struct.Struct('<16I3Q')
+MEASUREMENT = struct.Struct('<2I6Q20Q')
+LATENCY = struct.Struct('<6Q')
+MEASUREMENT_PATHS = ('fifo', 'hci-event', 'hci-acl', 'owner-event', 'owner-acl')
 CONTROLLER_BYTES = RADIO.size + BLUETOOTH.size
 INPUT_BYTES = 96
 STATES = ('starting', 'ready', 'failed')
@@ -103,21 +106,53 @@ def peripheral(values):
             'us': {'advertise': advertise_us, 'connect': connect_us, 'exchange': exchange_us}}
 
 
+def receive_latency(values):
+    count, total, maximum, first, last, payload_bytes = values
+    if maximum > total or first > last or (not count and any(values)):
+        raise ValueError('Invalid Bluetooth receive samples.')
+    return {'events': count, 'sum_ticks': total, 'max_ticks': maximum, 'first_ticks': first,
+            'last_ticks': last, 'payload_bytes': payload_bytes}
+
+
+def measurement(payload, offset):
+    core, baud, interrupts, rx, tx, events, acl, acl_bytes, *paths = MEASUREMENT.unpack_from(payload, offset)
+    if core != 0:
+        raise ValueError('Bluetooth measurement did not run on core 0.')
+    samples = {}
+    for i, name in enumerate(MEASUREMENT_PATHS):
+        count, interrupted, ticks, maximum = paths[4*i:4*i+4]
+        if interrupted > count or maximum > ticks:
+            raise ValueError('Invalid Bluetooth processing samples.')
+        samples[name] = {'samples': count, 'interrupted': interrupted, 'sum_cpu_ticks': ticks,
+                         'max_cpu_ticks': maximum}
+    latency_offset = offset + MEASUREMENT.size
+    return {'core': core, 'baud': baud, 'counter_hz': 24_000_000,
+            'uart_interrupts': interrupts, 'rx_bytes': rx, 'tx_bytes': tx,
+            'hci_events': events, 'acl_packets': acl, 'acl_payload_bytes': acl_bytes,
+            'processing': samples,
+            'scan_report_latency': receive_latency(LATENCY.unpack_from(payload, latency_offset)),
+            'notification_latency': receive_latency(LATENCY.unpack_from(payload, latency_offset + LATENCY.size))}
+
+
 def decode(payload):
     """Decode the result based on the native mode's structure size."""
     if len(payload) == CONTROLLER_BYTES + PERIPHERAL.size:
         return {**controller(payload), 'peripheral': peripheral(PERIPHERAL.unpack_from(payload, CONTROLLER_BYTES))}
     size = CONTROLLER_BYTES + SCAN.size + LINK.size
-    if len(payload) != size:
+    measured_size = size + MEASUREMENT.size + 2 * LATENCY.size
+    if len(payload) not in (size, measured_size):
         raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {size} or '
                          f'{CONTROLLER_BYTES + PERIPHERAL.size}.')
     reports, found, address_type, done_status = SCAN.unpack_from(payload, CONTROLLER_BYTES)
     if found > 1 or address_type > 1:
         raise ValueError('bluetooth-check scan summary has an invalid field.')
-    return {**controller(payload),
-            'scan': {'reports': reports, 'found': bool(found), 'address_type': ADDRESS_TYPES[address_type] if found
-                     else None, 'done': status(done_status)},
-            'link': link(LINK.unpack_from(payload, CONTROLLER_BYTES + SCAN.size))}
+    result = {**controller(payload),
+              'scan': {'reports': reports, 'found': bool(found), 'address_type': ADDRESS_TYPES[address_type] if found
+                       else None, 'done': status(done_status)},
+              'link': link(LINK.unpack_from(payload, CONTROLLER_BYTES + SCAN.size))}
+    if len(payload) == measured_size:
+        result['measurement'] = measurement(payload, size)
+    return result
 
 
 def expected(values):

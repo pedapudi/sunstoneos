@@ -15,6 +15,9 @@ struct bt_h4_record {
     uint64_t serial, tag;
     unsigned type, header;
     enum bt_h4_owner owner;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint64_t received_ticks;
+#endif
 };
 struct bt_h4_binding {
     struct a733_uart *uart;

@@ -3,6 +3,7 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_hci.h"
+#include "bt_measure.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define HCI_OP_RESET 0x0c03u
@@ -350,7 +351,12 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
     if(h->command==BT_HCI_SENDING && h->transport.tx_offset==h->transport.tx_length)
         h->command=BT_HCI_WAITING;
     const struct bt_h4_record *r=bt_h4_next(&h->transport,BT_H4_COMPLETE);
-    if(r && dispatch(h,r)!=1) return -1;
+    if(r){
+        BT_MEASURE_BEGIN(measure);
+        const int result=dispatch(h,r);
+        bt_measure_record(measure,r->type,r->length,0);
+        if(result!=1)return -1;
+    }
     if(!h->scan_requested && h->state==BT_HCI_INITIALIZING && h->command==BT_HCI_IDLE && h->credits &&
        !h->transport.staged && h->transport.assembling==h->transport.count &&
        !bt_h4_next(&h->transport,BT_H4_COMPLETE)) {

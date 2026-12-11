@@ -92,6 +92,11 @@ struct ss_ble_event {
     uint16_t offset;
     uint32_t token;
     uint32_t passkey;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    /* Physical counter after framing the final HCI packet which caused this
+     * scan report or ATT receive event. Zero for other events. */
+    uint64_t received_ticks;
+#endif
 };
 
 #define SS_BLE_ADV_DATA_MAX 31u
@@ -217,6 +222,30 @@ int ss_ble_gatt(unsigned link, const struct ss_ble_gatt_op *op);
  * that queuing wakes (before that, the application's main task). */
 int ss_ble_event(struct ss_ble_event *event);
 
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+enum ss_bluetooth_measure_path {
+    SS_BT_MEASURE_FIFO,
+    SS_BT_MEASURE_HCI_EVENT,
+    SS_BT_MEASURE_HCI_ACL,
+    SS_BT_MEASURE_OWNER_EVENT,
+    SS_BT_MEASURE_OWNER_ACL,
+    SS_BT_MEASURE_PATHS
+};
+struct ss_bluetooth_measure_span {
+    uint64_t count, interrupted;      /* all samples and those excluded from time totals */
+    uint64_t cpu_ticks, max_ticks;    /* 24 MHz architectural counter ticks */
+};
+struct ss_bluetooth_measurement {
+    uint32_t core, baud;
+    uint64_t uart_interrupts, rx_bytes, tx_bytes;
+    uint64_t hci_events, acl_packets, acl_payload_bytes;
+    struct ss_bluetooth_measure_span path[SS_BT_MEASURE_PATHS];
+};
+/* Try to copy one consistent radio owner snapshot. Returns 1 on success or
+ * 0 when unavailable or an update overlaps the copy. */
+int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result);
+#endif
+
 /* --- declaration ------------------------------------------------------------------------------------------------- */
 /* Per-link storage: the service's link state (SS_BLE_LINK_STATE bytes), the receive store and the transmit frames.
  * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
@@ -224,8 +253,15 @@ int ss_ble_event(struct ss_ble_event *event);
  * two 32-byte signalling frames and one 69-byte SMP frame. */
 #define SS_BLE_LINK_STATE 3104u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+#define SS_BLE_RX_TIMESTAMP_BYTES 8u
+#else
+#define SS_BLE_RX_TIMESTAMP_BYTES 0u
+#endif
+#define SS_BLE_RX_BYTES(att_mtu) ((SS_BLE_PDU(att_mtu) + 4u) * 7u)
 #define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
-    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * 7u + 2u * ((att_mtu) + 4u) + 64u + 69u + 15u) & ~15u)
+    ((SS_BLE_LINK_STATE + SS_BLE_RX_BYTES(att_mtu) + SS_BLE_RX_BYTES(att_mtu) / 4u * SS_BLE_RX_TIMESTAMP_BYTES +   \
+      2u * ((att_mtu) + 4u) + 64u + 69u + 15u) & ~15u)
 struct ss_ble {
     uint32_t roles, links, events, scan_unique, att_mtu, link_bytes;
     void *link_storage;                   /* links x link_bytes, 16-byte aligned */

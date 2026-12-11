@@ -29,12 +29,15 @@ def run(command):
     return subprocess.check_output(command, cwd=root, stderr=subprocess.STDOUT, text=True)
 
 
-model = args.output / 'bt-le-model'
-log = run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude', '-Ichecks',
-           '-I' + str(hci), 'drivers/uart/a733_uart.c', 'drivers/bluetooth/bt_h4.c', 'drivers/bluetooth/bt_hci.c',
-           'drivers/bluetooth/bt_le.c', 'drivers/bluetooth/bt_gatt.c', 'drivers/bluetooth/bt_gatts.c',
-           'drivers/bluetooth/bt_unique.c', 'checks/bt-le.c', '-o', str(model)])
-log += run([str(model)])
+log = ''
+for name, extra in (('bt-le-model', []), ('bt-le-measured', ['-DSUNSTONE_A733_BLUETOOTH_MEASURE=1',
+                                                        'apps/os/bluetooth-measure.c'])):
+    model = args.output / name
+    log += run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude',
+                '-Ichecks', '-I' + str(hci), *extra, 'drivers/uart/a733_uart.c', 'drivers/bluetooth/bt_h4.c',
+                'drivers/bluetooth/bt_hci.c', 'drivers/bluetooth/bt_le.c', 'drivers/bluetooth/bt_gatt.c',
+                'drivers/bluetooth/bt_gatts.c', 'drivers/bluetooth/bt_unique.c', 'checks/bt-le.c', '-o', str(model)])
+    log += run([str(model)])
 log += run([cc, '--target=aarch64-none-elf', '-std=c11', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin',
             '-O2', '-Iinclude', '-c', 'drivers/bluetooth/bt_le.c', '-o', str(args.output / 'bt_le.o')])
 for name in ('bt_unique', 'bt_gatt', 'bt_gatts'):

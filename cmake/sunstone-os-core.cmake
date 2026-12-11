@@ -199,6 +199,12 @@ set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_buil
 # grants it with the radio device (apps/os/session.c). Its owner and client report resident progress through the
 # patched main.c.
 list(APPEND os_added apps/os/radio.c apps/os/wifi_credential.c drivers/net/a733_radio_events.c)
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
+    message(FATAL_ERROR "Bluetooth measurements need the radio scan image and its own IRQ and context-switch measurements")
+  endif()
+  list(APPEND os_added apps/os/bluetooth-measure.c apps/os/core_load.c)
+endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
@@ -699,6 +705,10 @@ endif()
 target_include_directories(sunstone-a733-os-core BEFORE PRIVATE "${os_root}/apps/os" "${os_build}")
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
+endif()
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+  target_link_options(sunstone-a733-os-core PRIVATE -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
 endif()
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)

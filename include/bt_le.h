@@ -29,9 +29,17 @@
 #define BT_LE_SMP_PDU_MAX 65u
 #define BT_LE_PDU_MAX(att_mtu) ((att_mtu) > BT_LE_SMP_PDU_MAX ? (att_mtu) : BT_LE_SMP_PDU_MAX)
 #define BT_LE_BOUNDED 6u
-/* PDUs are stored with their 4-byte L2CAP header, each at most P + 4 bytes for P = pdu_max: one of each bounded kind and
- * one more, for notifications on their way to the upper layer. */
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+#define BT_LE_RX_TIMESTAMP_BYTES 8u
+#else
+#define BT_LE_RX_TIMESTAMP_BYTES 0u
+#endif
+/* The payload budget covers one PDU of each bounded kind and one for
+ * notifications, including their 4-byte L2CAP headers. Measure builds
+ * also reserve one timestamp per minimum-size PDU. */
 #define BT_LE_RX_BYTES(links, att_mtu) ((BT_LE_BOUNDED + 1u) * (BT_LE_PDU_MAX(att_mtu) + 4u))
+#define BT_LE_RX_STORAGE_BYTES(links, att_mtu) \
+    (BT_LE_RX_BYTES(links, att_mtu) + (BT_LE_RX_BYTES(links, att_mtu) / 4u) * BT_LE_RX_TIMESTAMP_BYTES)
 /* Frames waiting to be sent, one per producer that can have one outstanding: the ATT client's request, the ATT server's
  * response or the client's confirmation (Vol 3 Part F 3.3.2), each up to att_mtu bytes, and a signalling and a
  * Security Manager reply, each at most BT_LE_SMALL_FRAME bytes with the L2CAP header. */
@@ -42,7 +50,7 @@
 #define BT_LE_TX_FRAMES (BT_LE_TX_LARGE + BT_LE_TX_SMALL + 1u)
 /* The buffers that follow each struct bt_le_link: its receive store and its large and small transmit frames. */
 #define BT_LE_LINK_BUFFERS(links, att_mtu) \
-    ((BT_LE_RX_BYTES(links, att_mtu) + BT_LE_TX_LARGE * (4u + (att_mtu)) + BT_LE_TX_SMALL * BT_LE_SMALL_FRAME + \
+    ((BT_LE_RX_STORAGE_BYTES(links, att_mtu) + BT_LE_TX_LARGE * (4u + (att_mtu)) + BT_LE_TX_SMALL * BT_LE_SMALL_FRAME + \
       BT_LE_SMP_FRAME + 15u) & ~15u)
 enum bt_le_state { BT_LE_OFF, BT_LE_SETUP, BT_LE_IDLE, BT_LE_FAULT };
 enum bt_le_link_state { BT_LE_FREE, BT_LE_CONNECTING, BT_LE_CANCELLING, BT_LE_CONNECTED, BT_LE_DISCONNECTING,
@@ -78,6 +86,10 @@ struct bt_le_link {
     uint8_t *rx, *large, *small, *smp;
     unsigned rx_capacity, rx_used, rx_open, skip, undecided;
     uint8_t security;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint16_t rx_timestamps;
+    _Static_assert(BT_LE_RX_BYTES(1, BT_LE_ATT_MTU_MAX)/4u <= UINT16_MAX, "receive timestamp count");
+#endif
     /* Counts. */
     uint32_t frames_in, frames_out, dropped, overflow, signal_replies, smp_replies;
 };
@@ -136,6 +148,9 @@ int bt_le_advance(struct bt_le *, uint64_t now);
 const uint8_t *bt_le_receive(const struct bt_le *, unsigned i, size_t *n);
 void bt_le_receive_release(struct bt_le *, unsigned i);
 unsigned bt_le_receive_security(const struct bt_le *, unsigned i);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+uint64_t bt_le_receive_ticks(const struct bt_le *, unsigned i);
+#endif
 /* Take the first SMP PDU without waiting for an ATT consumer. The stored bytes remain valid until release. */
 const uint8_t *bt_le_receive_smp(const struct bt_le *, unsigned i, size_t *n, unsigned *security);
 void bt_le_receive_smp_release(struct bt_le *, unsigned i);

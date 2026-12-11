@@ -42,6 +42,12 @@ static void update_begin(void)
 }
 static void update_end(void)
 {atomic_store_explicit(&L.seq,atomic_load_explicit(&L.seq,memory_order_relaxed)+1u,memory_order_release);}
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+unsigned core_load_generation(void)
+{
+    return atomic_load_explicit(&L.seq, memory_order_acquire);
+}
+#endif
 static unsigned slot(const void *tcb)
 {
     for(unsigned i=0;i<L.tasks;++i)if(L.task[i].tcb==tcb)return i;

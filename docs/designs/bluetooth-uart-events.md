@@ -196,6 +196,48 @@ route array itself, including UART1 and optional GPU or USB routes. Save refusal
 invalidates the saved count before any later restore can use it. This preserves
 the final return barrier's prohibition on writes to Normal memory.
 
+## A measurement build times the Bluetooth owner on core 0
+
+`SUNSTONE_A733_BLUETOOTH_MEASURE` routes the radio owner, UART1 and SDIO
+interrupts to core 0. The measurement snapshot records UART interrupts, bytes
+moved through the FIFO, and received HCI events and ACL packets. It times the
+FIFO calls, HCI dispatch, and the radio owner's handling of each retained
+record. All timings use the 24 MHz system counter. The existing core-load
+accounting detects interrupts and task switches during a sample. Interrupted
+samples contribute to the counts, while only uninterrupted samples contribute
+to the CPU time totals.
+
+In the measurement build the central Bluetooth fixture requests a 7.5 ms
+connection interval and reads notifications as they arrive. The scan and
+notification latency starts when H4 finishes framing the last packet that
+caused the application event. The application samples the counter when it
+takes that event. This measures timestamped events from framing through
+application receipt. Radio airtime and waiting for the UART to deliver the
+packet occur before the timestamp. The ATT receive store appends a timestamp
+to the completed PDU and reserves timestamp memory beside its ordinary
+payload budget.
+
+The vendor Bluetooth configuration includes rates of 115,200, 921,600,
+1,500,000 and 3,250,000 baud. The AIC8800D80 board configuration supplies
+1,500,000 baud at firmware load. The A733 UART divides its clock by sixteen
+times an integer. At the board's documented PLL rates, the closest APB_UART
+setting to 3,250,000 baud is the 480 MHz parent divided by nine and a UART
+divisor of one. This yields 3,333,333 baud, 25,641 ppm above the requested
+rate. The UART format planner allows at most 5,000 ppm in the Bluetooth
+configuration. The radio owner also checks that the resulting integer baud
+matches the firmware setting. Its 24 MHz parent produces the firmware
+default exactly. The sources are
+the vendor `aic_bsp_driver.h:380–384,415`, `aic_bsp_8800d80.c:327` and
+`aic_bsp_driver.c:702`, and the A733 manual sections 4.1.6.69 and 18.10.
+
+At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
+second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172
+threshold-sized bursts per second. A shorter burst can interrupt when the
+FIFO's character timeout expires. The fixture reports the interrupt count
+and FIFO processing time for assessing the cost of interrupt service. The
+measurement build uses FIFO interrupts. CPU times and throughput require
+a physical peer run.
+
 ## Host checks cover idle waits and retained failure
 
 The [transport check](../../checks/event-uart-h4.py) executes the actual

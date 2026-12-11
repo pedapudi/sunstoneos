@@ -8,6 +8,37 @@
 #include "bt_gatt.h"
 #include "bt_gatts.h"
 #include "bt_unique.h"
+#include "bt_measure.h"
+
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static uint64_t clock_ticks, last_acl_received_ticks;
+static unsigned cpu_generation;
+
+uint64_t bt_measure_ticks(void) { return ++clock_ticks; }
+unsigned core_load_generation(void) { return cpu_generation; }
+
+static void measures(void)
+{
+    struct ss_bluetooth_measurement before, after;
+    assert(bt_measure_snapshot(&before));
+    assert(before.core == 0 && before.baud == 1500000 &&
+           before.hci_events && before.acl_packets && before.acl_payload_bytes && before.rx_bytes && before.tx_bytes);
+    const unsigned path = SS_BT_MEASURE_HCI_ACL;
+    const struct bt_measure_start clean = bt_measure_begin();
+    bt_measure_record(clean, HCI_ACLDATA_PKT, sizeof(struct hci_acl_hdr) + 6, 0);
+    const struct bt_measure_start interrupted = bt_measure_begin();
+    cpu_generation += 2;
+    bt_measure_record(interrupted, HCI_ACLDATA_PKT, sizeof(struct hci_acl_hdr) + 9, 0);
+    bt_measure_interrupt();
+    assert(bt_measure_snapshot(&after));
+    assert(after.uart_interrupts == before.uart_interrupts + 1u);
+    assert(after.acl_packets == before.acl_packets + 2u && after.acl_payload_bytes == before.acl_payload_bytes + 15u);
+    assert(after.path[path].count == before.path[path].count + 2u &&
+           after.path[path].interrupted == before.path[path].interrupted + 1u &&
+           after.path[path].cpu_ticks == before.path[path].cpu_ticks + 1u);
+    puts("Bluetooth measurement: clean samples counted, interrupted time excluded, ACL payload bytes matched.");
+}
+#endif
 
 /* Number Of Completed Packets (Core 5.4 Vol 4 Part E 7.7.19). */
 #define EV_COMPLETED_PACKETS 0x13u
@@ -28,6 +59,12 @@ static void route(struct fixture *f,struct bt_le *le)
 {
     step(f,64);step(f,64);
     for(const struct bt_h4_record *r;(r=bt_hci_next(&f->hci));){
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        if(r->type==HCI_ACLDATA_PKT){
+            assert(r->received_ticks>last_acl_received_ticks);
+            last_acl_received_ticks=r->received_ticks;
+        }
+#endif
         assert(bt_le_record(le,r)==1);assert(bt_hci_release(&f->hci,r->serial)==1);step(f,64);
     }
 }
@@ -115,25 +152,29 @@ static void receive_store(void)
     route(&f,&le);
     size_t n=0;const uint8_t *att=bt_le_receive(&le,0,&n);
     assert(att && n==247 && att[0]==0x0b && att[246]==250 && l->frames_in==1);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    assert(bt_le_receive_ticks(&le,0)==last_acl_received_ticks);
+#endif
     bt_le_receive_release(&le,0);assert(!l->rx_used);
     /* Notifications the upper layer does not take enter while the store keeps 6 x 251 bytes for the bounded kinds:
      * ten of 24 bytes (1757 - 10 x 24 = 1517 < 1530), then the next is dropped and counted. */
     const uint8_t note[24]={20,0,4,0,0x1b,0x21,0};
+    const unsigned used=10u*(sizeof(note)+BT_LE_RX_TIMESTAMP_BYTES);
     for(unsigned k=0;k<11;++k){acl_in(&f,0x2040,note,24);route(&f,&le);}
-    assert(l->overflow==1 && l->rx_used==10*24 && l->frames_in==11 && !l->dropped);
+    assert(l->overflow==1 && l->rx_used==used && l->frames_in==11 && !l->dropped);
     /* A long notification is refused at its first packet and the rest of its packets are skipped. */
     uint8_t long_note[251]={247,0,4,0,0x1b,0x21,0};
     acl_in(&f,0x2040,long_note,27);
     for(unsigned at=27;at<251;at+=27)acl_in(&f,0x1040,long_note+at,at+27<=251?27:251-at);
     route(&f,&le);
-    assert(l->overflow==2 && !l->skip && l->rx_used==10*24 && !l->dropped);
+    assert(l->overflow==2 && !l->skip && l->rx_used==used && !l->dropped);
     /* A first packet with only the L2CAP header waits for the opcode: a notification is then refused, a response
      * kept. */
-    acl_in(&f,0x2040,note,4);route(&f,&le);assert(l->undecided && l->rx_used==10*24+4);
-    acl_in(&f,0x1040,note+4,20);route(&f,&le);assert(l->overflow==3 && l->rx_used==10*24 && !l->undecided);
+    acl_in(&f,0x2040,note,4);route(&f,&le);assert(l->undecided && l->rx_used==used+4u);
+    acl_in(&f,0x1040,note+4,20);route(&f,&le);assert(l->overflow==3 && l->rx_used==used && !l->undecided);
     const uint8_t response[9]={5,0,4,0,0x0b,1,2,3,4};
     acl_in(&f,0x2040,response,4);acl_in(&f,0x1040,response+4,5);route(&f,&le);
-    assert(l->frames_in==12 && l->rx_used==10*24+9);
+    assert(l->frames_in==12 && l->rx_used==used+sizeof(response)+BT_LE_RX_TIMESTAMP_BYTES);
     /* Bounded kinds keep their room: an indication and a full-size response enter beside the notifications. */
     const uint8_t indication[8]={4,0,4,0,0x1d,0x21,0,9};acl_in(&f,0x2040,indication,8);
     acl_in(&f,0x2040,pdu,27);
@@ -142,7 +183,17 @@ static void receive_store(void)
     assert(l->frames_in==14 && l->overflow==3 && !l->dropped);
     /* Taking the PDUs frees the store, and notifications enter again. */
     unsigned taken=0;
-    while(bt_le_receive(&le,0,&n)){bt_le_receive_release(&le,0);++taken;}
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint64_t last_ticks=0;
+#endif
+    while(bt_le_receive(&le,0,&n)){
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        const uint64_t ticks=bt_le_receive_ticks(&le,0);
+        assert(ticks>last_ticks);
+        last_ticks=ticks;
+#endif
+        bt_le_receive_release(&le,0);++taken;
+    }
     assert(taken==13 && !l->rx_used); /* ten notifications, two responses and the indication */
     acl_in(&f,0x2040,note,24);route(&f,&le);assert(l->frames_in==15 && l->overflow==3);
     while(bt_le_receive(&le,0,&n))bt_le_receive_release(&le,0);
@@ -495,6 +546,9 @@ static void unique(void)
 }
 int main(void)
 {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    bt_measure_setup(0,1500000);
+#endif
     setup_refused();
     receive_store();
     link_cases();
@@ -503,5 +557,8 @@ int main(void)
     gatt();
     gatt_server();
     unique();
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    measures();
+#endif
     return 0;
 }

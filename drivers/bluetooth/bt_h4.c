@@ -3,6 +3,7 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_h4.h"
+#include "bt_measure.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define H4_ACL 2u
@@ -201,6 +202,9 @@ static int parse(struct bt_h4 *q, unsigned budget)
             r->expected=r->header+len;
         }
         if(r->length==r->expected) {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            r->received_ticks=bt_measure_ticks();
+#endif
             r->owner=BT_H4_COMPLETE;q->assembling=q->count;q->partial_deadline=0;
         }
     }
@@ -227,7 +231,9 @@ static int interrupt_step(struct bt_h4 *q,unsigned budget,uint64_t tag,uint64_t 
     size_t room=!q->staged && (q->assembling<q->count || free_slot(q)<q->count) ? budget : 0;
     const uint8_t *bytes=NULL;size_t remaining=0;
     if(tx_eligible(q))tx_span(q,&bytes,&remaining);
+    BT_MEASURE_BEGIN(measure);
     int state=a733_uart_interrupt_rx_first(u,room?q->staging:NULL,room,bytes,remaining,budget,deadline,&result);
+    bt_measure_fifo(measure,result.received,result.transmitted);
     q->tx_offset+=result.transmitted;
     if(room){q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;}
     if(state!=A733_UART_READY || result.errors){bt_h4_fail(q);return -1;}
@@ -252,8 +258,10 @@ int bt_h4_step(struct bt_h4 *q, unsigned budget, uint64_t tag, uint64_t deadline
     size_t room=!q->staged && (q->assembling<q->count || free_slot(q)<q->count) ? budget : 0;
     unsigned rx_empty=0;
     if(room) {
+        BT_MEASURE_BEGIN(measure);
         int state=a733_uart_exchange(q->binding.uart,q->staging,room,
             0,0,budget,deadline,&result);
+        bt_measure_fifo(measure,result.received,result.transmitted);
         q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;
         if(state!=A733_UART_READY || result.errors) {bt_h4_fail(q);return -1;}
         /* A short receive proves that the UART core observed LSR.DR clear.
@@ -266,8 +274,10 @@ int bt_h4_step(struct bt_h4 *q, unsigned budget, uint64_t tag, uint64_t deadline
         const uint8_t *bytes;
         size_t remaining;
         tx_span(q,&bytes,&remaining);
+        BT_MEASURE_BEGIN(measure);
         int state=a733_uart_exchange(q->binding.uart,0,0,
             bytes,remaining,budget,deadline,&result);
+        bt_measure_fifo(measure,result.received,result.transmitted);
         q->tx_offset+=result.transmitted;
         if(state!=A733_UART_READY || result.errors) {bt_h4_fail(q);return -1;}
         if(!valid(q,deadline)) return -1;

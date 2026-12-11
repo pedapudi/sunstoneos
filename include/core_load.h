@@ -18,4 +18,9 @@ struct core_load_report {
 };
 /* Core 0's load since the previous call, which starts the next span. Any core; one caller at a time. */
 void core_load_take(struct core_load_report *out);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+/* Samples taken on core 0 with changed generations include an interrupt or
+ * a context switch. An odd generation is an accounting update in progress. */
+unsigned core_load_generation(void);
+#endif
 #endif

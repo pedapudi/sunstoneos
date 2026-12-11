@@ -73,6 +73,9 @@ static void link_reset(struct bt_le_link *l)
     l->request=BT_LE_REQUEST_NONE;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=l->unacked=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    l->rx_timestamps=0;
+#endif
     l->security=0;
     l->frames_in=l->frames_out=l->dropped=l->overflow=l->signal_replies=l->smp_replies=0;
 }
@@ -90,7 +93,7 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
         struct bt_le_link *l=at(le,i);
         *l=(struct bt_le_link){0};
         l->rx=(uint8_t *)l+sizeof(*l);l->rx_capacity=BT_LE_RX_BYTES(count,att_mtu);
-        l->large=l->rx+l->rx_capacity;l->small=l->large+BT_LE_TX_LARGE*(4u+att_mtu);
+        l->large=l->rx+BT_LE_RX_STORAGE_BYTES(count,att_mtu);l->small=l->large+BT_LE_TX_LARGE*(4u+att_mtu);
         l->smp=l->small+BT_LE_TX_SMALL*BT_LE_SMALL_FRAME;
     }
     h->acl_owner=le;
@@ -189,14 +192,24 @@ int bt_le_send(struct bt_le *le,unsigned i,unsigned cid,unsigned large,const uin
 }
 
 /* --- received data ------------------------------------------------------------------------------------------------- */
-static unsigned free_bytes(const struct bt_le_link *l){return l->rx_capacity-l->rx_used;}
+static unsigned free_bytes(const struct bt_le_link *l)
+{
+    unsigned used=l->rx_used;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    used-=l->rx_timestamps*BT_LE_RX_TIMESTAMP_BYTES;
+#endif
+    return l->rx_capacity-used;
+}
 /* The two high length bits carry the security level at first-fragment receipt. */
 static unsigned rx_length(const uint8_t *p){return le16(p)&0x3fffu;}
 static void consume(struct bt_le_link *l,unsigned offset)
 {
-    const unsigned size=4u+rx_length(l->rx+offset);
+    const unsigned size=4u+rx_length(l->rx+offset)+BT_LE_RX_TIMESTAMP_BYTES;
     for(unsigned k=offset+size;k<l->rx_used;++k)l->rx[k-size]=l->rx[k];
     l->rx_used-=size;l->rx_open-=size;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    --l->rx_timestamps;
+#endif
 }
 static int signal_frame(struct bt_le *le,unsigned i,const uint8_t *p,unsigned n)
 {
@@ -307,7 +320,14 @@ static int acl(struct bt_le *le,unsigned i,const struct bt_h4_record *rec)
         if(rx_length(frame)==1&&le16(frame+2)==BT_LE_CID_ATT&&frame[4]==0x1e){
             l->confirmed=1;
             l->rx_used=l->rx_open;
-        }else l->rx_open=l->rx_used;
+        }else{
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            copy(l->rx+l->rx_used,(const uint8_t *)&rec->received_ticks,BT_LE_RX_TIMESTAMP_BYTES);
+            l->rx_used+=BT_LE_RX_TIMESTAMP_BYTES;
+            ++l->rx_timestamps;
+#endif
+            l->rx_open=l->rx_used;
+        }
     }
     answer(le,i);
     return le->state==BT_LE_FAULT?-2:1;
@@ -336,6 +356,9 @@ static void closed(struct bt_le *le,unsigned i)
     l->state=BT_LE_CLOSED;l->want=0;l->request=BT_LE_REQUEST_NONE;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    l->rx_timestamps=0;
+#endif
     if(le->connecting==i)le->connecting=NO_LINK;
 }
 /* A command the controller refused or answered with the wrong event: the fault names it. */
@@ -601,9 +624,18 @@ unsigned bt_le_receive_security(const struct bt_le *le,unsigned i)
 {
     return le16(at(le,i)->rx)>>14;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+uint64_t bt_le_receive_ticks(const struct bt_le *le,unsigned i)
+{
+    const struct bt_le_link *l=at(le,i);
+    uint64_t ticks;
+    copy((uint8_t *)&ticks,l->rx+4u+rx_length(l->rx),sizeof(ticks));
+    return ticks;
+}
+#endif
 static unsigned smp_offset(const struct bt_le_link *l)
 {
-    for(unsigned offset=0;offset<l->rx_open;offset+=4u+rx_length(l->rx+offset))
+    for(unsigned offset=0;offset<l->rx_open;offset+=4u+rx_length(l->rx+offset)+BT_LE_RX_TIMESTAMP_BYTES)
         if(le16(l->rx+offset+2u)==BT_LE_CID_SMP)return offset;
     return l->rx_open;
 }

@@ -39,6 +39,7 @@
 #include "a733_pins.h"
 #include "gicv3_spi.h"
 #include "bt_hci.h"
+#include "bt_measure.h"
 #include "bt_le.h"
 #include "bt_le_security.h"
 #include "bt_unique.h"
@@ -153,6 +154,9 @@ struct link {
     _Alignas(16) struct bt_le_link le;
 };
 _Static_assert(sizeof(struct link)<=SS_BLE_LINK_STATE,"the per-link state include/sunstone_ble.h sizes the storage for");
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+_Static_assert(SS_BLE_RX_TIMESTAMP_BYTES==BT_LE_RX_TIMESTAMP_BYTES,"BLE timestamp storage");
+#endif
 /* Event kinds that carry data or scan reports and use the declaration's `events` entries; the rest use the entries
  * reserved per link and for SCAN_DONE. */
 static int data_kind(unsigned type)
@@ -465,6 +469,7 @@ static void start_hci(void)
     if(bt_hci_init(&bt.hci,&bt.binding,bt.boot_records,BT_HCI_BOOT_RX_RECORDS,bt.identify_by,COMMAND_US)!=1)
         ABANDON(F_HCI_INIT,bt.hci.state);
     if(bt_h4_irq_enable(&bt.hci.transport,bt.identify_by)!=1)ABANDON(F_IRQ_ENABLE,bt.hci.transport.state);
+    bt_measure_setup(portGET_CORE_ID(),bt.uart.plan.actual_baud);
     bt.stage=S_IRQ;
     bt.phase=IDENTIFYING;
 }
@@ -486,6 +491,9 @@ static struct ss_ble_event *slot(unsigned type,unsigned link)
     struct ss_ble_event *e=&ble.ring[atomic_load_explicit(&ble.head,memory_order_relaxed)%ble.capacity];
     memset(e,0,offsetof(struct ss_ble_event,data));
     e->offset=0;e->token=0;e->passkey=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    e->received_ticks=0;
+#endif
     e->type=(uint8_t)type;e->link=(uint8_t)link;
     return e;
 }
@@ -585,9 +593,10 @@ static int lists_uuid(const uint8_t *d,unsigned n,const uint8_t *uuid,unsigned l
     return 0;
 }
 /* One advertising report: the scan's filters, then a free entry, then the unique filter. */
-static void report(unsigned event_type,unsigned address_type,const uint8_t *address,const uint8_t *data,unsigned length,
-                   int8_t rssi)
+static void report(const struct bt_h4_record *rec,unsigned event_type,unsigned address_type,const uint8_t *address,
+                   const uint8_t *data,unsigned length,int8_t rssi)
 {
+    (void)rec;
     const struct ss_ble_scan *s=&scan.s;
     ++bt.status.reports_received;
     if((s->min_rssi!=-128&&rssi<s->min_rssi)||(s->match_address&&(address_type!=s->address_type||memcmp(address,s->address,6)))||
@@ -600,14 +609,18 @@ static void report(unsigned event_type,unsigned address_type,const uint8_t *addr
         if(added<0)++bt.status.reports_unfiltered;
     }
     struct ss_ble_event *e=slot(SS_BLE_EVENT_SCAN_REPORT,0);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    e->received_ticks=rec->received_ticks;
+#endif
     e->event_type=(uint8_t)event_type;e->address_type=(uint8_t)address_type;memcpy(e->address,address,6);
     e->rssi=rssi;e->length=(uint16_t)length;memcpy(e->data,data,length);
     push();++bt.status.reports_queued;
 }
 /* LE Advertising Report (LE Meta 0x3e, subevent 0x02): Num_Reports reports of event type, address type, address, data
  * length, data and RSSI, in sequence; data is 0 to 31 bytes (Vol 4 Part E 7.7.65.2). Malformed: -1. */
-static int le_reports(const uint8_t *p,unsigned n)
+static int le_reports(const struct bt_h4_record *rec,unsigned n)
 {
+    const uint8_t *p=rec->storage.bytes;
     if(n<2||!p[3])return -1;
     const unsigned count=p[3];
     unsigned at=4;
@@ -620,7 +633,7 @@ static int le_reports(const uint8_t *p,unsigned n)
     at=4;
     for(unsigned i=0;i<count;++i){
         const unsigned length=p[at+8];
-        report(p[at],p[at+1],p+at+2,p+at+9,length,(int8_t)p[at+9+length]);
+        report(rec,p[at],p[at+1],p+at+2,p+at+9,length,(int8_t)p[at+9+length]);
         at+=10+length;
     }
     return 1;
@@ -641,7 +654,7 @@ static int scan_record(const struct bt_h4_record *rec)
         else if(scan.step==SC_ENABLE){scan.end=now_us()+(uint64_t)scan.s.duration_ms*1000u;scan.step=SC_SCANNING;}
         return 1;
     }
-    if(scan.step!=SC_NONE&&event==0x3e&&n>=1&&p[2]==0x02)return le_reports(p,n);
+    if(scan.step!=SC_NONE&&event==0x3e&&n>=1&&p[2]==0x02)return le_reports(rec,n);
     return -1;
 }
 
@@ -1013,6 +1026,9 @@ static int att_in(unsigned i,const uint8_t *p,size_t n)
         struct ss_ble_event *e=slot(op==0x1b?SS_BLE_EVENT_NOTIFICATION:SS_BLE_EVENT_INDICATION,i);
         e->handle=(uint16_t)le16(p+1);e->length=(uint16_t)(n-3);memcpy(e->data,p+3,n-3);
         e->security=(uint8_t)bt_le_receive_security(&ble.le,i);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        e->received_ticks=bt_le_receive_ticks(&ble.le,i);
+#endif
         if(op==0x1b){e->dropped=k->le.overflow-k->overflow_reported;k->overflow_reported=k->le.overflow;}
         push();
         if(op==0x1b)++bt.status.notifications;else ++bt.status.indications;
@@ -1175,6 +1191,7 @@ static void publish_counts(void)
 /* --- service ------------------------------------------------------------------------------------------------------- */
 void os_bluetooth_irq(void)
 {
+    bt_measure_interrupt();
     (void)gicv3_spi_mask(&bt.gic);
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
@@ -1234,6 +1251,7 @@ static void serve(void)
         ble.deferred=0;
         if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)ABANDON(F_HCI,(uint32_t)bt.hci.state<<8|bt.hci.stage);
         for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
+            BT_MEASURE_BEGIN(measure);
             int taken=bt.phase==CONFIGURING?configure_record(r):-1;
             if(!active())return;
             if(taken<0&&ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING)){
@@ -1258,6 +1276,7 @@ static void serve(void)
             }
             if(taken<0)++bt.status.unsolicited;
             if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
+            bt_measure_record(measure,r->type,r->length,1);
         }
         if(bt.phase==IDENTIFYING&&bt.hci.state==BT_HCI_IDENTIFIED){capture_identity();bt.phase=CONFIGURING;}
         if(bt.phase==CONFIGURING){configure();if(!active())return;}
@@ -1422,6 +1441,12 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
     *status=bt.status;status->state=state;
     return 1;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result)
+{
+    return result&&granted()&&bt_measure_snapshot(result);
+}
+#endif
 
 /* --- Bluetooth LE for the application (include/sunstone_ble.h) ----------------------------------------------------- */
 static void wake_owner(void){if(board.handles[5])xTaskNotifyGive(board.handles[5]);}
