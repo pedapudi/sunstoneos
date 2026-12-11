@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "../../include/sunstone_stack_callbacks.h"
 #include "notification.h"
 #include <stddef.h>
 
@@ -77,7 +78,7 @@ void ss_notification_owner_wait(struct ss_notification *n, unsigned cpu,
     if (atomic_load_explicit(&n->next_ticket, memory_order_acquire) ==
         atomic_load_explicit(&n->serving, memory_order_acquire) &&
         (atomic_fetch_and_explicit(&n->owner_waiters, ~bit, memory_order_acq_rel) & bit) &&
-        n->owner_wake) n->owner_wake(n->owner_context, n, bit);
+        n->owner_wake) SS_STACK_CALL(notification.owner_wake, n->owner_wake)(n->owner_context, n, bit);
 }
 void ss_notification_gate_end(struct ss_notification_guard *g)
 {
@@ -90,7 +91,7 @@ void ss_notification_gate_end(struct ss_notification_guard *g)
     atomic_store_explicit(&n->serving, g->ticket + 1, memory_order_release);
     ss_owner_event(g->backend);
     uint64_t waiters = atomic_exchange_explicit(&n->owner_waiters, 0, memory_order_acquire);
-    if (waiters && n->owner_wake) n->owner_wake(n->owner_context, n, waiters);
+    if (waiters && n->owner_wake) SS_STACK_CALL(notification.owner_wake, n->owner_wake)(n->owner_context, n, waiters);
 }
 struct ss_notification_result ss_notification_apply(struct ss_notification *n,
     enum ss_notification_action action, uint32_t value,

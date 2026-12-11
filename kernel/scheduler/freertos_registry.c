@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "../../include/sunstone_stack_callbacks.h"
 #include "freertos_registry.h"
 
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "native handle-key loads required");
@@ -57,7 +58,7 @@ unsigned ss_kernel_handle_register(struct ss_kernel_registry *r, void *task,
             continue;
         if (!r->next_incarnation) return SS_KERNEL_NO_SLOT;
         uint64_t incarnation = r->next_incarnation++;
-        if (initialize) initialize(context, slot, incarnation);
+        if (initialize) SS_STACK_CALL(registry.initialize, initialize)(context, slot, incarnation);
         if (!ss_owner_reopen(d, task, incarnation, true)) continue;
         r->registered[slot] = r->mapped[slot] = true;
         atomic_store_explicit(&d->key, handle, memory_order_release);

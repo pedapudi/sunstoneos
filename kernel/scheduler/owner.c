@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "../../include/sunstone_stack_callbacks.h"
 #include "owner.h"
 #include "latency_cause.h"
 #include "perturb.h"
@@ -10,7 +11,7 @@ _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "native 64-bit atomics required");
 #endif
 void ss_owner_barrier(const struct ss_owner_backend *b)
 {
-    if (b && b->barrier) { b->barrier(b->context); return; }
+    if (b && b->barrier) { SS_STACK_CALL(owner.backend.barrier, b->barrier)(b->context); return; }
 #if defined(__aarch64__)
     __asm__ volatile("dmb ish" ::: "memory");
 #else
@@ -23,7 +24,7 @@ void ss_owner_wait(const struct ss_owner_backend *b)
     extern uint64_t ss_ops_wait[8];
     ss_ops_wait[ss_ops_core()]++; /* host model: a masked span that waits is not an uncontended path */
 #endif
-    if (b && b->wait) { b->wait(b->context); return; }
+    if (b && b->wait) { SS_STACK_CALL(owner.backend.wait, b->wait)(b->context); return; }
 #if defined(__aarch64__)
     __asm__ volatile("wfe" ::: "memory");
 #else
@@ -32,7 +33,7 @@ void ss_owner_wait(const struct ss_owner_backend *b)
 }
 void ss_owner_event(const struct ss_owner_backend *b)
 {
-    if (b && b->event) { b->event(b->context); return; }
+    if (b && b->event) { SS_STACK_CALL(owner.backend.event, b->event)(b->context); return; }
 #if defined(__aarch64__)
     __asm__ volatile("dsb ishst\nsev" ::: "memory");
 #endif
@@ -98,8 +99,8 @@ static void signal(struct ss_owner *o, unsigned priority)
     __asm__ volatile("dsb ishst" ::: "memory");
 #endif
     const struct ss_owner_backend *b = o->inbox.backend;
-    if (b && b->publish) b->publish(b->context, o->inbox.cpu, priority);
-    else if (b && b->sgi) b->sgi(b->context, o->inbox.cpu);
+    if (b && b->publish) SS_STACK_CALL(owner.backend.publish, b->publish)(b->context, o->inbox.cpu, priority);
+    else if (b && b->sgi) SS_STACK_CALL(owner.backend.sgi, b->sgi)(b->context, o->inbox.cpu);
 #ifdef SUNSTONE_LATENCY_CAUSE
     ss_latency_cause_sgi_end(o->inbox.cpu);
 #endif
@@ -234,7 +235,7 @@ unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect, void *ctx)
         uint32_t priorities = detached_priorities(o);
         if (!priorities) break;
         unsigned p = 31u - (unsigned)__builtin_clz(priorities);
-        inspect(ctx, next_slot(o, p), p);
+        SS_STACK_CALL(owner.inspect, inspect)(ctx, next_slot(o, p), p);
     }
     return count;
 }
@@ -310,8 +311,8 @@ void ss_owner_descriptor_init_closed(struct ss_owner_descriptor *d, uint64_t i,
 static void notify_retirement(const struct ss_owner_descriptor *d)
 {
     if (d->retirement.notify)
-        d->retirement.notify(d->retirement.context, d->retirement.slot,
-                             d->retirement.retirement_owner);
+        SS_STACK_CALL(owner.retirement.notify, d->retirement.notify)(
+            d->retirement.context, d->retirement.slot, d->retirement.retirement_owner);
 }
 bool ss_owner_pin(struct ss_owner_descriptor *d, uint64_t incarnation,
                   const struct ss_owner_backend *backend)
