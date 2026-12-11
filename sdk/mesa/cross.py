@@ -106,7 +106,7 @@ pkg_config_libdir = []
 
 def prepare(source, build_id):
     extract(source)
-    for patch in ('build.patch', 'portability.patch', 'pco-compute.patch',
+    for patch in ('build.patch', 'portability.patch', 'bo-cache-flags.patch', 'pco-compute.patch',
                   'pco-recurrence-unroll.patch', 'pco-register-affinity.patch',
                   'pco-float-groups.patch', 'winsys/platform.patch'):
         call(['patch', '--batch', '--forward', '-p1', '-i', HERE / patch], cwd=source)
