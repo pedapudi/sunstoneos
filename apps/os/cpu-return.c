@@ -118,7 +118,7 @@ static enum os_quiesce_result pmic_quiesce_step(struct os_quiesce *q)
     xTaskNotifyGive(board.handles[0]);return os_quiesce_result(q);
 }
 static struct os_quiesce pmic_quiesce={.owner=OS_QUIESCE_PMIC_OWNER,
-    .order=OS_QUIESCE_PMIC};
+    .order=OS_QUIESCE_PMIC,.step=pmic_quiesce_step};
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&pmic_quiesce,site,value,caller);}
 static enum os_quiesce_result terminal_quiesce_step(struct os_quiesce *q)
@@ -128,7 +128,7 @@ static enum os_quiesce_result terminal_quiesce_step(struct os_quiesce *q)
     return OS_QUIESCE_DONE;
 }
 static struct os_quiesce terminal_quiesce={.owner=OS_QUIESCE_TERMINAL_OWNER,
-    .order=OS_QUIESCE_TERMINALS};
+    .order=OS_QUIESCE_TERMINALS,.step=terminal_quiesce_step};
 int os_cpu_return_start(void)
 {
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
@@ -140,8 +140,8 @@ int os_cpu_return_start(void)
 #endif
     providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
     providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
-    pmic_quiesce.step=SS_STACK_BIND(os_quiesce.step,pmic_quiesce_step);
-    terminal_quiesce.step=SS_STACK_BIND(os_quiesce.step,terminal_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.step,pmic_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.step,terminal_quiesce_step);
     if(!os_quiesce_register(&pmic_quiesce)||!os_quiesce_register(&terminal_quiesce))return 0;
     for(unsigned c=0;c<8;++c){
         terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,

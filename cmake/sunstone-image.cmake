@@ -47,7 +47,7 @@ function(sunstone_prepare_newlib_stack)
   target_include_directories(sunstone-newlib-stack PRIVATE
     "${SUNSTONE_SOURCE_ROOT}/include" "${source}/newlib/libc/stdio")
   target_include_directories(sunstone-newlib-stack SYSTEM PRIVATE "${smp_libc}/include")
-  target_compile_options(sunstone-newlib-stack PRIVATE ${flags} -fno-builtin -UNDEBUG -fstack-size-section)
+  target_compile_options(sunstone-newlib-stack PRIVATE ${flags} -mgeneral-regs-only -fno-builtin -UNDEBUG -fstack-size-section)
   target_compile_definitions(sunstone-newlib-stack PRIVATE
     HAVE_CONFIG_H _LIBC __NO_SYSCALLS__ _HAVE_INIT_FINI SUNSTONE_STACK_CALLBACK_METADATA=1)
   list(APPEND inputs "${SUNSTONE_SOURCE_ROOT}/include/sunstone_stack_callbacks.h"
