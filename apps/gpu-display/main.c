@@ -81,9 +81,11 @@ void a733_smp_diagnostic_start(void)
     if(app.deadline<=GPU_DISPLAY_STOP_RESERVE || a733_smp_counter()/24>=app.deadline-GPU_DISPLAY_STOP_RESERVE)
         platform_panic("GPU display deadline",3);
     app.stop_at=app.deadline-GPU_DISPLAY_STOP_RESERVE;
+    /* PMIC, HDMI, framebuffer, USB0 and GPU parent. */
+    static struct a733_clock_holder clock_holders[5];
     if(!a733_counter_clock_init(&app.counter,24000000) ||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.counter) ||
-       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter))platform_panic("GPU display clock",4);
+       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter,A733_CLOCK_HOLDERS(clock_holders)))platform_panic("GPU display clock",4);
     struct a733_pins_locks pins={enter,leave,now,&app};
     if(!a733_pins_native_init(&app.pin_native,&pins) ||
        !a733_pins_init_banks(&app.pins,&app.pin_native.operations,&app.pin_native,&app.session.pins) ||
@@ -91,7 +93,9 @@ void a733_smp_diagnostic_start(void)
     app.pck_native.operations.now=pck_now;
     if(!a733_gpu_resources_init(&app.pck,&app.pck_native.operations,&app.pck_native))platform_panic("GPU display PCK",6);
     struct a733_rail_binding rails={&app.clocks,&app.pck,app.session.generation,a733_counter_clock_now,&app.counter};
-    if(!a733_rail_leases_init(&app.rails,&rails))platform_panic("GPU display rails",7);
+    /* HDMI, USB0, domain supply verification, GPU PMIC observation and GPU voltage change. */
+    static struct a733_rail_holder rail_holders[5];
+    if(!a733_rail_leases_init(&app.rails,&rails,A733_RAIL_HOLDERS(rail_holders)))platform_panic("GPU display rails",7);
     TaskFunction_t functions[]={pmic_task,gpu_display_output_task,gpu_display_render_task,gpu_display_usb_task};
     const char *names[]={"gpu-display-pmic","gpu-display","gpu-render","gpu-display-usb"};
     for(unsigned i=0;i<4;++i){

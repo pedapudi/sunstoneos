@@ -128,7 +128,7 @@ int main(int argc,char **argv)
     assert(fread(rom_image,1,sizeof(rom_image),f)>0);fclose(f);
     /* The same picture parameters, new addresses and capacities: the 6 job words, the bit position and the trigger. */
     {
-        const struct a733_jpeg_encode_job jobs[3]={make_job(0x10001000,0x10100000,A733_JPEG_ENCODE_CAPACITY,640,480,0,75),
+        const struct a733_jpeg_encode_job jobs[3]={make_job(0x10001000,0x10100000,1048576u,640,480,0,75),
             make_job(0x10200000,0x10300000,262144,640,480,0,75),make_job(0x10500000,0x10600000,65536,640,480,0,75)};
         run_chain(jobs,3,"same parameters",1);
     }

@@ -51,7 +51,14 @@ void a733_smp_diagnostic_start(void)
  app.window=(struct a733_watchdog_window){s->deadline_us,s->guard_us,s->rtc_control,s->rtc_divider,s->rtc_source};
  if(!a733_watchdog_hw_admit(&app.window))platform_panic("camera recovery",3);
  #endif
- if(!a733_native_usb_init(&app.shared,&s->shared,camera_live,camera_fail,NULL))platform_panic("camera providers",4);
+ /* USB0 and camera supplies. */
+ static struct a733_rail_holder rail_holders[2];
+ /* PMIC, USB0, sensor TWI and media clocks. */
+ static struct a733_clock_holder clock_holders[4];
+ static struct a733_gpu_resource_client pck_client;
+ pck_client.id=s->pck_client;
+ if(!a733_native_usb_init_clients(&app.shared,&s->shared,camera_live,camera_fail,NULL,
+    A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders),&pck_client,1))platform_panic("camera providers",4);
  TaskFunction_t functions[]={pmic,camera_usb0_task,camera_capture_task};
  const char *names[]={"camera-pmic","camera-usb0","camera-owner"};
  for(unsigned i=0;i<3;++i){
@@ -66,7 +73,9 @@ void a733_smp_diagnostic_start(void)
  struct a733_camera_native_config config={&s->camera,&app.media,&app.shared.clocks,&app.shared.pins,
   &app.shared.rails,&app.rail,&app.shared.pmic,&app.shared.locks,app.handles[2]};
 #ifdef SUNSTONE_CAMERA_STREAM
- int constructed=a733_camera_native_supervised_stream_init(&app.camera,&config);
+ static struct a733_camera_dma_slot slot_metadata[A733_CAMERA_DIAGNOSTIC_STREAM_SLOTS];
+ int constructed=a733_camera_native_supervised_stream_init(&app.camera,&config,slot_metadata,
+  A733_CAMERA_DIAGNOSTIC_STREAM_SLOTS);
 #elif defined(SUNSTONE_CAMERA_SUPERVISED)
  int constructed=a733_camera_native_supervised_init(&app.camera,&config);
 #else

@@ -31,8 +31,9 @@ int ss_pwm_info(unsigned header, struct ss_pwm_info *info);
 /* The capture input, SS_PWM_CAPTURE only: the channel's capture counter, fed from the pad's input path (manual 18.7.5.4, Figure
  * 18-17), measures the low time of the waveform in ticks of the channel's clock (24 MHz divided by the prescale): a falling edge
  * restarts the counter and the next rising edge latches it. The owner task waits, at most timeout_ticks of the system counter
- * (24 MHz) for each edge. status: bit 0 no falling edge, bit 1 no rising edge after it. The call holds the owner task (core 0)
- * for the waits: a diagnostic. The latch reads the programmed low time plus 3 ticks. */
+ * (24 MHz) for each edge, within the application's grant. The caller can set the wait from the expected input period.
+ * After the reload the owner also stops before the 16-bit capture counter can wrap. Status bit 0 reports a missing falling edge. Bit 1 reports a missing rising edge before the deadline. This
+ * diagnostic occupies the owner task on core 0 while waiting. The latch reads the programmed low time plus 3 ticks. */
 struct ss_pwm_capture {
     uint32_t low_lock, status, cer, cier;
 };

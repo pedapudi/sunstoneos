@@ -13,6 +13,7 @@ extern "C" {
 #endif
 /* Open: power, cold start and identity. */
 int ss_video_decode_open(void);
+int ss_video_decode_open_until(uint64_t deadline_us);
 /* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). The decoder then stays
  * closed for the rest of the board's power lifetime: a later open is refused. After an open that failed past its first
  * write, close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the session can
@@ -39,6 +40,9 @@ struct ss_video_decode_done {
     uint64_t trigger_ticks, irq_ticks, done_ticks;
 };
 int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job);
+/* Absolute system-counter microseconds. Zero uses the application's run
+ * deadline. Without a run deadline, supply a finite deadline. */
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *,uint64_t deadline_us);
 /* Copy the answer of the latest decode into out: 1 copied, 0 none yet, -1 not granted. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted. */

@@ -75,7 +75,7 @@ static int stop_step(uint64_t deadline)
     now+=100;reset_step();
     if(!is("command-timeout"))command_step();
     if(is("wrong-completion")&&x.command_kind&&last_command==x.command_pointer){
-        unsigned i=events?events-1:A733_XHCI_EVENT_TRBS-1;
+        unsigned i=events?events-1:x.event_trbs-1;
         x.events[i].parameter_lo^=16; /* Wrong command TRB identity. */
     }
     if(a733_xhci_stop_draining(&x)&&!x.irq_service&&(reg[0x1020/4]&1))
@@ -145,10 +145,9 @@ int main(int argc,char **argv)
             enumerate(1);
             if(is("iso")){
                 assert(a733_xhci_open_isoch(&x,1,0x81,1024,1,now+1000000));
-                struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];UNTIL(e->configured);
+                struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];UNTIL(e->configured);
                 assert(a733_xhci_isoch_start(&x,1,0x81));UNTIL(x.isoch.count>x.isoch.done);
-                unsigned i=x.isoch.head;
-                event(32,x.isoch.trb[i],1,0,e->number,x.devices[0].slot);UNTIL(x.isoch.done);
+                event(32,x.isoch.td[x.isoch.head].trb,1,0,e->number,x.devices[0].slot);UNTIL(x.isoch.done);
                 const uint8_t *data;unsigned bytes;uint64_t token;
                 assert(a733_xhci_isoch_acquire(&x,1,0x81,&data,&bytes,&token)==1&&bytes==1024);
                 stop_bells=doorbells;done(now+1000000);

@@ -1,4 +1,5 @@
 #include "dsi-session.h"
+#include "../board/session.h"
 #include "a733_storage_digest.h"
 #include <string.h>
 /* Retained EL1-readable record, separately cleared by the existing board branch.
@@ -18,3 +19,4 @@ int dsi_session_prepare(const struct a733_smp_contract *c)
 }
 const struct a733_board_session *board_session_snapshot(void){return sealed.ready?&sealed.value.board:0;}
 const struct dsi_session *dsi_admitted_session(void){return sealed.ready?&sealed.value:0;}
+BOARD_SESSION_PCK_CLIENT(struct dsi_session, dsi_admitted_session)

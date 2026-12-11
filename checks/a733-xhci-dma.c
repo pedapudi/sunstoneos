@@ -6,8 +6,17 @@
 static void init_dma(const char *which)
 {
     mode="dma";struct device_memory_extent extent;
-    assert(device_memory_pool_init(&pool,(uintptr_t)dma,PHYS,sizeof(dma),&pool_record,1)&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
+    unsigned segments=!strncmp(which,"event-segments",14);
+    uint64_t physical=PHYS;
+#if SUNSTONE_USB_HOST_GENERIC
+    if(segments)physical+=0xf000u-A733_USB_EVENT_OFFSET;
+#endif
+    assert(device_memory_pool_init(&pool,(uintptr_t)dma,physical,sizeof(dma),&pool_record,1)&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
+    if(segments){
+        reg[1]=(112u<<24)|(1u<<8)|3;
+        if(strcmp(which,"event-segments-align"))reg[2]=1u<<4;
+    }
     if(!strcmp(which,"six-records"))reg[1]=(1u<<24)|(1u<<8)|A733_XHCI_DEVICES;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     const struct a733_xhci_ops ops={cn,current,live,rd,wr,wr64,barrier,outside,notice};
@@ -26,7 +35,9 @@ static void bulk_dma(const char *which)
 #if SUNSTONE_USB_HOST_GENERIC
     assert(a733_xhci_open_interrupt(&x,1,0x83,16,4,now+1000000));
     UNTIL(x.devices[0].endpoints[3].configured);
-    assert(!a733_xhci_open_interrupt(&x,1,0x84,16,4,now+1000000));
+    assert(a733_xhci_open_interrupt(&x,1,0x84,16,4,now+1000000));
+    UNTIL(x.devices[0].endpoints[4].configured);
+    assert(x.devices[0].endpoints[4].bounce!=x.devices[0].endpoints[3].bounce);
 #endif
     uint8_t *pages[A733_XHCI_ISOCH_BUFFERS];uint64_t tokens[A733_XHCI_ISOCH_BUFFERS];unsigned cap;
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i){
@@ -75,23 +86,28 @@ static void bulk_dma(const char *which)
 }
 static void iso_dma(const char *which)
 {
+    assert(a733_xhci_open_interrupt(&x,1,0x83,16,4,now+1000000));
     assert(a733_xhci_open_isoch(&x,1,0x81,1024|(2u<<11),1,now+1000000));
-    struct a733_xhci_endpoint *e=&x.devices[0].endpoints[1];
+    assert(x.isoch.endpoint==2);
+    struct a733_xhci_endpoint *e=&x.devices[0].endpoints[x.isoch.endpoint];
     UNTIL(e->configured);
     assert(e->packet==1024&&e->burst==2);
     const uint8_t *context=x.devices[0].device+e->number*x.context_bytes;
     assert((get32(context+4)>>16)==1024&&((get32(context+4)>>8)&255)==2);
     assert((get32(context+16)>>16)==3072);
-    assert(a733_xhci_isoch_start(&x,1,0x81));
+    assert(!a733_xhci_isoch_start_depth(&x,1,0x81,A733_XHCI_ISOCH_MAX_TDS+1));
+    assert(a733_xhci_isoch_start_depth(&x,1,0x81,16));
+    UNTIL(x.isoch.count==16);
+    assert(e->ring_trbs==18);
     const uint8_t *pages[700];uint64_t tokens[700];unsigned bytes;
     for(unsigned k=0;k<700;++k){
         UNTIL(x.isoch.count>x.isoch.done);
-        unsigned i=(x.isoch.head+x.isoch.done)%A733_XHCI_ISOCH_TDS;
-        const struct a733_xhci_trb *t=&e->ring[(x.isoch.trb[i]-e->ring_pa)/16];
+        unsigned i=(x.isoch.head+x.isoch.done)%x.isoch.depth;
+        const struct a733_xhci_trb *t=&e->ring[(x.isoch.td[i].trb-e->ring_pa)/16];
         assert(t->status==3072&&((t->control>>16)&15)==2&&!(t->control&(3u<<7)));
         uint8_t *destination=cpu((uint64_t)t->parameter_lo|((uint64_t)t->parameter_hi<<32));
         memset(destination,(uint8_t)k,3072);
-        event(32,x.isoch.trb[i],13,2048,e->number,x.devices[0].slot);
+        event(32,x.isoch.td[i].trb,13,2048,e->number,x.devices[0].slot);
         UNTIL(x.isoch.done);
         assert(a733_xhci_isoch_acquire(&x,1,0x81,&pages[k],&bytes,&tokens[k])==1&&bytes==1024&&pages[k]==destination);
         assert(!a733_xhci_isoch_release(&x,1,0x82,tokens[k]));
@@ -140,21 +156,23 @@ static void six_records(void)
     assert(a733_xhci_mark_hub(&x,1)&&a733_xhci_hub_configure(&x,1,7,0,0)&&
            a733_xhci_open_interrupt(&x,1,0x81,1,12,now+1000000));
     UNTIL(x.devices[0].hub_configured);
-    /* A hub has at most seven ports in this core, so one hub binds seven children. */
+    /* This hub declares seven ports and can bind seven children. */
     for(unsigned j=1;j<A733_XHCI_DEVICES&&j<8;++j){
         assert(a733_xhci_bind_child(&x,1,j,3,now+1000000));
         UNTIL(x.devices[j].port_ready==3);enumerate(j+1);open_bulk(j+1);bulk_read(j+1,0x20+j);
-        for(unsigned k=0;k<j;++k)for(unsigned e=0;e<A733_XHCI_ENDPOINTS;++e){
-            assert(x.devices[j].endpoints[e].ring!=x.devices[k].endpoints[e].ring);
-            assert(x.devices[j].endpoints[e].bounce!=x.devices[k].endpoints[e].bounce);
-        }
+        for(unsigned k=0;k<j;++k)
+            for(unsigned e=0;e<a733_xhci_endpoint_count(&x.devices[j]);++e)
+                for(unsigned f=0;f<a733_xhci_endpoint_count(&x.devices[k]);++f){
+                    assert(x.devices[j].endpoints[e].ring!=x.devices[k].endpoints[f].ring);
+                    assert(x.devices[j].endpoints[e].bounce!=x.devices[k].endpoints[f].bounce);
+                }
     }
     assert(!a733_xhci_bind_child(&x,1,8,3,now+1000000));
     /* Every record's pages are distinct, aligned and inside the parent lease. */
     for(unsigned j=0;j<A733_XHCI_DEVICES;++j){
         const struct a733_xhci_device *d=&x.devices[j];
         assert(d->input>=(uint8_t *)x.extent.cpu&&d->device+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES&&d->device==d->input+4096);
-        for(unsigned e=0;e<A733_XHCI_ENDPOINTS;++e){
+        for(unsigned e=0;e<a733_xhci_endpoint_count(d);++e){
             const struct a733_xhci_endpoint *p=&d->endpoints[e];
             assert(!((uintptr_t)p->ring&4095)&&p->bounce+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES);
             assert((uint8_t *)p->ring+4096<=(uint8_t *)x.extent.cpu+A733_XHCI_MEMORY_BYTES);
@@ -173,11 +191,11 @@ static void legacy_iso(void)
     assert(a733_xhci_isoch_start(&x,1,0x81));
     for(unsigned k=0;k<40;++k){
         UNTIL(x.isoch.count>x.isoch.done);
-        unsigned i=(x.isoch.head+x.isoch.done)%A733_XHCI_ISOCH_TDS;
-        const struct a733_xhci_trb *t=&e->ring[(x.isoch.trb[i]-e->ring_pa)/16];
+        unsigned i=(x.isoch.head+x.isoch.done)%x.isoch.depth;
+        const struct a733_xhci_trb *t=&e->ring[(x.isoch.td[i].trb-e->ring_pa)/16];
         uint8_t *destination=cpu((uint64_t)t->parameter_lo|((uint64_t)t->parameter_hi<<32));
         assert(destination>=e->bounce&&destination+128<=e->bounce+4096);
-        memset(destination,(uint8_t)k,128);event(32,x.isoch.trb[i],13,28,e->number,x.devices[0].slot);
+        memset(destination,(uint8_t)k,128);event(32,x.isoch.td[i].trb,13,28,e->number,x.devices[0].slot);
         UNTIL(x.isoch.done);
         uint8_t output[128],*direct;const uint8_t *view;unsigned bytes;uint64_t token;
         assert(a733_xhci_isoch_acquire(&x,1,0x81,&view,&bytes,&token)==-1);
@@ -230,10 +248,66 @@ static void address_reuse(void)
     assert(a733_xhci_dma_release(&x,3,0x81,new_token));
     puts("PASS old lease token remains releasable after logical USB address reuse in another record");
 }
+static void event_segments(void)
+{
+    assert(x.event_segments==2&&reg[0x1028/4]==2);
+    uint64_t second=get64(x.erst+16);
+    unsigned first_count=get32(x.erst+8),second_count=get32(x.erst+24);
+    assert((x.event_pa&65535)==0xf000&&first_count==256);
+    assert(!(second&65535)&&second==x.event_pa+first_count*16);
+    assert(x.event_trbs==first_count+second_count&&second_count>=16);
+    unsigned saw_second=0;
+    for(unsigned i=0;i<x.event_trbs+1;++i){
+        unsigned old=x.event_index;
+        event(34,UINT64_C(1)<<24,1,0,0,0);
+        UNTIL(x.event_index!=old);
+        uint64_t erdp=get64(&reg[0x1038/4]);
+        assert((erdp&~UINT64_C(15))==x.event_pa+16*x.event_index);
+        assert((erdp&7)==(x.event_index>=first_count));
+        saw_second|=(unsigned)(erdp&7);
+    }
+    assert(saw_second);
+    puts("PASS xHCI event segments across 64 KiB with the matching dequeue segment index");
+}
+static void port_event_lag(void)
+{
+    const unsigned before=notice_count,old_index=x.event_index;
+    /* Hardware exposes CSC before the matching ring entry is visible. */
+    portsc=(portsc&~(1u|2u|(15u<<10)))|BIT(17);
+    UNTIL(notice_count>before);
+    assert((portsc&BIT(17))&&x.event_index==old_index);
+    assert(notice_count==before+1&&notices[before].kind==A733_XHCI_REMOVE);
+    event(34,UINT64_C(1)<<24,1,0,0,0);
+    UNTIL(!(portsc&BIT(17)));
+    assert(x.event_index!=old_index&&notice_count==before+1);
+    assert((get64(&reg[0x1038/4])&~UINT64_C(15))==x.event_pa+16*x.event_index);
+    puts("PASS early disconnect removal preserves the port latch until event retirement");
+}
+static void port_event_race(void)
+{
+    const unsigned before=notice_count,old_index=x.event_index;
+    /* A reset change already holds PSCEG high. A disconnect and a link
+     * change then become visible just before the W1C without a new event. */
+    portsc|=BIT(21);
+    port_change_during_ack=BIT(17)|BIT(22);
+    event(34,UINT64_C(1)<<24,1,0,0,0);
+    UNTIL(x.event_index!=old_index);
+    assert(!port_change_during_ack&&!(portsc&UINT32_C(0xfe0000)));
+    assert(notice_count==before+1&&notices[before].kind==A733_XHCI_REMOVE);
+    puts("PASS a matched port acknowledgment rearms all change bits and observes a concurrent disconnect");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);init_dma(argv[1]);
-    if(!strcmp(argv[1],"address-reuse"))address_reuse();
+    if(!strcmp(argv[1],"event-segments"))event_segments();
+    else if(!strcmp(argv[1],"event-segments-align")){
+        assert(x.event_segments==1&&reg[0x1028/4]==1&&!(x.event_pa&65535));
+        assert(x.event_trbs>256&&get32(x.erst+8)==x.event_trbs);
+        puts("PASS xHCI event ring relocates a sole segment to a 64 KiB boundary");
+    }
+    else if(!strcmp(argv[1],"port-event-lag"))port_event_lag();
+    else if(!strcmp(argv[1],"port-event-race"))port_event_race();
+    else if(!strcmp(argv[1],"address-reuse"))address_reuse();
     else if(!strcmp(argv[1],"irq-dma"))irq_dma();
     else if(!strcmp(argv[1],"legacy-iso"))legacy_iso();
     else if(!strcmp(argv[1],"six-records"))six_records();

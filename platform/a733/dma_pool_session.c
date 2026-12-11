@@ -11,7 +11,6 @@
 #endif
 
 _Static_assert(A733_DMA_CHANNELS<=DMA_SERVICE_JOBS,"one job per selected channel");
-_Static_assert(A733_I2S_PERIOD_CAPACITY<=DEVICE_MEMORY_PAGE,"one page backs each stream period");
 
 static struct a733_dma_pool_session *instance;
 static struct device_memory_pool *owned_pool;
@@ -78,6 +77,20 @@ static int same_extent(struct device_memory_extent a,struct device_memory_extent
 { return a.cpu==b.cpu && a.physical==b.physical && a.bytes==b.bytes; }
 static int contains(struct device_memory_extent e,uintptr_t start,size_t bytes)
 { return start>=e.cpu && bytes<=e.bytes && start-e.cpu<=e.bytes-bytes; }
+static size_t stream_bank(const struct a733_dma_pool_session *s)
+{
+    return DEVICE_MEMORY_PAGE+s->periods*s->period_stride;
+}
+static size_t allocation_bytes(const struct a733_dma_pool_session *s)
+{
+    if(s->periods)return s->count*stream_bank(s)+s->rx_staging_bytes;
+    return (size_t)s->count*DEVICE_MEMORY_PAGE*(client_data.bytes?1:3);
+}
+static size_t mapping_bytes(const struct a733_dma_pool_session *s)
+{
+    /* The DMA mapper owns complete cache lines. */
+    return (s->period_bytes+63u)&~(size_t)63u;
+}
 static int parent(const struct a733_dma_pool_session *s)
 {
     if(!s || s!=instance || !s->admitted || s->pool!=owned_pool ||
@@ -92,7 +105,7 @@ static int parent(const struct a733_dma_pool_session *s)
     return r->owner==owned_record.owner && r->generation==owned_record.generation &&
         r->first==owned_record.first && r->pages==owned_record.pages &&
         r->state==DEVICE_MEMORY_DEVICE && s->count && s->count<=DMA_SERVICE_JOBS &&
-        owned_extent.bytes==(size_t)s->count*DEVICE_MEMORY_PAGE*(s->periods?s->periods+1:client_data.bytes?1:3) &&
+        owned_extent.bytes==allocation_bytes(s) &&
         (!s->periods || ((s->count==1 || s->count==2) && s->periods>=2 && s->periods<=A733_I2S_STREAM_PERIODS));
 }
 static int exact_mapping(struct a733_dma_pool_session *s,const struct a733_dma_mapping *m)
@@ -108,16 +121,17 @@ static int exact_mapping(struct a733_dma_pool_session *s,const struct a733_dma_m
     }
     if((uintptr_t)m->cpu<owned_extent.cpu)return 0;
     size_t off=(uintptr_t)m->cpu-owned_extent.cpu;
-    if(off>=owned_extent.bytes || m->bus!=owned_extent.physical+off)return 0;
-    unsigned bank=(unsigned)(off/((s->periods+1)*4096));
-    off%=((s->periods+1)*4096);
+    const size_t stride=stream_bank(s);
+    if(off>=s->count*stride || m->bus!=owned_extent.physical+off)return 0;
+    unsigned bank=(unsigned)(off/stride);
+    off%=stride;
     enum a733_dma_access role=s->count==2?(bank?A733_DMA_READ:A733_DMA_WRITE):
         s->direction==A733_I2S_RECEIVE?A733_DMA_WRITE:A733_DMA_READ;
     if(m->access==A733_DMA_DESCRIPTORS){
-        if(!((off==0 && m->bytes==4096) ||
+        if(!((off==0 && m->bytes==DEVICE_MEMORY_PAGE) ||
              (off%64==0 && off/64<s->periods && m->bytes==64)))return 0;
-    }else if(off<4096 || off%4096 || m->bytes!=4096 ||
-             m->access!=role)return 0;
+    }else if(off<DEVICE_MEMORY_PAGE || (off-DEVICE_MEMORY_PAGE)%s->period_stride ||
+             m->bytes!=mapping_bytes(s) || m->access!=role)return 0;
     return a733_dma_native_operations.validate_mapping(&s->native,m);
 }
 static _Noreturn void fail(struct a733_dma_pool_session *s)
@@ -153,10 +167,13 @@ static void cache(void *cookie,enum a733_dma_cache operation,void *cpu,size_t by
     }
     if((uintptr_t)cpu<owned_extent.cpu) fail(s);
     size_t off=(uintptr_t)cpu-owned_extent.cpu;
-    int page=bytes==4096 && off%4096==0;
-    size_t local=off%((s->periods+1)*DEVICE_MEMORY_PAGE);
-    int descriptor=bytes==64 && local%64==0 && local/64<s->periods;
-    if(off>=owned_extent.bytes || (!page&&!descriptor) || bytes>owned_extent.bytes-off) fail(s);
+    const size_t bank_bytes=stream_bank(s);
+    if(off>=s->count*bank_bytes || bytes>owned_extent.bytes-off)fail(s);
+    const size_t local=off%bank_bytes;
+    if(local>=DEVICE_MEMORY_PAGE){
+        if((local-DEVICE_MEMORY_PAGE)%s->period_stride || bytes!=mapping_bytes(s))fail(s);
+    }else if(!((!local&&bytes==DEVICE_MEMORY_PAGE) ||
+               (bytes==64&&local%64==0&&local/64<s->periods)))fail(s);
     a733_dma_native_operations.cache(&s->native,operation,cpu,bytes);
 }
 static void barrier(void *cookie)
@@ -304,6 +321,15 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         for(unsigned j=0;j<i;++j)
             if(!a733_ranges_disjoint_nonempty(objects[i],sizes[i],objects[j],sizes[j])) return 0;
     }
+    /* Read the holder table description only after admitting the registry. */
+    const struct a733_clock_leases *registry=c->registry;
+    const struct a733_clock_holder *holders=registry->holders;
+    size_t holder_bytes;
+    if(!registry->initialized || (uintptr_t)holders%_Alignof(struct a733_clock_holder) ||
+       __builtin_mul_overflow(sizeof(*holders),registry->holder_count,&holder_bytes) ||
+       !image(holders,holder_bytes,1)) return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(objects[0]);++i)
+        if(!a733_ranges_disjoint_nonempty(objects[i],sizes[i],holders,holder_bytes)) return 0;
     if(!image((const void *)(uintptr_t)c->fatal,4,0) ||
        (c->fatal_cookie && !image(c->fatal_cookie,1,1)) ||
        !(supervised?a733_dma_startup_supervised_init(&s->startup,c->handoff,c->clock,c->registry,c->locks):
@@ -313,7 +339,8 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         uint16_t channels=c->handoff->service_channels;
         if(!image(stream,sizeof(*stream),0) || !stream->stream.cookie ||
            !image(stream->stream.cookie,sizeof(struct a733_i2s_platform),1) ||
-           periods<2 || periods>A733_I2S_STREAM_PERIODS || !period_bytes || period_bytes>A733_I2S_PERIOD_CAPACITY ||
+           periods<2 || periods>A733_I2S_STREAM_PERIODS || !period_bytes || period_bytes>A733_DMA_MAX_SEGMENT_BYTES ||
+           (stream->stream.cyclic && period_bytes%64) ||
            !channels || (stream->duplex?
              (!image(stream,2*sizeof(*stream),0) || stream[0].stream.direction!=A733_I2S_RECEIVE ||
               !dma_service_i2s_stream_pair(&stream[0],&stream[1]) || __builtin_popcount(channels)!=2):
@@ -322,30 +349,41 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
            period_bytes%(plan.dma_width*8) ||
            (unsigned)stream->stream.direction>A733_I2S_TRANSMIT)return 0;
         s->periods=periods;s->period_bytes=period_bytes;s->direction=stream->stream.direction;
+        s->period_stride=(period_bytes+DEVICE_MEMORY_PAGE-1)&~(size_t)(DEVICE_MEMORY_PAGE-1);
+        if(stream->stream.cyclic&&stream->stream.direction==A733_I2S_RECEIVE)
+            s->rx_staging_bytes=s->period_stride;
     }
     for(unsigned ch=0;ch<A733_DMA_CHANNELS;++ch)
         if(c->handoff->service_channels&(1u<<ch)) ++s->count;
     s->copy_bytes=c->copy_bytes;
-    size_t bank=(size_t)s->count*DEVICE_MEMORY_PAGE;
+    const size_t bank=(size_t)s->count*DEVICE_MEMORY_PAGE;
     if(ledger_pool && (stream ? client_data.bytes!=0 : client_data.bytes!=2*bank))return 0;
-    size_t required=bank*(periods?periods+1:client_data.bytes?1:3);
-    if(!device_memory_acquire(pool,c->handoff->allowed.owner,required,
+    if(!device_memory_acquire(pool,c->handoff->allowed.owner,allocation_bytes(s),
                               &s->lease,&s->extent)) return 0;
     instance=s;owned_pool=pool;owned_lease=s->lease;owned_extent=s->extent;
     s->pool=pool;s->admitted=1;
     struct device_memory_allocation *record=device_memory_lookup(pool,s->lease);
     record->state=DEVICE_MEMORY_DEVICE;owned_record=*record;
     if(stream){
-        struct dma_memory_window windows[4];struct dma_fifo_port ports[2];
+        static struct dma_memory_window windows[4];
+        static struct dma_fifo_port ports[2];
         unsigned width=stream->stream.format.container_bits/8;
         for(unsigned j=0;j<s->count;++j){
+            if(stream[j].stream.rx_staging||stream[j].stream.rx_staging_bytes||
+               (stream[j].stream.cyclic&&period_bytes%64))goto failed;
+            s->stream_profiles[j]=stream[j];
+            if(stream[j].stream.direction==A733_I2S_RECEIVE&&s->rx_staging_bytes){
+                const size_t offset=s->count*stream_bank(s);
+                s->stream_profiles[j].stream.rx_staging=(void *)(s->extent.cpu+offset);
+                s->stream_profiles[j].stream.rx_staging_bytes=s->rx_staging_bytes;
+            }
             enum a733_i2s_direction direction=stream[j].stream.direction;
             enum a733_dma_access role=direction==A733_I2S_RECEIVE?A733_DMA_WRITE:A733_DMA_READ;
-            uintptr_t base=s->extent.cpu+j*(periods+1)*4096;
-            uint64_t physical=s->extent.physical+j*(periods+1)*4096;
+            uintptr_t base=s->extent.cpu+j*stream_bank(s);
+            uint64_t physical=s->extent.physical+j*stream_bank(s);
             uintptr_t port=direction==A733_I2S_RECEIVE?A733_I2S0_RXFIFO:A733_I2S0_TXFIFO;
             windows[2*j]=(struct dma_memory_window){base,physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)};
-            windows[2*j+1]=(struct dma_memory_window){base+4096,physical+4096,(size_t)periods*4096,DMA_MEMORY_ROLE(role)};
+            windows[2*j+1]=(struct dma_memory_window){base+DEVICE_MEMORY_PAGE,physical+DEVICE_MEMORY_PAGE,periods*s->period_stride,DMA_MEMORY_ROLE(role)};
             ports[j]=(struct dma_fifo_port){port,3,1u<<width,1u<<8,
                 direction==A733_I2S_RECEIVE?A733_DMA_READ:A733_DMA_WRITE};
         }
@@ -355,27 +393,28 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         for(unsigned j=0;j<s->count;++j){
             enum a733_i2s_direction direction=stream[j].stream.direction;
             enum a733_dma_access role=direction==A733_I2S_RECEIVE?A733_DMA_WRITE:A733_DMA_READ;
-            uintptr_t base=s->extent.cpu+j*(periods+1)*4096;
-            uint64_t physical=s->extent.physical+j*(periods+1)*4096;
+            uintptr_t base=s->extent.cpu+j*stream_bank(s);
+            uint64_t physical=s->extent.physical+j*stream_bank(s);
             uintptr_t port=direction==A733_I2S_RECEIVE?A733_I2S0_RXFIFO:A733_I2S0_TXFIFO;
             struct a733_dma_mapping *maps=j?s->duplex_mappings:s->stream_mappings;
             struct a733_dma_segment *segments=&s->segments[j*A733_I2S_STREAM_PERIODS];
             while(!(c->handoff->service_channels&(1u<<channel)))++channel;
             for(unsigned i=0;i<periods;++i){
-                uintptr_t cpu=base+(i+1)*4096;uint64_t bus=physical+(i+1)*4096;
-                maps[i]=(struct a733_dma_mapping){(void *)cpu,bus,4096,role};
+                const size_t offset=DEVICE_MEMORY_PAGE+i*s->period_stride;
+                uintptr_t cpu=base+offset;uint64_t bus=physical+offset;
+                maps[i]=(struct a733_dma_mapping){(void *)cpu,bus,mapping_bytes(s),role};
                 struct a733_dma_endpoint ram={bus,0,width,8},device={port,3,width,8};
                 segments[i]=(struct a733_dma_segment){direction==A733_I2S_RECEIVE?device:ram,
                     direction==A733_I2S_RECEIVE?ram:device,period_bytes};
                 if(!exact_mapping(s,&maps[i]))goto failed;
             }
-            s->jobs[j]=(struct dma_service_job){.kind=DMA_SERVICE_I2S_STREAM,.channel=channel++,.stream=&stream[j],
+            s->jobs[j]=(struct dma_service_job){.kind=DMA_SERVICE_I2S_STREAM,.channel=channel++,.stream=&s->stream_profiles[j],
                 .transfer={{(void *)base,physical,4096,A733_DMA_DESCRIPTORS},segments,periods,maps,periods}};
             if(!exact_mapping(s,&s->jobs[j].transfer.descriptors) ||
-               !a733_i2s_stream_valid(&stream[j].stream,&s->jobs[j].transfer))goto failed;
+               !a733_i2s_stream_valid(&s->stream_profiles[j].stream,&s->jobs[j].transfer))goto failed;
         }
     }else{
-        struct dma_memory_window windows[3];
+        static struct dma_memory_window windows[3];
         const enum a733_dma_access roles[]={A733_DMA_DESCRIPTORS,A733_DMA_READ,A733_DMA_WRITE};
         struct device_memory_extent data=client_data;
         if(!data.bytes)data=(struct device_memory_extent){s->extent.cpu+bank,s->extent.physical+bank,2*bank};
@@ -415,7 +454,7 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         c->priority,bootstrap_stack,&s->bootstrap_state,c->affinity);
     creating_bootstrap=0;
     if(!s->bootstrap || !a733_dma_startup_bind_task(&s->startup,s->bootstrap)) goto failed;
-    struct dma_service_protected protected[4];
+    struct dma_service_protected protected[5];
     unsigned protected_count=0;
     if(ledger_pool){
         protected[protected_count++]=(struct dma_service_protected){0x41000000,0x41000000,0x1200000};
@@ -426,6 +465,11 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         protected[protected_count++]=(struct dma_service_protected){0x42000000,0x42000000,0x200000};
     }
     if(storage_bytes)protected[protected_count++]=(struct dma_service_protected){storage_base,storage_base,storage_bytes};
+    if(s->rx_staging_bytes){
+        const size_t offset=s->count*stream_bank(s);
+        protected[protected_count++]=(struct dma_service_protected){
+            s->extent.cpu+offset,s->extent.physical+offset,s->rx_staging_bytes};
+    }
     const struct dma_service_activation activation={s->bootstrap,prepared,s};
     if(!dma_service_init_deferred(&s->service,&operations,s,c->handoff->controller,
         c->handoff->service_channels,c->drain_ticks,s->jobs,s->count,protected,protected_count,

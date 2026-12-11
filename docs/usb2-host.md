@@ -28,7 +28,12 @@ see [Two hub tiers](#two-usb2-hub-tiers-share-the-three-device-records),
 [Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
 and [Audio capture](#an-isochronous-in-stream-carries-usb-audio-class-1-capture).
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
-endpoints and LUN 0. Storage configuration descriptors must contain the standard
+endpoints. The host allocates capacity records using GET MAX LUN and probes
+each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
+field allows units 0 through 15. A read selects a unit with a known capacity
+and 512-byte blocks. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
+
+Storage configuration descriptors must contain the standard
 32-byte configuration/interface/endpoint sequence for USB2, or the 44-byte
 sequence with two immediate SuperSpeed endpoint companions for Gen1. The direct
 Gen1 keyboard uses one 40-byte configuration with an immediate interrupt
@@ -151,9 +156,9 @@ owned pending TRB. Retiring address 0 applies separately to each device.
 
 The host controller driver (HCD) validates descriptor length, type and structure before passing a data
 completion to TinyUSB. Device and configuration probes must agree with their
-full responses. Strings use bounded probe/full lengths. GET_MAX_LUN must return
-one actual byte and LUN 0. This guard prevents short or changed configuration
-descriptors from reaching the pinned stack's less restrictive parser.
+full responses. Strings use bounded probe and full lengths. GET MAX LUN must
+return exactly one byte containing a valid logical unit number. The host
+validates configuration descriptors before passing them to TinyUSB.
 
 Only the read-only SCSI commands required by enumeration and READ10 are admitted.
 Bulk command wrappers and status wrappers have separate ownership. Before the
@@ -257,8 +262,9 @@ Earlier frozen images remain tied to their original compiled layouts.
 ## One external hub connects one downstream application device
 
 The native path links the pinned TinyUSB hub driver. It admits one directly
-attached high-speed USB2 hub with one to seven ports and one downstream device:
-a low-, full- or high-speed HID interface, or the existing high-speed MSC profile.
+attached high-speed USB2 hub with one downstream device in the single-leaf
+profile. The device may be a low-, full- or high-speed HID interface or a
+high-speed mass storage device.
 The single application device and hub use separate TinyUSB address ranges:
 with `CFG_TUH_DEVICE_MAX=2` and `CFG_TUH_HUB=2`, leaves use logical addresses 1
 and 2 and hubs use addresses 3 and 4; a single hub receives address 3. The original frozen single-leaf image used
@@ -270,9 +276,14 @@ Hub device descriptors must declare the single-TT or multi-TT high-speed
 protocol. Configuration descriptors must contain one interface and one interrupt
 IN endpoint: 25 bytes for single-TT, or 41 bytes for the canonical two-alternate
 multi-TT layout. Both alternates must declare the same endpoint, packet size and
-interval. The nine-byte class hub descriptor declares one to seven ports, bounded
-power/overcurrent modes and the source-defined transaction-translator think time.
-The port limit matches the pinned driver's one-byte status-change transfer.
+interval. The class hub descriptor declares the port count and the power,
+overcurrent and transaction-translator parameters. The host fetches the full
+descriptor when its bitmap fields extend past the nine-byte prefix. It sizes
+the interrupt status buffer from the port count plus the hub bit. USB 2.0
+allows up to 255 downstream port numbers. The xHCI route encodes USB2 port
+numbers above 14 as 15 and retains the actual port number for the transaction
+translator. [USB 2.0, sections 11.13.4 and 11.23.2.1](https://www.usb.org/document-library/usb-20-specification).
+[xHCI 1.2, section 6.2.2](https://www.intel.ie/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=444).
 A hub below this hub closes the entire session unless the session admits two
 hub tiers. Richer configurations and additional hub interfaces close the
 entire session. Existing single-result sessions still refuse another connected
@@ -310,8 +321,8 @@ This preserves the core's prohibition on reentrant API calls. TinyUSB's existing
 control queue serializes hub and leaf requests; each physical device retains
 its own descriptor probes and configuration prefix.
 
-Hub interrupt status uses private bounce DMA and a validated one-byte copied
-completion. Port status binds the first connected port until that port reports
+The controller writes each hub status transfer into its private bounce
+buffer. The host copies and validates the descriptor-sized bitmap. Port status binds the first connected port until that port reports
 a disconnect. A port status with connection clear, the port disabled and the
 connection-change bit set removes the child: TinyUSB closes it and the adapter
 starts the core's child detach, while the hub and its status transfer stay in
@@ -733,7 +744,7 @@ configuration. Workloads 9 and 11 remain refused.
 
 The Gen1 hub configuration is 31 bytes: one interface, one interrupt endpoint
 and its immediate six-byte companion. The class descriptor is exactly 12 bytes
-with type `0x2a`, one to seven ports, header-decode latency at most 1 microsecond
+with type `0x2a`, up to 15 ports, header-decode latency at most 1 microsecond
 and hub forwarding delay at most 400 nanoseconds. Hub configuration completes
 before a child receives a slot. Set Hub Depth selects zero for the root hub.
 Each downstream port receives explicit zero U1/U2 timeout settings before power.

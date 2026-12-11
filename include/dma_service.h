@@ -248,7 +248,7 @@ extern struct dma_service_wait_record dma_service_wake_record;
 #endif
 /* Copy only a collected CAPTURED_COPY staging lease for this task/job/ticket.
  * No pointer is queued; CPU destination must not alias service or DMA storage.
- * bytes is the job's period size, at most A733_I2S_PERIOD_CAPACITY. */
+ * bytes is the job's declared period size. */
 int dma_service_copy_period(struct dma_service *,unsigned,uint64_t,void *,size_t);
 /* Only init's private worker receives EL1t through the startup port hook. */
 BaseType_t dma_service_task_privileged(TaskFunction_t, void *);

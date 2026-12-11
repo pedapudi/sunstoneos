@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #include "../network/net.h"
 #include "../network/reorder.h"
+#include "lwip/dns.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -520,6 +521,354 @@ static void test_task(void)
     net_destroy(net);
 }
 
+static void test_udp_fragments(void)
+{
+    static uint8_t payload[SS_IPV4_UDP_MAX_BYTES], dgram[SS_IPV4_UDP_MAX_BYTES + 8];
+    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
+    memcpy(dev.mac, mac, 6);
+    dev.mtu = 67;
+    CHECK(net_create(&env, &dev, NULL) == NULL);
+    dev.mtu = 1500;
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    net_pass(net, 0); /* Gratuitous ARP. */
+    nframes = 0;
+    arp_reply(1000);
+
+    /* One byte moves the following payload across an odd ring boundary. */
+    struct net_sock_opts o = {.tx_size = sizeof payload + SS_RECORD_HEADER + 1, .rx_size = sizeof dgram};
+    struct net_sock *u = net_udp_open(net, 5000, &o);
+    struct ss_sock a;
+    attach(&a, u);
+    CHECK(ss_sock_sendto(&a, GW, 5001, "x", 1) == 1);
+    net_pass(net, 1000);
+    CHECK(nframes == 1 && atomic_load(&a.sh->tx_cons) == SS_RECORD_HEADER + 1);
+    nframes = 0;
+
+    for (size_t i = 0; i < sizeof payload; i++)
+        payload[i] = (uint8_t)(i * 13);
+    CHECK(ss_sock_sendto(&a, GW, 5001, payload, sizeof payload + 1) == 0);
+    CHECK(ss_sock_sendto(&a, GW, 5001, payload, sizeof payload) == sizeof payload);
+    room = 1;
+    net_pass(net, 1001);
+    CHECK(nframes == 1 && atomic_load(&a.sh->tx_cons) == SS_RECORD_HEADER + 1);
+    room = 64;
+    net_pass(net, 1002);
+    CHECK(nframes == (sizeof dgram + 1479) / 1480);
+    CHECK(atomic_load(&a.sh->tx_cons) == sizeof payload + 2 * SS_RECORD_HEADER + 1);
+
+    size_t offset = 0;
+    uint16_t id = rd16(frames[0] + 18);
+    for (unsigned i = 0; i < nframes; ++i) {
+        const uint8_t *ip = frames[i] + 14;
+        size_t bytes = rd16(ip + 2) - 20;
+        uint16_t flags = rd16(ip + 6);
+        CHECK(rd16(ip + 4) == id && (flags & 0x1fff) * 8 == offset && bytes <= 1480 &&
+              offset + bytes <= sizeof dgram && frame_len[i] == 34 + bytes);
+        CHECK((i + 1 < nframes) ? (flags & 0x2000) && bytes % 8 == 0 : !(flags & 0x2000));
+        CHECK(stcp_csum_fold(stcp_csum_add(0, ip, 20)) == 0);
+        if (offset + bytes <= sizeof dgram)
+            memcpy(dgram + offset, ip + 20, bytes);
+        offset += bytes;
+    }
+    CHECK(offset == sizeof dgram);
+    CHECK(rd16(dgram) == 5000 && rd16(dgram + 2) == 5001 && rd16(dgram + 4) == sizeof dgram);
+    CHECK(memcmp(payload, dgram + 8, sizeof payload) == 0);
+    uint32_t pseudo = (ADDR >> 16) + (ADDR & 0xffff) + (GW >> 16) + (GW & 0xffff) + 17 + sizeof dgram;
+    CHECK(stcp_csum_fold(stcp_csum_add(pseudo, dgram, sizeof dgram)) == 0);
+
+    nframes = 0;
+    net_sock_close(u);
+    net_pass(net, 1003);
+    net_destroy(net);
+}
+
+struct memory_budget { size_t bytes, limit; };
+
+static void *budget_alloc(void *ctx, size_t n)
+{
+    struct memory_budget *m = ctx;
+    if (n > m->limit - m->bytes)
+        return NULL;
+    void *p = calloc(1, n);
+    if (p)
+        m->bytes += n;
+    return p;
+}
+
+static void budget_release(void *ctx, void *p, size_t n)
+{
+    struct memory_budget *m = ctx;
+    m->bytes -= n;
+    free(p);
+}
+
+static void test_udp_reassembly(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    struct net_sock_opts o = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *u = net_udp_open(net, 5000, &o);
+    struct ss_sock a;
+    attach(&a, u);
+    net_pass(net, 0);
+    nframes = 0;
+
+    uint8_t payload[599], packet[sizeof payload + 8], received[sizeof payload], f[42];
+    for (size_t i = 0; i < sizeof payload; ++i)
+        payload[i] = (uint8_t)(i * 13);
+    size_t n = udp_dgram(packet, GW, ADDR, 5001, 5000, payload, sizeof payload), len = 0;
+    size_t baseline = memory.bytes;
+    /* Two concurrent datagrams, each split into 76 fragments. The odd
+     * fragments arrive first and each stream includes its own final fragment. */
+    for (size_t parity = 0; parity < 2; ++parity) {
+        for (size_t i = 8 * (1 - parity); i < n; i += 16) {
+            size_t bytes = n - i < 8 ? n - i : 8;
+            uint16_t flags = (uint16_t)(i / 8) | (i + bytes < n ? 0x2000 : 0);
+            ip_frame(f, &len, GW, ADDR, 17, flags, packet + i, bytes);
+            net_rx(net, f, len, 1000);
+            ip_frame(f, &len, GW + 1, ADDR, 17, flags, packet + i, bytes);
+            if (i == 0)
+                wr16(f + 40, 0); /* UDP checksum optional for IPv4. */
+            net_rx(net, f, len, 1000);
+        }
+    }
+    net_pass(net, 1000);
+    uint32_t from;
+    CHECK(ss_sock_recvfrom(&a, received, sizeof received, &from, NULL) == sizeof received &&
+          from == GW && !memcmp(received, payload, sizeof received));
+    CHECK(ss_sock_recvfrom(&a, received, sizeof received, &from, NULL) == sizeof received &&
+          from == GW + 1 && !memcmp(received, payload, sizeof received));
+    CHECK(memory.bytes == baseline);
+
+    /* A shorter inconsistent final range must not truncate queued data. A
+     * farther range must not extend it after the genuine final range. */
+    for (size_t i = 0; i < n; i += 8) {
+        size_t bytes = n - i < 8 ? n - i : 8;
+        if (i == 8)
+            continue;
+        uint16_t flags = (uint16_t)(i / 8) | (i + bytes < n ? 0x2000 : 0);
+        ip_frame(f, &len, GW, ADDR, 17, flags, packet + i, bytes);
+        net_rx(net, f, len, 1001);
+        if (i == 16 || i + bytes == n) {
+            uint16_t conflicting = i == 16 ? 1 : (uint16_t)((n + 7) / 8);
+            ip_frame(f, &len, GW, ADDR, 17, conflicting, packet + 8, 8);
+            net_rx(net, f, len, 1001);
+        }
+    }
+    ip_frame(f, &len, GW, ADDR, 17, 0x2001, packet + 8, 8);
+    net_rx(net, f, len, 1001);
+    net_pass(net, 1001);
+    CHECK(ss_sock_recvfrom(&a, received, sizeof received, &from, NULL) == sizeof received &&
+          from == GW && !memcmp(received, payload, sizeof received));
+    CHECK(memory.bytes == baseline);
+
+    /* Allocation refusal drops only the incoming fragment. The incomplete
+     * datagram releases its held bytes on the next scheduled expiration. */
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
+    net_rx(net, f, len, 1001);
+    CHECK(memory.bytes > baseline);
+    memory.limit = memory.bytes;
+    ip_frame(f, &len, GW, ADDR, 17, 0x2001, packet + 8, 8);
+    net_rx(net, f, len, 1001);
+    CHECK(memory.bytes == memory.limit);
+    memory.limit = SIZE_MAX;
+    uint64_t expiration = net_pass(net, 1001);
+    CHECK(expiration > 1001 && expiration != UINT64_MAX);
+    net_pass(net, expiration);
+    CHECK(memory.bytes == baseline);
+    nframes = 0;
+
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
+    net_rx(net, f, len, expiration + 1);
+    ip_frame(f, &len, GW, ADDR, 17, 0x2001, packet + 8, 8);
+    net_rx(net, f, len, expiration + 1);
+    CHECK(memory.bytes > baseline);
+    memory.limit = memory.bytes;
+    /* A nonfragment packet can reclaim an old incomplete datagram. */
+    memset(f, 0, sizeof f);
+    memcpy(f, mac, 6), memcpy(f + 6, gw_mac, 6), wr16(f + 12, 0x0806);
+    wr16(f + 14, 1), wr16(f + 16, 0x0800), f[18] = 6, f[19] = 4, wr16(f + 20, 1);
+    memcpy(f + 22, gw_mac, 6), wr32(f + 28, GW), wr32(f + 38, ADDR);
+    net_rx(net, f, sizeof f, expiration + 2);
+    memory.limit = SIZE_MAX;
+    net_pass(net, expiration + 2);
+    CHECK(nframes == 1 && rd16(frames[0] + 20) == 2 && memory.bytes == baseline);
+    nframes = 0;
+
+    ip_frame(f, &len, GW, ADDR, 17, 0x2000, packet, 8);
+    net_rx(net, f, len, expiration + 3);
+    CHECK(memory.bytes > baseline);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+}
+
+static unsigned find_udp_frame(uint16_t dport)
+{
+    for (unsigned i = 0; i < nframes; ++i)
+        if (frames[i][23] == 17 && rd16(frames[i] + 36) == dport)
+            return i;
+    CHECK(false);
+    return 0;
+}
+
+static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, uint64_t now)
+{
+    const uint8_t *request = frames[find_udp_frame(67)] + 42;
+    uint8_t message[300] = {2, 1, 6}, wire[320], frame[360];
+    memcpy(message + 4, request + 4, 4);
+    memcpy(message + 28, request + 28, 16);
+    wr32(message + 16, ADDR);
+    wr32(message + 236, 0x63825363);
+    uint8_t *o = message + 240;
+    *o++ = 53, *o++ = 1, *o++ = (uint8_t)type;
+    *o++ = 54, *o++ = 4, wr32(o, GW), o += 4;
+    *o++ = 51, *o++ = 4, wr32(o, 7200), o += 4;
+    *o++ = 58, *o++ = 4, wr32(o, 60), o += 4;
+    *o++ = 1, *o++ = 4, wr32(o, 0xffffff00u), o += 4;
+    *o++ = 3, *o++ = 4, wr32(o, GW), o += 4;
+    if (count) {
+        uint8_t addresses[12];
+        CHECK(count <= sizeof addresses / 4);
+        for (size_t i = 0; i < count; ++i)
+            wr32(addresses + i * 4, servers[i]);
+        /* Concatenate repeats even when a server spans option boundaries. */
+        *o++ = 6, *o++ = 2, memcpy(o, addresses, 2), o += 2;
+        *o++ = 6, *o++ = (uint8_t)(4 * count - 2);
+        memcpy(o, addresses + 2, 4 * count - 2), o += 4 * count - 2;
+    }
+    *o++ = 255;
+    size_t len = udp_dgram(wire, GW, UINT32_MAX, 67, 68, message, (size_t)(o - message)), frame_bytes;
+    ip_frame(frame, &frame_bytes, GW, UINT32_MAX, 17, 0, wire, len);
+    nframes = 0;
+    net_rx(net, frame, frame_bytes, now);
+}
+
+struct dns_result { unsigned calls; uint32_t answer; };
+
+static void got_dns(void *ctx, uint32_t answer)
+{
+    struct dns_result *r = ctx;
+    ++r->calls;
+    r->answer = answer;
+}
+
+static void dns_answer(uint32_t server, uint32_t ttl, unsigned rcode, uint64_t now)
+{
+    const unsigned i = find_udp_frame(53);
+    const uint8_t *query = frames[i];
+    CHECK(rd32(query + 30) == server);
+    uint16_t port = rd16(query + 34);
+    uint8_t message[300], packet[320], frame[360];
+    size_t n = frame_len[i] - 42;
+    CHECK(n < sizeof message - 16);
+    memcpy(message, query + 42, n);
+    message[2] = 0x81;
+    message[3] = (uint8_t)(0x80 | rcode);
+    wr16(message + 6, !rcode);
+    if (!rcode) {
+        uint8_t *a = message + n;
+        wr16(a, 0xc00c), wr16(a + 2, 1), wr16(a + 4, 1);
+        wr32(a + 6, ttl), wr16(a + 10, 4), wr32(a + 12, GW);
+        n += 16;
+    }
+    size_t len = udp_dgram(packet, server, ADDR, 53, port, message, n), frame_bytes;
+    ip_frame(frame, &frame_bytes, server, ADDR, 17, 0, packet, len);
+    nframes = 0;
+    net_rx(net, frame, frame_bytes, now);
+}
+
+static void test_dns_config_and_expiry(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {7}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    const uint32_t servers[] = {0xc6336401u, 0xc6336402u, 0xc6336403u};
+    net_dhcp_start(net, 0);
+    net_pass(net, 0);
+    dhcp_answer(2, servers, 3, 1000);
+    net_pass(net, 1000);
+    dhcp_answer(5, servers, 3, 2000);
+    net_pass(net, 2000);
+    CHECK(net_address(net) == ADDR && lwip_ntohl(ip4_addr_get_u32(dns_getserver(2))) == servers[2]);
+    nframes = 0;
+    arp_reply(2000);
+
+    struct dns_result r = {0};
+    net_resolve(net, "long.example", got_dns, &r, 2000);
+    net_pass(net, 2000);
+    uint16_t query_id = rd16(frames[find_udp_frame(53)] + 18);
+    struct net_sock_opts opts = {.tx_size = 4096, .rx_size = 4096};
+    struct net_sock *socket = net_udp_open(net, 5000, &opts);
+    struct ss_sock client;
+    attach(&client, socket);
+    CHECK(ss_sock_sendto(&client, servers[0], 5001, "x", 1) == 1);
+    net_pass(net, 2001);
+    CHECK(rd16(frames[find_udp_frame(5001)] + 18) == (uint16_t)(query_id + 1));
+    net_sock_close(socket);
+    dns_answer(servers[0], 0, 2, 3000);
+    net_pass(net, 3000);
+    dns_answer(servers[1], 0, 2, 4000);
+    net_pass(net, 4000);
+    dns_answer(servers[2], 0x7fffffffu, 0, 5000);
+    CHECK(r.calls == 1 && r.answer == GW);
+
+    net_resolve(net, "uncached.example", got_dns, &r, 6000);
+    net_pass(net, 6000);
+    dns_answer(servers[0], 0x80000001u, 0, 7000);
+    CHECK(r.calls == 2 && r.answer == GW);
+    net_resolve(net, "uncached.example", got_dns, &r, 7000);
+    net_pass(net, 7000);
+    CHECK(r.calls == 2);
+    dns_answer(servers[0], 0, 0, 8000);
+    CHECK(r.calls == 3 && r.answer == GW);
+
+    net_pass(net, 60000000);
+    arp_reply(60000001);
+    net_pass(net, 60000001);
+    dhcp_answer(5, servers + 1, 1, 60000002);
+    net_pass(net, 60000002);
+    CHECK(lwip_ntohl(ip4_addr_get_u32(dns_getserver(0))) == servers[1] && ip_addr_isany(dns_getserver(1)));
+    nframes = 0;
+    net_pass(net, 120000000);
+    dhcp_answer(5, NULL, 0, 120000001);
+    net_pass(net, 120000001);
+    CHECK(ip_addr_isany(dns_getserver(0)));
+    net_resolve(net, "missing.example", got_dns, &r, 120000002);
+    CHECK(r.calls == 4 && r.answer == 0);
+
+    net_pass(net, 180000000);
+    dhcp_answer(5, servers, 3, 180000001);
+    net_pass(net, 180000001);
+    CHECK(lwip_ntohl(ip4_addr_get_u32(dns_getserver(0))) == servers[0]);
+    nframes = 0;
+    net_pass(net, 240000000);
+    dhcp_answer(6, NULL, 0, 240000001);
+    net_pass(net, 240000001);
+    CHECK(net_address(net) == 0 && ip_addr_isany(dns_getserver(0)));
+
+    /* Stop DHCP's lease timers before advancing to the 31-bit TTL boundary. */
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    const uint64_t expiry = 5000 + UINT64_C(0x7fffffff) * 1000000;
+    net_resolve(net, "long.example", got_dns, &r, expiry - 1);
+    CHECK(r.calls == 5 && r.answer == GW);
+    net_resolve(net, "long.example", got_dns, &r, expiry);
+    CHECK(r.calls == 6 && r.answer == 0);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+    nframes = 0;
+}
+
 int main(void)
 {
     test_reorder();
@@ -527,6 +876,9 @@ int main(void)
     test_ring_indices();
     test_ring_threads();
     test_task();
+    test_udp_fragments();
+    test_udp_reassembly();
+    test_dns_config_and_expiry();
     if (failures) {
         printf("FAIL: %d\n", failures);
         return 1;

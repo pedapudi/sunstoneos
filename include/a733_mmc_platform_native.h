@@ -13,6 +13,7 @@ struct a733_mmc_platform_native {
     enum a733_mmc_emmc_host emmc_host;
     struct a733_storage_update *update;
     const struct a733_storage_bounds *bounds; /* Bounded descriptor-DMA writer; write-capable builds only. */
+    uint32_t write_dma_blocks; /* Derived from the bound platform's descriptor area. */
     unsigned initialized;
     unsigned holding; /* Register mutex entered by this binding, until leave or retain. */
     enum sunxi_mmc_sd_profile sd_profile; /* Set by successful actual platform admission. */

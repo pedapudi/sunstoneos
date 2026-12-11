@@ -252,6 +252,7 @@ void qemu_os_app_entry(const char *name, const struct ss_grant *grant)
     put(&l, " throttled="); put_dec(&l, (uint64_t)ss_throttled());
     put(&l, " t_us="); put_dec(&l, now_us());
     put(&l, " regions="); put_dec(&l, grant->region_count);
+    put(&l, " stack="); put_hex(&l, (uintptr_t)&l);
     flush(&l);
     atomic_store(&entered_at, now_us());
     atomic_store(&entered, 1);
@@ -394,7 +395,7 @@ void kernel_main(void)
 /* The virtual board's block device: a 40 MiB RAM disk that the check loads at 0x48000000 (a bare FAT32 volume). */
 #define LARGE_DISK ((const uint8_t *)(uintptr_t)0x48000000)
 #define LARGE_DISK_SECTORS 81920u
-static uint8_t large_buffers[3 * OS_LARGE_BUFFER_BYTES] __attribute__((aligned(64)));
+static uint8_t large_buffers[2][128u * 1024u] __attribute__((aligned(64)));
 static unsigned large_polls;
 static int large_read(void *unused, uint64_t sector, uint32_t count, uint8_t *buffer)
 {
@@ -423,7 +424,7 @@ const struct os_large_device *os_large_device(void)
 {
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_ABSENT) return 0;
     static const struct os_large_device device = {{0, large_read, LARGE_DISK_SECTORS}, {0, large_submit, large_poll},
-                                                  0, LARGE_DISK_SECTORS, large_buffers};
+                                                  0, LARGE_DISK_SECTORS, large_buffers[0], sizeof large_buffers[0] / 512u};
     return &device;
 }
 #endif

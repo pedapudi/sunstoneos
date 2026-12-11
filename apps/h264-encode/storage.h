@@ -10,6 +10,7 @@ struct h264_encode_storage {
     struct device_memory_lease nc_leases[9],wb_leases[3];
     uint32_t *table;
     uint8_t *upload,*copies[2],*buffers[A733_H264_ENCODE_BUFFERS];
+    struct a733_iommu_span spans[8];
     struct a733_iommu_tables tables;
     struct a733_h264_encode_job job;
     unsigned initialized,published;

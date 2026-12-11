@@ -13,7 +13,7 @@ static uint64_t endpoint_bytes(const struct a733_dma_endpoint *endpoint,
 static enum a733_dma_result validate_endpoint(
     const struct a733_dma_endpoint *endpoint, uint32_t bytes)
 {
-    if (endpoint->request > 63 ||
+    if (endpoint->request > A733_DMA_MAX_REQUEST ||
         (endpoint->width != 1 && endpoint->width != 2 && endpoint->width != 4) ||
         (endpoint->burst != 1 && endpoint->burst != 4 &&
          endpoint->burst != 8 && endpoint->burst != 16))

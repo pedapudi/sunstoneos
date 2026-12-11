@@ -50,7 +50,7 @@ struct a733_camera_capture_config {
     void *context; /* Shared by the supplied platform callbacks. */
     struct a733_capture_span memory[3]; /* READ parameters; WRITE Y and UV. */
     uint32_t *table_words; /* Exclusive CPU/physical arena, 16KiB aligned. */
-    size_t table_bytes; /* Zero keeps the legacy 32KiB arena; otherwise typed capacity. */
+    size_t table_bytes; /* Capacity of the reserved table arena. */
     uint64_t table_physical,frame_id;
     struct a733_csi_config receiver; /* Matching port/parser 0 or 1. */
     /* Negotiated sensor mode in UYVY or YUYV; sets every controller's frame
@@ -59,11 +59,13 @@ struct a733_camera_capture_config {
     const struct camera_sensor_bus *sensor_bus;
     const struct camera_sensor_driver *const *sensor_drivers;
     size_t sensor_driver_count;
-    /* Continuous capture only: 2..A733_CAMERA_DMA_SLOTS ring slots, each
-     * taking slot_bytes (a multiple of 4096 covering one plane) of both
-     * image spans. Zero keeps the single-image paths. */
-    uint8_t slots;
+    /* At least two continuous-capture slots, each taking slot_bytes
+     * (page aligned) in each image span and an entry in slot_metadata.
+     * The metadata is private CPU memory retained for the capture lifetime.
+     * Zero slots with null metadata selects single-image capture. */
+    unsigned slots;
     uint32_t slot_bytes;
+    struct a733_camera_dma_slot *slot_metadata;
     int color_bars;
     /* Existing native components execute through these platform operations.
      * now_us members are ignored in favor of the shared clock above.
@@ -105,6 +107,7 @@ enum a733_capture_state {
 #define A733_CAPTURE_QUIET_US 100000u
 struct a733_camera_capture {
     struct a733_camera_capture_config config;
+    struct a733_iommu_span spans[3];
     struct a733_iommu_tables tables;
     struct camera_sensor sensor;
     struct a733_camera_platform analog;

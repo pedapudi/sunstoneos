@@ -1163,15 +1163,19 @@ def main():
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     tag, fold = struct.unpack('<QQ', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4c4152474d4d, 'no-digest load: result tag %#x, not a loaded region with a differing fold' % tag)
-    # A region with no source is ready at once, above 4 GiB it would not fit the emulator, so the emulator's region is 256 MiB: The emulator's level-1 slot 1 starts at 0x50000000, where the ledger places it.
-    # the application times its passes, writes and reads back the address pattern, and reports no mismatch.
+    # A region with no source is ready at once. The virtual board has room
+    # for 256 MiB in slot 1. The application checks the address pattern there.
     c = run_case('large-region-unfilled', large_6g_elf, scenario(usb_ready_ms=usb_delay_ms), None, '4G')
     c.clean()
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     parts = {int(o): h for o, h in re.findall(r'APP-RESULT offset=(\d+) hex=([0-9a-f]+)', c.output)}
     words = struct.unpack('<64Q', bytes.fromhex(''.join(parts[o] for o in sorted(parts))))
     c.require(words[0] == 0x36474f4e45 and words[1] == 2 and words[2] == 0, 'tag/state/error %#x %d %d' % words[:3])
-    c.require(words[3] == 256 << 20 and words[4] == 0x50000000, 'region %#x at %#x' % (words[3], words[4]))
+    admitted = lines(c.output, 'LARGE-ADMITTED')
+    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (words[4], words[3]),
+              'the application reported a different region from admission')
+    c.require(words[3] == 256 << 20 and 0x50000000 <= words[4] and words[4] + words[3] <= 0x79000000
+              and not words[4] & 0x1fffff, 'region %#x at %#x' % (words[3], words[4]))
     c.require(all(t > 0 for t in words[8:8 + 24 + 6]), 'a pass has no time: %s' % (words[8:38],))
     c.require(words[38] == (256 << 20) // 8 and words[39] == 0, 'integrity: %d words, %d mismatches' % (words[38], words[39]))
     # A second EL0 task that runs in no application space reads the region: a permission fault, reported with the region's address.

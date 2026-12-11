@@ -25,7 +25,12 @@ int SS_SYS(_write)(int fd, const char *data, int n)
 int SS_SYS(_read)(int fd, char *out, int n)
 { return fd < 3 || !bound ? (errno = EBADF, -1) : result(ss_read(bound, fd, out, (size_t)n)); }
 long SS_SYS(_lseek)(int fd, long offset, int whence)
-{ return fd < 3 || !bound ? (errno = ESPIPE, -1) : result((long)ss_lseek(bound, fd, offset, whence)); }
+{
+    if (fd < 3 || !bound) { errno = ESPIPE; return -1; }
+    int64_t position = ss_lseek(bound, fd, offset, whence);
+    if (position < 0) { errno = (int)-position; return -1; }
+    return (long)position;
+}
 int SS_SYS(_isatty)(int fd) { return fd < 3; }
 int SS_SYS(_fstat)(int fd, struct stat *st)
 {
@@ -46,7 +51,14 @@ int SS_SYS(_stat)(const char *path, struct stat *st)
 int SS_SYS(_unlink)(const char *path) { return bound ? result(ss_unlink(bound, path)) : (errno = ENODEV, -1); }
 int SS_SYS(_rename)(const char *from, const char *to) { return bound ? result(ss_rename(bound, from, to)) : (errno = ENODEV, -1); }
 int SS_SYS(fsync)(int fd) { return bound ? result(ss_fsync(bound, fd)) : (errno = EBADF, -1); }
-int SS_SYS(ftruncate)(int fd, off_t size) { return bound ? result(ss_ftruncate(bound, fd, (uint64_t)size)) : (errno = EBADF, -1); }
+int SS_SYS(ftruncate)(int fd, off_t size)
+{
+    if (size < 0) { errno = EINVAL; return -1; }
+    return bound ? result(ss_ftruncate(bound, fd, (uint64_t)size)) : (errno = EBADF, -1);
+}
 /* posix_fallocate returns the error number instead of setting errno. */
 int SS_SYS(posix_fallocate)(int fd, off_t offset, off_t length)
-{ return bound ? -ss_posix_fallocate(bound, fd, (uint64_t)offset, (uint64_t)length) : EBADF; }
+{
+    if (offset < 0 || length <= 0) return EINVAL;
+    return bound ? -ss_posix_fallocate(bound, fd, (uint64_t)offset, (uint64_t)length) : EBADF;
+}

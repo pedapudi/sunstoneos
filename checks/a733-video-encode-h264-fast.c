@@ -56,8 +56,8 @@ int main(int argc,char **argv)
     struct a733_h264_encode_sizes z;
     if(!a733_h264_encode_sizes((uint32_t)a[0],(uint32_t)a[1],(uint32_t)a[2],(uint32_t)a[3],&z)){puts("{\"refused\":true}");return 0;}
     static uint8_t px[2];
-    job=(struct a733_h264_encode_job){.input={px,px+1},.frames=4,.width=(uint32_t)a[0],.height=(uint32_t)a[1],.stride=(uint32_t)a[2],.format=(uint32_t)a[3]};
-    const uint32_t need[A733_H264_ENCODE_BUFFERS]={z.input,z.input,A733_H264_ENCODE_RING_BYTES,z.recon,z.recon,z.aux,z.aux,z.line,z.line,z.misc};
+    job=(struct a733_h264_encode_job){.input={px,px+1},.picture_bytes=2097152u,.frames=4,.width=(uint32_t)a[0],.height=(uint32_t)a[1],.stride=(uint32_t)a[2],.format=(uint32_t)a[3]};
+    const uint32_t need[A733_H264_ENCODE_BUFFERS]={z.input,z.input,4194304u,z.recon,z.recon,z.aux,z.aux,z.line,z.line,z.misc};
     for(unsigned i=0;i<A733_H264_ENCODE_BUFFERS;++i)job.buffers[i]=(struct a733_h264_encode_span){a[4+i],need[i]};
     static uint32_t full[4][1024],fast[4][1024];
     unsigned s_full=0,s_fast=0;

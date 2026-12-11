@@ -87,7 +87,8 @@ int pcie_step(void)
 #endif
   const struct a733_pcie_nvme_config c={.identity=pcie.session.board.generation,
    .timeout_us=pcie.session.command_timeout_us,.vendor=pcie.session.vendor,.device=pcie.session.device,
-   .function=pcie.session.function,.irq=mode,.vectors=vectors,.namespace_id=pcie.session.namespace_id};
+   .function=pcie.session.function,.irq=mode,.vectors=vectors,.namespace_id=pcie.session.namespace_id,
+   .read_concurrency=1,.read_bytes=sizeof(pcie.data),.reads=&pcie.read};
   if(!a733_pcie_nvme_init(&pcie.nvme,&pcie.port,&c,pcie_nvme_pool(),irq))return fail();
   pcie.stage=1;return 0;
  }

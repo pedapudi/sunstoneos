@@ -18,9 +18,6 @@ enum a733_camera_dma_state {
     A733_CAM_DMA_FAULT, A733_CAM_DMA_READABLE, A733_CAM_DMA_REARM,
     A733_CAM_DMA_STREAM_START, A733_CAM_DMA_STREAMING
 };
-/* Continuous capture writes a ring of 2..A733_CAMERA_DMA_SLOTS frame slots.
- * Slot k's planes start k * slot_bytes into the Y and UV spans. */
-#define A733_CAMERA_DMA_SLOTS 4u
 #define A733_CAMERA_DMA_OWED_UNKNOWN UINT32_MAX
 enum a733_camera_slot {
     A733_SLOT_FREE,   /* Device-owned; no address register names it. */
@@ -30,7 +27,15 @@ enum a733_camera_slot {
     A733_SLOT_READY,  /* Complete and visible; queued for the consumer. */
     A733_SLOT_HELD    /* Taken by the consumer for reading. */
 };
+struct a733_camera_dma_slot {
+    uint32_t sequence;
+    unsigned next;
+    uint8_t state;
+};
+struct a733_camera_slot_queue { unsigned first, last; };
 struct a733_camera_ring {
+    struct a733_camera_dma_slot *slots;
+    struct a733_camera_slot_queue free, ready;
     uint64_t slot_bytes;
     /* Longest time allowed between two status reads, and the clock reading
      * taken before the latest one. */
@@ -40,9 +45,7 @@ struct a733_camera_ring {
      * observation, or unattributable after an address write that may have
      * raced a frame start. */
     uint32_t starts, delivered, dropped;
-    uint32_t sequence[A733_CAMERA_DMA_SLOTS]; /* Frame start count per slot. */
-    uint8_t state[A733_CAMERA_DMA_SLOTS], queue[A733_CAMERA_DMA_SLOTS];
-    uint8_t count, active, next, queued;
+    unsigned count, active, next, syncing, held;
     /* Frame-done flags still owed: observed starts minus observed
      * frame-done flags, never below zero. A733_CAMERA_DMA_OWED_UNKNOWN is
      * final: the count saturated, or two status reads were too far apart to
@@ -155,9 +158,10 @@ int a733_camera_dma_readout(struct a733_camera_dma *,uint64_t deadline_us);
  * device writes. Ownership stays DEVICE; faults retain everything. */
 int a733_camera_dma_rearm(struct a733_camera_dma *,uint64_t deadline_us);
 /* Continuous capture from ARMED, with the parser in video capture mode and
- * the producer stopped. slots (2..A733_CAMERA_DMA_SLOTS) frame slots of
+ * the producer stopped. The caller supplies private CPU-only metadata for
+ * each slot, retained through stop or fault. At least two frame slots of
  * slot_bytes each (a multiple of 4096 that covers one plane) must fit both
- * spans; every slot stays device-owned until delivered. The call reads the
+ * spans. Every slot stays device-owned until delivered. The call reads the
  * clock, and the producer must not start a frame before it. Slot 0 is
  * already programmed, start_stream runs, and STREAMING then reads status
  * once per poll. The address registers latch at each frame start, as the
@@ -181,7 +185,7 @@ int a733_camera_dma_rearm(struct a733_camera_dma *,uint64_t deadline_us);
  * name it. Delivered slots are invalidated by sync_slot, then queued in
  * capture order. Errors fault. The deadline bounds STREAM_START and then
  * STREAMING until renew replaces it. */
-int a733_camera_dma_stream(struct a733_camera_dma *, unsigned slots,
+int a733_camera_dma_stream(struct a733_camera_dma *, struct a733_camera_dma_slot *, unsigned slots,
                            uint64_t slot_bytes, uint64_t interval_us, uint64_t deadline_us);
 /* From STREAMING only: replace the deadline with one later than the last
  * clock reading. No I/O; without renewal the stream faults at the deadline. */

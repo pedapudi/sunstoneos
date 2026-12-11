@@ -17,6 +17,8 @@ extern int os_task_at_el1(void);
 #include "a733_memory_uncached.h"
 #include "platform.h"
 #include "a733_storage_digest.h"
+#include "a733_i2c_bus.h"
+#include "a733_uart_bus.h"
 #include "aarch64_device_memory.h"
 #include <string.h>
 #if defined(SUNSTONE_BOARD_SUPERVISED) && defined(SUNSTONE_BOARD_USB3)
@@ -35,6 +37,80 @@ static uint8_t runtime_profile_digest[32];
 #ifndef SUNSTONE_BOARD_SUPERVISED
 static uint64_t seen_progress;
 #endif
+
+/* One holder for each supplier that can keep a token in this composition. */
+enum board_rail_holder {
+    BOARD_RAIL_DOMAIN_VERIFY,
+    BOARD_RAIL_USB0,
+    BOARD_RAIL_TYPEC,
+    BOARD_RAIL_USB2,
+    BOARD_RAIL_RADIO,
+#ifdef SUNSTONE_A733_OS
+    BOARD_RAIL_SD0,
+    BOARD_RAIL_NPU,
+    BOARD_RAIL_CPU_CLOCK,
+    BOARD_RAIL_PERF_SNAPSHOT,
+    BOARD_RAIL_G2D,
+    BOARD_RAIL_VIDEO_DECODE,
+    BOARD_RAIL_VIDEO_ENCODE,
+#ifdef SUNSTONE_A733_OS_GPU
+    BOARD_RAIL_GPU_PMIC,
+    BOARD_RAIL_GPU_VOLTAGE,
+#endif
+#elif defined(SUNSTONE_BOARD_APPLICATION)
+    /* The standalone kit can combine GPU and NPU with an application. */
+    BOARD_RAIL_APP_DEVICE,
+    BOARD_RAIL_APP_GPU_PMIC,
+    BOARD_RAIL_APP_GPU_VOLTAGE,
+    BOARD_RAIL_APP_NPU,
+#endif
+    BOARD_RAIL_HOLDER_COUNT
+};
+static struct a733_rail_holder board_rail_holders[BOARD_RAIL_HOLDER_COUNT];
+
+enum board_clock_holder {
+    BOARD_CLOCK_PMIC,
+    BOARD_CLOCK_USB0,
+    BOARD_CLOCK_TYPEC,
+    BOARD_CLOCK_USB2,
+    BOARD_CLOCK_RADIO,
+    BOARD_CLOCK_RADIO_CE,
+#ifdef SUNSTONE_A733_OS
+    BOARD_CLOCK_SD0,
+    BOARD_CLOCK_THERMAL,
+    BOARD_CLOCK_NPU,
+    BOARD_CLOCK_CPU,
+    BOARD_CLOCK_DMA0,
+    BOARD_CLOCK_AUDIO_REFERENCE,
+    BOARD_CLOCK_AUDIO_PARENT,
+    BOARD_CLOCK_AUDIO_CONTROLLER,
+    BOARD_CLOCK_PWM,
+    BOARD_CLOCK_RTC,
+    BOARD_CLOCK_IOMMU,
+    BOARD_CLOCK_G2D,
+    BOARD_CLOCK_VIDEO_DECODE,
+    BOARD_CLOCK_VIDEO_ENCODE,
+#ifdef SUNSTONE_A733_OS_GPU
+    BOARD_CLOCK_GPU_PARENT,
+#endif
+#ifdef SUNSTONE_A733_OS_RADIO_SCAN
+    BOARD_CLOCK_BLUETOOTH,
+#endif
+#elif defined(SUNSTONE_BOARD_APPLICATION)
+    BOARD_CLOCK_APP_DEVICE,
+    BOARD_CLOCK_APP_IOMMU,
+    BOARD_CLOCK_APP_SENSOR_BUS,
+    BOARD_CLOCK_APP_THERMAL,
+    BOARD_CLOCK_APP_GPU_PARENT,
+    BOARD_CLOCK_APP_NPU,
+#endif
+    BOARD_CLOCK_HOLDER_COUNT
+};
+static struct a733_clock_holder board_clock_holders[BOARD_CLOCK_HOLDER_COUNT
+#ifdef SUNSTONE_A733_OS
+    + A733_I2C_BUS_COUNT + A733_UART_PORT_COUNT
+#endif
+    ];
 static uint64_t service_deadline(void)
 {return atomic_load_explicit(&board.live_until,memory_order_acquire)-10000;}
 int board_live(void *unused)
@@ -397,7 +473,23 @@ void a733_smp_diagnostic_start(void)
 #ifdef SUNSTONE_BOARD_APPLICATION
     if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
 #endif
-    if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL))platform_panic("board shared providers",4);
+    static struct a733_gpu_resource_client pck_clients[1 /* USB2 */
+#ifdef SUNSTONE_BOARD_APPLICATION
+        +1 /* The linked device's sealed declaration. */
+#endif
+    ];
+    size_t pck_count=0;
+    if(a733_board_host_workload(s->workload))
+        pck_clients[pck_count++].id=s->pck_client;
+#ifdef SUNSTONE_BOARD_APPLICATION
+    extern int board_application_pck_client(unsigned *) __attribute__((weak));
+    if(board_application_pck_client){
+        if(!board_application_pck_client(&pck_clients[pck_count].id))platform_panic("board shared providers",4);
+        ++pck_count;
+    }
+#endif
+    if(!a733_native_usb_init_clients(&providers.shared,&b,board_live,board_fail,NULL,A733_RAIL_HOLDERS(board_rail_holders),
+        A733_CLOCK_HOLDERS(board_clock_holders),pck_clients,pck_count))platform_panic("board shared providers",4);
     static const struct os_task_stack_bound functions[] OS_TASK_STACK_SECTION = {
         OS_TASK_STACK_BOUND(pmic, 2048), OS_TASK_STACK_BOUND(board_usb0_task, 2048),
         OS_TASK_STACK_BOUND(typec, 2048), OS_TASK_STACK_BOUND(power, 2048),

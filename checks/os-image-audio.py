@@ -43,7 +43,8 @@ CASES = ['two-generations-pcm-headroom-and-stream-reuse', 'discontinuous-period-
          'failure-window-keeps-admission-open', 'return-retains-unproven-phase-until-deadline',
          'return-observes-deadline-between-mutex-attempts', 'return-verifies-final-interrupt-mask',
          'owner-blocks-on-idle-and-busy-reply', 'owner-preserves-device-publication-racing-reply',
-         'owner-retains-on-exact-operation-expiry', 'open-rules-and-run-time-configuration']
+         'owner-retains-on-exact-operation-expiry', 'open-rules-and-run-time-configuration',
+         'captures-more-than-64-periods-and-refuses-insufficient-memory']
 LENGTHS = [16000, 20480, 80000]
 if not __debug__:
     raise RuntimeError('checks require assertions')

@@ -175,7 +175,8 @@ int main(int argc,char **argv)
         static struct hevc_model m;memset(&m,0,sizeof(m));m.variant=variant;
         setup(&m.common,variant==5?UINT64_C(0x3332100021321):UINT64_C(0x3331000021320));
         m.header_bits[0]=plan.pictures[0].header_bits;m.header_bits[1]=plan.pictures[1].header_bits;
-        struct a733_clock_leases clocks={0};assert(a733_clock_leases_init(&clocks,now,&m));
+        static struct a733_clock_holder clock_holders[2];
+        struct a733_clock_leases clocks={0};assert(a733_clock_leases_init(&clocks,now,&m,A733_CLOCK_HOLDERS(clock_holders)));
         struct a733_gpu_resource_manager power={0};struct a733_gpu_resource_ops po={now,resource_read,unused_update,unused_rail};
         assert(a733_gpu_resources_init(&power,&po,&m));uint64_t pt=0;struct a733_gpu_power_resources ready;
         assert(a733_gpu_resources_acquire(&power,2,9,DEADLINE,&pt,&ready)==A733_GPU_RESOURCE_OK);

@@ -12,28 +12,51 @@ from the unified ledger before concurrent device operation. It completes the
 read-only EL0 payload alias before publishing the typed parent pool
 ([allocation and conversion](designs/ledger-nc.md)).
 The lease is sized from the device count in
-[a733_usb_memory.h](../include/a733_usb_memory.h). A record takes
-`4 KiB * (2 + 2 * endpoints)`: two context pages, and one ring page and one
-copy-buffer page per endpoint, EP0 included (40 KiB at the default four
-endpoints). The controller pages (16 KiB) and eight scratch pages come first,
+[a733_usb_memory.h](../include/a733_usb_memory.h). Each record reserves two
+context pages, an EP0 ring page and an EP0 copy-buffer page. Other endpoints
+take a ring and a copy-buffer page from the shared backing. The owner allocates
+their CPU records as it opens endpoints. A device can open every endpoint
+context allowed by xHCI if enough shared pages are available. The owner returns
+those pages after Disable Slot completion and release of any outstanding
+application DMA loans.
+The controller pages and eight scratch pages come first,
 then the records that fit before the 4 MiB shared data pool, then the rest
 after it. `A733_USB_MEMORY_PARENT_FOR(n)` gives the lease for `n` records and
 `A733_USB_MEMORY_ARENA_FOR(n)` the backing allocation: the lease plus
 the 3 MiB kept for retained JPEG buffers, in whole 2 MiB blocks.
-The OS build setting `SUNSTONE_USB_HOST_DEVICES` sets 1 to 127 records, defaulting to 24; controller
-initialization also checks its actual MaxSlots. Shared OS and TinyUSB objects
-use the same value (`cmake/usb-host-devices.cmake`).
-`SUNSTONE_USB_HOST_ENDPOINTS` sets 2 to 31 endpoint contexts per device,
-defaulting to four. At 24 devices the parent is `0x4fe000` bytes and the ledger
-backing is 8 MiB. At 127 devices the parent is `0x904000` bytes (5 records before
-the shared pool, 122 after it) and the backing is 14 MiB. Placement is a ledger
+The OS reserves up to 127 records before reading the controller so it can
+publish the payload alias before starting the scheduler. USB 2.0 section
+4.1.1 defines the 127 nonzero wire addresses. Controller initialization reads
+`HCSPARAMS1.MaxSlots`, limits `CONFIG.MaxSlotsEn` to the backed slots, and
+allocates cached device, hub and descriptor records for that count. Hubs and
+functions share the admitted wire addresses. Images with a smaller DMA memory
+budget can declare it with `SUNSTONE_USB_HOST_DEVICES`.
+`SUNSTONE_USB_HOST_ENDPOINTS` controls backing bytes per record, with one
+pair reserved for EP0 and the other pairs shared across device records. It
+defaults to four pairs. At 24 devices the parent is `0x508000` bytes and the ledger
+backing is 10 MiB. At 127 devices the parent is `0x90e000` bytes (four records before
+the shared pool, 123 after it) and the backing is 14 MiB. Placement is a ledger
 result below 4 GiB; OS images reserve no fixed linked USB arena.
-CPU-only HID parser state uses cached ledger memory sized by the same count.
+CPU-only HID parser state uses cached ledger memory sized by the admitted address count.
 `checks/a733-xhci-dma.py --devices 127` checks controller geometry;
 `checks/usb-ledger-memory.py` and `checks/usb-ledger-alias.py` check the OS
 allocation, mapping and refusal paths. Every page retains its admitted address
 for the lease's lifetime. The parent stays
 DEVICE-owned during operation and is never returned to the allocator.
+
+The controller programs the event segment from the maximum outstanding
+endpoint requests admitted by the reported slot count and the image, the
+queued isochronous descriptors and one active command. It accounts for a
+port change per root port, an isochronous overrun, a Stop Endpoint completion
+that races an event, and the free dequeue entry. The owner acknowledges a root
+port only after publishing the dequeue of its event (xHCI 1.2 section 4.19.2).
+It clears the full change field and samples PORTSC again so a change arriving
+during acknowledgment can neither keep generation disabled nor hide a
+connection that dropped during the write. The host
+splits contiguous backing at 64 KiB boundaries, programs up to the controller's
+reported ERST limit, and publishes the dequeue segment index. The [xHCI 1.2 specification, sections 4.9.4,
+4.19.2 and table 6-95](https://www.intel.ie/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=515)
+defines the dequeue, event and segment-size rules.
 
 ## Bulk and interrupt transfers retain completed pages
 
@@ -69,8 +92,14 @@ Single-transaction interrupt endpoints support IN and OUT directions.
 
 ## Camera packets share the retained page pool
 
-One isochronous IN stream can keep eight service intervals on its ring. Each
-interval uses a free shared page. Completed intervals move out of the ring
+The command, control, bulk and interrupt paths each serialize one entry
+per ring. Those rings use one pending TRB, one unused dequeue position and
+a Link TRB. An isochronous IN ring has the same two overhead positions
+and one TRB per admitted service interval. The controller follows the
+Link TRB to the ring base and toggles the cycle bit as specified in
+[xHCI 1.2 sections 4.9.2 and 4.9.3](https://www.intel.la/content/dam/www/public/us/en/documents/technical-specifications/extensible-host-controler-interface-usb-xhci.pdf#page=175).
+
+Each isochronous interval uses a free shared page. Completed intervals move out of the ring
 queue when `a733_xhci_isoch_acquire` returns their pointer, actual byte count and
 token. The caller can retain these pages as fragments of a camera frame while
 the controller submits later intervals into other pages.

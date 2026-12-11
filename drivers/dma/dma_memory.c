@@ -1,5 +1,4 @@
 #include "dma_memory.h"
-#include "aarch64_device_memory.h"
 
 #define ROLES (DMA_MEMORY_ROLE(A733_DMA_READ) | DMA_MEMORY_ROLE(A733_DMA_WRITE) | DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS))
 #define WIDTHS ((1u << 1) | (1u << 2) | (1u << 4))
@@ -9,42 +8,44 @@ int dma_memory_init(struct dma_memory_policy *p, const struct dma_memory_window 
                     size_t count, const struct dma_fifo_port *ports, size_t port_count,
                     dma_translate_fn translate, void *cookie)
 {
-    if (!p || p->initialized || !windows || !count || count > DMA_MEMORY_MAX_WINDOWS ||
-        port_count > DMA_MEMORY_MAX_PORTS || (port_count && !ports) || !translate) return 0;
+    if (!p || p->initialized || !count || !translate ||
+        count > SIZE_MAX / sizeof(*windows) || port_count > SIZE_MAX / sizeof(*ports)) return 0;
+    const size_t windows_bytes = count * sizeof(*windows), ports_bytes = port_count * sizeof(*ports);
+    if (!a733_ranges_disjoint_nonempty(windows, windows_bytes, p, sizeof(*p)) ||
+        !a733_ranges_disjoint_or_empty(ports, ports_bytes, p, sizeof(*p)) ||
+        !a733_ranges_disjoint_or_empty(windows, windows_bytes, ports, ports_bytes)) return 0;
     for (size_t i = 0; i < count; ++i) {
         const struct dma_memory_window *w = &windows[i];
         if (!w->cpu || !w->bytes || (w->cpu & 63) || (w->physical & 63) || (w->bytes & 63) ||
             w->cpu > UINTPTR_MAX - w->bytes || w->physical >= A733_DMA0_DATA_LIMIT || w->bytes > A733_DMA0_DATA_LIMIT - w->physical ||
             !w->roles || (w->roles & ~ROLES) ||
-            a733_extents_overlap_prechecked(w->cpu, w->bytes, (uintptr_t)p, sizeof(*p))) return 0;
+            a733_extents_overlap_prechecked(w->cpu, w->bytes, (uintptr_t)p, sizeof(*p)) ||
+            a733_extents_overlap_prechecked(w->cpu, w->bytes, (uintptr_t)windows, windows_bytes) ||
+            (ports_bytes && a733_extents_overlap_prechecked(w->cpu, w->bytes, (uintptr_t)ports, ports_bytes))) return 0;
         if ((w->roles & DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)) &&
             (w->physical >= A733_DMA0_DESCRIPTOR_LIMIT || w->bytes > A733_DMA0_DESCRIPTOR_LIMIT - w->physical)) return 0;
         for (size_t j = 0; j < i; ++j)
             if (a733_extents_overlap_prechecked(w->cpu, w->bytes, windows[j].cpu, windows[j].bytes) ||
                 a733_extents_overlap_prechecked(w->physical, w->bytes, windows[j].physical, windows[j].bytes)) return 0;
     }
+    uint64_t requests[A733_DMA_WRITE + 1] = {0};
     for (size_t i = 0; i < port_count; ++i) {
         const struct dma_fifo_port *f = &ports[i];
-        if (f->address >= A733_DMA0_DATA_LIMIT || !f->request || f->request > 63 ||
+        if (f->address >= A733_DMA0_DATA_LIMIT || !f->request || f->request > A733_DMA_MAX_REQUEST ||
             (f->access != A733_DMA_READ && f->access != A733_DMA_WRITE) ||
             !f->widths || (f->widths & ~WIDTHS) || !f->bursts || (f->bursts & ~BURSTS)) return 0;
         unsigned width = f->widths & (1u << 4) ? 4 : f->widths & (1u << 2) ? 2 : 1;
         if (f->address % width || width > A733_DMA0_DATA_LIMIT - f->address) return 0;
         for (size_t j = 0; j < count; ++j)
             if (a733_extents_overlap_prechecked(f->address, width, windows[j].physical, windows[j].bytes)) return 0;
-        for (size_t j = 0; j < i; ++j)
-            if (f->request == ports[j].request && f->access == ports[j].access) return 0;
+        uint64_t request = UINT64_C(1) << f->request;
+        if (requests[f->access] & request) return 0;
+        requests[f->access] |= request;
     }
-    /* Copy through a temporary so input tables may reside in the output object. */
-    struct dma_memory_policy result = {0};
-    for (size_t i = 0; i < count; ++i) result.windows[i] = windows[i];
-    for (size_t i = 0; i < port_count; ++i) result.ports[i] = ports[i];
-    result.window_count = count;
-    result.port_count = port_count;
-    result.translate = translate;
-    result.cookie = cookie;
-    result.initialized = 1;
-    *p = result;
+    *p = (struct dma_memory_policy){
+        .windows = windows, .ports = ports, .window_count = count, .port_count = port_count,
+        .translate = translate, .cookie = cookie, .initialized = 1
+    };
     return 1;
 }
 

@@ -75,7 +75,7 @@ class Machine:
 
 
 def native_cases(image,count):
-    parent=0x440000+max(0,count-5)*0xa000
+    parent=0x440000+max(0,count-4)*0xa000
     total=(parent+0x300000+0x1fffff)&~0x1fffff
     base=0x50000000;alias=0x7a040000;payload=base+0x40000
     cases=[]
@@ -155,7 +155,7 @@ endif()
 '''.replace('@ROOT@',str(ROOT))
     (source/'CMakeLists.txt').write_text(text)
     cases=[]
-    for name,setting,expected in (('default',None,24),('one',1,1),('all',127,127),('zero',0,None),('above',128,None),
+    for name,setting,expected in (('default',None,127),('one',1,1),('all',127,127),('zero',0,None),('above',128,None),
                                   ('word','many',None)):
         command=['cmake','-S',str(source),'-B',str(out/('cmake-'+name)),'-G','Unix Makefiles','-DCMAKE_MAKE_PROGRAM=/usr/bin/make',
                  '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DEXPECTED='+str(expected)]
@@ -175,7 +175,7 @@ def main():
     native=[native_cases(build(out/str(n),n),n) for n in (24,127)]
     harness.save(out/'result.json',dict(passed=True,physical_access=False,cmake=cmake,native=native,
         scope='Actual AArch64 OS NC-pool constructor, native binding predicate and lease allocator; owner allocation and alias publication are modeled. No controller DMA executes.'))
-    print('PASS USB ledger backing: build setting 24/127, NC request, publication order, leases, aliases and refusal paths')
+    print('PASS USB ledger backing: 127 by default and smaller arenas, NC request, publication order, leases, aliases and refusal paths')
 
 
 if __name__=='__main__':main()

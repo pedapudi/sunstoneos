@@ -7,6 +7,8 @@
 void pll_reference(const uint32_t *,uint32_t,uint32_t *,uint32_t *,uint32_t *);
 struct fixture {
     struct a733_clock_leases registry;
+    struct a733_clock_holder clock_holders[3];
+
     struct a733_display_pll_config config;
     struct a733_display_pll pll;
     uint32_t phy[128],host[256],lcd[256],top[64],ccu[0x2000/4];
@@ -85,7 +87,7 @@ static int barrier(void *ctx)
 static void setup(struct fixture *f,unsigned enabled,uint32_t hs,uint32_t ls,uint32_t target_hs,uint32_t target_ls)
 {
     memset(f,0,sizeof(*f));f->now=1;f->lock_delay=40;
-    assert(a733_clock_leases_init(&f->registry,now,f));
+    assert(a733_clock_leases_init(&f->registry,now,f,A733_CLOCK_HOLDERS(f->clock_holders)));
     struct a733_clock_token token;
     assert(a733_clock_acquire(&f->registry,77,A733_CLOCK_PERI0|A733_CLOCK_FABRIC,
         A733_CLOCK_VO0|A733_CLOCK_DISPLL1,10000,&token)==A733_CLOCK_OK);

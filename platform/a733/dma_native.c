@@ -25,7 +25,10 @@ int a733_dma_native_init(struct a733_dma_native *n, uintptr_t register_cpu,
                          size_t count, const struct dma_fifo_port *ports, size_t port_count,
                          void (*fatal)(void *), void *cookie)
 {
-    if (!n || n->initialized || !fatal || !windows || !count || count > DMA_MEMORY_MAX_WINDOWS ||
+    if (!n || n->initialized || !fatal || !count ||
+        count > SIZE_MAX / sizeof(*windows) || port_count > SIZE_MAX / sizeof(*ports) ||
+        !a733_ranges_disjoint_nonempty(windows, count * sizeof(*windows), n, sizeof(*n)) ||
+        !a733_ranges_disjoint_or_empty(ports, port_count * sizeof(*ports), n, sizeof(*n)) ||
         (register_cpu & 4095) || (register_physical & 4095) ||
         register_cpu > UINTPTR_MAX - 0x2000 || register_physical > UINT64_MAX - 0x2000 ||
         !aarch64_device_cache_stride()) return 0;

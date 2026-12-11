@@ -13,5 +13,5 @@ __attribute__((used,retain)) const uint64_t storage_read_sd_modes[4]={
  * The preparer checks these immutable bytes from the actual linked image. */
 __attribute__((used,retain)) const uint64_t storage_read_dma_geometry[6]={
  UINT64_C(0x4153373353444431),1,12,STORAGE_READ_MAX_BLOCKS,UINT64_C(0x41c00000),
- SUNXI_MMC_DMA_DESCRIPTORS*sizeof(struct sunxi_mmc_dma_descriptor)};
+ SUNXI_MMC_DMA_SLOTS(STORAGE_READ_OUTPUT)*sizeof(struct sunxi_mmc_dma_descriptor)};
 #endif

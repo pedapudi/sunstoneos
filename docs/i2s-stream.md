@@ -190,7 +190,7 @@ because the copy window described below is empty with fewer than four.
 Capture keeps every raw period reserved for DMA. Each period occupies
 separate cache lines. Initial publication cleans and invalidates them; later CPU
 access only reads them. The worker copies a completed period into a private
-staging buffer of `A733_I2S_PERIOD_CAPACITY` (4,096) bytes. It invalidates the raw range and issues a barrier
+staging span sized for one declared period. It invalidates the raw range and issues a barrier
 before copying, using the existing native INVALIDATE operation without cleaning
 DMA-written data. A second barrier after the copy completes its memory loads
 before the postcheck reads the package-count, destination and remaining-byte
@@ -366,16 +366,25 @@ cyclic RX's undocumented device-ordering gap also remains open.
 
 ## OS capture can consume guarded cyclic periods
 
-The OS capture service in `apps/os/audio.c` accepts `cyclic=1` in its private
-`os_audio_stream_config`. It uses the same fixed four-period DMA ring as the
-native audio application. A completed `CAPTURED_COPY` grants the driver's private
-staging buffer; `dma_service_copy_period` copies it into the client ring before
-the exact ticket is returned. The OS never reads cyclic DMA pages directly.
+The OS capture service accepts `cyclic=1` in its private
+`os_audio_stream_config`. It declares four DMA periods, the minimum for the
+guard on both sides of each copied period. Each allocation rounds the declared
+period size to whole pages. DMA0's 25-bit byte counter bounds one descriptor
+(A733 User Manual V1.00, sections 13.1.4.2 and 13.1.7.12). The allocator supplies the payload
+space and reserves one extra period for the cyclic receive copy outside the
+DMA windows. A completed `CAPTURED_COPY` grants that staging span until the
+client copies the period into its ring and returns the ticket.
 A full client ring drops the completed copy and still returns its ticket.
-The next delivered frame offset exposes that gap.
+The next delivered frame offset exposes that gap. The declared span holds the
+PCM slots and one record per slot. Finite capture acquires a single ledger
+allocation for the declared maximum PCM, the last DMA period's padding, and
+the number of complete periods needed for the session's frame count.
 
-Finite mode remains the default. Selecting cyclic mode does not establish the
-physical completion/reuse ordering described above. Existing OS session tools
+Finite mode remains the default. Admission requires whole PCM frames and
+whole DMA bursts. The completion path checks the remaining FIFO hold time and
+retains or stops when it cannot keep up. The available time depends on the FIFO
+occupancy at completion and the sample rate. Cyclic mode also requires the
+physical completion and reuse ordering described above. Existing OS session tools
 have no cyclic-mode admission record, so no cyclic OS board launch is queued.
 The native audio launcher's existing ordering condition remains required.
 

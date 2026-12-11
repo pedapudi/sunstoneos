@@ -15,7 +15,7 @@ int a733_smp_launch_prepare(void)
         s->magic==A733_BOARD_SESSION_MAGIC&&s->version==2&&s->bytes==sizeof(*s)&&
         s->workload==NPU_BOARD_WORKLOAD&&s->epoch==REQUEST[3]&&s->generation==REQUEST[4]&&
         s->lease==REQUEST[6]&&CONTRACT->reserved[1]==s->memory_authority,14);
-    ADMIT(n->owner&&n->command_admission&&n->supervisor&&!n->reserved&&n->pck_client<16&&
+    ADMIT(n->owner&&n->command_admission&&n->supervisor&&!n->reserved&&
         n->pck_client!=s->pck_client&&n->owner!=s->pmic_owner&&n->owner!=s->usb0_owner,14);
     ADMIT(!s->minimum_reload_us&&!s->maximum_recovery_us&&!s->guard_us&&
         !s->reset_by_us&&!s->rtc_control&&!s->rtc_divider&&!s->rtc_source&&

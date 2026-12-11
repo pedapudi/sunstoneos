@@ -44,9 +44,6 @@ static void xTaskNotifyGive(void *p){assert(p);++notified;}
 static void platform_exit(unsigned status){(void)status;abort();}
 static int os_large_sd_declared(void){return 1;}
 static unsigned close_calls, close_ok=1;
-static uint64_t sd_deadline(uint64_t v){return v;}
-static int sd_time_left(uint64_t v){(void)v;return 1;}
-static void sd_pause(void){}
 static void fake_close(void){++close_calls;}
 static int fake_closed(void){return close_ok;}
 '''
@@ -106,11 +103,18 @@ int main(int argc,char **argv)
 '''
 
 READ_SETUP = r'''
+#include "sd_hw.h"
 static atomic_uint storage_state,close_proven;
 static _Atomic uint64_t read_closed_us;
-static uint64_t sunstone_deadline_now_us(void){return 0;}
+static uint64_t model_now=10,return_deadline=UINT64_MAX;
+static uint64_t now_us(void){return model_now;}
+static uint64_t sunstone_deadline_now_us(void){return now_us();}
+static uint64_t os_cpu_return_deadline_us(void){return return_deadline;}
+static void sd_pause(void){model_now+=OS_SD_PAUSE_US;}
 static void os_application_wake_main(void){}
 static int opened=1;
+static uint8_t buffer;
+static uint8_t *buffers=&buffer;
 static uint8_t os_sd_pf_closed;                                     /* the close's PF withstand-field record (large_sd.c) */
 struct platform_state {uint64_t stage,fault,fault_why,fault_line,refused;unsigned irq_mode;uint8_t pf_found;};
 static struct platform_state platform={.irq_mode=1};
@@ -119,19 +123,23 @@ static unsigned mask_calls,irq_off_calls;
 static int sd_irq_mask_settled(void){++mask_calls;return mask_ok;}
 static int a733_mmc_platform_irq(struct platform_state *p,int on)
 {assert(p==&platform&&!on);++irq_off_calls;if(irq_off_ok)p->irq_mode=0;return irq_off_ok;}
-static struct {uint64_t lifetime_deadline_us;} config={100};
-struct device_memory_lease {void *pool;};
-static struct device_memory_pool {int initialized;} descriptor_pool={1};
-static struct device_memory_lease descriptor_lease={(void *)1};
+static struct {uint64_t lifetime_deadline_us;} config={UINT64_MAX};
+static struct device_memory_pool descriptor_pool;
+static struct device_memory_lease descriptor_lease={.pool=(uintptr_t)&descriptor_pool};
 enum a733_mmc_platform_result {A733_MMC_ERROR,A733_MMC_PENDING,A733_MMC_BUSY,A733_MMC_CLOSED,A733_MMC_RETAINED};
-static unsigned native_result=A733_MMC_CLOSED,released,retained;
+static unsigned native_result=A733_MMC_CLOSED,released,retained,native_calls;
+static uint64_t native_deadline;
 static enum a733_mmc_platform_result a733_mmc_platform_close(void *p,uint64_t end)
-{(void)p;(void)end;return native_result;}
+{
+    assert(p==&platform && descriptor_lease.pool && buffers==&buffer);
+    assert(!irq_live && !irq_owner_on && !platform.irq_mode && now_us()<end);
+    if(native_calls++)assert(native_deadline==end);
+    native_deadline=end;
+    return native_result;
+}
 static int a733_mmc_platform_retain(void *p){(void)p;++retained;return 1;}
-static int device_memory_release(void *pool,struct device_memory_lease lease)
-{assert(pool==&descriptor_pool&&lease.pool);++released;return close_ok;}
-static void vTaskDelay(unsigned tick){(void)tick;}
-static uint64_t now_us(void){return 0;}
+int device_memory_release(struct device_memory_pool *pool,struct device_memory_lease lease)
+{assert(pool==&descriptor_pool&&lease.pool==(uintptr_t)pool);++released;return close_ok;}
 #define PLATX(r) (r)
 '''
 
@@ -141,22 +149,33 @@ int main(int argc,char **argv)
     assert(argc==2);int test=atoi(argv[1]);
     assert(os_sd_quiesce_register());assert(storage_quiesce.registered);
     if(test)atomic_store(&storage_state,SD_OPEN);
-    if(test==2)native_result=A733_MMC_RETAINED;
-    if(test==3)close_ok=0;
+    if(test==2){native_result=A733_MMC_RETAINED;return_deadline=now_us()+100;}
+    if(test==3){close_ok=0;config.lifetime_deadline_us=now_us()+100;}
     if(test==4)mask_ok=0;
     if(test==5)irq_off_ok=0;
+    if(test==6){native_result=A733_MMC_PENDING;return_deadline=now_us()+2*OS_SD_PAUSE_US;}
+    if(test==7)return_deadline=0;
     requested=failing=1;
     enum os_quiesce_result r=os_quiesce_step(NULL);
-    if(test==0){assert(r==OS_QUIESCE_DONE);assert(!released);return 0;}
-    assert(r==OS_QUIESCE_PENDING);assert(!released);
+    if(test==0){assert(r==OS_QUIESCE_DONE&&!released&&!native_calls);return 0;}
+    assert(r==OS_QUIESCE_PENDING&&!released);
+    uint64_t started=now_us();
     close_owner();r=os_quiesce_step(NULL);
-    if(test==1){assert(r==OS_QUIESCE_DONE);assert(close_proven);assert(!opened);assert(released==1);}
-    if(test==2){assert(r==OS_QUIESCE_FAULT);assert(!close_proven);assert(opened);assert(!released);assert(retained==1);}
-    if(test==3){assert(r==OS_QUIESCE_FAULT);assert(!close_proven);assert(opened);assert(released==1);}
-    if(test==4||test==5){assert(r==OS_QUIESCE_FAULT&&!close_proven&&opened&&!released&&retained==1);}
+    if(test==1){
+        assert(r==OS_QUIESCE_DONE&&close_proven&&!opened&&released==1);
+        assert(!buffers&&!descriptor_lease.pool&&read_closed_us==now_us());
+        assert(native_calls==1&&native_deadline==started+OS_SD_CLOSE_WORST_US);
+    }else{
+        assert(r==OS_QUIESCE_FAULT&&!close_proven&&opened&&buffers==&buffer&&descriptor_lease.pool);
+        assert(released==(test==3?1u:0u)&&retained==(test==3?0u:1u));
+    }
+    if(test==2)assert(native_calls==1&&native_deadline==return_deadline);
+    if(test==3)assert(native_calls==1&&native_deadline==config.lifetime_deadline_us);
+    if(test==6)assert(native_calls==2&&native_deadline==return_deadline&&now_us()==return_deadline);
+    if(test==4||test==5||test==7)assert(!native_calls);
     assert(mask_calls==1&&!irq_live);
     assert(irq_off_calls==(test==4?0u:1u));
-    if(test<4)assert(!irq_owner_on&&!platform.irq_mode);
+    if(test!=4&&test!=5)assert(!irq_owner_on&&!platform.irq_mode);
     return 0;
 }
 '''
@@ -190,8 +209,9 @@ def main():
         depth+=(native[end]=='{')-(native[end]=='}');end+=1
     close='static void close_owner(void)\n'+native[a:end]
     tracker=owner[owner.index('/* Owner-only fields;'):owner.index('static enum os_quiesce_result storage_quiesce_step')]
+    deadlines='\n'.join(function(native,name) for name in ('sd_deadline','sd_attempt_deadline','sd_time_left'))
     variants={'owner':PREAMBLE+OWNER_SETUP+tracker+adapter(owner)+'\n'+function(owner,'owner_quiesce_step')+'\n'+function(owner,'owner_open_allowed')+OWNER_TEST,
-              'read':PREAMBLE+READ_SETUP+adapter(native)+'\n'+close+READ_TEST}
+              'read':PREAMBLE+READ_SETUP+deadlines+'\n'+adapter(native)+'\n'+close+READ_TEST}
     def check(text,name,cases):
         d=args.output/name;d.mkdir(exist_ok=True)
         src=d/'check.c';src.write_text(text);binary=d/'check'
@@ -204,18 +224,24 @@ def main():
             run=subprocess.run([str(binary),str(i)],capture_output=True,text=True)
             if run.returncode:return False
         return True
-    count=0
     for name,text in variants.items():
         if args.case and name not in args.case:continue
-        cases=9 if name=='owner' else 6
+        cases=9 if name=='owner' else 8
         assert check(text,name,cases),name
         absent=text.replace('os_quiesce_register(&storage_quiesce)','1')
         assert not check(absent,name+'-missing-registration',cases)
         call=function(text,'storage_quiesce_step')
         exits=text.replace(call,call.replace('{','{platform_exit(9);',1),1)
         assert not check(exits,name+'-exit',cases)
-        count+=2
-    print('PASS selected storage quiescence cases and registration/exit mutants; native hardware effects are modeled')
+        if name=='read':
+            mutations={
+                'ignore-return-deadline':text.replace('if(closing&&closing<deadline)deadline=closing;','(void)closing;'),
+                'poll-after-deadline':text.replace('if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}',''),
+                'clear-unproven-buffer':text.replace('if (r != A733_MMC_CLOSED) {','if (r != A733_MMC_CLOSED) {buffers=NULL;'),
+            }
+            for defect,mutant in mutations.items():
+                assert not check(mutant,name+'-'+defect,cases),defect
+    print('PASS storage quiescence cases and registration, exit, deadline and ownership mutants; native hardware effects are modeled')
 
 
 if __name__=='__main__':main()

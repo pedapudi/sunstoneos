@@ -15,20 +15,25 @@ output route or native controller adapter is qualified.
 ## Discovered modes pass a separate hardware check
 
 The Extended Display Identification Data (EDID) parser accepts complete digital
-EDID 1.3/1.4 records through eight
-128-byte blocks. It checks the advertised extension count, every block checksum,
-Consumer Technology Association (CTA) extension boundaries and the separate
-DisplayID section checksum. Failure leaves
-the caller's mode inventory unchanged. The parser extracts base and CTA detailed
-timings, common integer-rate CTA video codes, and DisplayID I/VII detailed timings.
-It reports skipped timing encodings, unknown extensions and inventory truncation.
-Standard and established timings require an additional Display Monitor Timings
-(DMT) table or timing formula;
-the parser reports their presence instead of inventing porch values.
+EDID 1.3 or 1.4 records. The 128-byte base block supplies the extension count.
+EDID 1.4 can advertise up to 255 extension blocks when the record has no block
+maps, for 256 blocks in total.
+[VESA Enhanced EDID, Release A, revision 2, section 2.2 and table 3.1](https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/3X/b/b/bb5ea9561337ca1921f1380e85b1ab7d99b69483.pdf#page=21).
+
+The parser checks the advertised length, each block checksum, Consumer Technology
+Association (CTA) extension boundaries and the separate DisplayID checksum.
+It visits base and CTA detailed timings, common integer-rate CTA video codes, and
+DisplayID I/VII detailed timings in record order. Repeated advertised timings
+also reach the visitor. The inventory reports skipped timing encodings and
+unknown extensions. Standard and established timings require an additional
+Display Monitor Timings table or timing formula.
 
 Connector operations detect attachment, read complete EDID and validate modes.
-Enumeration samples attachment before and after reading. Inventories bind to the
-connector and its local generation. A sampled disconnect or provider event change
+Enumeration samples attachment before and after reading. The inventory borrows
+the caller's EDID scratch buffer or the fixed panel's timing list. Keep the EDID
+bytes unchanged while the inventory is in use. Visit its timings with
+`sunstone_display_visit_modes` or select one with `sunstone_display_choose`.
+Inventories bind to the connector and its local generation. A sampled disconnect or provider event change
 invalidates an earlier inventory. Providers with interrupt hotplug events supply
 an event generation. The HDMI adapter samples HPD and reports no interrupt event
 source; pulses entirely between samples remain undetectable. Existing HDMI service
@@ -42,9 +47,9 @@ Admission does not program a clock. The HDMI constructor accepts generic pixel
 timing and derives the exact hardware profile key used by the frozen session ABI.
 The TV timing controller consumes that pixel timing. HDMI admits its existing
 exact 720p60 and 1080p60 analog profiles; an already prepared owner admits only its authenticated
-profile. DisplayPort admits its existing 720p60 profile and refuses EDIDs with
-more than one extension because its copied-result ABI holds only 256 bytes.
-The shared parser itself can handle larger EDIDs.
+profile. DisplayPort admits its existing 720p60 profile by visiting timings as it
+reads each advertised block. Its copied result retains up to two blocks for
+diagnostics.
 
 The DE planner consumes generic pixel timing and either XRGB8888 or RGB565 geometry.
 The existing LCD and TV entry points delegate their surface geometry to that
@@ -78,13 +83,13 @@ hardware limits and do not establish that either panel works on this board.
 
 ## Host evidence and remaining physical work
 
-no host check checks recorded Dell DP/HDMI, Acer DisplayID and Apple
-DisplayID EDIDs, malformed lengths/checksums, generation changes, exact mode
-admission, both panel descriptions and bounded panel sequences. Downloaded bytes,
-URLs, revisions, SHA-256 values and licenses are recorded in
-[the display source manifest](display-class-sources.json). Raw records stay outside
-tracked source. Reference-derived legal notices are in
-[the notice file](display-panel-MIT.txt).
+The [EDID host check](../checks/display-edid.c) uses a synthetic 256-block
+EDID with 255 valid timings. Its final extension provides the only timing
+accepted by the HDMI and DisplayPort profiles. The check also validates
+connector-generation invalidation and refusal of a short record or damaged
+checksum. Downloaded reference files, revisions, hashes and licenses are listed
+in [the display source manifest](display-class-sources.json). Required legal
+notices are in [the notice file](display-panel-MIT.txt).
 
 The existing scanout and native ownership checks cover the composed retained DMA
 path. The DSI application fixture exercises supported authenticated 720p and 1080p

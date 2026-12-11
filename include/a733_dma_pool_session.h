@@ -33,10 +33,12 @@ struct a733_dma_pool_session {
     struct device_memory_extent extent;
     struct dma_service_job jobs[DMA_SERVICE_JOBS];
     struct a733_dma_segment segments[DMA_SERVICE_JOBS];
+    struct dma_service_i2s_stream_profile stream_profiles[2];
     struct a733_dma_mapping mappings[DMA_SERVICE_JOBS][2];
     struct a733_dma_mapping stream_mappings[A733_I2S_STREAM_PERIODS];
     struct a733_dma_mapping duplex_mappings[A733_I2S_STREAM_PERIODS];
     unsigned periods,period_bytes;
+    size_t period_stride,rx_staging_bytes;
     enum a733_i2s_direction direction;
     unsigned count, copy_bytes, admitted;
     atomic_uint state;
@@ -76,15 +78,15 @@ int a733_dma_pool_session_storage(const void *,size_t bytes);
 int a733_dma_pool_session_backing(struct device_memory_pool *,void *data,size_t data_bytes);
 int a733_dma_pool_session_init(struct a733_dma_pool_session *,
                               const struct a733_dma_pool_config *);
-/* Fixed I2S0 consumer of the same native singleton and DMA worker. One selected
- * DMA channel, 2..8 period pages plus one descriptor page. The profile/cookie
- * must be protected image memory; direction admits only its exact FIFO route.
- * Period payloads are whole frames, at most A733_I2S_PERIOD_CAPACITY bytes,
- * 8-access aligned; each period has its own page.
- * For duplex, pass two compatible profiles with duplex=1, RX first and TX
- * second, and select exactly two channels. Each direction has its own descriptor
- * page and period pages. stream_mappings is RX; duplex_mappings is TX.
- * Parent and every allocation remain DEVICE for the image lifetime. */
+/* I2S0 consumer of the same native singleton and DMA worker. One descriptor
+ * page and one disjoint page-rounded allocation per declared period. Payloads
+ * hold whole frames and 8-access bursts within the DMA0 byte count. The
+ * profile and cookie live in protected storage. Direction selects the FIFO.
+ * The provider supplies the cyclic RX staging span outside the DMA windows.
+ * Duplex takes two profiles with duplex=1, RX first and TX second, and two
+ * channels. Each direction has its own descriptor and payload allocations.
+ * stream_mappings is RX and duplex_mappings is TX. The allocation stays
+ * reserved for the image lifetime. */
 int a733_dma_pool_session_stream_init(struct a733_dma_pool_session *,
     const struct a733_dma_pool_config *,const struct dma_service_i2s_stream_profile *,
     unsigned periods,unsigned period_bytes);

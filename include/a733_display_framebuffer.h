@@ -55,6 +55,8 @@ struct a733_display_framebuffer {
     struct a733_media_clock_config media_config;
     struct a733_power_domain_row row;
     struct a733_iommu iommu;
+    size_t table_bytes, frame_base;
+    struct a733_iommu_span span;
     struct a733_iommu_tables tables;
     struct a733_de de;
     struct a733_de_config de_config;

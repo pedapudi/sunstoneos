@@ -359,12 +359,29 @@
      }
  }
  #else
-@@ -396,12 +568,14 @@
+@@ -396,28 +568,15 @@
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
--    if(!a733_native_usb_init(&providers.shared,&b,board_live,board_fail,NULL))platform_panic("board shared providers",4);
-+    if(!a733_native_usb_init(&providers.shared,&b,board_live,board_usb0_provider_fail,NULL))platform_panic("board shared providers",4);
+-    static struct a733_gpu_resource_client pck_clients[1 /* USB2 */
+-#ifdef SUNSTONE_BOARD_APPLICATION
+-        +1 /* The linked device's sealed declaration. */
+-#endif
+-    ];
+-    size_t pck_count=0;
+-    if(a733_board_host_workload(s->workload))
+-        pck_clients[pck_count++].id=s->pck_client;
+-#ifdef SUNSTONE_BOARD_APPLICATION
+-    extern int board_application_pck_client(unsigned *) __attribute__((weak));
+-    if(board_application_pck_client){
+-        if(!board_application_pck_client(&pck_clients[pck_count].id))platform_panic("board shared providers",4);
+-        ++pck_count;
+-    }
+-#endif
+-    if(!a733_native_usb_init_clients(&providers.shared,&b,board_live,board_fail,NULL,A733_RAIL_HOLDERS(board_rail_holders),
+-        A733_CLOCK_HOLDERS(board_clock_holders),pck_clients,pck_count))platform_panic("board shared providers",4);
++    if(!os_board_providers_init(&b,board_usb0_provider_fail,
++         A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
 +    if(a733_board_host_workload(s->workload)&&(!os_usb_quiesce_start||!os_usb_quiesce_start()))
 +        platform_panic("USB return registration",5);
      static const struct os_task_stack_bound functions[] OS_TASK_STACK_SECTION = {
