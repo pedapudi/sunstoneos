@@ -30,6 +30,14 @@ and samples CPU0's scheduler-accounted idle time over 100 ms. The evidence
 records name the timer mode and speculation setting for each result.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
+The `top` session's little-endian input can append two 64-bit target
+byte rates for CPUs 6 and 7. A zero rate leaves that core unpaced. Each
+4 KiB block contributes 8 KiB of logical traffic from reads and writes.
+The worker sets the next block time on the architectural counter with
+a fractional period. This allows the same linked image to run with
+or without pacing. The result records both the requested byte rates
+and the rates achieved across complete sweeps.
+
 ## The reference sequence preserves task ownership and interrupt ordering
 
 The FreeRTOS reference is revision

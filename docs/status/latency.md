@@ -18,6 +18,22 @@ local PMR restore met the +1 µs bar on all seven secondary cores. Refer to
 the scheduler status for CPU0 and per-core changes.
 [Scheduler timing scope](scheduler.md)
 
+### A55 wake tails under A76 memory traffic
+
+With CPU0 running `top`, the same unpartitioned image ran three
+interleaved trials at each of two A76 stream rates. At CPU6 and CPU7
+rates of 2.320 and 2.600 GB/s, CPU4 and CPU5 reached 38.250 and
+43.042 µs. Pacing the streams to 2.091 and 2.330 GB/s lowered those
+maxima to 36.958 and 37.458 µs. These rates count bytes in the
+fixture's read/write sweeps. Heavy A76 memory work can lengthen A55
+wake tails on the shared memory path.
+
+CPU5 returned within the earlier protected baseline's +1 µs allowance.
+CPU4 and CPU6 remained 1.667 and 1.583 µs above that baseline even at
+its A76 rates. The paced run let the two A55 streams complete more
+sweeps, so it did not hold the entire memory traffic mix constant.
+[Scheduler board records](../evidence/scheduler.jsonl)
+
 **Board-qualified scope:** GPU and NPU completion wake latency, from the completion interrupt handler's entry to the waiting task running, in one returning image on port 3-1 (entry `1794707177945351013-cb244af9`): alone, with both devices running, and with five CPU workers streaming.
 
 ## Capabilities
