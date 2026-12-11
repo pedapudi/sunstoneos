@@ -14,7 +14,7 @@ PERIPHERAL = struct.Struct('<16I3Q')
 MEASUREMENT = struct.Struct('<2I6Q20Q')
 LATENCY = struct.Struct('<6Q')
 STREAM = struct.Struct('<11H4B4H2x4I4xQ')
-EXACT = struct.Struct('<2I5H5Bx')
+EXACT = struct.Struct('<2I8H5B3x')
 MEASUREMENT_PATHS = ('fifo', 'hci-event', 'hci-acl', 'owner-event', 'owner-acl')
 CONTROLLER_BYTES = RADIO.size + BLUETOOTH.size
 INPUT_BYTES = 96
@@ -161,14 +161,16 @@ def stream(values):
 
 
 def exact_interval(values):
-    (start_generation, end_generation, rejected, start, end, applied, completion,
+    (start_generation, end_generation, rejected, start, end, applied, completion, start_latency, end_latency, update_latency,
      requested, started, closed, reply_failed, command) = values
     if any(value > 1 for value in (requested, started, closed, reply_failed)):
         raise ValueError('Invalid exact interval witness.')
     return {'start_interval_ms': start * 1.25, 'end_interval_ms': end * 1.25,
+            'start_latency': start_latency, 'end_latency': end_latency,
             'start_generation': start_generation, 'end_generation': end_generation,
             'peer_requests_rejected': rejected, 'peer_reply_failed': bool(reply_failed),
             'update_requested': bool(requested), 'update_interval_ms': applied * 1.25,
+            'update_latency': update_latency,
             'update_command': status(command) if command != 0xff else 'not-observed',
             'update_result': 'timeout' if completion == 0x100 else status(completion),
             'started': bool(started), 'closed': bool(closed)}
@@ -241,12 +243,14 @@ def failures(values):
     exact = values.get('exact_interval')
     if exact:
         if exact['update_requested'] and (exact['update_command'] != 'ok' or exact['update_result'] != 'ok' or
-                                          exact['update_interval_ms'] != 7.5):
-            result.append('The local update did not complete at 7.5 ms.')
+                                          exact['update_interval_ms'] != 7.5 or exact['update_latency']):
+            result.append('The local update did not complete at 7.5 ms with zero peripheral latency.')
         if not exact['started'] or not exact['closed'] or exact['peer_reply_failed']:
             result.append('The stream missed an exact interval setup or disconnection witness.')
         if exact['start_interval_ms'] != 7.5 or exact['end_interval_ms'] != 7.5:
             result.append('The measured connection interval differed from 7.5 ms.')
+        if exact['start_latency'] or exact['end_latency']:
+            result.append('The measured connection used nonzero peripheral latency.')
         if exact['start_generation'] != exact['end_generation']:
             result.append('The interval, latency, PHY or data length changed during the stream.')
         transport = stream['transport']

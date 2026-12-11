@@ -148,7 +148,7 @@ int bt_le_disconnect(struct bt_le *, unsigned i);
 /* Answer link i's pending parameter request: accept with params (NULL: the peer's), or reject.
  * 1 accepted, 0 no frame free for the signalling response yet, -1 nothing pending or invalid. */
 int bt_le_param_reply(struct bt_le *, unsigned i, int accept, const struct bt_le_params *);
-int bt_le_update_params(struct bt_le *, unsigned i, const struct bt_le_params *);
+int bt_le_update_params(struct bt_le *, unsigned i, const struct bt_le_params *, uint64_t deadline);
 /* Free a CLOSED link for a new connection. */
 void bt_le_link_free(struct bt_le *, unsigned i);
 /* Queue one frame for cid on link i: ATT frames carry at most att_mtu bytes and go to large slot `large` (0 the client's

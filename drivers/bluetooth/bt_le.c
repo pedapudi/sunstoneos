@@ -225,14 +225,14 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
     l->request=BT_LE_REQUEST_NONE;
     return 1;
 }
-int bt_le_update_params(struct bt_le *le,unsigned i,const struct bt_le_params *q)
+int bt_le_update_params(struct bt_le *le,unsigned i,const struct bt_le_params *q,uint64_t deadline)
 {
     if(!le||i>=le->count||!q||!params_valid(q))return -1;
     struct bt_le_link *l=at(le,i);
     if(l->state!=BT_LE_CONNECTED||l->peripheral)return -1;
     if(l->want||l->request!=BT_LE_REQUEST_NONE||l->update!=BT_LE_UPDATE_IDLE)return 0;
     l->reply_params=*q;l->want=OP_LE_CONNECTION_UPDATE;l->update=BT_LE_UPDATE_QUEUED;
-    l->update_command_status=0xff;
+    l->procedure_by=deadline;l->update_command_status=0xff;
     return 1;
 }
 static void update_done(struct bt_le_link *l,unsigned status)
@@ -510,17 +510,29 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         }
         if(status&&l->state==BT_LE_DISCONNECTING){l->status=(uint8_t)status;closed(le,le->op_link);}
         return 1;
-    case OP_LE_CONNECTION_UPDATE:case OP_LE_PARAM_REPLY:
-        if(l&&le->op==OP_LE_CONNECTION_UPDATE&&l->update==BT_LE_UPDATE_COMMAND){
+    case OP_LE_CONNECTION_UPDATE:
+        /* Core Vol 4 Part E 7.8.18 specifies Command Status. Section 4.5.1
+         * allows either envelope for Unknown HCI Command. */
+        if(!l||(event!=EV_COMMAND_STATUS&&status!=0x01))return refused(le,event,status);
+        if(l->update==BT_LE_UPDATE_COMMAND){
             l->update_command_status=(uint8_t)status;
             if(status)update_done(l,status);
             else l->update=BT_LE_UPDATE_WAIT;
             return 1;
         }
-        if(l&&l->update==BT_LE_UPDATE_PEER_COMMAND)
+        if(l->update==BT_LE_UPDATE_PEER_COMMAND)
             l->update=status?BT_LE_UPDATE_IDLE:BT_LE_UPDATE_PEER_WAIT;
-        if(status&&l&&!l->status)l->status=(uint8_t)status;
+        if(status&&!l->status)l->status=(uint8_t)status;
         return 1;
+    case OP_LE_PARAM_REPLY:{
+        /* Core Vol 4 Part E 7.8.31 and 4.5.1: Command Complete with the matching connection handle. */
+        const int unknown=status==0x01&&(event==EV_COMMAND_STATUS||n==4);
+        if(!l||(!unknown&&(event!=EV_COMMAND_COMPLETE||n!=6||le16(p+6)!=l->handle)))return refused(le,event,status);
+        if(l->update==BT_LE_UPDATE_PEER_COMMAND)
+            l->update=status?BT_LE_UPDATE_IDLE:BT_LE_UPDATE_PEER_WAIT;
+        if(status&&!l->status)l->status=(uint8_t)status;
+        return 1;
+    }
     case OP_LE_PARAM_NEGATIVE_REPLY:
         /* A refusal leaves the parameters as they are; a success ends in LE Connection Update Complete. */
         if(status&&l&&!l->status)l->status=(uint8_t)status;
@@ -744,8 +756,13 @@ static int link_command(struct bt_le *le,unsigned i,uint64_t now)
     if(r==1){
         l->want=0;
         if(op==OP_LE_CONNECTION_UPDATE||op==OP_LE_PARAM_REPLY){
-            l->update=l->update==BT_LE_UPDATE_QUEUED?BT_LE_UPDATE_COMMAND:BT_LE_UPDATE_PEER_COMMAND;
-            l->procedure_by=now+LE_PROCEDURE_US;
+            if(l->update==BT_LE_UPDATE_QUEUED)l->update=BT_LE_UPDATE_COMMAND;
+            else{
+                l->update=BT_LE_UPDATE_PEER_COMMAND;
+                /* The LL Connection Parameters Request has the Core response timer. The direct LL Connection
+                 * Update, including after an accepted L2CAP request, is exempt (Vol 6 Part B 5.2). */
+                l->procedure_by=op==OP_LE_PARAM_REPLY?now+LE_PROCEDURE_US:UINT64_MAX;
+            }
         }
     }
     return r;
@@ -773,6 +790,11 @@ static void frame_sent(struct bt_le *le,unsigned i)
     else l->large_used&=~(1u<<(unsigned)((f->bytes-l->large)/(4u+le->att_mtu)));
     ++l->tx_tail;++l->frames_out;
 }
+static int timed_update(const struct bt_le_link *l)
+{
+    return l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_COMMAND||
+        l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT;
+}
 int bt_le_advance(struct bt_le *le,uint64_t now)
 {
     if(!le||le->state==BT_LE_OFF||le->state==BT_LE_FAULT)return -1;
@@ -784,8 +806,16 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         if(l->state==BT_LE_CONNECTING&&now>=l->procedure_by)bt_le_disconnect(le,i);
         if(l->state==BT_LE_CONNECTED){
             answer(le,i);
-            if(l->update==BT_LE_UPDATE_WAIT&&now>=l->procedure_by)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
-            if(l->update==BT_LE_UPDATE_PEER_WAIT&&now>=l->procedure_by)l->update=BT_LE_UPDATE_IDLE;
+            if(timed_update(l)&&now>=l->procedure_by){
+                if(l->update==BT_LE_UPDATE_QUEUED){
+                    l->want=0;update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+                }else{
+                    /* HCI update completions identify only the handle. Retire it before another update can start. */
+                    if(l->update!=BT_LE_UPDATE_PEER_WAIT)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+                    (void)bt_le_disconnect(le,i);
+                    continue;
+                }
+            }
             if(now>=l->transport_by){
                 if(l->transport_step==TRANSPORT_WAIT_FEATURES)peer_features(le,l,SS_BLE_TRANSPORT_TIMEOUT,0);
                 if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,SS_BLE_TRANSPORT_TIMEOUT);
@@ -876,8 +906,7 @@ uint64_t bt_le_next_deadline(const struct bt_le *le,uint64_t until)
     for(unsigned i=0;i<le->count;++i){
         const struct bt_le_link *l=at(le,i);
         if(l->state==BT_LE_CONNECTING&&l->procedure_by<until)until=l->procedure_by;
-        if(l->state==BT_LE_CONNECTED&&(l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT)&&
-           l->procedure_by<until)until=l->procedure_by;
+        if(l->state==BT_LE_CONNECTED&&timed_update(l)&&l->procedure_by<until)until=l->procedure_by;
         if(l->state==BT_LE_CONNECTED&&l->transport_by<until&&
            (l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_WAIT_PHY))
             until=l->transport_by;

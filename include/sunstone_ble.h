@@ -213,10 +213,11 @@ int ss_ble_disconnect(unsigned link);
 int ss_ble_param_reply(unsigned link, int accept, const struct ss_ble_params *params);
 /* Change the parameters of an open central link. A successful post
  * completes with PARAM_UPDATE_DONE, or DISCONNECTED if the link closes.
- * The result reports applied parameters and an HCI status, or this timeout.
+ * The result reports applied parameters and an HCI status, or this timeout after timeout_ms.
+ * If an update has been sent but no result arrives by then, the link closes after the timeout event.
  * Its command status is 0xff if the command was never sent. */
 #define SS_BLE_PARAM_UPDATE_TIMEOUT 0x100u
-int ss_ble_update_params(unsigned link, const struct ss_ble_params *params);
+int ss_ble_update_params(unsigned link, const struct ss_ble_params *params, uint32_t timeout_ms);
 
 /* One GATT client operation on a link at a time (ATT allows one outstanding request per bearer, Vol 3 Part F 3.3.2).
  * Results arrive as GATT_* events and the operation ends with GATT_DONE. Discovery covers start..end; a discovery that

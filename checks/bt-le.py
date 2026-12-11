@@ -34,7 +34,7 @@ wire = [text[:text.index('#ifndef')], '#define BT_OGF_LE 8u',
 for name in ('OP_LE_READ_LOCAL_FEATURES', 'OP_LE_READ_REMOTE_FEATURES', 'OP_LE_READ_MAX_DATA_LEN',
              'OP_LE_SET_DATA_LEN', 'OP_LE_SET_PHY', 'EVT_LE_REMOTE_FEAT_COMPLETE', 'EVT_LE_DATA_LEN_CHANGE',
              'EVT_LE_PHY_UPDATE_COMPLETE', 'LE_PHY_1M', 'LE_PHY_2M', 'LE_PHY_PREFER_2M',
-             'OP_LE_CONN_UPDATE', 'EVT_LE_CONN_UPDATE_COMPLETE'):
+             'OP_LE_CONN_UPDATE', 'OP_LE_CONN_PARAM_REQ_REPLY', 'EVT_LE_CONN_UPDATE_COMPLETE'):
     wire.append(re.search(r'^#define BT_HCI_' + name + r'\s+[^\n]+', text, re.M)[0])
 for name in ('rp_le_read_local_features', 'cp_le_read_remote_features', 'evt_le_remote_feat_complete',
              'rp_le_read_max_data_len', 'cp_le_set_phy', 'evt_le_phy_update_complete',

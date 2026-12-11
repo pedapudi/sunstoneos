@@ -156,11 +156,14 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   Connection Complete event. The existing `params` field contains the
   current parameters when the service publishes `CONNECTED`, after the
   ATT MTU exchange. A parameter update can occur between those events.
-  An application can post `ss_ble_update_params` on an open central link.
+  An application can post `ss_ble_update_params(link, parameters, timeout_ms)`
+  on an open central link.
   `PARAM_UPDATE_DONE` reports Command Status separately from the
   connection update result and supplies the parameters the controller
-  reports after the procedure. Incoming parameter requests retain their
-  separate reply path.
+  reports after the procedure. At the caller's deadline the owner reports the
+  timeout and disconnects if it already sent the command. The
+  disconnection prevents a late response from completing another update on
+  the same handle. Incoming parameter requests retain their separate reply path.
 - **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one
   of: discover primary services (all or by UUID), characteristics, descriptors;
   read by handle, by UUID, or long; write with or without response; subscribe
@@ -205,11 +208,12 @@ direction. BlueZ sends notifications and the board sends Write Commands.
 The bursts use 244-byte ATT values and a final 144-byte value. Each side
 verifies the other side's data using the session seed and sequence numbers.
 
-The host fixture's `--stream --exact-7p5` mode requires 7.5 ms, 2M PHY and
-251 link-layer octets in both directions. It declines peer proposals
-outside that interval and requests a central connection update if the
-controller opened the link at a different interval. The app starts the
-bursts after it observes the required conditions. A link generation in
+The host fixture's `--stream --exact-7p5` mode requires a 7.5 ms interval
+with zero peripheral latency, 2M PHY and 251 link-layer octets in both
+directions. It declines peer proposals that change the interval or permit
+skipped events. It requests a central connection update if the interval
+or latency differs and starts both bursts after observing the required
+conditions. A link generation in
 the SDK events counts changes to interval, peripheral latency, PHY and
 data length. The decoder requires the start and disconnection generations
 to match even if a later update restored the initial values.
