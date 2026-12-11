@@ -276,8 +276,10 @@ void platform_init(void) {
 void platform_secondary(void) {
     local_init();
     __atomic_add_fetch(&cpu_online, 1, __ATOMIC_RELEASE);
-    uint64_t end = raw_counter() + frequency();
-    while (!__atomic_load_n(&ucPrimaryCoreInitDoneFlag, __ATOMIC_ACQUIRE)) if (raw_counter() >= end) boot_timeout("primary-init-flag");
+    /* The primary signals after publishing the scheduler. Admission can do
+     * work proportional to the session while these cores wait. */
+    while (!__atomic_load_n(&ucPrimaryCoreInitDoneFlag, __ATOMIC_ACQUIRE))
+        __asm__ volatile("wfe" ::: "memory");
     __atomic_store_n(&ucSecondaryCoresReadyFlags[core() - 1], 1, __ATOMIC_RELEASE);
     __asm__ volatile("dsb sy\n sev\n svc #106" ::: "memory");
     platform_panic("secondary scheduler returned", 0);
