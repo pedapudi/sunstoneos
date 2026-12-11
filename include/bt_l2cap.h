@@ -11,6 +11,9 @@
 enum bt_l2cap_state { BT_L2CAP_OFF, BT_L2CAP_ACTIVE, BT_L2CAP_FAULT };
 enum bt_l2cap_error { BT_L2CAP_NONE, BT_L2CAP_LOWER, BT_L2CAP_PROTOCOL,
     BT_L2CAP_TIMEOUT, BT_L2CAP_CAPACITY, BT_L2CAP_OWNERSHIP };
+enum bt_l2cap_fault_stage { BT_L2CAP_FAULT_NONE, BT_L2CAP_FAULT_DEADLINE,
+    BT_L2CAP_FAULT_ACL, BT_L2CAP_FAULT_RESULTS, BT_L2CAP_FAULT_RECEIVE,
+    BT_L2CAP_FAULT_SIGNAL, BT_L2CAP_FAULT_CONFIGURE, BT_L2CAP_FAULT_TRANSMIT };
 enum bt_l2cap_channel_state { BT_L2CAP_UNUSED, BT_L2CAP_CONNECTING,
     BT_L2CAP_CONFIGURING, BT_L2CAP_OPEN, BT_L2CAP_DISCONNECTING, BT_L2CAP_CLOSED, BT_L2CAP_QUARANTINED };
 enum bt_l2cap_timer { BT_L2CAP_TIMER_NONE, BT_L2CAP_RTX, BT_L2CAP_ERTX };
@@ -71,6 +74,10 @@ struct bt_l2cap {
     void *context;
     enum bt_l2cap_state state;
     enum bt_l2cap_error error;
+    enum bt_l2cap_fault_stage fault_stage;
+    /* RECEIVE: HCI packet boundary (0–3), or UINT8_MAX if unavailable.
+     * SIGNAL: assigned signaling command code, or zero if unavailable. */
+    uint8_t fault_header;
 };
 /* Zero-init once; one task exclusively owns the ACL/HCI/UART workers afterward.
  * Lower link establishment is completed before init. No existing ACL TX owner

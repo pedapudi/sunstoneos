@@ -168,12 +168,23 @@ int main(void)
     controller.transport.records = &record;
     controller.transport.count = 1;
     controller.opcode = 0x042c;
+    classic.l2cap.error = BT_L2CAP_LOWER;
+    classic.l2cap.fault_stage = BT_L2CAP_FAULT_ACL;
     assert(failed_event(LOWER_STEP, record.serial) == -1);
     assert(os_classic_fault_detail() == UINT32_C(0x042c3605));
     assert(os_classic_fault_site() == UINT32_C(0xc43));
     assert(failed_event(HCI_STOP, record.serial) == -1);
     assert(os_classic_fault_detail() == UINT32_C(0x042c3605) &&
            os_classic_fault_site() == UINT32_C(0xc43));
+
+    classic.failure = classic.failure_site = 0;
+    classic.state = OPENING;
+    classic.l2cap.error = BT_L2CAP_PROTOCOL;
+    classic.l2cap.fault_stage = BT_L2CAP_FAULT_SIGNAL;
+    classic.l2cap.fault_header = 4;
+    assert(failed_event(LOWER_STEP, 0) == -1);
+    assert(os_classic_fault_detail() == UINT32_C(0x00020504));
+    assert(os_classic_fault_site() == UINT32_C(0x145));
 
     classic.state = DISCOVERING;
     classic.profile = SS_CLASSIC_HID;

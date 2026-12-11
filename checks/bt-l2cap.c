@@ -295,6 +295,7 @@ static void incoming_and_duplicate(void)
 static void early_response_and_fault(void)
 {
     struct simulation s;setup(&s);uint64_t identity;
+    assert(s.q.fault_stage==BT_L2CAP_FAULT_NONE && !s.q.fault_header);
     assert(bt_l2cap_open(&s.q,s.link,1,5000,&identity)==1);
     uint16_t cid=s.q.channels[0].local_cid;
     struct l2cap_conn_rsp rsp={0x60,cid,0,0};signal_in(&s,L2CAP_CONN_RSP,1,&rsp,8);poll(&s);
@@ -305,6 +306,8 @@ static void early_response_and_fault(void)
     uint8_t partial=0;incoming_fragment(&s,2,&partial,1);poll(&s);
     const uint8_t invalid[]={2,0x24,0x10,1,0,0};bytes(&s.f,invalid,sizeof(invalid));
     assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.error==BT_L2CAP_OWNERSHIP);
+    assert(s.q.fault_stage==BT_L2CAP_FAULT_RECEIVE && s.q.fault_header==1);
+    assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.fault_stage==BT_L2CAP_FAULT_RECEIVE);
     assert(s.q.rx[s.q.links[0].assembling].length==1 && bt_l2cap_release_receive(&s.q,1)==-1);
 }
 static void unknown_options_and_bounds(void)
@@ -322,10 +325,17 @@ static void unknown_options_and_bounds(void)
     for(unsigned i=0;i<s.a.link_count;++i)
         for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)requests+=!!s.q.links[i].requests[j].length;
     assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.error==BT_L2CAP_PROTOCOL);
+    assert(s.q.fault_stage==BT_L2CAP_FAULT_SIGNAL && s.q.fault_header==L2CAP_CONN_REQ);
     unsigned after=0;
     for(unsigned i=0;i<s.a.link_count;++i)
         for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)after+=!!s.q.links[i].requests[j].length;
     assert(after==requests);
+}
+static void timeout_context(void)
+{
+    struct simulation s;setup(&s);
+    assert(bt_l2cap_step(&s.q,64,s.f.hci.transport.now)==-1 && s.q.error==BT_L2CAP_TIMEOUT);
+    assert(s.q.fault_stage==BT_L2CAP_FAULT_DEADLINE && !s.q.fault_header);
 }
 /* Peer data may precede Disconnection Complete after a local Disconnect.
  * It is discarded with any partial PDU; the channel is confirmed at close. */
@@ -370,6 +380,7 @@ static void declared_channel_capacity(void)
 int main(void)
 {
     data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();declared_channel_capacity();
+    timeout_context();
     puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect and retained faults passed.");
     return 0;
 }

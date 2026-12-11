@@ -21,6 +21,11 @@ static int outside(const struct bt_l2cap *q,const void *p,size_t n)
 }
 static int fault(struct bt_l2cap *q,enum bt_l2cap_error e)
 {q->state=BT_L2CAP_FAULT;q->error=e;return e==BT_L2CAP_CAPACITY ? BT_L2CAP_EXHAUSTED : -1;}
+static int step_failure(struct bt_l2cap *q,int result,enum bt_l2cap_fault_stage stage)
+{
+    q->fault_stage=stage;
+    return result;
+}
 static unsigned link_index(const struct bt_l2cap *q,uint64_t generation)
 {
     for(unsigned i=0;i<q->acl->link_count;++i)if(generation && q->acl->links[i].generation==generation)return i;
@@ -420,13 +425,23 @@ static int peer_request(struct bt_l2cap *q,struct bt_l2cap_pdu *rx,const uint8_t
 static int response_code(unsigned code)
 {return code==1 || code==3 || code==5 || code==7 || code==9 || code==11 ||
         code==0x13 || code==0x15 || code==0x18 || code==0x1a;}
+static void signal_fault_header(struct bt_l2cap *q,unsigned code)
+{
+    /* Core 5.4 Vol 3 Part A §4. Only the defined command code, with no
+     * transaction identifier, channel identifiers or command body. */
+    q->fault_header=code>=1 && code<=0x1a ? (uint8_t)code : 0;
+}
 static int signal(struct bt_l2cap *q,struct bt_l2cap_pdu *r)
 {
     if(r->cursor==4) {
         /* Validate the entire bounded command list before processing its first
          * command. No partially parsed options/lengths reach channel state. */
         for(size_t at=4;at<r->length;) {
-            if(r->length-at<4 || get16(r->bytes+at+2)>r->length-at-4)return fault(q,BT_L2CAP_PROTOCOL);
+            if(r->length-at<4)return fault(q,BT_L2CAP_PROTOCOL);
+            if(get16(r->bytes+at+2)>r->length-at-4) {
+                signal_fault_header(q,r->bytes[at]);
+                return fault(q,BT_L2CAP_PROTOCOL);
+            }
             at+=4+get16(r->bytes+at+2);
         }
         if(r->length-4>BT_L2CAP_SIGNAL_MTU) {
@@ -445,6 +460,7 @@ static int signal(struct bt_l2cap *q,struct bt_l2cap_pdu *r)
     int result=1;
     if(cmd[1])result=response_code(cmd[0]) ? response(q,r,cmd,n) : peer_request(q,r,cmd,n);
     if(result==1){r->cursor+=n+4;if(r->cursor==r->length)r->state=BT_L2CAP_FREE;}
+    else if(result<0)signal_fault_header(q,cmd[0]);
     return result;
 }
 static int receive_acl(struct bt_l2cap *q,const struct bt_h4_record *record)
@@ -594,13 +610,16 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
         if(q->tx[i].state==BT_L2CAP_TRANSMITTING && bound>q->tx[i].deadline)bound=q->tx[i].deadline;
         if((q->rx[i].state==BT_L2CAP_PARTIAL || q->rx[i].state==BT_L2CAP_SIGNAL) && bound>q->rx[i].deadline)bound=q->rx[i].deadline;
     }
-    if(q->acl->hci->transport.now>=bound)return fault(q,BT_L2CAP_TIMEOUT);
-    if(bt_acl_step(q->acl,budget,bound)!=1)return fault(q,BT_L2CAP_LOWER);
-    if(lower_results(q)!=1)return -1;
+    if(q->acl->hci->transport.now>=bound)
+        return step_failure(q,fault(q,BT_L2CAP_TIMEOUT),BT_L2CAP_FAULT_DEADLINE);
+    if(bt_acl_step(q->acl,budget,bound)!=1)
+        return step_failure(q,fault(q,BT_L2CAP_LOWER),BT_L2CAP_FAULT_ACL);
+    if(lower_results(q)!=1)return step_failure(q,-1,BT_L2CAP_FAULT_RESULTS);
     for(unsigned i=0;i<q->channel_count;++i) {
         struct bt_l2cap_channel *c=&q->channels[i];if(c->state==BT_L2CAP_UNUSED)continue;
         unsigned li=link_index(q,c->link);
-        if(li==q->acl->link_count)return fault(q,BT_L2CAP_OWNERSHIP);
+        if(li==q->acl->link_count)
+            return step_failure(q,fault(q,BT_L2CAP_OWNERSHIP),BT_L2CAP_FAULT_RESULTS);
         if(q->acl->links[li].state==BT_ACL_CLOSED)confirmed(c);
         else if(!live(q,c->link))quarantine(c,BT_L2CAP_LINK_UNCERTAIN);
         else if(waiting(c)) {
@@ -616,16 +635,25 @@ int bt_l2cap_step(struct bt_l2cap *q,unsigned budget,uint64_t bound)
         if(v->owner==BT_H4_OWNED && v->type==2 && v->serial<=q->acl->seen_record &&
            (!record || v->serial<record->serial))record=v;
     }
-    if(record) {int result=receive_acl(q,record);if(result<0)return result;}
+    if(record) {
+        const int result=receive_acl(q,record);
+        if(result<0) {
+            /* HCI ACL header PB bits describe framing only. */
+            q->fault_header=record->length>=4 ? (record->storage.bytes[1]>>4)&3 : UINT8_MAX;
+            return step_failure(q,result,BT_L2CAP_FAULT_RECEIVE);
+        }
+    }
     struct bt_l2cap_pdu *r=0;
     for(unsigned i=0;i<BT_L2CAP_PDUS;++i)if(q->rx[i].state==BT_L2CAP_SIGNAL &&
        (!r || q->rx[i].serial<r->serial))r=&q->rx[i];
-    if(r) {int result=signal(q,r);if(result<0)return result;}
+    if(r) {int result=signal(q,r);if(result<0)return step_failure(q,result,BT_L2CAP_FAULT_SIGNAL);}
     for(unsigned i=0;i<q->channel_count;++i)if(q->channels[i].state==BT_L2CAP_CONFIGURING && q->channels[i].need_config) {
         int result=configure(q,&q->channels[i],q->channels[i].need_config==2);
-        if(result<0)return fault(q,BT_L2CAP_CAPACITY);break;
+        if(result<0)return step_failure(q,fault(q,BT_L2CAP_CAPACITY),BT_L2CAP_FAULT_CONFIGURE);
+        break;
     }
-    return transmit(q);
+    const int result=transmit(q);
+    return result<0 ? step_failure(q,result,BT_L2CAP_FAULT_TRANSMIT) : result;
 }
 static const struct bt_l2cap_pdu *oldest(const struct bt_l2cap_pdu *pool,unsigned receive)
 {

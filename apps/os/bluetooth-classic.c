@@ -269,6 +269,14 @@ static int failed_event(enum fault_site site, uint64_t serial)
         classic.failure_site = marker | (unsigned)site << 4 | (unsigned)classic.state;
         return -1;
     }
+    if (site == LOWER_STEP && classic.l2cap.fault_stage) {
+        /* Distinguish an L2CAP step failure from the typed HCI event above.
+         * Three bytes hold the lower error, processing stage and safe header. */
+        classic.failure = (uint32_t)classic.l2cap.error << 16 |
+            (uint32_t)classic.l2cap.fault_stage << 8 | classic.l2cap.fault_header;
+        classic.failure_site = 0x100 | (unsigned)site << 4 | (unsigned)classic.state;
+        return -1;
+    }
     return failed(site);
 }
 
