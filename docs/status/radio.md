@@ -66,7 +66,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-40 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+41 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -110,4 +110,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796951936455356517-f5c463a0` | 2026-12-11 | 3-1 | `d3773144e2f7` | returned | failed | run_total 23.641 s, application_connected_interval 13.75 ms, parameter_updates 1, notification_count 100, received_payload 20000 B, notification_span 377.537 ms, payload_rate 52445 B/s, uart_interrupts 609, fifo_mean 22.598 us, fifo_max 41.083 us, fifo_interrupted 11, hci_event_mean 0.221 us, owner_event_mean 0.615 us, hci_acl_mean 0.111 us, owner_acl_mean 0.971 us, frame_to_notification_mean 12.416 us, frame_to_notification_max 14.292 us, frame_to_scan_report 14.333 us, notification_overflow 0 |
 | `1796952524268112456-f851577c` | 2026-12-11 | 3-1 | `e9c755c87482` | watchdog-reset | failed | run_total 43.138 s, peer_channels 0 |
 | `1796953098491904231-ef6a3cc8` | 2026-12-11 | 3-1 | `fd0e09b52401` | watchdog-reset | failed | run_total 38.131 s, peer_channels 0, bluetooth_fault 0 x4300042c |
+| `1796953843192016973-0aa84382` | 2026-12-11 | 3-1 | `f84fa23041a8` | returned | failed | run_total 37.043 s, peer_channels 0, hci_status 0 x05, application_us 1.18177e+07 us |
 <!-- evidence-table:end -->
