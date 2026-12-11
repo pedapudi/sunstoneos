@@ -244,7 +244,7 @@ static int step(struct a733_typec *s)
         return 0;}
     case A733_TYPEC_DEBOUNCE:
         if(s->step==0){
-            if(s->measure_result)return -1;
+            if(s->measure_result){drop(s,1);return 0;}
             r=io(s,0x42,1,0); /* Discard only the preceding mux/threshold changes. */
             if(r==1){s->candidate_since=s->now;s->step=1;}return r<0?-1:0;
         }

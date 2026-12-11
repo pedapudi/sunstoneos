@@ -2,7 +2,7 @@
 """Execute the linked G2D operation path of the OS image (apps/os/g2d.c, docs/g2d-os.md#operations) under AArch64 emulation.
 
 The owner task's serve and do_run code runs as linked in the image, with the RCQ command builder
-(a733_g2d_commands_at) and the CPU cache maintenance (aarch64_device_cache, whose argument checks run as on the board; its CurrentEL, SCTLR_EL1 and CTR_EL0 reads return
+(a733_g2d_commands_at) and the CPU cache maintenance (aarch64_device_cache_rect, whose argument checks run as on the board; its CurrentEL, SCTLR_EL1 and CTR_EL0 reads return
 the board's values).
 The IOMMU owner calls, the large-region slots, the clocks, the G2D registers and the engine are modeled: a launch
 (0x28 = 1) sets task end and cfg_finish in 0x24, and the owner's wait runs the image's own interrupt handler,
@@ -116,9 +116,11 @@ MRS = {0xd5384240: 4, 0xd5381000: 0x30d01805, 0xd53b0020: (4 << 24) | (4 << 16)}
 CLOSED, OPEN, FAULT, CLOSE_OP, RUN_OP, POSTED, DONE = 0, 2, 4, 2, 3, 1, 2
 STEP_RUN_ATTACH, STEP_RUN_CACHE, STEP_RUN_LAUNCH, STEP_RUN_TIMEOUT = 57, 59, 61, 62
 CACHE_CLEAN, CACHE_CLEAN_INVALIDATE = 0, 1     # enum aarch64_cache_op
+CMO = {0xd50b7a20: CACHE_CLEAN, 0xd50b7e20: CACHE_CLEAN_INVALIDATE}
 IOMMU_READ, IOMMU_WRITE = 1, 2
 PREFETCH = [0x30079, 0x3007f]   # the owner's bank words (docs/iommu.md)
 CCU, PCK1, G2D = 0x02002000, 0x07061000, 0x05440000
+GICD, IRQ_BIT = 0x03400000, 1 << 19
 # The rotate module (include/a733_g2d_rotate.h), at G2D + 0x28000.
 ROT_CTL, ROT_INT, ROT_TIMEOUT, ROT_START, ROT_INT_ENABLE = 0x28000, 0x28004, 0x28008, 1 << 31, 0x10000
 STORM = 64      # handler entries in one wait that count as an interrupt storm
@@ -321,7 +323,7 @@ class Registers:
 
 def run_case(image, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
-             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False):
+             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False, idle_stray=False):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(SURFACE, 2 * REGION_BYTES)
@@ -330,7 +332,8 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     engine = G2d(completes, stuck, 1 if launch_fault else 0, update_sticks, stray)
     ccu, pck = Registers(CCU, OPENED_CCU), Registers(PCK1, {0x8: 8})
     state = {'time': 1000, 'ticks': 24000, 'iova': IOVA_BASE, 'cache': [], 'stopped': False, 'irq_entered': 0,
-             'unmapped': None, 'detach': [], 'events': [], 'attach': [], 'map': [], 'unmap': [], 'prefetch': 0}
+             'unmapped': None, 'detach': [], 'events': [], 'attach': [], 'map': [], 'unmap': [], 'prefetch': 0,
+             'gic_enabled': True, 'gic_pending': False, 'lines': []}
     ol = image.layouts['a733_iommu_owner']
     g2d = image.address('g2d', UNIT)
     board = image.address('board')
@@ -450,7 +453,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         if not engine.line() and engine.deferred:
             engine.deferred.pop(0)()                   # the launched operation's own finish, after the stray
             state['time'] += 5
-        if engine.launched and engine.line() and get(field('armed')):
+        if engine.launched and engine.line() and get(field('armed')) and state['gic_enabled']:
             if irq_delay and not state['irq_entered']:
                 if state['time'] + irq_delay >= target:
                     state['time'] = target
@@ -509,6 +512,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     def cache(m):
         op, at, n = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         state['cache'].append((op, at, n))
+        state['lines'].append([])
         if refuse_cache and len(state['cache']) == 1:
             ret(m, 0)                                   # otherwise the image's own function runs
 
@@ -533,11 +537,28 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         state['events'].append('ccu-%x' % offset)
         ccu.write(m, offset, size, value, data)
 
+    def gic_mask(m):
+        state['gic_enabled'] = False
+        ret(m, 1)
+
+    def gic_rearm(m):
+        assert not state['gic_pending'], 'interrupt rearmed with a stale pending bit'
+        state['gic_enabled'] = True
+        ret(m, 1)
+
+    def gic_read(m, offset, size, data):
+        return IRQ_BIT if offset == 0x208 and state['gic_pending'] else 0
+
+    def gic_write(m, offset, size, value, data):
+        assert (offset, size, value) == (0x288, 4, IRQ_BIT)
+        state['gic_pending'] = False
+
     uc.mmio_map(G2D, 0x1000, mmio_read, None, mmio_write, None)
     uc.mmio_map(G2D + ROT_CTL, 0x1000, lambda m, o, s, d: engine.read(ROT_CTL + o), None,
                 lambda m, o, s, v, d: engine.write(ROT_CTL + o, v), None)
     uc.mmio_map(CCU, 0x2000, ccu.read, None, ccu_write, None)
     uc.mmio_map(PCK1, 0x1000, pck.read, None, pck.write, None)
+    uc.mmio_map(GICD, 0x1000, gic_read, None, gic_write, None)
     hooks = {
         'sunstone_deadline_register': lambda m: ret(m, 1),
         'sunstone_deadline_register_index': lambda m: ret(m, 1),
@@ -560,8 +581,10 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'os_iommu_prefetch': prefetch,
         'os_iommu_owner': lambda m: ret(m, OWNER),
         'os_iommu_scan': scan,
-        'aarch64_device_cache': cache,
-        'gicv3_spi_mask': lambda m: ret(m, 1),
+        ('aarch64_device_cache_rect' if image.symbols.get('aarch64_device_cache_rect') else
+         'aarch64_device_cache'): cache,
+        'gicv3_spi_mask': gic_mask,
+        'gicv3_spi_rearm': gic_rearm,
         'vTaskGenericNotifyGiveFromISR': lambda m: ret(m),
         'ucPortGetCoreID': lambda m: ret(m, 0),
         'vTaskEnterCritical': lambda m: critical(m, True),
@@ -576,7 +599,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         if symbol == 'os_iommu_prefetch' and not image.symbols.get(symbol):
             continue                                    # an image before the stage-3 record
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
-    for symbol, callback in (('g2d_rd', g2d_rd), ('g2d_wr', g2d_wr), ('pause_us', lambda m: ret(m))):
+    for symbol, callback in (('g2d_rd', g2d_rd), ('g2d_wr', g2d_wr)):
         hook_addresses(uc, {image.address(symbol, UNIT)}, lambda m, a, s, u, c=callback: c(m))
 
     def mrs(m, address, size, unused):
@@ -586,9 +609,21 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         if word & 31 != 31:
             m.reg_write(getattr(arm64_const, f'UC_ARM64_REG_X{word & 31}'), MRS[word & 0xffffffe0])
         m.reg_write(UC_ARM64_REG_PC, address + 4)
-    start = image.address('aarch64_device_cache')
-    hook_addresses(uc, [a for a in instruction_sites(image.parts, lambda w: w & 0xffffffe0 in MRS)
-                        if start <= a < start + 0x100], mrs)
+    def maintenance(m, address, size, unused):
+        word = int.from_bytes(m.mem_read(address, 4), 'little')
+        reg = getattr(arm64_const, f'UC_ARM64_REG_X{word & 31}')
+        state['lines'][-1].append((CMO[word & 0xffffffe0], m.reg_read(reg)))
+        m.reg_write(UC_ARM64_REG_PC, address + 4)
+
+    cache_starts = [image.address(symbol) for symbol in
+                    ('aarch64_device_cache_stride', 'aarch64_device_cache', 'aarch64_device_cache_rect')
+                    if image.symbols.get(symbol)]
+    sites = instruction_sites(image.parts, lambda w: w & 0xffffffe0 in MRS or w & 0xffffffe0 in CMO)
+    for address in sites:
+        if not any(start <= address < start + 0x200 for start in cache_starts):
+            continue
+        word = int.from_bytes(uc.mem_read(address, 4), 'little')
+        hook_addresses(uc, [address], mrs if word & 0xffffffe0 in MRS else maintenance)
 
     def unmapped(m, access, address, size, value, data):
         state['unmapped'] = (access, hex(address), hex(m.reg_read(UC_ARM64_REG_PC)))
@@ -630,6 +665,12 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         ops.append(op_record())
         for _ in range(fills - 1):
             engine.writes.clear()
+            if idle_stray:
+                state['gic_pending'] = True
+                uc.reg_write(UC_ARM64_REG_SP, STACK - 0x100)
+                uc.reg_write(UC_ARM64_REG_LR, 0)
+                uc.emu_start(image.address('os_g2d_irq'), 0, count=10000)
+                assert not state['gic_enabled'], 'the idle handler must mask the unexpected interrupt'
             put(field('request'), 0); put(field('op'), RUN_OP); put(field('request'), POSTED)
             serve('fill %d' % (len(ops) + 1))
             ops.append(op_record())
@@ -717,27 +758,47 @@ def built(uc, image, op, width, height, stride, offset, record):
     return uc.reg_read(UC_ARM64_REG_X0) == 1 and bytes(uc.mem_read(BUILT, 4096)) == record['page']
 
 
+def rectangle(op, base, stride, x_bytes, y, row_bytes, rows):
+    first = base + y * stride + x_bytes
+    lines = set()
+    for row in range(rows):
+        start = first + row * stride
+        lines.update(range(start // LINE * LINE, (start + row_bytes + LINE - 1) // LINE * LINE, LINE))
+    return [(op, line) for line in sorted(lines)]
+
+
+def check_cache(name, state, expected):
+    assert len(state['lines']) == len(expected), (name, 'cache passes', len(state['lines']), len(expected))
+    for i, (actual, wanted) in enumerate(zip(state['lines'], expected)):
+        assert actual == wanted, (name, 'cache pass', i + 1, len(actual), len(wanted), actual[:3], wanted[:3])
+
+
+def rgb_cache(job, stride, offset=0):
+    w, h = job['w'], job['h']
+    ow, oh = (h, w) if job.get('degrees') in (90, 270) else (w, h)
+    out = rectangle(CACHE_CLEAN_INVALIDATE, SURFACE + offset, stride, job['dx'] * 4, job['dy'], ow * 4, oh)
+    if job.get('op') == 'fill':
+        return [out, out]
+    src = rectangle(CACHE_CLEAN, SOURCE + offset, stride, job['sx'] * 4, job['sy'], w * 4, h)
+    return [out, src, out]
+
+
 def check_surface(record, state, engine):
     name = record['case']
-    first = SURFACE + record['offset']
-    end = first + record['stride'] * record['height']
     assert record['result'] == 1 and record['phase'] == OPEN and record['request'] == DONE, record
     assert record['irq_count'] == 1 and record['stray'] == 0 and state['irq_entered'] == 1, record
     assert record['rcq_status'] & 1 and not record['status_after'] & 1, record
     launch = [(o, v) for o, v in engine.writes if o in (0x20, 0x24, 0x28, 0x2c, 0x30, 0x34)][:len(LAUNCH)]
     assert [o for o, _ in launch] == [o for o, _ in LAUNCH], (name, launch)
     assert all(want is None or v == want for (_, v), (_, want) in zip(launch, LAUNCH)), (name, launch)
-    assert len(state['cache']) == 2, (name, state['cache'])
-    for op, at, n in state['cache']:
-        assert at % LINE == 0 and n % LINE == 0, (name, 'cache range not whole lines', hex(at), n)
-        assert at <= first and at + n >= end, (name, 'cache range misses the surface', hex(at), n)
-        assert at >= SURFACE and at + n <= SURFACE + REGION_BYTES, (name, 'cache range leaves the region')
-        assert first - at < LINE and at + n - end < LINE, (name, 'cache range wider than the surface lines')
+    w, h = 1 + record['width'] // 3, 1 + record['height'] // 5
+    job = dict(op='fill', dx=record['width'] - w, dy=record['height'] - h, w=w, h=h)
+    check_cache(name, state, rgb_cache(job, record['stride'], record['offset']))
 
 
 def check_blits(record, state, engine, update_sticks):
     """Both stage-3 copies in one session: one attach of the output read-write, the source read-only and the command
-    page; the vendor launch order for each; the builder's own page for each; whole-line maintenance of both surfaces."""
+    page; the vendor launch order and command page for each copy, and the exact cache lines of each rectangle."""
     name, ops = record['case'], record['ops']
     assert len(ops) == 2 and all(o['result'] == 1 for o in ops) and record['phase'] == OPEN, \
         (name, [(o['result'], o['fault_step'], hex(o['fault_value'])) for o in ops])
@@ -769,12 +830,8 @@ def check_blits(record, state, engine, update_sticks):
     pages = [hashlib.sha256(o['page']).hexdigest() for o in ops]
     assert pages == [QUALIFIED_PAGES['blit1'], QUALIFIED_PAGES['blit2']], \
         (name, 'the copy pages must equal the board-qualified image\'s', pages)
-    cache = state['cache']
-    assert [op for op, _, _ in cache] == [CACHE_CLEAN_INVALIDATE, CACHE_CLEAN, CACHE_CLEAN_INVALIDATE] * 2, (name, cache)
-    for (op, at, n), base in zip(cache, [SURFACE, SOURCE, SURFACE] * 2):
-        first, end = base + record['offset'], base + record['offset'] + record['stride'] * record['height']
-        assert at % LINE == 0 and n % LINE == 0 and at <= first and at + n >= end and \
-            first - at < LINE and at + n - end < LINE, (name, 'maintenance must cover the surface in whole lines', hex(at), n)
+    expected = [lines for job in STAGE3_OPS for lines in rgb_cache(job, record['stride'], record['offset'])]
+    check_cache(name, state, expected)
 
 
 def check_rotate_op(name, op, o, vendor, stray=None):
@@ -823,15 +880,8 @@ def check_rotates(record, state, ops, vendor, stray=None):
             (IOVA_BASE + REGION_BYTES, SOURCE, IOMMU_READ), (name, 'the source must be mapped read-only', spans)
         assert (first['output_iova'], first['source_iova']) == (IOVA_BASE, IOVA_BASE + REGION_BYTES), \
             (name, hex(first['output_iova']), hex(first['source_iova']))
-    if all(op.get('op', 'rotate') == 'rotate' for op in ops):
-        # Each rotate cleans and invalidates the output's lines, cleans the source's, and invalidates the output's
-        # again after the finish, over whole lines that cover the surface.
-        cache = state['cache']
-        assert [c for c, _, _ in cache] == [CACHE_CLEAN_INVALIDATE, CACHE_CLEAN, CACHE_CLEAN_INVALIDATE] * len(ops), \
-            (name, cache)
-        size = ROTATE_SURFACE[2] * ROTATE_SURFACE[1]
-        for (_, at, n), base in zip(cache, [SURFACE, SOURCE, SURFACE] * len(ops)):
-            assert at == base and n % LINE == 0 and size <= n < size + LINE, (name, 'maintenance range', hex(at), n)
+    expected = [lines for job in ops for lines in rgb_cache(job, ROTATE_SURFACE[2])]
+    check_cache(name, state, expected)
 
 
 def check_converts(record, state, ops, words):
@@ -878,24 +928,20 @@ def check_converts(record, state, ops, words):
         problems = words.check_page(f'{name} operation {n + 1}', o['page'],
                                     words.vendor_blocks(src_image, dst_image, tables[op['csc']], lan2), rcq_iova)
         assert not problems, (name, n, 'the command page differs from the vendor\'s words', problems[:6])
-    cache, kinds, spans = state['cache'], [], []
+    expected = []
     for op in ops:
         s, d = op['source'], op['output']
-        planes = [(SURFACE + d.get('offset', 0), d['stride'] * d['height']),
-                  (SOURCE + s.get('offset', 0), s['stride'] * s['height'])]
-        kinds += [CACHE_CLEAN_INVALIDATE, CACHE_CLEAN]
-        if s['format'] not in words.PACKED:
-            planes.append((SOURCE + s['chroma_offset'], s['chroma_stride'] * s['height']))
-            kinds.append(CACHE_CLEAN)
-        planes.append(planes[0])
-        kinds.append(CACHE_CLEAN_INVALIDATE)
-        spans += planes
-    assert [c for c, _, _ in cache] == kinds, (name, cache)
-    for n, ((_, at, size), (first, length)) in enumerate(zip(cache, spans)):
-        end = first + length
-        assert at % LINE == 0 and size % LINE == 0 and at <= first and at + size >= end and \
-            first - at < LINE and at + size - end < LINE, (name, n, 'maintenance must cover the plane in whole lines',
-                                                           hex(at), size, hex(first), length)
+        bpp = 2 if s['format'] in words.PACKED else 1
+        out = rectangle(CACHE_CLEAN_INVALIDATE, SURFACE + d.get('offset', 0), d['stride'],
+                        op['dx'] * 4, op['dy'], op['ow'] * 4, op['oh'])
+        luma = rectangle(CACHE_CLEAN, SOURCE + s.get('offset', 0), s['stride'],
+                         op['sx'] * bpp, op['sy'], op['w'] * bpp, op['h'])
+        expected.extend((out, luma))
+        if bpp == 1:
+            expected.append(rectangle(CACHE_CLEAN, SOURCE + s['chroma_offset'], s['chroma_stride'],
+                                      op['sx'], op['sy'], (op['w'] + 1) & ~1, op['h']))
+        expected.append(out)
+    check_cache(name, state, expected)
 
 
 def check_stray_in_mixer(record, vendor):
@@ -981,6 +1027,7 @@ def main():
     blits = {'blits-update-sticks': True, 'blits-update-clears': False}
     cases += [(n, STAGE3 + (0,), {'blits': STAGE3_OPS, 'update_sticks': v}) for n, v in blits.items()]
     cases += [('fills-update-sticks', stage2(), {'fills': 2, 'update_sticks': True})]
+    cases += [('idle-stray-then-fill', stage2(), {'fills': 2, 'idle_stray': True})]
     # The rotate module (docs/g2d-os.md#rotate-module): the board stage's four degrees, the flips, rotates between
     # mixer jobs in one session, a stray of each block during the other's operation, a timeout and its close, and
     # the refusals.
@@ -1066,6 +1113,10 @@ def main():
                 assert state['time'] < 3_000_000, state['time']
             elif name == 'fills-update-sticks':
                 check_fills(record)
+            elif name == 'idle-stray-then-fill':
+                first, second = record['ops']
+                assert (first['result'], second['result'], second['stray_interrupts']) == (1, 1, 1), second
+                assert state['gic_enabled'] and not state['gic_pending'], state
             elif name in blits:
                 check_blits(record, state, engine, blits[name])
             elif name in closes:

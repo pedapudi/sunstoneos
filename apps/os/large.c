@@ -794,6 +794,15 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
     if ((admitted && (attributes & (OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE))) || !ledger_prepare()) return 0;
     return os_owner_memory_from_below(&ledger, bytes, align, attributes, physical_limit);
 }
+int os_owner_private_memory_release(void *memory)
+{
+    struct umem_buf b;
+    struct umem_extent e;
+    if (!memory || ledger_ready <= 0 || umem_lookup(&ledger, (uintptr_t)memory, &b) != UMEM_OK ||
+        umem_describe(&ledger, &b, &e, NULL) != UMEM_OK || e.owner != UMEM_OWNER_KERNEL || e.access)
+        return 0;
+    return umem_free(&ledger, &b) == UMEM_OK;
+}
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
 void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align)
 {

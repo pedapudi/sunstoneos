@@ -1,8 +1,9 @@
 # Native reference camera capture
 
 The native camera binding selects CAM1 or CAM2 from the board description,
-prepares exposures through the selected sensor adapter and
-copies one completed NV16 image into an application-owned memory reservation.
+prepares exposures through the selected sensor adapter. Still capture copies
+one completed NV16 image into an application-owned memory reservation.
+Continuous capture delivers read-only views of completed slots.
 The build requests width and height; mode enumeration selects a matching
 UYVY sensor mode. Legacy size presets retain the ten OV5640 dimensions, up to
 2592 × 1944. The default is 640 × 480. NV16 stores equally sized luminance and interleaved
@@ -19,7 +20,7 @@ admission remain unqualified.
 The native continuous-capture constructor takes the slot count and one
 caller-owned metadata record per slot. It acquires both guarded plane spans at
 that depth when the mapped extent fits the image's IOMMU table and memory
-reservation. The finite camera diagnostic declares two slots.
+reservation. The finite camera diagnostic declares three slots.
 
 ## Sensor selection and controls
 
@@ -245,60 +246,35 @@ The [stop and drain source audit](camera-stop.md) describes the documented
 parser frame boundary and the missing receiver, DMA and IOMMU retirement
 conditions. Vendor stream-off does not establish the complete release contract.
 
-## Finite streaming keeps one slot held across the copied frame
+## Finite streaming exports a completed ring slot
 
-`a733_camera_native_supervised_stream_init` selects two slots per plane for
-the selected UYVY mode. The 1,273,856-byte VGA parent contains 20 KiB of
-tables, 8 KiB of parameters and four 311,296-byte guarded slots. Together with
-the 614,400-byte CPU output, it fits the application's existing 2 MiB pool.
-The constructor fills and publishes both spans and derives their IOVAs from
-the same allocation. The supervised boot record still requires all-master
-exclusion, admitted guards and manual power removal. The image identity binds
-the stream build option; the record format is unchanged.
+The finite VGA stream reserves 1,896,448 bytes in the 2 MiB camera pool.
+The allocation contains 20 KiB of IOMMU tables, 8 KiB of parameters, and three
+guarded slots for each of the two planes. Each slot occupies 311,296 bytes.
+The constructor fills both plane spans and derives their device addresses
+from the same memory reservation. The supervised record binds the image,
+the required prefetch guards, all-master exclusion and manual power removal.
 
-The native packet handoff admits the coordinator's continuous video mode.
-A delivered slot receives cache invalidation over its width × height payload in
-each plane. The coordinator supplies the completion and address-ownership
-checks before that callback. Guard bytes remain outside the copied payload.
+The coordinator verifies frame completion and that the device cannot address
+the slot. The native binding then invalidates the image payload in each plane
+before making it available. The privileged streaming interface hands the
+consumer these views and returns the slot to the pool on release.
 
-`a733_camera_native_stream_copy` takes the oldest delivered slot and copies at
-most 4 KiB per call into a CPU-owned allocation from the same owner and pool.
-The destination lease, including its generation, stays fixed across calls.
-The slot remains held until both complete payloads have been copied and checked.
-A failure leaves any partial destination untrusted and retains the source.
-The boot record's discard count consumes complete delivered slots without
-copying them, while the sensor continues running.
+The finite diagnostic discards any frames requested by the session. For the
+selected frame, `a733_camera_native_stream_snapshot` returns its slot to the
+free queue and enters sensor stop before the next owner poll. Those two steps
+perform no I/O. The DMA address registers cannot name that slot, and after
+the state transition the owner no longer programs addresses. USB reads the
+two immutable planes directly from the retained slot.
 
-The application polls capture before every copy call. VGA needs 150 calls;
-the largest mode needs 2462 calls, including a short tail in each plane. Holding
-one of the two slots can cause frames in the other slot to be overwritten;
-the existing ring counts those drops and protects the held slot. The finite
-session uses its admitted absolute deadline throughout preparation and copying.
-There is no unbounded renewal or in-place restart.
+The native packet-quiescence provider refuses after the sensor stop attempt.
+The image retains the parser, DMA, IOMMU and provider leases. The application
+reports sensor-stop status and the absence of a transaction-drain proof.
 
-After giving the copied slot back, `a733_camera_native_stream_stop` requests
-the existing sensor-stop sequence. The absent packet-quiescence provider
-then refuses, retaining the parser, DMA, IOMMU and every hardware lease.
-Sensor register readback does not establish transaction drain. The separate
-CPU copy remains usable; the application reports sensor-stop status and the
-absence of drain proof independently.
-
-The earlier VGA native model completed the copy in 150 pieces, with a maximum observed
-DMA status-read gap of 4,044 modeled microseconds, below the mode's roughly
-16,500 µs limit. It copied 614,400 bytes and invalidated each copied plane
-once. DMA failure during copying, slot-cache failure and a changed destination
-generation preserved ownership. The still-image nominal case also passed.
-These checks reuse the actual native providers and controllers with modeled
-registers, cache visibility and task identity. They do not measure hardware
-latency. Earlier coordinator tests retain their delayed-start and frame-race
-coverage; their implementation is unchanged.
-
-Evidence is under `~/.cache/sunstoneos/evidence/resume-camera-native-1025/`.
-The initial stream fixture's one-second session expired after preparation and
-39 copy pieces; the finite stream fixture now admits two seconds to cover
-preparation plus the 150 scheduled copy pieces. Production deadlines did not
-change. Another fixture correction uses the DMA error bit instead of a normal
-status bit. Earlier passing cases keep their original artifact identities.
+The [native composition check](../checks/a733-camera-native.py) verifies the
+retained planes across stop, the discard count, and that a DMA or cache error
+before the snapshot prevents publication. IRQ delivery and DMA visibility
+require an attached module to measure.
 
 ## Sources and focused verification
 
@@ -368,37 +344,20 @@ pool. Larger images reserve only `0x48000000..0x4a000000`, a 32 MiB write-back
 pool. Sealed session and profile admission precede the sixteen external CPU
 mapping blocks and allocator publication. Other memory profiles are incompatible,
 and the camera branch does not call the general DRAM map expansion.
-The largest stream uses 36 KiB of IOMMU tables, 8 KiB of parameters, four
-5,046,272-byte guarded slots, and a 10,080,256-byte output allocation. Their total
-is 30,310,400 bytes. Image data occupies 10,077,696 bytes; padding and guards are
-excluded from copies and USB output. Its five IOMMU windows map parameters and
-source slots only.
+The largest stream uses 48 KiB of IOMMU tables, 8 KiB of parameters and six
+5,046,272-byte guarded slots. The total of 30,334,976 bytes includes enough
+memory for the capture ring and its retained output. The output has
+10,077,696 image bytes. Its eight IOMMU windows map parameters and source
+slots.
 
-Software evidence is under `~/.cache/sunstoneos/evidence/camera-modes-1026/`.
-Cheap compiled layout checks cover all ten modes and both operations. The
-actual native still and stream paths execute for default VGA and QSXGA. Maximum
-still output passes in `native-max-geometry`; maximum streaming and an injected
-DMA failure pass in `native-max-stream`. Earlier VGA routing, sensor tables,
-interval-opening, and retained-stop evidence remain applicable.
+The [layout check](../checks/a733-camera-native.py) runs all ten modes for
+still capture and streaming. The checks exercise the actual mode derivation,
+IOMMU span construction and translation of each plane's boundaries. The
+native composition fixture checks register sequences and pixel delivery at
+representative sizes. The CPU memory fixture verifies map entries,
+permissions and sixteen pool-preparation translations.
 
-| Modeled native stream cost | VGA | QSXGA |
-| --- | ---: | ---: |
-| Register accesses | 8126 | 10471 |
-| Register writes | 2359 | 2425 |
-| Delivered-plane invalidations | 2 | 2 |
-| Copy calls | 150 | 2462 |
-| Copied bytes | 614,400 | 10,077,696 |
-| Largest status-read gap | 4044 µs | 4044 µs |
-
-VGA counts match the accepted preceding native evidence. Larger payloads need
-more bounded copy steps and longer capture polling; source mode tables account
-for additional configuration writes. With the same compiler flags, the native
-binding grows from 14,460 to 14,662 text/constant bytes, and the IOMMU object from
-6829 to 6977 bytes. The native binding retains eight bytes of global storage.
-The five-table scan covers 9216 words instead of 8192. QEMU verifies all CPU map
-entries and permissions, sixteen pool-preparation translations, admission and
-missing-map refusals, and the unchanged compact map.
-
-These counts do not measure physical cache duration, DDR bandwidth, image
-quality, receiver timing, or throughput. Every size and connector still requires
-its actual electrical, settle/deskew, exclusion, guard, and recovery evidence.
+Physical cache duration, DDR bandwidth, image quality, receiver timing and
+throughput remain unmeasured. Each connector and size requires evidence for
+the module wiring, receiver timing, resource exclusion, memory guards and
+recovery.

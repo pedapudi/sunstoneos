@@ -19,6 +19,7 @@ const char a733_iommu_programmer[] = "a733_iommu_owner";
 #define L2_WORDS 1024u
 #define BANK 0x10000u
 /* Bank registers (sunxi-iommu-v2.c 41-79). */
+#define MASTER_RESET 0x10u
 #define ENABLE 0x14u
 #define AUTO_GATING 0x1cu
 #define AUTO_GATING_VALUE 0x7fff0003u
@@ -47,16 +48,23 @@ const char a733_iommu_programmer[] = "a733_iommu_owner";
 #define PC_ENABLE 0x6cu
 #define PC_END 0x70u
 #define INT_ENABLE 0x80u
+#define INT_CLEAR 0x84u
 #define INT_STATUS 0x88u
 #define L1_STATUS 0xb0u
 #define L2_STATUS 0xb4u
+#define L1_FAULT (1u << 16)
+#define L2_FAULT (1u << 17)
+#define WALK_PREFETCH (1u << 31)
+#define BANK_MASTERS 6u
+#define LOCAL_MASTER_BITS ((1u << BANK_MASTERS) - 1)
 /* Micro (per-master) registers, relative to the master's micro block. */
 #define MIC_BYPASS 0x04u
 #define MIC_FLUSH 0x18u
 #define MIC_INT_ENABLE 0x30u
+#define MIC_INT_CLEAR 0x34u
 #define MIC_INT_STATUS 0x38u
 
-enum { STEP_IO = 1, STEP_READBACK, STEP_TABLE, STEP_PUBLISH, STEP_CLOCK, STEP_WAIT };
+enum { STEP_IO = 1, STEP_READBACK, STEP_TABLE, STEP_PUBLISH, STEP_CLOCK, STEP_WAIT, STEP_STATUS };
 
 static int fail(struct a733_iommu_owner *o, unsigned step, uint32_t word)
 {
@@ -256,6 +264,12 @@ static void release_tables(struct a733_iommu_owner *o)
     SS_STACK_CALL(a733_iommu_owner_ops.release, o->ops.release)(o->context, o->directory, o->directory_physical, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES);
     o->directory = NULL; o->directory_physical = 0; o->tables = 0; o->entries = 0;
 }
+static void forget_faults(struct a733_iommu_owner *o, uint16_t masters)
+{
+    for(unsigned id = 0; id < A733_IOMMU_OWNER_MASTERS; ++id)
+        if(masters >> id & 1) o->faults[id] = (struct a733_iommu_owner_fault){0};
+    o->faulted &= (uint16_t)~masters;
+}
 int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
     if(!o || !o->initialized || o->state == A733_IOMMU_OWNER_FAULT || !real(masters) || (masters & o->attached) ||
@@ -270,6 +284,7 @@ int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const 
          * and the last detach flushes them. */
         o->attached |= masters; o->touched |= masters;
         if(masters_set(o, masters, masters) != 1) return -1;
+        forget_faults(o, masters);
         o->translated |= masters;
         return 1;
     }
@@ -295,6 +310,7 @@ int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const 
     memset(cpu, 0, A733_IOMMU_OWNER_DIRECTORY_BYTES + ALIAS_BYTES);
     o->directory = cpu; o->directory_physical = pa;
     if(write_spans(o, s, count) != 1 || install(o, touched, masters) != 1) return -1;
+    forget_faults(o, masters);
     o->state = A733_IOMMU_OWNER_ACTIVE;
     return 1;
 }
@@ -346,18 +362,53 @@ int a733_iommu_owner_detach(struct a733_iommu_owner *o, uint16_t masters)
 int a733_iommu_owner_scan(struct a733_iommu_owner *o, unsigned id)
 {
     if(!o || o->state == A733_IOMMU_OWNER_IDLE || id >= A733_IOMMU_OWNER_MASTERS || !(o->attached >> id & 1)) return -1;
-    struct a733_iommu_owner_fault f = {0};
-    for(unsigned b = 0; b < 2; ++b)
-        if(rd(o, b * BANK + INT_STATUS, &f.bank_status[b]) != 1 || rd(o, b * BANK + L1_STATUS, &f.l1_status[b]) != 1 ||
-           rd(o, b * BANK + L2_STATUS, &f.l2_status[b]) != 1) return -1;
-    const uint32_t m = micro(id);
-    if(rd(o, m + MIC_INT_STATUS, &f.micro_status) != 1 || rd(o, m + MIC_INT_STATUS + 4, &f.micro_low) != 1 ||
-       rd(o, m + MIC_INT_STATUS + 8, &f.micro_high) != 1 || rd(o, m + MIC_INT_STATUS + 12, &f.micro_data) != 1) return -1;
-    o->faults[id] = f;
-    const int quiet = !(f.bank_status[0] | f.bank_status[1] | f.l1_status[0] | f.l1_status[1] | f.l2_status[0] |
-                        f.l2_status[1] | f.micro_status);
-    if(!quiet) o->faulted |= (uint16_t)(1u << id);
-    return quiet;
+    struct a733_iommu_owner_fault bank = {0};
+    uint16_t reported = 0, micro_alarms = 0;
+    for(unsigned b = 0; b < 2; ++b) {
+        const uint32_t base = b * BANK;
+        if(rd(o, base + INT_STATUS, &bank.bank_status[b]) != 1 || rd(o, base + L1_STATUS, &bank.l1_status[b]) != 1 ||
+           rd(o, base + L2_STATUS, &bank.l2_status[b]) != 1) return -1;
+        const uint32_t status = bank.bank_status[b], l1 = bank.l1_status[b], l2 = bank.l2_status[b];
+        const unsigned shift = b * BANK_MASTERS;
+        const uint32_t attached = (o->attached >> shift) & LOCAL_MASTER_BITS;
+        /* Linux's IOMMU v2 handler decodes these low bits as bank-local master IDs. Bit 31 marks prefetch. */
+        const uint32_t causes = (status | l1 | l2) & LOCAL_MASTER_BITS;
+        if((causes & ~attached) || (status & ~(LOCAL_MASTER_BITS | L1_FAULT | L2_FAULT)) ||
+           ((l1 | l2) & ~(LOCAL_MASTER_BITS | WALK_PREFETCH)) || ((status & L1_FAULT) && !l1) ||
+           ((status & L2_FAULT) && !l2)) {
+            o->faults[id] = bank;
+            return fail(o, STEP_STATUS, base + INT_STATUS);
+        }
+        reported |= (uint16_t)(causes << shift);
+    }
+    /* Capture every observed source before clearing status shared by all masters in a bank. */
+    for(uint32_t pending = reported | (1u << id); pending; pending &= pending - 1) {
+        const unsigned master = (unsigned)__builtin_ctz(pending);
+        const uint32_t status = micro(master) + MIC_INT_STATUS;
+        struct a733_iommu_owner_fault f = bank;
+        if(rd(o, status, &f.micro_status) != 1) return -1;
+        if(!f.micro_status && !(reported >> master & 1)) continue;
+        if(rd(o, status + 4, &f.micro_low) != 1 || rd(o, status + 8, &f.micro_high) != 1 ||
+           rd(o, status + 12, &f.micro_data) != 1) return -1;
+        o->faults[master] = f;
+        if(f.micro_status) micro_alarms |= (uint16_t)(1u << master);
+        o->faulted |= (uint16_t)(1u << master);
+    }
+    /* sunxi-iommu-v2.c clears each recorded walk level, acknowledges the micro alarm, then pulses only the
+     * reporting masters' reset bits. The bank and other attached masters keep their translations. */
+    for(unsigned b = 0; b < 2; ++b) {
+        const uint32_t base = b * BANK;
+        const uint32_t clear = (bank.l1_status[b] ? 1u : 0u) | (bank.l2_status[b] ? 2u : 0u);
+        const unsigned shift = b * BANK_MASTERS;
+        const uint32_t local = ((reported | micro_alarms) >> shift) & LOCAL_MASTER_BITS;
+        if(clear && wr(o, base + INT_CLEAR, clear) != 1) return -1;
+        for(uint32_t pending = (micro_alarms >> shift) & LOCAL_MASTER_BITS; pending; pending &= pending - 1) {
+            const unsigned master = shift + (unsigned)__builtin_ctz(pending);
+            if(wr(o, micro(master) + MIC_INT_CLEAR, 1) != 1) return -1;
+        }
+        if(local && (wr(o, base + MASTER_RESET, ~local) != 1 || wr(o, base + MASTER_RESET, UINT32_MAX) != 1)) return -1;
+    }
+    return !(o->faulted >> id & 1);
 }
 int a733_iommu_owner_translate(const struct a733_iommu_owner *o, uint64_t iova, unsigned access, uint64_t *pa)
 {

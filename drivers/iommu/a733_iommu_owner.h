@@ -63,7 +63,7 @@ struct a733_iommu_owner {
     uint32_t refused_word;                     /* last attach refusal with no change: 1 clock lease, 2 entry state */
     struct a733_iommu_owner_entry entry;
     struct a733_iommu_owner_fault faults[A733_IOMMU_OWNER_MASTERS];
-    uint16_t faulted;                          /* masters whose fault record is set */
+    uint16_t faulted;                          /* masters with a recorded fault since their last attach */
     uint8_t initialized, clock_held;
 };
 int a733_iommu_owner_init(struct a733_iommu_owner *, const struct a733_iommu_owner_ops *, void *context);
@@ -82,11 +82,11 @@ int a733_iommu_owner_map(struct a733_iommu_owner *, const struct a733_iommu_span
 int a733_iommu_owner_unmap(struct a733_iommu_owner *, const struct a733_iommu_span *, unsigned count);
 /* Detach drained masters: each master's fault words are scanned into faults[master], then it is bypassed again. After
  * the last one, both banks are flushed with every master this lifetime touched, and disabled, the tables are released
- * and the clock lease is given back. Detach also runs after a fault, so the quiesce path can
- * still disable the banks; a bank that does not read back disabled keeps its tables and the lease. A fault stays
- * recorded for the lifetime: later attaches are refused. 1 done, -1 failed. */
+ * and the clock lease is given back. Detach also runs after a fault, so the quiesce path can still disable the
+ * banks. A bank that does not read back disabled keeps its tables and the lease. 1 done, -1 failed. */
 int a733_iommu_owner_detach(struct a733_iommu_owner *, uint16_t masters);
-/* Read the bank and the master's micro fault words into faults[master]; 1 none, 0 a fault recorded, -1 failed. */
+/* Record and acknowledge outstanding faults by master. Returns 1 if the requested master is clean, 0 if it has
+ * faulted since its last attach, or -1 if the scan failed. Each snapshot stays in faults[] until a new attach. */
 int a733_iommu_owner_scan(struct a733_iommu_owner *, unsigned master);
 /* The device address of a CPU physical address in a span, for checks. 1 or -1. */
 int a733_iommu_owner_translate(const struct a733_iommu_owner *, uint64_t iova, unsigned access, uint64_t *physical);

@@ -17,7 +17,7 @@ static struct ss_obs_writer observed_clock;
 #include "a733_rtc.h"
 #include "a733_platform_locks.h"
 #include "a733_mmio.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "device-fault.h"
 #include "quiesce.h"
 #include "sunstone_deadline.h"
@@ -116,9 +116,7 @@ void os_rtc_irq(void)
 }
 static int gic_masked(void)
 {
-    int r=gicv3_spi_mask(&rtc.gic);
-    for(unsigned i=0;r==1&&i<200;++i){r=gicv3_spi_masked(&rtc.gic);if(r==1)break;if(r==0)(void)sunstone_deadline_wait_until(now_us()+10);}
-    return r==1;
+    return os_gic_mask_wait(&rtc.gic)==1;
 }
 static uint32_t gic_state(void){/* enabled, pending, active bits of INTID 228 */
     uint32_t b=1u<<(228%32),w=228/32*4;
@@ -328,6 +326,8 @@ void os_rtc_task(void *unused)
 #ifdef SUNSTONE_SYSINFO
         os_obs_device_state(&observed,atomic_load(&rtc.dev.phase),rtc.dev.fault_step,rtc.dev.fault_value);
 #endif
+        /* Alarm teardown may have taken the notification for a new request. */
+        if(atomic_load_explicit(&rtc.request,memory_order_acquire)==POSTED)continue;
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }

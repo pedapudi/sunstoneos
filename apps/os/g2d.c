@@ -25,7 +25,7 @@ static struct ss_obs_writer observed_clock;
 #include "a733_g2d_irq.h"
 #include "a733_g2d_rotate.h"
 #include "app_large.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "iommu.h"
 #include "media-deadline.h"
 #include "owner-memory.h"
@@ -110,6 +110,7 @@ static struct {
      * flight (A733_G2D_IRQ_MIXER or A733_G2D_IRQ_ROTATE), 0 for none. stray_finishes counts finishes of the other
      * block during it, and stray_word keeps the first one's status word. */
     atomic_uint armed,irq_seen,irq_count,stray,stray_finishes;
+    unsigned stray_recovered;
     uint32_t irq_status,irq_reset,stray_word;
     uint64_t irq_ticks;
 } g2d={.dev={.site=0x931,.owner=&owner}};
@@ -230,6 +231,36 @@ static int ccu(unsigned step,uintptr_t a,uint32_t mask,uint32_t value)
     if(!update(a,mask,value)){uint32_t v=0;(void)rd(a,&v);return fail(step,v);}
     unlock();return 1;
 }
+static int rearm_irq(void)
+{
+    int result=0;
+    for(unsigned attempt=0;!result&&attempt<100;++attempt){
+        result=gicv3_spi_rearm(&g2d.gic);
+        if(!result)pause_us(10);
+    }
+    return result;
+}
+
+/* Retire both device sources before clearing this SPI's pending bit. */
+static int retire_idle_irq(void)
+{
+    const uintptr_t pending=platform_words[SS_G2D_GICD_PENDING];
+    const uintptr_t active=platform_words[SS_G2D_GICD_ACTIVE];
+    uint32_t word;
+    for(unsigned attempt=0;attempt<100;++attempt){
+        if(!rd(active,&word))return 0;
+        if(!(word&G2D_INTID_BIT)){
+            if(!wr(G2D+0x20,0)||!wr(G2D+0x24,1)||
+               !wr(G2D+A733_G2D_ROT_BASE+A733_G2D_ROT_INT,A733_G2D_ROT_INT_DONE))return 0;
+            if(!rd(pending,&word))return 0;
+            if((word&G2D_INTID_BIT)&&!wr(pending+0x80,G2D_INTID_BIT))return 0;
+            return rd(pending,&word)&&!(word&G2D_INTID_BIT);
+        }
+        pause_us(10);
+    }
+    return 0;
+}
+
 static int do_open(void)
 {
     os_device_open_begin(&g2d.dev);
@@ -304,11 +335,11 @@ static int do_open(void)
     g2d.info.settled_supply=settled_supply;
     /* INTID 83 enabled for the open engine: its task-end interrupt enable (G2D 0x20 bit 4) stays clear until an
      * operation starts, and the handler does nothing unless an operation armed it. */
-    {
-        int r=0;
-        for(unsigned i=0;i<100&&!r;++i){r=gicv3_spi_rearm(&g2d.gic);if(!r)pause_us(10);}
-        if(r!=1)return fail(G2D_STEP_GIC,(uint32_t)r);
-    }
+    atomic_store(&g2d.irq_count,0);
+    atomic_store(&g2d.stray,0);
+    g2d.stray_recovered=0;
+    const int rearmed=rearm_irq();
+    if(rearmed!=1)return fail(G2D_STEP_GIC,(uint32_t)rearmed);
     g2d.info.opened_ticks=ss_counter_ticks();
     atomic_store(&g2d.dev.phase,OS_DEVICE_OPEN);
     return 1;
@@ -322,10 +353,12 @@ refused:
  * DE_SYS consumer in the OS image, and the DE_SYS reset is asserted only after the DE and DI module and bus gates read
  * closed (the vendor asserts the shared reset only for its last consumer). g2d_bsp_close's local writes follow the bus gate in the vendor order and reach a
  * gated block; asserting the bus reset clears those registers, so they are not written. */
+static unsigned disarm(void);
 static int do_close(void)
 {
     const unsigned faulted=os_device_close_begin(&g2d.dev);
     g2d.limit=os_media_close_deadline(lease_now(),session_deadline());
+    (void)disarm();
     /* After a fault the open may have stopped before the engine's bus clock and reset opened: its registers are
      * touched only while both read open. The fault record keeps the first failure. */
     uint32_t bgr=0x10001u;
@@ -335,8 +368,7 @@ static int do_close(void)
     /* INTID 83 disabled and observed disabled, then master 10 detached while the engine still runs, before its gates
      * and reset: the IOMMU's last detach disables both banks and returns the clock lease. */
     {
-        int r=gicv3_spi_mask(&g2d.gic);
-        for(unsigned i=0;r==1&&i<200;++i){r=gicv3_spi_masked(&g2d.gic);if(r==1)break;if(r==0)pause_us(10);}
+        const int r=os_gic_mask_wait(&g2d.gic);
         if(r!=1)return fail(G2D_STEP_CLOSE_GIC,(uint32_t)r);
     }
     /* A faulted engine may still be running an operation (a timeout, a launch that did not read back, a busy engine):
@@ -353,6 +385,9 @@ static int do_close(void)
         if(!rd(G2D+0x28,&v)||(v&1u))return fail(G2D_STEP_CLOSE_IDLE,v);
         if(!rd(G2D+0x100,&v)||(v&0x80000000u))return fail(G2D_STEP_CLOSE_IDLE,v);
     }
+    if(engine&&atomic_load(&g2d.stray)!=g2d.stray_recovered&&!retire_idle_irq())
+        return fail(G2D_STEP_CLOSE_GIC,0);
+    atomic_store(&g2d.irq_seen,0);
     /* The owner's record decides: a first attach that faulted after its clock lease records master 10 as attached
      * before any of its writes, although the service never saw the attach complete. */
     if(g2d.attached||(os_iommu_owner()->attached>>G2D_MASTER&1u)){
@@ -498,18 +533,26 @@ static int map_regions(const struct need *need,unsigned count)
     }
     return 1;
 }
-/* The whole 64-byte lines a plane of height rows of stride bytes at offset touches; they lie in its page-aligned
- * region, and the rows' padding is the application's own memory. */
-static void plane_lines(const struct large_slot *l,uint64_t offset,uint32_t stride,uint32_t height,uintptr_t *at,
-                        size_t *bytes)
+struct cache_rect {
+    uintptr_t first;
+    uint32_t width, stride, rows;
+};
+
+static struct cache_rect rect(const struct large_slot *slot,uint64_t offset,uint32_t stride,
+                              uint32_t x_bytes,uint32_t y,uint32_t width_bytes,uint32_t rows)
 {
-    const uintptr_t first=(uintptr_t)(l->base+offset);
-    *at=first&~(uintptr_t)63;
-    *bytes=((first+(size_t)stride*height+63)&~(uintptr_t)63)-*at;
+    return (struct cache_rect){(uintptr_t)slot->base+offset+(size_t)y*stride+x_bytes,width_bytes,stride,rows};
 }
-static void surface_lines(const struct large_slot *l,const struct ss_g2d_surface *f,uintptr_t *at,size_t *bytes)
+
+static struct cache_rect rgb_rect(const struct large_slot *slot,const struct ss_g2d_surface *surface,
+                                  uint32_t x,uint32_t y,uint32_t width,uint32_t height)
 {
-    plane_lines(l,f->offset,f->stride,f->height,at,bytes);
+    return rect(slot,surface->offset,surface->stride,x*4,y,width*4,height);
+}
+
+static int cache_rect(enum aarch64_cache_op op,const struct cache_rect *r)
+{
+    return aarch64_device_cache_rect(op,r->first,r->width,r->stride,r->rows);
 }
 /* The handler takes the same kernel critical section. After disarm it can
  * no longer write engine registers while the owner closes the device. */
@@ -521,6 +564,25 @@ static unsigned disarm(void)
     taskEXIT_CRITICAL();
     return seen;
 }
+/* Rearm after an idle stray once, then take ownership under the ISR lock. */
+static int arm(unsigned kind)
+{
+    for(unsigned attempt=0;attempt<2;++attempt){
+        taskENTER_CRITICAL();
+        const unsigned stray=atomic_load_explicit(&g2d.stray,memory_order_relaxed);
+        if(stray==g2d.stray_recovered){
+            atomic_store_explicit(&g2d.armed,kind,memory_order_release);
+            taskEXIT_CRITICAL();
+            return 1;
+        }
+        taskEXIT_CRITICAL();
+        if(attempt||os_gic_mask_wait(&g2d.gic)!=1||!retire_idle_irq()||rearm_irq()!=1)
+            return fail(G2D_STEP_RUN_IRQ,stray);
+        g2d.stray_recovered=stray;
+    }
+    return -1;
+}
+
 /* Wait under the admitted job deadline for the handler's result (1 the armed kind
  * finished, 2 it did not), or -1 after a timeout, which fails the operation with the block's status word (status_off,
  * 0x24 for the mixer, ROT_INT for the rotator). */
@@ -544,7 +606,7 @@ static int await_finish(struct ss_g2d_done *d,unsigned status_off)
     return (int)seen;
 }
 /* After either block's finish: master 10's fault scan, then the output's lines dropped from the CPU caches. */
-static int finish(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
+static int finish(struct ss_g2d_done *d,const struct cache_rect *output)
 {
     struct a733_iommu_owner_fault f;
     d->iommu_scan=(uint32_t)os_iommu_scan(G2D_MASTER,&f);
@@ -553,7 +615,7 @@ static int finish(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
     d->iommu_fault_step=os_iommu_owner()->fault_step;d->iommu_fault_word=os_iommu_owner()->fault_word;
     if(d->iommu_scan!=1)return fail(d->iommu_scan==0?G2D_STEP_RUN_IOMMU_FAULT:G2D_STEP_RUN_IOMMU,f.micro_status);
     /* Lines the CPU may have fetched during the operation are dropped before the application reads the output. */
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,at,bytes))return run_refuse(G2D_STEP_RUN_CACHE,1);
+    if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,output))return run_refuse(G2D_STEP_RUN_CACHE,1);
     d->done_ticks=ss_counter_ticks();
     return now_us()<g2d.limit?1:run_refuse(G2D_STEP_RUN_TIMEOUT,0);
 }
@@ -580,12 +642,10 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
                                     j->w,j->h,j->source.format,j->degrees,j->flip};
     struct a733_g2d_rot_word words[A733_G2D_ROT_WORDS];
     if(a733_g2d_rotate_words(&r,words)!=A733_G2D_ROT_WORDS)return run_refuse(G2D_STEP_RUN_GEOMETRY,3);
-    uintptr_t at,source_at;size_t bytes,source_bytes;
-    surface_lines(l,&j->output,&at,&bytes);
-    surface_lines(src,&j->source,&source_at,&source_bytes);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,at,bytes))return run_refuse(G2D_STEP_RUN_CACHE,0);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,source_at,source_bytes))return run_refuse(G2D_STEP_RUN_CACHE,2);
-    __asm__ volatile("dsb sy":::"memory");
+    const struct cache_rect output=rgb_rect(l,&j->output,j->dx,j->dy,ow,oh);
+    const struct cache_rect input=rgb_rect(src,&j->source,j->sx,j->sy,j->w,j->h);
+    if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,&output))return run_refuse(G2D_STEP_RUN_CACHE,0);
+    if(!cache_rect(AARCH64_CACHE_CLEAN,&input))return run_refuse(G2D_STEP_RUN_CACHE,2);
     const unsigned rot_int=A733_G2D_ROT_BASE+A733_G2D_ROT_INT,rot_ctl=A733_G2D_ROT_BASE+A733_G2D_ROT_CTL;
     if (!timely()||atomic_load_explicit(&g2d.dev.quiesce_wanted,memory_order_acquire)) return run_refuse(G2D_STEP_RUN_TIMEOUT,0);
     uint32_t v=0;
@@ -595,7 +655,7 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
     for(unsigned i=0;i+2<A733_G2D_ROT_WORDS;++i)
         if(!g2d_wr(words[i].offset,words[i].value))return fail(G2D_STEP_RUN_LAUNCH,1);
     if(!g2d_rd(rot_ctl,&d->rot_ctl)||d->rot_ctl!=words[0].value)return fail(G2D_STEP_RUN_LAUNCH,4);
-    atomic_store_explicit(&g2d.armed,A733_G2D_IRQ_ROTATE,memory_order_release);
+    if(arm(A733_G2D_IRQ_ROTATE)!=1)return -1;
     if(!g2d_wr(words[A733_G2D_ROT_WORDS-2].offset,words[A733_G2D_ROT_WORDS-2].value))return fail(G2D_STEP_RUN_LAUNCH,2);
     if (!timely()||atomic_load_explicit(&g2d.dev.quiesce_wanted,memory_order_acquire)) {(void)disarm();return fail(G2D_STEP_RUN_TIMEOUT,0);}
     d->launch_ticks=ss_counter_ticks();
@@ -610,11 +670,11 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
         return fail(G2D_STEP_RUN_FINISH,d->rot_int_after);
     if(!g2d_rd(rot_ctl,&d->rot_ctl_after)||!g2d_rd(A733_G2D_ROT_BASE+A733_G2D_ROT_TIMEOUT,&d->rot_timeout)||
        !g2d_rd(0x24,&d->status_after))return fail(G2D_STEP_RUN_FINISH,0x28000);
-    return finish(d,at,bytes);
+    return finish(d,&output);
 }
 /* g2d_mixer_apply: update and task-end interrupt off, the RCQ header address and length, the interrupt on, then the
  * update bit; the handler completes it. The caller has built the command page and maintained the CPU caches. */
-static int mixer_run(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
+static int mixer_run(struct ss_g2d_done *d,const struct cache_rect *output)
 {
     if (!timely()||atomic_load_explicit(&g2d.dev.quiesce_wanted,memory_order_acquire)) return run_refuse(G2D_STEP_RUN_TIMEOUT,0);
     /* g2d_mixer_apply writes the update bit to 0 before each job and never relies on the engine clearing it; the
@@ -628,7 +688,7 @@ static int mixer_run(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
         return fail(G2D_STEP_RUN_LAUNCH,d->status_launch);
     if(!g2d_wr(0x2c,(uint32_t)g2d.rcq_iova)||!g2d_wr(0x30,0)||!g2d_wr(0x34,G2D_RCQ_HEADER_BYTES))
         return fail(G2D_STEP_RUN_LAUNCH,1);
-    atomic_store_explicit(&g2d.armed,A733_G2D_IRQ_MIXER,memory_order_release);
+    if(arm(A733_G2D_IRQ_MIXER)!=1)return -1;
     if(!g2d_wr(0x20,0x10))return fail(G2D_STEP_RUN_LAUNCH,2);
     if (!timely()||atomic_load_explicit(&g2d.dev.quiesce_wanted,memory_order_acquire)) {(void)disarm();return fail(G2D_STEP_RUN_TIMEOUT,0);}
     d->launch_ticks=ss_counter_ticks();
@@ -642,7 +702,7 @@ static int mixer_run(struct ss_g2d_done *d,uintptr_t at,size_t bytes)
         return fail(G2D_STEP_RUN_FINISH,v);
     /* Recorded only: whether the engine clears the update bit, and the mixer control word. */
     if(!g2d_rd(0x28,&d->update_after)||!rd(G2D+0x100,&d->mixer_after))return fail(G2D_STEP_RUN_FINISH,0x100);
-    return finish(d,at,bytes);
+    return finish(d,output);
 }
 /* A convert (g2d_bsp_bitblt with a YUV source): the regions mapped as for a blit, the command page from
  * a733_g2d_convert_commands at the planes' device addresses, the output's lines cleaned and invalidated and both source
@@ -676,17 +736,18 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
 #endif
     };
     if(!a733_g2d_convert_commands(g2d.rcq,G2D_RCQ_BYTES,&c,(uint32_t)g2d.rcq_iova))return run_refuse(G2D_STEP_RUN_GEOMETRY,3);
-    uintptr_t at,luma_at,chroma_at=0;size_t bytes,luma_bytes,chroma_bytes=0;
-    surface_lines(l,&j->output,&at,&bytes);
-    surface_lines(src,&j->source,&luma_at,&luma_bytes);
-    if(!packed)
-        plane_lines(src,j->source.chroma_offset,j->source.chroma_stride,j->source.height,&chroma_at,&chroma_bytes);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,at,bytes))return run_refuse(G2D_STEP_RUN_CACHE,0);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,luma_at,luma_bytes))return run_refuse(G2D_STEP_RUN_CACHE,2);
-    if(!packed&&!aarch64_device_cache(AARCH64_CACHE_CLEAN,chroma_at,chroma_bytes))
-        return run_refuse(G2D_STEP_RUN_CACHE,3);
-    __asm__ volatile("dsb sy":::"memory");
-    return mixer_run(d,at,bytes);
+    const struct cache_rect output=rgb_rect(l,&j->output,j->dx,j->dy,j->ow,j->oh);
+    const unsigned luma_bytes_per_pixel=packed?2:1;
+    const struct cache_rect luma=rect(src,j->source.offset,j->source.stride,j->sx*luma_bytes_per_pixel,j->sy,
+                                      j->w*luma_bytes_per_pixel,j->h);
+    if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,&output))return run_refuse(G2D_STEP_RUN_CACHE,0);
+    if(!cache_rect(AARCH64_CACHE_CLEAN,&luma))return run_refuse(G2D_STEP_RUN_CACHE,2);
+    if(!packed){
+        const struct cache_rect chroma=rect(src,j->source.chroma_offset,j->source.chroma_stride,j->sx,j->sy,
+                                            (j->w+1)&~1u,j->h);
+        if(!cache_rect(AARCH64_CACHE_CLEAN,&chroma))return run_refuse(G2D_STEP_RUN_CACHE,3);
+    }
+    return mixer_run(d,&output);
 }
 /* A convert's variant (include/a733_g2d_convert.h) travels in the job's reserved word, accepted only in an image built
  * with SUNSTONE_G2D_CONVERT_VARIANTS. */
@@ -705,8 +766,7 @@ static int do_run(void)
     os_device_clear_fault(&g2d.dev);
     g2d.limit=os_media_return_clip(g2d.job_deadline,board.session.deadline_us);
     if(!timely()||atomic_load_explicit(&g2d.dev.quiesce_wanted,memory_order_acquire))return run_refuse(G2D_STEP_RUN_TIMEOUT,0);
-    if(atomic_load(&g2d.irq_seen)||atomic_load(&g2d.stray))
-        return run_refuse(G2D_STEP_RUN_IRQ,atomic_load(&g2d.irq_seen)|atomic_load(&g2d.stray)<<8);
+    if(atomic_load(&g2d.irq_seen))return fail(G2D_STEP_RUN_IRQ,atomic_load(&g2d.irq_seen));
     atomic_store(&g2d.stray_finishes,0);g2d.stray_word=0;
     /* A fill writes an ARGB8888 output and reads no source. A blit reads a source of the output's geometry (the
      * builder's one width, height and stride) and converts from its format to the output's. A rotate reads a source
@@ -752,13 +812,13 @@ static int do_run(void)
     /* The output's lines leave the CPU caches before the engine writes it, and a source's dirty lines reach memory
      * before the engine reads it; the command page is non-cacheable. A source in the output's region is covered by
      * the output's maintenance only where they overlap, so it is cleaned on its own. */
-    uintptr_t at,source_at=0;size_t bytes,source_bytes=0;
-    surface_lines(l,&j->output,&at,&bytes);
-    if(blit)surface_lines(src,&j->source,&source_at,&source_bytes);
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,at,bytes))return run_refuse(G2D_STEP_RUN_CACHE,0);
-    if(blit&&!aarch64_device_cache(AARCH64_CACHE_CLEAN,source_at,source_bytes))return run_refuse(G2D_STEP_RUN_CACHE,2);
-    __asm__ volatile("dsb sy":::"memory");
-    return mixer_run(d,at,bytes);
+    const struct cache_rect output=rgb_rect(l,&j->output,j->dx,j->dy,j->w,j->h);
+    if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,&output))return run_refuse(G2D_STEP_RUN_CACHE,0);
+    if(blit){
+        const struct cache_rect input=rgb_rect(src,&j->source,j->sx,j->sy,j->w,j->h);
+        if(!cache_rect(AARCH64_CACHE_CLEAN,&input))return run_refuse(G2D_STEP_RUN_CACHE,2);
+    }
+    return mixer_run(d,&output);
 }
 static void serve(void)
 {

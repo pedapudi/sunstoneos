@@ -323,7 +323,7 @@ static int h264_setup(void)
     struct a733_video_platform_config *c=&h264.config;
     if(!c->owner)*c=(struct a733_video_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
         .power_client=(unsigned)h264.session.pck_client,.owner=h264.session.owner,.handoff=h264.session.board.generation,
-        .module=h264.session.module|0x80000000,.module_hz=h264.session.module_hz,.start=A733_VIDEO_COLD_NS_ROM};
+        .module=h264.session.module|0x80000000,.module_hz=h264.session.module_hz,.start=A733_VIDEO_COLD_NS_ROM,.row=&h264.row};
     memcpy(c->fabric,h264.session.board.fabric,sizeof(c->fabric));memcpy(c->fabric_hz,h264.session.board.fabric_hz,sizeof(c->fabric_hz));
     enum a733_rail_result rr;
     if(!h264.rail.id)rr=a733_rail_acquire(&providers.shared.rails,c->owner,

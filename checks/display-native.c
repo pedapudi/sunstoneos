@@ -7,7 +7,7 @@ static struct device_memory_allocation pool_records[2];
 static struct a733_iommu iommu;
 static unsigned allowed=1, map_ok=1, owner_ok=1, walks, accesses, frame_pages, table_pages;
 static void *pool_storage;
-static unsigned replay_fixture;
+static unsigned replay_fixture, submit_checks;
 int a733_display_native_owner(void *task){return task==&m&&owner_ok;}
 int a733_display_native_mapping(uintptr_t cpu,uint64_t physical,unsigned attr)
 {
@@ -28,9 +28,13 @@ void a733_display_native_retain(struct a733_platform_locks *l)
 int a733_display_native_read(uintptr_t a,uint32_t *out)
 {return read32(&m,&native.binding.resources,a,out);}
 int a733_display_native_write(uintptr_t a,uint32_t value)
-{return write32(&m,&native.binding.resources,a,value);}
+{
+    if(a==A733_DE_BASE+0x8144 && native.binding.scanout.de.action==A733_DE_REPLAY)
+        value=*reg(a)&~(value&13u); /* Write-one-to-clear status. */
+    return write32(&m,&native.binding.resources,a,value);
+}
 int a733_display_native_barrier(void){return 1;}
-int a733_display_native_rcq_submit(void){assert(!"no replay in this fixture");return -1;}
+int a733_display_native_rcq_submit(void){assert(replay_fixture);++submit_checks;return 0;}
 static int native_auth(void *v,const struct a733_display_native_config *c,uint64_t d)
 {assert(v==&m&&c==&native.config&&m.now<d);return allowed;}
 static struct a733_display_native_config fixture(void)
@@ -142,7 +146,7 @@ int main(void)
     assert(walks==before+1);
     assert(a733_display_native_poll(&native)==DISPLAY_SCANOUT_PENDING);
     assert(a733_display_native_poll(&native)==DISPLAY_SCANOUT_PENDING);
-    assert(native.binding.scanout.de.action==A733_DE_REPLAY&&native.binding.scanout.de.step>0);
+    assert(native.binding.scanout.de.action==A733_DE_REPLAY&&submit_checks==2);
     assert(walks==before+1);
     assert(frame_pages-start_frames==native.frame_extent.bytes/DEVICE_MEMORY_PAGE);
     assert(table_pages-start_tables==native.table_extent.bytes/DEVICE_MEMORY_PAGE);

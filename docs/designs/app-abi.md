@@ -500,14 +500,18 @@ context.
 `ss_input_event` copies keyboard changes and pointer motion or button changes
 into an application event. `ss_key_report` remains available for applications
 that consume the eight-byte keyboard compatibility report. An application can
-consume events only for its granted classes.
+consume events only for its granted classes. A full queue drops incoming events
+and preserves those already queued. Applications can read the cumulative
+overflow count with `ss_input_dropped`.
 
 `ss_usb_serial_acquire` returns a read-only receive buffer.
 `ss_usb_camera_acquire` returns a read-only list of frame slices. Payload bytes
 stay in the OS-owned USB transfer buffers. The application releases each lease
 token with the matching release call after its last read. The owner task
 processes release requests before rearming the buffers. Tokens increase across
-attachments; repeated or stale releases fail.
+attachments. Repeated or stale releases fail. The camera owner validates
+each shared release request against its own outstanding token and retains a
+frame while gathering it for JPEG decode.
 
 `ss_usb_serial_write` borrows the application's immutable buffer. A successful
 submission retains the buffer until `ss_usb_serial_write_result` reports

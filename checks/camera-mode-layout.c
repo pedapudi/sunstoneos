@@ -29,10 +29,11 @@ int main(void)
             assert(pa==maps[plane].physical+span-1);
         }
         assert(a733_iommu_translate(&table,0x10002000+2*span,2,&pa)==-1);
-        assert(source+A733_CAMERA_PAGE_ROUND(A733_CAMERA_FRAME_BYTES)<=33554432);
+        uint64_t packed=stream?0:A733_CAMERA_PAGE_ROUND(A733_CAMERA_FRAME_BYTES);
+        assert(source+packed<=33554432);
         assert(A733_CAMERA_SLOT_BYTES-A733_CAMERA_NATIVE_PLANE_BYTES>=4096);
         printf("size=%u %ux%u stream=%u source=%llu output=%u total=%llu table=%u\n",
             mode.size,mode.width,mode.height,stream,(unsigned long long)source,A733_CAMERA_FRAME_BYTES,
-            (unsigned long long)(source+A733_CAMERA_PAGE_ROUND(A733_CAMERA_FRAME_BYTES)),table_bytes);
+            (unsigned long long)(source+packed),table_bytes);
     }
 }

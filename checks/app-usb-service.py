@@ -4,6 +4,7 @@ from pathlib import Path
 import argparse
 import subprocess
 from harness import CLANG, SANITIZE, environment
+GATE_RUNS = [["--output", "{output}"]]
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)

@@ -28,7 +28,10 @@
 #define VENC_H264_PICTURES 36u
 #define VENC_H264_KEY 12u                       /* the picture that asks for a new coded sequence */
 #define VENC_H264_FRAME_BYTES (VENC_H264_WIDTH * VENC_H264_HEIGHT * 3u / 2u)
-#define VENC_H264_SLOT_IN ((VENC_H264_FRAME_BYTES + 4095u) & ~4095u)
+/* The encoder reads through the last macroblock's chroma rows. */
+#define VENC_H264_CHROMA_ROWS (((VENC_H264_HEIGHT + 15u) & ~15u) / 2u)
+#define VENC_H264_INPUT_EXTENT (VENC_H264_WIDTH * (VENC_H264_HEIGHT + VENC_H264_CHROMA_ROWS))
+#define VENC_H264_SLOT_IN ((VENC_H264_INPUT_EXTENT + 4095u) & ~4095u)
 #define VENC_H264_SLOT_OUT 1048576u
 #define VENC_H264_FILES 3145728u                /* bytes of access units that the result carries */
 #define VE_CHECK_CLOCK_TICKS UINT64_C(48000000) /* 2 s at 24 MHz */
@@ -101,11 +104,13 @@ static void fill_picture(uint8_t *buf, uint32_t k)
     for (uint32_t y = 0; y < VENC_H264_HEIGHT; ++y)
         for (uint32_t x = 0; x < VENC_H264_WIDTH; ++x) buf[(size_t)y * VENC_H264_WIDTH + x] = venc_check_y(x + 2u * k, y + k);
     uint8_t *c = buf + (size_t)VENC_H264_WIDTH * VENC_H264_HEIGHT;
-    for (uint32_t cy = 0; cy < VENC_H264_HEIGHT / 2u; ++cy)
+    for (uint32_t cy = 0; cy < VENC_H264_CHROMA_ROWS; ++cy) {
+        const uint32_t y = cy < VENC_H264_HEIGHT / 2u ? cy : VENC_H264_HEIGHT / 2u - 1u;
         for (uint32_t cx = 0; cx < VENC_H264_WIDTH / 2u; ++cx) {
-            c[(size_t)cy * VENC_H264_WIDTH + 2u * cx] = venc_check_cb(cx + k, cy + k);
-            c[(size_t)cy * VENC_H264_WIDTH + 2u * cx + 1u] = venc_check_cr(cx + k, cy + k);
+            c[(size_t)cy * VENC_H264_WIDTH + 2u * cx] = venc_check_cb(cx + k, y + k);
+            c[(size_t)cy * VENC_H264_WIDTH + 2u * cx + 1u] = venc_check_cr(cx + k, y + k);
         }
+    }
 }
 
 void venc_h264_main(const struct ss_grant *grant);

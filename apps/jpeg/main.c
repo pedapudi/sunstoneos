@@ -18,6 +18,7 @@ int board_application_start(void)
     if(!source||memcmp(&source->board,&board.admitted_session,sizeof(source->board)))return 0;
     jpeg.session=*source;
     if(!a733_jpeg_session_valid(&jpeg.session)||memcmp(jpeg.session.board.image,a733_smp_build_id,32))return 0;
+    if(!a733_power_domain_row_init(&jpeg.row,&providers.domains,2,jpeg.session.owner,&jpeg.rail))return 0;
     jpeg.handle=xTaskCreateStatic(jpeg_task,"jpeg",4096,NULL,4,jpeg.stack,&jpeg.task);
     return jpeg.handle!=NULL;
 }

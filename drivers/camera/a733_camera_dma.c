@@ -11,7 +11,6 @@
 #include <stddef.h>
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define BUS_LIMIT (UINT64_C(1)<<34)
-#define EVENTS UINT32_C(0x2fe0e7)
 #define NORMAL UINT32_C(0xa3)
 #define FRAME_DONE 2u
 #define FRAME_START 0x80u
@@ -31,13 +30,22 @@ static const struct step setup[] = {
     {0x220,1,UINT32_MAX,0},
     {0x228,2,UINT32_MAX,0},
     {0x230,0,UINT32_MAX,0}, /* Third plane unused by NV16. */
-    {0x254,3,0,EVENTS},
+    {0x254,3,0,A733_CAMERA_DMA_EVENTS},
     {0x200,0,1,1}
 };
 static const struct step disable[] = {
     {0x200,0,1,0}, {0x000,0,1,0}
 };
-static int fail(struct a733_camera_dma *s) { s->state=A733_CAM_DMA_FAULT;return -1; }
+static int fail(struct a733_camera_dma *s)
+{
+    if(s->state==A733_CAM_DMA_STREAMING && s->ring.syncing!=NONE){
+        /* The pending slot never reached the ready queue. */
+        --s->ring.delivered;
+        ++s->ring.dropped;
+    }
+    s->state=A733_CAM_DMA_FAULT;
+    return -1;
+}
 static int tick(struct a733_camera_dma *s)
 {
     return a733_camera_clock(s->ops.now_us,s->context,&s->now,s->deadline)?1:fail(s);
@@ -127,7 +135,7 @@ int a733_camera_dma_stream(struct a733_camera_dma *s,struct a733_camera_dma_slot
 {
     size_t metadata_bytes;
     if(!s || !s->initialized || s->state!=A733_CAM_DMA_ARMED || s->stream ||
-       !s->ops.start_stream || !s->ops.sync_slot || slots<2 || !metadata ||
+       !s->ops.start_stream || !s->ops.sync_slot || slots<A733_CAMERA_MIN_STREAM_SLOTS || !metadata ||
        (uintptr_t)metadata%_Alignof(struct a733_camera_dma_slot) ||
        __builtin_mul_overflow((size_t)slots,sizeof(*metadata),&metadata_bytes) ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),metadata,metadata_bytes) ||
@@ -181,11 +189,15 @@ int a733_camera_dma_stop_stream(struct a733_camera_dma *s,uint64_t d)
  * of an earlier frame cannot pass for its own. Two flags merged into one
  * observation leave a debt, which drops frames instead of delivering them.
  * An uncertain start, seen after an address write, delivers nothing and marks
- * the active slot's contents as unattributable. The count saturates at
- * UNKNOWN, which no flag pays. */
-static void frame_start(struct a733_camera_dma *s,int uncertain)
+ * the active slot's contents as unattributable. Fault before the count can
+ * overflow and allow an unproven completion. */
+static int frame_start(struct a733_camera_dma *s,int uncertain)
 {
     struct a733_camera_ring *g=&s->ring;
+    if(g->owed==UNKNOWN-1){
+        g->owed=UNKNOWN;
+        return fail(s);
+    }
     ++g->starts;
     if(g->active==NONE){
         g->active=g->next;g->slots[g->active].state=A733_SLOT_ACTIVE;g->trusted=1;
@@ -200,8 +212,9 @@ static void frame_start(struct a733_camera_dma *s,int uncertain)
         g->trusted=1;
     }
     if(!uncertain)g->slots[g->active].sequence=g->starts;
-    if(g->owed!=UNKNOWN)++g->owed;
+    ++g->owed;
     g->dropped=g->starts-1-g->delivered;
+    return 1;
 }
 static int read_reg(struct a733_camera_dma *s,uint16_t off,uint32_t *v)
 {
@@ -216,15 +229,19 @@ static int write_reg(struct a733_camera_dma *s,uint16_t off,uint32_t v)
 /* A streaming status read. Two frame starts merge into one observation only
  * if they fall between two reads, or between a read and the acknowledgement
  * of the start it saw, which precedes the next read. Neither can happen while
- * consecutive reads lie within half the shortest frame-start spacing; beyond
- * that the count of owed flags may be short, so it becomes UNKNOWN. */
+ * consecutive reads lie within half the shortest frame-start spacing. A
+ * longer gap can hide a frame start, so retain the stream with a fault. */
 static int stream_status(struct a733_camera_dma *s,uint32_t *v)
 {
     struct a733_camera_ring *g=&s->ring;
     uint64_t at=s->now;
     if(read_reg(s,0x254,v)!=1)return -1;
-    if(s->now-g->status_at>g->interval)g->owed=UNKNOWN;
-    g->status_at=at;s->events|=*v;
+    s->events|=*v;
+    if(s->now-g->status_at>g->interval){
+        g->owed=UNKNOWN;
+        return fail(s);
+    }
+    g->status_at=at;
     return *v&~NORMAL?fail(s):1;
 }
 static int program(struct a733_camera_dma *s,const struct step *p,size_t n)
@@ -293,10 +310,10 @@ static int stream_poll(struct a733_camera_dma *s)
         return 1;
     case 1:
         if(write_reg(s,0x254,s->saved)!=1)return -1;
-        if((s->saved&FRAME_DONE) && g->owed && g->owed!=UNKNOWN)--g->owed;
+        if((s->saved&FRAME_DONE) && g->owed)--g->owed;
         s->index=0;
         if(!(s->saved&FRAME_START))return 1;
-        frame_start(s,0);
+        if(frame_start(s,0)!=1)return -1;
         g->next=dequeue(g,&g->free);
         if(g->next==NONE)g->next=g->active;
         else {g->slots[g->next].state=A733_SLOT_NEXT;s->index=2;}
@@ -313,8 +330,8 @@ static int stream_poll(struct a733_camera_dma *s)
     default:
         /* Only the start flag is acknowledged; other flags stay pending. */
         if(write_reg(s,0x254,FRAME_START)!=1)return -1;
-        frame_start(s,1);s->index=0;
-        return 1;
+        s->index=0;
+        return frame_start(s,1);
     }
 }
 int a733_camera_dma_poll(struct a733_camera_dma *s)

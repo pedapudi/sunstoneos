@@ -1,12 +1,12 @@
 #ifndef SUNSTONE_VIDEO_DECODE_H
 #define SUNSTONE_VIDEO_DECODE_H
-/* Video decoder class (the VE decoder: JPEG, H.264 and HEVC). The session grants the video-decode device with SS_DEVICE_VIDEO_DECODE (--device). One OS
+/* Video decoder class for baseline JPEG on VE0. The session grants the video-decode device with SS_DEVICE_VIDEO_DECODE (--device). One OS
  * owner task does every register access (apps/os/video_decode.c, docs/video-decode-os.md). Every call returns at once:
  * 1 done, 0 not yet (repeat the identical call after ss_video_decode_wait), -1 refused or failed. One request is in
  * flight.
  *
  * Open powers PCK600 domain 2 through the shared power-domain owner, cold-starts the decoder with PLL_VE0 at 624 MHz and
- * reads its identity; a decode then runs one baseline JPEG picture; close quiesces the decoder again. */
+ * reads its identity. Each decode produces one picture. One open accepts multiple pictures in succession. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -23,16 +23,15 @@ int ss_video_decode_close(void);
  * bytes at input_offset of the application's large region input_region, decoded into packed active YU12 (the width by
  * height Y plane, then the Cb plane and the Cr plane, each (width+1)/2 by (height+1)/2) written at output_offset of
  * the writable large region output_region, which must hold output_bytes >= the active bytes. The two extents must not
- * overlap. One decode per open. The owner copies the input into its own buffer before the decoder reads it, and
- * writes the output only after the decoder's completion interrupt, its drain and its fault scan. */
+ * overlap. The owner copies the input before the decoder reads it and writes the output after completion and drain.
+ * Validation refusals leave the service open for subsequent requests. */
 struct ss_video_decode_jpeg {
     uint32_t input_region, output_region;
     uint64_t input_offset, output_offset;
     uint32_t input_bytes, output_bytes;
 };
-/* The answer to a decode: the decoded size, the active bytes written, the SHA-256 of those bytes, the decoder's status
- * word at completion and the system counter (24 MHz) at the trigger, at the completion interrupt and when the output
- * was written. */
+/* Answer with the decoded size, active bytes written, status at completion and system-counter ticks (24 MHz).
+ * Measurement images also fill sha256 with the output digest. Ordinary builds leave it zero. */
 #define SS_VIDEO_DECODE_DONE_MAGIC UINT32_C(0x454e4456) /* "VDNE" */
 struct ss_video_decode_done {
     uint32_t magic, bytes, width, height, output_bytes, status;
