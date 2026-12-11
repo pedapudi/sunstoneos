@@ -86,7 +86,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-99 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+100 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -189,4 +189,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796981362451654746-ee590f71` | 2026-12-11 | 3-1 | `c95b06521c79` | returned | passed | run_total 28.095 s, configured_baud 3.125e+06 baud, uart_source 5e+07 Hz, hci_ready_from_open 59589 us, notifications 100, payload_bytes 20000 B, payload_rate 157222 B/s, uart_interrupts 324, uart_rx 22923 B, uart_tx 872 B, normal_return 1 |
 | `1796981730829328184-24858bd6` | 2026-12-11 | 3-3 | `6a3040d35a96` | returned | inconclusive | run_total 35.951 s, first_serial_bytes 667 B, fixture_status 11 |
 | `1796981821897474743-2cf29d6f` | 2026-12-11 | 3-3 | `6a3040d35a96` | returned | passed | run_total 36.778 s, configured_baud 1.5e+06 baud, verified_payload 32768 B, payload_rate 85552.9 B/s, l2cap_rx_mtu 672 B, l2cap_tx_mtu 1021 B, rfcomm_n1 667 B, rfcomm_rx_frames 50, rfcomm_credit_window 4, rfcomm_grants 50, empty_credit_us 866 us, max_empty_credit_us 80 us, hci_tx_acl_limit 1021 B, hci_tx_acl_credits 9, hci_tx_acl_sampled_peak 4, uart_rx_wire 33865 B, uart_rx_wire_busy 57.43 %, peer_enqueue 125122 us, peer_would_block 0, normal_return 1 |
+| `1796981925818874050-1568f443` | 2026-12-11 | 3-3 | `096b56a21ac2` | returned | passed | run_total 36.924 s, configured_baud 3.125e+06 baud, verified_payload 32768 B, payload_rate 165328 B/s, l2cap_rx_mtu 672 B, l2cap_tx_mtu 1021 B, rfcomm_n1 667 B, rfcomm_rx_frames 50, rfcomm_credit_window 4, rfcomm_grants 50, empty_credit_us 0 us, hci_tx_acl_limit 1021 B, hci_tx_acl_credits 9, hci_tx_acl_sampled_peak 2, uart_rx_wire 33873 B, uart_rx_wire_busy 52.2 %, peer_enqueue 76224 us, peer_would_block 0, normal_return 1 |
 <!-- evidence-table:end -->
