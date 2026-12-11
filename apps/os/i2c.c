@@ -16,7 +16,7 @@
 #include "a733_clock_reference.h"
 #include "a733_platform_locks.h"
 #include "a733_mmio.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "quiesce.h"
 #include "sunstone_board.h"
 #include "sunstone_deadline.h"
@@ -237,12 +237,7 @@ static int teardown(struct bus *b,enum stage stage,int check_idle,uint64_t limit
     if(stage>=S_IRQ){
         wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN);
         atomic_store_explicit(&b->live,0,memory_order_release);
-        int r=gicv3_spi_mask(&b->gic);
-        for(unsigned tries=0;r==1&&tries<200;++tries){
-            r=gicv3_spi_masked(&b->gic);
-            if(r==1)break;
-            if(r==0)delay_us(10);
-        }
+        const int r=os_gic_mask_wait(&b->gic);
         if(r!=1){fail(b,F_CLOSE_GIC,(uint32_t)r);return 0;}
     }
     if(stage>=S_GATE){

@@ -17,7 +17,7 @@
 #include "a733_video_platform.h"
 #include "device-fault.h"
 #include "dma_address_width.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "iommu.h"
 #include "media-deadline.h"
 #include "owner-memory.h"
@@ -598,8 +598,7 @@ static int do_close(void)
     RECORD(const uint32_t at_fault=vd.info.failed;)
     {
         atomic_store(&vd.armed,0);
-        int r=gicv3_spi_mask(&vd.gic);
-        for(unsigned i=0;r==1&&i<200;++i){r=gicv3_spi_masked(&vd.gic);if(r==1)break;if(r==0)pause_us(10);}
+        const int r=os_gic_mask_wait(&vd.gic);
         if(r!=1){copy_record();return fail(VD_STEP_CLOSE_GIC,(uint32_t)r&0xffffffu);}
     }
     const unsigned drained=!faulted&&vd.run.state==A733_VIDEO_JPEG_DONE;

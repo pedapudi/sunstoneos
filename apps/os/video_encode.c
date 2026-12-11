@@ -21,7 +21,7 @@
 #include "device-fault.h"
 #include "dma_address_width.h"
 #include "aarch64_device_memory.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "iommu.h"
 #include "owner-memory.h"
 #include "app_large.h"
@@ -1064,8 +1064,7 @@ static int do_close(void)
     RECORD(const uint32_t at_fault=ve.info.failed;)
     {
         atomic_store(&ve.armed,0);
-        int r=gicv3_spi_mask(&ve.gic);
-        for(unsigned i=0;r==1&&i<200;++i){r=gicv3_spi_masked(&ve.gic);if(r==1)break;if(r==0)pause_us(10);}
+        const int r=os_gic_mask_wait(&ve.gic);
         if(r!=1){copy_record();return fail(VE_STEP_CLOSE_GIC,(uint32_t)r&0xffffffu);}
     }
     const unsigned drained=!faulted&&(ve.codec==SS_VIDEO_CODEC_H264+1u?ve.h264.run.state==A733_H264_ENCODE_COPIED:

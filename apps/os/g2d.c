@@ -18,7 +18,7 @@
 #include "a733_g2d_irq.h"
 #include "a733_g2d_rotate.h"
 #include "app_large.h"
-#include "gicv3_spi.h"
+#include "gic-wait.h"
 #include "iommu.h"
 #include "media-deadline.h"
 #include "owner-memory.h"
@@ -326,8 +326,7 @@ static int do_close(void)
     /* INTID 83 disabled and observed disabled, then master 10 detached while the engine still runs, before its gates
      * and reset: the IOMMU's last detach disables both banks and returns the clock lease. */
     {
-        int r=gicv3_spi_mask(&g2d.gic);
-        for(unsigned i=0;r==1&&i<200;++i){r=gicv3_spi_masked(&g2d.gic);if(r==1)break;if(r==0)pause_us(10);}
+        const int r=os_gic_mask_wait(&g2d.gic);
         if(r!=1)return fail(G2D_STEP_CLOSE_GIC,(uint32_t)r);
     }
     /* A faulted engine may still be running an operation (a timeout, a launch that did not read back, a busy engine):

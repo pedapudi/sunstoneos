@@ -111,7 +111,13 @@ int model_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned faulted
 }
 /* The interrupt controller: the line is armed by rearm and the handler masks it. */
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;return 1;}
-int gicv3_spi_masked(const struct gicv3_spi *g){(void)g;return 1;}
+static unsigned mask_busy, mask_reads;
+static int mask_result=1;
+int gicv3_spi_masked(const struct gicv3_spi *g)
+{
+    (void)g;
+    return ++mask_reads <= mask_busy ? 0 : mask_result;
+}
 int gicv3_spi_rearm(const struct gicv3_spi *g){(void)g;return 1;}
 /* The IOMMU owner: device addresses are handed out in order; spans are kept so the device model can read the pictures. */
 static struct a733_iommu_span spans[16];static unsigned span_count;static uint64_t next_iova=0x10000000;
@@ -307,10 +313,19 @@ static void test(void *arg){
     CHECK(caps.codecs==3&&caps.h264_width_min==96&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
     struct ss_video_encode_done a[16];int r[16];
     if(!strcmp(name,"open-close")){
+        mask_busy=2;
         CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(mask_reads==3);
         CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.dev.phase)==OS_DEVICE_CLOSED);
         CHECK(app_call(ss_video_encode_open)==-1); /* the encoder stays closed for the power lifetime */
         CHECK(model_opens==1);
+    }else if(!strcmp(name,"close-mask-busy")||!strcmp(name,"close-mask-enabled")){
+        const unsigned busy_forever=!strcmp(name,"close-mask-busy");
+        mask_busy=busy_forever ? 200 : 2;
+        mask_result=-1;
+        CHECK(app_call(ss_video_encode_close)==-1);
+        CHECK(mask_reads==(busy_forever ? 200u : 3u));
+        CHECK(model_closes==0&&atomic_load(&ve.dev.phase)==OS_DEVICE_FAULT);
     }else if(!strcmp(name,"h264-stream")){
         verify=verify_h264;
         stream(9,640,480,SS_VIDEO_CODEC_H264,5,a,r);
