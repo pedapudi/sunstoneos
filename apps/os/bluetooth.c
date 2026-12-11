@@ -1398,15 +1398,25 @@ static void serve(void)
     if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
 #ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         const uint64_t budget=atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed);
+        uint64_t rearm_by=0;
         if(budget){
             if(!synchronous_current(&bt,&bt.hci.transport.binding,
                 bt.hci.transport.binding.uart_generation,5*budget))ABANDON(F_SETUP,5);
-            atomic_store_explicit(&bt.hfp_irq_at,0,memory_order_release);
+            const uint64_t irq=atomic_exchange_explicit(&bt.hfp_irq_at,0,memory_order_acq_rel);
+            rearm_by=(irq ? irq - 1 : now_us())+budget;
         }
 #endif
         /* Cleared first: an interrupt during the rearm masks the line again and records it. */
         int r=0;
-        for(unsigned tries=0;tries<100&&!r;++tries){r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);}
+        for(unsigned tries=0;tries<100&&!r;++tries){
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+            if(rearm_by&&now_us()>=rearm_by)ABANDON(F_SETUP,5);
+#endif
+            r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);
+        }
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(rearm_by&&now_us()>rearm_by)ABANDON(F_SETUP,5);
+#endif
         if(r<=0)ABANDON(F_GIC,(uint32_t)r|0x100u);
     }
 }
