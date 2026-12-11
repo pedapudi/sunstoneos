@@ -9,9 +9,7 @@ service and class drivers (apps/os/usb-service.c and drivers/usb/host/). The bui
 object of every input section, and the OS compiles with -fdata-sections, so each static object is its own section. Objects of
 4 KiB or less (control words, pointers, the headset profile that EL3 copies before any ledger exists) stay in the image.
 
-EXCEPTIONS lists each object that is above the bound and has not moved yet, with the reason; an exception that the image no
-longer holds fails the check, so the list cannot go stale. Before reading the build, the check runs its parser on a map with a
-reintroduced 64 KiB static of apps/os/npu.c and requires that to fail.
+Before reading the build, the check verifies that its parser rejects a linked NPU direct queue or work buffer.
 """
 import argparse
 import json
@@ -23,11 +21,6 @@ GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}'], ['--build', '{b
 BOUND = 4096
 OWNERS = ('apps/os/npu.c', 'apps/os/npu-queue.c', 'apps/os/capture.c', 'apps/os/audio.c', 'apps/os/headset.c',
           'apps/bluetooth/', 'apps/os/usb-service.c', 'drivers/usb/host/')
-# (object, section): reason. Each entry is still in the image.
-EXCEPTIONS = {
-    ('apps/os/npu-queue.c', '.bss.direct'):
-        'the NPU direct queue (9,384 bytes) moves into the NPU extent with a board run of the NPU queue',
-}
 # One input section of an lld map: VMA, LMA, size, alignment, then object:(section).
 LINE = re.compile(r'^\s*[0-9a-f]+\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(\S+):\((\.(?:bss|data|tbss|tdata)\.[^)]*)\)\s*$')
 
@@ -54,12 +47,8 @@ def statics(lines):
 
 
 def verdict(found):
-    """The failures: objects above the bound that are not exceptions, and exceptions the image no longer holds."""
-    held = {(owner, section) for owner, section, _ in found}
-    failures = ['%s %s: %d bytes of static device-owner memory' % (o, s, n) for o, s, n in found if (o, s) not in EXCEPTIONS]
-    failures += ['exception %s %s is no longer in the image; remove it from EXCEPTIONS' % key
-                 for key in EXCEPTIONS if key not in held]
-    return failures
+    return [f'{owner} {section}: {size} bytes of static device-owner memory'
+            for owner, section, size in found]
 
 
 def self_test():
@@ -67,10 +56,11 @@ def self_test():
     direct = '        41400000         41400000     24a8    8         CMakeFiles/x.dir/apps/os/npu-queue.c.obj:(.bss.direct)'
     probe = '        41401000         41401000    10000    16         CMakeFiles/x.dir/apps/os/npu.c.obj:(.bss.npu)'
     small = '        41411000         41411000       90    16         CMakeFiles/x.dir/apps/os/npu.c.obj:(.bss.npu)'
-    assert not verdict(statics([direct, small])), 'the parser refuses a map with no static owner memory'
-    assert verdict(statics([direct, probe])) == ['apps/os/npu.c .bss.npu: 65536 bytes of static device-owner memory'], \
-        'the parser misses a reintroduced static buffer'
-    assert verdict(statics([small])), 'the parser misses a stale exception'
+    assert not verdict(statics([small])), 'the parser refuses a map without large static owner memory'
+    assert verdict(statics([direct, probe])) == [
+        'apps/os/npu-queue.c .bss.direct: 9384 bytes of static device-owner memory',
+        'apps/os/npu.c .bss.npu: 65536 bytes of static device-owner memory',
+    ], 'the parser misses a reintroduced static buffer'
 
 
 def main():
@@ -89,7 +79,7 @@ def main():
         print('FAIL ' + failure)
     if failures:
         raise SystemExit(1)
-    print('PASS no device owner keeps an object above %d bytes static (%d named exception)' % (BOUND, len(EXCEPTIONS)))
+    print(f'PASS no device owner keeps an object above {BOUND} bytes static')
 
 
 if __name__ == '__main__':
