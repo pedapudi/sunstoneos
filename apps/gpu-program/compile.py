@@ -18,10 +18,15 @@ LOCAL_SOURCE_HASHES={
  'src/imagination/pco/pco_nir_sync.c':'a79650155605cb95b0fa0f57bd1ca8377d07c9096456549e444afd765fbabfe0',
  'src/imagination/pco/pco_trans_nir.c':'a25cd9853a00759517c1787946d54689c2a092f14910cc055e5518d444b24025',
 }
-# The signed, constant-width extract simplification in sdk/mesa/pco-compute.patch.
-LOCAL_TRANSLATOR_HASHES={
- LOCAL_SOURCE_HASHES['src/imagination/pco/pco_trans_nir.c'],
- 'c5e57e4ba21402eb4d101bebadec253404948a22837cd00978a913cc46f2d19a',
+# The source combinations checked with the local-memory adapter. Use the
+# pinned lowering or the corresponding Mesa overlay's exact source.
+LOCAL_COMPUTE_OVERLAY={
+ **LOCAL_SOURCE_HASHES,
+ 'src/imagination/pco/pco_trans_nir.c':'c5e57e4ba21402eb4d101bebadec253404948a22837cd00978a913cc46f2d19a',
+}
+LOCAL_WORKLOAD_OVERLAY={
+ **LOCAL_COMPUTE_OVERLAY,
+ 'src/imagination/pco/pco_nir.c':'470c675b5a27daf1a0113961e9048835d32a304613078ffc5c449db8c64a9ea5',
 }
 CODE=4032
 # A native session program (--session) has no package: its code is linked
@@ -128,11 +133,9 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     out.mkdir(parents=True,exist_ok=True)
     local_source_hashes = {}
     if profile==4:
-        for name,sha in LOCAL_SOURCE_HASHES.items():
-            actual = digest((mesa/name).read_bytes())
-            accepted = LOCAL_TRANSLATOR_HASHES if name.endswith('/pco_trans_nir.c') else {sha}
-            if actual not in accepted:raise ValueError('Pinned local-memory compiler source differs: '+name)
-            local_source_hashes[name] = actual
+        local_source_hashes={name:digest((mesa/name).read_bytes()) for name in LOCAL_SOURCE_HASHES}
+        if local_source_hashes not in (LOCAL_SOURCE_HASHES, LOCAL_COMPUTE_OVERLAY, LOCAL_WORKLOAD_OVERLAY):
+            raise ValueError('Pinned local-memory compiler source combination differs')
     original=(mesa/'src/imagination/pco/uscgen/pco_clc.c').read_bytes()
     if digest(original)!=CLC_HASH:raise ValueError('Pinned Mesa pco_clc source differs')
     # Instrument only metadata export; compilation passes and code output stay upstream.
