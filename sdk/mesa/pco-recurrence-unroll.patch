@@ -1,0 +1,116 @@
+--- a/src/compiler/nir/nir.h
++++ b/src/compiler/nir/nir.h
+@@ -7120,6 +7120,7 @@
+                   nir_opt_licm_filter_cb filter);
+ bool nir_opt_loop(nir_shader *shader);
+ 
++#define NIR_LOOP_UNROLL_LIMIT 26
+ bool nir_opt_loop_unroll(nir_shader *shader);
+ 
+ typedef enum {
+--- a/src/compiler/nir/nir_opt_loop_unroll.c
++++ b/src/compiler/nir/nir_opt_loop_unroll.c
+@@ -33,7 +33,6 @@
+  * loops that would unroll with GLSL IR fail to unroll if we set this to 25 so
+  * we set it to 26.
+  */
+-#define LOOP_UNROLL_LIMIT 26
+ 
+ /* Prepare this loop for unrolling by first converting to lcssa and then
+  * converting the phis from the top level of the loop body to regs.
+@@ -921,7 +920,7 @@
+    if (li->force_unroll && !li->guessed_trip_count && trip_count <= max_iter)
+       return true;
+ 
+-   unsigned cost_limit = max_iter * LOOP_UNROLL_LIMIT;
++   unsigned cost_limit = max_iter * NIR_LOOP_UNROLL_LIMIT;
+    unsigned cost = li->instr_cost * trip_count;
+ 
+    if (cost <= cost_limit && trip_count <= max_iter)
+--- a/src/imagination/pco/pco_nir.c
++++ b/src/imagination/pco/pco_nir.c
+@@ -500,6 +500,75 @@
+    return true;
+ }
+ 
++static bool loop_has_fmad_recurrences(nir_loop *loop)
++{
++   nir_block *header = nir_loop_first_block(loop);
++   nir_scalar first = {0};
++   bool independent = false;
++
++   nir_foreach_block_in_cf_node (block, &loop->cf_node) {
++      nir_foreach_instr (instr, block) {
++         if (instr->type == nir_instr_type_intrinsic) {
++            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
++            if (!(nir_intrinsic_infos[intr->intrinsic].flags &
++                  NIR_INTRINSIC_CAN_ELIMINATE))
++               return false;
++         }
++         if (instr->type != nir_instr_type_alu)
++            continue;
++
++         nir_alu_instr *alu = nir_instr_as_alu(instr);
++         if (alu->op != nir_op_ffma || alu->def.bit_size != 32)
++            continue;
++
++         nir_scalar acc = nir_scalar_resolved(alu->src[2].src.ssa,
++                                              alu->src[2].swizzle[0]);
++         nir_instr *phi = nir_def_instr(acc.def);
++         if (phi->type != nir_instr_type_phi || phi->block != header)
++            continue;
++
++         if (!first.def)
++            first = acc;
++         else if (first.def != acc.def || first.comp != acc.comp)
++            independent = true;
++      }
++   }
++
++   return independent;
++}
++
++static bool pco_nir_unroll(nir_shader *nir)
++{
++   if (nir->info.stage != MESA_SHADER_COMPUTE)
++      return nir_opt_loop_unroll(nir);
++
++   unsigned limit = nir->options->max_unroll_iterations;
++   unsigned cost_limit = limit * NIR_LOOP_UNROLL_LIMIT;
++   nir_foreach_function_impl (impl, nir) {
++      nir_metadata_require(impl, nir_metadata_loop_analysis,
++                           nir->options->force_indirect_unrolling,
++                           (int)nir->options->force_indirect_unrolling_sampler);
++
++      nir_foreach_block (block, impl) {
++         nir_loop *loop = nir_block_get_following_loop(block);
++         if (!loop || loop->control != nir_loop_control_none)
++            continue;
++
++         const nir_loop_info *info = loop->info;
++         /* Keep NIR's total expansion budget. Relax the iteration bound
++          * for exact, straight-line compute loops with independent FP32
++          * recurrences. Their updates can share a dual FMAD group. */
++         if (!info->complex_loop && info->exact_trip_count_known &&
++             info->flattens_all_control_flow && info->max_trip_count > limit &&
++             info->instr_cost <= cost_limit / info->max_trip_count &&
++             loop_has_fmad_recurrences(loop))
++            loop->control = nir_loop_control_unroll;
++      }
++   }
++
++   return nir_opt_loop_unroll(nir);
++}
++
+ static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic)
+ {
+    bool progress;
+@@ -573,7 +642,7 @@
+       NIR_PASS(progress, nir, nir_opt_loop);
+       NIR_PASS(progress, nir, nir_lower_alu_to_scalar, NULL, NULL);
+       NIR_PASS(progress, nir, nir_opt_undef);
+-      NIR_PASS(progress, nir, nir_opt_loop_unroll);
++      NIR_PASS(progress, nir, pco_nir_unroll);
+    } while (progress);
+ }
+ 
