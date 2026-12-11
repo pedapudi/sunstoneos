@@ -69,7 +69,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-59 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+61 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -132,4 +132,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796970082959141091-c1241908` | 2026-12-11 | 3-3 | `06d992db3186` | returned | passed | run_total 23.927 s, challenge_write_matched 1, gatt_read_bytes 300 B, notifications 100, initial_prior_bond 0, bonds_removed 0 |
 | `1796970147677020585-369ec652` | 2026-12-11 | 3-3 | `577c0c8b4d4f` | returned | passed | run_total 38.643 s, application_us 1.41698e+07 µs, bonds 1, encrypted_links 1, link_key_type 7, encryption_mode 2, serial_in 32768 B, serial_out 8 B, serial_first_to_last 726319 µs, serial_rate 44938.9 B/s, uart_interrupts 1318, hci_acl_count 257, hci_event_count 255, hci_acl_mean 0.118 µs, hci_event_mean 0.111 µs, owner_acl_mean 0.148 µs, owner_event_mean 0.608 µs |
 | `1796970287571737987-c8282741` | 2026-12-11 | 3-1 | `a4dbfc748a51` | returned | passed | run_total 24.2 s, phy_tx 2, phy_rx 2, octets_tx 251 B, octets_rx 251 B, duration_tx 2120 µs, duration_rx 2120 µs, notification_bytes 65536 B, command_bytes 65536 B, notification_rate 67832 B/s, command_rate_at_peer 89949.1 B/s, notification_span 962555 µs, peer_command_span 725878 µs, hci_event_mean 0.118 µs, hci_acl_mean 0.09 µs, uart_interrupts 2289, notification_drops 0, initial_interval 13.75 ms, final_interval 50 ms |
+| `1796970631258536557-81605fba` | 2026-12-11 | 3-3 | `90300f00f4c5` | returned | failed | run_total 36.204 s, acl_encrypted 1, fresh_bonds 1, streaming_event 1, matching_configuration 0, application_elapsed 12.2119 s, peer_packets 0 |
+| `1796970900067983872-9499a82c` | 2026-12-11 | 3-3 | `3ddf89bc640f` | watchdog-reset | failed | run_total 42.013 s, at_responses 0, pcm_samples 0, classic_owner_failure 1.96294e+09 |
 <!-- evidence-table:end -->
