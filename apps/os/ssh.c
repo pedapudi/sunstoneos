@@ -3,6 +3,7 @@
  * (include/sunstone_net.h struct sunstone_net_call); the task moves bytes on the sockets' rings itself and sleeps until
  * the network task, the radio owner or the application wakes it, or until the engine's next deadline. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "sunstone_ssh.h"
 #include "sunstone_net.h"
@@ -107,6 +108,7 @@ static struct {
 
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(ssh, owner_tcb);
 
 /* --- application commands (include/sunstone_ssh.h struct ss_ssh_command) ----------------------------------------------
  * A run's bookkeeping and its words live in the kernel heap, which EL0 may write (docs/memory-protection.md), so the

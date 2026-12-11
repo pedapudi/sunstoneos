@@ -14,6 +14,7 @@
  * session sets the run bound and the 16 KiB result size.
  * apps/serial-rt/host.py decodes the record. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_serial.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -70,6 +71,7 @@ static uint64_t load_mem[8][LOAD_WORDS];
 static atomic_uint load_level;
 static volatile uint64_t load_pass[8];
 static StaticTask_t load_tcb[8];
+SS_LINKED_TASKS(workers, load_tcb);
 static StackType_t load_stack[8][256];
 static TaskHandle_t load_task[8];
 static void load_worker(void *argument)

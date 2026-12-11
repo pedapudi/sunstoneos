@@ -9,6 +9,7 @@
  * Applications call the functions below; the names follow the FreeRTOS pattern that they
  * may reference. Measurement code. */
 #include "FreeRTOS.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include "a733_counter_time.h"
 #include "sunstone_deadline.h"
@@ -22,6 +23,7 @@
 #define PHASES 3u
 
 static StaticTask_t task_state[TASKS];
+SS_LINKED_TASKS(background, task_state);
 static StackType_t task_stack[TASKS][512];
 static TaskHandle_t task_handle[TASKS];
 static struct {

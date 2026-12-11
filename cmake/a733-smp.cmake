@@ -30,6 +30,7 @@ set(a733_identity_inputs ${a733_sources}
   "${a733_root}/include/a733_cpu_coherence.h"
   "${a733_root}/include/a733_cpu_start.h" "${a733_root}/include/a733_cpu_entry.h"
   "${a733_root}/include/a733_cpu_continue.h" "${a733_root}/include/FreeRTOSConfig.h"
+  "${a733_root}/include/sunstone_task_priorities.h"
   "${a733_root}/platform/a733-smp/FreeRTOSConfig.h" "${a733_root}/platform/a733-smp/boot.h"
   "${a733_root}/platform/a733-smp/link.ld" "${a733_root}/cmake/a733-smp.cmake"
   "${a733_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"

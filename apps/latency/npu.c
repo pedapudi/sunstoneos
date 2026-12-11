@@ -4,6 +4,7 @@
  * does; the QEMU models replace the ring with a stand-in device whose jobs complete, one after another, on CPU0's virtual
  * timer interrupt, so the control flow and the report are the same and only the device differs. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_latency.h"
@@ -23,6 +24,7 @@ static atomic_uint command, sequence, ready, running, drained, closed, stop;
 static atomic_uint_fast64_t completed_total, submitted_total;
 static struct latency_npu_run *current;
 static StaticTask_t producer_state;
+SS_LINKED_TASKS(latency_npu, producer_state);
 static StackType_t producer_stack[4096];
 static TaskHandle_t producer_task;
 static uint64_t open_ticks, register_ticks, close_ticks;

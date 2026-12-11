@@ -18,10 +18,4 @@ struct sunstone_deadline_slot {
                                       * or 0 for the calling task's default (sunstone_deadline_notify_index) */
 };
 _Static_assert(sizeof(struct sunstone_deadline_slot)==SS_CACHE_LINE,"a deadline slot is one cache line");
-#ifdef SUNSTONE_DEADLINE_IMAGE_SLOTS
-/* Add the deadline owners declared by the application before any task runs.
- * Backing storage stays mapped in the owners' address space until return. */
-size_t sunstone_deadline_image_bytes(unsigned extra);
-int sunstone_deadline_extend_image(void *storage, size_t bytes, unsigned extra);
-#endif
 #endif

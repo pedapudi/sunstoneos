@@ -19,6 +19,7 @@
  * configSS_BAND_SGIS to 1; without it publications use SGI 0 and every core
  * opens every priority, as before. Include after FreeRTOS.h. */
 #include <stdint.h>
+#include "sunstone_task_priorities.h"
 
 #ifndef configSS_BAND_SGIS
 #define configSS_BAND_SGIS 0
@@ -40,18 +41,24 @@ _Static_assert(configMAX_API_CALL_INTERRUPT_PRIORITY + 3u <= portLOWEST_USABLE_I
                "three band levels fit between the API level and the lowest usable priority");
 _Static_assert(SS_BAND_COMMAND_PRIORITY == portMAX_API_PRIORITY_MASK, "SGI 0 and the tick sit at the API level");
 
-/* Band of each task priority, two bits per priority: 1 = priorities 0-3,
- * 2 = 4-5, 3 = 6-7. */
+/* The fast table maps 0–3, 4–5 and 6–7 to bands 1, 2 and 3. Additional
+ * levels share the top entry, since the GIC has one SGI for the urgent band. */
 #define SS_BAND_TABLE 0xfa55u
-_Static_assert(configMAX_PRIORITIES == 8, "the band table names eight task priorities");
+static inline unsigned ss_band_index(unsigned priority)
+{
+#if SUNSTONE_TASK_PRIORITY_MAX > SS_TASK_PRIORITY_STANDARD_TOP
+    return priority < SS_TASK_PRIORITY_STANDARD_TOP ? priority : SS_TASK_PRIORITY_STANDARD_TOP;
+#else
+    return priority & SS_TASK_PRIORITY_STANDARD_TOP;
+#endif
+}
 static inline unsigned ss_band(unsigned priority)
-{ return (SS_BAND_TABLE >> (2u * (priority & 7u))) & 3u; }
-/* The open mask of each task priority, one byte per priority. */
+{ return (SS_BAND_TABLE >> (2u * ss_band_index(priority))) & 3u; }
 #define SS_BAND_MASK_OF(p) ((uint64_t)SS_BAND_MASK((SS_BAND_TABLE >> (2u * (p))) & 3u) << (8u * (p)))
 #define SS_BAND_MASKS (SS_BAND_MASK_OF(0u) | SS_BAND_MASK_OF(1u) | SS_BAND_MASK_OF(2u) | SS_BAND_MASK_OF(3u) | \
                        SS_BAND_MASK_OF(4u) | SS_BAND_MASK_OF(5u) | SS_BAND_MASK_OF(6u) | SS_BAND_MASK_OF(7u))
 static inline unsigned ss_band_mask(unsigned priority)
-{ return (unsigned)(SS_BAND_MASKS >> (8u * (priority & 7u))) & 0xffu; }
+{ return (unsigned)(SS_BAND_MASKS >> (8u * ss_band_index(priority))) & 0xffu; }
 
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
 /* Measurement build only. Bit SS_BAND_SWITCH_SHIFT of the CPU's generic
