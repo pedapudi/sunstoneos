@@ -46,6 +46,7 @@ set(SUNSTONE_STRICT_ALIGN_DEFAULT
   "/freertos-a733-smp-cached/"
   "/bluetooth-msbc/"
   "/tinycrypt-[^/]+/"
+  "/micropython-[^/]+/"
   "/runtime/")
 # Relaxed, and why: the unit works on Normal memory only.
 set(SUNSTONE_RELAXED_ALIGN
