@@ -14,6 +14,7 @@
  *           ss_task_create_static_affinity_set. Built with SLOT1_DIRECT_CREATE the hook calls xTaskCreateStaticAffinitySet
  *           directly and the OS must fail the session with detail 0x7a1 at the creation. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 
 void slot1_test_main(const struct ss_grant *grant);
 void slot1_test_init(void);
@@ -39,10 +40,12 @@ static uint64_t __attribute__((noinline)) burn(uint64_t depth)
 
 #define TAG_INIT UINT64_C(0x534c4f5433)   /* "SLOT3" */
 static StaticTask_t child_state;
+SS_LINKED_TASKS(child, child_state);
 static StackType_t child_stack[512];
 static volatile uint64_t *volatile stack_target, *volatile region_target;
 static volatile uint64_t child_done, child_tag;
 static StaticTask_t service_state;
+SS_LINKED_TASKS(service, service_state);
 static StackType_t service_stack[512];
 static TaskHandle_t service_handle;
 

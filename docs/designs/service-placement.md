@@ -317,6 +317,6 @@ owner on it (entry 1796892115556847192-9d93cc82).
 ### Not built: run-time claims by pinning
 
 Stage 3 found no gain from spreading, so this mechanism is not built. An application task pinned to one core with the
-stock FreeRTOS SMP calls would remove that core from the service mask while the pin lasts. The scheduler mechanism for that needs its own design. One fact constrains it: a pin made at
-creation cannot wait for services to leave the core, because `os_task_create_static_affinity_set` creates inside
-`taskENTER_CRITICAL` (`apps/os/large.c:408-412`) and `ssKernelAddTask` keeps interrupts masked throughout.
+stock FreeRTOS SMP calls would remove that core from the service mask while the pin lasts. The scheduler mechanism for that needs its own design. The caller passes the requested mask to
+`os_task_create_static_affinity_set`. Task construction may block. Admission publishes the task to its owner with
+interrupts masked, so any wait for services to leave a core must finish before publication. [Task admission](../../kernel/scheduler/freertos.c)

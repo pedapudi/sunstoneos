@@ -1,3 +1,4 @@
+#include "sunstone_accel_obs.h"
 #include "dma_service_i2s.h"
 #include "sunstone_latency.h"
 #ifdef SUNSTONE_A733_OS
@@ -89,6 +90,9 @@ static void closed(struct dma_service_channel *c)
 }
 static void dma_state(struct dma_service_channel *c,enum a733_dma_control_status status)
 {
+    if (status==A733_DMA_COMPLETE) os_accel_event(OS_ACCEL_DMA, OS_ACCEL_COMPLETE, 0);
+    else if (status==A733_DMA_CANCELED) os_accel_event(OS_ACCEL_DMA, OS_ACCEL_CANCEL, 0);
+    else if (status!=A733_DMA_ACTIVE && status!=A733_DMA_STOPPING) os_accel_event(OS_ACCEL_DMA, OS_ACCEL_FAULT, 0);
     switch (status) {
     case A733_DMA_ACTIVE: c->phase=DMA_SERVICE_RUNNING; break;
     case A733_DMA_STOPPING: c->phase=DMA_SERVICE_DRAINING; break;
@@ -100,6 +104,9 @@ static void dma_state(struct dma_service_channel *c,enum a733_dma_control_status
 }
 static void stream_state(struct dma_service_channel *c,const struct a733_i2s_stream *st)
 {
+#ifdef SUNSTONE_SYSINFO
+    const unsigned was_active=c->phase==DMA_SERVICE_RUNNING || c->phase==DMA_SERVICE_DRAINING;
+#endif
     switch(st->status) {
     case A733_I2S_CLOSED: c->holds_buffers=0;closed(c);break;
     case A733_I2S_OPENING:c->phase=DMA_SERVICE_OPENING;break;
@@ -112,6 +119,19 @@ static void stream_state(struct dma_service_channel *c,const struct a733_i2s_str
     case A733_I2S_FAILED:c->phase=DMA_SERVICE_RESULT;c->outcome=DMA_SERVICE_FAILED;break;
     default:c->phase=DMA_SERVICE_RECOVERY;break;
     }
+#ifdef SUNSTONE_SYSINFO
+    /* A cyclic stream occupies its DMA channel until the owner finishes or cancels it.
+     * Period notifications within that interval belong to the same transfer. */
+    const unsigned active=c->phase==DMA_SERVICE_RUNNING || c->phase==DMA_SERVICE_DRAINING;
+    if (active && !was_active) os_accel_event(OS_ACCEL_DMA,OS_ACCEL_SUBMIT,0);
+    if (!active && was_active) {
+        enum os_accel_event end=OS_ACCEL_FAULT;
+        if (st->status==A733_I2S_COMPLETE || st->status==A733_I2S_INPUT_ENDED || st->status==A733_I2S_READY)
+            end=OS_ACCEL_COMPLETE;
+        else if (st->status==A733_I2S_CANCELED) end=OS_ACCEL_CANCEL;
+        os_accel_event(OS_ACCEL_DMA,end,0);
+    }
+#endif
 }
 /* A stream that faulted outside its own poll reports recovery to the service. */
 static void refresh_stream(struct dma_service *s,unsigned channel)
@@ -426,6 +446,7 @@ static enum dma_service_result execute(struct dma_service *s,const struct dma_se
             c->holds_buffers=0; c->job=DMA_SERVICE_NO_JOB; c->job_ticket=0;
             return status == A733_DMA_CONFLICT ? DMA_SERVICE_BUSY : DMA_SERVICE_INVALID;
         }
+        os_accel_event(OS_ACCEL_DMA, OS_ACCEL_SUBMIT, 0);
         dma_state(c,status);
         break;
     }

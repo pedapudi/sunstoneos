@@ -29,6 +29,8 @@
 #include "lwip/prot/dns.h"
 #include "lwip/etharp.h"
 #include "lwip/init.h"
+#include "lwip/inet_chksum.h"
+#include "lwip/prot/icmp.h"
 #include "lwip/ip4_frag.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -42,7 +44,22 @@
 /* lwIP's state is global, so its port is too: one network task per process uses lwIP. */
 static struct net *g_net;
 static struct netif g_netif;
-static struct raw_pcb *g_raw_tcp, *g_raw_udp;
+static struct raw_pcb *g_raw_tcp, *g_raw_udp, *g_raw_echo;
+struct echo_wait {
+    struct echo_wait *next;
+    uint32_t addr;
+    uint64_t nonce;
+    void (*done)(void *, uint32_t);
+    void *ctx;
+};
+static struct echo_wait *echoes;
+static uint64_t echo_nonce;
+struct lookup {
+    struct lookup *next;
+    void (*done)(void *, uint32_t);
+    void *ctx;
+};
+static struct lookup *lookups;
 static uint8_t *g_linear;           /* One reassembled datagram, for the transports. */
 static uint64_t g_rand;
 static unsigned g_dns_pending;
@@ -307,6 +324,85 @@ size_t net_lwip_timer_frames(void)
     return dhcp + DNS_TABLE_SIZE * dns + ARP_TABLE_SIZE * arp;
 }
 
+/* RFC 792 echoes the identifier, sequence and data unchanged. The 64-bit
+ * data word distinguishes outstanding commands even when id/sequence wrap. */
+struct echo_message {
+    struct icmp_echo_hdr header;
+    uint64_t nonce;
+};
+
+static u8_t echo_input(void *ctx, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *src)
+{
+    (void)ctx;
+    (void)pcb;
+    if (!echoes) return 0;
+    const size_t offset = ip_current_header_tot_len();
+    struct echo_message msg;
+    if (p->tot_len != offset + sizeof msg ||
+        pbuf_copy_partial(p, &msg, sizeof msg, (u16_t)offset) != sizeof msg ||
+        msg.header.type != ICMP_ER || msg.header.code || inet_chksum(&msg, sizeof msg)) return 0;
+    const uint32_t addr = lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(src)));
+    for (struct echo_wait **at = &echoes, *w; (w = *at); at = &w->next) {
+        if (w->addr != addr || w->nonce != msg.nonce ||
+            msg.header.id != lwip_htons((uint16_t)(w->nonce >> 16)) ||
+            msg.header.seqno != lwip_htons((uint16_t)w->nonce)) continue;
+        *at = w->next;
+        w->done(w->ctx, addr);
+        net_lwip_free(w);
+        pbuf_free(p);
+        return 1;
+    }
+    return 0;
+}
+
+void net_echo(struct net *n, uint32_t addr, void (*done)(void *, uint32_t), void *ctx, uint64_t now)
+{
+    n->now = now;
+    ip_addr_t dest;
+    ip_addr_set_ip4_u32(&dest, lwip_htonl(addr));
+    if (!n->addr || !addr || ip_addr_isbroadcast(&dest, &g_netif) || ip_addr_ismulticast(&dest)) {
+        done(ctx, 0);
+        return;
+    }
+    if (!g_raw_echo) {
+        g_raw_echo = raw_new(IP_PROTO_ICMP);
+        if (g_raw_echo) raw_recv(g_raw_echo, echo_input, NULL);
+    }
+    struct echo_wait *w = net_lwip_malloc(sizeof *w);
+    struct pbuf *p = pbuf_alloc(PBUF_IP, sizeof(struct echo_message), PBUF_RAM);
+    if (!w || !p || !g_raw_echo || echo_nonce == UINT64_MAX) {
+        if (p) pbuf_free(p);
+        net_lwip_free(w);
+        done(ctx, 0);
+        return;
+    }
+    *w = (struct echo_wait){echoes, addr, ++echo_nonce, done, ctx};
+    struct echo_message msg = {.header = {.type = ICMP_ECHO, .id = lwip_htons((uint16_t)(w->nonce >> 16)),
+        .seqno = lwip_htons((uint16_t)w->nonce)}, .nonce = w->nonce};
+    msg.header.chksum = inet_chksum(&msg, sizeof msg);
+    pbuf_take(p, &msg, sizeof msg);
+    echoes = w;
+    if (raw_sendto(g_raw_echo, p, &dest) != ERR_OK) {
+        echoes = w->next;
+        net_lwip_free(w);
+        done(ctx, 0);
+    }
+    pbuf_free(p);
+}
+
+void net_query_cancel(struct net *n, void *ctx)
+{
+    (void)n;
+    for (struct lookup *l = lookups; l; l = l->next)
+        if (l->ctx == ctx) { l->ctx = NULL; l->done = NULL; }
+    for (struct echo_wait **at = &echoes, *w; (w = *at);) {
+        if (w->ctx == ctx) {
+            *at = w->next;
+            net_lwip_free(w);
+        } else at = &w->next;
+    }
+}
+
 void net_lwip_init(struct net *n)
 {
     g_net = n;
@@ -345,6 +441,17 @@ void net_lwip_fini(struct net *n)
     sunstone_reass_clear();
     dhcp_release_and_stop(&g_netif);
     dhcp_cleanup(&g_netif);
+    while (echoes) {
+        struct echo_wait *w = echoes;
+        echoes = w->next;
+        w->done(w->ctx, 0);
+        net_lwip_free(w);
+    }
+    /* Let lwIP retire its own DNS callback records before releasing its allocator.
+     * With the interface down the native DNS retry count bounds these ticks. */
+    netif_set_down(&g_netif);
+    while (g_dns_pending) dns_tmr();
+    if (g_raw_echo) { raw_remove(g_raw_echo); g_raw_echo = NULL; }
     raw_remove(g_raw_tcp);
     raw_remove(g_raw_udp);
     if (g_time_pcb)
@@ -445,17 +552,15 @@ void *net_lwip_udp_bind(uint16_t *port)
 
 void net_lwip_udp_unbind(void *pcb) { udp_remove(pcb); }
 
-struct lookup {
-    void (*done)(void *ctx, uint32_t addr);
-    void *ctx;
-};
-
 static void dns_found(const char *name, const ip_addr_t *addr, void *arg)
 {
     (void)name;
     struct lookup *l = arg;
     g_dns_pending--;
-    l->done(l->ctx, addr ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))) : 0);
+    struct lookup **at = &lookups;
+    while (*at != l) at = &(*at)->next;
+    *at = l->next;
+    if (l->done) l->done(l->ctx, addr ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))) : 0);
     net_lwip_free(l);
 }
 
@@ -471,15 +576,14 @@ void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, u
         done(ctx, 0);
         return;
     }
-    *l = (struct lookup){done, ctx};
+    *l = (struct lookup){lookups, done, ctx};
+    lookups = l;
     ip_addr_t a;
     g_dns_pending++;
     err_t e = dns_gethostbyname(name, &a, dns_found, l);
     if (e == ERR_INPROGRESS)
         return;
-    g_dns_pending--;
-    done(ctx, e == ERR_OK ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&a))) : 0);
-    net_lwip_free(l);
+    dns_found(name, e == ERR_OK ? &a : NULL, l);
 }
 
 
