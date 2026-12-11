@@ -73,20 +73,21 @@ static int replay_read(uint32_t sequence,void **pcm,size_t *bytes)
     }
     *pcm=opened.buffer+SS_CAPTURE_HEADROOM;*bytes=(size_t)replay.ready_frames*replay.frame_bytes;return 1;
 }
-/* I2S: bound is set once os_capture_start has bound the stream, total once the open has given it its format and buffer. */
-static struct {unsigned bound,stage,sequence,requested;size_t bytes,total;uint32_t periods;struct os_audio_stream_config config;} capture;
+/* Bind the I2S stream once before scheduling. The owner accepts scalar
+ * capture requests once the application starts (apps/os/audio.c). */
+static unsigned capture_bound;
 int os_capture_start(void)
 {
     /* Admission granted the I2S service with the I2S device and its record; without them no pin, clock, DMA channel or
      * interrupt is touched. */
     if(!os_granted(OS_GRANT_AUDIO))return 1;
-    if(capture.bound||!os_session_admitted())return 0;
+    if(capture_bound||!os_session_admitted())return 0;
     /* The DMA pool session and the stream's DMA binding exist only before the scheduler (platform/a733/dma_pool_session.c,
      * dma_startup.c), and the binding fixes the DMA access width, the sample container, in the descriptors. The stream is
      * bound for 16-bit samples in whole-page periods; the rate and channels here are placeholders that a733_i2s_plan
      * accepts, and ss_capture_open gives the stream the application's rate, channels and buffer before the first run. */
     static const struct os_audio_stream_config binding={.format={16000,1,16,{0}},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES};
-    capture.bound=1;
+    capture_bound=1;
     return os_audio_stream_open(&binding);
 }
 static int same(const struct ss_audio_format *a,const struct ss_audio_format *b)
@@ -106,73 +107,24 @@ int ss_capture_open(const struct ss_audio_format *f)
         if(f->rate_hz!=16000||f->channels!=1||f->bits!=16||g->capture_frames>f->max_frames)return -1;
         opened.format=*f;return 1;
     }
-    const uint32_t frame=f->channels*(f->bits/8);
-    const uint64_t requested=(uint64_t)f->max_frames*frame;
-    if(requested>SIZE_MAX)return -1;
-    size_t pcm=(size_t)requested,total=0,bytes=pcm;
-    uint32_t periods=0;
     if(g->devices&SS_DEVICE_AUDIO_I2S){
-        /* The session's exact frame count determines how many complete DMA
-         * periods the stream must retain before the capture is returned. */
-        const struct os_session *s=os_session_admitted();
-        if(f->bits!=16||!s||s->audio.capture_samples<f->min_frames||s->audio.capture_samples>f->max_frames)return -1;
-        total=(size_t)s->audio.capture_samples*frame;
-        periods=(uint32_t)(total/OS_AUDIO_CAPTURE_PERIOD_BYTES+(total%OS_AUDIO_CAPTURE_PERIOD_BYTES!=0));
-        size_t completed;
-        if(__builtin_mul_overflow((size_t)periods,OS_AUDIO_CAPTURE_PERIOD_BYTES,&completed))return -1;
-        if(pcm<completed)pcm=completed;
-        bytes=os_audio_stream_buffer_bytes(pcm,periods);
-        if(!bytes)return -1;
+        if(os_audio_capture_open(f)!=1)return -1;
+        opened.format=*f;
+        return 1;
     }
+    const uint64_t requested=(uint64_t)f->max_frames*f->channels*(f->bits/8);
+    if(requested>SIZE_MAX-SS_CAPTURE_HEADROOM)return -1;
     void *base;
-    if(bytes>SIZE_MAX-SS_CAPTURE_HEADROOM||
-       os_memory_held_acquire(SS_CAPTURE_HEADROOM+bytes,SS_MEMORY_READ|SS_MEMORY_WRITE,&base)!=SS_MEMORY_OK)return -1;
-    if(total){
-        const struct os_audio_stream_config c={
-            .format={f->rate_hz,(uint8_t)f->channels,16,{0}},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES,
-            .periods=periods,.buffer=(uint8_t *)base+SS_CAPTURE_HEADROOM,.buffer_bytes=bytes};
-        if(!os_audio_stream_configure(&c)){(void)os_memory_held_release(base);return -1;}
-        capture.config=c;capture.total=total;
-    }
-    opened.buffer=base;opened.capacity=(size_t)pcm;opened.format=*f;
+    if(os_memory_held_acquire(SS_CAPTURE_HEADROOM+requested,SS_MEMORY_READ|SS_MEMORY_WRITE,&base)!=SS_MEMORY_OK)return -1;
+    opened.buffer=base;opened.capacity=(size_t)requested;opened.format=*f;
     return 1;
-}
-static int capture_step(void)
-{
-    int r;
-    if(capture.stage==0||capture.stage==3){
-        if(capture.requested==capture.sequence)return os_audio_stream_stop()<0?-1:0;
-        r=os_audio_stream_start();if(r<=0)return r;
-        capture.sequence=capture.requested;capture.bytes=capture.periods=0;capture.stage=1;
-    }
-    if(capture.stage==1){
-        struct os_audio_period p;
-        while((r=os_audio_stream_read(&p))==1){
-            uint32_t frame_bytes=capture.config.format.channels*(capture.config.format.bits/8);
-            const uint32_t period_bytes=capture.config.period_bytes;
-            if(p.data!=opened.buffer+SS_CAPTURE_HEADROOM+(size_t)capture.periods*period_bytes||
-               p.bytes!=period_bytes||p.frames!=p.bytes/frame_bytes||
-               p.first_frame!=(uint64_t)capture.periods*(period_bytes/frame_bytes))return -1;
-            size_t n=capture.total-capture.bytes;if(n>p.bytes)n=p.bytes;
-            capture.bytes+=n;++capture.periods;
-            if(capture.bytes==capture.total){capture.stage=2;break;}
-        }
-        if(r<0)return -1;
-    }
-    if(capture.stage==2){r=os_audio_stream_stop();if(r<0)return -1;if(r==1)capture.stage=3;}
-    return 0;
 }
 int ss_capture(uint32_t sequence,void **pcm,size_t *bytes)
 {
     const struct ss_grant *g=ss_grant();
     if(!g||!sequence||!pcm||!bytes||ss_live()!=1)return -1;
     if(replay.opened)return replay_read(sequence,pcm,bytes);
-    if(g->devices&SS_DEVICE_AUDIO_I2S){
-        if(capture.stage==4||!capture.total||sequence<capture.requested)return -1;
-        capture.requested=sequence;if(capture_step()<0){capture.stage=4;return -1;}
-        if(capture.stage!=3||capture.sequence!=sequence)return 0;
-        *pcm=opened.buffer+SS_CAPTURE_HEADROOM;*bytes=capture.total;return 1;
-    }
+    if(g->devices&SS_DEVICE_AUDIO_I2S)return os_audio_capture_read(sequence,pcm,bytes);
     if(g->devices&SS_DEVICE_AUDIO_HEADSET){
         if(!opened.format.rate_hz)return -1;
         const uint8_t *wav;size_t n;int r=os_headset_capture?os_headset_capture(sequence,&wav,&n):-1;

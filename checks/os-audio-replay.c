@@ -40,7 +40,8 @@ int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
     held=1;*base=capture_storage;return SS_MEMORY_OK;
 }
 int os_memory_held_release(void *base){(void)base;check(0,97);return SS_MEMORY_FAILED;}
-int os_audio_stream_configure(const struct os_audio_stream_config *c){(void)c;check(0,98);return 0;}
+int os_audio_capture_open(const struct ss_audio_format *f){(void)f;check(0,98);return -1;}
+int os_audio_capture_read(uint32_t seq,void **pcm,size_t *bytes){(void)seq;(void)pcm;(void)bytes;check(0,93);return -1;}
 const struct os_session *os_session_admitted(void){check(0,90);return NULL;}
 int os_granted(unsigned mask){(void)mask;check(0,91);return 0;}
 int os_audio_stream_open(const struct os_audio_stream_config *c){(void)c;check(0,92);return 0;}
