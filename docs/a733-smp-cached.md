@@ -78,12 +78,22 @@ instruction barrier while EL3 runs. Before entering EL1, the image restores
 SCTLR, executes an instruction barrier, and restores TCR last. The ordering
 follows pinned Trusted Firmware-A `context.S` and `el3_common_macros.S`.
 
-Every EL3 exception entry executes the branch-history workaround and blocks EL1
-walks before accessing a retained report. The branch-history sequence has 24
-iterations, including the forward branch, subtract/backward branch, `DSB SY`
-and `ISB` required by the pinned A76 implementation. EL1 IRQ and SVC handlers
-preserve scratch registers on the trusted EL1 stack before the same sequence.
-Fatal EL1 paths execute it without a stack and issue a non-returning SMC.
+Every EL3 exception entry clears branch history with a 24-iteration loop
+followed by `DSB SY` and `ISB`. It then blocks EL1 table walks before accessing
+the retained report.
+
+Startup selects the EL1 vector table after checking the core's identity.
+The Cortex-A55 table and the current-EL slots on Cortex-A76 enter their
+handlers directly. The lower-EL slots on Cortex-A76 clear branch history
+before dispatch using 24 iterations and the `DSB NSH` and `ISB` sequence.
+The board's Cortex-A76 CPUs report `ID_AA64ISAR1_EL1.SB` as zero. The IRQ
+entry saves its loop counter on the EL1 stack, while the synchronous entry
+uses the same stackless register save as the exception classifier.
+Fatal EL1 entries issue a stackless SMC to the EL3 monitor.
+[Arm iteration counts](https://documentation-service.arm.com/static/6582fe1db52744113be61756#page=5),
+[Linux CPU selection](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/arch/arm64/kernel/proton-pack.c#L795),
+[Linux exception slots](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/arch/arm64/kernel/entry.S#L734),
+[Linux barriers](https://github.com/torvalds/linux/blob/e5f0a698b34ed76002dc5cff3804a61c80233a7a/arch/arm64/include/asm/assembler.h#L96).
 
 Before EL1 cache enablement, a separate vector table has only stackless fatal
 handlers. It remains installed through control-register verification. A failed

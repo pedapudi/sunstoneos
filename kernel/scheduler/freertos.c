@@ -2231,9 +2231,10 @@ BaseType_t ssKernelOwnerIRQExit(void)
     const BaseType_t result = ssKernelOwnerIRQExitWork();
     ssKernelIRQTestComplete(false);
     SS_LTRACE_IRQ_STAMP(c, 2);
-    /* Set PSTATE.I before restoring the mask: portCLEAR_INTERRUPT_MASK_FROM_ISR clears it after the write, and an
-     * ordinary interrupt taken then would be a second outermost exit inside this one. */
-    __asm__ volatile("msr daifset, #2\n dsb sy\n isb\n msr icc_pmr_el1, %0\n dsb sy\n isb" :: "r"((uint64_t)previous) : "memory");
+    /* Keep IRQs masked while restoring the interrupted caller's priority.
+     * IHI 0069G 12.1.6 makes PMR writes self-synchronizing in the CPU
+     * interface. This restore requires no Redistributor observation. */
+    __asm__ volatile("msr daifset, #2\n msr icc_pmr_el1, %0" :: "r"((uint64_t)previous) : "memory");
 #ifdef SUNSTONE_LATENCY
     /* The mask was raised through portSET_INTERRUPT_MASK_FROM_ISR, which opens the latency build's masked span; this
      * restore bypasses portCLEAR_INTERRUPT_MASK_FROM_ISR, so close the span here, as that macro would. Otherwise it
