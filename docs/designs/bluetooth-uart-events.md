@@ -244,23 +244,32 @@ and other peripherals. The current board configuration uses
 the 24 MHz parent and divisor one for 1,500,000 baud.
 [Board clock audit](../clock-audit.md#memory-and-buses)
 
+The 480 MHz parent divided by ten gives the A733 UART the 48 MHz input for
+3,000,000 baud. Selecting it would change the clock shared by UART0 through
+UART6. The D80 BSP stores a numeric `UART_BAUD` override and passes it to
+firmware. The vendor rate list and pinned D80 firmware configuration sources
+provide no controller support claim for 3,000,000 baud. [Vendor configuration parser][aic-baud-override]
+
 At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
 second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172
 threshold-sized bursts per second. A shorter burst can interrupt when the
-FIFO's character timeout expires. The fixture reports the interrupt count
-and FIFO processing time for assessing the cost of interrupt service. The
-measurement build uses FIFO interrupts. CPU times and throughput require
-a physical peer run.
+FIFO's character timeout expires. The owner drains up to one 256-byte FIFO
+on that wake and preserves each byte's line status. It parses staged data
+in 64-byte slices, with the interrupt masked until staging drains. Keeping
+the interrupt masked allows the owner to consume bytes already below the
+trigger without waiting for a second interrupt. The measurement build
+records the interrupt count and FIFO processing time.
 
 ## Host checks cover idle waits and retained failure
 
 The [transport check](../../checks/event-uart-h4.py) executes the actual
 UART/H4, FreeRTOS kernel and precise timer with modeled UART and interrupt
-effects. It records zero wakes during one idle second and receives a burst on
-an interrupt at a 123 µs phase. Seven transport scenarios cover burst ordering,
-suffixes, backpressure, deadlines, faults and a FIFO query with pending BUSY.
-Forty-one active/retired timer pairs exercise the application query. Five negative controls restore specific
-polling or timer defects and fail their associated cases.
+effects. It records zero wakes during one idle second and services both a
+short burst and a half-full FIFO in one wake each. The checks cover burst
+ordering, suffixes, backpressure, deadlines, faults and a FIFO query with
+pending BUSY. Forty-one active/retired timer pairs exercise the application
+query. Six negative controls include the shorter FIFO read that leaves the
+half-full burst incomplete after one wake.
 
 The [native binding check](../../checks/os-headset-uart-events.py) executes the
 actual OS owner, FreeRTOS kernel, deadline backend and quiesce registry. Its
@@ -307,3 +316,4 @@ and fault recovery remain unqualified.
 [aic-uart-rates]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h#L380-L415
 [aic-d80-config]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c#L324-L339
 [aic-mode-patch]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c#L690-L719
+[aic-baud-override]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c#L947-L1012

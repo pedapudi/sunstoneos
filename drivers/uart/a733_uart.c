@@ -193,7 +193,8 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
     if (dorx && rn) {
         if (!timed && !clock_ok(u)) return u->state;
         /* Do not clear the next byte's line flags without a destination. */
-        for (unsigned n = 0; n < budget && r->received < rn; ++n) {
+        const unsigned receive_budget = irq == 2 ? u->plan.fifo_bytes : budget;
+        for (unsigned n = 0; n < receive_budget && r->received < rn; ++n) {
             if (!fifo_read(u, LSR, &v)) return u->state;
             r->errors |= v & ERRORS; u->errors |= v & ERRORS;
             if (!(v & 1u)) break;

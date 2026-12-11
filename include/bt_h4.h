@@ -11,6 +11,7 @@
 #endif
 
 #define BT_H4_BUDGET 64u
+#define BT_H4_FIFO_BYTES 256u /* UART1 receive FIFO depth. */
 #define BT_H4_EVENT_BYTES (2u + UINT8_MAX)
 #define BT_H4_MAX_PACKET 65539u
 /* Packet bytes include the HCI header, excluding the H4 type byte. Event,
@@ -49,7 +50,7 @@ struct bt_h4 {
     struct bt_h4_binding binding;
     struct a733_uart_plan uart_plan;
     struct bt_h4_record *records;
-    struct a733_uart_byte staging[BT_H4_BUDGET];
+    struct a733_uart_byte staging[BT_H4_FIFO_BYTES];
     uint8_t tx[259];
     const uint8_t *tx_payload;
     size_t tx_header;
@@ -98,13 +99,13 @@ int bt_h4_acl(struct bt_h4 *, uint16_t handle_flags, const uint8_t *, size_t,
  * The synchronous owner reserves its own controller credit before calling.
  * Payload1..255 bytes, handle0..0x0eff; same retained-fault contract as ACL. */
 int bt_h4_sco(struct bt_h4 *,uint16_t handle,const uint8_t *,size_t,uint64_t deadline);
-/* At most budget RX bytes, budget parser bytes and budget TX bytes. Default
- * mode uses one RX exchange; TX uses a second only after an RX-empty observation with no
- * staged, partial or worker-unprocessed complete records. OWNED records do not
- * block TX while a free slot permits that observation. tag labels eligibility
- * at RX acquisition, not physical arrival time. It remains attached through
- * staging. Deferred mode services one IIR cause and arms TX only after those
- * same predicates and an RX-empty observation. Fault retains all cursors and records. */
+/* At most budget parser bytes and budget TX bytes per step. Default mode
+ * receives at most budget bytes. Deferred mode receives up to one UART FIFO
+ * on the decoded IIR cause and parses it across steps without rearming RX.
+ * TX follows an RX-empty observation with no staged, partial or unprocessed
+ * complete records. OWNED records allow TX when a free slot permits that
+ * observation. tag labels eligibility at RX acquisition and stays attached
+ * through staging. Fault retains all cursors and records. */
 int bt_h4_step(struct bt_h4 *, unsigned budget, uint64_t tag, uint64_t deadline);
 /* Earliest record with selected ownership. Pointer is immutable until exact
  * serial release; no ownership mutation by caller. COMPLETE is worker-private,

@@ -135,9 +135,10 @@ int a733_uart_rx_empty(struct a733_uart *,uint64_t deadline);
 int a733_uart_interrupt(struct a733_uart *, struct a733_uart_byte *, size_t,
                         const uint8_t *, size_t, unsigned budget,
                         uint64_t deadline, struct a733_uart_result *);
-/* H4's receive-before-transmit rule: on THRE, observe USR.RFNE only after
- * decoding IIR and withhold TX if any received byte remains. This also
- * disables THRE until the caller can drain RX and explicitly rearm it. */
+/* Drain up to one receive FIFO on a decoded RX interrupt, limited by the
+ * supplied RX span. The budget still caps TX. On THRE, observe USR.RFNE
+ * after decoding IIR and withhold TX if any received byte remains. This
+ * disables THRE until the caller drains RX and explicitly rearms it. */
 int a733_uart_interrupt_rx_first(struct a733_uart *,struct a733_uart_byte *,size_t,
     const uint8_t *,size_t,unsigned budget,uint64_t deadline,struct a733_uart_result *);
 /* Before drain, stop submissions, quiesce the peer and mask/synchronize GIC.

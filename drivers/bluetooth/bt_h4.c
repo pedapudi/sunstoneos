@@ -70,6 +70,7 @@ int bt_h4_init(struct bt_h4 *q, const struct bt_h4_binding *b,
         !bt_range_disjoint_empty(q,sizeof(*q),b->uart,sizeof(*b->uart)) ||
         b->uart->state!=A733_UART_READY || !b->uart->ops.now_us ||
         b->uart->plan.base!=0x02501000u || b->uart->plan.lcr!=3 ||
+        b->uart->plan.fifo_bytes!=BT_H4_FIFO_BYTES ||
         b->uart->plan.mcr!=0x22 || b->uart->plan.actual_baud!=b->baud ||
         !receive_valid(q,b,records,count)) return -1;
     *q=(struct bt_h4){0};q->binding=*b;q->uart_plan=b->uart->plan;
@@ -227,7 +228,9 @@ static int interrupt_step(struct bt_h4 *q,unsigned budget,uint64_t tag,uint64_t 
 {
     struct a733_uart *u=q->binding.uart;
     struct a733_uart_result result={0};
-    size_t room=!q->staged && (q->assembling<q->count || free_slot(q)<q->count) ? budget : 0;
+    /* Drain the below-threshold tail on the same wake, then parse in
+     * slices to preserve the upper layers' per-step record bounds. */
+    size_t room=!q->staged && (q->assembling<q->count || free_slot(q)<q->count) ? BT_H4_FIFO_BYTES : 0;
     const uint8_t *bytes=NULL;size_t remaining=0;
     if(tx_eligible(q))tx_span(q,&bytes,&remaining);
     BT_MEASURE_BEGIN(measure);
