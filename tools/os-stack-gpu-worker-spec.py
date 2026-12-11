@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resolve the native GPU worker's driver operation tables."""
+"""Resolve the native GPU worker and shared GPU resource operation tables."""
 
 import re
 import runpy
@@ -41,6 +41,14 @@ FILES = {
 }
 
 
+RESOURCE_CALLS = {
+    'a733_gpu_resources_native_init': r'\ba733_gpu_resources_native_init\(&n->gpu_native,\s*&n->locks\.callbacks\)',
+    **{name: rf'\b{name}\(&n->gpu,\s*&n->gpu_native\.operations,\s*&n->gpu_native(?:,|\))'
+       for name in ('a733_gpu_resources_init', 'a733_gpu_resources_init_clients')},
+}
+RESOURCE_CONSTRUCTORS = {'a733_platform_locks_init', *RESOURCE_CALLS}
+
+
 CONSTRUCTORS = {
     SERVICE: ('pvr_gpu_start_init', 'pvr_gpu_stop_init', 'pvr_gpu_stop_init_unacknowledged',
               'pvr_gpu_control_init', 'pvr_gpu_control_count_executed', 'pvr_gpu_flush_init',
@@ -48,19 +56,19 @@ CONSTRUCTORS = {
     OS: ('a733_gpu_queue_prepare', 'a733_gpu_platform_init', 'a733_gpu_platform_native_init'),
     GPLATFORM: ('a733_gpu_power_init',),
     COMPUTE: ('pvr_compute_job_init',),
-    SHARED: ('a733_gpu_resources_native_init', 'a733_gpu_resources_init', 'a733_pmic_native_init',
-             'a733_platform_locks_init', 'a733_rail_leases_init', 'a733_clock_leases_init'),
+    SHARED: (*RESOURCE_CALLS, 'a733_pmic_native_init', 'a733_platform_locks_init',
+             'a733_rail_leases_init', 'a733_clock_leases_init'),
     'include/a733_pmic_native.h': ('a733_pmic_init',),
     DOMAINS: ('a733_pmic_bind_service',),
     'apps/board/main.c': ('a733_power_domains_init', 'a733_power_domains_native_init'),
 }
 
 
-def verify_constructors(image):
+def verify_constructors(image, files, worker):
     # Service, platform and PMIC drivers can also link with standalone providers.
     # Check that this executable installs only the native OS records below.
-    expected = {image.target(name): Path(file).name for file, names in CONSTRUCTORS.items()
-                for name in names if name in image.names}
+    expected = {image.target(name): (name, file) for file, names in CONSTRUCTORS.items()
+                for name in names if name in image.names and (worker or name in RESOURCE_CONSTRUCTORS)}
     seen = set()
     for function in image.functions.values():
         for instruction in image.instructions(function):
@@ -71,13 +79,18 @@ def verify_constructors(image):
             if target not in expected:
                 continue
             location = re.fullmatch(r' \((.+):(\d+)\)', image.location(instruction.address))
-            if not location or Path(location[1]).name != expected[target]:
-                raise ValueError(f'Another provider calls {image.label(target)} at '
-                                 f'{image.site(function.address, instruction.address)}')
+            name, source = expected[target]
+            verified = location and Path(location[1]).name == Path(source).name
+            if verified and name in RESOURCE_CALLS:
+                file, line = GPU['source_at'](location[1], int(location[2]), files)
+                verified = file == source and re.search(RESOURCE_CALLS[name], line)
+            if not verified:
+                raise ValueError(f'Another provider calls {name} at {image.site(function.address, instruction.address)}')
             seen.add(target)
     if seen != expected.keys():
         missing = sorted(image.label(target) for target in expected.keys() - seen)
         raise ValueError(f'No checked constructor call for {missing}')
+    return {expected[target][0] for target in seen}
 
 
 def provider_table(root, source, pattern, record, header=None, *, optional=None):
@@ -97,17 +110,12 @@ def provider_table(root, source, pattern, record, header=None, *, optional=None)
     return dict(zip(fields, values))
 
 
-def registrations(image, root, files):
-    linked = GPU['linked_registrations'](image, files)
-    if not {'a733_gpu_backend_bind', 'pvr_gpu_service_init'} <= linked.keys():
-        raise ValueError('The GPU worker must use the verified native backend and service')
-    verify_constructors(image)
+def registrations(image, root, files, *, worker):
+    installed = verify_constructors(image, files, worker)
 
     def read(file):
         return '\n'.join(files[file])
 
-    backend = read(BACKEND)
-    service = read(SERVICE)
     callbacks = {}
 
     def register(file, expression, providers):
@@ -116,6 +124,37 @@ def registrations(image, root, files):
     def table(file, fields, *, prefix='->ops.', owner=BACKEND):
         for field, name in fields.items():
             register(file, f'{prefix}{field}(', [] if name == 'NULL' else [(owner, name)])
+
+    if ('a733_gpu_resources_native_init' in installed and
+            installed & {'a733_gpu_resources_init', 'a733_gpu_resources_init_clients'}):
+        operations = provider_table(root, read(RESOURCES_NATIVE), r'\.operations\s*=\s*\{([^}]+)\}',
+                                    'a733_gpu_resource_ops', 'a733_gpu_resources')
+        # native_usb_init replaces the raw clock between creating its
+        # adapter and passing it to either resource manager constructor.
+        shared = read(SHARED)
+        clock = GPU['one_match'](
+            r'\bn->gpu_native\.operations\.now\s*=\s*(\w+);\s*'
+            r'int pck_ok\s*=\s*pck_clients\s*\?\s*a733_gpu_resources_init_clients\(',
+            shared)
+        del operations['now']
+        table(RESOURCES, operations, owner=RESOURCES_NATIVE)
+        table(GPERFORMANCE, operations, prefix='->manager->ops.', owner=RESOURCES_NATIVE)
+        register(RESOURCES, '->ops.now(', [(SHARED, clock)])
+        register(GPERFORMANCE, '->manager->ops.now(', [(SHARED, clock)])
+
+    if 'a733_platform_locks_init' in installed:
+        locks = provider_table(root, read(LOCKS), r'\(struct a733_gpu_resource_locks\)\{([^}]+),\s*p\}',
+                               'a733_gpu_resource_locks', 'a733_gpu_resources_native')
+        for receiver in (GPLATFORM_NATIVE, RESOURCES_NATIVE):
+            table(receiver, locks, prefix='->locks.', owner=LOCKS)
+    if not worker:
+        return callbacks
+
+    linked = GPU['linked_registrations'](image, files)
+    if not {'a733_gpu_backend_bind', 'pvr_gpu_service_init'} <= linked.keys():
+        raise ValueError('The GPU worker must use the verified native backend and service')
+    backend = read(BACKEND)
+    service = read(SERVICE)
 
     def from_backend(name, member, header=None, *, optional=None):
         record = name + '_ops'
@@ -221,10 +260,6 @@ def registrations(image, root, files):
     for receiver in (GPLATFORM, GPERFORMANCE, BACKEND):
         prefix = '->power->ops.' if receiver == BACKEND else '->ops.'
         table(receiver, platform_ops, prefix=prefix, owner=GPLATFORM_NATIVE)
-    resource_ops = provider_table(root, read(RESOURCES_NATIVE), r'\.operations\s*=\s*\{([^}]+)\}',
-                                  'a733_gpu_resource_ops', 'a733_gpu_resources')
-    table(RESOURCES, resource_ops, owner=RESOURCES_NATIVE)
-    table(GPERFORMANCE, resource_ops, prefix='->manager->ops.', owner=RESOURCES_NATIVE)
     domain_ops = provider_table(root, read(DOMAINS_NATIVE), r'\.operations\s*=\s*\{([^}]+)\}',
                                 'a733_power_domain_ops', 'a733_power_domains')
     table(DOMAINS, domain_ops, owner=DOMAINS_NATIVE)
@@ -237,21 +272,22 @@ def registrations(image, root, files):
     register(CLOCKS, '->now(', [(SHARED, clock)])
     for receiver in (RAILS, PMIC_CONSUMER):
         register(receiver, '->binding.now(', [(SHARED, rail_clock)])
-    locks = provider_table(root, read(LOCKS), r'\(struct a733_gpu_resource_locks\)\{([^}]+),\s*p\}',
-                           'a733_gpu_resource_locks', 'a733_gpu_resources_native')
-    for receiver in (GPLATFORM_NATIVE, RESOURCES_NATIVE):
-        table(receiver, locks, prefix='->locks.', owner=LOCKS)
     return callbacks
 
 
 def complete_gpu_worker_spec(image, spec, depths, *, root=ROOT):
-    """Add targets installed by the linked native GPU worker's constructors."""
-    if 'worker@pvr_gpu_service.c' not in image.names:
+    """Add targets installed by the linked GPU or shared resource constructors."""
+    worker = 'worker@pvr_gpu_service.c' in image.names
+    if not worker and 'a733_gpu_resources_native_init' not in image.names:
         return spec, depths(image, spec)
     mappings = spec.setdefault('indirect', {})
-    sources = {file for providers in GPU['REGISTRATIONS'].values() for file in providers}
-    sources.update((BACKEND, SERVICE, OS, COMPUTE, COMPUTE_RESERVED, QUEUE, GRAPHICS))
-    selected = {f'drivers/gpu/{name}.c' for name in FILES} | {SERVICE, BACKEND, COMPUTE, QUEUE} | POWER_FILES
+    selected = {RESOURCES, RESOURCES_NATIVE}
+    sources = {SHARED, LOCKS}
+    if worker:
+        sources.update(file for providers in GPU['REGISTRATIONS'].values() for file in providers)
+        sources.update((BACKEND, SERVICE, OS, COMPUTE, COMPUTE_RESERVED, QUEUE, GRAPHICS))
+        selected.update(f'drivers/gpu/{name}.c' for name in FILES)
+        selected.update({SERVICE, BACKEND, COMPUTE, QUEUE} | POWER_FILES)
     sources.update(selected)
     files = {file: (root / file).read_text().splitlines() for file in sorted(sources)}
     callbacks = None
@@ -263,7 +299,7 @@ def complete_gpu_worker_spec(image, spec, depths, *, root=ROOT):
             if call:
                 caller, offset, filename, line_number = call.groups()
                 file, line = GPU['source_at'](filename, int(line_number), files)
-                if not file and filename == Path(DOMAIN_ROW).name:
+                if not file and DOMAIN_ROW in selected and filename == Path(DOMAIN_ROW).name:
                     file, line = DOMAIN_ROW, files[DOMAIN_ROW][int(line_number) - 1]
                 if file not in selected:
                     continue
@@ -278,11 +314,11 @@ def complete_gpu_worker_spec(image, spec, depths, *, root=ROOT):
                     'update_reg@a733_gpu_platform_native.c': GPLATFORM_NATIVE,
                     'native_update@a733_gpu_resources_native.c': RESOURCES_NATIVE,
                 }.get(caller)
-                if not file:
+                if file not in selected:
                     continue
                 line = ''
             if callbacks is None:
-                callbacks = registrations(image, root, files)
+                callbacks = registrations(image, root, files, worker=worker)
             fields = callbacks.get(file, {})
             providers = [names for expression, names in fields.items() if expression in line]
             if not line:
