@@ -295,6 +295,7 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=bluetooth-classic-check',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
         '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-classic-check', 'elf': 'sunstone-a733-os-bluetooth-classic-check.elf'},
     'ret-bluetooth-classic-audio': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',

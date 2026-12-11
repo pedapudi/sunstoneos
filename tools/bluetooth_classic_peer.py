@@ -31,6 +31,11 @@ REPORT_MAP = (
 )
 
 
+def serial_stream(start, length):
+    return bytes((((offset * 2654435761) ^ ((offset >> 8) * 2246822519)) >> 24) & 255
+                 for offset in range(start, start + length))
+
+
 def service_record(marker, mode):
     primary = '0x1124' if mode == 'hid' else '0x1101'
     layers = '<uuid value="0x0100"/>'
@@ -240,12 +245,44 @@ class ClassicPeer(Peer):
         watch = GLib.io_add_watch(channel, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, read_ready)
         try:
             self.wait(lambda: len(received) == len(SERIAL) or ended, 'serial-input')
-            if received != SERIAL or channel.send(received) != len(SERIAL):
-                raise FixtureError('serial-echo')
+            if received != SERIAL:
+                raise FixtureError('serial-trigger')
         finally:
             if GLib.MainContext.default().find_source_by_id(watch):
                 GLib.source_remove(watch)
-        self.record['serial_bytes'] = len(received)
+        stream = self.args.serial_stream_bytes
+        total = stream or len(received)
+        sent = 0
+
+        def write_ready(unused, condition):
+            nonlocal sent, ended
+            if condition & (GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL):
+                ended = True
+            else:
+                data = serial_stream(sent, min(128, total - sent)) if stream else received[sent:]
+                try:
+                    written = channel.send(data)
+                    ended = not written
+                    sent += written
+                except BlockingIOError:
+                    return GLib.SOURCE_CONTINUE
+                except OSError:
+                    ended = True
+            if ended or sent == total:
+                self.loop.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        watch = GLib.io_add_watch(channel, GLib.PRIORITY_DEFAULT,
+                                 GLib.IO_OUT | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, write_ready)
+        try:
+            self.wait(lambda: sent == total or ended, 'serial-stream')
+            if sent != total:
+                raise FixtureError('short-serial-stream')
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        self.record['serial_bytes'] = sent
 
     def exchange(self):
         self.wait(lambda: all(profile.channel is not None for profile in self.profiles), 'authenticated-channels')
@@ -306,9 +343,13 @@ def main():
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--record', type=Path, required=True)
     parser.add_argument('--seconds', type=int, default=1800)
+    parser.add_argument('--serial-stream-bytes', type=int, default=0,
+                        help='Send this many patterned bytes after the serial trigger.')
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
+    if not 0 <= args.serial_stream_bytes <= 0xffffffff or (args.serial_stream_bytes and args.profile != 'spp'):
+        parser.error('--serial-stream-bytes requires SPP and a 32-bit byte count')
     record = {'stage': 'prepare', 'channels': 0, 'reports': 0, 'serial_bytes': 0,
               'bonded': False, 'pairing_callbacks': {}, 'errors': [], 'cleanup_errors': []}
     peer = ClassicPeer(args, record)

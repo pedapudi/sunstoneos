@@ -224,6 +224,9 @@ elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-(audio-)?check$")
   endif()
   add_sunstone_application(${SUNSTONE_APPLICATION}
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
+  if(SUNSTONE_A733_BLUETOOTH_MEASURE AND SUNSTONE_APPLICATION STREQUAL "bluetooth-classic-check")
+    target_compile_definitions(bluetooth-classic-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+  endif()
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION}
     LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
