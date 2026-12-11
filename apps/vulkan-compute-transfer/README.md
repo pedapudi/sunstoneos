@@ -66,6 +66,24 @@ Append `--filter` to the host command and pass the compiled filter shader.
 For the board, pass the shader and a four-byte `fir1` input in that order,
 reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
 
+Pass `fir2` with 640 result bytes for the dispatch comparison. It runs the
+same eight command buffers and fence in one Vulkan submit call per round.
+One condition sends one submit record containing all eight command buffers.
+The other sends eight records containing one command buffer each. The
+conditions share the pipeline and buffers, rewrite the same input for each
+round, and alternate order. The receipt counts both warmups and all measured
+jobs. Its decoder requires 5 KICKs for the batched condition and 40 for the
+serial condition. The Vulkan submit-call time includes any waits inside Mesa.
+Use `--dispatch-compare` for the host fixture.
+
+The explicit `fir3` and `fir4` inputs are for a filter shader that accepts the
+image number in the low three push-constant bits and tests bit three to
+restrict source addresses to four rows. The CPU repeats the same four input
+rows across the full source span and verifies the ordinary output layout.
+The two modes select full and four-row addressing respectively. They both
+use the 320-byte result and one batch per round. The corresponding host
+arguments are `--locality-full` and `--locality-short`.
+
 The board input was compiled with the host-only Ubuntu `glslang-tools`
 package `16.2.0-2` (AMD64), SHA-256
 `2ad3ea819da071f1eff681415d35bc0af03e076ed5ff3993bffb558095adbb4d`.

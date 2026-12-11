@@ -3,6 +3,14 @@ import struct
 
 
 def decode(payload):
+    if len(payload) == 640:
+        batched, serial = decode(payload[:320]), decode(payload[320:])
+        if batched['device'] != serial['device'] or (batched['kicks'], serial['kicks']) != (5, 40):
+            raise ValueError('Vulkan dispatch comparison needs one kick per batch and one per serial job')
+        return dict(device=batched['device'],
+                    total_gpu_jobs=batched['total_gpu_jobs'] + serial['total_gpu_jobs'],
+                    verified_words=batched['verified_words'] + serial['verified_words'],
+                    batched=batched, serial=serial)
     magic, version, status, line, submits, fences, differences, transfer = struct.unpack_from('<IIi5I', payload)
     if (magic, status, line, differences, transfer) != (0x52544356, 0, 0, 0, 0):
         raise ValueError(f'Vulkan result differs (status {status}, line {line}, differences {differences}/{transfer})')

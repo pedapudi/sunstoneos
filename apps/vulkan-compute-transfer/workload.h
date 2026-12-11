@@ -19,6 +19,15 @@ struct compute_transfer_result {
 };
 
 enum { COMPUTE_FILTER_JOBS = 8, COMPUTE_FILTER_ROUNDS = 5 };
+enum compute_filter_mode {
+    COMPUTE_FILTER_BATCHED, COMPUTE_FILTER_DISPATCH_COMPARE,
+    COMPUTE_FILTER_LOCALITY_FULL, COMPUTE_FILTER_LOCALITY_SHORT
+};
+
+static inline unsigned compute_filter_cohorts(enum compute_filter_mode mode)
+{
+    return mode == COMPUTE_FILTER_DISPATCH_COMPARE ? 2 : 1;
+}
 #define COMPUTE_FILTER_MACS_PER_JOB UINT32_C(1048576)
 #define COMPUTE_FILTER_WORDS_PER_JOB UINT32_C(32768)
 
@@ -33,8 +42,10 @@ struct compute_filter_result {
 
 void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
                           size_t bytes, struct compute_transfer_result *out);
+/* The dispatch comparison writes two records, batched then serial. */
 void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
-                        size_t bytes, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
+                        size_t bytes, enum compute_filter_mode mode,
+                        uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
                         struct compute_filter_result *out);
 
 #endif

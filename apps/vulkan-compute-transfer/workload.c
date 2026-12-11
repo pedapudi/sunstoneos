@@ -116,20 +116,23 @@ static uint32_t filter_weight(unsigned tap)
     return 1 + (tap < FILTER_TAPS / 2 ? tap : FILTER_TAPS - 1 - tap);
 }
 
-static void prepare_filter(float *buffer, unsigned round)
+static void prepare_filter(float *buffer, unsigned round, unsigned source_period)
 {
     for (unsigned i = 0; i < FILTER_TAPS; ++i) buffer[i] = (float)filter_weight(i);
-    for (unsigned i = 0; i < FILTER_SOURCE_WORDS; ++i) buffer[FILTER_TAPS + i] = (float)filter_pixel(i, round);
+    for (unsigned i = 0; i < FILTER_SOURCE_WORDS; ++i)
+        buffer[FILTER_TAPS + i] = (float)filter_pixel(i % source_period, round);
     memset(&buffer[FILTER_TAPS + FILTER_SOURCE_WORDS], 0, FILTER_RESULT_WORDS * sizeof(float));
 }
 
-static void verify_filter(const float *buffer, unsigned round, struct compute_filter_result *out)
+static void verify_filter(const float *buffer, unsigned round, unsigned source_rows,
+                          struct compute_filter_result *out)
 {
     const float *result = &buffer[FILTER_TAPS + FILTER_SOURCE_WORDS];
     for (unsigned row = 0; row < COMPUTE_FILTER_JOBS * FILTER_HEIGHT; ++row) {
+        const unsigned source_row = row % source_rows;
         for (unsigned x = 0; x < FILTER_WIDTH; ++x) {
             for (unsigned channel = 0; channel < FILTER_CHANNELS; ++channel) {
-                const unsigned source = (row * FILTER_SOURCE_WIDTH + x) * FILTER_CHANNELS + channel;
+                const unsigned source = (source_row * FILTER_SOURCE_WIDTH + x) * FILTER_CHANNELS + channel;
                 uint32_t expected = 0;
                 for (unsigned tap = 0; tap < FILTER_TAPS; ++tap)
                     expected += filter_pixel(source + tap * FILTER_CHANNELS, round) * filter_weight(tap);
@@ -143,7 +146,7 @@ static void verify_filter(const float *buffer, unsigned round, struct compute_fi
 
 static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t bytes,
                 struct compute_transfer_result *out, struct compute_filter_result *filter,
-                uint64_t (*now_us)(void), uint64_t (*read_kicks)(void))
+                enum compute_filter_mode filter_mode, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void))
 {
     *out = (struct compute_transfer_result){.magic = COMPUTE_TRANSFER_MAGIC, .version = filter ? 2 : 1};
     VkInstance instance = VK_NULL_HANDLE;
@@ -295,7 +298,10 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
             CHECK(v.BeginCommandBuffer(command[i], &begin));
             v.CmdBindPipeline(command[i], VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
             v.CmdBindDescriptorSets(command[i], VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
-            v.CmdPushConstants(command[i], layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(i), &i);
+            /* The locality shader reads the low three bits as an image
+             * number and bit three as a four-row source address mask. */
+            uint32_t packed = i | (filter_mode == COMPUTE_FILTER_LOCALITY_SHORT ? COMPUTE_FILTER_JOBS : 0);
+            v.CmdPushConstants(command[i], layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(packed), &packed);
             v.CmdDispatch(command[i], FILTER_WIDTH / 8, FILTER_HEIGHT / 4, 1);
             if (i + 1 == COMPUTE_FILTER_JOBS)
                 host_read(&v, command[i], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
@@ -306,29 +312,46 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .commandBufferCount = COMPUTE_FILTER_JOBS, .pCommandBuffers = command,
         };
-        uint64_t kicks_before = read_kicks ? read_kicks() : 0;
-        if (kicks_before == UINT64_MAX) CHECK(VK_ERROR_DEVICE_LOST);
-        for (unsigned round = 0; round < COMPUTE_FILTER_ROUNDS; ++round) {
-            prepare_filter((float *)source.words, round);
-            uint64_t start = now_us();
-            CHECK(v.QueueSubmit(queue, 1, &batch, fence[0]));
-            uint64_t submitted = now_us();
-            ++out->submissions;
-            CHECK(v.WaitForFences(v.device, 1, fence, VK_TRUE, UINT64_C(1000000000)));
-            uint64_t complete = now_us();
-            ++out->fences;
-            filter->jobs += COMPUTE_FILTER_JOBS;
-            if (round) {
-                filter->submit_us += submitted - start;
-                filter->elapsed_us += complete - start;
-            }
-            verify_filter((const float *)source.words, round, filter);
-            CHECK(v.ResetFences(v.device, 1, fence));
+        const unsigned cohorts = compute_filter_cohorts(filter_mode);
+        const unsigned source_rows = filter_mode >= COMPUTE_FILTER_LOCALITY_FULL
+            ? 4 : COMPUTE_FILTER_JOBS * FILTER_HEIGHT;
+        const unsigned source_period = source_rows * FILTER_SOURCE_WIDTH * FILTER_CHANNELS;
+        VkSubmitInfo singles[COMPUTE_FILTER_JOBS];
+        for (uint32_t i = 0; i < COMPUTE_FILTER_JOBS; ++i) {
+            singles[i] = batch;
+            singles[i].commandBufferCount = 1;
+            singles[i].pCommandBuffers = &command[i];
         }
-        if (read_kicks) {
-            uint64_t kicks_after = read_kicks();
-            if (kicks_after == UINT64_MAX || kicks_after < kicks_before) CHECK(VK_ERROR_DEVICE_LOST);
-            filter->kicks = kicks_after - kicks_before;
+        if (cohorts == 2) filter[1].common = *out;
+        for (unsigned round = 0; round < COMPUTE_FILTER_ROUNDS; ++round) {
+            for (unsigned slot = 0; slot < cohorts; ++slot) {
+                const unsigned serial = cohorts == 2 && ((round + slot) & 1u);
+                struct compute_filter_result *sample = &filter[serial];
+                out = &sample->common;
+                prepare_filter((float *)source.words, round, source_period);
+                const uint64_t kicks_before = read_kicks ? read_kicks() : 0;
+                if (kicks_before == UINT64_MAX) CHECK(VK_ERROR_DEVICE_LOST);
+                const uint64_t start = now_us();
+                CHECK(v.QueueSubmit(queue, serial ? COMPUTE_FILTER_JOBS : 1,
+                                    serial ? singles : &batch, fence[0]));
+                const uint64_t submitted = now_us();
+                ++out->submissions;
+                CHECK(v.WaitForFences(v.device, 1, fence, VK_TRUE, UINT64_C(1000000000)));
+                const uint64_t complete = now_us();
+                ++out->fences;
+                sample->jobs += COMPUTE_FILTER_JOBS;
+                if (round) {
+                    sample->submit_us += submitted - start;
+                    sample->elapsed_us += complete - start;
+                }
+                if (read_kicks) {
+                    const uint64_t kicks_after = read_kicks();
+                    if (kicks_after == UINT64_MAX || kicks_after < kicks_before) CHECK(VK_ERROR_DEVICE_LOST);
+                    sample->kicks += kicks_after - kicks_before;
+                }
+                verify_filter((const float *)source.words, round, source_rows, sample);
+                CHECK(v.ResetFences(v.device, 1, fence));
+            }
         }
         goto cleanup;
     }
@@ -402,13 +425,14 @@ cleanup:
 void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
                           size_t bytes, struct compute_transfer_result *out)
 {
-    run(gipa, code, bytes, out, NULL, NULL, NULL);
+    run(gipa, code, bytes, out, NULL, COMPUTE_FILTER_BATCHED, NULL, NULL);
 }
 
 void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
-                        size_t bytes, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
+                        size_t bytes, enum compute_filter_mode mode,
+                        uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
                         struct compute_filter_result *out)
 {
-    *out = (struct compute_filter_result){0};
-    run(gipa, code, bytes, &out->common, out, now_us, read_kicks);
+    for (unsigned i = 0; i < compute_filter_cohorts(mode); ++i) out[i] = (struct compute_filter_result){0};
+    run(gipa, code, bytes, &out->common, out, mode, now_us, read_kicks);
 }
