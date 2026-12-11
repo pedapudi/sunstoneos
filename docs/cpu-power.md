@@ -12,7 +12,7 @@ original budgets are in
 
 ## Mechanism
 
-Every image built on the cached eight-core configuration
+The cached eight-core CPU qualification image
 (`platform/a733-smp-cached/FreeRTOSConfig.h`) runs one FreeRTOS idle task per
 core. When no other task is ready, each idle loop executes `DSB SY` then `WFI`,
 from `a733_cpu_idle()` in [a733_cpu_power.h](../include/a733_cpu_power.h). The
@@ -22,6 +22,10 @@ core stops until an interrupt is pending for it:
   treats a core that runs its idle task as preemptible by any task, so the
   ready task's core always receives the SGI.
 - **Timer PPI30** on core 0, every 1 ms tick.
+
+The A733 OS instead uses a local one-shot timer on each core. The active
+idle task on CPU0 also wakes on an SGI when a deleted task can be reclaimed.
+See the [partitioned scheduler timer design](designs/scheduler-partitioned.md#one-shot-local-timers-replace-periodic-scheduler-ticks).
 
 The image change has four parts:
 
@@ -39,7 +43,7 @@ The image change has four parts:
   millisecond, so a self-deleted task is reclaimed within one tick of core 0
   becoming idle. Without the affinity, the active idle task could sleep on a
   secondary core that receives no interrupt, and reclamation would wait for
-  one. No current image deletes a task.
+  one.
 - **Time slice.** The pinned kernel's tick sets a yield request for every core
   whose current priority has more than one ready task. The idle-priority list
   always holds all eight idle tasks, so each tick sent SGI0 to every secondary
