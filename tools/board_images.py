@@ -1265,10 +1265,13 @@ def capture(owner, plan, args):
             decoded['radio_descriptor_sha256'] = hashlib.sha256(copied['radio-descriptor']).hexdigest()
             try:
                 channel = load('radio_result_channel', ROOT/'tools/radio_result_channel.py')
+                layout = memory_layout.record()
+                ledger_records = tuple((low, min(high, RUNNER_DRAM[1]))
+                                       for low, high in (layout['slot1_area'], layout['upper_area']))
                 tree = args.host_tree if getattr(args, 'session_revision', None) else ROOT
                 decoded['radio'], raw_radio = channel.read_record(
                     lambda address, size, name: owner.read(address, size, out/(name + '.bin')),
-                    copied['radio-descriptor'], records.RAM,
+                    copied['radio-descriptor'], records.RAM, ledger_ranges=ledger_records,
                     radio=load('capture_radio_decoder', tree/'tools/radio_result.py'),
                     entropy=load('capture_entropy_decoder', tree/'tools/ce_probe_result.py'))
                 decoded['radio_capture_sha256'] = hashlib.sha256(raw_radio).hexdigest()

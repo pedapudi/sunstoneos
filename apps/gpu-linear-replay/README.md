@@ -26,11 +26,11 @@ Use these capture directory names.
 
 | Directory | Mesa compiler | Predication |
 | --- | --- | --- |
-| `control` | Pristine | Default for offline capture |
-| `tiled-pristine` | Pristine | Default for offline capture |
-| `tiled-overlay` | PCO compute and prefetch patches | Default for offline capture |
-| `tiled-predicated` | PCO compute and prefetch patches | `--predicated-cf` |
-| `tiled-indexed` | Complete workload overlay | `--predicated-cf` |
+| `control` | Pristine | `--no-predicated-cf` |
+| `tiled-pristine` | Pristine | `--no-predicated-cf` |
+| `tiled-overlay` | PCO compute and prefetch patches | `--no-predicated-cf` |
+| `tiled-predicated` | PCO compute and prefetch patches | Default |
+| `tiled-indexed` | Complete workload overlay | Default |
 
 Configure `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_GPU=ON`,
 `SUNSTONE_APPLICATION=gpu-linear-replay` and
@@ -40,3 +40,30 @@ session with `--device gpu --clock-grant --run-us 90000000
 --return-reserve-us 5000000 --result-bytes 2016` and use `host.py` as the
 decoder. Pass the base model, `replay/overlay-with-edge.bin` and
 `replay/cases.bin` as its three inputs, in order.
+
+## Compare the expanded operand layout
+
+Compile [the expanded kernel](../../checks/pvr-compute-linear-unpacked.cl)
+twice with profile 4. Use the complete workload overlay for
+`unpacked-moves`, then add the [indexed coefficient patch](../../sdk/mesa/experiments/pco-indexed-smadd.patch) for
+`unpacked-forwarded`. The pair must have identical SPIR-V hashes.
+Keep the prior `tiled-indexed` capture as the packed control.
+[SDK patch series](../../sdk/mesa/README.md)
+
+Set `SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT=ON` and point the program directory
+at these three captures. Use the same three inputs and decoder, with
+`--run-us 65000000 --result-bytes 1216`. Each cohort checks the original
+148 grids and one full-range boundary. The decoder excludes the boundary
+job from timing and includes it in the receipt count.
+
+## Estimate a CPU and GPU channel split
+
+With a decoded board result, estimate the potential saving from running GPU
+channels alongside the remaining CPU channels in each measured job shape.
+
+```sh
+python3 -B apps/gpu-linear-replay/placement.py "$entry/run/result.json" tiled_indexed
+```
+
+The estimate scales the recorded CPU linear time by MAC count and assumes
+independent CPU and GPU progress. It omits layout and readout overhead.
