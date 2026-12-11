@@ -675,7 +675,7 @@ def switch_index_write(instructions, compare_index):
 
 
 def carried_table_bases(instructions):
-    """Find a constant address assigned to a preserved register."""
+    """Find a candidate constant assigned to a general register."""
     candidates = defaultdict(lambda: defaultdict(dict))
     for page, add in zip(instructions, instructions[1:]):
         if (page.mnemonic != 'adrp' or add.mnemonic != 'add' or page.address + page.size != add.address or
@@ -686,7 +686,7 @@ def carried_table_bases(instructions):
         if add.operands[0].reg == register == add.operands[1].reg:
             reg = register_name(page, register)
             offset = immediate(add.operands[2])
-            if reg in PRESERVED_REGISTERS and offset is not None:
+            if reg.isdecimal() and offset is not None:
                 candidates[reg][page.operands[1].imm + offset][page.address] = add.address
     return {reg: next(iter(bases.items())) for reg, bases in candidates.items() if len(bases) == 1}
 

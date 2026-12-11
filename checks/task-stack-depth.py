@@ -184,7 +184,7 @@ switch bypassed_switch, 1, 0
 switch joined_switch, 2, 0
 switch clobbered_switch, 0, 1
 
-.macro wide_switch name, half, skip_base, clobber_base
+.macro wide_switch name, half, skip_base, clobber_base, base=x27, save_across_call=0
 .global \\name
 .type \\name,%function
 \\name:
@@ -193,20 +193,26 @@ switch clobbered_switch, 0, 1
 .if \\skip_base
     cbz x1, .Lhead\\@
 .endif
-    adrp x27, .Lwide_table\\@
-    add x27, x27, :lo12:.Lwide_table\\@
+    adrp \\base, .Lwide_table\\@
+    add \\base, \\base, :lo12:.Lwide_table\\@
 .Lhead\\@:
     mov x19, x0
+.if \\save_across_call
+    mov x28, \\base
+.endif
     bl assembly_frame
+.if \\save_across_call
+    mov \\base, x28
+.endif
     cmp x19, #1
     b.hi .Lwide_done\\@
 .if \\half
     adr x9, .Lcase_before\\@
-    ldrh w10, [x27, x19, lsl #1]
+    ldrh w10, [\\base, x19, lsl #1]
     add x9, x9, x10, lsl #2
 .else
     adr x9, .Lcase_after\\@
-    ldrsw x10, [x27, x19, lsl #2]
+    ldrsw x10, [\\base, x19, lsl #2]
     add x9, x9, x10
 .endif
     br x9
@@ -255,6 +261,8 @@ wide_switch clobbered_base, 0, 0, 1
 wide_switch restored_base, 1, 0, 2
 wide_switch partially_clobbered_base, 1, 0, 3
 wide_switch caller_saved_base, 1, 0, 4
+wide_switch restored_caller_base, 1, 0, 0, x17, 1
+wide_switch lost_caller_base, 1, 0, 0, x17
 
 .macro narrow_switch name, copy_index
 .global \\name
@@ -524,6 +532,8 @@ def check(args):
     assert run('restored-base', 'restored_base')['bytes'] == 80
     run('partially-clobbered-base', 'partially_clobbered_base', error='unresolved br x9')
     run('caller-saved-base', 'caller_saved_base', error='unresolved br x9')
+    assert run('restored-caller-base', 'restored_caller_base')['bytes'] == 80
+    run('lost-caller-base', 'lost_caller_base', error='unresolved br x9')
     assert run('copied-index', 'copied_index')['bytes'] == 64
     run('narrow-index', 'narrow_index', error='unresolved br x9')
     assert run('checked-taken-switch', 'checked_taken_switch')['bytes'] == 64
