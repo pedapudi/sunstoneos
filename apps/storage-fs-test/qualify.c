@@ -100,18 +100,21 @@ static int write_all(struct sfq_env *e, int fd, uint64_t seed, uint64_t offset, 
     return w < 0 ? (int)w : w == (ssize_t)n ? 0 : -EIO;
 }
 
-/* Reads the whole file in pieces of 65,536 bytes (the last shorter), hashes what it read and counts the bytes that differ from the
- * stream. Returns a negated errno value or 0; *size receives the bytes read. */
-static int read_check(struct sfq_env *e, const char *path, uint64_t seed, uint64_t *size, uint8_t hash[32], uint64_t *mismatches, uint64_t *first)
+/* Reads the whole file, hashes what it read and counts the bytes that differ from the stream. When requested, records the
+ * time spent reading data, excluding verification and the EOF check. */
+static int read_check_sized(struct sfq_env *e, const char *path, uint64_t seed, uint64_t *size, uint8_t hash[32],
+                            uint64_t *mismatches, uint64_t *first, size_t request, uint64_t *read_ticks)
 {
     int fd = ss_open(e->fs, path, SS_O_RDONLY);
     if (fd < 0) return fd;
     struct sha s; sha_init(&s);
     uint64_t off = 0, bad = 0;
     for (;;) {
-        ssize_t got = ss_read(e->fs, fd, dst(e), 65536);
+        uint64_t t0 = read_ticks ? e->ticks() : 0;
+        ssize_t got = ss_read(e->fs, fd, dst(e), request);
         if (got < 0) { (void)ss_close(e->fs, fd); return (int)got; }
         if (!got) break;
+        if (read_ticks) *read_ticks += e->ticks() - t0;
         sha_add(&s, dst(e), (size_t)got);
         sfq_fill(src(e), seed, off, (size_t)got);
         if (memcmp(src(e), dst(e), (size_t)got))
@@ -124,6 +127,9 @@ static int read_check(struct sfq_env *e, const char *path, uint64_t seed, uint64
     if (mismatches) *mismatches += bad;
     return ss_close(e->fs, fd);
 }
+
+static int read_check(struct sfq_env *e, const char *path, uint64_t seed, uint64_t *size, uint8_t hash[32], uint64_t *mismatches, uint64_t *first)
+{ return read_check_sized(e, path, seed, size, hash, mismatches, first, 65536, NULL); }
 
 static int size_is(struct sfq_env *e, const char *path, uint64_t want)
 {
@@ -358,12 +364,16 @@ static void sort_ticks(uint32_t *v, unsigned n)
         for (unsigned i = gap; i < n; ++i) { uint32_t t = v[i]; unsigned j = i; for (; j >= gap && v[j - gap] > t; j -= gap) v[j] = v[j - gap]; v[j] = t; }
 }
 
-static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uint64_t request, uint64_t total, uint64_t period, uint64_t deadline)
+static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uint64_t request, uint64_t total, uint64_t period,
+                      uint64_t deadline, uint64_t *odd_read_ticks)
 {
     char path[] = SFQ_DIR "/rate-0.bin";
     path[sizeof path - 6] = (char)('0' + index + (period ? 3 : 0));
     s->request_bytes = request; s->total_bytes = total; s->period_ticks = period;
-    if (!request || request > half(e) || total % request || total / request > SFQ_MAX_REQUESTS) { s->status = (uint64_t)EINVAL; return; }
+    size_t read_request = odd_read_ticks ? SFQ_ODD_READ_REQUEST : 65536;
+    if (!request || request > half(e) || read_request > half(e) || total % request || total / request > SFQ_MAX_REQUESTS) {
+        s->status = (uint64_t)EINVAL; return;
+    }
     if (deadline && e->ticks() >= deadline) { s->status = (uint64_t)ETIMEDOUT; return; }
     int rc = ss_mkdir(e->fs, SFQ_DIR);
     if (rc && rc != -EEXIST) { s->status = (uint64_t)-rc; return; }
@@ -400,16 +410,18 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     s->p999 = latency[n * 999 / 1000 < n ? n * 999 / 1000 : n - 1];
     s->max = latency[n - 1];
     uint8_t hash[32]; uint64_t size = 0, first = 0;
-    rc = read_check(e, path, seed, &size, hash, &s->mismatches, &first);          /* every byte, against the stream */
+    rc = read_check_sized(e, path, seed, &size, hash, &s->mismatches, &first, read_request, odd_read_ticks);
     if (rc) { s->status = (uint64_t)-rc; return; }
     if (size != total) { s->status = (uint64_t)EIO; return; }
     rc = ss_unlink(e->fs, path);
     if (rc) s->status = (uint64_t)-rc;
 }
 void sfq_rate(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t deadline)
-{ rate_step(e, &r->rate[index], index, request, total, 0, deadline); }
+{ rate_step(e, &r->rate[index], index, request, total, 0, deadline, NULL); }
 void sfq_paced(struct sfq_env *e, struct sfq_result *r, unsigned index, uint64_t request, uint64_t total, uint64_t period, uint64_t deadline)
-{ rate_step(e, &r->paced[index], index, request, total, period, deadline); }
+{ rate_step(e, &r->paced[index], index, request, total, period, deadline, NULL); }
+void sfq_odd(struct sfq_env *e, struct sfq_result *r, uint64_t period, uint64_t deadline)
+{ rate_step(e, &r->rate[0], SFQ_RATES, SFQ_ODD_WRITE_REQUEST, SFQ_ODD_WRITE_REQUEST * SFQ_MAX_REQUESTS, period, deadline, &r->odd_read_ticks); }
 
 /* --- power loss -------------------------------------------------------------------------------------------------------------- */
 struct mark { uint64_t size, check; };

@@ -69,8 +69,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "venc-h264")
   add_sunstone_image(sunstone-a733-os-venc-h264 LIFETIME ${os_lifetime} APPLICATION venc-h264)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
   # Declares the G2D device: the session grants it and the image routes INTID 83 (docs/g2d-os.md).
+  option(SUNSTONE_G2D_CHECK_IOVA "Exercise IOMMU reuse across distinct G2D surfaces" OFF)
+  if(SUNSTONE_G2D_CHECK_IOVA)
+    set(g2d_check_source iova.c)
+  else()
+    set(g2d_check_source main.c)
+  endif()
   add_sunstone_application(g2d-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/main.c")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/${g2d_check_source}")
   add_sunstone_image(sunstone-a733-os-g2d-check LIFETIME ${os_lifetime} APPLICATION g2d-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-rotate")
   # The first rotate-module stage: four degrees into disjoint rectangles (docs/g2d-os.md#rotate-module).

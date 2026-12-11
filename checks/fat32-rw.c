@@ -30,6 +30,9 @@ static uint32_t call_id;
 static int expect_yield;
 static uint64_t call_log[1 << 17][2]; static unsigned calls;
 static int log_calls;
+static uint32_t data_reads[16];
+static size_t data_read_count;
+static int log_data_reads;
 /* serve mode: the sectors a recovery changed, with their earlier contents, so that "undo" restores the image. */
 #define UNDO_MAX 8192
 static uint64_t undo_sector[UNDO_MAX];
@@ -54,6 +57,10 @@ static int dev_read(void *c, uint64_t s, uint32_t n, uint8_t *buf)
 {
     (void)c;
     if (s + n > dev_sectors) { fprintf(stderr, "read outside device\n"); exit(3); }
+    if (log_data_reads && s >= region_data) {
+        assert(data_read_count < sizeof data_reads / sizeof data_reads[0]);
+        data_reads[data_read_count++] = n;
+    }
     return pread(image_fd, buf, (size_t)n * 512, (off_t)s * 512) == (ssize_t)n * 512;
 }
 
@@ -645,6 +652,62 @@ static int cmd_cursor(const char *img, uint64_t base, uint64_t sectors, uint32_t
     return bad != 0;
 }
 
+static void expect_read(struct fwr_volume *v, struct fwr_cursor *cursor, const char *path,
+                        size_t offset, size_t request, size_t expected, const uint32_t *sectors, size_t commands)
+{
+    uint8_t got[8194], want[8192];
+    assert(expected <= sizeof want);
+    memset(got, 0xa7, sizeof got);
+    log_data_reads = 1;
+    data_read_count = 0;
+    size_t bytes = 0;
+    assert(fwr_read_cursor(v, cursor, path, offset, got + 1, request, &bytes) == FWR_OK);
+    log_data_reads = 0;
+    assert(bytes == expected && got[0] == 0xa7 && got[expected + 1] == 0xa7);
+    stream_fill(want, 5, offset, expected);
+    assert(memcmp(got + 1, want, expected) == 0);
+    assert(data_read_count == commands);
+    assert(memcmp(data_reads, sectors, commands * sizeof *sectors) == 0);
+}
+
+static int cmd_coalesce(const char *img, uint64_t base, uint64_t sectors, uint32_t au)
+{
+    open_image(img, base);
+    struct fwr_config cfg = make_config(base, sectors, au, 256);
+    cfg.grow_bytes = 2 * FWR_SECTOR;
+    static struct fwr_volume v;
+    assert(fwr_mount(&v, &cfg) == FWR_OK && v.spc == 2);
+    const size_t extent = 4 * v.csize, size = 2 * extent - 9;
+    struct fwr_file f;
+    CHECK(fwr_open(&v, &f, "/contig.bin", FWR_O_CREATE, size, fbuf2, sizeof fbuf2));
+    CHECK(write_all(&f, 5, 0, size, 1000));
+    CHECK(fwr_close(&f));
+
+    struct fwr_cursor cur = {0};
+    size_t got;
+    CHECK(fwr_read_cursor(&v, &cur, "/contig.bin", 0, NULL, 0, &got));  /* resolve before counting data reads */
+    expect_read(&v, &cur, "/contig.bin", 0, size + 50, size, (uint32_t[]){15, 1}, 2);
+    expect_read(&v, &cur, "/contig.bin", 3, size - 3, size - 3, (uint32_t[]){2, 13, 1}, 3);
+    expect_read(&v, &cur, "/contig.bin", 3, 1000, 1000, (uint32_t[]){2}, 1);
+
+    CHECK(fwr_open(&v, &f, "/frag.bin", FWR_O_CREATE, extent, fbuf2, sizeof fbuf2));
+    CHECK(write_all(&f, 5, 0, extent, 1000));
+    CHECK(fwr_close(&f));
+    CHECK(fwr_open(&v, &f, "/block.bin", FWR_O_CREATE, v.csize, fbuf2, sizeof fbuf2));
+    CHECK(write_all(&f, 19, 0, v.csize, 1000));
+    CHECK(fwr_close(&f));
+    CHECK(fwr_open(&v, &f, "/frag.bin", FWR_O_APPEND, size, fbuf2, sizeof fbuf2));
+    CHECK(write_all(&f, 5, extent, size - extent, 1000));
+    CHECK(fwr_close(&f));
+
+    cur = (struct fwr_cursor){0};
+    CHECK(fwr_read_cursor(&v, &cur, "/frag.bin", 0, NULL, 0, &got));
+    expect_read(&v, &cur, "/frag.bin", 3, size, size - 3, (uint32_t[]){2, 6, 7, 1}, 4);
+    CHECK(fwr_unmount(&v));
+    puts("coalesced contiguous whole sectors and read partial edges across contiguous and fragmented files");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 8 && !strcmp(argv[1], "session"))
@@ -659,6 +722,8 @@ int main(int argc, char **argv)
         return cmd_accounting(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
     if (argc >= 7 && !strcmp(argv[1], "cursor"))
         return cmd_cursor(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0), strtoull(argv[6], 0, 0));
+    if (argc >= 6 && !strcmp(argv[1], "coalesce"))
+        return cmd_coalesce(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
     if (argc >= 6 && !strcmp(argv[1], "posix"))
         return cmd_posix(argv[2], strtoull(argv[3], 0, 0), strtoull(argv[4], 0, 0), (uint32_t)strtoul(argv[5], 0, 0));
     if (argc >= 6 && !strcmp(argv[1], "fragmented"))

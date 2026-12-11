@@ -91,6 +91,11 @@ static int uhs_platform_write(void *v, uintptr_t a, uint32_t value)
         if (value & (1u << 31)) {
             if (!s->module_at) s->module_at = s->power.now;
             if (setting != 29) { ++module_writes; last_module = value; }
+            u.divisor = setting == 0x01000000u ? 1u : 0u;
+            if (u.divisor == 1) {
+                assert(u.bank == 2 && u.sdr == 3 && u.base.reg[4/4] == 0);
+                ++u.switches200;
+            }
         }
     }
     *pmic_model_word(&s->power, a) = value; return 1;
@@ -373,6 +378,21 @@ static void runtime_recovery(uint8_t *buffer)
 int main(void)
 {
     static uint8_t buffer[4096];
+    if (SUNSTONE_A733_OS_SD_SDR104_200) {
+        begin(1, 1, 3); u.win200_start = 12; u.win200_width = 16;
+        assert(settle() == A733_MMC_READY);
+        assert(m.platform.core.card.card_hz == 200000000 && last_module == 0x81000000u);
+        assert(pf_writes == 1 && module_writes == 1 && u.switches200 == 1);
+        read_ok(buffer);
+        begin(1, 1, 3); u.win200_width = 0;
+        assert(settle() == A733_MMC_READY);
+        assert(m.platform.core.card.card_hz == 150000000 && last_module == 0x82000000u);
+        assert(m.platform.core.card.tuning_200_attempted && m.platform.core.card.tuning_200_width == 0);
+        assert(pf_writes == 1 && module_writes == 2 && u.switches200 == 1);
+        read_ok(buffer);
+        puts("PASS SDR104 200 MHz platform selection and same-voltage 150 MHz retune");
+        return 0;
+    }
     /* Adaptive PF mode and PERI0_300M: one selector write, then SDR104 at 150 MHz. */
     begin(1, 1, 3); assert(settle() == A733_MMC_READY);
     assert(pf_writes == 1 && m.platform.signal == 2 && *pmic_model_word(&m.power, 0x02000070) == 0);
