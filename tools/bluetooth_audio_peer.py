@@ -20,7 +20,7 @@ import dbus.service
 
 from bluetooth_classic_peer import ClassicPeer
 from bluetooth_central import METHOD_SECONDS
-from bluetooth_hid_peer import BLUEZ, DEVICE, OBJECT_MANAGER, PROPERTIES, FixtureError, publish_input
+from bluetooth_hid_peer import BLUEZ, DEVICE, PROPERTIES, FixtureError, publish_input
 from bluetooth_peer import GLib, signal_add
 
 MEDIA = 'org.bluez.Media1'
@@ -206,7 +206,6 @@ class AudioPeer(ClassicPeer):
         self.capabilities = CAPABILITIES
         self.frames = b''
         self.selector = None
-        self.devices = {}
         if args.sbc:
             fixture = args.sbc.read_bytes()
             self.capabilities, self.frames = fixture[:4], fixture[4:]
@@ -224,51 +223,33 @@ class AudioPeer(ClassicPeer):
             raise Refused()
 
     def claim(self, device, sender, pairing):
-        self.check_sender(sender)
         if self.selector is not None and str(device) != str(self.adapter) + self.selector:
             raise Refused()
-        if self.device not in (None, device) or device in self.prior_bonds:
+        if not pairing and not self.devices.get(device, {}).get('Bonded'):
             raise Refused()
-        properties = self.devices.get(device, {})
-        if (not properties.get('Connected') or properties.get('Trusted') or
-                'Bonded' not in properties or pairing == properties['Bonded']):
-            raise Refused()
-        if self.device is None:
-            self.device = self.created_bond = device
+        super().claim(device, sender, pairing)
         self.board_bonded = not pairing
         self.loop.quit()
 
-    def added(self, path, interfaces):
-        if DEVICE in interfaces:
-            self.changed(DEVICE, interfaces[DEVICE], [], path)
-
-    def changed(self, interface, changes, invalidated, path):
-        if path == self.transport and interface == TRANSPORT and 'State' in changes:
-            self.state = changes['State']
-            self.loop.quit()
-        if interface != DEVICE or not str(path).startswith(str(self.adapter) + '/'):
-            return
-        properties = self.devices.setdefault(path, {})
-        for name in ('Bonded', 'Connected', 'Trusted'):
-            if name in invalidated:
-                properties.pop(name, None)
-            if name in changes:
-                properties[name] = bool(changes[name])
+    def observe(self, interface, changes, invalidated, path):
+        super().observe(interface, changes, invalidated, path)
         if path == self.device:
-            self.board_bonded = properties.get('Bonded', False)
+            self.board_bonded = bool(self.devices[path].get('Bonded'))
             if 'Connected' in changes and not changes['Connected']:
                 self.board_closed = True
+            self.loop.quit()
+
+    def transport_changed(self, interface, changes, invalidated, path):
+        del interface, invalidated
+        if path == self.transport and 'State' in changes:
+            self.state = changes['State']
             self.loop.quit()
 
     def prepare(self):
         self.setup()
         self.media = self.interface(self.adapter, MEDIA)
-        self.bus.add_signal_receiver(self.changed, bus_name=BLUEZ, signal_name='PropertiesChanged',
-                                     dbus_interface=PROPERTIES, path_keyword='path')
-        self.bus.add_signal_receiver(self.added, bus_name=BLUEZ, signal_name='InterfacesAdded',
-                                     dbus_interface=OBJECT_MANAGER)
-        for path, interfaces in self.call(self.interface('/', OBJECT_MANAGER).GetManagedObjects).items():
-            self.added(path, interfaces)
+        self.bus.add_signal_receiver(self.transport_changed, bus_name=BLUEZ, signal_name='PropertiesChanged',
+                                     dbus_interface=PROPERTIES, arg0=TRANSPORT, path_keyword='path')
         if self.args.role != 'control':
             self.endpoint = Endpoint(self)
             profile_uuid = SOURCE if self.args.role == 'source' else SINK
