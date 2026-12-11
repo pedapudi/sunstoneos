@@ -86,7 +86,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-96 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+97 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -186,4 +186,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796976459415855391-07f3683c` | 2026-12-11 | 3-3 | `8d9a23d03a59` | returned | passed | run_total 66.358 s, signaling_delay 30 s, fresh_bonds 1, sbc_frames 4, sbc_bytes 332 B, application_media 41.9548 s, normal_return 1 |
 | `1796976562151652591-a0343b83` | 2026-12-11 | 3-1 | `fe9ae247131a` | failure-return | inconclusive | run_total 23.758 s, result_capacity 712 B, required_stream_result 776 B |
 | `1796976692889828909-92f8f932` | 2026-12-11 | 3-1 | `fe9ae247131a` | returned | passed | run_total 23.008 s, rx_phy 2, tx_phy 2, link_layer_octets 251 B, board_received 65536 B, peer_received 65536 B, board_payload_rate 76482.9 B/s, peer_payload_rate 83590.4 B/s, hci_event_cpu 0.104552 us, hci_acl_cpu 0.098305 us, owner_event_cpu 0.406151 us, owner_acl_cpu 0.973023 us, app_latency_mean 14.5767 us, app_latency_max 15.375 us, dropped 0, normal_return 1 |
+| `1796981362451654746-ee590f71` | 2026-12-11 | 3-1 | `c95b06521c79` | returned | passed | run_total 28.095 s, configured_baud 3.125e+06 baud, uart_source 5e+07 Hz, hci_ready_from_open 59589 us, notifications 100, payload_bytes 20000 B, payload_rate 157222 B/s, uart_interrupts 324, uart_rx 22923 B, uart_tx 872 B, normal_return 1 |
 <!-- evidence-table:end -->

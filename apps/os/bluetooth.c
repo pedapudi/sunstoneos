@@ -239,14 +239,12 @@ static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 static int granted(void){const struct os_session *s=os_session_admitted();
     return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
 /* Read during radio construction, before the firmware mode record is written. */
+#ifdef SUNSTONE_A733_BLUETOOTH_UART_BAUD
 uint32_t os_bluetooth_boot_baud(void)
 {
-#ifdef SUNSTONE_A733_BLUETOOTH_UART_BAUD
     return granted()?SUNSTONE_A733_BLUETOOTH_UART_BAUD:0;
-#else
-    return 0;
-#endif
 }
+#endif
 static int lock(uint64_t deadline)
 {return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
 static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}

@@ -1,6 +1,6 @@
 # Bluetooth H4 and its native owner use deferred UART interrupts
 
-The shared radio owner runs UART1 H4 at 1.5 Mbaud on the board. Bluetooth
+The shared radio owner runs UART1 H4 at 1.5 or 3.125 Mbaud on the board. Bluetooth
 fixture runs measure the path from H4 framing through application delivery.
 The standalone owner's headset path is host-tested. Its SDIO bootstrap uses
 precise observation deadlines while it has no SDIO event provider.
@@ -286,9 +286,11 @@ mux only after checking that the seven main UARTs are gated and in reset
 and UART1's interrupt is masked. After draining, resetting and gating
 UART1, it restores the inherited mux and releases the leases. The image
 passes the same rate to the D80 startup mode record. The vendor loader
-copies a numeric `UART_BAUD` field into that record. A rate's survival of
-HCI identification and traffic still requires board evidence.
-[Vendor configuration parser][aic-baud-override]
+copies a numeric `UART_BAUD` field into that record. The AIC8800D80 completed
+HCI identification, a GATT exchange and 100 ordered notifications at
+3.125 Mbaud in board entry `1796981362451654746-ee590f71`, then returned
+normally after restoring APB_UART. [Vendor configuration parser][aic-baud-override]
+[Radio evidence](../evidence/radio.jsonl)
 
 At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
 second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172
