@@ -1181,13 +1181,28 @@ static void test_backlog(void)
     fresh();
     struct stcp_open o = open_spec(4096, 4096);
     o.remote_addr = 0, o.remote_port = 0;
-    stcp_listen(S, &o, 1);
+    const unsigned burst = 11;
+    struct stcp_listener *l = stcp_listen(S, &o, burst);
     P = (struct peer){.addr = REMOTE, .port = 1000, .nxt = 1};
-    psend((struct spec){.flags = SYN, .mss = 1460, .ws = -1});
-    P.port = 1001;
-    psend((struct spec){.flags = SYN, .mss = 1460, .ws = -1});
+    const struct spec syn = {.flags = SYN, .mss = 1460, .ws = -1};
+    psend(syn);
     drain();
-    CHECK(nout == 1, "a full backlog ignores the SYN: %u", nout);
+    CHECK(nout == 1, "first SYN-ACK");
+    P.nxt++;
+    P.ack = out[0].seq + 1u;
+    psend((struct spec){.flags = ACK, .mss = -1, .ws = -1});
+    CHECK(stcp_accept_handoff(l) != NULL, "the socket layer takes the first completed handshake");
+    for (unsigned i = 1; i <= burst; ++i) {
+        P.port = (uint16_t)(1000u + i);
+        P.ack = 0;
+        psend(syn);
+    }
+    drain();
+    CHECK(nout == burst - 1u, "the handed-off socket still occupies one slot: %u", nout);
+    stcp_accept_done(l);
+    psend(syn);
+    drain();
+    CHECK(nout == 1, "taking the socket reopens its slot: %u", nout);
     printf("PASS listen backlog\n");
 }
 

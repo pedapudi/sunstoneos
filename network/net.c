@@ -655,9 +655,10 @@ static void accept_queued(struct net *n)
     n->accept_waiting = false;
     for (struct net_sock *l = n->listeners; l; l = l->udp_next) {
         struct stcp_conn *c;
-        while ((c = stcp_accept(l->l))) {
+        while ((c = stcp_accept_handoff(l->l))) {
             struct net_sock *s = stcp_context(c);
             if (!s && !(s = sock_new(n, SK_TCP))) {
+                stcp_accept_done(l->l);
                 stcp_abort(c);
                 stcp_release(c);
                 continue;
@@ -673,6 +674,7 @@ static void accept_queued(struct net *n)
             size_t txs, rxs;
             stcp_rings(c, &tx, &txs, &rx, &rxs);
             if (!sock_map(s, tx, (uint32_t)txs, rx, (uint32_t)rxs)) {
+                stcp_accept_done(l->l);
                 stcp_abort(c);
                 stcp_release(c);
                 continue;
@@ -827,6 +829,7 @@ struct net_sock *net_tcp_accept(struct net_sock *l)
     l->acc_head = s->acc_next;
     if (!l->acc_head)
         l->acc_tail = NULL;
+    stcp_accept_done(l->l);
     s->app = l->app;
     return s;
 }
@@ -884,10 +887,10 @@ void net_sock_close(struct net_sock *s)
                 *p = s->udp_next;
                 break;
             }
-        stcp_listener_close(s->l);
         /* The accept queue contains connected TCP sockets. */
         for (struct net_sock *a; (a = net_tcp_accept(s));)
             close_tcp_socket(a);
+        stcp_listener_close(s->l);
         bury(s);
         return;
     case SK_UDP:

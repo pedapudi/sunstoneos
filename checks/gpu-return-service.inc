@@ -20,12 +20,12 @@ static void failure_return_client(unsigned c)
         configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK);
         if(c==70){
             TickType_t start=xTaskGetTickCount();
-            while(compute->phase!=PVR_COMPUTE_QUEUE_READY || !uxQueueMessagesWaiting(compute->completions)){
+            while(compute->phase!=PVR_COMPUTE_QUEUE_READY || !uxQueueMessagesWaiting(compute->clients[0].completions)){
                 configASSERT(xTaskGetTickCount()-start<1000);vTaskDelay(1);
             }
         }
     }
-    if(c==71)atomic_store(&compute->slot_state,PVR_COMPUTE_QUEUE_RESERVED);
+    if(c==71)atomic_store(&compute->clients[0].slot_state,PVR_COMPUTE_QUEUE_RESERVED);
     if(c==74)atomic_store(&compute->lost,1);
     if(c==75)atomic_store(&compute->fast.locked,1);
     uint64_t end=now_us()+((c==71||c==75)?10000:3000000);
@@ -46,7 +46,7 @@ static void failure_return_client(unsigned c)
     }else if(c==71||c==74){
         configASSERT(atomic_load(&service.quiesce.state)==3 && !park_calls &&
             service.phase==PVR_GPU_SERVICE_FAILED && atomic_load(&compute->lost));
-        if(c==71)configASSERT(atomic_load(&compute->slot_state)==PVR_COMPUTE_QUEUE_RESERVED);
+        if(c==71)configASSERT(atomic_load(&compute->clients[0].slot_state)==PVR_COMPUTE_QUEUE_RESERVED);
     }else if(c==72){
         configASSERT(atomic_load(&service.quiesce.state)==2 && service.phase==PVR_GPU_SERVICE_COLD && !enabled && !park_calls);
     }else{
@@ -84,7 +84,7 @@ static void return_client(void)
             configASSERT(reply.result!=PVR_GPU_SERVICE_OK && park_calls==2);
         }
         configASSERT(!service.clients[0].pending && !uxQueueMessagesWaiting(service.requests) &&
-                     !uxQueueMessagesWaiting(compute->completions));
+                     !uxQueueMessagesWaiting(compute->clients[0].completions));
     }
     vTaskSuspend(service.worker);
     platform_puts("PASS GPU queue case ");platform_hex(gpu_queue_case);

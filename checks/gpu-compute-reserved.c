@@ -24,6 +24,7 @@ static void kept(struct device_memory_pool *p, struct device_memory_lease l,
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init(); configASSERT(gpu_compute_reserved_case <= 1);
     struct device_memory_pool *wb = a733_memory_reservations_init();
     struct device_memory_pool *nc = a733_memory_uncached_init(); configASSERT(wb && nc);
@@ -70,7 +71,7 @@ void kernel_main(void)
                          m->address == compute.config.firmware_address[i] && m->cache_policy == PVR_MIPS_UNCACHED);
         }
         configASSERT(compute.job.admit(compute.job.admission_context, &compute.job) == 1);
-        configASSERT(!pvr_gpu_service_init(&service, &firmware.config, 2, 1));
+        configASSERT(!pvr_gpu_service_init(&service, &firmware.config, 2, 1, &service_table, sizeof(service_table)));
         configASSERT(!service.initialized && !firmware.config.compute_mode);
 #ifdef PVR_COMPUTE_RESERVED_PACKAGE
         configASSERT(!memcmp(compute.job.buffers[PVR_JOB_USC].cpu,pvr_compute_package_code(&fixture_package),fixture_package.code_bytes));
@@ -100,7 +101,7 @@ void kernel_main(void)
         compute.table_lease = token;
         configASSERT(compute.job.admit(compute.job.admission_context, &compute.job));
         /* Exercise the real native reservation callback after completion. */
-        service.phase=PVR_GPU_SERVICE_READY;service.epoch=17;
+        service.phase=PVR_GPU_SERVICE_READY;service.epoch=17;service.client_count=1;
         service.queue.phase=PVR_CCB_ACTIVE;service.queue.epoch=17;
         compute.compute.phase=PVR_COMPUTE_SERVICE_COMPLETE;compute.compute.epoch=17;
         compute.compute.client.phase=PVR_CCCB_IDLE;compute.compute.client.epoch=17;
@@ -110,7 +111,7 @@ void kernel_main(void)
         compute.compute.job.transport=&compute.compute.client;compute.compute.job.config=&compute.job;
         *(volatile uint32_t *)compute.config.firmware[5].storage.cpu=1;
         configASSERT(compute.job.admit(compute.job.admission_context,&compute.job));
-        service.owner=PVR_GPU_SERVICE_CLIENTS;
+        service.owner=PVR_GPU_SERVICE_NO_CLIENT;
         configASSERT(!compute.job.admit(compute.job.admission_context,&compute.job));
         service.owner=0;
         ++compute.compute.job.epoch;

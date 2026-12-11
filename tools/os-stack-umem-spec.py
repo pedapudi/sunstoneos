@@ -14,7 +14,8 @@ LARGE = 'apps/os/large.c'
 LEDGER = 'kernel/umem/umem.c'
 POLICY = 'kernel/umem/umem_policy.c'
 ACCESS = 'kernel/appmem/app_region.c'
-SPACES = (LARGE, 'platform/a733/gpu_space.c', 'drivers/gpu/pvr_fw_heap.c')
+FIRMWARE_HEAP = 'drivers/gpu/pvr_fw_heap.c'
+SPACES = (LARGE, 'platform/a733/gpu_space.c', FIRMWARE_HEAP)
 REGISTER = {
     'umem_init': {LARGE: r'\bumem_init\(&ledger,\s*&umem_boot_hooks,'},
     'umem_policy_init': {LARGE: r'\bumem_policy_init\(&policy_map,\s*&umem_cpu_el1,'},
@@ -72,6 +73,7 @@ def callback_tables(image, sources):
     if 'umem_init' in registered:
         image.immutable_table('umem_boot_hooks@large.c')
         tables[LEDGER] = [('->hooks\\.', ['umem_boot_hooks@large.c'])]
+        tables[FIRMWARE_HEAP] = tables[LEDGER]
     if 'umem_policy_init' in registered:
         image.immutable_table('umem_cpu_el1')
         tables[POLICY] = [('->cpu\\.', ['umem_cpu_el1'])]
@@ -96,7 +98,7 @@ def complete_umem_spec(image, spec, depths, *, root=ROOT):
                 continue
             caller, offset, filename, number = call.groups()
             file, line = source_at(filename, int(number), sources)
-            if file not in {LEDGER, POLICY, LARGE, ACCESS}:
+            if file not in {LEDGER, POLICY, LARGE, ACCESS, FIRMWARE_HEAP}:
                 continue
             if tables is None:
                 tables, registered = callback_tables(image, sources)

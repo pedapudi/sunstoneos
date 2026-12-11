@@ -205,8 +205,10 @@ unsigned exercise(uint64_t package_bytes)
     service.queue.phase = PVR_CCB_ACTIVE;
     service.queue.ops.kick = kick_model;
     service.queue.ops.barrier = release_barrier;
-    enum { TARGETS = GPU_QUEUE_LEASES + 1 };
+    enum { TARGETS = GPU_QUEUE_INLINE_LEASES + 1 };
     queue.lease_count = 2;
+    static struct gpu_queue_lease_info render_leases[2];
+    queue.lease = render_leases;
     queue.lease[0] = (struct gpu_queue_lease_info){.address = 0x61000000, .bytes = package_bytes, .access = SS_ACCESS_READ};
     queue.lease[1] = (struct gpu_queue_lease_info){.address = 0x62000000, .bytes = TARGETS * work_bytes,
                                                   .access = SS_ACCESS_READ | SS_ACCESS_GPU_WRITE};

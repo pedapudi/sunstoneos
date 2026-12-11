@@ -16,8 +16,9 @@ operations through [bounded callbacks](../include/pvr_free_list.h).
 Each configured list has a firmware ID, an application owner, a platform resource
 token, a GPU table address, and a firmware record address. The configuration also
 specifies initial, maximum, and growth page counts plus a reserve percentage.
-The platform supplies private metadata for every possible backing page before
-initialization. IDs, tokens, mappings, and metadata remain pinned for one firmware
+The platform supplies one state record and one pending-request slot for each
+declared list. It reserves an ownership record for every backing page permitted
+by the declaration. IDs, tokens, mappings, and metadata remain pinned for one firmware
 epoch, which identifies a single device initialization.
 
 Page counts are multiples of four. Table addresses align to sixteen bytes;
@@ -26,8 +27,7 @@ record ranges must be disjoint. The caller supplies the minimum page count
 from verified device features. The pinned driver selects 25, 40, or 50 pages;
 alignment may increase the smallest valid configured count.
 
-Initialization validates configuration and metadata without callbacks or writes to
-supplied metadata. Polling then clears the table, acquires pages, clears each
+Initialization checks all lists before it copies their configurations into the state records. Polling then clears the table, acquires pages, clears each
 4 KiB page, publishes that page, inserts physical page numbers, and publishes the
 64-byte firmware record. The GPU cannot use a list until initial polling completes.
 
@@ -63,12 +63,14 @@ Their license notice remains in [LICENSE.pvr](../drivers/gpu/LICENSE.pvr).
 Use `pvr_free_lists_event` for the event dispatcher's grow and reconstruction
 handlers. Admission validates every resolved resource against the manager's
 immutable configuration. It copies the decoded request, resolved list indexes,
-and deadline into an eight-entry queue. The callback performs no allocation,
+and deadline into a reserved request slot. The callback performs no allocation,
 shared-memory operation, render-target recovery, or firmware submission.
 
 Returning success means the manager owns the pending action. Completion requires
-subsequent polling. A full action queue or mismatched resource returns failure;
-the control worker must retain the event and fail its service. The manager stops
+subsequent polling. While every slot is occupied, the control worker leaves new
+commands in the firmware ring. It continues to collect host command returns so
+that the manager can finish a response and release a slot. A resource mismatch
+fails the service. The manager stops
 when the command queue enters failure or retirement.
 
 One privileged worker serializes the manager, event dispatcher, control worker,
@@ -81,9 +83,14 @@ deadlines measured from the manager's last observed clock value at admission.
 Each poll performs one bounded operation: a page allocation, a 4 KiB clear,
 a page publication, a table chunk of at most 64 entries, a record operation,
 a render-target recovery callback, or a response step. Table and record writes
-include publication before the next step. Allocation validation compares against
-at most eight lists of 16,384 admitted pages each. Callback implementations must
-also bound their work; this component makes no latency or throughput claim.
+include publication before the next step.
+
+The native allocator reserves contiguous CPU, physical-page and lease-number
+ranges for each list. OPEN checks these ranges for overlap. For each new grant,
+the manager verifies its CPU address, physical page number and lease ID against
+the requested index.
+For an allocator that issues individual grants, the manager checks the new
+grant against all acquired pages.
 
 ## Growth distinguishes resource refusal from uncertain failure
 

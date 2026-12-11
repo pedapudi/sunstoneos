@@ -33,7 +33,8 @@ int os_large_release(uint64_t base, unsigned held);
 int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base);
 /* os_memory_held_acquire and os_memory_held_release, the memory service's form of both, are in owner-memory.h. */
 #include "owner-memory.h"
-int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access);
+int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
+int os_large_gpu_lease_drop(const void *context, uint64_t address);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));
@@ -51,6 +52,8 @@ int os_application_pins(struct a733_pin_handoff *);
 int os_application_start(void);
 int os_application_prepare(void);
 struct pvr_compute_queue;
+void os_application_gpu_peer_memory(void);
+unsigned os_application_gpu_peer_count(void);
 int os_application_gpu_share_bind(struct pvr_compute_queue *);
 int os_application_deadline(void);
 /* 1 when a task was placed on a Cortex-A76 core before the scheduler started (ss_main_task and the init hook's creations). */

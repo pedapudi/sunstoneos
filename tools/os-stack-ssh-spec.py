@@ -25,8 +25,11 @@ def member(table, field, array=False):
 def command_callbacks(image, field):
     # apps/os/ssh.c copies only the adapter for each application command,
     # then the profile's own commands. The engine falls back to its built-ins.
-    targets = [member('ssh_builtin_commands', field, array=True),
-               'app_step@ssh.c' if field == 'step' else 'app_stop@ssh.c']
+    tables = ['general@ssh_commands.c']
+    if 'ssh_files_init' in image.names:
+        tables.append('file_commands@ssh_commands.c')
+    targets = [member(table, field, array=True) for table in tables]
+    targets.append('app_step@ssh.c' if field == 'step' else 'app_stop@ssh.c')
     if image.names.get('commands@ssh.c'):
         targets.append(member('commands@ssh.c', field, array=True))
     elif field == 'step' and image.names.get('stats_cmd@ssh.c'):
@@ -42,11 +45,21 @@ REGISTRATIONS = {
     'net_create': {'drivers/net/aic8800_netdev.c': r'\bnet_create\(&env,\s*&n->dev,'},
 }
 
+FILE_REGISTRATIONS = {
+    'ssh_files_init': {'apps/os/ssh.c': r'\bssh_files_init\(&ssh\.files,ssh\.fs,&os_ssh_environment\)'},
+    'fwr_mount': {'apps/os/ssh.c': r'\bfwr_mount\(ssh\.volume,&c\)'},
+    'fwr_probe': {'apps/os/ssh.c': r'\bfwr_probe\(&device,'},
+}
 
 CALLBACK_SOURCES = {
-    'network/ssh/ssh_transport.c': ('os_ssh_environment@ssh.c', r'(?:env->|->env\.)(\w+)\s*\('),
+    'network/ssh/ssh_transport.c': ('os_ssh_environment@ssh.c', r'(?:env->|\benv\.)(\w+)\s*\('),
     'network/ssh/ssh_auth.c': ('os_ssh_environment@ssh.c', r'(?:env->|->env\.)(\w+)\s*\('),
     'network/ssh/ssh_channel.c': ('os_ssh_environment@ssh.c', r'->env\.(\w+)\s*\('),
+    'network/ssh/ssh_files.c': ('os_ssh_environment@ssh.c', r'env->(alloc|release)\s*\('),
+    'network/ssh/ssh_identity.c': ('os_ssh_environment@ssh.c', r'env->(alloc|release)\s*\('),
+    'network/ssh/ssh_sftp.c': ('os_ssh_environment@ssh.c', r'(?:env->|->env\.)(alloc|release)\s*\('),
+    'network/ssh/ssh_commands.c': (None, r'(?:fs|files\(cmd\))->(\w+)\s*\('),
+    'drivers/storage/fat32_rw.c': (None, r'(?:d->|\bdevice\.|\bcfg\.)(\w+)\s*\('),
     'network/sockring.c': (None, r'->(kernel_call)\s*\('),
     'network/net.c': (None, r'->env\.(wake_task)\s*\('),
 }
@@ -59,6 +72,15 @@ def source_targets(image, source, line, dynamic):
         operations = set(re.findall(r'(?:->|\.)def->(step|stop)\s*\(', line))
         if len(operations) == 1:
             return command_callbacks(image, next(iter(operations)))
+    if source in ('network/ssh/ssh_sftp.c', 'network/ssh/ssh_commands.c'):
+        operations = set(re.findall(r'(?:\bfs|\bfiles\(cmd\))->(\w+)\s*\(', line))
+        if source == 'network/ssh/ssh_commands.c' and 'op(files(cmd)->ctx,' in line:
+            operations.update(dynamic['each_path'])
+        if operations:
+            return sorted(dynamic['files'][operation] for operation in operations if operation in dynamic['files'])
+    if source == 'drivers/storage/fat32_rw.c' and fields:
+        return sorted({dynamic['storage'][field] for field in fields
+                       if field in dynamic['storage'] and dynamic['storage'][field] is not None})
     if len(fields) != 1:
         return None
     if not table:
@@ -68,11 +90,9 @@ def source_targets(image, source, line, dynamic):
 
 def add_providers(image, spec, source_root=ROOT):
     image.immutable_table('os_ssh_environment@ssh.c')
-    if any(not symbol.file for name in ('ssh_sftp_start', 'ssh_sftp_poll', 'ssh_sftp_free')
-           for symbol in image.names.get(name, ())):
-        raise ValueError('This native SSH constructor has no file provider, but the image links the file engine')
-    constructors = {image.target(name): name for name in REGISTRATIONS}
-    source_paths = set(CALLBACK_SOURCES) | {path for callers in REGISTRATIONS.values() for path in callers}
+    registrations = {**REGISTRATIONS, **FILE_REGISTRATIONS} if 'ssh_files_init' in image.names else REGISTRATIONS
+    constructors = {image.target(name): name for name in registrations}
+    source_paths = set(CALLBACK_SOURCES) | {path for callers in registrations.values() for path in callers}
     files = {path: (source_root / path).read_text().splitlines() for path in sorted(source_paths)}
     statements = {}
     indirect = []
@@ -99,7 +119,7 @@ def add_providers(image, spec, source_root=ROOT):
             statement = statements[location]
             if constructor:
                 source, line = statement or ('', '')
-                pattern = REGISTRATIONS[constructor].get(source)
+                pattern = registrations[constructor].get(source)
                 match = re.search(pattern, line) if pattern else None
                 if not match:
                     raise ValueError(f'Unknown {constructor} registration at {image.site(function.address, insn.address)}')
@@ -108,8 +128,11 @@ def add_providers(image, spec, source_root=ROOT):
                     sockets.add(image.label(image.target(match[1] + '@' + Path(source).name)))
             elif statement and statement[0] in CALLBACK_SOURCES:
                 indirect.append((function, insn.address, statement))
-    if observed != REGISTRATIONS.keys():
-        raise ValueError(f'Missing linked registrations for {sorted(REGISTRATIONS.keys() - observed)}')
+            elif (not statement and insn.mnemonic == 'blr' and
+                  (function.file == 'ssh_sftp.c' or function.name.startswith('ssh_sftp_'))):
+                indirect.append((function, insn.address, (None, None)))
+    if observed != registrations.keys():
+        raise ValueError(f'Missing linked registrations for {sorted(registrations.keys() - observed)}')
 
     netdev = 'drivers/net/aic8800_netdev.c'
     wakes = set(re.findall(r'\.wake_task\s*=\s*(\w+)\b', '\n'.join(files[netdev])))
@@ -117,10 +140,39 @@ def add_providers(image, spec, source_root=ROOT):
         raise ValueError('The native network constructor has no named wake registration')
     dynamic = {'network/sockring.c': sorted(sockets),
                'network/net.c': [image.label(image.target(wake + '@' + Path(netdev).name)) for wake in sorted(wakes)]}
+    dynamic['files'] = {}
+    dynamic['storage'] = {}
+    dynamic['each_path'] = set(re.findall(r'\beach_path\(cmd,\s*files\(cmd\)->(\w+)\)',
+                                         '\n'.join(files['network/ssh/ssh_commands.c'])))
+    if 'ssh_files_init' in image.names:
+        source = source_root / 'network/ssh/ssh_files.c'
+        protocol = (source.with_name('ssh.h')).read_text()
+        structure, = re.findall(r'struct ssh_fs\s*\{([^}]+)\}', protocol)
+        fields = re.findall(r'\(\*(\w+)\)\(', structure)
+        initializer, = re.findall(r'\.fs\s*=\s*\{([^}]+),\s*f\s*\}', source.read_text())
+        providers = [name.strip() for name in initializer.split(',')]
+        dynamic['files'] = {
+            field: image.label(image.target(f'{name}@ssh_files.c'))
+            for field, name in zip(fields, providers, strict=True)
+        }
+        declaration = (source_root / 'apps/os/sd_owner.c').read_text()
+        initializer, = re.findall(r'\*d\s*=\s*\(struct fwr_device\)\{([^}]+)\}', declaration)
+        for field, name in re.findall(r'\.(\w+)\s*=\s*(writer_\w+|NULL)\b', initializer):
+            dynamic['storage'][field] = None if name == 'NULL' else image.label(image.target(f'{name}@sd_owner.c'))
+        # The sole linked mount uses the device from ss_storage_device.
+        # Its fwr_config leaves the optional clock callback unset.
+        dynamic['storage']['now'] = None
     maps = spec.setdefault('indirect', {})
     for function, address, statement in indirect:
-        targets = source_targets(image, *statement, dynamic)
-        if targets:
+        if statement == (None, None):
+            # Clang combines distinct C operations at a single instruction
+            # without a source location. Both providers are private to SSH.
+            targets = [*sorted(dynamic['files'].values()),
+                       member('os_ssh_environment@ssh.c', 'alloc'),
+                       member('os_ssh_environment@ssh.c', 'release')]
+        else:
+            targets = source_targets(image, *statement, dynamic)
+        if targets is not None:
             site = hex(address - function.address)
             old = maps.setdefault(function.label(), {}).setdefault(site, targets)
             if old != targets:

@@ -146,6 +146,7 @@ static void client(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<8);
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
     configASSERT(a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
@@ -159,7 +160,7 @@ void kernel_main(void)
     c->control=(struct pvr_gpu_control_ops){now,cleanup_irq,irq_write,compat,NULL};
     c->stop=(struct pvr_gpu_stop_ops){now,cleanup_read,write_reg,sync_write,sync_read,cleanup_isolate,NULL};
     c->enable=cleanup_enable;c->compute_mode=mode;
-    configASSERT(pvr_gpu_service_init(&service,c,3,1));
+    configASSERT(pvr_gpu_service_init(&service,c,3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t t=xTaskCreateStaticAffinitySet(client,"cleanup-check",4096,NULL,2,client_stack,&client_state,2);
     configASSERT(t && pvr_gpu_service_bind(&service,0,t));vTaskStartScheduler();platform_panic("scheduler",0);
 }

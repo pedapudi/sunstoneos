@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import struct
 
 from elftools.elf.elffile import ELFFile
 
@@ -87,6 +88,31 @@ def application_callbacks(image, root):
     return {name: sorted(set(targets)) for name, targets in out.items()}
 
 
+def gpu_peer_callbacks(image):
+    """Read the immutable declaration selected by peer_declarations."""
+    if image.names.get('ss_gpu_share'):
+        if image.names.get('ss_gpu_shares'):
+            return []  # Admission refuses two declaration forms.
+        return [{'table': 'ss_gpu_share', 'field': 'main'}]
+    if not image.names.get('ss_gpu_shares'):
+        return []
+    declaration = image.immutable_table('ss_gpu_shares')
+    # ss_gpu_share_set stores one AArch64 pointer and an unsigned count.
+    address, count = struct.unpack('<QI4x', image.read(declaration, 0, 16))
+    if not address or not count:
+        return []
+    records = {symbol for symbols in image.names.values() for symbol in symbols
+               if symbol.address == address and symbol.kind == 'STT_OBJECT' and
+               symbol.section in image.read_only}
+    if len(records) != 1:
+        return None
+    table, = records
+    offsets = image.field_offsets(table, 'main', True)
+    if count > len(offsets):
+        raise ValueError('GPU peer declaration exceeds its linked array')
+    return [{'table': table.label(), 'offset': offset} for offset in offsets[:count]]
+
+
 def newlib_stdio(image, root, source_cache):
     """Collect linked FILE operations installed by the pinned newlib constructors."""
     lock = json.loads((root / 'sources.lock.json').read_text())['newlib']
@@ -131,6 +157,8 @@ def targets(image, caller, path, line, callbacks, application):
     elif path == SCHEDULER + 'deadline.c' and 'callback(ctx,' in line:
         return required(image, callbacks['expired'])
     elif path == APPLICATION:
+        if 'peer->declaration->main(' in line:
+            return gpu_peer_callbacks(image)
         function = caller.split('@', 1)[0]
         if function in application:
             return application[function] or None

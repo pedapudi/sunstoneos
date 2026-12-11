@@ -156,7 +156,7 @@ def registrations(image, root, files):
     table('drivers/gpu/pvr_compute_job.c', job, owner=COMPUTE)
     memory = provider_table(root, read(GRAPHICS), r'struct pvr_free_list_ops operations\s*=\s*\{([^}]+)\}',
                             'pvr_free_list_ops')
-    GPU['one_match'](r'g->config.free_lists\s*=\s*\(struct pvr_gpu_service_free_list_config\)\{[^}]+\boperations\s*\}',
+    GPU['one_match'](r'g->config.free_lists\s*=\s*\(struct pvr_gpu_service_free_list_config\)\{[^}]+\boperations\s*,',
                      read(GRAPHICS))
     # The graphics-memory constructors install the underlying list handlers.
     # The native compute and render queues use their own object leases. When
@@ -194,8 +194,9 @@ def registrations(image, root, files):
             raise ValueError(f'Multiple external GPU callbacks for {field}')
         register(BACKEND, f'->external.{field}(', [(OS, name) for name in selected if name != 'NULL'])
 
-    lease = GPU['one_match'](r'a733_gpu_queue_prepare\([^;]+,\s*(\w+)\s*\)', read(OS))
+    lease, drop = GPU['one_match'](r'a733_gpu_queue_prepare\([^;]+,\s*(\w+)\s*,\s*(\w+)\s*\)', read(OS))
     register(QUEUE, '->lease_of(', [(OS, lease)])
+    register(QUEUE, '->lease_drop(', [(OS, drop)])
     programs = [(file, GPU['one_match'](r'\.admit\s*=\s*(\w+)\s*\}', read(file)))
                 for file in (QUEUE, COMPUTE_RESERVED)]
     register('drivers/gpu/pvr_compute_programs.c', '->admit(', programs)
@@ -207,6 +208,8 @@ def registrations(image, root, files):
     if not event_handlers:
         raise ValueError('The native GPU service has no event handlers')
     register('drivers/gpu/pvr_gpu_events.c', 'handler(s->context,', [(SERVICE, name) for name in sorted(event_handlers)])
+    lookup = GPU['one_match'](r'->free_list_events\.lookup_free_list\s*=\s*(\w+)\s*;', service)
+    register('drivers/gpu/pvr_gpu_events.c', '->lookup_free_list(', [('drivers/gpu/pvr_free_list.c', lookup)])
 
     # The OS uses the native platform, clock manager, PMIC bus and power-domain
     # adapters. The GPU platform supplies a separate delegated power record.

@@ -7,16 +7,18 @@
 
 #include <string.h>
 
-/* RFC 4253 6.1: every implementation accepts packets of 35,000 bytes; the payload is at most 32,768 bytes. */
-#define SSH_PACKET_MAX 35000u
-#define SSH_PAYLOAD_MAX 32768u
+/* RFC 4253 6.1 gives the minimum supported payload size. */
+#define SSH_MIN_PAYLOAD_BYTES 32768u
 #define SSH_TAG 16u
-/* A payload being built or a signed message being checked: any payload a packet can hold. */
-#define SSH_SCRATCH (SSH_PACKET_MAX + 64u)
+/* RFC 4253 6 gives the maximum incoming padding. The length, padding count and authentication tag also take space. */
+#define SSH_MAX_WIRE_OVERHEAD (4u + 1u + 255u + SSH_TAG)
 /* Room an encrypted packet with payload p needs in the output queue: length, padding byte, up to 15 bytes of
  * padding with the 4 always required, and the tag. */
 #define SSH_WIRE(p) ((size_t)(p) + 4u + 1u + 19u + SSH_TAG)
 #define SSH_VERSION "SSH-2.0-SunstoneOS_1"
+/* The read and write size OpenSSH uses, plus the SFTP request or reply header and path. */
+#define SFTP_DATA_MAX 32768u
+#define SFTP_MESSAGE_MAX (SFTP_DATA_MAX + 1024u)
 
 enum {
     SSH_MSG_DISCONNECT = 1, SSH_MSG_IGNORE = 2, SSH_MSG_UNIMPLEMENTED = 3, SSH_MSG_DEBUG = 4,
@@ -143,7 +145,8 @@ struct ssh_conn {
     /* Output: encrypted bytes from out_head to out_len. */
     uint8_t *out;
     size_t out_cap, out_head, out_len;
-    uint8_t *payload;           /* A payload being built, SSH_SCRATCH bytes. */
+    uint8_t *payload;           /* A payload being built or a signed request being checked. */
+    size_t payload_cap;
     struct ssh_held *held;      /* Replies made during a key exchange, sent after the server's NEWKEYS. */
     struct ssh_dir rx, tx;
     /* Key exchange. */
@@ -167,6 +170,8 @@ bool ssh_send(struct ssh_conn *c, const uint8_t *payload, size_t len);
 bool ssh_can_send_data(const struct ssh_conn *c);         /* False during a key exchange (RFC 4253 7.1). */
 void ssh_disconnect(struct ssh_conn *c, unsigned reason, const char *why);
 void ssh_log(struct ssh_conn *c, const char *line);
+long ssh_base64_decode(const uint8_t *in, size_t n, uint8_t *out, size_t cap);
+const uint8_t *ssh_ed25519_key(const uint8_t *blob, size_t len);
 
 /* The connection layer. */
 bool ssh_channel_message(struct ssh_conn *c, uint8_t type, struct ssh_rd *r);  /* False: retry later. */
@@ -174,13 +179,17 @@ void ssh_channels_poll(struct ssh_conn *c, uint64_t *deadline);
 void ssh_channels_free(struct ssh_conn *c);
 bool ssh_global_request(struct ssh_conn *c, struct ssh_rd *r);
 const struct ssh_command *ssh_find_command(const struct ssh_server *s, const char *name);
-extern const struct ssh_command ssh_builtin_commands[];
-extern const size_t ssh_builtin_count;
+/* The i-th built-in command of this server, or NULL past the last: the general ones, then the file commands when the
+ * server serves files. */
+const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i);
 
 /* Channel input and output for the SFTP server: bytes taken from the input ring, and bytes sent as channel data. */
 size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n);
 size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);
 #ifndef SSH_NO_FILE_PROVIDER
+/* Paths are relative to "/", the served root: writes the absolute path with "." and ".." resolved, ".." stopping at the
+ * root, and no repeated or trailing "/". False for a NUL in the path or a result longer than cap - 1 bytes. */
+bool ssh_path_normalize(const uint8_t *in, size_t n, char *out, size_t cap);
 bool ssh_sftp_start(struct ssh_chan *ch);
 bool ssh_sftp_poll(struct ssh_chan *ch);
 void ssh_sftp_free(struct ssh_chan *ch);

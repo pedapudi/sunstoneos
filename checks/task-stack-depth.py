@@ -227,6 +227,40 @@ wide_switch clobbered_base, 0, 0, 1
 narrow_switch copied_index, 1
 narrow_switch narrow_index, 0
 
+.macro taken_switch name, bypass
+.global \\name
+.type \\name,%function
+\\name:
+    stp x19, x30, [sp, #-16]!
+.if \\bypass
+    cbz w1, .Ltaken_dispatch\\@
+.endif
+    mov w4, w0
+    cmp w0, #1
+    b.ls .Ltaken_dispatch\\@
+    b .Ltaken_done\\@
+.Ltaken_dispatch\\@:
+    adr x8, .Ltaken_table\\@
+    adr x9, .Ltaken_done\\@
+    ldrh w10, [x8, w4, uxtw #1]
+    add x9, x9, w10, sxth #2
+    br x9
+.Ltaken_case\\@:
+    bl assembly_frame
+.Ltaken_done\\@:
+    ldp x19, x30, [sp], #16
+    ret
+.size \\name, .-\\name
+.pushsection .rodata.fixture,"a"
+    .p2align 1
+.Ltaken_table\\@:
+    .hword (.Ltaken_case\\@ - .Ltaken_done\\@) / 4, 0
+.popsection
+.endm
+
+taken_switch checked_taken_switch, 0
+taken_switch bypassed_taken_switch, 1
+
 .text
 .global exception_entry
 .type exception_entry,%function
@@ -343,6 +377,8 @@ def check(args):
     run('clobbered-base', 'clobbered_base', error='unresolved br x9')
     assert run('copied-index', 'copied_index')['bytes'] == 64
     run('narrow-index', 'narrow_index', error='unresolved br x9')
+    assert run('checked-taken-switch', 'checked_taken_switch')['bytes'] == 64
+    run('bypassed-taken-switch', 'bypassed_taken_switch', error='unresolved br x9')
     exception = run('exception', 'exception_entry', exception_frames=['exception_entry'])
     assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')

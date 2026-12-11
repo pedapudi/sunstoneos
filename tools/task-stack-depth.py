@@ -42,7 +42,8 @@ from pathlib import Path
 import struct
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM, CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET
-from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG, ARM64_REG_SP, ARM64_SFT_LSL
+from capstone.arm64 import (ARM64_EXT_SXTH, ARM64_EXT_UXTW, ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG,
+                           ARM64_REG_SP, ARM64_SFT_LSL)
 from elftools.dwarf.dwarf_expr import DWARFExprParser
 from elftools.elf.elffile import ELFFile
 
@@ -444,9 +445,9 @@ SWITCH_OFFSETS = {
 }
 
 
-def switch_cases(image, block, compare, before_compare, guard, jump, carried):
-    """Decode Clang's read-only relative offsets after cmp/b.hi."""
-    if (compare.mnemonic != 'cmp' or guard.mnemonic != 'b.hi' or
+def switch_cases(image, block, compare, index_write, index_copy, jump, carried):
+    """Decode read-only relative offsets after an unsigned range check."""
+    if (compare.mnemonic != 'cmp' or
             len(compare.operands) != 2 or compare.operands[0].type != ARM64_OP_REG or
             compare.operands[1].type != ARM64_OP_IMM):
         return None
@@ -457,11 +458,10 @@ def switch_cases(image, block, compare, before_compare, guard, jump, carried):
     index = register_name(compare, register)
     # A W compare bounds the low half. The addressing register needs an X
     # compare or a W write that clears the high half before the load.
-    prior_writes = before_compare.regs_access()[1] if before_compare is not None else ()
-    full_index = compare.reg_name(register).startswith('x') or (
-        register in prior_writes and before_compare.address + before_compare.size == compare.address and
-        not any(before_compare.reg_name(reg) == 'nzcv' for reg in prior_writes))
+    full_index = compare.reg_name(register).startswith('x') or index_write is not None
     indices = {index: full_index}
+    if index_copy is not None:
+        indices[register_name(index_copy, index_copy.operands[0].reg)] = True
     definitions = {}
     bases = {}
     tables = {}
@@ -489,22 +489,26 @@ def switch_cases(image, block, compare, before_compare, guard, jump, carried):
             carried_base = carried.get(reg) if definition is None else None
             if carried_base:
                 base = carried_base[0]
+            index = register_name(insn, field.mem.index)
+            bounded = index in indices if field.ext == ARM64_EXT_UXTW else not field.ext and indices.get(index, False)
             if (base is not None and not field.mem.disp and field.shift.type in (0, ARM64_SFT_LSL) and
-                    field.shift.value == scale and not field.ext and not insn.writeback and
-                    indices.get(register_name(insn, field.mem.index), False)):
+                    field.shift.value == scale and not insn.writeback and bounded):
                 table = image.read_only_at(base, entry.size * (upper + 1))
                 if table is not None:
                     offsets = [offset for offset, in entry.iter_unpack(table)]
                     claim = (insn.address, reg, carried_base) if carried_base else None
                     tables[insn.address] = (offsets, claim)
         if (insn.mnemonic == 'add' and len(operands) == 3 and operands[2].type == ARM64_OP_REG and
-                operands[2].shift.type in (0, ARM64_SFT_LSL) and not operands[2].ext and
+                operands[2].shift.type in (0, ARM64_SFT_LSL) and
                 insn.reg_name(operands[0].reg).startswith('x')):
             code_base = operand_definition(insn, operands[1])
             load = operand_definition(insn, operands[2])
             if (code_base is not None and code_base.mnemonic == 'adr' and load is not None and
-                    load.address in tables and operands[2].shift.value == SWITCH_OFFSETS[load.mnemonic][2]):
+                    load.address in tables and operands[2].shift.value == SWITCH_OFFSETS[load.mnemonic][2] and
+                    (not operands[2].ext or (operands[2].ext == ARM64_EXT_SXTH and load.mnemonic == 'ldrh'))):
                 offsets, claim = tables[load.address]
+                if operands[2].ext == ARM64_EXT_SXTH:
+                    offsets = [offset - 65536 if offset >= 32768 else offset for offset in offsets]
                 targets = {code_base.operands[1].imm + (offset << operands[2].shift.value) for offset in offsets}
                 dispatches[insn.address] = (targets, claim)
         checked_copy = (insn.mnemonic == 'mov' and len(operands) == 2 and
@@ -529,6 +533,26 @@ def flags_definition(instructions, position):
         if ((insn.mnemonic == 'msr' and insn.op_str.startswith('nzcv,')) or
                 any(insn.reg_name(reg) == 'nzcv' for reg in insn.regs_access()[1])):
             return i
+    return None
+
+
+def switch_index_write(instructions, compare_index):
+    """Find a dominating W write that clears the table index's upper half."""
+    compare = instructions[compare_index]
+    if compare.mnemonic != 'cmp' or compare.operands[0].type != ARM64_OP_REG:
+        return None
+    register = compare.operands[0].reg
+    if not compare.reg_name(register).startswith('w'):
+        return None
+    index = register_name(compare, register)
+    for i in range(compare_index - 1, -1, -1):
+        insn = instructions[i]
+        if (insn.address + insn.size != instructions[i + 1].address or
+                any(group in insn.groups for group in (CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET))):
+            return None
+        written = insn.regs_access()[1]
+        if any(register_name(insn, reg) == index for reg in written):
+            return i if register in written and not any(insn.reg_name(reg) == 'nzcv' for reg in written) else None
     return None
 
 
@@ -587,43 +611,71 @@ def local_switches(image, instructions):
     indirect = set()
     addresses = {insn.address for insn in instructions}
     carried = carried_table_bases(instructions)
+    taken_guards = defaultdict(list)
+    for i, insn in enumerate(instructions):
+        if insn.mnemonic == 'b.ls':
+            taken_guards[insn.operands[0].imm].append(i)
     for position, insn in enumerate(instructions):
         groups = insn.groups
         if insn.mnemonic == 'br':
             indirect.add(insn.address)
-            if block_start and instructions[block_start - 1].mnemonic == 'b.hi':
-                guard = instructions[block_start - 1]
-                compare_index = flags_definition(instructions, block_start - 1)
+            previous = instructions[block_start - 1] if block_start else None
+            guard_index = None
+            allowed = None
+            if previous and previous.mnemonic == 'b.hi':
+                guard_index = block_start - 1
+            elif previous and (previous.mnemonic in ('b', 'br') or CS_GRP_RET in previous.groups):
+                entry = instructions[block_start].address
+                candidates = taken_guards[entry]
+                if len(candidates) == 1:
+                    guard_index, = candidates
+                    allowed = (instructions[guard_index].address, entry)
+            if guard_index is not None:
+                compare_index = flags_definition(instructions, guard_index)
                 if compare_index is not None:
                     compare = instructions[compare_index]
-                    check = instructions[compare_index:position]
-                    contiguous = all(a.address + a.size == b.address for a, b in zip(check, [*check[1:], insn]))
+                    index_write = switch_index_write(instructions, compare_index)
+                    first = index_write + 1 if index_write is not None else compare_index
+                    pre_guard = instructions[first:guard_index + 1]
+                    copy = instructions[compare_index - 1] if compare_index else None
+                    index_copy = (copy if copy and compare.mnemonic == 'cmp' and copy.mnemonic == 'mov' and
+                                  copy.address + copy.size == compare.address and len(copy.operands) == 2 and
+                                  all(op.type == ARM64_OP_REG and copy.reg_name(op.reg).startswith('w')
+                                      for op in copy.operands) and
+                                  copy.operands[1].reg == compare.operands[0].reg else None)
                     block = instructions[block_start:position]
-                    before_compare = instructions[compare_index - 1] if compare_index else None
-                    decoded = (switch_cases(image, block, compare, before_compare, guard, insn, carried)
-                               if contiguous else None)
+                    contiguous = all(a.address + a.size == b.address for part in (pre_guard, [*block, insn])
+                                     for a, b in zip(part, part[1:]))
+                    decoded = (switch_cases(image, block, compare, index_write, index_copy, insn, carried)
+                               if contiguous and (allowed or pre_guard[-1].address + pre_guard[-1].size ==
+                                                  instructions[block_start].address) else None)
                     if decoded is not None and decoded[0] <= addresses:
                         targets, claim = decoded
                         register = compare.operands[0].reg
                         index = register_name(compare, register)
-                        intervening = instructions[compare_index + 1:block_start - 1]
-                        stable = not any(register_name(step, reg) == index for step in intervening
+                        indices = {index}
+                        if index_copy:
+                            indices.add(register_name(index_copy, index_copy.operands[0].reg))
+                        intervening = instructions[compare_index + 1:guard_index]
+                        stable = not any(register_name(step, reg) in indices for step in intervening
                                          for reg in step.regs_access()[1])
                         if stable:
-                            guarded = {entry.address for entry in check} | {insn.address}
-                            switches[insn.address] = (targets, guarded, claim)
+                            guarded = {entry.address for entry in (*pre_guard, *block, insn)}
+                            switches[insn.address] = (targets, guarded, claim, allowed)
         if CS_GRP_JUMP in groups or CS_GRP_CALL in groups or CS_GRP_RET in groups:
             block_start = position + 1
             if insn.operands and insn.operands[-1].type == ARM64_OP_IMM:
-                transfers.add(insn.operands[-1].imm)
+                transfers.add((insn.address, insn.operands[-1].imm))
     if set(switches) != indirect:
         return {}
-    transfers.update(target for targets, _, _ in switches.values() for target in targets)
-    if any(guarded & transfers for _, guarded, _ in switches.values()):
+    transfers.update((site, target) for site, (targets, _, _, _) in switches.items() for target in targets)
+    if any(any(target in guarded and (site, target) != allowed for site, target in transfers)
+           for _, guarded, _, allowed in switches.values()):
         return {}
-    local_jumps = {site: targets for site, (targets, _, _) in switches.items()}
+    local_jumps = {site: targets for site, (targets, _, _, _) in switches.items()}
     # Include the candidate case edges so loops are checked for base clobbers.
-    if any(claim and not preserved_table_base(instructions, local_jumps, claim) for _, _, claim in switches.values()):
+    if any(claim and not preserved_table_base(instructions, local_jumps, claim)
+           for _, _, claim, _ in switches.values()):
         return {}
     return local_jumps
 

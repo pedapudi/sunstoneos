@@ -74,7 +74,7 @@ int pvr_fw_heap_alloc(struct pvr_fw_heap *h, struct pvr_fw_object *o,
                       enum pvr_fw_object_kind kind, void *owner, size_t bytes)
 {
     if (!h || !h->ledger || h->publishing || h->failed || !o || o->buffer.cell || !owner ||
-        (unsigned)kind > PVR_FW_OBJECT_DATA || !bytes || bytes > MAIN_PAGES * PAGE) return 0;
+        (unsigned)kind > PVR_FW_OBJECT_COMPUTE || !bytes || bytes > MAIN_PAGES * PAGE) return 0;
     struct umem *u = h->ledger;
     const struct umem_request request = {.bytes = bytes, .owner = UMEM_OWNER_KERNEL, .policy = UMEM_NC,
                                          .device_mask = UMEM_DEV_GPU, .phys_max = UINT64_C(1) << 36};

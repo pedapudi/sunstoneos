@@ -37,6 +37,10 @@ struct pvr_gpu_control {
     void *context;
     uint64_t deadline, last_now;
     struct pvr_ccb_token health_token;
+    /* Optional queue credits. Pause FWCCB consumption while the event worker
+     * owns every slot; KCCB return polling must continue to release credits. */
+    const unsigned *event_pending;
+    unsigned event_capacity;
     int (*executed)(void *, uint32_t *);
     uint32_t phase, error, health_done, health_status, executed_before, executed_after;
     /* The phase and source line of the first failure, and whether the

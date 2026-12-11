@@ -98,7 +98,10 @@ int __wrap_gpu_queue_submit(struct gpu_queue_context c,const struct gpu_queue_jo
     if(j && count<GPU_QUEUE_TIMING_CAPACITY) {
         r=&rows[count++];r->public.sequence=j->sequence;r->public.client=c.client;
         memcpy(r->public.groups,j->groups,sizeof(j->groups));
-        for(unsigned i=0;i<j->bindings && i<GPU_QUEUE_BINDINGS;++i)r->public.sync_bytes+=j->binding[i].sync_bytes;
+        if (gpu_queue_job_has_bindings(j)) {
+            const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(j);
+            for (unsigned i = 0; i < j->bindings; ++i) r->public.sync_bytes += bindings[i].sync_bytes;
+        }
         r->public.ticks[GPU_TIMING_SUBMIT_BEGIN]=ticks();
     }
     int result=__real_gpu_queue_submit(c,j);
@@ -187,7 +190,7 @@ BaseType_t __wrap_xQueueReceive(QueueHandle_t q,void *out,TickType_t wait)
     BaseType_t result=__real_xQueueReceive(q,out,wait);
     if(result==pdTRUE && track && active) {
         const struct pvr_gpu_service_message *m=out;
-        if(m->client==PVR_GPU_SERVICE_CLIENTS && !m->ticket) {
+        if(m->client==PVR_GPU_SERVICE_NO_CLIENT && !m->ticket) {
             ++active->public.worker_irq_wakes;
             active->public.ticks[GPU_TIMING_WORKER_RECEIVE_BEGIN]=begin;
             gpu_queue_timing_stamp(GPU_TIMING_WORKER_WAKE);

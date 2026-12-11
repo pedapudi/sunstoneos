@@ -6,7 +6,7 @@ static struct a733_gpu_reserved firmware;
 static struct a733_gpu_compute_reserved compute;
 static struct a733_gpu_graphics_memory graphics;
 static struct pvr_gpu_service service;
-static const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,3000000};
+static const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,.operation_timeout_us=3000000};
 static StaticTask_t client_state;
 static StackType_t client_stack[4096];
 static unsigned char registers[0xa108];
@@ -209,6 +209,7 @@ void vApplicationStackOverflowHook(TaskHandle_t t,char *name)
 {(void)t;platform_panic(name,0);}
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<4);
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
     configASSERT(a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
@@ -221,7 +222,7 @@ void kernel_main(void)
     c->control=(struct pvr_gpu_control_ops){now,irq_read,irq_write,compat,NULL};
     c->stop=(struct pvr_gpu_stop_ops){now,read_reg,write_reg,sync_write,sync_read,unexpected,NULL};
     c->enable=enable;c->compute_mode=mode;
-    configASSERT(pvr_gpu_service_init(&service,c,3,1));
+    configASSERT(pvr_gpu_service_init(&service,c,3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t t=xTaskCreateStaticAffinitySet(client,"render-check",4096,NULL,2,client_stack,&client_state,2);
     configASSERT(t && pvr_gpu_service_bind(&service,0,t));vTaskStartScheduler();platform_panic("scheduler",0);
 }
