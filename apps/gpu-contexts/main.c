@@ -1,11 +1,21 @@
 /* SPDX-License-Identifier: MIT */
 #include "sunstone_app.h"
 #include "gpu_queue.h"
+#ifdef GPU_CONTEXTS_WRITEBACK
+#include "program.h"
+#else
 #include "../queue-add/program.h"
+#endif
 #include "FreeRTOS.h"
 #include "task.h"
+#include <string.h>
 
 enum { ELEMENTS = 65, STRIDE = 1024, JOB_US = 200000, JOBS = 5 };
+#ifdef GPU_CONTEXTS_WRITEBACK
+enum { PROBE_ROUNDS = 1 << 19, RESULT_VERSION = 3 };
+#else
+enum { PROBE_ROUNDS = 0, RESULT_VERSION = 2 };
+#endif
 #define WAIT_TICKS pdMS_TO_TICKS(1000)
 
 struct contexts_result {
@@ -56,15 +66,21 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
 }
 
 static void collect(struct gpu_queue_fence fence, const struct gpu_queue_job *job, const unsigned char *output,
-                    struct contexts_result *result, unsigned index)
+                    struct contexts_result *result, unsigned index, unsigned rounds)
 {
     struct gpu_queue_record record;
     expect(gpu_queue_wait_fence(fence, &record, WAIT_TICKS), GPU_QUEUE_OK, 9 + index);
     if (record.result != GPU_QUEUE_OK || record.sequence != job->sequence) ss_fail(12);
     const volatile uint32_t *words = (const void *)(output + job->binding[0].address);
     for (unsigned i = 0; i < ELEMENTS; ++i) {
-        uint32_t value = words[i];
-        if (value != 4u * i + 8u + job->sequence) ss_fail_value(13 + index, i);
+        uint32_t expected = 4u * i + 8u + job->sequence;
+        for (unsigned r = 0; r < rounds; ++r) {
+            expected ^= UINT32_C(0x9e3779b9);
+            expected = (expected << 5) | (expected >> 27);
+            expected += r;
+        }
+        const uint32_t value = words[i];
+        if (value != expected) ss_fail_value(13 + index, i);
         result->sums[index] += value;
     }
     result->kick_to_done_us[index] = record.kick_to_done_us;
@@ -99,7 +115,7 @@ void gpu_contexts_main(const struct ss_grant *grant)
     const struct gpu_queue_job first = vector_job(1, 0), second = vector_job(7, STRIDE);
     const struct gpu_queue_job overlap = vector_job(7, 0), third = vector_job(9, STRIDE);
     struct gpu_queue_fence first_fence, second_fence = {0}, third_fence;
-    struct contexts_result result = {.magic = UINT32_C(0x31584347), .version = 2,
+    struct contexts_result result = {.magic = UINT32_C(0x31584347), .version = RESULT_VERSION,
                                      .primary = primary.generation, .secondary = secondary.generation};
     fill(input, &first);
     fill(input, &second);
@@ -110,8 +126,8 @@ void gpu_contexts_main(const struct ss_grant *grant)
     expect(submit_ready(secondary, &second, &second_fence), GPU_QUEUE_OK, 7);
     if (!primary.generation || secondary.generation <= primary.generation || first_fence.serial != 1 ||
         second_fence.serial != 1) ss_fail(8);
-    collect(second_fence, &second, output, &result, 1);
-    collect(first_fence, &first, output, &result, 0);
+    collect(second_fence, &second, output, &result, 1, 0);
+    collect(first_fence, &first, output, &result, 0, 0);
 
     expect(gpu_queue_context_destroy(secondary, WAIT_TICKS), GPU_QUEUE_OK, 16);
     expect(gpu_queue_context_create(&config, WAIT_TICKS, &recreated, NULL), GPU_QUEUE_OK, 17);
@@ -122,19 +138,28 @@ void gpu_contexts_main(const struct ss_grant *grant)
     expect(result.stale, GPU_QUEUE_REFUSED, 19);
     expect(submit_ready(recreated, &third, &third_fence), GPU_QUEUE_OK, 20);
     if (third_fence.serial != 1) ss_fail(21);
-    collect(third_fence, &third, output, &result, 2);
+    collect(third_fence, &third, output, &result, 2, 0);
 
     /* Reuse both ranges through the primary after the other mapping wrote
      * the second. One KICK publishes two jobs with a timeline update each. */
-    const struct gpu_queue_job batch[] = {vector_job(16, 0), vector_job(23, STRIDE)};
+    struct gpu_queue_job batch[] = {vector_job(16, 0), vector_job(23, STRIDE)};
     struct gpu_queue_fence fences[2];
     uint32_t accepted = 0;
+    if (PROBE_ROUNDS) {
+        const uint32_t rounds = PROBE_ROUNDS;
+        batch[1].argument_bytes += sizeof(rounds);
+        memcpy(batch[1].arguments + sizeof(rounds), &rounds, sizeof(rounds));
+    }
     fill(input, &batch[0]);
     fill(input, &batch[1]);
     expect(gpu_queue_submit_batch(primary, batch, 2, fences, &accepted), GPU_QUEUE_OK, 24);
     if (accepted != 2 || fences[0].serial != 2 || fences[1].serial != 3) ss_fail(25);
-    collect(fences[1], &batch[1], output, &result, 4);
-    collect(fences[0], &batch[0], output, &result, 3);
+    collect(fences[0], &batch[0], output, &result, 3, 0);
+    if (PROBE_ROUNDS) {
+        struct gpu_queue_record pending;
+        expect(gpu_queue_wait_fence(fences[1], &pending, 0), GPU_QUEUE_TIMEOUT, 26);
+    }
+    collect(fences[1], &batch[1], output, &result, 4, PROBE_ROUNDS);
 
     expect(gpu_queue_context_destroy(recreated, WAIT_TICKS), GPU_QUEUE_OK, 22);
     expect(gpu_queue_close(primary, WAIT_TICKS), GPU_QUEUE_OK, 23);

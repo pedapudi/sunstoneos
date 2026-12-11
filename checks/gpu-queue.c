@@ -708,8 +708,8 @@ static void closed(void)
 #ifdef PVR_GPU_PERFORMANCE
 #include "gpu-performance-service.inc"
 #endif
-/* Data lease mappings use the SLC. CPU-maintained job records and
- * firmware context state retain their own mapping policy. */
+/* Raw data leases use the same SLC policy across contexts. Job records
+ * and firmware context state have their own mapping flags. */
 static void shared_mapping_flags(void)
 {
     unsigned leases=0,job=0,programs=0,state=0;
