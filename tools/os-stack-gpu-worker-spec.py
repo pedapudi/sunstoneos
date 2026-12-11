@@ -129,18 +129,14 @@ def registrations(image, root, files, *, worker):
             installed & {'a733_gpu_resources_init', 'a733_gpu_resources_init_clients'}):
         operations = provider_table(root, read(RESOURCES_NATIVE), r'\.operations\s*=\s*\{([^}]+)\}',
                                     'a733_gpu_resource_ops', 'a733_gpu_resources')
-        # native_usb_init replaces the raw clock between creating its
-        # adapter and passing it to either resource manager constructor.
-        shared = read(SHARED)
-        clock = GPU['one_match'](
-            r'\bn->gpu_native\.operations\.now\s*=\s*(\w+);\s*'
-            r'int pck_ok\s*=\s*pck_clients\s*\?\s*a733_gpu_resources_init_clients\(',
-            shared)
+        binding = {'table': 'gpu_resource_clock@native_usb.c', 'offset': 0}
+        clock = image.functions[image.target(binding)]
+        clock_provider = [(clock.file, clock.name)]
         del operations['now']
         table(RESOURCES, operations, owner=RESOURCES_NATIVE)
         table(GPERFORMANCE, operations, prefix='->manager->ops.', owner=RESOURCES_NATIVE)
-        register(RESOURCES, '->ops.now(', [(SHARED, clock)])
-        register(GPERFORMANCE, '->manager->ops.now(', [(SHARED, clock)])
+        register(RESOURCES, '->ops.now(', clock_provider)
+        register(GPERFORMANCE, '->manager->ops.now(', clock_provider)
 
     if 'a733_platform_locks_init' in installed:
         locks = provider_table(root, read(LOCKS), r'\(struct a733_gpu_resource_locks\)\{([^}]+),\s*p\}',
