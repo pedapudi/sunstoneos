@@ -27,6 +27,7 @@ struct aic8800_firmware_config {
      * as 1,024-byte block writes. Unqualified on hardware; keep 0 until a
      * readback of the written region confirms the result. */
     uint8_t table_bursts;
+    uint8_t table_verify; /* Qualification run: read each word back after a table block write. */
 };
 struct aic8800_firmware {
     struct aic8800_firmware_config config;
@@ -39,6 +40,8 @@ struct aic8800_firmware {
     size_t hash_offset, table_offset, image_offset, request_bytes;
     uint32_t table_type, table_pairs, pair_index, last_status, bootstatus;
     uint32_t table_burst; /* Pairs in the outstanding table block write, else 0. */
+    uint32_t verify_left,table_verified;
+    uint64_t table_started,table_elapsed,verify_started,verify_elapsed;
     uint32_t expected_address, last_response[2], first_nonzero_block_status;
     /* Progress for the record: Bluetooth table pairs written so far, and the clock reading at the last confirmation. */
     uint32_t pairs_done;

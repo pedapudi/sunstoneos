@@ -229,7 +229,7 @@ int aic8800_data_sent(struct aic8800_data *d,const void *owner)
  * reference's legrates_lut (0 to 3 DSSS and CCK, 8 to 15 OFDM). The format's own vector follows at byte 18 (struct
  * rx_ht_vect, rx_vht_vect, rx_he_vect). An HT, VHT or HE rate is data subcarriers x coded bits per subcarrier x streams
  * / symbol time (IEEE 802.11-2020 tables 19-27, 21-30 and 27-64 onward). Returns 0 for a code the tables do not define. */
-static uint8_t rx_rate(const uint8_t *p)
+static uint32_t rx_rate(const uint8_t *p)
 {
     static const uint8_t legacy[16]={1,2,5,11,0,0,0,0,48,24,12,6,54,36,18,9};
     static const uint8_t bits12[12]={6,12,18,24,36,48,54,60,72,80,90,100}; /* coded bits per subcarrier x 12 */
@@ -245,8 +245,7 @@ static uint8_t rx_rate(const uint8_t *p)
         carriers=format==6||format==8?ru_carriers[ru]:he_carriers[bw];symbol=128+(8u<<gi);
         if(p[19]&4)carriers/=2; /* dual carrier modulation sends each bit twice */
     }else return 0;
-    uint32_t rate=(uint32_t)carriers*bits12[mcs]*streams*10u/(12u*symbol);
-    return rate<255u?(uint8_t)rate:255u;
+    return (uint32_t)carriers*bits12[mcs]*streams*10u/(12u*symbol);
 }
 /* One A-MSDU subframe at MPDU offset at: DA, SA, big-endian MSDU length, then
  * an RFC 1042 SNAP MSDU with an ordinary EtherType. Every subframe except the
@@ -356,10 +355,11 @@ int aic8800_data_rx(struct aic8800_data *d,const void *owner,uint8_t *record,siz
     }
 stats:
     if(unicast){
-        d->rx_rate=rx_rate(record); /* unicast: group frames go at a basic rate */
+        const uint32_t rate=rx_rate(record); /* unicast: group frames go at a basic rate */
+        d->rx_rate=(uint8_t)(rate<255u?rate:255u);
         const unsigned format=record[12]&15,ampdu=record[3]>>6;
         if(!d->rx_mpdus||ampdu!=d->rx_ampdu_last)++d->rx_ampdus;
-        d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=d->rx_rate;d->rx_rssi_sum+=(int8_t)record[17];
+        d->rx_ampdu_last=(uint8_t)ampdu;++d->rx_mpdus;d->rx_rate_sum+=rate;d->rx_rssi_sum+=(int8_t)record[17];
         if(fc&0x0800)++d->rx_retries;
         d->rx_vector=record[12];d->rx_mcs=format<2?(uint8_t)(record[16]>>4):format<4?record[19]:format==4?record[21]:record[24];
     }

@@ -42,7 +42,7 @@ static int observe(struct aic8800_firmware *f, uint64_t now)
 int aic8800_firmware_init(struct aic8800_firmware *f, const struct aic8800_firmware_config *c)
 {
     if (!a733_span_excl(f,sizeof(*f)) || !a733_span_excl(c,sizeof(*c)) || a733_extents_overlap_prechecked((uintptr_t)f,sizeof(*f),(uintptr_t)c,sizeof(*c)) ||
-        f->initialized || c->profile != 1 || c->table_bursts > 1) return 0;
+        f->initialized || c->profile != 1 || c->table_bursts > 1 || c->table_verify > c->table_bursts) return 0;
     struct aic8800_sdio_response chip={.is_memory_read=1,.address=AIC8800_SDIO_CHIP_ADDRESS,.value=c->identity.chip_word};
     struct aic8800_sdio_response sub={.is_memory_read=1,.address=AIC8800_SDIO_SUBREV_ADDRESS,.value=c->identity.subrevision_word};
     struct aic8800_radio_identity id;
@@ -142,9 +142,16 @@ static void prepare_step(struct aic8800_firmware *f)
     case LOAD_ADID:image_step(f,AIC8800_BT_ADID,0x201940);break;
     case LOAD_BT_PATCH:image_step(f,AIC8800_BT_PATCH,0x1e0000);break;
     case APPLY_BT_TABLE:
-        if(f->table_offset==f->config.blobs[AIC8800_BT_TABLE].bytes){f->bt_patch_applied=1;f->phase=LOAD_WIFI;break;}
+        if(f->table_offset==f->config.blobs[AIC8800_BT_TABLE].bytes){
+            f->table_elapsed=f->last_confirm-f->table_started;
+            f->bt_patch_applied=1;f->phase=LOAD_WIFI;break;
+        }
         if(!record(f)){aic8800_firmware_stop(f,f->owner,AIC8800_FW_FORMAT_ERROR);break;}
         if(f->table_type==6){f->table_offset+=24+(size_t)f->table_pairs*8;break;}
+        if(f->verify_left){
+            f->expected_address=le32(table+f->table_offset+24+f->pair_index*8);
+            packet(f,0x0400,4);put32(f->request+16,f->expected_address);break;
+        }
         f->table_burst=table_run(f,table+f->table_offset+24);
         if(f->table_burst){
             const uint8_t *pair=table+f->table_offset+24+f->pair_index*8;
@@ -203,9 +210,27 @@ static void advance(struct aic8800_firmware *f,uint64_t now,const struct aic8800
         unsigned role=f->phase==LOAD_ADID?AIC8800_BT_ADID:f->phase==LOAD_BT_PATCH?AIC8800_BT_PATCH:AIC8800_WIFI_IMAGE;
         size_t left=f->config.blobs[role].bytes-f->image_offset;f->image_offset+=left>1024?1024:left;
         block_status(f,r);
-        if(f->image_offset==f->config.blobs[role].bytes){f->image_offset=0;++f->phase;}
+        if(f->image_offset==f->config.blobs[role].bytes){
+            f->image_offset=0;++f->phase;
+            if(f->phase==APPLY_BT_TABLE)f->table_started=now;
+        }
     }else if(f->phase==APPLY_BT_TABLE){
-        if(f->table_burst)block_status(f,r);
+        if(f->table_burst){
+            block_status(f,r);
+            if(f->config.table_verify){
+                if(f->last_status){aic8800_firmware_stop(f,f->owner,AIC8800_FW_PROTOCOL_ERROR);return;}
+                f->verify_left=f->table_burst;f->table_burst=0;f->verify_started=now;
+                return;
+            }
+        }else if(f->verify_left){
+            const uint8_t *table=f->config.blobs[AIC8800_BT_TABLE].data;
+            const uint32_t expected=le32(table+f->table_offset+28+f->pair_index*8);
+            if(le32(r->parameters+4)!=expected){
+                aic8800_firmware_stop(f,f->owner,AIC8800_FW_READBACK_ERROR);return;
+            }
+            ++f->table_verified;
+            if(!--f->verify_left)f->verify_elapsed+=now-f->verify_started;
+        }
         f->pairs_done+=f->table_burst?f->table_burst:1;
         f->pair_index+=f->table_burst?f->table_burst:1;f->table_burst=0;
         if(f->pair_index==f->table_pairs){
