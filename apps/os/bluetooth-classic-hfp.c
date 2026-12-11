@@ -54,7 +54,7 @@ int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
 }
 
 int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry,
-                        const struct bt_sdp *discovery, uint64_t deadline)
+                        const struct bt_sdp *discovery, uint8_t channel, uint64_t deadline)
 {
     if (!hfp || discovery->service_uuid != BT_HFP_HANDS_FREE_SERVICE) return -1;
     hfp->deadline = deadline;
@@ -64,12 +64,13 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
         for (unsigned j = 0; j < record->endpoints; ++j) {
             const struct bt_sdp_endpoint *endpoint = &record->endpoint[j];
             if ((!endpoint->l2cap_psm || endpoint->l2cap_psm == 3) &&
-                endpoint->rfcomm_channel && endpoint->rfcomm_channel <= 30)
+                endpoint->rfcomm_channel && endpoint->rfcomm_channel <= 30 &&
+                (!channel || endpoint->rfcomm_channel == channel))
                 return bt_rfcomm_begin(serial, registry, discovery, i, j, BT_RFCOMM_MTU,
                                        deadline);
         }
     }
-    return -1;
+    return BT_HFP_NO_ENDPOINT;
 }
 
 static int receive(void)

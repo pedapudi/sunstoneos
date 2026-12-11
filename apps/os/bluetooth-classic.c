@@ -407,7 +407,12 @@ static int open_profile(void)
             break;
         }
     } else if (classic.profile == SS_CLASSIC_HFP_AG) {
-        r = os_classic_hfp_open(&classic.serial, &classic.registry, s, classic.operation_by);
+        r = os_classic_hfp_open(&classic.serial, &classic.registry, s,
+                                classic.peer.hfp_rfcomm_channel, classic.operation_by);
+        if (r == BT_HFP_NO_ENDPOINT) {
+            close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_PROFILE_REFUSED);
+            return 1;
+        }
     } else {
         const unsigned room = ss_bluetooth_classic.payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
@@ -466,6 +471,18 @@ static int profile_security(void)
     return bt_security_authorized(&classic.security, classic.link, &generation, &sc);
 }
 
+static int serial_open_failed(void)
+{
+    const struct bt_rfcomm *serial = &classic.serial;
+    if (classic.state != OPENING ||
+        (serial->error != BT_RFCOMM_REFUSED && serial->phase != BT_RFCOMM_CLOSED))
+        return 0;
+    const unsigned status = serial->error == BT_RFCOMM_EXPIRED ?
+        SS_CLASSIC_OPERATION_TIMEOUT : SS_CLASSIC_PROFILE_REFUSED;
+    close_connecting(classic.acl.hci->transport.now, status);
+    return 1;
+}
+
 static int profiles(void)
 {
     const int security = profile_security();
@@ -480,6 +497,7 @@ static int profiles(void)
         return -1;
     if (classic.profile == SS_CLASSIC_HFP_AG) {
         const int r = os_classic_hfp_pump(&classic.serial);
+        if (serial_open_failed()) return 1;
         if (r == 1) classic.connected = 1;
         return r;
     }
@@ -504,17 +522,11 @@ static int profiles(void)
         }
     }
     struct bt_rfcomm *serial_link = &classic.serial;
-    if (serial_link->phase != BT_RFCOMM_OFF && serial_link->phase != BT_RFCOMM_CLOSED &&
-        bt_rfcomm_pump(serial_link) < 0 &&
-        !(classic.state == OPENING && serial_link->error == BT_RFCOMM_REFUSED))
-        return -1;
-    if (classic.state == OPENING &&
-        (serial_link->error == BT_RFCOMM_REFUSED || serial_link->phase == BT_RFCOMM_CLOSED)) {
-        const unsigned status = serial_link->error == BT_RFCOMM_EXPIRED ?
-            SS_CLASSIC_OPERATION_TIMEOUT : SS_CLASSIC_PROFILE_REFUSED;
-        close_connecting(classic.acl.hci->transport.now, status);
-        return 1;
-    }
+    int result = 0;
+    if (serial_link->phase != BT_RFCOMM_OFF && serial_link->phase != BT_RFCOMM_CLOSED)
+        result = bt_rfcomm_pump(serial_link);
+    if (serial_open_failed()) return 1;
+    if (result < 0) return -1;
     const int serial = serial_events();
     if (serial > 0) ++classic.progress;
     return serial;
@@ -839,6 +851,7 @@ static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_p
         peer->accept_hid_channels > 1 ||
         (peer->accept_hid_channels && (profile != SS_CLASSIC_HID || d->channels < 3)) ||
         !os_classic_audio_endpoint_valid(profile, peer->source_sbc_endpoint) ||
+        peer->hfp_rfcomm_channel > 30 || (peer->hfp_rfcomm_channel && profile != SS_CLASSIC_HFP_AG) ||
         peer->minimum_security < 2 || peer->minimum_security > 3 || peer->pin[16])
         return -1;
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST) return 0;

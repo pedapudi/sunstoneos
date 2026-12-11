@@ -12,7 +12,7 @@ enum { SAMPLE_RATE = 8000, TONE_HZ = 500, PERIOD = SAMPLE_RATE / TONE_HZ,
 #define CLOSE_US ((UINT64_C(2) + 2 + 1 + 1) * UINT64_C(1000000))
 
 struct fixture_input {
-    uint8_t uuid[16], inquiry_periods;
+    uint8_t uuid[16], inquiry_periods, rfcomm_channel;
 };
 struct fixture_result {
     uint32_t status, failure_detail, encrypted, bonded, connected, disconnected;
@@ -24,7 +24,7 @@ struct tone {
     uint32_t absolute;
     uint8_t low, partial;
 };
-_Static_assert(sizeof(struct fixture_input) == 17, "inquiry input");
+_Static_assert(sizeof(struct fixture_input) == 18, "inquiry input");
 _Static_assert(sizeof(struct fixture_result) == 56, "host result");
 
 void bluetooth_classic_hfp_check_init(void)
@@ -82,7 +82,9 @@ void bluetooth_classic_hfp_check_main(const struct ss_grant *grant)
         grant->finish_by_us <= started + CLOSE_US) ss_fail(1);
 
     const struct fixture_input *input = grant->regions[0].base;
-    const struct ss_classic_peer policy = {.allow_just_works = 1, .minimum_security = 2};
+    if (!input->rfcomm_channel) ss_fail(1);
+    const struct ss_classic_peer policy = {.allow_just_works = 1, .minimum_security = 2,
+                                           .hfp_rfcomm_channel = input->rfcomm_channel};
     const uint64_t run_by = grant->finish_by_us - CLOSE_US;
     struct fixture_result out = {0};
     struct tone tone = {0};

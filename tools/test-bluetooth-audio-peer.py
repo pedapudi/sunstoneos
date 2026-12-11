@@ -7,7 +7,7 @@ import socket
 import struct
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 import dbus
@@ -26,12 +26,13 @@ OTHER = ADAPTER_PATH + '/other'
 PRIOR = ADAPTER_PATH + '/prior'
 TRANSPORT = BOARD + '/fd0'
 AGENT_MANAGER = 'org.bluez.AgentManager1'
+FIXTURE_RFCOMM_CHANNEL = 12
 
 
 class BlueZ(dbus.service.Object):
     SUPPORTS_MULTIPLE_OBJECT_PATHS = True
 
-    def __init__(self, bus, role, fixture):
+    def __init__(self, bus, role, fixture, hfp_published=True):
         super().__init__(bus, '/')
         self.bus, self.role, self.fixture = bus, role, fixture
         self.bus.set_exit_on_disconnect(False)
@@ -49,6 +50,7 @@ class BlueZ(dbus.service.Object):
         self.sockets = ()
         self.marker = self.hf_io = self.hf_audio = None
         self.hfp_profile = self.hfp_uuid = None
+        self.hfp_published = hfp_published
         self.at_requests = self.pcm_samples = self.connect_calls = 0
         self.authorized = False
 
@@ -101,7 +103,7 @@ class BlueZ(dbus.service.Object):
             assert self.role == 'hfp' and path.endswith('/hands_free')
             assert classes == [uuid, '0x111e', '0x1203']
             channel = record.find("attribute[@id='0x0004']/sequence/sequence/uint8")
-            assert options['Channel'] == int(channel.attrib['value'], 16) == hfp.HF_CHANNEL
+            assert options['Channel'] == int(channel.attrib['value'], 16) == FIXTURE_RFCOMM_CHANNEL
             self.hfp_uuid = uuid
             self.hfp_profile = (sender, path)
         self.profiles[path] = uuid
@@ -123,7 +125,12 @@ class BlueZ(dbus.service.Object):
             return 'pending'
         assert interface == ADAPTER
         if field == 'UUIDs':
-            return dbus.Array([self.marker] if self.marker is not None else [], signature='s')
+            services = [self.marker] if self.marker else []
+            if self.hfp_uuid and self.hfp_published:
+                services.append(self.hfp_uuid)
+            return dbus.Array(services, signature='s')
+        if field == 'Address':
+            return dbus.String('02:00:00:00:00:01')
         return dbus.Boolean(self.flags[field])
 
     @dbus.service.method(audio.PROPERTIES, in_signature='ssv')
@@ -389,13 +396,29 @@ def exercise_hfp():
     peer = fake.peer = hfp.HandsFreePeer(args, record)
 
     def publish(path, data):
-        assert path == args.input and data == peer.fixture_uuid.bytes[::-1] + b'\x08'
+        assert path == args.input
+        assert data == peer.fixture_uuid.bytes[::-1] + bytes([8, FIXTURE_RFCOMM_CHANNEL])
         assert fake.marker == str(peer.fixture_uuid) and fake.hfp_uuid != fake.marker
         assert set(fake.profiles.values()) == {fake.marker, fake.hfp_uuid}
         fake.defer(fake.pair)
 
     try:
+        allocate = peer.available_rfcomm_channel
+
+        def fake_allocate():
+            probe = Mock()
+            probe.getsockname.return_value = ('02:00:00:00:00:01', FIXTURE_RFCOMM_CHANNEL)
+            socket_api = SimpleNamespace(AF_BLUETOOTH=socket.AF_BLUETOOTH, SOCK_STREAM=socket.SOCK_STREAM,
+                                         BTPROTO_RFCOMM=socket.BTPROTO_RFCOMM, socket=Mock(return_value=nullcontext(probe)))
+            with patch.object(hfp, 'socket', socket_api):
+                channel = allocate()
+            socket_api.socket.assert_called_once_with(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+            probe.bind.assert_called_once_with(('02:00:00:00:00:01', 0))
+            probe.listen.assert_called_once_with(1)
+            return channel
+
         with (patch.object(hfp, 'publish_input', side_effect=publish),
+              patch.object(peer, 'available_rfcomm_channel', side_effect=fake_allocate),
               patch.object(peer, 'listen_sco', return_value=nullcontext()),
               patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 60))):
             peer.run()
@@ -415,6 +438,30 @@ def exercise_hfp():
     assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
 
 
+def exercise_unpublished_hfp():
+    bus = dbus.SessionBus(private=True)
+    fake = BlueZ(bus, 'hfp', b'', hfp_published=False)
+    record = dict(channels=0, at_responses=0, pcm_samples=0, pcm_packets=0, cleanup_errors=[])
+    peer = fake.peer = hfp.HandsFreePeer(SimpleNamespace(seconds=5, inquiry_periods=8), record)
+    try:
+        with (patch.object(peer, 'available_rfcomm_channel', return_value=FIXTURE_RFCOMM_CHANNEL),
+              patch.object(hfp, 'publish_input') as publish):
+            try:
+                peer.run()
+            except hfp.FixtureError as error:
+                assert str(error) == 'hfp-service-not-registered'
+            else:
+                raise AssertionError('unpublished HFP service accepted')
+            publish.assert_not_called()
+    finally:
+        try:
+            peer.close()
+        finally:
+            fake.close()
+    assert fake.hfp_uuid and not fake.marker
+    assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sbc', type=Path, required=True)
@@ -424,7 +471,8 @@ def main():
     for role in ('source', 'sink', 'control'):
         exercise(role, args.sbc)
     exercise_hfp()
-    print('Four Classic audio peer roles passed using private D-Bus and local sockets.')
+    exercise_unpublished_hfp()
+    print('Four Classic audio peer roles and the missing HFP advertisement check passed.')
 
 
 if __name__ == '__main__':

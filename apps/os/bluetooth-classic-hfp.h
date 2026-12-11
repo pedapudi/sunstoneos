@@ -15,8 +15,10 @@ struct bt_security;
 int os_classic_hfp_init(struct bt_acl *, struct bt_security *,
                         int (*publish)(enum ss_classic_event_type, unsigned, unsigned,
                                        const void *, size_t));
+/* Other results follow bt_rfcomm_begin. */
+enum { BT_HFP_NO_ENDPOINT = 2 };
 int os_classic_hfp_open(struct bt_rfcomm *, struct bt_rfcomm_registry *,
-                        const struct bt_sdp *, uint64_t deadline);
+                       const struct bt_sdp *, uint8_t channel, uint64_t deadline);
 int os_classic_hfp_service(void);
 int os_classic_hfp_pump(struct bt_rfcomm *);
 int os_classic_hfp_close(struct bt_rfcomm *, uint64_t deadline);

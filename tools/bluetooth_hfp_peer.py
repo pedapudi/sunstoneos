@@ -28,10 +28,9 @@ CAPTURE_SAMPLES = 32 * PERIOD
 # to HCI CVSD signed 16-bit PCM in net/bluetooth/sco.c.
 SOL_BLUETOOTH, BT_DEFER_SETUP, SOL_SCO, SCO_OPTIONS = 274, 7, 17, 1
 RX_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
-HF_CHANNEL = 7  # BlueZ src/profile.c's default HF channel.
 
 
-def service_record(service):
+def service_record(service, channel):
     # HFP 1.9 section 6.3. The standard HF class matches the board's SDP
     # query. BlueZ uses the private UUID to authorize the RFCOMM service.
     return (
@@ -40,7 +39,7 @@ def service_record(service):
         f'<uuid value="{service}"/><uuid value="0x111e"/><uuid value="0x1203"/>'
         '</sequence></attribute><attribute id="0x0004"><sequence>'
         '<sequence><uuid value="0x0100"/></sequence>'
-        f'<sequence><uuid value="0x0003"/><uint8 value="0x{HF_CHANNEL:02x}"/></sequence>'
+        f'<sequence><uuid value="0x0003"/><uint8 value="0x{channel:02x}"/></sequence>'
         '</sequence></attribute><attribute id="0x0005"><sequence>'
         '<uuid value="0x1002"/></sequence></attribute><attribute id="0x0009"><sequence>'
         '<sequence><uuid value="0x111e"/><uint16 value="0x0109"/></sequence>'
@@ -108,6 +107,18 @@ class HandsFreePeer(ClassicPeer):
             if expected is None or not expected(line):
                 raise FixtureError('hfp-at-response')
             expected = None
+
+    def available_rfcomm_channel(self):
+        # Linux assigns a free server channel when it listens on channel zero.
+        # BlueZ binds it again when registering the matching SDP record.
+        address = self.call(self.adapter_properties.Get, ADAPTER, 'Address')
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM) as probe:
+            probe.bind((str(address), 0))
+            probe.listen(1)
+            _, channel = probe.getsockname()
+        if not 1 <= channel <= 30:
+            raise FixtureError('hfp-rfcomm-channel')
+        return channel
 
     def listen_sco(self):
         listen = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_SCO)
@@ -207,14 +218,18 @@ class HandsFreePeer(ClassicPeer):
     def run(self):
         self.setup()
         service = uuid.uuid4()
-        profile = self.register('hands_free', service, Channel=dbus.UInt16(HF_CHANNEL),
-                                ServiceRecord=service_record(service))
+        server = self.available_rfcomm_channel()
+        profile = self.register('hands_free', service, Channel=dbus.UInt16(server),
+                                ServiceRecord=service_record(service, server))
+        # RegisterProfile can succeed even when the server bind failed.
+        if str(service) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
+            raise FixtureError('hfp-service-not-registered')
         self.register_marker()
         self.require_marker()
         self.enable('Pairable')
         self.enable('Discoverable')
         self.record['stage'] = 'registered'
-        publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([self.args.inquiry_periods]))
+        publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([self.args.inquiry_periods, server]))
         self.wait(lambda: profile.channel is not None, 'hfp-rfcomm')
         if not self.bond_present(self.properties()):
             raise FixtureError('hfp-bond')

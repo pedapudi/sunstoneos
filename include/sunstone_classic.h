@@ -115,7 +115,7 @@ struct ss_classic_peer {
     uint16_t clock_offset;
     uint8_t allow_just_works, minimum_security;
     uint8_t pin[17];
-    uint8_t accept_hid_channels;
+    uint8_t accept_hid_channels, hfp_rfcomm_channel;
     /* A2DP Source only. Match this exact advertised SBC endpoint format.
      * All zero selects any compatible endpoint. */
     uint8_t source_sbc_endpoint[4];
@@ -127,7 +127,9 @@ struct ss_classic_peer {
  * creation from an app-owned bond list. When restore_only is set, the app
  * receives no profile data unless encryption used the stored key.
  * For HID, accept_hid_channels lets the selected encrypted peer initiate
- * the HID channels. Declare a third dynamic channel for concurrent SDP. */
+ * the HID channels. Declare a third dynamic channel for concurrent SDP.
+ * For HFP, hfp_rfcomm_channel selects an advertised channel in SDP (1–30).
+ * Zero selects the first Hands-Free endpoint. */
 int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
                        const struct ss_classic_bond *, size_t bonds,
                        int restore_only, uint64_t timeout_us);
