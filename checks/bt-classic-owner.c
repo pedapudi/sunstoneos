@@ -95,6 +95,45 @@ int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoi
     return -1;
 }
 
+static void passive_sink_cancellation(void)
+{
+    classic.profile = SS_CLASSIC_A2DP_SINK;
+    classic.state = OPENING;
+    classic.encrypted = 1;
+    classic.operation_by = 3000;
+    classic.deadline = 2 * CLASSIC_RTX_US;
+    controller.transport.now = 2000;
+    page.state = BT_ACL_CONNECTED;
+    atomic_store(&classic.closing_by, 0);
+    assert(cancel_opening_sink() == 0 && classic.state == OPENING);
+
+    /* The lower step delivered Disconnection Complete and closed its
+     * channels on this pass. The HCI reason wins if the operation also expires. */
+    page.state = BT_ACL_CLOSED;
+    page.reason = 0x13;
+    controller.transport.now = classic.operation_by;
+    secure = 0;
+    assert(cancel_opening_sink() == 1 && classic.state == CLOSING);
+    assert(classic.disconnect_status == page.reason);
+    assert(atomic_load(&classic.closing_by) == classic.operation_by + CLASSIC_RTX_US);
+    assert(cancel_opening_sink() == 0);
+
+    classic.state = OPENING;
+    atomic_store(&classic.closing_by, 0);
+    page.state = BT_ACL_CONNECTED;
+    assert(cancel_opening_sink() == 1 && classic.state == CLOSING);
+    assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT);
+    assert(atomic_load(&classic.closing_by) == classic.operation_by + CLASSIC_RTX_US);
+
+    classic.state = OPENING;
+    atomic_store(&classic.closing_by, classic.operation_by + 17);
+    assert(cancel_opening_sink() == 0 && classic.state == OPENING);
+    assert(atomic_load(&classic.closing_by) == classic.operation_by + 17);
+
+    classic.profile = SS_CLASSIC_A2DP_SOURCE;
+    assert(cancel_opening_sink() == 0 && classic.state == OPENING);
+}
+
 int main(void)
 {
     const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
@@ -230,5 +269,6 @@ int main(void)
     classic.hid.state = BT_HID_HOST_CLOSING;
     assert(profile_security() == 1);
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
+    passive_sink_cancellation();
     return 0;
 }

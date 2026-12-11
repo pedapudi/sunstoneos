@@ -210,7 +210,21 @@ static const struct bt_l2cap_channel *channel(uint64_t id)
     return NULL;
 }
 
-static int sdp_sessions(void)
+static int retire_closed_sdp_reply(struct bt_sdp_server_session *s)
+{
+    for (unsigned i = 0; i < BT_L2CAP_PDUS; ++i) {
+        const struct bt_l2cap_pdu *p = &audio.lower->tx[i];
+        if (p->state == BT_L2CAP_FREE || p->serial != s->tx_serial) continue;
+        if (p->channel != s->channel || p->link != s->link) return -1;
+        if (p->state != BT_L2CAP_COMPLETED && p->state != BT_L2CAP_FAILED) return 0;
+        if (bt_l2cap_release_result(audio.lower, p->serial) != 1) return -1;
+        s->tx_serial = 0;
+        return 1;
+    }
+    return -1;
+}
+
+static int sdp_sessions(unsigned acl_closed)
 {
     int live = 0;
     for (unsigned i = 0; i < audio.sdp.session_count; ++i) {
@@ -219,9 +233,15 @@ static int sdp_sessions(void)
         const struct bt_l2cap_channel *c = channel(s->channel);
         if (s->error || !c || c->state == BT_L2CAP_QUARANTINED) return -1;
         if (c->state == BT_L2CAP_CLOSED) {
+            if (acl_closed && (c->completion != BT_L2CAP_CONFIRMED || c->psm != 1 ||
+                c->link != audio.link || s->link != c->link)) return -1;
             if (s->tx_serial) {
-                live = 1;
-                continue;
+                const int retired = acl_closed ? retire_closed_sdp_reply(s) : 0;
+                if (retired < 0) return -1;
+                if (!retired) {
+                    live = 1;
+                    continue;
+                }
             }
             const int released = bt_sdp_server_release_channel(&audio.sdp, s->channel);
             if (released < 0) return -1;
@@ -242,7 +262,7 @@ static int sdp_sessions(void)
 int os_classic_audio_pump(void)
 {
     if (!audio.profile) return 0;
-    if (sdp_sessions() < 0 || bt_sdp_server_pump(&audio.sdp) < 0) return -1;
+    if (sdp_sessions(0) < 0 || bt_sdp_server_pump(&audio.sdp) < 0) return -1;
     struct bt_avdtp *avdtp = media();
     if (avdtp) {
         const uint64_t previous = avdtp->media_retired;
@@ -312,7 +332,18 @@ int os_classic_audio_close(uint64_t deadline)
             return -1;
         audio.close_by = deadline;
     }
-    const int sdp = sdp_sessions();
+    unsigned acl_closed = 0;
+    if (audio.profile == SS_CLASSIC_A2DP_SINK) {
+        const struct bt_acl *acl = audio.lower->acl;
+        for (unsigned i = 0; i < acl->link_count; ++i)
+            if (acl->links[i].generation == audio.link && acl->links[i].state == BT_ACL_CLOSED)
+                acl_closed = 1;
+    }
+    /* There can be no wire traffic after Disconnection Complete. The closing
+     * workers may release only their confirmed lower channels and results. */
+    if (acl_closed && (bt_avdtp_pump(avdtp) < 0 || (audio.control && bt_avrcp_pump(audio.control) < 0)))
+        return -1;
+    const int sdp = sdp_sessions(acl_closed);
     if (sdp < 0) return -1;
     if (sdp || (avdtp && (avdtp->signal || avdtp->media)) || (audio.control && audio.control->channel))
         return 0;

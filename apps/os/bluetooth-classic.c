@@ -515,8 +515,31 @@ static int serial_open_failed(void)
     return 1;
 }
 
+static int cancel_opening_sink(void)
+{
+    if (classic.state != OPENING || classic.profile != SS_CLASSIC_A2DP_SINK)
+        return 0;
+    const struct bt_acl_link *acl = link();
+    if (!acl || !classic.encrypted) return -1;
+    const uint64_t now = classic.acl.hci->transport.now;
+    /* L2CAP confirmed the channels closed when it processed Disconnection
+     * Complete. Preserve that reason even if the application bound also ran out. */
+    if (acl->state == BT_ACL_CLOSED) {
+        close_connecting(now, acl->reason);
+        return 1;
+    }
+    if (now >= classic.operation_by &&
+        !atomic_load_explicit(&classic.closing_by, memory_order_acquire)) {
+        close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
+        return 1;
+    }
+    return 0;
+}
+
 static int profiles(void)
 {
+    const int cancelled = cancel_opening_sink();
+    if (cancelled) return cancelled;
     const int security = profile_security();
     if (security != 1) return security;
     if (classic.profile & AUDIO_PROFILES) {
