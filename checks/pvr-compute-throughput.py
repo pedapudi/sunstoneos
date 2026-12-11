@@ -98,11 +98,20 @@ def expect(actual, expected, label):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('captures', type=pathlib.Path)
+    parser.add_argument('--dense-fp32', type=pathlib.Path, help='Capture of the fully unrolled FP32 program')
     args = parser.parse_args()
     before, after = args.captures / 'fp32-baseline', args.captures / 'fp32-grouped'
     expect((before / 'kernel.spv').read_bytes(), (after / 'kernel.spv').read_bytes(), 'FP32 input')
     expect(fmad_groups((before / 'program.bin').read_bytes()), {'single': 16}, 'Baseline FMAD groups')
     expect(fmad_groups((after / 'program.bin').read_bytes()), {'single': 2, 'paired': 7}, 'Paired FMAD groups')
+
+    if args.dense_fp32:
+        dense = (args.dense_fp32 / 'program.bin').read_bytes()
+        expect(fmad_groups(dense), {'single': 2, 'paired': 255}, 'Straight-line FMAD groups')
+        ir = final_ir(args.dense_fp32, 'cs_fp32_throughput_common')
+        fmad = [int(n) for n in re.findall(r'^\s*(\d+): [^\n]*p0: fmad ', ir, re.M)]
+        expect(fmad, list(range(fmad[0], fmad[0] + 257)), 'Straight-line FMAD sequence')
+        print(f'PASS straight-line FP32: {len(list(groups(dense)))} groups, {len(dense) - 8} instruction bytes')
 
     before, after = args.captures / 'isa-baseline', args.captures / 'isa-grouped'
     original = shader_array(before, 'cs_dependent_common')

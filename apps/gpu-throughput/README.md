@@ -24,6 +24,13 @@ Use `sunstoneos/shaders/pvr_mimus_linear.cl` from mimus revision
 `*-grouped` variants use the overlay. Keep the emitted binaries, manifests
 and headers in the local build cache.
 
+For the straight-line FP32 comparison, use the grouped build of
+`checks/pvr-compute-fp32.cl` as the control and compile
+`checks/pvr-compute-fp32-dense.cl` with the same compiler and ABI. Put the two
+headers in the `fp32-baseline` and `fp32-grouped` slots. Pass the new capture
+directory as `--dense-fp32` to `checks/pvr-compute-throughput.py` alongside
+the original comparison captures to verify the straight-line group sequence.
+
 Configure `SUNSTONE_APPLICATION=gpu-throughput`, `SUNSTONE_A733_OS_GPU=ON` and
 `SUNSTONE_GPU_THROUGHPUT_PROGRAMS` set to the directory containing the four
 variant directories. Build `sunstone-a733-os-gpu-throughput`. The returning
