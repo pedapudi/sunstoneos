@@ -77,3 +77,22 @@ compilers' output.
 Pass the captures' parent directory to the check. The generated queue program
 headers provide the same resource metadata and raw USC used by the board
 fixture.
+
+`pco-prefetch.patch` uses the two USC data-request counters to overlap
+independent cached compute loads. Register allocation keeps both addresses
+live until both waits. Post-allocation legalization checks the physical
+references and only moves the first wait across pure address operations and
+the second load when both addresses and results are available and independent.
+Each counter has one request pending. Both waits precede the first use of the
+results. See the [backend LD instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/backend-instruction.html)
+and [WDF instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/data-access-instructions/WDF.html).
+
+The prefetch check compares two copies of the compiler that both carry
+`pco-compute.patch`. Apply `pco-prefetch.patch` to only one of them. Compile
+the same pinned mimus source and `checks/pvr-compute-dependent-load.cl` with
+both compilers through profile 3 as above. Pass the four capture directories
+in this order to `checks/pvr-compute-prefetch.py`: serial mimus, overlapping
+mimus, dependent-load serial, dependent-load overlapping. The check reads the
+LD and WDF encodings from the linked USC and verifies the register lifetimes
+for the overlapping pairs in disassembled PCO IR. The dependent-load case
+must have identical bytes under both compilers.
