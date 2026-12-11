@@ -113,6 +113,7 @@ def prepare(source, build_id):
     for file in sorted((HERE / 'winsys').glob('pvr_sunstone*')):
         shutil.copyfile(file, destination / file.name)
     (destination / 'pvr_sunstone_build_id.h').write_text(f'#define PVR_SUNSTONE_BUILD_ID "{build_id}"\n')
+    call(['patch', '--batch', '--forward', '-p1', '-i', HERE / 'winsys/compute-batch.patch'], cwd=source)
 
 
 def link_driver(build, target):
