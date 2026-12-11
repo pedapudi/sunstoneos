@@ -2425,6 +2425,41 @@
       "lib/source/utils.c": "5039b34c8e912927d8fea4fbadc65d8d8c7a80707e21494dc79da99f64ebe0da"
     }
   },
+  "zephyr-v4.2.1-a2dp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/a2dp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/a2dp.c",
+    "sha256": "e72de58d1557c7fc150c932ff896fc7b31d13ac917f50d58ee3db2ff1a6e88b5",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-a2dp.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/include/zephyr/bluetooth/classic/a2dp.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/a2dp.h",
+    "sha256": "56718f0ff1f456f30136636bfeb7f82743581c031e8869294d2a6ed4ae888587",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avdtp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avdtp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avdtp.c",
+    "sha256": "9001680734d7f456002fd5686fabbaa58427e9f00588bdc25d8d7629ff042eec",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avdtp.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/include/zephyr/bluetooth/classic/avdtp.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avdtp.h",
+    "sha256": "e708ba6f90b5362095c42ead535b4f11ae71f05155683803085adaab2a562fe8",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avdtp_internal.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avdtp_internal.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avdtp_internal.h",
+    "sha256": "e0bf809b7cdf774ebe605562affea62e801910d30f71cf8d4826c54f85ae5bec",
+    "license": "Apache-2.0"
+  },
   "zephyr-v4.2.1-avctp.c": {
     "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
     "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avctp.c",

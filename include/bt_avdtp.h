@@ -4,13 +4,17 @@
 #include "bt_l2cap.h"
 #define BT_AVDTP_PSM 0x19u
 #define BT_AVDTP_SEID 1u
-#define BT_AVDTP_RESPONSE 32u
-#define BT_AVDTP_PAYLOAD 1024u
+/* Largest supported signal is SET_CONFIGURATION: two header bytes, two
+ * SEIDs, a two-byte Media Transport TLV and an eight-byte SBC codec TLV. */
+#define BT_AVDTP_RESPONSE (2u + 2u + 2u + 8u)
+#define BT_AVDTP_PAYLOAD BT_L2CAP_MTU
+/* The A2DP media packet has a 12-byte RTP header and a 1-byte SBC header. */
+#define BT_AVDTP_SBC_HEADER 13u
 /* Stream endpoint states from AVDTP1.3 section 9 for the one SBC sink. */
 enum bt_avdtp_stream { BT_AVDTP_IDLE, BT_AVDTP_CONFIGURED, BT_AVDTP_OPEN,
     BT_AVDTP_STREAMING, BT_AVDTP_CLOSING, BT_AVDTP_ABORTING };
 enum bt_avdtp_error { BT_AVDTP_OK, BT_AVDTP_LOWER, BT_AVDTP_EXPIRED,
-    BT_AVDTP_PROTOCOL, BT_AVDTP_IDENTITY, BT_AVDTP_SECURITY };
+    BT_AVDTP_PROTOCOL, BT_AVDTP_IDENTITY, BT_AVDTP_SECURITY, BT_AVDTP_REMOTE };
 /* One copied media packet: whole SBC frames after the RTP and media payload
  * headers. gap counts packets the application never received before this
  * one, including invalid and dropped packets. pdu is the L2CAP serial. */
@@ -21,15 +25,22 @@ struct bt_avdtp_media {
     unsigned frames, length, gap, published;
     uint8_t bytes[BT_AVDTP_PAYLOAD];
 };
+struct bt_avdtp_rtp {
+    uint32_t ssrc, timestamp;
+    uint16_t sequence;
+};
 struct bt_avdtp {
     struct bt_l2cap *l2cap;
     int (*policy)(void *,uint64_t,uint16_t,unsigned);
     void *context;
     uint64_t link, signal, media, tx_serial, deadline, response_us, close_deadline;
     uint64_t next_serial, dropped, invalid, gaps;
+    uint64_t source_setup_by, request_by, remote_endpoints;
+    struct bt_avdtp_rtp rtp;
     uint8_t capabilities[4], configuration[4], response[BT_AVDTP_RESPONSE];
     unsigned response_length, int_seid, closing, sequence_valid;
     unsigned initialized, lower_checked;
+    uint8_t source, incoming, source_phase, remote_seid, label, request;
     uint16_t sequence;
     enum bt_avdtp_stream stream;
     enum bt_avdtp_error error;
@@ -49,10 +60,17 @@ struct bt_avdtp {
 int bt_avdtp_init(struct bt_avdtp *,struct bt_l2cap *,const uint8_t capabilities[4],uint64_t response_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,
     struct bt_avdtp_media *,unsigned slot_count);
+/* One A2DP source endpoint. SBC masks describe the formats the application
+ * can encode. The source initiates the stream on a secure ACL link and uses
+ * the caller's RTP sequence, sample timestamp and synchronization source. */
+int bt_avdtp_init_source(struct bt_avdtp *,struct bt_l2cap *,const uint8_t capabilities[4],uint64_t response_us,
+    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context);
+int bt_avdtp_connect(struct bt_avdtp *,uint64_t link,const struct bt_avdtp_rtp *,uint64_t deadline);
 /* Install beneath the RFCOMM registry like bt_sdp_server_admit. Incoming
  * PSM0x19 reserves the next channel generation as the signaling channel of
  * the only admitted link, then as its media channel after an accepted OPEN.
- * Outgoing PSM0x19 is refused; other PSMs delegate unchanged, also after a
+ * Outgoing PSM0x19 is admitted for the registered source. Other PSMs
+ * delegate unchanged, also after a
  * sink fault, which refuses only PSM0x19. */
 int bt_avdtp_admit(void *,uint64_t,uint16_t,unsigned);
 /* One lower step, channel maintenance, at most one signaling command with
@@ -63,6 +81,15 @@ int bt_avdtp_admit(void *,uint64_t,uint16_t,unsigned);
  * channel is held and no local close is pending, each step first rechecks
  * the policy for PSM0x19; any result but1 is a retained SECURITY fault. */
 int bt_avdtp_step(struct bt_avdtp *,unsigned uart_budget,uint64_t deadline);
+/* Advance after an already completed lower step in a shared owner. */
+int bt_avdtp_pump(struct bt_avdtp *);
+uint64_t bt_avdtp_deadline(const struct bt_avdtp *,uint64_t until);
+/* A caller-owned packet starts with BT_AVDTP_SBC_HEADER bytes for RTP/SBC,
+ * followed by one to fifteen whole SBC frames. Send fills the header and the
+ * lower worker copies the packet once. 1 queued, 0 backpressure, -1 refused.
+ * The size limit is the connected peer's negotiated L2CAP media MTU. */
+size_t bt_avdtp_media_mtu(const struct bt_avdtp *);
+int bt_avdtp_send(struct bt_avdtp *,uint8_t *packet,size_t bytes,uint64_t deadline);
 /* Oldest published media; release it by serial to free the slot. */
 const struct bt_avdtp_media *bt_avdtp_media(const struct bt_avdtp *);
 int bt_avdtp_release_media(struct bt_avdtp *,uint64_t serial);

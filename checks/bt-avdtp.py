@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the AVDTP SBC sink over the actual lower stack, SDP sink record and pinned libsbc."""
+"""Check AVDTP and AVRCP over the lower stack with real SBC encoding and decoding."""
 import argparse
 import hashlib
 import json
@@ -108,13 +108,16 @@ log+=run([cc,'-std=c11','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-Iche
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c',
          'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_avrcp.c','checks/bt-avrcp.c','-o',str(avrcp)])
 log+=run([str(avrcp)])
-native=a.output/'bt_avdtp.o'
-log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude','-Ichecks',
-          '-c','drivers/bluetooth/bt_avdtp.c','-o',str(native)])
+native=[]
+for name in ('bt_avdtp','bt_avrcp'):
+    obj=a.output/(name+'.o')
+    log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude',
+              '-c',f'drivers/bluetooth/{name}.c','-o',str(obj)])
+    native.append(obj)
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands
-manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,avrcp,native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
+manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,avrcp,*native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
 manifest['compiler']={'path':cc,'sha256':hashlib.sha256(pathlib.Path(cc).read_bytes()).hexdigest()}
-manifest['result']='AVDTP SBC sink over actual UART/HCI/ACL/L2CAP and SDP with pinned libsbc frames, ASan/UBSan and native AVDTP compilation passed; no physical radio or source device.'
+manifest['result']='AVDTP SBC source and sink and AVRCP controller and target passed over UART/HCI/ACL/L2CAP with ASan/UBSan and freestanding AArch64 compilation. Physical interoperability remains unqualified.'
 (a.output/'results.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print(log,end='');print(manifest['result'])
