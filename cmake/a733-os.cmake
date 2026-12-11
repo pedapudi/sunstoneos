@@ -194,6 +194,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/peripheral.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-le-links-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT SUNSTONE_A733_BLUETOOTH_MEASURE)
+    message(FATAL_ERROR "bluetooth-le-links-check needs the radio and Bluetooth measurement")
+  endif()
+  add_sunstone_application(bluetooth-le-links-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-le-links-check/main.c")
+  add_sunstone_image(sunstone-a733-os-bluetooth-le-links-check
+    LIFETIME ${os_lifetime} APPLICATION bluetooth-le-links-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "bluetooth-hid-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")

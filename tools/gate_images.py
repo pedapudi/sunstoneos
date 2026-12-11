@@ -283,6 +283,13 @@ IMAGES = {
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
         '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
+    'ret-bluetooth-le-links': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-le-links-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-le-links-check',
+        'elf': 'sunstone-a733-os-bluetooth-le-links-check.elf'},
     'ret-bluetooth-classic': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=bluetooth-classic-check',

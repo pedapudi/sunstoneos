@@ -150,10 +150,12 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
 - **Connect:** `ss_ble_connect(address type, address, parameters, timeout)`
   returns a link number. Events: `CONNECTED` with the parameters,
   `DISCONNECTED` with the reason, `PARAMS_UPDATED`, and `PARAM_REQUEST`, which
-  the application answers with `ss_ble_param_reply`. The service unmasks the LE
-  Remote Connection Parameter Request event, so every change the peer asks for
-  reaches the application (Vol 6 Part B 5.1.7.2; Zephyr's `le_param_req`,
-  `conn.h:1735`; NimBLE's `BLE_GAP_EVENT_CONN_UPDATE_REQ`).
+  the application answers with `ss_ble_param_reply`. The service unmasks
+  the HCI LE Remote Connection Parameter Request event. In measurement
+  builds, `CONNECTED.initial_interval` comes from the controller's LE
+  Connection Complete event. The existing `params` field contains the
+  current parameters when the service publishes `CONNECTED`, after the
+  ATT MTU exchange. A parameter update can occur between those events.
 - **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one
   of: discover primary services (all or by UUID), characteristics, descriptors;
   read by handle, by UUID, or long; write with or without response; subscribe
@@ -170,6 +172,17 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   Zephyr's `bt_gatt_discover`, `bt_gatt_read`, `bt_gatt_write` and
   `bt_gatt_subscribe` (`gatt.h:1889-2286`) and NimBLE's `ble_gattc_*`
   (`ble_gatt.h:356-579`).
+
+### Concurrent link fixture
+
+The `bluetooth-le-links-check` image connects to a native GATT peripheral
+and an emulated BlueZ peripheral. The native `bluetooth-check` peer publishes
+a per-run nonce in its scan response. The BlueZ peer advertises a per-run
+service UUID. Both links stay open while the application posts discovery,
+read and write requests to both. Each peer supplies a separately seeded
+300-byte value. The result records overlap time, disconnection reasons,
+shared controller packet credits, and each link's initial, current and
+requested intervals.
 
 ## Peripheral
 

@@ -93,6 +93,9 @@ struct ss_ble_event {
     uint32_t token;
     uint32_t passkey;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    /* Raw interval in HCI LE Connection Complete, in 1.25 ms units. Set on
+     * successful CONNECTED. Uses the alignment space before received_ticks. */
+    uint16_t initial_interval;
     /* Physical counter after framing the final HCI packet which caused this
      * scan report or ATT receive event. Zero for other events. */
     uint64_t received_ticks;

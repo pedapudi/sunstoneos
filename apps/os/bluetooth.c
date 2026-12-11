@@ -1103,6 +1103,9 @@ static void link_connected(unsigned i)
     struct ss_ble_event *e;
     if(!link_event(i,K_CONNECTED,SS_BLE_EVENT_CONNECTED,&e))return;
     e->address_type=l->peer_type;memcpy(e->address,l->peer,6);set_params(&e->params,&l->current);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    e->initial_interval=l->connected.interval_min;
+#endif
     e->event_type=l->peripheral?SS_BLE_PERIPHERAL:SS_BLE_CENTRAL;
     e->mtu=(uint16_t)k->gatt.mtu;
     atomic_store_explicit(&k->mtu,k->gatt.mtu,memory_order_release);
