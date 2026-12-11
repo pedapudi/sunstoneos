@@ -5,6 +5,8 @@
   "local_worktree": "/home/sunil/git/mimus-worktrees/app-model-s7-1208",
   "branch": "port/sunstoneos-nomanifest-1208",
   "application_directory": "sunstoneos",
+  "task_count": 9,
+  "task_count_basis": "Up to seven parallel-runtime workers, one host responder and one optional NPU producer in the pinned application",
   "dashboard": {
     "title": "Local speech recognition",
     "document": "docs/mimus.md"

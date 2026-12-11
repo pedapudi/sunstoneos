@@ -92,12 +92,19 @@ struct ss_control_route {
 };
 enum ss_control_gate_phase { SS_GATE_OPEN, SS_GATE_ACQUIRING, SS_GATE_HELD, SS_GATE_RELEASING };
 struct ss_control {
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    struct ss_control_slot *slot;
+    struct { _Alignas(64) _Atomic uint64_t *word; } pending[SS_CONTROL_CPUS];
+    struct { _Alignas(64) _Atomic uint64_t *word; } parked[SS_CONTROL_CPUS];
+    _Atomic uintptr_t *parked_on[SS_CONTROL_CPUS];
+#else
     struct ss_control_slot slot[SS_OWNER_SLOTS];
     /* Remote publishers set the pending words; the owner alone moves its
      * cursor. One cache line each, so no owner shares a line with another. */
-    struct { _Alignas(64) _Atomic uint64_t word[2]; } pending[SS_CONTROL_CPUS];
-    struct { _Alignas(64) _Atomic uint64_t word[2]; } parked[SS_CONTROL_CPUS];
+    struct { _Alignas(64) _Atomic uint64_t word[SS_OWNER_WORDS]; } pending[SS_CONTROL_CPUS];
+    struct { _Alignas(64) _Atomic uint64_t word[SS_OWNER_WORDS]; } parked[SS_CONTROL_CPUS];
     _Atomic uintptr_t parked_on[SS_CONTROL_CPUS][SS_OWNER_SLOTS];
+#endif
     struct { _Alignas(64) unsigned value; } cursor[SS_CONTROL_CPUS];
     struct ss_control_ops ops;
     uint64_t active_mask;
@@ -143,14 +150,14 @@ void ss_control_park(struct ss_control *, unsigned cpu, unsigned slot);
 void ss_control_wake(struct ss_control *, unsigned cpu, unsigned slot);
 void ss_control_park_on(struct ss_control *, unsigned cpu, unsigned slot, const void *resource);
 void ss_control_wake_on(struct ss_control *, unsigned cpu, unsigned slot, const void *resource);
-void ss_control_wake_mask(struct ss_control *, unsigned cpu, const uint64_t slots[2], const void *resource);
+void ss_control_wake_mask(struct ss_control *, unsigned cpu, _Atomic uint64_t *slots, const void *resource);
 void ss_control_snapshot(struct ss_control *, unsigned, struct ss_control_state *);
 bool ss_control_applied(const struct ss_control *, unsigned, uint64_t);
 void ss_control_wait(struct ss_control *, unsigned, uint64_t); /* task only, IRQs enabled */
 unsigned ss_control_drain(struct ss_control *, unsigned); /* max sixteen records */
 /* Shared visited words define one maintenance epoch. Reissued hints remain
  * pending but cannot cause a second visit before a new epoch. */
-unsigned ss_control_drain_excluding(struct ss_control *, unsigned, uint64_t visited[2]);
+unsigned ss_control_drain_excluding(struct ss_control *, unsigned, uint64_t *visited);
 /* Consume only this owner's hint for one registered slot. A hint reissued by
  * consume remains pending; the ordinary scan cursor and other slots are unchanged. */
 unsigned ss_control_drain_slot(struct ss_control *, unsigned cpu, unsigned slot);

@@ -9,6 +9,7 @@
  * a733_video_encoder_close: module gate, bus gate, reset, then PLL_VE1 disabled; domain 3 stays ON. The service is the
  * decoder's (apps/os/video_decode.c) with the encoder's registers and one picture geometry; the two share no state. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_gpu_resources.h"
@@ -154,6 +155,7 @@ static struct {
     TaskHandle_t waiter;
 } ve={.dev={.site=0x961,.owner=&owner},.gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(video_encode, owner_tcb);
 static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}

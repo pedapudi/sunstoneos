@@ -89,7 +89,7 @@ static int qwait_notify(struct qwait w)
 {
     if (!w.until) { (void)ulTaskNotifyTakeIndexed(PVR_COMPUTE_FAST_NOTIFY, pdTRUE, portMAX_DELAY); return 1; }
     if (sunstone_deadline_now_us() >= w.until) return 0;
-    return sunstone_deadline_wait_until(w.until) == SUNSTONE_DEADLINE_ERROR ? -1 : 1;
+    return sunstone_deadline_task_wait_until(w.until, PVR_COMPUTE_FAST_NOTIFY) == SUNSTONE_DEADLINE_ERROR ? -1 : 1;
 }
 static int qwait_step(struct pvr_compute_queue *q, uint64_t seq, struct qwait w)
 {
@@ -235,9 +235,6 @@ int gpu_queue_context_create(const struct gpu_queue_context_config *c, uint32_t 
     if (q->final_close) return GPU_QUEUE_REFUSED;
     if (q->create_done == 1) return attach_create(q, c, ticks, out, info);
     if (q->create_done) return GPU_QUEUE_REFUSED;
-#ifdef SUNSTONE_A733_OS
-    if (!pvr_gpu_service_deadline_register(q->service)) return GPU_QUEUE_FAULT;
-#endif
     if (!q->create_pending) {
         if (!c->program || !pvr_compute_queue_runtime_program(c->program) || !c->lease_count ||
             (!c->lease_requests && c->lease_count > GPU_QUEUE_INLINE_LEASES) || c->reserved || c->priority > GPU_QUEUE_PRIORITY_HIGH ||
@@ -761,9 +758,6 @@ int gpu_queue_context_join_sized(struct gpu_queue_context *out, struct gpu_queue
     if (atomic_load(&q->lost)) return GPU_QUEUE_FAULT;
     if (atomic_load(&q->create_done) != 1) return GPU_QUEUE_BUSY;
     if (capacity < q->lease_count) return GPU_QUEUE_REFUSED;
-#ifdef SUNSTONE_A733_OS
-    if (!pvr_gpu_service_deadline_register(q->service)) return GPU_QUEUE_FAULT;
-#endif
     int r = pvr_compute_queue_copy_lease_info(q, client, info, capacity);
     if (r == GPU_QUEUE_OK) *out = (struct gpu_queue_context){q->generation, client};
     return r;

@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--output',required=True,type=Path)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     source=(ROOT/'apps/os/application.c').read_text()
-    names=('os_notify_waiter','os_wake','os_wait_begin','os_wait_end','slotless_wait_until',
+    names=('os_notify_waiter','os_wake','os_wait_begin','os_wait_end',
            'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
            'time_generation_changed','os_time_changed','ss_time_wait')
     waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]

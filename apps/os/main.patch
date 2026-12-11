@@ -1,11 +1,12 @@
 --- main.c
 +++ main-os.c
-@@ -1,4 +1,15 @@
+@@ -1,4 +1,16 @@
 -#include "application.h"
 +/* Generated in the build directory, where "application.h" would name the
 + * generated application header. */
 +#include "../board/application.h"
 +#include "os.h"
++#include "os-task.h"
 +#include "supervisor-wait.h"
 +#include "cpu-return.h"
 +#include "radio-quiesce.h"
@@ -359,7 +360,7 @@
      }
  }
  #else
-@@ -396,23 +568,10 @@
+@@ -396,23 +568,11 @@
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
@@ -380,6 +381,7 @@
 -#endif
 -    if(!a733_native_usb_init_clients(&providers.shared,&b,board_live,board_fail,NULL,A733_RAIL_HOLDERS(board_rail_holders),
 -        A733_CLOCK_HOLDERS(board_clock_holders),pck_clients,pck_count))platform_panic("board shared providers",4);
++    if(!os_scheduler_tasks_prepare())platform_panic("scheduler task capacity",4);
 +    if(!os_board_providers_init(&b,board_usb0_provider_fail,
 +         A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
 +    if(a733_board_host_workload(s->workload)&&(!os_usb_quiesce_start||!os_usb_quiesce_start()))

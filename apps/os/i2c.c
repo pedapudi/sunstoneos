@@ -9,6 +9,7 @@
  * never on the tick. The owner and the interrupt handler share a bus only inside a kernel critical section, so the
  * engine needs no lock. A controller is held by this service from open until close, and never touched otherwise. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_i2c_bus.h"
@@ -68,6 +69,7 @@ static const uint32_t unsampled=SS_I2C_LINES_UNSAMPLED;
 static struct bus buses[A733_I2C_BUS_COUNT];
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(i2c, owner_tcb);
 static StackType_t owner_stack[2048];
 static atomic_uint quiesce_wanted,quiesced;
 /* The buses whose header pins the OS took at boot (os_i2c_pins): a route whose pins a granted device holds is absent. */
