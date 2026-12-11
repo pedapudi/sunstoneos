@@ -173,6 +173,10 @@ application mapping. It uses `DC ZVA` on Normal memory where the hardware suppor
 without a clean. GPU-accessible, service-held and undeclared write-back extents still get a clean. The ledger retains
 the dirty state of a CPU-only extent until a later clean or cache-policy conversion.
 
+On port 3-3, 1 GiB CPU-only acquisitions completed in 93.0 to 93.1 ms with zero clean time. The service task ran on a
+Cortex-A55 core for both caller affinities. The zeroing and clean control and the current result are in
+[the application evidence](../evidence/application.jsonl), entries `1796968758956013868-554ff81f` and
+`1796969176287688758-c0b8e15d`.
 
 ### Real-time cost of the broadcast invalidation
 
