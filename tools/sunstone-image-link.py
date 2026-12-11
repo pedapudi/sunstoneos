@@ -251,7 +251,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     public_calls |= {'clock_gettime', 'clock_getres'}
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy
     # (apps/vdec-check/record.h), which the vdec-check application reads.
-    public_calls.add('vdec_check_record')
+    public_calls |= {'vdec_check_record', 'vdec_check_sequence'}
     # And the video encoder's (apps/venc-check/record.h), which the venc-check application reads.
     public_calls.add('venc_check_record')
     # Object inventories include references in discarded sections. A public

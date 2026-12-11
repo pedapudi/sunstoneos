@@ -20,6 +20,12 @@ IMAGES = {
     'ret-vdec': {'configure': [
         '-DSUNSTONE_APPLICATION=vdec-check',
     ], 'target': 'sunstone-a733-os-vdec-check', 'elf': 'sunstone-a733-os-vdec-check.elf'},
+    'ret-h264-decode': {'configure': ['-DSUNSTONE_APPLICATION=h264-decode'],
+                        'target': 'sunstone-a733-os-h264-decode', 'elf': 'sunstone-a733-os-h264-decode.elf'},
+    'ret-hevc-decode': {'configure': ['-DSUNSTONE_APPLICATION=hevc-decode',
+        '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
+        '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
+    ], 'target': 'sunstone-a733-os-hevc-decode', 'elf': 'sunstone-a733-os-hevc-decode.elf'},
     'standalone-jpeg': {'configure': ['-DSUNSTONE_JPEG_FIXTURE=ON'],
                        'target': 'sunstone-a733-jpeg', 'elf': 'sunstone-a733-jpeg.elf'},
     'standalone-h264': {'project': 'apps/h264', 'board_project': True, 'configure': [],
