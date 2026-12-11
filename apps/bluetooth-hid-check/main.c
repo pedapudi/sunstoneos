@@ -282,6 +282,8 @@ static int rendezvous(void)
 
 static int encrypt(int reconnect)
 {
+    if (reconnect && !result.bond_reloaded)
+        return failed(PROTOCOL, SS_BLE_EVENT_ENCRYPTED);
     if (reconnect && !central->security) {
         int r = ss_ble_secure(link, SS_BLE_ENCRYPTED);
         if (r < 0) return failed(REQUEST, r);
@@ -456,6 +458,8 @@ static int card_run(const struct ss_span *bounds, int restore)
         return failed(STORAGE, r);
     if (restore) {
         r = stored_bond();
+        /* The SDK clears the live table before importing. The restore link
+         * can only accept encryption proved with a key from this boot's read. */
         if (!r)
             r = ss_ble_bond_load(&bond_files, bond_path);
         if (r)
