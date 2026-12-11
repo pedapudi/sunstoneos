@@ -42,6 +42,17 @@ its A76 rates. The paced run let the two A55 streams complete more
 sweeps, so it did not hold the entire memory traffic mix constant.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
+### CPU0 one-shot timer with mitigations enabled
+
+With mitigations ON throughout, one-shot reduced quiet PPI30
+interrupts from 100 to 10 per 100 ms. Three periodic runs passed the
+measurement checks. Across the two accepted one-shot runs, CPU3
+rose from 9.375 to 10.917 µs and CPU4 rose from 34.917 to 35.958 µs.
+Both exceeded the +1 µs allowance. The third one-shot run returned
+normally after a 4.426 ms CPU0 wake. The decoder rejected the four
+missing sample periods. The trace places 4.362 ms of that wake
+before timer dispatch. [Scheduler board records](../evidence/scheduler.jsonl)
+
 **Board-qualified scope:** GPU and NPU completion wake latency, from the completion interrupt handler's entry to the waiting task running, in one returning image on port 3-1 (entry `1794707177945351013-cb244af9`): alone, with both devices running, and with five CPU workers streaming.
 
 ## Capabilities
