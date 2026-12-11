@@ -21,7 +21,7 @@ The SunstoneOS winsys replaces `winsys/powervr/` and runs in the application at 
 | `render_target_dataset_create`, `_destroy` (`CREATE_HWRT_DATASET`) | `pvr_replay_hwrt` takes the same arguments | The service creates and retires objects by ID. |
 | `render_ctx_create`, `render_ctx_destroy` (`CREATE_CONTEXT` render) | `pvr_render_context_build` and two client rings (`pvr_cccb_init`); CLEANUP of both contexts | The service creates and retires objects by ID. |
 | `render_submit` (geometry, partial render, fragment) | `pvr_job_stream_decode`, `pvr_job_kick_render_pair` and `pvr_job_kick_fragment` | Live submissions use the same command encoders as replay. |
-| `compute_ctx_create`, `compute_submit` | `pvr_compute_context_build` and `pvr_job_kick_stream` | Each Mesa compute context owns a CDM ring and its context-switch state. |
+| `compute_ctx_create`, `compute_submit`, optional aggregate compute submit | `pvr_compute_context_build` and `pvr_job_append_dispatch` | Each Mesa compute context owns its CDM ring and context-switch state. One KICK publishes the accepted task and update pairs that fit in the ring. |
 | `transfer_ctx_create`, `transfer_submit` | `pvr_job_kick_stream` on a private TQ3D fragment ring | The worker validates the whole batch before accepting it and places the wait on its first command and the signal on its last. |
 | `null_job_submit` | Service-side asynchronous join of waits and a signal | The winsys provides `vk_sync_type` over binary and 64-bit timeline payloads. |
 | `buffer_create_from_fd`, `buffer_get_fd` (dma-buf) | not offered: one application per image | none |
@@ -86,6 +86,50 @@ frame's fence before comparing all BGRA pixels to llvmpipe. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
+## Vulkan compute throughput
+
+An application can pass consecutive compute command buffers to one
+`vkQueueSubmit`. Mesa groups compute tasks in that run when the winsys
+supports an aggregate submit. The driver preserves the first external wait,
+orders each task and its timeline update, and signals the submission after
+the last update. The ring has room for eight filter tasks in one publication.
+Render, transfer and explicit event operations bound the aggregation.
+[Command translation and firmware ordering](gpu-vulkan-streams.md)
+
+The RGBA filter uses one 32-tap loop over a storage buffer. Mesa proves the
+trip count and keeps the unroll inside NIR's expansion budget. PCO steers
+an FMAD result toward the color of the preceding accumulator when the
+allocation graph permits it. The grouper pairs instructions whose physical
+registers, source encodings and predicates allow both phases. The compiler
+also combines input loads after unrolling. The generated shader uses
+208 groups per invocation, with 64 dual FMAD groups and 16 data-wait groups.
+It has a whole-shader issue ceiling of 9.925 GMAC/s at 1008 MHz.
+[The fixture and exact output comparison](../../apps/vulkan-compute-transfer/README.md)
+
+The 16 KiB system-level cache serves ordinary Vulkan BOs unless Mesa
+requests uncached device access. Their CPU mappings remain uncached and
+the firmware-owned context and parameter backing retain the requested
+device cache policy. The filter rewrites its CPU input and output allocations
+between fenced rounds to check visibility at the same addresses.
+[Cache policy and independent coherence measurements](gpu-slc-coherence.md)
+
+| Filter configuration | GMAC/s | Measured time for 32 images | `vkQueueSubmit` wall time | KICKs for all 40 jobs |
+| --- | ---: | ---: | ---: | ---: |
+| Separate kicks, looped shader, SLC bypass | 0.3687 | 91.011 ms | 4.948 ms | 40 |
+| Batch, looped shader, SLC bypass | 0.3779 | 88.802 ms | 1.003 ms | 5 |
+| Batch, compiler optimized, SLC bypass | 0.5902 | 56.853 ms | 1.006 ms | 5 |
+| Separate kicks, looped shader, SLC enabled | 1.0897 | 30.791 ms | 4.916 ms | 40 |
+| Batch, compiler optimized, SLC enabled | 1.3397 | 25.046 ms | 0.999 ms | 5 |
+
+All configurations pass 1,310,720 exact output comparisons. With all
+three changes, mean time per measured image is 0.783 ms. The ideal issue
+time is 0.106 ms, and the 0.677 ms remainder includes data service, shader
+stalls and dispatch. The shader requests 5.37 MB per image across all
+lanes, with 294 KB of distinct bytes. At the 16.32 GB/s DRAM pin rate
+those endpoints take 0.329 ms and 0.018 ms respectively. These are traffic
+models. Effective memory service and actual occupancy were not measured.
+[Vulkan compute evidence](../evidence/gpu-vulkan-on-board.jsonl)
+
 ## The compiler runs on the board
 
 The driver compiles its own internal shaders while it runs: clears, attachment loads and stores, transfers and partial-render stores are built with NIR and compiled through PCO in `imagination/vulkan/pvr_usc.c`, `pvr_arch_cmd_buffer.c`, `pvr_arch_spm.c`, `pvr_arch_mrt.c` and `pvr_transfer_frag_store.c`. These shaders do not pass through the pipeline cache. The compiler is therefore linked into the application in either option; the options differ only in where application pipelines compile.
@@ -115,7 +159,7 @@ The driver gaps come first, each landing with a host check, in this order:
 The Mesa build for the board follows, then the stages below. Each stage ends with one board run that confirms a prediction.
 
 1. **Live off-screen rendering.** The rotating cube uses a flat colour per face, a depth buffer and a uniform matrix per frame. The A76 compiled the graphics pipeline in 12.728 ms. The median time from submit to fence was 704.5 µs, and the longest was 833 µs. All 245,760 pixels across 60 frames matched llvmpipe, and the return receipt counted 60 GPU jobs. [Cube board measurement](../evidence/gpu-vulkan-on-board.jsonl)
-2. **Compute and transfer.** Vulkan compute dispatches and copies through the compute and transfer contexts. Proof: a compute result and a buffer-to-image copy equal their host references.
+2. **Compute and transfer.** Vulkan dispatches and buffer copies through the compute and transfer contexts. The filter and the compute-to-transfer test match their CPU references. The latter finishes both jobs and checks both the copied range and the untouched guard words. [Board evidence](../evidence/gpu-vulkan-on-board.jsonl)
 3. **Host pipeline cache.** Application pipelines load from a `VkPipelineCache` written on the host. Proof: identical cube pixels and a start-up time without the pipeline compile.
 4. **Memory swapchain.** The SunstoneOS WSI platform with linear swapchain images and present calls. Proof: each presented image equals llvmpipe's frame, read from swapchain memory with no copy by the application.
 5. **Scan-out.** The display owner scans out presented images, after the display bring-up of [gpu-graphics.md](gpu-graphics.md)'s second milestone.

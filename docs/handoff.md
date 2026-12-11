@@ -6,8 +6,10 @@ GPU lifecycle, read-only SD and CPU/background records in
 [GPU](evidence/gpu-owner-events.jsonl), [SD](evidence/sd-owner-events.jsonl) and
 [other-owner evidence](evidence/other-owner-events.jsonl). Physical DMA and I2S
 validation needs current nonsecure DMA access authority. Headset validation
-needs an accessory and admitted input; the radio's implemented 25 MHz mode does
-not meet the vendor-rate requirement. [Remaining provider waits](designs/remaining-owner-waits.md)
+needs an accessory and admitted input. The radio uses four-bit 25 MHz for bootstrap
+and has run sustained traffic at tuned 200 MHz SDR104. [Radio data](radio-data.md)
+
+[Remaining provider waits](designs/remaining-owner-waits.md)
 cover Type-C, GPIO power, PMIC and legacy diagnostics.
 
 SunstoneOS runs FreeRTOS on the Orange Pi Zero 3W/A733. The

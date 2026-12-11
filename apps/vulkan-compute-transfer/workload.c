@@ -22,7 +22,8 @@ enum {
     X(CreateShaderModule) X(DestroyShaderModule) X(CreateComputePipelines) X(DestroyPipeline) \
     X(CreateCommandPool) X(DestroyCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) \
     X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdDispatch) X(CmdCopyBuffer) X(CmdPipelineBarrier) \
-    X(CreateSemaphore) X(DestroySemaphore) X(CreateFence) X(DestroyFence) X(QueueSubmit) X(WaitForFences)
+    X(CmdPushConstants) X(CreateSemaphore) X(DestroySemaphore) X(CreateFence) X(DestroyFence) \
+    X(ResetFences) X(QueueSubmit) X(WaitForFences)
 
 struct driver {
 #define MEMBER(name) PFN_vk##name name;
@@ -92,10 +93,59 @@ static void host_read(const struct driver *v, VkCommandBuffer cmd, VkPipelineSta
     v->CmdPipelineBarrier(cmd, stage, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, NULL, 0, NULL);
 }
 
-void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
-                          size_t bytes, struct compute_transfer_result *out)
+enum {
+    FILTER_WIDTH = 128, FILTER_HEIGHT = 64, FILTER_TAPS = 32, FILTER_CHANNELS = 4,
+    FILTER_SOURCE_WIDTH = FILTER_WIDTH + FILTER_TAPS - 1,
+    FILTER_SOURCE_WORDS = COMPUTE_FILTER_JOBS * FILTER_HEIGHT * FILTER_SOURCE_WIDTH * FILTER_CHANNELS,
+    FILTER_RESULT_WORDS = COMPUTE_FILTER_JOBS * COMPUTE_FILTER_WORDS_PER_JOB,
+    FILTER_WORDS = FILTER_TAPS + FILTER_SOURCE_WORDS + FILTER_RESULT_WORDS,
+};
+
+_Static_assert(FILTER_WIDTH * FILTER_HEIGHT * FILTER_CHANNELS == COMPUTE_FILTER_WORDS_PER_JOB,
+               "filter result dimensions match the receipt");
+_Static_assert(COMPUTE_FILTER_WORDS_PER_JOB * FILTER_TAPS == COMPUTE_FILTER_MACS_PER_JOB,
+               "filter work matches the receipt");
+
+static uint32_t filter_pixel(unsigned i, unsigned round)
 {
-    *out = (struct compute_transfer_result){.magic = COMPUTE_TRANSFER_MAGIC, .version = 1};
+    return 1 + ((i ^ (i >> 8)) * 83u + round * 53u) % 255u;
+}
+
+static uint32_t filter_weight(unsigned tap)
+{
+    return 1 + (tap < FILTER_TAPS / 2 ? tap : FILTER_TAPS - 1 - tap);
+}
+
+static void prepare_filter(float *buffer, unsigned round)
+{
+    for (unsigned i = 0; i < FILTER_TAPS; ++i) buffer[i] = (float)filter_weight(i);
+    for (unsigned i = 0; i < FILTER_SOURCE_WORDS; ++i) buffer[FILTER_TAPS + i] = (float)filter_pixel(i, round);
+    memset(&buffer[FILTER_TAPS + FILTER_SOURCE_WORDS], 0, FILTER_RESULT_WORDS * sizeof(float));
+}
+
+static void verify_filter(const float *buffer, unsigned round, struct compute_filter_result *out)
+{
+    const float *result = &buffer[FILTER_TAPS + FILTER_SOURCE_WORDS];
+    for (unsigned row = 0; row < COMPUTE_FILTER_JOBS * FILTER_HEIGHT; ++row) {
+        for (unsigned x = 0; x < FILTER_WIDTH; ++x) {
+            for (unsigned channel = 0; channel < FILTER_CHANNELS; ++channel) {
+                const unsigned source = (row * FILTER_SOURCE_WIDTH + x) * FILTER_CHANNELS + channel;
+                uint32_t expected = 0;
+                for (unsigned tap = 0; tap < FILTER_TAPS; ++tap)
+                    expected += filter_pixel(source + tap * FILTER_CHANNELS, round) * filter_weight(tap);
+                const unsigned at = (row * FILTER_WIDTH + x) * FILTER_CHANNELS + channel;
+                out->common.compute_differences += result[at] != (float)expected;
+            }
+        }
+    }
+    out->checked_words += FILTER_RESULT_WORDS;
+}
+
+static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t bytes,
+                struct compute_transfer_result *out, struct compute_filter_result *filter,
+                uint64_t (*now_us)(void), uint64_t (*read_kicks)(void))
+{
+    *out = (struct compute_transfer_result){.magic = COMPUTE_TRANSFER_MAGIC, .version = filter ? 2 : 1};
     VkInstance instance = VK_NULL_HANDLE;
     PFN_vkDestroyInstance destroy_instance = NULL;
     struct driver v = {0};
@@ -160,11 +210,16 @@ void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
 
     VkQueue queue;
     v.GetDeviceQueue(v.device, family, 0, &queue);
-    CHECK(make_buffer(&v, &source, COMPUTE_WORDS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
-    CHECK(make_buffer(&v, &destination, TRANSFER_WORDS, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
     const uint32_t sentinel = UINT32_C(0xedcba987);
-    for (unsigned i = 0; i < COMPUTE_WORDS; ++i) source.words[i] = initial(i);
-    for (unsigned i = 0; i < TRANSFER_WORDS; ++i) destination.words[i] = sentinel;
+    if (filter) {
+        CHECK(make_buffer(&v, &source, FILTER_WORDS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    } else {
+        CHECK(make_buffer(&v, &source, COMPUTE_WORDS,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT));
+        CHECK(make_buffer(&v, &destination, TRANSFER_WORDS, VK_BUFFER_USAGE_TRANSFER_DST_BIT));
+        for (unsigned i = 0; i < COMPUTE_WORDS; ++i) source.words[i] = initial(i);
+        for (unsigned i = 0; i < TRANSFER_WORDS; ++i) destination.words[i] = sentinel;
+    }
 
     const VkDescriptorSetLayoutBinding binding = {
         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -197,9 +252,11 @@ void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
         .pBufferInfo = &descriptor,
     };
     v.UpdateDescriptorSets(v.device, 1, &write, 0, NULL);
+    const VkPushConstantRange push = {.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT, .size = sizeof(uint32_t)};
     const VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1, .pSetLayouts = &set_layout,
+        .pushConstantRangeCount = filter != NULL, .pPushConstantRanges = filter ? &push : NULL,
     };
     CHECK(v.CreatePipelineLayout(v.device, &layout_info, NULL, &layout));
     const VkShaderModuleCreateInfo shader_info = {
@@ -223,13 +280,58 @@ void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
     CHECK(v.CreateCommandPool(v.device, &pool_info, NULL, &pool));
     const VkCommandBufferAllocateInfo commands = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-        .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 2,
+        .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = filter ? COMPUTE_FILTER_JOBS : 2,
     };
-    VkCommandBuffer command[2];
+    VkCommandBuffer command[COMPUTE_FILTER_JOBS];
     CHECK(v.AllocateCommandBuffers(v.device, &commands, command));
     const VkCommandBufferBeginInfo begin = {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = filter ? 0 : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
+    const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (filter) {
+        for (uint32_t i = 0; i < COMPUTE_FILTER_JOBS; ++i) {
+            CHECK(v.BeginCommandBuffer(command[i], &begin));
+            v.CmdBindPipeline(command[i], VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            v.CmdBindDescriptorSets(command[i], VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+            v.CmdPushConstants(command[i], layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(i), &i);
+            v.CmdDispatch(command[i], FILTER_WIDTH / 8, FILTER_HEIGHT / 4, 1);
+            if (i + 1 == COMPUTE_FILTER_JOBS)
+                host_read(&v, command[i], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+            CHECK(v.EndCommandBuffer(command[i]));
+        }
+        CHECK(v.CreateFence(v.device, &fence_info, NULL, &fence[0]));
+        const VkSubmitInfo batch = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = COMPUTE_FILTER_JOBS, .pCommandBuffers = command,
+        };
+        uint64_t kicks_before = read_kicks ? read_kicks() : 0;
+        if (kicks_before == UINT64_MAX) CHECK(VK_ERROR_DEVICE_LOST);
+        for (unsigned round = 0; round < COMPUTE_FILTER_ROUNDS; ++round) {
+            prepare_filter((float *)source.words, round);
+            uint64_t start = now_us();
+            CHECK(v.QueueSubmit(queue, 1, &batch, fence[0]));
+            uint64_t submitted = now_us();
+            ++out->submissions;
+            CHECK(v.WaitForFences(v.device, 1, fence, VK_TRUE, UINT64_C(1000000000)));
+            uint64_t complete = now_us();
+            ++out->fences;
+            filter->jobs += COMPUTE_FILTER_JOBS;
+            if (round) {
+                filter->submit_us += submitted - start;
+                filter->elapsed_us += complete - start;
+            }
+            verify_filter((const float *)source.words, round, filter);
+            CHECK(v.ResetFences(v.device, 1, fence));
+        }
+        if (read_kicks) {
+            uint64_t kicks_after = read_kicks();
+            if (kicks_after == UINT64_MAX || kicks_after < kicks_before) CHECK(VK_ERROR_DEVICE_LOST);
+            filter->kicks = kicks_after - kicks_before;
+        }
+        goto cleanup;
+    }
     CHECK(v.BeginCommandBuffer(command[0], &begin));
     v.CmdBindPipeline(command[0], VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     v.CmdBindDescriptorSets(command[0], VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
@@ -248,7 +350,6 @@ void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
 
     const VkSemaphoreCreateInfo semaphore_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     CHECK(v.CreateSemaphore(v.device, &semaphore_info, NULL, &ready));
-    const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     for (unsigned i = 0; i < 2; ++i) CHECK(v.CreateFence(v.device, &fence_info, NULL, &fence[i]));
     const VkPipelineStageFlags transfer_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     const VkSubmitInfo submit[] = {
@@ -296,4 +397,18 @@ cleanup:
     if (instance && destroy_instance) destroy_instance(instance, NULL);
 #undef INSTANCE
 #undef CHECK
+}
+
+void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
+                          size_t bytes, struct compute_transfer_result *out)
+{
+    run(gipa, code, bytes, out, NULL, NULL, NULL);
+}
+
+void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
+                        size_t bytes, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
+                        struct compute_filter_result *out)
+{
+    *out = (struct compute_filter_result){0};
+    run(gipa, code, bytes, &out->common, out, now_us, read_kicks);
 }

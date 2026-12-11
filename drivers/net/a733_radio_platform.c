@@ -312,7 +312,8 @@ static int host_time(void *cookie,uint64_t *out)
  * the board kernel's readl and writel do: those checks and a DSB SY pair on every access made each about 0.75 us, and
  * the controller's polls 9.3 us each, a third of the owner's time per frame in run 1796847385247123140-45917259.
  * Device-nGnRnE accesses to one peripheral reach it in program order; the controller's explicit barriers stay where the
- * CPU's memory must reach the IDMAC first (before DLBA and CMD), without the checks around them. */
+ * CPU's memory must reach the IDMAC first (before DLBA and CMD). The native barrier still checks the current
+ * task and the live platform lock. */
 static int owned_call(const struct a733_radio_platform *p)
 {
     return p->ops.read_owned&&p->host.entered&&p->host_checked&&p->checked_call==p->host.calls&&!p->core_call&&p->stage==RSTAGE_READY&&

@@ -69,8 +69,13 @@ struct ss_gpu_vk_request {
     };
 };
 /* Timing samples belong to the most recently retired render submission. They
- * span worker admission to first kick, and first kick to worker observation. */
-struct ss_gpu_vk_reply { uint64_t id, value; uint32_t submit_us, kick_to_done_us; };
+ * span worker admission to first kick, and first kick to worker observation.
+ * QUERY also returns the number of accepted compute and transfer KICKs. */
+struct ss_gpu_vk_reply {
+    uint64_t id, value;
+    uint32_t submit_us, kick_to_done_us;
+    uint64_t dispatch_kicks;
+};
 /* Application's registered GPU owner task. The service copies the descriptors
  * before it returns. GPU accesses continue to require a live mapping of the
  * corresponding ss_memory_acquire block. DROP and UNMAP wait for retirement

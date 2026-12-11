@@ -10,7 +10,8 @@ enum {
     DEPTH_TILE = 4,
     ROWS_PER_LANE = 4,
     CHANNELS_PER_LANE = 4,
-    CHUNK_DEPTH = DEPTH / 2,
+    /* Keep full-range int16 × int8 inner sums in int32, in whole tiles. */
+    CHUNK_DEPTH = (0x7fffffff / (32768 * 128)) / DEPTH_TILE * DEPTH_TILE,
     SUMS_OFFSET = 65536,
     TAGS_OFFSET = SUMS_OFFSET - ROWS * CHANNELS / (ROWS_PER_LANE * CHANNELS_PER_LANE) * 4,
 };
@@ -37,7 +38,7 @@ static inline void accumulate_chunk(__local struct operand_tile *tile,
         sums[row] = (int4)(0);
 
     #pragma unroll 1
-    for (uint depth = first; depth < first + CHUNK_DEPTH; depth += DEPTH_TILE) {
+    for (uint depth = first; depth < min((uint)DEPTH, first + CHUNK_DEPTH); depth += DEPTH_TILE) {
         tile->activation[lane] = nir_dma_ld_pco(2,
             nir_uadd64_32(activations.x, activations.y, activation_base + depth * 2));
         if (lane < TILE_CHANNELS)
@@ -86,26 +87,36 @@ cs_integer_local_common(void)
     uint tile_row = gy * TILE_ROWS;
 
     __local struct operand_tile tile;
-    int4 first[ROWS_PER_LANE], second[ROWS_PER_LANE];
-    /* Each chunk is bounded by 512 * 32767 * 128, within signed 32 bits. */
-    accumulate_chunk(&tile, weights, activations, tile_channel, tile_row,
-                     local_x, local_y, 0, first);
-    accumulate_chunk(&tile, weights, activations, tile_channel, tile_row,
-                     local_x, local_y, CHUNK_DEPTH, second);
+    uint4 low[ROWS_PER_LANE];
+    int4 upper[ROWS_PER_LANE];
+    #pragma unroll
+    for (uint r = 0; r < ROWS_PER_LANE; ++r) {
+        low[r] = (uint4)0;
+        upper[r] = (int4)0;
+    }
+    #pragma unroll 1
+    for (uint chunk = 0; chunk < DEPTH; chunk += CHUNK_DEPTH) {
+        int4 partial[ROWS_PER_LANE];
+        accumulate_chunk(&tile, weights, activations, tile_channel, tile_row,
+                         local_x, local_y, chunk, partial);
+        #pragma unroll
+        for (uint r = 0; r < ROWS_PER_LANE; ++r) {
+            low[r] += as_uint4(partial[r]);
+            upper[r] += partial[r] >> 8;
+        }
+    }
 
     uint row_base = tile_row + local_y * ROWS_PER_LANE;
     uint channel_base = tile_channel + local_x * CHANNELS_PER_LANE;
     #pragma unroll
     for (uint row = 0; row < ROWS_PER_LANE; ++row) {
-        uint4 first_low = as_uint4(first[row]);
-        uint4 low = first_low + as_uint4(second[row]);
-        uint4 carry = as_uint4(low < first_low) & 1u;
-        uint4 high = as_uint4(first[row] < 0) + as_uint4(second[row] < 0) + carry;
+        const uint4 carry = as_uint4((as_uint4(upper[row]) << 8) > low[row]) & 1u;
+        const uint4 high = as_uint4(upper[row] >> 24) + carry;
         #pragma unroll
         for (uint channel = 0; channel < CHANNELS_PER_LANE; ++channel) {
             uint index = (row_base + row) * CHANNELS + channel_base + channel;
             uint2 dest = nir_uadd64_32(output.x, output.y, SUMS_OFFSET + 8 * index);
-            nir_dma_st_pco(1, dest, low[channel], high[channel]);
+            nir_dma_st_pco(1, dest, low[row][channel], high[channel]);
         }
     }
 

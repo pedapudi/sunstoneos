@@ -101,6 +101,17 @@ int main(void)
     assert(a733_vk_vm_unpin(&vm, VA + 32, 24) == SS_GPU_VK_OK);
     assert(a733_vk_vm_finish(&vm) == SS_GPU_VK_REFUSED && umem_free(&u, &block) == UMEM_BUSY);
 
+    /* Enabling the GPU SLC changes the leaf's bypass bit. The CPU mapping
+     * still comes from the admitted Normal-NC block. */
+    struct ss_gpu_vk_map cached = {.block = block.base, .offset = 4 * UMEM_PAGE,
+        .bytes = UMEM_PAGE, .va = VA + UMEM_CHUNK};
+    assert(a733_vk_vm_map(&vm, &cached) == SS_GPU_VK_OK);
+    assert(walk(fw, cached.va) == ((block.base + cached.offset) | 1));
+    assert(a733_vk_vm_cpu(&vm, cached.va, 4, 0) == cpu(NULL, block.base + cached.offset));
+    assert(a733_vk_vm_unmap_begin(&vm, &cached) == SS_GPU_VK_OK);
+    assert(!walk(fw, cached.va));
+    assert(a733_vk_vm_unmap_end(&vm) == SS_GPU_VK_OK);
+
     /* Disjoint VAs can alias a BO with identical protection and caching. */
     other = map;
     other.va += 2 * UMEM_CHUNK;

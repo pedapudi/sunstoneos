@@ -1,0 +1,20 @@
+--- a/src/imagination/vulkan/pvr_arch_job_context.c
++++ b/src/imagination/vulkan/pvr_arch_job_context.c
+@@ -488,7 +488,7 @@
+                          device->heaps.pds_heap,
+                          store_load_state_bo_size,
+                          cache_line_size,
+-                         PVR_WINSYS_BO_FLAG_CPU_ACCESS,
++                         PVR_BO_ALLOC_FLAG_CPU_ACCESS,
+                          &sr_programs->store_load_state_bo);
+    if (result != VK_SUCCESS)
+       return result;
+@@ -1132,7 +1132,7 @@
+       device->heaps.general_heap,
+       rogue_get_cdm_context_resume_buffer_size(&device->pdevice->dev_info),
+       rogue_get_cdm_context_resume_buffer_alignment(&device->pdevice->dev_info),
+-      PVR_WINSYS_BO_FLAG_CPU_ACCESS | PVR_WINSYS_BO_FLAG_GPU_UNCACHED,
++      PVR_BO_ALLOC_FLAG_CPU_ACCESS | PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+       &ctx->ctx_switch.compute_state_bo);
+    if (result != VK_SUCCESS)
+       goto err_free_ctx;
