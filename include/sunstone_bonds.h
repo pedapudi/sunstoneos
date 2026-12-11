@@ -7,6 +7,9 @@
 
 struct ss_fs;
 
+/* Width of one version-1 record written by either bond save function. */
+#define SS_BOND_FILE_RECORD_BYTES 52u
+
 /* The 128-bit BR/EDR Link Key in HCI Link Key Notification and Link Key
  * Request Reply (Core 5.4, Vol 4, Part E). The peer address uses HCI byte order. */
 #define SS_CLASSIC_LINK_KEY_BYTES 16u

@@ -8,7 +8,7 @@
 /* Version 1 records share a fixed width and CRC. SBL carries LE identity,
  * keys and CCC fields. SBC carries the Classic identity, flags and Link Key
  * followed by zero bytes. The key structures have no ABI padding. */
-enum { BOND_BYTES = 52, BOND_CHECKSUM = 48 };
+enum { BOND_CHECKSUM = SS_BOND_FILE_RECORD_BYTES - sizeof(uint32_t) };
 enum bond_kind { BOND_LE = 'L', BOND_CLASSIC = 'C' };
 _Static_assert(sizeof(struct ss_ble_bond) == 41, "LE bond wire record");
 _Static_assert(sizeof(struct ss_classic_bond) == 23, "Classic bond wire record");
@@ -47,7 +47,7 @@ static int checked(const uint8_t *bytes)
     return 1;
 }
 
-static int append(struct ss_fs *fs, const char *path, uint8_t bytes[BOND_BYTES])
+static int append(struct ss_fs *fs, const char *path, uint8_t bytes[SS_BOND_FILE_RECORD_BYTES])
 {
     const uint32_t crc = checksum(bytes);
     for (size_t i = 0; i < sizeof(crc); ++i)
@@ -59,17 +59,17 @@ static int append(struct ss_fs *fs, const char *path, uint8_t bytes[BOND_BYTES])
         struct ss_stat st;
         r = ss_fstat(fs, fd, &st);
         /* An interrupted append may leave a suffix shorter than a record. */
-        if (!r && st.size % BOND_BYTES)
-            r = ss_ftruncate(fs, fd, st.size - st.size % BOND_BYTES);
+        if (!r && st.size % SS_BOND_FILE_RECORD_BYTES)
+            r = ss_ftruncate(fs, fd, st.size - st.size % SS_BOND_FILE_RECORD_BYTES);
         if (!r) {
-            const ssize_t written = ss_write(fs, fd, bytes, BOND_BYTES);
-            r = written == BOND_BYTES ? ss_fsync(fs, fd) : written < 0 ? (int)written : -EIO;
+            const ssize_t written = ss_write(fs, fd, bytes, SS_BOND_FILE_RECORD_BYTES);
+            r = written == SS_BOND_FILE_RECORD_BYTES ? ss_fsync(fs, fd) : written < 0 ? (int)written : -EIO;
         }
         const int closed = ss_close(fs, fd);
         if (!r)
             r = closed;
     }
-    erase(bytes, BOND_BYTES);
+    erase(bytes, SS_BOND_FILE_RECORD_BYTES);
     return r;
 }
 
@@ -77,7 +77,7 @@ int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bon
 {
     if (!fs || !path || !record)
         return -EINVAL;
-    uint8_t bytes[BOND_BYTES] = {'S', 'B', BOND_LE, 1};
+    uint8_t bytes[SS_BOND_FILE_RECORD_BYTES] = {'S', 'B', BOND_LE, 1};
     memcpy(bytes + 4, &record->bond, sizeof(record->bond));
     bytes[45] = (uint8_t)record->ccc_handle;
     bytes[46] = (uint8_t)(record->ccc_handle >> 8);
@@ -89,7 +89,7 @@ int ss_classic_bond_save(struct ss_fs *fs, const char *path, const struct ss_cla
 {
     if (!fs || !path || !bt_classic_bond_valid(bond))
         return -EINVAL;
-    uint8_t bytes[BOND_BYTES] = {'S', 'B', BOND_CLASSIC, 1};
+    uint8_t bytes[SS_BOND_FILE_RECORD_BYTES] = {'S', 'B', BOND_CLASSIC, 1};
     memcpy(bytes + 4, bond, sizeof(*bond));
     return append(fs, path, bytes);
 }
@@ -101,7 +101,7 @@ static int load(struct ss_fs *fs, const char *path, enum bond_kind kind,
     if (fd < 0)
         return fd == -ENOENT ? 0 : fd;
 
-    uint8_t bytes[BOND_BYTES];
+    uint8_t bytes[SS_BOND_FILE_RECORD_BYTES];
     int r = 0;
     for (;;) {
         const ssize_t read = ss_read(fs, fd, bytes, sizeof(bytes));
