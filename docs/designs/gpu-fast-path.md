@@ -98,8 +98,10 @@ between these boundaries is opaque.
 
 The optional fast-timing image brackets the same MTS write with the CPU
 counter for instrumented jobs. It puts PRE, CDM, POST and UPDATE in one KICK,
-then observes the firmware read cursor and timestamp words for at most
-240 µs. The observation loop ends independently of the ordinary
+then observes the firmware read cursor and completed timeline for at most
+240 µs. An acquire read of the submitted serial publishes both halves of
+each 64-bit timestamp before inspection. The observation loop ends
+independently of the ordinary
 interrupt-based completion. The owner holds the transport lock and uses the
 retained uncached page and admitted registers. There is no polling in the
 ordinary submission. The trace samples firmware power state and the SIDEKICK

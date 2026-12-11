@@ -460,7 +460,7 @@ static int probe_before(struct pvr_compute_queue *q, struct gpu_queue_dispatch_p
     return config->job_probe_sample(config->context, probe, 0) ? GPU_QUEUE_OK : GPU_QUEUE_REFUSED;
 }
 static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_probe *probe,
-    struct pvr_ccb_doorbell_span span)
+    struct pvr_ccb_doorbell_span span, uint32_t serial)
 {
 #if defined(__aarch64__)
     const struct pvr_gpu_service_config *config = &q->service->config;
@@ -475,6 +475,7 @@ static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_p
      * here even if the ordinary job is still waiting on its fence. */
     const uint64_t until = span.after + 240u * 24u;
     uint64_t began;
+    int completed = 0;
     do {
         began = gpu_dispatch_counter();
         if (!probe->kccb_first) {
@@ -482,16 +483,17 @@ static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_p
                 probe->kccb_first = gpu_dispatch_counter();
             else probe->kccb_last = began;
         }
-        if (!probe->firmware_post) {
-            const uint64_t post = timestamps[1];
-            __asm__ volatile("dmb oshld" ::: "memory");
+        /* UPDATE publishes both halves of each MIPS-written timestamp.
+         * The lock keeps this context on its one submitted serial. */
+        if (!completed && read_nc32_acquire(q->firmware[TIMELINE].storage.cpu) == serial) {
             probe->firmware_pre = timestamps[0];
-            probe->firmware_post = post;
+            probe->firmware_post = timestamps[1];
+            completed = 1;
         }
-    } while ((!probe->kccb_first || !probe->firmware_post) && began < until);
+    } while ((!probe->kccb_first || !completed) && began < until);
     probe->sampled_after = config->job_probe_sample(config->context, probe, 1);
 #else
-    (void)q; (void)probe; (void)span;
+    (void)q; (void)probe; (void)span; (void)serial;
 #endif
 }
 #endif
@@ -613,7 +615,7 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
 #ifdef SUNSTONE_GPU_FAST_TIMING
     if (probe) {
         q->client.queue->direct.span = NULL;
-        if (sent == PVR_CCCB_OK) probe_after(q, probe, span);
+        if (sent == PVR_CCCB_OK) probe_after(q, probe, span, last_serial);
     }
 #endif
     if (sent == PVR_CCCB_AGAIN || sent == PVR_CCCB_INVALID) {
