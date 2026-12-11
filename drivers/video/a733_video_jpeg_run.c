@@ -39,6 +39,17 @@ int a733_video_jpeg_begin(struct a733_video_jpeg_run *r,
     return 1;
 }
 
+int a733_video_jpeg_begin_parsed(struct a733_video_jpeg_run *r,
+    const struct a733_video_jpeg_ops *ops, void *ctx, const struct a733_video_jpeg_job *j,
+    const struct a733_video_jpeg *picture, uint64_t deadline)
+{
+    if (!picture || !j || picture->file_bytes != j->file_bytes ||
+        !a733_video_jpeg_begin(r, ops, ctx, j, deadline)) return 0;
+    r->picture = *picture;
+    r->parsed = 1;
+    return 1;
+}
+
 int a733_video_jpeg_begin_retained(struct a733_video_jpeg_run *r,
     const struct a733_video_jpeg_ops *ops,void *ctx,
     const struct a733_video_jpeg_job *job,uint64_t deadline,
@@ -144,9 +155,10 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
         break;
     }
     case A733_VIDEO_JPEG_PARSE:
-        if (!a733_video_jpeg_parse(r->job.input,r->job.file_bytes,&r->picture) ||
+        if ((!r->parsed && !a733_video_jpeg_parse(r->job.input,r->job.file_bytes,&r->picture)) ||
             r->picture.width > 1920 || r->picture.height > 1080 ||
             !a733_video_jpeg_prepare(&r->picture,&r->tables)) return fault(r);
+        r->parsed=0;
         r->stride=(r->picture.width+31u)&~31u;
         r->rows=(r->picture.height+31u)&~31u;
         if (r->job.luma_bytes < r->stride*r->rows ||

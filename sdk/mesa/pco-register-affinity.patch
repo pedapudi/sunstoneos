@@ -1,0 +1,81 @@
+--- a/src/imagination/pco/pco_ra.c
++++ b/src/imagination/pco/pco_ra.c
+@@ -43,6 +43,40 @@
+    unsigned offset;
+ };
+ 
++struct accumulator_preference {
++   unsigned predecessor;
++   unsigned successor;
++};
++
++struct accumulator_coloring {
++   struct ra_graph *graph;
++   struct accumulator_preference *preferences;
++   unsigned num_regs;
++};
++
++static unsigned choose_accumulator_reg(unsigned node,
++                                       BITSET_WORD *available,
++                                       void *data,
++                                       bool optimistic)
++{
++   struct accumulator_coloring *coloring = data;
++   struct accumulator_preference pref = coloring->preferences[node];
++   const unsigned neighbors[] = { pref.predecessor, pref.successor };
++
++   if (!optimistic) {
++      for (unsigned i = 0; i < ARRAY_SIZE(neighbors); ++i) {
++         if (!neighbors[i])
++            continue;
++
++         unsigned reg = ra_get_node_reg(coloring->graph, neighbors[i] - 1);
++         if (reg < coloring->num_regs && BITSET_TEST(available, reg))
++            return reg;
++      }
++   }
++
++   return __bitset_ffs(available, BITSET_WORDS(coloring->num_regs)) - 1;
++}
++
+ enum pco_ra_ctx_state {
+    PCO_RA_CTX_STATE_OPTIMAL,
+    PCO_RA_CTX_STATE_MAXIMUM,
+@@ -819,6 +853,37 @@
+       }
+    }
+ 
++   struct accumulator_coloring coloring = {0};
++   if (func->parent_shader->stage == MESA_SHADER_COMPUTE) {
++      coloring.graph = ra_graph;
++      coloring.num_regs = ctx->allocable_temps + ctx->allocable_vtxins;
++      coloring.preferences = rzalloc_array(ra_regs, struct accumulator_preference,
++                                             num_vars);
++
++      bool has_preference = false;
++      pco_foreach_instr_in_func (instr, func) {
++         if (instr->op != PCO_OP_FMAD || pco_instr_get_rpt(instr) != 1)
++            continue;
++
++         pco_ref dest = instr->dest[0], acc = instr->src[2];
++         if (!pco_ref_is_ssa(dest) || !pco_ref_is_ssa(acc) ||
++             !pco_ref_is_scalar(dest) || !pco_ref_is_scalar(acc) ||
++             _mesa_hash_table_u64_search(overrides, dest.val) ||
++             _mesa_hash_table_u64_search(overrides, acc.val) ||
++             live_ranges[acc.val].end != instr->index)
++            continue;
++
++         /* Keep the previous accumulator color when the existing graph
++          * allows it. This changes no lifetimes or interference edges. */
++         coloring.preferences[dest.val].predecessor = acc.val + 1;
++         coloring.preferences[acc.val].successor = dest.val + 1;
++         has_preference = true;
++      }
++
++      if (has_preference)
++         ra_set_select_reg_callback(ra_graph, choose_accumulator_reg, &coloring);
++   }
++
+    bool allocated = ra_allocate(ra_graph);
+    bool force_spill = PCO_DEBUG(RA_FORCE_SPILL);
+    if (ctx->state == PCO_RA_CTX_STATE_OPTIMAL && !allocated && !force_spill) {

@@ -45,6 +45,12 @@ enum pvr_cccb_result pvr_job_kick_render_pair(
 enum pvr_cccb_result pvr_job_kick_fragment(
     struct pvr_cccb *ring, unsigned char *fragment, uint32_t hwrt,
     const struct pvr_job_stage *stage, uint64_t now, uint64_t deadline);
+/* Compute or transfer: append one already decoded firmware task and its
+ * synchronization commands to the unpublished batch. Publish or discard
+ * using the CCCB batch operations under the same ownership. */
+enum pvr_cccb_result pvr_job_append_dispatch(
+    struct pvr_cccb *ring, enum pvr_job_kind kind, const void *command,
+    const struct pvr_job_stage *stage, uint64_t now, uint64_t deadline);
 /* Compute or transfer: the same stream and flags as the Mesa winsys submits.
  * Decode into the firmware record before touching a ring. */
 enum pvr_cccb_result pvr_job_kick_stream(

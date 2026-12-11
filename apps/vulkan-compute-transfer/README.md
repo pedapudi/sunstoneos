@@ -44,3 +44,68 @@ for the result. The little-endian fields in `workload.h` record the Vulkan
 status, its source line when there is a failure, the submission and fence
 counts, and the comparison results. The GPU receipt accounts for the two
 completed jobs.
+
+## Filter eight RGBA images in one submission
+
+`filter.comp` applies a 32-tap horizontal filter to each 128 × 64 RGBA image.
+One invocation reads the taps in source order and accumulates four channel
+sums. The CPU rewrites the same input allocation before each round and checks
+every output channel against integer arithmetic. Each sample and weight is a
+positive integer, and the maximum sum is below 2²⁴. The resulting floats are
+exact for this input range.
+
+The fixture records one command buffer per image and submits all eight with
+one fence. It reports the total GPU KICK count and measures queue submit and
+submit-to-fence time for four rounds after a warmup. CPU preparation and
+verification are outside those intervals. Each round contributes eight jobs
+to the receipt, including the warmup. Each measured job performs 1,048,576 MACs.
+
+Compile and validate `filter.comp` for Vulkan 1.1 with `glslangValidator -V
+--target-env vulkan1.1 -S comp` and `spirv-val --target-env vulkan1.1`.
+Append `--filter` to the host command and pass the compiled filter shader.
+For the board, pass the shader and a four-byte `fir1` input in that order,
+reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
+
+Pass `fir2` with 640 result bytes for the dispatch comparison. It runs the
+same eight command buffers behind one final fence per round. The batched
+condition sends all eight buffers in one Vulkan call. The serial condition
+makes one call for each command buffer. Mesa merges consecutive sync-free
+submit records within a call, so separate calls preserve the serial boundary. The
+conditions share the pipeline and buffers, rewrite the same input for each
+round, and alternate order. The receipt counts both warmups and all measured
+jobs. Its decoder requires 5 KICKs for the batched condition and 40 for the
+serial condition. The Vulkan submit-call time includes any waits inside Mesa.
+Use `--dispatch-compare` for the host fixture.
+
+The explicit `fir3` and `fir4` inputs are for a filter shader that accepts the
+image number in the low three push-constant bits and tests bit three to
+restrict source addresses to four rows. The CPU repeats the same four input
+rows across the full source span and verifies the ordinary output layout.
+The two modes select full and four-row addressing respectively. They both
+use the 320-byte result and one batch per round. The corresponding host
+arguments are `--locality-full` and `--locality-short`.
+
+Pass `fir5` with 640 result bytes for the CDM framing comparison. Both
+conditions record the same eight dispatches and use one KICK and fence per
+round. The first records eight command buffers. The second records one buffer,
+and Mesa emits one compute fence, stream terminate sequence and firmware
+completion UPDATE for the eight dispatches. The receipt must count 45 firmware
+jobs while exact verification covers all 80 images. Use `--framing-compare`
+for the host fixture.
+
+The register reservation experiment builds the driver with the
+[DOUTU reservation patch](../../sdk/mesa/experiments/fir-reservation-probe.patch).
+Use the full-address locality shader and set `PVR_SUNSTONE_TEST_FIR_RESERVE=1`
+before creating the compute pipeline in the high-reservation condition.
+The frozen experiment at `3272af958` selects these conditions with
+`fir3` and `fir5` in its private fixture. Both use the same executable
+and compare 1,310,720 words. [Reservation evidence](../../docs/evidence/gpu-fir-locality.jsonl)
+
+The board input was compiled with the host-only Ubuntu `glslang-tools`
+package `16.2.0-2` (AMD64), SHA-256
+`2ad3ea819da071f1eff681415d35bc0af03e076ed5ff3993bffb558095adbb4d`.
+The package records the compiler's BSD-3-Clause and other component
+licenses in `/usr/share/doc/glslang-tools/copyright`. The resulting
+filter SPIR-V has SHA-256
+`ef28bb3590a4b65d169460cefdcd138f5a723986d4b49a50c32cfda2daff1edf`.
+[Ubuntu package source](https://us.archive.ubuntu.com/ubuntu/pool/universe/g/glslang/)

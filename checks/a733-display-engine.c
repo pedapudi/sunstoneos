@@ -18,6 +18,7 @@ static struct model {
     /* Replay model: free-running FRAME_END every frame_period status reads,
      * optionally ignored W1C clears, and RCQ completion on submission. */
     unsigned replay, status_reads, frame_period, stuck_clear, polls, races4, races17;
+    unsigned submit_wait, finish_wait, submissions;
     /* Ring model: each slot has an immutable content stamp and
      * the stamp of the slot the RCQ selected. */
     uint32_t stamp[MODEL_RING_SLOTS], shown;
@@ -85,14 +86,17 @@ static int barrier(void *ctx){assert(ctx==&m);return op();}
 static int rcq_submit(void *ctx)
 {
     assert(ctx==&m && m.replay && m.driver->action==A733_DE_REPLAY);
+    if(m.submit_wait){--m.submit_wait;return 0;}
     /* Model RCQ completion: the queue writes word8 of the selected header to
      * UCH3 layer0 low address and latches RCQ_FINISH. */
+    ++m.submissions;
     uint64_t header=*reg(A733_DE_BASE+0x8154),base=m.driver->config.surface.device_address;
     uint64_t f=m.driver->replay_frame_bytes,n=m.driver->replay_slots;
     assert(n>=2 && n<=MODEL_RING_SLOTS && header>=base+n*f && (header-base-n*f)%4096==0);
     unsigned slot=(unsigned)((header-base-n*f)/4096);assert(slot<n && slot==m.driver->replay_slot);
     *reg(A733_DE_BASE+0x221010)=(uint32_t)(base+slot*f);m.shown=m.stamp[slot];
-    *reg(A733_DE_BASE+0x8144)|=4;return op();
+    if(!m.finish_wait)*reg(A733_DE_BASE+0x8144)|=4;
+    return op();
 }
 static int now(void *ctx,uint64_t *v){assert(ctx==&m);*v=m.now++;return 1;}
 static struct a733_tcon_lcd_timing timing(void)
@@ -119,7 +123,11 @@ static void setup(struct a733_de *d,unsigned variant)
 static void drive(struct a733_de *d)
 {
     for(unsigned n=0;d->state==A733_DE_PENDING;++n){
-        assert(n<1000);unsigned calls=m.calls;a733_de_poll(d);assert(m.calls-calls<=1);++m.polls;
+        assert(n<1000);
+        unsigned calls=m.calls;
+        a733_de_poll(d);
+        if(d->action!=A733_DE_REPLAY)assert(m.calls-calls<=1);
+        ++m.polls;
     }
     unsigned calls=m.calls;uint64_t time=m.now;
     assert(a733_de_poll(d)==d->state && m.calls==calls && m.now==time);
@@ -269,6 +277,32 @@ static void replays(void)
     assert(a733_de_replay_request(&d,0,f,m.now+1000));
     drive(&d);assert(d.state==A733_DE_FAULT_RETAINED && d.error==A733_DE_VERIFY && !d.replay_rcq_done);
 }
+static void replay_runs_to_frame_wait(void)
+{
+    struct a733_de d;
+    const uint64_t frame_bytes=2560*720;
+    replay_setup(&d);
+    m.regs[0x8144/4]=5; /* Stale finish and frame-end from the previous frame. */
+    assert(a733_de_replay_request(&d,1,frame_bytes,m.now+10000));
+    assert(a733_de_poll(&d)==A733_DE_PENDING);
+    assert(m.shown==2 && d.replay_rcq_done && !d.replay_frame_end);
+    assert(!(m.regs[0x8144/4]&1) && !d.presented);
+    assert(a733_de_poll(&d)==A733_DE_PENDING && !d.presented);
+    m.regs[0x8144/4]|=1;
+    assert(a733_de_poll(&d)==A733_DE_ARMED);
+    assert(d.presented==1 && d.scanout_slot==1 && d.replay_frame_end>d.replay_rcq_done);
+
+    replay_setup(&d);
+    m.submit_wait=m.finish_wait=1;
+    assert(a733_de_replay_request(&d,0,frame_bytes,m.now+10000));
+    assert(a733_de_poll(&d)==A733_DE_PENDING && !m.submissions);
+    assert(a733_de_poll(&d)==A733_DE_PENDING && m.submissions==1 && !d.replay_rcq_done);
+    m.regs[0x8144/4]|=5; /* Same sample sees finish and an old frame boundary. */
+    assert(a733_de_poll(&d)==A733_DE_PENDING && m.submissions==1 && d.replay_rcq_done);
+    assert(!(m.regs[0x8144/4]&1) && !d.presented);
+    m.regs[0x8144/4]|=1;
+    assert(a733_de_poll(&d)==A733_DE_ARMED && d.presented==1 && d.scanout_slot==0);
+}
 static unsigned writable(const struct a733_de *d,uint64_t f)
 {
     unsigned mask=0;
@@ -314,7 +348,7 @@ static void rings(void)
             assert(!a733_de_replay_request(&d,n,f,m.now+10000));
             assert(a733_de_replay_request(&d,next,f,m.now+10000));
             assert(!writable(&d,f)); /* Nothing is writable while a replay is pending. */
-            a733_de_poll(&d);assert(d.state==A733_DE_PENDING && !writable(&d,f));
+            assert(d.state==A733_DE_PENDING);
             drive(&d);
             assert(d.state==A733_DE_ARMED && d.error==A733_DE_OK && d.replay_slots==n);
             assert(d.replay_frame_end>d.replay_rcq_done && m.shown==next+1);
@@ -384,6 +418,7 @@ int main(void)
     images();puts("four full source image/lifecycle comparisons and address/timing rejection cases passed");
     faults();puts("ownership, active RCQ, bypass, uncertain write, readback, deadline and reentry cases passed");
     replays();puts("replay with free-running frame-end, persistent frame-end, ignored clear and stale RCQ_FINISH cases passed");
+    replay_runs_to_frame_wait();puts("replay programs and verifies the update before waiting for a new frame");
     rings();puts("two- to seven-slot immutable replay, rewrite refusal, configured ring geometry, alternative-reading and fault/stop refusal cases passed");
     return 0;
 }

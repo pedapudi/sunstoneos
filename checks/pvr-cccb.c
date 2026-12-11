@@ -246,5 +246,6 @@ static void refusal_cases(void)
 int main(void)
 {
     reference_cases();session_cases();pressure_cases();batch_cases();failure_cases();refusal_cases();job_submit_cases();
-    puts("PASS GPU client commands: reference ring/KICK bytes, wrap, the eight-job session wrap, Mesa DM submissions and FENCE/UPDATE ordering, pressure, delayed return, KICK consumed without a return word, retained faults and atomic refusals");
+    compute_kick_wrap();
+    puts("PASS GPU client commands: reference ring/KICK bytes, wrap, the eight-job session wrap, Mesa DM submissions and FENCE/UPDATE ordering, full KCCB with batched retry and wrap, pressure, delayed return, KICK consumed without a return word, retained faults and atomic refusals");
 }

@@ -228,8 +228,32 @@ static void refused_init(void *at, size_t bytes, uint64_t pa)
     assert(!model.cache_calls && !model.barriers); guards();
 }
 
+static void independent_address_order(void)
+{
+    static _Alignas(4096) unsigned char packed[2 * DATA_BYTES + BOOT_BYTES + JOB_BYTES];
+    prepare();
+    /* CPU order is input, output, bootstrap, job, with adjacent extents.
+     * Physical order is output, bootstrap, job, input. Device order is
+     * bootstrap, job, input, output. */
+    input[2].cpu = (uintptr_t)packed;
+    input[0].cpu = (uintptr_t)packed + DATA_BYTES;
+    input[3].cpu = (uintptr_t)packed + 2 * DATA_BYTES;
+    input[1].cpu = (uintptr_t)packed + 2 * DATA_BYTES + BOOT_BYTES;
+    input[0].physical = UINT64_C(0x9000000000);
+    memcpy(maps, input, sizeof(maps));
+    initialize();
+    assert(boot.token == &memory.buffers[0] && job.token == &memory.buffers[1]);
+    assert(a733_npu_memory_publish(&memory, &memory.image, &boot, 1));
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(walk(maps[i].device, 0) == device_copies[i]);
+        assert(walk(maps[i].device + maps[i].bytes - 1, 0) == device_copies[i] + maps[i].bytes - 1);
+    }
+    assert(a733_npu_memory_finish(&memory, &boot));
+}
+
 int main(void)
 {
+    independent_address_order();
     fresh();
     /* Caller metadata can be discarded; private copies define publication. */
     memset(input, 0, sizeof(input));
@@ -367,9 +391,12 @@ int main(void)
 
     /* Admission failure is atomic, even after mapping checks have succeeded. */
     prepare(); refused_init(arena, 4096, TABLE_PA);
-    prepare(); input[0].cpu = input[2].cpu; refused_init(arena, sizeof(arena), TABLE_PA);
-    prepare(); input[0].physical = input[2].physical; refused_init(arena, sizeof(arena), TABLE_PA);
-    prepare(); input[0].device = input[2].device; refused_init(arena, sizeof(arena), TABLE_PA);
+    prepare(); input[0].cpu = input[2].cpu + 4096; refused_init(arena, sizeof(arena), TABLE_PA);
+    assert(!model.translations);
+    prepare(); input[0].physical = input[2].physical + 4096; refused_init(arena, sizeof(arena), TABLE_PA);
+    assert(!model.translations);
+    prepare(); input[0].device = input[2].device + 4096; refused_init(arena, sizeof(arena), TABLE_PA);
+    assert(!model.translations);
     prepare(); input[0].device = 0x400000; refused_init(arena, sizeof(arena), TABLE_PA);
     prepare(); input[0].physical = TABLE_PA; refused_init(arena, sizeof(arena), TABLE_PA);
     prepare(); input[0].cpu = (uintptr_t)arena; refused_init(arena, sizeof(arena), TABLE_PA);

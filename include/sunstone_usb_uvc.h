@@ -81,8 +81,8 @@ int sunstone_uvc_payload_fragment(struct sunstone_uvc *, uint64_t, const void *,
 void sunstone_uvc_expect_mode(struct sunstone_uvc *,
                               const struct sunstone_uvc_mode *);
 /* Async owner-task negotiation: submit setup/data after begin and each
- * return 1. complete returns 0 after SET_INTERFACE, or a negative bounded
- * failure. */
+ * return 1. complete returns 0 after COMMIT on an active default bulk
+ * alternate or after SET_INTERFACE. A negative result reports failure. */
 struct sunstone_uvc_negotiation {
   const struct sunstone_uvc_catalog *catalog;
   struct sunstone_uvc_mode mode;

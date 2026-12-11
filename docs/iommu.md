@@ -239,10 +239,13 @@ The owner holds the IOMMU for one OS-image lifetime. A device service attaches
 its masters with their spans, maps and unmaps buffers while attached, and detaches
 its masters in its quiesce step after draining them. Each span is a run of whole
 pages with an IOVA below 4 GiB (`A733_IOMMU_IOVA_LIMIT`), a physical address in
-DRAM below 2^34, and read, write or both permissions. The OS serializes
-each call. Services supply one reservation record per live address range.
-The allocator takes the first aligned gap between live reservations. Pending
-reservations and unmapped guard pages also occupy address space.
+DRAM below 2^34, and read, write or both permissions. The first caller
+initializes the owner before publishing the mutex that serializes calls. The
+allocator takes the first aligned gap between live reservations, including
+unmapped guards. The last detach releases the page tables and preserves other
+services' pending reservations. A service whose attach fails after taking
+ownership keeps the backing pages and detaches its masters after the fault
+drain.
 
 - **First attach.** The owner takes the `A733_CLOCK_IOMMU_SYS` lease. It then
   records both banks' enable, interrupt status and walk status words, and the
@@ -286,8 +289,10 @@ reservations and unmapped guard pages also occupy address space.
   flushes the drained masters' micro-TLBs before returning the addresses.
   The flush writes each master's request and waits 10 microseconds, as in
   `sunxi_tlb_flush` in `sunxi-iommu-v2.c:516–546`. The bank range registers
-  have no documented guarantee of micro-TLB coverage. Second-level tables stay
-  allocated until the last detach.
+  have no documented guarantee of micro-TLB coverage. Decoder buffer growth
+  retires the old mapping but keeps its guarded aperture. The owner can release
+  the old backing pages after unmap and install a longer prefix at the same
+  device address. Second-level tables stay allocated until the last detach.
 - **Detach.** The owner reads each detached master's fault words into its
   fault record, then returns the master to bypass. If another master remains
   attached, the OS unmaps the detached masters' spans and releases their
@@ -297,15 +302,19 @@ reservations and unmapped guard pages also occupy address space.
   releases every table and returns the clock lease. Linux has no disable path;
   its suspend only gates the clocks. If a bank does not read back disabled,
   the owner keeps the tables and the lease, because the bank may still walk them.
-- **Faults.** Device interrupts stay disabled. A scan reads both banks' status
-  and walk words and one master's micro status, address and data words into
-  that master's fault record. Any failed register access or table allocation
-  leaves the owner in its fault state for the lifetime; later attaches are
-  refused, and detach still runs. The owner keeps the first failure's step and
-  register offset, and for a register that does not read back its write, the
-  value read. A failed hardware update retires the address space for that
-  IOMMU lifetime. Reservations left linked after a faulted partial detach
-  stay unavailable even when the last detach frees the tables.
+- **Faults.** Device interrupts stay disabled. A scan reads both banks for
+  permission and page-walk faults and reads the requested master's micro
+  status. The low bits in the bank words identify the sources within that
+  bank. The owner records every identified master's status, error address and
+  data before it clears shared status. Linux `sunxi-iommu-v2.c:1400–1407`
+  names the clear sequence. The owner acknowledges each recorded walk level
+  through `0x84`, clears asserted micro alarms through their `0x34`
+  registers and pulses the corresponding master bits at bank offset `0x10`.
+  A master's fault stays recorded until its next successful attach. A failed
+  hardware update, an unowned fault source or a failed table allocation
+  prevents further reservations and attaches. The owner retains the first
+  failure's step, address and readback value. Faulted partial detach can leave
+  reservations linked while peers hold the directory.
 
 The owner is the only IOMMU programmer in an OS image. The OS build refuses
 `SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
@@ -336,15 +345,19 @@ two prefetch words written once, that a model whose two prefetch offsets name on
 register fails the first attach at bank 0's second readback, and that a link of the owner with drivers/iommu/a733_iommu.c
 fails. A mutant that installs a second directory for the decoder's attach
 fails because G2D's pages no longer walk from bank 1. The register and walk
-model also checks 1,000 G2D operations alternating between 64 MiB regions with
-both decoder masters attached. The highest reserved address stays at
-`0x14004000` (exclusive). Restoring bump allocation exhausts the space
-on operation 60. The model also checks decoder mappings and guard pages
-through G2D detach, and reservation retention after an invalidation readback
-failure. It models a stale micro-TLB entry both on unmap and on transfer to a
-different recipient. A mutant that omits the unmap micro-TLB flush leaves the
-old translation accessible. The later-attach, unmap, reuse and partial-detach
-sequences have host evidence.
+model checks 1,000 G2D operations alternating between 64 MiB regions with
+both decoder masters attached. Restoring bump allocation exhausts the space
+on operation 60. The model also checks that retiring a decoder mapping keeps
+its aperture available for a larger prefix and that the adjacent guards and
+peer mapping remain intact. A mutant that omits the micro-TLB flush leaves the
+old translation accessible.
+
+The fault model checks concurrent faults in one bank, a walk fault in the
+other bank and reattachment after detach. The [mutex check](../checks/os-iommu-mutex.py)
+pauses initialization in the linked image and verifies that two concurrent
+callers receive distinct device addresses. The G2D and video board records
+cover the owner in their respective workloads. [IOMMU address reuse](evidence/iommu.jsonl),
+[G2D board records](evidence/g2d.jsonl), [video board records](evidence/video.jsonl).
 
 ## Sources and focused evidence
 

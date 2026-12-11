@@ -19,6 +19,7 @@ on the admitted ring). General GPU coverage remains unqualified.
 | Firmware lifecycle, finite queue workloads, recovery paths | qualified on the board | Normal retirement on ports 3-1 and 3-3 | [gpu.jsonl](../evidence/gpu.jsonl); [gpu-compute-queue.md](../designs/gpu-compute-queue.md) |
 | Reference recognition input with exact FP32 sums; four changed-input local-memory GEMMs | qualified on the board | Port 3-1 | [gpu.jsonl](../evidence/gpu.jsonl); [gpu-compute-local-memory.md](../designs/gpu-compute-local-memory.md) |
 | Caller-side submission and interrupt completion | qualified on the board | 20,064 jobs per input; submission median 3.833 us; round trip about 104 us; budgets unmet | [gpu-fast-path.md](../designs/gpu-fast-path.md) |
+| Vulkan compute, transfer and consecutive command-buffer batching | qualified on the board | Exact filter at 1.340 GMAC/s, with 40 jobs and five KICKs; exact two-job compute-to-transfer | [Vulkan compute throughput](../designs/gpu-vulkan-on-board.md#vulkan-compute-throughput) |
 | Queue programs that receive their arguments in registers once per task (inline argument ABI) | one-element add qualified on the board; four-elements-per-lane add host-tested | One-element add on port 3-1: exact outputs over 11 jobs, median 119 µs per job against 120 µs per lane; the four-elements-per-lane add's inline form ships only in the GPU-width build of accel-overlap and has not run, so it qualifies the next time that build runs | [gpu-compute-queue.jsonl](../evidence/gpu-compute-queue.jsonl); [gpu-compute-queue.md](../designs/gpu-compute-queue.md#programs-keep-the-compilers-two-pointer-register-layout) |
 | OS owner notifications and precise deadlines | one native lifecycle session passes | Ten owner cycles and one peer job; modeled quiet owner: 1,000 to zero wakes/s; physical counters span the whole lifecycle | [Owner waits](../designs/gpu-owner-events.md), [owner evidence](../evidence/gpu-owner-events.jsonl) |
 | Recognition on the GPU | qualified on the board | 327.476 ms against 135.474 ms CPU-only, 33.5 percent of the linear work on the GPU | `gpu-recognition-vs-cpu-only` |
@@ -26,7 +27,7 @@ on the admitted ring). General GPU coverage remains unqualified.
 | Composition with CPU clocks, eight workers, NPU and resident card | host-tested | No hardware run | [gpu-cpu-clock.md](../designs/gpu-cpu-clock.md); [gpu-eight-workers.md](../designs/gpu-eight-workers.md); [os-gpu-npu.md](../designs/os-gpu-npu.md); [resident-gpu.md](../designs/resident-gpu.md) |
 | Operating-point change (600 and 1008 MHz) | host-tested | Three firmware commands per transition | [gpu-performance.md](../designs/gpu-performance.md) |
 | GPU-master traffic counters | host-tested | No board result | [gpu-nsi-traffic.md](../designs/gpu-nsi-traffic.md) |
-| CPU and GPU split of each linear call | open | Predicted saving 3.0 percent (2.0 percent with dispatch cost) against a 5 percent threshold; CPU-only stays selected | `gpu-overlap-prediction` |
+| CPU and GPU split of each linear call | modeled | 1.75% predicted saving with ideal overlap at the measured packed replay rate. CPU-only stays selected. | [CPU placement](../designs/gpu-operand-layout.md#cpu-placement-bound) |
 | Replay of recorded Vulkan frames (render path) | one triangle qualified on the board, 100 frames per render target | 64 x 64 triangle: last image inside the exact model and identical to llvmpipe, all 100 images identical; per frame on a built target 400 µs median (495 µs maximum) from kick to completion read and 0.59 ms median (0.69 ms maximum) per call; 8.7 ms to build the target, 0.46 ms to release it; free-list growth host-checked only | [gpu-graphics.jsonl](../evidence/gpu-graphics.jsonl); [gpu-graphics.md](../designs/gpu-graphics.md#the-board-stage-needs-a-render-path-in-the-os-image) |
 | Firmware objects and Mesa synchronization | One allocated render target and ordinary FENCE equality verified on the A733. Concurrent targets, identity-routed growth and reset, and C translation for all three engines have host checks. | With the word at 2, a wait for 2 took 418 µs. A wait for 1 finished 283 µs after the CPU released it. The GPU receipt counted three frames. | [FENCE evidence](../evidence/gpu-vulkan-on-board.jsonl), [Mesa port](../designs/gpu-vulkan-on-board.md) |
 | Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, general graphics | open | None | None |
@@ -35,7 +36,12 @@ on the admitted ring). General GPU coverage remains unqualified.
 
 The GPU is an Imagination BXM-4-64 MC1 (BVNC 36.56.104.183): one cluster, one shader core of 16 ALU pipelines, each with two FP32 multiply-add units. The vendor rates it at 64 FP32 and 128 FP16 operations per clock. At the driver's 1008 MHz (`include/a733_gpu_opp.h:12`) the FP32 peak is 32.3 billion multiply-accumulates per second (GMAC/s) and the FP16 peak is 64.5 GMAC/s. Eight CPU cores compute recognition's linear layers at 30.4 GMAC/s, so the GPU's FP32 peak is 1.06 times the CPU rate.
 
-Memory does not limit recognition. The 32-bit DRAM at 2040 MHz transfers at most 16.32 GB/s; one CPU core reads 14.8 GB/s, and the GPU's own read rate is unmeasured. Every recognition shape reuses each weight byte over 90 or more rows, which gives 22 to 56 multiply-accumulates per byte of unique traffic. The FP32 peak needs only 2.2 per byte at 14.8 GB/s. A one-row matrix-vector product (1 per byte with 8-bit weights) is limited by DRAM to about 15 GMAC/s on the CPU and the GPU alike.
+The 32-bit DRAM at 2040 MHz transfers at most 16.32 GB/s. One CPU core
+reads 14.8 GB/s. Every recognition shape reuses each weight byte over
+90 or more rows, giving 22 to 56 MACs per byte of unique traffic. That
+traffic fits at the phase-0 issue ceiling if each byte is transferred
+once. The layout still pays for repeated device accesses and
+coefficient-store service.
 
 The recognition reference reaches 2.61 GMAC/s with the pinned integer shader on its original job shapes. The factors for that reference multiply as follows:
 
@@ -51,7 +57,13 @@ Exact integer sums cannot use the FP16 rate: an int16 activation does not fit th
 
 The current raw queue reaches 9,656 jobs/s with individual KICKs and 12,409 jobs/s with two-job KICKs at depth four. The median serial round trip is 102.6 µs, with 90.8 µs between submit return and interrupt entry. See [GPU fast path](../designs/gpu-fast-path.md#qualified-figures).
 
-The PCO overlay pairs independent FP32 multiply-adds, removes the zero-width select for constant nonzero integer extracts and overlaps independent loads. The board fixture reaches 20.32 GMAC/s on the eight-chain FP32 kernel, 63.0% of FP32 peak. Its exact 128 × 128 × 1,024 integer kernel reaches 3.015 GMAC/s with cooperative coefficient staging, 18.7% of the single-phase integer issue bound. See [PowerVR compute throughput](../designs/gpu-compute-throughput.md#issue-and-wait-limits).
+The PCO overlay pairs independent FP32 multiply-adds, removes the zero-width select for constant nonzero integer extracts and overlaps independent loads. The board fixture reaches 20.32 GMAC/s on the eight-chain FP32 kernel, 63.0% of FP32 peak. The full-range 128 × 128 × 1,024 integer fixture reaches 2.724 GMAC/s with coefficient staging, 16.9% of the single-phase integer issue bound. [PowerVR compute throughput](../designs/gpu-compute-throughput.md#issue-and-wait-limits)
+
+The exact replay of 148 recognition grids reaches 3.199 GMAC/s with
+packed coefficients and default SLC caching. Expanding both operands and reading weights
+directly cuts the issue count from 231 to 188 groups per 64 MACs,
+yet lowers the board rate to 2.410 GMAC/s as coefficient traffic rises.
+CPU-only placement remains selected. [Operand layout and CPU placement](../designs/gpu-operand-layout.md)
 
 ## Open work
 

@@ -4,20 +4,25 @@
  * drives. A service attaches its masters, from its own owner task, while their power domain is on and their clocks
  * run, and detaches them from its close or quiesce path after draining them; the last detach disables both banks and
  * returns the IOMMU clock lease. Device addresses come from os_iommu_iova, so that every master's spans share the one
- * directory without overlap. Calls are serialized and bounded; each returns 1 done or -1 refused or failed. */
+ * directory without overlap. Calls are serialized and bounded. */
 #include "iommu-space.h"
 
 /* Reserve bytes (a whole number of pages) for masters, with guard bytes left unmapped on each side.
  * The mapped address is aligned to align (a power of two, at least a page).
- * The span passed to attach or map must cover exactly that address and length. */
+ * Attach or map publishes a whole-page prefix at the reserved address. */
 int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova, struct os_iommu_iova *,
                   uint16_t masters, uint64_t guard);
+/* An attach can fail after recording ownership. Its caller must drain and
+ * detach those masters before releasing the backing pages. */
+enum { OS_IOMMU_ATTACH_RETAINED = -2 };
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *, unsigned count);
 int os_iommu_map(const struct a733_iommu_span *, unsigned count, uint16_t masters);
+/* Retire a drained mapping while keeping its address reserved for new backing pages. */
+int os_iommu_unmap(struct os_iommu_iova *);
 /* Cancel an unpublished reservation, or unmap and release a published one once its masters have drained. */
 int os_iommu_release(struct os_iommu_iova *);
 int os_iommu_detach(uint16_t masters);
-/* Read master's fault words into out: 1 none, 0 a fault recorded, -1 failed. */
+/* Collect and acknowledge faults. Returns 1 if this master is clean, 0 with its recorded fault, or -1 on error. */
 int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out);
 /* Read both banks' prefetch words (offset 0x2c of each bank) while the IOMMU is active: 1 read, -1 refused. */
 int os_iommu_prefetch(uint32_t words[2]);

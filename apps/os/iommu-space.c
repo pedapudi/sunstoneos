@@ -45,14 +45,33 @@ static void forget(struct os_iommu_iova **slot)
     *r = (struct os_iommu_iova){0};
 }
 
+static struct os_iommu_iova **find_range(struct os_iommu_space *s, const struct os_iommu_iova *range)
+{
+    struct os_iommu_iova **slot = &s->ranges;
+    while(*slot && *slot != range) slot = &(*slot)->next;
+    return slot;
+}
+
+static int unmap(struct os_iommu_space *s, struct os_iommu_iova *range)
+{
+    if(a733_iommu_owner_unmap(&s->owner, range->masters, &range->mapped, 1) != 1) return -1;
+    range->mapped = (struct a733_iommu_span){0};
+    return 1;
+}
+
+int os_iommu_space_unmap(struct os_iommu_space *s, struct os_iommu_iova *range)
+{
+    if(!range || !range->mapped.bytes || !*find_range(s, range)) return -1;
+    return unmap(s, range);
+}
+
 int os_iommu_space_release(struct os_iommu_space *s, struct os_iommu_iova *range)
 {
     if(!range) return -1;
     if(!range->masters) return 1;
-    struct os_iommu_iova **slot = &s->ranges;
-    while(*slot && *slot != range) slot = &(*slot)->next;
+    struct os_iommu_iova **slot = find_range(s, range);
     if(!*slot || s->owner.state == A733_IOMMU_OWNER_FAULT) return -1;
-    if(range->mapped.bytes && a733_iommu_owner_unmap(&s->owner, range->masters, &range->mapped, 1) != 1) return -1;
+    if(range->mapped.bytes && unmap(s, range) != 1) return -1;
     forget(slot);
     return 1;
 }
@@ -60,7 +79,7 @@ int os_iommu_space_release(struct os_iommu_space *s, struct os_iommu_iova *range
 static struct os_iommu_iova *pending(struct os_iommu_space *s, uint16_t masters, const struct a733_iommu_span *span)
 {
     for(struct os_iommu_iova *r = s->ranges; r; r = r->next)
-        if(r->masters == masters && r->iova == span->iova && r->bytes == span->bytes && !r->mapped.bytes) return r;
+        if(r->masters == masters && r->iova == span->iova && span->bytes && span->bytes <= r->bytes && !r->mapped.bytes) return r;
     return NULL;
 }
 
@@ -103,7 +122,7 @@ int os_iommu_space_detach(struct os_iommu_space *s, uint16_t masters)
             slot = &r->next;
             continue;
         }
-        if(s->owner.attached && r->mapped.bytes && a733_iommu_owner_unmap(&s->owner, masters, &r->mapped, 1) != 1) return -1;
+        if(s->owner.attached && r->mapped.bytes && unmap(s, r) != 1) return -1;
         forget(slot);
     }
     return 1;

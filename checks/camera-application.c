@@ -16,24 +16,46 @@ void camera_fail(void *v){(void)v;atomic_store(&app.fatal,1);}
 int a733_counter_clock_now(void *v,uint64_t *out){(void)v;*out=ticks/24;return 1;}
 int camera_session_valid(const struct camera_session *s,uint64_t n){(void)s;(void)n;return admitted;}
 #ifdef SUNSTONE_CAMERA_STREAM
-static unsigned stream_stopping,stream_mode;
-#define COPY_STEPS ((CAMERA_FRAME_BYTES+4095)/4096)
+#include "gicv3_spi.h"
+#include <limits.h>
+static unsigned stream_stopping,stream_mode,masked,armed,sleeps,notes,critical;
+static int rearm_result=1;
+static TickType_t timeout;
+uint64_t ullPortYieldRequired[configNUMBER_OF_CORES];
+void vTaskEnterCritical(void){++critical;}
+void vTaskExitCritical(void){--critical;}
+UBaseType_t vTaskEnterCriticalFromISR(void){++critical;return 0;}
+void vTaskExitCriticalFromISR(UBaseType_t saved){(void)saved;--critical;}
+int gicv3_spi_mask(const struct gicv3_spi *source)
+{if(!critical||source->intid!=149)return 0;++masked;return 1;}
+int gicv3_spi_rearm(const struct gicv3_spi *source)
+{if(!critical||source->intid!=149)return -1;++armed;return rearm_result;}
+void vTaskGenericNotifyGiveFromISR(TaskHandle_t task,UBaseType_t index,BaseType_t *woken)
+{if(task==app.handles[2]&&index==0&&critical)++notes;*woken=pdFALSE;}
+uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks_to_wait)
+{
+ if(index!=0||!clear||critical)return 0;
+ ++sleeps;timeout=ticks_to_wait;
+ unsigned pending=notes;notes=0;return pending;
+}
+static uint8_t chroma[A733_CAMERA_NATIVE_PLANE_BYTES];
 int a733_camera_native_poll(struct a733_camera_native *n)
 {
  ++polled;
  if(stream_stopping){n->capture.sensor.state=stream_mode==1?CAMERA_SENSOR_STREAMING:CAMERA_SENSOR_READY;return -1;}
  return 1;
 }
-int a733_camera_native_stream_copy(struct a733_camera_native *n,struct device_memory_lease l)
+int a733_camera_native_stream_snapshot(struct a733_camera_native *n,const uint8_t *planes[2])
 {
- (void)n;(void)l;
- if(polled!=copies+1 || copies>=COPY_STEPS)return -1;
- unsigned offset=4096*copies,count=CAMERA_FRAME_BYTES-offset;if(count>4096)count=4096;
- memset(pixels+offset,0x41,count);++copies;
- return stream_mode==2&&copies==2?-1:copies==COPY_STEPS;
+ (void)n;
+ if(stream_mode==2)return -1;
+ if(polled==1)return 0;
+ memset(pixels,0x41,A733_CAMERA_NATIVE_PLANE_BYTES);
+ memset(chroma,0x42,sizeof(chroma));
+ planes[0]=pixels;planes[1]=chroma;
+ stream_stopping=1;
+ return 1;
 }
-int a733_camera_native_stream_stop(struct a733_camera_native *n)
-{(void)n;if(copies!=COPY_STEPS)return -1;stream_stopping=1;return 1;}
 #else
 int a733_camera_native_poll(struct a733_camera_native *n){(void)n;++polled;return 1;}
 #endif
@@ -80,20 +102,36 @@ void camera_check_run(unsigned mode)
  app.pixels.cpu=(uintptr_t)pixels;app.pixels.bytes=sizeof(pixels);app.stage=3;
  atomic_store(&app.shared.pmic_ready,1);atomic_store(&app.result,1);
 #ifdef SUNSTONE_CAMERA_STREAM
+ if(mode==4){
+  struct a733_camera_dma *dma=&app.camera.capture.dma;
+  dma->ring.status_at=ticks/24;dma->ring.interval=16000;dma->ring.syncing=UINT_MAX;
+  dma->index=2;check(camera_stream_wait()==1&&!armed&&!sleeps,60);
+  dma->index=0;dma->ring.syncing=1;check(camera_stream_wait()==1&&!armed&&!sleeps,61);
+  dma->ring.syncing=UINT_MAX;rearm_result=0;
+  check(camera_stream_wait()==0&&armed==1&&!sleeps,62);
+  rearm_result=1;
+  check(camera_stream_wait()==1&&armed==2&&sleeps==1&&timeout==8,63);
+  a733_irq_routes[0].handler();
+  check(masked==1&&notes==1,64);
+  check(camera_stream_wait()==1&&!notes&&armed==3&&sleeps==2,65);
+  camera_stream_mask();check(masked==2&&!critical,66);
+  camera_check_result=1;__asm__ volatile("brk #0");for(;;){}
+ }
  stream_mode=mode;
  if(mode==3)atomic_store(&app.cancel,1);
- for(unsigned i=0;i<COPY_STEPS+2 && atomic_load(&app.result)<3;++i){
+ for(unsigned i=0;i<3 && atomic_load(&app.result)<3;++i){
   check(!camera_output(0,chunk,1),50);
   (void)camera_capture_step();
  }
  if(mode>=2){
   check(atomic_load(&app.result)==3&&!camera_output(0,chunk,1),51);
-  check(copies==(mode==2?2u:0u),52);
+  check(polled==(mode==2?1u:0u),52);
  }else{
-  check(copies==COPY_STEPS && polled==COPY_STEPS+1 && atomic_load(&app.result)==4,53);
+  check(polled==3 && atomic_load(&app.result)==4,53);
   check(app.retained_status==(mode==1?4u:5u),54);
   check(camera_output(0,chunk,sizeof(chunk))&&chunk[0]==0x41&&chunk[4095]==0x41,55);
-  check(camera_capture_step()==-1&&polled==COPY_STEPS+1&&copies==COPY_STEPS,56);
+  check(camera_capture_step()==-1&&polled==3,56);
+  check(camera_output(A733_CAMERA_NATIVE_PLANE_BYTES-1,chunk,2)&&chunk[0]==0x41&&chunk[1]==0x42,57);
  }
  camera_check_result=1;__asm__ volatile("brk #0");for(;;){}
 #endif

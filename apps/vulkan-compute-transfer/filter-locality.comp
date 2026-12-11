@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MIT */
+#version 450
+
+layout(local_size_x = 8, local_size_y = 4) in;
+
+const uint width = 128;
+const uint height = 64;
+const uint taps = 32;
+const uint source_width = width + taps - 1;
+const uint images = 8;
+const uint local_rows = 4;
+
+layout(set = 0, binding = 0, std430) buffer ImageData {
+    float weight[taps];
+    vec4 source[images * height * source_width];
+    vec4 destination[];
+} data;
+
+layout(push_constant) uniform ImageIndex {
+    // The low three bits select the image. Bit 3 selects four distinct
+    // source rows for all dispatches. Both modes use the same pipeline.
+    uint image_and_reuse;
+} dispatch;
+
+void main()
+{
+    uint x = gl_GlobalInvocationID.x;
+    uint row = (dispatch.image_and_reuse & (images - 1)) * height + gl_GlobalInvocationID.y;
+    uint reuse = dispatch.image_and_reuse >> 3;
+    uint source_mask = images * height - 1 - (images * height - local_rows) * reuse;
+    uint base = (row & source_mask) * source_width + x;
+    vec4 color = vec4(0.0);
+    for (uint tap = 0; tap < taps; tap++)
+        color = fma(data.source[base + tap], vec4(data.weight[tap]), color);
+    data.destination[row * width + x] = color;
+}

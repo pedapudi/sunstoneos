@@ -12,13 +12,14 @@ MAGIC = b'SOSRASD1'
 DESCRIPTOR_BYTES = 24
 
 
-def read_record(read, descriptor, ram, *, radio=radio_result, entropy=ce_probe_result):
+def read_record(read, descriptor, ram, *, ledger_ranges=(), radio=radio_result, entropy=ce_probe_result):
     """read(address, size, name) returns bytes. Returns the decoded record and the raw bytes."""
     if len(descriptor) != DESCRIPTOR_BYTES or descriptor[:8] != MAGIC:
         raise ValueError('radio result descriptor absent: the service published nothing')
     address, length = struct.unpack_from('<2Q', descriptor, 8)
-    if address % 8 or not (ram[0] <= address < address + length <= ram[1]):
-        raise ValueError('radio result descriptor names memory outside image RAM')
+    if address % 8 or not any(
+            low <= address < address + length <= high for low, high in (ram, *ledger_ranges)):
+        raise ValueError('radio result descriptor names memory outside the readable record ranges')
     if length == entropy.SIZE:
         # The entropy stage publishes its fixed 96-byte record (include/a733_ce_probe.h) through the same descriptor.
         data = read(address, length, 'ce-probe-result')

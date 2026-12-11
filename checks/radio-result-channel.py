@@ -51,6 +51,11 @@ for aps in (0, 3, 2000):
     assert reads == [(0x41234560, radio_result.HEAD_BYTES, 'radio-head'), (0x41234560, len(data), 'radio-result')]
 
 data = record(3)
+ledger_address = 0x48001000
+read, _ = memory_for(data, ledger_address)
+descriptor = channel.MAGIC + struct.pack('<2Q', ledger_address, len(data))
+assert channel.read_record(read, descriptor, (0x41400000, 0x42000000),
+                           ledger_ranges=((0x48000000, 0x79000000),))[1] == data
 good = channel.MAGIC + struct.pack('<2Q', 0x41234560, len(data))
 read, _ = memory_for(data)
 for name, descriptor in [

@@ -10,7 +10,8 @@
  *    still walk after the decoder's attach;
  *  4 an overlapping span, an absent master and an attached master are refused with no register access;
  *  5 a bank already enabled at entry is refused with no write, and the clock lease is returned;
- *  6 a fault word recorded by scan sets the master's fault record;
+ *  6 a clean master's scan records and acknowledges the faults of other masters in its bank without reporting
+ *    them as its own. A fault remains visible to its owner after the hardware status has cleared;
  *  7 unmap removes the walk; map across a 4 MiB boundary adds one table per window;
  *  8 detaching G2D keeps the banks enabled; detaching the decoder last disables both, releases every table and the
  *    clock lease;
@@ -76,6 +77,13 @@ static int wr(void *c, uint32_t off, uint32_t v)
     (void)c;
     if(off >= REGS || (off & 3)) return -1;
     regs[off / 4] = off == stuck_offset ? stuck_value : v;
+    const uint32_t base = off & 0x10000u, local = off - base;
+    if(local == 0x84) {
+        if(v & 1) { regs[(base + 0xb0) / 4] = 0; regs[(base + 0x88) / 4] &= ~(1u << 16); }
+        if(v & 2) { regs[(base + 0xb4) / 4] = 0; regs[(base + 0x88) / 4] &= ~(1u << 17); }
+    }
+    if(local >= 0x400 && (local - 0x400) % 0x200 == 0x34 && v == 1) regs[(off + 4) / 4] = 0;
+    if(local == 0x10) regs[(base + 0x88) / 4] &= v | ~0xffffu;
     if(prefetch_shared && (off == 0x2c || off == 0x1002c)) regs[0x2c / 4] = regs[0x1002c / 4] = v;
     if(traced < 4096) trace[traced++] = (struct access){'W', off, v};
     if(cache_micros && v == 1)
@@ -157,6 +165,12 @@ static int wrote(uint32_t off, unsigned from)
     for(unsigned i = from; i < traced; ++i) if(trace[i].op == 'W' && trace[i].offset == off) return 1;
     return 0;
 }
+static int wrote_value(uint32_t off, uint32_t value, unsigned from)
+{
+    for(unsigned i = from; i < traced; ++i)
+        if(trace[i].op == 'W' && trace[i].offset == off && trace[i].value == value) return 1;
+    return 0;
+}
 static unsigned writes_since(unsigned from)
 {
     unsigned n = 0;
@@ -180,7 +194,7 @@ static void space_churn(void)
     CHECK(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) == 1);
     CHECK(os_iommu_space_reserve(&space, page, page, &g2d[1].iova, &command, g2d_master, 0) == 1);
     CHECK(os_iommu_space_attach(&space, g2d_master, g2d, 2) == 1);
-    CHECK(os_iommu_space_reserve(&space, page, page, &decode.iova, &decoder, decoder_masters, page) == 1);
+    CHECK(os_iommu_space_reserve(&space, 2 * page, page, &decode.iova, &decoder, decoder_masters, page) == 1);
     unsigned mark = traced;
     CHECK(os_iommu_space_attach(&space, 1u << 6, &decode, 1) == -1 && traced == mark);
     CHECK(os_iommu_space_attach(&space, decoder_masters, &decode, 1) == 1);
@@ -210,8 +224,25 @@ static void space_churn(void)
     CHECK(completed == 1000 && high == decoder.end && g2d[0].iova == first);
     if(completed != 1000) return;
 
-    /* A partial detach returns both its published and pending addresses. The decoder keeps its table and mapping. */
+    /* Resize the decoder's mapped prefix while G2D keeps its translations. */
+    const uint64_t aperture = decode.iova;
+    CHECK(os_iommu_space_unmap(&space, &decoder) == 1 && decoder.iova == aperture && !decoder.mapped.bytes);
+    CHECK(walk(6, aperture, A733_IOMMU_WRITE, &pa) == -1 && walks(10, g2d, 2));
     uint64_t unused;
+    CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == 1);
+    CHECK(unused < decoder.first || unused >= decoder.end);
+    CHECK(os_iommu_space_release(&space, &pending) == 1);
+    decode.physical = 0x88010000;
+    decode.bytes = 3 * page;
+    mark = traced;
+    CHECK(os_iommu_space_map(&space, decoder_masters, &decode, 1) == -1 && traced == mark);
+    decode.bytes = 2 * page;
+    CHECK(os_iommu_space_map(&space, decoder_masters, &decode, 1) == 1);
+    CHECK(walks(6, &decode, 1) && walks(7, &decode, 1) && walks(10, g2d, 2));
+    CHECK(walk(6, aperture - page, A733_IOMMU_WRITE, &pa) == -1 &&
+          walk(6, aperture + decode.bytes, A733_IOMMU_WRITE, &pa) == -1);
+
+    /* A partial detach returns both its published and pending addresses. The decoder keeps its table and mapping. */
     CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == 1);
     CHECK(os_iommu_space_detach(&space, g2d_master) == 1);
     CHECK(!region.masters && !command.masters && !pending.masters && space.ranges == &decoder);
@@ -404,11 +435,19 @@ int main(void)
     CHECK(a733_iommu_owner_map(&o, 1u << 10, overlap, 1) == -1);
     CHECK(traced == mark && o.state == A733_IOMMU_OWNER_ACTIVE);
 
-    /* 6 */
-    regs[(0x10c00 + 0x38) / 4] = 0x1; regs[(0x10c00 + 0x3c) / 4] = 0x10000123;
-    CHECK(a733_iommu_owner_scan(&o, 10) == 0 && (o.faulted & (1u << 10)) && o.faults[10].micro_low == 0x10000123);
-    CHECK(a733_iommu_owner_scan(&o, 6) == 1 && !(o.faulted & (1u << 6)));
-    regs[(0x10c00 + 0x38) / 4] = 0; regs[(0x10c00 + 0x3c) / 4] = 0;
+    /* 6: a G2D authority fault and a decoder L1 fault are pending in the same bank. */
+    regs[0x10088 / 4] = (1u << 16) | (1u << 4);
+    regs[0x100b0 / 4] = 1u << 1;
+    regs[0x10c38 / 4] = 1; regs[0x10c3c / 4] = 0x10000123;
+    regs[0x10638 / 4] = 1; regs[0x1063c / 4] = 0x20000456;
+    mark = traced;
+    CHECK(a733_iommu_owner_scan(&o, 6) == 1 && o.faulted == ((1u << 7) | (1u << 10)));
+    CHECK(regs[0x10088 / 4] == 0 && regs[0x100b0 / 4] == 0 && regs[0x10c38 / 4] == 0 && regs[0x10638 / 4] == 0);
+    CHECK(wrote_value(0x10084, 1, mark) && wrote_value(0x10010, ~((1u << 1) | (1u << 4)), mark));
+    CHECK(!wrote(0x84, mark) && !wrote(0x10, mark) && !wrote(0x10434, mark));
+    CHECK(a733_iommu_owner_scan(&o, 10) == 0 && o.faults[10].micro_low == 0x10000123);
+    CHECK(a733_iommu_owner_scan(&o, 7) == 0 && o.faults[7].l1_status[1] == (1u << 1) && o.faults[7].micro_low == 0x20000456);
+    CHECK(a733_iommu_owner_scan(&o, 6) == 1 && o.faults[6].bank_status[1] == 0);
 
     /* 7 */
     {
@@ -427,7 +466,7 @@ int main(void)
     regs[(0x10c00 + 0x38) / 4] = 0x1; regs[(0x10c00 + 0x3c) / 4] = 0x10000456;
     CHECK(a733_iommu_owner_detach(&o, 1u << 10) == 1);
     CHECK(o.faults[10].micro_status == 1 && o.faults[10].micro_low == 0x10000456);
-    regs[(0x10c00 + 0x38) / 4] = 0; regs[(0x10c00 + 0x3c) / 4] = 0;
+    CHECK(regs[(0x10c00 + 0x38) / 4] == 0);
     CHECK(regs[0x14 / 4] == 1 && regs[0x10014 / 4] == 1 && regs[(0x10c00 + 4) / 4] == 1 && clock_held);
     CHECK(walks(6, &decoder[1], 1));
     CHECK(a733_iommu_owner_detach(&o, 1u << 10) == -1);
@@ -448,6 +487,7 @@ int main(void)
     CHECK(o.refused_word == 2 && o.fault_step == 0 && o.entry.enable[0] == 1);
     regs[0x14 / 4] = 0;
     CHECK(a733_iommu_owner_attach(&o, 1u << 10, g2d, 3) == 1 && walks(10, g2d, 3) && clock_takes == 3);
+    CHECK(a733_iommu_owner_scan(&o, 10) == 1 && !(o.faulted & (1u << 10)) && !o.faults[10].micro_status);
     CHECK(a733_iommu_owner_detach(&o, 1u << 10) == 1 && releases == allocations);
 
     /* 9: bank 1's prefetch word reads back 0x7f instead of 0x3007f. Step 2 is the owner's readback step. */
@@ -489,6 +529,13 @@ int main(void)
         CHECK(!(regs[0x2c / 4] & 6) && (regs[0x1002c / 4] & (1u << 4)));
         CHECK(q.state == A733_IOMMU_OWNER_ACTIVE && q.attached == (cameras | 1u << 10) && q.refused_word == 0);
         CHECK(walks(10, g2d, 3) && walks(1, camera, 1) && (!order || walks(2, camera, 1)));
+        regs[0x88 / 4] = 1u << 17;
+        regs[0xb4 / 4] = (1u << 31) | (1u << 1);
+        mark = traced;
+        CHECK(a733_iommu_owner_scan(&q, 10) == 1 && a733_iommu_owner_scan(&q, 1) == 0);
+        CHECK(q.faults[1].l2_status[0] == ((1u << 31) | (1u << 1)) && q.faulted == (1u << 1));
+        CHECK(wrote_value(0x84, 2, mark) && regs[0x88 / 4] == 0 && regs[0xb4 / 4] == 0 && !wrote(0x10010, mark));
+        CHECK(!wrote(0x634, mark));
         CHECK(a733_iommu_owner_detach(&q, cameras | 1u << 10) == 1 && !clock_held && releases == allocations);
     }
 
