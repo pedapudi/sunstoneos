@@ -1279,7 +1279,7 @@ static void serve(void)
         if(bt.classic&&(bt.phase==OPEN||bt.phase==CLOSING)){
             const uint64_t old_classic=os_classic_progress();
             if(os_classic_step(BT_H4_BUDGET,bound)!=1){
-                note(F_LINK,0x10000u);
+                note(F_LINK,os_classic_fault_detail());
                 bt.phase=RETAINED;
                 publish(SS_BLUETOOTH_FAILED);
                 return;
@@ -1476,8 +1476,14 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
 {
     atomic_store_explicit(&bt.close_wanted,1,memory_order_release);
     const int c=os_bluetooth_closed();
-    if(c<0){(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(BOARD),0x140u|bt.status.fault,SUNSTONE_CRUMB_HERE());
-        return OS_QUIESCE_FAULT;}
+    if(c<0){
+        uint32_t detail=0x140u|bt.status.fault;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic&&bt.status.fault==F_LINK&&bt.status.fault_detail)detail=bt.status.fault_detail;
+#endif
+        (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(BOARD),detail,SUNSTONE_CRUMB_HERE());
+        return OS_QUIESCE_FAULT;
+    }
     if(c>0){os_quiesce_complete(q);return OS_QUIESCE_DONE;}
     if(board.handles[5])xTaskNotifyGive(board.handles[5]);
     return OS_QUIESCE_PENDING;

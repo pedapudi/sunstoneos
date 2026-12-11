@@ -1,0 +1,94 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "../apps/os/bluetooth-classic.c"
+#include <assert.h>
+
+SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 64);
+
+static struct bt_hci controller;
+static unsigned notice;
+static struct bt_acl_link page;
+
+void os_application_wake_main(void)
+{
+    ++notice;
+}
+
+void os_classic_notify(void) {}
+
+uint64_t sunstone_deadline_now_us(void)
+{
+    return 100;
+}
+
+int bt_security_start(struct bt_security *s, uint64_t id)
+{
+    (void)s;
+    (void)id;
+    assert(!"No security command may use a failed page");
+    return -1;
+}
+
+int bt_security_bond(struct bt_security *s, uint64_t id, struct ss_classic_bond *bond, unsigned *restored)
+{
+    (void)s;
+    (void)id;
+    (void)bond;
+    (void)restored;
+    assert(!"No link key may be exported without a live ACL");
+    return -1;
+}
+
+int bt_sdp_begin(struct bt_sdp *s, struct bt_l2cap *q, uint64_t link, uint16_t uuid, uint64_t deadline)
+{
+    (void)s;
+    (void)q;
+    (void)link;
+    (void)uuid;
+    (void)deadline;
+    assert(!"No service discovery may follow a failed page");
+    return -1;
+}
+
+int os_classic_audio_begin(unsigned profile, uint64_t link, uint64_t deadline)
+{
+    (void)profile;
+    (void)link;
+    (void)deadline;
+    assert(!"No audio worker may start without a live ACL");
+    return -1;
+}
+
+int main(void)
+{
+    const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
+    atomic_store(&classic.ready, 1);
+    classic.deadline = 100000;
+    assert(ss_classic_connect(&peer, SS_CLASSIC_SPP, NULL, 0, 0, 1000) == 1);
+    assert(atomic_load(&classic.request) == CONNECT_REQUEST);
+    assert(request.profile == SS_CLASSIC_SPP && request.deadline == 1100 && classic.profile == 0);
+
+    page = (struct bt_acl_link){.generation = 7, .state = BT_ACL_CLOSED,
+                                .status = 0x04}; /* Core Vol 1 Part F 2.4, Page Timeout. */
+    classic.acl.hci = &controller;
+    classic.acl.links = &page;
+    classic.acl.link_count = 1;
+    classic.link = page.generation;
+    classic.state = CONNECTING;
+    assert(secure_link() == 1);
+    assert(classic.state == DISCONNECTING && classic.disconnect_status == 4);
+    assert(!classic.auth_started && !classic.encrypted && !classic.failure);
+
+    assert(enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0, NULL, 0) == 1);
+    const struct ss_classic_event *event = ss_classic_event();
+    assert(notice == 1 && event && event->type == SS_CLASSIC_DISCONNECTED &&
+           event->status == 4 && !event->length);
+    assert(ss_classic_event_release(event) == 1 && ss_classic_event() == NULL);
+
+    controller.last_status = 0x0c;
+    controller.opcode = 0x1004;
+    classic.state = SECURE_SETUP;
+    assert(failed(LOWER_STEP) == -1);
+    assert(os_classic_fault_detail() == UINT32_C(0x420c1004));
+    assert(failed(HCI_STOP) == -1 && os_classic_fault_detail() == UINT32_C(0x420c1004));
+    return 0;
+}

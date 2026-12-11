@@ -12,6 +12,7 @@ int os_classic_init(struct bt_hci *, uint64_t deadline);
 int os_classic_step(unsigned budget, uint64_t deadline);
 int os_classic_stop(uint64_t deadline);
 int os_classic_stopped(void);
+uint32_t os_classic_fault_detail(void);
 uint64_t os_classic_progress(void);
 uint64_t os_classic_deadline(uint64_t until);
 void os_classic_notify(void);

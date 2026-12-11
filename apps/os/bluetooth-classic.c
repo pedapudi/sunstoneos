@@ -18,6 +18,10 @@ extern void os_application_wake_main(void);
 enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
              OPENING, ACTIVE, CLOSING, DISCONNECTING, TERMINAL };
 enum { NO_REQUEST, CONNECT_REQUEST, CONNECT_TAKEN };
+enum fault_site {
+    INQUIRY_HCI = 1, INQUIRY_RECORD, INQUIRY_SEND, LOWER_STEP, LOWER_RELEASE,
+    SECURITY_STEP, PROFILE_STEP, OWNER_STEP, SECURITY_STOP, ACL_STOP, HCI_STOP
+};
 /* Core 5.4 Vol 3 Part A 6.2.1 and 6.2.2. Use the lower bounds of RTX and ERTX.
  * The application supplies its own limit for the complete operation. */
 #define CLASSIC_RTX_US UINT64_C(1000000)
@@ -44,6 +48,7 @@ static struct {
     size_t bonds, output_bytes;
     uint64_t deadline, operation_by, link, tx_serial, output_by, progress;
     size_t tx_mtu;
+    uint32_t failure, disconnect_status;
     _Atomic uint64_t closing_by;
     _Atomic uint64_t head, tail;
     _Atomic unsigned request, ready, accepting_io, output_pending, fault;
@@ -206,6 +211,23 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     return 1;
 }
 
+/* The watchdog keeps this word after losing DRAM. It holds only
+ * the failing step, protocol state, HCI status and HCI opcode. */
+static int failed(enum fault_site site)
+{
+    if (!classic.failure) {
+        const struct bt_hci *hci = classic.acl.hci;
+        classic.failure = (uint32_t)site << 28 | (uint32_t)classic.state << 24 |
+            (hci->last_status & 0xffu) << 16 | hci->opcode;
+    }
+    return -1;
+}
+
+uint32_t os_classic_fault_detail(void)
+{
+    return classic.failure;
+}
+
 static int begin_security(void)
 {
     const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
@@ -232,6 +254,13 @@ static int secure_link(void)
 {
     const struct bt_acl_link *connected = link();
     if (!connected) return -1;
+    if (connected->state == BT_ACL_CLOSED && !connected->handle_valid) {
+        /* A failed page completed without giving the host a handle. Return
+         * the controller's refusal without retaining the HCI transport. */
+        classic.disconnect_status = connected->status ? connected->status : 0x02;
+        classic.state = DISCONNECTING;
+        return 1;
+    }
     if (connected->state != BT_ACL_CONNECTED)
         return connected->state == BT_ACL_CLOSED ? -1 : 0;
     if (!classic.auth_started) {
@@ -510,9 +539,9 @@ static int advance(void)
         break;
     }
     case DISCONNECTING:
-        if (now >= closing_by) return -1;
+        if (closing_by && now >= closing_by) return -1;
         if (link() && link()->state != BT_ACL_CLOSED) return 0;
-        if (enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, NULL, 0) != 1) return 0;
+        if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0, NULL, 0) != 1) return 0;
         classic.state = TERMINAL;
         break;
     case TERMINAL:
@@ -530,12 +559,12 @@ static int inquiry_step(unsigned budget)
         bt_classic_inquiry_stop(q);
         q->deadline = earlier(q->deadline, by);
     }
-    if (bt_hci_step(hci, budget, q->deadline) != 1) return -1;
+    if (bt_hci_step(hci, budget, q->deadline) != 1) return failed(INQUIRY_HCI);
     for (const struct bt_h4_record *r; (r = bt_hci_next(hci));) {
         if (bt_classic_inquiry_record(q, r) < 0 || bt_hci_release(hci, r->serial) != 1)
-            return -1;
+            return failed(INQUIRY_RECORD);
     }
-    if (bt_classic_inquiry_pump(q) < 0) return -1;
+    if (bt_classic_inquiry_pump(q) < 0) return failed(INQUIRY_SEND);
     if (q->state != BT_CLASSIC_INQUIRY_DONE) return 1;
     if (by) {
         classic.state = CLOSING;
@@ -550,30 +579,33 @@ static int inquiry_step(unsigned budget)
     classic.peer.page_scan_mode = q->peer.page_scan_mode;
     classic.peer.clock_offset = q->peer.clock_offset;
     memset(&classic.inquiry, 0, sizeof(classic.inquiry));
-    return begin_security();
+    return begin_security() == 1 ? 1 : failed(SECURITY_STEP);
 }
 
 int os_classic_step(unsigned budget, uint64_t deadline)
 {
     if (classic.state == INQUIRING) return inquiry_step(budget);
     if (classic.closing && bt_hci_stopped(classic.acl.hci) == 1) return 1;
-    if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) return -1;
+    if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) return failed(LOWER_STEP);
     for (const struct bt_h4_record *unused; (unused = bt_l2cap_other(&classic.l2cap));)
-        if (bt_l2cap_release_other(&classic.l2cap, unused->serial) != 1) return -1;
-    if (classic.security.self && !classic.stopped && bt_security_service(&classic.security, deadline) != 1) return -1;
-    if (profiles() < 0 || advance() < 0) return -1;
+        if (bt_l2cap_release_other(&classic.l2cap, unused->serial) != 1) return failed(LOWER_RELEASE);
+    if (classic.security.self && !classic.stopped && bt_security_service(&classic.security, deadline) != 1)
+        return failed(SECURITY_STEP);
+    if (profiles() < 0) return failed(PROFILE_STEP);
+    if (advance() < 0) return failed(OWNER_STEP);
     if (classic.closing && classic.state == TERMINAL && !classic.stopped) {
         if (classic.security.self) {
-            if (!classic.security.stopping && bt_security_stop(&classic.security, deadline) != 1) return -1;
+            if (!classic.security.stopping && bt_security_stop(&classic.security, deadline) != 1)
+                return failed(SECURITY_STOP);
             const int secure = bt_security_quiescent(&classic.security);
-            if (secure < 0) return -1;
+            if (secure < 0) return failed(SECURITY_STOP);
             if (!secure) return 1;
         }
-        if (!classic.acl.stopping && bt_acl_stop(&classic.acl, deadline) != 1) return -1;
+        if (!classic.acl.stopping && bt_acl_stop(&classic.acl, deadline) != 1) return failed(ACL_STOP);
         const int quiet = bt_acl_quiescent(&classic.acl);
-        if (quiet < 0) return -1;
+        if (quiet < 0) return failed(ACL_STOP);
         if (!quiet) return 1;
-        if (bt_hci_stop(classic.acl.hci, deadline) != 1) return -1;
+        if (bt_hci_stop(classic.acl.hci, deadline) != 1) return failed(HCI_STOP);
         classic.stopped = 1;
     }
     return 1;
@@ -615,8 +647,10 @@ uint64_t os_classic_deadline(uint64_t until)
 {
     if (!classic.acl.hci) return until;
     if (classic.state != INITIAL && classic.state < ACTIVE) until = earlier(until, classic.operation_by);
-    if (classic.state == CLOSING || classic.state == DISCONNECTING)
-        until = earlier(until, atomic_load_explicit(&classic.closing_by, memory_order_relaxed));
+    if (classic.state == CLOSING || classic.state == DISCONNECTING) {
+        const uint64_t close_by = atomic_load_explicit(&classic.closing_by, memory_order_relaxed);
+        if (close_by) until = earlier(until, close_by);
+    }
     if (classic.profile & AUDIO_PROFILES) until = os_classic_audio_deadline(until);
     if (classic.serial.timer) until = earlier(until, classic.serial.timer);
     if (classic.serial.phase == BT_RFCOMM_CLOSING) until = earlier(until, classic.serial.close_deadline);
