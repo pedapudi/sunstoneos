@@ -61,7 +61,7 @@ static struct {
     struct a733_vk_engine *engine;
     struct job *jobs, *tail, *running;
     uint64_t next_id, lost_through, deadline, epoch, request_until, capacity;
-    atomic_uint_fast64_t progress;
+    atomic_uint_fast64_t progress, dispatch_kicks;
     atomic_uint rpc, background, live, lost;
     enum rpc_phase phase;
     unsigned flushing;
@@ -404,6 +404,7 @@ static int run_dispatch(struct job *j, uint64_t now)
     if (kick != PVR_CCCB_OK) return lost();
     e->sequence = stage.id;
     j->dispatch_kicked = 1;
+    atomic_fetch_add_explicit(&vk.dispatch_kicks, 1, memory_order_relaxed);
     return 1;
 }
 
@@ -840,6 +841,7 @@ int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *o
     if (vk.abandoned && !a733_vk_reap_abandoned(os_gpu_vulkan_deadline())) return SS_GPU_VK_LOST;
     if (in->op == SS_GPU_VK_QUERY) {
         out->id = PVR_FW_A733_BVNC; out->value = vk.capacity;
+        out->dispatch_kicks = atomic_load_explicit(&vk.dispatch_kicks, memory_order_relaxed);
         return SS_GPU_VK_OK;
     }
     if (in->op == SS_GPU_VK_SPACE_CREATE || in->op == SS_GPU_VK_RENDER || in->op == SS_GPU_VK_ENGINE_SUBMIT) {
