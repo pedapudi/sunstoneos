@@ -60,6 +60,8 @@ Mappings and the initial MMU invalidation happen once at context creation. Per-j
 | Individual and two-job KICKs at depth four | 9,656 and 12,409 jobs/s | `1796951068182903285-b2530211` |
 | Submit wall time; submit return to IRQ entry; IRQ entry to acquired fence, medians | 3.833 µs; 90.792 µs; 7.958 µs | `1796951068182903285-b2530211` |
 | IRQ C-entry to notification return: median, 99th percentile, maximum | 4.792 µs, 6.0 µs, 152 µs, with the per-GPU interrupt lock; 4.625 µs, 14.042 µs, 290 µs on the same port without it; 2.292 µs, 8.167 µs, 118 µs on the 2026-11-01 build | `1796895965976080167-c713f619`, `1796896122150278060-bab6fece`, `1793567368102223375-02dbc4e4` |
+| Chained dispatches behind one KICK and one firmware task: 1, 8 and 64 per submission | 103.1, 15.0 and 3.72 µs per job; 268,832 jobs/s at 64 | `1797014810677471893-7e725019` |
+| Firmware intervals with clock gating disabled: KICK to job start (idle, warm), job start to end | 36.4 and 44.6 µs, 61.6 µs; unchanged from clock gating enabled and from high priority | `1797014866560074186-57edbfcc` |
 | Submission wall time maximum | 51.875 µs | `1793567368102223375-02dbc4e4` |
 | Share of aggregate job time inside device scheduling and shader execution; time in 154 reference jobs | 94.6%; 339.188 ms | `1793561022387122671-06be5388`, `1793560651607761780-3cb221f5` |
 | Uncached against write-back payloads | saves 0.208 µs at the median, no tail gain | `1793564171325300569-9135052d` |
