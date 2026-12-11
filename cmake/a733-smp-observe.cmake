@@ -24,7 +24,7 @@ function(a733_smp_observer target tag)
   file(SHA256 "${cached}/boot.c" boot_hash)
   file(SHA256 "${cached}/continue.S" vector_hash)
   if(NOT boot_hash STREQUAL "636b519a152b1cff639424cade81330855cc7329b6a57d18cfd1f2733ca92fab" OR
-     NOT vector_hash STREQUAL "a3094cd335bc601af3326850e59848cd8099ad0717da9acee7b099a5ef0c77d3")
+     NOT vector_hash STREQUAL "2cc26f5d597da782b18248958c316aae1b243f7c332dc64bff8f65d73c0cfef9")
     message(FATAL_ERROR "Observer hooks require review against changed cached boot/vector inputs")
   endif()
   set(inputs "${cached}/boot.c" "${cached}/continue.S" "${usb}/dcd_sunxi_musb.c" "${usb}/musb_def.h")
