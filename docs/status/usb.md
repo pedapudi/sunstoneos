@@ -58,7 +58,7 @@ and MaxPorts because the controller was inactive.
 
 ## Host and Type-C
 
-On port 3-1 with TYPEC24 empty, the Type-C, GPIO power and USB host owners
+**Board-qualified scope:** On port 3-1 with TYPEC24 empty, the Type-C, GPIO power and USB host owners
 wake on events and the session returns through the registered USB path
 (entry `1796755470812831084-aaa770a3`). On port 3-3, the attached serial
 device exercises xHCI startup and the class, controller and Type-C return

@@ -1,8 +1,11 @@
 # Video, image codecs and deinterlacing
 
+**Status: implemented.**
+
 The OS exposes baseline JPEG decode and JPEG and H.264 encode. The
 standalone H.264 and HEVC decoders and DI301 deinterlacer have host evidence.
-One returning board run decoded 64 exact 48-by-32 JPEG frames under a single
+
+**Board-qualified scope:** One returning board run decoded 64 exact 48-by-32 JPEG frames under a single
 open on port 3-1. Board runs also cover JPEG encoding through 1080p and
 H.264 encoding at VGA and 720p. See the [video evidence](../evidence/video.jsonl).
 
