@@ -448,6 +448,16 @@ void os_check_run(unsigned selected,unsigned samples)
         os_check_result=1;return;
     }
     if(mode==22){
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        /* Preserve the actual low-level caller, register address and value
+         * before the DMA status reply can reduce it to RECOVERY. */
+        const struct a733_i2s_stream opened={.profile.cookie=&audio->binding};
+        audio->binding.stage=5;
+        audio->last_io=(struct audio_io_sample){A733_I2S0_BASE+20,0x40301,1};
+        a733_i2s_fault_observed(&opened,0x41000000);
+        check((failure_site&0xfff)==5&&(failure_site>>16&0x7ff)==(5u<<5|1u<<2|2u)&&
+              failure_detail==0x40301,296);
+#endif
         /* The stream's run-time configuration: one ring, before the first run, with the binding's container width,
          * period size and mode; the DMA service's copy of the stream profile takes the rate and channels. */
         struct os_audio_stream_config bind=config(16000,1,16,4096,0),ring48=config(48000,2,16,4096,4);

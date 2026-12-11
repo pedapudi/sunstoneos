@@ -82,6 +82,9 @@ static struct os_audio_state {
     uint64_t pending,held,first,frames;
     struct dma_service_reply reply;
     uint64_t return_deadline;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    struct audio_io_sample {uintptr_t address;uint32_t value;unsigned kind;} last_io;
+#endif
 } *audio;
 /* One client posts scalar requests. The EL1 owner keeps buffer authority
  * and stream indices in audio, which the application's tables exclude. */
@@ -193,9 +196,39 @@ static int mapped(uintptr_t a,int write)
     return a733_mapping_check(aarch64_device_translate,a,a,write?&writable:&readable);
 }
 static int read_reg(void *v,uintptr_t a,uint32_t *out)
-{return v==audio&&worker()&&mapped(a,0)&&a733_audio_native_read(NULL,a,out)==1;}
+{
+    if(v!=audio||!worker())return 0;
+    const int ok=mapped(a,0)&&a733_audio_native_read(NULL,a,out)==1;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    audio->last_io=(struct audio_io_sample){a,ok?*out:0,ok?1u:3u};
+#endif
+    return ok;
+}
 static int write_reg(void *v,uintptr_t a,uint32_t value)
-{return v==audio&&worker()&&mapped(a,1)&&a733_audio_native_write(NULL,a,value)==1;}
+{
+    if(v!=audio||!worker())return 0;
+    const int ok=mapped(a,1)&&a733_audio_native_write(NULL,a,value)==1;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    audio->last_io=(struct audio_io_sample){a,value,ok?2u:4u};
+#endif
+    return ok;
+}
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+void a733_i2s_fault_observed(const struct a733_i2s_stream *s,uintptr_t caller)
+{
+    if(!audio||s->profile.cookie!=&audio->binding)return;
+    const uintptr_t address=audio->last_io.address;
+    unsigned bank=0,word=0;
+    if(address>=0x02002000u&&address<0x02004000u){bank=1;word=(address-0x02002000u)/4;}
+    if(address>=A733_I2S0_BASE&&address<A733_I2S0_BASE+0x78u){bank=2;word=(address-A733_I2S0_BASE)/4;}
+    if(address==0x07090160u)bank=3;
+    const unsigned aux=bank|audio->last_io.kind<<2|audio->binding.stage<<5;
+    /* The native stream supplies the real failing return address. The
+     * register value is the last sample already taken by the audio owner. */
+    board_fail_note(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_BOARD<<12|word|aux<<16,
+        audio->last_io.value,(const void *)caller);
+}
+#endif
 /* One copied request at a time; 1 OK, 0 not yet answered or BUSY, -1 refused. */
 static int request(enum dma_service_operation operation,uint64_t timeout,uint64_t period)
 {
