@@ -11,6 +11,13 @@ core across three runs. Shipped images leave L3 unpartitioned. The separate
 with streaming and worst-case task-wake latency remain open.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
+The shipped exception settings leave L3 unpartitioned and save IRQ FP
+state. Under these settings and the same local-timer workload, removing
+redundant IRQ stack traffic and narrowing branch-history clearing and the
+local PMR restore met the +1 µs bar on all seven secondary cores. Refer to
+the scheduler status for CPU0 and per-core changes.
+[Scheduler timing scope](scheduler.md)
+
 **Board-qualified scope:** GPU and NPU completion wake latency, from the completion interrupt handler's entry to the waiting task running, in one returning image on port 3-1 (entry `1794707177945351013-cb244af9`): alone, with both devices running, and with five CPU workers streaming.
 
 ## Capabilities
