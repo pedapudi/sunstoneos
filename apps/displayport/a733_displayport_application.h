@@ -42,7 +42,7 @@ _Static_assert(offsetof(struct a733_displayport_session,latch)==888,"DP latch of
 _Static_assert(offsetof(struct a733_displayport_session,typec_pins)==936,"DP pin offset");
 static inline int a733_displayport_fields_valid(const volatile struct a733_displayport_session *s)
 {
-    if(!s||!s->owner||!s->authority||s->pck_client>=16||
+    if(!s||!s->owner||!s->authority||s->pck_client>UINT32_MAX||
        !s->typec_owner||!s->typec_qualification||!s->typec_recovery||
        s->owner==s->typec_owner||s->owner==s->board.pmic_owner||
        s->owner==s->board.usb0_owner||s->typec_owner==s->board.pmic_owner||

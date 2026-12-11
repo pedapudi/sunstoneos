@@ -169,17 +169,25 @@ static void clear(struct sunstone_uvc *s, struct sunstone_uvc_frame *f) {
     s->ops.release(s->ops.context, f->slice[i].lease);
   memset(f, 0, sizeof(*f));
 }
-void sunstone_uvc_init(struct sunstone_uvc *s, const struct sunstone_uvc_ops *o,
-                       uint64_t generation, uint32_t maximum) {
+int sunstone_uvc_init(struct sunstone_uvc *s, const struct sunstone_uvc_ops *o,
+                      uint64_t generation, uint32_t maximum,
+                      struct sunstone_uvc_frame *frame, unsigned frames) {
+  if (!s || !o || !o->release || !generation || !maximum || !frame || !frames ||
+      (uint64_t)frames * sizeof(*frame) > SIZE_MAX)
+    return -1;
   memset(s, 0, sizeof(*s));
+  memset(frame, 0, (size_t)frames * sizeof(*frame));
   s->ops = *o;
+  s->frame = frame;
+  s->frames = frames;
   s->generation = generation;
   s->max_frame = maximum;
   s->fid = -1;
   s->connected = 1;
+  return 0;
 }
 static int next(struct sunstone_uvc *s) {
-  for (unsigned i = 0; i < SUNSTONE_UVC_FRAMES; i++)
+  for (unsigned i = 0; i < s->frames; i++)
     if (!s->frame[i].state && !s->frame[i].slices) {
       s->current = i;
       return 0;
@@ -244,11 +252,11 @@ static int payload_validated(struct sunstone_uvc *s, uint64_t generation,
                              const void *data, size_t n, void *lease,
                              int status) {
   const uint8_t *p = data;
-  struct sunstone_uvc_frame *f = &s->frame[s->current];
   if (!s->connected || generation != s->generation) {
     s->ops.release(s->ops.context, lease);
     return -1;
   }
+  struct sunstone_uvc_frame *f = &s->frame[s->current];
   int valid = n >= 2 && p[0] >= 2 && p[0] <= n && (!(p[1] & 4) || p[0] >= 6) &&
               (!(p[1] & 8) || p[0] >= ((p[1] & 4) ? 12 : 8));
   if (status || !valid) {
@@ -297,9 +305,9 @@ int sunstone_uvc_payload_fragment(struct sunstone_uvc *s, uint64_t generation,
     s->bulk_active = 0;
   return payload_body(s, generation, data, n, lease, flags);
 }
-const struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *s) {
+struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *s) {
   struct sunstone_uvc_frame *best = 0;
-  for (unsigned i = 0; i < SUNSTONE_UVC_FRAMES; i++)
+  for (unsigned i = 0; i < s->frames; i++)
     if (s->frame[i].state == 1 &&
         (!best || s->frame[i].sequence < best->sequence))
       best = &s->frame[i];
@@ -309,7 +317,7 @@ const struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *s) {
 }
 int sunstone_uvc_release(struct sunstone_uvc *s,
                          const struct sunstone_uvc_frame *frame) {
-  for (unsigned i = 0; i < SUNSTONE_UVC_FRAMES; i++)
+  for (unsigned i = 0; i < s->frames; i++)
     if (frame == &s->frame[i] && frame->state == 2) {
       clear(s, &s->frame[i]);
       return 0;
@@ -318,7 +326,7 @@ int sunstone_uvc_release(struct sunstone_uvc *s,
 }
 void sunstone_uvc_disconnect(struct sunstone_uvc *s) {
   s->connected = 0;
-  for (unsigned i = 0; i < SUNSTONE_UVC_FRAMES; i++)
+  for (unsigned i = 0; i < s->frames; i++)
     if (s->frame[i].state != 2)
       clear(s, &s->frame[i]);
 }
@@ -326,7 +334,7 @@ void sunstone_uvc_disconnect(struct sunstone_uvc *s) {
 int sunstone_uvc_release_ticket(struct sunstone_uvc *s,
                                 const struct sunstone_uvc_frame *f,
                                 uint64_t generation, uint64_t sequence) {
-  for (unsigned i = 0; i < SUNSTONE_UVC_FRAMES; i++)
+  for (unsigned i = 0; i < s->frames; i++)
     if (f == &s->frame[i] && f->generation == generation &&
         f->sequence == sequence)
       return sunstone_uvc_release(s, f);

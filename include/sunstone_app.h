@@ -234,10 +234,11 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
- * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames <= 2^24. The OS
- * takes a buffer of SS_CAPTURE_HEADROOM bytes plus max_frames frames (at
- * least 8,192 bytes, in whole pages) from the memory ledger, readable and
- * writable by the application's tasks and held until the session ends;
+ * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames. The OS
+ * takes a buffer from the memory ledger for SS_CAPTURE_HEADROOM bytes,
+ * max_frames frames and the period padding and records required by I2S.
+ * The application's tasks can read and write its PCM and headroom. The
+ * capture service holds the allocation until the session ends and
  * ss_memory_release refuses it. With the I2S device, bits must be 16 (the
  * DMA descriptors fix the sample width before the scheduler starts, and only
  * 16-bit capture has board evidence), the rate must divide the 24.576 MHz
@@ -281,12 +282,18 @@ struct ss_host_request {
 };
 SS_STATIC_ASSERT(sizeof(struct ss_host_request) == 16 && offsetof(struct ss_host_request, offset) == 4 &&
     offsetof(struct ss_host_request, argument) == 8, "ss_host_request is the 16-byte wire request");
+/* An optional image declaration indexed by operation. Each value is the
+ * largest payload the operation can return, including zero for a header-only
+ * reply. Leave OS report entries 0x05..0x08 zero. An image with no declaration
+ * uses the original SDK's SS_HOST_PAYLOAD_BYTES for every application operation. */
+#define SS_HOST_OPERATION_COUNT 0x80u
 #define SS_HOST_PAYLOAD_BYTES 1024u
+extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT];
 struct ss_host_reply {
     uint32_t version;   /* frame version word */
     uint32_t state;     /* 0 pending, 1 ready, 2 failed */
     uint32_t total;     /* application-defined total length */
-    uint32_t bytes;     /* payload bytes, at most SS_HOST_PAYLOAD_BYTES */
+    uint32_t bytes;     /* payload bytes, bounded by the operation's declaration */
     uint8_t tag[16];    /* frame bytes 48..63 */
     const void *data;   /* copied before ss_host_send returns */
 };
@@ -421,6 +428,11 @@ struct ss_usb_serial_buffer {
     const uint8_t *data;
     size_t bytes;
 };
+/* Declare the retained receive pages, including the application's held view
+ * and completed pages queued behind it. The active USB transfer has a separate
+ * page. Returns 1 on admission, 0 pending (repeat after ss_usb_wait), or -1 on
+ * refusal. Without a declaration the service can retain one completed page. */
+int ss_usb_serial_open(unsigned retained);
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
 /* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
@@ -476,6 +488,11 @@ struct ss_usb_camera_frame {
     size_t slice_count, bytes;
     uint32_t width, height, format, reserved;
 };
+/* Declare how many completed camera frames the OS can publish while the
+ * client holds earlier frames. Reserve one additional assembly slot in the
+ * driver. Returns 1 on admission or -1 on refusal. The first acquire opens
+ * one frame for callers that do not declare a depth. */
+int ss_usb_camera_open(unsigned frames);
 int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame);
 int ss_usb_camera_release(uint64_t token);
 struct ss_usb_decoded_frame {

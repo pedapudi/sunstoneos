@@ -14,6 +14,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_UNMAPPED
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_LR,
                                  UC_ARM64_REG_PSTATE, UC_ARM64_REG_TPIDR_EL1)
@@ -33,7 +34,6 @@ LAYOUTS = ('board_application', 'a733_board_session', 'os_application', 'a733_np
 PREFIX = 592
 IMAGE_FIELD = 48  # a733_board_session.image
 RET = 0x43fff000
-STACK = 0x43ffe000
 NOW_US = 5_000_000
 # System registers read by the port and the counter helpers: mrs encodings
 # (mask 0xffffffe0) mapped to the value the board returns.
@@ -45,14 +45,13 @@ class Start:
         self.image = image
         self.e = e = harness.Image(image, layout_names=LAYOUTS)
         self.uc = u = harness.machine()
-        for base, size in ((0x02000000, 0x08000000), (0x40000000, 0x40000000)):
-            u.mem_map(base, size)
-        for at, data in e.parts:
-            u.mem_write(at, data)
+        # Only MMIO and the test's return sentinel are outside the linked ELF.
+        harness.map_segments(u, e.segments, extra=((0x02000000, 0x08000000), (RET, 4)))
         u.reg_write(UC_ARM64_REG_PSTATE, 5)
         u.reg_write(UC_ARM64_REG_TPIDR_EL1, 0)
         self.session = session
-        self.sealed = 0x44f00000
+        self.sealed = e.address('__os_sealed_start')
+        assert self.sealed + len(session) <= e.address('__os_sealed_end')
         u.mem_write(self.sealed, session)
         self.calls = []
         self.names = {}
@@ -190,7 +189,7 @@ class Start:
         u = self.uc
         self.done = False
         u.hook_add(UC_HOOK_CODE, lambda c, at, s, x: (setattr(self, 'done', True), c.emu_stop()), begin=RET, end=RET)
-        u.reg_write(UC_ARM64_REG_SP, STACK)
+        u.reg_write(UC_ARM64_REG_SP, self.addr('__a733_smp_boot_stack_top'))
         u.reg_write(UC_ARM64_REG_LR, RET)
         for i, v in enumerate(args):
             u.reg_write(UC_ARM64_REG_X0 + i, v)
@@ -258,8 +257,12 @@ def run(image, session_path, case='accept'):
     s.put(shared + nu['locks'] + L['a733_platform_locks']['initialized'], 1, 4)
     s.put(domains + L['a733_power_domains']['self'], domains)
     s.put(domains + L['a733_power_domains']['pmic'], shared + nu['pmic'])
+    with Path(image).open('rb') as handle:
+        holders, = ELFFile(handle).get_section_by_name('.symtab').get_symbol_by_name('board_clock_holders')
+        holder_count, remainder = divmod(holders['st_size'], 64)
+        assert holder_count and not remainder
     clocks = s.call('a733_clock_leases_init', shared + nu['clocks'], s.addr('a733_counter_clock_now'),
-                    shared + nu['counter'])
+                    shared + nu['counter'], s.addr('board_clock_holders'), holder_count)
     result = {'hooks': s.start_hooks(), 'irq_table_route': routed, 'clock_leases_init': clocks}
     s.refusals.clear()
     value = s.call('board_application_start')

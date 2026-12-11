@@ -46,11 +46,11 @@ __attribute__((noinline)) int g2d_allocate(void)
     }
     memcpy(g2d.input,g2d.supplied.bytes,g2d.bytes);memset(g2d.output,0,g2d.bytes);
     if(!a733_g2d_commands(g2d.commands,4096,&g2d.session))return 0;
-    struct a733_iommu_span spans[]={
-        {A733_G2D_SOURCE_IOVA,(uintptr_t)g2d.input,g2d.rounded,A733_IOMMU_READ},
-        {A733_G2D_OUTPUT_IOVA,(uintptr_t)g2d.output,g2d.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE},
-        {A733_G2D_RCQ_IOVA,(uintptr_t)g2d.commands,4096,A733_IOMMU_READ}};
-    if(a733_iommu_build(&g2d.tables,g2d.table,(uintptr_t)g2d.table,spans,3)!=1)return 0;
+    static struct a733_iommu_span spans[3];
+    spans[0]=(struct a733_iommu_span){A733_G2D_SOURCE_IOVA,(uintptr_t)g2d.input,g2d.rounded,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){A733_G2D_OUTPUT_IOVA,(uintptr_t)g2d.output,g2d.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE};
+    spans[2]=(struct a733_iommu_span){A733_G2D_RCQ_IOVA,(uintptr_t)g2d.commands,4096,A733_IOMMU_READ};
+    if(a733_iommu_build(&g2d.tables,g2d.table,32768,(uintptr_t)g2d.table,spans,3)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<4;++i){struct device_memory_allocation *a=device_memory_lookup(g2d.pool,g2d.leases[i]);
         if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

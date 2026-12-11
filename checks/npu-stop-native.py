@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
+from harness import map_segments
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR
 GATE_RUNS = [['--elf', '{elf:ret-npu-load}', '--evidence', '{output}']]
@@ -46,9 +47,7 @@ for name,address,before,after,ok,*preset in [
     ('SRAM-routing-refused-with-the-module-gate-open',0x03000008,0x0,0x2,0,{0x02002b00:0x80000000}),
 ]:
     u=Uc(UC_ARCH_ARM64,UC_MODE_ARM)
-    u.mem_map(0x02000000,0x06000000);u.mem_map(0x40000000,0x04000000)
-    for start,data in image.parts:
-        if data:u.mem_write(start,data)
+    map_segments(u,image.segments,extra=((0x02000000,0x06000000),(0x43ffd000,0x3000)))
     u.mem_write(address,struct.pack('<I',before))
     for at,value in (preset[0] if preset else {}).items():u.mem_write(at,struct.pack('<I',value))
     writes=[]

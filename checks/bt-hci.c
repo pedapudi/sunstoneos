@@ -221,6 +221,30 @@ static void discovery_requests(void)
     assert(f.hci.state==BT_HCI_IDENTIFIED && f.hci.command==BT_HCI_IDLE && !f.hci.command_accepted && f.hci.last_status==0x0c);
     puts("Discovery commands: Complete and Status acknowledgements, retained results, refused lengths.");
 }
+static void advertising_requests(void)
+{
+    struct fixture f;init(&f);initialize_all(&f);
+    const uint16_t opcodes[]={0x2006,0x2008,0x2009,0x200a,0x200a};
+    const unsigned lengths[]={15,32,32,1,1};
+    const uint8_t parameters[][32]={{160,0,160,0,0,0,0,0,0,0,0,0,0,7,0},
+                                   {3,2,1,6},{2,1,6},{1},{0}};
+    for(unsigned i=0;i<sizeof(opcodes)/sizeof(opcodes[0]);++i){
+        const uint16_t op=opcodes[i];
+        const unsigned n=lengths[i];
+        assert(bt_hci_request(&f.hci,op,parameters[i],n-1,9000)==-1);
+        assert(bt_hci_request(&f.hci,op,parameters[i],n,9000)==1);
+        const size_t start=f.tn;
+        step(&f,64);
+        const uint8_t header[]={1,(uint8_t)op,(uint8_t)(op>>8),(uint8_t)n};
+        assert(f.tn==start+sizeof(header)+n && !memcmp(f.tx+start,header,sizeof(header)) &&
+               !memcmp(f.tx+start+sizeof(header),parameters[i],n));
+        cc(&f,op,1,1,0);step(&f,64);
+        const struct bt_h4_record *result=bt_hci_next(&f.hci);
+        assert(result && result->tag==f.hci.command_tag && f.hci.command==BT_HCI_IDLE &&
+               f.hci.command_accepted && bt_hci_release(&f.hci,result->serial)==1);
+    }
+    puts("HCI admits all legacy advertising commands with their exact wire lengths.");
+}
 static void drain_before_tx(void)
 {
     struct fixture f;init(&f);step(&f,64);
@@ -250,7 +274,7 @@ int main(int argc, char **argv)
     if(argc>1 && !strcmp(argv[1], "--drain-before-tx")) {drain_before_tx();return 0;}
     assert(sizeof(struct hci_command_hdr)==3 && sizeof(struct hci_event_hdr)==2 &&
            sizeof(struct hci_acl_hdr)==4 && sizeof(struct hci_sco_hdr)==3 && sizeof(struct hci_iso_hdr)==4);
-    command_cases();retained_packets();failure_cases();discovery_requests();
+    command_cases();retained_packets();failure_cases();discovery_requests();advertising_requests();
     puts("UART-composed H4 framing, HCI credits/initialization, retained packets and fault model passed.");
     return 0;
 }

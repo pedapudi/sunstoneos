@@ -52,7 +52,7 @@ static int update_reg(void *context, enum a733_gpu_power_bank bank, uint32_t off
 int a733_gpu_platform_init(struct a733_gpu_platform *p, struct a733_gpu_resource_manager *m,
     unsigned client, const struct a733_gpu_platform_ops *ops, void *context)
 {
-    if (!p || !m || !ops || p->initialized || !m->initialized || client >= A733_GPU_RESOURCE_CLIENTS ||
+    if (!p || !m || !ops || p->initialized || !a733_gpu_resources_client(m,client) ||
         !ops->now || !ops->read || !ops->update ||
         !a733_extents_disjoint_checked((uintptr_t)p, sizeof(*p), (uintptr_t)m, sizeof(*m)) ||
         !a733_extents_disjoint_checked((uintptr_t)p, sizeof(*p), (uintptr_t)ops, sizeof(*ops))) return 0;

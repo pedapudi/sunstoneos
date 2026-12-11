@@ -12,7 +12,7 @@ hold words that g2d.c's entry checks accept (PERI0 enabled and locked, its 300M 
 reset, INTID 83 quiet); they are not a board measurement. The open is stopped at its first CCU write, the first step
 after the row's ON answer.
 
-Bounds, with T the time the open starts and limit the open's deadline, min(T + 500,000 us, the session end - 10 ms):
+Bounds, with T the time the open starts and limit the open's deadline, min(T + 850,000 us, the session end - 10 ms):
 - the supply wait ends at limit: the startup deadline the supply deadline is anchored at is the session deadline,
   which lies past limit;
 - the row wait ends at min(request time + 10,000 + 2,000 us, limit).
@@ -55,7 +55,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, \
     UC_ARM64_REG_X2
-from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs
+from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
 
 GATE_RUNS = [['--build', '{build:ret-g2d}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/g2d.c', 'include/a733_power_domains.h', 'include/a733_power_domain_row.h',
@@ -69,7 +69,7 @@ CCU, R_CCU, PCK1, RTC, GICD = 0x02002000, 0x07010000, 0x07061000, 0x07090000, 0x
 STUBS, STACK = 0x60100000, 0x60800000
 PMIC_NOW, NOTIFY = STUBS, STUBS + 0x100
 T0 = 2_000_000
-CALL_US = 500_000                      # G2D_CALL_US
+OPEN_ALLOWANCE_US = 850_000            # Deadline submitted by the modeled caller.
 PCK_BOUND_US, TICK_US = 10_000, 1000
 DCDC2_VERIFIED = 1 << 2                # A733_POWER_DCDC2_VERIFIED
 GENERATION_MASK = 0xffffffff >> 3      # A733_POWER_ROW_GENERATION_MASK
@@ -85,7 +85,7 @@ TRANSITION = {'policy_before': 0xa5a50100, 'status_before': 0x100, 'policy_writt
               'spin_reads': 3, 'commands': 1}
 MUTANTS = [
     ('const uint64_t until=a733_power_supply_deadline(&providers.domains,g2d.limit);',
-     'const uint64_t until=now_us()+G2D_CALL_US;', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
+     'const uint64_t until=now_us()+500000u;', 'supply wait on the fixed 500 ms', {'supply-deadline-clipped', 'clock-read-fails'}),
     ('const uint64_t row_limit=a733_power_row_deadline(&providers.domains,now_us(),g2d.limit);',
      'const uint64_t row_limit=now_us()+A733_POWER_PCK_BOUND_US+4000;', 'row wait on the fixed 14 ms', {'row-timeout'}),
 ]
@@ -109,8 +109,6 @@ def load(path):
     fields, enums = None, {}
     with Path(path).open('rb') as stream:
         elf = ELFFile(stream)
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
         for cu in elf.get_dwarf_info().iter_CUs():
             if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
                 continue
@@ -121,16 +119,12 @@ def load(path):
                 if die.tag == 'DW_TAG_enumerator':
                     enums[die.attributes['DW_AT_name'].value.decode()] = die.attributes['DW_AT_const_value'].value
     assert fields, 'no g2d state in ' + UNIT
-    return image, parts, fields, enums
+    return image, fields, enums
 
 
-def run_case(image, parts, fields, enums, name, verified=None, answer=None, session=60_000_000, clock_fails=False):
+def run_case(image, fields, enums, name, verified=None, answer=None, session=60_000_000, clock_fails=False):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000), (STUBS, 0x1000)):
         uc.mem_map(base, size)
     uc.mem_map(STACK - 0x10000, 0x10000)
@@ -164,6 +158,7 @@ def run_case(image, parts, fields, enums, name, verified=None, answer=None, sess
     row = field('row')
     RL = L['a733_power_domain_row']
     put(row + RL['domains'], domains, 8); put(row + RL['notify'], NOTIFY, 8); put(row + RL['domain'], 1)
+    put(field('job_deadline'), T0 + OPEN_ALLOWANCE_US, 8)
     put(field('dev.phase'), enums['OS_DEVICE_CLOSED']); put(field('op'), enums['OPEN_OP']); put(field('request'), enums['POSTED'])
 
     state = {'time': T0, 'waits': [], 'request_at': None, 'answer_at': None, 'stopped': None, 'unmapped': None,
@@ -283,7 +278,7 @@ def run_case(image, parts, fields, enums, name, verified=None, answer=None, sess
 def expect(record, enums, verified=None, answer=None, session=60_000_000, clock_fails=False):
     """The bounds and outcome the case must show; an empty list when it does."""
     problems = []
-    limit = min(T0 + CALL_US, session - 10_000)
+    limit = min(T0 + OPEN_ALLOWANCE_US, session - 10_000)
     supply = 0 if clock_fails else limit
     if record['register_writes']:
         problems.append(f"no register may be written before the row's ON answer: {record['register_writes'][:6]}")
@@ -328,11 +323,11 @@ def expect(record, enums, verified=None, answer=None, session=60_000_000, clock_
 
 
 def run_all(elf):
-    image, parts, fields, enums = load(elf)
+    image, fields, enums = load(elf)
     rows = []
     for name, options in CASES.items():
         try:
-            record = run_case(image, parts, fields, enums, name, **options)
+            record = run_case(image, fields, enums, name, **options)
             record['problems'] = expect(record, enums, **options)
         except AssertionError as error:
             record = {'case': name, 'problems': [str(error)]}

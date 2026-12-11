@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+from card_ddr_layout import HELPER_FIRST, HELPER_LIMIT, PAIRED_SECTORS
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = '829ea8e3b65d71a02f2d0e094bc073de3a10869f948f62db49dbf023d07fabe3'
@@ -65,7 +66,7 @@ def validate_variant(manifest_path, original):
         if sign: delta-=1<<25
         if address+4+delta!=target:
             raise ValueError('Derived hook branches outside its fixed entry')
-    helper=package.read_regular(Path(manifest_path).parent/'card-ddr-helper.bin',32768)
+    helper=package.read_regular(Path(manifest_path).parent/'card-ddr-helper.bin',HELPER_LIMIT)
     if (m['files']['card-ddr-helper.bin']!={'bytes':len(helper),'sha256':sha(helper)}
             or module('training-record').crc(helper)!=m['helper_crc32']):
         raise ValueError('Helper identity differs from its contract')
@@ -79,7 +80,7 @@ def prepare(args):
     original=package.pinned(args.boot0,0x3c000,PIN)
     raw,units,fd,sectors=records.paired_image(slots,args.allocation,args.backup)
     try:
-        if any(not 40960 <= v['first'] <= 0xffffffff-8192 for v in units.values()):
+        if any(v['first'] + PAIRED_SECTORS > 1 << 32 for v in units.values()):
             raise ValueError('Training unit leaves the 32-bit reader LBA range')
         # Only a preserved ordinary-file snapshot is inspected; this is no proof
         # that a physical card has these reservations or this identity.
@@ -124,7 +125,7 @@ def prepare(args):
             if kind!=1 or not 0x92000<=address<address+size<=0x9a000:
                 raise ValueError('Helper has uninitialized or out-of-SRAM sections')
             allocated.append({'address':address,'bytes':size})
-    if not 0<len(helper)<=32768: raise ValueError('Helper exceeds SRAM/card reservation')
+    if not 0<len(helper)<=HELPER_LIMIT: raise ValueError('Helper exceeds SRAM/card reservation')
     defines={'UNIT_A':units['A']['first'],'UNIT_B':units['B']['first'],'HELPER_BYTES':len(helper),
              'HELPER_CRC':records.crc(helper),
              'EXPERIMENTAL':int(args.experimental_unknown_temperature)}
@@ -165,7 +166,7 @@ def prepare(args):
     struct.pack_into('<I',image,12,checksum(image))
     (out/'boot0-card-restore.bin').write_bytes(image)
     fd,_=slots.open_image(args.backup)
-    writes=[(f'helper-{copy}',unit['first']+64,helper) for copy,unit in units.items()]
+    writes=[(f'helper-{copy}',unit['first']+HELPER_FIRST,helper) for copy,unit in units.items()]
     records.write_plan(slots,out/'helper-plan',raw,sectors,writes,fd,
                        {'helper_bytes':len(helper),'helper_sha256':sha(helper)})
     manifest={'schema':1,'kind':KIND,'original_sha256':PIN,'allocation_sha256':sha(raw),
@@ -176,7 +177,7 @@ def prepare(args):
               'files':{name:{'bytes':len(data),'sha256':sha(data)} for name,data in
                        [('boot0-card-restore.bin',image),('card-ddr-helper.bin',helper)]},
               'sources':{name:sha((ROOT/name).read_bytes()) for name in
-                         ('tools/prepare-card-ddr.py','tools/training-record.py','boot/a733/ddr-restore.c',
+                         ('tools/prepare-card-ddr.py','tools/training-record.py','tools/card_ddr_layout.py','boot/a733/ddr-restore.c',
                           'boot/a733/card-ddr-entry.S','boot/a733/card-ddr-main.c','boot/a733/card-ddr-helper.S')}}
     (out/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     validate_variant(out/'manifest.json',original)

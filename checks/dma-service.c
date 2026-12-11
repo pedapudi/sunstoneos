@@ -284,11 +284,20 @@ void kernel_main(void)
     for (unsigned i=0;i<64;++i) pool[4096+i]=(uint8_t)(i^0xa5);
     for (unsigned ch=0;ch<4;++ch) { drain_allowed[ch]=1; regs[index_of(ch,8)]=0x41000000+ch*64; }
     regs[0x34/4]=15;
-    struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};
-    struct dma_fifo_port port={A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ};
+    static const struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};
+    static const struct dma_fifo_port port={A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ};
     configASSERT(a733_dma_native_init(&native,0x09000000,0x09000000,&window,1,&port,1,fatal,NULL));
-    profile=(struct dma_service_i2s_stream_profile){{{24576000,16000,0,32,32,1,0},
-        {{acquire,acquire_poll,release,now_us,i2s_read,i2s_write},health},&profile,A733_I2S_RECEIVE,10000,0,0},0};
+    profile=(struct dma_service_i2s_stream_profile){
+        .stream={
+            .format={24576000,16000,0,32,32,1,0},
+            .operations={{acquire,acquire_poll,release,now_us,i2s_read,i2s_write},health},
+            .cookie=&profile,
+            .direction=A733_I2S_RECEIVE,
+            .operation_us=10000,
+            .cyclic=0,
+            .route=A733_I2S_ROUTE_I2S0,
+        },
+    };
     const unsigned channels[]={0,1,1,2,3,0},destinations[]={0,0,64,128,192,64};
     for (unsigned j=0;j<6;++j) {
         unsigned ch=channels[j];

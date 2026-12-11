@@ -169,12 +169,14 @@ void os_thermal_record_end(int success)
     h->cpu_critical_millicelsius=thermal.policy.cpu_critical_millicelsius;h->recognition_ok=success!=0;
     atomic_store_explicit(&window.ready,1,memory_order_release);
 }
+size_t os_thermal_report_capacity(void)
+{return sizeof(struct os_thermal_report)+(size_t)readings.capacity*sizeof(*readings.rows);}
 int os_thermal_report_copy(uint64_t expected,uint32_t offset,size_t bytes,
     uint8_t *out,size_t *copied,uint32_t *total)
 {
     if(!out||!copied||!total)return -1;
     *copied=0;*total=0;
-    if(!bytes||bytes>1024)return -1;
+    if(!bytes)return -1;
     if(!atomic_load_explicit(&window.ready,memory_order_acquire))return 0;
     const struct os_thermal_report *h=&window.header;*total=h->bytes;
     if((expected&&expected!=h->recognition_generation)||offset>*total||bytes>*total-offset)return -1;

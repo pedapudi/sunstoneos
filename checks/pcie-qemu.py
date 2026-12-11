@@ -24,7 +24,7 @@ UNITS = ['drivers/pci/a733_pcie.c', 'drivers/pci/a733_pcie_phy.c',
 SUITES = {'core': ['core'],
           'epf': ['gen3', 'gen3-fallback', 'gen3-retrain', 'link-loss', 'missing-msi', 'guard-error'],
           'nvme': ['gen3', 'gen3-poll', 'gen3-intx', 'gen3-fallback', 'suspend', 'suspend-keep',
-                   'timeout', 'extra-vector', 'shutdown-stuck', 'stop-link-stuck']}
+                   'timeout', 'extra-vector', 'shutdown-stuck', 'stop-link-stuck', 'batch', 'prp-chain', 'mqes']}
 
 
 def main():
@@ -58,7 +58,10 @@ def main():
 #define MAP_FIXED_NOREPLACE 4
 #define MAP_FAILED ((void *)-1)
 static inline void *mmap(void *a, size_t n, int p, int f, int fd, long off) {
- assert((uintptr_t)a == 0x41c00000 && n == 2*1024*1024 && p == 3 && f == 7 && fd == -1 && !off);
+ /* The models place DMA at 0x41c00000. Leave the boot stack's last
+  * 2 MiB block outside the DMA span in the 128 MiB QEMU machine. */
+ assert((uintptr_t)a == 0x41c00000 && n && n <= 0x47e00000 - 0x41c00000);
+ assert(p == 3 && f == 7 && fd == -1 && !off);
  return a;
 }
 ''')

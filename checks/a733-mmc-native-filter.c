@@ -46,7 +46,7 @@ static int read_card(void *c, uint64_t sector, uint8_t *out) { (void)c; for (uns
 static void put64(uint8_t *p, uint64_t v) { for (unsigned i = 0; i < 8; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
 static void make_blob(void)
 {
-    static const uint64_t write[3][2] = {{1000, 100}, {2000, 256}, {2256, 10}}, backup[2][2] = {{0, 1}, {1000, 2}};
+    static const uint64_t write[3][2] = {{1000, 100}, {2000, 300}, {2300, 10}}, backup[2][2] = {{0, 1}, {1000, 2}};
     memcpy(blob, A733_BOUNDS_MAGIC, 8); blob[8] = 3; blob[12] = 2;
     struct storage_digest d; storage_digest_init(&d);
     for (unsigned r = 0; r < 2; ++r)
@@ -65,7 +65,10 @@ static struct a733_storage_bounds bounds;
 static struct a733_mmc_platform platform;                    /* only the fields the binding reads */
 static void card(unsigned sector_addressed, uint64_t sectors, enum sunxi_mmc_kind kind)
 {
+    static _Alignas(64) struct sunxi_mmc_dma_descriptor chain[SUNXI_MMC_DMA_SLOTS(257u * 512u)];
     memset(&platform, 0, sizeof platform);
+    platform.config.dma = chain;
+    platform.config.dma_slots = sizeof chain / sizeof *chain;
     platform.cookie = &n; platform.config.kind = kind;
     platform.core.card.sectors = sectors; platform.core.card.sector_addressed = (uint8_t)sector_addressed;
     memcpy(platform.core.card.cid, CID, sizeof CID);
@@ -164,13 +167,13 @@ int main(void)
     /* The accepted cases and the edges. */
     assert(command(EXACT, 1000, 512, 512 * 100));
     assert(command(EXACT, 1099, 512, 512));
-    assert(command(EXACT, 2000, 512, 512 * 256));
-    assert(command(EXACT, 2256, 512, 512 * 10));
+    assert(command(EXACT, 2000, 512, 512 * 264));
+    assert(command(EXACT, 2300, 512, 512 * 10));
     assert(!command(EXACT, 999, 512, 512) && !command(EXACT, 1100, 512, 512));                    /* just outside */
     assert(!command(EXACT, 1000, 512, 512 * 101) && !command(EXACT, 1099, 512, 1024));           /* straddle the end */
     assert(!command(EXACT, 999, 512, 1024));                                                      /* straddle the start */
-    assert(!command(EXACT, 2255, 512, 1024));                                                     /* spans two adjacent ranges */
-    assert(!command(EXACT, 2256, 512, 512 * 11) && !command(EXACT, 2000, 512, 512 * 257));
+    assert(!command(EXACT, 2299, 512, 1024));                                                     /* spans two adjacent ranges */
+    assert(!command(EXACT, 2300, 512, 512 * 11) && !command(EXACT, 2000, 512, 512 * 265));
     assert(!command(EXACT, 0, 512, 512) && !command(EXACT, 0xffffffffu, 512, 512));
     /* Block size and count. */
     assert(!command(EXACT, 1000, 256, 512) && !command(EXACT, 1000, 1024, 1024) && !command(EXACT, 1000, 0, 512));
@@ -228,14 +231,14 @@ int main(void)
     assert(a733_mmc_platform_native_bind_bounds(&n, &platform, &bounds) && command(EXACT, 1000, 512, 512));   /* and the sector-addressed card binds */
     struct a733_storage_bounds raw = {0};
     assert(!a733_storage_bounds_card_ok(&raw, 1, 1, CID) && !a733_storage_bounds_card_ok(NULL, 1, 1, CID));
-    puts("PASS: write-capable filter: CMD25 accepted only for the exact word, 512-byte blocks, 1 to 256 blocks inside one admitted range; "
+    puts("PASS: write-capable filter: CMD25 accepted only for the exact word, 512-byte blocks, registered descriptor capacity and one admitted range; "
          "32 single-bit changes, block size and count, edges, straddles, clock-update form, unbound, unverified, closed, eMMC and foreign task refused; "
          "threshold writable only when verified; byte-addressed card refused");
 #else
     /* Read-only build, or a build without the bounded writer: nothing makes CMD25 or the threshold writable, even a forced binding to a verified object. */
     fresh(SUNXI_MMC_SD, SUNXI_MMC_SD_HIGH_SPEED4, 1);
     n.bounds = &bounds;
-    assert(!command(EXACT, 1000, 512, 512 * 100) && !command(EXACT, 2000, 512, 512 * 256));
+    assert(!command(EXACT, 1000, 512, 512 * 100) && !command(EXACT, 2000, 512, 512 * 264));
     assert(!w(SUNXI_SMHC_THLD, 0x02000004u) && !thld_stores);
     for (unsigned bit = 0; bit < 32; ++bit) assert(!command(EXACT ^ (1u << bit), 1000, 512, 512));
     assert(!command(SUNXI_SMHC_CMD_START | SUNXI_SMHC_CMD_RESP | SUNXI_SMHC_CMD_CRC | SUNXI_SMHC_CMD_DATA | SUNXI_SMHC_CMD_WRITE | SUNXI_SMHC_CMD_WAIT | 24u, 1000, 512, 512));

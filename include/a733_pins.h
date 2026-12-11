@@ -7,7 +7,6 @@
 #define A733_PINS_BASE UINT32_C(0x02000000)
 #define A733_PINS_COUNT 5u
 #define A733_PIN_BANKS 13u
-#define A733_PIN_MAX_REQUESTS 32u
 #define A733_PINS_R_BASE UINT32_C(0x07025000)
 /* Letter indices: B=1 through M=12. A is not implemented. */
 enum a733_pin_bank { A733_PIN_B=1, A733_PIN_C, A733_PIN_D, A733_PIN_E,
@@ -82,7 +81,7 @@ struct a733_pins {
     struct a733_pins_operations operations;
     void *cookie;
     uint64_t next_id, last_time;
-    unsigned initialized, failed, established_latches;
+    unsigned initialized, failed, established_latches, authorized_count;
     struct a733_pin_handoff handoff;
     struct a733_pin_bank_state banks[A733_PIN_BANKS];
     struct a733_pin_state pins[A733_PIN_BANKS][32];

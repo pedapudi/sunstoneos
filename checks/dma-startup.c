@@ -200,8 +200,10 @@ void kernel_main(void)
     configASSERT(frequency && frequency<=UINT32_MAX);
     configASSERT(a733_counter_clock_init(&clock_source,(uint32_t)frequency));
     configASSERT(a733_counter_clock_init(&bad_clock,(uint32_t)frequency));
-    configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source));
-    configASSERT(a733_clock_leases_init(&bad_registry,a733_counter_clock_now,&bad_clock));
+    static struct a733_clock_holder clock_holders[2];
+    configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source,A733_CLOCK_HOLDERS(clock_holders)));
+    static struct a733_clock_holder bad_clock_holders[1];
+    configASSERT(a733_clock_leases_init(&bad_registry,a733_counter_clock_now,&bad_clock,A733_CLOCK_HOLDERS(bad_clock_holders)));
     configASSERT(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock_source));
     configASSERT(a733_platform_locks_init(&bad_locks,a733_counter_clock_now,&bad_clock));
     struct a733_dma_handoff handoff={

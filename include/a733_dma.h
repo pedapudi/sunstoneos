@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 #define A733_DMA_DESCRIPTOR_BYTES 64u
+/* The descriptor's source and destination DRQ fields are six bits each.
+ * Request zero selects incrementing memory. See docs/dma.md. */
+#define A733_DMA_MAX_REQUEST ((1u << 6) - 1u)
 /* The byte-counter field of a descriptor is 25 bits wide (A733 User Manual
  * V1.00, section 13.1.4.2: "The maximum value is (2^25-1) bytes"). */
 #define A733_DMA_MAX_SEGMENT_BYTES ((1u << 25) - 1u)

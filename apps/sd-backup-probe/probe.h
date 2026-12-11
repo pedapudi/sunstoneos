@@ -11,7 +11,7 @@
  * the runner reads back only what the probe used (sunstone_probe_payload_used) at about 0.56 MB/s over FEL, 15 s for a full
  * 8 MiB capture. The card reads take under a second at 50 MHz, so the run's time is the readback. */
 #define SDP_MAX_CAPTURE 16384u
-#define SDP_MAX_RANGES 256u      /* listed (first sector, count) runs, read up to SUNXI_MMC_MAX_DMA_BLOCKS sectors a request */
+#define SDP_MAX_RANGES 256u      /* listed (first sector, count) runs, read in chunks sized by the probe buffer */
 #define SDP_TIMED 32u            /* reads whose per-phase times are reported */
 
 /* Sequential plan: read i covers blocks sectors from first + i * blocks. The probe also

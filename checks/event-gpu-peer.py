@@ -15,7 +15,9 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import Image, machine, save, skip_crumbs
+from harness import Image, machine, save, skip_crumbs, map_segments
+
+SCRATCH = 0x50000000
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_queue.c',
@@ -45,13 +47,9 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     image = load(path)
     shared_wait = 'sunstone_deadline_task_wait_until' in image.symbols
     u = machine()
-    u.mem_map(0x41000000, 0x2000000)
-    u.mem_map(0x80000000, 0x40000)
-    for address, data in image.parts:
-        if data:
-            u.mem_write(address, data)
+    map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
     skip_crumbs(u, image)
-    task, peer, service, queue = 0x80001000, 0x80001100, 0x80003000, 0x80010000
+    task, peer, service, queue = SCRATCH + 0x1000, SCRATCH + 0x1100, SCRATCH + 0x3000, SCRATCH + 0x10000
     current = peer if 'peer' in case or case.startswith('startup-') else task
     state = {'now': 1100, 'wait_indices': [], 'callback': False, 'publisher_index': None, 'task_local': {}}
 
@@ -65,9 +63,9 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         return base + image.layouts[typ][name]
 
     registered = 'clients' in image.layouts['pvr_compute_queue']
-    peer_state = 0x8002A000 if registered else 0
+    peer_state = SCRATCH + 0x2a000 if registered else 0
     if registered:
-        submitters = 0x80028000
+        submitters = SCRATCH + 0x28000
         peer_submitter = submitters + image.pvr_compute_queue_client_bytes
         put(image.address('gpu_peers', APP), peer_state)
         put(image.address('gpu_peer_count', APP), 1, 4)
@@ -97,12 +95,12 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             put(peer_field('waiter'), 2, 4)
             if 'capacity' in image.layouts['pvr_compute_fast']:
                 put(field(fast, 'pvr_compute_fast', 'capacity'), 1, 4)
-                put(field(fast, 'pvr_compute_fast', 'entry'), 0x8002C000)
+                put(field(fast, 'pvr_compute_fast', 'entry'), SCRATCH + 0x2c000)
             timeline_buffer = field(queue, 'pvr_compute_queue', 'firmware') + 5 * image.pvr_mips_buffer_bytes
-            put(field(field(timeline_buffer, 'pvr_mips_buffer', 'storage'), 'pvr_fw_buffer', 'cpu'), 0x80026000)
-            put(0x80026000, 2, 4)
+            put(field(field(timeline_buffer, 'pvr_mips_buffer', 'storage'), 'pvr_fw_buffer', 'cpu'), SCRATCH + 0x26000)
+            put(SCRATCH + 0x26000, 2, 4)
             config = field(service, 'pvr_gpu_service', 'config')
-            put(field(config, 'pvr_gpu_service_config', 'job_now'), 0x80000200)
+            put(field(config, 'pvr_gpu_service_config', 'job_now'), SCRATCH + 0x200)
         else:
             put(peer_field('lock_waiter'), 1, 4)
             put(field(fast, 'pvr_compute_fast', 'locked'), 1, 4)
@@ -111,7 +109,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     if case == 'ready-publisher':
         current = task
         app = image.address('ss_application')
-        put(field(app, 'ss_application', 'main'), 0x80020000)
+        put(field(app, 'ss_application', 'main'), SCRATCH + 0x20000)
         grant = image.address('grant', APP)
         put(field(grant, 'ss_grant', 'finish_by_us'), 60000000)
 
@@ -125,7 +123,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                  'ss_kernel_own_deadlines', 'ss_kernel_notify_take_until'):
         if name in image.symbols:
             hooks[image.address(name)] = name
-    hooks[0x80000200] = 'job-clock'
+    hooks[SCRATCH + 0x200] = 'job-clock'
 
     def ret(value=0):
         u.reg_write(UC_ARM64_REG_X0, value)
@@ -139,7 +137,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         if name == 'xTaskGetCurrentTaskHandle':
             ret(current)
         elif name == 'xTaskGetApplicationTaskTag':
-            ret(0x80022000 if case == 'main-selector' or (registered and current == peer) else 0)
+            ret(SCRATCH + 0x22000 if case == 'main-selector' or (registered and current == peer) else 0)
         elif name in ('vTaskEnterCritical', 'vTaskExitCritical', 'sunstone_deadline_kick'):
             ret()
         elif name == 'pvTaskGetThreadLocalStoragePointer':
@@ -157,7 +155,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             put(args[0], 0, 4)
             ret()
         elif name == 'os_session_run':
-            ret(0x80027000)      # a run fact of zeros: no run deadline and no result capacity
+            ret(SCRATCH + 0x27000)      # a run fact of zeros: no run deadline and no result capacity
         elif name == 'ss_fail':
             raise AssertionError(('unexpected application failure', case, args[0]))
         elif name == 'gpu_queue_peer_main':
@@ -171,7 +169,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             if case == 'ready-publisher':
                 assert get(image.address('peer_ready', APP), 4) == 1, 'Ready flag must precede notification'
             elif case == 'fast-irq-publisher':
-                assert name == 'vTaskGenericNotifyGiveFromISR' and args[2] == 0x80025000
+                assert name == 'vTaskGenericNotifyGiveFromISR' and args[2] == SCRATCH + 0x25000
                 assert get(peer_field('waiter'), 4) == 0
                 assert get(field(fast, 'pvr_compute_fast', 'completed'), 4) == 2
             else:
@@ -216,12 +214,12 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     u.hook_add(UC_HOOK_CODE, hook)
 
     def invoke(name, *args, unit=None):
-        u.reg_write(UC_ARM64_REG_SP, 0x8003f000)
-        u.reg_write(UC_ARM64_REG_LR, 0x80000000)
+        u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
+        u.reg_write(UC_ARM64_REG_LR, SCRATCH)
         for i, value in enumerate(args):
             u.reg_write(UC_ARM64_REG_X0 + i, value)
-        u.emu_start(image.address(name, unit), 0x80000000, count=2000000)
-        assert state['callback'] or state['publisher_index'] is not None or u.reg_read(UC_ARM64_REG_PC) == 0x80000000, (case, 'execution budget')
+        u.emu_start(image.address(name, unit), SCRATCH, count=2000000)
+        assert state['callback'] or state['publisher_index'] is not None or u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (case, 'execution budget')
         return u.reg_read(UC_ARM64_REG_X0)
 
     if case.endswith('-selector'):
@@ -239,12 +237,12 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
             assert state['publisher_index'] == completion_index, (case, state)
     elif case in ('fast-irq-publisher', 'fast-task-publisher'):
         invoke('pvr_compute_fast_snapshot' if case == 'fast-irq-publisher' else 'pvr_compute_fast_unlock',
-               queue, 0x80025000, 0)
-        assert u.reg_read(UC_ARM64_REG_PC) == 0x80000000 and state['publisher_index'] is not None
+               queue, SCRATCH + 0x25000, 0)
+        assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH and state['publisher_index'] is not None
     elif case == 'direct-peer-irq':
         if not shared_wait:
             assert invoke('sunstone_deadline_register') == 1
-        result = invoke('direct_wait_until', queue, 1 | 1 << 32, 0x80023000, 4001100, 0, 0,
+        result = invoke('direct_wait_until', queue, 1 | 1 << 32, SCRATCH + 0x23000, 4001100, 0, 0,
                         unit='/drivers/gpu/gpu_queue.c')
         assert result == 0, (case, result, state)
         # Main starts its four-second peer wait 100 us before the peer starts

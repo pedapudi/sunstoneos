@@ -3,9 +3,11 @@ include_guard(GLOBAL)
 # Application sources are compiled independently of the OS, so one application can be used by images with different
 # lifetimes. The name names the entry points, <name>_main and the optional <name>_init, with '-' replaced by '_'
 # (include/sunstone_app.h). LIBRARIES lists what the application links, the OS services with large dependencies among
-# them (cmake/sunstone-image.cmake).
+# them (cmake/sunstone-image.cmake). AREA_LIBRARIES lists the application-side libraries to place with its code.
+# RUNTIME_LIBRARIES lists platform runtime interfaces linked alongside the OS's C library.
 function(add_sunstone_application name)
-  cmake_parse_arguments(APP "" "TASK_PRIORITY_MAX;TASK_COUNT" "SOURCES;LIBRARIES;INCLUDE_DIRECTORIES;INPUTS" ${ARGN})
+  cmake_parse_arguments(APP "" "TASK_PRIORITY_MAX;TASK_COUNT"
+    "SOURCES;LIBRARIES;AREA_LIBRARIES;RUNTIME_LIBRARIES;INCLUDE_DIRECTORIES;INPUTS" ${ARGN})
   if(APP_UNPARSED_ARGUMENTS OR NOT APP_SOURCES)
     message(FATAL_ERROR "add_sunstone_application requires SOURCES")
   endif()
@@ -27,12 +29,15 @@ function(add_sunstone_application name)
     message(FATAL_ERROR "TASK_COUNT requires the maximum concurrent tasks outside the linked task contributions")
   endif()
   add_library(${name} OBJECT EXCLUDE_FROM_ALL ${APP_SOURCES})
-  target_link_libraries(${name} PRIVATE sunstone-os-settings ${APP_LIBRARIES})
+  target_link_libraries(${name} PRIVATE sunstone-os-settings ${APP_LIBRARIES} ${APP_AREA_LIBRARIES}
+    ${APP_RUNTIME_LIBRARIES})
   # The application runs at EL0 under Normal memory (cmake/codegen-align.cmake).
   sunstone_relax_application(${name})
   target_include_directories(${name} PRIVATE ${APP_INCLUDE_DIRECTORIES})
   set_target_properties(${name} PROPERTIES SUNSTONE_APPLICATION_NAME "${name}"
     SUNSTONE_APPLICATION_LIBRARIES "${APP_LIBRARIES}"
+    SUNSTONE_APPLICATION_AREA_LIBRARIES "${APP_AREA_LIBRARIES}"
+    SUNSTONE_APPLICATION_RUNTIME_LIBRARIES "${APP_RUNTIME_LIBRARIES}"
     SUNSTONE_APPLICATION_INPUTS "${APP_INPUTS}"
     SUNSTONE_APPLICATION_TASK_PRIORITY_MAX "${APP_TASK_PRIORITY_MAX}"
     SUNSTONE_APPLICATION_TASK_COUNT "${APP_TASK_COUNT}")

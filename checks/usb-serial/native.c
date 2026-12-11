@@ -7,15 +7,17 @@
 #include <stdio.h>
 #include <string.h>
 extern bool sunstone_serial_prepare(unsigned,uint8_t,uint8_t,uint8_t);
-static _Alignas(64) uint8_t pages[4][4096];
-static bool used[4]; static unsigned releases, writes, connected, disconnected,refills;
+enum { PAGES=8, RETAINED=6 };
+static _Alignas(64) uint8_t pages[PAGES][4096];
+static bool used[PAGES],shared_pool_busy; static unsigned releases, writes, connected, disconnected,refills;
 static sunstone_usb_complete completion; static void *completion_ctx;
 static uint8_t *submitted; static struct ss_usb_serial_buffer published;
 static int acquire(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t **p,size_t *c,uint64_t *token) {
- (void)t;(void)a;(void)e; for(unsigned i=0;i<4;i++) if(!used[i]) { used[i]=true; *p=pages[i]; *c=4096; *token=i+1; return 1; } return 0;
+ (void)t;(void)a;(void)e; if(shared_pool_busy)return 0;
+ for(unsigned i=0;i<PAGES;i++) if(!used[i]) { used[i]=true; *p=pages[i]; *c=4096; *token=i+1; return 1; } return 0;
 }
 static int release(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint64_t token) {
- (void)t;(void)a;(void)e; assert(token && token<=4 && used[token-1]); used[token-1]=false; releases++; return 1;
+ (void)t;(void)a;(void)e; assert(token && token<=PAGES && used[token-1]); used[token-1]=false; releases++; return 1;
 }
 static int submit(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t *p,size_t c,sunstone_usb_complete cb,void *ctx) {
  (void)t;(void)a;(void)e; assert(c); submitted=p; completion=cb; completion_ctx=ctx; return 1;
@@ -76,32 +78,55 @@ int main(void) {
  assert(os_usb_serial_native_start(&t)==1); assert(sunstone_serial_prepare(0,1,0x81,2));
  assert(ss_usb_serial_attach(0,1,64,true)); identity_and_lines();
  uint64_t cookie; size_t cap; uint8_t *p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p==pages[0]);
+ /* The declaration arrives with a transfer in flight. Its cookie survives
+  * growth, and the descriptor-derived endpoint resumes using the same page. */
+ assert(os_usb_serial_native_depth(A733_XHCI_ISOCH_BUFFERS)==-1);
+ assert(os_usb_serial_native_depth(RETAINED)==1);
  memset(p,0xa5,64); assert(ss_usb_serial_rx_complete(0,cookie,64,true));
  assert(published.data==p+2 && published.bytes==62);
  assert(os_usb_serial_native_write(7,published.data,published.bytes)==1); assert(submitted==p+2);
  os_usb_serial_native_release(published.token); assert(releases==0); /* OUT still owns this loan. */
  completion(completion_ctx,0,62); assert(writes==1 && releases==1);
+ /* Keep one application view while every other slot completes in order. */
+ for(unsigned i=0;i<=RETAINED;++i){
+  p=ss_usb_serial_rx_buffer(0,&cookie,&cap);assert(p);
+  p[2]=(uint8_t)i;assert(ss_usb_serial_rx_complete(0,cookie,64,true));
+ }
+ assert(!ss_usb_serial_rx_buffer(0,&cookie,&cap));
+ for(unsigned i=0;i<=RETAINED;++i){
+  assert(published.data[0]==i&&published.bytes==62);
+  os_usb_serial_native_release(published.token);
+ }
+ const unsigned prior=RETAINED+2;
+ assert(releases==prior);
+ /* Other endpoints may hold every shared page while this port has room. */
+ shared_pool_busy=true;
+ assert(!ss_usb_serial_rx_buffer(0,&cookie,&cap)&&ss_usb_serial_waiting_page(0));
+ shared_pool_busy=false;
+ const unsigned prior_refills=refills;
+ os_usb_serial_native_poll();
+ assert(refills==prior_refills+1);
  uint64_t old=published.token;
- p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p);
- ss_usb_serial_detach(0); assert(disconnected==1 && releases==1 && !published_identity.attachment);
+ p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p&&!ss_usb_serial_waiting_page(0));
+ ss_usb_serial_detach(0); assert(disconnected==1 && releases==prior && !published_identity.attachment);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
- os_usb_serial_native_quiesce(1); assert(releases==2);
+ os_usb_serial_native_quiesce(1); assert(releases==prior+1);
  assert(sunstone_serial_prepare(0,1,0x81,2)); assert(ss_usb_serial_attach(0,2,64,false));
  /* The reattached device has no serial number: it connects at once with a new attachment number. */
  serial_index=0; os_usb_serial_native_poll();
  assert(connected==2 && published_identity.attachment==2 && !published_identity.serial[0] && published_identity.pid==0x1001);
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p); assert(ss_usb_serial_rx_complete(0,cookie,4,true));
- assert(published.token>old); os_usb_serial_native_release(old); assert(releases==2);
- os_usb_serial_native_release(published.token); assert(releases==3);
+ assert(published.token>old); os_usb_serial_native_release(old); assert(releases==prior+1);
+ os_usb_serial_native_release(published.token); assert(releases==prior+2);
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap);assert(p);
  assert(ss_usb_serial_rx_complete(0,cookie,4,true));
  assert(os_usb_serial_native_write(8,published.data,published.bytes)==1);
- os_usb_serial_native_release(published.token);assert(releases==3); /* OUT still borrows RX. */
+ os_usb_serial_native_release(published.token);assert(releases==prior+2); /* OUT still borrows RX. */
  unsigned before=refills;
  os_usb_serial_native_stopped(); /* The host supplies its controller halt proof. */
- assert(writes==2&&releases==4&&refills==before);
+ assert(writes==2&&releases==prior+3&&refills==before);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
  assert(os_usb_serial_native_write(9,published.data,published.bytes)<0);
- os_usb_serial_native_stopped();assert(releases==4&&refills==before);
+ os_usb_serial_native_stopped();assert(releases==prior+3&&refills==before);
  puts("serial native NC lease broker, borrowed echo, deferred release and quiescence: PASS");
 }

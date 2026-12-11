@@ -28,11 +28,10 @@ struct umem *os_large_umem(void);
 _Static_assert(OS_AUDIO_DMA_ESTABLISHED(A733_LIFETIME_RESIDENT)==A733_DMA_HANDOFF_REQUIRED,"resident DMA handoff");
 _Static_assert(OS_AUDIO_DMA_ESTABLISHED(A733_LIFETIME_SUPERVISED)==A733_DMA_HANDOFF_SUPERVISED,"supervised DMA handoff");
 _Static_assert(A733_DMA0_INTID==143,"OS interrupt table DMA0 entry");
-_Static_assert(OS_AUDIO_PERIOD_CAPACITY==A733_I2S_PERIOD_CAPACITY,"stream period capacity");
-/* DMA periods: one page each, independent of the client's ring. */
+/* DMA slots are independent of the client's delivery ring. */
 enum { PERIODS=4 };
 /* The board's wire: AUDIO1 DIV5 / 25 and two 32-bit slots, mono in slot 0. */
-enum { MODULE_HZ=24576000, SLOT_BITS=32 };
+enum { MODULE_HZ=24576000, SLOT_BITS=32, OPERATION_US=10000 };
 enum { PREPARE, POOL, IDLE, OPEN, OPENING, SUBMIT, GET, CHECK, PUT, CANCEL, DRAIN,
        REAP, CLOSE, CLOSING, RETURN_POOL, RETURN_PARENT, RETURN_DONE };
 /* The stream's state, with the DMA pool session and the task stack, comes from the unified ledger when
@@ -50,6 +49,7 @@ static struct os_audio_state {
     atomic_uint failed,ready;
     struct os_audio_stream_config client;
     unsigned period_frames;
+    uint64_t period_budget_us;
     /* Runs: the client advances requested to start and sets halted to the
      * current run to stop it; the stream task publishes stopped once the DMA
      * has drained. Both equal: no run is active. */
@@ -60,7 +60,7 @@ static struct os_audio_state {
      * the client in base. read is the client's own. */
     _Atomic uint64_t written,released;
     uint64_t read,base;
-    struct os_audio_period ring[OS_AUDIO_RING_CAPACITY];
+    struct os_audio_period *ring;
     /* Stream task only. */
     unsigned stage,run,reap,await_event;
     atomic_uint_fast64_t events;
@@ -227,8 +227,8 @@ static int step(void)
         audio->frames=0;audio->held=0;audio->stage=SUBMIT;return 0;
     case SUBMIT:
         if(returning&&!audio->pending){audio->stage=CLOSE;return 0;}
-        /* Period timeout in DMA counter ticks: one second. */
-        r=request(DMA_SERVICE_SUBMIT,A733_SMP_COUNTER_HZ,0);if(r<0)return -1;if(!r)return 0;
+        r=request(DMA_SERVICE_SUBMIT,audio->period_budget_us*(A733_SMP_COUNTER_HZ/1000000u),0);
+        if(r<0)return -1;if(!r)return 0;
         audio->stage=GET;return 0;
     case GET:{
         if(!audio->pending&&atomic_load_explicit(&audio->halted,memory_order_acquire)==audio->run){
@@ -333,9 +333,10 @@ void os_audio_task(void *unused)
         uint64_t time=a733_smp_counter()/24;
         uint64_t budget=os_quiesce_requested(&audio_quiesce)?audio->return_deadline:board.session.deadline_us;
         if(!budget||time>=budget){fail();continue;}
-        /* An idle stream has no hardware transaction to time out. Active
-         * work retains the stream's declared one-second progress budget. */
-        if(!os_quiesce_requested(&audio_quiesce)&&audio->stage!=IDLE&&budget-time>1000000)budget=time+1000000;
+        /* An idle stream has no operation to time out. GET can wait for
+         * the duration of a declared DMA period. */
+        const uint64_t progress=audio->stage==GET?audio->period_budget_us:1000000;
+        if(!os_quiesce_requested(&audio_quiesce)&&audio->stage!=IDLE&&budget-time>progress)budget=time+progress;
         for(;;){
             uint64_t until=budget;
             if(audio->stage==PREPARE||audio->stage==RETURN_PARENT){
@@ -432,45 +433,63 @@ int os_audio_pins(struct a733_pin_handoff *pins)
     if(pins->authorized[A733_PIN_B]&((1u<<5)|(1u<<6)|(1u<<8)))return 0;
     pins->authorized[A733_PIN_B]|=(1u<<5)|(1u<<6)|(1u<<8);return 1;
 }
-/* The stream profile of a format: the board's wire with the client's rate, channels and sample size; a733_i2s_plan proves
- * an exact bit-clock divider. A period holds whole frames and whole DMA bursts and lasts at least OS_AUDIO_MIN_PERIOD_US. */
-static int profile(const struct os_audio_format *format,uint32_t period_bytes,struct a733_i2s_format *f,unsigned *frames)
+/* A period contains whole DMA bursts and whole PCM frames. FIFO continuity
+ * and buffer reuse are checked at each completion under the hardware guard. */
+static int profile(const struct os_audio_stream_config *c,struct a733_i2s_format *f,unsigned *frames)
 {
+    const struct os_audio_format *format=&c->format;
     struct a733_i2s_plan plan;
     *f=(struct a733_i2s_format){MODULE_HZ,format->rate_hz,0,format->bits,SLOT_BITS,format->channels,0};
-    if(format->reserved[0]||format->reserved[1]||!a733_i2s_plan(f,&plan)||!period_bytes||
-       period_bytes>OS_AUDIO_PERIOD_CAPACITY||period_bytes%plan.frame_bytes||period_bytes%(plan.dma_width*8)||
-       (uint64_t)(period_bytes/plan.frame_bytes)*1000000<(uint64_t)OS_AUDIO_MIN_PERIOD_US*format->rate_hz)return 0;
-    *frames=period_bytes/plan.frame_bytes;return 1;
+    if(format->reserved[0]||format->reserved[1]||!a733_i2s_plan(f,&plan)||!c->period_bytes||
+       c->period_bytes>A733_DMA_MAX_SEGMENT_BYTES||c->period_bytes%plan.frame_bytes||c->period_bytes%(plan.dma_width*8)||
+       (c->cyclic&&c->period_bytes%64))return 0;
+    *frames=c->period_bytes/plan.frame_bytes;return 1;
 }
-/* The client's ring: 2 to OS_AUDIO_RING_CAPACITY slots, 4-byte aligned, outside the stream's state. */
-static int ring(const struct os_audio_stream_config *c)
+static void set_client(const struct os_audio_stream_config *c,const struct a733_i2s_format *f,
+                       unsigned frames,struct os_audio_period *records)
 {
-    if(c->periods<2||c->periods>OS_AUDIO_RING_CAPACITY||!c->buffer||(uintptr_t)c->buffer%4)return 0;
-    uintptr_t start=(uintptr_t)c->buffer;size_t bytes=(size_t)c->periods*c->period_bytes;
-    return start<=UINTPTR_MAX-bytes&&!(start<(uintptr_t)(audio+1)&&(uintptr_t)audio<start+bytes);
+    const uint64_t wire=((uint64_t)frames*1000000+f->rate_hz-1)/f->rate_hz;
+    /* Keep the owner's established operation allowance in addition to the
+     * transfer time when one period alone can take longer. */
+    const uint64_t budget=wire+OPERATION_US;
+    audio->period_budget_us=budget>1000000?budget:1000000;
+    audio->client=*c;audio->period_frames=frames;audio->stream.stream.format=*f;audio->ring=records;
 }
-/* Validate the client's configuration without I/O and keep it, once. A configuration without a ring (no buffer, no periods)
- * binds the container width and the period size only; os_audio_stream_configure gives the rest before the first run. */
+/* The records occupy the end of the declared span after the PCM slots. */
+static struct os_audio_period *ring(const struct os_audio_stream_config *c)
+{
+    if(!c->periods||!c->buffer||(uintptr_t)c->buffer%_Alignof(struct os_audio_period)||
+       c->periods>SIZE_MAX/c->period_bytes)return NULL;
+    const size_t minimum=os_audio_stream_buffer_bytes((size_t)c->periods*c->period_bytes,c->periods);
+    const uintptr_t start=(uintptr_t)c->buffer;
+    if(!minimum||c->buffer_bytes<minimum||c->buffer_bytes>UINTPTR_MAX-start||
+       (start<(uintptr_t)(audio+1)&&(uintptr_t)audio<start+c->buffer_bytes))return NULL;
+    uintptr_t end=(start+c->buffer_bytes)&~(uintptr_t)(_Alignof(struct os_audio_period)-1);
+    return (struct os_audio_period *)(end-(size_t)c->periods*sizeof(struct os_audio_period));
+}
+/* Validate and publish the client's format and buffer together. */
 static int configure(const struct os_audio_stream_config *c)
 {
-    struct a733_i2s_format f;unsigned frames;
-    if(!c||audio->client.period_bytes||c->cyclic>1||!profile(&c->format,c->period_bytes,&f,&frames)||
-       ((c->buffer||c->periods)&&!ring(c)))return 0;
-    audio->client=*c;audio->period_frames=frames;audio->stream.stream.format=f;
+    struct a733_i2s_format f;
+    unsigned frames;
+    if(!c||audio->client.period_bytes||c->cyclic>1||!profile(c,&f,&frames))return 0;
+    struct os_audio_period *records=ring(c);
+    if(!records&&(c->buffer||c->periods||c->buffer_bytes))return 0;
+    set_client(c,&f,frames,records);
     return 1;
 }
 int os_audio_stream_configure(const struct os_audio_stream_config *c)
 {
-    struct a733_i2s_format f;unsigned frames;
+    struct a733_i2s_format f;
+    unsigned frames;
     if(!audio||!c||!live()||os_quiesce_requested(&audio_quiesce)||!audio->client.period_bytes||audio->client.buffer||
        atomic_load_explicit(&audio->requested,memory_order_acquire)||c->format.bits!=audio->client.format.bits||
        c->period_bytes!=audio->client.period_bytes||c->cyclic!=audio->client.cyclic||
-       !profile(&c->format,c->period_bytes,&f,&frames)||!ring(c))return 0;
-    audio->client=*c;audio->period_frames=frames;audio->stream.stream.format=f;
-    /* The DMA service copied the stream profile when it was bound (dma_service_init_deferred) and reads its copy only to
-     * open the stream, at the first run's DMA_SERVICE_OPEN, which os_audio_stream_start's publication orders after this
-     * store. Job 0 is the stream's only job. */
+       !profile(c,&f,&frames))return 0;
+    struct os_audio_period *records=ring(c);
+    if(!records)return 0;
+    set_client(c,&f,frames,records);
+    /* OPEN consumes this copy after the client publishes its first start. */
     audio->pool.service.jobs[0].stream.stream.format=f;
     return 1;
 }
@@ -511,7 +530,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
        !a733_i2s_platform_stream_init(&audio->binding,&audio->parent,&providers.shared.pins,&audio->leases,
            owner,pins,3,A733_I2S_RECEIVE))return 0;
     audio->stream.stream=(struct a733_i2s_stream_profile){audio->stream.stream.format,
-        a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,10000,c->cyclic,A733_I2S_ROUTE_I2S0};
+        a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,OPERATION_US,c->cyclic,A733_I2S_ROUTE_I2S0,NULL,0};
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
         &providers.shared.locks,240000,4096,5,A733_SMP_SERVICE_MASK,dma_fatal,audio};
     /* The admitted lifetime chose the handoff's established facts (OS_AUDIO_DMA_ESTABLISHED); the pool takes the same. */

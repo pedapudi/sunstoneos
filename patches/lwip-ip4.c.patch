@@ -1,0 +1,30 @@
+--- ip4.c
++++ ip4.c
+@@ -56,6 +56,7 @@
+ #include "lwip/autoip.h"
+ #include "lwip/stats.h"
+ #include "lwip/prot/iana.h"
++#include "sunstone_lwip_port.h"
+ 
+ #include <string.h>
+ 
+@@ -102,9 +103,6 @@
+ #else /* LWIP_DHCP */
+ #define IP_ACCEPT_LINK_LAYER_ADDRESSING 0
+ #endif /* LWIP_DHCP */
+-
+-/** The IP header ID of the next outgoing IP packet */
+-static u16_t ip_id;
+ 
+ #if LWIP_MULTICAST_TX_OPTIONS
+ /** The default netif used for multicast */
+@@ -977,8 +975,7 @@
+     }
+     else
+     {
+-      IPH_ID_SET(iphdr, lwip_htons(ip_id));
+-      ++ip_id;
++      IPH_ID_SET(iphdr, lwip_htons(sunstone_ip4_next_id()));
+     }
+ #if CHECKSUM_GEN_IP_INLINE
+     chk_sum += iphdr->_id;

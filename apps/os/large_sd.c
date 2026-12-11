@@ -9,6 +9,7 @@
 #include "task.h"
 #include "app_large.h"
 #include "app_region.h"
+#include "owner-memory.h"
 #include "../board/application.h"
 #include "../board/session.h"
 #include "os.h"
@@ -29,18 +30,15 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef OS_SD_WRITE
 #include "sd_hw.h"
+#ifdef OS_SD_WRITE
 #include "a733_storage_bounds.h"
 #include "storage_wait.h"
 /* A write-capable image: the read binding below is the shared setup of both images. sd_owner.c runs the one owner task,
  * so the two entry points get other names here and sd_owner.c supplies os_large_device() as a proxy for the loader. */
 #endif
 
-#define IDENTIFY_US 5000000u
 #define SMHC0 UINT32_C(0x04020000)
-#define LIFETIME_US 180000000u
-#define READ_US 500000u
 /* The write-capable open's wait for the PMIC service: 1 ms pauses. */
 #define PMIC_PAUSES 10000u
 #ifdef OS_SD_WRITE
@@ -48,13 +46,11 @@
  * os_sd_open_owner). */
 #define GIC_TRIES 100u
 /* The main task's bounds (sd_hw.h) are sums of these terms. */
-_Static_assert(OS_SD_IDENTIFY_US == IDENTIFY_US && OS_SD_READ_US == READ_US && OS_SD_PMIC_PAUSES == PMIC_PAUSES &&
-               OS_SD_GIC_TRIES == GIC_TRIES, "the open's terms in sd_hw.h are this file's constants");
+_Static_assert(OS_SD_PMIC_PAUSES == PMIC_PAUSES && OS_SD_GIC_TRIES == GIC_TRIES, "the open's terms in sd_hw.h are this file's constants");
 #endif
 /* The initial busy retry cadence of sunxi_mmc.c:busy_wait, also used for
  * register conditions whose admitted interface supplies no notification. */
 #define REGISTER_RECHECK_US 100u
-#define DMA_BUFFER (SUNXI_MMC_MAX_DMA_BLOCKS * 512u)
 
 /* True when the session lists a large region that the card loads (SS_EXTENT_LARGE): the PF bank must then be authorized at
  * boot. */
@@ -77,7 +73,10 @@ int os_large_sd_pins(struct a733_pin_handoff *pins)
     return 1;
 }
 
-static uint8_t buffers[3 * DMA_BUFFER] __attribute__((aligned(4096)));
+/* Two stream buffers and one shared read/write bounce buffer. */
+enum { SD_BUFFER_COUNT = 3, SD_BOUNCE_BUFFER = 2 };
+static uint8_t *buffers;
+static size_t buffer_bytes, descriptor_slots;
 static struct a733_mmc_platform_native native;
 static struct a733_mmc_platform_config config;
 static struct a733_mmc_platform platform;
@@ -146,7 +145,6 @@ int os_sd_quiesce_register(void)
 {return !os_large_sd_declared()||os_quiesce_register(&storage_quiesce);}
 #endif
 #ifdef OS_SD_WRITE
-static uint8_t write_buffer[OS_SD_WRITE_BYTES] __attribute__((aligned(4096)));
 static struct a733_storage_bounds bounds;
 static uint8_t *write_region; static size_t write_region_bytes;
 #endif
@@ -156,28 +154,32 @@ static uint64_t now_us(void)
     uint64_t v;
     return a733_counter_clock_now(&providers.shared.counter, &v) == 1 ? v : UINT64_MAX;
 }
-/* The write-capable owner's active work shares the supervisor's absolute
- * bound. A return request closes admission even before that bound is published. */
+/* Active work shares the absolute return bound in both profiles.
+ * A return request closes admission even before that bound is published. */
 static uint64_t sd_deadline(uint64_t deadline)
 {
-#ifdef OS_SD_WRITE
     uint64_t closing=os_cpu_return_deadline_us();
     if(closing&&closing<deadline)deadline=closing;
-#endif
     return deadline;
+}
+static uint64_t sd_attempt_deadline(uint64_t duration)
+{
+    uint64_t now = now_us(), limit = sd_deadline(config.lifetime_deadline_us);
+    return now < limit && duration < limit - now ? now + duration : limit;
+}
+
+static uint64_t read_attempt_us(uint32_t blocks, uint32_t block_bytes)
+{
+    return SUNXI_SD_READ_ACCESS_US + OS_SD_PAUSE_US + sunxi_mmc_wire_us(card.card_hz, card.bus_width, blocks, block_bytes);
 }
 static int sd_time_left(uint64_t deadline)
 {
-#ifdef OS_SD_WRITE
     if(os_cpu_return_requested()&&!os_cpu_return_deadline_us())return 0;
-#endif
     return now_us()<sd_deadline(deadline);
 }
 static int sd_admission(void)
 {
-#ifdef OS_SD_WRITE
     if(os_cpu_return_requested())return 0;
-#endif
     return 1;
 }
 static void sd_pause(void)
@@ -186,8 +188,8 @@ static void sd_pause(void)
     uint64_t until=sd_deadline(now_us()+1000u);
     if(now_us()<until)(void)sunstone_deadline_wait_until(until);
 #else
-    uint64_t until=now_us()+REGISTER_RECHECK_US;
-    if(until&&until!=UINT64_MAX)(void)read_sleep_until(until,SUNXI_MMC_WAIT_NONE);
+    uint64_t now=now_us(),until=sd_deadline(now+REGISTER_RECHECK_US);
+    if(now<until)(void)read_sleep_until(until,SUNXI_MMC_WAIT_NONE);
 #endif
 }
 static int memory_ok(uintptr_t a, size_t bytes, uint8_t attributes, uint8_t shareability)
@@ -202,11 +204,8 @@ static int mappings(void)
         0x020000f0, 0x02000344, 0x03400118, 0x03400218, 0x03400318};
     if (!memory_ok(0x04020000, 0x304, 0, 2)) return 0;
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (!memory_ok(words[i], 1, 0, 2)) return 0;
-    return memory_ok((uintptr_t)buffers, sizeof buffers, 0xff, 3) &&
-#ifdef OS_SD_WRITE
-        memory_ok((uintptr_t)write_buffer, sizeof write_buffer, 0xff, 3) &&
-#endif
-        memory_ok((uintptr_t)descriptors, SUNXI_MMC_DMA_DESCRIPTORS * sizeof *descriptors, 0x44, 2);
+    return memory_ok((uintptr_t)buffers, SD_BUFFER_COUNT * buffer_bytes, 0xff, 3) &&
+        memory_ok((uintptr_t)descriptors, descriptor_slots * sizeof *descriptors, 0x44, 2);
 }
 static int admit(void *cookie, const struct a733_mmc_platform_config *c, const struct a733_clock_token *t)
 {
@@ -216,11 +215,9 @@ static int admit(void *cookie, const struct a733_mmc_platform_config *c, const s
 static int dma_sync(void *cookie, uint8_t *b, size_t n, unsigned phase)
 {
     (void)cookie;
-    uintptr_t start = (uintptr_t)b, base = (uintptr_t)buffers, size = sizeof buffers;
+    uintptr_t start = (uintptr_t)b, base = (uintptr_t)buffers, size = SD_BUFFER_COUNT * buffer_bytes;
 #ifdef OS_SD_WRITE
-    if (start >= (uintptr_t)write_buffer && start <= (uintptr_t)write_buffer + sizeof write_buffer) {
-        base = (uintptr_t)write_buffer; size = sizeof write_buffer;
-    } else if (write_region && start >= (uintptr_t)write_region && start <= (uintptr_t)write_region + write_region_bytes) {
+    if (write_region && start >= (uintptr_t)write_region && start <= (uintptr_t)write_region + write_region_bytes) {
         base = (uintptr_t)write_region; size = write_region_bytes;
     }
 #endif
@@ -287,10 +284,15 @@ static int configure(unsigned start18)
     /* A distinct owner identity: not the PMIC's, the USB owners' or the platform's. */
     while (owner == s->pmic_owner || owner == s->usb0_owner || owner == s->typec_owner || owner == s->usb2_owner) owner += 2;
     uint64_t start = now_us();
-    if (start == UINT64_MAX) return 0;
+    if (start >= s->deadline_us) return 0;
+    uint64_t opened_by = start + OS_SD_IDENTIFY_US;
+    if (opened_by < start || opened_by > s->deadline_us) opened_by = s->deadline_us;
     config = (struct a733_mmc_platform_config){.owner = owner, .handoff = s->lease | 1, .topology = generation ^ owner,
-        .deadline_us = start + IDENTIFY_US, .lifetime_deadline_us = start + LIFETIME_US, .kind = SUNXI_MMC_SD,
-        .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .start_1v8 = (uint8_t)start18, .dma = descriptors,
+        .deadline_us = opened_by, .lifetime_deadline_us = s->deadline_us, .kind = SUNXI_MMC_SD,
+        .voltage_mask = 0x00300000, .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .start_1v8 = (uint8_t)start18, .dma = descriptors, .dma_slots = descriptor_slots,
+#ifdef OS_SD_WRITE
+        .write_dma_segment = SUNXI_MMC_BLOCK_BYTES,
+#endif
         /* Board description: CLDO5 supplies VCC18-PF for 1.8 V signalling (docs/clock-audit.md), so the PF bank's supply is switchable. */
         .pf_switchable = 1};
     if (!config.topology || !fabric()) return 0;
@@ -338,7 +340,6 @@ static int found_at_1v8(void)
 {
     return sunxi_mmc_card_found_at_1v8(&platform.core.card);
 }
-#define RECOVER_US 3000000u
 static unsigned saved_aux; static uint64_t saved_where;   /* where the last write fault stopped, kept across the restart that discards the core's result */
 static uint64_t first_fault_detail; static unsigned first_fault_piece, first_fault_idst;       /* the core's error, protocol step and interrupt status at the first failed request (apps/os/sd_note.h), kept for the failure record */
 static uint64_t last_sector; static uint32_t last_count; static uint8_t *last_dma;
@@ -480,7 +481,7 @@ static int recover_blocking(void)
     if (!first_fault_detail) { first_fault_detail = os_sd_first_fault(&platform.core); first_fault_piece = sunxi_mmc_piece_class(platform.core.write_request.blocks); first_fault_idst = sunxi_mmc_idst4(platform.core.result.dma_status); }
     saved_where = os_sd_where_detail(&platform.core, platform.core.card.timing); saved_aux = (unsigned)os_sd_where_aux(&platform.core);
     irq_suspend();
-    uint64_t deadline=sd_deadline(now_us()+RECOVER_US);
+    uint64_t deadline = sd_attempt_deadline(OS_SD_RECOVER_US);
     do {
         if(!sd_admission()||!sd_time_left(deadline))return recover_fail(37,A733_MMC_ERROR);
         r=a733_mmc_platform_recover(&platform,deadline);
@@ -525,11 +526,14 @@ static int recover_blocking(void)
  * identification status have no notification in its admitted interface. */
 static int read_wait_until(uint64_t deadline)
 {
+    deadline=sd_deadline(deadline);
     uint64_t now=now_us(),until=deadline;
     if(now>=deadline)return 0;
     uint32_t delay=0;
     enum sunxi_mmc_wait hint=sunxi_mmc_wait_hint(&platform.core,&delay);
-    if(hint!=SUNXI_MMC_WAIT_IRQ){
+    if(hint==SUNXI_MMC_WAIT_IRQ){
+        if(deadline-now>OS_SD_PAUSE_US)until=deadline-OS_SD_PAUSE_US;
+    }else{
         uint64_t pause=hint==SUNXI_MMC_WAIT_TIMER&&delay?delay:REGISTER_RECHECK_US;
         if(pause<deadline-now)until=now+pause;
     }
@@ -538,17 +542,24 @@ static int read_wait_until(uint64_t deadline)
 static enum a733_mmc_platform_result read_drive(uint64_t deadline)
 {
     for(;;){
-        if(!board_live(NULL))return a733_mmc_platform_retain(&platform);
+        if(!board_live(NULL)||!sd_time_left(config.lifetime_deadline_us))return a733_mmc_platform_retain(&platform);
         enum a733_mmc_platform_result r=a733_mmc_platform_poll(&platform);
         if(r!=A733_MMC_PENDING&&r!=A733_MMC_BUSY)return r;
-        if(!read_wait_until(deadline))return a733_mmc_platform_retain(&platform);
+        if(!read_wait_until(deadline)){
+            if(!sd_time_left(config.lifetime_deadline_us))return a733_mmc_platform_retain(&platform);
+            if(now_us()>=deadline){
+                r=a733_mmc_platform_poll(&platform);
+                if(r!=A733_MMC_PENDING&&r!=A733_MMC_BUSY)return r;
+            }
+            return a733_mmc_platform_retain(&platform);
+        }
     }
 }
 static uint64_t read_deadline;
 #endif
 /* One request at a time into dma, to completion or failure; the loader's metadata reads. */
 #ifdef OS_SD_WRITE
-static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us);
+static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks);
 static int sd_irq_mask_settled(void);
 static uint32_t recheck_for(uint32_t blocks, int write);
 #endif
@@ -556,7 +567,7 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 {
     enum a733_mmc_platform_result r;
     for (unsigned attempt = 0;; ++attempt) {
-        uint64_t deadline=sd_deadline(now_us()+READ_US);
+        uint64_t deadline=sd_attempt_deadline(read_attempt_us(count, SUNXI_MMC_BLOCK_BYTES));
         do {
             if(!sd_admission()||!sd_time_left(deadline))return DIAG(30,PLATX(A733_MMC_ERROR));
             r=a733_mmc_platform_read(&platform,sector,count,dma,count*512u,sd_deadline(deadline));
@@ -566,7 +577,7 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
         } while(r==A733_MMC_BUSY&&board_live(NULL));
         if (r != A733_MMC_PENDING) return DIAG(30, PLATX(r));
 #ifdef OS_SD_WRITE
-        r = drive_platform(deadline, recheck_for(count, 0));
+        r = drive_platform(deadline, recheck_for(count, 0), 0);
 #else
         r=read_drive(deadline);
 #endif
@@ -590,8 +601,8 @@ static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 #ifndef OS_SD_WRITE
     if(os_cpu_return_requested())return 0;
 #endif
-    if (!count || count > SUNXI_MMC_MAX_DMA_BLOCKS || sector + count > card.sectors) return 0;
-    uint8_t *dma = buffers + 2 * DMA_BUFFER;
+    if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
+    uint8_t *dma = buffers + SD_BOUNCE_BUFFER * buffer_bytes;
     if (!read_blocking(sector, count, dma)) return 0;
     memcpy(out, dma, (size_t)count * 512u);
     return 1;
@@ -602,9 +613,9 @@ static int sd_submit(void *unused, uint64_t sector, uint32_t count, uint8_t *dma
 #ifndef OS_SD_WRITE
     if(os_cpu_return_requested())return 0;
 #endif
-    if (!count || count > SUNXI_MMC_MAX_DMA_BLOCKS || sector + count > card.sectors) return 0;
+    if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
     enum a733_mmc_platform_result r;
-    uint64_t deadline=sd_deadline(now_us()+READ_US);
+    uint64_t deadline=sd_attempt_deadline(read_attempt_us(count, SUNXI_MMC_BLOCK_BYTES));
     do {
         if(!sd_admission()||!sd_time_left(deadline))return 0;
         r=a733_mmc_platform_read(&platform,sector,count,dma,count*512u,sd_deadline(deadline));
@@ -644,7 +655,7 @@ static int sd_poll(void *unused)
     if (r == A733_MMC_ERROR) {
         /* A failed read: identify again (or step down) and submit the same request again; the caller keeps waiting. */
         if (!recover_blocking()) return -1;
-        uint64_t deadline=sd_deadline(now_us()+READ_US);
+        uint64_t deadline=sd_attempt_deadline(read_attempt_us(last_count, SUNXI_MMC_BLOCK_BYTES));
         do {
             if(!sd_admission()||!sd_time_left(deadline))return -1;
             r=a733_mmc_platform_read(&platform,last_sector,last_count,last_dma,last_count*512u,sd_deadline(deadline));
@@ -697,8 +708,25 @@ const struct os_large_device *os_large_device(void)
 #endif
     struct device_memory_pool *pool = a733_memory_uncached_init();
     struct device_memory_extent extent;
-    if (!pool || device_memory_acquire(pool, UINT64_C(0x53443044), 4096, &descriptor_lease, &extent) != 1) return DIAGP(3, 0);
+    size_t descriptor_bytes = DEVICE_MEMORY_PAGE;
+#ifdef OS_SD_WRITE
+    /* Preserve the staging span with one IDMAC completion per write block. */
+    descriptor_bytes = (OS_SD_SECTORS + 1u) * SUNXI_SMHC_DMA_DESCRIPTOR_BYTES;
+#endif
+    if (!pool || device_memory_acquire(pool, UINT64_C(0x53443044), descriptor_bytes, &descriptor_lease, &extent) != 1) return DIAGP(3, 0);
     descriptors = (volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
+    descriptor_slots = descriptor_bytes / sizeof *descriptors;
+#ifdef OS_SD_WRITE
+    buffer_bytes = (size_t)sunxi_mmc_dma_write_blocks(descriptor_slots, SUNXI_MMC_BLOCK_BYTES) * SUNXI_MMC_BLOCK_BYTES;
+#else
+    buffer_bytes = (size_t)sunxi_mmc_dma_blocks(descriptor_slots) * SUNXI_MMC_BLOCK_BYTES;
+#endif
+    buffers = os_owner_memory_below(SD_BUFFER_COUNT * buffer_bytes, 64, OS_MEMORY_CACHED,
+                                    UINT64_C(1) << 34);
+    if (!buffers) {
+        if (device_memory_release(pool, descriptor_lease) == 1) descriptor_lease = (struct device_memory_lease){0};
+        return DIAGP(3, 1);
+    }
     if (!sd_irq_mask_settled()) return DIAGP(12, 0);        /* the platform baseline requires INTID 193 masked */
     for (unsigned start18 = 0;; start18 = 1) {
         if(!sd_admission())return DIAGP(4,0);
@@ -752,7 +780,7 @@ const struct os_large_device *os_large_device(void)
         static uint8_t scratch[512];
         if (!sd_read(NULL, 0, 1, scratch)) { (void)a733_mmc_platform_retain(&platform); return DIAGP(41, 0); }
         enum a733_mmc_platform_result c;
-        uint64_t close_deadline=sd_deadline(config.lifetime_deadline_us);
+        uint64_t close_deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
         do {
             if(!sd_time_left(close_deadline)){c=A733_MMC_ERROR;break;}
             c=a733_mmc_platform_close(&platform,close_deadline);
@@ -773,7 +801,7 @@ const struct os_large_device *os_large_device(void)
     if(!irq_resume())return DIAGP(9,2);
     atomic_store_explicit(&storage_state,SD_OPEN,memory_order_release);
 #endif
-    device = (struct os_large_device){{NULL, sd_read, card.sectors}, {NULL, sd_submit, sd_poll}, 0, 0, buffers};
+    device = (struct os_large_device){{NULL, sd_read, card.sectors}, {NULL, sd_submit, sd_poll}, 0, 0, buffers, (uint32_t)(buffer_bytes / 512u)};
     return &device;
 }
 
@@ -798,7 +826,7 @@ void os_large_device_close(void)
     }
 #endif
     enum a733_mmc_platform_result r=A733_MMC_ERROR;
-    uint64_t deadline=sd_deadline(config.lifetime_deadline_us);
+    uint64_t deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
     do {
         if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}
         r=a733_mmc_platform_close(&platform,deadline);
@@ -822,6 +850,7 @@ void os_large_device_close(void)
         return;
     }
     descriptor_lease=(struct device_memory_lease){0};opened=0;
+    buffers = NULL;
     os_sd_pf_closed = (uint8_t)(8u | platform.pf_found);
 #ifndef OS_SD_WRITE
     atomic_store_explicit(&read_closed_us,sunstone_deadline_now_us(),memory_order_relaxed);
@@ -860,28 +889,43 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
 #endif
 
 #ifdef OS_SD_WRITE
-#define WRITE_US 2000000u
-_Static_assert(OS_SD_WRITE_US == WRITE_US && OS_SD_RECOVER_US == RECOVER_US && OS_SD_RECOVERIES == A733_MMC_RECOVERIES,
+_Static_assert(OS_SD_RECOVERIES == A733_MMC_RECOVERIES,
                "the request terms in sd_hw.h are this file's constants");
 static uint8_t *blob_copy;                       /* sized from the input at enable time, kept for the image's lifetime */
 
 /* The wait loop: poll, then sleep on the interrupt or a one-shot timer, as the core's hint says. */
-struct drive { enum a733_mmc_platform_result r; int (*poll)(void); };
+struct drive {
+    enum a733_mmc_platform_result r;
+    int (*poll)(void);
+    uint32_t write_bytes, observed_bytes;
+    int stopped;
+};
 static int dr_poll(void *c)
 {
     struct drive *d = c;
     if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}
     if (d->poll) return d->poll();
     d->r = a733_mmc_platform_poll(&platform);
+    if (d->write_bytes && !d->stopped && (d->r == A733_MMC_PENDING || d->r == A733_MMC_COMPLETE)) {
+        const struct sunxi_mmc_result *result = &platform.core.result;
+        if (result->submitted) {
+            d->stopped = 1;
+            os_sd_write_progress(OS_SD_WRITE_STOP_US + OS_SD_PAUSE_US);
+        } else if (result->transferred_bytes > d->observed_bytes) {
+            d->observed_bytes = result->transferred_bytes;
+            uint64_t allowance = OS_SD_WRITE_PROGRESS_US;
+            if (d->observed_bytes == d->write_bytes)
+                allowance += OS_SD_WRITE_STOP_US;
+            os_sd_write_progress(allowance);
+        }
+    }
     return d->r != A733_MMC_PENDING && d->r != A733_MMC_BUSY;
 }
-/* How long an interrupt wait may sleep before it re-polls: twice the expected completion, with a 20 ms floor (storage_wait.h). The expected completion is the
- * data at a conservative 10 MB/s (the bus measured 21.7 MB/s for reads and 14.7 MB/s for writes), plus for a write the card's busy allowance of 250 ms
- * (SD Physical Layer 4.6.2.2). A recheck that fires is a miss and is counted. */
+/* Observe returned write descriptors before the per-block busy allowance
+ * expires, even if no command-completion interrupt has arrived. */
 static uint32_t recheck_for(uint32_t blocks, int write)
 {
-    uint64_t us = (uint64_t)blocks * 512u * 1000000u / 10000000u + (write ? 250000u : 0u);
-    return (uint32_t)(2 * us);
+    return write ? OS_SD_WRITE_RECHECK_US : (uint32_t)(read_attempt_us(blocks, SUNXI_MMC_BLOCK_BYTES) / 2u);
 }
 static volatile enum sunxi_mmc_wait last_hint;
 static _Atomic uint64_t recheck_count;
@@ -893,6 +937,9 @@ static void dr_sleep(void *c, uint64_t until)
     (void)c;
     uint64_t from = now_us();
     if(!sd_time_left(until))return;
+    uint64_t attempt = platform.core.deadline_us;
+    if (last_hint == SUNXI_MMC_WAIT_IRQ && attempt > from && attempt - from > OS_SD_PAUSE_US &&
+        until >= attempt - OS_SD_PAUSE_US) until = attempt - OS_SD_PAUSE_US;
     int woke = sunstone_deadline_wait_until(sd_deadline(until));
     if (last_hint == SUNXI_MMC_WAIT_IRQ && woke != SUNSTONE_DEADLINE_NOTIFIED) atomic_fetch_add(&recheck_count, 1);   /* the timer ended an interrupt wait */
     atomic_fetch_add(&sleep_us, now_us() - from);
@@ -907,9 +954,9 @@ static void hw_irq_counts(uint32_t entries[8], uint32_t *stray, uint32_t *rechec
     *stray = atomic_load(&irq_stray_count);
 }
 static int dr_live(void *c) { (void)c; return sd_time_left(config.lifetime_deadline_us)&&board_live(NULL); }
-static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us)
+static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks)
 {
-    struct drive d = {A733_MMC_PENDING, NULL};
+    struct drive d = {.r = A733_MMC_PENDING, .write_bytes = write_blocks * SUNXI_MMC_BLOCK_BYTES};
     const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_us};
     if(storage_wait_run(&ops,sd_deadline(deadline))<0)d.r=A733_MMC_ERROR;
     return d.r;
@@ -918,11 +965,16 @@ static int async_value;
 static int async_poll(void) { async_value = sd_poll(NULL); return async_value != 0; }
 static int hw_wait_async(void)
 {
-    struct drive d = {A733_MMC_PENDING, async_poll};
+    struct drive d = {.r = A733_MMC_PENDING, .poll = async_poll};
     const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_for(blocks_in_flight, 0)};
     async_value = 0;
-    (void)storage_wait_run(&ops, now_us() + READ_US);
-    return async_value == 1;
+    /* sd_poll can consume more than one attempt. The outer wait covers
+     * the full request and keeps its DMA buffer under platform ownership
+     * if the caller's deadline closes before take. */
+    (void)storage_wait_run(&ops, sd_deadline(config.lifetime_deadline_us));
+    if (async_value == 1) return 1;
+    (void)a733_mmc_platform_retain(&platform);
+    return 0;
 }
 
 static int hw_live(void) { return board_live(NULL); }
@@ -934,13 +986,13 @@ static int hw_allocation_unit(uint32_t *sectors)
 {
     static uint8_t status[SUNXI_MMC_SD_STATUS_BYTES] __attribute__((aligned(64)));
     enum a733_mmc_platform_result r;
-    uint64_t deadline=sd_deadline(now_us()+READ_US);
+    uint64_t deadline=sd_attempt_deadline(read_attempt_us(1, SUNXI_MMC_SD_STATUS_BYTES));
     do {
         if(!sd_admission()||!sd_time_left(deadline))return 0;
         r=a733_mmc_platform_sd_status(&platform,status,sd_deadline(deadline));
     } while(r==A733_MMC_BUSY&&board_live(NULL));
     if (r != A733_MMC_PENDING) return 0;
-    r = drive_platform(deadline, recheck_for(1, 0));
+    r = drive_platform(deadline, recheck_for(1, 0), 0);
     if (r != A733_MMC_COMPLETE) return DIAG(35, PLATX(r));
     do {
         if(!sd_time_left(deadline))return DIAG(36,PLATX(A733_MMC_ERROR));
@@ -983,9 +1035,9 @@ static int hw_set_write_region(uint8_t *base, size_t bytes)
      * manifest region in the window below it; memory_ok below requires the owner's own table to map every page of it writable and cacheable. The
      * controller's DMA address is 34 bits, which covers all installed memory. */
     if (write_region || !base || (a & 63u) || bytes < 4096 || (bytes & 511u) || e < a || a < UINT64_C(0x42200000) || e > APP_REGION_LIMIT) return 0;
-    uintptr_t own[3][2] = {{(uintptr_t)buffers, sizeof buffers}, {(uintptr_t)write_buffer, sizeof write_buffer},
-                           {(uintptr_t)descriptors, SUNXI_MMC_DMA_DESCRIPTORS * sizeof *descriptors}};
-    for (unsigned i = 0; i < 3; ++i) if (a < own[i][0] + own[i][1] && own[i][0] < e) return 0;
+    uintptr_t own[2][2] = {{(uintptr_t)buffers, SD_BUFFER_COUNT * buffer_bytes},
+                           {(uintptr_t)descriptors, descriptor_slots * sizeof *descriptors}};
+    for (unsigned i = 0; i < 2; ++i) if (a < own[i][0] + own[i][1] && own[i][0] < e) return 0;
     if (!memory_ok(a, bytes, 0xff, 3)) return 0;
     write_region = base; write_region_bytes = bytes;
     return 1;
@@ -1014,24 +1066,33 @@ static int write_fail(unsigned stage, enum a733_mmc_platform_result r, uint64_t 
 }
 static int hw_write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
 {
-    if (!sd_admission() || !count || count > OS_SD_WRITE_PIECE_SECTORS) return 0;
+    if (!sd_admission() || !count || count > buffer_bytes / 512u) return 0;
     size_t bytes = (size_t)count * 512u;
     const uint8_t *dma = src;
-    if (!in_region(src, bytes) || ((uintptr_t)src & 63u)) { memcpy(write_buffer, src, bytes); dma = write_buffer; }   /* metadata and small pieces */
+    if (!in_region(src, bytes) || ((uintptr_t)src & 63u)) {
+        uint8_t *bounce = buffers + SD_BOUNCE_BUFFER * buffer_bytes;
+        memcpy(bounce, src, bytes);
+        dma = bounce;
+    }
     struct sunxi_mmc_write_authority authority;
     a733_storage_bounds_authority(&bounds, &authority);
     enum a733_mmc_platform_result r;
     /* A recoverable error (a controller, card or timeout error, a CRC status error or a busy timeout among them) identifies the card again, which tunes again, and on
      * the second one in a row steps the mode down (a733_mmc_platform_recover); the same piece, the same sectors and data, is then written again, inside the same bounds. */
     for (unsigned attempt = 0;; ++attempt) {
-        uint64_t deadline=sd_deadline(now_us()+WRITE_US);
+        os_sd_write_progress(OS_SD_BOUND_WRITE_US);
+        uint64_t transfer_us = sunxi_mmc_wire_us(card.card_hz, card.bus_width, count, SUNXI_MMC_BLOCK_BYTES);
+        uint64_t deadline = sd_attempt_deadline((uint64_t)count * SUNXI_SD_WRITE_BUSY_US + OS_SD_WRITE_STOP_US + transfer_us);
         do {
             if(!sd_admission()||!sd_time_left(deadline))return write_fail(33,A733_MMC_ERROR,sector,count);
             r=a733_mmc_platform_write_dma(&platform,&authority,A733_BOUNDED_WRITE_TOKEN,sector,count,dma,sd_deadline(deadline));
         } while(r==A733_MMC_BUSY&&board_live(NULL));
         if (r != A733_MMC_PENDING) return write_fail(33, r, sector, count);
-        r = drive_platform(deadline, recheck_for(count, 1));
-        if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES && recover_blocking()) continue;
+        r = drive_platform(deadline, recheck_for(count, 1), count);
+        if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES) {
+            os_sd_write_progress(OS_SD_RECOVERY_US);
+            if (recover_blocking()) continue;
+        }
         break;
     }
     if (r != A733_MMC_COMPLETE) return write_fail(34, r, sector, count);

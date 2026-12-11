@@ -10,7 +10,9 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import machine as harness_machine, Image, save, skip_crumbs, seal_lifetime
+from harness import machine as harness_machine, Image, save, skip_crumbs, seal_lifetime, map_segments
+SCRATCH = 0x50000000
+
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 
 CASES=('ready','owned-job','recovery','manual-closed','cold','refused-create','pending-create',
@@ -39,9 +41,8 @@ with a.image.open('rb') as f:
                 image.layouts['gpu_private']={c.attributes['DW_AT_name'].value.decode():c.attributes['DW_AT_data_member_location'].value for c in typ.iter_children() if c.tag=='DW_TAG_member'}
 rows=[]
 for case in a.case or CASES:
-    u=harness_machine();u.mem_map(0x41000000,0x1200000);u.mem_map(0x80000000,0x20000)
-    for address,data in image.parts:
-        if data:u.mem_write(address,data)
+    u=harness_machine()
+    map_segments(u, image.segments, extra=((SCRATCH, 0x20000),))
     skip_crumbs(u,image);seal_lifetime(u,image)
     def put(address,value,n=4):u.mem_write(address,int(value).to_bytes(n,'little'))
     def get(address,n=4):return int.from_bytes(u.mem_read(address,n),'little')
@@ -55,7 +56,7 @@ for case in a.case or CASES:
     task=image.address('main_task_state','/apps/os/application.c');put(image.address('main_task','/apps/os/application.c'),task,8)
     sf(board,'board_application','live_until',60000000,8);sf(session,'a733_board_session','deadline_us',60000000,8)
     state={'time':100,'operation':None,'ticket':0,'requests':[],'deadlines':[],'waits':0,'creates':0,'delays':0}
-    clients=0x80010000
+    clients=SCRATCH + 0x10000
     if case!='unconstructed':
         sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',2)
         put(image.address('os_gpu_client_task','/apps/os/gpu.c'),task,8)
@@ -67,7 +68,7 @@ for case in a.case or CASES:
         sf(field(service,'pvr_gpu_service','config'),'pvr_gpu_service_config','job_irq_ack',1,8)
         sf(q,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_READY'])
         sf(q,'pvr_compute_queue','create_done',1);sf(q,'pvr_compute_queue','generation',1)
-        submitter=0x80012000
+        submitter=SCRATCH + 0x12000
         with_peer=case.startswith('thermal-peer-')
         sf(q,'pvr_compute_queue','clients',submitter,8)
         sf(q,'pvr_compute_queue','client_count',1+with_peer)
@@ -171,9 +172,9 @@ for case in a.case or CASES:
             if case=='thermal-busy-cleared-before-arm':sf(q,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_READY'])
             ret(1)
         else:raise AssertionError(name)
-    u.hook_add(UC_HOOK_CODE,hook);u.reg_write(UC_ARM64_REG_SP,0x8001f000);u.reg_write(UC_ARM64_REG_LR,0x80000000)
-    u.emu_start(image.address('os_gpu_queue_thermal' if case.startswith('thermal-') else 'os_gpu_queue_quiesce'),0x80000000,count=5000000)
-    assert u.reg_read(UC_ARM64_REG_PC)==0x80000000,(case,'execution budget')
+    u.hook_add(UC_HOOK_CODE,hook);u.reg_write(UC_ARM64_REG_SP,SCRATCH + 0x1f000);u.reg_write(UC_ARM64_REG_LR,SCRATCH)
+    u.emu_start(image.address('os_gpu_queue_thermal' if case.startswith('thermal-') else 'os_gpu_queue_quiesce'),SCRATCH,count=5000000)
+    assert u.reg_read(UC_ARM64_REG_PC)==SCRATCH,(case,'execution budget')
     result=u.reg_read(UC_ARM64_REG_X0);success=case not in ('lost-isolation','deadline','missing-primary-queue',
         'pending-client','pending-request','pending-reply','irq-wake','irq-deferred')
     if case=='thermal-peer-drain':
@@ -194,9 +195,9 @@ for case in a.case or CASES:
     if case=='deadline':assert state['time']<=2020000 and get(field(submitter,'pvr_compute_queue_client','client_owed'))==1
     rows.append({'case':case,'passed':True,**state})
 def invoke(name):
-    u.reg_write(UC_ARM64_REG_SP,0x8001f000);u.reg_write(UC_ARM64_REG_LR,0x80000000)
-    u.emu_start(image.address(name),0x80000000,count=100000)
-    assert u.reg_read(UC_ARM64_REG_PC)==0x80000000
+    u.reg_write(UC_ARM64_REG_SP,SCRATCH + 0x1f000);u.reg_write(UC_ARM64_REG_LR,SCRATCH)
+    u.emu_start(image.address(name),SCRATCH,count=100000)
+    assert u.reg_read(UC_ARM64_REG_PC)==SCRATCH
     return u.reg_read(UC_ARM64_REG_X0)
 end=60000000
 if 'os_cpu_return_cutoff' in image.symbols:end=min(end,invoke('os_cpu_return_cutoff')//24)

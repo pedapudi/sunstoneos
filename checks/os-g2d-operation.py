@@ -99,7 +99,7 @@ from unicorn import UC_HOOK_MEM_UNMAPPED
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
 from unicorn import arm64_const
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, instruction_sites, save, skip_crumbs
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, instruction_sites, map_segments, save, skip_crumbs
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
@@ -319,15 +319,11 @@ class Registers:
         self.words[offset] = value
 
 
-def run_case(image, parts, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
+def run_case(image, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
-             fills=1, rotates=(), stray=None, converts=()):
+             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     uc.mem_map(SURFACE, 2 * REGION_BYTES)
     uc.mem_map(RCQ, 0x300000)
     skip_crumbs(uc, image)
@@ -352,6 +348,7 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
         put(at + slot['flags'], 1); put(at + slot['state'], 2)
     # The open service with one posted fill.
     put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
+    put(field('job_deadline'), 20_000_000 if early_return else 240_000 if completes else 140_000, 8)
     job = field('job')
     jl, sl = image.layouts['ss_g2d_job'], image.layouts['ss_g2d_surface']
     job_bytes = max(jl.values()) + 4                   # the job's last member is a 32-bit word
@@ -445,10 +442,22 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
 
     def wait(m):
         target = m.reg_read(UC_ARM64_REG_X0)
+        if early_return and engine.launched and not get(field('dev.quiesce_wanted')):
+            # The supervisor posts the owner notification while the job sleeps.
+            put(field('dev.quiesce_wanted'), 1)
+            ret(m, 0)
+            return
         if not engine.line() and engine.deferred:
             engine.deferred.pop(0)()                   # the launched operation's own finish, after the stray
             state['time'] += 5
         if engine.launched and engine.line() and get(field('armed')):
+            if irq_delay and not state['irq_entered']:
+                if state['time'] + irq_delay >= target:
+                    state['time'] = target
+                    ret(m, 1)
+                    return
+                state['time'] += irq_delay
+                state['ticks'] += irq_delay * 24
             # The interrupt: the image's handler runs and returns to the waiter's caller.
             state['irq_entered'] += 1
             if state['irq_entered'] > STORM:
@@ -559,8 +568,10 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
         'vTaskExitCritical': lambda m: critical(m, False),
         'vTaskEnterCriticalFromISR': lambda m: critical(m, True, 0),
         'vTaskExitCriticalFromISR': lambda m: critical(m, False),
-        'os_application_wake_task': stop,
+        'os_application_wake_task': (lambda m: ret(m)) if early_return else stop,
     }
+    if early_return:
+        hooks['ulTaskGenericNotifyTake'] = stop
     for symbol, callback in hooks.items():
         if symbol == 'os_iommu_prefetch' and not image.symbols.get(symbol):
             continue                                    # an image before the stage-3 record
@@ -576,7 +587,7 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
             m.reg_write(getattr(arm64_const, f'UC_ARM64_REG_X{word & 31}'), MRS[word & 0xffffffe0])
         m.reg_write(UC_ARM64_REG_PC, address + 4)
     start = image.address('aarch64_device_cache')
-    hook_addresses(uc, [a for a in instruction_sites([(a, d) for a, d, _ in parts], lambda w: w & 0xffffffe0 in MRS)
+    hook_addresses(uc, [a for a in instruction_sites(image.parts, lambda w: w & 0xffffffe0 in MRS)
                         if start <= a < start + 0x100], mrs)
 
     def unmapped(m, access, address, size, value, data):
@@ -938,8 +949,6 @@ def main():
                             'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
         fields = {}
         for cu in elf.get_dwarf_info().iter_CUs():
             if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
@@ -959,7 +968,9 @@ def main():
     assert 'g2d' in fields, 'no g2d state in ' + UNIT
     rows, failures = [], []
     cases = [('surface-%dx%d-stride%d-offset%d' % s, s, {}) for s in shapes()]
-    cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False})]
+    cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False}),
+              ('surface-late-irq', stage2(), {'irq_delay': 130_000}),
+              ('early-return-active', stage2(), {'completes': False, 'early_return': True})]
     closes = {'timeout-close': ({'completes': False}, STEP_RUN_TIMEOUT, True),
               'timeout-stuck-close': ({'completes': False, 'stuck': True}, STEP_RUN_TIMEOUT, False),
               'launch-fault-close': ({'launch_fault': True}, STEP_RUN_LAUNCH, True),
@@ -1026,7 +1037,7 @@ def main():
     vendor, words = rotate_vendor(), convert_vendor()
     for name, shape, options in cases:
         try:
-            record, state, engine = run_case(image, parts, fields, name, *shape, **options)
+            record, state, engine = run_case(image, fields, name, *shape, **options)
             if name.startswith('surface'):
                 check_surface(record, state, engine)
             elif name in converts:
@@ -1049,6 +1060,10 @@ def main():
                     (name, o['result'], record['phase'], o['fault_step'], o['fault_value'])
                 assert not o['writes'] and not state['attach'] and not state['cache'], \
                     (name, 'a refused job must touch nothing', o['writes'], state['attach'], state['cache'])
+            elif name == 'early-return-active':
+                assert (record['result'], record['phase'], record['fault_step']) == (-1, CLOSED, STEP_RUN_TIMEOUT), record
+                assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in record['events'], record
+                assert state['time'] < 3_000_000, state['time']
             elif name == 'fills-update-sticks':
                 check_fills(record)
             elif name in blits:

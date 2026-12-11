@@ -101,8 +101,8 @@ enum { HUB=1,MSC,HID,AUDIO };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
     unsigned audio_hs,audio_big,audio_hid,audio_rate,audio_alt,audio_set_cur;
-    struct dev *parent,*child[8];
-    unsigned status[8],change[8],configured,alternate[4],slot;
+    struct dev *parent,*child[UINT8_MAX+1];
+    unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
     uint8_t cbw[31];unsigned msc_phase,hid_reports,hid_sent;
     uint8_t descriptor[18],config[256];unsigned config_len;
@@ -122,8 +122,8 @@ static void describe(struct dev *d)
     memcpy(d->descriptor,base,18);
     const uint8_t attributes=d->bus_powered?0x80:0xc0,power=(uint8_t)(d->max_power/2);
     if(d->kind==HUB){
-        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,9,0,1,0,7,5,0x81,3,1,0,12);
-        if(d->protocol==2)B(9,4,0,1,1,9,0,2,0,7,5,0x81,3,1,0,12);
+        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,9,0,1,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
+        if(d->protocol==2)B(9,4,0,1,1,9,0,2,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
     }else if(d->kind==MSC){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0);
     }else if(d->kind==HID){
@@ -173,25 +173,33 @@ static unsigned iso_miss_kind,iso_silent,iso_tds_missed;
 /* Overrun at the next interval: after the refill, without a TRB pointer, or
  * with the Event Ring Full code 21 in place of Ring Overrun 15. */
 static unsigned iso_late_overrun,iso_overrun_no_trb,iso_overrun_code=15;
-static uint8_t *event_ring(void){return cpu(get64(cpu(get64(&reg[0x1030/4]),16)),16*A733_XHCI_EVENT_TRBS);}
+static uint8_t *event_ring(void){return cpu(get64(cpu(get64(&reg[0x1030/4]),16)),16*n.core.event_trbs);}
 static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remaining,unsigned dci,unsigned slot)
 {
     uint64_t erdp=get64(&reg[0x1038/4])&~UINT64_C(15),base=get64(cpu(get64(&reg[0x1030/4]),16));
     unsigned consumed=(unsigned)((erdp-base)/16);
-    if((event_index+1)%A733_XHCI_EVENT_TRBS==consumed)FAIL("event ring full");
+    if((event_index+1)%n.core.event_trbs==consumed)FAIL("event ring full");
     uint8_t *t=event_ring()+16*event_index;
     put64(t,pointer);put32(t+8,(code<<24)|remaining);put32(t+12,(slot<<24)|(dci<<16)|(type<<10)|event_cycle);
-    if(++event_index==A733_XHCI_EVENT_TRBS){event_index=0;event_cycle^=1;}
+    if(++event_index==n.core.event_trbs){event_index=0;event_cycle^=1;}
     ++events_made;
 }
-/* The core reads PORTSC on every poll; before Run/Stop the event ring is not yet published. */
-static void port_event(void){if(reg[0x40/4]&1)event(34,UINT64_C(1)<<24,1,0,0,0);}
+/* xHCI 1.2 section 4.19.2: PSCEG is the OR of PORTSC change bits while
+ * running. A latched pre-start change generates an event when HCH clears. */
+static void port_event(void)
+{
+    static unsigned previous;
+    const unsigned level=!(reg[0x44/4]&1)&&!!(reg[0x440/4]&0xfe0000u);
+    if(level&&!previous)event(34,UINT64_C(1)<<24,1,0,0,0);
+    previous=level;
+}
 static uint8_t *output(unsigned slot){return cpu(get64(cpu(get64(&reg[0x70/4])+8*slot,8)),2048);}
-static struct dev *resolve(unsigned route,unsigned root_port)
+static struct dev *resolve(unsigned route,unsigned root_port,unsigned tt_port)
 {
     struct dev *d=root;if(root_port!=1||!d||!d->present||!root_enabled)return NULL;
     for(unsigned tier=0;route>>(4*tier);++tier){
         unsigned port=(route>>(4*tier))&15;
+        if(port==15&&tt_port>15&&!(route>>(4*(tier+1))))port=tt_port;
         if(!d||d->kind!=HUB||!port||port>d->ports||!(d->status[port]&2))return NULL;
         d=d->child[port];if(!d||!d->present)return NULL;
     }
@@ -230,7 +238,7 @@ static void command(const uint8_t *t,uint64_t pointer)
         if(kind==11){
             unsigned route=get32(sc)&0xfffff,speed=(get32(sc)>>20)&15,mtt=!!(get32(sc)&BIT(25));
             unsigned tt_slot=get32(sc+8)&255,tt_port=(get32(sc+8)>>8)&255;
-            struct dev *d=resolve(route,(get32(sc+4)>>16)&255);
+            struct dev *d=resolve(route,(get32(sc+4)>>16)&255,(get32(sc+8)>>8)&255);
             if(add!=3||!d)FAIL("Address Device route %x reaches no enabled device",route);
             if(speed!=d->speed)FAIL("Address Device speed %u for a speed-%u device",speed,d->speed);
             /* Low/full speed below a high-speed hub uses that hub's TT. */
@@ -311,11 +319,15 @@ static int request(struct dev *d)
     }else if(s[0]==0x81&&s[1]==6&&value==0x2200){d->data_len=sizeof(hid_report);memcpy(d->data,hid_report,sizeof(hid_report));}
     else if(s[0]==0x80&&s[1]==0){d->data_len=2;d->data[0]=(uint8_t)d->self_reported;d->data[1]=0;}
     else if(d->kind==HUB&&s[0]==0xa0&&s[1]==6){
-        const uint8_t hub[9]={9,0x29,(uint8_t)d->ports,0x49,0,10,0,0,255};d->data_len=9;memcpy(d->data,hub,9);
+        unsigned map=d->ports/8+1,total=7+2*map;
+        const uint8_t prefix[]={ (uint8_t)total,0x29,(uint8_t)d->ports,0x49,0,10,0 };
+        d->data_len=length<total?length:total;
+        memcpy(d->data,prefix,sizeof(prefix));
+        memset(d->data+7,0,map);memset(d->data+7+map,UINT8_MAX,map);
     }else if(d->kind==HUB&&s[0]==0xa0&&s[1]==0){d->data_len=4;memset(d->data,0,4);}
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
-    }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=0;}
+    }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=has("invalid-lun")?16:has("many-luns")?15:0;}
     else if(d->kind==AUDIO&&s[0]==0xa1&&s[1]>=0x82&&s[1]<=0x84){
         /* Volume minimum -32 dB, maximum 0 dB, resolution 1 dB. */
         const unsigned v=s[1]==0x82?0xe000:s[1]==0x83?0:0x100;
@@ -402,18 +414,24 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             if(e->type==2){assert(length==31);memcpy(d->cbw,buffer,31);d->msc_phase=get32(d->cbw+8)?1:2;complete(slot,dci,e,t,1,0);continue;}
             if(d->msc_phase==1){
                 unsigned op=d->cbw[15];memset(buffer,0,length);
-                if(op==0x25){const uint8_t capacity[]={0,0,0,127,0,0,2,0};memcpy(buffer,capacity,8);}
-                else if(op==0x28)for(unsigned k=0;k<512;++k)buffer[k]=(uint8_t)(k*17+3);
+                if(op==0x25){const uint8_t capacity[]={0,0,0,(uint8_t)(127+d->cbw[13]),0,0,2,0};memcpy(buffer,capacity,8);}
+                else if(op==3){assert(has("many-luns")&&d->cbw[13]==1&&length==18);buffer[0]=0x70;buffer[2]=2;buffer[12]=0x3a;}
+                else if(op==0x28)for(unsigned k=0;k<512;++k)buffer[k]=(uint8_t)(k*17+3+d->cbw[13]);
                 d->msc_phase=2;complete(slot,dci,e,t,1,0);
             }else{
                 assert(length==13);memset(buffer,0,13);put32(buffer,0x53425355);put32(buffer+4,get32(d->cbw+4));
+                if(has("many-luns")&&!d->cbw[15]&&d->cbw[13]==1)buffer[12]=1;
                 d->msc_phase=0;complete(slot,dci,e,t,1,0);
             }
         }else if(e->type==7){
             if(d->kind==HUB){
-                unsigned map=0;for(unsigned p=1;p<=d->ports;++p)if(d->change[p])map|=1u<<p;
-                if(!map)break;
-                buffer[0]=(uint8_t)map;complete(slot,dci,e,t,length>1?13:1,length-1);
+                unsigned changed=0;
+                assert(length==d->ports/8+1);memset(buffer,0,length);
+                for(unsigned p=1;p<=d->ports;++p)if(d->change[p]){
+                    buffer[p/8]|=(uint8_t)(1u<<(p%8));changed=1;
+                }
+                if(!changed)break;
+                complete(slot,dci,e,t,1,0);
             }else{
                 if(d->hid_sent>=d->hid_reports)break;
                 for(unsigned k=0;k<8;++k)buffer[k]=(uint8_t)(d->hid_sent*17+k+1);
@@ -467,7 +485,10 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(off==0x440){
         assert(!(value&2));
         reg[off/4]=(reg[off/4]&~(value&0xfe0000u)&~BIT(9))|(value&BIT(9));
-        if(value&BIT(4)){if(root&&root->present){root_enabled=1;reg[off/4]|=BIT(21);}}
+        port_event();
+        if((value&BIT(4))&&root&&root->present){
+            root_enabled=1;reg[off/4]|=BIT(21);port_event();
+        }
         return 1;
     }
     if(off==0x2000){command_kick=1;return 1;}
@@ -477,7 +498,11 @@ static int ww(void *v,uint32_t off,uint32_t value)
         return 1;
     }
     reg[off/4]=value;
-    if(off==0x40){if(value&2){reg[0x40/4]=0;reg[0x44/4]=1;}else if(value&1)reg[0x44/4]=0;}
+    if(off==0x40){
+        if(value&2)reg[0x40/4]=0;
+        reg[0x44/4]=!(reg[0x40/4]&1);
+        port_event();
+    }
     if(off==0x5c){command_deq=get64(&reg[0x58/4])&~UINT64_C(63);command_cycle=reg[0x58/4]&1;}
     return 1;
 }
@@ -512,14 +537,15 @@ static void retained(void)
 }
 static void attach_root(void){root->present=1;reg[0x440/4]|=BIT(17);port_event();}
 static void unplug_root(void){root->present=0;root_enabled=0;reg[0x440/4]|=BIT(17);port_event();}
-static void read_sector(void)
+static void read_lun(unsigned lun)
 {
     uint8_t sector[512];memset(sector,0x5a,sizeof(sector));
-    assert(a733_usb2_read_sector(&n,7,m.now+2000000));
+    assert(lun?a733_usb2_read_lun_sector(&n,lun,7,m.now+2000000):a733_usb2_read_sector(&n,7,m.now+2000000));
     for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();
     if(n.failed||a733_usb2_read_result(&n,sector)!=1)FAIL("sector read failed");
-    for(unsigned k=0;k<512;++k)assert(sector[k]==(uint8_t)(k*17+3));
+    for(unsigned k=0;k<512;++k)assert(sector[k]==(uint8_t)(k*17+3+lun));
 }
+static void read_sector(void){read_lun(0);}
 static void hid_reports(struct dev *d,unsigned speed)
 {
     for(unsigned k=0;k<4;++k){
@@ -589,6 +615,16 @@ int main(int argc,char **argv)
     n.hub_tiers=(has("nested")&&!has("refused"))||has("third-tier")?2:1;
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
     n.audio_capture=has("audio")&&!has("audio-disabled");
+    if(has("wide-hub")){
+        root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=16;
+        struct dev *leaf=make(HID,2,root,16);
+        finish_devices();start_core();attach_root();until_mounted();
+        assert(root->status[16]&256);
+        slot_fields(leaf,15,root->slot,16);
+        hid_reports(leaf,2);
+        puts("PASS USB2 hub descriptor extends its status map and the child keeps TT port 16");
+        return 0;
+    }
     if(has("nested")||has("third-tier")){
         /* Root-port hub, a hub on its port 2 and the leaf on port 3 of that hub. */
         root=make(HUB,3,NULL,0);root->self_reported=1;
@@ -605,14 +641,28 @@ int main(int argc,char **argv)
                 FAIL("refusal after the wrong slot");
             puts("PASS a hub below the admitted tiers is refused before its child receives a slot; the session is retained");return 0;
         }
-        until_mounted();
         struct dev *leaf=tier->child[3];
+        if(has("invalid-lun")){
+            retained();
+            assert(!leaf->cbw[0]&&!n.msc_mounted);
+            puts("PASS GET MAX LUN above the BOT limit is rejected before SCSI commands");
+            return 0;
+        }
+        until_mounted();
         slot_fields(tier,2,0,0);slot_fields(leaf,0x32,leaf->speed<3?tier->slot:0,leaf->speed<3?3:0);
         if(has("hid-ls")){
             assert(get32(output(leaf->slot))&BIT(25)?tier->protocol==2:tier->protocol==1);
             hid_reports(leaf,2);puts("PASS low-speed keyboard below two hub tiers uses the second hub's TT and returns four reports");return 0;
         }
         read_sector();
+        if(has("many-luns")){
+            assert(a733_usb2_luns(&n)==16);
+            assert(a733_usb2_lun_sectors(&n,0)==128&&a733_usb2_lun_sectors(&n,1)==0);
+            assert(a733_usb2_lun_sectors(&n,15)==143&&a733_usb2_lun_sectors(&n,16)==0);
+            assert(!a733_usb2_read_lun_sector(&n,1,0,m.now+2000000));
+            assert(!a733_usb2_read_lun_sector(&n,16,0,m.now+2000000));
+            read_lun(15);
+        }
         if(has("leaf-unplug")){
             unsigned leaf_slot=leaf->slot;unplug_child(tier,3);
             for(unsigned i=0;i<30000&&(n.mounted||n.core.devices[2].port_ready);++i)assert(poll()>=0);

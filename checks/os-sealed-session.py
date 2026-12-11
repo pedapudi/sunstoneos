@@ -161,9 +161,8 @@ class Machine:
     def __init__(self, image, patches=()):
         self.image = image
         self.uc = harness.machine()
-        self.uc.mem_map(0x40000000, 0x08000000)
-        for address, data in image.parts:
-            self.uc.mem_write(address, data)
+        # Keep the session, contract and test buffers backed independently of the ELF.
+        harness.map_segments(self.uc, image.segments, extra=((0x40000000, 0x08000000),))
         for address, word in patches:
             self.uc.mem_write(address, struct.pack('<I', word))
         self.model = {'currentel': 12, 'daif': 0x3c0, 'sctlr_el3': 0x30c50830, 'sctlr_el1': 0x30d00800,
@@ -402,17 +401,12 @@ def covering(found, low, high):
     return [(lv, path, hex(d)) for lv, path, d, base, size, _ in found if base < high and low < base + size]
 
 
-def usable_ranges(base_l1, base_l2):
+def usable_ranges(leaves):
     """apps/os/large.c usable_ranges: blocks above the floor that the kernel maps as the plain EL1-only block."""
-    out = []
-    for pa in range(APP_REGION_FLOOR, APP_REGION_BASE, 1 << 21):
-        if base_l2[(pa - 0x40000000) >> 21] == pa | KERNEL_BLOCK_BITS:
-            out.append([pa, 1 << 21])
-    for slot in range(2, APP_REGION_LIMIT >> 30):
-        if base_l1[slot] == (slot << 30) | KERNEL_BLOCK_BITS:
-            out.append([slot << 30, 1 << 30])
     merged = []
-    for base, size in out:
+    for level, _, descriptor, base, size, _ in leaves:
+        if level == 3 or not APP_REGION_FLOOR <= base < APP_REGION_LIMIT or descriptor != base | KERNEL_BLOCK_BITS:
+            continue
         if merged and merged[-1][0] + merged[-1][1] == base:
             merged[-1][1] += size
         else:
@@ -430,7 +424,10 @@ def build_space(m, entries, flags):
     m.uc.mem_write(base_l1, bytes(m.uc.mem_read(image.address('a733_cached_el1_l1'), 4096)))
     m.uc.mem_write(base_l2, bytes(m.uc.mem_read(image.address('a733_cached_el1_l2'), 4096)))
     base_tables = SCRATCH + 0x4000
-    pointers = [base_l2] + [0] * ((APP_REGION_LIMIT >> 30) - 2)
+    pointers = [base_l2]
+    for slot in range(2, APP_REGION_LIMIT >> 30):
+        descriptor = m.read(base_l1 + 8 * slot)
+        pointers.append(descriptor & 0x0000fffffffff000 if descriptor & 3 == 3 else 0)
     m.uc.mem_write(base_tables, struct.pack('<%dQ' % len(pointers), *pointers))
     entry_at, ledger_at, space_at, arena_at = SCRATCH + 0x2000, SCRATCH + 0x3000, SCRATCH + 0x3100, SCRATCH + 0x3200
     pages = SCRATCH + 0x10000
@@ -477,13 +474,11 @@ def page_tables(image):
     metrics['el1_covering'] = cover
     metrics['el1_level1_dram_blocks'] = len([f for f in found if f[0] == 1 and f[3] >= APP_REGION_BASE])
     metrics['el1_level2_dram_blocks'] = len([f for f in found if f[0] == 2 and APP_REGION_FLOOR <= f[3] < APP_REGION_BASE])
-    metrics['el1_level3_tables'] = tables - 2
+    metrics['el1_level3_tables'] = len({f[1][:-1] for f in found if f[0] == 3})
     assert metrics['el1_level1_dram_blocks'] and metrics['el1_level2_dram_blocks'], metrics
     cases['el1-tables-leave-the-section-read-only'] = True
 
-    base_l1 = [m.read(root + 8 * i) for i in range(512)]
-    base_l2 = [m.read(image.address('a733_cached_el1_l2') + 8 * i) for i in range(512)]
-    usable = usable_ranges(base_l1, base_l2)
+    usable = usable_ranges(found)
     assert usable, 'no usable application range'
     metrics['usable_ranges'] = [[hex(b), hex(s)] for b, s in usable]
     for flags, label in ((0, 'gib-blocks'), (1, 'no-gib-blocks')):

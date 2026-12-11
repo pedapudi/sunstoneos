@@ -322,8 +322,8 @@ int os_large_prepare(void)
 #endif
     if (!os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
-    /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */
-    if (!os_result_memory()) return large_failed(11);
+    /* Results and responses the application writes for the host (apps/os/application.c). */
+    if (!os_result_memory() || !os_host_memory()) return large_failed(11);
     /* Every output starts zeroed, in the window as in upper memory, which the kernel's tables map at EL1. */
     {
         unsigned outputs = 0;
@@ -388,6 +388,7 @@ int os_large_prepare(void)
  * service's tables, a published device range) take it; admission takes it too, uncontended. */
 static void ledger_lock(void *ctx) { (void)ctx; taskENTER_CRITICAL(); }
 static void ledger_unlock(void *ctx) { (void)ctx; taskEXIT_CRITICAL(); }
+uint16_t os_large_gpu_asid(void) { return admitted ? owner_asid : 0; }
 struct umem *os_large_umem(void) { return ledger_ready > 0 ? &ledger : 0; }
 /* A device owner's memory (apps/os/owner-memory.h). EL0-visible memory is mapped by the application's tables, which admission
  * builds once at its end: a request for it after that is refused. */
