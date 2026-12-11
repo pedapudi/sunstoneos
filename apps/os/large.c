@@ -390,11 +390,24 @@ static int shared_heap_pages(uint64_t bytes, struct umem_buf *pages)
     return status;
 }
 
-static int shared_heap_table(uint64_t *entry)
+/* Keep the aligned prefix of the largest free extent available to LARGE. */
+static int stack_pages(uint64_t bytes, struct umem_buf *pages)
+{
+    struct umem_request request = {.bytes = bytes, .align = UMEM_PAGE,
+        .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW};
+    uint64_t base, available;
+    if (umem_largest(&ledger, &request, &base, &available) || available < bytes)
+        return UMEM_NO_SPACE;
+    request.base = base + available - bytes;
+    request.flags |= UMEM_AT;
+    return umem_alloc(&ledger, &request, pages);
+}
+
+static int alias_table(uint64_t *entry, int private_stack)
 {
     if (*entry) return UMEM_OK;
     struct umem_buf pages;
-    int status = shared_heap_pages(UMEM_PAGE, &pages);
+    int status = private_stack ? stack_pages(UMEM_PAGE, &pages) : shared_heap_pages(UMEM_PAGE, &pages);
     if (status) return status;
     uint64_t *table = (void *)(uintptr_t)pages.base;
     memset(table, 0, UMEM_PAGE);
@@ -404,14 +417,14 @@ static int shared_heap_table(uint64_t *entry)
     return UMEM_OK;
 }
 
-static int shared_heap_table_empty(const uint64_t *table)
+static int alias_table_empty(const uint64_t *table)
 {
     for (unsigned i = 0; i < UMEM_PAGE / sizeof(*table); ++i)
         if (table[i]) return 0;
     return 1;
 }
 
-static void shared_heap_put_table(uint64_t *entry, uint64_t *other)
+static void alias_put_table(uint64_t *entry, uint64_t *other)
 {
     const uint64_t pa = *entry & APP_PTE_ADDR_MASK;
     *entry = 0;
@@ -426,7 +439,7 @@ static void shared_heap_put_table(uint64_t *entry, uint64_t *other)
     if (!umem_lookup(&ledger, pa, &pages)) (void)umem_free(&ledger, &pages);
 }
 
-static void shared_heap_unmap(uint64_t base, uint64_t end)
+static void alias_unmap(uint64_t base, uint64_t end)
 {
     uint64_t *root = os_kernel_l1_mutable();
     for (uint64_t va = base; va < end;) {
@@ -440,18 +453,47 @@ static void shared_heap_unmap(uint64_t base, uint64_t end)
             const size_t count = (stop - va) / UMEM_PAGE;
             memset(leaves + start, 0, count * sizeof(*leaves));
             publish_tables(leaves + start, count * sizeof(*leaves));
-            if (shared_heap_table_empty(leaves)) {
-                shared_heap_put_table(directory + l2, NULL);
+            if (alias_table_empty(leaves)) {
+                alias_put_table(directory + l2, NULL);
             } else {
                 for (uint64_t address = va; address < stop; address += UMEM_PAGE)
                     __asm__ volatile("tlbi vaae1is, %0" :: "r"(address / UMEM_PAGE) : "memory");
                 __asm__ volatile("dsb ish\n isb" ::: "memory");
             }
         }
-        if (directory && shared_heap_table_empty(directory))
-            shared_heap_put_table(root + l1, admitted ? space.root + l1 : NULL);
+        if (directory && alias_table_empty(directory))
+            alias_put_table(root + l1, admitted ? space.root + l1 : NULL);
         va = stop;
     }
+}
+
+static int alias_map(uint64_t start, const struct umem_buf *pages, int private_stack)
+{
+    const uint64_t end = start + pages->bytes;
+    uint64_t *root = os_kernel_l1_mutable();
+    int status = UMEM_OK;
+    uint64_t va = start, pa = pages->base;
+    while (va < end) {
+        const unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
+        if ((status = alias_table(root + l1, private_stack))) break;
+        if (admitted && !space.root[l1]) {
+            space.root[l1] = root[l1] | (private_stack ? APP_PTE_TABLE_NO_EL0 : 0);
+            publish_tables(space.root + l1, sizeof(*space.root));
+        }
+        uint64_t *directory = stack_table(root[l1]);
+        if ((status = alias_table(directory + l2, private_stack))) break;
+        uint64_t *leaves = stack_table(directory[l2]);
+        const unsigned first = va / UMEM_PAGE % 512;
+        uint64_t limit = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
+        if (limit > end) limit = end;
+        const size_t count = (limit - va) / UMEM_PAGE;
+        for (; va < limit; va += UMEM_PAGE, pa += UMEM_PAGE)
+            leaves[va / UMEM_PAGE % 512] = KERNEL_BLOCK(pa) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
+        publish_tables(leaves + first, count * sizeof(*leaves));
+    }
+    if (status) alias_unmap(start, va + UMEM_PAGE);
+    else __asm__ volatile("isb" ::: "memory");
+    return status;
 }
 
 int os_large_shared_acquire(uint64_t bytes, uint64_t *base)
@@ -466,36 +508,10 @@ int os_large_shared_acquire(uint64_t bytes, uint64_t *base)
     memset((void *)(uintptr_t)pages.base, 0, bytes);
 
     const uint64_t start = SHARED_HEAP_BASE + pages.base - APP_REGION_FLOOR;
-    const uint64_t end = start + bytes;
-    uint64_t *root = os_kernel_l1_mutable();
     taskENTER_CRITICAL();
-    uint64_t va = start, pa = pages.base;
-    while (va < end) {
-        const unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
-        if ((status = shared_heap_table(root + l1))) break;
-        if (admitted && !space.root[l1]) {
-            space.root[l1] = root[l1];
-            publish_tables(space.root + l1, sizeof(*space.root));
-        }
-        uint64_t *directory = stack_table(root[l1]);
-        if ((status = shared_heap_table(directory + l2))) break;
-        uint64_t *leaves = stack_table(directory[l2]);
-        const unsigned first = va / UMEM_PAGE % 512;
-        uint64_t limit = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
-        if (limit > end) limit = end;
-        const size_t count = (limit - va) / UMEM_PAGE;
-        for (; va < limit; va += UMEM_PAGE, pa += UMEM_PAGE)
-            leaves[va / UMEM_PAGE % 512] = KERNEL_BLOCK(pa) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
-        publish_tables(leaves + first, count * sizeof(*leaves));
-    }
-    if (status) {
-        /* Include the failing slot so a new empty directory is reclaimed. */
-        shared_heap_unmap(start, va + UMEM_PAGE);
-        (void)umem_free(&ledger, &pages);
-    } else {
-        *base = start;
-        __asm__ volatile("isb" ::: "memory");
-    }
+    status = alias_map(start, &pages, 0);
+    if (status) (void)umem_free(&ledger, &pages);
+    else *base = start;
     taskEXIT_CRITICAL();
     return status;
 }
@@ -512,86 +528,72 @@ int os_large_shared_release(uint64_t base)
     int status = UMEM_NOT_OWNED;
     if (leaves && (leaves[base / UMEM_PAGE % 512] & APP_PTE_ADDR_MASK) == pa &&
         !umem_lookup(&ledger, pa, &pages)) {
-        shared_heap_unmap(base, base + pages.bytes);
+        alias_unmap(base, base + pages.bytes);
         status = umem_free(&ledger, &pages);
     }
     taskEXIT_CRITICAL();
     return status;
 }
 
-static void *system_stack_allocate(uint64_t bytes)
+static void *system_stack_allocate(uint32_t words, struct umem_buf *storage)
 {
+    const uint64_t bytes = ((uint64_t)words * sizeof(StackType_t) + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
     const uint64_t top = system_stack_top;
     const uint64_t lower = (application_stack_end + APP_REGION_GIB - 1) & ~(APP_REGION_GIB - 1);
-    if (bytes + UMEM_PAGE > top - lower) return 0;
+    if (!bytes || bytes + UMEM_PAGE > top - lower || stack_pages(bytes, storage))
+        return NULL;
+
     const uint64_t base = top - bytes;
-    uint64_t *root = os_kernel_l1_mutable();
-    unsigned tables = 0;
-    /* Reserve every missing table and the backing as one ledger extent. */
-    for (uint64_t va = base; va < top; ) {
-        unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
-        if (!root[l1] && (va == base || l2 == 0)) ++tables;
-        if (!root[l1] || !stack_table(root[l1])[l2]) ++tables;
-        va = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
+    memset((void *)(uintptr_t)storage->base, 0, bytes);
+    if (alias_map(base, storage, 1)) {
+        (void)umem_free(&ledger, storage);
+        return NULL;
     }
-    /* Take small permanent allocations from the end of the largest free
-     * extent. Keep its aligned prefix available for large session regions. */
-    struct umem_request request = {.bytes = bytes + tables * UMEM_PAGE, .align = UMEM_PAGE,
-        .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW};
-    uint64_t free_base, free_bytes;
-    struct umem_buf storage;
-    if (!ledger_prepare() || umem_largest(&ledger, &request, &free_base, &free_bytes) || free_bytes < request.bytes)
-        return 0;
-    request.base = free_base + free_bytes - request.bytes;
-    request.flags |= UMEM_AT;
-    if (umem_alloc(&ledger, &request, &storage)) return 0;
-    uint64_t *page = (void *)(uintptr_t)storage.base;
-    memset(page, 0, storage.bytes);
-    uint64_t pa = (uintptr_t)(page + tables * 512);
-    for (uint64_t va = base; va < top; ) {
-        unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
-        uint64_t *directory = root[l1] ? stack_table(root[l1]) : page;
-        if (!root[l1]) page += 512;
-        uint64_t *leaves = directory[l2] ? stack_table(directory[l2]) : page;
-        if (!directory[l2]) page += 512;
-        uint64_t limit = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
-        if (limit > top) limit = top;
-        const uint64_t first_va = va;
-        const unsigned first = first_va / UMEM_PAGE % 512;
-        for (; va < limit; va += UMEM_PAGE, pa += UMEM_PAGE)
-            leaves[va / UMEM_PAGE % 512] = KERNEL_BLOCK(pa) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
-        publish_tables(leaves + first, (limit - first_va) / UMEM_PAGE * sizeof(*leaves));
-        if (!directory[l2]) {
-            directory[l2] = (uintptr_t)leaves | APP_PTE_TABLE;
-            publish_tables(directory + l2, sizeof(*directory));
-        }
-        if (!root[l1]) {
-            root[l1] = (uintptr_t)directory | APP_PTE_TABLE;
-            publish_tables(root + l1, sizeof(*root));
-            if (admitted) {
-                space.root[l1] = root[l1] | APP_PTE_TABLE_NO_EL0;
-                publish_tables(space.root + l1, sizeof(*root));
-            }
-        }
-    }
-    system_stack_top = base - UMEM_PAGE;
-    /* These addresses have never had a valid translation. Publish the new
-     * descriptors before the caller can initialize or publish the task. */
-    __asm__ volatile("isb" ::: "memory");
 #ifdef SUNSTONE_A733_OS_STACK_WATERMARK
-    if (!stack_guard_verified(base, top - 1)) return 0;
+    if (!stack_guard_verified(base, top - 1)) {
+        alias_unmap(base, top);
+        (void)umem_free(&ledger, storage);
+        return NULL;
+    }
 #endif
+    system_stack_top = base - UMEM_PAGE;
     return (void *)(uintptr_t)base;
 }
 
 void *os_guarded_task_stack(uint32_t words)
 {
-    uint64_t bytes = ((uint64_t)words * sizeof(StackType_t) + UMEM_PAGE - 1) & ~(UMEM_PAGE - 1);
-    if (!bytes) return 0;
+    struct umem_buf storage;
     taskENTER_CRITICAL();
-    void *stack = system_stack_allocate(bytes);
+    void *stack = ledger_prepare() ? system_stack_allocate(words, &storage) : NULL;
     taskEXIT_CRITICAL();
     return stack;
+}
+
+TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry, const char *name, uint32_t words,
+    void *arg, UBaseType_t priority, StaticTask_t *tcb, UBaseType_t affinity, StackType_t **stack)
+{
+    struct umem_buf storage;
+    taskENTER_CRITICAL();
+    StackType_t *base = ledger_ready > 0 ? system_stack_allocate(words, &storage) : NULL;
+    taskEXIT_CRITICAL();
+    if (!base) return NULL;
+    *stack = base;
+    TaskHandle_t task = os_task_create_static_affinity_set(NULL, entry, name, words, arg, priority, base, tcb, affinity);
+    if (!task) {
+        /* The scheduler has retired an unadmitted TCB before returning. A
+         * later stack may already share the page tables, so release only
+         * empty tables and reuse the virtual interval when it is last. */
+        const uint64_t address = (uintptr_t)base;
+        const uint64_t end = address + storage.bytes;
+        taskENTER_CRITICAL();
+        alias_unmap(address, end);
+        if (system_stack_top == address - UMEM_PAGE)
+            system_stack_top = end;
+        (void)umem_free(&ledger, &storage);
+        taskEXIT_CRITICAL();
+        *stack = NULL;
+    }
+    return task;
 }
 
 static void idle_task_memory(unsigned core, StaticTask_t **tcb, StackType_t **stack, configSTACK_DEPTH_TYPE *words)

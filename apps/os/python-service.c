@@ -3,6 +3,7 @@
 #include "../../runtime/micropython/port.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "os-task.h"
 #include "sunstone_deadline.h"
 #include "sunstone_task_capacity.h"
 #include "owner-memory.h"
@@ -34,6 +35,21 @@ static struct {
     int result;
 } job;
 void sunstone_net_memory_release(void *);
+
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+uint32_t os_python_stack_used_bytes(void)
+{
+    if (!service.worker) return 0;
+    /* With stack overflow checking enabled, FreeRTOS fills a newly
+     * constructed stack with tskSTACK_FILL_BYTE. The terminal calls this
+     * on the VM's core with interrupts masked. */
+    const volatile uint8_t *stack = (const void *)service.stack;
+    size_t free_bytes = 0;
+    while (free_bytes < service.stack_bytes && stack[free_bytes] == 0xa5)
+        ++free_bytes;
+    return (uint32_t)(service.stack_bytes - free_bytes);
+}
+#endif
 
 static void wake_python(void *unused)
 {
@@ -144,16 +160,10 @@ int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs
     if (stack <= configMINIMAL_STACK_SIZE * sizeof(StackType_t) || stack%sizeof(StackType_t) || stack/sizeof(StackType_t)>UINT32_MAX) return 0;
     if (service.worker && stack!=service.stack_bytes) return 0;
     if (!service.worker) {
-        service.stack=os_owner_memory(stack,0,OS_MEMORY_CACHED);
-        if (!service.stack) return 0;
         service.stack_bytes=stack;
-        service.worker=xTaskCreateStaticAffinitySet(interpreter,"os-python",stack/sizeof(StackType_t),NULL,2,
-                                                     service.stack,&service.tcb,1u);
-        if (!service.worker) {
-            sunstone_net_memory_release(service.stack);
-            service.stack=NULL;
-            return 0;
-        }
+        service.worker=os_guarded_task_create_runtime(interpreter,"os-python",stack/sizeof(StackType_t),NULL,2,
+                                                      &service.tcb,1u,&service.stack);
+        if (!service.worker) return 0;
     }
     service.heap_bytes=heap;
     service.ring_bytes=ring;

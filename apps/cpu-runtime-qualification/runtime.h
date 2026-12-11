@@ -41,7 +41,7 @@ int a733_qualification_local(unsigned core,uint64_t epoch);
 _Noreturn void a733_qualification_worker_done(unsigned core);
 _Noreturn void a733_qualification_terminal_el0(unsigned core);
 #ifdef SUNSTONE_A733_OS_STACK_WATERMARK
-_Noreturn void a733_qualification_captured(unsigned core, uint64_t el1_stack_used);
+_Noreturn void a733_qualification_captured(unsigned core, uint64_t el1_stack_used, uint64_t python_stack_used);
 #else
 _Noreturn void a733_qualification_captured(unsigned core);
 #endif
