@@ -85,6 +85,18 @@ class PairingAgent(dbus.service.Object):
             self.peer.witness('numeric-comparison-refused')
         raise Rejected()
 
+    @dbus.service.method(AGENT, in_signature='os', sender_keyword='sender')
+    def AuthorizeService(self, device, uuid, sender):
+        if sender != self.peer.bluez or str(uuid).lower() not in self.peer.profile_uuids:
+            raise Rejected()
+        self.peer.witness('service-authorization-request')
+        properties = self.peer.devices.get(device, {})
+        if not properties.get('Connected') or not properties.get('Bonded'):
+            self.peer.witness('service-bond-not-ready')
+            raise Rejected()
+        self.peer.claim(device, sender, pairing=False)
+        self.peer.witness('service-authorized')
+
     @dbus.service.method(AGENT)
     def Cancel(self):
         pass
@@ -139,6 +151,7 @@ class ClassicPeer(Peer):
     def __init__(self, args, record):
         super().__init__(args, record)
         self.profiles = []
+        self.profile_uuids = set()
         self.saved_properties = {}
         self.prior_bonds = set()
         self.devices = {}
@@ -215,8 +228,12 @@ class ClassicPeer(Peer):
 
     def register(self, name, marker, **options):
         profile = Profile(self, name)
+        # BlueZ applies separate service authorization to custom profiles.
+        # The default agent accepts only the UUIDs this fixture registered.
         self.call(self.profile_manager.RegisterProfile, dbus.ObjectPath(profile.path), str(marker),
-                  dbus.Dictionary({'Role': 'server', 'RequireAuthentication': True, **options}, signature='sv'))
+                  dbus.Dictionary({'Role': 'server', 'RequireAuthentication': True,
+                                   'RequireAuthorization': True, **options}, signature='sv'))
+        self.profile_uuids.add(str(marker).lower())
         self.profiles.append(profile)
 
     def enable(self, name):
