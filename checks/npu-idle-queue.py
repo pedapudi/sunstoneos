@@ -12,6 +12,7 @@ are plain memory: the check proves ordering and state, not timing or power (docs
   fence-while-gated  an interrupt while gated is retained and completes no fence; mutant: irq() drops the gated test
   stop-ungates       the stop path's ungate runs the clocks; mutant: the ungate returns 1 without ungating
   resume-irq         an interrupt pending after the ungate retains before the doorbell; mutant: the quiet result is ignored
+  resume-busy        a unit still busy after ungate retains the job without a doorbell; mutant: the idle result is ignored
 """
 import argparse
 import hashlib
@@ -44,6 +45,7 @@ MUTANTS = {
     'stop-ungates': ('q->power.phase == NPU_IDLE_RETAINED ? 0 : ungate_here(q);',
                      'q->power.phase == NPU_IDLE_RETAINED ? 0 : 1;'),
     'resume-irq': ('if (quiet != 1) {', 'if (0) {'),
+    'resume-busy': None,
 }
 
 
@@ -72,7 +74,12 @@ def main():
         generated = args.output / label / 'generated'
         generated.mkdir(parents=True)
         (generated / 'npu_runtime_queue_host.c').write_text(generate(text, mutant))
-        builds[label] = host_rtos.build(args.output / label, ['checks/npu-idle-queue.c', 'drivers/npu/npu_idle.c',
+        idle = 'drivers/npu/npu_idle.c'
+        if label == 'resume-busy':
+            idle = host_rtos.mutated(args.output / label, idle,
+                                   'if ((seen & part->full_idle) != part->full_idle) {\n        /*',
+                                   'if (0) {\n        /*')
+        builds[label] = host_rtos.build(args.output / label, ['checks/npu-idle-queue.c', idle,
                                         'drivers/npu/npu_queue.c'], 'npu-idle-queue', includes=[generated])
     rows = []
     for case in MUTANTS:
@@ -85,7 +92,7 @@ def main():
     assert inputs == digest(), 'inputs changed during the check'
     save(args.output / 'result.json', {'passed': True, 'physical_access': False, 'cases': rows, 'inputs': inputs,
          'limits': 'Driver C with plain-memory NPU registers and a modelled counter; no board timing or power.'})
-    print('PASS NPU idle gate: doorbell ungate, no gate in flight, no fence while gated, stop ungate, resume interrupt')
+    print('PASS NPU idle gate: doorbell ungate, no gate in flight, no fence while gated, stop ungate, resume interrupt and busy timeout')
 
 
 if __name__ == '__main__':
