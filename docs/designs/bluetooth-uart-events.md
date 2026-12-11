@@ -202,8 +202,8 @@ the final return barrier's prohibition on writes to Normal memory.
 interrupts to core 0. The measurement snapshot records UART interrupts, bytes
 moved through the FIFO, and received HCI events and ACL packets. It times the
 FIFO calls, HCI dispatch, and the radio owner's handling of each retained
-record. All timings use the 24 MHz system counter. The existing core-load
-accounting detects interrupts and task switches during a sample. Interrupted
+record. All timings use the 24 MHz system counter. The system CPU accounting generation detects interrupts and scheduler
+updates during a sample. Interrupted
 samples contribute to the counts, while only uninterrupted samples contribute
 to the CPU time totals. For a Classic session the owner timings cover ACL
 record dispatch. The LE fixture also measures application delivery.
@@ -217,6 +217,24 @@ application receipt. Radio airtime and waiting for the UART to deliver the
 packet occur before the timestamp. The ATT receive store appends a timestamp
 to the completed PDU and reserves timestamp memory beside its ordinary
 payload budget.
+
+The linker maps quantify the native Bluetooth code and static writable
+memory. Instruction bytes sum the Bluetooth owner, its protocol objects
+and TinyCrypt. Writable bytes sum their `.data` and `.bss` sections.
+Applications declare separate storage for links, events, payloads and bonds.
+
+| Image | Bluetooth instructions | Static writable bytes | Application Bluetooth declarations | Shared UART instructions |
+| --- | ---: | ---: | ---: | ---: |
+| LE HID and SD storage, ELF `8b3dede6c5e1a6ed` | 85,700 B | 4,248 B | 19,545 B | 8,196 B |
+| Classic HID and serial measurement, ELF `bc7cbd1672c81e1c` | 230,788 B | 38,048 B | 1,444 B | 8,212 B |
+
+These sums exclude alignment, shared runtime code, task stacks and owner
+allocations. On the tested module, the 22-record H4 receive store for LE
+descriptors holds 22 × (1,025 payload bytes + 64 metadata bytes). The
+allocator reserves 24,576 bytes after rounding the 23,958-byte request.
+Classic channel, connection and key table allocations follow the application
+declaration. [H4 allocation](#the-le-service-sizes-h4-storage-after-controller-identification)
+[Classic declaration](bluetooth-classic-api.md#connecting-and-reading-input)
 
 The vendor Bluetooth driver lists 115,200, 921,600, 1,500,000 and 3,250,000
 baud. The fastest listed rate is 3,250,000 baud. The D80 loader defaults

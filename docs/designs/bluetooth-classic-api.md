@@ -135,4 +135,7 @@ Linux and verifies that BlueZ publishes the corresponding SDP record before
 writing the fixture input. The application checks 512 contiguous samples
 against the 500 Hz tone and reports correlation, packet loss and disconnect
 status.
-Board qualification for Classic HID and the audio profiles is pending.
+The AVRCP controller is board-qualified with an emulated player. The run
+received accepted press and release responses and the peer recorded one Play
+call. Classic HID, both A2DP directions and HFP are host-tested.
+[Board records](../evidence/radio.jsonl)
