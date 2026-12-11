@@ -73,7 +73,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-72 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+73 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -149,4 +149,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796972982931603844-5f5b7260` | 2026-12-11 | 3-3 | `1028462945e4` | watchdog-reset | failed | run_total 65.634 s, acl_stage 1, h4_error 0, uart_error 0, launch_time 52.4248 s, fresh_fel 1 |
 | `1796973535090467211-f702d57e` | 2026-12-11 | 3-3 | `717079275198` | watchdog-reset | failed | run_total 77.851 s, fresh_bonds 1, media_packets 0, fresh_fel 1 |
 | `1796973866267385981-041e53a2` | 2026-12-11 | 3-3 | `717079275198` | returned | passed | run_total 68.116 s, signaling_delay 30 s, encrypted_channels 2, fresh_bonds 1, sbc_frames 4, sbc_bytes 332 B, rtp_packets 1, application_media 42.7442 s, normal_return 1 |
+| `1796974203954916736-3ba982c9` | 2026-12-11 | 3-3 | `7addeb700ac0` | returned | passed | run_total 44.111 s, fresh_bonds 1, media_frames 0, app_status 11, application_elapsed 19.5673 s, normal_return 1 |
 <!-- evidence-table:end -->
