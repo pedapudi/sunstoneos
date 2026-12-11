@@ -1,4 +1,5 @@
 #include "umem.h"
+#include "sunstone_stack_callbacks.h"
 #include <string.h>
 
 /* One cell is an extent (free or allocated), a mapping record or a spare. Extents sit in one treap ordered by base,
@@ -45,8 +46,8 @@ static unsigned size_class(uint64_t pages)
     while (pages > 1) { pages >>= 1; ++c; }
     return c;
 }
-static void lock(struct umem *u) { if (u->hooks.lock) u->hooks.lock(u->hooks.ctx); }
-static void unlock(struct umem *u) { if (u->hooks.unlock) u->hooks.unlock(u->hooks.ctx); }
+static void lock(struct umem *u) { if (u->hooks.lock) SS_STACK_CALL(umem_hooks.lock, u->hooks.lock)(u->hooks.ctx); }
+static void unlock(struct umem *u) { if (u->hooks.unlock) SS_STACK_CALL(umem_hooks.unlock, u->hooks.unlock)(u->hooks.ctx); }
 static uint32_t next_prio(struct umem *u)
 {
     uint32_t x = u->rng ? u->rng : 0x9e3779b9u;
@@ -292,7 +293,7 @@ static int grow(struct umem *u)
     C *page = claim(u, extent, base, UMEM_PAGE, UMEM_OWNER_KERNEL);
     page->e.flags |= E_META | E_READY | E_TOUCHED;
     u->meta_bytes += UMEM_PAGE;
-    C *cells = u->hooks.phys_to_virt ? u->hooks.phys_to_virt(u->hooks.ctx, page->e.base) : (C *)(uintptr_t)page->e.base;
+    C *cells = u->hooks.phys_to_virt ? SS_STACK_CALL(umem_hooks.phys_to_virt, u->hooks.phys_to_virt)(u->hooks.ctx, page->e.base) : (C *)(uintptr_t)page->e.base;
     for (size_t i = 0; i < UMEM_PAGE / sizeof(C); ++i) cell_put(u, &cells[i]);
     return UMEM_OK;
 }
@@ -328,7 +329,7 @@ static int convert_range(struct umem *u, uint64_t lo, uint64_t hi, unsigned poli
         C *x = carve(u, f, c, UMEM_CHUNK);
         uint64_t dirty = x->e.flags & E_DIRTY;
         const uint16_t last = x->e.last_owner;
-        r = u->hooks.convert_chunk ? u->hooks.convert_chunk(u->hooks.ctx, c, policy) : UMEM_HW;
+        r = u->hooks.convert_chunk ? SS_STACK_CALL(umem_hooks.convert_chunk, u->hooks.convert_chunk)(u->hooks.ctx, c, policy) : UMEM_HW;
         if (r) {
             x->e.policy = old;
             release_extent(u, x, dirty, last);
@@ -448,7 +449,7 @@ int umem_prepare_step(struct umem *u, const struct umem_buf *b, uint64_t max_byt
     uint64_t slice = max_bytes ? align_up(max_bytes, UMEM_PAGE) : remaining;
     if (slice > remaining) slice = remaining;
     int op_zero = (c->e.flags & E_NEEDS_ZERO) != 0;
-    int r = u->hooks.maintain ? u->hooks.maintain(u->hooks.ctx, op_zero ? UMEM_OP_ZERO : UMEM_OP_CLEAN,
+    int r = u->hooks.maintain ? SS_STACK_CALL(umem_hooks.maintain, u->hooks.maintain)(u->hooks.ctx, op_zero ? UMEM_OP_ZERO : UMEM_OP_CLEAN,
                                                   c->e.base + c->e.prepared, slice) : UMEM_HW;
     if (r) return UMEM_HW;
     c->e.prepared += slice;
@@ -456,7 +457,7 @@ int umem_prepare_step(struct umem *u, const struct umem_buf *b, uint64_t max_byt
     c->e.prepared = 0;
     c->e.flags &= (uint8_t)~(op_zero ? E_NEEDS_ZERO : E_NEEDS_CLEAN);
     if (c->e.flags & (E_NEEDS_ZERO | E_NEEDS_CLEAN)) return 0;
-    if (c->e.policy == UMEM_NC && u->hooks.maintain) u->hooks.maintain(u->hooks.ctx, UMEM_OP_STORE_BARRIER, c->e.base, c->e.bytes);
+    if (c->e.policy == UMEM_NC && u->hooks.maintain) SS_STACK_CALL(umem_hooks.maintain, u->hooks.maintain)(u->hooks.ctx, UMEM_OP_STORE_BARRIER, c->e.base, c->e.bytes);
     c->e.flags &= (uint8_t)~(E_DIRTY | E_TOUCHED);
     c->e.flags |= E_READY;
     return 1;
@@ -507,8 +508,8 @@ int umem_free(struct umem *u, const struct umem_buf *b)
     if (!r) {
         for (C *m = c->e.maps; m;) {
             C *next = m->m.next;
-            if (m->m.ops->unmap) m->m.ops->unmap(m->m.space, m->m.address, m->m.bytes);
-            if (m->m.ops->flush) m->m.ops->flush(m->m.space, m->m.address, m->m.bytes);
+            if (m->m.ops->unmap) SS_STACK_CALL(umem_space_free.unmap, m->m.ops->unmap)(m->m.space, m->m.address, m->m.bytes);
+            if (m->m.ops->flush) SS_STACK_CALL(umem_space_free.flush, m->m.ops->flush)(m->m.space, m->m.address, m->m.bytes);
             cell_put(u, m);
             m = next;
         }
@@ -542,7 +543,7 @@ int umem_handoff(struct umem *u, const struct umem_buf *b, enum umem_state from,
         unsigned n = count ? count : 1;
         for (unsigned i = 0; i < n; ++i) {
             uint64_t off = count ? ranges[i].offset : 0, len = count ? ranges[i].bytes : c->e.bytes;
-            if (u->hooks.maintain(u->hooks.ctx, op, c->e.base + off, len)) return UMEM_HW;
+            if (SS_STACK_CALL(umem_hooks.maintain, u->hooks.maintain)(u->hooks.ctx, op, c->e.base + off, len)) return UMEM_HW;
         }
     }
     if (to == UMEM_CPU) { c->e.flags |= E_TOUCHED; if (from == UMEM_DEVICE && c->e.policy == UMEM_WB) c->e.flags &= (uint8_t)~E_DIRTY; }
@@ -563,12 +564,12 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     unlock(u);
     if (r) return r;
     uint64_t a = 0;
-    r = ops->map(space, b, offset, bytes, prot, &a);
+    r = SS_STACK_CALL(umem_space_map.map, ops->map)(space, b, offset, bytes, prot, &a);
     lock(u);
     if (r || !live(b)) {
         cell_put(u, m);
         unlock(u);
-        if (!r) ops->unmap(space, a, bytes);
+        if (!r) SS_STACK_CALL(umem_space_map.unmap, ops->unmap)(space, a, bytes);
         return r ? r : UMEM_NOT_OWNED;
     }
     m->m.kind = KIND_MAP; m->m.prot = (uint16_t)prot; m->m.address = a; m->m.bytes = bytes;
@@ -589,10 +590,10 @@ int umem_unmap(struct umem *u, const struct umem_buf *b, const struct umem_space
     while (m && !(m->m.space == space && m->m.ops == ops && m->m.address == address)) { link = &m->m.next; m = *link; }
     int r = UMEM_OK;
     if (!m) r = UMEM_NOT_OWNED;
-    else if (ops->quiesced && !ops->quiesced(space)) r = UMEM_BUSY;
+    else if (ops->quiesced && !SS_STACK_CALL(umem_space_unmap.quiesced, ops->quiesced)(space)) r = UMEM_BUSY;
     else {
-        if (ops->unmap) ops->unmap(space, address, m->m.bytes);
-        if (ops->flush) ops->flush(space, address, m->m.bytes);
+        if (ops->unmap) SS_STACK_CALL(umem_space_unmap.unmap, ops->unmap)(space, address, m->m.bytes);
+        if (ops->flush) SS_STACK_CALL(umem_space_unmap.flush, ops->flush)(space, address, m->m.bytes);
         *link = m->m.next;
         cell_put(u, m);
     }

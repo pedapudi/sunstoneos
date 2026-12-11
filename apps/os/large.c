@@ -3,6 +3,7 @@
  * (SS_EXTENT_LARGE); the usable upper memory comes from the board: the ranges that the DRAM
  * decode check passed. */
 #include "app_large.h"
+#include "sunstone_stack_callbacks.h"
 #include "../board/application.h"
 #include "sunstone_crumb.h"
 #include "os.h"
@@ -202,6 +203,17 @@ static int ledger_prepare(void)
     size_t cell_count = boot_cells(ranges, count, in, inputs, out, outputs, slot_bytes, &metadata);
     kernel_table = (struct umem_policy_table){.l2 = os_kernel_l2_mutable()};
     ledger_ready = -1;
+    SS_STACK_TABLE(umem_hooks.lock, umem_boot_hooks, lock);
+    SS_STACK_TABLE(umem_hooks.unlock, umem_boot_hooks, unlock);
+    SS_STACK_TABLE(umem_hooks.convert_chunk, umem_boot_hooks, convert_chunk);
+    SS_STACK_TABLE(umem_hooks.maintain, umem_boot_hooks, maintain);
+    SS_STACK_TABLE(umem_hooks.phys_to_virt, umem_boot_hooks, phys_to_virt);
+    SS_STACK_TABLE(umem_cpu_ops.store, umem_cpu_el1, store);
+    SS_STACK_TABLE(umem_cpu_ops.dsb_ish, umem_cpu_el1, dsb_ish);
+    SS_STACK_TABLE(umem_cpu_ops.isb, umem_cpu_el1, isb);
+    SS_STACK_TABLE(umem_cpu_ops.tlbi_va_all_asids, umem_cpu_el1, tlbi_va_all_asids);
+    SS_STACK_TABLE(umem_cpu_ops.dc_civac, umem_cpu_el1, dc_civac);
+    SS_STACK_TABLE(umem_cpu_ops.tlbi_asid, umem_cpu_el1, tlbi_asid);
     if (!cell_count || umem_policy_init(&policy_map, &umem_cpu_el1, os_kernel_l1_mutable(), &kernel_table, 0) ||
         umem_init(&ledger, &umem_boot_hooks, (void *)(uintptr_t)metadata.base, cell_count, chunk_policy,
                   APP_REGION_FLOOR, sizeof chunk_policy, ranges, count) ||
@@ -669,12 +681,12 @@ int os_scheduler_publish_memory(void)
         if (!entry || *entry != KERNEL_BLOCK(pa)) return 0;
     }
     for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK)
-        umem_cpu_el1.store(umem_cpu_el1.ctx, scheduler_kernel_block(pa), KERNEL_BLOCK(pa) | APP_PTE_AP_EL0_RW);
-    umem_cpu_el1.dsb_ish(umem_cpu_el1.ctx);
+        SS_STACK_CALL(umem_cpu_ops.store, umem_cpu_el1.store)(umem_cpu_el1.ctx, scheduler_kernel_block(pa), KERNEL_BLOCK(pa) | APP_PTE_AP_EL0_RW);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, umem_cpu_el1.dsb_ish)(umem_cpu_el1.ctx);
     for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK)
-        umem_cpu_el1.tlbi_va_all_asids(umem_cpu_el1.ctx, pa);
-    umem_cpu_el1.dsb_ish(umem_cpu_el1.ctx);
-    umem_cpu_el1.isb(umem_cpu_el1.ctx);
+        SS_STACK_CALL(umem_cpu_ops.tlbi_va_all_asids, umem_cpu_el1.tlbi_va_all_asids)(umem_cpu_el1.ctx, pa);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, umem_cpu_el1.dsb_ish)(umem_cpu_el1.ctx);
+    SS_STACK_CALL(umem_cpu_ops.isb, umem_cpu_el1.isb)(umem_cpu_el1.ctx);
     return 1;
 }
 #endif
@@ -698,9 +710,9 @@ _Static_assert(UMEM_PROT_READ == APP_REGION_READ && UMEM_PROT_WRITE == APP_REGIO
 static int space_flush(void *s, uint64_t address, uint64_t bytes)
 {
     (void)address; (void)bytes;
-    umem_cpu_el1.tlbi_asid(0, ((struct app_space *)s)->asid);
-    umem_cpu_el1.dsb_ish(0);
-    umem_cpu_el1.isb(0);
+    SS_STACK_CALL(umem_cpu_ops.tlbi_asid, umem_cpu_el1.tlbi_asid)(0, ((struct app_space *)s)->asid);
+    SS_STACK_CALL(umem_cpu_ops.dsb_ish, umem_cpu_el1.dsb_ish)(0);
+    SS_STACK_CALL(umem_cpu_ops.isb, umem_cpu_el1.isb)(0);
     return UMEM_OK;
 }
 static int space_map(void *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
@@ -736,6 +748,10 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, 
     if (s) return s;
     while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) {}
     uint64_t address;
+    SS_STACK_TABLE(umem_space_map.map, space_ops, map);
+    SS_STACK_TABLE(umem_space_map.unmap, space_ops, unmap);
+    SS_STACK_TABLE(umem_space_free.unmap, space_ops, unmap);
+    SS_STACK_TABLE(umem_space_free.flush, space_ops, flush);
     if (s < 0 || (s = umem_map(&ledger, &b, &space_ops, &space, 0, b.bytes, cpu, &address)) != UMEM_OK) {
         (void)umem_free(&ledger, &b);
         return s < 0 ? s : UMEM_HW;
@@ -760,6 +776,9 @@ int os_large_release(uint64_t base, unsigned held)
     if (!(e.access & HELD) != !held) return held ? UMEM_NOT_OWNED : UMEM_BUSY;
     const int maps = umem_device_maps(&ledger, &b);
     if (maps) return maps < 0 ? maps : UMEM_BUSY;
+    SS_STACK_TABLE(umem_space_unmap.unmap, space_ops, unmap);
+    SS_STACK_TABLE(umem_space_unmap.flush, space_ops, flush);
+    SS_STACK_TABLE(umem_space_unmap.quiesced, space_ops, quiesced);
     const int s = umem_unmap(&ledger, &b, &space_ops, &space, base);
     return s ? s : umem_free(&ledger, &b);
 }
@@ -808,6 +827,8 @@ int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, u
     if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
         e.owner != owner_asid || !(e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
     uint64_t gpu;
+    SS_STACK_TABLE(umem_space_map.map, queue_space_ops, map);
+    SS_STACK_TABLE(umem_space_map.unmap, queue_space_ops, unmap);
     if (umem_map(&ledger, &b, &queue_space_ops, (void *)context, 0, e.bytes,
                  UMEM_PROT_READ | (e.access & SS_ACCESS_GPU_WRITE ? UMEM_PROT_WRITE : 0), &gpu)) return 0;
     *bytes = e.bytes;
@@ -820,6 +841,9 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address)
     uint64_t bytes;
     if (input_on_blocks(address, &bytes)) return 1;
     struct umem_buf b;
+    SS_STACK_TABLE(umem_space_unmap.unmap, queue_space_ops, unmap);
+    SS_STACK_TABLE(umem_space_unmap.flush, queue_space_ops, flush);
+    SS_STACK_TABLE(umem_space_unmap.quiesced, queue_space_ops, quiesced);
     return context && umem_lookup(&ledger, address, &b) == UMEM_OK &&
         umem_unmap(&ledger, &b, &queue_space_ops, (void *)context, address) == UMEM_OK;
 }

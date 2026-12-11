@@ -2,6 +2,7 @@
  * pinned board revision, pvr_fw.c:1181-1223 and pvr_vm_mips.c:164-201,
  * 219-238. The GPU worker batches table publication with its MMU flush. */
 #include "pvr_fw_heap.h"
+#include "sunstone_stack_callbacks.h"
 #include "pvr_internal.h"
 
 #define PAGE PVR_MIPS_PAGE_BYTES
@@ -81,7 +82,9 @@ int pvr_fw_heap_alloc(struct pvr_fw_heap *h, struct pvr_fw_object *o,
     struct umem_buf b;
     if (umem_alloc(u, &request, &b) != UMEM_OK) return 0;
     uint64_t address;
-    void *cpu = u->hooks.phys_to_virt ? u->hooks.phys_to_virt(u->hooks.ctx, b.base) : (void *)(uintptr_t)b.base;
+    void *cpu = u->hooks.phys_to_virt ? SS_STACK_CALL(umem_hooks.phys_to_virt, u->hooks.phys_to_virt)(u->hooks.ctx, b.base) : (void *)(uintptr_t)b.base;
+    SS_STACK_TABLE(umem_space_map.map, mips_space, map);
+    SS_STACK_TABLE(umem_space_map.unmap, mips_space, unmap);
     if (!cpu || !pvr_phys_page36_valid(b.base) || !pvr_phys_page36_valid(b.base + b.bytes - PAGE) ||
         (b.base < UINT64_C(0x1fc04000) && b.base + b.bytes > UINT64_C(0x1fc00000)) ||
         umem_prepare_step(u, &b, 0) != 1 ||
@@ -128,7 +131,7 @@ int pvr_fw_heap_publish(struct pvr_fw_heap *h)
     while (start < end) {
         unsigned offset = start % PAGE;
         unsigned bytes = end - start < PAGE - offset ? end - start : PAGE - offset;
-        if (h->ledger->hooks.maintain(h->ledger->hooks.ctx, UMEM_OP_CLEAN,
+        if (SS_STACK_CALL(umem_hooks.maintain, h->ledger->hooks.maintain)(h->ledger->hooks.ctx, UMEM_OP_CLEAN,
                                       h->table->pages[start / PAGE] + offset, bytes)) {
             h->failed = 1;
             return 0;
@@ -147,6 +150,9 @@ static int release_objects(struct pvr_fw_heap *h, int stopped)
             link = &o->next;
             continue;
         }
+        SS_STACK_TABLE(umem_space_unmap.unmap, mips_space, unmap);
+        SS_STACK_TABLE(umem_space_unmap.flush, mips_space, flush);
+        SS_STACK_TABLE(umem_space_unmap.quiesced, mips_space, quiesced);
         if (umem_unmap(h->ledger, &o->buffer, &mips_space, h, o->address) != UMEM_OK ||
             umem_free(h->ledger, &o->buffer) != UMEM_OK) {
             h->failed = 1;
