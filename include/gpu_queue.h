@@ -88,7 +88,10 @@ struct gpu_queue_fence {
  * without a memory load (registers under struct gpu_queue_job). */
 #define GPU_QUEUE_ABI_GRID_INLINE 3u
 #define GPU_QUEUE_INLINE_BYTES 16u
-#define GPU_QUEUE_LOCAL_WORDS 240u /* bounded on-chip allocation, 960 bytes */
+/* A733 BXM (36.56.104.183): 4096 coefficient words after the Mesa
+ * common-store reserves and BRN44079 split. This equals the CDM maximum
+ * of 256 64-byte units. The allocation includes system values. */
+#define GPU_QUEUE_COMMON_WORDS (256u * 16u)
 #define GPU_QUEUE_BARRIER_TASK 1u /* uniform barriers within one 32-lane task */
 struct gpu_queue_program {
     uint32_t abi;              /* GPU_QUEUE_ABI_GRID, _LOCAL or _GRID_INLINE */
