@@ -164,6 +164,12 @@ static inline uint32_t direct_read32(const volatile unsigned char *addr)
     return v;
 #endif
 }
+#ifdef SUNSTONE_GPU_FAST_TIMING
+uint32_t pvr_ccb_direct_read_cursor(const struct pvr_ccb *q)
+{
+    return q->direct.control ? direct_read32(q->direct.control + READ_OFFSET) : UINT32_MAX;
+}
+#endif
 static inline void direct_write32_release(volatile unsigned char *addr, uint32_t value)
 {
     /* Arm ARM B2.3 / Linux drivers/gpu/drm/imagination/pvr_ccb.c dma_wmb():

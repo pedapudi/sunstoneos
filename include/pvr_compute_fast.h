@@ -64,6 +64,11 @@ void pvr_compute_fast_snapshot(struct pvr_compute_queue *, BaseType_t *woken
 void pvr_compute_fast_ready(struct pvr_compute_queue *);
 void pvr_compute_fast_seal(struct pvr_compute_queue *);
 int pvr_compute_fast_submit(struct pvr_compute_queue *, unsigned, const struct gpu_queue_job *, uint32_t *);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+struct gpu_queue_dispatch_probe;
+int pvr_compute_fast_submit_probe(struct pvr_compute_queue *, unsigned, const struct gpu_queue_job *,
+    uint32_t *, struct gpu_queue_dispatch_probe *);
+#endif
 int pvr_compute_fast_submit_batch(struct pvr_compute_queue *, unsigned, const struct gpu_queue_job *,
     unsigned count, struct gpu_queue_fence *fences, uint32_t *accepted);
 int pvr_compute_fast_collect(struct pvr_compute_queue *,unsigned,uint32_t serial,uint32_t sequence,

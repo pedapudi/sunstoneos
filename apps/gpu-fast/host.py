@@ -2,7 +2,123 @@
 import struct
 
 
+
+# CPU timestamps, kick and firmware times, time-correlation anchor,
+# then the before and after observations and their validity fields.
+DISPATCH_ROW = struct.Struct('<12Q4Q2I4Q6I')
+DISPATCH_HEADER = struct.Struct('<8I')
+DISPATCH_CASES = ('ordinary_warm', 'timed_warm', 'timed_idle', 'timed_switch')
+DISPATCH_SAMPLES = 32
+
+
+def distribution(values):
+    values = sorted(values)
+    if not values:
+        return None
+    n = len(values)
+    return {key: round(values[index], 3)
+            for key, index in (('p50', (n - 1) // 2), ('p99', (99 * n + 99) // 100 - 1), ('maximum', n - 1))}
+
+
+def dispatch_case(data, measured, frequency):
+    ns = lambda ticks: ticks * 1_000_000_000 // frequency
+    observations = {}
+    intervals = dict(rtt=[], reissue_gap=[], kick_to_kccb=[], kccb_observation_width=[], kick_to_pre=[],
+                     pre_minus_kccb_read=[], pre_to_post=[], clock_alignment_drift=[], kick_bracket=[])
+    complete = 0
+    first_earlier = 0
+    after_ok = 0
+    for row in DISPATCH_ROW.iter_unpack(data):
+        (prior, submit, completion, kick_before, kick_after, kccb_last, kccb_first,
+         pre, post, corr_os, corr_cr, corr_scale, before_start, before_end, before_cr, clock_before,
+         power_before, executed_before, after_start, after_end, after_cr, clock_after, power_after,
+         executed_after, latency, hz, corr_sequence, sampled_after) = row
+        if not 0 < prior <= submit <= completion:
+            raise ValueError('GPU dispatch CPU timestamps are unordered')
+        intervals['rtt'].append((ns(completion) - ns(submit)) / 1000)
+        if not measured:
+            if any(row[3:]):
+                raise ValueError('Ordinary GPU dispatch contains diagnostic samples')
+            intervals['reissue_gap'].append((ns(submit) - ns(prior)) / 1000)
+            continue
+        if not (submit <= before_start <= before_end <= kick_before <= kick_after <= completion
+                and 0 <= before_cr < 1 << 48 and 0 <= corr_cr < 1 << 48
+                and corr_os and corr_scale and hz and corr_sequence and sampled_after in (0, 1)):
+            raise ValueError('GPU dispatch kick or first clock observation differs')
+        intervals['kick_bracket'].append((ns(kick_after) - ns(kick_before)) / 1000)
+        intervals['reissue_gap'].append((ns(kick_before) - ns(prior)) / 1000)
+        key = (power_before, bool(clock_before & (1 << 23)), bool(clock_before & (1 << 26)), latency, hz)
+        observations[key] = observations.get(key, [0, {}])
+        observations[key][0] += 1
+        if kccb_first:
+            if not kick_before <= kccb_last <= kccb_first <= completion:
+                raise ValueError('GPU KCCB cursor observation differs')
+            intervals['kick_to_kccb'].append((ns(kccb_first) - ns(kick_before)) / 1000)
+            intervals['kccb_observation_width'].append((ns(kccb_first) - ns(kccb_last)) / 1000)
+        if not sampled_after:
+            continue
+        if not (kick_after <= after_start <= after_end <= completion and 0 <= after_cr < 1 << 48):
+            raise ValueError('GPU dispatch second clock observation differs')
+        after_ok += 1
+        activity = (power_after, bool(clock_after & (1 << 23)), bool(clock_after & (1 << 26)),
+                    (executed_after - executed_before) & 0xffffffff)
+        after_counts = observations[key][1]
+        after_counts[activity] = after_counts.get(activity, 0) + 1
+        device_ns = lambda cr: corr_os + (((cr - corr_cr) & ((1 << 48) - 1)) * corr_scale >> 20)
+        gpu_before, gpu_after = device_ns(before_cr), device_ns(after_cr)
+        cpu_before = (ns(before_start) + ns(before_end)) // 2
+        cpu_after = (ns(after_start) + ns(after_end)) // 2
+        before_offset, after_offset = cpu_before - gpu_before, cpu_after - gpu_after
+        intervals['clock_alignment_drift'].append(abs(before_offset - after_offset) / 1000)
+        if not (kccb_first and gpu_before <= pre <= post <= gpu_after):
+            continue
+        # Estimate against both local clock observations. For a clock stop
+        # or a long uncertain read bracket, the reported drift and bounds
+        # take precedence over interpreting the midpoint as a phase.
+        pre_host = pre + (before_offset + after_offset) // 2
+        lower = pre + min(ns(before_start) - gpu_before, ns(after_start) - gpu_after)
+        upper = pre + max(ns(before_end) - gpu_before, ns(after_end) - gpu_after)
+        intervals['kick_to_pre'].append((pre_host - (ns(kick_before) + ns(kick_after)) // 2) / 1000)
+        intervals.setdefault('kick_to_pre_lower', []).append((lower - ns(kick_after)) / 1000)
+        intervals.setdefault('kick_to_pre_upper', []).append((upper - ns(kick_before)) / 1000)
+        intervals['pre_minus_kccb_read'].append((pre_host - (ns(kccb_last) + ns(kccb_first)) // 2) / 1000)
+        if upper < ns(kccb_last):
+            first_earlier += 1
+        intervals['pre_to_post'].append((post - pre) / 1000)
+        complete += 1
+
+    result = {f'{name}_us': dist for name, values in intervals.items() if (dist := distribution(values))}
+    if measured:
+        result.update(complete_phase_samples=complete, state_after_samples=after_ok,
+                      pre_certainly_before_cursor_samples=first_earlier, state=[
+            dict(power_before=k[0], cdm_running_before=k[1], usc_running_before=k[2], apm_ms=k[3],
+                 runtime_clock_hz=k[4], samples=count, after=[
+                    dict(power=a[0], cdm_running=a[1], usc_running=a[2], executed_delta=a[3], samples=n)
+                    for a, n in sorted(after.items())])
+            for k, (count, after) in sorted(observations.items())
+        ])
+    return result
+
+
+def decode_dispatch(payload):
+    magic, version, cache, samples, frequency, warmup, jobs, words = DISPATCH_HEADER.unpack_from(payload)
+    if ((magic, version, samples, frequency, warmup, jobs, words) !=
+            (0x31464750, 4, DISPATCH_SAMPLES, 24000000, 64, 2, 130) or cache > 1):
+        raise ValueError('GPU dispatch identity or output verification differs')
+    size = samples * DISPATCH_ROW.size
+    if len(payload) != DISPATCH_HEADER.size + len(DISPATCH_CASES) * size:
+        raise ValueError('GPU dispatch needs all four sample cohorts')
+    result = dict(payload_cache=('writeback','uncached')[cache], warmup_jobs=warmup, verified_jobs=jobs,
+                  verified_words=words, total_gpu_jobs=warmup + samples * len(DISPATCH_CASES) + jobs)
+    for i, name in enumerate(DISPATCH_CASES):
+        at = DISPATCH_HEADER.size + i * size
+        result[name] = dispatch_case(payload[at:at+size], i != 0, frequency)
+    return result
+
+
 def decode(payload):
+    if len(payload) >= DISPATCH_HEADER.size and struct.unpack_from("<I", payload, 4)[0] == 4:
+        return decode_dispatch(payload)
     if len(payload) not in (96,128):
         raise ValueError('GPU benchmark needs its complete result')
     w=struct.unpack(f'<{len(payload)//4}I',payload)
