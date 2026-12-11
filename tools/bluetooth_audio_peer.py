@@ -30,6 +30,10 @@ MPRIS = 'org.mpris.MediaPlayer2.Player'
 PATH = '/org/sunstoneos/bluetooth_audio_peer'
 SOURCE = '0000110a-0000-1000-8000-00805f9b34fb'
 SINK = '0000110b-0000-1000-8000-00805f9b34fb'
+# BlueZ a2dp.c and avctp.c authorize their incoming signaling sockets
+# using the profile UUID, independently of the fixture inquiry marker.
+ADVANCED_AUDIO = '0000110d-0000-1000-8000-00805f9b34fb'
+AVRCP_REMOTE = '0000110e-0000-1000-8000-00805f9b34fb'
 CAPABILITIES = bytes.fromhex('3f ff 02 fa')
 RTP_HEADER = 12
 SBC_HEADER = 1
@@ -257,6 +261,8 @@ class AudioPeer(ClassicPeer):
                       dbus.Dictionary({'UUID': profile_uuid, 'Codec': dbus.Byte(0),
                                        'Capabilities': dbus.ByteArray(self.capabilities)}, signature='sv'))
             self.endpoint_registered = True
+            if self.args.role == 'sink':
+                self.profile_uuids.add(ADVANCED_AUDIO)
         if self.args.play:
             self.player = Player(self)
             self.call(self.media.RegisterPlayer, dbus.ObjectPath(PATH + '/player'),
@@ -264,6 +270,7 @@ class AudioPeer(ClassicPeer):
                                        'CanPlay': dbus.Boolean(True), 'CanPause': dbus.Boolean(True)},
                                       signature='sv'))
             self.player_registered = True
+            self.profile_uuids.add(AVRCP_REMOTE)
         self.register('audio_marker', self.fixture_uuid, ServiceRecord=marker_record(self.fixture_uuid))
         if str(self.fixture_uuid) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
             raise FixtureError('audio-sdp-registration')

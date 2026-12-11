@@ -21,6 +21,8 @@ from bluetooth_hid_peer import ADAPTER, AGENT, OBJECT_MANAGER
 
 ADAPTER_PATH = '/org/bluez/controller'
 BOARD = ADAPTER_PATH + '/test_board'
+OTHER = ADAPTER_PATH + '/other'
+PRIOR = ADAPTER_PATH + '/prior'
 TRANSPORT = BOARD + '/fd0'
 AGENT_MANAGER = 'org.bluez.AgentManager1'
 
@@ -32,6 +34,8 @@ class BlueZ(dbus.service.Object):
         super().__init__(bus, '/')
         self.bus, self.role, self.fixture = bus, role, fixture
         self.bus.set_exit_on_disconnect(False)
+        self.other_sender = dbus.SessionBus(private=True)
+        self.other_sender.set_exit_on_disconnect(False)
         self.name = dbus.service.BusName(audio.BLUEZ, bus=bus, do_not_queue=True)
         for path in ('/org/bluez', ADAPTER_PATH, BOARD, TRANSPORT):
             self.add_to_connection(bus, path)
@@ -43,10 +47,12 @@ class BlueZ(dbus.service.Object):
         self.sockets = ()
         self.marker = self.hf_io = self.hf_audio = None
         self.at_requests = self.pcm_samples = self.connect_calls = 0
+        self.authorized = False
 
     def close(self):
         for sock in self.sockets:
             sock.close()
+        self.other_sender.close()
         self.bus.close()
 
     def defer(self, callback, *args):
@@ -61,7 +67,8 @@ class BlueZ(dbus.service.Object):
 
     @dbus.service.method(OBJECT_MANAGER, out_signature='a{oa{sa{sv}}}')
     def GetManagedObjects(self):
-        return {ADAPTER_PATH: {ADAPTER: {'Powered': dbus.Boolean(True)}, audio.MEDIA: {}}}
+        return {ADAPTER_PATH: {ADAPTER: {'Powered': dbus.Boolean(True)}, audio.MEDIA: {}},
+                PRIOR: {audio.DEVICE: {'Connected': dbus.Boolean(True), 'Bonded': dbus.Boolean(True)}}}
 
     @dbus.service.method(AGENT_MANAGER, in_signature='os', sender_keyword='sender')
     def RegisterAgent(self, path, capability, sender):
@@ -155,10 +162,51 @@ class BlueZ(dbus.service.Object):
             dbus.ObjectPath(BOARD), reply_handler=self.paired, error_handler=self.failed)
 
     def paired(self):
-        self.bonded = True
-        self.changed({'Bonded': dbus.Boolean(True)})
+        active = {'sink': audio.ADVANCED_AUDIO, 'control': audio.AVRCP_REMOTE}.get(self.role, self.marker)
+        related = audio.AVRCP_REMOTE if self.role == 'sink' else audio.ADVANCED_AUDIO
+        hid = '00001124-0000-1000-8000-00805f9b34fb'
+        checks = iter([
+            (self.bus, BOARD, active, False, False),
+            (self.other_sender, BOARD, active, True, False),
+            (self.bus, BOARD, related, True, False),
+            (self.bus, BOARD, hid, True, False),
+            (self.bus, PRIOR, active, True, False),
+            (self.bus, OTHER, active, True, False),
+            (self.bus, BOARD, active, True, True),
+        ])
+
+        def check_next():
+            case = next(checks, None)
+            if case is None:
+                self.authorized = True
+                self.authorized_profile()
+                return
+            bus, device, uuid, bonded, allowed = case
+            if bonded and not self.bonded:
+                self.bonded = True
+                self.changed({'Bonded': dbus.Boolean(True)})
+                self.peer.added(dbus.ObjectPath(OTHER), {audio.DEVICE: {'Connected': True, 'Bonded': True}})
+            remote = dbus.Interface(bus.get_object(*self.agent, introspect=False), AGENT)
+
+            def success():
+                if not allowed:
+                    return self.failed(AssertionError('unrelated service authorization succeeded'))
+                check_next()
+
+            def rejected(error):
+                if allowed or error.get_dbus_name() != 'org.bluez.Error.Rejected':
+                    return self.failed(error)
+                check_next()
+
+            remote.AuthorizeService(dbus.ObjectPath(device), uuid, reply_handler=success, error_handler=rejected)
+
+        check_next()
+
+    def authorized_profile(self):
         if self.role == 'sink':
             self.configure(lambda: None, self.failed)
+        if self.role == 'source':
+            self.changed({'ServicesResolved': dbus.Boolean(True)})
         if self.role == 'control':
             self.remote(self.player, audio.MPRIS).Play(reply_handler=self.disconnected,
                                                        error_handler=self.failed)
@@ -245,8 +293,8 @@ class BlueZ(dbus.service.Object):
         self.connect_calls += 1
         if self.connect_calls == 1:
             error(dbus.DBusException('busy', name='org.bluez.Error.InProgress'))
-            self.defer(self.changed, {'ServicesResolved': dbus.Boolean(True)})
             return
+        assert self.authorized
         self.configure(success, error)
 
     def disconnected(self):
@@ -309,6 +357,7 @@ def exercise(role, fixture):
         finally:
             fake.close()
     assert fake.error is None and record['stage'] == 'complete' and record['bonded']
+    assert fake.authorized and record['pairing_callbacks']['service-authorized'] == 1
     assert fake.removed and not any(fake.flags.values()) and not record['cleanup_errors']
     assert all(value is None for value in (fake.endpoint, fake.player, fake.agent, fake.profile))
     if role == 'control':
@@ -345,6 +394,7 @@ def exercise_hfp():
         finally:
             fake.close()
     assert record['stage'] == 'complete' and record['bonded'] and record['channels'] == 1
+    assert fake.authorized and record['pairing_callbacks']['service-authorized'] == 1
     assert fake.at_requests == record['at_responses'] == 4 and fake.removed
     assert record['pcm_samples'] == fake.pcm_samples >= hfp.CAPTURE_SAMPLES
     assert fake.profile is fake.agent is None and not record['cleanup_errors']
