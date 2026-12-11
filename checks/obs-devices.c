@@ -1,0 +1,188 @@
+/* Native producer schemas, missing samples and attachment reuse. The fixture
+ * supplies owner state and reads it through the public registry interface. */
+#include "os_obs_devices.h"
+#include "sunstone_obs_owner.h"
+#include "ss_account.h"
+#include "sunstone_cpu_observation.h"
+#include "application.h"
+#include "os.h"
+#include "a733_thermal.h"
+#include "a733_pmic.h"
+#include "app_large.h"
+#include "umem.h"
+#include "sunstone_usb_serial.h"
+#include <assert.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+static struct umem memory={.usable_bytes=0x1000000,.free_bytes=0xf00000,.meta_bytes=4096};
+static struct large_slot region={.bytes=0x200000};
+static uint64_t now=500;
+void os_obs_directory_lock(void) {}
+void os_obs_directory_unlock(void) {}
+const char *os_obs_app_name(void) { return "fixture"; }
+bool os_obs_app_lifetime_ended(void) { return false; }
+uint64_t ss_counter_ticks(void) { return ++now; }
+uint64_t a733_counter_model_frequency(void) { return 24000000; }
+size_t runtime_heap_peak(void) { return 0x1000; }
+unsigned os_large_count(void) { return 1; }
+struct large_slot *os_large_slot_mutable(unsigned i) { assert(i==0); return &region; }
+const struct os_application os_applications[]={{.name="thermal"},{.name="npu"}};
+const unsigned os_application_count=2;
+const struct os_session *os_session_admitted(void) { static struct os_session s; return &s; }
+const struct ss_grant *ss_grant(void) { static struct ss_grant g; return &g; }
+void os_cpu_obs_publish(void) { os_obs_clock(0,1014000000,3); }
+int os_hio_obs_start(void) { return 1; }
+int os_i2c_obs_start(void) { return 1; }
+int os_serial_obs_start(void) { return 1; }
+int os_rtc_obs_start(void) { return 1; }
+int os_g2d_obs_start(void) { return 1; }
+int ss_cpu_observations(unsigned core, struct ss_cpu_observation *out)
+{
+    *out=(struct ss_cpu_observation){.core=core,.midr=0x410fd050,.flags=SS_CPU_OBS_IDENTITY};
+    return 1;
+}
+int ss_account_cpu(unsigned core,struct ss_account_cpu *out)
+{
+    *out=(struct ss_account_cpu){.ticks=now,.idle_ticks=234,.irq_ticks=345,.task_id=123,.task_time=core==0};
+    return 0;
+}
+
+static ss_obs_id lookup(const char *path)
+{
+    struct ss_obs_cursor cursor={0};
+    char name[64];
+    struct ss_obs_entry entry={.path={.data=name,.capacity=sizeof(name)}};
+    int result;
+    while((result=ss_obs_next(&cursor,NULL,&entry))==1)if(!strcmp(path,name))return entry.id;
+    assert(result==0);
+    return 0;
+}
+static struct ss_obs_cell field(const char *path,const char *name)
+{
+    struct ss_obs_reader reader={0};
+    assert(ss_obs_open(lookup(path),&reader)==0);
+    struct ss_obs_buf schema={0}, sample={0};
+    assert(ss_obs_schema(&reader,&schema)==-ENOSPC && ss_obs_read(&reader,&sample)==-ENOSPC);
+    schema.data=malloc(schema.capacity=schema.needed);
+    sample.data=malloc(sample.capacity=sample.needed);
+    assert(schema.data && sample.data && ss_obs_schema(&reader,&schema)==0 && ss_obs_read(&reader,&sample)==0);
+    const struct ss_obs_schema_info *s=schema.data;
+    const struct ss_obs_row *row=sample.data;
+    size_t i=0;
+    while(i<s->count && strcmp(ss_obs_text(s,ss_obs_fields(s)[i].name),name))++i;
+    assert(i<s->count);
+    struct ss_obs_cell cell=ss_obs_cells(row)[i];
+    if(cell.present)assert(row->frequency==24000000 && row->ticks);
+    free(schema.data); free(sample.data); ss_obs_close(&reader);
+    return cell;
+}
+
+static pthread_mutex_t ledger_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_barrier_t ledger_start;
+static atomic_uint ledger_done;
+
+static void *update_ledger(void *unused)
+{
+    (void)unused;
+    pthread_barrier_wait(&ledger_start);
+    for (unsigned i=0; i<10000; ++i) {
+        pthread_mutex_lock(&ledger_lock);
+        ++memory.meta_bytes;
+        --memory.free_bytes;
+        os_obs_ledger(&memory);
+        pthread_mutex_unlock(&ledger_lock);
+    }
+    atomic_fetch_add(&ledger_done, 1);
+    return NULL;
+}
+
+static void ledger_readers(void)
+{
+    memory.free_bytes = memory.usable_bytes - memory.meta_bytes;
+    os_obs_ledger(&memory);
+    struct ss_obs_reader reader = {0};
+    struct ss_obs_buf buf = {0};
+    assert(!ss_obs_open(lookup("mem/ledger"), &reader));
+    assert(ss_obs_read(&reader, &buf) == -ENOSPC);
+    buf.data = malloc(buf.capacity = buf.needed);
+    assert(buf.data);
+    assert(!pthread_barrier_init(&ledger_start, NULL, 3));
+    pthread_t a, b;
+    assert(!pthread_create(&a, NULL, update_ledger, NULL) && !pthread_create(&b, NULL, update_ledger, NULL));
+    pthread_barrier_wait(&ledger_start);
+    uint64_t last = 0;
+    bool finished;
+    do {
+        finished = atomic_load(&ledger_done) == 2;
+        int r = ss_obs_read(&reader, &buf);
+        if (r == -EAGAIN) continue;
+        assert(!r);
+        struct ss_obs_row *row = buf.data;
+        const struct ss_obs_cell *cells = ss_obs_cells(row);
+        assert(cells[0].present && cells[1].present && cells[2].present);
+        assert(cells[0].value == cells[1].value + cells[2].value);
+        assert(row->ticks >= last && row->frequency == 24000000);
+        last = row->ticks;
+    } while (!finished);
+    assert(last == now);
+    assert(!pthread_join(a, NULL) && !pthread_join(b, NULL));
+    pthread_barrier_destroy(&ledger_start);
+    free(buf.data);
+    ss_obs_close(&reader);
+}
+
+int main(void)
+{
+    assert(os_obs_devices_start());
+    assert(field("device/thermal","admitted").value==1 && field("device/npu","admitted").value==0);
+    struct os_obs_device bus={0};
+    assert(os_obs_device_register(&bus,"fixture-bus",OS_OBS_I2C,1,1));
+    os_obs_port_fault(&bus,15,27);
+    os_obs_port_state(&bus,0);
+    assert(field("device/fixture-bus","state").value==0 && field("device/fixture-bus","fault").value==15);
+    assert(field("device/fixture-bus","detail").value==27);
+    assert(!field("thermal/cpub","temperature").present);
+    struct a733_thermal_policy p={.seen=1,.millicelsius={-4250},.seen_us={12},.stale=1};
+    os_obs_thermal(&p,A733_THERMAL_THROTTLE);
+    assert((int64_t)field("thermal/cpub","temperature").value==-4250 && field("thermal/cpub","stale").value);
+    assert(field("thermal/cpub","fresh_until_us").value==12+A733_THERMAL_STALE_US);
+    assert(!field("thermal/ddr","temperature").present);
+    assert(!field("mem/ledger","free_bytes").present);
+    os_obs_ledger(&memory);
+    assert(field("mem/ledger","free_bytes").value==memory.free_bytes);
+    memory.free_bytes-=4096; os_obs_ledger(&memory);
+    assert(field("mem/ledger","free_bytes").value==memory.free_bytes);
+    ledger_readers();
+    assert(field("mem/heap","peak_bytes").value==runtime_heap_peak());
+    region.state=SS_LARGE_FAILED; region.error=22; os_obs_large(0);
+    assert(field("mem/large-0","error").value==22);
+    assert(field("cpu/0","idle_ticks").value==234 && field("cpu/0","type").present);
+    assert(field("cpu/0","irq_ticks").value==345);
+    assert(field("clock/cpu-l","rate").value==1014000000);
+    struct a733_pmic_snapshot rail={.rail=A733_RAIL_DCDC3,.decoded=1,.enabled=1,.programmed_uv=900000};
+    os_obs_pmic(&rail);
+    assert(field("rail/dcdc3","setpoint").value==900000);
+    struct ss_obs_writer usb={0};
+    os_obs_usb_attach(&usb,1,0x32,9,0x1111,0x2222);
+    ss_obs_id first=lookup("usb/1.2.3");
+    assert(first && field("usb/1.2.3","class").value==9 && field("usb/1.2.3","vendor").value==0x1111);
+    ss_obs_retire(&usb);
+    assert(!lookup("usb/1.2.3"));
+    os_obs_usb_attach(&usb,1,0x32,0,0x3333,0x4444);
+    assert(lookup("usb/1.2.3")!=first && field("usb/1.2.3","product").value==0x4444);
+    static _Alignas(64) uint8_t page[SS_USB_SERIAL_BUFFER];
+    uint8_t *buffers[]={page};
+    assert(ss_usb_serial_bind(0,buffers,1) && ss_usb_serial_attach(0,7,64,false));
+    uint64_t cookie;
+    size_t capacity;
+    assert(ss_usb_serial_rx_buffer(0,&cookie,&capacity));
+    assert(ss_usb_serial_rx_complete(0,cookie,7,true));
+    assert(field("diag/usb-serial-0","received").value==7);
+    ss_usb_serial_detach(0);
+    assert(field("diag/usb-serial-0","dropped").value==7 && !field("diag/usb-serial-0","attached").value);
+    assert(ss_usb_serial_attach(0,8,64,false) && field("diag/usb-serial-0","generation").value==8);
+    return 0;
+}

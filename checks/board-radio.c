@@ -388,6 +388,11 @@ static unsigned trail_depth; /* frames packed and not yet on the bus (aic8800_ne
 static int resolver=-1;
 static const uint8_t answer[4]={0x5d,0xb8,0xd7,0x0e};
 static void (*resolve_done)(void *,uint32_t);static void *resolve_context;
+static struct {
+    void (*done)(void *,uint32_t);
+    void *context;
+    uint32_t address;
+} echo_wait;
 static uint32_t ipv4(const uint8_t a[4]){return (uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3];}
 int aic8800_netdev_work(const struct aic8800_netdev *n,uint64_t now)
 {assert(n==&app.session.netdev);return n->initialized&&!n->failed&&!n->parked&&n->next<=now;}
@@ -401,6 +406,20 @@ void net_resolve(struct net *n,const char *name,void (*done)(void *,uint32_t),vo
     assert(n==&fake_net&&!resolve_done&&now==time_us&&strlen(name)==app.config.resolve_bytes&&
         !memcmp(name,app.config.resolve_name,app.config.resolve_bytes));
     ++net_resolves;resolve_done=done;resolve_context=ctx;
+}
+uint32_t net_gateway(const struct net *n)
+{assert(n==&fake_net);return net_has_address?UINT32_C(0xc0000201):0;}
+
+void net_echo(struct net *n,uint32_t address,void (*done)(void *,uint32_t),void *ctx,uint64_t now)
+{
+    assert(n==&fake_net&&now==time_us&&address&&done&&!echo_wait.done);
+    echo_wait.address=address;echo_wait.context=ctx;echo_wait.done=done;
+}
+void net_query_cancel(struct net *n,void *ctx)
+{
+    assert(n==&fake_net);
+    if(resolve_done&&resolve_context==ctx){resolve_done=NULL;resolve_context=NULL;}
+    if(echo_wait.done&&echo_wait.context==ctx){echo_wait.done=NULL;echo_wait.context=NULL;}
 }
 static struct net_sock *sock_open(unsigned peer,uint32_t tx_size,uint32_t rx_size)
 {
@@ -549,6 +568,10 @@ static void network_task_pass(struct a733_radio_session *session)
 {
     const struct aic8800_netdev *d=&session->netdev;
     if(!d->initialized||d->parked)return;
+    if(echo_wait.done){
+        void (*done)(void *,uint32_t)=echo_wait.done;echo_wait.done=NULL;
+        done(echo_wait.context,echo_wait.address);
+    }
     if(resolve_done&&resolver>=0){
         void (*done)(void *,uint32_t)=resolve_done;resolve_done=NULL;++net_moves;done(resolve_context,resolver?ipv4(answer):0u);}
     struct net_sock *s=net_open;
@@ -577,6 +600,41 @@ void net_sock_close(struct net_sock *s)
     free(s->tx);free(s->rx);free(s);net_open=NULL;++net_moves;
 }
 /* The client task's pass. */
+static unsigned released_queries;
+static void query_release(struct sunstone_net_query *q)
+{assert(q);++released_queries;}
+
+/* Exercise the service queue beside the address-stage client. A network pass
+ * delivers the modeled peer's echo; canceling DNS must leave that echo live. */
+static void service_queries(void)
+{
+    const unsigned releases=released_queries,wakes=client_wakes;
+    const uint64_t start=time_us;
+    struct sunstone_net_query ping={.name="gateway",.deadline=start+2,.release_owner=query_release};
+    struct sunstone_net_query dns={.name=app.config.resolve_name,.deadline=start+2,.release_owner=query_release};
+    struct sunstone_net_call echo={.op=SUNSTONE_NET_CALL_PING,.task=client_task,.query=&ping};
+    struct sunstone_net_call lookup={.op=SUNSTONE_NET_CALL_LOOKUP,.task=client_task,.query=&dns};
+    assert(sunstone_net_call_post(&echo)&&sunstone_net_call_post(&lookup));
+    owner_calls(&app,1);
+    assert(atomic_load(&echo.state)==SUNSTONE_NET_CALL_POSTED&&echo_wait.context==&ping);
+    assert(atomic_load(&lookup.state)==SUNSTONE_NET_CALL_POSTED&&resolve_context==&dns);
+    sunstone_net_query_cancel(&dns);
+    owner_calls(&app,1);
+    assert(atomic_load(&lookup.state)==SUNSTONE_NET_CALL_DONE&&!lookup.result&&dns.status==SUNSTONE_NET_CANCELED);
+    assert(!resolve_done&&echo_wait.done);
+    ++time_us;network_task_pass(&app.session);owner_calls(&app,1);
+    assert(atomic_load(&echo.state)==SUNSTONE_NET_CALL_DONE&&echo.result&&ping.status==SUNSTONE_NET_OK);
+    assert(ping.address==net_gateway(&fake_net)&&ping.elapsed==time_us-start);
+
+    struct sunstone_net_query late={.name="gateway",.deadline=time_us+1,.release_owner=query_release};
+    struct sunstone_net_call timeout={.op=SUNSTONE_NET_CALL_PING,.task=client_task,.query=&late};
+    assert(sunstone_net_call_post(&timeout));
+    owner_calls(&app,1);
+    assert(echo_wait.done&&echo_wait.context==&late);
+    ++time_us;owner_calls(&app,1);network_task_pass(&app.session);
+    assert(atomic_load(&timeout.state)==SUNSTONE_NET_CALL_DONE&&!timeout.result&&late.status==SUNSTONE_NET_TIMEOUT);
+    assert(!echo_wait.done&&client_wakes==wakes+3&&released_queries==releases+3);
+}
 static int client_poll(void)
 {const TaskHandle_t owner=task;task=client_task;const int r=board_radio_client_poll(&app);task=owner;return r;}
 /* Both tasks until the client's exchange ends: each round advances the clock 10 us and runs the client's pass, then the
@@ -1021,6 +1079,7 @@ int main(void)
                     assert(start_words[i]==((0xa0u+4u*i)|(0xa1u+4u*i)<<8|(0xa2u+4u*i)<<16|(0xa3u+4u*i)<<24));
                 assert(atomic_load(&app.net_random_take)==ADDRESS_START_WORDS&&!atomic_load(&app.net_random_short));
                 ce_bytes=8;session_result=A733_SESSION_NETWORK;
+                if(kind==FENCED){service_queries();++resolves;} /* the service also posted one name */
                 /* The client posts one resolve for the stage's name, which wakes the owner. */
                 unsigned wakes=owner_wakes;
                 assert(client_poll()==0&&app.client_pending&&app.net_posted&&app.net_q.operation==SUNSTONE_NET_RESOLVE&&

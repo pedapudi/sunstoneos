@@ -106,7 +106,8 @@ pkg_config_libdir = []
 
 def prepare(source, build_id):
     extract(source)
-    for patch in ('build.patch', 'portability.patch', 'pco-compute.patch', 'winsys/platform.patch'):
+    for patch in ('build.patch', 'portability.patch', 'pco-compute.patch',
+                  'pco-prefetch.patch', 'winsys/platform.patch'):
         call(['patch', '--batch', '--forward', '-p1', '-i', HERE / patch], cwd=source)
     destination = source / 'src/imagination/vulkan/winsys/sunstone'
     destination.mkdir()

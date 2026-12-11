@@ -16,10 +16,18 @@
 #endif
 #include "ssh.h"
 #include "ssh_drbg.h"
+#include "ssh-control.h"
+#include "ssh-info.h"
+#include "sunstone_log.h"
+#include "cpu-return.h"
+#ifdef SUNSTONE_MICROPYTHON
+#include "python-service.h"
+#endif
+#include <errno.h>
 #include "monocypher.h"
 #ifdef SSH_FILES
-#include "ssh_files.h"
-#include "sunstone_storage.h"
+#include "ssh-files.h"
+#include "sunstone_fs.h"
 #endif
 #include <stdatomic.h>
 #include <string.h>
@@ -61,6 +69,8 @@ struct conn {
     struct ss_sock ring;
     struct sunstone_net_call close;
     bool eof, closing;
+    unsigned restart; /* 1 while the reply is queued, 2 while TCP awaits its acknowledgment */
+    uint64_t restart_ack;
     bool held;      /* Received bytes wait that the engine cannot take until its output leaves. */
 #ifdef SUNSTONE_SSH_PROFILE
     struct conn_stats stats;
@@ -75,11 +85,9 @@ static struct {
     _Atomic unsigned stop;          /* ss_ssh_stop: 1 once asked, 2 once done */
     TaskHandle_t stop_waiter;
     int stop_answer;
-#ifdef SSH_FILES
-    struct fwr_volume *volume;      /* mounted while the service serves files */
-    struct ss_fs *fs;
-    struct ssh_files files;
-#endif
+    _Atomic unsigned restart_requested;
+    bool restart_reply; /* SSH task only, consumed after it steps the requesting connection */
+    struct sunstone_net_call end_serve;
 
     uint8_t *keys;
     size_t keys_bytes;
@@ -110,21 +118,19 @@ static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(ssh, owner_tcb);
 
-/* --- application commands (include/sunstone_ssh.h struct ss_ssh_command) ----------------------------------------------
- * A run's bookkeeping and its words live in the kernel heap, which EL0 may write (docs/memory-protection.md), so the
- * application's calls reach them; its shared page and rings live in the memory the accepting task gives, which EL1 maps
- * at the same address. The service treats the application's indices as untrusted (ss_kernel_read). Lifetime: the
- * service makes the run at the command's first step and queues it; a task takes it with ss_ssh_accept; after
- * ss_ssh_exit the service sends the remaining output and the status, sets done, and the application, woken, sets
- * released; the service then frees it. A channel that ends first sets the run gone and done, or frees it at once if
- * no task has taken it. */
+/* A run and its words live in the EL0-readable kernel heap. For an outer SSH
+ * channel the acceptor supplies the shared page and rings; EL1 validates their
+ * indices. On an internal edge the application accesses the pipeline's ring
+ * directly. A canceled run stays alive until an accepted task releases it. */
 struct ss_ssh_run {
     struct ss_ssh_run *next_pending;    /* the queue for ss_ssh_accept, under the critical section */
     struct ss_ssh_run *next_run;        /* the service's runs */
     unsigned command;
     int argc;
     char **argv;                        /* argc + 1 pointers, then the words */
-    size_t argv_bytes;
+    struct acceptor *offer;             /* reserved ss_ssh_accept, under the critical section */
+    struct ssh_pipe *input, *output;    /* used directly by the application's task */
+    struct ss_ssh_run *next_bind;       /* the stages binding on the SSH task */
     bool accepted;                      /* under the critical section; the rings are attached with it */
     struct ss_kernel kernel;            /* the service's side */
     struct ss_sock app;                 /* the application's side */
@@ -135,7 +141,15 @@ struct ss_ssh_run {
 };
 _Static_assert(sizeof(struct ss_shared)<=128u,"SS_SSH_RUN_BYTES counts a 128-byte shared page");
 struct app_command { char *name, *help; };
-struct acceptor { struct acceptor *next; TaskHandle_t task; };
+struct pipe_waiter { TaskHandle_t task; }; /* shared across iterations of watch */
+struct acceptor {
+    struct acceptor *next;
+    TaskHandle_t task;
+    uint64_t until;
+    uint32_t input_bytes, output_bytes;
+    struct ss_ssh_run *reserved;
+    bool bound;
+};
 /* The deepest call chain, the hybrid key exchange's ML-KEM-768 encapsulation (process_one, ssh_mlkem768_encapsulate,
  * libcrux's ind_cpa_encrypt and SHAKE-256), takes 36,272 bytes by the frames clang -fstack-usage reports for this
  * image's flags; a preemption saves about 800 bytes of registers (Q0 to Q31, FPSR, FPCR, X0 to X30, SPSR, ELR) on the
@@ -170,7 +184,7 @@ static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
 {
     (void)ctx;
 #ifdef SSH_FILES
-    if(ssh.request.card_identity)return ssh_files_login_keys(&ssh.files,data,bytes);
+    if(ssh.request.card_identity)return os_ssh_file_login_keys(data,bytes);
 #endif
     *data=ssh.keys;*bytes=ssh.keys_bytes;
     return 1;
@@ -202,7 +216,7 @@ static void post(struct sunstone_net_call *c,enum sunstone_net_call_op op)
 static bool done(struct sunstone_net_call *c)
 {return atomic_load_explicit(&c->state,memory_order_acquire)==SUNSTONE_NET_CALL_DONE;}
 
-static bool accept_ready(void)
+static bool listener_accept_ready(void)
 {
     return !ssh.accept_busy &&
         (!atomic_load_explicit(&ssh.refuse.state,memory_order_relaxed)||done(&ssh.refuse));
@@ -228,55 +242,95 @@ static void kernel_call(void *ctx){sunstone_net_call_notify(ctx);}
 static void wake_service(void *ctx){(void)ctx;xTaskNotifyGive(owner);}
 static void wake_waiter(struct ss_ssh_run *r)
 {
+    taskENTER_CRITICAL();
     TaskHandle_t t=atomic_load_explicit(&r->waiter,memory_order_acquire);
     if(t)os_application_wake_task(t);
+    taskEXIT_CRITICAL();
+}
+
+/* This slot belongs to the edge. A wake racing cancellation or a new iteration
+ * of watch never dereferences a completed run or a retired SSH channel. */
+static void wake_pipe(void *ctx)
+{
+    const struct pipe_waiter *w=ctx;
+    taskENTER_CRITICAL();
+    if(w->task)os_application_wake_task(w->task);
+    taskEXIT_CRITICAL();
 }
 static void run_free(struct ss_ssh_run *r)
 {
     for(struct ss_ssh_run **p=&ssh.runs;*p;p=&(*p)->next_run)if(*p==r){*p=r->next_run;break;}
-    vPortFree(r->argv);vPortFree(r);
+    ssh_pipe_release(r->input);
+    ssh_pipe_release(r->output);
+    vPortFree(r->argv);
+    vPortFree(r);
 }
-/* The channel is gone or the application broke the ring protocol: reads and writes end, and a task in ss_ssh_exit or
- * ss_ssh_wait returns. */
-static void run_gone(struct ss_ssh_run *r)
+/* The task sees an interrupt distinctly from disconnect or invalid indices.
+ * In both cases the run stops consuming bytes and releases its waiter. */
+static void run_stop(struct ss_ssh_run *r,unsigned reason)
 {
-    r->kernel.status|=SS_ST_ERROR;(void)ss_kernel_publish(&r->kernel);
-    atomic_fetch_or_explicit(&r->state,SS_SSH_GONE,memory_order_release);
+    if(reason==SS_SSH_GONE&&r->kernel.sh){
+        r->kernel.status|=SS_ST_ERROR;
+        (void)ss_kernel_publish(&r->kernel);
+    }
+    atomic_fetch_or_explicit(&r->state,reason,memory_order_release);
     atomic_store_explicit(&r->done,1,memory_order_release);
     wake_waiter(r);
 }
 static struct ss_ssh_run *run_new(struct ssh_cmd *cmd)
 {
     const int argc=ssh_cmd_argc(cmd);
-    size_t words=0;
-    for(int i=0;i<argc;++i)words+=strlen(ssh_cmd_arg(cmd,i))+1u;
+    if(argc<1||(size_t)argc>=SIZE_MAX/sizeof(char *))return NULL;
+    size_t bytes=((size_t)argc+1u)*sizeof(char *);
+    for(int i=0;i<argc;++i){
+        size_t n=strlen(ssh_cmd_arg(cmd,i))+1;
+        if(n>SIZE_MAX-bytes)return NULL;
+        bytes+=n;
+    }
     struct ss_ssh_run *r=pvPortMalloc(sizeof *r);
-    const size_t bytes=((size_t)argc+1u)*sizeof(char *)+words;
     char **argv=pvPortMalloc(bytes);
     if(!r||!argv){vPortFree(r);vPortFree(argv);return NULL;}
-    memset(r,0,sizeof *r);
     char *w=(char *)(argv+argc+1);
     for(int i=0;i<argc;++i){const size_t n=strlen(ssh_cmd_arg(cmd,i))+1u;memcpy(w,ssh_cmd_arg(cmd,i),n);argv[i]=w;w+=n;}
     argv[argc]=NULL;
-    *r=(struct ss_ssh_run){.command=(unsigned)(uintptr_t)ssh_cmd_ctx(cmd),.argc=argc,.argv=argv,.argv_bytes=bytes,
+    *r=(struct ss_ssh_run){.command=(unsigned)(uintptr_t)ssh_cmd_ctx(cmd),.argc=argc,.argv=argv,
         .next_run=ssh.runs};
     ssh.runs=r;
+    return r;
+}
+
+static void queue_run(struct ss_ssh_run *r)
+{
     taskENTER_CRITICAL();
     if(ssh.pending_tail)ssh.pending_tail->next_pending=r;else ssh.pending=r;
     ssh.pending_tail=r;
-    for(struct acceptor *a=ssh.acceptors;a;a=a->next)os_application_wake_task(a->task);
+    for(struct acceptor *a=ssh.acceptors;a;a=a->next)if(!a->reserved)os_application_wake_task(a->task);
     taskEXIT_CRITICAL();
-    return r;
 }
+
+static int reserve_app(struct ssh_cmd *cmd);
+static int bind_pipeline(void *ctx,struct ssh_cmd *const *stages,size_t count);
+static void app_stop(struct ssh_cmd *cmd);
+
 /* An application command's step: input from the channel into the input ring, output from the output ring into the
  * channel, the interrupt and the end. */
 static int app_step(struct ssh_cmd *cmd)
 {
     uint64_t *state=ssh_cmd_state(cmd);
     struct ss_ssh_run *r=(struct ss_ssh_run *)(uintptr_t)state[0];
+    if(!r&&(ssh_cmd_pipe(cmd,false)||ssh_cmd_pipe(cmd,true))){
+        /* watch starts a new worker for each repetition on the existing edges. */
+        if(reserve_app(cmd)||bind_pipeline(NULL,&cmd,1)){
+            app_stop(cmd);
+            (void)ssh_cmd_write_err(cmd,"pipeline busy\n",14);
+            return 1;
+        }
+        r=(void *)(uintptr_t)state[0];
+    }
     if(!r){
         if(!(r=run_new(cmd))){(void)ssh_cmd_write_err(cmd,"out of memory\n",14);return 1;}
         state[0]=(uintptr_t)r;
+        queue_run(r);
         return SSH_CMD_MORE;
     }
     taskENTER_CRITICAL();
@@ -286,14 +340,14 @@ static int app_step(struct ssh_cmd *cmd)
     if(atomic_load_explicit(&r->done,memory_order_acquire))return SSH_CMD_MORE; /* gone: stop comes next */
     const unsigned exited=atomic_load_explicit(&r->exited,memory_order_acquire);
     struct ss_kernel *k=&r->kernel;
-    if(!ss_kernel_read(k)){run_gone(r);state[0]=0;return 1;}
-    for(size_t room,have;(room=k->rx_size-(size_t)(k->rx_prod-k->rx_seen))&&(have=ssh_cmd_readable(cmd));){
+    if(k->sh&&!ss_kernel_read(k)){run_stop(r,SS_SSH_GONE);state[0]=0;return 1;}
+    for(size_t room,have;!r->input&&(room=k->rx_size-(size_t)(k->rx_prod-k->rx_seen))&&(have=ssh_cmd_readable(cmd));){
         const size_t at=(size_t)(k->rx_prod%k->rx_size),wrap=k->rx_size-at;
         size_t n=room<have?room:have;if(n>wrap)n=wrap;
         k->rx_prod+=ssh_cmd_read(cmd,k->rx+at,n);
     }
-    if(ssh_cmd_input_ended(cmd))k->status|=SS_ST_EOF;
-    for(size_t have;(have=(size_t)(k->tx_seen-k->tx_cons));){
+    if(!r->input&&ssh_cmd_input_ended(cmd))k->status|=SS_ST_EOF;
+    for(size_t have;!r->output&&(have=(size_t)(k->tx_seen-k->tx_cons));){
         const size_t at=(size_t)(k->tx_cons%k->tx_size),wrap=k->tx_size-at;
         const size_t taken=ssh_cmd_write(cmd,k->tx+at,have<wrap?have:wrap);
         if(!taken)break;
@@ -302,8 +356,8 @@ static int app_step(struct ssh_cmd *cmd)
     bool wake=false;
     if(ssh_cmd_interrupted(cmd)&&!(atomic_load_explicit(&r->state,memory_order_relaxed)&SS_SSH_INTERRUPTED)){
         atomic_fetch_or_explicit(&r->state,SS_SSH_INTERRUPTED,memory_order_release);wake=true;}
-    const bool end=exited&&k->tx_cons==k->tx_seen;
-    if(ss_kernel_publish(k))wake=true;
+    const bool end=exited&&(r->output||k->tx_cons==k->tx_seen);
+    if(k->sh&&ss_kernel_publish(k))wake=true;
     if(end){atomic_store_explicit(&r->done,1,memory_order_release);wake=true;}
     if(wake)wake_waiter(r);
     if(!end)return SSH_CMD_MORE;
@@ -316,13 +370,128 @@ static void app_stop(struct ssh_cmd *cmd)
     if(!r)return;
     bool taken;
     taskENTER_CRITICAL();
-    if(!(taken=r->accepted)){
+    taken=r->accepted;
+    if(r->offer){
+        r->offer->reserved=NULL;
+        r->offer->bound=false;
+        os_application_wake_task(r->offer->task);
+        r->offer=NULL;
+    }else if(!taken){
         struct ss_ssh_run **p=&ssh.pending,*prev=NULL;
         for(;*p&&*p!=r;prev=*p,p=&(*p)->next_pending){}
         if(*p){*p=r->next_pending;if(ssh.pending_tail==r)ssh.pending_tail=prev;}
     }
     taskEXIT_CRITICAL();
-    if(taken)run_gone(r);else run_free(r);
+    ssh_cmd_state(cmd)[0]=0;
+    if(taken)run_stop(r,ssh_cmd_interrupted(cmd)?SS_SSH_INTERRUPTED:SS_SSH_GONE);
+    else run_free(r);
+}
+/* Reserve the application tasks before opening any redirections. An acceptor can
+ * time out while an open is outstanding. Binding below checks the whole set before
+ * publishing any run. Single commands retain their ordinary pending queue. */
+static int reserve_app(struct ssh_cmd *cmd)
+{
+    struct ss_ssh_run *r=run_new(cmd);
+    if(!r)return -ENOMEM;
+    struct ssh_pipe *input=ssh_cmd_pipe(cmd,false),*output=ssh_cmd_pipe(cmd,true);
+    size_t max_in=input?ssh_pipe_capacity(input):SIZE_MAX;
+    size_t max_out=output?ssh_pipe_capacity(output):SIZE_MAX;
+    uint32_t in=0,out=0;
+    uint64_t now=now_us();
+    taskENTER_CRITICAL();
+    for(struct acceptor *a=ssh.acceptors;a;a=a->next){
+        if(a->reserved||a->until<=now||a->input_bytes>max_in||a->output_bytes>max_out)continue;
+        r->offer=a;
+        a->reserved=r;
+        in=a->input_bytes;
+        out=a->output_bytes;
+        break;
+    }
+    taskEXIT_CRITICAL();
+    if(!in){run_free(r);return -EBUSY;}
+    ssh_cmd_state(cmd)[0]=(uintptr_t)r;
+    ssh_cmd_application_io(cmd,in,out);
+    return 0;
+}
+
+static int admit_pipeline(void *ctx,struct ssh_cmd *const *stages,size_t count)
+{
+    (void)ctx;
+    if(count<=1)return 0;
+    for(size_t i=0;i<count;++i){
+        struct ssh_cmd *cmd=stages[i];
+        const struct ssh_command *def=ssh_cmd_definition(cmd);
+        int error=0;
+        if(def&&def->step==app_step)error=reserve_app(cmd);
+#ifdef SUNSTONE_MICROPYTHON
+        else if(def&&def->step==os_python_command.step&&!os_python_reserve(cmd,i==0,i+1==count))error=-EBUSY;
+#endif
+        if(error){
+            while(i){
+                cmd=stages[--i];
+                def=ssh_cmd_definition(cmd);
+                if(def&&def->step==app_step)app_stop(cmd);
+#ifdef SUNSTONE_MICROPYTHON
+                else if(def&&def->step==os_python_command.step)os_python_command.stop(cmd);
+#endif
+            }
+            return error;
+        }
+    }
+    return 0;
+}
+
+static int bind_run_pipe(struct ss_ssh_run *r,struct ssh_pipe *pipe,bool output)
+{
+    if(!pipe)return 0;
+    if(!ssh_pipe_wake_ctx(pipe,output)){
+        struct pipe_waiter *w=pvPortMalloc(sizeof *w);
+        if(!w)return -ENOMEM;
+        w->task=NULL;
+        int error=ssh_pipe_bind_wake(pipe,output,wake_pipe,w,vPortFree);
+        if(error){vPortFree(w);return error;}
+    }
+    ssh_pipe_retain(pipe);
+    if(output)r->output=pipe;else r->input=pipe;
+    return 0;
+}
+
+static struct ss_ssh_run *reserved_run(struct ssh_cmd *cmd)
+{
+    const struct ssh_command *def=ssh_cmd_definition(cmd);
+    return def&&def->step==app_step?(void *)(uintptr_t)ssh_cmd_state(cmd)[0]:NULL;
+}
+
+static int bind_pipeline(void *ctx,struct ssh_cmd *const *stages,size_t count)
+{
+    (void)ctx;
+    struct ss_ssh_run *runs=NULL;
+    for(size_t i=0;i<count;++i){
+        struct ssh_cmd *cmd=stages[i];
+#ifdef SUNSTONE_MICROPYTHON
+        const struct ssh_command *def=ssh_cmd_definition(cmd);
+        if(def&&def->step==os_python_command.step&&!os_python_bind(cmd))return -EBUSY;
+#endif
+        struct ss_ssh_run *r=reserved_run(cmd);
+        if(!r)continue;
+        int error=bind_run_pipe(r,ssh_cmd_pipe(cmd,false),false);
+        if(!error)error=bind_run_pipe(r,ssh_cmd_pipe(cmd,true),true);
+        if(error)return error;
+        r->next_bind=runs;
+        runs=r;
+    }
+    if(!runs)return 0;
+    int error=0;
+    taskENTER_CRITICAL();
+    uint64_t now=now_us();
+    for(struct ss_ssh_run *r=runs;r;r=r->next_bind)
+        if(!r->offer||r->offer->until<=now){error=-EBUSY;break;}
+    if(!error)for(struct ss_ssh_run *r=runs;r;r=r->next_bind){
+        r->offer->bound=true;
+        os_application_wake_task(r->offer->task);
+    }
+    taskEXIT_CRITICAL();
+    return error;
 }
 /* The service's loop: frees runs the application released. */
 static void runs_sweep(void)
@@ -338,7 +507,7 @@ static bool run_live(struct ss_ssh_run *r)
     taskENTER_CRITICAL();
     const bool accepted=r->accepted;
     taskEXIT_CRITICAL();
-    return accepted&&!atomic_load_explicit(&r->done,memory_order_acquire);
+    return accepted&&r->kernel.sh&&!atomic_load_explicit(&r->done,memory_order_acquire);
 }
 
 #ifdef SUNSTONE_SSH_PROFILE
@@ -517,42 +686,80 @@ static uint64_t announce(void)
 }
 
 /* The engine's environment; the file adapter keeps a pointer to it. */
-static const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,.authorized_keys=authorized_keys};
+static const struct ssh_env env={.alloc=zalloc,.release=release,.entropy=entropy,
+    .authorized_keys=authorized_keys,.log=os_log_ssh};
 
-#ifdef SSH_FILES
-/* The answer of a files step that failed (include/sunstone_ssh.h ss_ssh_serve). */
-static int files_failed(unsigned step,int status){return -(int)(step<<8|((unsigned)-status&0xffu));}
-/* Mounts the card's FAT32 partition for SFTP and the file commands (struct ss_ssh files): the flush buffers, registered with the
- * SD owner so that it writes from them without a copy, then the volume's own memory, sized from its boot sector. Every card
- * request goes to the SD owner task (apps/os/sd_owner.c), the card's one writer, and this task sleeps until it is done. */
-static int files_mount(void)
+/* The memory owner maps these extents into the application's ASID. Its hold
+ * survives the accepting task until the last endpoint releases the edge. */
+static void *app_pipe_alloc(void *ctx,size_t bytes)
 {
-    const unsigned files=ssh.request.files;
-    const size_t each=ssh.request.file_buffer_bytes;
-    uint8_t *pool=sunstone_net_memory((size_t)files*each);
-    uint8_t *sector=zalloc(NULL,FWR_SECTOR);
-    if(!pool||!sector)return files_failed(1,0);
-    if(!ss_storage_region(pool,(size_t)files*each))return files_failed(2,0);
-    struct fwr_device device;
-    if(!ss_storage_device(&device))return files_failed(3,0);
-    uint64_t base,sectors;size_t cluster_bytes,bitmap_bytes;
-    int r=fwr_probe(&device,sector,&base,&sectors,&cluster_bytes,&bitmap_bytes);
-    release(NULL,sector,FWR_SECTOR);
-    if(r)return files_failed(4,r);
-    const struct fwr_config c={.device=device,.base=base,.sectors=sectors,.cluster_buffer=zalloc(NULL,cluster_bytes),
-        .cluster_buffer_bytes=cluster_bytes,.fat_window=zalloc(NULL,2u*FWR_FAT_WINDOW_SECTORS*FWR_SECTOR),
-        .recovery_bitmap=zalloc(NULL,bitmap_bytes),.recovery_bitmap_bytes=bitmap_bytes};
-    ssh.volume=zalloc(NULL,sizeof *ssh.volume);
-    ssh.fs=zalloc(NULL,sizeof *ssh.fs);
-    if(!c.cluster_buffer||!c.fat_window||!c.recovery_bitmap||!ssh.volume||!ssh.fs)return files_failed(1,0);
-    if((r=fwr_mount(ssh.volume,&c))){ssh.fs=NULL;return files_failed(5,r);}
-    if((r=ss_fs_init_files(ssh.fs,ssh.volume,pool,each,files))){ssh.fs=NULL;return files_failed(6,FWR_INVALID);}
-    ssh_files_init(&ssh.files,ssh.fs,&env);
+    (void)ctx;
+    void *base=NULL;
+    return os_memory_held_acquire(bytes,SS_MEMORY_READ|SS_MEMORY_WRITE,&base)==SS_MEMORY_OK?base:NULL;
+}
+static void app_pipe_release(void *ctx,void *base,size_t bytes)
+{
+    (void)ctx;(void)bytes;
+    (void)os_memory_held_release(base);
+}
+
+static int configure_commands(struct ssh_config *config)
+{
+    size_t count = ssh.app_count;
+    if (__builtin_add_overflow(count, SSH_COMMAND_COUNT, &count) ||
+        __builtin_add_overflow(count, os_ssh_info_command_count, &count) ||
+        __builtin_add_overflow(count, os_ssh_control_command_count, &count)) return 0;
+#ifdef SUNSTONE_MICROPYTHON
+    if (ssh.request.python_heap_bytes && __builtin_add_overflow(count, 1u, &count)) return 0;
+#endif
+    if (count > SIZE_MAX / sizeof *ssh.table) return 0;
+    ssh.table = zalloc(NULL, count * sizeof *ssh.table);
+    if (!ssh.table) return 0;
+    size_t used = 0;
+    for (size_t i = 0; i < ssh.app_count; ++i)
+        ssh.table[used++] = (struct ssh_command){ssh.app[i].name, ssh.app[i].help, app_step,
+                                                 (void *)(uintptr_t)i, app_stop};
+#ifdef SUNSTONE_SSH_PROFILE
+    memcpy(ssh.table + used, commands, sizeof commands);
+    used += SSH_COMMAND_COUNT;
+#endif
+    memcpy(ssh.table + used, os_ssh_info_commands, os_ssh_info_command_count * sizeof *ssh.table);
+    used += os_ssh_info_command_count;
+    memcpy(ssh.table + used, os_ssh_control_commands, os_ssh_control_command_count * sizeof *ssh.table);
+    used += os_ssh_control_command_count;
+#ifdef SUNSTONE_MICROPYTHON
+    if (ssh.request.python_heap_bytes) ssh.table[used++] = os_python_command;
+#endif
+    *config = (struct ssh_config){.commands=ssh.table, .command_count=used,
+        .packet_bytes=ssh.request.packet_bytes, .channel_window=ssh.request.tcp_buffer_bytes,
+        .out_bytes=ssh.request.tcp_buffer_bytes, .host_seed=ssh.request.card_identity?ssh.host_seed:NULL,
+        .history_bytes=ssh.request.history_bytes, .refresh_us=ssh.request.refresh_us,
+        .complete_object=os_ssh_info_complete, .admit_pipeline=admit_pipeline, .bind_pipeline=bind_pipeline,
+        .app_pipe_alloc=app_pipe_alloc, .app_pipe_release=app_pipe_release, .wake_shell=wake_service};
+#ifdef SSH_FILES
+    config->fs = os_ssh_file_system();
+    config->files = os_ssh_file_queue();
+#endif
     return 1;
 }
-#else
-static int files_mount(void){return 0;}
+
+#ifdef SUNSTONE_MICROPYTHON
+static void python_wake_ssh(void) { wake_service(NULL); }
 #endif
+
+/* Once the engine has copied the reply and channel status into the socket,
+ * wait for the peer's cumulative acknowledgment. A disconnected caller can
+ * leave immediately. Only the SSH task owns the connection and these states. */
+static void restart_progress(struct conn *k,size_t waiting,bool ended)
+{
+    if(ssh.restart_reply){k->restart=1;ssh.restart_reply=false;}
+    if(!k->restart)return;
+    if(k->restart==1&&!waiting){k->restart=2;k->restart_ack=k->ring.tx_prod;}
+    if(!ended&&(k->restart!=2||(int64_t)(atomic_load_explicit(&k->ring.sh->tx_cons,memory_order_acquire)-k->restart_ack)<0))return;
+    k->restart=0;
+    atomic_store_explicit(&ssh.restart_requested,1,memory_order_release);
+    os_application_wake_main();
+}
 
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, unmounts the
  * volume, answers, and serves no more. A socket whose close the network does not perform (its serve stage has ended) keeps
@@ -568,18 +775,25 @@ static void stop_service(void)
         }
     }
     runs_sweep();
+    taskENTER_CRITICAL();
+    for(struct acceptor *a=ssh.acceptors;a;a=a->next)os_application_wake_task(a->task);
+    taskEXIT_CRITICAL();
+#ifdef SUNSTONE_MICROPYTHON
+    os_python_stop();
+#endif
     ssh_server_destroy(ssh.server);ssh.server=NULL;
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     release(NULL,ssh.keys,ssh.keys_bytes);ssh.keys=NULL;
     int clean=1;
 #ifdef SSH_FILES
-    ssh_files_forget_keys(&ssh.files);
-    if(ssh.fs){clean=fwr_unmount(ssh.volume)==FWR_OK;ssh.fs=NULL;}
+    clean=os_ssh_files_unmount();
 #endif
+    if(clean&&atomic_load_explicit(&ssh.restart_requested,memory_order_acquire))
+        post(&ssh.end_serve,SUNSTONE_NET_CALL_END_SERVE);
     ssh.stop_answer=clean;
     atomic_store_explicit(&ssh.stop,2,memory_order_release);
     os_application_wake_task(ssh.stop_waiter);
-    for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    for(;;){runs_sweep();(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);}
 }
 
 /* The service's waits before it serves: each wake also looks for ss_ssh_stop, so that a service that never served answers it. */
@@ -599,15 +813,22 @@ static void task(void *unused)
     ssh.keys=ssh.keys_bytes?zalloc(NULL,ssh.keys_bytes):NULL;
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
-    if(ssh.answer&&ssh.request.files)ssh.answer=files_mount();
 #ifdef SSH_FILES
-    if(ssh.answer==1&&ssh.request.card_identity){
-        int r=ssh_files_identity(&ssh.files,ssh.host_seed);
-        if(r<0){
-            (void)fwr_unmount(ssh.volume);
-            ssh.fs=NULL;
-            ssh.answer=files_failed(7,r);
-        }
+    if(ssh.answer&&ssh.request.files)
+        ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&env,
+                                      ssh.request.card_identity?ssh.host_seed:NULL);
+#endif
+    struct ssh_config config;
+    if(ssh.answer==1)ssh.answer=configure_commands(&config);
+#ifdef SUNSTONE_MICROPYTHON
+    if(ssh.answer==1&&ssh.request.python_heap_bytes)
+        ssh.answer=os_python_configure(ssh.request.python_heap_bytes,ssh.request.python_stack_bytes,
+                                     ssh.request.python_ring_bytes,config.fs,python_wake_ssh);
+#endif
+#ifdef SSH_FILES
+    if(ssh.answer!=1){
+        crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
+        (void)os_ssh_files_unmount();
     }
 #endif
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
@@ -619,19 +840,6 @@ static void task(void *unused)
     while(!done(&ssh.entropy))sleep_or_stop();
     ssh.entropy_busy=false;
     if(ssh.entropy.result!=1||!seed_first()){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
-    /* The engine's table: the application's commands first, so a name there replaces any other, then the service's. */
-    const size_t count=ssh.app_count+SSH_COMMAND_COUNT;
-    ssh.table=count?zalloc(NULL,count*sizeof *ssh.table):NULL;
-    if(count&&!ssh.table){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
-    for(size_t i=0;i<ssh.app_count;++i)
-        ssh.table[i]=(struct ssh_command){ssh.app[i].name,ssh.app[i].help,app_step,(void *)(uintptr_t)i,app_stop};
-    for(size_t i=0;i<SSH_COMMAND_COUNT;++i)ssh.table[ssh.app_count+i]=SSH_COMMANDS[i];
-    struct ssh_config config={.commands=ssh.table,.command_count=count,.packet_bytes=ssh.request.packet_bytes,
-        .channel_window=ssh.request.tcp_buffer_bytes,.out_bytes=ssh.request.tcp_buffer_bytes,
-        .host_seed=ssh.request.card_identity?ssh.host_seed:NULL};
-#ifdef SSH_FILES
-    if(ssh.fs)config.fs=&ssh.files.fs;
-#endif
     ssh.server=ssh_server_create(&env,&config);
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
@@ -655,7 +863,7 @@ static void task(void *unused)
             if(ssh.accept.result==1){ss_sock_rx_consume(&ssh.listener,1);accept_one();}
         }
         const uint8_t *p1,*p2;size_t n1,n2;
-        if(accept_ready()&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
+        if(listener_accept_ready()&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
             ssh.accept=(struct sunstone_net_call){.sock=ssh.listen.sock};
             post(&ssh.accept,SUNSTONE_NET_CALL_ACCEPT);ssh.accept_busy=true;
         }
@@ -670,6 +878,7 @@ static void task(void *unused)
             const uint8_t *out;
             const size_t waiting=ssh_conn_output(k->ssh,&out);
             if(ssh_conn_done(k->ssh)&&(!waiting||(ss_sock_status(&k->ring)&SS_ST_ERROR))){
+                restart_progress(k,waiting,true);
                 profile_closed(k);
                 ss_sock_shutdown(&k->ring);
                 k->close=(struct sunstone_net_call){.sock=k->sock};post(&k->close,SUNSTONE_NET_CALL_CLOSE);
@@ -680,9 +889,12 @@ static void task(void *unused)
             const unsigned what=(k->held?0u:SS_WAIT_RX)|(waiting?SS_WAIT_TX:0u);
             profile_waiting(k,waiting,what);
             if(what&&!ss_sock_wait_prepare(&k->ring,what))again=true;
+            /* The kernel publishes acknowledged stream bytes and wakes a registered
+             * socket waiter. Test after registration to cover an ACK during this pass. */
+            restart_progress(k,waiting,false);
             pk=&k->next;
         }
-        if(accept_ready()&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
+        if(listener_accept_ready()&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
         for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r)&&!ss_kernel_sleep(&r->kernel))again=true;
         if(!again){
             const uint64_t t=now_us();
@@ -700,7 +912,16 @@ static void task(void *unused)
     }
 }
 
-int os_ssh_task_privileged(void (*entry)(void *),void *context){return !context&&entry==task;}
+int os_ssh_task_privileged(void (*entry)(void *),void *context)
+{
+#ifdef SSH_FILES
+    if(!context&&entry==os_ssh_file_worker)return 1;
+#endif
+#ifdef SUNSTONE_MICROPYTHON
+    if(os_python_task_privileged(entry,context))return 1;
+#endif
+    return !context&&entry==task;
+}
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
@@ -715,16 +936,19 @@ static int answered(void){return atomic_load_explicit(&ssh.requested,memory_orde
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
-#ifdef SSH_FILES
-    const unsigned file_limit=SS_FS_MAX_FILES;
-#else
-    const unsigned file_limit=0;
-#endif
     if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
        (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
-       (config->command_count&&!config->commands)||config->files>file_limit||
+       (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
+#ifndef SSH_FILES
+       config->files||
+#endif
+#ifndef SUNSTONE_MICROPYTHON
+       config->python_heap_bytes||
+#endif
+       (!!config->python_heap_bytes!=!!config->python_stack_bytes)||
+       (!!config->python_heap_bytes!=!!config->python_ring_bytes)||
        (config->files&&(!config->file_buffer_bytes||config->file_buffer_bytes%512u||
                         config->file_buffer_bytes>SIZE_MAX/config->files))||
        !atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
@@ -733,7 +957,10 @@ int ss_ssh_serve(const struct ss_ssh *config)
     for(size_t i=0;i<config->command_count;++i){
         const struct ss_ssh_command *c=&config->commands[i];
         if(!c->name||!*c->name){atomic_store(&ssh.requested,0u);return 0;}
-        bytes+=strlen(c->name)+1u+(c->help?strlen(c->help):0u)+1u;
+        if(__builtin_add_overflow(bytes,strlen(c->name)+1u,&bytes)||
+           __builtin_add_overflow(bytes,(c->help?strlen(c->help):0u)+1u,&bytes)){
+            atomic_store(&ssh.requested,0u);return 0;
+        }
     }
     if(config->command_count){
         struct app_command *app=pvPortMalloc(bytes);
@@ -757,6 +984,11 @@ int ss_ssh_serve(const struct ss_ssh *config)
 /* --- the application's side of its commands' runs -------------------------------------------------------------------- */
 static int serving(void){return answered()&&ssh.answer==1;}
 static int stopped(void){return atomic_load_explicit(&ssh.stop,memory_order_acquire)==2;}
+int os_ssh_restart_allowed(void)
+{return ssh.request.allow_restart&&os_returning()&&serving()&&!atomic_load(&ssh.stop);}
+void os_ssh_restart_reply(void){ssh.restart_reply=true;}
+int ss_ssh_restart_requested(void)
+{return atomic_load_explicit(&ssh.restart_requested,memory_order_acquire)!=0;}
 int ss_ssh_stop(void)
 {
     unsigned idle=0;
@@ -768,88 +1000,159 @@ int ss_ssh_stop(void)
         if(os_application_wait_unless(now_us()+1000000u,stopped)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x75d);
     return ssh.stop_answer;
 }
-static int pending_ready(void *ctx){(void)ctx;return __atomic_load_n(&ssh.pending,__ATOMIC_ACQUIRE)!=NULL;}
+static int accept_ready(void *ctx)
+{
+    struct acceptor *a=ctx;
+    taskENTER_CRITICAL();
+    bool ready=a->bound||(!a->reserved&&ssh.pending)||atomic_load_explicit(&ssh.stop,memory_order_acquire);
+    taskEXIT_CRITICAL();
+    return ready;
+}
+
 struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t output_bytes,uint64_t until_us,
                                  unsigned *command,int *argc,const char *const **argv)
 {
     if(!serving()||!ssh.app_count||!memory||((uintptr_t)memory&63u)||!input_bytes||!output_bytes||!command||!argc||!argv)
         return NULL;
-    struct acceptor self={NULL,xTaskGetCurrentTaskHandle()};
+    struct acceptor self={.task=xTaskGetCurrentTaskHandle(),.until=until_us,
+                          .input_bytes=input_bytes,.output_bytes=output_bytes};
     taskENTER_CRITICAL();
     self.next=ssh.acceptors;ssh.acceptors=&self;
-    taskEXIT_CRITICAL();
     struct ss_ssh_run *r=NULL;
     for(;;){
-        taskENTER_CRITICAL();
-        if((r=ssh.pending)){
-            ssh.pending=r->next_pending;if(!ssh.pending)ssh.pending_tail=NULL;
-            struct ss_shared *sh=memory;
-            uint8_t *input=(uint8_t *)memory+128u,*output=input+input_bytes;
-            memset(sh,0,sizeof *sh);
-            ss_kernel_init(&r->kernel,sh,output,output_bytes,input,input_bytes);
-            ss_sock_attach(&r->app,sh,output,input,wake_service,NULL);
-            r->accepted=true;
+        if(atomic_load_explicit(&ssh.stop,memory_order_acquire))break;
+        if(self.bound){
+            r=self.reserved;
+            break;
         }
+        if(!self.reserved&&ssh.pending){
+            r=ssh.pending;
+            ssh.pending=r->next_pending;
+            if(!ssh.pending)ssh.pending_tail=NULL;
+            break;
+        }
+        if(now_us()>=until_us)break;
         taskEXIT_CRITICAL();
-        if(r||now_us()>=until_us)break;
-        if(os_application_wait_ready(until_us,pending_ready,NULL)==SUNSTONE_DEADLINE_ERROR)break;
+        int result=os_application_wait_ready(until_us,accept_ready,&self);
+        taskENTER_CRITICAL();
+        if(result==SUNSTONE_DEADLINE_ERROR&&!self.bound)break;
     }
-    taskENTER_CRITICAL();
+    if(self.reserved)self.reserved->offer=NULL;
     for(struct acceptor **p=&ssh.acceptors;*p;p=&(*p)->next)if(*p==&self){*p=self.next;break;}
+    if(r&&(!r->input||!r->output)){
+        struct ss_shared *sh=memory;
+        uint8_t *input=(uint8_t *)memory+128u,*output=input+input_bytes;
+        memset(sh,0,sizeof *sh);
+        ss_kernel_init(&r->kernel,sh,output,output_bytes,input,input_bytes);
+        ss_sock_attach(&r->app,sh,output,input,wake_service,NULL);
+    }
+    if(r)r->accepted=true;
     taskEXIT_CRITICAL();
     if(!r)return NULL;
     *command=r->command;*argc=r->argc;*argv=(const char *const *)r->argv;
     xTaskNotifyGive(owner);
     return r;
 }
+
 static bool gone(const struct ss_ssh_run *r)
-{return (atomic_load_explicit(&r->state,memory_order_acquire)&SS_SSH_GONE)!=0;}
-size_t ss_ssh_read(struct ss_ssh_run *r,void *data,size_t n){return !r||gone(r)?0:ss_sock_recv(&r->app,data,n);}
+{
+    return atomic_load_explicit(&r->done,memory_order_acquire)||
+           (atomic_load_explicit(&r->state,memory_order_acquire)&SS_SSH_GONE)||
+           (r->output&&ssh_pipe_broken(r->output));
+}
+
+size_t ss_ssh_read(struct ss_ssh_run *r,void *data,size_t n)
+{
+    if(!r||!n||gone(r))return 0;
+    return r->input?ssh_pipe_read(r->input,data,n):ss_sock_recv(&r->app,data,n);
+}
+
 size_t ss_ssh_write(struct ss_ssh_run *r,const void *data,size_t n)
-{return !r||gone(r)||atomic_load_explicit(&r->exited,memory_order_relaxed)?0:ss_sock_send(&r->app,data,n);}
+{
+    if(!r||!n||gone(r)||atomic_load_explicit(&r->exited,memory_order_relaxed))return 0;
+    return r->output?ssh_pipe_write(r->output,data,n):ss_sock_send(&r->app,data,n);
+}
+
 unsigned ss_ssh_state(const struct ss_ssh_run *r)
 {
     if(!r)return SS_SSH_GONE;
     unsigned st=atomic_load_explicit(&r->state,memory_order_acquire);
-    const uint32_t status=ss_sock_status(&r->app);
-    if(status&SS_ST_ERROR)st|=SS_SSH_GONE;
-    if((status&SS_ST_EOF)&&atomic_load_explicit(&r->app.sh->rx_prod,memory_order_acquire)==r->app.rx_cons)
+    const uint32_t status=r->app.sh?ss_sock_status(&r->app):0;
+    if((status&SS_ST_ERROR)||(!(st&SS_SSH_INTERRUPTED)&&r->output&&ssh_pipe_broken(r->output)))st|=SS_SSH_GONE;
+    if(r->input?ssh_pipe_eof(r->input):
+       ((status&SS_ST_EOF)&&atomic_load_explicit(&r->app.sh->rx_prod,memory_order_acquire)==r->app.rx_cons))
         st|=SS_SSH_INPUT_ENDED;
     return st;
 }
+
 struct run_wait { struct ss_ssh_run *run; unsigned what; };
 static int run_ready(void *ctx)
 {
     const struct run_wait *w=ctx;
-    if(atomic_load_explicit(&w->run->state,memory_order_acquire)&(SS_SSH_INTERRUPTED|SS_SSH_GONE))return 1;
-    return !ss_sock_wait_prepare(&w->run->app,(w->what&SS_SSH_INPUT?SS_WAIT_RX:0u)|(w->what&SS_SSH_ROOM?SS_WAIT_TX:0u));
+    struct ss_ssh_run *r=w->run;
+    if(ss_ssh_state(r)&(SS_SSH_INTERRUPTED|SS_SSH_GONE))return 1;
+    unsigned sock=0;
+    bool ready=false;
+    if(w->what&SS_SSH_INPUT){
+        if(r->input)ready=!ssh_pipe_arm(r->input,false);else sock|=SS_WAIT_RX;
+    }
+    if(w->what&SS_SSH_ROOM){
+        if(r->output)ready|=!ssh_pipe_arm(r->output,true);else sock|=SS_WAIT_TX;
+    }
+    if(sock)ready|=!ss_sock_wait_prepare(&r->app,sock);
+    return ready;
 }
+
+/* Synchronize waiter removal with outstanding wakes before the task can retire.
+ * Pipe slots stay installed across watch iterations and belong only to active waits. */
+static void set_waiter(struct ss_ssh_run *r,TaskHandle_t task,bool pipes)
+{
+    taskENTER_CRITICAL();
+    atomic_store_explicit(&r->waiter,task,memory_order_release);
+    if(pipes&&r->input){
+        struct pipe_waiter *w=ssh_pipe_wake_ctx(r->input,false);
+        w->task=task;
+    }
+    if(pipes&&r->output){
+        struct pipe_waiter *w=ssh_pipe_wake_ctx(r->output,true);
+        w->task=task;
+    }
+    taskEXIT_CRITICAL();
+}
+
 int ss_ssh_wait(struct ss_ssh_run *r,unsigned what,uint64_t until_us)
 {
     if(!r||!(what&(SS_SSH_INPUT|SS_SSH_ROOM)))return 0;
-    atomic_store_explicit(&r->waiter,xTaskGetCurrentTaskHandle(),memory_order_release);
+    set_waiter(r,xTaskGetCurrentTaskHandle(),true);
     struct run_wait w={r,what};
     int ready;
-    /* A wake can be stale (given for an earlier wait), so the test, not the wake, ends the wait. */
     while(!(ready=run_ready(&w))&&now_us()<until_us&&
           os_application_wait_ready(until_us,run_ready,&w)!=SUNSTONE_DEADLINE_ERROR){}
-    ss_sock_wait_done(&r->app);
+    if(r->input)ssh_pipe_disarm(r->input,false);
+    if(r->output)ssh_pipe_disarm(r->output,true);
+    if(r->app.sh)ss_sock_wait_done(&r->app);
+    set_waiter(r,NULL,true);
     return ready;
 }
 static int run_done(void *ctx){return atomic_load_explicit(&((struct ss_ssh_run *)ctx)->done,memory_order_acquire)!=0;}
 void ss_ssh_exit(struct ss_ssh_run *r,int status)
 {
     if(!r)return;
-    atomic_store_explicit(&r->waiter,xTaskGetCurrentTaskHandle(),memory_order_release);
+    set_waiter(r,xTaskGetCurrentTaskHandle(),false);
     r->status=status&255;
-    ss_sock_shutdown(&r->app);
+    if(r->app.sh)ss_sock_shutdown(&r->app);
     atomic_store_explicit(&r->exited,1,memory_order_release);
     xTaskNotifyGive(owner);
     /* The service ends the run within its next passes, or the channel's end does; only the session's end stops the wait,
      * and the run then stays the service's. */
     const uint64_t until=ss_grant()->finish_by_us;
-    while(!run_done(r))
-        if(now_us()>=until||os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR)return;
+    while(!run_done(r)){
+        if(now_us()>=until||os_application_wait_ready(until,run_done,r)==SUNSTONE_DEADLINE_ERROR){
+            set_waiter(r,NULL,false);
+            return;
+        }
+    }
+    set_waiter(r,NULL,false);
     /* The last access: the service frees the run once it sees this. */
     atomic_store_explicit(&r->released,1,memory_order_release);
     xTaskNotifyGive(owner);

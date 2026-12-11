@@ -120,6 +120,7 @@ enum a733_thermal_result a733_thermal_stop(struct a733_thermal *,uint64_t deadli
  * throttles and for 5 s is critical. Controller failure, an unexpected result,
  * a replayed sample or backward time is critical. CRITICAL is terminal until
  * power removal. The policy changes no clock, voltage, power or THS state. */
+#define A733_THERMAL_STALE_US UINT64_C(1000000) /* The thermal zones' polling delay. */
 enum a733_thermal_level { A733_THERMAL_NORMAL, A733_THERMAL_THROTTLE, A733_THERMAL_CRITICAL };
 enum a733_thermal_cooling { A733_THERMAL_COOL_NONE, A733_THERMAL_COOL_STEP, A733_THERMAL_COOL_FLOOR };
 struct a733_thermal_policy {

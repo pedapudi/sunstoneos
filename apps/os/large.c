@@ -2,6 +2,9 @@
  * It runs once, on one core, before the scheduler starts. The records come from the session
  * (SS_EXTENT_LARGE); the usable upper memory comes from the board: the ranges that the DRAM
  * decode check passed. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "app_large.h"
 #include "../board/application.h"
 #include "sunstone_crumb.h"
@@ -206,6 +209,10 @@ static int ledger_prepare(void)
     for (unsigned slot = 2; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)
         if ((l1[slot] & 3) == 3 ? slot >= 4 || umem_policy_adopt(&policy_map, slot, os_kernel_area_l2_mutable(slot)) :
             l1[slot] && umem_policy_split(&policy_map, slot)) return 0;
+#ifdef SUNSTONE_SYSINFO
+    ledger.observe_totals = os_obs_ledger;
+    os_obs_ledger(&ledger);
+#endif
     ledger_ready = 1;
     return 1;
 }
@@ -637,36 +644,13 @@ int os_device_range_publish(uint64_t base, uint64_t bytes)
 uint64_t os_space_kernel_ttbr;
 uint8_t os_space_active;
 volatile uint8_t os_space_app_init_active;
-volatile uint8_t os_space_explicit[configNUMBER_OF_CORES];
-const void *volatile os_space_explicit_space[configNUMBER_OF_CORES];
 __attribute__((noinline)) void os_space_refuse_create(void)
 {
     /* A task created by a direct FreeRTOS call inside the application's init hook has no space to take. The failure ends the
      * session; the task is never served (the failure return stops every task). */
     board_fail_at(SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_APPLICATION<<12|OS_SPACE_REFUSED,OS_SPACE_REFUSED,__builtin_return_address(0));
 }
-TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t stack_words,
-    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb,UBaseType_t affinity)
-{
-    const unsigned core=portGET_CORE_ID();
-    taskENTER_CRITICAL();
-    os_space_explicit_space[core]=space;os_space_explicit[core]=1;       /* traceTASK_CREATE tags the task inside the creation, before any core can run it */
-    TaskHandle_t h=xTaskCreateStaticAffinitySet(entry,name,stack_words,arg,priority,stack,tcb,affinity);
-    os_space_explicit[core]=0;os_space_explicit_space[core]=NULL;
-    taskEXIT_CRITICAL();
-    return h;
-}
-TaskHandle_t os_task_create_static(const void *space,TaskFunction_t entry,const char *name,uint32_t stack_words,
-    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb)
-{
-    const unsigned core=portGET_CORE_ID();
-    taskENTER_CRITICAL();
-    os_space_explicit_space[core]=space;os_space_explicit[core]=1;       /* traceTASK_CREATE tags the task inside the creation, before any core can run it */
-    TaskHandle_t h=xTaskCreateStatic(entry,name,stack_words,arg,priority,stack,tcb);
-    os_space_explicit[core]=0;os_space_explicit_space[core]=NULL;
-    taskEXIT_CRITICAL();
-    return h;
-}
+
 static uint64_t owner_ttbr;          /* the application's tag points here */
 
 /* A task waiting for a region: a node on its stack, linked into the list while the wait lasts, inside the kernel
@@ -721,6 +705,9 @@ void os_large_finish(unsigned index, unsigned state, uint32_t error)
     if (index >= slot_count) return;
     slots[index].error = error;
     __atomic_store_n(&slots[index].state, state, __ATOMIC_RELEASE);
+#ifdef SUNSTONE_SYSINFO
+    os_obs_large(index);
+#endif
     taskENTER_CRITICAL();           /* a waiter leaves the list in the same critical section */
     for (struct large_waiter *w = large_waiters; w; w = w->next)
         if (w->region == index) {

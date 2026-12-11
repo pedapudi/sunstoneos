@@ -5,6 +5,9 @@
  * fault or a lost owner ends the session through board_fail: supervised
  * images stop, resident images stop renewing the watchdog. Faults retain
  * the clock token, the register mutex and the masked interrupt. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "os.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -72,17 +75,46 @@ int os_thermal_throttled(void)
         state=atomic_load_explicit(&load_state,memory_order_acquire);
     return (state&3)!=A733_THERMAL_NORMAL||now>(state>>2);
 }
+/* Two slots let a higher-priority reader finish even if it preempts the owner
+ * mid-publication. The owner overwrites only the older slot. The generation
+ * check detects a reader that overlaps two publications. */
+_Static_assert(sizeof(struct ss_thermal_status)%sizeof(uint64_t)==0,"status word layout");
+static _Atomic uint64_t status_words[2][sizeof(struct ss_thermal_status)/sizeof(uint64_t)];
+static _Atomic uint64_t status_generation;
+
+static void publish_status(uint64_t load)
+{
+    const struct a733_thermal_policy *p=&thermal.policy;
+    struct ss_thermal_status sample={.level=load&3,.deadline_us=load>>2,.start_us=p->start_us,
+        .sequence=p->sequence,.seen=p->seen,.passive=p->passive,.stale=p->stale};
+    memcpy(sample.millicelsius,p->millicelsius,sizeof(sample.millicelsius));
+    uint64_t words[sizeof(sample)/sizeof(uint64_t)];
+    memcpy(words,&sample,sizeof(words));
+    uint64_t generation=atomic_load_explicit(&status_generation,memory_order_relaxed)+1;
+    atomic_thread_fence(memory_order_release);
+    for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)
+        atomic_store_explicit(&status_words[generation&1][i],words[i],memory_order_relaxed);
+    atomic_store_explicit(&status_generation,generation,memory_order_release);
+#ifdef SUNSTONE_SYSINFO
+    os_obs_thermal(p,(load&3)==A733_THERMAL_CRITICAL ? A733_THERMAL_CRITICAL : a733_thermal_policy_level(p));
+#endif
+}
+
 void ss_thermal_status(struct ss_thermal_status *out)
 {
-    uint64_t state=atomic_load_explicit(&load_state,memory_order_acquire);
-    uint64_t now=a733_smp_counter()/24;
-    unsigned seen=a733_thermal_policy_seen(&thermal.policy);
-    memset(out,0,sizeof(*out));
-    out->level=(uint32_t)(state&3);out->now_us=now;out->deadline_us=state>>2;
-    out->cause=(out->level!=A733_THERMAL_NORMAL?1u:0)|(now>out->deadline_us?2u:0)|(seen!=31?4u:0);
-    out->seen=seen;out->passive=thermal.policy.passive;out->stale=thermal.policy.stale;
-    out->sequence=thermal.policy.sequence;out->start_us=thermal.policy.start_us;
-    for(unsigned i=0;i<5;++i)out->millicelsius[i]=thermal.policy.millicelsius[i];
+    for(;;){
+        uint64_t generation=atomic_load_explicit(&status_generation,memory_order_acquire);
+        if(!generation){*out=(struct ss_thermal_status){.level=A733_THERMAL_THROTTLE};break;}
+        uint64_t words[sizeof(*out)/sizeof(uint64_t)];
+        for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)
+            words[i]=atomic_load_explicit(&status_words[generation&1][i],memory_order_relaxed);
+        atomic_thread_fence(memory_order_acquire);
+        if(atomic_load_explicit(&status_generation,memory_order_relaxed)==generation){
+            memcpy(out,words,sizeof(*out));break;
+        }
+    }
+    out->now_us=a733_smp_counter()/24;
+    out->cause=(out->level!=A733_THERMAL_NORMAL?1u:0)|(out->now_us>out->deadline_us?2u:0)|(out->seen!=31?4u:0);
 }
 static uint64_t fresh_until(void)
 {
@@ -91,7 +123,7 @@ static uint64_t fresh_until(void)
         until=UINT64_MAX;
         for(unsigned i=0;i<5;++i)if(thermal.policy.seen_us[i]<until)until=thermal.policy.seen_us[i];
     }
-    return until+1000000;
+    return until+A733_THERMAL_STALE_US;
 }
 /* The table holds the session's lifetime: ten rows per second plus an initial and a terminal row
  * (tools/session_lifetime.py thermal_rows), taken from the ledger at admission (os_thermal_memory). One
@@ -252,6 +284,7 @@ static void cancel_from(uint32_t site,const void *here)
 {
  os_npu_thermal(0,1,0,a733_smp_counter()/24);
  atomic_store_explicit(&load_state,A733_THERMAL_CRITICAL,memory_order_release);
+ publish_status(A733_THERMAL_CRITICAL);
  atomic_store_explicit(&thermal.failed,1,memory_order_release);
  uint32_t value=thermal.critical_word?thermal.critical_word:thermal.driver.fault_site;
  if(!os_quiesce_fault(&thermal_quiesce,site,value,here))board_fail_at(site,value,here);}
@@ -263,6 +296,7 @@ static void publish_load(enum a733_thermal_level level)
         level=A733_THERMAL_THROTTLE;
     uint64_t next=(fresh_until()<<2)|level;
     uint64_t previous=atomic_exchange_explicit(&load_state,next,memory_order_release);
+    publish_status(next);
     uint64_t now=a733_smp_counter()/24;
     if((previous&3)!=(next&3)||((now>(previous>>2))!=(now>(next>>2))))
         os_application_wake_main();

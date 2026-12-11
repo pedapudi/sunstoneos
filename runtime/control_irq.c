@@ -1,3 +1,6 @@
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+#include "ss_account.h"
+#endif
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Hard real-time control interrupts above the kernel API mask (SUNSTONE_CONTROL_IRQ, measurement).
  *
@@ -253,6 +256,10 @@ static void handle(struct core_state *s)
     program(s->control.deadline, 1);
     s->control.missed += missed;
     record(&s->control, now, served, missed);
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+    ss_account_rt_publish(this_core(), SS_ACCOUNT_CONTROL_ISR, now, s->control.count,
+                          s->control.latency_max, s->control.jitter_max, s->control.missed);
+#endif
     if (ended_wfi()) {
         const uint64_t late = now - served;
         ++s->control.wfi_count;
@@ -317,6 +324,9 @@ static void task_path(void *argument)
         const UBaseType_t mask = portSET_INTERRUPT_MASK();
         const uint64_t sequence = s->fired_sequence, deadline = s->fired_deadline;
         const uint64_t entry = s->fired_entry, fired_l1 = s->fired_l1, fired_l2 = s->fired_l2;
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+        const uint64_t skipped = s->task.missed;
+#endif
         portCLEAR_INTERRUPT_MASK(mask);
         if (notified != 1 || sequence != s->task_sequence + 1 || entry > now) {
             error(s, SS_CONTROL_ERROR_NOTIFICATION);
@@ -333,6 +343,10 @@ static void task_path(void *argument)
         const unsigned k = g > 240u ? 1u : 0u;
         ++s->refill_n[k]; s->refill_l1[k] += (uint32_t)(l1 - fired_l1); s->refill_l2[k] += (uint32_t)(l2 - fired_l2);
         record(&s->task, now, deadline, 0);
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+        ss_account_rt_publish(this_core(), SS_ACCOUNT_CONTROL_TASK, now, s->task.count,
+                              s->task.latency_max, s->task.jitter_max, skipped);
+#endif
         __atomic_store_n(&s->published[1], s->task.count, __ATOMIC_RELEASE);
     }
 }

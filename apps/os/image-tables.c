@@ -130,6 +130,26 @@ __attribute__((used,retain)) const struct os_application os_applications[] = {
 #endif
 };
 const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applications[0]);
+#ifdef SUNSTONE_SYSINFO_LOG
+#include "sunstone_log_owner.h"
+/* The sealed prefix holds both startup markers and the name of every linked start hook. */
+#define LOG_START_WORDS(name, prefix, start, with, owners) with(+ SS_LOG_RECORD_WORDS(sizeof(name)-1))
+uint64_t os_log_boot_words[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START)-1) + SS_LOG_RECORD_WORDS(sizeof(OS_LOG_READY)-1)
+                           OS_START_ROWS(LOG_START_WORDS)
+#ifdef SUNSTONE_APPLICATION_ENTRY
+                           + SS_LOG_RECORD_WORDS(sizeof(SUNSTONE_APPLICATION_NAME)-1)
+#endif
+                           ];
+const size_t os_log_boot_capacity = sizeof(os_log_boot_words) / sizeof(os_log_boot_words[0]);
+/* Default live retention holds the three radio state records together. The image builder can
+ * set SUNSTONE_LOG_BYTES_PER_CORE; an application may supply its own SS_LOG_STORAGE declaration. */
+#ifndef SUNSTONE_LOG_BYTES_PER_CORE
+#define SUNSTONE_LOG_BYTES_PER_CORE (sizeof(uint64_t) * (SS_LOG_RECORD_WORDS(sizeof(OS_LOG_SCANNED)-1) + \
+    SS_LOG_RECORD_WORDS(sizeof(OS_LOG_DOWN)-1) + SS_LOG_RECORD_WORDS(sizeof(OS_LOG_FAILED)-1)))
+#endif
+#pragma weak ss_log_image_storage
+SS_LOG_STORAGE(SUNSTONE_LOG_BYTES_PER_CORE);
+#endif
 __attribute__((used,retain)) const struct os_service os_services[OS_SERVICES] = {
     {"board-pmic",1000000},{"board-usb0",1000000},{"board-typec",1000000},
     {"board-power",1000000},{"board-usb2",1000000},
@@ -252,6 +272,10 @@ const struct a733_irq_route a733_irq_routes[] = {
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
 #endif
 };
+#ifdef SUNSTONE_SYSINFO_ACCOUNT
+#include "ss_account.h"
+struct ss_account_irq ss_account_spi[sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0])];
+#endif
 const unsigned a733_irq_route_count=sizeof(a733_irq_routes)/sizeof(a733_irq_routes[0]);
 #include "cpu-return-spi.h"
 /* The CPU return saves each routed interrupt's distributor state: one record for each route. */

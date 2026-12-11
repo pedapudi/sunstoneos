@@ -9,6 +9,9 @@
  * a grant of both clusters, the DSU), and afterwards lets the driver follow
  * the thermal level. A grant that names
  * no cluster leaves every clock and voltage unchanged. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "os.h"
 #include "sunstone_crumb.h"
 #include "cpu-return.h"
@@ -172,6 +175,18 @@ static int clock_write(void *v,uintptr_t a,uint32_t value)
     return 1;
 }
 static const struct a733_cpu_clock_ops clock_ops={clock_now,clock_read,clock_write};
+#ifdef SUNSTONE_SYSINFO
+void os_cpu_obs_publish(void)
+{
+    if (!os_cpu_boot_point_ok()) return;
+    for (unsigned d=0; d<A733_CPU_DOMAINS; ++d) {
+        const struct a733_cpu_clock_domain *boot=&report.domain[d];
+        uint64_t applied=owner.driver.applied_mhz[d];
+        /* The transition driver accepts an applied point only on the domain PLL. */
+        os_obs_clock(d,applied ? applied*1000000 : boot->hz,applied ? 3 : boot->source);
+    }
+}
+#endif
 static void publish(void)
 {
     const struct a733_cpu_clock *c=&owner.driver;
@@ -185,6 +200,9 @@ static void publish(void)
     atomic_store_explicit(&dsu_mhz,c->applied_mhz[A733_CPU_DSU]?c->applied_mhz[A733_CPU_DSU]:mhz(A733_CPU_DSU),memory_order_relaxed);
     atomic_store_explicit(&parked_max_us,c->parked_max_us,memory_order_relaxed);
     atomic_store_explicit(&record,pack(points,mv,owner.count),memory_order_release);
+#ifdef SUNSTONE_SYSINFO
+    os_cpu_obs_publish();
+#endif
 }
 /* The thermal task retries clock and performance-mode work in one millisecond. Once both
  * owners are idle it sleeps until a notification or its next sensor reading. */
