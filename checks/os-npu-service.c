@@ -83,6 +83,9 @@ int board_live(void *context) { assert(!context); return (int)live_value; }
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
+uint64_t os_cpu_return_cutoff(void){abort();}
+static uint64_t application_finish_us;
+uint64_t os_application_finish_by_us(void){return application_finish_us;}
 unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 int board_service_deadline_register(unsigned service)
@@ -390,6 +393,7 @@ static unsigned graphs_run;
 static int fault_result[16];
 static struct os_npu_fault_info fault_seen[16];
 static unsigned fault_jobs;
+static unsigned expected_fault_window_ms[16];
 static uint32_t canary_now(void);
 static void client_all(void)
 {
@@ -415,6 +419,7 @@ static void client_all(void)
             fclose(f);
         }
         if (fault_case) {
+            expected_fault_window_ms[fault_jobs] = (unsigned)((application_finish_us - host_time_us()) / 1000);
             const int r = os_npu_submit(1000000);
             fault_result[fault_jobs] = r;
             if (r == 2) fault_seen[fault_jobs] = os_npu_last_fault;
@@ -777,7 +782,10 @@ static void restart_client(void)
         }
         if (!cycle || (cycle & 1)) assert(os_npu_load(0) == 1);
         write_inputs();
-        assert(os_npu_submit(1000000) == 1);
+        const char *submit_us = getenv("SUBMIT_US");
+        const uint64_t before = host_time_us();
+        assert(os_npu_submit(submit_us ? strtoull(submit_us, NULL, 10) : 1000000) == 1);
+        assert(host_time_us() - before >= job_us);
         assert(os_npu_close() == 1);
         while (!os_npu_stopped()) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
         restart_done = cycle + 1;
@@ -816,9 +824,9 @@ static void verify(void *unused)
     if (fault_case) {
         /* One line for each job and one summary; the driver (os-npu-service.py) judges them against the scenario. */
         for (unsigned i = 0; i < fault_jobs; ++i)
-            printf("job %u result %d status %u address %#x canary %#x marks %#x window %u\n", i, fault_result[i],
-                   fault_seen[i].mmu_status, fault_seen[i].mmu_address, fault_seen[i].canary_crc, fault_seen[i].marks,
-                   fault_seen[i].window_ms);
+            printf("job %u result %d status %u address %#x canary %#x marks %#x window %u expected_window %u\n",
+                   i, fault_result[i], fault_seen[i].mmu_status, fault_seen[i].mmu_address,
+                   fault_seen[i].canary_crc, fault_seen[i].marks, fault_seen[i].window_ms, expected_fault_window_ms[i]);
         printf("summary finished %u failures %u site %#x value %#x caller %#x recoveries %u runtime_failed %u controller %u "
                "faulted_jobs %llu pattern %#x canary_now %#x marks_now %#x\n", finished, board_failures, first_site,
                first_value, first_caller, npu.device->runtime.service.runtime ? npu.device->runtime.service.runtime->recoveries : 0,
@@ -1088,6 +1096,7 @@ int main(int argc, char **argv)
     if (getenv("JOB_US")) job_us = (unsigned)strtoul(getenv("JOB_US"), NULL, 0);
     if (mode == 25) {
         fault_case = 1;
+        application_finish_us = 8000000;
         if (getenv("NPU_HOOK_SLOT")) sunstone_npu_hook_slot = atoi(getenv("NPU_HOOK_SLOT"));
         if (getenv("NPU_HOOK_ADDRESS")) sunstone_npu_hook_address = (uint32_t)strtoul(getenv("NPU_HOOK_ADDRESS"), NULL, 0);
         if (getenv("NPU_GIC_DEFER")) gic_defer_left = (unsigned)atoi(getenv("NPU_GIC_DEFER"));
@@ -1271,10 +1280,11 @@ int main(int argc, char **argv)
     }
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
-    npu.end = long_run ? UINT64_C(1000000000000) : 60000000;
+    npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
     npu.bootstrap = xTaskCreateStatic(bootstrap, "os-npu-boot", STACK, NULL, 4, npu.device->stacks[0], &npu.device->tasks[0]);
     npu.client = xTaskCreateStatic(mode == 33 ? queue_client : client, "os-npu-app", STACK, NULL, 3, npu.device->stacks[1], &npu.device->tasks[1]);
     npu.device->startup.initialized = 1;
+    npu.device->startup.providers.counter = &providers.shared.counter;
     assert(a733_npu_startup_bind_task(&npu.device->startup, npu.bootstrap));
     TaskHandle_t clients[] = {npu.client};
     if (mode == 33) assert(npu_runtime_bind_resident(&npu.device->runtime, &npu.device->startup, npu.client, 4, 1));
@@ -1283,7 +1293,6 @@ int main(int argc, char **argv)
     if (mode == 34) {
         /* The startup's providers that the restart's lifetime reads (npu_runtime_restart_poll), as the image binds them. */
         static struct a733_clock_leases clocks; static struct a733_platform_locks locks;
-        npu.device->startup.providers.counter = &providers.shared.counter;
         npu.device->startup.providers.clocks = &clocks; npu.device->startup.providers.locks = &locks;
         npu.device->startup.config.deadline_us = npu.end;
         assert(npu_runtime_restart_enable(&npu.device->runtime, os_npu_irq_restart));

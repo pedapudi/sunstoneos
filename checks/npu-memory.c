@@ -242,8 +242,13 @@ int main(void)
     complete_device(0); drain_device();
     assert(a733_npu_poll(&controller) == A733_NPU_READY);
     memset(input_cpu, 0x7d, DATA_BYTES);
-    assert(a733_npu_submit(&controller, &job, 10000));
-    assert(input_device[0] == 0x7d);
+    const uint64_t sampled = model.now;
+    const unsigned unpublished = model.cache_calls;
+    model.now += 200;
+    assert(a733_npu_submit_bounded(&controller, &job, 3000000, sampled, 200) == -1);
+    assert(controller.state == A733_NPU_READY && !controller.job.token && model.cache_calls == unpublished);
+    assert(a733_npu_submit_bounded(&controller, &job, 3000000, sampled, 2100) == 1);
+    assert(controller.timeout == 1900 && input_device[0] == 0x7d);
     complete_device(1);
     unsigned before = model.cache_calls;
     assert(a733_npu_poll(&controller) == A733_NPU_RUNNING);

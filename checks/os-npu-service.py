@@ -100,7 +100,8 @@ print(done.stdout.strip().splitlines()[-1])
 # Case 34: twenty cycles of start, SUBMIT, CLOSE and local stop through one lifetime; then the mutations. A restart the thermal
 # readings do not admit is refused and leaves the NPU stopped; an interrupt or a startup that does not restart fails the lifetime
 # with its record.
-for name, env in (('restart', {}), ('restart, thermal refusal', {'RESTART_COLD': '1', 'CYCLES': '4'}),
+for name, env in (('restart', {}), ('submit longer than two seconds', {'CYCLES': '1', 'SUBMIT_US': '3000000', 'JOB_US': '2500000'}),
+                  ('restart, thermal refusal', {'RESTART_COLD': '1', 'CYCLES': '4'}),
                   ('restart, interrupt refuses', {'RESTART_IRQ_REFUSE': '1', 'CYCLES': '3'}),
                   ('restart, startup retained', {'RESTART_STARTUP_RETAIN': '1', 'CYCLES': '3'})):
     done = subprocess.run([str(exe), '34'], capture_output=True, text=True, env={**environment(), **env}, timeout=600)
