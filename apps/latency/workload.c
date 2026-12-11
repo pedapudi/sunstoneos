@@ -94,10 +94,7 @@ static struct load_slot load[LATENCY_CORES];
 static _Alignas(64) volatile uint64_t memory[LATENCY_CORES][LATENCY_BYTES_PER_CORE / 8];
 #else
 static volatile uint64_t (*memory)[LATENCY_BYTES_PER_CORE / 8];
-/* The traffic memory is taken while the application runs (latency_main), after the load workers exist: they wait for it. */
 static atomic_uint memory_bound;
-void latency_workload_bind(void *buffer)
-{ memory = buffer; atomic_store_explicit(&memory_bound, 1, memory_order_release); }
 #endif
 static StaticTask_t wake_state[LATENCY_CORES], load_state[LATENCY_CORES];
 SS_LINKED_TASKS(latency_wake, wake_state);
@@ -107,6 +104,17 @@ static TaskHandle_t wake_task[LATENCY_CORES], load_task[LATENCY_CORES];
 static atomic_uint phase, ready_mask, stop_load;
 static TickType_t began;
 static struct latency_result *report;
+
+#ifndef SUNSTONE_LATENCY_MODEL
+void latency_workload_bind(void *buffer)
+{
+    /* The controller reaches this rendezvous after the granted clocks settle.
+     * Each worker consumes one notification before touching the buffer. */
+    memory = buffer;
+    atomic_store_explicit(&memory_bound, 1, memory_order_release);
+    for (unsigned c = 0; c < LATENCY_CORES; ++c) xTaskNotifyGive(load_task[c]);
+}
+#endif
 
 #ifdef SUNSTONE_LATENCY_BAND_SWITCH
 /* The band probes (workload.h). Probe i and background task i run on CPU
@@ -516,7 +524,8 @@ static void load_worker(void *argument)
 {
     unsigned c = (unsigned)(uintptr_t)argument;
 #ifndef SUNSTONE_LATENCY_MODEL
-    while (!atomic_load_explicit(&memory_bound, memory_order_acquire)) vTaskDelay(1);
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    configASSERT(atomic_load_explicit(&memory_bound, memory_order_acquire));
     for (unsigned i = 0; i < LATENCY_BYTES_PER_CORE / 8; ++i) memory[c][i] = 0;
 #endif
     atomic_store_explicit(&load[c].ready, 1, memory_order_release);

@@ -119,12 +119,14 @@ static int at_top(void)
 }
 void latency_main(const struct ss_grant *grant)
 {
-    (void)grant;
     /* The thermal service publishes reduced load until its first fresh sensor
-     * set. Wait for that publication before measuring at the top CPU points. */
+     * set. Both it and the clock owner notify the application on readiness. */
+    const uint64_t ready_by = grant->finish_by_us ? grant->finish_by_us :
+        ss_counter_ticks() / 24u + SUNSTONE_LATENCY_RUN_US;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0) ss_fail(0xb01);
-        ss_progress(); vTaskDelay(1);
+        if (ss_counter_ticks() / 24u >= ready_by || ss_live() < 0) ss_fail(0xb01);
+        ss_progress();
+        ss_wait_until(ready_by);
     }
     if (!at_top()) ss_fail(0xb03);
 #ifdef SUNSTONE_LATENCY_FORCE_FAILURE
