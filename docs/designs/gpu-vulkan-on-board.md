@@ -86,6 +86,33 @@ frame's fence before comparing all BGRA pixels to llvmpipe. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
+## Vulkan compute throughput
+
+An application can pass consecutive compute command buffers to one
+`vkQueueSubmit`. Mesa groups compute tasks in that run when the winsys
+supports an aggregate submit. The driver preserves the first external wait,
+orders each task and its timeline update, and signals the submission after
+the last update. The ring has room for eight filter tasks in one publication.
+Render, transfer and explicit event operations bound the aggregation.
+[Command translation and firmware ordering](gpu-vulkan-streams.md)
+
+The RGBA filter uses one 32-tap loop over a storage buffer. Mesa proves the
+trip count and keeps the unroll inside NIR's expansion budget. PCO steers
+an FMAD result toward the color of the preceding accumulator when the
+allocation graph permits it. The grouper pairs instructions whose physical
+registers, source encodings and predicates allow both phases. The compiler
+also combines input loads after unrolling. The generated shader uses
+208 groups per invocation, with 64 dual FMAD groups and 16 data-wait groups.
+It has a whole-shader issue ceiling of 9.925 GMAC/s at 1008 MHz.
+[The fixture and exact output comparison](../../apps/vulkan-compute-transfer/README.md)
+
+The 16 KiB system-level cache serves ordinary Vulkan BOs unless Mesa
+requests uncached device access. Their CPU mappings remain uncached and
+the firmware-owned context and parameter backing retain the requested
+device cache policy. The filter rewrites its CPU input and output allocations
+between fenced rounds to check visibility at the same addresses.
+[Cache policy and independent coherence measurements](gpu-slc-coherence.md)
+
 ## The compiler runs on the board
 
 The driver compiles its own internal shaders while it runs: clears, attachment loads and stores, transfers and partial-render stores are built with NIR and compiled through PCO in `imagination/vulkan/pvr_usc.c`, `pvr_arch_cmd_buffer.c`, `pvr_arch_spm.c`, `pvr_arch_mrt.c` and `pvr_transfer_frag_store.c`. These shaders do not pass through the pipeline cache. The compiler is therefore linked into the application in either option; the options differ only in where application pipelines compile.
