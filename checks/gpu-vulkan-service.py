@@ -99,7 +99,7 @@ def main():
     objects = []
     for unit in SOURCES:
         obj = args.output/(Path(unit).stem + '.o')
-        subprocess.run([harness.CLANG, '--target=aarch64-none-elf', *options, '-USUNSTONE_CRUMBS', '-DSUNSTONE_GPU_VULKAN=1', '-Werror',
+        subprocess.run([harness.CLANG, '--target=aarch64-none-elf', *options, '-USUNSTONE_CRUMBS', '-DSUNSTONE_GPU_VULKAN=1', '-DSUNSTONE_SYSINFO=1', '-Werror',
                         '-c', str(ROOT/unit), '-o', obj], check=True)
         objects.append(obj)
     image = args.output/'vulkan-service.elf'

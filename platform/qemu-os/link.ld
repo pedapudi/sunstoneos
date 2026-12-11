@@ -44,10 +44,10 @@ SECTIONS {
         __exception_stacks = .;
         . += 8 * 32768;
     } > RAM
-    /* The C library's linked heap (runtime/newlib.c): small, so that a test can take a byte from it. */
+    /* The integrated image declares its startup heap. Later extensions come from the ledger. */
     .heap (NOLOAD) : ALIGN(64) {
         __heap_start = .;
-        . += 4096;
+        . += __runtime_heap_size;
         __heap_end = .;
     } > RAM
     .tables (NOLOAD) : ALIGN(4096) { *(.tables) } > TABLES

@@ -1,14 +1,14 @@
 /* Test application of checks/qemu-os-boot.py for a heap that grows from the application memory ledger
- * (docs/designs/application-memory-layout.md, step 1). The image links a 4096-byte heap (platform/qemu-os/link.ld), so a
- * larger request makes the C library's sbrk take 2 MiB blocks from the ledger (runtime_heap_grow, apps/os/memory.c).
+ * (docs/designs/application-memory-layout.md, step 1). After the application fills the linked heap,
+ * a larger request makes the C library's sbrk take 2 MiB blocks from the ledger (runtime_heap_grow, apps/os/memory.c).
  * The check fills memory the ledger may hand out with a pattern before the boot, so memory that is not zeroed shows.
  *
  * Its input region holds a mode (u64):
- *   mode 0: take 1 MiB from sbrk, which the linked heap cannot give: the ledger's memory, check that it is zero, write
+ *   mode 0: fill the linked heap, then take 1 MiB from sbrk: the ledger's memory, check that it is zero, write
  *           it, shrink and grow within it, grow it by one more block, run out of memory, and finish with the result
  *           {tag, base, peak, errno at the refusal, linked heap start}.
  *   mode 1: a task that runs in no application space creates a task, which must run in none either; the child
- *           reads the heap: it must fault.
+ *           reads an object published from the application heap, then faults reading the private heap itself.
  *   mode 4: the main task creates a task that creates a task that writes the heap; no call puts either in the
  *           application's space, and the main task reads what the grandchild wrote.
  *   mode 2: write the byte after the 2 MiB block: it must fault.
@@ -16,6 +16,9 @@
  *           main task waits on a flag the worker sets.
  *   mode 5: release a hole below the heap, block growth at its end, and grow into a free extent above it. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
+#include "sunstone_obs.h"
+#include <string.h>
 
 void heap_test_main(const struct ss_grant *grant);
 void heap_test_init(void);
@@ -30,25 +33,36 @@ void heap_test_init(void);
 
 extern void *_sbrk(ptrdiff_t change);
 extern size_t runtime_heap_peak(void);
-/* The C library is not linked into the virtual board; sbrk reaches its reentrancy structure through this pointer. */
-static struct _reent test_reent;
-struct _reent *_impure_ptr = &test_reent;
-
 #define TAG_OK UINT64_C(0x48454150204f4b)       /* "HEAP OK" */
 #define TAG_BAD UINT64_C(0x48454150204241)      /* "HEAP BA" */
 #define MIB (1u << 20)
 
 static StaticTask_t intruder_state, worker_state, helper_state, grandchild_state;
+SS_LINKED_TASKS(intruder, intruder_state);
+SS_LINKED_TASKS(worker, worker_state);
+SS_LINKED_TASKS(helper, helper_state);
+SS_LINKED_TASKS(grandchild, grandchild_state);
 static StackType_t intruder_stack[512], worker_stack[512], helper_stack[512], grandchild_stack[512];
 extern char __heap_start[], __heap_end[];
 static volatile uint8_t *heap_base;
 static TaskHandle_t main_handle;
+static struct ss_obs_writer counter;
 static volatile uintptr_t writer_tag;
 static volatile uint64_t writer_done;      /* the address-space tag of the task that wrote the heap */
 
 static void intruder(void *unused)
 {
     (void)unused;
+    struct ss_obs_reader reader = {0};
+    struct {
+        struct ss_obs_row row;
+        struct ss_obs_cell cell;
+    } record;
+    struct ss_obs_buf buf = { &record, sizeof(record), 0 };
+    if (ss_obs_open(counter.id, &reader) || ss_obs_read(&reader, &buf) ||
+        record.row.count != 1 || !record.cell.present || record.cell.value != 42)
+        ss_fail(0xe0e);
+    ss_obs_close(&reader);
     (void)*heap_base;                             /* no application space: a permission fault at EL0 */
     ss_fail(0xe02);
 }
@@ -122,13 +136,34 @@ static void grow_past_blocker(void)
 void heap_test_main(const struct ss_grant *grant)
 {
     const uint64_t mode = ((const uint64_t *)grant->regions[HEAP_TEST_REGION_INPUT].base)[0];
+    uint8_t *const linked = _sbrk(0);
+    /* Consume the remaining linked heap so the first MiB must come from the
+     * ledger, regardless of how much memory the boot's constructors took. */
+    if ((char *)linked < __heap_start || (char *)linked > __heap_end ||
+        _sbrk(__heap_end - (char *)linked) != linked) ss_fail(0xe0c);
     if (mode == 5) grow_past_blocker();
-    uint8_t *const linked = _sbrk(0);                        /* the linked heap's start: nothing has grown it */
-    if (mode == 0 && (char *)linked != __heap_start) ss_fail(0xe0c);
-    uint8_t *const base = _sbrk(MIB);                        /* more than the linked heap holds: a block of the ledger */
+    uint8_t *const base = _sbrk(MIB);
     if (base == (uint8_t *)-1 || (char *)base < __heap_end) ss_fail(0xe01);
     heap_base = base;
     if (mode == 1) {
+        /* All caller-owned data, including the field name and instance, live in
+         * the private extension. The child can only read the registry's copy. */
+        struct {
+            struct ss_obs_field field;
+            struct ss_obs_value value;
+            char name[sizeof("count")], instance[sizeof("isolation")];
+        } *object = (void *)(base + 4096);
+        strcpy(object->name, "count");
+        strcpy(object->instance, "isolation");
+        object->field = (struct ss_obs_field){.name=object->name, .type=SS_OBS_U64};
+        object->value = (struct ss_obs_value){.present=true, .as.u64=42};
+        struct ss_obs_schema schema = {&object->field, 1};
+        uint64_t frequency;
+        __asm__("mrs %0, cntfrq_el0" : "=r"(frequency));
+        struct ss_obs_sample sample = {ss_counter_ticks(), frequency, &object->value, 1};
+        if (ss_app_obs_register(object->instance, &schema, &counter) ||
+            ss_obs_publish(&counter, &sample))
+            ss_fail(0xe0d);
         TaskHandle_t h = xTaskCreateStatic(helper, "helper", 512, NULL, 3, helper_stack, &helper_state);
         vTaskSetApplicationTaskTag(h, 0);                      /* a task of no application */
         xTaskNotifyGive(h);
@@ -178,7 +213,7 @@ void heap_test_main(const struct ss_grant *grant)
     for (size_t i = 0; i < 2 * MIB / 8; i += 4096) fold |= c[i];
     if (fold) finish(TAG_BAD, 7, fold, 0, 0);
     /* More memory than the machine has: refused with ENOMEM. */
-    test_reent._errno = 0;
+    _REENT->_errno = 0;
     if (_sbrk((ptrdiff_t)(INT64_C(1) << 40)) != (void *)-1) finish(TAG_BAD, 9, 0, 0, 0);
-    finish(TAG_OK, (uintptr_t)base, runtime_heap_peak(), (uint64_t)test_reent._errno, (uintptr_t)linked);
+    finish(TAG_OK, (uintptr_t)base, runtime_heap_peak(), (uint64_t)_REENT->_errno, (uintptr_t)linked);
 }

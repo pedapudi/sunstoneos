@@ -34,6 +34,16 @@ static uint8_t model_policy[CHUNKS];
 static uint8_t chunk_storage[CHUNKS];
 static struct { uint64_t phys; void *ptr; } meta_map[1 << 16];
 static unsigned locks, max_lock_depth;
+static struct umem ledger;
+static uint64_t observed_free, observed_meta;
+
+static void observe(const struct umem *u)
+{
+    CHECK(locks == 1, "totals published outside the lock", locks, 0);
+    CHECK(observed_free != u->free_bytes || observed_meta != u->meta_bytes, "unchanged totals published", 0, 0);
+    observed_free = u->free_bytes;
+    observed_meta = u->meta_bytes;
+}
 static int convert_fail, zero_fail;
 static unsigned converts;
 struct op_log { enum umem_op op; uint64_t base, bytes; };
@@ -42,7 +52,14 @@ static unsigned log_count;
 static uint64_t zeroed_bytes, cleaned_bytes;
 
 static void h_lock(void *c) { (void)c; ++locks; if (locks > max_lock_depth) max_lock_depth = locks; CHECK(locks == 1, "lock nesting", locks, 0); }
-static void h_unlock(void *c) { (void)c; CHECK(locks == 1, "unlock without lock", locks, 0); --locks; }
+static void h_unlock(void *c)
+{
+    (void)c;
+    CHECK(locks == 1, "unlock without lock", locks, 0);
+    CHECK(observed_free == ledger.free_bytes, "committed free bytes missing", observed_free, ledger.free_bytes);
+    CHECK(observed_meta == ledger.meta_bytes, "committed metadata bytes missing", observed_meta, ledger.meta_bytes);
+    --locks;
+}
 static void *h_virt(void *c, uint64_t phys)
 {
     (void)c;
@@ -80,8 +97,13 @@ static int h_maintain(void *c, enum umem_op op, uint64_t base, uint64_t bytes)
 }
 static const struct umem_hooks hooks = {0, h_lock, h_unlock, h_virt, h_convert, h_maintain};
 
-static struct umem ledger;
 static void *cells0;
+static void observe_initial_totals(void)
+{
+    observed_free = ledger.free_bytes;
+    observed_meta = ledger.meta_bytes;
+    ledger.observe_totals = observe;
+}
 static void model_reset(size_t cells)
 {
     memset(page_owner, 0, sizeof page_owner);
@@ -92,6 +114,7 @@ static void model_reset(size_t cells)
     cells0 = calloc(cells, umem_cell_bytes());
     struct umem_range ranges[2] = {{LOW, HOLE_LO - LOW}, {HOLE_HI, DRAM_END - HOLE_HI}};
     CHECK(umem_init(&ledger, &hooks, cells0, cells, chunk_storage, LOW, CHUNKS, ranges, 2) == 0, "init", 0, 0);
+    observe_initial_totals();
     CHECK(umem_check(&ledger) == 0, "init check", umem_check(&ledger), 0);
 }
 
@@ -547,6 +570,7 @@ static void case_convert_back(void)
     memset(meta_map, 0, sizeof meta_map);
     memset(model_policy, 0, sizeof model_policy);
     CHECK(umem_init(&ledger, &hooks, cells0, UMEM_MIN_CELLS, chunks, LOW, 16, tiny, 1) == 0, "tiny init", 0, 0);
+    observe_initial_totals();
     struct umem_buf nc, wb;
     struct umem_request rn = req(2 * UMEM_CHUNK, 1);
     rn.policy = UMEM_NC;

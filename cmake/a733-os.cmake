@@ -165,8 +165,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   # Core 0's load per task and per interrupt for the radio's record (include/core_load.h): core 0 carries the radio
   # owner with its network task and every housekeeping service, and the record says what each takes.
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
-  target_link_options(sunstone-a733-os-radio-scan PRIVATE
-    -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
 elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "wifi-udp-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
@@ -224,8 +222,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
     LIBRARIES sunstone-a733-os-ssh)
   add_sunstone_image(sunstone-a733-os-ssh-shell LIFETIME ${os_lifetime} APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
-  target_link_options(sunstone-a733-os-ssh-shell PRIVATE
-    -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   # The 1 GiB region needs the upper memory mapped, which the table builder does only after the address-test
   # decode check (cmake/a733-smp-cached.cmake).

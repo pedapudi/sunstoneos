@@ -48,6 +48,10 @@ static unsigned size_class(uint64_t pages)
 }
 static void lock(struct umem *u) { if (u->hooks.lock) u->hooks.lock(u->hooks.ctx); }
 static void unlock(struct umem *u) { if (u->hooks.unlock) u->hooks.unlock(u->hooks.ctx); }
+static void totals_changed(const struct umem *u)
+{
+    if (u->observe_totals) u->observe_totals(u);
+}
 static uint32_t next_prio(struct umem *u)
 {
     uint32_t x = u->rng ? u->rng : 0x9e3779b9u;
@@ -388,6 +392,7 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
                (b.max && rq->base + bytes > b.max) ||
                (b.window && (rq->base & ~(b.window - 1)) != ((rq->base + bytes - 1) & ~(b.window - 1))))) return UMEM_INVALID;
     lock(u);
+    uint64_t previous_meta = u->meta_bytes;
     int r = ensure(u, 8);
     C *a = 0;
     u->exact_first = (rq->flags & UMEM_REUSE) != 0;
@@ -406,6 +411,8 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
         if (!zero && !clean) a->e.flags |= E_READY;
         *out = (struct umem_buf){a->e.base, a->e.bytes, a->e.generation, a};
     }
+    /* A failed request can still have acquired a metadata page. */
+    if (!r || previous_meta != u->meta_bytes) totals_changed(u);
     unlock(u);
     return r;
 }
@@ -505,6 +512,7 @@ int umem_free(struct umem *u, const struct umem_buf *b)
         uint16_t owner = c->e.owner;
         __atomic_store_n(&c->e.generation, 0, __ATOMIC_RELEASE);
         release_extent(u, c, dirty, owner);
+        totals_changed(u);
     }
     unlock(u);
     return r;
@@ -548,8 +556,10 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     if (!(b->cell->e.flags & E_READY)) return UMEM_BUSY;
     if ((b->cell->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE) return UMEM_INVALID;
     lock(u);
+    uint64_t previous_meta = u->meta_bytes;
     int r = ensure(u, 4);
     C *m = r ? 0 : cell_get(u);
+    if (previous_meta != u->meta_bytes) totals_changed(u);
     unlock(u);
     if (r) return r;
     uint64_t a = 0;
@@ -595,6 +605,7 @@ int umem_trim(struct umem *u, const struct umem_buf *b, uint64_t new_bytes)
     if (!u || !live(b) || !new_bytes || (new_bytes & (UMEM_PAGE - 1))) return UMEM_INVALID;
     lock(u);
     C *c = b->cell;
+    uint64_t previous_meta = u->meta_bytes, previous_free = u->free_bytes;
     int r = UMEM_OK;
     if (!live(b)) r = UMEM_NOT_OWNED;
     else if (new_bytes > c->e.bytes) r = UMEM_INVALID;
@@ -613,6 +624,7 @@ int umem_trim(struct umem *u, const struct umem_buf *b, uint64_t new_bytes)
         tree_insert(u, tail);
         release_extent(u, tail, dirty, owner);
     }
+    if (previous_free != u->free_bytes || previous_meta != u->meta_bytes) totals_changed(u);
     unlock(u);
     return r;
 }

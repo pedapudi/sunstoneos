@@ -1,4 +1,5 @@
 /* Fixed RAM-copy catalogue, adopted DMA0 and explicit normal retirement. */
+#include "sunstone_accel_obs.h"
 #include "os.h"
 #include "application.h"
 #include "../board/application.h"
@@ -120,6 +121,7 @@ int os_dma_start(void)
     if(!s||!os_application_main_task()||!a733_counter_clock_now(&providers.shared.counter,&now)||
        now>UINT64_MAX-100000)return 0;
     if(!os_quiesce_register(&dma_quiesce))return 0;
+    os_accel_event(OS_ACCEL_DMA, OS_ACCEL_ADMIT, 0);
     dma.handoff=s->dma.handoff;
     dma.handoff.allowed.deadline_us=now+100000;
     dma.config=(struct a733_dma_pool_config){
@@ -219,12 +221,11 @@ int ss_dma_retire(void)
     if(r==1)atomic_store_explicit(&dma.ready,1,memory_order_release);
     return r;
 }
-int ss_dma_owner_stats(struct ss_dma_owner_stats *out)
+int os_dma_stats_snapshot(struct ss_dma_owner_stats *out)
 {
-    if(!out||!os_application_main_task()||xTaskGetCurrentTaskHandle()!=os_application_main_task()||
-       os_quiesce_requested(&dma_quiesce)||!dma.pool.admitted||!dma.pool.service.initialized)return 0;
     unsigned state=atomic_load_explicit(&dma.pool.state,memory_order_acquire);
-    if(state!=A733_DMA_POOL_READY&&state!=A733_DMA_POOL_FAILED)return 0;
+    if((state!=A733_DMA_POOL_READY&&state!=A733_DMA_POOL_FAILED)||
+       !dma.pool.admitted||!dma.pool.service.initialized)return 0;
     const struct dma_service_wait_record *r=&dma_service_wake_record;
     *out=(struct ss_dma_owner_stats){
         .waits=atomic_load_explicit(&r->waits,memory_order_acquire),
@@ -237,4 +238,10 @@ int ss_dma_owner_stats(struct ss_dma_owner_stats *out)
         .waiting=atomic_load_explicit(&dma.pool.service.idle_waiting,memory_order_acquire),
         .retired=os_dma_return_ready()!=0};
     return 1;
+}
+int ss_dma_owner_stats(struct ss_dma_owner_stats *out)
+{
+    if(!out||!os_application_main_task()||xTaskGetCurrentTaskHandle()!=os_application_main_task()||
+       os_quiesce_requested(&dma_quiesce))return 0;
+    return os_dma_stats_snapshot(out);
 }

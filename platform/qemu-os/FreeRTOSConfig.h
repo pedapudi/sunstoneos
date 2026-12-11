@@ -16,6 +16,12 @@
  * the QEMU OS images inside its own run, so checks/irq-general-regs.py does
  * not walk them (docs/driver-validation.md, rule 7). */
 #define configSS_IRQ_SAVES_FP 1
+#ifdef SUNSTONE_SMP_NEWLIB
+#define configSET_TLS_BLOCK(block) ((void)0)
+#define configINCLUDE_FREERTOS_TASK_C_ADDITIONS_H 1
+#undef configUSE_RECURSIVE_MUTEXES
+#define configUSE_RECURSIVE_MUTEXES 1
+#endif
 #include "../../include/a733_smp_placement.h"
 /* The task-switch hook of the per-application address spaces (include/os_space.h). The tag of a task is a
  * pointer to the TTBR0 value of its space. */

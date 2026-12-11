@@ -191,7 +191,9 @@ A failure survives a watchdog reset only as two words in RTC memory: a value wor
 | 41, 42 | the re-opening of a card found at 1.8 V: its read, its close | |
 
 The detail for stage 6 is the line of the failed check in `drivers/storage/a733_mmc_platform.c` at the build's
-revision. The platform checks bindings, descriptor memory, pin configuration and PMIC identity before its first
+revision. In the full SDK report, bits 63:32 of the detail also carry the classified refusal.
+Its low byte identifies the check. The next byte gives the affected pin, the mask of active PF pins for a mux refusal,
+or the provider status for a PMIC identity refusal. The platform checks bindings, descriptor memory, pin configuration and PMIC identity before its first
 controller operation. The PMIC identity query reads the immutable lifetime and the atomic provider fault flag
 while the PMIC owner can continue processing transactions.
 

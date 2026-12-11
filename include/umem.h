@@ -110,6 +110,9 @@ struct umem {
     uint64_t steps;                               /* comparisons and list visits, for the host checks */
     unsigned growing;
     unsigned exact_first;                         /* scan the request's own size class first (UMEM_REUSE) */
+    /* Set once at admission. Capture committed byte totals under the existing
+     * writer lock. The observer must not allocate, block or reenter the ledger. */
+    void (*observe_totals)(const struct umem *);
 };
 
 /* cells: initial entry storage for `cell_count` entries (at least UMEM_MIN_CELLS); chunk_policy: one byte per chunk

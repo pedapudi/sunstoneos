@@ -189,7 +189,7 @@ class Board:
         return proc.returncode, self.clean(stdout), self.clean(stderr), time.monotonic() - start
 
 
-def serve(entry, key, wait_s, result, profile, files):
+def serve(entry, key, wait_s, result, profile, files, sysinfo=False, mpremote=None):
     def check(name, ok, detail=''):
         result['checks'].append({'name': name, 'passed': bool(ok), 'detail': detail})
 
@@ -198,6 +198,10 @@ def serve(entry, key, wait_s, result, profile, files):
     known_hosts = Path(key).parent / 'known_hosts'
     known_hosts.write_text(host_key_line(host_key))
     board = Board(address, port, key, known_hosts)
+    if sysinfo:
+        from ssh_sysinfo import exercises
+        exercises(board, entry_epoch(entry), mpremote, result, check)
+        return
     try:
         tests(board, check, result, relay=not files)
         if files:
@@ -378,14 +382,18 @@ def main():
     p.add_argument('--wait', type=float, default=900, help='seconds to wait for the announce')
     p.add_argument('--profile', action='store_true', help='profile 1 and 8 MiB transfers (a SUNSTONE_SSH_PROFILE image)')
     p.add_argument('--files', action='store_true', help="the card's file checks in place of the relay's (stage 5)")
+    p.add_argument('--sysinfo', action='store_true', help='run the registry, streams and embedded Python checks')
+    p.add_argument('--mpremote', default='mpremote', help='upstream mpremote executable for the raw REPL check')
     a = p.parse_args()
+    if a.sysinfo and (a.profile or a.files):
+        p.error('--sysinfo is a separate workload from --profile and --files')
     entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     result = {'checks': []}
     try:
-        serve(a.entry, a.key, a.wait, result, a.profile, a.files)
+        serve(a.entry, a.key, a.wait, result, a.profile, a.files, a.sysinfo, a.mpremote)
     except (OSError, TimeoutError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error)
-    expected = BASE_CHECKS + (FILE_CHECKS if a.files else RELAY_CHECKS) + a.profile
+    expected = 10 if a.sysinfo else BASE_CHECKS + (FILE_CHECKS if a.files else RELAY_CHECKS) + a.profile
     result['passed'] = 'error' not in result and len(result['checks']) == expected and \
         all(c['passed'] for c in result['checks'])
     tmp = a.out + '.part'

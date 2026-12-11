@@ -4,6 +4,7 @@
 #include "a733_usb2_platform.h"
 #include "a733_xhci.h"
 #include "sunstone_usb_transport.h"
+#include "sunstone_obs.h"
 #include <stdatomic.h>
 struct sunstone_hid_event;
 struct sunstone_uvc_frame;
@@ -51,6 +52,7 @@ struct a733_usb2_generic {
     unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
 struct a733_usb2_descriptor {
+    struct ss_obs_writer observation;
     struct a733_usb2_ss ss;
     struct a733_usb2_generic generic;
     unsigned kind,device_probe,configuration_probe,string_bytes,string_id,string_language;

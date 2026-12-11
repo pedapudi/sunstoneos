@@ -92,7 +92,9 @@ bool model_usb_address_space(unsigned slots) {
   return enum_get_new_address(false)==2 && enum_get_new_address(true)==2;
 }
 '''
-    host.write_text(host.read_text() + address_check)
+    source = host.read_text()
+    if not source.endswith(address_check):
+        host.write_text(source + address_check)
     run('hub', ['patch', '--silent', '--output', out / 'hub.c', tiny / 'host/hub.c',
                 ROOT / 'drivers/usb/host/hub.patch'])
     run('cdc', [sys.executable, ROOT / 'drivers/usb/host/serial-source.py',
@@ -139,7 +141,7 @@ bool model_usb_address_space(unsigned slots) {
                 ROOT / 'include', ROOT / 'checks', tiny]
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-DSUNSTONE_USB_HOST_GENERIC=1',
-             '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
+             '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
     flags += ['-I' + str(path) for path in includes]
     if args.alias:
         flags += ['-DSUNSTONE_USB_APP_ALIAS=1']
