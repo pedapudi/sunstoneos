@@ -151,7 +151,7 @@ static int initialize(struct a733_camera_capture *s,const struct a733_camera_cap
        !mode->pixel_hz || !a733_camera_format_valid(&format) ||
        __builtin_mul_overflow((size_t)c->slots,sizeof(*c->slot_metadata),&metadata_bytes) ||
        (!c->slots != !c->slot_metadata) ||
-       (c->slots && (c->slots<2 || !c->dma.sync_slot || (c->slot_bytes&4095) ||
+       (c->slots && (c->slots<A733_CAMERA_MIN_STREAM_SLOTS || !c->dma.sync_slot || (c->slot_bytes&4095) ||
         (uintptr_t)c->slot_metadata%_Alignof(struct a733_camera_dma_slot) ||
         a733_ranges_overlap_or_wrap(s,sizeof(*s),c->slot_metadata,metadata_bytes) ||
         a733_ranges_overlap_or_wrap(c,sizeof(*c),c->slot_metadata,metadata_bytes) ||

@@ -7,8 +7,9 @@ another. Each plane has one row of width bytes per image line: at 640 × 480,
 480 rows of 640 bytes, for 614,400 image bytes in total. The sensor and
 receiver carry UYVY or YUYV packets; the DMA memory layout is NV16.
 `a733_camera_dma_init` selects 640 × 480, and `a733_camera_dma_init_format`
-accepts any width that is a multiple of 16 up to 2,592 and any even height up
-to 1,944.
+accepts widths from 16 through 4,224 in multiples of 16 and even heights from
+2 through 4,224. These are DMA geometry limits. The sensor's admitted modes
+are listed in the [native size design](designs/camera-native-modes.md).
 
 The implementation is source-checked and host-tested. It has not captured a
 physical image. The [native camera route](camera-route.md) now configures a
@@ -127,7 +128,7 @@ interruption before capture requires coordinator recovery.
 
 `a733_camera_dma_stream` starts continuous capture from `ARMED` with the
 parser in video capture mode. It needs the optional `start_stream` and
-`sync_slot` operations and at least two slots. Each slot is a multiple of
+`sync_slot` operations and at least three slots. Each slot is a multiple of
 4096 bytes, covers one plane and fits within both spans. The caller supplies
 one CPU-only metadata record per slot. Slot k's planes start k × slot size
 into the Y and UV spans. Configuration has already programmed
@@ -157,17 +158,14 @@ first read. If the difference exceeds the status interval, the count may be
 short by an unknown number of starts. A short count would let an earlier
 frame's late flag pay for a later frame, which would then be delivered while
 the device still writes it. The count therefore becomes
-`A733_CAMERA_DMA_OWED_UNKNOWN`, which no flag reduces. Every later frame is
-dropped, its slot returns to the free pool unread, and only stopping the
-stream ends this state. Slots delivered before the gap stay valid, because
-merged starts shorten the count only for frames that start with or after
-them.
+`A733_CAMERA_DMA_OWED_UNKNOWN`. The stream faults and retains its resources.
+The same fault occurs when the count would overflow. Slots delivered before
+the gap had already passed the completion and address checks.
 
 While status reads stay within the interval, a late frame-done flag, or two
 flags merged into one observation, drops frames and never delivers a slot the
 device may still write. Two merged flags leave one flag owed for the rest of
-the stream. The count also saturates at `A733_CAMERA_DMA_OWED_UNKNOWN` instead
-of wrapping to zero. When no slot is free the active slot repeats and its
+the stream. When no slot is free the active slot repeats and its
 frame is lost. When the status read after the address writes shows another
 frame start, the write may have missed it: the controller acknowledges only
 that flag, delivers nothing, and does not deliver the active slot at the next

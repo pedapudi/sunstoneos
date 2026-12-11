@@ -23,6 +23,7 @@ void camera_check_run(unsigned mode)
  app.admitted=app.session;
  for(unsigned i=0;i<CAMERA_FRAME_BYTES;++i)pixels[i]=(uint8_t)(i*17);
 #ifdef SUNSTONE_CAMERA_STREAM
+ app.stream_plane[0]=pixels;app.stream_plane[1]=pixels+A733_CAMERA_NATIVE_PLANE_BYTES;
  app.retained_status=5;
  atomic_store(&app.result,mode==1?1:4);
 #else

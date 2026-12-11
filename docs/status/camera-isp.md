@@ -16,7 +16,8 @@ remain unqualified. See [the ISP0 evidence](../evidence/camera-isp.jsonl).
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
 | OV5640 sensor control, CAM1 and CAM2 selected by the MCLK mask | host-tested | 8,126 modeled register accesses on either connector | [design](../designs/camera-cam2-native.md), `camera-cam2-native-software` |
-| Ten image sizes, 160 by 120 through 2592 by 1944, with a guarded 32 MiB pool for large modes | host-tested | largest stream source allocation 20,230,144 B | [design](../designs/camera-native-modes.md), `camera-native-modes-software` |
+| Ten image sizes, 160 by 120 through 2592 by 1944, with a guarded 32 MiB pool for large modes | host-tested | largest three-slot stream allocation 30,334,976 bytes | [layout](../designs/camera-native-modes.md) |
+| Three-slot frame delivery with DMA0 wake and retained snapshot | host-tested | 999 complete frames from 1,000 modeled starts with prompt release | [capture](../camera-capture.md#continuous-capture-delivers-complete-ring-slots) |
 | ISP1/VIPP0 pass-through, DMA and IOMMU paths | host-tested | none | [camera-native.md](../camera-native.md) |
 | ISP0 idle clock/reset control | qualified on the board | 8.905 ms from probe setup through retirement at the configured 324 MHz point | [ISP0 evidence](../evidence/camera-isp.jsonl) |
 | Physical frames, receiver timing, deskew, drain | open | none | open work 1 to 3 |
@@ -27,8 +28,11 @@ remain unqualified. See [the ISP0 evidence](../evidence/camera-isp.jsonl).
 2. Qualify the module wiring, electrical operation, sensor writes, deskew, address latching, DMA visibility, frame capture and drain.
 3. Complete ongoing native frame delivery.
 4. Establish whether the interpolation and color-conversion algorithm is equivalent to ISP600.
-5. Qualify repeated operation; both IOMMU masters, allocations and provider leases stay owned until fresh status and fault checks pass.
-6. Make `-DSUNSTONE_CAMERA_STREAM=ON` configure on its own, or state what it needs: alone it stops with `Continuous camera capture requires the retained supervised profile` (cmake/a733-camera-application.cmake).
+5. Qualify repeated operation. Both IOMMU masters, allocations and provider leases stay owned until fresh status and fault checks pass.
+
+The native stream diagnostic requires both `SUNSTONE_CAMERA_STREAM=ON` and
+`SUNSTONE_CAMERA_SUPERVISED=ON`. The A733 boards have no CSI module attached.
+The USB host's UVC camera path uses a separate controller and buffers.
 
 ## Evidence
 
