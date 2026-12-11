@@ -32,6 +32,43 @@ struct ssh_command {
     void (*stop)(struct ssh_cmd *cmd);
 };
 
+/* A pipeline edge has one producer and one consumer. A worker retains its borrowed edge
+ * before leaving the SSH task, and releases it after its last access. Each span remains
+ * valid until its own side advances the index. NULL means the outer SSH channel. */
+struct ssh_pipe;
+struct ssh_pipe *ssh_cmd_pipe(const struct ssh_cmd *, bool output);
+void ssh_cmd_require_pipe(struct ssh_cmd *, bool output, size_t bytes);
+/* The application worker uses both command streams from its own address space. */
+void ssh_cmd_application_io(struct ssh_cmd *, size_t input_bytes, size_t output_bytes);
+struct ssh_pipe *ssh_pipe_open(struct ssh_server *, size_t bytes);
+void ssh_pipe_end(struct ssh_pipe *, bool output);
+uint64_t ssh_pipe_index(const struct ssh_pipe *, bool output);
+size_t ssh_pipe_capacity(const struct ssh_pipe *);
+size_t ssh_pipe_available(const struct ssh_pipe *, bool output);
+size_t ssh_pipe_read(struct ssh_pipe *, void *data, size_t bytes);
+size_t ssh_pipe_write(struct ssh_pipe *, const void *data, size_t bytes);
+void ssh_pipe_retain(struct ssh_pipe *);
+void ssh_pipe_release(struct ssh_pipe *);
+size_t ssh_pipe_peek(struct ssh_pipe *, const uint8_t **);
+void ssh_pipe_consume(struct ssh_pipe *, size_t);
+size_t ssh_pipe_reserve(struct ssh_pipe *, uint8_t **);
+void ssh_pipe_commit(struct ssh_pipe *, size_t);
+bool ssh_pipe_eof(const struct ssh_pipe *);
+bool ssh_pipe_broken(const struct ssh_pipe *);
+/* Bind a worker's wake once before it starts. The context lives until release_ctx is
+ * called after both endpoints drain. Arm then recheck immediately before sleeping. */
+int ssh_pipe_bind_wake(struct ssh_pipe *, bool output, void (*wake)(void *), void *ctx,
+                       void (*release_ctx)(void *));
+void *ssh_pipe_wake_ctx(const struct ssh_pipe *, bool output);
+bool ssh_pipe_arm(struct ssh_pipe *, bool output);
+void ssh_pipe_disarm(struct ssh_pipe *, bool output);
+const struct ssh_command *ssh_cmd_definition(const struct ssh_cmd *);
+uint64_t ssh_cmd_refresh_us(const struct ssh_cmd *);
+const char *ssh_cmd_cwd(const struct ssh_cmd *);
+char *ssh_cmd_path(struct ssh_cmd *, const char *path);
+void ssh_cmd_free_path(struct ssh_cmd *, char *);
+int ssh_cmd_set_cwd(struct ssh_cmd *, const char *normalized);
+
 /* What a running command sees. Output goes to the channel within the client's window; input is the channel's data. */
 size_t ssh_cmd_write(struct ssh_cmd *cmd, const void *data, size_t n);     /* Standard output; returns bytes taken. */
 size_t ssh_cmd_write_err(struct ssh_cmd *cmd, const void *data, size_t n); /* Standard error (extended data 1). */
@@ -40,6 +77,10 @@ size_t ssh_cmd_read(struct ssh_cmd *cmd, void *data, size_t n);            /* St
 size_t ssh_cmd_readable(const struct ssh_cmd *cmd);
 bool ssh_cmd_input_ended(const struct ssh_cmd *cmd); /* The client sent EOF and every input byte was read. */
 bool ssh_cmd_interrupted(const struct ssh_cmd *cmd); /* Ctrl-C on a terminal, or the client's INT signal. */
+/* A running standalone command can handle terminal Ctrl-C or the SSH INT signal itself.
+ * Call this from step to opt in and consume a pending interrupt once. Lists, pipes, redirection,
+ * watch and disconnect still cancel the run. Raw channels carry literal bytes unchanged. */
+bool ssh_cmd_take_interrupt(struct ssh_cmd *cmd);
 int ssh_cmd_argc(const struct ssh_cmd *cmd);
 const char *ssh_cmd_arg(const struct ssh_cmd *cmd, int i);
 void *ssh_cmd_ctx(const struct ssh_cmd *cmd);
@@ -100,6 +141,7 @@ struct ssh_fs {
 #define SSH_MIN_PACKET_BYTES 35000u
 
 /* A server's declarations. Zero takes the default given in each comment. */
+struct ssh_file_ops;
 struct ssh_config {
     const uint8_t *host_seed;   /* The Ed25519 host key's 32-byte seed, or NULL to make one from entropy. */
     const struct ssh_command *commands;  /* Added to the built-in commands; a name here replaces a built-in one. */
@@ -111,6 +153,22 @@ struct ssh_config {
     uint32_t out_bytes;         /* Queued wire bytes per connection, at least two packets of the size we transmit. */
     uint64_t login_grace_us;    /* 120 s, OpenSSH's LoginGraceTime: an unauthenticated connection is closed then. */
     unsigned max_auth_tries;    /* 6, OpenSSH's MaxAuthTries. */
+    size_t history_bytes;       /* Bytes retained per shell channel, zero disables history. */
+    size_t pipe_bytes;          /* Internal edge capacity, zero uses the declared channel window. */
+    uint64_t refresh_us;        /* Refresh period of interactive monitors. */
+    const struct ssh_file_ops *files; /* Asynchronous shell file service. */
+    bool (*complete_object)(void *ctx, const char *command, const char *prefix,
+                            void (*emit)(void *, const char *), void *emit_ctx);
+    /* Reserve simultaneous workers before opening redirections. Return zero on success,
+     * releasing partial reservations on failure. The engine calls stop on admitted stages
+     * that do not finish. ctx is the engine environment context. */
+    int (*admit_pipeline)(void *ctx, struct ssh_cmd *const *stages, size_t count);
+    int (*bind_pipeline)(void *ctx, struct ssh_cmd *const *stages, size_t count);
+    void (*wake_shell)(void *ctx);
+    /* Only edges touched by an application worker need its read/write mapping.
+     * Shell and interpreter edges use the engine environment's allocation pair. */
+    void *(*app_pipe_alloc)(void *ctx, size_t bytes);
+    void (*app_pipe_release)(void *ctx, void *memory, size_t bytes);
 };
 
 struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh_config *config);

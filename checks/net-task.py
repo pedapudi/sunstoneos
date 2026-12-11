@@ -23,7 +23,8 @@ CHECK_INPUTS = ['network/net.c', 'network/net.h', 'network/net_internal.h', 'net
                 'network/sntp.c', 'network/sntp.h', 'runtime/wallclock.c', 'include/wallclock.h', 'include/sunstone_time.h',
                 'network/sockring.c', 'network/sockring.h', 'network/reorder.c', 'network/reorder.h', 'network/tcp',
                 'checks/net-task.c', 'checks/net-task-sim.c', 'patches/lwip-ip4.c.patch', 'patches/lwip-ip4_frag.c.patch',
-                'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'sources.lock.json']
+                'patches/lwip-dns.c.patch', 'patches/lwip-dhcp.c.patch', 'sources.lock.json', 'apps/os/ssh-control.c',
+                'apps/os/ssh-control.h', 'checks/ssh-control.c', 'include/sunstone_net.h']
 SOURCES = ['network/net.c', 'network/net_lwip.c', 'network/sntp.c', 'runtime/wallclock.c', 'network/sockring.c', 'network/reorder.c', 'network/tcp/tcp.c',
            'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c', 'network/tcp/tcp_loss.c', 'network/tcp/tcp_cc.c',
            'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
@@ -79,6 +80,13 @@ def main():
         run([str(harness.CLANG), *flags, *extra, str(ROOT / source), *sources, *lwip_flags, '-lpthread', '-o',
              str(binary)], args.output / f'build-{name}.log')
         return str(binary)
+
+    control = args.output / 'ssh-control'
+    run([str(harness.CLANG), '-std=c11', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE,
+         '-I', str(ROOT / 'checks/deadline-host'), '-I', str(ROOT / 'include'), '-I', str(ROOT / 'network/ssh'),
+         str(ROOT / 'apps/os/ssh-control.c'), str(ROOT / 'checks/ssh-control.c'), '-o', str(control)],
+        args.output / 'build-ssh-control.log')
+    run([str(control)], args.output / 'ssh-control.log')
 
     for name, extra in (('net-task-asan', ['-O1', *harness.SANITIZE]), ('net-task-tsan', ['-O1', '-fsanitize=thread'])):
         out = run([build(name, 'checks/net-task.c', extra)], args.output / f'{name}.log')

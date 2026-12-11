@@ -1,4 +1,24 @@
 {
+  "micropython": {
+    "revision": "0fd6c573ea815774668bbb16b8e197c8822368b2",
+    "version": "v1.29.0",
+    "url": "https://codeload.github.com/micropython/micropython/tar.gz/refs/tags/v1.29.0",
+    "archive": "micropython-v1.29.0.tar.gz",
+    "directory": "micropython-1.29.0",
+    "sha256": "8072f6ad42c0e3bbfca88ed09bf8f1106ce207a39129af920f70081b8f2fe286",
+    "license": "MIT",
+    "use": "Bytecode compiler, interpreter, collector and REPL in the board's core 0 Python service",
+    "files": {
+      "LICENSE": "80d3459978572b5bbb1dd274a98b01a625aeff467588ad69cefdf7eb607c1306",
+      "ports/embed/port/mpconfigport_common.h": "22f545e5764c3ab3bedcd7c3d372faed274f9ab65453ead41815ee4c769b4ed9",
+      "ports/embed/port/mphalport.h": "0e9a468bcc489401e198551c35aba4f0fec0a2220e779642d795e06b116f506d",
+      "py/mpconfig.h": "fd17ec20cf25977127a18d1536e3dec2244d3cdc1bf2d39738355425b03a797e",
+      "py/mkrules.cmake": "dda8771670273440907f2c4340626253c306bf2eeec0702920bb6fa290f98e3f",
+      "py/py.cmake": "ae1b91f2a48452da3b3332c247522075d5365528b0eb32bb05c82bad58ac5b4a",
+      "shared/runtime/gchelper_generic.c": "6665722a3e12ce9bff912376ae764dc01aa7ad9d05af455e7713f59e760e7b55",
+      "shared/runtime/pyexec.c": "14ebc255f1e5ba3ca74f26d55c3892cd62aa0044ef94d9f99af9a02cb1f8518e"
+    }
+  },
   "freertos": {
     "revision": "97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2",
     "url": "https://codeload.github.com/FreeRTOS/FreeRTOS-Kernel/tar.gz/97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2",

@@ -2,7 +2,7 @@
 #ifndef SUNSTONE_BT_MEASURE_H
 #define SUNSTONE_BT_MEASURE_H
 
-#include "core_load.h"
+#include "ss_account.h"
 #include "sunstone_ble.h"
 #include <stddef.h>
 
@@ -14,7 +14,7 @@ struct bt_measure_start {
 uint64_t bt_measure_ticks(void);
 static inline struct bt_measure_start bt_measure_begin(void)
 {
-    const unsigned generation = core_load_generation();
+    const unsigned generation = ss_account_core0_generation();
     return (struct bt_measure_start){generation, bt_measure_ticks()};
 }
 

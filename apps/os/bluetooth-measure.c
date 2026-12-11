@@ -73,7 +73,7 @@ void bt_measure_fifo(struct bt_measure_start start, size_t rx, size_t tx)
     if (!rx && !tx)
         return;
     const uint64_t end = bt_measure_ticks();
-    const unsigned generation = core_load_generation();
+    const unsigned generation = ss_account_core0_generation();
     begin_update();
     add(&measurements.rx, rx);
     add(&measurements.tx, tx);
@@ -84,7 +84,7 @@ void bt_measure_fifo(struct bt_measure_start start, size_t rx, size_t tx)
 void bt_measure_record(struct bt_measure_start start, unsigned type, size_t bytes, int owner)
 {
     const uint64_t end = bt_measure_ticks();
-    const unsigned generation = core_load_generation();
+    const unsigned generation = ss_account_core0_generation();
     if (type != 4u && type != 2u)
         return;
     const unsigned event = type == 4u;

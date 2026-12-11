@@ -26,7 +26,7 @@
              #endif
          #else
              #error "Invalid configUSE_TASK_FPU_SUPPORT setting - must be 1 or 2."
-@@ -393,6 +397,40 @@
+@@ -393,6 +397,46 @@
  
  #else /* #if ( configENABLE_MPU == 1 ) */
  
@@ -39,24 +39,30 @@
 +     * of its stack, below which the stack then starts, and return the thread
 +     * pointer for TPIDR_EL0. The AArch64 TLS ABI (variant 1) puts a 16-byte
 +     * thread control block at the thread pointer and the image's block at 16
-+     * rounded up to the segment's alignment. A static image resolves every
++     * adjusted to the segment's alignment and first-byte offset. A static image resolves every
 +     * thread_local access, local-exec or relaxed initial-exec, to that offset.
 +     * An image without thread_local data spends no stack and gets 0. */
 +    static StackType_t prvThreadLocalBlock( StackType_t ** ppxTopOfStack )
 +    {
-+        const size_t xSize = ( size_t ) ( __tbss_end - __tdata_start );
-+        const size_t xInitialised = ( size_t ) ( __tdata_end - __tdata_start );
-+
-+        if( xSize == 0U )
++        const uintptr_t xTemplate = ( uintptr_t ) __tdata_start;
++        const uintptr_t xEnd = ( uintptr_t ) __tbss_end;
++        if( xEnd == xTemplate )
 +        {
 +            return 0U;
 +        }
 +
-+        /* The block offset, 16 rounded up to the alignment, equals the larger
-+         * of the two, and aligning the thread pointer to it aligns the block. */
-+        const uintptr_t xAlign = ( ( uintptr_t ) __tls_align > 16U ) ? ( uintptr_t ) __tls_align : 16U;
-+        const uintptr_t xBase = ( ( uintptr_t ) *ppxTopOfStack - xAlign - xSize ) & ~( xAlign - 1U );
-+        uint8_t * const pucBlock = ( uint8_t * ) ( xBase + xAlign );
++        const uintptr_t xTlsAlign = ( uintptr_t ) __tls_align;
++        const size_t xInitialised = ( size_t ) ( __tdata_end - __tdata_start );
++        /* An empty .tdata is outside PT_TLS; its first byte is then the
++         * aligned start of .tbss. In both cases the linker resolves a TLS
++         * reference at the first offset >= 16 congruent to PT_TLS.p_vaddr
++         * modulo PT_TLS.p_align. */
++        const uintptr_t xFirst = xInitialised ? xTemplate : ( xTemplate + xTlsAlign - 1U ) & ~( xTlsAlign - 1U );
++        const size_t xSize = xEnd - xFirst;
++        const uintptr_t xOffset = 16U + ( ( xFirst - 16U ) & ( xTlsAlign - 1U ) );
++        const uintptr_t xAlign = xTlsAlign > 16U ? xTlsAlign : 16U;
++        const uintptr_t xBase = ( ( uintptr_t ) *ppxTopOfStack - xOffset - xSize ) & ~( xAlign - 1U );
++        uint8_t * const pucBlock = ( uint8_t * ) ( xBase + xOffset );
 +
 +        memcpy( pucBlock, __tdata_start, xInitialised );
 +        memset( pucBlock + xInitialised, 0, xSize - xInitialised );
@@ -67,7 +73,7 @@
      /*
      * See header file for description.
      */
-@@ -400,6 +438,8 @@
+@@ -400,6 +444,8 @@
                                           TaskFunction_t pxCode,
                                           void * pvParameters )
      {
@@ -76,7 +82,7 @@
          /* Setup the initial stack of the task.  The stack is set exactly as
          * expected by the portRESTORE_CONTEXT() macro. */
  
-@@ -465,7 +505,7 @@
+@@ -465,7 +511,7 @@
          pxTopOfStack--;
          *pxTopOfStack = 0x2828282828282828ULL;        /* R28 */
          pxTopOfStack--;
@@ -85,7 +91,7 @@
          pxTopOfStack--;
          *pxTopOfStack = ( StackType_t ) 0x00;         /* R30 - procedure call link register. */
  
-@@ -505,7 +545,7 @@
+@@ -505,7 +551,7 @@
              #if ( configNUMBER_OF_CORES == 1 )
              ullPortTaskHasFPUContext = pdTRUE;
              #else
@@ -94,7 +100,7 @@
              #endif
          }
          #else /* if ( configUSE_TASK_FPU_SUPPORT == portTASK_NO_FPU_CONTEXT_BY_DEFAULT ) */
-@@ -854,8 +894,8 @@
+@@ -854,8 +900,8 @@
              extern TaskHandle_t pxCurrentTCB;
              xMPU_SETTINGS * pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCB );
          #else
@@ -105,7 +111,7 @@
          #endif
  
          if( ( pxMpuSettings->ullTaskFlags & portTASK_IS_PRIVILEGED_FLAG ) == portTASK_IS_PRIVILEGED_FLAG )
-@@ -946,7 +986,7 @@
+@@ -946,7 +992,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              extern TaskHandle_t pxCurrentTCB;
          #else
@@ -114,7 +120,7 @@
          #endif
          extern UBaseType_t uxSystemCallImplementations[ NUM_SYSTEM_CALLS ];
          xMPU_SETTINGS * pxMpuSettings;
-@@ -968,7 +1008,7 @@
+@@ -968,7 +1014,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCB );
          #else
@@ -123,7 +129,7 @@
          #endif
  
          /* Checks:
-@@ -1028,7 +1068,7 @@
+@@ -1028,7 +1074,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              extern TaskHandle_t pxCurrentTCB;
          #else
@@ -132,7 +138,7 @@
          #endif
          xMPU_SETTINGS * pxMpuSettings;
          uint64_t ullSystemCallLocation; /* Address where SVC was raised. */
-@@ -1048,7 +1088,7 @@
+@@ -1048,7 +1094,7 @@
          #if ( configNUMBER_OF_CORES == 1 )
              pxMpuSettings = xTaskGetMPUSettings( pxCurrentTCB );
          #else
@@ -141,7 +147,7 @@
          #endif
  
          /* Check:
-@@ -1228,8 +1268,8 @@
+@@ -1228,8 +1274,8 @@
          /* Start the timer that generates the tick ISR. */
          configSETUP_TICK_INTERRUPT();
          ucPrimaryCoreInitDoneFlag = 1;
@@ -152,7 +158,7 @@
                           "ISB SY                    \n"
                           ::: "memory" );
          /* Hold the primary core here until all the secondary cores are ready, this would be achieved only when
-@@ -1334,11 +1374,17 @@
+@@ -1334,11 +1380,17 @@
  
  void FreeRTOS_Tick_Handler( void )
  {
@@ -172,7 +178,7 @@
  
      /* Interrupts should not be enabled before this point. */
      #if ( configASSERT_DEFINED == 1 )
-@@ -1356,11 +1402,15 @@
+@@ -1356,11 +1408,15 @@
       * necessary to turn off interrupts in the CPU itself while the ICCPMR is being
       * updated.
       */
@@ -193,7 +199,7 @@
  
      /* Increment the RTOS tick. */
      if( xTaskIncrementTick() != pdFALSE )
-@@ -1371,12 +1421,12 @@
+@@ -1371,12 +1427,12 @@
              ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;
          #endif
      }
@@ -212,7 +218,7 @@
  
      /* Ok to enable interrupts after the interrupt source has been cleared. */
      configCLEAR_TICK_INTERRUPT();
-@@ -1393,7 +1443,7 @@
+@@ -1393,7 +1449,7 @@
          #if  ( configNUMBER_OF_CORES == 1 )
              ullPortTaskHasFPUContext = pdTRUE;
          #else
@@ -221,7 +227,7 @@
          #endif
  
          /* Consider initialising the FPSR here - but probably not necessary in
-@@ -1406,6 +1456,26 @@
+@@ -1406,6 +1462,26 @@
  
  void vPortClearInterruptMask( UBaseType_t uxNewMaskValue )
  {
@@ -248,7 +254,7 @@
      if( uxNewMaskValue == portUNMASK_VALUE )
      {
          /* Unmask all interrupt priorities. */
-@@ -1413,14 +1483,22 @@
+@@ -1413,14 +1489,22 @@
      }
      else
      {
@@ -273,7 +279,7 @@
  
  void vPortClearInterruptMaskFromISR( UBaseType_t uxNewMaskValue )
  {
-@@ -1444,6 +1522,26 @@
+@@ -1444,6 +1528,26 @@
  {
      UBaseType_t ullPMRValue;
  
@@ -300,7 +306,7 @@
      /* Use SVC so this can be called safely from EL0 tasks. */
      __asm volatile (
          "svc %1        \n"
-@@ -1474,7 +1572,7 @@
+@@ -1474,7 +1578,7 @@
                           "MSR DAIFCLR, #2        \n"
                           "DSB SY                 \n"
                           "ISB SY                 \n"
@@ -309,7 +315,7 @@
      }
  
      return ullPMRValue;
-@@ -1538,31 +1636,72 @@
+@@ -1538,31 +1642,72 @@
  
  #if ( configNUMBER_OF_CORES > 1 )
  
@@ -400,7 +406,7 @@
      static inline void prvSpinUnlock( uint32_t * ulLock )
      {
          /* Conservative unlock: preserve original barriers for broad HW/FVP. */
-@@ -1570,8 +1709,8 @@
+@@ -1570,8 +1715,8 @@
              "dmb sy         \n"
              "mov w1, #0     \n"
              "str w1, [%x0]  \n"
@@ -410,7 +416,7 @@
              "isb sy         \n"
              :
              : "r" ( ulLock )
-@@ -1614,21 +1753,69 @@
+@@ -1614,21 +1759,69 @@
  
  /*-----------------------------------------------------------*/
  
@@ -484,7 +490,7 @@
      }
  
  /*-----------------------------------------------------------*/
-@@ -1646,26 +1833,23 @@
+@@ -1646,26 +1839,23 @@
          /* Lock acquire */
          if( uxAcquire )
          {
@@ -517,7 +523,7 @@
                  {
                     /* Follow Arm's recommended way of sleeping
                      * sevl is used to prime the wait loop.
-@@ -1679,7 +1863,7 @@
+@@ -1679,7 +1869,7 @@
                          "ldr w2, [%x0]   \n"
                          "cbnz w2, 1b     \n"
                          :
@@ -526,7 +532,7 @@
                          : "memory", "w2"
                      );
                  }
-@@ -1688,30 +1872,44 @@
+@@ -1688,30 +1878,44 @@
              /* Add barrier to ensure lock is taken before we proceed. */
              __asm__ __volatile__ ( "dmb sy" ::: "memory" );
  
@@ -584,7 +590,7 @@
              }
          }
      }
-@@ -1720,6 +1918,15 @@
+@@ -1720,6 +1924,15 @@
  
      uint8_t ucPortGetCoreID( void )
      {
@@ -600,7 +606,7 @@
          /* Use SVC to obtain the core ID in a way that is safe when called
           * from EL0 tasks. ISRs and EL1 code should use
           * ucPortGetCoreIDFromIsr()/portGET_CORE_ID_FROM_ISR().
-@@ -1740,7 +1947,7 @@
+@@ -1740,7 +1953,7 @@
      uint8_t ucPortGetCoreIDFromIsr ( void ) /* PRIVILEGED_FUNCTION */
      {
          uint64_t ullMpidrEl1;
@@ -609,7 +615,7 @@
  
          return ( uint8_t ) ( ullMpidrEl1 & 0xff );
      }
-@@ -1748,11 +1955,18 @@
+@@ -1748,11 +1961,18 @@
  /*------------------------------------------------------------*/
      void FreeRTOS_SGI_Handler( void )
      {
@@ -630,7 +636,7 @@
          /* Interrupts should not be enabled before this point. */
          #if ( configASSERT_DEFINED == 1 )
          {
-@@ -1763,22 +1977,15 @@
+@@ -1763,22 +1983,15 @@
          }
          #endif /* configASSERT_DEFINED */
  

@@ -2,6 +2,7 @@
 #include "../kernel/scheduler/freertos_registry.h"
 #include <assert.h>
 #include <stdio.h>
+#include <pthread.h>
 
 /* Handles are addresses of these stand-ins; the registry never dereferences them. */
 static _Alignas(64) unsigned char tasks[1024][64];
@@ -121,6 +122,98 @@ static void full_table(void)
     assert(homes >= SS_OWNER_SLOTS * 3 / 4);
 }
 
+/* A metadata reader can stall indefinitely without preserving a descriptor
+ * reference. The writer closes, initializes and reopens this very slot while
+ * the reader is stopped between its validation and the sampled loads. */
+static _Atomic unsigned sample_priority, sample_execution;
+static _Atomic uint64_t sample_affinity;
+static const struct ss_kernel_metadata_fields sample_fields = {
+    &sample_priority, &sample_affinity, &sample_execution
+};
+static pthread_barrier_t entered, resume;
+static _Thread_local bool pause_sample;
+static unsigned sample_slot;
+static uint64_t old_incarnation;
+
+void ss_kernel_test_metadata_reuse(void)
+{
+    if (pause_sample) {
+        pthread_barrier_wait(&entered);
+        pthread_barrier_wait(&resume);
+    }
+}
+
+static void initialize_sample(void *context, unsigned slot, uint64_t incarnation)
+{
+    (void)context;
+    (void)slot;
+    atomic_store_explicit(&sample_priority, (unsigned)incarnation, memory_order_release);
+    atomic_store_explicit(&sample_execution, (unsigned)(incarnation + 1), memory_order_release);
+    atomic_store_explicit(&sample_affinity, ~incarnation, memory_order_release);
+}
+
+static void *read_retired_sample(void *unused)
+{
+    (void)unused;
+    pause_sample = true;
+    unsigned priority = 0, execution = 0;
+    uint64_t affinity = 0;
+    assert(!ss_kernel_read_metadata(&r.descriptor[sample_slot], old_incarnation,
+                                    sample_fields, &priority, &affinity, &execution));
+    assert(priority == 0 && execution == 0 && affinity == 0);
+    return NULL;
+}
+
+static void metadata_across_reuse(void)
+{
+    ss_kernel_registry_init(&r, NULL);
+    sample_slot = ss_kernel_handle_register(&r, tasks[1], initialize_sample, NULL);
+    assert(sample_slot < SS_OWNER_SLOTS);
+    struct ss_owner_descriptor *d = &r.descriptor[sample_slot];
+    old_incarnation = atomic_load(&d->incarnation);
+    assert(!pthread_barrier_init(&entered, NULL, 2));
+    assert(!pthread_barrier_init(&resume, NULL, 2));
+    pthread_t reader;
+    assert(!pthread_create(&reader, NULL, read_retired_sample, NULL));
+    pthread_barrier_wait(&entered);
+    assert(!atomic_load(&d->references));
+    retire(sample_slot);
+    unsigned priority, execution;
+    uint64_t affinity;
+    assert(!ss_kernel_read_metadata(d, old_incarnation, sample_fields, &priority, &affinity, &execution));
+    assert(ss_kernel_handle_register(&r, tasks[1], initialize_sample, NULL) == sample_slot);
+    uint64_t next = atomic_load(&d->incarnation);
+    assert(next != old_incarnation);
+    assert(ss_kernel_read_metadata(d, next, sample_fields, &priority, &affinity, &execution));
+    assert(priority == next && execution == next + 1 && affinity == ~next);
+    pthread_barrier_wait(&resume);
+    assert(!pthread_join(reader, NULL));
+    pthread_barrier_destroy(&entered);
+    pthread_barrier_destroy(&resume);
+    retire(sample_slot);
+}
+
+static void late_pin_at_reopen(void *context, unsigned slot, uint64_t incarnation)
+{
+    (void)context;
+    assert(incarnation == UINT64_MAX);
+    atomic_fetch_add(&r.descriptor[slot].references, 1);
+}
+
+static void exhausted_incarnations(void)
+{
+    ss_kernel_registry_init(&r, NULL);
+    unsigned slot = ss_kernel_handle_register(&r, tasks[1], NULL, NULL);
+    retire(slot);
+    r.next_incarnation = UINT64_MAX;
+    /* A late reference consumes the last incarnation on a tombstone. The
+     * search may reach a second free slot but it must never wrap to one. */
+    assert(ss_kernel_handle_register(&r, tasks[1], late_pin_at_reopen, NULL) == SS_KERNEL_NO_SLOT);
+    atomic_fetch_sub(&r.descriptor[slot].references, 1);
+    assert(!r.next_incarnation);
+    assert(ss_kernel_handle_register(&r, tasks[1], NULL, NULL) == SS_KERNEL_NO_SLOT);
+}
+
 int main(void)
 {
     assert(sizeof(struct ss_owner_descriptor) == 64 && _Alignof(struct ss_owner_descriptor) == 64);
@@ -129,6 +222,8 @@ int main(void)
     late_reference();
     stale_key();
     full_table();
-    puts("scheduler registry: home slots, collision chains, tombstones, recycled addresses "
-         "and stale keys pass");
+    metadata_across_reuse();
+    exhausted_incarnations();
+    puts("scheduler registry: home slots, collision chains, tombstones, recycled addresses, "
+         "stale keys and concurrent metadata reuse pass");
 }

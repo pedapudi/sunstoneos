@@ -1,3 +1,4 @@
+#include "sunstone_accel_obs.h"
 #include "npu_runtime_queue.h"
 #include "a733_mmio.h"
 #include "a733_npu_idle.h"
@@ -168,6 +169,7 @@ static int start(void *cookie, const struct a733_npu_command *c, uint64_t timeou
     for (unsigned k = 0; k < 4; ++k) q->traffic_start[k] = *(volatile uint32_t *)(base + traffic_reg[k]);
     q->traffic_armed = 1;
 #endif
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SUBMIT, 0);
     a733_mmio_write32_dsb_sy_after(base + NPU_REG_COMMAND_FETCH, a733_npu_fetch_word(c->readable_bytes));
 #ifdef SUNSTONE_NPU_QUEUE_TIMING
     q->runtime->doorbell_ticks = ticks();
@@ -229,6 +231,7 @@ static int complete(void *cookie)
         }
         q->idle_wait_ticks = waited ? waited : 1; q->idle_busy_bits = busy;
     }
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SIGNAL, 0);
 #ifdef SUNSTONE_NPU_OP_TIMING
     if (!cut_restore(q)) return 0;
 #endif
@@ -243,6 +246,7 @@ static int complete(void *cookie)
                             (uint32_t)(q->observed - q->started), SUNSTONE_CRUMB_HERE());
         return 0;
     }
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_COMPLETE, 0);
     return 1;
 }
 static void notify(void *cookie)
@@ -254,6 +258,7 @@ static void notify(void *cookie)
  * interrupt is retained with its origin and nothing touches the device. */
 static void irq_fault(struct npu_runtime_queue *q, BaseType_t *woken, unsigned site)
 {
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ABORT, 0);
     npu_idle_retain(&q->power, site, 0, q->power.phase, NPU_IDLE_ON);
     atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
     atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
@@ -281,6 +286,7 @@ static void irq(void *cookie, BaseType_t *woken)
     npu_queue_irq(&q->queue);
     q->woken = NULL;
     if (atomic_load_explicit(&q->queue.failed, memory_order_acquire)) {
+        os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ABORT, 0);
         /* The first IRQ's status/deadline inputs remain in the queue adapter;
          * no controller operation or release follows this retained failure. */
         atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);

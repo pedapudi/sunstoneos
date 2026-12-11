@@ -105,6 +105,7 @@ struct os_sd_hw {
     void (*close)(void);
     /* True only after native close and descriptor release both succeeded. */
     int (*closed)(void);
+    int (*release_write_region)(uint8_t *base, size_t bytes);
 };
 /* Open the card in the calling task (it becomes the owner) and return the hardware operations; NULL on failure. */
 const struct os_sd_hw *os_sd_open_owner(void);

@@ -10,6 +10,12 @@
 #include "os_radio_result.h"
 #include "radio_timeline.h"
 #include "sunstone_crumb.h"
+#ifdef SUNSTONE_SYSINFO_LOG
+#include "sunstone_log_owner.h"
+#endif
+#ifdef SUNSTONE_SYSINFO_NET
+#include "net-observe.h"
+#endif
 #include <string.h>
 
 /* The host reads this symbol after the return (tools/radio_result_channel.py). It lives in BSS, zero
@@ -26,8 +32,13 @@ static _Atomic unsigned state, stage_seen;
 static unsigned published;
 static void publish_state(unsigned next)
 {
-    if(atomic_exchange_explicit(&state,next,memory_order_release)!=next)
-        os_application_wake_main();
+    if(atomic_exchange_explicit(&state,next,memory_order_release)==next)return;
+#ifdef SUNSTONE_SYSINFO_LOG
+    if(next==FAILED)os_log_radio(SS_LOG_ERROR,OS_LOG_FAILED);
+    else if(next==SCANNED)os_log_radio(SS_LOG_INFO,OS_LOG_SCANNED);
+    else if(next==DOWN)os_log_radio(SS_LOG_INFO,OS_LOG_DOWN);
+#endif
+    os_application_wake_main();
 }
 
 static void clean(const void *base, size_t bytes)
@@ -70,6 +81,11 @@ void os_radio_scan_step(struct board_radio *r, int result)
         return;
     }
     const struct a733_radio_report *seen = board_radio_report(r);
+#ifdef SUNSTONE_SYSINFO_NET
+    os_observe_wifi(r->stage, result == BOARD_RADIO_DOWN ? AIC8800_WIFI_LINK_DOWN : r->session.wifi.link,
+        result == BOARD_RADIO_RETAINED || result == BOARD_RADIO_INVALID,
+        r->session.netdev.initialized ? r->session.netdev.net : NULL, a733_smp_counter() / 24);
+#endif
     if (seen) atomic_store_explicit(&stage_seen, seen->head.stage, memory_order_release);
     if (result == BOARD_RADIO_SCANNED && current == RUNNING) {
         publish_state(SCANNED);

@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "sunstone_usb_serial.h"
 #include "usb-host-memory.h"
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#pragma weak os_obs_serial_stats
+#endif
 #include <string.h>
 enum { FREE, DMA, READY, LEASED, RETIRED };
 struct slot {
@@ -8,6 +12,9 @@ struct slot {
  uint64_t cookie, lease, dma_token; size_t bytes, offset; unsigned state;
 };
 struct port {
+#ifdef SUNSTONE_SYSINFO
+ struct ss_obs_writer observer;
+#endif
  struct slot *slots;
  unsigned depth, capacity;
  struct ss_usb_serial_stats stats;
@@ -16,6 +23,13 @@ struct port {
  bool attached, ftdi, waiting_page;
 };
 static struct port ports[SS_USB_SERIAL_PORTS];
+static inline void publish_stats(struct port *p,unsigned n) {
+#ifdef SUNSTONE_SYSINFO
+ if(os_obs_serial_stats && p->generation)os_obs_serial_stats(&p->observer,n,p->generation,p->attached,&p->stats);
+#else
+ (void)p; (void)n;
+#endif
+}
 /* Compatibility clients hold one completed page while the endpoint receives. */
 static unsigned receive_depth=1+1;
 static bool reserve(struct port *p,unsigned count)
@@ -75,7 +89,7 @@ bool ss_usb_serial_attach(unsigned n, uint64_t gen, uint16_t packet, bool ftdi) 
  if(!p || !p->depth || !gen || !packet || packet>1024 || (packet&(packet-1)) || p->attached || gen<=p->generation) return false;
  for(unsigned i=0;i<p->depth;i++) if(p->slots[i].state!=FREE || (!p->ops && !p->slots[i].data)) return false;
  p->generation=gen; p->packet=packet; p->ftdi=ftdi; p->attached=true;
- ss_usb_serial_changed(n,true); return true;
+ publish_stats(p,n); ss_usb_serial_changed(n,true); return true;
 }
 void ss_usb_serial_detach(unsigned n) {
  struct port *p=get(n); if(!p || !p->attached) return;
@@ -85,7 +99,7 @@ void ss_usb_serial_detach(unsigned n) {
   if(s->state==DMA) s->state=RETIRED;
   else if(s->state==READY) { p->stats.dropped+=s->bytes-s->offset; free_slot(p,n,s); }
  }
- ss_usb_serial_changed(n,false);
+ publish_stats(p,n); ss_usb_serial_changed(n,false);
 }
 void ss_usb_serial_quiesced(unsigned n) {
  struct port *p=get(n); if(!p || p->attached) return;
@@ -110,18 +124,18 @@ uint8_t *ss_usb_serial_rx_buffer(unsigned n,uint64_t *cookie,size_t *capacity) {
   s->cookie=++p->next_cookie; s->state=DMA; s->offset=0; s->bytes=0;
   *cookie=s->cookie; *capacity=SS_USB_SERIAL_BUFFER; return s->data;
  }
- p->stats.backpressure++; return NULL;
+ p->stats.backpressure++; publish_stats(p,n); return NULL;
 }
 bool ss_usb_serial_rx_complete(unsigned n,uint64_t cookie,size_t bytes,bool success) {
  struct port *p=get(n); if(!p) return false;
  for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i]; if(s->cookie!=cookie || (s->state!=DMA && s->state!=RETIRED)) continue;
-  if(s->state==RETIRED || !p->attached) { free_slot(p,n,s); p->stats.stale++; return false; }
-  if(!success || bytes>SS_USB_SERIAL_BUFFER) { free_slot(p,n,s); p->stats.errors++; return false; }
+  if(s->state==RETIRED || !p->attached) { free_slot(p,n,s); p->stats.stale++; publish_stats(p,n); return false; }
+  if(!success || bytes>SS_USB_SERIAL_BUFFER) { free_slot(p,n,s); p->stats.errors++; publish_stats(p,n); return false; }
   s->bytes=bytes; s->offset=0; if(bytes) s->state=READY; else free_slot(p,n,s);
-  p->stats.received+=bytes; if(bytes) ss_usb_serial_ready(n); return true;
+  p->stats.received+=bytes; publish_stats(p,n); if(bytes) ss_usb_serial_ready(n); return true;
  }
- p->stats.stale++; return false;
+ p->stats.stale++; publish_stats(p,n); return false;
 }
 bool ss_usb_serial_peek(unsigned n,struct ss_usb_serial_view *v) {
  struct port *p=get(n); if(!p || !v || !p->attached) return false;
@@ -148,7 +162,7 @@ bool ss_usb_serial_rx_release(unsigned n,uint64_t token) {
  for(unsigned i=0;i<p->depth;i++) {
   struct slot *s=&p->slots[i]; if(s->lease!=token || s->state!=LEASED) continue;
   size_t count=s->bytes-s->offset; if(p->ftdi && count>p->packet) count=p->packet;
-  p->stats.released+=count; s->offset+=count;
+  p->stats.released+=count; publish_stats(p,n); s->offset+=count;
   if(!p->attached || s->offset==s->bytes) free_slot(p,n,s); else s->state=READY; return true;
  }
  return false;
