@@ -29,15 +29,23 @@
     if (cost <= cost_limit && trip_count <= max_iter)
 --- a/src/imagination/pco/pco_nir.c
 +++ b/src/imagination/pco/pco_nir.c
-@@ -500,6 +500,75 @@
+@@ -500,6 +500,94 @@
     return true;
  }
  
 +static bool loop_has_fmad_recurrences(nir_loop *loop)
 +{
 +   nir_block *header = nir_loop_first_block(loop);
++   nir_block *preheader = nir_loop_predecessor_block(loop);
 +   nir_scalar first = {0};
 +   bool independent = false;
++
++   /* A nested loop would multiply the expansion cost. */
++   foreach_list_typed (nir_cf_node, node, node, &loop->body) {
++      if (node->type != nir_cf_node_block &&
++          node != &loop->info->limiting_terminator->nif->cf_node)
++         return false;
++   }
 +
 +   nir_foreach_block_in_cf_node (block, &loop->cf_node) {
 +      nir_foreach_instr (instr, block) {
@@ -58,6 +66,16 @@
 +                                              alu->src[2].swizzle[0]);
 +         nir_instr *phi = nir_def_instr(acc.def);
 +         if (phi->type != nir_instr_type_phi || phi->block != header)
++            continue;
++
++         bool feeds_phi = false;
++         nir_foreach_phi_src (src, nir_instr_as_phi(phi)) {
++            if (src->pred == preheader)
++               continue;
++            nir_scalar update = nir_scalar_resolved(src->src.ssa, acc.comp);
++            feeds_phi |= update.def == &alu->def;
++         }
++         if (!feeds_phi)
 +            continue;
 +
 +         if (!first.def)
@@ -91,7 +109,8 @@
 +         /* Keep NIR's total expansion budget. Relax the iteration bound
 +          * for exact, straight-line compute loops with independent FP32
 +          * recurrences. Their updates can share a dual FMAD group. */
-+         if (!info->complex_loop && info->exact_trip_count_known &&
++         if (!info->complex_loop && info->limiting_terminator &&
++             info->exact_trip_count_known &&
 +             info->flattens_all_control_flow && info->max_trip_count > limit &&
 +             info->instr_cost <= cost_limit / info->max_trip_count &&
 +             loop_has_fmad_recurrences(loop))
@@ -105,7 +124,7 @@
  static void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic)
  {
     bool progress;
-@@ -573,7 +642,7 @@
+@@ -573,7 +661,7 @@
        NIR_PASS(progress, nir, nir_opt_loop);
        NIR_PASS(progress, nir, nir_lower_alu_to_scalar, NULL, NULL);
        NIR_PASS(progress, nir, nir_opt_undef);
