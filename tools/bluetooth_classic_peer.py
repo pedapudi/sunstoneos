@@ -235,6 +235,19 @@ class ClassicPeer(Peer):
                                    'RequireAuthorization': True, **options}, signature='sv'))
         self.profile_uuids.add(str(marker).lower())
         self.profiles.append(profile)
+        return profile
+
+    def register_marker(self):
+        record = ('<?xml version="1.0" encoding="UTF-8"?>'
+                  '<record><attribute id="0x0001"><sequence>'
+                  f'<uuid value="{self.fixture_uuid}"/>'
+                  '</sequence></attribute><attribute id="0x0005"><sequence>'
+                  '<uuid value="0x1002"/></sequence></attribute></record>')
+        self.register('inquiry_marker', self.fixture_uuid, ServiceRecord=record)
+
+    def require_marker(self):
+        if str(self.fixture_uuid) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
+            raise FixtureError('inquiry-marker-not-registered')
 
     def enable(self, name):
         original = self.call(self.adapter_properties.Get, ADAPTER, name)
@@ -301,12 +314,12 @@ class ClassicPeer(Peer):
                 GLib.source_remove(watch)
         self.record['serial_bytes'] = sent
 
-    def exchange(self):
-        self.wait(lambda: all(profile.channel is not None for profile in self.profiles), 'authenticated-channels')
+    def exchange(self, profiles):
+        self.wait(lambda: all(profile.channel is not None for profile in profiles), 'authenticated-channels')
         if not self.bond_present(self.properties()):
             raise FixtureError('classic-bond-missing')
         self.record['bonded'] = True
-        channel = self.profiles[-1].channel
+        channel = profiles[-1].channel
         if self.args.profile == 'hid':
             for packet in (KEYBOARD, GAMEPAD):
                 if channel.send(packet) != len(packet):
@@ -314,23 +327,29 @@ class ClassicPeer(Peer):
                 self.record['reports'] += 1
         else:
             self.serial(channel)
-        self.wait(lambda: all(profile.channel is None for profile in self.profiles), 'disconnect')
+        self.wait(lambda: all(profile.channel is None for profile in profiles), 'disconnect')
 
     def run(self):
         self.setup()
         self.record['stage'] = 'register'
-        record = service_record(self.fixture_uuid, self.args.profile)
         if self.args.profile == 'hid':
-            self.register('control', self.fixture_uuid, PSM=dbus.UInt16(0x11), ServiceRecord=record)
-            self.register('interrupt', uuid.uuid4(), PSM=dbus.UInt16(0x13))
+            service = uuid.uuid4()
+            profiles = (
+                self.register('control', service, PSM=dbus.UInt16(0x11),
+                              ServiceRecord=service_record(service, 'hid')),
+                self.register('interrupt', uuid.uuid4(), PSM=dbus.UInt16(0x13)),
+            )
+            self.register_marker()
         else:
-            self.register('serial', self.fixture_uuid, Channel=dbus.UInt16(1), ServiceRecord=record)
+            profiles = (self.register('serial', self.fixture_uuid, Channel=dbus.UInt16(1),
+                                      ServiceRecord=service_record(self.fixture_uuid, 'spp')),)
+        self.require_marker()
         self.enable('Pairable')
         self.enable('Discoverable')
         payload = self.fixture_uuid.bytes[::-1] + bytes([1 if self.args.profile == 'hid' else 2, 8])
         publish_input(self.args.input, payload)
         self.record['stage'] = 'exchange'
-        self.exchange()
+        self.exchange(profiles)
         self.record['stage'] = 'complete'
 
     def close(self):

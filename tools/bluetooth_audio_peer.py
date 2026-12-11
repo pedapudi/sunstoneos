@@ -191,14 +191,6 @@ class Player(dbus.service.Object):
         self.button(sender, 'stop')
 
 
-def marker_record(uuid):
-    return ('<?xml version="1.0" encoding="UTF-8"?>'
-            '<record><attribute id="0x0001"><sequence>'
-            f'<uuid value="{uuid}"/>'
-            '</sequence></attribute><attribute id="0x0005"><sequence>'
-            '<uuid value="0x1002"/></sequence></attribute></record>')
-
-
 class AudioPeer(ClassicPeer):
     def __init__(self, args, record):
         super().__init__(args, record)
@@ -271,9 +263,8 @@ class AudioPeer(ClassicPeer):
                                       signature='sv'))
             self.player_registered = True
             self.profile_uuids.add(AVRCP_REMOTE)
-        self.register('audio_marker', self.fixture_uuid, ServiceRecord=marker_record(self.fixture_uuid))
-        if str(self.fixture_uuid) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
-            raise FixtureError('audio-sdp-registration')
+        self.register_marker()
+        self.require_marker()
         self.enable('Pairable')
         self.enable('Discoverable')
         profile = {'source': 8, 'sink': 4, 'control': 16}[self.args.role]
