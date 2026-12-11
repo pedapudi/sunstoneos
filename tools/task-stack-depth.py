@@ -176,9 +176,11 @@ class Image:
                         self.functions[address] = entry
             metadata = elf.get_section_by_name('.sunstone_callbacks')
             if metadata is not None:
-                if metadata['sh_flags'] & 2 or any(segment['p_type'] == 'PT_LOAD' and
-                        segment['p_offset'] <= metadata['sh_offset'] < segment['p_offset'] + segment['p_filesz']
-                        for segment in elf.iter_segments()):
+                begin = metadata['sh_offset']
+                end = begin + metadata['sh_size']
+                if (metadata['sh_type'] != 'SHT_PROGBITS' or metadata['sh_flags'] & 2 or
+                        any(segment['p_type'] == 'PT_LOAD' and segment['p_offset'] < end and
+                            begin < segment['p_offset'] + segment['p_filesz'] for segment in elf.iter_segments())):
                     raise StackError('callback declarations must be outside the loadable image')
                 self.read_callback_records(metadata.data())
         self.disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
@@ -983,7 +985,13 @@ def kcfi_guard(instructions, index):
 
 
 def callback_identities(image):
-    bindings = {slot: {image.label(address) for address in targets}
+    def identity(address):
+        label = image.label(address)
+        if image.symbol(label).address != address:
+            raise StackError(f'{label}: ambiguous linked callback identity')
+        return label
+
+    bindings = {slot: {identity(address) for address in targets}
                 for slot, targets in image.callback_targets.items()}
     sites = set()
     hashes = defaultdict(set)
@@ -992,7 +1000,7 @@ def callback_identities(image):
         transfers = linked_callback_slots(image, function, instructions, local_switches(image, instructions))
         for index, insn in enumerate(instructions):
             slots = transfers.get(insn.address, ())
-            sites.update((image.label(function), slot) for slot in slots)
+            sites.update((identity(function), slot) for slot in slots)
             for slot in slots:
                 hashes[slot].add(kcfi_guard(instructions, index))
     return bindings, sites, hashes
