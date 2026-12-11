@@ -147,7 +147,7 @@ a733_cached_enter_el1:
     orr x25, x2, #(1 << 18)
     orr x25, x25, #(1 << 16)
 #ifdef SUNSTONE_A733_SPECULATION_OFF
-    // All admitted A733 CPUs support FEAT_SSBS. Task frames can migrate.
+    // Task frames can migrate, so require FEAT_SSBS on every core.
     mrs x2, id_aa64pfr1_el1
     tst x2, #(0xf << 4)
     b.eq a733_cached_el3_fault

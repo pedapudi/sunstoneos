@@ -21,6 +21,10 @@ to disable speculative store bypass on Cortex-A76 and clear its branch history
 on lower-level exception entry. These settings select processor behavior at
 build time. [CPU coherence setup](../../platform/a733/cpu_coherence.c)
 
+Boot with the option off requires Arm's SSBS feature on every core because
+task frames can migrate across cores. The A733 Cortex-A55 r2p0 and Cortex-A76
+r4p1 cores report this feature. [A733 hardware facts](../hardware/a733-facts.json)
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
