@@ -29,6 +29,7 @@ MANAGER = 'org.freedesktop.DBus.ObjectManager'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+CLASSIC_BEARER = 'org.bluez.Bearer.BREDR1'
 SERVICE = 'org.bluez.GattService1'
 CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
 METHOD_SECONDS = 5
@@ -216,6 +217,21 @@ def check(record, operation, condition):
         raise FixtureError(operation)
 
 
+def prior_bond(interfaces):
+    device = interfaces.get(DEVICE, {})
+    classic = interfaces.get(CLASSIC_BEARER, {})
+    # Device1 covers either bearer. The experimental Classic interface can
+    # distinguish a BR/EDR bond when BlueZ exposes it.
+    def observed(properties, name):
+        return bool(properties[name]) if name in properties else None
+
+    return {'public_identity': device.get('AddressType') == 'public',
+            'device_paired': observed(device, 'Paired'),
+            'device_bonded': observed(device, 'Bonded'),
+            'classic_paired': observed(classic, 'Paired'),
+            'classic_bonded': observed(classic, 'Bonded')}
+
+
 def exchange(central, seed, record, deadline):
     record['stage'] = 'discover-services'
     long_path, stored_path, deferred_path, notify_path, indicate_path = central.characteristics(deadline)
@@ -269,6 +285,9 @@ def run(args, central, record):
     record['stage'] = 'scan'
     central.device = central.find(nonce, started + args.seconds)
     record['advertisement_seen'] = True
+    if args.observe_prior_bond:
+        before = central.manager.GetManagedObjects(timeout=METHOD_SECONDS)
+        record['prior_bond'] = prior_bond(before.get(central.device, {}))
     found = time.monotonic()
     deadline = found + EXCHANGE_SECONDS
     central.stop_discovery()
@@ -286,6 +305,8 @@ def main(argv=None):
     parser.add_argument('--input', type=Path, required=True, help='where to publish the run input')
     parser.add_argument('--record', type=Path, required=True, help='where to write operation results')
     parser.add_argument('--seconds', type=int, default=1800, help='maximum scan duration including the board queue wait')
+    parser.add_argument('--observe-prior-bond', action='store_true',
+                        help='record the nonce-selected board’s bond state before connecting')
     args = parser.parse_args(argv)
     if args.seconds < 1:
         parser.error('--seconds must be positive')
