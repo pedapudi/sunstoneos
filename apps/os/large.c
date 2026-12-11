@@ -459,7 +459,8 @@ int os_large_shared_acquire(uint64_t bytes, uint64_t *base)
     if (!bytes || (bytes % UMEM_PAGE) || bytes > APP_REGION_LIMIT - APP_REGION_FLOOR) return UMEM_INVALID;
     struct umem_buf pages;
     taskENTER_CRITICAL();
-    int status = ledger_prepare() ? shared_heap_pages(bytes, &pages) : UMEM_NO_SPACE;
+    /* Scheduler admission initialized the ledger before making the first task. */
+    int status = ledger_ready > 0 ? shared_heap_pages(bytes, &pages) : UMEM_NO_SPACE;
     taskEXIT_CRITICAL();
     if (status) return status;
     memset((void *)(uintptr_t)pages.base, 0, bytes);

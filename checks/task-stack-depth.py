@@ -303,6 +303,43 @@ narrow_switch narrow_index, 0
 taken_switch checked_taken_switch, 0
 taken_switch bypassed_taken_switch, 1
 
+.global switch_with_empty_callback
+.type switch_with_empty_callback,%function
+switch_with_empty_callback:
+    cmp w1, #1
+    b.hi .Lempty_done
+    adr x8, .Lempty_table
+    adr x9, .Lempty_case
+    ldrb w10, [x8, w1, uxtw]
+    add x9, x9, x10, lsl #2
+    br x9
+.Lempty_case:
+    b assembly_frame
+.Lempty_load:
+    ldr x8, [x0]
+    br x8
+.Lempty_done:
+    ret
+.size switch_with_empty_callback, .-switch_with_empty_callback
+.pushsection .rodata.fixture,"a"
+.Lempty_table:
+    .byte 0, (.Lempty_load - .Lempty_case) / 4
+.popsection
+.pushsection .sunstone_callbacks,"",%progbits
+    .balign 8
+.Lempty_call:
+    .quad .Lempty_load, 0
+    .word 8, .Lempty_binding - .Lempty_call
+    .asciz "fixture.empty", "x8"
+    .balign 8
+.Lempty_binding:
+    .quad .Lempty_load, 0
+    .word 3, .Lempty_records_end - .Lempty_binding
+    .asciz "fixture.empty"
+    .balign 8
+.Lempty_records_end:
+.popsection
+
 .macro paired_switch name, wix, xix, change
 .global \\name
 .type \\name,%function
@@ -470,6 +507,7 @@ def check(args):
     run('narrow-index', 'narrow_index', error='unresolved br x9')
     assert run('checked-taken-switch', 'checked_taken_switch')['bytes'] == 64
     run('bypassed-taken-switch', 'bypassed_taken_switch', error='unresolved br x9')
+    assert run('switch-with-empty-callback', 'switch_with_empty_callback')['bytes'] == 48
     assert run('preserved-index', 'preserved_index')['bytes'] == 64
     run('overwritten-index', 'overwritten_index', error='unresolved br x12')
     run('caller-saved-index', 'caller_saved_index', error='unresolved br x12')
@@ -492,7 +530,7 @@ def check(args):
 
     tool = [sys.executable, str(ROOT / 'tools/task-stack-depth.py')]
     checked = type_image('kcfi', '-fsanitize=kcfi')
-    subprocess.run([*tool, image, '--kcfi-image', checked], check=True)
+    subprocess.run([*tool, type_image('typed-shipping'), '--kcfi-image', checked], check=True)
     wrong = type_image('wrong', '-DWRONG_CALLBACK_TYPE')
     wrong_checked = type_image('wrong-kcfi', '-DWRONG_CALLBACK_TYPE', '-fsanitize=kcfi')
     result = subprocess.run([*tool, wrong, '--kcfi-image', wrong_checked], capture_output=True, text=True)

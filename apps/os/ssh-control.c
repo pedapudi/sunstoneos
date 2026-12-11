@@ -1,5 +1,6 @@
 #include "ssh-control.h"
 #include "sunstone_net.h"
+#include "sunstone_stack_callbacks.h"
 #include <stdatomic.h>
 #include <string.h>
 
@@ -92,7 +93,8 @@ static int query(struct ssh_cmd *cmd)
             return failure(cmd, ping ? "usage: ping HOST|gateway [TIMEOUT_MS]\n" : "usage: nslookup HOST [TIMEOUT_MS]\n", 2);
         r = sunstone_net_memory(sizeof *r + len + 1);
         if (!r) return failure(cmd, "out of memory\n", 1);
-        *r = (struct request){.query={.name=r->name, .deadline=now+wait, .release_owner=release_query},
+        *r = (struct request){.query={.name=r->name, .deadline=now+wait,
+            .release_owner=SS_STACK_BIND(sunstone_net_query.release_owner, release_query)},
             .call={.op=ping ? SUNSTONE_NET_CALL_PING : SUNSTONE_NET_CALL_LOOKUP,
                    .task=xTaskGetCurrentTaskHandle(), .query=&r->query}};
         memcpy(r->name, name, len + 1);

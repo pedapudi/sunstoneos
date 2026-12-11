@@ -856,9 +856,9 @@ def local_switches(image, instructions):
     local_jumps = {site: targets for site, (targets, _, _, _) in switches.items()}
     outgoing = indirect - local_jumps.keys()
     if outgoing:
-        # Prove every other computed jump is an annotated transfer to function
-        # entries outside this body. Include the candidate switch edges so a
-        # switch case cannot bypass the callback's declaration.
+        # Prove every other computed jump has declared targets outside this
+        # body. An explicitly empty slot contributes no transfer. Include the
+        # candidate switch edges when checking that the jump uses its slot.
         start = instructions[0].address
         function = image.functions.get(start)
         if function is None:
@@ -870,7 +870,7 @@ def local_switches(image, instructions):
             if not keys or not keys <= image.callback_targets.keys():
                 return {}
             targets = {target for key in keys for target in image.callback_targets[key]}
-            if not targets or any(target not in image.functions or start <= target < end for target in targets):
+            if any(target not in image.functions or start <= target < end for target in targets):
                 return {}
     closed_jumps = local_jumps | {site: () for site in outgoing}
     # Include the candidate case edges when checking index and base clobbers.
