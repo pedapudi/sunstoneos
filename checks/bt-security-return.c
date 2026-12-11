@@ -138,7 +138,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
 static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,unsigned mode)
 {
     configured(f,a,s);
-    uint64_t gen=begin_connect(f,a,1);
+    uint64_t gen=begin_connect_types(f,a,1,0x331e);
     assert(bt_security_attach(s,gen)==1);
     connected(f,a,gen,0x23);
     assert(bt_security_start(s,gen)==1);
