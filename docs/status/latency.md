@@ -18,7 +18,15 @@ local PMR restore met the +1 µs bar on all seven secondary cores. Refer to
 the scheduler status for CPU0 and per-core changes.
 [Scheduler timing scope](scheduler.md)
 
-### A55 wake tails under A76 memory traffic
+### A76 speculation settings and A55 wake tails
+
+With the same unpaced fixture and `top` on CPU0, the OFF one-shot
+profile showed no A76 wake or stream gain over ON with periodic CPU0.
+CPU6 and CPU7 streamed at 2.301 and 2.652 GB/s with ON and at 2.320
+and 2.600 GB/s with OFF. Their maximum wakes rose from 12.833 and
+12.333 µs to 13.000 and 13.708 µs. CPU4 and CPU5 maxima rose from
+36.292 and 39.667 µs to 38.250 and 43.042 µs. The A733 default keeps
+mitigations enabled. [Security settings](security.md)
 
 With CPU0 running `top`, the same unpartitioned image ran three
 interleaved trials at each of two A76 stream rates. At CPU6 and CPU7
