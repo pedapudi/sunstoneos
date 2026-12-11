@@ -47,6 +47,8 @@ class PublicationModel(LEDGER.Model):
         self.active_address = image.address('os_space_active')
         self.dirty, self.cleaned = set(), set()
         self.trace = dict(stores=0, maintenance=0, published=False, barrier=None)
+        self.allocation, self.allocation_returns = None, set()
+        harness.hook_addresses(self.u, [image.address('umem_alloc')], self.allocate)
         # Peripheral memory admission is outside this case. The ledger,
         # allocation, export and application table builder execute normally.
         names = ['os_npu_pool_prepare', 'os_thermal_memory', 'os_result_memory',
@@ -55,6 +57,29 @@ class PublicationModel(LEDGER.Model):
             names.append('os_headset_memory')
         self.peripherals = {image.address(name): name for name in names}
         harness.hook_addresses(self.u, self.peripherals, self.code)
+
+    def allocate(self, u, address, size, unused):
+        if not self.tracking:
+            return
+        assert self.allocation is None and u.reg_read(UC_ARM64_REG_X0) == self.ledger
+        request, buf = (u.reg_read(UC_ARM64_REG_X0 + i) for i in (1, 2))
+        policy = self.read(request + self.field('umem_request', 'policy'), 1)
+        caller = u.reg_read(UC_ARM64_REG_LR)
+        self.allocation = (caller, buf, policy)
+        if caller not in self.allocation_returns:
+            harness.hook_addresses(u, [caller], self.allocated)
+            self.allocation_returns.add(caller)
+
+    def allocated(self, u, address, size, unused):
+        if self.allocation is None or address != self.allocation[0]:
+            return
+        _, buf, policy = self.allocation
+        self.allocation = None
+        if u.reg_read(UC_ARM64_REG_X0) == 0:
+            # Back the extent chosen by the allocator before its caller writes to it.
+            base = self.read(buf + self.field('umem_buf', 'base'))
+            count = self.read(buf + self.field('umem_buf', 'bytes'))
+            self.map_identity(base, count, 1 + policy)
 
     def store(self, u, access, address, size, value, unused):
         if self.tracking and self.arena <= address < self.arena + 13 * 4096:

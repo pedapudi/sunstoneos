@@ -62,9 +62,27 @@ int aarch64_device_translate(uintptr_t address,int write,struct aarch64_translat
  * profile is valid when it carries the digest the session names. */
 int bluetooth_profile_valid(const struct bluetooth_profile *p,const uint8_t digest[32])
 {return p==&profile&&digest[0]==0x54;}
-TaskHandle_t xTaskCreateStatic(TaskFunction_t f,const char *const name,const configSTACK_DEPTH_TYPE depth,
-    void *const arg,UBaseType_t priority,StackType_t *const stack,StaticTask_t *const task)
-{(void)f;(void)name;(void)depth;(void)arg;(void)priority;(void)stack;++created;return (TaskHandle_t)task;}
+/* The emulator runs the task entries on its own stack. Model the allocator's
+ * separate backing so the real startup must reserve it before creating a task. */
+static _Alignas(4096) StackType_t task_stacks[2][4096];
+static uint32_t allocated_words;
+static unsigned allocated;
+void *os_guarded_task_stack(uint32_t words)
+{
+    check(quiesce_registered&&allocated==created&&allocated<2&&words&&
+        words<=sizeof(task_stacks[0])/sizeof(task_stacks[0][0]),193);
+    allocated_words=words;
+    return task_stacks[allocated++];
+}
+TaskHandle_t os_task_create_static(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task)
+{
+    (void)name;
+    check(!space&&allocated==created+1&&stack==task_stacks[created]&&words==allocated_words,194);
+    check(!arg&&priority==4&&entry==(created?owner:os_headset_task)&&
+        task==(created?&memory->owner_task:&memory->client_task)&&(!created||!radio_granted),195);
+    ++created;return (TaskHandle_t)task;
+}
 void vTaskDelay(TickType_t ticks){(void)ticks;}
 /* os_headset_identity runs at EL3 in the image (checks/os-image-identity.py executes it); here it is never called. */
 int a733_cpu_coherence_publish(uintptr_t address,size_t bytes,uint64_t deadline)

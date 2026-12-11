@@ -73,6 +73,8 @@ class Image(harness.Image):
             self.function_ranges = sorted((int(s['st_value']), int(s['st_size']), s.name)
                                           for s in elf.get_section_by_name('.symtab').iter_symbols()
                                           if s['st_info']['type'] == 'STT_FUNC' and s['st_size'])
+            stack, = elf.get_section_by_name('.symtab').get_symbol_by_name('a733_cpu_el1_stacks')
+            self.el1_stack_backing = (int(stack['st_value']), int(stack['st_size']))
             self.code = [(int(p['p_vaddr']), p.data()) for p in elf.iter_segments()
                          if p['p_type'] == 'PT_LOAD' and p['p_flags'] & 1]
         self.sealed = (self.address('__os_sealed_start'), self.address('__os_sealed_end'))
@@ -296,10 +298,17 @@ def entry_flush(image, size, patches=()):
     assert sites, 'the EL1 entry path names no address in the section'
     enable = image.calls('a733_cached_enter_el1', 'a733_cpu_coherence_enable_el1')
     assert len(enable) == 1 and min(sites) < enable[0], (sites, enable)
+    core = 0
+    m.uc.reg_write(GPR[20], core)
     m.uc.reg_write(GPR[22], 10 ** 9)
     m.call('a733_cached_enter_el1', start=min(sites), until=enable[0])
     flushed = {t[1] & ~(LINE - 1) for t in m.trace if t[0] == 'dc civac' and t[3] == 1}
     expected = set(lines(low, payload + size))
+    # Entry also flushes this core's physical stack slice before enabling its guarded alias.
+    backing, backing_bytes = image.el1_stack_backing
+    stack_bytes = backing_bytes // 8  # One slice per A733 core.
+    stack = backing + core * stack_bytes
+    expected.update(lines(stack, stack + stack_bytes))
     return sorted(flushed ^ expected)
 
 
@@ -369,7 +378,7 @@ def cache_order(image):
     assert order_faults(m.trace, low, payload + size), 'replacing the second flush with the DC CVAC publication passed'
     cases['mutation-second-flush-as-publication-fails'] = True
     site = image.calls('a733_cached_enter_el1', 'a733_cpu_coherence_flush')
-    assert len(site) == 2, site
+    assert len(site) == 3, site
     for address in site:
         assert entry_flush(image, size, [(address, MOV_W0_1)]), 'removing an EL1 entry flush passed'
     cases['mutation-el1-entry-flush-removed-fails'] = True

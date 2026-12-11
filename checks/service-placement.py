@@ -8,8 +8,8 @@ entry, and each entry's handler is classed by its owner:
   exclude each other across cores. Its interrupt must be routed to the service core, core 0, which every service mask
   holds, so that a handler never runs on a core the mask leaves to the application.
 - An owner bound to core 0 excludes its handler only on its own core (I2C, serial), or has no measured reason to move
-  (RTC). Its interrupt must be routed to core 0, and the affinity its start function passes to
-  xTaskCreateStaticAffinitySet must be core 0 alone. The images built with the service mask spread over cores 0 to 4
+  (RTC). Its interrupt must be routed to core 0, and the affinity its start function passes to the task creator
+  must be core 0 alone. The images built with the service mask spread over cores 0 to 4
   make an owner that takes the service mask visible as 0x1f.
 - The radio owner, the network owner, runs on the core its interrupts are routed to (the radio module's, which
   a733_radio_events_begin requires, and UART1's for the Bluetooth service it runs): A733_SMP_NETWORK_CORE, the service
@@ -36,6 +36,10 @@ GATE_RUNS = [['--output', '{output}', '--image', '{elf:ret-g2d}', '--image', '{e
               '--image', '{elf:ret-npu-load}', '--image', '{elf:os-deadline-owners}', '--image', '{elf:ret-radio-scan}',
               '--image', '{elf:ret-rtc-spread}', '--image', '{elf:ret-serial-spread}']]
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
+# The OS wrapper adds an address-space argument before the FreeRTOS arguments.
+# AAPCS64 puts the ninth argument at the caller's SP instead of in a register.
+CREATION_AFFINITY = {'xTaskCreateStaticAffinitySet': '7', 'os_task_create_static_affinity_set': None}
+STACK_ARGUMENT = re.compile(r'([wx]\d+),\s*\[sp(?:,\s*#(?:0x)?0)?\]$')
 SERVICE_CORE = 0
 # The cores that may carry the radio owner and its interrupt: the service core, or the network core (cmake/service-mask.cmake).
 RADIO_CORES = (SERVICE_CORE, 5)
@@ -109,7 +113,7 @@ def routes(elf_path):
 
 
 def creation_affinities(elf, function):
-    """The constant affinity argument (w7) of each xTaskCreateStaticAffinitySet call in function."""
+    """Decode the constant affinity arguments of the linked task creation calls."""
     done = subprocess.run([OBJDUMP, '-d', '--no-show-raw-insn', '--disassemble-symbols=' + function, str(elf)],
                           capture_output=True, text=True, check=True)
     rows = [(m.group(1), m.group(2)) for m in
@@ -117,20 +121,30 @@ def creation_affinities(elf, function):
     assert rows, '%s has no %s' % (elf, function)
     found = []
     for i, (op, args) in enumerate(rows):
-        if op == 'bl' and args.endswith('<xTaskCreateStaticAffinitySet>'):
-            value = None
-            for back_op, back_args in reversed(rows[:i]):
-                if back_op in ('bl', 'blr', 'ret', 'b'):
+        match = re.search(r'<([^<>]+)>$', args) if op == 'bl' else None
+        if not match or match[1] not in CREATION_AFFINITY:
+            continue
+        register = CREATION_AFFINITY[match[1]]
+        value = None
+        for back_op, back_args in reversed(rows[:i]):
+            if back_op in ('bl', 'blr', 'ret', 'b', 'br', 'cbz', 'cbnz', 'tbz', 'tbnz') or back_op.startswith('b.'):
+                break
+            parts = [a.strip() for a in back_args.split(',')]
+            if register is None:
+                if parts[0] == 'sp':
                     break
-                parts = [a.strip() for a in back_args.split(',')]
-                if parts and parts[0] in ('w7', 'x7'):
-                    assert back_op == 'mov' and parts[1].startswith('#'), (
-                        '%s sets the affinity by %s %s, which the check does not resolve' % (function, back_op, back_args))
-                    value = int(parts[1].lstrip('#'), 0)
-                    break
-            assert value is not None, '%s passes an affinity the check does not find' % function
-            found.append(value)
-    assert found, '%s creates no task with xTaskCreateStaticAffinitySet' % function
+                store = STACK_ARGUMENT.fullmatch(back_args)
+                if back_op in ('str', 'stur') and store:
+                    register = store[1][1:]
+                continue
+            if parts[0] in ('w' + register, 'x' + register):
+                assert back_op == 'mov' and len(parts) == 2 and parts[1].startswith('#'), (
+                    '%s sets the affinity by %s %s, which the check does not resolve' % (function, back_op, back_args))
+                value = int(parts[1][1:], 0)
+                break
+        assert value is not None, '%s passes an affinity the check does not find' % function
+        found.append(value)
+    assert found, '%s creates no task with a recognized affinity argument' % function
     return found
 
 
