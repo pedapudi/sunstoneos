@@ -232,7 +232,7 @@ static int dma_sync(void *cookie, uint8_t *b, size_t n, unsigned phase)
 /* Where an open or an enable stopped, for the application's report (ss_storage_diagnostic): [0] the stage, [1] a detail, [2] the first
  * failed bounds read (sector + 1), [3] the bounds reads made. For an open that stopped, [2] is INTID 193's state before the owner masked it
  * (bit 0 enabled, 1 pending, 2 active; stray handler entries << 8) and [3] its state after the mask settled. Stages: 1 declared or already open, 2 PMIC service, 3 descriptor memory,
- * 4 configure, 5 native binding, 6 platform init (a733_mmc_init_reason), 7 identification (detail: result), 8 card query (result), 9 interrupt and timer
+ * 4 configure, 5 native binding, 6 platform init (failed source line in 31:0, classified reason in 63:32), 7 identification (detail: result), 8 card query (result), 9 interrupt and timer
  * registration or irq arming (detail 1 platform, 2 or 3 GIC rearm), 10 and 11 not used, 12 GIC mask before the baseline, 37 to 42 the recovery of a failed read (37 restart refused, 38 identification again, 39 card query, 40 interrupt re-armed) or the re-opening of a card found at 1.8 V (41 its read, 42 its close), 30 to 36 a refused read, write or status request (detail: result | platform stage << 8 | platform fault << 16 | core error << 24), 20 enable preconditions, 21 blob copy, 22 blob parse, 23 bounds verify (detail: object state), 24 write binding. */
 uint64_t os_sd_diag[4];
 /* The PF bank's power-mode register, voltage status and selector, raw, as the first open found them at its baseline and as the reopen at
@@ -706,18 +706,9 @@ const struct os_large_device *os_large_device(void)
         if (!a733_mmc_platform_native_init_selected(&native, &providers.shared.locks, xTaskGetCurrentTaskHandle(), SUNXI_MMC_SD,
                 A733_MMC_EMMC_SDC2, admit, &platform)) return DIAGP(5, 0);
         native.operations.dma_sync = dma_sync;
-        /* The PMIC owner serves the radio concurrently. A busy immutable-identity snapshot precedes every
-         * controller operation. Wait within identification's existing deadline, preserving permanent refusals. */
-        unsigned reason;
-        for (;;) {
-            reason = a733_mmc_platform_init_reason(&platform, &config, &native.operations, &native,
-                &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
-            if (reason != A733_MMC_INIT_IDENTITY_BUSY) break;
-            if (!sd_admission() || !sd_time_left(config.deadline_us)) break;
-            sd_pause();
-            if (!sd_admission() || !sd_time_left(config.deadline_us)) break;
-        }
-        if (reason != A733_MMC_INIT_OK) return DIAGP(6, reason);
+        uint64_t init_report = a733_mmc_platform_init_report(&platform, &config, &native.operations,
+                &native, &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
+        if (init_report) return DIAGP(6, init_report);
         opened = 1;
         /* Identification polls for up to a millisecond per wake and yields so that the PMIC task can answer. */
         for (;;) {

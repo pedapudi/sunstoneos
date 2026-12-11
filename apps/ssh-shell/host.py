@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Host side of ssh-shell: the 48-byte result that ss_finish returns (apps/ssh-shell/main.c).
 
-The session's inputs: authorized_keys, the text the SSH service reads; in an image that serves the card's files, the
-card's write bounds come first and authorized_keys second. The radio's full record is read after the return from the
+A shell-only session supplies authorized_keys. A file-service session supplies the card's write bounds followed by
+an optional authorized_keys test input. With bounds alone, the service reads its identity and login keys from the card. The radio's full record is read after the return from the
 descriptor at the image symbol os_radio_result_descriptor (tools/radio_result_channel.py)."""
 import struct
 
@@ -27,7 +27,7 @@ def decode(payload):
     return {'stage': stage, 'failed': bool(failed), 'done': bool(done), 'serving': bool(serving),
             'relay': dict(zip(RELAY, relay)), 'answer': answer, 'files_failure': files,
             'card': {'enabled': enabled, 'stopped': stopped, 'closed': closed},
-            'resources_released': stopped == 1 and enabled == closed and enabled in (1, 2)}
+            'resources_released': stopped == 1 and closed == (2 if enabled == 2 else 1)}
 
 
 def expected(values):

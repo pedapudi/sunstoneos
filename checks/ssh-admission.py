@@ -22,7 +22,8 @@ def main():
     exe = host_rtos.build(args.output,
                           ['checks/ssh-admission.c', 'network/ssh/ssh_pipe.c', 'network/sockring.c'],
                           'ssh-admission', shim=False,
-                          includes=[ROOT / 'network/ssh', ROOT / 'network', ROOT / 'apps/os'],
+                          includes=[ROOT / 'network/ssh', ROOT / 'network', ROOT / 'apps/os',
+                                    host_rtos.CACHE / 'sources/monocypher-4.0.2/src'],
                           defines=['SUNSTONE_A733_OS=1', 'SUNSTONE_MICROPYTHON=1'],
                           flags=['-ffunction-sections', '-fdata-sections', '-fsanitize-address-globals-dead-stripping'],
                           link=['-Wl,--gc-sections,-z,start-stop-gc'])

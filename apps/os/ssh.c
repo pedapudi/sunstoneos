@@ -23,6 +23,7 @@
 #include "python-service.h"
 #endif
 #include <errno.h>
+#include "monocypher.h"
 #ifdef SSH_FILES
 #include "ssh-files.h"
 #include "sunstone_fs.h"
@@ -34,12 +35,6 @@ uint64_t a733_smp_counter(void);
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
 
-/* Each connection's socket rings, each way: the bandwidth-delay product of 100 Mbit/s at a 40 ms round trip, 500 kB,
- * rounded up. The connection's own output queue is the engine's (struct ssh_config out_bytes). */
-#define SSH_RING_BYTES (512u << 10)
-/* Connections TCP holds before the service accepts them: OpenSSH's MaxStartups starts refusing unauthenticated
- * connections at 10. */
-#define SSH_BACKLOG 10u
 /* The service runs below the radio owner (priority 4, apps/board/main.c), so the network task's passes come first. */
 #define SSH_PRIORITY 3u
 /* The generator is reseeded from the TRNG at each accepted connection, so a key exchange's secrets come from bytes the
@@ -97,7 +92,8 @@ static struct {
     size_t keys_bytes;
     struct ssh_drbg drbg;
     uint8_t seed[SSH_SEED_BYTES];
-    struct sunstone_net_call entropy, listen, accept, udp;
+    uint8_t host_seed[32];
+    struct sunstone_net_call entropy, listen, accept, refuse, udp;
     bool entropy_busy, accept_busy;
     struct ss_sock listener;
     struct ss_sock announcer;       /* attached once the UDP call is done */
@@ -185,6 +181,9 @@ static int entropy(void *ctx,uint8_t out[32])
 static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
 {
     (void)ctx;
+#ifdef SSH_FILES
+    if(ssh.request.card_identity)return os_ssh_file_login_keys(data,bytes);
+#endif
     *data=ssh.keys;*bytes=ssh.keys_bytes;
     return 1;
 }
@@ -214,6 +213,12 @@ static void post(struct sunstone_net_call *c,enum sunstone_net_call_op op)
 }
 static bool done(struct sunstone_net_call *c)
 {return atomic_load_explicit(&c->state,memory_order_acquire)==SUNSTONE_NET_CALL_DONE;}
+
+static bool listener_accept_ready(void)
+{
+    return !ssh.accept_busy &&
+        (!atomic_load_explicit(&ssh.refuse.state,memory_order_relaxed)||done(&ssh.refuse));
+}
 
 static void ask_entropy(void)
 {
@@ -642,9 +647,9 @@ static void accept_one(void)
     struct ssh_conn *c=k?ssh_conn_open(ssh.server,now_us()):NULL;
     if(!c){
         if(k)release(NULL,k,sizeof *k);
-        /* No memory for the connection: the socket closes at once and the peer sees the close. */
-        static struct sunstone_net_call refuse;
-        if(done(&refuse)||!atomic_load(&refuse.state)){refuse=(struct sunstone_net_call){.sock=s};post(&refuse,SUNSTONE_NET_CALL_CLOSE);}
+        /* Keep the socket's close request until the network task takes it. */
+        ssh.refuse=(struct sunstone_net_call){.sock=s};
+        post(&ssh.refuse,SUNSTONE_NET_CALL_CLOSE);
         return;
     }
     k->ssh=c;k->sock=s;
@@ -724,6 +729,8 @@ static int configure_commands(struct ssh_config *config)
     if (ssh.request.python_heap_bytes) ssh.table[used++] = os_python_command;
 #endif
     *config = (struct ssh_config){.commands=ssh.table, .command_count=used,
+        .packet_bytes=ssh.request.packet_bytes, .channel_window=ssh.request.tcp_buffer_bytes,
+        .out_bytes=ssh.request.tcp_buffer_bytes, .host_seed=ssh.request.card_identity?ssh.host_seed:NULL,
         .history_bytes=ssh.request.history_bytes, .refresh_us=ssh.request.refresh_us,
         .complete_object=os_ssh_info_complete, .admit_pipeline=admit_pipeline, .bind_pipeline=bind_pipeline,
         .app_pipe_alloc=app_pipe_alloc, .app_pipe_release=app_pipe_release, .wake_shell=wake_service};
@@ -772,6 +779,9 @@ static void stop_service(void)
 #ifdef SUNSTONE_MICROPYTHON
     os_python_stop();
 #endif
+    ssh_server_destroy(ssh.server);ssh.server=NULL;
+    crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
+    release(NULL,ssh.keys,ssh.keys_bytes);ssh.keys=NULL;
     int clean=1;
 #ifdef SSH_FILES
     clean=os_ssh_files_unmount();
@@ -803,7 +813,8 @@ static void task(void *unused)
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
 #ifdef SSH_FILES
     if(ssh.answer&&ssh.request.files)
-        ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&env);
+        ssh.answer=os_ssh_files_mount(ssh.request.files,ssh.request.file_buffer_bytes,&env,
+                                      ssh.request.card_identity?ssh.host_seed:NULL);
 #endif
     struct ssh_config config;
     if(ssh.answer==1)ssh.answer=configure_commands(&config);
@@ -813,7 +824,10 @@ static void task(void *unused)
                                      ssh.request.python_ring_bytes,config.fs,python_wake_ssh);
 #endif
 #ifdef SSH_FILES
-    if(ssh.answer!=1)(void)os_ssh_files_unmount();
+    if(ssh.answer!=1){
+        crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
+        (void)os_ssh_files_unmount();
+    }
 #endif
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
     os_application_wake_task(ssh.waiter);
@@ -823,10 +837,11 @@ static void task(void *unused)
     ask_entropy();
     while(!done(&ssh.entropy))sleep_or_stop();
     ssh.entropy_busy=false;
-    if(ssh.entropy.result!=1||!seed_first())park();
+    if(ssh.entropy.result!=1||!seed_first()){crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);park();}
     ssh.server=ssh_server_create(&env,&config);
-    ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,.backlog=SSH_BACKLOG,
-        .ring_bytes=SSH_RING_BYTES};
+    crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
+    ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
+        .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
     if(ssh.server)post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);
     if(!ssh.server)park();
     while(!done(&ssh.listen))sleep_or_stop();
@@ -846,7 +861,7 @@ static void task(void *unused)
             if(ssh.accept.result==1){ss_sock_rx_consume(&ssh.listener,1);accept_one();}
         }
         const uint8_t *p1,*p2;size_t n1,n2;
-        if(!ssh.accept_busy&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
+        if(listener_accept_ready()&&ss_sock_rx_peek(&ssh.listener,&p1,&n1,&p2,&n2)){
             ssh.accept=(struct sunstone_net_call){.sock=ssh.listen.sock};
             post(&ssh.accept,SUNSTONE_NET_CALL_ACCEPT);ssh.accept_busy=true;
         }
@@ -877,7 +892,7 @@ static void task(void *unused)
             restart_progress(k,waiting,false);
             pk=&k->next;
         }
-        if(!ssh.accept_busy&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
+        if(listener_accept_ready()&&!ss_sock_wait_prepare(&ssh.listener,SS_WAIT_RX))again=true;
         for(struct ss_ssh_run *r=ssh.runs;r;r=r->next_run)if(run_live(r)&&!ss_kernel_sleep(&r->kernel))again=true;
         if(!again){
             const uint64_t t=now_us();
@@ -924,7 +939,10 @@ int ss_ssh_serve(const struct ss_ssh *config)
 #else
     const unsigned file_limit=0;
 #endif
-    if(!owner||!ss_grant()||!config||(config->authorized_keys_bytes&&!config->authorized_keys)||
+    if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
+       (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
+       (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
+       (config->authorized_keys_bytes&&!config->authorized_keys)||
        (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
        config->files>file_limit||
 #ifndef SUNSTONE_MICROPYTHON

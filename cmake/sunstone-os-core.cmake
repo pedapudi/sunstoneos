@@ -590,7 +590,8 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   if(SUNSTONE_A733_OS_SD_WRITE)
     # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
     # calls over the SD owner's device, since it never calls the application's code.
-    list(APPEND os_ssh_sources apps/os/ssh-files.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+    list(APPEND os_ssh_sources apps/os/ssh-files.c network/ssh/ssh_files.c network/ssh/ssh_identity.c
+      drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
   endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")

@@ -32,6 +32,13 @@ The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µ
 
 ## Known limits
 
+- **Real-time wake latency with system information.** Per-task CPU timing is off on cores 1–7. With the reader
+  idle, the largest increase in worst busy wake was 1.583 µs on CPU1, within its 2.917 µs spread across three
+  control runs. The acceptance threshold is 1 µs. With `top` reading every 10 ms on CPU0, real-time operation
+  remains **unqualified**. CPU5 increased by 6.750 µs and CPU7 by 1.917 µs, both beyond their control spreads.
+  CPU0 recorded more L2 refills while notifying its local task before releasing CPU5. CPU7 recorded more backend
+  stall cycles during scheduler work. The scheduler work that remains is to isolate real-time cores from memory
+  traffic on CPU0. [Interleaved board runs](../evidence/sysinfo-latency.jsonl) · [Measurement and configuration](../designs/system-information.md#cpu-time-and-interrupt-cost-on-cores-17)
 - **Idle pull is on in the default fork** and every fork figure was measured with it on. A missed pull is a performance defect only: it cannot lose or duplicate a task, move a pinned task or invert priority. The cost of a miss is unmeasured. The eight-core check's stranding phase fails on the wall clock about 1 run in 50 at host load 30 and in none of 43 runs on the instruction counter.
 - **Unmasked task-lock wait.** An EL0 task cannot read the mask, so the wait infers an open mask from a zero critical nesting count. A bare `portSET_INTERRUPT_MASK` outside a critical section can wait with the mask raised for at most 100 µs. The limit is checked only when an event wakes the core, so a wait behind a long holder can last as long as the holder (914 µs once).
 - **Panic fixed.** One fork soak panicked before the exit guard existed (`1793608348858278119-8f8e4282`). A QEMU case reproduces it, and the fixed image ran 16 clean soaks. Board hours with control interrupts stay a watched item.

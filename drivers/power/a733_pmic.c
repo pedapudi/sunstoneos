@@ -229,8 +229,9 @@ unsigned a733_pmic_work(const struct a733_pmic *p,uint64_t now,uint64_t *spin_un
 enum a733_pmic_status a733_pmic_identity(struct a733_pmic *p,struct a733_pmic_lifetime *out)
 {
     if(!p || p->self!=p || !outside(p,out,sizeof(*out)))return A733_PMIC_INVALID;
-    if(!enter(p))return A733_PMIC_BUSY;
-    *out=identity(p);return leave(p,p->failed ? A733_PMIC_RETAINED : A733_PMIC_READY);
+    const unsigned word=a733_power_authority_load(&p->rails->authority);
+    *out=identity(p);
+    return word&A733_POWER_PROVIDER_FAULT ? A733_PMIC_RETAINED : A733_PMIC_READY;
 }
 /* No lock: the lifetime and bindings are immutable after init, and the state
  * word carries readiness and every fault that fault() records. */

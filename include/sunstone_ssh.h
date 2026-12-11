@@ -5,6 +5,7 @@
 #ifndef SUNSTONE_SSH_H
 #define SUNSTONE_SSH_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,6 +19,12 @@ struct ss_ssh_command {
 
 struct ss_ssh {
     uint16_t port;                      /* 0: 22 */
+    /* Simultaneous opens the listener must hold while the service accepts them. TCP takes its pending-open limit here. */
+    unsigned pending_opens;
+    /* Bytes in each TCP ring. Size from the intended byte rate times the path's round-trip time. */
+    uint32_t tcp_buffer_bytes;
+    /* Largest received SSH wire packet, 0 for RFC 4253 section 6.1's mandatory 35,000 bytes. */
+    uint32_t packet_bytes;
     /* The public keys that may log in, in OpenSSH's authorized_keys format; only ssh-ed25519 lines without options
      * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
     const void *authorized_keys;
@@ -35,9 +42,9 @@ struct ss_ssh {
      * flush buffer of file_buffer_bytes, a multiple of 512. A buffer holds one allocation unit while the card writes the
      * one before it, so it needs the unit (4 MiB on the boards' cards) plus what a client sends in the card's slowest
      * unit write, 0.75 s (include/sunstone_fs.h ss_fs_init_files). The service takes files * file_buffer_bytes and the
-     * volume's own memory from the OS's memory and mounts the volume before it answers. The image is built with
-     * SUNSTONE_A733_OS_SD_WRITE; the application has enabled the card's writes (ss_storage_enable) and leaves the card to
-     * the service until ss_ssh_stop returns. */
+     * volume's own memory from the OS's memory and mounts the volume before it answers. With a read grant the service
+     * reads a clean card. Writes require SUNSTONE_A733_OS_SD_WRITE and ss_storage_enable. The application leaves the
+     * card to the service until ss_ssh_stop returns. */
     unsigned files;
     size_t file_buffer_bytes;
     /* Per-channel editor history and the interval for periodic commands, in bytes and microseconds. */
@@ -47,6 +54,9 @@ struct ss_ssh {
     size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
     /* A returning application's main task can accept a request to drain the service and finish. */
     unsigned allow_restart;
+    /* Use /ssh/host_ed25519 and its public companion from the card. Reload /ssh/authorized_keys at each
+     * authentication. Requires files and an empty in-memory authorized_keys declaration. */
+    bool card_identity;
 };
 #define SS_SSH_ANNOUNCE_MAGIC "sunstone-ssh"
 #define SS_SSH_ANNOUNCE_BYTES (sizeof(SS_SSH_ANNOUNCE_MAGIC) - 1u + 8u + 2u + 32u)
@@ -54,8 +64,9 @@ struct ss_ssh {
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
  * ss_ssh_stop or the session's end. 0 when the image lacks the service, the call repeats, or the arguments are refused.
  * Negative when the card's files could not be served: bits 15:8 name the step (1 memory, 2 the flush buffer's
- * registration, 3 the card's device, 4 the partition, 5 the mount, 6 the file calls) and bits 7:0 hold the FAT32
- * service's status (include/fat32_rw.h FWR_), negated; the service then serves nothing. */
+ * registration, 3 the card's device, 4 the partition, 5 the mount, 6 the file calls, 7 the provisioned host key, 8 the file worker)
+ * and bits 7:0 hold the FAT32 status (include/fat32_rw.h FWR_) or errno.
+ * The service then serves nothing. */
 int ss_ssh_serve(const struct ss_ssh *config);
 /* Ends the service: every connection ends, which closes its open files and removes unfinished replacements, and a
  * mounted volume is unmounted, its free-space hint and clean flag written. 1 when that succeeded, 0 when the unmount

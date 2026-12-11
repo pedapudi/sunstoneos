@@ -16,6 +16,7 @@ static FILE *disk;
 static uint64_t sectors;
 static unsigned writes;
 static int grant;
+static const char *host_key, *public_key;
 static size_t registered, owner_bytes;
 static void *pool, *interrupt_open;
 static const struct ssh_file_ops *ops;
@@ -100,7 +101,7 @@ static long finish(void *ticket, struct ssh_file_request *out)
 
 static void transfer_pair(const struct ssh_fs *f)
 {
-    static uint8_t bytes[SSH_PAYLOAD_MAX];
+    static uint8_t bytes[SSH_MIN_PAYLOAD_BYTES];
     int fd = f->open(f->ctx, "/pair.bin", SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
     assert(fd >= 0);
     const size_t baseline = owner_bytes;
@@ -133,11 +134,27 @@ static void transfer_pair(const struct ssh_fs *f)
     assert(!f->remove(f->ctx, "/pair.bin"));
 }
 
+/* Provision the test volume through the same writer before remounting it with card identity. */
+static void import_file(const struct ssh_fs *f, const char *path, const char *source)
+{
+    FILE *in = fopen(source, "rb");
+    assert(in && !fseek(in, 0, SEEK_END));
+    long size = ftell(in);
+    assert(size > 0 && !fseek(in, 0, SEEK_SET));
+    uint8_t *data = malloc((size_t)size);
+    assert(data && fread(data, 1, (size_t)size, in) == (size_t)size && !fclose(in));
+    int fd = f->open(f->ctx, path, SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
+    assert(fd >= 0);
+    assert(f->write(f->ctx, fd, UINT64_MAX, data, (size_t)size) == size && !f->close(f->ctx, fd));
+    free(data);
+}
+
 static void run(void *unused)
 {
     struct ssh_env env = {.alloc=alloc,.release=release};
     assert(!os_ssh_file_system() && !os_ssh_file_queue());
-    assert(os_ssh_files_mount(1, 8192, &env) == 1);
+    uint8_t seed[32];
+    assert(os_ssh_files_mount(1, 8192, &env, grant ? NULL : seed) == 1);
     const struct ssh_fs *f = os_ssh_file_system();
     ops = os_ssh_file_queue();
     assert(f && ops);
@@ -166,6 +183,18 @@ static void run(void *unused)
         assert(f->open(f->ctx, name, SSH_FS_WRITE|SSH_FS_TRUNCATE) == -EROFS);
         assert(f->mkdir(f->ctx, "/new") == -EROFS);
     }
+    if (grant) {
+        assert(!f->mkdir(f->ctx, "/ssh"));
+        import_file(f, "/ssh/host_ed25519", host_key);
+        import_file(f, "/ssh/host_ed25519.pub", public_key);
+        import_file(f, "/ssh/authorized_keys", public_key);
+    } else {
+        assert(f->open(f->ctx, "/ssh/host_ed25519", SSH_FS_READ) == -EACCES);
+        struct ssh_file_request req = {.op=SSH_FILE_OPEN,.path="/SSH/HOST_ED25519",.flags=SSH_FS_READ};
+        void *ticket;
+        assert(!ops->submit(ops->ctx, &req, &ticket));
+        assert(finish(ticket, NULL) == -EACCES);
+    }
     struct ssh_fs_stat st;
     assert(!f->stat(f->ctx, name, &st) && st.size == 10);
     /* Cancel a directory open while its cursor is being allocated. */
@@ -182,6 +211,12 @@ static void run(void *unused)
     ops->cancel(ops->ctx, ticket);
     int fd = f->open(f->ctx, name, SSH_FS_READ);
     assert(fd >= 0);
+    if (!grant) {
+        const uint8_t *keys;
+        size_t n;
+        assert(os_ssh_file_login_keys(&keys, &n));
+        assert(n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
+    }
     char bytes[32];
     r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=UINT64_MAX,.bytes=6};
     assert(!ops->submit(ops->ctx, &r, &ticket));
@@ -200,7 +235,9 @@ static void run(void *unused)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    assert(argc == 5);
+    host_key = argv[3];
+    public_key = argv[4];
     grant = !strcmp(argv[2], "rw");
     disk = fopen(argv[1], grant ? "r+b" : "rb");
     assert(disk && !fseek(disk, 0, SEEK_END));

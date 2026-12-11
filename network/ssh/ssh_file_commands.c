@@ -256,7 +256,7 @@ static bool read_file(struct ssh_cmd *cmd, struct file_state *s)
         size_t room = ssh_cmd_room(cmd);
         if (room && edge) room = ssh_pipe_reserve(edge, &s->read_target);
         if (!room) return edge && ssh_pipe_broken(edge);
-        s->requested = room < SSH_PAYLOAD_MAX ? room : SSH_PAYLOAD_MAX;
+        s->requested = room;
         if (!edge) {
             if (!file_buffer(cmd, s, s->requested)) return true;
             s->read_target = s->buffer;
@@ -286,11 +286,10 @@ static bool write_file(struct ssh_cmd *cmd, struct file_state *s)
     const uint8_t *src = NULL;
     if (edge) {
         size_t span = ssh_cmd_readable(cmd) ? ssh_pipe_peek(edge, &src) : 0;
-        if (!s->ticket) s->requested = span < SSH_PAYLOAD_MAX ? span : SSH_PAYLOAD_MAX;
+        if (!s->ticket) s->requested = span;
     } else {
         if (s->bytes == s->position) {
-            size_t have = ssh_cmd_readable(cmd);
-            size_t take = have < SSH_PAYLOAD_MAX ? have : SSH_PAYLOAD_MAX;
+            size_t take = ssh_cmd_readable(cmd);
             if (!file_buffer(cmd, s, take)) return true;
             s->bytes = take ? ssh_cmd_read(cmd, s->buffer, take) : 0;
             s->position = 0;

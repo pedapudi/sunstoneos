@@ -11,8 +11,9 @@
  *
  * Built with SUNSTONE_A733_OS_SD_WRITE (SSH_SHELL_FILES), it also gives the service the card's FAT32 data partition for
  * SFTP and the shell's file commands: the session's first input is then the card's write bounds, which it enables
- * (ss_storage_enable) before ss_ssh_serve, and authorized_keys is the second. After the serve stage it stops the service,
- * which unmounts the volume, and closes the card. */
+ * (ss_storage_enable) before ss_ssh_serve. If there is a second input it provides authorized_keys for the test;
+ * with only the write bounds the service reads its host key and authorized_keys from the card. After the serve stage
+ * the application stops the service, which unmounts the volume, and closes the card. */
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
 #include "sunstone_ssh.h"
@@ -28,6 +29,10 @@
 #include <stdlib.h>
 
 #define ANNOUNCE_PORT 41731u
+/* The network stack's 300 Mbit/s target at the 5 ms round trip measured on the SSH test link. */
+#define TCP_BUFFER_BYTES (UINT64_C(300000000) * 5000u / (8u * 1000000u))
+/* The board harness opens one TCP connection at a time. */
+#define PENDING_OPENS 1u
 /* The run's rings: the input ring bounds the input to 256 KiB per round trip, 420 Mbit/s at the 5 ms round trip
  * measured on the board's Wi-Fi; the output ring is the same size. */
 #define RELAY_RING_BYTES (256u << 10)
@@ -172,17 +177,23 @@ static void wait_station(uint64_t until, struct ss_radio_status *status, bool al
 
 void ssh_shell_main(const struct ss_grant *grant)
 {
+    if (!grant || !grant->finish_by_us || !grant->region_count) ss_fail(2);
 #ifdef SSH_SHELL_FILES
     const unsigned keys = 1;
 #else
     const unsigned keys = 0;
 #endif
-    if (!grant || !grant->finish_by_us || grant->region_count < keys + 1) ss_fail(2);
-    struct ss_ssh ssh = {.authorized_keys = grant->regions[keys].base,
-                         .authorized_keys_bytes = grant->regions[keys].bytes,
+    struct ss_ssh ssh = {.pending_opens = PENDING_OPENS,
+                         .tcp_buffer_bytes = TCP_BUFFER_BYTES,
                          .announce = ANNOUNCE_PORT,
                          .commands = commands,
                          .command_count = sizeof commands / sizeof commands[0]};
+    if (grant->region_count > keys) {
+        ssh.authorized_keys = grant->regions[keys].base;
+        ssh.authorized_keys_bytes = grant->regions[keys].bytes;
+    } else {
+        ssh.card_identity = true;
+    }
 #ifdef SUNSTONE_MICROPYTHON
     /* The script retains 16 KiB of objects across GC. The rest of the heap holds the compiler,
      * module dictionaries, registry snapshots and collection temporaries. */
@@ -206,7 +217,7 @@ void ssh_shell_main(const struct ss_grant *grant)
 #endif
     const uint64_t until = grant->finish_by_us;
     relay_until = until;
-    result.answer = ss_ssh_serve(&ssh);
+    if (result.enabled || !ssh.card_identity) result.answer = ss_ssh_serve(&ssh);
     result.serving = result.answer == 1;
     if (result.serving && !ss_task_create_static_affinity_set(relay_task, "relay", RELAY_STACK_WORDS, NULL, 2,
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))

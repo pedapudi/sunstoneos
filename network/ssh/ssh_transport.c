@@ -18,6 +18,9 @@ static const char CIPHER_NAME[] = "chacha20-poly1305@openssh.com";
  * not be empty (design section 3). */
 static const char MAC_NAME[] = "hmac-sha2-256";
 
+/* Authentication prepends the session ID as an SSH string to the request's signed fields (RFC 4252 7). */
+#define SSH_AUTH_PREFIX_BYTES (4u + sizeof((struct ssh_conn){0}.session_id))
+
 /* Packets in either direction after which the server starts a new key exchange, so the 32-bit sequence number that is
  * the cipher's nonce never repeats under one key (RFC 4344 3.1): half the sequence space leaves the exchange room. */
 #define REKEY_PACKETS (1ull << 31)
@@ -42,22 +45,25 @@ static bool reseed(struct ssh_server *s)
 struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh_config *config)
 {
     if (!env || !env->alloc || !env->release || !env->entropy || !config) return NULL;
+    const uint32_t packet = config->packet_bytes ? config->packet_bytes : SSH_MIN_PACKET_BYTES;
+    if (packet < SSH_MIN_PACKET_BYTES || (uint64_t)packet + SSH_AUTH_PREFIX_BYTES > SIZE_MAX) return NULL;
+    const uint32_t output_minimum = 2u * SSH_WIRE(SSH_MIN_PAYLOAD_BYTES);
     struct ssh_server *s = env->alloc(env->ctx, sizeof *s);
     if (!s) return NULL;
     s->env = *env;
     s->config = *config;
-    if (!s->config.channel_window) s->config.channel_window = 256u << 10;
-    /* A channel holds at least two full packets, so a 32 KiB SFTP request with its header always fits. */
-    if (s->config.channel_window < 2 * SSH_PAYLOAD_MAX) s->config.channel_window = 2 * SSH_PAYLOAD_MAX;
+    s->config.packet_bytes = packet;
+    if (!s->config.channel_window) s->config.channel_window = SSH_MIN_PAYLOAD_BYTES;
+    if (config->fs && s->config.channel_window < SFTP_MESSAGE_MAX) s->config.channel_window = SFTP_MESSAGE_MAX;
     if (!s->config.line_bytes) s->config.line_bytes = 4096;
-    if (!s->config.out_bytes) s->config.out_bytes = 128u << 10;
-    if (s->config.out_bytes < 2 * SSH_WIRE(SSH_SCRATCH)) s->config.out_bytes = 2 * SSH_WIRE(SSH_SCRATCH);
+    if (s->config.out_bytes < output_minimum) s->config.out_bytes = output_minimum;
     if (!s->config.login_grace_us) s->config.login_grace_us = 120000000;
     if (!s->config.max_auth_tries) s->config.max_auth_tries = 6;
     if (!reseed(s)) { env->release(env->ctx, s, sizeof *s); return NULL; }
     uint8_t seed[32];
     if (config->host_seed) memcpy(seed, config->host_seed, 32);
     else ssh_rng_bytes(&s->rng, seed, 32);
+    s->config.host_seed = NULL;
     crypto_ed25519_key_pair(s->host_secret, s->host_public, seed);   /* Wipes the seed. */
     return s;
 }
@@ -89,7 +95,8 @@ size_t ssh_out_room(const struct ssh_conn *c)
     size_t free = c->out_cap - (c->out_len - c->out_head);
     if (free < SSH_WIRE(0)) return 0;
     free -= SSH_WIRE(0);
-    return free < SSH_PAYLOAD_MAX ? free : SSH_PAYLOAD_MAX;
+    /* The peer's receive budget is unknown above the payload size required by RFC 4253 6.1. */
+    return free < SSH_MIN_PAYLOAD_BYTES ? free : SSH_MIN_PAYLOAD_BYTES;
 }
 
 bool ssh_can_send_data(const struct ssh_conn *c)
@@ -185,11 +192,12 @@ struct ssh_conn *ssh_conn_open(struct ssh_server *s, uint64_t now_us)
     if (!c) return NULL;
     c->server = s;
     c->now = c->opened_us = now_us;
-    c->in_cap = 4 + SSH_PACKET_MAX + SSH_TAG;
+    c->in_cap = s->config.packet_bytes;
     c->out_cap = s->config.out_bytes;
+    c->payload_cap = c->in_cap + SSH_AUTH_PREFIX_BYTES;
     c->in = zalloc(s, c->in_cap);
     c->out = zalloc(s, c->out_cap);
-    c->payload = zalloc(s, SSH_SCRATCH);
+    c->payload = zalloc(s, c->payload_cap);
     if (!c->in || !c->out || !c->payload) { ssh_conn_free(c); return NULL; }
     memcpy(c->out, SSH_VERSION "\r\n", sizeof SSH_VERSION + 1);
     c->out_len = sizeof SSH_VERSION + 1;
@@ -207,7 +215,7 @@ void ssh_conn_free(struct ssh_conn *c)
     release(s, c->kexinit_peer, c->kexinit_peer_len);
     release(s, c->in, c->in_cap);
     release(s, c->out, c->out_cap);
-    release(s, c->payload, SSH_SCRATCH);
+    release(s, c->payload, c->payload_cap);
     crypto_wipe(c, sizeof *c);
     release(s, c, sizeof *c);
 }
@@ -599,7 +607,8 @@ static bool process_one(struct ssh_conn *c)
             uint32_t len = sealed ? ssh_cipher_length(&c->rx.cipher, c->rx.seq, c->in) : ssh_be32(c->in);
             /* The length excludes itself; the encrypted part (the whole packet when unencrypted) is a whole number
              * of 8-byte blocks, and holds the padding length, at least one payload byte and 4 bytes of padding. */
-            if (len < 8 || len > SSH_PACKET_MAX || (sealed ? len : len + 4) % 8) {
+            const size_t overhead = 4u + (sealed ? SSH_TAG : 0u);
+            if (len < 8 || len > c->in_cap - overhead || (sealed ? len : len + 4) % 8) {
                 ssh_disconnect(c, SSH_DISCONNECT_PROTOCOL_ERROR, "bad packet length");
                 return false;
             }

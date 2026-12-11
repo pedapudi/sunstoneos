@@ -13,8 +13,11 @@
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
 
+struct login_request { const uint8_t **data; size_t *bytes; };
+
 struct job {
     struct job *next;
+    struct login_request *login; /* synchronous authentication lookup, private to the SSH task */
     struct ssh_file_request request;
     struct job *handle;          /* reserved close for a successful open */
     TaskHandle_t waiter;
@@ -245,7 +248,9 @@ static void serve(struct job *j)
     taskENTER_CRITICAL();
     bool skip = j->canceled && !closes(j->request.op);
     taskEXIT_CRITICAL();
-    long result = skip ? -ECANCELED : execute(&j->request);
+    long result;
+    if (j->login) result = ssh_files_login_keys(mount, j->login->data, j->login->bytes);
+    else result = skip ? -ECANCELED : execute(&j->request);
     struct job *unused = j->handle;
     taskENTER_CRITICAL();
     if (unused && result >= 0) {
@@ -319,6 +324,25 @@ static int stop(void)
         bool stopped = !mount;
         taskEXIT_CRITICAL();
         if (stopped) return clean;
+        (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
+    }
+}
+
+int os_ssh_file_login_keys(const uint8_t **data, size_t *bytes)
+{
+    struct login_request login = { data, bytes };
+    struct job j = { .login=&login, .waiter=xTaskGetCurrentTaskHandle(), .notify_index=SS_NOTIFY_REQUEST_WAIT };
+    taskENTER_CRITICAL();
+    bool online = admitting;
+    if (online) enqueue(&j);
+    taskEXIT_CRITICAL();
+    if (!online) return 0;
+    xTaskNotifyGive(worker);
+    for (;;) {
+        taskENTER_CRITICAL();
+        bool done = j.done;
+        taskEXIT_CRITICAL();
+        if (done) return (int)j.result;
         (void)ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, portMAX_DELAY);
     }
 }
@@ -414,6 +438,7 @@ static int release_card(void)
 {
     bool ok = true;
     if (card.mounted) {
+        ssh_files_forget_keys(&card.files);
         if (writable && fwr_unmount(&card.volume) != FWR_OK) ok = false;
         card.mounted = false;
     }
@@ -441,7 +466,7 @@ static int mount_failed(unsigned step, int status)
     return -(int)(step << 8 | ((unsigned)-status & 255u));
 }
 
-int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env)
+int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, uint8_t *host_seed)
 {
     if (worker || card.pool || !env || !files || files > SS_FS_MAX_FILES || !each ||
         each % FWR_SECTOR || each > SIZE_MAX / files) return -(6 << 8);
@@ -468,5 +493,6 @@ int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env)
         card.registered = true;
     }
     ssh_files_init(&card.files, &card.fs, env);
-    return start(&card.files) ? 1 : mount_failed(7, 0);
+    if (host_seed && (rc = ssh_files_identity(&card.files, host_seed)) < 0) return mount_failed(7, rc);
+    return start(&card.files) ? 1 : mount_failed(8, -ENOMEM);
 }
