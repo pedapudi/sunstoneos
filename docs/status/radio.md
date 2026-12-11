@@ -33,18 +33,19 @@ Every OS image links the radio station, and it starts in a session that grants t
 
 ## The local-network download rate is the access point's forwarding limit
 
-When the sending host and board join the same access point on its 6 GHz and
-5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
-access point loses 1.5 to 2.8% of segments between the two radios. A separate
-access point for the board raises throughput to 201 Mbit/s with zero
-retransmitted segments. The sending host stays on its access point.
-[Radio evidence](../evidence/radio.jsonl)
+The Linux host's wireless sending path limited the local TCP download to
+36.5 Mbit/s. The sender recorded 354
+retransmissions and a median congestion window of 23 segments. At its median
+6.407 ms round-trip time, 23 segments of about 1,448 bytes allow about 42 Mbit/s.
+It recorded zero time limited by the board's receive window or its own send buffer.
+Earlier frame traces located missing segments before their transmission to the board.
+A path through a second access point delivered 201 Mbit/s with zero retransmissions.
+[Radio data](../radio-data.md) · [Linux sender measurements](../evidence/radio.jsonl)
 
-The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
-Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
-as the offered rate rises. The board's receive path reports no dropped frames
-or failed aggregate parsing. A public HTTP download through the same access
-point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
+The board received a 90 MB public HTTP response in 2.843 s, or 253.2 Mbit/s,
+with zero drops reported by the board's receive path. Both downloads used the
+same SunstoneOS TCP receive code and SDIO transport.
+[HTTP board run 1796974807383920394-e66335a3](../evidence/radio.jsonl)
 
 ## Owner cost and PHY mode
 
@@ -94,7 +95,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-61 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+63 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -157,6 +158,8 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796969400363628146-487a6781` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 38.713 s, http_body 9e+07 [B], http_body_time 2825.88 [ms], http_rate 254.787 [Mbit/s], owner_running 1133.62 [ms], owner_share 39.2 [%], owner_passes 25784, owner_running_per_pass 43.97 [µs] |
 | `1796969511746730357-58e30eed` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 59.084 s, lan_upload_reference 180.347 [Mbit/s], lan_upload_current 133.091 [Mbit/s], lan_download 36.479 [Mbit/s], tx_mcs 9, owner_up_reference 14.1 [%], owner_up_current 10.4 [%], owner_down 7.8 [%] |
 | `1796969580876597935-7a461226` | 2026-12-11 | 3-1 | `cdf28bdb6331` | returned | passed | run_total 57.796 s, lan_upload_reference 164.436 [Mbit/s], lan_upload_current 114.076 [Mbit/s], lan_download 45.286 [Mbit/s], tx_mcs 11, owner_up_reference 13.4 [%], owner_up_current 8.9 [%], owner_down 7.5 [%] |
+| `1796974807383920394-e66335a3` | 2026-12-11 | 3-1 | `62ba0961a294` | returned | passed | run_total 36.745 s, http_body 9e+07 B, http_body_time 2843.09 ms, http_rate 253.245 Mbit/s, rx_dropped 0, tcp_out_of_order 13, owner_share 38.4 %, sdio_blocks_per_read 13.58 |
 | `1796976620027470008-28db460e` | 2026-12-11 | 3-1 | `3cc26bec999f` | returned | failed | run_total 59.848 s, socket_cap 240 Mbit/s, lan_download 16.438 Mbit/s, lan_steady_download 16.357 Mbit/s, body_bytes 1.29162e+07 B, kernel_pacing_median 22.093 Mbit/s, kernel_pacing_max_sample 127.281 Mbit/s, sender_retransmissions 149, sender_data_segments 9070, sender_median_cwnd 8 segments, sender_median_rtt 5327 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs, board_rx_drops 0 |
 | `1796976702543184366-64a017bb` | 2026-12-11 | 3-1 | `3cc26bec999f` | returned | inconclusive | run_total 68.841 s, socket_cap 320 Mbit/s, lan_download 16.25 Mbit/s, lan_steady_download 16.289 Mbit/s, body_bytes 1.25252e+07 B, kernel_pacing_median 21.722 Mbit/s, kernel_pacing_max_sample 93.547 Mbit/s, sender_retransmissions 143, sender_data_segments 8794, sender_median_cwnd 8 segments, sender_median_rtt 5514 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs, board_rx_drops 0 |
+| `radio-lan-sender-window` | 2026-12-11 |  | `` | not-run | passed | lan_download 36.479 Mbit/s, sender_retransmissions 354, sender_data_segments 19732, sender_median_cwnd 23 segments, sender_median_rtt 6407 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs |
 <!-- evidence-table:end -->
