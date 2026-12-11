@@ -76,6 +76,7 @@ static struct os_audio_state {
     uint32_t capture_samples,capture_sequence;
     uint64_t capture_first;
     unsigned capturing;
+    atomic_uint capture_milestone;
     atomic_uint_fast64_t events;
     uint64_t request_event,await_sequence;
     uint64_t pending,held,first,frames;
@@ -85,6 +86,7 @@ static struct os_audio_state {
 /* One client posts scalar requests. The EL1 owner keeps buffer authority
  * and stream indices in audio, which the application's tables exclude. */
 enum { CAPTURE_EMPTY,CAPTURE_FILL,CAPTURE_OPEN,CAPTURE_READY,CAPTURE_REFUSED };
+enum { MILE_BOOT,MILE_POOL_READY,MILE_CONFIGURED,MILE_ACTIVE,MILE_PERIOD,MILE_STOPPED };
 static struct {
     atomic_uint open,request,done;
     atomic_uint rate_channels;
@@ -120,15 +122,25 @@ static void audio_event(void *cookie,unsigned event)
 }
 static void await_event(void)
 {audio->await_sequence=audio->request_event;audio->await_event=1;}
-static void fail(void)
+enum { FAIL_STEP=1,FAIL_LIVE,FAIL_DMA };
+static void fail_with(unsigned stage,unsigned cause,uint32_t detail,const void *where)
 {
+    const unsigned milestone=atomic_load_explicit(&audio->capture_milestone,memory_order_acquire);
+    const uint32_t site=SUNSTONE_CRUMB_FAIL_BOARD<<12|(0xa20u|stage)|cause<<16|milestone<<19;
     atomic_store_explicit(&audio->failed,1,memory_order_release);
-    if(!os_quiesce_fault(&audio_quiesce,SUNSTONE_CRUMB_FAIL_SITE(BOARD),
-        0x100u|audio->stage,SUNSTONE_CRUMB_HERE()))board_fail(NULL);
+    if(!os_quiesce_fault(&audio_quiesce,site,detail,where)){
+        board_fail_note(site|SUNSTONE_CRUMB_FAIL_RETURN,detail,where);
+        board_fail(NULL);
+    }
 }
+static void fail(void)
+{fail_with(audio->stage,FAIL_STEP,(uint32_t)audio->reply.phase<<16|audio->reply.result,SUNSTONE_CRUMB_HERE());}
 static _Noreturn void dma_fatal(void *unused)
 {
-    (void)unused;fail();
+    (void)unused;
+    /* The DMA worker or bootstrap owns this path. Its pool publication is
+     * safe to sample without reading the audio owner's current stream stage. */
+    fail_with(31,FAIL_DMA,atomic_load_explicit(&audio->pool.state,memory_order_acquire),SUNSTONE_CRUMB_HERE());
     if(os_cpu_return_failing()||os_quiesce_requested(&audio_quiesce))
         for(;;)vTaskSuspend(NULL);
     platform_panic("OS retained DMA",1);
@@ -230,7 +242,8 @@ static int step(void)
     case POOL:{
         unsigned state=atomic_load_explicit(&audio->pool.state,memory_order_acquire);
         if(state==A733_DMA_POOL_FAILED)return -1;
-        if(state==A733_DMA_POOL_READY)audio->stage=IDLE;
+        if(state==A733_DMA_POOL_READY){audio->stage=IDLE;
+            atomic_store_explicit(&audio->capture_milestone,MILE_POOL_READY,memory_order_release);}
         return 0;}
     case IDLE:{
         if(returning){audio->stage=audio->reap?REAP:RETURN_POOL;return 0;}
@@ -284,6 +297,7 @@ static int step(void)
         }else memcpy(slot,audio->pool.stream_mappings[p.slot].cpu,audio->client.period_bytes);
         if(audio->ring)audio->ring[(n-audio->first)%audio->client.periods]=(struct os_audio_period){
             slot,audio->client.period_bytes,p.frames,p.first_frame,p.observed_before_us,p.observed_after_us};
+        if(n==audio->first)atomic_store_explicit(&audio->capture_milestone,MILE_PERIOD,memory_order_release);
         atomic_store_explicit(&audio->written,n+1,memory_order_release);
         return 0;}
     case CHECK:
@@ -344,7 +358,11 @@ static int pass(void)
        os_quiesce_result(&audio_quiesce)!=OS_QUIESCE_PENDING)return 0;
     unsigned stage=audio->stage,parent=audio->parent.stage,retire=audio->parent.retire_stage;
     uint64_t pending=audio->pending,wait=audio->parent.wait_since;
-    if(!live()){fail();return 0;}
+    if(!live()){
+        uint32_t refusal=board_live_refusal();
+        if(atomic_load_explicit(&audio->failed,memory_order_acquire))refusal|=UINT32_C(1)<<31;
+        fail_with(stage,FAIL_LIVE,refusal,SUNSTONE_CRUMB_HERE());return 0;
+    }
     const int capture_progress=audio->capture_pcm&&!os_cpu_return_requested()&&
         !os_quiesce_requested(&audio_quiesce)&&capture_step();
     if(step()<0){fail();return 0;}
@@ -579,6 +597,7 @@ static int capture_open(void)
     set_client(&c,&wire,frames,NULL);
     audio->pool.service.jobs[0].stream.stream.format=wire;
     audio->capture_bytes=bytes;
+    atomic_store_explicit(&audio->capture_milestone,MILE_CONFIGURED,memory_order_release);
     capture_app.pcm=audio->capture_pcm;
     capture_app.bytes=bytes;
     return 1;
@@ -599,10 +618,12 @@ static int capture_step(void)
         audio->capture_first=first;
         audio->capture_sequence=sequence;
         audio->capturing=1;
+        atomic_store_explicit(&audio->capture_milestone,MILE_ACTIVE,memory_order_release);
     }
     if(atomic_load_explicit(&audio->written,memory_order_acquire)-audio->capture_first<
         audio->client.periods||os_audio_stream_stop()!=1)return 0;
     audio->capturing=0;
+    atomic_store_explicit(&audio->capture_milestone,MILE_STOPPED,memory_order_release);
     atomic_store_explicit(&capture_app.done,audio->capture_sequence,memory_order_release);
     capture_notify();
     return 1;

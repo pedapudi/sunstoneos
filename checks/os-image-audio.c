@@ -35,6 +35,10 @@ static struct os_session session;
 static struct ss_grant grant={.devices=SS_DEVICE_AUDIO_I2S};
 const struct ss_grant *ss_grant(void){return &grant;}
 int ss_live(void){return board_up&&!board_failed?1:-1;}
+static uint32_t failure_site,failure_detail;
+void board_fail_note(uint32_t site,uint32_t detail,const void *where)
+{(void)where;failure_site=site;failure_detail=detail;}
+uint32_t board_live_refusal(void){return board_failed?1u<<28:!board_up?1u<<29:0;}
 const struct os_session *os_session_admitted(void){return &session;}
 int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
 /* The provider, pin and DMA-pool constructors are outside this model, as in
@@ -187,7 +191,7 @@ static void reset(void)
     mask_mode=mask_attempts=mask_reads=mask_publications=late_irqs=model_critical=model_delays=0;
     memset(&providers,0,sizeof(providers));audio->handle=(TaskHandle_t)(uintptr_t)1;
     phase=DMA_SERVICE_CLOSED;produced=puts_done=reaps=closes=opens=silent=logged=0;
-    sent=held_ticket=0;board_up=1;board_failed=0;parent_polls=0;
+    sent=held_ticket=0;board_up=1;board_failed=0;parent_polls=0;failure_site=failure_detail=0;
     for(unsigned i=0;i<PERIODS;++i)audio->pool.stream_mappings[i].cpu=memory[i];
     atomic_store(&audio->pool.state,A733_DMA_POOL_READY);
 }
@@ -519,6 +523,8 @@ void os_check_run(unsigned selected,unsigned samples)
         check(audio->stage==OPENING&&!audio->pending&&reports==REPORTS(12),74);
         board_up=0;pass();pass();
         check(board_failed&&atomic_load(&audio->failed)&&reports==REPORTS(12),75);
+        check((failure_site&0xfff)==(0xa20|OPENING)&&(failure_site>>16&7)==FAIL_LIVE&&
+              (failure_site>>19&7)==MILE_ACTIVE&&failure_detail==UINT32_C(1)<<29,295);
         os_check_result=1;return;
     }
     if(mode==3){
