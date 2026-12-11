@@ -19,7 +19,15 @@ and no address reaches known_hosts. Then:
    task: 8 MiB each way intact with the exit status its argument names; through a terminal, Ctrl-C ends it with 130;
    a run whose connection drops mid-transfer is given up, and the next run works (the board's result counts the runs
    by how they ended);
-5. with --profile, for an image built with SUNSTONE_SSH_PROFILE, profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
+5. with --files, for an image that serves the card's files (stage 5), the relay's checks give way to file checks
+   under a directory named after the run, on the card's FAT32 data partition: sftp makes it, uploads 8 MiB of random
+   bytes and 1000 more, lists both with their sizes, downloads the 8 MiB intact (SHA-256), renames the small file over
+   the large one (posix-rename@openssh.com) and downloads the result, and removes it; scp writes a 1 MiB file and
+   replaces it with a shorter one (the service's replacement file, renamed over the original at close); and the shell
+   reads it back (cat), lists the directory with no partial file left (ls), renames (mv), refuses to remove a missing
+   file with status 1 and its message (rm), removes the file (rm), creates a subdirectory (mkdir), removes both
+   directories (rmdir), and lists the root to confirm the test directory is gone.
+6. with --profile, for an image built with SUNSTONE_SSH_PROFILE, profiled cat transfers of 1 and 8 MiB: the host samples the TCP state of its ssh socket each 10 ms (ss -ti: round trip,
    congestion window, the board's advertised window, time limited by that window, retransmissions) and records when
    input is taken and output arrives; then the board's stats command reports where the service's time went in that
    connection (apps/os/ssh.c struct conn_stats).
@@ -29,6 +37,7 @@ text the tool keeps.
 """
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -51,7 +60,11 @@ CAT_BYTES = 1 << 20
 # The relay's transfer checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way
 # measured on this link (docs/status/ssh.md).
 RELAY_BYTES = 8 << 20
-CHECKS = 13
+# The file checks also check correctness, not rate: 8 MiB each way, as the relay's transfer.
+FILE_BYTES = 8 << 20
+BASE_CHECKS = 9
+RELAY_CHECKS = 4
+FILE_CHECKS = 5
 SAMPLE_S = 0.01
 LONG_GAP_MS = 10.0  # as the board's SSH_LONG_WAIT_TICKS: a stall at a Wi-Fi round trip
 # ss -ti fields kept from each sample; the rest (addresses among them) are dropped.
@@ -176,7 +189,7 @@ class Board:
         return proc.returncode, self.clean(stdout), self.clean(stderr), time.monotonic() - start
 
 
-def serve(entry, key, wait_s, result, profile):
+def serve(entry, key, wait_s, result, profile, files):
     def check(name, ok, detail=''):
         result['checks'].append({'name': name, 'passed': bool(ok), 'detail': detail})
 
@@ -186,14 +199,16 @@ def serve(entry, key, wait_s, result, profile):
     known_hosts.write_text(host_key_line(host_key))
     board = Board(address, port, key, known_hosts)
     try:
-        tests(board, check, result)
+        tests(board, check, result, relay=not files)
+        if files:
+            file_tests(board, check, result, '/ssh-stage5-%08x' % (entry_epoch(entry) & 0xffffffff), Path(key).parent)
         if profile:
             profiles(board, check, result)
     except (OSError, subprocess.TimeoutExpired) as error:
         result['error'] = board.clean(type(error).__name__ + ': ' + str(error))
 
 
-def tests(board, check, result):
+def tests(board, check, result, relay=True):
     code, out, err, took = board.shell()
     result['shell'] = {'status': code, 'seconds': round(took, 3), 'output': out, 'stderr': err}
     check('shell lists the commands', 'uptime     time since the board started\r\n' in out)
@@ -226,7 +241,11 @@ def tests(board, check, result):
           '%d, %d bytes back' % (r.returncode, len(r.stdout)))
     result['cat_seconds'] = round(took, 3)
     result['cat_mbit_s'] = round(len(data) * 8 / took / 1e6, 2)
+    if relay:
+        relay_tests(board, check, result)
 
+
+def relay_tests(board, check, result):
     data = os.urandom(RELAY_BYTES)
     r, took = board.run(['relay', '7'], data, timeout=90)
     check('8 MiB through the application relay arrives intact', r.stdout == data, '%d bytes back' % len(r.stdout))
@@ -257,6 +276,59 @@ def tests(board, check, result):
     r, _ = board.run(['relay', '3'], data[:64 << 10], timeout=30)
     check('after a run whose connection dropped, the next relay run works', r.returncode == 3 and
           r.stdout == data[:64 << 10], '%d, %d bytes back' % (r.returncode, len(r.stdout)))
+
+
+def file_tests(board, check, result, d, work):
+    """The card's files over SFTP, scp and the shell's file commands, under the run's own directory d."""
+    up, small, mid, small2 = (work / n for n in ('files-up.bin', 'files-small.bin', 'files-mid.bin', 'files-small2.bin'))
+    down, down2 = work / 'files-down.bin', work / 'files-down2.bin'
+    for path, size in ((up, FILE_BYTES), (small, 1000), (mid, 1 << 20), (small2, 1000)):
+        path.write_bytes(os.urandom(size))
+    for path in (down, down2):
+        if path.exists():
+            path.replace(path.with_name(path.name + '.old'))
+    options = ['-P' if a == '-p' else a for a in board.base[1:-1]]
+    batch = work / 'files-batch'
+    batch.write_text(f'mkdir {d}\nput {up} {d}/up.bin\nput {small} {d}/new.bin\nls -l {d}\nget {d}/up.bin {down}\n'
+                     f'rename {d}/new.bin {d}/up.bin\nget {d}/up.bin {down2}\nrm {d}/up.bin\n')
+    start = time.monotonic()
+    r = subprocess.run(['sftp', *options, '-b', str(batch), board.base[-1]], capture_output=True, timeout=120)
+    took = time.monotonic() - start
+    out = board.clean(r.stdout)
+    listed = [line for line in out.splitlines() if not line.startswith('sftp>')]
+    sized = {name: any(re.search(r'\s%d\s.*%s$' % (size, re.escape(name)), line) for line in listed)
+             for name, size in (('up.bin', FILE_BYTES), ('new.bin', 1000))}
+    result['files'] = {'directory': d, 'sftp_status': r.returncode, 'sftp_seconds': round(took, 3),
+                       'sftp_output': out[-1500:], 'sftp_stderr': board.clean(r.stderr)[-600:]}
+    check('files: sftp makes a directory, uploads 8 MiB and 1000 bytes and lists both with their sizes',
+          r.returncode == 0 and all(sized.values()), '%d %r' % (r.returncode, sized))
+    digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None  # noqa: E731
+    check('files: sftp downloads the 8 MiB intact', digest(down) == digest(up), str(digest(down)))
+    check('files: sftp renames a file over an existing one and the target then holds its bytes',
+          digest(down2) == digest(small), str(digest(down2)))
+
+    scp = ['scp', *options]
+    target = '%s:%s/f.bin' % (board.base[-1], d)
+    first = subprocess.run([*scp, str(mid), target], capture_output=True, timeout=60)
+    second = subprocess.run([*scp, str(small2), target], capture_output=True, timeout=60)
+    back, _ = board.run(['cat', d + '/f.bin'], timeout=60)
+    listing, _ = board.run(['ls', d])
+    check("files: scp replaces a file with a shorter one, and the listing holds it alone (sftp's rm removed the other, "
+          'no partial file is left)',
+          first.returncode == 0 and second.returncode == 0 and back.stdout == small2.read_bytes() and
+          listing.stdout == b'- %12d  f.bin\n' % 1000,
+          '%d %d %d bytes %r' % (first.returncode, second.returncode, len(back.stdout), board.clean(listing.stdout)))
+    subdir = d + '/subdir'
+    steps = [(['mv', d + '/f.bin', d + '/g.bin'], 0), (['rm', d + '/nope'], 1), (['rm', d + '/g.bin'], 0),
+             (['ls', d], 0), (['mkdir', subdir], 0), (['rmdir', subdir, d], 0), (['ls', '/'], 0)]
+    runs = [(board.run(cmd)[0], want) for cmd, want in steps]
+    statuses = [res.returncode for res, _ in runs]
+    result['files']['shell_statuses'] = statuses
+    check('files: the shell renames and removes the file, reports a missing file with status 1, '
+          'creates a subdirectory and removes both directories',
+          statuses == [want for _, want in steps] and runs[1][0].stderr.startswith(('rm: %s/nope: ' % d).encode()) and
+          runs[3][0].stdout == b'' and ('%s/' % d[1:]).encode() not in runs[5][0].stdout,
+          '%r %r' % (statuses, board.clean(runs[1][0].stderr)))
 
 
 def profiles(board, check, result):
@@ -305,14 +377,16 @@ def main():
     p.add_argument('--out', required=True, help='JSON file for the results')
     p.add_argument('--wait', type=float, default=900, help='seconds to wait for the announce')
     p.add_argument('--profile', action='store_true', help='profile 1 and 8 MiB transfers (a SUNSTONE_SSH_PROFILE image)')
+    p.add_argument('--files', action='store_true', help="the card's file checks in place of the relay's (stage 5)")
     a = p.parse_args()
     entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     result = {'checks': []}
     try:
-        serve(a.entry, a.key, a.wait, result, a.profile)
+        serve(a.entry, a.key, a.wait, result, a.profile, a.files)
     except (OSError, TimeoutError) as error:
         result['error'] = type(error).__name__ + ': ' + str(error)
-    result['passed'] = 'error' not in result and len(result['checks']) == CHECKS + a.profile and \
+    expected = BASE_CHECKS + (FILE_CHECKS if a.files else RELAY_CHECKS) + a.profile
+    result['passed'] = 'error' not in result and len(result['checks']) == expected and \
         all(c['passed'] for c in result['checks'])
     tmp = a.out + '.part'
     with open(tmp, 'w') as f:

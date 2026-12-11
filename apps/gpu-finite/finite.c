@@ -51,7 +51,7 @@ static int irq_quiet(void)
 static int stopped(void)
 {
     return gpu_application_live(NULL)&&app.service.phase==PVR_GPU_SERVICE_STOPPED&&
-        app.service.owner==PVR_GPU_SERVICE_CLIENTS&&app.service.irq_masked&&!app.service.irq_fault&&
+        app.service.owner==PVR_GPU_SERVICE_NO_CLIENT&&app.service.irq_masked&&!app.service.irq_fault&&
         app.service.stop.phase==PVR_GPU_STOP_STOPPED&&app.service.stop.isolation_observed&&
         app.backend.phase==A733_GPU_BACKEND_ISOLATED&&!atomic_load_explicit(&app.backend.error,memory_order_acquire)&&
         app.power.phase==A733_GPU_PLATFORM_OFF&&!app.power.token&&!app.power.delegated&&

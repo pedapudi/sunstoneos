@@ -406,6 +406,7 @@ void gpu_application_irq(void)
 }
 void a733_smp_diagnostic_start(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
 #ifdef SUNSTONE_GPU_RUNTIME_TEXTURE
     __asm__ volatile("" :: "r"(gpu_runtime_texture_marker),"r"(gpu_depth_blend_marker),"r"(gpu_batch_marker) : "memory");
 #endif
@@ -492,11 +493,13 @@ void a733_smp_diagnostic_start(void)
        !a733_gpu_platform_bind_pmic(&app.power,&app.shared.gpu_native,&app.shared.pmic,&lifetime,9))platform_panic("GPU supply",7);
 #ifndef SUNSTONE_GPU_COMPUTE_APPLICATION
 #ifdef SUNSTONE_GPU_RUNTIME_TEXTURE
-    uint32_t width,height;
+    uint32_t width,height,sample_stride,sample_height;
+    gpu_application_sample_capacity(&sample_stride,&sample_height);
     if(!gpu_application_texture_geometry(&width,&height))platform_panic("GPU texture session",7);
-    const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000,
+        .sample_stride=sample_stride,.sample_height=sample_height};
 #else
-    const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,1000000};
+    const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,.operation_timeout_us=1000000};
 #endif
 #endif
     static const struct a733_gpu_backend_external external={.revoked=&app.fatal};
@@ -523,7 +526,7 @@ void a733_smp_diagnostic_start(void)
 #ifdef SUNSTONE_GPU_LIFECYCLE
        !bind_disposal()||
 #endif
-       !pvr_gpu_service_init(&app.service,&app.firmware.config,3,1)||
+       !pvr_gpu_service_init(&app.service,&app.firmware.config,3, 1, &service_table, sizeof(service_table))||
        !pvr_gpu_service_bind(&app.service,0,app.handles[2])){
         /* Preparation has not opened the GPU. Keep every allocation and
          * prevent a partially bound worker from running, while healthy

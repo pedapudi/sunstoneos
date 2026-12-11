@@ -10,6 +10,7 @@
  * may reference. Measurement code. */
 #include "FreeRTOS.h"
 #include "task.h"
+#include "a733_counter_time.h"
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
 #include "sunstone_bg.h"
@@ -29,7 +30,6 @@ static struct {
 } __attribute__((aligned(64))) stats[TASKS];
 static atomic_uint phase, stop, created, stopped;
 static _Atomic(TaskHandle_t) stop_waiter;
-static uint64_t frequency;
 
 static inline uint64_t counter(void)
 { uint64_t v; __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(v) :: "memory"); return v; }
@@ -51,22 +51,23 @@ static void load(void *argument)
 {
     const unsigned id = (unsigned)(uintptr_t)argument;
     uint32_t seed = id * 2654435761u + 12345u;
+    const uint32_t frequency = a733_counter_time_ready();
     configASSERT(sunstone_deadline_register());
     sleep_until(sunstone_deadline_now_us()+(1+id%5)*UINT64_C(1000));
     while (!stop) {
         const uint32_t r = step(&seed) % 10;
-        const uint64_t length = r < 4 ? 50 : r < 7 ? 200 : r < 9 ? 1000 : 4000;
-        const uint64_t begin = counter(), span = length * frequency / 1000000u;
+        const uint32_t length = r < 4 ? 50 : r < 7 ? 200 : r < 9 ? 1000 : 4000;
+        const uint64_t begin = counter(), span = a733_counter_time_duration_ticks(length, frequency);
         while (counter() - begin < span) {}
         const unsigned p = phase;
         stats[id].bursts[p]++;
         stats[id].busy_ticks[p] += counter() - begin;
-        const uint64_t sleep_us = (1 + step(&seed) % 6)*UINT64_C(1000);
+        const uint32_t sleep_us = (1 + step(&seed) % 6)*1000u;
         const uint64_t slept = counter();
         sleep_until(sunstone_deadline_now_us()+sleep_us);
         const uint64_t woke = counter();
-        const uint64_t due = sleep_us * frequency / 1000000u, elapsed = woke - slept;
-        const uint64_t late_us = elapsed > due ? (elapsed - due) * 1000000u / frequency : 0;
+        const uint64_t due = a733_counter_time_duration_ticks(sleep_us, frequency), elapsed = woke - slept;
+        const uint64_t late_us = elapsed > due ? a733_counter_time_us(elapsed - due) : 0;
         unsigned bin = 0;
         while ((late_us >> bin) > 1 && bin < BINS - 1) ++bin;
         stats[id].bins[phase][bin]++;
@@ -78,7 +79,6 @@ void vSunstoneBgStart(void)
 {
     if (created) return;
     created = 1;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     phase = 1;
     for (unsigned i = 0; i < TASKS; ++i)
         task_handle[i]=xTaskCreateStaticAffinitySet(load, "bg-load", 512, (void *)(uintptr_t)i, 1, task_stack[i], &task_state[i], 0x3f);
@@ -102,7 +102,7 @@ unsigned long ulSunstoneBgValue(unsigned p, unsigned kind, unsigned arg)
     if (p >= PHASES) return 0;
     for (unsigned i = 0; i < TASKS; ++i) {
         if (kind == 0) sum += (unsigned long)stats[i].bursts[p];
-        else if (kind == 1) sum += (unsigned long)(stats[i].busy_ticks[p] * 1000000u / frequency);
+        else if (kind == 1) sum += (unsigned long)a733_counter_time_us(stats[i].busy_ticks[p]);
         else if (arg < BINS) sum += stats[i].bins[p][arg];
     }
     return sum;

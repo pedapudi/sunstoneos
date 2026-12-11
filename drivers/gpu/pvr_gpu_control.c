@@ -124,6 +124,7 @@ enum pvr_gpu_control_result pvr_gpu_control_poll(struct pvr_gpu_control *s, unsi
     if (irq && !s->ops.write32(s->context, 0x8b0, 1)) return fail(s, PVR_GPU_CONTROL_IO);
     int more = 1;
     for (unsigned i = 0; i < budget; ++i) {
+        if (s->event_pending && *s->event_pending >= s->event_capacity) break;
         enum pvr_ccb_result result = pvr_ccb_receive(s->queue, s->last_event);
         if (result == PVR_CCB_AGAIN) { more = 0; break; }
         if (result == PVR_CCB_RESTART) return fail(s, PVR_GPU_CONTROL_RESTART);

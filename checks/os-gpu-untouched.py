@@ -47,7 +47,6 @@ if 'os_gpu_bisect_configuration' in im.symbols:
 def require(ok,why):
  if not ok:raise ValueError(why)
 def field(base,typ,n):return base+im.layouts[typ][n]
-client_count=int(re.search(r'#define PVR_GPU_SERVICE_CLIENTS (\d+)u',(ROOT/'include/pvr_gpu_service.h').read_text())[1])
 steps={3:'pvr_compute_queue_client_bind',4:'a733_gpu_platform_native_init',5:'a733_gpu_platform_init',6:'a733_pmic_identity',7:'a733_gpu_platform_bind_pmic',
  9:'a733_gpu_reserved_prepare',10:'a733_gpu_queue_prepare',11:'a733_gpu_backend_bind',12:'pvr_gpu_service_init',13:'pvr_gpu_service_bind'}
 cases=[('constructor-'+str(n),n,None) for n in (1,2,3,4,5,6,7,9,10,11,12,13)]
@@ -90,7 +89,14 @@ for name,fail_step,mutation in cases:
   slot=field(previous,'a733_fault_report','slot');sf(slot,'a733_fault_record','info',int(re.search(r'#define A733_FAULT_KIND_EXIT (\d+)',(ROOT/'include/a733_fault.h').read_text())[1]),8)
   sf(slot,'a733_fault_record','status',5,8);sf(slot,'a733_fault_record','detail',0x4750554c,8)
  state={'time_us':1000000,'scheduler':1,'suspended':False,'worker_ready':False,'worker_state':None,'setup':[],'getter':0,'queue_reads':0}
- hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
+ clients=SCRATCH + 0x14000
+ with_peer=bool(mutation and mutation.startswith('peer-'))
+ client_count=2+with_peer
+ submitters=SCRATCH + 0x16000
+ put(im.address('submitter_table','/apps/os/gpu.c'),submitters,8)
+ put(im.address('client_table','/apps/os/gpu.c'),clients,8)
+ put(im.address('client_table_bytes','/apps/os/gpu.c'),client_count*sizes['pvr_gpu_service_client']+(client_count+2)*sizes['pvr_gpu_service_message'],8)
+ hooks={im.address(n):n for n in [*steps.values(),'xTaskGetSchedulerState','os_session_admitted','os_large_umem','pvr_fw_heap_init','xTaskGetCurrentTaskHandle','ucPortGetCoreID','a733_smp_counter','vTaskSuspend','eTaskGetState','uxQueueMessagesWaiting']+(['os_application_activity_generation'] if thermal_layout is not None else [])}
  def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
  def hook(cpu,address,size,unused):
   n=hooks.get(address)
@@ -98,6 +104,8 @@ for name,fail_step,mutation in cases:
   if n=='os_application_activity_generation':ret(1)
   elif n=='xTaskGetSchedulerState':ret(state['scheduler'])
   elif n=='os_session_admitted':ret(os)
+  elif n=='os_large_umem':ret(SCRATCH + 0x17000)
+  elif n=='pvr_fw_heap_init':ret(1)
   elif n=='xTaskGetCurrentTaskHandle':ret(0x1234)
   elif n=='ucPortGetCoreID':ret(6)
   elif n=='a733_smp_counter':ret(state['time_us']*24)
@@ -114,16 +122,27 @@ for name,fail_step,mutation in cases:
    if stage==5:sf(power,'a733_gpu_platform','initialized',1)
    elif stage==10:
     sf(component,'pvr_compute_queue','owner',session,8);sf(component,'pvr_compute_queue','service',service,8)
-    sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_BOUND']);sf(component,'pvr_compute_queue','slot_state',enums['PVR_COMPUTE_QUEUE_CLOSED']);sf(component,'pvr_compute_queue','completions',0x8100,8)
+    sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_BOUND'])
+   elif stage==3:
+    sf(component,'pvr_compute_queue','clients',submitters,8)
+    sf(component,'pvr_compute_queue','client_count',1+with_peer)
+    sf(component,'pvr_compute_queue','client_capacity',1+with_peer)
+    sf(submitters,'pvr_compute_queue_client','task',0x1234,8)
+    sf(submitters,'pvr_compute_queue_client','completions',0x8100,8)
+    if with_peer:
+     peer=submitters+sizes['pvr_compute_queue_client']
+     sf(peer,'pvr_compute_queue_client','task',0x2234,8)
+     sf(peer,'pvr_compute_queue_client','completions',0x8400,8)
+     sf(clients+2*client_size,'pvr_gpu_service_client','task',0x2234,8)
    elif stage==11:
     sf(backend,'a733_gpu_backend','initialized',1);sf(backend,'a733_gpu_backend','phase',enums['A733_GPU_BACKEND_BOUND'])
     for key,val in [('service',service),('power',power),('memory',field(field(gpu,'gpu_private','firmware'),'a733_gpu_reserved','memory'))]:sf(backend,'a733_gpu_backend',key,val,8)
    elif stage==12:
     sf(service,'pvr_gpu_service','initialized',1);sf(service,'pvr_gpu_service','worker',0x4567,8);sf(service,'pvr_gpu_service','requests',0x8200,8)
-    sf(service,'pvr_gpu_service','owner',client_count);sf(service,'pvr_gpu_service','irq_masked',1)
-    clients=field(service,'pvr_gpu_service','clients')
+    sf(service,'pvr_gpu_service','owner',0xffffffff);sf(service,'pvr_gpu_service','irq_masked',1)
+    sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',client_count)
     for i in range(client_count):sf(clients+i*client_size,'pvr_gpu_service_client','replies',0x8300+i*16,8)
-   elif stage==13:sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','task',0x1234,8)
+   elif stage==13:sf(clients,'pvr_gpu_service_client','task',0x1234,8)
    ret(field(field(gpu,'gpu_private','firmware'),'a733_gpu_reserved','config') if stage==9 else component if stage==10 else enums['A733_PMIC_READY'] if stage==6 else 1)
  u.hook_add(UC_HOOK_CODE,hook)
  def call(fn,arg=0,arg1=0,arg2=0):
@@ -151,7 +170,7 @@ for name,fail_step,mutation in cases:
   if 'refused-create' in name:
    sf(component,'pvr_compute_queue','create_done',2)
    sf(component,'pvr_compute_queue','create_pending',2 if name.endswith('pending2') else 1)
-   sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','next_ticket',1,8)
+   sf(clients,'pvr_gpu_service_client','next_ticket',1,8)
    if name.endswith('failed'):sf(component,'pvr_compute_queue','phase',enums['PVR_COMPUTE_QUEUE_FAILED'])
  if mutation:
   direct={'started':'started','opened':'opened','ticket':'accepted_ticket','epoch':'epoch','runtime-fault':'failed'}
@@ -161,7 +180,7 @@ for name,fail_step,mutation in cases:
   elif mutation=='lost':sf(component,'pvr_compute_queue','lost',1)
   elif mutation=='service-error':sf(service,'pvr_gpu_service','error',1)
   elif mutation=='backend-error':sf(backend,'a733_gpu_backend','error',1)
-  elif mutation=='client-task':sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','task',0x9999,8)
+  elif mutation=='client-task':sf(clients,'pvr_gpu_service_client','task',0x9999,8)
   elif mutation=='close-ticket':sf(component,'pvr_compute_queue','close_ticket',1,8)
   elif mutation=='published-epoch':sf(service,'pvr_gpu_service','published_epoch',1,8)
   elif mutation=='service-owner':sf(service,'pvr_gpu_service','owner',0)
@@ -175,25 +194,35 @@ for name,fail_step,mutation in cases:
   elif mutation.startswith('row-'):sf(row,'a733_power_domain_row',{'row-request':'request','row-state':'state','row-count':'counted'}[mutation],1)
   elif mutation=='backend-deadline':sf(backend,'a733_gpu_backend','deadline',1,8)
   elif mutation=='service-epoch':sf(service,'pvr_gpu_service','epoch',1,8)
-  elif mutation=='reply-pending':sf(field(service,'pvr_gpu_service','clients'),'pvr_gpu_service_client','pending',1,8)
+  elif mutation=='reply-pending':sf(clients,'pvr_gpu_service_client','pending',1,8)
   elif mutation=='manual-closed':sf(gpu,'gpu_private','manual_closed',1)
   elif mutation in ('backend-recovering','backend-recovery_write','backend-recovery_reset'):
    sf(backend,'a733_gpu_backend',mutation[len('backend-'):],1)
   elif mutation.startswith('service-recovery_'):
    member=mutation[len('service-'):]
    sf(service,'pvr_gpu_service',member,1,8 if member in ('recovery_detected','recovery_stop_deadline','recovery_ready_deadline') else 4)
-  elif mutation in ('application_sequence','timeline_serial','timeline_previous','completed_jobs',
+  elif mutation=='application_sequence':
+   sf(submitters,'pvr_compute_queue_client','sequence',1)
+  elif mutation in ('timeline_serial','timeline_previous','completed_jobs',
                     'reset_pending','recovering','close_pending','final_close'):
    sf(component,'pvr_compute_queue',mutation,1)
   elif mutation.startswith('peer-'):
-   peer=field(component,'pvr_compute_queue','peer')
-   sf(peer,'pvr_compute_queue_client','completions',0x8400,8)
+   peer=submitters+sizes['pvr_compute_queue_client']
    member=mutation[5:]
    if member in ('reserved','submitted'):
     sf(peer,'pvr_compute_queue_client','slot_state',enums['PVR_COMPUTE_QUEUE_'+member.upper()])
    elif member!='record':sf(peer,'pvr_compute_queue_client',member,1,8 if member=='not_after' else 4)
-  elif mutation in ('owed','context-generation','create-ticket','create-pending','unconsumed-record','crumb-pending'):
-   member={'owed':'owed','context-generation':'generation','create-ticket':'create_ticket','create-pending':'create_pending','unconsumed-record':'client_owed','crumb-pending':'crumb_pending'}[mutation]
+  elif mutation=='unconsumed-record':
+   # A refused constructor never binds application submitters. Inject a
+   # purported record only after attaching the fixture owner storage.
+   if fail_step:
+    sf(component,'pvr_compute_queue','clients',submitters,8)
+    sf(component,'pvr_compute_queue','client_count',1)
+    sf(component,'pvr_compute_queue','client_capacity',1)
+    sf(submitters,'pvr_compute_queue_client','completions',0x8100,8)
+   sf(submitters,'pvr_compute_queue_client','client_owed',1)
+  elif mutation in ('owed','context-generation','create-ticket','create-pending','crumb-pending'):
+   member={'owed':'owed','context-generation':'generation','create-ticket':'create_ticket','create-pending':'create_pending','crumb-pending':'crumb_pending'}[mutation]
    sf(component,'pvr_compute_queue',member,1,8 if member=='create_ticket' else 4)
  if fail_step==0:
   result=call('os_gpu_retire')
@@ -251,8 +280,9 @@ for name,fail_step,mutation in cases:
   (a.output/(name+'-result.bin')).write_bytes(u.mem_read(result_address,56))
   if thermal_layout is not None:
    # The table's rows, which os_thermal_start takes from the ledger below 4 GiB: a 60 s session's 602.
-   rl=thermal_layout['readings'];u.mem_map(0x80100000,0x9000)
-   put(rl['address']+rl['members']['rows'],0x80100000,8);put(rl['address']+rl['members']['capacity'],602)
+   rows_address=SCRATCH + 0x20000
+   rl=thermal_layout['readings'];u.mem_map(rows_address,0x9000)
+   put(rl['address']+rl['members']['rows'],rows_address,8);put(rl['address']+rl['members']['capacity'],602)
    policy=field(im.address('thermal','apps/os/thermal.c'),'os_thermal_service','policy')
    sf(policy,'a733_thermal_policy','seen',31,1);sf(policy,'a733_thermal_policy','cpu_critical_millicelsius',70000)
    for i in range(5):
