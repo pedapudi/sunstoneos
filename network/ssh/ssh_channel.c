@@ -65,12 +65,17 @@ size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool e
     struct ssh_conn *c = ch->conn;
     uint8_t *p = c->payload;
     size_t used = 0, out = 0;
-    while (used < n) {
-        if (ch->pty && data[used] == '\n') {
-            if (out + 2 > limit) break;
-            p[header + out++] = '\r';
-        } else if (out + 1 > limit) break;
-        p[header + out++] = data[used++];
+    if (!ch->pty) {
+        used = out = n < limit ? n : limit;
+        memcpy(p + header, data, out);
+    } else {
+        while (used < n) {
+            if (data[used] == '\n') {
+                if (out + 2 > limit) break;
+                p[header + out++] = '\r';
+            } else if (out + 1 > limit) break;
+            p[header + out++] = data[used++];
+        }
     }
     if (!out) return 0;
     p[0] = err ? SSH_MSG_CHANNEL_EXTENDED_DATA : SSH_MSG_CHANNEL_DATA;
