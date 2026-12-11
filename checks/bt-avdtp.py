@@ -21,7 +21,8 @@ root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
 files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-l2cap.c','checks/bt-avdtp.c','checks/bt-avdtp.py',
-       'include/bt_avdtp.h','drivers/bluetooth/bt_avdtp.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c',
+       'include/bt_avdtp.h','drivers/bluetooth/bt_avdtp.c','include/bt_avrcp.h','drivers/bluetooth/bt_avrcp.c',
+       'checks/bt-avrcp.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c',
        'include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c','apps/bluetooth/msbc-source.json']
 manifest={}
 for f in files:
@@ -102,12 +103,17 @@ log+=run([cc,'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',*sanitiz
          'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp_server.c','drivers/bluetooth/bt_avdtp.c','checks/bt-avdtp.c',
          *[str(o) for o in objects],'-lm','-o',str(exe)])
 log+=run([str(exe)])
+avrcp=a.output/'bt-avrcp-model'
+log+=run([cc,'-std=c11','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-Ichecks','-I'+str(a.output),
+         'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c',
+         'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_avrcp.c','checks/bt-avrcp.c','-o',str(avrcp)])
+log+=run([str(avrcp)])
 native=a.output/'bt_avdtp.o'
 log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude','-Ichecks',
           '-c','drivers/bluetooth/bt_avdtp.c','-o',str(native)])
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands
-manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
+manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,avrcp,native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
 manifest['compiler']={'path':cc,'sha256':hashlib.sha256(pathlib.Path(cc).read_bytes()).hexdigest()}
 manifest['result']='AVDTP SBC sink over actual UART/HCI/ACL/L2CAP and SDP with pinned libsbc frames, ASan/UBSan and native AVDTP compilation passed; no physical radio or source device.'
 (a.output/'results.json').write_text(json.dumps(manifest,indent=2)+'\n')

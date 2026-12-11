@@ -2425,6 +2425,34 @@
       "lib/source/utils.c": "5039b34c8e912927d8fea4fbadc65d8d8c7a80707e21494dc79da99f64ebe0da"
     }
   },
+  "zephyr-v4.2.1-avctp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avctp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avctp.c",
+    "sha256": "7059731b61b18b17cb6eefc3a83eeb2524df0f67b4d25cae7cde3ad6ba8713af",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avctp_internal.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avctp_internal.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avctp_internal.h",
+    "sha256": "678afdef9ccc30183bd6c0d0c95a52370ff8d4421e2f976b9c198f474c891ccc",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avrcp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avrcp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avrcp.c",
+    "sha256": "04c491bb4c806a44b81a0a3b28bc4a73f9f87b7d34434376728d4cd9fde0b205",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avrcp_internal.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avrcp_internal.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avrcp_internal.h",
+    "sha256": "845094a8fc63fcc24c3dd2bc06471dea84c3deb7f3d195a6c15b16701ab06161",
+    "license": "Apache-2.0"
+  },
   "bluetooth-core-5-4-hci": {
     "revision": "5.4",
     "url": "https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html",
