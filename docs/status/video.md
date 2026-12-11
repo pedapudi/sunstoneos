@@ -1,31 +1,30 @@
 # Video, image codecs and deinterlacing
 
-**Status: implemented.**
-
-Native JPEG, H.264, HEVC and DI301 paths have host, instruction or device-model evidence. One baseline JPEG decode in the OS image has matched its reference on the board; every other numerical device output is unqualified.
-
-**Software evidence:** source.
-
-**Board-qualified scope:** The OS decoder service's open, cold start and close on port 3-1, and one decode of the 48-by-32 baseline JPEG fixture at the CPU top points: 661 writes equal to the cold model, completion on INTID 81, both IOMMU masters fault-free and the 2,304 output bytes equal to the reference ([video-decode-os.md](../video-decode-os.md#board-stages)). The runner's record of the decode run is `host-error`, because the decoder's answer could not be saved; its measurements are host.py's reading of the run's output.
+The OS exposes baseline JPEG decode and JPEG and H.264 encode. The
+standalone H.264 and HEVC decoders and DI301 deinterlacer have host evidence.
+One returning board run decoded 64 exact 48-by-32 JPEG frames under a single
+open on port 3-1. Board runs also cover JPEG encoding through 1080p and
+H.264 encoding at VGA and 720p. See the [video evidence](../evidence/video.jsonl).
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| JPEG, H.264, HEVC decode and DI301 deinterlacing | host-tested | none | [video-codecs.md](../video-codecs.md), [video-platform.md](../video-platform.md) |
-| Decoder cold start of PLL_VE0 at 624 MHz (N=78, P0=3) | host-tested | 5 writes and at most 109 reads, once per power lifetime | [design](../designs/video-pll.md), `video-pll-host` |
-| Encoder cold start (PLL_VE1 at 624 MHz, power domain 3) | board-qualified, one run | PLL lock in 4 reads; 11 open writes and 7 close writes, once per power lifetime | [design](../designs/video-encode.md#the-cold-start-of-the-encoder), `video-encode-cold` |
-| Numerical device output, baseline JPEG in the OS image | board-qualified, one fixture | trigger to INTID 81 13.5 us; decode request 4.34 ms with the programming batched (8.06 ms with single writes) | [video-decode-os.md](../video-decode-os.md#board-stages) |
-| JPEG encode service (`video-encode` class, venc-check application) | board-run: any size to 1920 by 1080 tried, four 4:2:0 formats, qualities 10 to 99, streaming | 871 pictures per second at 640 by 480 and 296 at 1280 by 720, owner CPU 6 and 3.6 percent of the encode, p99 latency 2.30 and 6.76 ms; the smooth picture's PSNR is within 0.17 dB of a prediction that carries the device's measured DC rounding (luma q=8, 16, 32 and chroma q=9 measured; chroma at other qualities not yet) | [design](../designs/video-encode.md#the-service-and-the-interface) |
-| Numerical device output, H.264, HEVC and other JPEG inputs | open | none | open work 1 |
+| Capability | Scope | Measurement or limit |
+| --- | --- | --- |
+| VE0 cold start | Passed on port 3-1 at the vendor 624 MHz point | The sequence configures PLL_VE0 with N=78 and P0=3 once per power lifetime. [PLL design](../designs/video-pll.md) |
+| Baseline JPEG decode | 64 exact frames on one open with INTID 81 and a clean return | The 48-by-32 fixture took 642.0 µs for the first owner request and 343.8 µs median from application submission to pixel publication across warm frames. Median warm trigger-to-IRQ was 12.8 µs. The API admits input up to 1920 by 1080. Larger-frame throughput and idle power remain open. [Decoder service](../video-decode-os.md#board-stages) |
+| H.264 decode | Standalone host-checked startup and programmed decode | The retained full-HD profile admits pictures up to 1920 by 1080 under its declared reference limits. Board timing and pixels remain unmeasured. The current fixture requires whole-board power removal after the run. [H.264 native](../h264-native.md) |
+| HEVC decode | Standalone host-checked startup and programmed decode | The current Main 8-bit fixture uses two 640-by-480 pictures. Board timing and pixels remain unmeasured. The fixture retains DMA mappings and requires whole-board power removal. [HEVC native](../hevc-native.md) |
+| DI301 deinterlacing | Standalone host evidence | See the DI301 fixture's [hardware limits and preparation](../deinterlace-preparation.md). |
+| VE1 cold start | Passed on the board at the vendor 624 MHz point | The returning encoder acquires power domain 3 and programs PLL_VE1. [Encoder design](../designs/video-encode.md#the-cold-start-of-the-encoder) |
+| JPEG encode | Board-measured YUV 4:2:0 formats and sizes through 1080p | Quality 75 streaming reached 871 pictures/s at VGA and 296 pictures/s at 720p. [Encoder design](../designs/video-encode.md#the-service-and-the-interface) |
+| H.264 encode | Board-measured High-profile VGA and 720p streams | The measured streams reached 871 pictures/s at VGA and 316 pictures/s at 720p. FFmpeg decoded the outputs from four passing runs. [Video evidence](../evidence/video.jsonl) |
 
 ## Open work
 
-1. Qualify physical arithmetic, cache visibility, confinement, interrupts, drain, output and recovery for every codec.
-2. Allow more than one decoded frame per image lifetime; OS decode accepts one, and repeated-frame throughput, IRQ completion, CPU cost and idle power are open in the [real-time audit](driver-realtime-audit.md).
-3. Add H.264 fields, wider formats, long-term B references and unrestricted streaming; add HEVC Main10, larger geometry, slices, tiles, wavefront parallel processing and B pictures.
-4. Add encoder rate control, unique per-picture inputs and wider modes, quality, geometry and repetition.
-5. Replace modeled entropy, completion and reference contents with device results; programming matches the pinned vendor-library reference.
+1. Qualify sustained decode at larger JPEG sizes and validate fault recovery on the board.
+2. Add returning H.264 and HEVC fixtures with measured output, retirement and recovery.
+3. Qualify DI301 arithmetic, interrupt delivery and drain.
+4. Add encoder rate control, unique per-picture inputs and wider modes, quality and geometry.
 
 ## Evidence
 
@@ -34,7 +33,7 @@ Design: [video decoder PLL](../designs/video-pll.md) (`docs/evidence/video-pll.j
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-video-20261101.md).
 
 <!-- evidence-table:begin -->
-22 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+23 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -60,4 +59,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1796829227791472139-ee95ad72` | 2026-12-09 | 3-1 | `29183c6c89a4` | returned | failed | run_total 23.888 s, pictures 36 |
 | `1796829333865379295-f33c688f` | 2026-12-09 | 3-1 | `1dd9e2f58945` | returned | passed | run_total 23.999 s, pictures_per_second 871, owner_cpu_median 104 us, device_idle_gap 147 us, latency_p99 3217 us |
 | `1796829691347889894-77fe8b17` | 2026-12-09 | 3-1 | `385eebdd4053` | returned | passed | run_total 24.259 s, pictures_per_second 316, owner_cpu_median 149 us, device_idle_gap 193 us, latency_p99 6563 us |
+| `1796969422728745780-6a6ec6ed` | 2026-12-11 | 3-1 | `120b313d081f` | returned | passed | run_total 24.022 s, frames 64 count, before_owner_request 4341 us, first_owner_request 641.958 us, first_application_request 647.792 us, warm_application_median 343.792 us, warm_application_max 369.583 us, first_trigger_to_irq 13.458 us, warm_trigger_to_irq_median 12.833 us, first_irq_to_drain 41.292 us, first_drain_to_written 117.917 us, total 24.022 s |
 <!-- evidence-table:end -->

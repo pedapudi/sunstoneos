@@ -529,10 +529,8 @@ static int advance_to(enum a733_video_jpeg_state state,unsigned index)
     }
     return 1;
 }
-/* One JPEG picture (include/sunstone_video_decode.h): the input copied into the owner's guarded buffer and parsed, the
- * planes sized from it, then the executor: identity, preparation (the masters attached by memory), programming up to
- * the trigger, INTID 81 enabled, the trigger, the completion interrupt, the status read, the interrupt enables
- * cleared, completion acknowledged and the drain. Then the guards, the copy of the active pixels and their hash. */
+/* Decode one immutable input snapshot. Publish active rows only after the
+ * completion interrupt, the idle status check and both IOMMU fault scans. */
 static int do_decode(void)
 {
     struct ss_video_decode_done *o=&vd.done;
