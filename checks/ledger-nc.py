@@ -68,6 +68,7 @@ class Model:
         self.active = None
         self.conversions = []
         self.lock_depth = 0
+        self.counter_ticks = 0
         self.operations = dict(civac=0, table_cleans=0, tlbi=0, descriptor_stores=0)
         self.uncached_walk = not image.tcr & 0xf00
         self.table_dirty, self.table_clean_pending = set(), set()
@@ -246,6 +247,10 @@ class Model:
         if op.mnemonic == 'mrs':
             values = {'currentel': 4, 'sctlr_el1': 5, 'ctr_el0': (4 << 24) | (4 << 16) if self.cache_stride else 0,
                       'id_aa64mmfr0_el1': 0x101122, 'tcr_el1': self.image.tcr}
+            if args[1] == 'cntpct_el0':
+                # One modeled counter tick per read orders ledger publications.
+                self.counter_ticks += 1
+                values['cntpct_el0'] = self.counter_ticks
             assert args[1] in values, ('unmodeled system register', op.op_str)
             u.reg_write(reg(args[0]), values[args[1]])
             self.skip(address)
