@@ -10,8 +10,8 @@ struct a733_gpu_disposal *a733_gpu_disposal_owner(struct pvr_gpu_service *s)
     if(!d || xTaskGetSchedulerState()!=taskSCHEDULER_RUNNING || xTaskGetCurrentTaskHandle()!=s->worker ||
        !d->firmware || !d->compute || !d->backend || d->backend->service!=s ||
        d->backend->memory!=&d->firmware->memory || !d->backend->power || !d->limit ||
-       !s->clients[0].task)return NULL;
-    for(unsigned i=1;i<PVR_GPU_SERVICE_CLIENTS;++i)if(s->clients[i].task)return NULL;
+       !s->client_count || !s->clients[0].task)return NULL;
+    for(unsigned i=1;i<s->client_count;++i)if(s->clients[i].task)return NULL;
     return d;
 }
 static int extent_equal(struct device_memory_extent a,struct device_memory_extent b)
@@ -62,7 +62,7 @@ int a733_gpu_disposal_begin(struct pvr_gpu_service *s,uint64_t epoch)
     struct a733_gpu_disposal *d=a733_gpu_disposal_owner(s);
     if(!d || (d->phase!=A733_GPU_DISPOSAL_NEW && d->phase!=A733_GPU_DISPOSAL_LIVE) ||
        s->phase!=PVR_GPU_SERVICE_STOPPED || !epoch || epoch!=s->epoch || epoch!=s->closed_epoch ||
-       s->closed_owner>=PVR_GPU_SERVICE_CLIENTS || !a733_gpu_backend_stopped(d->backend,s) ||
+       s->closed_owner>=s->client_count || !a733_gpu_backend_stopped(d->backend,s) ||
        d->firmware->memory.phase!=A733_GPU_MEMORY_OFFLINE || d->backend->memory!=&d->firmware->memory ||
        s->config.compute!=&d->compute->compute ||
        s->config.graphics!=d->graphics ||

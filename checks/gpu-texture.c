@@ -15,7 +15,7 @@
 void kernel_main(void);
 extern void platform_exit_privileged(unsigned) __attribute__((noreturn));
 static unsigned model_ready,stopping,isolated,frame_width,frame_height;
-static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+PVR_RENDER_TEXTURE_MAX_BYTES];
+static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u];
 /* READY is modeled: the pools are prepared directly, without the boot record
  * and table-profile checks of a733_device_memory_prepare(). */
 int a733_device_memory_ready(void){return model_ready;}
@@ -87,7 +87,6 @@ static int texture_kick(void *ctx,uint32_t off,uint32_t value)
         configASSERT(word((void *)(base()+l.geometry+PVR_RENDER_TEXTURE_VERTEX_BYTES),2)==0);
         uint32_t ppp=(uint32_t)word((void *)(base()+8192+0xf108),4);
         if(graphics.draw==3) {
-            configASSERT(graphics.requirements.table_pages==27 && graphics.vm.tables.page_count==27);
             configASSERT(((ppp>>17)&7)==(frame==1?1:3) && ((ppp>>21)&1)==(frame==2) && ((ppp>>24)&7)==(frame==2));
             configASSERT(word((void *)(base()+8192+0xf114),4)==(frame==1?2304u:2560u));
             configASSERT(word(graphics.submission.image.fragment+144,8)==PVR_RENDER_DEPTH_ADDRESS);
@@ -140,7 +139,7 @@ static void invalid_drafts(void)
     struct pvr_gpu_service_message message={.request={PVR_GPU_SERVICE_STATUS,0},.ticket=1};
     unsigned filled=0;while(xQueueSend(service.requests,&message,0)==pdTRUE)++filled;
     /* The request queue also reserves wakes for the interrupt and compute queue. */
-    configASSERT(filled==PVR_GPU_SERVICE_REQUESTS && !pvr_gpu_service_texture(&service,1,&q,NULL,1000000,0,&ticket));
+    configASSERT(filled==PVR_GPU_SERVICE_REQUESTS(service.client_count) && !pvr_gpu_service_texture(&service,1,&q,NULL,1000000,0,&ticket));
     configASSERT(!atomic_load(&graphics.submission.texture_state) && !service.clients[0].pending);
     for(unsigned i=0;i<filled;++i)configASSERT(xQueueReceive(service.requests,&message,0)==pdTRUE);
     vTaskResume(service.worker);
@@ -175,7 +174,12 @@ static void texture_client(void *unused)
     configASSERT(r.result==PVR_GPU_SERVICE_OK);
     for(unsigned i=0;i<14000;++i) {vTaskDelay(1);r=request(PVR_GPU_SERVICE_STATUS,0);
         configASSERT(r.result==PVR_GPU_SERVICE_OK);if(r.phase==PVR_GPU_SERVICE_READY)break;}
-    configASSERT(r.phase==PVR_GPU_SERVICE_READY && graphics.requirements.table_pages==(graphics.draw==3?27u:17u));
+    configASSERT(r.phase==PVR_GPU_SERVICE_READY);
+    size_t n=0;
+    while(n<sizeof(graphics.maps)/sizeof(graphics.maps[0]) && graphics.maps[n].bytes)++n;
+    struct pvr_gpu_vm_requirements required;
+    configASSERT(pvr_gpu_vm_require(graphics.maps,n,&required) &&
+        required.table_pages==graphics.vm.tables.page_count && required.table_bytes==graphics.vm.tables.bytes);
     uint64_t ticket;struct pvr_render_texture_layout l;configASSERT(pvr_render_texture_layout_profile(frame_width,frame_height,graphics.draw,&l));
     for(unsigned frame=1;frame<=2;++frame) {
         unsigned count=(gpu_render_case>=3)?4:65536,vertex_bytes=count*24;
@@ -247,6 +251,7 @@ static void texture_client(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init();configASSERT(gpu_render_case<8);
     configASSERT(!a733_memory_reservations_init() && !a733_memory_uncached_init());
     if (gpu_render_case >= 6) {
@@ -274,7 +279,7 @@ void kernel_main(void)
     configASSERT(a733_memory_reservations_prepare() && a733_memory_uncached_prepare());model_ready=1;
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
     frame_width=gpu_render_case==4?1280:1920;frame_height=gpu_render_case==4?720:1080;
-    const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000,0,0};
     configASSERT(a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
     configASSERT(a733_gpu_compute_reserved_prepare(&compute,&firmware,&service,10));
     configASSERT(gpu_render_case==4?
@@ -286,7 +291,7 @@ void kernel_main(void)
     c->start=(struct pvr_gpu_start_ops){now,read_reg,write_reg,started,publish};
     c->control=(struct pvr_gpu_control_ops){now,irq_read,irq_write,compat,NULL};
     c->stop=(struct pvr_gpu_stop_ops){now,texture_read_reg,write_reg,sync_write,sync_read,texture_isolate,NULL};
-    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3,1));
+    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t t=xTaskCreateStaticAffinitySet(texture_client,"texture-check",4096,NULL,2,client_stack,&client_state,2);
     configASSERT(t && pvr_gpu_service_bind(&service,0,t));vTaskStartScheduler();platform_panic("scheduler",0);
 }

@@ -233,7 +233,7 @@ struct stcp_listener {
     struct stcp_stack *stack;
     struct stcp_listener *next;
     struct stcp_open open;
-    unsigned backlog, queued, half_open;
+    unsigned backlog, queued, half_open, handed_off;
     struct stcp_conn *accept_head, *accept_tail;
     bool closed;
 };

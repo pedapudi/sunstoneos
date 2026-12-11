@@ -12,6 +12,7 @@
 #include <sys/types.h>
 #include <stdint.h>
 #include "fat32_rw.h"
+#include "fat32_dir.h"
 
 #define SS_FS_MAX_FILES 8u
 #define SS_FS_PATH_MAX 256u
@@ -81,6 +82,14 @@ int ss_rename(struct ss_fs *, const char *from, const char *to);
 int ss_unlink(struct ss_fs *, const char *path);
 int ss_mkdir(struct ss_fs *, const char *path);
 int ss_stat(struct ss_fs *, const char *path, struct ss_stat *);
+/* A directory listing (opendir and readdir): the caller holds the position, so a listing takes no descriptor and needs
+ * no close. ss_readdir gives the next entry other than "." and ".." with its name and status: 1, 0 at the end, or a negated
+ * errno value (-ENAMETOOLONG when the name does not fit cap bytes with its NUL). */
+struct ss_dir { struct fwr_dir position; };
+int ss_opendir(struct ss_fs *, const char *path, struct ss_dir *);
+int ss_readdir(struct ss_fs *, struct ss_dir *, char *name, size_t cap, struct ss_stat *);
+/* Removes an empty directory (ss_unlink removes an empty directory as well as a file). */
+int ss_rmdir(struct ss_fs *, const char *path);
 int ss_fstat(struct ss_fs *, int fd, struct ss_stat *);
 const struct fwr_wear *ss_wear(const struct ss_fs *);
 int ss_errno(int fwr_status);

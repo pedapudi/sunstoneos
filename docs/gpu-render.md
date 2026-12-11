@@ -1,8 +1,9 @@
 # Native offscreen rendering
 
 The optional indexed-texture application accepts caller-supplied vertices,
-uint16 indices and RGBA8 texels, then streams the rendered framebuffer, up to
-1920 × 1080 pixels. It retains the graphics context between frames. Graphics
+uint16 indices and RGBA8 texels, then streams the rendered framebuffer.
+The session declares its dimensions and sampled-image capacity. The graphics
+context stays resident between frames. Graphics
 profile 2 draws one textured triangle list, profile 3 adds depth testing and
 source-over blending, and profile 4 adds per-batch state, perspective-correct
 texturing, stencil and further blend equations. A completed frame can also be
@@ -14,14 +15,17 @@ remains unqualified.
 
 Build `apps/gpu-render` with `SUNSTONE_GPU_RUNTIME_TEXTURE=ON`,
 `SUNSTONE_GPU_SUPERVISED=ON` and `SUNSTONE_GPU_SINGLE_CORE_APPLICATION=ON`.
-Select `sunstone-a733-gpu-texture-single-core`. A GPU-only session envelope
-appends five uint64 values to the 592-byte board prefix: magic
-`0x4153373347545831`, version 1, envelope length 632, framebuffer width and
-height. The coordinator authenticates all 632 bytes before launch. The retained
-copy has a link-time size and placement assertion outside the zero-initialized BSS region.
-Framebuffer dimensions remain fixed for the session and its firmware render
-target records. The executable bytes do not change with selected input or
-session dimensions.
+Select `sunstone-a733-gpu-texture-single-core`. The coordinator authenticates
+the complete 632-byte session. After the 592-byte board prefix come five
+little-endian uint64 values. They hold the magic `0x4153373347545831`, the
+version, the length in bytes and two geometry words. Versions 4, 5 and 6
+select graphics profiles 2, 3 and 4 respectively. The low 32 bits of the
+geometry words hold the framebuffer width and height in pixels. The high
+32 bits hold the sampled-image row pitch in pixels and row count. The worker
+reserves four bytes per pixel. `texture.session()` accepts the sampled-image
+capacity through `sample_stride` and `sample_height`. Their defaults are the
+framebuffer's even row pitch and its height. Versions 1, 2 and 3 select the
+same graphics profiles with a 1920 × 1080 sampled-image capacity.
 
 Profile 2 uses resident trusted vertex and fragment shaders. Each vertex has
 float4 clip position followed by float2 normalized texture coordinates, with a
@@ -35,10 +39,14 @@ clamp-to-edge addressing, with one mip level, layer and sample.
 The vertex allocation covers all 65,536 uint16 index values. The 128 KiB index
 allocation admits up to 65,535 indices in complete triangle lists. Every index
 must name a supplied vertex; restart, instancing and base vertex are disabled.
-Textures and framebuffers each admit widths 1 through 1920 and heights 1 through
-1080. Linear row strides round width up to two pixels. Returned rows include
-this padding; consumers use the reported width and stride. These are initial
-allocation policies, not hardware limits.
+The BXM-4-64 admits framebuffer dimensions up to 8192 pixels per axis.
+The texture unit accepts 16384 pixels per axis and a row stride of up to
+32768 pixels. Each upload must fit the sampled-image allocation. A caller
+can supply row padding with `input_bytes(..., stride=pixels)`. Returned
+framebuffer rows round the width up to an even pixel count. Mesa specifies
+these limits in `common/device_info/bxm-4-64.h:156`,
+`include/hwdef/rogue_hw_utils.h:249–255,276–281` and
+`csbgen/rogue/texstate.xml:459–465`.
 
 `pvr_gpu_service_texture()` copies one scoped request and up to 64 KiB into
 the upload slot before enqueue. BEGIN opens an upload bound to the session
@@ -47,8 +55,8 @@ canonical input contains vertex bytes, index bytes, batch records (profile 4)
 and padded texture bytes in that order. WRITE takes the next contiguous chunk,
 and the worker moves each byte once to its final place. Vertices, indices and
 texels go to the vertex, index and texture areas, which are cleaned to the point
-of coherency as written; batch records go to the worker's private copy. A
-replacement BEGIN starts a new generation. Generation and ticket wrap
+of coherency as written. The worker stages batch records at the end of its
+command allocation. A replacement BEGIN starts a new generation. Generation and ticket wrap
 are refused.
 
 The input areas belong to the last frame until the worker observes both of
@@ -72,10 +80,12 @@ write-back (WB) pool. Texture and geometry mappings are GPU-read-only; guarded
 output is writable. The upload and read-back slots occupy CPU-only portions of
 the lease, absent from GPU mappings. The worker translates the payload's CPU
 mapping once per lease, at the first BEGIN, and the admission check verifies
-the payload lease on every clock sample after that. At maximum
-geometry, the complete graphics VM
-needs 19 table pages: one root, three directories and fifteen leaf tables.
-Construction still derives and checks the complete actual mapping plan.
+the payload lease on every clock sample after that. VM construction sizes page
+tables from the mapped address ranges.
+The output, sampled image, vertices and depth occupy disjoint GPU addresses.
+When a larger extent reaches the next mapping, the driver advances the next
+mapping and encodes the new addresses into the vertex-fetch data, image
+descriptor, index commands and depth registers.
 Extended-memory ownership remains an external launch prerequisite; selecting
 this image does not establish physical DDR or GPU authority.
 
@@ -115,10 +125,9 @@ require no firmware rebuild. CLOSE uses the existing normal GPU shutdown.
 
 The same retained texture application supports graphics profile 3. Pass
 `profile=3` to `texture.session()`, `input_bytes()` and `capture_frames()`.
-The session envelope remains 632 bytes and uses version 2. Its authenticated
-geometry selects the depth allocation before OPEN. The runtime protocol uses
-version 5 with the same 64-byte header. Version-1 sessions retain graphics
-profile 2 and version-4 requests.
+Session versions 2 and 5 select this profile. Its authenticated
+geometry sets the depth allocation before OPEN. The runtime protocol uses
+version 5 with the 64-byte header.
 
 The last request word carries render state on BEGIN. Bits 0–1 select depth
 comparison: 0 disables depth testing, 1 selects LESS, 2 selects LESS_OR_EQUAL,
@@ -138,21 +147,15 @@ upload at BEGIN and validated at SUBMIT.
 A single D32_SFLOAT depth attachment uses twiddled F32Z storage. Its physical
 width and height round up to powers of two, with a minimum of 32 pixels per
 axis from the pinned GPU's depth load/store tile geometry. The allocation
-reserves 16 MiB for depth plus two unmapped guard pages. At 1080p, the physical
-extent is 2048 × 2048 pixels. Hardware clears logical depth to one in tile
+uses four bytes per physical pixel plus two unmapped guard pages. At 1080p,
+the 2048 × 2048 depth extent occupies 16 MiB. Hardware clears logical depth to one in tile
 memory. `ISP_ZLSCTL` leaves `zloaden`, `zstoreen` and both force bits clear,
 as `pvr_arch_job_render.c:993–1003` encodes an attachment that is neither
 loaded nor stored. The GPU therefore never reads or writes depth in DRAM, and
 depth does not persist between frames or appear in the output. No CPU code
 writes, maintains or compares the depth extent or its guard pages, which lie
-outside every GPU mapping. The graphics owner still maps the extent writable
-at `0x800d000000` and keeps it in the lease. When that mapping is removed, the
-ZLS base becomes an unmapped GPU address, and any depth store faults.
-
-The additional depth mapping increases the native maximum to sixteen mappings
-and 27 table pages. Actual construction and admission derive the entire VM
-plan, including the eight additional leaf tables. The existing graphics lease
-retains depth, shaders, input, commands and output through both final timelines
+outside every GPU mapping. The graphics owner maps the depth extent writable
+after the geometry allocation. The graphics lease retains depth, shaders, input, commands and output through both final timelines
 and every uncertain failure. Existing output-slot ownership and healthy CLOSE apply.
 
 The resident source-over fragment shader contains 344 instruction bytes plus
@@ -183,13 +186,13 @@ These checks do not establish physical depth testing or blending.
 
 ## State batches, perspective texturing and stencil
 
-Graphics profile 4 draws up to sixteen index ranges per frame. Each range,
+Graphics profile 4 draws indexed ranges in submission order. Each range,
 called a batch, carries its own depth, culling, blending and stencil state.
-Select it with session envelope version 3; pass `profile=4` to
+Session versions 3 and 6 select this profile. Pass `profile=4` to
 `texture.session()`, `input_bytes()` and `capture_frames()`. The runtime
 protocol uses version 6 with the same 64-byte header, or version 10 with the
 optional lifecycle transport. The image exports `gpu_batch_marker`, which image
-preparation requires for a version-3 session.
+preparation checks when this profile is selected.
 
 The canonical input contains vertex bytes, index bytes, batch records and
 padded texels, in that order. `input_bytes(..., profile=4, state=frame,
@@ -199,15 +202,16 @@ values: first index, index count, state and stencil word. A batch draws
 and the range lies inside the index buffer. Batches may overlap, so one
 geometry range can be drawn twice with different state.
 
-The state word on BEGIN is the frame state:
+The BEGIN frame state packs the batch count and sampler options.
 
-- Bits 0–4 hold the batch count, 1 through 16.
+- Bits 0–4 hold the low five bits of the batch count.
 - Bit 5 selects linear minification and magnification; clear selects nearest.
 - Bits 6–8 and 9–11 hold `VkSamplerAddressMode` values 0–4 for U and V:
   repeat, mirrored repeat, clamp to edge, clamp to border and mirror clamp to
   edge. The border colour is transparent black.
 - Bit 12 decodes the texture as sRGB.
-- All other bits are zero.
+- Bits 13–31 hold the remaining batch count bits. The host helper
+  `batch_frame(count, flags)` packs both count fields.
 
 Each batch state word uses Vulkan numbering for compare and stencil
 operations:
@@ -255,17 +259,18 @@ height rounded up to powers of two, at least 32 each. A 1080p session needs a
 2048 × 2048 extent and 32 MiB; a 64 × 64 session needs 32 KiB. The background
 object clears depth to one and stencil to zero for every frame. As for
 profile 3, `sloaden` and `sstoreen` stay clear with the depth bits, so neither
-is loaded or stored, and no CPU code touches the attachment. The graphics
-owner still maps it writable at `0x800d000000`, so a 1080p session needs at
-most 35 VM table pages.
+is loaded or stored, and no CPU code touches the attachment.
 
-After previous completion, the worker validates its private batch table again
-and writes one 26-word programmable primitive pipeline (PPP) state block per
-batch at general offset `0x11200`, 128 bytes apart. The vertex data master
-(VDM) stream at general offset `0x11000` contains each block's state update,
-the shared vertex state after the first update and one 16-bit triangle-list
-index command per batch. The geometry command starts at that stream. Each
-block differs from the template only in the tag-write, depth, pass-type and
+The draw commands occupy 20 KiB of the general heap, from offset `0x11000`
+to the border-colour table at `0x16000`. The vertex data master (VDM) stream
+starts at `0x11000` and takes 24 bytes for shared vertex state and the stream
+terminator. Each batch adds 20 bytes for a primitive pipeline state pointer
+and an indexed triangle-list command. Immediately after the stream, the
+worker writes one 104-byte programmable primitive pipeline (PPP) state
+block per batch. Its pointer uses a four-byte alignment
+(`csbgen/rogue/vdm.xml:161–176`). This allocation fits 164 batches.
+The worker stages the input records at the high end and consumes them in
+order as it writes the PPP blocks from the low end. Each block differs from the template only in the tag-write, depth, pass-type and
 stencil-reference word, the stencil word, the fragment program address and
 the cull mode. Blended batches use the translucent pass so the framebuffer
 fetch observes earlier batches in submission order.
@@ -279,16 +284,17 @@ spills, barriers or atomics. The fragment programs occupy USC offsets 2560,
 3072, 3584, 1344 and 1920, with PDS kick programs at 2304, 2560, 2688, 2816
 and 2944.
 
-No host check compares the native programs with the producer output, or unpacks the PPP blocks, VDM stream, sampler and image words and depth/stencil registers
-with pinned Mesa packers, enumeration helpers and firmware structure offsets. No host check covers refusals for every batch field, frame-state field and vertex bound. None runs the native owner, VM, allocator and service in QEMU for two 1080p frames with
-stencil, perspective and sampler state, refused uploads that keep the previous
-frame and a 63 × 17 session. None drives the linked application through modeled
-TinyUSB transfers. Physical rasterization, stencil, blending and cache
-visibility are unqualified.
+`checks/gpu-batch.py` runs the native owner, VM, allocator and service in
+QEMU. Its 4K construction case uses a 4096-pixel sampled row pitch, checks
+the disjoint GPU mappings and decodes every command in a 164-batch frame.
+The worker model submits two frames at that batch count and observes both
+completion timelines (`checks/gpu-texture-frame.py`). Physical
+rasterization, stencil, blending and cache visibility remain unqualified
+for these profiles.
 
 Arbitrary trusted shaders, arbitrary blend factor combinations, clipping,
-other topologies, mipmaps, other texture formats, more than one texture,
-multisampling and more than sixteen batches per frame remain unsupported.
+other topologies, mipmaps, other texture formats, multiple textures and
+multisampling remain unsupported.
 
 ## Lending a completed frame for presentation
 

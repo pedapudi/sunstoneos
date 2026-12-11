@@ -41,6 +41,7 @@ FLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-mgen
 STACK, INPUT, SHARED, PAYLOAD = 0x4f000000, 0x50000000, 0x5f000000, 0x60000000
 SENTINEL = 0x4ffff000
 SCENES = {
+    'profile4-command-capacity': dict(width=31, height=32, profile=4, present=1, vertices=4, indices=984, batches=164),
     'profile4-1080p-readback': dict(width=1920, height=1080, profile=4, present=0, vertices=4, indices=65535, batches=16),
     'profile2-720p-readback': dict(width=1280, height=720, profile=2, present=0, vertices=4, indices=6, batches=0),
     'profile2-720p-present': dict(width=1280, height=720, profile=2, present=1, vertices=4, indices=6, batches=0),
@@ -97,7 +98,7 @@ def scene_input(scene):
         for i in range(n):
             first = i * count; c = count if i < n - 1 else scene['indices'] - first
             data += struct.pack('<4I', first, c, (i % 5) << 6 | 8 | 1, 0)
-        state = n | 1 << 5 | 2 << 6 | 2 << 9
+        state = (n & 31) | ((n >> 5) << 13) | 1 << 5 | 2 << 6 | 2 << 9
     stride = (scene['width'] + 1) & ~1
     row = bytes((x * 7 + 13) & 255 for x in range(stride * 4))
     data += row * scene['height']

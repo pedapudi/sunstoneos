@@ -16,25 +16,80 @@
 #include "wallclock.h"
 #ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
+#include "owner-memory.h"
+#include "sunstone_deadline_slot.h"
 #include "pvr_compute_queue.h"
 extern const struct ss_gpu_share ss_gpu_share __attribute__((weak));
+extern const struct ss_gpu_share_set ss_gpu_shares __attribute__((weak));
 int os_gpu_queue_quiesce(void);
-static struct ss_grant peer_grant;
-static TaskHandle_t peer_task;
-static StaticTask_t peer_task_state;
-static StackType_t peer_stack[OS_GPU_PEER_STACK_BYTES/sizeof(StackType_t)];
-static atomic_uint peer_ready,peer_done;
+struct gpu_peer {
+    struct ss_grant grant;
+    StaticTask_t task_state;
+    TaskHandle_t task;
+    const struct ss_gpu_share *declaration;
+    StackType_t *stack;
+    unsigned client;
+    atomic_uint done;
+};
+static struct gpu_peer *gpu_peers;
+static unsigned gpu_peer_count;
+static atomic_uint peer_ready;
 static struct pvr_compute_queue *peer_queue;
+
+static int peer_declarations(const struct ss_gpu_share **declarations, unsigned *count)
+{
+    if (&ss_gpu_shares) {
+        if (&ss_gpu_share || !ss_gpu_shares.peers || !ss_gpu_shares.count ||
+            ss_gpu_shares.count >= configNUMBER_OF_CORES) return 0;
+        *declarations = ss_gpu_shares.peers;
+        *count = ss_gpu_shares.count;
+    } else {
+        *declarations = &ss_gpu_share;
+        *count = &ss_gpu_share != NULL;
+    }
+    return 1;
+}
+unsigned os_application_gpu_peer_count(void) { return gpu_peer_count; }
+void os_application_gpu_peer_memory(void)
+{
+    const struct ss_gpu_share *declarations;
+    unsigned count;
+    if (!peer_declarations(&declarations, &count) || !count) return;
+    /* Each peer requires a separate worker core. The declaration count is
+     * bounded by the board's core count before reading peer records. */
+    size_t records = (count * sizeof(*gpu_peers) + 15u) & ~(size_t)15u;
+    size_t bytes = records;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t stack_bytes = declarations[i].stack_bytes;
+        if (stack_bytes < 1024 || (stack_bytes & 15u) || stack_bytes > SIZE_MAX - bytes) return;
+        bytes += stack_bytes;
+    }
+    const size_t align = _Alignof(struct sunstone_deadline_slot);
+    const size_t deadline_offset = (bytes + align - 1) & ~(align - 1);
+    const size_t deadlines = sunstone_deadline_image_bytes(count);
+    if (!deadlines || deadlines > SIZE_MAX - deadline_offset) return;
+    gpu_peers = os_owner_memory(deadline_offset + deadlines, align, OS_MEMORY_EL0_WRITE);
+    if (!gpu_peers || !sunstone_deadline_extend_image((unsigned char *)gpu_peers + deadline_offset,
+                                           deadlines, count)) return;
+    unsigned char *stack = (unsigned char *)gpu_peers + records;
+    for (unsigned i = 0; i < count; ++i) {
+        gpu_peers[i].declaration = &declarations[i];
+        gpu_peers[i].stack = (StackType_t *)stack;
+        stack += declarations[i].stack_bytes;
+    }
+    gpu_peer_count = count;
+}
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *program)
-{return !peer_task || program==ss_gpu_share.program;}
+{ return !gpu_peer_count || program == gpu_peers[0].declaration->program; }
 int os_application_gpu_share_bind(struct pvr_compute_queue *q)
 {
-    if (!peer_task) return 1;
-    if (!pvr_compute_queue_client_register(q,peer_task)) return 0;
-    peer_queue=q; return 1;
+    for (unsigned i = 0; i < gpu_peer_count; ++i) {
+        if (!pvr_compute_queue_client_register(q, gpu_peers[i].task)) return 0;
+        gpu_peers[i].client = q->client_count - 1;
+    }
+    peer_queue = q;
+    return 1;
 }
-#else
-int os_application_gpu_share_bind(struct pvr_compute_queue *q){(void)q;return 1;}
 #endif
 #include "boot.h"
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
@@ -71,7 +126,11 @@ const struct ss_grant *ss_grant(void)
 {
     if (!atomic_load_explicit(&prepared,memory_order_acquire)) return NULL;
 #ifdef SUNSTONE_A733_OS_GPU
-    if (peer_task && xTaskGetCurrentTaskHandle()==peer_task) return &peer_grant;
+    if (gpu_peer_count) {
+        const TaskHandle_t task = xTaskGetCurrentTaskHandle();
+        for (unsigned i = 0; i < gpu_peer_count; ++i)
+            if (gpu_peers[i].task == task) return &gpu_peers[i].grant;
+    }
 #endif
     return &grant;
 }
@@ -121,10 +180,6 @@ void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint6
  * stack (os_wait_begin) and removes it when it ends (os_wait_end), inside the critical section that os_wake takes. */
 unsigned sunstone_deadline_notify_index(void)
 {
-    /* The trusted GPU peer runs in the application's space; its fence and runtime waits own index 2. */
-#ifdef SUNSTONE_A733_OS_GPU
-    if(peer_task && xTaskGetCurrentTaskHandle()==peer_task)return SS_NOTIFY_DEADLINE;
-#endif
     /* An application task, tagged when the application starts, waits on the runtime's index; an OS service task on its own. */
     return xTaskGetApplicationTaskTag(NULL)?SS_NOTIFY_DEADLINE:SS_NOTIFY_OWN;
 }
@@ -508,32 +563,36 @@ static int peer_within_session(void)
     if (!limit || board.session.deadline_us<limit) limit=board.session.deadline_us;
     return ss_live()>=0 && limit && a733_smp_counter()/24<limit;
 }
-static void peer_entry(void *unused)
+static void peer_entry(void *context)
 {
-    (void)unused;
+    struct gpu_peer *peer = context;
     if(!sunstone_deadline_register())ss_fail(0x758);
     while (!atomic_load_explicit(&peer_ready,memory_order_acquire)) {
         if (!peer_within_session()) ss_fail(0x759);
         if(sunstone_deadline_wait_until(board.session.deadline_us)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
     }
-    ss_gpu_share.main(&peer_grant);
+    peer->declaration->main(&peer->grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
-    if (!peer_queue) ss_fail(0x75a);
-    while (atomic_load(&peer_queue->peer.client_owed)) {
+    if (!peer_queue || !peer->client) ss_fail(0x75a);
+    while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
         if (!peer_within_session()) ss_fail(0x75b);
-        struct gpu_queue_context c={peer_queue->generation,1};
+        struct gpu_queue_context c={peer_queue->generation,peer->client};
         struct gpu_queue_record record;
         int r=gpu_queue_wait(c,&record,1);
         if (r!=GPU_QUEUE_OK && r!=GPU_QUEUE_TIMEOUT && r!=GPU_QUEUE_FAULT && r!=GPU_QUEUE_REFUSED)
             ss_fail(0x75c);
         ss_progress();
     }
-    atomic_store_explicit(&peer_done,1,memory_order_release);
+    atomic_store_explicit(&peer->done, 1, memory_order_release);
     os_wake(main_task);
     for (;;) vTaskSuspend(NULL);
 }
 static int peer_finished(void)
-{return !peer_task||atomic_load_explicit(&peer_done,memory_order_acquire);}
+{
+    for (unsigned i = 0; i < gpu_peer_count; ++i)
+        if (!atomic_load_explicit(&gpu_peers[i].done, memory_order_acquire)) return 0;
+    return 1;
+}
 #endif
 static void main_entry(void *unused)
 {
@@ -570,11 +629,10 @@ static void main_entry(void *unused)
     }
     atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
 #ifdef SUNSTONE_A733_OS_GPU
-    if (peer_task) {
-        peer_grant.finish_by_us=grant.finish_by_us;
-        atomic_store_explicit(&peer_ready,1,memory_order_release);
-        xTaskNotifyGiveIndexed(peer_task,SS_NOTIFY_DEADLINE);
-    }
+    for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
+    atomic_store_explicit(&peer_ready, 1, memory_order_release);
+    for (unsigned i = 0; i < gpu_peer_count; ++i)
+        xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
 #endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     /* Only this diagnostic waits for empty-port service startup. Keep the
@@ -711,13 +769,26 @@ int os_application_prepare(void)
         if(hook_refused)return 0;
     }
 #ifdef SUNSTONE_A733_OS_GPU
-    if (&ss_gpu_share) {
-        if (!os_gpu_share_admit(&ss_gpu_share,ss_application.name,placement.priority,&grant,&peer_grant)) return 0;
-        grant.worker_cores&=~(1u<<peer_grant.main_core);
-        peer_task=xTaskCreateStaticAffinitySet(peer_entry,ss_gpu_share.name,
-            ss_gpu_share.stack_bytes/sizeof(StackType_t),NULL,ss_gpu_share.priority,
-            peer_stack,&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
-        if (!peer_task) return 0;
+    const struct ss_gpu_share *declarations;
+    unsigned count;
+    if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        struct gpu_peer *peer = &gpu_peers[i];
+        const struct ss_gpu_share *declaration = peer->declaration;
+        if (declaration->program != declarations[0].program ||
+            !os_gpu_share_admit(declaration, ss_application.name, placement.priority, &grant, &peer->grant)) return 0;
+        for (unsigned j = 0; j < i; ++j)
+            if (!strcmp(declaration->name, declarations[j].name)) return 0;
+        grant.worker_cores &= ~(1u << peer->grant.main_core);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        struct gpu_peer *peer = &gpu_peers[i];
+        const struct ss_gpu_share *declaration = peer->declaration;
+        peer->task = xTaskCreateStaticAffinitySet(peer_entry, declaration->name,
+            declaration->stack_bytes / sizeof(StackType_t), peer, declaration->priority,
+            peer->stack, &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
+        if (!peer->task) return 0;
+        ss_large_attach(peer->task);
     }
 #endif
     main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,placement.stack_bytes/sizeof(StackType_t),NULL,
@@ -725,9 +796,6 @@ int os_application_prepare(void)
         (UBaseType_t)main_affinity);
     if(!main_task)return 0;
     ss_large_attach(main_task);     /* the main task runs in the application's address space */
-#ifdef SUNSTONE_A733_OS_GPU
-    ss_large_attach(peer_task);     /* the GPU peer reaches the owner's GPU memory (ss_gpu_share) */
-#endif
     return 1;
 }
 /* The kit's task creation (include/sunstone_app.h): the new task runs in the application's space, whichever task or hook calls.

@@ -97,6 +97,9 @@ def run_linked_invariants(image_path):
     # Case 1: Zero-waiter pvr_gpu_service_notify_clients skips vTaskEnterCritical.
     u = setup()
     svc = 0x80001000
+    client = 0x80030000
+    put(u, field(svc, 'pvr_gpu_service', 'clients'), client)
+    put(u, field(svc, 'pvr_gpu_service', 'client_count'), 1, 4)
     put(u, field(svc, 'pvr_gpu_service', 'event_sequence'), 10)
     crit = [0]
     notified = [0]
@@ -111,7 +114,6 @@ def run_linked_invariants(image_path):
     results.append({'case': 'notify-zero-waiters-lock-free', 'criticals': crit[0]})
 
     # Case 2: Waiting client enters vTaskEnterCritical and receives notification.
-    client = field(svc, 'pvr_gpu_service', 'clients')
     put(u, field(client, 'pvr_gpu_service_client', 'task'), 0x80024000)
     put(u, field(client, 'pvr_gpu_service_client', 'event_waiting'), 1, 4)
     put(u, field(client, 'pvr_gpu_service_client', 'event_index'), 2, 4)
@@ -168,7 +170,9 @@ def run_linked_invariants(image_path):
     svc, req, ticket = 0x80001000, 0x80025000, 0x80025100
     put(u, image.address('instance', UNIT), svc)
     put(u, field(svc, 'pvr_gpu_service', 'initialized'), 1, 4)
-    put(u, field(field(svc, 'pvr_gpu_service', 'clients'), 'pvr_gpu_service_client', 'task'), 0x1234)
+    put(u, field(svc, 'pvr_gpu_service', 'clients'), client)
+    put(u, field(svc, 'pvr_gpu_service', 'client_count'), 1, 4)
+    put(u, field(client, 'pvr_gpu_service_client', 'task'), 0x1234)
     put(u, field(req, 'pvr_gpu_service_request', 'operation'), enums['PVR_GPU_SERVICE_TEXTURE'], 4)
     put(u, field(req, 'pvr_gpu_service_request', 'timeout_us'), 1000)
     r = call(u, image.address('pvr_gpu_service_send_epoch'), svc, 1, req, 0, ticket, hooks={

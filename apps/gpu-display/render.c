@@ -30,9 +30,10 @@ static struct pvr_gpu_service_reply scoped(uint64_t epoch,struct pvr_render_text
 }
 int gpu_display_render_prepare(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     if(!gpu_display_inputs_valid(gpu_display_inputs_get()) || !app.handles[2])return 0;
     struct a733_pmic_lifetime life;
-    const struct a733_gpu_graphics_profile profile={{GPU_DISPLAY_WIDTH,GPU_DISPLAY_HEIGHT,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{GPU_DISPLAY_WIDTH,GPU_DISPLAY_HEIGHT,16384},1024,1024,25,.operation_timeout_us=5000000};
     static const struct a733_gpu_backend_external external={.revoked=&app.fatal};
     return a733_gpu_platform_native_init(&app.gpu_native,&app.locks.callbacks) &&
         a733_gpu_platform_init(&app.gpu_power,&app.pck,7,&app.gpu_native.operations,&app.gpu_native) &&
@@ -42,7 +43,7 @@ int gpu_display_render_prepare(void)
         a733_gpu_compute_reserved_prepare(&app.gpu_compute,&app.gpu_firmware,&app.gpu_service,10) &&
         a733_gpu_graphics_memory_prepare_texture(&app.gpu_graphics,&app.gpu_firmware,&app.gpu_compute,&app.gpu_service,11,&profile) &&
         a733_gpu_backend_bind(&app.gpu_backend,&app.gpu_service,&app.gpu_firmware.config,&app.gpu_firmware.memory,&app.gpu_power,&external) &&
-        pvr_gpu_service_init(&app.gpu_service,&app.gpu_firmware.config,3,1) &&
+        pvr_gpu_service_init(&app.gpu_service,&app.gpu_firmware.config,3, 1, &service_table, sizeof(service_table)) &&
         pvr_gpu_service_bind(&app.gpu_service,0,app.handles[2]);
 }
 void gpu_display_render_task(void *unused)
