@@ -213,8 +213,9 @@ int ss_ble_disconnect(unsigned link);
 int ss_ble_param_reply(unsigned link, int accept, const struct ss_ble_params *params);
 /* Change the parameters of an open link. A successful post
  * completes with PARAM_UPDATE_DONE, or DISCONNECTED if the link closes.
- * The result reports applied parameters and an HCI status, or this timeout after timeout_ms.
- * If an update has been sent but no result arrives by then, the link closes after the timeout event.
+ * The result reports applied parameters and an HCI status, or this timeout
+ * if the owner observes no result before timeout_ms. If an update has been
+ * sent, the link closes after the timeout event.
  * The offset field identifies the method. The event_type is its HCI command
  * status or LE signalling result, with 0xff when neither was observed. */
 #define SS_BLE_PARAM_UPDATE_TIMEOUT 0x100u

@@ -255,6 +255,26 @@ static void update_done(struct bt_le_link *l,unsigned status)
     l->update_result=l->current;l->update_generation=l->timing_generation;
     l->update_status=(uint16_t)status;l->update=BT_LE_UPDATE_DONE;
 }
+static int timed_update(const struct bt_le_link *l)
+{
+    return l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED||l->update==BT_LE_UPDATE_COMMAND||
+        l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT||l->update==BT_LE_UPDATE_L2CAP_WAIT;
+}
+/* Expiration wins over results the owner observes at or after the deadline. Returns 1 when the link starts closing. */
+static int expire_update(struct bt_le *le,unsigned i,uint64_t now)
+{
+    struct bt_le_link *l=at(le,i);
+    if(l->state!=BT_LE_CONNECTED||now<l->procedure_by||!timed_update(l))return 0;
+    if(l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED){
+        if(l->update==BT_LE_UPDATE_QUEUED)l->want=0;
+        update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+        return 0;
+    }
+    /* HCI update completions identify only the handle. Retire it before another update can start. */
+    if(l->update!=BT_LE_UPDATE_PEER_WAIT)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+    (void)bt_le_disconnect(le,i);
+    return 1;
+}
 /* Not while H4 still reads a packet from the link's frames. */
 void bt_le_link_free(struct bt_le *le,unsigned i)
 {
@@ -317,6 +337,7 @@ static int signal_frame(struct bt_le *le,unsigned i,const uint8_t *p,unsigned n)
     if(!id)return 1;
     if(code==SIG_COMMAND_REJECT||code==SIG_PARAMETER_UPDATE_RESPONSE){
         if(l->update==BT_LE_UPDATE_L2CAP_WAIT&&id==l->update_id&&l->update_command_status==0xffu){
+            if(expire_update(le,i,le->hci->transport.now))return 0;
             unsigned result=2;
             if(le16(p+2)==n-4u){
                 if(code==SIG_COMMAND_REJECT&&n>=6)result=1;
@@ -544,6 +565,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         /* Core Vol 4 Part E 7.8.18 specifies Command Status. Section 4.5.1
          * allows either envelope for Unknown HCI Command. */
         if(!l||(event!=EV_COMMAND_STATUS&&status!=0x01))return refused(le,event,status);
+        if(expire_update(le,le->op_link,le->hci->transport.now))return 1;
         if(l->update==BT_LE_UPDATE_COMMAND){
             l->update_command_status=(uint8_t)status;
             if(l->peripheral&&l->state==BT_LE_CONNECTED&&(status==0x01||status==0x1a))update_l2cap(l);
@@ -559,6 +581,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         /* Core Vol 4 Part E 7.8.31 and 4.5.1: Command Complete with the matching connection handle. */
         const int unknown=status==0x01&&(event==EV_COMMAND_STATUS||n==4);
         if(!l||(!unknown&&(event!=EV_COMMAND_COMPLETE||n!=6||le16(p+6)!=l->handle)))return refused(le,event,status);
+        if(expire_update(le,le->op_link,le->hci->transport.now))return 1;
         if(l->update==BT_LE_UPDATE_PEER_COMMAND)
             l->update=status?BT_LE_UPDATE_IDLE:BT_LE_UPDATE_PEER_WAIT;
         if(status&&!l->status)l->status=(uint8_t)status;
@@ -693,6 +716,7 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
             const unsigned i=find(le,le16(p+4)&0xfffu);
             if(i==NO_LINK)return -1;
             struct bt_le_link *l=at(le,i);
+            (void)expire_update(le,i,le->hci->transport.now);
             if(!p[3]){
                 const uint16_t interval=le16(p+6),latency=le16(p+8);
                 if(l->current.interval_min!=interval||l->current.latency!=latency)++l->timing_generation;
@@ -831,11 +855,6 @@ static void frame_sent(struct bt_le *le,unsigned i)
     else l->large_used&=~(1u<<(unsigned)((f->bytes-l->large)/(4u+le->att_mtu)));
     ++l->tx_tail;++l->frames_out;
 }
-static int timed_update(const struct bt_le_link *l)
-{
-    return l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED||l->update==BT_LE_UPDATE_COMMAND||
-        l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT||l->update==BT_LE_UPDATE_L2CAP_WAIT;
-}
 int bt_le_advance(struct bt_le *le,uint64_t now)
 {
     if(!le||le->state==BT_LE_OFF||le->state==BT_LE_FAULT)return -1;
@@ -846,18 +865,8 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         struct bt_le_link *l=at(le,i);
         if(l->state==BT_LE_CONNECTING&&now>=l->procedure_by)bt_le_disconnect(le,i);
         if(l->state==BT_LE_CONNECTED){
+            if(expire_update(le,i,now))continue;
             answer(le,i);
-            if(timed_update(l)&&now>=l->procedure_by){
-                if(l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED){
-                    if(l->update==BT_LE_UPDATE_QUEUED)l->want=0;
-                    update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
-                }else{
-                    /* HCI update completions identify only the handle. Retire it before another update can start. */
-                    if(l->update!=BT_LE_UPDATE_PEER_WAIT)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
-                    (void)bt_le_disconnect(le,i);
-                    continue;
-                }
-            }
             if(l->update==BT_LE_UPDATE_L2CAP_QUEUED){
                 /* If LL parameter request is unsupported, Vol 3 Part A 4.20 provides the peripheral's fallback. */
                 if(l->procedure_by-now<LE_SIGNAL_RTX_MIN_US)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);

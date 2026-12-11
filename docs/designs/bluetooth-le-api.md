@@ -162,8 +162,8 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   Core 5.4 Vol 6 Part B §5.1.1 and Vol 3 Part A §4.20.
   `PARAM_UPDATE_DONE` names the method and reports its result separately from the
   connection update result and supplies the parameters the controller
-  reports after the procedure. At the caller's deadline the owner reports the
-  timeout and disconnects if it already sent the command. The
+  reports after the procedure. A result the owner observes at or after the
+  caller's deadline yields a timeout. The owner disconnects if it sent the request. The
   disconnection prevents a late response from completing another update on
   the same handle. Incoming parameter requests retain their separate reply path.
 - **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one

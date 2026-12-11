@@ -639,6 +639,49 @@ static void peripheral_update(void)
     puts("LE peripheral update: LL request, L2CAP fallback, refusal, matching outcomes and deadline.");
 }
 
+static void owner_update_deadline(void)
+{
+    struct fixture f;struct bt_le le;
+    const uint8_t incoming[19]={1,0,0x40,0,1,1,1,2,3,4,5,0xc6,0x28,0,0,0,0x2a,0,0};
+    const uint8_t accepted[]={6,0,5,0,0x13,1,2,0,0,0};
+    const struct bt_le_params desired={6,6,0,0x2a};
+    const struct bt_hci_evt_le_conn_update_complete applied={.handle=0x40,.interval=6,.supv_timeout=0x2a};
+    for(unsigned mode=0;mode<3;++mode){
+        setup(&f,&le);
+        const int l2cap=mode==2;
+        if(l2cap){
+            assert(bt_le_accept(&le,0)==1);
+            event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+        }else connect(&f,&le,0,0x40);
+        const struct bt_le_link *l=bt_le_link(&le,0);
+        const uint64_t deadline=f.now+(l2cap?2000000u:100u);
+        assert(bt_le_update_params(&le,0,&desired,deadline)==1);
+        (void)sent(&f,&le);
+        if(mode==0){
+            cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_WAIT);
+        }
+
+        /* The radio owner receives a result before its next timer pass, exactly at the caller's deadline. */
+        f.now=deadline;
+        if(mode==0)le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));
+        if(mode==1)cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);
+        if(l2cap)acl_in(&f,0x2040,accepted,sizeof(accepted));
+        for(unsigned event_index=0;event_index<2;++event_index){
+            if(event_index)le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));
+            assert(bt_hci_step(&f.hci,64,f.now+10000)==1);
+            const struct bt_h4_record *r=bt_hci_next(&f.hci);
+            assert(r&&bt_le_record(&le,r)==1&&bt_hci_release(&f.hci,r->serial)==1);
+            assert(l->state==BT_LE_DISCONNECTING&&l->update==BT_LE_UPDATE_DONE);
+            assert(l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT&&l->update_command_status==(mode==0?0:0xff));
+            assert(l->update_result.interval_min==0x28&&!l->update_generation);
+        }
+        assert(l->current.interval_min==6&&l->timing_generation==1&&l->params_changed);
+        assert(bt_le_update_params(&le,0,&desired,deadline+1000000u)==-1);
+    }
+    puts("LE update deadline: late HCI status, applied HCI event and L2CAP response retain one timeout.");
+}
+
 static void security_store(void)
 {
     struct fixture f;struct bt_le le;setup_mode(&f,&le,1);connect(&f,&le,0,0x40);
@@ -889,6 +932,7 @@ int main(void)
     declared_multiple_links();
     peripheral_cases();
     peripheral_update();
+    owner_update_deadline();
     security_store();
     gatt();
     gatt_server();
