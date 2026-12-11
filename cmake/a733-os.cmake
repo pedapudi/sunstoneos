@@ -482,6 +482,30 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-linear-replay")
     target_compile_definitions(gpu-linear-replay PRIVATE SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT=1)
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-linear-replay LIFETIME ${os_lifetime} APPLICATION gpu-linear-replay)
+elseif(SUNSTONE_APPLICATION STREQUAL "gpu-layout-bench")
+  if(NOT SUNSTONE_A733_OS_GPU)
+    message(FATAL_ERROR "GPU layout benchmark requires SUNSTONE_A733_OS_GPU=ON")
+  endif()
+  set(SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS "" CACHE PATH "Directory of eight compiled GPU layout benchmark programs")
+  set(layout_bench_variants
+    gemm-f32 gemm-i32-exact gemm-i8-f32-exact gemm-f16 gemm-f32-local
+    conv2d-f32 conv2d-i32-exact conv2d-f16)
+  set(layout_bench_sources)
+  foreach(variant IN LISTS layout_bench_variants)
+    if(NOT EXISTS "${SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS}/${variant}/program.h")
+      message(FATAL_ERROR "Compile ${variant}/program.h for the GPU layout benchmark application")
+    endif()
+    string(REPLACE "-" "_" symbol "${variant}")
+    set(program_source "${CMAKE_CURRENT_BINARY_DIR}/gpu-layout-bench/${variant}.c")
+    configure_file("${SUNSTONE_SOURCE_ROOT}/apps/gpu-throughput/program.c.in" "${program_source}" @ONLY)
+    list(APPEND layout_bench_sources "${program_source}")
+  endforeach()
+  add_sunstone_application(gpu-layout-bench
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-layout-bench/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/sdk/gpu-layout/sunstone_gpu_layout.c"
+            ${layout_bench_sources}
+    INCLUDE_DIRECTORIES "${SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS}")
+  add_sunstone_image(sunstone-a733-os-gpu-layout-bench LIFETIME ${os_lifetime} APPLICATION gpu-layout-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
   if(NOT SUNSTONE_GPU_RENDER)
     message(FATAL_ERROR "The Vulkan replay requires SUNSTONE_GPU_RENDER=ON")
