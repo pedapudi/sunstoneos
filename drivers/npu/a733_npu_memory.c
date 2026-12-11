@@ -48,6 +48,77 @@ size_t a733_npu_memory_tables_bytes(size_t count)
     if (count > (SIZE_MAX - 64) / (sizeof(struct a733_npu_buffer) + sizeof(struct a733_npu_region) + 1)) return 0;
     return A733_NPU_MEMORY_TABLES_BYTES(count);
 }
+
+enum address_space { DEVICE, CPU, PHYSICAL };
+
+static uint64_t buffer_base(const struct a733_npu_buffer *b, enum address_space space)
+{
+    switch (space) {
+    case CPU: return b->cpu;
+    case PHYSICAL: return b->physical;
+    default: return b->device;
+    }
+}
+
+static void sift_down(struct a733_npu_buffer *buffers, size_t count, size_t parent,
+                      enum address_space space)
+{
+    const struct a733_npu_buffer saved = buffers[parent];
+    const uint64_t base = buffer_base(&saved, space);
+    while (parent < count / 2) {
+        size_t child = 2 * parent + 1;
+        if (child + 1 < count && buffer_base(&buffers[child], space) < buffer_base(&buffers[child + 1], space))
+            ++child;
+        if (base >= buffer_base(&buffers[child], space)) break;
+        buffers[parent] = buffers[child];
+        parent = child;
+    }
+    buffers[parent] = saved;
+}
+
+/* Heapsort bounds work for arbitrary input order and uses constant stack space. */
+static void sort_buffers(struct a733_npu_buffer *buffers, size_t count, enum address_space space)
+{
+    for (size_t parent = count / 2; parent; --parent)
+        sift_down(buffers, count, parent - 1, space);
+    for (size_t last = count - 1; last; --last) {
+        struct a733_npu_buffer saved = buffers[last];
+        buffers[last] = buffers[0];
+        buffers[0] = saved;
+        sift_down(buffers, last, 0, space);
+    }
+}
+
+/* For increasing bases, every overlap includes an adjacent pair. Subtraction
+ * also works for a range whose last byte is UINTPTR_MAX. */
+static int ordered_and_disjoint(const struct a733_npu_buffer *buffers, size_t count,
+                                enum address_space space)
+{
+    uint64_t previous = buffer_base(&buffers[0], space);
+    for (size_t i = 1; i < count; ++i) {
+        const uint64_t base = buffer_base(&buffers[i], space);
+        if (base < previous || base - previous < buffers[i - 1].bytes) return 0;
+        previous = base;
+    }
+    return 1;
+}
+
+static int order_buffers(struct a733_npu_buffer *buffers, size_t count)
+{
+    sort_buffers(buffers, count, DEVICE);
+    if (!ordered_and_disjoint(buffers, count, DEVICE)) return 0;
+    /* The OS places its CPU, physical and device ranges in the same order.
+     * Other callers can supply independent layouts in each address space. */
+    if (ordered_and_disjoint(buffers, count, CPU) && ordered_and_disjoint(buffers, count, PHYSICAL))
+        return 1;
+    sort_buffers(buffers, count, CPU);
+    if (!ordered_and_disjoint(buffers, count, CPU)) return 0;
+    sort_buffers(buffers, count, PHYSICAL);
+    if (!ordered_and_disjoint(buffers, count, PHYSICAL)) return 0;
+    sort_buffers(buffers, count, DEVICE);
+    return 1;
+}
+
 /* A refusal after the object was built on: it is zero again, as before the call. */
 static int refused(struct a733_npu_memory *m)
 {
@@ -80,8 +151,8 @@ int a733_npu_memory_init(struct a733_npu_memory *m, void *arena, size_t capacity
         a733_extents_intersect((uintptr_t)tables, table_bytes, (uintptr_t)buffers, input_bytes) ||
         a733_extents_intersect((uintptr_t)tables, table_bytes, (uintptr_t)ops, sizeof(*ops))) return 0;
 
-    /* Built in place: the memory object is static and zero until this call succeeds, and a refusal leaves it zero
-     * again. No copy of it and no table of regions is kept on the stack (the tables hold up to 125 buffers). */
+    /* A refusal leaves the memory object zero. The caller supplies backing
+     * storage for the copied buffers and the page-table builder's regions. */
     struct a733_npu_memory *const next_ = m;
     for (volatile unsigned char *zero = (volatile unsigned char *)m, *end = zero + sizeof(*m); zero != end; ++zero) *zero = 0;
     for (volatile unsigned char *zero = tables, *end = zero + a733_npu_memory_tables_bytes(count); zero != end; ++zero) *zero = 0;
@@ -109,26 +180,16 @@ int a733_npu_memory_init(struct a733_npu_memory *m, void *arena, size_t capacity
         if (b->role == A733_NPU_BUFFER_BOOTSTRAP) ++bootstraps;
         if ((b->role == A733_NPU_BUFFER_COMMAND || b->role == A733_NPU_BUFFER_BOOTSTRAP) &&
             b->bytes < A733_NPU_MIN_COMMAND_BYTES) return refused(m);
-        for (size_t j = 0; j < i; ++j) {
-            const struct a733_npu_buffer *p = &buffers[j];
-            if (a733_extents_intersect(b->cpu, b->bytes, p->cpu, p->bytes) ||
-                a733_extents_intersect(b->physical, b->bytes, p->physical, p->bytes) ||
-                a733_extents_intersect(b->device, b->bytes, p->device, p->bytes)) return refused(m);
-        }
-        /* Insertion sort keeps canonical table validation linear in pages. */
-        size_t at = i;
-        while (at && next_->buffers[at - 1].device > b->device) {
-            next_->buffers[at] = next_->buffers[at - 1]; --at;
-        }
-        next_->buffers[at] = *b;
+        next_->buffers[i] = *b;
     }
-    if (bootstraps != 1 || !live_mappings(next_, 1)) return refused(m);
+    if (bootstraps != 1 || !order_buffers(next_->buffers, count) || !live_mappings(next_, 1)) return refused(m);
     for (size_t i = 0; i < count; ++i) {
         const struct a733_npu_buffer *b = &next_->buffers[i];
         regions[i] = (struct a733_npu_region){b->physical, b->bytes, b->device,
             (enum a733_npu_page_size)shift_of(b), device_writes(b)};
     }
-    if (!a733_npu_mmu_build(arena, capacity, physical, regions, count, &next_->image)) return refused(m);
+    /* The sweep proved that the physical ranges in regions are disjoint. */
+    if (!a733_npu_mmu_build_disjoint(arena, capacity, physical, regions, count, &next_->image)) return refused(m);
     next_->state = A733_NPU_MEMORY_IDLE;
     return 1;
 }
