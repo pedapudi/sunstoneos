@@ -213,7 +213,12 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     arrays=re.findall(r'static const uint32_t \w+\[\d+\] = \{(.*?)\};',(out/'kernel.c').read_text(),re.S)
     if len(arrays)!=1:raise ValueError('Require exactly one common binary')
     blob=b''.join(struct.pack('<I',int(x,16)) for x in re.findall(r'0x[0-9a-fA-F]+',arrays[0]))
-    if len(blob)<12 or len(blob)!=8+int.from_bytes(blob[5:7],'little')*4 or len(blob)-8>(SESSION_CODE if session else CODE-(32 if profile==3 else 0)):raise ValueError('Invalid USC extent')
+    # A queue program is linked into the application and sized on CREATE.
+    # The PCO header records its word count (pco_data.h:250-263).
+    if len(blob) < 12 or len(blob) != 8 + int.from_bytes(blob[5:7], 'little') * 4:
+        raise ValueError('Invalid USC extent')
+    if not queue_program and len(blob) - 8 > (SESSION_CODE if session else CODE - (32 if profile == 3 else 0)):
+        raise ValueError('USC exceeds the diagnostic payload')
     if blob[:2]!=bytes(meta[:2]) or blob[2:5]!=precomp_prefix(meta)[2:5]:raise ValueError('Metadata/header disagreement')
     upstream,command=upstream_binary(build,out,reference_compiler)
     commands.append(command)
@@ -282,7 +287,7 @@ def emit_queue_program(blob,manifest):
        m.get('abi_vtxins')!=(INLINE_VTXINS if inline else GRID_VTXINS)+1 or \
        m.get('sysval_ranges')!=expected_sysvals(meta,profile,inline):
         raise ValueError('Queue program register ABI differs')
-    if len(blob)<12 or len(blob)-8>SESSION_CODE or (len(blob)-8)%4 or \
+    if len(blob)<12 or (len(blob)-8)%4 or \
        len(blob)!=8+int.from_bytes(blob[5:7],'little')*4 or blob[7]!=0 or \
        blob[:5]!=precomp_prefix(meta):
         raise ValueError('Queue program binary/header differs')

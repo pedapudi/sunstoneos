@@ -27,7 +27,6 @@
     "gpu-conformance.py",
     "land.py",
     "submit-wait.py",
-    "latency-cause-model.py",
     "latency-npu.py"
   ],
   "perturb": {
@@ -50,7 +49,7 @@
   ],
   "reserved_cpus_comment": "CPUs that gates and the processes they start never use: the xhci interrupt of the board's USB port is handled almost entirely on CPU 23 (/proc/interrupts, 1.19 million of its interrupts there; 2026-11-13), and the runner's FEL transfers wait on it.",
   "qemu_checks": {
-    "_comment": "Hang guards for the QEMU runs of the radio checks, which run on one TCG thread with a fixed icount (harness.QEMU_DETERMINISTIC), and of the latency cause model, which runs on multi-threaded TCG and so also holds the timing lock (timing_checks): kill_multiplier times the slowest run of any case of the check with 24 copies at once (8 for the cause model) beside 36 busy host processes, at a load average of 67 to 84 (tools/measure-kill-limits.py, 2026-11-14; each entry's measured record has the runs, the load and the exit statuses). A run past the bound is run once more and a second kill is inconclusive (checks/harness.py, until_booted), so the bound ends a hang and is not a result.",
+    "_comment": "Host hang bounds measured with 24 copies of the radio checks and 8 copies of the multi-threaded latency model beside 36 busy processes (tools/measure-kill-limits.py, 2026-11-14). The latency checks use the latency model bound for both instruction-counted cause runs and multi-threaded NPU runs. Each measured record gives the load and exit statuses. A second host kill is inconclusive (checks/harness.py, until_booted).",
     "a733-radio-session": {
       "slowest_loaded_run_seconds": 7.3,
       "kill_multiplier": 4,

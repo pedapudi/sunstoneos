@@ -17,13 +17,10 @@ struct metrics {
     _Alignas(64) atomic_uint_fast64_t seq;
     atomic_uint_fast64_t submitted, completed, faults, canceled, active, elapsed, since;
     atomic_bool admitted, timing_lost;
-    /* Only event writers access these, with seq held. A hardware completion closes the measured
-     * interval before the owner checks the completion status and settles the job. */
-    uint64_t pending[OS_ACCEL_SOURCES];
-    uint64_t accepted_fence, observed_fence, accounted_fence;
     struct ss_obs_writer owner;
 };
 static struct metrics engines[ENGINES];
+static struct os_accel_queue_stats sources[OS_ACCEL_SOURCES];
 
 #define FIELD(n,t,u,k,m) {.name=n,.type=t,.unit=u,.kind=k,.meaning=m}
 #define COUNT(n,m) FIELD(n,SS_OBS_U64,"jobs",SS_OBS_COUNTER,m)
@@ -77,7 +74,8 @@ static void close_active(struct metrics *m, uint64_t n, uint64_t now)
     } else SET(m,active,active-n);
 }
 
-void os_accel_event(enum os_accel_source s, enum os_accel_event event, uint64_t value)
+static void record_event(struct os_accel_queue_stats *queue, enum os_accel_source s,
+                         enum os_accel_event event, uint64_t value)
 {
     enum engine e=engine_for[s];
     struct metrics *m=&engines[e];
@@ -89,35 +87,35 @@ void os_accel_event(enum os_accel_source s, enum os_accel_event event, uint64_t 
     atomic_thread_fence(memory_order_release);
     uint64_t now=ss_counter_ticks(), count=1;
     if (event==OS_ACCEL_FENCE_BASE) {
-        m->accepted_fence=m->observed_fence=m->accounted_fence=value;
+        queue->accepted_fence=queue->observed_fence=queue->accounted_fence=value;
     } else if (event==OS_ACCEL_FENCE_SUBMIT || event==OS_ACCEL_FENCE_DONE) {
         /* The fast firmware can advance the fence before the submitting SVC returns.
          * Each side publishes its serial. Settle only their common prefix. */
         if (event==OS_ACCEL_FENCE_SUBMIT) {
-            m->accepted_fence=value;
-            ++m->pending[s]; SET(m,submitted,GET(m,submitted)+1); add_active(m,1,now);
-        } else m->observed_fence=value;
-        uint64_t end=m->accepted_fence<m->observed_fence?m->accepted_fence:m->observed_fence;
-        if (end>m->accounted_fence) {
-            count=end-m->accounted_fence;
-            m->accounted_fence=end;
+            queue->accepted_fence=value;
+            ++queue->pending; SET(m,submitted,GET(m,submitted)+1); add_active(m,1,now);
+        } else queue->observed_fence=value;
+        uint64_t end=queue->accepted_fence<queue->observed_fence?queue->accepted_fence:queue->observed_fence;
+        if (end>queue->accounted_fence) {
+            count=end-queue->accounted_fence;
+            queue->accounted_fence=end;
             event=OS_ACCEL_COMPLETE;
         }
     }
     switch (event) {
     case OS_ACCEL_ADMIT: SET(m,admitted,true); break;
     case OS_ACCEL_SUBMIT:
-        ++m->pending[s]; SET(m,submitted,GET(m,submitted)+1); add_active(m,1,now); break;
+        ++queue->pending; SET(m,submitted,GET(m,submitted)+1); add_active(m,1,now); break;
     case OS_ACCEL_SIGNAL:
-        if (m->pending[s]) close_active(m,1,now);
+        if (queue->pending) close_active(m,1,now);
         break;
     case OS_ACCEL_ABORT:
     case OS_ACCEL_FAULT:
     case OS_ACCEL_CANCEL:
     case OS_ACCEL_COMPLETE:
-        if (event==OS_ACCEL_ABORT) count=m->pending[s];
-        if (count>m->pending[s]) count=m->pending[s];
-        m->pending[s]-=count;
+        if (event==OS_ACCEL_ABORT) count=queue->pending;
+        if (count>queue->pending) count=queue->pending;
+        queue->pending-=count;
         if (event==OS_ACCEL_COMPLETE) SET(m,completed,GET(m,completed)+count);
         else if (event==OS_ACCEL_CANCEL) SET(m,canceled,GET(m,canceled)+count);
         else {
@@ -130,6 +128,16 @@ void os_accel_event(enum os_accel_source s, enum os_accel_event event, uint64_t 
     }
     atomic_store_explicit(&m->seq,seq+2,memory_order_release);
     restore_local(flags);
+}
+
+void os_accel_event(enum os_accel_source s, enum os_accel_event event, uint64_t value)
+{
+    record_event(&sources[s],s,event,value);
+}
+
+void os_accel_compute_event(struct os_accel_queue_stats *queue, enum os_accel_event event, uint64_t value)
+{
+    record_event(queue,OS_ACCEL_COMPUTE,event,value);
 }
 
 static int read_engine(void *ctx, struct os_obs_output *out)

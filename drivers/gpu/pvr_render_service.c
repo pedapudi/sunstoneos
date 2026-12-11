@@ -90,11 +90,7 @@ int pvr_render_service_cleanup_prepare(struct pvr_render_service *s,uint64_t dea
     uint32_t geometry=__atomic_load_n((uint32_t *)timeline,__ATOMIC_ACQUIRE);
     if(s->phase==PVR_RENDER_SERVICE_COMPLETE) {
         uint32_t checked=PVR_RENDER_OUTPUT_BYTES;
-        if(s->owner->draw>=2) {
-            struct pvr_render_texture_layout l;
-            if(!pvr_render_texture_layout_profile(s->owner->profile.render.width,s->owner->profile.render.height,s->owner->draw,&l))return 0;
-            checked=l.output_bytes;
-        }
+        if(s->owner->draw>=2)checked=s->texture_layout.output_bytes;
         if(!s->sequence || s->sequence>UINT32_MAX/2 || geometry!=s->sequence || fragment!=s->sequence*2 ||
            s->checked!=checked || !pvr_cccb_pair_reusable(&s->pair) || !s->pair.fragment_tail ||
            s->pair.geometry!=&s->geometry || s->pair.fragment!=&s->fragment ||
@@ -258,6 +254,10 @@ static int lines(enum aarch64_cache_op op,uintptr_t at,size_t bytes)
     uintptr_t first=at&~(uintptr_t)63;
     return aarch64_device_cache(op,first,(at+bytes-first+63)&~(size_t)63);
 }
+/* The old frame has finished before BEGIN. Reuse the high end of the VDM
+ * command allocation for this frame's private input records. */
+static void *batch_records(uintptr_t base,uint32_t table_bytes)
+{ return (void *)(base+8192+PVR_RENDER_BATCH_VDM_OFFSET+PVR_RENDER_BATCH_COMMAND_BYTES-table_bytes); }
 /* Each upload byte moves once from the runtime's chunk to its place: the
  * vertex, index or texture area that the GPU reads, cleaned as written, or
  * the worker's private copy of the batch records. */
@@ -268,7 +268,7 @@ static int texture_place(struct pvr_render_service *s,const struct pvr_render_te
     const uint32_t batches=pvr_render_batch_table_bytes(s->owner->draw,s->texture_render_state);
     const uint32_t end[4]={vertices,vertices+indices,vertices+indices+batches,s->texture_total};
     const uintptr_t start[4]={base+l->geometry,base+l->geometry+PVR_RENDER_TEXTURE_VERTEX_BYTES,
-        (uintptr_t)s->texture_batches,base+l->image};
+        (uintptr_t)batch_records(base,batches),base+l->image};
     uintptr_t from=base+l->upload;
     for(unsigned part=0;part<4 && bytes;++part) {
         uint32_t first=part?end[part-1]:0;
@@ -285,9 +285,9 @@ int pvr_render_service_texture_request(struct pvr_render_service *s,uint64_t dea
 {
     if(!s || !s->owner || s->owner->draw<2)return 0;
     s->epoch=s->owner->service->epoch;
-    uint64_t clock;struct pvr_render_texture_layout l;
+    uint64_t clock;const struct pvr_render_texture_layout l=s->texture_layout;
     if(!admitted(s) || !now(s,&clock) || clock>=deadline ||
-        !pvr_render_texture_layout_profile(s->owner->profile.render.width,s->owner->profile.render.height,s->owner->draw,&l) ||
+        !l.total ||
         pvr_compute_service_admit_mode(s->owner->service->config.compute)!=1)return 0;
     const struct pvr_render_texture_request *q=&s->texture_request;
     if(q->operation!=PVR_TEXTURE_BEGIN && q->state)return 0;
@@ -320,10 +320,10 @@ int pvr_render_service_texture_request(struct pvr_render_service *s,uint64_t dea
         atomic_store_explicit(&s->texture_output_state,1,memory_order_release);return 1;
     }
     if(q->operation==PVR_TEXTURE_BEGIN) {
-        uint32_t stride,bytes;
+        uint32_t bytes;
         if(q->generation || q->offset || q->bytes || !pvr_render_texture_state_valid(s->owner->draw,q->state) || s->sequence>=PVR_RENDER_DRAW_MAX_FRAMES ||
             s->texture_generation==UINT64_MAX || !idle(s) ||
-            !pvr_render_texture_geometry(q->input.width,q->input.height,&stride,&bytes) || q->input.stride!=stride ||
+            !pvr_render_texture_input_bytes(&q->input,&bytes) || bytes>l.image_bytes ||
             !q->input.vertex_count || q->input.vertex_count>PVR_RENDER_TEXTURE_VERTICES ||
             q->input.index_count<3 || q->input.index_count>PVR_RENDER_TEXTURE_INDICES || q->input.index_count%3)return 0;
         /* The payload's write-back mapping is translated once per lease,
@@ -362,7 +362,7 @@ int pvr_render_service_texture_request(struct pvr_render_service *s,uint64_t dea
     const void *vertex=(const void *)(base+l.geometry),*index=(const void *)(base+l.geometry+PVR_RENDER_TEXTURE_VERTEX_BYTES);
     if(!pvr_render_texture_state_valid(s->owner->draw,s->texture_render_state) ||
         (s->owner->draw==PVR_RENDER_BATCH_PROFILE?
-         !pvr_render_batch_input_valid(&s->texture_input,s->texture_render_state,vertex,index,s->texture_batches,
+         !pvr_render_batch_input_valid(&s->texture_input,s->texture_render_state,vertex,index,batch_records(base,batches),
             s->texture_total-vertices-indices-batches):
          !pvr_render_texture_input_valid_profile(s->owner->draw,&s->texture_input,vertex,index,
             s->texture_total-vertices-indices)))return 0;
@@ -385,9 +385,9 @@ int pvr_render_service_texture_request(struct pvr_render_service *s,uint64_t dea
         A733_GPU_RENDER_FW+1408,A733_GPU_RENDER_FW+1412,next,&image))return 0;
     uint64_t scissor=PVR_RENDER_DRAW_SCISSOR;memcpy(image.fragment+112,&scissor,8);
     if(s->owner->draw==3 && !pvr_render_texture_depth_job(s->owner->profile.render.width,
-        s->owner->profile.render.height,&image))return 0;
+        s->owner->profile.render.height,&l,&image))return 0;
     if(s->owner->draw==PVR_RENDER_BATCH_PROFILE && !pvr_render_batch_depth_job(s->owner->profile.render.width,
-        s->owner->profile.render.height,&image))return 0;
+        s->owner->profile.render.height,&l,&image))return 0;
     if(!now(s,&clock) || clock>=deadline || clock>=s->texture_draft_deadline)return 0;
     /* Acceptance closes the upload; the worker then writes only the output
      * guards and poison, the command words and the descriptor. */
@@ -397,8 +397,7 @@ int pvr_render_service_texture_request(struct pvr_render_service *s,uint64_t dea
 }
 static int texture_prepare(struct pvr_render_service *s)
 {
-    struct pvr_render_texture_layout l;
-    if(!pvr_render_texture_layout_profile(s->owner->profile.render.width,s->owner->profile.render.height,s->owner->draw,&l))return -1;
+    const struct pvr_render_texture_layout l=s->texture_layout;
     uintptr_t base=s->owner->payload_extent.cpu+s->owner->render.payload_bytes;
     /* Read-back keeps the poison fill until a board run shows full tile
      * coverage. The guards cover the 64 bytes before the frame and the rest
@@ -421,14 +420,14 @@ static int texture_prepare(struct pvr_render_service *s)
     }
     uintptr_t commands=base+8192+0xf000,metadata=base+8192+0x10000,batch=base+8192+PVR_RENDER_BATCH_VDM_OFFSET;
     if(s->owner->draw==PVR_RENDER_BATCH_PROFILE) {
-        /* The VDM stream and the per-batch PPP blocks share one page. */
-        if(!pvr_render_batch_descriptor((void *)(metadata+0x100),&s->texture_input,s->texture_render_state) ||
-            !pvr_render_batch_commands((void *)base,s->owner->profile.render.width,s->owner->profile.render.height,
-                s->texture_render_state,s->texture_batches,s->texture_input.index_count) ||
-            !lines(AARCH64_CACHE_CLEAN,batch,PVR_RENDER_BATCH_PPP_OFFSET-PVR_RENDER_BATCH_VDM_OFFSET+
-                (s->texture_render_state&31u)*PVR_RENDER_BATCH_PPP_STRIDE))return failed(s,PVR_RENDER_SERVICE_MEMORY);
+        uint32_t frame=s->texture_render_state;
+        uint32_t table=pvr_render_batch_table_bytes(s->owner->draw,frame);
+        uint32_t bytes=pvr_render_batch_commands((void *)base,s->owner->profile.render.width,
+            s->owner->profile.render.height,frame,batch_records(base,table),s->texture_input.index_count,l.vertex_address);
+        if(!bytes || !pvr_render_batch_descriptor((void *)(metadata+0x100),&s->texture_input,frame,l.image_address) ||
+            !lines(AARCH64_CACHE_CLEAN,batch,bytes))return failed(s,PVR_RENDER_SERVICE_MEMORY);
     } else {
-        if(!pvr_render_texture_descriptor((void *)(metadata+0x100),&s->texture_input))return failed(s,PVR_RENDER_SERVICE_MEMORY);
+        if(!pvr_render_texture_descriptor((void *)(metadata+0x100),&s->texture_input,l.image_address))return failed(s,PVR_RENDER_SERVICE_MEMORY);
         memcpy((void *)(base+8192+PVR_RENDER_TEXTURE_COUNT_OFFSET),&s->texture_input.index_count,4);
         if(s->owner->draw==3 && !pvr_render_texture_state_apply((void *)base,s->texture_render_state))
             return failed(s,PVR_RENDER_SERVICE_MEMORY);
@@ -506,9 +505,7 @@ int pvr_render_service_poll(struct pvr_render_service *s)
     }
     case PVR_RENDER_SERVICE_INVALIDATE: {
         if(s->owner->draw>=2) {
-            struct pvr_render_texture_layout l;
-            if(!pvr_render_texture_layout_profile(s->owner->profile.render.width,s->owner->profile.render.height,s->owner->draw,&l))
-                return failed(s,PVR_RENDER_SERVICE_MEMORY);
+            const struct pvr_render_texture_layout l=s->texture_layout;
             /* Up to 1 MiB of the output per step. */
             uintptr_t base=s->owner->payload_extent.cpu+s->owner->render.payload_bytes;
             uint32_t n=l.output_allocation-s->checked;if(n>PVR_RENDER_STEP_BYTES)n=PVR_RENDER_STEP_BYTES;
@@ -527,9 +524,7 @@ int pvr_render_service_poll(struct pvr_render_service *s)
     }
     case PVR_RENDER_SERVICE_OUTPUT: {
         if(s->owner->draw>=2) {
-            struct pvr_render_texture_layout l;
-            if(!pvr_render_texture_layout_profile(s->owner->profile.render.width,s->owner->profile.render.height,s->owner->draw,&l))
-                return failed(s,PVR_RENDER_SERVICE_MEMORY);
+            const struct pvr_render_texture_layout l=s->texture_layout;
             /* Compare only the guards: the 64 bytes before the frame and the
              * rest of the page-rounded allocation after it. The frame itself
              * stays in place for PRESENT and READ. */
@@ -657,14 +652,14 @@ int pvr_gpu_service_draw(struct pvr_gpu_service *s, uint64_t epoch, const void *
 int pvr_gpu_service_texture(struct pvr_gpu_service *s, uint64_t epoch, const struct pvr_render_texture_request *req,
     const void *data, uint64_t timeout, TickType_t wait, uint64_t *ticket)
 {
-    unsigned slot, empty = 0; struct pvr_gpu_service_client *cl; struct pvr_render_texture_layout l;
+    unsigned slot, empty = 0; struct pvr_gpu_service_client *cl;
     if (!epoch || !ticket || !a733_span_excl_nonempty(req, sizeof(*req)) || !timeout || timeout > INT64_MAX ||
         wait == portMAX_DELAY || req->operation > PVR_TEXTURE_PRESENT || req->bytes > PVR_RENDER_TEXTURE_CHUNK ||
         (req->operation == PVR_TEXTURE_WRITE && !a733_span_excl_nonempty(data, req->bytes)) ||
         !(cl = pvr_gpu_service_caller(s, &slot)) || cl->pending || cl->next_ticket == UINT64_MAX ||
         !s->config.render || !s->config.graphics || s->config.graphics->draw < 2 || s->config.graphics != s->config.render->owner) return 0;
     struct pvr_render_service *d = s->config.render;
-    if (!pvr_render_texture_layout_profile(d->owner->profile.render.width, d->owner->profile.render.height, d->owner->draw, &l) ||
+    if (!d->texture_layout.total ||
         !a733_extents_disjoint_prechecked((uintptr_t)req, sizeof(*req), (uintptr_t)d, sizeof(*d))) return 0;
     uintptr_t base = d->owner->payload_extent.cpu + d->owner->render.payload_bytes;
     if (req->operation == PVR_TEXTURE_WRITE &&
@@ -672,7 +667,7 @@ int pvr_gpu_service_texture(struct pvr_gpu_service *s, uint64_t epoch, const str
          !a733_extents_disjoint_prechecked((uintptr_t)data, req->bytes, d->owner->payload_extent.cpu, d->owner->payload_extent.bytes))) return 0;
     if (!atomic_compare_exchange_strong_explicit(&d->texture_state, &empty, 1, memory_order_acquire, memory_order_relaxed)) return 0;
     d->texture_request = *req;
-    if (req->operation == PVR_TEXTURE_WRITE) memcpy((void *)(base + l.upload), data, req->bytes);
+    if (req->operation == PVR_TEXTURE_WRITE) memcpy((void *)(base + d->texture_layout.upload), data, req->bytes);
     struct pvr_gpu_service_message m = {.request = {PVR_GPU_SERVICE_TEXTURE, timeout}, .epoch = epoch, .client = slot};
     d->texture_ticket = cl->next_ticket + 1; d->texture_client = slot; d->texture_epoch = epoch;
     atomic_store_explicit(&d->texture_state, 2, memory_order_release);
@@ -687,7 +682,8 @@ static int texture_output_ready(struct pvr_gpu_service *s, uint64_t ticket, unsi
     struct pvr_render_service *d = s->config.render;
     if (atomic_load_explicit(&d->texture_output_state, memory_order_acquire) != state ||
         d->texture_output_ticket != ticket || d->texture_output_client != slot ||
-        !pvr_render_texture_layout_profile(d->owner->profile.render.width, d->owner->profile.render.height, d->owner->draw, out_l)) return 0;
+        !d->texture_layout.total) return 0;
+    *out_l = d->texture_layout;
     *out_d = d; return 1;
 }
 int pvr_gpu_service_texture_output(struct pvr_gpu_service *s, uint64_t ticket, const void **data, uint32_t *bytes)

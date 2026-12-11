@@ -173,7 +173,7 @@ static int submission_owned(const struct a733_gpu_compute_reserved *s)
     const struct pvr_compute_service *c=&s->compute;
     const struct pvr_compute_job *j=&c->job;
     if(c->phase!=PVR_COMPUTE_SERVICE_COMPLETE||j->phase!=PVR_JOB_COMPLETE||!c->epoch||
-       s->binding.service->owner>=PVR_GPU_SERVICE_CLIENTS||
+       s->binding.service->owner>=s->binding.service->client_count||
        c->client.phase!=PVR_CCCB_IDLE||s->binding.service->phase!=PVR_GPU_SERVICE_READY||
        s->binding.service->queue.phase!=PVR_CCB_ACTIVE||!j->sequence||
        c->epoch!=s->binding.service->epoch||j->epoch!=c->epoch||c->client.epoch!=c->epoch||

@@ -163,7 +163,8 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
- * - the application's main task, and its GPU peer task in an image with the GPU queue (apps/os/application.c);
+ * - the application's main task. GPU peers extend the image table at admission from their declaration count
+ *   (apps/os/application.c);
  * - the large-region loader task in an image that links the loader's read-only SD0 binding (apps/os/large_sd.c,
  *   SUNSTONE_A733_OS_LARGE_SD, set by cmake/sunstone-image.cmake for the image's tables). In a write-capable image the
  *   loader reads through the SD0 owner (the sd row) and registers none;
@@ -171,7 +172,7 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
 #define OS_DMA_POOL_OWNERS 2u
 #define OS_BOARD_DEADLINE_OWNERS 7u
-#define OS_APPLICATION_DEADLINE_OWNERS (1u + OS_WITH_GPU(1u +) 0u)
+#define OS_APPLICATION_DEADLINE_OWNERS 1u
 #if defined(SUNSTONE_A733_OS_LARGE_SD) && !defined(SUNSTONE_A733_OS_SD_WRITE)
 #define OS_LARGE_SD_DEADLINES 1u
 #else

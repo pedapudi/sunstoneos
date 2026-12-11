@@ -14,6 +14,9 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "pvr_compute_fast.h"
+#include "sunstone_accel_obs.h"
+#include "aarch64_device_memory.h"
+#include "a733_range.h"
 
 struct a733_gpu_queue;
 struct pvr_gpu_service;
@@ -33,10 +36,9 @@ struct pvr_gpu_service_config;
  * - 192-255: fence PDS program, written at creation;
  * - 256-315: CDM stream, per job;
  * - 320-: argument block, per job (8 bytes for each binding after the first,
- *   then at most GPU_QUEUE_ARGUMENT_BYTES argument bytes; the slot ends at
- *   PVR_COMPUTE_FAST_STRIDE). Unused by a GRID_INLINE program.
- * One clean from byte 256 to the end of the argument block covers each job:
- * 2 lines for a 32-byte block, at most 3. Changed PDS lines add maintenance. */
+ *   then the declared argument bytes). Unused by a GRID_INLINE program.
+ * One clean from byte 256 to the end of the argument block covers each job.
+ * Changed PDS lines add maintenance. */
 #define PVR_COMPUTE_QUEUE_PDS_DATA 0u
 #define PVR_COMPUTE_QUEUE_FENCE 192u
 #define PVR_COMPUTE_QUEUE_CDM 256u
@@ -52,8 +54,8 @@ enum pvr_compute_queue_phase { PVR_COMPUTE_QUEUE_NEW, PVR_COMPUTE_QUEUE_BOUND,
     PVR_COMPUTE_QUEUE_PUBLISHED, PVR_COMPUTE_QUEUE_FORMAT, PVR_COMPUTE_QUEUE_READY,
     PVR_COMPUTE_QUEUE_IN_FLIGHT, PVR_COMPUTE_QUEUE_FAILED };
 
-/* The second admitted task shares the owner's trusted program and mappings.
- * Each caller owns one submission and completion slot. */
+/* Each admitted task shares the owner's trusted program and mappings and
+ * owns its submission, completion and notification state. */
 struct pvr_compute_queue_client {
     QueueHandle_t completions;
     StaticQueue_t completion_state;
@@ -63,6 +65,10 @@ struct pvr_compute_queue_client {
     atomic_uint_fast64_t not_after;
     struct gpu_queue_job slot;
     atomic_uint sequence;
+    atomic_uint waiter, lock_waiter, pending, fault_through;
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    atomic_uint_fast64_t last_irq, last_wake;
+#endif
 };
 struct pvr_compute_queue_client_view {
     QueueHandle_t completions;
@@ -71,15 +77,37 @@ struct pvr_compute_queue_client_view {
     struct gpu_queue_job *slot;
 };
 
+enum pvr_compute_attach_phase {
+    PVR_COMPUTE_ATTACH_IDLE, PVR_COMPUTE_ATTACH_REQUEST, PVR_COMPUTE_ATTACH_BUILD,
+    PVR_COMPUTE_ATTACH_PUBLISH, PVR_COMPUTE_ATTACH_FLUSH_BEGIN, PVR_COMPUTE_ATTACH_FLUSH,
+    PVR_COMPUTE_ATTACH_FORMAT, PVR_COMPUTE_ATTACH_CLEANUP, PVR_COMPUTE_ATTACH_DRAIN_READERS,
+    PVR_COMPUTE_ATTACH_DONE
+};
+struct pvr_compute_attach {
+    struct pvr_compute_queue *candidate;
+    uint64_t ticket, deadline;
+    uint32_t generation, destroy_generation;
+    struct pvr_ccb_token cleanup;
+    int result;
+    atomic_uint phase;
+};
+
 struct pvr_compute_queue {
     struct pvr_compute_fast fast;
+    struct os_accel_queue_stats observations;
     struct a733_gpu_queue *owner;
+    /* The first context owns the device transport. The worker publishes
+     * other contexts after their firmware mappings are live. */
+    struct pvr_compute_queue *transport_owner;
+    _Atomic(struct pvr_compute_queue *) next;
+    atomic_uint list_readers;
+    struct pvr_compute_attach attach;
+    uint32_t last_generation;
     struct pvr_mips_buffer firmware[PVR_COMPUTE_QUEUE_OBJECTS], publish[10];
     uint32_t firmware_address[PVR_COMPUTE_QUEUE_OBJECTS];
     uint32_t previous_sequence;
     uint32_t publish_index, publish_page, generation;
-    atomic_uint final_close;
-    atomic_uint client_owed;
+    atomic_uint final_close, retired, attached_owed;
     unsigned char *job_cpu;
     uint64_t epoch, resume, task_word, job_gpu;
     struct gpu_queue_context_config create_config;
@@ -87,51 +115,87 @@ struct pvr_compute_queue {
     uint64_t create_ticket, close_ticket;
     atomic_uint create_pending, create_done;
     atomic_uint close_pending;
-    QueueHandle_t completions;
-    StaticQueue_t completion_state;
-    uint8_t completion_storage[sizeof(struct gpu_queue_record)];
+    struct pvr_compute_queue_client *clients;
+    unsigned client_count, client_capacity;
     struct pvr_gpu_service *service;
     struct pvr_mips_object objects[PVR_COMPUTE_QUEUE_OBJECTS];
     struct pvr_cccb client;
-    struct gpu_queue_lease_info lease[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info *lease;
+    unsigned job_stride, max_bindings, max_argument_bytes, admitted_jobs;
     uint32_t lease_count, coefficients, phase, error, sequence, owed, held, priority, payload_cache;
     uint32_t common_words; /* immutable admitted system values plus local words */
     uint32_t abi;          /* the program's GPU_QUEUE_ABI_*, fixed at creation */
     /* Worker-owned: one terminal breadcrumb before publishing a job record. */
     unsigned crumb_pending;
     uint64_t job_us, deadline, kicked;
-    atomic_uint_fast64_t not_after;
     unsigned char command[96], update[8];
     struct gpu_queue_job job;     /* the worker's copy */
     /* Shared with the client. */
-    atomic_uint slot_state, lost, wake;
+    atomic_uint lost, wake;
 #ifdef SUNSTONE_A733_OS
     atomic_uint owner_waiting, lifecycle_waiting;
 #endif
-    struct gpu_queue_job slot;
-    struct pvr_compute_queue_client peer;
-    atomic_uint application_sequence, recovering;
+    atomic_uint recovering;
     unsigned active_client, next_client;
     uint32_t timeline_serial, timeline_previous;
     atomic_uint completed_jobs;
     unsigned reset_pending;
 };
 
+static inline struct pvr_compute_queue *pvr_compute_queue_transport(struct pvr_compute_queue *q)
+{ return q->transport_owner ? q->transport_owner : q; }
+
+static inline struct pvr_compute_queue *pvr_compute_queue_next(const struct pvr_compute_queue *q)
+{ return atomic_load_explicit(&q->next, memory_order_seq_cst); }
+
+static inline int pvr_compute_queue_attaching(const struct pvr_compute_queue *q)
+{
+    const unsigned phase = atomic_load_explicit(&q->attach.phase, memory_order_acquire);
+    return phase >= PVR_COMPUTE_ATTACH_BUILD && phase <= PVR_COMPUTE_ATTACH_DRAIN_READERS;
+}
+
+/* The reader count and list links have one order. An unlink that sees no
+ * readers precedes every new reader's first link load. */
+static inline void pvr_compute_queue_read_enter(struct pvr_compute_queue *primary)
+{ atomic_fetch_add(&primary->list_readers, 1); }
+void pvr_compute_queue_read_leave(struct pvr_compute_queue *primary, BaseType_t *woken);
+
 int pvr_compute_queue_client_view(struct pvr_compute_queue *, unsigned,
     struct pvr_compute_queue_client_view *);
-static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, unsigned client,
-    const struct gpu_queue_job *j, int check_serial)
+/* Inputs supplied to the EL1 fast call stay mapped until it returns. */
+static inline int pvr_compute_queue_el0_span(const void *pointer, size_t bytes, int write)
 {
-    if (!j || !j->bindings || j->bindings > GPU_QUEUE_BINDINGS || j->reserved) return GPU_QUEUE_BINDING;
-    if (j->argument_bytes > GPU_QUEUE_ARGUMENT_BYTES || (q->abi == GPU_QUEUE_ABI_GRID_INLINE &&
+    if (!a733_span_excl_nonempty(pointer, bytes)) return 0;
+    const uintptr_t last = (uintptr_t)pointer + bytes - 1;
+    uintptr_t first = (uintptr_t)pointer;
+    struct aarch64_translation t;
+    for (;;) {
+        if (!aarch64_device_translate_el0(first, write, &t)) return 0;
+        if (first / 4096 == last / 4096) return 1;
+        first = (first & ~(uintptr_t)4095) + 4096;
+    }
+}
+
+static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, unsigned client,
+    const struct gpu_queue_job *j, int check_serial, int from_el0)
+{
+    if (!j || !j->bindings || j->bindings > q->max_bindings ||
+        !gpu_queue_job_has_bindings(j) || j->reserved) return GPU_QUEUE_BINDING;
+    if (j->argument_bytes > q->max_argument_bytes || !gpu_queue_job_has_arguments(j) ||
+        (q->abi == GPU_QUEUE_ABI_GRID_INLINE &&
         8u * (j->bindings - 1u) + j->argument_bytes > GPU_QUEUE_INLINE_BYTES)) return GPU_QUEUE_ARGUMENTS;
+    if (j->binding_data && ((uintptr_t)j->binding_data % _Alignof(struct gpu_queue_binding) ||
+            (from_el0 && !pvr_compute_queue_el0_span(j->binding_data, j->bindings * sizeof(*j->binding_data), 0))))
+        return GPU_QUEUE_BINDING;
+    if (from_el0 && j->argument_data && j->argument_bytes &&
+        !pvr_compute_queue_el0_span(j->argument_data, j->argument_bytes, 0)) return GPU_QUEUE_ARGUMENTS;
     if (!j->groups[0] || !j->groups[1] || !j->groups[2]) return GPU_QUEUE_GRID;
     struct pvr_compute_queue_client_view v;
     if (!pvr_compute_queue_client_view(q, client, &v) || !j->sequence ||
         j->sequence <= atomic_load(v.sequence) || j->sequence == UINT32_MAX ||
         (check_serial && q->timeline_serial == UINT32_MAX)) return GPU_QUEUE_SEQUENCE;
     for (unsigned i = 0; i < j->bindings; ++i) {
-        const struct gpu_queue_binding *b = &j->binding[i];
+        const struct gpu_queue_binding *b = &gpu_queue_job_bindings(j)[i];
         if (b->lease >= q->lease_count || b->reserved) return GPU_QUEUE_BINDING;
         const struct gpu_queue_lease_info *l = &q->lease[b->lease];
         if (b->address >= l->bytes || b->sync_offset > l->bytes || b->sync_bytes > l->bytes - b->sync_offset)
@@ -140,6 +204,8 @@ static inline unsigned pvr_compute_queue_admit_job(struct pvr_compute_queue *q, 
     return GPU_QUEUE_NO_DETAIL;
 }
 int pvr_compute_queue_clients_idle(struct pvr_compute_queue *);
+int pvr_compute_queue_clients_closed(const struct pvr_compute_queue *);
+int pvr_compute_queue_clients_owed(const struct pvr_compute_queue *);
 int pvr_compute_queue_client_register(struct pvr_compute_queue *, TaskHandle_t);
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *);
 /* After native reset/readback, complete OFF and memory reclaim only. Publish
@@ -153,10 +219,15 @@ int pvr_compute_queue_bind(struct pvr_compute_queue *, struct pvr_gpu_service *,
                            struct pvr_gpu_service_config *);
 /* CREATE request, device COLD: copy the program; plan the leases and the
  * internal pages with pvr_gpu_vm_require; acquire the planned table pages,
- * at most 32, from the GPU write-back pool;
- * build the GPU address space once with pvr_gpu_vm_build, which needs that
+ * from the GPU write-back pool; build the GPU address space once with pvr_gpu_vm_build, which needs that
  * exact size; build the firmware context. The worker then runs OPEN.
  * 1 accepted, 0 refused without device access. */
+int pvr_compute_queue_finish_attached(uint32_t ticks);
+int pvr_compute_queue_attach_begin(struct pvr_compute_queue *, uint64_t deadline);
+int pvr_compute_queue_destroy_begin(struct pvr_compute_queue *, uint64_t deadline);
+int pvr_compute_queue_attach_poll(struct pvr_compute_queue *);
+void pvr_compute_queue_attach_abort(struct pvr_compute_queue *);
+
 int pvr_compute_queue_create(struct pvr_compute_queue *, const struct gpu_queue_context_config *);
 
 /* Serialized worker operations. */
@@ -197,8 +268,10 @@ int pvr_compute_queue_reopen(struct pvr_compute_queue *);
  * job. The request queue holds one message per client, one interrupt wake
  * and this one wake, so the send cannot find it full. */
 int pvr_compute_queue_wake(struct pvr_compute_queue *);
-/* Bind the singleton application interface before the scheduler starts. */
-int pvr_compute_queue_client_bind(struct pvr_compute_queue *);
+/* Bind the single boot application's interface and its declared submitter
+ * storage before scheduling. Caller zero is the application's main task. */
+int pvr_compute_queue_client_bind(struct pvr_compute_queue *,
+                                 struct pvr_compute_queue_client *, unsigned capacity);
 /* Runtime hook: 1 live, 0 thermally parked, -1 failed. */
 int pvr_compute_queue_runtime_sync(void);
 /* Hot-path admission reads published lifecycle/thermal state only. */

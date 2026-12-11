@@ -29,7 +29,7 @@ static struct gpu_queue_timing_record snap(void){struct gpu_queue_timing_record 
 static void wake_irq(void *unused)
 {
     (void)unused;
-    struct pvr_gpu_service_message m={.client=PVR_GPU_SERVICE_CLIENTS,.ticket=0};
+    struct pvr_gpu_service_message m={.client=PVR_GPU_SERVICE_NO_CLIENT,.ticket=0};
     BaseType_t woken=pdFALSE;
     assert(xQueueSendFromISR(service.requests,&m,&woken)==pdTRUE);
     portYIELD_FROM_ISR(woken);
@@ -37,7 +37,7 @@ static void wake_irq(void *unused)
 static void foreign_cache(void *unused){(void)unused;aarch64_device_cache(AARCH64_CACHE_CLEAN,0,1024);}
 static void send_message(QueueHandle_t h,unsigned ticket)
 {
-    struct pvr_gpu_service_message m={.client=PVR_GPU_SERVICE_CLIENTS,.ticket=ticket};
+    struct pvr_gpu_service_message m={.client=PVR_GPU_SERVICE_NO_CLIENT,.ticket=ticket};
     assert(xQueueSend(h,&m,0)==pdTRUE);
 }
 static TaskHandle_t foreign_task;

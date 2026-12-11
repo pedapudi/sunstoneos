@@ -8,7 +8,7 @@ static struct a733_gpu_reserved firmware;
 static struct a733_gpu_compute_reserved compute;
 static struct a733_gpu_graphics_memory graphics;
 static struct pvr_gpu_service service;
-static const struct a733_gpu_graphics_profile profile = {{64, 64, 32}, 28, 4, 25, 3000000};
+static const struct a733_gpu_graphics_profile profile = {{64, 64, 32}, 28, 4, 25, .operation_timeout_us=3000000};
 static StaticTask_t client_state;
 static StackType_t client_stack[4096];
 static unsigned enable_calls, clock_calls, recovered;
@@ -121,6 +121,7 @@ static void client(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init(); configASSERT(gpu_graphics_memory_case <= 2);
     struct device_memory_pool *wb = a733_memory_reservations_init(), *nc = a733_memory_uncached_init();
     configASSERT(wb && nc);
@@ -138,8 +139,18 @@ void kernel_main(void)
     configASSERT(!a733_gpu_graphics_memory_prepare(&graphics, &firmware, &compute, &service, 11, &profile));
     configASSERT(!graphics.self && !graphics.backing_lease.generation);
     compute.programs.admit = saved_admit;
-    if (gpu_graphics_memory_case == 1)
-        configASSERT(device_memory_acquire(wb, 99, 46 * 4096, &pressure, &extent));
+    if (gpu_graphics_memory_case == 1) {
+        /* Leave exactly the PM parent (including its ownership records) and
+         * the render payload. The VM table acquisition must then refuse. */
+        struct pvr_render_requirements r;
+        configASSERT(pvr_render_target_require(&profile.render,&r));
+        size_t pages=(size_t)profile.render.global_maximum_pages+PVR_RENDER_LOCAL_PAGES;
+        size_t records=(pages*sizeof(struct pvr_free_list_page)+4095)&~(size_t)4095;
+        size_t remaining=wb->backing.bytes-(size_t)wb->clean_end*4096;
+        size_t keep=pages*4096+records+r.payload_bytes;
+        configASSERT(wb->memory_class==DEVICE_MEMORY_CLASS_NONE && remaining>keep);
+        configASSERT(device_memory_acquire(wb,99,remaining-keep,&pressure,&extent));
+    }
     int result = a733_gpu_graphics_memory_prepare(&graphics, &firmware, &compute, &service, 11, &profile);
     if (gpu_graphics_memory_case == 1) {
         configASSERT(!result && graphics.phase == A733_GPU_GRAPHICS_FAILED && !graphics.table_lease.generation);
@@ -167,7 +178,7 @@ void kernel_main(void)
     c->control = (struct pvr_gpu_control_ops){now, read32, write32, compat, NULL};
     c->stop = (struct pvr_gpu_stop_ops){now, read_reg, write_reg, sync_write, sync_read, unavailable,NULL};
     c->enable = refuse_power; c->compute_mode = unavailable;
-    configASSERT(pvr_gpu_service_init(&service, c, 3, 1));
+    configASSERT(pvr_gpu_service_init(&service, c, 3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t task = xTaskCreateStaticAffinitySet(client, "graphics-check", 4096, NULL, 2,
         client_stack, &client_state, 2);
     configASSERT(task && pvr_gpu_service_bind(&service, 0, task));

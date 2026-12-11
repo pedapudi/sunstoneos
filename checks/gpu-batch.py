@@ -2,6 +2,8 @@
 """Check native profile-4 state batches, packed depth/stencil and presented output ownership."""
 import argparse
 import hashlib
+import importlib.util
+import struct
 import json
 import os
 import shlex
@@ -21,16 +23,35 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def wire():
+    spec=importlib.util.spec_from_file_location('gpu_texture',ROOT/'apps/gpu-render/texture.py')
+    api=importlib.util.module_from_spec(spec);spec.loader.exec_module(api)
+    for profile in (2,3,4):
+        legacy=bytes(592)+struct.pack('<5Q',0x4153373347545831,profile-1,632,63,17)
+        assert api.session_geometry(legacy)==(profile,63,17,1920,1080)
+        declared=api.session(bytes(592),3840,2160,profile,sample_stride=4096,sample_height=2160)
+        assert api.session_geometry(declared)==(profile,3840,2160,4096,2160)
+        impossible=declared[:616]+struct.pack('<2Q',8193|(4096<<32),2160|(2160<<32))
+        try: api.session_geometry(impossible)
+        except ValueError: pass
+        else: raise AssertionError('8K screen field overflow')
+    state=api.batch_frame(164,1<<5)
+    assert api.state_valid(4,state) and api.batch_count(state)==164 and not api.state_valid(4,state+1)
+    shape,data,_=api.input_bytes([(0,0,0,1,0,0)]*3,[0,1,2],1,1,bytes(4),
+                                 profile=4,state=state,batches=[(0,3,0,0)]*164,stride=10)
+    assert shape==(1,1,10,3,3) and len(data)==3*24+3*2+164*16+10*4
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--build-only',action='store_true')
-    parser.add_argument('--cases',default='0,1,2')
+    parser.add_argument('--cases',default='0,1,2,3')
     parser.add_argument('--resume', action='store_true', help='Resume a failed build before any mode ran')
     for name in ('freertos', 'tinyusb', 'firmware', 'qemu', 'lld'):
         parser.add_argument('--' + name, type=Path, required=True)
     args = parser.parse_args()
-    modes=[int(x) for x in args.cases.split(',')];assert modes and all(x in (0,1,2) for x in modes)
+    wire()
+    modes=[int(x) for x in args.cases.split(',')];assert modes and all(x in (0,1,2,3) for x in modes)
     out = args.output.resolve()
     if args.resume and (not out.is_dir() or any(k in json.loads((out/'results.json').read_text()) for k in ('0','1','2','3'))):
         raise RuntimeError('resume requires a failed build without executed modes')

@@ -8,7 +8,9 @@ Native internal buses, GPIO, UART, SPI, PWM, ADC and RTC paths have software evi
 
 **Board-qualified scope:** An empty-bus scan of TWI0-3 and S_TWI2 at 96 to 100 kHz and 385 to 400 kHz (open, 128 address probes, close, lines high). Inherited PMIC reads, RTC RC-mode progression, crystal selection, calendar set, alarm and retention,
 watchdog reset, retained breadcrumbs and returning FEL execution have physical
-records. These results do not qualify every exposed bus or reset scenario.
+records. The Wi-Fi station synchronizes the POSIX wall clock with a declared
+LAN peer. The first correction steps UTC and subsequent corrections slew.
+These results do not qualify every exposed bus or reset scenario.
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
@@ -25,7 +27,7 @@ records. These results do not qualify every exposed bus or reset scenario.
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
 | RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
 | RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
-| POSIX wall clock synchronized over Wi-Fi | host-tested | one initial step, then slew for corrections below 125 ms. The combined rate correction is bounded at 500 ppm. | [Wall clock design](../designs/wall-clock.md) |
+| POSIX wall clock synchronized over Wi-Fi | qualified with a declared LAN peer; reported uncertainty open | one UTC step; 500 ppm slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
 | Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
 | LEDs, buttons, infrared, Ethernet, debug | open | | [board wiring](../board-wiring.md) |
 
@@ -36,6 +38,7 @@ records. These results do not qualify every exposed bus or reset scenario.
 3. Qualify UART, SPI and PWM electrically: wiring, timing, IRQs, DMA visibility and waveform.
 4. Qualify ADC values, accuracy, IRQs and recovery; resolve the LRADC electrical block.
 5. Audit the remaining board functions (LEDs, buttons, infrared, Ethernet and debug) against the wiring record.
+6. Correct the SNTP reply's precision-field decode and recheck the reported UTC error.
 
 The sections below hold each area's scope.
 
@@ -88,9 +91,10 @@ fault breadcrumbs and FEL recovery have evidence in the record
 Calendar setting, cold crystal initialization, non-waking alarms and a serialized two-client service are implemented. Returning RTC images need the current watchdog, breadcrumb and runner integration. See [RTC](../rtc-application.md), [alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
 
 The POSIX wall clock uses system counter time and a UTC correction from the
-network task. The modeled server checks the initial step, subsequent slew,
-and clock status reporting. The Wi-Fi run remains pending.
-[Wall clock design](../designs/wall-clock.md)
+network task. A declared peer on the LAN qualifies the initial UTC step and
+subsequent slew over Wi-Fi. The client reads the poll field as the precision
+exponent and adds about one second to the reported error for this peer.
+[Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl)
 
 ## Remaining functions
 
@@ -103,7 +107,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-26 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+28 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -133,4 +137,6 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796807411982707926-64c38393` | 2026-12-09 | 3-1 | `a33d59b1e009` | returned | failed | run_total 19.271 s |
 | `1796807477880961785-f10ea54f` | 2026-12-09 | 3-1 | `d1de15643874` | returned | passed | run_total 18.808 s, edge_wake_p50_idle 7.58 us, edge_wake_p99_idle 7.79 us, edge_wake_max_idle 71.79 us, edge_wake_p50_load 7.83 us, edge_wake_p99_load 8.17 us, edge_wake_max_load 8.33 us, pull_to_stamp_p50_idle 108.75 us, pull_to_stamp_p99_idle 109.83 us, pwm_capture_low_offset 3 ticks |
 | `1796807823782480705-ab818f58` | 2026-12-09 | 3-1 | `fe39ae50f535` | returned | passed | run_total 28.379 s, edge_wake_p50_idle_excluding_diagnostic 7.58 us, edge_wake_max_idle_excluding_diagnostic 7.79 us, timed_wait_lateness_20us_sleep 3.67 us, timed_wait_lateness_30ms_sleep 4.08 us |
+| `1796938570291938419-c527b382` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | inconclusive | run_total 73.422 s, host_requests 0, observed_samples 0, observed_utc_steps 0, dhcp_ack_after_discover 1715 ms, dns_responses 1, before_read_separation 1833 ns, peer_bind_after_runner_start 60.79 s |
+| `1796939418896882719-fd1d47e7` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | failed | run_total 43.749 s, peer_bind_before_runner_start 4.177 s, host_requests 8, accepted_samples 8, utc_steps 1, utc_step 1.79694e+09 s, stratum 5, first_rtt 13.6308 ms, median_rtt 10.1116 ms, max_rtt 194.549 ms, first_read_after_peer_transmit 6.84124 ms, subsequent_slew 500 ppm, first_reported_utc_bound 1073.06 ms |
 <!-- evidence-table:end -->

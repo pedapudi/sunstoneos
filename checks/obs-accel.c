@@ -63,24 +63,31 @@ static void equals(const char *path,const char *name,uint64_t value)
 int main(void)
 {
     const char *gpu="accel/gpu0",*dec="accel/video-decode0",*dma="accel/dma0";
+    struct os_accel_queue_stats primary={0}, peer={0};
     assert(os_obs_accels_start());
     equals(gpu,"admitted",0); assert(!cell(gpu,"occupancy_ticks").present);
     os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_ADMIT,0);
-    os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_BASE,16);
-    now=10; os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_SUBMIT,17);
+    os_accel_compute_event(&primary,OS_ACCEL_FENCE_BASE,16);
+    now=10; os_accel_compute_event(&primary,OS_ACCEL_FENCE_SUBMIT,17);
     now=20; os_accel_event(OS_ACCEL_RENDER,OS_ACCEL_SUBMIT,0);
-    now=30; os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_SUBMIT,18);
-    now=40; os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_DONE,18);
+    now=30; os_accel_compute_event(&primary,OS_ACCEL_FENCE_SUBMIT,18);
+    now=40; os_accel_compute_event(&primary,OS_ACCEL_FENCE_DONE,18);
     now=50; equals(gpu,"active",1); equals(gpu,"occupancy_ticks",40);
     os_accel_event(OS_ACCEL_RENDER,OS_ACCEL_COMPLETE,0);
     now=100; equals(gpu,"occupancy_ticks",40); equals(gpu,"completions",3);
-    os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_DONE,19);
-    os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_SUBMIT,19);
+    os_accel_compute_event(&primary,OS_ACCEL_FENCE_DONE,19);
+    os_accel_compute_event(&primary,OS_ACCEL_FENCE_SUBMIT,19);
     equals(gpu,"active",0); equals(gpu,"submissions",4); equals(gpu,"completions",4);
-    os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_FENCE_SUBMIT,20);
-    os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_ABORT,0);
-    os_accel_event(OS_ACCEL_COMPUTE,OS_ACCEL_ABORT,0);
-    equals(gpu,"faults",1);
+    /* Two contexts submit serial 20. Resetting one leaves the other in flight. */
+    os_accel_compute_event(&peer,OS_ACCEL_FENCE_BASE,19);
+    os_accel_compute_event(&peer,OS_ACCEL_FENCE_SUBMIT,20);
+    os_accel_compute_event(&primary,OS_ACCEL_FENCE_SUBMIT,20);
+    equals(gpu,"active",2);
+    os_accel_compute_event(&primary,OS_ACCEL_ABORT,0);
+    os_accel_compute_event(&primary,OS_ACCEL_ABORT,0);
+    equals(gpu,"faults",1); equals(gpu,"active",1);
+    os_accel_compute_event(&peer,OS_ACCEL_FENCE_DONE,20);
+    equals(gpu,"completions",5); equals(gpu,"active",0);
     os_accel_event(OS_ACCEL_DECODER,OS_ACCEL_ADMIT,0);
     os_accel_event(OS_ACCEL_DECODER,OS_ACCEL_SUBMIT,0);
     now=114; os_accel_event(OS_ACCEL_DECODER,OS_ACCEL_SIGNAL,0);
