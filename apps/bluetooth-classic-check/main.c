@@ -87,7 +87,8 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
 
     const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     int requested = 0, closing = 0;
-    while (!result.status && !result.disconnected && now() < deadline) {
+    while (!result.status && !result.disconnected &&
+           now() < (closing ? grant->finish_by_us : deadline)) {
         struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             result.status = 3;
@@ -200,7 +201,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
         closing |= complete;
         if (!result.status && !result.disconnected) {
             ss_progress();
-            ss_wait_until(deadline);
+            ss_wait_until(closing ? grant->finish_by_us : deadline);
         }
     }
     if (!result.status && (!result.disconnected || !result.encrypted || !result.bonded ||
