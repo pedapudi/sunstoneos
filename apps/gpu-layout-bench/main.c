@@ -100,13 +100,13 @@ static uint32_t run_one(struct gpu_queue_context ctx, const struct gpu_queue_job
     return rec.kick_to_done_us;
 }
 
-static void record_samples(struct gpu_queue_context ctx, struct gpu_queue_job *job,
+static void record_samples(struct gpu_queue_context ctx, struct gpu_queue_job *job, uint32_t *sequence,
                            unsigned variant, int first_overall,
                            struct bench_kernel_stats *stats, uint32_t *total_jobs)
 {
     uint32_t samples[SAMPLES];
     for (unsigned n = 0; n < WARMUP + SAMPLES; ++n) {
-        job->sequence = n + 1u;
+        job->sequence = ++*sequence;
         uint32_t dt = run_one(ctx, job, variant, first_overall && !n);
         ++(*total_jobs);
         if (n >= WARMUP) {
@@ -364,8 +364,13 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
 
     int bw_filled = 0;
 
+    uint32_t primary_sequence = 0u;
     for (unsigned v = 0; v < VARIANTS; ++v) {
         int reuse_primary = (v == 0u || v == 8u);
+        /* A context admits only increasing job sequences, so the slots that
+         * reuse the primary context continue its count. */
+        uint32_t own_sequence = 0u;
+        uint32_t *sequence = reuse_primary ? &primary_sequence : &own_sequence;
         struct gpu_queue_context ctx = primary;
         if (!reuse_primary) {
             cfg.program = programs[v];
@@ -420,7 +425,7 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
                 },
             };
             memcpy(job.arguments, &plan.args, sizeof(plan.args));
-            record_samples(ctx, &job, v, v == 0u, st, &result.total_jobs);
+            record_samples(ctx, &job, sequence, v, v == 0u, st, &result.total_jobs);
 
             if (v == 0u || v == 3u || v == 4u || v == 8u)
                 st->checked_elements = verify_gemm_f32((const float *)src_a, (const float *)src_b,
@@ -449,7 +454,7 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
                         ss_fail_value(53u, v);
                 }
                 struct gpu_queue_job ejob = {
-                    .sequence = WARMUP + SAMPLES + 1u,
+                    .sequence = ++*sequence,
                     .bindings = 3u,
                     .argument_bytes = sizeof(eplan.args),
                     .groups = { eplan.groups_x, eplan.groups_y, 1u },
@@ -507,7 +512,7 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
                 },
             };
             memcpy(job.arguments, &cplan.args, sizeof(cplan.args));
-            record_samples(ctx, &job, v, 0, st, &result.total_jobs);
+            record_samples(ctx, &job, sequence, v, 0, st, &result.total_jobs);
 
             if (v == 5u || v == 7u)
                 st->checked_elements = verify_conv_f32((const float *)src_a, (const float *)src_b,
@@ -564,7 +569,7 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
                 },
             };
             memcpy(job.arguments, bw_cfg, sizeof(bw_cfg));
-            record_samples(ctx, &job, v, 0, st, &result.total_jobs);
+            record_samples(ctx, &job, sequence, v, 0, st, &result.total_jobs);
             st->checked_elements = verify_bw_probe(bw_src, (const volatile uint32_t *)out_buf,
                                                    bw_cfg[0], bw_cfg[1], bw_cfg[2], bw_cfg[3],
                                                    is_ld16, v);
