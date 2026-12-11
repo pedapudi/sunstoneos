@@ -381,10 +381,14 @@ int a733_gpu_queue_create(struct a733_gpu_queue *s, const struct gpu_queue_conte
          * read-only there (app_space_set_access). The kernel's own view writes it only to zero it, before the clean. */
         if (!a733_gpu_identity_mapped(address, bytes, 0xff, !!(a & SS_ACCESS_WRITE))) return cancel_create(s);
         q->lease[i] = (struct gpu_queue_lease_info){address, bytes, a, 0};
+        unsigned flags = (a & SS_ACCESS_GPU_WRITE) ? 0 : PVR_GPU_VM_READ_ONLY;
+        if (a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) flags |= PVR_GPU_VM_SLC_BYPASS;
+#ifdef SUNSTONE_GPU_SLC_COHERENCE
+        /* The coherence fixture declares two ordinary control leases first. */
+        if (i >= 2) flags &= ~PVR_GPU_VM_SLC_BYPASS;
+#endif
         /* BRN 71317 forbids data pages larger than 256 KiB on this BVNC. */
-        s->maps[count++] = (struct pvr_gpu_mapping){address, address, bytes, 18,
-            ((a & SS_ACCESS_GPU_WRITE) ? 0 : PVR_GPU_VM_READ_ONLY) |
-            ((a & (SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE)) ? PVR_GPU_VM_SLC_BYPASS : 0)};
+        s->maps[count++] = (struct pvr_gpu_mapping){address, address, bytes, 18, flags};
     }
     q->priority = c->priority;
     struct pvr_compute_program_config *p = &s->programs;

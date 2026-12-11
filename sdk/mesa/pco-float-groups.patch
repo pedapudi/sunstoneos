@@ -1,0 +1,184 @@
+--- a/src/imagination/pco/pco_group_instrs.c
++++ b/src/imagination/pco/pco_group_instrs.c
+@@ -171,52 +171,91 @@
+    }
+ }
+ 
+-static const enum pco_io fmad_phase1_srcs[] = { PCO_IO_S3, PCO_IO_S4, PCO_IO_S5 };
++static const enum pco_io phase1_srcs[] = { PCO_IO_S3, PCO_IO_S4, PCO_IO_S5 };
+ 
+-static bool is_scalar_temp(pco_ref ref)
++static bool is_static_scalar(pco_ref ref)
+ {
+-   return pco_ref_is_temp(ref) && pco_ref_get_bits(ref) == 32 &&
+-          pco_ref_get_chans(ref) == 1;
++   if (!pco_ref_is_reg(ref) || pco_ref_get_bits(ref) != 32 ||
++       pco_ref_get_chans(ref) != 1)
++      return false;
++
++   switch (pco_ref_get_reg_class(ref)) {
++   case PCO_REG_CLASS_TEMP:
++   case PCO_REG_CLASS_VTXIN:
++   case PCO_REG_CLASS_COEFF:
++   case PCO_REG_CLASS_SHARED:
++   case PCO_REG_CLASS_CONST:
++      return true;
++   default:
++      return false;
++   }
++}
++
++static bool is_groupable_float(const pco_instr *instr)
++{
++   switch (instr->op) {
++   case PCO_OP_FADD:
++   case PCO_OP_FMUL:
++   case PCO_OP_FMAD:
++      break;
++   default:
++      return false;
++   }
++
++   if (pco_instr_get_atom(instr) || pco_instr_get_olchk(instr) ||
++       pco_instr_get_rpt(instr) != 1 || !is_static_scalar(instr->dest[0]) ||
++       !pco_ref_is_temp(instr->dest[0]))
++      return false;
++
++   for (unsigned s = 0; s < instr->num_srcs; ++s)
++      if (!is_static_scalar(instr->src[s]))
++         return false;
++
++   return true;
+ }
+ 
+-static bool can_pair_fmad(const pco_instr *first, const pco_instr *second)
++static bool float_ops_independent(const pco_instr *a, const pco_instr *b)
+ {
+-   if (first->op != PCO_OP_FMAD || second->op != PCO_OP_FMAD ||
+-       pco_instr_get_end(first) || pco_instr_get_atom(first) ||
+-       pco_instr_get_atom(second) || pco_instr_get_olchk(first) ||
+-       pco_instr_get_olchk(second) || pco_instr_get_rpt(first) != 1 ||
+-       pco_instr_get_rpt(second) != 1 ||
+-       pco_instr_get_exec_cnd(first) != pco_instr_get_exec_cnd(second))
++   if (pco_refs_are_overlapping_regs(a->dest[0], b->dest[0]))
+       return false;
+ 
+-   pco_ref dst0 = first->dest[0];
+-   pco_ref dst1 = second->dest[0];
+-   if (!is_scalar_temp(dst0) || !is_scalar_temp(dst1) ||
+-       pco_refs_are_overlapping_regs(dst0, dst1))
++   for (unsigned s = 0; s < a->num_srcs; ++s)
++      if (pco_refs_are_overlapping_regs(a->src[s], b->dest[0]))
++         return false;
++
++   for (unsigned s = 0; s < b->num_srcs; ++s)
++      if (pco_refs_are_overlapping_regs(b->src[s], a->dest[0]))
++         return false;
++
++   return true;
++}
++
++static bool can_pair_float(const pco_instr *first, const pco_instr *second)
++{
++   if (!is_groupable_float(first) || !is_groupable_float(second) ||
++       pco_instr_get_end(first) ||
++       pco_instr_get_exec_cnd(first) != pco_instr_get_exec_cnd(second) ||
++       !float_ops_independent(first, second))
+       return false;
+ 
+-   /* Mesa's widest three-source upper encoding is 3B11I, 2B8I, 2B8I.
+-    * Phase 0 retains its scalar source map. */
++   /* The widest upper source map in pco_isa.py uses 3B11I, 2B8I, 2B8I.
++    * Phase 0 keeps the scalar instruction's source map. */
+    const unsigned bank_bits[] = { 3, 2, 2 };
+    const unsigned index_bits[] = { 11, 8, 8 };
+-   for (unsigned s = 0; s < ARRAY_SIZE(fmad_phase1_srcs); ++s) {
+-      pco_ref src0 = first->src[s];
+-      pco_ref src1 = second->src[s];
+-      if (!is_scalar_temp(src0) || !is_scalar_temp(src1) ||
+-          !ref_src_map_valid(src1, fmad_phase1_srcs[s], NULL) ||
+-          pco_map_reg_bank_bits(src1) > bank_bits[s] ||
+-          pco_map_reg_index_bits(src1) > index_bits[s] ||
+-          pco_refs_are_overlapping_regs(src0, dst1) ||
+-          pco_refs_are_overlapping_regs(src1, dst0))
++   for (unsigned s = 0; s < second->num_srcs; ++s) {
++      pco_ref src = second->src[s];
++      if (!ref_src_map_valid(src, phase1_srcs[s], NULL) ||
++          pco_map_reg_bank_bits(src) > bank_bits[s] ||
++          pco_map_reg_index_bits(src) > index_bits[s])
+          return false;
+    }
+ 
+    return true;
+ }
+ 
+-/* O_FMAD's phase 1 map in pco_map.py uses S3/S4/S5 and writes FT1.
+- * Use the same two-result routing as O_IADD32_ATOMIC: FT1 to W0 and FT0 to W1. */
+-static void map_fmad_phase1(pco_igrp *igrp, pco_instr *instr)
++/* These phase 1 maps in pco_map.py use upper sources and write FT1.
++ * The two-result map routes FT1 to W0 and FT0 to W1. */
++static void map_float_phase1(pco_igrp *igrp, pco_instr *instr)
+ {
+    igrp->hdr.oporg = PCO_OPORG_P0_P1;
+    igrp->hdr.w1p = true;
+@@ -230,8 +269,8 @@
+    instr->parent_igrp = igrp;
+    ralloc_steal(igrp, instr);
+ 
+-   for (unsigned s = 0; s < ARRAY_SIZE(fmad_phase1_srcs); ++s) {
+-      enum pco_io slot = fmad_phase1_srcs[s];
++   for (unsigned s = 0; s < instr->num_srcs; ++s) {
++      enum pco_io slot = phase1_srcs[s];
+       igrp->srcs.s[slot] = instr->src[s];
+       instr->src[s] = pco_ref_io(slot);
+       pco_ref_xfer_mods(&instr->src[s], &igrp->srcs.s[slot], true);
+@@ -244,7 +283,19 @@
+    instr->dest[0] = pco_ref_io(PCO_IO_FT1);
+    pco_ref_xfer_mods(&instr->dest[0], &igrp->dests.w[0], true);
+ 
+-   igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fmad_variant(instr);
++   switch (instr->op) {
++   case PCO_OP_FADD:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fadd_variant(instr);
++      break;
++   case PCO_OP_FMUL:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fmul_variant(instr);
++      break;
++   case PCO_OP_FMAD:
++      igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fmad_variant(instr);
++      break;
++   default:
++      UNREACHABLE("Unsupported floating-point operation");
++   }
+    igrp->variant.hdr = pco_igrp_hdr_variant(igrp);
+    igrp->variant.upper_src = pco_igrp_src_variant(igrp, true);
+    igrp->variant.iss = pco_igrp_iss_variant(igrp);
+@@ -280,16 +331,26 @@
+             node = node->next;
+             if (shader->stage == MESA_SHADER_COMPUTE && node != &block->instrs) {
+                pco_instr *next = list_entry(node, pco_instr, link);
+-               if (can_pair_fmad(instr, next)) {
++               if (can_pair_float(instr, next)) {
+                   second = next;
+                   node = node->next;
++               } else if (is_groupable_float(next) &&
++                          !pco_instr_get_end(next) &&
++                          node->next != &block->instrs) {
++                  pco_instr *candidate = list_entry(node->next, pco_instr, link);
++                  /* One intervening ALU instruction can stay pending while
++                   * an independent instruction fills the second phase. */
++                  if (can_pair_float(instr, candidate) &&
++                      !pco_instr_get_end(candidate) &&
++                      float_ops_independent(next, candidate))
++                     second = candidate;
+                }
+             }
+ 
+             igrp = pco_igrp_create(func);
+             pco_map_igrp(igrp, instr);
+             if (second)
+-               map_fmad_phase1(igrp, second);
++               map_float_phase1(igrp, second);
+             calc_lengths(igrp, &offset_bytes);
+             pco_builder_insert_igrp(&b, igrp);
+          }
