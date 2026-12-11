@@ -19,6 +19,9 @@
 #define PVR_GPU_PERF_FAILED 4u
 #endif
 struct pvr_compute_service;
+#ifdef SUNSTONE_GPU_FAST_TIMING
+struct gpu_queue_dispatch_probe;
+#endif
 struct pvr_compute_queue;
 struct a733_gpu_queue;
 struct pvr_gpu_service;
@@ -160,6 +163,9 @@ struct pvr_gpu_service_config {
     /* Optional once-admitted MTS doorbell for job-only raw KCCB publication.
      * Same bounded completion and lifetime contract as job_irq_ack. */
     int (*job_kick)(void *);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    int (*job_probe_sample)(void *, struct gpu_queue_dispatch_probe *, unsigned after);
+#endif
     struct pvr_gpu_service_enable_ops power;
 #ifdef SUNSTONE_A733_OS
     /* Owner-only persisted platform wait, queried after transport unlock.
