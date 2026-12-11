@@ -217,8 +217,8 @@ static void advance(struct aic8800_firmware *f,uint64_t now,const struct aic8800
     }else if(f->phase==APPLY_BT_TABLE){
         if(f->table_burst){
             block_status(f,r);
+            if(f->last_status){aic8800_firmware_stop(f,f->owner,AIC8800_FW_PROTOCOL_ERROR);return;}
             if(f->config.table_verify){
-                if(f->last_status){aic8800_firmware_stop(f,f->owner,AIC8800_FW_PROTOCOL_ERROR);return;}
                 f->verify_left=f->table_burst;f->table_burst=0;f->verify_started=now;
                 return;
             }

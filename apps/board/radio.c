@@ -1910,13 +1910,13 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
             .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
             .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
-            .firmware={.identity=f->radio_identity,.profile=1},.runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
+            .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1},
+            .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
             .enumeration_only=sc.enumeration_only,
             .identity_only=board_radio_profile_stage_limit(f)>=BOARD_RADIO_STAGE_IDENTITY&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .firmware_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE};
 #ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
-        sc.session.firmware.table_bursts=1;
         sc.session.firmware.table_verify=1;
 #endif
         if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
