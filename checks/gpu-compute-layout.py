@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the GPU operand layout SDK and all 10 unchanged compute shaders against CPU references."""
+"""Verify the GPU operand layout SDK and all 12 unchanged compute shaders against CPU references."""
 import argparse
 import json
 from pathlib import Path
@@ -20,6 +20,8 @@ CHECK_INPUTS = [
     'shaders/gpu_layout_conv2d_f16.cl',
     'shaders/gpu_layout_elemwise_fma_f32.cl',
     'shaders/gpu_layout_reduce_sum_f32.cl',
+    'shaders/gpu_layout_bw_probe.cl',
+    'shaders/gpu_layout_bw_probe_ld16.cl',
     'checks/gpu-compute-layout/pco/usclib/libcl.h',
     'checks/gpu-compute-layout/runner.c',
 ]
@@ -36,6 +38,8 @@ SHADERS = (
     'gpu_layout_conv2d_f16',
     'gpu_layout_elemwise_fma_f32',
     'gpu_layout_reduce_sum_f32',
+    'gpu_layout_bw_probe',
+    'gpu_layout_bw_probe_ld16',
 )
 
 

@@ -1,15 +1,17 @@
 /* SPDX-License-Identifier: MIT
- * Pre-tiled exact int16 x int8 (and int8 x int8) GEMM -> exact int64 output.
+ * Cooperative local-memory exact int16 x int8 (and int8 x int8) GEMM -> int64.
  * Workgroup: 8x4 (32 lanes), 4x4 register tile per lane -> 16x32 outputs/WG.
- * Operands are pre-converted to native 32-bit signed integers and pre-tiled
- * by ss_gpu_gemm_pack_{a,b} (SS_GPU_LAYOUT_I32). Inner chunks span at most
- * 496 terms (31 * 16: 496 * 32768 * 128 = 2,080,374,784 < 2^31) before
- * exact signed 64-bit reduction, matching CPU int64 arithmetic across the
- * full int16 x int8 range including the +2^31 boundary at K = 512. */
+ * Uses 384 words of per-workgroup common store with coalesced ld.4 loads
+ * (zero ld.16, 6.0 words/lane and 1.5 WDF per 64 MACs) and masked byte-offset
+ * addressing for constant cfN[idx0] folding. Inner chunks span at most 496
+ * terms (31 * 16: 496 * 32768 * 128 < 2^31) before exact int64 reduction.
+ * Operands are pre-tiled by ss_gpu_gemm_pack_{a,b} (SS_GPU_LAYOUT_LMEM_16X32_I32). */
 #include "pco/usclib/libcl.h"
 
+#define LD_LI4(base, off, c) (*(__local int4 *)((__local uchar *)(base) + ((off) + (c))))
+
 enum {
-    CHUNK_BLOCKS16 = 31u, /* 31 * 16 = 496 terms per overflow-free int32 chunk */
+    CHUNK_BLOCKS8 = 62u, /* 62 * 8 = 496 terms per overflow-free int32 chunk */
 };
 
 static inline void store_i64_row4(uint2 out_base, uint row, uint M, uint col0, uint N,
@@ -33,13 +35,30 @@ static inline void store_i64_row4(uint2 out_base, uint row, uint M, uint col0, u
     s0.w += (a).x * (b).w; s1.w += (a).y * (b).w; s2.w += (a).z * (b).w; s3.w += (a).w * (b).w; \
 } while (0)
 
-#define IK4_PANEL(ap, bp, off, s0, s1, s2, s3) do { \
-    int16 a = as_int16(nir_dma_ld_pco(16, nir_uadd64_32((ap).x, (ap).y, (off)))); \
-    int16 b = as_int16(nir_dma_ld_pco(16, nir_uadd64_32((bp).x, (bp).y, (off)))); \
-    IMAD_STEP_4x4(a.s0123, b.s0123, s0, s1, s2, s3); \
-    IMAD_STEP_4x4(a.s4567, b.s4567, s0, s1, s2, s3); \
-    IMAD_STEP_4x4(a.s89ab, b.s89ab, s0, s1, s2, s3); \
-    IMAD_STEP_4x4(a.scdef, b.scdef, s0, s1, s2, s3); \
+#define IK8_STAGE(ta, tb0, tb1, ap, bp, loff, aoff, boff, s0, s1, s2, s3) do { \
+    uint2 bhi = nir_uadd64_32((bp).x, (bp).y, 512u); \
+    int4 a_ld = as_int4(nir_dma_ld_pco(4, (ap))); \
+    int4 b0_ld = as_int4(nir_dma_ld_pco(4, (bp))); \
+    int4 b1_ld = as_int4(nir_dma_ld_pco(4, bhi)); \
+    (ap) = nir_uadd64_32((ap).x, (ap).y, 512u); \
+    (bp) = nir_uadd64_32((bp).x, (bp).y, 1024u); \
+    LD_LI4((ta), (loff), 0u) = a_ld; \
+    LD_LI4((tb0), (loff), 0u) = b0_ld; \
+    LD_LI4((tb1), (loff), 0u) = b1_ld; \
+    barrier(CLK_LOCAL_MEM_FENCE); \
+    int4 a0 = LD_LI4((ta), (aoff), 0u),   a1 = LD_LI4((ta), (aoff), 64u); \
+    int4 b0 = LD_LI4((tb0), (boff), 0u),  b1 = LD_LI4((tb0), (boff), 128u); \
+    IMAD_STEP_4x4(a0, b0, s0, s1, s2, s3); IMAD_STEP_4x4(a1, b1, s0, s1, s2, s3); \
+    a0 = LD_LI4((ta), (aoff), 128u); a1 = LD_LI4((ta), (aoff), 192u); \
+    b0 = LD_LI4((tb0), (boff), 256u); b1 = LD_LI4((tb0), (boff), 384u); \
+    IMAD_STEP_4x4(a0, b0, s0, s1, s2, s3); IMAD_STEP_4x4(a1, b1, s0, s1, s2, s3); \
+    a0 = LD_LI4((ta), (aoff), 256u); a1 = LD_LI4((ta), (aoff), 320u); \
+    b0 = LD_LI4((tb1), (boff), 0u);  b1 = LD_LI4((tb1), (boff), 128u); \
+    IMAD_STEP_4x4(a0, b0, s0, s1, s2, s3); IMAD_STEP_4x4(a1, b1, s0, s1, s2, s3); \
+    a0 = LD_LI4((ta), (aoff), 384u); a1 = LD_LI4((ta), (aoff), 448u); \
+    b0 = LD_LI4((tb1), (boff), 256u); b1 = LD_LI4((tb1), (boff), 384u); \
+    IMAD_STEP_4x4(a0, b0, s0, s1, s2, s3); IMAD_STEP_4x4(a1, b1, s0, s1, s2, s3); \
+    barrier(CLK_LOCAL_MEM_FENCE); \
 } while (0)
 
 KERNEL2D(8, 4)
@@ -53,26 +72,25 @@ cs_gpu_layout_gemm_i32_exact_common(void)
 
     uint gx = get_group_id(0), gy = get_group_id(1);
     uint lx = get_local_id(0), ly = get_local_id(1);
-    uint m_blk = gy * 4u + ly;
-    uint n_blk = gx * 8u + lx;
+    uint lane = ly * 8u + lx;
+    uint loff = (lane * 16u) & 0x1ffu;
+    uint aoff = (ly * 16u) & 0x3fu;
+    uint boff = (lx * 16u) & 0x7fu;
 
-    uint panel_bytes = k_blocks * 256u;
-    uint2 a_ptr = nir_uadd64_32(ptrs.x, ptrs.y, m_blk * panel_bytes);
-    uint2 b_ptr = nir_uadd64_32(ptrs.z, ptrs.w, n_blk * panel_bytes);
+    uint2 a_ptr = nir_uadd64_32(ptrs.x, ptrs.y, gy * (k_blocks * 512u) + lane * 16u);
+    uint2 b_ptr = nir_uadd64_32(ptrs.z, ptrs.w, gx * (k_blocks * 1024u) + lane * 16u);
 
+    __local int4 ta[32];
+    __local int4 tb0[32];
+    __local int4 tb1[32];
     uint4 lo0 = (uint4)0, lo1 = (uint4)0, lo2 = (uint4)0, lo3 = (uint4)0;
     int4 up0 = (int4)0, up1 = (int4)0, up2 = (int4)0, up3 = (int4)0;
 
-    for (uint chunk = 0; chunk < k_blocks; chunk += CHUNK_BLOCKS16) {
+    for (uint chunk = 0; chunk < k_blocks; chunk += CHUNK_BLOCKS8) {
         int4 s0 = (int4)0, s1 = (int4)0, s2 = (int4)0, s3 = (int4)0;
-        uint end = min(k_blocks, chunk + CHUNK_BLOCKS16);
+        uint end = min(k_blocks, chunk + CHUNK_BLOCKS8);
         for (uint kb = chunk; kb < end; ++kb) {
-            IK4_PANEL(a_ptr, b_ptr, 0u, s0, s1, s2, s3);
-            IK4_PANEL(a_ptr, b_ptr, 64u, s0, s1, s2, s3);
-            IK4_PANEL(a_ptr, b_ptr, 128u, s0, s1, s2, s3);
-            IK4_PANEL(a_ptr, b_ptr, 192u, s0, s1, s2, s3);
-            a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 256u);
-            b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 256u);
+            IK8_STAGE(ta, tb0, tb1, a_ptr, b_ptr, loff, aoff, boff, s0, s1, s2, s3);
         }
         lo0 += as_uint4(s0); up0 += s0 >> 8;
         lo1 += as_uint4(s1); up1 += s1 >> 8;
@@ -80,8 +98,8 @@ cs_gpu_layout_gemm_i32_exact_common(void)
         lo3 += as_uint4(s3); up3 += s3 >> 8;
     }
 
-    uint row0 = m_blk * 4u;
-    uint col0 = n_blk * 4u;
+    uint row0 = gy * 16u + ly * 4u;
+    uint col0 = gx * 32u + lx * 4u;
     store_i64_row4(out_base, row0 + 0u, M, col0, N, out_stride, lo0, up0);
     store_i64_row4(out_base, row0 + 1u, M, col0, N, out_stride, lo1, up1);
     store_i64_row4(out_base, row0 + 2u, M, col0, N, out_stride, lo2, up2);

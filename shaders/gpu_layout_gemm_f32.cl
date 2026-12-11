@@ -1,78 +1,113 @@
 /* SPDX-License-Identifier: MIT
- * Pre-tiled FP32 GEMM: C[M, N] = A[M, K] * B^T[K, N]
- * Workgroup: 8x4 (32 lanes), 4x4 register tile per lane -> 16x32 outputs/WG.
- * Operands are pre-converted and pre-tiled by ss_gpu_gemm_pack_{a,b}
- * (SS_GPU_LAYOUT_F32) into 64-byte (16-word = 4x4) SLC-aligned micro-panels,
- * K padded once to a multiple of 16. Also bit-exact for int8 x int8 when
- * K <= 1024 (worst-case magnitude 1024 * 128^2 = 2^24, exact in FP32). */
+ * Cooperative local-memory FP32 GEMM (32x32x8 workgroup tile, 4x8 per lane).
+ * Workgroup: 4x8 (32 lanes), 32 FP32 accumulators per lane -> 32x32 outputs/WG.
+ * Uses 512 words of per-workgroup common store (ta0, ta1, tb0, tb1) with
+ * coalesced ld.4 global loads (zero ld.16, 4.0 words/lane and 1.0 WDF per 64
+ * MACs) and masked byte-offset addressing so PCO folds constant stage offsets
+ * into cfN[idx0]. Single-stage K=8 (256 MACs/iter) keeps pristine and overlay
+ * compilations spill-free while pairing 96/128 FMADs on overlay PCO.
+ * Operands are pre-tiled by ss_gpu_gemm_pack_{a,b} (SS_GPU_LAYOUT_LMEM_32X32_F32). */
 #include "pco/usclib/libcl.h"
+
+#define LD_LF4(base, off, c) (*(__local float4 *)((__local uchar *)(base) + ((off) + (c))))
 
 static inline void store_f32_row4(uint2 out_base, uint row, uint M, uint col0, uint N,
                                   uint out_stride, float4 v)
 {
     if (row >= M)
         return;
-    uint row_off = row * out_stride + col0 * 4u;
     uint4 u = as_uint4(v);
+    uint row_off = row * out_stride + col0 * 4u;
     if (col0 + 0u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x);
     if (col0 + 1u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 4u), u.y);
     if (col0 + 2u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z);
     if (col0 + 3u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 12u), u.w);
 }
 
-#define FMA_STEP_4x4(a, b, c0, c1, c2, c3) do { \
-    c0.x = fma((a).x, (b).x, c0.x); c1.x = fma((a).y, (b).x, c1.x); \
-    c2.x = fma((a).z, (b).x, c2.x); c3.x = fma((a).w, (b).x, c3.x); \
-    c0.y = fma((a).x, (b).y, c0.y); c1.y = fma((a).y, (b).y, c1.y); \
-    c2.y = fma((a).z, (b).y, c2.y); c3.y = fma((a).w, (b).y, c3.y); \
-    c0.z = fma((a).x, (b).z, c0.z); c1.z = fma((a).y, (b).z, c1.z); \
-    c2.z = fma((a).z, (b).z, c2.z); c3.z = fma((a).w, (b).z, c3.z); \
-    c0.w = fma((a).x, (b).w, c0.w); c1.w = fma((a).y, (b).w, c1.w); \
-    c2.w = fma((a).z, (b).w, c2.w); c3.w = fma((a).w, (b).w, c3.w); \
+#define FMA4(c, s, b) do { \
+    (c).x = fma((s), (b).x, (c).x); (c).y = fma((s), (b).y, (c).y); \
+    (c).z = fma((s), (b).z, (c).z); (c).w = fma((s), (b).w, (c).w); \
 } while (0)
 
-#define K4_PANEL(ap, bp, off, c0, c1, c2, c3) do { \
-    float16 a = as_float16(nir_dma_ld_pco(16, nir_uadd64_32((ap).x, (ap).y, (off)))); \
-    float16 b = as_float16(nir_dma_ld_pco(16, nir_uadd64_32((bp).x, (bp).y, (off)))); \
-    FMA_STEP_4x4(a.s0123, b.s0123, c0, c1, c2, c3); \
-    FMA_STEP_4x4(a.s4567, b.s4567, c0, c1, c2, c3); \
-    FMA_STEP_4x4(a.s89ab, b.s89ab, c0, c1, c2, c3); \
-    FMA_STEP_4x4(a.scdef, b.scdef, c0, c1, c2, c3); \
+#define FMA_STEP(a, b0, b1, c0, c1, c2, c3, d0, d1, d2, d3) do { \
+    FMA4(c0, (a).x, (b0)); FMA4(d0, (a).x, (b1)); \
+    FMA4(c1, (a).y, (b0)); FMA4(d1, (a).y, (b1)); \
+    FMA4(c2, (a).z, (b0)); FMA4(d2, (a).z, (b1)); \
+    FMA4(c3, (a).w, (b0)); FMA4(d3, (a).w, (b1)); \
 } while (0)
 
-KERNEL2D(8, 4)
+#define K4_BODY(TA, TB, aoff, boff, c0, c1, c2, c3, d0, d1, d2, d3) do { \
+    float4 a0 = LD_LF4(TA, aoff,   0u); \
+    float4 a1 = LD_LF4(TA, aoff, 128u); \
+    float4 a2 = LD_LF4(TA, aoff, 256u); \
+    float4 a3 = LD_LF4(TA, aoff, 384u); \
+    float4 p0 = LD_LF4(TB, boff,   0u), q0 = LD_LF4(TB, boff,  64u); \
+    FMA_STEP(a0, p0, q0, c0, c1, c2, c3, d0, d1, d2, d3); \
+    float4 p1 = LD_LF4(TB, boff, 128u), q1 = LD_LF4(TB, boff, 192u); \
+    FMA_STEP(a1, p1, q1, c0, c1, c2, c3, d0, d1, d2, d3); \
+    float4 p2 = LD_LF4(TB, boff, 256u), q2 = LD_LF4(TB, boff, 320u); \
+    FMA_STEP(a2, p2, q2, c0, c1, c2, c3, d0, d1, d2, d3); \
+    float4 p3 = LD_LF4(TB, boff, 384u), q3 = LD_LF4(TB, boff, 448u); \
+    FMA_STEP(a3, p3, q3, c0, c1, c2, c3, d0, d1, d2, d3); \
+} while (0)
+
+KERNEL2D(4, 8)
 cs_gpu_layout_gemm_f32_common(void)
 {
     uint2 args = (uint2)(nir_load_vtxin_pco(1, 0), nir_load_vtxin_pco(1, 1));
     uint2 out_base = (uint2)(nir_load_vtxin_pco(1, 2), nir_load_vtxin_pco(1, 3));
     uint4 ptrs = nir_dma_ld_pco(4, args);
     uint4 shape = nir_dma_ld_pco(4, nir_uadd64_32(args.x, args.y, 16u));
-    uint M = shape.x, N = shape.y, k_blocks = shape.z, out_stride = shape.w;
+
+    uint M = shape.x;
+    uint N = shape.y;
+    uint k_blocks = shape.z; /* K_pad / 8 */
+    uint out_stride = shape.w;
 
     uint gx = get_group_id(0), gy = get_group_id(1);
     uint lx = get_local_id(0), ly = get_local_id(1);
-    uint m_blk = gy * 4u + ly;
-    uint n_blk = gx * 8u + lx;
+    uint lane = ly * 4u + lx;
+    uint loff = (lane * 16u) & 0x1ffu;
+    uint aoff = (ly * 16u) & 0x7fu;
+    uint boff = (lx * 16u) & 0x3fu;
 
-    uint panel_bytes = k_blocks * 256u;
-    uint2 a_ptr = nir_uadd64_32(ptrs.x, ptrs.y, m_blk * panel_bytes);
-    uint2 b_ptr = nir_uadd64_32(ptrs.z, ptrs.w, n_blk * panel_bytes);
+    uint2 a_ptr = nir_uadd64_32(ptrs.x, ptrs.y, gy * (k_blocks * 1024u) + lane * 16u);
+    uint2 b_ptr = nir_uadd64_32(ptrs.z, ptrs.w, gx * (k_blocks * 1024u) + lane * 16u);
 
+    __local float4 ta0[32];
+    __local float4 ta1[32];
+    __local float4 tb0[32];
+    __local float4 tb1[32];
     float4 c0 = (float4)0.0f, c1 = (float4)0.0f, c2 = (float4)0.0f, c3 = (float4)0.0f;
+    float4 d0 = (float4)0.0f, d1 = (float4)0.0f, d2 = (float4)0.0f, d3 = (float4)0.0f;
 
     for (uint kb = 0; kb < k_blocks; ++kb) {
-        K4_PANEL(a_ptr, b_ptr, 0u, c0, c1, c2, c3);
-        K4_PANEL(a_ptr, b_ptr, 64u, c0, c1, c2, c3);
-        K4_PANEL(a_ptr, b_ptr, 128u, c0, c1, c2, c3);
-        K4_PANEL(a_ptr, b_ptr, 192u, c0, c1, c2, c3);
-        a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 256u);
-        b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 256u);
+        uint2 a1p = nir_uadd64_32(a_ptr.x, a_ptr.y, 512u);
+        uint2 b1p = nir_uadd64_32(b_ptr.x, b_ptr.y, 512u);
+        float4 a0_ld = as_float4(nir_dma_ld_pco(4, a_ptr));
+        float4 a1_ld = as_float4(nir_dma_ld_pco(4, a1p));
+        float4 b0_ld = as_float4(nir_dma_ld_pco(4, b_ptr));
+        float4 b1_ld = as_float4(nir_dma_ld_pco(4, b1p));
+        a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 1024u);
+        b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 1024u);
+        LD_LF4(ta0, loff, 0u) = a0_ld;
+        LD_LF4(ta1, loff, 0u) = a1_ld;
+        LD_LF4(tb0, loff, 0u) = b0_ld;
+        LD_LF4(tb1, loff, 0u) = b1_ld;
+        barrier(CLK_LOCAL_MEM_FENCE);
+        K4_BODY(ta0, tb0, aoff, boff, c0, c1, c2, c3, d0, d1, d2, d3);
+        K4_BODY(ta1, tb1, aoff, boff, c0, c1, c2, c3, d0, d1, d2, d3);
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 
-    uint row0 = m_blk * 4u;
-    uint col0 = n_blk * 4u;
+    uint row0 = gy * 32u + ly * 4u;
+    uint col0 = gx * 32u + lx * 4u;
     store_f32_row4(out_base, row0 + 0u, M, col0, N, out_stride, c0);
     store_f32_row4(out_base, row0 + 1u, M, col0, N, out_stride, c1);
     store_f32_row4(out_base, row0 + 2u, M, col0, N, out_stride, c2);
     store_f32_row4(out_base, row0 + 3u, M, col0, N, out_stride, c3);
+    store_f32_row4(out_base, row0 + 0u, M, col0 + 16u, N, out_stride, d0);
+    store_f32_row4(out_base, row0 + 1u, M, col0 + 16u, N, out_stride, d1);
+    store_f32_row4(out_base, row0 + 2u, M, col0 + 16u, N, out_stride, d2);
+    store_f32_row4(out_base, row0 + 3u, M, col0 + 16u, N, out_stride, d3);
 }

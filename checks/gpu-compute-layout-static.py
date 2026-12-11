@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify static USC instruction-group counts, dual-issue FMAD pairing, and
-resource bounds for the 10 pre-tiled GPU compute shaders across pristine Mesa
-and the SDK PCO overlay."""
+resource bounds for the 12 GPU compute and diagnostic probe shaders across
+pristine Mesa and the SDK PCO overlay."""
 import argparse
 import collections
 import json
@@ -15,16 +15,22 @@ GATE_WAIVED = ('inputs | needs compiled PCO captures of shaders/gpu_layout_*.cl 
 
 SHADERS = (
     # (name, profile, expected_macs_per_iter, overlay_min_paired_fmads, max_overlay_grp_per_64)
-    ('gpu_layout_gemm_f32',          3, 256, 112,  60.0),
-    ('gpu_layout_gemm_i32_exact',    3, 256,   0,  88.0),
-    ('gpu_layout_gemm_i8_f32_exact', 3, 256, 112,  60.0),
-    ('gpu_layout_gemm_f16',          3, 256, 112,  70.0),
-    ('gpu_layout_gemm_f32_local',    4, 128,  48, 152.0),
-    ('gpu_layout_conv2d_f32',        3,  64,  16, 130.0),
-    ('gpu_layout_conv2d_i32_exact',  3,  32,   0, 160.0),
-    ('gpu_layout_conv2d_f16',        3, 128,  40, 112.0),
+    ('gpu_layout_gemm_f32',          4, 256,  96, 102.0),
+    ('gpu_layout_gemm_i32_exact',    4, 128,   0, 144.0),
+    ('gpu_layout_gemm_i8_f32_exact', 4, 256, 112,  92.0),
+    ('gpu_layout_gemm_f16',          4, 512, 224,  82.0),
+    ('gpu_layout_gemm_f32_local',    4, 128,  48, 118.0),
+    ('gpu_layout_conv2d_f32',        4, 128,  32, 126.0),
+    ('gpu_layout_conv2d_i32_exact',  4,  64,   0, 168.0),
+    ('gpu_layout_conv2d_f16',        4, 128,  40, 112.0),
     ('gpu_layout_elemwise_fma_f32',  3,   8,   4, 400.0),
     ('gpu_layout_reduce_sum_f32',    4,   4,   0, 420.0),
+)
+
+PROBES = (
+    # (name, profile, expected_hot_loads)
+    ('gpu_layout_bw_probe',      3, 2),
+    ('gpu_layout_bw_probe_ld16', 3, 2),
 )
 
 
@@ -82,7 +88,7 @@ def analyze_capture(directory, profile):
     marker = 'local-memory compiler evidence' if profile == 4 else 'shader ir after passes:'
     ir = log.split(marker, 1)[1]
     blocks = re.split(r'(?=\s*block B\d+:)', ir)
-    hot = max(blocks, key=lambda b: b.count('fmad ') + b.count('imadd32.s ') + b.count('fadd '))
+    hot = max(blocks, key=lambda b: b.count('fmad ') + b.count('imadd32.s ') + b.count('fadd ') + b.count('backend: ld '))
     hot_groups = len(re.findall(r'^\s+\d+:', hot, re.M))
     p0_fmad = hot.count('p0: fmad ')
     p1_fmad = hot.count('p1: fmad ')
@@ -96,11 +102,13 @@ def analyze_capture(directory, profile):
 
     temps = meta[0]
     local_words = meta[13]
-    temp_tasks = 896 // (((temps + 3) // 4) * 4)
+    # BXM-4-64 unified store (896 words/cluster) holds both round_up_4(temps)
+    # and the 8 CDM vertex-in registers configured by pvr_compute_job.c.
+    temp_tasks = 896 // (((temps + 3) // 4) * 4 + 8)
     cs_tasks = 4096 // (((meta[2] + 15) // 16) * 16) if local_words else 64
     resident_tasks = min(temp_tasks, cs_tasks, 64)
-    grp_per_64 = round(hot_groups * 64.0 / ops, 2)
-    ideal_gmac = round(16.128 * ops / hot_groups, 2)
+    grp_per_64 = round(hot_groups * 64.0 / ops, 2) if ops else 0.0
+    ideal_gmac = round(16.128 * ops / hot_groups, 2) if ops else 0.0
 
     return {
         'temps': temps,
@@ -144,10 +152,18 @@ def main():
             raise ValueError(f'{name}: overlay groups/64 ops {overlay["groups_per_64_ops"]} > {max_g64}')
         report['shaders'][name] = {'profile': profile, 'pristine': pristine, 'overlay': overlay}
 
+    report['probes'] = {}
+    for name, profile, expected_ld in PROBES:
+        pristine = analyze_capture(args.captures / f'pristine-{name}', profile)
+        overlay = analyze_capture(args.captures / f'overlay-{name}', profile)
+        if pristine['ld'] != expected_ld or overlay['ld'] != expected_ld:
+            raise ValueError(f'{name}: expected {expected_ld} hot loads, got {pristine["ld"]}/{overlay["ld"]}')
+        report['probes'][name] = {'profile': profile, 'pristine': pristine, 'overlay': overlay}
+
     if args.output:
         args.output.mkdir(parents=True, exist_ok=True)
         (args.output / 'static-summary.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'PASS gpu-compute-layout-static: {len(SHADERS)} shaders verified across pristine and overlay PCO')
+    print(f'PASS gpu-compute-layout-static: {len(SHADERS)} compute shaders + {len(PROBES)} probes verified across pristine and overlay PCO')
     return 0
 
 

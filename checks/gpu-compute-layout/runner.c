@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT
- * Host exact-output verifier for the SDK operand layout library and all 10
+ * Host exact-output verifier for the SDK operand layout library and all 12
  * unchanged GPU compute shaders (shaders/gpu_layout_*.cl).
  * Local-memory shaders execute on 32 pthreads per workgroup with a real
- * pthread_barrier_t; direct register-blocked shaders run every lane of every
- * workgroup with guard-band checks around every output buffer. */
+ * pthread_barrier_t; direct shaders run every lane of every workgroup with
+ * guard-band checks around every output buffer. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <math.h>
@@ -97,6 +97,8 @@ extern void cs_gpu_layout_conv2d_i32_exact_common(void);
 extern void cs_gpu_layout_conv2d_f16_common(void);
 extern void cs_gpu_layout_elemwise_fma_f32_common(void);
 extern void cs_gpu_layout_reduce_sum_f32_common(void);
+extern void cs_gpu_layout_bw_probe_common(void);
+extern void cs_gpu_layout_bw_probe_ld16_common(void);
 
 struct dispatch_ctx {
     kernel_fn_t fn;
@@ -225,6 +227,11 @@ static void test_plan_refusals(void)
     assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_I32, 0, &gl) == SS_GPU_LAYOUT_INVALID);
     assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_F16_PACKED, 1, &gl) == SS_GPU_LAYOUT_INVALID);
     assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_LMEM_F32, 1, &gl) == SS_GPU_LAYOUT_INVALID);
+    assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_LMEM_32X32_F32, 1, &gl) == SS_GPU_LAYOUT_INVALID);
+    assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED, 1, &gl) == SS_GPU_LAYOUT_INVALID);
+    assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_LMEM_16X32_I32, 0, &gl) == SS_GPU_LAYOUT_INVALID);
+    assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED, 0, &gl) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED, 1, &gl) == SS_GPU_LAYOUT_OK);
     assert(ss_gpu_gemm_plan(16, 16, 16, SS_GPU_LAYOUT_F32, 0, &gl) == SS_GPU_LAYOUT_OK);
     float dummy[4] = {0};
     assert(ss_gpu_gemm_pack_a(&gl, SS_GPU_SRC_F32, dummy, 16, 1.0f, dummy, 4) == SS_GPU_LAYOUT_TOO_SMALL);
@@ -238,14 +245,39 @@ static void test_plan_refusals(void)
     struct ss_gpu_elemwise_layout el;
     assert(ss_gpu_elemwise_plan(0, SS_GPU_LAYOUT_F32, &el) == SS_GPU_LAYOUT_INVALID);
     assert(ss_gpu_elemwise_plan(16, SS_GPU_LAYOUT_LMEM_F32, &el) == SS_GPU_LAYOUT_INVALID);
+    assert(ss_gpu_elemwise_plan(16, SS_GPU_LAYOUT_LMEM_32X32_F32, &el) == SS_GPU_LAYOUT_INVALID);
+
+    /* Legacy direct packing sanity (Round 1 SDK formats remain supported). */
+    float a_small[16 * 16] = {0};
+    int16_t ai_small[16 * 16] = {0};
+    int8_t bi_small[32 * 16] = {0};
+    assert(ss_gpu_gemm_plan(16, 32, 16, SS_GPU_LAYOUT_F32, 0, &gl) == SS_GPU_LAYOUT_OK);
+    void *pa = malloc(gl.a_bytes);
+    void *pb = malloc(gl.b_bytes);
+    assert(pa && pb);
+    assert(ss_gpu_gemm_pack_a(&gl, SS_GPU_SRC_F32, a_small, 16, 1.0f, pa, gl.a_bytes) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_pack_b(&gl, SS_GPU_SRC_I8, bi_small, 16, 1, 1.0f, pb, gl.b_bytes) == SS_GPU_LAYOUT_OK);
+    free(pa); free(pb);
+    assert(ss_gpu_gemm_plan(16, 32, 16, SS_GPU_LAYOUT_I32, 1, &gl) == SS_GPU_LAYOUT_OK);
+    pa = malloc(gl.a_bytes); pb = malloc(gl.b_bytes);
+    assert(pa && pb);
+    assert(ss_gpu_gemm_pack_a(&gl, SS_GPU_SRC_I16, ai_small, 16, 1.0f, pa, gl.a_bytes) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_pack_b(&gl, SS_GPU_SRC_I8, bi_small, 16, 1, 1.0f, pb, gl.b_bytes) == SS_GPU_LAYOUT_OK);
+    free(pa); free(pb);
+    assert(ss_gpu_gemm_plan(16, 32, 16, SS_GPU_LAYOUT_F16_PACKED, 0, &gl) == SS_GPU_LAYOUT_OK);
+    pa = malloc(gl.a_bytes); pb = malloc(gl.b_bytes);
+    assert(pa && pb);
+    assert(ss_gpu_gemm_pack_a(&gl, SS_GPU_SRC_F32, a_small, 16, 1.0f, pa, gl.a_bytes) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_pack_b(&gl, SS_GPU_SRC_I8, bi_small, 16, 1, 1.0f, pb, gl.b_bytes) == SS_GPU_LAYOUT_OK);
+    free(pa); free(pb);
 
     struct ss_gpu_reduce_layout rl;
     assert(ss_gpu_reduce_plan(0, 16, SS_GPU_LAYOUT_F32, SS_GPU_REDUCE_SUM, &rl) == SS_GPU_LAYOUT_INVALID);
 }
 
-static void check_gemm_f32_case(uint32_t M, uint32_t N, uint32_t K, int b_nk, int use_local)
+static void check_gemm_f32_case(uint32_t M, uint32_t N, uint32_t K, int b_nk, int use_16x32)
 {
-    enum ss_gpu_layout_format fmt = use_local ? SS_GPU_LAYOUT_LMEM_F32 : SS_GPU_LAYOUT_F32;
+    enum ss_gpu_layout_format fmt = use_16x32 ? SS_GPU_LAYOUT_LMEM_F32 : SS_GPU_LAYOUT_LMEM_32X32_F32;
     struct ss_gpu_gemm_layout plan;
     assert(ss_gpu_gemm_plan(M, N, K, fmt, 0, &plan) == SS_GPU_LAYOUT_OK);
 
@@ -278,10 +310,10 @@ static void check_gemm_f32_case(uint32_t M, uint32_t N, uint32_t K, int b_nk, in
         .args = plan.args,
     };
     wg_barrier_hits = 0u;
-    dispatch_grid(use_local ? cs_gpu_layout_gemm_f32_local_common : cs_gpu_layout_gemm_f32_common,
-                  plan.groups_x, plan.groups_y, 8u, 4u, use_local, &job_args, out);
-    if (use_local)
-        assert(wg_barrier_hits == plan.groups_x * plan.groups_y * plan.k_blocks * 2u * 32u);
+    dispatch_grid(use_16x32 ? cs_gpu_layout_gemm_f32_local_common : cs_gpu_layout_gemm_f32_common,
+                  plan.groups_x, plan.groups_y, use_16x32 ? 8u : 4u, use_16x32 ? 4u : 8u,
+                  1, &job_args, out);
+    assert(wg_barrier_hits == plan.groups_x * plan.groups_y * plan.k_blocks * 2u * 32u);
 
     for (uint32_t r = 0; r < M; ++r) {
         for (uint32_t c = 0; c < N; ++c) {
@@ -302,7 +334,7 @@ static void check_gemm_f32_case(uint32_t M, uint32_t N, uint32_t K, int b_nk, in
 static void check_gemm_i32_exact_case(uint32_t M, uint32_t N, uint32_t K, int full_range_boundary)
 {
     struct ss_gpu_gemm_layout plan;
-    assert(ss_gpu_gemm_plan(M, N, K, SS_GPU_LAYOUT_I32, 1, &plan) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_plan(M, N, K, SS_GPU_LAYOUT_LMEM_16X32_I32, 1, &plan) == SS_GPU_LAYOUT_OK);
 
     int16_t *A = (int16_t *)calloc((size_t)M * K, sizeof(int16_t));
     int8_t *B = (int8_t *)calloc((size_t)N * K, sizeof(int8_t));
@@ -333,7 +365,9 @@ static void check_gemm_i32_exact_case(uint32_t M, uint32_t N, uint32_t K, int fu
         .b = (uint64_t)(uintptr_t)b_tiled,
         .args = plan.args,
     };
-    dispatch_grid(cs_gpu_layout_gemm_i32_exact_common, plan.groups_x, plan.groups_y, 8u, 4u, 0, &job_args, out);
+    wg_barrier_hits = 0u;
+    dispatch_grid(cs_gpu_layout_gemm_i32_exact_common, plan.groups_x, plan.groups_y, 8u, 4u, 1, &job_args, out);
+    assert(wg_barrier_hits == plan.groups_x * plan.groups_y * plan.k_blocks * 2u * 32u);
 
     for (uint32_t r = 0; r < M; ++r) {
         for (uint32_t c = 0; c < N; ++c) {
@@ -355,7 +389,7 @@ static void check_gemm_i32_exact_case(uint32_t M, uint32_t N, uint32_t K, int fu
 static void check_gemm_i8_f32_exact_case(uint32_t M, uint32_t N, uint32_t K)
 {
     struct ss_gpu_gemm_layout plan;
-    assert(ss_gpu_gemm_plan(M, N, K, SS_GPU_LAYOUT_F32, 1, &plan) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_plan(M, N, K, SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED, 1, &plan) == SS_GPU_LAYOUT_OK);
 
     int8_t *A = (int8_t *)calloc((size_t)M * K, sizeof(int8_t));
     int8_t *B = (int8_t *)calloc((size_t)N * K, sizeof(int8_t));
@@ -382,7 +416,9 @@ static void check_gemm_i8_f32_exact_case(uint32_t M, uint32_t N, uint32_t K)
         .b = (uint64_t)(uintptr_t)b_tiled,
         .args = plan.args,
     };
-    dispatch_grid(cs_gpu_layout_gemm_i8_f32_exact_common, plan.groups_x, plan.groups_y, 8u, 4u, 0, &job_args, out);
+    wg_barrier_hits = 0u;
+    dispatch_grid(cs_gpu_layout_gemm_i8_f32_exact_common, plan.groups_x, plan.groups_y, 8u, 4u, 1, &job_args, out);
+    assert(wg_barrier_hits == plan.groups_x * plan.groups_y * plan.k_blocks * 2u * 32u);
 
     for (uint32_t r = 0; r < M; ++r) {
         for (uint32_t c = 0; c < N; ++c) {
@@ -402,7 +438,7 @@ static void check_gemm_i8_f32_exact_case(uint32_t M, uint32_t N, uint32_t K)
 static void check_gemm_f16_case(uint32_t M, uint32_t N, uint32_t K)
 {
     struct ss_gpu_gemm_layout plan;
-    assert(ss_gpu_gemm_plan(M, N, K, SS_GPU_LAYOUT_F16_PACKED, 0, &plan) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_gemm_plan(M, N, K, SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED, 0, &plan) == SS_GPU_LAYOUT_OK);
 
     float *A = (float *)calloc((size_t)M * K, sizeof(float));
     float *B = (float *)calloc((size_t)N * K, sizeof(float));
@@ -427,7 +463,9 @@ static void check_gemm_f16_case(uint32_t M, uint32_t N, uint32_t K)
         .b = (uint64_t)(uintptr_t)b_tiled,
         .args = plan.args,
     };
-    dispatch_grid(cs_gpu_layout_gemm_f16_common, plan.groups_x, plan.groups_y, 8u, 4u, 0, &job_args, out);
+    wg_barrier_hits = 0u;
+    dispatch_grid(cs_gpu_layout_gemm_f16_common, plan.groups_x, plan.groups_y, 4u, 8u, 1, &job_args, out);
+    assert(wg_barrier_hits == plan.groups_x * plan.groups_y * plan.k_blocks * 2u * 32u);
 
     for (uint32_t r = 0; r < M; ++r) {
         for (uint32_t c = 0; c < N; ++c) {
@@ -447,7 +485,7 @@ static void check_gemm_f16_case(uint32_t M, uint32_t N, uint32_t K)
 
 static void check_conv2d_f32_and_f16(const struct ss_gpu_conv2d_desc *d, int use_f16)
 {
-    enum ss_gpu_layout_format fmt = use_f16 ? SS_GPU_LAYOUT_F16_PACKED : SS_GPU_LAYOUT_F32;
+    enum ss_gpu_layout_format fmt = use_f16 ? SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED : SS_GPU_LAYOUT_LMEM_32X32_F32;
     struct ss_gpu_conv2d_layout plan;
     assert(ss_gpu_conv2d_plan(d, fmt, 0, &plan) == SS_GPU_LAYOUT_OK);
 
@@ -461,7 +499,7 @@ static void check_conv2d_f32_and_f16(const struct ss_gpu_conv2d_desc *d, int use
     for (size_t i = 0; i < w_elems; ++i)
         W[i] = ((float)((int)((i * 7u + 5u) % 13u) - 6)) * 0.5f;
 
-    /* 1. Direct Conv2D shader */
+    /* 1. Direct Conv2D shader (cooperative local memory) */
     void *x_dir = malloc(plan.input_direct_bytes);
     void *w_dir = malloc(plan.filter_direct_bytes);
     uint8_t *out_raw = NULL;
@@ -474,10 +512,13 @@ static void check_conv2d_f32_and_f16(const struct ss_gpu_conv2d_desc *d, int use
         .w = (uint64_t)(uintptr_t)w_dir,
         .args = plan.args,
     };
+    wg_barrier_hits = 0u;
     dispatch_grid(use_f16 ? cs_gpu_layout_conv2d_f16_common : cs_gpu_layout_conv2d_f32_common,
-                  plan.groups_x, plan.groups_y, 8u, 4u, 0, &cargs, out_dir);
+                  plan.groups_x, plan.groups_y, use_f16 ? 8u : 4u, use_f16 ? 4u : 8u, 1, &cargs, out_dir);
+    assert(wg_barrier_hits == plan.groups_x * plan.groups_y * d->kh * d->kw *
+                              plan.args.c_in_blocks * 2u * 32u);
 
-    /* 2. Fused im2col-to-GEMM path on GEMM shader */
+    /* 2. Fused im2col-to-GEMM path on GEMM shader (32x32 cooperative) */
     void *x_gemm = malloc(plan.gemm.a_bytes);
     void *w_gemm = malloc(plan.gemm.b_bytes);
     uint8_t *out_graw = NULL;
@@ -491,7 +532,7 @@ static void check_conv2d_f32_and_f16(const struct ss_gpu_conv2d_desc *d, int use
         .args = plan.gemm.args,
     };
     dispatch_grid(use_f16 ? cs_gpu_layout_gemm_f16_common : cs_gpu_layout_gemm_f32_common,
-                  plan.gemm.groups_x, plan.gemm.groups_y, 8u, 4u, 0, &gargs, out_gemm);
+                  plan.gemm.groups_x, plan.gemm.groups_y, 4u, 8u, 1, &gargs, out_gemm);
 
     /* Compare BOTH against CPU scalar reference */
     for (uint32_t oh = 0; oh < plan.h_out; ++oh) {
@@ -530,7 +571,7 @@ static void check_conv2d_f32_and_f16(const struct ss_gpu_conv2d_desc *d, int use
 static void check_conv2d_i32_exact(const struct ss_gpu_conv2d_desc *d, int boundary)
 {
     struct ss_gpu_conv2d_layout plan;
-    assert(ss_gpu_conv2d_plan(d, SS_GPU_LAYOUT_I32, 1, &plan) == SS_GPU_LAYOUT_OK);
+    assert(ss_gpu_conv2d_plan(d, SS_GPU_LAYOUT_LMEM_16X32_I32, 1, &plan) == SS_GPU_LAYOUT_OK);
 
     size_t x_elems = (size_t)d->h_in * d->w_in * d->c_in;
     size_t w_elems = (size_t)d->c_out * d->kh * d->kw * d->c_in;
@@ -555,8 +596,10 @@ static void check_conv2d_i32_exact(const struct ss_gpu_conv2d_desc *d, int bound
         .w = (uint64_t)(uintptr_t)w_dir,
         .args = plan.args,
     };
-    /* Note: conv2d_i32_exact uses KERNEL2D(4, 8) (2 pixels x 4 channels per lane). */
-    dispatch_grid(cs_gpu_layout_conv2d_i32_exact_common, plan.groups_x, plan.groups_y, 4u, 8u, 0, &cargs, out_dir);
+    /* Cooperative local-memory conv2d_i32_exact uses KERNEL2D(8, 4). */
+    wg_barrier_hits = 0u;
+    dispatch_grid(cs_gpu_layout_conv2d_i32_exact_common, plan.groups_x, plan.groups_y, 8u, 4u, 1, &cargs, out_dir);
+    assert(wg_barrier_hits == plan.groups_x * plan.groups_y * d->kh * d->kw * plan.args.c_in_blocks * 2u * 32u);
 
     /* Also check fused im2col-to-GEMM on gemm_i32_exact */
     void *x_gemm = malloc(plan.gemm.a_bytes);
@@ -571,7 +614,7 @@ static void check_conv2d_i32_exact(const struct ss_gpu_conv2d_desc *d, int bound
         .b = (uint64_t)(uintptr_t)w_gemm,
         .args = plan.gemm.args,
     };
-    dispatch_grid(cs_gpu_layout_gemm_i32_exact_common, plan.gemm.groups_x, plan.gemm.groups_y, 8u, 4u, 0, &gargs, out_gemm);
+    dispatch_grid(cs_gpu_layout_gemm_i32_exact_common, plan.gemm.groups_x, plan.gemm.groups_y, 8u, 4u, 1, &gargs, out_gemm);
 
     for (uint32_t oh = 0; oh < plan.h_out; ++oh) {
         for (uint32_t ow = 0; ow < plan.w_out; ++ow) {
@@ -690,6 +733,76 @@ static void check_elemwise_and_reduce(void)
     free(M_in);
 }
 
+static void check_bw_probes(void)
+{
+    /* 1. Coalesced ld.4 bandwidth probe (SLC & DRAM modes). */
+    const uint32_t words = 16384u; /* 64 KiB */
+    uint32_t *src = (uint32_t *)malloc(words * sizeof(uint32_t));
+    assert(src != NULL);
+    for (uint32_t i = 0; i < words; ++i)
+        src[i] = i * 2654435761u + 7u;
+
+    struct { uint64_t src; uint32_t iters, wg_stride, lane_stride, step; } bargs = {
+        .src = (uint64_t)(uintptr_t)src,
+        .iters = 4u,
+        .wg_stride = 4096u,
+        .lane_stride = 16u,
+        .step = 512u,
+    };
+    uint8_t *out_raw = NULL;
+    uint32_t *out = (uint32_t *)alloc_guarded(4u * 32u * sizeof(uint32_t), &out_raw);
+    dispatch_grid(cs_gpu_layout_bw_probe_common, 4u, 1u, 8u, 4u, 0, &bargs, out);
+    for (uint32_t wg = 0; wg < 4u; ++wg) {
+        for (uint32_t lane = 0; lane < 32u; ++lane) {
+            uint32_t ref = 0u;
+            uint32_t off = wg * bargs.wg_stride + lane * bargs.lane_stride;
+            for (uint32_t it = 0; it < bargs.iters; ++it) {
+                uint32_t w0 = off / 4u;
+                uint32_t w1 = (off + bargs.step) / 4u;
+                ref += src[w0] + src[w0 + 1u] + src[w0 + 2u] + src[w0 + 3u]
+                     + src[w1] + src[w1 + 1u] + src[w1 + 2u] + src[w1 + 3u];
+                off += bargs.step * 2u;
+            }
+            assert(out[wg * 32u + lane] == ref);
+        }
+    }
+    check_and_free_guarded(out_raw, 4u * 32u * sizeof(uint32_t));
+
+    /* 2. ld.16 burst / replicated 8 KiB-stride probe. */
+    const uint32_t words16 = 32768u; /* 128 KiB */
+    uint32_t *src16 = (uint32_t *)malloc(words16 * sizeof(uint32_t));
+    assert(src16 != NULL);
+    for (uint32_t i = 0; i < words16; ++i)
+        src16[i] = i * 1597334677u + 13u;
+    struct { uint64_t src; uint32_t iters, wg_stride, lane_stride, step; } b16args = {
+        .src = (uint64_t)(uintptr_t)src16,
+        .iters = 4u,
+        .wg_stride = 0u,
+        .lane_stride = 8192u, /* (lane & 7) * 8192 matching Round 1 GEMM B ld.16 */
+        .step = 64u,
+    };
+    uint8_t *out16_raw = NULL;
+    uint32_t *out16 = (uint32_t *)alloc_guarded(2u * 32u * sizeof(uint32_t), &out16_raw);
+    dispatch_grid(cs_gpu_layout_bw_probe_ld16_common, 2u, 1u, 8u, 4u, 0, &b16args, out16);
+    for (uint32_t wg = 0; wg < 2u; ++wg) {
+        for (uint32_t lane = 0; lane < 32u; ++lane) {
+            uint32_t ref = 0u;
+            uint32_t off = (lane & 7u) * b16args.lane_stride;
+            for (uint32_t it = 0; it < b16args.iters; ++it) {
+                uint32_t w0 = off / 4u;
+                uint32_t w1 = (off + b16args.step) / 4u;
+                for (uint32_t j = 0; j < 16u; ++j)
+                    ref += src16[w0 + j] + src16[w1 + j];
+                off += b16args.step * 2u;
+            }
+            assert(out16[wg * 32u + lane] == ref);
+        }
+    }
+    check_and_free_guarded(out16_raw, 2u * 32u * sizeof(uint32_t));
+    free(src);
+    free(src16);
+}
+
 int main(void)
 {
     test_f16_conversions();
@@ -741,6 +854,9 @@ int main(void)
     /* Elementwise FMA + Reduction Sum + MAX identity fill */
     check_elemwise_and_reduce();
 
-    printf("PASS gpu-compute-layout host exact-output suite (all 10 shaders + SDK)\n");
+    /* Diagnostic memory bandwidth / stride probes */
+    check_bw_probes();
+
+    printf("PASS gpu-compute-layout host exact-output suite (all 12 shaders + SDK)\n");
     return 0;
 }

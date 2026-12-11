@@ -51,14 +51,19 @@ enum {
     SS_GPU_BLOCK_K = 16u,      /* 4 panels (32-bit) or 2 panels (FP16) per loop step */
     SS_GPU_PANEL_BYTES = 64u,
 
-    /* Cooperative local-memory GEMM tile (16x32x8 = 384 common-store words). */
+    /* Cooperative local-memory GEMM tiles (256-384 common-store words). */
     SS_GPU_LMEM_TILE_M = 16u,
     SS_GPU_LMEM_TILE_N = 32u,
     SS_GPU_LMEM_TILE_K = 8u,
+    SS_GPU_LMEM_32_TILE_M = 32u,
+    SS_GPU_LMEM_32_TILE_N = 32u,
+    SS_GPU_LMEM_32_F32_BLOCK_K = 8u,  /* K=8 cooperative stage (512 local words) */
+    SS_GPU_LMEM_32_F16_BLOCK_K = 16u, /* K=16 cooperative stage (512 local words) */
 
     /* Direct Conv2D channel blocking. */
     SS_GPU_CONV_CIN_BLOCK_32 = 4u,
     SS_GPU_CONV_CIN_BLOCK_16 = 8u,
+    SS_GPU_CONV_LMEM_CIN_BLOCK_16 = 8u,  /* K=8 cooperative FP16 stage */
 
     /* Elementwise and reduction alignment (lanes * vector width). */
     SS_GPU_ELEMWISE_LANES_STEP_32 = 256u, /* 32 lanes * 8 F32/I32 elements */
@@ -72,10 +77,14 @@ enum {
 
 /* Target GPU operand layout format. */
 enum ss_gpu_layout_format {
-    SS_GPU_LAYOUT_F32 = 0,         /* Pre-tiled 32-bit IEEE-754 float (ld.16 panels) */
-    SS_GPU_LAYOUT_I32 = 1,         /* Pre-tiled 32-bit signed int (ld.16 panels) */
-    SS_GPU_LAYOUT_F16_PACKED = 2,  /* Pre-tiled packed IEEE-754 binary16 pairs (ld.16 panels) */
-    SS_GPU_LAYOUT_LMEM_F32 = 3,    /* Cooperative local-memory 16x32x8 FP32 panels */
+    SS_GPU_LAYOUT_F32 = 0,               /* Direct pre-tiled 32-bit float (ld.16 panels) */
+    SS_GPU_LAYOUT_I32 = 1,               /* Direct pre-tiled 32-bit signed int (ld.16 panels) */
+    SS_GPU_LAYOUT_F16_PACKED = 2,        /* Direct pre-tiled packed binary16 pairs (ld.16) */
+    SS_GPU_LAYOUT_LMEM_F32 = 3,          /* Cooperative local-memory 16x32x8 FP32 tiles */
+    SS_GPU_LAYOUT_LMEM_32X32_F32 = 4,    /* Cooperative local-memory 32x32 (4x8/lane) FP32 */
+    SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED = 5, /* Cooperative local-memory 32x32 packed FP16 */
+    SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED = 6, /* Cooperative local-memory 16x32 packed FP16 / exact i8 */
+    SS_GPU_LAYOUT_LMEM_16X32_I32 = 7,    /* Cooperative local-memory 16x32 exact int32 */
 };
 
 /* Source operand element type accepted by conversion helpers. */
@@ -123,10 +132,20 @@ uint32_t ss_gpu_pack_f16x2(float lo, float hi);
  *   low 16 bits = even row/col, high 16 bits = odd row/col.
  *   Each (blk, k_blk) panel is 16 words = 64 bytes = 1 SLC cache line.
  *
- * Cooperative local-memory layout (LMEM_F32):
- *   A_lmem: [m_wg = M_pad/16][k_tile = K_pad/8][k_sub = 0..7][m_sub = 0..15]
- *   B_lmem: [n_wg = N_pad/32][k_tile = K_pad/8][k_sub = 0..7][n_sub = 0..31]
- *   M_pad = align(M, 16), N_pad = align(N, 32), K_pad = align(K, 8).
+ * Cooperative local-memory layouts (coalesced ld.4, zero ld.16):
+ *   LMEM_F32 / LMEM_16X32_I32 (16x32 WG, 4x4/lane, 384 local words):
+ *     A_lmem: [m_wg = M_pad/16][kt8 = K_pad/8][k_sub = 0..7][m_sub = 0..15]
+ *     B_lmem: [n_wg = N_pad/32][kt8 = K_pad/8][k_sub = 0..7][n_sub = 0..31]
+ *   LMEM_32X32_F32 (32x32 WG, 4x8/lane, 256 local words, K_pad = align(K, 16)):
+ *     A_lmem: [m_wg = M_pad/32][kt4 = K_pad/4][k_sub = 0..3][m_sub = 0..31]
+ *     B_lmem: [n_wg = N_pad/32][kt4 = K_pad/4][k_sub = 0..3][n_sub = 0..31]
+ *   LMEM_32X32_F16_PACKED (32x32 WG, 4x8/lane, 256 local words, K_pad = align(K, 32)):
+ *     A_lmem: [m_wg = M_pad/32][kt8 = K_pad/8][k_pair = 0..3][m_grp = 0..7][4 uint32]
+ *     B_lmem: [n_wg = N_pad/32][kt8 = K_pad/8][k_sub = 0..7][n_grp8 = 0..3][4 uint32]
+ *   LMEM_16X32_F16_PACKED (16x32 WG, 4x4/lane, 384 local words, K_pad = align(K, 16)):
+ *     A_lmem: [m_wg = M_pad/16][kt16 = K_pad/16][k_pair = 0..7][m_grp = 0..3][4 uint32]
+ *     B_lmem: [n_wg = N_pad/32][kt16 = K_pad/16][k_pair = 0..7][n_grp = 0..7][4 uint32]
+ *     Also exact for int8 x int8 -> int64 (all int8 values are exact in binary16).
  * ------------------------------------------------------------------------- */
 
 /* Wire-format argument tail placed after bindings 1..2 (A_tiled, B_tiled)

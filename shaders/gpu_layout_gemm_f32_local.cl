@@ -1,16 +1,14 @@
 /* SPDX-License-Identifier: MIT
- * Cooperative local-memory tiled FP32 GEMM: C[M, N] = A[M, K] * B^T[K, N]
+ * Cooperative local-memory 16x32 FP32 GEMM: C[M, N] = A[M, K] * B^T[K, N]
  * Workgroup: 8x4 (32 lanes), 4x4 register tile per lane -> 16x32 outputs/WG.
- * Uses 384 words of per-workgroup common store (128 A + 256 B) for explicit
- * on-chip operand reuse independent of SLC broadcast, leaving 10 resident
- * workgroups per cluster (4096 / ceil_16(3 + 384) = 10).
+ * Uses 384 words of per-workgroup common store (128 A + 256 B) with coalesced
+ * ld.4 loads and masked byte-offset addressing so PCO folds constant offsets
+ * into cfN[idx0] (reusing idx0 across K-steps). Serves both as a low-register
+ * 16x32 alternative and as a direct tile-size control against 32x32 gemm_f32.
  * Operands are pre-tiled by ss_gpu_gemm_pack_{a,b} (SS_GPU_LAYOUT_LMEM_F32). */
 #include "pco/usclib/libcl.h"
 
-struct lmem_tile_f32 {
-    float4 a[32]; /* [k=0..7][m_grp=0..3]: 128 words */
-    float4 b[64]; /* [k=0..7][n_grp=0..7]: 256 words */
-};
+#define LD_LF4(base, off, c) (*(__local float4 *)((__local uchar *)(base) + ((off) + (c))))
 
 static inline void store_f32_row4(uint2 out_base, uint row, uint M, uint col0, uint N,
                                   uint out_stride, float4 v)
@@ -48,11 +46,16 @@ cs_gpu_layout_gemm_f32_local_common(void)
     uint gx = get_group_id(0), gy = get_group_id(1);
     uint lx = get_local_id(0), ly = get_local_id(1);
     uint lane = ly * 8u + lx;
+    uint loff = (lane * 16u) & 0x1ffu;
+    uint aoff = (ly * 16u) & 0x3fu;
+    uint boff = (lx * 16u) & 0x7fu;
 
     uint2 a_ptr = nir_uadd64_32(ptrs.x, ptrs.y, gy * (k_tiles * 512u) + lane * 16u);
     uint2 b_ptr = nir_uadd64_32(ptrs.z, ptrs.w, gx * (k_tiles * 1024u) + lane * 16u);
 
-    __local struct lmem_tile_f32 tile;
+    __local float4 ta[32];
+    __local float4 tb0[32];
+    __local float4 tb1[32];
     float4 c0 = (float4)0.0f, c1 = (float4)0.0f, c2 = (float4)0.0f, c3 = (float4)0.0f;
 
     for (uint kt = 0; kt < k_tiles; ++kt) {
@@ -63,17 +66,28 @@ cs_gpu_layout_gemm_f32_local_common(void)
         a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 512u);
         b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 1024u);
 
-        tile.a[lane] = a_ld;
-        tile.b[lane] = b_ld0;
-        tile.b[lane + 32u] = b_ld1;
+        LD_LF4(ta, loff, 0u) = a_ld;
+        LD_LF4(tb0, loff, 0u) = b_ld0;
+        LD_LF4(tb1, loff, 0u) = b_ld1;
         barrier(CLK_LOCAL_MEM_FENCE);
 
-        #pragma unroll
-        for (uint k = 0; k < 8u; ++k) {
-            float4 av = tile.a[ly | (k << 2)];
-            float4 bv = tile.b[lx | (k << 3)];
-            FMA_STEP_4x4(av, bv, c0, c1, c2, c3);
-        }
+        float4 a0 = LD_LF4(ta, aoff, 0u),   a1 = LD_LF4(ta, aoff, 64u);
+        float4 a2 = LD_LF4(ta, aoff, 128u), a3 = LD_LF4(ta, aoff, 192u);
+        float4 b0 = LD_LF4(tb0, boff, 0u),  b1 = LD_LF4(tb0, boff, 128u);
+        float4 b2 = LD_LF4(tb0, boff, 256u), b3 = LD_LF4(tb0, boff, 384u);
+        FMA_STEP_4x4(a0, b0, c0, c1, c2, c3);
+        FMA_STEP_4x4(a1, b1, c0, c1, c2, c3);
+        FMA_STEP_4x4(a2, b2, c0, c1, c2, c3);
+        FMA_STEP_4x4(a3, b3, c0, c1, c2, c3);
+
+        a0 = LD_LF4(ta, aoff, 256u); a1 = LD_LF4(ta, aoff, 320u);
+        a2 = LD_LF4(ta, aoff, 384u); a3 = LD_LF4(ta, aoff, 448u);
+        b0 = LD_LF4(tb1, boff, 0u);  b1 = LD_LF4(tb1, boff, 128u);
+        b2 = LD_LF4(tb1, boff, 256u); b3 = LD_LF4(tb1, boff, 384u);
+        FMA_STEP_4x4(a0, b0, c0, c1, c2, c3);
+        FMA_STEP_4x4(a1, b1, c0, c1, c2, c3);
+        FMA_STEP_4x4(a2, b2, c0, c1, c2, c3);
+        FMA_STEP_4x4(a3, b3, c0, c1, c2, c3);
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 
