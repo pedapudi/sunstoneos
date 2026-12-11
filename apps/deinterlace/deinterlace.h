@@ -22,9 +22,10 @@ struct deinterlace_application {
     uint8_t *input,*output,*payload,*current,*flag_input,*flag_output;
     struct a733_deinterlace_plan plan;
     uint32_t *table;
-    size_t bytes,rounded,copied;
+    size_t bytes,rounded;
     uint32_t status,guards_ok,complete;
-    unsigned stage,command_step,clock_step,armed,job;
+    unsigned job;
+    atomic_uint armed, irq;
     uint8_t strengths[1+A733_DEINTERLACE_MAX_REPEATS];
     uint64_t last_now;
     atomic_uint result;
