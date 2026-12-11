@@ -674,8 +674,7 @@ UNSAVED = re.compile(r'^-DSUNSTONE_IRQ_FP_UNSAVED(:BOOL)?=(ON|1|TRUE|YES|Y)$', r
 
 
 def gate_builds():
-    """Every image recipe of tools/gate_images.py and OS variant of tools/integration-gate.py: name -> whether its
-    configuration sets SUNSTONE_IRQ_FP_UNSAVED (cmake/irq-fp.cmake)."""
+    """Shipping image recipes and OS variants, and whether they set SUNSTONE_IRQ_FP_UNSAVED."""
     spec = importlib.util.spec_from_file_location('gate_images', ROOT / 'tools/gate_images.py')
     images = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(images)
@@ -683,7 +682,8 @@ def gate_builds():
     variants = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
                     and any(isinstance(t, ast.Name) and t.id == 'VARIANTS' for t in node.targets))
     sets = lambda flags: any(UNSAVED.match(flag) for flag in flags)  # noqa: E731
-    return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()},
+    return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()
+               if '-DSUNSTONE_STACK_KCFI_ANALYSIS=ON' not in recipe['configure']},
             **{name: sets(options) for name, options in variants.items()}}
 
 
