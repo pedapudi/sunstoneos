@@ -623,17 +623,23 @@ static _Noreturn void npu_graphs_sequence_main(void)
 #define NPU_GRAPHS_CHAIN_REGION 1u
 #endif
 static struct npu_chain_result chain_result;
-static int16_t clamp16(int32_t v) { return v > 32767 ? 32767 : v < -32768 ? -32768 : (int16_t)v; }
-/* Code a at position fl_from as a code at position fl_to: shifts, rounding to nearest (half away from zero for a right shift). */
-static void rescale(const int16_t *from, int16_t *to, size_t elements, int fl_from, int fl_to)
+static int16_t clamp16(int32_t v) { return v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : (int16_t)v; }
+/* Convert between fractional positions, rounding right shifts to nearest with ties away from zero. */
+static void rescale(const int16_t *from, int16_t *to, size_t elements, int32_t fl_from, int32_t fl_to)
 {
-    const int s = fl_to - fl_from;
-    if (s >= 0) { for (size_t i = 0; i < elements; ++i) to[i] = clamp16((int32_t)((uint32_t)from[i] << s)); }
-    else {
-        const int r = -s;
+    const int64_t shift = (int64_t)fl_to - fl_from;
+    if (shift >= 0) {
+        /* At shift 16 every nonzero code saturates, and even INT16_MIN * 2^16 fits in int32_t. */
+        const int32_t scale = INT32_C(1) << (shift > 16 ? 16 : shift);
+        for (size_t i = 0; i < elements; ++i) to[i] = clamp16(from[i] * scale);
+    } else {
+        /* At shift 17 even the largest magnitude rounds to zero. */
+        const unsigned right = shift < -17 ? 17 : (unsigned)-shift;
+        const int32_t half = INT32_C(1) << (right - 1);
         for (size_t i = 0; i < elements; ++i) {
-            const int32_t v = from[i];
-            to[i] = clamp16(v >= 0 ? (v + (1 << (r - 1))) >> r : -((-v + (1 << (r - 1))) >> r));
+            const int32_t v = from[i], magnitude = v < 0 ? -v : v;
+            const int32_t rounded = (magnitude + half) >> right;
+            to[i] = v < 0 ? -rounded : rounded;
         }
     }
 }
