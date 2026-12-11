@@ -2,15 +2,17 @@
 """Pause the first IOMMU caller before owner initialization and run a second caller on the same memory."""
 
 import argparse
+import struct
 from pathlib import Path
 
 from unicorn.arm64_const import (UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP,
-                                 UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)
+                                 UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
+                                 UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
 
 from harness import Image, hook_addresses, machine, map_segments, save
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
-CHECK_INPUTS = ['apps/os/iommu.c', 'drivers/iommu/a733_iommu_owner.c']
+CHECK_INPUTS = ['apps/os/iommu.c', 'apps/os/iommu-space.c', 'drivers/iommu/a733_iommu_owner.c']
 
 
 def check(image):
@@ -18,11 +20,14 @@ def check(image):
     scratch, mutex, sentinel = 0x60000000, 0x60000100, 0x60000200
     stacks = [scratch + 0x2000, scratch + 0x3000]
     outputs = [scratch, scratch + 8]
+    ranges = [scratch + 0x300, scratch + 0x400]
+    masters = [1 << 10, 1 << 6]
+    attached = image.layouts['a733_iommu_owner']['attached']
     map_segments(uc, image.segments, [(scratch, 0x3000)])
     critical, paused, blocked = None, False, False
     core = 0
     symbols = ('a733_iommu_owner_init', 'vTaskEnterCritical', 'vTaskExitCritical', 'xQueueCreateMutexStatic',
-               'xQueueSemaphoreTake', 'xQueueGenericSend', 'a733_iommu_owner_detach')
+               'xQueueSemaphoreTake', 'xQueueGenericSend', 'a733_iommu_owner_attach', 'a733_iommu_owner_detach')
     hooks = {image.address(name): name for name in symbols}
 
     def intercept(uc, address, size, _):
@@ -47,9 +52,15 @@ def check(image):
         elif name == 'xQueueCreateMutexStatic':
             assert core == critical == 0
             uc.reg_write(UC_ARM64_REG_X0, mutex)
-        elif name == 'a733_iommu_owner_detach':
-            # Model a successful last detach while another client holds the
-            # address it reserved before calling attach.
+        elif name in ('a733_iommu_owner_attach', 'a733_iommu_owner_detach'):
+            owner, mask = (uc.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1))
+            current = int.from_bytes(uc.mem_read(owner + attached, 2), 'little')
+            if name == 'a733_iommu_owner_attach':
+                assert not current and mask in masters
+                uc.mem_write(owner + attached, mask.to_bytes(2, 'little'))
+            else:
+                assert current == mask == masters[0]
+                uc.mem_write(owner + attached, bytes(2))
             uc.reg_write(UC_ARM64_REG_X0, 1)
         else:
             assert uc.reg_read(UC_ARM64_REG_X0) == mutex
@@ -69,6 +80,19 @@ def check(image):
         uc.reg_write(UC_ARM64_REG_X0, 4096)
         uc.reg_write(UC_ARM64_REG_X1, 4096)
         uc.reg_write(UC_ARM64_REG_X2, outputs[index])
+        uc.reg_write(UC_ARM64_REG_X3, ranges[index])
+        uc.reg_write(UC_ARM64_REG_X4, masters[index])
+        uc.reg_write(UC_ARM64_REG_X5, 0)
+        return run()
+
+    def attach(index, address):
+        span = scratch + 0x500
+        uc.mem_write(span, struct.pack('<QQQI4x', address, 0x80000000, 4096, 1))
+        uc.reg_write(UC_ARM64_REG_LR, sentinel)
+        uc.reg_write(UC_ARM64_REG_PC, image.address('os_iommu_attach'))
+        uc.reg_write(UC_ARM64_REG_X0, masters[index])
+        uc.reg_write(UC_ARM64_REG_X1, span)
+        uc.reg_write(UC_ARM64_REG_X2, 1)
         return run()
 
     hook_addresses(uc, hooks, intercept)
@@ -86,13 +110,15 @@ def check(image):
     assert run() == 1 and critical is None
     addresses = [int.from_bytes(uc.mem_read(out, 8), 'little') for out in outputs]
     assert addresses == [0x10000000, 0x10001000], addresses
+    assert attach(0, addresses[0]) == 1
     uc.reg_write(UC_ARM64_REG_LR, sentinel)
-    uc.reg_write(UC_ARM64_REG_X0, 1 << 10)
+    uc.reg_write(UC_ARM64_REG_X0, masters[0])
     uc.reg_write(UC_ARM64_REG_PC, image.address('os_iommu_detach'))
     assert run() == 1
-    assert start(1) == 1
-    after_detach = int.from_bytes(uc.mem_read(outputs[1], 8), 'little')
-    assert after_detach == 0x10002000, f'last detach recycled a live IOVA reservation: {after_detach:#x}'
+    assert start(0) == 1
+    after_detach = int.from_bytes(uc.mem_read(outputs[0], 8), 'little')
+    assert after_detach == addresses[0], f'last detach did not recycle the retired IOVA: {after_detach:#x}'
+    assert attach(1, addresses[1]) == 1, 'the other pending reservation must survive last detach'
     addresses.append(after_detach)
     return addresses
 
@@ -102,7 +128,7 @@ if __name__ == '__main__':
     parser.add_argument('--image', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
-    addresses = check(Image(args.image, layout_names=set()))
+    addresses = check(Image(args.image, layout_names={'a733_iommu_owner'}))
     args.output.mkdir(parents=True, exist_ok=True)
     save(args.output / 'iommu-mutex.json', {'iovas': addresses})
     print('PASS IOMMU allocations wait for initialization and stay distinct across the last detach')

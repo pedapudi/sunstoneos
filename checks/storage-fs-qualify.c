@@ -242,6 +242,71 @@ static void check_file_limits(void)
     assert(!fs.files && !fs.writers && !volume.files);
 }
 
+static void expect_file(const char *path, const uint8_t *expected, size_t bytes)
+{
+    uint8_t *actual = scratch + sizeof scratch / 2;
+    size_t got = 0;
+    assert(bytes < sizeof scratch / 2);
+    assert(fwr_read(&volume, path, 0, actual, bytes + 1, &got) == FWR_OK);
+    assert(got == bytes && memcmp(actual, expected, bytes) == 0);
+}
+
+/* Start the second flight before a producer write wraps, then consume the flight from the retained pointer.
+ * A one-sector wrap offset also forces a short flight or a split synchronous flush. */
+static void check_ring(int force)
+{
+    const char *path = "/ring.bin";
+    const size_t unit = volume.au * FWR_SECTOR;
+    const size_t capacity = 2 * unit + FWR_SECTOR;
+    const size_t full = 3 * unit + FWR_SECTOR;
+    const size_t final = capacity + FWR_SECTOR + 17;
+    assert(capacity <= sizeof pool && full + 150 < sizeof scratch / 2);
+    sfq_fill(scratch, 19, 0, full + 150);
+    struct fwr_file f;
+    assert(fwr_open(&volume, &f, path, FWR_O_CREATE, 4 * unit, pool, capacity) == FWR_OK);
+    assert(fwr_write(&f, scratch, unit) == unit);
+    assert(fwr_service(&f, 0) == 0 && run.active && run.count == volume.au);
+    assert(fwr_wait(&f) == FWR_OK && f.written_to == unit);
+    assert(fwr_write(&f, scratch + unit, unit) == unit);
+    assert(fwr_service(&f, 0) == 0 && run.active && run.buffer == pool + unit);
+    assert(fwr_write(&f, scratch + 2 * unit, unit + FWR_SECTOR) == unit + FWR_SECTOR);
+    assert(fwr_write(&f, scratch + full, 1) == 0);
+    assert(fwr_service(&f, 0) == 0 && run.active && f.written_to == unit);
+    assert(fwr_wait(&f) == FWR_OK && f.written_to == 2 * unit);
+    if (force) {
+        assert(fwr_service(&f, 1) == (int64_t)unit);
+    } else {
+        assert(fwr_service(&f, 0) == 0 && run.active && run.count == 1);
+        assert(run.buffer == pool + 2 * unit);
+        assert(fwr_wait(&f) == FWR_OK && f.written_to == capacity);
+    }
+    assert(fwr_write(&f, scratch + full, 137) == 137 && fwr_sync(&f) == FWR_OK);
+    assert(fwr_write(&f, scratch + full + 137, 13) == 13 && fwr_close(&f) == FWR_OK);
+    expect_file(path, scratch, full + 150);
+
+    memset(pool, 0xff, capacity);
+    assert(fwr_open(&volume, &f, path, FWR_O_APPEND, 0, pool, capacity) == FWR_OK);
+    assert(fwr_truncate(&f, final) == FWR_OK);
+    assert(fwr_write(&f, scratch + final, 5) == 5 && fwr_sync(&f) == FWR_OK);
+    assert(fwr_close(&f) == FWR_OK);
+    expect_file(path, scratch, final + 5);
+
+    memset(pool, 0xff, capacity);
+    assert(fwr_open(&volume, &f, path, FWR_O_APPEND, 0, pool, capacity) == FWR_OK);
+    assert(fwr_write(&f, scratch, unit) == unit && fwr_sync(&f) == FWR_OK);
+    memcpy(scratch + final + 5, scratch, unit);
+    expect_file(path, scratch, final + 5 + unit);
+
+    assert(fwr_write(&f, scratch, unit) == unit);
+    assert(fwr_service(&f, 0) == 0 && run.active);
+    cut_at = sector_writes;
+    assert(fwr_wait(&f) == FWR_IO && !run.active && f.written_to == final + 5 + unit);
+    cut_at = UINT64_MAX;
+    assert(fwr_close(&f) == FWR_FAILED);
+    expect_file(path, scratch, final + 5 + unit);
+    assert(fwr_unlink(&volume, path) == FWR_OK);
+}
+
 static int cmd_functional(const char *out)
 {
     static struct sfq_result result;
@@ -265,6 +330,10 @@ static int cmd_functional(const char *out)
                (unsigned long long)r->paced[i].mismatches, (unsigned long long)r->paced[i].requests, r->paced[i].p50 / 24.0, r->paced[i].p99 / 24.0, r->paced[i].max / 24.0);
     }
     check_file_limits();
+    if (volume.align_ok) {
+        check_ring(0);
+        check_ring(1);
+    }
     assert(fwr_unmount(&volume) == 0);
     printf("runs started=%u busy_polls=%u reads=%u data_start_mod_spc=%llu align_ok=%u\n", runs_started, runs_polled_busy, device_reads, (unsigned long long)(volume.data_start % volume.spc), volume.align_ok);
     dump(out);

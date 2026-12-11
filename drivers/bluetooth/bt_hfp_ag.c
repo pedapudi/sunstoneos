@@ -11,11 +11,11 @@ static int identity(const struct bt_hfp_ag *q)
 static int external(const struct bt_hfp_ag *q,const void *p,size_t n)
 {
     const struct bt_l2cap *l=q->rfcomm->l2cap;
-    if(!bt_range_disjoint(q,sizeof(*q),p,n)||!bt_range_disjoint(q->rfcomm,sizeof(*q->rfcomm),p,n)||
+    if(!bt_range_disjoint(q,sizeof(*q),p,n)||!bt_rfcomm_storage_disjoint(q->rfcomm,p,n)||
        !bt_range_disjoint(q->registry,sizeof(*q->registry),p,n)||
        !bt_range_disjoint(q->registry->session,q->registry->sessions*sizeof(*q->registry->session),p,n)||
        !bt_l2cap_storage_disjoint(l,p,n)||!bt_acl_lower_disjoint(l->acl,p,n))return 0;
-    for(unsigned i=0;i<q->registry->sessions;++i)if(q->registry->session[i] && !bt_range_disjoint(q->registry->session[i],sizeof(struct bt_rfcomm),p,n))return 0;
+    for(unsigned i=0;i<q->registry->sessions;++i)if(q->registry->session[i] && !bt_rfcomm_storage_disjoint(q->registry->session[i],p,n))return 0;
     return 1;
 }
 /* Without call control ring is always zero and this stays internal. */

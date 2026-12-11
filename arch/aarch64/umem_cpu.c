@@ -27,9 +27,21 @@ int umem_maintain_el1(void *ctx, enum umem_op op, uint64_t base, uint64_t bytes)
 {
     (void)ctx;
     switch (op) {
-    case UMEM_OP_ZERO:
-        for (uint64_t a = base; a < base + bytes; a += 8) *(volatile uint64_t *)(uintptr_t)a = 0;
+    case UMEM_OP_ZERO: {
+        uint64_t dczid;
+        __asm__ volatile("mrs %0, dczid_el0" : "=r"(dczid));
+        /* DCZID_EL0.BS is log2(words), with bit 4 set if DC ZVA is prohibited.
+         * The ledger supplies page-aligned Normal memory. */
+        const uint64_t block = UINT64_C(4) << (dczid & 15);
+        if (!(dczid & 16) && !((base | bytes) & (block - 1))) {
+            for (uint64_t a = base; a < base + bytes; a += block)
+                __asm__ volatile("dc zva, %0" :: "r"(a) : "memory");
+        } else {
+            for (uint64_t a = base; a < base + bytes; a += 8)
+                *(volatile uint64_t *)(uintptr_t)a = 0;
+        }
         return 0;
+    }
     case UMEM_OP_CLEAN:
         return aarch64_device_cache(AARCH64_CACHE_CLEAN, (uintptr_t)base, (size_t)bytes) ? 0 : -1;
     case UMEM_OP_CLEAN_INVALIDATE:

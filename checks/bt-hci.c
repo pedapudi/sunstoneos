@@ -44,16 +44,21 @@ static int write32(void *p, uintptr_t address, uint32_t v)
 static int now(void *p,uint64_t *v) {*v=((struct fixture *)p)->now;return 1;}
 static int current(void *p,uint64_t firmware,uint64_t uart)
 { return ((struct fixture *)p)->current && firmware==4 && uart==9; }
+#ifndef BT_TEST_UART_BAUD
+#define BT_TEST_UART_BAUD 3125000u
+#endif
 static void init(struct fixture *f)
 {
     memset(f,0,sizeof(*f));f->now=1;f->room=1024;f->current=1;
-    struct a733_uart_format fmt={1,8,2,0,1,24000000,1500000,0};
+    struct a733_uart_format fmt={1,8,2,0,1,16u*BT_TEST_UART_BAUD,BT_TEST_UART_BAUD,0};
     const struct a733_uart_ops ops={read32,write32,now};
     assert(a733_uart_begin(&f->uart,&ops,f,&fmt,10000)==A733_UART_CONFIGURING);
     assert(a733_uart_poll(&f->uart)==A733_UART_READY);
+    assert(f->uart.plan.actual_baud==3125000u);
     for(unsigned i=0;i<3;++i)f->slots[i].storage=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
-    struct bt_h4_binding b={&f->uart,4,9,100,1500000,current,f};
+    struct bt_h4_binding b={&f->uart,4,9,100,BT_TEST_UART_BAUD,current,f};
     assert(bt_hci_init(&f->hci,&b,f->slots,3,10000,500)==1);
+    assert(f->hci.transport.binding.baud==3125000u);
 }
 static void bytes(struct fixture *f,const void *p,size_t n)
 {

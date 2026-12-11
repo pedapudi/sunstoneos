@@ -239,13 +239,13 @@ The owner holds the IOMMU for one OS-image lifetime. A device service attaches
 its masters with their spans, maps and unmaps buffers while attached, and detaches
 its masters in its quiesce step after draining them. Each span is a run of whole
 pages with an IOVA below 4 GiB (`A733_IOMMU_IOVA_LIMIT`), a physical address in
-DRAM below 2^34, and read, write or both permissions. The first caller initializes
-the owner and device address allocator before publishing the mutex that
-serializes calls. Address reservations advance until the image retires. The
-last detach releases page tables, while another service can still hold a
-reservation that it has yet to attach. When an attach fails after taking
-ownership, the service keeps the backing memory and detaches its masters
-after the normal fault drain.
+DRAM below 2^34, and read, write or both permissions. The first caller
+initializes the owner before publishing the mutex that serializes calls. The
+allocator takes the first aligned gap between live reservations, including
+unmapped guards. The last detach releases the page tables and preserves other
+services' pending reservations. A service whose attach fails after taking
+ownership keeps the backing pages and detaches its masters after the fault
+drain.
 
 - **First attach.** The owner takes the `A733_CLOCK_IOMMU_SYS` lease. It then
   records both banks' enable, interrupt status and walk status words, and the
@@ -277,18 +277,26 @@ after the normal fault drain.
   touches a 4 MiB window. It then invalidates the TLB from the span's first
   page to eight pages past its end, and the page-walk cache over the windows
   the span touches, in both banks, as `sunxi_zap_tlb` does for version 0x16.
-  An attach then sets the new masters' interrupt enable to 0 and bypass to 0,
+  It then flushes the recipient masters' micro-TLBs while those masters are
+  drained. An attach next sets the new masters' interrupt enable to 0 and bypass to 0,
   as `sunxi_enable_device_iommu` does. Neither writes a bank's directory base,
   enable or global flush, which other attached masters depend on. The new
   masters count as attached before their first micro write, so a failure
   among those writes still lets a detach return them to bypass.
 - **Unmap.** The owner clears the entries, then invalidates the TLB and the
   page-walk cache over each span. Linux invalidates before clearing; clearing
-  first means no walk can cache a cleared entry after the invalidation.
-  Second-level tables stay allocated until the last detach.
+  first prevents later walks from caching the old entries. The owner then
+  flushes the drained masters' micro-TLBs before returning the addresses.
+  The flush writes each master's request and waits 10 microseconds, as in
+  `sunxi_tlb_flush` in `sunxi-iommu-v2.c:516–546`. The bank range registers
+  have no documented guarantee of micro-TLB coverage. Decoder buffer growth
+  retires the old mapping but keeps its guarded aperture. The owner can release
+  the old backing pages after unmap and install a longer prefix at the same
+  device address. Second-level tables stay allocated until the last detach.
 - **Detach.** The owner reads each detached master's fault words into its
-  fault record, then returns the master to bypass; Linux's detach changes no
-  register. After the last master, the owner flushes every master whose micro
+  fault record, then returns the master to bypass. If another master remains
+  attached, the OS unmaps the detached masters' spans and releases their
+  reservations. After the last master, the owner flushes every master whose micro
   registers it wrote in the lifetime, including masters detached earlier and
   USB, then disables both banks,
   releases every table and returns the clock lease. Linux has no disable path;
@@ -302,12 +310,11 @@ after the normal fault drain.
   names the clear sequence. The owner acknowledges each recorded walk level
   through `0x84`, clears asserted micro alarms through their `0x34`
   registers and pulses the corresponding master bits at bank offset `0x10`.
-  A scan reports a fault for a master until its next attach. The device
-  service retires its operation, and reattachment invalidates the new spans
-  or flushes both banks. A failed register access, an unowned fault source or
-  a failed table allocation prevents subsequent attaches. The owner retains
-  the step and address of the first failure, plus the observed value for a
-  failed readback.
+  A master's fault stays recorded until its next successful attach. A failed
+  hardware update, an unowned fault source or a failed table allocation
+  prevents further reservations and attaches. The owner retains the first
+  failure's step, address and readback value. Faulted partial detach can leave
+  reservations linked while peers hold the directory.
 
 The owner is the only IOMMU programmer in an OS image. The OS build refuses
 `SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
@@ -337,15 +344,20 @@ detachable, that G2D and the camera masters attach in either order with the same
 two prefetch words written once, that a model whose two prefetch offsets name one
 register fails the first attach at bank 0's second readback, and that a link of the owner with drivers/iommu/a733_iommu.c
 fails. A mutant that installs a second directory for the decoder's attach
-fails the test because G2D's pages no longer walk from bank 1.
+fails because G2D's pages no longer walk from bank 1. The register and walk
+model checks 1,000 G2D operations alternating between 64 MiB regions with
+both decoder masters attached. Restoring bump allocation exhausts the space
+on operation 60. The model also checks that retiring a decoder mapping keeps
+its aperture available for a larger prefix and that the adjacent guards and
+peer mapping remain intact. A mutant that omits the micro-TLB flush leaves the
+old translation accessible.
 
 The fault model checks concurrent faults in one bank, a walk fault in the
 other bank and reattachment after detach. The [mutex check](../checks/os-iommu-mutex.py)
 pauses initialization in the linked image and verifies that two concurrent
 callers receive distinct device addresses. The G2D and video board records
-cover the owner in their respective workloads. Fault acknowledgment and
-concurrent initialization have host evidence. [G2D board records](evidence/g2d.jsonl),
-[video board records](evidence/video.jsonl).
+cover the owner in their respective workloads. [IOMMU address reuse](evidence/iommu.jsonl),
+[G2D board records](evidence/g2d.jsonl), [video board records](evidence/video.jsonl).
 
 ## Sources and focused evidence
 

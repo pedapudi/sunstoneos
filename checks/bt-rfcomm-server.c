@@ -40,7 +40,8 @@ static void server_open(struct serial_fixture *f,unsigned mtu)
     listener(f);server_l2(f,mtu);rin(f,0,RFCOMM_SABM|0x10,1,0,0,-1);
     expected_frame(f,rout(f),0,RFCOMM_UA|0x10,1,0,0,-1);assert(f->client.mux_open);
     const uint8_t pn[]={14,0xff,7,9,200,0,9,2};server_mcc(f,RFCOMM_PN,1,pn,8);
-    unsigned selected=mtu<166 ? mtu-6 : 160;
+    const unsigned maximum=mtu-(mtu<133 ? 4 : 5);
+    const unsigned selected=maximum<160 ? maximum : 160;
     uint8_t response[]={14,0xe0,7,0,(uint8_t)selected,(uint8_t)(selected>>8),0,4};
     server_expect(f,RFCOMM_PN,0,response,8);assert(f->client.pn_ready && f->client.rx_credits==4);
     rin(f,14,RFCOMM_SABM|0x10,1,0,0,-1);expected_frame(f,rout(f),14,RFCOMM_UA|0x10,1,0,0,-1);
