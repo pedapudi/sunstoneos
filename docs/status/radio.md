@@ -70,7 +70,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-62 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+65 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -136,4 +136,7 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796970631258536557-81605fba` | 2026-12-11 | 3-3 | `90300f00f4c5` | returned | failed | run_total 36.204 s, acl_encrypted 1, fresh_bonds 1, streaming_event 1, matching_configuration 0, application_elapsed 12.2119 s, peer_packets 0 |
 | `1796970900067983872-9499a82c` | 2026-12-11 | 3-3 | `3ddf89bc640f` | watchdog-reset | failed | run_total 42.013 s, at_responses 0, pcm_samples 0, classic_owner_failure 1.96294e+09 |
 | `1796971165895916379-3011232b` | 2026-12-11 | 3-1 | `d51cfe1c2c7a` | returned | passed | run_total 37.61 s, acl_encrypted 1, fresh_bonds 1, accepted_responses 2, peer_play_calls 1, application_elapsed 12.8992 s, normal_return 1 |
+| `1796971793087052216-52aa66ce` | 2026-12-11 | 3-3 | `4c7ad10bcfd6` | returned | passed | run_total 38.331 s, fresh_bonds 1, acl_encrypted 1, sbc_frames 4, sbc_bytes 332 B, application_elapsed 12.8181 s, normal_return 1 |
+| `1796971889848444534-2a79db25` | 2026-12-11 | 3-3 | `4c7ad10bcfd6` | watchdog-reset | failed | run_total 68.055 s, peer_admitted 1, peer_media_packets 0, classic_owner_failure 1.15763e+09 |
+| `1796972069762688822-0328a41f` | 2026-12-11 | 3-3 | `7758966c4df5` | returned | failed | run_total 36.527 s, acl_encrypted 1, at_responses 4, pcm_packets 14, loss_packets 5, pcm_samples 512, pcm_mean_absolute 0, peer_pcm_samples 1200, normal_return 1 |
 <!-- evidence-table:end -->
