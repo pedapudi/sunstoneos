@@ -267,6 +267,53 @@ narrow_switch narrow_index, 0
 taken_switch checked_taken_switch, 0
 taken_switch bypassed_taken_switch, 1
 
+.macro paired_switch name, wix, xix, change
+.global \\name
+.type \\name,%function
+\\name:
+    stp x19, x30, [sp, #-16]!
+    ldr \\wix, [x0]
+    cmp x1, #1
+    b.hi .Lpair_done\\@
+    adr x8, .Lfirst_table\\@
+    adr x9, .Lfirst_case\\@
+    ldrb w10, [x8, x1]
+    add x9, x9, x10, lsl #2
+    br x9
+.Lfirst_case\\@:
+.if \\change == 1
+    mov \\xix, x2
+.elseif \\change == 2
+    bl assembly_frame
+.endif
+    b .Lsecond_check\\@
+.Lsecond_check\\@:
+    cmp \\wix, #1
+    b.hi .Lpair_done\\@
+    adr x8, .Lsecond_table\\@
+    adr x12, .Lsecond_case\\@
+    ldrh w10, [x8, \\xix, lsl #1]
+    add x12, x12, x10, lsl #2
+    br x12
+.Lsecond_case\\@:
+    bl assembly_frame
+.Lpair_done\\@:
+    ldp x19, x30, [sp], #16
+    ret
+.size \\name, .-\\name
+.pushsection .rodata.fixture,"a"
+.Lfirst_table\\@:
+    .byte 0, (.Lsecond_check\\@ - .Lfirst_case\\@) / 4
+.balign 2
+.Lsecond_table\\@:
+    .hword 0, (.Lpair_done\\@ - .Lsecond_case\\@) / 4
+.popsection
+.endm
+
+paired_switch preserved_index, w19, x19, 2
+paired_switch overwritten_index, w19, x19, 1
+paired_switch caller_saved_index, w4, x4, 2
+
 .text
 .global exception_entry
 .type exception_entry,%function
@@ -386,6 +433,9 @@ def check(args):
     run('narrow-index', 'narrow_index', error='unresolved br x9')
     assert run('checked-taken-switch', 'checked_taken_switch')['bytes'] == 64
     run('bypassed-taken-switch', 'bypassed_taken_switch', error='unresolved br x9')
+    assert run('preserved-index', 'preserved_index')['bytes'] == 64
+    run('overwritten-index', 'overwritten_index', error='unresolved br x12')
+    run('caller-saved-index', 'caller_saved_index', error='unresolved br x12')
     exception = run('exception', 'exception_entry', exception_frames=['exception_entry'])
     assert exception['bytes'] == 64 and exception['path'][-1] == ['assembly_frame', 48]
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')

@@ -435,9 +435,12 @@ def disassembled_frame(image, address, instructions, local_jumps, exception=Fals
 def register_name(insn, register):
     """Use the same name for both widths of a general register."""
     name = insn.reg_name(register)
+    if name in ('fp', 'lr'):
+        return '29' if name == 'fp' else '30'
     return name[1:] if name and name[0] in 'wx' else name
 
 
+PRESERVED_REGISTERS = frozenset(str(number) for number in range(19, 30))
 SWITCH_OFFSETS = {
     'ldrb': (struct.Struct('<B'), 0, 2),
     'ldrh': (struct.Struct('<H'), 1, 2),
@@ -445,7 +448,7 @@ SWITCH_OFFSETS = {
 }
 
 
-def switch_cases(image, block, compare, index_write, index_copy, jump, carried):
+def switch_cases(image, block, compare, index_write, index_copy, jump, carried, *, upper_zero=False):
     """Decode read-only relative offsets after an unsigned range check."""
     if (compare.mnemonic != 'cmp' or
             len(compare.operands) != 2 or compare.operands[0].type != ARM64_OP_REG or
@@ -458,7 +461,7 @@ def switch_cases(image, block, compare, index_write, index_copy, jump, carried):
     index = register_name(compare, register)
     # A W compare bounds the low half. The addressing register needs an X
     # compare or a W write that clears the high half before the load.
-    full_index = compare.reg_name(register).startswith('x') or index_write is not None
+    full_index = compare.reg_name(register).startswith('x') or index_write is not None or upper_zero
     indices = {index: full_index}
     if index_copy is not None:
         indices[register_name(index_copy, index_copy.operands[0].reg)] = True
@@ -558,7 +561,6 @@ def switch_index_write(instructions, compare_index):
 
 def carried_table_bases(instructions):
     """Find a constant address assigned to a preserved register."""
-    preserved = {str(number) for number in range(19, 30)}
     candidates = defaultdict(lambda: defaultdict(dict))
     for page, add in zip(instructions, instructions[1:]):
         if (page.mnemonic != 'adrp' or add.mnemonic != 'add' or page.address + page.size != add.address or
@@ -569,7 +571,7 @@ def carried_table_bases(instructions):
         if add.operands[0].reg == register == add.operands[1].reg:
             reg = register_name(page, register)
             offset = immediate(add.operands[2])
-            if reg in preserved and offset is not None:
+            if reg in PRESERVED_REGISTERS and offset is not None:
                 candidates[reg][page.operands[1].imm + offset][page.address] = add.address
     return {reg: next(iter(bases.items())) for reg, bases in candidates.items() if len(bases) == 1}
 
@@ -601,12 +603,52 @@ def preserved_table_base(instructions, local_jumps, claim):
     return True
 
 
+def zero_upper_half_at(instructions, local_jumps, compare):
+    """Check the compared register's upper half on every incoming path."""
+    register = register_name(compare, compare.operands[0].reg)
+    by_address = {insn.address: insn for insn in instructions}
+    pending = [(instructions[0].address, False)]
+    visited = set()
+    while pending:
+        address, upper_zero = pending.pop()
+        if (address, upper_zero) in visited:
+            continue
+        visited.add((address, upper_zero))
+        if address == compare.address and not upper_zero:
+            return False
+
+        insn = by_address[address]
+        if CS_GRP_CALL in insn.groups:
+            operand = insn.operands[-1]
+            if (operand.type == ARM64_OP_IMM and operand.imm in by_address and
+                    operand.imm != address + insn.size):
+                return False
+            if register not in PRESERVED_REGISTERS:
+                upper_zero = False
+        elif (CS_GRP_JUMP in insn.groups and CS_GRP_RET not in insn.groups and address not in local_jumps and
+              insn.operands[-1].type != ARM64_OP_IMM):
+            return False
+        elif insn.mnemonic not in ('cmp', 'cmn', 'ccmp', 'ccmn', 'tst'):
+            # Capstone may attribute a W write to a comparison without a destination.
+            for reg in insn.regs_access()[1]:
+                if register_name(insn, reg) == register:
+                    upper_zero = insn.reg_name(reg).startswith('w')
+                    if not upper_zero:
+                        break
+
+        for target in local_jumps.get(address, successors(insn)):
+            if target in by_address:
+                pending.append((target, upper_zero))
+    return True
+
+
 def local_switches(image, instructions):
     """Prove the dispatch is range-checked and each case stays in the routine."""
     if not any(insn.mnemonic == 'br' for insn in instructions):
         return {}
     block_start = 0
     switches = {}
+    upper_zero_checks = []
     transfers = set()
     indirect = set()
     addresses = {insn.address for insn in instructions}
@@ -648,27 +690,34 @@ def local_switches(image, instructions):
                                      for a, b in zip(part, part[1:]))
                     decoded = None
                     independent_index = False
+                    needs_upper_zero_proof = False
                     if contiguous and (allowed or pre_guard[-1].address + pre_guard[-1].size ==
                                        instructions[block_start].address):
                         decoded = switch_cases(image, block, compare, None, None, insn, carried)
                         independent_index = decoded is not None
                         if not independent_index:
                             decoded = switch_cases(image, block, compare, index_write, index_copy, insn, carried)
+                        if decoded is None:
+                            decoded = switch_cases(image, block, compare, None, None, insn, carried, upper_zero=True)
+                            needs_upper_zero_proof = decoded is not None
                     if decoded is not None and decoded[0] <= addresses:
                         targets, claim = decoded
                         register = compare.operands[0].reg
                         index = register_name(compare, register)
                         indices = {index}
-                        if index_copy and not independent_index:
+                        needs_prior_instruction = not (independent_index or needs_upper_zero_proof)
+                        if index_copy and needs_prior_instruction:
                             indices.add(register_name(index_copy, index_copy.operands[0].reg))
                         intervening = instructions[compare_index + 1:guard_index]
                         stable = not any(register_name(step, reg) in indices for step in intervening
                                          for reg in step.regs_access()[1])
                         if stable:
-                            # A jump to CMP is safe when no earlier register value was assumed.
-                            required = instructions[compare_index + 1:guard_index + 1] if independent_index else pre_guard
+                            # A block-local proof also relies on the instructions before CMP.
+                            required = pre_guard if needs_prior_instruction else instructions[compare_index + 1:guard_index + 1]
                             guarded = {entry.address for entry in (*required, *block, insn)}
                             switches[insn.address] = (targets, guarded, claim, allowed)
+                            if needs_upper_zero_proof:
+                                upper_zero_checks.append(compare)
         if CS_GRP_JUMP in groups or CS_GRP_CALL in groups or CS_GRP_RET in groups:
             block_start = position + 1
             if insn.operands and insn.operands[-1].type == ARM64_OP_IMM:
@@ -680,7 +729,9 @@ def local_switches(image, instructions):
            for _, guarded, _, allowed in switches.values()):
         return {}
     local_jumps = {site: targets for site, (targets, _, _, _) in switches.items()}
-    # Include the candidate case edges so loops are checked for base clobbers.
+    # Include the candidate case edges when checking index and base clobbers.
+    if any(not zero_upper_half_at(instructions, local_jumps, compare) for compare in upper_zero_checks):
+        return {}
     if any(claim and not preserved_table_base(instructions, local_jumps, claim)
            for _, _, claim, _ in switches.values()):
         return {}
