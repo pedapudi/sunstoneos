@@ -54,7 +54,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     if(use_saved)
         assert(bt_security_import_bond(s,&bond)==1);
     configured(f,a,s);
-    uint64_t gen=begin_connect(f,a,1);
+    uint64_t gen=begin_connect_types(f,a,1,0x331e);
     assert(bt_security_attach(s,gen)==1);
     connected(f,a,gen,0x23);
     assert(bt_security_import_bond(s,&bond)==-1);
@@ -136,7 +136,7 @@ int main(int argc,char **argv)
     }else if(which==8 || which==9){
         secure_bond(&f,&a,&s,which==9);
     }else if(which==5 || which==6){
-        configured(&f,&a,&s);uint64_t gen=begin_connect(&f,&a,1);
+        configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);
         cs(&f,HCI_OP_CREATE_CONN,1,0x0c);astep(&a);assert(a.links[0].state==BT_ACL_CLOSED);
         struct bt_acl_peer peer={{1,2,3,4,5,6},1,0,0x8123};uint64_t replacement=0;
@@ -145,7 +145,7 @@ int main(int argc,char **argv)
         assert(bt_security_stop(&s,3000)==1 && bt_acl_stop(&a,3000)==1);
         assert(bt_acl_quiescent(&a)==1 && bt_security_quiescent(&s)==(which==6?1:-1));
     }else{
-        configured(&f,&a,&s);uint64_t gen=begin_connect(&f,&a,1);
+        configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);connected(&f,&a,gen,0x23);
         uint8_t key[23]={1,2,3,4,5,6};for(unsigned i=6;i<22;++i)key[i]=(uint8_t)i;key[22]=4;
         event(&f,0x18,key,sizeof(key));astep(&a);
