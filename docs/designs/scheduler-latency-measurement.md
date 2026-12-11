@@ -17,11 +17,13 @@ Build both sides of a latency comparison with this release mask (`0x01`).
 The precise-wait and NPU fixtures retain mask `0x21` to exercise CPU5's
 cross-core notification from CPU0, alongside the local timeout paths.
 
-The board bar retains its L3 allocation of one way group for CPUs 0–3
-and three for CPUs 4–7. DSU scheme IDs restrict L3 allocations. Cache
-coherence traffic and memory-controller bandwidth remain shared. The
-[scheduler evidence](../evidence/scheduler.jsonl) records the core-0 load
-comparison and the local timer and DSU allocation trials.
+The `ret-latency-bar` gate recipe uses one L3 way group for CPUs 0–3
+and three for CPUs 4–7, and omits IRQ FP saves. A comparison of the
+shipped exception settings uses `SUNSTONE_LATENCY_L3_PARTITION=OFF`
+and `SUNSTONE_IRQ_FP_UNSAVED=OFF`. In the `top` workload, CPU0 scans
+the registry every 10 ms. Both comparisons keep the release and stream
+masks above. The evidence records name the configuration of each result.
+[Scheduler board records](../evidence/scheduler.jsonl)
 
 ## The reference sequence preserves task ownership and interrupt ordering
 
