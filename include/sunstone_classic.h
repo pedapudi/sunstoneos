@@ -6,11 +6,17 @@
 #include <stdint.h>
 #include "sunstone_bonds.h"
 
-enum ss_classic_profile { SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u };
+enum ss_classic_profile {
+    SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u, SS_CLASSIC_A2DP_SOURCE = 4u,
+    SS_CLASSIC_A2DP_SINK = 8u, SS_CLASSIC_AVRCP = 16u,
+};
+/* Fixed RTP and SBC media headers. See A2DP 1.3, sections 4.3 and 4.4. */
+#define SS_CLASSIC_AUDIO_HEADER 13u
 enum ss_classic_event_type {
     SS_CLASSIC_ENCRYPTED, SS_CLASSIC_BONDED, SS_CLASSIC_HID_DESCRIPTOR,
     SS_CLASSIC_CONNECTED, SS_CLASSIC_HID_REPORT, SS_CLASSIC_SPP_DATA,
     SS_CLASSIC_HID_UNPLUG, SS_CLASSIC_TRANSMITTED, SS_CLASSIC_DISCONNECTED,
+    SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND,
 };
 
 struct ss_classic_event {
@@ -45,7 +51,7 @@ extern const struct ss_bluetooth_classic ss_bluetooth_classic;
 #define SS_BLUETOOTH_CLASSIC_PROFILES(links_, channels_, pairings_, profiles_, events_, payload_) \
     static struct ss_classic_event ss_classic_events_[(events_)]; \
     static uint8_t ss_classic_payloads_[(size_t)(events_) * (payload_)]; \
-    static uint8_t ss_classic_output_[(size_t)(payload_) + 1u]; \
+    static uint8_t ss_classic_output_[(size_t)(payload_) + SS_CLASSIC_AUDIO_HEADER]; \
     static struct ss_classic_bond ss_classic_bonds_[(pairings_) ? (pairings_) : 1u]; \
     const struct ss_bluetooth_classic ss_bluetooth_classic = { \
         .links = (links_), .channels = (channels_), .pairings = (pairings_), .profiles = (profiles_), \
@@ -84,8 +90,10 @@ const struct ss_classic_event *ss_classic_event(void);
 int ss_classic_event_release(const struct ss_classic_event *);
 
 /* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
- * frame. The owner copies the request before submission. TRANSMITTED means
- * transport retirement. Return 1 accepted, 0 busy, -1 invalid or inactive. */
+ * frame. For an A2DP source, send whole SBC frames in the negotiated format.
+ * For AVRCP, send the operation byte and the released flag. The owner copies
+ * the request before submission. TRANSMITTED means transport retirement or
+ * an AVRCP response. Return 1 accepted, 0 busy, -1 invalid or inactive. */
 int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
 int ss_classic_disconnect(uint64_t timeout_us);
 

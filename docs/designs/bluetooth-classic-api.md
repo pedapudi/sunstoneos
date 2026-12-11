@@ -1,7 +1,8 @@
 # Classic Bluetooth application profiles
 
 The radio owner supports an outgoing Classic Bluetooth connection on UART1.
-An application declares Classic HID or Serial Port Profile (SPP) in
+An application declares Classic HID, Serial Port Profile (SPP), A2DP audio,
+or AVRCP media control in
 [the Classic Bluetooth SDK](../../include/sunstone_classic.h). The declaration
 gives the owner its ACL link, L2CAP channel and link-key counts. The owner
 allocates those records from the unified memory ledger. The application
@@ -45,6 +46,20 @@ The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
 order. The SPP adaptation uses its SDP endpoint selection. The original
 copyright notices and source pins are in [NOTICE](../../NOTICE) and
 [sources.lock.json](../../sources.lock.json).
+
+## Audio and media controls
+
+The A2DP source and sink negotiate the Subband Codec (SBC) configuration over
+the Audio/Video Distribution Transport Protocol (AVDTP). The SDK delivers the
+four SBC information bytes in the audio configuration event. For a source, its
+status field gives the maximum SBC payload the remote transport accepts.
+The application can submit whole SBC frames. A sink receives whole frames
+with the frame count and the number of missing RTP packets before the event.
+
+The audio declaration can include AVRCP. It then accepts media controls on the
+same authenticated connection. The standalone AVRCP profile also sends a two
+byte operation and press or release value. The completion event carries the
+peer's response.
 
 ## Qualification
 
