@@ -142,7 +142,8 @@ DEVICE_PROFILES = {
     'usb-camera': ('usb-camera', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_camera_acquire')),
     'usb-serial': ('usb-serial', ('os_usb_service_init', 'os_usb_quiesce_start', 'ss_usb_serial_identity')),
     'radio-scan': ('radio', ('os_radio_start', 'os_radio_result_descriptor')),
-    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore')),
+    'audio-i2s': ('audio-i2s', ('os_audio_return_profile', 'os_audio_return_prepare', 'os_audio_return_restore',
+                              'os_audio_return_pin_profile')),
 }
 RADIO_SCAN_SOURCES = ('tools/radio_scan_prepare.py', 'docs/designs/radio-vendor-power-sequence.md')
 # What the other classes need and the facts file does not pin: a grant of any of them is refused or left out.
@@ -423,6 +424,11 @@ def describe(image, npu=None, host=None, clock_grant=False, perf=None, device_pr
     if device_profile == 'audio-i2s':
         if granted != names['audio-i2s'] or not clock_grant or perf or npu is not None or large is not None:
             raise SessionError('audio-i2s: use only the I2S device, the reviewed CPU clock grant and no large regions')
+        if symbol_bytes(elf, symbols, 'os_audio_return_pin_profile') != bytes((5, 6, 8)):
+            raise SessionError('audio-i2s: the owner must take live PB5, PB6 and PB8 state')
+        if not any(symbol.name == 'a733_i2s_fault_observed' and symbol['st_info']['bind'] == 'STB_GLOBAL' and
+                   symbol['st_shndx'] != 'SHN_UNDEF' for symbol in elf.get_section_by_name('.symtab').iter_symbols()):
+            raise SessionError('audio-i2s: the owner must link the native fault recorder')
         declaration = symbol_bytes(elf, symbols, 'os_audio_return_profile')
         if len(declaration) != 24:
             raise SessionError('audio-i2s: the image has no valid capture profile')

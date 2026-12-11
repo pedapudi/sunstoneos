@@ -698,6 +698,9 @@ int os_audio_capture_read(uint32_t sequence,void **pcm,size_t *bytes)
     return 1;
 }
 
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+__attribute__((used,retain)) const uint8_t os_audio_return_pin_profile[]={5,6,8};
+#endif
 int os_audio_stream_open(const struct os_audio_stream_config *c)
 {
     const struct os_session *s=os_session_admitted();
