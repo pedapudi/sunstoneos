@@ -1,3 +1,4 @@
+#include "bt-classic-fixture.h"
 #include "bt_acl.h"
 #include "bt-ref.h"
 #include <assert.h>
@@ -7,7 +8,7 @@
 struct fixture {
     struct a733_uart uart;
     struct bt_hci hci;
-    struct bt_h4_storage slots[3];
+    struct bt_h4_record slots[3];
     uint8_t storage[3][1024], rx[4096], tx[4096];
     size_t rn, ri, tn;
     uint32_t regs[64];
@@ -51,7 +52,7 @@ static void init(struct fixture *f)
     const struct a733_uart_ops ops={read32,write32,now};
     assert(a733_uart_begin(&f->uart,&ops,f,&fmt,10000)==A733_UART_CONFIGURING);
     assert(a733_uart_poll(&f->uart)==A733_UART_READY);
-    for(unsigned i=0;i<3;++i)f->slots[i]=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
+    for(unsigned i=0;i<3;++i)f->slots[i].storage=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
     struct bt_h4_binding b={&f->uart,4,9,100,1500000,current,f};
     assert(bt_hci_init(&f->hci,&b,f->slots,3,10000,500)==1);
 }
@@ -116,18 +117,22 @@ static void initialize_all(struct fixture *f)
 }
 static void astep(struct bt_acl *a) {assert(bt_acl_step(a,64,10000)==1);}
 static void ready(struct fixture *f,struct bt_acl *a)
-{ init(f);initialize_all(f);memset(a,0,sizeof(*a));assert(bt_acl_init(a,&f->hci)==1); }
-static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned address)
+{ init(f);initialize_all(f);memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1); }
+static uint64_t begin_connect_types(struct fixture *f,struct bt_acl *a,unsigned address,uint16_t types)
 {
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
     assert(bt_acl_connect(a,&peer,5000,&generation)==1);astep(a);
     size_t before=f->tn;astep(a);assert(f->hci.command==BT_HCI_WAITING);
-    struct hci_cp_create_conn ref={{.b={(uint8_t)address,2,3,4,5,6}},0x3306,1,0,0x8123,0};
+    struct hci_cp_create_conn ref={{.b={(uint8_t)address,2,3,4,5,6}},types,1,0,0x8123,0};
     const uint8_t header[]={HCI_COMMAND_PKT,5,4,sizeof(ref)};
     assert(f->tn==before+sizeof(header)+sizeof(ref));
     assert(!memcmp(f->tx+before,header,sizeof(header)) && !memcmp(f->tx+before+4,&ref,sizeof(ref)));
     assert(a->links[generation-1].state==BT_ACL_CONNECT_STATUS);
     return generation;
+}
+static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned address)
+{
+    return begin_connect_types(f,a,address,0x3f1e);
 }
 static void connected(struct fixture *f,struct bt_acl *a,uint64_t generation,unsigned h)
 {
@@ -154,7 +159,7 @@ static void sent(struct fixture *f,struct bt_acl *a,const uint8_t *payload,size_
 }
 static void completed(struct fixture *f,const struct hci_comp_pkts_info *pairs,unsigned n)
 {
-    uint8_t p[1+4*BT_ACL_LINKS];p[0]=(uint8_t)n;memcpy(p+1,pairs,n*sizeof(*pairs));
+    uint8_t p[1+4*FIXTURE_ACL_LINKS];p[0]=(uint8_t)n;memcpy(p+1,pairs,n*sizeof(*pairs));
     event(f,HCI_EV_NUM_COMP_PKTS,p,1+n*sizeof(*pairs));
 }
 static void disconnect_event(struct fixture *f,unsigned h)
@@ -236,7 +241,7 @@ static void reject_once(struct fixture *f,struct bt_acl *a,const uint8_t address
     terminal(f,&a->links[slot],0x0e,0);astep(a);
     /* The matched failure frees the slot without a handle or generation. */
     assert(a->links[slot].state==BT_ACL_UNUSED && !a->links[slot].generation &&
-           !a->links[slot].handle_valid && a->command_link==BT_ACL_LINKS && !bt_acl_receive(a));
+           !a->links[slot].handle_valid && a->command_link==FIXTURE_ACL_LINKS && !bt_acl_receive(a));
 }
 static void rejected(void)
 {
@@ -256,12 +261,12 @@ static void repeated_rejections(void)
     uint8_t unknown[]={7,2,3,4,5,6};
     for(unsigned i=0;i<6;++i){unknown[0]=(uint8_t)(i<2 ? 7 : 20+i);reject_once(&f,&a,unknown,1);}
     assert(a.next_link==8 && a.links[0].generation==g && a.links[0].state==BT_ACL_WAIT_REQUEST);
-    for(unsigned i=1;i<BT_ACL_LINKS;++i)assert(a.links[i].state==BT_ACL_UNUSED);
+    for(unsigned i=1;i<FIXTURE_ACL_LINKS;++i)assert(a.links[i].state==BT_ACL_UNUSED);
     accept_link(&f,&a,0,0x23);
     assert(a.links[0].generation==g && a.links[0].handle==0x23 && a.credits==2);
 }
 static struct bt_acl_link *slot_of(struct bt_acl *a,uint64_t generation)
-{for(unsigned i=0;i<BT_ACL_LINKS;++i)if(a->links[i].generation==generation)return &a->links[i];return 0;}
+{for(unsigned i=0;i<FIXTURE_ACL_LINKS;++i)if(a->links[i].generation==generation)return &a->links[i];return 0;}
 static uint64_t create(struct fixture *f,struct bt_acl *a,unsigned address)
 {
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
@@ -374,7 +379,7 @@ static void refusal_paths(void)
     struct hci_ev_conn_complete timeout={0x10,0,{{9,2,3,4,5,6}},1,0};
     event(&f,HCI_EV_CONN_COMPLETE,&timeout,sizeof(timeout));astep(&a);
     assert(f.tn==before && !bt_acl_receive(&a));
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)assert(a.links[i].state==BT_ACL_WAIT_REQUEST);
+    for(unsigned i=0;i<FIXTURE_ACL_LINKS;++i)assert(a.links[i].state==BT_ACL_WAIT_REQUEST);
     enable(&f,&a);listen_peer(&a,1);f.now=5000;before=f.accesses;
     assert(bt_acl_step(&a,64,10000)==-1 && f.accesses==before && a.links[0].state==BT_ACL_WAIT_REQUEST);
     enable(&f,&a);peer[0]=1;request(&f,peer,1);astep(&a);f.now=2001;

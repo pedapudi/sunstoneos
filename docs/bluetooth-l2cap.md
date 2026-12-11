@@ -94,12 +94,14 @@ transmit buffer to be released and no partial reassembly on that link.
 Timeout alone cannot satisfy those conditions or authorize release.
 
 Released host slots receive fresh wire CIDs. The worker allocates CIDs
-monotonically from `0x0040` through `0xffff`, for at most 65,472 channel attempts.
+monotonically from `0x0040` through `0xffff`, for at most 65,472 channel attempts
+(Bluetooth Core 5.4, Volume 3, Part A, §2.1).
 It does not reuse a wire CID within its lifetime. Host generation and packet
 serial overflow also cause explicit exhaustion. These finite bounds require
 normal recovery or reconnection; indefinite operation is not qualified.
-The ACL layer separately retains its four-attempt limit and quarantines
-successful handles and attempted peer addresses until controller recovery.
+The declared ACL capacity separately bounds the peer table. The ACL layer
+quarantines successful handles and attempted peer addresses until controller
+recovery.
 
 ## Identifier rotation separates valid reuse from ambiguous replies
 
@@ -139,7 +141,7 @@ its release until lower ownership ends.
 
 | Resource | Implemented bound |
 | --- | --- |
-| Concurrent channel records | Four, reusable after confirmed closure and backing release |
+| Concurrent channel records | Application-declared, reusable after confirmed closure and backing release |
 | Wire CIDs | 65,472 per worker lifetime, without reuse |
 | Data receive limit | Configurable 48–1,024 bytes; the protocol default is 672 |
 | Signaling receive limit | 64 bytes per signaling packet |
@@ -147,14 +149,14 @@ its release until lower ownership ends.
 | Configuration option accumulation | 64 bytes per channel |
 | Transmit and receive storage | Eight complete packet buffers in each direction |
 | Outstanding ACL fragments | Sixteen descriptors, matching the lower transmit pool |
-| Cached peer requests | 255 per ACL link, with four link slots and fixed storage |
+| Cached peer requests | 255 per declared ACL link |
 | Locally issued signaling identifiers | 1–255, with full-rotation and ambiguity restrictions |
 | RTX and ERTX | 1–60 seconds and 60–300 seconds, respectively |
 | Local retransmissions | Zero for the admitted infinite-flush profile |
 
-Replay storage has 1,020 fixed entries and needs approximately 168 KiB on AArch64,
-before other worker fields. No dynamic allocation occurs. Each peer-cache walk
-examines at most 255 entries. Local channel or identity exhaustion returns
+The caller supplies one replay table per ACL entry. Each table has 255 entries
+and uses approximately 42 KiB on AArch64. Each peer-cache walk examines at most
+255 entries. Local channel or identity exhaustion returns
 `BT_L2CAP_EXHAUSTED` without admitting a new operation. Temporary packet-pool
 exhaustion applies backpressure. Faulted or uncertain owners require externally
 proven recovery before their storage is reused.

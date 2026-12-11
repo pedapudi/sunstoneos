@@ -16,7 +16,6 @@ add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
-option(SUNSTONE_LATENCY_SYSINFO_TOP "Run the shell's top reader during the busy wake measurement" OFF)
 option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency session" OFF)
 if(SUNSTONE_ACCOUNT_IRQ_COMPARE)
   if(NOT SUNSTONE_LATENCY_SYSINFO_TOP)
@@ -30,6 +29,11 @@ if(SUNSTONE_LATENCY_SYSINFO_TOP)
   # its CPU0 worker and copies the completed report after all workers stop.
   target_sources(sunstone-a733-os-core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../top.c" "${SUNSTONE_SOURCE_ROOT}/apps/os/obs-view.c")
   target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os")
+  if(SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$")
+    target_sources(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/latency_clock_park.c")
+    target_link_options(sunstone-a733-os-core PRIVATE -Wl,--wrap=a733_cpu_clock_burst)
+    target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_CLOCK_PARK=1)
+  endif()
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../top.c" PROPERTIES
     COMPILE_DEFINITIONS "SUNSTONE_LATENCY_SYSINFO_TOP=1;SUNSTONE_LATENCY_RUN_US=${latency_run_us}")
   target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_SYSINFO_TOP=1)
@@ -57,11 +61,14 @@ endif()
 if(SUNSTONE_SCHED_PMU)
   target_compile_definitions(${latency_name} PRIVATE SUNSTONE_SCHED_PMU=1)
 endif()
-if(SUNSTONE_LATENCY_CAUSE)
-  target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../cause-ping.c")
-  target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_CAUSE=1
+if(SUNSTONE_LATENCY_CAUSE OR SUNSTONE_LATENCY_SYSINFO_TOP)
+  target_compile_definitions(${latency_name} PRIVATE
     SUNSTONE_LATENCY_STREAM_MASK=${SUNSTONE_LATENCY_STREAM_MASK}u
     SUNSTONE_LATENCY_RELEASE_MASK=${SUNSTONE_LATENCY_RELEASE_MASK}u)
+endif()
+if(SUNSTONE_LATENCY_CAUSE)
+  target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../cause-ping.c")
+  target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_CAUSE=1)
   if(SUNSTONE_LATENCY_SERVICE_CYCLES)
     target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_SERVICE_CYCLES=1)
   endif()

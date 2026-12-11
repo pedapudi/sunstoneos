@@ -1,7 +1,8 @@
 #ifndef SUNSTONE_BT_ACL_H
 #define SUNSTONE_BT_ACL_H
 #include "bt_hci.h"
-#define BT_ACL_LINKS 4u
+/* Core 5.4 Vol 4 Part E 5.4.2: connection handles 0x0000 through 0x0eff. */
+#define BT_CLASSIC_HANDLES 0x0f00u
 #define BT_ACL_TX_SLOTS 16u
 /* Outbound and admitted attempts keep their slot for this controller lifetime.
  * Handles and connected peer addresses are never reused, including after
@@ -46,7 +47,6 @@ enum bt_acl_state { BT_ACL_OFF, BT_ACL_ACTIVE, BT_ACL_FAULT };
  * disconnect validates first; commit cannot fail or invoke other stack steps.
  * Immutable table/context/backing outlive the controller generation. */
 struct bt_acl_synchronous_ops {
-    unsigned max_handles;
     int (*prepare)(void *);
     int (*acknowledgement_pending)(void *);
     int (*owns)(void *,uint16_t);
@@ -63,6 +63,10 @@ struct bt_acl_security_ops {
     int (*prepare)(void *);
     int (*event)(void *,const struct bt_h4_record *);
 };
+enum bt_acl_fault_stage { BT_ACL_FAULT_NONE,
+    BT_ACL_FAULT_SECURITY_BEFORE_HCI, BT_ACL_FAULT_SYNC_BEFORE_HCI, BT_ACL_FAULT_HCI_STEP,
+    BT_ACL_FAULT_SECURITY_AFTER_HCI, BT_ACL_FAULT_SYNC_AFTER_HCI, BT_ACL_FAULT_DISPATCH,
+    BT_ACL_FAULT_LINK_COMMAND, BT_ACL_FAULT_TRANSMIT };
 struct bt_acl {
     struct bt_hci *hci;
     const void *l2cap_owner;
@@ -70,9 +74,12 @@ struct bt_acl {
     const struct bt_acl_security_ops *security;
     void *security_context;
     void *synchronous_context;
-    struct bt_acl_link links[BT_ACL_LINKS];
+    struct bt_acl_link *links;
+    unsigned link_count, synchronous_links;
     struct bt_acl_packet packets[BT_ACL_TX_SLOTS];
     uint64_t next_link, next_packet, seen_record, incoming_timeout_us;
+    uint64_t fault_record; /* Record whose dispatch failed, if any. */
+    enum bt_acl_fault_stage fault_stage;
     unsigned capacity, credits, mtu, active_tx, command_link;
     uint64_t return_deadline;
     unsigned admission_closed, stopping;
@@ -87,11 +94,11 @@ struct bt_acl {
  * Objects and immutable borrowed payloads must be disjoint from UART, HCI, RX
  * storage and each other. Keep all backing alive on FAULT. Public structure
  * fields are read-only to callers. Exact1 success,0 capacity/busy,-1 refusal. */
-int bt_acl_init(struct bt_acl *, struct bt_hci *);
+int bt_acl_init(struct bt_acl *, struct bt_hci *, struct bt_acl_link *, unsigned link_count);
 /* Install once after configured audio support, before any synchronous handle.
  * Existing ACL links may remain. Exact owner identity is retained on fault. */
 int bt_acl_security_register(struct bt_acl *,const struct bt_acl_security_ops *,void *context);
-int bt_acl_synchronous_register(struct bt_acl *,const struct bt_acl_synchronous_ops *,void *context);
+int bt_acl_synchronous_register(struct bt_acl *,const struct bt_acl_synchronous_ops *,void *context,unsigned links);
 /* Nonzero Bluetooth peer address; known page-scan mode0..2 and clock offset
  * supplied by a trusted discovery/configuration owner. Requests DM1 only.
  * A peer whose earlier attempt closed without a handle retakes that slot.

@@ -7,7 +7,7 @@
 struct fixture {
     struct a733_uart uart;
     struct bt_hci hci;
-    struct bt_h4_storage slots[3];
+    struct bt_h4_record slots[3];
     uint8_t storage[3][1024], rx[4096], tx[4096];
     size_t rn, ri, tn;
     uint32_t regs[64];
@@ -51,7 +51,7 @@ static void init(struct fixture *f)
     const struct a733_uart_ops ops={read32,write32,now};
     assert(a733_uart_begin(&f->uart,&ops,f,&fmt,10000)==A733_UART_CONFIGURING);
     assert(a733_uart_poll(&f->uart)==A733_UART_READY);
-    for(unsigned i=0;i<3;++i)f->slots[i]=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
+    for(unsigned i=0;i<3;++i)f->slots[i].storage=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
     struct bt_h4_binding b={&f->uart,4,9,100,1500000,current,f};
     assert(bt_hci_init(&f->hci,&b,f->slots,3,10000,500)==1);
 }
@@ -168,21 +168,27 @@ static void failure_cases(void)
     init(&f);const uint8_t partial[]={HCI_ACLDATA_PKT,1,0,10,0};bytes(&f,partial,sizeof(partial));step(&f,64);
     assert(f.hci.transport.assembling<f.hci.transport.count);f.now=101;
     assert(bt_hci_step(&f.hci,64,10000)==-1);
+    assert(f.hci.transport.fault_reason==BT_H4_ERROR_PARTIAL_DEADLINE);
     init(&f);const uint8_t large[]={HCI_ACLDATA_PKT,1,0,0xff,0xff};bytes(&f,large,sizeof(large));
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.hci.transport.records[0].length==4);
+    assert(f.hci.transport.fault_reason==BT_H4_ERROR_LENGTH);
     init(&f);uint8_t badtype=1;bytes(&f,&badtype,1);
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.hci.transport.staged==1);
+    assert(f.hci.transport.fault_reason==BT_H4_ERROR_TYPE && f.hci.transport.assembling==f.hci.transport.count);
     init(&f);uint8_t validtype=4;bytes(&f,&validtype,1);f.error=4;
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.uart.errors==4 && f.hci.transport.staged==1);
+    assert(f.hci.transport.fault_reason==BT_H4_ERROR_UART && f.uart.fault_reason==A733_UART_ERROR_NONE);
     unsigned n=f.accesses;
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.accesses==n);
     init(&f);send(&f,HCI_OP_RESET);cs(&f,0,0,0);step(&f,64);
     assert(f.hci.command==BT_HCI_WAITING && f.hci.credits==0);
     f.now=501;assert(bt_hci_step(&f.hci,64,10000)==-1);
+    assert(f.hci.transport.fault_reason==BT_H4_ERROR_STEP_DEADLINE);
     cc(&f,HCI_OP_RESET,1,1,0);n=f.accesses;
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.accesses==n);
     init(&f);step(&f,64);f.uncertain=1;
     assert(bt_hci_step(&f.hci,64,10000)==-1 && f.tn==1 && f.hci.transport.tx_offset==0);
+    assert(f.hci.transport.fault_reason==BT_H4_ERROR_UART && f.uart.fault_reason==A733_UART_ERROR_WRITE);
     n=f.accesses;assert(bt_hci_step(&f.hci,64,10000)==-1 && f.accesses==n);
     init(&f);f.now=0;assert(bt_hci_step(&f.hci,64,10000)==-1);
     init(&f);uint8_t malformed[2]={1,2};event(&f,HCI_EV_CMD_STATUS,malformed,2);
@@ -245,6 +251,40 @@ static void advertising_requests(void)
     }
     puts("HCI admits all legacy advertising commands with their exact wire lengths.");
 }
+static void receive_storage(void)
+{
+    struct fixture f;init(&f);initialize_all(&f);
+    /* The controller reported 1021 bytes for Classic ACL and 251 for LE.
+     * The declared maximum incoming ACL payload is a 517-byte ATT PDU plus L2CAP header. */
+    uint8_t *reported=f.hci.identity.buffer_size;
+    reported[0]=0xfd;reported[1]=3;reported[2]=255;
+    assert(bt_hci_receive_capacity(&f.hci,251,521)==1025);
+    assert(bt_hci_receive_capacity(&f.hci,251,UINT16_MAX+1u)==0);
+    enum { COUNT=9, CAPACITY=1025 };
+    uint8_t storage[COUNT][CAPACITY];
+    struct bt_h4_record records[COUNT]={0};
+    for(unsigned i=0;i<COUNT;++i)records[i].storage=(struct bt_h4_storage){storage[i],sizeof(storage[i])};
+    const uint8_t marker=1;
+    event(&f,0xff,&marker,1);step(&f,64);
+    assert(bt_hci_use_receive(&f.hci,records,COUNT)==0);
+    const struct bt_h4_record *r=bt_hci_next(&f.hci);
+    const uint64_t previous=r->serial;
+    assert(bt_hci_release(&f.hci,previous)==1);
+    records[1].storage=records[0].storage;
+    assert(bt_hci_use_receive(&f.hci,records,COUNT)==-1&&f.hci.transport.records==f.slots);
+    records[1].storage=(struct bt_h4_storage){storage[1],sizeof(storage[1])};
+    assert(bt_hci_use_receive(&f.hci,records,COUNT)==1&&f.hci.transport.count==COUNT);
+    assert(!bt_h4_receive_disjoint(&f.hci.transport,&records[0].serial,sizeof(records[0].serial)));
+    assert(!bt_h4_receive_disjoint(&f.hci.transport,storage[8],1));
+    uint8_t packet[CAPACITY+1]={HCI_ACLDATA_PKT,1,0x20,0xfd,3};
+    packet[sizeof(packet)-1]=0x5a;
+    bytes(&f,packet,sizeof(packet));
+    while(f.ri!=f.rn)step(&f,64);
+    r=bt_hci_next(&f.hci);
+    assert(r&&r->serial==previous+1&&r->length==CAPACITY&&r->storage.bytes[CAPACITY-1]==0x5a);
+    assert(bt_hci_release(&f.hci,r->serial)==1);
+    puts("H4 admits more than eight records and receives 1021 payload bytes across the old 1024-byte frame limit.");
+}
 static void drain_before_tx(void)
 {
     struct fixture f;init(&f);step(&f,64);
@@ -274,7 +314,7 @@ int main(int argc, char **argv)
     if(argc>1 && !strcmp(argv[1], "--drain-before-tx")) {drain_before_tx();return 0;}
     assert(sizeof(struct hci_command_hdr)==3 && sizeof(struct hci_event_hdr)==2 &&
            sizeof(struct hci_acl_hdr)==4 && sizeof(struct hci_sco_hdr)==3 && sizeof(struct hci_iso_hdr)==4);
-    command_cases();retained_packets();failure_cases();discovery_requests();advertising_requests();
+    command_cases();retained_packets();failure_cases();discovery_requests();advertising_requests();receive_storage();
     puts("UART-composed H4 framing, HCI credits/initialization, retained packets and fault model passed.");
     return 0;
 }

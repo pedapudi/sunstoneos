@@ -125,6 +125,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
   add_sunstone_image(sunstone-a733-os-memcpy-bench LIFETIME ${os_lifetime} APPLICATION memcpy-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
+elseif(SUNSTONE_APPLICATION STREQUAL "thermal-perf")
+  # Exercise real heat with the return profile's 70 C CPU protection enabled.
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_THERMAL_PERF_PASSIVE_MC=44000)
+  include("${SUNSTONE_SOURCE_ROOT}/apps/thermal-perf/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "esp-flash")
   if(NOT SUNSTONE_A733_OS_USB_CLASSES)
     message(FATAL_ERROR "esp-flash needs SUNSTONE_A733_OS_USB_CLASSES=ON")
@@ -196,16 +200,41 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/peripheral.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-le-links-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT SUNSTONE_A733_BLUETOOTH_MEASURE)
+    message(FATAL_ERROR "bluetooth-le-links-check needs the radio and Bluetooth measurement")
+  endif()
+  add_sunstone_application(bluetooth-le-links-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-le-links-check/main.c")
+  add_sunstone_image(sunstone-a733-os-bluetooth-le-links-check
+    LIFETIME ${os_lifetime} APPLICATION bluetooth-le-links-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "bluetooth-hid-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
   endif()
+  set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c")
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    set(ble_hid_bond_disk "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_card.c")
+    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
+      PROPERTIES COMPILE_DEFINITIONS BLUETOOTH_HID_CARD_BONDS=1)
+  endif()
   add_sunstone_application(bluetooth-hid-check
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c"
+            "${ble_hid_bond_disk}"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)
+elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-((audio|hfp)-)?check$")
+  if(NOT SUNSTONE_A733_OS_CLASSIC_PROFILES)
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} needs SUNSTONE_A733_OS_CLASSIC_PROFILES=ON")
+  endif()
+  add_sunstone_application(${SUNSTONE_APPLICATION}
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
+  if(SUNSTONE_A733_BLUETOOTH_MEASURE AND SUNSTONE_APPLICATION STREQUAL "bluetooth-classic-check")
+    target_compile_definitions(bluetooth-classic-check PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+  endif()
+  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION}
+    LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,

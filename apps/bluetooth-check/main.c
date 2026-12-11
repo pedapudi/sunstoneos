@@ -42,7 +42,8 @@ void bluetooth_check_init(void);
 struct peer_input {
     uint8_t service[16], readable[16], seed[16], writable[16], notifying[16];
     uint16_t notifications, length;
-    uint8_t reserved[12];
+    uint16_t stream;
+    uint8_t reserved[10];
 };
 /* Scan: reports the application took, whether one came from the run's peer, and SCAN_DONE's status. */
 struct scan_summary {
@@ -59,17 +60,41 @@ struct link_summary {
     uint16_t interval, latency, supervision, reserved;
     uint64_t connect_us, discover_us, read_us, write_us, subscribe_us, notify_us, close_us;
 };
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+/* A 251-byte LL payload can carry a 247-byte ATT PDU after the L2CAP header.
+ * Both notifications and Write Commands use three bytes of ATT overhead. */
+enum { STREAM_BYTES = 65536, STREAM_CHUNK = 244, STREAM_COUNT = (STREAM_BYTES + STREAM_CHUNK - 1) / STREAM_CHUNK };
+struct receive_latency {
+    uint64_t count, total_ticks, max_ticks, first_ticks, last_ticks, payload_bytes;
+};
+struct stream_summary {
+    struct ss_ble_transport transport;
+    uint16_t initial_interval, latest_interval, request_min, request_max;
+    uint32_t requested_bytes, command_bytes, commands, command_status;
+    uint64_t command_us;
+};
+#endif
 struct bluetooth_check_result {
     struct ss_radio_status radio;
     struct ss_bluetooth_status bluetooth;
     struct scan_summary scan;
     struct link_summary link;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    struct ss_bluetooth_measurement measurement;
+    struct receive_latency scan_latency, notification_latency;
+    struct stream_summary stream;
+#endif
 };
 _Static_assert(sizeof(struct peer_input) == 96, "the input tools/bluetooth_peer.py writes");
 _Static_assert(sizeof(struct ss_bluetooth_status) == 216, "the Bluetooth status layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct scan_summary) == 16, "the scan summary layout of apps/bluetooth-check/host.py");
 _Static_assert(sizeof(struct link_summary) == 152, "the link summary layout of apps/bluetooth-check/host.py");
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+_Static_assert(offsetof(struct bluetooth_check_result, stream) == 712, "original Bluetooth measurement result size");
+_Static_assert(sizeof(struct bluetooth_check_result) == 776, "Bluetooth stream result size");
+#else
 _Static_assert(sizeof(struct bluetooth_check_result) == 400, "bluetooth-check result size is the --result-bytes of its session");
+#endif
 
 static struct bluetooth_check_result result;
 static struct ss_ble_event event;
@@ -95,14 +120,43 @@ static void wait(uint64_t until)
 static uint8_t read_byte(unsigned i) { return (uint8_t)(in->seed[i % 16] ^ (i * 29u)); }
 static uint8_t write_byte(unsigned i) { return (uint8_t)(in->seed[i % 16] ^ (i * 13u + 7u)); }
 static uint8_t note_byte(unsigned seq, unsigned i) { return (uint8_t)(in->seed[i % 16] + seq); }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void measure_receive(struct receive_latency *sample, const struct ss_ble_event *e)
+{
+    const uint64_t received = e->received_ticks;
+    const uint64_t taken = ss_counter_ticks();
+    if (!received || received > taken || received < sample->last_ticks) ss_fail(8);
+    const uint64_t elapsed = taken - received;
+    if (!sample->count) sample->first_ticks = received;
+    sample->last_ticks = received;
+    ++sample->count;
+    sample->total_ticks += elapsed;
+    if (elapsed > sample->max_ticks) sample->max_ticks = elapsed;
+    sample->payload_bytes += e->length;
+}
+static unsigned stream_size(unsigned sequence)
+{
+    if (sequence >= STREAM_COUNT) return 0;
+    const unsigned left = STREAM_BYTES - sequence * STREAM_CHUNK;
+    return left < STREAM_CHUNK ? left : STREAM_CHUNK;
+}
+#endif
 /* A notification: sequence number, then the content; counted whenever it arrives. */
 static void notification(const struct ss_ble_event *e)
 {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    measure_receive(&result.notification_latency, e);
+#endif
     struct link_summary *l = &result.link;
     ++l->notifications;
     l->dropped_reported += e->dropped;
-    if (e->length != in->length || e->length < 2) return;
+    if (e->length < 2) return;
     const unsigned seq = (unsigned)(e->data[0] | e->data[1] << 8);
+    unsigned length = in->length;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (in->stream) length = stream_size(seq);
+#endif
+    if (e->length != length) return;
     if (seq == expected_seq) ++l->in_order;
     expected_seq = (uint16_t)(seq + 1);
     unsigned ok = 1;
@@ -115,10 +169,23 @@ static int background(const struct ss_ble_event *e)
     switch (e->type) {
     case SS_BLE_EVENT_PARAMS_UPDATED:
         ++result.link.params_updated;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        result.stream.latest_interval = e->params.interval_min;
+#endif
         return 1;
     case SS_BLE_EVENT_PARAM_REQUEST:
         ++result.link.param_requests;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        result.stream.request_min = e->params.interval_min;
+        result.stream.request_max = e->params.interval_max;
+#endif
         while (!ss_ble_param_reply(e->link, 1, 0)) wait(now() + 1000);
+        return 1;
+    case SS_BLE_EVENT_TRANSPORT:
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        if (e->link == link && e->length == sizeof(result.stream.transport))
+            memcpy(&result.stream.transport, e->data, sizeof(result.stream.transport));
+#endif
         return 1;
     case SS_BLE_EVENT_NOTIFICATION:
         notification(e);
@@ -149,6 +216,9 @@ static void scan(uint64_t until)
     for (const struct ss_ble_event *e; (e = next(until));) {
         if (e->type == SS_BLE_EVENT_SCAN_DONE) { result.scan.done_status = e->status; return; }
         if (e->type != SS_BLE_EVENT_SCAN_REPORT) continue;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        measure_receive(&result.scan_latency, e);
+#endif
         ++result.scan.reports;
         /* Connectable undirected advertising from the peer: the first one ends the scan. */
         if (!result.scan.found && e->event_type == 0 && e->address_type <= 1) {
@@ -159,7 +229,7 @@ static void scan(uint64_t until)
         }
     }
 }
-static struct { uint16_t start, end, readable, writable, notifying, cccd; } handles;
+static struct { uint16_t start, end, readable, writable, notifying, cccd, command; } handles;
 static void service(const struct ss_ble_event *e)
 {
     if (e->type == SS_BLE_EVENT_GATT_SERVICE && !handles.start) {
@@ -173,6 +243,11 @@ static void characteristic(const struct ss_ble_event *e)
     if (!memcmp(e->uuid, in->readable, 16)) handles.readable = e->value_handle;
     if (!memcmp(e->uuid, in->writable, 16)) handles.writable = e->value_handle;
     if (!memcmp(e->uuid, in->notifying, 16)) handles.notifying = e->value_handle;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (in->stream && (e->properties & SS_BLE_PROP_WRITE_COMMAND) && e->uuid[0] == (in->writable[0] ^ 1u) &&
+        !memcmp(e->uuid + 1, in->writable + 1, 15))
+        handles.command = e->value_handle;
+#endif
 }
 static void descriptor(const struct ss_ble_event *e)
 {
@@ -214,6 +289,44 @@ static uint32_t gatt(const struct ss_ble_gatt_op *op, uint64_t *us)
     }
     return 0x200;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void wait_transport(uint64_t until)
+{
+    /* A valid request can leave the current data length unchanged. Allow
+     * one supervision period for each direction before starting the burst. */
+    const uint64_t settle = now() + 20000u * result.link.supervision;
+    if (until > settle) until = settle;
+    const struct ss_ble_transport *s = &result.stream.transport;
+    while (now() < until) {
+        while (ss_ble_event(&event) == 1)
+            if (!background(&event) && event.type == SS_BLE_EVENT_DISCONNECTED) return;
+        if (s->tx_phy && s->peer_status != SS_BLE_TRANSPORT_PENDING &&
+            s->phy_status != SS_BLE_TRANSPORT_PENDING && s->length_status != SS_BLE_TRANSPORT_PENDING &&
+            (s->length_status || s->length.tx_octets > 27 || s->length.rx_octets > 27))
+            return;
+        if (now() < until) wait(until);
+    }
+}
+static void write_stream(uint64_t until)
+{
+    struct stream_summary *s = &result.stream;
+    const uint64_t started = now();
+    uint8_t packet[STREAM_CHUNK];
+    for (unsigned seq = 0; seq < STREAM_COUNT; ++seq) {
+        if (now() >= until) break;
+        const unsigned length = stream_size(seq);
+        packet[0]=(uint8_t)seq;packet[1]=(uint8_t)(seq>>8);
+        for (unsigned i = 2; i < length; ++i) packet[i] = note_byte(seq, i);
+        const struct ss_ble_gatt_op op = {.kind = SS_BLE_WRITE_COMMAND, .handle = handles.command,
+                                         .length = (uint16_t)length, .data = packet};
+        s->command_status = gatt(&op, 0);
+        if (s->command_status) break;
+        ++s->commands;
+        s->command_bytes += length;
+    }
+    s->command_us = now() - started;
+}
+#endif
 static void exchange(uint64_t until)
 {
     struct link_summary *l = &result.link;
@@ -236,16 +349,25 @@ static void exchange(uint64_t until)
     for (unsigned i = 0; i < WRITE_BYTES; ++i) written[i] = write_byte(i);
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.writable, .length = WRITE_BYTES, .data = written};
     l->write_status = gatt(&op, &l->write_us);
+    const uint64_t limit = until - CLOSE_RESERVE_US;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (in->stream) {
+        if (!handles.command) return;
+        wait_transport(limit);
+        write_stream(limit);
+        if (result.stream.command_bytes != STREAM_BYTES) return;
+    }
+#endif
     /* Subscribe: notifications on in the Client Characteristic Configuration (Vol 3 Part G 3.3.3.3). */
     static const uint8_t notify[2] = {0x01, 0x00};
     op = (struct ss_ble_gatt_op){.kind = SS_BLE_WRITE, .handle = handles.cccd, .length = 2, .data = notify};
     l->subscribe_status = gatt(&op, &l->subscribe_us);
     if (l->subscribe_status) return;
-    /* The hold: no event taken until the ring holds as many as declared and a second has passed. */
     t = now();
-    const uint64_t limit = until - CLOSE_RESERVE_US;
-    uint64_t full_at = 0;
     struct ss_bluetooth_status s;
+#ifndef SUNSTONE_A733_BLUETOOTH_MEASURE
+    /* The hold: no event taken until the ring holds as many as declared and a second has passed. */
+    uint64_t full_at = 0;
     for (;;) {
         if (ss_bluetooth_status(&s) != 1) ss_fail(3);
         if (!full_at && s.events_max >= EVENTS) full_at = now();
@@ -253,6 +375,7 @@ static void exchange(uint64_t until)
         wait(full_at ? full_at + HOLD_US : now() + 50000);
     }
     l->hold_events = s.events_max;
+#endif
     /* Then every queued notification, until each of the peer's is received or counted as dropped, or the close reserve. */
     for (;;) {
         if (ss_bluetooth_status(&s) != 1) ss_fail(3);
@@ -276,7 +399,14 @@ static void connect_and_exchange(uint64_t until)
     if (!result.scan.found) return;
     const uint64_t t = now();
     int r;
-    while (!(r = ss_ble_connect(target.type, target.address, 0, CONNECT_MS, &link))) wait(until);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    /* Core Vol 4 Part E 7.8.12 minimum connection interval (6 × 1.25 ms). */
+    const struct ss_ble_params fast = {.interval_min = 6, .interval_max = 6, .supervision = 0x2a};
+    const struct ss_ble_params *params = &fast;
+#else
+    const struct ss_ble_params *params = 0;
+#endif
+    while (!(r = ss_ble_connect(target.type, target.address, params, CONNECT_MS, &link))) wait(until);
     memset(&target, 0, sizeof(target));
     if (r < 0) return;
     const struct ss_ble_event *e = next(until);
@@ -287,6 +417,10 @@ static void connect_and_exchange(uint64_t until)
     l->connected = 1;
     l->mtu = e->mtu;
     l->interval = e->params.interval_min; l->latency = e->params.latency; l->supervision = e->params.supervision;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    result.stream.initial_interval = e->initial_interval;
+    result.stream.latest_interval = l->interval;
+#endif
     exchange(until);
     const uint64_t c = now();
     if (ss_ble_disconnect(link) == 1)
@@ -301,6 +435,14 @@ void bluetooth_check_main(const struct ss_grant *grant)
         bluetooth_check_peripheral(grant);
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
     in = grant->regions[0].base;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (in->stream == 1 && in->notifications == STREAM_COUNT && in->length == STREAM_CHUNK) {
+        result.stream.requested_bytes = STREAM_BYTES;
+        result.stream.command_status = 0x200;
+    } else if (in->stream) ss_fail(6);
+#else
+    if (in->stream) ss_fail(6);
+#endif
     /* Every step starts as not reached, so a run that stops early never reads as a success. */
     struct link_summary *l = &result.link;
     l->connect_status = l->discover_status = l->read_status = l->write_status = l->subscribe_status = 0x200;
@@ -326,5 +468,10 @@ void bluetooth_check_main(const struct ss_grant *grant)
         if (!result.radio.done) wait(until);
     } while (!result.radio.done);
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (result.bluetooth.state == SS_BLUETOOTH_READY && !ss_bluetooth_measurement(&result.measurement)) ss_fail(8);
+    ss_finish(&result, in->stream ? sizeof(result) : offsetof(struct bluetooth_check_result, stream));
+#else
     ss_finish(&result, sizeof(result));
+#endif
 }

@@ -43,6 +43,19 @@ _Static_assert(configMAX_PRIORITIES == SS_OWNER_PRIORITIES,
 #if configSS_LOCAL_TIMERS && !defined(__aarch64__)
 #error "local timers program the AArch64 generic timer"
 #endif
+#if defined(SUNSTONE_CPU0_ONESHOT) && !configSS_LOCAL_TIMERS
+#error "the service core's one-shot timer requires the local timer backend"
+#endif
+
+static inline bool ssKernelUsesLocalTimer(unsigned cpu)
+{
+#ifdef SUNSTONE_CPU0_ONESHOT
+    (void)cpu;
+    return true;
+#else
+    return cpu != 0;
+#endif
+}
 
 #ifndef SS_PULL_MOVES_PER_PASS
 #define SS_PULL_MOVES_PER_PASS 0u /* transfers one idle-pull pass may start; 0 is unlimited */
@@ -347,19 +360,12 @@ static inline bool ssKernelRepairDue(const struct ssKernelCPU *cpu, unsigned c)
     return false;
 }
 static _Atomic uint64_t ssKernelTime;
-/* The counter time base (docs/designs/scheduler-partitioned.md, "One-shot
- * local timers replace periodic scheduler ticks"). When it starts CPU0's tick,
- * the platform publishes the counter value at which kernel time
- * configINITIAL_TICK_COUNT began and the counter periods per tick. With
- * configSS_LOCAL_TIMERS, kernel time on every CPU is then the counter's whole
- * periods since that epoch, CPU0's tick no longer releases CPUs 1-7, and each
- * of them arms its own timer (CNTP, PPI 30) for its earliest deadline; a
- * platform that publishes the time base routes PPI 30 on those CPUs to
- * ss_kernel_local_timer_irq. Without a published time base the kernel keeps
- * CPU0's ticked time and releases. CPU0's tick reads the epoch and the period
- * together (ssKernelNow), so the time base fills one line of its own rather
- * than wherever the compiler places three separate variables; `used` keeps the
- * optimizer from splitting the structure back into three. */
+/* The platform publishes the counter value at which configINITIAL_TICK_COUNT
+ * began and the counter periods per tick. A CPU with a local timer arms CNTP
+ * (PPI 30) for its earliest deadline or slice; its IRQ uses
+ * ss_kernel_local_timer_irq. Platforms without a counter epoch keep CPU0's
+ * ticked time and releases. Keep the epoch and period that ssKernelNow reads
+ * on one line. `used` prevents the optimizer from splitting the fields. */
 static struct {
     _Alignas(SS_CACHE_LINE) _Atomic uint64_t epoch;
     uint64_t period, span;
@@ -367,13 +373,13 @@ static struct {
 void ss_kernel_timebase(uint64_t epoch, uint64_t period)
 {
     configASSERT(epoch && period && !atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
-    /* CPU0 publishes the epoch as it starts its tick, before any task runs:
+    /* CPU0 publishes the epoch before any task runs:
      * no deadline holds a key in ticks once keys become counter values
      * (ssKernelCounterKeys). */
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c) {
         configASSERT(!ssKernelCPUs[c].deadlines.count);
 #if configSS_LOCAL_TIMERS
-        if (c) ss_deadline_unpublish(&ssKernelCPUs[c].deadlines);
+        if (ssKernelUsesLocalTimer(c)) ss_deadline_unpublish(&ssKernelCPUs[c].deadlines);
 #endif
     }
     ssKernelTimebase.period = period;
@@ -1502,10 +1508,34 @@ static void ssKernelCancel(struct ssKernelTask *s)
 #define SS_ARM_BEGIN(c) uint64_t ss_arm_stamp[2]; ss_wake_seg_arm_begin((c), ss_arm_stamp)
 #define SS_ARM_END(c) ss_wake_seg_arm_end((c), ss_arm_stamp)
 #else
-#define SS_ARM_BEGIN(c) ((void)0)
+#define SS_ARM_BEGIN(c) ((void)(c))
 #define SS_ARM_END(c) ((void)0)
 #endif
-/* CPU c of 1-7, with the API mask held: arm its timer for the earlier of its
+static inline uint64_t ssKernelLocalCompare(const struct ssKernelCPU *cpu)
+{
+    const uint64_t slice = atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed);
+    uint64_t compare = slice == UINT64_MAX ? UINT64_MAX : ssKernelTickKey(slice), next;
+    if (ss_deadline_next(&cpu->deadlines, &next) && next < compare) compare = next;
+    return compare;
+}
+
+static inline void ssKernelLocalProgram(unsigned c, struct ssKernelCPU *cpu,
+                                        uint64_t compare, bool enable)
+{
+    SS_ARM_BEGIN(c);
+    if (compare == UINT64_MAX) {
+        __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
+    } else {
+        __asm__ volatile("msr cntp_cval_el0, %0" :: "r"(compare) : "memory");
+        if (enable)
+            __asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(UINT64_C(1)) : "memory");
+        __asm__ volatile("isb" ::: "memory");
+    }
+    SS_ARM_END(c);
+    cpu->timer_armed = compare;
+}
+
+/* On a CPU with a local timer, with the API mask held, arm it for the earlier of its
  * next deadline and its slice deadline, or stop the timer when it has
  * neither, so that a CPU with nothing due takes no timer interrupt and waits
  * in WFI. A deadline's key is the compare value; the slice's tick converts to
@@ -1513,33 +1543,21 @@ static void ssKernelCancel(struct ssKernelTask *s)
  * when that value changed. EL0 cannot write them (CNTKCTL_EL1.EL0PTEN is
  * clear), so there an earlier compare sends this CPU SGI 0, whose interrupt
  * exit arms it at EL1; a later one keeps the earlier compare, whose interrupt
- * finds nothing due and arms again. CPU0 keeps the periodic tick. */
+ * finds nothing due and arms again. */
 static void ssKernelLocalArm(unsigned c, struct ssKernelCPU *cpu)
 {
-    if (!c) return;
+    if (!ssKernelUsesLocalTimer(c)) return;
     const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
     if (!epoch) return;
-    const uint64_t slice = atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed);
-    uint64_t compare = slice == UINT64_MAX ? UINT64_MAX : ssKernelTickKey(slice), next;
-    if (ss_deadline_next(&cpu->deadlines, &next) && next < compare) compare = next;
+    const uint64_t compare = ssKernelLocalCompare(cpu);
     if (compare == cpu->timer_armed) return;
     if (!((ullPortGetTaskRegister() >> portTASK_REGISTER_EL1_BIT) & 1U)) {
         if (compare < cpu->timer_armed) ssKernelForce(c);
         return;
     }
-    SS_ARM_BEGIN(c);
-    if (compare == UINT64_MAX) {
-        __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
-    } else {
-        __asm__ volatile("msr cntp_cval_el0, %0" :: "r"(compare) : "memory");
-        if (cpu->timer_armed == UINT64_MAX)
-            __asm__ volatile("msr cntp_ctl_el0, %0" :: "r"(UINT64_C(1)) : "memory");
-        __asm__ volatile("isb" ::: "memory");
-    }
-    SS_ARM_END(c);
-    cpu->timer_armed = compare;
+    ssKernelLocalProgram(c, cpu, compare, cpu->timer_armed == UINT64_MAX);
 }
-/* PPI 30 on CPU c of 1-7 (the platform's interrupt handler calls this): stop
+/* PPI 30 on a CPU with a local timer: stop
  * the timer. The interrupt exit's service expires the due deadline or slice
  * and arms the next. When this CPU's preemption count defers that service,
  * the reschedule request makes the count's release yield, and the selection
@@ -1547,7 +1565,8 @@ static void ssKernelLocalArm(unsigned c, struct ssKernelCPU *cpu)
 void ss_kernel_local_timer_irq(void)
 {
     const unsigned c = ssKernelCPUId();
-    configASSERT(c && ssKernelIrqsDisabled() && atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
+    configASSERT(ssKernelUsesLocalTimer(c) && ssKernelIrqsDisabled() &&
+                 atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
     cpu->timer_armed = UINT64_MAX;
@@ -1583,7 +1602,7 @@ static void ssKernelSliceRefresh(unsigned c, bool reset, bool arm)
     }
     if (deadline != previous)
         atomic_store_explicit(&cpu->slice_deadline, deadline, memory_order_release);
-    if (arm && c && !cpu->service_depth && !cpu->selecting)
+    if (arm && ssKernelUsesLocalTimer(c) && !cpu->service_depth && !cpu->selecting)
         ssKernelLocalArm(c, cpu);
 }
 static void ssKernelMakeReady(struct ssKernelTask *s)
@@ -2471,7 +2490,7 @@ static __attribute__((noinline, cold)) int ssKernelTakeUntilNotified(struct ssKe
  * earlier, and its owner cancels the deadline as it resumes the task. Returns
  * 2 when the counter reached `until` first, 1 when a notification (or a wait
  * abort) ended the wait, and 0, taking nothing, where the path does not apply:
- * on CPU0, before the counter epoch, or for a deadline past the counter's
+ * with a periodic tick, before the counter epoch, or for a deadline past the counter's
  * range. A deadline that has passed readies the task in the first service
  * pass. The expired return has the shape of vTaskDelay's: the expiry already
  * finished the wait, so after the yield the task tests one flag and returns. */
@@ -2479,7 +2498,7 @@ int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until)
 {
     UBaseType_t irq = ssKernelTaskMask();
     /* The mask keeps the task on this CPU until it blocks. */
-    if (!ssKernelCPUId() || !ssKernelCounterKeys() || until == UINT64_MAX) {
+    if (!ssKernelUsesLocalTimer(ssKernelCPUId()) || !ssKernelCounterKeys() || until == UINT64_MAX) {
         portCLEAR_INTERRUPT_MASK(irq);
         return 0;
     }
@@ -2517,7 +2536,7 @@ int ss_kernel_notify_take_until(UBaseType_t index, uint64_t until)
  * while it cannot move, as in a critical section. */
 bool ss_kernel_own_deadlines(void)
 {
-    return ssKernelCPUId() && ssKernelCounterKeys();
+    return ssKernelUsesLocalTimer(ssKernelCPUId()) && ssKernelCounterKeys();
 }
 
 /* Owner callbacks retain the per-task control FIFO. Object preparation uses a
@@ -2981,17 +3000,78 @@ static void ssKernelRetired(void *context, unsigned slot, uint64_t incarnation)
     }
     UBaseType_t irq = portSET_INTERRUPT_MASK();
     struct ssKernelTask *s = &ssKernelTasks[slot];
+#ifdef SUNSTONE_CPU0_ONESHOT
+    bool wake_idle = false;
+#endif
     if (atomic_load_explicit(&ssKernelRegistry.descriptor[slot].incarnation,
                               memory_order_acquire) == incarnation &&
         ssKernelRegistry.registered[slot] && !s->cleanup_queued &&
         ss_kernel_handle_unmap(&ssKernelRegistry, slot, true)) {
         s->cleanup_queued = true;
-        atomic_fetch_or_explicit(&ssKernelCleanupPending[slot / 64],
+        const uint64_t pending = atomic_fetch_or_explicit(&ssKernelCleanupPending[slot / 64],
             UINT64_C(1) << (slot % 64), memory_order_release);
+#ifdef SUNSTONE_CPU0_ONESHOT
+        wake_idle = pending == 0;
+#else
+        (void)pending;
+#endif
     }
     portCLEAR_INTERRUPT_MASK(irq);
     ssKernelAdminExit();
+#ifdef SUNSTONE_CPU0_ONESHOT
+    if (wake_idle) ssKernelForce(0);
+#endif
 }
+
+#ifdef SUNSTONE_CPU0_ONESHOT
+/* Only the kernel's active idle entry may use the privileged sleep below. */
+bool ss_kernel_active_idle_entry(TaskFunction_t entry)
+{
+    return !xSchedulerRunning && !ssKernelIdleNext && entry == prvIdleTask;
+}
+
+/* Check the actual timer before this owner can sleep. A deferred IRQ exit
+ * can leave CNTP stopped or its compare out of date. The ordinary arm's
+ * cached compare alone cannot establish the hardware state at WFI. */
+static bool ssKernelIdleDeadlineDue(struct ssKernelCPU *cpu)
+{
+    configASSERT(ssKernelCounterKeys());
+    const uint64_t compare = ssKernelLocalCompare(cpu);
+    uint64_t control;
+    __asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(control) :: "memory");
+    if (compare == UINT64_MAX) {
+        if (control & 1u) ssKernelLocalProgram(0, cpu, compare, false);
+        else cpu->timer_armed = compare;
+        return false;
+    }
+    uint64_t armed, now;
+    __asm__ volatile("mrs %0, cntp_cval_el0" : "=r"(armed) :: "memory");
+    const bool enable = (control & 3u) != 1u; /* ENABLE set and IMASK clear */
+    if (armed != compare || enable) ssKernelLocalProgram(0, cpu, compare, enable);
+    else cpu->timer_armed = compare;
+    __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(now) :: "memory");
+    return compare <= now;
+}
+
+static void ssKernelActiveIdleWait(void)
+{
+    /* A retirement SGI must remain pending between the last check and WFI.
+     * PSTATE.I delays IRQ entry while the GIC still signals the CPU. A
+     * pending IRQ wakes WFI even with PSTATE.I set. See Arm's Critical
+     * Interrupt Prioritization, "Additional considerations for idle and
+     * power-down code". Only completed retirements publish cleanup bits. */
+    __asm__ volatile("msr daifset, #2" ::: "memory");
+    struct ssKernelCPU *cpu = &ssKernelCPUs[0];
+    bool pending = ss_owner_ready(&cpu->run, tskIDLE_PRIORITY)->head != NULL;
+    for (unsigned w = 0; w < SS_OWNER_WORDS && !pending; ++w)
+        pending = atomic_load_explicit(&ssKernelCleanupPending[w], memory_order_acquire) != 0;
+    bool due = !pending && ssKernelIdleDeadlineDue(cpu);
+    if (due) ssKernelService();
+    else if (!pending) vApplicationPassiveIdleHook();
+    __asm__ volatile("msr daifclr, #2" ::: "memory");
+    if (due && cpu->reschedule) portYIELD();
+}
+#endif
 
 static void ssKernelCleanupRelease(struct ssKernelTask *caller)
 {

@@ -55,9 +55,20 @@ step. Resource contention pauses the iteration. The short binding callback
 checks the same immutable generations, owner and irreversible shared faults.
 Neither a generation number nor configured baud fabricates H4 readiness.
 
-Only successful Reset, Version, Supported Commands, Features, Buffer Size and
-BD_ADDR completions publish IDENTIFIED. Unsolicited records are consumed within
-the existing bounded packet storage. Identification establishes no pairing,
+Reset, Version, Supported Commands, Features, Buffer Size and BD_ADDR must
+complete before the application publishes IDENTIFIED. Two maximum-size HCI
+event records carry the bootstrap. The owner drains them and binds the runtime
+receive storage before publishing the result. One 64-byte UART batch spans
+427 µs at 1.5 Mbaud with 8N1 framing. It can finish one partial frame and
+carry at most 21 further header-only H4 events, so the owner provisions 22
+records. Each record accommodates the largest event, the controller's reported
+ACL or SCO payload plus its HCI header, or a complete Classic Basic L2CAP PDU
+plus its HCI header when the profile uses L2CAP. The integrated service takes
+this extent from the owner-memory ledger. The supervised diagnostic uses a
+linked arena sized for its full supported Basic L2CAP PDU including both
+headers (1,032 bytes per record). It packs records at the derived size and
+refuses a controller report that exceeds that arena. Identification establishes
+no pairing,
 authenticated peer, connection, audio path or controller security readiness.
 The optional headset capture path below adds security, hands-free control and
 synchronous PCM capture. Physical headset operation and broader Bluetooth modes
@@ -257,9 +268,42 @@ are in `apps/bluetooth/security-source.json`. The adapter preserves original
 source license notices and the Apache license. It removes platform includes and
 logging registration, supplies fixed copied command buffers and connection
 lookups, and reuses the original security-level decision body. No Zephyr runtime
-or second Bluetooth transport runs on the board. Keys remain in RAM until full
-power removal; replacement pairing and authenticated-key replacement retain a
-failure before changing existing proof.
+or second Bluetooth transport runs on the board. The legacy headset profile
+keeps its keys in RAM. Its security worker can also accept persisted keys
+before any link starts and export verified bonds to its application.
+
+The application task loads Classic records with `ss_classic_bond_load` and
+saves them with `ss_classic_bond_save`. The same FAT32 file can also contain
+LE records written through `ss_ble_bond_save`. Each record carries a
+transport tag and a checksum. A Classic record contains the peer identity,
+a 128-bit BR/EDR Link Key, and the authentication and Secure Connections
+flags. Its identity remains separate from an LE identity with the same
+address bytes. An application can load as many Classic identities as its
+declared table holds. Each save synchronizes the file through the SDK.
+
+The Classic owner copies loaded candidates into its registered key table.
+After a link proves authentication, encryption and encryption-key size,
+the owner can tell the application whether it used a cached key. The owner
+rejects a replacement Link Key Notification for an existing key. The host
+checks exercise the import and restored HCI exchange, and save and load
+both record types in separate processes on a FAT32 image. Physical
+qualification of Classic bond persistence is pending.
+
+An integrated headset application can register Classic capacity with
+`SS_BLUETOOTH_CLASSIC_DECLARE(links, channels, synchronous_links, pairings)`
+from `include/sunstone_classic.h`. The declaration sizes the ACL table, L2CAP
+channels, SCO identities and RAM key pool. ACL capacity also sizes the per-link
+security, L2CAP replay, SDP and RFCOMM tables. The application retains these
+tables and protocol state in an owner-only memory extent. The capture task
+accesses the audio through a separate EL0-visible extent. The admitted profile
+sets the minimum and supplies the one permitted peer and security policy. Without an explicit
+declaration, the HFP profile provides one peer slot, one extra ACL slot in
+incoming mode for refusals, two L2CAP channels for SDP and RFCOMM, one SCO
+identity and one RAM key. Outgoing mode reserves a third channel so the peer's
+SDP query can overlap local discovery and RFCOMM startup. The supervised A2DP diagnostic has three channel
+records for SDP, AVDTP signaling and AVDTP media. The Classic host checks admit
+five ACL links, five L2CAP channels and five RAM keys in their respective
+fixtures, then verify that each table refuses a sixth entry.
 
 A command queue copies parameters from upstream callbacks. Only matching tagged
 controller completions retire entries. Pending security acknowledgements block
@@ -276,9 +320,9 @@ assigns a handle, for example on a page timeout or a failed accept, the
 application reserves the peer again under a new ACL generation and attaches that
 generation to security. Before each retry it waits until no security command
 is queued or outstanding, and it stops at the connection stage deadline. The
-security owner keeps the failed attempt's entry, which must hold no key or
-result, so its four entries allow at most three retries. A link that has
-connected and then closes still ends the session. After connecting, outgoing
+security owner reuses the same entry after confirming that no key, result or
+borrowed reference survives. A link that has connected and then closes still
+ends the session. After connecting, outgoing
 mode discovers the peer's hands-free service and closes the SDP client while
 continuing its close work beside RFCOMM. The retained bootstrap
 initializer claims L2CAP once without discarding partial H4 framing or staged

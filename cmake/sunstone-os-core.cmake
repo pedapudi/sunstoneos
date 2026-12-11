@@ -8,10 +8,12 @@ option(SUNSTONE_A733_OS_USB_CLASSES "OS input, serial and camera host services" 
 option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
 option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retirement" OFF)
 option(SUNSTONE_A733_OS_RADIO_SCAN "Radio station that scans and returns: board workload 3, no USB host, scan-only profile, normal return" OFF)
+option(SUNSTONE_A733_OS_CLASSIC_PROFILES "Classic HID and serial profiles on the radio owner" OFF)
 option(SUNSTONE_A733_OS_GPU "OS GPU compute queue" OFF)
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
+option(SUNSTONE_CPU0_PERIODIC_TICK "Retain CPU0's periodic scheduler tick for comparison measurements" OFF)
 option(SUNSTONE_G2D_CONVERT_VARIANTS "G2D convert variants for the g2d-convert board stage only (include/a733_g2d_convert.h)" OFF)
 if(SUNSTONE_G2D_CONVERT_VARIANTS AND NOT SUNSTONE_APPLICATION STREQUAL "g2d-convert")
   message(FATAL_ERROR "SUNSTONE_G2D_CONVERT_VARIANTS is for the g2d-convert board stage only")
@@ -204,6 +206,12 @@ set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_buil
 # grants it with the radio device (apps/os/session.c). Its owner and client report resident progress through the
 # patched main.c.
 list(APPEND os_added apps/os/radio.c apps/os/wifi_credential.c drivers/net/a733_radio_events.c)
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
+    message(FATAL_ERROR "Bluetooth measurements need the radio scan image without other IRQ measurement modes")
+  endif()
+  list(APPEND os_added apps/os/bluetooth-measure.c)
+endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
@@ -324,6 +332,20 @@ set(os_headset_include_dirs)
 # such an image is refused at configure.
 set(SUNSTONE_BT_SECURITY_DIR "" CACHE PATH "Pinned Zephyr BR/EDR security source directory")
 set(SUNSTONE_BT_SBC_DIR "" CACHE PATH "Pinned BlueZ libsbc2.0 source directory")
+if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
+  if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR))
+    message(FATAL_ERROR "Classic profiles require the radio owner and the pinned Bluetooth security and SBC inputs")
+  endif()
+  list(APPEND os_added apps/os/bluetooth-classic.c apps/os/bluetooth-classic-audio.c
+    apps/os/bluetooth-classic-hfp.c
+    drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
+    drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c)
+  list(APPEND os_external_inputs
+    "${os_root}/apps/os/bluetooth-classic.h" "${os_root}/apps/os/bluetooth-classic-audio.h"
+    "${os_root}/apps/os/bluetooth-classic-hfp.h"
+    "${os_root}/include/sunstone_classic.h"
+    "${os_root}/include/sunstone_bonds.h")
+endif()
 set(os_sbc_sources)
 if(SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR)
   set(os_bluetooth "${os_build}/bluetooth")
@@ -549,6 +571,10 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
       # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
+      # Classic radio profiles also use these workers directly. The headset links the shared core in that build.
+      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp|classic_inquiry|sdp_server|avdtp|avrcp|hfp_ag|sco)|bluetooth/zephyr-(ssp|keys_br|security-level))\\.c$")
+        continue()
+      endif()
       if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
         set(selected TRUE)
       endif()
@@ -681,6 +707,15 @@ sunstone_smp_compile(sunstone-a733-os-core)
 get_target_property(os_definitions sunstone-a733-os-core COMPILE_DEFINITIONS)
 list(FILTER os_definitions EXCLUDE REGEX "^A733_SMP_(CONTRACT|RESULT)_MAGIC=")
 set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_DEFINITIONS "${os_definitions}")
+# Control images own PPI30 separately. Tick measurements, remote releases and
+# the TLBI fixture still need a periodic interrupt on CPU0.
+if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_CONTROL OR
+        SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE OR
+        SUNSTONE_APPLICATION STREQUAL "latency-cost" OR
+        (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
+         (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
+endif()
 if(SUNSTONE_A733_OS_USB_JPEG)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_USB_JPEG=1)
 endif()
@@ -710,6 +745,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${SUNSTONE_ACCEL_PLL_WATCH}>:SUNSTONE_ACCEL_PLL_WATCH=1>"
   "$<$<BOOL:${SUNSTONE_ACCEL_NSI_COUNTERS}>:SUNSTONE_ACCEL_NSI_COUNTERS=1>"
   "$<$<BOOL:${SUNSTONE_A733_OS_RADIO_SCAN}>:SUNSTONE_A733_OS_RADIO_SCAN=1>"
+  "$<$<BOOL:${SUNSTONE_A733_OS_CLASSIC_PROFILES}>:SUNSTONE_A733_OS_CLASSIC_PROFILES=1>"
   ${os_lan_peer})
 # The EL0 ring is linked too; the application's declaration selects it (apps/os/npu-session.h, os_npu_session_queued).
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
@@ -739,6 +775,12 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNS
 target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
+endif()
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+endif()
+if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
+  target_include_directories(sunstone-a733-os-core PRIVATE "${os_bluetooth}")
 endif()
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)

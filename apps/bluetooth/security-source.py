@@ -31,6 +31,14 @@ def prepare(source,output):
         # one owner, fixed copied buffers and no Zephyr scheduler/settings.
         text=re.sub(r'(?m)^#include [^\n]+\n','',text)
         text=re.sub(r'(?m)^#define LOG_LEVEL [^\n]+\n|^LOG_MODULE_REGISTER\([^\n]+\n','',text)
+        if name == 'keys_br':
+            # Bind the upstream key policy to the registered owner instead of a Kconfig array.
+            declaration = 'static struct bt_keys_link_key key_pool[CONFIG_BT_MAX_PAIRED];'
+            if text.count(declaration) != 1:
+                raise ValueError('Pinned BR/EDR key pool declaration differs')
+            text = text.replace(declaration, '#define key_pool (bt_security_key_pool())')
+            text = text.replace('ARRAY_SIZE(key_pool)', 'bt_security_key_count()')
+            text = text.replace('int i;', 'unsigned i;')
         (output/('zephyr-'+name+'.c')).write_text('#include "bt_security_port.h"\n'+text)
     text=raw['subsys/bluetooth/host/classic/br.c']
     # Its blocking key-size query is supplied by the actual earlier tagged

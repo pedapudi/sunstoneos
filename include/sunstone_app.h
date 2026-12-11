@@ -432,8 +432,8 @@ void ss_usb_wait(uint32_t wait_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
  * ss_counter_ticks()/24 epoch, clipped to the granted work finish. A deadline
  * at or before the current time returns at once. The main task and workers on
- * secondary cores use a precise timer. An unregistered CPU0 worker uses a
- * tick timeout rounded up past the deadline. Wake hints
+ * CPUs with local deadline timers use a precise timer. An unregistered worker
+ * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
  * may return early; recheck the operation after each return. An exhausted
  * granted work limit fails the application instead of creating a retry loop. */
 void ss_wait_until(uint64_t absolute_us);

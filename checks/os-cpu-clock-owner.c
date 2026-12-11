@@ -5,6 +5,7 @@
 #define a733_cpu_clock_inspect model_inspect
 #define a733_cpu_clock_burst model_burst
 #define a733_cpu_clock_request model_request
+#define a733_cpu_clock_return_big model_return_big
 #define a733_cpu_clock_settle model_settle
 #define a733_cpu_clock_report(read,cookie,out) model_report(read,cookie,out) /* function-like: the struct tag keeps its name */
 #define os_quiesce_requested model_quiesce_requested
@@ -13,6 +14,7 @@
 #undef a733_cpu_clock_inspect
 #undef a733_cpu_clock_burst
 #undef a733_cpu_clock_request
+#undef a733_cpu_clock_return_big
 #undef a733_cpu_clock_settle
 #undef a733_cpu_clock_report
 #undef os_quiesce_requested
@@ -41,7 +43,8 @@ int os_granted(unsigned mask){return mask&&(session.granted&mask)==mask;}
 /* The performance service (checks/perf-os-model.c models it): a grant without perf never reaches it, in FOLLOW or
  * before. With perf its first step answers "not yet" and its second a terminal failure, whose state word the refusal
  * must record. */
-static unsigned perf_steps;
+static unsigned perf_steps,perf_busy;
+int os_perf_busy(void){check(session.cpu_clock.perf!=0,93);return (int)perf_busy;}
 #define PERF_WORD (UINT32_C(0x80000000)|UINT32_C(0x2a)<<4)
 int os_perf_step(struct a733_cpu_clock *c,const struct a733_thermal_policy *p,int burst)
 {(void)c;(void)p;(void)burst;check(session.cpu_clock.perf!=0,90);return ++perf_steps==1 ? 0 : -1;}
@@ -92,6 +95,11 @@ enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_
     c->applied_mhz[d]=target;
     pending=1;return A733_CPU_CLOCK_PENDING;
 }
+enum a733_cpu_clock_status model_return_big(struct a733_cpu_clock *c,uint64_t end)
+{
+    check(c->closing,98);
+    return model_request(c,A733_CPU_BIG,A733_CPU_CLOCK_THROTTLE_MHZ,end);
+}
 /* A settle lowers the cluster's rail to its rate's point: 800 mV for CPU-L at 494 MHz and CPU-B at 1014 MHz in bin 4.
  * Mode 5's first settle expires instead. */
 enum a733_cpu_clock_status model_settle(struct a733_cpu_clock *c,enum a733_cpu_domain d,uint64_t end)
@@ -124,6 +132,7 @@ void os_cpu_owner_check(unsigned mode)
         if(mode==6)owner.driver.applied_mhz[A733_CPU_BIG]=2002;
         const unsigned before=owner.count;
         returning=1;
+        check(os_cpu_clock_busy(),94);
         if(mode==6)check(os_cpu_clock_step(&thermal_policy)==1&&requests==1&&targets[0]==1014&&!settles,31);
         check(os_cpu_clock_step(&thermal_policy)==1&&settles==1&&settled[0]==A733_CPU_LITTLE,32);
         if(mode==5){
@@ -145,6 +154,8 @@ void os_cpu_owner_check(unsigned mode)
         /* With perf the inspections lead straight to FOLLOW and the service; its failure ends the owner with the
          * service's word in the record, in phase FOLLOW. */
         check(os_cpu_clock_step(&thermal_policy)==1&&perf_steps==1&&!requests,20);
+        perf_busy=1;check(os_cpu_clock_busy(),95);
+        perf_busy=0;check(!os_cpu_clock_busy(),96);
         check(os_cpu_clock_step(&thermal_policy)==-1&&perf_steps==2&&fail_notes==1,21);
         check(fail_value==(PERF_WORD|A733_CPU_CLOCK_READY)&&(fail_site>>24&3u)==FOLLOW,22);
         goto done;
@@ -169,6 +180,7 @@ void os_cpu_owner_check(unsigned mode)
     /* FOLLOW without perf: later steps follow the driver and never reach the performance service, so a session
      * without perf makes no readback snapshot (the radio session's board run failed in that service, cpu.c 275). */
     for(unsigned i=0;i<8;++i)check(os_cpu_clock_step(&thermal_policy)==1&&requests==3&&!perf_steps&&!fail_notes,19);
+    check(!os_cpu_clock_busy(),97);
 done:
     os_check_result=1;__asm__ volatile("brk #0");for(;;){}
 }

@@ -163,7 +163,7 @@ throttles at 90 °C and stops at 110 °C ([thermal.md](../thermal.md)).
 | P order | P before or after N by direction | P written while parked; the order has no effect while the domain runs from the oscillator |
 | Modulation enables | Set at probe | Refused when set |
 | DSU | Rule above; clock only | Writable under the rule's cap and CPU-L's voltage ceiling; no voltage write |
-| Thermal | Passive cooling from 70 °C | THROTTLE: clusters to 1014 MHz; DSU requests held to 780 MHz |
+| Thermal | The 90 °C passive trip binds the cooling device | Bin-4 steps from top to 1196/1404/910 MHz and then to 1014/1014/598 MHz |
 
 Parking is the one divergence. The kernel never parks a running cluster; it relies on modulation, under which N alone does not define the rate, so the driver keeps boot0's park. boot0 parks CPU-L while CPU0 executes, the only vendor precedent for parking a running cluster. The kernel's DSU floor for a fast CPU-B and its automatic DSU lowering are left to the owner: the driver changes the DSU only on request and checks the three-quarters cap only on a DSU request, so the owner lowers the DSU before a cluster. The vendor raises the DSU to 910 MHz, the fastest DSU point at 800 mV, just before CPU-B reaches 1488 MHz or more; the driver's cap admits 910 MHz only once CPU-B runs above 1214 MHz, so the owner raises the DSU right after CPU-B.
 
@@ -179,7 +179,11 @@ An image that owns the CPU clocks raises each domain to its top point at start, 
 
 On port 3-3 that is DCDC3 `0xb7` and CPU-B 2002 MHz (N = 77), DCDC5 `0xb2` and CPU-L 1794 MHz (N = 69), and the DSU at 1274 MHz (N = 49).
 
-Lower points are optional modes. THROTTLE (thermal) holds the clusters at 1014 MHz and DSU requests at 780 MHz or below, both 800 mV in every bin; CRITICAL ends the session. Power saving requests any row of the bin's column; a lowering follows the vendor order: the DSU first, then the cluster, then its voltage.
+Lower points are optional performance modes. A managed bin-4 thermal
+transition reduces the DSU and clusters in the order allowed by their
+ratio and voltage requirements. Both supplies reach 800 mV if the rail
+ledger recorded that floor. CRITICAL ends the session.
+[Thermal policy and clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points)
 
 The OS image's clock owner (`apps/os/cpu.c`) requests CPU-B, then CPU-L, each once its own sensor has a reading, and, for a grant of both clusters only, then the DSU at the point that `a733_cpu_clock_dsu_top` derives from the rates that CPU-L and CPU-B reached. A one-cluster grant leaves the DSU at its boot point. `apps/os/admission.c` accepts a grant of both clusters. Each grant is bound to one session; a standing per-board record for the top points, which the resident lifetime also needs, is not implemented.
 
@@ -208,7 +212,7 @@ Each returning step is a CPU0 image on the provider path of bundle 15 ([board-bu
 | 6 | All-core workload at CPU-B 2002, CPU-L 1794, DSU 1274 MHz | 32 rounds on every core; relock parks 55, 70 and 69 µs; CPU-B lowered in 54 µs; 37.1 °C | `cpu-top-opp-step6-run` |
 | 6 | Background-task progress at the top points | 3.85 times on the A55 cores, 2.06 times on the A76 cores against the same image at the boot rates | `cpu-top-opp-step6-background` |
 
-Measured at the top points against the boot rates, a CPU-bound loop runs about 3.85 times faster on the A55 cores and 2.06 times faster on the A76 cores. The A76 core runs 1.10 to 1.12 times as many iterations per cycle as an A55 core. The shipped Orange Pi kernel leaves the DSU driver out and keeps the DSU at 494 MHz, so the DSU's top point comes from Allwinner's table and driver alone.
+At the top points, the per-core relaxed atomic increment loop runs about 3.85 times faster on the A55 cores and 2.06 times faster on the A76 cores than at their boot rates. Its A76-to-A55 ratio is 1.10 to 1.12 iterations per cycle. The separate compute benchmark measures 3.22 times the integer work and 3.67 times the NEON work per cycle on A76. [CPU topology results](../status/cpu-topology.md) The shipped Orange Pi kernel leaves the DSU driver out and keeps the DSU at 494 MHz, so the DSU's top point comes from Allwinner's table and driver alone.
 
 ## Limitations
 

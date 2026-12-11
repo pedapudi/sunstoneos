@@ -2,6 +2,12 @@
 #include "a733_cpu_coherence.h"
 .section .text.a733_cpu_continue,"ax"
 .balign 4
+.global a733_speculation_mitigations
+#ifdef SUNSTONE_A733_SPECULATION_OFF
+.equ a733_speculation_mitigations, 0
+#else
+.equ a733_speculation_mitigations, 1
+#endif
 .global a733_cpu_secondary_continue
 .type a733_cpu_secondary_continue,%function
 a733_cpu_secondary_continue:
@@ -140,6 +146,13 @@ a733_cached_enter_el1:
     // waits without an EL1 trap (EC=0x01).
     orr x25, x2, #(1 << 18)
     orr x25, x25, #(1 << 16)
+#ifdef SUNSTONE_A733_SPECULATION_OFF
+    // Task frames can migrate, so require FEAT_SSBS on every core.
+    mrs x2, id_aa64pfr1_el1
+    tst x2, #(0xf << 4)
+    b.eq a733_cached_el3_fault
+    orr x25, x25, #(1 << 44) // DSSBS supplies SSBS on exceptions to EL1.
+#endif
     msr tpidr_el1, x20
     // TPIDRRO_EL0 is UNKNOWN at reset. A zero task field makes the FreeRTOS
     // port read the core index through SVC until it first resumes a task.
@@ -159,6 +172,9 @@ a733_cached_enter_el1:
     adr x2, .Lel1
     msr elr_el3, x2
     mov x2, #0x3c5
+#ifdef SUNSTONE_A733_SPECULATION_OFF
+    orr x2, x2, #(1 << 12) // The first EL1 entry also runs with SSBS set.
+#endif
     msr spsr_el3, x2
     dsb sy
     isb
@@ -183,14 +199,16 @@ a733_cached_enter_el1:
 #else
     b.ne a733_cached_cold_fault
 #endif
-    // The coherence plan admitted this core's MPIDR and MIDR as a pair.
-    // Only A76 (cores 6 and 7) needs BHB clearing at lower-EL entry.
     adrp x2, a733_cached_el1_vectors
     add x2, x2, :lo12:a733_cached_el1_vectors
+#ifndef SUNSTONE_A733_SPECULATION_OFF
+    // The coherence plan admitted this core's MPIDR and MIDR as a pair.
+    // The A76 cores use the table with BHB clearing on lower-EL entry.
     adrp x3, a733_cached_el1_bhb_vectors
     add x3, x3, :lo12:a733_cached_el1_bhb_vectors
     cmp x20, #6
     csel x2, x2, x3, lo
+#endif
     msr vbar_el1, x2
     isb
     msr icc_ctlr_el1, xzr
@@ -447,6 +465,7 @@ a733_cached_cold_vectors:
 a733_cached_el1_vectors:
     el1_vector_table 0
 .size a733_cached_el1_vectors,.-a733_cached_el1_vectors
+#ifndef SUNSTONE_A733_SPECULATION_OFF
 .balign 2048
 .global a733_cached_el1_bhb_vectors
 .type a733_cached_el1_bhb_vectors,%object
@@ -462,6 +481,7 @@ a733_cached_el1_bhb_vectors:
     msr tpidr_el1, x16
     clear_bhb nsh
     b .Lsync_classify
+#endif
 .Lsync:
     // Classify without touching a possibly invalid SP. Exception entry masks
     // DAIF. TPIDR_EL1 holds only the core index, recoverable from MPIDR, so it

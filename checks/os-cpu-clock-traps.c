@@ -9,6 +9,6 @@ TRAP(a733_rail_acquire) TRAP(a733_rail_floor) TRAP(a733_rail_poll) TRAP(a733_rai
 /* The ungranted adapter step cannot publish applied OPPs either. The admitted
  * owner fixture receives and checks real clock publications. */
 TRAP(os_obs_clock)
-TRAP(a733_thermal_policy_level) TRAP(a733_thermal_policy_seen)
+TRAP(a733_thermal_policy_level) TRAP(a733_thermal_policy_seen) TRAP(a733_thermal_policy_cooling)
 void board_fail_note(uint32_t site,uint32_t value,const void *caller){(void)site;(void)value;(void)caller;__asm__ volatile("brk #0");}
 char providers[262144] __attribute__((aligned(64)));

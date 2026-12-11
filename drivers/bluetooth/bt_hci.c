@@ -22,11 +22,16 @@ static const uint16_t config_opcodes[]={0x0c01,0x0c05,0x0c16,0x0c15,0x0c1c,0x0c1
 static const unsigned config_returns[]={1,1,1,3,1,5,1,2};
 static const uint16_t audio_opcodes[]={0x0c01,0x0c05,0x0c16,0x0c15,0x0c1c,0x0c1b,0x0c2f,0x0c2e,0x0c5b,0x0c5a,0x0c1a,0x0c19};
 static const unsigned audio_returns[]={1,1,1,3,1,5,1,2,1,2,1,2};
-static unsigned config_count(const struct bt_hci *h){return h->incoming_config.synchronous_audio ? 12 : 8;}
+static const uint16_t outgoing_audio_opcodes[]={0x0c01,0x0c15,0x0c2f,0x0c2e,0x0c5b,0x0c5a};
+static const unsigned outgoing_audio_returns[]={1,3,1,2,1,2};
+static unsigned config_count(const struct bt_hci *h)
+{return h->outgoing_audio ? 6 : h->incoming_config.synchronous_audio ? 12 : 8;}
 static uint16_t config_opcode(const struct bt_hci *h,unsigned stage)
-{return h->incoming_config.synchronous_audio ? audio_opcodes[stage] : config_opcodes[stage];}
+{return h->outgoing_audio ? outgoing_audio_opcodes[stage] :
+    h->incoming_config.synchronous_audio ? audio_opcodes[stage] : config_opcodes[stage];}
 static unsigned config_return(const struct bt_hci *h,unsigned stage)
-{return h->incoming_config.synchronous_audio ? audio_returns[stage] : config_returns[stage];}
+{return h->outgoing_audio ? outgoing_audio_returns[stage] :
+    h->incoming_config.synchronous_audio ? audio_returns[stage] : config_returns[stage];}
 /* Core5.4 §7.3.1: only Classic events a stack owner consumes. Connection,
  * disconnection, authentication, encryption, remote features, hardware error,
  * flush, PIN/link-key, synchronous link, key refresh and SSP events stay
@@ -36,26 +41,57 @@ static const uint8_t config_mask[]={0xbc,0x84,0xe1,0x00,0x00,0x98,0x2f,0x04};
 static uint16_t le16(const uint8_t *p) { return (uint16_t)p[0]|((uint16_t)p[1]<<8); }
 static int fail(struct bt_hci *h)
 { bt_h4_fail(&h->transport);h->state=BT_HCI_FAULT;return -1; }
+static int receive_outside_hci(const struct bt_hci *h,const struct bt_h4_record *records,unsigned count)
+{
+    const size_t bytes=(size_t)count*sizeof(*records);
+    if(count<BT_HCI_BOOT_RX_RECORDS || bytes/sizeof(*records)!=count ||
+       !a733_span_incl_nonempty(records,bytes) || (uintptr_t)records%_Alignof(struct bt_h4_record) ||
+       !bt_range_disjoint_empty(h,sizeof(*h),records,bytes))return 0;
+    for(unsigned i=0;i<count;++i){
+        const struct bt_h4_storage *s=&records[i].storage;
+        if(!bt_range_disjoint_empty(h,sizeof(*h),s->bytes,s->capacity))return 0;
+    }
+    return 1;
+}
 int bt_hci_init(struct bt_hci *h, const struct bt_h4_binding *b,
-                const struct bt_h4_storage *s, unsigned count,
+                struct bt_h4_record *records, unsigned count,
                 uint64_t deadline, uint64_t timeout)
 {
-    if(!h || !b || !s || count<2 || count>BT_H4_SLOTS || !timeout || !deadline ||
+    if(!h || !b || !timeout || !deadline ||
        h->state!=BT_HCI_CLOSED || !b->uart ||
-       !bt_range_disjoint_empty(h,sizeof(*h),b,sizeof(*b)) || !bt_range_disjoint_empty(h,sizeof(*h),s,count*sizeof(*s)) ||
-       !bt_range_disjoint_empty(h,sizeof(*h),b->uart,sizeof(*b->uart))) return -1;
-    for(unsigned i=0;i<count;++i) if(!bt_range_disjoint_empty(h,sizeof(*h),s[i].bytes,s[i].capacity)) return -1;
+       !bt_range_disjoint_empty(h,sizeof(*h),b,sizeof(*b)) ||
+       !bt_range_disjoint_empty(h,sizeof(*h),b->uart,sizeof(*b->uart)) ||
+       !receive_outside_hci(h,records,count))return -1;
     /* H4 validates all storage before mutation; its initial callback may fail
      * after admission. Such failure retains the outer lifetime too. */
-    int result=bt_h4_init(&h->transport,b,s,count,deadline);
+    int result=bt_h4_init(&h->transport,b,records,count,deadline);
     if(result!=1) return h->transport.state==BT_H4_FAULT ? fail(h) : -1;
     h->self=h;h->acl_owner=0;h->synchronous_owner=0;h->incoming_config=(struct bt_hci_incoming_config){0};
-    h->configuration_deadline=0;h->configuration_stage=0;h->configured=0;h->synchronous_ready=0;
+    h->configuration_deadline=0;h->configuration_stage=0;h->configured=0;h->synchronous_ready=0;h->outgoing_audio=0;
     h->identity=(struct bt_hci_identity){0};h->initialization_deadline=deadline;
     h->command_timeout_us=timeout;h->command_deadline=0;h->command_tag=0;
     h->stage=0;h->external_command=0;h->credits=1;h->opcode=0;h->last_status=0;h->command_accepted=0;
     h->return_deadline=0;h->scan_requested=0;h->scan_complete=0;h->stop_requested=0;h->return_command=0;
     h->command=BT_HCI_IDLE;h->state=BT_HCI_INITIALIZING;return 1;
+}
+size_t bt_hci_receive_capacity(const struct bt_hci *h,unsigned le_acl_length,unsigned incoming_acl_length)
+{
+    if(!h||h->self!=h||h->state!=BT_HCI_IDENTIFIED||le_acl_length>UINT16_MAX||
+       incoming_acl_length>UINT16_MAX)return 0;
+    const uint8_t *buffers=h->identity.buffer_size;
+    size_t capacity=(size_t)le16(buffers)+4u;
+    if(capacity<le_acl_length+4u)capacity=le_acl_length+4u;
+    if(capacity<incoming_acl_length+4u)capacity=incoming_acl_length+4u;
+    if(capacity<buffers[2]+3u)capacity=buffers[2]+3u;
+    if(capacity<BT_H4_EVENT_BYTES)capacity=BT_H4_EVENT_BYTES;
+    return capacity;
+}
+int bt_hci_use_receive(struct bt_hci *h,struct bt_h4_record *records,unsigned count)
+{
+    if(!h||h->self!=h||h->state!=BT_HCI_IDENTIFIED||h->configured||h->synchronous_owner||
+       h->security_owner||!receive_outside_hci(h,records,count))return -1;
+    if(h->command!=BT_HCI_IDLE)return 0;
+    return bt_h4_use_receive(&h->transport,records,count);
 }
 int bt_hci_synchronous_supported(const struct bt_hci *h)
 {
@@ -71,38 +107,46 @@ int bt_hci_configuration_complete(const struct bt_hci *h)
 static int config_authority(struct bt_hci *h)
 {
     const struct bt_hci_incoming_config *c=&h->incoming_config;
-    return c->current(c->context,&h->transport.binding,c->service_generation,
-                      c->receive_latency_us)==1 ? 1 : fail(h);
+    if(c->current(c->context,&h->transport.binding,c->service_generation,c->receive_latency_us)==1)return 1;
+    h->authority_fault=1;
+    return fail(h);
 }
-int bt_hci_configure_incoming(struct bt_hci *h,const struct bt_hci_incoming_config *c,
-                              uint64_t deadline)
+static int configure_classic(struct bt_hci *h,const struct bt_hci_incoming_config *c,
+                             uint64_t deadline,unsigned outgoing_audio)
 {
     if(!h || h->self!=h || !c || !c->current || !c->service_generation || !c->receive_latency_us || c->synchronous_audio>1 ||
        (c->synchronous_audio && !bt_hci_synchronous_supported(h)) ||
        h->state!=BT_HCI_IDENTIFIED || h->scan_requested || h->identity.valid!=63 || h->command_tag!=6 ||
        h->acl_owner || h->configured || h->configuration_stage || h->configuration_deadline ||
        h->command!=BT_HCI_IDLE || h->external_command || deadline<=h->transport.now ||
-       c->accept_timeout_slots<0x00a0 || c->accept_timeout_slots>0xb540 ||
-       c->page_interval_slots<0x0012 || c->page_interval_slots>0x1000 || (c->page_interval_slots&1) ||
-       c->page_window_slots<0x0011 || c->page_window_slots>c->page_interval_slots ||
-       c->receive_latency_us>=(uint64_t)c->accept_timeout_slots*625-1 ||
        !bt_range_disjoint_empty(c,sizeof(*c),h,sizeof(*h)) ||
        !bt_range_disjoint_empty(c,sizeof(*c),h->transport.binding.uart,sizeof(struct a733_uart)) ||
        h->transport.state!=BT_H4_ACTIVE || h->transport.staged ||
        h->transport.assembling!=h->transport.count || h->transport.tx_offset!=h->transport.tx_length ||
-       (h->identity.features[4]&0x20u) || (h->identity.supported_commands[1]&3u)!=3u ||
-       !(h->identity.supported_commands[5]&0x40u) || !(h->identity.supported_commands[6]&1u) ||
+       (h->identity.features[4]&0x20u) || !(h->identity.supported_commands[5]&0x40u) ||
+       !(h->identity.supported_commands[7]&0x04u)) return -1;
+    if(outgoing_audio ? (!c->synchronous_audio || c->accept_timeout_slots || c->page_interval_slots || c->page_window_slots) :
+       (c->accept_timeout_slots<0x00a0 || c->accept_timeout_slots>0xb540 ||
+       c->page_interval_slots<0x0012 || c->page_interval_slots>0x1000 || (c->page_interval_slots&1) ||
+       c->page_window_slots<0x0011 || c->page_window_slots>c->page_interval_slots ||
+       c->receive_latency_us>=(uint64_t)c->accept_timeout_slots*625-1 ||
+       (h->identity.supported_commands[1]&3u)!=3u || !(h->identity.supported_commands[6]&1u) ||
        (h->identity.supported_commands[7]&0xccu)!=0xccu ||
-       (h->identity.supported_commands[8]&3u)!=3u) return -1;
+       (h->identity.supported_commands[8]&3u)!=3u)) return -1;
+    if(!bt_h4_receive_disjoint(&h->transport,c,sizeof(*c)))return -1;
     for(unsigned i=0;i<h->transport.count;++i)
-        if(h->transport.records[i].owner!=BT_H4_FREE ||
-           !bt_range_disjoint_empty(c,sizeof(*c),h->transport.records[i].storage.bytes,
-                    h->transport.records[i].storage.capacity)) return -1;
+        if(h->transport.records[i].owner!=BT_H4_FREE)return -1;
     struct bt_hci_incoming_config copied=*c;
     if(copied.current(copied.context,&h->transport.binding,copied.service_generation,copied.receive_latency_us)!=1) return -1;
-    h->incoming_config=copied;h->configuration_deadline=deadline;
+    h->incoming_config=copied;h->configuration_deadline=deadline;h->outgoing_audio=outgoing_audio;
     h->state=BT_HCI_CONFIGURING;return 1;
 }
+int bt_hci_configure_incoming(struct bt_hci *h,const struct bt_hci_incoming_config *c,
+                              uint64_t deadline)
+{return configure_classic(h,c,deadline,0);}
+int bt_hci_configure_outgoing_audio(struct bt_hci *h,const struct bt_hci_incoming_config *c,
+                                   uint64_t deadline)
+{return configure_classic(h,c,deadline,1);}
 int bt_hci_incoming_bound(struct bt_hci *h,uint64_t response)
 {
     if(!h || h->self!=h || h->state!=BT_HCI_IDENTIFIED || !h->configured ||
@@ -134,12 +178,13 @@ static int discovery_complete(uint16_t op,size_t n)
 static int advertising_complete(uint16_t op,size_t n)
 {return (op==0x2006 && n==15) || ((op==0x2008 || op==0x2009) && n==32) || (op==0x200a && n==1);}
 /* LE connection commands (include/bt_le.h) that complete with Command Complete: LE Set Event Mask, LE Read Buffer
- * Size, LE Create Connection Cancel and the two answers to LE Remote Connection Parameter Request. LE Create Connection
- * and LE Connection Update are acknowledged with Command Status and end with their LE events. */
+ * Size, local features, data length, LE Create Connection Cancel and the parameter request replies.
+ * Other asynchronous LE procedures return Command Status before their LE events. */
 static int le_complete(uint16_t op,size_t n)
 {
-    return (op==0x2001 && n==8) || (op==0x2002 && !n) ||
+    return (op==0x2001 && n==8) || (op==0x2002 && !n) || (op==0x2003 && !n) ||
         (op==0x200e && !n) || (op==0x2020 && n==14) || (op==0x2021 && n==3) ||
+        (op==0x2022 && n==6) || (op==0x202f && !n) ||
         (op==0x2018 && !n) || (op==0x201a && n==18) || (op==0x201b && n==2);
 }
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
@@ -149,6 +194,7 @@ int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64
         advertising_complete(op,n);
     if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
        (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) &&
+       (op!=0x2016 || n!=2) && (op!=0x2032 || n!=7) &&
        (op!=0x2019 || n!=28) && (op!=0x2025 || n) && (op!=0x2026 || n!=64) && !complete)return -1;
     int result=request(h,op,p,n,deadline);
     if(result==1 && complete)h->external_command=2;
@@ -220,7 +266,11 @@ int bt_hci_security_request(struct bt_hci *h,const void *owner,uint16_t op,const
 static int retain(struct bt_hci *h, const struct bt_h4_record *r)
 { return bt_h4_own(&h->transport,r->serial)==1 ? 1 : fail(h); }
 static int bad_record(struct bt_hci *h, const struct bt_h4_record *r)
-{ (void)retain(h,r);return fail(h); }
+{
+    h->fault_record=r->serial;
+    (void)retain(h,r);
+    return fail(h);
+}
 static void copy(uint8_t *to, const uint8_t *from, unsigned n)
 { for(unsigned i=0;i<n;++i) to[i]=from[i]; }
 static int dispatch(struct bt_hci *h, const struct bt_h4_record *r)
@@ -260,8 +310,14 @@ static int dispatch(struct bt_hci *h, const struct bt_h4_record *r)
         if(stage>=config_count(h) || cs || n!=3+config_return(h,stage)) return bad_record(h,r);
         h->last_status=p[5];
         if(p[5]) return bad_record(h,r);
-        const struct bt_hci_incoming_config *c=&h->incoming_config;
+        struct bt_hci_incoming_config *c=&h->incoming_config;
         unsigned op=config_opcode(h,stage);
+        if(h->outgoing_audio && op==0x0c15) {
+            const uint16_t slots=le16(p+6);
+            if(slots<0x00a0 || slots>0xb540 || c->receive_latency_us>=(uint64_t)slots*625-1)
+                return bad_record(h,r);
+            c->accept_timeout_slots=slots;
+        }
         if((op==0x0c15 && le16(p+6)!=c->accept_timeout_slots) ||
            (op==0x0c1b && (le16(p+6)!=c->page_interval_slots || le16(p+8)!=c->page_window_slots)) ||
            (op==0x0c19 && p[6]!=2) || ((op==0x0c2e || op==0x0c5a) && p[6]!=1)) return bad_record(h,r);
@@ -320,7 +376,12 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
     if(h->command==BT_HCI_SENDING && h->transport.tx_offset==h->transport.tx_length)
         h->command=BT_HCI_WAITING;
     const struct bt_h4_record *r=bt_h4_next(&h->transport,BT_H4_COMPLETE);
-    if(r && dispatch(h,r)!=1) return -1;
+    if(r){
+        BT_MEASURE_BEGIN(measure);
+        const int result=dispatch(h,r);
+        bt_measure_record(measure,r->type,r->length,0);
+        if(result!=1)return -1;
+    }
     if(!h->scan_requested && h->state==BT_HCI_INITIALIZING && h->command==BT_HCI_IDLE && h->credits &&
        !h->transport.staged && h->transport.assembling==h->transport.count &&
        !bt_h4_next(&h->transport,BT_H4_COMPLETE)) {
@@ -338,7 +399,10 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
         unsigned stage=h->configuration_stage;uint8_t params[8]={0};size_t n=0;
         if(stage>=config_count(h))return fail(h);
         unsigned op=config_opcode(h,stage);
-        if(op==0x0c01) {copy(params,config_mask,8);n=8;}
+        if(op==0x0c01) {
+            copy(params,config_mask,8);n=8;
+            if(h->outgoing_audio){params[0]|=1u;params[5]|=0x40u;}
+        }
         else if(op==0x0c05) n=1;
         else if(op==0x0c16) {params[0]=(uint8_t)c->accept_timeout_slots;params[1]=(uint8_t)(c->accept_timeout_slots>>8);n=2;}
         else if(op==0x0c1c) {

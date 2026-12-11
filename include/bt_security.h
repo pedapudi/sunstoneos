@@ -3,6 +3,7 @@
 #define SUNSTONE_BT_SECURITY_H
 #include "bt_acl.h"
 #include "bt_security_port.h"
+#include "sunstone_classic.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -12,6 +13,7 @@ struct bt_security_policy {
     uint8_t peer[6],pin[17];
     unsigned allow_just_works,minimum_level;
     uint64_t deadline;
+    unsigned report_refusal;
 };
 struct bt_security {
     const struct bt_security *self;
@@ -19,7 +21,10 @@ struct bt_security {
     TaskHandle_t owner;
     atomic_uint *recovery;
     struct bt_security_policy policy;
-    struct bt_conn connections[BT_ACL_LINKS];
+    struct ss_classic_pairing_trace trace;
+    struct bt_conn *connections;
+    struct bt_keys_link_key *keys;
+    unsigned key_count;
     struct bt_security_command commands[BT_SECURITY_COMMANDS];
     struct net_buf allocation;
     uint64_t firmware_generation,uart_generation,now,tag,command_deadline;
@@ -28,20 +33,30 @@ struct bt_security {
     unsigned pairing_complete,secure_supported,extended_pages;
     unsigned stopping;
 };
-/* One native controller, one task, fixed lifetime RAM keys; no overwrite,
- * persistence, key export, automatic retry or fallback to unencrypted service.
+/* One native controller, one owner task and application-sized RAM keys.
+ * The owner neither retries automatically nor falls back to unencrypted service.
  * Policy copies one actual admitted peer and explicit pairing consent/PIN.
  * Upstream SSP supplies pairing policy; copied command admission does not
  * establish success. Exact tagged completion, authentication, encryption and
  * key-size observations establish service security together. */
 int bt_security_init(struct bt_security *,struct bt_acl *,TaskHandle_t,
-                     atomic_uint *recovery,const struct bt_security_policy *,uint64_t timeout_us);
+                     atomic_uint *recovery,const struct bt_security_policy *,uint64_t timeout_us,
+                     struct bt_conn *,struct bt_keys_link_key *,unsigned key_count);
+/* Apply one candidate from the application task's persistent store. Call on
+ * the owner task before reserving any ACL link. Returns 1, 0 if the declared
+ * table is full, or -1 for invalid state or input. */
+int bt_security_import_bond(struct bt_security *,const struct ss_classic_bond *);
+/* Copy a bond for this verified live ACL generation to the owner caller.
+ * 'restored' is set after a previously cached key was supplied. Returns 1,
+ * 0 when there is no verified bond, or -1 for invalid state or outputs. */
+int bt_security_bond(struct bt_security *,uint64_t acl_generation,
+                     struct ss_classic_bond *,unsigned *restored);
 /* Attach a reserved actual ACL generation before lower connection polling.
  * Handles are borrowed only from that exact connected slot. No handle reuse or
  * key-slot reclamation is admitted during the controller lifetime. The peer is
  * attached again only after its earlier attempt closed before any handle
- * existed, with no key, borrow, result or queued command; each such retry
- * retains one more of the BT_ACL_LINKS entries, and exhaustion returns 0. */
+ * existed, with no key, borrow, result or queued command. Each reserved ACL
+ * slot has a security connection in the declared storage. */
 int bt_security_attach(struct bt_security *,uint64_t acl_generation);
 /* One ACL/HCI step, then at most one queued command submission. */
 int bt_security_step(struct bt_security *,unsigned budget,uint64_t deadline);
@@ -49,6 +64,9 @@ int bt_security_step(struct bt_security *,unsigned budget,uint64_t deadline);
  * command work after their step, never advances HCI a second time. */
 int bt_security_service(struct bt_security *,uint64_t deadline);
 int bt_security_start(struct bt_security *,uint64_t acl_generation);
+/* Auth/pairing HCI status for the attached generation once commands retire.
+ * Zero while pending or absent. A negative return means owner or link fault. */
+int bt_security_refusal(struct bt_security *,uint64_t acl_generation);
 /* Close new pairing/configuration admission without dropping copied commands,
  * accepted acknowledgements or keys. Existing service/ACL callbacks drain
  * accepted work under the earlier of this bound and their original deadlines.

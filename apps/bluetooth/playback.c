@@ -140,7 +140,7 @@ int bluetooth_playback_step(struct bluetooth_application *a,struct bt_sco *q,uin
         ++playback.next_owner;playback.pcm_offset=0;available=0;
     }
     if(cancel||atomic_load_explicit(&playback.closed,memory_order_acquire))return 1;
-    unsigned open=0;for(unsigned i=0;i<BT_SCO_LINKS;++i)open|=q->links[i].generation==audio&&q->links[i].phase==BT_SCO_OPEN;
+    unsigned open=0;for(unsigned i=0;i<q->link_count;++i)open|=q->links[i].generation==audio&&q->links[i].phase==BT_SCO_OPEN;
     if(!open)return 1;
     if(!playback.ready&&now>=playback.next_frame){
         const uint8_t *pcm=NULL;uint8_t zero[240]={0};
