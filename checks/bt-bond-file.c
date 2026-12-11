@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "bond_card.h"
 #include "bt_le_security.h"
+#include "sunstone_app.h"
 #include "sunstone_bonds.h"
 #include "sunstone_fs.h"
+#include "sunstone_storage.h"
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -54,6 +58,66 @@ static void require_empty_le_table(void)
     }
 }
 
+static const uint8_t bounds[] = {'S', 'S', 'B', 'W', '0', '0', '0', '4'};
+static struct fwr_device card;
+static int opened, writable, registered;
+static uint64_t written;
+static void *arena;
+
+int ss_storage_enable(const void *blob, size_t bytes)
+{
+    assert(!opened && !registered && bytes == sizeof(bounds) && !memcmp(blob, bounds, bytes));
+    opened = writable = 1;
+    return 1;
+}
+
+int ss_storage_open_read(void)
+{
+    assert(!opened && !registered);
+    opened = 1;
+    return 1;
+}
+
+int ss_storage_region(void *base, size_t bytes)
+{
+    assert(opened && writable && !registered && base == arena);
+    assert((uintptr_t)base % 64 == 0);
+    assert(bytes == 4096);
+    registered = 1;
+    return 1;
+}
+
+int ss_storage_device(struct fwr_device *device)
+{
+    assert(opened);
+    *device = card;
+    return 1;
+}
+
+int ss_storage_close(void)
+{
+    assert(opened && writable == registered);
+    opened = 0;
+    return 1;
+}
+
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **out)
+{
+    assert(!arena && access == (SS_MEMORY_READ | SS_MEMORY_WRITE));
+    assert(posix_memalign(&arena, 64, bytes) == 0);
+    memset(arena, 0, bytes);
+    *out = arena;
+    return 0;
+}
+
+int ss_memory_release(void *address)
+{
+    assert(address == arena && !opened);
+    free(arena);
+    arena = NULL;
+    return 0;
+}
+
 static int card_read(void *context, uint64_t lba, uint32_t count, uint8_t *bytes)
 {
     const int disk = *(const int *)context;
@@ -65,7 +129,8 @@ static int card_write(void *context, uint64_t lba, uint32_t count, const uint8_t
 {
     const int disk = *(const int *)context;
     const size_t length = (size_t)count * FWR_SECTOR;
-    assert((fcntl(disk, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert(opened && writable && registered && (fcntl(disk, F_GETFL) & O_ACCMODE) == O_RDWR);
+    written += length;
     return pwrite(disk, bytes, length, (off_t)(lba * FWR_SECTOR)) == (ssize_t)length;
 }
 
@@ -153,24 +218,18 @@ int main(int argc, char **argv)
     struct stat st;
     assert(disk >= 0 && !fstat(disk, &st) && st.st_size > 0 && st.st_size % FWR_SECTOR == 0);
 
-    struct ss_fs fs;
-    struct fwr_volume volume;
-    uint8_t cluster[FWR_SECTOR], window[2 * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR];
-    uint8_t buffer[SS_FS_MAX_FILES * FWR_SECTOR];
-    const struct fwr_config config = {
-        .device = {.context = &disk, .read = card_read, .write = card_write,
-                   .sectors = st.st_size / FWR_SECTOR, .au_sectors = 1},
-        .sectors = st.st_size / FWR_SECTOR,
-        .cluster_buffer = cluster, .cluster_buffer_bytes = sizeof(cluster), .fat_window = window,
-        .grow_bytes = FWR_SECTOR,
+    card = (struct fwr_device) {
+        .context = &disk, .read = card_read, .write = card_write,
+        .sectors = st.st_size / FWR_SECTOR, .au_sectors = 1,
     };
-    assert(!fwr_mount(&volume, &config));
-    assert(!ss_fs_init_files(&fs, &volume, buffer, FWR_SECTOR, 1));
+    assert(!bond_card_start(bounds, sizeof(bounds), !writing));
     if (writing)
-        save(&fs);
+        save(&bond_files);
     else
-        restore(&fs);
-    assert(!fwr_unmount(&volume));
+        restore(&bond_files);
+    struct fwr_wear wear = {0};
+    assert(!bond_card_close(&wear) && !opened && !arena);
+    assert(wear.bytes_written == written && (written != 0) == writing);
     if (writing)
         assert(!fsync(disk));
     assert(!close(disk));
