@@ -24,15 +24,10 @@ pins the selected vendor kernel at
 3. `sunxi_mmc_enable_sdio_irq`, lines 2132–2149, preserves unrelated mask bits
    when enabling or disabling the persistent function interrupt.
 
-The native controller uses a different transfer engine from the vendor driver.
-`sunxi_sdio.c` uses CPU FIFO transfers and a bounded FIFO batch rather than the
-vendor driver's DMA completion path. The event binding sets global interrupt
-enable in GCTRL and writes each request's interrupt mask before command start.
-The mask selects command completion and errors, plus data completion and the
-directional FIFO request for a data transfer. Accounted completion bits are
-acknowledged promptly and removed from the mask. The FIFO source is removed
-once every requested byte has moved. Existing response, byte-count, busy and
-late-error checks still decide completion.
+The native controller uses SMHC1 internal DMA for block transfers. The event binding
+enables interrupts in GCTRL and writes the request's interrupt mask before the command.
+For DMA transfers the host tracks controller data completion and IDMAC completion.
+Response, byte-count, busy and late-error checks still decide completion. [SDIO controller](../../drivers/storage/sunxi_sdio.c)
 
 The A733 user manual version 1.00, sections 11.3.8.13–17, defines the mask,
 raw status and FIFO watermarks. Event preparation programs and reads back

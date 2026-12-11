@@ -26,8 +26,8 @@ moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); ev
   (`network/tcp/tcp.h:93-95`) with a listen backlog. Its sockets are two rings indexed by sequence number. The reserve,
   commit, peek and consume calls (`tcp.h:103-110`) give in-place access in at most two parts, so a sender can encrypt
   straight into the TX ring. BBR is the default congestion control ([the BBR design](tcp-bbr.md)).
-- **The network task** owns every socket and runs in the radio owner on core 0 (`net:docs/network-task.md`, "On the
-  board"). It opens listening sockets with `net_tcp_listen` and accepts with `net_tcp_accept` (`net:network/net.h:100,103`).
+- **The network task** owns every socket and runs in the radio owner on core 5 in radio builds.
+  It opens listening sockets with `net_tcp_listen` and accepts with `net_tcp_accept`. [The network task](../network-task.md)
   An application reaches a socket through a shared page and the two rings (`network/sockring.h`); the side that waits sets
   a flag, and the other side wakes it only when the flag is set.
 - **What a server needed, and now has.** The task woke one client task for every socket, and sockets were opened only
@@ -98,15 +98,12 @@ must not be used for keys.
 ## 2. Layers and placement
 
 ```
- host (ssh, sftp)                     core 0 (the service mask)                               cores 1 to 5
- +--------------+   Wi-Fi   +------------------------------------------------+   rings   +------------------+
- |  OpenSSH     | <=======> | radio owner: network task, TCP, TRNG           |           | application task |
- +--------------+           |   ^ socket rings      ^ calls: listen, accept, |           | (its commands)   |
-                            |   v                   v close, entropy         |           +------------------+
-                            | SSH service task: transport, authentication,   | <=======> channel rings
-                            |   connection, shell, SFTP                      |
-                            |   -> SD owner (files)                          |
-                            +------------------------------------------------+
+ host                          core 5                         core 0                    application core
+ +---------+   Wi-Fi   +--------------------+   sockets   +------------------+   rings   +------------------+
+ | OpenSSH | <=======> | radio owner        | <=========> | SSH service      | <=======> | application task |
+ +---------+           | network task, TCP  |             | shell and SFTP   |           +------------------+
+                       +--------------------+             | SD owner (files) |
+                                                          +------------------+
 ```
 
 - **The protocol engine** is OS-free C in `network/ssh/`, like the TCP: it takes the bytes that arrived on a
@@ -292,10 +289,11 @@ extended-data header bytes. Outgoing packets stay within the 32,768-byte
 payload size that RFC 4253 section 6.1 requires peers to receive.
 [Channel sizing](../../network/ssh/ssh_channel.c), [Transport framing](../../network/ssh/ssh_internal.h)
 
-- **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
-  and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and
-  decrypted in place. Each byte therefore takes one cipher pass and one copy in each direction; the copy costs a
-  small fraction of the cipher's time.
+- **Copies.** An outgoing SFTP read goes from the file provider to the SFTP reply buffer, the channel payload
+  buffer, the transport output queue and the TCP transmit ring. Incoming bytes cross the receive ring, transport
+  input, channel input and SFTP request buffer, with compaction when the transport retains trailing bytes.
+  ChaCha20 and Poly1305 each traverse the bulk packet. [Channel copies](../../network/ssh/ssh_channel.c),
+  [Transport buffers](../../network/ssh/ssh_transport.c), [SFTP buffers](../../network/ssh/ssh_sftp.c)
 - **Channels do not block each other.** Each channel's window is space its consumer already holds, so a packet for a
   channel is always taken from the TCP ring when it arrives, and a stalled channel holds back only its own peer.
 - **Unauthenticated connections.** A peer on the network can open connections without a key, and each one holds its
