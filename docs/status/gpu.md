@@ -68,7 +68,7 @@ The 104 µs interval is a serial cost per job. Four jobs in flight still complet
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-44 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+45 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -116,4 +116,5 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1796895985250656318-68eed584` | 2026-12-10 | 3-1 | `55474b5811c7` | returned | passed | run_total 49.952 s, compute 1235.03 ms |
 | `1796896122150278060-bab6fece` | 2026-12-10 | 3-1 | `4398816f4573` | returned | passed | run_total 20.911 s, irq_to_notification_return_p50 4.625 us, irq_to_notification_return_p99 14.042 us, rtt_p50 103.458 us |
 | `1796896618589387531-fc82b0f4` | 2026-12-10 | 3-1 | `78f1c728eed2` | returned | passed | run_total 22.642 s, recoveries 1, peer_jobs 1, checksum 8840 |
+| `1796951068182903285-b2530211` | 2026-12-11 | 3-1 | `0b6d1a4a709d` | returned | passed | run_total 27.662 s, rtt_p50 102.583 µs, rtt_p99 108.625 µs, submit_wall_p50 3.833 µs, submit_return_to_irq_p50 90.792 µs, irq_to_notification_return_p50 4.875 µs, irq_to_notification_return_maximum 15.792 µs, irq_to_wait_return_p50 7.958 µs, individual_pipeline 9655.75 jobs/s, paired_pipeline 12409.2 jobs/s, paired_gain 28.516 %, individual_pipeline_submit_wall 39607.8 µs, paired_pipeline_submit_wall 28216.3 µs, completed_jobs 30066 jobs, verified_words 130 words |
 <!-- evidence-table:end -->

@@ -1,6 +1,6 @@
 # GPU jobs execute in the caller and complete through interrupts
 
-Status: **implemented** in `drivers/gpu/pvr_compute_queue.c`, `drivers/gpu/gpu_queue.c` and `include/gpu_queue.h`, and **qualified on the board** for 10,000 serial and 10,000 depth-four empty jobs on port 3-3. The initial latency and throughput budgets are not met ([gpu.jsonl](../evidence/gpu.jsonl), id `1793567368102223375-02dbc4e4`).
+Status: **implemented** in `drivers/gpu/pvr_compute_queue.c`, `drivers/gpu/gpu_queue.c` and `include/gpu_queue.h`. The board test covers serial submission and two depth-four pipelines, plus two vector additions with distinct fences in one KICK. The result and receipt are in [gpu.jsonl](../evidence/gpu.jsonl), entry `1796951068182903285-b2530211`.
 
 This design assumes familiarity with FreeRTOS tasks, device drivers and shared memory. A fence is the monotonically increasing firmware timeline value written after a job finishes. A client command buffer (CCCB) carries compute and timeline commands, and the shared kernel command buffer (KCCB) carries their KICK command.
 
@@ -57,6 +57,8 @@ Mappings and the initial MMU invalidation happen once at context creation. Per-j
 | --- | --- | --- |
 | Submission wall time, median (guarded ring, then admitted ring) | 13.458 µs, then 3.833 µs | `1793563967717509980-ac170b9a`, `1793567368102223375-02dbc4e4` in [gpu.jsonl](../evidence/gpu.jsonl) |
 | Empty-job round trip, median; pipeline at depth four | about 104 µs; 9,540 jobs/s | `1793567368102223375-02dbc4e4` |
+| Individual and two-job KICKs at depth four | 9,656 and 12,409 jobs/s | `1796951068182903285-b2530211` |
+| Submit wall time; submit return to IRQ entry; IRQ entry to acquired fence, medians | 3.833 µs; 90.792 µs; 7.958 µs | `1796951068182903285-b2530211` |
 | IRQ C-entry to notification return: median, 99th percentile, maximum | 4.792 µs, 6.0 µs, 152 µs, with the per-GPU interrupt lock; 4.625 µs, 14.042 µs, 290 µs on the same port without it; 2.292 µs, 8.167 µs, 118 µs on the 2026-11-01 build | `1796895965976080167-c713f619`, `1796896122150278060-bab6fece`, `1793567368102223375-02dbc4e4` |
 | Submission wall time maximum | 51.875 µs | `1793567368102223375-02dbc4e4` |
 | Share of aggregate job time inside device scheduling and shader execution; time in 154 reference jobs | 94.6%; 339.188 ms | `1793561022387122671-06be5388`, `1793560651607761780-3cb221f5` |
@@ -66,8 +68,8 @@ These observations do not isolate a firmware lower bound. The zero-element vecto
 
 ## Limitations and open work
 
-- The initial budgets of 5 µs submission CPU time, 20 µs from completion interrupt to the waiting task running, 50 µs for the 99th percentile empty-job round trip and 10,000 jobs per second remain unmet. The submission maximum does not establish a 5 µs CPU bound, and the round trip stays near 104 µs.
+- The two-job pipeline exceeds the initial target of 10,000 jobs per second. The p99 serial round trip remains 108.625 µs against a 50 µs target. The submit and IRQ samples measure elapsed time and contain scheduling delays.
 - The fixed GPU loops have bounded operation counts, but FreeRTOS's shared notification and scheduler locks need a bounded contention proof. The CPU timing record on `work/latency-1101` (`docs/status/latency.md`) records long waits on those locks and does not identify the origin of this run's tail samples.
 - Idle timeout and hysteresis remain an integration requirement for the lifecycle owner.
 - Host checks model delayed firmware reads, timeline writes and interrupts (coalescing, an interrupt during waiter registration, ring wrap and full, multiple clients, timeouts, retained failures) and reject a service hop or tick poll in submission and completion. Host timings do not establish board latency or speedup.
-- Open: explain the 104 µs round trip, then run queue-add and application recognition on the fast path against the 154-job reference.
+- Open: isolate firmware and execution time within the direct-path submit-to-IRQ interval and measure application recognition against the 154-job reference.
