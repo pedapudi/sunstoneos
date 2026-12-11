@@ -1,3 +1,4 @@
+#include <sunstone_stack_callbacks.h>
 #include "a733_mmc_platform_native.h"
 #include "a733_storage_update.h"
 #include "a733_platform_locks.h"
@@ -55,13 +56,13 @@ static int current(void *cookie)
 static int now(void *cookie,uint64_t *v)
 {
     struct a733_mmc_platform_native *n=cookie;
-    return a733_platform_lock_live(n->locks)&&n->locks->now(n->locks->context,v);
+    return a733_platform_lock_live(n->locks)&&SS_STACK_CALL(a733_platform_locks.now, n->locks->now)(n->locks->context,v);
 }
 static int admit(void *cookie,const struct a733_mmc_platform_config *c,const struct a733_clock_token *t)
 {
     struct a733_mmc_platform_native *n=cookie;
     if(c->kind!=n->kind||c->emmc_host!=n->emmc_host||!current(n))return -1;
-    int r=n->admit(n->admission_cookie,c,t);
+    int r=SS_STACK_CALL(a733_mmc_native.admit, n->admit)(n->admission_cookie,c,t);
     if(r==1){n->sd_profile=c->sd_profile;n->pf_switchable=c->pf_switchable;}
     return r;
 }
@@ -233,8 +234,20 @@ int a733_mmc_platform_native_init_selected(struct a733_mmc_platform_native *n,
        (kind!=SUNXI_MMC_SD&&kind!=SUNXI_MMC_EMMC)||(unsigned)host>A733_MMC_EMMC_SDC3||
        (kind==SUNXI_MMC_SD&&host))return 0;
     n->emmc_host=host;n->kind=kind;n->locks=locks;n->owner_task=task;n->admit=admission;n->admission_cookie=cookie;
-    n->operations=(struct a733_mmc_platform_ops){now,current,admit,enter,leave,retain,read32,write32,barrier,outside,
-        read_fifo,write_fifo,NULL};
+    n->operations=(struct a733_mmc_platform_ops){
+        .now_us = SS_STACK_BIND(a733_mmc_platform_ops.now_us, now),
+        .current = SS_STACK_BIND(a733_mmc_platform_ops.current, current),
+        .admit = SS_STACK_BIND(a733_mmc_platform_ops.admit, admit),
+        .enter = SS_STACK_BIND(a733_mmc_platform_ops.enter, enter),
+        .leave = SS_STACK_BIND(a733_mmc_platform_ops.leave, leave),
+        .retain = SS_STACK_BIND(a733_mmc_platform_ops.retain, retain),
+        .read = SS_STACK_BIND(a733_mmc_platform_ops.read, read32),
+        .write = SS_STACK_BIND(a733_mmc_platform_ops.write, write32),
+        .barrier = SS_STACK_BIND(a733_mmc_platform_ops.barrier, barrier),
+        .outside = SS_STACK_BIND(a733_mmc_platform_ops.outside, outside),
+        .read_fifo = SS_STACK_BIND(a733_mmc_platform_ops.read_fifo, read_fifo),
+        .write_fifo = SS_STACK_BIND(a733_mmc_platform_ops.write_fifo, write_fifo),
+    };
     n->update=NULL;n->bounds=NULL;n->holding=0;n->initialized=1;return 1;
 }
 

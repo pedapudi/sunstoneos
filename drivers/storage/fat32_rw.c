@@ -1,3 +1,4 @@
+#include <sunstone_stack_callbacks.h>
 #include "fat32_rw.h"
 #include "fat32_dir.h"
 #include <stdlib.h>
@@ -31,7 +32,7 @@ static int dev_read(struct fwr_volume *v, uint64_t sector, uint32_t count, uint8
     if (!count || sector < v->cfg.base || sector + count > v->total_end) return FWR_REFUSED;
     int settled = settle(v);                  /* the device takes one request at a time: a write-behind run finishes first */
     if (settled) return settled;
-    return d->read(d->context, sector, count, buffer) == 1 ? FWR_OK : FWR_IO;
+    return SS_STACK_CALL(fwr_device.read, d->read)(d->context, sector, count, buffer) == 1 ? FWR_OK : FWR_IO;
 }
 
 /* The only writable regions: both FATs, the FSInfo sector, and the data area at or after the floor. */
@@ -74,7 +75,7 @@ static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, cons
     if (settled) return settled;
     while (count) {
         uint32_t n = fwr_write_piece_sectors(sector, count, v->max_write, v->au);
-        if (d->yield) d->yield(d->context);
+        if (d->yield) SS_STACK_CALL(fwr_device.yield, d->yield)(d->context);
         unsigned phase = FWR_PHASE_DATA;
         if (!is_data) {
             if (sector >= v->fat1 && sector < v->fat1 + v->fat_sectors)
@@ -83,8 +84,8 @@ static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, cons
                 phase = v->flag_write == 1 ? FWR_PHASE_DIRTY2 : v->flag_write == 2 ? FWR_PHASE_CLEAN2 : FWR_PHASE_FAT2;
             else phase = sector == v->fsinfo ? FWR_PHASE_FSINFO : FWR_PHASE_DIRECTORY;
         }
-        int ok = d->write_classified ? d->write_classified(d->context, sector, n, data, phase, v->transaction_token)
-                                    : d->write(d->context, sector, n, data);
+        int ok = d->write_classified ? SS_STACK_CALL(fwr_device.write_classified, d->write_classified)(d->context, sector, n, data, phase, v->transaction_token)
+                                    : SS_STACK_CALL(fwr_device.write, d->write)(d->context, sector, n, data);
         if (ok != 1) return FWR_IO;
         account(v, sector, n, is_data);
         sector += n; count -= n; data += (size_t)n * S;
@@ -508,7 +509,7 @@ static void make_basis(const char *name, uint8_t sfn[11])
 
 static void stamp(const struct fwr_volume *v, uint32_t *date, uint32_t *time)
 {
-    uint32_t t = v->cfg.now ? v->cfg.now(v->cfg.now_context) : 0x00210000u;
+    uint32_t t = v->cfg.now ? SS_STACK_CALL(fwr_config.now, v->cfg.now)(v->cfg.now_context) : 0x00210000u;
     *date = t >> 16; *time = t & 0xffff;
 }
 
@@ -1200,8 +1201,8 @@ static int start_flight(struct fwr_file *f)
     uint64_t unit = flush_unit(f), unit_end = sector - sector % unit + unit;
     if (sector + sectors > unit_end) sectors = unit_end - sector;
     if (sectors > 0x7fffffffu || !guard(v, sector, (uint32_t)sectors)) return FWR_REFUSED;
-    if (d->yield) d->yield(d->context);
-    if (d->write_start(d->context, sector, (uint32_t)sectors, f->buffer, v->transaction_token) != 1) return 0;
+    if (d->yield) SS_STACK_CALL(fwr_device.yield, d->yield)(d->context);
+    if (SS_STACK_CALL(fwr_device.write_start, d->write_start)(d->context, sector, (uint32_t)sectors, f->buffer, v->transaction_token) != 1) return 0;
     f->flight_sector = sector; f->flight_sectors = (uint32_t)sectors; f->flight_to = boff + sectors * S;
     v->flushing = f;
     return 1;
@@ -1213,7 +1214,7 @@ static int64_t finish_flight(struct fwr_volume *v, int wait)
 {
     struct fwr_file *f = v->flushing;
     if (!f) return 0;
-    int st = v->cfg.device.write_status(v->cfg.device.context, wait);
+    int st = SS_STACK_CALL(fwr_device.write_status, v->cfg.device.write_status)(v->cfg.device.context, wait);
     if (!st) return 0;
     v->flushing = NULL;
     if (st < 0) return latch(f, FWR_IO);
@@ -1818,7 +1819,7 @@ static int transaction_enter(struct fwr_volume *v, unsigned operation)
     v->transaction_operation = operation; v->transaction_failed = 0;
     v->transaction_token = 0;
     if (v->cfg.device.transaction &&
-        v->cfg.device.transaction(v->cfg.device.context, FWR_TX_BEGIN, operation, &v->transaction_token) != 1)
+        SS_STACK_CALL(fwr_device.transaction, v->cfg.device.transaction)(v->cfg.device.context, FWR_TX_BEGIN, operation, &v->transaction_token) != 1)
         return FWR_REFUSED;
     v->transaction_depth = 1;
     return FWR_OK;
@@ -1829,7 +1830,7 @@ static int transaction_leave(struct fwr_volume *v, int result)
     if (--v->transaction_depth) return result;
     unsigned event = v->transaction_failed ? FWR_TX_ABORT : FWR_TX_COMMIT;
     if (v->cfg.device.transaction &&
-        v->cfg.device.transaction(v->cfg.device.context, event, v->transaction_operation, &v->transaction_token) != 1 && !result)
+        SS_STACK_CALL(fwr_device.transaction, v->cfg.device.transaction)(v->cfg.device.context, event, v->transaction_operation, &v->transaction_token) != 1 && !result)
         result = FWR_IO;
     v->transaction_token = 0;
     return result;
@@ -1840,7 +1841,7 @@ int fwr_probe(const struct fwr_device *d, uint8_t b[FWR_SECTOR], uint64_t *base,
 {
     if (!d || !d->read || !b || !base || !sectors || !cluster_bytes || !recovery_bitmap_bytes) return FWR_INVALID;
     struct { uint64_t base, sectors; } part, *out = &part;
-    if (d->read(d->context, 0, 1, b) != 1) return FWR_IO;
+    if (SS_STACK_CALL(fwr_device.read, d->read)(d->context, 0, 1, b) != 1) return FWR_IO;
     if (b[510] != 0x55 || b[511] != 0xaa) return FWR_NOT_FOUND;
     unsigned found = 0;
     for (unsigned i = 0; i < 4; ++i) {
@@ -1848,7 +1849,7 @@ int fwr_probe(const struct fwr_device *d, uint8_t b[FWR_SECTOR], uint64_t *base,
         if (e[4] == 0x0b || e[4] == 0x0c) { out->base = le32(e + 8); out->sectors = le32(e + 12); ++found; }
     }
     if (found != 1 || !out->sectors || out->base + out->sectors > d->sectors) return FWR_NOT_FOUND;
-    if (d->read(d->context, out->base, 1, b) != 1) return FWR_IO;
+    if (SS_STACK_CALL(fwr_device.read, d->read)(d->context, out->base, 1, b) != 1) return FWR_IO;
     if (b[510] != 0x55 || b[511] != 0xaa) return FWR_BAD_VOLUME;
     uint32_t bytes = le16(b + 11), spc = b[13], reserved = le16(b + 14), fats = b[16];
     if (bytes != S) return FWR_UNSUPPORTED;

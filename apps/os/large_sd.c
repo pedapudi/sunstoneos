@@ -5,6 +5,7 @@
  * holds use precise deadlines. SUNXI_MMC_READ_ONLY excludes write and erase
  * commands (checks/sd-read-only.py). A failure retains every uncertain resource.
  * The read-only interrupt composition awaits physical qualification. */
+#include <sunstone_stack_callbacks.h>
 #include "FreeRTOS.h"
 #include "task.h"
 #include "app_large.h"
@@ -142,7 +143,11 @@ static enum os_quiesce_result storage_quiesce_step(struct os_quiesce *q)
 static struct os_quiesce storage_quiesce={.owner=OS_QUIESCE_STORAGE,
     .order=OS_QUIESCE_DEVICES,.step=storage_quiesce_step};
 int os_sd_quiesce_register(void)
-{return !os_large_sd_declared()||os_quiesce_register(&storage_quiesce);}
+{
+    SS_STACK_TARGET(os_quiesce.step, storage_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    return !os_large_sd_declared()||os_quiesce_register(&storage_quiesce);
+}
 #endif
 #ifdef OS_SD_WRITE
 static struct a733_storage_bounds bounds;
@@ -736,8 +741,8 @@ const struct os_large_device *os_large_device(void)
         if(!sd_admission())return DIAGP(4,0);
         if (!configure(start18)) return DIAGP(4, 0);
         if (!a733_mmc_platform_native_init_selected(&native, &providers.shared.locks, xTaskGetCurrentTaskHandle(), SUNXI_MMC_SD,
-                A733_MMC_EMMC_SDC2, admit, &platform)) return DIAGP(5, 0);
-        native.operations.dma_sync = dma_sync;
+                A733_MMC_EMMC_SDC2, SS_STACK_BIND(a733_mmc_native.admit, admit), &platform)) return DIAGP(5, 0);
+        native.operations.dma_sync = SS_STACK_BIND(a733_mmc_platform_ops.dma_sync, dma_sync);
         unsigned init_line = a733_mmc_platform_init_detail(&platform, &config, &native.operations,
                 &native, &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
         if (init_line) return DIAGP(6, init_line);
@@ -800,12 +805,21 @@ const struct os_large_device *os_large_device(void)
     os_sd_pf_open = platform.pf_found; os_sd_pf_closed = 0;
     record_mode();
 #ifndef OS_SD_WRITE
-    if(!sunxi_mmc_set_irq(&platform.core,irq_taken,NULL)||!a733_mmc_platform_irq(&platform,1))return DIAGP(9,1);
+    if(!sunxi_mmc_set_irq(&platform.core,SS_STACK_BIND(sunxi_mmc.irq_taken, irq_taken),NULL)||!a733_mmc_platform_irq(&platform,1))return DIAGP(9,1);
     irq_owner_on=1;
     if(!irq_resume())return DIAGP(9,2);
     atomic_store_explicit(&storage_state,SD_OPEN,memory_order_release);
 #endif
-    device = (struct os_large_device){{NULL, sd_read, card.sectors}, {NULL, sd_submit, sd_poll}, 0, 0, buffers, (uint32_t)(buffer_bytes / 512u)};
+    device = (struct os_large_device){
+#ifdef OS_SD_WRITE
+        .sync = {NULL, SS_STACK_BIND(os_sd_hw.sync_read, sd_read), card.sectors},
+        .async = {NULL, SS_STACK_BIND(os_sd_hw.async_submit, sd_submit), SS_STACK_BIND(os_sd_hw.async_poll, sd_poll)},
+#else
+        .sync = {NULL, SS_STACK_BIND(fat32_device.read, sd_read), card.sectors},
+        .async = {NULL, SS_STACK_BIND(fat32_async.submit, sd_submit), SS_STACK_BIND(fat32_async.poll, sd_poll)},
+#endif
+        .buffers = buffers, .buffer_sectors = (uint32_t)(buffer_bytes / 512u),
+    };
     return &device;
 }
 
@@ -908,7 +922,7 @@ static int dr_poll(void *c)
 {
     struct drive *d = c;
     if(!sd_time_left(config.lifetime_deadline_us)){d->r=A733_MMC_ERROR;return 1;}
-    if (d->poll) return d->poll();
+    if (d->poll) return SS_STACK_CALL(sd_drive.poll, d->poll)();
     d->r = a733_mmc_platform_poll(&platform);
     if (d->write_bytes && !d->stopped && (d->r == A733_MMC_PENDING || d->r == A733_MMC_COMPLETE)) {
         const struct sunxi_mmc_result *result = &platform.core.result;
@@ -958,10 +972,22 @@ static void hw_irq_counts(uint32_t entries[8], uint32_t *stray, uint32_t *rechec
     *stray = atomic_load(&irq_stray_count);
 }
 static int dr_live(void *c) { (void)c; return sd_time_left(config.lifetime_deadline_us)&&board_live(NULL); }
+static struct storage_wait_ops drive_operations(struct drive *d, uint32_t recheck_us)
+{
+    return (struct storage_wait_ops){
+        .context = d,
+        .poll = SS_STACK_BIND(storage_wait_ops.poll, dr_poll),
+        .hint = SS_STACK_BIND(storage_wait_ops.hint, dr_hint),
+        .now_us = SS_STACK_BIND(storage_wait_ops.now_us, dr_now),
+        .sleep_until = SS_STACK_BIND(storage_wait_ops.sleep_until, dr_sleep),
+        .live = SS_STACK_BIND(storage_wait_ops.live, dr_live),
+        .recheck_us = recheck_us,
+    };
+}
 static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks)
 {
     struct drive d = {.r = A733_MMC_PENDING, .write_bytes = write_blocks * SUNXI_MMC_BLOCK_BYTES};
-    const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_us};
+    const struct storage_wait_ops ops = drive_operations(&d, recheck_us);
     if(storage_wait_run(&ops,sd_deadline(deadline))<0)d.r=A733_MMC_ERROR;
     return d.r;
 }
@@ -969,8 +995,8 @@ static int async_value;
 static int async_poll(void) { async_value = sd_poll(NULL); return async_value != 0; }
 static int hw_wait_async(void)
 {
-    struct drive d = {.r = A733_MMC_PENDING, .poll = async_poll};
-    const struct storage_wait_ops ops = {&d, dr_poll, dr_hint, dr_now, dr_sleep, dr_live, recheck_for(blocks_in_flight, 0)};
+    struct drive d = {.r = A733_MMC_PENDING, .poll = SS_STACK_BIND(sd_drive.poll, async_poll)};
+    const struct storage_wait_ops ops = drive_operations(&d, recheck_for(blocks_in_flight, 0));
     async_value = 0;
     /* sd_poll can consume more than one attempt. The outer wait covers
      * the full request and keeps its DMA buffer under platform ownership
@@ -1024,7 +1050,7 @@ static int hw_enable_writes(const uint8_t *blob, size_t bytes)
     memcpy(blob_copy, blob, bytes);
     if (!a733_storage_bounds_parse(&bounds, blob_copy, bytes)) return DIAG(22, bytes);
     os_sd_diag[3] = 0;                               /* count the verify reads */
-    if (!a733_storage_bounds_verify(&bounds, bounds_read, NULL)) return DIAG(23, bounds.state);
+    if (!a733_storage_bounds_verify(&bounds, SS_STACK_BIND(a733_storage_bounds.read, bounds_read), NULL)) return DIAG(23, bounds.state);
     if (!a733_storage_bounds_card_is(&bounds, card.cid)) return DIAG(25, card.cid[3]);          /* the bounds were made for another card: nothing is writable */
     if (!a733_mmc_platform_native_bind_bounds(&native, &platform, &bounds)) return DIAG(24, 0);
     return 1;
@@ -1124,7 +1150,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
     if (!d) return 0;
     /* The owner task sleeps on the controller interrupt and on one-shot timers (sunstone_deadline), never on the tick. */
     owner_task = xTaskGetCurrentTaskHandle();
-    if (!sd_admission() || !sunxi_mmc_set_irq(&platform.core, irq_taken, NULL)) { (void)DIAG(9, 0); return 0; }
+    if (!sd_admission() || !sunxi_mmc_set_irq(&platform.core, SS_STACK_BIND(sunxi_mmc.irq_taken, irq_taken), NULL)) { (void)DIAG(9, 0); return 0; }
     if (!a733_mmc_platform_irq(&platform, 1)) { (void)DIAG(9, 1); return 0; }
     irq_live = 1; irq_owner_on = 1;
     int armed = 0;
@@ -1135,8 +1161,20 @@ const struct os_sd_hw *os_sd_open_owner(void)
         if (r) armed = 1; else sd_pause();
     }
     if (!armed) { irq_live = 0; (void)DIAG(9, 3); return 0; }
-    hw = (struct os_sd_hw){d, card.sectors, card.sector_addressed, hw_allocation_unit, hw_enable_writes, hw_write_piece, hw_live,
-                           hw_set_write_region, hw_wait_async, hw_owner_sleep_us, hw_owner_wakes, hw_irq_counts, os_sd_close_owner, hw_closed};
+    hw = (struct os_sd_hw){
+        .device = d, .sectors = card.sectors, .sector_addressed = card.sector_addressed,
+        .allocation_unit = SS_STACK_BIND(os_sd_hw.allocation_unit, hw_allocation_unit),
+        .enable_writes = SS_STACK_BIND(os_sd_hw.enable_writes, hw_enable_writes),
+        .write_piece = SS_STACK_BIND(os_sd_hw.write_piece, hw_write_piece),
+        .live = SS_STACK_BIND(os_sd_hw.live, hw_live),
+        .set_write_region = SS_STACK_BIND(os_sd_hw.set_write_region, hw_set_write_region),
+        .wait_async = SS_STACK_BIND(os_sd_hw.wait_async, hw_wait_async),
+        .owner_sleep_us = SS_STACK_BIND(os_sd_hw.owner_sleep_us, hw_owner_sleep_us),
+        .owner_wakes = SS_STACK_BIND(os_sd_hw.owner_wakes, hw_owner_wakes),
+        .irq_counts = SS_STACK_BIND(os_sd_hw.irq_counts, hw_irq_counts),
+        .close = SS_STACK_BIND(os_sd_hw.close, os_sd_close_owner),
+        .closed = SS_STACK_BIND(os_sd_hw.closed, hw_closed),
+    };
     return &hw;
 }
 void os_sd_close_owner(void)
