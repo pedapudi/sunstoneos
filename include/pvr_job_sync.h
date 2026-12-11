@@ -22,7 +22,14 @@ struct pvr_job_sync_set {
 struct pvr_job_sync { struct pvr_sync_payload *payload; };
 enum pvr_sync_kind { PVR_SYNC_BINARY, PVR_SYNC_TIMELINE };
 struct pvr_job_sync_point { struct pvr_job_sync sync; uint64_t value; };
-struct pvr_job_sync_refs { struct pvr_job_sync wait, signal; struct pvr_job_sync *destination; };
+struct pvr_job_sync_refs {
+    struct pvr_job_sync wait, signal;
+    struct pvr_job_sync *destination;
+    /* Optional owner of the destination handle storage, released on either
+     * acceptance or retirement of a staged binding. Payloads remain captured. */
+    void (*release_destination)(void *);
+    void *destination_owner;
+};
 
 int pvr_job_sync_create(struct pvr_job_sync_set *, struct pvr_job_sync *, enum pvr_sync_kind, uint64_t initial);
 void pvr_job_sync_drop(struct pvr_job_sync *);
@@ -39,6 +46,9 @@ uint64_t pvr_job_sync_value(struct pvr_job_sync);
 int pvr_job_sync_bind(struct pvr_job_sync_set *, struct pvr_job_sync wait, struct pvr_job_sync *signal,
                       struct pvr_job_stage *, struct pvr_job_sync_refs *);
 void pvr_job_sync_accepted(struct pvr_job_sync_refs *);
+/* After the corresponding private completion UPDATE, confirm the GPU's
+ * binary signal and publish it to CPU predicates. */
+int pvr_job_sync_completed(struct pvr_job_sync_refs *);
 void pvr_job_sync_retire(struct pvr_job_sync_refs *);
 
 /* CPU signal and asynchronous null-job join, including wait-before-signal.

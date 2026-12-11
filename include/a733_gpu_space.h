@@ -27,6 +27,10 @@ int a733_gpu_space_init(struct a733_gpu_space *, struct umem *, uint16_t owner, 
  * SS_ACCESS_GPU_WRITE. Returns a umem status: UMEM_OK, UMEM_INVALID, UMEM_NOT_OWNED, or UMEM_HW when the tables refuse. */
 int a733_gpu_space_map(struct a733_gpu_space *, const struct umem_buf *, uint64_t offset, uint64_t bytes,
                        uint64_t address, uint32_t page_shift, uint32_t flags);
+/* For a service-resolved, private kernel PM allocation. A privileged caller
+ * must authenticate the VM's BO handle before supplying this backing. */
+int a733_gpu_space_map_pm(struct a733_gpu_space *, const struct umem_buf *, uint64_t offset, uint64_t bytes,
+                          uint64_t address, uint32_t flags);
 int a733_gpu_space_unmap_begin(struct a733_gpu_space *, uint64_t address, uint64_t bytes);
 void a733_gpu_space_flushed(struct a733_gpu_space *);
 /* UMEM_BUSY until flushed; UMEM_NOT_OWNED when no record of the buffer starts at address. */

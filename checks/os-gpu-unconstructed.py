@@ -15,11 +15,13 @@ import json
 from pathlib import Path
 import struct
 from elftools.elf.elffile import ELFFile
-from harness import machine as harness_machine, Image, hook_addresses, refused, save, skip_crumbs, seal_lifetime
+from harness import machine as harness_machine, Image, hook_addresses, refused, save, skip_crumbs, seal_lifetime, map_segments
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 
 ROOT=Path(__file__).resolve().parents[1]
+SCRATCH = 0x50000000
+
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 spec=importlib.util.spec_from_file_location('gpu_return_rules',ROOT/'apps/os/gpu-return.py')
 decoder=importlib.util.module_from_spec(spec);spec.loader.exec_module(decoder)
@@ -52,9 +54,8 @@ def run_image(path,output):
     cases += ['nonzero-'+field for field in gpu_fields]
     rows=[]
     for case in cases:
-        u=harness_machine();u.mem_map(0x41000000,0x1200000);u.mem_map(0x80000000,0x20000)
-        for address,data in image.parts:
-            if data:u.mem_write(address,data)
+        u=harness_machine()
+        map_segments(u, image.segments, extra=((SCRATCH, 0x20000),))
         skip_crumbs(u,image);seal_lifetime(u,image)
         def put(address,value,size=4):u.mem_write(address,int(value).to_bytes(size,'little'))
         def get(address,size=4):return int.from_bytes(u.mem_read(address,size),'little')
@@ -73,7 +74,7 @@ def run_image(path,output):
         put(field(board,'board_application','live_until'),60000000,8)
         put(prepared,1);put(field(grant,'ss_grant','devices'),16 if case=='granted-never-constructed' else 0)
         # The record that admission publishes (os_result_memory, apps/os/application.c), modeled in scratch memory.
-        published,capacity=0x80002000,64
+        published,capacity=SCRATCH + 0x2000,64
         u.mem_write(published,struct.pack('<7Q',0x31544c5553455241,1,56+capacity,123,456,0,0))
         put(image.address('published','/apps/os/application.c'),published,8)
         put(image.address('published_capacity','/apps/os/application.c'),capacity,8)
@@ -116,19 +117,19 @@ def run_image(path,output):
             else:state['worker_callbacks'].append(name);state['terminal']='unexpected-worker-callback';machine.emu_stop()
         hook_addresses(u,hooks,hook)
         def call(name,*args,terminal=False):
-            u.reg_write(UC_ARM64_REG_SP,0x8001f000);u.reg_write(UC_ARM64_REG_LR,0x80000000)
+            u.reg_write(UC_ARM64_REG_SP,SCRATCH + 0x1f000);u.reg_write(UC_ARM64_REG_LR,SCRATCH)
             for i,arg in enumerate(args):u.reg_write(UC_ARM64_REG_X0+i,arg)
             # Finish now checks wholly zero GPU state in both generic
             # quiescence and untouched retirement. Bound those byte walks
             # by the exact linked state size as well as fixed call overhead.
-            u.emu_start(image.address(name),0x80000000,count=1000000+24*gpu_bytes)
-            assert (state['terminal'] is not None) if terminal else u.reg_read(UC_ARM64_REG_PC)==0x80000000,(case,name,'execution budget or unexpected terminal')
+            u.emu_start(image.address(name),SCRATCH,count=1000000+24*gpu_bytes)
+            assert (state['terminal'] is not None) if terminal else u.reg_read(UC_ARM64_REG_PC)==SCRATCH,(case,name,'execution budget or unexpected terminal')
             return u.reg_read(UC_ARM64_REG_X0)&0xffffffff
         if case=='no-gpu-grant':assert call('os_gpu_queue_start_entry')==1
         payload=b'GPU-free application result\n' if capacity>=28 else b'GPU-free'
         assert 0<len(payload)<=capacity,(str(path),'fixture payload exceeds registered result capacity')
-        u.mem_write(0x80001000,payload)
-        call('ss_finish',0x80001000,len(payload),terminal=True)
+        u.mem_write(SCRATCH + 0x1000,payload)
+        call('ss_finish',SCRATCH + 0x1000,len(payload),terminal=True)
         success=case in ('no-gpu-grant','granted-never-constructed')
         result_address=published;receipt=bytes(u.mem_read(image.address('os_gpu_return_report'),64))
         finished=get(image.address('finished','/apps/os/application.c'))

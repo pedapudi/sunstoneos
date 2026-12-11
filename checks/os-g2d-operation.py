@@ -99,7 +99,7 @@ from unicorn import UC_HOOK_MEM_UNMAPPED
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
 from unicorn import arm64_const
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, instruction_sites, save, skip_crumbs
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, instruction_sites, map_segments, save, skip_crumbs
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
@@ -319,15 +319,11 @@ class Registers:
         self.words[offset] = value
 
 
-def run_case(image, parts, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
+def run_case(image, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
              fills=1, rotates=(), stray=None, converts=()):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     uc.mem_map(SURFACE, 2 * REGION_BYTES)
     uc.mem_map(RCQ, 0x300000)
     skip_crumbs(uc, image)
@@ -576,7 +572,7 @@ def run_case(image, parts, fields, name, width, height, stride, offset, refuse_c
             m.reg_write(getattr(arm64_const, f'UC_ARM64_REG_X{word & 31}'), MRS[word & 0xffffffe0])
         m.reg_write(UC_ARM64_REG_PC, address + 4)
     start = image.address('aarch64_device_cache')
-    hook_addresses(uc, [a for a in instruction_sites([(a, d) for a, d, _ in parts], lambda w: w & 0xffffffe0 in MRS)
+    hook_addresses(uc, [a for a in instruction_sites(image.parts, lambda w: w & 0xffffffe0 in MRS)
                         if start <= a < start + 0x100], mrs)
 
     def unmapped(m, access, address, size, value, data):
@@ -938,8 +934,6 @@ def main():
                             'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_session'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
         fields = {}
         for cu in elf.get_dwarf_info().iter_CUs():
             if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
@@ -1026,7 +1020,7 @@ def main():
     vendor, words = rotate_vendor(), convert_vendor()
     for name, shape, options in cases:
         try:
-            record, state, engine = run_case(image, parts, fields, name, *shape, **options)
+            record, state, engine = run_case(image, fields, name, *shape, **options)
             if name.startswith('surface'):
                 check_surface(record, state, engine)
             elif name in converts:
