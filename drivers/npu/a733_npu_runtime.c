@@ -1033,7 +1033,8 @@ static void start(struct npu_runtime *rt, unsigned i)
     ++rt->counters.steps[NPU_RUNTIME_STEP_START];
     uint64_t since = clock_us(rt);
     int started = npu_service_start(&rt->service, i, i + 1, rt->slot[i].timeout_us,
-                                    a733_counter_clock_now, rt->startup->providers.counter);
+                                    SS_STACK_BIND(npu_service_start.clock_us, a733_counter_clock_now),
+                                    rt->startup->providers.counter);
     timed(rt, NPU_RUNTIME_STEP_START, since);
     if (started == 2) {
         set_state(&rt->slot[i], NPU_RUNTIME_READY);

@@ -1313,7 +1313,7 @@ int npu_service_start(struct npu_service *s, unsigned client, unsigned command, 
          * initialization. Sample it first and allow one microsecond for their
          * different rounding phases, so the translated cutoff cannot be later. */
         sampled = SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
-        if (!clock_us || !clock_us(clock, &now)) return -1;
+        if (!clock_us || !SS_STACK_CALL(npu_service_start.clock_us, clock_us)(clock, &now)) return -1;
         if (now >= until || until - now <= 1) return 2;
         available = until - now - 1;
     }
