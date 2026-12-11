@@ -9,6 +9,19 @@
        }
      }
      tu_fifo_clear(&_usbh_pending_ctrl_q);
+@@ -994,5 +994,11 @@
+   // that becomes IDLE between the check and the enqueue can't strand an async
+   // request in a queue nothing else drains.
+-  const bool is_nonblocking = (xfer->complete_cb != NULL);
++#if SUNSTONE_USB_HOST_FIXED
++  // The sole host task submits asynchronous requests and drives completions.
++  TU_VERIFY(xfer->complete_cb != NULL);
++  const bool is_nonblocking = true;
++#else
++  const bool is_nonblocking = (xfer->complete_cb != NULL);
++#endif
+   while (true) {
+     TU_VERIFY(tuh_connected(daddr));
 @@ -1056,7 +1056,7 @@
      sync_state.result = XFER_RESULT_INVALID;
      sync_state.actual_len = 0;

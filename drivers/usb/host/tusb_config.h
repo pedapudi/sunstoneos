@@ -38,15 +38,16 @@
 #ifndef SUNSTONE_USB_HOST_AUDIO
 #define SUNSTONE_USB_HOST_AUDIO 0
 #endif
-/* The fixed host's transfer providers are declared at their registrations.
- * The generic and audio transports have additional completion providers. */
-#if SUNSTONE_USB_HOST_GENERIC || SUNSTONE_USB_HOST_AUDIO
-#define USBH_STACK_BIND(slot, callback) (callback)
-#define USBH_STACK_CALL(slot, callback) (callback)
-#else
+/* The fixed host owns every control producer and each supplies a completion.
+ * The generic and audio transports retain the full TinyUSB control API. */
+#define SUNSTONE_USB_HOST_FIXED (!SUNSTONE_USB_HOST_GENERIC && !SUNSTONE_USB_HOST_AUDIO)
+#if SUNSTONE_USB_HOST_FIXED
 #include "sunstone_stack_callbacks.h"
 #define USBH_STACK_BIND(slot, callback) SS_STACK_BIND(tinyusb_host.slot, callback)
 #define USBH_STACK_CALL(slot, callback) SS_STACK_CALL(tinyusb_host.slot, callback)
+#else
+#define USBH_STACK_BIND(slot, callback) (callback)
+#define USBH_STACK_CALL(slot, callback) (callback)
 #endif
 #define CFG_TUH_AUDIO SUNSTONE_USB_HOST_AUDIO
 #define CFG_TUH_AUDIO_PROTOCOLS TUH_AUDIO_PROTOCOL_UAC1
