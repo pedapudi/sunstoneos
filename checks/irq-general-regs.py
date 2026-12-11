@@ -156,6 +156,7 @@ class Image:
                      if s['sh_type'] == 'SHT_PROGBITS' and s['sh_flags'] & 2 and not s['sh_flags'] & 4]
         self.names, self.sized, self.address, self.symbols = {}, {}, {}, collections.defaultdict(set)
         self.objects = {}
+        self.vector_tables = {}
         for section in elf.iter_sections():
             if section.header.sh_type != 'SHT_SYMTAB':
                 continue
@@ -163,6 +164,8 @@ class Image:
                 kind, value = symbol['st_info']['type'], symbol['st_value']
                 if kind == 'STT_OBJECT' and symbol.name == APPLICATION:
                     self.objects[symbol.name] = (value, symbol['st_size'])
+                if kind == 'STT_OBJECT' and symbol.name in VECTORS:
+                    self.vector_tables[symbol.name] = (value, symbol['st_size'])
                 if not symbol.name or symbol.name.startswith('$') or kind not in ('STT_FUNC', 'STT_NOTYPE') \
                         or not self.in_code(value):
                     continue
@@ -414,7 +417,11 @@ def scan(image, address, cache):
 
 def vector_entries(image):
     """Walk the slots of both EL1 vector tables to the first named branch targets."""
-    bases = {image.address[name] for name in VECTORS}
+    bases = set()
+    for name in VECTORS:
+        base, size = image.vector_tables[name]
+        assert base % 2048 == 0 and size == 2048, (name, hex(base), size)
+        bases.add(base)
     roots, seen, pending = set(), set(), [base + 0x80 * slot for base in bases for slot in range(16)]
     while pending:
         at = pending.pop()
