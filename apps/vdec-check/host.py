@@ -67,7 +67,7 @@ DONE = (('magic', 'I', 1), ('bytes', 'I', 1), ('width', 'I', 1), ('height', 'I',
 PIXELS = 48 * 32 + 2 * 24 * 16
 REFERENCE_SHA256 = 'eada68215e5eb2522ba9751de74987eb1f51c948aa455740036460e9a4238296'
 FIXTURE_SHA256 = 'd31a703609ea58038f8b5a352ee6ac3a1e02ccb0b39d74d4f124a57cff16c8e4'
-# The device addresses the image hands out (apps/os/iommu.c IOVA_BASE, apps/os/video_decode.c buffer): the input,
+# The device addresses the image hands out (apps/os/iommu-space.h OS_IOMMU_IOVA_BASE, apps/os/video_decode.c buffer): the input,
 # luma and chroma buffers in that order, one mapped page each, each between two unmapped pages.
 IOVAS = [0x10001000, 0x10004000, 0x10007000]
 STREAM_IOVAS = [0x10001000, 0x11003000, 0x11203000]

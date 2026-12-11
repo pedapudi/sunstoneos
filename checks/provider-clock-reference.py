@@ -6,7 +6,7 @@ GATE_RUNS = [['--output', '{output}']]
 if not __debug__:raise SystemExit('checks require assertions; unset PYTHONOPTIMIZE and do not pass -O')
 ROOT=Path(__file__).resolve().parents[1]
 def block(text,name):
-    start=re.search(r'(?:static )?(?:int|unsigned|enum a733_pins_result) '+name+r'\(',text).start()
+    start=re.search(r'(?:static )?(?:int|unsigned|uint32_t|enum a733_pins_result) '+name+r'\(',text).start()
     opening=text.index('{',start);end=opening+1;depth=1
     while depth:
         depth+=(text[end]=='{')-(text[end]=='}');end+=1
@@ -18,7 +18,7 @@ def input_identity(source):
     raw=subprocess.check_output(['/usr/bin/clang-21','-MM','-I'+str(ROOT/'include'),str(source)],text=True)
     return {str(Path(v).resolve()):digest(Path(v)) for v in shlex.split(raw.replace('\\\n',' ').split(':',1)[1])}
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--resume',action='store_true');ap.add_argument('--providers',nargs='+',choices=['twi','usb2','radio','ce','i2s','pwm']);a=ap.parse_args();a.output.mkdir(parents=True,exist_ok=a.resume)
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--output',type=Path,required=True);ap.add_argument('--resume',action='store_true');ap.add_argument('--providers',nargs='+',choices=['twi','usb2','radio','ce','i2s','pwm','bluetooth']);a=ap.parse_args();a.output.mkdir(parents=True,exist_ok=a.resume)
     common='''#include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +32,7 @@ static uint32_t *word(uintptr_t address){for(unsigned i=0;i<count;i++)if(registe
 static void initial(unsigned osc,unsigned n,unsigned m){memset(registers,0,sizeof registers);count=writes=0;*word(0x07090160)=0x10000003|(osc<<14);*word(CCU)=0xf8000000|((n-1)<<8)|((m-1)<<16);*word(CCU+0xa0)=0xfe000000|(99<<8)|(1<<20)|(2<<16)|(4<<2);*word(CCU+0x1908)=0x0fff0fff;*word(CCU+0x1988)=0x0fff0000;}
 '''
     cases=[('twi','drivers/i2c/a733_twi_native.c','a733_twi_native_prepare'),('usb2','drivers/usb/a733_usb2_platform.c','parents'),('radio','drivers/net/a733_radio_platform.c','profile'),('ce','drivers/crypto/a733_ce.c','clocks'),('i2s','drivers/audio/a733_i2s_platform.c','reference'),('pwm','drivers/pwm/a733_pwm.c','profile')]
+    cases.append(('bluetooth','apps/os/bluetooth.c','parent_setup'))
     results=json.loads((a.output/'completed.json').read_text()) if a.resume else []
     for name,path,fn in cases:
         if a.providers and name not in a.providers:continue
@@ -48,7 +49,20 @@ static void initial(unsigned osc,unsigned n,unsigned m){memset(registers,0,sizeo
         if name=='usb2':
             # parents() names a refused register through the platform's own recorder.
             actual=block(text,'bad')+'\n'+actual
-        if name in ('i2s','pwm'):
+        if name=='bluetooth':
+            actual='\n'.join(block(text,n) for n in ('restore_parent','faster_parent','parent_setup'))
+            definitions=''.join(re.search(r'^#define '+macro+r' .+\n',text,re.M)[0]
+                                for macro in ('OSC','APB_UART_SELECT','APB_UART_MAX_HZ'))
+            uart=(ROOT/'drivers/uart/a733_uart_bus.c').as_posix()
+            setup=definitions+f'#include "{uart}"\n'+'''static struct { uint32_t inherited_parent, selected_parent; } bt;
+static uint32_t rd(uintptr_t address){return *word(address);}
+static int lock(uint64_t deadline){return deadline!=0;}
+static void unlock(void){}
+static int update(uintptr_t address,uint32_t mask,uint32_t value)
+{*word(address)=(*word(address)&~mask)|(value&mask);++writes;return 1;}
+static void prepare(void){memset(&bt,0,sizeof bt);}
+'''
+        elif name in ('i2s','pwm'):
             typ,header=('a733_audio_parent','a733_i2s_platform.h') if name=='i2s' else ('a733_pwm','a733_pwm.h')
             extra='uint64_t deadline,' if name=='i2s' else ''
             ignored='(void)deadline;' if name=='i2s' else ''
@@ -89,7 +103,9 @@ static int test(void){p.config.apb1_hz=(p.config.apb1>>24==3?600000000u:24000000
                 body='p.config.profile=A733_CE_TRNG_ONLY;*word(CCU+0xac0)=0x81000000;*word(CCU+0xac4)=0x30003;*word(CCU+0x5e4)=4;'
             setup+=f'static void prepare(void){{memset(&p,0,sizeof p);{body}}}\nstatic int test(void);\n'
         tail=''
-        if name!='twi':tail=f'static int test(void){{return {fn}(&p);}}\n'
+        if name=='bluetooth':
+            tail='static int test(void){return !parent_setup(a733_uart_port_data(1),24000000u);}\n'
+        elif name!='twi':tail=f'static int test(void){{return {fn}(&p);}}\n'
         main='''int main(void){unsigned osc[]={0,3,2,1},nn[]={96,96,96,100},mm[]={96,96,104,80};
 for(unsigned i=0;i<4;i++){initial(osc[i],nn[i],mm[i]);prepare();assert(test());}
 for(unsigned fault=0;fault<5;fault++){initial(2,96,104);prepare();switch(fault){case 0:*word(CCU)=0xf8000000|(95<<8)|(95<<16);break;case 1:*word(0x07090160)&=~BIT(28);break;case 2:*word(0x07090160)&=~BIT(1);break;case 3:*word(CCU)&=~BIT(28);break;case 4:*word(CCU)=0xf8000000|(78<<8)|(78<<16);break;}assert(!test());assert(!writes);}
@@ -98,6 +114,24 @@ for(unsigned fault=0;fault<5;fault++){initial(2,96,104);prepare();switch(fault){
         if name=='pwm':
             main+='initial(2,96,104);prepare();p.shared=A733_CLOCK_PERI0;p.config.apb0=0x03000000;*word(CCU+0x510)=p.config.apb0;assert(test());*word(CCU+0xa0)^=1u<<8;assert(!test());\n'
             main+='for(unsigned i=0;i<4;i++){initial(osc[i],nn[i],mm[i]);prepare();p.config.led_enabled=1;assert(test()==(i<2));p.config.apbs0=0x04000000;*word(0x0701000c)=p.config.apbs0;assert(test());*word(0x0701000c)^=1;assert(!test());}\n'
+        if name=='bluetooth':
+            main+='''
+const struct a733_uart_port_data *uart=a733_uart_port_data(1);
+initial(2,96,104);prepare();
+assert(!parent_setup(uart,50000000u) && rd(uart->parent_register)==0x0300000b);
+assert(restore_parent(uart,1) && !rd(uart->parent_register) && writes==2);
+assert(!parent_setup(uart,48000000u) && rd(uart->parent_register)==0x04000009);
+assert(!restore_parent(uart,0) && rd(uart->parent_register)==0x04000009);
+assert(restore_parent(uart,1) && writes==4);
+assert(parent_setup(uart,52000000u)==2 && writes==4);
+*word(a733_uart_port_data(0)->bgr)=1;
+assert(parent_setup(uart,50000000u)==0x10 && writes==4);
+*word(a733_uart_port_data(0)->bgr)=0;
+*word(CCU+0xac)=BIT(20);
+assert(parent_setup(uart,50000000u)==2 && writes==4);
+*word(CCU+0xac)=0;*word(CCU+0x1988)&=~BIT(25);
+assert(parent_setup(uart,50000000u)==2 && writes==4);
+'''
         if name in ('twi','radio'):
             # Exercise the PERI0 route as well as the direct SYS24M route.
             if name=='twi':setroute='p.config.apb1=0x03000000;*word(CCU+0x518)=p.config.apb1;'

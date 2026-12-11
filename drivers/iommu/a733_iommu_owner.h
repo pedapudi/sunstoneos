@@ -72,14 +72,15 @@ int a733_iommu_owner_init(struct a733_iommu_owner *, const struct a733_iommu_own
  * The first attach records the entry state, refuses a bank that is already enabled or reports a fault, then installs
  * the directory in both banks, sets the attached masters to translate and A733_IOMMU_OWNER_BYPASSED to bypass, and
  * enables both banks; a later attach writes the new entries, invalidates the TLB and page-walk caches over each new
- * span, then stops bypassing the new masters. 1 done, -1 refused (no change, refused_word set) or failed (state
+ * span, flushes the new masters' micro-TLBs, then stops bypassing them. 1 done, -1 refused (no change, refused_word set) or failed (state
  * FAULT). The caller attaches a master only while its power domain is on and its clocks run. */
 int a733_iommu_owner_attach(struct a733_iommu_owner *, uint16_t masters, const struct a733_iommu_span *, unsigned count);
-/* Add spans for masters already attached (a new buffer). Same rules and invalidation as a later attach. */
-int a733_iommu_owner_map(struct a733_iommu_owner *, const struct a733_iommu_span *, unsigned count);
-/* Remove spans: entries cleared, then the TLB and page-walk caches invalidated over each span. The caller has
- * drained every master that used them. */
-int a733_iommu_owner_unmap(struct a733_iommu_owner *, const struct a733_iommu_span *, unsigned count);
+/* Add spans for masters already attached. Those masters are drained and their micro registers accessible.
+ * Same rules and invalidation as a later attach. */
+int a733_iommu_owner_map(struct a733_iommu_owner *, uint16_t masters, const struct a733_iommu_span *, unsigned count);
+/* Clear spans, invalidate the bank caches over each span, then flush the drained masters' micro-TLBs.
+ * The caller can have detached those masters, whose micro registers are still accessible. */
+int a733_iommu_owner_unmap(struct a733_iommu_owner *, uint16_t masters, const struct a733_iommu_span *, unsigned count);
 /* Detach drained masters: each master's fault words are scanned into faults[master], then it is bypassed again. After
  * the last one, both banks are flushed with every master this lifetime touched, and disabled, the tables are released
  * and the clock lease is given back. Detach also runs after a fault, so the quiesce path can still disable the

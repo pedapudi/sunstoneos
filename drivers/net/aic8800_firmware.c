@@ -42,7 +42,9 @@ static int observe(struct aic8800_firmware *f, uint64_t now)
 int aic8800_firmware_init(struct aic8800_firmware *f, const struct aic8800_firmware_config *c)
 {
     if (!a733_span_excl(f,sizeof(*f)) || !a733_span_excl(c,sizeof(*c)) || a733_extents_overlap_prechecked((uintptr_t)f,sizeof(*f),(uintptr_t)c,sizeof(*c)) ||
-        f->initialized || c->profile != 1 || c->table_bursts > 1 || c->table_verify > c->table_bursts) return 0;
+        f->initialized || c->profile != 1 || c->table_bursts > 1 || c->table_verify > c->table_bursts ||
+        (c->bluetooth_baud && (c->bluetooth_baud < AIC8800_BT_UART_VENDOR_BAUD ||
+         c->bluetooth_baud > AIC8800_BT_UART_MAX_VENDOR_BAUD))) return 0;
     struct aic8800_sdio_response chip={.is_memory_read=1,.address=AIC8800_SDIO_CHIP_ADDRESS,.value=c->identity.chip_word};
     struct aic8800_sdio_response sub={.is_memory_read=1,.address=AIC8800_SDIO_SUBREV_ADDRESS,.value=c->identity.subrevision_word};
     struct aic8800_radio_identity id;
@@ -58,6 +60,7 @@ int aic8800_firmware_init(struct aic8800_firmware *f, const struct aic8800_firmw
     }
     memset(f, 0, sizeof(*f));
     f->config = *c; f->config.identity = id;
+    if (!f->config.bluetooth_baud) f->config.bluetooth_baud = AIC8800_BT_UART_DEFAULT_BAUD;
     f->initialized = 1; f->h_variant = id.is_h; return 1;
 }
 int aic8800_firmware_claim(struct aic8800_firmware *f, const struct aic8800_radio_identity *id,
@@ -136,7 +139,8 @@ static uint32_t table_run(const struct aic8800_firmware *f,const uint8_t *pairs)
 static void prepare_step(struct aic8800_firmware *f)
 {
     const uint8_t *table=f->config.blobs[AIC8800_BT_TABLE].data;
-    static const uint32_t mode[]={1,0xffffffff,0,5,2,1500000,1,1,0x6f2f};
+    /* Type 3, AIC BSP aicbt_patch_table_load. The startup UART rate is word 5. */
+    static const uint32_t mode[]={1,0xffffffff,0,5,2,0,1,1,0x6f2f};
     static const uint32_t offsets[]={0x198,0x1a0,0x1c,0x1a4};
     switch(f->phase){
     case LOAD_ADID:image_step(f,AIC8800_BT_ADID,0x201940);break;
@@ -159,7 +163,8 @@ static void prepare_step(struct aic8800_firmware *f)
             for(uint32_t i=0;i<f->table_burst;++i)put32(f->request+24+4*i,le32(pair+8*i+4));
             break;
         }
-        word_write(f,le32(table+f->table_offset+24+f->pair_index*8),f->table_type==3?mode[f->pair_index]:
+        word_write(f,le32(table+f->table_offset+24+f->pair_index*8),
+            f->table_type==3?(f->pair_index==5?f->config.bluetooth_baud:mode[f->pair_index]):
             le32(table+f->table_offset+28+f->pair_index*8));break;
     case LOAD_WIFI:image_step(f,AIC8800_WIFI_IMAGE,0x120000);break;
     case READ_POINTERS:

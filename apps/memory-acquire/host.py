@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Host side of memory-acquire: decode the 224-byte result of apps/memory-acquire/main.c.
+"""Host side of memory-acquire: decode the 288-byte result of apps/memory-acquire/main.c.
 
-Each acquire's time covers the OS's zeroing, cleaning and mapping of the memory, so bytes over that time is the rate
-of the whole acquire, a lower bound on the zeroing rate. Times are 24 MHz counter ticks.
+Acquire time includes zeroing, cleaning and mapping. The EL1 memory service records separate zero and clean times.
+Times are 24 MHz counter ticks.
 
     host.py decode FILE            print the result as JSON
 """
@@ -11,8 +11,8 @@ import struct
 import sys
 
 HEAD = struct.Struct('<4Q')
-TAKE = struct.Struct('<6Q')
-TAG = 0x4d454d4143515231
+TAKE = struct.Struct('<8Q')
+TAG = 0x4d454d4143515232
 NAMES = ('a76-256m', 'a76-1g', 'a55-256m', 'a55-1g')
 
 
@@ -24,9 +24,10 @@ def decode(payload):
         raise ValueError('memory-acquire tag %#x' % tag)
     out = {'main_core': main_core, 'worker_core': worker_core}
     for i, name in enumerate(NAMES):
-        base, size, acquire, release, nonzero, mismatch = TAKE.unpack_from(payload, HEAD.size + i * TAKE.size)
+        base, size, acquire, release, nonzero, mismatch, zero, clean = TAKE.unpack_from(payload, HEAD.size + i * TAKE.size)
         out[name] = {'base': hex(base), 'bytes': size, 'acquire_us': acquire / 24, 'release_us': release / 24,
                      'acquire_gb_per_s': size / (acquire / 24e6) / 1e9 if acquire else None,
+                     'zero_us': zero / 24, 'clean_us': clean / 24,
                      'nonzero_words': nonzero, 'fold_mismatch': hex(mismatch)}
     return out
 

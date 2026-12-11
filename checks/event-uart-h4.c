@@ -119,14 +119,19 @@ static void suffix(void)
 {
     struct fixture f;initialize(&f);const uint8_t payload[]={10,11,12};
     assert(bt_h4_acl(&f.h4,0x2001,payload,sizeof(payload),200000)==1);
-    assert(step(&f,0,3000000)==1&&f.h4.tx_offset==5&&(f.uart.ier&2u));
     assert(step(&f,0,3000000)==1&&f.h4.tx_offset==8&&!(f.uart.ier&2u));
     assert(!memcmp(f.tx,(uint8_t[]){2,1,32,3,0,10,11,12},8));
-    f.room=1;assert(bt_h4_sco(&f.h4,1,payload,sizeof(payload),200000)==1);
+    /* A full 251-byte LE ACL frame (5-byte header + 251-byte payload = 256 B FIFO)
+     * drains in one THRE wake without stopping at the 64-byte parser slice. */
+    uint8_t full[251];for(unsigned i=0;i<sizeof(full);++i)full[i]=(uint8_t)i;
+    f.room=256;f.transmitted=0;
+    assert(bt_h4_acl(&f.h4,0x0040,full,sizeof(full),200000)==1);
+    assert(step(&f,0,3000000)==1&&f.h4.tx_offset==256&&f.transmitted==256&&!(f.uart.ier&2u));
+    assert(!memcmp(f.tx,(uint8_t[]){2,0x40,0,251,0},5)&&!memcmp(f.tx+5,full,sizeof(full)));
+    f.room=1;f.transmitted=0;assert(bt_h4_sco(&f.h4,1,payload,sizeof(payload),200000)==1);
     assert(step(&f,0,3000000)==1&&f.h4.tx_offset==1&&(f.uart.ier&2u));
-    f.room=256;f.thre=1;assert(step(&f,0,3000000)==1&&f.h4.tx_offset==4&&(f.uart.ier&2u));
-    assert(step(&f,0,3000000)==1&&f.h4.tx_offset==7&&!(f.uart.ier&2u));
-    puts("PASS ACL/SCO header and payload suffixes and one-byte FIFO backpressure");
+    f.room=256;f.thre=1;assert(step(&f,0,3000000)==1&&f.h4.tx_offset==7&&!(f.uart.ier&2u));
+    puts("PASS ACL/SCO single-wake header+payload, full-FIFO TX and one-byte FIFO backpressure");
 }
 static void pool(void)
 {

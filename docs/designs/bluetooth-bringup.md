@@ -13,7 +13,7 @@ each stage. Vendor sources are cited by path under
 `~/.cache/sunstoneos/sources/`; `aic8800/` stands for
 `radio/kernel/drivers/net/wireless/aic8800/`.
 
-## The controller speaks H4 over UART1 at 1,500,000 baud with RTS/CTS
+## The controller speaks H4 over UART1 at 3,125,000 baud with RTS/CTS
 
 The host stack reaches the controller through the HCI UART transport (H4): each
 HCI packet is sent with a one-byte type indicator over a plain UART. SDIO
@@ -24,14 +24,16 @@ carries only the firmware load.
 | Port | UART1, `0x02501000`, GIC INTID 35 | board device tree `board-kernel/sun60i-a733-orangepi-zero3w.dts:1343-1348`; `btlpm` node `uart_index = <0x1>` at 2976-2982 |
 | Pins | PG6 TX, PG7 RX, PG8 RTS, PG9 CTS, function 2 | dts 549-553; `board-kernel/pinctrl-sun60iw2.c:1573-1604` |
 | Port selection in firmware | `AICBT_BTPORT_UART` (2) | `aic8800/aic8800_bsp/aic_bsp_driver.h:355-359,413`; `aic_bsp_8800d80.c:326` |
-| Baud | 1,500,000 | `aic_bsp_driver.h:415`; `aic_bsp_8800d80.c:327` |
+| Baud | 3,125,000 default (vendor range 1,500,000 to 3,250,000) | `aic_bsp_driver.h:380-415`; `include/aic8800_firmware.h` |
 | Flow control | RTS/CTS on | `aic_bsp_driver.h:387-390,416`; `aic_bsp_8800d80.c:328` |
 | Framing | H4 | kernel configuration `board-kernel-config/linux-sun60iw2-current-a733.config.a95129bf:2638-2639` (`CONFIG_BT_HCIUART_H4=y`) |
 
-The UART settings are not negotiated over HCI. The host writes them into the
-firmware's mode record before the controller starts (next section), so the
-controller comes up at 1,500,000 baud with flow control. A 24 MHz UART clock
-divided by 16 gives exactly 1,500,000 baud with a divisor of 1.
+The UART settings are not negotiated over HCI. The host writes them into word 5
+of the firmware's type-3 mode patch record before the controller starts (next
+section). SunstoneOS defaults every OS image to 3,125,000 baud with flow
+control, leasing `APB_UART` from `PERI0_600M_BUS` divided by 12 (50 MHz) and
+dividing by 16 (DLL = 1) for zero baud error. `SUNSTONE_A733_BLUETOOTH_UART_BAUD`
+overrides the rate for measurement (such as 1,500,000 baud from a 24 MHz clock).
 
 ## The firmware load over SDIO starts Bluetooth; SunstoneOS already performs it
 
@@ -45,8 +47,8 @@ control, low-power signalling and the transmit power. After the power-on record
 the vendor waits 500 µs (`aic_bsp_driver.c:716-717`).
 
 SunstoneOS performs the same load in every radio run that reaches the firmware
-stage (`drivers/net/aic8800_firmware.c:135-170`), with the same mode values
-(`aic8800_firmware.c:138`: `{1, 0xffffffff, 0, 5, 2, 1500000, 1, 1, 0x6f2f}`).
+stage (`drivers/net/aic8800_firmware.c`), with word 5 set from the configured
+Bluetooth baud (`AIC8800_BT_UART_DEFAULT_BAUD`, 3,125,000 baud by default).
 Board runs already confirm it: every firmware-stage record reports all 2,880
 table pairs written ([radio status](../status/radio.md)). Bluetooth therefore
 needs no firmware step of its own; it needs the radio session to have passed
@@ -129,11 +131,16 @@ on the radio owner task as the module's second client:
 
 1. It waits until the radio session reports firmware start confirmation with
    the Bluetooth patch applied. The Wi-Fi stages continue independently.
-2. It takes the UART1 clock lease and the pins PG6 to PG9 (function 2, drive
-   level 0 and no pull, as the board's `uart1_pins_active` sets them, dts
-   549-553) and PM3 (output) and PM4 (input) from the board pin manager, brings UART1 out of
-   reset and configures 1,500,000 baud, eight data bits, no parity, one stop
-   bit and automatic RTS/CTS through the UART driver (`drivers/uart/a733_uart.c`).
+2. It takes the UART1 clock lease (and for rates above 1,500,000 baud, a shared
+   `PLL_PERI0` lease and an exclusive `APB_UART` lease after verifying all
+   main UARTs are gated and in reset) and the pins PG6 to PG9 (function 2,
+   drive level 0 and no pull, as the board's `uart1_pins_active` sets them, dts
+   549-553) and PM3 (output) and PM4 (input) from the board pin manager. It
+   brings UART1 out of reset and configures the selected rate (3,125,000 baud
+   by default), eight data bits, no parity, one stop bit and automatic RTS/CTS
+   through the UART driver (`drivers/uart/a733_uart.c`). If `APB_UART` cannot
+   be leased or the controller does not answer, startup fails without a silent
+   fallback and restores `APB_UART` on teardown.
 3. It flushes both FIFOs, as `hciattach` does before its first command, then
    drives the PM3 sequence above.
 4. The existing H4 transport and HCI worker (`drivers/bluetooth/bt_h4.c`,

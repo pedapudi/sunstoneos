@@ -124,10 +124,46 @@ exercises SDP record validation, HID channel and report handling, transmission
 and close, and selection of an RFCOMM server channel.
 
 The SPP fixture can measure an ordered receive stream from BlueZ and
-the HCI and ACL dispatch costs on core 0. The board-qualified path
-uses fresh Just Works pairing, verified encrypted transport, and a
-scoped service authorization on the host. The fixture can bind the
-host's Classic peer in memory using a preceding randomized LE exchange.
+the HCI and ACL dispatch costs on core 0. It declares
+`SS_CLASSIC_SPP_FRAME_MAX` payload bytes and checks the transferred content.
+SPP derives its receive MTU from the application's payload declaration,
+the L2CAP PDU store, the controller's reported ACL limit and the installed
+H4 record capacity (`SS_CLASSIC_L2CAP_MTU_MAX + 4` bytes). SPP allocates its
+RFCOMM receive slots once from the application's declared event count. The
+event ring holds delivered data while the private receive slots back credits
+and retain frames if the ring fills. For windows larger than four slots, RFCOMM
+publishes the full initial window right after PN negotiation, then coalesces
+credit-grant UIH frames in batches of one quarter of the window while keeping
+at least half the window in flight at the peer. `bluetooth-classic-check`
+declares 32 receive slots (~32 KiB, coalescing grants into 8-credit UIH frames).
+SDP, HID and audio use their own channel limits.
+The peer submits bulk socket writes and Linux forms RFCOMM frames at the
+negotiated maximum. The fixture reports that maximum, both L2CAP MTUs,
+controller transmit buffer limits, receive-credit availability, and UART
+byte counts. The peer receipt records how much send memory was available
+while it queued the stream. The board-qualified path uses fresh Just Works
+pairing, verified encrypted transport, and a scoped service authorization
+on the host. The fixture can bind the Classic peer in memory using a
+preceding randomized LE exchange.
+
+The AIC reports a 1,021-byte Classic ACL buffer and nine transmit credits.
+Those credits control traffic from SunstoneOS to the controller.
+The receive direction relies on UART RTS and CTS. The controller refuses
+HCI Host Buffer Size with status 0x11, so it receives no HCI credit grant
+from the host. The fixture computes the UART serialization time from
+the transmitted or received byte count and ten wire bits per byte.
+Its RFCOMM credit timing ends when the UART accepts the grant, before
+the remote sender receives it.
+
+A full 667-byte RFCOMM frame uses 676 ACL payload bytes including the Basic
+L2CAP header. It fits in a 679-byte 2-DH5 packet. A full 1,012-byte frame
+requires 1,021 ACL payload bytes, fitting one 3-DH5 packet or multiple
+smaller packets. The board-qualified SPP configuration delivered 201,021
+payload bytes per second over a 512 KiB encrypted receive stream at
+3.125 Mbaud with 1,012-byte frames and eight declared receive slots.
+The HCI counters do not record the packet types used over the air.
+[Core 5.4 Volume 2 Part B Table 6.8](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html)
+[Radio evidence](../evidence/radio.jsonl)
 
 The `bluetooth-classic-audio-check` fixture uses the same inquiry input. For
 A2DP it also takes four SBC configuration bytes followed by complete frames.
