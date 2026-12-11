@@ -6,7 +6,7 @@
 #include <string.h>
 
 extern const struct gpu_queue_program *const control, *const tiled_pristine;
-extern const struct gpu_queue_program *const tiled_overlay, *const tiled_predicated;
+extern const struct gpu_queue_program *const tiled_overlay, *const tiled_predicated, *const tiled_indexed;
 
 enum {
     OUTPUT, WEIGHTS0, WEIGHTS1, ACTIVATION, LEASES,
@@ -15,7 +15,7 @@ enum {
     JOB_US = 60000,
 };
 static const struct gpu_queue_program *const *const programs[] = {
-    &control, &tiled_pristine, &tiled_overlay, &tiled_predicated,
+    &control, &tiled_pristine, &tiled_overlay, &tiled_predicated, &tiled_indexed,
 };
 #define WAIT pdMS_TO_TICKS(1000)
 

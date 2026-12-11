@@ -3,19 +3,19 @@ import struct
 
 HEADER = struct.Struct("<4sIII")
 SHAPE = struct.Struct("<8IQ")
-PROGRAMS = ("control", "tiled_pristine", "tiled_overlay", "tiled_predicated")
+PROGRAMS = ("control", "tiled_pristine", "tiled_overlay", "tiled_predicated", "tiled_indexed")
 INTEGER_PEAK = 16 * 1.008
 
 
 def decode(payload):
     magic, programs, shapes, jobs = HEADER.unpack_from(payload)
-    if (magic != b"GLR1" or programs != len(PROGRAMS) or shapes < 2 or
+    if (magic != b"GLR1" or programs not in (4, len(PROGRAMS)) or shapes < 2 or
             len(payload) != HEADER.size + programs * shapes * SHAPE.size):
         raise ValueError("GPU linear replay result dimensions differ")
     rows = list(SHAPE.iter_unpack(payload[HEADER.size:]))
     completed = 0
     result = {"total_gpu_jobs": jobs, "kernels": {}}
-    for index, program in enumerate(PROGRAMS):
+    for index, program in enumerate(PROGRAMS[:programs]):
         summary = dict(jobs=0, checked_sums=0, checked_tags=0, kick_us=0, macs=0)
         per_shape = []
         for shape, row in enumerate(rows[index * shapes:(index + 1) * shapes]):
