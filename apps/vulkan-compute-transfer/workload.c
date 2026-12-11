@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "workload.h"
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -162,6 +163,7 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
     VkCommandPool pool = VK_NULL_HANDLE;
     VkSemaphore ready = VK_NULL_HANDLE;
     VkFence fence[2] = {0};
+    bool filter_in_flight = false;
 #define CHECK(call) do { VkResult status = (call); if (status != VK_SUCCESS) { \
     out->vk_result = status; out->failure_line = __LINE__; goto cleanup; } } while (0)
 #define INSTANCE(name) PFN_vk##name name = (PFN_vk##name)gipa(instance, "vk" #name); \
@@ -332,13 +334,19 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
                 const uint64_t kicks_before = read_kicks ? read_kicks() : 0;
                 if (kicks_before == UINT64_MAX) CHECK(VK_ERROR_DEVICE_LOST);
                 const uint64_t start = now_us();
-                CHECK(v.QueueSubmit(queue, serial ? COMPUTE_FILTER_JOBS : 1,
-                                    serial ? singles : &batch, fence[0]));
+                const VkSubmitInfo *const submits = serial ? singles : &batch;
+                const unsigned submit_count = serial ? COMPUTE_FILTER_JOBS : 1;
+                for (unsigned i = 0; i < submit_count; ++i) {
+                    const VkFence completion = i + 1 == submit_count ? fence[0] : VK_NULL_HANDLE;
+                    filter_in_flight = true;
+                    CHECK(v.QueueSubmit(queue, 1, &submits[i], completion));
+                }
                 const uint64_t submitted = now_us();
                 ++out->submissions;
                 CHECK(v.WaitForFences(v.device, 1, fence, VK_TRUE, UINT64_C(1000000000)));
                 const uint64_t complete = now_us();
                 ++out->fences;
+                filter_in_flight = false;
                 sample->jobs += COMPUTE_FILTER_JOBS;
                 if (round) {
                     sample->submit_us += submitted - start;
@@ -400,7 +408,7 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
 cleanup:
     free(families);
     /* A pending fence gives no permission to retire its resources. */
-    if (out->submissions != out->fences) return;
+    if (filter_in_flight || out->submissions != out->fences) return;
     for (unsigned i = 0; i < 2; ++i) if (fence[i]) v.DestroyFence(v.device, fence[i], NULL);
     if (ready) v.DestroySemaphore(v.device, ready, NULL);
     if (pool) v.DestroyCommandPool(v.device, pool, NULL);

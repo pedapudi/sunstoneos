@@ -67,9 +67,10 @@ For the board, pass the shader and a four-byte `fir1` input in that order,
 reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
 
 Pass `fir2` with 640 result bytes for the dispatch comparison. It runs the
-same eight command buffers and fence in one Vulkan submit call per round.
-One condition sends one submit record containing all eight command buffers.
-The other sends eight records containing one command buffer each. The
+same eight command buffers behind one final fence per round. The batched
+condition sends all eight buffers in one Vulkan call. The serial condition
+makes one call for each command buffer. Mesa merges consecutive sync-free
+submit records within a call, so separate calls preserve the serial boundary. The
 conditions share the pipeline and buffers, rewrite the same input for each
 round, and alternate order. The receipt counts both warmups and all measured
 jobs. Its decoder requires 5 KICKs for the batched condition and 40 for the
