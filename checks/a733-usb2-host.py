@@ -88,7 +88,9 @@ def main():
         (out/'inputs.json').write_text(json.dumps(hashes, indent=2)+'\n')
     # Compile the actual pinned hub class with the reviewed narrow adaptation.
     hub_source=saved(tiny/'host/hub.c');hub_native=out/'hub-native.c'
-    subprocess.run(['patch','--silent','--output',str(hub_native),str(hub_source),str(saved(root/'drivers/usb/host/hub.patch'))],check=True)
+    hub_port=out/'hub-port.c'
+    subprocess.run(['patch','--silent','--fuzz=0','--output',str(hub_port),str(hub_source),str(saved(root/'drivers/usb/host/hub.patch'))],check=True)
+    subprocess.run(['patch','--silent','--fuzz=0','--output',str(hub_native),str(hub_port),str(saved(root/'drivers/usb/host/stack-hub.patch'))],check=True)
     report_path = out/'steps.json'
     steps = json.loads(report_path.read_text()) if a.resume and report_path.exists() else {}
     def run(label, command):

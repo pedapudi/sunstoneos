@@ -503,7 +503,8 @@ static bool bot_control(unsigned phase)
 {
     tusb_control_request_t request={.bmRequestType=phase==2?0x21:0x02,
         .bRequest=phase==2?0xff:1,.wIndex=phase==2?0:phase==4?host->msc_in:host->msc_out};
-    tuh_xfer_t xfer={.daddr=host->address,.setup=&request,.complete_cb=bot_control_done};
+    tuh_xfer_t xfer={.daddr=host->address,.setup=&request,
+        .complete_cb=USBH_STACK_BIND(control_complete, bot_control_done)};
     host->bot_recovery=phase;
     if(!tuh_control_xfer(&xfer)){lost();return false;}return true;
 }
@@ -1212,7 +1213,8 @@ int a733_usb2_read_lun_sector(struct a733_usb2_native *n,unsigned lun,uint32_t l
     if(SS_STACK_CALL(a733_xhci.live, n->core.ops.live)(n->core.context,n->core.generation,d)!=1)return 0;
     if(!a733_xhci_read_recovery(&n->core,n->address))return 0;
     n->read_deadline=d;n->read_pending=1;n->bot_retried=0;n->read_lun=lun;
-    if(!tuh_msc_read10((uint8_t)n->address,(uint8_t)lun,n->sector,lba,1,read_complete,(uintptr_t)n)){lost();return 0;}
+    if(!tuh_msc_read10((uint8_t)n->address,(uint8_t)lun,n->sector,lba,1,
+                      USBH_STACK_BIND(msc_complete, read_complete),(uintptr_t)n)){lost();return 0;}
     return 1;
 }
 int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t d)

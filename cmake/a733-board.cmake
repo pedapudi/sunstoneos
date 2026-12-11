@@ -68,8 +68,10 @@ endforeach()
 # Each role keeps the component's own configuration and logical port0. Namespace
 # the common TinyUSB exports in the host objects; device and host tasks never
 # touch one another's stack state or owner-dependent time implementation.
-apply_build_patch("${board_build}/hub-native.c" "${TINYUSB_DIR}/src/host/hub.c"
+apply_build_patch("${board_build}/hub-port.c" "${TINYUSB_DIR}/src/host/hub.c"
   "${board_root}/drivers/usb/host/hub.patch")
+apply_build_patch("${board_build}/hub-native.c" "${board_build}/hub-port.c"
+  "${board_root}/drivers/usb/host/stack-hub.patch")
 # fetch-sources.py stores the Cadence PHY source at its lock archive path. Older
 # caches hold the same file in an extracted board-kernel tree; cadence-source.py
 # checks the pinned digest of whichever copy is used.
@@ -87,7 +89,9 @@ if(NOT ss_source_status EQUAL 0)
 endif()
 set(board_host_tiny "${board_build}/tinyusb-ss")
 set(board_tiny_stack_patches "${board_root}/drivers/usb/host/stack-usbh.patch"
-  "${board_root}/drivers/usb/host/stack-osal-none.patch")
+  "${board_root}/drivers/usb/host/stack-osal-none.patch" "${board_root}/drivers/usb/host/stack-control.patch"
+  "${board_root}/drivers/usb/host/stack-msc.patch" "${board_root}/drivers/usb/host/stack-hid.patch"
+  "${board_root}/drivers/usb/host/stack-hub.patch")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${board_root}/drivers/usb/host/superspeed.py"
   --source "${TINYUSB_DIR}/src" --output "${board_host_tiny}" RESULT_VARIABLE ss_stack_status)
 if(NOT ss_stack_status EQUAL 0)

@@ -203,7 +203,9 @@ bool tuh_task_event_ready(void) {''')
       is_enum_failed=!tuh_descriptor_get_string_langid(daddr,_usbh_epbuf.ctrl,2,process_enumeration,ENUM_GET_STRING_LANGUAGE_ID);break;
     case ENUM_GET_STRING_LANGUAGE_ID: {''')
     change('host/usbh.c',host)
-    for name, patch in (('host/usbh.c', 'stack-usbh.patch'), ('osal/osal_none.h', 'stack-osal-none.patch')):
+    for name, patch in (('host/usbh.c', 'stack-usbh.patch'), ('host/usbh.c', 'stack-control.patch'),
+                        ('osal/osal_none.h', 'stack-osal-none.patch'), ('class/msc/msc_host.c', 'stack-msc.patch'),
+                        ('class/hid/hid_host.c', 'stack-hid.patch')):
         path=out/name
         overlay=Path(__file__).with_name(patch)
         command=['patch','--silent','--batch','--fuzz=0','--reject-file=-','--output','-',str(path),str(overlay)]
