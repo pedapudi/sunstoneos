@@ -269,7 +269,6 @@ class AudioPeer(ClassicPeer):
             self.profile_uuids.add(AVRCP_REMOTE)
         self.register_marker()
         self.require_marker()
-        self.enable('Pairable')
         self.enable('Discoverable')
         profile = {'source': 8, 'sink': 4, 'control': 16}[self.args.role]
         publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([profile, self.args.inquiry_periods]))

@@ -43,6 +43,7 @@ class BlueZ(dbus.service.Object):
             self.add_to_connection(bus, path)
         self.connected = self.bonded = False
         self.flags = {'Discoverable': False, 'Pairable': False}
+        self.agent_mode_pending = False
         self.profiles = {}
         self.agent = self.endpoint = self.player = None
         self.error = None
@@ -83,11 +84,20 @@ class BlueZ(dbus.service.Object):
     @dbus.service.method(AGENT_MANAGER, in_signature='o')
     def RequestDefaultAgent(self, path):
         assert self.agent[1] == path
+        self.agent_mode_pending = True
+
+    def complete_agent_mode(self):
+        self.flags['Pairable'] = True
+        message = dbus.lowlevel.SignalMessage(ADAPTER_PATH, audio.PROPERTIES, 'PropertiesChanged')
+        message.append(ADAPTER, dbus.Dictionary({'Pairable': dbus.Boolean(True)}, signature='sv'),
+                       dbus.Array([], signature='s'), signature='sa{sv}as')
+        self.bus.send_message(message)
 
     @dbus.service.method(AGENT_MANAGER, in_signature='o')
     def UnregisterAgent(self, path):
         assert self.agent[1] == path
         self.agent = None
+        self.flags['Pairable'] = False
 
     @dbus.service.method(MANAGER, in_signature='osa{sv}', sender_keyword='sender')
     def RegisterProfile(self, path, uuid, options, sender):
@@ -131,11 +141,14 @@ class BlueZ(dbus.service.Object):
             return dbus.Array(services, signature='s')
         if field == 'Address':
             return dbus.String('02:00:00:00:00:01')
+        if field == 'Pairable' and self.agent_mode_pending:
+            self.agent_mode_pending = False
+            self.defer(self.complete_agent_mode)
         return dbus.Boolean(self.flags[field])
 
     @dbus.service.method(audio.PROPERTIES, in_signature='ssv')
     def Set(self, interface, field, value):
-        assert interface == ADAPTER and value.variant_level == 1
+        assert interface == ADAPTER and field == 'Discoverable' and value.variant_level == 1
         self.flags[field] = bool(value)
 
     def changed(self, properties):

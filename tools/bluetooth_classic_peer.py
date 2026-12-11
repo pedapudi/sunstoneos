@@ -338,6 +338,29 @@ class ClassicPeer(Peer):
         self.call(self.agent_manager.RegisterAgent, dbus.ObjectPath(AGENT_PATH), 'NoInputNoOutput')
         self.agent_registered = True
         self.call(self.agent_manager.RequestDefaultAgent, dbus.ObjectPath(AGENT_PATH))
+        self.await_pairable()
+
+    def await_pairable(self):
+        # BlueZ requests Bondable when assigning a default agent. A second
+        # Set can hit the pending management command before its reply.
+        pairable = None
+
+        def changed(interface, values, invalidated):
+            nonlocal pairable
+            if 'Pairable' in values:
+                pairable = bool(values['Pairable'])
+                self.loop.quit()
+
+        match = self.bus.add_signal_receiver(changed, bus_name=BLUEZ, dbus_interface=PROPERTIES,
+                                             signal_name='PropertiesChanged', path=self.adapter, arg0=ADAPTER)
+        try:
+            current = self.call(self.adapter_properties.Get, ADAPTER, 'Pairable')
+            if pairable is None:
+                pairable = bool(current)
+            self.wait(lambda: pairable, 'default-agent-pairable',
+                      min(self.deadline, time.monotonic() + identity.METHOD_SECONDS))
+        finally:
+            match.remove()
 
     def register(self, name, marker, **options):
         profile = Profile(self, name)
@@ -547,7 +570,6 @@ class ClassicPeer(Peer):
             profiles = (self.register('serial', self.fixture_uuid, Channel=dbus.UInt16(1),
                                       ServiceRecord=service_record(self.fixture_uuid, 'spp')),)
         self.require_marker()
-        self.enable('Pairable')
         self.enable('Discoverable')
         payload = self.fixture_uuid.bytes[::-1] + bytes([payload_profile, 8])
         publish_input(self.args.input, payload)

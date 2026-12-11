@@ -226,7 +226,6 @@ class HandsFreePeer(ClassicPeer):
             raise FixtureError('hfp-service-not-registered')
         self.register_marker()
         self.require_marker()
-        self.enable('Pairable')
         self.enable('Discoverable')
         self.record['stage'] = 'registered'
         publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([self.args.inquiry_periods, server]))
