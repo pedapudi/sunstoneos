@@ -499,7 +499,9 @@ context.
 `ss_input_event` copies keyboard changes and pointer motion or button changes
 into an application event. `ss_key_report` remains available for applications
 that consume the eight-byte keyboard compatibility report. An application can
-consume events only for its granted classes.
+consume events only for its granted classes. A full queue drops incoming events
+and preserves those already queued. Applications can read the cumulative
+overflow count with `ss_input_dropped`.
 
 `ss_usb_serial_acquire` returns a read-only receive buffer.
 `ss_usb_camera_acquire` returns a read-only list of frame slices. Payload bytes

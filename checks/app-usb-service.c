@@ -66,6 +66,8 @@ int main(void)
     assert(ss_input_open(0)==-1&&ss_input_open(3)==-1&&ss_input_open(UINT32_C(1)<<31|1)==-1&&!taken);
     refuse_memory=1;assert(ss_input_open(EVENTS)==-1&&taken==1);refuse_memory=0;
     assert(ss_input_open(EVENTS)==1&&taken==2&&ss_input_open(EVENTS)==1&&ss_input_open(2*EVENTS)==-1&&taken==2);
+    uint64_t dropped=UINT64_MAX;
+    assert(ss_input_dropped(&dropped)==1&&dropped==0);
     assert(ss_input_event(&read)==0);grant.devices=0;
     char bytes[]="abc";struct ss_usb_serial_buffer value={7,1,(void *)bytes,3},out;
     assert(ss_usb_serial_acquire(&out)==-1);
@@ -123,10 +125,20 @@ int main(void)
     assert(ss_input_event(&event)==0);assert(os_usb_service_input(&input)==1);
     assert(ss_input_event(&event)==1&&event.usage==4);
     os_usb_service_disconnected(SS_DEVICE_USB_MOUSE);assert(ss_input_event(&event)==0);
-    /* The queue holds the opened depth and refuses the next event until the application reads one. */
-    for(unsigned i=0;i<EVENTS;++i)assert(os_usb_service_input(&input)==1);
-    assert(os_usb_service_input(&input)==0);assert(ss_input_event(&event)==1);assert(os_usb_service_input(&input)==1);
-    while(ss_input_event(&event)==1){}
+    /* Overflow preserves queued input and accepts later input after space opens. */
+    for(unsigned i=0;i<EVENTS;++i){
+        input.sequence=i+1;
+        assert(os_usb_service_input(&input)==1);
+    }
+    input.sequence=EVENTS+1;
+    assert(os_usb_service_input(&input)==1);
+    assert(ss_input_dropped(&dropped)==1&&dropped==1);
+    assert(ss_input_event(&event)==1&&event.sequence==1);
+    input.sequence=EVENTS+2;
+    assert(os_usb_service_input(&input)==1);
+    for(unsigned i=1;i<EVENTS;++i)assert(ss_input_event(&event)==1&&event.sequence==i+1);
+    assert(ss_input_event(&event)==1&&event.sequence==EVENTS+2);
+    assert(ss_input_event(&event)==0);
 
     /* A pinned frame rejects release until the OS finishes its gather. */
     assert(ss_usb_camera_open(6)==-1);

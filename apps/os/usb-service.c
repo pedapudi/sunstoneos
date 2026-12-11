@@ -26,7 +26,12 @@ static atomic_uint serial_open;
 static unsigned serial_retained;
 /* The queue's events and their epochs, which ss_input_open takes from the ledger. value is published last: the USB task
  * reads mask and epoch only after it sees value. mask is the depth less one. */
-static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
+static struct {
+    atomic_uint write,read,opening;
+    atomic_uint_fast64_t dropped;
+    unsigned mask;
+    _Atomic(struct ss_input_event *) value;
+} input;
 static struct { atomic_uint state; uint64_t sequence; const void *data; size_t bytes,actual; int status; } tx;
 /* Cancels requested by the application for the host task: bit 0 the write, bit 1 the configure/control request. */
 static atomic_uint cancels;
@@ -128,7 +133,10 @@ int os_usb_service_input(const struct ss_input_event *e)
     if(!value)return 1;   /* no reader before ss_input_open: the event is dropped */
     unsigned w=atomic_load_explicit(&input.write,memory_order_relaxed);
     unsigned r=atomic_load_explicit(&input.read,memory_order_acquire);
-    if(w-r>input.mask)return 0;
+    if(w-r>input.mask){
+        atomic_fetch_add_explicit(&input.dropped,1,memory_order_relaxed);
+        return 1;
+    }
     event_epoch[w&input.mask]=atomic_load_explicit(&input_epoch[e->kind==SS_INPUT_POINTER],memory_order_acquire);
     value[w&input.mask]=*e;atomic_store_explicit(&input.write,w+1,memory_order_release);changed();return 1;
 }
@@ -146,6 +154,13 @@ int ss_input_event(struct ss_input_event *e)
     }
     const struct ss_grant *g=ss_grant();
     return atomic_load_explicit(&disconnected,memory_order_acquire)&g->devices&(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE)?-1:0;
+}
+int ss_input_dropped(uint64_t *events)
+{
+    if(!events||!atomic_load_explicit(&input.value,memory_order_acquire)||
+       !allowed(SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE))return -1;
+    *events=atomic_load_explicit(&input.dropped,memory_order_relaxed);
+    return 1;
 }
 static int serial_prepare(unsigned i)
 {
