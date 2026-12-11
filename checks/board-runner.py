@@ -1883,6 +1883,13 @@ def withdraw_cases(out):
 
 
 def daemon_cases(out):
+    # A host process that exits between the open and the read of /proc/PID/stat
+    # gives ESRCH; the daemon's session scan must treat it as gone, not stop.
+    def vanished(self,*a,**k):raise ProcessLookupError(3,'No such process')
+    with patch.object(Path,'read_text',vanished):
+        assert board.process_identity(os.getpid()) is None
+        assert board.session_members(os.getpid()) == []
+    passed('daemon-session-scan-tolerates-exiting-processes')
     root=out/'daemon';root.mkdir()
     args=arguments(root,submit=True)
     q=board.Queue(root/'recover');job=q.submit(args);assert q.claim('3-1')
