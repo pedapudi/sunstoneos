@@ -78,6 +78,7 @@ int bt_rfcomm_registry_init(struct bt_rfcomm_registry *,struct bt_l2cap *,
 /* Delegates unrelated PSMs unchanged. PSM3 requires a reserved outbound
  * acquisition or listener, explicit policy success and no existing session. */
 int bt_rfcomm_admit(void *,uint64_t,uint16_t,unsigned);
+int bt_rfcomm_storage_disjoint(const struct bt_rfcomm *,const void *,size_t);
 /* Uses an actual COMPLETE SDP record on this link, retaining a copy of its
  * advertised service/channel. This does not authenticate the peer. The
  * requested MTU is 23..BT_RFCOMM_MTU and is bounded by both L2CAP MTUs.

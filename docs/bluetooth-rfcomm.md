@@ -105,11 +105,17 @@ legacy flow commands are unsupported in the negotiated credit mode.
 
 ## Credits reserve buffers independently at each layer
 
-Four receive records each hold one data frame. Initial parameter
-negotiation grants four credits. A nonempty peer data frame consumes one credit;
-releasing its record permits a replacement grant. Queued grants reserve
-available records. They become issued credits only after
-complete UART acceptance. Each issued credit retains that acquisition boundary,
+Outgoing SPP sizes its receive records from the application's event
+declaration. Each record holds one data frame. Parameter Negotiation
+initially grants up to seven credits. Once the channel is open, separate
+UIH frames can grant up to 255 credits each. The generic RFCOMM and headset
+paths have four records and grant four initial credits.
+
+A nonempty peer data frame consumes one credit. Copying it into the
+application event ring releases the RFCOMM record and permits a
+replacement credit. A full application ring leaves data in the private
+records. Queued grants reserve available records and become issued
+credits after complete UART acceptance. Each credit retains that boundary
 so an earlier received frame cannot consume a later grant.
 A credit-only frame needs no peer transmit credit and consumes no receive record.
 A data frame carrying a credit byte has one less byte of payload capacity.
