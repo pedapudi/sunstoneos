@@ -20,6 +20,7 @@ struct hevc_application {
     struct a733_iommu iommu;
     struct a733_clock_token iommu_clock;
     struct a733_rail_token rail;
+    struct a733_power_domain_row row;
     struct a733_pmic_request request;
     struct a733_pmic_snapshot supply;
     struct a733_video_platform_config config;
