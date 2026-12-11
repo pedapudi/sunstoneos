@@ -9,7 +9,10 @@ The owner task parses descriptors with `sunstone_uvc_descriptors`. It selects a
 mode and drives `sunstone_uvc_negotiate_begin` and
 `sunstone_uvc_negotiate_complete` through asynchronous transport controls.
 Each positive result supplies the next setup packet, data buffer and length.
-Negotiation sends SET_CUR PROBE, GET_CUR PROBE, SET_CUR COMMIT and SET_INTERFACE.
+Negotiation sends SET_CUR PROBE, GET_CUR PROBE and SET_CUR COMMIT. An
+isochronous endpoint or a nonzero alternate also uses SET_INTERFACE. A bulk
+endpoint on alternate zero is already active after SET_CONFIGURATION. USB 2.0
+section 9.4.10 permits a default-only interface to STALL SET_INTERFACE.
 The probe sizes are 26 bytes before UVC 1.1, 34 bytes for UVC 1.1 and 48 bytes
 for UVC 1.5. The accepted format, frame and interval must match the selected
 mode. Isochronous selection chooses the smallest alternate setting that holds

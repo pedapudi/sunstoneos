@@ -151,3 +151,49 @@ static void job_submit_cases(void)
     assert(pvr_job_kick_render_pair(&g.client, &f.client, gc, pc, hwrt, &gs, &ps, now, 10000) == PVR_CCCB_INVALID);
     assert(kicks == 4 && g.client.write == ga && f.client.write == fa);
 }
+
+static void compute_kick_wrap(void)
+{
+    setup();
+    queue.ops.kick = job_doorbell;
+    struct job_ring dm = {0};
+    init_job_ring(&dm, 0xc0420000);
+    const unsigned char decoded[PVR_JOB_COMPUTE_BYTES] = {0};
+    const struct pvr_job_ufo wait = {0xc0402000, 1}, signal = {0xc0402004, 1};
+    enum { TASKS = 8 };
+    struct pvr_job_stage stages[TASKS];
+    for (unsigned i = 0; i < TASKS; ++i)
+        stages[i] = (struct pvr_job_stage){.id=i+1, .done={0xc0402010, i+1}};
+    stages[0].wait = wait;
+    stages[TASKS-1].signal = signal;
+
+    /* A full KCCB with its write cursor at the last slot. Each CCCB task
+     * is staged, but no cursor can announce the batch while it is full. */
+    queue.host_write = PVR_CCB_HOST_SLOTS - 1;
+    put(qmem[PVR_CCB_HOST_CONTROL], queue.host_write);
+    for (unsigned i = 0; i < TASKS; ++i)
+        assert(pvr_job_append_dispatch(&dm.client, PVR_JOB_COMPUTE, decoded, &stages[i], now, 10000) == PVR_CCCB_OK);
+    assert(pvr_cccb_try_publish(&dm.client, now, 10000) == PVR_CCCB_AGAIN);
+    assert(dm.client.phase == PVR_CCCB_IDLE && !dm.client.write && !kicks);
+    assert(get(qmem[PVR_CCB_HOST_CONTROL]) == PVR_CCB_HOST_SLOTS - 1);
+
+    /* Firmware releases one KCCB entry. Publish only the original batch,
+     * through the last KCCB slot and a write cursor wrapping to zero. */
+    put(qmem[PVR_CCB_HOST_CONTROL] + 128, 1);
+    for (unsigned i = 0; i < TASKS; ++i)
+        assert(pvr_job_append_dispatch(&dm.client, PVR_JOB_COMPUTE, decoded, &stages[i], now, 10000) == PVR_CCCB_OK);
+    assert(pvr_cccb_try_publish(&dm.client, now, 10000) == PVR_CCCB_OK);
+    assert(kicks == 1 && !queue.host_write && !get(qmem[PVR_CCB_HOST_CONTROL]));
+    assert(job_kick.cmd_type == ROGUE_FWIF_KCCB_CMD_KICK);
+    assert(job_kick.cmd_data.cmd_kick_data.client_woff_update == dm.client.write);
+    size_t pos = 0;
+    expect_syncs(&dm, &pos, ROGUE_FWIF_CCB_CMD_TYPE_FENCE, wait, NULL);
+    for (unsigned i = 0; i < TASKS; ++i) {
+        expect_command(&dm, &pos, ROGUE_FWIF_CCB_CMD_TYPE_CDM, sizeof(decoded), stages[i].id);
+        if (i+1 == TASKS)
+            expect_syncs(&dm, &pos, ROGUE_FWIF_CCB_CMD_TYPE_UPDATE, signal, &stages[i].done);
+        else
+            expect_syncs(&dm, &pos, ROGUE_FWIF_CCB_CMD_TYPE_UPDATE, stages[i].done, NULL);
+    }
+    assert(pos == dm.client.write);
+}

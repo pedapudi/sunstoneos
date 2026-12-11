@@ -113,6 +113,22 @@ does not define ISP600 interpolation, rounding or mandatory color conversion.
 A reference file therefore supplies an independent comparison, without proving
 that its algorithm is equivalent to this ISP profile.
 
+## The idle control measures clock and reset handling
+
+The board device tree and the vendor `vin_md_clk_enable` sequence select 324 MHz
+for CSI and ISP. The vendor path inherits VIDEO_IN reset and deasserts CSI reset
+before opening the clocks. The returning idle probe checks the VIDEO0 consumers,
+accepts either entry reset state and pulses both resets with the vendor CCU
+reset helper's 10 µs hold. It uses `24 MHz × 54 ÷ 4` from PLL_VIDEO0 output 0 and
+retains the vendor VIN path's 100 µs hold after module enable. The probe closes
+its clocks and verifies restoration of the entry reset and PLL words. See
+[the media clock source record](media-clock.md#source-and-validation-record).
+
+The control reports the counter interval from entry into its work task through
+IOMMU setup and retirement and clock and reset restoration. The payload records
+the programmed PLL factors, reset readback, frame count and IRQ counts. Processing throughput requires a
+completed frame. See [the board evidence](evidence/camera-isp.jsonl).
+
 ## Host evidence leaves physical qualification open
 
 Evidence is under `~/.cache/sunstoneos/build/camera-isp-1031/`; its README records

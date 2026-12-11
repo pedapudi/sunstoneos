@@ -1,9 +1,11 @@
 # USB serial receive leases and bridge control
 
 USB serial is implemented and host-tested for CDC ACM, CP210x, CH340/341,
-FT232/2232 and PL2303 through the pinned TinyUSB CDC host class. Physical
-serial transfers, sustained throughput, electrical flow control and reconnect
-recovery remain unqualified.
+FT232/2232 and PL2303 through the pinned TinyUSB CDC host class. The
+returning serial probe on port 3-3 covers full-speed ESP32-S3 enumeration,
+control lines, SYNC traffic and re-enumeration after a peripheral reset.
+Sustained throughput, electrical flow control and other devices need
+physical validation. See [USB status](status/usb.md).
 
 TinyUSB owns descriptor matching, initialization and line coding. The
 [CDC adaptation](../drivers/usb/host/serial-source.py) verifies the source hash
@@ -164,3 +166,16 @@ through the retained packet-view API. Its 472,568 payload bytes match an
 independent decoder. The [traffic source record](usb-serial-traffic-sources.json)
 identifies the captured FPGA/FIFO mode. This establishes packet handling and
 status stripping; it does not establish UART operation or one-megabaud timing.
+
+## Serial completion timing
+
+The returning `usbserial-probe` image times 32 successive ROM SYNC commands
+when the session supplies a 4,864-byte output region and result capacity.
+It drains a warm-up exchange before recording. Each timed command expects
+eight replies and records the architectural counter at application submission,
+write-result delivery and each receive buffer acquisition. The decoder
+counts the delivered USB receive buffers and reports the median, 95th
+percentile and maximum. Its intervals include full-speed bus pacing, the
+peripheral, application and owner scheduling, and xHCI interrupt moderation.
+The compared images change the xHCI interval while retaining the endpoints,
+payload, application and acquisition loop.

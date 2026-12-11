@@ -1,10 +1,10 @@
 # Native OV5640 capture and supervised observation
 
 The dedicated `sunstone-a733-camera` image connects the existing OV5640 binding,
-shared providers and USB0 device transport on CAM1 or CAM2. It retains one readable, build-selected
-NV16 frame. Each of its luminance and interleaved-chroma planes contains
-width × height bytes; the default VGA frame contains 614,400 bytes in total. No MIPI camera is connected; physical capture waits for the accessory and
-remains unqualified.
+shared providers and USB0 device transport on CAM1 or CAM2. It retains one
+readable, build-selected NV16 frame. Each luminance and interleaved-chroma
+plane contains width × height bytes, for 614,400 bytes in the default VGA
+frame. A CSI module is required to qualify physical capture.
 
 The default image preserves its qualified watchdog admission requirements.
 `SUNSTONE_CAMERA_SUPERVISED=ON` selects a separate session and launch ABI for
@@ -23,21 +23,18 @@ fault scan. The qualified memory contract must cover coherence, aliases and the
 four-kibibyte prefetch guards. Supervision changes none of these conditions.
 
 Primary preparation constructs the camera and reserves its device-owned backing
-and a separate CPU-owned output allocation before starting FreeRTOS. Media and
+before starting FreeRTOS. Still capture also reserves a CPU-owned output. Media and
 rail headers describe future providers without claiming live leases. One camera
 task obtains the actual rail and PCK leases, initializes media and advances the
 existing sensor, CSI, route and camera DMA controllers. The PMIC provider and
 USB0 run independently. Only the camera owner uses the cached singleton
 allocator during preparation.
 
-When the session's camera record requests discarded images, the native binding
-captures and rearms over them before the readable image; the application sees
-only that image. The camera task copies both completed planes through the native
-copy interface.
-It publishes output only after both copies succeed and the deadline remains
-live. USB reads the immutable output without accessing allocator metadata.
-Failed or cancelled capture retains every resource. Partial copies are
-unavailable. Cancellation stops further advancement without issuing bus STOP,
+In still capture, the native binding captures and rearms over any frames
+the session requests to discard. The owner publishes output after copying
+both planes while the deadline remains live. Stream capture uses the
+retained-slot path below. USB reads immutable output without accessing
+allocator metadata. Failed or cancelled capture retains every resource. Cancellation stops further advancement without issuing bus STOP,
 asserting reset, releasing memory or claiming that transactions drained. A USB
 assertion or invalid interface revokes application admission and the common
 counter provider before parking. Subsequent native operations refuse that
@@ -117,53 +114,40 @@ the readiness receipt. Cache publication and the first provider boundary are
 modeled; no camera provider, sensor or pixel work was repeated. The generated
 camera boot hook precedes cached setup and is the target's sole boot object.
 
-## Finite streaming copies one frame and retains the hardware
+## Finite streaming exports one frame and retains the hardware
 
 Configure the dedicated camera application with `SUNSTONE_CAMERA_SUPERVISED=ON`
-and `SUNSTONE_CAMERA_STREAM=ON` to select continuous capture. The stream option
-requires supervised retention and is included in the build identity. The
-ordinary still-image profile remains available without that option.
+and `SUNSTONE_CAMERA_STREAM=ON` to select the three-slot stream. The owner
+services DMA0 interrupt 149 for frame start, frame done and DMA errors. It
+processes pending DMA work before sleeping. A timed wake at half of the
+permitted interval between status samples bounds idle observation when no
+interrupt arrives. Hardware routing and status bits follow the A733 manual's
+interrupt table and DMA140 register descriptions. The vendor handler
+acknowledges the channel's observed flags before updating frame addresses.
+[DMA reference and source anchors](camera-dma.md#source-anchors-and-focused-validation)
 
-The privileged owner polls the native camera every tick, consumes any admitted
-discard frames, and copies one delivered frame in 4 KiB pieces. It publishes
-nothing until the entire copy completes. The owner gives the slot back before
-requesting sensor stop. The existing packet-quiescence provider refuses, so the
-image keeps all source buffers, mappings, clocks and power leases retained.
-Physical sensor, slot timing, coherence, guard and drain qualification still
-require an attached module.
+The owner consumes any admitted discard frames. It selects a completed
+slot and requests sensor stop before that slot can be programmed again.
+USB0 copies requested bytes directly from the slot into each response.
+The packet-quiescence provider refuses after the stop attempt, so the
+image retains source buffers, mappings, clocks and power leases.
 
-The stream response uses version 2 and an 80-byte header. Its first 72 bytes
-retain the existing layout. State 4 means that a complete immutable frame is
-available while hardware remains retained. The word at offset 72 reports
-sensor stop confirmed in bit 0, drain proved in bit 1, and hardware retained
-in bit 2. Bit 1 remains clear; offset 76 is zero. State 4 may carry flags 4 or
-5, so output availability alone never claims sensor-stop completion. A partial
-copy reports state 3 and supplies no output. Cancellation still prevents reads.
+The stream response uses version 2 with an 80-byte header. State 4 means a
+complete immutable frame is available while the hardware remains retained.
+At offset 72, bit 0 confirms sensor stop, bit 1 records drain proof, and bit 2
+records retention. Bit 1 remains clear and the word at offset 76 is zero.
+State 3 indicates a fault before the snapshot became available. Cancellation
+prevents reads.
 
-The host decoder and collector preserve those distinctions. They save the
-complete NV16 output with `camera_result=copied-frame-stream-retained` and
-separate sensor-stop, drain and retention fields. The supervised runner does
-not classify that retained result as successful lifecycle completion. Version
-1 still-image responses keep their existing states and 72-byte header.
+The host collector saves the NV16 image under its existing
+`camera_result=copied-frame-stream-retained` receipt and records the sensor-stop,
+drain and retention fields. The supervised runner treats this as retained
+execution. Version 1 still-image responses use a 72-byte header.
 
-The native stream image links successfully. Focused AArch64 instruction-model
-checks cover capture polling between all 150 copy pieces, withheld partial
-output, retained sensor-stop failure, cancellation, and actual USB response
-framing. The host decoder consumes the native encoded response; the collector
-saves a complete modeled frame and rejects unsupported drain-status claims.
-The existing still-output framing cases pass. Evidence is under
-`~/.cache/sunstoneos/evidence/resume-camera-native-1025/application/` and
-`host-collection/`. No physical camera execution is claimed.
-
-
-The authenticated media field `camera_mclk_mask` selects CAM1 (2) or CAM2 (4)
-for both still and finite-stream images. Other masks refuse. The host binds
-that media configuration and the camera's explicit pin/reset/timing record to
-the same reviewed entry facts; changing the connector invalidates those facts.
-The boot/session layout and NV16 USB response are unchanged. Host image admission
-accepts the actual supervised still or stream initializer retained in executable
-ELF sections,
-so linker removal of the unused still initializer does not reject a stream image.
+The [application check](../checks/camera-application.py) exercises interrupt
+wake and rearm, retained publication, failed capture, cancellation, reads
+across the plane boundary, and the final short response. Physical sensor
+timing, address latching, visibility and drain require an attached module.
 
 ## Image-bound sizes and full-frame USB capture
 

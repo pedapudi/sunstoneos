@@ -1,0 +1,28 @@
+--- a/src/imagination/vulkan/pvr_arch_pipeline.c
++++ b/src/imagination/vulkan/pvr_arch_pipeline.c
+@@ -29,6 +29,7 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <vulkan/vulkan.h>
+ 
+@@ -748,9 +749,16 @@
+    program->flattened_work_groups = true;
+    program->kick_usc = true;
+ 
++   /* The FIR residency probe doubles the 40-word reservation by requesting
++    * 76 temporaries alongside the four attribute words. */
++   uint32_t temps = cs_data->common.temps;
++   const char *reserve = getenv("PVR_SUNSTONE_TEST_FIR_RESERVE");
++   if (reserve && !strcmp(reserve, "1"))
++      temps = MAX2(temps, 76U);
++
+    pvr_pds_setup_doutu(&program->usc_task_control,
+                        compute_state->shader_bo->dev_addr.addr,
+-                       cs_data->common.temps,
++                       temps,
+                        ROGUE_PDSINST_DOUTU_SAMPLE_RATE_INSTANCE,
+                        false);
+ 

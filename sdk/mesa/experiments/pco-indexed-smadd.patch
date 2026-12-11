@@ -1,0 +1,207 @@
+--- a/src/imagination/pco/pco_legalize.c
++++ b/src/imagination/pco/pco_legalize.c
+@@ -915,9 +915,179 @@
+    return progress;
+ }
+ 
++/* A deferred coefficient read must see the same execution mask. */
++static bool ordinary_instruction(pco_instr *instr)
++{
++   return pco_instr_has_default_exec(instr) &&
++          (!pco_instr_has_rpt(instr) || pco_instr_get_rpt(instr) == 1) &&
++          (!pco_instr_has_atom(instr) || !pco_instr_get_atom(instr)) &&
++          (!pco_instr_has_end(instr) || !pco_instr_get_end(instr)) &&
++          (!pco_instr_has_olchk(instr) || !pco_instr_get_olchk(instr));
++}
++
++static bool scalar_ssa_or_vreg(pco_ref ref)
++{
++   return (pco_ref_is_ssa(ref) || pco_ref_is_vreg(ref)) &&
++          pco_ref_get_bits(ref) == 32 && pco_ref_is_scalar(ref) &&
++          !pco_ref_has_mods_set(ref);
++}
++
++static bool indexed_coefficient_load(pco_instr *instr)
++{
++   if (instr->op != PCO_OP_MOV_OFFSET || !ordinary_instruction(instr) ||
++       pco_instr_get_offset_sd(instr) != PCO_OFFSET_SD_SRC)
++      return false;
++
++   pco_ref src = instr->src[0];
++   return pco_ref_is_ssa(instr->dest[0]) &&
++          scalar_ssa_or_vreg(instr->dest[0]) &&
++          pco_ref_is_reg(src) &&
++          pco_ref_get_reg_class(src) == PCO_REG_CLASS_COEFF &&
++          pco_ref_get_bits(src) == 32 && pco_ref_is_scalar(src) &&
++          !pco_ref_has_mods_set(src) &&
++          pco_ref_get_reg_index(src) <= ROGUE_MAX_REG_OFFSET &&
++          pco_ref_is_ssa(instr->src[1]) &&
++          scalar_ssa_or_vreg(instr->src[1]);
++}
++
++/* These instructions have no memory or mask effects. Restrict physical
++ * sources to constant registers, so later legalization cannot add a write
++ * to the index register to reach a large offset. */
++static bool preserves_coefficient_window(pco_instr *instr)
++{
++   switch (instr->op) {
++   case PCO_OP_COMP:
++   case PCO_OP_IADD32:
++   case PCO_OP_IMADD32:
++   case PCO_OP_MBYP:
++   case PCO_OP_MOV:
++   case PCO_OP_MOVI32:
++   case PCO_OP_VEC:
++      break;
++   default:
++      return false;
++   }
++
++   if (!ordinary_instruction(instr))
++      return false;
++
++   pco_foreach_instr_dest (dest, instr) {
++      if (!pco_ref_is_ssa(*dest) && !pco_ref_is_vreg(*dest))
++         return false;
++   }
++
++   pco_foreach_instr_src (src, instr) {
++      if (pco_ref_is_null(*src) || pco_ref_is_ssa(*src) ||
++          pco_ref_is_vreg(*src) || pco_ref_is_imm(*src))
++         continue;
++
++      if (!pco_ref_is_reg(*src) ||
++          pco_ref_get_reg_class(*src) != PCO_REG_CLASS_CONST ||
++          pco_ref_get_reg_index(*src) > ROGUE_MAX_REG_OFFSET)
++         return false;
++   }
++
++   return true;
++}
++
++static bool can_read_coefficient(pco_instr *instr, pco_ref *src)
++{
++   unsigned slot = src - instr->src;
++   /* Indexed banks and the 11-bit index fit S0 and S2, but not S1.
++    * Swap the multiply inputs if the coefficient occupied S1. */
++   return instr->op == PCO_OP_IMADD32 && pco_instr_get_s(instr) &&
++          slot < 2 && scalar_ssa_or_vreg(*src) &&
++          scalar_ssa_or_vreg(instr->src[1 - slot]);
++}
++
++struct coefficient_load {
++   unsigned window;
++   pco_ref coefficient;
++   bool used;
++};
++
++static bool fold_indexed_coefficients(pco_func *func)
++{
++   struct coefficient_load *loads =
++      rzalloc_array(NULL, struct coefficient_load, func->next_ssa);
++   unsigned next_window = 0;
++
++   pco_foreach_block_in_func (block, func) {
++      unsigned window = 0;
++      pco_ref offset = pco_ref_null();
++
++      pco_foreach_instr_in_block (instr, block) {
++         if (indexed_coefficient_load(instr)) {
++            if (!window || !pco_refs_are_equal(offset, instr->src[1], true)) {
++               window = ++next_window;
++               offset = instr->src[1];
++            }
++            loads[instr->dest[0].val] = (struct coefficient_load){
++               .window = window,
++               .coefficient = instr->src[0],
++            };
++         } else if (!preserves_coefficient_window(instr)) {
++            window = 0;
++         }
++
++         bool folded_input = false;
++         pco_foreach_instr_src_ssa (src, instr) {
++            struct coefficient_load *load = &loads[src->val];
++            if (!load->window)
++               continue;
++
++            if (load->window != window || folded_input ||
++                !can_read_coefficient(instr, src)) {
++               load->window = 0;
++            } else {
++               load->used = true;
++               folded_input = true;
++            }
++         }
++      }
++   }
++
++   pco_foreach_vreg_ssa_if_in_func (pif, func) {
++      if (pco_ref_is_ssa(pif->cond))
++         loads[pif->cond.val].window = 0;
++   }
++
++   bool progress = false;
++   pco_foreach_instr_in_func_safe (instr, func) {
++      if (indexed_coefficient_load(instr)) {
++         struct coefficient_load *load = &loads[instr->dest[0].val];
++         if (load->window && load->used) {
++            /* Keep the IDX0 setup exactly where the original load's
++             * legalization would put it. Every use shares that value. */
++            pco_builder b =
++               pco_builder_create(func, pco_cursor_before_instr(instr));
++            pco_ref idx = pco_ref_hwreg_idx(0, 0, PCO_REG_CLASS_INDEX);
++            pco_mbyp(&b, idx, instr->src[1]);
++            pco_instr_delete(instr);
++            progress = true;
++         }
++         continue;
++      }
++
++      pco_foreach_instr_src_ssa (src, instr) {
++         struct coefficient_load *load = &loads[src->val];
++         if (!load->window || !load->used)
++            continue;
++
++         assert(can_read_coefficient(instr, src));
++         if (src == &instr->src[1])
++            instr->src[1] = instr->src[0];
++         instr->src[0] = pco_ref_hwreg_idx_from(0, load->coefficient);
++         break;
++      }
++   }
++
++   ralloc_free(loads);
++   return progress;
++}
++
+ /**
+- * \brief Legalizes instructions where additional restrictions apply.
+- * This should be run after register allocation.
++ * \brief Legalizes instructions before register allocation.
+  *
+  * \param[in,out] shader PCO shader.
+  * \return True if the pass made progress.
+@@ -932,6 +1102,9 @@
+    const struct pco_op_info *info;
+ 
+    pco_foreach_func_in_shader (func, shader) {
++      if (shader->stage == MESA_SHADER_COMPUTE)
++         progress |= fold_indexed_coefficients(func);
++
+       pco_foreach_instr_in_func_safe (instr, func) {
+          info = &pco_op_info[instr->op];
+          if (info->type != PCO_OP_TYPE_PSEUDO)
+@@ -974,11 +1147,7 @@
+             continue;
+          }
+ 
+-         if (!pco_instr_has_default_exec(instr) ||
+-             (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) != 1) ||
+-             (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)) ||
+-             (pco_instr_has_end(instr) && pco_instr_get_end(instr)) ||
+-             (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr))) {
++         if (!ordinary_instruction(instr)) {
+             offsets[0] = offsets[1] = pco_ref_null();
+             continue;
+          }
