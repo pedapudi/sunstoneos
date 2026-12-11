@@ -135,9 +135,8 @@ int a733_display_framebuffer_memory(const fb_t *f)
         e.cpu-f->pool->backing.cpu<=f->pool->backing.bytes-e.bytes;
 }
 static int memory(fb_t *f){return a733_display_framebuffer_memory(f);}
-int a733_display_framebuffer_ready(const fb_t *f)
+static int binding_live(const fb_t *f)
 {
-    uint64_t pa;
     if(!a733_display_framebuffer_memory(f))return 0;
     const struct a733_iommu_tables *t=&f->tables;
     const uint32_t span=f->config.frame_span;
@@ -151,10 +150,11 @@ int a733_display_framebuffer_ready(const fb_t *f)
         f->de_config.surface.device_address==IOVA+4096&&
         f->de_config.surface.mapped_bytes==span-4096&&
         f->de_config.surface.owner==f->config.owner&&f->de_config.surface.pitch==2560&&
-        a733_iommu_validate(t)==1&&
-        a733_iommu_translate(t,IOVA+4096,A733_IOMMU_READ,&pa)==1&&
-        pa==f->extent.physical+f->frame_base+4096u&&
         !memcmp(&f->de.config,&f->de_config,sizeof(f->de_config));
+}
+int a733_display_framebuffer_ready(const fb_t *f)
+{
+    return binding_live(f)&&a733_iommu_validate(&f->tables)==1;
 }
 int a733_display_framebuffer_source(void *v,unsigned starting)
 {
@@ -191,8 +191,11 @@ static int barrier(void *v)
 static int de_admit(void *v,const struct a733_de_config *c,enum a733_de_action action)
 {
     fb_t *f=self(v);
-    return f&&owns(f)&&a733_display_framebuffer_ready(f)&&c==&f->de.config&&
-        (action!=A733_DE_REPLAY||f->config.replay)&&f->config.admit(f->config.context,action);
+    /* The active IOMMU validated the private tables before opening. Replay
+     * uses the same device-owned read-only mapping for every published slot. */
+    return f&&owns(f)&&c==&f->de.config&&
+        (action==A733_DE_REPLAY ? f->config.replay&&binding_live(f) : a733_display_framebuffer_ready(f))&&
+        f->config.admit(f->config.context,action);
 }
 /* One RCQ submission under the register mutex. The DE leaf retains a failed
  * replay; an expired request that submitted nothing returns a healthy mutex. */
@@ -201,7 +204,7 @@ static int rcq_submit(void *v)
     fb_t *f=self(v);uint64_t time;
     if(!f)return -1;
     uint64_t deadline=f->de.deadline;
-    if(!owns(f)||!a733_display_framebuffer_ready(f)||f->de.action!=A733_DE_REPLAY||
+    if(!owns(f)||!binding_live(f)||f->de.action!=A733_DE_REPLAY||
        !f->config.replay(f->config.context,deadline)||f->held||
        !mapped(A733_DE_BASE+0x8144)||!mapped(A733_DE_BASE+0x8150)||
        !a733_counter_clock_now(f->config.counter,&time)||time>=deadline||

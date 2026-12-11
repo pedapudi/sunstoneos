@@ -70,11 +70,14 @@ def read_graph(build, source, targets):
 
 
 def configure_command(source, recipe, build, cache=CACHE):
-    """The command that configures a recipe in build: cfg.sh for the top-level project, cmake alone for a standalone project."""
+    """Configure a standalone model with CMake and a standalone board image with the pinned board dependencies."""
+    python = cache / 'venv/bin/python'
+    if recipe.get('board_project'):
+        return [str(python), '-B', str(source / 'tools/configure.py'), str(source / recipe['project']), str(build),
+                '-DCMAKE_TOOLCHAIN_FILE=' + str(source / 'cmake/aarch64-clang.cmake'), *flags(recipe, source)]
     if 'project' in recipe:
         extra = [value.replace('{source}', str(source)) for value in gate_images.project_flags(cache)]
         return ['cmake', '-S', str(source / recipe['project']), '-B', str(build), *extra, *flags(recipe, source)]
-    python = cache / 'venv/bin/python'
     return [str(cache / 'bin/cfg.sh'), str(source), str(build), '-DPython3_EXECUTABLE=' + str(python),
             '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DSUNSTONE_A733_OS=ON', *flags(recipe, source)]
 

@@ -11,11 +11,21 @@
  * The result (64 bytes): the VID and PID, the attachment numbers before and after the watchdog reset, flags, the SYNC
  * replies before the watchdog reset, the bytes received, the first reply's first 16 decoded bytes and the serial
  * number's first 27 bytes. Its session grants the USB serial device (--device usb-serial) and a 10 s run deadline (--run-us).
+ * With one timing-sized output region, the result instead records a sequence
+ * of timed SYNC exchanges without resetting the chip through the watchdog.
  */
 #include "sunstone_app.h"
 #include <string.h>
 
-enum { WAIT_US = 20000, RESET_STEP_US = 100000, SYNC_TRIES = 10, SYNC_WAIT_US = 100000 };
+enum { WAIT_US = 20000, RESET_STEP_US = 100000, SYNC_TRIES = 10, SYNC_WAIT_US = 100000,
+       SYNC_REPLIES = 8, TIMING_SAMPLES = 32, TIMING_PACKETS = 16 };
+/* Counter ticks at app submit, write result and each received buffer. The
+ * optional output extent supplies TIMING_SAMPLES entries. */
+struct sync_timing {
+    uint64_t submit, written, received[TIMING_PACKETS];
+    uint32_t packets, replies;
+};
+_Static_assert(sizeof(struct sync_timing) == 152, "serial timing result record");
 static uint64_t config_sequence, write_sequence;
 static struct {
     uint16_t vid, pid;
@@ -93,13 +103,17 @@ static void configure(unsigned code)
     }
     if (request_result(++config_sequence) != 1) ss_fail(code + 1);
 }
-static void write_all(const uint8_t *data, size_t bytes, unsigned code)
+static void write_all(const uint8_t *data, size_t bytes, unsigned code, struct sync_timing *timing)
 {
     ++write_sequence;
     for (;;) {
+        const uint64_t submit = timing ? ss_counter_ticks() : 0;
         const int r = ss_usb_serial_write(write_sequence, data, bytes);
         if (r < 0) ss_fail(code);
-        if (r == 1) break;
+        if (r == 1) {
+            if (timing) timing->submit = submit;
+            break;
+        }
         pace();
         ss_usb_wait(WAIT_US);
     }
@@ -107,7 +121,10 @@ static void write_all(const uint8_t *data, size_t bytes, unsigned code)
     for (;;) {
         const int r = ss_usb_serial_write_result(write_sequence, &actual);
         if (r < 0 || (r == 1 && actual != bytes)) ss_fail(code + 1);
-        if (r == 1) return;
+        if (r == 1) {
+            if (timing) timing->written = ss_counter_ticks();
+            return;
+        }
         pace();
         ss_usb_wait(WAIT_US);
     }
@@ -134,17 +151,26 @@ static void receive_byte(uint8_t b)
     if (slip.length < sizeof(slip.frame)) slip.frame[slip.length++] = b;
 }
 /* Receive and decode until `until`; a departing device ends it early when `may_leave` is set. */
-static void receive_until(uint64_t until, int may_leave)
+static void receive_until(uint64_t until, int may_leave, struct sync_timing *timing)
 {
+    const unsigned before = result.replies;
     while (now_us() < until) {
         struct ss_usb_serial_buffer buffer;
         const int r = ss_usb_serial_acquire(&buffer);
         if (r < 0 && may_leave) return;
         if (r < 0) ss_fail(40);
         if (r == 1) {
+            if (timing) {
+                if (timing->packets == TIMING_PACKETS) ss_fail(42);
+                timing->received[timing->packets++] = ss_counter_ticks();
+            }
             for (size_t i = 0; i < buffer.bytes; ++i) receive_byte(buffer.data[i]);
             result.received += (uint32_t)buffer.bytes;
             if (ss_usb_serial_release(buffer.token) != 1) ss_fail(41);
+            if (timing) {
+                timing->replies = result.replies - before;
+                if (timing->replies >= SYNC_REPLIES) return;
+            }
             continue;
         }
         ss_progress();
@@ -165,20 +191,24 @@ static void download_reset(unsigned code)
     sleep_us(RESET_STEP_US);
     if (lines(0) != 1) ss_fail(code + 4);
 }
-/* SYNC until the loader answers: direction 0, command 0x08, 36 data bytes 07 07 12 20 and 32 x 0x55, checksum 0; none
- * needs escaping. Returns the replies this exchange received. */
-static unsigned sync(unsigned code)
+/* Direction 0, command 0x08, 36 data bytes 07 07 12 20 and 32 x 0x55,
+ * checksum 0. None of those bytes needs escaping. */
+static void send_sync(unsigned code, struct sync_timing *timing)
 {
-    const unsigned before = result.replies;
     uint8_t frame[46] = {0xc0, 0x00, 0x08, 36, 0, 0, 0, 0, 0, 0x07, 0x07, 0x12, 0x20};
     memset(frame + 13, 0x55, 32);
     frame[45] = 0xc0;
+    write_all(frame, sizeof(frame), code, timing);
+}
+static unsigned sync(unsigned code)
+{
+    const unsigned before = result.replies;
     for (unsigned i = 0; i < SYNC_TRIES && result.replies == before; ++i) {
-        write_all(frame, sizeof(frame), code);
-        receive_until(now_us() + SYNC_WAIT_US, 0);
+        send_sync(code, NULL);
+        receive_until(now_us() + SYNC_WAIT_US, 0, NULL);
     }
     if (result.replies == before) ss_fail_value(code + 10, result.received);
-    receive_until(now_us() + SYNC_WAIT_US, 0); /* The loader answers each SYNC up to eight times. */
+    receive_until(now_us() + SYNC_WAIT_US, 0, NULL); /* The loader answers each SYNC up to eight times. */
     return result.replies - before;
 }
 /* The loader's WRITE_REG (command 0x09: address, value, mask 0xffffffff, delay 0), SLIP-escaped. */
@@ -198,7 +228,7 @@ static void write_reg(uint32_t address, uint32_t value, unsigned code)
         else frame[n++] = packet[k];
     }
     frame[n++] = 0xc0;
-    write_all(frame, n, code);
+    write_all(frame, n, code, NULL);
 }
 void usbserial_probe_main(const struct ss_grant *grant);
 void usbserial_probe_init(void);
@@ -211,18 +241,35 @@ void usbserial_probe_init(void)
 
 void usbserial_probe_main(const struct ss_grant *grant)
 {
-    if (grant->devices != SS_DEVICE_USB_SERIAL || grant->region_count) ss_fail(1);
+    if (grant->devices != SS_DEVICE_USB_SERIAL || grant->region_count > 1) ss_fail(1);
+    struct sync_timing *timing = NULL;
+    if (grant->region_count) {
+        if (grant->regions[0].bytes != TIMING_SAMPLES * sizeof(*timing)) ss_fail(1);
+        timing = grant->regions[0].base;
+    }
     struct ss_usb_serial_identity first;
     step(2, 3000000);
     (void)identity(0, &first, 0);
     result.vid = first.vid; result.pid = first.pid; result.first = (uint32_t)first.attachment;
-    memcpy(result.serial, first.serial, sizeof(result.serial) - 1);
+    if (!timing) memcpy(result.serial, first.serial, sizeof(result.serial) - 1);
     step(3, 1000000);
     configure(3);
     step(5, 2000000);
     download_reset(5);
     step(20, 2000000);
     (void)sync(20);
+    if (timing) {
+        /* The ordinary SYNC drained outstanding replies. Each timed command
+         * waits for its own eight replies before submitting the next one. */
+        step(22, TIMING_SAMPLES * SYNC_WAIT_US + 1000000);
+        for (unsigned i = 0; i < TIMING_SAMPLES; ++i) {
+            ss_progress();
+            send_sync(22, &timing[i]);
+            receive_until(now_us() + SYNC_WAIT_US, 0, &timing[i]);
+            if (timing[i].replies != SYNC_REPLIES) ss_fail_value(42, i);
+        }
+        ss_finish(timing, TIMING_SAMPLES * sizeof(*timing));
+    }
     /* Reconnect: arm the chip's RTC watchdog so it resets the whole chip, which takes the USB-Serial/JTAG connection
      * down. Registers from ESP-IDF soc/esp32s3 rtc_cntl_reg.h and hal rwdt_ll.h: WDTWPROTECT 0x600080b0 takes the write
      * key 0x50d83aa1; WDTCONFIG1 0x6000809c is the stage 0 timeout in RTC slow clock cycles (5000, about 37 ms at
@@ -232,11 +279,11 @@ void usbserial_probe_main(const struct ss_grant *grant)
      * hardware and answers the same DTR/RTS reset. */
     step(21, 2000000);
     write_reg(0x600080b0u, 0x50d83aa1u, 21);
-    receive_until(now_us() + 20000, 0);
+    receive_until(now_us() + 20000, 0, NULL);
     write_reg(0x6000809cu, 5000u, 21);
-    receive_until(now_us() + 20000, 0);
+    receive_until(now_us() + 20000, 0, NULL);
     write_reg(0x60008098u, 0xc0013114u, 21);
-    receive_until(now_us() + 20000, 1); /* The chip may already be resetting. */
+    receive_until(now_us() + 20000, 1, NULL); /* The chip may already be resetting. */
     result.flags = (uint16_t)((write_acks > 15 ? 15 : write_acks) << 4);
     struct ss_usb_serial_identity second;
     step(24, 5000000);

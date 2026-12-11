@@ -25,7 +25,7 @@ inputs = sources + ['drivers/camera/ov5640_tables.h', 'checks/a733-camera-stream
                     'checks/a733-camera-stream.py', 'runtime/include/string.h']
 inputs += ['include/' + name + '.h' for name in ['ov5640', 'a733_camera_common', 'a733_camera_platform',
            'a733_csi_receiver', 'a733_camera_route', 'a733_camera_dma', 'a733_iommu',
-           'a733_camera_capture']]
+           'a733_camera_capture', 'a733_camera_profile']]
 
 
 def run(command):
@@ -46,7 +46,11 @@ result = run([str(binary)])
 # leave the owed count short, and a late flag then lets the model deliver a
 # slot that the device is still writing.
 dma = (root / 'drivers/camera/a733_camera_dma.c').read_text()
-check = '    if(s->now-g->status_at>g->interval)g->owed=UNKNOWN;\n'
+check = """    if(s->now-g->status_at>g->interval){
+        g->owed=UNKNOWN;
+        return fail(s);
+    }
+"""
 assert dma.count(check) == 1
 mutant = a.evidence / 'mutant' / 'a733_camera_dma.c'
 mutant.parent.mkdir(parents=True, exist_ok=True)
@@ -59,7 +63,8 @@ outcome = subprocess.run([str(mutant_binary)], cwd=root, capture_output=True, te
 commands.append(dict(command=[str(mutant_binary)], returncode=outcome.returncode,
                      stdout=outcome.stdout, stderr=outcome.stderr))
 (a.evidence / 'commands.json').write_text(json.dumps(commands, indent=2) + '\n')
-assert outcome.returncode != 0 and ('device_owned' in outcome.stderr or 'check_frame' in outcome.stderr), commands[-1]
+assert outcome.returncode != 0 and any(
+    failure in outcome.stderr for failure in ('device_owned', 'check_frame', 'model.now<5000000')), commands[-1]
 objects = {}
 for source in changed:
     obj = a.evidence / (Path(source).stem + '.o')

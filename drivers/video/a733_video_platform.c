@@ -447,7 +447,9 @@ static int finish(void *v,uint64_t token,uint64_t d)
     if(u->failed||!p->decoder.prepared||token!=u->token||d!=u->deadline||!timely(u))return fail(u);
     int h=held(u);if(h!=1)return h;
     int r=p->ops.drain(p->cookie,token,d);
-    return (r==0||r==1)&&timely(u)?r:fail(u);
+    if ((r!=0&&r!=1)||!timely(u)) return fail(u);
+    if (r==1) u->deadline=0;
+    return r;
 }
 int a733_video_platform_retained_copy(void *v,uint64_t token,uint64_t d,
     int (*copy)(void *,uint64_t,uint64_t),void *cookie)

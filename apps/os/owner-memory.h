@@ -3,7 +3,7 @@
 /* The memory of a device owner (the NPU runtime, the capture buffer, the headset, the USB service), taken from the unified
  * ledger when the session's grant is made (docs/designs/unified-memory.md, "Device owners"). Every size comes from the
  * application's declaration; no owner keeps a static pool. The memory is kernel-owned for the session's lifetime: no owner
- * gives it back, and the session's end (the ROM return or the reset) ends it.
+ * gives it back until its device mapping and all DMA references have retired.
  *
  * Attributes:
  *   OS_MEMORY_CACHED    Normal write-back (the default).
@@ -59,6 +59,8 @@ static inline void *os_owner_memory_from(struct umem *ledger, uint64_t bytes, ui
 void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes);
 /* The same request with an exclusive physical limit from the device's DMA reach. */
 void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes, uint64_t physical_limit);
+/* Return a private owner extent after retiring every DMA reference and unmapping it. */
+int os_owner_private_memory_release(void *memory);
 /* Reserve scheduler storage before application admission and publish the
  * kernel view before any task runs. Both EL0 views reach the same lease. */
 void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align);

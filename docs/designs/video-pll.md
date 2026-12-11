@@ -65,8 +65,9 @@ also serves JPEG encoding, has its own cold start (see
 
 A decoder configuration with a cold start from the boot ROM's FEL state, the
 module word `0x81000000` and `module_hz` 624,000,000 programs PLL_VE0. Any
-other configuration shares a running PLL and writes none of its registers. Only
-the decoder programs a PLL, so the code names PLL_VE0 and nothing else.
+other decoder configuration shares a running PLL. The encoder has a separate
+cold start that programs PLL_VE1 at 624 MHz. See the
+[encoder design](video-encode.md#the-cold-start-of-the-encoder).
 
 - **Clock ownership.** A programmed PLL is an exclusive scope. The binding's
   scopes leave PLL_VE0 out of the shared set, and

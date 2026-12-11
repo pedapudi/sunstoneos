@@ -20,7 +20,7 @@ parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads
 # Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
 # one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
 parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,12),default=list(range(1,12)),
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,13),default=list(range(1,13)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -338,7 +338,7 @@ legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external
  (4,3,'provider-stall-power-off'),(5,3,'invalid-host-token'),(6,3,'registry-busy-pending-shutdown'),(7,4,'pre-pin-authority-loss'),
  (8,3,'steady-monitor-100ms'),(8,3,'steady-monitor-100ms-poll-mutant'),
  (9,1,'empty-port-idle-100ms'),(9,1,'empty-port-idle-100ms-poll-mutant'),(10,1,'attach-debug-accessory-rd-rd-detach'),
- (11,2,'sink-leaves-before-vbus-then-returns')]
+ (11,2,'sink-leaves-before-vbus-then-returns'),(12,1,'contact-opens-at-debounce-entry')]
 for fault,point,name in legacy_cases:
  if name in completed_cases:continue
  if fault not in args.fault_cases:continue

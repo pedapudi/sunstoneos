@@ -17,6 +17,7 @@ from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_SP, UC_ARM64_REG_X
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973'],
+    ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--stream'],
 ]
 def sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -27,6 +28,7 @@ def main():
     parser.add_argument('--freertos', type=Path, required=True)
     parser.add_argument('--tinyusb', type=Path, required=True)
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--stream', action='store_true')
     a = parser.parse_args()
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=a.resume)
@@ -77,7 +79,8 @@ def main():
     build = out/'build'
     run('configure',['cmake','-S',source/'apps/camera','-B',build,f'-DCMAKE_TOOLCHAIN_FILE={toolchain}',
         f'-DFREERTOS_DIR={out}/dependencies/freertos',f'-DTINYUSB_DIR={out}/dependencies/tinyusb',
-        '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'])
+        '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', *(
+            ['-DSUNSTONE_CAMERA_STREAM=ON','-DSUNSTONE_CAMERA_SUPERVISED=ON'] if a.stream else [])])
     run('build',['cmake','--build',build,'--target','sunstone-a733-camera','-j4'])
     image = build/'sunstone-a733-camera.elf'
     dependencies = {}
@@ -111,7 +114,13 @@ def main():
             segments=[(int(p['p_vaddr']),bytes(p.data()),int(p['p_memsz']))
                       for p in elf.iter_segments() if p['p_type']=='PT_LOAD']
             symbols={s.name:int(s['st_value']) for s in elf.get_section_by_name('.symtab').iter_symbols()}
-        labels=['complete-publication','partial-copy-refusal','cancel-refusal','deadline-refusal','transient-contention'] if label=='publication' else ['usb-frame-read','usb-pending-refusal','usb-cancel'] if label=='output' else ['immutable-admission']
+        if label=='publication':
+            labels=(['stream-publication','stream-retained','stream-fault','stream-cancel','stream-irq-wait'] if a.stream else
+                    ['complete-publication','partial-copy-refusal','cancel-refusal','deadline-refusal','transient-contention'])
+        elif label=='output':
+            labels=['usb-frame-read','usb-pending-refusal','usb-cancel','usb-final-chunk']
+        else:
+            labels=['immutable-admission']
         for mode,case in enumerate(labels):
             if steps.get(case,{}).get('exit')==0:continue
             uc=Uc(UC_ARCH_ARM64,UC_MODE_ARM);pages=set()
@@ -131,11 +140,12 @@ def main():
             assert result==1,(case,result)
     with image.open('rb') as f:
         elf=ELFFile(f);symbols={s.name for s in elf.get_section_by_name('.symtab').iter_symbols()}
-    assert {'a733_camera_native_init','a733_camera_native_poll','a733_camera_native_copy',
-            'camera_capture_task','camera_usb0_task','a733_pmic_poll'}<=symbols
+    required=({'a733_camera_native_supervised_stream_init','a733_camera_native_stream_snapshot'} if a.stream
+              else {'a733_camera_native_init','a733_camera_native_copy'})
+    assert required | {'a733_camera_native_poll','camera_capture_task','camera_usb0_task','a733_pmic_poll'}<=symbols
     assert not {'sunxi_mmc_init','a733_usb2_native_init','a733_typec_native_init'}&symbols
     (out/'result.json').write_text(json.dumps({'image_sha256':sha(image),
         'image_build_id':(build/'camera-application/build-id.txt').read_text().strip(),
         'steps':steps,'physical':False},indent=2)+'\n')
-    print('PASS native camera image and nine application boundary cases')
+    print('PASS native camera image and application boundary cases')
 if __name__=='__main__':main()

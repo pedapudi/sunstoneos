@@ -6,25 +6,33 @@ OV5640 control, both CSI connector bindings, TWI9 for CAM2, the local PHY and pa
 
 **Software evidence:** emulator, source.
 
-**Board-qualified scope:** None.
+**Board-qualified scope:** The returning ISP0 idle control on port 3-3 checks
+and restores the video PLL and camera reset words at the configured 324 MHz
+point. Sensor capture, frame processing, interrupt delivery and pixel output
+remain unqualified. See [the ISP0 evidence](../evidence/camera-isp.jsonl).
 
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
 | OV5640 sensor control, CAM1 and CAM2 selected by the MCLK mask | host-tested | 8,126 modeled register accesses on either connector | [design](../designs/camera-cam2-native.md), `camera-cam2-native-software` |
-| Ten image sizes, 160 by 120 through 2592 by 1944, with a guarded 32 MiB pool for large modes | host-tested | largest stream source allocation 20,230,144 B | [design](../designs/camera-native-modes.md), `camera-native-modes-software` |
+| Ten image sizes, 160 by 120 through 2592 by 1944, with a guarded 32 MiB pool for large modes | host-tested | largest three-slot stream allocation 30,334,976 bytes | [layout](../designs/camera-native-modes.md) |
+| Three-slot frame delivery with DMA0 wake and retained snapshot | host-tested | 999 complete frames from 1,000 modeled starts with prompt release | [capture](../camera-capture.md#continuous-capture-delivers-complete-ring-slots) |
 | ISP1/VIPP0 pass-through, DMA and IOMMU paths | host-tested | none | [camera-native.md](../camera-native.md) |
+| ISP0 idle clock/reset control | qualified on the board | 8.905 ms from probe setup through retirement at the configured 324 MHz point | [ISP0 evidence](../evidence/camera-isp.jsonl) |
 | Physical frames, receiver timing, deskew, drain | open | none | open work 1 to 3 |
 
 ## Open work
 
-1. Replay IRQ delivery and compare physical pixels against the reference.
+1. Establish a finite recorded-input ISP0 replay that drains TOP, ISP/VIPP, output DMA and IOMMU before return. Measure frame and IRQ timing, and compare output against the reference.
 2. Qualify the module wiring, electrical operation, sensor writes, deskew, address latching, DMA visibility, frame capture and drain.
 3. Complete ongoing native frame delivery.
 4. Establish whether the interpolation and color-conversion algorithm is equivalent to ISP600.
-5. Qualify repeated operation; both IOMMU masters, allocations and provider leases stay owned until fresh status and fault checks pass.
-6. Make `-DSUNSTONE_CAMERA_STREAM=ON` configure on its own, or state what it needs: alone it stops with `Continuous camera capture requires the retained supervised profile` (cmake/a733-camera-application.cmake).
+5. Qualify repeated operation. Both IOMMU masters, allocations and provider leases stay owned until fresh status and fault checks pass.
+
+The native stream diagnostic requires both `SUNSTONE_CAMERA_STREAM=ON` and
+`SUNSTONE_CAMERA_SUPERVISED=ON`. The A733 boards have no CSI module attached.
+The USB host's UVC camera path uses a separate controller and buffers.
 
 ## Evidence
 
@@ -33,5 +41,10 @@ Designs: [camera connector selection](../designs/camera-cam2-native.md) (`docs/e
 Board results are records in `docs/evidence/camera-isp.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-camera-isp-20261101.md).
 
 <!-- evidence-table:begin -->
-No board result is recorded in `docs/evidence/camera-isp.jsonl`.
+2 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+
+| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1793564777999778474-b729382b` | 2026-11-01 | 3-3 | `635ddbb6a9c1` | returned | passed | run_total 28.556 s, control_work 8905.12 µs, parent_phase 5611.54 µs, configured_isp_rate 324 MHz, frames 0, irq_deliveries 0 |
+| `1793564843562209133-fdcb38e3` | 2026-11-01 | 3-3 | `635ddbb6a9c1` | watchdog-reset | failed | run_total 42.484 s, frames 0 |
 <!-- evidence-table:end -->

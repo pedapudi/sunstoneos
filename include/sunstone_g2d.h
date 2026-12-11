@@ -130,7 +130,9 @@ enum { SS_G2D_FLIP_H = 1, SS_G2D_FLIP_V = 2 };
  * RGB output is always full range, 0..255. */
 enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709_LIMITED = 3,
        SS_G2D_CSC_BT709_FULL = 4 };
-/* One operation. The rest of the output is unchanged.
+/* One operation. The rest of the output is unchanged. From submission until
+ * completion or fault drain, the application must leave the source bytes and
+ * every 64-byte cache line intersecting the output rectangle unwritten.
  * - Fill writes color (ARGB, 32 bits) to the w by h rectangle at dx, dy of an ARGB8888 output; source, sx and sy are
  *   zero.
  * - Blit copies the w by h rectangle at sx, sy of the source to dx, dy of the output, converting from the source's
@@ -147,7 +149,8 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  *   frames and packed sensor data.
  * - Convert reads the w by h rectangle at sx, sy of a YUV 4:2:2 source, converts it from the colour space csc
  *   (SS_G2D_CSC_*) to the output's RGB order, and scales it to the ow by oh rectangle at dx, dy of the output
- *   (docs/g2d-os.md#camera-frame-conversion). sx is even. A packed source's w is even and at most 2048. color, degrees
+ *   (docs/g2d-os.md#camera-frame-conversion). sx is even. A packed source's w is even and at most 2048, and its
+ *   downscale ratio must be below 16 in both directions. color, degrees
  *   and flip are zero.
  * degrees and flip are zero for a fill and a blit; ow, oh and csc are zero for every operation but a convert. */
 struct ss_g2d_job {

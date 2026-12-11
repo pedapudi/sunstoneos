@@ -418,7 +418,7 @@ static int initialize(struct a733_camera_native *n,const struct a733_camera_nati
     size_t metadata_bytes;
     uint64_t planes=(uint64_t)2*PLANE_BYTES*(stream?slots:1u);
     if(planes>A733_IOMMU_IOVA_LIMIT-Y_IOVA ||
-       (stream && (slots<2 || !metadata || (uintptr_t)metadata%_Alignof(struct a733_camera_dma_slot))) ||
+       (stream && (slots<A733_CAMERA_MIN_STREAM_SLOTS || !metadata || (uintptr_t)metadata%_Alignof(struct a733_camera_dma_slot))) ||
        __builtin_mul_overflow((size_t)slots,sizeof(*metadata),&metadata_bytes))return 0;
     const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
     unsigned port=c && c->media && c->media->config.camera_mclk_mask==4;
@@ -653,48 +653,41 @@ int a733_camera_native_copy(struct a733_camera_native *n,unsigned plane,unsigned
     return timely(n,n->boot.deadline_us) && authority(n)?1:fail(n);
 }
 
-int a733_camera_native_stream_copy(struct a733_camera_native *n,struct device_memory_lease destination)
+int a733_camera_native_stream_irq_enable(struct a733_camera_native *n)
 {
-    struct device_memory_extent out;enum device_memory_state owner;
     if(!n || n->self!=n || !n->stream || n->entered ||
+       n->state!=A733_CAMERA_NATIVE_CAPTURE || n->capture.state!=A733_CAPTURE_STREAMING)return -1;
+    uint32_t enabled;
+    const uint64_t token=n->capture.dma.token,deadline=n->boot.deadline_us;
+    if(dma_write(n,token,0x250,A733_CAMERA_DMA_EVENTS,deadline)!=1 ||
+       dma_read(n,token,0x250,&enabled,deadline)!=1 || enabled!=A733_CAMERA_DMA_EVENTS)return fail(n);
+    return 1;
+}
+int a733_camera_native_stream_snapshot(struct a733_camera_native *n,const uint8_t *planes[2])
+{
+    if(!n || n->self!=n || !n->stream || n->entered || !planes ||
        n->state!=A733_CAMERA_NATIVE_CAPTURE || n->capture.state!=A733_CAPTURE_STREAMING ||
-       destination.owner!=n->boot.owner ||
-       !device_memory_describe(n->pool,destination,&out,&owner) || owner!=DEVICE_MEMORY_CPU ||
-       out.bytes<2u*A733_CAMERA_NATIVE_PLANE_BYTES || !authority(n) || !timely(n,n->boot.deadline_us))return -1;
-    if(n->copy_active && (destination.pool!=n->copy_destination.pool ||
-       destination.owner!=n->copy_destination.owner || destination.slot!=n->copy_destination.slot ||
-       destination.generation!=n->copy_destination.generation))return -1;
-    n->entered=1;
-    if(!n->copy_active){
-        unsigned slot;uint32_t sequence;const uint8_t *y,*uv;
-        int r=a733_camera_capture_take(&n->capture,&slot,&sequence,&y,&uv);
-        if(r<=0){n->entered=0;return r;}
-        if(n->discarded<n->boot.discard_frames){
-            ++n->discarded;r=a733_camera_capture_give(&n->capture,slot);
-            n->entered=0;return r==1?0:fail(n);
-        }
-        n->copy_slot=slot;n->copy_bytes=0;n->copy_destination=destination;n->copy_active=1;
+       !authority(n) || !timely(n,n->boot.deadline_us))return -1;
+    unsigned slot;uint32_t sequence;
+    const uint8_t *y,*uv;
+    int r=a733_camera_capture_take(&n->capture,&slot,&sequence,&y,&uv);
+    if(r<=0)return r;
+    /* Together, give and stop perform no I/O. The completed slot stays out of
+     * both DMA address registers until the owner polls the streaming state
+     * again. Stop leaves that state and the native mapping is retained. */
+    if(a733_camera_capture_give(&n->capture,slot)!=1)return fail(n);
+    if(n->discarded<n->boot.discard_frames){
+        ++n->discarded;
+        return 0;
     }
-    if(n->copy_slot>=n->capture.dma.ring.count || n->capture.dma.ring.slots[n->copy_slot].state!=A733_SLOT_HELD){
-        n->entered=0;return fail(n);
-    }
-    unsigned plane=n->copy_bytes/A733_CAMERA_NATIVE_PLANE_BYTES;
-    unsigned offset=n->copy_bytes%A733_CAMERA_NATIVE_PLANE_BYTES;
-    size_t count=A733_CAMERA_NATIVE_PLANE_BYTES-offset;if(count>4096)count=4096;
-    uintptr_t src=n->extent.cpu+n->table_bytes+PARAMETER_BYTES+plane*plane_span(n)+n->copy_slot*PLANE_BYTES+offset;
-    memcpy((void *)(out.cpu+n->copy_bytes),(const void *)src,count);
-    n->copy_bytes+=(unsigned)count;
-    if(!timely(n,n->boot.deadline_us) || !authority(n)){n->entered=0;return fail(n);}
-    int result=0;
-    if(n->copy_bytes==2u*A733_CAMERA_NATIVE_PLANE_BYTES){
-        if(a733_camera_capture_give(&n->capture,n->copy_slot)!=1){n->entered=0;return fail(n);}
-        n->copy_active=0;result=1;
-    }
-    n->entered=0;return result;
+    if(a733_camera_capture_stop(&n->capture,n->boot.deadline_us)!=1)
+        return fail(n);
+    planes[0]=y;planes[1]=uv;
+    return 1;
 }
 int a733_camera_native_stream_stop(struct a733_camera_native *n)
 {
-    if(!n || n->self!=n || !n->stream || n->entered || n->copy_active ||
+    if(!n || n->self!=n || !n->stream || n->entered ||
        n->state!=A733_CAMERA_NATIVE_CAPTURE || !authority(n) || !timely(n,n->boot.deadline_us))return -1;
     return a733_camera_capture_stop(&n->capture,n->boot.deadline_us);
 }
