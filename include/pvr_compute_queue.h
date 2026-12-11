@@ -14,6 +14,7 @@
 #include "FreeRTOS.h"
 #include "queue.h"
 #include "pvr_compute_fast.h"
+#include "sunstone_accel_obs.h"
 #include "aarch64_device_memory.h"
 #include "a733_range.h"
 
@@ -138,6 +139,9 @@ struct pvr_compute_queue {
     uint32_t timeline_serial, timeline_previous;
     atomic_uint completed_jobs;
     unsigned reset_pending;
+#ifdef SUNSTONE_SYSINFO
+    struct os_accel_queue_stats observations;
+#endif
 };
 
 static inline struct pvr_compute_queue *pvr_compute_queue_transport(struct pvr_compute_queue *q)

@@ -10,6 +10,7 @@ static void generic_wire(void);
 #include "usb-generic-base.c"
 #undef main
 #include "sunstone_usb_service.h"
+#include "os_obs_devices.h"
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
@@ -19,6 +20,24 @@ static void generic_wire(void);
 #else
 #define MODEL_PHYSICAL UINT64_C(0x79000000)
 #endif
+
+/* Track publication ownership across removal, reattachment and a retained controller.
+ * This model enumerates one physical device. The registry tests cover sample contents. */
+static struct ss_obs_object { unsigned generation; } observed_device;
+static struct ss_obs_writer *usb_writer;
+void os_obs_usb_attach(struct ss_obs_writer *w,unsigned root_port,unsigned route,unsigned class_code,unsigned vendor,unsigned product)
+{
+    (void)class_code;(void)vendor;(void)product;
+    assert(root_port==n.core.usb2_port&&!route);
+    if(w->object){assert(w==usb_writer);return;}
+    assert(!usb_writer);
+    w->id=++observed_device.generation;w->object=&observed_device;usb_writer=w;
+}
+void ss_obs_retire(struct ss_obs_writer *w)
+{
+    assert(w==usb_writer&&w->object==&observed_device);
+    *w=(struct ss_obs_writer){0};usb_writer=NULL;
+}
 
 /* These inherited helpers belong to the legacy main, which is not run. */
 void usb2_native_mapping_check(void){assert(0);}
@@ -468,6 +487,7 @@ int main(int argc,char **argv)
     }
     if(n.failed||!tuh_mounted(1))fprintf(stderr,"enumeration failed class%u phase%u controls%u time%llu\n",fixture_class,n.core.phase,control_count,(unsigned long long)m.now);
     assert(!n.failed&&tuh_mounted(1)&&a733_xhci_device_count(&n.core)==1);
+    assert(usb_writer&&usb_writer->id==1);
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
     if(fixture_class==1){
         for(unsigned k=0;k<10000&&!inputs&&!n.failed;++k)poll();assert(inputs==1&&!n.failed);
@@ -506,12 +526,14 @@ int main(int argc,char **argv)
         if(!strcmp(argv[1],"serial-stale")){
             /* Replay the hardware record only after its real callback. It must
              * retain the session, never complete another ticket or reuse DMA. */
-            event(32,completed_tx,1,0,completed_dci,completed_slot);poll();
-            assert(n.failed&&serial_echoes==1);puts("PASS stale direct TX record retains after delayed matched completion");return 0;
+            event(32,completed_tx,1,0,completed_dci,completed_slot);
+            if(m.now<imod_at)m.now=imod_at; /* The next interrupt follows the moderation interval. */
+            poll();
+            assert(n.failed&&serial_echoes==1&&!usb_writer);puts("PASS stale direct TX record retains after delayed matched completion");return 0;
         }
         hold_data=1;registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&(!removals||!disables)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
-        assert(removals==1&&disables==1&&!n.failed);
+        assert(removals==1&&disables==1&&!n.failed&&!usb_writer);
         for(unsigned k=0;k<64;++k)assert(b.data[k]==(uint8_t)(k*17+3));
         assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching)&&!n.failed;++k)poll();
@@ -523,6 +545,7 @@ int main(int argc,char **argv)
         got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         struct ss_usb_serial_identity again;
         assert(ss_usb_serial_identity(&again)==1&&again.attachment==2&&!strcmp(again.serial,"0001"));
+        assert(usb_writer&&usb_writer->id==2);
         assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         /* A device that resets itself and returns before the port is read: CCS stays set, CSC is set and the port is
          * disabled. The host tears the old device down and enumerates the new connection. The device first stays
@@ -543,6 +566,7 @@ int main(int argc,char **argv)
         for(unsigned k=0;k<10000&&!tuh_cdc_mounted(0)&&!n.failed;++k)poll();assert(tuh_cdc_mounted(0)&&!n.failed);
         bulk_sent=0;got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         assert(ss_usb_serial_identity(&again)==1&&again.attachment==3);
+        assert(usb_writer&&usb_writer->id==3);
         assert(got==1&&b.bytes==64&&!n.failed);assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         puts("PASS generic TinyUSB CP2102 zero-copy app echo, held detach lease and reattachment");
     }else{

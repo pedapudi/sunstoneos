@@ -1,26 +1,10 @@
-/* QEMU's OS image has no newlib allocator. The test creates two mutex objects. */
 #include <errno.h>
 #include <pthread.h>
-#include <stddef.h>
 #include <stdint.h>
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_app.h"
-
-static _Alignas(max_align_t) unsigned char arena[2048];
-static size_t next;
-void *mutex_test_alloc(size_t n)
-{
-    const size_t align = _Alignof(max_align_t);
-    taskENTER_CRITICAL();
-    size_t at = (next + align - 1) & ~(align - 1);
-    void *p = n <= sizeof(arena) - at ? arena + at : NULL;
-    if (p) next = at + n;
-    taskEXIT_CRITICAL();
-    return p;
-}
-void mutex_test_free(void *p) { (void)p; }
-int *__errno(void) { static int error; return &error; }
+#include "sunstone_task_capacity.h"
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -28,6 +12,7 @@ static pthread_cond_t cond;
 static pthread_barrier_t barrier;
 static pthread_rwlock_t rw;
 static StaticTask_t tcb[2];
+SS_LINKED_TASKS(workers, tcb);
 static StackType_t stacks[2][1024];
 static unsigned once_calls, arrived, go, done, write_count, serial;
 static unsigned failures;
@@ -48,11 +33,13 @@ static void (*const task_initializer)(void)
 
 static void worker(void *arg)
 {
-    (void)arg;
+    const int marker = (int)(intptr_t)arg;
     VERIFY(!pthread_once(&once, initialize));
     VERIFY(!pthread_rwlock_rdlock(&rw));
+    errno = marker;
     int r = pthread_barrier_wait(&barrier);
     VERIFY(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
+    VERIFY(errno == marker);
     if (r == PTHREAD_BARRIER_SERIAL_THREAD) __atomic_fetch_add(&serial, 1, __ATOMIC_RELAXED);
     VERIFY(!pthread_rwlock_unlock(&rw));
     VERIFY(!pthread_rwlock_wrlock(&rw));
@@ -81,8 +68,11 @@ void mesa_locks_main(const struct ss_grant *grant)
     VERIFY(!pthread_barrier_init(&barrier, NULL, 2));
     VERIFY(!pthread_mutex_lock(&lock));
     VERIFY(pthread_mutex_trylock(&lock) == EBUSY);
-    for (unsigned i = 0; i < 2; ++i)
-        VERIFY(xTaskCreateStaticAffinitySet(worker, "mesa-worker", 1024, NULL, 3, stacks[i], &tcb[i], SS_CORE(3+i)));
+    for (unsigned i = 0; i < 2; ++i) {
+        intptr_t marker = i == 0 ? EDOM : ERANGE;
+        VERIFY(xTaskCreateStaticAffinitySet(worker, "mesa-worker", 1024, (void *)marker, 3,
+                                            stacks[i], &tcb[i], SS_CORE(3+i)));
+    }
     while (arrived != 2) VERIFY(!pthread_cond_wait(&cond, &lock));
     go = 1;
     VERIFY(!pthread_cond_broadcast(&cond));

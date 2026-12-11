@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Exercise typed shell output, two rate readers and retained/followed logs through a short SSH window."""
+import argparse
+from pathlib import Path
+import subprocess
+from harness import CLANG, SANITIZE, environment
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['--output', '{output}']]
+CHECK_INPUTS = ['apps/os/obs-view.c', 'apps/os/obs-view.h', 'apps/os/obs-text.h',
+                'apps/os/ssh-info.c', 'apps/os/ssh-info.h', 'checks/ssh-info.c',
+                'runtime/obs.c', 'runtime/obs-log.c', 'include/sunstone_obs.h', 'include/sunstone_obs_owner.h',
+                'include/sunstone_log.h', 'include/sunstone_log_owner.h', 'network/ssh/ssh.h']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', required=True, type=Path)
+    out = parser.parse_args().output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    exe = out / 'ssh-info'
+    subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE,
+                    '-Wl,--wrap=realloc,--wrap=os_obs_reader_path,--wrap=ss_obs_schema', '-Iinclude', '-Inetwork/ssh', '-Iapps/os', 'runtime/obs.c', 'runtime/obs-log.c',
+                    'apps/os/obs-view.c', 'apps/os/ssh-info.c', 'checks/ssh-info.c', '-o', exe],
+                   cwd=ROOT, check=True, env=environment())
+    result = subprocess.run([exe], check=True, capture_output=True, text=True, env=environment())
+    (out / 'check.log').write_text(result.stdout)
+    print(result.stdout, end='')
+
+
+if __name__ == '__main__':
+    main()

@@ -24,6 +24,8 @@ enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN }
  * radio's interrupt there is no network: a full station refuses its client (board_radio_client_poll). */
 static int task_ready(struct board_radio *r);
 #ifdef SUNSTONE_A733_RADIO_IRQ
+static void owner_calls(struct board_radio *,int);
+static struct sunstone_net_call closed_calls;
 static struct board_radio *call_radio; /* the one radio whose owner performs the services' calls (owner_calls) */
 #endif
 #endif
@@ -305,14 +307,15 @@ static void phase_close(struct board_radio *r,uint64_t now)
 }
 /* Core 0's load over the phase that ends, into the timeline's list (include/core_load.h), when the image keeps it: the
  * weak references are null in an image without apps/os/core_load.c. */
-extern void core_load_take(struct core_load_report *) __attribute__((weak));
+extern void core_load_take(struct core_load_cursor *, struct core_load_report *) __attribute__((weak));
 /* The timeline's storage, null in an image without apps/os/radio_scan.c, which alone publishes the record. */
 extern struct radio_timeline *board_radio_timeline(void) __attribute__((weak));
 static void load_follow(struct board_radio *r,unsigned ended)
 {
     if(!core_load_take||!r->timeline||!r->timeline->started)return;
     static struct core_load_report load;
-    core_load_take(&load);
+    static struct core_load_cursor cursor;
+    core_load_take(&cursor,&load);
     struct radio_timeline *t=r->timeline;
     radio_timeline_list(t,RADIO_TL_LOAD_SPAN,ended,0,load.span_us);
     for(unsigned i=0;i<load.tasks;++i){
@@ -668,6 +671,9 @@ static void capture_trace(struct board_radio *r,struct aic8800_transport_trace *
 static void trail_owner(struct board_radio *);
 static enum board_radio_result retain(struct board_radio *r)
 {
+#ifdef SUNSTONE_A733_RADIO_IRQ
+    owner_calls(r,-1);
+#endif
     uint64_t now=0;
     int have=a733_counter_clock_now(&r->config.shared->counter,&now);
     if(!r->failing){
@@ -1275,7 +1281,7 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
     if(!resolved)return publish(r,BOARD_RADIO_PENDING);
     /* The serve stage keeps the network up until the fence's bound before the startup deadline, its normal end; the
      * fence then parks the network as at the address stage's end, inside the stage's bound. */
-    if(r->config.serve&&now<r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
+    if(r->config.serve&&!r->serve_ended&&now<r->config.startup_deadline_us-ADDRESS_FENCE_BOUND_US&&!r->address_offline)
         return publish(r,BOARD_RADIO_PENDING);
     /* The data stage: a resolved address is followed by the client's exchange, and the fence waits for its end. */
     if(r->config.data&&atomic_load_explicit(&r->address_resolved,memory_order_acquire)){
@@ -1353,21 +1359,75 @@ static void call_done(struct sunstone_net_call *c,int result)
 {
     c->result=result;
     TaskHandle_t task=c->task;
+    struct sunstone_net_query *query=c->query;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_DONE,memory_order_release); /* the caller may reuse c from here */
     xTaskNotifyGive(task);
+    if(query)query->release_owner(query);
+}
+enum { QUERY_NEW, QUERY_DNS, QUERY_ADDRESSED, QUERY_ECHO, QUERY_ANSWERED };
+static void query_resolved(void *ctx,uint32_t addr)
+{
+    struct sunstone_net_query *q=ctx;
+    q->address=addr;q->phase=QUERY_ADDRESSED;
+}
+static void query_echoed(void *ctx,uint32_t addr)
+{
+    struct sunstone_net_query *q=ctx;
+    q->elapsed=sunstone_deadline_now_us()-q->sent;
+    q->address=addr;q->phase=QUERY_ANSWERED;
+}
+/* Exactly one owner runs the callbacks, detaches them and completes the call.
+ * The channel can disappear at any point while the owner holds its reference. */
+static int serve_query(struct sunstone_net_call *c,struct aic8800_netdev *d,int network)
+{
+    struct sunstone_net_query *q=c->query;
+    uint64_t now=sunstone_deadline_now_us();
+    if(atomic_load_explicit(&q->canceled,memory_order_acquire))q->status=SUNSTONE_NET_CANCELED;
+    else if(now>=q->deadline)q->status=SUNSTONE_NET_TIMEOUT;
+    else if(!network)q->status=SUNSTONE_NET_LINK_LOST;
+    else if(!net_address(d->net))q->status=SUNSTONE_NET_ADDRESS_LOST;
+    else {
+        if(q->phase==QUERY_NEW){
+            q->phase=QUERY_DNS;
+            if(c->op==SUNSTONE_NET_CALL_PING&&!strcmp(q->name,"gateway"))query_resolved(q,net_gateway(d->net));
+            else net_resolve(d->net,q->name,query_resolved,q,now);
+            d->next=0;
+        }
+        if(q->phase==QUERY_ADDRESSED){
+            if(q->address&&c->op==SUNSTONE_NET_CALL_PING){
+                q->phase=QUERY_ECHO;q->sent=now;
+                net_echo(d->net,q->address,query_echoed,q,now);
+                d->next=0;
+            }else q->phase=QUERY_ANSWERED;
+        }
+        if(q->phase!=QUERY_ANSWERED){
+            if(q->deadline<d->next)d->next=q->deadline;
+            return 0;
+        }
+        q->status=q->address?SUNSTONE_NET_OK:SUNSTONE_NET_IO;
+    }
+    if(d->net)net_query_cancel(d->net,q);
+    return 1;
 }
 static void owner_calls(struct board_radio *r,int live)
 {
-    struct sunstone_net_call *taken=atomic_exchange_explicit(&r->call_head,NULL,memory_order_acquire),*order=NULL;
+    /* Terminal state closes producer admission in the same exchange that takes
+     * the last list. A producer racing teardown either joins it or is refused. */
+    if(atomic_load_explicit(&r->call_head,memory_order_relaxed)==&closed_calls)return;
+    struct sunstone_net_call *taken=atomic_exchange_explicit(&r->call_head,live<0?&closed_calls:NULL,memory_order_acq_rel),*order=NULL;
     while(taken){struct sunstone_net_call *next=taken->next;taken->next=order;order=taken;taken=next;}
     struct sunstone_net_call **tail=&r->call_pending;
     while(*tail)tail=&(*tail)->next;
     *tail=order;
     struct aic8800_netdev *d=&r->session.netdev;
-    const int network=live&&d->initialized&&!d->failed&&!d->parked;
+    const int network=live>0&&d->initialized&&!d->failed&&!d->parked;
     for(struct sunstone_net_call **p=&r->call_pending,*c;(c=*p);){
         int done=0,result=0;
-        if(c->op==SUNSTONE_NET_CALL_ENTROPY){
+        if(c->query){
+            done=serve_query(c,d,network);
+            result=done&&c->query->status==SUNSTONE_NET_OK;
+        }else if(live<0)done=1;
+        else if(c->op==SUNSTONE_NET_CALL_ENTROPY){
             while(c->entropy_done<c->entropy_bytes&&os_ce_entropy_bytes){
                 size_t n=c->entropy_bytes-c->entropy_done;if(n>4u)n=4u;
                 if(!os_ce_entropy_bytes(NULL,c->entropy+c->entropy_done,n))break;
@@ -1383,6 +1443,9 @@ static void owner_calls(struct board_radio *r,int live)
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
             switch(c->op){
+            case SUNSTONE_NET_CALL_END_SERVE:
+                if(r->config.serve){r->serve_ended=true;result=1;}
+                break;
             case SUNSTONE_NET_CALL_LISTEN:
                 s=net_tcp_listen(d->net,c->port,&o,c->backlog);
                 if(s)net_sock_set_app(s,c->task);
@@ -1408,10 +1471,22 @@ int sunstone_net_call_post(struct sunstone_net_call *c)
     if(!r||!c||!c->task)return 0;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_POSTED,memory_order_relaxed);
     struct sunstone_net_call *head=atomic_load_explicit(&r->call_head,memory_order_relaxed);
-    do c->next=head;
-    while(!atomic_compare_exchange_weak_explicit(&r->call_head,&head,c,memory_order_release,memory_order_relaxed));
+    do {
+        if(head==&closed_calls){atomic_store_explicit(&c->state,0,memory_order_relaxed);return 0;}
+        c->next=head;
+    }while(!atomic_compare_exchange_weak_explicit(&r->call_head,&head,c,memory_order_release,memory_order_relaxed));
     xTaskNotifyGive(r->events.owner);
     return 1;
+}
+uint64_t sunstone_net_query_timeout_us(void)
+{
+    struct board_radio *r=call_radio;
+    return r?(uint64_t)r->config.resolve_timeout*1000000/configTICK_RATE_HZ:0;
+}
+void sunstone_net_query_cancel(struct sunstone_net_query *q)
+{
+    atomic_store_explicit(&q->canceled,true,memory_order_release);
+    if(call_radio)xTaskNotifyGive(call_radio->events.owner);
 }
 void sunstone_net_call_notify(struct net_sock *s)
 {
@@ -1547,6 +1622,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
     uint64_t now;
     if(!a733_counter_clock_now(&r->config.shared->counter,&now))return retain(r);
     if(r->stage==SHUTTING_DOWN||r->stage==DOWN){
+#ifdef SUNSTONE_A733_RADIO_IRQ
+        owner_calls(r,-1);
+#endif
         /* Only the platform's shutdown runs; the session and transport are not polled again. */
         enum a733_radio_platform_result down=a733_radio_platform_poll(&r->platform);
         if(down==A733_RADIO_RETAINED||down==A733_RADIO_INVALID)return retain(r);
