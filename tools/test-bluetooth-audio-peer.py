@@ -395,6 +395,8 @@ class BlueZ(dbus.service.Object):
 
         def respond(unused, events):
             assert events & audio.GLib.IO_IN
+            if self.direct_commands == 2:
+                assert self.peer.record['avdtp_control_ready'] and self.peer.record['after_bond_delay_elapsed']
             request, reply = commands[self.direct_commands]
             assert board_signaling.recv(64) == request
             board_signaling.sendall(reply)
@@ -445,7 +447,8 @@ def exercise(role, fixture, source_selection=None):
     args = SimpleNamespace(role=role, seconds=5, sbc=fixture if role != 'control' else None,
                            peer_file=None, packets=1, play=int(role == 'control'),
                            inquiry_periods=8, input=Path('mock-audio-input.bin'),
-                           digest=None, after_bond_seconds=0.002 if source_selection == 'explicit-endpoint' else 0,
+                           digest=None, after_bond_seconds=0.002 if source_selection in
+                           ('explicit-endpoint', 'direct-avdtp') else 0,
                            direct_avdtp=source_selection == 'direct-avdtp')
     record = {'packets': 0, 'sbc_bytes': 0, 'frames': 0, 'play': 0, 'cleanup_errors': []}
     peer = fake.peer = audio.AudioPeer(args, record)

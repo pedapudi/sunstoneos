@@ -524,6 +524,9 @@ class AudioPeer(ClassicPeer):
             caps = self.avdtp_exchange(signaling, 1, AVDTP_GET_CAPABILITIES, sink)
             if not self.avdtp_supports_fixture(caps):
                 raise FixtureError('avdtp-sbc-fixture')
+            self.record['avdtp_control_ready'] = True
+            self.delay_source()
+            self.record['stage'] = 'avdtp-configuration'
             # Local SEID 1, Media Transport, Audio/SBC Media Codec.
             config = sink + b'\x04\x01\x00\x07\x06\x00\x00' + self.capabilities
             if (self.avdtp_exchange(signaling, 2, AVDTP_SET_CONFIGURATION, config) or
@@ -552,7 +555,6 @@ class AudioPeer(ClassicPeer):
             self.wait(lambda: self.record['play'] >= self.args.play, 'media-play')
             self.wait(lambda: self.board_closed, 'board-disconnect')
         elif self.args.direct_avdtp:
-            self.delay_source()
             self.direct_avdtp_source()
         else:
             if self.args.role == 'source':
