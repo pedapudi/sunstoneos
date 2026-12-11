@@ -59,4 +59,11 @@ struct a733_npu_mmu_image {
 int a733_npu_mmu_build(void *arena, size_t capacity, uint64_t physical,
                        const struct a733_npu_region *regions, size_t count,
                        struct a733_npu_mmu_image *result);
+
+/* Memory-layer entry for regions ordered by device address whose physical
+ * ranges the caller has verified are disjoint. The builder checks region
+ * geometry, device order and overlap, and arena exclusion. */
+int a733_npu_mmu_build_disjoint(void *arena, size_t capacity, uint64_t physical,
+                               const struct a733_npu_region *regions, size_t count,
+                               struct a733_npu_mmu_image *result);
 #endif
