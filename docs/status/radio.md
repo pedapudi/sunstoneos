@@ -20,7 +20,11 @@ Every OS image links the radio station, and it starts in a session that grants t
 | IPv4, DHCP and DNS (address stage, stage limit 6) | board-tested | query 17 ms after the ACK, answered in 31 ms | [radio-wifi.md](../radio-wifi.md), [design](../designs/radio-service-stages.md), open work 1 to 3 |
 | Bluetooth controller over UART1 H4: HCI Reset and identification on the radio owner (`SS_DEVICE_BLUETOOTH`) | board-qualified | Core 5.4 controller identified 38 ms after UART1 opens | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth discovery: BR/EDR inquiry and passive LE scan, reports to the application (the bring-up's calls; `ss_ble_scan` replaces them, LE only) | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
-| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them, step 1 awaiting its board run) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE application interface, step 1: declared event ring, UUID-filtered unique scan, central link, GATT discovery, long read, write, notifications (`include/sunstone_ble.h`); no controller-to-host flow control (the controller refuses Host Buffer Size) | board-qualified | 300-byte read in 201 ms at a 50 ms interval; during a held ring 35 of 100 notifications dropped and counted, the link still served | [design](../designs/bluetooth-le-api.md), [records](../evidence/radio.jsonl) |
+| Bluetooth LE peripheral with legacy advertising and a declared GATT server | board-qualified | One BlueZ central discovered five characteristics, read 300 bytes, wrote stored and deferred values and received a notification and a confirmed indication | [design](../designs/bluetooth-le-api.md#peripheral), [records](../evidence/radio.jsonl) |
+| Bluetooth LE Secure Connections as central, bond reload and HID-over-GATT input | board-qualified with an emulated keyboard and mouse | One keyboard report and one mouse report on each of two encrypted links. The second link restored the key from a RAM-backed FAT32 file. | [Security and HID design](../designs/bluetooth-le-api.md#security), [records](../evidence/radio.jsonl) |
+| Bluetooth LE Secure Connections as peripheral | board-qualified for Just Works | One central paired, read and wrote an encrypted characteristic. | [Security design](../designs/bluetooth-le-api.md#security), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
 | TCP download from a host on the local network through the board's own access point | board-tested, limited by the access point | 15 to 23 Mbit/s with 1.5 to 2.8% of segments lost inside the access point; 201 Mbit/s with no loss through a second access point | [local-network rate](#the-local-network-download-rate-is-the-access-points-forwarding-limit) |
@@ -50,6 +54,8 @@ point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 5. Complete WPA3 SAE: the arithmetic exists, while external authentication, protected management frames and SAE association remain.
 6. Qualify physical entropy and key-state observations, RF traffic, coexistence, sustained receive deadlines, broader modes, fault recovery and headset interoperability.
 
+7. Qualify physical LE keyboards and mice, and bond persistence across a board restart.
+
 ## Evidence
 
 Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (`docs/evidence/bluetooth-voice-recognition.jsonl`).
@@ -57,7 +63,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-33 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+39 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -92,6 +98,12 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796909264985528854-cb41312c` | 2026-12-10 | 3-1 | `e0e337060011` | returned | passed | run_total 42.205 s, low_offer_rate 20 Mbit/s, low_offer_datagrams 2500, low_offer_loss 0 %, high_offer_rate 100 Mbit/s, high_offer_loss 5.2 %, datagram_bytes 1500 B |
 | `1796918557860911347-7d253014` | 2026-12-10 | 3-1 | `e5e6a586dba3` | returned | failed | run_total 20.693 s, host_buffer_size_a_status 17, host_buffer_size_b_status 17, host_buffer_size_c_status 17, normal_return 1 |
 | `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
+| `1796933763101959819-cbfcfdbf` | 2026-12-10 | 3-1 | `c41ffe44b2aa` | returned | failed | run_total 20.997 s, bluetooth_ready 1.16835e+07 us, advertising_start 36 us, connections 0 |
+| `1796933909321172563-ef1228c2` | 2026-12-10 | 3-1 | `ddf86e29300e` | returned | passed | run_total 26.989 s, bluetooth_ready 1.16253e+07 us, advertising_start 19012 us, connection 338431 us, application_exchange 4.69654e+06 us, host_exchange 2221.23 ms, characteristics 5, read 300 bytes, matching_writes 2, notification 16 bytes, indication 16 bytes, att_responses 21, frame_drops 0 |
 | `1796938710179093978-5cd5a30a` | 2026-12-10 | 3-1 | `0ebfa9dd12ce` | returned | failed | run_total 39.628 s, launch 21.0237 s, board_udp_sent 2048 bytes, board_udp_validated 0 bytes, post_tx_sdio_reads_512 34 reads, post_tx_sdio_reads_1024 1 reads, post_tx_sdio_largest_read 1024 bytes, post_tx_sdio_largest_read_delay 5.02534 s, normal_rom_return 1 |
 | `1796942129429942993-86b898b0` | 2026-12-10 | 3-1 | `2b6ced482c5f` | returned | passed | run_total 30.155 s, board_to_peer 2048 bytes, peer_to_board 2048 bytes, peer_route_mtu 1500 bytes, board_exchange 48.324 ms, peer_ack 7.211 ms, sdio_receive 2560 bytes |
+| `1796943677383116620-1f49b499` | 2026-12-10 | 3-3 | `f4d0d8b1b70e` | returned | failed | run_total 23.604 s, central_links 1, first_link 1.37568e+06 us, smp_error 8, keyboard_reports 0, mouse_reports 0 |
+| `1796944009533518998-9a421631` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.277 s, first_link 3.06518e+06 us, restored_link 2.34997e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
+| `1796944171947072133-03bafe1c` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.875 s, first_link 3.86216e+06 us, restored_link 2.59998e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
+| `1796944506265424915-fd9f5b90` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | passed | run_total 31.876 s, first_link 3.06133e+06 us, restored_link 2.34998e+06 us, peripheral_link 4.73518e+06 us, application_elapsed 1.06691e+07 us, fresh_bonds 2, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 1, protected_reads 1, protected_writes 1 |
 <!-- evidence-table:end -->

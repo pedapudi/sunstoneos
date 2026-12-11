@@ -102,7 +102,7 @@ void qemu_os_crumb_fail(uint64_t site, uint64_t value, uint64_t caller)
     put(&l, later ? "LATER-FAILURE group=" : "FAILURE-RECORD group="); put(&l, group < sizeof(groups) / sizeof(*groups) ? groups[group] : "UNKNOWN");
     put(&l, " detail="); put_hex(&l, site & 0xfff);
     put(&l, " site="); put_hex(&l, site & 0xffffffffu);
-    put(&l, " value="); put_hex(&l, value & 0xffffffffu);
+    put(&l, " value="); put_hex(&l, value);
     put(&l, " caller="); put_hex(&l, caller);
     put(&l, " core="); put_dec(&l, core_id());
     put(&l, " t_us="); put_dec(&l, now_us());

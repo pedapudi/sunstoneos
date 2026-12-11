@@ -34,7 +34,6 @@ LAYOUTS = ('board_application', 'a733_board_session', 'os_application', 'a733_np
 PREFIX = 592
 IMAGE_FIELD = 48  # a733_board_session.image
 RET = 0x43fff000
-STACK = 0x43ffe000
 NOW_US = 5_000_000
 # System registers read by the port and the counter helpers: mrs encodings
 # (mask 0xffffffe0) mapped to the value the board returns.
@@ -46,14 +45,13 @@ class Start:
         self.image = image
         self.e = e = harness.Image(image, layout_names=LAYOUTS)
         self.uc = u = harness.machine()
-        for base, size in ((0x02000000, 0x08000000), (0x40000000, 0x40000000)):
-            u.mem_map(base, size)
-        for at, data in e.parts:
-            u.mem_write(at, data)
+        # Only MMIO and the test's return sentinel are outside the linked ELF.
+        harness.map_segments(u, e.segments, extra=((0x02000000, 0x08000000), (RET, 4)))
         u.reg_write(UC_ARM64_REG_PSTATE, 5)
         u.reg_write(UC_ARM64_REG_TPIDR_EL1, 0)
         self.session = session
-        self.sealed = 0x44f00000
+        self.sealed = e.address('__os_sealed_start')
+        assert self.sealed + len(session) <= e.address('__os_sealed_end')
         u.mem_write(self.sealed, session)
         self.calls = []
         self.names = {}
@@ -191,7 +189,7 @@ class Start:
         u = self.uc
         self.done = False
         u.hook_add(UC_HOOK_CODE, lambda c, at, s, x: (setattr(self, 'done', True), c.emu_stop()), begin=RET, end=RET)
-        u.reg_write(UC_ARM64_REG_SP, STACK)
+        u.reg_write(UC_ARM64_REG_SP, self.addr('__a733_smp_boot_stack_top'))
         u.reg_write(UC_ARM64_REG_LR, RET)
         for i, v in enumerate(args):
             u.reg_write(UC_ARM64_REG_X0 + i, v)

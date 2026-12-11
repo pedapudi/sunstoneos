@@ -191,7 +191,10 @@ def boot_once_real_elf(base):
 def end_to_end(base, root):
     result = card.prepare(base)
     assert result['physical_qualified'] is False and result['evidence_class'] == 'model-fixture'
-    assert len(result['extents']) == 2 + len(base.asset)
+    area = card.flat_area(base.image)
+    expected_area = [] if area is None else [(area[0], len(area[1]), card.sha(area[1]))]
+    assert [(e['load'], e['bytes'], e['sha256']) for e in result['extents'] if e['kind'] == slots.AREA] == expected_area
+    assert len(result['extents']) == 2 + len(base.asset) + len(expected_area)
     assert result['card_cid'] == [11, 22, 33, 44] and result['target']['port'] == '3-1'
     assert result['original_backup'] == json.loads(base.allocation.read_text())['backup']
     assert result['cpu_authority'] == (card.host.CPU_GRANT in card.host.session_decode(base.session.read_bytes())['extents'])

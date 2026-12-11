@@ -14,7 +14,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     binary = args.output.resolve() / 'pvr-job-sync'
-    sources = ['checks/pvr-job-sync.c', 'drivers/gpu/pvr_job_sync.c', 'drivers/gpu/pvr_fw_heap.c',
+    sources = ['checks/pvr-job-sync.c', 'drivers/gpu/pvr_job_sync.c', 'drivers/gpu/pvr_vk_sync.c', 'drivers/gpu/pvr_fw_heap.c',
                'kernel/umem/umem.c']
     subprocess.run(['clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all',

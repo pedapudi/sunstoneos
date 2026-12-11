@@ -55,7 +55,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_MEM_UNMAPPED, UC_HOOK_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1, \
     UC_ARM64_REG_X2
-from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs
+from harness import machine as harness_machine, environment, flat_members, Image, hook_addresses, save, skip_crumbs, map_segments
 
 GATE_RUNS = [['--build', '{build:ret-g2d}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/g2d.c', 'include/a733_power_domains.h', 'include/a733_power_domain_row.h',
@@ -109,8 +109,6 @@ def load(path):
     fields, enums = None, {}
     with Path(path).open('rb') as stream:
         elf = ELFFile(stream)
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
         for cu in elf.get_dwarf_info().iter_CUs():
             if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
                 continue
@@ -121,16 +119,12 @@ def load(path):
                 if die.tag == 'DW_TAG_enumerator':
                     enums[die.attributes['DW_AT_name'].value.decode()] = die.attributes['DW_AT_const_value'].value
     assert fields, 'no g2d state in ' + UNIT
-    return image, parts, fields, enums
+    return image, fields, enums
 
 
-def run_case(image, parts, fields, enums, name, verified=None, answer=None, session=60_000_000, clock_fails=False):
+def run_case(image, fields, enums, name, verified=None, answer=None, session=60_000_000, clock_fails=False):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     for base, size in ((CCU, 0x2000), (R_CCU, 0x1000), (PCK1, 0x1000), (RTC, 0x1000), (GICD, 0x1000), (STUBS, 0x1000)):
         uc.mem_map(base, size)
     uc.mem_map(STACK - 0x10000, 0x10000)
@@ -329,11 +323,11 @@ def expect(record, enums, verified=None, answer=None, session=60_000_000, clock_
 
 
 def run_all(elf):
-    image, parts, fields, enums = load(elf)
+    image, fields, enums = load(elf)
     rows = []
     for name, options in CASES.items():
         try:
-            record = run_case(image, parts, fields, enums, name, **options)
+            record = run_case(image, fields, enums, name, **options)
             record['problems'] = expect(record, enums, **options)
         except AssertionError as error:
             record = {'case': name, 'problems': [str(error)]}
