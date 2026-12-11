@@ -67,7 +67,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-49 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+50 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -120,4 +120,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796968396435671818-3abd5499` | 2026-12-11 | 3-1 | `deef45fe2013` | returned | passed | run_total 53.721 s, connections 1, writes_matched 1, connect_us 3.06327e+07 µs, exchange_us 2.16993e+06 µs |
 | `1796968521972344817-dd7470ae` | 2026-12-11 | 3-3 | `36cec34abb3d` | returned | passed | run_total 28.05 s, peak_links 2, overlapping_rounds 3, overlap_us 324785 µs, bluez_read_matched 300 B, native_read_matched 300 B, dropped_frames 0, le_acl_packet_bytes 251 B, le_acl_credits 14, requested_initial_interval 7.5 ms, bluez_initial_interval 13.75 ms, board_initial_interval 13.75 ms, bluez_requested_minimum 30 ms, bluez_requested_maximum 50 ms, bluez_final_interval 50 ms |
 | `1796968594429329222-3985d93d` | 2026-12-11 | 3-3 | `577c0c8b4d4f` | watchdog-reset | failed | run_total 39.507 s, peer_channels 0, pairing_callbacks 0, profile_open_failures 1, last_hci_opcode 5128 |
+| `1796968941583177794-8732322f` | 2026-12-11 | 3-3 | `577c0c8b4d4f` | returned | failed | run_total 36.762 s, application_us 1.24476e+07 µs, local_io 3, remote_io 3, local_auth_requirements 4, remote_auth_requirements 4, positive_confirmation_acknowledged 1, ssp_status 5, auth_status 5, peer_channels 0 |
 <!-- evidence-table:end -->
