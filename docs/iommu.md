@@ -100,10 +100,12 @@ the last table owner releases them.
 
 The directory has 4096 32-bit entries and occupies 16 KiB. Each distinct
 4 MiB device-address window touched by the mappings needs one 4 KiB leaf
-table with 1024 entries. The sizing function counts those windows before
-the caller reserves the arena. Camera capture selects the table length from
-the declared number and size of its planes. The caller aligns the arena to
-16 KiB in CPU and physical address space. The builder clears all unused
+table with 1024 entries. Standalone media applications count the windows
+from the device addresses and lengths in their mapping declarations before
+allocating the arena. They fill in physical addresses from the acquired extents
+and submit the complete declarations to the builder. Camera capture and display
+derive the count from their contiguous allocations. The caller aligns the arena
+to 16 KiB in CPU and physical address space. The builder clears all unused
 directory and leaf entries, including any extra slots in a reserved arena.
 [Allwinner v2 table format](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/iommu/sunxi-iommu-pgtable.c)
 

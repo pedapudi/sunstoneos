@@ -9,7 +9,7 @@ int hdmi_session_valid(const struct hdmi_session *s)
     return s&&s->magic==HDMI_SESSION_MAGIC&&s->version==1&&s->bytes==sizeof(*s)&&
         s->epoch&&s->generation&&s->lease&&s->supervisor&&s->owner&&!s->reserved&&
         present(s->image)&&present(s->evidence)&&present(s->analog)&&present(s->power)&&
-        present(s->supervision)&&s->pck_client<A733_GPU_RESOURCE_CLIENTS&&
+        present(s->supervision)&&
         s->request.mode==A733_HDMI_720P60&&s->request.range==A733_HDMI_LIMITED&&
         s->request.initial.id&&s->request.initial.generation&&
         (s->request.phy_reference_hz==24000000||s->request.phy_reference_hz==26000000)&&
@@ -36,7 +36,7 @@ int gpu_display_session_valid(const struct gpu_display_session *s)
        !s->memory_authority ||
        s->inputs.bytes!=s->bytes-offsetof(struct gpu_display_session,inputs) ||
        !hdmi_session_valid(&s->hdmi) ||
-       s->hdmi.pck_client==7 || (s->hdmi.owner>=9&&s->hdmi.owner<=11) ||
+       s->hdmi.pck_client==GPU_DISPLAY_GPU_CLIENT || (s->hdmi.owner>=9&&s->hdmi.owner<=11) ||
        (s->hdmi.pmic.owner>=9&&s->hdmi.pmic.owner<=11) ||
        !present(s->gpu_initial)||!present(s->gpu_memory)||!present(s->gpu_electrical)||
        !present(s->gpu_supervision))return 0;

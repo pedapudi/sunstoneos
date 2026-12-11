@@ -90,9 +90,11 @@ void kernel_main(void)
 {
     platform_init();
     struct a733_pmic_lifetime life;
-    if (!bb_power_snapshot_init(gpu_provider_ready_client, "gpu-ready") ||
+    enum { GPU_CLIENT=7 };
+    static struct a733_gpu_resource_client pck_client={.id=GPU_CLIENT};
+    if (!bb_power_snapshot_init(gpu_provider_ready_client, "gpu-ready", &pck_client) ||
         !a733_gpu_platform_native_init(&native, &bb_power.locks.callbacks) ||
-        !a733_gpu_platform_init(&gpu, &bb_power.gpu, 7, &native.operations, &native) ||
+        !a733_gpu_platform_init(&gpu, &bb_power.gpu, GPU_CLIENT, &native.operations, &native) ||
         a733_pmic_identity(&bb_power.pmic, &life) != A733_PMIC_READY ||
         !a733_gpu_platform_bind_pmic(&gpu, &bb_power.gpu_native, &bb_power.pmic, &life, BB_POWER_CLIENT_OWNER))
         platform_panic("GPU readiness initialization", 0);

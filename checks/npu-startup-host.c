@@ -235,7 +235,16 @@ static void setup(void)
     else{domains_model_setup(0x28,23);m.now_ns=40;m.access_ns=200;m.edge_us=5;}
     npu_registers();memset(&s,0,sizeof(s));scheduler_running=0;
     static const struct a733_gpu_resource_ops gpu={gpu_now,gpu_read,gpu_update,gpu_rail};
-    m.gpu=(struct a733_gpu_resource_manager){0};assert(a733_gpu_resources_init(&m.gpu,&gpu,&r));
+    static const struct a733_gpu_resource_client declared[]={
+        {.id=4},
+#ifdef SHARED_GPU_PCK
+        {.id=8},{.id=9},
+#endif
+    };
+    static struct a733_gpu_resource_client clients[sizeof(declared)/sizeof(*declared)];
+    memcpy(clients,declared,sizeof(clients));
+    m.gpu=(struct a733_gpu_resource_manager){0};
+    assert(a733_gpu_resources_init_clients(&m.gpu,&gpu,&r,clients,sizeof(clients)/sizeof(*clients)));
     counter=(struct a733_counter_clock){0};counter.initialized=1;
     locks=(struct a733_platform_locks){0};locks.initialized=1;
     const struct a733_npu_startup_config c=config();
@@ -696,7 +705,7 @@ static int cold_fabric(void)
         struct run b=boot(200,1,0);
         assert(b.result==A733_NPU_PLATFORM_RETAINED && s.failed && !r.writes && !r.pck_reads);
         assert(s.clock.id && s.rail.id && s.pck.token && r.fabric_updates==at);
-        assert(m.gpu.failed && m.gpu.leases[s.config.pck_client].mode==A733_GPU_RESOURCE_RETAINED);
+        assert(m.gpu.failed && a733_gpu_resources_client(&m.gpu,s.config.pck_client)->mode==A733_GPU_RESOURCE_RETAINED);
         assert(a733_clock_token_status(&m.clocks,&s.clock)==A733_CLOCK_OK);
         assert(a733_rail_status(&m.rails,&s.rail)==A733_RAIL_READY);
         struct a733_clock_token contender={0};
@@ -856,8 +865,8 @@ int main(int argc,char **argv)
             b.result==A733_NPU_PLATFORM_RETAINED && s.failed && !r.writes && !d.ppu_writes &&
             a733_clock_token_status(&m.clocks,&s.clock)==A733_CLOCK_OK &&
             a733_rail_status(&m.rails,&s.rail)==A733_RAIL_READY &&
-            m.gpu.leases[s.config.pck_client].token==s.pck.token && s.pck.token &&
-            m.gpu.leases[s.config.pck_client].mode==A733_GPU_RESOURCE_RETAINED);
+            a733_gpu_resources_client(&m.gpu,s.config.pck_client)->token==s.pck.token && s.pck.token &&
+            a733_gpu_resources_client(&m.gpu,s.config.pck_client)->mode==A733_GPU_RESOURCE_RETAINED);
     }
     puts("\"cases\":18}");
     puts("PASS NPU startup sequencer over the power-domain owner: boot, a late power service, stop, four refusals, five retentions and seven reference-clock cases");

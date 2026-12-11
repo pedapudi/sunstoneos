@@ -175,7 +175,8 @@ void kernel_main(void)
     configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source,A733_CLOCK_HOLDERS(clock_holders)));
     configASSERT(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock_source));
     const struct a733_gpu_resource_ops mops={manager_now,manager_read,manager_update,manager_rail};
-    configASSERT(a733_gpu_resources_init(&manager,&mops,NULL));
+    static struct a733_gpu_resource_client pck_client={.id=4};
+    configASSERT(a733_gpu_resources_init_clients(&manager,&mops,NULL,&pck_client,1));
     const struct a733_rail_binding binding={&registry,&manager,900,a733_counter_clock_now,&clock_source};
     static struct a733_rail_holder rail_holders[2];
     configASSERT(a733_rail_leases_init(&rails,&binding,A733_RAIL_HOLDERS(rail_holders)));

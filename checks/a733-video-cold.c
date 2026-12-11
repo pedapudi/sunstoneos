@@ -372,7 +372,8 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
     struct a733_clock_leases clocks={0};assert(a733_clock_leases_init(&clocks,now,m,A733_CLOCK_HOLDERS(clock_holders)));
     struct a733_gpu_resource_manager power={0};
     struct a733_gpu_resource_ops po={now,read_any,unused_update,unused_rail};
-    assert(a733_gpu_resources_init(&power,&po,m));
+    struct a733_gpu_resource_client pck_client={.id=2};
+    assert(a733_gpu_resources_init_clients(&power,&po,m,&pck_client,1));
     struct a733_gpu_power_resources ready;uint64_t token=0;
     assert(a733_gpu_resources_acquire(&power,2,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,100000,&token,&ready)==A733_GPU_RESOURCE_OK);
     assert(a733_power_domain_row_init(&c->row,&d.owner,2,90,&c->token));
@@ -505,7 +506,7 @@ static struct outcome lifetime(struct cold_model *c,const struct lifetime *l,con
         assert(!(m->ccu[0xa88/4]&0x80000000)&&!(m->ccu[0xa8c/4]&0x40004)&&domain_on());
         if(vendor)assert(m->ccu[0x220/4]==((A733_VIDEO_PLL_FACTORS)|(m->ccu[0x220/4]&(1u<<24))));
     }
-    assert(clocks.holders[0].token.id==config.clock.id&&power.leases[2].token==token);
+    assert(clocks.holders[0].token.id==config.clock.id&&pck_client.lease.token==token);
     return o;
 }
 static void print_holds(const char *name,const struct cold_model *c)

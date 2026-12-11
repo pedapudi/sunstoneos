@@ -27,6 +27,7 @@ static unsigned irq_armed,irq_stopped,dma_count,msi_count,intx_count,d3,d3_write
  * in AddressSanitizer's shadow gap, so they run in a build without it. */
 static uintptr_t pool_base=MEMORY;static size_t pool_bytes=MODEL_POOL_BYTES;
 static unsigned max_queue_entries=256,mdts=5,io_reverse;
+static unsigned lba_shift=9,active_format,last_format;
 static uint32_t high_halves; /* OR of every queue base and PRP high dword. */
 static uint64_t pm_since,ready_at,shutdown_at;
 static struct {
@@ -80,8 +81,11 @@ static void identify(const uint32_t *c)
         d[77]=(uint8_t)mdts;d[80]=0;d[81]=4;d[82]=1;d[516]=1;
     } else {
         assert(c[10]==0&&c[1]==1);
-        d[2]=0x10; /* 0x100000 blocks of 512 bytes. */
-        d[25]=0;d[26]=0;d[130]=9;
+        d[2]=0x10; /* Namespace contains 0x100000 logical blocks. */
+        d[25]=(uint8_t)last_format;
+        d[26]=(uint8_t)((active_format&15)|((active_format&0x30)<<1));
+        d[130]=9; /* Format zero remains a valid 512-byte format. */
+        d[130+4*active_format]=(uint8_t)lba_shift;
     }
 }
 static void execute(unsigned q)
@@ -95,16 +99,17 @@ static void execute(unsigned q)
         if(q){
             /* Read only: no other I/O opcode reaches the model. */
             assert(opcode==2&&c[1]==1&&c[12]<=UINT16_MAX);
-            uint64_t lba=(uint64_t)c[11]<<32|c[10];unsigned bytes=(c[12]+1)*512;
+            uint64_t lba=(uint64_t)c[11]<<32|c[10];
+            size_t bytes=((size_t)c[12]+1)<<lba_shift;
             uint64_t data=(uint64_t)c[7]<<32|c[6],prp2=(uint64_t)c[9]<<32|c[8];
             high_halves|=c[7]|c[9];
             assert((bytes>4096)==(prp2!=0));
             const uint64_t *list=bytes>8192?host(prp2,4096):NULL;
             unsigned list_index=0;
-            for(unsigned copied=0;copied<bytes;){
+            for(size_t copied=0;copied<bytes;){
                 unsigned piece=bytes-copied>4096?4096:bytes-copied;
                 uint8_t *d=host(data,piece);owned_dma();
-                for(unsigned i=0;i<piece;++i)d[i]=pattern(lba*512+copied+i);
+                for(unsigned i=0;i<piece;++i)d[i]=pattern((lba<<lba_shift)+copied+i);
                 copied+=piece;
                 if(copied==bytes)break;
                 if(list){
@@ -372,10 +377,10 @@ static void refused(unsigned bme)
 }
 static void check_data(unsigned slot,const struct a733_pcie_nvme_read_request *request,uint8_t *out)
 {
-    size_t bytes=request->blocks*512;
+    size_t bytes=(size_t)request->blocks<<lba_shift;
     assert(a733_pcie_nvme_copy_read(&nvme,slot,out,bytes-1)==A733_PCIE_INVALID);
     assert(a733_pcie_nvme_copy_read(&nvme,slot,out,bytes)==A733_PCIE_READY);
-    for(size_t i=0;i<bytes;++i)assert(out[i]==pattern(request->lba*512+i));
+    for(size_t i=0;i<bytes;++i)assert(out[i]==pattern((request->lba<<lba_shift)+i));
 }
 static void batch(void)
 {
@@ -418,6 +423,45 @@ static void chain(void)
     check_data(0,&request,out);
     assert(ctl.io_reads==1&&!high_halves);
 }
+static void large_lba(void)
+{
+    lba_shift=13;
+    active_format=last_format=1;
+    mdts=3;
+    start_reads(A733_PCIE_IRQ_POLL,1,24576);
+    assert(until(nvme_poll,&nvme,A733_PCIE_READY)==A733_PCIE_READY);
+    struct a733_pcie_nvme_identity identity;
+    assert(a733_pcie_nvme_identity(&nvme,&identity)==A733_PCIE_READY);
+    assert(identity.lba_shift==13&&identity.max_read_blocks==3);
+    assert(!a733_pcie_nvme_read(&nvme,17));
+    struct a733_pcie_nvme_read_request request={17,4};
+    assert(!a733_pcie_nvme_submit_reads(&nvme,&request,1)&&!ctl.io_doorbells);
+    request.blocks=3;
+    assert(a733_pcie_nvme_submit_reads(&nvme,&request,1));
+    assert(until(nvme_poll,&nvme,A733_PCIE_READY)==A733_PCIE_READY);
+    static uint8_t out[24576];
+    check_data(0,&request,out);
+    assert(a733_pcie_nvme_shutdown(&nvme));
+    assert(until(nvme_poll,&nvme,A733_PCIE_STOPPED)==A733_PCIE_STOPPED);
+    stopped();
+    retained_memory();
+}
+static void read_span_fills_pool(void)
+{
+    device();
+    const struct a733_pcie_nvme_config config={
+        .identity=93,.timeout_us=20000,.vendor=0x144d,.device=0xa808,
+        .irq=A733_PCIE_IRQ_POLL,.namespace_id=1,.read_concurrency=1,
+        .read_bytes=pool_bytes,.reads=reads
+    };
+    unsigned writes=trace_count,accesses=ep_accesses;
+    assert(!a733_pcie_nvme_init(&nvme,&port,&config,&memory,NULL)&&!nvme.self);
+    assert(trace_count==writes&&ep_accesses==accesses&&!port.function);
+    struct device_memory_lease lease;
+    struct device_memory_extent extent;
+    assert(device_memory_acquire(&memory,port.config.owner,pool_bytes,&lease,&extent));
+}
+
 static void forged(void)
 {
     /* A queued write command cannot pass the submission doorbell rule. */
@@ -605,6 +649,15 @@ int main(int argc,char **argv)
     if(!strcmp(mode,"poll"))nominal(A733_PCIE_IRQ_POLL);
     else if(!strcmp(mode,"batch"))batch();
     else if(!strcmp(mode,"prp-chain"))chain();
+    else if(!strcmp(mode,"large-lba"))large_lba();
+    else if(!strcmp(mode,"unlisted-format")){
+        active_format=16;
+        lba_shift=13;
+        start_reads(A733_PCIE_IRQ_POLL,1,24576);
+        refused(1);
+        assert(!ctl.created&&!ctl.io_doorbells);
+    }
+    else if(!strcmp(mode,"read-span-fills-pool"))read_span_fills_pool();
     else if(!strcmp(mode,"mqes")){
         max_queue_entries=3;start_reads(A733_PCIE_IRQ_POLL,3,4096);
         refused(0);assert(!dma_count&&!ctl.io_doorbells);
