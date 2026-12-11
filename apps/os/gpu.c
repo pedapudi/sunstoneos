@@ -11,6 +11,10 @@
 struct umem *os_large_umem(void);
 #ifdef SUNSTONE_GPU_RENDER
 #include "a733_gpu_render.h"
+#include "sunstone_gpu_vulkan.h"
+#ifdef SUNSTONE_GPU_VULKAN
+#include "a733_gpu_vulkan.h"
+#endif
 #endif
 #include "owner-memory.h"
 #include "application.h"
@@ -303,11 +307,12 @@ void pvr_compute_queue_runtime_opened(uint64_t epoch)
 { gpu.epoch=epoch;gpu.opened=1;gpu.parked=0;gpu.manual_closed=0; }
 void pvr_compute_queue_runtime_closed(void)
 { gpu.opened=0;gpu.parked=1;gpu.manual_closed=1; }
-static int runtime_reopen(void)
+static int runtime_open(enum pvr_gpu_service_operation operation, uint64_t limit)
 {
     struct gpu_wait wait;struct pvr_gpu_service_reply reply;
-    if(gpu.failed||gpu.retired||!gpu.parked||runtime_window(&wait,OS_GPU_OPEN_US)!=1)return 0;
-    if(runtime_request(PVR_GPU_SERVICE_OPEN,&wait,&reply)!=1)return 0;
+    if(gpu.failed||gpu.retired||runtime_window(&wait,OS_GPU_OPEN_US)!=1)return 0;
+    if (limit < wait.end) wait.end = limit;
+    if(runtime_request(operation,&wait,&reply)!=1)return 0;
     uint64_t epoch=reply.epoch;
     if(reply.phase!=PVR_GPU_SERVICE_READY &&
        (runtime_phase(&wait,PVR_GPU_SERVICE_READY)!=1 ||
@@ -315,6 +320,62 @@ static int runtime_reopen(void)
     if(epoch!=gpu.epoch+1||reply.epoch!=epoch)return 0;
     pvr_compute_queue_runtime_opened(epoch);return 1;
 }
+static int runtime_reopen(void)
+{
+    return gpu.parked && runtime_open(PVR_GPU_SERVICE_OPEN, UINT64_MAX);
+}
+#ifdef SUNSTONE_GPU_RENDER
+/* The same session and return bounds used by recovery apply to live requests. */
+uint64_t os_gpu_vulkan_deadline(void)
+{
+    if (!gpu.started || gpu.failed || gpu.retired || os_quiesce_requested(&gpu_quiesce) ||
+        xTaskGetCurrentTaskHandle() != os_gpu_client_task) return 0;
+    const uint64_t end = recovery_limit(NULL);
+    return a733_smp_counter() / 24 < end ? end : 0;
+}
+int os_gpu_vulkan_open(void)
+{
+    if (!gpu.started || !gpu.component || gpu.manual_closed ||
+        xTaskGetCurrentTaskHandle() != os_gpu_client_task) return SS_GPU_VK_REFUSED;
+    const uint64_t end = os_gpu_vulkan_deadline();
+    if (!end) return SS_GPU_VK_LOST;
+    if (os_thermal_throttled()) return SS_GPU_VK_PENDING;
+    if (!gpu.opened) {
+        if (atomic_load(&gpu.component->create_pending) && !atomic_load(&gpu.component->create_done))
+            return SS_GPU_VK_PENDING;
+        if (!runtime_open(gpu.parked ? PVR_GPU_SERVICE_OPEN : PVR_GPU_SERVICE_RENDER_OPEN, end))
+            return SS_GPU_VK_LOST;
+    }
+    if (pvr_gpu_service_event_phase(&gpu.service) != PVR_GPU_SERVICE_READY ||
+        atomic_load(&gpu.component->recovering)) return SS_GPU_VK_LOST;
+    uint64_t epoch = pvr_gpu_service_epoch(&gpu.service);
+    if (epoch != gpu.epoch) pvr_compute_queue_runtime_opened(epoch);
+    return os_thermal_throttled() ? SS_GPU_VK_PENDING : SS_GPU_VK_OK;
+}
+#ifdef SUNSTONE_GPU_VULKAN
+static int graphics_temperature_ready(void)
+{
+    return !os_thermal_throttled() || !os_gpu_vulkan_deadline();
+}
+int os_gpu_vulkan_admit(void)
+{
+    for (;;) {
+        uint64_t seq = pvr_gpu_service_event_sequence(&gpu.service);
+        int rc = os_gpu_vulkan_open();
+        if (rc != SS_GPU_VK_PENDING) return rc;
+        uint64_t end = os_gpu_vulkan_deadline();
+        if (!end) return SS_GPU_VK_LOST;
+        if (os_thermal_throttled()) {
+            /* A thermal transition wakes the main application task. */
+            if (os_application_wait_unless(end, graphics_temperature_ready) == SUNSTONE_DEADLINE_ERROR)
+                return SS_GPU_VK_LOST;
+        } else if (atomic_load(&gpu.component->create_pending) && !atomic_load(&gpu.component->create_done)) {
+            if (pvr_gpu_service_wait_event(&gpu.service, seq, end) == SUNSTONE_DEADLINE_ERROR) return SS_GPU_VK_LOST;
+        }
+    }
+}
+#endif
+#endif
 static int runtime_close(void)
 {
     struct gpu_wait wait;
@@ -382,6 +443,9 @@ int os_gpu_queue_quiesce(void)
     struct pvr_compute_queue *q=gpu.component;
     struct gpu_wait wait;
     if (runtime_window(&wait,OS_GPU_OPEN_US+PVR_GPU_SERVICE_RECOVERY_READY_US)!=1) return 0;
+#ifdef SUNSTONE_GPU_VULKAN
+    if (!a733_vk_reap_abandoned(wait.end)) return 0;
+#endif
     while (atomic_load(&q->create_pending) && !atomic_load(&q->create_done)) {
         if (runtime_observe(&wait)!=1) return 0;
         struct gpu_queue_context context;
@@ -397,7 +461,7 @@ int os_gpu_queue_quiesce(void)
             if (gpu.service.clients[i].pending || uxQueueMessagesWaiting(gpu.service.clients[i].replies)) return 0;
         return 1;
     }
-    if (gpu.failed || atomic_load(&q->lost) || atomic_load(&q->create_done)!=1) return 0;
+    if (gpu.failed || atomic_load(&q->lost) || (!gpu.service.render_only && atomic_load(&q->create_done)!=1)) return 0;
     atomic_store(&gpu.waiting,1);
     for(;;){
         uint64_t sequence=pvr_gpu_service_event_sequence(&gpu.service);
@@ -446,6 +510,14 @@ __attribute__((used,retain)) const uint32_t os_gpu_untouched_return_version=2;
 __attribute__((used,retain)) const uint32_t os_gpu_failure_return_version=4;
 __attribute__((used,retain)) uint64_t os_gpu_return_report[12];
 static atomic_uint return_state;
+static uint64_t completed_jobs(uint64_t compute)
+{
+#ifdef SUNSTONE_GPU_RENDER
+    return compute + a733_gpu_render_completed(&gpu.render);
+#else
+    return compute;
+#endif
+}
 /* The caller has suspended the worker, or proved it was never constructed.
  * Keep the eight-word retirement proof unchanged for legacy readers. */
 static void return_report(const uint64_t proof[8])
@@ -595,7 +667,7 @@ static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *entry)
         /* Completed output acknowledgments belong to the failed application.
          * The record reports their abandonment separately from GPU work. */
         const uint64_t report[8]={UINT64_C(0x3152475033333741),4,sizeof(report),
-            board.session.epoch,board.session.generation,gpu.component->completed_jobs,63,
+            board.session.epoch,board.session.generation,completed_jobs(gpu.component->completed_jobs),63,
             UINT64_C(960000)<<32|gpu.service.quiesce.abandoned};
         return_report(report);
         gpu.opened=0;gpu.parked=1;gpu.retired=1;
@@ -652,10 +724,7 @@ static int gpu_return_body(uint64_t completed)
      * can collect the final reply. No other owner can resume it. */
     vTaskSuspend(gpu.service.worker);
     gpu.retired=1;gpu.accepted_ticket=0;
-#ifdef SUNSTONE_GPU_RENDER
-    /* The receipt counts completed GPU work: compute jobs and render jobs. */
-    completed+=a733_gpu_render_completed(&gpu.render);
-#endif
+    completed=completed_jobs(completed);
     const uint64_t report[8]={UINT64_C(0x3152475033333741),OS_GPU_RETURN_VERSION,sizeof(report),
         board.session.epoch,board.session.generation,completed,63,OS_GPU_RETURN_VALUE};
     return_report(report);

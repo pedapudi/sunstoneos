@@ -15,6 +15,23 @@
 #define SFQ_CUT_CHUNK 65536u
 #define SFQ_MARK_MAGIC UINT64_C(0x534651494d41524b)     /* "SFQIMARK" */
 #define SFQ_RESULT_BYTES 2048u
+#define SFQ_LIMIT_FILES 9u
+#define SFQ_LIMIT_BYTES (512u * 1024u)
+
+enum sfq_limit_operation {
+    SFQ_LIMIT_MKDIR, SFQ_LIMIT_OPEN, SFQ_LIMIT_WRITE, SFQ_LIMIT_SYNC,
+    SFQ_LIMIT_CLOSE, SFQ_LIMIT_REMOUNT, SFQ_LIMIT_REOPEN, SFQ_LIMIT_READ,
+    SFQ_LIMIT_EOF, SFQ_LIMIT_READ_CLOSE, SFQ_LIMIT_UNLINK, SFQ_LIMIT_OPERATION_COUNT
+};
+
+struct sfq_limit_timing { uint64_t calls, ticks, max_ticks; };
+
+struct sfq_limit_result {
+    uint64_t card_sectors, partition_sectors, path_bytes, writers, readers;
+    uint64_t written_bytes, read_bytes, error_operation, error_file, error_errno;
+    uint64_t enable_ticks, mbr_ticks, mount_ticks, unmount_ticks, retire_ticks;
+    struct sfq_limit_timing timing[SFQ_LIMIT_OPERATION_COUNT];
+};
 
 /* One sequential-write step: `total` bytes written through ss_write in requests of `request` bytes into a new file,
  * then one fsync and one close, then the file read back and compared with the stream. Latencies are the ticks one
@@ -43,6 +60,7 @@ struct sfq_result {
     uint64_t wear_bytes, wear_data_bytes, wear_metadata_bytes, wear_syncs, wear_flushes;
     uint64_t sdmode[5], diag[4];
     uint64_t cpu_hz, app_core, reserved[6];
+    struct sfq_limit_result limits;
 };
 _Static_assert(sizeof(struct sfq_result) <= SFQ_RESULT_BYTES, "the result fits the manifest's output_limit");
 
@@ -61,6 +79,9 @@ void sfq_sha256(const uint8_t *data, size_t n, uint8_t out[32]);
 
 /* Create, append, fsync, close, reopen, read back by SHA-256, rename (over a file and to a new name), unlink. Writes under SFQ_DIR only. */
 void sfq_functional(struct sfq_env *, struct sfq_result *);
+/* Keep nine writers open on a path longer than 256 bytes, sync, remount,
+ * reopen all nine and verify their data. Requires SFQ_LIMIT_BYTES per scratch half. */
+int sfq_limits(struct sfq_env *, struct sfq_limit_result *);
 /* One throughput step of `request` byte requests for `total` bytes, into slot `index` of the result. deadline is the counter tick at
  * which the step must not start any more (0: none). */
 void sfq_rate(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t deadline);

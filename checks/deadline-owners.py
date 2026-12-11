@@ -162,6 +162,10 @@ class Image:
             args = [a.strip() for a in re.split(r',\s*', operands.split('<')[0].split('//')[0])] if operands else []
             if op in ('bl', 'b') and args and re.fullmatch(r'0x[0-9a-f]+|[0-9a-f]+', args[0]):
                 target = int(args[0], 16)
+                if target in self.funcs and self.funcs[target][0].startswith('__AArch64AbsLongThunk_'):
+                    load, branch, target = struct.unpack('<IIQ', self.read(target, 16))
+                    # ld.lld's absolute range-extension thunk loads its literal target into x16.
+                    assert (load, branch) == (0x58000050, 0xd61f0200), (self.path, hex(here))
                 if target in self.funcs and target != current:
                     self.calls[current].add(target)
                     if op == 'bl' and target in create and current not in create:

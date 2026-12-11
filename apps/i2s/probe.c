@@ -29,6 +29,7 @@ static struct dma_service_i2s_stream_profile profiles[2];
 static struct a733_dma_segment segments[2][I2S_PROBE_PERIODS];
 static struct a733_dma_mapping mappings[2][I2S_PROBE_PERIODS];
 static _Alignas(64) uint8_t descriptors[2][I2S_PROBE_PERIODS*64];
+static _Alignas(64) uint8_t rx_staging[I2S_PROBE_BYTES];
 static _Alignas(64) uint32_t samples[2][I2S_PROBE_PERIODS][I2S_PROBE_FRAMES];
 static uint32_t copied[I2S_PROBE_FRAMES],retained[I2S_PROBE_FRAMES];
 static StaticTask_t client_tcb;
@@ -157,7 +158,9 @@ static int rearm(void *unused)
 static void setup(void)
 {
     const struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
-    check(a733_clock_leases_init(&clocks,now,NULL)&&a733_platform_locks_init(&locks,now,NULL),0x58,0);
+    /* Audio reference, parent and controller. */
+    static struct a733_clock_holder clock_holders[3];
+    check(a733_clock_leases_init(&clocks,now,NULL,A733_CLOCK_HOLDERS(clock_holders))&&a733_platform_locks_init(&locks,now,NULL),0x58,0);
     check(a733_audio_leases_init(&leases,&clocks,7,&backend,NULL),0x59,0);
     unsigned cold=!(i2s_probe_saved.audio&((1u<<31)|(1u<<29)|(1u<<27)));
     check(a733_audio_parent_init(&parent,&leases.operations,&leases,cold,work_deadline/24),0x5a,cold);
@@ -176,12 +179,13 @@ static void setup(void)
     check(a733_i2s_platform_duplex_init(&binding,&parent,&pins,&leases,7,pin,4),0x5c,0);
     for(unsigned j=0;j<2;++j)profiles[j]=(struct dma_service_i2s_stream_profile){
         .stream={{24576000,16000,0,32,32,1,0},a733_i2s_platform_stream_operations(),&binding,
-            j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,10000,1,A733_I2S_ROUTE_I2S0},.duplex=1};
-    const struct dma_memory_window windows[]={
+            j?A733_I2S_TRANSMIT:A733_I2S_RECEIVE,10000,1,A733_I2S_ROUTE_I2S0,
+            j?NULL:rx_staging,j?0:sizeof(rx_staging)},.duplex=1};
+    static const struct dma_memory_window windows[]={
         {(uintptr_t)descriptors,(uintptr_t)descriptors,sizeof(descriptors),DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)},
         {(uintptr_t)samples[0],(uintptr_t)samples[0],sizeof(samples[0]),DMA_MEMORY_ROLE(A733_DMA_WRITE)},
         {(uintptr_t)samples[1],(uintptr_t)samples[1],sizeof(samples[1]),DMA_MEMORY_ROLE(A733_DMA_READ)}};
-    const struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},
+    static const struct dma_fifo_port ports[]={{A733_I2S0_RXFIFO,3,1u<<4,1u<<8,A733_DMA_READ},
         {A733_I2S0_TXFIFO,3,1u<<4,1u<<8,A733_DMA_WRITE}};
     check(a733_dma_native_init(&native,DMA,DMA,windows,3,ports,2,memory_fault,NULL),0x5d,0);
     struct dma_service_job jobs[2];
@@ -201,11 +205,12 @@ static void setup(void)
         {(uintptr_t)&parent,(uintptr_t)&parent,sizeof(parent)},
         {(uintptr_t)&clocks,(uintptr_t)&clocks,sizeof(clocks)},
         {(uintptr_t)&locks,(uintptr_t)&locks,sizeof(locks)},
-        {(uintptr_t)&pins,(uintptr_t)&pins,sizeof(pins)}};
+        {(uintptr_t)&pins,(uintptr_t)&pins,sizeof(pins)},
+        {(uintptr_t)rx_staging,(uintptr_t)rx_staging,sizeof(rx_staging)}};
     const struct dma_service_activation activation={client,prepared,NULL};
     struct a733_dma_operations dma_ops=a733_dma_native_operations;dma_ops.read=dma_read;dma_ops.write=dma_write;
     check(dma_service_init_deferred(&service,&dma_ops,&native,DMA,3,COUNTER_HZ/10,
-        jobs,2,protected,7,5,1,&activation),0x5e,0);
+        jobs,2,protected,sizeof(protected)/sizeof(protected[0]),5,1,&activation),0x5e,0);
     irq=(struct dma_service_i2s_irq){&service,{0x03400000,143},1};
     const struct dma_service_irq interrupt={rearm,&irq,1,COUNTER_HZ/configTICK_RATE_HZ};
     check(dma_service_bind(&service,0,client,3)&&dma_service_bind_irq(&service,&interrupt),0x5f,0);

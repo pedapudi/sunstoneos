@@ -10,7 +10,7 @@
 #undef write32
 struct writer_model {
     struct model card;
-    uint8_t media[4096],expected[4096];
+    uint8_t media[9 * 512],expected[9 * 512];
     unsigned writes,full,programming,delay_program,post_busy,fail_command,fail_fifo;
     unsigned wp_error,no_complete,early_complete,late,authority_calls,revoke,mutate,change_source;
     uint64_t first,deadline;
@@ -19,7 +19,7 @@ struct writer_model {
 };
 static struct writer_model m;
 static struct sunxi_mmc h;
-static uint8_t source[4096];
+static uint8_t source[9 * 512], snapshot[sizeof source];
 static int barrier(void *v){(void)v;return 1;}
 static int clock_now(void *v,uint64_t *out)
 {struct writer_model *w=v;w->card.now+=50;*out=w->card.now;return 1;}
@@ -94,14 +94,14 @@ static void setup(unsigned kind,unsigned sector)
 {
     memset(&m,0,sizeof(m));seed(&m.card,&h,kind,sector);
     const struct sunxi_mmc_config c={{read32,write32,barrier,clock_now,admit,retained,NULL,writer_read_fifo,writer_write_fifo,NULL,NULL},&m,77,
-        (enum sunxi_mmc_kind)kind,800000,0x00300000,SUNXI_MMC_SD_LEGACY, NULL};
+        (enum sunxi_mmc_kind)kind,800000,0x00300000,SUNXI_MMC_SD_LEGACY, NULL,0,snapshot,sizeof snapshot,0};
     assert(sunxi_mmc_init(&h,&c));
     field(m.card.csd,84,12,21);field(m.card.csd,22,4,9);
     memcpy(h.card.cid,m.card.cid,16);memcpy(h.card.csd,m.card.csd,16);memcpy(h.ext_csd,m.card.ext,512);
     h.card.sectors=32;h.card.ocr=(1u<<31)|(sector?1u<<30:0)|0x00300000;
     h.card.rca=kind==SUNXI_MMC_SD?0x1234:1;h.card.sector_addressed=(uint8_t)sector;h.card.ext_revision=kind==SUNXI_MMC_EMMC?8:0;
     h.setup=6;h.admitted=1;h.state=SUNXI_MMC_READY;m.card.selected=1;m.card.state=4;
-    for(unsigned i=0;i<4096;++i)source[i]=(uint8_t)(i*17+29);
+    for(unsigned i=0;i<sizeof source;++i)source[i]=(uint8_t)(i*17+29);
     memcpy(m.expected,source,sizeof(source));m.first=2;m.blocks=2;m.source=source;m.deadline=1000000;
 }
 static struct sunxi_mmc_write_request request(void)
@@ -122,7 +122,7 @@ int main(void)
 {
     /* Already-identified card fixtures reuse unchanged identification evidence. */
     for(unsigned kind=SUNXI_MMC_SD;kind<=SUNXI_MMC_EMMC;++kind) {
-        setup(kind,kind==SUNXI_MMC_EMMC);m.blocks=kind==SUNXI_MMC_SD?2:8;
+        setup(kind,kind==SUNXI_MMC_EMMC);m.blocks=kind==SUNXI_MMC_SD?9:2;
         m.full=2;m.delay_program=2;m.post_busy=3;m.change_source=1;
         assert(start());finish();assert(h.state==SUNXI_MMC_DONE);
         assert(h.result.submitted==m.blocks*512u&&h.result.confirmed_blocks==m.blocks&&h.result.write_started);
@@ -134,7 +134,7 @@ int main(void)
     setup(SUNXI_MMC_SD,1);
     struct sunxi_mmc_write_request r=request();struct sunxi_mmc_write_authority a={&m,authorization};
     assert(!sunxi_mmc_write(&h,&r,NULL));a.admit=0;assert(!sunxi_mmc_write(&h,&r,&a));a.admit=authorization;
-    r.blocks=9;assert(!sunxi_mmc_write(&h,&r,&a));r=request();r.first_sector=31;assert(!sunxi_mmc_write(&h,&r,&a));
+    r.blocks=10;r.bytes=10*512;assert(!sunxi_mmc_write(&h,&r,&a));r=request();r.first_sector=31;assert(!sunxi_mmc_write(&h,&r,&a));
     r=request();r.policy_token=0;assert(!sunxi_mmc_write(&h,&r,&a));r=request();r.source=(void *)&h;assert(!sunxi_mmc_write(&h,&r,&a));
     assert(!m.card.calls&&!m.authority_calls&&!h.borrowed);
     setup(SUNXI_MMC_SD,0);r=request();r.first_sector=(uint64_t)UINT32_MAX/512+1;h.card.sectors=r.first_sector+2;

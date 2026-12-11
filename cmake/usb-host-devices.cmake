@@ -1,9 +1,8 @@
-# The number of USB host device records an OS image with the USB class services holds (SUNSTONE_USB_HOST_DEVICES).
-# Each record is one device context and its endpoint rings in the ledger-backed NC arena (include/a733_usb_memory.h),
-# taken at boot whether or not a device attaches, so the count is a build setting of the OS, not of the application.
-# USB 2.0 section 4.1.1 assigns addresses 1 to 127; 24 is the count the USB host images were built with.
+# Reserve the USB DMA parent before enabling the controller or publishing the
+# application alias. USB 2.0 section 4.1.1 bounds the reservation by the 127
+# nonzero wire addresses. The controller reports its usable slot count later.
 include_guard(GLOBAL)
-set(SUNSTONE_USB_HOST_DEVICES 24 CACHE STRING "USB host device records of an image with the USB class services (1 to 127)")
+set(SUNSTONE_USB_HOST_DEVICES 127 CACHE STRING "Backing for USB device records in the OS image (1 to 127)")
 
 # Compile the count into the targets that size or check the arena: the OS core, the USB2 host stack and the settings that
 # applications inherit. All three must agree, so one setting defines it for every image of a build directory.

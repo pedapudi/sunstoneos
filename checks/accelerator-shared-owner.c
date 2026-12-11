@@ -173,9 +173,9 @@ static unsigned boot_pair(unsigned mode)
     assert(nr==(mode==2 ? A733_NPU_PLATFORM_RETAINED : A733_NPU_PLATFORM_READY));
     assert(gr==(mode==1 ? A733_GPU_POWER_FAULT : A733_GPU_POWER_OK));
     assert(s.row.counted && gpu.row.counted && delegated && gpu_token);
-    assert(m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==1);
+    assert(m.rails.holders[s.rail.id&m.rails.index_mask].pins==1);
     /* The row's pin and the consumer's completed sample. */
-    assert(m.rails.pins[supply.rail.id&(A733_RAIL_CLIENTS-1)]==2);
+    assert(m.rails.holders[supply.rail.id&m.rails.index_mask].pins==2);
     const unsigned faults=a733_power_authority_load(&m.rails.authority);
     assert(!(faults&A733_POWER_PMIC_TRANSFER) && !d.owner.failed && !m.gpu.failed);
     assert(!!(faults&A733_POWER_DOMAIN4_FAULT)==(mode==2));
@@ -223,8 +223,8 @@ static void shared_fault(void)
         assert(a733_pmic_result(&m.provider,&q[j],&out)==A733_PMIC_RETAINED);
         assert(a733_pmic_reap(&m.provider,&q[j])==A733_PMIC_RETAINED);
     }
-    assert(m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==2);
-    assert(m.rails.pins[supply.rail.id&(A733_RAIL_CLIENTS-1)]==3);
+    assert(m.rails.holders[s.rail.id&m.rails.index_mask].pins==2);
+    assert(m.rails.holders[supply.rail.id&m.rails.index_mask].pins==3);
     assert(a733_pmic_consumer_health(&supply)==-1);
     struct a733_pmic_request refused={0};
     assert(a733_pmic_submit(&m.provider,9,&supply.rail,A733_RAIL_DCDC4,m.now+10000,&refused)==A733_PMIC_RETAINED);

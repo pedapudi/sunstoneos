@@ -51,7 +51,7 @@ struct sdrt sdrt;
  * invalidated after every transfer. The descriptors live in the result
  * block, which the EL1 map makes non-cacheable (platform/a733/platform.c),
  * 1 MiB above the result page. */
-static uint8_t buffer[SUNXI_MMC_MAX_DMA_BLOCKS*512u] __attribute__((aligned(4096)));
+static uint8_t buffer[128u*1024u] __attribute__((aligned(4096)));
 static uint32_t chain_crc[16];
 static int chain_read(void)
 {
@@ -92,7 +92,7 @@ static int mappings(void)
     for(unsigned i=0;i<sizeof(words)/sizeof(words[0]);++i)if(!memory(words[i],1,0,2))return 0;
     return memory((uintptr_t)buffer,sizeof(buffer),0xff,3)&&
         memory(SDRT_RETURN_ADDRESS,sizeof(*SDRT_RETURN),0x44,2)&&
-        memory((uintptr_t)SDRT_DESCRIPTORS,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*SDRT_DESCRIPTORS),0x44,2);
+        memory((uintptr_t)SDRT_DESCRIPTORS,SUNXI_MMC_DMA_SLOTS(sizeof buffer)*sizeof(*SDRT_DESCRIPTORS),0x44,2);
 }
 static int admit(void *cookie,const struct a733_mmc_platform_config *c,const struct a733_clock_token *t)
 {
@@ -147,9 +147,11 @@ SDRT_ENTRY int sdrt_setup(void)
     for(unsigned i=0;i<c->reads;++i)
         if(!c->plan[i].blocks||c->plan[i].blocks>sizeof(buffer)/512)return 0;
     atomic_init(&sdrt.failed,0);atomic_init(&sdrt.pmic_stop,0);atomic_init(&sdrt.pmic_parked,0);
+    /* PMIC and SD host. */
+    static struct a733_clock_holder clock_holders[2];
     if(!a733_counter_clock_init(&sdrt.counter,24000000)||
        !a733_platform_locks_init(&sdrt.locks,a733_counter_clock_now,&sdrt.counter)||
-       !a733_clock_leases_init(&sdrt.clocks,a733_counter_clock_now,&sdrt.counter))return 0;
+       !a733_clock_leases_init(&sdrt.clocks,a733_counter_clock_now,&sdrt.counter,A733_CLOCK_HOLDERS(clock_holders)))return 0;
     sdrt.start=now_us();
     if(sdrt.start==UINT64_MAX||!a733_deadline_after(sdrt.start,SDRT_END_US,&sdrt.end))return 0;
     sdrt.handoff.authorized[A733_PIN_L]=3;     /* PL0/PL1: the PMIC's S_TWI0. */
@@ -161,13 +163,15 @@ SDRT_ENTRY int sdrt_setup(void)
     sdrt.gpu_native.operations.now=clock_now;
     if(!a733_gpu_resources_init(&sdrt.gpu,&sdrt.gpu_native.operations,&sdrt.gpu_native))return 0;
     const struct a733_rail_binding rb={&sdrt.clocks,&sdrt.gpu,c->generation,a733_counter_clock_now,&sdrt.counter};
-    if(!a733_rail_leases_init(&sdrt.rails,&rb))return 0;
+    /* SD host supply. */
+    static struct a733_rail_holder rail_holders[1];
+    if(!a733_rail_leases_init(&sdrt.rails,&rb,A733_RAIL_HOLDERS(rail_holders)))return 0;
     sdrt.pmic_config=(struct a733_pmic_config){.owner=SDRT_PMIC_OWNER,.identity=c->generation,
         .startup_deadline=sdrt.end,.pins={c->pmic_pins[0],c->pmic_pins[1]}};
     sdrt.config=(struct a733_mmc_platform_config){.owner=c->owner,.handoff=c->handoff,.topology=c->topology,
         .deadline_us=sdrt.start+SDRT_IDENTIFY_US,.lifetime_deadline_us=sdrt.start+SDRT_LIFETIME_US,
         .kind=SUNXI_MMC_SD,.voltage_mask=c->voltage_mask,.sd_profile=(enum sunxi_mmc_sd_profile)c->profile,
-        .dma=SDRT_DESCRIPTORS};
+        .dma=SDRT_DESCRIPTORS,.dma_slots=SDRT_DESCRIPTORS ? SUNXI_MMC_DMA_SLOTS(sizeof buffer) : 0};
     memcpy(sdrt.config.fabric,c->fabric,sizeof(c->fabric));
     memcpy(sdrt.config.fabric_hz,c->fabric_hz,sizeof(c->fabric_hz));
     memcpy(sdrt.config.expected,c->expected,sizeof(c->expected));

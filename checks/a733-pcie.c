@@ -238,7 +238,8 @@ static void decode(void)
 static void scopes(void)
 {
     struct a733_clock_leases m={0};struct a733_clock_token a={0},b={0},out={0};
-    assert(a733_clock_leases_init(&m,pmic_model_now,&model));
+    static struct a733_clock_holder clock_holders[2];
+    assert(a733_clock_leases_init(&m,pmic_model_now,&model,A733_CLOCK_HOLDERS(clock_holders)));
     assert(a733_clock_acquire(&m,1,A733_CLOCK_PCIE0,0,10000000,&a)==A733_CLOCK_INVALID);
     assert(a733_clock_acquire(&m,1,A733_CLOCK_COMB1,0,10000000,&a)==A733_CLOCK_INVALID);
     assert(a733_clock_acquire(&m,1,0,A733_CLOCK_ALL+1,10000000,&a)==A733_CLOCK_INVALID);

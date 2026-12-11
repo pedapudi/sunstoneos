@@ -188,10 +188,11 @@ other-generation report is refused and the port is quarantined.
 
 ## The record
 
-The first breadcrumb record is level 0xb in the RTC fault word, with the site, caller
-and value words; `tools/a733-crumbs.py` decodes it. The
-DRAM record repeats the same site, value and caller, with the core, the failure
-context (running, startup or fault) and the counter at the failure. It reaches
+The first breadcrumb record is level 0xb in the RTC fault word.
+`tools/a733-crumbs.py` decodes its site, the low 32 bits of the caller and the low 32 bits of the value.
+The DRAM record stores the full caller and value, including fault addresses above 4 GiB.
+It also carries the site, core, failure context and counter at the failure.
+The host accepts both the current record and version 1, which carries a 32-bit value. The record reaches
 the host through the existing result read, so the runner reads it after the
 return and before restoring DRAM. The runner also reads the breadcrumb words;
 an image that does not link the failure return and returns with a failure

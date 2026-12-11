@@ -11,6 +11,8 @@
 #define RETAINED A733_DMA_PLATFORM_RETAINED
 struct model {
     struct a733_clock_leases leases;
+    struct a733_clock_holder clock_holders[3];
+
     uint32_t ccu[0x2000/4], dma[0x500/4], osc;
     uint64_t now, deadline;
     unsigned locked, reads, writes, acquire_calls, leaves, parent_reads;
@@ -83,7 +85,7 @@ static void setup(struct model *m,struct a733_dma_platform *p,struct a733_dma_pl
 {
     memset(m,0,sizeof(*m));memset(p,0,sizeof(*p));m->now=100;m->deadline=c.deadline_us;
     m->osc=0x10000002;
-    assert(a733_clock_leases_init(&m->leases,now,m));
+    assert(a733_clock_leases_init(&m->leases,now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     for(unsigned i=0;i<3;++i) m->ccu[(unsigned[]){0x500/4,0x580/4,0x588/4}[i]]=c.fabric[i]|0x00400000;
     m->ccu[0]=0xf8000000|(99<<16)|(99<<8);
     m->ccu[0xa0/4]=0xff000000|(1<<20)|(2<<16)|(99<<8)|(4<<2);

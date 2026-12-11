@@ -16,9 +16,11 @@ import shutil
 import struct
 from types import SimpleNamespace
 from unittest.mock import patch
+from sd_status_fixture import backup_status
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
+                'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
                 'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'drivers/clock/a733_cpu_clock.c']
 GATE_RUNS = [[
     '--image', '{elf:card-profile}',
@@ -118,14 +120,17 @@ def fixture(root, args, image=None, link_check=None):
         source.write(b'preserved existing partition')
     allocation = root/'allocation.json'
     slots.allocate(SimpleNamespace(backup=backup, slot_a='40960:40960', slot_b='81920:40960',
+                   allocation_unit_sectors=8192,
                    training_record=None, training_record_a=None, training_record_b=None, output=allocation))
     current = root/'current.img'
     shutil.copyfile(backup, current)
-    identified = record(root/'card.json', {'kind': 1, 'host': 0, 'cid': [11, 22, 33, 44],
-                                         'sectors': (128 << 20)//512, 'target': policy['target']})
+    card_identity = {'kind': 1, 'host': 0, 'cid': [11, 22, 33, 44],
+                     'sectors': (128 << 20)//512, 'target': policy['target']}
+    identified = record(root/'card.json', card_identity)
+    sd_status_report = write(root/'status.bin', backup_status(card_identity, 9, 8192))
     return SimpleNamespace(image=image, link_check=link_check, session=raw_path, policy=policy_path,
                            stage2=args.stage2, stage2_elf=args.stage2_elf, boot0=args.boot0, packer=None,
-                           allocation=allocation, backup=backup, card_image=current, card=identified,
+                           allocation=allocation, backup=backup, card_image=current, card=identified, sd_status_report=sd_status_report,
                            asset=[str(path)+'@'+hex(load) for path, (load, _) in zip(asset_files, assets)],
                            output=root/'bundle', model_fixture=True)
 
@@ -186,7 +191,10 @@ def boot_once_real_elf(base):
 def end_to_end(base, root):
     result = card.prepare(base)
     assert result['physical_qualified'] is False and result['evidence_class'] == 'model-fixture'
-    assert len(result['extents']) == 2 + len(base.asset)
+    area = card.flat_area(base.image)
+    expected_area = [] if area is None else [(area[0], len(area[1]), card.sha(area[1]))]
+    assert [(e['load'], e['bytes'], e['sha256']) for e in result['extents'] if e['kind'] == slots.AREA] == expected_area
+    assert len(result['extents']) == 2 + len(base.asset) + len(expected_area)
     assert result['card_cid'] == [11, 22, 33, 44] and result['target']['port'] == '3-1'
     assert result['original_backup'] == json.loads(base.allocation.read_text())['backup']
     assert result['cpu_authority'] == (card.host.CPU_GRANT in card.host.session_decode(base.session.read_bytes())['extents'])

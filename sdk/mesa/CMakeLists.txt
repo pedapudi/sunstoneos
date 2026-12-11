@@ -1,0 +1,16 @@
+set(SUNSTONE_MESA_ARTIFACTS "" CACHE FILEPATH "artifacts.json from sdk/mesa/cross.py")
+if(NOT EXISTS "${SUNSTONE_MESA_ARTIFACTS}")
+  message(FATAL_ERROR "Build the static Mesa SDK with sdk/mesa/cross.py and set SUNSTONE_MESA_ARTIFACTS")
+endif()
+file(READ "${SUNSTONE_MESA_ARTIFACTS}" mesa_artifacts)
+string(JSON mesa_archive GET "${mesa_artifacts}" archive)
+string(JSON mesa_headers GET "${mesa_artifacts}" headers)
+if(NOT EXISTS "${mesa_archive}" OR NOT EXISTS "${mesa_headers}/vulkan/vulkan_core.h")
+  message(FATAL_ERROR "Mesa SDK archive or Vulkan headers are missing")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SUNSTONE_MESA_ARTIFACTS}")
+add_subdirectory(runtime)
+add_library(sunstone-mesa-vulkan STATIC IMPORTED GLOBAL)
+set_target_properties(sunstone-mesa-vulkan PROPERTIES
+  IMPORTED_LOCATION "${mesa_archive}"
+  INTERFACE_INCLUDE_DIRECTORIES "${mesa_headers}")

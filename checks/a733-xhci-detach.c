@@ -50,13 +50,18 @@ static uint32_t get32(const void *v){const uint8_t *p=v;return p[0]|(uint32_t)p[
 static void put32(void *v,uint32_t n){uint8_t *p=v;for(unsigned i=0;i<4;++i)p[i]=(uint8_t)(n>>(8*i));}
 static uint64_t get64(const void *v){return get32(v)|(uint64_t)get32((const uint8_t *)v+4)<<32;}
 static void put64(void *v,uint64_t n){put32(v,(uint32_t)n);put32((uint8_t *)v+4,(uint32_t)(n>>32));}
-static uint8_t *cpu(uint64_t pa){assert(pa>=PHYS&&pa<PHYS+sizeof(dma));return dma+(pa-PHYS);}
+static uint8_t *cpu(uint64_t pa)
+{
+    const uint64_t base=x.extent.physical;
+    assert(pa>=base&&pa-base<sizeof(dma));return dma+(pa-base);
+}
 static int zero(const void *p,size_t n){const uint8_t *b=p;for(size_t i=0;i<n;++i)if(b[i])return 0;return 1;}
 static int cn(void *c,uint64_t *v){(void)c;*v=now;return 1;}
 static int current(void *c){(void)c;return 1;}
 static int live(void *c,uint64_t g,uint64_t d){(void)c;(void)d;return g==7&&!lost?1:-1;}
 static void set_state(uint8_t *ep,unsigned state);
 static int rd(void *c,uint32_t off,uint32_t *v){(void)c;assert(off<0x8000&&!(off&3));if(off==0x440)++portsc_reads;*v=off==0x440?portsc:reg[off/4];return 1;}
+static unsigned port_change_during_ack;
 static int wr(void *c,uint32_t off,uint32_t v)
 {
     (void)c;assert(off<0x8000&&!(off&3));
@@ -65,6 +70,10 @@ static int wr(void *c,uint32_t off,uint32_t v)
     if(off==0x440){
         /* PORTSC (xHCI 1.2 5.4.8): change bits are RW1C, PED is never written, PP is writable, PR starts a reset. */
         assert(!(v&2));
+        if(port_change_during_ack&&(v&UINT32_C(0xfe0000))){
+            if(port_change_during_ack&BIT(17))portsc&=~(1u|2u|(15u<<10));
+            portsc|=port_change_during_ack;port_change_during_ack=0;
+        }
         portsc&=~(v&UINT32_C(0xfe0000));
         if((v&BIT(9))&&!(portsc&BIT(9)))power_stable_at=now+20000;
         portsc=(portsc&~BIT(9))|(v&BIT(9));
@@ -100,11 +109,11 @@ static void event(unsigned type,uint64_t pointer,unsigned code,unsigned remainin
     *t=(struct a733_xhci_trb){(uint32_t)pointer,(uint32_t)(pointer>>32),(code<<24)|remaining,
         (slot<<24)|(endpoint<<16)|(type<<10)|event_cycle};
     if(irq_model&&x.irq_mode){reg[0x44/4]|=BIT(3);reg[0x1020/4]|=1;}
-    if(++events==A733_XHCI_EVENT_TRBS){events=0;event_cycle^=1;}
+    if(++events==x.event_trbs){events=0;event_cycle^=1;}
 }
 static uint8_t *context(unsigned slot){assert(slot&&slot<=A733_XHCI_DEVICES&&(slots&BIT(slot)));return cpu(get64(x.dcbaa+8*slot));}
 static struct a733_xhci_endpoint *endpoint_number(struct a733_xhci_device *d,unsigned number)
-{for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i)if(d->endpoints[i].number==number)return &d->endpoints[i];assert(0);return NULL;}
+{for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i)if(d->endpoints[i].number==number)return &d->endpoints[i];assert(0);return NULL;}
 static void set_state(uint8_t *ep,unsigned state){put32(ep,(get32(ep)&~7u)|state);}
 static void command_step(void)
 {
@@ -155,12 +164,17 @@ static void command_step(void)
     assert(command_count<64);commands[command_count++]=(typeof(commands[0])){kind,slot,dci};
     event(33,x.command_pointer,code,0,0,slot);
 }
+static uint64_t transfer_key(const struct a733_xhci_endpoint *e)
+{
+    if(!e->pending_trb)return 0;
+    return e->pending_trb|(e->ring[(e->pending_trb-e->ring_pa)/16].control&1);
+}
 static void transfer_step(void)
 {
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
+    for(unsigned j=0;j<a733_xhci_device_count(&x);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x.devices[j]);++i){
         struct a733_xhci_device *d=&x.devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
-        if(e->pending!=2||!e->pending_trb||e->pending_trb==last_transfer[j][i]||(hold&BIT(j*4+i)))continue;
-        last_transfer[j][i]=e->pending_trb;
+        if(e->pending!=2||!e->pending_trb||transfer_key(e)==last_transfer[j][i]||(hold&BIT(j*4+i)))continue;
+        last_transfer[j][i]=transfer_key(e);
         if(e->direction&&e->kind!=2&&e->kind!=4){
             const struct a733_xhci_trb *trb=&e->ring[(e->pending_trb-e->ring_pa)/16];
             uint8_t *destination=cpu((uint64_t)trb->parameter_lo|((uint64_t)trb->parameter_hi<<32));
@@ -180,7 +194,7 @@ static enum a733_xhci_result step(void){now+=100;reset_step();command_step();tra
 #define UNTIL(c) do{for(unsigned n_=0;!(c);++n_){enum a733_xhci_result r_=step();\
     if(r_==A733_XHCI_RETAINED||r_==A733_XHCI_INVALID||n_>4000){fprintf(stderr,"line %d: result %d\n",__LINE__,r_);abort();}}}while(0)
 static struct a733_xhci_device *device(unsigned address)
-{for(unsigned j=0;j<A733_XHCI_DEVICES;++j)if(x.devices[j].address==address&&x.devices[j].port_ready&&!x.devices[j].detach)return &x.devices[j];assert(0);return NULL;}
+{for(unsigned j=0;j<a733_xhci_device_count(&x);++j)if(x.devices[j].address==address&&x.devices[j].port_ready&&!x.devices[j].detach)return &x.devices[j];assert(0);return NULL;}
 static void expect(unsigned base,unsigned address,unsigned endpoint,unsigned bytes)
 {
     UNTIL(notice_count>base);const struct a733_xhci_notice *n=&notices[base];
@@ -240,7 +254,7 @@ static void cleared(unsigned j,unsigned slot)
 {
     const uint8_t *p=(void *)x.extent.cpu;
     assert(!get64(x.dcbaa+8*slot)&&zero(p+16384+8192*j,8192)&&!x.devices[j].slot&&!x.devices[j].port_ready);
-    for(unsigned i=0;i<(SUNSTONE_USB_HOST_GENERIC?A733_XHCI_ENDPOINTS:2u);++i){
+    for(unsigned i=0;i<(SUNSTONE_USB_HOST_GENERIC?1u:2u);++i){
         const struct a733_xhci_endpoint *e=&x.devices[j].endpoints[i];
         assert(zero(e->ring,4096)&&zero(e->bounce,4096));
     }

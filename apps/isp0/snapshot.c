@@ -1,4 +1,5 @@
 #include "snapshot.h"
+#include "../board/session.h"
 #include "a733_cpu_coherence.h"
 #include "a733_storage_digest.h"
 #include "boot.h"
@@ -35,3 +36,4 @@ const struct a733_isp0_session *isp0_admitted_session(void)
 
 const uint8_t *isp0_admitted_session_digest(void)
 {return admitted.ready?admitted.digest:NULL;}
+BOARD_SESSION_PCK_CLIENT(struct a733_isp0_session, isp0_admitted_session)

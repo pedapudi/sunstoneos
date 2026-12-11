@@ -12,7 +12,8 @@ applying the hierarchical table bits. It then requires:
    sections and the sealed session (apps/os/sealed-link.patch) is read-only and
    execute-never at EL1 and EL0, every other allocated section that is not
    code is execute-never at both levels, and every code section is executable
-   at EL1;
+   at EL1; the application image area's sections from 0x80000000
+   (docs/designs/application-memory-layout.md) are held to the same rules;
 3. the image area 0x40000000..0x48000000 is mapped by level-2 block entries only,
    one per 2 MiB, with no level-3 table, so splitting read-only data from text
    changes no TLB reach: 63 valid blocks (the monitor block 0x42000000 stays
@@ -46,6 +47,7 @@ walks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(walks)
 LAYOUT = walks.load('memory_layout', ROOT / 'tools/memory_layout.py').record()
 CODE, RODATA = tuple(LAYOUT['image']['code']), tuple(LAYOUT['image']['os_rodata'])
+APP_AREA = tuple(LAYOUT['app_area'])
 HEAD = (0x40000000, 0x48000000)          # level-1 slot 1's first 128 MiB: the image, the monitor and the EL0 window
 HEAD_BLOCKS = 63                         # every 2 MiB of HEAD except the monitor block
 BIT = lambda n: 1 << n                   # noqa: E731
@@ -58,13 +60,14 @@ class Image:
     def __init__(self, path):
         with open(path, 'rb') as f:
             elf = ELFFile(f)
-            self.parts = [(int(p['p_vaddr']), p.data()) for p in elf.iter_segments() if p['p_type'] == 'PT_LOAD']
+            self.segments = harness.load_segments(elf)
             self.symbols = {}
             for s in elf.get_section_by_name('.symtab').iter_symbols():
                 self.symbols.setdefault(s.name, set()).add(int(s['st_value']))
             self.sections = [(s.name, int(s['sh_addr']), int(s['sh_size']), int(s['sh_flags']))
                              for s in elf.iter_sections()
-                             if s['sh_flags'] & SHF_ALLOC and s['sh_size'] and HEAD[0] <= s['sh_addr'] < HEAD[1]]
+                             if s['sh_flags'] & SHF_ALLOC and s['sh_size'] and
+                             (HEAD[0] <= s['sh_addr'] < HEAD[1] or APP_AREA[0] <= s['sh_addr'] < APP_AREA[1])]
 
     def address(self, name):
         values = self.symbols.get(name, set()) - {0}

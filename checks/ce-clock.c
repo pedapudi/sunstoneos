@@ -8,6 +8,8 @@
 struct reg {uintptr_t a;uint32_t v;};
 struct model {
     struct a733_clock_leases registry;
+    struct a733_clock_holder clock_holders[3];
+
     struct a733_clock_token token;
     struct reg regs[40];unsigned count;
     uint64_t now;
@@ -54,7 +56,7 @@ static int write_reg(void *v,uintptr_t a,uint32_t value)
 static void setup(struct model *m,uint32_t clk,uint32_t bgr,uint32_t mbus)
 {
     memset(m,0,sizeof(*m));
-    assert(a733_clock_leases_init(&m->registry,now,m));
+    assert(a733_clock_leases_init(&m->registry,now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     a733_clock_mask_t shared=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
     assert(a733_clock_acquire(&m->registry,5,shared,A733_CLOCK_CE,1000000,&m->token)==A733_CLOCK_OK);
     *reg(m,0x07090160)=0x10000003;*reg(m,CCU)=0xf8000000|79u<<8|79u<<16;

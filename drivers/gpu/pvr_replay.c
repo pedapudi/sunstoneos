@@ -121,14 +121,19 @@ int pvr_replay_parse(const void *package, uint64_t bytes, struct pvr_replay_pack
 void pvr_replay_hwrt(const struct pvr_replay_package *r, uint32_t common_fw, uint32_t local_fw,
     uint32_t global_fw, unsigned char common[88], unsigned char data[2][384])
 {
-    const unsigned char *a = r->hwrt;
+    pvr_hwrt_records(r->hwrt, common_fw, local_fw, global_fw, common, data);
+}
+void pvr_hwrt_records(const unsigned char a[PVR_REPLAY_HWRT_ARGS_BYTES], uint32_t common_fw, uint32_t local_fw,
+    uint32_t global_fw, unsigned char common[88], unsigned char data[2][384])
+{
+    const uint32_t width = pvr_get32(a + 88), height = pvr_get32(a + 92);
     /* 16 by 16 pixel tiles; parameter format 2: macrotiles of a multiple of
      * 2 x 2 tiles, aligned to a tile group (hwrt_init_common_fw_structure). */
-    const uint32_t tiles_x = (r->width + 15) / 16, tiles_y = (r->height + 15) / 16;
+    const uint32_t tiles_x = (width + 15) / 16, tiles_y = (height + 15) / 16;
     const uint32_t mtile_x = (tiles_x + 7) / 8 * 2, mtile_y = (tiles_y + 7) / 8 * 2;
     const uint32_t tile_max_x = (tiles_x + 1) / 2 * 2 - 1, tile_max_y = (tiles_y + 1) / 2 * 2 - 1;
     memset(common, 0, 88);
-    pvr_put32(common + 4, (r->width - 1) | (r->height - 1) << 16);         /* screen_pixel_max */
+    pvr_put32(common + 4, (width - 1) | (height - 1) << 16);         /* screen_pixel_max */
     /* One sample at the pixel centre, eight sixteenths on each axis, also
      * when flipped (get_cr_multisamplectl_val). */
     pvr_put64(common + 8, 0x88); pvr_put64(common + 16, 0x88);

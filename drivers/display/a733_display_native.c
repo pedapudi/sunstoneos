@@ -1,6 +1,7 @@
 #include "a733_display_native.h"
 #include "a733_display_modes.h"
 #include "a733_range.h"
+#include <limits.h>
 #include <string.h>
 
 /* The full walk reads all 8192 uncached table words and translates every
@@ -141,15 +142,12 @@ int a733_display_native_init(struct a733_display_native *n,const struct a733_dis
     }
     struct device_memory_extent f,t;enum device_memory_state fs,ts;
     if(!device_memory_describe(c->pool,c->frame,&f,&fs)||!device_memory_describe(c->pool,c->tables,&t,&ts)||
-       fs!=DEVICE_MEMORY_DEVICE||ts!=DEVICE_MEMORY_DEVICE||t.bytes!=A733_IOMMU_TABLE_BYTES||
+       fs!=DEVICE_MEMORY_DEVICE||ts!=DEVICE_MEMORY_DEVICE||t.bytes!=c->iommu->tables.bytes||
        c->iommu->tables.words!=(void *)t.cpu||c->iommu->tables.physical!=t.physical||
-       c->iommu->tables.count!=1||c->iommu->tables.spans[0].iova!=c->request.frame.device_address||
+       c->iommu->tables.count!=1||!c->iommu->tables.spans||c->iommu->tables.spans[0].iova!=c->request.frame.device_address||
        c->iommu->tables.spans[0].physical!=f.physical||c->iommu->tables.spans[0].bytes!=f.bytes||
        c->iommu->tables.spans[0].access!=A733_IOMMU_READ||c->request.frame.cpu_address!=f.cpu||
        c->request.frame.mapped_bytes!=f.bytes)return 0;
-    if(c->replay_frame_bytes&&(c->replay_frame_bytes>UINT64_MAX/2-4096||
-       f.bytes!=2*c->replay_frame_bytes+8192||
-       !a733_de_replay_valid((void *)(f.cpu+2*c->replay_frame_bytes),c->request.frame.device_address,c->replay_frame_bytes)))return 0;
     const void *objects[]={n,c,c->media,c->pll,c->iommu,c->pool};
     const size_t sizes[]={sizeof(*n),sizeof(*c),sizeof(*c->media),sizeof(*c->pll),sizeof(*c->iommu),sizeof(*c->pool)};
     for(unsigned i=0;i<6;++i){
@@ -157,12 +155,22 @@ int a733_display_native_init(struct a733_display_native *n,const struct a733_dis
         if(!a733_ranges_disjoint(objects[i],sizes[i],(void *)f.cpu,f.bytes)||
            !a733_ranges_disjoint(objects[i],sizes[i],(void *)t.cpu,t.bytes))return 0;
     }
-    n->config=*c;n->frame_extent=f;n->table_extent=t;n->tables=c->iommu->tables;
+    uint64_t replay_bytes=c->replay_frame_bytes;
+    if(c->request.ring_frame_bytes && c->request.ring_frame_bytes!=replay_bytes)return 0;
+    if(replay_bytes){
+        if(replay_bytes>UINT64_MAX-4096 || f.bytes%(replay_bytes+4096))return 0;
+        uint64_t slots=f.bytes/(replay_bytes+4096);
+        if(slots<2 || slots>UINT_MAX)return 0;
+        uint64_t command_offset=f.bytes-slots*4096;
+        if(!a733_de_ring_valid((void *)(f.cpu+command_offset),c->request.frame.device_address,
+                               replay_bytes,(unsigned)slots))return 0;
+    }
+    n->config=*c;n->config.request.ring_frame_bytes=replay_bytes;n->frame_extent=f;n->table_extent=t;n->tables=c->iommu->tables;
     n->frame_token=(struct display_frame_token){.id=c->frame.generation,.generation=c->frame.generation,
         .owner=c->request.owner,.frame_id=c->request.frame.frame_id,.mapping_generation=c->tables.generation,
         .visibility_generation=c->frame.generation,.cpu_address=f.cpu,.device_address=c->request.frame.device_address,
         .mapped_bytes=f.bytes,.pitch=c->request.frame.pitch,.cache_state=DISPLAY_CACHE_IMMUTABLE_DEVICE_READ};
-    struct a733_display_handoff_config h={.media=c->media,.pll=c->pll,.request=c->request,
+    struct a733_display_handoff_config h={.media=c->media,.pll=c->pll,.request=n->config.request,
         .recovery_generation=c->recovery_generation,.context=n,.authorize_handoff=handoff,
         .platform={now,0,frame,authenticate,read32,write32,barrier,panel,unsupported,unsupported,rcq_submit}};
     if(!a733_display_handoff_init(&n->binding,&h))return 0;

@@ -56,15 +56,15 @@ TV0 with its enable bit clear. EDID reads use the Display Data Channel (DDC),
 including segment addressing. Each byte takes one poll for the status clear,
 segment, offset and read command, one or more status polls, and one poll that
 reads the byte, clears the completion flag and samples hotplug. Each byte
-transaction has a 10 ms deadline; errors stop preparation without automatic
-retries.
+transaction has a 10 ms deadline. A transaction error stops preparation.
+The driver uses the base block to determine how many bytes to read and retains
+the record for connector queries. Its storage covers the [E-EDID record
+limit](display-classes.md#discovered-modes-pass-a-separate-hardware-check).
 
 Admission requires a complete, checksummed digital EDID version 1.3 or 1.4,
-up to three extension blocks, an HDMI identification block, and an advertised
-selected CTA video code: 4 for 720p60 or 16 for 1080p60. Unsupported sizes,
-malformed data blocks and DVI sinks are refused. A published maximum TMDS clock
-below the requested clock also causes refusal. Timing-only descriptors and
-user overrides are not implemented.
+an HDMI identification block, and the selected 720p60 or 1080p60 timing.
+Unsupported timings, malformed data blocks and DVI sinks are refused. A
+published maximum TMDS clock below the requested clock also causes refusal.
 
 Limited-range RGB is the default. The actual controller color-space converter
 maps the full-range TV colorbar using diagonal coefficients `0x1b7c`, offsets

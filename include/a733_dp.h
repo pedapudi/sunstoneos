@@ -19,7 +19,8 @@ struct a733_dp_result {
     uint32_t state,error,stage,retained;
     uint32_t aux_requests,aux_defers,cr_attempts,eq_attempts;
     uint32_t aux_status,aux_reply,aux_count,phy_status;
-    uint32_t frame_status,fifo_status,tv_status,edid_bytes;
+    uint32_t frame_status,fifo_status,tv_status;
+    uint32_t edid_bytes; /* Bytes retained in the diagnostic prefix. */
     uint8_t dpcd[16],link_status[6],training[4],reserved[6],edid[256];
 };
 _Static_assert(sizeof(struct a733_dp_result)==352,"DP copied controller result");

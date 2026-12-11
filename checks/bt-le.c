@@ -6,6 +6,7 @@
 #undef main
 #include "bt_le.h"
 #include "bt_gatt.h"
+#include "bt_gatts.h"
 #include "bt_unique.h"
 
 /* Number Of Completed Packets (Core 5.4 Vol 4 Part E 7.7.19). */
@@ -50,17 +51,20 @@ static void complete(struct fixture *f,unsigned opcode,const void *ret,unsigned 
 }
 /* Setup: LE Read Buffer Size (27-byte packets, 3 of them), then the LE event mask with Remote Connection Parameter
  * Request. No host flow control: this controller refuses Host Buffer Size. */
-static void setup(struct fixture *f,struct bt_le *le)
+static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
 {
     init(f);initialize_all(f);
     assert(bt_le_init(le,&f->hci,500,storage,STRIDE,LINKS,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
+    le->security=security;
     size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
     const uint8_t buffers[4]={0,27,0,3};complete(f,0x2002,buffers,4);route(f,le);
     assert(le->acl_length==27 && le->acl_capacity==3);
     const uint8_t ok=0;
-    at=sent(f,le);const uint8_t mask[8]={0x3f};command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
+    at=sent(f,le);const uint8_t mask[8]={security?0xbfu:0x3fu,(uint8_t)security};
+    command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
     assert(le->state==BT_LE_IDLE && bt_le_link(le,0)->rx_capacity==7*251);
 }
+static void setup(struct fixture *f,struct bt_le *le){setup_mode(f,le,0);}
 /* A setup command the controller refuses ends the session with a fault that names the command and its status. */
 static void setup_refused(void)
 {
@@ -216,6 +220,68 @@ static void link_cases(void)
          "requests, signalling and SMP replies, disconnection and cancellation.");
 }
 
+static void peripheral_cases(void)
+{
+    struct fixture f;struct bt_le le;setup(&f,&le);
+    const uint8_t incoming[19]={1,0,0x40,0,1,1,1,2,3,4,5,0xc6,0x28,0,0,0,0x2a,0,0};
+    assert(bt_le_accept(&le,0)==1&&bt_le_accept(&le,1)==0);
+    event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+    const struct bt_le_link *l=bt_le_link(&le,0);
+    assert(l->state==BT_LE_CONNECTED&&l->peripheral&&l->handle==0x40&&l->peer_type==1);
+    const uint8_t write[8]={4,0,4,0,0x12,1,0,7}, confirm[5]={1,0,4,0,0x1e};
+    acl_in(&f,0x2040,write,sizeof(write));
+    acl_in(&f,0x2040,confirm,4);
+    acl_in(&f,0x1040,confirm+4,1);
+    route(&f,&le);
+    size_t n=0;
+    const uint8_t *p=bt_le_receive(&le,0,&n);
+    assert(l->confirmed&&p&&n==4&&!memcmp(p,write+4,n));
+    bt_le_receive_release(&le,0);
+    assert(!bt_le_receive(&le,0,&n));
+    const uint8_t gone[4]={0,0x40,0,0x13};
+    event(&f,HCI_EV_DISCONN_COMPLETE,gone,sizeof(gone));route(&f,&le);
+    bt_le_link_free(&le,0);
+    /* A connection completing after the host has released its advertising reservation. */
+    assert(bt_le_accept(&le,0)==1);
+    bt_le_accept_cancel(&le);
+    event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+    const size_t at=sent(&f,&le);
+    const uint8_t disconnect[3]={0x40,0,0x13};
+    command_at(&f,at,0x0406,disconnect,sizeof(disconnect));
+    cs(&f,0x0406,1,0);route(&f,&le);
+    assert(le.reject&&l->state==BT_LE_FREE);
+    event(&f,HCI_EV_DISCONN_COMPLETE,gone,sizeof(gone));route(&f,&le);
+    assert(!le.reject&&bt_le_accept(&le,0)==1);
+    event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+    assert(l->state==BT_LE_CONNECTED&&!l->confirmed&&l->peripheral);
+    puts("LE peripheral: incoming connection, confirmation behind an ATT request, late connection retirement and link reuse.");
+}
+
+static void security_store(void)
+{
+    struct fixture f;struct bt_le le;setup_mode(&f,&le,1);connect(&f,&le,0,0x40);
+    const uint8_t read[]={3,0,4,0,0x0a,1,0};
+    const uint8_t identity[]={8,0,6,0,0x09,0,1,2,3,4,5,6};
+    acl_in(&f,0x2040,read,sizeof(read));
+    acl_in(&f,0x2040,identity,sizeof(identity));
+    route(&f,&le);
+    bt_le_link(&le,0)->security=SS_BLE_ENCRYPTED;
+    size_t length=0;unsigned security=0xff;
+    const uint8_t *p=bt_le_receive_smp(&le,0,&length,&security);
+    assert(p&&length==8&&p[0]==0x09&&security==SS_BLE_OPEN);
+    bt_le_receive_smp_release(&le,0);
+    assert(bt_le_receive(&le,0,&length)&&length==3&&bt_le_receive_security(&le,0)==SS_BLE_OPEN);
+    bt_le_receive_release(&le,0);
+    assert(!bt_le_receive(&le,0,&length)&&!bt_le_receive_smp(&le,0,&length,&security));
+    acl_in(&f,0x2040,identity,sizeof(identity));route(&f,&le);
+    p=bt_le_receive_smp(&le,0,&length,&security);
+    assert(p&&length==8&&security==SS_BLE_ENCRYPTED);
+    uint8_t key[65]={0x0c};
+    assert(bt_le_send(&le,0,BT_LE_CID_SMP,0,key,sizeof(key))==1);
+    assert(bt_le_send(&le,0,BT_LE_CID_SMP,0,key,sizeof(key))==0);
+    puts("LE security: ECC event mask, independent SMP delivery, and ACL security at receipt.");
+}
+
 /* --- GATT client --------------------------------------------------------------------------------------------------- */
 static void request_is(const struct bt_gatt *g,const void *p,size_t n)
 {size_t m=0;const uint8_t *r=bt_gatt_request(g,&m);assert(r && m==n && !memcmp(r,p,n));}
@@ -304,6 +370,117 @@ static void gatt(void)
     puts("GATT client: MTU exchange, service, characteristic and descriptor discovery across responses, long reads, "
          "writes, errors, foreign and malformed responses.");
 }
+static void server_response(struct bt_gatts_result *r, const uint8_t *expected, unsigned length)
+{
+    assert(r->length == length && !memcmp(r->pdu, expected, length));
+}
+
+static void gatt_server(void)
+{
+    uint8_t value[25] = {42}, ccc[10] = {0};
+    uint16_t length = sizeof(value);
+    struct ss_ble_attribute table[] = {
+        {.kind = SS_BLE_PRIMARY, .uuid_length = 2, .uuid = {0x0f, 0x18}},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 2, .uuid = {0x19, 0x2a},
+         .properties = SS_BLE_PROP_READ | SS_BLE_PROP_WRITE | SS_BLE_PROP_WRITE_COMMAND | SS_BLE_PROP_NOTIFY,
+         .capacity = sizeof(value), .length = &length, .data = value},
+        {.kind = SS_BLE_CCC},
+        {.kind = SS_BLE_PRIMARY, .uuid_length = 16, .uuid = {0xa1, 0xb2, 0xc3}},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 16, .uuid = {0x4e, 0x5f},
+         .properties = SS_BLE_PROP_READ | SS_BLE_PROP_WRITE, .deferred = 1, .capacity = 7},
+        {.kind = SS_BLE_CHARACTERISTIC},
+        {.kind = SS_BLE_VALUE, .uuid_length = 2, .uuid = {0x29, 0x2a}, .properties = SS_BLE_PROP_READ,
+         .read_security = SS_BLE_ENCRYPTED, .capacity = sizeof(value), .length = &length, .data = value},
+    };
+    const unsigned count = sizeof(table) / sizeof(table[0]);
+    assert(bt_gatts_validate(NULL, 0) && bt_gatts_validate(table, count));
+    table[3].kind = SS_BLE_CHARACTERISTIC;
+    assert(!bt_gatts_validate(table, count));
+    table[3].kind = SS_BLE_CCC;
+    struct bt_gatts_result r;
+    unsigned security = SS_BLE_OPEN;
+#define SERVER(...) do { \
+        const uint8_t pdu[] = {__VA_ARGS__}; \
+        bt_gatts_request(table, count, ccc, 23, security, pdu, sizeof(pdu), &r); \
+    } while (0)
+#define EXPECT(...) do { \
+        const uint8_t expected[] = {__VA_ARGS__}; \
+        server_response(&r, expected, sizeof(expected)); \
+    } while (0)
+
+    /* Primary service discovery separates the short and long UUIDs and returns each whole group. */
+    SERVER(0x10, 1, 0, 0xff, 0xff, 0x00, 0x28);
+    EXPECT(0x11, 6, 1, 0, 4, 0, 0x0f, 0x18);
+    SERVER(0x10, 5, 0, 5, 0, 0x00, 0x28);
+    EXPECT(0x11, 20, 5, 0, 9, 0, 0xa1, 0xb2, 0xc3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    SERVER(0x06, 1, 0, 0xff, 0xff, 0x00, 0x28, 0x0f, 0x18);
+    EXPECT(0x07, 1, 0, 4, 0);
+    SERVER(0x08, 1, 0, 0xff, 0xff, 0x03, 0x28);
+    EXPECT(0x09, 7, 2, 0, 0x1e, 3, 0, 0x19, 0x2a);
+    SERVER(0x04, 4, 0, 4, 0);
+    EXPECT(0x05, 1, 4, 0, 0x02, 0x29);
+    SERVER(0x04, 7, 0, 9, 0);
+    EXPECT(0x05, 2, 7, 0, 0x4e, 0x5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    SERVER(0x08, 1, 0, 0xff, 0xff, 0xfb, 0x34, 0x9b, 0x5f, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0x19, 0x2a, 0, 0);
+    assert(r.length == 23 && r.pdu[0] == 0x09 && r.pdu[1] == 21 && r.pdu[4] == 42);
+
+    /* Reads use the negotiated MTU and accept an offset exactly at the end. */
+    SERVER(0x0a, 3, 0);
+    assert(r.length == 23 && r.pdu[0] == 0x0b && r.pdu[1] == 42);
+    SERVER(0x0c, 3, 0, 22, 0);
+    EXPECT(0x0d, 0, 0, 0);
+    SERVER(0x0c, 3, 0, 25, 0);
+    EXPECT(0x0d);
+    SERVER(0x0c, 3, 0, 26, 0);
+    EXPECT(0x01, 0x0c, 3, 0, 0x07);
+    SERVER(0x0a, 9, 0);
+    EXPECT(0x01, 0x0a, 9, 0, 0x0f);
+    security = SS_BLE_ENCRYPTED;
+    SERVER(0x0a, 9, 0);
+    assert(r.pdu[0] == 0x0b && r.length > 1);
+    table[8].read_security = SS_BLE_AUTHENTICATED;
+    SERVER(0x0a, 9, 0);
+    EXPECT(0x01, 0x0a, 9, 0, 0x05);
+    security = SS_BLE_AUTHENTICATED;
+    SERVER(0x0a, 9, 0);
+    assert(r.pdu[0] == 0x0b && r.length > 1);
+    security = SS_BLE_OPEN;
+    SERVER(0x0a, 3);
+    EXPECT(0x01, 0x0a, 0, 0, 0x04);
+    SERVER(0x10, 1, 0, 9, 0, 0x03, 0x28);
+    EXPECT(0x01, 0x10, 1, 0, 0x10);
+
+    /* The owner applies writes only after it has room for their completion event and any response. */
+    SERVER(0x12, 3, 0, 0x99);
+    EXPECT(0x13);
+    assert(r.action == BT_GATTS_WRITE && r.handle == 3 && length == sizeof(value) && value[0] == 42);
+    SERVER(0x52, 3, 0, 0x99);
+    assert(r.action == BT_GATTS_WRITE && r.handle == 3 && !r.length);
+    SERVER(0x12, 4, 0, 2, 0);
+    EXPECT(0x01, 0x12, 4, 0, 0x13);
+    SERVER(0x12, 4, 0, 1, 0);
+    EXPECT(0x13);
+    assert(r.action == BT_GATTS_CCC && r.handle == 4 && !ccc[3]);
+    ccc[3] = 1;
+    SERVER(0x0a, 4, 0);
+    EXPECT(0x0b, 1, 0);
+    SERVER(0x52, 4, 0, 0, 0);
+    assert(r.action == BT_GATTS_IGNORE && !r.length);
+    SERVER(0x0c, 7, 0, 2, 0);
+    assert(r.action == BT_GATTS_READ_DEFERRED && r.handle == 7 && r.offset == 2 && !r.length);
+    SERVER(0x08, 1, 0, 9, 0, 0x4e, 0x5f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    assert(r.action == BT_GATTS_READ_DEFERRED && r.handle == 7 && !r.offset && !r.length);
+    SERVER(0x12, 7, 0, 0x6a);
+    assert(r.action == BT_GATTS_WRITE_DEFERRED && r.handle == 7 && !r.length);
+    SERVER(0x12, 7, 0, 0, 1, 2, 3, 4, 5, 6, 7);
+    EXPECT(0x01, 0x12, 7, 0, 0x0d);
+#undef EXPECT
+#undef SERVER
+    puts("GATT server: mixed UUID discovery, MTU-limited reads and offsets, write actions, CCC, and deferred access.");
+}
+
 /* The host's duplicate filter: each address and address type once, a full table reports -1 and records nothing. */
 static void unique(void)
 {
@@ -321,7 +498,10 @@ int main(void)
     setup_refused();
     receive_store();
     link_cases();
+    peripheral_cases();
+    security_store();
     gatt();
+    gatt_server();
     unique();
     return 0;
 }

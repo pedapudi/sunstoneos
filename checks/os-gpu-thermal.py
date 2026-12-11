@@ -17,7 +17,7 @@ from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFINES = ['SUNSTONE_A733_FAULT_PAGE=1', 'SUNSTONE_A733_OS=1', 'SUNSTONE_A733_OS_GPU=1',
-           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1', 'SUNSTONE_BOARD_USB2_DUAL=1', 'PVR_GPU_PERFORMANCE=1']
+           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1', 'SUNSTONE_BOARD_USB2_DUAL=1', 'PVR_GPU_PERFORMANCE=1', 'SUNSTONE_GPU_RENDER=1']
 INCLUDES = [ROOT / 'apps/os', ROOT / 'apps/board', ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb',
             ROOT / 'network/include']
 SOURCES = ['checks/os-gpu-thermal.c', 'apps/os/quiesce.c']
@@ -25,12 +25,12 @@ CASES = ['repeated-park-reopen', 'throttle-during-reopen', 'critical-during-reop
          'close-observation-deadline', 'wrong-client', 'expired-lifetime', 'stale-open-epoch',
          'terminal-retire', 'retire-close-busy', 'retire-deadline', 'retire-critical',
          'retire-wrong-client', 'retire-pending-ticket', 'retire-stale-stopped-epoch',
-         'close-shared-status-budget', 'owed-job-prevents-thermal-close']
+         'close-shared-status-budget', 'owed-job-prevents-thermal-close', 'render-open-owner-and-deadline']
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--build', type=Path, help='accepted for compatibility; the host build needs no OS build')
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--lld', type=Path, help='accepted for compatibility')
-parser.add_argument('--cases', type=int, nargs='+', choices=range(16), default=list(range(16)))
+parser.add_argument('--cases', type=int, nargs='+', choices=range(len(CASES)), default=list(range(len(CASES))))
 args = parser.parse_args()
 out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
 

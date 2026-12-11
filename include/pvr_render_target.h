@@ -30,6 +30,8 @@ struct pvr_render_target {
  * alignment and have the exact sizes above. Build does not publish them or zero
  * parameter backing. Common/data firmware ranges must be disjoint from both
  * 64-byte free-list records, and every address must belong to the MIPS heap. */
+/* Per-buffer byte counts for a Mesa dataset with these two free lists' total maximum page count. */
+int pvr_render_target_sizes(uint32_t width, uint32_t height, uint64_t pages, struct pvr_render_requirements *);
 int pvr_render_target_require(const struct pvr_render_profile *, struct pvr_render_requirements *);
 int pvr_render_target_build(const struct pvr_render_profile *, const struct pvr_render_target *);
 #endif

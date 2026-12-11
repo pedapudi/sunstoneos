@@ -94,6 +94,31 @@ clients, is copied into a pbuf and given to lwIP. Two raw PCBs hand reassembled 
 task's transports (`lwip:core/ipv4/ip4.c:731` calls raw input before the protocol switch). The UDP one declines a
 datagram for a port the task does not serve, so lwIP's clients still receive theirs.
 
+An IPv4 UDP socket accepts up to 65,507 payload bytes if its transmit ring can
+hold the record. IPv4's 16-bit total length includes the 20-byte base header
+and UDP's eight-byte header. For a record larger than the link MTU, the network
+task computes the UDP checksum over the record and emits fragments with one
+identification value and offsets in eight-byte units. Each fragment is copied
+from the ring directly into the device's transmit buffer. The sender retains
+the record until the final fragment is committed. The IPv4 identification
+counter advances for datagrams that can be fragmented, including those made by
+lwIP. It wraps after 65,536 allocations. A receiver may still hold an earlier
+datagram with the same addresses, protocol and identification when the counter
+wraps within its reassembly lifetime.
+[RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791#section-3.1),
+[RFC 768](https://www.rfc-editor.org/rfc/rfc768).
+
+The network allocator provides storage for incoming fragments and their
+datagram records. The reassembler groups fragments by IP addresses, protocol
+and identification, then checks for gaps between queued ranges. A datagram
+finishes when those ranges cover the payload through the final fragment.
+The task schedules the next expiration while fragments are held, so it
+releases incomplete datagrams even if traffic stops. If the allocator
+refuses an incoming packet, the task may reclaim the oldest incomplete
+datagram and retry once. It preserves any assembly the packet belongs to.
+[RFC 791 §3.2](https://www.rfc-editor.org/rfc/rfc791#section-3.2),
+[RFC 815](https://www.rfc-editor.org/rfc/rfc815).
+
 UDP ports belong to lwIP: each task socket binds an lwIP PCB that holds its port and receives nothing. lwIP's DHCP
 and DNS clients then cannot take a port a socket uses, nor a socket take theirs.
 
@@ -151,13 +176,22 @@ running one k times in a row has the effect of k periods passing. So:
 
 - DHCP's fine timer is due when a request times out, and its coarse timer at the lease's renewal, rebinding or
   expiry; both deadlines are read from `struct dhcp`.
-- DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
-- ARP's and reassembly's timers only age entries, so they catch up on the ticks they missed before lwIP next runs, up
-  to their longest age, past which more ticks change nothing. DNS's timer catches up its cache lifetimes the same
-  way, up to `DNS_MAX_TTL` of one hour.
+- DNS retries outstanding queries on one-second deadlines. A cached answer expires at its
+  arrival time plus the resource record's TTL. Lookup checks the monotonic expiry time
+  directly. A zero TTL or a TTL with the high bit set permits only the current answer.
+  [RFC 1035 §3.2.1](https://www.rfc-editor.org/rfc/rfc1035#section-3.2.1),
+  [RFC 2181 §8](https://www.rfc-editor.org/rfc/rfc2181#section-8).
+- ARP ages entries the next time the task uses lwIP.
+- IPv4 reassembly schedules the earliest expiration of any incomplete datagram.
 
-An idle link therefore wakes the task only for the DHCP lease. lwIP keeps global state, so one process holds one task
-with lwIP.
+The resolver uses the server list from the accepted DHCP acknowledgment. The
+DHCP parser concatenates the DNS option's fragments in message order and
+allocates resolver storage for the resulting addresses. A renewal replaces
+the prior list. [RFC 2132 §3.8](https://www.rfc-editor.org/rfc/rfc2132#section-3.8),
+[RFC 3396 §4](https://www.rfc-editor.org/rfc/rfc3396#section-4).
+
+A link with no outstanding requests or fragments wakes the task for the DHCP lease.
+lwIP keeps global state, so one process holds one task.
 
 ## Tests
 

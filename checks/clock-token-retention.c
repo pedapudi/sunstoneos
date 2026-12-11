@@ -9,7 +9,8 @@ int main(void)
 {
     struct a733_clock_leases r = {0};
     struct a733_clock_token sd, ths, other, next;
-    assert(a733_clock_leases_init(&r, now, NULL));
+    static struct a733_clock_holder clock_holders[3];
+    assert(a733_clock_leases_init(&r, now, NULL,A733_CLOCK_HOLDERS(clock_holders)));
     assert(a733_clock_acquire(&r, 10, 0, A733_CLOCK_SDC0, 100, &sd) == A733_CLOCK_OK);       /* the SD0 binding's token */
     assert(a733_clock_acquire(&r, 11, 0, A733_CLOCK_THS, 100, &ths) == A733_CLOCK_OK);       /* the thermal service's token */
     /* The SD0 token faults. */

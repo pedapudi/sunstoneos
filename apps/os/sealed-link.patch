@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -2,21 +2,43 @@
+@@ -2,32 +2,55 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -8,6 +8,7 @@
 +    RODATA (r) : ORIGIN = 0x41200000, LENGTH = 2M
 +    RAM (rw) : ORIGIN = 0x41400000, LENGTH = 12M
      MONITOR (rw) : ORIGIN = 0x42000000, LENGTH = 2M
++    APP (rwx) : ORIGIN = 0x80000000, LENGTH = 0x80000000
  }
  SECTIONS {
 +    /* The table builder makes this level-2 block read-only and execute-never at EL1 and EL0
@@ -15,13 +16,14 @@
 +    __os_rodata_block = ORIGIN(RODATA);
 +    ASSERT(ORIGIN(RODATA) % 0x200000 == 0 && LENGTH(RODATA) == 0x200000, "RODATA must be one 2 MiB block")
      .text : {
-         KEEP(*(.text.a733_smp_boot)) *(.text*)
+-        KEEP(*(.text.a733_smp_boot)) *(.text*)
++        KEEP(*(.text.a733_smp_boot)) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*)
      } > CODE
 -    .rodata : { *(.rodata*) } > CODE
 +    /* Read-only data has its own 2 MiB block, which EL1 and EL0 map
 +     * read-only and execute-never (docs/memory-protection.md); text keeps
 +     * the CODE block, so each stays one level-2 block entry. */
-+    .rodata : { *(.rodata*) *(.gcc_except_table*) } > RODATA
++    .rodata : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) *(.gcc_except_table*) } > RODATA
      sunstone_gpu_program : ALIGN(4) {
          __start_sunstone_gpu_program = .;
          KEEP(*(sunstone_gpu_program))
@@ -48,3 +50,48 @@
      .init_array : {
          __init_array_start = .;
          KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*))) KEEP(*(.init_array))
+         __init_array_end = .;
+     } > RAM
+-    .data : { *(.data*) *(.got*) } > RAM
++    .data : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .data*) *(.got*) } > RAM
+     /* The thread-local template (C11 thread_local): each task copies it to the
+      * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
+     .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
+     .tbss : { *(.tbss .tbss.*) *(.tcommon) __tbss_end = .; } > RAM
+     __tls_align = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss));
+     .result 0x42000000 (NOLOAD) : {
+         __a733_smp_result = .; . += 0x4000; __a733_smp_result_end = .;
+     } > MONITOR
+@@ -48,7 +71,7 @@
+         __tables_start = .; *(.bss.a733_cached_tables) __tables_end = .;
+     } > MONITOR
+     .bss (NOLOAD) : ALIGN(4096) {
+-        __bss_start = .; *(.bss*) *(COMMON)
++        __bss_start = .; *(EXCLUDE_FILE(*libsunstone-app.a:*) .bss*) *(EXCLUDE_FILE(*libsunstone-app.a:*) COMMON)
+         . = ALIGN(16); __bss_end = .;
+     } > RAM
+     /* The newlib heap (runtime/newlib.c). A C++ application sets its size
+@@ -93,5 +116,23 @@
+     } > RAM
+     ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
+     ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")
++    /* The application image area (docs/designs/application-memory-layout.md, "Application image area"): the
++     * application's objects, which the image links as libsunstone-app.a (cmake/sunstone-image.cmake), in their own
++     * 2 MiB blocks from 0x80000000: text, read-only data, then data and bss. The OS takes each part from the ledger and
++     * maps it with its own access (apps/os/large.c); the loaders read the extents from the program headers. The C
++     * library, C++ runtime and OS services the application calls stay in the core above. */
++    .app_text : { __app_image_start = .; *libsunstone-app.a:*(.text .text.*) } > APP
++    .app_rodata : ALIGN(0x200000) { __app_rodata_start = .; *libsunstone-app.a:*(.rodata .rodata.*) } > APP
++    .app_task_init_array : ALIGN(8) {
++        __app_task_init_start = .;
++        KEEP(*libsunstone-app.a:*(SORT_BY_INIT_PRIORITY(.sunstone_task_init_array.*)))
++        KEEP(*libsunstone-app.a:*(.sunstone_task_init_array))
++        __app_task_init_end = .;
++    } > APP
++    .app_data : ALIGN(0x200000) { __app_data_start = .; *libsunstone-app.a:*(.data .data.*) } > APP
++    .app_bss (NOLOAD) : ALIGN(64) {
++        __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;
++        . = ALIGN(0x200000); __app_image_end = .;
++    } > APP
+     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
+ }

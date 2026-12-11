@@ -53,7 +53,10 @@ struct pmic_model_word { uintptr_t address; uint32_t value; };
 struct pmic_model {
     struct a733_pmic provider;
     struct a733_clock_leases clocks;
+    struct a733_clock_holder clock_holders[8];
+
     struct a733_rail_leases rails;
+    struct a733_rail_holder rail_holders[A733_PMIC_REQUESTS+4];
     struct a733_gpu_resource_manager gpu;
     struct a733_pins pins;
     struct a733_pmic_lifetime lifetime;
@@ -232,11 +235,11 @@ static void pmic_model_setup(struct pmic_model *m)
     m->pmic[0x0e]=3;m->pmic[0x10]=0xff;m->pmic[0x21]=0xff;
     m->pmic[0x12]=23;m->pmic[0x13]=m->pmic[0x15]=30;m->pmic[0x19]=100;
     m->pmic[0x2e]=m->pmic[0x2f]=13;
-    assert(a733_clock_leases_init(&m->clocks,pmic_model_now,m));
+    assert(a733_clock_leases_init(&m->clocks,pmic_model_now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     const struct a733_gpu_resource_ops gpu={pmic_model_now,pmic_model_gpu_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&m->gpu,&gpu,m));
     const struct a733_rail_binding binding={&m->clocks,&m->gpu,900,pmic_model_now,m};
-    assert(a733_rail_leases_init(&m->rails,&binding));
+    assert(a733_rail_leases_init(&m->rails,&binding,A733_RAIL_HOLDERS(m->rail_holders)));
     const struct a733_pins_operations pin_ops={pmic_model_pin_enter,pmic_model_pin_leave,
         pmic_model_now,pmic_model_pin_read,pmic_model_pin_write};
     struct a733_pin_handoff handoff={0};
@@ -410,6 +413,36 @@ static void phase_cases(void)
            "late publication retained; STOP spin ends %llu us after the STOP time read\n",
            cases,(unsigned long long)stop_spin_us);
 }
+static void rejects_pck_storage_aliases(void)
+{
+    union {
+        struct a733_gpu_resource_client client;
+        struct a733_rail_holder holder;
+        struct a733_rail_token rail_token;
+        struct a733_pmic provider;
+        struct a733_pmic_lifetime lifetime;
+    } backing={0};
+    struct a733_gpu_resource_manager gpu={0};
+    struct a733_clock_leases clocks={0};
+    struct a733_clock_holder clock_holder;
+    struct a733_rail_leases rails={0};
+    struct a733_rail_holder rail_holder;
+    struct a733_pmic provider={0};
+    struct a733_pmic_lifetime lifetime;
+
+    pmic_model_setup(&m);
+    assert(a733_gpu_resources_init_clients(&gpu,&m.gpu.ops,&m,&backing.client,1));
+    assert(a733_clock_leases_init(&clocks,pmic_model_now,&m,&clock_holder,1));
+    const struct a733_rail_binding binding={&clocks,&gpu,900,pmic_model_now,&m};
+    assert(!a733_rail_leases_init(&rails,&binding,&backing.holder,1));
+    assert(a733_rail_leases_init(&rails,&binding,&rail_holder,1));
+    assert(a733_rail_acquire(&rails,10,A733_RAIL_BIT(A733_RAIL_DCDC1),0,1000000,
+        &backing.rail_token)==A733_RAIL_INVALID);
+    assert(!a733_pmic_init(&backing.provider,&m.provider.config,&m.provider.pmic_bus_ops,&m,&clocks,&rails,&m.pins));
+    assert(a733_pmic_init(&provider,&m.provider.config,&m.provider.pmic_bus_ops,&m,&clocks,&rails,&m.pins));
+    assert(a733_pmic_identity(&provider,&backing.lifetime)==A733_PMIC_INVALID);
+    assert(a733_pmic_identity(&provider,&lifetime)==A733_PMIC_READY);
+}
 static void count_data_write(void *count,uint8_t reg,uint8_t value){(void)reg;(void)value;++*(unsigned *)count;}
 int main(int argc,char **argv)
 {
@@ -420,6 +453,7 @@ int main(int argc,char **argv)
             assert(a733_pmic_decode(ids[i],255,code,&s));if(s.decoded)printf("%s %u %u\n",names[i],code,s.programmed_uv/1000);}
         return 0;
     }
+    rejects_pck_storage_aliases();
     pmic_model_setup(&m);ready(&m);
     const enum a733_rail ids[]={A733_RAIL_DCDC1,A733_RAIL_DCDC2,A733_RAIL_DCDC4,A733_RAIL_DCDC8,A733_RAIL_BLDO5,A733_RAIL_CLDO1};
     const unsigned uv[]={3300000,800000,800000,0,1800000,1800000};

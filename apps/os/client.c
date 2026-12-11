@@ -71,7 +71,8 @@ static void port_snapshot(void)
 {
     port_report.version=1;port_report.count=0;port_report.device_id=board.typec.provider.device_id;
     port_report.polarity=(uint8_t)board.host.platform.attachment.polarity;port_report.revision=board.host.platform.revision;
-    for(unsigned i=0;i<A733_XHCI_DEVICES&&port_report.count<3;++i)
+    const unsigned capacity=sizeof(port_report.device)/sizeof(port_report.device[0]);
+    for(unsigned i=0;i<a733_xhci_device_count(&board.host.core)&&port_report.count<capacity;++i)
         port_report.count+=(uint8_t)a733_usb2_device_report(&board.host,i,&port_report.device[port_report.count]);
 }
 size_t os_usb_port_report(void *out,size_t max)
@@ -79,6 +80,51 @@ size_t os_usb_port_report(void *out,size_t max)
     const size_t bytes=offsetof(__typeof__(port_report),device)+port_report.count*sizeof(port_report.device[0]);
     if(!(os_usb_failure_state()&8u)||bytes>max)return 0;
     memcpy(out,&port_report,bytes);return bytes;
+}
+
+static atomic_uint inventory_state;
+static struct {
+    uint32_t version,flags,revision,max_slots,max_ports,slots,root_port,portsc,event_trbs;
+    uint32_t slot_capacity,endpoint_contexts,dma_endpoints,isoch_tds,count;
+    struct { uint32_t route; uint8_t slot,address,speed,device_class,vendor[2],product[2]; } devices[A733_XHCI_DEVICES];
+} inventory;
+
+void os_usb_inventory_request(void)
+{
+    atomic_store_explicit(&inventory_state,1,memory_order_release);
+    if(board.handles[4])xTaskNotifyGive(board.handles[4]);
+}
+int os_usb_inventory_ready(void)
+{return atomic_load_explicit(&inventory_state,memory_order_acquire)==2;}
+const void *os_usb_inventory_result(size_t *bytes)
+{
+    *bytes=offsetof(__typeof__(inventory),devices)+inventory.count*sizeof(inventory.devices[0]);
+    return &inventory;
+}
+static void usb_inventory_snapshot(void)
+{
+    if(atomic_load_explicit(&inventory_state,memory_order_acquire)!=1)return;
+    const struct a733_xhci *x=&board.host.core;
+    inventory.version=1;
+    inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
+    inventory.revision=board.host.platform.revision;
+    inventory.max_slots=x->cap_slots;inventory.max_ports=x->cap_ports;
+    inventory.slots=x->event_trbs?a733_xhci_device_count(x):0;inventory.root_port=x->usb2_port;
+    inventory.portsc=x->last_portsc;inventory.event_trbs=x->event_trbs;
+    inventory.slot_capacity=A733_XHCI_DEVICES;inventory.endpoint_contexts=A733_XHCI_ENDPOINTS;
+    inventory.dma_endpoints=A733_XHCI_DMA_ENDPOINTS;inventory.isoch_tds=A733_XHCI_ISOCH_MAX_TDS;
+    for(unsigned i=0;i<inventory.slots;++i){
+        struct a733_usb2_device_report report;
+        if(!a733_usb2_device_report(&board.host,i,&report))continue;
+        const struct a733_xhci_device *d=&x->devices[i];
+        __typeof__(inventory.devices[0]) *entry=&inventory.devices[inventory.count++];
+        entry->route=d->route;entry->slot=(uint8_t)d->slot;entry->address=report.address;
+        entry->speed=report.speed;entry->device_class=report.device[4];
+        memcpy(entry->vendor,report.device+8,sizeof(entry->vendor));
+        memcpy(entry->product,report.device+10,sizeof(entry->product));
+    }
+    atomic_store_explicit(&inventory_state,2,memory_order_release);
+    os_application_wake_main();
 }
 uint32_t os_usb_host_state(void);
 #endif
@@ -130,11 +176,13 @@ int ss_usb_camera_decode(uint64_t token,struct ss_usb_decoded_frame *view)
 #endif
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
 #include "sunstone_usb_service.h"
+#include "sunstone_usb_serial.h"
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_transport.h"
 #include "a733_usb_memory.h"
 #include "sunstone_usb_uvc.h"
 #include "sunstone_uvc_camera.h"
+#include "owner-memory.h"
 int os_usb_serial_native_start(struct sunstone_usb_transport *);
 void os_usb_serial_native_release(uint64_t);
 int os_usb_serial_native_write(uint64_t,const void *,size_t);
@@ -144,6 +192,8 @@ int os_usb_serial_native_control(unsigned);
 void os_usb_serial_native_cancel(unsigned);
 void os_usb_serial_native_poll(void);
 void os_usb_serial_native_stopped(void);
+static int usb_serial_depth(void *unused,unsigned retained)
+{(void)unused;return os_usb_serial_native_depth(retained);}
 static int usb_configure(void *unused,const struct ss_usb_serial_line *line)
 {(void)unused;return os_usb_serial_native_configure(line);}
 static int usb_configured(void *unused)
@@ -159,22 +209,28 @@ static struct camera_lease {
     const struct sunstone_uvc_frame *frame;
     uint64_t token,generation,sequence;
     struct ss_usb_frame_slice slice[SUNSTONE_UVC_SLICES];
-} camera_lease[SUNSTONE_UVC_FRAMES];
+} *camera_lease;
 static void camera_poll(void)
 {
     if(!(os_session_devices()&SS_DEVICE_USB_CAMERA))return;
+    const unsigned depth=os_usb_service_camera_depth();
+    if(!depth)return;
+    if(!camera_lease){
+        camera_lease=os_owner_memory((uint64_t)depth*sizeof(*camera_lease),0,OS_MEMORY_CACHED);
+        if(!camera_lease){usb_fail();return;}
+    }
     if(!camera_started){
 #if SUNSTONE_A733_OS_USB_JPEG
         if(!a733_usb2_camera_select_format(&board.host,SUNSTONE_UVC_MJPEG))return;
 #endif
-        int r=a733_usb2_camera_start(&board.host);if(r<0){usb_fail();return;}camera_started=r;
+        int r=a733_usb2_camera_start_depth(&board.host,depth);if(r<0){usb_fail();return;}camera_started=r;
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);
     if(!mode){if(camera_connected)os_usb_service_disconnected(SS_DEVICE_USB_CAMERA);camera_connected=0;camera_started=0;return;}
     struct sunstone_camera_mode camera_mode;
     if(sunstone_uvc_camera_mode(mode,&camera_mode)!=1){usb_fail();return;}
     if(!camera_connected){os_usb_service_connected(SS_DEVICE_USB_CAMERA);camera_connected=1;}
-    for(unsigned slot=0;slot<SUNSTONE_UVC_FRAMES;++slot)if(!camera_lease[slot].frame){
+    for(unsigned slot=0;slot<depth;++slot)if(!camera_lease[slot].frame){
         const struct sunstone_uvc_frame *frame=a733_usb2_camera_acquire(&board.host);if(!frame)return;
         struct camera_lease *lease=&camera_lease[slot];
         lease->frame=frame;lease->generation=frame->generation;lease->sequence=frame->sequence;lease->token=++camera_token;
@@ -191,7 +247,7 @@ static void camera_poll(void)
 }
 static void os_usb_camera_native_release(uint64_t token)
 {
-    for(unsigned i=0;i<SUNSTONE_UVC_FRAMES;++i){struct camera_lease *lease=&camera_lease[i];
+    for(unsigned i=0;i<os_usb_service_camera_depth();++i){struct camera_lease *lease=&camera_lease[i];
         if(lease->frame&&lease->token==token){
             if(a733_usb2_camera_release(&board.host,lease->frame,lease->generation,lease->sequence)!=1)usb_fail();
             else lease->frame=NULL;return;
@@ -377,9 +433,14 @@ static int usb_return_waits(unsigned step,uint32_t state){usb_return_state=step|
 /* The controller stop's phase, the command it waits on, and the first device's teardown and endpoint states. */
 static uint32_t usb_stop_state(void)
 {
-    const struct a733_xhci *x=&board.host.core;const struct a733_xhci_device *d=&x->devices[0];
-    return (x->stop_phase&15u)|(x->command_kind&31u)<<4|(d->detach&3u)<<9|
-        (d->endpoints[0].pending&15u)<<12|(d->endpoints[1].pending&15u)<<16|(d->endpoints[2].pending&15u)<<20;
+    const struct a733_xhci *x=&board.host.core;
+    uint32_t state=(x->stop_phase&15u)|(x->command_kind&31u)<<4;
+    if(!a733_xhci_device_count(x))return state;
+    const struct a733_xhci_device *d=&x->devices[0];
+    state|=(d->detach&3u)<<9;
+    for(unsigned i=0;i<3&&i<a733_xhci_endpoint_count(d);++i)
+        state|=(d->endpoints[i].pending&15u)<<(12+4*i);
+    return state;
 }
 static int usb_return_poll(uint64_t deadline)
 {
@@ -501,7 +562,8 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
     const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
-        .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel};
+        .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
+        .serial_depth=usb_serial_depth};
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_generic_enable(&board.host);
     a733_usb2_set_input(&board.host,usb_input,NULL);
@@ -515,6 +577,9 @@ void board_host_task(void *unused)
         if(usb_return_unpublished()){usb_return_wait(0);continue;}
         if(os_quiesce_requested(&usb_quiesce))break;
         if(!board_live(NULL)){why=1;break;}
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+        usb_inventory_snapshot();
+#endif
 #ifdef SUNSTONE_BOARD_USB2_IRQ
         int ready=board_host_irq_before();if(ready<0){why=2;break;}
         if(!ready){host_wait();continue;}
@@ -542,8 +607,8 @@ void board_host_task(void *unused)
 #ifdef SUNSTONE_A733_OS_USB_JPEG
         decode_poll();
 #endif
-        os_usb_serial_native_poll();
         os_usb_service_dispatch();
+        os_usb_serial_native_poll();
 #endif
         os_application_host_observed(r==A733_USB2_READY);
         if(r==A733_USB2_READY&&!serve()){why=6;break;}
@@ -609,7 +674,8 @@ uint32_t os_usb_host_snapshot(void);
  * (14:12). */
 uint32_t os_usb_host_snapshot(void)
 {
-    const struct a733_xhci *x=&board.host.core;const unsigned ready=x->devices[0].port_ready;
+    const struct a733_xhci *x=&board.host.core;
+    const unsigned ready=a733_xhci_device_count(x)?x->devices[0].port_ready:0;
     return (x->announced?1u:0u)|(x->detaching?2u:0u)|(x->connected?4u:0u)|(ready<7?ready:7u)<<3|
         (board.host.mounted?1u:0u)<<6|(os_usb_serial_native_state()&7u)<<7|(x->last_portsc&3u)<<10|
         (board.host.attach_notices<7?board.host.attach_notices:7u)<<12;

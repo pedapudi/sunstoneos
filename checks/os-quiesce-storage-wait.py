@@ -9,18 +9,21 @@ sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('owner_check',ROOT/'checks/os-quiesce-storage.py')
 owner_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner_check)
-CHECK_INPUTS=['apps/os/large_sd.c','apps/os/cpu-return.h','drivers/storage/storage_wait.c',
-              'include/storage_wait.h','checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
+CHECK_INPUTS=['apps/os/large_sd.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
+              'drivers/storage/sunxi_mmc.c','include/storage_wait.h','include/sunxi_mmc.h',
+              'checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
               'drivers/storage/a733_mmc_platform_native.c','platform/a733/shared_locks.c','checks/platform-lock-step.py']
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
-    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_deadline','sd_time_left','sd_admission','sd_pause','recover_blocking'])
-    helpers+='\nstruct drive { enum a733_mmc_platform_result r; int (*poll)(void); };\n'
+    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_pause','recover_blocking'])
+    helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
+    drive=source.index('struct drive {')
+    helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
-    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_platform','hw_write_piece','hw_allocation_unit'])
+    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_platform','sd_poll','async_poll','hw_wait_async','hw_write_piece','hw_allocation_unit'])
     start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
     start=source.index('#endif\n{',start)+len('#endif\n');depth,end=1,start+1
     while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
@@ -45,7 +48,7 @@ def main():
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in range(14):
+        for case in range(17):
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break
@@ -59,7 +62,7 @@ def main():
         'unknown-deadline':helpers.replace('if(os_cpu_return_requested()&&!os_cpu_return_deadline_us())return 0;',''),
     }
     for name,text in mutations.items():assert not run(name,text)[0],name
-    print('PASS 14 native storage wait cases and 4 deadline/admission mutants; hardware is modeled')
+    print('PASS 17 native storage wait cases and 4 deadline/admission mutants; hardware is modeled')
     spec=importlib.util.spec_from_file_location('lock_check',ROOT/'checks/platform-lock-step.py')
     lock_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(lock_check)
     locks=(ROOT/'platform/a733/shared_locks.c').read_text()

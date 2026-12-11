@@ -155,7 +155,7 @@ static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_
     if (!p || !p->initialized || p->self!=(uintptr_t)p || !p->task_configured || !output ||
         output_bytes!=p->result_bytes ||
         !a733_ranges_disjoint(p,sizeof(*p),output,output_bytes) ||
-        !a733_ranges_disjoint(p->memory,sizeof(*p->memory),output,output_bytes) || !a733_ranges_disjoint(p->registry,sizeof(*p->registry),output,output_bytes)) return A733_CE_INVALID;
+        !a733_ranges_disjoint(p->memory,sizeof(*p->memory),output,output_bytes) || !a733_clock_storage_disjoint(p->registry,output,output_bytes)) return A733_CE_INVALID;
     if (atomic_exchange_explicit(&p->busy,1,memory_order_acquire)) return A733_CE_BUSY;
     if (p->stage==FAILED) return finish(p,A733_CE_RETAINED);
     if (p->fault) return failed(p);
@@ -228,7 +228,7 @@ fail:
 
 static int distinct(struct a733_ce *p,const void *a,size_t n)
 {return a733_ranges_disjoint(a,n,p,sizeof(*p)) && a733_ranges_disjoint(a,n,p->memory,sizeof(*p->memory)) &&
-    a733_ranges_disjoint(a,n,p->registry,sizeof(*p->registry));}
+    a733_clock_storage_disjoint(p->registry,a,n);}
 static unsigned key_size(size_t bytes) {return bytes==16?0:(bytes==24?1:(bytes==32?2:3));}
 /* operation 0 TRNG, 1 hash (method), 2 symmetric (sym). */
 static enum a733_ce_result request(struct a733_ce *p,uint64_t deadline,unsigned operation,unsigned method,

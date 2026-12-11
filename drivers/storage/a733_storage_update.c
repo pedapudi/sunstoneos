@@ -114,6 +114,29 @@ static void respond(struct a733_storage_update *s,uint64_t offset,const uint8_t 
     if(digest)memcpy(s->response+24,digest,32);if(bytes)memcpy(s->response+56,data,bytes);
     s->response_size=56+bytes;s->response_ready=1;s->state=A733_STORAGE_IDLE;
 }
+#define STORAGE_OPERATION_US UINT64_C(1000000)
+static unsigned backup_blocks(const struct a733_storage_update *s, uint64_t budget_us)
+{
+    unsigned blocks = sizeof s->readback / SUNXI_MMC_BLOCK_BYTES;
+    if (s->platform->config.dma) {
+        uint32_t dma = sunxi_mmc_dma_blocks(s->platform->config.dma_slots);
+        return dma < blocks ? dma : blocks;
+    }
+    const struct sunxi_mmc_card *card = &s->card;
+    if (!card->card_hz || !card->bus_width) return 0;
+    /* CMD18, automatic CMD12 and the possible end-of-card CMD13. A command
+     * and short response each use 48 clocks, with up to 255 response-wait
+     * clocks (SMHC_TMOUT[7:0], A733 manual 11.3.8.3) and 8 trailing clocks.
+     * SD 9.10 sections 4.4 and 4.6.2.1 also bound clocking after a response
+     * and the card's access interval before each block. */
+    const unsigned command_clocks = 3u * (48u + 255u + 48u + 8u);
+    uint64_t command_us = (UINT64_C(1000000) * command_clocks + card->card_hz - 1u) / card->card_hz;
+    if (budget_us <= command_us) return 0;
+    uint64_t block_us = SUNXI_SD_READ_ACCESS_US +
+        sunxi_mmc_wire_us(card->card_hz, card->bus_width, 1, SUNXI_MMC_BLOCK_BYTES);
+    uint64_t timed = (budget_us - command_us) / block_us;
+    return timed < blocks ? (unsigned)timed : blocks;
+}
 int a733_storage_update_request(struct a733_storage_update *s,const uint8_t *p,size_t n)
 {
     if(!s||s->self!=s||!p||!a733_ranges_disjoint(s,sizeof(*s),p,n)||s->platform->ops.current(s->platform->cookie)!=1)return 0;
@@ -123,18 +146,23 @@ int a733_storage_update_request(struct a733_storage_update *s,const uint8_t *p,s
     if(bytes>A733_STORAGE_WRITE_BYTES||n!=88u+bytes+(op==A733_STORAGE_WRITE?32u:0u))return fault(s);
     ++s->sequence;s->active_command=op;
     uint64_t remaining=s->grant.deadline_us-s->last_now;
-    s->operation_deadline=s->last_now+(remaining<1000000?remaining:1000000);
+    uint64_t budget_us = remaining < STORAGE_OPERATION_US ? remaining : STORAGE_OPERATION_US;
+    s->operation_deadline = s->last_now + budget_us;
     if(op==A733_STORAGE_INFO) {
-        if(bytes||offset)return fault(s);
+        unsigned limit=backup_blocks(s, STORAGE_OPERATION_US);
+        if(bytes||offset||!limit)return fault(s);
         uint8_t info[A733_STORAGE_GRANT_BYTES+4];a733_storage_grant_encode(&s->grant,info);
-        put32(info+A733_STORAGE_GRANT_BYTES,s->platform->config.dma?A733_STORAGE_READ_BLOCKS:SUNXI_MMC_MAX_BLOCKS);respond(s,0,info,sizeof(info),NULL);return 1;
+        put32(info+A733_STORAGE_GRANT_BYTES,limit);respond(s,0,info,sizeof(info),NULL);return 1;
     }
     if(op==A733_STORAGE_BACKUP) {
         if(bytes||s->sealed||offset!=s->read_blocks||offset>=s->grant.blocks)return fault(s);
-        /* PIO retains its eight-sector identification-speed bound. */
-        unsigned limit=s->platform->config.dma?A733_STORAGE_READ_BLOCKS:SUNXI_MMC_MAX_BLOCKS;
+        unsigned limit=backup_blocks(s, STORAGE_OPERATION_US);
         uint64_t left=s->grant.blocks-offset;
-        s->chunk_bytes=(unsigned)(left>limit?limit:left)*512;
+        unsigned blocks=left>limit?limit:(unsigned)left;
+        /* The host advances by the stable stride returned in INFO. A
+         * clipped request can fit its final chunk or fail before I/O. */
+        if(!blocks||blocks>backup_blocks(s, budget_us))return fault(s);
+        s->chunk_bytes=blocks*SUNXI_MMC_BLOCK_BYTES;
         s->state=A733_STORAGE_READ_START;return 1;
     }
     if(op==A733_STORAGE_SEAL) {

@@ -2387,6 +2387,44 @@
     "archive": "gpu/board-2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/imagination/pvr_rogue_heap_config.h",
     "sha256": "fa55e94a4b857834afc687de2b8bd73ba101a7770115e8c8fd66ac64c8f56d48"
   },
+  "nimble-1.8.0-ble_sm_sc.c": {
+    "revision": "ca67e3015eec30eb97c853112441082d709e43ba",
+    "url": "https://raw.githubusercontent.com/apache/mynewt-nimble/ca67e3015eec30eb97c853112441082d709e43ba/nimble/host/src/ble_sm_sc.c",
+    "archive": "bluetooth-host-apis/nimble-1.8.0/ble_sm_sc.c",
+    "sha256": "dd065932adb4cde7be80cf4a8983561742939d4694638ec3cdc8531c5c240d61",
+    "license": "Apache-2.0"
+  },
+  "nimble-1.8.0-ble_sm_alg.c": {
+    "revision": "ca67e3015eec30eb97c853112441082d709e43ba",
+    "url": "https://raw.githubusercontent.com/apache/mynewt-nimble/ca67e3015eec30eb97c853112441082d709e43ba/nimble/host/src/ble_sm_alg.c",
+    "archive": "bluetooth-host-apis/nimble-1.8.0/ble_sm_alg.c",
+    "sha256": "84a9e250d78469e8fac22a785f19c00ff35d53066ebc3183f2c7cec80111af30",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-nimble-hidh.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/esp_hid/src/nimble_hidh.c",
+    "archive": "bluetooth-hogp-esp-idf-v5.5.1/nimble_hidh.c",
+    "sha256": "9ba732ca806403548b94c6b9c0d5e378b7f20173ef2d77c9e2ea38f41bb3b844",
+    "license": "Apache-2.0"
+  },
+  "bluetooth-tinycrypt": {
+    "revision": "1012a3ebee18c15ede5efc8332ee2fc37817670f",
+    "url": "https://codeload.github.com/zephyrproject-rtos/tinycrypt/tar.gz/1012a3ebee18c15ede5efc8332ee2fc37817670f",
+    "archive": "tinycrypt-1012a3ebee18c15ede5efc8332ee2fc37817670f.tar.gz",
+    "directory": "tinycrypt-1012a3ebee18c15ede5efc8332ee2fc37817670f",
+    "sha256": "6d15ad83883302d094866d4a0122e2f247cc2adae0ad1bd74693acebe3a55c98",
+    "license": "BSD-3-Clause",
+    "files": {
+      "lib/include/tinycrypt/aes.h": "bd9e1ea99ec9717aa68f8c2b9b8844c11a7557017dde19c0ea7ca9599ce28c8e",
+      "lib/include/tinycrypt/cmac_mode.h": "6f9727d78078f9ae016f18b2ec420f3e6f8afc60e0ea5fa0fbc8e8a646e8f53d",
+      "lib/include/tinycrypt/constants.h": "89c80a6d5f468ebde82fb525a6dd72685cb27720fd385da6e3f3f2a19fba48ec",
+      "lib/include/tinycrypt/utils.h": "57106184d39f829b0cc525d088331bec034d7f1314e12768970aa98ebd6caaf3",
+      "lib/source/aes_encrypt.c": "f74320ebe58d2da484bcbe0bca14442ec19cce1df577e6ee1f72051f971c2c73",
+      "lib/source/cmac_mode.c": "67e2a2ac539ed72bd5ee80cd377b1b5f5148f6c743bd8c89904a393d39a5a8d7",
+      "lib/source/utils.c": "5039b34c8e912927d8fea4fbadc65d8d8c7a80707e21494dc79da99f64ebe0da"
+    }
+  },
   "bluetooth-core-5-4-hci": {
     "revision": "5.4",
     "url": "https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html",

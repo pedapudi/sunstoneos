@@ -936,15 +936,15 @@ int main(int argc,char **argv)
     assert(!writes_since(from) && a733_power_domain_check(&d.owner,6,NULL)==0);
     n2=domains_rail(72,A733_RAIL_DCDC2);assert(a733_power_domain_request(&npu,1));
     service_step();assert(a733_power_domain_state(&npu)==A733_POWER_ROW_ON && (d.ppu[4][0]&15)==8);
-    const unsigned request=atomic_load(&npu.request),pins=m.rails.pins[n2.id&(A733_RAIL_CLIENTS-1)];
+    const unsigned request=atomic_load(&npu.request),pins=m.rails.holders[n2.id&m.rails.index_mask].pins;
     from=d.trace_n;const unsigned pmic_writes=m.writes;
     assert(!a733_power_domain_request(&npu,0));
     assert(atomic_load(&npu.request)==request && npu.counted && d.owner.domain[1].count==1);
-    assert(m.rails.pins[n2.id&(A733_RAIL_CLIENTS-1)]==pins && d.trace_n==from && m.writes==pmic_writes);
+    assert(m.rails.holders[n2.id&m.rails.index_mask].pins==pins && d.trace_n==from && m.writes==pmic_writes);
     /* Inject a legacy/direct OFF request to test the independent owner defense. */
     atomic_store(&npu.request,request+1);service_step();
     assert(a733_power_domain_state(&npu)==A733_POWER_ROW_REFUSED && npu.counted && d.owner.domain[1].count==1);
-    assert(m.rails.pins[n2.id&(A733_RAIL_CLIENTS-1)]==pins && !writes_since(from) && m.writes==pmic_writes);
+    assert(m.rails.holders[n2.id&m.rails.index_mask].pins==pins && !writes_since(from) && m.writes==pmic_writes);
     assert((d.ppu[4][0]&15)==8 && (d.ppu[4][2]&15)==8);
     assert(a733_power_domain_request(&npu,1));service_step();
     assert(a733_power_domain_state(&npu)==A733_POWER_ROW_ON && npu.counted);

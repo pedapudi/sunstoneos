@@ -72,9 +72,11 @@ void a733_smp_diagnostic_start(void)
     if(app.deadline<=2000000||a733_smp_counter()/24>=app.deadline-2000000)
         platform_panic("HDMI time",3);
     app.stop_at=app.deadline-2000000;
+    /* PMIC, HDMI, framebuffer, USB0, audio reference, audio parent and audio controller. */
+    static struct a733_clock_holder clock_holders[7];
     if(!a733_counter_clock_init(&app.counter,24000000)||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.counter)||
-       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter))
+       !a733_clock_leases_init(&app.clocks,a733_counter_clock_now,&app.counter,A733_CLOCK_HOLDERS(clock_holders)))
         platform_panic("HDMI clock",4);
     struct a733_pins_locks pl={enter,leave,now,&app};
     if(!a733_pins_native_init(&app.pin_native,&pl)||
@@ -82,10 +84,14 @@ void a733_smp_diagnostic_start(void)
        !a733_gpu_resources_native_init(&app.pck_native,&app.locks.callbacks))
         platform_panic("HDMI resources",5);
     app.pck_native.operations.now=pck_now;
-    if(!a733_gpu_resources_init(&app.pck,&app.pck_native.operations,&app.pck_native))
+    static struct a733_gpu_resource_client pck_client;
+    pck_client.id=app.session.pck_client;
+    if(!a733_gpu_resources_init_clients(&app.pck,&app.pck_native.operations,&app.pck_native,&pck_client,1))
         platform_panic("HDMI PCK",6);
     struct a733_rail_binding rb={&app.clocks,&app.pck,app.session.generation,a733_counter_clock_now,&app.counter};
-    if(!a733_rail_leases_init(&app.rails,&rb))platform_panic("HDMI rails",7);
+    /* HDMI, USB0 and domain supply verification. */
+    static struct a733_rail_holder rail_holders[3];
+    if(!a733_rail_leases_init(&app.rails,&rb,A733_RAIL_HOLDERS(rail_holders)))platform_panic("HDMI rails",7);
     TaskFunction_t functions[]={pmic_task,hdmi_output_task
 #if SUNSTONE_HDMI_AUDIO_USB
         ,hdmi_audio_usb_task

@@ -1,0 +1,44 @@
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint Vertex %main "main" %position %colour %out_colour %per_vertex
+OpDecorate %position Location 0
+OpDecorate %colour Location 1
+OpDecorate %out_colour Location 0
+OpDecorate %out_colour Flat
+OpMemberDecorate %PerVertex 0 BuiltIn Position
+OpDecorate %PerVertex Block
+OpMemberDecorate %Transform 0 ColMajor
+OpMemberDecorate %Transform 0 MatrixStride 16
+OpMemberDecorate %Transform 0 Offset 0
+OpDecorate %Transform Block
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%vec4 = OpTypeVector %float 4
+%mat4 = OpTypeMatrix %vec4 4
+%int = OpTypeInt 32 1
+%zero = OpConstant %int 0
+%Transform = OpTypeStruct %mat4
+%pc = OpTypePointer PushConstant %Transform
+%pc_mat = OpTypePointer PushConstant %mat4
+%in_vec4 = OpTypePointer Input %vec4
+%out_vec4 = OpTypePointer Output %vec4
+%PerVertex = OpTypeStruct %vec4
+%out_PerVertex = OpTypePointer Output %PerVertex
+%position = OpVariable %in_vec4 Input
+%colour = OpVariable %in_vec4 Input
+%out_colour = OpVariable %out_vec4 Output
+%per_vertex = OpVariable %out_PerVertex Output
+%transform = OpVariable %pc PushConstant
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%p = OpLoad %vec4 %position
+%matptr = OpAccessChain %pc_mat %transform %zero
+%mat = OpLoad %mat4 %matptr
+%clip = OpMatrixTimesVector %vec4 %mat %p
+%out_pos = OpAccessChain %out_vec4 %per_vertex %zero
+OpStore %out_pos %clip
+%c = OpLoad %vec4 %colour
+OpStore %out_colour %c
+OpReturn
+OpFunctionEnd
