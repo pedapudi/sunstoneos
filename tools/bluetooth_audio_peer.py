@@ -229,6 +229,10 @@ class AudioPeer(ClassicPeer):
 
     def observe(self, interface, changes, invalidated, path):
         super().observe(interface, changes, invalidated, path)
+        if self.device is None and path == self.selected_device and path not in self.prior_bonds:
+            properties = self.devices[path]
+            if properties.get('Connected') and properties.get('Bonded') and not properties.get('Trusted'):
+                self.claim(path, self.bluez, pairing=False)
         if path == self.device:
             self.board_bonded = bool(self.devices[path].get('Bonded'))
             if 'Connected' in changes and not changes['Connected']:
@@ -428,6 +432,8 @@ def main():
     parser.add_argument('--role', choices=('source', 'sink', 'control'), required=True)
     parser.add_argument('--input', type=Path, required=True)
     parser.add_argument('--peer-file', type=Path)
+    parser.add_argument('--identify-central-input', type=Path, help='identify the board through an inbound LE exchange')
+    parser.add_argument('--replace-identified-fixture-bond', action='store_true')
     parser.add_argument('--inquiry-periods', type=int, default=8)
     parser.add_argument('--sbc', type=Path)
     parser.add_argument('--packets', type=int)
@@ -436,6 +442,10 @@ def main():
     parser.add_argument('--seconds', type=float, default=60)
     parser.add_argument('--record', type=Path, required=True)
     args = parser.parse_args()
+    if args.replace_identified_fixture_bond and not args.identify_central_input:
+        parser.error('--replace-identified-fixture-bond requires --identify-central-input')
+    if args.identify_central_input and args.peer_file:
+        parser.error('use a single peer identity input')
     if (args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30 or args.play < 0 or
             args.role == 'source' and not args.sbc or
             args.role == 'sink' and (not args.packets or args.packets < 1) or
@@ -448,6 +458,8 @@ def main():
         peer = AudioPeer(args, record)
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal_add(GLib.PRIORITY_DEFAULT, signum, peer.stop)
+        if args.identify_central_input:
+            peer.identify_inbound(args.identify_central_input, False, args.replace_identified_fixture_bond)
         peer.run()
     except FixtureError as error:
         record['error'] = str(error)

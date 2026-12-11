@@ -241,7 +241,11 @@ def main():
     parser.add_argument('--record', type=Path, required=True)
     parser.add_argument('--seconds', type=float, default=180)
     parser.add_argument('--inquiry-periods', type=int, default=8)
+    parser.add_argument('--identify-central-input', type=Path, help='identify the board through an inbound LE exchange')
+    parser.add_argument('--replace-identified-fixture-bond', action='store_true')
     args = parser.parse_args()
+    if args.replace_identified_fixture_bond and not args.identify_central_input:
+        parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30:
         parser.error('a positive deadline and 1 to 48 inquiry periods are required')
     record = {'stage': 'initial', 'bonded': False, 'channels': 0, 'at_responses': 0,
@@ -250,6 +254,8 @@ def main():
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal_add(GLib.PRIORITY_DEFAULT, signum, peer.stop)
     try:
+        if args.identify_central_input:
+            peer.identify_inbound(args.identify_central_input, False, args.replace_identified_fixture_bond)
         peer.run()
     except FixtureError as error:
         record['error'] = str(error)
