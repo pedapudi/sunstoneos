@@ -484,7 +484,6 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
         atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
         return sent == PVR_CCCB_AGAIN ? GPU_QUEUE_BUSY : GPU_QUEUE_REFUSED;
     }
-    if (sent == PVR_CCCB_OK) os_accel_compute_event(&q->observations, OS_ACCEL_FENCE_SUBMIT, serial);
     q->fast.head = index + 1 == q->fast.capacity ? 0 : index + 1;
     ++q->fast.used;
     if (q->transport_owner) atomic_fetch_add(&q->transport_owner->attached_owed, 1);
@@ -498,6 +497,7 @@ static int submit_one_locked(struct pvr_compute_queue *q, unsigned client, const
         atomic_store_explicit(&q->clients[client].pending, serial, memory_order_release);
     atomic_store(v.slot_state, PVR_COMPUTE_QUEUE_TAKEN);
     *fence = serial;
+    os_accel_compute_event(&q->observations, OS_ACCEL_FENCE_SUBMIT, serial);
 #ifdef SUNSTONE_A733_OS
     uint64_t armed = atomic_load_explicit(&q->fast.armed_deadline, memory_order_relaxed);
     if (!armed || deadline < armed) *arm_owner = 1;

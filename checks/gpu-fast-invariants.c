@@ -19,6 +19,7 @@ static unsigned client_wakes;
 static unsigned cccb_control_reads;
 static unsigned cache_cleans;
 static unsigned doorbells;
+static int fail_doorbell;
 static uint64_t mock_now = 1000;
 
 BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
@@ -93,7 +94,8 @@ static _Alignas(64) unsigned char job_slots[JOBS * STRIDE];
 static _Alignas(64) unsigned char lease_buf[4096];
 
 static int mock_now_cb(void *ctx, uint64_t *out) { (void)ctx; *out = mock_now; return 1; }
-static int mock_doorbell(void *ctx) { (void)ctx; ++doorbells; return 1; }
+uint64_t ss_counter_ticks(void) { return mock_now; }
+static int mock_doorbell(void *ctx) { (void)ctx; ++doorbells; return !fail_doorbell; }
 static int mock_cccb_read(void *ctx, enum pvr_cccb_region r, uint32_t off, void *out, size_t n)
 {
     (void)ctx;
@@ -130,6 +132,7 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     timeline_word = 0;
     worker_wakes = client_wakes = cccb_control_reads = cache_cleans = doorbells = 0;
     mock_now = 1000;
+    fail_doorbell = 0;
 
     static struct pvr_gpu_service_client client;
     memset(&client, 0, sizeof(client));
@@ -199,6 +202,28 @@ int main(void)
     struct pvr_winsys_ops winsys = {0};
     struct pvr_winsys_device_info dev = {.bvnc = PVR_FW_A733_BVNC};
     assert(winsys.submit == NULL && dev.bvnc == PVR_FW_A733_BVNC);
+
+    /* Once the queue returns a fence, a failed doorbell leaves the job owned
+     * by this context until recovery or abort accounts its terminal state. */
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    struct gpu_queue_job fault_job = make_job(1, 0);
+    struct gpu_queue_fence fault_fence = {0};
+    uint32_t fault_accepted = 0;
+    q.client.phase = PVR_CCCB_NEW;
+    assert(pvr_compute_fast_submit_batch(&q, 0, &fault_job, 1, &fault_fence, &fault_accepted) == GPU_QUEUE_REFUSED);
+    assert(!fault_accepted && !fault_fence.serial && !q.observations.pending && !q.observations.accepted_fence);
+    q.client.phase = PVR_CCCB_IDLE;
+    svc.queue.host_write = PVR_CCB_HOST_SLOTS - 1;
+    assert(pvr_compute_fast_submit_batch(&q, 0, &fault_job, 1, &fault_fence, &fault_accepted) == GPU_QUEUE_BUSY);
+    assert(!fault_accepted && !fault_fence.serial && !q.observations.pending && !q.observations.accepted_fence);
+    assert(!doorbells);
+    svc.queue.host_write = 0;
+    fail_doorbell = 1;
+    assert(pvr_compute_fast_submit_batch(&q, 0, &fault_job, 1, &fault_fence, &fault_accepted) == GPU_QUEUE_FAULT);
+    assert(doorbells == 1 && fault_accepted == 1 && fault_fence.serial == 1);
+    assert(q.observations.accepted_fence == fault_fence.serial && q.observations.pending == 1);
+    pvr_compute_queue_abort(&q);
+    assert(!q.observations.pending && !q.observations.accounted_fence);
 
     setup_queue(GPU_QUEUE_ABI_GRID, 7);
     struct gpu_queue_binding binding[BINDINGS];

@@ -31,6 +31,9 @@ freshness deadline carry that deadline. Readers can skip unfamiliar fields by na
 | `accel/{gpu0,npu0,video-decode0,video-encode0,dma0}` | Each engine owner supplies admitted state, submissions, completions, faults and cumulative busy ticks where it observes start and completion. Count elapsed time since the first active job, including the open interval at sample time. Close the interval on the last completion. Label queued-to-complete occupancy separately where hardware execution time is unavailable. |
 | `app/<linked-app>/<instance>` | The application declares field names, types and units. For example, a controller can publish completed cycles (unsigned count) and last cycle duration (unsigned ns). The shell needs no application-specific code. |
 
+The GPU counts a direct compute submission when its queue returns a fence. A doorbell error can leave firmware
+execution uncertain after that point. The queue retains the job until it observes completion or records a fault.
+
 The image supplies static descriptors from its linked service/start and interrupt route tables. CPUs come from the
 boot topology, regions from the session, tasks and sockets from creation, and USB devices from enumeration.
 An ungranted service can report its admission state without probing hardware. Counts come from these sources.

@@ -94,7 +94,6 @@ struct pvr_compute_attach {
 
 struct pvr_compute_queue {
     struct pvr_compute_fast fast;
-    struct os_accel_queue_stats observations;
     struct a733_gpu_queue *owner;
     /* The first context owns the device transport. The worker publishes
      * other contexts after their firmware mappings are live. */
@@ -140,6 +139,9 @@ struct pvr_compute_queue {
     uint32_t timeline_serial, timeline_previous;
     atomic_uint completed_jobs;
     unsigned reset_pending;
+#ifdef SUNSTONE_SYSINFO
+    struct os_accel_queue_stats observations;
+#endif
 };
 
 static inline struct pvr_compute_queue *pvr_compute_queue_transport(struct pvr_compute_queue *q)
