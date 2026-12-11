@@ -13,6 +13,7 @@
 #define PVR_COMPUTE_FAST_NOTIFY SS_NOTIFY_REQUEST_WAIT
 #endif
 #define PVR_COMPUTE_FAST_PENDING 7
+#define PVR_COMPUTE_FAST_LOCKED 8
 struct pvr_compute_queue;
 struct pvr_compute_fast_entry {
     struct gpu_queue_binding *binding;

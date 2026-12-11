@@ -237,7 +237,7 @@ static void independent_recovery(const struct gpu_queue_context_config *creation
 
 static void fast_cases(unsigned c)
 {
-    configASSERT(((c>=54 && c<=68) || c==77 || c==81) && level()==0);
+    configASSERT(((c>=54 && c<=68) || c==77 || c==81 || c==82) && level()==0);
     while (service.irq_masked) vTaskDelay(1);
     if (c==56 || c==58) vTaskPrioritySet(NULL,5);
     else if (c!=66 && c!=68) vTaskSuspend(service.worker);
@@ -363,6 +363,40 @@ static void fast_cases(unsigned c)
         configASSERT(compute->completed_jobs == 1 + 8 + 64 + 39 + 64 + 1 && fast_doorbells == 6);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; 1, 8 and 64 CDM-chained dispatches + slot-48 ring wrap execute behind one KICK each\n");
+        platform_exit(0);
+    }
+    if (c == 82) {
+        /* Force transport-lock contention from fast_model (which waits for
+         * clients[0].lock_waiter == 1 before unlocking) and prove single and
+         * batched submits sleep on lock_waiter and succeed on the first call
+         * without any application retry, while real full-ring still returns BUSY. */
+        static struct gpu_queue_job jobs[8];
+        static struct gpu_queue_fence fences[8];
+        struct gpu_queue_job first = fast_job(1, 0);
+        atomic_store(&compute->fast.locked, 1);
+        atomic_store(&fast_unlock_request, 1);
+        configASSERT(gpu_queue_submit(context, &first) == GPU_QUEUE_OK &&
+            !atomic_load(&compute->clients[0].lock_waiter) && fast_doorbells == 1);
+        struct gpu_queue_record record;
+        configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+            record.sequence == 1 && word((void *)(uintptr_t)FIXTURE_OUTPUT, 4) == 1);
+        for (unsigned i = 0; i < 8; ++i) jobs[i] = fast_job(2 + i, i);
+        uint32_t accepted = 0;
+        atomic_store(&compute->fast.locked, 1);
+        atomic_store(&fast_unlock_request, 1);
+        configASSERT(gpu_queue_submit_batch(context, jobs, 8, fences, &accepted) == GPU_QUEUE_OK &&
+            accepted == 8 && !atomic_load(&compute->clients[0].lock_waiter) && fast_doorbells == 2);
+        /* Real queue-full backpressure (capacity == 8) must still return BUSY without sleeping. */
+        struct gpu_queue_job overflow = fast_job(10, 0);
+        configASSERT(gpu_queue_submit(context, &overflow) == GPU_QUEUE_BUSY && compute->fast.used == 8);
+        for (unsigned i = 0; i < 8; ++i) {
+            configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == jobs[i].sequence &&
+                word((void *)(uintptr_t)(FIXTURE_OUTPUT + i * 128), 4) == jobs[i].sequence);
+        }
+        configASSERT(!compute->fast.used && compute->completed_jobs == 9);
+        platform_puts("PASS GPU queue case ");platform_hex(c);
+        platform_puts("; contended submit and batch sleep on lock_waiter and succeed without retry while full ring returns BUSY\n");
         platform_exit(0);
     }
     if (c==64) {

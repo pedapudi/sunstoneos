@@ -714,8 +714,62 @@ int main(void)
         assert(abandoned == 64 && !q.fast.used && !atomic_load(&q.clients[0].client_owed));
     }
 
+    /* 8. Internal lock contention returns PVR_COMPUTE_FAST_LOCKED (distinct from
+     * real queue/conflict GPU_QUEUE_BUSY), and O(1) pvr_compute_fast_poll locates
+     * the earliest uncompleted job independent of ring capacity. */
+    {
+        setup_queue(GPU_QUEUE_ABI_GRID, 7);
+        assert(pvr_compute_fast_lock(&q) == 1);
+        struct gpu_queue_job j = make_job(1, 0);
+        struct gpu_queue_fence f = {0};
+        uint32_t s = 0, acc = 0;
+        assert(pvr_compute_fast_submit(&q, 0, &j, &s) == PVR_COMPUTE_FAST_LOCKED && !s);
+        assert(pvr_compute_fast_submit_batch(&q, 0, &j, 1, &f, &acc) == PVR_COMPUTE_FAST_LOCKED && !acc);
+        /* Stale lock_waiter bit must be cleared on the next successful submit. */
+        atomic_store(&q.clients[0].lock_waiter, 1);
+        pvr_compute_fast_unlock(&q);
+        atomic_store(&q.clients[0].lock_waiter, 1);
+        assert(pvr_compute_fast_submit(&q, 0, &j, &s) == GPU_QUEUE_OK && s == 1);
+        assert(!atomic_load(&q.clients[0].lock_waiter));
+        timeline_word = 1;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        struct gpu_queue_record rec = {0};
+        assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+
+        /* O(1) pvr_compute_fast_poll across 64 jobs wrapped from slot 48 + faulted-entry fallback. */
+        static struct gpu_queue_job b64p[64];
+        static struct gpu_queue_fence f64p[64];
+        uint32_t seq8 = 1;
+        for (unsigned i = 0; i < 47; ++i) b64p[i] = make_job(++seq8, i * 64);
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64p, 47, f64p, &acc) == GPU_QUEUE_OK && acc == 47);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        for (unsigned i = 0; i < 47; ++i) assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+        assert(q.fast.head == 48 && q.timeline_serial == 48);
+        /* Submit 2 batches of 32 with distinct timestamps (deadlines) wrapping 48..63 -> 0..47. */
+        for (unsigned i = 0; i < 32; ++i) b64p[i] = make_job(++seq8, i * 64);
+        mock_now = 5000;
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64p, 32, f64p, &acc) == GPU_QUEUE_OK && acc == 32);
+        for (unsigned i = 0; i < 32; ++i) b64p[i] = make_job(++seq8, (32 + i) * 64);
+        mock_now = 6000;
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64p, 32, f64p + 32, &acc) == GPU_QUEUE_OK && acc == 32);
+        assert(pvr_compute_fast_poll(&q) == 0 && q.phase == PVR_COMPUTE_QUEUE_IN_FLIGHT &&
+               q.deadline == 5000 + q.job_us);
+        /* Advance completed to 48 + 32 = 80: next earliest is serial 81 at deadline 6000 + job_us. */
+        atomic_store(&q.fast.completed, 80);
+        assert(pvr_compute_fast_poll(&q) == 0 && q.deadline == 6000 + q.job_us);
+        /* Fault entry for serial 81: bounded fallback must still find serial 82. */
+        q.fast.entry[80 % q.fast.capacity].fault = GPU_QUEUE_HANG;
+        assert(pvr_compute_fast_poll(&q) == 0 && q.deadline == 6000 + q.job_us);
+        /* Once completed reaches submitted (112), O(1) idle poll sees READY. */
+        atomic_store(&q.fast.completed, 112);
+        assert(pvr_compute_fast_poll(&q) == 0 && q.phase == PVR_COMPUTE_QUEUE_READY && !q.owed);
+    }
+
     printf("PASS fast-path host invariants: local_words, wake_coalesce, cdm_chain_64, ring_wrap_48, "
-           "quiesce_multi, fw_apm, cccb_cache (reads=%u/38 jobs), "
+           "quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
            "dekker_model (%lu states, %lu terminal interleavings)\n",
         cccb_control_reads, dekker_states, dekker_terminals);
     return 0;

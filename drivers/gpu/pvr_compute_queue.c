@@ -582,7 +582,9 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
 {
     *accepted = 0;
     if (!count || !jobs) return GPU_QUEUE_REFUSED;
-    if (!pvr_compute_fast_lock(q)) return GPU_QUEUE_BUSY;
+    if (!pvr_compute_fast_lock(q)) return PVR_COMPUTE_FAST_LOCKED;
+    if (atomic_load_explicit(&q->clients[client].lock_waiter, memory_order_relaxed))
+        atomic_store_explicit(&q->clients[client].lock_waiter, 0, memory_order_release);
     int result = GPU_QUEUE_REFUSED;
     unsigned arm_owner = 0;
     if (count > q->fast.capacity) goto out;
@@ -859,11 +861,24 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
     uint64_t now;
     if (!queue_now(q, 1, &now)) { FAST_FAIL(q, GPU_QUEUE_SERVICE, q->timeline_serial); return -1; }
+    const uint32_t submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     struct pvr_compute_fast_entry *first = NULL;
-    for (unsigned i = 0; i < q->fast.capacity; ++i) {
-        struct pvr_compute_fast_entry *e = &q->fast.entry[i];
-        if (!e->serial || e->fault || e->serial <= completed) continue;
-        if (!first || e->serial < first->serial) first = e;
+    if (q->fast.capacity) {
+        /* Consecutive serials 1, 2, ... occupy slot (serial - 1) % capacity with
+         * non-decreasing deadlines, so slot (completed % capacity) is the earliest
+         * uncompleted job in O(1) whenever it has not been faulted by recovery. */
+        struct pvr_compute_fast_entry *next = &q->fast.entry[completed % q->fast.capacity];
+        if (next->serial == completed + 1 && !next->fault) {
+            first = next;
+        } else if (submitted > completed) {
+            uint32_t span = submitted - completed;
+            if (span > q->fast.capacity) span = q->fast.capacity;
+            for (uint32_t k = 0; k < span; ++k) {
+                struct pvr_compute_fast_entry *e = &q->fast.entry[(completed + k) % q->fast.capacity];
+                if (e->serial > completed && !e->fault && (!first || e->serial < first->serial))
+                    first = e;
+            }
+        }
     }
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }
     q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->deadline = first->deadline; q->kicked = first->kicked; q->owed = 1;

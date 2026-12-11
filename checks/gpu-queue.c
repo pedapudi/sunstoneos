@@ -788,6 +788,7 @@ static void client(void *unused)
     if (c>=53 && c<=68) creation.outstanding_jobs=4;
     if (c==77) creation.outstanding_jobs=CASE77_JOBS;
     if (c==81) creation.outstanding_jobs=FAST_MODEL_JOBS;
+    if (c==82) creation.outstanding_jobs=8;
     if (c == 78) {
         /* The PDS terminator occupies the next page at 0xda001f0000. */
         creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;
@@ -1170,7 +1171,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 81 && gpu_queue_case != 76);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 82 && gpu_queue_case != 76);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();
