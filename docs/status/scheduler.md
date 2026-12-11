@@ -57,7 +57,7 @@ Each secondary's mean fell by 0.361–1.783 µs. CPU5's maximum fell from
 - **Idle pull is on in the default fork** and every fork figure was measured with it on. A missed pull is a performance defect only: it cannot lose or duplicate a task, move a pinned task or invert priority. The cost of a miss is unmeasured. The eight-core check's stranding phase fails on the wall clock about 1 run in 50 at host load 30 and in none of 43 runs on the instruction counter.
 - **Unmasked task-lock wait.** An EL0 task cannot read the mask, so the wait infers an open mask from a zero critical nesting count. A bare `portSET_INTERRUPT_MASK` outside a critical section can wait with the mask raised for at most 100 µs. The limit is checked only when an event wakes the core, so a wait behind a long holder can last as long as the holder (914 µs once).
 - **Panic fixed.** One fork soak panicked before the exit guard existed (`1793608348858278119-8f8e4282`). A QEMU case reproduces it, and the fixed image ran 16 clean soaks. Board hours with control interrupts stay a watched item.
-- Heterogeneous placement and tickless timing have no physical qualification.
+- Heterogeneous placement and hardware idle-state residency remain unqualified.
 
 ## Per-object locks
 
@@ -69,11 +69,11 @@ Queues, event groups and stream buffers lock their own hashed slot instead of th
 2. Bound the masked work after control preparation and isolate dispatch and recorder costs. One maintenance entry attempts at most sixteen distinct records; its full physical batch cost remains unqualified. The unlock event must precede lifetime callbacks, so it cannot be deferred across records. A second event is emitted only when those callbacks run.
 3. Run five soaks of the global-lock images with the notification change to isolate its 4 kHz effect; repeat the A76 task-path soak and measure recognition time with the task path on those cores.
 4. Bound owner work at interrupt exit and shorten the yield and mask supervisor calls. The retained C exit reaches 71.792 µs in the instrumented CPU workload. Add a serialized recorder endpoint when both interrupt masks open; a deferred FromISR close can otherwise omit that boundary. The [timing records](../evidence/scheduler-latency-measurement.jsonl) describe this coverage limit and the unresolved CPU0 wake regression.
-5. An abortable queue lock so a waiter takes its place in line with the mask open; tickless idle (not in this tree; it changes the protected `patches/freertos-smp-*.patch`) with control-period jitter measured with and without it.
+5. Provide an abortable queue lock so a waiter can take its place with the mask open.
 6. Sweep the eight-core soak for masked spans; the earlier 95 to 206 µs stock spans did not recur under the mimus load.
 7. Idle pull: fix the missed pull or measure it on against off on the board.
 8. Control-path long runs (10^6 periods) at 1 to 8 kHz; only 10 kHz has them.
-9. Qualify heterogeneous placement and tickless timing.
+9. Qualify heterogeneous placement and measure hardware idle-state residency.
 10. Move the control-interrupt measurement off PPI30 the next time it is needed. It uses PPI30 on CPUs 1-7, so its builds keep CPU0's periodic release and do not measure the shipped timer path.
 11. After per-core precise deadlines (stage 7), revisit the woken-frame prefetch (stage 6c, work/sched-stage6-1114). Over three runs it lowered the mean busy wake on every one of CPUs 1-7 and CPU4's and CPU6's worst by about 4 µs, but at a cold wake 0 on CPUs 1-3 it added about 2,200 cycles of interrupt-exit work, which put the whole-phase worst over stage 5's on CPU1 and CPU3. Test skipping the prefetch on the first wake after a phase change, and enabling it only on the cores where it helps.
 12. Explain the A76 cost of a per-core port line before trying it again (work/false-share-1115, 0cd0772ea). The SMP port keeps each core's critical nesting depth, ISR yield flag and interrupt nesting depth in three arrays of eight words. In the latency image the arrays are not line-aligned and span four 64-byte lines that every core writes, two of them shared with boot-only flags and a cause-bench word. The change moved the three words into each core's own `xPortCoreStates` line. Six interleaved runs on 3-1, three of the latency bar image without the change (8c0f8b89) and three with it (6e1300d1), both with `configSS_IRQ_SAVES_FP` 0:
