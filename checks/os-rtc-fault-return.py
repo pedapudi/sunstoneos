@@ -75,7 +75,7 @@ class Registers:
 
 
 def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_after_open=False, pending=False,
-             close_mask_fails=False, schedule=None, sequence=()):
+             close_mask_fails=False, close_mask_busy=0, schedule=None, sequence=()):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -87,7 +87,8 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
     gicd = Registers(GICD, {0x200 + word: (1 << INTID % 32) if pending else 0})
     for regs in (rtc_regs, gicd):
         uc.mmio_map(regs.base, 0x1000, regs.read, None, regs.write, None)
-    state = {'time': 1000, 'requested': 0, 'notes': [], 'slice_done': False, 'closing': False, 'released': 0}
+    state = {'time': 1000, 'requested': 0, 'notes': [], 'slice_done': False, 'closing': False, 'released': 0,
+             'close_mask_reads': 0}
     rtc = image.address('rtc', UNIT)
 
     def put(address, value, n=4): uc.mem_write(address, int(value).to_bytes(n, 'little'))
@@ -123,7 +124,11 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         ret(m)
 
     def masked(m):
-        ret(m, 0 if state['closing'] and close_mask_fails else 1)
+        if state['closing']:
+            state['close_mask_reads'] += 1
+            ret(m, int(not close_mask_fails and state['close_mask_reads'] > close_mask_busy))
+        else:
+            ret(m, 1)
 
     def release(m):
         state['released'] += 1
@@ -229,6 +234,7 @@ def run_case(image, layout, enums, name, request, rtc_words, stuck=(), tick_afte
         'phase': get(field('dev.phase')), 'fault': get(field('dev.fault_step')),
         'driver_state': get(driver + layout['a733_rtc']['state']),
         'notes': [(hex(s), hex(v)) for s, v in state['notes']], 'clock_releases': state['released'],
+        'close_mask_reads': state['close_mask_reads'],
         'rtc': {hex(k): hex(v) for k, v in sorted(rtc_regs.words.items())},
     }
 
@@ -255,6 +261,7 @@ def main():
     assert 'rtc' in layout and enums['OS_DEVICE_FAULT'] == 4 and enums['OS_DEVICE_CLOSED'] == 0 and enums['OS_DEVICE_OPEN'] == 2, (sorted(enums))
     cases = [
         ('open-line-pending', None, {'pending': True}),
+        ('close-mask-propagates', None, {'pending': True, 'close_mask_busy': 2}),
         ('read-incoherent', ('READ_OP', 0, 0), {'tick_after_open': True}),
         ('armed-line-refused', ('ARM_OP', 3, 0), {}),
         ('arm-write-fails', ('ARM_OP', 3, 0), {'stuck': (0x20,)}),
@@ -267,6 +274,8 @@ def main():
     for name, request, options in cases:
         row = run_case(image, layout, enums, name, request, dict(RTC_WORDS), **options)
         problems = []
+        if name == 'close-mask-propagates' and row['close_mask_reads'] != 3:
+            problems.append('the close must observe two RWP-busy reads and one disabled readback')
         closes = name not in ('arm-write-fails', 'close-step-fails', 'reopen-write-retained')
         want = {'read-incoherent': 'A733_RTC_RETAINED', 'armed-line-refused': 'A733_RTC_ARMED',
                 'arm-write-fails': 'A733_RTC_RETAINED', 'reopen-write-retained': 'A733_RTC_RETAINED'}.get(name)

@@ -393,6 +393,18 @@ static void start_transfer(struct bus *b)
         os_application_wake_task(b->waiter);
     }
 }
+/* A close on one bus can consume a wake posted to another bus during RWP. */
+static int request_pending(void)
+{
+    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
+        if(!(routed_mask&(1u<<n)))continue;
+        const struct bus *b=&buses[n];
+        if(atomic_load_explicit(&b->command,memory_order_acquire)!=NO_COMMAND||
+           (atomic_load_explicit(&b->phase,memory_order_acquire)==OPEN&&
+            atomic_load_explicit(&b->transfer,memory_order_acquire)==SUBMITTED))return 1;
+    }
+    return 0;
+}
 static void owner_task_body(void)
 {
     for(;;){
@@ -419,6 +431,7 @@ static void owner_task_body(void)
             if(phase!=CLOSED)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
+        if(quit!=atomic_load_explicit(&quiesce_wanted,memory_order_acquire)||request_pending())continue;
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }

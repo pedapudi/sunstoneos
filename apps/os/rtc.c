@@ -302,6 +302,8 @@ void os_rtc_task(void *unused)
             if(closable()){rtc.op=CLOSE_OP;atomic_store(&rtc.request,POSTED);continue;}
             if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED)atomic_store(&rtc.dev.quiesced,1);
         }
+        /* Alarm teardown may have taken the notification for a new request. */
+        if(atomic_load_explicit(&rtc.request,memory_order_acquire)==POSTED)continue;
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }
