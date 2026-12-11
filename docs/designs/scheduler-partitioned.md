@@ -927,7 +927,9 @@ The CPU0 idle task reclaims deleted tasks in task context. The final retiring
 owner publishes cleanup work after the task has no remaining owner or lifetime
 references, and signals CPU0 with SGI0 when it adds work to an empty cleanup
 word. The idle task runs at EL1t. It masks IRQ entry using `PSTATE.I` while it
-checks for cleanup work or a ready peer at idle priority and enters `WFI`.
+checks for cleanup work and ready peers at idle priority. Before `WFI` it
+checks the hardware timer against the earliest deadline or slice. It repairs
+a disabled or stale compare and services a deadline that is already due.
 The GIC can signal a pending IRQ during this interval. The pending IRQ wakes
 `WFI`, and the idle task then unmasks IRQ entry. [Arm Critical Interrupt
 Prioritization, page 7](https://documentation-service.arm.com/static/5ed6547eca06a95ce53f9321#page=7).
