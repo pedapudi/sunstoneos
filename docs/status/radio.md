@@ -26,7 +26,7 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Bluetooth LE Secure Connections as central, bond reload and HID-over-GATT input | board-qualified with an emulated keyboard and mouse | One keyboard report and one mouse report on each of two encrypted links. The second link restored the key from a RAM-backed FAT32 file. | [Security and HID design](../designs/bluetooth-le-api.md#security), [records](../evidence/radio.jsonl) |
 | Bluetooth LE Secure Connections as peripheral | board-qualified for Just Works | One central paired, read and wrote an encrypted characteristic. | [Security design](../designs/bluetooth-le-api.md#security), [records](../evidence/radio.jsonl) |
 | Bluetooth LE receive processing on core 0 | board-measured with an emulated GATT peer | 52,445 payload bytes per second across 100 notifications with a maximum of 14.292 µs from H4 framing to receipt. The application connected event reported 13.75 ms. | [measurement design](../designs/bluetooth-uart-events.md#a-measurement-build-times-the-bluetooth-owner-on-core-0), [records](../evidence/radio.jsonl) |
-| Bluetooth LE and Classic bond files on FAT32 | host-tested across process restart | A shared file stores both key types. The LE board fixture uses an admitted SD data partition and opens the restore phase read-only. An actual board power cut remains to be tested. | [LE design](../designs/bluetooth-le-api.md#the-application-stores-bonds-and-ccc-updates), [Classic design](../designs/bluetooth-classic-api.md) |
+| Bluetooth bonds on FAT32 | LE qualified across fresh runtime launches on port 3-3. Classic host-tested. | The LE restore read one 52-byte bond file from the SD data partition, restored encrypted HID and made zero card writes. The shared file format also stores Classic keys. | [LE design](../designs/bluetooth-le-api.md#the-application-stores-bonds-and-ccc-updates), [Classic design](../designs/bluetooth-classic-api.md), [records](../evidence/radio.jsonl) |
 | Bluetooth Classic SSP, HID host, SPP, A2DP and AVRCP | host-tested, board interoperability pending | The native SDK fixtures link. The serial board runs stopped during Classic link setup. | [design](../designs/bluetooth-classic-api.md), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
@@ -57,7 +57,7 @@ point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 5. Complete WPA3 SAE: the arithmetic exists, while external authentication, protected management frames and SAE association remain.
 6. Qualify physical entropy and key-state observations, RF traffic, coexistence, sustained receive deadlines, broader modes, fault recovery and headset interoperability.
 
-7. Qualify physical LE keyboards and mice, and bond persistence across a board restart.
+7. Qualify physical LE keyboards and mice.
 
 ## Evidence
 
@@ -66,7 +66,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-43 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+45 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -113,4 +113,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796952524268112456-f851577c` | 2026-12-11 | 3-1 | `e9c755c87482` | watchdog-reset | failed | run_total 43.138 s, peer_channels 0 |
 | `1796953098491904231-ef6a3cc8` | 2026-12-11 | 3-1 | `fd0e09b52401` | watchdog-reset | failed | run_total 38.131 s, peer_channels 0, bluetooth_fault 0 x4300042c |
 | `1796953843192016973-0aa84382` | 2026-12-11 | 3-1 | `f84fa23041a8` | returned | failed | run_total 37.043 s, peer_channels 0, hci_status 0 x05, application_us 1.18177e+07 us |
+| `1796967804437487012-3c5ce9a9` | 2026-12-11 | 3-3 | `8b3dede6c5e1` | returned | passed | run_total 24.784 s, application_us 3.7474e+06 µs, link_us 2.5841e+06 µs, fresh_bonds 1, keyboard_reports 1, mouse_reports 1, bond_file_bytes 52 B, sd_data_written 512 B, sd_metadata_written 4096 B, interval_us 50000 µs |
+| `1796967858319896069-d6161329` | 2026-12-11 | 3-3 | `8b3dede6c5e1` | returned | passed | run_total 24.122 s, application_us 3.03873e+06 µs, link_us 1.88156e+06 µs, file_imports 1, restored_encryption 1, fresh_bonds 0, keyboard_reports 1, mouse_reports 1, bond_file_bytes 52 B, sd_data_written 0 B, sd_metadata_written 0 B, interval_us 50000 µs |
 <!-- evidence-table:end -->

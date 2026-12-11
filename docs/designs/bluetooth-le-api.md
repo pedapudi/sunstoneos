@@ -288,13 +288,14 @@ bond. BlueZ emulated the keyboard and mouse.
 The SD-write build of the fixture uses an admitted scratch-card FAT32 data
 partition. The pair phase creates a fresh bond file through the SDK, then
 syncs the file and unmounts and closes the card before the runner retires the
-session. The restore phase opens the card with writes disabled, loads the
-same file before connecting, and requires the stored-key encryption event
+session. The restore phase starts from FEL with a fresh runtime. It opens
+the card with writes disabled, clears the live bond table, and loads the
+same file before connecting. It requires the stored-key encryption event
 and both protected HID reports. It fails on a new bond event or any card
 write. One BlueZ fixture process retains its bond across both sessions. The
 fixture requests the 7.5 ms minimum interval in Core 5.4 Vol 6 Part B 4.5.1.
 The SD result records the negotiated interval, including peer updates.
 
-Physical HID peripherals and bond persistence across a board power cycle
+The pair and restore phases passed on port 3-3. Physical HID peripherals
 still need qualification.
 [Radio evidence](../evidence/radio.jsonl)
