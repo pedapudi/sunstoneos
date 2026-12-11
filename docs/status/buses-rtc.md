@@ -107,7 +107,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-28 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+29 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -139,4 +139,5 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796807823782480705-ab818f58` | 2026-12-09 | 3-1 | `fe39ae50f535` | returned | passed | run_total 28.379 s, edge_wake_p50_idle_excluding_diagnostic 7.58 us, edge_wake_max_idle_excluding_diagnostic 7.79 us, timed_wait_lateness_20us_sleep 3.67 us, timed_wait_lateness_30ms_sleep 4.08 us |
 | `1796938570291938419-c527b382` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | inconclusive | run_total 73.422 s, host_requests 0, observed_samples 0, observed_utc_steps 0, dhcp_ack_after_discover 1715 ms, dns_responses 1, before_read_separation 1833 ns, peer_bind_after_runner_start 60.79 s |
 | `1796939418896882719-fd1d47e7` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | failed | run_total 43.749 s, peer_bind_before_runner_start 4.177 s, host_requests 8, accepted_samples 8, utc_steps 1, utc_step 1.79694e+09 s, stratum 5, first_rtt 13.6308 ms, median_rtt 10.1116 ms, max_rtt 194.549 ms, first_read_after_peer_transmit 6.84124 ms, subsequent_slew 500 ppm, first_reported_utc_bound 1073.06 ms |
+| `1796956658196005835-e137f2e7` | 2026-12-11 | 3-1 | `0b5d5fbb541b` | watchdog-reset | failed | run_total 22.308 s |
 <!-- evidence-table:end -->
