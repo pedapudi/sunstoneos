@@ -1,5 +1,6 @@
 #include "a733_native_usb.h"
 #include "a733_usb_platform_native.h"
+#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 #include <string.h>
 static int now(void *p,uint64_t *v)
@@ -8,12 +9,17 @@ static int gpu_now(void *p,uint64_t *v)
 {return a733_counter_clock_now(&((struct a733_native_usb *)((char *)p - offsetof(struct a733_native_usb,gpu_native)))->counter,v);}
 /* Keep the installed clock binding in the linked image for the stack check. */
 static int (*const gpu_resource_clock)(void *, uint64_t *) __attribute__((used, retain)) = gpu_now;
+SS_STACK_TARGET(a733_gpu_resource_ops.now, gpu_now);
 static int enter(void *p,uint64_t deadline)
-{return ((struct a733_native_usb *)p)->live(((struct a733_native_usb *)p)->context)&&a733_platform_lock_enter(&((struct a733_native_usb *)p)->locks,A733_PLATFORM_REGISTER_LOCK,deadline);}
+{
+    struct a733_native_usb *n=p;
+    return SS_STACK_CALL(a733_native_usb.live, n->live)(n->context)&&
+        a733_platform_lock_enter(&n->locks,A733_PLATFORM_REGISTER_LOCK,deadline);
+}
 static void leave(void *p)
 {a733_platform_lock_leave(&((struct a733_native_usb *)p)->locks,A733_PLATFORM_REGISTER_LOCK);}
 static void retain(void *p)
-{struct a733_native_usb *n=p;(void)a733_platform_lock_retain(&n->locks,A733_PLATFORM_REGISTER_LOCK);n->fail(n->context);}
+{struct a733_native_usb *n=p;(void)a733_platform_lock_retain(&n->locks,A733_PLATFORM_REGISTER_LOCK);SS_STACK_CALL(a733_native_usb.fail, n->fail)(n->context);}
 /* The USB task owns both tokens from acquisition through permanent retention.
  * Startup calls this only after clock acquisition and all supply snapshots.
  * Runtime callers additionally require the final PREPARED publication. */
@@ -24,7 +30,7 @@ static int usb_provider_bad(struct a733_native_usb *n,unsigned reason,int result
 }
 static int usb_providers(struct a733_native_usb *n)
 {
-    if(!n->live(n->context))return usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_LIVE,0);
+    if(!SS_STACK_CALL(a733_native_usb.live, n->live)(n->context))return usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_LIVE,0);
     if(xTaskGetCurrentTaskHandle()!=n->usb_task)return usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_TASK,0);
     if(atomic_load_explicit(&n->locks.retained,memory_order_acquire))
         return usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_RETAINED_LOCK,0);
@@ -40,7 +46,7 @@ static int usb_providers(struct a733_native_usb *n)
     enum a733_pmic_status p=a733_pmic_live(&n->pmic,&n->usb_power);
     if(p==A733_PMIC_BUSY)return 0;
     if(p!=A733_PMIC_READY)return usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_PMIC,p);
-    return n->live(n->context)?1:usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_LIVE,0);
+    return SS_STACK_CALL(a733_native_usb.live, n->live)(n->context)?1:usb_provider_bad(n,A733_NATIVE_USB_PROVIDER_LIVE,0);
 }
 int a733_native_usb_health(struct a733_native_usb *n)
 {
@@ -53,7 +59,7 @@ static int usb_authorize(void *p,const struct a733_usb_platform_config *c,const 
 {
     struct a733_native_usb *n=p;
     const struct a733_usb_platform_config *b=&n->boot.usb;
-    if(!n->live(n->context)||c!=&n->usb.config||c->owner!=b->owner||c->handoff!=b->handoff||
+    if(!SS_STACK_CALL(a733_native_usb.live, n->live)(n->context)||c!=&n->usb.config||c->owner!=b->owner||c->handoff!=b->handoff||
        c->deadline_us!=b->deadline_us||c->cold_reference!=b->cold_reference||
        memcmp(c->fabric,b->fabric,sizeof(c->fabric))||memcmp(c->rate_hz,b->rate_hz,sizeof(c->rate_hz))||
        t!=&n->usb.token||t->owner!=c->owner)return -1;
@@ -66,7 +72,7 @@ static int usb_denied(struct a733_native_usb *n,unsigned reason,int status)
 }
 static int usb_io_ready(struct a733_native_usb *n)
 {
-    if(!n->live(n->context))return usb_denied(n,A733_NATIVE_USB_DENIAL_LIVE,0);
+    if(!SS_STACK_CALL(a733_native_usb.live, n->live)(n->context))return usb_denied(n,A733_NATIVE_USB_DENIAL_LIVE,0);
     if(xTaskGetCurrentTaskHandle()!=n->usb_task)return usb_denied(n,A733_NATIVE_USB_DENIAL_TASK,0);
     if(xSemaphoreGetMutexHolder(n->locks.mutex[0])!=n->usb_task)
         return usb_denied(n,A733_NATIVE_USB_DENIAL_MUTEX,0);
@@ -95,7 +101,7 @@ static int usb_step_bad(struct a733_native_usb *n,int result)
 int a733_native_usb_step(struct a733_native_usb *n)
 {
     static const enum a733_rail rail[4]={A733_RAIL_DCDC1,A733_RAIL_DC1SW2,A733_RAIL_DCDC9,A733_RAIL_ELDO6};
-    if(!n->live(n->context))return usb_step_bad(n,0);
+    if(!SS_STACK_CALL(a733_native_usb.live, n->live)(n->context))return usb_step_bad(n,0);
     if(!atomic_load_explicit(&n->pmic_ready,memory_order_acquire))return 0;
     if(!n->usb_step) {
         a733_rail_mask_t mask=0;for(unsigned i=0;i<4;++i)mask|=A733_RAIL_BIT(rail[i]);
@@ -196,6 +202,14 @@ int a733_native_usb_bind(struct a733_native_usb *n,TaskHandle_t pmic,TaskHandle_
     /* A session without USB0 still needs the shared PMIC and rail providers.
      * Leave the USB platform uninitialized and acquire no USB token. */
     if(!usb)return 1;
-    struct a733_usb_platform_ops ops={now,usb_authorize,enter,leave,retain,usb_read,usb_write};
+    struct a733_usb_platform_ops ops={
+        .now_us=SS_STACK_BIND(a733_usb_platform_ops.now_us, now),
+        .authorize=SS_STACK_BIND(a733_usb_platform_ops.authorize, usb_authorize),
+        .enter=SS_STACK_BIND(a733_usb_platform_ops.enter, enter),
+        .leave=SS_STACK_BIND(a733_usb_platform_ops.leave, leave),
+        .retain=SS_STACK_BIND(a733_usb_platform_ops.retain, retain),
+        .read=SS_STACK_BIND(a733_usb_platform_ops.read, usb_read),
+        .write=SS_STACK_BIND(a733_usb_platform_ops.write, usb_write),
+    };
     return a733_usb_platform_init(&n->usb,&n->boot.usb,&ops,n,&n->clocks);
 }
