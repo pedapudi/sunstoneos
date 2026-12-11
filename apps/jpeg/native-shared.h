@@ -170,10 +170,11 @@ static int jpeg_allocate(void)
 #ifndef JPEG_NATIVE_CAMERA
     memset(jpeg.input,0,input);memcpy(jpeg.input,jpeg.supplied.bytes,jpeg.supplied.input_bytes);
 #endif
-    struct a733_iommu_span spans[]={{JPEG_INPUT_IOVA,(uintptr_t)jpeg.input,input,A733_IOMMU_READ},
-        {JPEG_LUMA_IOVA,(uintptr_t)jpeg.luma,luma,A733_IOMMU_WRITE},
-        {JPEG_CHROMA_IOVA,(uintptr_t)jpeg.chroma,chroma,A733_IOMMU_WRITE}};
-    if(a733_iommu_build(&jpeg.tables,jpeg.table,(uintptr_t)jpeg.table,spans,3)!=1)return 0;
+    static struct a733_iommu_span spans[3];
+    spans[0]=(struct a733_iommu_span){JPEG_INPUT_IOVA,(uintptr_t)jpeg.input,input,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){JPEG_LUMA_IOVA,(uintptr_t)jpeg.luma,luma,A733_IOMMU_WRITE};
+    spans[2]=(struct a733_iommu_span){JPEG_CHROMA_IOVA,(uintptr_t)jpeg.chroma,chroma,A733_IOMMU_WRITE};
+    if(a733_iommu_build(&jpeg.tables,jpeg.table,32768,(uintptr_t)jpeg.table,spans,3)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<4;++i){
         struct device_memory_allocation *a=device_memory_lookup(jpeg.pool,jpeg.leases[i]);

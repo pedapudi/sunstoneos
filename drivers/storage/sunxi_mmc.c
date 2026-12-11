@@ -34,10 +34,8 @@
 /* Board kernel sunxi-mmc.c: each sample delay passes only after 20 matching
  * CMD19 blocks (MMC_TUNING_RETRY_TIMES), and a window narrower than 12 delays
  * is unusable (sample_win_th). */
-#define TUNE_REPEATS 20u
 #define TUNE_WINDOW 12u
 /* A CMD19 that does not complete within this time fails its delay (the vendor's wait for the request has its own timeout), counted against the cap below. */
-#define TUNE_ATTEMPT_US 10000u
 #define TUNE_HUNG_CAP 12u
 #define TUNE_TIMEOUT 0x040000ffu /* About 1.7 ms of data timeout at 150 MHz. */
 #define UHS SUNXI_MMC_SD_UHS_SDR104
@@ -190,12 +188,30 @@ int sunxi_mmc_init(struct sunxi_mmc *h, const struct sunxi_mmc_config *c)
         (unsigned)c->sd_profile>UHS ||
         (c->sd_profile&&(c->kind!=SUNXI_MMC_SD||!c->ops.sd_module)) ||
         (c->sd_profile==UHS&&(!UHS_ON||!c->ops.sd_signal)) ||
-        (c->dma&&(!c->ops.dma_sync||((uintptr_t)c->dma&63u)||
-                  (uint64_t)(uintptr_t)c->dma>(UINT64_C(1)<<34)-SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma)||
-                  !a733_ranges_disjoint(h,sizeof(*h),(const void *)c->dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma)))) ||
         !c->voltage_mask || (c->voltage_mask & ~0x00300000u)) return 0;
-    struct sunxi_mmc fresh = {0};
-    fresh.config = *c; fresh.initialized = 1; *h = fresh; return 1;
+    if (c->dma) {
+        uintptr_t base = (uintptr_t)c->dma;
+        if (!c->ops.dma_sync || !sunxi_mmc_dma_span(base, c->dma_slots)) return 0;
+        size_t bytes = c->dma_slots * sizeof *c->dma;
+        /* The object spans and descriptor span passed admission above. */
+        if (a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), base, bytes) ||
+            a733_extents_overlap_prechecked((uintptr_t)c, sizeof(*c), base, bytes)) return 0;
+    } else if (c->dma_slots) return 0;
+    /* Read-only builds cannot borrow write-snapshot memory. */
+    if (!WRITE_ON && c->pio_snapshot) return 0;
+    if (WRITE_ON && c->write_dma_segment &&
+        !sunxi_mmc_dma_write_blocks(c->dma_slots,c->write_dma_segment)) return 0;
+    if (WRITE_ON && c->pio_snapshot) {
+        if (c->pio_snapshot_bytes < SUNXI_MMC_BLOCK_BYTES ||
+            !a733_ranges_disjoint(h, sizeof(*h), c->pio_snapshot, c->pio_snapshot_bytes) ||
+            !a733_ranges_disjoint(c, sizeof(*c), c->pio_snapshot, c->pio_snapshot_bytes) ||
+            (c->dma && !a733_ranges_disjoint((const void *)c->dma, c->dma_slots * sizeof *c->dma,
+                                             c->pio_snapshot, c->pio_snapshot_bytes))) return 0;
+    } else if (c->pio_snapshot_bytes) return 0;
+    *h = (struct sunxi_mmc){0};
+    h->config = *c;
+    h->initialized = 1;
+    return 1;
 }
 int sunxi_mmc_observe_s18(struct sunxi_mmc *h)
 {
@@ -228,9 +244,18 @@ static void mode_note(struct sunxi_mmc *h, unsigned from, unsigned to, enum sunx
     if (h->card.mode_steps < SUNXI_MMC_MODE_LOG)
         h->card.mode_log[h->card.mode_steps] = (struct sunxi_mmc_mode_event){(uint8_t)from, (uint8_t)to, (uint8_t)why, h->card.signal_1v8,
             fault ? (uint8_t)fault->result.error : 0u, fault ? (uint8_t)fault->protocol : 0u, fault ? (uint16_t)(fault->result.interrupts & 0xffffu) : 0u,
-            fault ? (uint16_t)(fault->result.tbc0 / 512u) : 0u, fault ? fault->result.desc_index : 0u,
+            fault ? (uint16_t)(fault->result.tbc0 / 512u > UINT16_MAX ? UINT16_MAX : fault->result.tbc0 / 512u) : 0u, fault ? fault->result.desc_index : 0u,
             fault ? sunxi_mmc_idst4(fault->result.dma_status) : 0u, fault ? sunxi_mmc_piece_class(fault->write_request.blocks) : 0u};
     if (h->card.mode_steps < 255) ++h->card.mode_steps;
+}
+
+int sunxi_mmc_expire_transfer(struct sunxi_mmc *h, uint64_t now)
+{
+    if (!h || !h->initialized || now < h->deadline_us || now < h->last_us ||
+        (h->state != SUNXI_MMC_READING && h->state != SUNXI_MMC_WRITING)) return 0;
+    h->last_us = now;
+    fatal(h, SUNXI_MMC_TIMEOUT);
+    return 1;
 }
 
 int sunxi_mmc_recoverable(const struct sunxi_mmc *h)
@@ -244,6 +269,7 @@ int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode
         deadline <= h->last_us || !h->config.ops.sd_module || (h->state != SUNXI_MMC_READY && !sunxi_mmc_recoverable(h))) return 0;
     struct sunxi_mmc fresh = {0};
     fresh.config = h->config; fresh.initialized = 1; fresh.irq_taken = h->irq_taken; fresh.irq_context = h->irq_context; fresh.last_us = h->last_us;
+    fresh.borrowed = h->borrowed; fresh.borrowed_bytes = h->borrowed_bytes;
     fresh.card.signal_1v8 = h->card.signal_1v8; fresh.card.mode_steps = h->card.mode_steps;
     for (unsigned i = 0; i < SUNXI_MMC_MODE_LOG; ++i) fresh.card.mode_log[i] = h->card.mode_log[i];
     fresh.reenter = h->card.signal_1v8; fresh.ceil1 = (uint8_t)(ceiling + 1); fresh.sdr25_only = ceiling < 2;
@@ -270,9 +296,14 @@ static void restart_step(struct sunxi_mmc *h)
         if (!rd(h, 0x18, &v) || (v & START)) return;
         if (!rd(h, 0x38, &v) || !wr(h, 0x38, v & 0xffffu) || !wr(h, 4, 0) || !rd(h, 4, &v)) return;
         if (v) { fault(h, SUNXI_MMC_CONTROLLER); return; }
+        if (h->borrowed && h->config.dma) {
+            if (!rd(h, SUNXI_SMHC_DMAC, &v) || (v & SUNXI_SMHC_DMAC_DEFINED) ||
+                !rd(h, SUNXI_SMHC_IDST, &v) || SUNXI_SMHC_IDST_STATE(v) || !fence(h)) return;
+        }
         if (h->config.ops.sd_module(h->config.context, h->config.token, SUNXI_MMC_MODULE_IDENT) != 1) { fault(h, SUNXI_MMC_IO); return; }
         ++h->restart; return;
     default:
+        h->borrowed = NULL; h->borrowed_bytes = 0;
         h->restart = 0; h->restarted = 1; h->setup = 0; return;
     }
 }
@@ -311,12 +342,18 @@ int sunxi_mmc_read(struct sunxi_mmc *h, uint64_t first, uint32_t blocks,
                    uint8_t *buffer, size_t bytes, uint64_t deadline)
 {
     unsigned dma = h && h->config.dma;
+    uintptr_t base = (uintptr_t)buffer;
+    /* Init admitted the owned spans, and the buffer must pass its own check. */
     if (!h || !h->initialized || h->entered || h->state != SUNXI_MMC_READY ||
-        deadline <= h->last_us || !blocks || blocks > (dma ? SUNXI_MMC_MAX_DMA_BLOCKS : SUNXI_MMC_MAX_BLOCKS) ||
-        bytes != blocks * 512u || !a733_span_excl(buffer, bytes) ||
-        (dma && (((uintptr_t)buffer & 63u) || (uint64_t)(uintptr_t)buffer > (UINT64_C(1) << 34)-bytes ||
-                 !a733_ranges_disjoint(buffer,bytes,(const void *)h->config.dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*h->config.dma)))) ||
-        a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)buffer, bytes) ||
+        deadline <= h->last_us || !blocks || blocks > (dma ? sunxi_mmc_dma_blocks(h->config.dma_slots) : SUNXI_MMC_COMMAND_BLOCKS) ||
+        bytes != (size_t)blocks * 512u || !a733_span_excl(buffer, bytes) ||
+        (dma && ((base & 63u) || base > (UINT64_C(1) << 34) - bytes ||
+                 a733_extents_overlap_prechecked(base, bytes, (uintptr_t)h->config.dma,
+                                                h->config.dma_slots * sizeof *h->config.dma))) ||
+        a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), base, bytes) ||
+        (WRITE_ON && h->config.pio_snapshot &&
+         a733_extents_overlap_prechecked(base, bytes, (uintptr_t)h->config.pio_snapshot,
+                                        h->config.pio_snapshot_bytes)) ||
         first >= h->card.sectors || blocks > h->card.sectors - first) return 0;
     uint64_t last = first + blocks - 1;
     if ((h->card.sector_addressed && last > UINT32_MAX) ||
@@ -417,7 +454,11 @@ int sunxi_mmc_write(struct sunxi_mmc *h,const struct sunxi_mmc_write_request *r,
        !a733_span_excl(r,sizeof(*r))||!a733_span_excl(a,sizeof(*a))||!a->admit||!r->policy_token||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r,sizeof(*r))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)a,sizeof(*a))||
-       !r->blocks||r->blocks>SUNXI_MMC_MAX_BLOCKS||r->bytes!=r->blocks*512u||
+       !r->blocks||r->blocks>SUNXI_MMC_COMMAND_BLOCKS||r->bytes!=(size_t)r->blocks*512u||
+       !h->config.pio_snapshot||r->bytes>h->config.pio_snapshot_bytes||
+       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,r->source,r->bytes)||
+       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,r,sizeof(*r))||
+       !a733_ranges_disjoint(h->config.pio_snapshot,h->config.pio_snapshot_bytes,a,sizeof(*a))||
        !a733_span_excl(r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)r,sizeof(*r),(uintptr_t)r->source,r->bytes)||
@@ -429,14 +470,14 @@ int sunxi_mmc_write(struct sunxi_mmc *h,const struct sunxi_mmc_write_request *r,
        (!h->card.sector_addressed&&last>UINT32_MAX/512u))return 0;
     h->write_request=*r;h->write_authority=*a;
     h->write_identity=(struct sunxi_mmc_write_identity){(uintptr_t)h,h->config.token,h->config.kind,h->card};
-    for(size_t n=0;n<r->bytes;++n)h->write_payload[n]=r->source[n];
+    for(size_t n=0;n<r->bytes;++n)h->config.pio_snapshot[n]=r->source[n];
     h->result=(struct sunxi_mmc_result){0};h->deadline_us=r->deadline_us;
     h->borrowed=(uint8_t *)r->source;h->borrowed_bytes=r->bytes;
     h->writing=1;h->state=SUNXI_MMC_WRITING;
     queue(h,P_WRITE_PRE,13u|RESP|CRC|WAIT,(uint32_t)h->card.rca<<16,0,0);
     return 1;
 }
-/* One CMD25 write of 1 to SUNXI_MMC_MAX_DMA_BLOCKS blocks through the controller's descriptor DMA. The
+/* One CMD25 write through the registered descriptor DMA area. The
  * source is read by the controller, so it must stay exclusive and cache-clean for the whole operation
  * (the adapter cleans it before the transfer); the core keeps no copy. The authority callback sees the
  * exact request as for sunxi_mmc_write and every poll re-authenticates it. A transfer is not atomic: a
@@ -448,13 +489,13 @@ int sunxi_mmc_write_dma(struct sunxi_mmc *h,const struct sunxi_mmc_write_request
        !a733_span_excl(r,sizeof(*r))||!a733_span_excl(a,sizeof(*a))||!a->admit||!r->policy_token||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r,sizeof(*r))||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)a,sizeof(*a))||
-       !r->blocks||r->blocks>SUNXI_MMC_MAX_DMA_BLOCKS||r->bytes!=r->blocks*512u||
+       !r->blocks||r->blocks>sunxi_mmc_dma_write_blocks(h->config.dma_slots,h->config.write_dma_segment)||r->bytes!=(size_t)r->blocks*512u||
        ((uintptr_t)r->source&63u)||(uint64_t)(uintptr_t)r->source>(UINT64_C(1)<<34)-r->bytes||
        !a733_span_excl(r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)h,sizeof(*h),(uintptr_t)r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)r,sizeof(*r),(uintptr_t)r->source,r->bytes)||
        a733_extents_overlap_prechecked((uintptr_t)a,sizeof(*a),(uintptr_t)r->source,r->bytes)||
-       !a733_ranges_disjoint(r->source,r->bytes,(const void *)h->config.dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*h->config.dma))||
+       !a733_ranges_disjoint(r->source,r->bytes,(const void *)h->config.dma,h->config.dma_slots*sizeof(*h->config.dma))||
        r->deadline_us<=h->last_us||r->first_sector>=h->card.sectors||
        r->blocks>h->card.sectors-r->first_sector||!writable(h))return 0;
     uint64_t last=r->first_sector+r->blocks-1;
@@ -485,8 +526,9 @@ static void write_where(struct sunxi_mmc *h)
     if (h->config.ops.read32(h->config.context, 0x38, &late) == 1) h->result.rint_late = late;   /* the error that the IDST card-error summary shows may have arrived after the first read */
     h->result.tbc0 = t0; h->result.tbc1 = t1; h->result.where_valid = (uint8_t)ok;
     uint32_t base = (uint32_t)(uintptr_t)h->config.dma;
-    h->result.desc_index = !have_chda ? 62u : (chda >= base && chda - base < SUNXI_MMC_DMA_DESCRIPTORS * sizeof(struct sunxi_mmc_dma_descriptor)) ?
-                           (uint8_t)((chda - base) / sizeof(struct sunxi_mmc_dma_descriptor)) : 63u;
+    uintptr_t index = chda >= base ? (chda - base) / sizeof *h->config.dma : h->config.dma_slots;
+    h->result.desc_index = !have_chda ? 62u : index >= h->config.dma_slots ?
+        63u : index > 61u ? 61u : (uint8_t)index;
 }
 static int interrupts(struct sunxi_mmc *h)
 {
@@ -608,6 +650,10 @@ static int since_read(struct sunxi_mmc *h,uint32_t *out)
     *out = n > UINT32_MAX ? UINT32_MAX : (uint32_t)n;
     return 1;
 }
+static uint32_t dma_segment(const struct sunxi_mmc *h)
+{
+    return WRITE_ON && h->dma_write && h->config.write_dma_segment ? h->config.write_dma_segment : SUNXI_MMC_DMA_SEGMENT;
+}
 /* The board kernel's per-read IDMAC start after the resets (K:2737-2738,
  * K:787-813, K:951-958): watermarks, list base, stale status cleared,
  * descriptors chained in the non-cacheable area with the last one pointing at
@@ -617,18 +663,19 @@ static int dma_start(struct sunxi_mmc *h)
 {
     volatile struct sunxi_mmc_dma_descriptor *d = h->config.dma;
     uintptr_t buffer = (uintptr_t)h->data;
-    unsigned n = (unsigned)((h->data_bytes + SUNXI_MMC_DMA_SEGMENT - 1) / SUNXI_MMC_DMA_SEGMENT);
+    uint32_t segment = dma_segment(h);
+    unsigned n = (unsigned)((h->data_bytes - 1) / segment + 1);
     uint32_t v, t0, t1;
     if (!wr(h, SUNXI_SMHC_FTRGL, SUNXI_SMHC_FTRGL_VALUE) || !wr(h, SUNXI_SMHC_DLBA, (uint32_t)((uintptr_t)d >> 2)) ||
         !wr(h, SUNXI_SMHC_IDST, SUNXI_SMHC_IDST_CLEAR) || !rd(h, SUNXI_SMHC_IDST, &v)) return 0;
     if (v & SUNXI_SMHC_IDST_CLEAR) { fault(h, SUNXI_MMC_CONTROLLER); return 0; }
     for (unsigned i = 0; i < n; ++i) {
-        size_t left = h->data_bytes - (size_t)i * SUNXI_MMC_DMA_SEGMENT;
+        size_t left = h->data_bytes - (size_t)i * segment;
         uint32_t config = SUNXI_SMHC_DES_OWN | SUNXI_SMHC_DES_CH | SUNXI_SMHC_DES_DIC;
         if (!i) config |= SUNXI_SMHC_DES_FD;
         if (i == n - 1) config = (config | SUNXI_SMHC_DES_LD) & ~SUNXI_SMHC_DES_DIC;
-        d[i].size = (uint32_t)(left < SUNXI_MMC_DMA_SEGMENT ? left : SUNXI_MMC_DMA_SEGMENT);
-        d[i].buffer = (uint32_t)((buffer + (uintptr_t)i * SUNXI_MMC_DMA_SEGMENT) >> 2);
+        d[i].size = (uint32_t)(left < segment ? left : segment);
+        d[i].buffer = (uint32_t)((buffer + (uintptr_t)i * segment) >> 2);
         d[i].next = (uint32_t)((uintptr_t)&d[i + 1] >> 2);
         d[i].config = config;
     }
@@ -646,8 +693,27 @@ static int dma_start(struct sunxi_mmc *h)
 /* Every used descriptor's OWN bit is clear: IDMAC has closed each one. */
 static int dma_closed(const struct sunxi_mmc *h)
 {
-    unsigned n = (unsigned)((h->data_bytes + SUNXI_MMC_DMA_SEGMENT - 1) / SUNXI_MMC_DMA_SEGMENT);
+    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
     for (unsigned i = 0; i < n; ++i) if (h->config.dma[i].config & SUNXI_SMHC_DES_OWN) return 0;
+    return 1;
+}
+/* OWN writeback measures delivery into the FIFO. A733 manual 11.3.8.16
+ * STATUS counts the occupied 32-bit locations. Sample it after OWN, so
+ * additional DMA bytes can only lower the observed bound. Keep byte
+ * precision so a partly filled descriptor cannot hide a block's progress. */
+static int dma_write_progress(struct sunxi_mmc *h)
+{
+    /* In block-granular DMA writes, position tracks the returned OWN prefix. */
+    while (h->position < h->data_bytes &&
+           !(h->config.dma[h->position / SUNXI_MMC_BLOCK_BYTES].config & SUNXI_SMHC_DES_OWN))
+        h->position += SUNXI_MMC_BLOCK_BYTES;
+    uint32_t written = (uint32_t)h->position;
+    uint32_t status;
+    if (written <= h->result.transferred_bytes) return 1;
+    if (!rd(h, SUNXI_SMHC_STATUS, &status)) return 0;
+    uint32_t queued = SUNXI_SMHC_STATUS_FIFO_LEVEL(status) * sizeof(uint32_t);
+    if (written > queued && written - queued > h->result.transferred_bytes)
+        h->result.transferred_bytes = written - queued;
     return 1;
 }
 /* Called only after the reset and idle proof: return buffer ownership to
@@ -745,13 +811,18 @@ static int command_step(struct sunxi_mmc *h)
         if (!wr(h, 0x1c, h->argument) || !fence(h)) return 0;
         if(h->command&WRITE)h->result.write_started=1;
         if(!wr(h, 0x18, h->command))return 0;
+        if (h->protocol == P_SD_OCR && !h->sd_ocr_since) h->sd_ocr_since = h->last_us;
         if (h->protocol == P_READ && !since_read(h,&h->result.command_us)) return 0;
         h->command_step = 2; return 0;
     case 2:
         if (!interrupts(h)) return 0;
+        /* The IDMAC returns OWN as each descriptor completes (A733 User
+         * Manual 11.3.8.27). Sample the FIFO too for in-flight write progress. */
+        int block_progress = WRITE_ON && h->dma_write && h->config.write_dma_segment && dma_command(h);
         if (dma_command(h)) {
             if (!rd(h, SUNXI_SMHC_IDST, &h->result.dma_status)) return 0;
             if (h->result.dma_status & SUNXI_SMHC_IDST_ERRORS) { if ((WRITE_ON && h->protocol == P_WRITE_DMA) && !h->result.where_valid) write_where(h); fault(h, SUNXI_MMC_CONTROLLER); return 0; }
+            if (block_progress && !dma_write_progress(h)) return 0;
             if (!h->result.first_byte_us) {
                 if (!rd(h, SUNXI_SMHC_CBCR, &v)) return 0;
                 if (v && !since_read(h,&h->result.first_byte_us)) return 0;
@@ -787,7 +858,7 @@ static int command_step(struct sunxi_mmc *h)
         if ((h->seen & v) != v) { if (IRQ_ON && h->irq_taken && dma_command(h)) h->wait = SUNXI_MMC_WAIT_IRQ; return 0; }
         if (dma_command(h)) {
             /* The done bits first, then the OWN bits (uncached reads). */
-            if (!dma_closed(h)) return 0;
+            if (block_progress ? h->position != h->data_bytes : !dma_closed(h)) return 0;
             h->position = h->data_bytes; h->result.received = h->data_bytes;
         }
         if (h->position != h->data_bytes) return 0;
@@ -873,7 +944,7 @@ static void next_write(struct sunxi_mmc *h)
     uint64_t first=h->write_request.first_sector+h->result.confirmed_blocks;
     uint32_t arg=(uint32_t)(h->card.sector_addressed?first:first*512u);
     queue(h,P_WRITE,24u|RESP|CRC|DATA|WRITE|WAIT,arg,
-          h->write_payload+h->result.confirmed_blocks*512u,512);
+          h->config.pio_snapshot+h->result.confirmed_blocks*512u,512);
 }
 #endif
 /* SD v2 capability data is read at the admitted identification clock. No
@@ -1094,9 +1165,8 @@ static void sd_signal(struct sunxi_mmc *h)
 /* After a failed CMD19, as the board kernel's tuning loop (sunxi_mmc_execute_tuning) recovers: no wait for the command or the data state machine and no abort,
  * the controller is reset at once, its registers are restored, and the clock is updated with DAT0 masked (sunxi_mmc_oclk_onoff passes ignore_dat0 and clears
  * the mask after the update), then the next delay. The reset is the vendor's sunxi_mmc_reset_host write (GCTRL soft reset, FIFO reset and DMA reset together).
- * TUNE_FORCED_RESETS caps the consecutive recoveries that did not complete in 10 ms (reset bits still set, or the clock update still pending): the
+ * SUNXI_MMC_TUNING_RESET_TRIES caps the consecutive recoveries that did not complete in 10 ms (reset bits still set, or the clock update still pending): the
  * recovery is then repeated, and after the cap the sweep stops with TIMEOUT. A recovery that completes clears the count. */
-#define TUNE_FORCED_RESETS 12u
 static void tune_recover(struct sunxi_mmc *h)
 {
     uint32_t v;
@@ -1111,7 +1181,7 @@ static void tune_recover(struct sunxi_mmc *h)
         if(!rd(h,0,&v))return;
         if(v&7u){
             if(!time_ok(h))return;
-            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>TUNE_FORCED_RESETS){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
+            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>=SUNXI_MMC_TUNING_RESET_TRIES){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
             defer_command(h,100);return;
         }
         if(!(v&START)){fault(h,SUNXI_MMC_CONTROLLER);return;}
@@ -1121,7 +1191,7 @@ static void tune_recover(struct sunxi_mmc *h)
         if(!rd(h,0x18,&v))return;
         if(v&START){
             if(!time_ok(h))return;
-            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>TUNE_FORCED_RESETS){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
+            if(h->last_us-h->signal_us>=10000){if(++h->tune_forced>=SUNXI_MMC_TUNING_RESET_TRIES){fault(h,SUNXI_MMC_TIMEOUT);return;}h->tune_recover=1;return;}
             defer_command(h,100);return;
         }
         if(!rd(h,0x38,&v)||!wr(h,0x38,v&0xffffu)||!wr(h,4,1u<<16)||!uhs_registers(h,0))return;
@@ -1166,7 +1236,10 @@ static void protocol(struct sunxi_mmc *h)
             fault(h, SUNXI_MMC_UNSUPPORTED); return;
         }
         if (!(r & START)) {
-            if (!a733_deadline_after(h->last_us, 1000, &h->retry_us)) { fault(h, SUNXI_MMC_TIME); return; }
+            if (!mmc && h->last_us - h->sd_ocr_since > SUNXI_SD_INIT_US) {
+                fault(h, SUNXI_MMC_TIMEOUT); return;
+            }
+            if (!a733_deadline_after(h->last_us, SUNXI_SD_INIT_POLL_US, &h->retry_us)) { fault(h, SUNXI_MMC_TIME); return; }
             queue(h, mmc ? P_MMC_OCR : P_SD_APP, mmc ? (1u | RESP) : (55u | RESP | CRC),
                   mmc ? ((r & voltage) | (1u << 30)) : 0, 0, 0); return;
         }
@@ -1312,7 +1385,7 @@ static void protocol(struct sunxi_mmc *h)
          * stopped on that at delay 16 or 17, which the first trial had passed. */
         h->tune_attempt=0;h->tune_hung=0;
         for(unsigned i=0;i<64;++i)if(h->tuning_block[i]!=tuning_pattern[i]){h->tune_failed=1;return;}
-        if(++h->tune_repeat<TUNE_REPEATS){tune_next(h);return;}
+        if(++h->tune_repeat<SUNXI_MMC_TUNING_REPEATS){tune_next(h);return;}
         tune_advance(h,1);return;
     case P_SD_MODE_STATUS:
         if(ready(h)){h->card.ceiling=(uint8_t)ceiling_of(h);h->state=SUNXI_MMC_READY;}return;
@@ -1392,7 +1465,7 @@ void sunxi_mmc_poll(struct sunxi_mmc *h)
     else if(h->protocol==P_SD_CLOCK)sd_clock(h);
     else if(h->last_us<h->retry_us){h->wait=SUNXI_MMC_WAIT_TIMER;h->wait_us=(uint32_t)(h->retry_us-h->last_us>UINT32_MAX?UINT32_MAX:h->retry_us-h->last_us);}
     else if(UHS_ON&&h->protocol==P_SD_SIGNAL)sd_signal(h);
-    else if(UHS_ON&&h->tune_attempt&&h->last_us-h->attempt_us>=TUNE_ATTEMPT_US){
+    else if(UHS_ON&&h->tune_attempt&&h->last_us-h->attempt_us>=SUNXI_MMC_TUNING_COMMAND_US){
         /* No completion and no error: this delay fails. Consecutive attempts that hang stop the sweep. */
         h->tune_attempt=0;h->tune_failed=1;
         if(++h->tune_hung>TUNE_HUNG_CAP)fatal(h,SUNXI_MMC_TIMEOUT);

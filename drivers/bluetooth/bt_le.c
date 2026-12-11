@@ -38,6 +38,7 @@
 #define ATT_COMMAND 0x40u
 /* Setup steps, in order. */
 enum { SETUP_BUFFERS = 1, SETUP_EVENTS, SETUP_DONE };
+enum { REJECT_NONE, REJECT_SEND, REJECT_WAIT };
 #define NO_LINK 0xffffffffu
 
 /* The drivers build freestanding, without the C library. */
@@ -67,10 +68,12 @@ static int params_valid(const struct bt_le_params *q)
 static void link_reset(struct bt_le_link *l)
 {
     l->status=l->reason=0;l->handle=0;l->want=0;
+    l->peripheral=l->confirmed=0;
     l->connected=l->current=(struct bt_le_params){0};l->updates=l->params_changed=0;
     l->request=BT_LE_REQUEST_NONE;
-    l->tx_head=l->tx_tail=l->large_used=l->small_used=l->unacked=0;
+    l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=l->unacked=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
+    l->security=0;
     l->frames_in=l->frames_out=l->dropped=l->overflow=l->signal_replies=l->smp_replies=0;
 }
 int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,void *links,size_t stride,unsigned count,
@@ -81,13 +84,14 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
        stride<sizeof(struct bt_le_link)+BT_LE_LINK_BUFFERS(count,att_mtu))return -1;
     *le=(struct bt_le){0};
     le->hci=h;le->command_timeout_us=command_timeout_us;
-    le->base=links;le->stride=stride;le->count=count;le->att_mtu=att_mtu;le->connecting=NO_LINK;
+    le->base=links;le->stride=stride;le->count=count;le->att_mtu=att_mtu;le->connecting=le->accepting=NO_LINK;
     le->pdu_max=BT_LE_PDU_MAX(att_mtu);
     for(unsigned i=0;i<count;++i){
         struct bt_le_link *l=at(le,i);
         *l=(struct bt_le_link){0};
         l->rx=(uint8_t *)l+sizeof(*l);l->rx_capacity=BT_LE_RX_BYTES(count,att_mtu);
         l->large=l->rx+l->rx_capacity;l->small=l->large+BT_LE_TX_LARGE*(4u+att_mtu);
+        l->smp=l->small+BT_LE_TX_SMALL*BT_LE_SMALL_FRAME;
     }
     h->acl_owner=le;
     le->setup=SETUP_BUFFERS;le->state=BT_LE_SETUP;
@@ -97,7 +101,7 @@ int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address
                   uint64_t deadline)
 {
     if(!le||i>=le->count||!address||type>1||!q||!params_valid(q))return -1;
-    if(le->state==BT_LE_SETUP||le->connecting!=NO_LINK)return 0;
+    if(le->state==BT_LE_SETUP||le->connecting!=NO_LINK||le->accepting!=NO_LINK)return 0;
     struct bt_le_link *l=at(le,i);
     if(le->state!=BT_LE_IDLE||l->state!=BT_LE_FREE)return -1;
     link_reset(l);
@@ -105,6 +109,14 @@ int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address
     l->want=OP_LE_CREATE_CONNECTION;l->state=BT_LE_CONNECTING;le->connecting=i;
     return 1;
 }
+int bt_le_accept(struct bt_le *le,unsigned i)
+{
+    if(le->state!=BT_LE_IDLE||i>=le->count||at(le,i)->state!=BT_LE_FREE)return -1;
+    if(le->connecting!=NO_LINK||le->accepting!=NO_LINK)return 0;
+    le->accepting=i;
+    return 1;
+}
+void bt_le_accept_cancel(struct bt_le *le){le->accepting=NO_LINK;}
 static void closed(struct bt_le *le,unsigned i);
 int bt_le_disconnect(struct bt_le *le,unsigned i)
 {
@@ -158,6 +170,10 @@ int bt_le_send(struct bt_le *le,unsigned i,unsigned cid,unsigned large,const uin
         if(large>=BT_LE_TX_LARGE||!n||n>le->att_mtu)return -1;
         if(l->large_used&(1u<<large))return 0;
         l->large_used|=1u<<large;bytes=l->large+large*(4u+le->att_mtu);
+    }else if(cid==BT_LE_CID_SMP){
+        if(!n||n>BT_LE_SMP_PDU_MAX)return -1;
+        if(l->smp_used)return 0;
+        l->smp_used=1;bytes=l->smp;
     }else{
         if(!n||n+4>BT_LE_SMALL_FRAME)return -1;
         unsigned s=0;
@@ -174,12 +190,12 @@ int bt_le_send(struct bt_le *le,unsigned i,unsigned cid,unsigned large,const uin
 
 /* --- received data ------------------------------------------------------------------------------------------------- */
 static unsigned free_bytes(const struct bt_le_link *l){return l->rx_capacity-l->rx_used;}
-/* The oldest PDU, complete, leaves the store. */
-static void consume(const struct bt_le *le,struct bt_le_link *l)
+/* The two high length bits carry the security level at first-fragment receipt. */
+static unsigned rx_length(const uint8_t *p){return le16(p)&0x3fffu;}
+static void consume(struct bt_le_link *l,unsigned offset)
 {
-    (void)le;
-    const unsigned size=4u+le16(l->rx);
-    for(unsigned k=size;k<l->rx_used;++k)l->rx[k-size]=l->rx[k];
+    const unsigned size=4u+rx_length(l->rx+offset);
+    for(unsigned k=offset+size;k<l->rx_used;++k)l->rx[k-size]=l->rx[k];
     l->rx_used-=size;l->rx_open-=size;
 }
 static int signal_frame(struct bt_le *le,unsigned i,const uint8_t *p,unsigned n)
@@ -215,15 +231,15 @@ static void answer(struct bt_le *le,unsigned i)
 {
     struct bt_le_link *l=at(le,i);
     while(l->rx_open){
-        const unsigned length=le16(l->rx),cid=le16(l->rx+2);
-        if(cid==BT_LE_CID_ATT)return;
+        const unsigned length=rx_length(l->rx),cid=le16(l->rx+2);
+        if(cid==BT_LE_CID_ATT||(cid==BT_LE_CID_SMP&&le->security))return;
         int r=1;
         if(cid==BT_LE_CID_SIGNAL)r=signal_frame(le,i,l->rx+4,length);
         else if(cid==BT_LE_CID_SMP)r=smp_frame(le,i,l->rx+4,length);
         else ++l->dropped; /* no connection-oriented channel is open */
         if(r<0){fault(le);return;}
         if(!r)return;
-        consume(le,l);
+        consume(l,0);
     }
 }
 /* Whether a PDU of `length` bytes on cid, whose first payload byte is `first`, may enter the store: a bounded kind
@@ -267,12 +283,13 @@ static int acl(struct bt_le *le,unsigned i,const struct bt_h4_record *rec)
             l->undecided=1;
         }else if(!admit(le,l,cid,length,n>4?data[4]:0,0)){refuse(l,cid,length,n>4?data[4]:0,n-4);return 1;}
         copy(l->rx+l->rx_open,data,n);
+        put16(l->rx+l->rx_open,length|((unsigned)l->security<<14));
         l->rx_used+=n;
     }else{
         if(l->skip){l->skip=n<l->skip?l->skip-n:0;return 1;}
         if(l->rx_used==l->rx_open){++l->dropped;return 1;} /* nothing to continue */
         const uint8_t *h=l->rx+l->rx_open;
-        const unsigned length=le16(h),stored=l->rx_used-l->rx_open-4u;
+        const unsigned length=rx_length(h),stored=l->rx_used-l->rx_open-4u;
         if(stored+n>length){++l->dropped;l->rx_used=l->rx_open;l->undecided=0;return 1;}
         if(l->undecided&&n){
             l->undecided=0;
@@ -283,7 +300,15 @@ static int acl(struct bt_le *le,unsigned i,const struct bt_h4_record *rec)
         copy(l->rx+l->rx_used,data,n);
         l->rx_used+=n;
     }
-    if(!l->undecided&&l->rx_used-l->rx_open-4u==le16(l->rx+l->rx_open)){++l->frames_in;l->rx_open=l->rx_used;}
+    const uint8_t *frame=l->rx+l->rx_open;
+    if(!l->undecided&&l->rx_used-l->rx_open-4u==rx_length(frame)){
+        ++l->frames_in;
+        /* A confirmation completes the transaction at receipt, even behind a request waiting for the event ring. */
+        if(rx_length(frame)==1&&le16(frame+2)==BT_LE_CID_ATT&&frame[4]==0x1e){
+            l->confirmed=1;
+            l->rx_used=l->rx_open;
+        }else l->rx_open=l->rx_used;
+    }
     answer(le,i);
     return le->state==BT_LE_FAULT?-2:1;
 }
@@ -309,7 +334,7 @@ static void closed(struct bt_le *le,unsigned i)
     if(le->sending&&le->sending_link==i)le->sending=2; /* the borrowed packet still leaves; its frame is gone */
     le->acl_credits+=l->unacked;l->unacked=0;
     l->state=BT_LE_CLOSED;l->want=0;l->request=BT_LE_REQUEST_NONE;
-    l->tx_head=l->tx_tail=l->large_used=l->small_used=0;
+    l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
     if(le->connecting==i)le->connecting=NO_LINK;
 }
@@ -350,7 +375,12 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         /* Command Disallowed means the connection completed first; LE Connection Complete follows either way. */
         return 1;
     case OP_DISCONNECT:
-        if(status&&l&&l->state==BT_LE_DISCONNECTING){l->status=(uint8_t)status;closed(le,le->op_link);}
+        if(!l){
+            if(status==0x02)le->reject=REJECT_NONE; /* the handle already closed */
+            else if(status)return refused(le,event,status);
+            return 1;
+        }
+        if(status&&l->state==BT_LE_DISCONNECTING){l->status=(uint8_t)status;closed(le,le->op_link);}
         return 1;
     case OP_LE_CONNECTION_UPDATE:case OP_LE_PARAM_REPLY:case OP_LE_PARAM_NEGATIVE_REPLY:
         /* A refusal leaves the parameters as they are; a success ends in LE Connection Update Complete. */
@@ -362,14 +392,29 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
 static int connection_complete(struct bt_le *le,const uint8_t *p,unsigned n)
 {
     if(n!=19)return fault(le);
-    const unsigned i=le->connecting;
-    if(i==NO_LINK)return -1;
-    struct bt_le_link *l=at(le,i);
     const unsigned status=p[3];
+    const int incoming=!status&&p[6]==1;
+    const unsigned i=incoming?le->accepting:le->connecting;
+    if(i==NO_LINK){
+        if(!incoming)return -1;
+        /* A connection can complete as advertising is disabled. Without a reserved link,
+         * disconnect its handle as Zephyr does on an unmatched peripheral completion. */
+        if(le->reject)return fault(le);
+        le->reject_handle=le16(p+4)&0xfffu;
+        le->reject=REJECT_SEND;
+        return 1;
+    }
+    struct bt_le_link *l=at(le,i);
     if(status){l->status=(uint8_t)status;closed(le,i);return 1;}
-    /* The central role, with the advertiser this link asked for. */
-    if(p[6]!=0||p[7]!=l->peer_type||!same(p+8,l->peer,6))return fault(le);
-    le->connecting=NO_LINK;
+    if(incoming){
+        if(l->state!=BT_LE_FREE||p[7]>1)return fault(le);
+        link_reset(l);
+        l->peripheral=1;l->peer_type=p[7];copy(l->peer,p+8,6);
+        bt_le_accept_cancel(le);
+    }else{
+        if(p[6]!=0||p[7]!=l->peer_type||!same(p+8,l->peer,6))return fault(le);
+        le->connecting=NO_LINK;
+    }
     l->handle=le16(p+4)&0xfffu;
     l->current=(struct bt_le_params){le16(p+14),le16(p+14),le16(p+16),le16(p+18)};
     l->connected=l->current;
@@ -398,7 +443,13 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
         return acknowledgement(le,p,event,n);
     if(event==EV_COMPLETED_PACKETS&&n>=1)return completed(le,p,n);
     if(event==EV_DISCONNECTION_COMPLETE&&n==4){
-        const unsigned i=find(le,le16(p+3)&0xfffu);
+        const unsigned handle=le16(p+3)&0xfffu;
+        if(le->reject&&handle==le->reject_handle){
+            if(p[2])return fault(le);
+            le->reject=REJECT_NONE;
+            return 1;
+        }
+        const unsigned i=find(le,handle);
         if(i==NO_LINK)return -1;
         if(p[2])return fault(le);
         at(le,i)->reason=p[5];closed(le,i);
@@ -441,7 +492,10 @@ static int setup_command(struct bt_le *le,uint64_t now)
     uint8_t p[8]={0};
     switch(le->setup){
     case SETUP_BUFFERS:return issue(le,OP_LE_READ_BUFFER_SIZE,NO_LINK,p,0,now);
-    case SETUP_EVENTS:p[0]=LE_EVENTS;return issue(le,OP_LE_SET_EVENT_MASK,NO_LINK,p,8,now);
+    case SETUP_EVENTS:
+        p[0]=LE_EVENTS;
+        if(le->security){p[0]|=0x80u;p[1]=1u;} /* P-256 and DHKey complete, bits 7 and 8 */
+        return issue(le,OP_LE_SET_EVENT_MASK,NO_LINK,p,8,now);
     default:return 1;
     }
 }
@@ -488,7 +542,8 @@ static void frame_sent(struct bt_le *le,unsigned i)
     struct bt_le_link *l=at(le,i);
     struct bt_le_frame *f=&l->tx[l->tx_tail%BT_LE_TX_FRAMES];
     if(f->sent<f->length)return;
-    if(f->bytes>=l->small)l->small_used&=~(1u<<(unsigned)((f->bytes-l->small)/BT_LE_SMALL_FRAME));
+    if(f->bytes==l->smp)l->smp_used=0;
+    else if(f->bytes>=l->small)l->small_used&=~(1u<<(unsigned)((f->bytes-l->small)/BT_LE_SMALL_FRAME));
     else l->large_used&=~(1u<<(unsigned)((f->bytes-l->large)/(4u+le->att_mtu)));
     ++l->tx_tail;++l->frames_out;
 }
@@ -504,8 +559,16 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         if(l->state==BT_LE_CONNECTED)answer(le,i);
     }
     if(le->state==BT_LE_FAULT)return -1;
+    if(le->reject==REJECT_WAIT&&now>=le->reject_by)return fault(le);
     if(!le->awaiting){
         if(le->state==BT_LE_SETUP){if(setup_command(le,now)<0)return -1;}
+        else if(le->reject==REJECT_SEND){
+            uint8_t p[3]={0,0,0x13};
+            put16(p,le->reject_handle);
+            const int sent=issue(le,OP_DISCONNECT,NO_LINK,p,sizeof(p),now);
+            if(sent<0)return -1;
+            if(sent){le->reject=REJECT_WAIT;le->reject_by=now+le->command_timeout_us;}
+        }
         else for(unsigned k=0;k<le->count&&!le->awaiting;++k)
             if(at(le,k)->want&&link_command(le,k,now)<0)return -1;
     }
@@ -526,17 +589,44 @@ const uint8_t *bt_le_receive(const struct bt_le *le,unsigned i,size_t *n)
     if(!le||i>=le->count||!n)return 0;
     const struct bt_le_link *l=at(le,i);
     if(l->state!=BT_LE_CONNECTED||!l->rx_open||le16(l->rx+2)!=BT_LE_CID_ATT)return 0;
-    *n=le16(l->rx);
+    *n=rx_length(l->rx);
     return l->rx+4;
 }
 void bt_le_receive_release(struct bt_le *le,unsigned i)
 {
     size_t n;
-    if(bt_le_receive(le,i,&n)){consume(le,at(le,i));answer(le,i);}
+    if(bt_le_receive(le,i,&n)){consume(at(le,i),0);answer(le,i);}
+}
+unsigned bt_le_receive_security(const struct bt_le *le,unsigned i)
+{
+    return le16(at(le,i)->rx)>>14;
+}
+static unsigned smp_offset(const struct bt_le_link *l)
+{
+    for(unsigned offset=0;offset<l->rx_open;offset+=4u+rx_length(l->rx+offset))
+        if(le16(l->rx+offset+2u)==BT_LE_CID_SMP)return offset;
+    return l->rx_open;
+}
+const uint8_t *bt_le_receive_smp(const struct bt_le *le,unsigned i,size_t *n,unsigned *security)
+{
+    const struct bt_le_link *l=at(le,i);
+    if(l->state!=BT_LE_CONNECTED)return 0;
+    const unsigned offset=smp_offset(l);
+    if(offset==l->rx_open)return 0;
+    *n=rx_length(l->rx+offset);
+    *security=le16(l->rx+offset)>>14;
+    return l->rx+offset+4u;
+}
+void bt_le_receive_smp_release(struct bt_le *le,unsigned i)
+{
+    struct bt_le_link *l=at(le,i);
+    const unsigned offset=smp_offset(l);
+    if(offset<l->rx_open){consume(l,offset);answer(le,i);}
 }
 uint64_t bt_le_next_deadline(const struct bt_le *le,uint64_t until)
 {
     if(!le)return until;
+    if(le->reject==REJECT_WAIT&&le->reject_by<until)until=le->reject_by;
     for(unsigned i=0;i<le->count;++i){
         const struct bt_le_link *l=at(le,i);
         if(l->state==BT_LE_CONNECTING&&l->connect_by<until)until=l->connect_by;

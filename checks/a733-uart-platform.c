@@ -140,7 +140,8 @@ static void setup(void)
     memset(ccu,0,sizeof(ccu));memset(rccu,0,sizeof(rccu));memset(gic,0,sizeof(gic));
     memset(pio,0,sizeof(pio));memset(rpio,0,sizeof(rpio));
     ccu[0]=UINT32_C(0xf8000000)|(99u<<8)|(99u<<16);
-    assert(a733_clock_leases_init(&clocks,time_read,0));
+    static struct a733_clock_holder clock_holders[3];
+    assert(a733_clock_leases_init(&clocks,time_read,0,A733_CLOCK_HOLDERS(clock_holders)));
     struct a733_pin_handoff handoff={0};
     for (unsigned b=1;b<A733_PIN_BANKS;++b) {
         handoff.authorized[b]=a733_pin_bank_mask(b);

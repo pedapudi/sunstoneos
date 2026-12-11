@@ -89,7 +89,7 @@ int a733_video_unit_init(struct a733_video_unit *u,const struct a733_video_unit_
     if(!u||u->initialized||!o||!o->now_us||!o->enter||!o->leave||!o->read||!o->write||
        !a733_video_unit_scopes(d,c,&shared)||
        !c->clock.id||c->clock.owner!=c->owner||c->clock.shared!=shared||
-       c->clock.exclusive!=a733_video_unit_exclusive(d,c)||c->power_client>=A733_GPU_RESOURCE_CLIENTS||
+       c->clock.exclusive!=a733_video_unit_exclusive(d,c)||!a733_gpu_resources_client(c->power,c->power_client)||
        !c->pck.token||c->pck.mask!=(A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK)||
        c->pck.mode!=A733_GPU_RESOURCE_STABLE)return 0;
     *u=(struct a733_video_unit){.desc=d,.config=*c,.ops=*o,.cookie=cookie,.shared=shared,.initialized=1};

@@ -315,7 +315,7 @@ static int inherited_on(void)
     struct run b=boot(200,1,0);
     assert(b.result==A733_NPU_PLATFORM_READY && tokens_held());
     assert(!d.ppu_writes && s.row.counted==1 && d.owner.domain[1].count==1);
-    assert(m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==1);
+    assert(m.rails.holders[s.rail.id&m.rails.index_mask].pins==1);
     assert(b.ticks<=13 && r.writes<=13 && !r.pmic_reads_before && r.sysctrl==0);
     printf("{\"inherited_on\":{\"ticks\":%u,\"elapsed_us\":%llu,\"settle_us\":%llu,\"local_writes\":%u,\"pck_writes\":%u},",
         b.ticks,(unsigned long long)b.elapsed_us,
@@ -323,7 +323,7 @@ static int inherited_on(void)
     /* Local stop retains the physical domain and its pin. */
     bootstrap_running=1;assert(a733_npu_startup_stop(&s)==A733_NPU_PLATFORM_READY);bootstrap_running=0;
     assert(s.row.counted && d.owner.domain[1].count==1 && tokens_held());
-    assert(m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==1);
+    assert(m.rails.holders[s.rail.id&m.rails.index_mask].pins==1);
     /* Each field below invalidates the inherited-state precheck separately. */
     static const struct { unsigned offset,bit; } unsafe[]={
         {0xb00,31},{0xb04,0},{0xb04,16},{0xb04,17},{0xb04,18},{0x2a0,31}};
@@ -635,7 +635,7 @@ static int power_cycle(void)
         if(variant==5)assert(a733_power_domain_request(&s.row,1)); /* pending service answer */
         if(variant==6)s.stage=A733_NPU_STARTUP_POWER_OFF; /* fabricated legacy stage */
         const unsigned request=atomic_load(&s.row.request),local=r.writes,ppu=d.ppu_writes,pmic=m.writes;
-        const unsigned pins=m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)],reads=r.reads,trace=d.trace_n;
+        const unsigned pins=m.rails.holders[s.rail.id&m.rails.index_mask].pins,reads=r.reads,trace=d.trace_n;
         const uint64_t clock=s.clock.id,rail=s.rail.id,pck=s.pck.token;
         if(variant==1)d.fail_read=1;
         if(variant==2)d.status_override[4]=3;
@@ -652,7 +652,7 @@ static int power_cycle(void)
         assert(a733_npu_startup_power_restart(&s)==A733_NPU_PLATFORM_RETAINED);
         assert(a733_npu_startup_restart(&s)==A733_NPU_PLATFORM_RETAINED);
         assert(s.failed && atomic_load(&s.row.request)==request && s.row.counted && d.owner.domain[1].count==1);
-        assert(s.clock.id==clock && s.rail.id==rail && s.pck.token==pck && m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==pins);
+        assert(s.clock.id==clock && s.rail.id==rail && s.pck.token==pck && m.rails.holders[s.rail.id&m.rails.index_mask].pins==pins);
         assert(r.writes==local && d.ppu_writes==ppu && m.writes==pmic && r.reads==reads && d.trace_n==trace);
         assert((d.ppu[4][0]&15)==8 && (d.ppu[4][2]&15)==8);
         bootstrap_running=0;

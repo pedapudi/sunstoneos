@@ -28,6 +28,7 @@ static int control(void *c, const uint8_t *s, void *p, size_t n) {
 int main(void) {
   struct sunstone_uvc_ops ops = {control, release, 0};
   struct sunstone_uvc s;
+  struct sunstone_uvc_frame storage[8];
   assert(sunstone_uvc_probe_size(0x100) == 26 &&
          sunstone_uvc_probe_size(0x110) == 34 &&
          sunstone_uvc_probe_size(0x150) == 48);
@@ -42,7 +43,7 @@ int main(void) {
   assert(!sunstone_uvc_negotiate(&ops, &c, &m, &alt, &maximum) &&
          alt.alt == 2 && maximum == 4096 && controls == 4);
   uint8_t first[] = {2, 0, 0xff, 0xd8}, last[] = {2, 2, 0xff, 0xd9};
-  sunstone_uvc_init(&s, &ops, 7, 4096);
+  assert(sunstone_uvc_init(&s, &ops, 7, 4096, storage, 8) == 0);
   assert(!sunstone_uvc_payload(&s, 7, first, sizeof(first), first, 0));
   assert(!sunstone_uvc_payload(&s, 7, last, sizeof(last), last, 0));
   const struct sunstone_uvc_frame *f = sunstone_uvc_acquire(&s);
@@ -54,7 +55,7 @@ int main(void) {
   assert(sunstone_uvc_release(&s, f) < 0);
   assert(sunstone_uvc_payload(&s, 7, first, sizeof(first), first, 0) < 0 &&
          releases == 3);
-  sunstone_uvc_init(&s, &ops, 8, 3);
+  assert(sunstone_uvc_init(&s, &ops, 8, 3, storage, 8) == 0);
   assert(!sunstone_uvc_payload(&s, 8, first, sizeof(first), first, 0));
   assert(sunstone_uvc_payload(&s, 8, last, sizeof(last), last, 0) < 0 &&
          releases == 5);
@@ -67,17 +68,23 @@ int main(void) {
   f = sunstone_uvc_acquire(&s);
   assert(f && f->bytes == 1 && f->slice[0].data[0] == 42);
   assert(!sunstone_uvc_release(&s, f));
-  sunstone_uvc_init(&s, &ops, 9, 16);
-  for (unsigned i = 0; i < 3; i++) {
-    fresh[1] = (uint8_t)(2 | (i & 1));
-    assert(!sunstone_uvc_payload(&s, 9, fresh, 3, fresh, 0));
+  assert(sunstone_uvc_init(&s, &ops, 9, 16, storage, 8) == 0);
+  uint8_t complete[8][3];
+  const struct sunstone_uvc_frame *held[8];
+  for (unsigned i = 0; i < 8; i++) {
+    complete[i][0] = 2;
+    complete[i][1] = (uint8_t)(2 | (i & 1));
+    complete[i][2] = (uint8_t)i;
+    assert(!sunstone_uvc_payload(&s, 9, complete[i], sizeof(complete[i]), complete[i], 0));
+    held[i] = sunstone_uvc_acquire(&s);
+    assert(held[i] && held[i]->slice[0].data[0] == i);
   }
-  fresh[1] = 3;
+  fresh[1] = 2;
   assert(sunstone_uvc_payload(&s, 9, fresh, 3, fresh, 0) < 0);
-  for (unsigned i = 0; i < 3; i++) {
-    f = sunstone_uvc_acquire(&s);
-    assert(f);
-    assert(!sunstone_uvc_release(&s, f));
+  sunstone_uvc_disconnect(&s);
+  for (unsigned i = 0; i < 8; i++) {
+    assert(held[i]->slice[0].data[0] == i);
+    assert(!sunstone_uvc_release(&s, held[i]));
   }
   struct sunstone_uvc_negotiation negotiation;
   c.version = 0x110;
@@ -127,7 +134,7 @@ int main(void) {
     assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 26) == 1);
     assert(!sunstone_uvc_negotiate_complete(&negotiation, 0, 0));
   }
-  sunstone_uvc_init(&s, &ops, 12, 10000);
+  assert(sunstone_uvc_init(&s, &ops, 12, 10000, storage, 8) == 0);
   uint8_t bulk_start[] = {2, 2, 10, 20}, bulk_end[] = {30, 40};
   assert(!sunstone_uvc_payload_fragment(&s, 12, bulk_start, 4, bulk_start, 0, 1,
                                         0));
@@ -137,7 +144,7 @@ int main(void) {
   f = sunstone_uvc_acquire(&s);
   assert(f && f->bytes == 4 && f->slices == 2 && f->slice[1].data[1] == 40);
   assert(!sunstone_uvc_release_ticket(&s, f, f->generation, f->sequence));
-  sunstone_uvc_init(&s, &ops, 13, 100);
+  assert(sunstone_uvc_init(&s, &ops, 13, 100, storage, 8) == 0);
   uint8_t error_start[] = {2, 1, 42}, error_end[] = {2, 3, 43},
           recovered[] = {2, 2, 44};
   assert(sunstone_uvc_payload(&s, 13, error_start, 3, error_start, -1) < 0);

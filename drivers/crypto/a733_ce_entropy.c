@@ -27,7 +27,7 @@ int a733_ce_entropy_attach(struct a733_ce_entropy *s,struct a733_ce_session *eng
         !a733_ce_session_outside(engine,s,offsetof(struct a733_ce_entropy,owned_session)) ||
         !a733_ranges_disjoint(s,sizeof(*s),engine->binding.pool,sizeof(*engine->binding.pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)engine->binding.pool->backing.cpu,engine->binding.pool->backing.bytes) ||
-        !a733_ranges_disjoint(s,sizeof(*s),engine->binding.registry,sizeof(*engine->binding.registry)) ||
+        !a733_clock_storage_disjoint(engine->binding.registry,s,sizeof(*s)) ||
         (engine!=&s->owned_session && !a733_ranges_disjoint(s,sizeof(*s),engine,sizeof(*engine)))) return 0;
     s->self=(uintptr_t)s;s->engine=engine;s->bound_engine=engine;
     s->next_generation=1;s->initialized=1;atomic_init(&s->busy,0);return 1;
@@ -39,7 +39,7 @@ int a733_ce_entropy_bind(struct a733_ce_entropy *s,struct device_memory_pool *po
     if (!s || s->initialized || !pool || !c || !(a733_ce_capabilities(c->profile)&A733_CE_CAP_TRNG) ||
         !a733_ranges_disjoint(s,sizeof(*s),pool,sizeof(*pool)) ||
         !a733_ranges_disjoint(s,sizeof(*s),(void *)pool->backing.cpu,pool->backing.bytes) ||
-        !a733_ranges_disjoint(s,sizeof(*s),registry,sizeof(*registry)) ||
+        !a733_clock_storage_disjoint(registry,s,sizeof(*s)) ||
         !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c)) || !a733_ranges_disjoint(s,sizeof(*s),o,sizeof(*o)) ||
         !a733_ranges_disjoint(s,sizeof(*s),token,sizeof(*token))) return 0;
     if (!a733_ce_session_bind(&s->owned_session,pool,lease,c,o,cookie,registry,token)) return 0;

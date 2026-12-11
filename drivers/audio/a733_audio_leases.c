@@ -10,7 +10,7 @@ static enum a733_i2s_resource_result acquire(void *ctx,enum a733_audio_scope sco
     if(!b || !b->initialized || b->failed || scope<A733_AUDIO_REFERENCE || scope>A733_AUDIO_LOCAL)
         return A733_I2S_RESOURCE_RETAINED;
     if(!a733_ranges_disjoint(b,sizeof(*b),out,sizeof(*out)) ||
-        !a733_ranges_disjoint(b->registry,sizeof(*b->registry),out,sizeof(*out)))return fault(b);
+        !a733_clock_storage_disjoint(b->registry,out,sizeof(*out)))return fault(b);
     struct a733_clock_token *t=&b->tokens[scope-1];
     if(out->id || t->id)return fault(b); /* No asynchronous registry acquisition. */
     a733_clock_mask_t shared=scope==A733_AUDIO_REFERENCE ? A733_CLOCK_REF :
@@ -30,7 +30,7 @@ static enum a733_i2s_resource_result publish(void *ctx,const struct a733_audio_t
     unsigned from=old?old->scope:0,to=from==A733_AUDIO_CHANGE?A733_AUDIO_STABLE:A733_AUDIO_CHANGE;
     if(!a733_ranges_disjoint(b,sizeof(*b),old,sizeof(*old)) || !a733_ranges_disjoint(b,sizeof(*b),out,sizeof(*out)) ||
         !a733_ranges_disjoint(old,sizeof(*old),out,sizeof(*out)) ||
-        !a733_ranges_disjoint(b->registry,sizeof(*b->registry),out,sizeof(*out)) ||
+        !a733_clock_storage_disjoint(b->registry,out,sizeof(*out)) ||
         (from!=A733_AUDIO_CHANGE && from!=A733_AUDIO_STABLE) ||
         !old->id || old->id!=b->tokens[from-1].id ||
         out->id || b->tokens[to-1].id ||

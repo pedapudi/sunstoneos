@@ -34,7 +34,8 @@ def main():
     a.output.mkdir(parents=True, exist_ok=False)
     units = json.loads((a.build / 'compile_commands.json').read_text())
     unit = next(v for v in units if v['file'].endswith('/apps/os/capture.c'))
-    flags = shlex.split(unit['command'])
+    compiled_root = str(Path(unit['file']).resolve().parents[2])
+    flags = [flag.replace(compiled_root, str(ROOT)) for flag in shlex.split(unit['command'])]
     flags = flags[:flags.index('-o')]
     assert '-DSUNSTONE_A733_OS_HEADSET=1' not in flags
     cross = flags + [str(ROOT / 'checks/os-audio-replay.c'), str(ROOT / 'runtime/memory.c'),

@@ -1,12 +1,13 @@
 #ifndef SUNSTONE_A733_GPU_RESOURCES_H
 #define SUNSTONE_A733_GPU_RESOURCES_H
+#include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include "a733_gpu_power.h"
+#include "a733_range.h"
 
 #define A733_GPU_RESOURCE_CLIENTS 16u
 #define A733_GPU_RESOURCE_GUARDS 16u
-#define A733_GPU_RESOURCE_SLOTS (A733_GPU_RESOURCE_CLIENTS + A733_GPU_RESOURCE_GUARDS)
 #define A733_GPU_RESOURCE_OSC       (1u << 0)
 #define A733_GPU_RESOURCE_PARENT    (1u << 1)
 #define A733_GPU_RESOURCE_RAIL      (1u << 2)
@@ -57,6 +58,10 @@ struct a733_gpu_resource_lease {
     uint32_t mask;
     enum a733_gpu_resource_mode mode;
 };
+struct a733_gpu_resource_client {
+    unsigned id;
+    struct a733_gpu_resource_lease lease;
+};
 struct a733_gpu_rail_guard {
     struct a733_gpu_resource_lease lease;
     unsigned client;
@@ -65,19 +70,40 @@ struct a733_gpu_resource_manager {
     struct a733_gpu_resource_ops ops;
     void *context;
     atomic_uint busy;
-    uint64_t next_token, last_now, deadline;
-    struct a733_gpu_resource_lease leases[A733_GPU_RESOURCE_SLOTS];
+    uint64_t next_token, last_now, deadline, client_index_mask;
+    struct a733_gpu_resource_client *clients;
+    size_t client_count;
+    struct a733_gpu_resource_lease leases[A733_GPU_RESOURCE_CLIENTS];
+    struct a733_gpu_resource_lease guards[A733_GPU_RESOURCE_GUARDS];
     enum a733_gpu_resource_error error;
     uint32_t initialized, failed, stage, last_value;
-    uint32_t rail_guards;
     struct a733_gpu_resource_rail rail;
 };
+/* The initialized manager owns its embedded storage and its declared client array. */
+static inline int a733_gpu_resources_storage_disjoint(const struct a733_gpu_resource_manager *m,
+    const void *p,size_t bytes)
+{
+    return a733_ranges_disjoint(m,sizeof(*m),p,bytes) &&
+        (!m->clients || (m->client_count<=SIZE_MAX/sizeof(*m->clients) &&
+            a733_ranges_disjoint(m->clients,m->client_count*sizeof(*m->clients),p,bytes)));
+}
 /* Initialize zeroed storage once, before concurrent access. Context and callback
  * storage must remain stable; ops must not overlap manager. One manager controls
  * these resources globally. Client IDs are trusted privileged registrations.
  */
+/* Compatibility constructor for callers with an implicit registration of IDs 0–15. */
 int a733_gpu_resources_init(struct a733_gpu_resource_manager *,
                            const struct a733_gpu_resource_ops *, void *);
+/* Declare distinct ordinary IDs and supply one zeroed lease record per ID.
+ * Keep the array pinned and its IDs immutable for the manager lifetime. */
+int a733_gpu_resources_init_clients(struct a733_gpu_resource_manager *,
+    const struct a733_gpu_resource_ops *, void *, struct a733_gpu_resource_client *, size_t);
+/* The returned address identifies a registered client. Read lease contents
+ * only under the manager lock or before concurrent use. */
+const struct a733_gpu_resource_lease *a733_gpu_resources_client(
+    const struct a733_gpu_resource_manager *, unsigned);
+/* Construction-time check, before concurrent use. */
+int a733_gpu_resources_empty(const struct a733_gpu_resource_manager *);
 /* Reserve requested resources, adding oscillator dependencies. LOCAL requires
  * ALL or A733_GPU_RESOURCE_GPU and is exclusive. Other stable leases may share
  * matching resources. Verify inherited clocks/rail and enable requested
@@ -122,8 +148,8 @@ enum a733_gpu_resource_result a733_gpu_resources_release(
 enum a733_gpu_resource_result a733_gpu_resources_status(
     struct a733_gpu_resource_manager *, unsigned client, const struct a733_gpu_resource_lease *);
 /* Metadata-only bridge for the common rail ledger. Allocate one free manager
- * bridge slot16–31 with RAIL STABLE or CHANGE ownership. Legacy client IDs
- * remain0–15; bridge admission cannot consume a caller's fixed client slot. Existing GPU acquisitions/change
+ * bridge record with RAIL STABLE or CHANGE ownership. The bridge has a
+ * separate token namespace and storage from ordinary clients. Existing GPU acquisitions/change
  * guards conflict normally. No clock sample, I2C/MMIO, gate enable, voltage
  * proof or power readiness occurs. The ledger owns the private returned guard.
  * Status/end authenticate client, token, mask and mode plus bridge provenance.

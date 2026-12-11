@@ -16,8 +16,7 @@ static struct ss_grant grant;
 static uint64_t counter;
 static int active=1,granted=1;
 static uint8_t input[8192];
-/* The capture buffer, which ss_capture_open holds from the memory service: the headroom and at least 8,192 bytes of frames,
- * readable and writable at EL0. */
+/* The model can grant headroom and the PCM span for any admitted format. */
 static uint8_t capture_storage[SS_CAPTURE_HEADROOM+8192];
 static unsigned held;
 const struct ss_grant *ss_grant(void){return granted?&grant:NULL;}
@@ -35,7 +34,9 @@ static void check(int ok,unsigned code)
 }
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {
-    check(bytes==sizeof(capture_storage)&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&base&&!held,15);
+    const size_t pcm=(size_t)format.max_frames*format.channels*(format.bits/8);
+    check(bytes==SS_CAPTURE_HEADROOM+pcm&&bytes<=sizeof(capture_storage)&&
+          access==(SS_MEMORY_READ|SS_MEMORY_WRITE)&&base&&!held,15);
     held=1;*base=capture_storage;return SS_MEMORY_OK;
 }
 int os_memory_held_release(void *base){(void)base;check(0,97);return SS_MEMORY_FAILED;}
@@ -59,7 +60,7 @@ static void reset(unsigned frames,unsigned channels,unsigned bits,unsigned heade
     counter=0;active=granted=1;
 }
 /* Open capture in the case's format: the buffer, which replay needs. */
-static void open_format(void){check(ss_capture_open(&format)==1&&held&&opened.buffer==capture_storage&&opened.capacity==8192,16);}
+static void open_format(void){check(ss_capture_open(&format)==1&&held&&opened.buffer==capture_storage&&opened.capacity==(size_t)format.max_frames*format.channels*(format.bits/8),16);}
 static void payload(uint32_t sequence,unsigned first,unsigned frames,unsigned header)
 {
     void *pcm=NULL;size_t bytes=0;

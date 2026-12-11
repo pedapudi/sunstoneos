@@ -108,10 +108,15 @@ def image_data(raw):
               'plane','slot','table','source','output','bytes','pool_start','pool_end')
         profile=dict(zip(keys,struct.unpack('<14I2Q',value)))
         k=profile['size'];require(0<=k<len(modes),'Unsupported camera size enum')
-        w,h=modes[k];plane=w*h;slot=page(plane)+4096;table=36864 if k==9 else 32768
-        require(profile['stream'] in (0,1),'Unsupported camera operation')
-        source=table+8192+(4 if profile['stream'] else 2)*slot
-        expected=(0x43414d50,1,k,w,h,0,0x3631564e,profile['stream'],plane,slot,table,source,2*plane,72,first,last)
+        w,h=modes[k];plane=w*h;slot=page(plane)+4096
+        require(profile['stream'] in (0,1) and profile['version'] in (1,2),'Unsupported camera profile')
+        mapped=8192+(4 if profile['stream'] else 2)*slot
+        if profile['version']==1:
+            table=36864 if k==9 else 32768
+        else:
+            table=16384+4096*((mapped+(1<<22)-1)//(1<<22))
+        source=table+mapped
+        expected=(0x43414d50,profile['version'],k,w,h,0,0x3631564e,profile['stream'],plane,slot,table,source,2*plane,72,first,last)
         require(tuple(profile.values())==expected,'Camera immutable geometry differs')
         profile['legacy']=False
     large=not profile['legacy'] and profile['source']+page(profile['output'])>2097152
@@ -142,7 +147,7 @@ def field(raw,layout,name):
 def number(raw,layout,name):return int.from_bytes(field(raw,layout,name),'little')
 def session_profile(raw,layout,identity):
     require(len(raw)==layout['size'] and struct.unpack_from('<3Q',raw)==(0x4153373343415332,2,len(raw)),'Invalid supervised camera session')
-    keys=['epoch','generation','lease','pck_client','shared.identity','shared.pmic.owner','shared.pmic.identity',
+    keys=['epoch','generation','lease','shared.identity','shared.pmic.owner','shared.pmic.identity',
           'shared.pmic.startup_deadline','shared.usb.owner','shared.usb.handoff','shared.usb.deadline_us',
           'camera.version','camera.bytes','camera.owner','camera.epoch','camera.generation','camera.lease',
           'camera.deadline_us','camera.proof','camera.origin','camera.excluded_masters','camera.powered_masters',
@@ -152,7 +157,7 @@ def session_profile(raw,layout,identity):
           'media.owner','media.handoff','media.deadline_us','media.groups','media.camera_mclk_mask']
     values={k:number(raw,layout,k) for k in keys}
     epoch,generation,lease=(values[k] for k in ('epoch','generation','lease'))
-    require(all((epoch,generation,lease)) and values['pck_client']<16,'Camera launch identities differ')
+    require(all((epoch,generation,lease)),'Camera launch identities differ')
     require(field(raw,layout,'image')==identity and field(raw,layout,'camera.build')==identity,'Camera image binding differs')
     require(all(any(field(raw,layout,k)) for k in ('evidence','memory','recovery')) and
         field(raw,layout,'camera.evidence')==field(raw,layout,'evidence'),'Camera evidence binding missing')

@@ -41,7 +41,6 @@ class Machine:
   locks=self.shared+self.usb['locks'];ll=image.layouts['a733_platform_locks'];clock=self.shared+self.usb['clocks'];pins=self.shared+self.usb['pins'];rails=self.shared+self.usb['rails'];pmic=self.shared+self.usb['pmic'];gpu=self.shared+self.usb['gpu']
   self.locks=locks;self.clock=clock;self.rails=rails;self.pmic=pmic
   self.write(locks+ll['initialized'],1);self.write(locks+ll['mutex'],1,8);self.write(locks+ll['now'],image.address('a733_counter_clock_now'),8);self.write(locks+ll['context'],self.shared+self.usb['counter'],8)
-  cl=image.layouts['a733_clock_leases'];self.write(clock+cl['initialized'],1);self.write(clock+cl['next_id'],1,8);self.write(clock+cl['now'],image.address('a733_counter_clock_now'),8)
   self.write(pins+image.layouts['a733_pins']['initialized'],1)
   rl=image.layouts['a733_rail_leases'];rb=image.layouts['a733_rail_binding'];self.write(rails+rl['self'],rails,8);self.write(rails+rl['binding']+rb['clocks'],clock,8);self.write(rails+rl['binding']+rb['gpu'],gpu,8)
   pl=image.layouts['a733_pmic'];po=image.layouts['a733_pmic_ops'];self.write(pmic+pl['clocks'],clock,8);self.write(pmic+pl['pins'],pins,8);self.write(pmic+pl['rails'],rails,8);self.write(pmic+pl['cookie'],self.native,8);self.write(pmic+pl['pmic_bus_ops']+po['outside'],image.address('outside','/drivers/storage/a733_mmc_platform_native.c'),8)
@@ -57,6 +56,7 @@ class Machine:
   # 3387ddc0), sees a full FIFO until tud_vendor_tx_cb drains it.
   if 'tud_vendor_n_write_available' in image.symbols:self.hooks[image.address('tud_vendor_n_write_available')]='tud_vendor_n_write_available'
   self.cpu.hook_add(UC_HOOK_CODE,self.code);self.cpu.hook_add(UC_HOOK_MEM_READ,self.read_mmio,begin=0x02000000,end=0x07ffffff);self.cpu.hook_add(UC_HOOK_MEM_WRITE,self.write_mmio,begin=0x02000000,end=0x07ffffff)
+  assert self.call('a733_clock_leases_init',clock,image.address('a733_counter_clock_now'),self.shared+self.usb['counter'],image.address('board_clock_holders'),1)==1
  def write(self,a,v,n=4):self.cpu.mem_write(a,int(v).to_bytes(n,'little'))
  def read(self,a,n=4):return int.from_bytes(self.cpu.mem_read(a,n),'little')
  def field(self,n):return self.read(self.base+self.layout[n])

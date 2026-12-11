@@ -118,20 +118,20 @@ for case in ('timely-record','timeout-then-late-record','owed-fault-record','wro
     image.layouts.update(Image(a.image,['pvr_gpu_service_reply']).layouts)
     hook_addresses(u,hooks,hook)
     sf(q,'pvr_compute_queue','service',service,8)
-    lease=SCRATCH + 0x54000
+    lease=SCRATCH+0x54000
     sf(q,'pvr_compute_queue','lease',lease,8)
     sf(q,'pvr_compute_queue','lease_count',1)
     sf(q,'pvr_compute_queue','max_bindings',1)
     sf(lease,'gpu_queue_lease_info','bytes',2097152,8)
-    clients=SCRATCH + 0x62000
+    clients=SCRATCH+0x62000
     sf(service,'pvr_gpu_service','clients',clients,8);sf(service,'pvr_gpu_service','client_count',1)
     sf(clients,'pvr_gpu_service_client','task',0x1234,8)
-    submitter=SCRATCH + 0x63000
+    submitter=SCRATCH+0x63000
     sf(service,'pvr_gpu_service','requests',0x6789,8)
     sf(service,'pvr_gpu_service','published_epoch',1,8)
     sf(service,'pvr_gpu_service','worker',worker,8)
     assert call('pvr_compute_queue_client_bind',q,submitter,1)==1
-    sf(field(submitter,'pvr_compute_queue_client','slot'),'gpu_queue_job','binding_data',SCRATCH + 0x55000,8)
+    sf(field(submitter,'pvr_compute_queue_client','slot'),'gpu_queue_job','binding_data',SCRATCH+0x55000,8)
     state['scheduler']=2
     if case.startswith('create-'):
         config=SCRATCH+0x60000;program=SCRATCH+0x61000

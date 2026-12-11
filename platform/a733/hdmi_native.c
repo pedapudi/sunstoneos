@@ -306,7 +306,7 @@ int a733_hdmi_native_init(struct a733_hdmi_native *n,const struct a733_hdmi_nati
         (c->request.source==A733_HDMI_FRAMEBUFFER&&c->recovery_mode!=A733_HDMI_SUPERVISED_FRAMEBUFFER)||
         (c->request.source==A733_HDMI_PATTERN&&(c->pixel_source||c->pixel_context))||
         !c->request.initial.id||!c->request.initial.generation||
-        c->pck_client>=A733_GPU_RESOURCE_CLIENTS||
+        !a733_gpu_resources_client(c->pck,c->pck_client)||
         !c->locks->initialized||c->locks->now!=a733_counter_clock_now||
         !a733_ranges_disjoint(n,sizeof(*n),c->locks->context,sizeof(struct a733_counter_clock))||
         !a733_ranges_disjoint(c,sizeof(*c),c->locks->context,sizeof(struct a733_counter_clock))||
@@ -320,6 +320,10 @@ int a733_hdmi_native_init(struct a733_hdmi_native *n,const struct a733_hdmi_nati
         sizeof(*c->pmic),sizeof(*c->locks),sizeof(*c->pck)};
     for(unsigned i=0;i<7;++i)for(unsigned j=i+1;j<7;++j)
         if(!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j]))return 0;
+    for(unsigned i=2;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=c->rails && !a733_rail_storage_disjoint(c->rails,objects[i],sizes[i]))return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=c->clocks && !a733_clock_storage_disjoint(c->clocks,objects[i],sizes[i]))return 0;
     n->self=n;n->config=*c;n->sealed=*c;
     n->grant=(struct a733_hdmi_reservation){.generation=c->epoch,.system_owner=c->owner,
         .system_generation=c->epoch,.inactive_epoch=c->epoch,.recovery_epoch=c->recovery,

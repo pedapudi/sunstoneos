@@ -65,22 +65,22 @@ int main(int argc, char **argv)
         assert(!a733_storage_bounds_allows(&b, f0, 0) && !a733_storage_bounds_allows(&b, UINT64_MAX, 2));
         assert(f0 == 0 || !a733_storage_bounds_allows(&b, f0 - 1, 2));
     }
-    /* The register-level rule for CMD25: the exact word, 512-byte blocks, at most 256 of them, an admitted range. */
+    /* The register-level rule for CMD25: the exact word, 512-byte blocks, within the 264-block test chain, an admitted range. */
     {
         const uint32_t cmd = (1u << 31) | (1u << 13) | (1u << 12) | (1u << 10) | (1u << 9) | (1u << 8) | (1u << 6) | 25u;
         uint64_t f0 = wfirst(&b, b.writes - 1), c = wcount(&b, b.writes - 1);
-        uint32_t blocks = c < 256 ? (uint32_t)c : 256;
-        assert(a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, blocks * 512));
-        assert(a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)(f0 + c - 1), 512, 512));
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)(f0 + c - 1), 512, 1024));          /* runs past the range */
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)(f0 - 1), 512, 512));
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd ^ (1u << 12), (uint32_t)f0, 512, 512));       /* no automatic stop */
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd ^ (1u << 10), (uint32_t)f0, 512, 512));       /* a read */
-        assert(!a733_storage_bounds_cmd25_ok(&b, (cmd & ~63u) | 24u, (uint32_t)f0, 512, 512));     /* CMD24 */
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd | (1u << 7), (uint32_t)f0, 512, 512));
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 256, 512) && !a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 1024, 512));
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, 0) && !a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, 513));
-        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, 257 * 512));
+        uint32_t blocks = c < 264 ? (uint32_t)c : 264;
+        assert(a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, blocks * 512, 264));
+        assert(a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)(f0 + c - 1), 512, 512, 264));
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)(f0 + c - 1), 512, 1024, 264));          /* runs past the range */
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)(f0 - 1), 512, 512, 264));
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd ^ (1u << 12), (uint32_t)f0, 512, 512, 264));       /* no automatic stop */
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd ^ (1u << 10), (uint32_t)f0, 512, 512, 264));       /* a read */
+        assert(!a733_storage_bounds_cmd25_ok(&b, (cmd & ~63u) | 24u, (uint32_t)f0, 512, 512, 264));     /* CMD24 */
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd | (1u << 7), (uint32_t)f0, 512, 512, 264));
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 256, 512, 264) && !a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 1024, 512, 264));
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, 0, 264) && !a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, 513, 264));
+        assert(!a733_storage_bounds_cmd25_ok(&b, cmd, (uint32_t)f0, 512, 265 * 512, 264));
         assert(a733_storage_bounds_threshold_ok(&b) && !a733_storage_bounds_threshold_ok(NULL));
     }
     /* The blob must not change after parse: with every kernel byte writable at EL0, each use re-hashes it. */
@@ -115,7 +115,7 @@ int main(int argc, char **argv)
     assert(!a733_storage_bounds_verify(&c, read_sector, NULL) && c.state == A733_BOUNDS_CLOSED);
     assert(!a733_storage_bounds_allows(&c, wfirst(&c, 0), 1) && !a733_storage_bounds_verify(&c, read_sector, NULL));
     assert(!a733_storage_bounds_cmd25_ok(&c, (1u << 31) | (1u << 13) | (1u << 12) | (1u << 10) | (1u << 9) | (1u << 8) | (1u << 6) | 25u,
-                                         (uint32_t)wfirst(&c, 0), 512, 512) && !a733_storage_bounds_threshold_ok(&c));
+                                         (uint32_t)wfirst(&c, 0), 512, 512, 264) && !a733_storage_bounds_threshold_ok(&c));
     /* A read failure closes it as well. */
     struct a733_storage_bounds d = {0};
     assert(a733_storage_bounds_parse(&d, blob, n));

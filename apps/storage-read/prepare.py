@@ -82,7 +82,7 @@ def embedded_reference(image,session):
     if sd and struct.unpack_from('<I',session,860)[0]:
         markers.append(('storage_read_sd_modes',struct.pack('<4Q',0x4153373353444d31,2,15,400000000)))
     if sd:
-        markers.append(('storage_read_dma_geometry',struct.pack('<6Q',0x4153373353444431,1,12,64,0x41c00000,528)))
+        markers.append(('storage_read_dma_geometry',struct.pack('<6Q',0x4153373353444431,1,12,64,0x41c00000,144)))
     for name,body in markers:
         require(name in symbols,'Missing immutable SD0 geometry.')
         first,size=symbols[name];require(size==len(body),'Wrong SD0 geometry size.')

@@ -80,6 +80,13 @@ int a733_i2s_stream_valid(const struct a733_i2s_stream_profile *p,const struct a
         t->descriptors.access!=A733_DMA_DESCRIPTORS || t->descriptors.bytes<t->count*64 ||
         t->descriptors.bus>UINT32_C(0xfffff800)-t->count*64 ||
         (p->direction==A733_I2S_TRANSMIT && p->format.first_slot))return 0;
+    const int cyclic_rx=p->cyclic&&p->direction==A733_I2S_RECEIVE;
+    if(cyclic_rx){
+        if(t->count<4||!p->rx_staging||((uintptr_t)p->rx_staging&63)||
+           p->rx_staging_bytes<t->segments[0].bytes||
+           p->rx_staging_bytes>UINTPTR_MAX-(uintptr_t)p->rx_staging||
+           !a733_ranges_disjoint_nonempty(p->rx_staging,p->rx_staging_bytes,t->descriptors.cpu,t->descriptors.bytes))return 0;
+    }else if(p->rx_staging||p->rx_staging_bytes)return 0;
     for(size_t i=0;i<t->count;++i) {
         const struct a733_dma_segment *g=&t->segments[i];
         const struct a733_dma_mapping *m=&t->mappings[i];
@@ -92,8 +99,9 @@ int a733_i2s_stream_valid(const struct a733_i2s_stream_profile *p,const struct a
                 p->direction==A733_I2S_RECEIVE?A733_I2S0_RXFIFO:A733_I2S0_TXFIFO) ||
             fifo->request!=(p->route==A733_I2S_ROUTE_HDMI3?6u:3u) || fifo->width!=plan.dma_width || ram->width!=plan.dma_width ||
             fifo->burst!=8 || ram->burst!=8 || a733_dma_mappings_overlap(m,&t->descriptors) ||
-            (p->cyclic && (g->bytes!=m->bytes || (p->direction==A733_I2S_RECEIVE &&
-             (t->count<4 || g->bytes>A733_I2S_PERIOD_CAPACITY || m->bus>UINT32_MAX-m->bytes)))))return 0;
+            (p->cyclic && g->bytes!=m->bytes) ||
+            (cyclic_rx&&(m->bus>UINT32_MAX-m->bytes||
+             !a733_ranges_disjoint_nonempty(p->rx_staging,p->rx_staging_bytes,m->cpu,m->bytes))))return 0;
         for(size_t k=0;k<i;++k)if(a733_dma_mappings_overlap(m,&t->mappings[k]))return 0;
     }
     return 1;
@@ -131,13 +139,28 @@ static enum a733_i2s_status configure(struct a733_i2s_stream *s)
         !now(s))return fault(s);
     s->deadline=0;return s->status=A733_I2S_READY;
 }
+static uint64_t cyclic_window(const struct a733_i2s_stream_profile *p,uint64_t frames)
+{
+    const uint64_t rate=p->format.rate_hz;
+    const uint64_t period=(frames*1000000+rate-1)/rate;
+    const uint64_t window=period+p->operation_us;
+    /* A longer period needs time for its samples and a register operation.
+     * Stop observing before half the 32-bit package count could elapse. */
+    const uint64_t unambiguous_seconds=(uint64_t)INT32_MAX*frames/rate;
+    const uint64_t unambiguous=unambiguous_seconds>UINT64_MAX/1000000?
+        UINT64_MAX:unambiguous_seconds*1000000;
+    if(window>=unambiguous)return unambiguous;
+    return window<1000000?1000000:window;
+}
 static enum a733_i2s_status open_stream(struct a733_i2s_stream *s,
     const struct a733_i2s_stream_profile *p,const struct a733_dma_transfer *t,
     struct a733_dma_controller *dma,unsigned channel,uint64_t deadline,
     unsigned duplex,struct a733_i2s_stream *peer)
 {
     if(!s || s->self || !a733_i2s_stream_valid(p,t) || (duplex && p->route!=A733_I2S_ROUTE_I2S0) || !dma || !dma->initialized ||
-        dma->base!=0x04601000u || channel>=A733_DMA_CHANNELS || !deadline)return A733_I2S_INVALID;
+        dma->base!=0x04601000u || channel>=A733_DMA_CHANNELS || !deadline ||
+        (p->rx_staging&&!a733_ranges_disjoint_nonempty(p->rx_staging,p->rx_staging_bytes,s,sizeof(*s))))
+        return A733_I2S_INVALID;
     struct a733_i2s_plan plan;if(!a733_i2s_plan(&p->format,&plan))return A733_I2S_INVALID;
     if(p->direction==A733_I2S_TRANSMIT) {
         plan.pb_mask=(plan.pb_mask&~(1u<<8))|(1u<<7);plan.ctl|=1u<<8;
@@ -152,6 +175,7 @@ static enum a733_i2s_status open_stream(struct a733_i2s_stream *s,
     *s=(struct a733_i2s_stream){.self=s,.profile=*p,.plan=plan,.dma=dma,.catalogue=t,
         .deadline=deadline,.time=n,.channel=channel,.count=(unsigned)t->count,.duplex=duplex,
         .status=A733_I2S_OPENING,.current=A733_I2S_STREAM_PERIODS};
+    if(p->cyclic)s->cyclic_window_us=cyclic_window(p,t->segments[0].bytes/plan.frame_bytes);
     if(peer){
         s->peer=peer;peer->peer=s;s->platform_held=1;s->stage=CONFIGURE;
         return s->status;
@@ -300,10 +324,8 @@ static int cyclic_frames(struct a733_i2s_stream *s)
     if(!a733_dma_cyclic_progress(s->dma,s->channel,&count) || count>UINT64_MAX/frames)return 0;
     uint64_t total=count*frames;
     uint64_t elapsed=s->time-s->cyclic_since,rate=s->profile.format.rate_hz;
-    /* Observe at least once per second: even the maximum supported sample
-     * demand cannot complete 2^32 nonempty periods in that interval. The
-     * cumulative rate bound separately rejects implausible forward jumps. */
-    if(s->time-s->cyclic_observed_us>=1000000 || elapsed>UINT64_MAX/rate || elapsed*rate/1000000>UINT64_MAX-128 ||
+    if(s->time-s->cyclic_observed_us>=s->cyclic_window_us ||
+       elapsed>UINT64_MAX/rate || elapsed*rate/1000000>UINT64_MAX-128 ||
        total>elapsed*rate/1000000+128 || total<s->frames)return 0;
     s->cyclic_observed_us=s->time;s->frames=total;return 1;
 }
@@ -320,7 +342,7 @@ static enum a733_i2s_status cyclic_active(struct a733_i2s_stream *s)
         if(s->raw_next>UINT64_MAX-s->count || count>s->raw_next+s->count-2)return stop(s,A733_I2S_FAILED);
         if(s->snapshot_state==FREE && count>=s->raw_next+2) {
             uint64_t before=s->time;
-            int copied=a733_dma_cyclic_rx_copy(s->dma,s->channel,s->raw_next,s->snapshot,s->catalogue->segments[0].bytes);
+            int copied=a733_dma_cyclic_rx_copy(s->dma,s->channel,s->raw_next,s->profile.rx_staging,s->catalogue->segments[0].bytes);
             if(copied<0)return stop(s,A733_I2S_FAILED);
             if(copied) {
                 uint32_t counter;if(!rd(s,RXCNT,&counter) || !cyclic_frames(s) || !now(s))return fault(s);
@@ -503,8 +525,9 @@ int a733_i2s_stream_get(struct a733_i2s_stream *s,struct a733_i2s_period *out)
 int a733_i2s_stream_copy(const struct a733_i2s_stream *s,uint64_t ticket,void *out,size_t bytes)
 {
     if(!s || s->self!=s || !out || !s->profile.cyclic || tx(s) ||
-       s->snapshot_state!=CLIENT || s->snapshot_result.ticket!=ticket || bytes!=s->catalogue->segments[0].bytes)return 0;
-    unsigned char *p=out;for(size_t i=0;i<bytes;++i)p[i]=s->snapshot[i];return 1;
+       s->snapshot_state!=CLIENT || s->snapshot_result.ticket!=ticket || bytes!=s->catalogue->segments[0].bytes||
+       !a733_ranges_disjoint_nonempty(out,bytes,s->profile.rx_staging,s->profile.rx_staging_bytes))return 0;
+    memcpy(out,s->profile.rx_staging,bytes);return 1;
 }
 int a733_i2s_stream_put(struct a733_i2s_stream *s,uint64_t ticket)
 {

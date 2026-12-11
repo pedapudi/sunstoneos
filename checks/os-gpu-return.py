@@ -26,7 +26,7 @@ p.add_argument('--case',action='append')
 a=p.parse_args();a.output.mkdir(parents=True,exist_ok=False)
 types={'board_application','a733_board_session','pvr_gpu_service','pvr_compute_queue','pvr_compute_queue_client','a733_gpu_queue',
        'a733_gpu_platform','a733_pmic_consumer','a733_pmic_request','pvr_gpu_service_reply',
-       'pvr_gpu_service_request','ss_result'}
+       'pvr_gpu_service_request','ss_result','a733_gpu_render'}
 image=Image(a.image,types)
 identity=hashlib.sha256(a.image.read_bytes()).hexdigest()
 report_version,report_value=1,960000
@@ -57,6 +57,8 @@ cases=('opened','thermal-parked','borrowed-job','no-completed-job','thermal-park
              'stop-proof-missing','close-refused','park-failed','park-timeout','reply-epoch','queue-not-empty',
              'late-finalizer','recognition-cutoff','finalizing-window','finalizing-expired','begin-expired',
              'peer-owed','peer-reserved','peer-submitted','peer-completion','recovering','irq-deferred')
+if 'render' in image.layouts['gpu_private']:
+    cases += ('render-only', 'compute-and-render')
 if a.case:
     assert set(a.case)<=set(cases)
     cases=a.case
@@ -73,7 +75,11 @@ for case in cases:
     component=field(field(gpu,'gpu_private','session'),'a733_gpu_queue','component')
     power=field(gpu,'gpu_private','power');board=image.address('board')
     session=field(board,'board_application','session')
-    zero_jobs=case in ('no-completed-job','thermal-parked-no-jobs')
+    zero_jobs=case in ('no-completed-job','thermal-parked-no-jobs','render-only')
+    render_jobs = 60 if case in ('render-only', 'compute-and-render') else 0
+    if render_jobs:
+        sf(field(gpu,'gpu_private','render'),'a733_gpu_render','completed',render_jobs,8)
+        sf(service,'pvr_gpu_service','render_only',case=='render-only')
     parked=case in ('thermal-parked','thermal-parked-no-jobs')
     sf(gpu,'gpu_private','started',1);sf(gpu,'gpu_private','opened',not parked)
     sf(gpu,'gpu_private','parked',parked);sf(gpu,'gpu_private','epoch',3,8)
@@ -109,7 +115,7 @@ for case in cases:
            'a733_gpu_backend_stopped','pvr_gpu_service_send_epoch','pvr_gpu_service_collect',
            'uxQueueMessagesWaiting','vTaskDelay','vTaskSuspend','board_fail','board_fail_note','platform_exit')
 
-    hooks={image.address(name):name for name in names}
+    hooks={image.address(name):name for name in names if name in image.symbols}
     def ret(value=0):u.reg_write(UC_ARM64_REG_X0,value);u.reg_write(UC_ARM64_REG_PC,u.reg_read(UC_ARM64_REG_LR))
     def hook(uc,address,size,unused):
         name=hooks.get(address)
@@ -161,13 +167,13 @@ for case in cases:
         continue
     if case=='late-finalizer':state['time']=55000000
     result=invoke('os_gpu_retire') if zero_jobs else invoke('os_gpu_queue_return',6 if case=='sequence-mismatch' else 7)
-    success=case in ('opened','thermal-parked','begin-expired','no-completed-job','thermal-parked-no-jobs')
+    success=case in ('opened','thermal-parked','begin-expired','no-completed-job','thermal-parked-no-jobs','render-only','compute-and-render')
 
     assert bool(result)==success and state['suspended']==int(success),(case,result,state)
     assert bool(invoke('os_gpu_return_ready'))==success
     if success:
         raw=bytes(u.mem_read(image.address('os_gpu_return_report'),96))
-        assert struct.unpack('<8Q',raw[:64])==(0x3152475033333741,report_version,64,epoch,generation,0 if zero_jobs else 7,63,report_value)
+        assert struct.unpack('<8Q',raw[:64])==(0x3152475033333741,report_version,64,epoch,generation,render_jobs + (0 if zero_jobs else 7),63,report_value)
         assert struct.unpack_from('<4Q',raw,64)==(19,7,3,1000030), 'Counters must be copied after suspension'
         (a.output/(case+'-gpu-report.bin')).write_bytes(raw)
         text=b'MODEL ONLY GPU application output\n';u.mem_write(SCRATCH + 0x1000,text)

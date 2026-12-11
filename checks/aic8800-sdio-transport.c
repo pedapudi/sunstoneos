@@ -6,7 +6,7 @@
 
 static struct aic8800_sdio_transport transport;
 static uint8_t receive[AIC8800_TRANSPORT_RX_BYTES];
-static unsigned transmissions, receive_commands, credit_reads, enable_reads, pad_writes;
+static unsigned transmissions, receive_commands, receive_bytes, credit_reads, enable_reads, pad_writes;
 static int add_unrelated, malformed, response_status, ready_delay, zero_credit, fail_setup;
 static int large_aggregate, byte_words = 128;
 static uint64_t large_read_timeout;
@@ -101,7 +101,8 @@ static int transport_write(void *context, uint32_t offset, uint32_t value)
             if (arg >> 31) assert(addr == 0x10 && m.regs[0x14 / 4] == 512);
             else {
                 assert(addr == 0x0f); ++receive_commands;
-                if (m.regs[0x14 / 4] > 4096) large_read_timeout = host.deadline - m.now;
+                receive_bytes = m.regs[0x14 / 4];
+                if (receive_bytes > 4096) large_read_timeout = host.deadline - m.now;
             }
         }
     }
@@ -118,7 +119,7 @@ static void begin_ticks(enum aic8800_transport_pad pad,uint64_t ticks_per_ms)
     cfg.ops.read32 = transport_read; cfg.ops.write32 = transport_write;
     memset(&host, 0, sizeof(host)); assert(sunxi_sdio_init(&host, &cfg));
     memset(&transport, 0, sizeof(transport)); memset(receive, 0, sizeof(receive));
-    transmissions = receive_commands = credit_reads = enable_reads = pad_writes = 0;
+    transmissions = receive_commands = receive_bytes = credit_reads = enable_reads = pad_writes = 0;
     add_unrelated = malformed = response_status = ready_delay = zero_credit = fail_setup = 0;
     large_aggregate = 0; byte_words = 128; large_read_timeout = 0;
     pad_time = byte_mode_time = 0;
@@ -248,6 +249,18 @@ static void errors(void)
         assert(i != 1 || m.card[1][1] == 0x12);
         assert(transport.raw_rx_status == statuses[i]);
         assert(receive_commands == (i == 2 ? 1u : 0u)); stopped();
+    }
+    /* A full-size 1,500-byte IP fragment plus radio framing needs four
+     * blocks. The separate soft interrupt must also preserve longer counts
+     * and the function-1 byte-mode marker. */
+    const unsigned ready_statuses[] = {4u, 0x88u, 0xf8u, 0xf0u};
+    const unsigned ready_bytes[] = {4u * 512u, 8u * 512u, 512u, AIC8800_TRANSPORT_RX_BYTES};
+    for (unsigned i = 0; i < sizeof(ready_statuses) / sizeof(ready_statuses[0]); ++i) {
+        begin(AIC8800_PAD_KEEP); setup(); response_status = (int)ready_statuses[i]; identity(2000);
+        if (ready_statuses[i] & 0x80u) m.card[1][1] = 0x13;
+        while (transport.state == AIC8800_TRANSPORT_IDENTITY && !receive_commands) step();
+        assert(receive_commands == 1 && receive_bytes == ready_bytes[i]);
+        assert(!(ready_statuses[i] & 0x80u) || m.card[1][1] == 0x12);
     }
     begin(AIC8800_PAD_KEEP); setup(); m.fail_fifo = 1; identity(2000);
     while (transport.state == AIC8800_TRANSPORT_IDENTITY) step();

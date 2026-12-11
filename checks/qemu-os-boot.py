@@ -195,11 +195,12 @@ class Image:
     flags are the same."""
 
     def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False,
-                 board_source=None, replace=None, extra_units=(), scheduler_dir=None):
+                 board_source=None, replace=None, extra_units=(), scheduler_dir=None, extra_libraries=()):
         self.work = Path(work)
         # Further replacements of image sources ({repository path: file}) and units outside the repository.
         self.replace = {ROOT / k: Path(v) for k, v in (replace or {}).items()}
         self.extra_units = list(extra_units)
+        self.extra_libraries = list(extra_libraries)
         # A directory holding a replacement kernel/scheduler/freertos.c, searched before kernel/scheduler; None keeps the repository's file.
         self.scheduler_dir = Path(scheduler_dir) if scheduler_dir else None
         # Every image admits both lifetimes; the scenario's lifetime picks one at launch. The resident supervisor
@@ -346,7 +347,7 @@ class Image:
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
-                    '-o', elf, *objects, '--whole-archive', archive, '--no-whole-archive'], self.log)
+                    '-o', elf, *objects, '--whole-archive', archive, '--no-whole-archive', *self.extra_libraries], self.log)
         assert done.returncode == 0, 'link failed:\n' + done.stderr
         SESSIONS[elf] = session
         return elf
@@ -1142,15 +1143,19 @@ def main():
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     tag, fold = struct.unpack('<QQ', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4c4152474d4d, 'no-digest load: result tag %#x, not a loaded region with a differing fold' % tag)
-    # A region with no source is ready at once, above 4 GiB it would not fit the emulator, so the emulator's region is 256 MiB: The emulator's level-1 slot 1 starts at 0x50000000, where the ledger places it.
-    # the application times its passes, writes and reads back the address pattern, and reports no mismatch.
+    # A region with no source is ready at once. The virtual board has room
+    # for 256 MiB in slot 1. The application checks the address pattern there.
     c = run_case('large-region-unfilled', large_6g_elf, scenario(usb_ready_ms=usb_delay_ms), None, '4G')
     c.clean()
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     parts = {int(o): h for o, h in re.findall(r'APP-RESULT offset=(\d+) hex=([0-9a-f]+)', c.output)}
     words = struct.unpack('<64Q', bytes.fromhex(''.join(parts[o] for o in sorted(parts))))
     c.require(words[0] == 0x36474f4e45 and words[1] == 2 and words[2] == 0, 'tag/state/error %#x %d %d' % words[:3])
-    c.require(words[3] == 256 << 20 and words[4] == 0x50000000, 'region %#x at %#x' % (words[3], words[4]))
+    admitted = lines(c.output, 'LARGE-ADMITTED')
+    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (words[4], words[3]),
+              'the application reported a different region from admission')
+    c.require(words[3] == 256 << 20 and 0x50000000 <= words[4] and words[4] + words[3] <= 0x79000000
+              and not words[4] & 0x1fffff, 'region %#x at %#x' % (words[3], words[4]))
     c.require(all(t > 0 for t in words[8:8 + 24 + 6]), 'a pass has no time: %s' % (words[8:38],))
     c.require(words[38] == (256 << 20) // 8 and words[39] == 0, 'integrity: %d words, %d mismatches' % (words[38], words[39]))
     # A second EL0 task that runs in no application space reads the region: a permission fault, reported with the region's address.
@@ -1258,13 +1263,16 @@ def main():
     c.require(int(c.failure['value'], 16) == address + size,
               'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
-    # Admission takes the thermal reading table's block (0x50000000) first, then the result record's (0x50200000,
-    # os_result_memory in apps/os/application.c), then the guard block and the stack above it.
+    # Admission gives the main stack an unmapped guard immediately below its
+    # 2 MiB block. Derive the guard from the stack address before the overflow.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     guard = int(c.failure['value'], 16)
-    c.require(0x50400000 <= guard < 0x50600000, 'the overflow faulted at %#x, not in the guard block 0x50400000..0x50600000' % guard)
+    c.require(c.main is not None, 'the application did not enter on its ledger stack')
+    block = 2 << 20
+    stack = int(c.main['stack'], 16) & ~(block - 1)
+    c.require(0x50000000 <= stack - block <= guard < stack < 0x79000000,
+              'the overflow faulted at %#x outside the guard below stack block %#x' % (guard, stack))
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main

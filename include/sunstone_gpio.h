@@ -27,7 +27,7 @@ struct ss_gpio_config {
 };
 /* The pin, the function the config asks for, and for an edge pin the event store from the memory ledger (read-write for the
  * application). -1 if the header position is not offered, another class holds the pin, or its inherited state is not one the OS
- * can restore. Repeating it on an open pin returns 1. */
+ * can restore, or the ledger cannot supply the requested event storage. Repeating it on an open pin returns 1. */
 int ss_gpio_open(unsigned header, const struct ss_gpio_config *config);
 /* The pad's level (0 or 1) through the pin's data register: an input or edge pin reads the pad, an output pin the level it
  * drives. Returns 1 and the level in *level. */
@@ -46,9 +46,9 @@ struct ss_gpio_event {
 int ss_gpio_event(unsigned header, uint32_t index, struct ss_gpio_event *event);
 /* Edges lost because the event store was full, and the last pending flag the handler found already set when it read it. */
 int ss_gpio_lost(unsigned header, uint32_t *lost);
-/* A pad watch: the owner task reads the pad's data register back to back for window_us and stores each change of level as
- * (system counter, level) in edges, up to count entries; *taken receives the number stored. A diagnostic that holds the owner
- * task (core 0) for the window: at most 20000 us. */
+/* A pad watch samples the initial level and each change in the caller's array of count entries. The owner stops when the array
+ * fills, window_us elapses, the application's grant ends, or the service shuts down. *taken receives the number stored.
+ * This diagnostic occupies the owner task on core 0 while sampling. */
 struct ss_gpio_edge { uint64_t ticks; uint32_t level, reserved; };
 int ss_gpio_watch(unsigned header, struct ss_gpio_edge *edges, uint32_t count, uint32_t window_us, uint32_t *taken);
 /* The state of the slot and the registers that decide an edge: the first failure, each pin-manager result (0 ok, 1 busy, 2 conflict,

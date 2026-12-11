@@ -230,7 +230,7 @@ for name,fail_step,mutation in cases:
   # The supervisor now reaches the constructor's untouched proof through
   # the registered owner. Execute the actual claim and registry; no stub
   # supplies the completion result or substitutes a hardware proof.
-  assert call('os_cpu_return_failure',0x80004001,1,0x1234)==1
+  assert call('os_cpu_return_failure',SCRATCH + 0x4001,1,0x1234)==1
   assert call('os_cpu_return_failing')==1 and call('os_cpu_return_requested')==1
   outcome=call('os_quiesce_step')
   assert outcome==enums['OS_QUIESCE_DONE' if mutation is None else 'OS_QUIESCE_FAULT'],(name,outcome,state)

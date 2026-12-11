@@ -5,6 +5,7 @@
 #include "a733_clock_leases.h"
 #include "a733_gpu_resources.h"
 #include "a733_power_authority.h"
+#include "a733_range.h"
 
 typedef uint64_t a733_rail_mask_t;
 /* AXP8191 output order follows the pinned pmu_axp8191_ctrl_tbl. */
@@ -35,17 +36,14 @@ enum a733_rail {
     A733_RAIL_BIT(A733_RAIL_BLDO2) | A733_RAIL_BIT(A733_RAIL_BLDO5) | A733_RAIL_BIT(A733_RAIL_CLDO1) | \
     A733_RAIL_BIT(A733_RAIL_CLDO2) | A733_RAIL_BIT(A733_RAIL_CLDO3) | A733_RAIL_BIT(A733_RAIL_CLDO5) | \
     A733_RAIL_BIT(A733_RAIL_ELDO6) | A733_RAIL_BIT(A733_RAIL_DC1SW1) | A733_RAIL_BIT(A733_RAIL_DC1SW2))
-/* 32 holder slots cover the 31 holders the images create; 10 borrows cover the
- * eight PMIC request slots, the camera's lifetime borrow and one spare. */
-#define A733_RAIL_CLIENTS 32u
+/* Eight PMIC request slots, the camera's lifetime borrow and one spare. */
 #define A733_RAIL_BORROWS 10u
-#define A733_RAIL_SLOT_BITS 5u
 #define A733_RAIL_BORROW_BITS 4u
 enum a733_rail_result {
     A733_RAIL_READY, A733_RAIL_PENDING, A733_RAIL_BUSY, A733_RAIL_INVALID,
     A733_RAIL_EXPIRED, A733_RAIL_RETAINED, A733_RAIL_EXHAUSTED
 };
-/* A token identifier holds its slot index in the low A733_RAIL_SLOT_BITS bits
+/* A token identifier holds its slot index in the low bits selected by the holder count
  * and a never-reused generation above them. */
 struct a733_rail_token { uint64_t id, owner; a733_rail_mask_t shared, exclusive; };
 struct a733_rail_borrow {
@@ -65,6 +63,10 @@ struct a733_rail_binding {
 };
 /* A free holder slot has id 0. The borrow slot names its parent by token id. */
 struct a733_rail_slot { uint64_t id, owner; a733_rail_mask_t shared, exclusive; };
+struct a733_rail_holder {
+    _Alignas(64) struct a733_rail_slot slot;
+    unsigned pins;
+};
 struct a733_rail_borrow_slot {
     uint64_t id, parent;
     const struct a733_rail_borrow *address;
@@ -76,29 +78,39 @@ struct a733_rail_leases {
      * the holder slot. */
     struct a733_rail_leases *self;
     atomic_uint busy;
-    uint32_t free_slots; /* Bit i set: holder slot i is free. */
+    unsigned free_slot, holder_count, index_mask, index_bits;
+    struct a733_rail_holder *holders;
     a733_rail_mask_t shared_held, exclusive_held;
     uint64_t next_generation, next_borrow, last_now;
     struct a733_rail_binding binding;
     int (*sealed_now)(void *, uint64_t *);
     void *sealed_context;
-    uint8_t pins[A733_RAIL_CLIENTS];   /* Outstanding borrows of each holder. */
-    uint8_t sharers[A733_RAIL_COUNT];  /* Shared holders of each output. */
+    unsigned sharers[A733_RAIL_COUNT];  /* Shared holders of each output. */
     uint32_t floor_uv[2];              /* DCDC3 and DCDC5 boot baselines; 0 unrecorded. */
-    _Alignas(64) struct a733_rail_slot slots[A733_RAIL_CLIENTS];
     struct a733_rail_borrow_slot borrows[A733_RAIL_BORROWS];
 };
+static inline int a733_rail_storage_disjoint(const struct a733_rail_leases *m,
+    const void *p,size_t bytes)
+{
+    return a733_ranges_disjoint(m,sizeof(*m),p,bytes) &&
+        a733_ranges_disjoint_or_empty(m->holders,sizeof(*m->holders)*m->holder_count,p,bytes);
+}
 /* Zero private storage once; initialize before concurrency. The ledger and
  * its binding have platform lifetime and cannot be copied, rebound or
  * reinitialized. now/context must equal the registry's provider and share its
  * monotonic microsecond history. Initialization binds the registry's fault
- * reporting to this ledger's state word. No hardware access.
+ * reporting to this ledger's state word. Supply one holder record per declared
+ * simultaneous holder and reserve the records exclusively for the ledger.
+ * Their storage must last as long as the ledger.
+ * No hardware access.
  * The ledger is the only rail authority: the PMIC provider writes an output
  * only under an exclusive token of it. Only DCDC3, DCDC4 and DCDC5 accept a
  * selector write, and only BLDO5 accepts the radio power-on.
  * S_TWI0/PL0/PL1, remote-firmware exclusion and electrical proof are separate.
  */
-int a733_rail_leases_init(struct a733_rail_leases *, const struct a733_rail_binding *);
+int a733_rail_leases_init(struct a733_rail_leases *, const struct a733_rail_binding *,
+    struct a733_rail_holder *, unsigned holder_count);
+#define A733_RAIL_HOLDERS(records) (records), (sizeof(records)/sizeof(*(records)))
 /* DC1SW1/2 share DCDC1's voltage word. Any of these bits expands to all three;
  * exclusive dominates shared. Shared enable-register bytes still require the
  * PMIC provider's bus lock and preservation of unrelated bits. An exclusive
