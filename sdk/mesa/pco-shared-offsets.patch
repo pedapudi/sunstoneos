@@ -1,0 +1,177 @@
+--- a/src/imagination/pco/pco_legalize.c
++++ b/src/imagination/pco/pco_legalize.c
+@@ -945,6 +945,82 @@
+ }
+ 
+ /**
++ * Remove repeated index register loads within one execution mask.
++ */
++static bool reuse_index_values(pco_func *func)
++{
++   bool progress = false;
++
++   pco_foreach_block_in_func (block, func) {
++      /* Rogue has IDX0 and IDX1. Track the value copied into each one. */
++      pco_ref offsets[2] = { pco_ref_null(), pco_ref_null() };
++      pco_foreach_instr_in_block_safe (instr, block) {
++         switch (instr->op) {
++         case PCO_OP_MBYP:
++         case PCO_OP_MOVS1:
++         case PCO_OP_MOVI32:
++         case PCO_OP_SHIFT:
++         case PCO_OP_IADD32:
++         case PCO_OP_IMADD32:
++         case PCO_OP_ADD64_32:
++         case PCO_OP_IBFE:
++         case PCO_OP_UBFE:
++         case PCO_OP_LD:
++         case PCO_OP_ST:
++         case PCO_OP_WDF:
++            break;
++         default:
++            offsets[0] = offsets[1] = pco_ref_null();
++            continue;
++         }
++
++         if (!pco_instr_has_default_exec(instr) ||
++             (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) != 1) ||
++             (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)) ||
++             (pco_instr_has_end(instr) && pco_instr_get_end(instr)) ||
++             (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr))) {
++            offsets[0] = offsets[1] = pco_ref_null();
++            continue;
++         }
++
++         if (instr->op == PCO_OP_MBYP && pco_ref_is_self_idx_reg(instr->dest[0]) &&
++             instr->dest[0].idx_reg.num == instr->dest[0].idx_reg.offset &&
++             pco_ref_is_temp(instr->src[0]) && pco_ref_is_scalar(instr->src[0]) &&
++             !pco_ref_has_mods_set(instr->src[0])) {
++            unsigned index = instr->dest[0].idx_reg.num;
++            if (pco_refs_are_equal(offsets[index], instr->src[0], true)) {
++               pco_instr_delete(instr);
++               progress = true;
++            } else {
++               offsets[index] = instr->src[0];
++            }
++            continue;
++         }
++
++         pco_foreach_instr_dest (dest, instr) {
++            if (!pco_ref_is_reg(*dest) && !pco_ref_is_idx_reg(*dest))
++               continue;
++
++            if (pco_ref_get_reg_class(*dest) == PCO_REG_CLASS_INDEX ||
++                (pco_ref_is_idx_reg(*dest) &&
++                 pco_ref_get_reg_class(*dest) == PCO_REG_CLASS_TEMP)) {
++               offsets[0] = offsets[1] = pco_ref_null();
++               break;
++            }
++
++            for (unsigned i = 0; i < ARRAY_SIZE(offsets); ++i) {
++               if (!pco_ref_is_null(offsets[i]) &&
++                   pco_refs_are_overlapping_regs(*dest, offsets[i]))
++                  offsets[i] = pco_ref_null();
++            }
++         }
++      }
++   }
++
++   return progress;
++}
++
++/**
+  * \brief Post-RA legalization pass.
+  *
+  * \param[in,out] shader PCO shader.
+@@ -970,6 +1046,9 @@
+          if (info->type == PCO_OP_TYPE_PSEUDO)
+             progress |= legalize_pseudo(instr, false);
+       }
++
++      if (shader->stage == MESA_SHADER_COMPUTE)
++         progress |= reuse_index_values(func);
+    }
+ 
+    shader->is_legalized = true;
+--- a/src/imagination/pco/pco_nir_io.c
++++ b/src/imagination/pco/pco_nir_io.c
+@@ -75,10 +75,18 @@
+ 
+    nir_src *offset_src = nir_get_io_offset_src(intr);
+ 
+-   assert(!nir_intrinsic_has_base(intr) || !nir_intrinsic_base(intr));
+-
+    /* Byte offset to DWORD offset. */
+-   nir_src_rewrite(offset_src, nir_ushr_imm(b, offset_src->ssa, 2));
++   nir_def *offset = offset_src->ssa;
++   if (intr->intrinsic == nir_intrinsic_load_shared ||
++       intr->intrinsic == nir_intrinsic_store_shared) {
++      unsigned base = nir_intrinsic_base(intr);
++      if (base % 4)
++         offset = nir_iadd_imm(b, offset, base % 4);
++      nir_intrinsic_set_base(intr, base / 4);
++   } else {
++      assert(!nir_intrinsic_has_base(intr) || !nir_intrinsic_base(intr));
++   }
++   nir_src_rewrite(offset_src, nir_ushr_imm(b, offset, 2));
+ 
+    return true;
+ }
+@@ -94,6 +102,13 @@
+    pco_common_data *common = &data->common;
+    bool progress = false;
+ 
++   if (shader->info.stage == MESA_SHADER_COMPUTE && !data->cs.global_shmem) {
++      const nir_opt_offsets_options options = {
++         .shared_max = 4 * ROGUE_MAX_REG_OFFSET,
++      };
++      NIR_PASS(progress, shader, nir_opt_offsets, &options);
++   }
++
+    progress |= nir_shader_intrinsics_pass(shader,
+                                           lower_io,
+                                           nir_metadata_control_flow,
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -996,17 +996,19 @@
+    assert(bits == 32);
+ 
+    assert(range->count > 0);
++   unsigned base = coeffs ? nir_intrinsic_base(intr) : 0;
+ 
+    if (pco_ref_is_null(offset_src) || nir_src_is_const(*noffset_src)) {
+-      unsigned offset =
++      unsigned dynamic =
+          pco_ref_is_null(offset_src) ? 0 : nir_src_as_uint(*noffset_src);
++      unsigned offset = base + dynamic;
+       assert(offset < range->count);
+ 
+       pco_ref src = pco_ref_hwreg_vec(range->start + offset, reg_class, chans);
+       return pco_mbyp(&tctx->b, dest, src, .rpt = chans);
+    }
+ 
+-   pco_ref src_base = pco_ref_hwreg_vec(range->start, reg_class, chans);
++   pco_ref src_base = pco_ref_hwreg_vec(range->start + base, reg_class, chans);
+    return pco_mov_offset(&tctx->b,
+                          dest,
+                          src_base,
+@@ -1031,16 +1033,17 @@
+    assert(bits == 32);
+ 
+    assert(range->count > 0);
++   unsigned base = coeffs ? nir_intrinsic_base(intr) : 0;
+ 
+    if (nir_src_is_const(*noffset_src)) {
+-      unsigned offset = nir_src_as_uint(*noffset_src);
++      unsigned offset = base + nir_src_as_uint(*noffset_src);
+       assert(offset < range->count);
+ 
+       pco_ref dest = pco_ref_hwreg_vec(range->start + offset, reg_class, chans);
+       return pco_mbyp(&tctx->b, dest, data, .rpt = chans);
+    }
+ 
+-   pco_ref dest_base = pco_ref_hwreg_vec(range->start, reg_class, chans);
++   pco_ref dest_base = pco_ref_hwreg_vec(range->start + base, reg_class, chans);
+    return pco_mov_offset(&tctx->b,
+                          dest_base,
+                          data,

@@ -126,7 +126,7 @@ def main():
     assert u.reg_read(UC_ARM64_REG_PC) == 0x413ffff0, 'worker did not finish'
     line = u.reg_read(UC_ARM64_REG_X0)
     assert not line, f'FAIL gpu-vulkan-service.c line {line}'
-    print('PASS native Vulkan worker, private BO mappings, shared lists, deferred render and dispatch work, transactional transfer batches, 64-bit join and retirement')
+    print('PASS native Vulkan worker, private BO mappings, shared lists, deferred render and dispatch work, batched compute, transactional transfer, 64-bit join and retirement')
 
 
 if __name__ == '__main__':
