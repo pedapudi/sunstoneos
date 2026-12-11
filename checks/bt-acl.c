@@ -118,17 +118,39 @@ static void initialize_all(struct fixture *f)
 static void astep(struct bt_acl *a) {assert(bt_acl_step(a,64,10000)==1);}
 static void ready(struct fixture *f,struct bt_acl *a)
 { init(f);initialize_all(f);memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1); }
-static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned address)
+static uint64_t begin_connect_with_types(struct fixture *f,struct bt_acl *a,unsigned address,uint16_t types)
 {
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
     assert(bt_acl_connect(a,&peer,5000,&generation)==1);astep(a);
     size_t before=f->tn;astep(a);assert(f->hci.command==BT_HCI_WAITING);
-    struct hci_cp_create_conn ref={{.b={(uint8_t)address,2,3,4,5,6}},0x3306,1,0,0x8123,0};
+    struct hci_cp_create_conn ref={{.b={(uint8_t)address,2,3,4,5,6}},types,1,0,0x8123,0};
     const uint8_t header[]={HCI_COMMAND_PKT,5,4,sizeof(ref)};
     assert(f->tn==before+sizeof(header)+sizeof(ref));
     assert(!memcmp(f->tx+before,header,sizeof(header)) && !memcmp(f->tx+before+4,&ref,sizeof(ref)));
     assert(a->links[generation-1].state==BT_ACL_CONNECT_STATUS);
     return generation;
+}
+static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned address)
+{ return begin_connect_with_types(f,a,address,0x3f1e); }
+
+static void packet_types(void)
+{
+    /* Core E 7.1.5 wire masks for BR minimum, BR multislot, EDR 2 Mb/s
+     * with three slots, all ACL types and inconsistent EDR capabilities. */
+    static const struct { uint8_t features[8]; uint16_t types; } cases[]={
+        {{0},0x331e},
+        {{0x03},0xff1e},
+        {{0,0,0,0x02,0x80},0x321c},
+        {{0x03,0,0,0x06,0x80,0x01},0xcc18},
+        {{0,0,0,0x04,0x80,0x01},0x331e},
+    };
+    struct fixture f;
+    struct bt_acl a;
+    for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i){
+        ready(&f,&a);
+        memcpy(f.hci.identity.features,cases[i].features,sizeof(cases[i].features));
+        begin_connect_with_types(&f,&a,1,cases[i].types);
+    }
 }
 static void connected(struct fixture *f,struct bt_acl *a,uint64_t generation,unsigned h)
 {
@@ -306,7 +328,7 @@ static void declared_link_capacity(void)
 }
 int main(void)
 {
-    scheduling();atomic_counts();retained_failures();closed_handle_count();command_ownership();unowned_events();declared_link_capacity();
+    scheduling();atomic_counts();retained_failures();closed_handle_count();command_ownership();unowned_events();declared_link_capacity();packet_types();
     puts("Source-layout ACL/link commands, bounded UART composition, exact credits, retained disconnect/flush/fault, unowned-event release and lifetime limits passed.");
     return 0;
 }

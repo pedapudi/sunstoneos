@@ -124,7 +124,7 @@ static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned addres
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
     assert(bt_acl_connect(a,&peer,5000,&generation)==1);astep(a);
     size_t before=f->tn;astep(a);assert(f->hci.command==BT_HCI_WAITING);
-    struct hci_cp_create_conn ref={{.b={(uint8_t)address,2,3,4,5,6}},0x3306,1,0,0x8123,0};
+    struct hci_cp_create_conn ref={{.b={(uint8_t)address,2,3,4,5,6}},0x3f1e,1,0,0x8123,0};
     const uint8_t header[]={HCI_COMMAND_PKT,5,4,sizeof(ref)};
     assert(f->tn==before+sizeof(header)+sizeof(ref));
     assert(!memcmp(f->tx+before,header,sizeof(header)) && !memcmp(f->tx+before+4,&ref,sizeof(ref)));

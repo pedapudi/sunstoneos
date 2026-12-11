@@ -32,6 +32,39 @@ static int live(enum bt_acl_link_state s)
 { return s>=BT_ACL_CONNECTED && s<=BT_ACL_DISCONNECTING; }
 static int pending(enum bt_acl_link_state s)
 { return s!=BT_ACL_UNUSED && s!=BT_ACL_CONNECTED && s!=BT_ACL_CLOSED && s!=BT_ACL_WAIT_REQUEST; }
+
+/* Core Vol 4 Part E 7.1.5 enables BR types with set bits and disables
+ * EDR types with set bits. Vol 2 Part C 3.3 and 3.5.1 give the local feature
+ * bits and their dependencies. The Link Manager selects the usable type
+ * for the remote peer after paging. */
+static uint16_t acl_packet_types(const uint8_t features[8])
+{
+    enum {
+        DM1 = 1u << 3, DH1 = 1u << 4,
+        BR_3_SLOT = (1u << 10) | (1u << 11),
+        BR_5_SLOT = (1u << 14) | (1u << 15),
+        EDR_2_DH1 = 1u << 1, EDR_3_DH1 = 1u << 2,
+        EDR_2_DH3 = 1u << 8, EDR_3_DH3 = 1u << 9,
+        EDR_2_DH5 = 1u << 12, EDR_3_DH5 = 1u << 13,
+    };
+    const unsigned br = (DM1 | DH1) |
+        ((features[0] & 0x01u) ? BR_3_SLOT : 0) |
+        ((features[0] & 0x02u) ? BR_5_SLOT : 0);
+    const unsigned disable_edr = EDR_2_DH1 | EDR_3_DH1 | EDR_2_DH3 | EDR_3_DH3 | EDR_2_DH5 | EDR_3_DH5;
+    unsigned edr = 0;
+    if (features[3] & 0x02u) {
+        edr = EDR_2_DH1;
+        if (features[4] & 0x80u) edr |= EDR_2_DH3;
+        if (features[5] & 0x01u) edr |= EDR_2_DH5;
+        if (features[3] & 0x04u) {
+            edr |= EDR_3_DH1;
+            if (features[4] & 0x80u) edr |= EDR_3_DH3;
+            if (features[5] & 0x01u) edr |= EDR_3_DH5;
+        }
+    }
+    return (uint16_t)(br | (disable_edr & ~edr));
+}
+
 /* An attempt that closed before any handle existed: no handle, packet or
  * upper-layer state can name it. A retained rejection keeps its nonzero reason. */
 static int unconnected(const struct bt_acl_link *l)
@@ -470,7 +503,8 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
         uint8_t params[13]={0};size_t n;unsigned opcode;
         if(l->state==BT_ACL_CONNECT_QUEUED) {
             for(unsigned j=0;j<6;++j) params[j]=l->peer.address[j];
-            params[6]=0x06;params[7]=0x33;params[8]=l->peer.page_scan_mode;
+            const uint16_t types=acl_packet_types(a->hci->identity.features);
+            params[6]=(uint8_t)types;params[7]=(uint8_t)(types>>8);params[8]=l->peer.page_scan_mode;
             params[10]=(uint8_t)l->peer.clock_offset;params[11]=(uint8_t)(l->peer.clock_offset>>8);
             params[12]=l->peer.role_switch;n=13;opcode=0x0405;
         } else if(l->state==BT_ACL_CANCEL_QUEUED){
