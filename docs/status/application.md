@@ -89,7 +89,7 @@ unqualified.
 Board results are records in `docs/evidence/application.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-application-20261101.md).
 
 <!-- evidence-table:begin -->
-27 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+29 records in `docs/evidence/application.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -120,4 +120,6 @@ Board results are records in `docs/evidence/application.jsonl`; add one with `to
 | `1796824513149830006-41506b20` | 2026-12-09 | 3-3 | `5df8725f6c70` | returned | passed | run_total 18.673 s, checksum 8840, jobs 1 |
 | `1796824541604912894-140eb597` | 2026-12-09 | 3-3 | `326405a81043` | returned | passed | run_total 47.124 s, frames 90, compute 96.166 ms |
 | `1796824600270895971-a87f22a4` | 2026-12-09 | 3-3 | `9b4a8a4a4dc4` | returned | passed | run_total 19.342 s, us_per_job_k64 5.561 us, refusals_k128 32797, joined_job 10.549 us, pair 12.256 us |
+| `1796968758956013868-554ff81f` | 2026-12-11 | 3-3 | `b0104e2f8312` | returned | passed | run_total 23.45 s, a76_256m_zero 37.939 ms, a76_256m_clean 11.886 ms, a55_256m_zero 38.092 ms, a55_256m_clean 11.91 ms, a76_1g_zero 152.775 ms, a76_1g_clean 47.448 ms, a76_1g_acquire 200.261 ms, a55_1g_zero 152.76 ms, a55_1g_clean 47.431 ms, a55_1g_acquire 200.229 ms |
+| `1796969176287688758-c0b8e15d` | 2026-12-11 | 3-3 | `1237b4d2780f` | returned | passed | run_total 23.476 s, a76_256m_zero 23.152 ms, a76_256m_acquire 23.179 ms, a55_256m_zero 23.269 ms, a55_256m_acquire 23.296 ms, a76_1g_zero 92.959 ms, a76_1g_acquire 93 ms, a55_1g_zero 93.07 ms, a55_1g_acquire 93.108 ms, clean 0 ms, a55_1g_acquire_rate 11.532 GB/s |
 <!-- evidence-table:end -->

@@ -43,7 +43,8 @@ struct peer_input {
     uint8_t service[16], readable[16], seed[16], writable[16], notifying[16];
     uint16_t notifications, length;
     uint16_t stream;
-    uint8_t reserved[10];
+    uint16_t held_interval;
+    uint8_t reserved[8];
 };
 /* Scan: reports the application took, whether one came from the run's peer, and SCAN_DONE's status. */
 struct scan_summary {
@@ -64,6 +65,10 @@ struct link_summary {
 /* A 251-byte LL payload can carry a 247-byte ATT PDU after the L2CAP header.
  * Both notifications and Write Commands use three bytes of ATT overhead. */
 enum { STREAM_BYTES = 65536, STREAM_CHUNK = 244, STREAM_COUNT = (STREAM_BYTES + STREAM_CHUNK - 1) / STREAM_CHUNK };
+/* Core Vol 4 Part E 7.8.12. With zero latency, the 420 ms supervision
+ * timeout must exceed twice the connection interval. */
+enum { STREAM = 1, STREAM_EXACT = 2, MIN_INTERVAL = 6, SUPERVISION = 42 };
+enum { MAX_HELD_INTERVAL = SUPERVISION * 4 - 1 };
 struct receive_latency {
     uint64_t count, total_ticks, max_ticks, first_ticks, last_ticks, payload_bytes;
 };
@@ -72,6 +77,13 @@ struct stream_summary {
     uint16_t initial_interval, latest_interval, request_min, request_max;
     uint32_t requested_bytes, command_bytes, commands, command_status;
     uint64_t command_us;
+};
+struct interval_summary {
+    uint32_t start_generation, end_generation;
+    uint16_t peer_refusals, start_interval, end_interval, update_interval, update_status;
+    uint16_t start_latency, end_latency, update_latency;
+    uint8_t requested, started, closed, reply_failed, command_status;
+    uint16_t requested_interval;
 };
 #endif
 struct bluetooth_check_result {
@@ -83,6 +95,7 @@ struct bluetooth_check_result {
     struct ss_bluetooth_measurement measurement;
     struct receive_latency scan_latency, notification_latency;
     struct stream_summary stream;
+    struct interval_summary exact;
 #endif
 };
 _Static_assert(sizeof(struct peer_input) == 96, "the input tools/bluetooth_peer.py writes");
@@ -91,7 +104,8 @@ _Static_assert(sizeof(struct scan_summary) == 16, "the scan summary layout of ap
 _Static_assert(sizeof(struct link_summary) == 152, "the link summary layout of apps/bluetooth-check/host.py");
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 _Static_assert(offsetof(struct bluetooth_check_result, stream) == 712, "original Bluetooth measurement result size");
-_Static_assert(sizeof(struct bluetooth_check_result) == 776, "Bluetooth stream result size");
+_Static_assert(offsetof(struct bluetooth_check_result, exact) == 776, "Bluetooth stream result size");
+_Static_assert(sizeof(struct bluetooth_check_result) == 808, "Bluetooth exact interval result size");
 #else
 _Static_assert(sizeof(struct bluetooth_check_result) == 400, "bluetooth-check result size is the --result-bytes of its session");
 #endif
@@ -101,6 +115,10 @@ static struct ss_ble_event event;
 static const struct peer_input *in;
 static unsigned link;
 static uint16_t expected_seq;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static uint32_t timing_generation;
+static uint16_t current_latency;
+#endif
 /* The peer's address, kept only from its report to the connection request. */
 static struct { uint8_t address[6], type; } target;
 
@@ -163,7 +181,7 @@ static void notification(const struct ss_ble_event *e)
     for (unsigned i = 2; i < e->length; ++i) ok &= e->data[i] == note_byte(seq, i);
     l->content_ok += ok;
 }
-/* Events any wait may meet: parameter changes, the peer's parameter requests (accepted as asked), notifications. */
+/* Events any wait may meet: parameter changes, peer parameter requests and notifications. */
 static int background(const struct ss_ble_event *e)
 {
     switch (e->type) {
@@ -171,6 +189,8 @@ static int background(const struct ss_ble_event *e)
         ++result.link.params_updated;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         result.stream.latest_interval = e->params.interval_min;
+        current_latency = e->params.latency;
+        timing_generation = e->token;
 #endif
         return 1;
     case SS_BLE_EVENT_PARAM_REQUEST:
@@ -178,13 +198,25 @@ static int background(const struct ss_ble_event *e)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         result.stream.request_min = e->params.interval_min;
         result.stream.request_max = e->params.interval_max;
+        if (in->stream == STREAM_EXACT) {
+            const uint16_t held = result.exact.requested_interval;
+            const int accept = e->params.interval_min == held && e->params.interval_max == held &&
+                !e->params.latency;
+            if (ss_ble_param_reply(e->link, accept, NULL) != 1)
+                result.exact.reply_failed = 1;
+            else if (!accept)
+                ++result.exact.peer_refusals;
+            return 1;
+        }
 #endif
         while (!ss_ble_param_reply(e->link, 1, 0)) wait(now() + 1000);
         return 1;
     case SS_BLE_EVENT_TRANSPORT:
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-        if (e->link == link && e->length == sizeof(result.stream.transport))
+        if (e->link == link && e->length == sizeof(result.stream.transport)) {
             memcpy(&result.stream.transport, e->data, sizeof(result.stream.transport));
+            timing_generation = e->token;
+        }
 #endif
         return 1;
     case SS_BLE_EVENT_NOTIFICATION:
@@ -193,6 +225,17 @@ static int background(const struct ss_ble_event *e)
     default:
         return 0;
     }
+}
+static void disconnected(const struct ss_ble_event *e)
+{
+    result.link.disconnect_reason = e->status;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    result.stream.latest_interval = e->params.interval_min;
+    result.exact.end_interval = e->params.interval_min;
+    result.exact.end_latency = e->params.latency;
+    result.exact.end_generation = e->token;
+    result.exact.closed = 1;
+#endif
 }
 /* The next event that is not a background one; until bounds the wait. */
 static const struct ss_ble_event *next(uint64_t until)
@@ -278,7 +321,7 @@ static uint32_t gatt(const struct ss_ble_gatt_op *op, uint64_t *us)
     if (r < 0) return 0x200;
     for (const struct ss_ble_event *e; (e = next(until));) {
         if (e->type == SS_BLE_EVENT_GATT_DONE) { if (us) *us = now() - t; return e->status; }
-        if (e->type == SS_BLE_EVENT_DISCONNECTED) { result.link.disconnect_reason = e->status; return 0x200; }
+        if (e->type == SS_BLE_EVENT_DISCONNECTED) { disconnected(e); return 0x200; }
         switch (op->kind) {
         case SS_BLE_DISCOVER_SERVICES: service(e); break;
         case SS_BLE_DISCOVER_CHARACTERISTICS: characteristic(e); break;
@@ -299,13 +342,61 @@ static void wait_transport(uint64_t until)
     const struct ss_ble_transport *s = &result.stream.transport;
     while (now() < until) {
         while (ss_ble_event(&event) == 1)
-            if (!background(&event) && event.type == SS_BLE_EVENT_DISCONNECTED) return;
+            if (!background(&event) && event.type == SS_BLE_EVENT_DISCONNECTED) { disconnected(&event); return; }
         if (s->tx_phy && s->peer_status != SS_BLE_TRANSPORT_PENDING &&
             s->phy_status != SS_BLE_TRANSPORT_PENDING && s->length_status != SS_BLE_TRANSPORT_PENDING &&
             (s->length_status || s->length.tx_octets > 27 || s->length.rx_octets > 27))
             return;
         if (now() < until) wait(until);
     }
+}
+static int exact_interval(uint64_t until)
+{
+    struct interval_summary *s = &result.exact;
+    const uint16_t held = s->requested_interval;
+    if (result.stream.latest_interval != held || current_latency) {
+        const struct ss_ble_params wanted = {
+            .interval_min = held, .interval_max = held,
+            .supervision = result.link.supervision,
+        };
+        /* The requested instant must be at least six connection events
+         * ahead. Keep two supervision periods for the complete exchange. */
+        const uint64_t start = now();
+        const uint64_t settle = start + 20000u * wanted.supervision;
+        if (until > settle) until = settle;
+        const uint32_t timeout_ms = until > start ? (uint32_t)((until - start) / 1000u) : 0;
+        s->requested = 1;
+        if (!timeout_ms || ss_ble_update_params(link, &wanted, timeout_ms) != 1) return 0;
+        while (now() < until) {
+            while (ss_ble_event(&event) == 1) {
+                if (background(&event)) continue;
+                if (event.type == SS_BLE_EVENT_DISCONNECTED) { disconnected(&event); return 0; }
+                if (event.type != SS_BLE_EVENT_PARAM_UPDATE_DONE) continue;
+                s->update_status = event.status;
+                s->update_interval = event.params.interval_min;
+                s->update_latency = event.params.latency;
+                s->command_status = event.event_type;
+                if (event.token >= timing_generation) {
+                    result.stream.latest_interval = s->update_interval;
+                    current_latency = s->update_latency;
+                    timing_generation = event.token;
+                }
+            }
+            if (s->update_status != 0x200) break;
+            if (now() < until) wait(until);
+        }
+        if (s->update_status == 0x200) s->update_status = SS_BLE_PARAM_UPDATE_TIMEOUT;
+        if (s->update_status || s->command_status || s->update_interval != held || s->update_latency)
+            return 0;
+    }
+    const struct ss_ble_transport *transport = &result.stream.transport;
+    s->start_interval = result.stream.latest_interval;
+    s->start_latency = current_latency;
+    s->start_generation = timing_generation;
+    s->started = s->start_interval == held && !s->start_latency && !s->reply_failed &&
+        transport->tx_phy == 2 && transport->rx_phy == 2 &&
+        transport->length.tx_octets == 251 && transport->length.rx_octets == 251;
+    return s->started;
 }
 static void write_stream(uint64_t until)
 {
@@ -354,6 +445,7 @@ static void exchange(uint64_t until)
     if (in->stream) {
         if (!handles.command) return;
         wait_transport(limit);
+        if (in->stream == STREAM_EXACT && (result.exact.closed || !exact_interval(limit))) return;
         write_stream(limit);
         if (result.stream.command_bytes != STREAM_BYTES) return;
     }
@@ -382,7 +474,7 @@ static void exchange(uint64_t until)
         if (l->notifications + s.frames_overflow >= in->notifications) break;
         if (ss_ble_event(&event) == 1) {
             if (background(&event)) continue;
-            if (event.type == SS_BLE_EVENT_DISCONNECTED) { l->disconnect_reason = event.status; return; }
+            if (event.type == SS_BLE_EVENT_DISCONNECTED) { disconnected(&event); return; }
             continue;
         }
         if (now() >= limit) break;
@@ -400,8 +492,8 @@ static void connect_and_exchange(uint64_t until)
     const uint64_t t = now();
     int r;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-    /* Core Vol 4 Part E 7.8.12 minimum connection interval (6 × 1.25 ms). */
-    const struct ss_ble_params fast = {.interval_min = 6, .interval_max = 6, .supervision = 0x2a};
+    const uint16_t held = in->stream == STREAM_EXACT ? result.exact.requested_interval : MIN_INTERVAL;
+    const struct ss_ble_params fast = {.interval_min = held, .interval_max = held, .supervision = SUPERVISION};
     const struct ss_ble_params *params = &fast;
 #else
     const struct ss_ble_params *params = 0;
@@ -420,12 +512,14 @@ static void connect_and_exchange(uint64_t until)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     result.stream.initial_interval = e->initial_interval;
     result.stream.latest_interval = l->interval;
+    current_latency = l->latency;
+    timing_generation = e->token;
 #endif
     exchange(until);
     const uint64_t c = now();
     if (ss_ble_disconnect(link) == 1)
         for (const struct ss_ble_event *d; (d = next(until));)
-            if (d->type == SS_BLE_EVENT_DISCONNECTED) { l->disconnect_reason = d->status; break; }
+            if (d->type == SS_BLE_EVENT_DISCONNECTED) { disconnected(d); break; }
     l->close_us = now() - c;
 }
 void bluetooth_check_main(const struct ss_grant *grant)
@@ -433,12 +527,24 @@ void bluetooth_check_main(const struct ss_grant *grant)
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
     if (grant->region_count && grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_input))
         bluetooth_check_peripheral(grant);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (grant->region_count && grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_exact_input))
+        bluetooth_check_peripheral(grant);
+#endif
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
     in = grant->regions[0].base;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-    if (in->stream == 1 && in->notifications == STREAM_COUNT && in->length == STREAM_CHUNK) {
+    if ((in->stream == STREAM || in->stream == STREAM_EXACT) &&
+        in->notifications == STREAM_COUNT && in->length == STREAM_CHUNK) {
         result.stream.requested_bytes = STREAM_BYTES;
         result.stream.command_status = 0x200;
+        result.exact.update_status = 0x200;
+        result.exact.command_status = 0xff;
+        if (in->stream == STREAM_EXACT) {
+            const uint16_t held = in->held_interval ? in->held_interval : MIN_INTERVAL;
+            if (held < MIN_INTERVAL || held > MAX_HELD_INTERVAL) ss_fail(6);
+            result.exact.requested_interval = held;
+        }
     } else if (in->stream) ss_fail(6);
 #else
     if (in->stream) ss_fail(6);
@@ -470,7 +576,10 @@ void bluetooth_check_main(const struct ss_grant *grant)
     if (ss_bluetooth_status(&result.bluetooth) != 1) ss_fail(3);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if (result.bluetooth.state == SS_BLUETOOTH_READY && !ss_bluetooth_measurement(&result.measurement)) ss_fail(8);
-    ss_finish(&result, in->stream ? sizeof(result) : offsetof(struct bluetooth_check_result, stream));
+    const size_t bytes = in->stream == STREAM_EXACT ? sizeof(result) :
+        in->stream == STREAM ? offsetof(struct bluetooth_check_result, exact) :
+        offsetof(struct bluetooth_check_result, stream);
+    ss_finish(&result, bytes);
 #else
     ss_finish(&result, sizeof(result));
 #endif

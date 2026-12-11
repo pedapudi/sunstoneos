@@ -4,7 +4,12 @@
 
 Native SD identification, bounded reads, backup-first updates, slot loading, cold entry, descriptor-DMA reads, the FAT32 write service and UHS-I SDR104 reads have software evidence. Reads, bounded writes and SDR104 reads on the 62.5 GB and 32 GB cards are board-qualified within the scope below. Neither board has populated eMMC or UFS (host-tested only); the failed UFS probe stays disabled.
 
-**Board-qualified scope:** Returning microSD PIO reads at 50 MHz, four-bit, 3.3 V, one 4 KiB and one 64 KiB sixteen-descriptor DMA read matching same-card PIO references, restoring controller, clocks, pins and saved RAM before normal ROM return. Read-only SD Status (ACMD13), FAT32 volume mount and 160 sequential 128 KiB reads (port 3-1). Bounded CMD25 writes on port 3-1: a 512 MiB file with append, one interruption with recovery, and read-back, through the OS image's SD owner task. Read-only SDR104 at 150 MHz on port 3-3 re-enters the card at 1.8 V and returns the bank to 3.3 V at close. Bounded writes to the scratch card on port 3-3 use SDR25 (50 MHz) after the write step-down from SDR104 and SDR50. Autonomous card boot on port 3-3: a power-up with no host action boots the card's flagged slot, runs its image to completion and returns to FEL, and the next contact reads the image's result word ([card boot, stage 4](../designs/card-boot.md#stage-4-autonomous-power-on)). No other card, write at 100 or 150 MHz, or autonomous boot on port 3-1 is qualified. Any physical card write needs its full host backup and the approved target-bound path in [goal section 4](../goal.md).
+**Board-qualified scope:** Both ports passed exact SDR104 reads at 150 and 200 MHz with 1.8 V signalling. The scratch
+card on port 3-3 passed exact FAT32 write and read-back at both clocks. Port 3-1 passed bounded CMD25 writes at 50 MHz
+and 3.3 V, including a 512 MiB file with append, interruption recovery and read-back. Returning PIO and DMA reads
+restored controller state, clocks, pins and saved RAM. Autonomous power-up on port 3-3 boots the flagged slot and
+publishes a result on return to FEL ([card boot, stage 4](../designs/card-boot.md#stage-4-autonomous-power-on)).
+The card write rules in section 4 of [the goal](../goal.md) require a host backup and an approved target range.
 
 The registered return owner finishes the issued transfer and refuses new
 requests. Read-only state, an untouched write session or a completed consistent
@@ -65,7 +70,7 @@ with loader close, but excludes interrupted writes and transport recovery
 Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); add one with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl). Earlier prose evidence is in [the historical log](../history/status-storage-20261101.md).
 
 <!-- evidence-table:begin -->
-81 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+91 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -150,4 +155,14 @@ Board results are records in [`docs/evidence/storage.jsonl`](../evidence/storage
 | `1796807608969171821-563dcda0` | 2026-12-09 | 3-3 | `658b491cb649` | returned | passed | run_total 20.721 s, cut_marker 6.81574e+06 B, cut_size 6.81574e+06 B, cut_records 104, cut_mismatches 0, cut_recoveries 1, cut_recovered_clusters 4 |
 | `1796942029989883388-ac113207` | 2026-12-10 | 3-3 | `16a840ab07d1` | returned | passed | run_total 9.733 s, captured_sectors 33, identification 298.912 ms, sd_status 0.54 ms, card_clock 50 MHz |
 | `1796942084769081500-cc8ce592` | 2026-12-10 | 3-3 | `82a585398c95` | returned | passed | run_total 20.991 s, writers 9, readers 9, path 278 bytes, verified 528384 bytes, card_clock 150 MHz, identification_and_authorization 648.661 ms, mbr_read 0.821 ms, max_write 0.093 ms, max_fsync 123.809 ms, max_read 12.284 ms, retire 6.286 ms |
+| `1796968867759458001-6c36519f` | 2026-12-11 | 3-3 | `f3be427f695f` | returned | failed | run_total 40.261 s, load_rate 33.949 MB/s, tuning_width 49 taps, file_bytes 5.36871e+08 B, clock 150 MHz, restarts 0 |
+| `1796968867766926421-343efdce` | 2026-12-11 | 3-1 | `f3be427f695f` | returned | passed | run_total 24.395 s, load_rate 66.755 MB/s, tuning_width 43 taps, file_bytes 4.2112e+06 B, clock 150 MHz, restarts 0 |
+| `1796968960829623060-d7b647a9` | 2026-12-11 | 3-3 | `16a840ab07d1` | returned | passed | run_total 8.984 s, capture_sectors 33 sectors |
+| `1796969115628439435-1749373b` | 2026-12-11 | 3-3 | `1f8418c0a97a` | returned | passed | run_total 39.888 s, paced_4k_max 1.7375 ms, paced_64k_max 0.7131 ms, paced_1m_max 0.9792 ms, paced_1003_max 1.672 ms, paced_4k_overruns 6, paced_1003_overruns 17, odd_read_rate 14.592 MB/s, flushes 24, mismatches 0, clock 150 MHz |
+| `1796969227083697462-870ffabf` | 2026-12-11 | 3-3 | `16a840ab07d1` | returned | passed | run_total 11.528 s, capture_sectors 33 sectors |
+| `1796969273047529685-aaf8bd4b` | 2026-12-11 | 3-3 | `bc3aa3a94abf` | returned | failed | run_total 44.428 s, paced_4k_max 1.6743 ms, paced_64k_max 0.0659 ms, paced_1m_max 0.2117 ms, paced_1003_max 1.7099 ms, paced_4k_overruns 3, paced_1003_overruns 13, odd_read_rate 55.931 MB/s, flushes 27, mismatches 0, clock 150 MHz |
+| `1796969303767411811-16098c46` | 2026-12-11 | 3-3 | `f040db2ac28e` | returned | passed | run_total 40.068 s, load_rate 40.427 MB/s, tuning_width 34 taps, file_bytes 5.36871e+08 B, clock 200 MHz, restarts 0 |
+| `1796969303782380014-8ee9ba71` | 2026-12-11 | 3-1 | `f040db2ac28e` | returned | passed | run_total 26.469 s, load_rate 86.173 MB/s, tuning_width 31 taps, file_bytes 4.2112e+06 B, clock 200 MHz, restarts 0 |
+| `1796969420188911776-0c775606` | 2026-12-11 | 3-3 | `16a840ab07d1` | returned | passed | run_total 10.338 s, capture_sectors 33 sectors |
+| `1796969450950308092-63ac2282` | 2026-12-11 | 3-3 | `30fa1781d552` | returned | passed | run_total 40.41 s, clock 200 MHz, window_width 31 taps, flush_data 8.3714e+07 B, flushes 27, mismatches 0, restarts 0, odd_read_rate 69.331 MB/s, paced_4k_max 1.6799 ms, paced_64k_max 0.0671 ms |
 <!-- evidence-table:end -->

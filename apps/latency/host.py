@@ -1217,12 +1217,13 @@ def decode_wake_segments(payload, frequency):
     words = struct.unpack('<' + 'Q' * (size_bytes // 8), payload)
     header = words[:16]
     magic, version, size, cores, points, parts, shift, complete = header[:8]
-    # Version 2 and later name the release and scan masks and count each core's local timer arms.
+    # Version 2 and later name the release and scan masks and count each core's local timer arms. The release mask is
+    # empty when CPU0 runs a one-shot timer, because no core is then released by a periodic CPU0 tick.
     masks = header[8:10] if version >= 2 else (0xff, 0xff)
     if ((magic, size, cores, points, parts, complete) !=
             (WAKE_MAGIC, size_bytes, 8, len(WAKE_POINTS), len(WAKE_PARTS), 1) or
             any(header[10:]) or (version == 1 and any(header[8:10])) or
-            not 0 < masks[0] <= 0xff or not 0 < masks[1] <= 0xff):
+            not 0 <= masks[0] <= 0xff or not 0 < masks[1] <= 0xff):
         raise ValueError('wake segment header is invalid or incomplete')
     offset = 16
 

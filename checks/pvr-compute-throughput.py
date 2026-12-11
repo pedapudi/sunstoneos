@@ -39,15 +39,21 @@ def fmad_groups(blob):
             continue
         phase = group[0] >> 4
         first = group[phase]
-        if first >> 5 != 6:
-            continue
         if organization == 0:
-            counts['single'] += 1
+            if first >> 5 == 6:
+                counts['single'] += 1
         else:
             second = group[phase + (2 if first & 16 else 1)]
-            if second >> 5 != 6 or group[1] & 6 != 6:
-                raise ValueError('Paired FMAD has the wrong phase or destination encoding')
-            counts['paired'] += 1
+            p1_fmad = (first >> 5 == 6)
+            p0_fmad = (second >> 5 == 6)
+            if not (p0_fmad or p1_fmad):
+                continue
+            if group[1] & 6 != 6:
+                raise ValueError('Paired FMAD has the wrong destination encoding')
+            if p0_fmad and p1_fmad:
+                counts['paired'] += 1
+            else:
+                counts['mixed'] += 1
     return counts
 
 
@@ -101,11 +107,14 @@ def main():
     parser.add_argument('--dense-fp32', type=pathlib.Path, help='Capture of the fully unrolled FP32 program')
     parser.add_argument('--interleaved-fp32', type=pathlib.Path, help='Capture of the four FP32 partial chains')
     parser.add_argument('--spaced-fp32', type=pathlib.Path, help='Capture of the eight FP32 partial chains')
+    parser.add_argument('--general-groups', action='store_true',
+                        help='Expect full multi-phase grouping (pco-general-groups.patch)')
     args = parser.parse_args()
     before, after = args.captures / 'fp32-baseline', args.captures / 'fp32-grouped'
     expect((before / 'kernel.spv').read_bytes(), (after / 'kernel.spv').read_bytes(), 'FP32 input')
     expect(fmad_groups((before / 'program.bin').read_bytes()), {'single': 16}, 'Baseline FMAD groups')
-    expect(fmad_groups((after / 'program.bin').read_bytes()), {'single': 2, 'paired': 7}, 'Paired FMAD groups')
+    expected_fp32 = {'paired': 8} if args.general_groups else {'single': 2, 'paired': 7}
+    expect(fmad_groups((after / 'program.bin').read_bytes()), expected_fp32, 'Paired FMAD groups')
 
     if args.dense_fp32:
         dense = (args.dense_fp32 / 'program.bin').read_bytes()
@@ -117,7 +126,8 @@ def main():
 
     if args.interleaved_fp32:
         interleaved = (args.interleaved_fp32 / 'program.bin').read_bytes()
-        expect(fmad_groups(interleaved), {'single': 4, 'paired': 253}, 'Interleaved FMAD groups')
+        expected_interleaved = {'paired': 253, 'mixed': 3, 'single': 1} if args.general_groups else {'single': 4, 'paired': 253}
+        expect(fmad_groups(interleaved), expected_interleaved, 'Interleaved FMAD groups')
         ir = final_ir(args.interleaved_fp32, 'cs_fp32_throughput_common')
         writes = re.findall(r'p0: fmad [^\n]*p1: fmad [^\n]*w0 = (r\d+), w1 = (r\d+)', ir)
         expect(len(writes), 253, 'Interleaved register pairs')
@@ -127,10 +137,11 @@ def main():
 
     if args.spaced_fp32:
         spaced = (args.spaced_fp32 / 'program.bin').read_bytes()
-        expect(fmad_groups(spaced), {'single': 2, 'paired': 255}, 'Eight-chain FMAD groups')
+        expected_spaced = {'paired': 256} if args.general_groups else {'single': 2, 'paired': 255}
+        expect(fmad_groups(spaced), expected_spaced, 'Eight-chain FMAD groups')
         ir = final_ir(args.spaced_fp32, 'cs_fp32_throughput_common')
         writes = re.findall(r'p0: fmad [^\n]*p1: fmad [^\n]*w0 = (r\d+), w1 = (r\d+)', ir)
-        expect(len(writes), 255, 'Eight-chain register pairs')
+        expect(len(writes), 256 if args.general_groups else 255, 'Eight-chain register pairs')
         # The prologue and epilogue can assign different registers to the partial sums.
         steady = [set(pair) for pair in writes[8:-8]]
         for distance in (1, 2, 3):
@@ -146,7 +157,15 @@ def main():
     first_register = first[1].split('w0 = ')[1]
     expect(int(second[0]) - int(first[0]), 1, 'Dependent FMAD adjacency')
     expect(second[1].split('s2 = ')[1].split(',')[0], first_register, 'Dependent FMAD operand')
-    expect(shader_array(after, 'cs_dependent_common'), original, 'Dependent FMAD binary')
+    if args.general_groups:
+        dep_after = final_ir(after, 'cs_dependent_common')
+        dep_groups = re.findall(r'^\s+(\d+): \{ .*p0: fmad .* \}$', dep_after, re.M)
+        expect(len(dep_groups), 2, 'Dependent FMAD stays in two sequential groups')
+        expect(int(dep_groups[1]) - int(dep_groups[0]), 1, 'Dependent FMAD adjacency after general grouping')
+        expect(fmad_groups(shader_array(after, 'cs_dependent_common'))['paired'], 0,
+               'Dependent FMAD must not pair with itself')
+    else:
+        expect(shader_array(after, 'cs_dependent_common'), original, 'Dependent FMAD binary')
     widths = {'sc0': 1, 'sc8': 1, 'sc16': 1, 'dynamic': 2}
     expect(width_guards(before), (widths, widths), 'Baseline bitfield widths and guards')
     expect(width_guards(after), (widths, {'sc0': 1, 'dynamic': 2}), 'Optimized bitfield widths and guards')

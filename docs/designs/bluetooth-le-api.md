@@ -117,7 +117,10 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 ```
 
 - **links:** connections at once; each has its own state, receive store and
-  transmit frames in the declared storage.
+  transmit frames in the declared storage. Each link holds four ATT transmit
+  frames: one reserved for ATT server responses and indication confirmations,
+  and three pipelined for ATT client requests and server notifications so UART
+  TX stays continuously fed while controller LE ACL credits are available.
 - **events:** ring entries for data events and scan reports. The ring adds the
   entries that link events need (previous section).
 - **scan_unique:** the table of the unique-report filter.
@@ -152,10 +155,20 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   `DISCONNECTED` with the reason, `PARAMS_UPDATED`, and `PARAM_REQUEST`, which
   the application answers with `ss_ble_param_reply`. The service unmasks
   the HCI LE Remote Connection Parameter Request event. In measurement
-  builds, `CONNECTED.initial_interval` comes from the controller's LE
-  Connection Complete event. The existing `params` field contains the
+  builds, `CONNECTED.initial_interval` and `initial_latency` come from the
+  controller's LE Connection Complete event. The `params` field contains the
   current parameters when the service publishes `CONNECTED`, after the
   ATT MTU exchange. A parameter update can occur between those events.
+  An application can post `ss_ble_update_params(link, parameters, timeout_ms)`
+  on an open link. A peripheral uses the Link Layer procedure when available
+  and falls back to LE signalling if the controllers lack support. See
+  Core 5.4 Vol 6 Part B §5.1.1 and Vol 3 Part A §4.20.
+  `PARAM_UPDATE_DONE` names the method and reports its result separately from the
+  connection update result and supplies the parameters the controller
+  reports after the procedure. A result the owner observes at or after the
+  caller's deadline yields a timeout. The owner disconnects if it sent the request. The
+  disconnection prevents a late response from completing another update on
+  the same handle. Incoming parameter requests retain their separate reply path.
 - **GATT client:** `ss_ble_gatt(link, const struct ss_ble_gatt_op *)` with one
   of: discover primary services (all or by UUID), characteristics, descriptors;
   read by handle, by UUID, or long; write with or without response; subscribe
@@ -199,6 +212,24 @@ The measured `bluetooth-check` session supports a 64 KiB stream in each
 direction. BlueZ sends notifications and the board sends Write Commands.
 The bursts use 244-byte ATT values and a final 144-byte value. Each side
 verifies the other side's data using the session seed and sequence numbers.
+
+The host fixture's `--stream --hold-interval-ms` mode requires the specified
+interval with zero peripheral latency, 2M PHY and 251 link-layer octets in
+both directions. `--exact-7p5` selects the 7.5 ms minimum. The fixture
+declines peer proposals that change the interval or permit skipped events.
+It requests a central connection update if the interval or latency differs
+and starts both bursts after observing the required conditions. A link
+generation in the SDK events counts changes to interval, peripheral latency,
+PHY and data length. The decoder requires the start and disconnection
+generations to match even if a later update restored the initial values.
+
+The reverse-role fixture connects from BlueZ to the board's GATT service.
+The board requests 7.5 ms as a peripheral and indicates readiness after
+observing the exact interval, zero latency, 2M PHY and 251 octets in both
+directions. BlueZ acquires a Write Command socket and a notification socket
+for the two 64 KiB streams. The controller's initial and applied
+parameters, the update method and the stable stream witness are captured
+without changing adapter-wide settings. [BlueZ GATT API](https://bluez.readthedocs.io/en/latest/gatt-api/)
 
 ### Concurrent link fixture
 

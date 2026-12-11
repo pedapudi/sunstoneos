@@ -109,3 +109,21 @@ licenses in `/usr/share/doc/glslang-tools/copyright`. The resulting
 filter SPIR-V has SHA-256
 `ef28bb3590a4b65d169460cefdcd138f5a723986d4b49a50c32cfda2daff1edf`.
 [Ubuntu package source](https://us.archive.ubuntu.com/ubuntu/pool/universe/g/glslang/)
+
+## Verify FP16 vector arithmetic
+
+`fp16.comp.spvasm` exercises `UNPCK.F16F16` (`.rpt=2`), three-phase
+`p0: unpck.f16f16; p1: fmad; p2_pck: pck.f16f16` groups, paired dual-issue
+FP32 `FMAD` groups, and `PCK.F16F16` (`.rpt=2`, round-to-nearest-even) over
+4,096 invocations (`f16vec4` storage buffer inputs and outputs). Each round
+dispatches one compute job covering directed edge cases (RTNE rounding ties,
+signed zeros, binary16 subnormals, minimum normals, negative cancellation) and
+deterministic finite inputs across five rounds (one warmup and four measured
+rounds, 163,840 halfwords verified bit-for-bit against an IEEE-754 binary16
+CPU reference).
+
+Assemble `fp16.comp.spvasm` with `spirv-as --target-env vulkan1.1` and
+validate with `spirv-val --target-env vulkan1.1`. Pass `--fp16` to the host
+fixture. For the board, pass `fp16.comp.spv` and a four-byte `fp16` selector
+input in that order, reserve 320 result bytes, and use
+`apps/vulkan-compute-transfer/host.py`.

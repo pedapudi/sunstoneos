@@ -1,0 +1,210 @@
+; SPDX-License-Identifier: MIT
+; Vulkan 1.1 FP16 silicon verification compute shader for BXM-4-64 (Rogue).
+; Exercises all four FP16 PCO lowering and multi-phase grouping paths in one
+; kernel over packed f16vec4 storage buffer data:
+;   1. UNPCK.F16F16 (.rpt=2) unpacking f16vec4 storage inputs to FP32
+;   2. Three-phase p0: unpck.f16f16; p1: fmad; p2_pck: pck.f16f16 groups
+;      (8-step per-step binary16-rounded FMA chain on 4 components -> out0)
+;   3. Paired dual-issue FP32 FMAD (p0: fmad; p1: fmad) on unpacked f16vec4
+;      operands (8 steps across two independent vec4 accumulators -> out1)
+;   4. PCK.F16F16 (.rpt=2, RTNE) packing FP32 results back to f16vec4
+;
+; Storage buffer layout (binding 0, f16vec4 array, N = 4096 invocations):
+;   [0 * N .. 1 * N): a (f16vec4)
+;   [1 * N .. 2 * N): b (f16vec4)
+;   [2 * N .. 3 * N): c (f16vec4)
+;   [3 * N .. 4 * N): out_f16acc (f16vec4, 8-step binary16-rounded FMA chain)
+;   [4 * N .. 5 * N): out_f32acc (f16vec4, paired FP32 FMA chains packed RTNE)
+;
+; Assemble:
+;   spirv-as --target-env vulkan1.1 apps/vulkan-compute-transfer/fp16.comp.spvasm -o fp16.comp.spv
+;   spirv-val --target-env vulkan1.1 fp16.comp.spv
+
+               OpCapability Shader
+               OpCapability Float16
+               OpCapability StorageBuffer16BitAccess
+               OpExtension "SPV_KHR_16bit_storage"
+         %1  = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint GLCompute %main "main" %gid
+               OpExecutionMode %main LocalSize 32 1 1
+
+               OpDecorate %gid BuiltIn GlobalInvocationId
+               OpDecorate %arr_h4 ArrayStride 8
+               OpMemberDecorate %ssbo_t 0 Offset 0
+               OpDecorate %ssbo_t Block
+               OpDecorate %ssbo DescriptorSet 0
+               OpDecorate %ssbo Binding 0
+
+               OpDecorate %x1 NoContraction
+               OpDecorate %y1 NoContraction
+               OpDecorate %z1 NoContraction
+               OpDecorate %w1 NoContraction
+               OpDecorate %x2 NoContraction
+               OpDecorate %y2 NoContraction
+               OpDecorate %z2 NoContraction
+               OpDecorate %w2 NoContraction
+               OpDecorate %x3 NoContraction
+               OpDecorate %y3 NoContraction
+               OpDecorate %z3 NoContraction
+               OpDecorate %w3 NoContraction
+               OpDecorate %x4 NoContraction
+               OpDecorate %y4 NoContraction
+               OpDecorate %z4 NoContraction
+               OpDecorate %w4 NoContraction
+               OpDecorate %x5 NoContraction
+               OpDecorate %y5 NoContraction
+               OpDecorate %z5 NoContraction
+               OpDecorate %w5 NoContraction
+               OpDecorate %x6 NoContraction
+               OpDecorate %y6 NoContraction
+               OpDecorate %z6 NoContraction
+               OpDecorate %w6 NoContraction
+               OpDecorate %x7 NoContraction
+               OpDecorate %y7 NoContraction
+               OpDecorate %z7 NoContraction
+               OpDecorate %w7 NoContraction
+               OpDecorate %x8 NoContraction
+               OpDecorate %y8 NoContraction
+               OpDecorate %z8 NoContraction
+               OpDecorate %w8 NoContraction
+               OpDecorate %s0_1 NoContraction
+               OpDecorate %s1_1 NoContraction
+               OpDecorate %s0_2 NoContraction
+               OpDecorate %s1_2 NoContraction
+               OpDecorate %s0_3 NoContraction
+               OpDecorate %s1_3 NoContraction
+               OpDecorate %s0_4 NoContraction
+               OpDecorate %s1_4 NoContraction
+               OpDecorate %s0_5 NoContraction
+               OpDecorate %s1_5 NoContraction
+               OpDecorate %s0_6 NoContraction
+               OpDecorate %s1_6 NoContraction
+               OpDecorate %s0_7 NoContraction
+               OpDecorate %s1_7 NoContraction
+               OpDecorate %s0_8 NoContraction
+               OpDecorate %s1_8 NoContraction
+
+       %void = OpTypeVoid
+       %fn_t = OpTypeFunction %void
+        %u32 = OpTypeInt 32 0
+        %f16 = OpTypeFloat 16
+        %f32 = OpTypeFloat 32
+      %v3u32 = OpTypeVector %u32 3
+      %v4f16 = OpTypeVector %f16 4
+      %v4f32 = OpTypeVector %f32 4
+     %arr_h4 = OpTypeRuntimeArray %v4f16
+     %ssbo_t = OpTypeStruct %arr_h4
+   %ptr_ssbo = OpTypePointer StorageBuffer %ssbo_t
+   %ptr_v4h  = OpTypePointer StorageBuffer %v4f16
+   %ptr_in_v = OpTypePointer Input %v3u32
+   %ptr_in_u = OpTypePointer Input %u32
+
+        %u_0 = OpConstant %u32 0
+        %u_N = OpConstant %u32 4096
+       %u_2N = OpConstant %u32 8192
+       %u_3N = OpConstant %u32 12288
+       %u_4N = OpConstant %u32 16384
+
+       %ssbo = OpVariable %ptr_ssbo StorageBuffer
+        %gid = OpVariable %ptr_in_v Input
+
+       %main = OpFunction %void None %fn_t
+      %entry = OpLabel
+      %p_gid = OpAccessChain %ptr_in_u %gid %u_0
+        %idx = OpLoad %u32 %p_gid
+     %idx_b  = OpIAdd %u32 %idx %u_N
+     %idx_c  = OpIAdd %u32 %idx %u_2N
+     %idx_o0 = OpIAdd %u32 %idx %u_3N
+     %idx_o1 = OpIAdd %u32 %idx %u_4N
+
+        %p_a = OpAccessChain %ptr_v4h %ssbo %u_0 %idx
+        %p_b = OpAccessChain %ptr_v4h %ssbo %u_0 %idx_b
+        %p_c = OpAccessChain %ptr_v4h %ssbo %u_0 %idx_c
+       %p_o0 = OpAccessChain %ptr_v4h %ssbo %u_0 %idx_o0
+       %p_o1 = OpAccessChain %ptr_v4h %ssbo %u_0 %idx_o1
+
+        %a_h = OpLoad %v4f16 %p_a
+        %b_h = OpLoad %v4f16 %p_b
+        %c_h = OpLoad %v4f16 %p_c
+
+               ; Part 1: 8-step per-step binary16-rounded FMA chain on scalar
+               ; components so each step packs directly into three-phase
+               ; p0: unpck.f16f16; p1: fmad; p2_pck: pck.f16f16 groups.
+         %ax = OpCompositeExtract %f16 %a_h 0
+         %ay = OpCompositeExtract %f16 %a_h 1
+         %az = OpCompositeExtract %f16 %a_h 2
+         %aw = OpCompositeExtract %f16 %a_h 3
+         %bx = OpCompositeExtract %f16 %b_h 0
+         %by = OpCompositeExtract %f16 %b_h 1
+         %bz = OpCompositeExtract %f16 %b_h 2
+         %bw = OpCompositeExtract %f16 %b_h 3
+         %cx = OpCompositeExtract %f16 %c_h 0
+         %cy = OpCompositeExtract %f16 %c_h 1
+         %cz = OpCompositeExtract %f16 %c_h 2
+         %cw = OpCompositeExtract %f16 %c_h 3
+
+         %x1 = OpExtInst %f16 %1 Fma %ax %bx %cx
+         %y1 = OpExtInst %f16 %1 Fma %ay %by %cy
+         %x2 = OpExtInst %f16 %1 Fma %ax %bx %x1
+         %y2 = OpExtInst %f16 %1 Fma %ay %by %y1
+         %x3 = OpExtInst %f16 %1 Fma %ax %bx %x2
+         %y3 = OpExtInst %f16 %1 Fma %ay %by %y2
+         %x4 = OpExtInst %f16 %1 Fma %ax %bx %x3
+         %y4 = OpExtInst %f16 %1 Fma %ay %by %y3
+         %x5 = OpExtInst %f16 %1 Fma %ax %bx %x4
+         %y5 = OpExtInst %f16 %1 Fma %ay %by %y4
+         %x6 = OpExtInst %f16 %1 Fma %ax %bx %x5
+         %y6 = OpExtInst %f16 %1 Fma %ay %by %y5
+         %x7 = OpExtInst %f16 %1 Fma %ax %bx %x6
+         %y7 = OpExtInst %f16 %1 Fma %ay %by %y6
+         %x8 = OpExtInst %f16 %1 Fma %ax %bx %x7
+         %y8 = OpExtInst %f16 %1 Fma %ay %by %y7
+         %z1 = OpExtInst %f16 %1 Fma %az %bz %cz
+         %w1 = OpExtInst %f16 %1 Fma %aw %bw %cw
+         %z2 = OpExtInst %f16 %1 Fma %az %bz %z1
+         %w2 = OpExtInst %f16 %1 Fma %aw %bw %w1
+         %z3 = OpExtInst %f16 %1 Fma %az %bz %z2
+         %w3 = OpExtInst %f16 %1 Fma %aw %bw %w2
+         %z4 = OpExtInst %f16 %1 Fma %az %bz %z3
+         %w4 = OpExtInst %f16 %1 Fma %aw %bw %w3
+         %z5 = OpExtInst %f16 %1 Fma %az %bz %z4
+         %w5 = OpExtInst %f16 %1 Fma %aw %bw %w4
+         %z6 = OpExtInst %f16 %1 Fma %az %bz %z5
+         %w6 = OpExtInst %f16 %1 Fma %aw %bw %w5
+         %z7 = OpExtInst %f16 %1 Fma %az %bz %z6
+         %w7 = OpExtInst %f16 %1 Fma %aw %bw %w6
+         %z8 = OpExtInst %f16 %1 Fma %az %bz %z7
+         %w8 = OpExtInst %f16 %1 Fma %aw %bw %w7
+         %h8 = OpCompositeConstruct %v4f16 %x8 %y8 %z8 %w8
+               OpStore %p_o0 %h8
+
+               ; Part 2: Explicit unpack (UNPCK.F16F16.rpt2) + dual-issue paired
+               ; FP32 FMAD across two independent vec4 accumulators + RTNE pack
+               ; (PCK.F16F16.rpt2).
+        %a_f = OpFConvert %v4f32 %a_h
+        %b_f = OpFConvert %v4f32 %b_h
+        %c_f = OpFConvert %v4f32 %c_h
+
+       %s0_1 = OpExtInst %v4f32 %1 Fma %a_f %b_f %c_f
+       %s1_1 = OpExtInst %v4f32 %1 Fma %b_f %c_f %a_f
+       %s0_2 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_1
+       %s1_2 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_1
+       %s0_3 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_2
+       %s1_3 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_2
+       %s0_4 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_3
+       %s1_4 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_3
+       %s0_5 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_4
+       %s1_5 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_4
+       %s0_6 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_5
+       %s1_6 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_5
+       %s0_7 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_6
+       %s1_7 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_6
+       %s0_8 = OpExtInst %v4f32 %1 Fma %a_f %b_f %s0_7
+       %s1_8 = OpExtInst %v4f32 %1 Fma %b_f %c_f %s1_7
+
+       %sumf = OpFAdd %v4f32 %s0_8 %s1_8
+       %out1 = OpFConvert %v4f16 %sumf
+               OpStore %p_o1 %out1
+               OpReturn
+               OpFunctionEnd

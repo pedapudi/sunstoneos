@@ -67,7 +67,20 @@ struct pvr_gpu_service_config *a733_gpu_reserved_prepare(struct a733_gpu_reserve
     device_memory_lookup(nc, lease)->state = DEVICE_MEMORY_DEVICE;
     struct pvr_gpu_service_config *c = &s->config;
     c->firmware = firmware; c->firmware_bytes = bytes;
-    c->state = (struct pvr_fw_state_config){PVR_FW_A733_BVNC, gpu_clock_hz, 1, 16};
+#ifndef SUNSTONE_GPU_APM_LATENCY_MS
+#define SUNSTONE_GPU_APM_LATENCY_MS PVR_FW_DEFAULT_APM_LATENCY_MS
+#endif
+#ifndef SUNSTONE_GPU_FW_CONFIG_FLAGS
+#define SUNSTONE_GPU_FW_CONFIG_FLAGS 0u
+#endif
+    c->state = (struct pvr_fw_state_config){
+        .bvnc = PVR_FW_A733_BVNC,
+        .gpu_clock_hz = gpu_clock_hz,
+        .clusters = 1,
+        .slc_kilobytes = 16,
+        .active_pm_latency_ms = SUNSTONE_GPU_APM_LATENCY_MS,
+        .config_flags = SUNSTONE_GPU_FW_CONFIG_FLAGS,
+    };
     size_t offset = 0;
     for (unsigned i = 0; i < 3; ++i) {
         size_t n = i < 2 ? plan.allocation_bytes[i] : PVR_MIPS_TABLE_BYTES;

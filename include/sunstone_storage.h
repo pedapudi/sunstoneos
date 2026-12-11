@@ -46,7 +46,8 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *);
 /* Where the last open or enable stopped: [0] stage, [1] detail, [2] first failed bounds read (sector + 1), [3] bounds reads made
  * (apps/os/large_sd.c lists the stages). All zero when nothing failed. */
 int ss_storage_diagnostic(uint64_t out[4]);
-/* The bus speed mode of the card and the steps taken to get there, five words (apps/os/large_sd.c, os_sd_mode); zero before the card is open. */
+/* The bus speed mode and recovery observations, five words (apps/os/large_sd.c,
+ * os_sd_mode). A read-only loader reports them after the controller is closed. */
 int ss_storage_mode(uint64_t out[5]);
 /* The address space the storage owner's first instruction ran in: bits 1:0 are 0 before the owner has run, 1 when its TTBR0 was the kernel's
  * table, 2 when it was another table; bit 2 is set when the owner's task tag was not null at that instruction. */

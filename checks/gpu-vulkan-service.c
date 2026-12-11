@@ -52,8 +52,8 @@ enum { FRAME_COUNT = 7 };
 static uint32_t pair_count, frame_context[FRAME_COUNT], frame_hwrt[FRAME_COUNT];
 static uint64_t geom_word[FRAME_COUNT], notifications;
 static unsigned hold_second_tail, interrupt_at_admission;
-enum { DISPATCH_COUNT = 4, DISPATCH_MAX = 5, COMPUTE_BATCH_JOBS = 12,
-       MODEL_DISPATCHES = DISPATCH_MAX + COMPUTE_BATCH_JOBS };
+enum { DISPATCH_COUNT = 4, DISPATCH_MAX = 5, COMPUTE_SINGLE_KICK_JOBS = 64, COMPUTE_BATCH_JOBS = 96,
+       MODEL_DISPATCHES = DISPATCH_MAX + COMPUTE_SINGLE_KICK_JOBS + COMPUTE_BATCH_JOBS };
 static unsigned dispatch_count, retry_dispatch, hold_dispatch;
 static uint32_t dispatch_context[MODEL_DISPATCHES], dispatch_waits[MODEL_DISPATCHES], dispatch_signals[MODEL_DISPATCHES];
 static uint32_t external_signal[MODEL_DISPATCHES];
@@ -364,8 +364,33 @@ static int compute_batch_exercise(void)
     CHECK(operation(SS_GPU_VK_SYNC_CREATE, 0) == SS_GPU_VK_OK && (finished = reply.id));
     CHECK(operation(SS_GPU_VK_QUERY, 0) == SS_GPU_VK_OK);
     const uint64_t initial_kicks = reply.dispatch_kicks, initial_jobs = a733_gpu_render_completed(&renderer);
-    const unsigned first = dispatch_count;
     const uint64_t code = pvr_get64(input->compute + 8);
+    /* 64 consecutive Vulkan compute command buffers must fit behind ONE KICK. */
+    const unsigned single_first = dispatch_count;
+    unsigned char raw64[COMPUTE_SINGLE_KICK_JOBS][sizeof(input->compute)];
+    struct ss_gpu_vk_stream streams64[COMPUTE_SINGLE_KICK_JOBS];
+    for (unsigned i = 0; i < COMPUTE_SINGLE_KICK_JOBS; ++i) {
+        memcpy(raw64[i], input->compute, sizeof(raw64[i]));
+        pvr_put64(raw64[i]+8, code + i*4);
+        streams64[i] = (struct ss_gpu_vk_stream){raw64[i],sizeof(raw64[i]),input->compute_flags};
+    }
+    const struct ss_gpu_vk_request submit64 = {.op=SS_GPU_VK_ENGINE_SUBMIT,.space=space_id,.id=engine_ids[0],
+        .dispatch={.streams=streams64,.count=COMPUTE_SINGLE_KICK_JOBS}};
+    CHECK(call(submit64) == SS_GPU_VK_OK);
+    memset(raw64, 0, sizeof(raw64));
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && dispatch_count == single_first + COMPUTE_SINGLE_KICK_JOBS);
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_completed(&renderer) == initial_jobs + COMPUTE_SINGLE_KICK_JOBS);
+    CHECK(operation(SS_GPU_VK_QUERY, 0) == SS_GPU_VK_OK && reply.dispatch_kicks == initial_kicks + 1);
+    for (unsigned i = 0; i < COMPUTE_SINGLE_KICK_JOBS; ++i) {
+        const unsigned id = single_first + i;
+        CHECK(dispatch_context[id] == engine_ids[0] && dispatch_word[id] == code + i*4);
+        CHECK(completion[id].value == i + 1 && !dispatch_waits[id] && !dispatch_signals[id]);
+    }
+
+    /* A 96-job batch exceeds the 16 KiB ring (88 jobs), exercising partial
+     * prefix retirement, ring wrap and unpublished retry in two KICKs. */
+    const unsigned first = dispatch_count;
+    const uint64_t wrap_kicks = reply.dispatch_kicks, wrap_jobs = a733_gpu_render_completed(&renderer);
     unsigned char raw[COMPUTE_BATCH_JOBS][sizeof(input->compute)];
     struct ss_gpu_vk_stream streams[COMPUTE_BATCH_JOBS];
     for (unsigned i = 0; i < COMPUTE_BATCH_JOBS; ++i) {
@@ -382,25 +407,25 @@ static int compute_batch_exercise(void)
     hold_dispatch = 1;
     CHECK(a733_gpu_render_poll(&renderer) == 1 && pending_count == 1);
     const unsigned prefix = dispatch_count - first;
-    CHECK(prefix > 2 && prefix < COMPUTE_BATCH_JOBS);
+    CHECK(prefix >= COMPUTE_SINGLE_KICK_JOBS && prefix < COMPUTE_BATCH_JOBS);
     /* One IRQ may observe several retired jobs, while later jobs in the
      * same KICK still wait. A later poll cannot count those jobs twice. */
     pvr_put32(lookup(completion[first+1].address), completion[first+1].value);
-    CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_completed(&renderer) == initial_jobs+2);
+    CHECK(a733_gpu_render_poll(&renderer) == 1 && a733_gpu_render_completed(&renderer) == wrap_jobs+2);
     CHECK(!a733_gpu_render_poll(&renderer) && value(finished,0));
     CHECK(service_pending() && a733_gpu_render_poll(&renderer) == 1);
-    CHECK(a733_gpu_render_completed(&renderer) == initial_jobs+prefix && value(finished,0));
+    CHECK(a733_gpu_render_completed(&renderer) == wrap_jobs+prefix && value(finished,0));
     /* An unpublished retry follows the wrap. The next successful prefix
      * has the original remaining job order and sends the only signal. */
     retry_dispatch = 1;
     CHECK(!a733_gpu_render_poll(&renderer) && !retry_dispatch && dispatch_count == first+prefix);
     CHECK(a733_gpu_render_poll(&renderer) == 1 && dispatch_count == first+COMPUTE_BATCH_JOBS);
-    CHECK(value(finished,1) && a733_gpu_render_completed(&renderer) == initial_jobs+COMPUTE_BATCH_JOBS);
-    CHECK(operation(SS_GPU_VK_QUERY, 0) == SS_GPU_VK_OK && reply.dispatch_kicks == initial_kicks+2);
+    CHECK(value(finished,1) && a733_gpu_render_completed(&renderer) == wrap_jobs+COMPUTE_BATCH_JOBS);
+    CHECK(operation(SS_GPU_VK_QUERY, 0) == SS_GPU_VK_OK && reply.dispatch_kicks == wrap_kicks+2);
     for (unsigned i = 0; i < COMPUTE_BATCH_JOBS; ++i) {
         const unsigned id = first+i;
         CHECK(dispatch_context[id] == engine_ids[0] && dispatch_word[id] == code+i*4);
-        CHECK(completion[id].value == i+1 && dispatch_waits[id] == !i);
+        CHECK(completion[id].value == COMPUTE_SINGLE_KICK_JOBS + i + 1 && dispatch_waits[id] == !i);
         CHECK(dispatch_signals[id] == (i+1 == COMPUTE_BATCH_JOBS));
     }
     CHECK(operation(SS_GPU_VK_SYNC_DROP, finished) == SS_GPU_VK_OK);
@@ -653,7 +678,7 @@ unsigned exercise(const struct streams *raw)
     CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_REFUSED);
     CHECK(!renderer.syncs.blocks && !renderer.heap.objects && !snapshot_allocation.cell && !fail_line);
     CHECK(ledger.free_bytes + ledger.meta_bytes == initial);
-    /* The two-command transfer and the compute batch each count once. */
-    CHECK(vk_submissions == FRAME_COUNT + DISPATCH_COUNT && vk_completions == vk_submissions && !vk_faults && !event_error);
+    /* The two-command transfer and both compute batches (64 and 96) each count once. */
+    CHECK(vk_submissions == FRAME_COUNT + DISPATCH_COUNT + 1 && vk_completions == vk_submissions && !vk_faults && !event_error);
     return recovery_exercise(initial);
 }
