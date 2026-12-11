@@ -78,7 +78,7 @@ struct large_region_test_result {
 #ifdef SUNSTONE_LARGE_REGION_SD_COUNTERS
     uint64_t sd_magic,idle_us;
     struct ss_storage_owner_stats sd_before,sd_after;
-    uint64_t reserved[3];
+    uint64_t sd_mode[3];                  /* timing, clock and tuning words of ss_storage_mode */
 #else
     uint64_t reserved[512 / 8 - 8 - CONTROL_PASSES - 1 - FULL_PASSES - 1 - 2 - 2];
 #endif
@@ -152,6 +152,9 @@ void large_region_main(const struct ss_grant *grant)
     }
     r.idle_us=ss_counter_ticks()/24-idle_begin;
     if(!ss_storage_owner_stats(&r.sd_after))ss_fail(0x1e02);
+    uint64_t mode[5];
+    if (ss_storage_mode(mode))
+        for (unsigned i = 0; i < sizeof r.sd_mode / sizeof r.sd_mode[0]; ++i) r.sd_mode[i] = mode[i];
     r.sd_magic=UINT64_C(0x53444f57414b4531); /* SDOWAKE1 */
 #endif
     ss_finish(&r, sizeof r);

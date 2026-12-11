@@ -89,7 +89,7 @@ import struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
-                                 UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3)
+                                 UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
 from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores
 
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
@@ -128,10 +128,10 @@ LAYOUTS = {'board_application', 'a733_board_session', 'a733_video_decoder', 'a73
            'a733_gpu_resource_manager', 'a733_gpu_resource_client',
            'vdec_check_record', 'board_provider', 'a733_native_usb', 'a733_rail_leases', 'a733_power_domains',
            'a733_pmic', 'a733_pmic_config', 'a733_rail_token', 'a733_video_cold_record', 'a733_power_transition',
-           'a733_power_service_config', 'video_decode_check_result', 'large_slot'}
+           'a733_power_service_config', 'video_decode_check_result', 'large_slot', 'os_iommu_iova'}
 # The decode case's memory: the application's two large regions and the owner's allocations.
 REGIONS, ARENA = 0x61000000, 0x61200000
-IOVA_BASE = 0x10000000  # apps/os/iommu.c
+IOVA_BASE = 0x10000000  # apps/os/iommu-space.h
 VERSION_E0, VERSION_E4 = 0x00033310, 0x00021320  # identity 0x0003331000021320, the board's (run 6b3ec3f5)
 
 
@@ -319,6 +319,9 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
                 state['pending'][0] += 1
                 state['injected'] = True
             deadline_wait(state['time'] + 50)           # the clock-lease release, the registry busy once
+        if detach == 1:
+            for record in state.get('decode_ranges', {}):
+                put(record + L['os_iommu_iova']['masters'], 0, 2)
         ret(m, detach)
 
     def note(m):
@@ -558,6 +561,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     put(vd + layout['initialized'], 1)
     put(vd + layout['dev.phase'], enums['OS_DEVICE_OPEN'])
     alloc = {'next': ARENA, 'iova': IOVA_BASE, 'spans': [], 'scans': [], 'cache': [], 'events': []}
+    reserved = state['decode_ranges'] = {}
 
     def owner_memory(m):
         n, align = m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1)
@@ -567,8 +571,12 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
 
     def iova(m):
         n, align, out = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
-        at = -(-alloc['iova'] // align) * align
-        alloc['iova'] = at + n
+        record, masters, guard = (m.reg_read(r) for r in (UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5))
+        assert masters == 0xc0 and guard == 4096 and record not in reserved
+        at = -(-(alloc['iova'] + guard) // align) * align
+        alloc['iova'] = at + n + guard
+        reserved[record] = (at, n)
+        put(record + L['os_iommu_iova']['masters'], masters, 2)
         put(out, at, 8)
         ret(m, 1)
 
@@ -576,6 +584,9 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         masters, spans, count = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         alloc['spans'] = [(masters, *(get(spans + 32 * i + 8 * k, 8) for k in range(3)), get(spans + 32 * i + 24))
                           for i in range(count)]
+        apertures = dict(reserved.values())
+        assert {span[1] for span in alloc['spans']} == apertures.keys()
+        assert all(0 < span[3] <= apertures[span[1]] for span in alloc['spans'])
         ret(m, attach_result)
 
     def span_arg(m):
@@ -583,13 +594,16 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         return (0xc0, *(get(address + 8 * k, 8) for k in range(3)), get(address + 24))
 
     def unmap(m):
-        span = span_arg(m)
+        at, _ = reserved[m.reg_read(UC_ARM64_REG_X0)]
+        span = next(span for span in alloc['spans'] if span[1] == at)
         alloc['events'].append('unmap')
         alloc['spans'].remove(span)
         ret(m, 1)
 
     def remap(m):
         span = span_arg(m)
+        assert m.reg_read(UC_ARM64_REG_X2) == 0xc0
+        assert any(span[1] == at and span[3] <= size for at, size in reserved.values())
         alloc['events'].append('map')
         alloc['spans'][:] = sorted([*alloc['spans'], span], key=lambda item: item[1])
         ret(m, 1)

@@ -65,6 +65,15 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
     if(scenario==2&&stats_calls>1)++out->wakes;
     return 1;
 }
+int ss_storage_mode(uint64_t out[5])
+{
+    const uint64_t flags = UINT64_C(1) | (3u << 4) | (1u << 8) | (1u << 12);
+    const uint64_t tuning = UINT64_C(47) | (30u << 8) | (34u << 16) | (31u << 24) |
+                            (UINT64_C(30) << 48) | (UINT64_C(34) << 56) | (UINT64_C(1) << 63);
+    const uint64_t mode[5] = {flags, 200000000, tuning, 0, 0};
+    memcpy(out, mode, sizeof mode);
+    return 1;
+}
 _Noreturn void ss_fail(uint32_t code){terminal=code;longjmp(ending,1);}
 _Noreturn void ss_finish(const void *payload,size_t size)
 {

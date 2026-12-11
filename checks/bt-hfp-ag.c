@@ -51,7 +51,8 @@ static void incoming_start_features(struct gateway *g,uint32_t brsf)
     server_l2(&g->rf,64);rin(&g->rf,0,RFCOMM_SABM|0x10,1,0,0,-1);
     expected_frame(&g->rf,rout(&g->rf),0,RFCOMM_UA|0x10,1,0,0,-1);
     const uint8_t pn[]={14,0xf0,7,0,160,0,0,7};server_mcc(&g->rf,RFCOMM_PN,1,pn,8);
-    const uint8_t pnr[]={14,0xe0,7,0,58,0,0,4};server_expect(&g->rf,RFCOMM_PN,0,pnr,8);
+    /* Peer L2CAP MTU 64 minus the short UIH header and FCS. */
+    const uint8_t pnr[]={14,0xe0,7,0,60,0,0,4};server_expect(&g->rf,RFCOMM_PN,0,pnr,8);
     rin(&g->rf,14,RFCOMM_SABM|0x10,1,0,0,-1);expected_frame(&g->rf,rout(&g->rf),14,RFCOMM_UA|0x10,1,0,0,-1);
     const uint8_t msc[]={59,0x8d};server_expect(&g->rf,RFCOMM_MSC,1,msc,2);
     server_mcc(&g->rf,RFCOMM_MSC,0,msc,2);server_mcc(&g->rf,RFCOMM_MSC,1,msc,2);

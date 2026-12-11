@@ -9,12 +9,14 @@ static int uhs_module(void *v, uintptr_t token, unsigned divisor)
 {
     struct uhs *u = v; struct model *m = &u->base;
     assert(token == 0xa733 && m->reg[4/4] == 0 && !(m->reg[0x18/4] & (1u << 31)) && u->width == 4);
-    ++u->module_calls; u->divisor = divisor; return 1;
+    ++u->module_calls; u->divisor = divisor;
+    if (divisor == 1) { assert(u->bank == 2 && u->sdr == 3); ++u->switches200; }
+    return 1;
 }
 static int uhs_signal(void *v, uintptr_t token, unsigned operation, unsigned *state)
 {
     struct uhs *u = v; struct model *m = &u->base; assert(token == 0xa733 && state);
-    if (operation == SUNXI_MMC_SIGNAL_QUERY) { ++u->queries; *state = u->bad_caps ? 4 : u->caps; return 1; }
+    if (operation == SUNXI_MMC_SIGNAL_QUERY) { ++u->queries; *state = u->bad_caps ? 8 : u->caps; return 1; }
     if (operation == SUNXI_MMC_SIGNAL_SET) {
         assert(u->phase == 2 && m->reg[4/4] == 0 && !u->bank && !u->sets); ++u->sets;
         if (u->set_fails) return 0;
@@ -210,6 +212,24 @@ int main(void)
     assert(u->base.reg[0x144/4] == (0x80u | 32) && !(u->base.reg[0x5c/4] & 0x80000331u));
     assert(((u->base.reg[0x140/4] >> 16) & 3) == 3 && (u->base.reg[0x100/4] & 0x1fff0001u) == ((64u << 16) | 1u));
     read_back(u, &h); unsigned first = u->cmd19;
+    /* 200 MHz works with its own window. A narrow 200 MHz window instead
+     * retunes at 150 MHz, without sending another CMD11 or CMD6. */
+    begin(u, &h, SUNXI_MMC_SIGNAL_CAPS); u->win200_start = 7; u->win200_width = 16; drive(u, &h);
+    assert(h.state == SUNXI_MMC_READY && h.card.card_hz == 200000000 && h.card.timing == 3);
+    assert(h.card.tuning_200_attempted && h.card.tuning_200_start == 7 && h.card.tuning_200_width == 16 && h.card.sample_delay == 15);
+    assert(u->switches200 == 1 && u->module_calls == 1 && u->cmd11 == 1 && u->cmd6_uhs == 2);
+    read_back(u, &h);
+    begin(u, &h, SUNXI_MMC_SIGNAL_CAPS); u->win200_start = 11; u->win200_width = 11; drive(u, &h);
+    assert(h.state == SUNXI_MMC_READY && h.card.card_hz == 150000000 && h.card.timing == 3);
+    assert(h.card.tuning_200_attempted && h.card.tuning_200_start == 11 && h.card.tuning_200_width == 11);
+    assert(h.card.tuning_start == 20 && h.card.tuning_width == 24 && h.card.sample_delay == 32);
+    assert(u->switches200 == 1 && u->module_calls == 2 && u->cmd11 == 1 && u->cmd6_uhs == 2 && u->sets == 1);
+    assert(h.card.mode_steps == 1 && h.card.mode_log[0].reason == SUNXI_MMC_MODE_NO_WINDOW);
+    u->win200_width = 24; /* A same-open restart cannot try a rejected clock again. */
+    u->s18a = 0;
+    assert(sunxi_mmc_restart(&h, 3, SUNXI_MMC_MODE_RETUNE, h.last_us + 10000000)); drive(u, &h);
+    assert(h.state == SUNXI_MMC_READY && h.card.card_hz == 150000000 && h.card.tuning_200_width == 11 && u->switches200 == 1);
+
     /* 100 MHz from 400 MHz when the 300 MHz branch is absent. */
     begin(u, &h, 1); drive(u, &h);
     assert(h.state == SUNXI_MMC_READY && u->divisor == 2 && h.card.card_hz == 100000000 && h.card.timing == 3);

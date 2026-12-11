@@ -4,8 +4,8 @@ docs/designs/bluetooth-bringup.md and step 1 of docs/designs/bluetooth-le-api.md
 
 The peer draws fresh random 128-bit UUIDs for a service and three characteristics and a 16-byte seed, and writes the
 run's 96-byte input to --input: the service, readable characteristic, seed, writable characteristic and notifying
-characteristic (UUIDs little-endian, as ATT carries them), then the notification count, length and stream flag
-as 16-bit little-endian integers and ten zero bytes. Through BlueZ's D-Bus API it registers one GATT application with that
+characteristic (UUIDs little-endian, as ATT carries them), then the notification count, length, stream flag and held
+interval in 1.25 ms units as 16-bit little-endian integers, followed by eight zero bytes. Through BlueZ's D-Bus API it registers one GATT application with that
 primary service and its characteristics, and one LE advertisement: connectable undirected (BlueZ type 'peripheral')
 listing only the service UUID, with no local name. The board finds the advertiser by the UUID, so no address appears in
 the run's configuration.
@@ -14,7 +14,8 @@ The readable characteristic holds a 300-byte value and the board expects a 200-b
 as apps/bluetooth-check/main.c derives them. Once the board subscribes to the notifying characteristic, the peer sends
 all its notifications at once: a 16-bit sequence number, then content derived from the seed and the number. The peer
 also accepts Write Commands on a separate characteristic in stream mode. It verifies 64 KiB of commands and sends
-64 KiB of notifications. The default notification burst remains 100 values of 200 bytes. The peer
+64 KiB of notifications. With --stream --hold-interval-ms, the board waits for the specified interval, LE 2M and
+251 link-layer octets in each direction before sending. --exact-7p5 requests the minimum interval. The default burst remains 100 values of 200 bytes. The peer
 serves for --seconds, or until SIGINT or SIGTERM, then unregisters both and writes a JSON record to --record: the
 counts of reads, of writes and of writes that matched, of subscriptions and notifications sent, and of connections
 and disconnections that BlueZ reported. The record holds no address, name or value, and the adapter's address and
@@ -327,13 +328,15 @@ def serve(args, record, loop, identify=False):
     service, readable, writable, notifying = (str(uuid.uuid4()) for _ in range(4))
     seed = secrets.token_bytes(16)
     stream = getattr(args, 'stream', False)
+    held_interval = getattr(args, 'held_interval', 0)
+    stream_mode = 2 if held_interval else int(stream)
 
     def little(text):
         return uuid.UUID(text).bytes[::-1]
     count, length = (STREAM_COUNT, STREAM_CHUNK) if stream else (NOTIFICATIONS, NOTIFICATION_BYTES)
     payload = (little(service) + little(readable) + seed + little(writable) + little(notifying) +
                count.to_bytes(2, 'little') + length.to_bytes(2, 'little') +
-               int(stream).to_bytes(2, 'little') + bytes(10))
+               stream_mode.to_bytes(2, 'little') + held_interval.to_bytes(2, 'little') + bytes(8))
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus(private=identify)
@@ -399,7 +402,18 @@ def main(argv=None):
     parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
     parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
     parser.add_argument('--stream', action='store_true', help='exercise 64 KiB in each direction')
+    interval = parser.add_mutually_exclusive_group()
+    interval.add_argument('--hold-interval-ms', type=float,
+                          help='require this interval at LE 2M with 251 link-layer octets')
+    interval.add_argument('--exact-7p5', dest='hold_interval_ms', action='store_const', const=7.5,
+                          help='require the minimum 7.5 ms interval')
     args = parser.parse_args(argv)
+    args.held_interval = 0
+    if args.hold_interval_ms is not None:
+        slots = args.hold_interval_ms / 1.25
+        if not args.stream or not 6 <= slots <= 167 or not slots.is_integer():
+            parser.error('the held interval requires --stream and 7.5 to 208.75 ms in 1.25 ms units')
+        args.held_interval = int(slots)
     record = empty_record()
     if args.stream:
         record.update(commands=0, commands_matching=0, command_bytes=0, command_span_ns=0)

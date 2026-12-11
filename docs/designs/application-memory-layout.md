@@ -82,7 +82,7 @@ For the open image area:
 
 The image links a 1 MiB heap (`heap_base` in the record). Beyond it the heap grows from the ledger while the application runs; no declaration sizes it:
 
-- When the C library's `sbrk` runs out, it calls `runtime_heap_grow` (`apps/os/memory.c`), which takes the request rounded up to 2 MiB with `ss_memory_acquire`, read-write and zeroed. It asks first for the extent that starts at the heap's end, so that a heap in the ledger stays one extent. Otherwise it takes an extent anywhere and keeps it only when it lies above the end: newlib's allocator accepts memory above its top that is not contiguous (a foreign `sbrk`) but not memory below it.
+- When the C library's `sbrk` reaches the limit of its current extent, the memory service allocates zeroed read-write memory in 2 MiB blocks. It first requests a contiguous extension at the current end. If that address is unavailable, it sets the current end as the lower bound of the ledger search. Newlib accepts a noncontiguous extent above its current heap as a foreign `sbrk` result.
 - The growth sleeps in the memory service, so it needs the scheduler: before the scheduler runs, the heap is the linked 1 MiB. The allocator's lock is a mutex in the OS image (`runtime/newlib_smp.c`), so sleeping inside `sbrk` is allowed.
 - The ledger covers the slot 1 area in every image and upper memory when the decode check passes, so the heap is bounded by the free memory of the image's map, not by a declaration.
 - The static constructors of the application and the C library run once, in `runtime_init`, which `os_application_prepare` calls after `os_large_prepare` has attached the heap; no boot code runs the `.init_array`. A constructor runs before the scheduler, so it takes memory from the linked heap.
@@ -167,14 +167,16 @@ The requesting task executes an `ISB` before it returns from the call.
 application's space. The heap, the stacks, the session's inputs and outputs and the NPU pool were placed at admission and have
 none, so their release is refused with `SS_MEMORY_NOT_OWNED`.
 
-**Zeroing.** The service zeroes the extent and cleans it 2 MiB at a time, outside the ledger's lock, before it maps it.
-The ledger's zeroing hook stores 8 bytes at a time (`umem_maintain_el1`). On port 3-3 (`apps/memory-acquire`, entry
-`1796764520102396469-ade1feb4` in [application.jsonl](../evidence/application.jsonl)) a whole acquire, which is the zeroing,
-the clean, the mapping and the two wakes, took 198 to 200 ms for 1 GiB and 50 ms for 256 MiB, 5.4 GB/s, from a Cortex-A76
-task and from a Cortex-A55 task alike, because the service core does the work. The first acquire of that session, 256 MiB,
-took 143 ms (1.9 GB/s) because the application timed it before the CPU clock grant had been applied. With the application
-waiting on `ss_clock_ready` first (entry `1796770395348150736-41848b50`), all four acquires took 50 or 200 ms (5.36 to
-5.38 GB/s). A release took 20 µs for 256 MiB and 33 µs for 1 GiB.
+**Zeroing.** The memory service prepares the extent in 2 MiB steps outside the ledger lock before installing the
+application mapping. It uses `DC ZVA` on Normal memory where the hardware supports the extent's alignment.
+`SS_MEMORY_CPU_ONLY` declares that the extent will stay with the CPUs. Coherent CPU caches make the zeros visible
+without a clean. GPU-accessible, service-held and undeclared write-back extents still get a clean. The ledger retains
+the dirty state of a CPU-only extent until a later clean or cache-policy conversion.
+
+On port 3-3, 1 GiB CPU-only acquisitions completed in 93.0 to 93.1 ms with zero clean time. The service task ran on a
+Cortex-A55 core for both caller affinities. The zeroing and clean control and the current result are in
+[the application evidence](../evidence/application.jsonl), entries `1796968758956013868-554ff81f` and
+`1796969176287688758-c0b8e15d`.
 
 ### Real-time cost of the broadcast invalidation
 

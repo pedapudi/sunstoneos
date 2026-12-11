@@ -333,7 +333,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
     ccu, pck = Registers(CCU, OPENED_CCU), Registers(PCK1, {0x8: 8})
     state = {'time': 1000, 'ticks': 24000, 'iova': IOVA_BASE, 'cache': [], 'stopped': False, 'irq_entered': 0,
              'unmapped': None, 'detach': [], 'events': [], 'attach': [], 'map': [], 'unmap': [], 'prefetch': 0,
-             'gic_enabled': True, 'gic_pending': False, 'lines': []}
+             'ranges': {}, 'gic_enabled': True, 'gic_pending': False, 'lines': []}
     ol = image.layouts['a733_iommu_owner']
     g2d = image.address('g2d', UNIT)
     board = image.address('board')
@@ -436,6 +436,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         bytes_, align, at = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         value = (state['iova'] + align - 1) & ~(align - 1)
         state['iova'] = value + bytes_
+        state['ranges'][m.reg_read(arm64_const.UC_ARM64_REG_X3)] = value
         put(at, value, 8)
         ret(m, 1)
 
@@ -502,6 +503,13 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         put(OWNER + ol['state'], IOMMU_OWNER_FAULT); put(OWNER + ol['attached'], 1 << G2D_MASTER, 2)
         put(OWNER + ol['fault_step'], 1); put(OWNER + ol['fault_word'], 0x1004)
         ret(m, -1)
+
+    def release(m):
+        iova = state['ranges'].pop(m.reg_read(UC_ARM64_REG_X0), None)
+        published = [span for batch in state['attach'] + state['map'] for span in batch if span['iova'] == iova]
+        if published:
+            state['unmap'].append([published[-1]])
+        ret(m, 1)
 
     def detach(m):
         state['detach'].append((m.reg_read(UC_ARM64_REG_X0) & 0xffff, engine.running))
@@ -577,7 +585,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'board_live': lambda m: ret(m, 1),
         'gicv3_spi_masked': lambda m: ret(m, 1),
         'os_iommu_map': lambda m: (state['map'].append(span_list(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))), ret(m, 1)),
-        'os_iommu_unmap': lambda m: (state['unmap'].append(span_list(m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1))), ret(m, 1)),
+        'os_iommu_release': release,
         'os_iommu_prefetch': prefetch,
         'os_iommu_owner': lambda m: ret(m, OWNER),
         'os_iommu_scan': scan,

@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Emulate a Classic HID device or RFCOMM serial peer through BlueZ."""
 import argparse
+from array import array
 from errno import EAGAIN, EALREADY, EINPROGRESS, EINTR
+import fcntl
 import json
 from math import ceil
 from pathlib import Path
 import signal
 import socket
+import termios
 import time
 from types import SimpleNamespace
 import uuid
@@ -419,21 +422,49 @@ class ClassicPeer(Peer):
         stream = self.args.serial_stream_bytes
         total = stream or len(received)
         sent = 0
+        pending = memoryview(b'' if stream else received)
+        if stream:
+            send_buffer = channel.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+            queue = {'socket_send_buffer_bytes': send_buffer, 'send_calls': 0,
+                     'short_writes': 0, 'would_block': 0, 'minimum_send_memory_headroom_bytes': None}
+            self.record['serial_queue'] = queue
+            queued_at = time.monotonic_ns()
 
         def write_ready(unused, condition):
-            nonlocal sent, ended
+            nonlocal sent, ended, pending
             if condition & (GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL):
                 ended = True
             else:
-                data = serial_stream(sent, min(128, total - sent)) if stream else received[sent:]
+                if not pending:
+                    # Bound staging by the real socket buffer. Linux splits a
+                    # write into RFCOMM frames at the negotiated DLC MTU.
+                    pending = memoryview(serial_stream(sent, min(send_buffer, total - sent)))
+                if stream:
+                    queue['send_calls'] += 1
                 try:
-                    written = channel.send(data)
+                    written = channel.send(pending)
                     ended = not written
                     sent += written
+                    if stream and written < len(pending):
+                        queue['short_writes'] += 1
+                    pending = pending[written:]
                 except BlockingIOError:
-                    return GLib.SOURCE_CONTINUE
+                    if stream:
+                        queue['would_block'] += 1
                 except OSError:
                     ended = True
+                if stream and not ended and not queue.get('headroom_unavailable'):
+                    # Linux Bluetooth defines TIOCOUTQ as write-memory
+                    # headroom, including skb accounting, rather than payload.
+                    headroom = array('i', [0])
+                    try:
+                        fcntl.ioctl(channel, termios.TIOCOUTQ, headroom, True)
+                    except OSError:
+                        queue['headroom_unavailable'] = True
+                    else:
+                        previous = queue['minimum_send_memory_headroom_bytes']
+                        queue['minimum_send_memory_headroom_bytes'] = (
+                            headroom[0] if previous is None else min(previous, headroom[0]))
             if ended or sent == total:
                 self.loop.quit()
                 return GLib.SOURCE_REMOVE
@@ -449,6 +480,8 @@ class ClassicPeer(Peer):
             if GLib.MainContext.default().find_source_by_id(watch):
                 GLib.source_remove(watch)
         self.record['serial_bytes'] = sent
+        if stream:
+            queue['enqueue_us'] = (time.monotonic_ns() - queued_at) // 1000
 
     def exchange(self, profiles):
         self.wait(lambda: all(profile.channel is not None for profile in profiles), 'authenticated-channels')

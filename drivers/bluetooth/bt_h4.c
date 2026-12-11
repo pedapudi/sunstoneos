@@ -250,9 +250,22 @@ static int interrupt_step(struct bt_h4 *q,unsigned budget,uint64_t tag,uint64_t 
     if(tx_eligible(q))tx_span(q,&bytes,&remaining);
     BT_MEASURE_BEGIN(measure);
     int state=a733_uart_interrupt_rx_first(u,room?q->staging:NULL,room,bytes,remaining,budget,deadline,&result);
-    bt_measure_fifo(measure,result.received,result.transmitted);
+    size_t transmitted=result.transmitted;
     q->tx_offset+=result.transmitted;
     if(room){q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;}
+    if(state==A733_UART_READY && !result.errors && result.cause==2 &&
+       q->tx_offset==q->tx_header && q->tx_offset<q->tx_length &&
+       result.transmitted<BT_H4_FIFO_BYTES && tx_eligible(q)){
+        struct a733_uart_result more={0};
+        tx_span(q,&bytes,&remaining);
+        state=a733_uart_exchange(u,NULL,0,bytes,remaining,
+                                 (unsigned)(BT_H4_FIFO_BYTES-result.transmitted),deadline,&more);
+        transmitted+=more.transmitted;
+        q->tx_offset+=more.transmitted;
+        result.errors|=more.errors;
+    }
+    bt_measure_fifo(measure,result.received,transmitted);
+    (void)transmitted;
     if(state!=A733_UART_READY || result.errors){fault_reason(q,BT_H4_ERROR_UART);return -1;}
     if(!valid(q,deadline) || !parse(q,budget) || !valid(q,deadline))return -1;
     unsigned arm=0;
