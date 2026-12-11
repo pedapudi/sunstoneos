@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 /* Fixed A733 CCU fields and enable order adapted from pinned ccu-sun60iw2.c
  * and sunxi_ce.c. Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd.
  * All rights reserved. See docs/crypto-application.md. */
@@ -11,14 +12,14 @@ static int live(struct a733_ce_clock *p)
 {
     uint64_t t;
     if(p->self!=p||p->state!=A733_CE_CLOCK_ATTEMPTING||
-       p->ops.authorize(p->cookie)!=1||
+       SS_STACK_LOAD(a733_ce_clock_ops.authorize, p->ops.authorize)(p->cookie)!=1||
        a733_clock_token_status(p->registry,&p->token)!=A733_CLOCK_OK||
-       p->ops.now_us(p->cookie,&t)!=1)return 0;
+       SS_STACK_LOAD(a733_ce_clock_ops.now_us, p->ops.now_us)(p->cookie,&t)!=1)return 0;
     return a733_deadline_admit(t,&p->last_now,p->config.deadline_us);
 }
 static int read32(struct a733_ce_clock *p,uintptr_t a,uint32_t *v)
 {
-    if(!p->held||!live(p)||p->ops.read(p->cookie,a,v)!=1)return 0;
+    if(!p->held||!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.read, p->ops.read)(p->cookie,a,v)!=1)return 0;
     if(a==CCU+0xac0)p->seen_clk=*v;else if(a==CCU+0xac4)p->seen_bgr=*v;else if(a==CCU+0x5e4)p->seen_mbus=*v;
     return live(p);
 }
@@ -30,7 +31,7 @@ static int update(struct a733_ce_clock *p,uintptr_t a,uint32_t mask,uint32_t wan
     if(!read32(p,a,&old)||!live(p))return 0;
     uint32_t value=(old&~mask)|(want&mask);
     ++p->writes; /* A refused callback may still leave write completion uncertain. */
-    if(p->ops.write(p->cookie,a,value)!=1){p->write_refused=1;return 0;}
+    if(SS_STACK_LOAD(a733_ce_clock_ops.write, p->ops.write)(p->cookie,a,value)!=1){p->write_refused=1;return 0;}
     p->write_refused=0;
     return live(p)&&read32(p,a,&got)&&got==value;
 }
@@ -62,7 +63,7 @@ static int fail_at(struct a733_ce_clock *p,unsigned line)
     p->state=A733_CE_CLOCK_RETAINED;
     /* A failure before any write changed nothing: leave the lock and keep the token, so the owner can end the session
      * normally with its record. Once a write was attempted its completion may be uncertain: never unlock it. */
-    if(p->held){if(p->writes)p->ops.retain(p->cookie);else{p->ops.leave(p->cookie);p->held=0;}}
+    if(p->held){if(p->writes)SS_STACK_LOAD(a733_ce_clock_ops.retain, p->ops.retain)(p->cookie);else{SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;}}
     if(p->writes)(void)a733_clock_retain(p->registry,&p->token);
     return 0;
 }
@@ -86,7 +87,7 @@ int a733_ce_clock_provision(struct a733_ce_clock *p,const struct a733_ce_config 
     for(unsigned i=0;i<4;i++)if(c->health[i])return 0;
     *p=(struct a733_ce_clock){.self=p,.config=*c,.ops=*o,.registry=r,.token=*t,
         .cookie=cookie,.state=A733_CE_CLOCK_ATTEMPTING};
-    if(!live(p)||p->ops.enter(cookie,c->deadline_us)!=1)return failed(p);
+    if(!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(cookie,c->deadline_us)!=1)return failed(p);
     p->held=1;
     /* The neighbors of the CE's MBUS gate (bit 2 of CCU 0x5e4) belong to other modules and are preserved as they are. */
     uint32_t mbus;
@@ -124,7 +125,7 @@ int a733_ce_clock_provision(struct a733_ce_clock *p,const struct a733_ce_config 
     if(!bits(p,CCU+0xac4,0x30003,0x30003))return failed(p);
     if(!bits(p,CCU+0x5e4,0x40306,neighbors|4))return failed(p);
     if(!live(p))return failed(p);
-    p->ops.leave(cookie);p->held=0;
+    SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(cookie);p->held=0;
     if(!live(p))return failed(p);
     p->state=A733_CE_CLOCK_READY;return 1;
 }
@@ -138,20 +139,20 @@ int a733_ce_clock_retire(struct a733_ce_clock *p)
     if(!p||p->self!=p||p->state!=A733_CE_CLOCK_READY||p->held)return 0;
     /* live() admits only an attempt; a refusal before the first write returns to READY (below). */
     p->state=A733_CE_CLOCK_ATTEMPTING;p->writes=0;
-    if(!live(p)||p->ops.enter(p->cookie,p->config.deadline_us)!=1){p->state=A733_CE_CLOCK_READY;return 0;}
+    if(!live(p)||SS_STACK_LOAD(a733_ce_clock_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us)!=1){p->state=A733_CE_CLOCK_READY;return 0;}
     p->held=1;
     uint32_t mbus;
-    if(!read32(p,CCU+0x5e4,&mbus)){p->ops.leave(p->cookie);p->held=0;p->state=A733_CE_CLOCK_READY;return 0;}
+    if(!read32(p,CCU+0x5e4,&mbus)){SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;p->state=A733_CE_CLOCK_READY;return 0;}
     const uint32_t neighbors=mbus&0x40302;
     /* Exactly the state provision left: enabled, out of reset, the MBUS gate open. */
     if(!parents(p)||!bits(p,CCU+0xac0,0x8700001f,0x81000000)||!bits(p,CCU+0xac4,0x30003,0x30003)||!(mbus&4))
-        {p->ops.leave(p->cookie);p->held=0;p->state=A733_CE_CLOCK_READY;return 0;}
+        {SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;p->state=A733_CE_CLOCK_READY;return 0;}
     /* The reverse of the bring-up: bus gate, MBUS gate, clock gate, module gate, both resets, then the source. */
     if(!update(p,CCU+0xac4,2,0)||!update(p,CCU+0x5e4,4,0)||!update(p,CCU+0xac0,BIT(31),0)||
        !update(p,CCU+0xac4,1,0)||!update(p,CCU+0xac4,0x30000,0)||
        !update(p,CCU+0xac0,0x8700001f,0)||
        !parents(p)||!bits(p,CCU+0xac0,0x8700001f,0)||!bits(p,CCU+0xac4,0x30003,0)||
        !bits(p,CCU+0x5e4,0x40306,neighbors)||!live(p))return failed(p);
-    p->ops.leave(p->cookie);p->held=0;
+    SS_STACK_LOAD(a733_ce_clock_ops.leave, p->ops.leave)(p->cookie);p->held=0;
     p->state=A733_CE_CLOCK_RETIRED;return 1;
 }

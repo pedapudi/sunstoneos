@@ -464,7 +464,7 @@ static void start_hci(void)
     if(r!=A733_PINS_OK)ABANDON(F_WAKE,(uint32_t)r);
     for(unsigned i=0;i<4;++i)bt.slots[i]=(struct bt_h4_storage){bt.packets[i],sizeof(bt.packets[i])};
     bt.binding=(struct bt_h4_binding){.uart=&bt.uart,.firmware_generation=1,.uart_generation=bt.clock.id,
-        .frame_timeout_us=COMMAND_US,.baud=BAUD,.current=binding_current,.context=NULL};
+        .frame_timeout_us=COMMAND_US,.baud=BAUD,.current=SS_STACK_BIND(bt_h4_binding.current, binding_current),.context=NULL};
     atomic_store_explicit(&bt.live,1,memory_order_release);
     bt.identify_by=now_us()+IDENTIFY_US;
     if(bt_hci_init(&bt.hci,&bt.binding,bt.slots,4,bt.identify_by,COMMAND_US)!=1)ABANDON(F_HCI_INIT,bt.hci.state);
@@ -799,7 +799,7 @@ static void configure(void)
             ABANDON(F_SETUP,2);
         if(ss_ble.security){
             ble.le.security=1;
-            bt_le_security_init(&ble.security,&ble.le,&ss_ble,security_event);
+            bt_le_security_init(&ble.security,&ble.le,&ss_ble,SS_STACK_BIND(bt_le_security.publish, security_event));
         }
         ble.declared=1;
     }

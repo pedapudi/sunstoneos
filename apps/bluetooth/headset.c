@@ -1,4 +1,5 @@
 #include "headset.h"
+#include "sunstone_stack_callbacks.h"
 #ifdef SUNSTONE_BLUETOOTH_A2DP
 #include "a2dp.h"
 #endif
@@ -380,7 +381,7 @@ int bluetooth_headset_poll(struct bluetooth_application *a,uint64_t now)
         voice.incoming=(struct bt_hci_incoming_config){.accept_timeout_slots=p->accept_slots,
             .page_interval_slots=p->page_interval,.page_window_slots=p->page_window,
             .service_generation=p->scheduling_authority,.receive_latency_us=p->receive_latency_us,.synchronous_audio=1,
-            .current=scheduling,.context=&context};
+            .current=SS_STACK_BIND(bt_hci_incoming_config.current, scheduling),.context=&context};
 #ifdef SUNSTONE_BLUETOOTH_A2DP
         voice.incoming.synchronous_audio=0;
 #endif
