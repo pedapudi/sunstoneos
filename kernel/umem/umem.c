@@ -47,7 +47,11 @@ static unsigned size_class(uint64_t pages)
     return c;
 }
 static void lock(struct umem *u) { if (u->hooks.lock) SS_STACK_CALL(umem_hooks.lock, u->hooks.lock)(u->hooks.ctx); }
-static void unlock(struct umem *u) { if (u->hooks.unlock) SS_STACK_CALL(umem_hooks.unlock, u->hooks.unlock)(u->hooks.ctx); }
+static void unlock(struct umem *u)
+{
+    void (*release)(void *) = SS_STACK_LOAD(umem_hooks.unlock, u->hooks.unlock);
+    if (release) release(u->hooks.ctx);
+}
 static void totals_changed(const struct umem *u)
 {
     if (u->observe_totals) SS_STACK_CALL(umem.observe_totals, u->observe_totals)(u);

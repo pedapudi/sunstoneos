@@ -107,7 +107,7 @@ static int service_wait(struct npu_service *s)
 #ifndef SUNSTONE_A733_OS
 #define IRQ_WAIT_TICKS (pdMS_TO_TICKS(10) + 1)
 #endif
-static int irq_call(struct npu_service *s, unsigned which, int (*call)(void *))
+static int irq_call(struct npu_service *s, unsigned which, int (*const *callback)(void *))
 {
     unsigned bit = 1u << which;
     if (s->irq_retained) return -1;
@@ -121,7 +121,7 @@ static int irq_call(struct npu_service *s, unsigned which, int (*call)(void *))
         irq_fault(s);
         return -1;
     }
-    int result = SS_STACK_CALL(npu_irq_dispatch.call, call)(s->irq_cookie);
+    int result = SS_STACK_LOAD(npu_irq_dispatch.call, *callback)(s->irq_cookie);
     if (!result) {
         if (!(s->irq_waiting & bit)) {
 #ifdef SUNSTONE_A733_OS
@@ -144,7 +144,7 @@ static int irq_mask(struct npu_service *s)
 {
     if(!s->irq_bound || s->irq_masked)return 1;
     if(s->irq_retained)return -1;
-    int r=irq_call(s, IRQ_MASK_WAIT, s->irq_ops.mask);
+    int r=irq_call(s, IRQ_MASK_WAIT, &s->irq_ops.mask);
     if(r==1){s->irq_masked=1;s->irq_rearming=0;s->irq_waiting&=~(1u<<IRQ_REARM_WAIT);}
     else if(r<0){s->irq_retained=1;irq_fault(s);}
     return r;
@@ -264,7 +264,7 @@ static enum npu_service_result diagnostic_recover(struct npu_service *s,
         if(c->state!=A733_NPU_CLOSED || c->fault || !s->irq_masked) {
             diagnostic_fault(s,A733_NPU_IRQ);return NPU_SERVICE_FAULT;
         }
-        int stopped=irq_call(s,IRQ_STOP_WAIT,s->irq_ops.stop);
+        int stopped=irq_call(s,IRQ_STOP_WAIT,&s->irq_ops.stop);
         if(stopped<0){diagnostic_fault(s,A733_NPU_IRQ);return NPU_SERVICE_FAULT;}
         if(!stopped)return SERVICE_DEFERRED;
         atomic_store_explicit(&s->signals->irq_stopped,1,memory_order_release);
@@ -374,7 +374,7 @@ SERVICE_INLINE int irq_progress(struct npu_service *s)
        !s->controller.irq_seen && (s->irq_masked || s->irq_rearming)) {
         taskENTER_CRITICAL();
         if(!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire)) {
-            int r=irq_call(s, IRQ_REARM_WAIT, s->irq_ops.rearm);
+            int r=irq_call(s, IRQ_REARM_WAIT, &s->irq_ops.rearm);
             if(r>=0){s->irq_masked=0;s->irq_rearming=r==0;}
             else {s->irq_retained=1;irq_fault(s);}
         }
@@ -518,7 +518,7 @@ static enum npu_service_result execute(struct npu_service *s,
         if(s->restart_irq && c->state==A733_NPU_DRAINED)s->restart_reaped=0;
         if (c->state==A733_NPU_CLOSED || a733_npu_close(c)) {
             if(s->irq_bound) {
-                int r=irq_call(s, IRQ_STOP_WAIT, s->irq_ops.stop);
+                int r=irq_call(s, IRQ_STOP_WAIT, &s->irq_ops.stop);
                 if(r<0){s->irq_retained=1;irq_fault(s);return NPU_SERVICE_FAULT;}
                 if(!r)return SERVICE_DEFERRED;
                 atomic_store_explicit(&s->signals->irq_stopped,1,memory_order_release);
@@ -660,7 +660,7 @@ SERVICE_INLINE enum npu_service_result execute_shared(struct npu_service *s,
             return c->state == A733_NPU_FAULT ? NPU_SERVICE_FAULT : SERVICE_DEFERRED;
         if (c->state == A733_NPU_CLOSED || a733_npu_close(c)) {
             if (s->irq_bound) {
-                int stopped = irq_call(s, IRQ_STOP_WAIT, s->irq_ops.stop);
+                int stopped = irq_call(s, IRQ_STOP_WAIT, &s->irq_ops.stop);
                 if (stopped < 0) { s->irq_retained = 1; irq_fault(s); return NPU_SERVICE_FAULT; }
                 if (!stopped) return SERVICE_DEFERRED;
                 atomic_store_explicit(&s->signals->irq_stopped, 1, memory_order_release);
@@ -821,7 +821,8 @@ static void runtime_settle(struct npu_service *s)
     if ((c->state == A733_NPU_DONE || c->state == A733_NPU_CANCELED) && s->running != NPU_SERVICE_NONE) {
         void *token; int stopped;
         unsigned client = s->running;
-        if(__builtin_expect(s->observe!=NULL,0))SS_STACK_CALL(npu_service.observe, s->observe)(s->observe_cookie,s,2);
+        __typeof__(s->observe) observe = SS_STACK_LOAD(npu_service.observe, s->observe);
+        if (__builtin_expect(observe != NULL, 0)) observe(s->observe_cookie,s,2);
         if (a733_npu_reap(c, &token, &stopped)) {
             s->running = NPU_SERVICE_NONE; s->member[client].state = MEMBER_QUEUED;
             SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, client, stopped ? NPU_SERVICE_CANCELED : NPU_SERVICE_OK);
@@ -955,7 +956,8 @@ static void runtime_worker(struct npu_service *s)
         }
         if (!controller_active(s) && s->controller.state != A733_NPU_FAULT)
             (void)SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
-        if(__builtin_expect(s->observe!=NULL,0)&&s->controller.state==A733_NPU_RUNNING)SS_STACK_CALL(npu_service.observe, s->observe)(s->observe_cookie,s,0);
+        __typeof__(s->observe) observe = SS_STACK_LOAD(npu_service.observe, s->observe);
+        if (__builtin_expect(observe != NULL, 0) && s->controller.state == A733_NPU_RUNNING) observe(s->observe_cookie,s,0);
         int progressed = runtime_progress(s, timed_out);
 #ifdef SUNSTONE_A733_OS
         runtime_thermal_stop(s);
@@ -1322,7 +1324,8 @@ int npu_service_start(struct npu_service *s, unsigned client, unsigned command, 
     if (!started && c->state != A733_NPU_FAULT) return -1;
     /* A faulted start stays attributed to its member and is retained. */
     s->member[client].state = MEMBER_RUNNING; s->running = client;
-    if(__builtin_expect(s->observe!=NULL,0)&&c->state==A733_NPU_RUNNING)SS_STACK_CALL(npu_service.observe, s->observe)(s->observe_cookie,s,1);
+    __typeof__(s->observe) observe = SS_STACK_LOAD(npu_service.observe, s->observe);
+    if (__builtin_expect(observe != NULL, 0) && c->state == A733_NPU_RUNNING) observe(s->observe_cookie,s,1);
     return c->state == A733_NPU_FAULT ? -1 : 1;
 }
 void npu_service_release(struct npu_service *s, unsigned client, enum npu_service_result result,

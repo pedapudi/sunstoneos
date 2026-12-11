@@ -53,7 +53,20 @@ unsigned registered(unsigned n)
     SS_STACK_ARRAY(fixture.run, named_callback_array, table.run);
     SS_STACK_EMPTY_IF_DEAD(fixture.external, external_provider);
     SS_STACK_REQUIRE(fixture.run, fixture.external);
-    return SS_STACK_CALL(fixture.run, named_callback_array[n & 1 ? 2 : 0].table.run)(n) + 1;
+    return SS_STACK_LOAD(fixture.run, named_callback_array[n & 1 ? 2 : 0].table.run)(n) + 1;
+}
+
+unsigned joined_callback(unsigned n)
+{
+    callback run;
+    if (n & 1) {
+        SS_STACK_TARGET(fixture.left, large);
+        run = SS_STACK_CALL(fixture.left, large);
+    } else {
+        SS_STACK_TARGET(fixture.right, small);
+        run = SS_STACK_CALL(fixture.right, small);
+    }
+    return run(n) + 1;
 }
 
 #ifdef WRONG_CALLBACK_TYPE
@@ -467,6 +480,8 @@ def check(args):
     run('dynamic', 'dynamic', error='no stack size')
     registered = run('registered', 'registered')
     assert registered['bytes'] == frames['registered'] + frames['large']
+    joined = run('joined-callback', 'joined_callback')
+    assert joined['bytes'] == frames['joined_callback'] + frames['large']
 
     def type_image(name, *flags):
         binary = output / (name + '.elf')

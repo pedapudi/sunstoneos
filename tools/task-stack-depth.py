@@ -132,6 +132,7 @@ class Image:
         self.function_analysis = {}
         self.read_only_objects = defaultdict(set)
         self.callback_markers = defaultdict(dict)
+        self.callback_loads = defaultdict(dict)
         self.callback_targets = defaultdict(set)
         with path.open('rb') as source:
             elf = ELFFile(source)
@@ -191,7 +192,8 @@ class Image:
 
         # Application and linker-defined callbacks already have immutable
         # declarations in the application ABI, including external applications.
-        used = {key for markers in self.callback_markers.values() for keys in markers.values() for key in keys}
+        used = {key for records in (self.callback_markers, self.callback_loads) for markers in records.values()
+                for keys in markers.values() for key in keys}
         self.callback_targets.update(linked_application_slots(self, used))
 
     def read_callback_records(self, data):
@@ -203,7 +205,7 @@ class Image:
             if len(data) - offset < header.size:
                 raise StackError('truncated callback declaration')
             pc, target, kind, size = header.unpack_from(data, offset)
-            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 8):
+            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 9):
                 raise StackError(f'invalid callback declaration at section offset {offset:#x}')
             payload = data[offset + header.size:offset + size]
             if kind in (4, 5):
@@ -211,7 +213,7 @@ class Image:
                     raise StackError(f'truncated callback table declaration at section offset {offset:#x}')
                 field, stride = struct.unpack_from('<II', payload)
                 payload = payload[8:]
-            has_detail = kind in (1, 7)
+            has_detail = kind in (1, 7, 8)
             fields = payload.split(b'\0', 2 if has_detail else 1)
             if len(fields) != (3 if has_detail else 2) or not all(fields[:-1]) or any(fields[-1]):
                 raise StackError(f'invalid callback declaration strings at section offset {offset:#x}')
@@ -223,11 +225,12 @@ class Image:
             if function is None or pc >= function.address + function.size or pc % 4:
                 raise StackError(f'callback declaration PC {pc:#x} lies outside a sized function')
             slot = fields[0].decode('ascii')
-            if kind == 1:
+            if kind in (1, 8):
                 register = fields[1].decode('ascii')
                 if target or register not in {f'x{i}' for i in range(31)}:
                     raise StackError(f'{slot}: invalid callback register {register!r}')
-                self.callback_markers[function.address].setdefault((pc, register[1:]), set()).add(slot)
+                records = self.callback_loads if kind == 8 else self.callback_markers
+                records[function.address].setdefault((pc, register[1:]), set()).add(slot)
             elif kind == 3:
                 if target:
                     raise StackError(f'{slot}: empty callback declaration has a target')
@@ -934,8 +937,9 @@ def static_targets(image, instructions, local_jumps):
 
 def linked_callback_slots(image, function, instructions, local_jumps):
     """Find declarations that reach an indirect transfer on every path."""
-    markers = image.callback_markers.get(function)
-    if not markers:
+    markers = image.callback_markers.get(function, {})
+    loads = image.callback_loads.get(function, {})
+    if not markers and not loads:
         return {}
     by_pc = {insn.address: insn for insn in instructions}
     predecessors = defaultdict(set)
@@ -961,13 +965,30 @@ def linked_callback_slots(image, function, instructions, local_jumps):
                 continue
             seen.add(claim)
             keys = markers.get(claim)
-            if keys:
+            if point == function and keys:
                 slots.update(keys)
-                continue
-            if point == function or not predecessors[point]:
+            elif point == function or not predecessors[point]:
                 return None
             for before in predecessors[point]:
                 insn = by_pc[before]
+                load = loads.get((before, number))
+                if load:
+                    if (insn.mnemonic not in ('ldr', 'ldur') or len(insn.operands) != 2 or
+                            insn.reg_name(insn.operands[0].reg) != 'x' + number or
+                            insn.operands[1].type != ARM64_OP_MEM):
+                        raise StackError(f'{image.site(function, before)}: invalid declared callback load')
+                    slots.update(load)
+                    continue
+                # A zero-width assembler label can share an address with a
+                # later block's entry. An explicit branch to that address can
+                # bypass the label, so require a preceding declaration on it.
+                fallthrough = insn.address + insn.size == point and before not in local_jumps
+                if CS_GRP_JUMP in insn.groups and CS_GRP_CALL not in insn.groups:
+                    operand = insn.operands[-1]
+                    fallthrough &= operand.type == ARM64_OP_IMM and operand.imm != point
+                if keys and fallthrough:
+                    slots.update(keys)
+                    continue
                 if CS_GRP_CALL in insn.groups and number not in PRESERVED_REGISTERS:
                     return None
                 if number not in {register_name(insn, reg) for reg in insn.regs_access()[1]}:
@@ -1033,7 +1054,7 @@ def callback_identities(image):
                 for slot, targets in image.callback_targets.items()}
     sites = set()
     hashes = defaultdict(set)
-    for function in image.callback_markers:
+    for function in image.callback_markers.keys() | image.callback_loads.keys():
         instructions = list(image.instructions(image.functions[function]))
         transfers = linked_callback_slots(image, function, instructions, local_switches(image, instructions))
         for index, insn in enumerate(instructions):

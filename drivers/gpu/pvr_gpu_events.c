@@ -82,8 +82,10 @@ static int fail(struct pvr_gpu_events *s, enum pvr_gpu_events_error error)
 static const struct pvr_gpu_event_resource *lookup(const struct pvr_gpu_events *s,
     enum pvr_gpu_event_resource_kind kind, uint32_t id)
 {
-    if (kind == PVR_GPU_RESOURCE_FREELIST && s->lookup_free_list)
-        return SS_STACK_CALL(pvr_gpu_events.lookup_free_list, s->lookup_free_list)(s->context, id);
+    if (kind == PVR_GPU_RESOURCE_FREELIST) {
+        __typeof__(s->lookup_free_list) lookup_free_list = SS_STACK_LOAD(pvr_gpu_events.lookup_free_list, s->lookup_free_list);
+        if (lookup_free_list) return lookup_free_list(s->context, id);
+    }
     for (unsigned i = 0; i < s->count; ++i)
         if (s->resources[i].kind == kind && s->resources[i].id == id) return &s->resources[i];
     return NULL;

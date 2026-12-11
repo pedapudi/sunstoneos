@@ -11,8 +11,10 @@
 
 #ifdef __cplusplus
 #define SS_STACK_AUTO auto
+#define SS_STACK_POINTER_TYPE(pointer) __remove_cv(__typeof__(pointer))
 #else
 #define SS_STACK_AUTO __auto_type
+#define SS_STACK_POINTER_TYPE(pointer) __typeof__(1 ? (pointer) : (pointer))
 #endif
 
 /* Records start with a little-endian site, target, kind and byte length.
@@ -45,6 +47,19 @@
                           SS_STACK_SLOT(slot)                                      \
                           ".asciz \"%x0\"\n\t" SS_STACK_RECORD_END                 \
                           : "+r" (ss_stack_callback_pointer));                     \
+        ss_stack_callback_pointer;                                                 \
+    })
+
+/* Give a load from a callback table its own instruction address when
+ * control-flow joins would make a zero-width marker ambiguous. */
+#define SS_STACK_LOAD(slot, member)                                                \
+    __extension__ ({                                                               \
+        SS_STACK_POINTER_TYPE(member) ss_stack_callback_pointer;                   \
+        __asm__ volatile (SS_STACK_RECORD("0", "8")                                \
+                          SS_STACK_SLOT(slot)                                      \
+                          ".asciz \"%x0\"\n\t" SS_STACK_RECORD_END "\n\t"           \
+                          "ldr %x0, %1"                                           \
+                          : "=r" (ss_stack_callback_pointer) : "m" (member));     \
         ss_stack_callback_pointer;                                                 \
     })
 
@@ -94,6 +109,7 @@
 #else
 
 #define SS_STACK_CALL(slot, pointer) (pointer)
+#define SS_STACK_LOAD(slot, member) (member)
 #define SS_STACK_BIND(slot, target) (target)
 #define SS_STACK_TARGET(slot, target) ((void)0)
 #define SS_STACK_TABLE(slot, table, member) ((void)0)
