@@ -278,9 +278,10 @@ int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result);
 /* --- declaration ------------------------------------------------------------------------------------------------- */
 /* Per-link storage: the service's link state (SS_BLE_LINK_STATE bytes), the receive store and the transmit frames.
  * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
- * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU). Transmit uses two ATT frames,
- * two 32-byte signalling frames and one 69-byte SMP frame. */
-#define SS_BLE_LINK_STATE 3184u
+ * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU). Transmit uses four ATT frames
+ * (three pipelined client/notify slots and one reserved server response/confirm slot), two 32-byte signalling frames
+ * and one 69-byte SMP frame. */
+#define SS_BLE_LINK_STATE 3216u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 #define SS_BLE_RX_TIMESTAMP_BYTES 8u
@@ -290,7 +291,7 @@ int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result);
 #define SS_BLE_RX_BYTES(att_mtu) ((SS_BLE_PDU(att_mtu) + 4u) * 7u)
 #define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
     ((SS_BLE_LINK_STATE + SS_BLE_RX_BYTES(att_mtu) + SS_BLE_RX_BYTES(att_mtu) / 4u * SS_BLE_RX_TIMESTAMP_BYTES +   \
-      2u * ((att_mtu) + 4u) + 64u + 69u + 15u) & ~15u)
+      4u * ((att_mtu) + 4u) + 64u + 69u + 15u) & ~15u)
 struct ss_ble {
     uint32_t roles, links, events, scan_unique, att_mtu, link_bytes;
     void *link_storage;                   /* links x link_bytes, 16-byte aligned */

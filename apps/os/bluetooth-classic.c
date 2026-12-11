@@ -86,7 +86,7 @@ int os_classic_hfp_selected(void)
 
 unsigned os_classic_receive_bytes(void)
 {
-    return SS_CLASSIC_L2CAP_MTU + 4; /* L2CAP Basic header. */
+    return SS_CLASSIC_L2CAP_MTU_MAX + 4; /* L2CAP Basic header for the largest SPP PDU. */
 }
 
 void os_classic_event_mask(uint8_t mask[8])
@@ -495,14 +495,13 @@ static int serial_events(void)
             classic.spp_measurement.hci_acl_sampled_tx_peak = inflight;
     }
 #endif
-    const struct bt_rfcomm_buffer *rx = bt_rfcomm_receive(s);
-    if (rx) {
+    const struct bt_rfcomm_buffer *rx;
+    while ((rx = bt_rfcomm_receive(s))) {
         int r = classic.state >= CLOSING ? 1 : enqueue(SS_CLASSIC_SPP_DATA, 0, 0, rx->bytes, rx->length);
         if (r < 0) return -1;
-        if (r == 1) {
-            if (bt_rfcomm_release_receive(s, rx->serial) != 1) return -1;
-            progress = 1;
-        }
+        if (!r) break;
+        if (bt_rfcomm_release_receive(s, rx->serial) != 1) return -1;
+        progress = 1;
     }
     const struct bt_rfcomm_buffer *tx = bt_rfcomm_result(s);
     if (tx && tx->serial == classic.tx_serial) {

@@ -50,7 +50,7 @@ struct bt_rfcomm {
     uint64_t request, request_after, timer, held_rx;
     uint64_t admission, mux_after, pn_after, dlc_after;
     uint32_t tx_credits;
-    unsigned rx_credits, reserved_credits, next_action, waiting, request_sent;
+    unsigned rx_credits, reserved_credits, rx_window_opened, next_action, waiting, request_sent;
     unsigned peer_msc, own_msc, dlc_open, wire_closed, closing_lower;
     unsigned incoming, mux_pending, mux_open, pn_pending, pn_ready, dlc_pending;
     uint16_t service_uuid, mtu;

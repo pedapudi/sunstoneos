@@ -615,3 +615,8 @@ int os_headset_start(void)
     }
     return bluetooth_headset_segment_bind(&app,headset.client)==1;
 }
+uint32_t os_headset_boot_baud(void)
+{
+    const struct bluetooth_profile *p=os_headset_profile();
+    return granted()&&p?p->uart.format.baud:0;
+}

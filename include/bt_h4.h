@@ -103,9 +103,10 @@ int bt_h4_acl(struct bt_h4 *, uint16_t handle_flags, const uint8_t *, size_t,
  * The synchronous owner reserves its own controller credit before calling.
  * Payload1..255 bytes, handle0..0x0eff; same retained-fault contract as ACL. */
 int bt_h4_sco(struct bt_h4 *,uint16_t handle,const uint8_t *,size_t,uint64_t deadline);
-/* At most budget parser bytes and budget TX bytes per step. Default mode
- * receives at most budget bytes. Deferred mode receives up to one UART FIFO
- * on the decoded IIR cause and parses it across steps without rearming RX.
+/* At most budget parser bytes per step. Default mode receives and transmits at
+ * most budget bytes per step. Deferred mode receives or transmits up to one
+ * UART FIFO on the decoded IIR cause (continuing an ACL/SCO payload after its
+ * header in the same THRE wake) and parses RX across steps without rearming.
  * TX follows an RX-empty observation with no staged, partial or unprocessed
  * complete records. OWNED records allow TX when a free slot permits that
  * observation. tag labels eligibility at RX acquisition and stays attached

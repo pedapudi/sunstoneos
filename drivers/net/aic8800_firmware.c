@@ -43,7 +43,8 @@ int aic8800_firmware_init(struct aic8800_firmware *f, const struct aic8800_firmw
 {
     if (!a733_span_excl(f,sizeof(*f)) || !a733_span_excl(c,sizeof(*c)) || a733_extents_overlap_prechecked((uintptr_t)f,sizeof(*f),(uintptr_t)c,sizeof(*c)) ||
         f->initialized || c->profile != 1 || c->table_bursts > 1 || c->table_verify > c->table_bursts ||
-        c->bluetooth_baud > AIC8800_BT_UART_MAX_VENDOR_BAUD) return 0;
+        (c->bluetooth_baud && (c->bluetooth_baud < AIC8800_BT_UART_VENDOR_BAUD ||
+         c->bluetooth_baud > AIC8800_BT_UART_MAX_VENDOR_BAUD))) return 0;
     struct aic8800_sdio_response chip={.is_memory_read=1,.address=AIC8800_SDIO_CHIP_ADDRESS,.value=c->identity.chip_word};
     struct aic8800_sdio_response sub={.is_memory_read=1,.address=AIC8800_SDIO_SUBREV_ADDRESS,.value=c->identity.subrevision_word};
     struct aic8800_radio_identity id;

@@ -41,10 +41,13 @@
 #define BT_LE_RX_BYTES(links, att_mtu) ((BT_LE_BOUNDED + 1u) * (BT_LE_PDU_MAX(att_mtu) + 4u))
 #define BT_LE_RX_STORAGE_BYTES(links, att_mtu) \
     (BT_LE_RX_BYTES(links, att_mtu) + (BT_LE_RX_BYTES(links, att_mtu) / 4u) * BT_LE_RX_TIMESTAMP_BYTES)
-/* Frames waiting to be sent, one per producer that can have one outstanding: the ATT client's request, the ATT server's
- * response or the client's confirmation (Vol 3 Part F 3.3.2), each up to att_mtu bytes, and a signalling and a
- * Security Manager reply, each at most BT_LE_SMALL_FRAME bytes with the L2CAP header. */
-#define BT_LE_TX_LARGE 2u
+/* Frames waiting to be sent: slot 1 is reserved for the ATT server's response
+ * or the client's indication confirmation (Vol 3 Part F 3.3.2); slots 0, 2 and
+ * 3 pipeline ATT client requests and server notifications/indications so UART
+ * TX stays fed while controller LE ACL credits are available, each up to
+ * att_mtu bytes. Signalling and Security Manager replies have separate slots,
+ * each at most BT_LE_SMALL_FRAME bytes with the L2CAP header. */
+#define BT_LE_TX_LARGE 4u
 #define BT_LE_TX_SMALL 2u
 #define BT_LE_SMALL_FRAME 32u
 #define BT_LE_SMP_FRAME (4u + BT_LE_SMP_PDU_MAX)

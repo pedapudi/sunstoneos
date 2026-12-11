@@ -513,11 +513,19 @@ int bt_rfcomm_pump(struct bt_rfcomm *q)
     if(q->phase==BT_RFCOMM_CLOSING && (q->wire_closed || q->closing_lower || c->state==BT_L2CAP_CLOSED))return close_lower(q,c);
     if(q->phase==BT_RFCOMM_OPEN) {
         unsigned free=0;for(unsigned i=0;i<q->receive_count;++i)free+=q->receive[i].frame.state==BT_RFCOMM_FREE;
-        if(free>q->rx_credits+q->reserved_credits) {
-            unsigned grant=free-q->rx_credits-q->reserved_credits;
-            if(grant>UINT8_MAX)grant=UINT8_MAX;
-            int result=frame(q,q->dlci,0xff,!q->incoming,0,0,grant,CREDIT,a733_deadline_after_saturating(now,q->l2cap->ertx_us),0);
-            if(result<0)return -1;if(result==1)q->reserved_credits+=grant;
+        const unsigned in_flight=q->rx_credits+q->reserved_credits;
+        if(free>in_flight) {
+            const unsigned pending=free-in_flight;
+            const unsigned batch=q->receive_count/4u;
+            if(!q->rx_window_opened || pending>=batch || in_flight<=q->receive_count/2u) {
+                unsigned grant=pending>UINT8_MAX ? UINT8_MAX : pending;
+                int result=frame(q,q->dlci,0xff,!q->incoming,0,0,grant,CREDIT,a733_deadline_after_saturating(now,q->l2cap->ertx_us),0);
+                if(result<0)return -1;
+                if(result==1){
+                    q->reserved_credits+=grant;
+                    if(in_flight+grant==q->receive_count)q->rx_window_opened=1;
+                }
+            }
         }
     }
     if(start(q)!=1)return -1;

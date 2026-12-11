@@ -240,12 +240,13 @@ static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 static int granted(void){const struct os_session *s=os_session_admitted();
     return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
 /* Read during radio construction, before the firmware mode record is written. */
-#ifdef SUNSTONE_A733_BLUETOOTH_UART_BAUD
+#ifndef SUNSTONE_A733_BLUETOOTH_UART_BAUD
+#define SUNSTONE_A733_BLUETOOTH_UART_BAUD AIC8800_BT_UART_DEFAULT_BAUD
+#endif
 uint32_t os_bluetooth_boot_baud(void)
 {
     return granted()?SUNSTONE_A733_BLUETOOTH_UART_BAUD:0;
 }
-#endif
 static int lock(uint64_t deadline)
 {return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
 static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
@@ -485,11 +486,11 @@ static void open_port(void)
     const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
     const uint64_t limit=lease_now()+SETTLE_US,wall=now_us()+SETTLE_US;
     const uint32_t baud=os_board_radio()->session.firmware.config.bluetooth_baud;
-    const int faster=baud!=AIC8800_BT_UART_DEFAULT_BAUD;
+    const int faster=baud!=AIC8800_BT_UART_VENDOR_BAUD;
     const uint32_t clock_hz=16u*baud;
     bt.status.open_us=now_us();
     record_pm2();
-    if(!d||baud<AIC8800_BT_UART_DEFAULT_BAUD||baud>AIC8800_BT_UART_MAX_VENDOR_BAUD)ABANDON(F_PARENT,baud);
+    if(!d||baud<AIC8800_BT_UART_VENDOR_BAUD||baud>AIC8800_BT_UART_MAX_VENDOR_BAUD)ABANDON(F_PARENT,baud);
     const a733_clock_mask_t shared=faster?A733_CLOCK_PERI0:A733_CLOCK_APB_UART;
     const a733_clock_mask_t exclusive=A733_CLOCK_UART1|(faster?A733_CLOCK_APB_UART:0);
     enum a733_clock_result c=A733_CLOCK_BUSY;
@@ -950,10 +951,11 @@ static int configure_record(const struct bt_h4_record *rec)
 }
 static int configured_done(void){return bt.mask_step==2&&(!&ss_ble||(ble.declared&&ble.le.state==BT_LE_IDLE));}
 /* One receive batch can finish a partial frame in one byte, then hold a
- * three-byte H4 event for every three remaining bytes. UART1 uses 8N1 at
- * 1.5 Mbaud, so a 64-byte batch represents 427 us of wire time. The owner
- * drains this batch before taking more bytes. RTS protects the hardware FIFO
- * during a service delay independently of HCI packet credits. */
+ * three-byte H4 event for every three remaining bytes. UART1 uses 8N1 at the
+ * configured controller rate (3.125 Mbaud by default, 205 us per 64 bytes and
+ * 410 us per 128-byte FIFO trigger). The owner drains this batch before taking
+ * more bytes. RTS protects the hardware FIFO during a service delay
+ * independently of HCI packet credits. */
 static int install_receive_records(void)
 {
     const unsigned count=1u+(BT_H4_BUDGET-1u)/3u;
@@ -998,6 +1000,17 @@ static int server_response(unsigned i,const uint8_t *p,size_t n)
     const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,1,p,n);
     if(sent==1)++bt.status.att_served;
     return sent==1;
+}
+/* Pipeline ATT client commands and server notifications across slots 0, 2 and
+ * 3 while leaving slot 1 reserved for ATT responses and confirmations. */
+static int send_att_client(unsigned i,const uint8_t *p,size_t n)
+{
+    static const unsigned slots[]={0,2,3};
+    for(unsigned k=0;k<sizeof(slots)/sizeof(slots[0]);++k){
+        const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,slots[k],p,n);
+        if(sent)return sent;
+    }
+    return 0;
 }
 static void server_confirmation(unsigned i,struct link *k)
 {
@@ -1127,7 +1140,7 @@ static void server_update(unsigned i,struct link *k,struct server_request *w,uns
         p[0]=indicate?0x1d:0x1b;
         put16(p+1,w->handle);
         if(w->length)memcpy(p+3,w->data,w->length);
-        if(bt_le_send(&ble.le,i,BT_LE_CID_ATT,0,p,w->length+3u)!=1)return;
+        if(send_att_client(i,p,w->length+3u)!=1)return;
     }
     if(indicate&&!status){
         k->indication_handle=w->handle;k->indication_by=now+ATT_TIMEOUT_US;
@@ -1300,7 +1313,7 @@ static void link_service(unsigned i,uint64_t now)
         }
         size_t n;
         const uint8_t *request=bt_gatt_request(&k->gatt,&n);
-        if(request&&bt_le_send(&ble.le,i,BT_LE_CID_ATT,0,request,n)==1){
+        if(request&&send_att_client(i,request,n)==1){
             bt_gatt_sent(&k->gatt);k->att_by=now+ATT_TIMEOUT_US;
         }
         if((bt_gatt_waiting(&k->gatt)&&now>=k->att_by)||(k->request_by&&now>=k->request_by)||
@@ -1432,7 +1445,8 @@ static void serve(void)
             break;
         }
 #endif
-        if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)ABANDON(F_HCI,(uint32_t)bt.hci.state<<8|bt.hci.stage);
+        if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)
+            ABANDON(F_HCI,(uint32_t)bt.hci.transport.fault_reason<<16|(uint32_t)bt.hci.state<<8|bt.hci.stage);
         for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
             BT_MEASURE_BEGIN(measure);
             int taken=bt.phase==CONFIGURING?configure_record(r):-1;

@@ -9,9 +9,9 @@ static const uint8_t serial_payload[] = {0x53, 0x75, 0x6e, 0x73, 0x74, 0x6f, 0x6
 static const uint8_t keyboard[] = {1, 0, 0, 4, 0, 0, 0, 0, 0};
 static const uint8_t gamepad[] = {2, 1, 2, 0xfd};
 enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, DEVICE_INITIATES_HID = 0x80 };
-/* One peer, two HID channels plus concurrent SDP, one saved identity, and event room for SSP,
- * SDP and link events before the consumer starts. */
-SS_BLUETOOTH_CLASSIC_PROFILES(1, 3, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 8, SS_CLASSIC_SPP_FRAME_MAX);
+/* One peer, two HID channels plus concurrent SDP, one saved identity, and a 32-frame
+ * receive window (~32 KiB, ~120 ms at 3-DH5) so sustained SPP coalesces credit grants. */
+SS_BLUETOOTH_CLASSIC_PROFILES(1, 3, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 32, SS_CLASSIC_SPP_FRAME_MAX);
 
 struct fixture_input {
     uint8_t uuid[16], profile, inquiry_periods;
