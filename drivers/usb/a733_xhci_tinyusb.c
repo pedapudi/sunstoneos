@@ -223,25 +223,50 @@ static uint64_t deadline(void)
     if(d>host->platform.config.lifetime_deadline)d=host->platform.config.lifetime_deadline;
     return d;
 }
-static void lost_at(unsigned line)
+static int begin_loss(unsigned line)
 {
-    if(!host)return;
+    if(!host)return 0;
     if(!host->lost_line)host->lost_line=line;
 #ifdef SUNSTONE_SYSINFO
     a733_usb2_host_forget_observations(host);
 #endif
-    /* Direct core retention also serves the host fixture without native MMIO. */
-    a733_xhci_lost(&host->core);host->failed=1;host->read_failed=1;host->mounted=0;
+    return 1;
+}
+static void finish_loss(void)
+{
+    host->failed=1;host->read_failed=1;host->mounted=0;
     a733_usb2_platform_lost(&host->platform);
 }
+static void lost_at(unsigned line)
+{
+    if(!begin_loss(line))return;
+    /* Direct core retention also serves the host fixture without native MMIO. */
+    a733_xhci_lost(&host->core);
+    finish_loss();
+}
+static void notice_lost_at(unsigned line)
+{
+    /* The xHCI core owns the notification and has disabled core reentry. */
+    if(begin_loss(line))finish_loss();
+}
 #define lost() lost_at(__LINE__)
+#define notice_lost() notice_lost_at(__LINE__)
+/* The generic transport can also deliver a recovered transfer from its poll. */
+#if SUNSTONE_USB_HOST_GENERIC
+#define delivery_lost_at lost_at
+#else
+#define delivery_lost_at notice_lost_at
+#endif
+#define delivery_lost() delivery_lost_at(__LINE__)
 /* A reported removal waits for the next attachment until the lifetime ends.
  * That attachment must mount within the startup budget measured from it. */
-static void attaching(void)
+static unsigned attach_deadline_error(void)
 {
     uint64_t now,end=host->platform.config.lifetime_deadline;
-    if(host->mount_deadline)return;if(!clock_now(&now)){lost();return;}
+    if(host->mount_deadline)return 0;
+    if(!clock_now(&now))return __LINE__;
     host->mount_deadline=end-now>host->mount_budget?now+host->mount_budget:end;
+    return 0;
 }
 static uint64_t mount_bound(void)
 {return host->mount_deadline?host->mount_deadline:host->platform.config.lifetime_deadline;}
@@ -750,7 +775,9 @@ static int control_response(const struct a733_xhci_notice *e)
             if(status&1){
                 if(!hub_bit(connected,port)){
                     if(!n->generic_host&&hub->connected_ports>=(n->dual_leaf?2u:1u))return 0;
-                    hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;attaching();
+                    hub_set(connected,port);++hub->connected_ports;hub->selected_port=port;
+                    const unsigned line=attach_deadline_error();
+                    if(line)delivery_lost_at(line);
                 }
             }else if(hub_bit(connected,port)){
                 /* Only a reported disconnect of a disabled port removes the
@@ -900,13 +927,13 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
         if(h){
             if(event->endpoint!=h->endpoint||!h->status_requested||h->status_deferred||
                !h->status_buffer||event->result||event->bytes!=h->status_bytes||
-               (h->status_buffer[h->status_bytes-1]&~((2u<<(h->ports%8))-1))){lost();return;}
+               (h->status_buffer[h->status_bytes-1]&~((2u<<(h->ports%8))-1))){delivery_lost();return;}
             h->status_requested=0;h->status_buffer=NULL;
         }else if(n->hid_seen&&event->address==n->hid_address){
             if(!n->hid.pending||n->hid.event_seen||event->endpoint!=n->hid.endpoint||
-               event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){lost();return;}
+               event->address!=n->hid_address||event->result||event->bytes>n->hid.requested){delivery_lost();return;}
             n->hid.event_seen=1;n->hid.event_bytes=event->bytes;
-        }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){lost();return;}
+        }else if(!generic_at(event->address)&&(!n->msc_seen||event->address!=n->address||!bot_complete(event))){delivery_lost();return;}
     }else if(!control_response(event)){
         if(!n->control_refused&&n->control_device<a733_xhci_device_count(&n->core)){
             const struct a733_xhci_device *d=&n->core.devices[n->control_device];
@@ -914,7 +941,7 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
                 !!n->descriptors[n->control_device].generic.ready<<6|(d->control_stage&3u)<<7|(d->endpoints[0].pending&7u)<<9|
                 (uint32_t)n->control_setup[1]<<12|(uint32_t)n->control_setup[2]<<20;
         }else if(!n->control_refused)n->control_refused=UINT32_C(0xc0000000)|(event->result&3u)|(event->endpoint&15u)<<2;
-        lost();return;
+        delivery_lost();return;
     }
     hcd_event_xfer_complete((uint8_t)event->address,(uint8_t)event->endpoint,event->bytes,
         event->result==0?XFER_RESULT_SUCCESS:event->result==1?XFER_RESULT_STALLED:
@@ -923,7 +950,7 @@ static void transfer_deliver(struct a733_usb2_native *n,const struct a733_xhci_n
 void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 {
     struct a733_usb2_native *n=cookie;
-    if(n!=host||!event||event->generation!=host->core.generation){lost();return;}
+    if(n!=host||!event||event->generation!=host->core.generation){notice_lost();return;}
     if(event->kind==A733_XHCI_ATTACH){
         /* The core announces a root attachment only with no slot bound, so no
          * device state from an earlier attachment can remain in use. */
@@ -935,11 +962,13 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         if(n->audio_seen)forget(n->audio.address);
         for(unsigned i=0;i<hub_count(n);++i)hub_release(&n->hubs[i]);
         n->control_buffer=NULL;n->control_bytes=0;
-        attaching();hcd_event_device_attach(0,false);
+        const unsigned line=attach_deadline_error();
+        if(line)notice_lost_at(line);
+        hcd_event_device_attach(0,false);
     }else if(event->kind==A733_XHCI_REMOVE){
         /* Result 0 is an orderly root disconnect: the core is tearing down
          * every slot and has revoked every caller destination. */
-        if(event->result){lost();return;}
+        if(event->result){notice_lost();return;}
 #ifdef SUNSTONE_SYSINFO
         a733_usb2_host_forget_observations(n);
 #endif
@@ -951,12 +980,12 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
     }
     else if(event->kind==A733_XHCI_TRANSFER){
         uint64_t now,d=deadline();
-        if(!d||!clock_now(&now)||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,d)!=1){lost();return;}
+        if(!d||!clock_now(&now)||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,d)!=1){notice_lost();return;}
 #if SUNSTONE_USB_HOST_GENERIC
         if(host->generic_host&&halt_notice(event))return;
 #endif
         transfer_deliver(n,event);
-    }else lost();
+    }else notice_lost();
 }
 bool hcd_init(uint8_t port,const tusb_rhport_init_t *i)
 {return owner()&&!port&&i&&i->role==TUSB_ROLE_HOST&&i->speed==(host->core.require_ss?TUSB_SPEED_SUPER:TUSB_SPEED_HIGH);}
