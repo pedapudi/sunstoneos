@@ -44,7 +44,7 @@ def run(command,cwd,out,name,env=None):
     if p.returncode:raise ValueError(name+' failed; inspect '+str(out/(name+'.log')))
     return p.stdout,p.stderr
 
-def upstream_binary(build,out,compiler=None,predicated_cf=False):
+def upstream_binary(build,out,compiler,predicated_cf):
     env={**os.environ,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf'}
     command=[str(compiler or build/'src/imagination/pco/uscgen/pco_clc'),str(out/'kernel.spv'),str(out/'upstream.h'),str(out/'upstream.c')]
     run(command,build,out,'upstream-usc',env)
@@ -123,7 +123,7 @@ def grid_compiler_source(original,mesa,local_memory=False,vtxins=GRID_VTXINS):
             'struct pvr_device_runtime_info dev_runtime_info = { .cdm_max_local_mem_size_regs = 4096 };')
     return source.replace('   pco_postprocess_nir(ctx, nir, data);','   pco_postprocess_nir(ctx, nir, data);'+allocation)
 
-def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_program=False,inline_arguments=False,predicated_cf=False):
+def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_program=False,inline_arguments=False,predicated_cf=True):
     """Compile a supported GPU profile and check its resource metadata.
 
     inline_arguments: a profile 3 queue program for GPU_QUEUE_ABI_GRID_INLINE,
@@ -256,11 +256,11 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
       'reference_compiler_sha256':digest((reference_compiler or build/'src/imagination/pco/uscgen/pco_clc').read_bytes()),
       'reference_adapter_source_sha256':digest(base_source.encode()) if profile>=3 else None,
       'metadata_export_source_sha256':digest(patched.encode()),'commands':commands,
+      'predicated_cf':predicated_cf,
       'source_bounds':'Native package validation checks the selected format and resource bounds.'}
     if profile==4:
         manifest['local_source_hashes']=local_source_hashes
         manifest['source_bounds']='Native queue admission checks descriptor and resource bounds; source review establishes accesses and uniform barriers.'
-    if predicated_cf:manifest['predicated_cf']=True
     if inline_arguments:manifest['queue_abi']='grid_inline'
     if queue_program:
         manifest['queue_program']=True
@@ -363,7 +363,8 @@ if __name__=='__main__':
     c.add_argument('--session',action='store_true',help='Grid profile without a package: code linked into the image')
     c.add_argument('--queue-program',action='store_true',help='Grid profile with a gpu_queue_program descriptor in program.h')
     c.add_argument('--inline-arguments',action='store_true',help='With --queue-program: the argument block in unified registers 0-1 and 4-5 (GPU_QUEUE_ABI_GRID_INLINE)')
-    c.add_argument('--predicated-cf',action='store_true',help='Allow PCO to predicate eligible control flow')
+    c.add_argument('--predicated-cf',action=argparse.BooleanOptionalAction,default=True,
+                   help='Allow PCO to predicate eligible control flow (default). Disable to reproduce older captures.')
     b=sub.add_parser('package')
     for x in ('program','manifest','input','output'):b.add_argument('--'+x,type=Path,required=True)
     for x in ('output-bytes','input-header-bytes','input-element-bytes','output-element-bytes'):b.add_argument('--'+x,type=int,required=True)

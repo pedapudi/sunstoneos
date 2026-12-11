@@ -26,11 +26,11 @@ Use these capture directory names.
 
 | Directory | Mesa compiler | Predication |
 | --- | --- | --- |
-| `control` | Pristine | Default for offline capture |
-| `tiled-pristine` | Pristine | Default for offline capture |
-| `tiled-overlay` | PCO compute and prefetch patches | Default for offline capture |
-| `tiled-predicated` | PCO compute and prefetch patches | `--predicated-cf` |
-| `tiled-indexed` | Complete workload overlay | `--predicated-cf` |
+| `control` | Pristine | `--no-predicated-cf` |
+| `tiled-pristine` | Pristine | `--no-predicated-cf` |
+| `tiled-overlay` | PCO compute and prefetch patches | `--no-predicated-cf` |
+| `tiled-predicated` | PCO compute and prefetch patches | Default |
+| `tiled-indexed` | Complete workload overlay | Default |
 
 Configure `SUNSTONE_A733_OS=ON`, `SUNSTONE_A733_OS_GPU=ON`,
 `SUNSTONE_APPLICATION=gpu-linear-replay` and
@@ -40,3 +40,13 @@ session with `--device gpu --clock-grant --run-us 90000000
 --return-reserve-us 5000000 --result-bytes 2016` and use `host.py` as the
 decoder. Pass the base model, `replay/overlay-with-edge.bin` and
 `replay/cases.bin` as its three inputs, in order.
+
+With a decoded board result, estimate the potential saving from running GPU
+channels alongside the remaining CPU channels in each measured job shape.
+
+```sh
+python3 -B apps/gpu-linear-replay/placement.py "$entry/run/result.json" tiled_indexed
+```
+
+The estimate scales the recorded CPU linear time by MAC count and assumes
+independent CPU and GPU progress. It omits layout and readout overhead.
