@@ -27,6 +27,9 @@
  * apps/os/radio.c waits for): the links disconnected, the line masked, the FIFOs drained, UART1 in reset and gated,
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "os.h"
+#ifdef SUNSTONE_SYSINFO_NET
+#include "net-observe.h"
+#endif
 #include "application.h"
 #include "quiesce.h"
 #include "../board/application.h"
@@ -160,6 +163,7 @@ static int data_kind(unsigned type)
          type!=SS_BLE_EVENT_ADV_STARTED&&type!=SS_BLE_EVENT_ADV_DONE);
 }
 static struct {
+    unsigned open_links;
     unsigned declared;            /* the declaration is valid and the LE setup has started */
     struct bt_le le;
     struct bt_le_security security;
@@ -1022,6 +1026,7 @@ static void link_end(unsigned i)
     atomic_store_explicit(&k->phase,L_ENDED,memory_order_release);
     if(ss_ble.security)bt_le_security_end(&ble.security,i);
     push();k->ended=1;
+    if(k->connected_queued)--ble.open_links;
 }
 /* Add a freed link's counts to the session's. */
 static void link_totals(const struct bt_le_link *l,struct ss_bluetooth_status *s)
@@ -1040,7 +1045,7 @@ static void link_connected(unsigned i)
     e->mtu=(uint16_t)k->gatt.mtu;
     atomic_store_explicit(&k->mtu,k->gatt.mtu,memory_order_release);
     atomic_store_explicit(&k->phase,L_OPEN,memory_order_release);
-    push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;
+    push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;++ble.open_links;
 }
 /* The link's requests, received PDUs, GATT client, events and timers. */
 static void link_service(unsigned i,uint64_t now)
@@ -1321,6 +1326,9 @@ void os_bluetooth_poll(void)
         }
         atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
     }
+#ifdef SUNSTONE_SYSINFO_NET
+    os_observe_bt(bt.phase,bt.phase==CLOSED?0:ble.open_links,bt.status.fault,now_us());
+#endif
 }
 uint64_t os_bluetooth_next_deadline(uint64_t until)
 {

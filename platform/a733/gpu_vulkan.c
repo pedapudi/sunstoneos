@@ -14,6 +14,7 @@
 #include "pvr_vk_sync.h"
 #include "sunstone_deadline.h"
 #include "sunstone_gpu_vulkan.h"
+#include "sunstone_accel_obs.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -241,6 +242,7 @@ static void enqueue(struct job *j)
 {
     if (vk.tail) vk.tail->next = j; else vk.jobs = j;
     vk.tail = j;
+    os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_SUBMIT, 0);
     background();
 }
 
@@ -369,6 +371,7 @@ static int retire(struct job *j)
     *link = j->next;
     if (j == vk.tail) vk.tail = previous;
     vk.running = NULL;
+    os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
     atomic_fetch_add(&vk.r->completed, 1);
     if (!release(j->storage) || !pvr_job_sync_progress(&vk.r->syncs)) return lost();
     background();
@@ -735,8 +738,9 @@ void a733_vk_account_stopped(void)
 {
     struct job *j = vk.running;
     if (!j) return;
-    uint32_t done = 0;
+    uint32_t done = 0, pending = 0;
     if (j->engine && j->dispatch_pending) {
+        pending = j->dispatch_pending;
         const uint32_t last = j->engine->sequence;
         const uint32_t first = last - j->dispatch_pending;
         const uint32_t observed = __atomic_load_n(j->engine->timeline_cpu, __ATOMIC_ACQUIRE);
@@ -748,12 +752,19 @@ void a733_vk_account_stopped(void)
                __atomic_load_n(j->target->timeline_cpu[0], __ATOMIC_ACQUIRE) == j->geom.done.value;
         j->kicked_pair = 0;
     }
-    if (done) atomic_fetch_add(&vk.r->completed, done);
+    if (done) {
+        atomic_fetch_add(&vk.r->completed, done);
+        /* A dispatch submission can span several firmware commands and
+         * batches; report it complete once its last command has finished. */
+        if (!j->engine || (done == pending && j->dispatch_index == j->dispatch_count))
+            os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
+    }
 }
 
 int a733_vk_reset_stopped(void)
 {
     a733_vk_abort();
+    if (vk.jobs) os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_ABORT, 0);
     if (vk.spaces) vk.lost_through = vk.next_id;
     while (vk.jobs) {
         struct job *j = vk.jobs;

@@ -11,6 +11,7 @@
  * and writes and reads back both ends of the buffer: the 64-byte headroom before the samples and the last byte of the
  * 8,192 bytes of frames that a 4,096-frame mono 16-bit open takes. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 
 void large_test_main(const struct ss_grant *grant);
 void large_test_init(void);
@@ -30,9 +31,11 @@ void large_test_init(void);
 #define REPLAY_FRAMES 2048u                     /* the whole 4,096-byte input region */
 
 static StaticTask_t intruder_state;
+SS_LINKED_TASKS(intruder, intruder_state);
 static StackType_t intruder_stack[512];
 static volatile uint8_t *region;
 static StaticTask_t peer_state;
+SS_LINKED_TASKS(peer, peer_state);
 static StackType_t peer_stack[512];
 static TaskHandle_t main_handle, peer_handle;
 

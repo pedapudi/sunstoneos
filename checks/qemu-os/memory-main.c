@@ -12,6 +12,7 @@
  *   mode 1: acquire 64 MiB, release it and read its first byte: an EL0 fault at that address.
  *   mode 2: acquire 64 MiB read-only, read it, then write its first byte: an EL0 fault at that address. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 
 void memory_test_main(const struct ss_grant *grant);
 void memory_test_init(void);
@@ -25,6 +26,7 @@ void memory_test_init(void);
 #define MIB (UINT64_C(1) << 20)
 
 static StaticTask_t worker_state;
+SS_LINKED_TASKS(worker, worker_state);
 static StackType_t worker_stack[1024];
 static volatile int worker_status = 1;
 

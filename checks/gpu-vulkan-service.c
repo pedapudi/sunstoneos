@@ -1,5 +1,6 @@
 /* Drive the registered Mesa API and native worker. The firmware model walks
  * published MIPS translations and applies each UFO in the kicked CCCBs. */
+#define os_accel_event(...) replay_accel_event(__VA_ARGS__)
 #define exercise exercise_replay
 #define xTaskGetSchedulerState replay_scheduler_state
 #define pvr_ccb_submit_noreply model_submit
@@ -9,12 +10,31 @@
 #undef pvr_gpu_service_notify_clients
 #undef xTaskGetSchedulerState
 #undef exercise
+#undef os_accel_event
 #include "a733_gpu_vulkan.h"
 #include "pvr_render_target.h"
 #include "pvr_job_stream.h"
 #include "sunstone_deadline.h"
 #include "sunstone_gpu_vulkan.h"
 #include <stdlib.h>
+
+static unsigned vk_submissions, vk_completions, vk_faults;
+
+void os_accel_event(enum os_accel_source source, enum os_accel_event event, uint64_t value)
+{
+    if (source != OS_ACCEL_VULKAN) { replay_accel_event(source, event, value); return; }
+    unsigned pending = vk_submissions - vk_completions - vk_faults;
+    if (value) event_error = __LINE__;
+    switch (event) {
+    case OS_ACCEL_SUBMIT: ++vk_submissions; break;
+    case OS_ACCEL_COMPLETE:
+        if (!pending) event_error = __LINE__;
+        ++vk_completions;
+        break;
+    case OS_ACCEL_ABORT: vk_faults += pending; break;
+    default: event_error = __LINE__; break;
+    }
+}
 
 struct streams {
     uint32_t geom_flags, pr_flags, frag_flags;
@@ -398,7 +418,9 @@ static int recovery_exercise(uint64_t initial)
     CHECK(call(create) == SS_GPU_VK_OK && (engine_ids[1]=reply.id));
     struct ss_gpu_vk_request command={.op=SS_GPU_VK_ENGINE_SUBMIT,.space=space_id,.id=engine_ids[1],
                                       .dispatch={.streams=&stream,.count=1}};
+    const unsigned submissions = vk_submissions, completions = vk_completions;
     CHECK(call(command) == SS_GPU_VK_OK && call(command) == SS_GPU_VK_OK);
+    CHECK(vk_submissions == submissions + 2 && vk_completions == completions);
     hold_dispatch=1;
     CHECK(a733_gpu_render_poll(&renderer) == 1 && pending_count == 1 && dispatch_count == MODEL_DISPATCHES);
     CHECK(event(105,engine_ids[1],0) == A733_GPU_RENDER_RESET);
@@ -409,6 +431,7 @@ static int recovery_exercise(uint64_t initial)
     CHECK(service_pending() && !pending_count);
     CHECK(a733_gpu_render_reset_stopped(&renderer));
     CHECK(dispatch_count == MODEL_DISPATCHES && a733_gpu_render_completed(&renderer) == completed+1);
+    CHECK(vk_completions == completions + 1 && vk_faults == 1 && !event_error);
     CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_LOST);
     CHECK(!a733_vk_objects_live() && ledger.free_bytes+ledger.meta_bytes == initial);
 
@@ -630,5 +653,7 @@ unsigned exercise(const struct streams *raw)
     CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_REFUSED);
     CHECK(!renderer.syncs.blocks && !renderer.heap.objects && !snapshot_allocation.cell && !fail_line);
     CHECK(ledger.free_bytes + ledger.meta_bytes == initial);
+    /* One of the transfer submissions contains two commands and counts once. */
+    CHECK(vk_submissions == FRAME_COUNT + DISPATCH_COUNT - 1 && vk_completions == vk_submissions && !vk_faults && !event_error);
     return recovery_exercise(initial);
 }

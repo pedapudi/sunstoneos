@@ -1543,7 +1543,10 @@ def process_identity(pid):
         fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')',1)[1].split()
         return {'pid':pid,'start_ticks':fields[19],'state':fields[0],
                 'pgrp':int(fields[2]),'session':int(fields[3])}
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A process that exits between the open and the read of its stat file
+        # gives ESRCH. session_members scans every host process, so the daemon
+        # met this race when unrelated processes exited (2026-12-10).
         return None
 
 
