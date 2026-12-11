@@ -3,9 +3,8 @@
  * Workgroup: 4x8 (32 lanes), 32 FP32 accumulators per lane -> 32x32 outputs/WG.
  * Uses 512 words of per-workgroup common store (ta0, ta1, tb0, tb1) with
  * coalesced ld.4 global loads (zero ld.16, 4.0 words/lane and 1.0 WDF per 64
- * MACs) and masked byte-offset addressing so PCO folds constant stage offsets
- * into cfN[idx0]. Single-stage K=8 (256 MACs/iter) keeps pristine and overlay
- * compilations spill-free while pairing 96/128 FMADs on overlay PCO.
+ * MACs), masked byte-offset cfN[idx0] folding, and 64-bit st.2 epilogue stores
+ * to halve scattered output write traffic.
  * Operands are pre-tiled by ss_gpu_gemm_pack_{a,b} (SS_GPU_LAYOUT_LMEM_32X32_F32). */
 #include "pco/usclib/libcl.h"
 
@@ -18,10 +17,14 @@ static inline void store_f32_row4(uint2 out_base, uint row, uint M, uint col0, u
         return;
     uint4 u = as_uint4(v);
     uint row_off = row * out_stride + col0 * 4u;
-    if (col0 + 0u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x);
-    if (col0 + 1u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 4u), u.y);
-    if (col0 + 2u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z);
-    if (col0 + 3u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 12u), u.w);
+    if (col0 + 3u < N) {
+        nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x, u.y);
+        nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z, u.w);
+    } else {
+        if (col0 + 0u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x);
+        if (col0 + 1u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 4u), u.y);
+        if (col0 + 2u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z);
+    }
 }
 
 #define FMA4(c, s, b) do { \
@@ -59,10 +62,7 @@ cs_gpu_layout_gemm_f32_common(void)
     uint4 ptrs = nir_dma_ld_pco(4, args);
     uint4 shape = nir_dma_ld_pco(4, nir_uadd64_32(args.x, args.y, 16u));
 
-    uint M = shape.x;
-    uint N = shape.y;
     uint k_blocks = shape.z; /* K_pad / 8 */
-    uint out_stride = shape.w;
 
     uint gx = get_group_id(0), gy = get_group_id(1);
     uint lx = get_local_id(0), ly = get_local_id(1);
@@ -82,24 +82,22 @@ cs_gpu_layout_gemm_f32_common(void)
     float4 d0 = (float4)0.0f, d1 = (float4)0.0f, d2 = (float4)0.0f, d3 = (float4)0.0f;
 
     for (uint kb = 0; kb < k_blocks; ++kb) {
-        uint2 a1p = nir_uadd64_32(a_ptr.x, a_ptr.y, 512u);
-        uint2 b1p = nir_uadd64_32(b_ptr.x, b_ptr.y, 512u);
-        float4 a0_ld = as_float4(nir_dma_ld_pco(4, a_ptr));
-        float4 a1_ld = as_float4(nir_dma_ld_pco(4, a1p));
-        float4 b0_ld = as_float4(nir_dma_ld_pco(4, b_ptr));
-        float4 b1_ld = as_float4(nir_dma_ld_pco(4, b1p));
-        a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 1024u);
-        b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 1024u);
-        LD_LF4(ta0, loff, 0u) = a0_ld;
-        LD_LF4(ta1, loff, 0u) = a1_ld;
-        LD_LF4(tb0, loff, 0u) = b0_ld;
-        LD_LF4(tb1, loff, 0u) = b1_ld;
+        LD_LF4(ta0, loff, 0u) = as_float4(nir_dma_ld_pco(4, a_ptr));
+        a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 512u);
+        LD_LF4(ta1, loff, 0u) = as_float4(nir_dma_ld_pco(4, a_ptr));
+        a_ptr = nir_uadd64_32(a_ptr.x, a_ptr.y, 512u);
+        LD_LF4(tb0, loff, 0u) = as_float4(nir_dma_ld_pco(4, b_ptr));
+        b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 512u);
+        LD_LF4(tb1, loff, 0u) = as_float4(nir_dma_ld_pco(4, b_ptr));
+        b_ptr = nir_uadd64_32(b_ptr.x, b_ptr.y, 512u);
         barrier(CLK_LOCAL_MEM_FENCE);
         K4_BODY(ta0, tb0, aoff, boff, c0, c1, c2, c3, d0, d1, d2, d3);
         K4_BODY(ta1, tb1, aoff, boff, c0, c1, c2, c3, d0, d1, d2, d3);
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 
+    uint4 ep = nir_dma_ld_pco(4, nir_uadd64_32(args.x, args.y, 16u));
+    uint M = ep.x, N = ep.y, out_stride = ep.w;
     uint row0 = gy * 32u + ly * 4u;
     uint col0 = gx * 32u + lx * 4u;
     store_f32_row4(out_base, row0 + 0u, M, col0, N, out_stride, c0);

@@ -2,10 +2,9 @@
  * Direct cooperative local-memory packed FP16 2D/1D Convolution (FP32 accum).
  * Workgroup: 8x4 (32 lanes), 4 output pixels x 4 output channels per lane
  * (16 output pixels x 32 output channels per workgroup).
- * Uses 192 words of per-workgroup common store (64 X + 128 W) with 2 x K=8
- * unrolled stages per inner iteration (256 MACs/lane, zero ld.16, 3.0 words/lane
- * and 1.0 WDF per 64 MACs, down from 16 words/lane and 4.5 WDFs) and masked
- * byte-offset cfN[idx0] folding.
+ * Uses 192 words of per-workgroup common store (64 X + 128 W) for a C_in=8
+ * stage (128 MACs/lane/iter, 8-task occupancy T=8, masked byte-offset cfN[idx0]
+ * folding, and 64-bit st.2 epilogue stores).
  * Packed by ss_gpu_conv2d_pack_{input,filter}_direct (SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED). */
 #include "pco/usclib/libcl.h"
 
@@ -21,10 +20,14 @@ static inline void store_f32_row4(uint2 out_base, uint p, uint m_out, uint col0,
         return;
     uint row_off = p * out_stride + col0 * 4u;
     uint4 u = as_uint4(v);
-    if (col0 + 0u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x);
-    if (col0 + 1u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 4u), u.y);
-    if (col0 + 2u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z);
-    if (col0 + 3u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 12u), u.w);
+    if (col0 + 3u < c_out) {
+        nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x, u.y);
+        nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z, u.w);
+    } else {
+        if (col0 + 0u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), u.x);
+        if (col0 + 1u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 4u), u.y);
+        if (col0 + 2u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), u.z);
+    }
 }
 
 #define HCONV_PAIR_4x4(xw0, xw1, xw2, xw3, bw0, bw1, gw0, gw1, c0, c1, c2, c3) do { \
@@ -103,29 +106,29 @@ cs_gpu_layout_conv2d_f16_common(void)
     uint boff = (lx * 16u) & 0x7fu;
 
     uint xo = pixel_x_off(gy * 16u + (lane >> 1), m_out, a0.y, a2.y, a2.z) + (lane & 1u) * 8u;
+    uint2 x_kh = nir_uadd64_32(ptrs.x, ptrs.y, xo);
     uint2 w_ptr = nir_uadd64_32(ptrs.z, ptrs.w, gx * w_wg_b + lane * 16u);
 
     __local uint2 tx[32];
     __local uint4 tw[32];
     float4 c0 = (float4)0.0f, c1 = (float4)0.0f, c2 = (float4)0.0f, c3 = (float4)0.0f;
 
-    uint kh_off = 0u;
     for (uint kh = 0; kh < kh_n; ++kh) {
-        uint tap_off = kh_off;
+        uint2 x_kw = x_kh;
         for (uint kw = 0; kw < kw_n; ++kw) {
-            uint2 xp = nir_uadd64_32(ptrs.x, ptrs.y, xo + tap_off);
+            uint2 xp = x_kw;
             for (uint cb = 0; cb < cin_blocks; ++cb) {
                 HCONV_STAGE(tx, tw, xp, w_ptr, xloff, wloff, xoff, boff, c0, c1, c2, c3);
             }
-            tap_off += dil_w_b;
+            x_kw = nir_uadd64_32(x_kw.x, x_kw.y, dil_w_b);
         }
-        kh_off += dil_h_b;
+        x_kh = nir_uadd64_32(x_kh.x, x_kh.y, dil_h_b);
     }
 
     uint4 ep = nir_dma_ld_pco(4, nir_uadd64_32(args.x, args.y, 16u));
     uint ep_m = ep.x * ep.y;
-    uint row0 = gy * 16u + ly * 4u;
-    uint col0 = gx * 32u + lx * 4u;
+    uint row0 = get_group_id(1) * 16u + get_local_id(1) * 4u;
+    uint col0 = get_group_id(0) * 32u + get_local_id(0) * 4u;
     store_f32_row4(out_base, row0 + 0u, ep_m, col0, ep.z, ep.w, c0);
     store_f32_row4(out_base, row0 + 1u, ep_m, col0, ep.z, ep.w, c1);
     store_f32_row4(out_base, row0 + 2u, ep_m, col0, ep.z, ep.w, c2);

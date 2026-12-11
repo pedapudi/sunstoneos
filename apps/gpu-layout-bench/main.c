@@ -378,13 +378,12 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
         }
         struct bench_kernel_stats *st = &result.kernel[v];
         if (v < 5u || v == 8u) {
-            /* Cooperative local-memory GEMM variants (K=512 for 0..4, K=128 for slot 8) */
+            /* GEMM variants (K=512 for 0..4, K=128 for slot 8) */
             unsigned k_dim = (v == 8u) ? GEMM_SHORT_K : GEMM_K;
             enum ss_gpu_layout_format fmt =
                 (v == 0u || v == 8u) ? SS_GPU_LAYOUT_LMEM_32X32_F32 :
                 v == 1u ? SS_GPU_LAYOUT_LMEM_16X32_I32 :
-                v == 2u ? SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED :
-                v == 3u ? SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED : SS_GPU_LAYOUT_LMEM_F32;
+                (v == 2u || v == 3u) ? SS_GPU_LAYOUT_F16_PACKED : SS_GPU_LAYOUT_LMEM_F32;
             int exact64 = (v == 1u || v == 2u);
             struct ss_gpu_gemm_layout plan;
             if (ss_gpu_gemm_plan(GEMM_M, GEMM_N, k_dim, fmt, exact64, &plan) != SS_GPU_LAYOUT_OK)
@@ -477,7 +476,7 @@ void gpu_layout_bench_main(const struct ss_grant *grant)
         } else if (v < 8u) {
             /* Direct cooperative local-memory Conv2D variants */
             enum ss_gpu_layout_format fmt =
-                v == 5u ? SS_GPU_LAYOUT_LMEM_32X32_F32 :
+                v == 5u ? SS_GPU_LAYOUT_LMEM_F32 :
                 v == 6u ? SS_GPU_LAYOUT_LMEM_16X32_I32 : SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED;
             int exact64 = (v == 6u);
             struct ss_gpu_conv2d_layout cplan;

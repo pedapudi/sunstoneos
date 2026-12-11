@@ -1,49 +1,53 @@
 /* SPDX-License-Identifier: MIT
- * Direct cooperative local-memory exact int16 x int8 2D/1D Convolution -> int64.
+ * Direct cooperative local-memory exact INT32 2D/1D Convolution (16x32x8 WG tile).
  * Workgroup: 8x4 (32 lanes), 4 output pixels x 4 output channels per lane
  * (16 output pixels x 32 output channels per workgroup).
- * Uses 192 words of per-workgroup common store (64 X + 128 W) with ld.2 + ld.4
- * per 64 MACs/lane (zero ld.16, 6.0 words/lane and 2.0 WDFs per 64 MACs, down
- * from 48 words/lane and 6.0 WDFs) and masked byte-offset cfN[idx0] folding.
- * Inner chunks span at most 508 terms (127 * 4: 508 * 32768 * 128 < 2^31).
+ * Uses 384 words of per-workgroup common store (128 X + 256 W) for a C_in=8
+ * stage (128 MACs/lane/iter, halving barrier overhead from 2.0 to 1.0/64 MACs)
+ * with 496-element exact int32 chunks folded into exact 56-bit signed (lo, up)
+ * accumulators stored as int64.
  * Packed by ss_gpu_conv2d_pack_{input,filter}_direct (SS_GPU_LAYOUT_LMEM_16X32_I32). */
 #include "pco/usclib/libcl.h"
 
-#define LD_LI2(base, off, c) (*(__local int2 *)((__local uchar *)(base) + ((off) + (c))))
 #define LD_LI4(base, off, c) (*(__local int4 *)((__local uchar *)(base) + ((off) + (c))))
 
-enum {
-    CIN_CHUNK_BLOCKS = 127u, /* 127 * 4 = 508 overflow-free int16 x int8 terms */
-};
+enum { CHUNK_BLOCKS8 = 62u }; /* 62 * 8 = 496: 496 * 32768 * 128 < 2^31 */
 
-static inline void store_i64_row4(uint2 out_base, uint p, uint m_out, uint col0, uint c_out,
+static inline uint pixel_x_off(uint m_idx, uint m_out, uint w_out, uint sh_b, uint sw_b)
+{
+    if (m_idx >= m_out)
+        return 0u;
+    return (m_idx / w_out) * sh_b + (m_idx % w_out) * sw_b;
+}
+
+static inline void store_i64_row4(uint2 out_base, uint row, uint M, uint col0, uint N,
                                   uint out_stride, uint4 lo, int4 up)
 {
-    if (p >= m_out)
+    if (row >= M)
         return;
     uint4 carry = as_uint4((as_uint4(up) << 8) > lo) & 1u;
     uint4 hi = as_uint4(up >> 24) + carry;
-    uint row_off = p * out_stride + col0 * 8u;
-    if (col0 + 0u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), lo.x, hi.x);
-    if (col0 + 1u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), lo.y, hi.y);
-    if (col0 + 2u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 16u), lo.z, hi.z);
-    if (col0 + 3u < c_out) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 24u), lo.w, hi.w);
+    uint row_off = row * out_stride + col0 * 8u;
+    if (col0 + 0u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 0u), lo.x, hi.x);
+    if (col0 + 1u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 8u), lo.y, hi.y);
+    if (col0 + 2u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 16u), lo.z, hi.z);
+    if (col0 + 3u < N) nir_dma_st_pco(0, nir_uadd64_32(out_base.x, out_base.y, row_off + 24u), lo.w, hi.w);
 }
 
-#define IMAD_4x4(a0, a1, a2, a3, b, s0, s1, s2, s3) do { \
-    s0.x += (a0) * (b).x; s1.x += (a1) * (b).x; s2.x += (a2) * (b).x; s3.x += (a3) * (b).x; \
-    s0.y += (a0) * (b).y; s1.y += (a1) * (b).y; s2.y += (a2) * (b).y; s3.y += (a3) * (b).y; \
-    s0.z += (a0) * (b).z; s1.z += (a1) * (b).z; s2.z += (a2) * (b).z; s3.z += (a3) * (b).z; \
-    s0.w += (a0) * (b).w; s1.w += (a1) * (b).w; s2.w += (a2) * (b).w; s3.w += (a3) * (b).w; \
+#define ICPIX(TX, TW, xoff, boff, px, acc) do { \
+    int4 p = LD_LI4(TX, xoff, px); \
+    acc += p.x * LD_LI4(TW, boff,   0u); \
+    acc += p.y * LD_LI4(TW, boff, 128u); \
+    acc += p.z * LD_LI4(TW, boff, 256u); \
+    acc += p.w * LD_LI4(TW, boff, 384u); \
 } while (0)
 
-static inline uint pixel_x_off(uint p, uint m_out, uint w_out, uint stride_h_b, uint stride_w_b)
-{
-    uint pc = min(p, m_out - 1u);
-    uint oh = pc / w_out;
-    uint ow = pc - oh * w_out;
-    return oh * stride_h_b + ow * stride_w_b;
-}
+#define ICSTEP(TX, TW, xoff, boff, kx, s0, s1, s2, s3) do { \
+    ICPIX(TX, TW, xoff, boff, (kx) +  0u, s0); \
+    ICPIX(TX, TW, xoff, boff, (kx) + 32u, s1); \
+    ICPIX(TX, TW, xoff, boff, (kx) + 64u, s2); \
+    ICPIX(TX, TW, xoff, boff, (kx) + 96u, s3); \
+} while (0)
 
 KERNEL2D(8, 4)
 cs_gpu_layout_conv2d_i32_exact_common(void)
@@ -63,50 +67,37 @@ cs_gpu_layout_conv2d_i32_exact_common(void)
     uint gx = get_group_id(0), gy = get_group_id(1);
     uint lx = get_local_id(0), ly = get_local_id(1);
     uint lane = ly * 8u + lx;
-    uint xloff = (lane * 8u) & 0xffu;
-    uint wloff = (lane * 16u) & 0x1ffu;
-    uint xoff = (ly * 64u) & 0xffu;
+    uint loff = (lane * 16u) & 0x1ffu;
+    uint xoff = (ly * 128u) & 0x1ffu;
     uint boff = (lx * 16u) & 0x7fu;
 
-    uint xo = pixel_x_off(gy * 16u + (lane >> 1), m_out, a0.y, a2.y, a2.z) + (lane & 1u) * 8u;
+    uint xo = pixel_x_off(gy * 16u + (lane >> 1), m_out, a0.y, a2.y, a2.z) + (lane & 1u) * 16u;
+    uint2 x_kh = nir_uadd64_32(ptrs.x, ptrs.y, xo);
     uint2 w_ptr = nir_uadd64_32(ptrs.z, ptrs.w, gx * w_wg_b + lane * 16u);
 
-    __local int2 tx[32];
-    __local int4 tw[32];
+    __local int4 tx[32];
+    __local int4 tw0[32];
+    __local int4 tw1[32];
     uint4 lo0 = (uint4)0, lo1 = (uint4)0, lo2 = (uint4)0, lo3 = (uint4)0;
     int4 up0 = (int4)0, up1 = (int4)0, up2 = (int4)0, up3 = (int4)0;
 
-    uint kh_off = 0u;
     for (uint kh = 0; kh < kh_n; ++kh) {
-        uint tap_off = kh_off;
+        uint2 x_kw = x_kh;
         for (uint kw = 0; kw < kw_n; ++kw) {
-            uint2 xp = nir_uadd64_32(ptrs.x, ptrs.y, xo + tap_off);
-            for (uint cchunk = 0; cchunk < cin_blocks; cchunk += CIN_CHUNK_BLOCKS) {
+            uint2 xp = x_kw;
+            for (uint ch = 0; ch < cin_blocks; ch += CHUNK_BLOCKS8) {
                 int4 s0 = (int4)0, s1 = (int4)0, s2 = (int4)0, s3 = (int4)0;
-                uint cend = min(cin_blocks, cchunk + CIN_CHUNK_BLOCKS);
-                for (uint cb = cchunk; cb < cend; ++cb) {
-                    int2 x_ld = as_int2(nir_dma_ld_pco(2, xp));
-                    int4 w_ld = as_int4(nir_dma_ld_pco(4, w_ptr));
-                    xp = nir_uadd64_32(xp.x, xp.y, 16u);
+                uint end = min(cin_blocks, ch + CHUNK_BLOCKS8);
+                for (uint cb = ch; cb < end; ++cb) {
+                    LD_LI4(tx, loff, 0u) = as_int4(nir_dma_ld_pco(4, xp));
+                    xp = nir_uadd64_32(xp.x, xp.y, 32u);
+                    LD_LI4(tw0, loff, 0u) = as_int4(nir_dma_ld_pco(4, w_ptr));
                     w_ptr = nir_uadd64_32(w_ptr.x, w_ptr.y, 512u);
-
-                    LD_LI2(tx, xloff, 0u) = x_ld;
-                    LD_LI4(tw, wloff, 0u) = w_ld;
+                    LD_LI4(tw1, loff, 0u) = as_int4(nir_dma_ld_pco(4, w_ptr));
+                    w_ptr = nir_uadd64_32(w_ptr.x, w_ptr.y, 512u);
                     barrier(CLK_LOCAL_MEM_FENCE);
-
-                    int2 p0 = LD_LI2(tx, xoff, 0u),  p1 = LD_LI2(tx, xoff, 16u);
-                    int2 p2 = LD_LI2(tx, xoff, 32u), p3 = LD_LI2(tx, xoff, 48u);
-                    int4 b = LD_LI4(tw, boff, 0u);
-                    IMAD_4x4(p0.x, p1.x, p2.x, p3.x, b, s0, s1, s2, s3);
-                    b = LD_LI4(tw, boff, 128u);
-                    IMAD_4x4(p0.y, p1.y, p2.y, p3.y, b, s0, s1, s2, s3);
-
-                    p0 = LD_LI2(tx, xoff, 8u);  p1 = LD_LI2(tx, xoff, 24u);
-                    p2 = LD_LI2(tx, xoff, 40u); p3 = LD_LI2(tx, xoff, 56u);
-                    b = LD_LI4(tw, boff, 256u);
-                    IMAD_4x4(p0.x, p1.x, p2.x, p3.x, b, s0, s1, s2, s3);
-                    b = LD_LI4(tw, boff, 384u);
-                    IMAD_4x4(p0.y, p1.y, p2.y, p3.y, b, s0, s1, s2, s3);
+                    ICSTEP(tx, tw0, xoff, boff,  0u, s0, s1, s2, s3);
+                    ICSTEP(tx, tw1, xoff, boff, 16u, s0, s1, s2, s3);
                     barrier(CLK_LOCAL_MEM_FENCE);
                 }
                 lo0 += as_uint4(s0); up0 += s0 >> 8;
@@ -114,15 +105,15 @@ cs_gpu_layout_conv2d_i32_exact_common(void)
                 lo2 += as_uint4(s2); up2 += s2 >> 8;
                 lo3 += as_uint4(s3); up3 += s3 >> 8;
             }
-            tap_off += dil_w_b;
+            x_kw = nir_uadd64_32(x_kw.x, x_kw.y, dil_w_b);
         }
-        kh_off += dil_h_b;
+        x_kh = nir_uadd64_32(x_kh.x, x_kh.y, dil_h_b);
     }
 
     uint4 ep = nir_dma_ld_pco(4, nir_uadd64_32(args.x, args.y, 16u));
     uint ep_m = ep.x * ep.y;
-    uint row0 = gy * 16u + ly * 4u;
-    uint col0 = gx * 32u + lx * 4u;
+    uint row0 = get_group_id(1) * 16u + get_local_id(1) * 4u;
+    uint col0 = get_group_id(0) * 32u + get_local_id(0) * 4u;
     store_i64_row4(out_base, row0 + 0u, ep_m, col0, ep.z, ep.w, lo0, up0);
     store_i64_row4(out_base, row0 + 1u, ep_m, col0, ep.z, ep.w, lo1, up1);
     store_i64_row4(out_base, row0 + 2u, ep_m, col0, ep.z, ep.w, lo2, up2);

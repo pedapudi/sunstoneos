@@ -5,21 +5,22 @@
 ten compiled GPU compute programs across twelve measured slots on the A733
 BXM-4-64 MC1:
 
-1. `gemm_f32`: cooperative local-memory `32×32×8` FP32 GEMM (`256×256×512`).
+1. `gemm_f32`: cooperative local-memory `32×32×8` FP32 GEMM (`256×256×512`, `st.2` epilogue).
 2. `gemm_i32_exact`: cooperative local-memory `16×32×8` exact `int16 × int8 → int64`
-   GEMM plus a full-range `+2^31` / `+2^32` boundary verification job (`K = 1040`).
-3. `gemm_i8_f32_exact`: cooperative local-memory `16×32×16` exact `int8 × int8 → int64`
-   GEMM packed as exact binary16 operands plus a `K = 1040` multi-chunk boundary job.
-4. `gemm_f16`: cooperative local-memory `32×32×16` packed FP16 GEMM (`256×256×512`).
-5. `gemm_f32_local`: cooperative local-memory `16×32×8` FP32 GEMM (`256×256×512`)
-   serving as a direct `16×32` vs `32×32` tile-size control against `gemm_f32`.
-6. `conv2d_f32`: direct cooperative local-memory `32×32×4` FP32 Conv2D
-   (`32×32×32 → 64`, `3×3`, stride 1, pad 1).
-7. `conv2d_i32_exact`: direct cooperative local-memory `16×32×4` exact
-   `int16 × int8 → int64` Conv2D.
-8. `conv2d_f16`: direct cooperative local-memory `16×32×8` packed FP16 Conv2D.
+   GEMM (`T=8`) plus a full-range `+2^31` / `+2^32` boundary verification job (`K = 1040`).
+3. `gemm_i8_f32_exact`: direct `ld.4` pre-tiled `16×32×16` exact `int8 × int8 → int64`
+   GEMM (`SS_GPU_LAYOUT_F16_PACKED`, zero barriers, `T=8`) plus a `K = 1040` boundary job.
+4. `gemm_f16`: direct `ld.16` pre-tiled `16×32×16` packed FP16 GEMM (`SS_GPU_LAYOUT_F16_PACKED`,
+   zero barriers, `T=9`, `<4 KiB` hot loop, `256×256×512`).
+5. `gemm_f32_local`: cooperative local-memory `16×32×8` FP32 GEMM (`T=10`, `st.2` epilogue,
+   `256×256×512`) serving as a `16×32` vs `32×32` control against `gemm_f32`.
+6. `conv2d_f32`: direct cooperative local-memory `16×32×8` FP32 Conv2D (`T=8`, `st.2` epilogue,
+   `32×32×32 → 64`, `3×3`, stride 1, pad 1).
+7. `conv2d_i32_exact`: direct cooperative local-memory `16×32×8` exact
+   `int16 × int8 → int64` Conv2D (`C_in=8` stage).
+8. `conv2d_f16`: direct cooperative local-memory `16×32×8` packed FP16 Conv2D (`T=8`, `st.2` epilogue).
 9. `gemm_f32_k128`: `gemm_f32` at `K = 128` (`256×256×128`, 256 KiB working set)
-   to separate `K`-depth / SLC fit from fixed dispatch overhead.
+   to separate `K`-depth / SLC fit from fixed dispatch and output-store overhead.
 10. `bw_ld4_slc`: coalesced `ld.4` bandwidth probe over a 64 KiB SLC-resident
     buffer (`16 MiB` USC reads per job).
 11. `bw_ld4_dram`: coalesced `ld.4` bandwidth probe streaming sequentially across

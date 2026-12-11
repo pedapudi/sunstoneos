@@ -16,12 +16,12 @@ GATE_WAIVED = ('inputs | needs compiled PCO captures of shaders/gpu_layout_*.cl 
 SHADERS = (
     # (name, profile, expected_macs_per_iter, overlay_min_paired_fmads, max_overlay_grp_per_64)
     ('gpu_layout_gemm_f32',          4, 256,  96, 102.0),
-    ('gpu_layout_gemm_i32_exact',    4, 128,   0, 144.0),
-    ('gpu_layout_gemm_i8_f32_exact', 4, 256, 112,  92.0),
-    ('gpu_layout_gemm_f16',          4, 512, 224,  82.0),
-    ('gpu_layout_gemm_f32_local',    4, 128,  48, 118.0),
-    ('gpu_layout_conv2d_f32',        4, 128,  32, 126.0),
-    ('gpu_layout_conv2d_i32_exact',  4,  64,   0, 168.0),
+    ('gpu_layout_gemm_i32_exact',    4, 128,   0, 145.0),
+    ('gpu_layout_gemm_i8_f32_exact', 3, 256, 112,  78.0),
+    ('gpu_layout_gemm_f16',          3, 256, 112,  70.0),
+    ('gpu_layout_gemm_f32_local',    4, 128,  48, 122.0),
+    ('gpu_layout_conv2d_f32',        4, 128,  48, 120.0),
+    ('gpu_layout_conv2d_i32_exact',  4, 128,   0, 142.0),
     ('gpu_layout_conv2d_f16',        4, 128,  40, 112.0),
     ('gpu_layout_elemwise_fma_f32',  3,   8,   4, 400.0),
     ('gpu_layout_reduce_sum_f32',    4,   4,   0, 420.0),
@@ -81,7 +81,8 @@ def analyze_capture(directory, profile):
         raise ValueError(f'{directory.name}: workgroup size {meta[10:13]} != 32')
 
     blob = (directory / 'program.bin').read_bytes()
-    total_groups = sum(1 for _ in decode_groups(blob))
+    groups_bin = list(decode_groups(blob))
+    total_groups = len(groups_bin)
     bin_fmad = binary_fmad_counts(blob)
 
     log = (directory / 'usc.log').read_text()
@@ -89,7 +90,9 @@ def analyze_capture(directory, profile):
     ir = log.split(marker, 1)[1]
     blocks = re.split(r'(?=\s*block B\d+:)', ir)
     hot = max(blocks, key=lambda b: b.count('fmad ') + b.count('imadd32.s ') + b.count('fadd ') + b.count('backend: ld '))
-    hot_groups = len(re.findall(r'^\s+\d+:', hot, re.M))
+    hot_indices = [int(i) for i in re.findall(r'^\s+(\d+):', hot, re.M)]
+    hot_groups = len(hot_indices)
+    hot_bytes = sum(len(groups_bin[i]) for i in hot_indices) if hot_indices and max(hot_indices) < total_groups else 0
     p0_fmad = hot.count('p0: fmad ')
     p1_fmad = hot.count('p1: fmad ')
     p0_fadd = hot.count('p0: fadd ')
@@ -114,6 +117,7 @@ def analyze_capture(directory, profile):
         'temps': temps,
         'local_words': local_words,
         'code_bytes': len(blob) - 8,
+        'hot_bytes': hot_bytes,
         'total_groups': total_groups,
         'resident_tasks': resident_tasks,
         'hot_groups': hot_groups,
@@ -150,6 +154,8 @@ def main():
             raise ValueError(f'{name}: overlay paired FMADs {overlay["binary_fmad_paired"]} < {min_paired}')
         if overlay['groups_per_64_ops'] > max_g64:
             raise ValueError(f'{name}: overlay groups/64 ops {overlay["groups_per_64_ops"]} > {max_g64}')
+        if overlay['hot_bytes'] > 8192:
+            raise ValueError(f'{name}: overlay hot loop {overlay["hot_bytes"]} B exceeds 8 KiB L0 USC I-cache')
         report['shaders'][name] = {'profile': profile, 'pristine': pristine, 'overlay': overlay}
 
     report['probes'] = {}

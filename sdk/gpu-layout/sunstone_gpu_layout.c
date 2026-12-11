@@ -236,7 +236,7 @@ int ss_gpu_gemm_plan(uint32_t m, uint32_t n, uint32_t k,
         return SS_GPU_LAYOUT_INVALID;
     if (is_i32_format(format) && !exact_i64_output)
         return SS_GPU_LAYOUT_INVALID;
-    if ((format == SS_GPU_LAYOUT_F16_PACKED || format == SS_GPU_LAYOUT_LMEM_F32 ||
+    if ((format == SS_GPU_LAYOUT_LMEM_F32 ||
          format == SS_GPU_LAYOUT_LMEM_32X32_F32 ||
          format == SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED) && exact_i64_output)
         return SS_GPU_LAYOUT_INVALID;
@@ -598,11 +598,12 @@ int ss_gpu_conv2d_plan(const struct ss_gpu_conv2d_desc *desc,
 {
     if (!desc || !out || !valid_format(format))
         return SS_GPU_LAYOUT_INVALID;
-    if (format == SS_GPU_LAYOUT_LMEM_F32 || format == SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED)
+    if (format == SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED)
         return SS_GPU_LAYOUT_INVALID;
     if (is_i32_format(format) && !exact_i64_output)
         return SS_GPU_LAYOUT_INVALID;
-    if ((format == SS_GPU_LAYOUT_F16_PACKED || format == SS_GPU_LAYOUT_LMEM_32X32_F32 ||
+    if ((format == SS_GPU_LAYOUT_F16_PACKED || format == SS_GPU_LAYOUT_LMEM_F32 ||
+         format == SS_GPU_LAYOUT_LMEM_32X32_F32 ||
          format == SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED) && exact_i64_output)
         return SS_GPU_LAYOUT_INVALID;
     if (!desc->h_in || !desc->w_in || !desc->c_in || !desc->c_out ||
@@ -629,10 +630,15 @@ int ss_gpu_conv2d_plan(const struct ss_gpu_conv2d_desc *desc,
         return SS_GPU_LAYOUT_OVERFLOW;
 
     int lmem_direct = is_lmem_format(format);
+    int lmem_16x32_32b = (format == SS_GPU_LAYOUT_LMEM_F32 ||
+                          format == SS_GPU_LAYOUT_LMEM_16X32_I32);
     uint32_t wg_m = (format == SS_GPU_LAYOUT_LMEM_32X32_F32) ? 32u : SS_GPU_WG_TILE_M;
-    uint32_t cin_block = (format == SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED)
-        ? SS_GPU_CONV_LMEM_CIN_BLOCK_16
-        : (format == SS_GPU_LAYOUT_F16_PACKED ? SS_GPU_CONV_CIN_BLOCK_16 : SS_GPU_CONV_CIN_BLOCK_32);
+    uint32_t cin_block = lmem_16x32_32b
+        ? SS_GPU_CONV_LMEM_CIN_BLOCK_32
+        : (format == SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED
+           ? SS_GPU_CONV_LMEM_CIN_BLOCK_16
+           : (format == SS_GPU_LAYOUT_F16_PACKED
+              ? SS_GPU_CONV_CIN_BLOCK_16 : SS_GPU_CONV_CIN_BLOCK_32));
     uint32_t c_in_pad, c_out_pad, m_pad;
     if (!align_up_u32(desc->c_in, cin_block, &c_in_pad) ||
         !align_up_u32(desc->c_out, SS_GPU_WG_TILE_N, &c_out_pad) ||
@@ -645,7 +651,7 @@ int ss_gpu_conv2d_plan(const struct ss_gpu_conv2d_desc *desc,
     uint32_t dil_h_bytes, dil_w_bytes, w_tap_bytes, w_nblk_bytes, out_stride_bytes;
     size_t input_direct_bytes, filter_direct_bytes, out_bytes;
 
-    uint32_t w_panel_bytes = lmem_direct ? 512u : SS_GPU_PANEL_BYTES;
+    uint32_t w_panel_bytes = lmem_16x32_32b ? 1024u : (lmem_direct ? 512u : SS_GPU_PANEL_BYTES);
     uint32_t w_outer_groups = lmem_direct ? (c_out_pad / 32u) : (c_out_pad / 4u);
 
     if (!mul_u32(c_in_pad, (uint32_t)elem_bytes, &x_col_bytes) ||
@@ -669,8 +675,8 @@ int ss_gpu_conv2d_plan(const struct ss_gpu_conv2d_desc *desc,
     struct ss_gpu_gemm_layout gemm;
     enum ss_gpu_layout_format gemm_fmt =
         (format == SS_GPU_LAYOUT_LMEM_16X32_F16_PACKED && !exact_i64_output)
-        ? SS_GPU_LAYOUT_LMEM_32X32_F16_PACKED
-        : format;
+        ? SS_GPU_LAYOUT_F16_PACKED
+        : (format == SS_GPU_LAYOUT_LMEM_F32 ? SS_GPU_LAYOUT_LMEM_32X32_F32 : format);
     int status = ss_gpu_gemm_plan(m_out, desc->c_out, k_gemm, gemm_fmt, exact_i64_output, &gemm);
     if (status != SS_GPU_LAYOUT_OK)
         return status;
@@ -729,7 +735,8 @@ int ss_gpu_conv2d_pack_input_direct(const struct ss_gpu_conv2d_layout *plan,
     zero_bytes(dst, plan->input_direct_bytes);
 
     const struct ss_gpu_conv2d_desc *d = &plan->desc;
-    if (plan->format == SS_GPU_LAYOUT_F32 || plan->format == SS_GPU_LAYOUT_LMEM_32X32_F32) {
+    if (plan->format == SS_GPU_LAYOUT_F32 || plan->format == SS_GPU_LAYOUT_LMEM_F32 ||
+        plan->format == SS_GPU_LAYOUT_LMEM_32X32_F32) {
         float *out = (float *)dst;
         for (uint32_t h = 0; h < d->h_in; ++h) {
             for (uint32_t w = 0; w < d->w_in; ++w) {
@@ -887,6 +894,35 @@ int ss_gpu_conv2d_pack_filter_direct(const struct ss_gpu_conv2d_layout *plan,
         return SS_GPU_LAYOUT_OK;
     }
 
+    if (plan->format == SS_GPU_LAYOUT_LMEM_F32) {
+        float *out = (float *)dst;
+        uint32_t c_out_wgs = plan->c_out_pad / 32u;
+        for (uint32_t wg = 0; wg < c_out_wgs; ++wg) {
+            for (uint32_t kh = 0; kh < d->kh; ++kh) {
+                for (uint32_t kw = 0; kw < d->kw; ++kw) {
+                    for (uint32_t cb = 0; cb < plan->c_in_blocks; ++cb) {
+                        size_t tile_idx = (((size_t)wg * d->kh + kh) * d->kw + kw) * plan->c_in_blocks + cb;
+                        float *tile = out + tile_idx * 256u;
+                        for (uint32_t cs = 0; cs < 8u; ++cs) {
+                            uint32_t ci = cb * 8u + cs;
+                            if (ci >= d->c_in)
+                                continue;
+                            for (uint32_t ns = 0; ns < 32u; ++ns) {
+                                uint32_t co = wg * 32u + ns;
+                                if (co >= d->c_out)
+                                    continue;
+                                size_t idx = (size_t)co * tap_stride_elems +
+                                    ((size_t)kh * d->kw + kw) * d->c_in + ci;
+                                tile[cs * 32u + ns] = read_src_f32(src_type, src_ohwi, idx, scale);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return SS_GPU_LAYOUT_OK;
+    }
+
     if (plan->format == SS_GPU_LAYOUT_LMEM_32X32_F32) {
         float *out = (float *)dst;
         uint32_t c_out_wgs = plan->c_out_pad / 32u;
@@ -924,9 +960,9 @@ int ss_gpu_conv2d_pack_filter_direct(const struct ss_gpu_conv2d_layout *plan,
                 for (uint32_t kw = 0; kw < d->kw; ++kw) {
                     for (uint32_t cb = 0; cb < plan->c_in_blocks; ++cb) {
                         size_t tile_idx = (((size_t)wg * d->kh + kh) * d->kw + kw) * plan->c_in_blocks + cb;
-                        int32_t *tile = out + tile_idx * 128u;
-                        for (uint32_t cs = 0; cs < 4u; ++cs) {
-                            uint32_t ci = cb * 4u + cs;
+                        int32_t *tile = out + tile_idx * 256u;
+                        for (uint32_t cs = 0; cs < 8u; ++cs) {
+                            uint32_t ci = cb * 8u + cs;
                             if (ci >= d->c_in)
                                 continue;
                             for (uint32_t ns = 0; ns < 32u; ++ns) {

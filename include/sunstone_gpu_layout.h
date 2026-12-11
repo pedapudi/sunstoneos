@@ -63,7 +63,8 @@ enum {
     /* Direct Conv2D channel blocking. */
     SS_GPU_CONV_CIN_BLOCK_32 = 4u,
     SS_GPU_CONV_CIN_BLOCK_16 = 8u,
-    SS_GPU_CONV_LMEM_CIN_BLOCK_16 = 8u,  /* K=8 cooperative FP16 stage */
+    SS_GPU_CONV_LMEM_CIN_BLOCK_32 = 8u,  /* K=8 cooperative 32-bit stage (16x32x8) */
+    SS_GPU_CONV_LMEM_CIN_BLOCK_16 = 8u,  /* K=8 cooperative FP16 stage (16x32x8) */
 
     /* Elementwise and reduction alignment (lanes * vector width). */
     SS_GPU_ELEMWISE_LANES_STEP_32 = 256u, /* 32 lanes * 8 F32/I32 elements */
@@ -125,12 +126,14 @@ uint32_t ss_gpu_pack_f16x2(float lo, float hi);
  *   M_pad = align(M, 16), N_pad = align(N, 32), K_pad = align(K, 16).
  *   Each (blk, k_blk) panel is 16 words = 64 bytes = 1 SLC cache line.
  *
- * Pre-tiled ld.16 layout (F16_PACKED):
+ * Pre-tiled ld.16 / ld.4 layout (F16_PACKED):
  *   A_tiled: [m_blk = M_pad/4][k_blk = K_pad/8][k_sub = 0..7][m_pair = 0..1]
  *   B_tiled: [n_blk = N_pad/4][k_blk = K_pad/8][k_sub = 0..7][n_pair = 0..1]
  *   Each uint32 word holds two adjacent M (or N) half-floats at the same k:
  *   low 16 bits = even row/col, high 16 bits = odd row/col.
  *   Each (blk, k_blk) panel is 16 words = 64 bytes = 1 SLC cache line.
+ *   Also supports exact int8 x int8 -> int64 (all int8 values are exact in
+ *   binary16; fastest measured FP16 and exact-int8 GEMM format).
  *
  * Cooperative local-memory layouts (coalesced ld.4, zero ld.16):
  *   LMEM_F32 / LMEM_16X32_I32 (16x32 WG, 4x4/lane, 384 local words):
