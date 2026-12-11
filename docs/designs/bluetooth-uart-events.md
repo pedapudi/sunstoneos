@@ -46,6 +46,29 @@ below the FIFO trigger do not prohibit rearm: the receive timeout must remain
 able to notify the owner. The predicate does not establish GIC synchronization,
 a stopped peer, completed transmit data or retirement.
 
+## The LE service sizes H4 storage after controller identification
+
+HCI identification uses two 257-byte event records. One holds the reply to the
+outstanding command and the other can hold an unsolicited event. The LE service
+allocates its run-time records from the unified allocator before reporting
+ready. It installs them at an idle H4 boundary and preserves UART ownership and
+record sequence numbers.
+
+Record capacity covers the largest event, the controller's reported Classic,
+LE and synchronous packet lengths with their HCI headers, and the largest
+incoming L2CAP PDU the application admits. The controller's reports describe
+host-to-controller traffic, so the admitted incoming PDU is included
+independently. A 1,021-byte Classic ACL payload requires 1,025 bytes with its
+four-byte HCI header. The H4 type byte is parsed separately.
+[Bluetooth Core 5.4, Vol 4 Part E §§5.4, 7.4.5 and 7.8.2](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+
+A 64-byte receive batch takes about 427 µs on UART1 at 1.5 Mbaud with ten
+wire bits per byte. Its first byte can complete a record carried over from the
+preceding batch. Each further record takes at least three wire bytes, so one
+batch can complete at most 22 records. The owner releases records as it
+classifies the batch. Automatic RTS bounds the hardware FIFO during a receive
+pause. The host-to-controller HCI credits do not limit incoming traffic.
+
 ## Short receive bursts precede command transmission
 
 UART1 has a 256-byte receive FIFO with a half-full interrupt trigger. An IIR
@@ -80,10 +103,10 @@ phases, queue ownership and publication serials, cursors and credits.
 It excludes payloads, keys, historical replay tables, statistics,
 clock observations and the owner heartbeat.
 
-Each snapshot occupies 7,232 bytes. Two snapshots add 14,464 bytes to the
-existing ledger allocation. They do not occupy the owner's stack. The native
-binding's largest individual compiled stack frame is 256 bytes; that figure
-does not include its callees. The owner retains its 32 KiB stack.
+The owner ledger holds two snapshots. Their sizes follow the UART batch record
+count and the declared Classic link and channel tables. The native binding’s
+largest individual compiled stack frame is 256 bytes, excluding callees. The
+owner retains its 32 KiB stack.
 
 Changed metadata gives the owner a software notification for another bounded
 pass. Unchanged blocked metadata causes no repeated notification. Pending TX

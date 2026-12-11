@@ -9,7 +9,8 @@
 struct bt_rfcomm;
 struct bt_rfcomm_registry {
     struct bt_l2cap *l2cap;
-    struct bt_rfcomm *session[BT_ACL_LINKS];
+    struct bt_rfcomm **session;
+    unsigned sessions;
     int (*authorize_psm)(void *,uint64_t,uint16_t,unsigned);
     int (*authorize_service)(void *,uint64_t,uint16_t,uint8_t);
     void *context;
@@ -55,7 +56,8 @@ struct bt_rfcomm {
  * One task owns the complete stack. Public fields are read-only. */
 int bt_rfcomm_registry_init(struct bt_rfcomm_registry *,struct bt_l2cap *,
     int (*psm)(void *,uint64_t,uint16_t,unsigned),
-    int (*service)(void *,uint64_t,uint16_t,uint8_t),void *context);
+    int (*service)(void *,uint64_t,uint16_t,uint8_t),void *context,
+    struct bt_rfcomm **sessions,unsigned session_count);
 /* Delegates unrelated PSMs unchanged. PSM3 requires a reserved outbound
  * acquisition or listener, explicit policy success and no existing session. */
 int bt_rfcomm_admit(void *,uint64_t,uint16_t,unsigned);

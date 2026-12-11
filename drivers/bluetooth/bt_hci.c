@@ -36,18 +36,30 @@ static const uint8_t config_mask[]={0xbc,0x84,0xe1,0x00,0x00,0x98,0x2f,0x04};
 static uint16_t le16(const uint8_t *p) { return (uint16_t)p[0]|((uint16_t)p[1]<<8); }
 static int fail(struct bt_hci *h)
 { bt_h4_fail(&h->transport);h->state=BT_HCI_FAULT;return -1; }
+static int receive_outside_hci(const struct bt_hci *h,const struct bt_h4_record *records,unsigned count)
+{
+    const size_t bytes=(size_t)count*sizeof(*records);
+    if(count<BT_HCI_BOOT_RX_RECORDS || bytes/sizeof(*records)!=count ||
+       !a733_span_incl_nonempty(records,bytes) || (uintptr_t)records%_Alignof(struct bt_h4_record) ||
+       !bt_range_disjoint_empty(h,sizeof(*h),records,bytes))return 0;
+    for(unsigned i=0;i<count;++i){
+        const struct bt_h4_storage *s=&records[i].storage;
+        if(!bt_range_disjoint_empty(h,sizeof(*h),s->bytes,s->capacity))return 0;
+    }
+    return 1;
+}
 int bt_hci_init(struct bt_hci *h, const struct bt_h4_binding *b,
-                const struct bt_h4_storage *s, unsigned count,
+                struct bt_h4_record *records, unsigned count,
                 uint64_t deadline, uint64_t timeout)
 {
-    if(!h || !b || !s || count<2 || count>BT_H4_SLOTS || !timeout || !deadline ||
+    if(!h || !b || !timeout || !deadline ||
        h->state!=BT_HCI_CLOSED || !b->uart ||
-       !bt_range_disjoint_empty(h,sizeof(*h),b,sizeof(*b)) || !bt_range_disjoint_empty(h,sizeof(*h),s,count*sizeof(*s)) ||
-       !bt_range_disjoint_empty(h,sizeof(*h),b->uart,sizeof(*b->uart))) return -1;
-    for(unsigned i=0;i<count;++i) if(!bt_range_disjoint_empty(h,sizeof(*h),s[i].bytes,s[i].capacity)) return -1;
+       !bt_range_disjoint_empty(h,sizeof(*h),b,sizeof(*b)) ||
+       !bt_range_disjoint_empty(h,sizeof(*h),b->uart,sizeof(*b->uart)) ||
+       !receive_outside_hci(h,records,count))return -1;
     /* H4 validates all storage before mutation; its initial callback may fail
      * after admission. Such failure retains the outer lifetime too. */
-    int result=bt_h4_init(&h->transport,b,s,count,deadline);
+    int result=bt_h4_init(&h->transport,b,records,count,deadline);
     if(result!=1) return h->transport.state==BT_H4_FAULT ? fail(h) : -1;
     h->self=h;h->acl_owner=0;h->synchronous_owner=0;h->incoming_config=(struct bt_hci_incoming_config){0};
     h->configuration_deadline=0;h->configuration_stage=0;h->configured=0;h->synchronous_ready=0;
@@ -56,6 +68,25 @@ int bt_hci_init(struct bt_hci *h, const struct bt_h4_binding *b,
     h->stage=0;h->external_command=0;h->credits=1;h->opcode=0;h->last_status=0;h->command_accepted=0;
     h->return_deadline=0;h->scan_requested=0;h->scan_complete=0;h->stop_requested=0;h->return_command=0;
     h->command=BT_HCI_IDLE;h->state=BT_HCI_INITIALIZING;return 1;
+}
+size_t bt_hci_receive_capacity(const struct bt_hci *h,unsigned le_acl_length,unsigned incoming_acl_length)
+{
+    if(!h||h->self!=h||h->state!=BT_HCI_IDENTIFIED||le_acl_length>UINT16_MAX||
+       incoming_acl_length>UINT16_MAX)return 0;
+    const uint8_t *buffers=h->identity.buffer_size;
+    size_t capacity=(size_t)le16(buffers)+4u;
+    if(capacity<le_acl_length+4u)capacity=le_acl_length+4u;
+    if(capacity<incoming_acl_length+4u)capacity=incoming_acl_length+4u;
+    if(capacity<buffers[2]+3u)capacity=buffers[2]+3u;
+    if(capacity<BT_H4_EVENT_BYTES)capacity=BT_H4_EVENT_BYTES;
+    return capacity;
+}
+int bt_hci_use_receive(struct bt_hci *h,struct bt_h4_record *records,unsigned count)
+{
+    if(!h||h->self!=h||h->state!=BT_HCI_IDENTIFIED||h->configured||h->synchronous_owner||
+       h->security_owner||!receive_outside_hci(h,records,count))return -1;
+    if(h->command!=BT_HCI_IDLE)return 0;
+    return bt_h4_use_receive(&h->transport,records,count);
 }
 int bt_hci_synchronous_supported(const struct bt_hci *h)
 {
@@ -94,10 +125,9 @@ int bt_hci_configure_incoming(struct bt_hci *h,const struct bt_hci_incoming_conf
        !(h->identity.supported_commands[5]&0x40u) || !(h->identity.supported_commands[6]&1u) ||
        (h->identity.supported_commands[7]&0xccu)!=0xccu ||
        (h->identity.supported_commands[8]&3u)!=3u) return -1;
+    if(!bt_h4_receive_disjoint(&h->transport,c,sizeof(*c)))return -1;
     for(unsigned i=0;i<h->transport.count;++i)
-        if(h->transport.records[i].owner!=BT_H4_FREE ||
-           !bt_range_disjoint_empty(c,sizeof(*c),h->transport.records[i].storage.bytes,
-                    h->transport.records[i].storage.capacity)) return -1;
+        if(h->transport.records[i].owner!=BT_H4_FREE)return -1;
     struct bt_hci_incoming_config copied=*c;
     if(copied.current(copied.context,&h->transport.binding,copied.service_generation,copied.receive_latency_us)!=1) return -1;
     h->incoming_config=copied;h->configuration_deadline=deadline;

@@ -1,3 +1,4 @@
+#include "bt-classic-fixture.h"
 #include "bt_l2cap.h"
 #include "bt-ref.h"
 #include "l2cap-ref.h"
@@ -8,7 +9,7 @@
 struct fixture {
     struct a733_uart uart;
     struct bt_hci hci;
-    struct bt_h4_storage slots[3];
+    struct bt_h4_record slots[3];
     uint8_t storage[3][1024], rx[8192], tx[32768];
     size_t rn, ri, tn;
     uint32_t regs[64];
@@ -52,7 +53,7 @@ static void init(struct fixture *f)
     const struct a733_uart_ops ops={read32,write32,now};
     assert(a733_uart_begin(&f->uart,&ops,f,&fmt,10000)==A733_UART_CONFIGURING);
     assert(a733_uart_poll(&f->uart)==A733_UART_READY);
-    for(unsigned i=0;i<3;++i)f->slots[i]=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
+    for(unsigned i=0;i<3;++i)f->slots[i].storage=(struct bt_h4_storage){f->storage[i],sizeof(f->storage[i])};
     struct bt_h4_binding b={&f->uart,4,9,100,1500000,current,f};
     assert(bt_hci_init(&f->hci,&b,f->slots,3,10000,500)==1);
 }
@@ -117,7 +118,7 @@ static void initialize_all(struct fixture *f)
 }
 static void astep(struct bt_acl *a) {assert(bt_acl_step(a,64,10000)==1);}
 static void ready(struct fixture *f,struct bt_acl *a)
-{ init(f);initialize_all(f);memset(a,0,sizeof(*a));assert(bt_acl_init(a,&f->hci)==1); }
+{ init(f);initialize_all(f);memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1); }
 static uint64_t begin_connect(struct fixture *f,struct bt_acl *a,unsigned address)
 {
     struct bt_acl_peer peer={{(uint8_t)address,2,3,4,5,6},1,0,0x8123};uint64_t generation=0;
@@ -156,7 +157,7 @@ static void setup(struct simulation *s)
     memset(s,0,sizeof(*s));ready(&s->f,&s->a);
     s->link=begin_connect(&s->f,&s->a,1);connected(&s->f,&s->a,s->link,0x23);
     s->wire_cursor=s->f.tn;s->automatic_credits=1;
-    assert(bt_l2cap_init(&s->q,&s->a,672,1000000,60000000,authorize,s)==1);
+    assert(fixture_l2cap_init(&s->q,&s->a,672,1000000,60000000,authorize,s)==1);
 }
 static void wire(struct simulation *s)
 {
@@ -301,7 +302,7 @@ static void early_response_and_fault(void)
     uint8_t partial=0;incoming_fragment(&s,2,&partial,1);poll(&s);
     const uint8_t invalid[]={2,0x24,0x10,1,0,0};bytes(&s.f,invalid,sizeof(invalid));
     assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.error==BT_L2CAP_OWNERSHIP);
-    assert(s.q.rx[s.q.assembling[0]].length==1 && bt_l2cap_release_receive(&s.q,1)==-1);
+    assert(s.q.rx[s.q.links[0].assembling].length==1 && bt_l2cap_release_receive(&s.q,1)==-1);
 }
 static void unknown_options_and_bounds(void)
 {
@@ -314,9 +315,13 @@ static void unknown_options_and_bounds(void)
     uint64_t serial=99;uint8_t too_long[81]={0};assert(bt_l2cap_send(&s.q,identity,too_long,81,5000,&serial)==-1 && serial==99);
     /* Invalid second signaling command causes no first-command mutation. */
     const uint8_t malformed[]={8,42,0,0,2,43,4,0,1};incoming_pdu(&s,1,malformed,sizeof(malformed),0);
-    unsigned requests=0;for(unsigned i=0;i<BT_L2CAP_REQUESTS;++i)requests+=!!s.q.requests[i].length;
+    unsigned requests=0;
+    for(unsigned i=0;i<s.a.link_count;++i)
+        for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)requests+=!!s.q.links[i].requests[j].length;
     assert(bt_l2cap_step(&s.q,64,10000)==-1 && s.q.error==BT_L2CAP_PROTOCOL);
-    unsigned after=0;for(unsigned i=0;i<BT_L2CAP_REQUESTS;++i)after+=!!s.q.requests[i].length;
+    unsigned after=0;
+    for(unsigned i=0;i<s.a.link_count;++i)
+        for(unsigned j=0;j<BT_L2CAP_IDENTIFIERS;++j)after+=!!s.q.links[i].requests[j].length;
     assert(after==requests);
 }
 /* Peer data may precede Disconnection Complete after a local Disconnect.
@@ -325,13 +330,13 @@ static void local_disconnect_data(void)
 {
     struct simulation s;setup(&s);uint64_t identity=open_channel(&s);uint16_t cid=s.q.channels[0].local_cid;
     uint8_t all[24]={20,0,(uint8_t)cid,(uint8_t)(cid>>8)};for(unsigned i=4;i<sizeof(all);++i)all[i]=(uint8_t)i;
-    incoming_fragment(&s,2,all,6);poll(&s);assert(s.q.assembling[0]!=BT_L2CAP_PDUS);
+    incoming_fragment(&s,2,all,6);poll(&s);assert(s.q.links[0].assembling!=BT_L2CAP_PDUS);
     assert(bt_acl_disconnect(&s.a,s.link,50000)==1);
     /* The Disconnect command is not ACL data, so skip it in the wire log. */
     for(unsigned i=0;i<3;++i){s.f.room=1024;++s.f.now;assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==1);}
     assert(s.a.links[0].state==BT_ACL_DISCONNECT_STATUS && s.f.tx[s.wire_cursor]==HCI_COMMAND_PKT);s.wire_cursor=s.f.tn;
     incoming_fragment(&s,1,all+6,sizeof(all)-6);poll(&s);
-    assert(s.q.assembling[0]==BT_L2CAP_PDUS && s.q.channels[0].state==BT_L2CAP_QUARANTINED);
+    assert(s.q.links[0].assembling==BT_L2CAP_PDUS && s.q.channels[0].state==BT_L2CAP_QUARANTINED);
     cs(&s.f,HCI_OP_DISCONNECT,1,0);poll(&s);assert(s.a.links[0].state==BT_ACL_DISCONNECTING);
     incoming_fragment(&s,2,all,sizeof(all));poll(&s);
     const uint8_t done[]={0,0x23,0,0x16};event(&s.f,HCI_EV_DISCONN_COMPLETE,done,sizeof(done));poll(&s);
@@ -340,9 +345,28 @@ static void local_disconnect_data(void)
     for(unsigned i=0;i<s.f.hci.transport.count;++i)assert(s.f.hci.transport.records[i].owner==BT_H4_FREE);
     assert(bt_l2cap_release_channel(&s.q,identity)==1);
 }
+static void declared_channel_capacity(void)
+{
+    enum { CHANNELS = 5 };
+    struct simulation s={0};
+    struct bt_l2cap_link links[FIXTURE_ACL_LINKS];
+    struct bt_l2cap_channel channels[CHANNELS];
+    ready(&s.f,&s.a);
+    s.link=begin_connect(&s.f,&s.a,1);connected(&s.f,&s.a,s.link,0x23);
+    assert(bt_l2cap_init(&s.q,&s.a,672,1000000,60000000,authorize,&s,
+                         links,channels,BT_L2CAP_DYNAMIC_CIDS+1)==-1 && s.q.state==BT_L2CAP_OFF);
+    assert(bt_l2cap_init(&s.q,&s.a,672,1000000,60000000,authorize,&s,links,channels,CHANNELS)==1);
+    for(unsigned i=0;i<CHANNELS;++i){
+        uint64_t identity=0;
+        assert(bt_l2cap_open(&s.q,s.link,1,UINT64_MAX,&identity)==1 && identity==i+1);
+        assert(channels[i].local_cid==0x40+i && channels[i].state==BT_L2CAP_CONNECTING);
+    }
+    uint64_t identity=0;
+    assert(bt_l2cap_open(&s.q,s.link,1,UINT64_MAX,&identity)==BT_L2CAP_EXHAUSTED && !identity);
+}
 int main(void)
 {
-    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();
+    data_and_close();incoming_and_duplicate();early_response_and_fault();unknown_options_and_bounds();local_disconnect_data();declared_channel_capacity();
     puts("Native UART/HCI/ACL/L2CAP: channel negotiation both directions, source-defined bytes, fragments/credits, duplicate/late signaling, peer data during local disconnect and retained faults passed.");
     return 0;
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Existing lower fixtures supply setup helpers; their test mains are not run. */
+#include "bt-classic-fixture.h"
 #include "sdp-fixture.h"
 #include "bt_rfcomm.h"
 #include "rfcomm-ref.h"
@@ -66,8 +67,8 @@ static void discovery_setup(struct serial_fixture *f)
     memset(f,0,sizeof(*f));f->allowed=1;struct simulation *s=&f->d.lower;
     ready(&s->f,&s->a);s->link=begin_connect(&s->f,&s->a,1);connected(&s->f,&s->a,s->link,0x23);
     s->wire_cursor=s->f.tn;s->automatic_credits=1;
-    assert(bt_rfcomm_registry_init(&f->registry,&s->q,authorize,service_authority,f)==1);
-    assert(bt_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f->registry)==1);
+    assert(fixture_rfcomm_init(&f->registry,&s->q,authorize,service_authority,f)==1);
+    assert(fixture_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&f->registry)==1);
     assert(bt_rfcomm_admit(&f->registry,1,1,1)==1 && bt_rfcomm_admit(&f->registry,1,5,0)==-1);
     assert(bt_sdp_begin(&f->d.client,&s->q,1,HANDSFREE_SVCLASS_ID,100000000)==1);
     unsigned out=doutput(&f->d);const struct l2cap_cmd_hdr *req=command_out(s,out,L2CAP_CONN_REQ);

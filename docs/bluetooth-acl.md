@@ -29,8 +29,10 @@ UART baud and unchanged firmware/UART generations. Reinitializing these structur
 cannot establish a new generation. Recovery must externally prove that the old
 controller and UART lifetime has ended before any backing storage is reused.
 
-The link table has four slots. An attempt keeps its slot after it fails, so its
-address and status remain inspectable. A peer whose attempt closed before the
+The caller supplies the link table and declares its size. ACL and synchronous
+link reservations together fit the 3,840 usable connection handles in
+Bluetooth Core 5.4, Volume 4, Part E, §5.4.2. An attempt keeps its slot after
+it fails, so its address and status remain inspectable. A peer whose attempt closed before the
 controller assigned a handle can be reserved again: the caller's next connect
 or listen call for that address takes the same slot under a new generation.
 Such an attempt never carried a handle, data packet or upper-layer channel, so

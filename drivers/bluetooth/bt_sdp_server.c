@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bt_sdp_server.h"
-#include "bt_memory.h"
+#include "bt_classic_memory.h"
 #include "a733_range.h"
 static unsigned b16(const uint8_t *p){return ((unsigned)p[0]<<8)|p[1];}
 static uint32_t b32(const uint8_t *p){return ((uint32_t)b16(p)<<16)|b16(p+2);}
@@ -15,25 +15,28 @@ static int disjoint(struct bt_sdp_server *s)
 {
     if(s->lower_checked)return 1;
     const struct bt_l2cap *l=s->l2cap;
-    if(!bt_range_disjoint_empty(s,sizeof(*s),l,sizeof(*l)) || !bt_range_disjoint_empty(s,sizeof(*s),l->acl,sizeof(*l->acl)) ||
-       !bt_range_disjoint_empty(s,sizeof(*s),l->acl->hci,sizeof(*l->acl->hci)) ||
-       !bt_range_disjoint_empty(s,sizeof(*s),l->acl->hci->transport.binding.uart,sizeof(struct a733_uart)))return 0;
-    for(unsigned i=0;i<l->acl->hci->transport.count;++i)
-        if(!bt_range_disjoint_empty(s,sizeof(*s),l->acl->hci->transport.records[i].storage.bytes,l->acl->hci->transport.records[i].storage.capacity))return 0;
+    size_t bytes=s->session_count*sizeof(*s->sessions);
+    if(!bt_l2cap_storage_disjoint(l,s,sizeof(*s))||!bt_acl_lower_disjoint(l->acl,s,sizeof(*s))||
+       !bt_l2cap_storage_disjoint(l,s->sessions,bytes)||!bt_acl_lower_disjoint(l->acl,s->sessions,bytes))return 0;
     s->lower_checked=1;return 1;
 }
 int bt_sdp_server_init(struct bt_sdp_server *s,struct bt_l2cap *l,const struct bt_sdp_ag_profile *p,
-    uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx)
+    uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,struct bt_sdp_server_session *sessions,unsigned count)
 {
     if(!s || !l || !p || !policy || s->initialized || l->state!=BT_L2CAP_OFF || !response || query<response ||
-       !bt_range_disjoint_empty(s,sizeof(*s),l,sizeof(*l)) || !bt_range_disjoint_empty(s,sizeof(*s),p,sizeof(*p)) ||
+       !count||count>BT_L2CAP_DYNAMIC_CIDS||!bt_classic_span(sessions,count,struct bt_sdp_server_session)||
+       !bt_range_disjoint(s,sizeof(*s),sessions,count*sizeof(*sessions))||
+       !bt_range_disjoint(p,sizeof(*p),sessions,count*sizeof(*sessions))||
+       !bt_l2cap_storage_disjoint(l,sessions,count*sizeof(*sessions))||
+       !bt_l2cap_storage_disjoint(l,s,sizeof(*s))||!bt_range_disjoint_empty(s,sizeof(*s),p,sizeof(*p))||
        (p->handle && (p->handle<0x10000 || !p->rfcomm_channel || p->rfcomm_channel>30 || p->version!=0x0109)) ||
        (!p->handle && (!p->sink_handle || p->rfcomm_channel || p->version || p->brsf_features || p->supported_features || p->network)) ||
        p->supported_features>63 || p->supported_features!=((p->brsf_features&31)|((p->brsf_features>>4)&32)) ||
        p->network!=((p->brsf_features>>5)&1) || (p->brsf_features&~0x3ffu) ||
        (p->sink_handle && (p->sink_handle<0x10000 || p->sink_handle==p->handle || !p->sink_features)) ||
        p->sink_features>15 || (!p->sink_handle && p->sink_features))return -1;
-    *s=(struct bt_sdp_server){.l2cap=l,.profile=*p,.policy=policy,.context=ctx,
+    for(unsigned i=0;i<count;++i)sessions[i]=(struct bt_sdp_server_session){0};
+    *s=(struct bt_sdp_server){.l2cap=l,.sessions=sessions,.session_count=count,.profile=*p,.policy=policy,.context=ctx,
         .response_us=response,.query_us=query,.next_query=1,.initialized=1};return 1;
 }
 int bt_sdp_server_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
@@ -42,29 +45,29 @@ int bt_sdp_server_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
     if(!s || !s->initialized || s->failed || s->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(s))return -1;
     int policy=s->policy(s->context,link,psm,incoming);
     if(psm!=1 || !incoming || policy!=1)return policy;
-    struct bt_l2cap *l=s->l2cap;unsigned slot=BT_L2CAP_CHANNELS,free=0,live=0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(l->acl->links[i].generation==link &&
+    struct bt_l2cap *l=s->l2cap;unsigned slot=s->session_count,free=0,live=0;
+    for(unsigned i=0;i<l->acl->link_count;++i)if(l->acl->links[i].generation==link &&
        l->acl->links[i].state==BT_ACL_CONNECTED && !l->acl->links[i].flush_seen)live=1;
     if(!live)return -1;
     if(l->next_cid>0xffff || l->next_channel==UINT64_MAX)return 0;
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i) {
-        if(l->channels[i].state==BT_L2CAP_UNUSED)free=1;
+    for(unsigned i=0;i<l->channel_count;++i)free|=l->channels[i].state==BT_L2CAP_UNUSED;
+    for(unsigned i=0;i<s->session_count;++i) {
         if(s->sessions[i].channel && s->sessions[i].link==link)return 0;
-        if(!s->sessions[i].channel && slot==BT_L2CAP_CHANNELS)slot=i;
+        if(!s->sessions[i].channel && slot==s->session_count)slot=i;
     }
-    if(!free || slot==BT_L2CAP_CHANNELS)return 0;
+    if(!free || slot==s->session_count)return 0;
     s->sessions[slot]=(struct bt_sdp_server_session){.channel=l->next_channel,.link=link};return 1;
 }
 static struct bt_l2cap_channel *channel(struct bt_sdp_server *s,uint64_t identity)
 {
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i) {
+    for(unsigned i=0;i<s->l2cap->channel_count;++i) {
         if(s->l2cap->channels[i].generation==identity && s->l2cap->channels[i].state!=BT_L2CAP_UNUSED)
             return &s->l2cap->channels[i];
     }
     return 0;
 }
 static struct bt_sdp_server_session *session(struct bt_sdp_server *s,uint64_t identity)
-{for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i)if(s->sessions[i].channel==identity && identity)return &s->sessions[i];return 0;}
+{for(unsigned i=0;i<s->session_count;++i)if(s->sessions[i].channel==identity && identity)return &s->sessions[i];return 0;}
 struct de {unsigned type,at,end,length;};
 static int de(const uint8_t *p,unsigned n,unsigned at,struct de *v)
 {
@@ -250,13 +253,13 @@ int bt_sdp_server_step(struct bt_sdp_server *s,unsigned budget,uint64_t bound)
 {
     if(!s || !s->initialized || s->failed)return -1;
     if(s->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(s) || bt_l2cap_step(s->l2cap,budget,bound)!=1){s->failed=1;return -1;}
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i)maintain(s,&s->sessions[i]);
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i) {
-        unsigned slot=(s->rotation+i)%BT_L2CAP_CHANNELS;struct bt_sdp_server_session *q=&s->sessions[slot];
+    for(unsigned i=0;i<s->session_count;++i)maintain(s,&s->sessions[i]);
+    for(unsigned i=0;i<s->session_count;++i) {
+        unsigned slot=(s->rotation+i)%s->session_count;struct bt_sdp_server_session *q=&s->sessions[slot];
         if(!q->channel || q->error || q->closing)continue;
         struct bt_l2cap_channel *c=channel(s,q->channel);
         if(!c || c->state!=BT_L2CAP_OPEN || q->tx_serial)continue;
-        s->rotation=(slot+1)%BT_L2CAP_CHANNELS;
+        s->rotation=(slot+1)%s->session_count;
         if(q->pending_length) {
             uint64_t now=s->l2cap->acl->hci->transport.now;
             if(s->policy(s->context,q->link,1,1)!=1){q->error=BT_SDP_SERVER_LOWER;return 1;}

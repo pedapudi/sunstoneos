@@ -29,7 +29,8 @@ struct bt_sdp_server {
     void *context;
     uint64_t response_us, query_us, next_query;
     unsigned rotation, initialized, failed, lower_checked;
-    struct bt_sdp_server_session sessions[BT_L2CAP_CHANNELS];
+    struct bt_sdp_server_session *sessions;
+    unsigned session_count;
 };
 /* Zero-init before L2CAP initialization. Profile is copied and immutable;
  * caller must establish that its actual AG service implements every advertised
@@ -47,7 +48,8 @@ struct bt_sdp_server {
  * Exact1 success,-1 refusal. Public fields are read-only. */
 int bt_sdp_server_init(struct bt_sdp_server *,struct bt_l2cap *,
     const struct bt_sdp_ag_profile *,uint64_t response_us,uint64_t query_us,
-    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context);
+    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,
+    struct bt_sdp_server_session *,unsigned session_count);
 /* Chain below bt_rfcomm_registry.authorize_psm (an aggregate-context wrapper
  * may be needed). Other PSMs and outbound SDP delegate unchanged. Incoming
  * PSM1 reserves only the exact next channel generation after policy success.

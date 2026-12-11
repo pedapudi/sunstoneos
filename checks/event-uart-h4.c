@@ -14,6 +14,7 @@
 struct fixture {
     struct a733_uart uart;
     struct bt_h4 h4;
+    struct bt_h4_record records[2];
     uint8_t storage[2][512],rx[512],tx[1024];
     size_t received,consumed,transmitted,room;
     uint32_t registers[64];
@@ -77,9 +78,10 @@ static void initialize(struct fixture *f)
     struct a733_uart_format format={1,8,2,0,1,24000000,1500000,0};
     assert(a733_uart_begin(&f->uart,&ops,f,&format,3000000)==A733_UART_CONFIGURING);
     assert(a733_uart_poll(&f->uart)==A733_UART_READY);
-    struct bt_h4_storage slots[2]={{f->storage[0],512},{f->storage[1],512}};
+    f->records[0].storage=(struct bt_h4_storage){f->storage[0],512};
+    f->records[1].storage=(struct bt_h4_storage){f->storage[1],512};
     struct bt_h4_binding binding={&f->uart,4,9,100000,1500000,current,f};
-    assert(bt_h4_init(&f->h4,&binding,slots,2,3000000)==1);
+    assert(bt_h4_init(&f->h4,&binding,f->records,2,3000000)==1);
     assert(bt_h4_irq_enable(&f->h4,3000000)==1);
     assert(bt_h4_irq_enable(&f->h4,3000000)==-1);
     f->accesses=f->iir_reads=f->usr_reads=f->lsr_reads=f->ier_writes=0;

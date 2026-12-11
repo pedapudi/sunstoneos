@@ -30,31 +30,71 @@ static int valid(struct bt_h4 *q, uint64_t deadline)
     }
     q->now=now;return 1;
 }
-int bt_h4_init(struct bt_h4 *q, const struct bt_h4_binding *b,
-               const struct bt_h4_storage *s, unsigned count, uint64_t deadline)
+/* Validate once when ownership changes, before publishing any record. */
+static int receive_valid(const struct bt_h4 *q,const struct bt_h4_binding *b,
+                         const struct bt_h4_record *records,unsigned count)
 {
-    if (!q || !b || !s || !count || count>BT_H4_SLOTS || !deadline ||
+    const size_t metadata=(size_t)count*sizeof(*records);
+    if(!count || metadata/sizeof(*records)!=count || !a733_span_incl_nonempty(records,metadata) ||
+       (uintptr_t)records%_Alignof(struct bt_h4_record) ||
+       !bt_range_disjoint_empty(q,sizeof(*q),records,metadata) ||
+       !bt_range_disjoint_empty(b,sizeof(*b),records,metadata) ||
+       !bt_range_disjoint_empty(b->uart,sizeof(*b->uart),records,metadata))return 0;
+    for(unsigned i=0;i<count;++i){
+        const struct bt_h4_storage *s=&records[i].storage;
+        if(s->capacity<BT_H4_EVENT_BYTES || s->capacity>BT_H4_MAX_PACKET ||
+           !a733_span_incl_nonempty(s->bytes,s->capacity) ||
+           !bt_range_disjoint_empty(s->bytes,s->capacity,q,sizeof(*q)) ||
+           !bt_range_disjoint_empty(s->bytes,s->capacity,b->uart,sizeof(*b->uart)) ||
+           !bt_range_disjoint_empty(s->bytes,s->capacity,b,sizeof(*b)) ||
+           !bt_range_disjoint_empty(s->bytes,s->capacity,records,metadata))return 0;
+        for(unsigned j=0;j<i;++j)
+            if(!bt_range_disjoint_empty(s->bytes,s->capacity,records[j].storage.bytes,
+                                        records[j].storage.capacity))return 0;
+    }
+    return 1;
+}
+static void receive_install(struct bt_h4 *q,struct bt_h4_record *records,unsigned count)
+{
+    for(unsigned i=0;i<count;++i)records[i]=(struct bt_h4_record){.storage=records[i].storage};
+    q->records=records;
+    q->count=q->assembling=count;
+}
+int bt_h4_init(struct bt_h4 *q, const struct bt_h4_binding *b,
+               struct bt_h4_record *records, unsigned count, uint64_t deadline)
+{
+    if (!q || !b || !deadline ||
         q->state!=BT_H4_CLOSED || !b->uart || !b->current || !b->baud ||
         !b->firmware_generation || !b->uart_generation || !b->frame_timeout_us ||
-        !bt_range_disjoint_empty(q,sizeof(*q),b,sizeof(*b)) || !bt_range_disjoint_empty(q,sizeof(*q),s,count*sizeof(*s)) ||
+        !bt_range_disjoint_empty(q,sizeof(*q),b,sizeof(*b)) ||
         !bt_range_disjoint_empty(q,sizeof(*q),b->uart,sizeof(*b->uart)) ||
         b->uart->state!=A733_UART_READY || !b->uart->ops.now_us ||
         b->uart->plan.base!=0x02501000u || b->uart->plan.lcr!=3 ||
-        b->uart->plan.mcr!=0x22 || b->uart->plan.actual_baud!=b->baud) return -1;
-    for(unsigned i=0;i<count;++i) {
-        if(s[i].capacity<257 || s[i].capacity>BT_H4_MAX_PACKET ||
-           !a733_span_incl_or_empty(s[i].bytes,s[i].capacity) ||
-           !bt_range_disjoint_empty(s[i].bytes,s[i].capacity,q,sizeof(*q)) ||
-           !bt_range_disjoint_empty(s[i].bytes,s[i].capacity,b->uart,sizeof(*b->uart)) ||
-           !bt_range_disjoint_empty(s[i].bytes,s[i].capacity,b,sizeof(*b)) ||
-           !bt_range_disjoint_empty(s[i].bytes,s[i].capacity,s,count*sizeof(*s))) return -1;
-        for(unsigned j=0;j<i;++j)
-            if(!bt_range_disjoint_empty(s[i].bytes,s[i].capacity,s[j].bytes,s[j].capacity)) return -1;
-    }
+        b->uart->plan.mcr!=0x22 || b->uart->plan.actual_baud!=b->baud ||
+        !receive_valid(q,b,records,count)) return -1;
     *q=(struct bt_h4){0};q->binding=*b;q->uart_plan=b->uart->plan;
-    q->count=count;q->assembling=count;q->next_serial=1;q->state=BT_H4_ACTIVE;
-    for(unsigned i=0;i<count;++i) q->records[i].storage=s[i];
+    receive_install(q,records,count);
+    q->next_serial=1;q->state=BT_H4_ACTIVE;
     return valid(q,deadline) ? 1 : -1;
+}
+int bt_h4_receive_disjoint(const struct bt_h4 *q,const void *p,size_t n)
+{
+    if(!q||!bt_range_disjoint_empty(p,n,q->records,(size_t)q->count*sizeof(*q->records)))return 0;
+    for(unsigned i=0;i<q->count;++i){
+        const struct bt_h4_storage *s=&q->records[i].storage;
+        if(!bt_range_disjoint_empty(p,n,s->bytes,s->capacity))return 0;
+    }
+    return 1;
+}
+int bt_h4_use_receive(struct bt_h4 *q,struct bt_h4_record *records,unsigned count)
+{
+    if(!q||q->state!=BT_H4_ACTIVE)return -1;
+    if(q->staged||q->assembling!=q->count||q->tx_offset!=q->tx_length)return 0;
+    for(unsigned i=0;i<q->count;++i)
+        if(q->records[i].owner!=BT_H4_FREE)return 0;
+    if(!receive_valid(q,&q->binding,records,count))return -1;
+    receive_install(q,records,count);
+    return 1;
 }
 int bt_h4_irq_enable(struct bt_h4 *q,uint64_t deadline)
 {
@@ -75,7 +115,8 @@ int bt_h4_command(struct bt_h4 *q, uint16_t opcode, const uint8_t *p, size_t n,
                   uint64_t deadline)
 {
     if(!q || !opcode || n>255 || !a733_span_incl_or_empty(p,n) || !deadline ||
-       !bt_range_disjoint_empty(p,n,q,sizeof(*q))) return -1;
+       !bt_range_disjoint_empty(p,n,q,sizeof(*q)) ||
+       !bt_range_disjoint_empty(p,n,q->records,(size_t)q->count*sizeof(*q->records))) return -1;
     if(q->state!=BT_H4_ACTIVE) return -1;
     if(q->tx_offset<q->tx_length) return 0;
     if(!valid(q,deadline)) return -1;
@@ -93,8 +134,7 @@ int bt_h4_acl(struct bt_h4 *q, uint16_t handle_flags, const uint8_t *p, size_t n
        !bt_range_disjoint_empty(p,n,q,sizeof(*q))) return -1;
     if(q->state!=BT_H4_ACTIVE) return -1;
     if(!bt_range_disjoint_empty(p,n,q->binding.uart,sizeof(*q->binding.uart))) return -1;
-    for(unsigned i=0;i<q->count;++i)
-        if(!bt_range_disjoint_empty(p,n,q->records[i].storage.bytes,q->records[i].storage.capacity)) return -1;
+    if(!bt_h4_receive_disjoint(q,p,n))return -1;
     if(q->tx_offset<q->tx_length) return 0;
     if(!valid(q,deadline)) return -1;
     q->tx[0]=2;q->tx[1]=(uint8_t)handle_flags;q->tx[2]=(uint8_t)(handle_flags>>8);
@@ -108,7 +148,7 @@ int bt_h4_sco(struct bt_h4 *q,uint16_t handle,const uint8_t *p,size_t n,uint64_t
        !bt_range_disjoint_empty(p,n,q,sizeof(*q)))return -1;
     if(q->state!=BT_H4_ACTIVE)return -1;
     if(!bt_range_disjoint_empty(p,n,q->binding.uart,sizeof(*q->binding.uart)))return -1;
-    for(unsigned i=0;i<q->count;++i)if(!bt_range_disjoint_empty(p,n,q->records[i].storage.bytes,q->records[i].storage.capacity))return -1;
+    if(!bt_h4_receive_disjoint(q,p,n))return -1;
     if(q->tx_offset<q->tx_length)return 0;
     if(!valid(q,deadline))return -1;
     q->tx[0]=3;q->tx[1]=(uint8_t)handle;q->tx[2]=(uint8_t)(handle>>8);q->tx[3]=(uint8_t)n;

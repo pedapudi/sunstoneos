@@ -2,8 +2,8 @@
 #define SUNSTONE_BT_H4_H
 #include "a733_uart.h"
 
-#define BT_H4_SLOTS 8u
 #define BT_H4_BUDGET 64u
+#define BT_H4_EVENT_BYTES (2u + UINT8_MAX)
 #define BT_H4_MAX_PACKET 65539u
 /* Packet bytes include the HCI header, excluding the H4 type byte. Event,
  * ACL, SCO and ISO are retained unchanged; payload semantics remain external. */
@@ -37,7 +37,7 @@ enum bt_h4_state { BT_H4_CLOSED, BT_H4_ACTIVE, BT_H4_FAULT };
 struct bt_h4 {
     struct bt_h4_binding binding;
     struct a733_uart_plan uart_plan;
-    struct bt_h4_record records[BT_H4_SLOTS];
+    struct bt_h4_record *records;
     struct a733_uart_byte staging[BT_H4_BUDGET];
     uint8_t tx[259];
     const uint8_t *tx_payload;
@@ -47,12 +47,18 @@ struct bt_h4 {
     unsigned count, assembling, deferred_irq;
     enum bt_h4_state state;
 };
-/* All slots must be disjoint from each other, UART, transport and config;
- * capacity 257..65539. Invalid input leaves object untouched and does no I/O.
+/* Each record supplies its .storage before init. Record metadata and packet
+ * storage must be disjoint from each other, UART, transport and config.
+ * Capacity 257..65539. Invalid input leaves object untouched and does no I/O.
  * A full pool retains staged bytes and stops FIFO reads; peer RTS/CTS and
  * worker scheduling must prevent overrun. A timeout still faults this lifetime. */
 int bt_h4_init(struct bt_h4 *, const struct bt_h4_binding *,
-               const struct bt_h4_storage *, unsigned count, uint64_t deadline);
+               struct bt_h4_record *, unsigned count, uint64_t deadline);
+/* Replace receive records at an idle boundary, preserving the UART lifetime
+ * and serial numbers. 1 replaced, 0 busy, -1 invalid. No UART I/O. */
+int bt_h4_use_receive(struct bt_h4 *, struct bt_h4_record *, unsigned count);
+/* 1 when a range cannot alias receive record metadata or any packet bytes. */
+int bt_h4_receive_disjoint(const struct bt_h4 *, const void *, size_t);
 /* Opt in once immediately after init, before any frame/command and before
  * unmasking the source. The caller owns platform deferred_irq=1, a mask-only
  * ISR and the mask/sync/service/rearm sequence. Only the owner task touches

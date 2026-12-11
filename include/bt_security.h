@@ -19,7 +19,9 @@ struct bt_security {
     TaskHandle_t owner;
     atomic_uint *recovery;
     struct bt_security_policy policy;
-    struct bt_conn connections[BT_ACL_LINKS];
+    struct bt_conn *connections;
+    struct bt_keys_link_key *keys;
+    unsigned key_count;
     struct bt_security_command commands[BT_SECURITY_COMMANDS];
     struct net_buf allocation;
     uint64_t firmware_generation,uart_generation,now,tag,command_deadline;
@@ -35,13 +37,14 @@ struct bt_security {
  * establish success. Exact tagged completion, authentication, encryption and
  * key-size observations establish service security together. */
 int bt_security_init(struct bt_security *,struct bt_acl *,TaskHandle_t,
-                     atomic_uint *recovery,const struct bt_security_policy *,uint64_t timeout_us);
+                     atomic_uint *recovery,const struct bt_security_policy *,uint64_t timeout_us,
+                     struct bt_conn *,struct bt_keys_link_key *,unsigned key_count);
 /* Attach a reserved actual ACL generation before lower connection polling.
  * Handles are borrowed only from that exact connected slot. No handle reuse or
  * key-slot reclamation is admitted during the controller lifetime. The peer is
  * attached again only after its earlier attempt closed before any handle
- * existed, with no key, borrow, result or queued command; each such retry
- * retains one more of the BT_ACL_LINKS entries, and exhaustion returns 0. */
+ * existed, with no key, borrow, result or queued command. Each reserved ACL
+ * slot has a security connection in the declared storage. */
 int bt_security_attach(struct bt_security *,uint64_t acl_generation);
 /* One ACL/HCI step, then at most one queued command submission. */
 int bt_security_step(struct bt_security *,unsigned budget,uint64_t deadline);

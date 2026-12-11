@@ -28,6 +28,7 @@
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "os.h"
 #include "application.h"
+#include "owner-memory.h"
 #include "quiesce.h"
 #include "../board/application.h"
 #include "a733_uart.h"
@@ -100,8 +101,9 @@ static struct {
     struct gicv3_spi gic;
     struct bt_hci hci;
     struct bt_h4_binding binding;
-    struct bt_h4_storage slots[4];
-    uint8_t packets[4][1024];
+    struct bt_h4_record boot_records[BT_HCI_BOOT_RX_RECORDS];
+    uint8_t boot_packets[BT_HCI_BOOT_RX_RECORDS][BT_H4_EVENT_BYTES];
+    struct bt_h4_record *receive_records;
     uint64_t wake_at, identify_by, close_by;
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
@@ -454,12 +456,14 @@ static void start_hci(void)
     enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,&bt.pins,A733_PIN_M,1u<<PM3,1u<<PM3,
         lease_now()+SETTLE_US);
     if(r!=A733_PINS_OK)ABANDON(F_WAKE,(uint32_t)r);
-    for(unsigned i=0;i<4;++i)bt.slots[i]=(struct bt_h4_storage){bt.packets[i],sizeof(bt.packets[i])};
+    for(unsigned i=0;i<BT_HCI_BOOT_RX_RECORDS;++i)
+        bt.boot_records[i].storage=(struct bt_h4_storage){bt.boot_packets[i],sizeof(bt.boot_packets[i])};
     bt.binding=(struct bt_h4_binding){.uart=&bt.uart,.firmware_generation=1,.uart_generation=bt.clock.id,
         .frame_timeout_us=COMMAND_US,.baud=BAUD,.current=binding_current,.context=NULL};
     atomic_store_explicit(&bt.live,1,memory_order_release);
     bt.identify_by=now_us()+IDENTIFY_US;
-    if(bt_hci_init(&bt.hci,&bt.binding,bt.slots,4,bt.identify_by,COMMAND_US)!=1)ABANDON(F_HCI_INIT,bt.hci.state);
+    if(bt_hci_init(&bt.hci,&bt.binding,bt.boot_records,BT_HCI_BOOT_RX_RECORDS,bt.identify_by,COMMAND_US)!=1)
+        ABANDON(F_HCI_INIT,bt.hci.state);
     if(bt_h4_irq_enable(&bt.hci.transport,bt.identify_by)!=1)ABANDON(F_IRQ_ENABLE,bt.hci.transport.state);
     bt.stage=S_IRQ;
     bt.phase=IDENTIFYING;
@@ -807,6 +811,29 @@ static int configure_record(const struct bt_h4_record *rec)
     return 1;
 }
 static int configured_done(void){return bt.mask_step==2&&(!&ss_ble||(ble.declared&&ble.le.state==BT_LE_IDLE));}
+/* One receive batch can finish a partial frame in one byte, then hold a
+ * three-byte H4 event for every three remaining bytes. UART1 uses 8N1 at
+ * 1.5 Mbaud, so a 64-byte batch represents 427 us of wire time. The owner
+ * drains this batch before taking more bytes. RTS protects the hardware FIFO
+ * during a service delay independently of HCI packet credits. */
+static int install_receive_records(void)
+{
+    const unsigned count=1u+(BT_H4_BUDGET-1u)/3u;
+    if(!bt.receive_records){
+        /* Controller buffer lengths describe host TX. Include the entire
+         * largest supported incoming L2CAP PDU even if the controller could
+         * accept only smaller fragments in the other direction. */
+        const unsigned incoming=ble.declared?ble.le.pdu_max+4u:0;
+        const size_t capacity=bt_hci_receive_capacity(&bt.hci,ble.le.acl_length,incoming);
+        if(!capacity)return -1;
+        bt.receive_records=os_owner_memory(count*(sizeof(*bt.receive_records)+capacity),0,OS_MEMORY_CACHED);
+        if(!bt.receive_records)return -1;
+        uint8_t *bytes=(uint8_t *)(bt.receive_records+count);
+        for(unsigned i=0;i<count;++i)
+            bt.receive_records[i].storage=(struct bt_h4_storage){bytes+i*capacity,capacity};
+    }
+    return bt_hci_use_receive(&bt.hci,bt.receive_records,count);
+}
 
 /* --- links --------------------------------------------------------------------------------------------------------- */
 static void set_params(struct ss_ble_params *to,const struct bt_le_params *from)
@@ -1237,7 +1264,9 @@ static void serve(void)
         links_advance();
         if(!active())return;
         if(bt.phase==CONFIGURING&&configured_done()){
-            bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);
+            const int installed=install_receive_records();
+            if(installed<0)ABANDON(F_SETUP,3);
+            if(installed==1){bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);}
         }
         if(ble.declared&&(bt.phase==OPEN||bt.phase==CLOSING)){
             scan_advance();

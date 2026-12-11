@@ -16,7 +16,6 @@
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #endif
-#define CONFIG_BT_MAX_PAIRED 4
 #define CONFIG_BT_SMP_SC_ONLY 0
 #define BT_PORT_PLACEHOLDER_1 0,
 #define BT_PORT_SECOND(ignore,value,...) value
@@ -91,6 +90,8 @@ enum bt_security_err bt_security_err_get(uint8_t);
 unsigned bt_l2cap_br_get_max_sec_level(void);
 bool br_sufficient_key_size(struct bt_conn *);
 bool bt_br_update_sec_level(struct bt_conn *);
+struct bt_keys_link_key *bt_security_key_pool(void);
+unsigned bt_security_key_count(void);
 struct bt_keys_link_key *bt_keys_get_link_key(const bt_addr_t *);
 struct bt_keys_link_key *bt_keys_find_link_key(const bt_addr_t *);
 void bt_keys_link_key_clear(struct bt_keys_link_key *);
