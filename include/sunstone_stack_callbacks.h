@@ -78,6 +78,19 @@
 #define SS_STACK_ARRAY(slot, table, member)                                        \
     SS_STACK_TABLE_RECORD(slot, &(table)[0], __typeof__((table)[0]), member, 5)
 
+/* A linked producer needs its own bindings. Absence applies only when the
+ * producer cannot be inlined and the linker discards its code. */
+#define SS_STACK_EMPTY_IF_DEAD(slot, producer)                                      \
+    __asm__ volatile (SS_STACK_RECORD("%c[producer]", "6")                          \
+                      SS_STACK_SLOT(slot) SS_STACK_RECORD_END                      \
+                      :: [producer] "i" ((__UINTPTR_TYPE__)(producer)))
+
+/* Include a separately registered part of a callback table. */
+#define SS_STACK_REQUIRE(slot, prerequisite)                                        \
+    __asm__ volatile (SS_STACK_RECORD("0", "7")                                    \
+                      SS_STACK_SLOT(slot) SS_STACK_SLOT(prerequisite)               \
+                      SS_STACK_RECORD_END :::)
+
 #else
 
 #define SS_STACK_CALL(slot, pointer) (pointer)
@@ -85,6 +98,8 @@
 #define SS_STACK_TARGET(slot, target) ((void)0)
 #define SS_STACK_TABLE(slot, table, member) ((void)0)
 #define SS_STACK_ARRAY(slot, table, member) ((void)0)
+#define SS_STACK_EMPTY_IF_DEAD(slot, producer) ((void)0)
+#define SS_STACK_REQUIRE(slot, prerequisite) ((void)0)
 
 #endif
 #endif

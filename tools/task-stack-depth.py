@@ -36,14 +36,17 @@ import argparse
 from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 import json
 from itertools import product
 from pathlib import Path
+import re
 import struct
 
 from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM, CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET
 from capstone.arm64 import (ARM64_EXT_SXTH, ARM64_EXT_UXTW, ARM64_OP_IMM, ARM64_OP_MEM, ARM64_OP_REG,
                            ARM64_REG_SP, ARM64_SFT_LSL)
+from elftools.dwarf.descriptions import describe_form_class
 from elftools.dwarf.dwarf_expr import DWARFExprParser
 from elftools.elf.elffile import ELFFile
 
@@ -187,12 +190,13 @@ class Image:
     def read_callback_records(self, data):
         addresses = sorted(self.functions)
         header = struct.Struct('<QQII')
+        requirements = defaultdict(set)
         offset = 0
         while offset < len(data):
             if len(data) - offset < header.size:
                 raise StackError('truncated callback declaration')
             pc, target, kind, size = header.unpack_from(data, offset)
-            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 6):
+            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 8):
                 raise StackError(f'invalid callback declaration at section offset {offset:#x}')
             payload = data[offset + header.size:offset + size]
             if kind in (4, 5):
@@ -200,8 +204,9 @@ class Image:
                     raise StackError(f'truncated callback table declaration at section offset {offset:#x}')
                 field, stride = struct.unpack_from('<II', payload)
                 payload = payload[8:]
-            fields = payload.split(b'\0', 2 if kind == 1 else 1)
-            if len(fields) != (3 if kind == 1 else 2) or not fields[0] or any(fields[-1]):
+            has_detail = kind in (1, 7)
+            fields = payload.split(b'\0', 2 if has_detail else 1)
+            if len(fields) != (3 if has_detail else 2) or not all(fields[:-1]) or any(fields[-1]):
                 raise StackError(f'invalid callback declaration strings at section offset {offset:#x}')
             offset += size
             if not pc:
@@ -222,10 +227,28 @@ class Image:
                 self.callback_targets[slot]
             elif target and kind in (4, 5):
                 self.callback_targets[slot].update(self.callback_table(target, field, stride, kind == 5))
+            elif kind == 6:
+                if not target:
+                    self.callback_targets[slot]
+            elif kind == 7:
+                if target:
+                    raise StackError(f'{slot}: required callback declaration has a target')
+                requirements[slot].add(fields[1].decode('ascii'))
             elif target:
                 if target not in self.functions:
                     raise StackError(f'{slot}: callback target {target:#x} is not a sized function entry')
                 self.callback_targets[slot].add(target)
+
+        while requirements:
+            ready = [slot for slot, needs in requirements.items()
+                     if needs <= self.callback_targets.keys() and not needs & requirements.keys()]
+            if not ready:
+                for slot in requirements:
+                    self.callback_targets.pop(slot, None)
+                break
+            for slot in ready:
+                self.callback_targets[slot].update(target for needed in requirements.pop(slot)
+                                                   for target in self.callback_targets[needed])
 
     def callback_table(self, address, field, stride, array):
         symbols = self.read_only_objects.get(address, ())
@@ -1284,18 +1307,375 @@ def depths(image, spec):
     return report
 
 
+IDLE = 'prvPassiveIdleTask'
+FIXED_ENTRIES = {
+    IDLE: 'os_passive_idle_stack_bytes',
+    'prvIdleTask': 'os_primary_idle_stack_bytes',
+    'main_entry@application.c': 'os_main_app_stack_bytes',
+    'peer_entry@application.c': 'os_gpu_peer_stack_bytes',
+}
+TASK_RECORD = struct.Struct('<QII')
+
+
+def stack_context_bytes(image):
+    """Bound the hardware task-context writes performed on SP_EL0."""
+    function = image.symbol('vPortSaveTaskContext')
+    if not function.size:
+        raise ValueError('vPortSaveTaskContext has no recorded extent')
+    end = function.address + function.size
+    bank = 1
+    banks = []
+    size = 0
+    for instruction in image.instructions(function):
+        if instruction.mnemonic == 'msr':
+            select = re.fullmatch(r'spsel, #(0x[01]|[01])', instruction.op_str)
+            if select:
+                bank = int(select[1], 0)
+                banks.append(bank)
+        change = stack_change(instruction)
+        if change is None or change > 0 or (change and bank):
+            raise ValueError(f'unexpected task context stack adjustment at {instruction.address:#x}')
+        size -= change
+        if CS_GRP_CALL in instruction.groups:
+            raise ValueError(f'task context calls a function at {instruction.address:#x}')
+        if CS_GRP_JUMP in instruction.groups and any(
+                target is None or target <= instruction.address or target >= end
+                for target in successors(instruction)):
+            raise ValueError(f'task context has an unresolved branch at {instruction.address:#x}')
+    if banks != [0, 1] or not size:
+        raise ValueError('unexpected SP banks or empty task context')
+    return size
+
+
+def image_symbol(symbols, name):
+    found = symbols.get_symbol_by_name(name)
+    if not found or len(found) != 1:
+        raise ValueError(f'expected one symbol named {name}')
+    return found[0]
+
+
+def guarded_tasks(elf, image):
+    section = elf.get_section_by_name('sunstone_os_task_stacks')
+    if section is None:
+        return []
+    if section['sh_flags'] & 7 != 2:
+        raise ValueError('task stack records must be read-only allocated data')
+    return [(f'{image.label(entry) if entry in image.functions else hex(entry)} at record {index}', entry, declared, recorded,
+             section['sh_offset'] + index * TASK_RECORD.size + 12)
+            for index, (entry, declared, recorded) in enumerate(TASK_RECORD.iter_unpack(section.data()))]
+
+def recorded_size(source, elf, name):
+    symbol = image_symbol(elf.get_section_by_name('.symtab'), name)
+    section = elf.get_section(symbol['st_shndx'])
+    offset = symbol['st_value'] - section['sh_addr']
+    if symbol['st_size'] != 4 or not 0 <= offset <= section['sh_size'] - 4 or section['sh_flags'] & 7 != 2:
+        raise ValueError(f'{name}: size must be an allocated four-byte read-only object')
+    offset += section['sh_offset']
+    source.seek(offset)
+    recorded, = struct.unpack('<I', source.read(4))
+    return offset, recorded
+
+
+def linked_size_values(stream):
+    """Locate the words written by the native stack build step."""
+    elf = ELFFile(stream)
+    symbols = elf.get_section_by_name('.symtab')
+    if not symbols.get_symbol_by_name(FIXED_ENTRIES[IDLE]):
+        return {}
+    values = {}
+    for name in FIXED_ENTRIES.values():
+        value = image_symbol(symbols, name)
+        offset, size = recorded_size(stream, elf, name)
+        values[(name, value['st_value'])] = (offset, size)
+    section = elf.get_section_by_name('sunstone_os_task_stacks')
+    if section is not None:
+        if section['sh_flags'] & 7 != 2:
+            raise ValueError('task stack records must be read-only allocated data')
+        for i, (entry, declared, measured) in enumerate(TASK_RECORD.iter_unpack(section.data())):
+            values[(section['sh_addr'], i, entry, declared)] = (section['sh_offset'] + i * TASK_RECORD.size + 12, measured)
+    return values
+
+
+def carry_linked_sizes(original, relinked):
+    """Restore generated size words before checking byte identity of a relink."""
+    with original.open('rb') as source, relinked.open('r+b') as destination:
+        old, new = linked_size_values(source), linked_size_values(destination)
+        if old.keys() != new.keys() or any(size for _, size in new.values()):
+            raise ValueError('relinked task stack records differ from the linked declarations')
+        for key, (_, size) in old.items():
+            destination.seek(new[key][0])
+            destination.write(struct.pack('<I', size))
+
+def linked_command_argument(image, caller, site, target):
+    """Read AAPCS64 w1 at a command transfer with a straight-line prefix."""
+    argument = None
+    for insn in image.instructions(image.functions[caller]):
+        if insn.address == site:
+            if (insn.mnemonic in ('b', 'bl') and insn.operands[0].type == ARM64_OP_IMM
+                    and insn.operands[0].imm == target):
+                return argument
+            return None
+        if any(group in insn.groups for group in (CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET)):
+            return None
+        if not any(insn.reg_name(reg) in ('w1', 'x1') for reg in insn.regs_access()[1]):
+            continue
+        operands = insn.operands
+        if (insn.mnemonic == 'mov' and len(operands) == 2
+                and operands[0].type == ARM64_OP_REG and operands[1].type == ARM64_OP_IMM):
+            argument = operands[1].imm
+        else:
+            argument = None
+    return None
+
+
+@lru_cache(maxsize=4)
+def scheduler_debug_facts(path, unit):
+    """Read the linked scheduler command enum and cleanup inline extents."""
+    commands = set()
+    cleanup = []
+    inlined_command = False
+    saw_command = False
+    with path.open('rb') as stream:
+        elf = ELFFile(stream)
+        if not elf.has_dwarf_info():
+            return None, False, ()
+        dwarf = elf.get_dwarf_info()
+        for cu in dwarf.iter_CUs():
+            name = cu.get_top_DIE().attributes.get('DW_AT_name')
+            if name is None or Path(name.value.decode()).name != unit:
+                continue
+            for die in cu.iter_DIEs():
+                attributes = die.attributes
+                if die.tag == 'DW_TAG_enumerator':
+                    if attributes['DW_AT_name'].value == b'SS_K_DELETE':
+                        commands.add(attributes['DW_AT_const_value'].value)
+                elif die.tag == 'DW_TAG_subprogram':
+                    name = attributes.get('DW_AT_name')
+                    saw_command |= bool(name and name.value == b'ssKernelCommand'
+                                        and 'DW_AT_low_pc' in attributes)
+                elif die.tag == 'DW_TAG_inlined_subroutine':
+                    origin = die.get_DIE_from_attribute('DW_AT_abstract_origin')
+                    name = origin.attributes.get('DW_AT_name')
+                    if name and name.value == b'ssKernelCommand':
+                        inlined_command = True
+                    if not name or name.value != b'ssKernelWaitCleanup':
+                        continue
+                    if ('DW_AT_low_pc' not in attributes or 'DW_AT_high_pc' not in attributes
+                            or 'DW_AT_ranges' in attributes):
+                        continue
+                    start = attributes['DW_AT_low_pc'].value
+                    high = attributes['DW_AT_high_pc']
+                    end = start + high.value if describe_form_class(high.form) == 'constant' else high.value
+                    if end > start:
+                        cleanup.append((start, end))
+    if len(commands) != 1:
+        return None, False, ()
+    return commands.pop(), saw_command and not inlined_command, tuple(cleanup)
+
+
+def linked_task_count(image):
+    """Read the same task declarations that admit the per-image registry."""
+    if 'os_stack_task_base' not in image.names:
+        return None
+    base = image.immutable_table('os_stack_task_base')
+    if base.size != 4:
+        raise ValueError('the linked scheduler task base must be one 32-bit count')
+    count, = struct.unpack('<I', image.read(base, 0, 4))
+    start = image.symbol('__start_sunstone_task_counts').address
+    end = image.symbol('__stop_sunstone_task_counts').address
+    if not start <= end or (start | end) % 4:
+        raise ValueError('invalid linked scheduler task counts')
+    if start != end:
+        data = image.read_only_at(start, end - start)
+        if data is None:
+            raise ValueError('scheduler task counts are not read-only')
+        count += sum(value for value, in struct.iter_unpack('<I', data))
+    peer = image.names.get('ss_gpu_share')
+    peers = image.names.get('ss_gpu_shares')
+    if peer and peers:
+        raise ValueError('both GPU peer declaration forms are linked')
+    if peer:
+        count += 1
+    elif peers:
+        table = image.immutable_table('ss_gpu_shares')
+        if table.size != 16:
+            raise ValueError('invalid GPU peer set extent')
+        _, added = struct.unpack('<QI4x', image.read(table, 0, 16))
+        count += added
+    if not 0 < count < 1 << 32:
+        raise ValueError('linked scheduler task count exceeds the task index')
+    return count
+
+
+def scheduler_linked_limits(image, graph, entry, task_count):
+    """Translate scheduler state invariants to per-root call-site quotas."""
+    commands = [(caller, site, target)
+                for caller, edges in graph.items() for target, site in edges
+                if image.functions[target].name == 'ssKernelCommand']
+    command_symbols = [a for a, f in image.functions.items() if f.name == 'ssKernelCommand']
+    no_delete = False
+    cleanup_ranges = ()
+    if len(command_symbols) == 1:
+        command, = command_symbols
+        unit = image.functions[command].file
+        delete, out_of_line, cleanup_ranges = scheduler_debug_facts(image.path, unit)
+        no_delete = out_of_line and all(
+            (argument := linked_command_argument(image, caller, site, command)) is not None
+            and argument != delete and command == target
+            for caller, site, target in commands
+        )
+        no_delete &= command not in graph or (entry != command and bool(commands))
+    names = {image.functions[caller].name for caller in graph}
+    if names & {'vTaskDelete', 'ss_kernel_test_request'}:
+        no_delete = False
+    primary = image.functions[entry].name == 'prvIdleTask' and 'vApplicationIdleHook' not in names
+
+    result = {}
+    for caller, edges in graph.items():
+        function = image.functions[caller]
+        for target, site in edges:
+            callee = image.functions[target]
+            relation = function.name, callee.name
+            maximum = None
+            if relation == ('ssKernelTaskMask', 'platform_panic'):
+                # The task mask is raised before the assertion. The prior API
+                # mask makes a nested ssKernelTaskMask return before asserting.
+                maximum = 1
+            elif relation == ('failure_claim', 'a733_qualification_worker_done'):
+                # The terminal is prescheduler-only and the failure claim is
+                # published before the call, so a nested claim returns early.
+                maximum = 0 if primary else 1
+            elif no_delete and relation in {
+                    ('ssKernelCommand', 'ssKernelWaitCleanup'),
+                    ('ssKernelCommandsFinish', 'ssKernelWaitCleanup')}:
+                # The sole command producer is absent from the root's graph
+                # or every transfer passes a command other than SS_K_DELETE.
+                maximum = 0
+            elif no_delete and relation == ('ssKernelCommandsFinish', 'ssKernelCleanup'):
+                if any(start <= site < end for start, end in cleanup_ranges):
+                    # The task owns its deletion batch. ISR/self commands do
+                    # not contribute. An ordinary lock exit cannot create it.
+                    maximum = 0
+            elif not no_delete and relation == ('ssKernelCleanup', '_reclaim_reent'):
+                # A pending claim is cleared before its destructor runs. The
+                # registry reserves its slot until that destructor returns.
+                maximum = task_count
+            if maximum is not None:
+                result.setdefault(function.label(), {})[hex(site - caller)] = {
+                    'target': callee.label(), 'max_active': maximum,
+                }
+    return result
+
+def native_stack_proofs(image, roots):
+    exception_frames = ['FreeRTOS_IRQ_Handler'] if image.names.get('FreeRTOS_IRQ_Handler') else []
+    spec = {'roots': roots, 'exception_frames': exception_frames}
+    active = [entry for entry in roots.values() if entry in image.functions]
+    nodes, _, _, _ = graph(image, active, {}, {image.target(name) for name in exception_frames})
+    count = linked_task_count(image)
+    groups = {}
+    for name, entry in roots.items():
+        closure = {address: nodes[address] for address in postorder(nodes, (entry,))} if entry in nodes else {}
+        limits = scheduler_linked_limits(image, closure, entry, count) if closure else {}
+        key = json.dumps(limits, sort_keys=True)
+        groups.setdefault(key, {})[name] = entry
+    report = {}
+    for limits, group in groups.items():
+        report.update(depths(image, {**spec, 'roots': group, 'bounded': json.loads(limits)}))
+    return report
+
+def write_native_sizes(image, verify, task_report=None):
+    path = image.path
+    address = image.target(IDLE)
+    if address not in image.frames:
+        raise ValueError(f'no compiler stack frame for {IDLE}')
+    context = stack_context_bytes(image)
+
+    with path.open('rb' if verify else 'r+b') as source:
+        elf = ELFFile(source)
+        tasks = guarded_tasks(elf, image)
+        roots = {name: image.target(name) for name in FIXED_ENTRIES if name in image.names}
+        roots.update({name: entry for name, entry, *_ in tasks})
+        graph = native_stack_proofs(image, roots)
+        results = graph[IDLE]
+        if results['status'] != 'proven':
+            raise ValueError('\n  '.join(['incomplete passive idle call path', *results['errors']]))
+        symbols = elf.get_section_by_name('.symtab')
+        values = {name: image_symbol(symbols, name)['st_value'] for name in
+                  ('__tdata_start', '__tbss_end', '__tls_align', 'os_task_stack_alignment', 'os_task_stack_check_bytes')}
+        alignment = values['os_task_stack_alignment']
+        stack_check = values['os_task_stack_check_bytes']
+        tls = values['__tbss_end'] - values['__tdata_start']
+        tls_alignment = max(alignment, values['__tls_align'])
+        if alignment != 16 or tls < 0 or tls_alignment & (tls_alignment - 1):
+            raise ValueError('unexpected task alignment or linked TLS segment')
+        # FreeRTOS rounds down the address of the last 8-byte word, so an
+        # aligned stack end leaves one 16-byte alignment unit unused. TLS
+        # takes an aligned TCB and the template, then can round down by up
+        # to tls_alignment - alignment bytes after rounding the template.
+        tls_reservation = (2 * tls_alignment - alignment +
+                           (tls + alignment - 1) // alignment * alignment) if tls else 0
+        reserved = context + alignment + tls_reservation + stack_check
+
+        def stack_bytes(call_bytes):
+            return (call_bytes + reserved + alignment - 1) // alignment * alignment
+
+        size = stack_bytes(results['bytes'])
+
+        writes = []
+        for name, symbol in FIXED_ENTRIES.items():
+            offset, recorded = recorded_size(source, elf, symbol)
+            result = graph.get(name)
+            measured = stack_bytes(result['bytes']) if result and result['status'] == 'proven' else 0
+            if result:
+                result['minimum_stack_bytes'] = measured
+            writes.append((name, offset, recorded, measured))
+        for name, entry, declared, recorded, offset in tasks:
+            result = graph[name]
+            if not declared or declared * 8 < reserved:
+                raise ValueError(f'{name}: declared stack cannot hold the {reserved}-byte port reservation')
+            words = stack_bytes(result['bytes']) // 8 if result['status'] == 'proven' else 0
+            result['declared_bytes'] = declared * 8
+            result['allocated_bytes'] = (words or declared) * 8
+            writes.append((name, offset, recorded, words))
+        for name, offset, recorded, expected in writes:
+            if recorded != expected and (recorded or verify):
+                raise ValueError(f'{name}: written stack size is {recorded}, expected {expected}')
+        if not verify:
+            for _, offset, recorded, expected in writes:
+                if recorded != expected:
+                    source.seek(offset)
+                    source.write(struct.pack('<I', expected))
+    if task_report is not None:
+        task_report.write_text(json.dumps({'port_reservation_bytes': reserved, 'tasks': graph}, indent=2) + '\n')
+    return {
+        'stack_bytes': size,
+        'call_bytes': results['bytes'],
+        'call_path': results['path'],
+        'context_bytes': context,
+        'stack_alignment_bytes': alignment,
+        'stack_check_bytes': stack_check,
+        'tls_reservation_bytes': tls_reservation,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('--spec', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--diagnostics', type=Path, help='write per-task results including incomplete proofs')
+    parser.add_argument('--native', action='store_true', help='derive and write the native image stack sizes')
+    parser.add_argument('--report', type=Path, help='write the native passive idle proof')
+    parser.add_argument('--task-report', type=Path, help='write native task paths and allocation sizes')
+    parser.add_argument('--verify', action='store_true', help='check native size words without modifying the image')
     parser.add_argument('--kcfi-image', type=Path, help='type-check registrations using a matching Clang KCFI build')
     parser.add_argument('--kcfi-object', type=Path, action='append', default=[],
                         help='KCFI object declaring the C ABI of a linked assembly or prebuilt target')
     args = parser.parse_args()
-    if not args.spec and not args.kcfi_image:
-        parser.error('--spec or --kcfi-image is required')
+    if not args.spec and not args.kcfi_image and not args.native:
+        parser.error('--spec, --native or --kcfi-image is required')
+    if args.spec and args.native:
+        parser.error('--spec and --native are mutually exclusive')
     if args.spec and not args.output:
         parser.error('--spec requires --output')
     try:
@@ -1303,6 +1683,12 @@ def main():
         if args.kcfi_image:
             count = verify_callback_types(image, Image(args.kcfi_image), args.kcfi_object)
             print(f'PASS linked callback types: {count} slots')
+        if args.native:
+            result = write_native_sizes(image, args.verify, args.task_report)
+            if args.report:
+                args.report.write_text(json.dumps(result, indent=2) + '\n')
+            print(f'PASS passive idle stack: {result["stack_bytes"]} bytes')
+            return
         if not args.spec:
             return
         report = depths(image, json.loads(args.spec.read_text()))
