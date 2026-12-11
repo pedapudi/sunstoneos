@@ -52,7 +52,7 @@ static void fill_integer(struct integer_input *input)
 {
     for (unsigned r = 0; r < ROWS; ++r)
         for (unsigned i = 0; i < K; ++i)
-            input->activation[r][i] = r ? (int)((113u * i + 19u * r) % 65536) - 32768 : -32767;
+            input->activation[r][i] = r ? (int)((113u * i + 19u * r) % 65535) - 32767 : -32767;
     for (unsigned c = 0; c < CHANNELS; ++c)
         for (unsigned i = 0; i < K; ++i)
             input->weight[c][i] = c < 2 ? (c ? 127 : -128) : (int)((97u * i + 67u * c) % 256) - 128;
