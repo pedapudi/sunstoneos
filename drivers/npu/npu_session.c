@@ -8,7 +8,11 @@
 #define SRAM_BASE 0x400000u
 #define SRAM_BYTES 0x80000u
 
-static size_t pages(size_t bytes) { return (bytes + PAGE - 1) & ~(size_t)(PAGE - 1); }
+static size_t pages(size_t bytes)
+{
+    if (bytes > SIZE_MAX - (PAGE - 1)) return 0;
+    return (bytes + PAGE - 1) & ~(size_t)(PAGE - 1);
+}
 static int fault(struct npu_sessions *s)
 { atomic_store_explicit(&s->failed, 1, memory_order_release); return 0; }
 static int good(const struct npu_sessions *s)
@@ -74,11 +78,13 @@ static int place(const size_t *model_bytes, const struct nbg_assembly_layout *la
     size_t offset = 0;
     for (unsigned m = 0; m < count; ++m) {
         p->model_offset[m] = offset;
-        if (model_bytes[m] > NBG_MODEL_MAX_BYTES) return 0;
-        offset += pages(model_bytes[m]);
+        size_t rounded = pages(model_bytes[m]);
+        if (!rounded || rounded > SIZE_MAX - offset) return 0;
+        offset += rounded;
     }
     uint64_t device = NPU_SESSION_DEVICE_BASE;
     p->bootstrap_offset = offset; p->bootstrap_device = (uint32_t)device;
+    if (NPU_SESSION_BOOTSTRAP_BYTES > SIZE_MAX - offset) return 0;
     offset += NPU_SESSION_BOOTSTRAP_BYTES; device += NPU_SESSION_BOOTSTRAP_BYTES + PAGE;
     p->buffers = 1;
     for (unsigned m = 0; m < count; ++m)
@@ -87,7 +93,7 @@ static int place(const size_t *model_bytes, const struct nbg_assembly_layout *la
             if (!bytes) continue;
             if (offset > SIZE_MAX - bytes || device + bytes + PAGE > UINT32_MAX) return 0;
             p->offset[m][i] = offset; p->device[m][i] = (uint32_t)device;
-            offset += bytes; device += bytes + PAGE; ++p->buffers;
+            offset += bytes; device += (uint64_t)bytes + PAGE; ++p->buffers;
         }
     /* One 16 KiB leaf table per 16 MiB root that the device range touches. */
     uint64_t roots = ((device - PAGE - 1) >> 24) - (NPU_SESSION_DEVICE_BASE >> 24) + 1;
@@ -108,7 +114,7 @@ size_t npu_session_requirements(const struct npu_session_model *models, unsigned
         struct nbg_model model;
         unsigned entry;
         layouts[m] = (struct nbg_assembly_layout){.buffers = tables[m], .capacity = NPU_SESSION_ENTRIES};
-        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) ||
+        if (!a733_span_excl_nonempty(models[m].data, models[m].bytes) ||
             !admit(models[m].data, models[m].bytes, &entry, &model, &layouts[m])) return 0;
         sizes[m] = models[m].bytes;
     }
@@ -169,7 +175,7 @@ int npu_session_prepare(struct npu_sessions *s, const struct npu_session_config 
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
     const struct npu_session_config v = *config;
     if (!v.count || v.count > NPU_SESSION_MODELS || v.register_physical != 0x03600000 ||
-        !a733_span_incl_nonempty((const void *)v.cpu, v.bytes) ||
+        !a733_span_excl_nonempty((const void *)v.cpu, v.bytes) || v.bytes > UINT64_MAX - v.physical ||
         ((v.cpu | v.physical | v.bytes) & (PAGE - 1)) ||
         !a733_span_incl_nonempty(s, sizeof(*s)) ||
         a733_extents_intersect((uintptr_t)s, sizeof(*s), v.cpu, v.bytes) ||
@@ -177,8 +183,7 @@ int npu_session_prepare(struct npu_sessions *s, const struct npu_session_config 
         a733_extents_intersect((uintptr_t)config, sizeof(*config), (uintptr_t)s, sizeof(*s)) ||
         a733_extents_intersect(v.register_cpu, PAGE, v.cpu, v.bytes)) return 0;
     for (unsigned m = 0; m < v.count; ++m)
-        if (!a733_span_incl_nonempty(v.models[m].data, v.models[m].bytes) ||
-            v.models[m].bytes > NBG_MODEL_MAX_BYTES ||
+        if (!a733_span_excl_nonempty(v.models[m].data, v.models[m].bytes) ||
             a733_extents_intersect((uintptr_t)v.models[m].data, v.models[m].bytes, v.cpu, v.bytes) ||
             a733_extents_intersect((uintptr_t)v.models[m].data, v.models[m].bytes, (uintptr_t)s, sizeof(*s)))
             return 0;
@@ -186,12 +191,13 @@ int npu_session_prepare(struct npu_sessions *s, const struct npu_session_config 
     atomic_init(&s->failed, 0);
     size_t offset = 0, sizes[NPU_SESSION_MODELS];
     for (unsigned m = 0; m < v.count; ++m) {
-        if (offset > v.bytes || pages(v.models[m].bytes) > v.bytes - offset) return 0;
+        size_t rounded = pages(v.models[m].bytes);
+        if (!rounded || rounded > v.bytes - offset) return 0;
         unsigned char *copy = (unsigned char *)v.cpu + offset;
-        memset(copy, 0, pages(v.models[m].bytes));
+        memset(copy, 0, rounded);
         memcpy(copy, v.models[m].data, v.models[m].bytes);
         s->session[m].model = copy; s->session[m].model_bytes = sizes[m] = v.models[m].bytes;
-        offset += pages(v.models[m].bytes);
+        offset += rounded;
     }
     struct nbg_model models[NPU_SESSION_MODELS];
     struct nbg_assembly_layout layouts[NPU_SESSION_MODELS];

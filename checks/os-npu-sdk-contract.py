@@ -75,7 +75,7 @@ operations = ('STATUS', 'OPEN', 'SUBMIT', 'CANCEL', 'REAP', 'CLOSE', 'WAIT', 'LO
 if a.section != 'reports':
     exe = a.output / 'first-failure'
     build(ROOT / 'checks/os-npu-first-failure.c', exe)
-    for case in range(20):
+    for case in range(24):
         result = run([str(exe), str(case)])
         site, observed, ticket, operation = map(int, result.stdout.split())
         decoded = None
@@ -85,10 +85,11 @@ if a.section != 'reports':
                 assert decoded['request_operation'] == operations[operation]
                 assert decoded['expected_ticket_low8'] == ticket & 255
                 assert decoded['observed_word'] == hex(observed)
-        results.append(dict(case='first-failure-' + str(case), decoded=decoded))
+        name = 'first-failure' if case < 20 else 'submit-deadline'
+        results.append(dict(case=f'{name}-{case}', decoded=decoded))
     if a.section == 'first-failure':
         (a.output / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
-        print('PASS 20 OS NPU first-failure cases')
+        print('PASS 20 OS NPU first-failure and 4 synchronous deadline cases')
         sys.exit(0)
 
 for builtin in (False, True):
@@ -164,5 +165,5 @@ inputs = {str(ROOT / path): hashlib.sha256((ROOT / path).read_bytes()).hexdigest
 inputs[str(a.native_flags)] = hashlib.sha256(a.native_flags.read_bytes()).hexdigest()
 (a.output / 'result.json').write_text(json.dumps(dict(result='pass', section=a.section, source_inputs=inputs,
     cases=results, commands=commands, physical_access=False), indent=1) + '\n')
-print('PASS OS NPU contract: ' + ('20 failure predicates, ' if a.section != 'reports' else '') +
+print('PASS OS NPU contract: ' + ('20 failure predicates, four synchronous deadline cases, ' if a.section != 'reports' else '') +
       'seven actual producer/parser reports, four malformed reports, four missing-copy red cases, two missing-note red cases')

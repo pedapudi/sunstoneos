@@ -10,6 +10,7 @@ from collections import Counter
 import hashlib
 import json
 import math
+import mmap
 from pathlib import Path
 import struct
 import sys
@@ -17,7 +18,6 @@ import sys
 
 VERSION = 0x1001E
 HEADER_BYTES = 592
-MAX_FILE_BYTES = 256 * 1024 * 1024
 # Wire order differs from the order of members in nbinfo's in-memory structure.
 SECTIONS = (
     "input", "output", "layer", "operation", "coeff_header_table",
@@ -56,7 +56,7 @@ def require(condition, message):
 
 def inspect(data):
     """Return metadata only; success does not authorize hardware submission."""
-    require(HEADER_BYTES <= len(data) <= MAX_FILE_BYTES, "file size outside supported range")
+    require(len(data) >= HEADER_BYTES, "truncated header")
     require(data[:4] == b"VPMN", "invalid NBG magic")
 
     def u32(offset):
@@ -197,10 +197,9 @@ def main():
     args = parser.parse_args()
     try:
         with args.model.open("rb") as stream:
-            require(stream.seek(0, 2) <= MAX_FILE_BYTES, "model exceeds 256 MiB inspection limit")
-            stream.seek(0)
-            data = stream.read(MAX_FILE_BYTES + 1)
-        print(json.dumps(inspect(data), indent=2, allow_nan=False))
+            require(stream.seek(0, 2) >= HEADER_BYTES, "truncated header")
+            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                print(json.dumps(inspect(data), indent=2, allow_nan=False))
     except (OSError, FormatError) as error:
         print(f"NBG inspection failed: {error}", file=sys.stderr)
         return 1
