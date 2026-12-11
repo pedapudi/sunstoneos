@@ -3,7 +3,7 @@
 the application's 2,048-byte result (struct sfq_result in qualify.h).
 
 Modes: 1 the functional pass and the three throughput steps; 2 the power-loss writer (no result: the session is cut); 3 the power-loss
-check after the cut; 4 the SD and FAT32 limits check."""
+check after the cut; 4 the SD and FAT32 limits check; 5 paced writes and odd-sized reads."""
 import hashlib
 import struct
 
@@ -80,7 +80,7 @@ def decode(payload):
     if out['tag'] != TAG:
         raise ValueError('storage-fs result has the wrong tag.')
     if out['mode'] == 4:
-        at += 6 * 8  # reserved in struct sfq_result
+        at += 6 * 8  # odd_read_ticks and the reserved words in struct sfq_result
         out['limits'] = limits = dict(zip(LIMITS, struct.unpack_from('<15Q', payload, at)))
         at += len(LIMITS) * 8
         limits['operations'] = ops = {}
@@ -91,6 +91,10 @@ def decode(payload):
         for key in LIMITS[-5:]:
             limits[key.removesuffix('_ticks') + '_us'] = limits[key] / 24
     sec = lambda t: t / COUNTER_HZ
+    if out['mode'] == 5:
+        take(('odd_read_ticks',))
+        if out['odd_read_ticks']:
+            out['odd_read_mb_s'] = out['rate'][0]['total_bytes'] / sec(out['odd_read_ticks']) / 1e6
     for rate in out['rate'] + out['paced']:
         if rate['write_ticks']:
             rate['write_mb_s'] = rate['total_bytes'] / sec(rate['write_ticks']) / 1e6
@@ -153,5 +157,14 @@ def failures(d):
             bad.append('card identification did not report a valid negotiated clock')
         if not (d['partition_base'] > 0 and 0 < limits['partition_sectors'] <= limits['card_sectors'] - d['partition_base']):
             bad.append('reported FAT32 partition lies outside the reported card capacity')
+        return bad
+    if d['mode'] == 5:
+        bad = [] if not d['status'] else [f"status {d['status']} ({STATUS.get(d['status'])}) detail {d['detail']}"]
+        for r, request, total in zip(d['paced'] + [d['rate'][0]], (4096, 65536, 1048576, 1003), (24 << 20,) * 3 + (1003 * 8192,)):
+            if (r['status'] or r['mismatches'] or r['request_bytes'] != request or r['total_bytes'] != total or
+                    r['requests'] != total // request or not r['period_ticks']):
+                bad.append(f"paced {request}-byte step: status {r['status']} mismatches {r['mismatches']} requests {r['requests']}")
+        if not d['odd_read_ticks']:
+            bad.append('odd-sized read-back reported no measured time')
         return bad
     return [f"mode {d['mode']} returns no checked result"]
