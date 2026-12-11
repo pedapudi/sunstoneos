@@ -27,6 +27,10 @@ def main():
         'static const uint8_t bluetooth_model_sha256[2][32]={{1},{2}};\n')
     before = out / 'before.c'
     baseline = subprocess.check_output(['git', 'show', BASELINE + ':apps/bluetooth/bluetooth.c'], cwd=ROOT).decode()
+    # Compile the pinned validator without the historical radio owner. Its H4
+    # state follows the controller storage interface of that revision.
+    baseline, boundary, _ = baseline.partition('\nstatic int platform_id(')
+    assert boundary
     # Preserve the baseline's original wire size while sharing the current
     # C declaration. Otherwise the appended v4 tail would make the baseline
     # reject v3 at its size check before exercising the capture policy.

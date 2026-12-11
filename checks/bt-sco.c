@@ -119,7 +119,9 @@ static uint64_t transmit(struct audio_fixture *f)
 static void credits_and_audio(void)
 {
     struct audio_fixture f;audio_start(&f,0,0);struct simulation *s=&f.g.rf.d.lower;
-    uint64_t refused=begin_connect(&s->f,&s->a,9);cs(&s->f,HCI_OP_CREATE_CONN,1,0x0e);astep(&s->a);
+    /* The synchronous controller fixture advertises no multi-slot BR or EDR ACL types. */
+    uint64_t refused=begin_connect_with_types(&s->f,&s->a,9,0x331e);
+    cs(&s->f,HCI_OP_CREATE_CONN,1,0x0e);astep(&s->a);
     assert(s->a.links[refused-1].state==BT_ACL_CLOSED && !s->a.links[refused-1].handle_valid);
     remote(&f,1);enhanced(&f,0,1);complete(&f,0,0,2);
     assert(f.q.links[0].phase==BT_SCO_OPEN && !f.q.links[0].handle);
