@@ -15,7 +15,7 @@ static uint64_t clock_ticks, last_acl_received_ticks;
 static unsigned cpu_generation;
 
 uint64_t bt_measure_ticks(void) { return ++clock_ticks; }
-unsigned core_load_generation(void) { return cpu_generation; }
+unsigned ss_account_core0_generation(void) { return cpu_generation; }
 
 static void measures(void)
 {
