@@ -681,11 +681,13 @@ sunstone_smp_compile(sunstone-a733-os-core)
 get_target_property(os_definitions sunstone-a733-os-core COMPILE_DEFINITIONS)
 list(FILTER os_definitions EXCLUDE REGEX "^A733_SMP_(CONTRACT|RESULT)_MAGIC=")
 set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_DEFINITIONS "${os_definitions}")
-# Control images own PPI30 separately. The cause benchmark and remote-release
-# latency fixture still need a periodic interrupt on CPU0.
+# Control images own PPI30 separately. Tick measurements, remote releases and
+# the TLBI fixture still need a periodic interrupt on CPU0.
 if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_CONTROL OR
         SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE OR
-        (SUNSTONE_LATENCY AND NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$")))
+        SUNSTONE_APPLICATION STREQUAL "latency-cost" OR
+        (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
+         (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
 endif()
 if(SUNSTONE_A733_OS_USB_JPEG)
