@@ -9,7 +9,7 @@ handoff uses the live session lease after the runner reseeds the template.
 
 ## Vendor sequence and OS handoff
 
-The A733 User Manual sections 4.1.6.84, 4.1.6.113 and 13.1.7 describe the
+The A733 User Manual sections 4.1.6.84, 4.1.6.85 and 13.1.7 describe the
 DMA0 MBUS and bus gates, reset, channel security, global busy status and
 CPU/MCU IRQ routing. The [standalone returning I2S diagnostic](../../apps/i2s/probe-platform.c)
 opens the gated controller at Secure EL3, waits for idle, configures and reads
