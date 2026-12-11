@@ -20,6 +20,8 @@ mark; rename the fixture instead.
 The rules match specific formats, so ordinary words such as `token`, `key` or
 `secrets` and hexadecimal digests do not match. Installation, for every worktree
 of the repository: git config core.hooksPath tools/git-hooks
+See "Install the status evidence merge driver" in docs/validation.md for the
+other shared repository setting used when merging evidence.
 """
 import codecs
 import ast
