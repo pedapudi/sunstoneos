@@ -9,8 +9,10 @@ Its ideal rate for these grids is 4.27 useful GMAC/s at 1008 MHz.
 
 ## The multiply and the accumulator need full words
 
-IMAD8 and IMAD16 execute in phase 0. Their element fields select a byte
-or halfword for each of S0, S1 and S2, including the addend. The product
+IMAD8 and IMAD16 execute in phase 0. IMAD8 selects a byte for each
+input and IMAD16 selects a halfword. The selectors include the S2
+addend. Putting a signed byte in an IMAD16 operand requires sign extension
+to a halfword first. The product
 `−32768 × −128` is +2²². A halfword cannot feed that result back for a
 second accumulation, even if the first result is available in a full
 register. Even if IMUL16 produces a full-width product, following it

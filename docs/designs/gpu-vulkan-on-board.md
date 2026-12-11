@@ -150,6 +150,7 @@ than the 9.35 µs change in the ideal transfer time for one read of each
 source byte. The timing is sensitive to repeated data requests and
 their service latency. The test gives no direct count of cache misses
 or transfers at the DRAM pins.
+[Source locality evidence](../evidence/gpu-fir-locality.jsonl)
 [Vulkan compute evidence](../evidence/gpu-vulkan-on-board.jsonl)
 
 ## The compiler runs on the board
