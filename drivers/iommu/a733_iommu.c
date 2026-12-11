@@ -49,18 +49,15 @@ struct layout {
     size_t window_count, page_count;
 };
 
-static int describe(const struct a733_iommu_span *spans,size_t count,struct layout *l)
+static int describe_iova(const struct a733_iommu_span *spans,size_t count,struct layout *l)
 {
     if(!count || count>SIZE_MAX/sizeof(*spans) ||
        !a733_span_excl_nonempty(spans,count*sizeof(*spans)))return 0;
     for(size_t i=0;i<count;++i) {
         const struct a733_iommu_span *p=&spans[i];
-        if(!bounds(p->iova,p->bytes,PAGE,IOVA_SPACE) ||
-           !bounds(p->physical,p->bytes,0x40000000,A733_IOMMU_PHYSICAL_LIMIT) ||
-           !p->access || (p->access&~(A733_IOMMU_READ|A733_IOMMU_WRITE)))return 0;
+        if(!bounds(p->iova,p->bytes,PAGE,IOVA_SPACE))return 0;
         for(size_t j=0;j<i;++j)
-            if(a733_extents_overlap_prechecked(p->iova,p->bytes,spans[j].iova,spans[j].bytes) ||
-               a733_extents_overlap_prechecked(p->physical,p->bytes,spans[j].physical,spans[j].bytes))return 0;
+            if(a733_extents_overlap_prechecked(p->iova,p->bytes,spans[j].iova,spans[j].bytes))return 0;
         unsigned first=(unsigned)(p->iova/A733_IOMMU_WINDOW_BYTES);
         unsigned last=(unsigned)((p->iova+p->bytes-1)/A733_IOMMU_WINDOW_BYTES);
         for(unsigned w=first;w<=last;++w) {
@@ -73,9 +70,28 @@ static int describe(const struct a733_iommu_span *spans,size_t count,struct layo
     return 1;
 }
 
+static int describe(const struct a733_iommu_span *spans,size_t count,struct layout *l)
+{
+    if(!describe_iova(spans,count,l))return 0;
+    for(size_t i=0;i<count;++i) {
+        const struct a733_iommu_span *p=&spans[i];
+        if(!bounds(p->physical,p->bytes,0x40000000,A733_IOMMU_PHYSICAL_LIMIT) ||
+           !p->access || (p->access&~(A733_IOMMU_READ|A733_IOMMU_WRITE)))return 0;
+        for(size_t j=0;j<i;++j)
+            if(a733_extents_overlap_prechecked(p->physical,p->bytes,spans[j].physical,spans[j].bytes))return 0;
+    }
+    return 1;
+}
+
 static size_t layout_bytes(const struct layout *l)
 {
     return A733_IOMMU_DIRECTORY_BYTES+l->window_count*A733_IOMMU_LEAF_BYTES;
+}
+
+size_t a733_iommu_iova_table_bytes(const struct a733_iommu_span *spans,size_t count)
+{
+    struct layout l={0};
+    return describe_iova(spans,count,&l)?layout_bytes(&l):0;
 }
 
 size_t a733_iommu_table_bytes(const struct a733_iommu_span *spans,size_t count)
