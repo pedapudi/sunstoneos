@@ -808,7 +808,7 @@ registers (`vip2/vip_drv_hardware.h:85-91`; `vip2/vip_drv_debug.c:340-445`; `vip
 | `+0x010` | Event register. Bit 31 `0x80000000` is an AXI error, bit 30 `0x40000000` is an MMU exception, bit 28 `0x10000000` is a cancel, bit 26 `0x04000000` is an error. Bit 0 is completion. SunstoneOS enables `0xc0000001`, so bits 31, 30 and 0 raise the interrupt. |
 | `+0x384` | MMU status, one 4-bit code for each MMU unit: 1 slave not present, 2 page not present, 3 write violation, 4 out of bound, 5 read security violation, 6 write security violation. |
 | `+0x380` | Faulting device address. In the 40-bit virtual address mode the high bits are in `+0x3b8`; SunstoneOS maps below 4 GiB and does not read `+0x3b8`. |
-| `+0x388` | Bit 0 reports the MMU enabled. The controller already requires `0x21` before every start. |
+| `+0x388` | Bit 0 reports the MMU enabled. The controller checks `0x21` during bootstrap and CLOSE. |
 
 The vendor driver treats an MMU or AXI event as a timeout that needs recovery (`VIP_ERROR_TIMEOUT`) and resets the
 core. No register distinguishes a read from a write for "page not present": the type of the access comes from the

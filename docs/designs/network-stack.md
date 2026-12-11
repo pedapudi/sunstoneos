@@ -89,7 +89,7 @@ equivalent anywhere in its source.
 ### 3.1 One network task, shared rings above it, interrupts below it
 
 ```
- application core (1 to 7)          core 0                                          Wi-Fi chip
+ application core                 core 5 in radio builds                          Wi-Fi chip
  +---------------------+  socket   +------------------------------------------+   CMD53    +-----------+
  | send(): copy into   |  rings    | network task: sockets, TCP, UDP,          | =========> | up to Q   |
  |   the TX ring       | ========> | choice of the next frame, frames built in | <========= | host      |
@@ -104,7 +104,7 @@ equivalent anywhere in its source.
 - **The network task** is the only context that touches the bus, the chip's queue and the protocol state. It sleeps
   until one of three things wakes it: the SDIO interrupt, an application's ring notification, or its earliest protocol
   deadline. It then does one bounded *pass*: at most one receive transfer and one transmit transfer. Afterwards it
-  checks its inputs again, so other tasks on core 0 still run by priority.
+  checks its inputs again, so other tasks on that core still run by priority.
 - **The interrupt handler** acknowledges the controller's interrupt and notifies the task. It issues no bus commands.
   A CMD52 takes about 0.7 µs on the wire at 200 MHz, less than an interrupt costs, so the task issues it and waits for
   its completion in place. The controller's own response timeout bounds that wait. A CMD53 ends with the controller's
@@ -112,10 +112,9 @@ equivalent anywhere in its source.
 - **The supplicant**, the code that runs the Wi-Fi key exchange, has its own task at lower priority. Its
   authentication arithmetic takes milliseconds to tens of milliseconds, which must not delay data frames. It exchanges
   its frames with the network task through a ring like any socket.
-- **Placement.** The task and the SDIO interrupt stay on core 0. Interrupts on this system are routed once at boot,
-  and an interrupt whose owner moves to another core stays on core 0 ([service placement](service-placement.md)), so
-  moving the task alone would add a 5.91 µs cross-core wake to every transfer. Section 7 estimates the task's load at
-  13 to 19% of core 0 at the air rate.
+- **Placement.** Radio OS builds pin the network owner to core 5 and route INTID 194 to the same core.
+  The board recorded 39.8% owner running time during a 241.4 Mbit/s download with no radio-owner time or
+  INTID 194 deliveries on core 0. [Service placement evidence](../evidence/service-placement.jsonl)
 
 ### 3.2 A socket is a pair of byte rings shared with the application
 
@@ -182,8 +181,9 @@ This stack does the same.
 ### 3.4 Receiving
 
 1. The chip raises its card interrupt. The handler notifies the task, which reads the chip's receive status by CMD52
-   and issues one CMD53 into a receive buffer. The host never writes into a receive buffer, so the buffer needs only
-   an invalidate, without a clean.
+   and issues one CMD53 into a receive buffer. The driver cleans the DMA span before the read and invalidates it on
+   completion. Keeping dirty cache lines out of the DMA interval matters because the host writes the Ethernet
+   source and destination into the receive buffer when reconstructing headers for lwIP.
 2. The driver parses the frame records in place. The chip sometimes delivers an *A-MSDU*, several Ethernet payloads
    packed into one 802.11 frame. The driver validates each part as it does today and passes it on starting at its IP
    header, so no Ethernet header has to be rebuilt.

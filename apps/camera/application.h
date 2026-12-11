@@ -13,6 +13,9 @@ struct camera_application {
     struct a733_rail_token rail;
     struct device_memory_lease output;
     struct device_memory_extent pixels;
+#ifdef SUNSTONE_CAMERA_STREAM
+    const uint8_t *stream_plane[2];
+#endif
     struct a733_watchdog_window window;
     StaticTask_t tasks[3];StackType_t stacks[3][2048];TaskHandle_t handles[3];
     atomic_uint fatal,result,cancel;

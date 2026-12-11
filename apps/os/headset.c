@@ -146,6 +146,11 @@ static int shared(void){return os_granted(OS_GRANT_RADIO);}
 static int granted(void){return os_granted(OS_GRANT_HEADSET);}
 int os_headset_quiesce_pending(void)
 {return os_quiesce_requested(&headset_quiesce)&&os_quiesce_result(&headset_quiesce)==OS_QUIESCE_PENDING;}
+static void wake_owner(void)
+{
+    atomic_store_explicit(&app.owner_pending,1,memory_order_release);
+    xTaskNotifyGive(headset.owner);
+}
 static enum os_quiesce_result headset_quiesce_step(struct os_quiesce *q)
 {
 #ifdef SUNSTONE_A733_OS_HEADSET_IRQ
@@ -157,7 +162,7 @@ static enum os_quiesce_result headset_quiesce_step(struct os_quiesce *q)
     if(os_quiesce_result(q)!=OS_QUIESCE_PENDING)return os_quiesce_result(q);
     /* The supervisor never runs protocol or device work on the wrong task. */
     if(!headset.owner)(void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(BOARD),0x100u,SUNSTONE_CRUMB_HERE());
-    else xTaskNotifyGive(headset.owner);
+    else wake_owner();
     if(headset.client)xTaskNotifyGive(headset.client);
     return os_quiesce_result(q);
 }
@@ -234,8 +239,13 @@ void os_module_poll(void)
         if(!headset_irq.registered){
             if(!board_service_deadline_register(OS_SERVICE_BLUETOOTH)){irq_fault(0x121);return;}
             headset_irq.registered=1;
+            atomic_store_explicit(&app.owner_pending,1,memory_order_relaxed);
         }
-        serve_irq();
+        if(atomic_load_explicit(&headset_irq.pending,memory_order_acquire)||
+           atomic_load_explicit(&app.owner_pending,memory_order_acquire)||
+           atomic_load_explicit(&headset_irq.failed,memory_order_acquire)||
+           owner_next_deadline(wait_limit())<=a733_smp_counter()/24)
+            serve_irq();
         if(os_quiesce_result(&headset_quiesce)==OS_QUIESCE_PENDING){
             uint64_t limit=classification_deadline(wait_limit());
             /* The radio's next real wait uses the same task/slot sequence.
@@ -263,7 +273,7 @@ void os_headset_module_down(int proved)
         bluetooth_application_module_down(&app,proved);
 #ifdef SUNSTONE_A733_OS_HEADSET_IRQ
         if(headset_irq.bound&&headset.owner&&before!=atomic_load_explicit(&app.stop_peer,memory_order_acquire))
-            xTaskNotifyGive(headset.owner);
+            wake_owner();
 #endif
     }
 }
@@ -372,7 +382,8 @@ static void serve_irq(void)
         }
         if(sync!=A733_UART_PLATFORM_READY){irq_fault(0x124);return;}
     }
-    atomic_store_explicit(&headset_irq.pending,0,memory_order_release);
+    (void)atomic_exchange_explicit(&headset_irq.pending,0,memory_order_acquire);
+    (void)atomic_exchange_explicit(&app.owner_pending,0,memory_order_acquire);
     int before=bluetooth_application_work_state(&app,&memory->work[0]);
     serve();++os_headset_irq_record.passes;
     now=a733_smp_counter()/24;
@@ -404,7 +415,7 @@ static void serve_irq(void)
     if(memcmp(&memory->work[0],&memory->work[1],sizeof(memory->work[0]))&&
        !(headset_irq.armed&&!headset_irq.masked&&(uart->ier&2u)&&
          app.hci.transport.tx_offset<app.hci.transport.tx_length)){
-        ++os_headset_irq_record.software_passes;xTaskNotifyGive(headset.owner);
+        ++os_headset_irq_record.software_passes;wake_owner();
     }
     /* After HCI retirement, UART TEMT and local reset holds have no completion
      * IRQ. The existing bounded close advances by precise observations. */

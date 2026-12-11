@@ -1,4 +1,4 @@
-# I2S0 receive and transmit streams are software-tested; physical audio is unqualified
+# I2S0 receive and transmit streams
 
 I2S0 is the external digital-audio controller on the 40-pin header. Its native
 support has three layers:
@@ -17,8 +17,9 @@ support has three layers:
   startup, linker-owned memory and USB observation.
 
 Status: implemented and software-tested in host models and two-core emulator
-compositions. No microphone or playback device is attached, and no I2S0 audio has
-been captured or played on the board. The remaining requirements are:
+compositions. A standalone returning diagnostic exercises internal I2S0
+loopback. External audio and the OS microphone capture path remain unqualified.
+See [audio status](status/audio.md). The remaining requirements are:
 
 - Repeated capture needs the device ordering contract described in
   [i2s-stream.md](i2s-stream.md) before physical admission.
@@ -27,6 +28,17 @@ been captured or played on the board. The remaining requirements are:
 - A microphone and a playback device must be selected, wired and qualified.
 - External clock input, wider TDM frames, Bluetooth PCM, wire timestamps and
   power transitions are not implemented.
+
+## Internal loopback measures DMA period handling
+
+A733 User Manual §17.1.8.1 defines the I2S control word's LOOP bit, which
+connects the serial transmit and receive paths inside the controller. The
+returning diagnostic opens both DMA directions, sets LOOP after format setup,
+then starts receive before transmit. It checks the received sequence against the
+transmit pattern after alignment. It retires both channels and verifies an empty
+bus before returning. The capture reports copied periods, matched samples, DMA
+interrupts and closed rounds for the fixed 16 kHz mono profile. See
+[the board evidence](evidence/audio.jsonl).
 
 ## The source defines the external route and its conflicts
 

@@ -61,6 +61,8 @@ static uint64_t lease_token(void)
 enum { P_CAP,P_EXT,P_HALTED,P_RESET,P_RESET_WAIT,P_MEMORY,P_DCBAA,P_COMMAND,
        P_ERST_SIZE,P_ERST_BASE,P_ERDP,P_IMAN,P_CONFIG,P_RUN,P_RUNNING,P_POWER,P_ACTIVE };
 enum { S_NONE,S_DRAIN,S_RESET_WAIT,S_CHECK_HALTED,S_DISABLE_IRQ,S_HALT,S_HALT_WAIT,S_DONE };
+/* 40 us at 250 ns per unit, the Linux xhci-plat interval. */
+#define IMOD_INTERVAL 160u
 #define HALT_US 16000u /* xHCI 1.2 section 5.4.1 Run/Stop maximum halt latency. */
 #define STATUS_FAULT (BIT(2)|BIT(11)|BIT(12)) /* HSE, CNR, HCE. */
 enum { C_ENABLE=9,C_DISABLE=10,C_ADDRESS=11,C_CONFIGURE=12,C_EVALUATE=13,C_RESET_ENDPOINT=14,C_STOP=15,C_SET_DEQUEUE=16 };
@@ -1830,7 +1832,7 @@ failed:fault(x);return -1;
 }
 int a733_xhci_interrupt_start(struct a733_xhci *x)
 {
-    uint32_t command,iman;
+    uint32_t command,iman,imod;
     if(!owner(x)||x->failed)return -1;
     /* The board wrapper rechecks its existing binding on every drain pass.
      * Shutdown may use that binding until source disable, but never creates one. */
@@ -1839,6 +1841,8 @@ int a733_xhci_interrupt_start(struct a733_xhci *x)
     if(x->phase!=P_ACTIVE)return 0;
     if(!rd(x,x->operational,&command)||command!=1||
        !rd(x,x->runtime+0x20,&iman)||(iman&2)||
+       !wr(x,x->runtime+0x24,IMOD_INTERVAL)||
+       !rd(x,x->runtime+0x24,&imod)||(imod&65535u)!=IMOD_INTERVAL||
        !wr(x,x->operational+4,BIT(3))||!wr(x,x->runtime+0x20,iman|3)||
        !rd(x,x->runtime+0x20,&iman)||!(iman&2)||
        !wr(x,x->operational,command|BIT(2))||

@@ -116,12 +116,12 @@ client on another core pays one cross-core wake for each completion wake.
 - **The supervisor.** The CPU return's close sequence notifies the terminals of cores 1 to 7 and then its own core's
   terminal last, so the priority-7 terminal cannot preempt the other seven notifications (`cpu-return.c:322-327`).
   The sequence fails with `0x73f` on any other core.
-- **The tick pollers:** `board-typec`, `board-power` and, where it has no dedicated core, the radio
-  owner. The radio's client is application code and runs on the A55 application cores
-  ([network-task.md](../network-task.md)).
-  Each wakes every tick to poll. On another core each would add one wake per millisecond to a core that is otherwise
-  idle or running application work. Making them event-driven is open work outside this design. Until then, stage 2
-  gives the three that use the default affinity an explicit core-0 affinity.
+- **The board services.** The OS Type-C and power tasks wait for INTID 230
+  and their provider deadlines. They share the handler's core 0 placement.
+  The standalone board image still polls for Type-C and power. The PMIC
+  owner stays on core 0, and radio builds can give the radio owner a dedicated
+  core. Its application client runs on an A55 application core.
+  [Radio placement](../network-task.md)
 - **The RTC owner.** No code requires core 0 for it. Alarms are rare, so moving it changes nothing measurable.
 - **The I2C and serial owners.** The owner's critical section excludes its handler only on the same core, and their
   handlers wake the application directly. Moving them would need a per-bus lock taken by both sides.

@@ -96,7 +96,10 @@ int a733_de_init(struct a733_de *, const struct a733_de_config *, uint64_t deadl
 /* READY->START; ARMED->OBSERVE/STOP. Absolute monotonic microsecond deadline.
  * No callback on refusal; no retry/restart/release or live frame update. */
 int a733_de_request(struct a733_de *, enum a733_de_action, uint64_t deadline);
-/* One admission/MMIO/barrier per poll with pre/post deadline checks.
+/* PREPARE, START, OBSERVE and STOP execute at most one admission, MMIO or
+ * barrier per poll. REPLAY executes consecutive ready operations, then
+ * returns if hardware progress or a clear retry is still needed. All paths
+ * check deadlines before and after device operations.
  * PREPARE uses inactive AHB programming; START enables the producer for a
  * later authenticated LCD1 start. ARMED means programmed/read back, not that
  * pixels reached a panel. OBSERVE records raw status without acknowledgement.

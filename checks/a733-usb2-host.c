@@ -27,7 +27,7 @@ static unsigned stall_case,stall_seen,recovery_commands,recovery_delay,stall_eve
 static uint64_t recovery_wait,reset_command_pointer,stalled_pointer;
 static uint8_t *stalled_caller;static uint8_t stalled_original;
 static unsigned ss_mode,ss_bad,ss_reverse,ss_burst=15,ss_streams,ss_source=900,ss_conflict;
-static unsigned ss_hid,ss_hid_bad;
+static unsigned ss_hid,ss_hid_bad,ss_bcd_minor;
 static uint16_t ss_analog[65536];static unsigned ss_halfwords;
 static uint64_t last_command,last_transfer[A733_XHCI_DEVICES][3];
 static unsigned hid_mode,device_speed=3,device_packet=64,hid_packet=8,hid_interval=10;
@@ -200,7 +200,7 @@ static void control_data(uint8_t *p,unsigned count)
 {
     memset(p,0,count);
     if(ss_mode&&!companion_mode&&(!hub_mode||wire_device)){
-        const uint8_t device[]={18,1,0,3,0,0,0,9,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
+        const uint8_t device[]={18,1,(uint8_t)ss_bcd_minor,3,0,0,0,9,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
         uint8_t config[]={9,2,44,0,1,1,0,0x80,112,9,4,0,0,2,8,6,0x50,0,
             7,5,0x81,2,0,4,0,6,0x30,(uint8_t)ss_burst,(uint8_t)ss_streams,0,0,
             7,5,2,2,0,4,0,6,0x30,(uint8_t)ss_burst,(uint8_t)ss_streams,0,0};
@@ -547,7 +547,8 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(irq_model&&off==0x44){assert(value==8);registers[off/4]&=~value;return 1;}
     if(irq_model&&off==0x1020){
         if(value&1)assert(!(registers[0x44/4]&8));
-        if((value&1)&&(registers[off/4]&1))imod_at=m.now+1000;
+        if((value&1)&&(registers[off/4]&1))
+            imod_at=m.now+((registers[0x1024/4]&65535u)+3)/4;
         registers[off/4]=(registers[off/4]&~2u)|(value&2);
         if(value&1)registers[off/4]&=~1u;
         return 1;
@@ -556,6 +557,8 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(off==0x40){
         if(value&2){
             registers[0x44/4]=1|(1u<<11);
+            registers[0x1024/4]=4000;
+            imod_at=0;
             reg_latency_schedule(&reset_effect,m.now,200,2,0);reset_effect.stuck=latency_stuck==1;
             reg_latency_schedule(&cnr_effect,m.now,800,1u<<11,0);cnr_effect.stuck=latency_stuck==2;
         }else if(value&1){
@@ -848,6 +851,7 @@ int main(int argc,char **argv)
     }
     if(!strncmp(mode,"ss-hid",6)){
         ss_hid=hid_mode=1;hid_packet=8;hid_interval=4;device_packet=512;
+        ss_bcd_minor=strstr(mode,"usb31")?0x10:strstr(mode,"usb32")?0x20:0;
         if(strstr(mode,"max")){hid_packet=64;report_bytes=64;hid_interval=16;}
         ss_hid_bad=strstr(mode,"burst")?1:strstr(mode,"companion")?2:strstr(mode,"payload")?3:
             strstr(mode,"interval")?4:strstr(mode,"protocol")?5:0;
@@ -884,6 +888,8 @@ int main(int argc,char **argv)
     unsigned burst=!strcmp(mode,"burst"),overflow=!strcmp(mode,"overflow"),gate=!strcmp(mode,"gate");
     if(!strcmp(mode,"race")){irq_race=1;mode="read";}
     if(!strcmp(mode,"moderation")){irq_race=12;irq_moderation=1;mode="read";}
+    const int irq_interval=!strcmp(mode,"interval");
+    if(irq_interval)mode="read";
     if(!strcmp(mode,"busy-read")){busy_inject=1;mode="read";}
     if(burst||overflow||gate)mode="read";if(!strcmp(mode,"admission")){usb2_native_mapping_check();puts("PASS exact native NC mapping admission accepts shareability2/3 and rejects invalid spans");return 0;}setup();
     if(!strcmp(mode,"busy-stuck-platform")){
@@ -1266,6 +1272,7 @@ int main(int argc,char **argv)
     /* The burst kept a re-begun service open past the moderation interval: IP asserted for events it had consumed,
      * and the service released EHB without an event to handle. */
     if(irq_moderation)assert(irq_empty);
+    if(irq_interval)assert((registers[0x1024/4]&65535u)==160);
     if(!bot_case){
         const struct a733_xhci_endpoint *control=&n.core.devices[hub_mode?1:0].endpoints[0];
         /* Enumeration publishes the control ring's final Link TRB. */

@@ -180,7 +180,7 @@ def run(root):
     assert fx.gate_runs() == 1
     assert '--full' not in fx.gate_args()[0] and '--affected' in fx.gate_args()[0], fx.gate_args()
     assert '--keep-going' in fx.gate_args()[0]
-    assert fx.steps() == ['registry --output'], fx.steps()          # the evidence and link checks belong to the docs path
+    assert fx.steps() == ['links', 'registry --output'], fx.steps()   # every landing checks links on the merged tree; evidence checks belong to the docs path
     passed('code landing gated in affected mode')
 
     # Nothing left to land.
@@ -390,7 +390,7 @@ def reuse_gate(fx):
     result = fx.land(w)
     assert result.returncode == 0, result.stderr
     assert fx.gate_runs() == runs and 'reusing gate' in result.stdout, result.stdout
-    assert fx.records()[-1]['gate'] == 'reused-gate-agent-reuse' and fx.steps()[steps:] == ['registry --output']
+    assert fx.records()[-1]['gate'] == 'reused-gate-agent-reuse' and fx.steps()[steps:] == ['links', 'registry --output']
     assert fx.origin_tip() == git(w, 'rev-parse', 'HEAD')
     passed('a passing gate is reused when the merge affects no check')
     w = fx.worker('partial')

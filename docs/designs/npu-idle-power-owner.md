@@ -1,10 +1,7 @@
 # Gate the NPU clocks of the OS service when its queue is idle
 
-Status: implemented and run once on the board; the latency prediction missed (see "Latency added"). It connects the
-idle clock gating that the finite idle benchmark qualified
-([fast path](npu-fast-path.md#idle-gating-of-the-npu-clock)) to the NPU service of the OS image, whose applications
-submit through the EL0 ring: the queue's open starts the power owner, so the idle NPU's clocks are gated from the
-first 10 ms without a job until CLOSE.
+The OS NPU service gates its internal clocks after 10 ms without a job. Opening the EL0 ring starts the power owner,
+and the next job ungates the clocks at submission. Both gating and ungating run under the queue lock.
 
 ## What changes and what stays
 
@@ -27,16 +24,20 @@ outside a job.
 The sequence is the silicon branch of the pinned VIPLite 2 source, `vip_drv_pm.c:142-220` (SHA-256
 `f92cc17a7bf5b9fa40a2991dbf9e511eb4b0cddcf09829f2b047bfe4cf141d35`; `inc/vip_lite_config.h:161-163,470-475` selects
 silicon and enables internal clock suspension). The part descriptor `a733_npu_idle_part` (`include/a733_npu_idle.h`)
-holds every offset and bit; `drivers/npu/npu_idle.c` performs the sequence, unchanged from the qualified benchmark.
+holds the register offsets, masks and time budgets for `drivers/npu/npu_idle.c`.
 
 | Step | Operations |
 | --- | --- |
 | Gate | Read `+0x000`; keep the scaler field, bits 8:2 (`0x100`). Write it with bit 0 (gate) and bit 9 (reload pulse) set, then with bit 9 clear. Wait at least 1 µs. No register is read afterwards. |
-| Ungate | Read `+0x000` (the only register read while gated). Write it with bit 0 clear and bit 9 set, then with bit 9 clear. Wait at least 1 µs. Read `+0x000` again: bit 0 still set means the clocks did not start, and the queue is retained. Read `+0x10c`; keep its scaler field, bits 7:1 (`0x80`), and pulse bit 0 high then low. Read the idle word `+0x004` and require all units idle under `0x7fffffff`, as `vipdrv_hw_wait_idle` does. |
+| Ungate | Read `+0x000`, the only register accessible while gated. Write it with bit 0 clear and bit 9 set, then with bit 9 clear. Wait at least 1 µs. Read `+0x000` again and retain the queue if bit 0 is still set. Read `+0x10c` and pulse bit 0 high then low, preserving its scaler field at bits 7:1. |
 
-Each write completes with a DSB. The event word `+0x010` clears on read, so no power path reads it. Any unexpected
-readback, failed write or expired settle (bounded at 1 ms) retains the queue with the first failing step recorded,
-as in the benchmark; nothing retries.
+Each write completes with a DSB. After the shader pulse, SunstoneOS checks `+0x004` for full idle before software
+starts a job or closes the device. The predicate uses the `0x7fffffff` mask from the vendor's separate
+`vipdrv_hw_wait_idle` routine (`vip_drv_hardware.c:1045-1076`, `vip_drv_hardware.h:69`). When the first read
+finds a busy unit, the remaining 100 µs resume budget bounds subsequent reads on the same counter used for
+completion. A busy unit at expiry retains the queue and its buffers. The failure record supplies the last idle
+word and the required mask. Failed MMIO and settle expiration also retain the queue. An unexpected scaler value
+is recorded. The event word `+0x010` clears on read and belongs to the completion path.
 
 ## When the NPU gates and ungates
 
@@ -76,10 +77,11 @@ The first job after an idle period of at least 10 ms waits for the ungate; every
   queue with 32 jobs after each gap). The ungate itself, from the doorbell's request to the quiet interrupt check,
   took at most 7 µs. The first job after a 20 ms gap took 16.88 µs at the median against 7.13 µs after a 5 ms gap,
   in which the clocks stay on, and 6.79 µs back to back: the gate adds 9.75 µs to that job. The prediction of 2 to
-  7 µs missed. About 3 µs of the added time lies in the first job after the ungate, after the ungate has finished;
-  its cause is not measured. The 100 µs resume budget of the benchmark stays the acceptance limit.
+  7 µs missed. About 3 µs of the added latency occurs after ungate completes. The measurement does not resolve
+  its cause.
 - **Interrupt masking.** The ungate runs inside the doorbell's supervisor call, which already masks interrupts on the
-  NPU core, and extends that masked time by up to 7 µs at the first doorbell after a gated gap. The NPU core is core
+  NPU core. The measured ungates extended the masked time by up to 7 µs. A busy unit can prolong the wait up to
+  the resume deadline. The NPU core is core
   1 in the default OS images, inside the real-time bar on cores 1 to 7, and CPU0, the service core, in the latency
   images (`cmake/a733-os.cmake`, `SUNSTONE_LATENCY_NPU`).
 - **Jobs in a busy stream.** No added latency and no added work per job: the gate check runs only on the owner's
@@ -155,13 +157,10 @@ NPU clocks stopped (shared-SRAM access while gated is unqualified):
 5. The queue's close records the gates, the ungates and the longest ungate in the NPU registration record that the
    runner copies after the return (`npu_register` in `apps/os/cpu-return-host.py`).
 
-No new state machine, register list or session field: the part descriptor, `npu_idle.c` and the owner are the
-qualified ones.
-
 ## Checks and board qualification
 
 - **Host.** `checks/npu-idle-queue.py` compiles the whole queue driver on the host, with only its system-register
-  reads and barriers replaced, and runs five cases, each also against a source mutation that it must catch:
+  reads and barriers replaced. Each case also runs against a source mutation:
   - the first job after a gated gap ungates at its start, completes, and wakes the owner once (mutation: `start()`
     refuses a gated device);
   - no gate while a job is in flight, a joined sequence being one job (mutation: the idle test ignores the queue);
@@ -169,7 +168,12 @@ qualified ones.
     gated test);
   - the stop path's ungate runs the clocks (mutation: it returns without ungating);
   - an interrupt pending after the ungate retains the queue before the doorbell (mutation: the quiet check is
-    ignored).
+    ignored);
+  - an idle deadline retains the submitted job and leaves both doorbell words untouched (mutation: the idle
+    check is bypassed).
+
+  `checks/npu-idle.py` models busy units becoming idle within the deadline, and a busy unit that runs out of time
+  in each budget mode.
 
   A publish that races the gate is either case: the producer's doorbell and the owner's gate both run under the
   local interrupt mask of the NPU core, so the job either starts gated and ungates (first case) or is in flight

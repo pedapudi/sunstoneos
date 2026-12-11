@@ -106,14 +106,16 @@ pkg_config_libdir = []
 
 def prepare(source, build_id):
     extract(source)
-    for patch in ('build.patch', 'portability.patch', 'pco-compute.patch',
-                  'pco-prefetch.patch', 'winsys/platform.patch'):
+    for patch in ('build.patch', 'portability.patch', 'bo-cache-flags.patch', 'pco-compute.patch',
+                  'pco-prefetch.patch', 'pco-recurrence-unroll.patch', 'pco-register-affinity.patch',
+                  'pco-float-groups.patch', 'pco-shared-offsets.patch', 'winsys/platform.patch'):
         call(['patch', '--batch', '--forward', '-p1', '-i', HERE / patch], cwd=source)
     destination = source / 'src/imagination/vulkan/winsys/sunstone'
     destination.mkdir()
     for file in sorted((HERE / 'winsys').glob('pvr_sunstone*')):
         shutil.copyfile(file, destination / file.name)
     (destination / 'pvr_sunstone_build_id.h').write_text(f'#define PVR_SUNSTONE_BUILD_ID "{build_id}"\n')
+    call(['patch', '--batch', '--forward', '-p1', '-i', HERE / 'winsys/compute-batch.patch'], cwd=source)
 
 
 def link_driver(build, target):

@@ -2,18 +2,18 @@
 
 **Status: implemented.**
 
-Native SDC1 CMD52/CMD53 transport, immutable firmware staging, AIC8800D80 bootstrap, Wi-Fi scan, association and WPA2, and the network task (IPv4, DHCP, DNS, UDP and TCP; [network-task.md](../network-task.md)) have software evidence. Wi-Fi and Bluetooth share one module owner.
+Native SDC1 CMD52/CMD53 transport, immutable firmware staging, AIC8800D80 bootstrap, Wi-Fi scan, association and WPA2, and the network task (IPv4, DHCP, DNS, UDP and TCP; [network-task.md](../network-task.md)) have software evidence. Wi-Fi and Bluetooth share the radio owner on core 5.
 
 Every OS image links the radio station, and it starts in a session that grants the radio device (`SS_DEVICE_RADIO`, bit 8), which the application must declare. The scanning station that returns to the host is a separate returning image (`SUNSTONE_A733_OS_RADIO_SCAN`). The Bluetooth headset is a library linked into an image whose application declares the headset device ([design](../designs/one-os-image.md)).
 
 
-**Board-qualified scope:** On the Orange Pi Zero 3W's AIC8800D80 module, through the one OS radio image and its stage limit: the first-run guard (PG and PM read 1.8 V), the vendor-order power-on of BLDO5 and CLDO1 at 1.8 V with matched shutdown readbacks, SDIO enumeration (function 1 and 2 identities), the chip and subrevision words, four-bit 25 MHz widening and the firmware upload to its start confirmation, runtime start with the binding check, and a passive 2.4 GHz scan that lists the access points heard (none on 5 GHz) with a normal return. The crypto engine's TRNG delivers 32-byte blocks in the radio OS image, **unqualified and for bring-up only**: health tests at hardware defaults, no characterization, and `entropy_qualified()` still refuses, so no production key may come from it. Association with a WPA2-PSK access point (stage limit 5) is board-qualified: the four-way handshake, the pairwise and group key installs, the port open, the orderly shutdown and the return, using the unqualified CE entropy for bring-up only. DHCP, one DNS lookup and a 1 MiB HTTP fetch over TCP from a public host have passed on the board (open work 2).
+**Board-qualified scope:** On the Orange Pi Zero 3W's AIC8800D80 module, through the one OS radio image and its stage limit: the first-run guard (PG and PM read 1.8 V), the vendor-order power-on of BLDO5 and CLDO1 at 1.8 V with matched shutdown readbacks, SDIO enumeration (function 1 and 2 identities), the chip and subrevision words, four-bit SDIO, firmware upload to its start confirmation, tuned 200 MHz SDR104 for data, runtime start with the binding check, and a passive 2.4 GHz scan that lists the access points heard (none on 5 GHz) with a normal return. The crypto engine's TRNG delivers 32-byte blocks in the radio OS image, **unqualified and for bring-up only**: health tests at hardware defaults, no characterization, and `entropy_qualified()` still refuses, so no production key may come from it. Association with a WPA2-PSK access point (stage limit 5) is board-qualified: the four-way handshake, the pairwise and group key installs, the port open, the orderly shutdown and the return, using the unqualified CE entropy for bring-up only. DHCP, one DNS lookup and a 1 MiB HTTP fetch over TCP from a public host have passed on the board (open work 2).
 
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
-| Guard, power-on, SDIO enumeration, identity, firmware upload at four bits and 25 MHz, runtime start | board-qualified | firmware confirmed about 16.7 s into the session; 2,880 table pairs | [radio.md](../radio.md), [records](../evidence/radio.jsonl) |
+| Guard, power-on, SDIO enumeration, identity, firmware upload at four bits and 25 MHz, runtime start | board-qualified | 2,878 table pairs, with 2,763 words qualified for block writes | [radio.md](../radio.md), [records](../evidence/radio.jsonl) |
 | Passive Wi-Fi scan with shutdown and return | board-qualified | 22 access points, all on 2.4 GHz | [records](../evidence/radio.jsonl) |
 | CE TRNG entropy for bring-up (unqualified) | board-tested, unqualified | 32 bytes in about 4 ms | [records](../evidence/radio.jsonl) |
 | Wi-Fi association with WPA2-PSK (CCMP), keys installed, port opened, orderly shutdown and return | board-qualified | link secured 0.42 s after connect | [design](../designs/radio-service-stages.md), [records](../evidence/radio.jsonl) |
@@ -26,31 +26,63 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Bluetooth LE Secure Connections as central, bond reload and HID-over-GATT input | board-qualified with an emulated keyboard and mouse | One keyboard report and one mouse report on each of two encrypted links. The second link restored the key from a RAM-backed FAT32 file. | [Security and HID design](../designs/bluetooth-le-api.md#security), [records](../evidence/radio.jsonl) |
 | Bluetooth LE Secure Connections as peripheral | board-qualified for Just Works | One central paired, read and wrote an encrypted characteristic. | [Security design](../designs/bluetooth-le-api.md#security), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
-| TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
-| TCP download from a host on the local network through the board's own access point | board-tested, limited by the access point | 15 to 23 Mbit/s with 1.5 to 2.8% of segments lost inside the access point; 201 Mbit/s with no loss through a second access point | [local-network rate](#the-local-network-download-rate-is-the-access-points-forwarding-limit) |
-| WPA3 SAE association, top-rate SDIO, headset interoperability | open | none | open work 4 to 6 |
+| TCP receive from a public HTTP source (stage limit 7) | board-tested | 90 MB at 253.2 Mbit/s with zero board receive drops | [HTTP control](#the-local-download-measures-loss-on-the-hosts-uplink) |
+| TCP download from the local measurement host | board-tested, limited by loss on the host's uplink | 36.5 Mbit/s unpaced and about 16.4 Mbit/s during the socket pacing tests | [Local download](#the-local-download-measures-loss-on-the-hosts-uplink) |
+| SDIO at 200 MHz SDR104 | board-qualified | sustained traffic after CMD19 tuning | [Platform](../radio-platform.md), [Data](../radio-data.md) |
+| WPA3 SAE association and headset interoperability | open | | open work 5 and 6 |
 
-## The local-network download rate is the access point's forwarding limit
+## The local download measures loss on the host's uplink
 
-When the sending host and board join the same access point on its 6 GHz and
-5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
-access point loses 1.5 to 2.8% of segments between the two radios. A separate
-access point for the board raises throughput to 201 Mbit/s with zero
-retransmitted segments. The sending host stays on its access point.
+The Linux measurement host's uplink limits the LAN download through the access
+point. During the unpaced transfer, the host delivered 36.5 Mbit/s and
+retransmitted 354 TCP segments. A host counter snapshot found 1.57% of bytes
+retransmitted on live Internet TCP connections and 554,763 TCP segment
+retransmissions among about 37.6 million segments since boot. The wireless
+counters recorded 181 frames that failed after link-layer retries. The
+similar retransmission fractions across destinations and earlier frame
+traces point to loss on the host's outbound path through the access point.
+[Radio data](../radio-data.md) · [Host counter evidence](../evidence/radio.jsonl)
+
+The pacing tests used the same board image and peer workload. The median
+sampled TCP pacing rate was about 22 Mbit/s at both caps. About 1.6% of the
+sender's data segments were retransmitted in each run. The sender spent
+zero time limited by the receive window or its send buffer.
+
+| Socket cap (Mbit/s) | Delivered (Mbit/s) | Median and maximum sampled TCP pacing (Mbit/s) | Sender retransmissions / data segments |
+| --- | --- | --- | --- |
+| 240 | 16.44 | 22.1 / 127.3 | 149 / 9,070 |
+| 320 | 16.25 | 21.7 / 93.5 | 143 / 8,794 |
+
+With a 1,448-byte TCP payload, a 6.4 ms round trip and 1.6% as an estimate
+of loss probability, the Mathis et al. Reno model gives
+`(1,448 B × 8 bits/B / 0.0064 s) × 1.22 / √0.016 ≈ 17.5 Mbit/s`.
+That is close to the paced 16.4 Mbit/s. The unpaced run used CUBIC, which can
+grow its congestion window faster than Reno.
+[Mathis et al.](https://doi.org/10.1145/263932.264023) · [CUBIC specification](https://www.rfc-editor.org/rfc/rfc9438.html)
+
+The public HTTP control bypassed the measurement host's uplink. The board
+received 90 MB in 2.843 s, or 253.2 Mbit/s, with zero receive drops. It used
+the same SunstoneOS TCP receive code and SDIO transport as the LAN tests.
+[HTTP board run 1796974807383920394-e66335a3](../evidence/radio.jsonl)
+
+## Owner cost and PHY mode
+
+The radio owner services Bluetooth when an IRQ, work publication or deadline calls for
+it. The Wi-Fi owner checks account for about 1.5 µs of a 45 µs profiled pass.
+With an idle Bluetooth grant, a 90 MB download occupied 39.5% of the phase on the
+core-5 owner after the scheduling change. These measurements leave CPU time
+available at full download speed. [Radio evidence](../evidence/radio.jsonl)
+
+VHT is the default. An HE retest delivered a faster local download and slower uploads
+on both tested TCP flows. A higher PHY rate alone did not improve both directions.
 [Radio evidence](../evidence/radio.jsonl)
-
-The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
-Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
-as the offered rate rises. The board's receive path reports no dropped frames
-or failed aggregate parsing. A public HTTP download through the same access
-point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
 
 ## Open work
 
 1. Qualify the wake from the card interrupt after an empty status read on the board. In two of four runs that reached the pairwise key add (entries 1794738427185556712-c450b701 and 1794762013628333724-64b494b3), the status read after the write found nothing pending and no latch reached the host within 6 s; in the passing runs every confirmation was already pending at that first read. The transport acknowledged the controller's SDIO latch after the empty read, so a confirmation raised between the read and the acknowledgement was cleared if the controller does not set the bit again while the card holds its interrupt (the manual does not say). The transport now acknowledges immediately before each status read, the reference driver's order ([network owner events](../designs/network-owner-events.md#native-sdio-retains-the-images-interrupt-ownership)). The `--transport-only` case of `checks/event-misc-sdio.py` raises the interrupt between the empty read and the old acknowledgement and fails with the old order. Host-tested. The first run with the fix (entry 1796716914027862158-52097eff) confirmed both keys, but each confirmation was pending at its first read, so the wake after an empty read is still not shown on the board. The address-stage runs that passed (entries 1796718133588131154-15a019fc and 1796718877831321940-0dfae5ac) were the same: every confirmation pending at its first read, no interrupt taken.
 2. The address stage (stage limit 6: DHCP lease and one DNS lookup, [design](../designs/radio-service-stages.md#the-address-stage-leases-an-ipv4-address-and-resolves-one-name)) passed on the board. Its first run stopped at the key add (item 1). Its second run (entry 1796716914027862158-52097eff) installed both keys, leased an address (offer 3.6 s after the discover) and published the lease, but sent no DNS query; the resolve request ended in timeout and the image returned normally. The pinned DNS client's callback path sends a lookup's query once. The stack replaces a query whose next hop has no ARP entry with an ARP request, and the first lookup after a lease meets an empty ARP cache. The network service retries an unanswered query as the client's blocking path does, up to 5 attempts of 5 s each within the request's deadline ([DNS ownership](../history/radio-network-freertos-tcp.md#address-acquisition-and-dns-ownership)). The third run (entry 1796718133588131154-15a019fc) passed with that retry alone: the first query was lost to the ARP request, and the retry 5.0 s after the ack was answered in 38 ms. The patched stack now holds a datagram while its next hop's ARP request is outstanding and sends it on the reply, as Linux does ([source and configuration](../history/radio-network-freertos-tcp.md#source-and-configuration)), so the first query is no longer lost. `checks/radio-network-dhcp-dns.py` resolves with an empty ARP cache in one attempt and recovers a lost answer by the retry; it rejects a build that drops the datagram and a build without the retry. The fourth run (entry 1796718877831321940-0dfae5ac) passed in one attempt: the query left 17 ms after the ack and was answered in 31 ms. Its record carries the IP task's wake count and the cores of the IP task and the radio owner, which decide the IP task's placement. The data stage (stage limit 7, [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp)) follows it: it resolves `speed.cloudflare.com`, fetches 1,048,576 bytes over one HTTP connection through the SDK socket API, and records the connect, first-byte and body times with no address. Its first board run (entry 1796731300878617160-ef881447) passed: the TCP handshake took 19 ms, the first response bytes came 71 ms after the request, and the body arrived complete in 8.32 s, 1.01 Mbit/s. That rate is one 5,840-byte receive window per 46 ms, more than twice the handshake's round trip; the receive window and the per-receive path through the network service bound it, and the run does not separate the two.
 3. Recover from a link loss. A link loss now fails the session; reassociation with the network task is not designed.
-4. Add capability reads, CMD5 and CMD11 voltage negotiation, drive and speed selection, PERI1 UHS clocks and CMD19 tuning for top-rate SDIO. The existing four-bit 25 MHz mode has [host-tested INTID194 completion](../designs/network-owner-events.md); physical interrupt timing remains unqualified.
+4. Qualify 1.8 V signalling on an SDIO card that requires CMD11. The board module reaches SDR104 at the approved signalling voltage. [Clock and tuning sequence](../radio-platform.md)
 5. Complete WPA3 SAE: the arithmetic exists, while external authentication, protected management frames and SAE association remain.
 6. Qualify physical entropy and key-state observations, RF traffic, coexistence, sustained receive deadlines, broader modes, fault recovery and headset interoperability.
 
@@ -63,7 +95,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-39 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+64 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -86,11 +118,23 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796746342351083725-88a52d19` | 2026-12-08 | 3-1 | `d294b48cda8e` | returned | failed | run_total 30.668 s |
 | `1796747141052374431-c4c9e84d` | 2026-12-08 | 3-1 | `20ab705efeed` | returned | failed | run_total 25.347 s |
 | `1796747268403234937-2074617f` | 2026-12-08 | 3-1 | `17611547593e` | returned | failed | run_total 34.524 s |
+| `1796847385247123140-45917259` | 2026-12-09 | 3-1 | `1d92f68f3d8b` | returned | passed | run_total 40.647 s, download_body 4.1943e+06 [B], download_rate 43.414 [Mbit/s], download_owner_time 514.171 [ms], download_owner_passes 8352 |
+| `1796859109526203886-0eb940be` | 2026-12-09 | 3-1 | `4288008ecae1` | returned | passed | run_total 41.712 s, download_owner_time 1036.53 [ms], download_owner_passes 16482 |
+| `1796859310471302682-8f8cb0ea` | 2026-12-09 | 3-1 | `cb4c9bce7ba6` | returned | passed | run_total 45.07 s, download_owner_time 782.378 [ms], download_owner_passes 12350 |
+| `1796859995127923111-215ec3fd` | 2026-12-09 | 3-1 | `cb61318f5ef1` | returned | passed | run_total 47.405 s, download_owner_time 497.913 [ms], download_owner_passes 7575 |
+| `1796860214352875461-88d20e13` | 2026-12-09 | 3-1 | `39c13249f0b5` | returned | passed | run_total 42.544 s, download_owner_time 592.787 [ms], download_owner_passes 8878 |
 | `1796886247402774358-bb878b7e` | 2026-12-09 | 3-1 | `8a411e916794` | returned | passed | run_total 37.322 s, body_bytes 9e+07 B, throughput 117.7 Mbit/s, tcp_duplicate_segments 4, reorder_copies_dropped 0 |
+| `1796863895209127934-a3eb31cb` | 2026-12-10 | 3-1 | `e7a1da473dc8` | returned | passed | run_total 40.385 s, download_body 4.1943e+06 [B], download_rate 19.87 [Mbit/s], download_owner_time 177.332 [ms], download_owner_passes 2303 |
+| `1796884579924709197-82e3e1c6` | 2026-12-10 | 3-1 | `3b5eb5414857` | returned | passed | run_total 57.073 s, download_body 3.02632e+07 [B], download_rate 38.782 [Mbit/s], download_owner_time 873.834 [ms], download_owner_passes 12280 |
+| `1796887201065721763-ba412037` | 2026-12-10 | 3-1 | `e315a089986d` | returned | passed | run_total 44.84 s, download_owner_time 2150.07 [ms], download_owner_passes 32976 |
+| `1796887249468929017-7b9c28ea` | 2026-12-10 | 3-1 | `debb90e1d235` | returned | passed | run_total 45.026 s, download_owner_time 1269.91 [ms], download_owner_passes 16946 |
+| `1796887540365811809-9d44e1ac` | 2026-12-10 | 3-1 | `199d003daf04` | returned | passed | run_total 34.971 s, download_body 9e+07 [B], download_rate 250.299 [Mbit/s], download_owner_time 1187.02 [ms], download_owner_passes 10117 |
 | `1796888342565645055-e2517f77` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 57.252 s, throughput 201 Mbit/s, segments 106973, retransmitted_segments 0 |
+| `1796888420742712023-77810dca` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 35.262 s, download_body 9e+07 [B], download_rate 256.585 [Mbit/s], download_owner_time 1162.62 [ms], download_owner_passes 12910 |
 | `1796889884602105660-0be27cca` | 2026-12-10 | 3-1 | `9c0fe39ed981` | returned | passed | run_total 20.06 s, hci_version 13, lmp_version 13, manufacturer 2875 raw, acl_mtu 1021 bytes, acl_packets 9, sco_mtu 255 bytes, sco_packets 4, le_supported 1, address_present 1, open_to_ready_us 38318 us, firmware_seen_us 1.15389e+07 us, unsolicited 0, pm2_function 15 raw, normal_return 1 |
 | `1796890370817918806-f8e67c4c` | 2026-12-10 | 3-1 | `fa72163e9fc2` | returned | passed | run_total 41.09 s, inquiry_reports 0, inquiry_distinct 0, le_reports 61, le_distinct 16, le_rssi_below_minus80 2, le_rssi_minus80_to_minus71 9, le_rssi_minus70_to_minus51 3, le_rssi_minus50_to_minus31 2, overflow 0, launch_s 25.48 s, normal_return 1 |
 | `1796899519993420512-320df89d` | 2026-12-10 | 3-1 | `f744a7ca809b` | returned | passed | run_total 56.894 s, throughput 20 Mbit/s |
+| `1796900731975304885-d143524d` | 2026-12-10 | 3-1 | `7516671badcf` | returned | passed | run_total 34.534 s, download_body 9e+07 [B], download_rate 242.82 [Mbit/s], download_owner_time 1119.81 [ms], download_owner_passes 21754 |
 | `1796904924722117037-595a496e` | 2026-12-10 | 3-3 | `21111039a787` | returned | passed | run_total 31.175 s, launch_s 15.77 s, connect_ms 67.1 ms, find_ms 119.9 ms, read_ms 100.3 ms, close_ms 48.6 ms, interval_ms 50 ms, latency 0, supervision_ms 3000 ms, value_match 1, disconnect_reason 22, frames_in 4, frames_out 4, frames_dropped 0, att_served 2, target_reports 10, le_reports 108, le_distinct 20, le_adv_ind 92, le_adv_nonconn_ind 16, le_multi_type_responders 0, normal_return 1 |
 | `1796905477842725053-3c76e330` | 2026-12-10 | 3-1 | `dec67ee30508` | returned | passed | run_total 34.969 s, throughput 240 Mbit/s, bytes_received 9e+07 B, segments 62201, segments_after_gap 24 |
 | `1796908719435676428-18f6babb` | 2026-12-10 | 3-1 | `ba6db6ef3a44` | returned | passed | run_total 56.579 s, reordered_wifi_frames 0, receive_window 2 MiB, median_congestion_window 7 segments, max_congestion_window 43 segments |
@@ -106,4 +150,17 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796944009533518998-9a421631` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.277 s, first_link 3.06518e+06 us, restored_link 2.34997e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944171947072133-03bafe1c` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.875 s, first_link 3.86216e+06 us, restored_link 2.59998e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944506265424915-fd9f5b90` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | passed | run_total 31.876 s, first_link 3.06133e+06 us, restored_link 2.34998e+06 us, peripheral_link 4.73518e+06 us, application_elapsed 1.06691e+07 us, fresh_bonds 2, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 1, protected_reads 1, protected_writes 1 |
+| `1796968454053360967-832cdd7f` | 2026-12-11 | 3-1 | `c8849ccbe491` | returned | passed | run_total 58.404 s, lan_upload_reference 145.321 [Mbit/s], lan_upload_current 159.828 [Mbit/s], lan_download 35.885 [Mbit/s], tx_mcs 9, owner_up_reference 10.9 [%], owner_up_current 12 [%], owner_down 7.6 [%] |
+| `1796968675168224756-c18c7d8f` | 2026-12-11 | 3-1 | `c8849ccbe491` | returned | passed | run_total 35.787 s, http_body 9e+07 [B], http_body_time 2955.39 [ms], http_rate 243.622 [Mbit/s], owner_running 1150.97 [ms], owner_share 37.7 [%], owner_passes 24848, owner_running_per_pass 46.32 [µs], wifi_pass 45 [µs], owner_check_time 37005 [µs], owner_checks 190805, host_register_time 114025 [µs], transport_observe_time 42921 [µs], receive_dma_clean_time 14101 [µs], receive_dma_invalidate_time 11366 [µs] |
+| `1796969149441013137-9ea8cf4d` | 2026-12-11 | 3-1 | `c8849ccbe491` | returned | passed | run_total 36.038 s, http_body 9e+07 [B], http_body_time 3786.33 [ms], http_rate 190.158 [Mbit/s], owner_running 1164.52 [ms], owner_share 30.3 [%], owner_passes 23493, owner_running_per_pass 49.57 [µs] |
+| `1796969281083026855-2abd6d70` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 42.531 s, http_body 9e+07 [B], http_body_time 2796.09 [ms], http_rate 257.503 [Mbit/s], owner_running 1128.43 [ms], owner_share 39.5 [%], owner_passes 25721, owner_running_per_pass 43.87 [µs], table_write_time 506.959 [ms], wifi_pass 42.34 [µs] |
+| `1796969373312610234-28649f90` | 2026-12-11 | 3-1 | `e9f765fb648d` | returned | passed | run_total 39.365 s, http_body 9e+07 [B], http_body_time 2851.23 [ms], http_rate 252.523 [Mbit/s], owner_running 1118.91 [ms], owner_share 38.6 [%], owner_passes 25382, owner_running_per_pass 44.08 [µs], table_write_time 23.617 [ms], table_readback_time 601.949 [ms], table_words_verified 2763 |
+| `1796969400363628146-487a6781` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 38.713 s, http_body 9e+07 [B], http_body_time 2825.88 [ms], http_rate 254.787 [Mbit/s], owner_running 1133.62 [ms], owner_share 39.2 [%], owner_passes 25784, owner_running_per_pass 43.97 [µs] |
+| `1796969511746730357-58e30eed` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 59.084 s, lan_upload_reference 180.347 [Mbit/s], lan_upload_current 133.091 [Mbit/s], lan_download 36.479 [Mbit/s], tx_mcs 9, owner_up_reference 14.1 [%], owner_up_current 10.4 [%], owner_down 7.8 [%] |
+| `1796969580876597935-7a461226` | 2026-12-11 | 3-1 | `cdf28bdb6331` | returned | passed | run_total 57.796 s, lan_upload_reference 164.436 [Mbit/s], lan_upload_current 114.076 [Mbit/s], lan_download 45.286 [Mbit/s], tx_mcs 11, owner_up_reference 13.4 [%], owner_up_current 8.9 [%], owner_down 7.5 [%] |
+| `1796974807383920394-e66335a3` | 2026-12-11 | 3-1 | `62ba0961a294` | returned | passed | run_total 36.745 s, http_body 9e+07 B, http_body_time 2843.09 ms, http_rate 253.245 Mbit/s, rx_dropped 0, tcp_out_of_order 13, owner_share 38.4 %, sdio_blocks_per_read 13.58 |
+| `1796976620027470008-28db460e` | 2026-12-11 | 3-1 | `3cc26bec999f` | returned | failed | run_total 59.848 s, socket_cap 240 Mbit/s, lan_download 16.438 Mbit/s, lan_steady_download 16.357 Mbit/s, body_bytes 1.29162e+07 B, kernel_pacing_median 22.093 Mbit/s, kernel_pacing_max_sample 127.281 Mbit/s, sender_retransmissions 149, sender_data_segments 9070, sender_median_cwnd 8 segments, sender_median_rtt 5327 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs, board_rx_drops 0 |
+| `1796976702543184366-64a017bb` | 2026-12-11 | 3-1 | `3cc26bec999f` | returned | inconclusive | run_total 68.841 s, socket_cap 320 Mbit/s, lan_download 16.25 Mbit/s, lan_steady_download 16.289 Mbit/s, body_bytes 1.25252e+07 B, kernel_pacing_median 21.722 Mbit/s, kernel_pacing_max_sample 93.547 Mbit/s, sender_retransmissions 143, sender_data_segments 8794, sender_median_cwnd 8 segments, sender_median_rtt 5514 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs, board_rx_drops 0 |
+| `radio-host-uplink-counters` | 2026-12-11 |  | `` | not-run | passed | live_internet_bytes_retransmitted 1.57 %, tcp_segments_retransmitted_since_boot 554763 segments, tcp_segments_sent_since_boot_approx 3.76e+07 segments, tcp_retransmission_rate_since_boot 1.47 %, wireless_frames_failed_after_retries 181 frames |
+| `radio-lan-sender-window` | 2026-12-11 |  | `` | not-run | passed | lan_download 36.479 Mbit/s, sender_retransmissions 354, sender_data_segments 19732, sender_median_cwnd 23 segments, sender_median_rtt 6407 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs |
 <!-- evidence-table:end -->

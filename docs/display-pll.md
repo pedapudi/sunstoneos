@@ -133,16 +133,21 @@ as a qualified disabled integer-mode image.
 
 ## A complete cold initializer needs initial-state provenance
 
-The A733 manual places the display PLL in the video-output domain. Its source
-is the crystal reference, called DCXO in the manual. Its consumers include the
-timing controller, LVDS, DSI and combo PHY. The manual specifies a stable
-oscillator range of
-1.26–2.52 GHz, an actual operating limit of 2.4 GHz, a high-speed output limit
-of 1 GHz, and a low-speed output limit of 1.2 GHz.
+The A733 manual places the display PLL in the video-output domain and names
+DCXO as its source. Consumers include the timing controller, LVDS, DSI and
+combo PHY. The manual specifies an oscillator range of 1.26–2.52 GHz and an
+operating limit of 2.4 GHz. It limits high-speed and low-speed outputs to
+1 GHz and 1.2 GHz, respectively.
 
-The existing planner admits exact integer factors within those limits for a
-stable 24 MHz reference. This establishes the target arithmetic. It does not
-establish the analog state or permissible transient frequencies during startup.
+The SunstoneOS planner computes integer factors for a stable 24 MHz reference.
+On A733, the vendor U-Boot setup derives the PLL input from `get_hosc()`,
+which reads the crystal frequency selector. The vendor Linux clock framework
+selects the `dcxo` parent on A733 and uses the parent rate to compute factors
+and output rates. Its older register helper embeds 24 MHz.
+The board uses a 26 MHz crystal. A raw 26 MHz input would raise the planner's
+rates by 8.33%. The physical PLL input and output rates need independent
+qualification before applying the 24 MHz profile.
+[Clock audit](clock-audit.md), [reference sources](#source-inspection-supplies-no-physical-qualification).
 
 The cold initializer requires evidence for the following conditions:
 

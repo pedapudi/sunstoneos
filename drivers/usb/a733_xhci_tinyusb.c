@@ -778,7 +778,9 @@ static int control_response(const struct a733_xhci_notice *e)
         unsigned nested=n->control_device&&device->tier>=1&&device->tier<n->hub_tiers&&speed==3&&(p[6]==1||p[6]==2);
         if(!n->control_device&&n->platform.config.topology_mode&&
            is_hub!=(n->platform.config.topology_mode==2))return 0;
-        if(speed==4&&(p[2]||p[3]!=3||p[7]!=9))return 0;
+        /* The negotiated speed fixes the link and EP0 format. USB 3.x
+         * device revisions can all describe a 5 Gb/s SuperSpeed device. */
+        if(speed==4&&(p[3]!=3||(p[2]>>4)>9||(p[2]&15)>9||p[7]!=9))return 0;
         if(p[0]!=18||(!n->generic_host&&(p[5]||(!is_hub&&(p[4]||p[6]))))||
            (is_hub&&!nested&&(n->control_device||(speed==4?p[6]!=3:(speed!=3||(p[6]!=1&&p[6]!=2)))))||
            (speed==2&&p[7]!=8)||(speed==3&&p[7]!=64)||

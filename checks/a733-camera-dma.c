@@ -174,7 +174,7 @@ int main(int argc,char **argv) {
         struct a733_camera_dma_config c={.y={0x140000000,7*311296},.uv={0x141000000,7*311296},.frame_id=19};
         struct a733_camera_dma_slot metadata[7];
         static const struct { unsigned slots;uint64_t bytes; } bad[]={
-            {1,311296},{8,311296},{7,303104},{7,311296+64},{7,311296+4096}};
+            {1,311296},{2,311296},{8,311296},{7,303104},{7,311296+64},{7,311296+4096}};
         memset(&s,0,sizeof(s));memset(&m,0,sizeof(m));m.now=1;
         assert(a733_camera_dma_init(&s,&partial,&m,&c)==1 && a733_camera_dma_open(&s,10000)==1);
         assert(a733_camera_dma_stream(&s,metadata,2,311296,100,10000)==-1);arm(&s,&m);
