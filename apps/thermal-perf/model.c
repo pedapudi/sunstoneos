@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Input source for the hosted fixture. The real heat workers still compute and join. */
+#include "sunstone_app.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern void thermal_perf_init(void);
+extern void thermal_perf_main(const struct ss_grant *);
+static unsigned step;
+static const char *scenario;
+static const struct ss_grant grant = {.main_core=6, .worker_cores=0xbf, .finish_by_us=35000000};
+
+const struct ss_grant *__wrap_ss_grant(void) { return &grant; }
+uint64_t ss_counter_ticks(void) { return (1000000u + step*25000u) * UINT64_C(24); }
+void ss_fail_value(uint32_t detail, uint32_t value)
+{ fprintf(stderr,"fixture failure %#x operand %u\n",detail,value); exit(2); }
+
+void __wrap_ss_thermal_status(struct ss_thermal_status *t)
+{
+    ++step;
+    int passive = step >= 5 && step < 18;
+    *t=(struct ss_thermal_status){.seen=31, .sequence=step, .level=(unsigned)passive,
+        .cause=(unsigned)passive, .passive=(unsigned)passive, .now_us=ss_counter_ticks()/24,
+        .millicelsius={passive ? 44500 : 40800, 39200, 38000, 40000, 39500}};
+    if (!strcmp(scenario,"stale") && step==6) { t->stale=2; t->cause |= 2; }
+    /* Simulate the application deadline after an owner that kept the old voltage. */
+    if (!strcmp(scenario,"rail") && step>=17) t->now_us+=8000000;
+}
+
+int __wrap_ss_clock_info(char *line, size_t bytes)
+{
+    int middle = step >= 12 && step < 23;
+    return snprintf(line,bytes,
+        "CLOCK cpu_l_mhz=%u cpu_b_mhz=%u cpu_l_mv=%u cpu_b_mv=%u transitions=%u dsu_mhz=%u sid=0\n",
+        middle ? 1196 : 1794, middle ? 1404 : 2002, middle ? 800 : 1000,
+        middle && strcmp(scenario,"rail") ? 800 : 1050, step < 12 ? 3 : middle ? 6 : 9, middle ? 910 : 1274);
+}
+int main(int argc, char **argv)
+{
+    if (argc!=2) return 2;
+    scenario=argv[1];
+    thermal_perf_init();
+    thermal_perf_main(&grant);
+    return 2;
+}
