@@ -25,6 +25,7 @@ BOARD = ADAPTER_PATH + '/test_board'
 OTHER = ADAPTER_PATH + '/other'
 PRIOR = ADAPTER_PATH + '/prior'
 TRANSPORT = BOARD + '/fd0'
+REMOTE_SINK = BOARD + '/remote_sink'
 AGENT_MANAGER = 'org.bluez.AgentManager1'
 FIXTURE_RFCOMM_CHANNEL = 12
 
@@ -32,14 +33,14 @@ FIXTURE_RFCOMM_CHANNEL = 12
 class BlueZ(dbus.service.Object):
     SUPPORTS_MULTIPLE_OBJECT_PATHS = True
 
-    def __init__(self, bus, role, fixture, hfp_published=True):
+    def __init__(self, bus, role, fixture, hfp_published=True, source_selection=None):
         super().__init__(bus, '/')
         self.bus, self.role, self.fixture = bus, role, fixture
         self.bus.set_exit_on_disconnect(False)
         self.other_sender = dbus.SessionBus(private=True)
         self.other_sender.set_exit_on_disconnect(False)
         self.name = dbus.service.BusName(audio.BLUEZ, bus=bus, do_not_queue=True)
-        for path in ('/org/bluez', ADAPTER_PATH, BOARD, TRANSPORT):
+        for path in ('/org/bluez', ADAPTER_PATH, BOARD, TRANSPORT, REMOTE_SINK):
             self.add_to_connection(bus, path)
         self.connected = self.bonded = False
         self.flags = {'Discoverable': False, 'Pairable': False}
@@ -53,6 +54,9 @@ class BlueZ(dbus.service.Object):
         self.hfp_profile = self.hfp_uuid = None
         self.hfp_published = hfp_published
         self.at_requests = self.pcm_samples = self.connect_calls = 0
+        self.source_selection = source_selection
+        self.explicit_configurations = 0
+        self.foreign_configured = False
         self.authorized = False
 
     def close(self):
@@ -73,8 +77,17 @@ class BlueZ(dbus.service.Object):
 
     @dbus.service.method(OBJECT_MANAGER, out_signature='a{oa{sa{sv}}}')
     def GetManagedObjects(self):
-        return {ADAPTER_PATH: {ADAPTER: {'Powered': dbus.Boolean(True)}, audio.MEDIA: {}},
-                PRIOR: {audio.DEVICE: {'Connected': dbus.Boolean(True), 'Bonded': dbus.Boolean(True)}}}
+        managed = {ADAPTER_PATH: {ADAPTER: {'Powered': dbus.Boolean(True)}, audio.MEDIA: {}},
+                   PRIOR: {audio.DEVICE: {'Connected': dbus.Boolean(True), 'Bonded': dbus.Boolean(True)}}}
+        if self.role == 'source' and self.bonded:
+            endpoint = {'Device': dbus.ObjectPath(OTHER), 'UUID': audio.SINK, 'Codec': dbus.Byte(0),
+                        'Capabilities': dbus.ByteArray(audio.CAPABILITIES)}
+            managed[OTHER + '/remote_sink'] = {audio.ENDPOINT: endpoint}
+            if self.source_selection == 'explicit-endpoint':
+                managed[REMOTE_SINK] = {audio.ENDPOINT: {**endpoint, 'Device': dbus.ObjectPath(BOARD)}}
+            if self.foreign_configured:
+                managed[TRANSPORT] = {audio.TRANSPORT: {'Device': dbus.ObjectPath(BOARD), 'UUID': audio.SOURCE}}
+        return managed
 
     @dbus.service.method(AGENT_MANAGER, in_signature='os', sender_keyword='sender')
     def RegisterAgent(self, path, capability, sender):
@@ -307,7 +320,7 @@ class BlueZ(dbus.service.Object):
         self.error = error
         self.peer.loop.quit()
 
-    def configure(self, complete, failed):
+    def configure(self, complete, failed, explicit=None):
         endpoint = self.remote(self.endpoint, audio.ENDPOINT)
 
         def configured(capabilities):
@@ -320,18 +333,34 @@ class BlueZ(dbus.service.Object):
                                 signature='sv'),
                 reply_handler=complete, error_handler=failed)
 
-        endpoint.SelectConfiguration(dbus.ByteArray(self.fixture[:4]), reply_handler=configured,
-                                     error_handler=failed)
+        if explicit is not None:
+            configured(explicit)
+        else:
+            endpoint.SelectConfiguration(dbus.ByteArray(self.fixture[:4]), reply_handler=configured,
+                                         error_handler=failed)
+
+    @dbus.service.method(audio.ENDPOINT, in_signature='oa{sv}', sender_keyword='sender', path_keyword='path',
+                         async_callbacks=('success', 'error'))
+    def SetConfiguration(self, endpoint, properties, sender, path, success, error):
+        assert self.source_selection == 'explicit-endpoint' and path == REMOTE_SINK
+        assert (sender, endpoint) == self.endpoint
+        self.explicit_configurations += 1
+        self.configure(success, error, explicit=properties['Capabilities'])
 
     @dbus.service.method(audio.DEVICE, in_signature='s', async_callbacks=('success', 'error'))
     def ConnectProfile(self, uuid, success, error):
-        assert self.role == 'source' and uuid == audio.SINK
+        assert self.role == 'source' and uuid == audio.SINK and self.source_selection != 'explicit-endpoint'
         self.connect_calls += 1
         if self.connect_calls == 1:
             error(dbus.DBusException('busy', name='org.bluez.Error.InProgress'))
             return
         assert self.authorized
-        self.configure(success, error)
+        if self.source_selection == 'foreign-endpoint':
+            self.foreign_configured = True
+            success()
+            self.disconnected()
+        else:
+            self.configure(success, error)
 
     def disconnected(self):
         self.closed = True
@@ -365,15 +394,17 @@ class BlueZ(dbus.service.Object):
         pass
 
 
-def exercise(role, fixture):
+def exercise(role, fixture, source_selection=None):
     bus = dbus.SessionBus(private=True)
-    fake = BlueZ(bus, role, fixture.read_bytes())
+    fake = BlueZ(bus, role, fixture.read_bytes(), source_selection=source_selection)
     args = SimpleNamespace(role=role, seconds=5, sbc=fixture if role != 'control' else None,
                            peer_file=None, packets=1, play=int(role == 'control'),
                            inquiry_periods=8, input=Path('mock-audio-input.bin'),
-                           digest=None)
+                           digest=None, after_bond_seconds=0.002 if source_selection == 'explicit-endpoint' else 0)
     record = {'packets': 0, 'sbc_bytes': 0, 'frames': 0, 'play': 0, 'cleanup_errors': []}
     peer = fake.peer = audio.AudioPeer(args, record)
+    if role == 'source':
+        peer.selected_device = BOARD
 
     def publish(path, data):
         assert path == args.input and data[:16] == peer.fixture_uuid.bytes[::-1]
@@ -383,25 +414,39 @@ def exercise(role, fixture):
     try:
         with patch.object(audio, 'publish_input', side_effect=publish):
             peer.run()
-    except audio.FixtureError:
+    except audio.FixtureError as error:
         if fake.error:
             raise fake.error
-        raise
+        assert source_selection == 'foreign-endpoint' and str(error) == 'source-endpoint-not-selected'
     finally:
         try:
             peer.close()
         finally:
             fake.close()
-    assert fake.error is None and record['stage'] == 'complete' and record['bonded']
+    assert fake.error is None and record['bonded']
     assert fake.authorized and record['pairing_callbacks']['service-authorized'] == 1
     assert fake.removed and not any(fake.flags.values()) and not record['cleanup_errors']
     assert all(value is None for value in (fake.endpoint, fake.player, fake.agent)) and not fake.profiles
+    if source_selection == 'foreign-endpoint':
+        assert record['stage'] == 'source-profile-connected' and not record['packets'] and not fake.sockets
+        return
+    assert record['stage'] == 'complete'
     if role == 'control':
         assert record['play'] == 1
     else:
         assert record['packets'] == 1 and record['frames'] == 4 and record['sbc_bytes'] == 332
     if role == 'source':
-        assert fake.connect_calls == 2
+        if source_selection == 'explicit-endpoint':
+            assert record['source_selection'] == source_selection
+            assert record['after_bond_delay_elapsed']
+            assert record['compatible_sink_endpoints'] == fake.explicit_configurations == 1
+            assert not fake.connect_calls and not record.get('configuration_selections')
+        else:
+            assert record['source_selection'] == 'connect-profile'
+            assert fake.connect_calls == 2 and not record['compatible_sink_endpoints']
+            assert record['configuration_selections'] == 1
+    if role in ('source', 'sink'):
+        assert record['sbc_configuration'] == fixture.read_bytes()[:4].hex()
 
 
 def exercise_hfp():
@@ -488,9 +533,11 @@ def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     for role in ('source', 'sink', 'control'):
         exercise(role, args.sbc)
+    exercise('source', args.sbc, 'explicit-endpoint')
+    exercise('source', args.sbc, 'foreign-endpoint')
     exercise_hfp()
     exercise_unpublished_hfp()
-    print('Four Classic audio peer roles and the missing HFP advertisement check passed.')
+    print('Classic audio peer roles, scoped A2DP endpoint selection and missing HFP advertisement checks passed.')
 
 
 if __name__ == '__main__':

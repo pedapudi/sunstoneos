@@ -9,6 +9,7 @@ order. It is never copied to the result.
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -20,7 +21,7 @@ import dbus.service
 
 from bluetooth_classic_peer import ClassicPeer
 from bluetooth_central import METHOD_SECONDS
-from bluetooth_hid_peer import ADAPTER, BLUEZ, DEVICE, PROPERTIES, FixtureError, publish_input
+from bluetooth_hid_peer import ADAPTER, BLUEZ, DEVICE, OBJECT_MANAGER, PROPERTIES, FixtureError, publish_input
 from bluetooth_peer import GLib, signal_add
 
 MEDIA = 'org.bluez.Media1'
@@ -135,6 +136,7 @@ class Endpoint(dbus.service.Object):
     @dbus.service.method(ENDPOINT, in_signature='ay', out_signature='ay', sender_keyword='sender')
     def SelectConfiguration(self, capabilities, sender):
         self.peer.check_sender(sender)
+        self.peer.record['configuration_selections'] = self.peer.record.get('configuration_selections', 0) + 1
         return dbus.ByteArray(choose_sbc(bytes(capabilities), self.peer.capabilities))
 
     @dbus.service.method(ENDPOINT, in_signature='oa{sv}', sender_keyword='sender')
@@ -150,6 +152,7 @@ class Endpoint(dbus.service.Object):
         if self.peer.transport and self.peer.transport != transport:
             raise Refused()
         self.peer.transport = transport
+        self.peer.record['sbc_configuration'] = configuration.hex()
         self.peer.state = properties.get('State', 'idle')
         self.peer.loop.quit()
 
@@ -366,6 +369,32 @@ class AudioPeer(ClassicPeer):
         return result[0]
 
     def connect_sink(self):
+        scoped = self.selected_device is not None and self.device == self.selected_device
+        manager = self.interface('/', OBJECT_MANAGER)
+        self.record['stage'] = 'source-connecting'
+        if scoped:
+            endpoints = []
+            for path, interfaces in self.call(manager.GetManagedObjects).items():
+                endpoint = interfaces.get(ENDPOINT, {})
+                if (endpoint.get('Device') != self.device or endpoint.get('UUID') != SINK or
+                        endpoint.get('Codec') != 0):
+                    continue
+                try:
+                    configuration = choose_sbc(bytes(endpoint['Capabilities']), self.capabilities)
+                except (KeyError, FixtureError):
+                    continue
+                if configuration == self.capabilities:
+                    endpoints.append(path)
+            self.record['compatible_sink_endpoints'] = len(endpoints)
+            if len(endpoints) == 1:
+                self.record['source_selection'] = 'explicit-endpoint'
+                self.call(self.interface(endpoints[0], ENDPOINT).SetConfiguration,
+                          dbus.ObjectPath(PATH + '/endpoint'),
+                          dbus.Dictionary({'Capabilities': dbus.ByteArray(self.capabilities)}, signature='sv'))
+                self.record['stage'] = 'source-profile-connected'
+                return
+
+        self.record['source_selection'] = 'connect-profile'
         connect = self.interface(self.device, DEVICE).ConnectProfile
         try:
             self.call(connect, SINK)
@@ -375,23 +404,60 @@ class AudioPeer(ClassicPeer):
             # service resolution has completed.
             if error.get_dbus_name() != 'org.bluez.Error.InProgress':
                 raise
+            self.record['stage'] = 'source-sdp'
             self.wait(lambda: self.transport or self.devices[self.device].get('ServicesResolved'),
                       'remote-sdp', min(self.deadline, time.monotonic() + METHOD_SECONDS))
             if self.transport is None:
+                self.record['stage'] = 'source-connecting'
                 self.call(connect, SINK)
+        self.record['stage'] = 'source-profile-connected'
+        if scoped and self.transport is None:
+            managed = self.call(manager.GetManagedObjects)
+            if self.transport is None and any(
+                    transport.get('Device') == self.device and transport.get('UUID') == SOURCE
+                    for interfaces in managed.values() if (transport := interfaces.get(TRANSPORT))):
+                raise FixtureError('source-endpoint-not-selected')
+
+    def delay_source(self):
+        delay = self.args.after_bond_seconds
+        if not delay:
+            return
+        if time.monotonic() + delay >= self.deadline:
+            raise FixtureError('source-delay-exceeds-deadline')
+        self.record['stage'] = 'source-after-bond-delay'
+        elapsed = False
+
+        def ready():
+            nonlocal elapsed
+            elapsed = True
+            self.loop.quit()
+            return GLib.SOURCE_REMOVE
+
+        timer = GLib.timeout_add(math.ceil(delay * 1000), ready)
+        try:
+            self.wait(lambda: elapsed or self.board_closed, 'source-after-bond-delay')
+            if self.board_closed:
+                raise FixtureError('source-disconnected-during-delay')
+        finally:
+            if GLib.MainContext.default().find_source_by_id(timer):
+                GLib.source_remove(timer)
+        self.record['after_bond_delay_elapsed'] = True
 
     def run(self):
         self.prepare()
         self.record['stage'] = 'endpoint-registered'
         if self.args.role in ('source', 'control'):
             self.wait(lambda: self.device is not None, 'board-connection')
+            self.record['stage'] = 'board-bond'
             self.board_bonded = self.bond_present(self.properties())
             self.wait(lambda: self.board_bonded, 'board-bond')
+            self.record['bonded'] = True
         if self.args.role == 'control':
             self.wait(lambda: self.record['play'] >= self.args.play, 'media-play')
             self.wait(lambda: self.board_closed, 'board-disconnect')
         else:
             if self.args.role == 'source':
+                self.delay_source()
                 self.connect_sink()
             self.wait(lambda: self.transport is not None and self.board_bonded, 'media-config')
             if self.args.role == 'sink':
@@ -439,12 +505,17 @@ def main():
     parser.add_argument('--play', type=int, default=0)
     parser.add_argument('--digest')
     parser.add_argument('--seconds', type=float, default=60)
+    parser.add_argument('--after-bond-seconds', type=float, default=0,
+                        help='delay source profile setup after bonding with the identified board')
     parser.add_argument('--record', type=Path, required=True)
     args = parser.parse_args()
     if args.replace_identified_fixture_bond and not args.identify_central_input:
         parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if args.identify_central_input and args.peer_file:
         parser.error('use a single peer identity input')
+    if (not math.isfinite(args.after_bond_seconds) or args.after_bond_seconds < 0 or
+            (args.after_bond_seconds and (args.role != 'source' or not args.identify_central_input))):
+        parser.error('--after-bond-seconds requires a nonnegative delay, --role source and --identify-central-input')
     if (args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30 or args.play < 0 or
             args.role == 'source' and not args.sbc or
             args.role == 'sink' and (not args.packets or args.packets < 1) or
