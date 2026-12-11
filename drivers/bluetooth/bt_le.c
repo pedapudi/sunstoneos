@@ -38,6 +38,10 @@
 #define SIG_COMMAND_REJECT 0x01u
 #define SIG_PARAMETER_UPDATE_REQUEST 0x12u
 #define SIG_PARAMETER_UPDATE_RESPONSE 0x13u
+#define UPDATE_HCI_PENDING UINT16_MAX
+/* Initial LE signalling response timer bounds (Core Vol 3 Part A 6.2.1). */
+#define LE_SIGNAL_RTX_MIN_US UINT64_C(1000000)
+#define LE_SIGNAL_RTX_MAX_US UINT64_C(60000000)
 #define SMP_PAIRING_REQUEST 0x01u
 #define SMP_PAIRING_FAILED 0x05u
 #define SMP_SECURITY_REQUEST 0x0bu
@@ -134,7 +138,7 @@ static void link_reset(struct bt_le_link *l)
     l->status=l->reason=0;l->handle=0;l->want=0;
     l->peripheral=l->confirmed=0;
     l->connected=l->current=(struct bt_le_params){0};l->params_changed=l->timing_generation=0;
-    l->update=BT_LE_UPDATE_IDLE;
+    l->update=BT_LE_UPDATE_IDLE;l->update_id=0;
     l->request=BT_LE_REQUEST_NONE;
     l->transport_step=TRANSPORT_IDLE;l->transport_changed=0;l->transport_by=0;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=l->unacked=0;
@@ -209,10 +213,12 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
     if(!le||i>=le->count)return -1;
     struct bt_le_link *l=at(le,i);
     if(l->state!=BT_LE_CONNECTED||l->request==BT_LE_REQUEST_NONE)return -1;
-    if(l->want||(accept&&l->update!=BT_LE_UPDATE_IDLE))return 0;
+    /* The central may fulfill a peripheral's L2CAP request with the LL Connection Parameters Request procedure. */
+    const int responding_to_update=l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->request==BT_LE_REQUEST_LL;
+    if(l->want||(accept&&l->update!=BT_LE_UPDATE_IDLE&&!responding_to_update))return 0;
     const struct bt_le_params *use=q?q:&l->request_params;
     if(accept&&!params_valid(use))return -1;
-    l->reply_params=*use;
+    if(accept)l->reply_params=*use;
     if(l->request==BT_LE_REQUEST_LL)l->want=accept?OP_LE_PARAM_REPLY:OP_LE_PARAM_NEGATIVE_REPLY;
     else{
         /* The signalling response first (result 0 accepted, 1 rejected), then the update the central performs. */
@@ -225,14 +231,23 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
     l->request=BT_LE_REQUEST_NONE;
     return 1;
 }
+static void update_l2cap(struct bt_le_link *l)
+{
+    l->update=BT_LE_UPDATE_L2CAP_QUEUED;l->update_method=SS_BLE_PARAM_UPDATE_L2CAP;
+    l->update_command_status=0xff;l->update_status=UPDATE_HCI_PENDING;
+}
 int bt_le_update_params(struct bt_le *le,unsigned i,const struct bt_le_params *q,uint64_t deadline)
 {
     if(!le||i>=le->count||!q||!params_valid(q))return -1;
     struct bt_le_link *l=at(le,i);
-    if(l->state!=BT_LE_CONNECTED||l->peripheral)return -1;
+    if(l->state!=BT_LE_CONNECTED)return -1;
     if(l->want||l->request!=BT_LE_REQUEST_NONE||l->update!=BT_LE_UPDATE_IDLE)return 0;
-    l->reply_params=*q;l->want=OP_LE_CONNECTION_UPDATE;l->update=BT_LE_UPDATE_QUEUED;
-    l->procedure_by=deadline;l->update_command_status=0xff;
+    l->procedure_by=deadline;l->reply_params=*q;
+    if(l->peripheral&&!le->ll_param_request)update_l2cap(l);
+    else{
+        l->want=OP_LE_CONNECTION_UPDATE;l->update=BT_LE_UPDATE_QUEUED;
+        l->update_command_status=0xff;l->update_method=SS_BLE_PARAM_UPDATE_HCI;
+    }
     return 1;
 }
 static void update_done(struct bt_le_link *l,unsigned status)
@@ -299,16 +314,30 @@ static int signal_frame(struct bt_le *le,unsigned i,const uint8_t *p,unsigned n)
     struct bt_le_link *l=at(le,i);
     if(n<4)return 1;
     const unsigned code=p[0],id=p[1];
-    /* Responses to requests this host never sent, and a reject, need no answer. */
-    if(code==SIG_COMMAND_REJECT||code==SIG_PARAMETER_UPDATE_RESPONSE||!id)return 1;
-    if(code==SIG_PARAMETER_UPDATE_REQUEST&&n==12&&l->request==BT_LE_REQUEST_NONE&&!l->want){
+    if(!id)return 1;
+    if(code==SIG_COMMAND_REJECT||code==SIG_PARAMETER_UPDATE_RESPONSE){
+        if(l->update==BT_LE_UPDATE_L2CAP_WAIT&&id==l->update_id&&l->update_command_status==0xffu){
+            unsigned result=2;
+            if(le16(p+2)==n-4u){
+                if(code==SIG_COMMAND_REJECT&&n>=6)result=1;
+                if(code==SIG_PARAMETER_UPDATE_RESPONSE&&n==6)result=le16(p+4);
+            }
+            if(result<=1){
+                l->update_command_status=(uint8_t)result;
+                if(result)update_done(l,UNACCEPTABLE_PARAMETERS);
+                else if(l->update_status!=UPDATE_HCI_PENDING)l->update=BT_LE_UPDATE_DONE;
+            }
+        }
+        return 1;
+    }
+    if(!l->peripheral&&code==SIG_PARAMETER_UPDATE_REQUEST&&n==12&&l->request==BT_LE_REQUEST_NONE&&!l->want){
         l->request=BT_LE_REQUEST_L2CAP;l->request_id=(uint8_t)id;
         l->request_params=(struct bt_le_params){le16(p+4),le16(p+6),le16(p+8),le16(p+10)};
         return 1;
     }
     /* A second update request while one is pending is refused (result 1); anything else is not understood (reason 0). */
     uint8_t r[6]={SIG_COMMAND_REJECT,(uint8_t)id,2,0,0,0};
-    if(code==SIG_PARAMETER_UPDATE_REQUEST){r[0]=SIG_PARAMETER_UPDATE_RESPONSE;r[4]=1;}
+    if(!l->peripheral&&code==SIG_PARAMETER_UPDATE_REQUEST){r[0]=SIG_PARAMETER_UPDATE_RESPONSE;r[4]=1;}
     const int q=bt_le_send(le,i,BT_LE_CID_SIGNAL,0,r,6);
     if(q==1)++l->signal_replies;
     return q;
@@ -472,6 +501,7 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         const uint8_t *commands=le->hci->identity.supported_commands;
         if(!status&&event==EV_COMMAND_COMPLETE&&n==12){
             le->local_features=(uint8_t)transport_features(p+6);
+            le->ll_param_request=(p[6]>>1)&1u;
             le->peripheral_feature_exchange=(p[6]>>3)&1u;
             le->phy_events=(p[7]&0x09u)!=0; /* LE 2M and LE Coded, feature bits 8 and 11. */
             if(commands[35]&0x40u)le->usable_features=le->local_features&SS_BLE_PHY_2M;
@@ -516,7 +546,8 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         if(!l||(event!=EV_COMMAND_STATUS&&status!=0x01))return refused(le,event,status);
         if(l->update==BT_LE_UPDATE_COMMAND){
             l->update_command_status=(uint8_t)status;
-            if(status)update_done(l,status);
+            if(l->peripheral&&l->state==BT_LE_CONNECTED&&(status==0x01||status==0x1a))update_l2cap(l);
+            else if(status)update_done(l,status);
             else l->update=BT_LE_UPDATE_WAIT;
             return 1;
         }
@@ -667,7 +698,17 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
                 if(l->current.interval_min!=interval||l->current.latency!=latency)++l->timing_generation;
                 l->current=(struct bt_le_params){interval,interval,latency,le16(p+10)};
                 l->params_changed=1;}
-            if(l->update==BT_LE_UPDATE_WAIT)update_done(l,p[3]);
+            if(l->update==BT_LE_UPDATE_WAIT){
+                if(l->peripheral&&l->state==BT_LE_CONNECTED&&p[3]==0x1a)update_l2cap(l);
+                else update_done(l,p[3]);
+            }
+            if(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->update_status==UPDATE_HCI_PENDING&&
+               (l->update_command_status!=0xffu||
+                (!p[3]&&l->current.interval_min>=l->reply_params.interval_min&&
+                 l->current.interval_min<=l->reply_params.interval_max&&l->current.latency<=l->reply_params.latency))){
+                update_done(l,p[3]);
+                if(l->update_command_status==0xffu)l->update=BT_LE_UPDATE_L2CAP_WAIT;
+            }
             if(l->update==BT_LE_UPDATE_PEER_WAIT)l->update=BT_LE_UPDATE_IDLE;
             return 1;
         }
@@ -755,7 +796,7 @@ static int link_command(struct bt_le *le,unsigned i,uint64_t now)
     const int r=issue(le,op,i,p,n,now);
     if(r==1){
         l->want=0;
-        if(op==OP_LE_CONNECTION_UPDATE||op==OP_LE_PARAM_REPLY){
+        if((op==OP_LE_CONNECTION_UPDATE||op==OP_LE_PARAM_REPLY)&&l->update!=BT_LE_UPDATE_L2CAP_WAIT){
             if(l->update==BT_LE_UPDATE_QUEUED)l->update=BT_LE_UPDATE_COMMAND;
             else{
                 l->update=BT_LE_UPDATE_PEER_COMMAND;
@@ -792,8 +833,8 @@ static void frame_sent(struct bt_le *le,unsigned i)
 }
 static int timed_update(const struct bt_le_link *l)
 {
-    return l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_COMMAND||
-        l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT;
+    return l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED||l->update==BT_LE_UPDATE_COMMAND||
+        l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT||l->update==BT_LE_UPDATE_L2CAP_WAIT;
 }
 int bt_le_advance(struct bt_le *le,uint64_t now)
 {
@@ -807,13 +848,29 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         if(l->state==BT_LE_CONNECTED){
             answer(le,i);
             if(timed_update(l)&&now>=l->procedure_by){
-                if(l->update==BT_LE_UPDATE_QUEUED){
-                    l->want=0;update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+                if(l->update==BT_LE_UPDATE_QUEUED||l->update==BT_LE_UPDATE_L2CAP_QUEUED){
+                    if(l->update==BT_LE_UPDATE_QUEUED)l->want=0;
+                    update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
                 }else{
                     /* HCI update completions identify only the handle. Retire it before another update can start. */
                     if(l->update!=BT_LE_UPDATE_PEER_WAIT)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
                     (void)bt_le_disconnect(le,i);
                     continue;
+                }
+            }
+            if(l->update==BT_LE_UPDATE_L2CAP_QUEUED){
+                /* If LL parameter request is unsupported, Vol 3 Part A 4.20 provides the peripheral's fallback. */
+                if(l->procedure_by-now<LE_SIGNAL_RTX_MIN_US)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+                else{
+                    const uint8_t id=l->update_id==UINT8_MAX?1:(uint8_t)(l->update_id+1);
+                    uint8_t request[12]={SIG_PARAMETER_UPDATE_REQUEST,id,8,0};
+                    params_put(request+4,&l->reply_params);
+                    const int sent=bt_le_send(le,i,BT_LE_CID_SIGNAL,0,request,sizeof(request));
+                    if(sent==1){
+                        l->update=BT_LE_UPDATE_L2CAP_WAIT;l->update_id=id;
+                        if(l->procedure_by-now>LE_SIGNAL_RTX_MAX_US)l->procedure_by=now+LE_SIGNAL_RTX_MAX_US;
+                    }
+                    if(sent<0)return fault(le);
                 }
             }
             if(now>=l->transport_by){

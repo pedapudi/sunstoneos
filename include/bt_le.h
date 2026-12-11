@@ -60,7 +60,8 @@ enum bt_le_link_state { BT_LE_FREE, BT_LE_CONNECTING, BT_LE_CANCELLING, BT_LE_CO
  * signalling channel (Connection Parameter Update Request, with its identifier). */
 enum bt_le_request { BT_LE_REQUEST_NONE, BT_LE_REQUEST_LL, BT_LE_REQUEST_L2CAP };
 enum bt_le_update { BT_LE_UPDATE_IDLE, BT_LE_UPDATE_QUEUED, BT_LE_UPDATE_COMMAND, BT_LE_UPDATE_WAIT,
-    BT_LE_UPDATE_DONE, BT_LE_UPDATE_PEER_COMMAND, BT_LE_UPDATE_PEER_WAIT };
+    BT_LE_UPDATE_DONE, BT_LE_UPDATE_PEER_COMMAND, BT_LE_UPDATE_PEER_WAIT, BT_LE_UPDATE_L2CAP_QUEUED,
+    BT_LE_UPDATE_L2CAP_WAIT };
 struct bt_le_params { uint16_t interval_min, interval_max, latency, supervision; };
 struct bt_le_frame { uint16_t length, sent; uint8_t *bytes; };
 struct bt_le_link {
@@ -80,7 +81,7 @@ struct bt_le_link {
     uint32_t params_changed, timing_generation;
     uint32_t update_generation;
     uint16_t update_status;
-    uint8_t update, update_command_status;
+    uint8_t update, update_command_status, update_id, update_method;
     /* A pending request from the peer, and this host's answer. */
     enum bt_le_request request;
     uint8_t request_id;
@@ -116,7 +117,7 @@ struct bt_le {
     uint16_t acl_length;
     unsigned acl_capacity, acl_credits, att_mtu, pdu_max;
     struct ss_ble_data_length maximum_length;
-    uint8_t local_features, usable_features, read_peer_features, peripheral_feature_exchange, phy_events;
+    uint8_t local_features, usable_features, read_peer_features, peripheral_feature_exchange, phy_events, ll_param_request;
     /* The links: count entries of stride bytes from base, each a struct bt_le_link followed by
      * BT_LE_LINK_BUFFERS(count, att_mtu) bytes. */
     uint8_t *base;

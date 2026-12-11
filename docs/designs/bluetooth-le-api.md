@@ -152,13 +152,15 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   `DISCONNECTED` with the reason, `PARAMS_UPDATED`, and `PARAM_REQUEST`, which
   the application answers with `ss_ble_param_reply`. The service unmasks
   the HCI LE Remote Connection Parameter Request event. In measurement
-  builds, `CONNECTED.initial_interval` comes from the controller's LE
-  Connection Complete event. The existing `params` field contains the
+  builds, `CONNECTED.initial_interval` and `initial_latency` come from the
+  controller's LE Connection Complete event. The `params` field contains the
   current parameters when the service publishes `CONNECTED`, after the
   ATT MTU exchange. A parameter update can occur between those events.
   An application can post `ss_ble_update_params(link, parameters, timeout_ms)`
-  on an open central link.
-  `PARAM_UPDATE_DONE` reports Command Status separately from the
+  on an open link. A peripheral uses the Link Layer procedure when available
+  and falls back to LE signalling if the controllers lack support. See
+  Core 5.4 Vol 6 Part B §5.1.1 and Vol 3 Part A §4.20.
+  `PARAM_UPDATE_DONE` names the method and reports its result separately from the
   connection update result and supplies the parameters the controller
   reports after the procedure. At the caller's deadline the owner reports the
   timeout and disconnects if it already sent the command. The
@@ -217,6 +219,14 @@ and starts both bursts after observing the required conditions. A link
 generation in the SDK events counts changes to interval, peripheral latency,
 PHY and data length. The decoder requires the start and disconnection
 generations to match even if a later update restored the initial values.
+
+The reverse-role fixture connects from BlueZ to the board's GATT service.
+The board requests 7.5 ms as a peripheral and indicates readiness after
+observing the exact interval, zero latency, 2M PHY and 251 octets in both
+directions. BlueZ acquires a Write Command socket and a notification socket
+for the two 64 KiB streams. The controller's initial and applied
+parameters, the update method and the stable stream witness are captured
+without changing adapter-wide settings. [BlueZ GATT API](https://bluez.readthedocs.io/en/latest/gatt-api/)
 
 ### Concurrent link fixture
 

@@ -554,6 +554,91 @@ static void peripheral_cases(void)
     puts("LE peripheral: incoming connection, confirmation behind an ATT request, late connection retirement and link reuse.");
 }
 
+static void peripheral_update(void)
+{
+    struct fixture f;struct bt_le le;
+    const uint8_t incoming[19]={1,0,0x40,0,1,1,1,2,3,4,5,0xc6,0x28,0,0,0,0x2a,0,0};
+    const struct bt_le_params desired={6,6,0,0x2a};
+    const uint8_t sent_request[]={HCI_ACLDATA_PKT,0x40,0,16,0,12,0,5,0,0x12,1,8,0,6,0,6,0,0,0,0x2a,0};
+    const uint8_t accepted[]={6,0,5,0,0x13,1,2,0,0,0};
+    const uint8_t wrong_id[]={6,0,5,0,0x13,2,2,0,0,0};
+    const uint8_t rejected[]={6,0,5,0,0x13,1,2,0,1,0};
+    const struct bt_hci_evt_le_conn_update_complete applied={.handle=0x40,.interval=6,.supv_timeout=0x2a};
+    const struct hci_cp_le_conn_update wire={.handle=0x40,.conn_interval_min=6,.conn_interval_max=6,
+                                             .supervision_timeout=0x2a};
+    for(unsigned mode=0;mode<7;++mode){
+        setup(&f,&le);
+        le.ll_param_request=mode>=4;
+        assert(bt_le_accept(&le,0)==1);
+        event(&f,0x3e,incoming,sizeof(incoming));route(&f,&le);
+        const struct bt_le_link *l=bt_le_link(&le,0);
+        const uint64_t deadline=f.now+2000000;
+        assert(bt_le_update_params(&le,0,&desired,deadline)==1);
+        if(mode>=4){
+            command_at(&f,sent(&f,&le),BT_HCI_OP_LE_CONN_UPDATE,&wire,sizeof(wire));
+            assert(l->update_method==SS_BLE_PARAM_UPDATE_HCI);
+            cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,mode==5?0x1a:0);route(&f,&le);
+            if(mode==4){
+                le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+                assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&l->update_result.interval_min==6);
+                continue;
+            }
+            if(mode==6){
+                struct bt_hci_evt_le_conn_update_complete declined=applied;
+                declined.status=0x1a;
+                le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&declined,sizeof(declined));route(&f,&le);
+            }
+        }
+        const size_t start=sent(&f,&le);
+        assert(f.tn==start+sizeof(sent_request)&&!memcmp(f.tx+start,sent_request,sizeof(sent_request)));
+        assert(l->update_method==SS_BLE_PARAM_UPDATE_L2CAP);
+        acl_in(&f,0x2040,wrong_id,sizeof(wrong_id));route(&f,&le);
+        assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->update_command_status==0xff);
+        assert(bt_le_update_params(&le,0,&desired,deadline)==0);
+        if(mode==2){
+            acl_in(&f,0x2040,rejected,sizeof(rejected));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==0x3b&&l->update_command_status==1);
+            continue;
+        }
+        if(mode==1){
+            struct bt_hci_evt_le_conn_update_complete unrelated=applied;
+            unrelated.interval=0x18;
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&unrelated,sizeof(unrelated));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->current.interval_min==0x18);
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&!l->update_status&&l->update_result.interval_min==6);
+        }
+        acl_in(&f,0x2040,accepted,sizeof(accepted));route(&f,&le);
+        assert(!l->update_command_status);
+        if(mode==3){
+            assert(bt_le_next_deadline(&le,UINT64_MAX)==deadline);
+            const uint8_t disconnect[3]={0x40,0,0x13};
+            const size_t close_at=f.tn;
+            assert(bt_le_advance(&le,deadline)==1);
+            step(&f,64);step(&f,64);
+            command_at(&f,close_at,0x0406,disconnect,sizeof(disconnect));
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+            assert(l->state==BT_LE_DISCONNECTING&&l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT);
+            continue;
+        }
+        if(mode==0||mode>=5){
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT&&l->current.interval_min==0x28);
+            /* The central can implement the accepted change using the LL parameter request. */
+            const uint8_t ll_request[11]={0x06,0x40,0,6,0,6,0,0,0,0x2a,0};
+            const uint8_t reply[14]={0x40,0,6,0,6,0,0,0,0x2a,0,0,0,0,0};
+            const uint8_t replied[3]={0,0x40,0};
+            event(&f,0x3e,ll_request,sizeof(ll_request));route(&f,&le);
+            assert(bt_le_param_reply(&le,0,1,NULL)==1);
+            command_at(&f,sent(&f,&le),BT_HCI_OP_LE_CONN_PARAM_REQ_REPLY,reply,sizeof(reply));
+            complete(&f,BT_HCI_OP_LE_CONN_PARAM_REQ_REPLY,replied,sizeof(replied));route(&f,&le);
+            assert(l->update==BT_LE_UPDATE_L2CAP_WAIT);
+            le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+        }
+        assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&l->update_result.interval_min==6);
+    }
+    puts("LE peripheral update: LL request, L2CAP fallback, refusal, matching outcomes and deadline.");
+}
+
 static void security_store(void)
 {
     struct fixture f;struct bt_le le;setup_mode(&f,&le,1);connect(&f,&le,0,0x40);
@@ -803,6 +888,7 @@ int main(void)
     link_cases();
     declared_multiple_links();
     peripheral_cases();
+    peripheral_update();
     security_store();
     gatt();
     gatt_server();

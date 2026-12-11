@@ -1055,6 +1055,9 @@ static int att_server(unsigned i,const uint8_t *p,size_t n)
     if(type==SS_BLE_EVENT_WRITTEN||type==SS_BLE_EVENT_WRITE_REQUEST){
         e->length=(uint16_t)(n-3);
         if(e->length)memcpy(e->data,p+3,e->length);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        e->received_ticks=bt_le_receive_ticks(&ble.le,i);
+#endif
     }
     if(type==SS_BLE_EVENT_WRITTEN){
         store_value(&ss_ble.attributes[r->handle-1],p+3,e->length);
@@ -1211,7 +1214,7 @@ static void link_connected(unsigned i)
     if(!link_event(i,K_CONNECTED,SS_BLE_EVENT_CONNECTED,&e))return;
     e->address_type=l->peer_type;memcpy(e->address,l->peer,6);set_params(&e->params,&l->current);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-    e->initial_interval=l->connected.interval_min;
+    e->initial_interval=l->connected.interval_min;e->initial_latency=l->connected.latency;
 #endif
     e->event_type=l->peripheral?SS_BLE_PERIPHERAL:SS_BLE_CENTRAL;
     e->token=l->timing_generation;
@@ -1221,11 +1224,12 @@ static void link_connected(unsigned i)
     push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;++ble.open_links;
 }
 static int link_update_event(unsigned i,const struct bt_le_params *params,unsigned status,unsigned command,
-                             uint32_t generation)
+                             unsigned method,uint32_t generation)
 {
     struct ss_ble_event *e;
     if(!link_event(i,K_UPDATE_DONE,SS_BLE_EVENT_PARAM_UPDATE_DONE,&e))return 0;
-    set_params(&e->params,params);e->status=(uint16_t)status;e->event_type=(uint8_t)command;e->token=generation;
+    set_params(&e->params,params);e->status=(uint16_t)status;e->event_type=(uint8_t)command;
+    e->offset=(uint16_t)method;e->token=generation;
     push();
     return 1;
 }
@@ -1257,7 +1261,7 @@ static void link_service(unsigned i,uint64_t now)
         if(r){
             atomic_fetch_and_explicit(&k->wanted,~W_UPDATE,memory_order_acq_rel);
             if(r<0&&l->state==BT_LE_CONNECTED)
-                (void)link_update_event(i,&l->current,expired?SS_BLE_PARAM_UPDATE_TIMEOUT:0x12,0xff,l->timing_generation);
+                (void)link_update_event(i,&l->current,expired?SS_BLE_PARAM_UPDATE_TIMEOUT:0x12,0xff,0,l->timing_generation);
         }
     }
     if(want&W_GATT){
@@ -1319,7 +1323,7 @@ static void link_service(unsigned i,uint64_t now)
         }
     }
     if(k->connected_queued&&l->update==BT_LE_UPDATE_DONE&&
-       link_update_event(i,&l->update_result,l->update_status,l->update_command_status,l->update_generation))
+       link_update_event(i,&l->update_result,l->update_status,l->update_command_status,l->update_method,l->update_generation))
         l->update=BT_LE_UPDATE_IDLE;
     if(l->state==BT_LE_CLOSED&&!k->ended&&l->update!=BT_LE_UPDATE_DONE)link_end(i);
 }
@@ -1832,7 +1836,7 @@ int ss_ble_update_params(unsigned i,const struct ss_ble_params *params,uint32_t 
 {
     if(!link_valid(i)||!params||!timeout_ms)return -1;
     struct link *k=link_at(i);
-    if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN||k->le.peripheral)return -1;
+    if(atomic_load_explicit(&k->phase,memory_order_acquire)!=L_OPEN)return -1;
     if(atomic_exchange_explicit(&k->update_busy,1,memory_order_acq_rel))return 0;
     k->connect_params=(struct bt_le_params){params->interval_min,params->interval_max,params->latency,
                                            params->supervision};

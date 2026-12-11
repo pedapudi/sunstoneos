@@ -527,6 +527,10 @@ void bluetooth_check_main(const struct ss_grant *grant)
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
     if (grant->region_count && grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_input))
         bluetooth_check_peripheral(grant);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if (grant->region_count && grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_exact_input))
+        bluetooth_check_peripheral(grant);
+#endif
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
     in = grant->regions[0].base;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
