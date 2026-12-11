@@ -1,0 +1,7 @@
+--- a/src/rsn_supp/wpa.c
++++ b/src/rsn_supp/wpa.c
+@@ -2808,3 +2808,3 @@
+
+-	sm->ctx->sae_pw_id_change(sm->ctx->ctx, wa);
++	SS_STACK_LOAD(wpa_sm_ctx.sae_pw_id_change, sm->ctx->sae_pw_id_change)(sm->ctx->ctx, wa);
+ }
