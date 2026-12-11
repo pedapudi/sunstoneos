@@ -287,7 +287,8 @@ IMAGES = {
         '-DSUNSTONE_A733_OS_SD_WRITE=ON',
     ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
-for profile in ('ret-gpu', 'ret-ssh-shell'):
+for profile in ('ret-gpu', 'ret-ssh-shell', 'ret-latency', 'ret-vdec', 'ret-venc',
+                'os-usb-ledger', 'os-deadline-owners', 'ret-bluetooth-hid-check'):
     shipping = IMAGES[profile]
     IMAGES[profile + '-kcfi'] = dict(shipping, configure=[*shipping['configure'],
         '-DSUNSTONE_STACK_KCFI_ANALYSIS=ON', '-DCMAKE_C_FLAGS=-fsanitize=kcfi', '-DCMAKE_CXX_FLAGS=-fsanitize=kcfi'])

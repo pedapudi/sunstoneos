@@ -16,6 +16,18 @@ GATE_RUNS = [
      '{build:ret-gpu-kcfi}/os-image/sunstone-a733-os-gpu-lifecycle/stack-kcfi-objects.txt'],
     ['--image', '{elf:ret-ssh-shell}', '--kcfi-image', '{elf:ret-ssh-shell-kcfi}', '--kcfi-objects',
      '{build:ret-ssh-shell-kcfi}/os-image/sunstone-a733-os-ssh-shell/stack-kcfi-objects.txt'],
+    ['--image', '{elf:ret-latency}', '--kcfi-image', '{elf:ret-latency-kcfi}', '--kcfi-objects',
+     '{build:ret-latency-kcfi}/os-image/sunstone-a733-os-latency/stack-kcfi-objects.txt'],
+    ['--image', '{elf:ret-vdec}', '--kcfi-image', '{elf:ret-vdec-kcfi}', '--kcfi-objects',
+     '{build:ret-vdec-kcfi}/os-image/sunstone-a733-os-vdec-check/stack-kcfi-objects.txt'],
+    ['--image', '{elf:ret-venc}', '--kcfi-image', '{elf:ret-venc-kcfi}', '--kcfi-objects',
+     '{build:ret-venc-kcfi}/os-image/sunstone-a733-os-venc-check/stack-kcfi-objects.txt'],
+    ['--image', '{elf:os-usb-ledger}', '--kcfi-image', '{elf:os-usb-ledger-kcfi}', '--kcfi-objects',
+     '{build:os-usb-ledger-kcfi}/os-image/sunstone-a733-os-hello/stack-kcfi-objects.txt'],
+    ['--image', '{elf:os-deadline-owners}', '--kcfi-image', '{elf:os-deadline-owners-kcfi}', '--kcfi-objects',
+     '{build:os-deadline-owners-kcfi}/os-image/sunstone-a733-os-storage-write-test/stack-kcfi-objects.txt'],
+    ['--image', '{elf:ret-bluetooth-hid-check}', '--kcfi-image', '{elf:ret-bluetooth-hid-check-kcfi}', '--kcfi-objects',
+     '{build:ret-bluetooth-hid-check-kcfi}/os-image/sunstone-a733-os-bluetooth-hid-check/stack-kcfi-objects.txt'],
 ]
 
 
