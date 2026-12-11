@@ -8,6 +8,7 @@ import struct
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 import dbus
 import dbus.mainloop.glib
@@ -41,11 +42,13 @@ class BlueZ(dbus.service.Object):
             self.add_to_connection(bus, path)
         self.connected = self.bonded = False
         self.flags = {'Discoverable': False, 'Pairable': False}
-        self.profile = self.agent = self.endpoint = self.player = None
+        self.profiles = {}
+        self.agent = self.endpoint = self.player = None
         self.error = None
         self.closed = self.removed = False
         self.sockets = ()
         self.marker = self.hf_io = self.hf_audio = None
+        self.hfp_profile = self.hfp_uuid = None
         self.at_requests = self.pcm_samples = self.connect_calls = 0
         self.authorized = False
 
@@ -85,18 +88,27 @@ class BlueZ(dbus.service.Object):
         self.agent = None
 
     @dbus.service.method(MANAGER, in_signature='osa{sv}', sender_keyword='sender')
-    def RegisterProfile(self, path, marker, options, sender):
-        assert str(marker) in options['ServiceRecord'] and options['Role'] == 'server'
-        self.profile = (sender, path)
-        self.marker = str(marker)
-        if self.role == 'hfp':
-            assert options['Channel'] == hfp.HF_CHANNEL and options['RequireAuthentication']
-            assert '<uuid value="0x111e"/>' in options['ServiceRecord']
+    def RegisterProfile(self, path, uuid, options, sender):
+        assert path not in self.profiles and options['Role'] == 'server'
+        assert options['RequireAuthentication'] and options['RequireAuthorization']
+        record = ElementTree.fromstring(options['ServiceRecord'])
+        classes = [item.attrib['value'] for item in record.findall("attribute[@id='0x0001']/sequence/uuid")]
+        if path.endswith('/inquiry_marker'):
+            assert classes == [uuid] and 'Channel' not in options
+            assert record.find("attribute[@id='0x0004']") is None
+            self.marker = uuid
+        else:
+            assert self.role == 'hfp' and path.endswith('/hands_free')
+            assert classes == [uuid, '0x111e', '0x1203']
+            channel = record.find("attribute[@id='0x0004']/sequence/sequence/uint8")
+            assert options['Channel'] == int(channel.attrib['value'], 16) == hfp.HF_CHANNEL
+            self.hfp_uuid = uuid
+            self.hfp_profile = (sender, path)
+        self.profiles[path] = uuid
 
     @dbus.service.method(MANAGER, in_signature='o')
     def UnregisterProfile(self, path):
-        assert self.profile[1] == path
-        self.profile = None
+        del self.profiles[path]
 
     @dbus.service.method(audio.PROPERTIES, in_signature='s', out_signature='a{sv}')
     def GetAll(self, interface):
@@ -111,7 +123,7 @@ class BlueZ(dbus.service.Object):
             return 'pending'
         assert interface == ADAPTER
         if field == 'UUIDs':
-            return dbus.Array([self.marker], signature='s')
+            return dbus.Array([self.marker] if self.marker is not None else [], signature='s')
         return dbus.Boolean(self.flags[field])
 
     @dbus.service.method(audio.PROPERTIES, in_signature='ssv')
@@ -162,7 +174,8 @@ class BlueZ(dbus.service.Object):
             dbus.ObjectPath(BOARD), reply_handler=self.paired, error_handler=self.failed)
 
     def paired(self):
-        active = {'sink': audio.ADVANCED_AUDIO, 'control': audio.AVRCP_REMOTE}.get(self.role, self.marker)
+        active = {'sink': audio.ADVANCED_AUDIO, 'control': audio.AVRCP_REMOTE,
+                  'hfp': self.hfp_uuid}.get(self.role, self.marker)
         related = audio.AVRCP_REMOTE if self.role == 'sink' else audio.ADVANCED_AUDIO
         hid = '00001124-0000-1000-8000-00805f9b34fb'
         checks = iter([
@@ -263,7 +276,7 @@ class BlueZ(dbus.service.Object):
 
         for sock, callback in ((remote, respond), (peer_media, capture)):
             audio.GLib.io_add_watch(sock.fileno(), audio.GLib.PRIORITY_DEFAULT, audio.GLib.IO_IN, callback)
-        self.remote(self.profile, 'org.bluez.Profile1').NewConnection(
+        self.remote(self.hfp_profile, 'org.bluez.Profile1').NewConnection(
             dbus.ObjectPath(BOARD), UnixFd(control.fileno()), dbus.Dictionary({}, signature='sv'),
             reply_handler=lambda: None, error_handler=self.failed)
 
@@ -359,7 +372,7 @@ def exercise(role, fixture):
     assert fake.error is None and record['stage'] == 'complete' and record['bonded']
     assert fake.authorized and record['pairing_callbacks']['service-authorized'] == 1
     assert fake.removed and not any(fake.flags.values()) and not record['cleanup_errors']
-    assert all(value is None for value in (fake.endpoint, fake.player, fake.agent, fake.profile))
+    assert all(value is None for value in (fake.endpoint, fake.player, fake.agent)) and not fake.profiles
     if role == 'control':
         assert record['play'] == 1
     else:
@@ -377,6 +390,8 @@ def exercise_hfp():
 
     def publish(path, data):
         assert path == args.input and data == peer.fixture_uuid.bytes[::-1] + b'\x08'
+        assert fake.marker == str(peer.fixture_uuid) and fake.hfp_uuid != fake.marker
+        assert set(fake.profiles.values()) == {fake.marker, fake.hfp_uuid}
         fake.defer(fake.pair)
 
     try:
@@ -397,7 +412,7 @@ def exercise_hfp():
     assert fake.authorized and record['pairing_callbacks']['service-authorized'] == 1
     assert fake.at_requests == record['at_responses'] == 4 and fake.removed
     assert record['pcm_samples'] == fake.pcm_samples >= hfp.CAPTURE_SAMPLES
-    assert fake.profile is fake.agent is None and not record['cleanup_errors']
+    assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
 
 
 def main():

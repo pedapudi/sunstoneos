@@ -11,6 +11,7 @@ import signal
 import socket
 import struct
 import time
+import uuid
 
 import dbus
 
@@ -30,13 +31,13 @@ RX_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
 HF_CHANNEL = 7  # BlueZ src/profile.c's default HF channel.
 
 
-def service_record(marker):
-    # HFP 1.9 section 6.3. Put the synthetic inquiry marker first so the
-    # BlueZ adapter publishes it, while the standard HF class matches SDP.
+def service_record(service):
+    # HFP 1.9 section 6.3. The standard HF class matches the board's SDP
+    # query. BlueZ uses the private UUID to authorize the RFCOMM service.
     return (
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<record><attribute id="0x0001"><sequence>'
-        f'<uuid value="{marker}"/><uuid value="0x111e"/><uuid value="0x1203"/>'
+        f'<uuid value="{service}"/><uuid value="0x111e"/><uuid value="0x1203"/>'
         '</sequence></attribute><attribute id="0x0004"><sequence>'
         '<sequence><uuid value="0x0100"/></sequence>'
         f'<sequence><uuid value="0x0003"/><uint8 value="0x{HF_CHANNEL:02x}"/></sequence>'
@@ -205,15 +206,15 @@ class HandsFreePeer(ClassicPeer):
 
     def run(self):
         self.setup()
-        self.register('hands_free', self.fixture_uuid, Channel=dbus.UInt16(HF_CHANNEL),
-                      ServiceRecord=service_record(self.fixture_uuid))
-        if str(self.fixture_uuid) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
-            raise FixtureError('hfp-sdp-registration')
+        service = uuid.uuid4()
+        profile = self.register('hands_free', service, Channel=dbus.UInt16(HF_CHANNEL),
+                                ServiceRecord=service_record(service))
+        self.register_marker()
+        self.require_marker()
         self.enable('Pairable')
         self.enable('Discoverable')
         self.record['stage'] = 'registered'
         publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([self.args.inquiry_periods]))
-        profile, = self.profiles
         self.wait(lambda: profile.channel is not None, 'hfp-rfcomm')
         if not self.bond_present(self.properties()):
             raise FixtureError('hfp-bond')
