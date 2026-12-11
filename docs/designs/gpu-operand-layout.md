@@ -30,28 +30,43 @@ weight in S0, an expanded activation in S1 and a wide partial sum in S2.
 ## Expand operands once per workgroup tile
 
 A 32-lane task produces 16 rows by 16 channels, eight outputs per lane.
-For a four-deep tile, the 16 weights per depth and 16 activations per
-depth occupy `4 × (16 + 16) = 128` full coefficient words. An eight-deep
-tile would use 256 words and exceed the raw local-program ABI limit of
-240. The tile keeps input storage packed and chooses one producer lane
-per expanded operand. Once the task publishes the tile, every consumer
-uses the sign-extended coefficient word. Four consecutive depths per
-row or channel give each lane a fixed base displacement and a lane-dependent
-coefficient index. A uniform barrier orders reads after writes and precedes
-reuse of the tile. The register layout leaves eight running partial sums
-per lane. An int32 partial covers at most 508 terms with four-term tiles,
-followed by the existing signed wide reduction.
+The input storage stays packed. A producer lane loads four consecutive
+depths and publishes their four sign-extended words at once. Two groups
+of 16 producer lanes cover eight depths. The whole coefficient tile uses
+`8 × (16 + 16) = 256` words. Four consecutive depths per row or channel
+give each consumer a fixed base displacement and a lane-dependent
+coefficient index. Each consumer reads its two activation vectors into
+temporary registers, then feeds the coefficient weights to the two
+rows of MACs. Uniform barriers order writes before reads and reads before
+reuse. The register layout leaves eight running partial sums per lane.
+Each int32 partial spans at most 504 terms, the largest multiple of eight
+below the worst-case positive overflow at 512. The shader combines those
+partials in the signed wide output. [Replay kernel](../../checks/pvr-compute-linear-unpacked.cl)
 
-The paper issue model assigns 32 groups to arithmetic per tile. There
-are about four groups for loads and their waits, eight for sign extension,
-eight for publication, eight to read the activation fragment, three for
-index setup and 7–15 for address and loop work. This is 70–78 groups per
-32 MACs with direct coefficient weights, or 86–94 groups with 16 separate
-weight reads. The estimates allow for serialized coefficient accesses and
-exclude output and dispatch work. With the recorded ratio of useful to
-padded work, the useful issue ceilings would be 6.3–7.0 and 5.2–5.7 GMAC/s.
-Both ceilings are below the 16.128 GMAC/s bound of one phase-0 MAC per
-lane per clock with 16 lanes at 1008 MHz.
+The raw CDM admits the local allocation within the 4,096-word common-store
+limit, including system words. The replay needs 259. The offline compiler's
+12-bit coefficient-count header can represent up to 4,095 words.
+[Common-store admission](gpu-compute-local-memory.md)
+
+The initial paper model for a four-deep tile assigned 32 groups to
+arithmetic, four to loads and waits, eight to sign extension, eight to
+publication, eight to activation reads, three to index setup and 7–15
+to address and loop work. It predicted 70–78 groups per 32 MACs with direct
+weights, or 86–94 with 16 materialized weight reads. The four-deep
+capture needed 135 groups even with direct weights. The estimate counted
+source-level vectors and missed scalar copies, dependency moves and
+index changes after register allocation.
+
+The eight-deep capture retains 64 MAC groups, 15 index setup groups, and
+109 groups for operand preparation, data waits, dependencies and loop
+control. The same SPIR-V needs 220 groups with the reads materialized and
+188 with indexed coefficients in SMADD32 S0. The compiler removes 32
+weight reads and lowers the number of temporaries from 70 to 67.
+Rereading each coefficient for a second row can increase coefficient-store
+service. At 1008 MHz and 16 lanes, 188 groups and the recorded padded
+work of 591,765,504 MACs imply 107.78 ms ideal issue time. This is 5.245
+useful GMAC/s for the 565,289,472 valid MACs, below the hardware phase-0
+bound of 16.128 GMAC/s.
 
 ## CPU placement bound
 

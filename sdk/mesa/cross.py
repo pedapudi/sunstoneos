@@ -108,7 +108,8 @@ def prepare(source, build_id):
     extract(source)
     for patch in ('build.patch', 'portability.patch', 'bo-cache-flags.patch', 'pco-compute.patch',
                   'pco-prefetch.patch', 'pco-recurrence-unroll.patch', 'pco-register-affinity.patch',
-                  'pco-float-groups.patch', 'pco-shared-offsets.patch', 'winsys/platform.patch'):
+                  'pco-float-groups.patch', 'pco-shared-offsets.patch',
+                  'pco-indexed-smadd.patch', 'winsys/platform.patch'):
         call(['patch', '--batch', '--forward', '-p1', '-i', HERE / patch], cwd=source)
     destination = source / 'src/imagination/vulkan/winsys/sunstone'
     destination.mkdir()
