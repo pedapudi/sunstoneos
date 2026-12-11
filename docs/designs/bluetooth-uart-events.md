@@ -1,10 +1,9 @@
 # Bluetooth H4 and its native owner use deferred UART interrupts
 
-Status: implemented and host-tested for UART/H4, active protocol deadlines and
-the native OS owner binding. Physical routing, receive latency and headset
-operation remain unqualified. No headset is attached. The standalone module's
-SDIO bootstrap still uses a precise observation cadence until its SDIO event
-provider is composed with this owner.
+The shared radio owner runs UART1 H4 at 1.5 Mbaud on the board. Bluetooth
+fixture runs measure the path from H4 framing through application delivery.
+The standalone owner's headset path is host-tested. Its SDIO bootstrap uses
+precise observation deadlines while it has no SDIO event provider.
 
 The transport opts in once with `bt_h4_irq_enable` immediately after HCI
 initialization and before any command or interrupt unmask. The Bluetooth
