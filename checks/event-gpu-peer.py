@@ -24,7 +24,7 @@ CHECK_INPUTS = ['apps/os/application.c', 'runtime/deadline.c', 'drivers/gpu/gpu_
 APP = '/apps/os/application.c'
 TYPES = {'board_application', 'a733_board_session', 'ss_application', 'ss_grant',
          'pvr_gpu_service', 'pvr_gpu_service_config', 'pvr_compute_queue', 'pvr_compute_fast', 'fast_call',
-         'pvr_mips_buffer', 'pvr_fw_buffer'}
+         'pvr_mips_buffer', 'pvr_fw_buffer', 'pvr_compute_queue_client', 'gpu_peer'}
 
 
 @lru_cache(maxsize=None)
@@ -34,9 +34,10 @@ def load(path):
         for cu in ELFFile(stream).get_dwarf_info().iter_CUs():
             for die in cu.iter_DIEs():
                 if (die.tag == 'DW_TAG_structure_type' and die.attributes.get('DW_AT_name') and
-                        die.attributes['DW_AT_name'].value == b'pvr_mips_buffer' and
+                        die.attributes['DW_AT_name'].value in (b'pvr_mips_buffer', b'pvr_compute_queue_client') and
                         'DW_AT_byte_size' in die.attributes):
-                    image.mips_buffer_bytes = die.attributes['DW_AT_byte_size'].value
+                    setattr(image, die.attributes['DW_AT_name'].value.decode() + '_bytes',
+                            die.attributes['DW_AT_byte_size'].value)
     return image
 
 
@@ -63,29 +64,47 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
     def field(base, typ, name):
         return base + image.layouts[typ][name]
 
-    put(image.address('peer_task', APP), peer)
+    registered = 'clients' in image.layouts['pvr_compute_queue']
+    peer_state = 0x8002A000 if registered else 0
+    if registered:
+        submitters = 0x80028000
+        peer_submitter = submitters + image.pvr_compute_queue_client_bytes
+        put(image.address('gpu_peers', APP), peer_state)
+        put(image.address('gpu_peer_count', APP), 1, 4)
+        put(field(peer_state, 'gpu_peer', 'task'), peer)
+        put(field(peer_state, 'gpu_peer', 'declaration'), image.address('ss_gpu_share'))
+        put(field(queue, 'pvr_compute_queue', 'clients'), submitters)
+        put(field(queue, 'pvr_compute_queue', 'client_count'), 2, 4)
+    else:
+        put(image.address('peer_task', APP), peer)
     put(image.address('main_task', APP), task)
     board = image.address('board')
     session = field(board, 'board_application', 'session')
     put(field(session, 'a733_board_session', 'deadline_us'), 60000000)
     put(image.address('finish_by', APP), 60000000)
     fast = field(queue, 'pvr_compute_queue', 'fast')
+    def peer_field(name, width=4):
+        return field(peer_submitter, 'pvr_compute_queue_client', name) if registered else field(fast, 'pvr_compute_fast', name) + width
+
     put(field(fast, 'pvr_compute_fast', 'enabled'), 1, 4)
-    put(field(fast, 'pvr_compute_fast', 'pending') + 4, 2, 4)
+    put(peer_field('pending'), 2, 4)
     put(field(fast, 'pvr_compute_fast', 'completed'), 1, 4)
     put(field(queue, 'pvr_compute_queue', 'service'), service)
     if case in ('fast-irq-publisher', 'fast-task-publisher'):
-        put(field(fast, 'pvr_compute_fast', 'task') + 8, peer)
+        put(peer_field('task', 8), peer)
         if case == 'fast-irq-publisher':
             put(field(fast, 'pvr_compute_fast', 'submitted'), 2, 4)
-            put(field(fast, 'pvr_compute_fast', 'waiter') + 4, 2, 4)
-            timeline_buffer = field(queue, 'pvr_compute_queue', 'firmware') + 5 * image.mips_buffer_bytes
+            put(peer_field('waiter'), 2, 4)
+            if 'capacity' in image.layouts['pvr_compute_fast']:
+                put(field(fast, 'pvr_compute_fast', 'capacity'), 1, 4)
+                put(field(fast, 'pvr_compute_fast', 'entry'), 0x8002C000)
+            timeline_buffer = field(queue, 'pvr_compute_queue', 'firmware') + 5 * image.pvr_mips_buffer_bytes
             put(field(field(timeline_buffer, 'pvr_mips_buffer', 'storage'), 'pvr_fw_buffer', 'cpu'), 0x80026000)
             put(0x80026000, 2, 4)
             config = field(service, 'pvr_gpu_service', 'config')
             put(field(config, 'pvr_gpu_service_config', 'job_now'), 0x80000200)
         else:
-            put(field(fast, 'pvr_compute_fast', 'lock_waiter') + 4, 1, 4)
+            put(peer_field('lock_waiter'), 1, 4)
             put(field(fast, 'pvr_compute_fast', 'locked'), 1, 4)
     if case == 'startup-before-arm':
         put(image.address('peer_ready', APP), 1, 4)
@@ -120,7 +139,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         if name == 'xTaskGetCurrentTaskHandle':
             ret(current)
         elif name == 'xTaskGetApplicationTaskTag':
-            ret(0x80022000 if case == 'main-selector' else 0)
+            ret(0x80022000 if case == 'main-selector' or (registered and current == peer) else 0)
         elif name in ('vTaskEnterCritical', 'vTaskExitCritical', 'sunstone_deadline_kick'):
             ret()
         elif name == 'pvTaskGetThreadLocalStoragePointer':
@@ -153,11 +172,11 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
                 assert get(image.address('peer_ready', APP), 4) == 1, 'Ready flag must precede notification'
             elif case == 'fast-irq-publisher':
                 assert name == 'vTaskGenericNotifyGiveFromISR' and args[2] == 0x80025000
-                assert get(field(fast, 'pvr_compute_fast', 'waiter') + 4, 4) == 0
+                assert get(peer_field('waiter'), 4) == 0
                 assert get(field(fast, 'pvr_compute_fast', 'completed'), 4) == 2
             else:
                 assert case == 'fast-task-publisher' and name == 'xTaskGenericNotify'
-                assert get(field(fast, 'pvr_compute_fast', 'lock_waiter') + 4, 4) == 0
+                assert get(peer_field('lock_waiter'), 4) == 0
             state['publisher_index'] = args[1]
             if case == 'ready-publisher':
                 uc.emu_stop()
@@ -211,7 +230,7 @@ def run(path, case, ready_index=None, completion_index=None, own=False):
         expected = 0 if case == 'service-selector' else 2 if case == 'main-selector' else completion_index
         assert selected == expected, (case, state)
     elif case.startswith('startup-'):
-        invoke('peer_entry', 0, unit=APP)
+        invoke('peer_entry', peer_state, unit=APP)
         assert state['callback'] and state['now'] < 60000000, (case, 'ready notification lost', state)
         assert state['wait_indices'] == ([] if case == 'startup-before-arm' else [ready_index]), (case, state)
     elif case == 'ready-publisher':

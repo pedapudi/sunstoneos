@@ -95,7 +95,7 @@ static void irq_owner(void *arg)
      * wake enqueue must retain the mask; queued messages already guarantee
      * progress after the worker resumes. Internal wake messages are fillers. */
     suspend_armed_worker();
-    const struct pvr_gpu_service_message filler = {.client = PVR_GPU_SERVICE_CLIENTS};
+    const struct pvr_gpu_service_message filler = {.client = PVR_GPU_SERVICE_NO_CLIENT};
     while (xQueueSend(service.requests, &filler, 0) == pdTRUE) {}
     before = get(&interrupt_count); pend(); wait_at_least(&interrupt_count, before + 1);
     assert_masked(); configASSERT(!service.irq_wake_pending); vTaskResume(service.worker);
@@ -132,6 +132,7 @@ static void irq_owner(void *arg)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     platform_init(); memset(arena, 0xa5, sizeof(arena));
     const unsigned bank = TEST_INTID / 32, bit = 1u << (TEST_INTID % 32);
     configASSERT(gicv3_spi_mask(&spi)); assert_masked();
@@ -167,9 +168,9 @@ void kernel_main(void)
         guards[i] = arena + byte + n; byte += n + 4096;
     }
     config.irq.mask = irq_mask;
-    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1));
+    configASSERT(!pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)));
     config.irq.rearm = irq_rearm;
-    configASSERT(pvr_gpu_service_init(&service, &config, 4, 1));
+    configASSERT(pvr_gpu_service_init(&service, &config, 4, 1, &service_table, sizeof(service_table)));
     TaskHandle_t client = xTaskCreateStaticAffinitySet(irq_owner, "irq-owner", 4096, NULL, 5, stacks[0], &tasks[0], 1);
     configASSERT(client && pvr_gpu_service_bind(&service, 0, client));
     configASSERT(xTaskCreateStaticAffinitySet(supervisor, "supervisor", 4096, NULL, 6, stacks[2], &tasks[2], 2));

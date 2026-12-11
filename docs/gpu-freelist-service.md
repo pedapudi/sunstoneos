@@ -64,8 +64,11 @@ diagnostics.
 ## Firmware events become deferred manager actions
 
 The service routes grow and reconstruction events through the typed event
-dispatcher. Its resource catalogue contains the configured free lists. Admission
-copies the complete action into the manager before the event callback returns.
+dispatcher, which resolves each firmware ID against the registered list states.
+Admission copies the complete action into the manager before the event callback
+returns. The manager has one request slot per registered list. When all slots
+are occupied, the worker leaves the next event in the firmware ring and
+continues polling for command completions.
 Other firmware event types retain the platform's existing handler.
 
 During CHECKING and READY, the worker polls the control controller first and

@@ -96,6 +96,10 @@ void stcp_stack_params(struct stcp_stack *s, struct stcp_params *out);
 struct stcp_conn *stcp_connect(struct stcp_stack *s, const struct stcp_open *o, uint64_t now_us);
 struct stcp_listener *stcp_listen(struct stcp_stack *s, const struct stcp_open *o, unsigned backlog);
 struct stcp_conn *stcp_accept(struct stcp_listener *l);
+/* Move a completed handshake to the socket layer's accept queue. Its backlog slot stays occupied until
+ * the application takes the socket or the socket layer discards it. */
+struct stcp_conn *stcp_accept_handoff(struct stcp_listener *l);
+void stcp_accept_done(struct stcp_listener *l);
 void stcp_listener_close(struct stcp_listener *l);
 void stcp_set_cc(struct stcp_conn *c, enum stcp_cc cc);   /* Before any data is sent. */
 void stcp_shutdown(struct stcp_conn *c);                   /* Send a FIN after the data in the TX ring. */

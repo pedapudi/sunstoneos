@@ -24,6 +24,11 @@ _Static_assert(SUNSTONE_APPLICATION_TASK_COUNT <= UINT_MAX - configNUMBER_OF_COR
 int os_scheduler_tasks_prepare(void)
 {
     unsigned count = configNUMBER_OF_CORES + SUNSTONE_APPLICATION_TASK_COUNT;
+#ifdef SUNSTONE_A733_OS_GPU
+    unsigned peers;
+    if (!os_application_gpu_peer_capacity(&peers) || peers > UINT_MAX - count) return 0;
+    count += peers;
+#endif
     for (const unsigned *part = __start_sunstone_task_counts; part != __stop_sunstone_task_counts; ++part) {
         if (*part > UINT_MAX - count) return 0;
         count += *part;

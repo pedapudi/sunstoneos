@@ -732,7 +732,9 @@ static void gpu_serial(struct accel_overlap_device *d)
     summarise(&d->trip, gpu_histogram[1]);
 }
 #endif
-/* Jobs in flight may not share an output range (drivers/gpu/pvr_compute_fast.c, conflicts): each of the GPU_QUEUE_DEPTH jobs
+enum { GPU_PIPELINE_JOBS = 4 }; /* Output regions rotated by this workload. */
+
+/* Jobs in flight may not share an output range (drivers/gpu/pvr_compute_fast.c, conflicts): each of the GPU_PIPELINE_JOBS jobs
  * in flight writes its own slot of the output lease, a whole number of cache lines apart. */
 static void gpu_slot(unsigned slot)
 {
@@ -771,7 +773,7 @@ static void gpu_slot_jobs(uint32_t rotation)
 {
     struct accel_overlap_large_phase *l = large_phase;
     const volatile uint32_t *base = gpu_out;
-    for (unsigned slot = 0; slot < GPU_QUEUE_DEPTH; ++slot) {
+    for (unsigned slot = 0; slot < GPU_PIPELINE_JOBS; ++slot) {
         uint64_t trip[2];
         for (unsigned synced = 0; synced < 2; ++synced) {
             gpu_slot(slot);
@@ -809,14 +811,14 @@ static void gpu_pipelined(struct accel_overlap_device *d)
     gpu_job.binding[1].sync_bytes = GPU_INPUT_SYNC;
 #endif
     last_live = now();
-    d->depth = GPU_QUEUE_DEPTH;
+    d->depth = GPU_PIPELINE_JOBS;
     const uint32_t first = gpu_sequence + 1u;
     uint32_t submitted = 0, collected = 0;
     const uint64_t began = now();
     for (;;) {
         const int more = now() < atomic_load_explicit(&pipeline_end, memory_order_acquire);
-        while (more && submitted - collected < GPU_QUEUE_DEPTH) {
-            gpu_slot(submitted % GPU_QUEUE_DEPTH); gpu_submit(); ++submitted;
+        while (more && submitted - collected < GPU_PIPELINE_JOBS) {
+            gpu_slot(submitted % GPU_PIPELINE_JOBS); gpu_submit(); ++submitted;
 #ifdef ACCEL_OVERLAP_LARGE
             gpu_job.binding[1].sync_bytes = 0;  /* the first job cleaned the rewritten inputs; the others leave them alone */
 #endif
@@ -839,7 +841,7 @@ static void gpu_pipelined(struct accel_overlap_device *d)
     gpu_slot(0);
     /* The last job of every slot wrote the same sums. */
     const volatile uint32_t *base = gpu_out;
-    for (unsigned slot = 0; slot < GPU_QUEUE_DEPTH && slot < collected; ++slot) {
+    for (unsigned slot = 0; slot < GPU_PIPELINE_JOBS && slot < collected; ++slot) {
         gpu_out = base + slot * (GPU_SLOT_BYTES / 4u);
         const uint32_t differs = gpu_output_differs(rotation);
         gpu_out = base;
@@ -929,7 +931,7 @@ void accel_overlap_main(const struct ss_grant *grant)
     void *in, *out, *stream, *chase = 0;
     if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 2 ||
         ss_memory_acquire(GPU_INPUT_SYNC, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
-        ss_memory_acquire(GPU_QUEUE_DEPTH * GPU_SLOT_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
+        ss_memory_acquire(GPU_PIPELINE_JOBS * GPU_SLOT_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
         fail(0x070, grant->region_count);
     if (ss_memory_acquire((size_t)STREAM_AREAS * STREAM_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &stream) != SS_MEMORY_OK) fail(0x062, 0);
     atomic_store_explicit(&stream_area, stream, memory_order_release);
@@ -950,6 +952,7 @@ void accel_overlap_main(const struct ss_grant *grant)
     if (!result.initial_top) fail(0x072, 0);
     clock_words();
     const struct gpu_queue_context_config config = {.job_us = 200000, .program = &gpu_queue_program, .lease_count = 2,
+        .outstanding_jobs = GPU_PIPELINE_JOBS,
         .lease = {{.address = (uintptr_t)out}, {.address = (uintptr_t)in}}};
     struct gpu_queue_lease_info info[2];
     if (gpu_queue_context_create(&config, 4000, &context, info) != GPU_QUEUE_OK) fail(0x073, 0);

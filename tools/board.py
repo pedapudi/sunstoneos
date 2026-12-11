@@ -2370,6 +2370,39 @@ class Queue:
     def revision_store(self):
         return self.root/'sources'
 
+    def policy_approvals(self):
+        """{path: [object ID or "deleted"]} the coordinator reviewed for branch board runs."""
+        path = self.root/'policy-approvals.json'
+        records = json.loads(path.read_text()) if path.is_file() else []
+        approved = {}
+        for record in records:
+            approved.setdefault(record['path'], set()).add(record['blob'])
+        return approved
+
+    def approve_policy(self, revision, reason):
+        """Record the content of every policy path at REVISION that differs from the daemon's policy."""
+        record = self.root/'daemon.json'
+        policy = (revisions.snapshot(self.revision_store, Path(json.loads(record.read_text())['root']),
+                                     json.loads(record.read_text())['started_revision'])
+                  if record.is_file() else ROOT)
+        revision = revisions.head(ROOT, revision)
+        # Only files the branch itself changed. A difference inherited from an older main is not a reviewed change;
+        # merging main removes it.
+        base = revisions.git(ROOT, 'merge-base', revisions.head(policy), revision)
+        own = set(revisions.policy_changes(policy, ROOT, revision)) & set(revisions.policy_changes_between(policy, ROOT, base, revision))
+        added = [{'path': path, 'blob': revisions.blob(ROOT, path, revision), 'revision': revision,
+                  'reason': reason, 'time': time.time()}
+                 for path in sorted(own)]
+        path = self.root/'policy-approvals.json'
+        with (self.root/'policy-approvals.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            records = json.loads(path.read_text()) if path.is_file() else []
+            temporary = path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(records + added, indent=1) + '\n')
+            os.replace(temporary, path)
+        self.event('policy-approved', revision=revision, paths=[item['path'] for item in added], reason=reason)
+        return added
+
     @contextlib.contextmanager
     def admission(self, args, argv):
         """Keep policy fixed from selecting the daemon through publication (never through --wait)."""
@@ -2398,10 +2431,10 @@ class Queue:
                 require((policy/'tools/board_revisions.py').is_file(), 'The selected policy revision predates branch sessions.')
                 os.set_inheritable(lock.fileno(), True)
                 os.execve(sys.executable, command, dict(os.environ, SUNSTONE_BOARD_ADMISSION_FD=str(lock.fileno())))
-            revisions.require_policy(policy, source, working_files=True)
+            revisions.require_policy(policy, source, working_files=True, approved=self.policy_approvals())
             revision = revisions.head(source)
             tree = revisions.snapshot(self.revision_store, source, revision)
-            revisions.require_policy(policy, tree)
+            revisions.require_policy(policy, tree, approved=self.policy_approvals())
             if args.decoder:
                 path = args.decoder.resolve()
                 if path.is_relative_to(source) and (tree/path.relative_to(source)).is_file():
@@ -2565,7 +2598,7 @@ class Queue:
             if job.get('session_revision'):
                 try:
                     tree = revisions.snapshot(self.revision_store, ROOT, job['session_revision'])
-                    revisions.require_policy(ROOT, tree)
+                    revisions.require_policy(ROOT, tree, approved=self.policy_approvals())
                     job['options']['host_tree'] = str(tree)
                     job['options']['session_revision'] = job['session_revision']
                 except (ValueError, OSError) as error:
@@ -3056,6 +3089,10 @@ def main(argv=None):
     stop.add_argument('port',choices=PORTS)
     stop.add_argument('--entry',help='Require this running entry on the selected port.')
     stop.add_argument('--reason',required=True)
+    approve = commands.add_parser('approve-policy',help='Coordinator only: after reviewing them, admit the board policy '
+                                  'files of REVISION that differ from the daemon, by exact content, for branch runs.')
+    approve.add_argument('revision')
+    approve.add_argument('--reason',required=True)
     release = commands.add_parser('release',help='Coordinator only: clear the quarantine of a fresh instance after a watchdog reset.')
     release.add_argument('port',choices=PORTS)
     release.add_argument('--reason',required=True)
@@ -3092,6 +3129,9 @@ def main(argv=None):
         print(f'{args.port} resumed')
     elif args.command=='release':
         print(f"{args.port} released (run {queue.release(args.port,args.reason)}); resume the port if it is paused")
+    elif args.command=='approve-policy':
+        for item in queue.approve_policy(args.revision,args.reason):
+            print(item['path'], item['blob'])
     elif args.command=='withdraw':
         queue.withdraw(args.entry,args.reason)
         print(f'{args.entry} withdrawn')

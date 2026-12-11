@@ -64,8 +64,8 @@ void sunstone_deadline_owner_progress(void *owner);
  * rearm only programs the comparator; irq wakes at most one expired owner.
  * program(0) disables the timer. kick requests CPU0 rearm after publication.
  * counter gives the first counter value at which now_us reaches a deadline,
- * the key of the kernel's own-CPU wait; UINT64_MAX (a backend without one, or
- * a deadline past the counter's range) keeps the wait on CPU0's path. */
+ * the key of the kernel's own-CPU wait. UINT64_MAX selects CPU0's path for
+ * a backend without such a key. Zero rejects a deadline outside the counter's range. */
 uint64_t sunstone_deadline_now_us(void);
 uint64_t sunstone_deadline_counter(uint64_t absolute_us);
 void sunstone_deadline_kick(void);

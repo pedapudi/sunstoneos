@@ -17,11 +17,6 @@ enum { FX_OK, FX_EOF, FX_NO_SUCH_FILE, FX_PERMISSION_DENIED, FX_FAILURE, FX_BAD_
 enum { FXF_READ = 1, FXF_WRITE = 2, FXF_APPEND = 4, FXF_CREAT = 8, FXF_TRUNC = 16, FXF_EXCL = 32 };
 enum { ATTR_SIZE = 1, ATTR_UIDGID = 2, ATTR_PERMISSIONS = 4, ATTR_ACMODTIME = 8, ATTR_EXTENDED = 0x80000000u };
 
-/* The largest read or write: 32 KiB, the size OpenSSH uses without the limits extension, and the size the extension
- * advertises. A request carries at most that much data and a header; a reply the same. */
-#define SFTP_DATA_MAX 32768u
-#define SFTP_MESSAGE_MAX (SFTP_DATA_MAX + 1024u)
-
 /* A file opened for writing without truncation over an existing file is written to a new file beside it and renamed
  * over the original at close, because the file service accepts writes only at a file's end. Bytes of the original
  * beyond the new file's end are copied over at close unless the client set the size to the bytes written, which is
@@ -87,9 +82,7 @@ void ssh_sftp_free(struct ssh_chan *ch)
     ch->sftp = NULL;
 }
 
-/* Paths are relative to "/", the served root. Normalization resolves "." and ".." without leaving the root. False
- * for a NUL in the path. */
-static bool normalize(const uint8_t *in, size_t n, char *out, size_t cap)
+bool ssh_path_normalize(const uint8_t *in, size_t n, char *out, size_t cap)
 {
     size_t len = 0;
     out[0] = '/';
@@ -291,7 +284,7 @@ static bool path_arg(struct ssh_rd *r, char *out)
 {
     size_t n;
     const uint8_t *p = ssh_get_string(r, &n);
-    return !r->bad && normalize(p, n, out, SFTP_MESSAGE_MAX);
+    return !r->bad && ssh_path_normalize(p, n, out, SFTP_MESSAGE_MAX);
 }
 
 static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
@@ -305,6 +298,8 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
         ssh_put_u8(&w, FXP_VERSION);
         ssh_put_u32(&w, 3);
         ssh_put_cstring(&w, "limits@openssh.com");
+        ssh_put_cstring(&w, "1");
+        ssh_put_cstring(&w, "posix-rename@openssh.com");
         ssh_put_cstring(&w, "1");
         end(f, &w);
         f->initialized = true;
@@ -471,6 +466,13 @@ static void serve(struct ssh_chan *ch, const uint8_t *msg, size_t len)
             uint64_t v[4] = { SFTP_MESSAGE_MAX, SFTP_DATA_MAX, SFTP_DATA_MAX, 0 };
             for (unsigned i = 0; i < 4; i++) { ssh_put_u32(&w, (uint32_t)(v[i] >> 32)); ssh_put_u32(&w, (uint32_t)v[i]); }
             end(f, &w);
+            return;
+        }
+        if (n == 24 && !memcmp(name, "posix-rename@openssh.com", 24)) {
+            /* rename(2): an existing target is replaced (OpenSSH PROTOCOL 4.3). */
+            if (!path_arg(&r, p0) || !path_arg(&r, p1)) break;
+            rc = fs->rename(fs->ctx, p0, p1);
+            status(f, id, rc < 0 ? status_of(rc) : FX_OK);
             return;
         }
         status(f, id, FX_OP_UNSUPPORTED);

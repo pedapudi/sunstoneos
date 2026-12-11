@@ -94,6 +94,7 @@ static void client(void *argument)
 }
 int accelerator_gpu_prepare(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
     struct accelerator_providers p;struct a733_pmic_lifetime lifetime;
     if(g.client || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED ||
        !accelerator_gpu_package() || !accelerator_providers_get(&p))return 0;
@@ -106,7 +107,7 @@ int accelerator_gpu_prepare(void)
        !a733_gpu_reserved_prepare(&g.firmware,ACCELERATOR_GPU_FIRMWARE_OWNER,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000) ||
        !a733_gpu_compute_reserved_prepare_package(&g.compute,&g.firmware,&g.service,ACCELERATOR_GPU_COMPUTE_OWNER,accelerator_gpu_package()) ||
        !a733_gpu_backend_bind(&g.backend,&g.service,&g.firmware.config,&g.firmware.memory,&g.power,&external) ||
-       !pvr_gpu_service_init(&g.service,&g.firmware.config,3,1) ||
+       !pvr_gpu_service_init(&g.service,&g.firmware.config,3, 1, &service_table, sizeof(service_table)) ||
        !pvr_gpu_service_bind(&g.service,0,g.client)){
         accelerator_gpu_fail();if(g.service.worker)vTaskSuspend(g.service.worker);return 0;
     }
