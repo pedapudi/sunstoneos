@@ -86,7 +86,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-101 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+102 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -191,4 +191,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796981821897474743-2cf29d6f` | 2026-12-11 | 3-3 | `6a3040d35a96` | returned | passed | run_total 36.778 s, configured_baud 1.5e+06 baud, verified_payload 32768 B, payload_rate 85552.9 B/s, l2cap_rx_mtu 672 B, l2cap_tx_mtu 1021 B, rfcomm_n1 667 B, rfcomm_rx_frames 50, rfcomm_credit_window 4, rfcomm_grants 50, empty_credit_us 866 us, max_empty_credit_us 80 us, hci_tx_acl_limit 1021 B, hci_tx_acl_credits 9, hci_tx_acl_sampled_peak 4, uart_rx_wire 33865 B, uart_rx_wire_busy 57.43 %, peer_enqueue 125122 us, peer_would_block 0, normal_return 1 |
 | `1796981925818874050-1568f443` | 2026-12-11 | 3-3 | `096b56a21ac2` | returned | passed | run_total 36.924 s, configured_baud 3.125e+06 baud, verified_payload 32768 B, payload_rate 165328 B/s, l2cap_rx_mtu 672 B, l2cap_tx_mtu 1021 B, rfcomm_n1 667 B, rfcomm_rx_frames 50, rfcomm_credit_window 4, rfcomm_grants 50, empty_credit_us 0 us, hci_tx_acl_limit 1021 B, hci_tx_acl_credits 9, hci_tx_acl_sampled_peak 2, uart_rx_wire 33873 B, uart_rx_wire_busy 52.2 %, peer_enqueue 76224 us, peer_would_block 0, normal_return 1 |
 | `1796982037729993630-85ac353a` | 2026-12-11 | 3-1 | `895fb2bf5b44` | returned | failed | run_total 20.969 s, configured_baud 3.125e+06 baud, initial_interval 13.75 ms, requested_interval 7.5 ms, peer_request_min 30 ms, peer_request_max 50 ms, peer_requests_rejected 1, update_command_status 0, update_completion_status 0, update_interval 13.75 ms, update_latency 0, stream_bytes_received 0 B, stream_bytes_sent 0 B, normal_return 1 |
+| `1796982443528697982-34595b42` | 2026-12-11 | 3-1 | `10e1a0f6bac5` | returned | passed | run_total 22.54 s, configured_baud 3.125e+06 baud, held_interval 13.75 ms, peripheral_latency 0, peer_requests_rejected 1, timing_generation_start 3, timing_generation_end 3, tx_phy 2, rx_phy 2, tx_link_octets 251 B, rx_link_octets 251 B, received_payload 65536 B, transmitted_payload 65536 B, received_rate 135213 B/s, transmitted_rate_at_peer 131877 B/s, notification_drops 0, normal_return 1 |
 <!-- evidence-table:end -->
