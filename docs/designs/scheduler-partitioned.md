@@ -1048,6 +1048,106 @@ overlapped fetches (prefetch, not implemented). The values are in the records
 `scheduler-partitioned-masked-span-instruction-mix`, `1793591168258054823-33d41fe5`
 and `1793593624607852116-12606140`. PMU instrumentation compiles out when disabled.
 
+## Wake-path cache footprint and core-class placement
+
+Under memory contention, wake latency scales with the number of distinct
+64-byte instruction and data cache lines touched from IRQ vector entry to
+`eret`. When private caches or the shared L3 miss to DRAM, each line adds one
+refill latency. The scheduler structures and code layout therefore minimize
+both line count and cross-core line sharing on the wake path:
+
+- **Per-CPU hot state (`struct ssKernelCPU`).** The hot control fields touched
+  on every interrupt exit (`yield_tail`, `control_open_mask`, `service_depth`,
+  `preempt_depth`, `irq_drained`, `slice_active`, `idle_marked`,
+  `control_seen_dirty`, `pull_targets_local`, `object_repair_count`,
+  `deadline_count`, `timer_armed`, and `reschedule`) occupy one 64-byte cache
+  line, enforced by compile-time assertions.
+- **Owner runqueue line 0 (`struct ss_owner`).** `current`, `ready_bitmap`, the
+  highest-priority FIFO (`ready_by_rank[0]`, priority 7), `taken[8]`, and
+  `spilled_seen` share line 0 of `struct ss_owner`. On AArch64, the inbox check
+  reads the eight 16-bit source counts as two 64-bit acquire loads, and a
+  single-hint cross-core wake bypasses the detached-bitmap and cursor arrays.
+- **Task hot lines (`struct ssKernelTask`).** `ready` (32 bytes), `generation`,
+  `notify_wait`, and the owner-private wake flags (`wait_kind`, `notify_index`,
+  `off_cpu`, `detach_pending`, `offcpu_wait`, `dead`, `suspended`, `hot_flags`)
+  fit in one 64-byte owner line. `deadline`, `notify_value`, and
+  `notify_finished` sit on the adjacent 64-byte line, so untimed wakes never
+  touch the deadline line and `SS_TASK_PREEMPT_DISABLED` avoids reading a third
+  TCB line on context switch.
+- **Deadline heap root (`struct ss_deadline_heap`).** Embedding a cached `root`
+  pointer in the heap header lets a single-entry local timer expiry complete
+  without touching the `entries[]` array.
+- **No duplicate service or shared-line scans on clean wakes.**
+  `ssKernelOwnerIRQExit` runs `ssKernelServiceFromIRQ` directly (without
+  task-level mask/unmask wrappers) and sets `cpu->irq_drained`, so
+  `ssKernelSwitch` skips a second `ssKernelService()` pass and skips
+  `ssKernelRegistry.descriptor` refcount pinning. `control_seen` is cleared
+  lazily only when remote controls are present, and `ssKernelCheckpoint` checks
+  the inbox gate copy before reading `ssKernelControl.gate_phase`.
+  `ssKernelMakeReady` reads `ready.affinity` when no remote control is pending.
+  `ssKernelPullServe` skips ready-queue and shared pull-target scans when
+  `!migratable_queued && !pull_targets_local`, and `ssKernelPullIdle` avoids
+  `ssKernelIdleMask` on busy cores via `cpu->idle_marked`.
+  `ssKernelSliceRefresh` returns early when a reschedule is pending or no ready
+  peer exists at the current priority.
+- **Contiguous wake code (`.text.wake`).** Hot wake functions carry
+  `SS_WAKE_HOT` (`kernel/scheduler/wake_hot.h`), which places them contiguously
+  at a 64-byte boundary at the start of `.text` (`platform/qemu-smp/link.ld`,
+  `platform/qemu-os/link.ld`, and `apps/os/sealed-link.patch`). Cold branches
+  (control drains, spill merges, heap sift loops, and continuations) carry
+  `SS_WAKE_COLD`.
+
+### Checked wake footprint budget
+
+`checks/wake-footprint-budget.py` runs `latency-local-model` under QEMU on one
+TCG thread with fixed instruction counting (`-icount shift=0,sleep=off`) and
+traces every distinct 64-byte instruction and data line from IRQ vector entry
+(PPI30 or SGI) to `eret` across three wake paths. Diagnostic hooks are excluded.
+Any growth in total production data lines, per-structure data lines, unbudgeted
+data structures, or function-relative production code lines fails the check
+against `checks/wake-footprint-budget.json`:
+
+| Wake path | Core and IRQ | Production I-lines (rel / phys) | Production D-lines (total / non-stack) | Production instructions |
+| --- | --- | ---: | ---: | ---: |
+| `timer_expiry` | CPU 4, PPI 30 | 91 / 96 | 64 / 20 | 1,250 |
+| `cross_core` | CPU 5, SGI 3 | 93 / 99 | 68 / 21 | 1,245 |
+| `idle_exit` | CPU 1, PPI 30 from WFI | 92 / 97 | 66 / 22 | 1,257 |
+
+Of the remaining production data lines, 44 to 47 are stack lines from the
+exception and task SIMD/FP context frames (`configUSE_TASK_FPU_SUPPORT = 2`,
+`SUNSTONE_IRQ_FP_UNSAVED = OFF`), and 3 are shared port arrays
+(`ullPortInterruptNestings`, `ullPortYieldRequired`, `ullCriticalNestings`) in
+the protected SMP port.
+
+### Core-class placement and L3 partitioning
+
+Code and data footprint reduction bounds the number of cache lines a wake can
+miss on, but cannot prevent a memory-streaming task on the same core from
+evicting that core's private L1 and L2 caches between wakes. Applications that
+need bounded wake latency therefore assign real-time tasks and bulk memory
+workers to disjoint cores via `ss_task_create_static_affinity_set`
+([separating real-time tasks from bulk memory work](../application-guide.md#separating-real-time-tasks-from-bulk-memory-work)):
+
+- **Quiet real-time cores** run only pinned real-time tasks (single-core mask
+  `SS_CORE(n)`), with no streaming tasks eligible to run or migrate onto them.
+  Their private L1/L2 caches retain the wake working set between interrupts.
+- **Bulk memory cores** run streaming producers and consumers with explicit
+  affinity masks that exclude core 0 and all quiet real-time cores.
+- **DSU L3 partitioning** (`SUNSTONE_LATENCY_L3_PARTITION=ON` in the latency
+  diagnostic) sets `CLUSTERPARTCR_EL1 = 0x1E`, with `CLUSTERTHREADSID_EL1 = 1`
+  on quiet cores and `0` on streaming cores. This reserves 4 of 16 L3 ways
+  (256 KiB) for quiet cores and confines streaming allocations to the remaining
+  12 ways (768 KiB). Partitioning protects quiet cores from cross-core L3
+  eviction; it does not prevent a streaming core from evicting its own private
+  L2.
+
+| Core class | Placement condition | Mean busy wake (unpartitioned / L3 partitioned) | Max busy wake (unpartitioned / L3 partitioned) |
+| --- | --- | --- | --- |
+| Quiet Cortex-A55 | Pinned RT tasks only (`STREAM_MASK` bit 0) | TBD (board measurement) | TBD (board measurement) |
+| Quiet Cortex-A76 | Pinned RT tasks only (`STREAM_MASK` bit 0) | TBD (board measurement) | TBD (board measurement) |
+| Streaming Cortex-A55 | Shares core with 1 MiB stream (`STREAM_MASK` bit 1) | TBD (board measurement) | TBD (board measurement) |
+| Streaming Cortex-A76 | Shares core with 1 MiB stream (`STREAM_MASK` bit 1) | TBD (board measurement) | TBD (board measurement) |
+
 ## EDF/CBS is a second-stage policy with explicit admission
 
 Status: open. After per-core fixed priority, object locks, migration and one-shot
