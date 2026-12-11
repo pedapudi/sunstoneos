@@ -1,0 +1,53 @@
+# Classic Bluetooth application profiles
+
+The radio owner supports an outgoing Classic Bluetooth connection on UART1.
+An application declares Classic HID or Serial Port Profile (SPP) in
+[the Classic Bluetooth SDK](../../include/sunstone_classic.h). The declaration
+gives the owner its ACL link, L2CAP channel and link-key counts. The owner
+allocates those records from the unified memory ledger. The application
+declares and supplies the shared event and payload storage it can consume.
+
+The session grants the radio and Bluetooth devices. The application chooses
+Classic or LE for that session. The radio owner's one H4 connection serves
+the selected host. The Classic security worker binds one peer for the
+controller lifetime. The audio-headset service has its existing independent
+registration and runs when the session grants that service.
+
+## Connecting and reading input
+
+Call `ss_classic_connect` from the application task with the selected peer,
+security level, profile and time budget. Pass existing link keys to restore
+encryption. With `restore_only`, the SDK publishes profile events only after
+the controller authenticated and encrypted the link using a restored key.
+The encryption event carries the key provenance. Fresh pairing publishes a
+bond event with the link key for the application to save through
+[the bond file API](../../include/sunstone_bonds.h).
+
+The radio task advances HCI, ACL and L2CAP once before it advances the
+selected profile. Authentication and encrypted transport precede the
+profile's service discovery. After HID service discovery, the application
+receives the descriptor and the owner opens the control channel followed by
+the interrupt channel. HID input events carry the report bytes, including
+the report ID when the descriptor defines one. The SPP client discovers the
+server channel through SDP and exchanges data over RFCOMM.
+
+Borrow an event with `ss_classic_event` and release it with
+`ss_classic_event_release`. An application can copy the data before release
+if it needs to retain a report. Releasing a bond event clears its key from
+the queue. The application submits a HID output report or one SPP frame
+with `ss_classic_send`. After the controller retires the frame, the owner
+publishes its completion. Disconnect waits for channel and ACL retirement.
+
+The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
+order. The SPP adaptation uses its SDP endpoint selection. The original
+copyright notices and source pins are in [NOTICE](../../NOTICE) and
+[sources.lock.json](../../sources.lock.json).
+
+## Qualification
+
+The native fixture links as `bluetooth-classic-check` when the image includes
+the radio and Classic profile flags. Its result counts encryption, pairing,
+reports, serial bytes and disconnect events. The source-level host check
+exercises SDP record validation, HID channel and report handling, transmission
+and close, and selection of an RFCOMM server channel. Board qualification for
+the Classic profile fixture is pending.

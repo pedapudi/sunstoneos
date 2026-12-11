@@ -238,7 +238,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
                       'sunstone_ble.h', 'sunstone_bonds.h', 'sunstone_hogp.h', 'sunstone_time.h'))
     # As services arrive, read their public headers when present in the checkout.
     header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h',
-                                                         'sunstone_ssh.h', 'sunstone_gpu_vulkan.h')
+                                                         'sunstone_ssh.h', 'sunstone_gpu_vulkan.h', 'sunstone_classic.h')
                       if (kit / name).exists())
     # Comments go first: one that names a call with a parenthesis after it would otherwise run on to the next declaration's
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).

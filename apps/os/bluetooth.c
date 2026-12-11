@@ -40,6 +40,9 @@
 #include "gicv3_spi.h"
 #include "bt_hci.h"
 #include "bt_measure.h"
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+#include "bluetooth-classic.h"
+#endif
 #include "bt_le.h"
 #include "bt_le_security.h"
 #include "bt_unique.h"
@@ -108,6 +111,9 @@ static struct {
     uint64_t wake_at, identify_by, close_by;
     /* Set Event Mask during CONFIGURING: 0 to send, 1 sent, 2 done. */
     unsigned mask_step;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+    unsigned classic;
+#endif
     uint64_t mask_tag;
     uint32_t inherited_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
@@ -789,10 +795,24 @@ static int declaration_valid(void)
 /* After identification: the event mask, then, for an application that declares Bluetooth LE use, the LE setup
  * (bt_le_init). The mask is the specification's default (bits 0 to 44) with LE Meta (bit 61) added, which LE events
  * need; Linux sets the same bit. */
+static int install_receive_records(void);
 static void configure(void)
 {
     if(bt.mask_step==0){
         uint8_t mask[8]={0xff,0xff,0xff,0xff,0xff,0x1f,0x00,0x20};
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(os_classic_selected()){
+            if(&ss_ble)ABANDON(F_DECLARATION,1);
+            if(!bt.classic){
+                const int installed=install_receive_records();
+                if(installed<0)ABANDON(F_SETUP,3);
+                if(!installed)return;
+                if(os_classic_init(&bt.hci,board.session.deadline_us)!=1)ABANDON(F_DECLARATION,2);
+                bt.classic=1;
+            }
+            os_classic_event_mask(mask);
+        }
+#endif
         if(&ss_ble&&ss_ble.security)mask[5]|=0x80u; /* Encryption Key Refresh Complete */
         const int r=bt_hci_request(&bt.hci,0x0c01,mask,8,now_us()+COMMAND_US);
         if(r<0)ABANDON(F_SETUP,1);
@@ -836,7 +856,10 @@ static int install_receive_records(void)
         /* Controller buffer lengths describe host TX. Include the entire
          * largest supported incoming L2CAP PDU even if the controller could
          * accept only smaller fragments in the other direction. */
-        const unsigned incoming=ble.declared?ble.le.pdu_max+4u:0;
+        unsigned incoming=ble.declared?ble.le.pdu_max+4u:0;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(os_classic_selected())incoming=os_classic_receive_bytes();
+#endif
         const size_t capacity=bt_hci_receive_capacity(&bt.hci,ble.le.acl_length,incoming);
         if(!capacity)return -1;
         bt.receive_records=os_owner_memory(count*(sizeof(*bt.receive_records)+capacity),0,OS_MEMORY_CACHED);
@@ -1249,6 +1272,19 @@ static void serve(void)
         if(now_us()>=bound)ABANDON(F_DEADLINE,bt.hci.stage);
         const uint64_t before=progress();
         ble.deferred=0;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic&&(bt.phase==OPEN||bt.phase==CLOSING)){
+            const uint64_t old_classic=os_classic_progress();
+            if(os_classic_step(BT_H4_BUDGET,bound)!=1){
+                note(F_LINK,0x10000u);
+                bt.phase=RETAINED;
+                publish(SS_BLUETOOTH_FAILED);
+                return;
+            }
+            if(old_classic!=os_classic_progress()||before!=progress())continue;
+            break;
+        }
+#endif
         if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)ABANDON(F_HCI,(uint32_t)bt.hci.state<<8|bt.hci.stage);
         for(const struct bt_h4_record *r;(r=bt_hci_next(&bt.hci));){
             BT_MEASURE_BEGIN(measure);
@@ -1283,7 +1319,11 @@ static void serve(void)
         links_advance();
         if(!active())return;
         if(bt.phase==CONFIGURING&&configured_done()){
-            const int installed=install_receive_records();
+            int installed=1;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+            if(!bt.classic)
+#endif
+                installed=install_receive_records();
             if(installed<0)ABANDON(F_SETUP,3);
             if(installed==1){bt.status.ready_us=now_us();bt.phase=OPEN;publish(SS_BLUETOOTH_READY);}
         }
@@ -1349,6 +1389,15 @@ void os_bluetooth_poll(void)
         break;
     case OPEN:
         if(closing){
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+            if(bt.classic){
+                bt.close_by=board.session.deadline_us;
+                bt.phase=CLOSING;
+                (void)os_classic_stop(bt.close_by);
+                serve();
+                break;
+            }
+#endif
             /* The links are disconnected first, for at most DISCONNECT_US. */
             if(!bluetooth_idle()){
                 for(unsigned i=0;i<ble.le.count;++i)(void)bt_le_disconnect(&ble.le,i);
@@ -1358,6 +1407,17 @@ void os_bluetooth_poll(void)
         break;
     case CLOSING:
         serve();
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic){
+            if(bt.phase==CLOSING&&os_classic_stopped())teardown();
+            else if(bt.phase==CLOSING&&now_us()>=bt.close_by){
+                note(F_DEADLINE,0x10000u);
+                bt.phase=RETAINED;
+                publish(SS_BLUETOOTH_FAILED);
+            }
+            break;
+        }
+#endif
         if(bt.phase==CLOSING&&(bluetooth_idle()||now_us()>=bt.close_by))teardown();
         break;
     default:break;
@@ -1382,6 +1442,9 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
         if(h4&&h4<next)next=h4;
         if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
         if(scan.step==SC_SCANNING&&scan.end<next)next=scan.end;
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        if(bt.classic)next=os_classic_deadline(next);
+#endif
         if(ble.declared){
             next=bt_le_next_deadline(&ble.le,next);
             if(ss_ble.security&&ble.security.ecc.kind&&ble.security.ecc.deadline<next)next=ble.security.ecc.deadline;
@@ -1450,6 +1513,9 @@ int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result)
 
 /* --- Bluetooth LE for the application (include/sunstone_ble.h) ----------------------------------------------------- */
 static void wake_owner(void){if(board.handles[5])xTaskNotifyGive(board.handles[5]);}
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+void os_classic_notify(void){wake_owner();}
+#endif
 /* The LE service runs: a valid declaration and a ready controller. 1 ready, 0 still starting, -1 never. */
 static int ble_ready(void)
 {

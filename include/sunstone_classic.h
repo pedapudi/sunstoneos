@@ -1,20 +1,84 @@
+/* SPDX-License-Identifier: Apache-2.0 */
 #ifndef SUNSTONE_CLASSIC_H
 #define SUNSTONE_CLASSIC_H
 
+#include <stddef.h>
 #include <stdint.h>
+#include "sunstone_bonds.h"
 
-/* Optional registration for the Classic transport used by the headset service.
- * Counts reserve ACL link identities, L2CAP channel records, synchronous link
- * identities and RAM link keys for the session. Peer and profile permissions
- * still come from the admitted headset profile. The controller enforces its
- * connection and transmit-credit limits. */
+enum ss_classic_profile { SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u };
+enum ss_classic_event_type {
+    SS_CLASSIC_ENCRYPTED, SS_CLASSIC_BONDED, SS_CLASSIC_HID_DESCRIPTOR,
+    SS_CLASSIC_CONNECTED, SS_CLASSIC_HID_REPORT, SS_CLASSIC_SPP_DATA,
+    SS_CLASSIC_HID_UNPLUG, SS_CLASSIC_TRANSMITTED, SS_CLASSIC_DISCONNECTED,
+};
+
+struct ss_classic_event {
+    enum ss_classic_event_type type;
+    uint32_t status, restored;
+    size_t length;
+    const uint8_t *data;
+};
+
+/* Counts come from the application. The native owner allocates its protocol
+ * objects from the unified ledger. The app declares the shared-event storage
+ * it can consume and the maximum size of a report or descriptor it needs. */
 struct ss_bluetooth_classic {
     uint32_t links, channels, synchronous_links, pairings;
+    uint32_t profiles, events, payload_bytes;
+    struct ss_classic_event *event_storage;
+    uint8_t *payload_storage;
+    uint8_t *output_storage;
+    struct ss_classic_bond *bond_storage;
 };
+
 extern const struct ss_bluetooth_classic ss_bluetooth_classic;
+
+/* Registration for the existing Classic audio-headset service. */
 #define SS_BLUETOOTH_CLASSIC_DECLARE(links_, channels_, synchronous_, pairings_) \
     const struct ss_bluetooth_classic ss_bluetooth_classic = { \
         .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), .pairings = (pairings_) \
     }
+
+/* Generic radio service registration. The one authenticated peer and the
+ * active profile are selected by the app through ss_classic_connect. */
+#define SS_BLUETOOTH_CLASSIC_PROFILES(links_, channels_, pairings_, profiles_, events_, payload_) \
+    static struct ss_classic_event ss_classic_events_[(events_)]; \
+    static uint8_t ss_classic_payloads_[(size_t)(events_) * (payload_)]; \
+    static uint8_t ss_classic_output_[(size_t)(payload_) + 1u]; \
+    static struct ss_classic_bond ss_classic_bonds_[(pairings_) ? (pairings_) : 1u]; \
+    const struct ss_bluetooth_classic ss_bluetooth_classic = { \
+        .links = (links_), .channels = (channels_), .pairings = (pairings_), .profiles = (profiles_), \
+        .events = (events_), .payload_bytes = (payload_), .event_storage = ss_classic_events_, \
+        .payload_storage = ss_classic_payloads_, .output_storage = ss_classic_output_, .bond_storage = ss_classic_bonds_ \
+    }
+
+struct ss_classic_peer {
+    uint8_t address[6], page_scan_mode, role_switch;
+    uint16_t clock_offset;
+    uint8_t allow_just_works, minimum_security;
+    uint8_t pin[17];
+};
+
+/* Start an outgoing Classic connection and profile on the existing radio task.
+ * The current Classic security owner binds one peer per module lifetime.
+ * minimum_security is 2 (encrypted) or 3 (authenticated). Restore before ACL
+ * creation from an app-owned bond list. When restore_only is set, the app
+ * receives no profile data unless encryption used the stored key. */
+int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
+                       const struct ss_classic_bond *, size_t bonds,
+                       int restore_only, uint64_t timeout_us);
+
+/* The application's single task borrows the oldest queued event until it calls
+ * release. Copy key updates before releasing them. Borrowing is copy-free;
+ * only the application task may persist a bond using the file SDK. */
+const struct ss_classic_event *ss_classic_event(void);
+int ss_classic_event_release(const struct ss_classic_event *);
+
+/* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
+ * frame. The owner copies the request before submission. TRANSMITTED means
+ * transport retirement. Return 1 accepted, 0 busy, -1 invalid or inactive. */
+int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
+int ss_classic_disconnect(uint64_t timeout_us);
 
 #endif
