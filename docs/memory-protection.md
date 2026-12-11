@@ -4,21 +4,21 @@ This document describes the stage-1 translation tables that the cached table
 builder, `platform/a733-smp-cached/memory.c`, installs at EL1. The integrated
 OS image, the other cached multicore images and the cached single-core images
 use it. For each range the document gives what the entry maps and which
-exception level can use it. Readers are assumed to know AArch64 stage-1 translation and the
-FreeRTOS SMP port. Status: both layouts are **implemented** and checked entry
-by entry in QEMU, with the DRAM decode check passing and failing. No part of
-the map is qualified on the board, and the decode check has no definition
-yet that can pass, so every image built today keeps the map below `0x4800_0000`
-(local layout) or `0x7900_0000` (extended layout).
+exception level can use it. Readers are assumed to know AArch64 stage-1
+translation and the FreeRTOS SMP port. Both layouts are implemented and
+checked with the DRAM decode check passing and failing. The application
+image area is qualified on the board for card boot and for applications
+that acquire memory from the ledger
+([application memory design](designs/application-memory-layout.md#application-image-area)).
 
 ## EL1 maps 12,174 MiB of DRAM when the decode check passes
 
 FreeRTOS tasks start at EL0 unless the image selects EL1, and EL0 tasks call
 kernel functions directly. Kernel data, stacks and heap therefore stay
-readable and writable at EL0. MMIO, the extended device pools and DRAM above
-the boot image have no EL0 mapping, so every task that programs a device or
-touches that memory runs at EL1. The local layout's pools, described after
-the table, lie inside EL0 read-write data blocks.
+readable and writable at EL0. MMIO and the extended device pools are
+privileged. The local layout's pools lie inside EL0 read-write data blocks.
+The application image area and memory granted through the ledger have the
+EL0 access described in their mappings.
 
 | Physical range | Use | EL1 descriptor | EL0 access |
 | --- | --- | --- | --- |
@@ -32,7 +32,8 @@ the table, lie inside EL0 read-write data blocks.
 | `0x4800_0000`–`0x7800_0000` | extended: pool `dma32`; local: no owner | 384 blocks, WB, XN | none |
 | `0x7800_0000`–`0x7900_0000` | extended: pool `uncached`; local: no owner | extended: 8 blocks, Normal non-cacheable, XN; local: 8 blocks, WB, XN | none |
 | `0x7900_0000`–`0x8000_0000` | no owner | invalid | none |
-| `0x8000_0000`–`0x3_4000_0000` | no owner | eleven 1 GiB blocks, WB, XN | none |
+| Application span from `0x8000_0000` | application text, read-only data, data and BSS | 2 MiB blocks, WB, permissions below | permissions below |
+| Remaining upper DRAM through `0x3_4000_0000` | ledger-managed memory | 1 GiB blocks, or 2 MiB blocks in a slot partially occupied by the application, WB, XN | granted by the ledger |
 
 WB means Normal write-back write-allocate, inner shareable. XN means
 execute-never at both EL0 and EL1 (UXN and PXN set). Every writable entry is
@@ -42,20 +43,17 @@ the OS keep read-only data in the text block and their data from `0x4120_0000`
 (`apps/os/sealed-link.patch`) gives read-only data its own block, described in
 the next section. The two invalid
 ranges inside the first 1 GiB of DRAM cover 114 MiB, so EL1 maps 910 MiB below
-`0x8000_0000` and 12,174 MiB in all. The tables use five 4 KiB pages and one
-64-byte checksum line, 20,544 bytes: one level-1 and one level-2 table for
-each of EL1 and EL3, and one level-3 table that EL3 uses for the monitor
-block. The 1 GiB blocks are level-1 entries 2 to 12 and add no table page.
+`0x8000_0000` and 12,174 MiB in all. The upper DRAM starts at level-1
+entry 2 and ends in entry 12. Each slot used by the application image has
+one level-2 table, as described below.
 
 The local layout's rows `0x4800_0000`–`0x7900_0000` and
 `0x8000_0000`–`0x3_4000_0000` exist only when the decode check passes; the
 extended layout's pools exist always and its 1 GiB blocks only when the check
 passes. All new entries use `A733_EL1_DRAM_BLOCK` from
 `include/a733_device_memory_layout.h`, the word the memory qualification image
-also uses. EL3 entries above the boot image stay invalid, because EL3 does not
-access that range. No allocator, pool or task owns a byte of the new range, so
-mapping it grants no memory; a later owner translates its own range at
-admission.
+also uses. The ledger manages the usable upper DRAM and reserves the
+application image extent for the kernel before admitting allocations.
 
 The local layout differs in two more places. Its write-back pool, at most
 2 MiB (4 MiB with the large NPU graph), lies after BSS and below `0x41f0_0000`
@@ -86,27 +84,12 @@ runner's launch request (`apps/board/prepare.py`) and the image check
 (`tools/check-a733-smp.py`) admit it from `0x4100_0000` to `0x413f_ffe0`, and
 only in a load segment that is not writable.
 
-Moving RAM by 2 MiB takes 2 MiB from every OS image's room for BSS, heap and
-device pool. With the uncached block linked, the device pool must end at or
+With the uncached block linked, the device pool must end at or
 below `0x41c0_0000` (`ASSERT(... __device_pool_end <= 0x41c00000 ...)` in
 `platform/a733-smp-cached/link.ld`); without it, at or below the storage
 session at `0x41f0_0000` (`platform/a733-storage-maintenance/link.patch`).
-An image that no longer fits fails at link time on those assertions. The room
-left on 2026-11-13, from the end of each image's device pool to its limit:
-
-| Image | Device pool ends | Limit | Room left |
-| --- | --- | --- | --- |
-| `ret-latency` (gate) | `0x41b3_d000` | `0x41c0_0000` | 780 KiB |
-| mimus recognition, 8 workers | `0x41ab_6000` | `0x41c0_0000` | 1.3 MiB |
-| `ret-npu-load` (gate) | `0x4190_e000` | `0x41c0_0000` | 2.9 MiB |
-| `sup`, `headset`, `resident-stop`, `card-profile`, `ret-gpu`, `ret-radio-scan`, `ret-walks-*` (gate) | `0x418e_1000` to `0x418f_6000` | `0x41c0_0000` | 3.0 to 3.1 MiB |
-| `os-usb-ledger` (gate, no uncached block) | `0x4193_e000` | `0x41f0_0000` | 5.8 MiB |
-
-The latency and recognition images are the close ones: more worker stacks or a
-larger write-back pool reaches the assertion first there. The heap links 1 MiB
-and grows from the application memory ledger beyond it
-([application-memory-layout.md](designs/application-memory-layout.md)).
-The table's figures predate that change, which shrinks the mimus image's linked heap by 4 MiB.
+The linker enforces those boundaries for the core. The application image
+grows within its own loader address range.
 
 [checks/kernel-xn.py](../checks/kernel-xn.py) runs each OS image's own table
 builder under Unicorn and walks the EL1 tables with their hierarchical bits.
@@ -119,7 +102,29 @@ Six mutations of the walked tables each trip one rule: text made writable,
 text made execute-never, read-only data made executable at EL1 and at EL0, the
 sealed session placed in the text block, and the read-only data block split
 into 4 KiB pages with unchanged permissions. The gate runs it on every OS
-image.
+image and checks the application blocks where the image declares them.
+
+## Application image blocks
+
+The application image starts at `0x8000_0000` and ends at its linked BSS
+end rounded to a 2 MiB boundary. The ELF program headers give the loaders
+the file-backed bytes and the full memory spans. FEL and the card's stage-2
+loader address these bytes below 4 GiB.
+
+| Linked span | EL1 and EL0 access |
+| --- | --- |
+| Text | read-only and executable |
+| Read-only data | read-only and execute-never |
+| Data and BSS | read-write and execute-never |
+
+The boot table builder splits the 1 GiB entries that contain the image
+into 2 MiB blocks. The loader's address range admits two such slots, so
+the build reserves two 4 KiB level-2 tables. The ledger adopts the tables
+and reserves the image span as one kernel extent. Every task space keeps
+these descriptors. Service tasks can update FreeRTOS task records in the
+application's BSS, and the boot-time hooks can execute its text at EL1.
+Running the constructors and init hook at EL0 before setting PXN on
+application text remains open.
 
 ## The DRAM decode check gates every entry above the boot image
 
@@ -129,28 +134,18 @@ protects could return another region's data or raise an SError. The builder
 therefore runs `a733_dram_decode_check(ranges, count)` on core 0 at EL3, after
 `a733_cpu_coherence_tables()` and before the table checksum, with the ranges
 it is about to map: `0x4800_0000`–`0x7900_0000` (local layout only) and
-`0x8000_0000`–`0x3_4000_0000`. The same constant table drives the entry
-writes. The check returns 1 only when the controller decodes every listed byte
-linearly from `0x4000_0000` with no alias, the decoded size reaches
-`0x3_4000_0000`, and the firewall grants Non-secure read and write with no
-protected region overlapping. When it returns 0, the builder writes none of
-the entries and preparation continues with the map below the boot image.
+`0x8000_0000`–`0x3_4000_0000`. The OS links the address test in
+`drivers/dram/a733_dram_decode_probe.c`. It writes a token in an EL3
+scratch word and a second token in the reserved top block, then checks
+for aliasing at address-bit partners and range endpoints. The ranges
+exclude both write locations. The board's Non-secure memory tests cover
+access through the resulting map.
 
-`include/a733_dram.h` declares the check once. Its definition in
-`drivers/dram/a733_dram_decode.c` makes no access and returns 0, because no
-pinned source documents the controller and firewall registers
-([DRAM controller](dram.md)). No image links that file, so `memory.c` links a
-weak definition that also returns 0. The capacity check reports from each
-built image's symbol table which definition the image links; every image
-built today links the weak one. The check does not show that no boot0
-payload, remote firmware or leftover bus master uses
-`0x8000_0000`–`0x3_4000_0000`; a consumer that takes ownership of that range
-needs that launch evidence first.
-
-The new entries cost one store each: 11 in the extended layout and 403 in the
-local layout. They enter the checksum that every core compares with its own
-readback, and the tables do not change after preparation, so the builder
-issues no new `AT`, cache maintenance or TLB maintenance.
+When the check returns 0, the builder leaves those upper entries invalid.
+An image with an application span requires those entries and returns a
+preparation failure if they are unavailable. Cached diagnostic images
+that link the weak check retain their lower map. The application tables
+enter the checksum that every core verifies before using the shared map.
 
 ## The GPU output region is read-only at EL0 and EL1 in the GPU linear OS image
 
