@@ -1523,6 +1523,8 @@ TOP_MAGIC = 0x5353544F50524E31
 TOP_IRQ_WRITERS = {0x5353495251415430: 'revised', 0x5353495251415431: 'original'}
 TOP_REPORT = struct.Struct('<16Q')
 IRQ_COMPARISON_REPORT = struct.Struct('<32Q')
+WORKLOAD_MAGIC = 0x53534c4154574c31
+WORKLOAD_REPORT = struct.Struct('<24Q')
 
 
 def peel_top(payload):
@@ -1561,6 +1563,7 @@ def decode_top(words, bounds, frequency, cores):
                  for w in core['raw_wakes']) for core in cores]
     if not all(wakes):
         raise ValueError('top reader window did not overlap a busy wake on each measured core')
+    idle_percent = 100 * (idle_end - idle_begin) / (last_idle_at - first_idle_at)
     return {**writer, 'period_us': period, 'scans': scans, 'first_start': first, 'last_start': last,
             'busy_start_to_first_scan_us': (first - bounds[0]) * 1e6 / frequency,
             'last_scan_to_busy_end_us': (bounds[1] - end) * 1e6 / frequency,
@@ -1569,19 +1572,80 @@ def decode_top(words, bounds, frequency, cores):
             'task_rows_min': tasks, 'irq_rows_min': irqs, 'cpu_sampled_twice': mask,
             'mean_interval_us': (last - first) * 1e6 / (frequency * (scans - 1)),
             'scan_wall_time_us': elapsed * 1e6 / frequency,
-            'cpu0_busy_percent': 100 * (1 - (idle_end - idle_begin) / (last_idle_at - first_idle_at))}
+            'cpu0_busy_percent': 100 - idle_percent, 'cpu0_idle_percent': idle_percent,
+            'cpu0_idle_sample_ticks': last_idle_at - first_idle_at}
+
+
+def peel_workload_report(payload):
+    if len(payload) >= WORKLOAD_REPORT.size:
+        words = WORKLOAD_REPORT.unpack_from(payload, len(payload) - WORKLOAD_REPORT.size)
+        if words[0] == WORKLOAD_MAGIC:
+            if not 0 < words[1] < 0x100 or words[1] & 1 or words[2] >= 0x100 or words[3] or any(words[22:]):
+                raise ValueError('invalid workload report masks or reserved fields')
+            return payload[:-WORKLOAD_REPORT.size], words
+    return payload, None
+
+
+def decode_a76_streams(words, cores, bounds, frequency):
+    result = []
+    for core, begin, end in ((6, words[4], words[5]), (7, words[6], words[7])):
+        if not words[1] >> core & 1:
+            if begin or end or words[20 + core - 6]:
+                raise ValueError('stream data on a core outside the stream mask')
+            continue
+        if not 0 < begin <= bounds[0] < bounds[1] <= end:
+            raise ValueError('timed stream does not cover the busy phase')
+        traffic = cores[core]['bytes_read'] + cores[core]['bytes_written']
+        result.append(dict(core=core, begin=begin, end=end, bytes=traffic,
+                           bytes_per_second=traffic * frequency / (end - begin)))
+        rate = words[20 + core - 6]
+        if rate:
+            result[-1]['target_bytes_per_second'] = rate
+    return result
+
+
+def decode_quiet_cpu0(words, busy_end, frequency):
+    begin, idle_begin, irq_begin, end, idle_end, irq_end = words[8:14]
+    if words[2]:
+        if any(words[8:14]):
+            raise ValueError('quiet CPU0 data requires locally timed wakes')
+        return None
+    if not busy_end <= begin < end or not 0 <= idle_end - idle_begin <= end - begin or irq_end < irq_begin:
+        raise ValueError('invalid quiet CPU0 interval or accounting')
+    return dict(begin=begin, end=end, elapsed_us=(end - begin) * 1e6 / frequency,
+                timer_irqs=irq_end - irq_begin, idle_percent=100 * (idle_end - idle_begin) / (end - begin))
+
+
+def decode_clock_parks(words):
+    parks = {}
+    for domain, index in (('little', 14), ('big', 16), ('dsu', 18)):
+        begin, end = words[index:index + 2]
+        if begin or end:
+            if not 0 < begin < end:
+                raise ValueError(f'invalid {domain} clock park bounds')
+            parks[domain] = dict(begin=begin, end=end)
+    return parks
 
 
 def decode(payload, dma=False):
     if len(payload) < RESULT_BYTES:
         raise ValueError(f'latency result must contain {RESULT_BYTES} bytes')
     payload, top_tail = peel_top(payload)
+    workload_tail = None
+    if top_tail is not None:
+        payload, workload_tail = peel_workload_report(payload)
     result_size = len(payload)
     payload, npu_tail = peel_npu(payload)
     payload, wake_tail = peel_wake_segments(payload, result_size)
     payload, band_tail = peel_bands(payload, result_size)
     payload, service_tail = peel_service_cycles(payload, result_size)
     payload, cause_tail, ping_tail, stream_mask = peel_latency_cause(payload, result_size)
+    if workload_tail is not None:
+        if cause_tail and workload_tail[1] != stream_mask:
+            raise ValueError('cause and timed stream masks disagree')
+        if wake_tail and workload_tail[2] != wake_masks(wake_tail)[0]:
+            raise ValueError('wake and timed stream release masks disagree')
+        stream_mask = workload_tail[1]
     tail = payload[RESULT_BYTES:]
     scheduler_pmu_tail = b''
     if len(tail) >= SCHED_PMU_BYTES and struct.unpack_from('<Q', tail, len(tail) - SCHED_PMU_BYTES)[0] == SCHED_PMU_MAGIC:
@@ -1606,6 +1670,8 @@ def decode(payload, dma=False):
     if not frequency or not 0 < elapsed <= (15000 if control_tail else 10000):
         raise ValueError('latency counter frequency or run interval is invalid')
     timer_cores = timer_core_mask(irq_mask, wake_tail)
+    if workload_tail is not None:
+        timer_cores |= 0xff & ~workload_tail[2]
     cores = []
     fields = ('count', 'max_ticks', 'max_start', 'max_site', 'first_over_start',
               'first_over_ticks', 'first_over_site')
@@ -1749,6 +1815,12 @@ def decode(payload, dma=False):
             'phase_bounds': dict(zip(PHASES, bounds)), 'core_mask': mask, 'stream_mask': stream_mask, 'timer_irq_core_mask': irq_mask, 'dma_jobs': dma_jobs, 'cores': cores}
     if top_tail is not None:
         result['sysinfo_top'] = decode_top(top_tail, result['phase_bounds']['busy'], frequency, cores)
+    if workload_tail is not None:
+        busy = result['phase_bounds']['busy']
+        result['release_mask'] = workload_tail[2]
+        result['a76_streams'] = decode_a76_streams(workload_tail, cores, busy, frequency)
+        result['quiet_cpu0'] = decode_quiet_cpu0(workload_tail, busy[1], frequency)
+        result['clock_parks'] = decode_clock_parks(workload_tail)
     if scheduler_pmu_tail:
         if pmu_tail or control_tail or not scheduler_tail:
             raise ValueError('scheduler PMU report requires its exclusive traced CPU profile')

@@ -239,6 +239,21 @@ void latency_workload_init(void);
 void latency_workload_bind(void *buffer);
 #endif
 void latency_workload_run(struct latency_result *);
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+#include "top.h"
+#define LATENCY_WORKLOAD_REPORT_MAGIC UINT64_C(0x53534c4154574c31)
+struct latency_workload_report {
+    uint64_t magic, stream_mask, release_mask, reserved;
+    /* The timed memory sweeps on the two Cortex-A76 cores. */
+    struct { uint64_t begin, end; } a76[2];
+    struct latency_idle_sample quiet_cpu0[2];
+    /* Little, big and DSU: inclusive begin and exclusive end. */
+    uint64_t clock_park[3][2], a76_bytes_per_second[2], unused[2];
+};
+_Static_assert(sizeof(struct latency_workload_report) == 192, "workload report trailer");
+void latency_workload_pace_a76(const uint64_t bytes_per_second[2], uint64_t counter_hz);
+void latency_workload_snapshot(struct latency_workload_report *);
+#endif
 void latency_workload_progress(void);
 #ifdef SUNSTONE_LATENCY_MODEL
 void latency_dma_model_tick(void);

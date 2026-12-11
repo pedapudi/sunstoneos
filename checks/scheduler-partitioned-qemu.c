@@ -542,20 +542,19 @@ static void boot_controls_verify(void)
     /* Task 3: deleted before the start; it never runs. */
     vTaskDelay(4);
     configASSERT(boot_runs[3] == 0);
+    unsigned direct_checks = 0;
     for (unsigned id = 0; id < BOOT_TASKS; ++id) {
         if (id == 3) continue;
-        for (unsigned wait = 0; wait < 200 && !__atomic_load_n(&boot_suspend_checks[id], __ATOMIC_ACQUIRE); ++wait)
-            vTaskDelay(1);
-        /* Unperturbed, the resumed task suspends itself through the direct
-         * transition, which the hook checks once. An injected delay can let the
-         * resume's control record still be open then, and the suspension
-         * completes through the control path without the hook; the task must
-         * still end suspended (checked below). */
-        unsigned checks = __atomic_load_n(&boot_suspend_checks[id], __ATOMIC_ACQUIRE);
-        configASSERT(checks == 1 || (limit(1) > 1 && checks == 0));
+        /* An IRQ can complete the published suspension before the task raises
+         * its mask and reaches the direct hook. Both paths save the frame and
+         * acknowledge suspension. Check the hook when the direct path runs. */
         for (unsigned wait = 0; wait < 200 && !ss_latency_task_suspended(boot_tasks[id]); ++wait) vTaskDelay(limit(1));
         configASSERT(ss_latency_task_suspended(boot_tasks[id]));
+        unsigned checks = __atomic_load_n(&boot_suspend_checks[id], __ATOMIC_ACQUIRE);
+        configASSERT(checks <= 1);
+        direct_checks += checks;
     }
+    configASSERT(direct_checks > 0);
     vTaskPrioritySet(NULL, 5);
 }
 static StaticTask_t control_race_state[11];

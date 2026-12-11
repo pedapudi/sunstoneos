@@ -6,6 +6,7 @@
 #include "workload.h"
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 #include "top.h"
+#include <stddef.h>
 #include <string.h>
 #endif
 #ifdef SUNSTONE_LATENCY_DMA
@@ -62,6 +63,7 @@ unsigned latency_dma_native_stop(void)
 static struct {
     struct latency_result latency;
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    struct latency_workload_report workload;
     struct latency_top_report top;
 #endif
 } result;
@@ -91,19 +93,23 @@ void latency_init(void)
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    struct {
+    struct latency_top_options {
         uint64_t period_us;
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
         uint64_t original_irq_writer;
 #endif
-    } options;
-    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(options))
+        uint64_t a76_bytes_per_second[2];
+    } options = {0};
+    if (grant->region_count != 1 ||
+        (grant->regions[0].bytes != offsetof(struct latency_top_options, a76_bytes_per_second) &&
+         grant->regions[0].bytes != sizeof(options)))
         ss_fail(0xb10);
-    memcpy(&options, grant->regions[0].base, sizeof(options));
+    memcpy(&options, grant->regions[0].base, grant->regions[0].bytes);
     ss_latency_top_init(options.period_us);
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
     ss_latency_top_select_irq_writer(options.original_irq_writer);
 #endif
+    latency_workload_pace_a76(options.a76_bytes_per_second, frequency);
 #endif
     ss_latency_init(frequency);
     latency_workload_init();
@@ -118,12 +124,14 @@ static int at_top(void)
 }
 void latency_main(const struct ss_grant *grant)
 {
-    (void)grant;
     /* The thermal service publishes reduced load until its first fresh sensor
-     * set. Wait for that publication before measuring at the top CPU points. */
+     * set. Both it and the clock owner notify the application on readiness. */
+    const uint64_t ready_by = grant->finish_by_us ? grant->finish_by_us :
+        ss_counter_ticks() / 24u + SUNSTONE_LATENCY_RUN_US;
     while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_live() < 0) ss_fail(0xb01);
-        ss_progress(); vTaskDelay(1);
+        if (ss_counter_ticks() / 24u >= ready_by || ss_live() < 0) ss_fail(0xb01);
+        ss_progress();
+        ss_wait_until(ready_by);
     }
     if (!at_top()) ss_fail(0xb03);
 #ifdef SUNSTONE_LATENCY_FORCE_FAILURE
@@ -154,6 +162,7 @@ void latency_main(const struct ss_grant *grant)
 #endif
     latency_workload_run(&result.latency);
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    latency_workload_snapshot(&result.workload);
     ss_latency_top_snapshot(&result.top);
 #endif
     if (!at_top()) ss_fail(0xb03);

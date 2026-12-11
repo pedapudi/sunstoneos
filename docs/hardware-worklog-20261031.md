@@ -1994,7 +1994,7 @@ to the stated scope:
   neither DSI nor deinterlace calls it yet; DSI also needs domains 0, 2, 3 and
   8 for its IOMMU group. Deinterlace still fails setup on an unpowered DE_SYS
   domain. Physical domain power-up remains untested.
-  [Replay over a ring](display-engine.md#de352-replay-over-a-ring-of-two-to-four-frames)
+  [Replay over a ring](display-engine.md#de352-replay-over-an-immutable-frame-ring)
   of two to four frames is **implemented** in the display engine. The
   configuration fixes the frame size. Every published frame remains immutable;
   the native retirement query refuses rewriting every slot. RCQ finish, address

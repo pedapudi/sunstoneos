@@ -2,7 +2,56 @@
 
 **Status: implemented.**
 
-The cached-walk CPU latency diagnostic returns normally on port 3-3 and completes all eight cores' samples. Task-lock wait is below its budget; masking and wake timing remain above target. The instrumented CPU0 tick is the main open item. These observations establish no worst-case bound, task-wake percentile or combined-load timing. GPU and NPU completion wake latency is measured on the board, alone, together and under CPU streaming; DMA completion timing is unmeasured.
+The A733 latency diagnostic completes all eight cores' samples. With `top`
+active on CPU0 and streaming on CPUs 4–7, a diagnostic using L3 partition
+`0x1e` and omitting IRQ FP saves met the secondary-core wake bar after
+moving CPU5 to its local timer. The bar uses the largest busy wake of each
+core across three runs. Shipped images leave L3 unpartitioned. The separate
+10 kHz control run used Mimus without four-core streaming. Control jitter
+with streaming and worst-case task-wake latency remain open.
+[Scheduler board records](../evidence/scheduler.jsonl)
+
+The shipped exception settings leave L3 unpartitioned and save IRQ FP
+state. Under these settings and the same local-timer workload, removing
+redundant IRQ stack traffic and narrowing branch-history clearing and the
+local PMR restore met the +1 µs bar on all seven secondary cores. Refer to
+the scheduler status for CPU0 and per-core changes.
+[Scheduler timing scope](scheduler.md)
+
+### A76 speculation settings and A55 wake tails
+
+With the same unpaced fixture and `top` on CPU0, the OFF one-shot
+profile showed no A76 wake or stream gain over ON with periodic CPU0.
+CPU6 and CPU7 streamed at 2.301 and 2.652 GB/s with ON and at 2.320
+and 2.600 GB/s with OFF. Their maximum wakes rose from 12.833 and
+12.333 µs to 13.000 and 13.708 µs. CPU4 and CPU5 maxima rose from
+36.292 and 39.667 µs to 38.250 and 43.042 µs. The A733 default keeps
+mitigations enabled. [Security settings](security.md)
+
+With CPU0 running `top`, the same unpartitioned image ran three
+interleaved trials at each of two A76 stream rates. At CPU6 and CPU7
+rates of 2.320 and 2.600 GB/s, CPU4 and CPU5 reached 38.250 and
+43.042 µs. Pacing the streams to 2.091 and 2.330 GB/s lowered those
+maxima to 36.958 and 37.458 µs. These rates count bytes in the
+fixture's read/write sweeps. Heavy A76 memory work can lengthen A55
+wake tails on the shared memory path.
+
+CPU5 returned within the earlier protected baseline's +1 µs allowance.
+CPU4 and CPU6 remained 1.667 and 1.583 µs above that baseline even at
+its A76 rates. The paced run let the two A55 streams complete more
+sweeps, so it did not hold the entire memory traffic mix constant.
+[Scheduler board records](../evidence/scheduler.jsonl)
+
+### CPU0 one-shot timer with mitigations enabled
+
+With mitigations ON throughout, one-shot reduced quiet PPI30
+interrupts from 100 to 10 per 100 ms. Three periodic runs passed the
+measurement checks. Across the two accepted one-shot runs, CPU3
+rose from 9.375 to 10.917 µs and CPU4 rose from 34.917 to 35.958 µs.
+Both exceeded the +1 µs allowance. The third one-shot run returned
+normally after a 4.426 ms CPU0 wake. The decoder rejected the four
+missing sample periods. The trace places 4.362 ms of that wake
+before timer dispatch. [Scheduler board records](../evidence/scheduler.jsonl)
 
 **Board-qualified scope:** GPU and NPU completion wake latency, from the completion interrupt handler's entry to the waiting task running, in one returning image on port 3-1 (entry `1794707177945351013-cb244af9`): alone, with both devices running, and with five CPU workers streaming.
 
@@ -28,7 +77,12 @@ The cached-walk CPU latency diagnostic returns normally on port 3-3 and complete
 | CPU0 busy wake while it runs NPU work ([design](../designs/service-placement.md#stage-3-the-board-measurement-shows-no-gain-from-spreading)) | measured | The diagnostic samples every busy-phase release of CPU0, including those that preempt the NPU owner or producer. Maximum 41.92 µs with NPU jobs and 34.00 µs without, apart from the first busy wake (60.50 µs); means 27.7 to 28.3 µs with NPU jobs and 20.8 to 22.7 µs without. Services spread over cores 0, 4 and 5 change the means by under 0.4 µs | `1796746479575076983-c23a6ee1`, `1796746532382002926-7c8900ed` |
 | DMA completion timing | open | Unmeasured (budget 250 µs) | none |
 
-The figures come from one instrumented run at CPU-L 1794 MHz and 1000 mV, CPU-B 2002 MHz and 1050 mV, with cached table walks. Long PMU windows confirm effective clocks of 1793 and 1998 MHz. Every retained target window has zero data and instruction TLB walks. New PMU result writes are outside the counted windows; existing control and tick observers remain inside. The aggregate core 0 mask maximum begins before the scheduler running flag and cannot qualify startup masking.
+Entry `1794497365941804086-44d410dc` used cached table walks and CPU clocks
+of 1794 MHz and 2002 MHz. Its retained PMU windows show zero data and
+instruction TLB walks. The 165.917 µs tick, 210.417 µs wake and 86.250 µs
+mask interval describe that earlier instrumented profile. Its tick
+released all eight wake tasks. The aggregate CPU0 mask maximum begins
+before the scheduler starts.
 
 ## Open work
 
@@ -40,7 +94,8 @@ The figures come from one instrumented run at CPU-L 1794 MHz and 1000 mV, CPU-B 
 6. Measure DMA completion timing; physical DMA cleanup is unqualified. The DMA wake path takes two task hops and a 1 ms fallback poll ([concurrent design](../designs/concurrent-accel.md#stage-2-dma-completion-timing)).
 7. Meet the partitioned scheduler's 25 µs masking budget. Self-suspension publishes before masking and changes only the caller's local state before saving its frame and selecting a replacement; it drains no controls. Other maintenance admits interrupts during control preparation and attempts at most sixteen distinct records per entry. Masked spans still exceed the budget. With cached table walks, PMU windows measure A55 self-selection at 3 to 15.792 µs, general selection at up to 31.667 µs and control bodies at 3.125 to 20.375 µs. These component observations cannot bound a full maintenance batch. Every retained target window reports zero data and instruction TLB walks. Nearly equal selection refill counts accompany substantially different durations, leaving the cause of the stalls unresolved. [The scheduler timing records](../evidence/scheduler-latency-measurement.jsonl), entry `1794497365941804086-44d410dc`, qualify the image, counter banks and measurement boundaries.
 8. Qualify task-lock wait and its cause at the actual FIFO reservation. The cached-walk PMU diagnostic observes a public maximum of 9.792 µs against 25 µs. This observation does not identify the maximum's cause or establish a worst-case bound. Startup timing after the scheduler running flag remains unqualified because the recorder omits assembly work and some mask boundaries.
-9. Resolve the partitioned scheduler's wake tail and CPU0 regression. The instrumented whole tick reaches 165.917 µs and the CPU0 busy-wake maximum reaches 210.417 µs. A separate tick invocation spends 74.88 percent of its cycles stalled in the backend. New PMU result writes occur outside the counted window, while existing tick observers remain inside it. Setup and publication can delay wake outside that window. The tick directly notifies eight latency fixture tasks and publishes due work without calling owner maintenance. The 128 busy samples per core cannot establish the 10 µs 99.99th-percentile target.
+9. Measure enough wake samples to qualify the 10 µs 99.99th-percentile
+   target. The 128 busy samples per core support a maximum comparison.
 
 10. Measure quiet-state NPU mailbox and completion delivery with the [notification and precise-deadline waits](../designs/npu-owner-events.md). The finite recognition record has zero idle timer wakes; its request notifications do not measure an unloaded owner's rate.
 

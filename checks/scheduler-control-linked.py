@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject old owner-control behavior in the linked eight-core FreeRTOS fixture."""
+"""Check scheduler behavior in linked FreeRTOS fixtures."""
 import argparse
 import hashlib
 import json
@@ -62,6 +62,7 @@ CHECK_INPUTS = ['tools/qemu-critical-path.c', 'tools/qemu-plugin-glib', 'kernel/
                 'checks/scheduler-partitioned-qemu.c',
                 'checks/scheduler-partitioned-qemu-config/FreeRTOSConfig.h',
                 'checks/scheduler-precise-qemu.c', 'checks/scheduler-admission-qemu.c',
+                'checks/scheduler-idle-timer-qemu.c', 'platform/qemu-smp/platform.c', 'patches/freertos-smp-privileged.patch',
                 'runtime/deadline.c', 'platform/qemu-smp/deadline.c',
                 'checks/scheduler-objects-qemu.c', 'checks/scheduler-yield-qemu.c']
 
@@ -222,6 +223,7 @@ def main():
             ('scheduler-yield-storm-qemu', 'PASS yield:', 8),
             ('scheduler-partitioned-heap-qemu', 'PASS partitioned heap lifecycle:', 2),
             ('scheduler-precise-qemu', 'PASS precise deadlines:', 8),
+            ('scheduler-idle-timer-qemu', 'PASS idle timer:', 2),
         ):
             directory = output / name
             directory.mkdir(exist_ok=True)
@@ -502,6 +504,11 @@ def main():
             [('        __atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n',
               '        taskENTER_CRITICAL();taskEXIT_CRITICAL();__atomic_store_n(&s->woken_us,until,__ATOMIC_RELAXED);\n')],
             'FAIL precise own-cpu-resume ', 'scheduler-precise-qemu'),
+        # CPU0 used to enter WFI without checking the actual timer against a published deadline.
+        'idle-unarmed-deadline': ('adapter',
+            [('    bool due = !pending && ssKernelIdleDeadlineDue(cpu);',
+              '    bool due = false;')],
+            'FAIL idle timer: WFI reached with the published deadline unarmed', 'scheduler-idle-timer-qemu'),
     })
     for name in args.case or cases:
         kind, changes, expected, *named = cases[name]
@@ -551,7 +558,7 @@ def main():
         linked = subprocess.run(command, cwd=build, env=env, text=True, capture_output=True)
         (directory / 'link.log').write_text(linked.stdout + linked.stderr)
         assert linked.returncode == 0, (name, 'link.log')
-        status, log = execute(elf, directory)
+        status, log = execute(elf, directory, 2 if model == 'scheduler-idle-timer-qemu' else 8)
         expected = (expected,) if isinstance(expected, str) else expected
         seen = [site for site in expected if site in log]
         assert status and seen, (name, expected, directory / 'qemu.log')

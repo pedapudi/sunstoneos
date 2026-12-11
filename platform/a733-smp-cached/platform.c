@@ -159,9 +159,9 @@ void platform_tick_setup(void)
     uint64_t one=1;
     __asm__ volatile("msr cntp_ctl_el0,%0\n isb"::"r"(one):"memory");
 }
-/* CNTP_CTL_EL0.ISTATUS: the counter has reached the compare value. */
+/* ISTATUS is defined only with ENABLE set. An interrupt must also be unmasked. */
 static inline uint64_t tick_due(void)
-{uint64_t v;__asm__ volatile("mrs %0, cntp_ctl_el0":"=r"(v)::"memory");return v&4u;}
+{uint64_t v;__asm__ volatile("mrs %0, cntp_ctl_el0":"=r"(v)::"memory");return (v&7u)==5u;}
 /* Tick handler calls per IRQ, as Linux hrtimer_interrupt retries its expiry
  * at most three times; the level-sensitive timer interrupt is taken again
  * for any period still due. */

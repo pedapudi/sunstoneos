@@ -23,13 +23,13 @@ endif()
 apply_build_patch("${storage_build}/boot.c" "${storage_root}/platform/a733-smp-cached/boot.c"
   "${storage_root}/platform/a733-storage-maintenance/boot.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/platform.c" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "824f494c72fa4805dce917de9508ec719c2dff6e56b18c1993880f79798a75d5")
+if(NOT storage_source_hash STREQUAL "7f44dbf0ea1a7964bc23c165249e8a9d9cb73dab3f8f654d584c7d54e968bbd4")
   message(FATAL_ERROR "Review the storage platform patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/platform.c" "${storage_root}/platform/a733-smp-cached/platform.c"
   "${storage_root}/platform/a733-storage-maintenance/platform.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/continue.S" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "96c2d948abc6e4d1f1c60265f5370be5bef77264642511a27f89c411587644b8")
+if(NOT storage_source_hash STREQUAL "47b343f814616b6fe06f4b1100d323ed7e1871ff373102e13c9e2c285b19e7d6")
   message(FATAL_ERROR "Review the storage continue patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/continue.S" "${storage_root}/platform/a733-smp-cached/continue.S"
@@ -95,7 +95,7 @@ list(REMOVE_DUPLICATES storage_inputs)
 get_target_property(storage_compile_options a733-smp-cached-diagnostic COMPILE_OPTIONS)
 string(TOUPPER "${CMAKE_BUILD_TYPE}" storage_config)
 sunstone_portable_text(storage_flags "${CMAKE_C_FLAGS};${CMAKE_C_FLAGS_${storage_config}};${CMAKE_ASM_FLAGS};${CMAKE_ASM_FLAGS_${storage_config}};${storage_compile_options}")
-set(storage_identity "storage-maintenance-1;${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};armv8-a;O2;WBWA;8;${storage_flags}")
+set(storage_identity "storage-maintenance-1;${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};armv8-a;O2;WBWA;8;speculation-mitigations=${SUNSTONE_SPECULATION_MITIGATIONS};${storage_flags}")
 sunstone_sort_inputs(storage_inputs)
 foreach(input IN LISTS storage_inputs)
   file(SHA256 "${input}" storage_digest)
@@ -114,6 +114,7 @@ target_include_directories(${storage_target} PRIVATE
   "${storage_root}/platform/a733-smp-cached" "${storage_root}/drivers/usb" "${TINYUSB_DIR}/src"
   "${storage_root}/include" "${storage_root}/runtime/include" "${FREERTOS_DIR}/include" "${storage_base}")
 target_compile_definitions(${storage_target} PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1
+  "${a733_speculation_definition}"
   SUNSTONE_A733_USB=1 A733_SMP_CONTRACT_MAGIC=0x4153373353544331ULL A733_SMP_RESULT_MAGIC=0x4153373353545231ULL)
 target_link_options(${storage_target} PRIVATE -nostdlib -static -Wl,--gc-sections
   -Wl,--defsym=__uncached_pool_size=2097152

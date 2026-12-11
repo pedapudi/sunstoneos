@@ -261,6 +261,9 @@ def verify(args, worktree, base, tip, names, label):
             run_step(name, command, worktree)
         return 'docs-only'
     tree = integration_tree(args, tip)
+    # Links span files, so a heading renamed in one changed file can break a link in an unchanged one. The check reads
+    # every document in seconds, so every landing runs it on the merged tree (a DE352 rename broke three links, 2026-12-11).
+    run_step('checks/docs-links.py', args.links_command, tree)
     # The landing reuses a passing gate (docs/landing.md): only the checks that a path differing from that gate's tree
     # affects run again. With no prior gate, every check the branch affects runs.
     prior = prior_gate(args, worktree, tip)
