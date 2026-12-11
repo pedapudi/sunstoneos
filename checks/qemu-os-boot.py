@@ -154,8 +154,11 @@ def configured_sources(work):
     done = run([CACHE / 'bin/cfg.sh', ROOT, work / 'build', '-DPython3_EXECUTABLE=' + PYTHON, *IMAGE_CONFIGURE],
                work / 'configure.log')
     assert done.returncode == 0, 'the OS image configure failed:\n' + done.stdout[-2000:] + done.stderr[-2000:]
-    files = work / 'build/CMakeFiles'
-    objects = [w for w in image_link_args(work) if w.endswith('.obj')]
+    build = work / 'build'
+    files = build / 'CMakeFiles'
+    # Objects from an entire CMake object library can have absolute paths.
+    # Match their build rules by the same relative paths as local objects.
+    objects = [str((build / w).relative_to(build)) for w in image_link_args(work) if w.endswith('.obj')]
     source_of = {}
     for library in sorted({o.split('/')[1] for o in objects}):
         for line in (files / library / 'build.make').read_text().splitlines():
