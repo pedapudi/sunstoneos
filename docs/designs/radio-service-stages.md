@@ -27,6 +27,12 @@ association, an IPv4 lease and one name lookup, and what it reports to the host.
 A failure keeps the stage reached and names the stage that did not complete. A
 later stage implies every earlier one.
 
+The firmware-only stage ends SDIO traffic when the module confirms startup. The
+radio owner then holds the platform for the admitted session lifetime so the
+Bluetooth UART client can continue. The finished SDIO upload contributes no
+event deadline. The owner still proves the platform lease and waits for the
+Bluetooth owner to close before shutting down the module.
+
 The service keeps a report object (`include/a733_radio_result.h`). Its scan list
 is allocated from memory, through an allocator the build supplies (the FreeRTOS
 heap in the radio build), and grows with what the scan finds. The only counts
