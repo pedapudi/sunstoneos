@@ -1,5 +1,5 @@
 /* bluetooth-check: the application of the Bluetooth bring-up image (docs/designs/bluetooth-bringup.md) and of step 1 of
- * the LE interface (docs/designs/bluetooth-le-api.md). It declares one central link and uses only include/sunstone_ble.h.
+ * the LE interface (docs/designs/bluetooth-le-api.md). The image shares one link with the peripheral fixture.
  *
  * The session's one input names a peer for this run (tools/bluetooth_peer.py advertises and serves it): a GATT service
  * UUID; a readable characteristic and the 16-byte seed of its 300-byte value; a writable characteristic; and a
@@ -12,17 +12,15 @@
  * notification, checks each one's sequence and content and the dropped count it carries, reads the value again to show
  * the link still serves, and disconnects. It finishes with the radio and Bluetooth status and a summary of the scan and the
  * link. No address, name or value leaves the application. Its session grants the radio and bluetooth devices. */
-#include "sunstone_app.h"
+#include "peripheral.h"
 #include "sunstone_ble.h"
 #include <string.h>
 
 void bluetooth_check_main(const struct ss_grant *grant);
 void bluetooth_check_init(void);
 
-/* One link, 64 entries for data events, 256 advertisers per unique scan, and an ATT_MTU of 247: one LE data channel
- * PDU of 251 bytes carries a whole ATT PDU once the link's data length allows it. */
+/* The peripheral fixture declares 64 data events. */
 #define EVENTS 64u
-SS_BLE_DECLARE(SS_BLE_CENTRAL, 1, EVENTS, 256, 247);
 /* Linux's LE discovery length, DISCOV_LE_TIMEOUT (10,240 ms), and LE connection attempt bound, HCI_LE_CONN_TIMEOUT
  * (20 s, include/net/bluetooth/hci.h:448). A GATT operation ends within ATT's 30 s transaction timeout per request;
  * the bound below allows one more request's worth for a procedure of several. */
@@ -299,6 +297,8 @@ static void connect_and_exchange(uint64_t until)
 void bluetooth_check_main(const struct ss_grant *grant)
 {
     if (!grant || !grant->finish_by_us || !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(2);
+    if (grant->region_count && grant->regions[0].bytes == sizeof(struct bluetooth_peripheral_input))
+        bluetooth_check_peripheral(grant);
     if (grant->region_count < 1 || grant->regions[0].bytes != sizeof(struct peer_input)) ss_fail(6);
     in = grant->regions[0].base;
     /* Every step starts as not reached, so a run that stops early never reads as a success. */
