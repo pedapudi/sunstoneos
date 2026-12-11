@@ -16,7 +16,10 @@ registration and runs when the session grants that service.
 ## Connecting and reading input
 
 Call `ss_classic_connect` from the application task with the selected peer,
-security level, profile and time budget. Pass existing link keys to restore
+security level, profile and time budget. Call `ss_classic_connect_discovered`
+to select a unique responder whose Extended Inquiry Response lists a 128-bit
+UUID. The owner discards the other inquiry responses and keeps the selected
+identity in memory. Pass existing link keys to restore
 encryption. With `restore_only`, the SDK publishes profile events only after
 the controller authenticated and encrypted the link using a restored key.
 The encryption event carries the key provenance. Fresh pairing publishes a
@@ -46,7 +49,8 @@ copyright notices and source pins are in [NOTICE](../../NOTICE) and
 ## Qualification
 
 The native fixture links as `bluetooth-classic-check` when the image includes
-the radio and Classic profile flags. Its result counts encryption, pairing,
+the radio and Classic profile flags. Its input carries the service UUID,
+profile and inquiry duration. Its result counts encryption, pairing,
 reports, serial bytes and disconnect events. The source-level host check
 exercises SDP record validation, HID channel and report handling, transmission
 and close, and selection of an RFCOMM server channel. Board qualification for

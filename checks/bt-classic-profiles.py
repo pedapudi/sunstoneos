@@ -8,8 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = [
     'checks/bt-classic-profiles.c',
     'drivers/bluetooth/bt_hid_host.c',
+    'drivers/bluetooth/bt_classic_inquiry.c',
     'drivers/bluetooth/bt_spp.c',
     'include/bt_hid_host.h',
+    'include/bt_classic_inquiry.h',
     'include/bt_spp.h',
 ]
 GATE_RUNS = [['--output', '{output}']]

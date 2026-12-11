@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bluetooth-classic.h"
 #include "bt_hid_host.h"
+#include "bt_classic_inquiry.h"
 #include "bt_security.h"
 #include "bt_spp.h"
 #include "owner-memory.h"
@@ -13,7 +14,7 @@
 extern const struct ss_bluetooth_classic ss_bluetooth_classic __attribute__((weak));
 extern void os_application_wake_main(void);
 
-enum state { INITIAL, SECURE_SETUP, CONNECTING, DISCOVERING,
+enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
              OPENING, ACTIVE, CLOSING, DISCONNECTING, TERMINAL };
 enum { NO_REQUEST, CONNECT_REQUEST, CONNECT_TAKEN };
 /* Core 5.4 Vol 3 Part A 6.2.1 and 6.2.2. Use the lower bounds of RTX and ERTX.
@@ -30,11 +31,13 @@ static struct {
     struct bt_sdp discovery;
     struct bt_rfcomm serial;
     struct bt_hid_host hid;
+    struct bt_classic_inquiry inquiry;
     struct bt_conn *connections;
     struct bt_keys_link_key *keys;
 
     struct ss_classic_peer peer;
-    unsigned profile, restore_only;
+    unsigned profile, restore_only, inquiry_periods;
+    uint8_t inquiry_uuid[16];
     size_t bonds, output_bytes;
     uint64_t deadline, operation_by, link, tx_serial, output_by, progress;
     size_t tx_mtu;
@@ -59,7 +62,7 @@ void os_classic_event_mask(uint8_t mask[8])
 {
     /* Same Classic events as the BR/EDR HCI configuration. Command Complete,
      * Command Status and Number Of Completed Packets are unmaskable. */
-    const uint8_t classic_mask[8] = {0xbc, 0x84, 0xe1, 0, 0, 0x98, 0x2f, 0x04};
+    const uint8_t classic_mask[8] = {0xbd, 0x84, 0xe1, 0, 0, 0xd8, 0x2f, 0x04};
     memcpy(mask, classic_mask, sizeof(classic_mask));
 }
 
@@ -384,8 +387,15 @@ static int advance(void)
             os_application_wake_main();
         if (atomic_load_explicit(&classic.request, memory_order_acquire) == CONNECT_REQUEST) {
             atomic_store_explicit(&classic.request, CONNECT_TAKEN, memory_order_release);
+            if (classic.inquiry_periods) {
+                classic.state = INQUIRING;
+                return bt_classic_inquiry_init(&classic.inquiry, hci, classic.inquiry_uuid,
+                                               classic.inquiry_periods, classic.operation_by);
+            }
             return begin_security();
         }
+        break;
+    case INQUIRING:
         break;
     case SECURE_SETUP:
         if (classic.security.configured) {
@@ -440,8 +450,41 @@ static int advance(void)
     return 0;
 }
 
+static int inquiry_step(unsigned budget)
+{
+    struct bt_classic_inquiry *q = &classic.inquiry;
+    struct bt_hci *hci = classic.acl.hci;
+    const uint64_t by = atomic_load_explicit(&classic.closing_by, memory_order_acquire);
+    if (by) {
+        bt_classic_inquiry_stop(q);
+        q->deadline = earlier(q->deadline, by);
+    }
+    if (bt_hci_step(hci, budget, q->deadline) != 1) return -1;
+    for (const struct bt_h4_record *r; (r = bt_hci_next(hci));) {
+        if (bt_classic_inquiry_record(q, r) < 0 || bt_hci_release(hci, r->serial) != 1)
+            return -1;
+    }
+    if (bt_classic_inquiry_pump(q) < 0) return -1;
+    if (q->state != BT_CLASSIC_INQUIRY_DONE) return 1;
+    if (by) {
+        classic.state = CLOSING;
+        return 1;
+    }
+    if (q->matches != 1) {
+        if (enqueue(SS_CLASSIC_DISCONNECTED, 1, 0, NULL, 0) == 1)
+            classic.state = TERMINAL;
+        return 1;
+    }
+    memcpy(classic.peer.address, q->peer.address, sizeof(classic.peer.address));
+    classic.peer.page_scan_mode = q->peer.page_scan_mode;
+    classic.peer.clock_offset = q->peer.clock_offset;
+    memset(&classic.inquiry, 0, sizeof(classic.inquiry));
+    return begin_security();
+}
+
 int os_classic_step(unsigned budget, uint64_t deadline)
 {
+    if (classic.state == INQUIRING) return inquiry_step(budget);
     if (classic.closing && bt_hci_stopped(classic.acl.hci) == 1) return 1;
     if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) return -1;
     for (const struct bt_h4_record *unused; (unused = bt_l2cap_other(&classic.l2cap));)
@@ -485,6 +528,7 @@ uint64_t os_classic_progress(void)
         classic.acl.seen_record, classic.acl.next_packet, classic.l2cap.next_serial,
         classic.hid.state, classic.hid.interrupt, classic.hid.control, classic.hid.output,
         classic.serial.next_serial, classic.serial.phase, classic.discovery.phase,
+        classic.inquiry.state, classic.inquiry.tag,
         classic.security.configuration_stage, classic.security.tag,
         l ? l->state : 0, atomic_load_explicit(&classic.head, memory_order_relaxed)};
     uint64_t stamp = 0;
@@ -516,9 +560,10 @@ uint64_t os_classic_deadline(uint64_t until)
     return until;
 }
 
-int ss_classic_connect(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
-                       const struct ss_classic_bond *bonds, size_t count,
-                       int restore_only, uint64_t timeout)
+static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
+                           const struct ss_classic_bond *bonds, size_t count,
+                           int restore_only, uint64_t timeout, const uint8_t *uuid,
+                           unsigned periods)
 {
     if (!atomic_load_explicit(&classic.ready, memory_order_acquire)) return 0;
     const struct ss_bluetooth_classic *d = &ss_bluetooth_classic;
@@ -531,16 +576,36 @@ int ss_classic_connect(const struct ss_classic_peer *peer, enum ss_classic_profi
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST) return 0;
     unsigned any = 0;
     for (unsigned i = 0; i < sizeof(peer->address); ++i) any |= peer->address[i];
-    if (!any || (profile == SS_CLASSIC_SPP && d->payload_bytes < 23)) return -1;
+    if ((!any && !uuid) || (profile == SS_CLASSIC_SPP && d->payload_bytes < 23) ||
+        (uuid && (!periods || periods > 0x30 || timeout <= (uint64_t)periods * 1280000u)))
+        return -1;
     classic.peer = *peer;
     classic.profile = profile;
     classic.restore_only = (unsigned)restore_only;
     classic.bonds = count;
+    classic.inquiry_periods = periods;
+    if (uuid) memcpy(classic.inquiry_uuid, uuid, sizeof(classic.inquiry_uuid));
     classic.operation_by = limit(sunstone_deadline_now_us(), timeout);
     if (count) memmove(d->bond_storage, bonds, count * sizeof(*bonds));
     atomic_store_explicit(&classic.request, CONNECT_REQUEST, memory_order_release);
     os_classic_notify();
     return 1;
+}
+
+int ss_classic_connect(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
+                       const struct ss_classic_bond *bonds, size_t count,
+                       int restore_only, uint64_t timeout)
+{
+    return connect_request(peer, profile, bonds, count, restore_only, timeout, NULL, 0);
+}
+
+int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
+                                  const struct ss_classic_peer *policy, enum ss_classic_profile profile,
+                                  const struct ss_classic_bond *bonds, size_t count,
+                                  int restore_only, uint64_t timeout)
+{
+    if (!uuid) return -1;
+    return connect_request(policy, profile, bonds, count, restore_only, timeout, uuid, periods);
 }
 
 const struct ss_classic_event *ss_classic_event(void)

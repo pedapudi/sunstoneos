@@ -14,7 +14,7 @@ enum { CLOSE_US = 5000000, PAYLOAD = 128 };
 SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 8, PAYLOAD);
 
 struct fixture_input {
-    uint8_t address[6], profile, page_scan_mode;
+    uint8_t uuid[16], profile, inquiry_periods;
 };
 struct fixture_result {
     uint32_t status, profile, connected, encrypted, restored, bonded;
@@ -47,9 +47,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
         ss_fail(2);
     result.profile = input->profile;
 
-    struct ss_classic_peer peer = {.page_scan_mode = input->page_scan_mode,
-        .allow_just_works = 1, .minimum_security = 2};
-    memcpy(peer.address, input->address, sizeof(peer.address));
+    const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     int requested = 0, closing = 0;
     while (!result.status && !result.disconnected && now() < deadline) {
         struct ss_bluetooth_status controller;
@@ -58,10 +56,9 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             break;
         }
         if (!requested) {
-            requested = ss_classic_connect(&peer, (enum ss_classic_profile)input->profile,
-                                           NULL, 0, 0, deadline - now());
+            requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
+                &peer, (enum ss_classic_profile)input->profile, NULL, 0, 0, deadline - now());
             if (requested < 0) { result.status = 4; break; }
-            if (requested == 1) memset(&peer, 0, sizeof(peer));
         }
         while (requested == 1) {
             const struct ss_classic_event *event = ss_classic_event();

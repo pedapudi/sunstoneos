@@ -69,6 +69,14 @@ int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
                        const struct ss_classic_bond *, size_t bonds,
                        int restore_only, uint64_t timeout_us);
 
+/* Discover one peer by a 128-bit service UUID in Bluetooth advertising
+ * byte order. periods gives the inquiry length in 1.28 s units. */
+int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
+                                  const struct ss_classic_peer *policy,
+                                  enum ss_classic_profile,
+                                  const struct ss_classic_bond *, size_t bonds,
+                                  int restore_only, uint64_t timeout_us);
+
 /* The application's single task borrows the oldest queued event until it calls
  * release. Copy key updates before releasing them. Borrowing is copy-free;
  * only the application task may persist a bond using the file SDK. */

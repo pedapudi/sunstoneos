@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bt_hid_host.h"
+#include "bt_classic_inquiry.h"
 #include "bt_spp.h"
 
 #include <assert.h>
@@ -126,6 +127,58 @@ static void input(struct bt_hid_host *host, unsigned channel, unsigned transacti
     assert(bt_hid_host_pump(host) == (defer ? 0 : 1));
 }
 
+static unsigned command;
+static const uint8_t token[] = {0x12, 0x34, 0x56, 0x78};
+
+int bt_hci_request(struct bt_hci *controller, uint16_t op, const uint8_t *p,
+                   size_t bytes, uint64_t deadline)
+{
+    assert(controller == &hci && deadline == 2000000);
+    if (op == 0x0c45) assert(bytes == 1 && p[0] == 2);
+    else if (op == 0x0401) assert(bytes == 5 && !memcmp(p, "\x33\x8b\x9e\x01\x00", 5));
+    else assert(op == 0x0402 && !bytes);
+    command = op;
+    ++controller->command_tag;
+    return 1;
+}
+
+static int inquiry_record(struct bt_classic_inquiry *q, const uint8_t *p, size_t length)
+{
+    const struct bt_h4_record packet = {.type = 4, .length = length, .tag = hci.command_tag,
+        .storage = {.bytes = (uint8_t *)p, .capacity = length}};
+    return bt_classic_inquiry_record(q, &packet);
+}
+
+static void inquiry_checks(void)
+{
+    uint8_t uuid[16] = {0};
+    memcpy(uuid, token, sizeof(token));
+    struct bt_classic_inquiry inquiry = {0};
+    assert(bt_classic_inquiry_init(&inquiry, &hci, uuid, 0, 2000000) == -1);
+    assert(bt_classic_inquiry_init(&inquiry, &hci, uuid, 1, 2000000) == 1);
+    assert(bt_classic_inquiry_pump(&inquiry) == 1 && command == 0x0c45);
+    assert(inquiry_record(&inquiry, (const uint8_t[]){0x0e, 4, 1, 0x45, 0x0c, 0}, 6) == 1);
+    assert(bt_classic_inquiry_pump(&inquiry) == 1 && command == 0x0401);
+    assert(inquiry_record(&inquiry, (const uint8_t[]){0x0f, 4, 0, 1, 1, 4}, 6) == 1);
+
+    uint8_t extended[257] = {0x2f, 255, 1, 1, 2, 3, 4, 5, 6, 1, 0, 0, 0, 0, 0x34, 0x12};
+    extended[17] = 17;
+    extended[18] = 0x07; /* Complete List of 128-bit Service Class UUIDs. */
+    memcpy(extended + 19, uuid, sizeof(uuid));
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1);
+    assert(inquiry.matches == 1 && inquiry.peer.page_scan_mode == 1 && inquiry.peer.clock_offset == 0x9234);
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.matches == 1);
+    extended[3] ^= 1;
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && inquiry.matches == 2);
+
+    bt_classic_inquiry_stop(&inquiry);
+    assert(bt_classic_inquiry_pump(&inquiry) == 1 && command == 0x0402);
+    assert(inquiry_record(&inquiry, (const uint8_t[]){0x0e, 4, 1, 2, 4, 0x0c}, 6) == 1);
+    assert(inquiry.state == BT_CLASSIC_INQUIRY_CANCEL && bt_classic_inquiry_pump(&inquiry) == 0);
+    assert(inquiry_record(&inquiry, (const uint8_t[]){1, 1, 0}, 3) == 1);
+    assert(inquiry.state == BT_CLASSIC_INQUIRY_DONE);
+}
+
 int main(void)
 {
     static const uint8_t control[] = {0x35,13, 0x35,6, 0x19,1,0, 9,0,0x11, 0x35,3, 0x19,0,0x11};
@@ -184,5 +237,6 @@ int main(void)
     assert(bt_spp_begin(&serial, &registry, &discovery, 48, 100) == 1);
     discovery.record[0].endpoints = 2;
     assert(bt_spp_begin(&serial, &registry, &discovery, 48, 100) == -1);
+    inquiry_checks();
     return 0;
 }

@@ -319,7 +319,8 @@ if(SUNSTONE_A733_OS_CLASSIC_PROFILES)
     message(FATAL_ERROR "Classic profiles require the radio owner and the pinned Bluetooth security and SBC inputs")
   endif()
   list(APPEND os_added apps/os/bluetooth-classic.c
-    drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c)
+    drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
+    drivers/bluetooth/bt_classic_inquiry.c)
   list(APPEND os_external_inputs
     "${os_root}/apps/os/bluetooth-classic.h" "${os_root}/include/sunstone_classic.h"
     "${os_root}/include/sunstone_bonds.h")
@@ -545,7 +546,7 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
       # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
       # Classic radio profiles also use these workers directly. The headset links the shared core in that build.
-      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp)|bluetooth/zephyr-(ssp|keys_br|security-level))\\.c$")
+      if(SUNSTONE_A733_OS_CLASSIC_PROFILES AND source MATCHES "/(drivers/bluetooth/bt_(acl|security|l2cap|sdp|rfcomm|hid_host|spp|classic_inquiry)|bluetooth/zephyr-(ssp|keys_br|security-level))\\.c$")
         continue()
       endif()
       if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
