@@ -508,7 +508,9 @@ overflow count with `ss_input_dropped`.
 stay in the OS-owned USB transfer buffers. The application releases each lease
 token with the matching release call after its last read. The owner task
 processes release requests before rearming the buffers. Tokens increase across
-attachments; repeated or stale releases fail.
+attachments. Repeated or stale releases fail. The camera owner validates
+each shared release request against its own outstanding token and retains a
+frame while gathering it for JPEG decode.
 
 `ss_usb_serial_write` borrows the application's immutable buffer. A successful
 submission retains the buffer until `ss_usb_serial_write_result` reports
