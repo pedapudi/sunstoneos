@@ -275,6 +275,24 @@ IMAGES = {
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
         '-DSUNSTONE_A733_OS_SD_WRITE=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-hid-check', 'elf': 'sunstone-a733-os-bluetooth-hid-check.elf'},
+    'ret-bluetooth-measure': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_BLUETOOTH_MEASURE=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
+    'ret-bluetooth-classic': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-classic-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-classic-check', 'elf': 'sunstone-a733-os-bluetooth-classic-check.elf'},
+    'ret-bluetooth-classic-audio': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-classic-audio-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-classic-audio-check', 'elf': 'sunstone-a733-os-bluetooth-classic-audio-check.elf'},
     # the returning radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',

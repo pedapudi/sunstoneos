@@ -75,6 +75,8 @@ GATE_RUNS = [[
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}', '--walk', '{build:ret-bluetooth-hid-check}',
+    '--walk', '{build:ret-bluetooth-hid-sd}', '--walk', '{build:ret-bluetooth-measure}',
+    '--walk', '{build:ret-bluetooth-classic}', '--walk', '{build:ret-bluetooth-classic-audio}',
     '--walk', '{build:ret-ssh-shell}',
     '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
     '--walk', '{build:storage-read}', '--walk', '{build:storage-read-p1}', '--walk', '{build:a733-applications}',
