@@ -682,7 +682,8 @@ static int inquiry_step(unsigned budget)
         return 1;
     }
     if (q->matches != 1) {
-        if (enqueue(SS_CLASSIC_DISCONNECTED, 1, 0, NULL, 0) == 1)
+        const struct ss_classic_inquiry_trace trace = {q->reports, q->uuid_reports};
+        if (enqueue(SS_CLASSIC_DISCONNECTED, SS_CLASSIC_INQUIRY_UNMATCHED, 0, &trace, sizeof(trace)) == 1)
             classic.state = TERMINAL;
         return 1;
     }

@@ -12,6 +12,7 @@ enum bt_classic_inquiry_state {
 struct bt_classic_inquiry {
     struct bt_hci *hci;
     struct bt_acl_peer peer;
+    uint16_t reports, uuid_reports;
     uint8_t uuid[16], periods, matches;
     enum bt_classic_inquiry_state state;
     uint64_t deadline, tag;

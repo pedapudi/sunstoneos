@@ -2,7 +2,7 @@
 
 import struct
 
-RESULT = struct.Struct('<14I3QH10B4x')
+RESULT = struct.Struct('<14I3QH10B2H')
 STREAM = struct.Struct('<2I2Q')
 MEASUREMENT = struct.Struct('<2I6Q20Q')
 PATHS = ('fifo', 'hci_event', 'hci_acl', 'owner_event', 'owner_acl')
@@ -11,7 +11,7 @@ FIELDS = ('status', 'profile', 'connected', 'encrypted', 'restored', 'bonded',
           'failure_event', 'failure_detail', 'elapsed_us', 'connected_us', 'data_us',
           'pairing_steps', 'local_io', 'local_oob', 'local_auth',
           'remote_io', 'remote_oob', 'remote_auth', 'ssp_status', 'auth_status',
-          'key_type', 'encryption')
+          'key_type', 'encryption', 'inquiry_extended_reports', 'inquiry_reports_with_128bit_services')
 
 PAIRING_STEPS = ('auth_requested', 'link_key_requested', 'link_key_supplied', 'link_key_missing',
                  'local_io_replied', 'remote_io_received', 'confirmation_requested',

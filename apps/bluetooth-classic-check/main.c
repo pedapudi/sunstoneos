@@ -22,6 +22,7 @@ struct fixture_result {
     uint32_t failure_event, failure_detail;
     uint64_t elapsed_us, connected_us, data_us;
     struct ss_classic_pairing_trace pairing;
+    struct ss_classic_inquiry_trace inquiry;
 };
 _Static_assert(sizeof(struct fixture_result) == 96, "host result layout");
 
@@ -179,6 +180,8 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                 ++result.disconnected;
                 if (event->length == sizeof(result.pairing))
                     memcpy(&result.pairing, event->data, sizeof(result.pairing));
+                if (event->status == SS_CLASSIC_INQUIRY_UNMATCHED && event->length == sizeof(result.inquiry))
+                    memcpy(&result.inquiry, event->data, sizeof(result.inquiry));
                 else if (event->length)
                     result.status = 16;
                 break;

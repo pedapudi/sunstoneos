@@ -50,13 +50,18 @@ struct ss_classic_pairing_trace {
 /* Host expiry is outside the controller's one-byte HCI status range. */
 #define SS_CLASSIC_OPERATION_TIMEOUT 0x100u
 #define SS_CLASSIC_PROFILE_REFUSED 0x101u
+#define SS_CLASSIC_INQUIRY_UNMATCHED 0x102u
+
+struct ss_classic_inquiry_trace {
+    uint16_t extended_reports, reports_with_128bit_services;
+};
 
 /* For SS_CLASSIC_DISCONNECTED, status holds the HCI error when a controller
  * reports page, pairing or authentication failure, or
  * SS_CLASSIC_OPERATION_TIMEOUT when the host's time budget expires, or
  * SS_CLASSIC_PROFILE_REFUSED for a confirmed profile opening refusal.
  * After an ACL attempt its payload is an ss_classic_pairing_trace.
- * Inquiry failure has no payload.
+ * An unmatched inquiry carries counts in ss_classic_inquiry_trace.
  *
  * HFP PCM carries
  * signed 16-bit little-endian CVSD output at 8 kHz. The status is the HCI

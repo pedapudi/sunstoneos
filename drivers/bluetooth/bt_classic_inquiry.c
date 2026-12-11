@@ -29,12 +29,17 @@ int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *hci,
 static void match(struct bt_classic_inquiry *q, const uint8_t *p)
 {
     const uint8_t *eir = p + EIR_START;
+    int has_uuids = 0;
     for (size_t i = 0; i < EIR_BYTES && eir[i];) {
         size_t size = eir[i];
         if (size > EIR_BYTES - i - 1) return;
         unsigned type = eir[i + 1];
         if ((type == 6 || type == 7) && (size - 1) % UUID_BYTES == 0) {
             for (size_t start = i + 2; start + UUID_BYTES <= i + 1 + size; start += UUID_BYTES) {
+                if (!has_uuids) {
+                    if (q->uuid_reports < UINT16_MAX) ++q->uuid_reports;
+                    has_uuids = 1;
+                }
                 if (memcmp(q->uuid, eir + start, sizeof(q->uuid))) continue;
                 if (q->matches && memcmp(q->peer.address, p + 3, sizeof(q->peer.address))) q->matches = 2;
                 if (!q->matches && p[9] <= 2) {
@@ -84,6 +89,7 @@ int bt_classic_inquiry_record(struct bt_classic_inquiry *q, const struct bt_h4_r
     }
     if (p[0] == EXTENDED_RESULT && q->state == BT_CLASSIC_INQUIRY_ACTIVE) {
         if (r->length != EIR_START + EIR_BYTES || p[1] != 255 || p[2] != 1) return fault(q);
+        if (q->reports < UINT16_MAX) ++q->reports;
         match(q, p);
         return 1;
     }
