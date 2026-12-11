@@ -15,10 +15,11 @@ from the buffer's flags (`pvr_mmu.c:2601–2603`). CPU mappings are
 write-combined by default, with CPU-cached mappings enabled for a device
 reported as DMA coherent (`pvr_gem.h:64–68`, `pvr_gem.c:349–379`).
 The queue writes its data-master command and then a fence update
-(`pvr_queue.c:697–705`). The firmware interface defines a separate command
-for SLC flush and invalidate (`pvr_rogue_fwif.h:957–968,1159–1162`).
-The published interface leaves the SLC effects of ordinary job completion
-unspecified.
+(`pvr_queue.c:697–705`). The driver documents normal device memory
+cache flushing after each job for coherence (`include/pvr_drm.h:521–527`).
+The firmware interface also defines a separate SLC flush and invalidate
+command (`pvr_rogue_fwif.h:957–968,1159–1162`). The command formats do
+not expose the internal cache operations of an ordinary job.
 
 SunstoneOS's raw compute queue keeps the coherent bit clear and maps
 each lease writable by the CPU or GPU with SLC bypass
@@ -121,3 +122,37 @@ operations still take group slots outside the integer multiply. The
 board run checks the specific cache handoff for these programs, not the
 frequency of memory requests or the firmware's cache operations.
 [Recognition cache evidence](../evidence/gpu-slc-coherence.jsonl)
+
+## Publication requires an acquired fence and a cleaned input range
+
+For a serial queue that issues one KICK per job, the pinned driver's
+per-job cache contract supports a producer waiting on the previous job's
+fence before writing again. The next job starts after the CPU has cleaned
+the written range to the point of coherency. GPU read-only mappings
+keep the device from dirtying that range. This is the pattern the
+recognition activation test exercises. Establishing an opt-in for that
+pattern also requires preserving the read-only ownership across aliases
+and excluding in-flight access during CPU writes. The generic raw lease
+policy retains its original bypass.
+
+The optional flush command describes either a data-master context
+or a range. The public wire definition leaves the range's address
+domain, alignment and invalidation completion guarantee unspecified.
+The pinned driver's generic KCCB wait reads the command's executed
+bit (`pvr_ccb.c:394–415`). That acknowledges the control command,
+while the workload's own UPDATE marks its completion. The board
+vendor's alternate host driver uses command 104 for a compute context
+flush without invalidation and waits for the slot result
+(`services/server/devices/rgxcompute.c:1272–1337`, command number in
+`include/rogue/rgx_fwif_km.h:901`). The active open interface assigns
+105 to the SLC request, and its pinned job path has no explicit flush
+command. The alternate path supplies no guarantee for invalidating
+an input range with the active firmware.
+
+A separate invalidate and completion wait could consume 317.8 µs per
+job before eliminating the original shader's measured cache gain of
+47.030 ms over 148 jobs. The tiled predicated variant's 2.302 ms gain
+leaves only 15.6 µs per job. The measured warm KCCB intake alone is
+about 28 µs. The comparison does not measure an SLC command's time,
+and invalidating a whole context could evict reused weights as well.
+[Dispatch timing](gpu-fast-path.md)
