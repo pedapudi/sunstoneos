@@ -1,6 +1,6 @@
 --- portASM.S
 +++ portASM.S
-@@ -1082,6 +1082,13 @@
+@@ -1074,6 +1074,13 @@
  LDP X0, X1, [SP], #0x10
  portSAVE_CONTEXT
  savefuncontextgpregs
@@ -14,7 +14,27 @@
  #if ( configNUMBER_OF_CORES > 1 )
     MRS x0, tpidr_el1
     AND x0, x0, 255
-@@ -1189,10 +1196,14 @@
+@@ -1091,6 +1098,9 @@
+ ERET
+ 
+ Start_First_Task:
++#ifdef SUNSTONE_SYSINFO_ACCOUNT
++   BL ssKernelAccountFirst
++#endif
+    /* Restore X5-X0 to their original values. */
+    LDP X4, X5, [SP], #0x10
+    LDP X2, X3, [SP], #0x10
+@@ -1113,6 +1123,9 @@
+    .align 8
+    .type vPortRestoreTaskContext, % function
+ vPortRestoreTaskContext:
++#ifdef SUNSTONE_SYSINFO_ACCOUNT
++BL ssKernelAccountFirst
++#endif
+ .set freertos_vector_base, _freertos_vector_table
+ /* Install the FreeRTOS interrupt handlers. */
+ LDR X1, = freertos_vector_base
+@@ -1181,10 +1194,18 @@
  /* Maintain the interrupt ID value across the function call. */
  STP X0, X1, [ SP, # - 0x10 ] !
  
@@ -25,14 +45,19 @@
 +MSR TPIDRRO_EL0, X2
 -savefuncontextgpregs
 -/* Call the C handler. */
-+/* The IRQ frame already holds the interrupted GPRs. The saved INTID and
-+ * nesting words are the only scratch values needed after this call. */
++/* The IRQ frame holds the interrupted registers. X1 holds the old nesting
++ * count on entry to the accounting dispatch. */
++#ifdef SUNSTONE_SYSINFO_ACCOUNT
++BL ss_account_irq_dispatch
++#else
  BL vApplicationIRQHandler
++#endif
 -restorefuncontextgpregs
  
  /* Disable interrupts. The FromISR mask functions can have cleared PSTATE.I.
   * A DAIFSet write masks IRQs from the next instruction; Linux kernel_exit
-@@ -1217,6 +1227,21 @@
+@@ -1216,8 +1238,23 @@
+ /* Has interrupt nesting unwound? */
  CMP X1, # 0
  B.NE Exit_IRQ_No_Context_Switch
  
@@ -54,6 +79,7 @@
  /* Is a context switch required? */
  adrp    X0, ullPortYieldRequired
  add     X0, X0, :lo12:ullPortYieldRequired  /* X0 = &ullPortYieldRequired */
+ #if ( configNUMBER_OF_CORES > 1 )
 @@ -1265,7 +1290,7 @@
     AND x0, x0, 255
  #endif

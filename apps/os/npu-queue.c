@@ -1,4 +1,5 @@
 /* EL0 SPSC adapter of the existing resident NPU direct queue. */
+#include "sunstone_accel_obs.h"
 #include "os.h"
 #include "sunstone_task_capacity.h"
 #include "npu.h"
@@ -361,6 +362,7 @@ int os_npu_queue_sdk_step(void){return ss_npu_queue_service_step(&ring);}
 int os_npu_queue_sdk_closed(void){return closed;}
 void os_npu_queue_sdk_fail(void)
 {
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ABORT, 0);
     ss_npu_queue_service_fail(&ring,0);
     /* The stop that follows reaches NPU registers outside a job: the clocks run first. */
     if(opened&&!closed)(void)npu_runtime_queue_ungate(&direct);

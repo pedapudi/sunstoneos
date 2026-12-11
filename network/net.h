@@ -81,6 +81,13 @@ void net_time_server(struct net *n, uint32_t addr, uint16_t port);
  * cached, else from a later pass. */
 void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx, uint64_t now);
 
+/* Owner context only. Send one IPv4 echo and match the reply by address and a
+ * unique echoed nonce. done(ctx, addr) reports a reply, done(ctx, 0) a failure.
+ * Cancel detaches all DNS and echo callbacks with this context before returning. */
+void net_echo(struct net *n, uint32_t addr, void (*done)(void *, uint32_t), void *ctx, uint64_t now);
+void net_query_cancel(struct net *n, void *ctx);
+uint32_t net_gateway(const struct net *n);
+
 /* The driver's upcalls: each frame of a receive transfer, valid only during the call, then the transfer's end. */
 void net_rx(struct net *n, const uint8_t *frame, size_t len, uint64_t now);
 void net_rx_end(struct net *n, uint64_t now);
@@ -117,7 +124,7 @@ void net_sock_set_app(struct net_sock *s, void *app);
 void *net_sock_app(const struct net_sock *s);
 
 struct net_stats {
-    uint64_t rx_frames, rx_batches, tx_frames, passes;
+    uint64_t rx_frames, rx_batches, tx_frames, passes, rx_bytes, tx_bytes;
     uint64_t to_lwip, from_lwip, control_dropped;
     uint64_t udp_rx_dropped, unroutable, arp_waits;
 };

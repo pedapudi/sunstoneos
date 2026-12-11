@@ -35,6 +35,8 @@ _Static_assert(A733_IRQ_TABLE_MIN_PRIORITY>=A733_GIC_STORED_API_FLOOR(portMAX_AP
  * handler is set and every priority meets A733_IRQ_TABLE_MIN_PRIORITY. */
 int a733_irq_table_valid(void);
 /* IRQ context: run the handler routed to this INTID and core; 0 otherwise, and 0 before a733_irq_table_route. */
+/* Constant-time lookup in the declared routes, or -1 for an unrouted ID/core. */
+int a733_irq_table_row(unsigned intid, unsigned core);
 int a733_irq_table_dispatch(unsigned intid, unsigned core);
 /* Primary EL3 boot only, after common boot has disabled every SPI and before
  * the distributor groups are re-enabled. Programs each entry as a level-

@@ -7,6 +7,9 @@
 #include "pvr_internal.h"
 #include "a733_mmio.h"
 #include "pvr_gpu_crumb.h"
+#ifdef SUNSTONE_GPU_FAST_TIMING
+#include "gpu_queue_dispatch_probe.h"
+#endif
 #include <string.h>
 
 enum { WRITE_OFFSET = 0, READ_OFFSET = 128, WRAP_MASK = 132, COMMAND_SIZE = 136 };
@@ -164,6 +167,12 @@ static inline uint32_t direct_read32(const volatile unsigned char *addr)
     return v;
 #endif
 }
+#ifdef SUNSTONE_GPU_FAST_TIMING
+uint32_t pvr_ccb_direct_read_cursor(const struct pvr_ccb *q)
+{
+    return q->direct.control ? direct_read32(q->direct.control + READ_OFFSET) : UINT32_MAX;
+}
+#endif
 static inline void direct_write32_release(volatile unsigned char *addr, uint32_t value)
 {
     /* Arm ARM B2.3 / Linux drivers/gpu/drm/imagination/pvr_ccb.c dma_wmb():
@@ -219,6 +228,9 @@ static enum pvr_ccb_result submit_direct(struct pvr_ccb *q,const void *command,u
     /* Vendor pvr_ccb.c publication: command bytes reach Normal-NC before the
      * write-offset store (DMB OSHST), which completes before the MTS doorbell. */
     q->host_write=next;++q->serial;
+#if defined(SUNSTONE_GPU_FAST_TIMING) && defined(__aarch64__)
+    if (q->direct.span) q->direct.span->publication_before = gpu_dispatch_counter();
+#endif
     direct_write32_release(q->direct.control+WRITE_OFFSET,next);
     direct_barrier();
     if (q->direct.doorbell(q->direct.context)!=1) return direct_fault(q,3,read,__LINE__);

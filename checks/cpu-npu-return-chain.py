@@ -565,7 +565,9 @@ def ownership(image, layout, payload, *, fault=False, fault_task=MAIN):
     assert native.u32(native.report+40) == 4 and native.u32(native.report+52) == 0
     assert native.api('os_npu_complete') == 1
     native.uc.mem_write(native.payload_address, payload)
-    native.api('ss_finish', native.payload_address, len(payload));assert native.stop == 'suspended'
+    native.api('ss_finish', native.payload_address, len(payload))
+    assert native.stop == 'suspended', (native.stop, native.failures)
+    assert not native.mutex_counts
     assert native.u32(layout.address('finished', 'apps/os/application.c')) == 1
     assert native.u32(native.flags['closing']) == 1
     native.api('os_cpu_return_supervise', task=0x7000, core=0)

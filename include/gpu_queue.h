@@ -252,6 +252,14 @@ int gpu_queue_submit(struct gpu_queue_context, const struct gpu_queue_job *);
 /* Return the context-bound firmware fence. A nonzero returned serial also
  * identifies retained work after an uncertain kick returns FAULT. */
 int gpu_queue_submit_fence(struct gpu_queue_context,const struct gpu_queue_job *,struct gpu_queue_fence *);
+struct gpu_queue_dispatch_probe;
+/* Submit one ordinary fence with PRE/POST timestamp commands. This diagnostic
+ * requires empty native queues and the optional fast timing build. A bounded
+ * observation after the kick can leave missing timestamps zero. Always
+ * collect the returned fence through the normal notification path. */
+int gpu_queue_submit_probe(struct gpu_queue_context, const struct gpu_queue_job *,
+    struct gpu_queue_fence *, struct gpu_queue_dispatch_probe *);
+
 /* Submit up to the context's outstanding job count from one kernel entry.
  * Keep jobs immutable and both arrays mapped and disjoint until return.
  * The accepted prefix includes fences for accepted or uncertain jobs.

@@ -28,7 +28,9 @@ data or by ADR or ADRP and ADD, except the task-only functions of TASK_ONLY and 
 table ss_application (apps/os/application.h): the init hook, which os_application_prepare calls at boot before the
 scheduler starts, and main, which runs as the application task. Application sources are built without
 -mgeneral-regs-only (cmake/sunstone-os-core.cmake), so those entries and the functions they call may use FP and SIMD.
-It then requires:
+For the SSH interpreter the LLD cross-reference table checks that its VM code, data and callback tables
+have two entry calls from the service and can only call out through the port's typed interface. Every direct
+branch is still walked and an exception path entering a VM unit fails. It then requires:
 
 1. no FP or SIMD instruction is reachable, except the task context transfers of portSAVE_CONTEXT and
    portRESTORE_CONTEXT: a CBZ on the core's FPU-context flag that skips exactly one complete save or restore of Q0-Q31,
@@ -95,6 +97,7 @@ VECTORS = ('a733_cached_el1_vectors', 'a733_cached_el1_bhb_vectors')
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
 # (name, the unit that defines it) -> (the units that may take its address, why).
+PY_SERVICE = 'apps/os/python-service.c'
 APP = 'apps/cpu-npu-concurrency/main.c'
 FP_TASK = 'the FP-context task entry of the diagnostic, which creates one per core; check_fp_context (checks/fp-context.S) ' \
           'verifies that its own FP registers survive task switches'
@@ -127,6 +130,12 @@ TASK_ONLY = {
     ('main_entry', 'a733-smp-cached-diagnostic.dir/application.c'): (
         ('a733-smp-cached-diagnostic.dir/application.c',), 'the cpu-rel-main task entry of the CPU reliability model '
         '(checks/cpu-reliability-model/application.c), which its init creates'),
+    ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation or compared '
+        'with a proposed privileged task entry by os_ssh_task_privileged'),
+    ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation and compared '
+        'by os_python_task_privileged'),
+    ('get_byte', PY_SERVICE): ((PY_SERVICE,), 'the input function in the interpreter task-local ss_python_io'),
+    ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),
     ('relay_task', 'apps/ssh-shell/main.c'): (('apps/ssh-shell/main.c',), 'the relay task entry of the ssh-shell '
                                              'application, which its main creates once the SSH service answers'),
     ('worker', 'apps/cpu-runtime-qualification/reliability.c'): (
@@ -446,11 +455,66 @@ def vector_entries(image):
     return roots
 
 
-def walk(image, task_only, cache, applications=True):
+def vm_unit(unit):
+    if not unit or not unit.startswith('CMakeFiles/sunstone-a733-os-ssh.dir/'):
+        return False
+    return '/micropython-1.29.0/' in unit or '/runtime/micropython/' in unit
+
+
+def vm_boundary(image, map_path):
+    """Closed VM call and data interface. LLD includes archive members and data relocations in --cref.
+
+    Calls *out* can copy bytes, allocate, unwind, follow logs or read registry snapshots. None installs a
+    callback. The port's typed I/O and file callbacks move bytes and status, and live only on the VM task.
+    Calls *in* pass through the task and its I/O hooks. An external reference to a method table or another
+    VM symbol would let a kernel indirect call obtain a VM function, so check the defining and using
+    objects of every symbol. Internal function pointers can then be omitted from the IRQ candidate set.
+    The walk still follows every direct branch and fails if it enters a VM unit by any route.
+    """
+    if 'ss_python_run' not in image.address:
+        return set(), []
+    _, marker, table = map_path.read_text().partition('Cross Reference Table\n')
+    if not marker:
+        return set(), ['no cross-reference table for the linked MicroPython port']
+    exports = {'ss_python_run', 'ss_python_io_events'}
+    imports = set('calloc free setjmp longjmp snprintf memchr memcmp memcpy memmove memset strchr '
+                  'strcmp strlen strncmp ss_log_batch ss_log_next ss_log_subsystem_name os_log_arm os_log_disarm '
+                  'ss_obs_close ss_obs_next ss_obs_open ss_obs_read ss_obs_schema'.split())
+    seen_exports, problems = set(), []
+    name, owner = '', None
+    for line in table.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            name, owner = line.rsplit(None, 1)
+            name = name.strip()
+            continue
+        user = line.strip()
+        if vm_unit(owner) and not vm_unit(user):
+            if name in exports and user.endswith('/' + PY_SERVICE + '.obj'):
+                seen_exports.add(name)
+            else:
+                problems.append(f'{user} references private VM symbol {name}')
+        elif vm_unit(user) and not vm_unit(owner) and name not in imports:
+            problems.append(f'MicroPython references {name} outside its checked task interface')
+    if seen_exports != exports:
+        problems.append('the map does not show the VM entry and event calls from ' + PY_SERVICE)
+    private = set()
+    for address, users in image.taken.items():
+        if vm_unit(image.unit(address)):
+            if all(vm_unit(unit) for unit in users):
+                private.add(address)
+            else:
+                problems.append(f'address of {image.name(address)} escapes its VM function tables')
+    return private, problems
+
+
+def walk(image, task_only, cache, applications=True, private=()):
     """Reachable function -> (the caller it was first reached from, how)."""
     excluded = {a for name, unit in task_only for a in image.defined(name, unit)}
     if applications:
         excluded |= set(image.application_entries())
+    excluded.update(private)
     candidates = sorted(a for a in image.taken if a not in excluded)
     seen, stack, indirect_done = {}, [(root, None, 'vector') for root in sorted(vector_entries(image))], False
     while stack:
@@ -547,8 +611,10 @@ def check(build, elf, map_path, task_only=TASK_ONLY, commands=None, mutate=None,
         mutate(image)
     commands = commands if commands is not None else json.loads((build / 'compile_commands.json').read_text())
     cache = {}
-    seen = walk(image, task_only, cache, applications)
-    found = fp_problems(image, seen, cache)
+    private, found = vm_boundary(image, map_path)
+    seen = walk(image, task_only, cache, applications, private)
+    found += [f'exception path enters task-only VM: {chain(image, seen, a)}' for a in seen if vm_unit(image.unit(a))]
+    found += fp_problems(image, seen, cache)
     units_found, units = unit_problems(image, seen, commands, build)
     found += units_found + task_only_problems(image, task_only, cache) + application_problems(image)
     return image, seen, units, found, cache
@@ -684,6 +750,13 @@ def prove(build, elf, map_path):
             assert any('uses FP' in line or '-mgeneral-regs-only' in line for line in bad), bad[:3]
             mutations.append('dropped the exclusion of the application entries (%s)' %
                              ', '.join(sorted(image.name(a) for a in image.application_entries())))
+    if 'ss_python_run' in image.address:
+        callback = next(a for a in image.taken if vm_unit(image.unit(a)))
+        def escaped_callback(i):
+            i.taken[callback].add('kernel/irq-handler.c.obj')
+        _, _, _, bad, _ = check(build, elf, map_path, commands=commands, mutate=escaped_callback)
+        assert any('escapes its VM' in line for line in bad), bad[:3]
+        mutations.append('VM callback address taken by the IRQ handler')
     assert len(mutations) >= 3, mutations
     print('%s: %d functions reachable from the EL1 vectors, %d units built with -mgeneral-regs-only, no FP outside '
           'the guarded task context transfers; refused: %s' % (elf.name, len(seen), len(units), '; '.join(mutations)))

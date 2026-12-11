@@ -14,7 +14,7 @@ struct ssh_files {
     struct ss_fs *volume;
     const struct ssh_env *env;          /* its alloc and release hold each listing's position */
     struct ssh_files_dir *dirs;
-    int next_dir;
+    unsigned next_dir;
     uint32_t identity_dir;              /* First cluster of the reserved /ssh directory, or 0. */
     uint8_t *login_keys;
     size_t login_keys_bytes;

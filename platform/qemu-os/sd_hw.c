@@ -14,20 +14,20 @@
 #include "task.h"
 #include "qemu_os.h"
 #include "sunstone_deadline.h"
-#include <stdlib.h>
 
 #include "a733_platform_locks.h"
 #include "../../apps/board/application.h"
 void os_application_usb_changed(void);               /* apps/os/application.c: xTaskNotifyGive(main_task), a real default-index hint */
 
-void *realloc(void *memory, size_t bytes)
+/* The storage-enable cases stop before the FAT writer can reserve file clusters. */
+void *qemu_fat_realloc(void *memory, size_t bytes)
 {
     (void)memory;
     (void)bytes;
     platform_panic("FAT32 allocation in storage-enable fixture", 0);
 }
 
-void free(void *memory)
+void qemu_fat_free(void *memory)
 {
     if (memory) platform_panic("FAT32 allocation in storage-enable fixture", 0);
 }
@@ -101,6 +101,13 @@ static int set_write_region(uint8_t *base, size_t bytes)
     write_region = base; write_region_bytes = bytes;
     return 1;
 }
+static int release_write_region(uint8_t *base, size_t bytes)
+{
+    if (!base || write_region != base || write_region_bytes != bytes) return 0;
+    write_region = NULL;
+    write_region_bytes = 0;
+    return 1;
+}
 static int wait_async(void) { return 1; }
 static uint64_t owner_sleep_us(void) { return 0; }
 static uint64_t owner_wakes(void) { return 0; }
@@ -128,11 +135,6 @@ const struct os_sd_hw *os_sd_open_owner(void)
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_OPEN_FAILS) { (void)DIAG(7, 0x0903); return NULL; }
     device = (struct os_large_device){{0, ram_read, CARD_SECTORS}, {0, ram_submit, ram_poll}, 0, 0, buffers[0], sizeof buffers[0] / 512u};
     hw = (struct os_sd_hw){&device, CARD_SECTORS, 1, allocation_unit, enable_writes, write_piece, live, set_write_region, wait_async,
-                           owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed};
+                           owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed, release_write_region};
     return &hw;
 }
-
-/* The boot-time CPU observation snapshot is not published on this board, as in the first board runs of the A76 return image
- * (the call returned 0 for core 6): the application then takes its C SHA-256 path. */
-#include "sunstone_app.h"
-int ss_cpu_observations(unsigned core, struct ss_cpu_observation *out) { (void)core; (void)out; return 0; }

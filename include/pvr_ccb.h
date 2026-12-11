@@ -40,10 +40,16 @@ struct pvr_ccb_slot { uint64_t serial, deadline; uint32_t state, status; };
  * at READY. Exact retained NC regions, aligned to at least eight bytes.
  * kick completes the one MTS write. The same lock owns this view and all
  * guarded KCCB producers. Revoke it before abort, stop or mapping retirement. */
+#ifdef SUNSTONE_GPU_FAST_TIMING
+struct pvr_ccb_doorbell_span { uint64_t publication_before, before, after; };
+#endif
 struct pvr_ccb_direct {
     volatile unsigned char *control,*commands,*returns;
     int (*doorbell)(void *);
     void *context;
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    struct pvr_ccb_doorbell_span *span;
+#endif
 };
 
 /* Caller-owned state. Zero once before initialization. Fields are private to
@@ -69,6 +75,11 @@ struct pvr_ccb {
  * the caller may discard/zero state and initialize with a different epoch.
  */
 size_t pvr_ccb_region_bytes(enum pvr_ccb_region region);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+/* Read the firmware's cursor without changing the transport state.
+ * The caller holds the transport lock and the admitted direct view. */
+uint32_t pvr_ccb_direct_read_cursor(const struct pvr_ccb *);
+#endif
 enum pvr_ccb_result pvr_ccb_init(struct pvr_ccb *, const struct pvr_ccb_ops *, void *, uint64_t epoch);
 /* Call only after firmware boot and queue-address setup. Firmware may already
  * have produced events. Host commands must still be empty. */
