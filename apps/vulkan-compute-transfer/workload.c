@@ -283,12 +283,13 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
         .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
     };
     CHECK(v.CreateCommandPool(v.device, &pool_info, NULL, &pool));
+    const bool framing = filter_mode == COMPUTE_FILTER_FRAMING_COMPARE;
     const VkCommandBufferAllocateInfo commands = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
         .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = filter ? COMPUTE_FILTER_JOBS : 2,
+        .commandBufferCount = filter ? COMPUTE_FILTER_JOBS + framing : 2,
     };
-    VkCommandBuffer command[COMPUTE_FILTER_JOBS];
+    VkCommandBuffer command[COMPUTE_FILTER_JOBS + 1];
     CHECK(v.AllocateCommandBuffers(v.device, &commands, command));
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -296,16 +297,20 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
     };
     const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (filter) {
-        for (uint32_t i = 0; i < COMPUTE_FILTER_JOBS; ++i) {
+        for (uint32_t i = 0; i < commands.commandBufferCount; ++i) {
+            const bool combined = i == COMPUTE_FILTER_JOBS;
+            const uint32_t first = combined ? 0 : i;
+            const uint32_t end = combined ? COMPUTE_FILTER_JOBS : i + 1;
             CHECK(v.BeginCommandBuffer(command[i], &begin));
             v.CmdBindPipeline(command[i], VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
             v.CmdBindDescriptorSets(command[i], VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
-            /* The locality shader reads the low three bits as an image
-             * number and bit three as a four-row source address mask. */
-            uint32_t packed = i | (filter_mode == COMPUTE_FILTER_LOCALITY_SHORT ? COMPUTE_FILTER_JOBS : 0);
-            v.CmdPushConstants(command[i], layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(packed), &packed);
-            v.CmdDispatch(command[i], FILTER_WIDTH / 8, FILTER_HEIGHT / 4, 1);
-            if (i + 1 == COMPUTE_FILTER_JOBS)
+            for (uint32_t image = first; image < end; ++image) {
+                /* The locality shader uses bit three to restrict source addresses. */
+                uint32_t packed = image | (filter_mode == COMPUTE_FILTER_LOCALITY_SHORT ? COMPUTE_FILTER_JOBS : 0);
+                v.CmdPushConstants(command[i], layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(packed), &packed);
+                v.CmdDispatch(command[i], FILTER_WIDTH / 8, FILTER_HEIGHT / 4, 1);
+            }
+            if (end == COMPUTE_FILTER_JOBS)
                 host_read(&v, command[i], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
             CHECK(v.EndCommandBuffer(command[i]));
         }
@@ -314,9 +319,13 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
             .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
             .commandBufferCount = COMPUTE_FILTER_JOBS, .pCommandBuffers = command,
         };
+        const VkSubmitInfo combined = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1, .pCommandBuffers = &command[COMPUTE_FILTER_JOBS],
+        };
         const unsigned cohorts = compute_filter_cohorts(filter_mode);
-        const unsigned source_rows = filter_mode >= COMPUTE_FILTER_LOCALITY_FULL
-            ? 4 : COMPUTE_FILTER_JOBS * FILTER_HEIGHT;
+        const bool locality = filter_mode == COMPUTE_FILTER_LOCALITY_FULL || filter_mode == COMPUTE_FILTER_LOCALITY_SHORT;
+        const unsigned source_rows = locality ? 4 : COMPUTE_FILTER_JOBS * FILTER_HEIGHT;
         const unsigned source_period = source_rows * FILTER_SOURCE_WIDTH * FILTER_CHANNELS;
         VkSubmitInfo singles[COMPUTE_FILTER_JOBS];
         for (uint32_t i = 0; i < COMPUTE_FILTER_JOBS; ++i) {
@@ -324,18 +333,22 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
             singles[i].commandBufferCount = 1;
             singles[i].pCommandBuffers = &command[i];
         }
-        if (cohorts == 2) filter[1].common = *out;
+        if (cohorts == 2) {
+            filter[1].common = *out;
+            if (framing) filter[1].common.version = 3;
+        }
         for (unsigned round = 0; round < COMPUTE_FILTER_ROUNDS; ++round) {
             for (unsigned slot = 0; slot < cohorts; ++slot) {
-                const unsigned serial = cohorts == 2 && ((round + slot) & 1u);
-                struct compute_filter_result *sample = &filter[serial];
+                const unsigned alternate = cohorts == 2 && ((round + slot) & 1u);
+                struct compute_filter_result *sample = &filter[alternate];
                 out = &sample->common;
                 prepare_filter((float *)source.words, round, source_period);
                 const uint64_t kicks_before = read_kicks ? read_kicks() : 0;
                 if (kicks_before == UINT64_MAX) CHECK(VK_ERROR_DEVICE_LOST);
                 const uint64_t start = now_us();
-                const VkSubmitInfo *const submits = serial ? singles : &batch;
-                const unsigned submit_count = serial ? COMPUTE_FILTER_JOBS : 1;
+                const VkSubmitInfo *submits = &batch;
+                if (alternate) submits = framing ? &combined : singles;
+                const unsigned submit_count = alternate && !framing ? COMPUTE_FILTER_JOBS : 1;
                 for (unsigned i = 0; i < submit_count; ++i) {
                     const VkFence completion = i + 1 == submit_count ? fence[0] : VK_NULL_HANDLE;
                     filter_in_flight = true;

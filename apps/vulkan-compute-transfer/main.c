@@ -41,7 +41,7 @@ void vulkan_compute_transfer_main(const struct ss_grant *grant)
     if (grant->region_count == 2) {
         const char *mode_label = shader[1].base;
         if (shader[1].bytes != 4 || memcmp(mode_label, "fir", 3) ||
-            mode_label[3] < '1' || mode_label[3] > '4') ss_fail(3);
+            mode_label[3] < '1' || mode_label[3] > '5') ss_fail(3);
         const enum compute_filter_mode mode = mode_label[3] - '1';
         while (!ss_clock_ready() || ss_throttled()) {
             if (ss_live() < 0 || now_us() >= grant->finish_by_us) ss_fail(4);

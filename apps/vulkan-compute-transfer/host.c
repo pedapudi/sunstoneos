@@ -40,14 +40,14 @@ static uint64_t now_us(void)
 
 int main(int argc, char **argv)
 {
-    const char *const modes[] = {"--filter", "--dispatch-compare", "--locality-full", "--locality-short"};
+    const char *const modes[] = {"--filter", "--dispatch-compare", "--locality-full", "--locality-short", "--framing-compare"};
     int mode = -1;
     if (argc == 4) {
         for (unsigned i = 0; i < sizeof(modes) / sizeof(*modes); ++i)
             if (!strcmp(argv[3], modes[i])) mode = (int)i;
     }
     if (argc != 3 && (argc != 4 || mode < 0)) {
-        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter|--dispatch-compare|--locality-full|--locality-short]\n",
+        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter|--dispatch-compare|--locality-full|--locality-short|--framing-compare]\n",
                 argv[0]);
         return 2;
     }

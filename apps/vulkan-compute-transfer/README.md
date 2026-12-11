@@ -85,6 +85,14 @@ The two modes select full and four-row addressing respectively. They both
 use the 320-byte result and one batch per round. The corresponding host
 arguments are `--locality-full` and `--locality-short`.
 
+Pass `fir5` with 640 result bytes for the CDM framing comparison. Both
+conditions record the same eight dispatches and use one KICK and fence per
+round. The first records eight command buffers. The second records one buffer,
+and Mesa emits one compute fence, stream terminate sequence and firmware
+completion UPDATE for the eight dispatches. The receipt must count 45 firmware
+jobs while exact verification covers all 80 images. Use `--framing-compare`
+for the host fixture.
+
 The board input was compiled with the host-only Ubuntu `glslang-tools`
 package `16.2.0-2` (AMD64), SHA-256
 `2ad3ea819da071f1eff681415d35bc0af03e076ed5ff3993bffb558095adbb4d`.
