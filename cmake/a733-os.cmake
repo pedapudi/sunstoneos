@@ -197,13 +197,14 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-classic-check")
+elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-(audio-)?check$")
   if(NOT SUNSTONE_A733_OS_CLASSIC_PROFILES)
-    message(FATAL_ERROR "bluetooth-classic-check needs SUNSTONE_A733_OS_CLASSIC_PROFILES=ON")
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} needs SUNSTONE_A733_OS_CLASSIC_PROFILES=ON")
   endif()
-  add_sunstone_application(bluetooth-classic-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-classic-check/main.c")
-  add_sunstone_image(sunstone-a733-os-bluetooth-classic-check LIFETIME ${os_lifetime} APPLICATION bluetooth-classic-check)
+  add_sunstone_application(${SUNSTONE_APPLICATION}
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
+  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION}
+    LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
   # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,

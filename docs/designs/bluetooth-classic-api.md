@@ -68,5 +68,10 @@ the radio and Classic profile flags. Its input carries the service UUID,
 profile and inquiry duration. Its result counts encryption, pairing,
 reports, serial bytes and disconnect events. The source-level host check
 exercises SDP record validation, HID channel and report handling, transmission
-and close, and selection of an RFCOMM server channel. Board qualification for
-the Classic profile fixture is pending.
+and close, and selection of an RFCOMM server channel.
+
+The `bluetooth-classic-audio-check` fixture uses the same inquiry input. For
+A2DP it also takes four SBC configuration bytes followed by complete frames.
+It checks the negotiated format and the frames transmitted or received. For
+AVRCP it requires successful peer responses to play press and release.
+Board qualification for the Classic profile fixtures is pending.
