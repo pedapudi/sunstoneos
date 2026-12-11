@@ -9,6 +9,7 @@
  * refusal during return records an owner fault and retains uncertain resources;
  * ordinary capture failures preserve the lifetime's existing failure path. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return.h"
@@ -523,7 +524,13 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->dma.allowed.deadline_us=deadline;
     audio->handle=os_guarded_task_create(os_audio_task,"os-audio",2048,NULL,4,&audio->task);
     if(!audio->handle)return 0;
-    struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
+    struct a733_audio_operations backend={
+        .enter=SS_STACK_BIND(a733_audio_leases.backend.enter, enter),
+        .leave=SS_STACK_BIND(a733_audio_leases.backend.leave, leave),
+        .now_us=SS_STACK_BIND(a733_audio_leases.backend.now_us, now),
+        .read=SS_STACK_BIND(a733_audio_leases.backend.read, read_reg),
+        .write=SS_STACK_BIND(a733_audio_leases.backend.write, write_reg),
+    };
     struct a733_pin_request pins[3];
     static const unsigned pb[3]={5,6,8};
     for(unsigned i=0;i<3;++i)pins[i]=(struct a733_pin_request){pb[i],
@@ -535,7 +542,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->stream.stream=(struct a733_i2s_stream_profile){audio->stream.stream.format,
         a733_i2s_platform_stream_operations(),&audio->binding,A733_I2S_RECEIVE,OPERATION_US,c->cyclic,A733_I2S_ROUTE_I2S0,NULL,0};
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
-        &providers.shared.locks,240000,4096,5,A733_SMP_SERVICE_MASK,dma_fatal,audio};
+        &providers.shared.locks,240000,4096,5,A733_SMP_SERVICE_MASK,SS_STACK_BIND(a733_dma_pool_config.fatal, dma_fatal),audio};
     /* Each selected channel owns one descriptor page and the declared
      * periods. Cyclic receive also owns a private staging period. */
     const size_t period_stride=(c->period_bytes+DEVICE_MEMORY_PAGE-1)&~(size_t)(DEVICE_MEMORY_PAGE-1);
@@ -550,7 +557,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
          a733_dma_pool_session_stream_supervised_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes)))
         return 0;
     return dma_service_bind(&audio->pool.service,0,audio->handle,1)&&
-        dma_service_bind_event(&audio->pool.service,0,audio_event,audio)&&
+        dma_service_bind_event(&audio->pool.service,0,SS_STACK_BIND(dma_service_client.notify, audio_event),audio)&&
         dma_service_i2s_irq_bind(&audio->irq,&audio->pool.service,A733_SMP_COUNTER_HZ)&&
-        dma_service_bind_retirement(&audio->pool.service,mask,&audio->irq);
+        dma_service_bind_retirement(&audio->pool.service,SS_STACK_BIND(dma_service.retirement_mask, mask),&audio->irq);
 }

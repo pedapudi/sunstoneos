@@ -1,4 +1,5 @@
 #include "a733_i2s_stream.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <string.h>
 
@@ -29,7 +30,7 @@ static int valid(const struct a733_i2s_stream *s)
 static int now(struct a733_i2s_stream *s)
 {
     uint64_t n;
-    if(!IO(s).now_us(COOKIE(s),&n) || n<s->time)return 0;
+    if(!SS_STACK_CALL(a733_i2s_stream_operations.io.now_us, IO(s).now_us)(COOKIE(s),&n) || n<s->time)return 0;
     s->time=n;return !s->deadline || n<s->deadline;
 }
 static int health(struct a733_i2s_stream *s)
@@ -38,14 +39,14 @@ static int health(struct a733_i2s_stream *s)
     if(!s->deadline) {
         if(!a733_deadline_after(s->time,s->profile.operation_us,&s->deadline))return -1;
     }
-    enum a733_i2s_resource_result r=s->profile.operations.health(COOKIE(s),s->deadline);
+    enum a733_i2s_resource_result r=SS_STACK_CALL(a733_i2s_stream_operations.health, s->profile.operations.health)(COOKIE(s),s->deadline);
     if(!now(s) || r==A733_I2S_RESOURCE_RETAINED)return -1;
     return r==A733_I2S_RESOURCE_READY ? 1 : r==A733_I2S_RESOURCE_BUSY ? 0 : -1;
 }
 static int rd(struct a733_i2s_stream *s,unsigned a,uint32_t *v)
-{return now(s) && IO(s).read(COOKIE(s),base(s)+a,v) && now(s);}
+{return now(s) && SS_STACK_CALL(a733_i2s_stream_operations.io.read, IO(s).read)(COOKIE(s),base(s)+a,v) && now(s);}
 static int wr(struct a733_i2s_stream *s,unsigned a,uint32_t v)
-{return now(s) && IO(s).write(COOKIE(s),base(s)+a,v) && now(s);}
+{return now(s) && SS_STACK_CALL(a733_i2s_stream_operations.io.write, IO(s).write)(COOKIE(s),base(s)+a,v) && now(s);}
 /* io.write verifies its own readback (a733_i2s_stream.h), so writes are not
  * read again here. Only the serialized worker changes CTL/ICTL; preserve the
  * peer's enable and request bits at every start, handoff, cancellation and
@@ -171,7 +172,7 @@ static enum a733_i2s_status open_stream(struct a733_i2s_stream *s,
         peer->status!=A733_I2S_READY || peer->dma!=dma || peer->channel==channel ||
         peer->profile.direction==p->direction || peer->profile.cookie!=p->cookie ||
         memcmp(&peer->profile.format,&p->format,sizeof(p->format))))return A733_I2S_CONFLICT;
-    uint64_t n;if(!p->operations.io.now_us(p->cookie,&n) || n>=deadline)return A733_I2S_CONFLICT;
+    uint64_t n;if(!SS_STACK_CALL(a733_i2s_stream_operations.io.now_us, p->operations.io.now_us)(p->cookie,&n) || n>=deadline)return A733_I2S_CONFLICT;
     *s=(struct a733_i2s_stream){.self=s,.profile=*p,.plan=plan,.dma=dma,.catalogue=t,
         .deadline=deadline,.time=n,.channel=channel,.count=(unsigned)t->count,.duplex=duplex,
         .status=A733_I2S_OPENING,.current=A733_I2S_STREAM_PERIODS};
@@ -180,7 +181,7 @@ static enum a733_i2s_status open_stream(struct a733_i2s_stream *s,
         s->peer=peer;peer->peer=s;s->platform_held=1;s->stage=CONFIGURE;
         return s->status;
     }
-    enum a733_i2s_resource_result r=IO(s).acquire(COOKIE(s),&s->plan,deadline);
+    enum a733_i2s_resource_result r=SS_STACK_CALL(a733_i2s_stream_operations.io.acquire, IO(s).acquire)(COOKIE(s),&s->plan,deadline);
     if(r==A733_I2S_RESOURCE_BUSY) { *s=(struct a733_i2s_stream){0};return A733_I2S_CONFLICT; }
     s->platform_held=1;
     if(!now(s) || r==A733_I2S_RESOURCE_RETAINED)return fault(s);
@@ -361,7 +362,7 @@ enum a733_i2s_status a733_i2s_stream_poll(struct a733_i2s_stream *s)
     if(s->status==A733_I2S_OPENING) {
         if(!now(s))return fault(s);
         if(s->stage==ACQUIRE) {
-            enum a733_i2s_resource_result r=IO(s).acquire_poll(COOKIE(s),s->deadline);
+            enum a733_i2s_resource_result r=SS_STACK_CALL(a733_i2s_stream_operations.io.acquire_poll, IO(s).acquire_poll)(COOKIE(s),s->deadline);
             if(!now(s) || r==A733_I2S_RESOURCE_RETAINED)return fault(s);
             if(r==A733_I2S_RESOURCE_PENDING || r==A733_I2S_RESOURCE_BUSY)return s->status;
             if(r!=A733_I2S_RESOURCE_READY)return fault(s);
@@ -371,7 +372,7 @@ enum a733_i2s_status a733_i2s_stream_poll(struct a733_i2s_stream *s)
     }
     if(s->status==A733_I2S_CLOSING) {
         if(!now(s))return fault(s);
-        enum a733_i2s_resource_result r=IO(s).release(COOKIE(s),s->deadline);
+        enum a733_i2s_resource_result r=SS_STACK_CALL(a733_i2s_stream_operations.io.release, IO(s).release)(COOKIE(s),s->deadline);
         if(!now(s) || r==A733_I2S_RESOURCE_RETAINED)return fault(s);
         if(r==A733_I2S_RESOURCE_PENDING || r==A733_I2S_RESOURCE_BUSY)return s->status;
         if(r!=A733_I2S_RESOURCE_READY)return fault(s);

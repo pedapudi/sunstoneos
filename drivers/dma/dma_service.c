@@ -1,4 +1,5 @@
 #include "dma_service_i2s.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_stack.h"
 #include "sunstone_latency.h"
 #ifdef SUNSTONE_A733_OS
@@ -14,7 +15,7 @@ static unsigned creating_worker;
 static void notify_client(struct dma_service *s,unsigned client,unsigned event)
 {
     if(client<DMA_SERVICE_CLIENTS&&s->clients[client].notify)
-        s->clients[client].notify(s->clients[client].notify_cookie,event);
+        SS_STACK_CALL(dma_service_client.notify, s->clients[client].notify)(s->clients[client].notify_cookie,event);
 }
 void dma_service_notify_clients(struct dma_service *s)
 {
@@ -191,7 +192,7 @@ static TickType_t irq_wait(struct dma_service *s,unsigned event_driven_only)
     if (!s->irq_armed) {
         int r=0;
         taskENTER_CRITICAL();
-        if (!atomic_load_explicit(&s->irq_pending,memory_order_acquire)) r=s->irq.rearm(s->irq.cookie);
+        if (!atomic_load_explicit(&s->irq_pending,memory_order_acquire)) r=SS_STACK_CALL(dma_service_irq.rearm, s->irq.rearm)(s->irq.cookie);
         taskEXIT_CRITICAL();
         if (r < 0) s->irq_retained=1;
         if (r != 1) return 1;
@@ -332,7 +333,7 @@ static int channels_closed(const struct dma_service *s)
  * synchronizing with the IRQ notifier. It has the normal RETIRE bound. */
 static enum dma_service_result retirement_mask(struct dma_service *s)
 {
-    if(s->retirement_mask(s->retirement_cookie)==1){
+    if(SS_STACK_CALL(dma_service.retirement_mask, s->retirement_mask)(s->retirement_cookie)==1){
         s->irq_armed=0;
         atomic_store_explicit(&s->irq_pending,0,memory_order_release);
         return DMA_SERVICE_OK;
@@ -698,7 +699,7 @@ enum dma_service_result dma_service_activate(struct dma_service *s)
     if(!atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,SERVICE_CHECKING,
         memory_order_acq_rel,memory_order_acquire))
         return expected==SERVICE_RETAINED ? DMA_SERVICE_FAULT : DMA_SERVICE_BUSY;
-    int prepared=s->activation.prepared(s->activation.context,s->controller.base,s->controller.authorized_channels);
+    int prepared=SS_STACK_CALL(dma_service_activation.prepared, s->activation.prepared)(s->activation.context,s->controller.base,s->controller.authorized_channels);
     unsigned state=prepared==1 ? SERVICE_ACTIVE : prepared==0 ? SERVICE_WAITING : SERVICE_RETAINED;
     atomic_store_explicit(&s->activation_state,state,memory_order_release);
     if(state==SERVICE_ACTIVE) {xTaskNotifyGive(s->worker);return DMA_SERVICE_OK;}

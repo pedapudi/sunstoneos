@@ -1,4 +1,5 @@
 #include "a733_dma_pool_session.h"
+#include "sunstone_stack_callbacks.h"
 #include "aarch64_device_memory.h"
 #include "a733_mapping_check.h"
 #include "a733_i2s_platform.h"
@@ -138,7 +139,7 @@ static _Noreturn void fail(struct a733_dma_pool_session *s)
 {
     if(s==instance && s) {
         atomic_store_explicit(&s->state,A733_DMA_POOL_FAILED,memory_order_release);
-        if(s->native.fatal) s->native.fatal(s->native.fatal_cookie);
+        if(s->native.fatal) SS_STACK_CALL(a733_dma_pool_config.fatal, s->native.fatal)(s->native.fatal_cookie);
     }
     __builtin_trap();
 }
@@ -194,6 +195,13 @@ static int fifo(void *cookie,const struct a733_dma_endpoint *endpoint,enum a733_
     return a733_dma_native_operations.validate_fifo(&s->native,endpoint,access);
 }
 static const struct a733_dma_operations operations={read_reg,write_reg,cache,barrier,ticks,mapping,fifo};
+SS_STACK_TARGET(a733_dma_operations.read, read_reg);
+SS_STACK_TARGET(a733_dma_operations.write, write_reg);
+SS_STACK_TARGET(a733_dma_operations.cache, cache);
+SS_STACK_TARGET(a733_dma_operations.barrier, barrier);
+SS_STACK_TARGET(a733_dma_operations.ticks, ticks);
+SS_STACK_TARGET(a733_dma_operations.validate_mapping, mapping);
+SS_STACK_TARGET(a733_dma_operations.validate_fifo, fifo);
 
 BaseType_t a733_dma_pool_task_privileged(TaskFunction_t entry,void *argument)
 {
@@ -470,7 +478,7 @@ static int initialize(struct a733_dma_pool_session *s,const struct a733_dma_pool
         protected[protected_count++]=(struct dma_service_protected){
             s->extent.cpu+offset,s->extent.physical+offset,s->rx_staging_bytes};
     }
-    const struct dma_service_activation activation={s->bootstrap,prepared,s};
+    const struct dma_service_activation activation={s->bootstrap,SS_STACK_BIND(dma_service_activation.prepared, prepared),s};
     if(!dma_service_init_deferred(&s->service,&operations,s,c->handoff->controller,
         c->handoff->service_channels,c->drain_ticks,s->jobs,s->count,protected,protected_count,
         c->priority,c->affinity,&activation)) goto failed;

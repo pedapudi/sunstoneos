@@ -1,4 +1,5 @@
 #include "dma_memory.h"
+#include "sunstone_stack_callbacks.h"
 
 #define ROLES (DMA_MEMORY_ROLE(A733_DMA_READ) | DMA_MEMORY_ROLE(A733_DMA_WRITE) | DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS))
 #define WIDTHS ((1u << 1) | (1u << 2) | (1u << 4))
@@ -68,7 +69,7 @@ int dma_memory_accept(const struct dma_memory_policy *p, const struct a733_dma_m
     /* Probe every covered 4 KiB granule, including partial endpoint pages. */
     for (uintptr_t cpu = start; cpu < end;) {
         struct dma_translation translation;
-        if (!p->translate(p->cookie, cpu, m->access != A733_DMA_READ, &translation) ||
+        if (!SS_STACK_CALL(dma_memory_policy.translate, p->translate)(p->cookie, cpu, m->access != A733_DMA_READ, &translation) ||
             translation.physical != m->bus + (cpu - start) ||
             translation.attributes != 0xff || translation.shareability != 3) return 0;
         size_t step = 4096 - (cpu & 4095);

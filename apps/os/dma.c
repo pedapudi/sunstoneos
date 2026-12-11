@@ -1,5 +1,6 @@
 /* Fixed RAM-copy catalogue, adopted DMA0 and explicit normal retirement. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_dma_pool_session.h"
@@ -147,13 +148,13 @@ int os_dma_start(void)
         .handoff=&dma.handoff,.clock=&providers.shared.counter,
         .registry=&providers.shared.clocks,.locks=&providers.shared.locks,
         .drain_ticks=A733_SMP_COUNTER_HZ/100,.copy_bytes=4096,
-        .priority=4,.affinity=A733_SMP_SERVICE_MASK,.fatal=fatal
+        .priority=4,.affinity=A733_SMP_SERVICE_MASK,.fatal=SS_STACK_BIND(a733_dma_pool_config.fatal, fatal)
     };
     return a733_dma_pool_session_init(&dma.pool,&dma.config)&&
         dma_service_bind(&dma.pool.service,0,os_application_main_task(),1)&&
-        dma_service_bind_event(&dma.pool.service,0,client_event,&dma)&&
+        dma_service_bind_event(&dma.pool.service,0,SS_STACK_BIND(dma_service_client.notify, client_event),&dma)&&
         dma_service_i2s_irq_bind(&dma.irq,&dma.pool.service,A733_SMP_COUNTER_HZ)&&
-        dma_service_bind_retirement(&dma.pool.service,mask,&dma.irq);
+        dma_service_bind_retirement(&dma.pool.service,SS_STACK_BIND(dma_service.retirement_mask, mask),&dma.irq);
 }
 void os_dma_irq(void){dma_service_i2s_irq_handler(&dma.irq);}
 /* DMA0 has one interrupt line, INTID 143, and the table one route for it. Admission grants the RAM-copy service or the
