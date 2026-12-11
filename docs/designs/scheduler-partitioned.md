@@ -1,9 +1,9 @@
 # Partitioned FreeRTOS scheduling with topology-driven placement
 
-Status: **qualified on the board** (finite runs) for the owner scheduler, the control
-interrupt path and the unmasked task-lock wait; **host-tested** for the wake and
-publication models; **open** for per-object locks in this tree, one-shot timers,
-capacity hints, topology-driven placement and reservations.
+Finite board runs cover the owner scheduler, control interrupts, unmasked
+task-lock waits, per-object locks and one-shot local timers. Host models
+exercise wakes and publications. Heterogeneous placement and scheduler
+reservations remain open.
 
 Each CPU owns its scheduling state. A task, queue, semaphore, mutex, event group,
 stream buffer, notification or timer API call keeps its FreeRTOS signature and
@@ -26,7 +26,7 @@ points to a record in [the scheduler evidence](../evidence/scheduler.jsonl).
 
 | Result | Figure | Record |
 | --- | --- | --- |
-| Control path (interrupt above the API mask) wake latency, 10 kHz | maximum 3.6 µs, p99.99 3.0 µs, over 1 254 587 periods; jitter maximum 3.4 µs | `scheduler-owner-exit-guard-validation` |
+| Control path (interrupt above the API mask), 10 kHz with Mimus and without the four streaming workers | Over 1 254 587 periods, maximum wake latency 3.6 µs, p99.99 3.0 µs and maximum jitter 3.4 µs | `scheduler-owner-exit-guard-validation` |
 | Task path (woken task) wake latency, 1, 2 and 4 kHz | maximum 23.5 to 31.5 µs, p99.99 19.7 to 24.5 µs; the 10 µs target is not met | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` |
 | Model cost of the interrupts | 0.02 to 0.06 percent of recognition time per kHz | `scheduler-robot-target-results` |
 | Fork against global kernel, recognition time | 110.394 against 110.853 ms over a 25 s soak | `scheduler-long-runs-kernel-verdict` |
@@ -57,11 +57,11 @@ task-creation path that the routes replace.
 | Source | Change | Preserved contract |
 | --- | --- | --- |
 | `patches/freertos-partitioned-tasks.patch`, `-api.patch` | Replace the global ready and delayed lists with owner operations; route remote control; convert every blocking and priority-change path | Task handles, priority numbering, affinity APIs, notification semantics, static task allocation |
-| `patches/freertos-partitioned-objects.patch` | Route `queue.c`, `event_groups.c`, `stream_buffer.c` and `timers.c` critical sections through `ssKernelObjectEnter` and `ssKernelObjectExit` (compatibility protection by the two global locks) with owner wake publication | API signatures, ISR restrictions, queue data ordering, timeout results |
+| `patches/freertos-partitioned-objects.patch` | Use per-object locks for queues, event groups and stream buffers, with owner wake publication | API signatures, ISR restrictions, queue data ordering, timeout results |
 | `patches/freertos-partitioned-layout.patch` | Extend internal layouts and the matching `StaticTask_t`, `StaticQueue_t`, `StaticEventGroup_t`, `StaticStreamBuffer_t` | Static allocation sizes are checked; the TCB stack pointer stays first |
 | `patches/freertos-partitioned-port-asm.patch` | Owner entry and exit at interrupt exit; local interrupt exclusion | Context frame, SIMD/FPU save policy, EL0/EL1 paths, current-task register ABI |
 | `platform/a733-smp-cached/` | Dispatch the reschedule SGI and PPI30 to the local owner | Existing startup and restoration contracts |
-| `include/FreeRTOSConfig.h` | Fork feature selection, static limits | Eight fixed priorities; 1 ms `TickType_t` units; preemption enabled |
+| `include/FreeRTOSConfig.h` | Fork feature selection and image priority range | 1 ms `TickType_t` units, preemption and reserved OS priorities |
 
 No Linux GPL implementation is copied into the mechanism. The fork retains
 upstream MIT notices. [The source inventory](scheduler-research-sources.json)
@@ -263,8 +263,10 @@ at the GIC costs the owner nothing more.
 
 ### Reschedule bands: the GIC holds publications that cannot preempt
 
-Status: implemented on the A733 and QEMU platforms; the board run that measures
-latency with the masks on and off is pending.
+The A733 and QEMU use per-band reschedule SGIs. Board entry
+`1794686856094584863-be2b6699` measured the masks-on and masks-off paths.
+The full latency prediction was inconclusive. The PMR microbenchmark
+measured 18 cycles for the write and 34 with `DSB SY; ISB`.
 
 Task priorities 0 to 3 use band 1, 4 and 5 use band 2, and 6 and above
 use band 3 (`kernel/scheduler/bands.h`). The image's priority count covers
@@ -352,13 +354,13 @@ system-register synchronization ([A733 SGI contract](../cpu-continue.md)).
 | --- | --- | --- |
 | Local ready links, bitmap, current task, timeout heap | Owner CPU with local API IRQ exclusion | Owner task or IRQ scheduler entry only |
 | Incoming activation bits and dispatch word | Release/acquire atomics | Any publishing CPU; the owner consumes |
-| Queue, semaphore, mutex metadata and event waiters | The two global FIFO ticket locks in this tree (`ssKernelObjectEnter`); one FIFO lock per object in the per-object-lock design below | Calling task or permitted ISR |
+| Queue, semaphore, mutex metadata and event waiters | The object's hashed FIFO lock slot (`ssKernelObjectEnter`) | Calling task or permitted ISR |
 | Event-group bits and stream-buffer metadata | Same as queues | API callers; documented single-producer/consumer restrictions apply |
 | Notification value and state | One-CAS fast transaction, then gated FIFO fallback on conflict | Calling task or permitted ISR; uncontended local wake takes no shared lock |
 | Task wait state, generation, owner | Atomic packed state; owner commands arbitrate control changes | Waker claims a wait outcome; owner changes placement and lifetime |
 | Registry, creation and deletion, public global suspend gate | Separate administration lock (`ssKernelAdminNext`/`Serving`) and acknowledged owner commands | Task slow paths; never normal wake or switch |
 | Public `taskENTER_CRITICAL` | Recursive application lock plus local interrupt exclusion | Existing application and driver callers |
-| Global time and the tick's deadline sampling | CPU0 alone advances time with an atomic increment and reads each owner's published deadline and slice deadline; the port's tick handler takes no global lock (`ssKernelTickEnter`/`ssKernelTickExit` only defer preemption) | CPU0's timer interrupt |
+| Scheduler time and deadline sampling | Once the architectural counter epoch is published, CPU0 samples its own deadlines and CPUs 1–7 use their local timers. Before the epoch the global tick advances time and checks each owner. | Each owner's timer interrupt |
 
 Object acquisition masks API-capable local interrupts before joining the FIFO, so
 an ISR never waits on a lock held by the task it interrupted. Waiting and
@@ -1090,13 +1092,10 @@ energy.
 8. Sweep the eight-core soak for masked spans (the 95 to 206 µs stock spans seen
    there did not recur under the mimus load).
 9. Idle pull: fix the missed pull or measure it on against off on the board.
-10. One-shot timers, capacity hints with topology-driven placement, effective-capacity
+10. Capacity hints with topology-driven placement, effective-capacity
     work splitting, EDF/CBS reservations, and the capacity, weighted-split,
     pinned-versus-unpinned and idle-wakeup measurements of the acceptance list.
 11. Heterogeneous placement and tickless timing have no physical qualification.
-12. Per-band SGIs with an owner-side priority mask (see "Every publication sends an
-    SGI"): measure the `ICC_PMR_EL1` write on the board, then design how the bands
-    share the priority mask with the API mask.
 
 ## Design review
 

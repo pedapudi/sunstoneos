@@ -4,7 +4,12 @@
 
 The partitioned fork is the kernel of every SMP image. The design is [the scheduler design](../designs/scheduler-partitioned.md); the priority map and tick are in [the scheduler timekeeping design](../designs/scheduler-realtime.md); hardware values that the interrupt and mask paths assert (GIC priority views, routes, CPU identity) are in [the A733 hardware facts](../hardware/a733-facts.md). The lock status is in [FIFO kernel locks](scheduler-locks.md), the timing budgets in [latency](latency.md) and the topology queries in [CPU topology](cpu-topology.md).
 
-The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µs, control bodies at 3.125 to 20.375 µs and task-lock wait at up to 9.792 µs. Its instrumented CPU0 tick reaches 165.917 µs and busy task wake reaches 210.417 µs. The tick and wake path remain open. [The measurement record](../evidence/scheduler-latency-measurement.jsonl), entry `1794497365941804086-44d410dc`, defines the PMU windows and observer costs; these figures do not qualify the production task-wake percentile.
+The real-time wake bar measures each secondary core separately under memory
+load. In the partitioned diagnostic with `top` on CPU0, local timers cut
+CPU5's three-run maximum from 67.458 to 36.500 µs. Both images used L3
+partition `0x1e` and skipped IRQ FP saves. The experimental CPU0-only
+partition `0xe1` gave 41.833 µs with local timers. Shipped images leave L3
+unpartitioned. [Scheduler board records](../evidence/scheduler.jsonl)
 
 **Software evidence:** host, emulator, source.
 
@@ -15,7 +20,7 @@ The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µ
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
 | Owner scheduler: per-core queues, remote wake, notifications, migration, descriptors | qualified on the board | Exact recognition in all soaks; no stop in 16 soaks after the exit fix | `scheduler-owner-exit-guard-validation`; [design](../designs/scheduler-partitioned.md) |
-| Control path above the API mask | qualified on the board | Wake latency maximum 3.6 µs, jitter maximum 3.4 µs at 10 kHz | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` |
+| Control path above the API mask | Board-tested with Mimus. Streaming jitter remains open. | Wake latency maximum 3.6 µs and jitter maximum 3.4 µs at 10 kHz without the four streaming workers | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` |
 | Task path (woken task) wake latency | qualified on the board; target not met | Maximum 23.5 to 31.5 µs, p99.99 19.7 to 24.5 µs | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` |
 | Model cost of the interrupts | qualified on the board | 0.02 to 0.06 percent of recognition time per kHz | `scheduler-robot-target-results` |
 | Owner exit work under the API mask, exit guard | qualified on the board | 3.6 µs control maximum; QEMU storm case 18 of 18 passes | `scheduler-owner-exit-guard-validation`, `scheduler-partitioned-storm-qemu` |
