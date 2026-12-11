@@ -1,13 +1,28 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bt_security.h"
-#include "bt_memory.h"
+#include "bt_bond_record.h"
+#include "bt_classic_memory.h"
 #include "a733_range.h"
+_Static_assert(sizeof(((struct bt_keys_link_key *)0)->val) == SS_CLASSIC_LINK_KEY_BYTES,
+               "SDK uses the HCI BR/EDR Link Key width");
+_Static_assert(sizeof(((struct bt_hci_evt_link_key_notify *)0)->link_key) == SS_CLASSIC_LINK_KEY_BYTES,
+               "HCI Link Key Notification width");
 static struct bt_security *active;
 const bt_addr_t bt_security_any_address={{0}};
 static int fault(struct bt_security *s)
 {if(s&&s->self==s){atomic_fetch_or_explicit(s->recovery,4,memory_order_acq_rel);s->fatal=1;}return -1;}
 static int owner(const struct bt_security *s)
 {return s&&s->self==s&&s==active&&xTaskGetCurrentTaskHandle()==s->owner;}
+struct bt_keys_link_key *bt_security_key_pool(void)
+{return owner(active)?active->keys:NULL;}
+unsigned bt_security_key_count(void)
+{return owner(active)?active->key_count:0;}
+static int storage_disjoint(const struct bt_security *s,const void *p,size_t n)
+{
+    return bt_range_disjoint_empty(s,sizeof(*s),p,n)&&
+        bt_range_disjoint_empty(s->connections,s->acl->link_count*sizeof(*s->connections),p,n)&&
+        bt_range_disjoint_empty(s->keys,s->key_count*sizeof(*s->keys),p,n);
+}
 static int live(struct bt_security *s)
 {
     if(!owner(s)||s->fatal||(atomic_load_explicit(s->recovery,memory_order_acquire)&4)||
@@ -20,14 +35,14 @@ static int live(struct bt_security *s)
 }
 static struct bt_acl_link *actual(struct bt_security *s,const struct bt_conn *c)
 {
-    for(unsigned i=0;i<BT_ACL_LINKS;++i){struct bt_acl_link *l=&s->acl->links[i];
+    for(unsigned i=0;i<s->acl->link_count;++i){struct bt_acl_link *l=&s->acl->links[i];
         if(l->generation==c->acl_generation&&!memcmp(l->peer.address,c->br.dst.val,6)&&
             l->state!=BT_ACL_UNUSED&&l->state!=BT_ACL_CLOSED&&
             (!c->authenticated||(l->state==BT_ACL_CONNECTED&&l->handle_valid&&l->handle==c->handle)))return l;}
     return NULL;
 }
 static struct bt_conn *connection(struct bt_security *s,uint64_t generation)
-{for(unsigned i=0;i<BT_ACL_LINKS;++i)if(s->connections[i].attached&&s->connections[i].acl_generation==generation)return &s->connections[i];return NULL;}
+{for(unsigned i=0;i<s->acl->link_count;++i)if(s->connections[i].attached&&s->connections[i].acl_generation==generation)return &s->connections[i];return NULL;}
 int bt_security_retain(struct bt_security *s)
 {if(!owner(s))return -1;return fault(s);}
 /* Upstream port functions execute only synchronously inside this sole owner.
@@ -35,14 +50,14 @@ int bt_security_retain(struct bt_security *s)
 struct bt_conn *bt_conn_lookup_addr_br(const bt_addr_t *address)
 {
     struct bt_security *s=active;if(!live(s))return NULL;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i){struct bt_conn *c=&s->connections[i];
+    for(unsigned i=0;i<s->acl->link_count;++i){struct bt_conn *c=&s->connections[i];
         if(c->attached&&bt_addr_eq(&c->br.dst,address)&&actual(s,c)){++c->references;return c;}}
     return NULL;
 }
 struct bt_conn *bt_conn_lookup_handle(uint16_t handle,unsigned type)
 {
     struct bt_security *s=active;if(type!=BT_CONN_TYPE_BR||!live(s))return NULL;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i){struct bt_conn *c=&s->connections[i];struct bt_acl_link *l=actual(s,c);
+    for(unsigned i=0;i<s->acl->link_count;++i){struct bt_conn *c=&s->connections[i];struct bt_acl_link *l=actual(s,c);
         if(c->attached&&l&&l->state==BT_ACL_CONNECTED&&l->handle_valid&&l->handle==handle){c->handle=handle;++c->references;return c;}}
     return NULL;
 }
@@ -106,6 +121,60 @@ static int queue(struct bt_security *s,unsigned op,const uint8_t *p,unsigned n)
     void *out=net_buf_add(b,n);if(!out&&n)return -1;if(n)memcpy(out,p,n);
     return bt_hci_cmd_send_sync((uint16_t)op,b,NULL)==0?1:fault(s);
 }
+static void trace_reply(struct ss_classic_pairing_trace *t, const struct bt_security_command *q)
+{
+    switch(q->opcode) {
+    case BT_HCI_OP_AUTH_REQUESTED: t->steps |= SS_CLASSIC_PAIR_AUTH_REQUEST; break;
+    case BT_HCI_OP_LINK_KEY_REPLY: t->steps |= SS_CLASSIC_PAIR_KEY_REPLY; break;
+    case BT_HCI_OP_LINK_KEY_NEG_REPLY: t->steps |= SS_CLASSIC_PAIR_KEY_NEGATIVE; break;
+    case BT_HCI_OP_IO_CAPABILITY_REPLY:
+        t->steps |= SS_CLASSIC_PAIR_LOCAL_IO;
+        t->local_io=q->bytes[6]; t->local_oob=q->bytes[7]; t->local_auth=q->bytes[8];
+        break;
+    case BT_HCI_OP_IO_CAPABILITY_NEG_REPLY: t->steps |= SS_CLASSIC_PAIR_IO_NEGATIVE; break;
+    case BT_HCI_OP_USER_CONFIRM_REPLY: t->steps |= SS_CLASSIC_PAIR_CONFIRM_REPLY; break;
+    case BT_HCI_OP_USER_CONFIRM_NEG_REPLY: t->steps |= SS_CLASSIC_PAIR_CONFIRM_NEGATIVE; break;
+    case 0x1408: t->steps |= SS_CLASSIC_PAIR_KEY_SIZE; break;
+    }
+}
+
+static void trace_event(struct ss_classic_pairing_trace *t, const uint8_t *p)
+{
+    switch(p[0]) {
+    case 0x06: t->steps |= SS_CLASSIC_PAIR_AUTH_COMPLETE; t->auth_status=p[2]; break;
+    case 0x08: t->steps |= SS_CLASSIC_PAIR_ENCRYPTION; t->encryption=p[5]; break;
+    case 0x16: t->steps |= SS_CLASSIC_PAIR_PIN_REQUEST; break;
+    case 0x17: t->steps |= SS_CLASSIC_PAIR_KEY_REQUEST; break;
+    case 0x18: t->steps |= SS_CLASSIC_PAIR_NEW_KEY; t->key_type=p[24]; break;
+    case 0x32:
+        t->steps |= SS_CLASSIC_PAIR_REMOTE_IO;
+        t->remote_io=p[8]; t->remote_oob=p[9]; t->remote_auth=p[10];
+        break;
+    case 0x33: t->steps |= SS_CLASSIC_PAIR_CONFIRM_REQUEST; break;
+    case 0x36: t->steps |= SS_CLASSIC_PAIR_SSP_COMPLETE; t->ssp_status=p[2]; break;
+    }
+}
+
+/* Core 5.4 Vol 4 Part E 7.1.15 leaves detachment after authentication
+ * failure to the host. An attached link can still receive pairing events
+ * while its Disconnect is pending. A stopping owner records only the
+ * protocol fields and waits for the ACL handle to retire. */
+static int ending_pairing(struct bt_security *s,const struct bt_h4_record *r)
+{
+    const uint8_t *p=r->storage.bytes;
+    for(unsigned i=0;i<s->acl->link_count;++i){
+        struct bt_conn *c=&s->connections[i];
+        const struct bt_acl_link *l=&s->acl->links[i];
+        if(!c->attached || l->generation!=c->acl_generation || !l->handle_valid)continue;
+        if(!s->stopping && ((!c->refusal && l->state!=BT_ACL_CONNECTED) || c->authenticated))continue;
+        if(p[0]==0x06 ? l->handle!=le16(p+3) :
+           memcmp(c->br.dst.val,p+2+(p[0]==0x36),6)!=0)continue;
+        trace_event(&s->trace,p);
+        if(!s->stopping && !c->refusal)c->refusal=p[2];
+        return release(s,r);
+    }
+    return fault(s);
+}
 static int event(void *ctx,const struct bt_h4_record *r)
 {
     struct bt_security *s=ctx;if(r->type!=4)return 0;
@@ -131,6 +200,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
             if(expected==10&&memcmp(p+6,q->bytes,6))return fault(s);
         }
         if(release(s,r)!=1||bt_hci_security_acknowledge(s->acl->hci,s,s->tag)!=1)return fault(s);
+        trace_reply(&s->trace,q);
         s->pending=0;s->first=(s->first+1)%BT_SECURITY_COMMANDS;--s->count;
         if(!s->configured)++s->configuration_stage;
         return 1;
@@ -140,9 +210,9 @@ static int event(void *ctx,const struct bt_h4_record *r)
         /* Local Disconnect has already moved the ACL out of CONNECTED, so
          * authenticated lookup cannot find it. Bind the observer directly to
          * the retained generation and handle; ACL validates terminal status. */
-        if(!p[2])for(unsigned i=0;i<BT_ACL_LINKS;++i){
+        if(!p[2])for(unsigned i=0;i<s->acl->link_count;++i){
             struct bt_conn *c=&s->connections[i];if(!c->attached)continue;
-            for(unsigned j=0;j<BT_ACL_LINKS;++j){const struct bt_acl_link *l=&s->acl->links[j];
+            for(unsigned j=0;j<s->acl->link_count;++j){const struct bt_acl_link *l=&s->acl->links[j];
                 if(l->generation==c->acl_generation && l->handle_valid && l->handle==le16(p+3)){
                     c->authenticated=0;c->key_verified=0;c->encrypt=0;
                 }
@@ -157,6 +227,7 @@ static int event(void *ctx,const struct bt_h4_record *r)
         if(s->stopping){bt_conn_unref(c);return release(s,r);}
         if(!c->authenticated||!c->encrypt||c->encrypt>2||!c->br.link_key||
             (!!(c->br.link_key->flags&BT_LINK_KEY_SC)!=(c->encrypt==2))){bt_conn_unref(c);return fault(s);}
+        trace_event(&s->trace,p);
         uint8_t handle[2]={(uint8_t)c->handle,(uint8_t)(c->handle>>8)};
         int result=queue(s,0x1408,handle,2);bt_conn_unref(c);if(result!=1)return -1;return release(s,r);
     }
@@ -175,37 +246,59 @@ static int event(void *ctx,const struct bt_h4_record *r)
     default:return 0;
     }
     if(!live(s)||!s->configured||n!=expected)return fault(s);
+    if(s->policy.report_refusal && (s->stopping || ((e==0x06||e==0x36)&&p[2])))
+        return ending_pairing(s,r);
     if(s->stopping && e!=0x06 && e!=0x18 && e!=0x36 && e!=0x3b)return fault(s);
     struct bt_conn *c=e==0x06?bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR):
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));
     if(!c)return fault(s);
     /* No repair/rekey lifecycle is admitted in this controller lifetime.
      * Existing key or derived proof cannot survive a replacement handshake. */
-    if((e!=0x06&&c->authenticated)||(e==0x18&&c->br.link_key)){
+    if(c->refusal||(e!=0x06&&c->authenticated)||(e==0x18&&c->br.link_key)){
         bt_conn_unref(c);return fault(s);
     }
     if(e==0x06){if(p[2]||c->authenticated){bt_conn_unref(c);return fault(s);}c->authenticated=1;}
     if(e==0x18&&p[24]!=0&&p[24]!=4&&p[24]!=5&&p[24]!=7&&p[24]!=8){bt_conn_unref(c);return fault(s);}
-    bt_conn_unref(c);
-    if(s->stopping && e==0x06)return release(s,r);
+    if(s->stopping && e==0x06){bt_conn_unref(c);return release(s,r);}
+    trace_event(&s->trace,p);
+    const unsigned before=s->count;
     struct net_buf input={.data=(uint8_t *)(uintptr_t)(p+2),.len=n};consume(&input);
+    if(e==0x18 && c->br.link_key)c->key_generated=1;
+    if(e==0x17 && !c->key_generated && s->count==before+1 &&
+       s->commands[(s->first+before)%BT_SECURITY_COMMANDS].opcode==BT_HCI_OP_LINK_KEY_REPLY)
+        c->key_restored=1;
+    bt_conn_unref(c);
     if(s->fatal)return -1;return release(s,r);
 }
 static const struct bt_acl_security_ops operations={prepare,event};
 int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
-                    atomic_uint *recovery,const struct bt_security_policy *policy,uint64_t timeout)
+                    atomic_uint *recovery,const struct bt_security_policy *policy,uint64_t timeout,
+                    struct bt_conn *connections,struct bt_keys_link_key *keys,unsigned count)
 {
     if(!s||active||!a||!a->hci||a->state!=BT_ACL_ACTIVE||!task||task!=xTaskGetCurrentTaskHandle()||
         !recovery||!policy||!timeout||timeout>60000000||policy->deadline<=a->hci->transport.now||
         policy->minimum_level<2||policy->minimum_level>3||policy->allow_just_works>1||
-        policy->pin[16]||!(a->hci->identity.features[6]&8)||
+        policy->report_refusal>1||policy->pin[16]||!(a->hci->identity.features[6]&8)||
         (atomic_load_explicit(recovery,memory_order_acquire)&4)||
-        !bt_range_disjoint_empty(s,sizeof(*s),a,sizeof(*a))||!bt_range_disjoint_empty(s,sizeof(*s),a->hci,sizeof(*a->hci))||
+        !bt_acl_lower_disjoint(a,s,sizeof(*s))||
         !bt_range_disjoint_empty(s,sizeof(*s),policy,sizeof(*policy))||!bt_range_disjoint_empty(s,sizeof(*s),recovery,sizeof(*recovery)))return -1;
     unsigned any=0;for(unsigned i=0;i<6;++i)any|=policy->peer[i];if(!any)return -1;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(a->links[i].state!=BT_ACL_UNUSED)return -1;
-    for(unsigned i=0;i<a->hci->transport.count;++i)if(!bt_range_disjoint_empty(s,sizeof(*s),a->hci->transport.records[i].storage.bytes,a->hci->transport.records[i].storage.capacity))return -1;
+    for(unsigned i=0;i<a->link_count;++i)if(a->links[i].state!=BT_ACL_UNUSED)return -1;
+    size_t conn_bytes=a->link_count*sizeof(*connections),key_bytes=count*sizeof(*keys);
+    if(!bt_classic_span(connections,a->link_count,struct bt_conn)||
+       (count&&!bt_classic_span(keys,count,struct bt_keys_link_key))||
+       !bt_range_disjoint_empty(connections,conn_bytes,keys,key_bytes)||
+       !bt_range_disjoint_empty(s,sizeof(*s),connections,conn_bytes)||
+       !bt_range_disjoint_empty(s,sizeof(*s),keys,key_bytes)||
+       !bt_range_disjoint_empty(policy,sizeof(*policy),connections,conn_bytes)||
+       !bt_range_disjoint_empty(policy,sizeof(*policy),keys,key_bytes)||
+       !bt_range_disjoint_empty(recovery,sizeof(*recovery),connections,conn_bytes)||
+       !bt_range_disjoint_empty(recovery,sizeof(*recovery),keys,key_bytes)||
+       !bt_acl_lower_disjoint(a,connections,conn_bytes)||!bt_acl_lower_disjoint(a,keys,key_bytes))return -1;
+    memset(connections,0,conn_bytes);
+    if(key_bytes)memset(keys,0,key_bytes);
     *s=(struct bt_security){.self=s,.acl=a,.owner=task,.recovery=recovery,.policy=*policy,.deadline=policy->deadline,
+        .connections=connections,.keys=keys,.key_count=count,
         .timeout_us=timeout,.firmware_generation=a->hci->transport.binding.firmware_generation,
         .uart_generation=a->hci->transport.binding.uart_generation,.now=a->hci->transport.now};
     if(bt_hci_security_register(a->hci,s)!=1)return -1;
@@ -213,31 +306,61 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
     if(bt_acl_security_register(a,&operations,s)!=1)return fault(s);
     return 1;
 }
+int bt_security_import_bond(struct bt_security *s,const struct ss_classic_bond *record)
+{
+    if(!live(s)||s->stopping||!record||!storage_disjoint(s,record,sizeof(*record))||
+       !bt_acl_lower_disjoint(s->acl,record,sizeof(*record))||!bt_classic_bond_valid(record))return -1;
+    for(unsigned i=0;i<s->acl->link_count;++i)
+        if(s->acl->links[i].state!=BT_ACL_UNUSED)return -1;
+
+    bt_addr_t address;
+    memcpy(address.val,record->address,sizeof(address.val));
+    struct bt_keys_link_key *key=bt_keys_get_link_key(&address);
+    if(!key)return 0;
+    const unsigned flags=record->flags;
+    key->flags=(flags&SS_CLASSIC_BOND_AUTHENTICATED ? BT_LINK_KEY_AUTHENTICATED : 0) |
+               (flags&SS_CLASSIC_BOND_SECURE_CONNECTIONS ? BT_LINK_KEY_SC : 0);
+    memcpy(key->val,record->key,sizeof(key->val));
+    return 1;
+}
 int bt_security_attach(struct bt_security *s,uint64_t generation)
 {
     if(!live(s)||s->stopping||!s->configured||connection(s,generation))return -1;
-    struct bt_acl_link *l=NULL;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(s->acl->links[i].generation==generation)l=&s->acl->links[i];
-    if(!l||memcmp(l->peer.address,s->policy.peer,6)||l->state==BT_ACL_UNUSED||l->state==BT_ACL_CLOSED)return -1;
-    /* A later generation of the peer follows an attempt that closed before any
-     * handle existed. That entry stays attached but unreachable; it must hold
-     * no key, borrow or security result, and no copied command may remain. */
-    for(unsigned i=0;i<BT_ACL_LINKS;++i){const struct bt_conn *c=&s->connections[i];
-        if(c->attached&&(actual(s,c)||c->authenticated||c->encrypt||c->br.link_key||c->references||s->pending||s->count))return -1;}
-    for(unsigned i=0;i<BT_ACL_LINKS;++i)if(!s->connections[i].attached){
-        struct bt_conn *c=&s->connections[i];*c=(struct bt_conn){.acl_generation=generation,
-            .firmware_generation=s->firmware_generation,.uart_generation=s->uart_generation,.attached=1,
-            .required_sec_level=s->policy.minimum_level,.sec_level=BT_SECURITY_L1};
-        memcpy(c->br.dst.val,l->peer.address,6);atomic_set_bit(c->flags,BT_CONN_BR_BONDABLE);return 1;}
-    return 0;
+    unsigned i=0;
+    while(i<s->acl->link_count&&s->acl->links[i].generation!=generation)++i;
+    if(i==s->acl->link_count)return -1;
+    struct bt_acl_link *l=&s->acl->links[i];
+    if(memcmp(l->peer.address,s->policy.peer,6)||l->state==BT_ACL_UNUSED||l->state==BT_ACL_CLOSED)return -1;
+    struct bt_conn *c=&s->connections[i];
+    /* The ACL permits a new generation in a used slot only for the same peer
+     * after a handle-free failure. No security state or borrowed reference may survive. */
+    if(c->attached&&(actual(s,c)||c->authenticated||c->encrypt||c->br.link_key||c->references||s->pending||s->count))return -1;
+    *c=(struct bt_conn){.acl_generation=generation,.firmware_generation=s->firmware_generation,
+        .uart_generation=s->uart_generation,.attached=1,
+        .required_sec_level=s->policy.minimum_level,.sec_level=BT_SECURITY_L1};
+    memcpy(c->br.dst.val,l->peer.address,6);
+    atomic_set_bit(c->flags,BT_CONN_BR_BONDABLE);
+    s->trace=(struct ss_classic_pairing_trace){0};
+    return 1;
 }
 int bt_security_start(struct bt_security *s,uint64_t generation)
 {
     if(!live(s)||s->stopping||!s->configured||s->entered)return -1;
     struct bt_conn *c=connection(s,generation);struct bt_acl_link *l=c?actual(s,c):NULL;
     if(!l||l->state!=BT_ACL_CONNECTED||!l->handle_valid)return -1;
+    if(c->refusal)return 0;
+    /* This entry secures a selected service. Core 5.4 Vol 3 Part C 6.5.3.1
+     * calls this General Bonding, as does Zephyr's L2CAP channel security. */
+    atomic_set_bit(c->flags,BT_CONN_BR_GENERAL_BONDING);
     c->handle=l->handle;s->entered=1;int result=bt_ssp_start_security(c);s->entered=0;
     return result==0?1:result==-EBUSY?0:fault(s);
+}
+int bt_security_refusal(struct bt_security *s,uint64_t generation)
+{
+    if(!live(s))return -1;
+    const struct bt_conn *c=connection(s,generation);
+    if(!c)return -1;
+    return s->pending||s->count ? 0 : c->refusal;
 }
 int bt_security_service(struct bt_security *s,uint64_t deadline)
 {
@@ -259,7 +382,7 @@ int bt_security_service(struct bt_security *s,uint64_t deadline)
     }
     if(!s->count)return 1;
     struct bt_hci *h=s->acl->hci;
-    if(h->command!=BT_HCI_IDLE||s->acl->command_link<BT_ACL_LINKS||
+    if(h->command!=BT_HCI_IDLE||s->acl->command_link<s->acl->link_count||
         (s->acl->synchronous&&s->acl->synchronous->acknowledgement_pending(s->acl->synchronous_context)))return 1;
     uint64_t bound=a733_deadline_after_saturating(s->now,s->timeout_us);if(bound>deadline)bound=deadline;
     struct bt_security_command *q=&s->commands[s->first];
@@ -282,11 +405,11 @@ int bt_security_quiescent(const struct bt_security *s)
     if(!owner(s)||s->fatal||(atomic_load_explicit(s->recovery,memory_order_acquire)&4)||
        s->acl->state!=BT_ACL_ACTIVE||s->acl->hci->state==BT_HCI_FAULT)return -1;
     if(!s->stopping||s->pending||s->count||s->allocated||s->entered||s->acl->hci->security_ack_pending)return 0;
-    for(unsigned i=0;i<BT_ACL_LINKS;++i){const struct bt_conn *c=&s->connections[i];
+    for(unsigned i=0;i<s->acl->link_count;++i){const struct bt_conn *c=&s->connections[i];
         if(c->references)return 0;
         if(!c->attached)continue;
         const struct bt_acl_link *matched=NULL;
-        for(unsigned j=0;j<BT_ACL_LINKS;++j){const struct bt_acl_link *l=&s->acl->links[j];
+        for(unsigned j=0;j<s->acl->link_count;++j){const struct bt_acl_link *l=&s->acl->links[j];
             if(l->generation==c->acl_generation){if(matched)return -1;matched=l;}
         }
         if(!matched || !c->acl_generation || memcmp(matched->peer.address,c->br.dst.val,6))return -1;
@@ -300,12 +423,37 @@ int bt_security_step(struct bt_security *s,unsigned budget,uint64_t deadline)
     if(bt_acl_step(s->acl,budget,deadline)!=1)return fault(s);
     return bt_security_service(s,deadline);
 }
+static struct bt_conn *verified(struct bt_security *s,uint64_t link)
+{
+    struct bt_conn *c=connection(s,link);
+    const struct bt_acl_link *l=c?actual(s,c):NULL;
+    if(!l||l->state!=BT_ACL_CONNECTED||c->refusal||!c->authenticated||!c->encrypt||!c->key_verified||
+        !c->br.link_key||c->sec_level<c->required_sec_level)return NULL;
+    return c;
+}
 int bt_security_authorized(struct bt_security *s,uint64_t link,uint64_t *generation,unsigned *sc)
 {
-    if(!live(s)||!generation||!sc||!bt_range_disjoint_empty(s,sizeof(*s),generation,sizeof(*generation))||
-        !bt_range_disjoint_empty(s,sizeof(*s),sc,sizeof(*sc))||!bt_range_disjoint_empty(generation,sizeof(*generation),sc,sizeof(*sc)))return -1;
-    struct bt_conn *c=connection(s,link);struct bt_acl_link *l=c?actual(s,c):NULL;
-    if(!l||l->state!=BT_ACL_CONNECTED||!c->authenticated||!c->encrypt||!c->key_verified||
-        !c->br.link_key||c->sec_level<c->required_sec_level)return 0;
+    if(!live(s)||!generation||!sc||!storage_disjoint(s,generation,sizeof(*generation))||
+        !storage_disjoint(s,sc,sizeof(*sc))||!bt_range_disjoint_empty(generation,sizeof(*generation),sc,sizeof(*sc)))return -1;
+    const struct bt_conn *c=verified(s,link);
+    if(!c)return 0;
     *generation=c->acl_generation;*sc=c->encrypt==2;return 1;
+}
+int bt_security_bond(struct bt_security *s,uint64_t link,struct ss_classic_bond *record,unsigned *restored)
+{
+    if(!live(s)||s->stopping||!record||!restored||!storage_disjoint(s,record,sizeof(*record))||
+       !storage_disjoint(s,restored,sizeof(*restored))||
+       !bt_acl_lower_disjoint(s->acl,record,sizeof(*record))||
+       !bt_acl_lower_disjoint(s->acl,restored,sizeof(*restored))||
+       !bt_range_disjoint_empty(record,sizeof(*record),restored,sizeof(*restored)))return -1;
+    const struct bt_conn *c=verified(s,link);
+    if(!c||(!c->key_generated&&!c->key_restored)||atomic_test_bit(c->flags,BT_CONN_BR_NOBOND))return 0;
+    const struct bt_keys_link_key *key=c->br.link_key;
+    if(key->flags&BT_LINK_KEY_DEBUG)return 0;
+    memcpy(record->address,key->addr.val,sizeof(record->address));
+    record->flags=(key->flags&BT_LINK_KEY_AUTHENTICATED ? SS_CLASSIC_BOND_AUTHENTICATED : 0) |
+                  (key->flags&BT_LINK_KEY_SC ? SS_CLASSIC_BOND_SECURE_CONNECTIONS : 0);
+    memcpy(record->key,key->val,sizeof(record->key));
+    *restored=c->key_restored;
+    return 1;
 }

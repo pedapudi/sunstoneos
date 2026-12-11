@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the AVDTP SBC sink over the actual lower stack, SDP sink record and pinned libsbc."""
+"""Check AVDTP and AVRCP over the lower stack with real SBC encoding and decoding."""
 import argparse
 import hashlib
 import json
@@ -19,9 +19,10 @@ p.add_argument('--output',type=pathlib.Path,required=True)
 a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h',
+files=['include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-l2cap.c','checks/bt-avdtp.c','checks/bt-avdtp.py',
-       'include/bt_avdtp.h','drivers/bluetooth/bt_avdtp.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c',
+       'include/bt_avdtp.h','drivers/bluetooth/bt_avdtp.c','include/bt_avrcp.h','drivers/bluetooth/bt_avrcp.c',
+       'checks/bt-avrcp.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c',
        'include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c','apps/bluetooth/msbc-source.json']
 manifest={}
 for f in files:
@@ -97,18 +98,28 @@ for name in ['sbc','sbc_primitives']:
     obj=a.output/(name+'.o');objects.append(obj)
     log+=run([cc,'-std=gnu11','-O1','-w','-DSBC_HIGH_PRECISION=1',*sanitize,'-I'+str(sbc),'-c',str(sbc/'sbc'/(name+'.c')),'-o',str(obj)])
 exe=a.output/'bt-avdtp-model'
-log+=run([cc,'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-I'+str(a.output),'-I'+str(sbc),
+log+=run([cc,'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-Ichecks','-I'+str(a.output),'-I'+str(sbc),
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c',
          'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp_server.c','drivers/bluetooth/bt_avdtp.c','checks/bt-avdtp.c',
          *[str(o) for o in objects],'-lm','-o',str(exe)])
 log+=run([str(exe)])
-native=a.output/'bt_avdtp.o'
-log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude',
-          '-c','drivers/bluetooth/bt_avdtp.c','-o',str(native)])
+fixture=a.output/'a2dp-fixture.bin'
+log+=run([str(exe),str(fixture)])
+avrcp=a.output/'bt-avrcp-model'
+log+=run([cc,'-std=c11','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-Ichecks','-I'+str(a.output),
+         'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c',
+         'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_avrcp.c','checks/bt-avrcp.c','-o',str(avrcp)])
+log+=run([str(avrcp)])
+native=[]
+for name in ('bt_avdtp','bt_avrcp'):
+    obj=a.output/(name+'.o')
+    log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2','-Iinclude',
+              '-c',f'drivers/bluetooth/{name}.c','-o',str(obj)])
+    native.append(obj)
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands
-manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
+manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,avrcp,fixture,*native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
 manifest['compiler']={'path':cc,'sha256':hashlib.sha256(pathlib.Path(cc).read_bytes()).hexdigest()}
-manifest['result']='AVDTP SBC sink over actual UART/HCI/ACL/L2CAP and SDP with pinned libsbc frames, ASan/UBSan and native AVDTP compilation passed; no physical radio or source device.'
+manifest['result']='AVDTP SBC source and sink and AVRCP controller and target passed over UART/HCI/ACL/L2CAP with ASan/UBSan and freestanding AArch64 compilation. Physical interoperability remains unqualified.'
 (a.output/'results.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print(log,end='');print(manifest['result'])

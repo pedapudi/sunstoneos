@@ -21,7 +21,7 @@ p.add_argument('--output',type=pathlib.Path,required=True)
 a=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[1]
 a.output.mkdir(parents=True,exist_ok=False)
-files=['checks/bt-config-fixture.h','checks/bt-hfp-ag.c','checks/bt-hfp-ag.py','include/bt_hfp_ag.h','drivers/bluetooth/bt_hfp_ag.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c','checks/bt-rfcomm-server.c','checks/bt-rfcomm-server.py','include/bt_rfcomm.h','drivers/bluetooth/bt_rfcomm.c','checks/bt-rfcomm.c','checks/bt-rfcomm.py','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h',
+files=['checks/bt-config-fixture.h','checks/bt-hfp-ag.c','checks/bt-hfp-ag.py','include/bt_hfp_ag.h','drivers/bluetooth/bt_hfp_ag.c','include/bt_sdp_server.h','drivers/bluetooth/bt_sdp_server.c','checks/bt-rfcomm-server.c','checks/bt-rfcomm-server.py','include/bt_rfcomm.h','drivers/bluetooth/bt_rfcomm.c','checks/bt-rfcomm.c','checks/bt-rfcomm.py','include/a733_uart.h','drivers/uart/a733_uart.c','include/bt_h4.h','include/bt_hci.h','include/bt_memory.h','include/bt_classic_memory.h','checks/bt-classic-fixture.h',
        'drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','checks/bt-l2cap.c','checks/bt-sdp.c','checks/bt-sdp.py','include/bt_sdp.h','drivers/bluetooth/bt_sdp.c','include/bt_l2cap.h','drivers/bluetooth/bt_l2cap.c','include/bt_acl.h','drivers/bluetooth/bt_acl.c']
 manifest={}
 for f in files:
@@ -108,13 +108,13 @@ cc=shutil.which('clang-21');assert cc
 log='';executables=[];objects=[]
 for suffix,defines in (('',[]),('-calls',['-DSUNSTONE_BT_HFP_CALL_CONTROL=1'])):
     exe=a.output/('bt-hfp-ag-model'+suffix);executables.append(exe)
-    log+=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-g',*defines,'-Iinclude','-I'+str(a.output),'-Ichecks',
+    log+=run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-g',*defines,'-Iinclude','-Ichecks','-I'+str(a.output),'-Ichecks',
              'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c','drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp.c','drivers/bluetooth/bt_rfcomm.c','drivers/bluetooth/bt_sdp_server.c','drivers/bluetooth/bt_hfp_ag.c','checks/bt-hfp-ag.c','-o',str(exe)])
     log+=run([str(exe)]+(['--remaining'] if a.remaining else []))
     for name in ['bt_hfp_ag','bt_l2cap','bt_sdp','bt_rfcomm','bt_sdp_server']:
         if suffix and name!='bt_hfp_ag':continue
         obj=a.output/(name+suffix+'.o');objects.append(obj)
-        log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2',*defines,'-Iinclude',
+        log+=run([cc,'--target=aarch64-none-elf','-std=c11','-Wall','-Wextra','-Werror','-ffreestanding','-fno-builtin','-O2',*defines,'-Iinclude','-Ichecks',
                   '-c','drivers/bluetooth/'+name+'.c','-o',str(obj)])
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands

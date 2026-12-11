@@ -29,6 +29,8 @@ MANAGER = 'org.freedesktop.DBus.ObjectManager'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 ADAPTER = 'org.bluez.Adapter1'
 DEVICE = 'org.bluez.Device1'
+CLASSIC_BEARER = 'org.bluez.Bearer.BREDR1'
+LE_BEARER = 'org.bluez.Bearer.LE1'
 SERVICE = 'org.bluez.GattService1'
 CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
 METHOD_SECONDS = 5
@@ -70,7 +72,7 @@ class Central:
     def interface(self, path, interface):
         return dbus.Interface(self.bus.get_object(BLUEZ, path, introspect=False), interface)
 
-    def open(self):
+    def open(self, require_single_adapter=False):
         dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
         self.bus = dbus.SystemBus()
         self.manager = self.interface('/', MANAGER)
@@ -81,12 +83,13 @@ class Central:
         self.bus.add_signal_receiver(self.removed, bus_name=BLUEZ, dbus_interface=MANAGER,
                                      signal_name='InterfacesRemoved')
         managed = self.manager.GetManagedObjects(timeout=METHOD_SECONDS)
-        for path, interfaces in managed.items():
-            if interfaces.get(ADAPTER, {}).get('Powered'):
-                self.adapter = path
-                break
-        if self.adapter is None:
+        powered = [path for path, interfaces in managed.items()
+                   if interfaces.get(ADAPTER, {}).get('Powered')]
+        if not powered:
             raise FixtureError('no-powered-adapter')
+        if require_single_adapter and len(powered) != 1:
+            raise FixtureError('identity-adapter-selection')
+        self.adapter = powered[0]
         for path, interfaces in managed.items():
             if DEVICE in interfaces:
                 self.update_device(path, interfaces[DEVICE])
@@ -216,6 +219,61 @@ def check(record, operation, condition):
         raise FixtureError(operation)
 
 
+def prior_bond(interfaces):
+    device = interfaces.get(DEVICE, {})
+    classic = interfaces.get(CLASSIC_BEARER, {})
+    le = interfaces.get(LE_BEARER, {})
+    # Device1 covers either bearer. The experimental Classic interface can
+    # distinguish a BR/EDR bond when BlueZ exposes it.
+    def observed(properties, name):
+        return bool(properties[name]) if name in properties else None
+
+    return {'public_identity': device.get('AddressType') == 'public',
+            'device_paired': observed(device, 'Paired'),
+            'device_bonded': observed(device, 'Bonded'),
+            'device_trusted': observed(device, 'Trusted'),
+            'device_connected': observed(device, 'Connected'),
+            'classic_paired': observed(classic, 'Paired'),
+            'classic_bonded': observed(classic, 'Bonded'),
+            'le_paired': observed(le, 'Paired'),
+            'le_bonded': observed(le, 'Bonded')}
+
+
+def selected_bond(central, target, interfaces):
+    snapshot = dict(interfaces)
+    for bearer in (CLASSIC_BEARER, LE_BEARER):
+        if {'Paired', 'Bonded'} <= snapshot.get(bearer, {}).keys():
+            continue
+        try:
+            snapshot[bearer] = central.interface(target, PROPERTIES).GetAll(bearer, timeout=METHOD_SECONDS)
+        except dbus.DBusException as error:
+            if error.get_dbus_name() not in ('org.freedesktop.DBus.Error.InvalidArgs',
+                                             'org.freedesktop.DBus.Error.UnknownInterface'):
+                raise
+    return prior_bond(snapshot)
+
+
+def connect(central, scoped, device_properties, record, deadline):
+    if scoped and any(record['prior_bond'][state] for state in ('device_paired', 'device_bonded')):
+        # A lone BR/EDR bond makes Device1.Connect prefer that bearer.
+        # Request the verified public LE bearer when BlueZ exposes the method.
+        options = dbus.Dictionary({'Address': device_properties['Address'],
+                                   'AddressType': 'public'}, signature='sv')
+        try:
+            connected = central.interface(central.adapter, ADAPTER).ConnectDevice(
+                options, timeout=method_timeout(deadline, CONNECT_SECONDS))
+        except dbus.DBusException as error:
+            if error.get_dbus_name() != 'org.freedesktop.DBus.Error.UnknownMethod':
+                raise
+            record['explicit_le_available'] = False
+        else:
+            record['explicit_le_available'] = True
+            if connected != central.device:
+                raise FixtureError('identity-transport-mismatch')
+            return
+    central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
+
+
 def exchange(central, seed, record, deadline):
     record['stage'] = 'discover-services'
     long_path, stored_path, deferred_path, notify_path, indicate_path = central.characteristics(deadline)
@@ -262,18 +320,30 @@ def exchange(central, seed, record, deadline):
 def run(args, central, record):
     nonce, seed = secrets.token_bytes(12), secrets.token_bytes(16)
     record['stage'] = 'prepare'
-    central.open()
+    scoped = getattr(args, 'require_new_connection', False)
+    central.open(require_single_adapter=scoped)
     central.discover()
     started = time.monotonic()
     publish_input(args.input, nonce + seed)
     record['stage'] = 'scan'
-    central.device = central.find(nonce, started + args.seconds)
+    target = central.find(nonce, started + args.seconds)
     record['advertisement_seen'] = True
+    device_properties = {}
+    if args.observe_prior_bond:
+        before = central.manager.GetManagedObjects(timeout=METHOD_SECONDS)
+        selected = before.get(target, {})
+        device_properties = selected.get(DEVICE, {})
+        record['prior_bond'] = selected_bond(central, target, selected)
+        if scoped and (
+                not record['prior_bond']['public_identity'] or
+                record['prior_bond']['device_connected'] is not False):
+            raise FixtureError('identity-peer-unavailable')
+    central.device = target
     found = time.monotonic()
     deadline = found + EXCHANGE_SECONDS
     central.stop_discovery()
     record['stage'] = 'connect'
-    central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
+    connect(central, scoped, device_properties, record, deadline)
     record['connected'] = True
     record['connect_ms'] = round((time.monotonic() - found) * 1000, 3)
     exchange(central, seed, record, deadline)
@@ -286,6 +356,8 @@ def main(argv=None):
     parser.add_argument('--input', type=Path, required=True, help='where to publish the run input')
     parser.add_argument('--record', type=Path, required=True, help='where to write operation results')
     parser.add_argument('--seconds', type=int, default=1800, help='maximum scan duration including the board queue wait')
+    parser.add_argument('--observe-prior-bond', action='store_true',
+                        help='record the nonce-selected board’s bond state before connecting')
     args = parser.parse_args(argv)
     if args.seconds < 1:
         parser.error('--seconds must be positive')

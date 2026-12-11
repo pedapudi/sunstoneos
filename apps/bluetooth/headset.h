@@ -13,18 +13,22 @@ struct bluetooth_pcm_snapshot {
     uint32_t state,bytes,records,loss_packets;
     uint8_t sha256[32];
 };
-/* In the OS, the library's state lives in memory its owner takes at the grant: bluetooth_headset_state_bytes bytes, zeroed
- * and aligned to 64, given once with bluetooth_headset_memory before the application's init or attach and before any other
- * entry of this file is called. */
-extern const size_t bluetooth_headset_state_bytes;
-int bluetooth_headset_memory(void *memory);
+/* The OS supplies two zeroed extents at headset admission. Only the captured
+ * audio and its publication state are accessible to the EL0 client. */
+struct bluetooth_profile;
+size_t bluetooth_headset_state_bytes(void);
+size_t bluetooth_headset_classic_bytes(const struct bluetooth_profile *);
+int bluetooth_headset_memory(const struct bluetooth_profile *,void *shared,size_t shared_bytes,void *owner,size_t owner_bytes);
 int bluetooth_headset_poll(struct bluetooth_application *,uint64_t now);
 /* Owner-only timer query used by bluetooth_application_next_deadline. It
  * inspects only active protocol states; retained terminal deadlines do not
  * cause extra wakes. Software-ready work must run before the owner sleeps. */
 uint64_t bluetooth_headset_next_deadline(const struct bluetooth_application *,uint64_t until);
 /* Internal owner-only progress and HCI classification queries. */
-int bluetooth_headset_work_state(const struct bluetooth_application *,struct bluetooth_work_state *);
+struct bluetooth_work_geometry;
+struct bluetooth_work_geometry bluetooth_headset_work_geometry(const struct bluetooth_profile *);
+int bluetooth_headset_work_state(const struct bluetooth_application *,struct bluetooth_work_state *,
+                                 size_t bytes,struct bluetooth_work_geometry);
 int bluetooth_headset_rx_unclassified(const struct bluetooth_application *);
 int bluetooth_headset_retain(struct bluetooth_application *);
 /* Owner-task return protocol for OS capture modes 2 and 3. Begin closes capture and connection admission;

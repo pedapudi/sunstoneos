@@ -3,6 +3,10 @@
  * profile's mode chooses CVSD (2) or mSBC (3) at run time, so one image covers both codecs. It captures one segment and
  * finishes with its length. */
 #include "sunstone_app.h"
+#include "sunstone_classic.h"
+
+/* One headset and one incoming refusal, SDP and RFCOMM, one SCO link and key. */
+SS_BLUETOOTH_CLASSIC_DECLARE(2,2,1,1);
 
 void headset_fixture_main(const struct ss_grant *grant);
 void headset_fixture_init(void);

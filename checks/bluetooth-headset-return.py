@@ -58,10 +58,10 @@ def main():
         return original[start:end]
     scan_source = '\n'.join(function(n) for n in ('stop_audio_records', 'stop_control_step',
                                                  'stop_audio_service', 'stop_consumers_step', 'stop_acl_step'))
-    bindings = {'voice.audio': 'scan.q', 'voice.acl': 'scan.g.rf.d.lower.a',
-                'voice.l2cap': 'scan.g.rf.d.lower.q', 'voice.ag': 'scan.g.ag',
-                'voice.rfcomm': 'scan.g.rf.client', 'voice.discovery': 'scan.g.rf.d.client',
-                'voice.server': 'scan.g.sdp', 'voice.partial_serial': 'scan_partial_serial',
+    bindings = {'classic.audio': 'scan.q', 'classic.acl': 'scan.g.rf.d.lower.a',
+                'classic.l2cap': 'scan.g.rf.d.lower.q', 'classic.ag': 'scan.g.ag',
+                'classic.rfcomm': 'scan.g.rf.client', 'classic.discovery': 'scan.g.rf.d.client',
+                'classic.server': 'scan.g.sdp', 'voice.partial_serial': 'scan_partial_serial',
                 'voice.partial_offset': 'scan_partial_offset'}
     for name, value in bindings.items():
         scan_source = scan_source.replace(name, value)
@@ -135,9 +135,9 @@ def main():
             ROOT / 'checks/bluetooth-headset-return-timing.c', '-o', variant / 'run'])
         run(name, [variant / 'run'], succeeds=False)
     mutations = {
-        'skip-audio-drain': ('bt_sco_quiescent(&voice.audio)', '1'),
-        'release-pending-pdu': ('if(voice.l2cap.tx[i].state!=BT_L2CAP_FREE||voice.l2cap.rx[i].state!=BT_L2CAP_FREE)return 0;',
-                                'if(voice.l2cap.tx[i].state!=BT_L2CAP_FREE||voice.l2cap.rx[i].state!=BT_L2CAP_FREE)break;'),
+        'skip-audio-drain': ('bt_sco_quiescent(&classic.audio)', '1'),
+        'release-pending-pdu': ('if(classic.l2cap.tx[i].state!=BT_L2CAP_FREE||classic.l2cap.rx[i].state!=BT_L2CAP_FREE)return 0;',
+                                'if(classic.l2cap.tx[i].state!=BT_L2CAP_FREE||classic.l2cap.rx[i].state!=BT_L2CAP_FREE)break;'),
     }
     for name, (before, after) in mutations.items():
         assert original.count(before) == (3 if name == 'skip-audio-drain' else 1)

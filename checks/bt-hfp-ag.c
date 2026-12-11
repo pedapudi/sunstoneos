@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "bt-classic-fixture.h"
 #include "rfcomm-server-fixture.h"
 #include "bt-config-fixture.h"
 #include "bt_hfp_ag.h"
@@ -28,9 +29,9 @@ static void incoming_start_features(struct gateway *g,uint32_t brsf)
     assert(s->a.links[0].state==BT_ACL_CONNECTED && s->a.links[0].incoming);
     s->wire_cursor=s->f.tn;s->automatic_credits=1;
     const struct bt_sdp_ag_profile profile={0x10001,brsf,0x109,(uint16_t)((brsf&31)|((brsf>>4)&32)),7,(uint8_t)((brsf>>5)&1),0,0};
-    assert(bt_sdp_server_init(&g->sdp,&s->q,&profile,1000000,5000000,ag_policy,g)==1);
-    assert(bt_rfcomm_registry_init(&g->rf.registry,&s->q,ag_route,ag_service,g)==1);
-    assert(bt_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&g->rf.registry)==1);
+    assert(fixture_sdp_init(&g->sdp,&s->q,&profile,1000000,5000000,ag_policy,g)==1);
+    assert(fixture_rfcomm_init(&g->rf.registry,&s->q,ag_route,ag_service,g)==1);
+    assert(fixture_l2cap_init(&s->q,&s->a,672,1000000,60000000,bt_rfcomm_admit,&g->rf.registry)==1);
     assert(bt_rfcomm_listen(&g->rf.client,&g->rf.registry,1,0x111f,7,160,100000000)==1);
     const struct l2cap_conn_req sdpreq={1,0x60};signal_in(s,L2CAP_CONN_REQ,40,&sdpreq,4);
     command_out(s,lower_output(g),L2CAP_CONN_RSP);

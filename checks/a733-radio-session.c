@@ -24,6 +24,7 @@ static unsigned open_authorized;
 static uint64_t clock_bias,renewed_from;
 static unsigned firmware_checkpoint,association_checkpoint,renewed,io_at_fault,contended,contention_done;
 static unsigned stop_case,stop_started,stop_commands,stop_extra,stop_transport_state;
+static unsigned firmware_hold,firmware_held,firmware_hold_commands;
 static uint64_t stop_deadline,stop_hash;
 extern const uint8_t session_blob0[],session_blob1[],session_blob2[],session_blob3[];
 static uint8_t receive[4096];
@@ -182,6 +183,7 @@ static void model_setup(void)
     assert(a733_radio_platform_init(&r.radio,&p,&ops,&r,&r.power.clocks,&r.power.pins,&r.power.rails,&r.power.provider));
     struct a733_radio_session_config c={.owner_task=session_task,.owner=80,.bootstrap_deadline=60000000,
         .runtime_lease_us=10000000,.renew_margin_us=3000000,.proof_us=500, /* the radio owner's pass budget */
+        .identity_only=firmware_hold,.enumeration_only=firmware_hold,.firmware_only=firmware_hold,
         .transport={.variant=AIC8800_TRANSPORT_D80_BOOTSTRAP,.pad=AIC8800_PAD_KEEP,.ticks_per_ms=1000,.command_timeout=100000,.poll_interval=1000},
         .bootstrap={1,0x40500058,0x40,1,1},
         .firmware={.identity={.chip_word=0x00c30000,.subrevision_word=0x70},.profile=1,
@@ -221,8 +223,9 @@ static void adopted_checkpoints(void)
 }
 static void stop_request_case(void)
 {
-    if(!stop_case||stop_started)return;
+    if((!stop_case&&!firmware_hold)||stop_started)return;
     struct aic8800_sdio_transport *t=&session.transport;
+    if(firmware_hold && firmware_held!=2)return;
     if(stop_case==7){
         /* An outside retain with the dispatcher running, as the board owner's association miss makes one: it is not a
          * session failure site, and failing the receive stops the started firmware engine with the transport error. */
@@ -268,7 +271,8 @@ static void stop_result_case(enum a733_radio_session_result status)
     }
     unsigned accesses=m.accesses+r.accesses;
     assert(a733_radio_session_poll(&session)==status&&m.accesses+r.accesses==accesses);
-    platform_puts("PASS actual session stop preserves protocol records, drains accepted SDIO only and closes admission\n");
+    if(firmware_hold)platform_puts("PASS firmware-only module stays ready beyond bootstrap and closes without another SDIO command\n");
+    else platform_puts("PASS actual session stop preserves protocol records, drains accepted SDIO only and closes admission\n");
     platform_exit(0);
 }
 static void session_worker(void *unused)
@@ -289,6 +293,20 @@ static void session_worker(void *unused)
         if(!enabled&&(*pmic_model_word(&r.power,0x07025040)&2))r.enabled_at=r.power.now;
         stop_result_case(status);
         if(stop_started){vTaskDelay(1);continue;}
+        if(firmware_hold && status==A733_SESSION_ENUMERATED) {
+            assert(firmware_checkpoint&&session.firmware.state==AIC8800_FW_START_CONFIRMED);
+            assert(session.transport.state==AIC8800_TRANSPORT_START_CONFIRMED&&!session.runtime.owner);
+            assert(session.deadline==r.radio.config.lifetime_deadline_us&&r.radio.deadline==session.deadline);
+            assert(!aic8800_transport_event_deadline(&session.transport,r.power.now));
+            if(!firmware_held) {
+                firmware_hold_commands=m.command_count;
+                clock_bias+=session.config.bootstrap_deadline-r.power.now+1;
+                firmware_held=1;
+            }else{
+                assert(r.power.now>session.config.bootstrap_deadline&&m.command_count==firmware_hold_commands);
+                firmware_held=2;
+            }
+        }
         if(contended&&!contention_done){
             assert(status==A733_SESSION_BUSY&&session.renew_pending);
             unsigned accesses=m.accesses+r.accesses;size_t cursor=session.transport.cursor;
@@ -362,6 +380,11 @@ void kernel_main(void)
     const char *names[]={"stop-start","stop-setup","stop-upload","stop-runtime","stop-held","stop-deadline","retain-runtime"};
     if(operation==0)for(unsigned n=0;n<7;++n)for(unsigned i=0;i+strlen(names[n])<sizeof(command);++i)
         if(!memcmp(command+i,names[n],strlen(names[n])))stop_case=n+1;
+    if(operation==0) {
+        const char mode[]="firmware-hold";
+        for(size_t i=0;i+sizeof(mode)<=sizeof(command);++i)
+            if(!memcmp(command+i,mode,sizeof(mode)))firmware_hold=1;
+    }
     if(stop_case==5)add_unrelated=1;
     session_task=xTaskCreateStatic(session_worker,"radio-session",8192,NULL,4,session_stack,&session_task_storage);assert(session_task);
     client_task=xTaskCreateStatic(client_worker,"socket-client",4096,NULL,5,client_stack,&client_task_storage);assert(client_task);

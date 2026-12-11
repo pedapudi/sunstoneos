@@ -39,18 +39,31 @@ uint64_t os_cpu_return_deadline_us(void){check(on_owner,150);++deadline_calls;re
 static struct os_session session;
 static unsigned radio_granted; /* the session grants the radio: the headset shares the radio's module owner */
 static uint64_t start_us,end_us;
-/* The ledger (apps/os/owner-memory.h): one extent, readable and writable at EL0, of the headset's memory and the library's state. */
+/* The client gets writable audio memory. Classic protocol state is owner-only. */
 #define STATE_BYTES 4096u
-const size_t bluetooth_headset_state_bytes=STATE_BYTES;
+#define CLASSIC_BYTES 2048u
+size_t bluetooth_headset_state_bytes(void){return STATE_BYTES;}
+size_t bluetooth_headset_classic_bytes(const struct bluetooth_profile *p)
+{check(p==&profile,151);return CLASSIC_BYTES;}
 static _Alignas(64) uint8_t extent[((sizeof(struct headset_memory)+63)&~(size_t)63)+STATE_BYTES];
+static _Alignas(64) uint8_t owner_extent[CLASSIC_BYTES];
 static unsigned taken,given;
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
 {
-    check(!taken&&bytes==sizeof(extent)&&align==64&&attributes==OS_MEMORY_EL0_WRITE,90);
-    ++taken;return extent;
+    check(align==64,90);
+    if(!taken){
+        check(bytes==sizeof(extent)&&attributes==OS_MEMORY_EL0_WRITE,92);
+        ++taken;return extent;
+    }
+    check(taken==1&&bytes==sizeof(owner_extent)&&attributes==OS_MEMORY_CACHED,93);
+    ++taken;return owner_extent;
 }
-int bluetooth_headset_memory(void *m)
-{check(m==extent+((sizeof(struct headset_memory)+63)&~(size_t)63)&&!given,91);++given;return 1;}
+int bluetooth_headset_memory(const struct bluetooth_profile *p,void *m,size_t bytes,void *owner,size_t owner_bytes)
+{
+    check(p==&profile&&bytes==STATE_BYTES&&m==extent+((sizeof(struct headset_memory)+63)&~(size_t)63)&&!given,91);
+    check(owner==owner_extent&&owner_bytes==CLASSIC_BYTES,94);
+    ++given;return 1;
+}
 int board_live(void *v){(void)v;return board_up;}
 void board_fail(void *v){(void)v;board_failed=1;}
 const struct os_session *os_session_admitted(void){return &session;}
@@ -353,7 +366,7 @@ void os_check_run(unsigned selected)
         pins_cases();
         /* The headset has no memory before admission takes it, and starts nothing without it. */
         nominal_session();check(!os_headset_start()&&!created&&!initialized,45);
-        check(os_headset_memory()==1&&taken==1&&given==1&&(uint8_t *)memory==extent&&os_headset_memory()==1&&taken==1,46);
+        check(os_headset_memory()==1&&taken==2&&given==1&&(uint8_t *)memory==extent&&os_headset_memory()==1&&taken==2,46);
         start_case();os_check_result=1;return;
     }
     /* Admission took the headset's memory (os_large_prepare). */

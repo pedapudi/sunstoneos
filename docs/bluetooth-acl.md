@@ -29,8 +29,10 @@ UART baud and unchanged firmware/UART generations. Reinitializing these structur
 cannot establish a new generation. Recovery must externally prove that the old
 controller and UART lifetime has ended before any backing storage is reused.
 
-The link table has four slots. An attempt keeps its slot after it fails, so its
-address and status remain inspectable. A peer whose attempt closed before the
+The caller supplies the link table and declares its size. ACL and synchronous
+link reservations together fit the 3,840 usable connection handles in
+Bluetooth Core 5.4, Volume 4, Part E, §5.4.2. An attempt keeps its slot after
+it fails, so its address and status remain inspectable. A peer whose attempt closed before the
 controller assigned a handle can be reserved again: the caller's next connect
 or listen call for that address takes the same slot under a new generation.
 Such an attempt never carried a handle, data packet or upper-layer channel, so
@@ -53,10 +55,16 @@ structures support inspection; callers must not modify their fields.
 
 ## Command acceptance and link completion are separate
 
-Create Connection emits a known peer address, caller-supplied page-scan mode and
-clock offset, and the conservative DM1 packet selection. The packet-type word is
-`0x3306`: the EDR packet types are disabled and optional BR multislot types are
-not requested. The controller always permits DM1 for this command.
+Create Connection emits the peer address, caller-supplied page-scan mode and
+clock offset, and a packet mask derived from Read Local Supported Features.
+Basic Rate enables DH1 and adds DM3/DH3 or DM5/DH5 when the controller reports
+three-slot or five-slot support. DM1 is always available. The command disables
+each Enhanced Data Rate format unless the controller supports its modulation
+and slot count. The Link Manager selects formats usable on the peer's link.
+[Core HCI §7.1.5][hci-packet-types], [Link Manager feature definitions][lmp-features]
+
+[hci-packet-types]: https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html
+[lmp-features]: https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/link-manager-protocol-specification.html
 
 The HCI worker reserves a command credit before transmission. Matching Command
 Status records return the command slot, while the link remains pending. Only a

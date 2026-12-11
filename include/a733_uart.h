@@ -47,6 +47,8 @@ enum a733_uart_state {
     A733_UART_CLOSED, A733_UART_CONFIGURING, A733_UART_READY,
     A733_UART_DRAINING, A733_UART_DRAINED, A733_UART_FAULT
 };
+enum a733_uart_fault { A733_UART_ERROR_NONE, A733_UART_ERROR_STATE, A733_UART_ERROR_CLOCK,
+    A733_UART_ERROR_DEADLINE, A733_UART_ERROR_READ, A733_UART_ERROR_WRITE, A733_UART_ERROR_IRQ };
 /* Return 1 on success; any other result means uncertain access and retains
  * FAULT. All register callbacks use ordered 32-bit Device accesses. Deadline
  * units are monotonic nonwrapping microseconds; callbacks must be bounded.
@@ -70,6 +72,7 @@ struct a733_uart {
     void *context;
     uint64_t deadline, last_now;
     enum a733_uart_state state;
+    enum a733_uart_fault fault_reason;
     uint32_t ier, errors;
     unsigned dma_owned, dma_requests, dma_released, mode;
     /* Optional: called from an interrupt-mode service call as soon as the IIR read has named a receive cause (4, 6 or 12),
@@ -135,9 +138,10 @@ int a733_uart_rx_empty(struct a733_uart *,uint64_t deadline);
 int a733_uart_interrupt(struct a733_uart *, struct a733_uart_byte *, size_t,
                         const uint8_t *, size_t, unsigned budget,
                         uint64_t deadline, struct a733_uart_result *);
-/* H4's receive-before-transmit rule: on THRE, observe USR.RFNE only after
- * decoding IIR and withhold TX if any received byte remains. This also
- * disables THRE until the caller can drain RX and explicitly rearm it. */
+/* Drain up to one receive FIFO on a decoded RX interrupt, limited by the
+ * supplied RX span. The budget still caps TX. On THRE, observe USR.RFNE
+ * after decoding IIR and withhold TX if any received byte remains. This
+ * disables THRE until the caller drains RX and explicitly rearms it. */
 int a733_uart_interrupt_rx_first(struct a733_uart *,struct a733_uart_byte *,size_t,
     const uint8_t *,size_t,unsigned budget,uint64_t deadline,struct a733_uart_result *);
 /* Before drain, stop submissions, quiesce the peer and mask/synchronize GIC.
