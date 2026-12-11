@@ -738,9 +738,8 @@ void a733_vk_account_stopped(void)
 {
     struct job *j = vk.running;
     if (!j) return;
-    uint32_t done = 0, pending = 0;
+    uint32_t done = 0;
     if (j->engine && j->dispatch_pending) {
-        pending = j->dispatch_pending;
         const uint32_t last = j->engine->sequence;
         const uint32_t first = last - j->dispatch_pending;
         const uint32_t observed = __atomic_load_n(j->engine->timeline_cpu, __ATOMIC_ACQUIRE);
@@ -755,8 +754,9 @@ void a733_vk_account_stopped(void)
     if (done) {
         atomic_fetch_add(&vk.r->completed, done);
         /* A dispatch submission can span several firmware commands and
-         * batches; report it complete once its last command has finished. */
-        if (!j->engine || (done == pending && j->dispatch_index == j->dispatch_count))
+         * batches. dispatch_index advances only when run_dispatch observes
+         * completions, so the submission is complete when these finish its last. */
+        if (!j->engine || j->dispatch_index + done == j->dispatch_count)
             os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
     }
 }

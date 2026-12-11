@@ -653,7 +653,8 @@ unsigned exercise(const struct streams *raw)
     CHECK(operation(SS_GPU_VK_SPACE_DROP, 0) == SS_GPU_VK_REFUSED);
     CHECK(!renderer.syncs.blocks && !renderer.heap.objects && !snapshot_allocation.cell && !fail_line);
     CHECK(ledger.free_bytes + ledger.meta_bytes == initial);
-    /* One of the transfer submissions contains two commands and counts once. */
-    CHECK(vk_submissions == FRAME_COUNT + DISPATCH_COUNT - 1 && vk_completions == vk_submissions && !vk_faults && !event_error);
+    /* One of the transfer submissions contains two commands and counts once.
+     * compute_batch_exercise adds one submission holding COMPUTE_BATCH_JOBS jobs. */
+    CHECK(vk_submissions == FRAME_COUNT + DISPATCH_COUNT - 1 + 1 && vk_completions == vk_submissions && !vk_faults && !event_error);
     return recovery_exercise(initial);
 }
