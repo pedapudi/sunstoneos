@@ -62,6 +62,7 @@ unsigned latency_dma_native_stop(void)
 static struct {
     struct latency_result latency;
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    struct latency_workload_report workload;
     struct latency_top_report top;
 #endif
 } result;
@@ -154,6 +155,7 @@ void latency_main(const struct ss_grant *grant)
 #endif
     latency_workload_run(&result.latency);
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    latency_workload_snapshot(&result.workload);
     ss_latency_top_snapshot(&result.top);
 #endif
     if (!at_top()) ss_fail(0xb03);
