@@ -41,15 +41,22 @@ static inline int a733_mmc_dma_chain_segment(volatile const struct sunxi_mmc_dma
 static inline int a733_mmc_dma_chain(volatile const struct sunxi_mmc_dma_descriptor *area,
                                    size_t slots,const void *buffer,size_t bytes,uint32_t count)
 {return a733_mmc_dma_chain_segment(area,slots,buffer,bytes,count,SUNXI_MMC_DMA_SEGMENT);}
-/* Profiles 1-2 use PERI0_400M/4..32. UHS-I also uses 400M/2 or 300M/1 (SDR104 at 150 MHz, SDR50 at 100 MHz), and 400M/4..32 for SDR25, SDR12 and default speed. */
+#ifndef SUNSTONE_A733_OS_SD_SDR104_200
+#define SUNSTONE_A733_OS_SD_SDR104_200 0
+#endif
+/* Profiles 1-2 use PERI0_400M/4..32. UHS-I adds 400M/2 and 300M/1
+ * for tuned modes. The SDR104 qualification point uses 400M/1. */
 static inline int a733_mmc_module_setting(enum sunxi_mmc_sd_profile profile,
                                         unsigned divisor,uint32_t *out)
 {
     if(divisor==SUNXI_MMC_MODULE_IDENT){*out=UINT32_C(0x8000001d);return profile==SUNXI_MMC_SD_UHS_SDR104;}
     unsigned m=divisor&0xffu,source=(divisor&SUNXI_MMC_MODULE_300M)?2u:1u;
-    int ok=!(divisor&~(0xffu|SUNXI_MMC_MODULE_300M))&&(profile==SUNXI_MMC_SD_UHS_SDR104?
-        ((source==2&&m==1)||(source==1&&(m==2||(m>=4&&m<=32)))):(source==1&&m>=4&&m<=32));
-    if(ok)*out=UINT32_C(0x80000000)|((uint32_t)source<<24)|(m-1);
-    return ok;
+    if (divisor & ~(0xffu | SUNXI_MMC_MODULE_300M)) return 0;
+    int uhs = profile == SUNXI_MMC_SD_UHS_SDR104;
+    int admitted_400m = (m >= 4 && m <= 32) ||
+        (uhs && (m == 2 || (m == SUNXI_MMC_DIVISOR_SDR104_200 && SUNSTONE_A733_OS_SD_SDR104_200)));
+    if (source == 2 ? !(uhs && m == 1) : !admitted_400m) return 0;
+    *out = UINT32_C(0x80000000) | ((uint32_t)source << 24) | (m - 1);
+    return 1;
 }
 #endif

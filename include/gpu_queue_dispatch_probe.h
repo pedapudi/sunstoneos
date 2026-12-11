@@ -11,7 +11,11 @@ struct gpu_dispatch_state {
     uint32_t power_state, executed;
 };
 struct gpu_queue_dispatch_probe {
-    uint64_t kick_before, kick_after, kccb_last, kccb_first;
+    uint64_t stage_before;
+    uint64_t kick_before, kick_after;
+    uint64_t kccb_last, kccb_first;
+    uint64_t cccb_last, cccb_first;
+    uint64_t timeline_last, timeline_first;
     uint64_t firmware_pre, firmware_post;
     uint64_t correlation_os, correlation_cr, correlation_scale;
     struct gpu_dispatch_state before, after;

@@ -82,7 +82,7 @@ enum {
 };
 /* One mapped extent of an application region: its CPU address (the region's memory is identity-mapped, so also its
  * physical address), the device address reserved for it with an unmapped page on each side, and its whole pages. */
-struct ve_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
+struct ve_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;struct os_iommu_iova range;};
 /* The application mapping contains requests and published answers. */
 struct ve_record {
     struct ss_video_encode_job job;
@@ -473,8 +473,8 @@ static const struct large_slot *region(uint32_t index,uint64_t offset,uint32_t b
 static int map_extent(struct ve_buffer *b,uint8_t *cpu,uint32_t mapped,uint32_t used)
 {
     uint64_t iova=0;
-    if(os_iommu_iova((uint64_t)mapped+2u*VE_GUARD,4096,&iova)!=1)return 0;
-    *b=(struct ve_buffer){cpu,iova+VE_GUARD,mapped,used};
+    if(os_iommu_iova(mapped,4096,&iova,&b->range,A733_VIDEO_ENC_MASTERS,VE_GUARD)!=1)return 0;
+    b->cpu=cpu;b->iova=iova;b->mapped=mapped;b->used=used;
     return 1;
 }
 static int gic_words(uint32_t w[3])
@@ -594,8 +594,12 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
                 ve.region[0]=j->input_region;ve.region[1]=j->output_region;
                 if(!map_extent(&ve.buffer[0],(uint8_t *)(uintptr_t)in->base,(uint32_t)in->bytes,(uint32_t)in->bytes)||
                    !map_extent(&ve.buffer[1],(uint8_t *)(uintptr_t)out->base,(uint32_t)out->bytes,(uint32_t)out->bytes)){
-                    ve.buffer[0].cpu=NULL;
-                    r=refuse(VE_STEP_ENCODE_MEMORY,0);f->prepared=2;return r;
+                    const int released=os_iommu_release(&ve.buffer[0].range);
+                    if(released==1){
+                        ve.buffer[0].cpu=NULL;
+                        r=refuse(VE_STEP_ENCODE_MEMORY,0);
+                    }else r=fail(VE_STEP_ENCODE_MEMORY,0);
+                    f->prepared=2;return r;
                 }
             }
             f->src=(uint8_t *)(uintptr_t)(in->base+j->input_offset);
@@ -816,13 +820,18 @@ static int h264_scratch(const struct a733_h264_encode_sizes *z,uint32_t picture_
         const uint32_t mapped=(need[i]+4095u)&~4095u;
         const uint64_t bytes=(uint64_t)mapped+2u*VE_GUARD;
         uint8_t *a=os_owner_memory_below(bytes,4096,i?OS_MEMORY_DEVICE:OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
-        uint64_t iova=0;
-        if(!a||os_iommu_iova(bytes,4096,&iova)!=1)return (int)(0x10u+i);
-        ve.h264.scratch[i]=(struct ve_buffer){a+VE_GUARD,iova+VE_GUARD,mapped,need[i]};
+        if(!a||!map_extent(&ve.h264.scratch[i],a+VE_GUARD,mapped,need[i]))return (int)(0x10u+i);
     }
     /* The ledger zeroed the ring through the cache: no dirty line of it may be written back over the device's data. */
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)ve.h264.scratch[0].cpu,ve.h264.scratch[0].mapped))return 0x30;
     return 0;
+}
+static int refuse_scratch(unsigned step)
+{
+    int released=1;
+    for(unsigned i=0;i<8;++i)
+        if(os_iommu_release(&ve.h264.scratch[i].range)!=1)released=0;
+    return released?refuse(VE_STEP_ENCODE_MEMORY,step):fail(VE_STEP_ENCODE_MEMORY,step);
 }
 /* The slice header's first bytes, written by the CPU ahead of the device's entropy data. */
 static int h264_prime(void *cookie,uint64_t token,unsigned ordinal,size_t cursor,uint64_t d)
@@ -903,12 +912,14 @@ static int h264_prepare(struct ve_slot *f,unsigned seq)
                 if(!picture_bytes)
                     picture_bytes=out->bytes>A733_H264_ENCODE_MAX_RING_BYTES?A733_H264_ENCODE_MAX_RING_BYTES:(uint32_t)out->bytes;
                 const int e=h264_scratch(&z,picture_bytes);
-                if(e){r=refuse(VE_STEP_ENCODE_MEMORY,(uint32_t)e);f->prepared=2;return r;}
+                if(e){
+                    r=refuse_scratch((uint32_t)e);f->prepared=2;return r;
+                }
                 h->picture_bytes=picture_bytes;h->width=j->width;h->height=j->height;h->stride=j->stride;h->format=fmt-1u;
                 h->hlen=(unsigned)a733_h264_encode_headers(j->width,j->height,h->headers);
                 static const struct a733_h264_encode_platform_ops ops={0,0,0,h264_prime,h264_copied,0,0,0,0};
                 if(!h->hlen||!a733_h264_encode_platform_attach(&h->plat,&ve.platform.encoder,&ops,NULL)){
-                    r=refuse(VE_STEP_ENCODE_MEMORY,0x20);f->prepared=2;return r;
+                    r=refuse_scratch(0x20);f->prepared=2;return r;
                 }
                 h->allocated=1;
             }
@@ -1109,7 +1120,9 @@ static int do_close(void)
         }
         if(faulted)pause_us(VE_BUSY_US);
     }
-    if(ve.attached){
+    unsigned reserved=ve.buffer[0].range.masters|ve.buffer[1].range.masters;
+    for(unsigned i=0;i<8;++i)reserved|=ve.h264.scratch[i].range.masters;
+    if(ve.attached||reserved){
         if(os_iommu_detach(A733_VIDEO_ENC_MASTERS)!=1){copy_record();RECORD(if(faulted)ve.info.failed=at_fault;)
             return fail(VE_STEP_CLOSE_DETACH,1);}
         ve.attached=0;

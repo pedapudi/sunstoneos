@@ -42,12 +42,14 @@ int main(int argc, char **argv)
 {
     const char *const modes[] = {"--filter", "--dispatch-compare", "--locality-full", "--locality-short", "--framing-compare"};
     int mode = -1;
+    int fp16 = 0;
     if (argc == 4) {
-        for (unsigned i = 0; i < sizeof(modes) / sizeof(*modes); ++i)
+        if (!strcmp(argv[3], "--fp16")) fp16 = 1;
+        else for (unsigned i = 0; i < sizeof(modes) / sizeof(*modes); ++i)
             if (!strcmp(argv[3], modes[i])) mode = (int)i;
     }
-    if (argc != 3 && (argc != 4 || mode < 0)) {
-        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter|--dispatch-compare|--locality-full|--locality-short|--framing-compare]\n",
+    if (argc != 3 && (argc != 4 || (mode < 0 && !fp16))) {
+        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter|--dispatch-compare|--locality-full|--locality-short|--framing-compare|--fp16]\n",
                 argv[0]);
         return 2;
     }
@@ -69,6 +71,17 @@ int main(int argc, char **argv)
     if (!shader) {
         fprintf(stderr, "%s: cannot read SPIR-V shader\n", argv[2]);
         return 1;
+    }
+    if (fp16) {
+        struct compute_filter_result result;
+        compute_fp16_run(gipa, shader, shader_bytes, now_us, NULL, &result);
+        free(shader);
+        printf("%s: fp16 vk_result=%d line=%u jobs=%u checked_halfs=%u differences=%u submit_us=%" PRIu64
+               " elapsed_us=%" PRIu64 "\n", result.common.device, result.common.vk_result,
+               result.common.failure_line, result.jobs, result.checked_words, result.common.compute_differences,
+               result.submit_us, result.elapsed_us);
+        return result.common.vk_result != VK_SUCCESS || result.jobs != COMPUTE_FP16_ROUNDS ||
+               result.checked_words != result.jobs * COMPUTE_FP16_HALFS_PER_JOB || result.common.compute_differences;
     }
     if (argc == 4) {
         struct compute_filter_result results[2];

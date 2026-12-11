@@ -22,6 +22,7 @@ struct uhs {
     unsigned caps, s18a, phase, bank, bank_polls, queries, sets, polls, module_calls, divisor;
     unsigned width, sdr, sdr104, sdr104_busy, set_refuses, cmd11_timeout, no_dat_low, no_dat_high;
     unsigned pending_done, no_cc, no_vsd, set_fails, bad_caps, fatal_delay, cmd19, cmd11, cmd6_uhs, cmd6_hs;
+    unsigned win200_start, win200_width, switches200;
     unsigned window[2][2], s18r_seen, cmd11_before_cmd2, cid_seen, dat0_masked;
     unsigned restart_reads, restart_stuck, restart_gap, cmd0_at_18, read_fail, read_fail_fast, read_fail_always, sdr50, set_refuses50, nohs, win50_start, win50_width, tune_kinds, stuck, stuck_always, dat0_busy, prog_busy, unfixable, card_err_next, hang_always;
     /* Fuzz injection (see fuzz in sunxi-mmc-uhs.c): one fault, armed by the driver before attempt inj_nth of delay inj_delay, of kind inj_mode with
@@ -32,6 +33,7 @@ struct uhs {
 };
 static unsigned passes(struct uhs *u, unsigned d)
 {
+    if (u->divisor == 1) return d >= u->win200_start && d < u->win200_start + u->win200_width;
     if (u->sdr == 2 && u->win50_width) return d >= u->win50_start && d < u->win50_start + u->win50_width;
     for (unsigned i = 0; i < 2; ++i)
         if (u->window[i][1] && d >= u->window[i][0] && d < u->window[i][0] + u->window[i][1]) return 1;

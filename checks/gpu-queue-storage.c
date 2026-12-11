@@ -33,7 +33,8 @@ QueueHandle_t xQueueGenericCreateStatic(UBaseType_t length, UBaseType_t item, ui
 int aarch64_device_translate(uintptr_t a, int write, struct aarch64_translation *out)
 {
     (void)write;
-    unsigned nc_policy = a >= 0x54000000 && a < 0x54200000;
+    unsigned nc_policy = (a >= 0x54000000 && a < 0x54200000) ||
+        (a >= EXTRA_BASE + 3 * GPU_QUEUE_LEASE_ALIGN && a < EXTRA_BASE + 4 * GPU_QUEUE_LEASE_ALIGN);
     for (unsigned i = 0; i < sizeof(attached) / sizeof(attached[0]); ++i) {
         const struct device_memory_extent *e = &attached[i].firmware_extent;
         if (a >= e->cpu && a - e->cpu < e->bytes) nc_policy = 1;
@@ -54,7 +55,8 @@ static int grant(const void *context, uint64_t address, uint64_t *bytes, unsigne
     else if (address >= EXTRA_BASE && address < EXTRA_BASE + (LEASES - 1) * GPU_QUEUE_LEASE_ALIGN)
         *bytes = GPU_QUEUE_LEASE_ALIGN;
     else return 0;
-    *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
+    *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ |
+        (address == EXTRA_BASE + 3 * GPU_QUEUE_LEASE_ALIGN ? SS_ACCESS_UNCACHED : 0u);
     return 1;
 }
 static int drop(const void *context, uint64_t address)

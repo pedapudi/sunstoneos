@@ -145,11 +145,175 @@ static void verify_filter(const float *buffer, unsigned round, unsigned source_r
     out->checked_words += FILTER_RESULT_WORDS;
 }
 
+enum {
+    FP16_COMPONENTS = 4,
+    FP16_HALFS_PER_ARRAY = COMPUTE_FP16_LANES * FP16_COMPONENTS,
+    FP16_BUFFER_WORDS = (5 * FP16_HALFS_PER_ARRAY) / 2,
+};
+
+static float f16_to_f32(uint16_t h)
+{
+    const uint32_t sign = (uint32_t)(h & 0x8000u) << 16;
+    const uint32_t exp = (uint32_t)(h >> 10) & 0x1fu;
+    const uint32_t mant = (uint32_t)(h & 0x03ffu);
+    uint32_t bits;
+    if (exp == 0) {
+        if (!mant) {
+            bits = sign;
+        } else {
+            uint32_t m = mant;
+            int e = -14;
+            while (!(m & 0x0400u)) { m <<= 1; --e; }
+            m &= 0x03ffu;
+            bits = sign | ((uint32_t)(e + 127) << 23) | (m << 13);
+        }
+    } else if (exp == 0x1fu) {
+        bits = sign | 0x7f800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + 112u) << 23) | (mant << 13);
+    }
+    float out;
+    memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+static uint16_t f32_to_f16_rtne(float x)
+{
+    uint32_t u;
+    memcpy(&u, &x, sizeof(u));
+    const uint16_t sign = (uint16_t)((u >> 16) & 0x8000u);
+    const uint32_t exp = (u >> 23) & 0xffu;
+    const uint32_t mant = u & 0x7fffffu;
+    if (exp == 0xffu) {
+        if (!mant) return (uint16_t)(sign | 0x7c00u);
+        return (uint16_t)(sign | 0x7e00u | (uint16_t)(mant >> 13) | 1u);
+    }
+    const int unbiased = (int)exp - 127;
+    if (unbiased > 15) return (uint16_t)(sign | 0x7c00u);
+    if (unbiased >= -14) {
+        uint32_t he = (uint32_t)(unbiased + 15);
+        uint32_t hm = mant >> 13;
+        const uint32_t round_bit = 0x1000u;
+        const uint32_t sticky = mant & 0x0fffu;
+        if ((mant & round_bit) && (sticky || (hm & 1u))) {
+            ++hm;
+            if (hm == 0x0400u) {
+                hm = 0;
+                ++he;
+                if (he >= 31u) return (uint16_t)(sign | 0x7c00u);
+            }
+        }
+        return (uint16_t)(sign | (he << 10) | hm);
+    }
+    if (unbiased >= -25) {
+        const uint32_t sig = 0x800000u | mant;
+        const unsigned shift = (unsigned)(-14 - unbiased) + 13u;
+        uint32_t hm = sig >> shift;
+        const uint32_t rem = sig & ((UINT32_C(1) << shift) - 1u);
+        const uint32_t halfway = UINT32_C(1) << (shift - 1u);
+        if (rem > halfway || (rem == halfway && (hm & 1u))) ++hm;
+        return (uint16_t)(sign | hm);
+    }
+    return sign;
+}
+
+static uint16_t fp16_sample(unsigned idx, unsigned round, unsigned stream)
+{
+    /* Directed edge cases in the first 64 elements: RTNE ties, signed zeros,
+     * binary16 subnormals, min normal, negative cancellation and fractional
+     * additions. Every (a, b) pair has an exact binary16 product so split
+     * mul+add and fused FMA produce bit-identical binary16 results across
+     * Lavapipe, CPU reference, and Rogue UNPCK+FMAD+PCK hardware. */
+    static const uint16_t edge_a[16] = {
+        0x3c00u, 0x3c00u, 0x3c00u, 0xbc00u, /* +1, +1, +1, -1 */
+        0x0000u, 0x8000u, 0x0001u, 0x8001u, /* +0, -0, +min_sub, -min_sub */
+        0x03feu, 0x0400u, 0x83ffu, 0x8400u, /* even_sub, min_norm, neg_max_sub, -min_norm */
+        0x3500u, 0xb600u, 0x3800u, 0xbe00u, /* 0.3125, -0.375, 0.5, -1.5 */
+    };
+    static const uint16_t edge_b[16] = {
+        0x1400u, 0x1600u, 0x1800u, 0x1400u, /* 2^-10, 3*2^-11 (ties!), 2^-9, 2^-10 */
+        0x8000u, 0x0000u, 0x3c00u, 0x3c00u, /* -0, +0, +1, +1 */
+        0x3800u, 0x3800u, 0x3c00u, 0xb800u, /* 0.5, 0.5, 1.0, -0.5 */
+        0x3600u, 0x3a00u, 0x3e00u, 0x3400u, /* 0.375, 0.75, 1.5, 0.25 */
+    };
+    static const uint16_t edge_c[16] = {
+        0x3c00u, 0x3c00u, 0x3c01u, 0xbc01u, /* 1.0 (even), 1.0 (even), 1.0+ulp (odd), -(1+ulp) */
+        0x8000u, 0x8000u, 0x0001u, 0x0001u, /* -0, -0, +min_sub, +min_sub */
+        0x0001u, 0x03ffu, 0x0400u, 0x0400u, /* subnormal -> normal boundary crossings */
+        0x399au, 0xb800u, 0xc200u, 0x4200u, /* non-dyadic c, negative cancellation */
+    };
+    if (idx < 64u) {
+        const unsigned k = (idx + round) & 15u;
+        return stream == 0 ? edge_a[k] : stream == 1 ? edge_b[k] : edge_c[k];
+    }
+    /* Deterministic finite coverage: streams a and b use 5-bit significands in
+     * [-7, 0] so a * b is always exact in binary16 (<= 10 significand bits,
+     * exponent >= -14), while stream c uses full 11-bit normals and subnormals
+     * so every FMA step exercises RTNE rounding in PCK.F16F16. */
+    uint32_t h = (idx * UINT32_C(2654435761)) ^ (round * UINT32_C(2246822519)) ^
+        (stream * UINT32_C(3266489917));
+    h ^= h >> 16;
+    h *= UINT32_C(0x45d9f3b);
+    h ^= h >> 16;
+    const uint16_t sign = (uint16_t)((h & 1u) << 15);
+    if (stream < 2u) {
+        const uint16_t exp = (uint16_t)(8u + ((h >> 1) & 7u)); /* 2^-7 .. 2^0 */
+        const uint16_t mant = (uint16_t)((h >> 8) & 0x03c0u);  /* 5-bit significand */
+        return (uint16_t)(sign | (exp << 10) | mant);
+    }
+    const unsigned exp_sel = (h >> 1) % 10u; /* 0 = subnormal, 1..9 = 2^-8 .. 2^0 */
+    const uint16_t exp = exp_sel == 0 ? 0u : (uint16_t)(exp_sel + 6u);
+    const uint16_t mant = (uint16_t)((h >> 8) & 0x03ffu);
+    return (uint16_t)(sign | (exp << 10) | mant);
+}
+
+static void prepare_fp16(uint16_t *halfs, unsigned round)
+{
+    for (unsigned i = 0; i < FP16_HALFS_PER_ARRAY; ++i) {
+        halfs[i] = fp16_sample(i, round, 0);
+        halfs[FP16_HALFS_PER_ARRAY + i] = fp16_sample(i, round, 1);
+        halfs[2 * FP16_HALFS_PER_ARRAY + i] = fp16_sample(i, round, 2);
+    }
+    memset(&halfs[3 * FP16_HALFS_PER_ARRAY], 0, 2 * FP16_HALFS_PER_ARRAY * sizeof(uint16_t));
+}
+
+static void verify_fp16(const uint16_t *halfs, struct compute_filter_result *out)
+{
+    const uint16_t *a = &halfs[0];
+    const uint16_t *b = &halfs[FP16_HALFS_PER_ARRAY];
+    const uint16_t *c = &halfs[2 * FP16_HALFS_PER_ARRAY];
+    const uint16_t *out0 = &halfs[3 * FP16_HALFS_PER_ARRAY];
+    const uint16_t *out1 = &halfs[4 * FP16_HALFS_PER_ARRAY];
+    for (unsigned i = 0; i < FP16_HALFS_PER_ARRAY; ++i) {
+        const float af = f16_to_f32(a[i]);
+        const float bf = f16_to_f32(b[i]);
+        const float cf = f16_to_f32(c[i]);
+        /* Part 1: 8-step binary16-rounded FMA chain. Every product of finite
+         * binary16 operands has <= 22 significand bits and is exact in FP32, so
+         * af * bf + acc equals fmaf(af, bf, acc) bit-for-bit. */
+        uint16_t acc16 = c[i];
+        for (unsigned step = 0; step < 8; ++step)
+            acc16 = f32_to_f16_rtne(af * bf + f16_to_f32(acc16));
+        /* Part 2: two independent FP32 FMA chains combined and packed RTNE. */
+        float s0 = cf, s1 = af;
+        for (unsigned step = 0; step < 8; ++step) {
+            s0 = af * bf + s0;
+            s1 = bf * cf + s1;
+        }
+        const uint16_t exp1 = f32_to_f16_rtne(s0 + s1);
+        out->common.compute_differences += (out0[i] != acc16) + (out1[i] != exp1);
+    }
+    out->checked_words += COMPUTE_FP16_HALFS_PER_JOB;
+}
+
 static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t bytes,
                 struct compute_transfer_result *out, struct compute_filter_result *filter,
-                enum compute_filter_mode filter_mode, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void))
+                enum compute_filter_mode filter_mode, bool fp16_mode,
+                uint64_t (*now_us)(void), uint64_t (*read_kicks)(void))
 {
-    *out = (struct compute_transfer_result){.magic = COMPUTE_TRANSFER_MAGIC, .version = filter ? 2 : 1};
+    *out = (struct compute_transfer_result){
+        .magic = COMPUTE_TRANSFER_MAGIC, .version = fp16_mode ? 4 : filter ? 2 : 1,
+    };
     VkInstance instance = VK_NULL_HANDLE;
     PFN_vkDestroyInstance destroy_instance = NULL;
     struct driver v = {0};
@@ -203,9 +367,26 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority,
     };
+    const char *const fp16_exts[2] = {
+        VK_KHR_16BIT_STORAGE_EXTENSION_NAME,
+        VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME,
+    };
+    const VkPhysicalDevice16BitStorageFeatures fp16_storage = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+        .storageBuffer16BitAccess = VK_TRUE,
+        .uniformAndStorageBuffer16BitAccess = VK_TRUE,
+    };
+    const VkPhysicalDeviceShaderFloat16Int8Features fp16_alu = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+        .pNext = (void *)&fp16_storage,
+        .shaderFloat16 = VK_TRUE,
+    };
     const VkDeviceCreateInfo device_info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = fp16_mode ? &fp16_alu : NULL,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &queue_info,
+        .enabledExtensionCount = fp16_mode ? 2 : 0,
+        .ppEnabledExtensionNames = fp16_mode ? fp16_exts : NULL,
     };
     CHECK(CreateDevice(physical, &device_info, NULL, &v.device));
 #define LOAD(name) v.name = (PFN_vk##name)GetDeviceProcAddr(v.device, "vk" #name); \
@@ -216,7 +397,9 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
     VkQueue queue;
     v.GetDeviceQueue(v.device, family, 0, &queue);
     const uint32_t sentinel = UINT32_C(0xedcba987);
-    if (filter) {
+    if (fp16_mode) {
+        CHECK(make_buffer(&v, &source, FP16_BUFFER_WORDS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    } else if (filter) {
         CHECK(make_buffer(&v, &source, FILTER_WORDS, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     } else {
         CHECK(make_buffer(&v, &source, COMPUTE_WORDS,
@@ -261,7 +444,8 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
     const VkPipelineLayoutCreateInfo layout_info = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 1, .pSetLayouts = &set_layout,
-        .pushConstantRangeCount = filter != NULL, .pPushConstantRanges = filter ? &push : NULL,
+        .pushConstantRangeCount = (filter != NULL && !fp16_mode),
+        .pPushConstantRanges = (filter != NULL && !fp16_mode) ? &push : NULL,
     };
     CHECK(v.CreatePipelineLayout(v.device, &layout_info, NULL, &layout));
     const VkShaderModuleCreateInfo shader_info = {
@@ -287,15 +471,55 @@ static void run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code, size_t byt
     const VkCommandBufferAllocateInfo commands = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
         .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        .commandBufferCount = filter ? COMPUTE_FILTER_JOBS + framing : 2,
+        .commandBufferCount = fp16_mode ? 1 : filter ? COMPUTE_FILTER_JOBS + framing : 2,
     };
     VkCommandBuffer command[COMPUTE_FILTER_JOBS + 1];
     CHECK(v.AllocateCommandBuffers(v.device, &commands, command));
     const VkCommandBufferBeginInfo begin = {
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = filter ? 0 : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        .flags = (filter || fp16_mode) ? 0 : VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     const VkFenceCreateInfo fence_info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (fp16_mode) {
+        CHECK(v.BeginCommandBuffer(command[0], &begin));
+        v.CmdBindPipeline(command[0], VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        v.CmdBindDescriptorSets(command[0], VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+        v.CmdDispatch(command[0], COMPUTE_FP16_LANES / LOCAL_SIZE, 1, 1);
+        host_read(&v, command[0], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+        CHECK(v.EndCommandBuffer(command[0]));
+        CHECK(v.CreateFence(v.device, &fence_info, NULL, &fence[0]));
+        const VkSubmitInfo submit_fp16 = {
+            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1, .pCommandBuffers = &command[0],
+        };
+        for (unsigned round = 0; round < COMPUTE_FP16_ROUNDS; ++round) {
+            prepare_fp16((uint16_t *)source.words, round);
+            const uint64_t kicks_before = read_kicks ? read_kicks() : 0;
+            if (kicks_before == UINT64_MAX) CHECK(VK_ERROR_DEVICE_LOST);
+            const uint64_t start = now_us();
+            filter_in_flight = true;
+            CHECK(v.QueueSubmit(queue, 1, &submit_fp16, fence[0]));
+            const uint64_t submitted = now_us();
+            ++out->submissions;
+            CHECK(v.WaitForFences(v.device, 1, fence, VK_TRUE, UINT64_C(1000000000)));
+            const uint64_t complete = now_us();
+            ++out->fences;
+            filter_in_flight = false;
+            ++filter->jobs;
+            if (round) {
+                filter->submit_us += submitted - start;
+                filter->elapsed_us += complete - start;
+            }
+            if (read_kicks) {
+                const uint64_t kicks_after = read_kicks();
+                if (kicks_after == UINT64_MAX || kicks_after < kicks_before) CHECK(VK_ERROR_DEVICE_LOST);
+                filter->kicks += kicks_after - kicks_before;
+            }
+            verify_fp16((const uint16_t *)source.words, filter);
+            CHECK(v.ResetFences(v.device, 1, fence));
+        }
+        goto cleanup;
+    }
     if (filter) {
         for (uint32_t i = 0; i < commands.commandBufferCount; ++i) {
             const bool combined = i == COMPUTE_FILTER_JOBS;
@@ -446,7 +670,7 @@ cleanup:
 void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
                           size_t bytes, struct compute_transfer_result *out)
 {
-    run(gipa, code, bytes, out, NULL, COMPUTE_FILTER_BATCHED, NULL, NULL);
+    run(gipa, code, bytes, out, NULL, COMPUTE_FILTER_BATCHED, false, NULL, NULL);
 }
 
 void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
@@ -455,5 +679,13 @@ void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
                         struct compute_filter_result *out)
 {
     for (unsigned i = 0; i < compute_filter_cohorts(mode); ++i) out[i] = (struct compute_filter_result){0};
-    run(gipa, code, bytes, &out->common, out, mode, now_us, read_kicks);
+    run(gipa, code, bytes, &out->common, out, mode, false, now_us, read_kicks);
+}
+
+void compute_fp16_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
+                      size_t bytes, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
+                      struct compute_filter_result *out)
+{
+    *out = (struct compute_filter_result){0};
+    run(gipa, code, bytes, &out->common, out, COMPUTE_FILTER_BATCHED, true, now_us, read_kicks);
 }

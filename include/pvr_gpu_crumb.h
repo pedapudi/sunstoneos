@@ -65,7 +65,10 @@ static inline void pvr_gpu_crumb_record(uint32_t site, uint32_t value, const voi
  *   FLUSH      phase at failure << 24 | executed-count change << 8
  *              | MMU-cache return word (low 8 bits)
  *   BACKEND    backend phase << 24 | identity step << 16 | service phase << 8
- *              | controller phase
+ *              | controller phase; in POWERING or ISOLATED, bits 23:20 hold
+ *              platform phase, bits 19:16 power error, and bits 7:0 either
+ *              (supply_stage << 4 | pmic_stage) during ADMIT or
+ *              (power_phase << 6 | step_index) during power transitions
  *   STOP       last successful register read (low 32 bits); its error field
  *              packs stop phase << 8 | step index << 4 | stop error
  *   RECOVERY   rejected guard inputs; its error identifies the guard */
