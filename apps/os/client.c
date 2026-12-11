@@ -566,13 +566,24 @@ void board_host_task(void *unused)
     if(os_quiesce_requested(&usb_quiesce))goto stopped;
     (void)unused;board.host.dual_leaf=!!(os_session_devices()&SS_DEVICE_USB_KEYBOARD);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
-    const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
+    static const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
         .release=usb_release,.write=usb_write,.configure=usb_configure,
         .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
         .serial_depth=usb_serial_depth};
+    SS_STACK_TABLE(os_usb_service_ops.wake, service_ops, wake);
+    SS_STACK_TABLE(os_usb_service_ops.release, service_ops, release);
+    SS_STACK_TABLE(os_usb_service_ops.write, service_ops, write);
+    SS_STACK_TABLE(os_usb_service_ops.configure, service_ops, configure);
+    SS_STACK_TABLE(os_usb_service_ops.configured, service_ops, configured);
+    SS_STACK_TABLE(os_usb_service_ops.changed, service_ops, changed);
+    SS_STACK_TABLE(os_usb_service_ops.enter, service_ops, enter);
+    SS_STACK_TABLE(os_usb_service_ops.leave, service_ops, leave);
+    SS_STACK_TABLE(os_usb_service_ops.control, service_ops, control);
+    SS_STACK_TABLE(os_usb_service_ops.serial_depth, service_ops, serial_depth);
+    SS_STACK_TABLE(os_usb_service_ops.cancel, service_ops, cancel);
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_generic_enable(&board.host);
-    a733_usb2_set_input(&board.host,usb_input,NULL);
+    a733_usb2_set_input(&board.host,SS_STACK_BIND(sunstone_usb_hid.emit, usb_input),NULL);
     struct sunstone_usb_transport *transport=a733_usb2_transport(&board.host);
     if(os_usb_serial_native_start(transport)!=1)usb_fail();
 #endif

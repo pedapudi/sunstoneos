@@ -22,6 +22,7 @@ def prepare(source, output):
     marker = '//--------------------------------------------------------------------+\n// Weak stubs:'
     injected = '''/* SunstoneOS retained RX slots; the original class owns enumeration/control. */
 #include "sunstone_usb_serial.h"
+#include "sunstone_stack_callbacks.h"
 extern bool sunstone_serial_prepare(unsigned,uint8_t,uint8_t,uint8_t);
 static uint64_t sunstone_rx_cookie[CFG_TUH_CDC];
 static uint64_t sunstone_generation[CFG_TUH_CDC];
@@ -57,6 +58,24 @@ static void sunstone_cdch_rx_done(uint8_t idx,uint32_t count,bool ok) {
 ''' + old)
     s = s.replace('      tuh_cdc_umount_cb(idx);',
                   '      ss_usb_serial_detach(idx);\n      tuh_cdc_umount_cb(idx);')
+    # The class switches on the immutable table for the enumerated bridge.
+    members = ('open', 'process_set_config', 'request_complete', 'set_control_line_state',
+               'set_baudrate', 'set_data_format', 'set_line_coding')
+    marker = 'bool cdch_init(void) {\n'
+    assert marker in s
+    s = s.replace(marker, marker + ''.join(
+        f'  SS_STACK_ARRAY(tinyusb_cdc.{member}, serial_drivers, {member});\n'
+        for member in members))
+    for member in members:
+        pointer = f'driver->{member}'
+        s = s.replace(f'{pointer}(', f'SS_STACK_LOAD(tinyusb_cdc.{member}, {pointer})(')
+    s = s.replace('xfer->complete_cb(xfer);',
+                  'SS_STACK_LOAD(tinyusb_cdc.user_complete, xfer->complete_cb)(xfer);')
+    for callback in ('cdch_process_set_config', 'cdch_set_line_coding_stage1_baudrate_complete',
+                     'cdch_set_line_coding_stage2_data_format_complete'):
+        s = s.replace(f', {callback},', f', USBH_STACK_BIND(control_complete, {callback}),')
+    s = s.replace('? cdch_internal_control_complete :',
+                  '? USBH_STACK_BIND(control_complete, cdch_internal_control_complete) :')
     s += '\n' + Path(__file__).with_name('serial-control.inc').read_text()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(s)

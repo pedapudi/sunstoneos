@@ -41,7 +41,7 @@
 /* The fixed host owns every control producer and each supplies a completion.
  * The generic and audio transports retain the full TinyUSB control API. */
 #define SUNSTONE_USB_HOST_FIXED (!SUNSTONE_USB_HOST_GENERIC && !SUNSTONE_USB_HOST_AUDIO)
-#if SUNSTONE_USB_HOST_FIXED
+#if !SUNSTONE_USB_HOST_AUDIO
 #include "sunstone_stack_callbacks.h"
 #define USBH_STACK_BIND(slot, callback) SS_STACK_BIND(tinyusb_host.slot, callback)
 #define USBH_STACK_CALL(slot, callback) SS_STACK_CALL(tinyusb_host.slot, callback)

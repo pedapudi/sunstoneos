@@ -286,7 +286,7 @@ uint64_t a733_usb2_host_deadline(struct a733_usb2_native *n)
     if(!n||n->self!=n||n->failed)return 0;
     uint64_t now;
     if(n->core_started){if(!owner()||n!=host||SS_STACK_CALL(a733_xhci.now, n->core.ops.now)(n->core.context,&now)!=1)return 0;}
-    else if(!n->core_ops.now||n->core_ops.now(n,&now)!=1)return 0;
+    else if(!n->core_ops.now||SS_STACK_LOAD(a733_xhci.now, n->core_ops.now)(n,&now)!=1)return 0;
     /* Before the attachment there is nothing to poll: the provider notifies the owner when it publishes or fails. */
     if(!n->core_started&&a733_usb2_platform_attaching(&n->platform))return n->platform.config.deadline;
     if(!n->core_started||!n->stack_started){
@@ -984,6 +984,10 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         uint64_t now,d=deadline();
         if(!d||!clock_now(&now)||SS_STACK_CALL(a733_xhci.live, host->core.ops.live)(host->core.context,host->core.generation,d)!=1){notice_lost();return;}
 #if SUNSTONE_USB_HOST_GENERIC
+        /* notify() sets core.notifying until the callback returns. Both
+         * delivery paths can mark a loss; owner() bars a second notice. */
+        SS_STACK_BOUND_CALLS(a733_usb2_host_notice, halt_notice, 1);
+        SS_STACK_BOUND_CALLS(a733_usb2_host_notice, transfer_deliver, 1);
         if(host->generic_host&&halt_notice(event))return;
 #endif
         transfer_deliver(n,event);
@@ -1446,7 +1450,7 @@ static void transport_completions(void)
         if(!r->used||!r->direct||!r->done)continue;
         sunstone_usb_complete complete=r->complete;void *context=r->context;
         unsigned result=r->result,actual=r->actual;r->used=0;
-        if(complete)complete(context,result,actual);
+        if(complete)SS_STACK_CALL(sunstone_usb_transport.complete, complete)(context,result,actual);
     }
 }
 static void transport_retire(void)
@@ -1465,7 +1469,7 @@ static void transport_retire(void)
         unsigned live=0;
         for(unsigned j=0;j<a733_xhci_device_count(&host->core);++j){const struct a733_xhci_device *d=&host->core.devices[j];
             if(d->address==r->address&&d->slot&&d->detach!=3)live=1;}
-        if(!live){sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;if(complete)complete(context,2,0);}
+        if(!live){sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;if(complete)SS_STACK_CALL(sunstone_usb_transport.complete, complete)(context,2,0);}
     }
 }
 
@@ -1619,7 +1623,7 @@ static void halt_run(void)
             if(!tuh_mounted((uint8_t)h->address)){halt_finish(h,h->event.result);continue;}
             h->setup=(tusb_control_request_t){.bmRequestType=2,.bRequest=1,.wValue=0,.wIndex=(uint16_t)h->endpoint,.wLength=0};
             h->ticket=++halt_tickets;
-            tuh_xfer_t xfer={.daddr=(uint8_t)h->address,.ep_addr=0,.setup=&h->setup,.buffer=NULL,.complete_cb=halt_cleared,.user_data=h->ticket};
+            tuh_xfer_t xfer={.daddr=(uint8_t)h->address,.ep_addr=0,.setup=&h->setup,.buffer=NULL,.complete_cb=USBH_STACK_BIND(control_complete, halt_cleared),.user_data=h->ticket};
             h->state=HALT_CLEARING;
             if(!tuh_control_xfer(&xfer))halt_finish(h,h->event.result);
         }else if(h->state==HALT_REARM_DUE){
@@ -1646,7 +1650,7 @@ static void transport_done(tuh_xfer_t *xfer)
         actual=0;
     }
     sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;
-    if(complete)complete(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:
+    if(complete)SS_STACK_CALL(sunstone_usb_transport.complete, complete)(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:
         xfer->result==XFER_RESULT_TIMEOUT||xfer->result==XFER_RESULT_ABORTED?3:2,actual);
 }
 static struct transport_request *transport_request(struct sunstone_usb_transport *t,sunstone_usb_complete complete,void *context)
@@ -1661,7 +1665,7 @@ static int transport_control(struct sunstone_usb_transport *t,uint8_t address,co
     if(!setup)return 0;
     struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
     r->address=address;memcpy(&r->setup,setup,8);
-    tuh_xfer_t xfer={.daddr=address,.ep_addr=0,.setup=&r->setup,.buffer=buffer,.complete_cb=transport_done,.user_data=r->ticket};
+    tuh_xfer_t xfer={.daddr=address,.ep_addr=0,.setup=&r->setup,.buffer=buffer,.complete_cb=USBH_STACK_BIND(control_complete, transport_done),.user_data=r->ticket};
     if(!tuh_control_xfer(&xfer)){r->used=0;return 0;}return 1;
 }
 static int transport_open(struct sunstone_usb_transport *t,uint8_t address,const struct sunstone_usb_endpoint *e)
@@ -1675,7 +1679,7 @@ static int transport_submit(struct sunstone_usb_transport *t,uint8_t address,uin
     if(bytes>UINT16_MAX)return 0;
     struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
     r->address=address;r->endpoint=ep;
-    tuh_xfer_t xfer={.daddr=address,.ep_addr=ep,.buffer=buffer,.buflen=(uint16_t)bytes,.complete_cb=transport_done,.user_data=r->ticket};
+    tuh_xfer_t xfer={.daddr=address,.ep_addr=ep,.buffer=buffer,.buflen=(uint16_t)bytes,.complete_cb=USBH_STACK_BIND(endpoint_complete, transport_done),.user_data=r->ticket};
     if(!tuh_edpt_xfer(&xfer)){r->used=0;return 0;}return 1;
 }
 static int transport_acquire(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep,uint8_t **buffer,size_t *capacity,uint64_t *token)
@@ -1711,6 +1715,14 @@ void a733_usb2_set_input(struct a733_usb2_native *n,sunstone_hid_emit emit,void 
 int a733_usb2_generic_enable(struct a733_usb2_native *n)
 {
     if(!n||n->self!=n||n->stack_started)return 0;
+    SS_STACK_TABLE(sunstone_usb_transport_ops.control, transport_ops, control);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.open, transport_ops, open);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.submit, transport_ops, submit);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.acquire, transport_ops, acquire);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.release, transport_ops, release);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.submit_direct, transport_ops, submit_direct);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.cancel, transport_ops, cancel);
+    SS_STACK_TABLE(sunstone_usb_transport_ops.halts, transport_ops, halts);
     n->generic_host=1;n->transport=(struct sunstone_usb_transport){&transport_ops,n,n->platform.config.identity};return 1;
 }
 struct sunstone_usb_transport *a733_usb2_transport(struct a733_usb2_native *n)
@@ -1810,7 +1822,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
         }
         camera.control_pending=1;
         if(!transport_control(&host->transport,(uint8_t)camera.address,camera.negotiation.setup,
-            camera.negotiation.data,camera_control_done,NULL)){camera.failed=1;camera.starting=0;}
+            camera.negotiation.data,SS_STACK_BIND(sunstone_usb_transport.complete, camera_control_done),NULL)){camera.failed=1;camera.starting=0;}
         return;
     }
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
@@ -1823,7 +1835,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     if(!transport_open(&host->transport,(uint8_t)camera.address,&ep)){
         camera.failed=1;camera.starting=0;return;
     }
-    struct sunstone_uvc_ops ops={.release=camera_release_packet};
+    struct sunstone_uvc_ops ops={.release=SS_STACK_BIND(sunstone_uvc_ops.release, camera_release_packet)};
     if(sunstone_uvc_init(&camera.stream,&ops,camera.generation,camera.negotiation.maximum,
         camera.frames,camera.frame_count)<0){camera.failed=1;camera.starting=0;return;}
     if(a->type==1&&!a733_xhci_isoch_start_depth(&host->core,camera.address,a->endpoint,camera.isoch_depth)){
@@ -1858,7 +1870,7 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned retained)
     if(sunstone_uvc_negotiate_begin(&camera.negotiation,&camera.catalog,&camera.catalog.mode[selected])!=1)return -1;
     camera.frame_count=count;
     camera.starting=1;camera.control_pending=1;
-    if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,camera_control_done,NULL)){
+    if(!transport_control(&n->transport,(uint8_t)camera.address,camera.negotiation.setup,camera.negotiation.data,SS_STACK_BIND(sunstone_usb_transport.complete, camera_control_done),NULL)){
         camera.starting=0;camera.control_pending=0;camera.failed=1;return -1;
     }
     return 1;
@@ -1901,7 +1913,7 @@ static void camera_poll(void)
         unsigned remaining=camera.negotiation.payload-camera.bulk_bytes;
         if(bytes>remaining)bytes=remaining;
         camera.bulk_token=token;camera.bulk_buffer=buffer;camera.bulk_requested=bytes;
-        if(!transport_submit(&host->transport,(uint8_t)camera.address,a->endpoint,buffer,bytes,camera_bulk_done,NULL)){
+        if(!transport_submit(&host->transport,(uint8_t)camera.address,a->endpoint,buffer,bytes,SS_STACK_BIND(sunstone_usb_transport.complete, camera_bulk_done),NULL)){
             (void)a733_xhci_dma_release(&host->core,camera.address,a->endpoint,token);camera.bulk_token=0;camera.bulk_buffer=NULL;
         }
     }

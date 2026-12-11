@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_transport.h"
 #include "sunstone_usb_service.h"
@@ -20,11 +21,11 @@ static unsigned config_port=SS_USB_SERIAL_PORTS;
 extern bool sunstone_cdch_rx_start(uint8_t);
 static int acquire(void *ctx,unsigned n,uint8_t **p,size_t *size,uint64_t *token) {
  (void)ctx;
- return transport->ops->acquire(transport,ports[n].address,ports[n].in,p,size,token)==1?0:-1;
+ return SS_STACK_LOAD(sunstone_usb_transport_ops.acquire, transport->ops->acquire)(transport,ports[n].address,ports[n].in,p,size,token)==1?0:-1;
 }
 static void release(void *ctx,unsigned n,uint64_t token) {
  (void)ctx;
- (void)transport->ops->release(transport,ports[n].address,ports[n].in,token);
+ (void)SS_STACK_LOAD(sunstone_usb_transport_ops.release, transport->ops->release)(transport,ports[n].address,ports[n].in,token);
 }
 static const struct ss_usb_serial_buffer_ops buffer_ops={acquire,release};
 int os_usb_serial_native_start(struct sunstone_usb_transport *t) {
@@ -40,6 +41,8 @@ int os_usb_serial_native_depth(unsigned retained) {
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) {
  if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
  /* Retired callbacks retain the old address until quiescence and release. */
+ SS_STACK_TABLE(ss_usb_serial_buffer_ops.acquire, buffer_ops, acquire);
+ SS_STACK_TABLE(ss_usb_serial_buffer_ops.release, buffer_ops, release);
  if(!ss_usb_serial_backend(n,&buffer_ops,NULL)) return false;
  ports[n]=(struct native_port){.address=address,.in=in,.out=out}; return true;
 }
@@ -96,7 +99,7 @@ void os_usb_serial_native_poll(void) {
   struct native_port *p=&ports[n]; tusb_desc_device_t d; uint32_t h[5];
   if(ss_usb_serial_waiting_page(n)) (void)sunstone_cdch_rx_start((uint8_t)n);
   /* An identified port's halt record follows the host's: republish the identity when it changes. */
-  if(p->attached && p->identify==3 && transport && transport->ops->halts && transport->ops->halts(transport,p->address,h)==1 &&
+  if(p->attached && p->identify==3 && transport && transport->ops->halts && SS_STACK_LOAD(sunstone_usb_transport_ops.halts, transport->ops->halts)(transport,p->address,h)==1 &&
      (h[0]!=p->id.halts || h[4]!=p->id.clears)) {
    p->id.halts=h[0]; p->id.halt_code=h[1]; p->id.halt_endpoint=h[2]; p->id.halt_state=h[3]; p->id.clears=h[4];
    os_usb_service_serial_identity(&p->id);
@@ -105,7 +108,7 @@ void os_usb_serial_native_poll(void) {
   p->vid=d.idVendor; p->pid=d.idProduct;
   if(!d.iSerialNumber) { identified(n,false); continue; }
   memset(p->string,0,sizeof(p->string)); p->identify=2;
-  if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),serial_read,n)) p->identify=1;
+  if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),USBH_STACK_BIND(control_complete, serial_read),n)) p->identify=1;
  }
 }
 static void publish(void) {
@@ -135,7 +138,7 @@ void os_usb_serial_native_release(uint64_t token) {
 static void write_done(void *ctx,unsigned status,size_t bytes) {
  (void)ctx;
  if(!tx.busy) return;
- if(!tx.borrowed) (void)transport->ops->release(transport,ports[tx.port].address,ports[tx.port].out,tx.token);
+ if(!tx.borrowed) (void)SS_STACK_LOAD(sunstone_usb_transport_ops.release, transport->ops->release)(transport,ports[tx.port].address,ports[tx.port].out,tx.token);
  uint64_t seq=tx.sequence; tx.busy=false;
  os_usb_service_write_complete(seq,status==0?1:status==3?2:-1,bytes);
  if(loan.deferred) os_usb_serial_native_release(loan.token);
@@ -147,21 +150,21 @@ int os_usb_serial_native_write(uint64_t seq,const void *data,size_t bytes) {
   if(loan.token && loan.port==n && (uintptr_t)data>=(uintptr_t)loan.data &&
      (uintptr_t)data-(uintptr_t)loan.data<=loan.bytes && bytes<=loan.bytes-((uintptr_t)data-(uintptr_t)loan.data)) {
    tx.busy=true; tx.borrowed=true; tx.port=n; tx.sequence=seq;
-   int result=transport->ops->submit_direct?transport->ops->submit_direct(transport,ports[n].address,ports[n].out,(uint8_t *)(uintptr_t)data,bytes,write_done,NULL):
-       transport->ops->submit(transport,ports[n].address,ports[n].out,(uint8_t *)(uintptr_t)data,bytes,write_done,NULL);
+   int result=transport->ops->submit_direct?SS_STACK_LOAD(sunstone_usb_transport_ops.submit_direct, transport->ops->submit_direct)(transport,ports[n].address,ports[n].out,(uint8_t *)(uintptr_t)data,bytes,SS_STACK_BIND(sunstone_usb_transport.complete, write_done),NULL):
+       SS_STACK_LOAD(sunstone_usb_transport_ops.submit, transport->ops->submit)(transport,ports[n].address,ports[n].out,(uint8_t *)(uintptr_t)data,bytes,SS_STACK_BIND(sunstone_usb_transport.complete, write_done),NULL);
    if(result!=1) { tx.busy=false; return result<0?-1:0; }
    return 1;
   }
   uint8_t *buffer; size_t capacity; uint64_t token;
-  if(transport->ops->acquire(transport,ports[n].address,ports[n].out,&buffer,&capacity,&token)!=1) return -1;
-  if(bytes>capacity) { transport->ops->release(transport,ports[n].address,ports[n].out,token); return -1; }
+  if(SS_STACK_LOAD(sunstone_usb_transport_ops.acquire, transport->ops->acquire)(transport,ports[n].address,ports[n].out,&buffer,&capacity,&token)!=1) return -1;
+  if(bytes>capacity) { SS_STACK_LOAD(sunstone_usb_transport_ops.release, transport->ops->release)(transport,ports[n].address,ports[n].out,token); return -1; }
   /* Transport owns the NC page. TX staging is one bounded copy from caller memory. */
   memcpy(buffer,data,bytes);
   tx.busy=true; tx.borrowed=false; tx.port=n; tx.sequence=seq; tx.token=token;
-  int result=transport->ops->submit_direct?transport->ops->submit_direct(transport,ports[n].address,ports[n].out,buffer,bytes,write_done,NULL):
-      transport->ops->submit(transport,ports[n].address,ports[n].out,buffer,bytes,write_done,NULL);
+  int result=transport->ops->submit_direct?SS_STACK_LOAD(sunstone_usb_transport_ops.submit_direct, transport->ops->submit_direct)(transport,ports[n].address,ports[n].out,buffer,bytes,SS_STACK_BIND(sunstone_usb_transport.complete, write_done),NULL):
+      SS_STACK_LOAD(sunstone_usb_transport_ops.submit, transport->ops->submit)(transport,ports[n].address,ports[n].out,buffer,bytes,SS_STACK_BIND(sunstone_usb_transport.complete, write_done),NULL);
   if(result!=1) {
-   tx.busy=false; transport->ops->release(transport,ports[n].address,ports[n].out,token); return result<0?-1:0;
+   tx.busy=false; SS_STACK_LOAD(sunstone_usb_transport_ops.release, transport->ops->release)(transport,ports[n].address,ports[n].out,token); return result<0?-1:0;
   }
   return 1;
  }
@@ -180,9 +183,12 @@ static void configured(tuh_xfer_t *x) {
   return;
  }
  bool ok;
- if(c->step++==0) ok=tuh_cdc_set_control_line_state((uint8_t)n,3,configured,n);
+ if(c->step++==0) ok=tuh_cdc_set_control_line_state((uint8_t)n,3,SS_STACK_BIND(tinyusb_cdc.user_complete, configured),n);
  else if(c->step==2) {
-  ok=sunstone_cdch_flow((uint8_t)n,c->flow,configured,n);
+  /* The ACM completion can be immediate. The step already advanced
+   * to 2, so a reentered configured() cannot start another flow call. */
+  SS_STACK_BOUND_CALLS(configured, sunstone_cdch_flow, 1);
+  ok=sunstone_cdch_flow((uint8_t)n,c->flow,SS_STACK_BIND(tinyusb_cdc.flow_complete, configured),n);
  } else { c->busy=false; c->result=1; return; }
  if(!ok) { c->busy=false; c->result=-1; }
 }
@@ -190,7 +196,7 @@ int os_usb_serial_native_config(unsigned n,uint32_t baud,unsigned bits,unsigned 
  if(stopping || n>=SS_USB_SERIAL_PORTS || !ports[n].attached || configs[n].busy || !baud || bits<5 || bits>8 || parity>4 || stop>2) return -1;
  struct config *c=&configs[n];
  *c=(struct config){.busy=true,.flow=flow,.line={baud,(uint8_t)stop,(uint8_t)parity,(uint8_t)bits}};
- if(!tuh_cdc_set_line_coding((uint8_t)n,&c->line,configured,n)) { c->busy=false; c->result=-1; return -1; }
+ if(!tuh_cdc_set_line_coding((uint8_t)n,&c->line,SS_STACK_BIND(tinyusb_cdc.user_complete, configured),n)) { c->busy=false; c->result=-1; return -1; }
  return 1;
 }
 /* SET_CONTROL_LINE_STATE alone: the configured() chain then completes after this one transfer. */
@@ -199,16 +205,16 @@ int os_usb_serial_native_control(unsigned lines) {
  for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].attached && ports[n].identify==3) {
   struct config *c=&configs[n]; if(c->busy) return -1;
   config_port=n; *c=(struct config){.busy=true,.step=3};
-  if(!tuh_cdc_set_control_line_state((uint8_t)n,(uint16_t)lines,configured,n)) { c->busy=false; c->result=-1; return -1; }
+  if(!tuh_cdc_set_control_line_state((uint8_t)n,(uint16_t)lines,SS_STACK_BIND(tinyusb_cdc.user_complete, configured),n)) { c->busy=false; c->result=-1; return -1; }
   return 1;
  }
  return -1;
 }
 void os_usb_serial_native_cancel(unsigned config) {
  if(stopping || !transport || !transport->ops->cancel) return;
- if(!config && tx.busy) (void)transport->ops->cancel(transport,ports[tx.port].address,ports[tx.port].out);
+ if(!config && tx.busy) (void)SS_STACK_LOAD(sunstone_usb_transport_ops.cancel, transport->ops->cancel)(transport,ports[tx.port].address,ports[tx.port].out);
  if(config && config_port<SS_USB_SERIAL_PORTS && configs[config_port].busy)
-  (void)transport->ops->cancel(transport,ports[config_port].address,0);
+  (void)SS_STACK_LOAD(sunstone_usb_transport_ops.cancel, transport->ops->cancel)(transport,ports[config_port].address,0);
 }
 int os_usb_serial_native_config_result(unsigned n) {
  if(n>=SS_USB_SERIAL_PORTS) return -1;

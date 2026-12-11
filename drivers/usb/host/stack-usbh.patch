@@ -77,6 +77,15 @@
        }
 
        // above after_cb() can re-schedule another function, we need to re-check and reduce timeout of
+@@ -896,7 +912,7 @@
+                   .complete_cb = complete_cb,
+                   .user_data   = dev->ep_callback[epnum][ep_dir].user_data
+               };
+-              complete_cb(&xfer);
++              USBH_STACK_CALL(endpoint_complete, complete_cb)(&xfer);
+             }else
+             #endif
+             {
 @@ -909,7 +925,7 @@
                usbh_class_driver_t const* driver = get_driver(drv_id);
                if (driver != NULL) {
