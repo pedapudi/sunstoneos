@@ -1,7 +1,7 @@
 /* memory-acquire: memory taken and given back while the application runs (ss_memory_acquire, ss_memory_release;
  * docs/designs/application-memory-layout.md, open item 2). The main task runs on a Cortex-A76 core and a task it creates
  * without an affinity runs on a Cortex-A55 core. Each acquires 256 MiB and then 1 GiB, read-write, in turn: it times the
- * acquire (the OS zeroes, cleans and maps the memory before it returns) and the release, checks one word in every 4 KiB
+ * acquire (the OS zeroes and maps the CPU-only memory before it returns) and the release, checks one word in every 4 KiB
  * reads zero, writes a pattern there and reads it back. It starts once ss_clock_ready() reports the top clocks. The result is {tag, the two tasks' cores, then per acquire (A76
  * 256 MiB, A76 1 GiB, A55 256 MiB, A55 1 GiB) its base, bytes, acquire and release time in counter ticks (24 MHz), the
  * nonzero words seen, the fold written XOR the fold read, and EL1 zero and clean pass times}. A status other than SS_MEMORY_OK ends the session with
@@ -31,7 +31,8 @@ static void take(unsigned index, uint64_t bytes)
     struct take *t = &result.take[index];
     void *p;
     uint64_t start = ss_counter_ticks();
-    int s = sunstone_memory_acquire_measured(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &p, &t->prepare);
+    int s = sunstone_memory_acquire_measured(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY,
+                                                &p, &t->prepare);
     t->acquire_ticks = ss_counter_ticks() - start;
     if (s) ss_fail(0xa00 | index << 4 | (unsigned)-s);
     t->base = (uintptr_t)p;

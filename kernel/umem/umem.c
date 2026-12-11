@@ -15,6 +15,7 @@
 #define E_NEEDS_CLEAN 16u
 #define E_READY 32u
 #define E_META 64u
+#define E_CPU_ONLY 128u      /* the allocation excludes device access */
 
 struct ent {
     uint8_t kind, policy, state, flags, access;
@@ -371,7 +372,8 @@ static uint64_t device_align(unsigned mask, uint64_t bytes)
 int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *out)
 {
     if (!u || !rq || !out || !rq->bytes || !rq->owner || rq->policy > UMEM_NC ||
-        (rq->flags & ~(unsigned)(UMEM_AT | UMEM_REUSE | UMEM_NO_CONVERT | UMEM_RAW)) || (rq->align && !pow2(rq->align)) ||
+        (rq->flags & ~(unsigned)(UMEM_AT | UMEM_REUSE | UMEM_NO_CONVERT | UMEM_RAW | UMEM_CPU_ONLY)) ||
+        ((rq->flags & UMEM_CPU_ONLY) && rq->device_mask) || (rq->align && !pow2(rq->align)) ||
         (rq->window && !pow2(rq->window)) || (rq->device_mask >> UMEM_DEVICES) ||
         rq->bytes > UINT64_MAX - UMEM_PAGE) return UMEM_INVALID;
     uint64_t bytes = align_up(rq->bytes, UMEM_PAGE);
@@ -394,11 +396,13 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
     u->exact_first = 0;
     if (!r) {
         uint8_t was_dirty = a->e.flags & E_DIRTY;
-        int zero = !((rq->flags & UMEM_REUSE) && a->e.last_owner == rq->owner);
-        int clean = rq->policy == UMEM_WB && (was_dirty || zero);
-        a->e.flags = (uint8_t)(was_dirty | (zero ? E_NEEDS_ZERO : 0) | (clean ? E_NEEDS_CLEAN : 0));
+        const int cpu_only = (rq->flags & UMEM_CPU_ONLY) != 0;
+        const int raw = (rq->flags & UMEM_RAW) != 0;
+        const int zero = !raw && !((rq->flags & UMEM_REUSE) && a->e.last_owner == rq->owner);
+        const int clean = !raw && !cpu_only && rq->policy == UMEM_WB && (was_dirty || zero);
+        a->e.flags = (uint8_t)(was_dirty | (zero ? E_NEEDS_ZERO : 0) | (clean ? E_NEEDS_CLEAN : 0) |
+                               (cpu_only ? E_CPU_ONLY : 0));
         a->e.access = rq->access;
-        if (rq->flags & UMEM_RAW) { zero = clean = 0; a->e.flags = was_dirty; }
         if (!zero && !clean) a->e.flags |= E_READY;
         *out = (struct umem_buf){a->e.base, a->e.bytes, a->e.generation, a};
     }
@@ -426,17 +430,22 @@ int umem_prepare_step(struct umem *u, const struct umem_buf *b, uint64_t max_byt
     uint64_t remaining = c->e.bytes - c->e.prepared;
     uint64_t slice = max_bytes ? align_up(max_bytes, UMEM_PAGE) : remaining;
     if (slice > remaining) slice = remaining;
-    int op_zero = (c->e.flags & E_NEEDS_ZERO) != 0;
+    const int op_zero = (c->e.flags & E_NEEDS_ZERO) != 0;
+    /* Even a failed zero hook may already have written some of the extent. */
+    if (op_zero && c->e.policy == UMEM_WB) c->e.flags |= E_DIRTY;
     int r = u->hooks.maintain ? u->hooks.maintain(u->hooks.ctx, op_zero ? UMEM_OP_ZERO : UMEM_OP_CLEAN,
                                                   c->e.base + c->e.prepared, slice) : UMEM_HW;
     if (r) return UMEM_HW;
+    /* Order the zero stores before publication if no cache clean follows. */
+    if (op_zero && slice == remaining && !(c->e.flags & E_NEEDS_CLEAN) &&
+        u->hooks.maintain(u->hooks.ctx, UMEM_OP_STORE_BARRIER, c->e.base, c->e.bytes)) return UMEM_HW;
     c->e.prepared += slice;
     if (c->e.prepared < c->e.bytes) return 0;
     c->e.prepared = 0;
     c->e.flags &= (uint8_t)~(op_zero ? E_NEEDS_ZERO : E_NEEDS_CLEAN);
     if (c->e.flags & (E_NEEDS_ZERO | E_NEEDS_CLEAN)) return 0;
-    if (c->e.policy == UMEM_NC && u->hooks.maintain) u->hooks.maintain(u->hooks.ctx, UMEM_OP_STORE_BARRIER, c->e.base, c->e.bytes);
-    c->e.flags &= (uint8_t)~(E_DIRTY | E_TOUCHED);
+    if (!op_zero) c->e.flags &= (uint8_t)~E_DIRTY;
+    c->e.flags &= (uint8_t)~E_TOUCHED;
     c->e.flags |= E_READY;
     return 1;
 }
@@ -508,6 +517,7 @@ int umem_handoff(struct umem *u, const struct umem_buf *b, enum umem_state from,
     C *c = b->cell;
     if (!(c->e.flags & E_READY)) return UMEM_BUSY;
     if (c->e.state != from) return UMEM_BUSY;
+    if ((c->e.flags & E_CPU_ONLY) && to == UMEM_DEVICE) return UMEM_INVALID;
     if (from == UMEM_RETAINED) return UMEM_BUSY;
     for (unsigned i = 0; i < count; ++i)
         if (ranges[i].offset > c->e.bytes || ranges[i].bytes > c->e.bytes - ranges[i].offset) return UMEM_INVALID;
@@ -536,6 +546,7 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
         !(prot & UMEM_PROT_READ) || (ops->kind != UMEM_SPACE_CPU && ops->kind != UMEM_SPACE_DEVICE) ||
         offset > b->cell->e.bytes || bytes > b->cell->e.bytes - offset) return UMEM_INVALID;
     if (!(b->cell->e.flags & E_READY)) return UMEM_BUSY;
+    if ((b->cell->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE) return UMEM_INVALID;
     lock(u);
     int r = ensure(u, 4);
     C *m = r ? 0 : cell_get(u);

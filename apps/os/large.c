@@ -495,16 +495,19 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t heap
                    struct os_memory_prepare_times *times)
 {
     const unsigned cpu = access & (APP_REGION_READ | APP_REGION_WRITE), uncached = access & SS_ACCESS_UNCACHED;
+    const unsigned gpu = access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE);
+    const unsigned cpu_only = access & SS_MEMORY_CPU_ONLY;
     /* The CPU reads all memory. Write-back GPU output is not CPU-writable, because an evicted CPU line would overwrite
      * it; non-cacheable memory has no lines, so it may be written by both (include/sunstone_app.h). */
     if (!admitted || !bytes || bytes > APP_REGION_LIMIT - APP_REGION_FLOOR || !base || !(cpu & APP_REGION_READ) ||
-        (access & ~(unsigned)(cpu | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)) ||
-        ((access & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE) && !uncached) ||
-        (held && (access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE)))) return UMEM_INVALID;
+        (access & ~(unsigned)(cpu | gpu | uncached | cpu_only)) ||
+        ((gpu & SS_ACCESS_GPU_WRITE) && (cpu & APP_REGION_WRITE) && !uncached) ||
+        (held && gpu) || (cpu_only && (held || gpu))) return UMEM_INVALID;
     struct umem_buf b;
     struct umem_request r = {.bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1), .align = APP_REGION_BLOCK,
-                             .owner = owner_asid, .access = (uint8_t)(access | (held ? HELD : 0)), .base = heap_end,
-                             .phys_min = heap_end, .policy = uncached ? UMEM_NC : UMEM_WB};
+                             .owner = owner_asid, .access = (uint8_t)((access & ~cpu_only) | (held ? HELD : 0)),
+                             .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
+                             .policy = uncached ? UMEM_NC : UMEM_WB};
     if (heap_end && !(heap_end & (APP_REGION_BLOCK - 1))) r.flags |= UMEM_AT;
     int s = umem_alloc(&ledger, &r, &b);
     if (s && (r.flags & UMEM_AT)) {

@@ -34,7 +34,7 @@ static uint8_t model_policy[CHUNKS];
 static uint8_t chunk_storage[CHUNKS];
 static struct { uint64_t phys; void *ptr; } meta_map[1 << 16];
 static unsigned locks, max_lock_depth;
-static int convert_fail;
+static int convert_fail, zero_fail;
 static unsigned converts;
 struct op_log { enum umem_op op; uint64_t base, bytes; };
 static struct op_log log_ops[64];
@@ -76,7 +76,7 @@ static int h_maintain(void *c, enum umem_op op, uint64_t base, uint64_t bytes)
     if (log_count < 64) log_ops[log_count++] = (struct op_log){op, base, bytes};
     if (op == UMEM_OP_ZERO) zeroed_bytes += bytes;
     if (op == UMEM_OP_CLEAN) cleaned_bytes += bytes;
-    return 0;
+    return op == UMEM_OP_ZERO && zero_fail ? -1 : 0;
 }
 static const struct umem_hooks hooks = {0, h_lock, h_unlock, h_virt, h_convert, h_maintain};
 
@@ -87,7 +87,7 @@ static void model_reset(size_t cells)
     memset(page_owner, 0, sizeof page_owner);
     memset(model_policy, 0, sizeof model_policy);
     memset(meta_map, 0, sizeof meta_map);
-    converts = 0; convert_fail = 0; log_count = 0; zeroed_bytes = cleaned_bytes = 0;
+    converts = 0; convert_fail = zero_fail = 0; log_count = 0; zeroed_bytes = cleaned_bytes = 0;
     free(cells0);
     cells0 = calloc(cells, umem_cell_bytes());
     struct umem_range ranges[2] = {{LOW, HOLE_LO - LOW}, {HOLE_HI, DRAM_END - HOLE_HI}};
@@ -387,6 +387,51 @@ static void case_maps(void)
     CHECK(umem_check(&ledger) == 0, "check", 0, 0);
 }
 
+static void case_cpu_only(void)
+{
+    model_reset(UMEM_MIN_CELLS);
+    struct umem_buf b, guard;
+    struct umem_request r = req(2 * UMEM_PAGE, 1), neighbor = req(UMEM_PAGE, 2);
+    neighbor.flags = UMEM_AT | UMEM_RAW;
+    neighbor.base = LOW + r.bytes;
+    CHECK(umem_alloc(&ledger, &neighbor, &guard) == UMEM_OK, "preserve free extent owner on release", 0, 0);
+    r.flags = UMEM_AT | UMEM_CPU_ONLY;
+    r.base = LOW;
+    r.device_mask = UMEM_DEV_GPU;
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_INVALID, "CPU-only request names a GPU", 0, 0);
+    r.device_mask = 0;
+    CHECK(alloc_ready(r, &b) == 0 && log_count == 2 && log_ops[0].op == UMEM_OP_ZERO &&
+          log_ops[1].op == UMEM_OP_STORE_BARRIER && cleaned_bytes == 0, "CPU-only zero and publish", log_count, 0);
+
+    struct fake_space cpu = {.next = 0x4000}, device = {.next = 0x100000};
+    uint64_t va;
+    CHECK(umem_map(&ledger, &b, &cpu_ops, &cpu, 0, b.bytes, UMEM_PROT_READ, &va) == UMEM_OK,
+          "CPU-only read mapping", 0, 0);
+    CHECK(umem_map(&ledger, &b, &dev_ops, &device, 0, b.bytes, UMEM_PROT_READ, &va) == UMEM_INVALID &&
+          device.maps == 0, "CPU-only device map refused", device.maps, 0);
+    CHECK(umem_handoff(&ledger, &b, UMEM_CPU, UMEM_DEVICE, 0, 0) == UMEM_INVALID && log_count == 2,
+          "CPU-only device handoff refused", log_count, 0);
+    CHECK(umem_free(&ledger, &b) == UMEM_OK, "release CPU-only read mapping", 0, 0);
+
+    struct umem_request dev = r;
+    dev.flags = UMEM_AT | UMEM_REUSE;
+    dev.device_mask = UMEM_DEV_GPU;
+    log_count = 0;
+    CHECK(alloc_ready(dev, &b) == UMEM_OK && log_count == 1 && log_ops[0].op == UMEM_OP_CLEAN &&
+          log_ops[0].bytes == b.bytes, "clean the previous CPU-only zeros before device reuse", log_count, 0);
+    CHECK(umem_free(&ledger, &b) == UMEM_OK, "release device allocation", 0, 0);
+
+    CHECK(umem_alloc(&ledger, &r, &b) == UMEM_OK, "allocate before zero failure", 0, 0);
+    zero_fail = 1;
+    CHECK(umem_prepare_step(&ledger, &b, UMEM_PAGE) == UMEM_HW && umem_ready(&ledger, &b) == 0,
+          "failed zero leaves CPU-only extent unprepared", 0, 0);
+    zero_fail = 0;
+    CHECK(umem_free(&ledger, &b) == UMEM_OK, "release unprepared extent", 0, 0);
+    log_count = 0;
+    CHECK(alloc_ready(dev, &b) == UMEM_OK && log_count == 1 && log_ops[0].op == UMEM_OP_CLEAN,
+          "clean after partial zero failure", log_count, 0);
+}
+
 static void case_raw_lookup(void)
 {
     model_reset(UMEM_MIN_CELLS);
@@ -628,7 +673,7 @@ int main(void)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
         {"basic", case_basic}, {"lower-bound", case_lower_bound}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
-        {"maps", case_maps}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
+        {"maps", case_maps}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
         {"random", case_random}, {"scale", case_scale},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {

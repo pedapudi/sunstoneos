@@ -35,6 +35,7 @@ enum umem_status {
 
 enum umem_policy { UMEM_WB = 0, UMEM_NC = 1 };               /* MAIR index 1 (0xff), MAIR index 2 (0x44) */
 enum umem_state { UMEM_CPU = 0, UMEM_DEVICE = 1, UMEM_RETAINED = 2 };
+/* The ledger zeroes only Normal memory (WB or NC) with UMEM_OP_ZERO. */
 enum umem_op { UMEM_OP_ZERO, UMEM_OP_CLEAN, UMEM_OP_CLEAN_INVALIDATE, UMEM_OP_STORE_BARRIER, UMEM_OP_LOAD_BARRIER };
 
 /* Devices a request names. A bit gives the device's physical address limit, its alignment rule and nothing else. */
@@ -45,8 +46,9 @@ enum {
 };
 #define UMEM_DEVICES 10u
 
-/* Request flags. UMEM_RAW: ready at once with the previous contents; the caller overwrites or zeroes the buffer. */
-enum { UMEM_AT = 1, UMEM_REUSE = 2, UMEM_NO_CONVERT = 4, UMEM_RAW = 8 };
+/* UMEM_RAW is ready at once with the previous contents. The caller overwrites or zeroes the buffer.
+ * UMEM_CPU_ONLY forbids device mappings and handoffs. It leaves dirty lines in coherent CPU caches. */
+enum { UMEM_AT = 1, UMEM_REUSE = 2, UMEM_NO_CONVERT = 4, UMEM_RAW = 8, UMEM_CPU_ONLY = 16 };
 
 struct umem_request {
     uint64_t bytes;
@@ -121,7 +123,7 @@ size_t umem_cell_bytes(void);
 int umem_device_limit_set(struct umem *, unsigned device_bit, uint64_t limit);
 
 /* Reserve an extent. The buffer is ready when umem_ready returns 1; until then umem_prepare_step zeroes it (a new
- * owner) and cleans it (write-back with possible dirty lines) in slices. */
+ * owner) and cleans it (write-back with possible dirty lines and device access allowed) in slices. */
 int umem_alloc(struct umem *, const struct umem_request *, struct umem_buf *out);
 int umem_prepare_step(struct umem *, const struct umem_buf *, uint64_t max_bytes);   /* 1 ready, 0 more, negative failure */
 int umem_ready(const struct umem *, const struct umem_buf *);

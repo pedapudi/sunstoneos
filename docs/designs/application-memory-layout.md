@@ -167,14 +167,12 @@ The requesting task executes an `ISB` before it returns from the call.
 application's space. The heap, the stacks, the session's inputs and outputs and the NPU pool were placed at admission and have
 none, so their release is refused with `SS_MEMORY_NOT_OWNED`.
 
-**Zeroing.** The service zeroes the extent and cleans it 2 MiB at a time, outside the ledger's lock, before it maps it.
-The ledger's zeroing hook stores 8 bytes at a time (`umem_maintain_el1`). On port 3-3 (`apps/memory-acquire`, entry
-`1796764520102396469-ade1feb4` in [application.jsonl](../evidence/application.jsonl)) a whole acquire, which is the zeroing,
-the clean, the mapping and the two wakes, took 198 to 200 ms for 1 GiB and 50 ms for 256 MiB, 5.4 GB/s, from a Cortex-A76
-task and from a Cortex-A55 task alike, because the service core does the work. The first acquire of that session, 256 MiB,
-took 143 ms (1.9 GB/s) because the application timed it before the CPU clock grant had been applied. With the application
-waiting on `ss_clock_ready` first (entry `1796770395348150736-41848b50`), all four acquires took 50 or 200 ms (5.36 to
-5.38 GB/s). A release took 20 µs for 256 MiB and 33 µs for 1 GiB.
+**Zeroing.** The memory service prepares the extent in 2 MiB steps outside the ledger lock before installing the
+application mapping. It uses `DC ZVA` on Normal memory where the hardware supports the extent's alignment.
+`SS_MEMORY_CPU_ONLY` declares that the extent will stay with the CPUs. Coherent CPU caches make the zeros visible
+without a clean. GPU-accessible, service-held and undeclared write-back extents still get a clean. The ledger retains
+the dirty state of a CPU-only extent until a later clean or cache-policy conversion.
+
 
 ### Real-time cost of the broadcast invalidation
 
