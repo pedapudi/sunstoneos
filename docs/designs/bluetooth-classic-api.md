@@ -128,7 +128,10 @@ the HCI and ACL dispatch costs on core 0. It declares
 `SS_CLASSIC_SPP_FRAME_MAX` payload bytes and checks the transferred content.
 SPP derives its receive MTU from the application's payload declaration,
 the L2CAP PDU store, the controller's reported ACL limit and the installed
-H4 record capacity. SDP, HID and audio use their existing channel limits.
+H4 record capacity. SPP allocates its RFCOMM receive slots once from the
+application's declared event count. The event ring holds delivered data
+while the private receive slots back credits and retain frames if the
+ring fills. SDP, HID and audio use their own channel limits.
 The peer submits bulk socket writes and Linux forms RFCOMM frames at the
 negotiated maximum. The fixture reports that maximum, both L2CAP MTUs,
 controller transmit buffer limits, receive-credit availability, and UART
@@ -150,11 +153,10 @@ the remote sender receives it.
 A full 667-byte RFCOMM frame uses 676 ACL payload bytes including the Basic
 L2CAP header. It fits in a 679-byte 2-DH5 packet. A full 1,012-byte frame
 requires 1,021 ACL payload bytes, fitting one 3-DH5 packet or multiple
-smaller packets. The sustained BlueZ result with 667-byte frames was
-164,731 payload bytes per second at 3.125 Mbaud. The 1,012-byte frames
-used fewer UART bytes per payload byte and delivered 155,370 payload
-bytes per second with the same four-credit window. The HCI counters
-do not record the packet types used over the air.
+smaller packets. The board-qualified SPP configuration delivered 201,021
+payload bytes per second over a 512 KiB encrypted receive stream at
+3.125 Mbaud with 1,012-byte frames and eight declared receive slots.
+The HCI counters do not record the packet types used over the air.
 [Core 5.4 Volume 2 Part B Table 6.8](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html)
 [Radio evidence](../evidence/radio.jsonl)
 
