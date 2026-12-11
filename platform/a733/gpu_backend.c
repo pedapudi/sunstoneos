@@ -15,6 +15,9 @@
 #include "pvr_gpu_crumb.h"
 #include "pvr_internal.h"
 #include "pvr_compute_queue.h"
+#ifdef SUNSTONE_GPU_FAST_TIMING
+#include "gpu_queue_dispatch_probe.h"
+#endif
 #ifdef SUNSTONE_GPU_NSI_PMU
 #include "a733_gpu_nsi_pmu.h"
 #endif
@@ -502,12 +505,68 @@ static int job_now(void *context,uint64_t *out)
 { (void)context; return a733_gpu_platform_native_now(NULL,out); }
 static int job_kick(void *context)
 {
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    struct a733_gpu_backend *b = context;
+    struct pvr_ccb_doorbell_span *span = b->service->queue.direct.span;
+    if (span) span->before = gpu_dispatch_counter();
+#else
     (void)context;
+#endif
     /* The native constructor admits this device page once. Direct admission
      * and every power transition share the context's transport lock. */
     a733_mmio_write32_dsb_sy_after(A733_GPU_REGISTERS+0xb00,0);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    if (span) span->after = gpu_dispatch_counter();
+#endif
     return 1;
 }
+#ifdef SUNSTONE_GPU_FAST_TIMING
+static int job_probe_sample(void *context, struct gpu_queue_dispatch_probe *probe, unsigned after)
+{
+    struct a733_gpu_backend *b = context;
+    if (b->phase != A733_GPU_BACKEND_ACTIVE || b->power->phase != A733_GPU_PLATFORM_ON ||
+        !b->power->token || !b->power->delegated || b->memory->phase != A733_GPU_MEMORY_PUBLISHED ||
+        b->service->phase != PVR_GPU_SERVICE_READY || b->service->queue.phase != PVR_CCB_ACTIVE ||
+        b->recovering || atomic_load_explicit(&b->error, memory_order_acquire) ||
+        (b->external.revoked && atomic_load_explicit(b->external.revoked, memory_order_acquire))) return 0;
+    const struct pvr_fw_buffer *sys = &b->memory->resources[PVR_FW_SYSTEM_DATA].storage;
+    const struct pvr_fw_buffer *os = &b->memory->resources[PVR_FW_OS_DATA].storage;
+    const struct pvr_fw_buffer *cfg = &b->memory->resources[PVR_FW_RUNTIME_CONFIG].storage;
+    const struct pvr_fw_buffer *util = &b->memory->resources[PVR_FW_UTILIZATION].storage;
+    if (sys->bytes < 12 || os->bytes < 572 || cfg->bytes < 16 || util->bytes < 10244)
+        return 0;
+    struct gpu_dispatch_state *state = after ? &probe->after : &probe->before;
+    /* The queues hold the power lease and the transport lock. Read the
+     * constructor-admitted SIDEKICK page with its existing 32-bit accesses. */
+    if (!raw_read(b, 0x8, 8, &state->clock_status)) return 0;
+    uint64_t cr;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        state->timer_before = gpu_dispatch_counter();
+        if (!raw_read(b, 0x160, 8, &cr)) return 0;
+        state->timer_after = gpu_dispatch_counter();
+        if (!((cr ^ (cr << 32)) & (UINT64_C(1) << 63))) break;
+        if (attempt == 1) return 0;
+    }
+    state->timer = cr & UINT64_C(0xffffffffffff);
+    const volatile uint32_t *sy = sys->cpu, *od = os->cpu, *rt = cfg->cpu;
+    state->power_state = sy[2];
+    state->executed = od[142];
+    const volatile uint32_t *sequence = (const volatile uint32_t *)((const unsigned char *)util->cpu + 10240);
+    const uint32_t seq = *sequence;
+    __asm__ volatile("dmb oshld" ::: "memory");
+    const volatile uint64_t *corr = (const volatile uint64_t *)util->cpu + (seq & 255u) * 5;
+    if (after)
+        return seq == probe->correlation_sequence && rt[0] == probe->apm_latency_ms && rt[3] == probe->clock_hz;
+    probe->correlation_sequence = seq;
+    probe->correlation_os = corr[0];
+    probe->correlation_cr = corr[2];
+    probe->correlation_scale = corr[3];
+    probe->apm_latency_ms = rt[0];
+    probe->clock_hz = rt[3];
+    __asm__ volatile("dmb oshld" ::: "memory");
+    return seq && seq == *sequence && probe->clock_hz && probe->correlation_scale;
+}
+#endif
 static int kick(void *context, uint32_t off, uint32_t value)
 {
     struct a733_gpu_backend *b = context;
@@ -898,7 +957,12 @@ int a733_gpu_backend_bind(struct a733_gpu_backend *b, struct pvr_gpu_service *s,
     c->executed = executed; c->flush_mmu = 1;
     c->stop = (struct pvr_gpu_stop_ops){now, stop_read, stop_write, sync_write, sync_read, isolate, external->isolate ? NULL : isolate_poll};
     c->irq = (struct pvr_gpu_service_irq_ops){irq_mask, irq_rearm};
-    if (c->compute_queue) {c->job_irq_ack=job_irq_ack;c->job_now=job_now;c->job_kick=job_kick;}
+    if (c->compute_queue) {
+        c->job_irq_ack=job_irq_ack;c->job_now=job_now;c->job_kick=job_kick;
+#ifdef SUNSTONE_GPU_FAST_TIMING
+        c->job_probe_sample = job_probe_sample;
+#endif
+    }
     c->power = (struct pvr_gpu_service_enable_ops){power_begin, power_poll};
 #ifdef SUNSTONE_A733_OS
     c->next_wait=next_wait;

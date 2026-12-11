@@ -34,3 +34,25 @@ by slow event handling and does not enter that distribution.
 The benchmark owns all optional timing. Disabled production builds omit the
 IRQ and wake timestamp fields and counter reads. The cache option fixes the payload map
 at context creation; application buffer mappings and cache policy remain fixed.
+
+## Measure the firmware dispatch interval
+
+Use `prepare.py --dispatch --output DIRECTORY` and a 24,608-byte result for
+the dispatch diagnostic. It uses the same application image with fast timing
+enabled. Build the session on the same approved GPU operating point as the
+empty-job benchmark.
+
+The diagnostic keeps both compute contexts open. After 64 warmup jobs, it runs
+32 samples per cohort. It first submits ordinary jobs on one context. The other
+cohorts use PRE and POST timestamp commands with the same shader on that
+context, on that context after at least one idle OS tick, and on alternating
+contexts. A matched ordinary cohort shows the cost of adding timestamps and
+diagnostic reads. The receipt must count 194 completed jobs including the two
+verified vector additions.
+
+The decoder reports the observed KCCB cursor bracket, a kick-to-PRE estimate
+and its clock-alignment bounds, the signed PRE-minus-consumption interval, and
+observed power state and local clocks. Missing observations retain their
+separate counts. The raw result retains the captured clock and firmware
+timestamps. See the [firmware dispatch design](../../docs/designs/gpu-fast-path.md#measure-the-firmware-dispatch-interval)
+for the measurement boundary.
