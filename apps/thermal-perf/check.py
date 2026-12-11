@@ -22,7 +22,7 @@ def main():
     subprocess.run([*cc,"-Dmain=bandwidth_check_main","-c",shim/"shim.c","-o",out/"shim.o"],check=True)
     exe = out/"thermal-perf"
     subprocess.run([*cc,app/"main.c",app/"model.c",out/"shim.o","-Wl,--gc-sections",
-                    "-Wl,--wrap=ss_grant,--wrap=ss_clock_info,--wrap=ss_thermal_status","-o",exe],check=True)
+                    "-Wl,--wrap=ss_grant,--wrap=ss_clock_info,--wrap=ss_thermal_status,--wrap=ss_activity_begin","-o",exe],check=True)
     for scenario, refusal in [("nominal",None),("stale","stale or critical"),("rail","middle point timed out")]:
         completed = subprocess.run([exe,scenario],capture_output=True,timeout=15,check=True)
         raw = completed.stdout

@@ -124,7 +124,6 @@ void thermal_perf_main(const struct ss_grant *g)
     enum thermal_step stage = TOP_BEFORE;
     unsigned crossed = 0;
     memcpy(trial.magic, THERMAL_PERF_MAGIC, sizeof(trial.magic));
-    ss_activity_begin();
     while (stage < STEP_COUNT) {
         if (!observe(&trial.last)) { trial.status = CLOCK_LINE; break; }
         struct trial_sample *s = &trial.last;
@@ -141,6 +140,8 @@ void thermal_perf_main(const struct ss_grant *g)
         if (s->level >= 2 || (!fresh && stage != TOP_BEFORE)) { trial.status = UNAVAILABLE; break; }
         if (stage == TOP_BEFORE && fresh && !s->level && ss_clock_ready() &&
             cleared(s,9) && at_point(&s->point,0)) {
+            /* The report needs a fresh row before the declared window. */
+            ss_activity_begin();
             remember(stage++); cutoff = now + 8000000; set_heat(HEAT);
         } else if (stage == PASSIVE && s->level == 1 && hot(s)) {
             crossed = s->passive & 9u;
