@@ -128,10 +128,15 @@ the HCI and ACL dispatch costs on core 0. It declares
 `SS_CLASSIC_SPP_FRAME_MAX` payload bytes and checks the transferred content.
 SPP derives its receive MTU from the application's payload declaration,
 the L2CAP PDU store, the controller's reported ACL limit and the installed
-H4 record capacity. SPP allocates its RFCOMM receive slots once from the
-application's declared event count. The event ring holds delivered data
-while the private receive slots back credits and retain frames if the
-ring fills. SDP, HID and audio use their own channel limits.
+H4 record capacity (`SS_CLASSIC_L2CAP_MTU_MAX + 4` bytes). SPP allocates its
+RFCOMM receive slots once from the application's declared event count. The
+event ring holds delivered data while the private receive slots back credits
+and retain frames if the ring fills. For windows larger than four slots, RFCOMM
+publishes the full initial window right after PN negotiation, then coalesces
+credit-grant UIH frames in batches of one quarter of the window while keeping
+at least half the window in flight at the peer. `bluetooth-classic-check`
+declares 32 receive slots (~32 KiB, coalescing grants into 8-credit UIH frames).
+SDP, HID and audio use their own channel limits.
 The peer submits bulk socket writes and Linux forms RFCOMM frames at the
 negotiated maximum. The fixture reports that maximum, both L2CAP MTUs,
 controller transmit buffer limits, receive-credit availability, and UART

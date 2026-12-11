@@ -117,7 +117,10 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 ```
 
 - **links:** connections at once; each has its own state, receive store and
-  transmit frames in the declared storage.
+  transmit frames in the declared storage. Each link holds four ATT transmit
+  frames: one reserved for ATT server responses and indication confirmations,
+  and three pipelined for ATT client requests and server notifications so UART
+  TX stays continuously fed while controller LE ACL credits are available.
 - **events:** ring entries for data events and scan reports. The ring adds the
   entries that link events need (previous section).
 - **scan_unique:** the table of the unique-report filter.

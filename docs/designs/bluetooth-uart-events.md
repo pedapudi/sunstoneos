@@ -1,9 +1,11 @@
 # Bluetooth H4 and its native owner use deferred UART interrupts
 
-The shared radio owner runs UART1 H4 at 1.5 or 3.125 Mbaud on the board. Bluetooth
-fixture runs measure the path from H4 framing through application delivery.
-The standalone owner's headset path is host-tested. Its SDIO bootstrap uses
-precise observation deadlines while it has no SDIO event provider.
+The shared radio owner runs UART1 H4 at 3.125 Mbaud by default on the board
+(overridable via `SUNSTONE_A733_BLUETOOTH_UART_BAUD` for exact rates from 1.5 to
+3.25 Mbaud). Bluetooth fixture runs measure the path from H4 framing through
+application delivery. The standalone owner's headset path is host-tested at its
+1.5 Mbaud profile. Its SDIO bootstrap uses precise observation deadlines while
+it has no SDIO event provider.
 
 The transport opts in once with `bt_h4_irq_enable` immediately after HCI
 initialization and before any command or interrupt unmask. The Bluetooth
@@ -61,12 +63,13 @@ independently. A 1,021-byte Classic ACL payload requires 1,025 bytes with its
 four-byte HCI header. The H4 type byte is parsed separately.
 [Bluetooth Core 5.4, Vol 4 Part E §§5.4, 7.4.5 and 7.8.2](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
 
-A 64-byte receive batch takes about 427 µs on UART1 at 1.5 Mbaud with ten
-wire bits per byte. Its first byte can complete a record carried over from the
-preceding batch. Each further record takes at least three wire bytes, so one
-batch can complete at most 22 records. The owner releases records as it
-classifies the batch. Automatic RTS bounds the hardware FIFO during a receive
-pause. The host-to-controller HCI credits do not limit incoming traffic.
+A 64-byte receive batch takes about 205 µs on UART1 at the 3.125 Mbaud default
+(427 µs at 1.5 Mbaud) with ten wire bits per byte. Its first byte can complete
+a record carried over from the preceding batch. Each further record takes at
+least three wire bytes, so one batch can complete at most 22 records. The owner
+releases records as it classifies the batch. Automatic RTS bounds the hardware
+FIFO during a receive pause. The host-to-controller HCI credits do not limit
+incoming traffic.
 
 ## Short receive bursts precede command transmission
 
@@ -86,9 +89,12 @@ permit reads of RFL and refuse writes.
 On transmitter-empty service, pending RX withholds TX and disables its
 interrupt. A receive-timeout interrupt ends a short burst. After the owner
 drains RX, completes framing and releases records, the transport rearms TX
-when its eligibility predicates permit it. Header completion rearms the
-remaining ACL or SCO payload. Counts advance only the accepted suffix;
-uncertain writes retain the frame and prohibit retransmission.
+when its eligibility predicates permit it. Deferred transmitter-empty service
+fills up to the full 256-byte UART TX FIFO on one wake and continues an ACL or
+SCO payload immediately after its header in the same wake, so a 251-byte LE ACL
+packet or a 14-byte RFCOMM credit grant takes one TX interrupt. Counts advance
+only the accepted suffix; uncertain writes retain the frame and prohibit
+retransmission.
 
 Command, ACL and SCO publication arms transmitter-empty interrupts directly.
 A command created after the transport pass can therefore produce its next
@@ -278,24 +284,29 @@ for 480 MHz and 12 for 600 MHz. That makes 3.125 Mbaud the highest exact
 host setting within that maximum. This calculation holds the PLL and
 its output dividers at their admitted settings. [Board clock audit](../clock-audit.md#memory-and-buses)
 
-An OS image can select an exact wire rate with
-`SUNSTONE_A733_BLUETOOTH_UART_BAUD`. The radio owner takes a shared
-PLL_PERI0 lease and exclusive APB_UART and UART1 leases for a faster rate.
-It proves the selected leaf is active in integer mode. It changes the
-mux only after checking that the seven main UARTs are gated and in reset
-and UART1's interrupt is masked. After draining, resetting and gating
-UART1, it restores the inherited mux and releases the leases. The image
-passes the same rate to the D80 startup mode record. The vendor loader
-copies a numeric `UART_BAUD` field into that record. The AIC8800D80 completed
+Every OS image defaults `SUNSTONE_A733_BLUETOOTH_UART_BAUD` and
+`AIC8800_BT_UART_DEFAULT_BAUD` to 3,125,000 baud; an image can override
+`SUNSTONE_A733_BLUETOOTH_UART_BAUD` to any exact rate from 1,500,000 to
+3,250,000 baud for measurement. The standalone and attached headset profiles
+keep their authenticated 1,500,000 baud setting explicitly. For any rate above
+1,500,000 baud, the radio owner takes a shared PLL_PERI0 lease and exclusive
+APB_UART and UART1 leases. It proves the selected leaf is active in integer
+mode. It changes the mux only after checking that the seven main UARTs are
+gated and in reset and UART1's interrupt is masked. After draining, resetting
+and gating UART1, it restores the inherited mux and releases the leases. The
+image passes the same rate to word 5 of the D80 startup mode patch record. If
+the controller does not answer at the configured rate or APB_UART cannot be
+leased, startup fails without a silent fallback, restores APB_UART, and records
+the H4 fault reason and HCI state in `fault_detail`. The AIC8800D80 completed
 HCI identification, a GATT exchange and 100 ordered notifications at
 3.125 Mbaud in board entry `1796981362451654746-ee590f71`, then returned
 normally after restoring APB_UART. [Vendor configuration parser][aic-baud-override]
 [Radio evidence](../evidence/radio.jsonl)
 
-A continuous 8N1 stream carries up to 150,000 wire bytes per second at the
-1.5 Mbaud default and 312,500 at 3.125 Mbaud. The 128-byte FIFO trigger
-corresponds to about 1,172 and 2,441 threshold-sized bursts per second,
-respectively. A shorter burst can interrupt when the
+A continuous 8N1 stream carries up to 312,500 wire bytes per second at the
+3.125 Mbaud default and 150,000 at the 1.5 Mbaud vendor rate. The 128-byte
+FIFO trigger corresponds to about 2,441 and 1,172 threshold-sized bursts per
+second, respectively. A shorter burst can interrupt when the
 FIFO's character timeout expires. The owner drains up to one 256-byte FIFO
 on that wake and preserves each byte's line status. It parses staged data
 in 64-byte slices, with the interrupt masked until staging drains. Keeping
