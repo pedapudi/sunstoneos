@@ -40,8 +40,15 @@ static uint64_t now_us(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3 && (argc != 4 || strcmp(argv[3], "--filter"))) {
-        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter]\n", argv[0]);
+    const char *const modes[] = {"--filter", "--dispatch-compare", "--locality-full", "--locality-short", "--framing-compare"};
+    int mode = -1;
+    if (argc == 4) {
+        for (unsigned i = 0; i < sizeof(modes) / sizeof(*modes); ++i)
+            if (!strcmp(argv[3], modes[i])) mode = (int)i;
+    }
+    if (argc != 3 && (argc != 4 || mode < 0)) {
+        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter|--dispatch-compare|--locality-full|--locality-short|--framing-compare]\n",
+                argv[0]);
         return 2;
     }
     void *icd = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -64,15 +71,20 @@ int main(int argc, char **argv)
         return 1;
     }
     if (argc == 4) {
-        struct compute_filter_result result;
-        compute_filter_run(gipa, shader, shader_bytes, now_us, NULL, &result);
+        struct compute_filter_result results[2];
+        compute_filter_run(gipa, shader, shader_bytes, mode, now_us, NULL, results);
         free(shader);
-        printf("%s: vk_result=%d line=%u jobs=%u checked=%u differences=%u submit_us=%" PRIu64
-               " elapsed_us=%" PRIu64 "\n", result.common.device, result.common.vk_result,
-               result.common.failure_line, result.jobs, result.checked_words, result.common.compute_differences,
-               result.submit_us, result.elapsed_us);
-        return result.common.vk_result || result.jobs != COMPUTE_FILTER_ROUNDS * COMPUTE_FILTER_JOBS ||
-               result.checked_words != result.jobs * COMPUTE_FILTER_WORDS_PER_JOB || result.common.compute_differences;
+        int failed = 0;
+        for (unsigned i = 0; i < compute_filter_cohorts(mode); ++i) {
+            const struct compute_filter_result *r = &results[i];
+            printf("%s: cohort=%u vk_result=%d line=%u jobs=%u checked=%u differences=%u submit_us=%" PRIu64
+                   " elapsed_us=%" PRIu64 "\n", r->common.device, i, r->common.vk_result,
+                   r->common.failure_line, r->jobs, r->checked_words, r->common.compute_differences,
+                   r->submit_us, r->elapsed_us);
+            failed |= r->common.vk_result != VK_SUCCESS || r->jobs != COMPUTE_FILTER_ROUNDS * COMPUTE_FILTER_JOBS ||
+                      r->checked_words != r->jobs * COMPUTE_FILTER_WORDS_PER_JOB || r->common.compute_differences;
+        }
+        return failed;
     }
     struct compute_transfer_result result;
     compute_transfer_run(gipa, shader, shader_bytes, &result);
