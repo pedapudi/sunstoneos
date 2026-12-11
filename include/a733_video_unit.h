@@ -64,9 +64,8 @@ struct a733_video_unit_ops {
     /* Optional: a plain per-core microsecond clock in now_us's timebase, which times the PLL lock-wait gaps without
      * the shared monotonic clock's compare-and-swap. NULL uses now_us. */
     int (*spin_now_us)(void *,uint64_t *);
-    /* Optional: n offset and value pairs written to base + offset, in order, with one barrier after the last (the
-     * mapping is Device-nGnRnE, which orders stores to it, so a barrier per store adds nothing but its cost). The caller
-     * has checked every offset against its allowlist. Exactly 1 after the barrier, else the writes are uncertain. */
+    /* Optional: n offset and value pairs written to base + offset, in order, with ordering barriers around the batch.
+     * The caller checks every offset against its allowlist. Exactly 1 after the completion barrier. */
     int (*write_batch)(void *,uintptr_t base,const uint32_t (*)[2],unsigned);
 };
 struct a733_video_unit {
@@ -155,7 +154,7 @@ int a733_video_unit_read(struct a733_video_unit *,uintptr_t,uint32_t *);
  * and the word, 1. No deadline check: the caller checks the clock as often as its wait needs. */
 int a733_video_unit_read_unlocked(struct a733_video_unit *,uintptr_t,uint32_t *);
 int a733_video_unit_write(struct a733_video_unit *,uintptr_t,unsigned,uint32_t);
-/* Pairs written under the held mutex through the ops' write_batch when it has one (one barrier for the batch), else one
+/* Pairs written under the held mutex through the ops' write_batch when it has one, else one
  * write each. Fails the unit on any uncertainty. */
 int a733_video_unit_write_batch(struct a733_video_unit *,uintptr_t base,const uint32_t (*)[2],unsigned);
 int a733_video_unit_check(struct a733_video_unit *,uintptr_t,uint32_t mask,uint32_t expected);
@@ -214,7 +213,7 @@ int a733_video_unit_native_map(void);
  * allowlists first. Non-AArch64 builds refuse. */
 int a733_video_unit_native_read(uintptr_t,uint32_t *);
 int a733_video_unit_native_write(uintptr_t,unsigned,uint32_t owned,uint32_t);
-/* The window's pairs as plain stores in order and one DSB SY after the last, on pages already checked: 1, or -1 for an address
+/* The window's pairs as plain stores between two DSB SY instructions on pages already checked: 1, or -1 for an address
  * outside the window page or an unchecked mapping. Non-AArch64 builds refuse. */
 int a733_video_unit_native_write_batch(uintptr_t base,const uint32_t (*)[2],unsigned);
 #endif

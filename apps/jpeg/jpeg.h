@@ -15,6 +15,7 @@ struct jpeg_application {
     struct a733_iommu_tables tables;
     struct a733_clock_token iommu_clock;
     struct a733_rail_token rail;
+    struct a733_power_domain_row row;
     struct a733_pmic_request request;
     struct a733_pmic_snapshot supply;
     struct device_memory_pool *pool;

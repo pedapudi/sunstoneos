@@ -10,7 +10,7 @@
 
 #define A733_CAMERA_NATIVE_PIN_COUNT 15u
 /* Fixed device address of the parameters. Guarded planes follow at +8192;
- * the largest stream uses five 4 MiB windows below 4 GiB. The IOMMU
+ * the largest stream uses eight 4 MiB windows below 4 GiB. The IOMMU
  * translates them to the allocation, which may lie anywhere below 2^34. */
 #define A733_CAMERA_NATIVE_IOVA UINT64_C(0x10000000)
 #define A733_CAMERA_NATIVE_FILL 0xa5u /* Plane payload/guard fill before each device write. */
@@ -85,9 +85,8 @@ struct a733_camera_native {
     struct device_memory_extent extent;
     uint64_t last_now;
     unsigned snapshot,index,held,entered,started,discarded;
-    unsigned stream,copy_active,copy_slot,copy_bytes;
+    unsigned stream;
     unsigned port; /* Frozen from media.camera_mclk_mask: 2 selects CAM1, 4 CAM2. */
-    struct device_memory_lease copy_destination;
     enum a733_camera_native_state state;
 };
 /* Actual singleton allocation during serialized primary preparation, before
@@ -106,20 +105,22 @@ int a733_camera_native_init(struct a733_camera_native *,const struct a733_camera
  * never actual reset/drain/exclusion, mapped guards or live ownership. */
 int a733_camera_native_supervised_init(struct a733_camera_native *,const struct a733_camera_native_config *);
 /* Finite supervised continuous mode. The caller supplies a private metadata
- * record for each of at least two slots. The native owner sizes the guarded
+ * record for each of at least three slots. The native owner sizes the guarded
  * plane spans for those slots and admits them against the IOMMU table and
  * device-memory reservation. The metadata remains live through stop or fault.
  * Stop retains the resources pending independent drain proof. */
 int a733_camera_native_supervised_stream_init(struct a733_camera_native *,
     const struct a733_camera_native_config *,struct a733_camera_dma_slot *,unsigned slots);
-/* Copy one delivered frame into this owner's CPU allocation, at most 4096
- * bytes per call. Poll capture between calls. Returns 0 while awaiting a slot,
- * discarding an admitted frame or copying, 1 after both planes and give, -1
- * on failure. The destination lease must remain identical and pinned through
- * every call; partial output is untrusted. The source slot stays HELD until
- * completion and remains retained on a fault. No arbitrary views escape. */
-int a733_camera_native_stream_copy(struct a733_camera_native *,struct device_memory_lease);
-/* Request sensor stop only with no held copy. Subsequent polls retain at the
+/* Enable DMA0 channel-0 event delivery. The caller routes, masks and rearms
+ * the distributor line. DMA status acknowledgement remains with native poll. */
+int a733_camera_native_stream_irq_enable(struct a733_camera_native *);
+/* The privileged diagnostic owner takes one complete frame and requests stop
+ * before the DMA can reuse that slot. Returns 0 while awaiting or discarding
+ * a frame, 1 with two immutable, retained image planes and stop pending, -1 on
+ * failure. Poll to finish the stop attempt, which keeps the native mapping.
+ * Each plane has A733_CAMERA_NATIVE_PLANE_BYTES of readable payload. */
+int a733_camera_native_stream_snapshot(struct a733_camera_native *,const uint8_t *planes[2]);
+/* Request sensor stop only with no held slot. Subsequent polls retain at the
  * missing packet-quiescence provider; no stopped/drained success is promised. */
 int a733_camera_native_stream_stop(struct a733_camera_native *);
 /* Designated EL1 task advances actual media-token delegation, rail borrows and

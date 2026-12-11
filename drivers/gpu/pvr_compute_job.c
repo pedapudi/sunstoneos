@@ -198,7 +198,8 @@ unsigned pvr_compute_job_common_words(const struct gpu_queue_program *p)
     if(!p||(p->coefficients!=3&&p->coefficients!=7))return 0;
     if(p->abi==GPU_QUEUE_ABI_GRID||p->abi==GPU_QUEUE_ABI_GRID_INLINE)
         return p->local_words||p->barriers?0:p->coefficients;
-    if(p->abi!=GPU_QUEUE_ABI_LOCAL||!p->local_words||p->local_words>GPU_QUEUE_LOCAL_WORDS||
+    if(p->abi!=GPU_QUEUE_ABI_LOCAL||!p->local_words||
+       p->local_words>GPU_QUEUE_COMMON_WORDS-p->coefficients||
        p->barriers>GPU_QUEUE_BARRIER_TASK||p->local_size[2]!=1||
        !p->local_size[0]||p->local_size[0]>32||!p->local_size[1]||p->local_size[1]>32||
        p->local_size[0]*p->local_size[1]!=32)return 0;
@@ -207,7 +208,7 @@ unsigned pvr_compute_job_common_words(const struct gpu_queue_program *p)
 int pvr_compute_job_grid_cdm_data(void *cdm,uint32_t pds,uint32_t fence,const uint32_t groups[3],unsigned common_words,
                                   unsigned data_units)
 {
-    if(!common_words||common_words>7+GPU_QUEUE_LOCAL_WORDS||data_units<7||data_units>8)return 0;
+    if(!common_words||common_words>GPU_QUEUE_COMMON_WORDS||data_units<7||data_units>8)return 0;
     /* Five unified regs (seven inline) ->2x16B; coefficients are allocated
      * per workgroup. Three PDS temps ->1x16B; 112 data bytes ->7x16B, 128
      * inline ->8x16B. */

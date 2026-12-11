@@ -306,14 +306,20 @@ vma_map(struct pvr_winsys_vma *vma, struct pvr_winsys_bo *base,
        size > base->size - offset || !round_size(size + page_offset, SS_GPU_PAGE, &bytes) ||
        bytes > vma->size)
       return VK_ERROR_MEMORY_MAP_FAILED;
+   /* Like pvr_drm_buffer_create, enable the device cache unless Mesa asks
+    * for uncached access. The firmware-managed PM backing keeps its policy. */
+   uint32_t flags = 0;
+   if (bo->flags & PVR_WINSYS_BO_FLAG_GPU_UNCACHED)
+      flags |= SS_GPU_VK_BYPASS_CACHE;
+   if (bo->flags & PVR_WINSYS_BO_FLAG_PM_FW_PROTECT)
+      flags |= SS_GPU_VK_BYPASS_CACHE | SS_GPU_VK_PM_PROTECT;
    struct ss_gpu_vk_request req = {
       .op = SS_GPU_VK_MAP, .space = ss->space,
       .map = {
          .block = bo->pm_id,
          .offset = offset - page_offset,
          .bytes = bytes, .va = vma->dev_addr.addr,
-         .flags = SS_GPU_VK_BYPASS_CACHE |
-                  ((bo->flags & PVR_WINSYS_BO_FLAG_PM_FW_PROTECT) ? SS_GPU_VK_PM_PROTECT : 0),
+         .flags = flags,
       },
    };
    if (!bo->pm_id) {

@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static unsigned releases, controls;
+static unsigned releases, controls, stall_set_interface;
 static uint8_t saved[48];
 static void release(void *c, void *p) {
   (void)c;
@@ -16,7 +16,7 @@ static int control(void *c, const uint8_t *s, void *p, size_t n) {
   (void)c;
   controls++;
   if (s[1] == 11)
-    return 0;
+    return stall_set_interface ? -1 : 0;
   if (s[1] == 0x81) {
     memcpy(p, saved, n);
     ((uint8_t *)p)[22] = 0;
@@ -101,6 +101,19 @@ int main(void) {
   assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 34) == 1 &&
          negotiation.setup[1] == 11);
   assert(!sunstone_uvc_negotiate_complete(&negotiation, 0, 0));
+  /* The default bulk alternate is already active after SET_CONFIGURATION. */
+  c.alt[0] = (struct sunstone_uvc_alt){1, 0, 0x81, 2, 0, 512};
+  stall_set_interface = 1;
+  controls = 0;
+  assert(!sunstone_uvc_negotiate(&ops, &c, &m, &alt, &maximum) &&
+         alt.alt == 0 && alt.type == 2 && maximum == 4096 && controls == 3);
+  assert(sunstone_uvc_negotiate_begin(&negotiation, &c, &m) == 1);
+  assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 34) == 1);
+  negotiation.data[23] = 4;
+  assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 34) == 1 &&
+         negotiation.setup[3] == 2);
+  assert(!sunstone_uvc_negotiate_complete(&negotiation, 0, 34));
+  stall_set_interface = 0;
   /* Truncated descriptors and zero lengths must terminate with failure. */
   uint8_t bad[] = {0, 4};
   assert(sunstone_uvc_descriptors(&c, bad, sizeof(bad)) < 0);

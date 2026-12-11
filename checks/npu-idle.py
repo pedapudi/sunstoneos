@@ -18,7 +18,7 @@ CHECK_INPUTS = ['include/npu_idle.h', 'include/a733_npu_idle.h', 'drivers/npu/np
                 'checks/npu-idle.py', 'checks/harness.py', 'checks/host_link.py', 'checks/host/strict_mmio.c',
                 'checks/host/strict_mmio.h']
 CASES = ('nominal', 'threshold', 'cancellation', 'admission',
-         'delayed-effects', 'partial-failure', 'readback', 'retention', 'budget', 'idle-mask', 'unmodeled')
+         'delayed-effects', 'partial-failure', 'readback', 'retention', 'budget', 'resume-idle', 'idle-mask', 'unmodeled')
 
 
 def main():

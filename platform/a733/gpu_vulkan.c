@@ -49,8 +49,8 @@ struct job {
     uint32_t index, has_fragment, kicked_pair, kicked_tail, geometry_reached;
     uint64_t queued, kicked, deadline;
     size_t dispatch_count, dispatch_index;
-    unsigned dispatch_kicked;
-    struct dispatch_stream streams[];
+    uint32_t dispatch_pending;
+    unsigned char commands[];
 };
 enum { VK_CONTEXT_LOST = -2 }; /* A dead handle, with the service still usable. */
 enum rpc_state { RPC_IDLE, RPC_STAGED, RPC_ACTIVE, RPC_DONE };
@@ -62,7 +62,7 @@ static struct {
     struct a733_vk_engine *engine;
     struct job *jobs, *tail, *running;
     uint64_t next_id, lost_through, deadline, epoch, request_until, capacity;
-    atomic_uint_fast64_t progress;
+    atomic_uint_fast64_t progress, dispatch_kicks;
     atomic_uint rpc, background, live, lost;
     enum rpc_phase phase;
     unsigned flushing;
@@ -283,30 +283,34 @@ static int submit(struct space *s, uint64_t now)
     return SS_GPU_VK_OK;
 }
 
+static size_t dispatch_bytes(const struct a733_vk_engine *e)
+{
+    return e->kind == PVR_JOB_COMPUTE ? PVR_JOB_COMPUTE_BYTES : PVR_JOB_TRANSFER_BYTES;
+}
+
 static int submit_dispatch(struct space *s)
 {
     const struct ss_gpu_vk_dispatch *req = &vk.request.dispatch;
     struct a733_vk_engine *e = a733_vk_engine_lookup(&s->engines, vk.request.id);
     if (!e) return SS_GPU_VK_REFUSED;
     if (e->resets) return VK_CONTEXT_LOST;
-    /* Validate every stream before binding and publishing the signal. A
-     * producer can retry an allocation failure without duplicating work. */
-    unsigned char decoded[PVR_JOB_TRANSFER_BYTES];
-    for (size_t i = 0; i < req->count; ++i) {
-        const struct dispatch_stream *stream = &vk.streams[i];
-        if (!pvr_job_stream_decode(e->kind, stream->flags, stream->data, stream->bytes,
-                                   decoded, sizeof(decoded))) return SS_GPU_VK_REFUSED;
-    }
-    const size_t bytes = req->count * sizeof(*vk.streams);
+    const size_t bytes = dispatch_bytes(e);
     struct umem_buf record;
-    struct job *j = meta(sizeof(*j) + bytes, &record);
+    struct job *j = meta(sizeof(*j) + req->count * bytes, &record);
     if (!j) return SS_GPU_VK_NO_MEMORY;
     j->storage = record;
     j->space = s;
     j->engine = e;
     j->deadline = vk.deadline;
     j->dispatch_count = req->count;
-    memcpy(j->streams, vk.streams, bytes);
+    /* Decode the immutable snapshot directly into its retained firmware
+     * records. Publish the signal only after every record has passed. */
+    for (size_t i = 0; i < req->count; ++i) {
+        const struct dispatch_stream *stream = &vk.streams[i];
+        if (!pvr_job_stream_decode(e->kind, stream->flags, stream->data, stream->bytes,
+                                   j->commands + i * bytes, bytes))
+            return release(record) ? SS_GPU_VK_REFUSED : SS_GPU_VK_LOST;
+    }
     const int status = pvr_vk_sync_bind(&s->sync, req->wait, req->signal, &j->dispatch, &j->refs[0]);
     if (status != SS_GPU_VK_OK) return release(record) ? status : SS_GPU_VK_LOST;
     pvr_job_sync_accepted(&j->refs[0]);
@@ -375,39 +379,67 @@ static int retire(struct job *j)
     return 1;
 }
 
+static int kick_dispatch(struct job *j, uint64_t now)
+{
+    struct a733_vk_engine *e = j->engine;
+    const size_t bytes = dispatch_bytes(e);
+    size_t max = j->dispatch_count - j->dispatch_index;
+    if (e->kind == PVR_JOB_TRANSFER) max = 1;
+    if (max > UINT32_MAX - e->sequence) max = UINT32_MAX - e->sequence;
+
+    uint32_t count = 0;
+    while (count < max) {
+        const size_t index = j->dispatch_index + count;
+        const uint32_t sequence = e->sequence + count + 1;
+        struct pvr_job_stage stage = {.id = sequence, .done = {e->timeline_fw, sequence}};
+        if (!index) stage.wait = j->dispatch.wait;
+        if (index + 1 == j->dispatch_count) stage.signal = j->dispatch.signal;
+        enum pvr_cccb_result result = pvr_job_append_dispatch(&e->ring, e->kind,
+            j->commands + index * bytes, &stage, now, j->deadline);
+        if (result == PVR_CCCB_AGAIN) break;
+        if (result != PVR_CCCB_OK) return lost();
+        ++count;
+    }
+    if (!count) return 0;
+    enum pvr_cccb_result result = pvr_cccb_try_publish(&e->ring, now, j->deadline);
+    if (result == PVR_CCCB_AGAIN) return 0;
+    if (result == PVR_CCCB_INVALID) return lost();
+    /* A failed publish can leave the device using the whole prefix. Keep
+     * its timeline interval and retain the records through isolation. */
+    e->sequence += count;
+    j->dispatch_pending = count;
+    if (result != PVR_CCCB_OK) return lost();
+    atomic_fetch_add_explicit(&vk.dispatch_kicks, 1, memory_order_relaxed);
+    return 1;
+}
+
 static int run_dispatch(struct job *j, uint64_t now)
 {
     struct a733_vk_engine *e = j->engine;
     if (e->resets) return lost();
-    uint32_t done = __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE);
-    if (j->dispatch_kicked) {
-        if (done == e->sequence) {
-            j->dispatch_kicked = 0;
-            if (++j->dispatch_index == j->dispatch_count) return retire(j);
-            atomic_fetch_add(&vk.r->completed, 1);
-            return 1;
+    const uint32_t done = __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE);
+    if (j->dispatch_pending) {
+        const uint32_t previous = e->sequence - j->dispatch_pending;
+        if (done < previous || done > e->sequence) return lost();
+        const uint32_t count = done - previous;
+        if (!count) return now >= j->deadline ? A733_GPU_RENDER_HANG : 0;
+        j->dispatch_index += count;
+        j->dispatch_pending -= count;
+        if (j->dispatch_index == j->dispatch_count) {
+            atomic_fetch_add(&vk.r->completed, count - 1); /* retire counts the last UPDATE */
+            return retire(j);
         }
-        if (done != e->sequence - 1) return lost();
-        return now >= j->deadline ? A733_GPU_RENDER_HANG : 0;
+        atomic_fetch_add(&vk.r->completed, count);
+        return 1;
     }
     if (now >= j->deadline || done != e->sequence) return lost();
     if (done == UINT32_MAX) {
-        /* At most one command is in flight. Reset the internal queue word
-         * only after the preceding command and its UPDATE have retired. */
+        /* All published UPDATEs have retired. A fresh private timeline
+         * starts at zero before staging any new work. */
         __atomic_store_n(e->timeline_cpu, 0, __ATOMIC_RELEASE);
         e->sequence = 0;
     }
-    const struct dispatch_stream *stream = &j->streams[j->dispatch_index];
-    struct pvr_job_stage stage = {.id = e->sequence + 1, .done = {e->timeline_fw, e->sequence + 1}};
-    if (!j->dispatch_index) stage.wait = j->dispatch.wait;
-    if (j->dispatch_index + 1 == j->dispatch_count) stage.signal = j->dispatch.signal;
-    const enum pvr_cccb_result kick = pvr_job_kick_stream(&e->ring, e->kind, stream->flags, stream->data,
-                                                         stream->bytes, &stage, now, j->deadline);
-    if (kick == PVR_CCCB_AGAIN) return 0;
-    if (kick != PVR_CCCB_OK) return lost();
-    e->sequence = stage.id;
-    j->dispatch_kicked = 1;
-    return 1;
+    return kick_dispatch(j, now);
 }
 
 static int run_job(uint64_t now)
@@ -636,10 +668,10 @@ int a733_vk_poll(void)
         return status != SS_GPU_VK_PENDING || !sp->objects.grow_waiting;
     }
     /* Charge completed work before answering a waiter observing its signal. */
-    if (vk.running && vk.running->dispatch_kicked) {
+    if (vk.running && vk.running->dispatch_pending) {
         struct a733_vk_engine *e = vk.running->engine;
         if (e->resets || now >= vk.running->deadline ||
-            __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE) != e->sequence - 1)
+            __atomic_load_n(e->timeline_cpu, __ATOMIC_ACQUIRE) != e->sequence - vk.running->dispatch_pending)
             return run_job(now);
     }
     if (vk.running && vk.running->kicked_pair && (!vk.running->has_fragment || vk.running->kicked_tail)) {
@@ -706,10 +738,13 @@ void a733_vk_account_stopped(void)
 {
     struct job *j = vk.running;
     if (!j) return;
-    int done = 0;
-    if (j->engine && j->dispatch_kicked) {
-        done = __atomic_load_n(j->engine->timeline_cpu, __ATOMIC_ACQUIRE) == j->engine->sequence;
-        j->dispatch_kicked = 0;
+    uint32_t done = 0;
+    if (j->engine && j->dispatch_pending) {
+        const uint32_t last = j->engine->sequence;
+        const uint32_t first = last - j->dispatch_pending;
+        const uint32_t observed = __atomic_load_n(j->engine->timeline_cpu, __ATOMIC_ACQUIRE);
+        if (observed > first && observed <= last) done = observed - first;
+        j->dispatch_pending = 0;
     } else if (j->target && j->kicked_pair && (!j->has_fragment || j->kicked_tail)) {
         const uint32_t frag = j->has_fragment ? j->frag.done.value : j->partial.done.value;
         done = __atomic_load_n(j->target->timeline_cpu[1], __ATOMIC_ACQUIRE) == frag &&
@@ -717,9 +752,11 @@ void a733_vk_account_stopped(void)
         j->kicked_pair = 0;
     }
     if (done) {
-        atomic_fetch_add(&vk.r->completed, 1);
-        /* A dispatch submission can contain several firmware commands. */
-        if (!j->engine || j->dispatch_index + 1 == j->dispatch_count)
+        atomic_fetch_add(&vk.r->completed, done);
+        /* A dispatch submission can span several firmware commands and
+         * batches. dispatch_index advances only when run_dispatch observes
+         * completions, so the submission is complete when these finish its last. */
+        if (!j->engine || j->dispatch_index + done == j->dispatch_count)
             os_accel_event(OS_ACCEL_VULKAN, OS_ACCEL_COMPLETE, 0);
     }
 }
@@ -849,6 +886,7 @@ int ss_gpu_vk_call(const struct ss_gpu_vk_request *in, struct ss_gpu_vk_reply *o
     if (vk.abandoned && !a733_vk_reap_abandoned(os_gpu_vulkan_deadline())) return SS_GPU_VK_LOST;
     if (in->op == SS_GPU_VK_QUERY) {
         out->id = PVR_FW_A733_BVNC; out->value = vk.capacity;
+        out->dispatch_kicks = atomic_load_explicit(&vk.dispatch_kicks, memory_order_relaxed);
         return SS_GPU_VK_OK;
     }
     if (in->op == SS_GPU_VK_SPACE_CREATE || in->op == SS_GPU_VK_RENDER || in->op == SS_GPU_VK_ENGINE_SUBMIT) {

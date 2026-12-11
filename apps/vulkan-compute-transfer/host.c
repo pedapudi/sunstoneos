@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: MIT */
+#define _POSIX_C_SOURCE 200809L
 #include "workload.h"
 #include <dlfcn.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 #include <vulkan/vk_icd.h>
 
 static uint32_t *read_shader(const char *path, size_t *bytes)
@@ -27,10 +31,24 @@ static uint32_t *read_shader(const char *path, size_t *bytes)
     return NULL;
 }
 
+static uint64_t now_us(void)
+{
+    struct timespec time;
+    if (clock_gettime(CLOCK_MONOTONIC, &time)) abort();
+    return (uint64_t)time.tv_sec * 1000000u + (uint64_t)time.tv_nsec / 1000u;
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "usage: %s ICD.so transform.comp.spv\n", argv[0]);
+    const char *const modes[] = {"--filter", "--dispatch-compare", "--locality-full", "--locality-short", "--framing-compare"};
+    int mode = -1;
+    if (argc == 4) {
+        for (unsigned i = 0; i < sizeof(modes) / sizeof(*modes); ++i)
+            if (!strcmp(argv[3], modes[i])) mode = (int)i;
+    }
+    if (argc != 3 && (argc != 4 || mode < 0)) {
+        fprintf(stderr, "usage: %s ICD.so shader.comp.spv [--filter|--dispatch-compare|--locality-full|--locality-short|--framing-compare]\n",
+                argv[0]);
         return 2;
     }
     void *icd = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -51,6 +69,22 @@ int main(int argc, char **argv)
     if (!shader) {
         fprintf(stderr, "%s: cannot read SPIR-V shader\n", argv[2]);
         return 1;
+    }
+    if (argc == 4) {
+        struct compute_filter_result results[2];
+        compute_filter_run(gipa, shader, shader_bytes, mode, now_us, NULL, results);
+        free(shader);
+        int failed = 0;
+        for (unsigned i = 0; i < compute_filter_cohorts(mode); ++i) {
+            const struct compute_filter_result *r = &results[i];
+            printf("%s: cohort=%u vk_result=%d line=%u jobs=%u checked=%u differences=%u submit_us=%" PRIu64
+                   " elapsed_us=%" PRIu64 "\n", r->common.device, i, r->common.vk_result,
+                   r->common.failure_line, r->jobs, r->checked_words, r->common.compute_differences,
+                   r->submit_us, r->elapsed_us);
+            failed |= r->common.vk_result != VK_SUCCESS || r->jobs != COMPUTE_FILTER_ROUNDS * COMPUTE_FILTER_JOBS ||
+                      r->checked_words != r->jobs * COMPUTE_FILTER_WORDS_PER_JOB || r->common.compute_differences;
+        }
+        return failed;
     }
     struct compute_transfer_result result;
     compute_transfer_run(gipa, shader, shader_bytes, &result);

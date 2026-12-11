@@ -9,6 +9,7 @@
  * and CPU memory are separate; slot invalidation copies one slot to the CPU
  * view. */
 #include "a733_camera_capture.h"
+#include "a733_camera_profile.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -393,6 +394,24 @@ static void stop(void){
     /* Both complete spans now belong to the caller. */
     assert(!memcmp(y_cpu,y_device,SPAN) && !memcmp(uv_cpu,uv_device,SPAN));
 }
+/* Take and give every published slot until a status gap or overflow faults.
+ * The clock bound makes the old behavior of silently dropping every later
+ * frame a reproducible test failure. */
+static void run_fault(void){
+    while(poll()>=0){
+        assert(model.now<5000000);
+        unsigned slot;uint32_t sequence;const uint8_t *y,*uv;
+        while(a733_camera_capture_take(&capture,&slot,&sequence,&y,&uv)==1){
+            check_frame(slot,sequence,y,uv);
+            assert(a733_camera_capture_give(&capture,slot)==1);
+        }
+    }
+    assert(capture.state==A733_CAPTURE_FAULT && capture.dma.state==A733_CAM_DMA_FAULT);
+    assert(capture.dma.ring.owed==A733_CAMERA_DMA_OWED_UNKNOWN);
+    assert(capture.dma.token==205 && capture.dma.owner==A733_CAMERA_DEVICE && !model.releases);
+    unsigned ops=model.dma_ops;
+    assert(poll()==-1 && model.dma_ops==ops);
+}
 static void start_failures(void){
     for(unsigned kind=1;kind<=10;kind++){
         setup(0,OV5640_UYVY);
@@ -421,7 +440,27 @@ static void start_failures(void){
     }
 }
 int main(int argc,char **argv){
-    assert(argc==1 || (argc==2 && !strcmp(argv[1],"nominal")));
+    assert(argc==1 || (argc==2 && (!strcmp(argv[1],"nominal") || !strcmp(argv[1],"profile") ||
+                                   !strcmp(argv[1],"status-gap"))));
+    if(argc==1 || !strcmp(argv[1],"profile")){
+        /* Exercise the delivered build's slot count, including a fast consumer
+         * that always gives the completed slot back before the next start. */
+        assert(setup_mode(0,OV5640_UYVY,A733_CAMERA_DIAGNOSTIC_STREAM_SLOTS,SLOT_BYTES,SPAN)==1);
+        assert(a733_camera_capture_open_stream(&capture,600000000)==1);
+        run(1000,0,0);
+        fprintf(stderr,"Profile slots=%u starts=%u delivered=%u dropped=%u\n",capture.dma.ring.count,
+            capture.dma.ring.starts,model.checked_frames,capture.dma.ring.dropped);
+        assert(model.checked_frames==999 && !capture.dma.ring.dropped);
+        stop();
+        if(argc==2)return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"status-gap")){
+        setup(0,OV5640_UYVY);model.stall=5;
+        run_fault();
+        assert(!model.stall && model.checked_frames==3 && capture.dma.ring.delivered==3);
+        accounting();
+        return 0;
+    }
     /* Every frame delivered when the consumer keeps up, on both ports and
      * in both YUV422 orders, at 320x240. */
     for(unsigned port=0;port<2;port++){
@@ -445,8 +484,8 @@ int main(int argc,char **argv){
     run(12,0,0);assert(model.checked_frames==11 && !capture.dma.ring.dropped);
     assert(first_status_at==model.enable_at);stop();
     /* The actual enable transfer and later readbacks stay inside the first
-     * interval. A long transfer or owner stall after enable loses the count
-     * and delivers nothing, even if later polling is prompt. */
+     * interval. A long transfer or owner stall after enable makes the
+     * count uncertain. The stream faults before delivering a slot. */
     for(unsigned stall=0;stall<2;stall++){
         setup(0,OV5640_UYVY);
         if(!stall)model.enable_delay=100000;
@@ -454,9 +493,8 @@ int main(int argc,char **argv){
             while(!model.enable_writes)assert(poll()>=0);
             model.now+=100000;
         }
-        run(12,0,0);
-        assert(capture.dma.ring.owed==A733_CAMERA_DMA_OWED_UNKNOWN && !model.checked_frames && !model.syncs);
-        stop();
+        run_fault();
+        assert(!model.checked_frames && !model.syncs);
     }
     start_failures();
     assert(setup_mode(0,OV5640_UYVY,MODEL_SLOTS,SLOT_BYTES,SPAN)==1);
@@ -501,16 +539,13 @@ int main(int argc,char **argv){
      * exceeded, so nothing is delivered after the stall. With every frame
      * done late, a short count would otherwise let a late flag pay for the
      * next frame and deliver slots the device still writes. */
-    setup(0,OV5640_UYVY);model.late=3000;model.stall=5;run(30,0,0);
+    setup(0,OV5640_UYVY);model.late=3000;model.stall=5;run_fault();
     assert(!model.stall && capture.status_us==model.period/2-model.period/2/100-2);
-    assert(capture.dma.ring.owed==A733_CAMERA_DMA_OWED_UNKNOWN);
     assert(!model.checked_frames && !model.syncs && capture.dma.ring.dropped==capture.dma.ring.starts-1);
-    stop();
     /* With frame done on time the frames before the stall are delivered. */
-    setup(0,OV5640_UYVY);model.stall=5;run(12,0,0);
-    assert(!model.stall && capture.dma.ring.owed==A733_CAMERA_DMA_OWED_UNKNOWN);
-    assert(model.checked_frames==4 && capture.dma.ring.delivered==4 && capture.dma.ring.dropped==7);
-    stop();
+    setup(0,OV5640_UYVY);model.stall=5;run_fault();
+    assert(!model.stall && model.checked_frames==3 && capture.dma.ring.delivered==3);
+    accounting();
     /* The open deadline bounds preparation, which takes about one second
      * here, and then the stream until renewed. Renewal is refused outside
      * STREAMING and for a deadline already reached. A stream renewed on every
@@ -555,9 +590,8 @@ int main(int argc,char **argv){
     assert(!model.checked_frames && !model.syncs && capture.dma.ring.dropped==7);
     stop();
     /* The owed count saturates instead of wrapping to zero. */
-    setup(1,OV5640_UYVY);model.missing_done=1;model.saturate=1;run(8,0,0);
-    assert(capture.dma.ring.owed==A733_CAMERA_DMA_OWED_UNKNOWN && !model.checked_frames && !model.syncs);
-    stop();
+    setup(1,OV5640_UYVY);model.missing_done=1;model.saturate=1;run_fault();
+    assert(!model.checked_frames && !model.syncs);
     /* An error status, a failed invalidation or a stop with a held slot
      * keeps every lease; a fault ends all I/O. */
     setup(0,OV5640_UYVY);model.error_frame=3;
@@ -569,6 +603,7 @@ int main(int argc,char **argv){
     assert(!model.syncs && capture.dma.token==205 && !model.releases);
     /* Refused configurations. */
     assert(setup_mode(0,OV5640_UYVY,1,SLOT_BYTES,SPAN)==-1);
+    assert(setup_mode(0,OV5640_UYVY,2,SLOT_BYTES,SPAN)==-1);
     assert(setup_mode(0,OV5640_UYVY,MODEL_SLOTS+1,SLOT_BYTES,SPAN)==-1);
     assert(setup_mode(0,OV5640_UYVY,SLOTS,SLOT_BYTES-8192,SPAN)==-1); /* Below one plane. */
     assert(setup_mode(0,OV5640_UYVY,SLOTS,SLOT_BYTES+100,SPAN)==-1);
