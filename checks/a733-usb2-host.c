@@ -27,7 +27,7 @@ static unsigned stall_case,stall_seen,recovery_commands,recovery_delay,stall_eve
 static uint64_t recovery_wait,reset_command_pointer,stalled_pointer;
 static uint8_t *stalled_caller;static uint8_t stalled_original;
 static unsigned ss_mode,ss_bad,ss_reverse,ss_burst=15,ss_streams,ss_source=900,ss_conflict;
-static unsigned ss_hid,ss_hid_bad;
+static unsigned ss_hid,ss_hid_bad,ss_bcd_minor;
 static uint16_t ss_analog[65536];static unsigned ss_halfwords;
 static uint64_t last_command,last_transfer[A733_XHCI_DEVICES][3];
 static unsigned hid_mode,device_speed=3,device_packet=64,hid_packet=8,hid_interval=10;
@@ -200,7 +200,7 @@ static void control_data(uint8_t *p,unsigned count)
 {
     memset(p,0,count);
     if(ss_mode&&!companion_mode&&(!hub_mode||wire_device)){
-        const uint8_t device[]={18,1,0,3,0,0,0,9,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
+        const uint8_t device[]={18,1,(uint8_t)ss_bcd_minor,3,0,0,0,9,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
         uint8_t config[]={9,2,44,0,1,1,0,0x80,112,9,4,0,0,2,8,6,0x50,0,
             7,5,0x81,2,0,4,0,6,0x30,(uint8_t)ss_burst,(uint8_t)ss_streams,0,0,
             7,5,2,2,0,4,0,6,0x30,(uint8_t)ss_burst,(uint8_t)ss_streams,0,0};
@@ -848,6 +848,7 @@ int main(int argc,char **argv)
     }
     if(!strncmp(mode,"ss-hid",6)){
         ss_hid=hid_mode=1;hid_packet=8;hid_interval=4;device_packet=512;
+        ss_bcd_minor=strstr(mode,"usb31")?0x10:strstr(mode,"usb32")?0x20:0;
         if(strstr(mode,"max")){hid_packet=64;report_bytes=64;hid_interval=16;}
         ss_hid_bad=strstr(mode,"burst")?1:strstr(mode,"companion")?2:strstr(mode,"payload")?3:
             strstr(mode,"interval")?4:strstr(mode,"protocol")?5:0;
