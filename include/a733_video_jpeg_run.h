@@ -74,7 +74,7 @@ struct a733_video_jpeg_run {
     void *context;
     uint64_t token, deadline, now, version;
     uint32_t stride, rows, status, format_old, version_high;
-    unsigned index,retained_readout;
+    unsigned index,retained_readout,parsed;
     int (*retained_copy)(void *,uint64_t,uint64_t);
     enum a733_video_jpeg_state state;
 };
@@ -87,6 +87,11 @@ struct a733_video_jpeg_run {
 int a733_video_jpeg_begin(struct a733_video_jpeg_run *,
     const struct a733_video_jpeg_ops *, void *, const struct a733_video_jpeg_job *,
     uint64_t deadline_us);
+/* As above, with the parse of the same immutable CPU input alias supplied by
+ * the privileged caller. The executor still checks geometry and tables. */
+int a733_video_jpeg_begin_parsed(struct a733_video_jpeg_run *,
+    const struct a733_video_jpeg_ops *, void *, const struct a733_video_jpeg_job *,
+    const struct a733_video_jpeg *, uint64_t deadline_us);
 /* Same identity/program path, with distinct COPIED terminal state. Requires
  * retained_copy; never calls finish, never reports DONE or permits DMA reuse. */
 int a733_video_jpeg_begin_retained(struct a733_video_jpeg_run *,

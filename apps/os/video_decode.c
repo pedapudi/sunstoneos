@@ -12,6 +12,7 @@
 #include "application.h"
 #include "../board/application.h"
 #include "a733_gpu_resources.h"
+#include "aarch64_device_memory.h"
 #include "a733_platform_locks.h"
 #include "a733_power_domains.h"
 #include "a733_video_platform.h"
@@ -50,6 +51,10 @@
 #define VD_PRIORITY 3u                         /* scheduler band 1 */
 #define VD_BUSY_US 500u /* the block after the binding gives up on a busy registry or register lock */
 #define VE UINT32_C(0x01c0e000)
+#define VD_MAX_WIDTH 1920u
+#define VD_MAX_HEIGHT 1080u
+#define VD_MAX_INPUT UINT32_C(0x1000000)
+#define VD_MAX_LUMA (VD_MAX_WIDTH * ((VD_MAX_HEIGHT + 31u) & ~31u))
 #define VD_GUARD 4096u     /* an unmapped page on each side of every decoder buffer, in memory and in device addresses */
 #define VD_POISON 0xa5u
 #define VD_TOKEN VD_OWNER  /* the binding's admission token: the session's grant of the device to this owner */
@@ -70,7 +75,8 @@ enum {
 };
 /* One decoder buffer: an allocation of a guard page, the mapped pages and a guard page, and its device addresses,
  * likewise reserved with an unmapped page on each side. */
-struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped,used;};
+struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped;};
+static const uint32_t capacity[3]={VD_MAX_INPUT,VD_MAX_LUMA,VD_MAX_LUMA/2u};
 const struct large_slot *os_large_slot(unsigned index);
 static TaskHandle_t owner;
 static struct {
@@ -84,7 +90,7 @@ static struct {
     struct vd_buffer buffer[3]; /* input, luma, chroma */
     struct gicv3_spi gic;
     uint32_t width,height,stride,rows,writes,drain_step,drain_value;
-    unsigned decoded,attached;
+    unsigned attached;
     atomic_uint armed,irq_seen,irq_count,stray;
     uint64_t irq_ticks;
     uint64_t pck_token;
@@ -166,8 +172,7 @@ static int memory(void *cookie,uint64_t token,const struct a733_video_jpeg_job *
  * cleared and completion acknowledged. Stopped: the status word reads the idle value the executor requires before a
  * trigger (no completion, error or busy bit, 0x001c3f0f clear). Drained: the vendor driver ends a job at this
  * interrupt (cedar_ve.c, IOCTL_WAIT_VE_DE) and its library reads the frame with no further step; neither master has
- * an IOMMU fault. The planes are Normal non-cacheable, so no line needs invalidating; a full barrier orders the copy's
- * reads after these checks. */
+ * an IOMMU fault. The owner invalidates the cached output lines before it reads the planes. */
 static int drain(void *cookie,uint64_t token,uint64_t d)
 {
     (void)cookie;(void)d;
@@ -190,9 +195,9 @@ static int drain(void *cookie,uint64_t token,uint64_t d)
         vd.drain_value=f[scan[0]==1?1:0].micro_status&0xffffffu;
         return -1;
     }
-    __asm__ volatile("dsb sy":::"memory");
     return 1;
 }
+#ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 /* The executor's write, logged: every decoder write of the picture, in order. */
 static int logged_write(void *v,uint64_t token,uint32_t off,unsigned width,uint32_t value,uint64_t d)
 {
@@ -217,7 +222,6 @@ static int logged_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigne
     return r;
 }
 
-#ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 static const uintptr_t words[VDEC_CHECK_WORDS]={
     [VDEC_CHECK_CCU_PLL_REF]=CCU,[VDEC_CHECK_RTC_OSC]=RTC+0x160,[VDEC_CHECK_CCU_AHB]=CCU+0x500,
     [VDEC_CHECK_CCU_NSI]=CCU+0x580,[VDEC_CHECK_CCU_MBUS]=CCU+0x588,[VDEC_CHECK_CCU_PLL_VE0]=CCU+0x220,
@@ -335,7 +339,10 @@ static int do_open(void)
         refuse(VD_STEP_ENTRY,0);
         goto refused;
     }
-    if(tokens()<0)goto refused;
+    if(tokens()<0){
+        if(atomic_load(&vd.dev.phase)==OS_DEVICE_FAULT){copy_record();return -1;}
+        goto refused;
+    }
     RECORD(if(!read_words(vd.info.entry)){refuse(VD_STEP_ENTRY_WORDS,0);goto refused;})
     /* The binding's entry hold, its row request, then hold A, the lock wait and hold B in one call after the ON
      * answer, then the identity. The owner answers on the row's wake, which notifies this task; the wait blocks until
@@ -403,30 +410,71 @@ static const struct large_slot *region(uint32_t index,uint64_t offset,uint32_t b
         return NULL;
     return offset<=l->bytes&&bytes<=l->bytes-offset?l:NULL;
 }
-/* Sized from the picture: used bytes in whole pages, between two poisoned guard pages that no master maps. */
-static int buffer(struct vd_buffer *b,uint32_t used)
+static uint32_t page_bytes(uint32_t bytes){return (bytes+4095u)&~4095u;}
+static uint32_t cache_bytes(uint32_t bytes){return (bytes+63u)&~63u;}
+
+/* Reserve one guarded IOVA aperture for each plane. Physical pages are
+ * mapped as capacity grows, and the apertures are reused for every frame. */
+static int reserve_buffers(void)
 {
-    const uint32_t mapped=(used+4095u)&~4095u;
-    const uint64_t bytes=(uint64_t)mapped+2u*VD_GUARD;
-    uint8_t *a=os_owner_memory_below(bytes,4096,OS_MEMORY_DEVICE,A733_IOMMU_PHYSICAL_LIMIT);
-    uint64_t iova=0;
-    if(!a||os_iommu_iova(bytes,4096,&iova)!=1)return 0;
-    memset(a,VD_POISON,(size_t)bytes);
-    *b=(struct vd_buffer){a+VD_GUARD,iova+VD_GUARD,mapped,used};
+    if(vd.buffer[0].iova)return 1;
+    uint64_t iova;
+    if(os_iommu_iova((uint64_t)capacity[0]+capacity[1]+capacity[2]+6u*VD_GUARD,4096,&iova)!=1)return 0;
+    for(unsigned i=0;i<3;++i){
+        vd.buffer[i].iova=iova+VD_GUARD;
+        iova+=(uint64_t)capacity[i]+2u*VD_GUARD;
+    }
     return 1;
 }
-/* 0 when every guard byte, and every plane byte past the padded plane, still holds the poison; otherwise the buffer
- * (1 input, 2 luma, 3 chroma) of the first change, with 0x10 for a plane's tail. */
-static uint32_t guards(void)
+
+static struct a733_iommu_span buffer_span(const struct vd_buffer *b, unsigned i)
+{
+    return (struct a733_iommu_span){b->iova,(uintptr_t)b->cpu,b->mapped,i?A733_IOMMU_WRITE:A733_IOMMU_READ};
+}
+
+/* Resize after the preceding frame drained. The translation is retired
+ * before recycling its old physical pages. An uncertain new mapping keeps
+ * the new pages owned until teardown, as an uncertain job does. */
+static int grow_buffer(unsigned i,uint32_t used)
+{
+    struct vd_buffer *b=&vd.buffer[i];
+    if(b->mapped>=used)return 1;
+    uint32_t mapped=page_bytes(used);
+    if(b->mapped&&mapped<2u*b->mapped)mapped=2u*b->mapped;
+    if(mapped>capacity[i])mapped=capacity[i];
+    uint8_t *a=os_owner_memory_below((uint64_t)mapped+2u*VD_GUARD,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
+    if(!a)return 0;
+    uint8_t *old=b->cpu;
+    if(vd.attached){
+        const struct a733_iommu_span old_span=buffer_span(b,i);
+        if(os_iommu_unmap(&old_span,1)!=1){
+            (void)os_owner_private_memory_release(a);
+            return -1;
+        }
+    }
+    RECORD(memset(a,VD_POISON,VD_GUARD);memset(a+VD_GUARD+mapped,VD_POISON,VD_GUARD);)
+    b->cpu=a+VD_GUARD;
+    b->mapped=mapped;
+    if(old&&!os_owner_private_memory_release(old-VD_GUARD))return -1;
+    if(vd.attached){
+        const struct a733_iommu_span span=buffer_span(b,i);
+        if(os_iommu_map(&span,1)!=1)return -1;
+    }
+    return 1;
+}
+
+#ifdef SUNSTONE_VIDEO_DECODE_MEASURE
+static uint32_t guards(const uint32_t used[3])
 {
     for(unsigned i=0;i<3;++i){
         const struct vd_buffer *b=&vd.buffer[i];
-        const volatile uint8_t *g=b->cpu-VD_GUARD;
+        const uint8_t *g=b->cpu-VD_GUARD;
         for(uint32_t k=0;k<VD_GUARD;++k)if(g[k]!=VD_POISON||g[VD_GUARD+b->mapped+k]!=VD_POISON)return 1u+i;
-        if(i)for(uint32_t k=b->used;k<b->mapped;++k)if(((const volatile uint8_t *)b->cpu)[k]!=VD_POISON)return 0x11u+i;
+        if(i)for(uint32_t k=used[i];k<b->mapped;++k)if(b->cpu[k]!=VD_POISON)return 0x11u+i;
     }
     return 0;
 }
+#endif
 /* INTID 81's enable, pending and active words, read under the register lock. */
 static int gic_words(uint32_t w[3])
 {
@@ -495,39 +543,52 @@ static int do_decode(void)
     if(!timely()||atomic_load_explicit(&vd.dev.quiesce_wanted,memory_order_acquire))return refuse(VD_STEP_DECODE_TIMEOUT,0);
     RECORD(vd.info.decode.begin_ticks=ss_counter_ticks();)
     const struct ss_video_decode_jpeg *j=&vd.job;
-    if(vd.decoded)return refuse(VD_STEP_DECODE,1);
     const struct large_slot *in=region(j->input_region,j->input_offset,j->input_bytes,0);
     const struct large_slot *out=region(j->output_region,j->output_offset,j->output_bytes,1);
-    if(!in||j->input_bytes>UINT32_C(0x1000000))return refuse(VD_STEP_DECODE_INPUT,0);
+    if(!in||j->input_bytes>VD_MAX_INPUT)return refuse(VD_STEP_DECODE_INPUT,0);
     if(!out)return refuse(VD_STEP_DECODE_OUTPUT,0);
     const uint8_t *src=(const uint8_t *)(uintptr_t)(in->base+j->input_offset);
     uint8_t *dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
     if((uintptr_t)src<(uintptr_t)dst+j->output_bytes&&(uintptr_t)dst<(uintptr_t)src+j->input_bytes)
         return refuse(VD_STEP_DECODE_OUTPUT,1);
-    /* The open's one decode: its buffers and device addresses stay reserved for the session. */
-    vd.decoded=1;
     struct vd_buffer *b=vd.buffer;
-    if(!buffer(&b[0],j->input_bytes))return refuse(VD_STEP_DECODE_MEMORY,0);
-    memset(b[0].cpu,0,b[0].mapped);memcpy(b[0].cpu,src,j->input_bytes);
-    /* The owner's copy is what the executor parses and the decoder reads. */
+    int grown=grow_buffer(0,j->input_bytes);
+    if(grown!=1)return grown<0?decode_fault(VD_STEP_DECODE_MEMORY,0):refuse(VD_STEP_DECODE_MEMORY,0);
+    const uint32_t input_bytes=page_bytes(j->input_bytes);
+    memcpy(b[0].cpu,src,j->input_bytes);
+    memset(b[0].cpu+j->input_bytes,0,input_bytes-j->input_bytes);
     struct a733_video_jpeg pic;
-    if(!a733_video_jpeg_parse(b[0].cpu,j->input_bytes,&pic)||!pic.width||!pic.height||pic.width>1920||pic.height>1080)
-        return refuse(VD_STEP_DECODE_INPUT,1);
+    if(!a733_video_jpeg_parse(b[0].cpu,j->input_bytes,&pic)||!pic.width||!pic.height||
+       pic.width>VD_MAX_WIDTH||pic.height>VD_MAX_HEIGHT)return refuse(VD_STEP_DECODE_INPUT,1);
     vd.width=pic.width;vd.height=pic.height;vd.stride=(vd.width+31u)&~31u;vd.rows=(vd.height+31u)&~31u;
     const uint32_t cw=(vd.width+1u)/2u,ch=(vd.height+1u)/2u,active=vd.width*vd.height+2u*cw*ch;
     if(j->output_bytes<active)return refuse(VD_STEP_DECODE_OUTPUT,2);
-    if(!buffer(&b[1],vd.stride*vd.rows)||!buffer(&b[2],vd.stride*vd.rows/2u))return refuse(VD_STEP_DECODE_MEMORY,1);
     uint32_t g[3];
     if(!gic_words(g))return refuse(VD_STEP_DECODE_IRQ,0);
-    if((g[0]|g[1]|g[2])&VD_INTID_BIT||atomic_load(&vd.irq_count))
-        return refuse(VD_STEP_DECODE_IRQ,(g[0]&VD_INTID_BIT?4u:0)|(g[1]&VD_INTID_BIT?1u:0)|(g[2]&VD_INTID_BIT?2u:0)|
-            atomic_load(&vd.irq_count)<<8);
-    static struct a733_video_jpeg_ops logged_ops;
-    logged_ops=*a733_video_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
-    const struct a733_video_jpeg_job job={b[0].cpu,j->input_bytes,b[0].iova,b[0].mapped,b[1].iova,b[1].mapped,
+    if((g[0]|g[1]|g[2])&VD_INTID_BIT)
+        return refuse(VD_STEP_DECODE_IRQ,(g[0]&VD_INTID_BIT?4u:0)|(g[1]&VD_INTID_BIT?1u:0)|(g[2]&VD_INTID_BIT?2u:0));
+
+    const uint32_t used[3]={input_bytes,vd.stride*vd.rows,vd.stride*vd.rows/2u};
+    for(unsigned i=1;i<3;++i){
+        grown=grow_buffer(i,used[i]);
+        if(grown!=1)return grown<0?decode_fault(VD_STEP_DECODE_MEMORY,i):refuse(VD_STEP_DECODE_MEMORY,i);
+    }
+    if(!reserve_buffers())return refuse(VD_STEP_DECODE_MEMORY,3);
+    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)b[0].cpu,input_bytes))
+        return decode_fault(VD_STEP_DECODE_MEMORY,0);
+    uint32_t maintained[3]={input_bytes,cache_bytes(used[1]),cache_bytes(used[2])};
+    for(unsigned i=1;i<3;++i){
+        RECORD(memset(b[i].cpu+used[i],VD_POISON,b[i].mapped-used[i]);maintained[i]=b[i].mapped;)
+        if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)b[i].cpu,maintained[i]))
+            return decode_fault(VD_STEP_DECODE_MEMORY,i);
+    }
+    struct a733_video_jpeg_ops ops=*a733_video_platform_jpeg_ops();
+    ops.write_many=a733_video_platform_jpeg_write_many;
+    RECORD(ops.write=logged_write;ops.write_many=logged_many;)
+    const struct a733_video_jpeg_job job={b[0].cpu,j->input_bytes,b[0].iova,input_bytes,b[1].iova,b[1].mapped,
         b[2].iova,b[2].mapped};
     memset(&vd.run,0,sizeof(vd.run));vd.writes=0;vd.drain_step=0;vd.drain_value=0;
-    if(!a733_video_jpeg_begin(&vd.run,&logged_ops,&vd.platform,&job,vd.limit))return refuse(VD_STEP_DECODE,2);
+    if(!a733_video_jpeg_begin_parsed(&vd.run,&ops,&vd.platform,&job,&pic,vd.limit))return refuse(VD_STEP_DECODE,2);
     struct a733_video_jpeg_run *r=&vd.run;
     /* Everything up to the trigger, the last programming write. */
     if(advance_to(A733_VIDEO_JPEG_PROGRAM,658)!=1)return decode_fault(VD_STEP_DECODE_RUN,at(r));
@@ -567,16 +628,18 @@ static int do_decode(void)
         return decode_fault(vd.drain_step?vd.drain_step:VD_STEP_DECODE_RUN,vd.drain_step?vd.drain_value:at(r));
     RECORD(vd.info.decode.finish_ticks=ss_counter_ticks();
         if(!gic_words(vd.info.decode.gic))return decode_fault(VD_STEP_DECODE_GIC,0x100);)
-    const uint32_t guard=guards();
-    RECORD(vd.info.decode.guard=guard;)
-    if(guard)return decode_fault(VD_STEP_DECODE_GUARD,guard);
+    for(unsigned i=1;i<3;++i)
+        if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)b[i].cpu,maintained[i]))
+            return decode_fault(VD_STEP_DECODE_MEMORY,i);
+    RECORD(const uint32_t guard=guards(used);vd.info.decode.guard=guard;
+        if(guard)return decode_fault(VD_STEP_DECODE_GUARD,guard);)
     /* The active pixels: Y rows, then Cb and Cr rows from the chroma buffer (Cb then Cr, stride / 2). */
     const uint32_t w=vd.width,h=vd.height,cb=vd.stride*vd.rows/4u;
     for(uint32_t y=0;y<h;++y)memcpy(dst+(size_t)y*w,b[1].cpu+(size_t)y*vd.stride,w);
     for(uint32_t plane=0;plane<2;++plane)
         for(uint32_t y=0;y<ch;++y)
             memcpy(dst+(size_t)w*h+(size_t)plane*cw*ch+(size_t)y*cw,b[2].cpu+(size_t)plane*cb+(size_t)y*(vd.stride/2u),cw);
-    storage_digest_bytes(dst,active,o->sha256);
+    RECORD(storage_digest_bytes(dst,active,o->sha256);)
     o->width=w;o->height=h;o->output_bytes=active;o->status=r->status;o->done_ticks=ss_counter_ticks();
     decode_record();
     RECORD(vd.info.decode.output_bytes=active;vd.info.decode.done_ticks=o->done_ticks;
@@ -601,7 +664,7 @@ static int do_close(void)
         const int r=os_gic_mask_wait(&vd.gic);
         if(r!=1){copy_record();return fail(VD_STEP_CLOSE_GIC,(uint32_t)r&0xffffffu);}
     }
-    const unsigned drained=!faulted&&vd.run.state==A733_VIDEO_JPEG_DONE;
+    const unsigned drained=!faulted;
     if(vd.attached&&drained){
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();return fail(VD_STEP_CLOSE_DETACH,0);}
         vd.attached=0;
