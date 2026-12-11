@@ -8,7 +8,7 @@
  #ifdef SUNSTONE_TASK_DEADLINES
  #include "sunstone_deadline.h"
  #endif
-@@ -102,6 +103,8 @@
+@@ -117,6 +118,8 @@
  }
  _Noreturn void platform_panic(const char *file,unsigned line)
  {
@@ -17,7 +17,47 @@
      (void)file;
      register uint64_t s __asm__("x0")=4;
      register uint64_t d __asm__("x1")=line;
-@@ -197,7 +200,21 @@
+@@ -153,6 +156,10 @@
+ void platform_tick_setup(void)
+ {
+     configASSERT(core()==0);
++#ifdef SUNSTONE_CPU0_ONESHOT
++    __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
++    ss_kernel_timebase(a733_smp_counter(), A733_SMP_COUNTER_HZ / configTICK_RATE_HZ);
++#else
+     tick_state.interval=A733_SMP_COUNTER_HZ/configTICK_RATE_HZ;
+     const uint64_t epoch=a733_smp_counter();
+     tick_state.next=epoch;platform_tick_ack();
+@@ -160,6 +167,7 @@
+     ss_kernel_timebase(epoch,tick_state.interval);
+     uint64_t one=1;
+     __asm__ volatile("msr cntp_ctl_el0,%0\n isb"::"r"(one):"memory");
++#endif
+ }
+ /* CNTP_CTL_EL0.ISTATUS: the counter has reached the compare value. */
+ static inline uint64_t tick_due(void)
+@@ -179,6 +187,12 @@
+     const uint64_t deadline=diagnostic_state.deadline;
+     if(deadline!=A733_SMP_NO_DEADLINE && a733_smp_counter()>=deadline)a733_smp_exit_privileged(3,interrupt);
+     if(interrupt==30 && !c) {
++#ifdef SUNSTONE_CPU0_ONESHOT
++        if (tick_due()) {
++            ++a733_smp_core_results[c].ticks;
++            ss_kernel_local_timer_irq();
++        }
++#else
+ #ifdef SUNSTONE_A733_PERF_SESSION
+         a733_perf_tick_irq();
+ #endif
+@@ -206,6 +220,7 @@
+                 }
+             }
+         }
++#endif
+ #if configSS_LOCAL_TIMERS
+     } else if(interrupt==30 && c<8) {
+         /* CPUs 1-7 arm their own timers (kernel/scheduler/freertos.c). */
+@@ -227,7 +242,21 @@
  #ifdef SUNSTONE_A733_IRQ_TABLE
      } else if(interrupt<1020 && a733_irq_table_dispatch((unsigned)interrupt,c)) {
  #endif
