@@ -31,7 +31,8 @@ The common registry reserves these scopes:
 | DE_SYS | Both display-engine outputs, DMA, internal shared memory and routing, reset and power-domain writers |
 | VO0 | All output-0 shared TOP words, LCD, DSI, LVDS, reset and power-domain writers |
 | IOMMU_SYS | Both IOMMU bank clocks, resets and mapping controls |
-| PLL_VE0, PLL_VE1 and VE_DEC | Reference-parent and exclusive decoder authority for the separate codec controller |
+| PLL_VE0 and PLL_VE1 | Reference parents used by the separate codec controllers |
+| VE_DEC and VE_ENC | Video decoder and encoder ownership |
 | DISPLL1 | Local display PLL1, with direct OSC ancestry |
 
 VO0 ownership depends on DISPLL1 stability. This controller reserves VO0 and
@@ -45,8 +46,8 @@ covers stable selectors and global gates; it does not establish parent rates.
 The controller selects the necessary PLL scopes from the admitted fabric words.
 The existing PCK lease retains its clock provider separately.
 
-IOMMU mode additionally reserves VI, DE_SYS and VE_DEC against known native
-masters. It still requires authenticated exclusion and drain of all ten real
+IOMMU mode additionally reserves VI, DE_SYS, VE_DEC and VE_ENC against known
+native masters. It still requires authenticated exclusion and drain of all ten real
 masters, including consumers without registry scopes. Both banks must be
 disabled, and inherited table ownership must be resolved before preparation.
 VI, DE, video-decoder, video-encoder and USB2 power domains must remain accessible
@@ -112,10 +113,10 @@ Detailed pin sheet 9 connects PK/MCSI/PJ to the global 1.8 V net, tied to DCDC8
 on sheet 6. Board device-tree supply declarations also differ from those nets.
 
 These conflicts require board-revision and inherited-supply observations before
-pin or rail changes. The controller does not choose a voltage. Existing pin
-ownership covers PB4–PB8 only; camera PK/PE, display PD/PJ and their control pins
-still need a concrete bank-aware provider. Camera sensor I2C buses also need a
-native controller binding. The current PMIC bus reader is not that transport.
+pin or rail changes. The media clock controller does not choose a voltage. The
+native pin provider handles bank-specific camera and display pins. Camera
+control uses TWI11 on CAM1 and TWI9 on CAM2. See [pin ownership](pins.md) and
+[the native camera binding](camera-native.md).
 
 No inspected source requires a global shared-SRAM remap for this camera/display
 profile. Display-engine line buffers are internal shared memory owned by DE_SYS.
