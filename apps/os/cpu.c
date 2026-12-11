@@ -10,6 +10,7 @@
  * the thermal level. A grant that names
  * no cluster leaves every clock and voltage unchanged. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_crumb.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -60,7 +61,7 @@ int os_cpu_boot_point_needed(void)
 int os_cpu_boot_point_ok(void){return (int)atomic_load_explicit(&boot_point,memory_order_acquire);}
 int os_cpu_admit(void)
 {
-    if(!a733_cpu_clock_report(read_word,NULL,&report))return 0;
+    if(!a733_cpu_clock_report(SS_STACK_BIND(a733_cpu_clock_report.read, read_word),NULL,&report))return 0;
     const struct a733_cpu_clock_domain *big=&report.domain[A733_CPU_BIG];
     /* CPU-B at boot0's 1014 MHz point. The FEL ROM resets only the CPU-L and
      * DSU PLLs on a return, so an earlier image of the same lifetime can leave
@@ -172,6 +173,10 @@ static int clock_write(void *v,uintptr_t a,uint32_t value)
     return 1;
 }
 static const struct a733_cpu_clock_ops clock_ops={clock_now,clock_read,clock_write};
+SS_STACK_TARGET(a733_cpu_clock_ops.now, clock_now);
+SS_STACK_TARGET(a733_cpu_clock_ops.read, clock_read);
+SS_STACK_TARGET(a733_cpu_clock_ops.write, clock_write);
+SS_STACK_TARGET(a733_cpu_clock_report.read, clock_read);
 static void publish(void)
 {
     const struct a733_cpu_clock *c=&owner.driver;
@@ -323,7 +328,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         if(!entry_checked&&os_returning()){
             uint64_t now;
             if(!clock_now(&owner,&now))return REFUSED(0);
-            int admitted=os_cpu_return_entry_guard(c,policy,now,read_word,NULL);
+            int admitted=os_cpu_return_entry_guard(c,policy,now,SS_STACK_BIND(os_cpu_return_entry_guard.read, read_word),NULL);
             if(admitted<0)return refused(SUNSTONE_CRUMB_FAIL_SITE(CPU_CLOCK)|SUNSTONE_CRUMB_CPU_GUARD,SUNSTONE_CRUMB_HERE(),os_cpu_return_entry_refusal);
             if(!admitted)return 1;
             entry_checked=1;

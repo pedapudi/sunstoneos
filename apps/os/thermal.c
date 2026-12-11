@@ -6,6 +6,7 @@
  * images stop, resident images stop renewing the watchdog. Faults retain
  * the clock token, the register mutex and the masked interrupt. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -373,7 +374,7 @@ static int step(void)
         uint64_t t;
         if(thermal.driver.fault||(r!=A733_THERMAL_READY&&r!=A733_THERMAL_PENDING&&r!=A733_THERMAL_BUSY))return fault();
         if(r!=A733_THERMAL_READY)return 1;
-        if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,policy,&thermal)||
+        if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,SS_STACK_BIND(a733_thermal_policy.notify, policy),&thermal)||
            !a733_thermal_policy_cpu_limit(&thermal.policy,thermal.cpu_critical_millicelsius))
             return fault();
         thermal.active=1;
@@ -499,7 +500,15 @@ static int construct(const struct os_session *s)
     if(thermal.config.configure_adc_clock)exclusive|=A733_CLOCK_GPADC24M;else shared|=A733_CLOCK_GPADC24M;
     if(thermal.config.apb1>>24==3)shared|=A733_CLOCK_PERI0;
     if(a733_clock_acquire(&providers.shared.clocks,s->thermal_owner,shared,exclusive,deadline(),&thermal.token)!=A733_CLOCK_OK)return 0;
-    struct a733_thermal_ops ops={now,authorize,enter,leave,retain,read_register,write_register};
+    struct a733_thermal_ops ops={
+        .now_us=SS_STACK_BIND(a733_thermal_ops.now_us, now),
+        .authorize=SS_STACK_BIND(a733_thermal_ops.authorize, authorize),
+        .enter=SS_STACK_BIND(a733_thermal_ops.enter, enter),
+        .leave=SS_STACK_BIND(a733_thermal_ops.leave, leave),
+        .retain=SS_STACK_BIND(a733_thermal_ops.retain, retain),
+        .read=SS_STACK_BIND(a733_thermal_ops.read, read_register),
+        .write=SS_STACK_BIND(a733_thermal_ops.write, write_register),
+    };
     return a733_thermal_init(&thermal.driver,&thermal.config,&ops,&thermal,&providers.shared.clocks,&thermal.token);
 }
 int os_thermal_task_privileged(void (*entry)(void *),void *context)

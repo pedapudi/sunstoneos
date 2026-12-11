@@ -4,6 +4,7 @@
  * clock writer; entry authority excludes every external clock/rail writer.
  * This guard establishes configured predicates; it does not qualify B1. */
 #include "cpu-return.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_cpu_clock.h"
 #include <stdatomic.h>
 
@@ -63,7 +64,7 @@ int os_cpu_return_entry_guard(const struct a733_cpu_clock *c,
         if(!d->decoded||d->pll!=pll[i]||d->select!=mux[i])return REFUSE(i);
         const uintptr_t base=UINT64_C(0x08871000)+i*0x1000;
         uint32_t pat0,pat1,lfm;
-        if(!read(cookie,base+4,&pat0)||!read(cookie,base+8,&pat1)||!read(cookie,base+0x18,&lfm)||
+        if(!SS_STACK_CALL(os_cpu_return_entry_guard.read, read)(cookie,base+4,&pat0)||!SS_STACK_CALL(os_cpu_return_entry_guard.read, read)(cookie,base+8,&pat1)||!SS_STACK_CALL(os_cpu_return_entry_guard.read, read)(cookie,base+0x18,&lfm)||
            (pat0&(UINT32_C(3)<<29))||(pat1>>31)||(lfm>>31))return REFUSE(0x10|i);
     }
     return 1;

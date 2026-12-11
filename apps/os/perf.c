@@ -6,6 +6,7 @@
  * retune through its bootstrap task, and the readback of every block. The
  * GPU changes run through its existing privileged worker. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "perf.h"
 #include "../board/application.h"
 #include "a733_cpu_clock.h"
@@ -77,7 +78,7 @@ static int read_cpu(void *v,uintptr_t a,uint32_t *out)
 static uint32_t ccu(uint32_t offset){return a733_mmio_read32(CCU+offset);}
 static void read_words(void)
 {
-    perf.words_ok=a733_cpu_clock_report(read_cpu,0,&perf.report);
+    perf.words_ok=a733_cpu_clock_report(SS_STACK_BIND(a733_cpu_clock_report.read, read_cpu),0,&perf.report);
     perf.ref=ccu(0x000);perf.peri0=ccu(0x0a0);perf.pll_gpu=ccu(0x0e0);perf.gpu_clock=ccu(0xb20);
     perf.pll_npu=ccu(0x2a0);perf.npu_clock=ccu(0xb00);
 }
@@ -270,6 +271,9 @@ static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
     return A733_PERF_OK;
 }
 static const struct a733_perf_ops ops={now,admit,act};
+SS_STACK_TARGET(a733_perf_ops.now, now);
+SS_STACK_TARGET(a733_perf_ops.admit, admit);
+SS_STACK_TARGET(a733_perf_ops.act, act);
 
 static void put(unsigned word,uint32_t value){atomic_store_explicit(&report[word],value,memory_order_relaxed);}
 static void publish(void)
