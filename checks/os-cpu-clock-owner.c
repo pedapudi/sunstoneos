@@ -5,6 +5,7 @@
 #define a733_cpu_clock_inspect model_inspect
 #define a733_cpu_clock_burst model_burst
 #define a733_cpu_clock_request model_request
+#define a733_cpu_clock_return_big model_return_big
 #define a733_cpu_clock_settle model_settle
 #define a733_cpu_clock_report(read,cookie,out) model_report(read,cookie,out) /* function-like: the struct tag keeps its name */
 #define os_quiesce_requested model_quiesce_requested
@@ -13,6 +14,7 @@
 #undef a733_cpu_clock_inspect
 #undef a733_cpu_clock_burst
 #undef a733_cpu_clock_request
+#undef a733_cpu_clock_return_big
 #undef a733_cpu_clock_settle
 #undef a733_cpu_clock_report
 #undef os_quiesce_requested
@@ -84,6 +86,11 @@ enum a733_cpu_clock_status model_request(struct a733_cpu_clock *c,enum a733_cpu_
     if(selected==2&&requests==1)return A733_CPU_CLOCK_RETAINED;
     if(d<2)c->applied_mhz[d]=target;
     pending=1;return A733_CPU_CLOCK_PENDING;
+}
+enum a733_cpu_clock_status model_return_big(struct a733_cpu_clock *c,uint64_t end)
+{
+    check(c->closing,98);
+    return model_request(c,A733_CPU_BIG,A733_CPU_CLOCK_THROTTLE_MHZ,end);
 }
 /* A settle lowers the cluster's rail to its rate's point: 800 mV for CPU-L at 494 MHz and CPU-B at 1014 MHz in bin 4.
  * Mode 5's first settle expires instead. */

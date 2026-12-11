@@ -375,6 +375,10 @@ static int step(void)
         if(!a733_counter_clock_now(&providers.shared.counter,&t)||!a733_thermal_policy_init(&thermal.policy,t,policy,&thermal)||
            !a733_thermal_policy_cpu_limit(&thermal.policy,thermal.cpu_critical_millicelsius))
             return fault();
+#ifdef SUNSTONE_THERMAL_PERF_PASSIVE_MC
+        if(!a733_thermal_policy_cpu_passive(&thermal.policy,SUNSTONE_THERMAL_PERF_PASSIVE_MC))
+            return fault();
+#endif
         thermal.active=1;
     }
     unsigned notified=atomic_exchange_explicit(&thermal.pending,0,memory_order_acq_rel);

@@ -192,7 +192,7 @@ int os_cpu_clock_busy(void)
 {
     if(os_cpu_return_requested())return 1; /* the return lowers CPU-B within its bounded window */
     return os_granted(OS_GRANT_CPU_CLOCK)&&
-        (owner.phase!=FOLLOW||owner.driver.state!=0||(owner.perf&&os_perf_busy()));
+        (owner.phase!=FOLLOW||owner.driver.state!=0||owner.driver.cooling_work||(owner.perf&&os_perf_busy()));
 }
 /* EL0-safe: the recognizer waits for this before each timed run. */
 int os_cpu_clock_ready(void){return !os_granted(OS_GRANT_CPU_CLOCK)||(int)atomic_load_explicit(&owner.ready,memory_order_acquire);}
@@ -225,6 +225,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         if(!s||!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&config)||
            !a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,
                &providers.shared.pmic,policy))return REFUSED(0);
+        c->reserve_close=os_returning()&&config.grant.max_mhz[A733_CPU_BIG]>A733_CPU_CLOCK_THROTTLE_MHZ;
         owner.perf=config.grant.perf!=0;
         owner.phase=INSPECT;owner.cluster=A733_CPU_LITTLE;
         if(a733_cpu_clock_inspect(c,A733_CPU_LITTLE,later(REQUEST_US))!=A733_CPU_CLOCK_PENDING)return REFUSED(0);
@@ -233,7 +234,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     /* No automatic restoration may raise a clock during successful close.
      * Existing thermal lowering remains permitted and bounded. */
     if(os_cpu_return_requested()){
-        return_clock_progress(return_request?3u:1u);c->throttled=0;
+        return_clock_progress(return_request?3u:1u);c->closing=1;
     }
     /* START has no active driver when close precedes the first owner pass. */
     enum a733_cpu_clock_status r=owner.phase==START ? A733_CPU_CLOCK_READY : a733_cpu_clock_burst(c,BURST_US);
@@ -253,6 +254,7 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
      * CPU-L and the DSU; DCDC5 above 800 mV for a CPU-L that ran raised is
      * left to the runner's rail helper, which lowers both rails. */
     if(os_cpu_return_requested()){
+        c->closing=1;
         return_clock_progress(return_request?3u:1u);
         if(r==A733_CPU_CLOCK_RETAINED||r==A733_CPU_CLOCK_INVALID)return REFUSED(r);
         if(r==A733_CPU_CLOCK_PENDING)return 1;
@@ -260,17 +262,22 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         /* A lowering that ended other than COMPLETE leaves CPU-B's rate unproven. A settle that was refused or expired
          * wrote nothing (a fault after its write is RETAINED, refused above): its rail stays as read, which the
          * published readback shows, for the runner's rail helper. */
-        if(return_started==1&&r!=A733_CPU_CLOCK_COMPLETE)return REFUSED(r);
+        if(return_started==1){
+            if(r!=A733_CPU_CLOCK_COMPLETE)return REFUSED(r);
+            ++owner.count;
+        }
         if(return_started==2&&r!=A733_CPU_CLOCK_COMPLETE&&r!=A733_CPU_CLOCK_REFUSED&&r!=A733_CPU_CLOCK_EXPIRED)return REFUSED(r);
         return_started=0;
         while(return_step<RETURN_SETTLED){
-            const unsigned step=return_step++;
+            const unsigned step=return_step;
             enum a733_cpu_clock_status s;
             if(step==0){
-                if(c->applied_mhz[A733_CPU_BIG]<=1014)continue;
-                return_clock_progress(2);return_request=1;
-                s=a733_cpu_clock_request(c,A733_CPU_BIG,1014,later(REQUEST_US));
+                if(c->applied_mhz[A733_CPU_BIG]<=A733_CPU_CLOCK_THROTTLE_MHZ){++return_step;continue;}
+                return_clock_progress(2);
+                s=a733_cpu_clock_return_big(c,later(REQUEST_US));
+                return_request=1;
             }else{
+                ++return_step;
                 const unsigned cluster=step==1?A733_CPU_LITTLE:A733_CPU_BIG;
                 if(!(c->config.grant.clusters&(1u<<cluster))||!c->rail_uv[cluster])continue;
                 return_clock_progress(6);++return_settles;
@@ -287,7 +294,6 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
         os_cpu_return_rail_uv[0]=c->rail_uv[0];os_cpu_return_rail_uv[1]=c->rail_uv[1];
         /* The lowering is a change: the published record names CPU-B at 1014 MHz and DCDC3's confirmed readback, as the
          * rails read at close do. The settles change no clock; the record carries their confirmed voltages. */
-        if(return_request)++owner.count;
         if(return_request||return_settles)publish();
         atomic_store_explicit(&return_done,1,memory_order_release);
         return_clock_progress(5);return 1;

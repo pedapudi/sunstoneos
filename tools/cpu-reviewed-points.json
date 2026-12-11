@@ -21,5 +21,11 @@
    0,
    800
   ]
+ },
+ "thermal_bin4": {
+  "reason": "Coordinator approval on 2026-12-10 for thermal cooling with the vendor sun60iw2p1-cpu-vf.dtsi v0.9 bin-4 points.",
+  "cpu-l": [[1196, 800], [1014, 800]],
+  "cpu-b": [[1404, 800], [1014, 800]],
+  "dsu": [[910, 800]]
  }
 }

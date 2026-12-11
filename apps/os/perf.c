@@ -265,8 +265,9 @@ static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
     if(v!=&perf || perf.failed || perf.cpu_busy)return A733_PERF_NOT_READY;
     if(a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL || a733_thermal_policy_seen(perf.policy)!=31)
         return A733_PERF_THERMAL;
-    /* Two changes stay for the driver's restores after a THROTTLE. */
-    if(cpu && perf.cpu->changes<cpu+2u)return A733_PERF_BUDGET;
+    /* Reserve restores for the three domains and a CPU-B bridge when the
+     * saved CPU-L rate cannot admit the fast CPU-B minimum DSU rate. */
+    if(cpu && perf.cpu->changes<cpu+A733_CPU_DOMAINS+1u+perf.cpu->reserve_close)return A733_PERF_BUDGET;
     if((blocks&A733_PERF_BIT(A733_PERF_NPU)) && !os_npu_perf_ready())return A733_PERF_NOT_READY;
 #ifdef SUNSTONE_A733_OS_GPU
     if((blocks&A733_PERF_BIT(A733_PERF_GPU)) && !os_gpu_perf_ready())return A733_PERF_NOT_READY;

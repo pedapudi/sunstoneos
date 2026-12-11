@@ -111,7 +111,7 @@ enum a733_thermal_result a733_thermal_read(struct a733_thermal *,uint64_t deadli
 enum a733_thermal_result a733_thermal_stop(struct a733_thermal *,uint64_t deadline);
 /* Fixed board thermal policy over a733_thermal_read results. Trips are the
  * pinned sun60iw2p1 thermal zones: CPUB, CPUL and GPU throttle at 90 C (CPU
- * hysteresis 2 C, GPU none) and every channel is critical at 110 C. DDR also
+ * hysteresis 2 C, GPU 3.304 C) and every channel is critical at 110 C. DDR also
  * throttles at 85 C with 2 C hysteresis, a board trip for the LPDDR5
  * standard-refresh limit; the THS DDR channel is a proxy with an unknown
  * offset from the DRAM die. All trips lie in the code<=1769 branch, so the
@@ -121,6 +121,7 @@ enum a733_thermal_result a733_thermal_stop(struct a733_thermal *,uint64_t deadli
  * a replayed sample or backward time is critical. CRITICAL is terminal until
  * power removal. The policy changes no clock, voltage, power or THS state. */
 enum a733_thermal_level { A733_THERMAL_NORMAL, A733_THERMAL_THROTTLE, A733_THERMAL_CRITICAL };
+enum a733_thermal_cooling { A733_THERMAL_COOL_NONE, A733_THERMAL_COOL_STEP, A733_THERMAL_COOL_FLOOR };
 struct a733_thermal_policy {
     /* Owner task, once per level change. THROTTLE asks for reduced load that
      * still makes watchdog-credited progress; NORMAL lifts it. Both are hints
@@ -133,10 +134,11 @@ struct a733_thermal_policy {
     atomic_uint level;
     uint64_t start_us,last_us,seen_us[A733_THERMAL_SENSORS];
     int32_t millicelsius[A733_THERMAL_SENSORS];
-    uint32_t sequence,cpu_critical_millicelsius;
+    uint32_t sequence,cpu_critical_millicelsius,cpu_passive_millicelsius;
     /* Channel masks: valid reading seen, at passive trip, without a reading
      * for 1 s, critical (trip reached or no reading for 5 s). Frozen at CRITICAL. */
-    uint8_t seen,passive,stale,critical,sensor;
+    uint8_t seen,passive,stale,critical,sensor,updated;
+    enum a733_thermal_cooling cooling;
     unsigned initialized,request;
     atomic_uint published_seen; /* seen, published after the level for other tasks. */
 };
@@ -146,6 +148,9 @@ int a733_thermal_policy_init(struct a733_thermal_policy *,uint64_t now_us,
 /* Before the first update, optionally lower the CPU channels (CPUB 0, CPUL 3)
  * critical trip. Zero selects the vendor trip; values above it are refused. */
 int a733_thermal_policy_cpu_limit(struct a733_thermal_policy *,uint32_t millicelsius);
+/* Before the first update, lower the CPU passive trip for a thermal exercise.
+ * Zero selects the vendor trip. The floor threshold keeps its production reference. */
+int a733_thermal_policy_cpu_passive(struct a733_thermal_policy *,uint32_t millicelsius);
 /* Owner task only, after each a733_thermal_read, with now_us from the driver's
  * clock read after that call. The sample is read only for SAMPLE. Bounded: at
  * most one notify call. Returns the level now in force. */
@@ -153,6 +158,10 @@ enum a733_thermal_level a733_thermal_policy_update(struct a733_thermal_policy *,
     enum a733_thermal_result,const struct a733_thermal_sample *);
 /* Any task or core, for example a scheduler choosing its worker count. */
 enum a733_thermal_level a733_thermal_policy_level(const struct a733_thermal_policy *);
+/* Owner task only. THROTTLE starts at STEP for a CPU/GPU passive trip, reaches
+ * FLOOR halfway to critical, and starts at FLOOR for DDR or stale channels.
+ * FLOOR lasts until every trip clears. NORMAL and terminal CRITICAL return NONE. */
+enum a733_thermal_cooling a733_thermal_policy_cooling(const struct a733_thermal_policy *);
 /* Any task or core: the channels that have had at least one valid reading,
  * as bits in physical channel order. A level read after this call reflects
  * at least the update that published these channels. Zero before

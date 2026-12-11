@@ -304,9 +304,10 @@ enum a733_thermal_result a733_thermal_stop(struct a733_thermal *p,uint64_t deadl
  * has only the 110 C critical trip there; the passive trip at 85 C is this
  * board's, because JEDEC LPDDR5 standard refresh covers die temperatures up
  * to 85 C and no decoded boot0 field shows derated refresh
- * (docs/designs/dram-controller.md). */
+ * (docs/designs/dram-controller.md). The GPU recovery band is 56 hot-region
+ * codes at 59 mC each, covering the 3286 mC reversal in the board captures. */
 static const struct { int32_t passive,hysteresis,critical; } trips[A733_THERMAL_SENSORS]={
-    {90000,2000,110000},{85000,2000,110000},{0,0,110000},{90000,2000,110000},{90000,0,110000}};
+    {90000,2000,110000},{85000,2000,110000},{0,0,110000},{90000,2000,110000},{90000,56*59,110000}};
 #define STALE_US UINT64_C(1000000) /* The zones' 1000 ms polling delay. */
 #define LOST_US UINT64_C(5000000)
 int a733_thermal_policy_init(struct a733_thermal_policy *p,uint64_t now,
@@ -318,9 +319,22 @@ int a733_thermal_policy_init(struct a733_thermal_policy *p,uint64_t now,
 }
 int a733_thermal_policy_cpu_limit(struct a733_thermal_policy *p,uint32_t limit)
 {
-    if(!p||!p->initialized||p->sequence||p->last_us!=p->start_us||p->request||
-       a733_thermal_policy_level(p)!=A733_THERMAL_NORMAL||limit>110000)return 0;
-    p->cpu_critical_millicelsius=limit?limit:110000;return 1;
+    if (!p || !p->initialized || p->updated || limit>(uint32_t)trips[0].critical ||
+        (limit && p->cpu_passive_millicelsius>=limit)) return 0;
+    p->cpu_critical_millicelsius=limit ? limit : (uint32_t)trips[0].critical;
+    return 1;
+}
+int a733_thermal_policy_cpu_passive(struct a733_thermal_policy *p,uint32_t limit)
+{
+    if (!p || !p->initialized || p->updated || (limit &&
+        (limit<=(uint32_t)trips[0].hysteresis || limit>(uint32_t)trips[0].passive ||
+         limit>=p->cpu_critical_millicelsius))) return 0;
+    p->cpu_passive_millicelsius=limit;
+    return 1;
+}
+enum a733_thermal_cooling a733_thermal_policy_cooling(const struct a733_thermal_policy *p)
+{
+    return p && p->initialized ? p->cooling : A733_THERMAL_COOL_NONE;
 }
 unsigned a733_thermal_policy_seen(const struct a733_thermal_policy *p)
 {
@@ -336,8 +350,10 @@ enum a733_thermal_level a733_thermal_policy_update(struct a733_thermal_policy *p
     enum a733_thermal_result r,const struct a733_thermal_sample *s)
 {
     if (!p || !p->initialized) return A733_THERMAL_CRITICAL;
+    p->updated=1;
     unsigned old=atomic_load_explicit(&p->level,memory_order_relaxed);
     if (old!=A733_THERMAL_CRITICAL) {
+        int floor=p->cooling==A733_THERMAL_COOL_FLOOR;
         if (now<p->last_us || (r==A733_THERMAL_SAMPLE ? !s || (s->valid&~MASK) ||
             s->sequence<=p->sequence || s->observed_us<p->last_us || s->observed_us>now :
             r!=A733_THERMAL_AGAIN && r!=A733_THERMAL_BUSY)) p->sensor=1;
@@ -354,17 +370,24 @@ enum a733_thermal_level a733_thermal_policy_update(struct a733_thermal_policy *p
                 uint64_t age=now-((p->seen&bit) ? p->seen_us[i] : p->start_us);
                 int32_t t=p->millicelsius[i];
                 p->stale=(uint8_t)(age>STALE_US ? p->stale|bit : p->stale&~bit);
-                int32_t critical=trips[i].critical;
-                if ((i==0||i==3) && p->cpu_critical_millicelsius<(uint32_t)critical)
-                    critical=(int32_t)p->cpu_critical_millicelsius;
+                const int cpu=i==0 || i==3;
+                int32_t critical=cpu ? (int32_t)p->cpu_critical_millicelsius : trips[i].critical;
                 if (age>LOST_US || ((p->seen&bit) && t>=critical)) p->critical|=bit;
                 if (!trips[i].passive || !(p->seen&bit)) continue;
-                if (t>=trips[i].passive) p->passive|=bit;
-                else if (t<trips[i].passive-trips[i].hysteresis) p->passive&=(uint8_t)~bit;
+                int32_t passive=cpu && p->cpu_passive_millicelsius ?
+                    (int32_t)p->cpu_passive_millicelsius : trips[i].passive;
+                if (t>=passive) {
+                    p->passive|=bit;
+                    /* A fixture can move the first CPU trip. The second still
+                     * uses the production passive trip and the effective stop. */
+                    if (i==1 || t>=trips[i].passive+(critical-trips[i].passive)/2) floor=1;
+                } else if (t<passive-trips[i].hysteresis) p->passive&=(uint8_t)~bit;
             }
         }
         unsigned level=p->sensor || p->critical ? A733_THERMAL_CRITICAL :
             p->passive || p->stale ? A733_THERMAL_THROTTLE : A733_THERMAL_NORMAL;
+        if (level!=A733_THERMAL_THROTTLE) p->cooling=A733_THERMAL_COOL_NONE;
+        else p->cooling=floor || p->stale ? A733_THERMAL_COOL_FLOOR : A733_THERMAL_COOL_STEP;
         /* Channels publish after the level, so a reader that sees a channel
          * also sees the level that its reading produced. */
         if (level!=old) atomic_store_explicit(&p->level,level,memory_order_release);

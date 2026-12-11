@@ -3,6 +3,7 @@
  * are the kernel's, and the counter is the shim's A733 counter set by each command. The
  * sensor device, the GIC, the CPU clock step and the board lifetime are modeled at their
  * boundary. checks/os-thermal-cadence.py drives it over a pipe: one command per line. */
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "host_rtos.h"
@@ -165,8 +166,75 @@ static void commands(void *unused)
         fflush(stdout);
     }
 }
+static int count_levels(void *cookie, enum a733_thermal_level level)
+{
+    ++((unsigned *)cookie)[level];
+    return 1;
+}
+
+static enum a733_thermal_level cooling_sample(struct a733_thermal_policy *p,
+    int32_t big, int32_t ddr, int32_t little, int32_t gpu, enum a733_thermal_cooling expected)
+{
+    struct a733_thermal_sample sample={
+        .observed_us=p->last_us+25000, .sequence=p->sequence+1, .valid=31,
+        .millicelsius={big,ddr,40000,little,gpu}
+    };
+    enum a733_thermal_level level=a733_thermal_policy_update(p,sample.observed_us,A733_THERMAL_SAMPLE,&sample);
+    assert(a733_thermal_policy_cooling(p)==expected);
+    assert((level==A733_THERMAL_THROTTLE)==(expected!=A733_THERMAL_COOL_NONE));
+    return level;
+}
+
+static void check_cooling(void)
+{
+    struct a733_thermal_policy p={0};
+    unsigned notifications[3]={0};
+    assert(a733_thermal_policy_init(&p,0,count_levels,notifications));
+    cooling_sample(&p,90000,40000,40000,40000,A733_THERMAL_COOL_STEP);
+    cooling_sample(&p,99999,40000,40000,40000,A733_THERMAL_COOL_STEP);
+    cooling_sample(&p,100000,40000,40000,40000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,40000,90000,40000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,40000,88000,40000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,40000,87999,40000,A733_THERMAL_COOL_NONE);
+    assert(notifications[A733_THERMAL_THROTTLE]==1 && notifications[A733_THERMAL_NORMAL]==1);
+    cooling_sample(&p,40000,40000,40000,90034,A733_THERMAL_COOL_STEP);
+    cooling_sample(&p,40000,40000,40000,86730,A733_THERMAL_COOL_STEP);
+    cooling_sample(&p,40000,40000,40000,86671,A733_THERMAL_COOL_NONE);
+    cooling_sample(&p,40000,40000,40000,100000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,40000,40000,40000,A733_THERMAL_COOL_NONE);
+    cooling_sample(&p,40000,85000,40000,40000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,83000,40000,40000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,82999,40000,40000,A733_THERMAL_COOL_NONE);
+    assert(a733_thermal_policy_update(&p,p.last_us+1000001,A733_THERMAL_AGAIN,NULL)==A733_THERMAL_THROTTLE);
+    assert(a733_thermal_policy_cooling(&p)==A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,40000,90000,40000,A733_THERMAL_COOL_FLOOR);
+    cooling_sample(&p,40000,40000,40000,40000,A733_THERMAL_COOL_NONE);
+
+    struct a733_thermal_policy lower_stop={0};
+    assert(a733_thermal_policy_init(&lower_stop,0,count_levels,notifications));
+    assert(a733_thermal_policy_cpu_limit(&lower_stop,104000));
+    cooling_sample(&lower_stop,40000,40000,96999,40000,A733_THERMAL_COOL_STEP);
+    cooling_sample(&lower_stop,40000,40000,97000,40000,A733_THERMAL_COOL_FLOOR);
+
+    struct a733_thermal_policy exercise={0};
+    assert(a733_thermal_policy_init(&exercise,0,count_levels,notifications));
+    assert(a733_thermal_policy_cpu_limit(&exercise,70000));
+    assert(!a733_thermal_policy_cpu_passive(&exercise,70000));
+    assert(!a733_thermal_policy_cpu_passive(&exercise,2000));
+    assert(!a733_thermal_policy_cpu_passive(&exercise,90001));
+    assert(a733_thermal_policy_cpu_passive(&exercise,0));
+    assert(a733_thermal_policy_cpu_passive(&exercise,50000));
+    cooling_sample(&exercise,40000,40000,49999,40000,A733_THERMAL_COOL_NONE);
+    assert(!a733_thermal_policy_cpu_passive(&exercise,52000));
+    cooling_sample(&exercise,40000,40000,50000,40000,A733_THERMAL_COOL_STEP);
+    cooling_sample(&exercise,69999,40000,40000,40000,A733_THERMAL_COOL_STEP);
+    assert(cooling_sample(&exercise,70000,40000,40000,40000,A733_THERMAL_COOL_NONE)==A733_THERMAL_CRITICAL);
+    assert(cooling_sample(&exercise,40000,40000,40000,40000,A733_THERMAL_COOL_NONE)==A733_THERMAL_CRITICAL);
+}
+
 int main(void)
 {
+    check_cooling();
     if(!os_quiesce_register(&thermal_quiesce))abort();
     host_rtos_run(commands,NULL,2,1000000);return 0;
 }
