@@ -68,6 +68,7 @@ def main():
         a.typec/'include/a733_typec.h',a.twi/'include/a733_twi.h',root/'drivers/usb/host/tusb_config.h',root/'drivers/usb/host/hub.patch',root/'checks/register_latency.h'])
     for directory in [root/'include',root/'runtime/include',root/'platform/a733',freertos,a.port]:
         paths.update(directory.glob('*.h'))
+    paths.update((root/'drivers/usb/host').glob('stack-*.patch'))
     paths.update(tiny.rglob('*.h'))
     def saved(path):
         return out/'inputs'/str(path.resolve()).lstrip('/')

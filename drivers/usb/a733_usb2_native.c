@@ -56,9 +56,9 @@ void a733_usb2_native_leave(struct a733_usb2_native *n)
     if(client)xTaskNotifyGive((TaskHandle_t)n->owner_task);
 }
 static int now(void *cookie,uint64_t *value)
-{struct a733_usb2_native *n=cookie;return a733_platform_lock_live(n->locks)&&n->locks->now(n->locks->context,value);}
+{struct a733_usb2_native *n=cookie;return a733_platform_lock_live(n->locks)&&SS_STACK_CALL(a733_platform_locks.now, n->locks->now)(n->locks->context,value);}
 static int admit(void *cookie,const struct a733_usb2_platform_config *c)
-{struct a733_usb2_native *n=cookie;return current(n)&&c==&n->platform.config?n->admit(n->admission_context,c):-1;}
+{struct a733_usb2_native *n=cookie;return current(n)&&c==&n->platform.config?SS_STACK_CALL(a733_usb2_native.admit, n->admit)(n->admission_context,c):-1;}
 static int enter(void *cookie,uint64_t d)
 {
     struct a733_usb2_native *n=cookie;if(!current(n))return -1;

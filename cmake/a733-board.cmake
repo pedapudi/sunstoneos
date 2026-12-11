@@ -86,13 +86,16 @@ if(NOT ss_source_status EQUAL 0)
     "run tools/fetch-sources.py pcie-sunxi-cadence-combophy-c")
 endif()
 set(board_host_tiny "${board_build}/tinyusb-ss")
+set(board_tiny_stack_patches "${board_root}/drivers/usb/host/stack-usbh.patch"
+  "${board_root}/drivers/usb/host/stack-osal-none.patch")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${board_root}/drivers/usb/host/superspeed.py"
   --source "${TINYUSB_DIR}/src" --output "${board_host_tiny}" RESULT_VARIABLE ss_stack_status)
 if(NOT ss_stack_status EQUAL 0)
   message(FATAL_ERROR "Pinned TinyUSB SuperSpeed preparation failed")
 endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${board_root}/drivers/usb/host/superspeed.py"
-  "${board_root}/drivers/usb/host/cadence-source.py" "${board_cadence_source}" "${board_root}/sources.lock.json")
+  "${board_root}/drivers/usb/host/cadence-source.py" "${board_cadence_source}" "${board_root}/sources.lock.json"
+  ${board_tiny_stack_patches})
 set(board_host_sources "${board_root}/drivers/usb/a733_xhci_tinyusb.c"
   "${board_build}/hub-native.c"
   "${board_host_tiny}/tusb.c" "${board_host_tiny}/host/usbh.c"
@@ -151,7 +154,7 @@ file(GLOB_RECURSE board_external_headers "${SUNSTONE_RSN_DIR}/src/*.h"
   "${SUNSTONE_NETWORK_C_HEADERS}/*.h")
 set(board_inputs "${board_cadence_source}" "${board_root}/drivers/usb/host/cadence-source.py" "${board_root}/drivers/usb/host/superspeed.py" ${board_all_sources} ${board_external_headers} ${board_host_sources} ${storage_inputs}
   "${board_root}/apps/board/boot.patch" "${board_root}/drivers/usb/host/hub.patch"
-  "${TINYUSB_DIR}/src/host/hub.c" "${CMAKE_CURRENT_LIST_FILE}")
+  "${TINYUSB_DIR}/src/host/hub.c" "${CMAKE_CURRENT_LIST_FILE}" ${board_tiny_stack_patches})
 # The board and its host objects also include these private headers.
 file(GLOB board_headers "${board_root}/apps/board/*.h" "${board_root}/network/include/*.h"
   "${board_root}/drivers/usb/*.h" "${board_root}/drivers/usb/host/*.h")

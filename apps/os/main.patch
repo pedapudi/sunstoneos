@@ -423,3 +423,12 @@
  #endif
      }
      if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);
+@@ -543,7 +730,7 @@
+     struct device_memory_pool *pool=a733_memory_uncached_init();
+     if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[4],pool,
+        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,
+-       &board.typec.provider,host_admit,&board))platform_panic("board usb2",8);
++       &board.typec.provider,SS_STACK_BIND(a733_usb2_native.admit, host_admit),&board))platform_panic("board usb2",8);
+ #ifdef SUNSTONE_BOARD_USB2_IRQ
+     if(!board_host_irq_bind())platform_panic("board usb2 irq",8);
+ #endif

@@ -1898,6 +1898,12 @@ usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)
 {
     static const usbh_class_driver_t driver={.name="UVC",.init=camera_class_init,.deinit=camera_class_deinit,
         .open=camera_class_open,.set_config=camera_class_config,.xfer_cb=camera_class_transfer,.close=camera_disconnect};
+    SS_STACK_TABLE(tinyusb_host.class.init, driver, init);
+    SS_STACK_TABLE(tinyusb_host.class.deinit, driver, deinit);
+    SS_STACK_TABLE(tinyusb_host.class.open, driver, open);
+    SS_STACK_TABLE(tinyusb_host.class.set_config, driver, set_config);
+    SS_STACK_TABLE(tinyusb_host.class.xfer_cb, driver, xfer_cb);
+    SS_STACK_TABLE(tinyusb_host.class.close, driver, close);
     *count=host&&host->generic_host?1:0;return &driver;
 }
 #else
