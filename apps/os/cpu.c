@@ -186,13 +186,13 @@ static void publish(void)
     atomic_store_explicit(&parked_max_us,c->parked_max_us,memory_order_relaxed);
     atomic_store_explicit(&record,pack(points,mv,owner.count),memory_order_release);
 }
-/* Thermal task: 1 while the owner has work that needs its next pass within a tick (a session that grants the clock and
- * a driver that is not idle, or an owner that has not reached FOLLOW). An ungranted session, or a granted one that is
- * following the thermal level, lets the task sleep until its next reading. */
+/* The thermal task retries clock and performance-mode work in one millisecond. Once both
+ * owners are idle it sleeps until a notification or its next sensor reading. */
 int os_cpu_clock_busy(void)
 {
     if(os_cpu_return_requested())return 1; /* the return lowers CPU-B within its bounded window */
-    return os_granted(OS_GRANT_CPU_CLOCK)&&(owner.phase!=FOLLOW||owner.driver.state!=0);
+    return os_granted(OS_GRANT_CPU_CLOCK)&&
+        (owner.phase!=FOLLOW||owner.driver.state!=0||(owner.perf&&os_perf_busy()));
 }
 /* EL0-safe: the recognizer waits for this before each timed run. */
 int os_cpu_clock_ready(void){return !os_granted(OS_GRANT_CPU_CLOCK)||(int)atomic_load_explicit(&owner.ready,memory_order_acquire);}

@@ -56,6 +56,10 @@ static struct {
 } perf;
 /* USB0's command: number<<32 | command<<12 | selection; 0 when empty. */
 static atomic_uint_fast64_t mailbox;
+int os_perf_busy(void)
+{
+    return perf.phase!=SERVE || perf.engine.phase!=0 || atomic_load_explicit(&mailbox,memory_order_acquire)!=0;
+}
 /* The report, written by the thermal task under report_sequence (odd while
  * writing) and copied by USB0. Words are atomics, so a racing copy is
  * defined; the sequence detects it. */
@@ -411,7 +415,10 @@ void os_perf_usb(unsigned command,uint32_t selection,uint64_t epoch,uint8_t out[
         else if(!stable || r->state ||
                 !atomic_compare_exchange_strong_explicit(&mailbox,&empty,(uint64_t)next<<32|command<<12|selection,
                     memory_order_acq_rel,memory_order_acquire))r->answer=OS_PERF_ANSWER_BUSY;
-        else {r->answer=OS_PERF_ANSWER_ACCEPTED;r->number=next++;if(!next)next=1;}
+        else {
+            r->answer=OS_PERF_ANSWER_ACCEPTED;r->number=next++;if(!next)next=1;
+            xTaskNotifyGive(os_thermal_task_handle());
+        }
     } else if(!stable)r->answer=OS_PERF_ANSWER_BUSY;
     memcpy(out,words,OS_PERF_REPORT_BYTES);
 }

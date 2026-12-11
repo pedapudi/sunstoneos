@@ -35,6 +35,14 @@ struct os_session perf_model_session={.cpu_clock={.perf=1},.granted=OS_GRANT_CPU
 struct os_session perf_model_session={.cpu_clock={.perf=1},.granted=OS_GRANT_CPU_CLOCK};
 #endif
 struct providers_shim providers;
+static unsigned thermal_wakes;
+void *os_thermal_task_handle(void){return &thermal_wakes;}
+int xTaskNotifyGive(void *task)
+{
+    assert(task==os_thermal_task_handle() && atomic_load_explicit(&mailbox,memory_order_acquire));
+    ++thermal_wakes;
+    return 1;
+}
 enum { L, B, D, G, N };
 static struct {
     uint64_t now;
@@ -174,7 +182,9 @@ static int tick(void)
 static struct os_perf_report usb(unsigned command,uint32_t selection,uint64_t epoch)
 {
     uint8_t raw[OS_PERF_REPORT_BYTES];struct os_perf_report r;
+    unsigned wakes=thermal_wakes;
     os_perf_usb(command,selection,epoch,raw);memcpy(&r,raw,sizeof(r));
+    assert(thermal_wakes==wakes+(r.answer==OS_PERF_ANSWER_ACCEPTED));
     assert(r.magic==OS_PERF_REPORT_MAGIC && r.version==1 && r.bytes==OS_PERF_REPORT_BYTES &&
         r.epoch==board.session.epoch && r.generation==7);
     return r;
@@ -185,7 +195,8 @@ static struct os_perf_report wait(uint32_t number,unsigned limit)
     for(unsigned i=0;i<limit;++i) {
         (void)tick();
         struct os_perf_report r=usb(OS_PERF_REPORT,0,0);
-        if(r.completed==number && !r.state)return r;
+        if(r.completed==number && !r.state){assert(!os_perf_busy());return r;}
+        assert(os_perf_busy());
     }
     fprintf(stderr,"wait number=%u phase=%u engine=%u accepted=%u completed=%u busy=%u cancelled=%u failed=%u\n",number,perf.phase,perf.engine.phase,perf.accepted,perf.completed,perf.cpu_busy,perf.cancelled,perf.failed);
     assert(0);return usb(OS_PERF_REPORT,0,0);
@@ -210,7 +221,9 @@ int main(void)
     assert(!m.requests && !m.snapshots && usb(OS_PERF_REPORT,0,0).answer==OS_PERF_ANSWER_BUSY);
     m.level=A733_THERMAL_NORMAL;
     unsigned boot_ticks=0;
-    while(!tick())++boot_ticks;
+    assert(os_perf_busy());
+    while(!tick()){assert(os_perf_busy());++boot_ticks;}
+    assert(!os_perf_busy() && !thermal_wakes);
     struct os_perf_report r=usb(OS_PERF_REPORT,0,0);
     assert(m.mhz[L]==1794 && m.mhz[B]==2002 && m.mhz[D]==1274 && m.mv[L]==1000 && m.mv[B]==1050);
     assert(r.mode==A733_PERF_HIGH && !r.state && r.boot_mode==1 && r.bin==0x400 && r.owned==(OWNED|4u) &&
@@ -232,7 +245,7 @@ int main(void)
      * stops, then retunes the stopped NPU; a second command meanwhile is
      * answered busy. */
     r=usb(OS_PERF_SWITCH,0x200|OWNED,board.session.epoch);
-    assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1);
+    assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1 && os_perf_busy());
     assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
     for(unsigned i=0;i<100;++i){(void)tick();assert(usb(OS_PERF_REPORT,0,0).state && !m.retunes && m.mhz[L]==1794);}
     m.npu_stopped=1;
@@ -240,7 +253,7 @@ int main(void)
     assert(m.retunes==1 && m.mhz[N]==492 && (r.stopped&16u) && r.block[N].mhz==492);
 #else
     r=usb(OS_PERF_SWITCH,0x200|OWNED,board.session.epoch);
-    assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1);
+    assert(r.answer==OS_PERF_ANSWER_ACCEPTED && r.number==1 && os_perf_busy());
     assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
     r=wait(1,100);
     /* The NPU is not owned in this build: a switch that names it is refused. */
