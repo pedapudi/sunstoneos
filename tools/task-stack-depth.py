@@ -1786,6 +1786,8 @@ def main():
     parser.add_argument('--kcfi-image', type=Path, help='type-check registrations using a matching Clang KCFI build')
     parser.add_argument('--kcfi-object', type=Path, action='append', default=[],
                         help='KCFI object declaring the C ABI of a linked assembly or prebuilt target')
+    parser.add_argument('--kcfi-objects', type=Path,
+                        help='read KCFI object paths from a newline-delimited build manifest')
     args = parser.parse_args()
     if not args.spec and not args.kcfi_image and not args.native:
         parser.error('--spec, --native or --kcfi-image is required')
@@ -1793,10 +1795,15 @@ def main():
         parser.error('--spec and --native are mutually exclusive')
     if args.spec and not args.output:
         parser.error('--spec requires --output')
+    if (args.kcfi_object or args.kcfi_objects) and not args.kcfi_image:
+        parser.error('KCFI objects require --kcfi-image')
     try:
         image = Image(args.image)
         if args.kcfi_image:
-            count = verify_callback_types(image, Image(args.kcfi_image), args.kcfi_object)
+            objects = args.kcfi_object
+            if args.kcfi_objects:
+                objects = [*objects, *(Path(line) for line in args.kcfi_objects.read_text().splitlines() if line)]
+            count = verify_callback_types(image, Image(args.kcfi_image), objects)
             print(f'PASS linked callback types: {count} slots')
         if args.native:
             result = write_native_sizes(image, args.verify, args.task_report)

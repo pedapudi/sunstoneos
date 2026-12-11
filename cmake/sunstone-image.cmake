@@ -3,6 +3,8 @@ include("${CMAKE_CURRENT_LIST_DIR}/patch.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-application.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-build-identity.cmake")
 
+option(SUNSTONE_STACK_KCFI_ANALYSIS "Build an analysis ELF for the stack callback type check" OFF)
+
 function(sunstone_prepare_newlib_stack)
   if(TARGET sunstone-newlib-stack)
     return()
@@ -279,29 +281,12 @@ function(add_sunstone_image target)
   sunstone_application_closure(${IMAGE_APPLICATION} closure_inputs closure_settings "")
   list(APPEND app_inputs ${closure_inputs})
   endif()
-  set(stack_tools
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-scheduler-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-ssh-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-irq-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-gpu-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-gpu-worker-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-service-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-umem-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-npu-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-dma-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-iommu-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-pmic-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-typec-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-thermal-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-usb0-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-sd-spec.py"
-    "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
+  set(stack_size_tool "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-image.cmake"
     "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S"
-    ${stack_tools})
+    "${stack_size_tool}")
   if(area_archives)
     list(APPEND inputs "${pack}")
   endif()
@@ -347,17 +332,28 @@ function(add_sunstone_image target)
   target_sources(${target} PRIVATE "${output}/${target}-build-id.c")
   get_filename_component(cache_root "${SUNSTONE_SOURCE_CACHE}/.." ABSOLUTE)
   find_program(SUNSTONE_STACK_PYTHON NAMES python3 HINTS "${cache_root}/venv/bin" REQUIRED)
-  set(stack_size_tool "${SUNSTONE_SOURCE_ROOT}/tools/os-passive-idle-stack.py")
   target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/passive-idle-stack.S")
-  set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS ${stack_tools}
-    "${SUNSTONE_SOURCE_ROOT}/sources.lock.json")
-  add_custom_command(TARGET ${target} POST_BUILD
-    COMMAND "${SUNSTONE_STACK_PYTHON}" -B "${stack_size_tool}"
-      "$<TARGET_FILE:${target}>" --report "${output}/passive-idle-stack.json"
-      --task-report "${output}/task-stacks.json"
-      --source-cache "${SUNSTONE_SOURCE_CACHE}"
-    BYPRODUCTS "${output}/passive-idle-stack.json" "${output}/task-stacks.json"
-    VERBATIM)
+  if(SUNSTONE_STACK_KCFI_ANALYSIS)
+    # The type checker reads weak declarations before LLD coalesces them.
+    set(kcfi_objects "$<TARGET_OBJECTS:sunstone-a733-os-core>" "$<TARGET_OBJECTS:sunstone-newlib-stack>")
+    foreach(library IN LISTS devices app_libraries)
+      if(TARGET "${library}")
+        get_target_property(type "${library}" TYPE)
+        if(type STREQUAL "OBJECT_LIBRARY")
+          list(APPEND kcfi_objects "$<TARGET_OBJECTS:${library}>")
+        endif()
+      endif()
+    endforeach()
+    file(GENERATE OUTPUT "${output}/stack-kcfi-objects.txt" CONTENT "$<JOIN:${kcfi_objects},\n>\n")
+  else()
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${stack_size_tool}")
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND "${SUNSTONE_STACK_PYTHON}" -B "${stack_size_tool}"
+        "$<TARGET_FILE:${target}>" --native --report "${output}/passive-idle-stack.json"
+        --task-report "${output}/task-stacks.json"
+      BYPRODUCTS "${output}/passive-idle-stack.json" "${output}/task-stacks.json"
+      VERBATIM)
+  endif()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
   set(symbol_arguments)
   # The report of which objects call the strict and which the unaligned memory routines (cmake/codegen-align.cmake).
