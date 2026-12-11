@@ -306,7 +306,7 @@ def stream_bytes(n, seed=7):
 def static_checks(binary, base, out):
     """Write guard, POSIX-like calls through the newlib system calls, and write-size accounting."""
     results = {}
-    for name in ('guard', 'posix', 'accounting'):
+    for name in ('guard', 'posix', 'accounting', 'fragmented', 'long-cut'):
         img = out / f'{name}.img'
         harness.copy_image(base, img)
         r = subprocess.run([str(binary), name, str(img), str(BASE), str(PART_SECTORS), str(AU)], capture_output=True,

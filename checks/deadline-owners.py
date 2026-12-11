@@ -162,6 +162,10 @@ class Image:
             args = [a.strip() for a in re.split(r',\s*', operands.split('<')[0].split('//')[0])] if operands else []
             if op in ('bl', 'b') and args and re.fullmatch(r'0x[0-9a-f]+|[0-9a-f]+', args[0]):
                 target = int(args[0], 16)
+                if target in self.funcs and self.funcs[target][0].startswith('__AArch64AbsLongThunk_'):
+                    load, branch, target = struct.unpack('<IIQ', self.read(target, 16))
+                    # ld.lld's absolute range-extension thunk loads its literal target into x16.
+                    assert (load, branch) == (0x58000050, 0xd61f0200), (self.path, hex(here))
                 if target in self.funcs and target != current:
                     self.calls[current].add(target)
                     if op == 'bl' and target in create and current not in create:
@@ -209,6 +213,16 @@ class Image:
         self.sites = resolved
         self.stop = set(create)
         self.register = {a for name in REGISTER for a in self.byname.get(name, ())}
+        self.peer_entries = self.gpu_peer_entries()
+        # The OS calls these entries through the immutable linked application declarations.
+        main = struct.unpack('<3Q', self.read(self.symbols['ss_application']['st_value'], 24))[2]
+        for entry in self.byname.get('main_entry', ()):
+            if main:
+                assert main in self.funcs
+                self.calls[entry].add(main)
+        for entry in self.byname.get('peer_entry', ()):
+            assert all(peer in self.funcs for peer in self.peer_entries)
+            self.calls[entry].update(self.peer_entries)
         self.reached = {}
 
     def read(self, address, size):
@@ -269,6 +283,22 @@ class Image:
             text = self.read(name, 64)
             rows.append((text[:text.index(0)].decode(), start))
         return rows
+
+    def gpu_peer_entries(self):
+        """The main callbacks in the image's ss_gpu_shares or ss_gpu_share declaration."""
+        share = self.symbols.get('ss_gpu_shares')
+        if share and share['st_value']:
+            records, count = struct.unpack('<QI', self.read(share['st_value'], 12))
+        else:
+            share = self.symbols.get('ss_gpu_share')
+            records = share['st_value'] if share else 0
+            count = int(bool(records))
+        if not count:
+            return []
+        layout = struct.Struct('<QIIQQ')  # struct ss_gpu_share, include/sunstone_app.h
+        raw = self.read(records, count * layout.size)
+        assert len(raw) == count * layout.size, 'GPU peer declarations span more than linked application data'
+        return [row[3] for row in layout.iter_unpack(raw)]
 
     def tasks(self, roots, boundary=frozenset()):
         """The registering tasks created from roots and from the tasks those create: {(creation, entry)}. The search
@@ -348,9 +378,12 @@ def analyse(image):
         covered |= image.reach(e)
     # The tasks of each registering creation: one, or the elements of its TCB array.
     counts, arrays = {}, []
+    peers = len(image.peer_entries)
     for here, e in everything:
         counts[(here, e)] = 1
         key = image.name(e)
+        if image.funcs[e][0] == 'peer_entry':
+            counts[(here, e)] = peers
         if key in ARRAYS:
             function, array, _ = ARRAYS[key]
             sites = [site for site in image.sites if e in ([site[2]] if site[2] else site[3])]

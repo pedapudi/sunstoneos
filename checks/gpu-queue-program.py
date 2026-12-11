@@ -75,7 +75,7 @@ for name,binary in [('empty',bytes(8)),('short',blob[:-1]),('header',bytes([0])+
     other=copy.deepcopy(m);other['program_sha256']=c.digest(binary);refused('reject-'+name,binary,other)
 # Both coefficient allocations are supported. Code identity binds the complete
 # compiler binary while the emitted instruction array excludes its header.
-for size,coeff in [(8128,3),(4,7)]:
+for size,coeff in [(8128,3),(4,7),(3 * 4096,3),(4 * 0xffff,3)]:
     other=copy.deepcopy(m);other['metadata'][2]=coeff
     other['sysval_ranges']=[4,1,0,3]+([4,3] if coeff==7 else [0,0])
     binary=bytes([10,5,coeff,0,0])+struct.pack('<H',size//4)+bytes(1)+bytes(size)
@@ -84,8 +84,10 @@ for size,coeff in [(8128,3),(4,7)]:
     assert '.coefficients = %uu'%coeff in c.emit_queue_program(binary,other)
     cases.append('accept-%d-bytes-%d-coefficients'%(size,coeff))
 other=copy.deepcopy(m);other['metadata'][0]=10
-binary=bytes([10,5,3,0,0])+struct.pack('<H',2033)+bytes(1)+bytes(8132)
-other['program_sha256']=c.digest(binary);refused('reject-over-two-pages',binary,other)
+# A word count beyond the compiler's 16-bit precompiled-code ABI cannot
+# describe the trailing bytes, even when the source digest matches.
+binary=bytes([10,5,3,0,0])+struct.pack('<H',0)+bytes(1)+bytes(4 * 0x10000)
+other['program_sha256']=c.digest(binary);refused('reject-unrepresentable-pco-word-count',binary,other)
 # A record whose registers do not fit the inline ABI is refused.
 for field,value in [('queue_abi','grid'),('queue_abi','local'),('abi_vtxins',5),('sysval_ranges',[4,1,0,3,0,0]),
                     ('explicit_vtxin_mask',64),('explicit_vtxin_mask',0),('profile',4)]:

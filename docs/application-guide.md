@@ -17,7 +17,7 @@ and FreeRTOS form one ELF image.
 - **One application per image.** An image holds zero or one primary
   application. A GPU application may add one trusted GPU peer, a second entry
   point that shares the primary's GPU context and memory
-  ([GPU peer](designs/app-abi.md#two-trusted-gpu-applications-share-one-admitted-memory-map)).
+  ([GPU peer](designs/app-abi.md#trusted-gpu-tasks-share-one-admitted-memory-map)).
 - **Entry points.** The application defines `<name>_main(const struct ss_grant *)`
   and, optionally, `<name>_init(void)`, with `-` in the name written as `_`, and
   declares them itself. The name is the one given to `add_sunstone_application`.
@@ -74,6 +74,16 @@ An application consists of several tasks:
   with a direct FreeRTOS creation call. Either way the new task inherits the
   application's address space through its task tag (`os_space_inherit` in
   [include/os_space.h](../include/os_space.h)).
+
+**Every task has its own `thread_local` variables.** C11 `thread_local`
+(`_Thread_local`) works in every task, at EL0 and at EL1. When the kernel
+creates a task, it copies the image's thread-local template (the `.tdata` and
+`.tbss` sections of the whole image) to the top of the task's stack and points
+the task's `TPIDR_EL0` at it, as the AArch64 TLS ABI lays it out. The block
+therefore uses stack bytes: a task's stack must hold its own frames plus the
+image's thread-local size, rounded up to the larger of 16 and the template's
+alignment, plus 16. An image with no `thread_local` variable spends none. A task
+may also write `TPIDR_EL0` itself; the kernel keeps the value across switches.
 
 Several OS facilities belong to the main task alone:
 
@@ -283,9 +293,12 @@ the image, and collects a result. These parts of the kit serve it:
   session is live, and -1 once it has ended.
 - **`ss_finish`** copies the result into the result record. In the returning
   lifetime the host reads it after the board returns to the boot ROM.
-- **`ss_host_recv` and `ss_host_send`** form a mailbox for one 16-byte request
-  and its reply of up to 1,024 bytes over USB0, with a host program on the other
-  end.
+- **`ss_host_recv` and `ss_host_send`** exchange one 16-byte host request and
+  its reply over USB0. Declare the maximum payload for each operation in
+  `ss_host_reply_limits`. Applications without this array use the original
+  1,024-byte limit. The host reads the 64-byte frame header and collects the
+  payload across transfers.
+  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions-that-are-safe-at-el0).
 
 A long-running application, in the resident lifetime, uses the same entry point
 and calls. Its `finish_by_us` is 0, it uses the device classes, `ss_progress`

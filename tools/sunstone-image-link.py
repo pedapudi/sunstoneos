@@ -209,27 +209,36 @@ def breadcrumb_lifetime(elf):
 
 def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     """Applications may use their closure, public calls, FreeRTOS and C/C++."""
+    linked = {symbol['name'] for symbol in elf.symbols if symbol['shndx'] != 0}
+    exported = {symbol['name'] for symbol in elf.symbols if symbol['shndx'] != 0 and symbol['bind']}
+
     def symbols(paths, defined):
         if not paths:
             return set()
         command = [nm, '--format=posix', '--extern-only',
                    '--defined-only' if defined else '--undefined-only', *map(str, paths)]
         output = subprocess.run(command, check=True, capture_output=True, text=True).stdout
-        return {line.split()[0] for line in output.splitlines()
-                if len(line.split()) >= 2 and not line.endswith(':')}
+        names = set()
+        for line in output.splitlines():
+            if line.endswith(':') or not line.strip():
+                continue
+            name, kind, *_ = line.split()
+            # An absent weak symbol resolves to zero. A weak reference to a linked symbol still crosses the boundary.
+            if defined or kind not in ('v', 'w') or name in exported:
+                names.add(name)
+        return names
     assert objects, 'application object inventory is empty'
     own = symbols(objects + libraries, True)
     external = symbols(objects + libraries, False) - own
     allowed = symbols(runtime_libraries, True)
-    linked = {symbol['name'] for symbol in elf.symbols if symbol['shndx'] != 0}
     kit = Path(__file__).resolve().parents[1] / 'include'
     header = ''.join((kit / name).read_text() for name in
                      ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h',
-                      'sunstone_ble.h'))
-    # The G2D, video decoder and SSH headers arrive with their services; each one is read once it exists.
+                      'sunstone_ble.h', 'sunstone_hogp.h', 'sunstone_time.h'))
+    # As services arrive, read their public headers when present in the checkout.
     header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h',
-                                                         'sunstone_ssh.h')
+                                                         'sunstone_ssh.h', 'sunstone_gpu_vulkan.h')
                       if (kit / name).exists())
     # Comments go first: one that names a call with a parenthesis after it would otherwise run on to the next declaration's
     # semicolon and hide that declaration (the comment before ss_usb_serial_write in sunstone_app.h).
@@ -238,6 +247,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')
+    # POSIX's clocks, which the OS implements over its wall clock (include/sunstone_time.h, runtime/wallclock.c).
+    public_calls |= {'clock_gettime', 'clock_getres'}
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy
     # (apps/vdec-check/record.h), which the vdec-check application reads.
     public_calls.add('vdec_check_record')

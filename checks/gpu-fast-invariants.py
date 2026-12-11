@@ -9,9 +9,11 @@ import subprocess
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_PSTATE
-from harness import Image, machine, save
+from harness import Image, machine, save, map_segments
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRATCH = 0x50000000
+
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 UNIT = '/drivers/gpu/pvr_gpu_service.c'
 
@@ -56,11 +58,7 @@ def run_linked_invariants(image_path):
 
     def setup():
         u = machine()
-        u.mem_map(0x41000000, 0x2000000)
-        u.mem_map(0x80000000, 0x40000)
-        for addr, data in image.parts:
-            if data:
-                u.mem_write(addr, data)
+        map_segments(u, image.segments, extra=((SCRATCH, 0x40000),))
         return u
 
     def put(u, addr, val, w=8):
@@ -80,11 +78,11 @@ def run_linked_invariants(image_path):
                 h(uc)
         handle = u.hook_add(UC_HOOK_CODE, cb)
         u.reg_write(UC_ARM64_REG_PSTATE, 4)
-        u.reg_write(UC_ARM64_REG_SP, 0x8003f000)
-        u.reg_write(UC_ARM64_REG_LR, 0x80000000)
+        u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
+        u.reg_write(UC_ARM64_REG_LR, SCRATCH)
         for i, a in enumerate(args):
             u.reg_write(UC_ARM64_REG_X0 + i, a)
-        u.emu_start(fn, 0x80000000, count=2000000)
+        u.emu_start(fn, SCRATCH, count=2000000)
         u.hook_del(handle)
         return u.reg_read(UC_ARM64_REG_X0)
 
@@ -96,7 +94,10 @@ def run_linked_invariants(image_path):
 
     # Case 1: Zero-waiter pvr_gpu_service_notify_clients skips vTaskEnterCritical.
     u = setup()
-    svc = 0x80001000
+    svc = SCRATCH + 0x1000
+    client = SCRATCH + 0x30000
+    put(u, field(svc, 'pvr_gpu_service', 'clients'), client)
+    put(u, field(svc, 'pvr_gpu_service', 'client_count'), 1, 4)
     put(u, field(svc, 'pvr_gpu_service', 'event_sequence'), 10)
     crit = [0]
     notified = [0]
@@ -111,8 +112,7 @@ def run_linked_invariants(image_path):
     results.append({'case': 'notify-zero-waiters-lock-free', 'criticals': crit[0]})
 
     # Case 2: Waiting client enters vTaskEnterCritical and receives notification.
-    client = field(svc, 'pvr_gpu_service', 'clients')
-    put(u, field(client, 'pvr_gpu_service_client', 'task'), 0x80024000)
+    put(u, field(client, 'pvr_gpu_service_client', 'task'), SCRATCH + 0x24000)
     put(u, field(client, 'pvr_gpu_service_client', 'event_waiting'), 1, 4)
     put(u, field(client, 'pvr_gpu_service_client', 'event_index'), 2, 4)
     call(u, image.address('pvr_gpu_service_notify_clients'), svc, hooks=hooks)
@@ -123,7 +123,7 @@ def run_linked_invariants(image_path):
 
     # Case 3: Lock-contention wait in worker does not corrupt idle_wakes or idle_wait_us.
     u = setup()
-    svc, q, task = 0x80001000, 0x80010000, 0x80024000
+    svc, q, task = SCRATCH + 0x1000, SCRATCH + 0x10000, SCRATCH + 0x24000
     put(u, image.address('instance', UNIT), svc)
     put(u, field(svc, 'pvr_gpu_service', 'initialized'), 1, 4)
     put(u, field(svc, 'pvr_gpu_service', 'phase'), enums['PVR_GPU_SERVICE_READY'], 4)
@@ -131,9 +131,9 @@ def run_linked_invariants(image_path):
     put(u, field(svc, 'pvr_gpu_service', 'requests'), 0x8800)
     cfg = field(svc, 'pvr_gpu_service', 'config')
     put(u, field(cfg, 'pvr_gpu_service_config', 'compute_queue'), q)
-    put(u, field(cfg, 'pvr_gpu_service_config', 'job_irq_ack'), 0x80000200)
-    put(u, field(cfg, 'pvr_gpu_service_config', 'irq'), 0x80000200)
-    put(u, field(field(cfg, 'pvr_gpu_service_config', 'start'), 'pvr_gpu_start_ops', 'now'), 0x80000100)
+    put(u, field(cfg, 'pvr_gpu_service_config', 'job_irq_ack'), SCRATCH + 0x200)
+    put(u, field(cfg, 'pvr_gpu_service_config', 'irq'), SCRATCH + 0x200)
+    put(u, field(field(cfg, 'pvr_gpu_service_config', 'start'), 'pvr_gpu_start_ops', 'now'), SCRATCH + 0x100)
     fast = field(q, 'pvr_compute_queue', 'fast')
     put(u, field(fast, 'pvr_compute_fast', 'enabled'), 1, 4)
     put(u, field(fast, 'pvr_compute_fast', 'locked'), 1, 4)
@@ -154,7 +154,7 @@ def run_linked_invariants(image_path):
         image.address('vTaskEnterCritical'): lambda uc: ret(uc),
         image.address('vTaskExitCritical'): lambda uc: ret(uc),
         image.address('xTaskGenericNotify'): lambda uc: ret(uc, 1),
-        0x80000100: lambda uc: (put(uc, uc.reg_read(UC_ARM64_REG_X0 + 1), 1000), ret(uc, 1)),
+        SCRATCH + 0x100: lambda uc: (put(uc, uc.reg_read(UC_ARM64_REG_X0 + 1), 1000), ret(uc, 1)),
     }
     call(u, image.address('worker', UNIT), svc, hooks=hooks)
     idle_wakes = get(u, field(svc, 'pvr_gpu_service', 'idle_wakes'))
@@ -165,10 +165,12 @@ def run_linked_invariants(image_path):
 
     # Case 4: pvr_gpu_service_send_epoch rejects PVR_GPU_SERVICE_TEXTURE directly.
     u = setup()
-    svc, req, ticket = 0x80001000, 0x80025000, 0x80025100
+    svc, req, ticket = SCRATCH + 0x1000, SCRATCH + 0x25000, SCRATCH + 0x25100
     put(u, image.address('instance', UNIT), svc)
     put(u, field(svc, 'pvr_gpu_service', 'initialized'), 1, 4)
-    put(u, field(field(svc, 'pvr_gpu_service', 'clients'), 'pvr_gpu_service_client', 'task'), 0x1234)
+    put(u, field(svc, 'pvr_gpu_service', 'clients'), client)
+    put(u, field(svc, 'pvr_gpu_service', 'client_count'), 1, 4)
+    put(u, field(client, 'pvr_gpu_service_client', 'task'), 0x1234)
     put(u, field(req, 'pvr_gpu_service_request', 'operation'), enums['PVR_GPU_SERVICE_TEXTURE'], 4)
     put(u, field(req, 'pvr_gpu_service_request', 'timeout_us'), 1000)
     r = call(u, image.address('pvr_gpu_service_send_epoch'), svc, 1, req, 0, ticket, hooks={

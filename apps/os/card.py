@@ -124,6 +124,7 @@ def monitor_check(elf_bytes, binary, package):
 def cold_profile(raw, image, linked):
     decoded = template_check(raw, image)
     module('cold_board_prefix', 'apps/board/prepare.py').session_check(raw[:host.PREFIX_BYTES], usb_reference_modes=(1,), lifetime=True)
+    host.session_lifetime.check_thermal(host.session_seconds(raw))
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
@@ -253,19 +254,53 @@ def template_check(raw, image):
     return decoded
 
 
-def flat_runtime(image):
-    """Validate allocated sections and flatten only initialized runtime bytes.
-
-    Load segments can span linker gaps and the NOBITS session reservation.
-    The named monitor reservations also have no file bytes to upload.
-    """
+def runtime_elf(image):
+    """The ELF file, its load segments below the application image area and those inside it."""
     import io
     from elftools.elf.elffile import ELFFile
     raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
     elf = ELFFile(io.BytesIO(raw))
     require(elf['e_type'] == 'ET_EXEC' and elf['e_machine'] == 'EM_AARCH64' and elf['e_entry'] == 0x41000000,
             'Runtime must be an AArch64 executable at the slot entry.')
-    loads = [p for p in elf.iter_segments() if p['p_type'] == 'PT_LOAD']
+    try:
+        host.memory_layout.app_extents(raw)
+    except ValueError as error:
+        require(False, str(error))
+    area = host.memory_layout.record()['app_area']
+    segments = [p for p in elf.iter_segments() if p['p_type'] == 'PT_LOAD']
+    inside = [p for p in segments if area[0] <= p['p_paddr']]
+    require(all(p['p_vaddr'] == p['p_paddr'] for p in inside), 'Application area segments must be identity mapped.')
+    return elf, [p for p in segments if p not in inside], inside
+
+
+def flat_area(image):
+    """The slot extent of the application image area: (load address, bytes), or None for an image without the area.
+
+    The bytes run from the first area segment to the end of the last one's file bytes, with the gaps between the
+    segments zero. Bss beyond the file bytes is zeroed by the image's own start-up (platform/a733-smp-cached/start.S).
+    """
+    _, _, inside = runtime_elf(image)
+    segments = [p for p in inside if p['p_filesz']]
+    if not segments:
+        return None
+    low = min(int(p['p_vaddr']) for p in segments)
+    result = bytearray(max(int(p['p_vaddr'] + p['p_filesz']) for p in segments) - low)
+    for p in segments:
+        data = p.data()
+        require(len(data) == p['p_filesz'], 'Truncated application area bytes.')
+        result[p['p_vaddr'] - low:p['p_vaddr'] - low + len(data)] = data
+    return low, bytes(result)
+
+
+def flat_runtime(image):
+    """Validate allocated sections and flatten only initialized runtime bytes below the application image area.
+
+    Load segments can span linker gaps and the NOBITS session reservation.
+    The named monitor reservations also have no file bytes to upload. The
+    area's segments are the slot's area extent (flat_area).
+    """
+    elf, loads, inside = runtime_elf(image)
+    area = host.memory_layout.record()['app_area']
     require(any(p['p_flags'] & 1 and p['p_vaddr'] <= 0x41000000 and
                 0x41000004 <= p['p_vaddr'] + p['p_filesz'] for p in loads),
             'Runtime entry has no initialized executable instruction.')
@@ -294,6 +329,9 @@ def flat_runtime(image):
             elif section.name == '.tables':
                 valid = valid and low == start
             require(valid, 'Invalid fixed runtime reservation: ' + section.name)
+        elif any(p['p_vaddr'] <= low and high <= p['p_vaddr'] + p['p_memsz'] for p in inside):
+            require(area[0] <= low < high <= area[1], 'Allocated section leaves the application image area: ' + section.name)
+            continue
         else:
             require(0x41000000 <= low < high <= 0x41f00000,
                     'Allocated section overlaps reserved memory: ' + section.name)
@@ -424,6 +462,7 @@ def prepare(args):
     read = lambda path: package.read_regular(path, slots.LOAD_LIMIT - slots.LOAD_BASE)
     inputs = {name: read(getattr(args, name)) for name in
               ('image', 'link_check', 'session', 'policy', 'stage2', 'stage2_elf', 'allocation', 'card', 'boot0')}
+    sd_status = read(args.sd_status_report) if getattr(args, 'sd_status_report', None) else None
     assets = [(load, read(path)) for path, load in (slots.parse_load(value) for value in args.asset)]
     require(len(assets) <= 2, 'A card slot has room for at most two prepacked assets.')
     boot0 = inputs['boot0']
@@ -453,7 +492,7 @@ def prepare(args):
     decoded = cold_profile(inputs['session'], inputs['image'], linked)
     asset_check(decoded, assets)
     monitor_check(inputs['stage2_elf'], inputs['stage2'], package)
-    runtime = flat_runtime(inputs['image'])
+    runtime, area = flat_runtime(inputs['image']), flat_area(inputs['image'])
     allocation, card = metadata(inputs['allocation']), metadata(inputs['card'])
     p, evidence = policy_check(inputs['policy'], inputs['session'], sha(inputs['image']), sha(inputs['stage2']),
                               linked, decoded, card, lambda path: read(Path(args.policy).parent / path))
@@ -475,8 +514,12 @@ def prepare(args):
                   'cold-policy.json': inputs['policy'], 'allocation.json': inputs['allocation'], 'card.json': inputs['card'],
                   'boot0.bin': boot0, **{'evidence-' + name + '.bin': data for name, data in evidence.items()}}
         frozen.update({'asset-' + str(index) + '.bin': data for index, (_, data) in enumerate(assets)})
+        if area is not None:
+            frozen['area.bin'] = area[1]
         if packer is not None:
             frozen['packer.bin'] = packer
+        if sd_status is not None:
+            frozen['sd-status-report.bin'] = sd_status
         for name, data in frozen.items():
             slots.write_new(out / name, data)
         monitor = {'schema': 1, 'kind': package.INPUT_KIND,
@@ -492,9 +535,11 @@ def prepare(args):
                          os_session=out / 'session-template.bin', legacy_os_session=False,
                          asset=[str(out / ('asset-' + str(i) + '.bin')) + '@' + hex(load)
                                 for i, (load, _) in enumerate(assets)],
+                         area=str(out / 'area.bin') + '@' + hex(area[0]) if area is not None else None,
                          container=out / 'boot.manifest.json', output=out / 'slot'))
         original.check(); current.check()
-        storage = updates.plan(out / 'slot/plan.json', out / 'allocation.json', current.path, card, out / 'storage')
+        storage = updates.plan(out / 'slot/plan.json', out / 'allocation.json', current.path, card, out / 'storage',
+                               sd_status_report=sd_status)
         original.check(); current.check()
         result = {'schema': BUNDLE, 'physical_qualified': False, 'evidence_class': p['evidence_class'],
                   'policy_sha256': sha(inputs['policy']), 'board_identity': p['identity'], 'target': card['target'],

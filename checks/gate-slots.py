@@ -209,7 +209,7 @@ def case_timing_lock(home):
         for process in (one, two, worker):
             if process:
                 process.end()
-    serial = set(('cpu-pmu-smp.py', 'smp-port-cost.py', 'pcie-qemu.py', 'npu-runtime-bounds.py'))
+    serial = set(('cpu-pmu-smp.py', 'pcie-qemu.py', 'npu-runtime-bounds.py'))
     for name, script in (('check-soak8', None),
                          ('indexed-smp-ticket-lock', 'smp-ticket-lock.py'), ('indexed-pcie-qemu', 'pcie-qemu.py')):
         assert gate_slots.is_timing_step(CONFIG, name, script, serial), name + ' is a wall-time step'

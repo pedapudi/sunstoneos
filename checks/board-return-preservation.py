@@ -38,7 +38,7 @@ def main():
     FAILURES = ('failure-return','failure-return-unlinked',*UNSTARTED)
     FAILURE_SITE, FAILURE_CALLER = 0x80004b7f, 0x41070123
     # include/sunstone_session.h struct ss_failure: running context, core 6.
-    FAILURE_RECORD = records.host.FAILURE.pack(records.host.FAILURE_MAGIC,1,1,FAILURE_SITE,0x4641,FAILURE_CALLER,6,0,123456)
+    FAILURE_RECORD = records.host.FAILURE_V1.pack(records.host.FAILURE_MAGIC,1,1,FAILURE_SITE,0x4641,FAILURE_CALLER,6,0,123456)
     epoch, generation = struct.unpack_from('<2Q',args.sdk_report.read_bytes(),16) if args.sdk_report else (1,2)
     report = bytearray(cpu.REPORT_BYTES)
     struct.pack_into('<8Q', report, 0, cpu.MAGIC, 3, len(report), epoch, 1000, 4, 0, 0)
@@ -240,7 +240,10 @@ def main():
         owners=[]
         def backend(*values):
             owner=Owner(*values,variant);owners.append(owner);return owner
-        def no_rows(layout,copied):raise ValueError('the model has no thermal rows')   # read at the table head's address
+        def no_rows(layout, copied, *, lifetime_seconds=None):
+            if lifetime_seconds is not None:
+                assert lifetime_seconds == 1
+            raise ValueError('the model has no thermal rows')
         thermal=types.SimpleNamespace(captures=lambda g:[],rows_capture=no_rows,decode=lambda *v: {'classification':'complete'})
         if variant=='thermal-malformed':thermal.decode=lambda *v:(_ for _ in ()).throw(ValueError('bad optional thermal'))
         info={'entry_guard':True,'descriptor':{},'generic':True}

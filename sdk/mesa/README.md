@@ -1,0 +1,79 @@
+# Static PowerVR Vulkan SDK
+
+The build uses Mesa revision `86c7176d2dd0065555521bf8c61f208bf53c75d6`.
+`cross.py` checks the source archive against the SHA-256 in
+`tools/gpu-conformance.py`. Mesa's license notices stay with the extracted
+sources. The OpenCL-to-SPIR-V compiler and the PCO and PDS precompilers run on
+the build host. The application calls the static ICD and runs Mesa's Vulkan
+runtime, SPIR-V front end, NIR and PCO on the A733. The PowerVR firmware
+interprets the commands that the OS submits.
+
+Run these commands with the SDK Clang and newlib pair supplied to
+`tools/configure.py`. Use a directory under the SunstoneOS build cache.
+
+```sh
+"$P" -B sdk/mesa/cross.py --output "$B/driver" \
+    --newlib "$SUNSTONE_GNU_ARM" --smp-newlib "$SUNSTONE_SMP_NEWLIB"
+
+"$P" -B tools/configure.py . "$B/os" \
+    -DSUNSTONE_A733_OS=ON -DSUNSTONE_A733_OS_GPU=ON -DSUNSTONE_GPU_RENDER=ON \
+    -DSUNSTONE_APPLICATION=vulkan-cube -DSUNSTONE_MESA_ARTIFACTS="$B/driver/artifacts.json"
+cmake --build "$B/os" --target sunstone-a733-os-vulkan-cube
+```
+
+The SDK writes an AArch64 archive and a manifest. Its relocatable link resolves
+available Mesa dispatch entries before collecting unused sections. The size
+report sums allocated text, read-only data, initialized writable data and
+zeroed data. The image packs the SDK archive and the fixture objects into the
+application area, with the runtime shim alongside newlib. The ELF load segments
+give the occupied extent, including alignment between permission domains. The
+driver and the C11 shim both use per-task TLS.
+
+For the reference scene, exact pixel comparison and return layout, see
+[the cube fixture](../../apps/vulkan-cube/README.md). The device's off-screen
+render, display, compute and transfer requirements are listed in
+[the Vulkan design](../../docs/designs/gpu-vulkan-on-board.md).
+
+## PowerVR compute code generation
+
+`pco-compute.patch` extends Mesa's MIT-licensed PowerVR compiler. The SDK
+applies it to the AArch64 driver, and the host comparison applies it to one
+standalone compiler. It pairs adjacent compute FP32 multiply-adds after register
+allocation when their physical registers are independent, the source slots
+can encode them, and the two operations have compatible execution flags.
+The pair uses Mesa's FMAD phase definitions and the two-result selector map
+used by integer atomic add. Signed and unsigned extraction use Mesa's
+bitwise instruction phases directly when NIR proves the field width is
+nonzero. A runtime width keeps the test that makes a zero-width extract
+return zero. See `pco_map.py:896–925,2944–2969,3659–3710`,
+`pco_group_instrs.c:198–223`, and `pco_trans_nir.c:3999–4011` in
+[Mesa 86c7176d](https://gitlab.freedesktop.org/mesa/mesa/-/tree/86c7176d2dd0065555521bf8c61f208bf53c75d6/src/imagination/pco).
+
+The static driver uses the overlay when it compiles Vulkan compute on the
+A733. To compare standalone compiler outputs, use two build directories.
+Keep one copy of the pinned Mesa source pristine and apply
+`pco-compute.patch` with `patch -p1` in the other copy. Build
+`src/compiler/clc/mesa_clc` and `src/imagination/pco/uscgen/pco_clc` on the
+host using the native setup in `cross.py`. Build both copies against the
+same configuration.
+
+`checks/pvr-compute-throughput.py` checks the emitted groups and the fallback
+cases. Set `PCO_DEBUG_PRINT=cs,internal,passes,stats` while capturing both
+compilers' output.
+
+- Use `apps/gpu-program/compile.py compile --profile 3 --queue-program` with
+  each compiler and `checks/pvr-compute-fp32.cl`. Write the captures to
+  `fp32-baseline` and `fp32-grouped`.
+- Compile `sunstoneos/shaders/pvr_mimus_linear.cl` from mimus revision
+  `f0f39344788c656ed0e5c20818e00b1bd054db84` the same way and write its
+  captures to `integer-baseline` and `integer-grouped`.
+- Assemble `checks/pvr-compute-isa.spvasm` with `spirv-as --target-env opencl2.2`.
+  Run each `pco_clc` with the assembled SPIR-V and output paths `kernel.h`
+  and `kernel.c` under `isa-baseline` and `isa-grouped`. Capture stdout and
+  stderr in `usc.log` in each directory. This fixture covers an adjacent
+  dependent FMAD pair and signed and unsigned extracts with fixed,
+  runtime and zero widths.
+
+Pass the captures' parent directory to the check. The generated queue program
+headers provide the same resource metadata and raw USC used by the board
+fixture.

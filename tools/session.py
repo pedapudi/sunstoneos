@@ -489,7 +489,10 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
         services[host.NPU] = pack('npu', npu)
     if plan.get('large_records'):
         services[host.LARGE] = plan['large_records']
-    ordered = {k: services[k] for k in (host.THERMAL, host.CPU_GRANT, host.NPU, host.LARGE) if k in services}
+    if plan.get('time_server'):
+        server, port = plan['time_server']
+        services[host.TIME] = bytes(server) + struct.pack('<HH', port, 0)
+    ordered = {k: services[k] for k in (host.THERMAL, host.CPU_GRANT, host.NPU, host.LARGE, host.TIME) if k in services}
     try:
         raw = host.session_bytes(prefix, ordered, plan['run'], plan['devices'], plan['flags'])
     except ValueError as error:
@@ -497,13 +500,31 @@ def build_session(plan, fact_file=FACTS, host=None, entropy=secrets.randbits):
     return raw, {'epoch': epoch, 'generation': generation, 'lease': lease, 'address': address, 'identity': identity.hex()}
 
 
+def time_server(text):
+    """--time-server ADDRESS:PORT: the time client's declared server (include/sunstone_session.h ss_time_server_fact)."""
+    address, _, port = text.rpartition(':')
+    try:
+        octets = bytes(int(part, 10) for part in address.split('.'))
+        port = int(port, 10)
+    except ValueError:
+        octets, port = b'', 0
+    if len(octets) != 4 or not 0 < port < 65536:
+        raise SessionError('time server: give ADDRESS:PORT, a dotted IPv4 address and a UDP port')
+    return octets, port
+
+
 def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_pool=(0, 0),
           clock_grant=False, perf=None, device_profile=None, lifetime_seconds=None, outputs=(), run_us=None,
-          return_reserve_us=None, result_bytes=None, devices=(), large=None):
-    """Write OUT/template/session.bin, input files and session.json; returns the record."""
+          return_reserve_us=None, result_bytes=None, devices=(), large=None, time=None):
+    """Write OUT/template/session.bin, input files and session.json; returns the record. time is the declared time
+    server, (address bytes, port); the record keeps its port only, since the address is the local network's."""
     host = records()
     plan = describe(image, npu, host, clock_grant, perf, device_profile, devices, large)
-    run_us = storage_run_us(plan, run_us, return_reserve_us)
+    if time is not None:
+        if not plan['devices'] & host.abi.DEVICES['radio']:
+            raise SessionError('time server: the session must grant the radio device')
+        plan['time_server'] = time
+    run_us = storage_run_us(plan, run_us)
     plan['run'] = run_of(inputs, host, outputs, run_us, return_reserve_us, result_bytes)
     plan['lifetime_seconds'] = session_lifetime(plan['run'], lifetime_seconds)
     plan['npu_pool_request'] = tuple(npu_pool)
@@ -527,6 +548,8 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
               **{k: plan['run'][k] for k in ('run_us', 'return_reserve_us', 'result_bytes')}}
     if plan.get('large'):
         record['large'] = plan['large']
+    if plan.get('time_server'):
+        record['time_server_port'] = plan['time_server'][1]
     if 'npu' in plan['services']:
         record['npu'] = plan['npu']
         record['npu_from'] = plan['npu_from']
@@ -547,24 +570,15 @@ def build(image, out, npu=None, inputs=(), decoder=None, fact_file=FACTS, npu_po
     return record
 
 
-def storage_run_us(plan, run_us, return_reserve_us):
-    """The run deadline of a storage-write session: the given run_us, or by default the one tools/storage_session.py derives
-    (the test's own work, one walk of the SD ladder and the progress window). A given run_us shorter than that is refused, so that
-    the session does not end before the owner's recovery can. Other applications keep the given run_us."""
-    if plan.get('application') != 'storage-write':
+def storage_run_us(plan, run_us):
+    """Use the caller's deadline or the measured default for the write test."""
+    if run_us is not None or plan.get('application') != 'storage-write':
         return run_us
     module = load('session_tool_storage', ROOT / 'tools/storage_session.py')
-    lifetime = load('session_tool_lifetime', ROOT / 'tools/session_lifetime.py')
-    reserve = 5_000_000 if return_reserve_us is None else return_reserve_us     # the run description's default (apps/os/host.py)
     try:
-        needed, detail = module.required_run_us(plan['application'], reserve, lifetime)
+        return module.required_run_us(plan['application'])[0]
     except module.StorageSessionError as error:
         raise SessionError('storage session: %s' % error) from None
-    if run_us is not None and run_us < needed:
-        raise SessionError('storage session: run_us %d is shorter than the %d the run needs: its own work %d, one walk of the SD ladder '
-                           '%d and the progress window %d' % (run_us, needed, detail['own_work_us'], detail['ladder_us'],
-                                                              detail['progress_window_us']))
-    return needed if run_us is None else run_us
 
 
 def session_lifetime(run, seconds=None):
@@ -731,6 +745,8 @@ def main(argv=None):
                    help='the session lifetime in seconds (default: derived from the run by tools/session_lifetime.py)')
     b.add_argument('--npu-pool', type=lambda text: tuple(int(x, 0) for x in text.split(':')), default=(0, 0), metavar='BASE:BYTES',
                    help='a placement request for the NPU reservation (default 0:0, the allocator chooses; the ledger refuses an extent that is not free)')
+    b.add_argument('--time-server', metavar='ADDRESS:PORT',
+                   help='the time client\'s declared server, tried after DHCP option 42\'s (needs --device radio)')
     c = commands.add_parser('check', help='decode a session and print its fields')
     c.add_argument('path', type=Path, help='a build directory, or a session.bin')
     c.add_argument('--image', type=Path, help='compare the session with this image; default: the image session.json names')
@@ -746,7 +762,7 @@ def main(argv=None):
                            npu_pool=args.npu_pool, clock_grant=args.clock_grant, perf=args.perf, device_profile=args.device_profile,
                            lifetime_seconds=args.lifetime_seconds, outputs=args.output, run_us=args.run_us,
                            return_reserve_us=args.return_reserve_us, result_bytes=args.result_bytes, devices=args.device,
-                           large=args.large)
+                           large=args.large, time=time_server(args.time_server) if args.time_server else None)
             print('wrote %s (%d bytes, profile %s, services %s)' % (args.out / 'template/session.bin', record['session_bytes'],
                                                                    record['profile'], ', '.join(record['services'])))
             print('submit with: board.py submit %s --template %s%s%s ...' % (

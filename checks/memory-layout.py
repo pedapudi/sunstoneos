@@ -16,6 +16,7 @@ import argparse
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -46,6 +47,7 @@ TODAY = {
     'runner_dram': (0x40000000, 0x100000000),
     'fel_bytes_per_second': 550000,
     'boot_slot_load': (0x41000000, 0x47000000),
+    'app_area': (0x80000000, 0x100000000),
 }
 
 
@@ -137,6 +139,12 @@ def check_consumers(record):
     require(tuple(abi.WINDOW) == tuple(record['window']), 'application window of the ABI tool differs')
     slots = load_module('layout_boot_slots', ROOT / 'tools/boot-slots.py')
     require((slots.LOAD_BASE, slots.LOAD_LIMIT) == tuple(record['boot_slot_load']), 'boot-slot planner load range differs')
+    require((slots.AREA_BASE, slots.AREA_LIMIT) == tuple(record['app_area']), 'boot-slot planner area range differs')
+    loader = dict(re.findall(r'#define (LOAD_BASE|LOAD_LIMIT|AREA_BASE|AREA_LIMIT) UINT64_C\((0x[0-9a-f]+)\)',
+                             (ROOT / 'boot/a733/stage2/loader.c').read_text()))
+    require(len(loader) == 4 and (number(loader['LOAD_BASE']), number(loader['LOAD_LIMIT'])) == tuple(record['boot_slot_load'])
+            and (number(loader['AREA_BASE']), number(loader['AREA_LIMIT'])) == tuple(record['app_area']),
+            'stage-2 loader load or area range differs: %s' % loader)
     images = load_module('layout_board_images', ROOT / 'tools/board_images.py')
     require(tuple(images.RUNNER_DRAM) == tuple(record['runner_dram']), 'board image DRAM range differs')
     try:
@@ -168,8 +176,9 @@ def check_consumers(record):
         require(False, 'a half-formed request %r is accepted' % (bad,))
     require(host_records.parse_npu_pool('0x180000000:0x4000000') == (0x180000000, 0x4000000) and host_records.parse_npu_pool(None) == (0, 0),
             'the request text does not parse')
+    runner = (ROOT / 'tools/board_images.py').read_text()
     require('set_npu_pool_request' in (ROOT / 'apps/os/prepare.py').read_text() and
-            'npu_pool=records.parse_npu_pool' in (ROOT / 'tools/board_images.py').read_text(),
+            "pool = records.parse_npu_pool(getattr(args, 'npu_pool', None))" in runner and 'npu_pool=pool' in runner,
             'the session preparation does not set the request from its explicit argument')
     # What the run publishes: the list head and first page, the terminal walk's counters and the placement guard.
     import struct
@@ -252,6 +261,10 @@ def check_shape(record):
     require(record['boot_slot_load'] == (code[0], window[1]), 'boot slot range is not the image range through the window')
     require(record['runner_dram'][0] == record['dram'][0] and record['runner_dram'][1] <= 1 << 32,
             'runner range lies outside FEL reach (a 32-bit address)')
+    app = record['app_area']
+    require(app[0] == record['upper_area'][0] and app[0] % block == 0 and app[1] <= record['runner_dram'][1],
+            'the application image area does not start the upper memory inside FEL reach')
+    require(app[1] - image['code'][0] <= 1 << 32, 'ADRP from the OS core does not reach the end of the application area')
 
 
 def check_placement(record):
@@ -325,10 +338,16 @@ def check_image(path, record):
                if s['st_shndx'] != 'SHN_UNDEF'}
     image, monitor = record['image'], record['monitor']
     require(elf['e_entry'] == image['entry'], '%s: entry differs' % path)
+    app = record['app_area']
     for segment in elf.iter_segments():
         if segment['p_type'] != 'PT_LOAD' or not segment['p_memsz']:
             continue
         low, high = segment['p_paddr'], segment['p_paddr'] + segment['p_memsz']
+        if app[0] <= low:
+            # The application image area: whole 2 MiB blocks below its end, never writable and executable at once.
+            require(high <= app[1] and not low % (2 * MIB) and segment['p_flags'] & 3 != 3 and segment['p_vaddr'] == low,
+                    '%s: application segment [%#x, %#x) outside the area or writable and executable' % (path, low, high))
+            continue
         require(image['image_ram'][0] <= low and high <= image['image_ram'][1], '%s: segment [%#x, %#x) outside image RAM' % (path, low, high))
         if segment['p_flags'] & 1:
             require(high <= image['code'][1], '%s: executable segment outside CODE' % path)
@@ -342,9 +361,84 @@ def check_image(path, record):
     return symbols
 
 
+# A minimal OS input and an application with a text footprint comparable to Mesa's driver.
+CORE_SOURCE = """.section .text.a733_smp_boot,"ax"
+.global a733_smp_entry
+a733_smp_entry: b app
+.section .bss.os_sealed,"aw",%nobits
+.space 64
+"""
+APP_SOURCE = """.section .text.app,"ax"
+.global app
+app: adrp x0, value
+ ret
+.space 12 * 1024 * 1024 - (. - app)
+.section .rodata.app,"a"
+value: .quad 1
+.section .data.app,"aw"
+.quad 2
+.section .bss.app,"aw",%nobits
+.space 3 * 1024 * 1024
+"""
+
+
+def check_app_area_image(record, directory):
+    """Link a large application with the native script and check placement and the loader address bound."""
+    from elftools.elf.constants import P_FLAGS
+    from elftools.elf.elffile import ELFFile
+
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, source in (('core', CORE_SOURCE), ('app', APP_SOURCE)):
+        (directory / f'{name}.s').write_text(source)
+        subprocess.run(['clang-21', '--target=aarch64-none-elf', '-c', directory / f'{name}.s',
+                        '-o', directory / f'{name}.o'], check=True)
+    archive = directory / 'libsunstone-app.a'
+    subprocess.run(['llvm-ar-21', 'rcs', archive, directory / 'app.o'], check=True)
+    script = ROOT / 'platform/a733-smp-cached/link.ld'
+    for patch, name in (('platform/a733-storage-maintenance/link.patch', 'storage.ld'),
+                        ('apps/os/sealed-link.patch', 'app-area.ld')):
+        output = directory / name
+        subprocess.run(['patch', '--silent', '--fuzz=0', '--reject-file=-', '--output', output, script, ROOT / patch],
+                       check=True)
+        script = output
+
+    linker = Path.home() / '.cache/sunstoneos/host/usr/bin/ld.lld-21'
+    inputs = [directory / 'core.o', '--whole-archive', archive, '--no-whole-archive']
+    image = directory / 'app-area.elf'
+    subprocess.run([linker, '-T', script, *inputs, '-o', image], check=True)
+    extents = memory_layout.app_extents(image)
+    app = record['app_area'][0]
+    end = app + 18 * MIB
+    require(extents == [(app, 12 * MIB), (app + 12 * MIB, 2 * MIB), (app + 14 * MIB, 4 * MIB)],
+            'application extents from the program headers: %r' % (extents,))
+    with image.open('rb') as stream:
+        flags = [segment['p_flags'] for segment in ELFFile(stream).iter_segments(type='PT_LOAD')
+                 if segment['p_paddr'] >= app]
+    require(flags == [P_FLAGS.PF_R | P_FLAGS.PF_X, P_FLAGS.PF_R, P_FLAGS.PF_R | P_FLAGS.PF_W],
+            'expected RX, R and RW application segments: %r' % (flags,))
+    symbols = check_image(image, record)
+    require(symbols['__app_image_start'] == app and symbols['__app_image_end'] == end,
+            'the linker symbols and program headers disagree about the application area')
+    abi = load_module('layout_app_area', ROOT / 'tools/sunstone_abi.py')
+    area_bytes = record['slot1_area'][1] - record['slot1_area'][0]
+    require(abi.place([area_bytes - 8 * MIB, 100 * MIB], extents)[1] == end,
+            'a span in the upper memory does not follow the application area')
+    high = record['app_area'][1] - 2 * MIB
+    outside_script = directory / 'app-high.ld'
+    outside_script.write_text(script.read_text().replace(f'ORIGIN = {app:#x}', f'ORIGIN = {high:#x}'))
+    subprocess.run([linker, '-T', outside_script, *inputs, '-o', directory / 'app-high.elf'], check=True)
+    try:
+        memory_layout.app_extents(directory / 'app-high.elf')
+    except ValueError:
+        pass
+    else:
+        fail('an application area that ends above 4 GiB was accepted')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--output', type=Path, help='directory for a JSON copy of the record')
+    parser.add_argument('--output', type=Path, required=True,
+                        help='directory for a JSON copy of the record and the linked test image')
     parser.add_argument('--image', type=Path, action='append', default=[], help='a linked image to place against the record')
     args = parser.parse_args()
     record = memory_layout.record()
@@ -358,13 +452,12 @@ def main():
     check_device_ranges()
     check_consumers(record)
     check_placement(record)
+    check_app_area_image(record, args.output / 'app-area')
     check_pools(record, args.image)
     for image in args.image:
         check_image(image, record)
-    if args.output:
-        args.output.mkdir(parents=True, exist_ok=True)
-        import json
-        (args.output / 'layout.json').write_text(json.dumps(memory_layout.hexed(record), indent=2, sort_keys=True) + '\n')
+    import json
+    (args.output / 'layout.json').write_text(json.dumps(memory_layout.hexed(record), indent=2, sort_keys=True) + '\n')
     print('memory-layout: passed (%d image%s)' % (len(args.image), '' if len(args.image) == 1 else 's'))
 
 

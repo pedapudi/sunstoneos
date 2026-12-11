@@ -25,12 +25,15 @@ enum fwr_status {
     FWR_NEEDS_RECOVERY = -10,  /* dirty volume and no recovery scratch supplied */
     FWR_CORRUPT = -11,         /* recovery found a structure it cannot repair */
     FWR_NOT_EMPTY = -12,
-    FWR_FAILED = -13           /* an earlier error latched on the file */
+    FWR_FAILED = -13,          /* an earlier error latched on the file */
+    FWR_NOMEM = -14,           /* unable to allocate reservation metadata */
+    FWR_TOO_LARGE = -15,       /* exceeds the directory entry's file-size field */
+    FWR_NAME_TOO_LONG = -16
 };
 
 #define FWR_SECTOR 512u
+/* Microsoft FAT Specification, page 33. Supported names are ASCII. */
 #define FWR_NAME_MAX 255u
-#define FWR_MAX_RUNS 8u
 #define FWR_FAT_WINDOW_SECTORS 128u
 #define FWR_HIST 16u
 
@@ -71,6 +74,19 @@ struct fwr_device {
     int (*write_status)(void *, int wait);
 };
 #define FWR_DEFAULT_AU_SECTORS 128u
+
+/* Split a flush at the device's command capacity and card allocation-unit
+ * edges. The command grid starts at each allocation unit, including when the
+ * final command in a unit is shorter than the controller can carry. */
+static inline uint32_t fwr_write_piece_sectors(uint64_t sector, uint32_t remaining,
+                                               uint32_t command_sectors, uint32_t au_sectors)
+{
+    uint32_t unit = au_sectors ? au_sectors : FWR_DEFAULT_AU_SECTORS;
+    uint32_t offset = (uint32_t)(sector % unit);
+    uint32_t count = command_sectors - offset % command_sectors;
+    if (count > unit - offset) count = unit - offset;
+    return count < remaining ? count : remaining;
+}
 
 struct fwr_config {
     struct fwr_device device;
@@ -146,8 +162,9 @@ struct fwr_file {
     uint64_t written_to;                         /* logical bytes on the card; buffer[0] is at written_to & ~511 */
     uint8_t *buffer;
     size_t capacity;
-    struct fwr_run runs[FWR_MAX_RUNS];           /* reserved, not yet chained, in file order */
-    uint32_t run_count;
+    struct fwr_run *runs;                        /* reserved, not yet chained, in file order */
+    uint32_t run_count, run_capacity, pending_clusters;
+    uint32_t lookup_run, lookup_base;            /* cached run and its index among pending clusters */
     uint8_t replace_pending;                     /* FWR_O_REPLACE not yet published */
     /* A write-behind run (volume->flushing == this file): the buffer holds its bytes from the start up to file offset flight_to,
      * and nothing moves until the device has finished; then the rest slides to the start. */
@@ -155,6 +172,12 @@ struct fwr_file {
     uint32_t flight_sectors;
 };
 
+/* Where a device's one FAT32 volume lies and the memory its mount needs (struct fwr_config): the partition's first sector and
+ * length from the MBR (its one entry of type 0x0b or 0x0c), and from the volume's boot sector the cluster size, which
+ * cluster_buffer must hold, and the recovery bitmap's bytes. sector is a FWR_SECTOR-byte buffer for the two reads. FWR_OK; FWR_IO;
+ * FWR_NOT_FOUND when the MBR does not hold exactly one FAT32 partition; or the status fwr_mount would give for the boot sector. */
+int fwr_probe(const struct fwr_device *, uint8_t sector[FWR_SECTOR], uint64_t *base, uint64_t *sectors, size_t *cluster_bytes,
+              size_t *recovery_bitmap_bytes);
 /* Mount. A volume whose FAT[1] dirty flag is set is recovered first (needs recovery_bitmap). */
 int fwr_mount(struct fwr_volume *, const struct fwr_config *);
 /* Writes the FSInfo hint, then clears the dirty flag. FWR_BUSY while files are open. */
@@ -167,6 +190,7 @@ int fwr_rename(struct fwr_volume *, const char *from, const char *to);
 
 int fwr_mkdir(struct fwr_volume *, const char *path);
 int fwr_unlink(struct fwr_volume *, const char *path);
+/* FWR_OK with the entry's size and type; "/" (or "") is the root directory, of size 0. */
 int fwr_exists(struct fwr_volume *, const char *path, uint64_t *size, int *is_directory);
 
 /* Open for writing. FWR_O_CREATE fails when the path exists; FWR_O_APPEND continues an
@@ -213,6 +237,8 @@ struct fwr_cursor {
     uint32_t first, cluster;
 };
 int fwr_read_cursor(struct fwr_volume *, struct fwr_cursor *, const char *path, uint64_t offset, void *out, size_t n, size_t *got);
+
+/* Directory listings: include/fat32_dir.h. */
 
 const struct fwr_wear *fwr_wear(const struct fwr_volume *);
 /* 1 when a write of count sectors at an absolute sector lies wholly inside the FAT copies, the

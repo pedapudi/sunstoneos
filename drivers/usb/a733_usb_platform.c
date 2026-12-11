@@ -31,6 +31,8 @@ int a733_usb_platform_init(struct a733_usb_platform *p,const struct a733_usb_pla
     const size_t sizes[]={sizeof(*p),sizeof(*c),sizeof(*o),sizeof(*registry)};
     for (unsigned i=0;i<4;++i) for (unsigned j=i+1;j<4;++j)
         if (!separate(objects[i],sizes[i],objects[j],sizes[j])) return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i]))return 0;
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_REF|A733_CLOCK_OSC;
     unsigned mhz[3];
     for (unsigned i=0;i<3;++i) {

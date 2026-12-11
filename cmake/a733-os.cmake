@@ -1,6 +1,9 @@
 # Select one application of the native OS core. An empty selection builds the
 # same OS services with no application task.
 set(SUNSTONE_APPLICATION "" CACHE STRING "Registered OS application name; empty builds only OS services")
+if(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
+  set(SUNSTONE_GPU_VULKAN ON)
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-os-core.cmake")
 if(NOT TARGET sunstone-a733-os-core)
   return()
@@ -158,19 +161,57 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
   target_link_options(sunstone-a733-os-radio-scan PRIVATE
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
+elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "wifi-udp-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_library(sunstone-a733-os-wifi-udp-fixture OBJECT EXCLUDE_FROM_ALL
+    "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/client.c"
+    "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/check.h")
+  target_link_libraries(sunstone-a733-os-wifi-udp-fixture PRIVATE sunstone-os-settings)
+  add_sunstone_application(wifi-udp-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/main.c"
+    LIBRARIES sunstone-a733-os-wifi-udp-fixture)
+  add_sunstone_image(sunstone-a733-os-wifi-udp-check LIFETIME return APPLICATION wifi-udp-check)
+  target_link_options(sunstone-a733-os-wifi-udp-check PRIVATE -Wl,--wrap=board_radio_client_poll)
+elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
+  # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
+  # network task's time client follows the session's declared server.
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "time-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_sunstone_application(time-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
+  add_sunstone_image(sunstone-a733-os-time-check LIFETIME ${os_lifetime} APPLICATION time-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
   # The Bluetooth controller service runs on the radio station's owner (apps/os/bluetooth.c).
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
     message(FATAL_ERROR "bluetooth-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
   endif()
   add_sunstone_application(bluetooth-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-check/peripheral.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-check LIFETIME ${os_lifetime} APPLICATION bluetooth-check)
+elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "bluetooth-hid-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_sunstone_application(bluetooth-hid-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/apps/bluetooth-hid-check/bond_disk.c"
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
+            "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
+  add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   # The SSH server's board stages (docs/designs/ssh.md 11): the radio station's serve stage keeps the Wi-Fi network up
-  # while the SSH service serves; built like radio-scan, with the SSH service linked.
+  # while the SSH service serves; built like radio-scan, with the SSH service linked. Built with SUNSTONE_A733_OS_SD_WRITE,
+  # it serves the card's files too (stage 5): the session's first input is then the card's write bounds, which the runner
+  # admits with the coordinator's approval record (tools/storage_bounds.py).
   if(NOT SUNSTONE_A733_OS_RADIO_SCAN OR NOT TARGET sunstone-a733-os-ssh)
     message(FATAL_ERROR "ssh-shell needs SUNSTONE_A733_OS_RADIO_SCAN=ON and Monocypher (tools/fetch-sources.py monocypher)")
+  endif()
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c" PROPERTIES COMPILE_DEFINITIONS SSH_SHELL_FILES=1)
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
@@ -368,6 +409,26 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
   add_sunstone_application(gpu-fast
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-fast LIFETIME ${os_lifetime} APPLICATION gpu-fast)
+elseif(SUNSTONE_APPLICATION STREQUAL "gpu-throughput")
+  if(NOT SUNSTONE_A733_OS_GPU)
+    message(FATAL_ERROR "GPU compiler timing requires SUNSTONE_A733_OS_GPU=ON")
+  endif()
+  set(SUNSTONE_GPU_THROUGHPUT_PROGRAMS "" CACHE PATH "Directory with four compiled throughput programs")
+  set(throughput_program_sources)
+  foreach(variant fp32-baseline fp32-grouped integer-baseline integer-grouped)
+    if(NOT EXISTS "${SUNSTONE_GPU_THROUGHPUT_PROGRAMS}/${variant}/program.h")
+      message(FATAL_ERROR "Compile ${variant}/program.h for the GPU compiler timing application")
+    endif()
+    string(REPLACE "-" "_" symbol "${variant}")
+    set(program_source "${CMAKE_CURRENT_BINARY_DIR}/gpu-throughput/${variant}.c")
+    configure_file("${SUNSTONE_SOURCE_ROOT}/apps/gpu-throughput/program.c.in" "${program_source}" @ONLY)
+    list(APPEND throughput_program_sources "${program_source}")
+  endforeach()
+  add_sunstone_application(gpu-throughput
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-throughput/main.c"
+            ${throughput_program_sources}
+    INCLUDE_DIRECTORIES "${SUNSTONE_GPU_THROUGHPUT_PROGRAMS}")
+  add_sunstone_image(sunstone-a733-os-gpu-throughput LIFETIME ${os_lifetime} APPLICATION gpu-throughput)
 elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
   if(NOT SUNSTONE_GPU_RENDER)
     message(FATAL_ERROR "The Vulkan replay requires SUNSTONE_GPU_RENDER=ON")
@@ -375,6 +436,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
   add_sunstone_application(vulkan-replay
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vulkan-replay/main.c")
   add_sunstone_image(sunstone-a733-os-vulkan-replay LIFETIME ${os_lifetime} APPLICATION vulkan-replay)
+elseif(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
+  if(NOT SUNSTONE_GPU_RENDER)
+    message(FATAL_ERROR "${SUNSTONE_APPLICATION} requires SUNSTONE_GPU_RENDER=ON")
+  endif()
+  add_subdirectory("${SUNSTONE_SOURCE_ROOT}/sdk/mesa" "${CMAKE_BINARY_DIR}/mesa-sdk")
+  add_subdirectory("${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}" "${CMAKE_BINARY_DIR}/${SUNSTONE_APPLICATION}")
+  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} LIFETIME ${os_lifetime} APPLICATION ${SUNSTONE_APPLICATION})
+elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
+  if(NOT SUNSTONE_A733_OS_GPU)
+    message(FATAL_ERROR "The raw GPU context check requires SUNSTONE_A733_OS_GPU=ON")
+  endif()
+  add_sunstone_application(gpu-contexts SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-contexts/main.c")
+  add_sunstone_image(sunstone-a733-os-gpu-contexts LIFETIME ${os_lifetime} APPLICATION gpu-contexts)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
   if(NOT SUNSTONE_A733_OS_GPU)
     message(FATAL_ERROR "GPU lifecycle requires SUNSTONE_A733_OS_GPU=ON")

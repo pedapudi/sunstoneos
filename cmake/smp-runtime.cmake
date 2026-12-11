@@ -20,7 +20,10 @@ function(sunstone_smp_compile target)
   target_include_directories(${target} SYSTEM PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${newlib_cxx};${newlib_cxx}/aarch64-none-elf>" "${smp_libc}/include")
   target_compile_features(${target} PRIVATE cxx_std_23)
-  target_compile_definitions(${target} PRIVATE SUNSTONE_NEWLIB=1 SUNSTONE_SMP_NEWLIB=1 __DYNAMIC_REENT__=1)
+  # The OS implements POSIX's clocks (runtime/wallclock.c): newlib's <time.h> declares clock_gettime, clock_getres and
+  # CLOCK_MONOTONIC only for a system that defines these, as its sys/features.h does for RTEMS.
+  target_compile_definitions(${target} PRIVATE SUNSTONE_NEWLIB=1 SUNSTONE_SMP_NEWLIB=1 __DYNAMIC_REENT__=1
+    _POSIX_TIMERS=1 _POSIX_MONOTONIC_CLOCK=200112L)
   target_compile_options(${target} PRIVATE
     -march=armv8-a -mstrict-align -ffreestanding -fno-builtin -fno-stack-protector
     -fno-unwind-tables -fno-asynchronous-unwind-tables -ffp-contract=off
@@ -43,9 +46,4 @@ target_link_libraries(smp-runtime-model PRIVATE
 set_target_properties(smp-runtime-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/runtime.ld")
 
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  get_target_property(runtime_sources smp-runtime-model SOURCES)
-  list(TRANSFORM runtime_sources REPLACE "^${FREERTOS_DIR}/tasks\\.c$" "${smp_build}/tasks.c")
-  set_property(TARGET smp-runtime-model PROPERTY SOURCES "${runtime_sources}")
-  sunstone_scheduler_partitioned_bind(smp-runtime-model "${smp_build}")
-endif()
+sunstone_scheduler_partitioned_bind(smp-runtime-model "${smp_build}")

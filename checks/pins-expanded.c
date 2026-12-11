@@ -255,11 +255,30 @@ static void pull_change(void)
     assert(a733_pins_set_pull_banked(&m,&a,A733_PIN_D,1,1,100)==A733_PINS_OK);
     assert(a733_pins_release_banked(&m,&a,1,100)==A733_PINS_OK && !m.failed);
 }
+static void full_inventory_batch(void)
+{
+    setup(0);
+    struct a733_pin_request_banked batch[(A733_PIN_BANKS-1)*32+1];
+    size_t count=0;
+    for (unsigned b=1;b<A733_PIN_BANKS;++b)
+        for (unsigned p=0;p<32;++p)
+            if (a733_pin_bank_mask(b)&(1u<<p)) batch[count++]=req(b,p,0);
+    assert(count>32);
+    batch[count]=batch[0];
+    struct a733_pin_lease_banked lease={0};
+    assert(a733_pins_acquire_banked(&m,1,batch,count+1,&lease,100)==A733_PINS_INVALID);
+    assert(!lease.id && !reads && !writes);
+    assert(a733_pins_acquire_banked(&m,1,batch,count,&lease,100)==A733_PINS_OK);
+    for (size_t i=0;i<count;++i) assert(mux(batch[i].bank,batch[i].pin)==0);
+    assert(a733_pins_release_banked(&m,&lease,1,100)==A733_PINS_OK && !lease.id);
+    for (size_t i=0;i<count;++i) assert(mux(batch[i].bank,batch[i].pin)==15);
+}
 int main(int argc,char **argv)
 {
     if (argc==2 && !strcmp(argv[1],"--pm-startup")) { pm_startup(); return 0; }
     assert(argc==1);
     pull_change();
+    full_inventory_batch();
     setup(0);
     struct a733_pin_request_banked bt[4];
     for (unsigned i=0;i<4;++i) bt[i]=req(A733_PIN_G,6+i,2);
@@ -391,6 +410,6 @@ int main(int argc,char **argv)
     assert(!a733_pins_native_address(A733_PINS_BASE+0x48,1));
     assert(!a733_pins_native_address(A733_PINS_R_BASE+0x340,1));
     assert(!a733_pins_native_address(A733_PINS_BASE+0x110,1));
-    puts("Expanded pins: camera/UART leases, GPIO input/output, latch authority, owned IRQ/debounce, legacy contention, reentry and retained faults passed");
+    puts("Expanded pins: full-inventory batch, camera/UART leases, GPIO input/output, latch authority, owned IRQ/debounce, legacy contention, reentry and retained faults passed");
     return 0;
 }

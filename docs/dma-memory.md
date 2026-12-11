@@ -9,18 +9,19 @@ Translation and cache instructions use the shared
 [AArch64 implementation](../arch/aarch64/device_memory.c), also used by the
 [NPU adapter](npu-native.md).
 
-The policy passes a host check. The adapter also runs from two serialized
-FreeRTOS callers in QEMU. No physical DMA controller was accessed.
+The policy and adapter run from two serialized FreeRTOS callers in QEMU.
 Board RAM reservations, actual peripheral request tables, clock/reset setup,
 production service integration, and physical qualification remain outstanding.
 Independent watchdog recovery remains a prerequisite for physical execution.
 
 ## RAM windows define admissible mappings
 
-The [policy interface](../include/dma_memory.h) accepts up to 16 RAM windows and
-64 FIFO routes. The limits bound registry storage; they are software policy.
-Initialization copies the tables and performs no allocation. An invalid table
-leaves the policy unchanged.
+The [policy interface](../include/dma_memory.h) retains the window and FIFO
+tables declared by the caller. Their storage remains pinned and immutable for
+the policy's lifetime. Initialization validates every record and leaves the
+policy unchanged if a record fails validation. The six-bit DMA0 request fields
+permit request IDs 1 through 63 for each direction. Request 0 selects memory.
+[DMA0 hardware sources](dma.md#hardware-facts-and-unresolved-addressing)
 
 Each RAM window supplies a CPU base, physical base, byte size, and permitted
 roles: DMA source, DMA destination, or descriptor storage. Windows must contain
@@ -30,7 +31,7 @@ This policy does not discover RAM capacity or reserve memory by itself.
 
 CPU and physical window ranges must be disjoint from other registered windows.
 The policy rejects physical aliases, overlapping CPU ranges, FIFO/RAM overlap,
-and a window covering the policy object. Descriptor-capable windows must remain
+and a window covering the policy or the retained declaration tables. Descriptor-capable windows must remain
 below the controller's unresolved wider-descriptor address boundary.
 
 A submitted mapping must fit entirely inside one window, carry a permitted
@@ -102,13 +103,10 @@ establish that interface or physical multicore coherence.
 
 ## Focused validation and its limits
 
-The host check (since removed) passed with AddressSanitizer and
-UndefinedBehaviorSanitizer. It covers a mapping spanning three pages, a failing
-middle page, write-permission refusal, physical-address mismatch, Device memory,
-non-shareable RAM, aliases, address limits, FIFO admission, and cache geometry.
-The fixture uses bus addresses above 4 GiB without truncation.
+The [FreeRTOS emulator check](../checks/dma-native.c) admits 19 disjoint RAM
+windows and all 126 nonzero FIFO request-direction pairs. It rejects a repeated
+pair, an out-of-range request ID and a transfer extending past its window.
 
-The [FreeRTOS emulator check](../checks/dma-native.c) passed one bounded session.
 Two tasks perform eight rounds each, serialized through a mutex. They execute
 translation and cache instructions, compare buffer contents and neighboring
 guards, and verify preservation of interrupt masks and `PAR_EL1`.
@@ -127,20 +125,11 @@ initialized data, and 97,536 bytes of BSS/reserved stacks. Its SHA-256 is
 One emulator run passed after extraction of the shared CPU operations.
 Current native evidence is under
 `~/.cache/sunstoneos/evidence/npu-native-20261016/`.
-The earlier host admission evidence remains under
-`~/.cache/sunstoneos/evidence/dma-native-20261016/`; its admission logic is
-unchanged. The extracted cache-geometry calculation also passes the
-host counter/geometry check (since removed).
 
 Reproduce after relevant inputs change, using the configured development build:
 
 ```sh
 mkdir -p ~/.cache/sunstoneos/build
-clang -std=c11 -O2 -g -Wall -Wextra -Werror -Iinclude \
-  -fsanitize=address,undefined -fno-omit-frame-pointer \
-  checks/dma-memory.c drivers/dma/dma_memory.c \
-  -o ~/.cache/sunstoneos/build/dma-memory-check
-~/.cache/sunstoneos/build/dma-memory-check
 cmake -S . -B ~/.cache/sunstoneos/build/qemu-virt
 cmake --build ~/.cache/sunstoneos/build/qemu-virt --target dma-native-model -j4
 timeout 10s ~/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64 \

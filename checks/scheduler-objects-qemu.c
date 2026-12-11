@@ -24,7 +24,6 @@
 
 #define CORES configNUMBER_OF_CORES
 _Static_assert(CORES == 8, "the check needs the eight-core configuration");
-_Static_assert(configSS_PARTITIONED_SCHEDULER == 1, "exercise the private fork");
 
 extern uint64_t ss_wake_period;
 volatile unsigned ss_wake_stop;

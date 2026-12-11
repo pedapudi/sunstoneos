@@ -77,14 +77,17 @@ def main():
                                    ROOT / 'patches' / patch])
             source = port / name
             target.replace(source)
-    includes = [ROOT / 'platform/qemu-smp', ROOT / 'include', ROOT / 'runtime/include', a.freertos / 'include', port]
+    kernel, kernel_includes, image_flags, kernel_flags = harness.scheduler_kernel(a.freertos, out / 'kernel', port / 'portASM.S')
+    includes = [*kernel_includes, ROOT / 'platform/qemu-smp', ROOT / 'include', ROOT / 'runtime/include',
+                a.freertos / 'include', port]
     sources = [ROOT / 'platform/qemu-smp/start.S', ROOT / 'platform/qemu-smp/platform.c', ROOT / 'runtime/memory.c',
-               a.freertos / 'tasks.c', a.freertos / 'queue.c', a.freertos / 'list.c', port / 'port.c',
-               port / 'portASM.S', ROOT / 'platform/a733/cpu_pmu.c', ROOT / 'checks/cpu-pmu-smp.c']
+               a.freertos / 'list.c', port / 'port.c', port / 'portASM.S', *kernel,
+               ROOT / 'platform/a733/cpu_pmu.c', ROOT / 'checks/cpu-pmu-smp.c']
     objects = []
     for source in sources:
         obj = out / (Path(source).stem + '.o')
-        run('compile-' + obj.stem, [a.clang, *FLAGS, *['-I' + str(i) for i in includes], '-c', source, '-o', obj])
+        own = kernel_flags if source in kernel else []
+        run('compile-' + obj.stem, [a.clang, *FLAGS, *image_flags, *own, *['-I' + str(i) for i in includes], '-c', source, '-o', obj])
         objects.append(obj)
     elf = out / 'cpu-pmu-smp.elf'
     run('link', [a.lld, '-nostdlib', '-static', '--gc-sections', '-T', ROOT / 'platform/qemu-smp/link.ld',

@@ -18,9 +18,7 @@ apply_build_patch("${smp_build}/portmacro.h" "${smp_port}/portmacro.h"
 # affinity-aware time slicing and publication of the selected task register.
 apply_build_patch("${smp_build}/tasks.c" "${FREERTOS_DIR}/tasks.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-tasks.patch")
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks.c")
-endif()
+sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks.c")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${smp_port}/port.c" "${smp_port}/portASM.S" "${smp_port}/portmacro.h"
   "${FREERTOS_DIR}/tasks.c" patches/freertos-smp-tasks.patch
@@ -46,9 +44,7 @@ foreach(target IN ITEMS smp-kernel-model smp-context-model)
     "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/${target}.map")
   set_target_properties(${target} PROPERTIES SUFFIX ".elf"
     LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-  if(SUNSTONE_PARTITIONED_SCHEDULER)
-    sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
-  endif()
+  sunstone_scheduler_partitioned_bind(${target} "${smp_build}")
 endforeach()
 
 # Eight-core emulator soak over the same port and platform sources.
@@ -69,142 +65,147 @@ target_link_options(smp8-soak-model PRIVATE -nostdlib -static -Wl,--gc-sections
 set_target_properties(smp8-soak-model PROPERTIES SUFFIX ".elf"
   LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
 
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  sunstone_scheduler_partitioned_bind(smp8-soak-model "${smp_build}")
-endif()
+sunstone_scheduler_partitioned_bind(smp8-soak-model "${smp_build}")
 
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  add_executable(scheduler-partitioned-qemu EXCLUDE_FROM_ALL
+add_executable(scheduler-partitioned-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-partitioned-qemu.c checks/fp-context.S
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-partitioned-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-partitioned-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_ADMIN_ENTER=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 SUNSTONE_OWNER_COUNTERS=1)
+target_compile_options(scheduler-partitioned-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-partitioned-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vPortRecursiveLock -Wl,--wrap=xTaskGenericNotify
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-partitioned-qemu.map")
+set_target_properties(scheduler-partitioned-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-partitioned-qemu "${smp_build}")
+
+# Precise deadlines on each CPU's own timer, their placement and their power (checks/scheduler-precise-qemu.c).
+add_executable(scheduler-precise-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c platform/qemu-smp/deadline.c runtime/memory.c
+  runtime/deadline.c checks/scheduler-precise-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-precise-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-precise-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_DEADLINES=1
+  SS_IRQ_COUNTS=1 SUNSTONE_TASK_DEADLINES=1)
+target_compile_options(scheduler-precise-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+# The fixture counts the API masks and critical sections a task takes as it resumes from an expired wait.
+target_link_options(scheduler-precise-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=uxPortSetInterruptMask -Wl,--wrap=vTaskEnterCritical
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-precise-qemu.map")
+set_target_properties(scheduler-precise-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-precise-qemu "${smp_build}")
+
+# Exercise the native allocator-backed task tables with a declared count above
+# the old 128-entry ceiling and an image-provided RAM extent.
+add_executable(scheduler-admission-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-admission-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/list.c" "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-admission-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-admission-qemu PRIVATE
+  SUNSTONE_SMP_CORES=8 SUNSTONE_IMAGE_TASK_COUNTS=1)
+target_compile_options(scheduler-admission-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-admission-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--defsym=SUNSTONE_SMP_STACKS=8
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+set_target_properties(scheduler-admission-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-admission-qemu "${smp_build}")
+
+# The concurrent workload with an interrupt above the API mask firing on every core (SS_STORM).
+add_executable(scheduler-partitioned-storm-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-partitioned-qemu.c checks/fp-context.S
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-partitioned-storm-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-partitioned-storm-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_ADMIN_ENTER=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 SS_STORM=1 SUNSTONE_OWNER_COUNTERS=1)
+target_compile_options(scheduler-partitioned-storm-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-partitioned-storm-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vPortRecursiveLock -Wl,--wrap=xTaskGenericNotify
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-partitioned-storm-qemu.map")
+set_target_properties(scheduler-partitioned-storm-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-partitioned-storm-qemu "${smp_build}")
+
+# Switch requests raised in an interrupt must not be lost to an interrupt above the API mask landing in the
+# interrupt-exit path (checks/scheduler-yield-qemu.c): the plain build and the build with that interrupt (SS_STORM).
+foreach(variant yield yield-storm)
+  set(extra SS_WAKE=1)
+  if(variant STREQUAL "yield-storm")
+    list(APPEND extra SS_STORM=1)
+  endif()
+  add_executable(scheduler-${variant}-qemu EXCLUDE_FROM_ALL
     platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
-    checks/scheduler-partitioned-qemu.c checks/fp-context.S
-    "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+    checks/scheduler-yield-qemu.c "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
     "${smp_build}/port.c" "${smp_build}/portASM.S")
-  target_include_directories(scheduler-partitioned-qemu PRIVATE
+  target_include_directories(scheduler-${variant}-qemu PRIVATE
     checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
     "${FREERTOS_DIR}/include" "${smp_build}")
-  target_compile_definitions(scheduler-partitioned-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_ADMIN_ENTER=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 SUNSTONE_OWNER_COUNTERS=1)
-  target_compile_options(scheduler-partitioned-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
-  target_link_options(scheduler-partitioned-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
-    -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vPortRecursiveLock -Wl,--wrap=xTaskGenericNotify
-    "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-partitioned-qemu.map")
-  set_target_properties(scheduler-partitioned-qemu PROPERTIES SUFFIX ".elf"
-    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-  sunstone_scheduler_partitioned_bind(scheduler-partitioned-qemu "${smp_build}")
-endif()
-
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  # Precise deadlines on each CPU's own timer, their placement and their power (checks/scheduler-precise-qemu.c).
-  add_executable(scheduler-precise-qemu EXCLUDE_FROM_ALL
-    platform/qemu-smp/start.S platform/qemu-smp/platform.c platform/qemu-smp/deadline.c runtime/memory.c
-    runtime/deadline.c checks/scheduler-precise-qemu.c
-    "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
-    "${smp_build}/port.c" "${smp_build}/portASM.S")
-  target_include_directories(scheduler-precise-qemu PRIVATE
-    checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
-    "${FREERTOS_DIR}/include" "${smp_build}")
-  target_compile_definitions(scheduler-precise-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_DEADLINES=1
-    SS_IRQ_COUNTS=1 SUNSTONE_TASK_DEADLINES=1)
-  target_compile_options(scheduler-precise-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
-  # The fixture counts the API masks and critical sections a task takes as it resumes from an expired wait.
-  target_link_options(scheduler-precise-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
-    -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=uxPortSetInterruptMask -Wl,--wrap=vTaskEnterCritical
-    "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-precise-qemu.map")
-  set_target_properties(scheduler-precise-qemu PROPERTIES SUFFIX ".elf"
-    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-  sunstone_scheduler_partitioned_bind(scheduler-precise-qemu "${smp_build}")
-endif()
-
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  # The concurrent workload with an interrupt above the API mask firing on every core (SS_STORM).
-  add_executable(scheduler-partitioned-storm-qemu EXCLUDE_FROM_ALL
-    platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
-    checks/scheduler-partitioned-qemu.c checks/fp-context.S
-    "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
-    "${smp_build}/port.c" "${smp_build}/portASM.S")
-  target_include_directories(scheduler-partitioned-storm-qemu PRIVATE
-    checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
-    "${FREERTOS_DIR}/include" "${smp_build}")
-  target_compile_definitions(scheduler-partitioned-storm-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_ADMIN_ENTER=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 SS_STORM=1 SUNSTONE_OWNER_COUNTERS=1)
-  target_compile_options(scheduler-partitioned-storm-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
-  target_link_options(scheduler-partitioned-storm-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
-    -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vPortRecursiveLock -Wl,--wrap=xTaskGenericNotify
-    "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-partitioned-storm-qemu.map")
-  set_target_properties(scheduler-partitioned-storm-qemu PROPERTIES SUFFIX ".elf"
-    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-  sunstone_scheduler_partitioned_bind(scheduler-partitioned-storm-qemu "${smp_build}")
-endif()
-
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  # Switch requests raised in an interrupt must not be lost to an interrupt above the API mask landing in the
-  # interrupt-exit path (checks/scheduler-yield-qemu.c): the plain build and the build with that interrupt (SS_STORM).
-  foreach(variant yield yield-storm)
-    set(extra SS_WAKE=1)
-    if(variant STREQUAL "yield-storm")
-      list(APPEND extra SS_STORM=1)
-    endif()
-    add_executable(scheduler-${variant}-qemu EXCLUDE_FROM_ALL
-      platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
-      checks/scheduler-yield-qemu.c "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
-      "${smp_build}/port.c" "${smp_build}/portASM.S")
-    target_include_directories(scheduler-${variant}-qemu PRIVATE
-      checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
-      "${FREERTOS_DIR}/include" "${smp_build}")
-    target_compile_definitions(scheduler-${variant}-qemu PRIVATE SUNSTONE_SMP_CORES=8
-      SUNSTONE_OWNER_COUNTERS=1 SS_KERNEL_TEST_IRQ_EXIT=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 ${extra})
-    target_compile_options(scheduler-${variant}-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
-    target_link_options(scheduler-${variant}-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
-      -Wl,--defsym=SUNSTONE_SMP_STACKS=8
-      "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
-      "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-${variant}-qemu.map")
-    set_target_properties(scheduler-${variant}-qemu PROPERTIES SUFFIX ".elf" SUNSTONE_TIMER_PPI_CHECK ON
-      LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-    sunstone_scheduler_partitioned_bind(scheduler-${variant}-qemu "${smp_build}")
-  endforeach()
-endif()
-
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  # Object locks across eight cores: independent objects must not wait for each other, and shared objects keep their
-  # contents (checks/scheduler-objects-qemu.c). The queue, event group and stream buffer sources are the patched copies.
-  add_executable(scheduler-objects-qemu EXCLUDE_FROM_ALL
-    platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
-    checks/scheduler-objects-qemu.c
-    "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
-    "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/stream_buffer.c"
-    "${smp_build}/port.c" "${smp_build}/portASM.S")
-  target_include_directories(scheduler-objects-qemu PRIVATE
-    checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
-    "${FREERTOS_DIR}/include" "${smp_build}")
-  target_compile_definitions(scheduler-objects-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_ADMIN_ENTER=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 SS_WAKE=1 SS_OBJECT_HOOK=1)
-  target_compile_options(scheduler-objects-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
-  target_link_options(scheduler-objects-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  target_compile_definitions(scheduler-${variant}-qemu PRIVATE SUNSTONE_SMP_CORES=8
+    SUNSTONE_OWNER_COUNTERS=1 SS_KERNEL_TEST_IRQ_EXIT=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 ${extra})
+  target_compile_options(scheduler-${variant}-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+  target_link_options(scheduler-${variant}-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
     -Wl,--defsym=SUNSTONE_SMP_STACKS=8
     "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-objects-qemu.map")
-  set_target_properties(scheduler-objects-qemu PROPERTIES SUFFIX ".elf" SUNSTONE_TIMER_PPI_CHECK ON
+    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-${variant}-qemu.map")
+  set_target_properties(scheduler-${variant}-qemu PROPERTIES SUFFIX ".elf" SUNSTONE_TIMER_PPI_CHECK ON
     LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-  sunstone_scheduler_partitioned_bind(scheduler-objects-qemu "${smp_build}")
-endif()
+  sunstone_scheduler_partitioned_bind(scheduler-${variant}-qemu "${smp_build}")
+endforeach()
 
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  add_executable(scheduler-partitioned-heap-qemu EXCLUDE_FROM_ALL
-    platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
-    checks/scheduler-partitioned-qemu.c
-    "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
-    "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
-    "${smp_build}/port.c" "${smp_build}/portASM.S")
-  target_include_directories(scheduler-partitioned-heap-qemu PRIVATE
-    checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
-    "${FREERTOS_DIR}/include" "${smp_build}")
-  target_compile_definitions(scheduler-partitioned-heap-qemu PRIVATE
-    SUNSTONE_SMP_CORES=2 SS_QEMU_DYNAMIC_LIFECYCLE=1 SS_KERNEL_TEST_PERTURB=0x47ff0040)
-  target_compile_options(scheduler-partitioned-heap-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
-  target_link_options(scheduler-partitioned-heap-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
-    "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
-    "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-partitioned-heap-qemu.map")
-  set_target_properties(scheduler-partitioned-heap-qemu PROPERTIES SUFFIX ".elf"
-    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
-  sunstone_scheduler_partitioned_bind(scheduler-partitioned-heap-qemu "${smp_build}")
-endif()
+# Object locks across eight cores: independent objects must not wait for each other, and shared objects keep their
+# contents (checks/scheduler-objects-qemu.c). The queue, event group and stream buffer sources are the patched copies.
+add_executable(scheduler-objects-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-objects-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${FREERTOS_DIR}/event_groups.c" "${FREERTOS_DIR}/stream_buffer.c"
+  "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-objects-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-objects-qemu PRIVATE SUNSTONE_SMP_CORES=8 SS_KERNEL_TEST_ADMIN_ENTER=1 SS_KERNEL_TEST_PERTURB=0x47ff0040 SS_WAKE=1 SS_OBJECT_HOOK=1)
+target_compile_options(scheduler-objects-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-objects-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  -Wl,--defsym=SUNSTONE_SMP_STACKS=8
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-objects-qemu.map")
+set_target_properties(scheduler-objects-qemu PROPERTIES SUFFIX ".elf" SUNSTONE_TIMER_PPI_CHECK ON
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-objects-qemu "${smp_build}")
+
+add_executable(scheduler-partitioned-heap-qemu EXCLUDE_FROM_ALL
+  platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
+  checks/scheduler-partitioned-qemu.c
+  "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
+  "${FREERTOS_DIR}/portable/MemMang/heap_4.c"
+  "${smp_build}/port.c" "${smp_build}/portASM.S")
+target_include_directories(scheduler-partitioned-heap-qemu PRIVATE
+  checks/scheduler-partitioned-qemu-config platform/qemu-smp include runtime/include
+  "${FREERTOS_DIR}/include" "${smp_build}")
+target_compile_definitions(scheduler-partitioned-heap-qemu PRIVATE
+  SUNSTONE_SMP_CORES=2 SS_QEMU_DYNAMIC_LIFECYCLE=1 SS_KERNEL_TEST_PERTURB=0x47ff0040)
+target_compile_options(scheduler-partitioned-heap-qemu PRIVATE ${SUNSTONE_KERNEL_FLAGS})
+target_link_options(scheduler-partitioned-heap-qemu PRIVATE -nostdlib -static -Wl,--gc-sections
+  "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld"
+  "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/scheduler-partitioned-heap-qemu.map")
+set_target_properties(scheduler-partitioned-heap-qemu PROPERTIES SUFFIX ".elf"
+  LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/link.ld")
+sunstone_scheduler_partitioned_bind(scheduler-partitioned-heap-qemu "${smp_build}")

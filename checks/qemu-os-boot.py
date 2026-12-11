@@ -44,7 +44,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import harness
-from harness import CACHE, CLANG, LLD, environment
+from harness import AR, CACHE, CLANG, LLD, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
@@ -81,6 +81,7 @@ def run(command, log=None, **kwargs):
 DEFINES = ['-DSUNSTONE_A733_OS=1', '-DSUNSTONE_A733_SMP_DIAGNOSTIC=1', '-DSUNSTONE_BOARD_APPLICATION=1',
            '-DSUNSTONE_BOARD_SUPERVISED=1', '-DSUNSTONE_BOARD_USB2_DUAL=1', '-DSUNSTONE_TASK_DEADLINES=1',
            '-DSUNSTONE_A733_IRQ_TABLE=1', '-DSUNSTONE_CRUMBS=1', '-DSUNSTONE_DEADLINE_IMAGE_SLOTS=1',
+           '-DSUNSTONE_IMAGE_TASK_COUNTS=1',
            # The patched tasks.c gives each core's current-task entry a cache line (include/sunstone_current_tcb.h).
            '-DportCURRENT_TCB_SHIFT=6']
 CFLAGS = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-mgeneral-regs-only', '-ffreestanding',
@@ -119,7 +120,7 @@ EXCLUDED = [
     (r'^platform/a733-smp-cached/(memory\.c|start\.S)$|^platform/a733/(cpu_coherence|cpu_entry|cpu_entry_native|'
      r'cpu_start|fault|memory_reservations|memory_uncached)\.(c|S)$|^runtime/(cpu_topology_app|memory_unaligned)\.c$',
      'the A733 platform layer: platform/qemu-os/start.S and platform.c replace it'),
-    (r'^kernel/scheduler/', 'the partitioned scheduler: Image adds it for partitioned images'),
+    (r'^kernel/scheduler/', 'the owner scheduler: every image links its sources'),
     (r'^runtime/(newlib|newlib_smp|newlib_syscalls_smp)\.c$|^runtime/(cxx_terminate|new_delete)\.cc$',
      'the C and C++ libraries: the virtual board links none (snprintf.c); a case adds runtime/newlib.c itself'),
 ]
@@ -194,14 +195,15 @@ class Image:
     Objects are shared between the images of one run when their source and
     flags are the same."""
 
-    def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False, partitioned=False,
-                 board_source=None, replace=None, extra_units=()):
+    def __init__(self, work, services_source=None, extra_defines=(), extra_sources=(), latency=False,
+                 board_source=None, replace=None, extra_units=(), scheduler_dir=None, extra_libraries=()):
         self.work = Path(work)
         # Further replacements of image sources ({repository path: file}) and units outside the repository.
         self.replace = {ROOT / k: Path(v) for k, v in (replace or {}).items()}
         self.extra_units = list(extra_units)
-        # False, True, or the directory holding a replacement kernel/scheduler/freertos.c.
-        self.partitioned = partitioned
+        self.extra_libraries = list(extra_libraries)
+        # A directory holding a replacement kernel/scheduler/freertos.c, searched before kernel/scheduler; None keeps the repository's file.
+        self.scheduler_dir = Path(scheduler_dir) if scheduler_dir else None
         # Every image admits both lifetimes; the scenario's lifetime picks one at launch. The resident supervisor
         # renews WDT0 while every service reports.
         self.extra_sources = list(extra_sources)
@@ -232,9 +234,6 @@ class Image:
         else:
             for name, source in (('port.c', 'port-priv.c'), ('portASM.S', 'portASM-gpu.S'), ('portmacro.h', 'portmacro-base.h')):
                 shutil.copy(k / source, k / name)
-        if not self.partitioned:
-            self.patch(k / 'tasks.c', self.kernel / 'tasks.c', 'freertos-smp-tasks.patch')
-            return k
         # The private owner scheduler (cmake/scheduler-partitioned.cmake, sunstone_scheduler_partitioned_prepare).
         self.patch(k / 'tasks-smp.c', self.kernel / 'tasks.c', 'freertos-smp-tasks.patch')
         include = k / 'include'
@@ -256,7 +255,7 @@ class Image:
     def includes(self, generated):
         sources = CACHE / 'sources/radio/stacks'
         rsn = [d for d in sorted(sources.glob('wpa_supplicant-*')) if d.is_dir()][0]
-        first = [*([Path(self.partitioned)] if self.partitioned is not True else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include'] if self.partitioned else []
+        first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include']
         return ['-I' + str(p) for p in (
             *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/board',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include', ROOT / 'runtime/include',
@@ -267,8 +266,7 @@ class Image:
     def compile_all(self, units, generated):
         self.work.mkdir(parents=True, exist_ok=True)
         flags = CFLAGS + self.defines + self.includes(generated)
-        if self.partitioned:
-            flags += ['-DconfigSS_PARTITIONED_SCHEDULER=1', '-march=armv8.1-a+lse']
+        flags += ['-march=armv8.1-a+lse']
         objects, jobs = [], []
         for source, extra in units:
             source = Path(source)
@@ -321,29 +319,36 @@ class Image:
                   tables if s == 'apps/os/image-tables.c' else ())
                  for s in sources + BOARD_SOURCES + [e for e in self.extra_sources if e not in sources]]
         assert 'apps/os/image-tables.c' in sources, 'the OS image no longer links apps/os/image-tables.c'
+        app_first = len(units)
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
-                  (k / 'portASM.S', ()), (k / 'queue.c' if self.partitioned else self.kernel / 'queue.c', ()),
+                  (k / 'portASM.S', ()), (k / 'queue.c', ()),
                   (self.kernel / 'list.c', ())]
-        if not self.partitioned:
-            units += [(self.kernel / 'event_groups.c', ())]      # the SD owner's ready bit (apps/os/sd_owner.c)
-        if self.partitioned:
-            units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
-            units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
-                      ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
+        units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
+        units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
+                  ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
         replaced = {ROOT / 'apps/os/services.c': self.services_source, ROOT / 'apps/board/main.c': self.board_source,
                     **self.replace}
         # A replacement includes its original's quoted headers from the original's directory.
         units = [(replaced[u[0]], u[1] + ('-iquote', str(u[0].parent))) if replaced.get(u[0], u[0]) != u[0] else u
                  for u in units]
         objects = self.compile_all(units, generated)
+        # The application's objects form libsunstone-app.a, which platform/qemu-os/link.ld places in the application image
+        # area, as cmake/sunstone-image.cmake does for the board. A new archive replaces the last one whole.
+        app_objects = objects[app_first:app_first + len(app_units)]
+        objects = objects[:app_first] + objects[app_first + len(app_units):]
+        archive = generated / 'libsunstone-app.a'
+        fresh = generated / ('libsunstone-app.%d.a' % os.getpid())
+        done = run([AR, 'rcsD', fresh, *app_objects], self.log)
+        assert done.returncode == 0, 'archive failed:\n' + done.stderr
+        os.replace(fresh, archive)
         elf = self.work / 'os.elf'
         # Every image counts its deadline registrations (platform/qemu-os/board.c, DEADLINE-OWNERS).
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
-                    '-o', elf, *objects], self.log)
+                    '-o', elf, *objects, '--whole-archive', archive, '--no-whole-archive', *self.extra_libraries], self.log)
         assert done.returncode == 0, 'link failed:\n' + done.stderr
         SESSIONS[elf] = session
         return elf
@@ -418,7 +423,7 @@ def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 240000
     options = SESSIONS[Path(elf)]
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
     run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
-                               options['result_bytes'])
+                               options['result_bytes'], taken=host.memory_layout.app_extents(elf))
     lifetime = lifetime or host.session_lifetime.derive(run['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
@@ -491,7 +496,12 @@ def ramdisk(work, tag, tree):
     return bytes(image)
 
 
-def boot(elf, raw_session, contract, scenario_bytes, inputs, log, timeout=60, memory='512M'):
+# Every image's application lies in the application image area from 0x80000000 (platform/qemu-os/link.ld), in the upper
+# memory of the 4 GiB virtual board that the platform maps (platform/qemu-os/platform.c).
+MEMORY = '4G'
+
+
+def boot(elf, raw_session, contract, scenario_bytes, inputs, log, timeout=60, memory=MEMORY):
     """One QEMU run. Returns the console text, the exit status and the wall seconds."""
     work = Path(elf).parent
     files = {'session.bin': raw_session, 'contract.bin': contract, 'scenario.bin': scenario_bytes}
@@ -671,22 +681,32 @@ def main():
         application = image.application('latency', ['apps/latency/native.c', mutated], run_us=12_000_000, result_bytes=65536)
         return image.build(application)
 
-    def build_partitioned(name, latency=False, scheduler=True, board=None):
-        """The same board composition on the private owner scheduler (configSS_PARTITIONED_SCHEDULER)."""
-        if latency:
-            image = Image(out / name, extra_defines=['-DSUNSTONE_LATENCY=1'],
-                          extra_sources=['runtime/latency.c',
-                                         'runtime/latency_irq.c'], latency=True, partitioned=scheduler)
-            application = image.application('latency', ['apps/latency/native.c', 'apps/latency/workload.c'],
-                                            run_us=12_000_000, result_bytes=65536)
-        else:
-            image = Image(out / name, partitioned=scheduler, board_source=board)
-            application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
+    def build_prestart_yield(scheduler, board):
+        """The hello-compute image on an older kernel/scheduler directory and a board whose first task changes its core
+        affinity before the scheduler starts."""
+        image = Image(out / 'build-prestart-yield', scheduler_dir=scheduler, board_source=board)
+        application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'])
         return image.build(application)
 
     def build_el0_abort():
         image = Image(out / 'build-el0-abort')
         application = image.application('el0-abort', ['checks/qemu-os/el0-abort-main.c'])
+        return image.build(application)
+
+    def build_thread_local(name, keep_pointer=True):
+        """The thread-local application. Without keep_pointer, the port's context restore
+        leaves TPIDR_EL0 as it was (the negative control)."""
+        class Unrestored(Image):
+            def prepare_kernel(self):
+                k = super().prepare_kernel()
+                port = k / 'portASM.S'
+                text = port.read_text()
+                restore = '   MSR TPIDR_EL0, X0\n'
+                assert text.count(restore) == 1, 'the port no longer restores TPIDR_EL0 in one place'
+                port.write_text(text.replace(restore, ''))
+                return k
+        image = (Image if keep_pointer else Unrestored)(out / name)
+        application = image.application('thread-local', ['checks/qemu-os/thread-local-main.c'])
         return image.build(application)
 
     def build_large(name, large):
@@ -800,10 +820,7 @@ def main():
 
     old_scheduler = unguarded_prestart_scheduler(out / 'prestart-yield-scheduler')
     with ThreadPoolExecutor(max_workers=8) as pool:
-        partitioned_elf = pool.submit(build_partitioned, 'build-partitioned')
-        partitioned_latency_elf = pool.submit(build_partitioned, 'build-partitioned-latency', True)
-        prestart_elf = pool.submit(build_partitioned, 'build-prestart-yield', False, old_scheduler,
-                                   a55_board(out / 'prestart-yield-board'))
+        prestart_elf = pool.submit(build_prestart_yield, old_scheduler, a55_board(out / 'prestart-yield-board'))
         os_elf = pool.submit(build_hello, 'build-os', args.services_source)
         no_usb_elf = pool.submit(build_hello, 'build-no-usb', None, False)
         (out / 'build-reverted').mkdir()
@@ -811,6 +828,8 @@ def main():
         latency_elf = pool.submit(build_latency)
         latency_direct_elf = pool.submit(build_latency_direct)
         el0_elf = pool.submit(build_el0_abort)
+        tls_elf = pool.submit(build_thread_local, 'build-thread-local')
+        tls_unrestored_elf = pool.submit(build_thread_local, 'build-thread-local-unrestored', False)
         facts_elf = pool.submit(build_facts)
         large_elf = pool.submit(build_large, 'build-large', large_region(LARGE_FILE, LARGE_DIGEST))
         large_nodigest_elf = pool.submit(build_large, 'build-large-nodigest', large_region(LARGE_FILE))
@@ -839,13 +858,14 @@ def main():
         large_elf, large_big_elf, large_6g_elf, large_nodigest_elf = large_elf.result(), large_big_elf.result(), large_6g_elf.result(), large_nodigest_elf.result()
         storage_write_elf = storage_write_elf.result()
         latency_direct_elf = latency_direct_elf.result()
-        os_elf, control_elf, latency_elf, el0_elf, partitioned_elf, partitioned_latency_elf, prestart_elf, facts_elf = (
+        os_elf, control_elf, latency_elf, el0_elf, prestart_elf, facts_elf = (
             os_elf.result(), control_elf.result(), latency_elf.result(), el0_elf.result(),
-            partitioned_elf.result(), partitioned_latency_elf.result(), prestart_elf.result(), facts_elf.result())
+            prestart_elf.result(), facts_elf.result())
     built = time.monotonic() - started
     no_usb_elf = no_usb_elf.result()
+    tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
 
-    def run_case(name, elf, scenario_bytes, input_bytes=data, memory='512M', extra_inputs=(), cpu_critical=0, lifetime=None,
+    def run_case(name, elf, scenario_bytes, input_bytes=data, memory=MEMORY, extra_inputs=(), cpu_critical=0, lifetime=None,
                  apb1=(0, 24000000)):
         raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
         inputs = list(run['inputs'])
@@ -1009,24 +1029,33 @@ def main():
     c.require(state and state[0]['state'] == '3', 'the faulting task is not suspended: %s' % state)
     c.require(c.finished is None, 'the application went on past the fault')
 
-    # 9. The private owner scheduler on the same board. The board's first task changes its core
-    # affinity before the scheduler starts, and the cores enter with an SP_EL0 that lies in the
-    # read-only code block (platform/qemu-os/start.S). The vectors check SP_EL0 at every exception
-    # taken from a task, which is where the port saves a context: it must lie in a task stack.
-    c = run_case('partitioned-normal-start', partitioned_elf, scenario(usb_ready_ms=usb_delay_ms))
+    # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
+    # interrupt and every delay of the peer; each keeps its own block and thread pointer. The image's thread-local
+    # template is the PT_TLS segment that the port's linker script lays out.
+    c = run_case('thread-local', tls_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.clean()
-    c.require(c.main is not None and c.main['name'] == 'hello-compute' and c.main['live'] == '1'
-              and int(c.main['core']) < 6, 'the application did not reach its main entry with the OS live')
-    c.require(c.finished is not None and c.finished['status'] == '1'
-              and bytes.fromhex(c.finished['result']) == expected, 'the application did not finish with the right result')
-    c = run_case('partitioned-latency-main-entry', partitioned_latency_elf, scenario(linger_us=1, usb_ready_ms=usb_delay_ms), None)
-    c.clean()
-    c.require(c.main is not None and c.main['name'] == 'latency' and c.main['core'] == '6' and c.main['live'] == '1',
-              'latency did not reach its main entry on core 6')
+    c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
+    tls_failures, tls_rounds, main_pointer, peer_pointer = struct.unpack('<4Q', bytes.fromhex(c.finished['result'])[:32])
+    c.require(tls_failures == 0 and tls_rounds == 200, 'thread-local failures %d in %d rounds' % (tls_failures, tls_rounds))
+    c.require(main_pointer != peer_pointer, 'the two tasks share the thread pointer %#x' % main_pointer)
+    segment = [p for p in host.ELFFile(open(tls_elf, 'rb')).iter_segments() if p['p_type'] == 'PT_TLS']
+    c.require(len(segment) == 1 and segment[0]['p_align'] == 64 and segment[0]['p_filesz'] >= 8,
+              'the image has no PT_TLS segment of the application\'s alignment: %s' % [dict(p.header) for p in segment])
+    # Negative control: a restore that leaves TPIDR_EL0 unchanged lets a task use another task's block, or a thread
+    # pointer of 0, and the application must not finish clean.
+    c = run_case('thread-local-unrestored', tls_unrestored_elf, scenario(usb_ready_ms=usb_delay_ms))
+    c.require(c.finished is None or c.finished['status'] != '1' or
+              struct.unpack('<Q', bytes.fromhex(c.finished['result'])[:8])[0] != 0,
+              'the application finished clean without the TPIDR_EL0 restore')
+
+    # 9. The board's first task changes its core affinity before the scheduler starts, and the cores enter
+    # with an SP_EL0 that lies in the read-only code block (platform/qemu-os/start.S). The vectors check
+    # SP_EL0 at every exception taken from a task, which is where the port saves a context: it must lie in a
+    # task stack. The normal-start and latency-main-entry cases above run clean under that check.
     # Negative control: the scheduler as it was when the board run failed, with the PMIC task placed as it was then
     # (a55_board). The first yield is taken before any task has installed its stack, on core 0, with SP_EL0 in the
     # code block.
-    c = run_case('partitioned-prestart-yield-reverted', prestart_elf, scenario(usb_ready_ms=usb_delay_ms))
+    c = run_case('prestart-yield-reverted', prestart_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.require(c.status == 6 and lines(c.output, 'SP-EL0-VIOLATION'), 'the old scheduler passed the SP_EL0 check')
     violation = lines(c.output, 'SP-EL0-VIOLATION')[0]
     c.require(violation['core'] == '0' and 0x41000000 <= int(violation['SP_EL0'], 16) < 0x41200000,
@@ -1090,7 +1119,9 @@ def main():
                  [(RAMDISK_ADDRESS, good)])
     c.clean()
     admitted = lines(c.output, 'LARGE-ADMITTED')
-    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (0x80000000, 1 << 30)
+    # The ledger places a 1 GiB region in the first level-1 slot that the application image area leaves free.
+    region_base = -(-max(a + n for a, n in host.memory_layout.app_extents(large_elf)) // (1 << 30)) * (1 << 30)
+    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (region_base, 1 << 30)
               and admitted[0]['state'] == '0' and admitted[0]['asid'] == '1',
               'admission differs: %s' % [a['line'] for a in admitted])
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
@@ -1113,21 +1144,25 @@ def main():
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     tag, fold = struct.unpack('<QQ', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4c4152474d4d, 'no-digest load: result tag %#x, not a loaded region with a differing fold' % tag)
-    # A region with no source is ready at once, above 4 GiB it would not fit the emulator, so the emulator's region is 256 MiB: The emulator's level-1 slot 1 starts at 0x50000000, where the ledger places it.
-    # the application times its passes, writes and reads back the address pattern, and reports no mismatch.
+    # A region with no source is ready at once. The virtual board has room
+    # for 256 MiB in slot 1. The application checks the address pattern there.
     c = run_case('large-region-unfilled', large_6g_elf, scenario(usb_ready_ms=usb_delay_ms), None, '4G')
     c.clean()
     c.require(c.finished is not None and c.finished['status'] == '1', 'the application did not finish')
     parts = {int(o): h for o, h in re.findall(r'APP-RESULT offset=(\d+) hex=([0-9a-f]+)', c.output)}
     words = struct.unpack('<64Q', bytes.fromhex(''.join(parts[o] for o in sorted(parts))))
     c.require(words[0] == 0x36474f4e45 and words[1] == 2 and words[2] == 0, 'tag/state/error %#x %d %d' % words[:3])
-    c.require(words[3] == 256 << 20 and words[4] == 0x50000000, 'region %#x at %#x' % (words[3], words[4]))
+    admitted = lines(c.output, 'LARGE-ADMITTED')
+    c.require(len(admitted) == 1 and (int(admitted[0]['base'], 16), int(admitted[0]['bytes'], 16)) == (words[4], words[3]),
+              'the application reported a different region from admission')
+    c.require(words[3] == 256 << 20 and 0x50000000 <= words[4] and words[4] + words[3] <= 0x79000000
+              and not words[4] & 0x1fffff, 'region %#x at %#x' % (words[3], words[4]))
     c.require(all(t > 0 for t in words[8:8 + 24 + 6]), 'a pass has no time: %s' % (words[8:38],))
     c.require(words[38] == (256 << 20) // 8 and words[39] == 0, 'integrity: %d words, %d mismatches' % (words[38], words[39]))
     # A second EL0 task that runs in no application space reads the region: a permission fault, reported with the region's address.
     c = run_case('large-region-other-space-faults', large_elf, scenario(usb_ready_ms=usb_delay_ms), mode1, '4G', [(RAMDISK_ADDRESS, good)])
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == 0x80000000, 'the fault address is %s' % c.failure['value'])
+    c.require(int(c.failure['value'], 16) == region_base, 'the fault address is %s' % c.failure['value'])
     # The kernel's upper slots are split for free-chunk policy conversion;
     # an untagged task therefore fails the EL0 permission check at level 2.
     c.require(int(c.failure['site'], 16) == 0x800e4e24, 'the record holds the site %s: not a level 2 permission fault on a read' % c.failure['site'])
@@ -1226,15 +1261,19 @@ def main():
               'upper memory result %#x at %#x, %#x bytes, fold %#x' % (tag, address, size, fold))
     c = run_case('memory-in-upper-end-faults', upper_elf, scenario(usb_ready_ms=usb_delay_ms, limit_ms=60000), heap_input(1), '4G')
     c.failed_with('APPLICATION', 0xe24)
-    c.require(int(c.failure['value'], 16) == address + size, 'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
+    c.require(int(c.failure['value'], 16) == address + size,
+              'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # The main stack comes from upper memory with an unmapped guard block below it: an overflow is an EL0 fault in the guard.
-    # Admission takes the thermal reading table's block (0x50000000) first, then the result record's (0x50200000,
-    # os_result_memory in apps/os/application.c), then the guard block and the stack above it.
+    # Admission gives the main stack an unmapped guard immediately below its
+    # 2 MiB block. Derive the guard from the stack address before the overflow.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     guard = int(c.failure['value'], 16)
-    c.require(0x50400000 <= guard < 0x50600000, 'the overflow faulted at %#x, not in the guard block 0x50400000..0x50600000' % guard)
+    c.require(c.main is not None, 'the application did not enter on its ledger stack')
+    block = 2 << 20
+    stack = int(c.main['stack'], 16) & ~(block - 1)
+    c.require(0x50000000 <= stack - block <= guard < stack < 0x79000000,
+              'the overflow faulted at %#x outside the guard below stack block %#x' % (guard, stack))
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main
@@ -1363,7 +1402,7 @@ def main():
         c.require(chunks and [o for o, _ in chunks] == list(range(0, 512, 96)), 'the 512-byte result was not printed whole')
         return storage_host.decode(bytes.fromhex(''.join(h for _, h in chunks)))
     mode4 = storage_host.mode_input(4)
-    c = run_case('storage-write-enable', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '512M',
+    c = run_case('storage-write-enable', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], MEMORY,
                  [(RAMDISK_ADDRESS, card_image())])
     c.clean()
     c.require(c.finished is not None, 'the application did not finish')
@@ -1406,7 +1445,7 @@ def main():
     # A hint on the application's default notification index during the owner's open (a USB-change event, as application.c sends
     # them) must not end the wait: enable succeeds. The host check's mutant of the wait (checks/event-sd.py) is the control.
     stray = scenario(usb_ready_ms=usb_delay_ms, fault=10)
-    c = run_case('storage-write-enable-stray-notification', storage_write_elf, stray, [blob, mode4], '512M', [(RAMDISK_ADDRESS, card_image())])
+    c = run_case('storage-write-enable-stray-notification', storage_write_elf, stray, [blob, mode4], MEMORY, [(RAMDISK_ADDRESS, card_image())])
     c.clean()
     d = decode_result(c)
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'a stray notification ended the owner wait: status %d, diagnostic %s' % (d['status'], [d['diag%d' % i] for i in range(4)]))
@@ -1414,18 +1453,18 @@ def main():
     # and, after the five seconds without a reading, ends the session as CRITICAL for lack of a reading, with the stale marker and
     # the channel in the record (nothing in the SD path is at fault in this record).
     c = run_case('storage-write-lock-retained', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=11, limit_ms=14000),
-                 [blob, mode4], '512M', [(RAMDISK_ADDRESS, card_image())])
+                 [blob, mode4], MEMORY, [(RAMDISK_ADDRESS, card_image())])
     c.failed_with('THERMAL')
     word = int(c.failure['value'], 16)
     c.require(word >> 31 == 1 and word >> 30 & 1, 'the stop record %#x does not mark a channel lost for lack of a reading' % word)
     # A failed clock provider ends the thermal owner's liveness: the record names the term (bit 2) and not a reading.
     c = run_case('storage-write-clocks-failed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=12, limit_ms=8000),
-                 [blob, mode4], '512M', [(RAMDISK_ADDRESS, card_image())])
+                 [blob, mode4], MEMORY, [(RAMDISK_ADDRESS, card_image())])
     c.failed_with('THERMAL')
     word = int(c.failure['value'], 16)
     c.require(word >> 29 == 1 and word >> 2 & 1, 'the stop record %#x does not name the failed clock provider' % word)
     # A failed open leaves its stage as the first failure record, so a later thermal or watchdog stop cannot hide it.
-    c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), [blob, mode4], '512M',
+    c = run_case('storage-write-open-fails', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms, fault=13), [blob, mode4], MEMORY,
                  [(RAMDISK_ADDRESS, card_image())])
     c.require(c.failure is not None and c.failure['group'] == 'APPLICATION', 'a failed SD open left no application failure record')
     word = int(c.failure['value'], 16)
@@ -1433,12 +1472,12 @@ def main():
     # result in 14:12 (detail 0x0903: stage 9, result 3), no ENTER_1V8 observation and no PF bank fields (the QEMU card has none).
     c.require(word == 1 << 31 | 9 << 8 | 3 << 12, 'the record %#x does not carry stage 7 with platform stage 9 and result 3' % word)
     # The read-back modes open the card for reading and verify no bounds: a card whose backup sectors have changed (every session changes them) opens.
-    c = run_case('storage-write-open-read-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, storage_host.mode_input(6)], '512M',
+    c = run_case('storage-write-open-read-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, storage_host.mode_input(6)], MEMORY,
                  [(RAMDISK_ADDRESS, card_image(corrupt=32770))])
     c.clean()
     d = decode_result(c)
     c.require(d['status'] == 0 and d['au_sectors'] == 8192, 'the read-only open did not succeed on a card with changed backup sectors: status %d' % d['status'])
-    c = run_case('storage-write-enable-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], '512M',
+    c = run_case('storage-write-enable-backup-changed', storage_write_elf, scenario(usb_ready_ms=usb_delay_ms), [blob, mode4], MEMORY,
                  [(RAMDISK_ADDRESS, card_image(corrupt=32770))])
     c.clean()
     d = decode_result(c)
@@ -1449,8 +1488,8 @@ def main():
     summary = {'large_region_switch_cost': switch_cost, 'passed': True, 'physical_access': False, 'seconds': round(elapsed, 2), 'build_seconds': round(built, 2),
                'qemu_sha256': hashlib.sha256(QEMU.read_bytes()).hexdigest(),
                'images': {p.parent.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, partitioned_elf,
-                                    partitioned_latency_elf, prestart_elf, facts_elf)},
+                          for p in (os_elf, no_usb_elf, control_elf, latency_elf, el0_elf, tls_elf,
+                                    prestart_elf, facts_elf)},
                'cases': [{'name': r.name, 'status': r.status, 'wall_seconds': round(r.seconds, 3),
                           'failure': r.failure and r.failure['line'], 'main': r.main and r.main['line'],
                           'deadline_owners': r.owners and r.owners['line'],

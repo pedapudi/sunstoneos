@@ -21,6 +21,7 @@
  * SOFTWARE.
  */
 #include "pvr_render_target.h"
+#include "pvr_free_list.h"
 #include "pvr_internal.h"
 #include <string.h>
 static uint32_t align(uint32_t n, uint32_t a) { return (n + a - 1) & ~(a - 1); }
@@ -31,9 +32,17 @@ int pvr_render_target_require(const struct pvr_render_profile *p, struct pvr_ren
     if (!a733_span_excl_nonempty(p, sizeof(*p)) || !a733_span_excl_nonempty(out, sizeof(*out)) ||
         !a733_extents_disjoint_prechecked((uintptr_t)p, sizeof(*p), (uintptr_t)out, sizeof(*out)) ||
         !p->width || !p->height || p->width > 8192 || p->height > 8192 ||
-        p->global_maximum_pages < 28 || p->global_maximum_pages > 16384 || (p->global_maximum_pages & 3)) return 0;
+        p->global_maximum_pages < 28 || p->global_maximum_pages > PVR_PM_MAX_FREELIST_PAGES || (p->global_maximum_pages & 3)) return 0;
+    return pvr_render_target_sizes(p->width, p->height, p->global_maximum_pages + PVR_RENDER_LOCAL_PAGES, out);
+}
+
+int pvr_render_target_sizes(uint32_t width, uint32_t height, uint64_t pages, struct pvr_render_requirements *out)
+{
+    /* The BXM PM has 16 GiB of parameter address space (rogue_hw_defs.h:67). */
+    if (!out || !width || !height || width > 8192 || height > 8192 || !pages || pages > (UINT64_C(1) << 22))
+        return 0;
     struct pvr_render_requirements r = {0};
-    uint32_t x = (p->width + 15) / 16, y = (p->height + 15) / 16;
+    uint32_t x = (width + 15) / 16, y = (height + 15) / 16;
     r.macro_x = ((x + 7) / 8) * 2; r.macro_y = ((y + 7) / 8) * 2;
     r.tile_max_x = align(x, 2) - 1; r.tile_max_y = align(y, 2) - 1;
     r.region_headers = r.macro_x * r.macro_y * 4;
@@ -41,7 +50,7 @@ int pvr_render_target_require(const struct pvr_render_profile *p, struct pvr_ren
     while (side < maximum) side *= 2;
     r.bytes[PVR_RENDER_VHEAP] = 384 * 4;
     r.bytes[PVR_RENDER_TPC] = side * side * 2;
-    uint32_t pt = (p->global_maximum_pages + PVR_RENDER_LOCAL_PAGES + 511) / 512;
+    uint32_t pt = ((uint32_t)pages + 511) / 512;
     uint32_t pd = (pt + 511) / 512, pc = (pd + 1023) / 1024;
     r.bytes[PVR_RENDER_MLIST0] = r.bytes[PVR_RENDER_MLIST1] = align((pt + pd + pc) * 8, 4096);
     r.bytes[PVR_RENDER_REGION0] = r.bytes[PVR_RENDER_REGION1] = align(r.region_headers * 6, 64);

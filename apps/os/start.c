@@ -9,6 +9,7 @@
 #include "../board/session.h"
 #include "application.h"
 #include "boot.h"
+#include "owner-memory.h"
 #include "a733_smp_placement.h"
 #include "sunstone_crumb.h"
 #include <string.h>
@@ -43,6 +44,10 @@ int board_application_start(void)
     /* The returning lifetime's per-core terminal tasks (apps/os/cpu-return.c). */
     if(os_returning()&&!os_cpu_return_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffe,(const void *)os_cpu_return_start);return 0;}
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+    if(!os_scheduler_publish_memory()){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffdu,(const void *)os_scheduler_publish_memory);return 0;}
+#endif
     return 1;
 }
 /* The admitted session, validated in full: the sealed copy, the board prefix the EL3 contract bound, the service

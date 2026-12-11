@@ -148,6 +148,12 @@ uint16_t app_region_owner_of(const struct app_region_ledger *l, uint64_t pa)
                           APP_PTE_NG | APP_PTE_PXN | APP_PTE_UXN)
 
 static uint64_t ap_bits(unsigned access) { return access & APP_REGION_WRITE ? APP_PTE_AP_EL0_RW : APP_PTE_AP_RO; }
+int app_region_image_block(uint64_t descriptor, uint64_t physical)
+{
+    const uint64_t block = KERNEL_BLOCK(physical), xn = APP_PTE_PXN | APP_PTE_UXN;
+    return descriptor == ((block & ~xn) | APP_PTE_AP_RO) || descriptor == (block | APP_PTE_AP_RO) ||
+        descriptor == (block | APP_PTE_AP_EL0_RW);
+}
 static int kernel_block(uint64_t descriptor, uint64_t physical)
 {
     const uint64_t attr = UINT64_C(7) << 2;
@@ -229,7 +235,8 @@ int app_space_build_tables(struct app_space *s, struct app_table_arena *a, const
             if (!table || !(descriptor & APP_PTE_ADDR_MASK)) return APP_REGION_INVALID;
             for (unsigned j = 0; j < BLOCKS_PER_SLOT; ++j) {
                 uint64_t pa = lo + (uint64_t)j * APP_REGION_BLOCK;
-                if (table[j] ? !kernel_block(table[j], pa) : covered(l, owner, pa, pa + APP_REGION_BLOCK, &whole) != 0)
+                if (table[j] ? !kernel_block(table[j], pa) && !app_region_image_block(table[j], pa) :
+                    covered(l, owner, pa, pa + APP_REGION_BLOCK, &whole) != 0)
                     return APP_REGION_INVALID;
             }
         } else if (!kernel_block(descriptor, lo)) return APP_REGION_INVALID;

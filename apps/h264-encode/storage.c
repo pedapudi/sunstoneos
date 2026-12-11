@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "a733_h264_encode_application.h"
 #include "a733_storage_digest.h"
 #include <string.h>
 static const size_t bytes[A733_H264_ENCODE_BUFFERS]={462848,462848,4194304,
@@ -11,31 +12,37 @@ int h264_encode_storage_init(struct h264_encode_storage *s,struct device_memory_
     if(!s||s->initialized||!wb||!nc||wb==nc||!owner)return 0;
     s->initialized=1;s->wb=wb;s->nc=nc;
     for(unsigned i=0;i<3;++i){
-      struct device_memory_extent e;size_t size=i?1048576:925696;
+      struct device_memory_extent e;size_t size=i?A733_H264_ENCODE_OUTPUT_CAPACITY:925696;
       if(!device_memory_acquire_aligned(wb,owner,size,4096,&s->wb_leases[i],&e)||
          e.bytes!=size||e.cpu%4096)return 0;
       if(!i)s->upload=(void *)e.cpu;else s->copies[i-1]=(void *)e.cpu;
     }
-    for(unsigned i=0;i<9;++i){
-      struct device_memory_extent e;size_t size=i==8?36864:i?bytes[i-1]+8192:32768;
+    const unsigned mapped=sizeof(s->spans)/sizeof(s->spans[0]);
+    const unsigned last=A733_H264_ENCODE_BUFFERS-1;
+    for(unsigned i=0;i<A733_H264_ENCODE_BUFFERS;++i)
+      s->job.buffers[i]=(struct a733_h264_encode_span){iovas[i],bytes[i]};
+    for(unsigned i=0;i<mapped-1;++i)
+      s->spans[i]=(struct a733_iommu_span){iovas[i],0,bytes[i],i<2?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};
+    /* Scratch shares one private extent, with checked internal guard pages.
+     * Those internal pages are mapped RW. Outer guards remain unmapped. */
+    s->spans[mapped-1]=(struct a733_iommu_span){iovas[mapped-1],0,iovas[last]-iovas[mapped-1]+bytes[last],
+        A733_IOMMU_READ|A733_IOMMU_WRITE};
+    size_t table_bytes=a733_iommu_iova_table_bytes(s->spans,mapped);
+    if(!table_bytes)return 0;
+    uint64_t table=0;
+    for(unsigned i=0;i<=mapped;++i){
+      struct device_memory_extent e;size_t size=i?s->spans[i-1].bytes+8192:table_bytes;
       if(!device_memory_acquire_aligned(nc,owner,size,i?4096:16384,&s->nc_leases[i],&e)||
          e.bytes!=size||e.cpu%(i?4096:16384))return 0;
-      if(!i)s->table=(void *)e.cpu;
+      if(!i){s->table=(void *)e.cpu;table=e.physical;}
       else{memset((void *)e.cpu,0xa5,size);s->buffers[i-1]=(void *)(e.cpu+4096);
+        s->spans[i-1].physical=e.physical+4096;
         if(i==8){s->buffers[8]=s->buffers[7]+12288;s->buffers[9]=s->buffers[8]+12288;}}
     }
-    struct a733_iommu_span spans[8];
-    for(unsigned i=0;i<A733_H264_ENCODE_BUFFERS;++i){
-      s->job.buffers[i]=(struct a733_h264_encode_span){iovas[i],bytes[i]};
-      if(i<7)spans[i]=(struct a733_iommu_span){iovas[i],(uintptr_t)s->buffers[i],bytes[i],
-        i<2?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};
-    }
-    /* Scratch shares one private extent, with checked internal guard pages.
-     * Those internal pages are mapped RW; outer guards remain unmapped. */
-    spans[7]=(struct a733_iommu_span){iovas[7],(uintptr_t)s->buffers[7],28672,A733_IOMMU_READ|A733_IOMMU_WRITE};
     s->job.input[0]=s->buffers[0];s->job.input[1]=s->buffers[1];
+    s->job.picture_bytes=A733_H264_ENCODE_OUTPUT_CAPACITY;
     s->job.width=640;s->job.height=480;s->job.stride=640;s->job.format=0;
-    return a733_iommu_build(&s->tables,s->table,(uintptr_t)s->table,spans,8)==1;
+    return a733_iommu_build(&s->tables,s->table,table_bytes,table,s->spans,mapped)==1;
 }
 int h264_encode_storage_guards(const struct h264_encode_storage *s)
 {

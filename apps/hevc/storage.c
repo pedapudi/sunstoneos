@@ -14,16 +14,19 @@ int hevc_storage_init(struct hevc_storage *s,struct device_memory_pool *wb,struc
    !device_memory_retain(wb,s->wb_leases[i]))return 0;
   if(!i)s->upload=(void *)e.cpu;else s->copies[i-1]=(void *)e.cpu;
  }
- uint64_t physical[HEVC_BUFFERS],table=0;
- for(unsigned i=0;i<9;++i){struct device_memory_extent e;size_t n=i?capacity[i-1]+8192:32768;
+ for(unsigned i=0;i<HEVC_BUFFERS;++i){
+  s->job.buffers[i]=(struct a733_hevc_span){iova[i],capacity[i]};
+  s->spans[i]=(struct a733_iommu_span){iova[i],0,capacity[i],i<2?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};
+ }
+ size_t table_bytes=a733_iommu_iova_table_bytes(s->spans,HEVC_BUFFERS);
+ if(!table_bytes)return 0;
+ uint64_t table=0;
+ for(unsigned i=0;i<=HEVC_BUFFERS;++i){struct device_memory_extent e;size_t n=i?s->spans[i-1].bytes+8192:table_bytes;
   if(!device_memory_acquire_aligned(nc,owner,n,i?4096:16384,&s->nc_leases[i],&e)||e.bytes!=n||e.cpu%(i?4096:16384))return 0;
   if(!i){s->table=(void *)e.cpu;table=e.physical;}
-  else{memset((void *)e.cpu,0xa5,n);s->buffers[i-1]=(void *)(e.cpu+4096);physical[i-1]=e.physical+4096;}
+  else{memset((void *)e.cpu,0xa5,n);s->buffers[i-1]=(void *)(e.cpu+4096);s->spans[i-1].physical=e.physical+4096;}
  }
- struct a733_iommu_span spans[HEVC_BUFFERS];
- for(unsigned i=0;i<HEVC_BUFFERS;++i){s->job.buffers[i]=(struct a733_hevc_span){iova[i],capacity[i]};
-  spans[i]=(struct a733_iommu_span){iova[i],physical[i],capacity[i],i<2?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};}
- return a733_iommu_build(&s->tables,s->table,table,spans,HEVC_BUFFERS)==1;
+ return a733_iommu_build(&s->tables,s->table,table_bytes,table,s->spans,HEVC_BUFFERS)==1;
 }
 int hevc_storage_guards(const struct hevc_storage *s)
 {

@@ -10,8 +10,9 @@ unqualified.
 The closed profile uses four DisplayPort lanes at 5.4 Gb/s, 1280×720 at
 60 Hz, and eight-bit RGB transmission. It accepts Type-C pin assignment C or E.
 A sink must advertise four lanes, the selected rate, and the complete 720p60
-timing through a checked EDID base block or its first CTA extension. Unsupported
-sinks fail while ownership remains retained. Audio, HDCP, MST, live frame
+timing in a checksummed
+[EDID record](display-classes.md#discovered-modes-pass-a-separate-hardware-check).
+Unsupported sinks fail while ownership remains retained. Audio, HDCP, MST, live frame
 replacement and other rates are outside this initial profile.
 
 The image composes the existing supervised board PMIC, USB0, clock, rail, pin,
@@ -34,9 +35,11 @@ orientation twice.
 
 The Trilinear adaptation sends AUX requests with elapsed-time bounds, checks
 reply identity and byte counts, and limits DEFER retries. It reads DPCD receiver
-capabilities, checks EDID checksums, and completes clock recovery and channel
-equalization for every lane before enabling pixels. The retained result includes
-raw capability, EDID, training and controller observations. Injected sink replies
+capabilities and checks EDID one block at a time. For blocks in a nonzero
+segment, it writes the segment pointer before the block offset. It completes
+clock recovery and channel equalization for every lane before enabling pixels.
+The retained result includes raw capability, up to the first two EDID blocks,
+training and controller observations. Injected sink replies
 in a software model cannot establish a physical AUX transaction or trained link.
 
 TV1 at `0x05731000` feeds the controller at `0x05740000`. The inherited device
@@ -68,11 +71,12 @@ the internal AUX APB source.
 
 Before scheduling, the actual uncached allocator returns one 2 MiB allocation
 aligned to 16 KiB. CPU and physical addresses must match within the admitted
-extended uncached pool. The first 32 KiB holds the IOMMU tables. One read-only
-span maps the remaining allocation to display master 8 at IOVA `0x10000000`.
-Pixels start 4096 bytes into that span, at IOVA `0x10001000`, with a 2560-byte
-pitch. The eight colored bars, black border and diagonal marks come from CPU
-writes before publication.
+extended uncached pool. The frame fits in one 4 MiB device address window.
+The IOMMU uses 20 KiB of the allocation for its 16 KiB directory and one 4 KiB
+leaf. One read-only span maps the remaining allocation to display master 8 at
+IOVA `0x10000000`. Pixels start 4096 bytes into that span, at IOVA
+`0x10001000`, with a 2560-byte pitch. The eight colored bars, black border
+and diagonal marks come from CPU writes before publication.
 
 The allocation, media clock, DE_SYS power domain, IOMMU and DE use the retained
 framebuffer source `drivers/display/a733_display_framebuffer.c`, shared with the

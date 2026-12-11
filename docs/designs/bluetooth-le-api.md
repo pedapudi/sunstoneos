@@ -1,7 +1,9 @@
 # Bluetooth LE application interface
 
-Status: **design, approved**; step 1 implemented in `include/sunstone_ble.h`
-and awaiting its board run. The calls below replace the bring-up's
+The central role is board-qualified in run `1796919001405714410-6eddf6f0`.
+The peripheral role is board-qualified in run `1796933909321172563-ef1228c2`.
+The SDK also implements LE Secure Connections, application-managed bonds, and HID input.
+The calls below replace the bring-up's
 `ss_bluetooth_scan`, `ss_bluetooth_report`, `ss_bluetooth_connect` and
 `ss_bluetooth_att_request` ([bluetooth-bringup.md](bluetooth-bringup.md) has
 their board runs); the bring-up's duplicate filter is the scan's unique-report
@@ -12,10 +14,9 @@ Line references are to Zephyr v4.2.1 (`include/zephyr/bluetooth/`) and NimBLE
 1.8.0 (`nimble/host/include/host/`); section references are to the Bluetooth
 Core Specification 5.4.
 
-Applications use Bluetooth LE in three roles: as a central (a robot reading a
-sensor tag), as a peripheral (a sensor or a phone companion serving its
-readings), and with LE Secure Connections pairing for either. The interface
-covers those roles with one request call per operation and one event queue.
+Applications can connect as a central or advertise as a peripheral. Both roles
+support LE Secure Connections. One application task posts requests and reads
+results from an event queue.
 
 ## Requests in, events out
 
@@ -23,7 +24,8 @@ The Bluetooth controller service runs on the radio owner task
 (`apps/os/bluetooth.c`) and performs every HCI, L2CAP, ATT and Security Manager
 step. No application code runs on that task.
 
-- **Requests.** Each call checks its arguments, posts one request and returns at
+- **Requests.** One application task posts requests and takes events. Each call
+  checks its arguments, posts one request and returns at
   once: 1 posted, 0 busy (retry after the next event), -1 invalid. A request
   that completes later reports its result as an event that carries the request's
   link and operation.
@@ -53,39 +55,54 @@ reader would stall the other links, and the service's own commands would time
 out. The service therefore reads every record at once and applies the mechanism
 the specification gives each kind of event.
 
-- **ACL data** (notifications, indications, read and discovery results): HCI
-  controller-to-host flow control (Vol 4 Part E 4.2; Host Buffer Size,
-  Set Controller To Host Flow Control and Host Number Of Completed Packets,
-  7.3.38 to 7.3.40). The controller's supported-commands record from stage 1
-  lists all three (octet 10, bits 5 to 7). The service declares host packets
-  of the controller's LE ACL length H and a share of packets per link that holds
-  one PDU of the largest size the link accepts: ATT_MTU, or 65 bytes for the
-  Security Manager if that is larger, plus the 4-byte L2CAP header. It copies
-  each packet out of the HCI record and returns the packet with Host Number Of
-  Completed Packets only once the events of its PDU are queued. A link whose
-  reader falls behind keeps its share; the controller then holds the link's
-  further data, and its link layer holds the peer by not acknowledging
-  (Vol 6 Part B 4.5.9.1).
-- **Sharing among links.** The controller counts host packets for all links
-  together, so a link can receive more than its share while another link has
-  packets free. Above its share a link drops notifications and ATT commands,
-  which the protocol lets arrive without limit, and counts the drops. It keeps
-  the PDUs that the protocol limits to one outstanding at a time: the response
-  to this host's ATT request, an indication, the peer's ATT request, the
-  confirmation of this host's indication, a Security Manager PDU and an LE
-  signalling PDU (Vol 3 Part F 3.3.2, Part H 3.2, Part A 4). The link's receive
-  store has room for its share and for one of each of these six.
+- **ACL data** (notifications, indications, read and discovery results)
+  waits in each link's receive store until the reader has room for its
+  events. The specification's mechanism for holding the controller is HCI
+  controller-to-host flow control (Vol 4 Part E 4.2; Host Buffer Size, Set
+  Controller To Host Flow Control and Host Number Of Completed Packets,
+  7.3.38 to 7.3.40). The controller lists all three in its supported commands
+  (octet 10, bits 5 to 7) but refuses Host Buffer Size with status 0x11
+  (Unsupported Feature or Parameter Value) for every value tried, so the
+  service does not use it. No vendor source for this controller sends the
+  command (the vendor's `aic8800_btlpm` handles sleep only, and Linux's host
+  does not use controller-to-host flow control), so the refusal has likely
+  never met a vendor host. Run `1796918557860911347-7d253014` sent three sets
+  in one session, each answered by its own Command Complete, each refused with
+  0x11:
+  - 251, 255, 1, 4: the synchronous fields as the controller's own SCO
+    buffers; refutes that a zero synchronous buffer is what it refuses;
+  - 251, 0, 2, 0: two ACL packets; refutes that a total of one is what it
+    refuses;
+  - 69, 0, 10, 0: Zephyr v4.2.1's values for a host-only build with SMP and one
+    connection (`subsys/bluetooth/host/hci_core.c`, `set_flow_control`).
+- **Without flow control** the controller sends each packet as it has it, and
+  the service copies it into the link's store at once. The store keeps room for
+  one PDU of each kind that the protocol limits to one outstanding at a time:
+  the response to this host's ATT request, an indication, the peer's ATT
+  request, the confirmation of this host's indication, a Security Manager PDU
+  and an LE signalling PDU (Vol 3 Part F 3.3.2, Part H 3.2, Part A 4). These
+  are never lost. Notifications and ATT commands, which the protocol lets the
+  peer send without limit, enter only beside that room. When it is full they
+  are dropped with all their packets, counted in the session's status, and the
+  link's next `NOTIFICATION` event carries the number dropped. That event can be
+  one already waiting when the drops began, so the count says how many were
+  lost, not exactly where. The store holds
+  seven PDUs of the largest size the link accepts: ATT_MTU, or 65 bytes for
+  the Security Manager if that is larger, plus the 4-byte L2CAP header. A
+  reader that needs every notification declares enough data entries for the
+  peer's bursts, or uses indications, which the peer sends one at a time.
 - **Advertising reports** are lossy by nature: one that finds no free entry is
-  dropped, and the next queued event carries the number dropped.
+  dropped, and the next `SCAN_REPORT` or `SCAN_DONE` event carries the number
+  dropped.
 - **Link events** (connected, disconnected, parameters updated, parameter
   request) are never dropped. The ring holds four entries per declared link,
   one per kind, outside the entries for data, and one more for the end of a
   scan. A kind is queued once until the application takes it: a second
   parameter change waits and is queued after the first is taken, and the link
   layer runs one parameter request at a time (Vol 6 Part B 5.1.7). A link number
-  is reused only after its `DISCONNECTED` event is taken. Step 3 adds the
-  security events (encryption change and the pairing prompts) on the same
-  terms.
+  is reused only after its `DISCONNECTED` event is taken. A secure declaration
+  adds one reserved entry each for a pairing prompt, an encryption result and a
+  bond update.
 
 ## Declaration
 
@@ -108,9 +125,13 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
   attribute value, 512 bytes (Vol 3 Part F 3.2.9), in any ATT PDU; Linux uses
   the same limit (`BT_ATT_MAX_LE_MTU`).
 
-Steps 2 and 3 add the server table, the IO capability and bonding to the same
-declaration. A connection beyond the controller's own limit fails with the
-controller's status (0x09, Connection Limit Exceeded).
+`SS_BLE_DECLARE_SERVER` adds the server table to the same declaration. A
+connection beyond the controller's own limit fails with status 0x09
+(Connection Limit Exceeded). The `SS_BLE_DECLARE_SECURE` and
+`SS_BLE_DECLARE_SECURE_SERVER` variants add an IO capability and the number
+of bonds the application can store. Declare zero bonds for unbonded pairing.
+
+<a id="order-of-work"></a>
 
 ## Central
 
@@ -150,63 +171,116 @@ controller's status (0x09, Connection Limit Exceeded).
 
 ## Peripheral
 
-- **Advertise:** `ss_ble_advertise(const struct ss_ble_advertising *)`: legacy
-  advertising (31 bytes of data and of scan response), connectable or not,
-  interval range; `ss_ble_advertise_stop()`. A connection from a central
-  arrives as `CONNECTED`.
-- **GATT server:** the declared table lists services, each with characteristics
-  that give a UUID, properties, the security level each access needs, and either
-  a value in application memory or the deferred flag. The service answers reads
-  of a stored value itself, so a read costs no round trip to the application;
-  `ss_ble_gatt_set` replaces a value between reads. A write to a stored value
-  updates it and queues `WRITTEN`. A deferred characteristic queues
-  `READ_REQUEST` or `WRITE_REQUEST`, which the application answers with
-  `ss_ble_gatt_reply` within ATT's 30 s transaction timeout (Vol 3 Part F
-  3.3.3). Zephyr (`BT_GATT_SERVICE_DEFINE`, `gatt.h:843`) and NimBLE
-  (`ble_gatts_add_svcs` with `struct ble_gatt_svc_def`, `ble_gatt.h:867,1064`)
-  both take a static table and call an access function per read or write
-  (`bt_gatt_attr_read_func_t`, `gatt.h:169`; `access_cb`, `ble_gatt.h:841`).
-  This interface keeps the static table and replaces the access function with a
-  stored value or a deferred request.
-- **Notify and indicate:** `ss_ble_notify(link, handle, data)` and
-  `ss_ble_indicate(...)`, the latter with an `INDICATED` event on the peer's
-  confirmation. The service holds each link's Client Characteristic
-  Configuration values and refuses a notification the peer has not enabled
-  (Zephyr `bt_gatt_notify_cb`, `bt_gatt_indicate`; NimBLE `ble_gatts_notify`,
-  `ble_gatts_indicate`, `ble_gatt.h:718,803`).
+**Advertising.** `ss_ble_advertise` copies the interval range and up to 31
+bytes each of advertising and scan response data. The radio owner sends
+parameters, advertising data, scan response data and enable, in that order
+(Core 5.4, Vol 4 Part E §§7.8.5–7.8.9). It reports enable or refusal in
+`ADV_STARTED` and termination in `ADV_DONE`. A connectable advertisement
+reserves a link until it stops or an incoming connection consumes it.
+Connection Complete identifies the peripheral role and implicitly disables
+legacy advertising (§7.7.65.1 and §7.8.9). The owner also issues an idempotent
+disable before releasing the procedure. A late event from an earlier procedure
+carries no advertising set identifier. If no link is reserved, the owner
+disconnects that handle. The application can advertise again after
+`ADV_DONE`. Zephyr v4.2.1 uses the same commands in
+[`le_adv_start_legacy`](https://github.com/zephyrproject-rtos/zephyr/blob/v4.2.1/subsys/bluetooth/host/adv.c)
+and supports automatic resumption. SunstoneOS exposes one explicit procedure
+at a time and serializes advertising, scanning and initiation.
+
+**Server table.** `SS_BLE_DECLARE_SERVER` adds the attribute table and
+per-link Client Characteristic Configuration (CCC) storage to `ss_ble`.
+Table order assigns 16-bit handles starting at one. Services declare group
+ranges, characteristic declarations point to the next value handle, and
+notify or indicate characteristics have a CCC descriptor. A peripheral
+declares a Generic Access service with its device name and appearance
+(Vol 3 Part C §12, Part F §3.2, Part G §§3.1–3.3). The radio owner responds
+to discovery, reads and writes on the fixed ATT bearer, using the negotiated
+MTU for response packing and offsets for Read Blob (Vol 3 Part F §3.4).
+Prepared writes and pairing belong to later work. An access that requires
+encryption or authentication returns the corresponding ATT error in step 2.
+
+**Application access.** NimBLE 1.8.0
+[`ble_gatts_register_chr`](https://github.com/apache/mynewt-nimble/blob/nimble_1_8_0_tag/nimble/host/src/ble_gatts.c#L759)
+registers the same on-wire attribute types and dispatches values through an
+access callback. The radio owner serves SunstoneOS stored values directly.
+`ss_ble_gatt_set` posts a replacement and `VALUE_SET` confirms publication.
+A peer write queues `WRITTEN`.
+Deferred values send `READ_REQUEST` or `WRITE_REQUEST` with a reply token
+and offset. `ss_ble_gatt_reply` completes the request within the 30 s ATT
+transaction timeout (Vol 3 Part F §3.3.3). `REPLIED` marks the queued
+response. Deferred writes use Write Request.
+The link retains a request when the event ring is full. Write Commands can
+be dropped and counted under the receive-store policy above.
+
+**Server updates.** Client Characteristic Configuration (CCC) bits belong to
+the connection. They start at zero and are restored after the peer proves a
+stored long-term key (Vol 3 Part G §3.3.3.3). The owner checks the matching bit before sending
+`ss_ble_notify` or `ss_ble_indicate` and reports a refused operation in its
+completion event. Only one indication may await confirmation per link
+(Vol 3 Part F §§3.3.2, 3.4.7). Its `INDICATED` event marks confirmation.
 
 ## Security
 
-- **Pairing:** LE Secure Connections only (Vol 3 Part H 2.3.5.6). The P-256
-  key pair and Diffie-Hellman key come from the controller's LE Read Local
-  P-256 Public Key and LE Generate DHKey commands, which its supported-command
-  record from stage 1 lists (octet 34, bits 1 and 2). The confirm and key
-  functions f4, f5, f6 and g2 use AES-CMAC on the host. The declared IO
-  capability selects Just Works, Numeric Comparison or Passkey Entry. Events:
-  `PASSKEY_DISPLAY`, `PASSKEY_REQUEST`, `NUMERIC_COMPARE` (answered with
-  `ss_ble_security_reply`) and `ENCRYPTED` with the reached level.
-  `ss_ble_secure(link, level)` starts pairing or encryption, as Zephyr's
-  `bt_conn_set_security` (`conn.h:1504`) and NimBLE's
-  `ble_gap_security_initiate` (`ble_gap.h:2350`) do.
-- **Bonds:** a bond is one record per peer: the peer's identity address and
-  IRK, the long-term key, the security level, and the Client Characteristic
-  Configuration values, which persist for a bonded client (Vol 3 Part G
-  3.3.3.3). The OS never touches storage from the radio owner. A `BONDED` event
-  carries the record; `ss_ble_bond_save(path, record)` writes it from the
-  application's task through the SDK file API (`include/sunstone_fs.h`), and
-  `ss_ble_bond_load(path)` hands stored bonds to the service before the first
-  connection. Because files are append-only, a save appends the record and a
-  load keeps each peer's last record. A peer's random private address resolves
-  through the controller's resolving list, filled from the loaded IRKs. NimBLE
-  divides the work the same way: the host asks the application's store
-  (`store_read_cb`, `store_write_cb`, `ble_hs.h:349-352`).
+The radio owner runs the Security Manager Protocol (SMP) on its fixed L2CAP
+channel. It takes complete SMP packets even while an ATT request waits for
+application queue space. The controller generates a P-256 key pair, the shared
+Diffie-Hellman key, and nonces with HCI. The host uses NimBLE's AES-CMAC
+message layouts for f4, f5, f6 and g2 (Core 5.4 Vol 3 Part H
+§§2.2.6–2.2.9 and 2.3.5.6). Bluetooth uses TinyCrypt from the Zephyr v4.2.1
+manifest, with AES schedules on the radio owner's stack. One pairing holds the
+controller's private key until it obtains the shared key. Each pairing reads
+a fresh local public key.
 
-## Order of work
+`ss_ble_secure(link, level)` requests encryption or authenticated encryption.
+The central starts pairing or uses a sufficient stored long-term key (LTK).
+The peripheral sends a Security Request so the central can make that choice.
+Secure declarations also accept peer-initiated pairing. The declared IO
+capability and the pairing exchange select Just Works, Numeric Comparison or
+Passkey Entry. The application gets the six-digit value in `PASSKEY_DISPLAY`
+or `NUMERIC_COMPARE`. It responds to `PASSKEY_REQUEST` and `NUMERIC_COMPARE`
+with the event token in `ss_ble_security_reply`. The `ENCRYPTED` event gives
+the security level and indicates whether the link reused an LTK. Pairing
+requires LE Secure Connections with a 16-byte key.
 
-1. Event queue, declaration and central role, with the scan filter moved into
-   the service; board run: connect, discover, read, write, subscribe to this
-   host's peer.
-2. Peripheral: advertising and the declared server table; board run with this
-   host as central.
-3. Security and bonds; board run pairing with this host, then reconnecting
-   encrypted after a restart from the stored bond.
+The radio owner tags each received ATT PDU with the security level at its
+first ACL fragment. A request received before encryption cannot gain the
+permissions of a request received after encryption by waiting in the queue.
+
+### The application stores bonds and CCC updates
+
+A successful `BONDED` event carries an identity address, optional Identity
+Resolving Key (IRK), LTK and security level. Later `BONDED` events carry CCC
+changes for the same bond. The application writes each record with
+`ss_ble_bond_save(fs, path, record)` in its own task. Save appends a
+versioned record and synchronizes the file. The radio owner has no file
+descriptor and issues no storage requests. The bond file contains key
+material and belongs in application-controlled storage.
+
+`ss_ble_bond_load(fs, path)` replaces the runtime table while the application
+has no active links, initiations or advertisements. The loader applies the
+last key and the later CCC records for each identity. The radio owner resolves
+a peer's resolvable private address using the cached IRKs when it connects.
+SMP still uses the addresses from the connection exchange. A matching
+identity selects the candidate LTK. Successful link encryption establishes
+that the peer also has the key. The service restores saved CCC values after
+that proof.
+
+## HID input through the SDK
+
+The HID-over-GATT client in `include/sunstone_hogp.h` runs in the application
+task. After the link encrypts, call `ss_hogp_start` with arrays sized for the
+HID services and input reports the application supports. Forward the link's
+Bluetooth events to `ss_hogp_event`. The client discovers HID services,
+reads each Report Map and reads Report Reference descriptors to identify
+input reports. It writes the matching CCC descriptors to subscribe in Report
+Protocol. Each input event gives the service handle, Report ID, report bytes
+and notification drop count. The application interprets the bytes against the
+Report Map. The client also runs discovery and subscription after reconnect.
+
+`apps/bluetooth-hid-check` exercises both pairing roles and HID Report
+Protocol. It saves and reloads a bond through the SDK file API on a
+RAM-backed FAT32 volume for the read-only returning session. A board run
+qualified Just Works in both roles and encrypted reconnect with the reloaded
+bond. BlueZ emulated the keyboard and mouse. Physical HID peripherals and bond
+persistence across a board restart still need qualification.
+[Radio evidence](../evidence/radio.jsonl)

@@ -57,7 +57,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores, map_segments
 
 GATE_RUNS = [['--image', '{elf:ret-g2d}', '--output', '{output}']]
 UNIT = '/apps/os/g2d.c'
@@ -84,14 +84,10 @@ class Registers:
         self.words[offset] = self.stuck.get(offset, value)
 
 
-def run_case(image, parts, layout, steps, name, fault_step, ccu_words, stuck=None, schedule=None, run_after=False,
+def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, schedule=None, run_after=False,
              inject=None, mutant=False, hints=False):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(NOTE, (0xd65f03c0).to_bytes(4, 'little'))             # ret
@@ -338,8 +334,6 @@ def main():
     layout, steps = None, {}
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
         for cu in elf.get_dwarf_info().iter_CUs():
             if not cu.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith(UNIT):
                 continue
@@ -364,7 +358,7 @@ def main():
         cases.append((name, steps['G2D_STEP_TOP'], opened, None))
     for name, step, words, stuck in cases:
         inject, mutant = injected.get(name, (None, False))
-        row = run_case(image, parts, layout, steps, name, step, words, stuck, run_after=name == 'run-after-failed-close',
+        row = run_case(image, layout, steps, name, step, words, stuck, run_after=name == 'run-after-failed-close',
                        inject=inject, mutant=mutant)
         problems = []
         if inject:
@@ -414,7 +408,7 @@ def main():
         rows.append(row)
     # The producers that end the owner's deadline waits give the index those waits take.
     index = next(r['posted']['deadline_index'] for r in rows if r['case'] == 'request-during-close')
-    gives = run_case(image, parts, layout, steps, 'hints-reach-deadline-waits', steps['G2D_STEP_TOP'], opened, None,
+    gives = run_case(image, layout, steps, 'hints-reach-deadline-waits', steps['G2D_STEP_TOP'], opened, None,
                      hints=True)['gives']
     ok = index not in (None, 0) and gives == [index, index]
     rows.append({'case': 'hints-reach-deadline-waits', 'deadline_index': index, 'gives': gives, 'passed': ok,
@@ -425,11 +419,11 @@ def main():
     # The quiesce step on the supervisor's core placed at every point among the close's stores to the words it reads,
     # with its loads straddling one or more of them: no placement may report the fault of a close that succeeds.
     base = ('fault-after-engine-open', steps['G2D_STEP_TOP'], opened, None)
-    writer_events = run_case(image, parts, layout, steps, *base, schedule=(0, 0, 0))['events']['writer']
+    writer_events = run_case(image, layout, steps, *base, schedule=(0, 0, 0))['events']['writer']
     sweep = [(w, k, b) for w in range(writer_events + 1) for k in range(4) for b in range(w, writer_events + 1)]
     races = []
     for schedule in sweep:
-        row = run_case(image, parts, layout, steps, *base, schedule=schedule)
+        row = run_case(image, layout, steps, *base, schedule=schedule)
         if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != CLOSED_PHASE:
             races.append({'schedule': schedule, 'events': row['events'], 'notes': row['notes'], 'phase': row['phase']})
     rows.append({'case': 'quiesce-among-close-stores', 'writer_events': writer_events, 'schedules': len(sweep),

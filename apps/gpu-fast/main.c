@@ -12,13 +12,16 @@ void gpu_fast_init(void);
 
 #define SAMPLES 10000u
 #define WARMUP 64u
+enum { PIPELINE_DEPTH = 4, JOBS_PER_KICK = 2, VERIFY_ELEMENTS = 65, VERIFY_STRIDE = 1024 };
 struct bench_input {uint32_t magic,jobs,payload_cache,reserved;};
 struct bench_result {
     uint32_t magic,version,payload_cache,jobs,frequency,serial_jobs,pipeline_jobs,irq_samples;
     uint32_t rtt[3],submit[3],irq_wait[3];
     uint32_t pipeline_ticks,pipeline_submit_ticks,depth,warmup,wake[3];
+    uint32_t submit_to_irq[3], paired_jobs, paired_ticks, paired_submit_ticks;
+    uint32_t verified_jobs, verified_words;
 };
-_Static_assert(sizeof(struct bench_result)==96,"benchmark result");
+_Static_assert(sizeof(struct bench_result)==128,"benchmark result");
 static uint64_t counter(void)
 { uint64_t value;__asm__ volatile("isb\n mrs %0,cntvct_el0":"=r"(value)::"memory");return value; }
 static void sift(uint32_t *a,unsigned root,unsigned n)
@@ -47,6 +50,86 @@ static int submit_ready(struct gpu_queue_context context,const struct gpu_queue_
     }
     return r;
 }
+static void refill(struct gpu_queue_context context, const struct gpu_queue_job *prototype,
+    unsigned width, uint32_t *sequence, uint64_t *cpu_ticks)
+{
+    struct gpu_queue_job jobs[JOBS_PER_KICK];
+    for (unsigned i=0;i<width;++i) {
+        jobs[i]=*prototype;
+        jobs[i].sequence=++*sequence;
+    }
+    struct gpu_queue_fence fences[JOBS_PER_KICK];
+    uint32_t accepted=0;
+    uint64_t began=counter();
+    int result = width==1 ? gpu_queue_submit(context,&jobs[0]) :
+        gpu_queue_submit_batch(context,jobs,width,fences,&accepted);
+    *cpu_ticks+=counter()-began;
+    if (result!=GPU_QUEUE_OK || (width>1 && accepted!=width)) ss_fail_value(7,result);
+}
+static void pipeline(struct gpu_queue_context context, const struct gpu_queue_job *job,
+    unsigned count, unsigned width, uint32_t *sequence, uint32_t *completed,
+    uint32_t *ticks, uint32_t *submit_ticks)
+{
+    const unsigned first=*sequence+1;
+    unsigned queued=0;
+    uint64_t began=counter(), cpu=0;
+    while (queued<PIPELINE_DEPTH) {
+        refill(context,job,width,sequence,&cpu);
+        queued+=width;
+    }
+    while (*completed<count) {
+        for (unsigned i=0;i<width;++i) {
+            struct gpu_queue_record record;
+            if (gpu_queue_wait(context,&record,GPU_QUEUE_WAIT_FOREVER)!=GPU_QUEUE_OK ||
+                record.sequence!=first+*completed) ss_fail(8);
+            ++*completed;
+        }
+        if (queued<count) {
+            refill(context,job,width,sequence,&cpu);
+            queued+=width;
+        }
+        if (!(*completed&127)) ss_progress();
+    }
+    uint64_t elapsed=counter()-began;
+    if (elapsed>UINT32_MAX || cpu>UINT32_MAX) ss_fail(9);
+    *ticks=(uint32_t)elapsed;
+    *submit_ticks=(uint32_t)cpu;
+}
+static void verify_batch(struct gpu_queue_context context, void *input, const void *output,
+    uint32_t sequence, struct bench_result *result)
+{
+    struct gpu_queue_job jobs[JOBS_PER_KICK];
+    struct gpu_queue_fence fences[JOBS_PER_KICK];
+    for (unsigned j=0;j<JOBS_PER_KICK;++j) {
+        const uint32_t offset=j*VERIFY_STRIDE;
+        uint32_t *words=(void *)((unsigned char *)input+offset);
+        for (unsigned i=0;i<VERIFY_ELEMENTS;++i) {
+            words[i]=UINT32_MAX-3*i;
+            words[VERIFY_ELEMENTS+i]=7*i+9+j;
+        }
+        jobs[j]=(struct gpu_queue_job) {
+            .sequence=sequence+j+1, .bindings=2, .argument_bytes=sizeof(uint32_t),
+            .groups={(VERIFY_ELEMENTS+gpu_queue_program.local_size[0]-1)/gpu_queue_program.local_size[0],1,1},
+            .binding={{.lease=0,.address=offset,.sync_offset=offset,.sync_bytes=VERIFY_ELEMENTS*4},
+                      {.lease=1,.address=offset,.sync_offset=offset,.sync_bytes=VERIFY_ELEMENTS*8}},
+            .arguments={VERIFY_ELEMENTS},
+        };
+    }
+    uint32_t accepted=0;
+    if (gpu_queue_submit_batch(context,jobs,JOBS_PER_KICK,fences,&accepted)!=GPU_QUEUE_OK ||
+        accepted!=JOBS_PER_KICK) ss_fail(11);
+    for (unsigned j=0;j<JOBS_PER_KICK;++j) {
+        struct gpu_queue_record record;
+        if (gpu_queue_wait_fence(fences[j],&record,GPU_QUEUE_WAIT_FOREVER)!=GPU_QUEUE_OK ||
+            record.sequence!=jobs[j].sequence) ss_fail(12);
+        const volatile uint32_t *words=(const void *)((const unsigned char *)output+j*VERIFY_STRIDE);
+        for (unsigned i=0;i<VERIFY_ELEMENTS;++i) {
+            if (words[i]!=4*i+8+j) ss_fail_value(13,i);
+            ++result->verified_words;
+        }
+        ++result->verified_jobs;
+    }
+}
 void gpu_fast_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
@@ -65,10 +148,10 @@ void gpu_fast_main(const struct ss_grant *grant)
         input.payload_cache>GPU_QUEUE_PAYLOAD_UNCACHED || input.reserved) ss_fail(2);
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
-    struct bench_result result={.magic=input.magic,.version=2,.payload_cache=input.payload_cache,
+    struct bench_result result={.magic=input.magic,.version=3,.payload_cache=input.payload_cache,
         .jobs=input.jobs,.frequency=(uint32_t)frequency};
     const struct gpu_queue_context_config config={.job_us=200000,.program=&gpu_queue_program,
-        .lease_count=2,.lease={{.address=(uintptr_t)out},{.address=(uintptr_t)in}},
+        .outstanding_jobs=PIPELINE_DEPTH,.lease_count=2,.lease={{.address=(uintptr_t)out},{.address=(uintptr_t)in}},
         .payload_cache=input.payload_cache};
     struct gpu_queue_context context;
     struct gpu_queue_lease_info leases[2];
@@ -90,6 +173,7 @@ void gpu_fast_main(const struct ss_grant *grant)
         }
         result.warmup=WARMUP;
         uint32_t *rtt=taken,*submit=rtt+SAMPLES,*irq=submit+SAMPLES,*wake=irq+SAMPLES;
+        uint32_t *submit_to_irq=wake+SAMPLES;
         uint32_t wake_samples=0;
         for (unsigned i=0;i<input.jobs;++i) {
             job.sequence=++sequence;
@@ -102,38 +186,29 @@ void gpu_fast_main(const struct ss_grant *grant)
             uint64_t resumed=gpu_queue_last_wake_counter(context);
             if (end-began>UINT32_MAX || kicked-began>UINT32_MAX || (interrupt && (end<interrupt || end-interrupt>UINT32_MAX))) ss_fail(6);
             rtt[i]=(uint32_t)(end-began);submit[i]=(uint32_t)(kicked-began);
-            if (interrupt) irq[result.irq_samples++]=(uint32_t)(end-interrupt);
+            if (interrupt) {
+                irq[result.irq_samples]=(uint32_t)(end-interrupt);
+                /* IRQ may arrive before the measured submit return. */
+                submit_to_irq[result.irq_samples]=interrupt>kicked ? (uint32_t)(interrupt-kicked) : 0;
+                ++result.irq_samples;
+            }
             if (interrupt && resumed>=interrupt && resumed<=end) wake[wake_samples++]=(uint32_t)(resumed-interrupt);
             ++result.serial_jobs;
             if (!(i&127)) ss_progress();
         }
         distribution(rtt,SAMPLES,result.rtt);distribution(submit,SAMPLES,result.submit);
-        if (result.irq_samples) distribution(irq,result.irq_samples,result.irq_wait);
+        if (result.irq_samples) {
+            distribution(irq,result.irq_samples,result.irq_wait);
+            distribution(submit_to_irq,result.irq_samples,result.submit_to_irq);
+        }
         if (wake_samples) distribution(wake,wake_samples,result.wake);
         result.irq_samples|=wake_samples<<16;
-        struct gpu_queue_job jobs[GPU_QUEUE_DEPTH];
-        struct gpu_queue_fence fences[GPU_QUEUE_DEPTH];
-        for (unsigned i=0;i<GPU_QUEUE_DEPTH;++i) {jobs[i]=job;jobs[i].sequence=++sequence;}
-        uint32_t accepted=0;
-        uint64_t began=counter(),submission=began;
-        if (gpu_queue_submit_batch(context,jobs,GPU_QUEUE_DEPTH,fences,&accepted)!=GPU_QUEUE_OK || accepted!=GPU_QUEUE_DEPTH) ss_fail(7);
-        uint64_t cpu=counter()-submission;
-        result.depth=accepted;
-        for (unsigned i=0;i<input.jobs;++i) {
-            if (gpu_queue_wait(context,&record,GPU_QUEUE_WAIT_FOREVER)!=GPU_QUEUE_OK || record.sequence!=WARMUP+SAMPLES+i+1) ss_fail(8);
-            if (i+GPU_QUEUE_DEPTH<input.jobs) {
-                job.sequence=++sequence;
-                submission=counter();
-                int r=gpu_queue_submit(context,&job);
-                cpu+=counter()-submission;
-                if (r!=GPU_QUEUE_OK) ss_fail(0x200u|(unsigned)r);
-            }
-            ++result.pipeline_jobs;
-            if (!(i&127)) ss_progress();
-        }
-        uint64_t elapsed=counter()-began;
-        if (elapsed>UINT32_MAX || cpu>UINT32_MAX) ss_fail(9);
-        result.pipeline_ticks=(uint32_t)elapsed;result.pipeline_submit_ticks=(uint32_t)cpu;
+        result.depth=PIPELINE_DEPTH;
+        pipeline(context,&job,input.jobs,1,&sequence,&result.pipeline_jobs,
+            &result.pipeline_ticks,&result.pipeline_submit_ticks);
+        pipeline(context,&job,input.jobs,JOBS_PER_KICK,&sequence,&result.paired_jobs,
+            &result.paired_ticks,&result.paired_submit_ticks);
+        verify_batch(context,in,out,sequence,&result);
     }
     ss_progress();
     if (gpu_queue_close(context,4000)!=GPU_QUEUE_OK) ss_fail(10);

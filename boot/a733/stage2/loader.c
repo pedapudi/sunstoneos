@@ -31,11 +31,16 @@
 #define SLOT_EXTENTS 4u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
+/* The application image area: the image's load segments from 0x80000000,
+ * copied as one extent (app_area in tools/memory_layout.py). */
+#define EXTENT_AREA 3u
 #define BOOT_AREA_SECTORS UINT64_C(40960) /* boot0 and the TOC1 container. */
 #define LOAD_BASE UINT64_C(0x41000000)
 #define LOAD_LIMIT UINT64_C(0x47000000)   /* The monitor reservation begins here. */
+#define AREA_BASE UINT64_C(0x80000000)
+#define AREA_LIMIT UINT64_C(0x100000000)
 #define SDC0 UINT64_C(0x04020000)
-#define CHUNK_BYTES (SUNXI_MMC_MAX_DMA_BLOCKS * SUNXI_MMC_BLOCK_BYTES)
+#define CHUNK_BYTES (128u * 1024u)
 #define OPEN_US 2000000u
 #define READ_US 500000u
 #define LIFETIME_US UINT64_C(30000000)
@@ -90,7 +95,7 @@ __attribute__((section(".bss.stage2_report"))) volatile struct stage2_report a73
 static struct sunxi_mmc card;
 static struct slot_header headers[2];
 static _Alignas(64) uint8_t chunk[CHUNK_BYTES];
-static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_DESCRIPTORS];
+static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_SLOTS(CHUNK_BYTES)];
 static uint64_t last_counter, lifetime_end;
 static unsigned stalled_samples, dma_owned, stopped;
 static int admitted, gated;
@@ -202,7 +207,7 @@ static int write32(void *context, uint32_t offset, uint32_t value)
         if ((g & SUNXI_SMHC_GCTRL_DMA_ENABLE) &&
             (!dma_owned || !read32(0,SUNXI_SMHC_DLBA,&base) || base != (uint32_t)((uintptr_t)descriptors >> 2) ||
              !read32(0,SUNXI_SMHC_BCNT,&bytes) ||
-             !a733_mmc_dma_chain(descriptors,card.borrowed,card.borrowed_bytes,bytes))) return 0;
+             !a733_mmc_dma_chain(descriptors,sizeof descriptors / sizeof *descriptors,card.borrowed,card.borrowed_bytes,bytes))) return 0;
     }
     __asm__ volatile("dsb sy" ::: "memory");
     *(volatile uint32_t *)(uintptr_t)(SDC0 + offset) = value;
@@ -251,12 +256,20 @@ static int sd_module(void *context,uintptr_t token,unsigned divisor)
     return token==(uintptr_t)&card && admitted && a733_stage2_time_valid() &&
         a733_stage2_card_module(divisor)==1 && a733_stage2_time_valid();
 }
+/* Checking the offset rejects addresses on both sides of the window.
+ * These windows end below UINT64_MAX and callers pass nonempty extents. */
+static inline int payload_within(uint64_t base,uint64_t span,uint64_t first,uint64_t bytes)
+{
+    uint64_t offset=first-base;
+    return offset<span && bytes<=span-offset;
+}
 static int dma_range(const void *buffer,size_t bytes)
 {
     uintptr_t first=(uintptr_t)buffer;
     return !(first&63u) && bytes && !(bytes&511u) && bytes<=CHUNK_BYTES &&
-        (a733_extent_within((uintptr_t)chunk,sizeof(chunk),first,bytes) ||
-         a733_extent_within(LOAD_BASE,LOAD_LIMIT-LOAD_BASE,first,bytes));
+        (payload_within((uintptr_t)chunk,sizeof(chunk),first,bytes) ||
+         payload_within(LOAD_BASE,LOAD_LIMIT-LOAD_BASE,first,bytes) ||
+         payload_within(AREA_BASE,AREA_LIMIT-AREA_BASE,first,bytes));
 }
 /* Entry owns the uncached physical ranges. These barriers transfer ownership;
  * the core calls AFTER only after OWN, IDMAC idle and both reset completions. */
@@ -305,7 +318,7 @@ static int card_open(void)
             .write_fifo=write_fifo,.dma_sync=dma_sync},
         .token = (uintptr_t)&card, .kind = SUNXI_MMC_SD,
         .module_hz = 400000, .voltage_mask = 0x00300000,
-        .sd_profile=SUNXI_MMC_SD_HIGH_SPEED4,.dma=descriptors,
+        .sd_profile=SUNXI_MMC_SD_HIGH_SPEED4,.dma=descriptors,.dma_slots=sizeof descriptors / sizeof *descriptors,
     };
     uint64_t now;
     if (!sunxi_mmc_init(&card, &config) || !now_us(0, &now) ||
@@ -379,20 +392,27 @@ static int zero(const void *p, size_t n)
 }
 static int disjoint(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
 { return a + an <= b || b + bn <= a; }
+/* Extent 0 is the image, below the monitor. Any later extent is an asset in
+ * the same range, or the one extent of the application image area. */
 static int extent_valid(const struct slot_header *h, unsigned i)
 {
     const struct slot_extent *e = &h->extent[i];
     uint64_t sectors = (e->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
     uint64_t total = card.card.sectors;
-    if (e->kind != (i ? EXTENT_ASSET : EXTENT_IMAGE) || e->reserved || !e->bytes ||
-        e->bytes > LOAD_LIMIT - LOAD_BASE || e->first_sector < BOOT_AREA_SECTORS ||
+    if (i ? e->kind < EXTENT_ASSET || e->kind > EXTENT_AREA : e->kind != EXTENT_IMAGE)
+        return 0;
+    int area = e->kind == EXTENT_AREA;
+    uint64_t base = area ? AREA_BASE : LOAD_BASE;
+    uint64_t span = area ? AREA_LIMIT-AREA_BASE : LOAD_LIMIT-LOAD_BASE;
+    if (e->reserved || !e->bytes ||
+        e->first_sector < BOOT_AREA_SECTORS ||
         e->first_sector > total || sectors > total - e->first_sector ||
-        e->load < LOAD_BASE || e->load > LOAD_LIMIT || e->bytes > LOAD_LIMIT - e->load)
+        !payload_within(base, span, e->load, e->bytes))
         return 0;
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
         uint64_t other = (o->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
-        if (!disjoint(e->load, e->bytes, o->load, o->bytes) ||
+        if ((area && o->kind == EXTENT_AREA) || !disjoint(e->load, e->bytes, o->load, o->bytes) ||
             !disjoint(e->first_sector, sectors, o->first_sector, other)) return 0;
     }
     return 1;
@@ -411,7 +431,7 @@ static unsigned header_check(const struct slot_header *h, unsigned slot)
         if (i < h->count ? !extent_valid(h, i) : !zero(&h->extent[i], sizeof(h->extent[i])))
             return HEADER_FIELDS;
     const struct slot_extent *image = &h->extent[0];
-    if ((h->entry & 3) || h->entry < image->load || h->entry - image->load >= image->bytes)
+    if ((h->entry & 3) || !payload_within(image->load,image->bytes,h->entry,1))
         return HEADER_FIELDS;
     return HEADER_VALID;
 }
@@ -537,6 +557,12 @@ static void system_reset(void)
     wr(0x0205000c, 0x14af);
     restarted = counter();
 }
+/* The expiry diagnostic uses the same wait before and after its reset
+ * fallback. Share the loop within the fixed cold-report boundary. */
+static __attribute__((noinline)) void wait_expiry(void)
+{
+    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+}
 #else
 /* Rule 2 of docs/designs/card-boot.md: the gate's 0xb1 arming is the only
  * WDT0 arming in a card boot. The OS keeps it: stage 2 restarts it once more
@@ -617,12 +643,12 @@ static _Noreturn void enter(const struct slot_header *h)
      * mode 0xb1. If no reset has come STOP_WAIT_S after the last restart, it
      * marks step 0x0e03 and takes the software reset below, whose warm record
      * reads mode 0; the stop path after it is the stopping build's. */
-    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+    wait_expiry();
     mark(0x0e03);
 #endif
     system_reset();
     mark(0x0e01);   /* the system reset did not happen; WDT0 0xb1 again */
-    while (counter() - restarted < (uint64_t)STOP_WAIT_S * A733_SMP_COUNTER_HZ) {}
+    wait_expiry();
     mark(0x0f00);
     finish(WATCHDOG, 0x1b1);
 #else

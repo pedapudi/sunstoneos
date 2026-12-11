@@ -85,7 +85,8 @@ def run(name, **env):
         fields = line.split()
         if fields[:1] == ['job']:
             jobs.append({'result': int(fields[3]), 'status': int(fields[5]), 'address': int(fields[7], 16),
-                         'canary': int(fields[9], 16), 'marks': int(fields[11], 16), 'window': int(fields[13])})
+                         'canary': int(fields[9], 16), 'marks': int(fields[11], 16), 'window': int(fields[13]),
+                         'expected_window': int(fields[15])})
         elif fields[:1] == ['summary']:
             summary = {fields[i]: int(fields[i + 1], 16 if fields[i + 1].startswith('0x') else 10)
                        for i in range(1, len(fields), 2)}
@@ -106,7 +107,7 @@ def recovered(name, **env):
     pattern = s['pattern']
     for j in jobs[:5]:
         assert j['status'] == 2 and j['canary'] == pattern and j['marks'] & REPLY_PATH == REPLY_PATH, (name, j)
-        assert j['window'] == 8000, (name, j)
+        assert j['window'] == j['expected_window'], (name, j)
     canary_address = jobs[0].get('address')
     assert all(j['address'] == canary_address for j in jobs[:4]) and canary_address % 64 == 0, (name, jobs)
     assert jobs[4]['address'] == 0x180, (name, jobs[4])
@@ -119,7 +120,8 @@ def blocked(name, stage, **env):
     """The worker blocks: the first job's wait ends in the failure record, which names the stage and the marks."""
     jobs, s = run(name, **env)
     assert s['failures'] == 1 and jobs[0]['result'] == -1, (name, jobs, s)
-    assert ticket(s) & 15 == stage and s['value'] >> 16 == MARK['collect'] and s['value'] & 0xffff == 8000, (name, s)
+    assert ticket(s) & 15 == stage and s['value'] >> 16 == MARK['collect'] and \
+        s['value'] & 0xffff == jobs[0]['expected_window'], (name, s)
     assert s['caller'] == s['pattern'], (name, s)  # the canary is unchanged
     print('  ', name, ': the record names stage', stage, 'marks', hex(s['value'] >> 16), 'window', s['value'] & 0xffff)
 

@@ -35,6 +35,12 @@ int sunstone_deadline_register(void);
  * notification array, or for a task that already registered with another index. */
 int sunstone_deadline_register_index(unsigned index);
 int sunstone_deadline_wait_until(uint64_t absolute_us);
+/* A task that needs no supervision record can wait on the supplied index
+ * without registering.
+ * The kernel's local timer ends the wait on secondary cores. When the
+ * local path is unavailable, the task uses its notification and a tick
+ * timeout. A registered task publishes and observes its existing record. */
+int sunstone_deadline_task_wait_until(uint64_t absolute_us,unsigned index);
 /* 1 when the calling task holds a slot (sunstone_deadline_register), else 0. */
 int sunstone_deadline_registered(void);
 /* Immutable owner identity and a certificate of its latest admitted wait.
@@ -58,8 +64,8 @@ void sunstone_deadline_owner_progress(void *owner);
  * rearm only programs the comparator; irq wakes at most one expired owner.
  * program(0) disables the timer. kick requests CPU0 rearm after publication.
  * counter gives the first counter value at which now_us reaches a deadline,
- * the key of the kernel's own-CPU wait; UINT64_MAX (a backend without one, or
- * a deadline past the counter's range) keeps the wait on CPU0's path. */
+ * the key of the kernel's own-CPU wait. UINT64_MAX selects CPU0's path for
+ * a backend without such a key. Zero rejects a deadline outside the counter's range. */
 uint64_t sunstone_deadline_now_us(void);
 uint64_t sunstone_deadline_counter(uint64_t absolute_us);
 void sunstone_deadline_kick(void);

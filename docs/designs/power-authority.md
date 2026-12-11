@@ -46,9 +46,11 @@ request).
   the pin count, and rail release returns BUSY while it is nonzero. A token
   identifier holds its slot index in its low bits and a never-reused
   generation above them, so status compares one slot instead of scanning.
-- **Storage.** The ledger is at most 1,632 B (static assertion): 32 holder
-  slots of 32 B cover the 31 holders the images create, and 10 borrows of 48 B
-  cover eight request slots, the camera's lifetime borrow and one spare.
+- **Storage.** Each image supplies one holder record per declared simultaneous
+  lease. Each record occupies one 64-byte cache line. The ledger uses a free
+  list to acquire or recycle one record in constant time. Its ten borrow
+  records cover the eight PMIC request slots, the camera's lifetime borrow and
+  one spare.
 - **Acquire and poll.** `a733_rail_acquire` returns PENDING and
   `a733_rail_poll` returns READY on its first call with no bus access. The
   poll call remains for its callers.
@@ -125,11 +127,11 @@ merge base with the implementation (record `power-authority-host-measurements`).
 
 | Figure | Value | Budget |
 | --- | --- | --- |
-| Rail status, one-rail token | 37 instructions, 3 lines (base 222 to 888) | at most 60, 3 lines |
-| Clock token status | 51 instructions (base 235 to 592; 45 at the design measurement, 6 more for the retained-token test of `a6124e535`) | at most 51, itemized in `CLOCK_STATUS_BUDGET` of `checks/rail-leases-cost.py` |
-| Acquire, poll and release | 335 instructions (base 1,643 to 3,565) | at most 450 |
+| Rail status, one-rail token | 41 instructions, 2 lines (16 and 64 live holders) | at most 60, 3 lines |
+| Clock token status | 49 instructions, 2 lines (42 and 129 live clock holders) | at most 51, itemized in `CLOCK_STATUS_BUDGET` of `checks/rail-leases-cost.py` |
+| Acquire, poll and release | 376 instructions (16 and 64 live rail holders) | at most 450 |
 | Authority check per PMIC transaction | 6 instructions, one acquire load | at most 6 |
-| Ledger storage | 1,600 B (base 20,096 B) | at most 1,632 B |
+| Ledger storage | 704 B plus 64 B per declared simultaneous holder | at most 1,632 B for the ledger itself |
 | Counter-clock lock acquisitions per snapshot | 0 (base 590) | at most 2 |
 
 ## Limitations and open work

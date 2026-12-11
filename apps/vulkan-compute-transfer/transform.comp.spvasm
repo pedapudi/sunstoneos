@@ -1,0 +1,39 @@
+; SPDX-License-Identifier: MIT
+; Transform one word per invocation, past the first two guard words.
+OpCapability Shader
+OpMemoryModel Logical GLSL450
+OpEntryPoint GLCompute %main "main" %global_id
+OpExecutionMode %main LocalSize 32 1 1
+OpDecorate %global_id BuiltIn GlobalInvocationId
+OpDecorate %words ArrayStride 4
+OpMemberDecorate %block 0 Offset 0
+OpDecorate %block Block
+OpDecorate %storage DescriptorSet 0
+OpDecorate %storage Binding 0
+%void = OpTypeVoid
+%main_type = OpTypeFunction %void
+%uint = OpTypeInt 32 0
+%uint3 = OpTypeVector %uint 3
+%input_uint3 = OpTypePointer Input %uint3
+%global_id = OpVariable %input_uint3 Input
+%words = OpTypeRuntimeArray %uint
+%block = OpTypeStruct %words
+%storage_block = OpTypePointer StorageBuffer %block
+%storage_uint = OpTypePointer StorageBuffer %uint
+%storage = OpVariable %storage_block StorageBuffer
+%zero = OpConstant %uint 0
+%guard_words = OpConstant %uint 2
+%factor = OpConstant %uint 17
+%bias = OpConstant %uint 23
+%main = OpFunction %void None %main_type
+%start = OpLabel
+%id = OpLoad %uint3 %global_id
+%x = OpCompositeExtract %uint %id 0
+%index = OpIAdd %uint %x %guard_words
+%at = OpAccessChain %storage_uint %storage %zero %index
+%old = OpLoad %uint %at
+%product = OpIMul %uint %old %factor
+%value = OpIAdd %uint %product %bias
+OpStore %at %value
+OpReturn
+OpFunctionEnd

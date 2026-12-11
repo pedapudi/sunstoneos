@@ -4,6 +4,7 @@
  * header so that the OS image's tables can allocate the slots (apps/os/image-tables.c, SUNSTONE_DEADLINE_IMAGE_SLOTS). */
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stddef.h>
 #include "sunstone_cache_line.h"
 /* Each slot fills one cache line, so a slot's owner on one core never shares a line with another slot or with the
  * variables that the linker places next to the table. */

@@ -5,7 +5,6 @@
 #include <stdint.h>
 #include "sunstone_camera.h"
 #define SUNSTONE_UVC_SLICES 1024
-#define SUNSTONE_UVC_FRAMES 3
 #define SUNSTONE_UVC_MODES 64
 #define SUNSTONE_UVC_ALTS 16
 #define SUNSTONE_UVC_INTERVALS 57 /* Maximum entries in a 255-byte frame descriptor. */
@@ -34,7 +33,7 @@ struct sunstone_uvc_frame {
   struct sunstone_camera_span slice[SUNSTONE_UVC_SLICES];
   size_t bytes;
   unsigned slices;
-  uint64_t sequence, generation;
+  uint64_t sequence, generation, ticket;
   uint8_t state;
 };
 /* All calls run on the USB owner task. Control returns actual length or <0.
@@ -46,7 +45,8 @@ struct sunstone_uvc_ops {
 };
 struct sunstone_uvc {
   struct sunstone_uvc_ops ops;
-  struct sunstone_uvc_frame frame[SUNSTONE_UVC_FRAMES];
+  struct sunstone_uvc_frame *frame;
+  unsigned frames;
   uint64_t generation, sequence;
   uint32_t max_frame, expected_frame;
   unsigned current;
@@ -60,14 +60,16 @@ int sunstone_uvc_negotiate(const struct sunstone_uvc_ops *,
                            const struct sunstone_uvc_catalog *,
                            const struct sunstone_uvc_mode *,
                            struct sunstone_uvc_alt *, uint32_t *);
-void sunstone_uvc_init(struct sunstone_uvc *, const struct sunstone_uvc_ops *,
-                       uint64_t, uint32_t);
+/* Supply storage for all retained frames plus the one being assembled.
+ * The owner keeps storage reserved until all acquired frames release. */
+int sunstone_uvc_init(struct sunstone_uvc *, const struct sunstone_uvc_ops *,
+                      uint64_t, uint32_t, struct sunstone_uvc_frame *, unsigned);
 /* One complete UVC payload, including its header, per call. Bulk transport
  * reassembles transfer fragments through its short-packet/payload-size
  * boundary. Ownership of lease transfers on every call, including rejection. */
 int sunstone_uvc_payload(struct sunstone_uvc *, uint64_t, const void *, size_t,
                          void *, int);
-const struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *);
+struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *);
 int sunstone_uvc_release(struct sunstone_uvc *,
                          const struct sunstone_uvc_frame *);
 int sunstone_uvc_release_ticket(struct sunstone_uvc *,

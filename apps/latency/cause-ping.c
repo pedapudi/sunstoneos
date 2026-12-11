@@ -1,4 +1,5 @@
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_latency.h"
@@ -28,6 +29,7 @@ static struct {
 static struct latency_cause_ping_report result;
 static TaskHandle_t tasks[3];
 static StaticTask_t task_state[3];
+SS_LINKED_TASKS(ping, task_state);
 static StackType_t task_stack[3][1024];
 static const unsigned task_core[3] = {0, 1, 6};
 #define FINISH_TURN UINT64_MAX
@@ -77,6 +79,11 @@ static unsigned wait_turn(uint64_t expected, uint64_t deadline)
         if (value > expected) return LATENCY_CAUSE_PING_SEQUENCE;
         if (!(++polls & TIMEOUT_POLL_MASK) && now() >= deadline)
             return LATENCY_CAUSE_PING_TIMEOUT;
+#ifdef SUNSTONE_LATENCY_MODEL
+        /* Single-threaded QEMU ends this vCPU's turn on YIELD. Let the
+         * peer run without spending a whole guest-time slice polling. */
+        __asm__ volatile("yield");
+#endif
     }
 }
 static unsigned wait_counter(unsigned core, uint64_t deadline)

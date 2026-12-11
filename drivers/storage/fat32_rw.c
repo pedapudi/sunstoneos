@@ -1,4 +1,6 @@
 #include "fat32_rw.h"
+#include "fat32_dir.h"
+#include <stdlib.h>
 #include <string.h>
 
 #define S FWR_SECTOR
@@ -9,6 +11,7 @@
 #define CLEAN_BIT UINT32_C(0x08000000)
 #define DIR_MAX_CLUSTERS 65536u
 #define ENTRIES (S / 32)
+#define LFN_SLOTS ((FWR_NAME_MAX + 12u) / 13u)
 
 static uint32_t le16(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8; }
 static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
@@ -53,29 +56,14 @@ static unsigned bucket(uint32_t count)
     return b;
 }
 
-/* The size of the piece of a write that starts at `sector` with `count` sectors left. Pieces start and end on multiples of the
- * card's write limit, so the card sees aligned pieces whatever the first sector is; with a limit of one unit or more they also end
- * on allocation unit boundaries. */
-static uint32_t next_piece(const struct fwr_volume *v, uint64_t sector, uint32_t count)
-{
-    uint32_t n = v->max_write - (uint32_t)(sector % v->max_write);
-    if (n > count) n = count;
-    if (n < count && v->max_write >= v->au) {
-        uint64_t end = sector + n;
-        uint64_t cut = end - end % v->au;
-        if (cut > sector) n = (uint32_t)(cut - sector);
-    }
-    return n;
-}
-
 static void account(struct fwr_volume *v, uint64_t sector, uint32_t n, int is_data)
 {
     struct fwr_wear *w = &v->wear;
     w->writes++; w->bytes_written += (uint64_t)n * S;
     if (is_data) w->data_bytes += (uint64_t)n * S; else w->metadata_bytes += (uint64_t)n * S;
     w->size_histogram[bucket(n)]++;
-    uint32_t g = v->au < v->max_write ? v->au : v->max_write;
-    if (sector % g == 0 && (sector + n) % g == 0) w->au_aligned_writes++; else w->unaligned_writes++;
+    uint32_t offset = (uint32_t)(sector % v->au), end = offset + n;
+    if (offset % v->max_write == 0 && (end == v->au || end % v->max_write == 0)) w->au_aligned_writes++; else w->unaligned_writes++;
 }
 
 static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, const uint8_t *data, int is_data)
@@ -85,7 +73,7 @@ static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, cons
     int settled = settle(v);
     if (settled) return settled;
     while (count) {
-        uint32_t n = next_piece(v, sector, count);
+        uint32_t n = fwr_write_piece_sectors(sector, count, v->max_write, v->au);
         if (d->yield) d->yield(d->context);
         unsigned phase = FWR_PHASE_DATA;
         if (!is_data) {
@@ -308,12 +296,6 @@ const struct fwr_wear *fwr_wear(const struct fwr_volume *v) { return &v->wear; }
 
 /* ---------------------------------------------------------------- directories */
 
-struct fwr_diter {
-    uint32_t first, cluster;       /* cluster 0: finished */
-    uint32_t index;                /* entry ordinal within the cluster */
-    uint32_t clusters;
-};
-
 static int dir_load(struct fwr_volume *v, uint64_t sector)
 {
     if (v->dir_cached == sector) return FWR_OK;
@@ -352,12 +334,11 @@ static int name_equal(const char *a, const char *b)
 struct scan {
     const char *name;              /* match by long or short name */
     const uint8_t *sfn;            /* match by 11-byte short name */
-    unsigned need;                 /* free slots wanted in one sector; 0: none */
+    unsigned need;                 /* free slots wanted; 0: none */
     int found;
     struct fwr_loc loc;
-    int plan;                      /* 0 none, 1 in place, 2 next sector, 3 new cluster */
+    enum { SLOT_NONE, SLOT_DELETED, SLOT_GROW, SLOT_END } plan;
     struct fwr_slot slot;
-    uint64_t tomb_sector; uint8_t tomb_from;   /* entries tomb_from..31 of tomb_sector become deleted */
     uint32_t last_cluster;
     unsigned count;                /* live entries seen (for the empty-directory check) */
 };
@@ -379,7 +360,7 @@ static int scan_dir(struct fwr_volume *v, uint32_t dir, struct scan *sc)
     unsigned lfn_expected = 0, lfn_total = 0; uint8_t lfn_sum = 0;
     struct fwr_slot lfn_pos[20]; unsigned lfn_n = 0;
     uint32_t cluster = dir, walked = 0;
-    sc->found = 0; sc->plan = 0; sc->count = 0; sc->last_cluster = dir; sc->tomb_from = ENTRIES;
+    sc->found = 0; sc->plan = SLOT_NONE; sc->count = 0; sc->last_cluster = dir;
     while (cluster) {
         sc->last_cluster = cluster;
         for (uint32_t sec = 0; sec < v->spc; ++sec) {
@@ -392,20 +373,15 @@ static int scan_dir(struct fwr_volume *v, uint32_t dir, struct scan *sc)
                 if (e[0] == 0x00) {
                     /* End of the directory: every later slot is free. */
                     if (sc->need && !sc->plan) {
-                        unsigned room = ENTRIES - i;
-                        if (room >= sc->need) { sc->plan = 1; sc->slot = (struct fwr_slot){abs, (uint8_t)i}; }
-                        else {
-                            sc->tomb_sector = abs; sc->tomb_from = (uint8_t)i;
-                            if (sec + 1 < v->spc) { sc->plan = 2; sc->slot = (struct fwr_slot){abs + 1, 0}; }
-                            else sc->plan = 3;
-                        }
+                        sc->plan = SLOT_END;
+                        sc->slot = (struct fwr_slot){abs, (uint8_t)i};
                     }
                     return FWR_OK;
                 }
                 if (e[0] == 0xe5) {
                     ++run; lfn_expected = 0; lfn_total = 0; lfn_n = 0;
                     if (sc->need && !sc->plan && run >= sc->need) {
-                        sc->plan = 1; sc->slot = (struct fwr_slot){abs, (uint8_t)(i + 1 - run)};
+                        sc->plan = SLOT_DELETED; sc->slot = (struct fwr_slot){abs, (uint8_t)(i + 1 - run)};
                     }
                     continue;
                 }
@@ -464,7 +440,7 @@ static int scan_dir(struct fwr_volume *v, uint32_t dir, struct scan *sc)
         if (next < 2 || next == BAD || next >= v->clusters + 2 || ++walked >= DIR_MAX_CLUSTERS) return FWR_CORRUPT;
         cluster = next;
     }
-    if (sc->need && !sc->plan) sc->plan = 3;
+    if (sc->need && !sc->plan) sc->plan = SLOT_GROW;
     return FWR_OK;
 }
 
@@ -536,7 +512,7 @@ static void stamp(const struct fwr_volume *v, uint32_t *date, uint32_t *time)
     *date = t >> 16; *time = t & 0xffff;
 }
 
-struct newent { uint8_t e[21][32]; unsigned n; };
+struct newent { uint8_t e[LFN_SLOTS + 1][32]; unsigned n; };
 
 static void build_entries(const struct fwr_volume *v, const char *name, const uint8_t sfn[11], uint8_t nt, int lfn,
                           uint8_t attr, uint32_t first, uint32_t size, struct newent *out)
@@ -569,12 +545,21 @@ static void build_entries(const struct fwr_volume *v, const char *name, const ui
 
 /* ---------------------------------------------------------------- allocation */
 
+/* A forward reservation scan can exclude runs it already visited. */
+static int is_reserved_before(const struct fwr_volume *v, uint32_t c,
+                              const struct fwr_file *owner, uint32_t owner_count)
+{
+    for (const struct fwr_file *f = v->files; f; f = f->next) {
+        uint32_t count = f == owner ? owner_count : f->run_count;
+        for (uint32_t i = 0; i < count; ++i)
+            if (c >= f->runs[i].start && c - f->runs[i].start < f->runs[i].length) return 1;
+    }
+    return 0;
+}
+
 static int is_reserved(const struct fwr_volume *v, uint32_t c)
 {
-    for (const struct fwr_file *f = v->files; f; f = f->next)
-        for (unsigned i = 0; i < f->run_count; ++i)
-            if (c >= f->runs[i].start && c - f->runs[i].start < f->runs[i].length) return 1;
-    return 0;
+    return is_reserved_before(v, c, NULL, 0);
 }
 
 /* A run for `want` clusters. With align set, the run starts at a cluster whose first sector is a
@@ -617,61 +602,120 @@ static int alloc_one(struct fwr_volume *v, uint32_t *c)
     return rc;
 }
 
-static int reserve(struct fwr_file *f, uint32_t count, uint32_t *got_out)
+static int append_run(struct fwr_file *f, struct fwr_run run)
 {
     struct fwr_volume *v = f->volume;
-    uint32_t got = 0;
-    while (got < count && f->run_count < FWR_MAX_RUNS) {
-        struct fwr_run r = {0, 0};
-        uint32_t last = f->run_count ? f->runs[f->run_count - 1].start + f->runs[f->run_count - 1].length - 1 : f->chained ? f->tail : 0;
-        if (last && last + 1 < v->clusters + 2) {
-            uint32_t l = 0, val;
-            while (got + l < count && last + 1 + l < v->clusters + 2) {
-                int rc = fat_get(v, last + 1 + l, &val);
-                if (rc) return rc;
-                if (val != 0 || is_reserved(v, last + 1 + l)) break;
-                ++l;
-            }
-            if (l) r = (struct fwr_run){last + 1, l};
+    struct fwr_run *last = f->run_count ? &f->runs[f->run_count - 1] : NULL;
+    if (last && last->start + last->length == run.start) {
+        last->length += run.length;
+    } else {
+        if (f->run_count == f->run_capacity) {
+            uint32_t capacity = f->run_capacity ? 2 * f->run_capacity : 1;
+            if (capacity > v->clusters) capacity = v->clusters;
+            struct fwr_run *runs = realloc(f->runs, (size_t)capacity * sizeof *runs);
+            if (!runs) return FWR_NOMEM;
+            f->runs = runs;
+            f->run_capacity = capacity;
         }
-        if (!r.length) {
-            int rc = find_free_run(v, count - got, 1, &r);
-            if (rc == FWR_FULL) break;
-            if (rc) return rc;
-        }
-        got += r.length;
-        v->next_hint = r.start + r.length < v->clusters + 2 ? r.start + r.length : 2;
-        if (f->run_count && f->runs[f->run_count - 1].start + f->runs[f->run_count - 1].length == r.start)
-            f->runs[f->run_count - 1].length += r.length;
-        else f->runs[f->run_count++] = r;
+        f->runs[f->run_count++] = run;
     }
-    *got_out = got;
+    f->pending_clusters += run.length;
+    v->next_hint = run.start + run.length;
+    if (v->next_hint == v->clusters + 2) v->next_hint = 2;
     return FWR_OK;
 }
 
-static uint64_t reserved_clusters(const struct fwr_file *f)
+/* The passes that prefer contiguous space run once. A fragmented volume then
+ * needs one forward walk, even if the reservation consists of single clusters. */
+static int reserve_runs(struct fwr_file *f, uint32_t minimum, uint32_t preferred)
 {
-    uint64_t n = f->chained;
-    for (unsigned i = 0; i < f->run_count; ++i) n += f->runs[i].length;
-    return n;
+    struct fwr_volume *v = f->volume;
+    const uint32_t target = f->pending_clusters + preferred;
+    uint32_t last = f->chained ? f->tail : 0;
+    if (f->run_count) {
+        struct fwr_run end = f->runs[f->run_count - 1];
+        last = end.start + end.length - 1;
+    }
+    if (last) {
+        struct fwr_run run = {last + 1, 0};
+        for (uint32_t c = run.start; c < v->clusters + 2 && run.length < preferred; ++c) {
+            uint32_t val;
+            int r = fat_get(v, c, &val);
+            if (r) return r;
+            if (val || is_reserved(v, c)) break;
+            ++run.length;
+        }
+        if (run.length) {
+            int r = append_run(f, run);
+            if (r) return r;
+        }
+    }
+    if (f->pending_clusters < target) {
+        struct fwr_run run;
+        int r = find_free_run(v, target - f->pending_clusters, 1, &run);
+        if (!r) r = append_run(f, run);
+        if (r && r != FWR_FULL && r != FWR_NOMEM) return r;
+        if (f->pending_clusters >= minimum) return FWR_OK;
+        if (r) return r;
+    }
+
+    const uint32_t previous_runs = f->run_count;
+    uint32_t c = v->next_hint;
+    struct fwr_run run = {c, 0};
+    for (uint32_t left = v->clusters; left && f->pending_clusters < minimum; --left) {
+        uint32_t val;
+        int r = fat_get(v, c, &val);
+        if (r) return r;
+        int available = !val && !is_reserved_before(v, c, f, previous_runs);
+        if (available) {
+            if (!run.length) run.start = c;
+            ++run.length;
+        }
+        if (!available || c + 1 == v->clusters + 2 || left == 1 ||
+            run.length == minimum - f->pending_clusters) {
+            if (run.length) {
+                r = append_run(f, run);
+                if (r) return r;
+                run.length = 0;
+            }
+        }
+        if (++c == v->clusters + 2) c = 2;
+    }
+    return f->pending_clusters >= minimum ? FWR_OK : FWR_FULL;
+}
+
+static int reserve(struct fwr_file *f, uint64_t total, uint64_t grow)
+{
+    uint32_t have = f->chained + f->pending_clusters;
+    if (total <= have) return FWR_OK;
+    struct fwr_volume *v = f->volume;
+    if (total > v->clusters) return FWR_FULL;
+    uint32_t count = f->run_count;
+    uint32_t tail_length = count ? f->runs[count - 1].length : 0;
+    uint32_t hint = v->next_hint;
+    uint32_t needed = (uint32_t)total - have;
+    uint64_t preferred = grow > needed ? grow : needed;
+    uint64_t file_clusters = ((uint64_t)UINT32_MAX + v->csize - 1) / v->csize;
+    uint64_t capacity = file_clusters < v->clusters ? file_clusters : v->clusters;
+    if (preferred > capacity - have) preferred = capacity - have;
+    int r = reserve_runs(f, (uint32_t)total - f->chained, (uint32_t)preferred);
+    if (r) {
+        f->run_count = count;
+        if (count) f->runs[count - 1].length = tail_length;
+        f->pending_clusters = have - f->chained;
+        v->next_hint = hint;
+    }
+    return r;
 }
 
 static int ensure_reserved(struct fwr_file *f, uint64_t total)
 {
-    uint64_t have = reserved_clusters(f);
-    if (have >= total) return FWR_OK;
     struct fwr_volume *v = f->volume;
     uint64_t grow = (v->cfg.grow_bytes ? v->cfg.grow_bytes : (uint64_t)16 << 20) / v->csize;
-    uint64_t want = total - have;
-    if (want < grow) want = grow;
-    if (want > 0x0fffffffu) want = 0x0fffffffu;
-    uint32_t got = 0;
-    int r = reserve(f, (uint32_t)want, &got);
-    if (r) return r;
-    return reserved_clusters(f) >= total ? FWR_OK : FWR_FULL;
+    return reserve(f, total, grow);
 }
 
-static int contig_from(const struct fwr_file *f, uint64_t L, uint32_t *c, uint32_t *n)
+static int contig_from(struct fwr_file *f, uint64_t L, uint32_t *c, uint32_t *n)
 {
     if (L < f->chained) {
         if (L != f->chained - 1) return FWR_INVALID;
@@ -680,9 +724,22 @@ static int contig_from(const struct fwr_file *f, uint64_t L, uint32_t *c, uint32
         return FWR_OK;
     }
     uint64_t idx = L - f->chained;
-    for (unsigned i = 0; i < f->run_count; ++i) {
-        if (idx < f->runs[i].length) { *c = f->runs[i].start + (uint32_t)idx; *n = f->runs[i].length - (uint32_t)idx; return FWR_OK; }
-        idx -= f->runs[i].length;
+    uint32_t i = 0, base = 0;
+    if (idx >= f->lookup_base) {
+        i = f->lookup_run;
+        base = f->lookup_base;
+    }
+    for (; i < f->run_count; ++i) {
+        struct fwr_run run = f->runs[i];
+        uint64_t offset = idx - base;
+        if (offset < run.length) {
+            f->lookup_run = i;
+            f->lookup_base = base;
+            *c = run.start + (uint32_t)offset;
+            *n = run.length - (uint32_t)offset;
+            return FWR_OK;
+        }
+        base += run.length;
     }
     return FWR_FULL;
 }
@@ -719,7 +776,8 @@ static int resolve(struct fwr_volume *v, const char *path, uint32_t *dir, char l
         const char *end = path;
         while (*end && *end != '/') ++end;
         size_t len = (size_t)(end - path);
-        if (!len || len > FWR_NAME_MAX) return FWR_INVALID;
+        if (!len) return FWR_INVALID;
+        if (len > FWR_NAME_MAX) return FWR_NAME_TOO_LONG;
         char part[FWR_NAME_MAX + 1];
         memcpy(part, path, len); part[len] = 0;
         const char *rest = end;
@@ -740,33 +798,79 @@ static int resolve(struct fwr_volume *v, const char *path, uint32_t *dir, char l
     }
 }
 
+static int extend_directory(struct fwr_volume *v, uint32_t tail, uint32_t *next)
+{
+    int r = alloc_one(v, next);
+    if (r) return r;
+    memset(v->cfg.cluster_buffer, 0, v->csize);
+    if ((r = dev_write(v, cluster_sector(v, *next), v->spc, v->cfg.cluster_buffer, 1))) return r;
+    if ((r = fat_set(v, *next, EOC)) || (r = fat_flush(v))) return r;
+    if ((r = fat_set(v, tail, *next)) || (r = fat_flush(v))) return r;
+    if (v->free_clusters != UINT32_MAX) --v->free_clusters;
+    return FWR_OK;
+}
+
+/* Publish the first sector last. Until it replaces the old end marker, readers
+ * cannot see the subsequent sectors, including the short entry in the set. */
+static int append_entry(struct fwr_volume *v, const struct scan *sc, const struct newent *ne,
+                        struct fwr_slot *sfn_slot)
+{
+    uint64_t sectors[(ENTRIES - 1 + LFN_SLOTS + 2 + ENTRIES - 1) / ENTRIES];
+    uint32_t cluster = sc->last_cluster;
+    uint32_t offset = 0;
+    unsigned first_index = 0;
+    int r;
+    if (sc->plan == SLOT_END) {
+        first_index = sc->slot.index;
+        offset = (uint32_t)(sc->slot.sector - cluster_sector(v, cluster));
+    } else {
+        uint32_t next;
+        if ((r = extend_directory(v, cluster, &next))) return r;
+        cluster = next;
+    }
+    const unsigned end = first_index + ne->n;
+    unsigned count = 0;
+    for (;;) {
+        uint64_t sector = cluster_sector(v, cluster) + offset;
+        for (unsigned i = 0; i < count; ++i)
+            if (sectors[i] == sector) return FWR_CORRUPT;
+        sectors[count++] = sector;
+        if (count * ENTRIES > end) break;
+        if (++offset < v->spc) continue;
+        offset = 0;
+        uint32_t next;
+        if ((r = fat_get(v, cluster, &next))) return r;
+        if (next >= EOC_MIN) {
+            if (count * ENTRIES == end) break;
+            if ((r = extend_directory(v, cluster, &next))) return r;
+        } else if (next < 2 || next == BAD || next >= v->clusters + 2) return FWR_CORRUPT;
+        cluster = next;
+    }
+    *sfn_slot = (struct fwr_slot){sectors[(end - 1) / ENTRIES], (uint8_t)((end - 1) % ENTRIES)};
+    while (count) {
+        unsigned base = (--count) * ENTRIES;
+        uint64_t sector = sectors[count];
+        if ((r = dir_load(v, sector))) return r;
+        unsigned begin = base ? base : first_index;
+        unsigned limit = end < base + ENTRIES ? end : base + ENTRIES;
+        if (begin == limit && !v->dir_sector[0]) continue;
+        for (unsigned i = begin; i < limit; ++i)
+            memcpy(v->dir_sector + 32 * (i - base), ne->e[i - first_index], 32);
+        if (end < base + ENTRIES) v->dir_sector[32 * (end - base)] = 0;
+        if ((r = dir_store(v, sector))) return r;
+    }
+    return FWR_OK;
+}
+
 static int slot_write(struct fwr_volume *v, struct scan *sc, const struct newent *ne, struct fwr_slot *sfn_slot)
 {
-    int r;
-    if (sc->plan == 1 || sc->plan == 2) {
-        if ((r = dir_load(v, sc->slot.sector))) return r;
-        memcpy(v->dir_sector + 32 * sc->slot.index, ne->e, 32 * ne->n);
-        if ((r = dir_store(v, sc->slot.sector))) return r;
-        *sfn_slot = (struct fwr_slot){sc->slot.sector, (uint8_t)(sc->slot.index + ne->n - 1)};
-    } else if (sc->plan == 3) {
-        uint32_t c;
-        if ((r = alloc_one(v, &c))) return r;
-        memset(v->cfg.cluster_buffer, 0, v->csize);
-        if ((r = dev_write(v, cluster_sector(v, c), v->spc, v->cfg.cluster_buffer, 1))) return r;
-        if ((r = fat_set(v, c, EOC)) || (r = fat_flush(v))) return r;
-        if ((r = fat_set(v, sc->last_cluster, c)) || (r = fat_flush(v))) return r;
-        if (v->free_clusters != UINT32_MAX) --v->free_clusters;
-        uint64_t abs = cluster_sector(v, c);
-        memset(v->dir_sector, 0, S); v->dir_cached = abs;
-        memcpy(v->dir_sector, ne->e, 32 * ne->n);
-        if ((r = dir_store(v, abs))) return r;
-        *sfn_slot = (struct fwr_slot){abs, (uint8_t)(ne->n - 1)};
-    } else return FWR_INVALID;
-    if (sc->plan >= 2 && sc->tomb_from < ENTRIES) {
-        if ((r = dir_load(v, sc->tomb_sector))) return r;
-        for (unsigned i = sc->tomb_from; i < ENTRIES; ++i) v->dir_sector[32 * i] = 0xe5;
-        if ((r = dir_store(v, sc->tomb_sector))) return r;
-    }
+    if (sc->plan == SLOT_GROW || sc->plan == SLOT_END) return append_entry(v, sc, ne, sfn_slot);
+    if (sc->plan != SLOT_DELETED) return FWR_INVALID;
+    int r = dir_load(v, sc->slot.sector);
+    if (r) return r;
+    memcpy(v->dir_sector + 32 * sc->slot.index, ne->e, 32 * ne->n);
+    if ((r = dir_store(v, sc->slot.sector))) return r;
+    *sfn_slot = (struct fwr_slot){sc->slot.sector, (uint8_t)(sc->slot.index + ne->n - 1)};
     return FWR_OK;
 }
 
@@ -847,6 +951,13 @@ static int entry_delete(struct fwr_volume *v, const struct fwr_loc *loc)
 int fwr_exists(struct fwr_volume *v, const char *path, uint64_t *size, int *is_dir)
 {
     uint32_t dir; char leaf[FWR_NAME_MAX + 1];
+    const char *p = path;
+    while (p && *p == '/') ++p;
+    if (p && !*p) {                                         /* the root directory, which has no entry of its own */
+        if (size) *size = 0;
+        if (is_dir) *is_dir = 1;
+        return FWR_OK;
+    }
     int r = resolve(v, path, &dir, leaf);
     if (r) return r;
     struct scan sc = {.name = leaf};
@@ -928,6 +1039,9 @@ static void unlink_file(struct fwr_file *f)
 {
     for (struct fwr_file **p = &f->volume->files; *p; p = &(*p)->next)
         if (*p == f) { *p = f->next; break; }
+    free(f->runs);
+    f->runs = NULL;
+    f->run_count = f->run_capacity = f->pending_clusters = 0;
     f->closed = 1;
 }
 
@@ -980,14 +1094,9 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
 int fwr_preallocate(struct fwr_file *f, uint64_t size)
 {
     if (!f || f->closed || f->failed) return FWR_FAILED;
-    struct fwr_volume *v = f->volume;
-    uint64_t total = (size + v->csize - 1) / v->csize;
-    uint64_t have = reserved_clusters(f);
-    if (have >= total) return FWR_OK;
-    uint32_t got = 0;
-    int r = reserve(f, (uint32_t)(total - have), &got);
-    if (r) return r;
-    return reserved_clusters(f) >= total ? FWR_OK : FWR_FULL;
+    if (size > UINT32_MAX) return FWR_TOO_LARGE;
+    uint64_t cluster_bytes = f->volume->csize;
+    return reserve(f, (size + cluster_bytes - 1) / cluster_bytes, 0);
 }
 
 size_t fwr_write(struct fwr_file *f, const void *data, size_t n)
@@ -995,6 +1104,7 @@ size_t fwr_write(struct fwr_file *f, const void *data, size_t n)
     if (!f || f->closed || f->failed || !data) return 0;
     uint64_t boff = f->written_to & ~(uint64_t)(S - 1);
     size_t used = (size_t)(f->size - boff), room = f->capacity - used;
+    if (room > UINT32_MAX - f->size) room = UINT32_MAX - f->size;
     if (n > room) n = room;
     memcpy(f->buffer + used, data, n);
     f->size += n;
@@ -1109,7 +1219,7 @@ static int64_t finish_flight(struct fwr_volume *v, int wait)
     if (st < 0) return latch(f, FWR_IO);
     uint64_t boff = f->written_to & ~(uint64_t)(S - 1), sector = f->flight_sector;
     for (uint32_t left = f->flight_sectors; left;) {
-        uint32_t n = next_piece(v, sector, left);
+        uint32_t n = fwr_write_piece_sectors(sector, left, v->max_write, v->au);
         account(v, sector, n, 1);
         sector += n; left -= n;
     }
@@ -1191,14 +1301,20 @@ static int chain_new(struct fwr_file *f)
     }
     /* Drop the consumed clusters from the reservation. */
     left = k;
-    while (left) {
-        if (f->runs[0].length > left) { f->runs[0].start += left; f->runs[0].length -= left; left = 0; }
-        else {
-            left -= f->runs[0].length;
-            memmove(f->runs, f->runs + 1, (size_t)(f->run_count - 1) * sizeof f->runs[0]);
-            --f->run_count;
-        }
+    uint32_t consumed = 0;
+    while (left && f->runs[consumed].length <= left) {
+        left -= f->runs[consumed].length;
+        ++consumed;
     }
+    if (left) {
+        f->runs[consumed].start += left;
+        f->runs[consumed].length -= left;
+    }
+    f->run_count -= consumed;
+    if (f->run_count && consumed)
+        memmove(f->runs, f->runs + consumed, (size_t)f->run_count * sizeof *f->runs);
+    f->pending_clusters -= k;
+    f->lookup_run = f->lookup_base = 0;
     if (!f->first_cluster) f->first_cluster = first_new;
     f->tail = last; f->chained = (uint32_t)needed;
     if (v->free_clusters != UINT32_MAX) v->free_clusters -= k;
@@ -1261,7 +1377,7 @@ static int truncate_transaction(struct fwr_file *f, uint64_t size)
     if (!f || f->closed) return FWR_INVALID;
     if (f->failed) return FWR_FAILED;
     struct fwr_volume *v = f->volume;
-    if (size > 0xffffffffu) return FWR_INVALID;
+    if (size > UINT32_MAX) return FWR_TOO_LARGE;
     int r = fwr_sync(f);
     if (r) return r;
     if (size == f->size) return FWR_OK;
@@ -1293,7 +1409,10 @@ static int truncate_transaction(struct fwr_file *f, uint64_t size)
     if (free_from && (r = free_chain(v, free_from))) return latch(f, r);
     f->first_cluster = new_first; f->chained = (uint32_t)keep; f->tail = keep ? tail_after : 0;
     f->size = f->synced_size = f->written_to = size;
-    f->run_count = 0;
+    free(f->runs);
+    f->runs = NULL;
+    f->run_count = f->run_capacity = f->pending_clusters = 0;
+    f->lookup_run = f->lookup_base = 0;
     if (size % S) {
         uint64_t sec = cluster_sector(v, f->tail) + (size % v->csize) / S;
         if ((r = dev_read(v, sec, 1, f->buffer))) return latch(f, r);
@@ -1419,9 +1538,38 @@ static int rename_transaction(struct fwr_volume *v, const char *from, const char
 
 /* ---------------------------------------------------------------- recovery */
 
-struct diter { uint32_t first, cluster, sec, idx, walked; unsigned lfn_n, lfn_exp; uint8_t lfn_sum; struct fwr_slot lfn[20]; };
+/* A cut can leave an unpublished entry set in the sectors after the end
+ * marker. Clear the slots that append_entry could have staged there. */
+static int clear_append_suffix(struct fwr_volume *v, uint32_t cluster, uint32_t sec, unsigned index)
+{
+    unsigned remaining = index + LFN_SLOTS + 1;
+    while (remaining > ENTRIES) {
+        remaining -= ENTRIES;
+        if (++sec == v->spc) {
+            sec = 0;
+            uint32_t next;
+            int r = fat_get(v, cluster, &next);
+            if (r) return r;
+            if (next >= EOC_MIN) break;
+            if (next < 2 || next == BAD || next >= v->clusters + 2 || next == cluster) return FWR_CORRUPT;
+            cluster = next;
+        }
+        uint64_t sector = cluster_sector(v, cluster) + sec;
+        int r = dir_load(v, sector);
+        if (r) return r;
+        unsigned count = remaining < ENTRIES ? remaining : ENTRIES;
+        int changed = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!v->dir_sector[i * 32]) continue;
+            v->dir_sector[i * 32] = 0;
+            changed = 1;
+        }
+        if (changed && (r = dir_store(v, sector))) return r;
+    }
+    return FWR_OK;
+}
 
-static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *loc)
+static int diter_next(struct fwr_volume *v, struct fwr_dir *it, struct fwr_loc *loc, int repair_tail)
 {
     for (;;) {
         if (!it->cluster) return 0;
@@ -1430,6 +1578,11 @@ static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *lo
         if (r) return r;
         uint8_t *e = v->dir_sector + 32 * it->idx;
         unsigned idx = it->idx;
+        if (!e[0]) {
+            r = repair_tail ? clear_append_suffix(v, it->cluster, it->sec, idx) : FWR_OK;
+            it->cluster = 0;
+            return r;
+        }
         if (++it->idx == ENTRIES) {
             it->idx = 0;
             if (++it->sec == v->spc) {
@@ -1441,7 +1594,6 @@ static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *lo
                 else it->cluster = next;
             }
         }
-        if (e[0] == 0x00) { it->cluster = 0; return 0; }
         if (e[0] == 0xe5) { it->lfn_exp = 0; it->lfn_n = 0; continue; }
         if ((e[11] & 0x3f) == 0x0f) {
             unsigned seq = e[0] & 0x3f;
@@ -1463,6 +1615,56 @@ static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *lo
         it->lfn_n = 0; it->lfn_exp = 0;
         return 1;
     }
+}
+
+/* ---------------------------------------------------------------- listings */
+
+int fwr_opendir(struct fwr_volume *v, struct fwr_dir *d, const char *path)
+{
+    if (!v || !d || !path) return FWR_INVALID;
+    uint32_t first = v->root;
+    const char *p = path;
+    while (*p == '/') ++p;
+    if (*p) {
+        uint32_t dir; char leaf[FWR_NAME_MAX + 1];
+        int r = resolve(v, path, &dir, leaf);
+        if (r) return r;
+        struct scan sc = {.name = leaf};
+        if ((r = scan_dir(v, dir, &sc))) return r;
+        if (!sc.found) return FWR_NOT_FOUND;
+        if (!(sc.loc.entry[11] & 0x10)) return FWR_INVALID;
+        first = entry_cluster(sc.loc.entry);
+        if (!first) first = v->root;
+    }
+    *d = (struct fwr_dir){.first = first, .cluster = first};
+    return FWR_OK;
+}
+
+int fwr_readdir(struct fwr_volume *v, struct fwr_dir *d, char name[FWR_NAME_MAX + 1], uint64_t *size, int *is_directory)
+{
+    if (!v || !d || !name) return FWR_INVALID;
+    struct fwr_loc loc;
+    int r = diter_next(v, d, &loc, 0);
+    if (r != 1) return r;
+    unsigned n = 0;
+    /* The long name's slots come last part first: slot k holds characters (count - 1 - k) * 13 onwards. */
+    for (unsigned k = loc.lfn_count; k-- > 0 && n <= FWR_NAME_MAX;) {
+        if ((r = dir_load(v, loc.lfn[k].sector))) return r;
+        static const uint8_t pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+        const uint8_t *e = v->dir_sector + 32 * loc.lfn[k].index;
+        unsigned j = 0;
+        for (; j < 13; ++j) {
+            uint32_t ch = le16(e + pos[j]);
+            if (!ch || n == FWR_NAME_MAX) break;
+            name[n++] = ch < 0x80 ? (char)ch : '?';
+        }
+        if (j < 13) break;
+    }
+    if (n) name[n] = 0;
+    else short_display(loc.entry, name);
+    if (size) *size = le32(loc.entry + 28);
+    if (is_directory) *is_directory = (loc.entry[11] & 0x10) != 0;
+    return 1;
 }
 
 static int bm_get(const struct fwr_volume *v, uint32_t c) { return v->cfg.recovery_bitmap[c / 8] >> (c % 8) & 1; }
@@ -1514,22 +1716,22 @@ static int recover(struct fwr_volume *v)
     if (!len) return FWR_CORRUPT;
     stack[sp++] = v->root;
     while (sp) {
-        struct diter it = {.first = stack[sp - 1], .cluster = stack[sp - 1]};
+        struct fwr_dir it = {.first = stack[sp - 1], .cluster = stack[sp - 1]};
         --sp;
         struct fwr_loc loc;
-        while ((r = diter_next(v, &it, &loc)) == 1) {
+        while ((r = diter_next(v, &it, &loc, 1)) == 1) {
             const uint8_t *e = loc.entry;
             uint32_t first = entry_cluster(e), size = le32(e + 28);
             if (e[12] & 0x80) {
                 /* An interrupted rename: the tagged entry is the source. */
                 int dup = 0;
                 if (first) {
-                    struct diter scan2 = {.first = it.first, .cluster = it.first};
+                    struct fwr_dir scan2 = {.first = it.first, .cluster = it.first};
                     struct fwr_loc other;
                     uint64_t save = v->dir_cached;
                     (void)save;
                     int q;
-                    while ((q = diter_next(v, &scan2, &other)) == 1)
+                    while ((q = diter_next(v, &scan2, &other, 1)) == 1)
                         if (!(other.entry[12] & 0x80) && entry_cluster(other.entry) == first && !(other.entry[11] & 0x10)) { dup = 1; break; }
                     if (q < 0) return q;
                 }
@@ -1632,6 +1834,34 @@ static int transaction_leave(struct fwr_volume *v, int result)
     v->transaction_token = 0;
     return result;
 }
+
+int fwr_probe(const struct fwr_device *d, uint8_t b[FWR_SECTOR], uint64_t *base, uint64_t *sectors, size_t *cluster_bytes,
+              size_t *recovery_bitmap_bytes)
+{
+    if (!d || !d->read || !b || !base || !sectors || !cluster_bytes || !recovery_bitmap_bytes) return FWR_INVALID;
+    struct { uint64_t base, sectors; } part, *out = &part;
+    if (d->read(d->context, 0, 1, b) != 1) return FWR_IO;
+    if (b[510] != 0x55 || b[511] != 0xaa) return FWR_NOT_FOUND;
+    unsigned found = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *e = b + 446 + 16 * i;
+        if (e[4] == 0x0b || e[4] == 0x0c) { out->base = le32(e + 8); out->sectors = le32(e + 12); ++found; }
+    }
+    if (found != 1 || !out->sectors || out->base + out->sectors > d->sectors) return FWR_NOT_FOUND;
+    if (d->read(d->context, out->base, 1, b) != 1) return FWR_IO;
+    if (b[510] != 0x55 || b[511] != 0xaa) return FWR_BAD_VOLUME;
+    uint32_t bytes = le16(b + 11), spc = b[13], reserved = le16(b + 14), fats = b[16];
+    if (bytes != S) return FWR_UNSUPPORTED;
+    if (!spc || (spc & (spc - 1)) || spc > 128 || fats < 1 || fats > 2) return FWR_BAD_VOLUME;
+    uint32_t total = le32(b + 32), fsz = le32(b + 36);
+    uint64_t data = (uint64_t)reserved + (uint64_t)fats * fsz;
+    if (!total || data >= total) return FWR_BAD_VOLUME;
+    *base = part.base; *sectors = part.sectors;
+    *cluster_bytes = (size_t)spc * S;
+    *recovery_bitmap_bytes = (size_t)(((uint64_t)total - data) / spc + 2 + 7) / 8;   /* recover's size */
+    return FWR_OK;
+}
+
 int fwr_mount(struct fwr_volume *v, const struct fwr_config *cfg)
 {
     if (!v || !cfg || !cfg->device.read || !cfg->device.write || !cfg->cluster_buffer || !cfg->fat_window ||

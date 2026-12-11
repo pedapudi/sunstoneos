@@ -22,6 +22,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from host_evidence import evidence_directory, new_directory, unique_directory
+import memory_layout
+APP_AREA = memory_layout.record()['app_area']
 FEL_HASH = '4a54cdc179baafbdecac47eb85714c3745d6d9952e05b482c7016afd4b22bf3e'
 ROM_HASH = 'a8e31821e8a1611d75867825914c58373c732742cb8f2235e8168c1d7e93b5aa'
 REQUEST_MAGIC = 0x415337334c4e4331
@@ -225,10 +227,13 @@ def image_parts(path):
         if ptype != 1: continue
         arena = bool(usb_section and (address, memsz, filesz, flags, offset) ==
                      (usb_start, usb_end - usb_start, 0, 6, usb_section[4]))
-        require(address == physical and (0x41000000 <= address < address + memsz <= 0x42200000 or arena) and
+        # The application image area takes the application's text, read-only data and data, each on 2 MiB blocks
+        # (docs/designs/application-memory-layout.md); its extent comes from these headers alone.
+        application = APP_AREA[0] <= address and address % 0x200000 == 0 and address + memsz <= APP_AREA[1]
+        require(address == physical and (0x41000000 <= address < address + memsz <= 0x42200000 or arena or application) and
                 filesz <= memsz and offset + filesz <= len(data) and flags & 3 != 3, 'Invalid load segment.')
-        require(not (flags & 1) or address + memsz <= 0x41200000, 'Code exceeds reserved block.')
-        require(not filesz or address + filesz <= 0x42000000, 'Image file bytes overlap result or contract.')
+        require(not (flags & 1) or address + memsz <= 0x41200000 or application, 'Code exceeds reserved block.')
+        require(not filesz or address + filesz <= 0x42000000 or application, 'Image file bytes overlap result or contract.')
         require(all(address + memsz <= other['address'] or other['address'] + other['memory_bytes'] <= address for other in segments), 'ELF load allocations overlap.')
         segments.append({'address': address, 'memory_bytes': memsz, 'data': data[offset:offset + filesz]})
         read_only.append(not flags & 2)

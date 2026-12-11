@@ -5,6 +5,7 @@ include("${SUNSTONE_SOURCE_ROOT}/cmake/kernel-flags.cmake")
 include("${SUNSTONE_SOURCE_ROOT}/cmake/patch.cmake")
 include("${SUNSTONE_SOURCE_ROOT}/cmake/latency-instrumentation.cmake")
 include("${SUNSTONE_SOURCE_ROOT}/cmake/current-tcb.cmake")
+include("${SUNSTONE_SOURCE_ROOT}/cmake/scheduler-partitioned.cmake")
 set(smp_port "${FREERTOS_DIR}/portable/GCC/ARM_CR82")
 set(smp_build "${CMAKE_CURRENT_BINARY_DIR}/port")
 file(MAKE_DIRECTORY "${smp_build}")
@@ -17,6 +18,7 @@ foreach(pair "port.c|c" "portASM.S|asm" "portmacro.h|macro")
 endforeach()
 apply_build_patch("${smp_build}/tasks.c" "${FREERTOS_DIR}/tasks.c"
   "${SUNSTONE_SOURCE_ROOT}/patches/freertos-smp-tasks.patch")
+sunstone_scheduler_partitioned_prepare("${smp_build}" "${smp_build}/tasks.c")
 add_executable(latency-cost-model
   native.c model.c switch.c irq.c
   "${SUNSTONE_SOURCE_ROOT}/platform/qemu-smp/start.S"
@@ -35,6 +37,7 @@ target_link_options(latency-cost-model PRIVATE -nostdlib -static -Wl,--gc-sectio
   -Wl,--defsym=SUNSTONE_SMP_STACKS=8 -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler
   "-Wl,-T,${SUNSTONE_SOURCE_ROOT}/platform/qemu-smp/link.ld")
 set_target_properties(latency-cost-model PROPERTIES SUFFIX ".elf")
+sunstone_scheduler_partitioned_bind(latency-cost-model "${smp_build}")
 if(SUNSTONE_LATENCY)
   set_property(SOURCE "${SUNSTONE_SOURCE_ROOT}/runtime/latency_irq.c" APPEND PROPERTY
     COMPILE_DEFINITIONS __wrap_vApplicationIRQHandler=latency_cost_inner_irq)

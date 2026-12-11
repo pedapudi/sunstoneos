@@ -7,6 +7,7 @@
  * window (the result keeps the last timed window). A phase runs the variants of result.h once with the words as found and, with DN_WRITE, once
  * after the write. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -21,6 +22,7 @@ _Static_assert(sizeof(struct dn_result) <= 16384, "output grant");
 _Static_assert(DN_REGION_BYTES + DN_STAGGER_WRAP <= DN_SLOT_BYTES, "a region fits its slot");
 static struct dn_result result;
 static StaticTask_t state[DN_CORES];
+SS_LINKED_TASKS(workers, state);
 static StackType_t stack[DN_CORES][1024];
 static TaskHandle_t workers[DN_CORES], controller;
 static uint64_t *buffer;

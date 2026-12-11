@@ -17,11 +17,9 @@ applications such as the mimus speech recognizer build against this kit
 build and run an application against this interface.
 
 An image holds zero or one primary application. A primary GPU application may
-also admit one trusted GPU application through an immutable `ss_gpu_share`
-descriptor. The peer has its own task and a GPU-only grant. Both applications
-share one program and the primary's memory map. The primary application
-remains the session, input and result authority. General composition with
-separate input, result or host-operation records is unsupported.
+declare trusted GPU peer tasks. Each peer receives a GPU-only grant and uses
+the primary's program and memory map. The primary application owns the session,
+inputs, results and host operations.
 
 ## The kit
 
@@ -42,7 +40,10 @@ separate input, result or host-operation records is unsupported.
   `tools/dev-run.py` builds the typed session for the image and runs it. Its
   default image is hello-compute built with the CPU-return lifetime.
 
-An application that uses the queue gives its job bound when it creates the context, and the queue refuses a request above the build's capacities ([capacities](gpu-compute-queue.md#capacities-come-from-the-build)).
+An application gives its deadline and retained job count when it creates the
+compute context. The driver sizes its job storage from that declaration.
+The legacy queue's remaining record bounds are in the compute design.
+[Compute context resources and job limits](gpu-compute-queue.md#context-resources-and-job-limits)
 
 ## The application and the session state what a run needs
 
@@ -61,8 +62,8 @@ The application's code states its identity and placement:
   (`os_worker_cores` in [apps/os/grants.c](../../apps/os/grants.c)). Several
   cores let the main task run on any of them, and the grant's `main_core` is
   `SS_MAIN_CORE_ANY` with no worker cores. The OS creates no worker task; the
-  application creates its own and chooses their affinity. The OS refuses a
-  priority of 8 or more (`configMAX_PRIORITIES`). An application with a main
+  application creates its own and chooses their affinity. The OS admits
+  main task priorities below the image's `configMAX_PRIORITIES`. An application with a main
   task or a task on a Cortex-A76 core is never moved to the A55 cores: its
   start is refused when the CPU boot-point check fails. The heap grows from
   the ledger ([application-memory-layout.md](application-memory-layout.md)).
@@ -221,7 +222,7 @@ grants.
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner has finished the grant's requests, or when the image grants no CPU operating points. |
 | `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`, with `capture_frames` exact for I2S and an upper bound for headset segments. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
-| `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range, and its reply of up to 1,024 bytes plus a 16-byte application tag. The USB0 owner wakes the waiting task with a task notification. It passes the next request only after the USB transfer of the previous reply completed, so a request also confirms delivery of the previous reply. The OS sends nothing for an application request until the application replies. |
+| `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range and its reply. The application's declaration bounds each reply's payload. The USB0 owner wakes the waiting task and passes the next request after the previous reply transfers. |
 | `ss_storage_read(sector, data)`, `ss_key_report(&report)` | One 512-byte read from the USB storage leaf, and the next boot-keyboard report, both served by the OS USB2 owner. |
 | `ss_npu_model_count()`, `ss_npu_model_info(index, &model)`, `ss_npu_model_find(name, &index)` | Discover immutable image-linked model names, tensor counts and concatenated byte sizes. Find resolves a semantic name to the image-local index. |
 | `ss_npu_run(model, input, input_bytes, output, output_bytes, timeout_us)` | Submit and poll one image-linked NPU model through ordinary memory and atomics. Identical repeated calls return 0 while pending, 1 after copied output, -2 for refused work, or -1 when unavailable or failed. |
@@ -277,6 +278,21 @@ fault, NPU, thermal and performance reports use operations 5-8; OS operations
 take numbers from `0x80`. The OS fills the frame header; the application
 supplies the version word, state, total, tag and payload of its own replies.
 
+An application can define the read-only array
+`ss_host_reply_limits[SS_HOST_OPERATION_COUNT]` with one maximum payload
+length per application operation. A zero entry permits a header-only reply.
+An image without the array uses the original SDK limit of 1,024 bytes per
+application operation. Admission reserves one frame in the memory ledger for
+the largest declared application reply or OS report page. It refuses
+nonzero entries for the OS reports and fails startup if the frame cannot fit
+in memory.
+
+`ss_host_send` copies the payload into the frame before it returns. The host
+reads the 64-byte header and its `bytes` payload, accumulating data across
+USB bulk transfers. The OS result and thermal operations page their records
+using the request's 16-bit `count` field. The application defines the meaning
+of that field for its own operations.
+
 ## The build composes an OS core with one application
 
 - **`sunstone-a733-os-core`**: an object library with the board composition
@@ -286,10 +302,17 @@ supplies the version word, state, total, tag and payload of its own replies.
   capture, and the C and C++ runtime. Each device service (I2S capture,
   headset, GPU) and each selectable OS service (radio station, NPU client) is
   a separate object library.
-- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...])`**:
+- **`add_sunstone_application(name SOURCES ... [LIBRARIES ...] [INPUTS ...] [TASK_PRIORITY_MAX n] [TASK_COUNT n])`**:
   an object library of the application's sources, compiled with the core's
   flags. `LIBRARIES` lists the OS services that the application links beyond
-  the core's, such as the headset and video decoder.
+  the core's, such as the headset and video decoder. `TASK_PRIORITY_MAX`
+  declares the highest task priority the application uses. The image sizes
+  the priority queues for that declaration and the standard levels 0 to 7.
+  The scheduler's single 32-bit priority bitmap can represent levels 0 to 31.
+  Use `SS_LINKED_TASKS(name, storage)` from `sunstone_task_capacity.h` beside
+  a static task control block or array to include its capacity in the image.
+  `TASK_COUNT` covers application workers outside those contributions,
+  including tasks awaiting retirement. The OS counts the main task separately.
 - **`add_sunstone_image(target LIFETIME supervised|return APPLICATION name)`**:
   the image. It compiles `apps/os/image-tables.c` with the application's name
   and entry point, links the core, the device services and the application,
@@ -323,26 +346,27 @@ the image links:
   holds.
 - **Deadline slots:** one for each task that can register a deadline owner.
 
-## Two trusted GPU applications share one admitted memory map
+## Trusted GPU tasks share one admitted memory map
 
-`ss_gpu_share` names the peer task, its priority and stack, its entry and the
-shared program descriptor. Admission runs before scheduling. It requires an
-existing GPU grant and a fixed main core, and runs the peer on the first
-worker core of that main core (`os_first_worker`). The peer
-cannot add devices, inputs, outputs, heap or workers. Its
-stack is bounded by the OS's fixed 16 KiB storage.
+The image declares its peers through `ss_gpu_shares`. Each entry gives the
+task name, priority, stack size, entry function and shared compute program.
+An image can declare a single peer with `ss_gpu_share`. Admission requires a
+GPU grant and a fixed main core. It assigns each peer a distinct worker core
+from the primary application's grant and uses the declared stack size,
+which must be a multiple of 16 bytes. The unified allocator backs
+the peer tasks and compute client records. Each peer waits on its worker
+core's local scheduler timer and receives a GPU-only grant without worker cores.
 
-The peer calls `gpu_queue_context_join` after the primary creates the context.
+A peer calls `gpu_queue_context_join` after the primary creates the context.
 Each task receives its own client handle, submission slot and completion
-queue. Only the primary creates the context or controls device-wide close,
-open and recovery waits. A task cannot use the other task's handle. Each
-application keeps its job's buffers stable until its own terminal record
-arrives. Concurrent mutable ranges must be disjoint or synchronized by the
-applications.
+queue. The handle belongs to the task that received it. The primary controls
+context creation, close, open and recovery waits. Each task keeps its job's
+buffers stable until its own terminal record arrives. Concurrent writes must
+use disjoint ranges or be synchronized by the tasks.
 
-Returning from the peer entry drains its owed record before marking it
-finished. The primary's `ss_finish` waits for peer completion within the
-admitted absolute deadline, quiesces GPU work and then publishes the result.
+Returning from a peer entry drains the peer's owed records before marking it
+finished. The primary's `ss_finish` waits for all peers within the admitted
+absolute deadline, quiesces GPU work and publishes the result.
 Resident completion also quiesces the GPU before suspending. Failed isolation
 retains memory and prevents successful completion. The composition supplies no
 isolation between trusted applications sharing the GPU address space. The

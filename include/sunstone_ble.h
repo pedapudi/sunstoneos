@@ -3,7 +3,8 @@
 /* Bluetooth LE for applications (docs/designs/bluetooth-le-api.md). The Bluetooth controller service runs on the radio
  * owner task and does every HCI, L2CAP and ATT step; no application code runs there. The application posts requests,
  * each of which returns at once (1 posted, 0 busy: retry after the next event, -1 invalid or failed), and takes events
- * from one queue with ss_ble_event. Queuing an event wakes the task that takes events, so its ss_wait_until returns
+ * from one queue with ss_ble_event. One application task posts requests and takes events. Queuing an event wakes it,
+ * so its ss_wait_until returns
  * early.
  *
  * A session uses Bluetooth by granting SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO, and the application declares what it
@@ -16,14 +17,18 @@
  * scan_unique: advertisers a scan with unique reports tells apart. att_mtu: the ATT_MTU offered in Exchange MTU, 23 to
  * 517.
  *
- * A full queue never stops the service. Received data waits in the service and then in the controller, which holds
- * the peer (HCI controller-to-host flow control, Core 5.4 Vol 4 Part E 4.2): a slow reader delays its own data and
- * loses none of it. Advertising reports that find no free entry are dropped and counted in the next queued event.
+ * A full queue never stops the service. Received data waits in the service for a free entry. Responses, indications
+ * and the peer's requests, which the protocol limits to one outstanding at a time, always have room and are never
+ * lost. Notifications, which a peer may send without limit, are dropped when the service has no room left, and the
+ * link's next NOTIFICATION event carries the number dropped. That event may be one that was already waiting when the
+ * drops began, so the dropped ones can follow it in the peer's order; a reader that needs the exact place numbers its
+ * notifications, as the peer of apps/bluetooth-check does. Advertising reports that find no free entry are
+ * dropped and counted in the next SCAN_REPORT or SCAN_DONE event.
  * Addresses are little-endian, as the controller reports them. */
 #include <stddef.h>
 #include <stdint.h>
 
-enum { SS_BLE_CENTRAL = 1u };
+enum { SS_BLE_CENTRAL = 1u, SS_BLE_PERIPHERAL = 2u };
 /* ATT_MTU's largest value, as Linux's BT_ATT_MAX_LE_MTU: it carries the largest attribute value, 512 bytes
  * (Vol 3 Part F 3.2.9), in any ATT PDU. The largest value one ATT PDU carries is ATT_MTU - 3. */
 #define SS_BLE_ATT_MTU_MAX 517u
@@ -32,6 +37,7 @@ enum { SS_BLE_CENTRAL = 1u };
 /* Link events a link can have queued at once, each kind at most once: CONNECTED, DISCONNECTED, PARAMS_UPDATED and
  * PARAM_REQUEST. A parameter change while an earlier PARAMS_UPDATED is still queued is delivered after it is taken. */
 #define SS_BLE_LINK_EVENTS 4u
+#define SS_BLE_SECURITY_EVENTS 3u /* one prompt, encryption result and bond update per secure link */
 /* GATT_DONE status for a response that breaks its procedure's rules (a wrong length, or a discovery that does not
  * advance). */
 #define SS_BLE_GATT_MALFORMED 0x100u
@@ -39,7 +45,7 @@ enum { SS_BLE_CENTRAL = 1u };
 enum ss_ble_event_type {
     SS_BLE_EVENT_SCAN_REPORT = 1,  /* address, address_type, event_type, rssi; data: advertising data */
     SS_BLE_EVENT_SCAN_DONE,        /* status: 0, or the controller's HCI status for a refused command */
-    SS_BLE_EVENT_CONNECTED,        /* link, address, address_type, params, mtu; status nonzero: the attempt failed */
+    SS_BLE_EVENT_CONNECTED,        /* link, address, params and mtu; event_type: role; status nonzero on failure */
     SS_BLE_EVENT_DISCONNECTED,     /* link; status: the HCI reason. Ends any GATT operation on the link. */
     SS_BLE_EVENT_PARAMS_UPDATED,   /* link, params */
     SS_BLE_EVENT_PARAM_REQUEST,    /* link, params: the peer's request; answer with ss_ble_param_reply */
@@ -50,6 +56,21 @@ enum ss_ble_event_type {
     SS_BLE_EVENT_GATT_DONE,        /* link; status: 0 done, the peer's ATT error code, or SS_BLE_GATT_MALFORMED */
     SS_BLE_EVENT_NOTIFICATION,     /* link, handle, data */
     SS_BLE_EVENT_INDICATION,       /* link, handle, data; the service has confirmed it */
+    SS_BLE_EVENT_ADV_STARTED,      /* status: controller status, zero on enable */
+    SS_BLE_EVENT_ADV_DONE,         /* status: controller status, zero on stop or connection */
+    SS_BLE_EVENT_WRITTEN,          /* link, value handle and written data */
+    SS_BLE_EVENT_READ_REQUEST,     /* link, value handle, offset, token */
+    SS_BLE_EVENT_WRITE_REQUEST,    /* link, value handle, data, token */
+    SS_BLE_EVENT_SUBSCRIBED,       /* link, value handle, status: CCC bits */
+    SS_BLE_EVENT_NOTIFIED,         /* link, value handle, status: zero when queued for transmission */
+    SS_BLE_EVENT_INDICATED,        /* link, value handle, status: zero on confirmation */
+    SS_BLE_EVENT_VALUE_SET,        /* value handle: the replacement is visible to peers */
+    SS_BLE_EVENT_REPLIED,          /* link, value handle, token: the deferred response was queued */
+    SS_BLE_EVENT_PASSKEY_DISPLAY,  /* token and passkey, displayed as six digits with leading zeros */
+    SS_BLE_EVENT_PASSKEY_REQUEST,  /* token, answered with the passkey entered by the user */
+    SS_BLE_EVENT_NUMERIC_COMPARE,  /* token and passkey, answered after the user compares both displays */
+    SS_BLE_EVENT_ENCRYPTED,        /* status; security reached, restored when a stored key was used */
+    SS_BLE_EVENT_BONDED,           /* status, bond record in data on success */
 };
 /* Connection parameters in the controller's units: interval 1.25 ms, latency in connection events, supervision timeout
  * 10 ms. A request gives the interval range; an event reports the interval in both fields. */
@@ -59,13 +80,83 @@ struct ss_ble_event {
     int8_t rssi;
     uint8_t uuid_length;          /* 2 or 16; 0 without a UUID */
     uint8_t properties;           /* a characteristic's properties (Vol 3 Part G 3.3.1.1) */
+    uint8_t security, restored;   /* ENCRYPTED; notifications and indications carry security at receipt */
     uint8_t address[6];
     uint16_t status, handle, end_handle, value_handle, mtu, length;
-    uint32_t dropped;             /* advertising reports dropped since the previous queued event */
+    uint32_t dropped;             /* SCAN_REPORT, SCAN_DONE: advertising reports dropped since the previous one;
+                                   * NOTIFICATION: the link's notifications and ATT commands dropped since the
+                                   * previous NOTIFICATION event was queued */
     struct ss_ble_params params;
     uint8_t uuid[16];             /* little-endian, as ATT carries it */
     uint8_t data[SS_BLE_DATA_MAX];
+    uint16_t offset;
+    uint32_t token;
+    uint32_t passkey;
 };
+
+#define SS_BLE_ADV_DATA_MAX 31u
+struct ss_ble_advertising {
+    uint16_t interval_min, interval_max;  /* 0.625 ms units, 0x0020 to 0x4000 */
+    uint8_t connectable, length, scan_length;
+    uint8_t data[SS_BLE_ADV_DATA_MAX], scan_response[SS_BLE_ADV_DATA_MAX];
+};
+/* One legacy procedure. A connectable procedure ends after accepting one connection. */
+int ss_ble_advertise(const struct ss_ble_advertising *advertising);
+int ss_ble_advertise_stop(void);
+
+enum ss_ble_attribute_kind { SS_BLE_PRIMARY = 1, SS_BLE_CHARACTERISTIC, SS_BLE_VALUE, SS_BLE_CCC };
+enum ss_ble_security_level { SS_BLE_OPEN, SS_BLE_ENCRYPTED, SS_BLE_AUTHENTICATED };
+enum ss_ble_io {
+    SS_BLE_DISPLAY_ONLY, SS_BLE_DISPLAY_YES_NO, SS_BLE_KEYBOARD_ONLY,
+    SS_BLE_NO_INPUT_NO_OUTPUT, SS_BLE_KEYBOARD_DISPLAY,
+};
+#define SS_BLE_SECURITY_HCI 0x200u /* added to a controller error status */
+#define SS_BLE_BOND_FULL 0x101u
+#define SS_BLE_BOND_EXISTS 0x102u /* A saved identity can only be replaced after proving its current key. */
+struct ss_ble_bond {
+    uint8_t address_type, address[6], level, has_irk;
+    uint8_t ltk[16], irk[16];
+};
+struct ss_ble_bond_record {
+    struct ss_ble_bond bond;
+    uint16_t ccc_handle;  /* zero for new keys, otherwise the CCC descriptor handle */
+    uint8_t ccc_bits;
+};
+/* Starts pairing or reuses a sufficient stored LTK. A peripheral sends a Security Request.
+ * Completion is ENCRYPTED, or DISCONNECTED if the link closes in flight. */
+int ss_ble_secure(unsigned link, enum ss_ble_security_level level);
+int ss_ble_security_reply(unsigned link, uint32_t token, int accept, uint32_t passkey);
+/* Manage cached keys before connecting or advertising. Import returns 1 for an applied record,
+ * 0 when the declared table is full, or -1 for invalid input or state. */
+int ss_ble_bonds_clear(void);
+int ss_ble_bond_import(const struct ss_ble_bond_record *record);
+/* Load replaces the cached set. Save appends and syncs one record from a BONDED event.
+ * Call these from the application task. They return 0 on success or a negated errno. */
+struct ss_fs;
+int ss_ble_bond_load(struct ss_fs *fs, const char *path);
+int ss_ble_bond_save(struct ss_fs *fs, const char *path, const struct ss_ble_bond_record *record);
+enum ss_ble_properties {
+    SS_BLE_PROP_READ = 0x02, SS_BLE_PROP_WRITE_COMMAND = 0x04, SS_BLE_PROP_WRITE = 0x08,
+    SS_BLE_PROP_NOTIFY = 0x10, SS_BLE_PROP_INDICATE = 0x20,
+};
+/* Handles are table indices plus one. A characteristic declaration immediately precedes its value.
+ * A value with notify or indicate immediately precedes its CCC. Supply a GAP primary service for
+ * a peripheral. UUIDs on primary and value entries are 2 or 16 octets in ATT byte order.
+ * A stored value has capacity bytes at data and a mutable length initialized by the application.
+ * The service owns data and length after startup. A deferred value has no data or length. */
+struct ss_ble_attribute {
+    uint8_t kind, uuid_length, properties, read_security, write_security, deferred;
+    uint8_t uuid[16];
+    uint16_t capacity;
+    uint16_t *length;
+    uint8_t *data;
+};
+int ss_ble_gatt_set(uint16_t handle, const void *data, uint16_t length);
+/* Reply with the current value starting at the event offset, or an ATT error status. A successful
+ * write reply carries no data. The token identifies the request even after a link number is reused. */
+int ss_ble_gatt_reply(unsigned link, uint32_t token, uint8_t status, const void *data, uint16_t length);
+int ss_ble_notify(unsigned link, uint16_t handle, const void *data, uint16_t length);
+int ss_ble_indicate(unsigned link, uint16_t handle, const void *data, uint16_t length);
 
 /* A scan: passive or active, the interval and window in 0.625 ms units (4 to 0x4000, window <= interval), and the
  * duration. Filters, applied before a report is queued: unique (each advertiser once, keyed on address and address type
@@ -128,27 +219,63 @@ int ss_ble_event(struct ss_ble_event *event);
 
 /* --- declaration ------------------------------------------------------------------------------------------------- */
 /* Per-link storage: the service's link state (SS_BLE_LINK_STATE bytes), the receive store and the transmit frames.
- * The store holds the link's share of host packets, at most P + 4 + 251 bytes for P the larger of att_mtu and 65 (the
- * Security Manager's longest PDU), a PDU being reassembled, and with more than one link one PDU of each of six kinds
- * that the protocol limits to one outstanding; the frames are two of att_mtu + 4 bytes and two of 32. */
-#define SS_BLE_LINK_STATE 3072u
+ * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
+ * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU). Transmit uses two ATT frames,
+ * two 32-byte signalling frames and one 69-byte SMP frame. */
+#define SS_BLE_LINK_STATE 3104u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
 #define SS_BLE_LINK_BYTES(links, att_mtu)                                                                        \
-    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * (2u + ((links) > 1u ? 6u : 0u)) + 251u +               \
-      2u * ((att_mtu) + 4u) + 64u + 15u) & ~15u)
+    ((SS_BLE_LINK_STATE + (SS_BLE_PDU(att_mtu) + 4u) * 7u + 2u * ((att_mtu) + 4u) + 64u + 69u + 15u) & ~15u)
 struct ss_ble {
     uint32_t roles, links, events, scan_unique, att_mtu, link_bytes;
     void *link_storage;                   /* links x link_bytes, 16-byte aligned */
     struct ss_ble_event *event_storage;   /* events + SS_BLE_LINK_EVENTS x links + 1 entries */
     uint64_t *unique_storage;             /* scan_unique entries */
+    const struct ss_ble_attribute *attributes;
+    uint32_t attribute_count;
+    uint8_t *ccc_storage;                /* links x attribute_count bytes */
+    uint32_t security, io, bonds;
+    struct ss_ble_bond *bond_storage;    /* bonds entries */
+    uint8_t *bond_ccc;                   /* bonds x attribute_count bytes */
+    void *security_storage;             /* links x SS_BLE_SECURITY_BYTES bytes */
 };
 /* Weak in the OS: an image whose application declares nothing has no LE service. */
 extern const struct ss_ble ss_ble;
-#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                         \
+#define SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, security_)                             \
     static _Alignas(16) uint8_t ss_ble_link_storage_[(links_)][SS_BLE_LINK_BYTES((links_), (att_mtu_))];       \
-    static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u];          \
-    static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u];                              \
-    const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                  \
-                                  SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,              \
-                                  ss_ble_event_storage_, ss_ble_unique_storage_}
+    static struct ss_ble_event ss_ble_event_storage_[(events_) + SS_BLE_LINK_EVENTS * (links_) + 1u +          \
+                                                     (((roles_) & SS_BLE_PERIPHERAL) ? 2u : 0u) +             \
+                                                     ((security_) * SS_BLE_SECURITY_EVENTS * (links_))];      \
+    static uint64_t ss_ble_unique_storage_[(scan_unique_) ? (scan_unique_) : 1u]
+#define SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, count_, ccc_,               \
+                           security_, io_, bonds_, keys_, saved_ccc_, state_)                                \
+    const struct ss_ble ss_ble = {(roles_), (links_), (events_), (scan_unique_), (att_mtu_),                    \
+                                  SS_BLE_LINK_BYTES((links_), (att_mtu_)), ss_ble_link_storage_,                \
+                                  ss_ble_event_storage_, ss_ble_unique_storage_, (attrs_), (count_), (ccc_),  \
+                                  (security_), (io_), (bonds_), (keys_), (saved_ccc_), (state_)}
+#define SS_BLE_DECLARE(roles_, links_, events_, scan_unique_, att_mtu_)                                        \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL, 0, 0, 0, NULL, NULL, NULL)
+#define SS_BLE_DECLARE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_)                         \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 0);                                       \
+    static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                             \
+                       sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 0, 0, 0, NULL, NULL, NULL)
+#define SS_BLE_SECURITY_BYTES 544u
+#define SS_BLE_SECURITY_STORAGE(links_, bonds_)                                                             \
+    static _Alignas(16) uint8_t ss_ble_security_storage_[(links_)][SS_BLE_SECURITY_BYTES];                   \
+    static struct ss_ble_bond ss_ble_bonds_[(bonds_) ? (bonds_) : 1u]
+#define SS_BLE_DECLARE_SECURE(roles_, links_, events_, scan_unique_, att_mtu_, io_, bonds_)                    \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 1);                                      \
+    SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, NULL, 0, NULL,                         \
+                       1, io_, bonds_, ss_ble_bonds_, NULL, ss_ble_security_storage_)
+#define SS_BLE_DECLARE_SECURE_SERVER(roles_, links_, events_, scan_unique_, att_mtu_, attrs_, io_, bonds_)     \
+    SS_BLE_STORAGE(roles_, links_, events_, scan_unique_, att_mtu_, 1);                                      \
+    SS_BLE_SECURITY_STORAGE(links_, bonds_);                                                                \
+    static uint8_t ss_ble_ccc_storage_[(links_) * (sizeof(attrs_) / sizeof((attrs_)[0]))];                    \
+    static uint8_t ss_ble_bond_ccc_[((bonds_) ? (bonds_) : 1u) * (sizeof(attrs_) / sizeof((attrs_)[0]))];       \
+    SS_BLE_DECLARATION(roles_, links_, events_, scan_unique_, att_mtu_, (attrs_),                              \
+                       sizeof(attrs_) / sizeof((attrs_)[0]), ss_ble_ccc_storage_, 1, io_, bonds_,             \
+                       ss_ble_bonds_, ss_ble_bond_ccc_, ss_ble_security_storage_)
 #endif

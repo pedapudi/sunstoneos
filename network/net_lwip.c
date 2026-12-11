@@ -10,11 +10,18 @@
  *  - DHCP's fine timer is due when a request times out (request_timeout ticks of 500 ms), and its coarse timer at
  *    the lease's renewal, rebinding or expiry (ticks of 60 s); both are read from struct dhcp.
  *  - DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
- *  - ARP's and reassembly's timers only age entries, so they catch up before lwIP's tables are used, up to their
- *    longest age (ARP_MAXAGE, IP_REASS_MAXAGE), past which more ticks change nothing; DNS's catches up its cache
- *    lifetimes the same way, up to DNS_MAX_TTL.
- * An idle link therefore wakes for nothing but the DHCP lease. */
+ *  - ARP catches up before its table is used, up to its longest age.
+ *  - Reassembly frees pending fragments when their datagram expires.
+ *  - DNS checks cached records against monotonic expiration times.
+ * An idle link with no pending datagrams wakes for DHCP and for the time client's polls.
+ *
+ * The time client (sntp.h) is lwIP's UDP client too, beside DHCP and DNS: its requests leave by lwIP's output and its
+ * replies arrive by lwIP's input, both in the task's passes. A request is stamped with the pass's time, which is when its
+ * frame is chosen for the device, and a reply with the receive transfer's. */
 #include "net_internal.h"
+#include "lwip/sunstone_lwip_port.h"
+#include "sntp.h"
+#include "../include/sunstone_time.h"
 
 #include "lwip/dhcp.h"
 #include "lwip/prot/dhcp.h"
@@ -39,6 +46,11 @@ static struct raw_pcb *g_raw_tcp, *g_raw_udp;
 static uint8_t *g_linear;           /* One reassembled datagram, for the transports. */
 static uint64_t g_rand;
 static unsigned g_dns_pending;
+static bool g_closing;
+static uint8_t *g_dhcp_dns;
+static size_t g_dhcp_dns_bytes, g_dhcp_dns_capacity;
+static struct udp_pcb *g_time_pcb;
+static struct sntp g_sntp;
 /* When each ARP entry was last confirmed for the transports, which read it without refreshing it (see next_hop). */
 static struct {
     uint32_t addr;
@@ -50,6 +62,8 @@ static struct {
 
 void *net_lwip_malloc(size_t size)
 {
+    if (size > SIZE_MAX - HEADER)
+        return NULL;
     uint8_t *p = g_net->env.alloc(g_net->env.ctx, size + HEADER);
     if (!p)
         return NULL;
@@ -57,7 +71,10 @@ void *net_lwip_malloc(size_t size)
     return p + HEADER;
 }
 
-void *net_lwip_calloc(size_t count, size_t size) { return net_lwip_malloc(count * size); } /* alloc zeroes. */
+void *net_lwip_calloc(size_t count, size_t size)
+{
+    return size && count > SIZE_MAX / size ? NULL : net_lwip_malloc(count * size);
+}
 
 void net_lwip_free(void *q)
 {
@@ -83,6 +100,8 @@ uint32_t net_lwip_random(void)
 
 void sys_timeouts_init(void) {}
 
+uint16_t sunstone_ip4_next_id(void) { return g_net->ip_id++; }
+
 /* Timers. */
 
 struct cyclic {
@@ -93,11 +112,11 @@ struct cyclic {
 
 enum { T_REASS, T_ARP, T_DHCP_COARSE, T_DHCP_FINE, T_DNS, T_COUNT };
 static struct cyclic g_timers[T_COUNT] = {
-    [T_REASS] = {ip_reass_tmr, IP_TMR_INTERVAL, 0},
+    [T_REASS] = {NULL, IP_TMR_INTERVAL, 0},
     [T_ARP] = {etharp_tmr, ARP_TMR_INTERVAL, 0},
     [T_DHCP_COARSE] = {dhcp_coarse_tmr, DHCP_COARSE_TIMER_MSECS, 0},
     [T_DHCP_FINE] = {dhcp_fine_tmr, DHCP_FINE_TIMER_MSECS, 0},
-    [T_DNS] = {dns_tmr, DNS_TMR_INTERVAL, 0},
+    [T_DNS] = {NULL, DNS_TMR_INTERVAL, 0},
 };
 
 /* Ticks past which more change nothing, for a timer with no action due. */
@@ -105,12 +124,8 @@ static uint64_t useful_ticks(int t)
 {
     struct dhcp *d = netif_dhcp_data(&g_netif);
     switch (t) {
-    case T_REASS:
-        return IP_REASS_MAXAGE + 1;
     case T_ARP:
         return ARP_MAXAGE + 1;
-    case T_DNS:
-        return g_dns_pending ? UINT64_MAX : DNS_MAX_TTL + 1;
     case T_DHCP_FINE:
         return d && d->state != DHCP_STATE_OFF ? d->request_timeout : 0;
     default:
@@ -126,6 +141,15 @@ static void catch_up(uint64_t now)
         if (!ticks)
             continue;
         c->last += ticks * period;
+        if (t == T_REASS) {
+            sunstone_reass_advance(ticks > IP_REASS_MAXAGE ? IP_REASS_MAXAGE + 1u : (unsigned)ticks);
+            continue;
+        }
+        if (t == T_DNS) {
+            if (g_dns_pending)
+                dns_tmr(); /* One retry step when due. Missed periods do not send a burst. */
+            continue;
+        }
         uint64_t runs = useful_ticks(t);
         for (uint64_t k = 0; k < ticks && k < runs; k++)
             c->run();
@@ -137,6 +161,11 @@ static uint64_t due(int t)
     struct cyclic *c = &g_timers[t];
     struct dhcp *d = netif_dhcp_data(&g_netif);
     uint64_t period = (uint64_t)c->period_ms * 1000, ticks = UINT64_MAX;
+    if (t == T_REASS) {
+        unsigned expiration = sunstone_reass_next_ticks();
+        if (expiration)
+            ticks = expiration;
+    }
     if (t == T_DHCP_FINE && d && d->state != DHCP_STATE_OFF && d->request_timeout)
         ticks = d->request_timeout;
     if (t == T_DHCP_COARSE && d && d->state != DHCP_STATE_OFF) {
@@ -152,15 +181,61 @@ static uint64_t due(int t)
     return ticks == UINT64_MAX ? UINT64_MAX : c->last + ticks * period;
 }
 
+/* The time client's request, when one is due. */
+static void time_request(uint64_t now)
+{
+    uint8_t packet[SNTP_PACKET];
+    uint32_t addr;
+    uint16_t port;
+    if (!g_time_pcb || !sntp_request(&g_sntp, now, packet, &addr, &port))
+        return;
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, SNTP_PACKET, PBUF_RAM);
+    if (!p)
+        return;   /* Counted as a miss when the next request is due. */
+    pbuf_take(p, packet, SNTP_PACKET);
+    ip_addr_t a;
+    ip_addr_set_ip4_u32_val(a, lwip_htonl(addr));
+    udp_sendto(g_time_pcb, p, &a, port);
+    pbuf_free(p);
+}
+
 uint64_t net_lwip_timers(struct net *n, uint64_t now)
 {
     (void)n;
     catch_up(now);
-    uint64_t next = UINT64_MAX;
-    for (int t = 0; t < T_COUNT; t++)
-        if (due(t) < next)
-            next = due(t);
+    if (sntp_due(&g_sntp) <= now)
+        time_request(now);
+    uint64_t next = sntp_due(&g_sntp);
+    for (int t = 0; t < T_COUNT; t++) {
+        uint64_t deadline = due(t);
+        if (deadline < next)
+            next = deadline;
+    }
     return next;
+}
+
+static void time_received(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
+{
+    (void)arg, (void)pcb;
+    uint8_t packet[SNTP_PACKET];
+    const size_t bytes = p->tot_len < SNTP_PACKET ? p->tot_len : SNTP_PACKET;
+    pbuf_copy_partial(p, packet, (u16_t)bytes, 0);
+    sntp_reply(&g_sntp, lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(addr))), port, packet, bytes, g_net->now);
+    pbuf_free(p);
+}
+
+/* DHCP option 42, at every lease and renewal (lwip:core/ipv4/dhcp.c dhcp_handle_ack). */
+void dhcp_set_ntp_servers(u8_t count, const ip4_addr_t *servers)
+{
+    uint32_t addr[LWIP_DHCP_MAX_NTP_SERVERS];
+    for (unsigned i = 0; i < count && i < LWIP_DHCP_MAX_NTP_SERVERS; i++)
+        addr[i] = lwip_ntohl(ip4_addr_get_u32(&servers[i]));
+    sntp_servers(&g_sntp, SS_TIME_SOURCE_DHCP, addr, count, SNTP_PORT, g_net->now);
+}
+
+void net_time_server(struct net *n, uint32_t addr, uint16_t port)
+{
+    sntp_servers(&g_sntp, SS_TIME_SOURCE_DECLARED, &addr, 1, port, n->now);
 }
 
 /* The interface. */
@@ -192,7 +267,11 @@ static err_t netif_setup(struct netif *netif)
 
 static void status_changed(struct netif *netif)
 {
-    net_address_changed(g_net, lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif))),
+    const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
+    if (!address)
+        sunstone_dns_set_servers(NULL, 0);
+    sntp_online(&g_sntp, address != 0, g_net->now);
+    net_address_changed(g_net, address,
                         lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))),
                         lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))));
 }
@@ -233,6 +312,7 @@ void net_lwip_init(struct net *n)
     g_net = n;
     memset(g_arp_used, 0, sizeof g_arp_used);
     g_dns_pending = 0;
+    g_closing = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
     g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
@@ -247,14 +327,29 @@ void net_lwip_init(struct net *n)
     raw_recv(g_raw_tcp, raw_input, NULL);
     g_raw_udp = raw_new(IP_PROTO_UDP);
     raw_recv(g_raw_udp, raw_input, NULL);
+    sntp_init(&g_sntp, net_lwip_random);
+    g_time_pcb = udp_new();
+    if (g_time_pcb && udp_bind(g_time_pcb, IP4_ADDR_ANY, 0) != ERR_OK) {
+        udp_remove(g_time_pcb);
+        g_time_pcb = NULL;
+    }
+    if (g_time_pcb)
+        udp_recv(g_time_pcb, time_received, NULL);
 }
 
 void net_lwip_fini(struct net *n)
 {
+    g_closing = true;
+    sunstone_dns_clear();
+    sunstone_dhcp_dns_discard();
+    sunstone_reass_clear();
     dhcp_release_and_stop(&g_netif);
     dhcp_cleanup(&g_netif);
     raw_remove(g_raw_tcp);
     raw_remove(g_raw_udp);
+    if (g_time_pcb)
+        udp_remove(g_time_pcb);
+    g_time_pcb = NULL;
     netif_remove(&g_netif);
     n->env.release(n->env.ctx, g_linear, LINEAR_MAX);
     g_net = NULL;
@@ -264,8 +359,21 @@ void net_lwip_input(struct net *n, const uint8_t *frame, size_t len)
 {
     catch_up(n->now);
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_RAM);
-    if (!p)
-        return;
+    if (!p) {
+        const size_t ethernet_header = 14;
+        struct ip_hdr incoming;
+        const struct ip_hdr *fragment = NULL;
+        if (len >= ethernet_header + IP_HLEN && frame[12] == 8 && frame[13] == 0) {
+            memcpy(&incoming, frame + ethernet_header, IP_HLEN);
+            if (lwip_ntohs(IPH_OFFSET(&incoming)) & (IP_MF | IP_OFFMASK))
+                fragment = &incoming;
+        }
+        if (!sunstone_reass_reclaim(fragment))
+            return;
+        p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_RAM);
+        if (!p)
+            return;
+    }
     pbuf_take(p, frame, (u16_t)len);
     if (g_netif.input(p, &g_netif) != ERR_OK)
         pbuf_free(p);
@@ -275,6 +383,7 @@ void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 {
     (void)n;
     dhcp_release_and_stop(&g_netif); /* A fixed address replaces a lease. */
+    sunstone_dns_set_servers(NULL, 0);
     ip4_addr_t a, m, g;
     ip4_addr_set_u32(&a, lwip_htonl(addr));
     ip4_addr_set_u32(&m, lwip_htonl(mask));
@@ -352,6 +461,10 @@ static void dns_found(const char *name, const ip_addr_t *addr, void *arg)
 
 void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx)
 {
+    if (g_closing) {
+        done(ctx, 0);
+        return;
+    }
     catch_up(n->now);
     struct lookup *l = net_lwip_malloc(sizeof *l);
     if (!l) {
@@ -367,4 +480,52 @@ void net_lwip_resolve(struct net *n, const char *name, void (*done)(void *ctx, u
     g_dns_pending--;
     done(ctx, e == ERR_OK ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&a))) : 0);
     net_lwip_free(l);
+}
+
+
+uint64_t sunstone_dns_now_us(void) { return g_net->now; }
+
+/* The option decoder can deliver repeated option fragments, including
+ * overloaded option fields, before DHCP validates the lease. */
+int sunstone_dhcp_dns_option(const struct pbuf *packet, uint16_t offset, uint16_t bytes, uint16_t limit)
+{
+    if (!g_dhcp_dns) {
+        g_dhcp_dns = net_lwip_malloc(limit);
+        if (!g_dhcp_dns)
+            return 0;
+        g_dhcp_dns_capacity = limit;
+    }
+    if (bytes > g_dhcp_dns_capacity - g_dhcp_dns_bytes ||
+        pbuf_copy_partial(packet, g_dhcp_dns + g_dhcp_dns_bytes, bytes, offset) != bytes)
+        return 0;
+    g_dhcp_dns_bytes += bytes;
+    return 1;
+}
+
+int sunstone_dhcp_dns_commit(void)
+{
+    _Static_assert(sizeof(ip_addr_t) == 4, "DHCP supplies IPv4 addresses");
+    if (g_dhcp_dns_bytes % sizeof(ip_addr_t) != 0)
+        return 0;
+    size_t count = g_dhcp_dns_bytes / sizeof(ip_addr_t);
+    ip_addr_t *servers = count ? net_lwip_malloc(g_dhcp_dns_bytes) : NULL;
+    if (count && !servers)
+        return 0;
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        ip_addr_t addr;
+        memcpy(&addr, g_dhcp_dns + i * sizeof addr, sizeof addr);
+        if (!ip_addr_isany(&addr))
+            servers[used++] = addr;
+    }
+    sunstone_dhcp_dns_discard();
+    sunstone_dns_set_servers(servers, used);
+    return 1;
+}
+
+void sunstone_dhcp_dns_discard(void)
+{
+    net_lwip_free(g_dhcp_dns);
+    g_dhcp_dns = NULL;
+    g_dhcp_dns_bytes = g_dhcp_dns_capacity = 0;
 }

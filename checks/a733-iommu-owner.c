@@ -139,8 +139,61 @@ static unsigned writes_since(unsigned from)
     return n;
 }
 
+static void offline_layout(void)
+{
+    enum { SPANS = 12, WINDOWS = 12 };
+    const size_t bytes = A733_IOMMU_DIRECTORY_BYTES + WINDOWS * A733_IOMMU_LEAF_BYTES;
+    const uint64_t root = UINT64_C(0x120000000);
+    static _Alignas(A733_IOMMU_DIRECTORY_BYTES) uint32_t words[
+        (A733_IOMMU_DIRECTORY_BYTES + WINDOWS * A733_IOMMU_LEAF_BYTES) / sizeof(uint32_t)];
+    struct a733_iommu_span spans[SPANS];
+    for(unsigned i=0;i<SPANS;++i)
+        spans[i]=(struct a733_iommu_span){
+            UINT64_C(0x10001000)+i*A733_IOMMU_WINDOW_BYTES, UINT64_C(0x100000000)+i*8192,
+            4096, i%2?A733_IOMMU_WRITE:A733_IOMMU_READ};
+    spans[9].iova=0x10002000;
+    spans[10].iova=0x13bff000;
+    spans[10].bytes=8192;
+    spans[11].iova=(UINT64_C(1)<<34)-4096;
+    CHECK(a733_iommu_table_bytes(spans,SPANS)==bytes);
+    struct a733_iommu_span declarations[SPANS];
+    for(unsigned i=0;i<SPANS;++i)
+        declarations[i]=(struct a733_iommu_span){.iova=spans[i].iova,.bytes=spans[i].bytes};
+    CHECK(a733_iommu_iova_table_bytes(declarations,SPANS)==bytes);
+    CHECK(!a733_iommu_table_bytes(declarations,SPANS));
+    declarations[9].iova=declarations[0].iova;
+    CHECK(!a733_iommu_iova_table_bytes(declarations,SPANS));
+
+    struct a733_iommu_tables tables={0};
+    words[0]=0x12345678;
+    CHECK(a733_iommu_build(&tables,words,bytes-A733_IOMMU_LEAF_BYTES,root,spans,SPANS)==-1);
+    CHECK(!tables.words && words[0]==0x12345678);
+    int result=a733_iommu_build(&tables,words,bytes,root,spans,SPANS);
+    CHECK(result==1);
+    if(result!=1)return;
+    for(unsigned i=0;i<SPANS;++i) {
+        const struct a733_iommu_span *p=&spans[i];
+        uint64_t physical=0;
+        CHECK(a733_iommu_translate(&tables,p->iova+p->bytes-1,p->access,&physical)==1);
+        CHECK(physical==p->physical+p->bytes-1);
+        CHECK(a733_iommu_translate(&tables,p->iova,p->access==A733_IOMMU_READ?
+                                   A733_IOMMU_WRITE:A733_IOMMU_READ,&physical)==-1);
+    }
+    CHECK(a733_iommu_translate(&tables,spans[0].iova,A733_IOMMU_READ,&spans[0].iova)==-1);
+    CHECK(a733_iommu_build(&tables,words,bytes,spans[0].physical,spans,SPANS)==-1);
+    unsigned first_leaf=A733_IOMMU_DIRECTORY_BYTES/sizeof(*words);
+    CHECK(words[first_leaf]==0);
+    words[first_leaf]=6;
+    CHECK(a733_iommu_validate(&tables)==-1);
+    words[first_leaf]=0;
+    CHECK(a733_iommu_validate(&tables)==1);
+    spans[9].physical=spans[0].physical;
+    CHECK(a733_iommu_table_bytes(spans,SPANS)==0);
+    CHECK(a733_iommu_validate(&tables)==-1);
+}
 int main(void)
 {
+    offline_layout();
     static struct a733_iommu_owner o;
     CHECK(a733_iommu_owner_init(&o, &ops, NULL) == 1);
     /* The owner's micro offsets against drivers/iommu/a733_iommu.c's table: each real master's interrupt enable is

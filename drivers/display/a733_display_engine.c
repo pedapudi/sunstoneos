@@ -6,6 +6,7 @@
 #include "a733_display_engine.h"
 #include "a733_display_modes.h"
 #include "a733_range.h"
+#include <limits.h>
 #include <stddef.h>
 #include <string.h>
 #define DE A733_DE_BASE
@@ -146,8 +147,15 @@ static struct word write_word(const struct a733_de *d, unsigned i)
  * No CPU writes to any command page occur after bank publication. A ring has
  * n frames followed by n command pages; n==2 is the original replay bank. */
 static int replay_shape(uint64_t base,uint64_t f,unsigned n)
-{return n>=2&&n<=A733_DE_RING_SLOTS&&base&&!(base&4095)&&f&&!(f&4095)&&
- base<=UINT64_C(0x100000000)-4096u*n&&f<=(UINT64_C(0x100000000)-base-4096u*n)/n;}
+{
+    /* The replay command updates the low layer address only. Every pixel
+     * and command page must stay below 4 GiB. */
+    const uint64_t limit = UINT64_C(1) << 32;
+    if (n < 2 || !base || (base & 4095) || base >= limit || !f || (f & 4095))
+        return 0;
+    uint64_t bytes_per_slot = (limit - base) / n;
+    return bytes_per_slot >= 4096 && f <= bytes_per_slot - 4096;
+}
 /* Ring geometry fixed by the configuration, never by a request: a declared
  * frame size fills the mapping with n slots, and zero reads the mapping as
  * the two-slot bank. Returns n and the frame size, or zero. */
@@ -157,27 +165,27 @@ static unsigned ring_slots(const struct a733_de_config *c,const struct a733_de_p
  if(!f){if(s->mapped_bytes<8192||(s->mapped_bytes&1))return 0;f=(s->mapped_bytes-8192)/2;}
  else if(f>UINT64_MAX-4096||s->mapped_bytes%(f+4096))return 0;
  else n=s->mapped_bytes/(f+4096);
- if(n>A733_DE_RING_SLOTS||f<p->padded_bytes||!replay_shape(s->device_address,f,(unsigned)n))return 0;
+ if(n>UINT_MAX||f<p->padded_bytes||!replay_shape(s->device_address,f,(unsigned)n))return 0;
  *frame=f;return (unsigned)n;
 }
 static void replay_words(uint32_t w[16],uint64_t base,uint64_t f,unsigned slot,unsigned n)
 {
- memset(w,0,64);w[0]=(uint32_t)(base+n*f+slot*4096+32);
+ memset(w,0,64);w[0]=(uint32_t)(base+n*f+(uint64_t)slot*4096+32);
  w[1]=4;w[2]=1;w[3]=OVL+0x10;w[8]=(uint32_t)(base+slot*f);
 }
 int a733_de_ring_build(void *pages,uint64_t base,uint64_t f,unsigned n)
 {
  if(!pages||((uintptr_t)pages&4095)||!replay_shape(base,f,n)||
-    !a733_span_excl_nonempty(pages,4096u*n))return 0;
- memset(pages,0,4096u*n);for(unsigned slot=0;slot<n;++slot){uint32_t words[16];
- replay_words(words,base,f,slot,n);memcpy((uint8_t *)pages+slot*4096,words,64);}return 1;
+    !a733_span_excl_nonempty(pages,(size_t)n*4096))return 0;
+ memset(pages,0,(size_t)n*4096);for(unsigned slot=0;slot<n;++slot){uint32_t words[16];
+ replay_words(words,base,f,slot,n);memcpy((uint8_t *)pages+(uint64_t)slot*4096,words,64);}return 1;
 }
 int a733_de_ring_valid(const void *pages,uint64_t base,uint64_t f,unsigned n)
 {
  if(!pages||((uintptr_t)pages&4095)||!replay_shape(base,f,n)||
-    !a733_span_excl_nonempty(pages,4096u*n))return 0;
+    !a733_span_excl_nonempty(pages,(size_t)n*4096))return 0;
  for(unsigned slot=0;slot<n;++slot){uint32_t words[16];replay_words(words,base,f,slot,n);
- const uint8_t *p=(const uint8_t *)pages+slot*4096;if(memcmp(p,words,64))return 0;
+ const uint8_t *p=(const uint8_t *)pages+(uint64_t)slot*4096;if(memcmp(p,words,64))return 0;
  for(unsigned i=64;i<4096;++i)if(p[i])return 0;}return 1;
 }
 int a733_de_replay_build(void *pages,uint64_t base,uint64_t f){return a733_de_ring_build(pages,base,f,2);}
@@ -202,7 +210,7 @@ int a733_de_replay_writable(const struct a733_de *d,unsigned slot,uint64_t f)
 static int replay_poll(struct a733_de *d)
 {
  uint32_t v=0;int ok=0;void *c=d->config.context;unsigned step=d->step;
- uint64_t header=d->config.surface.device_address+d->replay_slots*d->replay_frame_bytes+4096*d->replay_slot;
+ uint64_t header=d->config.surface.device_address+d->replay_slots*d->replay_frame_bytes+4096*(uint64_t)d->replay_slot;
  if(!step)ok=d->config.ops.admit(c,&d->config,A733_DE_REPLAY);
  else if(step==1)ok=d->config.ops.read32(c,DE+0x8140,&v);
  else if(step==2||step==4||step==13||step==15||step==17||step==18)ok=d->config.ops.read32(c,DE+0x8144,&v);

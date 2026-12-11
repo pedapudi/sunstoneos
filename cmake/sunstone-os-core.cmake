@@ -25,7 +25,7 @@ option(SUNSTONE_A733_OS_GPU_RECOVERY_TEST
   "Withhold one completion until the ordinary job deadline in a qualification image" OFF)
 set(SUNSTONE_A733_OS_GPU_BISECT "" CACHE STRING
   "GPU diagnostic limit: constructor, firmware, jobs:N or layer:K")
-# The render path beside the compute queue (include/gpu_render.h): two firmware pages and the replay code.
+# The render path beside the compute queue (include/gpu_render.h).
 option(SUNSTONE_GPU_RENDER "Link the GPU render path into the OS image" OFF)
 if(SUNSTONE_GPU_RENDER AND NOT SUNSTONE_A733_OS_GPU)
   message(FATAL_ERROR "SUNSTONE_GPU_RENDER requires SUNSTONE_A733_OS_GPU")
@@ -204,7 +204,32 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
   list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
-    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c)
+    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c drivers/bluetooth/bt_gatts.c
+    drivers/bluetooth/bt_le_security.c drivers/bluetooth/bt_smp.c drivers/bluetooth/bt_smp_crypto.c
+    drivers/bluetooth/sunstone_ble_bonds.c drivers/bluetooth/sunstone_hogp.c)
+  # Bluetooth can pair before the Wi-Fi supplicant has an allocation context.
+  file(READ "${os_root}/sources.lock.json" os_source_lock)
+  string(JSON os_tinycrypt_dir GET "${os_source_lock}" bluetooth-tinycrypt directory)
+  string(JSON os_tinycrypt_files GET "${os_source_lock}" bluetooth-tinycrypt files)
+  string(JSON os_tinycrypt_count LENGTH "${os_tinycrypt_files}")
+  math(EXPR os_tinycrypt_last "${os_tinycrypt_count}-1")
+  set(os_tinycrypt "${SUNSTONE_SOURCE_CACHE}/${os_tinycrypt_dir}")
+  if(NOT IS_DIRECTORY "${os_tinycrypt}")
+    message(FATAL_ERROR "Fetch the Bluetooth AES backend with tools/fetch-sources.py bluetooth-tinycrypt")
+  endif()
+  foreach(index RANGE 0 ${os_tinycrypt_last})
+    string(JSON name MEMBER "${os_tinycrypt_files}" ${index})
+    string(JSON expected GET "${os_tinycrypt_files}" "${name}")
+    set(input "${os_tinycrypt}/${name}")
+    file(SHA256 "${input}" actual)
+    if(NOT actual STREQUAL expected)
+      message(FATAL_ERROR "Pinned Bluetooth AES backend differs: ${name}")
+    endif()
+    list(APPEND os_external_inputs "${input}")
+    if(name MATCHES "\\.c$")
+      list(APPEND os_sources "${input}")
+    endif()
+  endforeach()
   # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
   # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
   # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
@@ -225,14 +250,26 @@ set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7e
 if(NOT EXISTS "${os_lwip}/core/init.c")
   message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
 endif()
-list(APPEND os_added network/net.c network/net_lwip.c network/sockring.c network/reorder.c network/tcp/tcp.c
+list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wallclock.c network/sockring.c network/reorder.c network/tcp/tcp.c
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
+set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
     core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
-  list(APPEND os_network_task "${os_lwip}/${name}")
+  get_filename_component(unit "${name}" NAME)
+  if(name IN_LIST lwip_patched_sources)
+    set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
+    set(lwip_unit "${os_build}/lwip-${unit}")
+    apply_build_patch("${lwip_unit}" "${os_lwip}/${name}" "${lwip_patch}")
+    list(APPEND os_external_inputs "${os_lwip}/${name}")
+    list(APPEND os_generated "${lwip_unit}")
+    list(APPEND os_patches "${lwip_patch}")
+  else()
+    set(lwip_unit "${os_lwip}/${name}")
+  endif()
+  list(APPEND os_network_task "${lwip_unit}")
 endforeach()
 file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
 list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
@@ -354,6 +391,7 @@ if(SUNSTONE_A733_OS_GPU)
   # service's compute, render and free-list objects come with it.
   list(APPEND os_added apps/os/gpu.c apps/os/gpu-share.c
     platform/a733/gpu_reserved.c platform/a733/gpu_queue.c platform/a733/gpu_compute_reserved.c
+    drivers/gpu/pvr_fw_heap.c
     platform/a733/gpu_graphics_memory.c platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
     platform/a733/gpu_backend.c drivers/gpu/a733_gpu_power.c drivers/gpu/a733_gpu_platform.c
     drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c drivers/gpu/pvr_compute_service.c
@@ -367,7 +405,13 @@ if(SUNSTONE_A733_OS_GPU)
     drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c drivers/gpu/pvr_free_list.c
     drivers/gpu/pvr_gpu_events.c)
   if(SUNSTONE_GPU_RENDER)
-    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c)
+    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
+      drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
+  endif()
+  if(SUNSTONE_GPU_VULKAN)
+    list(APPEND os_added platform/a733/gpu_vulkan.c platform/a733/gpu_vulkan_space.c
+      platform/a733/gpu_vulkan_target.c platform/a733/gpu_vulkan_engine.c platform/a733/gpu_space.c
+      drivers/gpu/pvr_gpu_vm_space.c drivers/gpu/pvr_vk_sync.c)
   endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
@@ -499,8 +543,8 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      # The radio station's Bluetooth controller service keeps the H4 transport, the HCI worker, the LE links, the GATT client and the scan duplicate filter in the core.
-      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le|unique|gatt)\\.c$"))
+      # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
+      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
         set(selected TRUE)
       endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
@@ -580,6 +624,12 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
     network/ssh/ssh_mlkem.c)
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
+    # calls over the SD owner's device, since it never calls the application's code.
+    list(APPEND os_ssh_sources network/ssh/ssh_files.c network/ssh/ssh_identity.c
+      drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
+  endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
   add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
@@ -587,6 +637,9 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
     "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
+  if(SUNSTONE_A733_OS_SD_WRITE)
+    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_FILES=1)
+  endif()
   if(SUNSTONE_SSH_PROFILE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_PROFILE=1)
   endif()
@@ -634,6 +687,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   SUNSTONE_CRUMBS=1
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
+  SUNSTONE_IMAGE_TASK_COUNTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
   "$<$<BOOL:${os_usb_return}>:SUNSTONE_A733_USB_RETURN=1>"
   "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"
@@ -650,14 +704,6 @@ target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/memory_unaligne
 if(SUNSTONE_A733_OS_GPU)
   target_compile_definitions(sunstone-a733-os-core PRIVATE INCLUDE_eTaskGetState=1)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_LINEAR=1)
-  # Capacities of the GPU compute queue (include/gpu_queue.h). Empty keeps the header default; the queue
-  # refuses an open or a context that asks for more.
-  foreach(name CLIENTS DEPTH LEASES BINDINGS ARGUMENT_BYTES TABLE_PAGES)
-    set(SUNSTONE_GPU_QUEUE_${name} "" CACHE STRING "GPU compute queue capacity: ${name}")
-    if(NOT SUNSTONE_GPU_QUEUE_${name} STREQUAL "")
-      target_compile_definitions(sunstone-a733-os-core PRIVATE GPU_QUEUE_${name}=${SUNSTONE_GPU_QUEUE_${name}}u)
-    endif()
-  endforeach()
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU=1 ${os_gpu_bisect_definitions})
   if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_GPU_RECOVERY_TEST=1)
@@ -665,10 +711,16 @@ if(SUNSTONE_A733_OS_GPU)
   if(SUNSTONE_GPU_RENDER)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_RENDER=1)
   endif()
+  if(SUNSTONE_GPU_VULKAN)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_VULKAN=1)
+  endif()
   set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_platform_native.c" TARGET_DIRECTORY sunstone-a733-os-core
     PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")
 endif()
 target_include_directories(sunstone-a733-os-core BEFORE PRIVATE "${os_root}/apps/os" "${os_build}")
+if(SUNSTONE_A733_OS_RADIO_SCAN)
+  target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
+endif()
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)
 endif()

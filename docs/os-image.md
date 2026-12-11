@@ -110,18 +110,21 @@ of an application that needs less, so its services and the runner's failure
 recovery keep their earlier timing. A given lifetime has no floor, but it must
 hold the startup and setup allowance, `run_us` and `return_reserve_us`. The OS
 session decoder refuses a run whose `run_us` ends later than the lifetime
-minus `return_reserve_us`; the derivation makes that impossible, and the session
-tool refuses a run that needs more than the longest session.
+minus `return_reserve_us`. The derivation includes both terms.
 
-The longest session is 3600 s (`MAX_SECONDS`). No hardware limit sits below it:
-the counter and the contract's deadline fields are 64 bits wide, the OS supervisor
-restarts the 16 s watchdog interval, and the DRAM backup, the restore and the RTC
-breadcrumbs do not depend on elapsed time. What grows with the lifetime is the
-thermal reading table (56 bytes every 100 ms, sized from the session's lifetime
-in `apps/os/thermal.c`: 2.0 MB at 3600 s) and the time the runner holds a board. The
-breadcrumb timestamp wraps after 22,906 s of power-on time
-([sunstone_crumb.h](../include/sunstone_crumb.h)). The 600 s limit in the
-[probe contract](board-probe-contract.md) applies to raw probe images only.
+The board prefix encodes the lifetime as an unsigned 32-bit count of seconds,
+and the contract encodes deadlines as 64-bit counter ticks. The supervisor
+renews the 16 s watchdog while the session runs. The host rejects a lifetime
+whose thermal report would exceed its unsigned 32-bit byte count. The memory
+ledger admits the required table below 4 GiB, with ten 56-byte rows per
+declared second and two additional rows.
+
+The RTC breadcrumb TIME word stores the low 29 bits of the 24 MHz counter
+shifted right by 10. Its power-on timestamp wraps after about 22,906 s.
+`tools/a733-crumbs.py` reports `seconds_since_power_on` modulo that period,
+including during longer sessions. [Breadcrumb layout](../include/sunstone_crumb.h)
+The 600 s limit in the [probe contract](board-probe-contract.md) applies to
+raw probe images.
 
 A test that needs five minutes sets `--run-us` to 300 s and gets a 308 s
 session. The storage-write test derives its write guard from the session's own

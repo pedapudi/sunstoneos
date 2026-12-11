@@ -7,6 +7,13 @@
 #include "a733_board_application.h"
 #include "sunstone_app.h"
 #include "sunstone_session.h"
+struct a733_native_usb_config;
+struct a733_rail_holder;
+struct a733_clock_holder;
+int os_board_providers_init(const struct a733_native_usb_config *,void (*)(void *),
+    struct a733_rail_holder *,unsigned,struct a733_clock_holder *,unsigned);
+enum os_pck_media_client { OS_PCK_G2D, OS_PCK_VIDEO_DECODE, OS_PCK_VIDEO_ENCODE, OS_PCK_MEDIA_COUNT };
+unsigned os_pck_media_client(enum os_pck_media_client);
 /* EL0-safe load hint. True before thermal policy initialization and while
  * throttled or failed. It grants no clock or voltage change. */
 int os_thermal_throttled(void);
@@ -120,6 +127,7 @@ unsigned os_composition_refused(unsigned granted,unsigned lifetime);
 /* The worker cores of a main task on main_core, and the one a single extra task takes first (apps/os/grants.c). */
 uint32_t os_worker_cores(unsigned main_core);
 unsigned os_first_worker(unsigned main_core);
+unsigned os_preferred_worker(uint32_t candidate_cores);
 int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_core);
 const char *os_composition_reason(unsigned row);
 #define OS_SESSION_VERSION 1u
@@ -290,6 +298,7 @@ struct board_radio;
 struct board_radio *os_board_radio(void);
 void os_module_poll(void);
 #ifdef SUNSTONE_A733_OS_GPU
+void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
 #define OS_GPU_SESSION_OWNER UINT32_C(0x4f534731)
@@ -332,6 +341,8 @@ int os_session_decode(const void *,size_t,struct os_session *);
 /* As os_session_decode; a refusal stores the A733_DECODE_* sub-term (include/a733_admission_refusal.h) in *why. */
 int os_session_decode_why(const void *,size_t,struct os_session *,unsigned *why);
 const void *os_session_extent(const void *,uint32_t,size_t *);
+/* The session's declared time server (struct ss_time_server_fact): 1 with it copied, 0 without one. */
+int os_time_server(uint8_t address[4],uint16_t *port);
 uint32_t os_session_devices(void);
 const struct ss_input_fact *os_session_inputs(unsigned *);
 const struct ss_output_fact *os_session_outputs(unsigned *);

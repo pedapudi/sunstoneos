@@ -28,6 +28,7 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
         '-DSUNSTONE_A733_OS_USB_CLASSES=ON', '-DSUNSTONE_BOARD_USB2_IRQ=ON',
+        '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
@@ -93,23 +94,21 @@ IMAGES = {
         '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_APPLICATION=latency',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # the latency image of the cores 1-7 bar on the board: CPU0's tick releases CPU0 and CPU5 (mask 0x21), CPUs 4-7 stream,
-    # with the cause, wake-segment, restore-span and scheduler traces and the L3 partition of the stage 5 baseline; the other
-    # cores' wake tasks wait one tick on their own deadlines
+    # the board's cores 1-7 latency bar: CPU0's tick releases CPU0, and each other core waits one tick on its local timer;
+    # CPUs 4-7 stream, with cause, wake-segment, restore-span and scheduler traces and the stage 5 L3 partition
     'ret-latency-bar': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_APPLICATION=latency',
         '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_L3_PARTITION=ON',
-        '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21',
+        '-DSUNSTONE_LATENCY_RELEASE_MASK=0x01',
         '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON',
     ], 'target': 'sunstone-a733-os-latency', 'elf': 'sunstone-a733-os-latency.elf'},
-    # the same image whose wake tasks outside the release mask wait with the precise deadline wait (runtime/deadline.c) for the
-    # same phase (apps/latency/workload.c, SUNSTONE_LATENCY_PRECISE)
+    # exercise CPU5's remote tick release alongside the local precise deadline wait (runtime/deadline.c)
     'ret-latency-bar-precise': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_LATENCY=ON',
@@ -162,33 +161,32 @@ IMAGES = {
         '-DSUNSTONE_A733_STAGE2=ON',
     ], 'target': 'a733-stage2-expiry-stop', 'elf': 'a733-stage2-expiry-stop.elf'},
     # the emulator models of the FreeRTOS SMP port (cmake/smp.cmake) that checks/smp-ticket-lock.py runs under QEMU
-    'smp-models': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',
-    ], 'target': ['smp-kernel-model', 'smp-context-model', 'smp8-soak-model'], 'elf': 'smp-kernel-model.elf'},
-    'scheduler-control-models': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON',
-    ], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
+    'smp-models': {'configure': [], 'target': ['smp-kernel-model', 'smp-context-model', 'smp8-soak-model'], 'elf': 'smp-kernel-model.elf'},
+    'scheduler-control-models': {'configure': [], 'target': ['scheduler-partitioned-qemu', 'scheduler-partitioned-storm-qemu',
                   'scheduler-objects-qemu', 'scheduler-yield-qemu', 'scheduler-yield-storm-qemu',
-                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu'], 'elf': 'scheduler-partitioned-qemu.elf'},
+                  'scheduler-partitioned-heap-qemu', 'scheduler-precise-qemu'],
+        'elf': 'scheduler-partitioned-qemu.elf'},
+    'scheduler-admission-model': {'configure': [], 'target': 'scheduler-admission-qemu',
+                                  'elf': 'scheduler-admission-qemu.elf'},
     'latency-control-busy-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_CONTROL=ON', '-DSUNSTONE_LATENCY_CONTROL_MODE=busy',
     ], 'target': 'latency-control-model', 'elf': 'latency-control-model.elf'},
     'latency-control-idle-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_CONTROL=ON', '-DSUNSTONE_LATENCY_CONTROL_MODE=idle',
     ], 'target': 'latency-control-model', 'elf': 'latency-control-model.elf'},
     # the eight-core latency cause model (cmake/latency.cmake) that checks/tick-footprint-budget.py traces under QEMU
     'latency-cause-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
     ], 'target': 'latency-partitioned-pmu-model', 'elf': 'latency-partitioned-pmu-model.elf'},
     # the same model with the stage-3 board image's measurement sections (band switch, wake segments) and its stream mask; without
     # the band probe's end at CPU3's last sample (apps/latency/workload.c, band_window) its CPUs 1 and 2 stalled in the busy phase
     'latency-wake-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_BAND_SWITCH=ON', '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
     ], 'target': 'latency-partitioned-pmu-model', 'elf': 'latency-partitioned-pmu-model.elf'},
@@ -196,7 +194,7 @@ IMAGES = {
     # tick releases CPUs 0 and 5; without each core's own timer arm (kernel/scheduler/freertos.c, ssKernelLocalArm) those cores
     # never wake, since CPU0's tick no longer reads their deadlines, and the model stops at its run budget
     'latency-local-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21',
@@ -204,7 +202,7 @@ IMAGES = {
     # the same model whose wake tasks on CPUs 1-4, 6 and 7 wait with the precise deadline wait for the same phase
     # (apps/latency/workload.c, SUNSTONE_LATENCY_PRECISE), as the board's ret-latency-bar-precise image does
     'latency-precise-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21', '-DSUNSTONE_LATENCY_PRECISE=ON',
@@ -212,7 +210,7 @@ IMAGES = {
     # the latency-local-model with the stage 3b NPU load against the stand-in device on CPU0's virtual timer
     # (apps/latency/npu.c), as the board's ret-latency-npu image runs it
     'latency-npu-model': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_CAUSE=ON',
         '-DSUNSTONE_LATENCY_WAKE_SEGMENTS=ON', '-DSUNSTONE_LATENCY_STREAM_MASK=0xf0',
         '-DSUNSTONE_LATENCY_RELEASE_MASK=0x21', '-DSUNSTONE_LATENCY_NPU=ON',
@@ -220,11 +218,11 @@ IMAGES = {
     # the other host model images that link the latency workloads (cmake/latency.cmake); one configure builds them all, so the
     # images that checks/latency-control-integration.py runs and these are built by the same recipe options
     'latency-models': {'configure': [
-        '-DSUNSTONE_PARTITIONED_SCHEDULER=ON', '-DSUNSTONE_LATENCY=ON',
+        '-DSUNSTONE_LATENCY=ON',
         '-DSUNSTONE_SCHED_LATENCY_TRACE=ON', '-DSUNSTONE_LATENCY_RESTORE_SPANS=ON',
         '-DSUNSTONE_LATENCY_CONTROL=ON', '-DSUNSTONE_LATENCY_CONTROL_MODE=busy',
-    ], 'target': ['latency-model', 'latency-partitioned-writes-model', 'latency-partitioned-loads-model',
-                  'latency-partitioned-pmu-model'], 'elf': 'latency-model.elf'},
+    ], 'target': ['latency-partitioned-writes-model', 'latency-partitioned-loads-model',
+                  'latency-partitioned-pmu-model'], 'elf': 'latency-partitioned-pmu-model.elf'},
     # standalone model projects beside the top-level one: 'project' is the CMake source directory, configured with the toolchain file
     # and the pinned kernel only (no cfg.sh, which configures the top-level project)
     'latency-cost-model': {'project': 'apps/latency-cost', 'configure': ['-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],
@@ -268,11 +266,17 @@ IMAGES = {
         '-DSUNSTONE_APPLICATION=bluetooth-check',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-check', 'elf': 'sunstone-a733-os-bluetooth-check.elf'},
+    'ret-bluetooth-hid-check': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-hid-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-hid-check', 'elf': 'sunstone-a733-os-bluetooth-hid-check.elf'},
     # the returning radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=ssh-shell',
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_SD_WRITE=ON',
     ], 'target': 'sunstone-a733-os-ssh-shell', 'elf': 'sunstone-a733-os-ssh-shell.elf'},
 }
 BUNDLES = {

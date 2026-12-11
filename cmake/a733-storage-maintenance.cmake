@@ -23,7 +23,7 @@ endif()
 apply_build_patch("${storage_build}/boot.c" "${storage_root}/platform/a733-smp-cached/boot.c"
   "${storage_root}/platform/a733-storage-maintenance/boot.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/platform.c" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "1bc30f32a5791bc793a4524b0e7eec733603dd2be38b301b5fd5cf6064c5924a")
+if(NOT storage_source_hash STREQUAL "824f494c72fa4805dce917de9508ec719c2dff6e56b18c1993880f79798a75d5")
   message(FATAL_ERROR "Review the storage platform patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/platform.c" "${storage_root}/platform/a733-smp-cached/platform.c"
@@ -35,7 +35,7 @@ endif()
 apply_build_patch("${storage_build}/continue.S" "${storage_root}/platform/a733-smp-cached/continue.S"
   "${storage_root}/platform/a733-storage-maintenance/continue.patch")
 file(SHA256 "${storage_root}/platform/a733-smp-cached/link.ld" storage_source_hash)
-if(NOT storage_source_hash STREQUAL "aa7d5bd44446535f2f1e89844c5ee1d276dc4bd2d9776ad19747fc8fddb34086")
+if(NOT storage_source_hash STREQUAL "1574d1affdb2aaf15f63d320a18af1ad42848f204e2c0ce6ef0d38b5a5cbca7b")
   message(FATAL_ERROR "Review the storage link patch against changed cached source")
 endif()
 apply_build_patch("${storage_build}/link.ld" "${storage_root}/platform/a733-smp-cached/link.ld"
@@ -120,6 +120,4 @@ target_link_options(${storage_target} PRIVATE -nostdlib -static -Wl,--gc-section
   "-Wl,-T,${storage_build}/link.ld" "-Wl,-Map,${storage_build}/image.map")
 set_target_properties(${storage_target} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${storage_build}/link.ld")
 
-if(SUNSTONE_PARTITIONED_SCHEDULER)
-  sunstone_scheduler_partitioned_bind(${storage_target} "${storage_base}")
-endif()
+sunstone_scheduler_partitioned_bind(${storage_target} "${storage_base}")

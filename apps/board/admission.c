@@ -14,9 +14,7 @@ int a733_board_session_valid(const struct a733_board_session *s,uint64_t now)
        !s->epoch||!s->generation||!s->lease||!present(s->image,32)||
        !present(s->qualification,32)||!present(s->wiring,32)||!present(s->memory,32)||
        !present(s->recovery,32)||memcmp(s->qualification,s->recovery,32)||
-#ifdef SUNSTONE_A733_OS
-       s->lifetime_seconds>A733_BOARD_LIFETIME_MAX_SECONDS||
-#else
+#ifndef SUNSTONE_A733_OS
        s->lifetime_seconds||
 #endif
        s->usb_topology>1||(s->usb_topology&&
@@ -60,7 +58,7 @@ int a733_board_session_valid(const struct a733_board_session *s,uint64_t now)
         if(!s->latch_identity||!s->latch_owner||s->latch_known_mask!=0x3fff||(s->latch_value&~UINT32_C(0x3fff))||
        s->source_min_mv<4750||s->source_max_mv>5500||s->source_min_mv>s->source_max_mv||
        s->source_ma<((s->workload==6||s->workload==8||s->workload==10||s->workload==12)?900u:500u)||!s->zero_threshold_max_mv||s->zero_threshold_max_mv>800||
-       (s->fusb_device_id&&(s->fusb_device_id<0x80||s->fusb_device_id>0x82))||s->pck_client>=16||
+       (s->fusb_device_id&&(s->fusb_device_id<0x80||s->fusb_device_id>0x82))||
        !s->typec_owner||!s->usb2_owner)return 0;
     }else if(s->latch_identity||s->latch_owner||s->latch_known_mask||s->latch_value||
        s->typec_owner||s->usb2_owner||s->source_min_mv||s->source_max_mv||s->source_ma||

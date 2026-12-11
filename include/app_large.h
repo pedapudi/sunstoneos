@@ -33,9 +33,9 @@ struct os_large_device {
     struct fat32_device sync;          /* absolute sectors; used for the volume's metadata between requests */
     struct fat32_async async;          /* one request in flight, into the buffers below */
     uint64_t partition_first, partition_sectors;   /* zero sectors: use the first FAT32 partition of the MBR */
-    uint8_t *buffers;                  /* three 128 KiB buffers the device may fill: two for the stream, one for metadata */
+    uint8_t *buffers;                  /* two stream buffers, each buffer_sectors sectors */
+    uint32_t buffer_sectors;
 };
-#define OS_LARGE_BUFFER_BYTES (256u * 512u)
 const struct os_large_device *os_large_device(void);
 /* Called by the loader task after its last region: release the device (the SD binding restores clock, pins and rail). */
 void os_large_device_close(void);

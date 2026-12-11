@@ -1181,14 +1181,71 @@ static void test_backlog(void)
     fresh();
     struct stcp_open o = open_spec(4096, 4096);
     o.remote_addr = 0, o.remote_port = 0;
-    stcp_listen(S, &o, 1);
+    const unsigned burst = 11;
+    struct stcp_listener *l = stcp_listen(S, &o, burst);
     P = (struct peer){.addr = REMOTE, .port = 1000, .nxt = 1};
-    psend((struct spec){.flags = SYN, .mss = 1460, .ws = -1});
-    P.port = 1001;
-    psend((struct spec){.flags = SYN, .mss = 1460, .ws = -1});
+    const struct spec syn = {.flags = SYN, .mss = 1460, .ws = -1};
+    psend(syn);
     drain();
-    CHECK(nout == 1, "a full backlog ignores the SYN: %u", nout);
+    CHECK(nout == 1, "first SYN-ACK");
+    P.nxt++;
+    P.ack = out[0].seq + 1u;
+    psend((struct spec){.flags = ACK, .mss = -1, .ws = -1});
+    CHECK(stcp_accept_handoff(l) != NULL, "the socket layer takes the first completed handshake");
+    for (unsigned i = 1; i <= burst; ++i) {
+        P.port = (uint16_t)(1000u + i);
+        P.ack = 0;
+        psend(syn);
+    }
+    drain();
+    CHECK(nout == burst - 1u, "the handed-off socket still occupies one slot: %u", nout);
+    stcp_accept_done(l);
+    psend(syn);
+    drain();
+    CHECK(nout == 1, "taking the socket reopens its slot: %u", nout);
     printf("PASS listen backlog\n");
+}
+
+static void *budget_ring_alloc(void *ctx, size_t bytes)
+{
+    size_t *available = ctx;
+    if (bytes > *available)
+        return NULL;
+    void *ring = calloc(1, bytes);
+    if (ring)
+        *available -= bytes;
+    return ring;
+}
+
+static void budget_ring_release(void *ctx, void *ring, size_t bytes)
+{
+    *(size_t *)ctx += bytes;
+    free(ring);
+}
+
+static void test_socket_ring_budget(void)
+{
+    /* A declaration one byte above the former 512 KiB SSH ring size. */
+    const uint32_t ring_bytes = (512u << 10) + 1u;
+    const size_t both_rings = 2u * ring_bytes;
+    size_t available = both_rings - 1;
+    const struct stcp_env env = {.ctx = &available, .alloc = xalloc, .release = xfree,
+                                 .ring_alloc = budget_ring_alloc, .ring_release = budget_ring_release};
+    struct stcp_stack *stack = stcp_stack_create(&env, NULL);
+    CHECK(stack, "allocate TCP stack");
+    const struct stcp_open opts = open_spec(ring_bytes, ring_bytes);
+    const bool refused = !stcp_connect(stack, &opts, now) && available == both_rings - 1;
+    available++;
+    struct stcp_conn *conn = stcp_connect(stack, &opts, now);
+    uint8_t *tx, *rx;
+    size_t tx_bytes = 0, rx_bytes = 0;
+    if (conn)
+        stcp_rings(conn, &tx, &tx_bytes, &rx, &rx_bytes);
+    const bool admitted = tx_bytes == ring_bytes && rx_bytes == ring_bytes && available == 0;
+    stcp_stack_destroy(stack);
+    CHECK(refused, "a shortage of one byte refuses the socket and releases the first ring");
+    CHECK(admitted && available == both_rings, "both rings get the declared size and return it on teardown");
+    printf("PASS declared socket ring budget\n");
 }
 
 /* BBR (docs/designs/tcp-bbr.md): the pacing deadline, delivery-rate samples from cumulative and selective ACKs, the
@@ -1419,6 +1476,7 @@ int main(void)
     test_bbr();
     test_checksum_copy();
     test_backlog();
+    test_socket_ring_budget();
     test_deadline_heap();
     test_fused_rx_invariants();
     if (S)

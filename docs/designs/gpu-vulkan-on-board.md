@@ -1,6 +1,6 @@
 # Design: Mesa's PowerVR Vulkan driver on the board
 
-Status: **accepted**. Implemented: the release of GPU memory that no GPU address space maps, and uncached memory that the CPU and the GPU both write (first driver gap, below). The board replays one recorded Vulkan frame through the OS render path ([gpu-graphics.md](gpu-graphics.md)); this design runs the Vulkan driver itself in an application, so the application records and submits its frames live.
+The A733 runs Mesa's static PowerVR Vulkan driver from the application image area. It compiles the rotating cube's graphics pipeline on the Cortex-A76 and renders all 60 off-screen frames with a byte-identical llvmpipe comparison. Host checks cover concurrent contexts, free-list growth, reset routing, GPU VM range edits and C translation of Mesa render, compute and transfer submissions. [Vulkan board evidence](../evidence/gpu-vulkan-on-board.jsonl)
 
 Readers are assumed to know Vulkan, the Rogue job model and [gpu-graphics.md](gpu-graphics.md). Mesa paths are relative to `src/` at the pinned revision `86c7176d` (`tools/gpu-conformance.py`, MIT licence). Host figures come from that revision's release build in `~/.cache/sunstoneos/build/gpu-vulkan/`.
 
@@ -8,31 +8,31 @@ Readers are assumed to know Vulkan, the Rogue job model and [gpu-graphics.md](gp
 
 The device-independent driver (`imagination/vulkan/pvr_*.c`) builds command streams, firmware stream records, PDS and USC programs, HWRT dataset arguments and free-list parameters. It reaches the kernel only through the 27 operations of `struct pvr_winsys_ops` (`imagination/vulkan/winsys/pvr_winsys.h:358-453`). `pvr_winsys_create` (`imagination/vulkan/winsys/pvr_winsys.c:51`) picks the DRM implementation (`imagination/vulkan/winsys/powervr/`, 2,476 lines), which turns each operation into a drm/imagination ioctl. Synchronisation is a separate interface, `struct vk_sync_type` (`vulkan/runtime/vk_sync.h`), which the DRM winsys fills with DRM syncobjs (`imagination/vulkan/winsys/powervr/pvr_drm.c:706`, `vulkan/runtime/vk_drm_syncobj.c`). File names in the table below are in `imagination/vulkan/winsys/powervr/`.
 
-The SunstoneOS winsys replaces `winsys/powervr/` and runs in the application at EL0. Each operation becomes a call to the GPU service, which runs at EL1, as `gpu_render_replay` does today.
+The SunstoneOS winsys replaces `winsys/powervr/` and runs in the application at EL0. The winsys allocates buffer objects and GPU virtual addresses at EL0. It asks the EL1 GPU service to publish mappings, manage firmware objects and submit jobs through `ss_gpu_vk_call`.
 
 | Winsys operation (DRM ioctl) | SunstoneOS driver call | Gap |
 | --- | --- | --- |
-| `device_info_init`, `get_heaps_info` (`DEV_QUERY` GPU, runtime, quirks, enhancements, heaps, static data areas; `pvr_drm.c:276-555`) | constants of the one firmware image: `PVR_FW_A733_BVNC`, the firmware's runtime configuration, drm/imagination's heap layout | static data areas (EOT, fence, VDM sync, YUV CSC programs) are not built yet |
+| `device_info_init`, `get_heaps_info` (`DEV_QUERY` GPU, runtime, quirks, enhancements, heaps, static data areas; `pvr_drm.c:276-555`) | constants of the one firmware image: `PVR_FW_A733_BVNC`, the firmware's runtime configuration, drm/imagination's heap layout | The winsys uploads the static programs when it creates the device heaps. |
 | `buffer_create`, `buffer_destroy` (`CREATE_BO`, `DESTROY_BO`; `pvr_drm_bo.c`) | pages placed by the winsys in 2 MiB blocks from `ss_memory_acquire` with `SS_MEMORY_UNCACHED` and both GPU bits; an empty block goes back with `ss_memory_release` | none: see "GPU memory" below |
 | `buffer_map`, `buffer_unmap` (`GET_BO_MMAP_OFFSET`, `mmap`) | none: ledger memory is mapped in the application at its physical address | none |
 | `heap_alloc`, `heap_free` | in the winsys, as in Linux (`winsys/pvr_winsys_helper.c`) | none |
-| `vma_map`, `vma_unmap` (`VM_MAP`, `VM_UNMAP`) | page-table edit in the context's address space (`drivers/gpu/pvr_gpu_vm.c`, `platform/a733/gpu_vm_memory.c`), then the MMU flush before the next kick (`pvr_gpu_service_mmu_flush`) | `pvr_gpu_vm_build` builds whole tables from a mapping list; incremental map and unmap of one range are missing |
-| `free_list_create`, `free_list_destroy` (`CREATE_FREE_LIST`) | `pvr_replay_free_list`, growth by `pvr_replay_grow`, release by CLEANUP (`drivers/gpu/pvr_replay.c`, `platform/a733/gpu_render.c`) | firmware-object memory: see below |
-| `render_target_dataset_create`, `_destroy` (`CREATE_HWRT_DATASET`) | `pvr_replay_hwrt` takes the same arguments | the same |
-| `render_ctx_create`, `render_ctx_destroy` (`CREATE_CONTEXT` render) | `pvr_render_context_build` and two client rings (`pvr_cccb_init`); CLEANUP of both contexts | the same |
-| `render_submit` (`SUBMIT_JOBS`: geometry, partial render, fragment; `pvr_drm_job_render.c:470-630`) | the frame path of `gpu_render.c`: `pvr_cccb_try_kick_pair`, `pvr_cccb_try_kick` | decoding of the firmware stream records into commands (`pvr_stream_process` in drm/imagination; today done in Python by `tools/gpu-vulkan.py`), and FENCE and UPDATE commands built from the submit's waits and signals |
-| `compute_ctx_create`, `compute_submit` (`pvr_drm_job_compute.c`) | `pvr_compute_context_build` and the compute queue's ring (`drivers/gpu/pvr_compute_context.c`, `pvr_compute_queue.c`) | the queue takes `gpu_queue_job` records; a path for streams that Mesa builds is missing |
-| `transfer_ctx_create`, `transfer_submit` (`pvr_drm_job_transfer.c`) | none | transfer contexts and their commands (drm/imagination's transfer-fragment context, `pvr_context.c`) |
-| `null_job_submit` (`pvr_drm_job_null.c`) | CPU-side: wait, then signal | none |
+| `vma_map`, `vma_unmap` (`VM_MAP`, `VM_UNMAP`) | `a733_gpu_space_map`, `a733_gpu_space_unmap_begin` and `_end` (`include/a733_gpu_space.h`) over a live table set (`pvr_gpu_vm_map`, `pvr_gpu_vm_unmap` in `drivers/gpu/pvr_gpu_vm_space.c`), with the MMU flush before the next kick and between the two halves of an unmap (`pvr_gpu_service_mmu_flush`) | The service admits exact ranges and retains the backing through the flush. |
+| `free_list_create`, `free_list_destroy` (`CREATE_FREE_LIST`) | `pvr_replay_free_list`, growth by `pvr_replay_grow`, release by CLEANUP (`drivers/gpu/pvr_replay.c`, `platform/a733/gpu_render.c`) | The service creates and retires objects by ID. |
+| `render_target_dataset_create`, `_destroy` (`CREATE_HWRT_DATASET`) | `pvr_replay_hwrt` takes the same arguments | The service creates and retires objects by ID. |
+| `render_ctx_create`, `render_ctx_destroy` (`CREATE_CONTEXT` render) | `pvr_render_context_build` and two client rings (`pvr_cccb_init`); CLEANUP of both contexts | The service creates and retires objects by ID. |
+| `render_submit` (geometry, partial render, fragment) | `pvr_job_stream_decode`, `pvr_job_kick_render_pair` and `pvr_job_kick_fragment` | Live submissions use the same command encoders as replay. |
+| `compute_ctx_create`, `compute_submit` | `pvr_compute_context_build` and `pvr_job_kick_stream` | Each Mesa compute context owns a CDM ring and its context-switch state. |
+| `transfer_ctx_create`, `transfer_submit` | `pvr_job_kick_stream` on a private TQ3D fragment ring | The worker validates the whole batch before accepting it and places the wait on its first command and the signal on its last. |
+| `null_job_submit` | Service-side asynchronous join of waits and a signal | The winsys provides `vk_sync_type` over binary and 64-bit timeline payloads. |
 | `buffer_create_from_fd`, `buffer_get_fd` (dma-buf) | not offered: one application per image | none |
 
-**GPU memory.** The CPU maps application memory in 2 MiB blocks (`app_space_set_access` in `kernel/appmem/app_region.c`), so `ss_memory_acquire` hands out whole blocks, and the winsys places page-granular buffers inside them with Mesa's range allocator (`util/vma.h`), as the DRM winsys places buffer addresses in its heaps (`imagination/vulkan/winsys/pvr_winsys_helper.c`). Mesa exposes one memory type, host-visible and host-coherent (`imagination/vulkan/pvr_physical_device.c:1252-1256`), so the blocks are uncached: CPU stores reach memory without maintenance, and the CPU and the GPU may both write them. Write-back memory still refuses CPU write together with GPU write, because an evicted CPU line would overwrite GPU output. `ss_memory_release` gives back a block unless a GPU address space maps it: the ledger keeps a record of every device mapping (`umem_map`, `umem_device_maps` in `include/umem.h`), and the compute queue records each lease there for the rest of the session, since its map never changes. Gap 2 adds the record for each range that a winsys context maps.
+**GPU memory.** The CPU maps application memory in 2 MiB blocks (`app_space_set_access` in `kernel/appmem/app_region.c`), so `ss_memory_acquire` hands out whole blocks, and the winsys places page-granular buffers inside them with Mesa's range allocator (`util/vma.h`), as the DRM winsys places buffer addresses in its heaps (`imagination/vulkan/winsys/pvr_winsys_helper.c`). Mesa exposes one memory type, host-visible and host-coherent (`imagination/vulkan/pvr_physical_device.c:1252-1256`), so the blocks are uncached: CPU stores reach memory without maintenance, and the CPU and the GPU may both write them. Write-back memory still refuses CPU write together with GPU write, because an evicted CPU line would overwrite GPU output. `ss_memory_release` gives back a block unless a GPU address space maps it: the ledger keeps a record of every device mapping (`umem_map`, `umem_device_maps` in `include/umem.h`), and the compute queue records each lease there for the rest of the session, since its map never changes. A winsys context's address space records each range it maps (`platform/a733/gpu_space.c`). An unmap clears the table entries first. The record stays until an MMU flush that started after the clear has completed, so the ledger cannot hand the memory to another user while the GPU's MMU may still hold a translation. Table pages stay with the space until it is discarded, for the same reason.
 
-**Firmware context lifetime.** Each create operation allocates firmware objects and each destroy releases them with CLEANUP commands waited on through their return, as `gpu_render.c` does for its one target. The objects then live from create to destroy, across frames. The render path currently holds one target's objects in two pages that are mapped into the firmware's address space once, at OPEN. The winsys needs a firmware-object heap with any number of contexts, datasets and free lists, which means mapping into the firmware's address space after OPEN. Firmware events must also reach their owner by identity: the growth requests and context-reset notifications that `gpu_render.c` now takes for its target must be routed to whichever free list or context they name.
+**Firmware context lifetime.** `pvr_fw_heap_alloc` takes pages from the unified allocator, finds space among the live firmware mappings and skips the MIPS and firmware configuration reservations. The GPU worker publishes the edited page-table lines and waits for the MMU-cache command before kicking a new context. Typed firmware IDs identify a free list or render context for growth and reset notifications. CREATE can place independent live targets in disjoint work ranges of the same application lease. The number of targets depends on available memory and firmware address space. RELEASE waits for each CLEANUP, clears the old PTEs and waits for a full translation flush before freeing the pages. Unknown device state retains the backing. [Firmware heap interface](../../include/pvr_fw_heap.h)
 
-**Synchronisation.** The winsys defines one `vk_sync_type` with `VK_SYNC_FEATURE_TIMELINE`, `GPU_WAIT`, `CPU_WAIT` and `WAIT_BEFORE_SIGNAL`. A sync is a value on a firmware-visible timeline word: the GPU signals it with an UPDATE command and waits on it with a FENCE command, as drm/imagination's queues do (`pvr_queue.c:640-705`). A CPU wait blocks on the GPU service's event until the value is reached, as `gpu_render_replay` does. With a native timeline type the runtime submits immediately and starts no submit thread (`vulkan/runtime/vk_device.c:50-72, 226-229`).
+**Synchronization.** Each Mesa engine job accepts binary waits and signals. The firmware FENCE precedes the task and UPDATE follows it. Geometry and partial render share a kick, with a separate FENCE_PR dependency on geometry. A Vulkan timeline uses 64-bit values. Mesa passes timeline waits and signals through asynchronous null-job submissions. A wait for a value already reached must succeed even after a greater signal, and a future wait must allow the signalling queue to submit. The service keeps the timeline value in a 64-bit host record. An asynchronous join holds references to its input generations until the last wait passes. Binary reset and move preserve words already referenced by jobs. The final fragment signals its captured binary fence and its queue timeline in one UPDATE. The winsys implements `vk_sync_type` with the same service records. [Mesa's submission path and firmware layout](gpu-vulkan-streams.md)
 
-The firmware interface headers do not state how a FENCE compares. `struct rogue_fwif_ufo` holds only an address and a value (`pvr_rogue_fwif_shared.h:49-52` in drm/imagination; `vulkan/winsys/pvrsrvkm/fw-api/pvr_rogue_fwif_shared.h:74-79` in Mesa). The firmware's trace formats print a FENCE check as "is X requires Y" and a partial-render check as "requires >= Y" (`pvr_rogue_fwif_sf.h:109-114`, messages 17 and 19), which suggests that a FENCE passes only while the word equals the value. drm/imagination drops waits that are already signalled when it writes the FENCE (`pvr_queue.c:656`), which is consistent with either reading. Under the equal reading, a FENCE on a timeline word that has already moved past the value never passes. The GPU service therefore resolves waits between contexts itself: from the completion interrupt it kicks a job whose dependencies' values are reached, and jobs on one context keep their ring order. This costs one interrupt-to-kick latency per dependency between contexts. A board run that waits with a FENCE on a value the word has passed settles the comparison; if the comparison is "at least", the service writes FENCE commands instead.
+On the A733, ordinary FENCE (212) waits for equality. A word advanced to 2 leaves a wait for 1 pending. The SDK must resolve a surpassed Vulkan timeline value in the service and give firmware an immutable binary generation. A CPU signal publishes the required value before notifying the firmware scheduler. [FENCE board measurement](../evidence/gpu-vulkan-on-board.jsonl)
 
 ## Mesa's run-time needs map onto the SDK
 
@@ -40,13 +40,51 @@ The firmware interface headers do not state how a FENCE compares. `struct rogue_
 | --- | --- | --- |
 | Threads | C11 threads over pthreads (`c11/impl/threads_posix.c`), used by `util_queue` and the optional submit thread (`vulkan/runtime/vk_queue.c`) | a C11 threads implementation over FreeRTOS tasks created from an application task, which inherit its address space; with a native timeline and the disk cache off, a frame needs no extra thread |
 | Mutexes, condition variables, once | `simple_mtx` on futexes, or `mtx_t` when futexes are absent (`util/simple_mtx.h`, `util/futex.h`); `cnd_t`; `u_rwlock` | FreeRTOS mutexes and task notifications, as the SMP newlib locks are (`runtime/newlib_smp.c`); no futex |
-| Thread-local storage | `__thread` in `util/os_misc.c`, `u_call_once.c`, `u_debug.c` | missing: nothing loads `TPIDR_EL0` per task. The scheduler saves and restores it per task with a TLS block per task, an OS feature with a latency check; Mesa stays unchanged |
+| Thread-local storage | `__thread` in `util/os_misc.c`, `u_call_once.c`, `u_debug.c` | the driver and C11 runtime use native ELF TLS. The image must give each task its own TLS block and restore `TPIDR_EL0` on a switch. |
 | CPU mapping of GPU memory | `mmap` of a buffer object (`util/os_mman.h`) | not needed: ledger memory is already mapped. Mesa's one memory type is host-coherent, so the CPU maps it non-cacheable ([gpu-graphics.md](gpu-graphics.md), memory model) |
 | Memory allocator | `malloc`, `calloc`, `realloc`, aligned allocation | newlib's allocator; its heap grows from the ledger in 2 MiB steps (`runtime_heap_grow`, [application-memory-layout.md](application-memory-layout.md)) |
 | Shader cache on disk | `util/disk_cache_os.c`: directories, `mmap`, `flock`, `rename` | disabled at build (`-Dshader-cache=disabled`, as on the host). A `VkPipelineCache` blob is read and written with the POSIX-like file calls (`include/sunstone_fs.h`) that mimus also uses |
-| Environment, clock, debug output | `os_get_option`, `clock_gettime`, `fprintf(stderr)` | an empty environment, the generic counter, the application's log |
+| Environment, clock, debug output | `os_get_option`, `clock_gettime`, `fprintf(stderr)` | the BVNC opt-in described below, the generic counter and the application's log |
 | Loading | the Vulkan loader and `dlopen` | none: the application links the driver statically and calls `vk_icdGetInstanceProcAddr` |
-| Code size | about 12 MB of text (below) | the application's code is limited to 2 MiB. The bound is a layout choice, not a hardware limit: `CODE ... LENGTH = 2M` at `0x4100_0000` (`platform/a733-smp-cached/link.ld:4`, `tools/memory_layout.py:38`), with RAM placed directly after it at `0x4120_0000` (`link.ld:5`). Only the entry at `0x4100_0000` and the monitor at `0x4200_0000` are fixed. The code region is to be sized from the linked image ([application-memory-layout.md](application-memory-layout.md), limit 1) |
+| Code size | static AArch64 Vulkan driver and runtime | the application image area holds the linked code, read-only data and writable data in separate blocks. The program headers give the loaders their extents. |
+
+### Cross-build and first application link
+
+The SDK builds the native generators separately from the AArch64 driver. It
+uses Mesa's release build with the SunstoneOS winsys, a static ICD, no window
+system and no disk shader cache. The shared Mesa shader compiler and register
+stream producer come from the pinned source. The static link resolves available
+Mesa dispatch entries before discarding unused sections. The driver and fixture
+link into the application image area. The runtime shim links with newlib in the
+core, and the scheduler allocates a separate ELF TLS block for each task.
+[Build and link commands](../../sdk/mesa/README.md)
+
+The driver link retains 2,881,472 bytes of text, 7,885,013 bytes of read-only
+data, 9,028 bytes of initialized writable data and 9,121 bytes of zeroed data.
+The SDK manifest records these section totals. The ELF program headers give
+the loader separate executable, read-only and writable application segments.
+[Application memory layout](application-memory-layout.md)
+
+The winsys exposes one session-granted BXM-4-64 GPU. It creates a GPU
+address space per logical device, populates the heaps and submits the
+geometry, partial and final fragment stages with retained binary fences.
+Parameter-manager list entries live in private kernel-backed buffers. The
+application supplies GPU virtual addresses and cannot change those entries
+through a CPU map. The winsys also creates distinct compute and transfer contexts
+and submits Mesa's control streams through the same worker. The host Vulkan
+fixture captures both engine streams and waits for both fences. The firmware
+model checks their command ordering, completion and cleanup.
+[Compute and transfer fixture](../../apps/vulkan-compute-transfer/README.md)
+
+The pinned driver treats this BVNC as experimental. The fixtures set Mesa's
+`PVR_I_WANT_A_BROKEN_VULKAN_DRIVER` option before opening the instance
+(`imagination/vulkan/pvr_physical_device.c:1252-1261`).
+
+The cube waits for the A76 clock grant and times `vkCreateGraphicsPipelines`
+with an empty pipeline cache. It alternates HWRT data and waits on each
+frame's fence before comparing all BGRA pixels to llvmpipe. The decoder
+distinguishes discrepancies near edges from discrepancies in the interior.
+[Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
 ## The compiler runs on the board
 
@@ -70,13 +108,13 @@ Mesa's windowing code does not apply as it stands. The driver advertises `VK_EXT
 The driver gaps come first, each landing with a host check, in this order:
 
 1. GPU memory that is released when no GPU address space maps it, and uncached memory for Mesa's memory type (implemented; `checks/umem-ledger.c`, the `memory-acquire-release` case of `checks/qemu-os-boot.py`).
-2. GPU address-space map and unmap by range, each range recorded in the ledger, with the MMU flush before the next kick.
+2. GPU address-space map and unmap by range, each range recorded in the ledger, with the MMU flush before the next kick (implemented; `checks/gpu-vm-space.py`).
 3. The firmware-object heap, with growth requests and reset notifications routed to the free list or context they name.
-4. Translation of Mesa's firmware stream records into firmware commands in C (`pvr_stream_process` in drm/imagination).
+4. Translation of Mesa's firmware stream records into firmware commands in C (`pvr_stream_process` in drm/imagination), including its FENCE and UPDATE commands. The board verifies ordinary FENCE equality and binary UPDATE on render. Host checks cover the stream translation for all three engines.
 
 The Mesa build for the board follows, then the stages below. Each stage ends with one board run that confirms a prediction.
 
-1. **A rotating cube rendered live.** A vkcube-like application: one cube with a flat colour on each face, a depth buffer, and a uniform matrix per frame. It renders N = 60 frames at known angles and compiles its pipeline on the board. Prerequisites: the code-size limit, the Mesa cross build with the runtime shim, the winsys's buffer, VM, free-list, dataset, render-context and render-submit operations with timeline syncs, and the firmware-object heap. Proof: the GPU receipt counts 60 jobs. Every pixel whose centre lies at least one pixel from a face edge equals llvmpipe's pixel for the same angle. The run also reports the pipeline compile time and the per-frame time from submit to completion.
+1. **Live off-screen rendering.** The rotating cube uses a flat colour per face, a depth buffer and a uniform matrix per frame. The A76 compiled the graphics pipeline in 12.728 ms. The median time from submit to fence was 704.5 µs, and the longest was 833 µs. All 245,760 pixels across 60 frames matched llvmpipe, and the return receipt counted 60 GPU jobs. [Cube board measurement](../evidence/gpu-vulkan-on-board.jsonl)
 2. **Compute and transfer.** Vulkan compute dispatches and copies through the compute and transfer contexts. Proof: a compute result and a buffer-to-image copy equal their host references.
 3. **Host pipeline cache.** Application pipelines load from a `VkPipelineCache` written on the host. Proof: identical cube pixels and a start-up time without the pipeline compile.
 4. **Memory swapchain.** The SunstoneOS WSI platform with linear swapchain images and present calls. Proof: each presented image equals llvmpipe's frame, read from swapchain memory with no copy by the application.

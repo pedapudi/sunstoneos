@@ -6,6 +6,7 @@
  * images stop, resident images stop renewing the watchdog. Faults retain
  * the clock token, the register mutex and the masked interrupt. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -35,6 +36,7 @@ static struct os_thermal_service {
     uint32_t cpu_critical_millicelsius;
     uint32_t critical_word;               /* the reading behind a CRITICAL stop, for the failure record (critical_reading) */
 } thermal;
+SS_LINKED_TASKS(thermal, thermal.task);
 /* The host copies this optional telemetry after the owner has stopped. All
  * fields have one writer, the thermal task; live readers need its deadline
  * certificate rather than an unsynchronized snapshot of these counters. */
@@ -167,12 +169,14 @@ void os_thermal_record_end(int success)
     h->cpu_critical_millicelsius=thermal.policy.cpu_critical_millicelsius;h->recognition_ok=success!=0;
     atomic_store_explicit(&window.ready,1,memory_order_release);
 }
+size_t os_thermal_report_capacity(void)
+{return sizeof(struct os_thermal_report)+(size_t)readings.capacity*sizeof(*readings.rows);}
 int os_thermal_report_copy(uint64_t expected,uint32_t offset,size_t bytes,
     uint8_t *out,size_t *copied,uint32_t *total)
 {
     if(!out||!copied||!total)return -1;
     *copied=0;*total=0;
-    if(!bytes||bytes>1024)return -1;
+    if(!bytes)return -1;
     if(!atomic_load_explicit(&window.ready,memory_order_acquire))return 0;
     const struct os_thermal_report *h=&window.header;*total=h->bytes;
     if((expected&&expected!=h->recognition_generation)||offset>*total||bytes>*total-offset)return -1;
@@ -509,10 +513,13 @@ int os_thermal_memory(void)
     const struct os_session *s=os_session_admitted();
     if(readings.rows)return 1;
     if(!s)return 0;
-    readings.capacity=a733_board_session_seconds(&s->board)*10u+2u;
-    readings.rows=os_owner_memory_below((uint64_t)readings.capacity*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ,
-                                        UINT64_C(1)<<32);
-    return readings.rows!=0;
+    const uint64_t capacity=(uint64_t)a733_board_session_seconds(&s->board)*10u+2u;
+    /* Operation 7 stores the complete report's byte count in a uint32_t. */
+    if(capacity>(UINT32_MAX-sizeof(struct os_thermal_report))/sizeof(*readings.rows))return 0;
+    readings.rows=os_owner_memory_below(capacity*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ,UINT64_C(1)<<32);
+    if(!readings.rows)return 0;
+    readings.capacity=(unsigned)capacity;
+    return 1;
 }
 int os_thermal_start(void)
 {

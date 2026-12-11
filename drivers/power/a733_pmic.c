@@ -63,9 +63,9 @@ int a733_pmic_decode(enum a733_rail rail,uint8_t enable,uint8_t selector,struct 
 }
 static int outside(struct a733_pmic *p,const void *v,size_t n)
 {
-    return a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_ranges_disjoint(v,n,p->clocks,sizeof(*p->clocks)) &&
-        a733_ranges_disjoint(v,n,p->rails,sizeof(*p->rails)) && a733_ranges_disjoint(v,n,p->pins,sizeof(*p->pins)) &&
-        a733_ranges_disjoint(v,n,p->rails->binding.gpu,sizeof(*p->rails->binding.gpu)) && p->pmic_bus_ops.outside(p->cookie,v,n)==1;
+    return a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_clock_storage_disjoint(p->clocks,v,n) &&
+        a733_rail_storage_disjoint(p->rails,v,n) && a733_ranges_disjoint(v,n,p->pins,sizeof(*p->pins)) &&
+        a733_gpu_resources_storage_disjoint(p->rails->binding.gpu,v,n) && p->pmic_bus_ops.outside(p->cookie,v,n)==1;
 }
 static int enter(struct a733_pmic *p)
 {
@@ -185,9 +185,9 @@ int a733_pmic_init(struct a733_pmic *p,const struct a733_pmic_config *c,
        !c->owner || !c->identity || !c->startup_deadline || !o->now || !o->current || !o->enter ||
        !o->leave || !o->retain || !o->read || !o->write || !o->outside ||
        !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c)) || !a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o)) ||
-       !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks)) || !a733_ranges_disjoint(p,sizeof(*p),rails,sizeof(*rails)) ||
+       !a733_clock_storage_disjoint(clocks,p,sizeof(*p)) || !a733_rail_storage_disjoint(rails,p,sizeof(*p)) ||
        !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins)) ||
-       !a733_ranges_disjoint(p,sizeof(*p),rails->binding.gpu,sizeof(*rails->binding.gpu)) ||
+       !a733_gpu_resources_storage_disjoint(rails->binding.gpu,p,sizeof(*p)) ||
        o->outside(cookie,p,sizeof(*p))!=1)return 0;
     for(unsigned i=0;i<2;++i)if(c->pins[i].function!=2 ||
         !a733_pin_config_valid_banked(A733_PIN_L,i,c->pins[i]))return 0;
@@ -225,8 +225,9 @@ unsigned a733_pmic_work(const struct a733_pmic *p,uint64_t now,uint64_t *spin_un
 enum a733_pmic_status a733_pmic_identity(struct a733_pmic *p,struct a733_pmic_lifetime *out)
 {
     if(!p || p->self!=p || !outside(p,out,sizeof(*out)))return A733_PMIC_INVALID;
-    if(!enter(p))return A733_PMIC_BUSY;
-    *out=identity(p);return leave(p,p->failed ? A733_PMIC_RETAINED : A733_PMIC_READY);
+    const unsigned word=a733_power_authority_load(&p->rails->authority);
+    *out=identity(p);
+    return word&A733_POWER_PROVIDER_FAULT ? A733_PMIC_RETAINED : A733_PMIC_READY;
 }
 /* No lock: the lifetime and bindings are immutable after init, and the state
  * word carries readiness and every fault that fault() records. */

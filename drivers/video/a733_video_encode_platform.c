@@ -477,7 +477,7 @@ int a733_h264_encode_platform_attach(struct a733_h264_encode_platform *p,struct 
 }
 static int h264_job_same(const struct a733_h264_encode_job *a,const struct a733_h264_encode_job *b)
 {
- if(a->frames!=b->frames)return 0;
+ if(a->frames!=b->frames||a->picture_bytes!=b->picture_bytes)return 0;
  if(a->width!=b->width||a->height!=b->height||a->stride!=b->stride||a->format!=b->format)return 0;
  /* The two source pictures are the caller's, at any place inside the input it mapped (the memory callback judges them). */
  for(unsigned i=A733_H264_ENCODE_RING;i<A733_H264_ENCODE_BUFFERS;++i)
@@ -504,7 +504,9 @@ static int h264_authorized(struct a733_h264_encode_platform *p,uint64_t t,uint64
 }
 static int h264_prime(void *v,uint64_t t,unsigned ordinal,size_t cursor,uint64_t d)
 {
- struct a733_h264_encode_platform *p=v;if(!h264_authorized(p,t,d)||ordinal>=A733_H264_ENCODE_GOP_FRAMES||cursor>A733_H264_ENCODE_RING_BYTES-A733_H264_ENCODE_OUTPUT_BYTES)return p?fail(&p->encoder->unit):-1;
+ struct a733_h264_encode_platform *p=v;
+ if(!h264_authorized(p,t,d)||ordinal>=p->job.frames||
+    cursor>p->job.buffers[A733_H264_ENCODE_RING].bytes-p->job.picture_bytes)return p?fail(&p->encoder->unit):-1;
  int r=p->ops.prime(p->cookie,t,ordinal,cursor,d);
  if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }
@@ -521,7 +523,8 @@ static int h264_write(void *v,uint64_t t,uint32_t off,uint32_t x,uint64_t d)
 static int h264_copied(void *v,uint64_t t,unsigned ordinal,size_t first,size_t end,uint64_t d)
 {
  struct a733_h264_encode_platform *p=v;
- if(!h264_authorized(p,t,d)||ordinal>=A733_H264_ENCODE_GOP_FRAMES||first>=end||end>A733_H264_ENCODE_RING_BYTES||end-first>A733_H264_ENCODE_OUTPUT_BYTES)return p?fail(&p->encoder->unit):-1;
+ if(!h264_authorized(p,t,d)||ordinal>=p->job.frames||first>=end||
+    end>p->job.buffers[A733_H264_ENCODE_RING].bytes||end-first>p->job.picture_bytes)return p?fail(&p->encoder->unit):-1;
  int r=p->ops.copied(p->cookie,t,ordinal,first,end,d);
  if(!h264_authorized(p,t,d)||r<0||r>1)return fail(&p->encoder->unit);return r;
 }

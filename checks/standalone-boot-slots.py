@@ -78,20 +78,40 @@ def main():
     refused(lambda:slots.new_directory(output_link))
     backup = card('backup.img', [(0x83, 65536, 65536)])
     allocation = out / 'allocation.json'
-    tool('allocate', '--backup', backup, '--slot-a', SLOT_A, '--slot-b', SLOT_B, '--output', allocation)
+    tool('allocate', '--backup', backup, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
+         '--allocation-unit-sectors', 8192, '--output', allocation)
     recorded = json.loads(allocation.read_text())
     assert recorded['partition_table'] == 'mbr' and recorded['card_sectors'] == CARD_SECTORS
     assert recorded['backup']['sha256'] == hashlib.sha256(backup.read_bytes()).hexdigest()
     cases.append('allocate-against-mbr-backup')
+    sector_slots = {'A': {'first': 40961, 'blocks': 29}, 'B': {'first': 41000, 'blocks': 1}}
+    sector_allocation = out / 'sector-allocation.json'
+    refused(lambda: tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '41000:1',
+                         '--output', sector_allocation))
+    assert not sector_allocation.exists()
+    cases.append('allocation-requires-geometry')
+    tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', '41000:1',
+         '--allocation-unit-sectors', 32, '--output', sector_allocation)
+    assert json.loads(sector_allocation.read_text())['slots'] == sector_slots
+    for unit, b in ((32, '40990:1'), (31, SLOT_B), (16384, SLOT_B)):
+        refused(lambda: tool('allocate', '--backup', backup, '--slot-a', '40961:29', '--slot-b', b,
+                             '--allocation-unit-sectors', unit, '--output', out / 'refused-unit.json'))
+    assert not (out / 'refused-unit.json').exists()
+    mbr = backup.open('rb').read(512)
+    unmeasured = {key: value for key, value in recorded.items() if key != 'allocation_unit_sectors'}
+    refused(lambda: slots.check_allocation(unmeasured, CARD_SECTORS, mbr))
+    legacy = dict(unmeasured, schema=1)
+    assert slots.check_allocation(legacy, CARD_SECTORS, mbr) == recorded['slots']
+    refused(lambda: slots.check_allocation(dict(legacy, slots=sector_slots), CARD_SECTORS, mbr))
+    cases.append('allocate-separates-reported-units-and-keeps-legacy-layout')
     for name, a, b, table in (('slot-in-partition', SLOT_A, '65536:8192', [(0x83, 65536, 65536)]),
                               ('slot-in-boot-area', '32768:8192', SLOT_B, []),
-                              ('unaligned-slot', '40961:8192', SLOT_B, []),
                               ('overlapping-slots', SLOT_A, '40960:8192', []),
                               ('partition-in-boot-area', SLOT_A, SLOT_B, [(0x0c, 8192, 32768)]),
                               ('gpt', SLOT_A, SLOT_B, [(0xee, 1, CARD_SECTORS - 1)])):
         source = card('refuse-%s.img' % name, table)
         refused(lambda: tool('allocate', '--backup', source, '--slot-a', a, '--slot-b', b,
-                             '--output', out / ('refuse-%s.json' % name)))
+                             '--allocation-unit-sectors', 8192, '--output', out / ('refuse-%s.json' % name)))
         assert not (out / ('refuse-%s.json' % name)).exists()
         cases.append('allocate-refuses-' + name)
     foreign = card('foreign-header.img')
@@ -99,11 +119,11 @@ def main():
         stream.seek(slots.HEADER_SECTORS['B'] * 512)
         stream.write(b'user data')
     refused(lambda: tool('allocate', '--backup', foreign, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
-                         '--output', out / 'refuse-foreign.json'))
+                         '--allocation-unit-sectors', 8192, '--output', out / 'refuse-foreign.json'))
     link = out / 'backup-link.img'
     link.symlink_to(backup.name)
     refused(lambda: tool('allocate', '--backup', link, '--slot-a', SLOT_A, '--slot-b', SLOT_B,
-                         '--output', out / 'refuse-link.json'))
+                         '--allocation-unit-sectors', 8192, '--output', out / 'refuse-link.json'))
     refused(lambda: tool('verify', '--card-image', out))
     cases.append('allocate-refuses-foreign-header-symlink-and-directory')
 
@@ -307,6 +327,37 @@ def main():
     overlap = extents + [{'first_sector': 40968, 'bytes': 100, 'load': 0x41000800, 'kind': 2, 'sha256': '00' * 32}]
     assert slots.check_header(slots.pack_header('A', 5, 0x41000000, overlap), 'A', CARD_SECTORS)[0] == 'fields'
     cases.append('header-rules-match-loader')
+
+    # The application image area: one extent of kind 3 after extent 0, loaded inside app_area; never a second one,
+    # never extent 0, never outside the area, never overlapping another extent in memory or on the card.
+    area_base, area_limit = slots.AREA_BASE, slots.AREA_LIMIT
+    area = extents + [{'first_sector': 40968, 'bytes': 3 << 21, 'load': area_base, 'kind': slots.AREA, 'sha256': '00' * 32}]
+    state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, area), 'A', CARD_SECTORS)
+    assert state == 'valid' and parsed['extents'][1]['kind'] == slots.AREA, state
+    tail = [{'first_sector': 40968, 'bytes': 4096, 'load': area_limit - 4096, 'kind': slots.AREA, 'sha256': '00' * 32}]
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, extents + tail), 'A', CARD_SECTORS)[0] == 'valid'
+    second = area + [{'first_sector': 60000, 'bytes': 4096, 'load': area_base + (8 << 20), 'kind': slots.AREA, 'sha256': '00' * 32}]
+    for name, wrong in (('second-area', second),
+                        ('area-first', [dict(area[1], first_sector=40960), dict(extents[0], first_sector=60000)]),
+                        ('below-area', extents + [dict(area[1], load=area_base - 4096)]),
+                        ('above-area', extents + [dict(tail[0], load=area_limit - 4095)]),
+                        ('asset-in-area', extents + [dict(area[1], kind=slots.ASSET)]),
+                        ('area-in-load-window', extents + [dict(area[1], load=0x44000000, bytes=4096)]),
+                        ('area-card-overlap', extents + [dict(area[1], first_sector=40960)]),
+                        ('unknown-kind', extents + [dict(area[1], kind=4)])):
+        entry = 0x41000000 if name != 'area-first' else area_base
+        assert slots.check_header(slots.pack_header('A', 5, entry, wrong), 'A', CARD_SECTORS)[0] == 'fields', name
+    (out / 'area1').write_bytes(bytes(range(256)) * 64)
+    tool('plan', '--allocation', allocation, '--card-image', working,
+         '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
+         '--asset', '%s@0x44000000' % (out / 'asset1'), '--area', '%s@%#x' % (out / 'area1', area_base),
+         '--output', out / 'plan-area')
+    planned = json.loads((out / 'plan-area' / 'plan.json').read_text())
+    assert [(e['kind'], e['load']) for e in planned['extents']] == [(1, 0x41000000), (2, 0x44000000), (3, area_base)], planned
+    refused(lambda: tool('plan', '--allocation', allocation, '--card-image', working,
+                         '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000100',
+                         '--area', '%s@%#x' % (out / 'area1', area_limit - 4096), '--output', out / 'plan-area-beyond'))
+    cases.append('area-extent-rules-match-loader')
     log.close()
     (out / 'result.json').write_text(json.dumps({
         'passed': True, 'cases': cases, 'block_devices_opened': False,

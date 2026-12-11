@@ -21,10 +21,6 @@ struct sunstone_uvc_camera {
     const struct sunstone_uvc_catalog *catalog;
     struct sunstone_uvc_camera_transport transport;
     struct sunstone_uvc_mode active;
-    struct {
-        const struct sunstone_uvc_frame *frame;
-        uint64_t generation,sequence,token;
-    } held[SUNSTONE_UVC_FRAMES];
     uint64_t token;
     uint64_t start_deadline,stop_deadline;
     uint8_t started,starting,stopping,fault;

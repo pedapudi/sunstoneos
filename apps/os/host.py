@@ -25,6 +25,8 @@ abi = module('ss_host_abi', ROOT / 'tools/sunstone_abi.py')
 memory_layout = module('ss_host_memory_layout', ROOT / 'tools/memory_layout.py')
 session_lifetime = module('ss_host_session_lifetime', ROOT / 'tools/session_lifetime.py')
 PREFIX_BYTES, MAX_BYTES = 592, 4096
+LAYOUT = memory_layout.record()
+STAGING_BYTES = LAYOUT['monitor']['range'][0] - LAYOUT['image']['session']
 SESSION_MAGIC, SESSION_VERSION = 0x324e4f4953534553, 1
 BIND_SID = 1
 HEADER = struct.Struct('<QQIIII32s')
@@ -38,6 +40,7 @@ EXTENTS = abi.abi_enum('include/sunstone_session.h', 'SS_EXTENT_')
 THERMAL, AUDIO, NPU, CPU_GRANT, JPEG, USB_MEMORY, INPUTS, DMA, OUTPUTS, RUN_FACT = (EXTENTS[n] for n in (
     'THERMAL', 'AUDIO', 'NPU', 'CPU_GRANT', 'JPEG', 'USB_MEMORY', 'INPUTS', 'DMA', 'OUTPUTS', 'RUN'))
 LARGE = EXTENTS['LARGE']     # struct ss_large_region per large region (tools/sunstone_abi.py large_records)
+TIME = EXTENTS['TIME']       # struct ss_time_server_fact: the time client's declared server
 RECORDS = {EXTENTS[extent[len('SS_EXTENT_'):]]: {'grant': grant, 'bytes': abi.c_constant(size),
                                                   'magic': abi.c_constant(magic), 'version': abi.c_constant(version)}
            for grant, extent, _field, size, magic, version, _need in abi.os_service_rows('OS_RECORD_ROWS')}
@@ -50,8 +53,9 @@ SERVICE_MAGIC = {THERMAL: 0x415337334f534131, **{kind: r['magic'] for kind, r in
 RESULT_MAGIC, RESULT_VERSION, RESULT_FINISHED = 0x31544c5553455241, 1, 1
 RESULT_FAILED, RESULT_PUBLISHED = 2, 3
 # include/sunstone_session.h struct ss_failure
-FAILURE = struct.Struct('<Q4IQ2IQ')
-FAILURE_MAGIC, FAILURE_VERSION = 0x3130454c49414653, 1
+FAILURE = struct.Struct('<Q2I2Q2IQ')
+FAILURE_V1 = struct.Struct('<Q4IQ2IQ')
+FAILURE_MAGIC, FAILURE_VERSION = 0x3130454c49414653, 2
 FAILURE_CONTEXTS = {1: 'running', 2: 'startup', 3: 'fault'}
 RESULT = struct.Struct('<7Q')
 # The image's fixed result record (OS_RESULT_FIXED_BYTES in apps/os/application.h): the header and the failure record.
@@ -119,7 +123,7 @@ def parse_npu_pool(text):
     return base, size
 
 
-def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, result_bytes=None):
+def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, result_bytes=None, taken=()):
     """The run description of a session (docs/designs/application-manifest-removal.md, "The harness separates from the
     application"): {'inputs': [(address, data)], 'outputs': [(address, bytes)], 'run_us', 'return_reserve_us',
     'result_bytes'}.
@@ -127,11 +131,12 @@ def run_description(inputs=(), outputs=(), run_us=0, return_reserve_us=5000000, 
     The host places the inputs, then the outputs (their sizes in outputs), from the start of the application window, then
     the slot 1 area, then upper memory (tools/sunstone_abi.py place). run_us 0 lets the session lifetime bound the run; the
     return reserve defaults to OS_CPU_RETURN_RESERVE_US (apps/os/cpu-return.h); the result size defaults to the failure
-    record (struct ss_failure), the least a failure return publishes."""
+    record (struct ss_failure), the least a failure return publishes. taken is the memory the image itself occupies in those
+    areas, (address, bytes) pairs: its application image area (tools/memory_layout.py app_extents)."""
     values = [bytes(data) for data in inputs]
     sizes = [int(n) for n in outputs]
     require(all(n > 0 for n in sizes), 'An output has at least one byte.')
-    addresses = abi.place([max(1, len(v)) for v in values] + sizes)
+    addresses = abi.place([max(1, len(v)) for v in values] + sizes, taken)
     run = {'inputs': list(zip(addresses[:len(values)], values)), 'outputs': list(zip(addresses[len(values):], sizes)),
            'run_us': run_us, 'return_reserve_us': return_reserve_us,
            'result_bytes': FAILURE.size if result_bytes is None else result_bytes}
@@ -188,7 +193,7 @@ def session_decode(raw, identity=None, admit=False):
     """Decode a typed session. With identity (the image's build ID, hex) the session must name that build; with identity or
     admit the admission rules of apps/os/session.c apply."""
     raw = bytes(raw)
-    require(PREFIX_BYTES + HEADER.size <= len(raw) <= MAX_BYTES, 'Invalid typed session size.')
+    require(PREFIX_BYTES + HEADER.size <= len(raw) <= STAGING_BYTES, 'Invalid typed session size.')
     magic, version, size, count, devices, flags, digest = HEADER.unpack_from(raw, PREFIX_BYTES)
     require((magic, version, size) == (SESSION_MAGIC, SESSION_VERSION, len(raw)), 'Invalid typed session header.')
     require(not flags & ~BIND_SID and not devices & ~sum(abi.DEVICES.values()), 'Unknown session devices or flags.')
@@ -221,7 +226,6 @@ def session_decode(raw, identity=None, admit=False):
                 'The NPU record declares no slots, in-flight depth or graphs.')
     if LARGE in extents:
         require(len(extents[LARGE]) % abi.LARGE.size == 0 and
-                len(extents[LARGE]) // abi.LARGE.size <= (MAX_BYTES - PREFIX_BYTES - 64) // abi.LARGE.size and
                 all(abi.LARGE.unpack_from(extents[LARGE], i)[0] == i // abi.LARGE.size
                     for i in range(0, len(extents[LARGE]), abi.LARGE.size)), 'Malformed large-region records.')
     if USB_MEMORY in extents:
@@ -233,6 +237,14 @@ def session_decode(raw, identity=None, admit=False):
         require(len(value)==856 and value[:PREFIX_BYTES]==raw[:PREFIX_BYTES], 'JPEG extent prefix differs.')
         require(struct.unpack_from('<3Q',value,PREFIX_BYTES)==(0x415337334a504132,4,856), 'Invalid camera JPEG extent header.')
         require(not any(value[768:832]), 'Camera JPEG extent must not fabricate fixture or reference identity.')
+    if TIME in extents:
+        # apps/os/session.c time_server_valid: a unicast address, a port, zero padding, and the radio granted.
+        value = extents[TIME]
+        require(len(value) == 8, 'Invalid time server extent size.')
+        address, (port, reserved) = value[:4], struct.unpack_from('<HH', value, 4)
+        require(port and not reserved and any(address) and address != b'\xff' * 4 and address[0] != 127 and
+                not 224 <= address[0] <= 239, 'The time server extent names no unicast address and port.')
+        require(devices & abi.DEVICES['radio'], 'A time server extent needs the radio device.')
     if identity is not None:
         require(digest.hex() == identity, 'Session image identity differs from the image build ID.')
     run = None
@@ -279,6 +291,8 @@ def session_bytes(prefix, services, run, devices, flags=0):
         body.extend(bytes((-len(data)) % 8))
     raw = bytes(prefix) + HEADER.pack(SESSION_MAGIC, SESSION_VERSION, PREFIX_BYTES + HEADER.size + len(body),
                                     len(records), devices, flags, bytes(prefix[48:80])) + body
+    # This producer still targets images with a fixed sealed session buffer.
+    require(len(raw) <= MAX_BYTES, 'Invalid typed session size.')
     session_decode(raw, bytes(prefix[48:80]).hex())
     return raw
 
@@ -351,9 +365,14 @@ def decode_failure(raw, epoch, generation):
             actual_generation in (generation, 0), 'Failure result is absent or belongs to another session.')
     require(used == FAILURE.size and used <= len(raw) - RESULT.size, 'Failure record has the wrong length.')
     payload = raw[RESULT.size:RESULT.size + used]
-    magic, version, context, site, value, caller, core, reserved, counter = FAILURE.unpack(payload)
-    require((magic, version, reserved) == (FAILURE_MAGIC, FAILURE_VERSION, 0) and context in FAILURE_CONTEXTS and core < 8,
-            'Failure record is malformed.')
+    magic, version = struct.unpack_from('<QI', payload)
+    require(magic == FAILURE_MAGIC and version in (1, FAILURE_VERSION), 'Failure record is malformed.')
+    if version == 1:
+        _, _, context, site, value, caller, core, reserved, counter = FAILURE_V1.unpack(payload)
+        require(reserved == 0, 'Failure record is malformed.')
+    else:
+        _, _, context, value, caller, core, site, counter = FAILURE.unpack(payload)
+    require(context in FAILURE_CONTEXTS and core < 8, 'Failure record is malformed.')
     return {'context': FAILURE_CONTEXTS[context], 'site': site, 'value': value, 'caller': caller, 'core': core,
             'counter': counter, 'generation_bound': actual_generation != 0}, payload
 

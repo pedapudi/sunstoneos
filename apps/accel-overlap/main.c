@@ -22,6 +22,7 @@
  * 100 ms period. The counts latch at each period end, so both banks are sampled 3 ms before and 2 ms after each of five
  * period ends, with the jobs collected so far, and the devices stop after the last sample. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_npu_queue_service.h"
 #include "gpu_queue.h"
@@ -139,6 +140,7 @@ static struct accel_overlap_sweep_result sweep_result;  /* its base is copied fr
 static uint32_t chase_histogram[HISTOGRAM];
 static atomic_uint chase_run, chase_done, chase_ready;
 static StaticTask_t chase_tcb;
+SS_LINKED_TASKS(chase, chase_tcb);
 static StackType_t chase_stack[1024];
 static TaskHandle_t chase_task;
 static struct accel_overlap_sweep *chase_phase;
@@ -177,6 +179,8 @@ static atomic_uint_fast64_t pipeline_end, stream_sweeps;
 static atomic_uint gpu_outstanding;     /* GPU jobs submitted and not yet collected */
 static atomic_uint npu_ready;
 static StaticTask_t npu_tcb, stream_tcb[STREAM_WORKERS];
+SS_LINKED_TASKS(producer, npu_tcb);
+SS_LINKED_TASKS(streams, stream_tcb);
 static StackType_t npu_stack[4096], stream_stack[STREAM_WORKERS][1024];
 static TaskHandle_t npu_task, main_task, stream_task[STREAM_WORKERS];
 static struct accel_overlap_phase *current;
@@ -728,7 +732,9 @@ static void gpu_serial(struct accel_overlap_device *d)
     summarise(&d->trip, gpu_histogram[1]);
 }
 #endif
-/* Jobs in flight may not share an output range (drivers/gpu/pvr_compute_fast.c, conflicts): each of the GPU_QUEUE_DEPTH jobs
+enum { GPU_PIPELINE_JOBS = 4 }; /* Output regions rotated by this workload. */
+
+/* Jobs in flight may not share an output range (drivers/gpu/pvr_compute_fast.c, conflicts): each of the GPU_PIPELINE_JOBS jobs
  * in flight writes its own slot of the output lease, a whole number of cache lines apart. */
 static void gpu_slot(unsigned slot)
 {
@@ -767,7 +773,7 @@ static void gpu_slot_jobs(uint32_t rotation)
 {
     struct accel_overlap_large_phase *l = large_phase;
     const volatile uint32_t *base = gpu_out;
-    for (unsigned slot = 0; slot < GPU_QUEUE_DEPTH; ++slot) {
+    for (unsigned slot = 0; slot < GPU_PIPELINE_JOBS; ++slot) {
         uint64_t trip[2];
         for (unsigned synced = 0; synced < 2; ++synced) {
             gpu_slot(slot);
@@ -805,14 +811,14 @@ static void gpu_pipelined(struct accel_overlap_device *d)
     gpu_job.binding[1].sync_bytes = GPU_INPUT_SYNC;
 #endif
     last_live = now();
-    d->depth = GPU_QUEUE_DEPTH;
+    d->depth = GPU_PIPELINE_JOBS;
     const uint32_t first = gpu_sequence + 1u;
     uint32_t submitted = 0, collected = 0;
     const uint64_t began = now();
     for (;;) {
         const int more = now() < atomic_load_explicit(&pipeline_end, memory_order_acquire);
-        while (more && submitted - collected < GPU_QUEUE_DEPTH) {
-            gpu_slot(submitted % GPU_QUEUE_DEPTH); gpu_submit(); ++submitted;
+        while (more && submitted - collected < GPU_PIPELINE_JOBS) {
+            gpu_slot(submitted % GPU_PIPELINE_JOBS); gpu_submit(); ++submitted;
 #ifdef ACCEL_OVERLAP_LARGE
             gpu_job.binding[1].sync_bytes = 0;  /* the first job cleaned the rewritten inputs; the others leave them alone */
 #endif
@@ -835,7 +841,7 @@ static void gpu_pipelined(struct accel_overlap_device *d)
     gpu_slot(0);
     /* The last job of every slot wrote the same sums. */
     const volatile uint32_t *base = gpu_out;
-    for (unsigned slot = 0; slot < GPU_QUEUE_DEPTH && slot < collected; ++slot) {
+    for (unsigned slot = 0; slot < GPU_PIPELINE_JOBS && slot < collected; ++slot) {
         gpu_out = base + slot * (GPU_SLOT_BYTES / 4u);
         const uint32_t differs = gpu_output_differs(rotation);
         gpu_out = base;
@@ -925,7 +931,7 @@ void accel_overlap_main(const struct ss_grant *grant)
     void *in, *out, *stream, *chase = 0;
     if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count != 2 ||
         ss_memory_acquire(GPU_INPUT_SYNC, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
-        ss_memory_acquire(GPU_QUEUE_DEPTH * GPU_SLOT_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
+        ss_memory_acquire(GPU_PIPELINE_JOBS * GPU_SLOT_BYTES, SS_MEMORY_READ | SS_MEMORY_GPU_WRITE, &out) != SS_MEMORY_OK)
         fail(0x070, grant->region_count);
     if (ss_memory_acquire((size_t)STREAM_AREAS * STREAM_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &stream) != SS_MEMORY_OK) fail(0x062, 0);
     atomic_store_explicit(&stream_area, stream, memory_order_release);
@@ -946,6 +952,7 @@ void accel_overlap_main(const struct ss_grant *grant)
     if (!result.initial_top) fail(0x072, 0);
     clock_words();
     const struct gpu_queue_context_config config = {.job_us = 200000, .program = &gpu_queue_program, .lease_count = 2,
+        .outstanding_jobs = GPU_PIPELINE_JOBS,
         .lease = {{.address = (uintptr_t)out}, {.address = (uintptr_t)in}}};
     struct gpu_queue_lease_info info[2];
     if (gpu_queue_context_create(&config, 4000, &context, info) != GPU_QUEUE_OK) fail(0x073, 0);

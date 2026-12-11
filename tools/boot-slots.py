@@ -15,20 +15,29 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from card_ddr_layout import PAIRED_SECTORS, RECORD_SECTORS
 import memory_layout
 
 SECTOR = 512
 HEADER_SECTORS = {'A': 8192, 'B': 16384}
 BOOT_AREA_SECTORS = 40960
-ALLOCATION_UNIT = 8192  # 4 MiB, a common SD erase/allocation unit.
+LEGACY_ALLOCATION_UNIT = 8192  # Historical schema 1 extent granularity.
+# SD Physical Layer Simplified Specification 9.10, sections 4.10.2.4 and
+# 4.10.2.9 (SD Status AU_SIZE and UHS_AU_SIZE).
+SD_ALLOCATION_UNITS = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
+                       16384, 24576, 32768, 49152, 65536, 131072)
 SLOT_MAGIC = int.from_bytes(b'AS73SLOT', 'big')
 VERSION, EXTENTS, IMAGE, ASSET = 1, 4, 1, 2
+# The application image area's extent: the image's load segments from app_area[0], copied as one span
+# (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
+AREA = 3
 # Header flag: stage 2 enters the slot on any cold boot of the card gate, not only a boot-once boot (rule 3 of
 # docs/designs/card-boot.md, stage 4). Only an image that stops itself may carry it: the linked stop-on-finish
 # profile (apps/os/services.c, os_resident_test_profile) ends renewal when the application finishes.
 AUTONOMOUS = 1
 STOP_ON_FINISH_PROFILE = struct.pack('<3Q', 0x3154534554525353, 1, 0x5000)
 LOAD_BASE, LOAD_LIMIT = memory_layout.record()['boot_slot_load']
+AREA_BASE, AREA_LIMIT = memory_layout.record()['app_area']
 HEADER = struct.Struct('<QIIQQIIQ16x')
 EXTENT = struct.Struct('<QQQII32s')
 ALLOCATION_KIND = 'a733-boot-slot-allocation'
@@ -90,13 +99,16 @@ def check_header(raw, slot, card_sectors):
                 return 'fields', None
             continue
         size = sectors(length)
-        if (kind != (ASSET if i else IMAGE) or reserved or not length
-                or length > LOAD_LIMIT - LOAD_BASE or first < BOOT_AREA_SECTORS
+        area = i and kind == AREA
+        base, limit = (AREA_BASE, AREA_LIMIT) if area else (LOAD_BASE, LOAD_LIMIT)
+        if ((not area and kind != (ASSET if i else IMAGE)) or reserved or not length
+                or first < BOOT_AREA_SECTORS
                 or first > card_sectors or size > card_sectors - first
-                or load < LOAD_BASE or load > LOAD_LIMIT or length > LOAD_LIMIT - load):
+                or load < base or load > limit or length > limit - load):
             return 'fields', None
         for other in extents:
-            if not (load + length <= other['load'] or other['load'] + other['bytes'] <= load) or not (
+            if (area and other['kind'] == AREA) or not (
+                    load + length <= other['load'] or other['load'] + other['bytes'] <= load) or not (
                     first + size <= other['first_sector']
                     or other['first_sector'] + sectors(other['bytes']) <= first):
                 return 'fields', None
@@ -176,36 +188,57 @@ def training_units(allocation):
 
 
 def check_allocation(allocation, card_sectors, sector0):
-    if (allocation.get('schema') != 1 or allocation.get('kind') != ALLOCATION_KIND
+    schema = allocation.get('schema')
+    if (type(schema) is not int or schema not in (1, 2) or allocation.get('kind') != ALLOCATION_KIND
             or allocation.get('owner') != 'SunstoneOS'
             or allocation.get('headers') != HEADER_SECTORS
             or allocation.get('card_sectors') != card_sectors):
         raise ValueError('Allocation does not describe this card image layout')
     if sha(sector0) != allocation.get('mbr_sha256'):
         raise ValueError('Partition sector changed since allocation')
+    if schema == 2:
+        unit = allocation.get('allocation_unit_sectors')
+        if type(unit) is not int or unit not in SD_ALLOCATION_UNITS:
+            raise ValueError('Schema 2 requires a valid SD Status allocation unit')
+        if unit > HEADER_SECTORS['A']:
+            raise ValueError('Slot A header shares the reported allocation unit with boot0')
+    else:
+        if 'allocation_unit_sectors' in allocation:
+            raise ValueError('Schema 1 uses legacy alignment without an SD Status allocation unit')
+        unit = 1  # Schema 1 checks extent overlap in sectors after validating 4 MiB ownership.
+
+    def valid_extent(extent, minimum):
+        return (isinstance(extent, dict) and set(extent) == {'first', 'blocks'}
+                and type(extent['first']) is int and type(extent['blocks']) is int
+                and BOOT_AREA_SECTORS <= extent['first']
+                and minimum <= extent['blocks'] <= card_sectors - extent['first'])
+
+    def shared_unit(a, b):
+        return (a['first'] // unit <= (b['first'] + b['blocks'] - 1) // unit
+                and b['first'] // unit <= (a['first'] + a['blocks'] - 1) // unit)
+
     slots = allocation.get('slots', {})
     if set(slots) != {'A', 'B'}:
         raise ValueError('Allocation must assign exactly slots A and B')
     for name, s in slots.items():
-        if (s['first'] % ALLOCATION_UNIT or s['blocks'] % ALLOCATION_UNIT or not s['blocks']
-                or s['first'] < BOOT_AREA_SECTORS or s['first'] + s['blocks'] > card_sectors):
-            raise ValueError('Slot %s is not whole allocation units beyond the boot area' % name)
-    if overlaps(slots['A']['first'], slots['A']['blocks'], slots['B']['first'], slots['B']['blocks']):
-        raise ValueError('Slots overlap')
+        if not valid_extent(s, 1):
+            raise ValueError('Slot %s is outside the card payload area' % name)
+        if schema == 1 and (s['first'] % LEGACY_ALLOCATION_UNIT or s['blocks'] % LEGACY_ALLOCATION_UNIT):
+            raise ValueError('Legacy slot %s is not composed of whole 4 MiB units' % name)
+    if shared_unit(slots['A'], slots['B']):
+        raise ValueError('Slots overlap in sectors or in the reported allocation unit')
     owned = list(slots.values())
-    for record in training_units(allocation).values():
-        # The DRAM training record has one allocation unit of its own
-        # (docs/designs/dram-training-restore.md).
-        if (set(record) != {'first', 'blocks'} or record['first'] % ALLOCATION_UNIT
-                or record['blocks'] != ALLOCATION_UNIT or record['first'] < BOOT_AREA_SECTORS
-                or record['first'] + record['blocks'] > card_sectors):
-            raise ValueError('The training record is not one allocation unit beyond the boot area')
-        if any(overlaps(record['first'], record['blocks'], s['first'], s['blocks']) for s in owned):
-            raise ValueError('The training record overlaps a slot or another record')
+    for copy, record in training_units(allocation).items():
+        minimum = RECORD_SECTORS if copy == 'single' else PAIRED_SECTORS
+        if not valid_extent(record, minimum):
+            raise ValueError('Training record %s needs at least %d sectors beyond the boot area' % (copy, minimum))
+        if schema == 1 and (record['first'] % LEGACY_ALLOCATION_UNIT or record['blocks'] != LEGACY_ALLOCATION_UNIT):
+            raise ValueError('Legacy training record %s is not one 4 MiB unit' % copy)
+        if any(shared_unit(record, s) for s in owned):
+            raise ValueError('The training record overlaps a slot or another record in sectors or in the reported allocation unit')
         owned.append(record)
     for p in mbr_partitions(sector0) or []:
-        if overlaps(p['first'], p['blocks'], 0, BOOT_AREA_SECTORS) or any(
-                overlaps(p['first'], p['blocks'], s['first'], s['blocks']) for s in owned):
+        if shared_unit(p, {'first': 0, 'blocks': BOOT_AREA_SECTORS}) or any(shared_unit(p, s) for s in owned):
             raise ValueError('Partition %#x at sector %d overlaps the boot area or a slot'
                              % (p['type'], p['first']))
     return slots
@@ -245,8 +278,9 @@ def allocate(args):
                 raise ValueError('Header sector %d holds data that is not a slot header' % sector)
     finally:
         os.close(fd)
-    allocation = {'schema': 1, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
+    allocation = {'schema': 2, 'kind': ALLOCATION_KIND, 'owner': 'SunstoneOS',
                   'card_sectors': card_sectors, 'headers': HEADER_SECTORS,
+                  'allocation_unit_sectors': args.allocation_unit_sectors,
                   'slots': {'A': parse_extent(args.slot_a), 'B': parse_extent(args.slot_b)},
                   **({'training_record': parse_extent(args.training_record)} if args.training_record else {}),
                   **({'training_records': {'A': parse_extent(pair_a), 'B': parse_extent(pair_b)}} if pair_a else {}),
@@ -360,8 +394,10 @@ def plan(args):
         if session_path:
             loads.append(((Path(session_path), 0x41f00000), ASSET))
         loads += [(parse_load(a), ASSET) for a in args.asset]
+        if getattr(args, 'area', None):
+            loads.append((parse_load(args.area), AREA))
         if len(loads) > EXTENTS:
-            raise ValueError('A slot holds one image and at most three assets')
+            raise ValueError('A slot holds one image and at most three assets or area extents')
         payload, extents, sector = bytearray(), [], region['first']
         for (path, load), kind in loads:
             data = bound_session if session_path and load == 0x41f00000 and Path(path) == Path(session_path) else Path(path).read_bytes()
@@ -501,8 +537,10 @@ def main(argv=None):
     p.add_argument('--backup', required=True)
     p.add_argument('--slot-a', required=True, metavar='FIRST:BLOCKS')
     p.add_argument('--slot-b', required=True, metavar='FIRST:BLOCKS')
+    p.add_argument('--allocation-unit-sectors', type=address, required=True,
+                   help='allocation unit reported by this card in SD Status, in 512-byte sectors')
     p.add_argument('--training-record', metavar='FIRST:BLOCKS',
-                   help='one allocation unit for the DRAM training record')
+                   help='extent for the DRAM training record')
     p.add_argument('--training-record-a', metavar='FIRST:BLOCKS', help='paired record copy A')
     p.add_argument('--training-record-b', metavar='FIRST:BLOCKS', help='paired record copy B')
     p.add_argument('--output', required=True)
@@ -512,6 +550,8 @@ def main(argv=None):
     p.add_argument('--image', required=True, metavar='PATH@LOAD')
     p.add_argument('--entry', required=True, type=address)
     p.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
+    p.add_argument('--area', metavar='PATH@LOAD',
+                   help='The application image area: the bytes of the image\'s load segments from LOAD, gaps zero')
     p.add_argument('--os-session', help='Unassigned zero-epoch typed OS session; bind its slot generation')
     p.add_argument('--legacy-os-session', action='store_true', help='Use the historical fixed recorded OS session layout')
     p.add_argument('--container', help='prepare-microsd-boot.py manifest to install after the slot')

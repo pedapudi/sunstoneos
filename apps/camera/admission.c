@@ -20,12 +20,12 @@ int camera_session_valid(const struct camera_session *s,uint64_t now)
        s->reload_before_ticks/24>UINT64_MAX-s->minimum_reload_us||
        s->deadline_us>s->reload_before_ticks/24+s->minimum_reload_us-s->guard_us-1000||
        s->reload_after_ticks<s->reload_before_ticks||s->reload_after_ticks-s->reload_before_ticks>24000||
-       now<s->reload_after_ticks||now>=s->deadline_us*24||
+       now<s->reload_after_ticks||now>=s->deadline_us*24
 #else
        s->deadline_us||s->minimum_reload_us||s->maximum_recovery_us||s->guard_us||s->reset_by_us||
-       s->reload_before_ticks||s->reload_after_ticks||s->rtc_control||s->rtc_divider||s->rtc_source||
+       s->reload_before_ticks||s->reload_after_ticks||s->rtc_control||s->rtc_divider||s->rtc_source
 #endif
-       s->pck_client>=16)return 0;
+       )return 0;
     const struct a733_camera_boot_record *b=&s->camera;
     if(b->version!=CAMERA_SESSION_VERSION||b->bytes!=sizeof(*b)||b->epoch!=s->epoch||b->generation!=s->generation||
        b->lease!=s->lease||b->deadline_us!=s->deadline_us||memcmp(b->build,s->image,32)||

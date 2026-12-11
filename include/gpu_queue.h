@@ -3,18 +3,18 @@
 /* The GPU compute queue: the application interface of the OS GPU compute
  * service (docs/designs/gpu-compute-queue.md).
  *
- * An application creates one context with one program and up to
- * GPU_QUEUE_LEASES leases of memory it owns. The native path retains
- * up to GPU_QUEUE_DEPTH jobs across all clients and returns one completion
+ * An application creates a context with one program and declares its memory
+ * leases and submission shape. The native path retains
+ * the declared number of outstanding jobs across all clients and returns one completion
  * record per job. A job binds leased ranges in place, gives
  * a grid of workgroups and a small argument block, and carries the
  * application's sequence number. The queue copies the job description, never
  * buffer contents. It never computes a job on the CPU; REFUSED and FAULT
  * records leave that choice to the application.
  *
- * Immutable image admission binds at most GPU_QUEUE_CLIENTS client tasks before scheduling.
+ * Immutable image admission binds client tasks before scheduling.
  * Each context handle belongs to its registered task. The owner creates the
- * context and controls its device lifetime; the peer joins the shared map.
+ * context and controls its device lifetime. Admitted peers join the shared map.
  * Every call runs in task context. Plain C with no FreeRTOS types, so host
  * checks and application code share these definitions. */
 #include <stddef.h>
@@ -26,48 +26,15 @@ extern "C" {
 #define GPU_QUEUE_STATIC_ASSERT _Static_assert
 #endif
 
-/* Capacities of the build. Each is a build parameter (CMake cache variable
- * SUNSTONE_GPU_QUEUE_<NAME>, passed as a compile definition to the OS and the
- * application alike). gpu_queue_open and gpu_queue_context_create refuse a
- * request above them (docs/designs/gpu-compute-queue.md). The defaults below
- * are the smallest values that cover the in-tree applications, not a limit of
- * the design.
- * A context and a program are one each: the firmware compute context and the
- * program pages are single objects of the queue. */
-#ifndef GPU_QUEUE_CLIENTS
-#define GPU_QUEUE_CLIENTS 2u      /* caller tasks that own a job slot and a completion queue */
-#endif
-#ifndef GPU_QUEUE_DEPTH
-#define GPU_QUEUE_DEPTH 4u        /* jobs retained across all clients */
-#endif
-#ifndef GPU_QUEUE_LEASES
-#define GPU_QUEUE_LEASES 4u       /* leases of granted regions per context */
-#endif
-#ifndef GPU_QUEUE_BINDINGS
-#define GPU_QUEUE_BINDINGS 4u     /* bound ranges per job */
-#endif
-#ifndef GPU_QUEUE_ARGUMENT_BYTES
-#define GPU_QUEUE_ARGUMENT_BYTES 64u /* argument bytes per job */
-#endif
-/* Pages the context's GPU translation tables may use: the root, the directory
- * pages and one leaf table for each 2 MiB the session maps (pvr_gpu_vm_require,
- * drivers/gpu/pvr_gpu_vm.c). The leases dominate: the build needs about one
- * page for each 2 MiB of leased GPU region plus the 1 GiB directory pages.
- * Context creation refuses a map that needs more (platform/a733/gpu_queue.c). */
-#ifndef GPU_QUEUE_TABLE_PAGES
-#define GPU_QUEUE_TABLE_PAGES 32u
-#endif
-/* USC code: the two 4 KiB program pages of the payload, less one cache line.
- * This is the payload layout (platform/a733/gpu_queue.c: PROGRAM_GPU maps two
- * pages), not a free parameter. */
-#define GPU_QUEUE_PROGRAM_PAGES 2u
-#define GPU_QUEUE_PROGRAM_BYTES (GPU_QUEUE_PROGRAM_PAGES * 4096u - 64u)
-GPU_QUEUE_STATIC_ASSERT(GPU_QUEUE_CLIENTS >= 1 && GPU_QUEUE_DEPTH >= 1 && GPU_QUEUE_LEASES >= 1 &&
-    GPU_QUEUE_BINDINGS >= 1 && GPU_QUEUE_ARGUMENT_BYTES % 4 == 0, "GPU queue capacities");
-/* A binding and a lease index are 16-bit fields of the job record; the
- * argument and binding counts are 16-bit fields. */
-GPU_QUEUE_STATIC_ASSERT(GPU_QUEUE_LEASES <= 0xffffu && GPU_QUEUE_BINDINGS <= 0xffffu &&
-    GPU_QUEUE_ARGUMENT_BYTES <= 0xffffu, "GPU queue record fields");
+/* The original small descriptors carry their arrays inline. A span can
+ * supply larger arrays without changing those callers or the firmware ABI. */
+#define GPU_QUEUE_INLINE_LEASES 4u
+#define GPU_QUEUE_INLINE_BINDINGS 4u
+#define GPU_QUEUE_INLINE_ARGUMENT_BYTES 64u
+/* Source names used by applications that fill the inline descriptors. */
+#define GPU_QUEUE_LEASES GPU_QUEUE_INLINE_LEASES
+#define GPU_QUEUE_BINDINGS GPU_QUEUE_INLINE_BINDINGS
+#define GPU_QUEUE_ARGUMENT_BYTES GPU_QUEUE_INLINE_ARGUMENT_BYTES
 #define GPU_QUEUE_WAIT_FOREVER UINT32_MAX
 #define GPU_QUEUE_LEASE_ALIGN (UINT64_C(2) << 20)
 
@@ -173,9 +140,19 @@ struct gpu_queue_context_config {
     uint64_t job_us;           /* at least 1 */
     const struct gpu_queue_program *program;
     uint32_t lease_count, reserved;
-    struct gpu_queue_lease_request lease[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_request lease[GPU_QUEUE_INLINE_LEASES];
     uint32_t priority;         /* enum gpu_queue_priority; fixed until destruction */
     uint32_t payload_cache;    /* enum gpu_queue_payload_cache; fixed mapping */
+    /* Retained native jobs, including completed jobs whose records are owed.
+     * Zero uses one payload page of native slots. The worker path has one
+     * outstanding job per client and accepts zero or one here. */
+    uint32_t outstanding_jobs;
+    /* Use lease_count entries from this span when present. Keep the span
+     * mapped and immutable until CREATE completes, including across a timeout. */
+    const struct gpu_queue_lease_request *lease_requests;
+    /* Nonzero max_bindings declares the maximum job shape for this context.
+     * Zero selects the shape represented by the original inline job arrays. */
+    uint16_t max_bindings, max_argument_bytes;
 };
 
 /* One buffer range of a job. The program receives the GPU address
@@ -220,11 +197,27 @@ struct gpu_queue_job {
     uint32_t groups[3];
     uint32_t reserved;
     uint64_t not_after_us;
-    struct gpu_queue_binding binding[GPU_QUEUE_BINDINGS];
-    unsigned char arguments[GPU_QUEUE_ARGUMENT_BYTES];
+    struct gpu_queue_binding binding[GPU_QUEUE_INLINE_BINDINGS];
+    unsigned char arguments[GPU_QUEUE_INLINE_ARGUMENT_BYTES];
+    /* When present, these spans supply bindings and argument_bytes
+     * entries. Keep them mapped and immutable until submission returns. */
+    const struct gpu_queue_binding *binding_data;
+    const unsigned char *argument_data;
 };
-GPU_QUEUE_STATIC_ASSERT(sizeof(struct gpu_queue_job) == 32 + 16 * GPU_QUEUE_BINDINGS + GPU_QUEUE_ARGUMENT_BYTES,
-    "job record: 32-byte header, the bindings and the arguments");
+
+static inline const struct gpu_queue_binding *gpu_queue_job_bindings(const struct gpu_queue_job *job)
+{ return job->binding_data ? job->binding_data : job->binding; }
+
+static inline const unsigned char *gpu_queue_job_arguments(const struct gpu_queue_job *job)
+{ return job->argument_data ? job->argument_data : job->arguments; }
+
+/* Check the representation before dereferencing a span. The context and
+ * its program ABI additionally bound each submitted shape. */
+static inline int gpu_queue_job_has_bindings(const struct gpu_queue_job *job)
+{ return job->binding_data || job->bindings <= GPU_QUEUE_INLINE_BINDINGS; }
+
+static inline int gpu_queue_job_has_arguments(const struct gpu_queue_job *job)
+{ return job->argument_data || job->argument_bytes <= GPU_QUEUE_INLINE_ARGUMENT_BYTES; }
 
 /* kick_to_done_us covers command publication through the interrupt's
  * acquisition of the completed timeline, in microseconds. */
@@ -235,14 +228,23 @@ struct gpu_queue_record {
 };
 GPU_QUEUE_STATIC_ASSERT(sizeof(struct gpu_queue_record) == 16, "completion record");
 
-/* Once per boot, by the owner task. Waits at most wait_ticks for the device to open and the
- * context to become ready; info receives one entry per lease. */
+/* The owner creates a context and waits at most wait_ticks for it to become
+ * ready. The first context opens the device and may be shared with admitted
+ * peers. Later contexts use the open device and belong to the owner task.
+ * If supplied, info receives one entry per lease. A timeout leaves the
+ * request pending for the next creation call to collect. */
 int gpu_queue_context_create(const struct gpu_queue_context_config *, uint32_t wait_ticks,
                              struct gpu_queue_context *, struct gpu_queue_lease_info *info);
-/* The second task, registered by immutable image admission, joins the owner
+/* Destroy an additional context after collecting all its records. The worker
+ * waits for firmware cleanup and translation invalidation before releasing
+ * its memory. A timeout leaves destruction pending for the next call. */
+int gpu_queue_context_destroy(struct gpu_queue_context, uint32_t wait_ticks);
+/* A peer task registered by immutable image admission joins the owner
  * context and receives its shared leases. It uses the same trusted program
  * and map, with independent application sequences and completion records. */
 int gpu_queue_context_join(struct gpu_queue_context *, struct gpu_queue_lease_info *info);
+/* Join a context that has more leases than the inline descriptor holds. */
+int gpu_queue_context_join_sized(struct gpu_queue_context *, struct gpu_queue_lease_info *info, uint32_t capacity);
 /* Nonblocking native submission executes in the calling task through a fixed
  * EL1 entry, writes the client ring and kicks firmware. OK owes a completion.
  * Buffer ranges and command storage remain owned until collection. */
@@ -250,10 +252,11 @@ int gpu_queue_submit(struct gpu_queue_context, const struct gpu_queue_job *);
 /* Return the context-bound firmware fence. A nonzero returned serial also
  * identifies retained work after an uncertain kick returns FAULT. */
 int gpu_queue_submit_fence(struct gpu_queue_context,const struct gpu_queue_job *,struct gpu_queue_fence *);
-/* Submit up to DEPTH jobs from one kernel entry, returning a contiguous
- * accepted prefix and one fence per accepted or uncertain job. A non-OK result leaves that
- * prefix owned by the GPU. Slots and declared output ranges remain owned until
- * collected; overlapping output ranges return BUSY. */
+/* Submit up to the context's outstanding job count from one kernel entry.
+ * Keep jobs immutable and both arrays mapped and disjoint until return.
+ * The accepted prefix includes fences for accepted or uncertain jobs.
+ * Slots and output ranges remain owned until collection. An overlapping
+ * output range returns BUSY. */
 int gpu_queue_submit_batch(struct gpu_queue_context,const struct gpu_queue_job *,uint32_t count,
     struct gpu_queue_fence *,uint32_t *accepted);
 /* Collect a specific fence, including out of submission order. */

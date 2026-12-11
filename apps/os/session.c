@@ -87,6 +87,24 @@ static int usb_memory_extent_valid(const void *raw)
 #endif
 }
 #endif
+/* The declared time server: a unicast address (not 0, broadcast, loopback or multicast), a port, zero padding, and a
+ * session that grants the radio. */
+static int time_server_valid(const void *raw,uint32_t devices)
+{
+    size_t bytes=0;const struct ss_time_server_fact *t=os_session_extent(raw,SS_EXTENT_TIME,&bytes);
+    if(!t)return 1;
+    const uint8_t first=t->address[0];
+    const int zero=!(t->address[0]|t->address[1]|t->address[2]|t->address[3]);
+    const int broadcast=(t->address[0]&t->address[1]&t->address[2]&t->address[3])==0xff;
+    return bytes==sizeof(*t)&&(devices&SS_DEVICE_RADIO)&&t->port&&!t->reserved&&!zero&&!broadcast&&
+        first!=127&&(first<224||first>239);
+}
+int os_time_server(uint8_t address[4],uint16_t *port)
+{
+    size_t bytes=0;const struct ss_time_server_fact *t=os_session_extent(board_session_sealed(),SS_EXTENT_TIME,&bytes);
+    if(!t||bytes!=sizeof(*t))return 0;
+    memcpy(address,t->address,4);*port=t->port;return 1;
+}
 /* The named refusal: *why is the A733_DECODE_* sub-term of the rule that refused the session (include/a733_admission_refusal.h). */
 #define REFUSE(sub) do{if(why)*why=(sub);return 0;}while(0)
 /* The headset library's start entry: absent (null) in an image that does not link it. */
@@ -110,6 +128,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
 #else
     if(os_session_extent(raw,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
 #endif
+    if(!time_server_valid(raw,h->devices))REFUSE(A733_DECODE_EXTENT);
     uint32_t capture=h->devices&(SS_DEVICE_AUDIO_I2S|SS_DEVICE_AUDIO_HEADSET);
     if(capture&&(capture&(capture-1)))REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_USB_CLASSES
@@ -193,10 +212,14 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     size_t jpeg_bytes=0;const struct a733_jpeg_session *jpeg=os_session_extent(raw,SS_EXTENT_JPEG,&jpeg_bytes);
     if(!jpeg||jpeg_bytes!=sizeof(*jpeg)||memcmp(&jpeg->board,&out->board,sizeof(out->board))||
        jpeg->magic!=A733_JPEG_SESSION_MAGIC||jpeg->version!=4||jpeg->bytes!=sizeof(*jpeg)||
-       !jpeg->owner||!jpeg->authority||jpeg->pck_client>=16||jpeg->pck_client==out->board.pck_client||
+       !jpeg->owner||!jpeg->authority||jpeg->pck_client>UINT32_MAX||jpeg->pck_client==out->board.pck_client||
        jpeg->module!=A733_VIDEO_VENDOR_MODULE||jpeg->module_hz!=A733_VIDEO_VENDOR_HZ||
        jpeg->supply_uv!=800000||jpeg->supply_rail!=A733_RAIL_DCDC2||
        jpeg->iommu_gates[0]!=0x10007||jpeg->iommu_gates[1]!=0x10007)REFUSE(A733_DECODE_EXTENT);
+    if((out->granted&OS_GRANT_NPU)&&jpeg->pck_client==out->npu.pck_client)REFUSE(A733_DECODE_EXTENT);
+#ifdef SUNSTONE_A733_OS_GPU
+    if(jpeg->pck_client==OS_GPU_CLIENT)REFUSE(A733_DECODE_EXTENT);
+#endif
     const uint64_t owners[]={out->board.pmic_owner,out->board.usb0_owner,out->board.typec_owner,
         out->board.usb2_owner,out->thermal_owner,out->board.latch_owner,out->board.latch_m_owner};
     for(unsigned i=0;i<sizeof(owners)/sizeof(owners[0]);++i)if(jpeg->owner==owners[i])REFUSE(A733_DECODE_EXTENT);

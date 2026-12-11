@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Forced EL1 table walks on a pinned Cortex-A76 task in the OS image. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "a733_cpu_coherence.h"
@@ -13,6 +14,7 @@ void table_walks_main(const struct ss_grant *grant);
 void table_walks_init(void);
 static struct table_walk_result result;
 static StaticTask_t worker_state;
+SS_LINKED_TASKS(workers, worker_state);
 static StackType_t worker_stack[1024];
 static TaskHandle_t worker_task, main_task;
 static atomic_uint complete;

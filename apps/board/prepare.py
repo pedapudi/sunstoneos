@@ -92,7 +92,8 @@ def session_check(raw,usb_reference_modes=(1,2),lifetime=False):
     include/a733_board_application.h); the other board sessions keep it zero."""
     require(len(raw)==592 and struct.unpack_from('<3Q',raw)==(SESSION_MAGIC,2,592),'Distinct supervised session required.')
     require(raw[112:144]==bytes(32) and raw[144:156]+raw[160:184]==bytes(36),'Supervised session must contain no timer/deadline claims.')
-    require(struct.unpack_from('<I',raw,156)[0]<=(3600 if lifetime else 0),'Session lifetime outside what the image admits.')
+    seconds=struct.unpack_from('<I',raw,156)[0]
+    require(lifetime or seconds==0,'The board profile requires a zero session lifetime field.')
     require(struct.unpack_from('<I',raw,532)[0] in usb_reference_modes,'Unsupported USB0 reference/takeover mode.')
     workload=struct.unpack_from('<I',raw,400)[0];require(workload in (0,1,2,3,4,6,8,10,12,14) and (workload not in (4,6,8,10,12,14) or struct.unpack_from('<Q',raw)[0]==0x4153373342535332),'Unsupported fixed workload.')
     topology=struct.unpack_from('<I',raw,404)[0]

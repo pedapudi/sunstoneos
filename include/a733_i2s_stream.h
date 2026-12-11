@@ -3,9 +3,6 @@
 #include "a733_i2s.h"
 
 #define A733_I2S_STREAM_PERIODS 8u
-/* Largest period payload. A profile chooses its period size up to this
- * compile-time capacity; one DMA page backs each period (dma_pool_session.c). */
-#define A733_I2S_PERIOD_CAPACITY 4096u
 #define A733_I2S0_TXFIFO (A733_I2S0_BASE + 0x20u)
 enum a733_i2s_route { A733_I2S_ROUTE_I2S0, A733_I2S_ROUTE_HDMI3 };
 enum a733_i2s_direction { A733_I2S_RECEIVE, A733_I2S_TRANSMIT };
@@ -40,6 +37,10 @@ struct a733_i2s_stream_profile {
     uint64_t operation_us; /* Finite health/register operation budget. */
     unsigned cyclic; /* Fixed private ring; live RX is checked-copy only. */
     enum a733_i2s_route route; /* Zero preserves I2S0; HDMI3 is fixed finite TX. */
+    /* CPU-only storage for one cyclic RX period, reserved for stream lifetime.
+     * Finite streams and transmitters leave both fields zero. */
+    void *rx_staging;
+    size_t rx_staging_bytes;
 };
 /* Catalogue: 2..8 equal whole-frame segments, one disjoint full allocation per
  * period, and one separate 64-byte descriptor slot per period. All metadata is
@@ -69,13 +70,12 @@ struct a733_i2s_stream {
     uint64_t deadline, time, timeout, generation, frames, bridge_deadline;
     enum a733_i2s_status status, outcome;
     unsigned channel, count, current, next, stage, dma_held, platform_held, priming;
-    uint64_t reported, raw_next, cyclic_since, cyclic_observed_us;
+    uint64_t reported, raw_next, cyclic_since, cyclic_observed_us, cyclic_window_us;
     struct a733_i2s_period snapshot_result;
     unsigned snapshot_state, cyclic_started;
     unsigned input_ended, end_slot, end_frames;
     uint64_t fifo_deadline, bridge_until;
     unsigned bridge_polls, bridge_passes;
-    _Alignas(64) unsigned char snapshot[A733_I2S_PERIOD_CAPACITY];
 };
 enum a733_i2s_status a733_i2s_stream_open(struct a733_i2s_stream *,
     const struct a733_i2s_stream_profile *, const struct a733_dma_transfer *,

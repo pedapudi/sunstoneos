@@ -7,6 +7,7 @@
  * own caches hold. The result carries the elapsed counter ticks of each pass
  * (first start to last finish) and the digests that prove the data was read. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -20,6 +21,7 @@ _Static_assert(configNUMBER_OF_CORES == BW_CORES, "eight physical cores required
 _Static_assert(sizeof(struct bw_result) <= 16384, "output grant");
 static struct bw_result result;
 static StaticTask_t state[BW_CORES];
+SS_LINKED_TASKS(workers, state);
 static StackType_t stack[BW_CORES][1024];
 static TaskHandle_t workers[BW_CORES], controller;
 static uint64_t *buffer;

@@ -15,10 +15,10 @@ static inline uint32_t os_cpu_return_el0_site(uint64_t esr)
 }
 /* The faulting address, for an instruction abort, a PC alignment fault and a
  * data abort; zero for the other classes, where FAR_EL1 is not defined. */
-static inline uint32_t os_cpu_return_el0_value(uint64_t esr,uint64_t far)
+static inline uint64_t os_cpu_return_el0_value(uint64_t esr,uint64_t far)
 {
     const unsigned class=(unsigned)(esr>>26)&0x3fu;
-    return class==0x20||class==0x22||class==0x24?(uint32_t)far:0;
+    return class==0x20||class==0x22||class==0x24?far:0;
 }
 /* The reserved stacks of apps/os/cpu-return-el0.S; absent from an image that
  * does not link it. */

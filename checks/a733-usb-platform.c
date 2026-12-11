@@ -10,6 +10,8 @@ struct word {uintptr_t a;uint32_t v;};
 struct fixture {
     struct a733_usb_platform p;
     struct a733_clock_leases registry;
+    struct a733_clock_holder clock_holders[3];
+
     struct a733_usb_platform_config config;
     struct word word[64];unsigned count,reads,writes,leaves,retains,authorized,locked;
     unsigned rom,reset_seen,auth_result,fail_write,stick_write,expire_final,final_seen,tight_wait;
@@ -106,7 +108,7 @@ static void init(struct fixture *f,unsigned cold)
     *reg(f,C+0x1308)=0x10000000;*reg(f,C+0x130c)=0x20000000;
     *reg(f,U+0x410)=0x10000088;*reg(f,U+0x418)=0xface7040;
     *reg(f,U+0x420)=0x80000000;*reg(f,U+0x400)=0x80000070;
-    assert(a733_clock_leases_init(&f->registry,now,f));
+    assert(a733_clock_leases_init(&f->registry,now,f,A733_CLOCK_HOLDERS(f->clock_holders)));
     assert(a733_usb_platform_init(&f->p,&f->config,&ops,f,&f->registry));
 }
 static enum a733_usb_platform_result run(struct fixture *f)

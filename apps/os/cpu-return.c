@@ -1,6 +1,7 @@
 /* One finite staged CPU recognition. Service callbacks run on their existing
  * owners. Only the final per-core terminal stops the scheduler context. */
 #include "cpu-return.h"
+#include "sunstone_task_capacity.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
 #include "sunstone_wifi_credential.h"
@@ -32,6 +33,7 @@ static atomic_uint_fast64_t return_since_us;
 static atomic_uint failing,prefail;
 static atomic_uint_fast64_t failing_since_us;
 static StaticTask_t terminal_state[8];
+SS_LINKED_TASKS(terminal, terminal_state);
 static StackType_t terminal_stack[8][1024];
 static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
@@ -178,7 +180,7 @@ extern volatile uint8_t ucPrimaryCoreInitDoneFlag;
  * to a caller before the scheduler. Returns 0 when the failure keeps its
  * watchdog ending. Device failures never claim a return: their owners retain
  * resources that only the watchdog reset releases. */
-static int failure_claim(unsigned context,uint32_t site,uint32_t value,const void *caller)
+static int failure_claim(unsigned context,uint32_t site,uint64_t value,const void *caller)
 {
     if(atomic_load_explicit(&failing,memory_order_acquire))return 1;
     /* A retained device failure already closed admission: only the watchdog ends it. */
@@ -193,8 +195,9 @@ static int failure_claim(unsigned context,uint32_t site,uint32_t value,const voi
         if(a733_smp_counter()>=completion_cutoff())return 0;
     }
     if(!atomic_compare_exchange_strong_explicit(&closing,&none,1,memory_order_acq_rel,memory_order_acquire))return 0;
-    struct ss_failure record={SS_FAILURE_MAGIC,SS_FAILURE_VERSION,before_scheduler?SS_FAILURE_STARTUP:context,
-        site,value,(uint64_t)(uintptr_t)caller,(uint32_t)portGET_CORE_ID(),0,a733_smp_counter()};
+    struct ss_failure record={.magic=SS_FAILURE_MAGIC,.version=SS_FAILURE_VERSION,
+        .context=before_scheduler?SS_FAILURE_STARTUP:context,.value=value,.caller=(uintptr_t)caller,
+        .core=(uint32_t)portGET_CORE_ID(),.site=site,.counter=a733_smp_counter()};
     atomic_store_explicit(&failing_since_us,a733_smp_counter()/24,memory_order_release);
     /* An application task calls this at EL0: only EL1 code, which runs before
      * the scheduler, may read the monitor's epoch. */
@@ -232,8 +235,9 @@ static int failure_claim(unsigned context,uint32_t site,uint32_t value,const voi
  * alignment faults. */
 __attribute__((noinline)) _Noreturn void os_cpu_return_el0_fault(uint64_t esr,uint64_t far,uint64_t elr)
 {
-    const uint32_t site=os_cpu_return_el0_site(esr),value=os_cpu_return_el0_value(esr,far);
-    board_fail_note(site,value,(const void *)(uintptr_t)elr);
+    const uint32_t site=os_cpu_return_el0_site(esr);
+    const uint64_t value=os_cpu_return_el0_value(esr,far);
+    board_fail_note(site,(uint32_t)value,(const void *)(uintptr_t)elr);
     if(!failure_claim(SS_FAILURE_FAULT,site,value,(const void *)(uintptr_t)elr))board_fail(NULL);
     for(;;)vTaskSuspend(NULL);
 }

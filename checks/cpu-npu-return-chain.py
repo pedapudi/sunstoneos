@@ -26,6 +26,7 @@ import subprocess
 import sys
 import types
 from unittest.mock import patch
+from elftools.elf.constants import P_FLAGS
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
 from harness import Image, environment, save
@@ -109,6 +110,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.rf = layout.layouts['npu_runtime']
         self.service = self.rt+self.rf['service']
         self.sf = layout.layouts['npu_service']
+        self.srf = layout.layouts['npu_service_runtime_state']
         self.sig = self.n+self.nf['signals']
         self.gf = layout.layouts['npu_service_signals']
         self.slotf = layout.layouts['npu_runtime_slot']
@@ -152,6 +154,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.put64(layout.address('main_task', 'apps/os/application.c'), MAIN)
         self.put64(layout.address('grant', 'apps/os/application.c')+
                    layout.layouts['ss_grant']['finish_by_us'], 55000000)
+        self.put64(layout.address('finish_by', 'apps/os/application.c'), 55000000)
         admitted_epoch=self.u64(self.board+layout.layouts['board_application']['session']+
                                   layout.layouts['a733_board_session']['epoch'])
         self.put32(0x07090100,0x5c0d0000|(admitted_epoch&0xffff)) # modeled launcher tag
@@ -202,6 +205,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.hooks[layout.address('npu_runtime_startup_poll')] = lambda: 0
         self.hooks[layout.address('npu_service_activate')] = self.activate
         self.hooks[layout.address('npu_runtime_send')] = self.send
+        self.hooks[layout.address('npu_runtime_submit_until')] = self.submit
         self.hooks[layout.address('npu_runtime_collect')] = self.collect
         self.hooks[layout.address('a733_npu_startup_stop')] = self.platform_stop
         # The plans are a table that the runtime's reservation holds and the runtime points to (npu_runtime.plans), not an
@@ -229,6 +233,7 @@ class Native(terminal.KernelPages, owners.Model):
         hooks = layout.address('hooks', 'drivers/npu/a733_npu_runtime.c')
         # Admission and the NPU start bind the runtime at EL1, before any task of the application runs.
         assert self.api('npu_service_runtime', self.service, hooks, self.rt, task=CLIENT) == 1
+        self.service_runtime = self.u64(self.service+self.sf['runtime'])
         # os_npu_start binds the SDK's event callback before the runtime: a submission notifies the client owner.
         assert self.api('ss_npu_service_bind_event', layout.address('sdk_notify', 'apps/os/npu.c'), 0, task=CLIENT) == 1
         assert self.api('os_npu_sdk_bind', self.rt, task=CLIENT) == 1
@@ -298,16 +303,29 @@ class Native(terminal.KernelPages, owners.Model):
         return 0
 
     def send(self):
+        operation = self.uc.reg_read(prior.fault.REGS[2])
+        assert operation != 2, 'the synchronous SUBMIT carries an absolute deadline'
+        if operation == 1:
+            timeout = self.uc.reg_read(prior.fault.REGS[4])
+            self.put64(self.service_runtime+self.srf['open_timeout_us'], timeout)
+        return self.publish(operation, self.uc.reg_read(prior.fault.REGS[6]))
+
+    def submit(self):
+        timeout = self.uc.reg_read(prior.fault.REGS[2])
+        cutoff = self.uc.reg_read(prior.fault.REGS[3])
+        assert 0 < timeout <= 100000 and self.time//24 + timeout <= cutoff < 55000000
+        assert bytes(self.uc.mem_read(self.input_window, self.input_bytes)) == bytes(
+            self.uc.mem_read(self.input_data, self.input_bytes))
+        self.pending_completion = self.words[80+34*self.submits+9]
+        self.delivered = False
+        return self.publish(2, self.uc.reg_read(prior.fault.REGS[5]))
+
+    def publish(self, operation, ticket):
         assert self.current_task == CLIENT
-        self.operation = self.uc.reg_read(prior.fault.REGS[2])
+        self.operation = operation
         self.ticket += 1
-        self.put64(self.uc.reg_read(prior.fault.REGS[6]), self.ticket)
+        self.put64(ticket, self.ticket)
         self.ops.append(dict(operation=self.operation, ticket=self.ticket))
-        if self.operation == 2:
-            assert bytes(self.uc.mem_read(self.input_window, self.input_bytes)) == bytes(
-                self.uc.mem_read(self.input_data, self.input_bytes))
-            self.pending_completion = self.words[80+34*self.submits+9]
-            self.delivered = False
         if self.operation == 5:
             assert self.submits == 4
             self.put32(self.service+self.sf['controller']+
@@ -383,6 +401,23 @@ class Native(terminal.KernelPages, owners.Model):
         self.contexts[name] = self.uc.context_save()
 
 
+def ownership_ram(owner):
+    """Snapshot writable image segments and modeled grants for the terminal phase."""
+    monitor = owner.s['__a733_smp_result']
+    with owner.image.path.open('rb') as stream:
+        ranges = []
+        for segment in ELFFile(stream).iter_segments(type='PT_LOAD'):
+            address, size = segment['p_vaddr'], segment['p_memsz']
+            # The terminal prepares its own EL3 monitor state.
+            if size and segment['p_flags'] & P_FLAGS.PF_W and not address <= monitor < address + size:
+                ranges.append((address, size))
+    grants = ((owner.device, type_size(owner.image.path, 'os_npu_device')), (RESULT, 56 + len(owner.payload)))
+    for address, size in grants:
+        if not any(base <= address and address + size <= base + extent for base, extent in ranges):
+            ranges.append((address, size))
+    return [(address, bytes(owner.uc.mem_read(address, size))) for address, size in sorted(ranges)]
+
+
 class Terminal(terminal.Model):
     def from_owner(self, owner):
         epoch = owner.u64(owner.board+owner.layout.layouts['board_application']['session']+
@@ -403,7 +438,9 @@ class Terminal(terminal.Model):
         self.uc.mem_map(POOL, POOL_BYTES)
         # The OS published the reservation before the run: the word is part of the image RAM that the phases share.
         owner.put64(self.s['os_device_ranges_head'], 0x70000000)
-        self.uc.mem_write(0x41200000, bytes(owner.uc.mem_read(0x41200000, 0xe00000)))
+        normal = ownership_ram(owner)
+        for address, data in normal:
+            self.uc.mem_write(address, data)
         self.uc.mem_write(POOL, bytes(owner.uc.mem_read(POOL, POOL_BYTES)))
         self.uc.mem_map(THERMAL_ROWS, THERMAL_BYTES)
         self.uc.mem_write(THERMAL_ROWS, bytes(owner.uc.mem_read(THERMAL_ROWS, THERMAL_BYTES)))
@@ -417,7 +454,7 @@ class Terminal(terminal.Model):
         self.time = owner.time
         # Exact cross-phase copies, including readiness, park, local stop,
         # immutable report and copied application envelope; no healthy flag seeds.
-        assert bytes(self.uc.mem_read(0x41200000, 0xe00000)) == bytes(owner.uc.mem_read(0x41200000, 0xe00000))
+        assert all(bytes(self.uc.mem_read(address, len(data))) == data for address, data in normal)
         contexts = []
         for core in range(8):
             self.core = core
@@ -435,7 +472,7 @@ class Terminal(terminal.Model):
             self.uc.reg_write(UC_ARM64_REG_SP, self.s['a733_cpu_el1_stacks']+(core+1)*32768)
             self.uc.reg_write(UC_ARM64_REG_PC, self.s['a733_qualification_worker_done'])
             contexts.append(self.uc.context_save())
-        return epoch, contexts
+        return epoch, contexts, normal
 
 
 def producer(args):
@@ -561,11 +598,13 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
                                  '--decoder', str(frozen), '--host-tree', str(args.tool_tree)])
     options.evidence = output
     uploads = []
-    for index, (address, data) in enumerate(machine.image.segments):
+    for index, (address, _, data) in enumerate(machine.image.segments):
+        if not data:
+            continue
         path = args.out/f'upload-segment-{index}.bin';path.write_bytes(data)
         uploads.append((address, path))
     plan = dict(format='generic', geometry=geo, return_host=geometry_host,
-                image_ram=geometry_host.IMAGE_RAM, input_regions=[], uploads=uploads,
+                image_ram=geometry_host.IMAGE_RAM, app_extents=geo['app_extents'], input_regions=[], uploads=uploads,
                 launch=['exe','0x52000'], watchdog=dict(mode=0xb1,session_seconds=60),
                 epoch=epoch,generation=generation)
     plan['preserve_regions'] = images.preservation_regions(plan)
@@ -637,7 +676,10 @@ def runner_cleanup(args, machine, geometry_host, epoch, generation, frozen):
                 return ' '.join(hex(modeled[int(values[i],0)]) for i in range(1,len(values),2))
             if values==('exe','0x52000'):
                 for address,data in self.memory:
-                    self.put(address,bytes(machine.uc.mem_read(address,len(data))))
+                    for begin, end, _ in machine.uc.mem_regions():
+                        low, high = max(address, begin), min(address + len(data), end + 1)
+                        if low < high:
+                            self.put(low, bytes(machine.uc.mem_read(low, high-low)))
                 self.events.append('native-RAM-import');return ''
             assert values==('reset64','0x41000000'),values
             self.helper_running=True
@@ -686,18 +728,18 @@ def main():
     names = {'board_application', 'a733_board_session', 'board_provider', 'a733_native_usb',
         'a733_pmic', 'a733_pmic_slot', 'a733_platform_locks', 'os_thermal_service', 'os_quiesce',
         'os_npu_application', 'os_npu_device', 'os_npu_failure', 'npu_runtime', 'npu_runtime_slot', 'npu_service', 'npu_service_signals',
+        'npu_service_runtime_state',
         'a733_npu_controller', 'a733_npu_startup', 'ss_grant', 'npu_service_reply',
         'os_session', 'os_npu_session', 'nbg_assembly_layout', 'npu_runtime_tensor',
         'a733_thermal_policy', 'os_thermal_readings', 'npu_service_activation', 'a733_cached_runtime'}
     layout = Image(args.elf, names)
     image = prior.fault.Image(args.elf)
     native = ownership(image, layout, payload)
-    normal = bytes(native.uc.mem_read(0x41200000, 0xe00000))
     pool = bytes(native.uc.mem_read(POOL, POOL_BYTES))
-    (args.out/'ownership-normal.bin').write_bytes(normal)
     (args.out/'ownership-pool.bin').write_bytes(pool)
     returns = Terminal(terminal.prior.fault.Image(args.elf))
-    epoch, contexts = returns.from_owner(native)
+    epoch, contexts, normal = returns.from_owner(native)
+    (args.out/'ownership-normal.bin').write_bytes(b''.join(data for _, data in normal))
     assert returns.execute(contexts, budget=4000000) == 'rom'
     assert not returns.postclean
     assert all(returns.u64(returns.local['arrived']+core*8)==epoch for core in range(8))
@@ -735,6 +777,7 @@ def main():
         image_sha256=hashlib.sha256(args.elf.read_bytes()).hexdigest(), binding=binding,
         epoch=epoch, generation=generation, sdk_operations=native.ops, sdk_jobs=native.submits,
         local_stop_calls=native.stop_calls, sweep_operations=[len(x) for x in returns.sweeps], runner_cleanup=cleanup,
+        ownership_ram=[dict(address=address, bytes=len(data)) for address, data in normal],
         stages=['actual-host-GEMM-receipt','actual-public-SDK-mailbox-and-copy',
                 'actual-CLOSE','actual-worker-park','actual-bootstrap-local-stop',
                 'actual-immutable-report','actual-ss_finish','actual-owner-retirement',

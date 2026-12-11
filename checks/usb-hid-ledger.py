@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check cached ledger allocation of USB HID parser state before host publication."""
+"""Check cached HID parser records sized from the enabled xHCI slots."""
 import argparse
 import hashlib
 import json
@@ -11,7 +11,7 @@ from harness import CACHE, CLANG, environment
 
 ROOT=Path(__file__).resolve().parents[1]
 CHECK_INPUTS=['drivers/usb/a733_xhci_tinyusb.c','drivers/usb/host/hid.c','drivers/usb/host/tusb_config.h',
-              'drivers/usb/host/superspeed.py','apps/os/owner-memory.h','include/sunstone_usb_hid.h']
+              'drivers/usb/host/superspeed.py','include/usb-host-memory.h','include/sunstone_usb_hid.h']
 
 
 def symbol_bytes(path,name):
@@ -36,7 +36,7 @@ def main():
     tiny=CACHE/'sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973/src'
     run('tinyusb',[sys.executable,ROOT/'drivers/usb/host/superspeed.py','--source',tiny,'--output',out/'tinyusb'])
     flags=['-std=gnu11','-O2','-g','-Wall','-Wextra','-Werror','-Wno-unused-function','-ffunction-sections',
-           '-fdata-sections','-DSUNSTONE_USB_HOST_GENERIC=1','-I'+str(out/'tinyusb'),
+           '-fdata-sections','-fno-builtin','-DSUNSTONE_USB_HOST_GENERIC=1','-I'+str(out/'tinyusb'),
            '-I'+str(ROOT/'drivers/usb/host'),'-I'+str(ROOT/'include'),'-I'+str(ROOT/'apps/os')]
     records=[]
     for count in (24,127):
@@ -52,19 +52,20 @@ def main():
             obj=out/(prefix+'-'+name+'.o')
             run(prefix+'-'+name,[CLANG,*local,'-c',path,'-o',obj]);objects.append(obj)
         assert symbol_bytes(objects[0],'generic_hid')==8,'HID parser state remains static'
-        old_bytes=symbol_bytes(legacy,'generic_hid')
-        assert old_bytes>8 and old_bytes%(count*8)==0,(count,old_bytes)
+        assert symbol_bytes(legacy,'generic_hid')==8,'linked HID parser state remains static'
         exe=out/(prefix+'-hid-ledger')
-        run(prefix+'-link',[CLANG,*objects,'-Wl,--gc-sections','-o',exe])
+        run(prefix+'-link',[CLANG,*objects[1:],'-Wl,--gc-sections,--wrap=malloc','-o',exe])
         cases=[]
         for case in ('normal','allocation-failure','stack-failure','nongeneric','wrong-owner','clock-failure'):
             record=json.loads(run(prefix+'-'+case,[exe,case]));cases.append(record)
-            if case=='normal':assert record['hid_bytes']==old_bytes
-        records.append(dict(devices=count,legacy_state_bytes=old_bytes,ledger_pointer_bytes=8,cases=cases,
+        records.append(dict(backed_devices=count,ledger_pointer_bytes=8,cases=cases,
                             executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest()))
+    one,all_slots=(profile['cases'][0] for profile in records)
+    assert one['devices']==1 and all_slots['devices']==127 and one['hid_bytes']>8
+    assert all_slots['hid_bytes']==127*one['hid_bytes']
     (out/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,profiles=records,
-        scope='Actual host adapter binding and HID parser; allocator, owner clock and TinyUSB initialization are modeled. No controller or scheduler execution.'),indent=2)+'\n')
-    print('PASS cached USB HID state: 24/127 sizing, no static array, zeroed callback state, allocation and initialization refusals')
+        scope='Actual host adapter table preparation and HID parser; allocator, admitted slot count, owner clock and TinyUSB initialization are modeled. No controller or scheduler execution.'),indent=2)+'\n')
+    print('PASS cached USB HID state: 1/127 enabled slots, no static array, zeroed callback state, allocation and initialization refusals')
 
 
 if __name__=='__main__':main()

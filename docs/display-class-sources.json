@@ -3,6 +3,15 @@
   "cache_argument": "checks/display-classes.py --source-cache DIRECTORY",
   "sources": [
     {
+      "file": "VESA-E-EDID-A2.pdf",
+      "url": "https://cdck-file-uploads-global.s3.dualstack.us-west-2.amazonaws.com/nvidia/original/3X/b/b/bb5ea9561337ca1921f1380e85b1ab7d99b69483.pdf",
+      "revision": "Release A, revision 2 (September 25, 2006), December 31, 2020 editorial update",
+      "sha256": "a8d14bc2987c9e46954012a0d9a33419bea517fcd2112f6153982fdd67fa0e53",
+      "license": "Copyright Video Electronics Standards Association, standard reference only",
+      "use": "Section 2.2 and tables 2.4 and 3.1 define segment addressing and the base block's extension count",
+      "execution": "Specification reference"
+    },
+    {
       "file": "panel-simple.c",
       "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/gpu/drm/panel/panel-simple.c",
       "revision": "v6.12",

@@ -20,7 +20,9 @@ list(APPEND dsi_sources "${dsi_build}/monitor.c" "${dsi_build}/runtime.c")
 foreach(source main native profile session admission usb0 input)
  list(APPEND dsi_sources "${dsi_app}/${source}.c")
 endforeach()
-list(APPEND dsi_sources "${SUNSTONE_SOURCE_ROOT}/platform/a733/device_memory_layout.c"
+# The supervised DSI device providers use the kernel's static mutexes.
+list(APPEND dsi_sources "${FREERTOS_DIR}/queue.c"
+ "${SUNSTONE_SOURCE_ROOT}/platform/a733/device_memory_layout.c"
  "${SUNSTONE_SOURCE_ROOT}/drivers/clock/a733_media_clock_native.c")
 add_executable(sunstone-a733-dsi-scanout EXCLUDE_FROM_ALL ${dsi_sources} $<TARGET_OBJECTS:a733-board-usb2-host>)
 include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-dsi-native.cmake")

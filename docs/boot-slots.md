@@ -37,26 +37,35 @@ Sector numbers are 512-byte card sectors.
 
 The first 20 MiB (sectors 0..40959) form the boot area that the
 [microSD packager](microsd-boot-package.md) describes. The header sectors lie at
-4 MiB and 8 MiB. Each sits in a separate 4 MiB allocation unit, apart from boot0,
-the unpopulated backup TOC1 at 12 MiB and the TOC1 at 16 MiB, so programming
-one header does not share a card erase unit with them. A card install writes
-only the boot0 and TOC1 extents listed in the container manifest; the zero gaps
-of the 20 MiB container file would otherwise erase both headers.
+4 MiB and 8 MiB. These fixed addresses work with cards whose reported
+allocation unit is at most 4 MiB. A larger unit includes both boot0 and
+the slot A header. A card install writes only the boot0 and TOC1 extents
+listed in the container manifest because the gaps in the container file
+cover both headers.
 
 Slot payload regions start at or beyond sector 40960. An allocation record,
 described with the [install procedure](#install-update-and-rollback), assigns
-each region explicitly. The tool refuses regions that overlap the boot area,
-each other or any primary MBR partition, and regions that are not whole 4 MiB
-units. Cards with a GPT are refused, because boot0 at sector 16 overlaps the
-GPT entry array. `allocate --training-record FIRST:BLOCKS` also assigns one
-4 MiB unit to the DRAM training record
-([restore design](designs/dram-training-restore.md)), under the same rules.
-The paired form uses `--training-record-a FIRST:8192` and
-`--training-record-b FIRST:8192` together. It records `training_records`
-with A and B extents and rejects overlap between them. The paired and
-legacy forms are mutually exclusive; existing allocations keep their format.
-A produced allocation describes the supplied backup file. Physical use still
-requires that card's preserved full backup and reviewed reservation.
+each region explicitly in 512-byte sectors. Regions must stay clear of the
+boot area, one another and primary MBR partitions. The tool refuses GPT
+because boot0 at sector 16 overlaps the GPT entry array.
+
+Schema 2 records require `allocation_unit_sectors` from the target card's
+SD Status. Each slot, record and partition occupies separate card allocation
+units from the other mutable regions. Each extent reserves its exact sectors
+for writes, and every planner checks whole-unit separation. Physical update
+planning verifies the geometry, CID and capacity against
+a read-only SD backup probe report from the target card. Historical
+schema 1 allocations retain their 4 MiB validation and remain readable. The
+slot header on the card remains version 1.
+[SD Physical Layer Simplified Specification 9.10 §§4.10.2.4, 4.10.2.9, 4.13.1.1](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
+
+`--training-record FIRST:BLOCKS` reserves the header sector and up to 48
+payload sectors. The paired form uses `--training-record-a FIRST:BLOCKS`
+and `--training-record-b FIRST:BLOCKS` together. Each copy needs 128 sectors
+to include the boot0 helper at offset 64. The allocation describes the
+supplied backup file. Physical use also requires that card's preserved full
+backup and reviewed reservation.
+[DRAM restore design](designs/dram-training-restore.md#card-training-records-have-reserved-extents)
 
 ## Slot header
 
@@ -75,11 +84,16 @@ SHA-256 of bytes 0..479.
 | 320..479 | Reserved, zero |
 | 480..511 | SHA-256 of bytes 0..479 |
 
-Extent 0 has kind 1 and holds the runtime image; extents 1..3 have kind 2 and
-hold assets. Unused extents are zero. Every used extent must start at or
-beyond sector 40960 and end within the card. Its load range must lie in
-`0x41000000..0x47000000`, below the monitor reservation that holds the loader.
-Within one header, extents may not overlap on the card or in memory.
+Extent 0 has kind 1 and holds the runtime image. Extents 1..3 have kind 2 and
+hold assets, except that at most one of them may have kind 3 and hold the
+[application image area](designs/application-memory-layout.md#application-image-area):
+the image's load segments from `0x80000000`, with zero gaps between them.
+Unused extents are zero. Every used extent must start at or beyond sector
+40960 and end within the card. The load range of a kind 1 or kind 2 extent
+must lie in `0x41000000..0x47000000`, below the monitor reservation that holds
+the loader; that of a kind 3 extent must lie in `0x80000000..0x100000000`, the
+area of `tools/memory_layout.py`. Within one header, extents may not overlap on
+the card or in memory.
 
 ## The loader selects the newest verified slot
 
@@ -304,7 +318,7 @@ board and optional grant generation both equal the selected slot generation.
 
 The OS image's armed boot reads WDT0, the redirect words and the FEL flag
 back against this contract before it admits it. A slot has one image and at
-most three assets. [Cold OS preparation](designs/autonomous-card-os.md) combines
+most three further extents: assets, and at most one area extent. [Cold OS preparation](designs/autonomous-card-os.md) combines
 both models in one span at `0x44000000`, preserving their fixed addresses.
 The other two assets are the session and the WAV. `boot-slots.py plan
 --os-session` accepts an unassigned zero-epoch recorded template and binds
@@ -327,19 +341,24 @@ against and applies to.
 1. Create the slot regions in unallocated space beyond sector 40960, for
    example by shrinking a partition on the working copy only after the
    backup exists.
-2. Record ownership: `boot-slots.py allocate --backup BACKUP --slot-a
-   FIRST:BLOCKS --slot-b FIRST:BLOCKS --output allocation.json`. The record
+2. Run `boot-slots.py allocate --backup BACKUP --slot-a FIRST:BLOCKS --slot-b
+   FIRST:BLOCKS --allocation-unit-sectors AU --output allocation.json`.
+   Use the larger of the target card's reported default and UHS allocation
+   units for `AU`. The record
    binds the card size, the backup hash and the partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
    --image os.bin@0x41000000 --entry 0x41000000 --asset base.mimus@0x44000000
-   --container PREFIX.manifest.json --output install`. The plan orders the slot
+   --container PREFIX.manifest.json --output install`. An image with an
+   application image area adds `--area area.bin@0x80000000`, the bytes that
+   `flat_area` in `apps/os/card.py` builds from its program headers. The plan orders the slot
    payload, then its header, then boot0 and the TOC1 package, so the new
    monitor is written only after a valid slot exists.
 4. Apply the plan to the working copy and run `boot-slots.py verify` on it.
    Only the verified plan's extents may be written to the card.
    `storage-update.py plan` turns them into one bounded storage session per
-   changed extent ([planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)).
+   changed extent. Supply the read-only capture as `--sd-status-report`
+   for schema 2. [Planning a boot-card update](storage-update.md#a-boot-slot-plan-becomes-one-session-per-changed-range)
 
 **Update.** Plan against a current image of the card. The tool selects the
 standby slot, the one the loader would not choose, and sets its generation one

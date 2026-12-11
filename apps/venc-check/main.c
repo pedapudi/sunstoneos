@@ -26,6 +26,7 @@
 #define VE_CHECK_CLOCK_TICKS UINT64_C(48000000) /* 2 s at 24 MHz */
 #define VE_CHECK_MAGIC UINT32_C(0x4b434556)     /* "VECK" */
 #define VE_CHECK_STREAM 64u                     /* pictures in the stream */
+#define VE_CHECK_QUEUE 4u                      /* depth of the 720p frame backing */
 #define VE_CHECK_STREAM720 32u                  /* pictures in the 1280 by 720 stream */
 #define VE_CHECK_GRID 8u                        /* pictures of the grid */
 #define VE_CHECK_FILES 1048576u                 /* bytes of the grid's files that the result carries */
@@ -78,6 +79,11 @@ _Static_assert(sizeof(struct video_encode_check_result) <= 2097152, "the result 
 
 static struct ss_video_encode_job job;
 static int encode(void) { return ss_video_encode_picture(&job); }
+static int open_stream(void)
+{
+    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=VE_CHECK_QUEUE});
+}
+
 static int finish_call(int (*call)(void))
 {
     for (;;) {
@@ -185,7 +191,7 @@ void venc_check_main(const struct ss_grant *grant)
     result.clock_ticks = ss_counter_ticks() - began;
     result.clock_ready = ss_clock_ready() == 1 && !ss_throttled();
     clock_words(result.clock);
-    result.open_result = (uint32_t)finish_call(ss_video_encode_open);
+    result.open_result = (uint32_t)finish_call(open_stream);
     if ((int)result.open_result == 1) {
         (void)ss_video_encode_caps(&result.caps);
         uint8_t *frame = region(VE_CHECK_REGION_FRAME, VE_CHECK_SLOT_IN + VENC_CHECK_FRAME_BYTES);
@@ -293,7 +299,7 @@ void venc_check_main(const struct ss_grant *grant)
             }
             /* 4. The 1280 by 720 stream, four pictures ahead. */
             if (result.grid_count == VE_CHECK_GRID) {
-                for (unsigned k = 0; k < 4u; ++k)
+                for (unsigned k = 0; k < VE_CHECK_QUEUE; ++k)
                     fill_picture(frame + (size_t)k * VE_CHECK_720_IN, 1280, 720, 1280, SS_VIDEO_FORMAT_NV12);
                 static uint8_t first720[131072];
                 uint32_t first720_bytes = 0;
@@ -305,7 +311,7 @@ void venc_check_main(const struct ss_grant *grant)
                     int moved = 0;
                     while (submitted < VE_CHECK_STREAM720) {
                         struct ss_video_encode_job j = {VE_CHECK_REGION_FRAME, VE_CHECK_REGION_JPEG,
-                            (uint64_t)(submitted % 4u) * VE_CHECK_720_IN, VE_CHECK_720_OUT0 + (uint64_t)(submitted % 4u) * VE_CHECK_SLOT_OUT,
+                            (uint64_t)(submitted % VE_CHECK_QUEUE) * VE_CHECK_720_IN, VE_CHECK_720_OUT0 + (uint64_t)(submitted % VE_CHECK_QUEUE) * VE_CHECK_SLOT_OUT,
                             1382400u, VE_CHECK_SLOT_OUT, SS_VIDEO_FORMAT_NV12, 1280, 720, 75, 1280, 0, SS_VIDEO_CODEC_JPEG};
                         const int r = ss_video_encode_submit(&j);
                         if (r != 1) { if (r < 0) reaped = VE_CHECK_STREAM720; break; }
@@ -322,7 +328,7 @@ void venc_check_main(const struct ss_grant *grant)
                         p->bytes = d.output_bytes; p->status = d.status; p->sequence = d.sequence;
                         memcpy(p->sha, d.sha256, sizeof(p->sha));
                         {
-                            const uint8_t *file = jpeg + VE_CHECK_720_OUT0 + (uint64_t)(reaped % 4u) * VE_CHECK_SLOT_OUT;
+                            const uint8_t *file = jpeg + VE_CHECK_720_OUT0 + (uint64_t)(reaped % VE_CHECK_QUEUE) * VE_CHECK_SLOT_OUT;
                             if (r == 1 && reaped == 0 && d.output_bytes <= sizeof(first720)) {
                                 first720_bytes = d.output_bytes;
                                 memcpy(first720, file, d.output_bytes);

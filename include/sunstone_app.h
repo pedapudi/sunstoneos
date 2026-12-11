@@ -87,24 +87,25 @@ struct ss_grant {
     uint64_t finish_by_us;          /* counter microseconds; 0 when resident */
 };
 
-/* Optional fixed composition of two trusted GPU applications. The immutable
- * image defines ss_gpu_share to consent to one shared program and the owner's
- * GPU memory. The peer's task, named name, at priority (at most the main
- * task's) with a stack of stack_bytes (1024 to OS_GPU_PEER_STACK_BYTES, a
- * multiple of 16), receives a GPU-only grant on the first worker core of the
- * owner and runs in the owner's address space, so it reaches the memory the
- * owner's leases name (gpu_queue_context_join). Both applications can address
- * the shared map. They must use disjoint writes or synchronize access until
- * each accepted job's record has been collected. The owner controls
- * create/open/close/recover and final session completion. The peer entry
- * returns after its work; the OS drains its owed record before publishing
- * completion. No descriptor means one application as before. */
+/* Optional composition of trusted GPU submitters in the application
+ * image. Each peer task receives a GPU-only grant on a distinct worker core
+ * of the owner and uses the owner's address space, program and GPU leases.
+ * Peers must use disjoint writes or synchronize access until each accepted
+ * job's record has been collected. The owner's main task controls context
+ * creation, device lifetime and final completion. The OS drains each peer's
+ * owed records after its entry returns. */
 struct ss_gpu_share {
     const char *name;
     uint32_t priority, stack_bytes;
     void (*main)(const struct ss_grant *);
     const struct gpu_queue_program *program;
 };
+struct ss_gpu_share_set {
+    const struct ss_gpu_share *peers;
+    unsigned count;
+};
+extern const struct ss_gpu_share_set ss_gpu_shares;
+/* A single peer can still be declared with the original symbol. */
 extern const struct ss_gpu_share ss_gpu_share;
 
 /* Calls from application to OS. All are plain function calls into the image
@@ -181,8 +182,8 @@ void ss_radio_status(struct ss_radio_status *status);
 /* The Bluetooth controller of the radio module (docs/designs/bluetooth-bringup.md), in every radio station image, for a
  * session that grants SS_DEVICE_BLUETOOTH with SS_DEVICE_RADIO. The OS starts it once the radio firmware runs:
  * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
- * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers, controller-to-host flow control and the LE
- * event mask. The identification fields are fixed once state leaves STARTING; the counters cover the whole session.
+ * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers and event mask. The identification fields
+ * are fixed once state leaves STARTING. The counters cover the whole session.
  * Times are counter microseconds; the controller's own address is reported only as present or absent. fault is the
  * first failed step (enum in apps/os/bluetooth.c), detail its code. */
 enum { SS_BLUETOOTH_STARTING, SS_BLUETOOTH_READY, SS_BLUETOOTH_FAILED };
@@ -193,9 +194,8 @@ struct ss_bluetooth_status {
     uint8_t features[8], commands[64];                 /* Read Local Supported Features and Commands, as returned */
     uint8_t pm2_function, pm2_pull, pm2_level, reserved; /* PM2 (bt_rst_n in the device tree) as boot left it */
     uint64_t firmware_us, open_us, ready_us;           /* firmware seen started, UART1 opened, ready */
-    /* The controller's LE ACL buffers, shared by every link, and the host buffers declared to it with Host Buffer Size:
-     * packets of host_length bytes, host_share per link and host_packets in all. */
-    uint16_t le_acl_length, le_acl_packets, host_length, host_share, host_packets, reserved2;
+    /* The controller's LE ACL buffers, shared by every link. */
+    uint16_t le_acl_length, le_acl_packets;
     /* Advertising reports: received; left out by a scan filter, as a repeat of a unique scan, or for want of a free
      * event entry; queued without the unique filter because its table was full; and queued. */
     uint32_t reports_received, reports_filtered, reports_repeated, reports_dropped, reports_unfiltered, reports_queued;
@@ -204,9 +204,7 @@ struct ss_bluetooth_status {
      * responses that answered no request; notifications and indications received. */
     uint32_t connections, frames_in, frames_out, frames_dropped, frames_overflow, signal_replies, smp_replies;
     uint32_t att_served, att_unexpected, notifications, indications;
-    /* Flow control: packets returned to the controller and the Host Number Of Completed Packets commands that returned
-     * them, the most packets one link kept, and the most events queued at once. */
-    uint32_t packets_returned, returns_sent, packets_held_max, events_max;
+    uint32_t events_max;                              /* most events queued at once */
 };
 /* 1 with a snapshot, 0 in an image without the service or a session without the radio. */
 int ss_bluetooth_status(struct ss_bluetooth_status *status);
@@ -236,10 +234,11 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
- * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames <= 2^24. The OS
- * takes a buffer of SS_CAPTURE_HEADROOM bytes plus max_frames frames (at
- * least 8,192 bytes, in whole pages) from the memory ledger, readable and
- * writable by the application's tasks and held until the session ends;
+ * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames. The OS
+ * takes a buffer from the memory ledger for SS_CAPTURE_HEADROOM bytes,
+ * max_frames frames and the period padding and records required by I2S.
+ * The application's tasks can read and write its PCM and headroom. The
+ * capture service holds the allocation until the session ends and
  * ss_memory_release refuses it. With the I2S device, bits must be 16 (the
  * DMA descriptors fix the sample width before the scheduler starts, and only
  * 16-bit capture has board evidence), the rate must divide the 24.576 MHz
@@ -283,12 +282,18 @@ struct ss_host_request {
 };
 SS_STATIC_ASSERT(sizeof(struct ss_host_request) == 16 && offsetof(struct ss_host_request, offset) == 4 &&
     offsetof(struct ss_host_request, argument) == 8, "ss_host_request is the 16-byte wire request");
+/* An optional image declaration indexed by operation. Each value is the
+ * largest payload the operation can return, including zero for a header-only
+ * reply. Leave OS report entries 0x05..0x08 zero. An image with no declaration
+ * uses the original SDK's SS_HOST_PAYLOAD_BYTES for every application operation. */
+#define SS_HOST_OPERATION_COUNT 0x80u
 #define SS_HOST_PAYLOAD_BYTES 1024u
+extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT];
 struct ss_host_reply {
     uint32_t version;   /* frame version word */
     uint32_t state;     /* 0 pending, 1 ready, 2 failed */
     uint32_t total;     /* application-defined total length */
-    uint32_t bytes;     /* payload bytes, at most SS_HOST_PAYLOAD_BYTES */
+    uint32_t bytes;     /* payload bytes, bounded by the operation's declaration */
     uint8_t tag[16];    /* frame bytes 48..63 */
     const void *data;   /* copied before ss_host_send returns */
 };
@@ -331,9 +336,11 @@ int ss_npu_model_find(const char *name,unsigned *index);
  * Inputs/outputs concatenate logical tensors in model order. The caller must
  * keep both buffers alive and untouched while pending. Only one request may
  * be outstanding; a mismatched call does not cancel that request. The service
- * task bounds hardware SUBMIT to timeout_us (1..1000000). Queue, OPEN,
- * LOAD and CLOSE use the runtime request waits and session deadline; this
- * argument is not an end-to-end API deadline.
+ * task bounds hardware SUBMIT to the caller's positive timeout_us and the time
+ * remaining for the job in the session. Queue, OPEN, LOAD and CLOSE have
+ * separate waits. If no time remains for a new job, the service refuses it.
+ * After hardware completes, the service must make the output coherent and
+ * verify the graph's read-only bytes within the remaining session time.
  * A failed service permanently retains the request and buffers until session
  * teardown. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */
@@ -355,6 +362,10 @@ int ss_npu_last_fault(struct ss_npu_fault_info *);
  * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must state graph_bytes
  * and tensor_bytes (its NPU bounds, tools/session.py --npu). */
 int ss_npu_register_graph(const void *graph,size_t bytes,unsigned *index);
+/* An application registering graphs at run time may define this constant to declare the largest assembled command stream,
+ * including LINK commands. An absent or zero declaration keeps the legacy reservation of one fetch rounded to a page.
+ * Admission rounds the declared size plus END padding to a page and reserves it before the application starts. */
+extern const uint32_t ss_npu_graph_command_bytes;
 /* Why the last ss_npu_register_graph was refused (-2); zero when it was not. A session that names its graph region
  * (graph_input of its NPU bounds) has its pool sized exactly from those graphs at admission and has no room for another:
  * its registration is refused with SS_NPU_REGISTER_SEALED, never by shrinking or sharing what the others hold. */
@@ -410,10 +421,11 @@ int ss_input_event(struct ss_input_event *event);
 /* Main application task: sleep until a class completion or wait_us expires.
  * Call the class operation again after waking; notifications may coalesce. */
 void ss_usb_wait(uint32_t wait_us);
-/* Main application task: wait to an absolute microsecond deadline in the
+/* Application tasks: wait to an absolute microsecond deadline in the
  * ss_counter_ticks()/24 epoch, clipped to the granted work finish. A deadline
- * at or before the current time returns at once without arming an alarm; a
- * later deadline wakes at that microsecond, not at a scheduler tick. Wake hints
+ * at or before the current time returns at once. The main task and workers on
+ * secondary cores use a precise timer. An unregistered CPU0 worker uses a
+ * tick timeout rounded up past the deadline. Wake hints
  * may return early; recheck the operation after each return. An exhausted
  * granted work limit fails the application instead of creating a retry loop. */
 void ss_wait_until(uint64_t absolute_us);
@@ -422,6 +434,11 @@ struct ss_usb_serial_buffer {
     const uint8_t *data;
     size_t bytes;
 };
+/* Declare the retained receive pages, including the application's held view
+ * and completed pages queued behind it. The active USB transfer has a separate
+ * page. Returns 1 on admission, 0 pending (repeat after ss_usb_wait), or -1 on
+ * refusal. Without a declaration the service can retain one completed page. */
+int ss_usb_serial_open(unsigned retained);
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
 /* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
@@ -477,6 +494,11 @@ struct ss_usb_camera_frame {
     size_t slice_count, bytes;
     uint32_t width, height, format, reserved;
 };
+/* Declare how many completed camera frames the OS can publish while the
+ * client holds earlier frames. Reserve one additional assembly slot in the
+ * driver. Returns 1 on admission or -1 on refusal. The first acquire opens
+ * one frame for callers that do not declare a depth. */
+int ss_usb_camera_open(unsigned frames);
 int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame);
 int ss_usb_camera_release(uint64_t token);
 struct ss_usb_decoded_frame {

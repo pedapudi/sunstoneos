@@ -148,7 +148,9 @@ static void fel(struct cold *c)
     c->ve[0x8e0/4]=0x00033310;c->ve[0x8e4/4]=0x00021320;c->ve[0x8f0/4]=0;
 }
 struct ctx {
-    struct cold *c;struct a733_clock_leases clocks;struct a733_gpu_resource_manager power;
+    struct cold *c;struct a733_clock_leases clocks;
+    struct a733_clock_holder clock_holders[2];
+struct a733_gpu_resource_manager power;
     struct a733_encode_platform_config cfg;struct a733_encode_platform p;
 };
 static int res_read(void *v,uintptr_t a,uint32_t *out)
@@ -171,9 +173,11 @@ static void start(struct ctx *x,struct cold *c,uint32_t policy,uint32_t status,u
     domains_model_setup(0x28,23);
     d.ppu[3][0]|=policy;d.ppu[3][2]|=status;d.ack_us=ack_us;
     c->now=0;
-    assert(a733_clock_leases_init(&x->clocks,cnow,c));
+    assert(a733_clock_leases_init(&x->clocks,cnow,c,A733_CLOCK_HOLDERS(x->clock_holders)));
     struct a733_gpu_resource_ops po={wnow,res_read,unused_update,unused_rail};
-    assert(a733_gpu_resources_init(&x->power,&po,c));
+    static struct a733_gpu_resource_client pck_client;
+    pck_client=(struct a733_gpu_resource_client){.id=2};
+    assert(a733_gpu_resources_init_clients(&x->power,&po,c,&pck_client,1));
     struct a733_gpu_power_resources ready;uint64_t token=0;
     assert(a733_gpu_resources_acquire(&x->power,2,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,100000,&token,&ready)==A733_GPU_RESOURCE_OK);
     assert(a733_power_domain_row_init(&c->row,&d.owner,3,90,&c->token));
@@ -269,7 +273,7 @@ static void encode_case(void)
     assert(run_open(&x,900000)==1);
     static uint8_t frame[A733_JPEG_ENCODE_DMA_INPUT_BYTES];
     const struct a733_jpeg_encode_job job={frame,A733_JPEG_ENCODE_RAW_BYTES,0x10001000,0x10100000,
-        A733_JPEG_ENCODE_DMA_INPUT_BYTES,A733_JPEG_ENCODE_CAPACITY,640,480,640,A733_JPEG_FORMAT_NV12,75};
+        A733_JPEG_ENCODE_DMA_INPUT_BYTES,1048576u,640,480,640,A733_JPEG_FORMAT_NV12,75};
     struct a733_jpeg_encode_run run={0};
     assert(a733_jpeg_encode_begin(&run,a733_encode_platform_jpeg_ops(),&x.p,&job,2000000));
     int r=0;unsigned n=0;
@@ -309,7 +313,7 @@ static void encode_case(void)
         uint32_t status=0,bits=0;int f;unsigned n2=0;
         while((f=ops->finish(&x.p,42,&status,&bits,2000000))==0&&++n2<10)assert(!c.acked&&(status&15)==0);
         assert(f==1&&(status&15)==1&&c.acked&&bits==(623u+6000u)*8u&&c.jpeg_writes==before+np+1&&!c.lock);
-        assert(a733_jpeg_encode_file_bytes(bits,A733_JPEG_ENCODE_CAPACITY)==623u+6000u+2u&&!a733_jpeg_encode_file_bytes(623*8,A733_JPEG_ENCODE_CAPACITY));
+        assert(a733_jpeg_encode_file_bytes(bits,1048576u)==623u+6000u+2u&&!a733_jpeg_encode_file_bytes(623*8,1048576u));
     }
     puts("encode: 159 writes, trigger, completion, acknowledgment before the bit count, copy callback");
 }

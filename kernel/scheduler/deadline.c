@@ -14,12 +14,11 @@ static void place(struct ss_deadline_heap *h, unsigned i,
                   struct ss_deadline_entry *e)
 {
     h->entries[i] = e;
-    e->index = (uint16_t)i;
+    e->index = i;
 }
 static void up(struct ss_deadline_heap *h, unsigned i,
                struct ss_deadline_entry *e)
 {
-    /* Index 127 has seven ancestors. */
     while (i != 0) {
         unsigned p = (i - 1u) / 2u;
         if (!before(e, h->entries[p])) break;
@@ -31,7 +30,7 @@ static void up(struct ss_deadline_heap *h, unsigned i,
 static void down(struct ss_deadline_heap *h, unsigned i,
                  struct ss_deadline_entry *e)
 {
-    while (i * 2u + 1u < h->count) {
+    while (i < h->count / 2u) {
         unsigned c = i * 2u + 1u;
         if (c + 1u < h->count && before(h->entries[c + 1u], h->entries[c]))
             ++c;
@@ -55,8 +54,11 @@ static void publish(struct ss_deadline_heap *h)
                          memory_order_seq_cst);
     atomic_store_explicit(&h->published.sequence, s + 2u, memory_order_seq_cst);
 }
-void ss_deadline_init(struct ss_deadline_heap *h)
+void ss_deadline_init(struct ss_deadline_heap *h, struct ss_deadline_entry **entries,
+                      unsigned capacity)
 {
+    h->entries = entries;
+    h->capacity = capacity;
     h->count = 0;
     h->order = 0;
     h->unpublished = false;
@@ -72,7 +74,7 @@ bool ss_deadline_insert(struct ss_deadline_heap *h, struct ss_deadline_entry *e,
                         void *context, uint64_t generation, uint64_t deadline)
 {
     if (e->owner != NULL || e->index != SS_DEADLINE_NONE ||
-        h->count == SS_DEADLINE_CAPACITY) return false;
+        h->count == h->capacity) return false;
     /* Reset insertion order only when no existing tie can be reordered. */
     if (h->count == 0) h->order = 0;
     if (h->order == UINT64_MAX) return false;

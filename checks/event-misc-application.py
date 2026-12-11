@@ -25,15 +25,17 @@ def main():
     parser.add_argument('--output',required=True,type=Path)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     source=(ROOT/'apps/os/application.c').read_text()
-    names=('os_wake','os_wait_begin','os_wait_end','application_wait_until_unless','application_wait_for')
+    names=('os_notify_waiter','os_wake','os_wait_begin','os_wait_end',
+           'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
+           'time_generation_changed','os_time_changed','ss_time_wait')
     waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]
     production=waiters+'\n'.join(function(source,name) for name in names)
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
                         'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
-    for case in ([],['race']):
+    for case in ([],['race'],['time']):
         result=subprocess.run([str(exe),*case],text=True,capture_output=True,env=environment(),timeout=30)
-        (args.output/('race.log' if case else 'idle.log')).write_text(result.stdout+result.stderr)
+        (args.output/((case[0] if case else 'idle')+'.log')).write_text(result.stdout+result.stderr)
         assert result.returncode==0,result.stderr
     # Reintroduce a tick-driven predicate check in the production wait.
     mutation=production.replace('if(application_wait_until_unless(until,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);',
@@ -47,10 +49,10 @@ def main():
     (args.output/'mutant.log').write_text(result.stdout+result.stderr)
     assert result.returncode!=0,'tick-wake mutation passes'
     (args.output/'application-events.inc').write_text(production)
-    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':2,
+    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':3,
         'idle_poll_wakes_per_second_before':1000,'idle_poll_wakes_per_second_after':0,
         'scope':'Real application wait functions and deadline runtime; modeled producer and session.',
         'mutation_rejected':True},indent=2)+'\n')
-    print('PASS application idle, publication race and tick-wake mutation')
+    print('PASS application idle, publication race, UTC updates and tick-wake mutation')
 
 if __name__=='__main__':main()

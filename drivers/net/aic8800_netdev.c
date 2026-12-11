@@ -218,6 +218,10 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
             (uint32_t)m[0]<<24|(uint32_t)m[1]<<16|(uint32_t)m[2]<<8|m[3],
             (uint32_t)g[0]<<24|(uint32_t)g[1]<<16|(uint32_t)g[2]<<8|g[3]);
     }
+    if(c->time_port){
+        const uint8_t *a=c->time_server;
+        net_time_server(n->net,(uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3],c->time_port);
+    }
     /* Data frames carry host id 0, as the vendor's do (rwnx_tx.c:665-667): a confirmation asked on each transfer made
      * the access point re-send (docs/radio-data.md). The chip's count of free buffers, read before every transfer,
      * tells the transport when frames have left (aic8800_sdio_transport.c). */

@@ -64,6 +64,7 @@ SELECTED = [(PF_PUL0, 0x1555), (PF_CFG0, 0x00222222), (SMHC0_CLK, 0x01000003),
             (SMHC0_CLK, 0x0000011d), (SMHC0_CLK, 0x8000011d)]
 SETTLE_TICKS = 24000
 RAM, RAM_END = 0x41000000, 0x47400000
+AREA_MAPPED = 4 << 20  # the emulated memory at the application image area's base, enough for slot B's area extent
 REPORT_MAGIC = int.from_bytes(b'AS73STG2', 'big')
 COLD_MAGIC = 0x41533733434f4c44
 SUNXI_MMC_ADMISSION = 4
@@ -365,9 +366,11 @@ def main():
         stream.truncate(CARD_SECTORS * 512)
     allocation = work / 'allocation.json'
     tool(['allocate', '--backup', str(empty), '--slot-a', '40960:8192',
-                '--slot-b', '49152:8192', '--output', str(allocation)])
+                '--slot-b', '49152:8192', '--allocation-unit-sectors', '8192', '--output', str(allocation)])
     payloads = {}
-    for name, size, seed in (('image1', 6000, 1), ('asset1', 3000, 2), ('image2', 131600 if args.sd_only else 7000, 3), ('asset2', 513 if args.sd_only else 2500, 4)):
+    # area2: slot B's application image area extent, several requests long with a partial last sector.
+    for name, size, seed in (('image1', 6000, 1), ('asset1', 3000, 2), ('image2', 131600 if args.sd_only else 7000, 3), ('asset2', 513 if args.sd_only else 2500, 4),
+                             ('area2', 300001, 5)):
         data = bytes((i * 131 + seed * 17 + i // 251) & 255 for i in range(size))
         payloads[name] = data
         (work / name).write_bytes(data)
@@ -377,10 +380,13 @@ def main():
         shutil.copyfile(source, target)
         return target
 
+    # The default cases give slot B an application image area extent (kind 3) at the area's base.
+    number_area = None if args.sd_only else 2
     def plan(source, number, name):
         tool(['plan', '--allocation', str(allocation), '--card-image', str(source),
                     '--image', '%s@0x41000000' % (work / ('image%d' % number)),
                     '--entry', '0x41000000', '--asset', '%s@0x%x' % (work / ('asset%d' % number), 0x44000001 if args.sd_only else 0x44000000),
+                    *(['--area', '%s@0x%x' % (work / 'area2', slots.AREA_BASE)] if number == number_area else []),
                     '--output', str(work / name)])
         return work / name / 'plan.json'
 
@@ -417,6 +423,7 @@ def main():
         board = Board(card, lambda: values['cntpct_el0'], **board_state)
         cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         cpu.mem_map(RAM, RAM_END - RAM)
+        cpu.mem_map(slots.AREA_BASE, AREA_MAPPED)
         cpu.mem_map(RVBAR, 0x1000)
         cpu.mmio_map(SDC0, 0x1000, card.read, None, card.write, None)
         for base in (PIO, CCU, CCU+0x1000, 0x07090000, 0x03400000):
@@ -704,6 +711,19 @@ def main():
         bad[1]['load'] = 0x47000000 - 1024  # Asset would run into the monitor reservation.
         forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, bad)
         run('slot-b-load-window', forged, (1, 'A', True))
+        # The application image area: slot B's area extent loads at the area's base (slot-b-newer above). An area extent
+        # that leaves the area, or a second one, makes the header 'fields' and the loader falls back to slot A.
+        area = [e for e in plan_data['extents'] if e['kind'] == slots.AREA]
+        assert len(area) == 1 and area[0]['load'] == slots.AREA_BASE and area[0]['bytes'] == len(payloads['area2'])
+        for name, changed in (('slot-b-area-beyond', [dict(e, load=slots.AREA_LIMIT - 4096) if e['kind'] == slots.AREA else e
+                                                      for e in plan_data['extents']]),
+                              ('slot-b-area-below', [dict(e, load=slots.AREA_BASE - 4096) if e['kind'] == slots.AREA else e
+                                                     for e in plan_data['extents']]),
+                              ('slot-b-second-area', plan_data['extents'] + [dict(area[0], load=slots.AREA_BASE + (2 << 20),
+                                                                                  first_sector=area[0]['first_sector'] + 1024)])):
+            forged = image(both)
+            forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, changed)
+            run(name, forged, (1, 'A', True))
         # Stage 4: the autonomous-boot flag (bit 0) leaves slot B valid; any other flag bit makes its header 'fields'.
         for name, flags, expected in (('slot-b-autonomous-flag', 1, 'B'), ('slot-b-unknown-flag', 2, 'A')):
             flagged = image(both)

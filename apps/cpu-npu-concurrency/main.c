@@ -1,6 +1,7 @@
 /* Finite, checked float32 arithmetic on every CPU with an optional NPU peer.
  * Service and IRQ ownership remain with the common OS device path. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "receipt.h"
@@ -16,6 +17,7 @@ void cpu_npu_load_init(void);
 static struct cpu_npu_matrix matrix[8];
 static struct cpu_npu_receipt receipt;
 static StaticTask_t tasks[8];
+SS_LINKED_TASKS(workers, tasks);
 static StackType_t stacks[8][2048];
 static atomic_uint start_epoch,stop_epoch,ack[8];
 /* Set once the clock owner has finished its grant, after the boot switch saw

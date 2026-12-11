@@ -28,6 +28,7 @@ from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from harness import machine as harness_machine
+from harness import load_segments, map_segments
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X29, UC_ARM64_REG_LR, UC_ARM64_REG_SP,
                                  UC_ARM64_REG_PC)
 
@@ -57,8 +58,7 @@ class Image:
     def __init__(self, path):
         with open(path, 'rb') as f:
             elf = ELFFile(f)
-            self.segments = [(s['p_vaddr'], s.data()) for s in elf.iter_segments()
-                             if s['p_type'] == 'PT_LOAD' and s['p_filesz']]
+            self.segments = load_segments(elf)
             self.symbols, self.sizes = {}, {}
             for s in elf.get_section_by_name('.symtab').iter_symbols():
                 if s.name and s['st_info']['bind'] == 'STB_GLOBAL':
@@ -70,10 +70,9 @@ class Image:
 
     def machine(self):
         uc = harness_machine()          # the maximal emulated core (CAS, LDADD) chosen before memory is mapped: checks/harness.py
-        uc.mem_map(0x41000000, 0x1200000)
-        uc.mem_map(STAGE2 & ~0xfff, 0x1000)
-        for address, data in self.segments:
-            uc.mem_write(address, data)
+        # The fault and return fixtures place stacks, task records and NPU
+        # state below the monitor, and a synthetic stage-2 report above it.
+        map_segments(uc, self.segments, extra=((0x41e00000, 0x200000), (STAGE2 & ~0xfff, 0x1000)))
         return uc
 
     def insn(self, uc, address):
@@ -386,8 +385,8 @@ def supervisor(image, baseline):
         if img is None or 'board_resident_renew' not in img.symbols:
             continue
         start, size = img.symbols['board_resident_renew'], img.sizes['board_resident_renew']
-        code = next(seg for seg in img.segments if seg[0] <= start < seg[0] + len(seg[1]))
-        body = code[1][start - code[0]:start - code[0] + size]
+        address, code = next((base, data) for base, _, data in img.segments if base <= start < base + len(data))
+        body = code[start - address:start - address + size]
         insns = list(img.decoder.disasm(body, start))
         pages, loads = {}, []
         for i in insns:

@@ -174,6 +174,30 @@ static void pressure_cases(void)
     put(qmem[0]+128,get(qmem[0]));
     assert(tick()==PVR_CCCB_OK && kicks==1 && client.status==0 && client.phase==PVR_CCCB_IDLE);
 }
+static void batch_cases(void)
+{
+    setup();
+    const struct pvr_cccb_command cmds[]={command(96),{PVR_CCB_MAGIC|213u,8,0,0,payload}};
+    for (unsigned i=0;i<5;++i)
+        assert(pvr_cccb_try_append(&client,cmds,2,now,10000)==PVR_CCCB_OK);
+    assert(!kicks && !client.write && !get(control) && client.cursor==920);
+    assert(pvr_cccb_try_append(&client,cmds,2,now,10000)==PVR_CCCB_AGAIN);
+    assert(client.cursor==920 && client.phase==PVR_CCCB_BATCH);
+    assert(pvr_cccb_try_publish(&client,now,10000)==PVR_CCCB_OK &&
+        kicks==1 && client.write==920 && get(last_kick+12)==920);
+
+    put(control+4,920);
+    assert(pvr_cccb_try_append(&client,cmds,2,now,10000)==PVR_CCCB_OK);
+    assert(pvr_cccb_try_append(&client,cmds,2,now,10000)==PVR_CCCB_OK);
+    assert(client.cursor==368 && client.write==920 && kicks==1);
+    pvr_cccb_discard_batch(&client);
+    assert(client.cursor==920 && client.phase==PVR_CCCB_IDLE);
+    assert(pvr_cccb_try_publish(&client,now,10000)==PVR_CCCB_INVALID && kicks==1);
+    assert(pvr_cccb_try_append(&client,cmds,2,now,10000)==PVR_CCCB_OK);
+    assert(pvr_cccb_try_publish(&client,now,10000)==PVR_CCCB_OK &&
+        kicks==2 && client.write==184 && get(last_kick+12)==184);
+    assert(get(ring+32+920)==(PVR_CCB_MAGIC|221u) && get(ring+32+924)==64);
+}
 static void failure_cases(void)
 {
     setup();begin(24);put(control+12,511);assert(tick()==PVR_CCCB_FAULT);terminal(PVR_CCCB_CURSOR);
@@ -217,8 +241,10 @@ static void refusal_cases(void)
     assert(!pvr_cccb_init(&empty,&ops,&client,&queue,1024,1,100));
     assert(!memcmp(&empty,&copy,sizeof(empty)) && io==before);
 }
+#include "pvr-job-submit.inc"
+
 int main(void)
 {
-    reference_cases();session_cases();pressure_cases();failure_cases();refusal_cases();
-    puts("PASS GPU client commands: reference ring/KICK bytes, wrap, the eight-job session wrap, pressure, delayed return, KICK consumed without a return word, retained faults and atomic refusals");
+    reference_cases();session_cases();pressure_cases();batch_cases();failure_cases();refusal_cases();job_submit_cases();
+    puts("PASS GPU client commands: reference ring/KICK bytes, wrap, the eight-job session wrap, Mesa DM submissions and FENCE/UPDATE ordering, pressure, delayed return, KICK consumed without a return word, retained faults and atomic refusals");
 }

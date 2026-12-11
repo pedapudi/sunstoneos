@@ -31,7 +31,8 @@ int os_large_release(uint64_t base, unsigned held);
 int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base);
 /* os_memory_held_acquire and os_memory_held_release, the memory service's form of both, are in owner-memory.h. */
 #include "owner-memory.h"
-int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access);
+int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access);
+int os_large_gpu_lease_drop(const void *context, uint64_t address);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));
@@ -51,7 +52,12 @@ int os_application_pins(struct a733_pin_handoff *);
 int os_application_start(void);
 int os_application_prepare(void);
 struct pvr_compute_queue;
+void os_application_gpu_peer_memory(void);
+unsigned os_application_gpu_peer_count(void);
+int os_application_gpu_peer_capacity(unsigned *count);
 int os_application_gpu_share_bind(struct pvr_compute_queue *);
+/* The absolute application deadline, or zero when the application has no deadline of its own. */
+uint64_t os_application_finish_by_us(void);
 int os_application_deadline(void);
 /* 1 when a task was placed on a Cortex-A76 core before the scheduler started (ss_main_task and the init hook's creations). */
 int os_application_on_a76(void);
@@ -79,9 +85,12 @@ void os_application_failed(const struct ss_failure *,uint64_t epoch,uint64_t gen
 void os_application_usb_ready(void);
 void os_application_host_observed(int);
 int os_application_export_live(void);
-/* USB0 owner only: one request until its reply has completed on USB. */
+/* Reserve the shared response frame before building the application's mappings. */
+int os_host_memory(void);
+/* USB0 owner only. The application owns the frame while preparing its reply. */
+struct ss_host_frame *os_host_frame(void);
 int os_host_offer(const struct ss_host_request *);
-int os_host_reply(struct ss_host_reply *,uint8_t [SS_HOST_PAYLOAD_BYTES]);
+struct ss_host_frame *os_host_reply(void);
 /* Wake the USB0 owner (apps/os/usb0-wait.h): after the application's reply, and after a renewed USB2 observation while
  * the owner's output waits on the export lease. No effect before the owner starts. */
 void os_usb0_notify(void);

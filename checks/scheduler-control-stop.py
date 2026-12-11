@@ -22,6 +22,7 @@ import harness  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['runtime/control_irq.c', 'runtime/control_ring.h', 'include/sunstone_control.h',
+                'include/a733_counter_time.h',
                 'apps/latency/control.c', 'apps/latency/control.h',
                 'checks/scheduler-control-stop.c', 'checks/control-stop-config']
 CASES = ('arithmetic', 'overflow-only', 'task-stop', 'unarmed-stop', 'last-task-write',
@@ -90,7 +91,7 @@ def main():
         run(binary, case)
     disabled = build('no-task-state', ['-DINCLUDE_eTaskGetState=0'])
     run(disabled, 'suspended-query-disabled')
-    diagnostic = ['-DSUNSTONE_LATENCY=1', '-DconfigSS_PARTITIONED_SCHEDULER=1']
+    diagnostic = ['-DSUNSTONE_LATENCY=1']
     acknowledged = build('saved-frame-ack', diagnostic)
     run(acknowledged, 'suspension-frame-ack')
 

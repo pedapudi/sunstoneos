@@ -49,15 +49,15 @@ void a733_storage_bounds_authority(const struct a733_storage_bounds *, struct su
 
 /* The register-level rule for a data write: the exact CMD25 command word of the descriptor-DMA write (start, wait for
  * previous data, automatic stop, write, data, CRC, response, index 25), a 512-byte block size, a nonzero whole number
- * of blocks of at most 256, and a sector argument whose whole range is admitted. The caller reads ARG, BLKSZ and BCNT
+ * of blocks that the registered descriptor list can carry, and an admitted whole sector range. The caller reads ARG, BLKSZ and BCNT
  * from the controller at the moment of the command write. Sector addressing is required of the card elsewhere. */
 #include "sunxi_smhc.h"
 static inline int a733_storage_bounds_cmd25_ok(const struct a733_storage_bounds *b, uint32_t command, uint32_t argument,
-                                               uint32_t block_size, uint32_t byte_count)
+                                               uint32_t block_size, uint32_t byte_count, uint32_t dma_blocks)
 {
     const uint32_t exact = SUNXI_SMHC_CMD_START | SUNXI_SMHC_CMD_WAIT | SUNXI_SMHC_CMD_AUTO_STOP | SUNXI_SMHC_CMD_WRITE |
                            SUNXI_SMHC_CMD_DATA | SUNXI_SMHC_CMD_CRC | SUNXI_SMHC_CMD_RESP | 25u;
-    return command == exact && block_size == 512u && byte_count && !(byte_count % 512u) && byte_count <= 256u * 512u &&
+    return command == exact && block_size == 512u && byte_count && !(byte_count % 512u) && byte_count / 512u <= dma_blocks &&
            a733_storage_bounds_allows(b, argument, byte_count / 512u);
 }
 /* The write threshold register is writable by a verified bounded writer in every profile (the vendor sets it for each write). */

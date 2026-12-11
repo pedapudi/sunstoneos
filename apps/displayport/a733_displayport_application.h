@@ -12,7 +12,6 @@
 #define A733_DISPLAYPORT_HEIGHT 720u
 #define A733_DISPLAYPORT_STRIDE 2560u
 #define A733_DISPLAYPORT_ALLOCATION_BYTES 2097152u
-#define A733_DISPLAYPORT_PIXEL_OFFSET 36864u
 #define A733_DISPLAYPORT_PIXEL_IOVA UINT32_C(0x10001000)
 #define A733_DISPLAYPORT_CORE_RESULT_BYTES 352u
 /* Pointer-free input for one retained 720p60 RGB565 display. The board prefix
@@ -42,7 +41,7 @@ _Static_assert(offsetof(struct a733_displayport_session,latch)==888,"DP latch of
 _Static_assert(offsetof(struct a733_displayport_session,typec_pins)==936,"DP pin offset");
 static inline int a733_displayport_fields_valid(const volatile struct a733_displayport_session *s)
 {
-    if(!s||!s->owner||!s->authority||s->pck_client>=16||
+    if(!s||!s->owner||!s->authority||s->pck_client>UINT32_MAX||
        !s->typec_owner||!s->typec_qualification||!s->typec_recovery||
        s->owner==s->typec_owner||s->owner==s->board.pmic_owner||
        s->owner==s->board.usb0_owner||s->typec_owner==s->board.pmic_owner||

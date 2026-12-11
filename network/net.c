@@ -11,8 +11,12 @@
 #include <string.h>
 
 #define ETH 14
-#define IP 20
-#define UDP 8
+#define IP SS_IPV4_HEADER_BYTES
+#define UDP SS_UDP_HEADER_BYTES
+#define IP_MORE_FRAGMENTS 0x2000u
+#define IP_DONT_FRAGMENT 0x4000u
+#define IP_FRAGMENT_UNIT 8u
+#define IPV4_MIN_MTU (60u + IP_FRAGMENT_UNIT) /* Maximum header plus minimum fragment, RFC 791 §3.2. */
 #define TCP_MIN 20
 #define DEFAULT_RING (1u << 20)
 #define ST_APP_FAULT 100u       /* Status error code: the application's index was impossible (sockring.h rule 2). */
@@ -228,6 +232,8 @@ static void tcp_ring_release(void *ctx, void *p, size_t b) { shfree(ctx, p, b); 
 
 struct net *net_create(const struct net_env *env, struct net_dev *dev, const struct net_params *params)
 {
+    if (dev->mtu < IPV4_MIN_MTU || dev->mtu > UINT16_MAX - ETH)
+        return NULL;
     struct net *n = env->alloc(env->ctx, sizeof *n);
     if (!n)
         return NULL;
@@ -304,7 +310,7 @@ void net_stats(const struct net *n, struct net_stats *out) { *out = n->stats; }
 /* Frames. */
 
 static void ip_header(struct net *n, uint8_t *f, const uint8_t mac[6], uint32_t src, uint32_t dst, uint8_t proto,
-                      size_t payload)
+                      size_t payload, uint16_t id, uint16_t fragment)
 {
     memcpy(f, mac, 6);
     memcpy(f + 6, n->dev->mac, 6);
@@ -313,9 +319,8 @@ static void ip_header(struct net *n, uint8_t *f, const uint8_t mac[6], uint32_t 
     memset(ip, 0, IP);
     ip[0] = 0x45;
     wr16(ip + 2, (uint32_t)(IP + payload));
-    wr16(ip + 4, n->ip_id++);
-    if (proto == 6)
-        ip[6] = 0x40; /* Don't fragment: TCP sizes its segments to the path (RFC 9293 3.7.2). */
+    wr16(ip + 4, id);
+    wr16(ip + 6, fragment);
     ip[8] = 64;
     ip[9] = proto;
     wr32(ip + 12, src);
@@ -330,53 +335,116 @@ static void sock_fault(struct net_sock *s)
     s->k.status |= SS_ST_ERROR | ST_APP_FAULT << SS_ST_ERROR_SHIFT;
     if (s->c)
         stcp_abort(s->c);
+    s->udp_tx.offset = 0;
     s->k.tx_seen = s->k.tx_cons; /* Nothing more is taken from the TX ring. */
     mark_dirty(s);
 }
 
-/* The next UDP datagram of s, or 0 when its ring holds none; -1 when it waits for ARP. */
+static void udp_header(uint8_t *u, uint16_t sport, uint16_t port, uint16_t bytes)
+{
+    wr16(u, sport);
+    wr16(u + 2, port);
+    wr16(u + 4, bytes);
+    wr16(u + 6, 0);
+}
+
+/* The fragment offset is in units of eight bytes (RFC 791 §3.1). The ring
+ * record remains published until the last fragment, so transmitting any
+ * fragment needs only one copy from the ring into the link's TX buffer. */
+static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f)
+{
+    uint16_t offset = s->udp_tx.offset;
+    size_t bytes = s->udp_tx.bytes - offset;
+    size_t room = n->dev->mtu - IP;
+    uint16_t flags = offset / IP_FRAGMENT_UNIT;
+    if (bytes > room) {
+        bytes = room - room % IP_FRAGMENT_UNIT;
+        flags |= IP_MORE_FRAGMENTS;
+    }
+    uint8_t *data = f + ETH + IP;
+    size_t header = offset ? 0 : UDP;
+    if (header)
+        memcpy(data, s->udp_tx.header, header);
+    struct ss_kernel *k = &s->k;
+    ss_ring_read(k->tx, k->tx_size, k->tx_cons + SS_RECORD_HEADER + offset + header - UDP,
+                 data + header, bytes - header);
+    ip_header(n, f, s->udp_tx.mac, s->udp_tx.src, s->udp_tx.dst, 17, bytes, s->udp_tx.id, flags);
+    offset += (uint16_t)bytes;
+    if (offset == s->udp_tx.bytes) {
+        k->tx_cons += SS_RECORD_HEADER + s->udp_tx.bytes - UDP;
+        mark_dirty(s);
+        offset = 0;
+    }
+    s->udp_tx.offset = offset;
+    return (long)(ETH + IP + bytes);
+}
+
+/* One frame of the next UDP datagram, or 0 when there are no records.
+ * -1 parks the flow until address resolution completes. */
 static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
 {
     struct ss_kernel *k = &s->k;
+    if (s->udp_tx.offset && s->udp_tx.src == n->addr)
+        return udp_fragment(n, s, f);
+    if (s->udp_tx.offset) {
+        /* The old source address is no longer ours. Discard its partial datagram. */
+        k->tx_cons += SS_RECORD_HEADER + s->udp_tx.bytes - UDP;
+        s->udp_tx.offset = 0;
+        mark_dirty(s);
+    }
     while (k->tx_seen - k->tx_cons >= SS_RECORD_HEADER) {
         uint8_t h[SS_RECORD_HEADER];
         ss_ring_read(k->tx, k->tx_size, k->tx_cons, h, sizeof h);
         size_t len = (size_t)(h[0] | h[1] << 8);
         uint16_t port = (uint16_t)(h[2] | h[3] << 8);
         uint32_t addr = (uint32_t)h[4] | (uint32_t)h[5] << 8 | (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;
-        if (len + SS_RECORD_HEADER > k->tx_seen - k->tx_cons) {
-            sock_fault(s); /* A record longer than what the application published. */
+        if (len > SS_IPV4_UDP_MAX_BYTES || len + SS_RECORD_HEADER > k->tx_seen - k->tx_cons) {
+            sock_fault(s);
             return 0;
         }
         if (!addr)
             addr = s->raddr, port = s->rport;
         uint8_t mac[6];
-        int hop = addr && port && len + IP + UDP <= n->dev->mtu ? net_lwip_next_hop(n, addr, mac) : -1;
+        int hop = addr && port ? net_lwip_next_hop(n, addr, mac) : -1;
         if (hop == 0)
             return -1;
         if (hop < 0) {
-            n->stats.unroutable++; /* No destination, no route or too long: the datagram is dropped, as by Linux. */
+            n->stats.unroutable++;
             k->tx_cons += SS_RECORD_HEADER + len;
             mark_dirty(s);
             continue;
         }
-        uint8_t *u = f + ETH + IP;
-        wr16(u, s->lport);
-        wr16(u + 2, port);
-        wr16(u + 4, (uint32_t)(UDP + len));
-        wr16(u + 6, 0);
-        uint32_t sum = (n->addr >> 16) + (n->addr & 0xffff) + (addr >> 16) + (addr & 0xffff) + 17 + UDP + (uint32_t)len;
+        uint16_t bytes = (uint16_t)(UDP + len);
+        bool fragmented = (size_t)bytes + IP > n->dev->mtu;
+        uint8_t *u = fragmented ? s->udp_tx.header : f + ETH + IP;
+        udp_header(u, s->lport, port, bytes);
+        uint32_t sum = (n->addr >> 16) + (n->addr & 0xffff) + (addr >> 16) + (addr & 0xffff) + 17 + bytes;
         sum = stcp_csum_add(sum, u, UDP);
         uint64_t at = k->tx_cons + SS_RECORD_HEADER;
         size_t pos = (size_t)(at % k->tx_size), first = k->tx_size - pos < len ? k->tx_size - pos : len;
-        sum = stcp_csum_copy(u + UDP, k->tx + pos, first, sum, false);
-        sum = stcp_csum_copy(u + UDP + first, k->tx, len - first, sum, first & 1);
+        if (fragmented) {
+            sum = stcp_csum_add(sum, k->tx + pos, first);
+            uint32_t tail = stcp_csum_add(0, k->tx, len - first);
+            sum += first & 1 ? (tail >> 8) | ((tail & 0xff) << 8) : tail;
+        } else {
+            sum = stcp_csum_copy(u + UDP, k->tx + pos, first, sum, false);
+            sum = stcp_csum_copy(u + UDP + first, k->tx, len - first, sum, first & 1);
+        }
         uint16_t c = stcp_csum_fold(sum);
         wr16(u + 6, c ? c : 0xffff); /* RFC 768: a computed zero is sent as all ones. */
-        ip_header(n, f, mac, n->addr, addr, 17, UDP + len);
+        uint16_t id = n->ip_id++;
+        if (fragmented) {
+            s->udp_tx.src = n->addr;
+            s->udp_tx.dst = addr;
+            s->udp_tx.bytes = bytes;
+            s->udp_tx.id = id;
+            memcpy(s->udp_tx.mac, mac, 6);
+            return udp_fragment(n, s, f);
+        }
+        ip_header(n, f, mac, n->addr, addr, 17, bytes, id, 0);
         k->tx_cons += SS_RECORD_HEADER + len;
         mark_dirty(s);
-        return (long)(ETH + IP + UDP + len);
+        return (long)(ETH + IP + bytes);
     }
     return 0;
 }
@@ -388,7 +456,7 @@ static long control_frame(struct net *n, uint8_t *f)
     while ((len = stcp_output_reset(n->tcp, f + ETH + IP, n->dev->mtu - IP, &src, &dst))) {
         uint8_t mac[6];
         if (net_lwip_next_hop(n, dst, mac) == 1) {
-            ip_header(n, f, mac, src, dst, 6, len);
+            ip_header(n, f, mac, src, dst, 6, len, 0, IP_DONT_FRAGMENT);
             return (long)(ETH + IP + len);
         }
         n->stats.unroutable++; /* A reset to an unresolved address is dropped; the peer's next segment asks again. */
@@ -439,7 +507,7 @@ static long flow_frame(struct net *n, struct net_sock *s, uint8_t *f, uint64_t n
         size_t len = stcp_output(s->c, f + ETH + IP, n->dev->mtu - IP, now);
         if (!len)
             return 0;
-        ip_header(n, f, mac, src, dst, 6, len);
+        ip_header(n, f, mac, src, dst, 6, len, 0, IP_DONT_FRAGMENT);
         return (long)(ETH + IP + len);
     }
     default:
@@ -655,9 +723,10 @@ static void accept_queued(struct net *n)
     n->accept_waiting = false;
     for (struct net_sock *l = n->listeners; l; l = l->udp_next) {
         struct stcp_conn *c;
-        while ((c = stcp_accept(l->l))) {
+        while ((c = stcp_accept_handoff(l->l))) {
             struct net_sock *s = stcp_context(c);
             if (!s && !(s = sock_new(n, SK_TCP))) {
+                stcp_accept_done(l->l);
                 stcp_abort(c);
                 stcp_release(c);
                 continue;
@@ -673,6 +742,7 @@ static void accept_queued(struct net *n)
             size_t txs, rxs;
             stcp_rings(c, &tx, &txs, &rx, &rxs);
             if (!sock_map(s, tx, (uint32_t)txs, rx, (uint32_t)rxs)) {
+                stcp_accept_done(l->l);
                 stcp_abort(c);
                 stcp_release(c);
                 continue;
@@ -827,6 +897,7 @@ struct net_sock *net_tcp_accept(struct net_sock *l)
     l->acc_head = s->acc_next;
     if (!l->acc_head)
         l->acc_tail = NULL;
+    stcp_accept_done(l->l);
     s->app = l->app;
     return s;
 }
@@ -878,9 +949,9 @@ void net_sock_close(struct net_sock *s)
                 *p = s->udp_next;
                 break;
             }
-        stcp_listener_close(s->l);
         for (struct net_sock *a; (a = net_tcp_accept(s));)
             net_sock_close(a);
+        stcp_listener_close(s->l);
         bury(s);
         return;
     case SK_UDP:

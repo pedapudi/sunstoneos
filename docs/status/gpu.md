@@ -28,6 +28,7 @@ on the admitted ring). General GPU coverage remains unqualified.
 | GPU-master traffic counters | host-tested | No board result | [gpu-nsi-traffic.md](../designs/gpu-nsi-traffic.md) |
 | CPU and GPU split of each linear call | open | Predicted saving 3.0 percent (2.0 percent with dispatch cost) against a 5 percent threshold; CPU-only stays selected | `gpu-overlap-prediction` |
 | Replay of recorded Vulkan frames (render path) | one triangle qualified on the board, 100 frames per render target | 64 x 64 triangle: last image inside the exact model and identical to llvmpipe, all 100 images identical; per frame on a built target 400 µs median (495 µs maximum) from kick to completion read and 0.59 ms median (0.69 ms maximum) per call; 8.7 ms to build the target, 0.46 ms to release it; free-list growth host-checked only | [gpu-graphics.jsonl](../evidence/gpu-graphics.jsonl); [gpu-graphics.md](../designs/gpu-graphics.md#the-board-stage-needs-a-render-path-in-the-os-image) |
+| Firmware objects and Mesa synchronization | One allocated render target and ordinary FENCE equality verified on the A733. Concurrent targets, identity-routed growth and reset, and C translation for all three engines have host checks. | With the word at 2, a wait for 2 took 418 µs. A wait for 1 finished 283 µs after the CPU released it. The GPU receipt counted three frames. | [FENCE evidence](../evidence/gpu-vulkan-on-board.jsonl), [Mesa port](../designs/gpu-vulkan-on-board.md) |
 | Sustained concurrent workloads, stuck-device recovery, thermal throttling, critical-temperature protection, general graphics | open | None | None |
 
 ## Compute roofline
@@ -36,7 +37,7 @@ The GPU is an Imagination BXM-4-64 MC1 (BVNC 36.56.104.183): one cluster, one sh
 
 Memory does not limit recognition. The 32-bit DRAM at 2040 MHz transfers at most 16.32 GB/s; one CPU core reads 14.8 GB/s, and the GPU's own read rate is unmeasured. Every recognition shape reuses each weight byte over 90 or more rows, which gives 22 to 56 multiply-accumulates per byte of unique traffic. The FP32 peak needs only 2.2 per byte at 14.8 GB/s. A one-row matrix-vector product (1 per byte with 8-bit weights) is limited by DRAM to about 15 GMAC/s on the CPU and the GPU alike.
 
-The measured integer shader reaches 2.61 GMAC/s, 12.4 times below the FP32 peak. The factors multiply as follows:
+The recognition reference reaches 2.61 GMAC/s with the pinned integer shader on its original job shapes. The factors for that reference multiply as follows:
 
 | Stage | Rate (GMAC/s) | Factor | Cause and source |
 | --- | ---: | ---: | --- |
@@ -48,7 +49,9 @@ The measured integer shader reaches 2.61 GMAC/s, 12.4 times below the FP32 peak.
 
 Exact integer sums cannot use the FP16 rate: an int16 activation does not fit the 11-bit FP16 significand, and the pinned compiler has no FP16 sum-of-products instruction. With exact sums the GPU therefore cannot exceed eight CPU cores on these shapes, so CPU-only recognition stays selected. Splitting each linear call between the CPU and the GPU at the 104 µs dispatch interval saves an estimated 3.9 percent of recognition time at the shader's issue limit, 9.9 percent at the compiler's limit and 14.7 percent at the FP32 peak. These estimates allocate the measured CPU time by multiply-accumulate count.
 
-The 104 µs interval is a serial cost per job. Four jobs in flight still complete only 9,540 jobs/s, so submission latency on the CPU is not the cause.
+The current raw queue reaches 9,656 jobs/s with individual KICKs and 12,409 jobs/s with two-job KICKs at depth four. The median serial round trip is 102.6 µs, with 90.8 µs between submit return and interrupt entry. See [GPU fast path](../designs/gpu-fast-path.md#qualified-figures).
+
+The PCO overlay pairs independent FP32 multiply-adds and removes the zero-width select for constant nonzero integer extracts. The paired board fixture measures 9.35 GMAC/s on the FP32 kernel and 0.80 GMAC/s on its exact 128 × 128 × 1,024 integer kernel. See [PowerVR compute throughput](../designs/gpu-compute-throughput.md#issue-and-wait-limits).
 
 ## Open work
 
@@ -57,7 +60,7 @@ The 104 µs interval is a serial cost per job. Four jobs in flight still complet
 3. Calibrate the GPU-master traffic counters (`SUNSTONE_GPU_NSI_PMU`; host-checked, no board result) before reporting measured bytes.
 4. Revisit the CPU and GPU split only if a shader reaches about 0.3 times the CPU rate per multiply-accumulate or the dispatch interval falls below 20 us.
 5. Select the fastest qualified shader; the shared byte-split screen is rejected (`gpu-shader-byte-split-screen`).
-6. Explain the 104 us dispatch interval and the 118 us notification tail before changing timing budgets.
+6. Isolate firmware scheduling from device execution in the direct submit-to-interrupt interval and attribute the notification tail.
 7. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics beyond the replayed triangle.
 8. Qualify sustained notification-driven lifecycle, no-work idle rates and WFI residency. Preserve the registered GPU stop and returning failure proofs.
 9. Make `-DSUNSTONE_GPU_SINGLE_CORE_APPLICATION=ON` configure on its own, or state what it needs: alone it stops with `Single-core GPU mode requires supervised compute or copied draw` (cmake/a733-gpu-application.cmake).
@@ -67,7 +70,7 @@ The 104 µs interval is a serial cost per job. Four jobs in flight still complet
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-44 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+45 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -115,4 +118,5 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1796895985250656318-68eed584` | 2026-12-10 | 3-1 | `55474b5811c7` | returned | passed | run_total 49.952 s, compute 1235.03 ms |
 | `1796896122150278060-bab6fece` | 2026-12-10 | 3-1 | `4398816f4573` | returned | passed | run_total 20.911 s, irq_to_notification_return_p50 4.625 us, irq_to_notification_return_p99 14.042 us, rtt_p50 103.458 us |
 | `1796896618589387531-fc82b0f4` | 2026-12-10 | 3-1 | `78f1c728eed2` | returned | passed | run_total 22.642 s, recoveries 1, peer_jobs 1, checksum 8840 |
+| `1796951068182903285-b2530211` | 2026-12-11 | 3-1 | `0b6d1a4a709d` | returned | passed | run_total 27.662 s, rtt_p50 102.583 µs, rtt_p99 108.625 µs, submit_wall_p50 3.833 µs, submit_return_to_irq_p50 90.792 µs, irq_to_notification_return_p50 4.875 µs, irq_to_notification_return_maximum 15.792 µs, irq_to_wait_return_p50 7.958 µs, individual_pipeline 9655.75 jobs/s, paired_pipeline 12409.2 jobs/s, paired_gain 28.516 %, individual_pipeline_submit_wall 39607.8 µs, paired_pipeline_submit_wall 28216.3 µs, completed_jobs 30066 jobs, verified_words 130 words |
 <!-- evidence-table:end -->

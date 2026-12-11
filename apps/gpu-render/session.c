@@ -8,7 +8,14 @@ static struct gpu_texture_session texture_session __attribute__((section(".gpu_t
 #define sealed_session texture_session.base
 #define session_storage texture_session
 unsigned gpu_application_texture_profile(void)
-{ return session_sealed?(unsigned)texture_session.version+1u:0; }
+{ return session_sealed?2u+(unsigned)((texture_session.version-1u)%3u):0; }
+void gpu_application_sample_capacity(uint32_t *stride,uint32_t *height)
+{
+    /* Versions 1-3 reserved a full-HD sampled image for every output size.
+     * Versions 4-6 declare its row pitch and row count in the upper halves. */
+    *stride=texture_session.version<=3?1920u:(uint32_t)(texture_session.width>>32);
+    *height=texture_session.version<=3?1080u:(uint32_t)(texture_session.height>>32);
+}
 int gpu_application_texture_geometry(uint32_t *width,uint32_t *height)
 {
     if(!session_sealed || !width || !height)return 0;
@@ -37,9 +44,13 @@ int gpu_application_seal_session(const struct a733_smp_contract *c)
     if(!bound)return 0;
     for(unsigned i=0;i<32;++i)if(digest[i]!=bound[i])return 0;
 #ifdef SUNSTONE_GPU_RUNTIME_TEXTURE
-    if(texture_session.magic!=UINT64_C(0x4153373347545831) || !texture_session.version || texture_session.version>3 ||
-        texture_session.bytes!=sizeof(texture_session) || !texture_session.width || !texture_session.height ||
-        texture_session.width>PVR_RENDER_TEXTURE_MAX_WIDTH || texture_session.height>PVR_RENDER_TEXTURE_MAX_HEIGHT)return 0;
+    if(texture_session.magic!=UINT64_C(0x4153373347545831) || !texture_session.version || texture_session.version>6 ||
+        texture_session.bytes!=sizeof(texture_session))return 0;
+    uint32_t width=(uint32_t)texture_session.width,height=(uint32_t)texture_session.height;
+    uint32_t pitch,rows;gpu_application_sample_capacity(&pitch,&rows);
+    if(!width || width>PVR_RENDER_SCREEN_SIZE || !height || height>PVR_RENDER_SCREEN_SIZE ||
+        !pitch || pitch>PVR_RENDER_TEXTURE_STRIDE || !rows || rows>PVR_RENDER_TEXTURE_SIZE)return 0;
+    if(texture_session.version<=3 && (texture_session.width>1920 || texture_session.height>1080))return 0;
 #endif
 #ifdef SUNSTONE_GPU_PROGRAM_APPLICATION
     if(program_session.magic!=UINT64_C(0x4153373347505031)||program_session.version!=1||

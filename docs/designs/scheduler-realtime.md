@@ -1,10 +1,8 @@
-# Scheduler priorities, timekeeping and the global-lock control kernel
+# Scheduler priorities and timekeeping
 
-Status: **implemented** for the priority map, the single periodic tick, bounded
-time-slice traversal in the global-lock kernel and the sub-tick deadline wait;
-**open** for tickless idle. The kernel that SMP images build by default is
-[the partitioned fork](scheduler-partitioned.md); the global-lock kernel described
-here is its control (`-DSUNSTONE_PARTITIONED_SCHEDULER=OFF`). The reader is assumed
+Status: **implemented** for the priority map, the single periodic tick and the
+sub-tick deadline wait; **open** for tickless idle. Every SMP image runs
+[the partitioned fork](scheduler-partitioned.md). The reader is assumed
 to know interrupt handling, task priorities and mutual exclusion. Qualification
 is in [scheduler status](../status/scheduler.md) and the measurement boundaries
 are in [latency status](../status/latency.md).
@@ -44,7 +42,8 @@ medium-priority interferers has no isolated physical test.
 ## The global tick has one owner
 
 [The configuration](../../include/FreeRTOSConfig.h#L35) selects preemption, time
-slicing, eight priorities and a 1 kHz tick. [CPU0 programs the physical generic
+slicing and a 1 kHz tick. The image sets its priority count from the
+standard priority range and the application's declaration. [CPU0 programs the physical generic
 timer](../../platform/a733-smp-cached/platform.c#L122), and only [CPU0 private
 peripheral interrupt 30 (PPI30) advances global time](../../platform/a733-smp-cached/platform.c#L146).
 Secondaries receive scheduler software-generated interrupts (SGIs) and [execute
@@ -518,41 +517,6 @@ on either side.
 - An application on the A76 cores has no real-time set yet; the board order
   holds only A55 cores.
 
-## Time slicing has a task-count-independent traversal bound
-
-Status: implemented in `patches/freertos-smp-tasks.patch` and host-tested. The
-native task patch filters time slices by ready task affinity and caches one admitted-core
-mask per distinct running priority. Without a bound, the traversal examines every
-ready task at those priorities while the port holds the global ISR lock, and static
-allocation places no limit on the task count.
-
-[The length check](../../patches/freertos-smp-tasks.patch) limits traversal to lists
-of at most twice the core count (sixteen entries on eight cores: one running task and
-one waiter per core). A longer list requests rescheduling on every core running that
-priority, which retains upstream time slicing and covers every unexamined affinity,
-and can send unnecessary SGIs when the tasks are pinned elsewhere. At most seven
-non-idle priorities occur, each examined once, so a tick visits at most 112 entries.
-Timeout expiry and task selection keep their task-count-dependent work, so the
-bound does not cover the complete tick or context switch.
-
-no host check executes
-`xTaskIncrementTick` from the native ELF with substituted core identity and SGI
-publication, and checks yield flags and tick advancement over ten cases (exact
-termination, a last-added affinity, unrelated running priorities, excluded
-affinities, idle tasks). A 1,024-entry list costs 354 instructions after the check
-against 10,472 before; the instruction-model counts, the board pair that compares
-the change (entries `1793560470911857163-ce5f22bf` and
-`1793560934366050732-4e45b5ea`) and the reviewer's reproduction are in the records
-`scheduler-realtime-timeslice-traversal` in
-[scheduler-realtime.jsonl](../evidence/scheduler-realtime.jsonl) and in
-[scheduler.jsonl](../evidence/scheduler.jsonl). On the board the change does not
-improve the loaded wake or task-lock-wait maxima, and both runs fail the 25 µs
-masking and lock budgets.
-
-The recorded recognition on the same scheduler returns the reference CRCs and
-text (record `1793561595474856811-579a99b6`); it is a parity check, not a
-throughput comparison.
-
 ## Tickless idle needs a cross-core sleep protocol
 
 Status: open. Enabling the upstream generic path does not work on this port. In
@@ -603,14 +567,13 @@ its device predicate after every result, including expiry. Overshoot distributio
 burst expiry, cancellation and cross-core delivery are unmeasured, and the
 scheduler tick rate does not satisfy this requirement.
 
-## The global-lock kernel is the control for the partitioned fork
+### Application workers use the local deadline heap without a slot
 
-Per-core ready lists change migration, affinity, simultaneous wake placement,
-priority inheritance and task deletion, and splitting only the port's locks would
-expose shared kernel lists to concurrent mutation. [The reviewed
-research](scheduler-research.md) ranks removal of shared ownership above
-fairness-only changes, and [the partitioned design](scheduler-partitioned.md)
-specifies the fork's local queues, publication protocol, object locking, topology
-and timing. The global-lock kernel remains its buildable physical control. Every live
-stage requires phase-separated percentiles, complete lock and mask attribution and
-exact recognition output before a performance claim.
+The application main task keeps a slot that the supervisor reads to verify a
+wait. A worker can wait without registering a slot. On CPUs 1–7 the worker
+uses the same kernel timer wait as the main task, with the application's
+deadline notification index. This path also serves the GPU peer and SSH stream
+waits. When the kernel declines the local wait on CPU0, the worker waits on
+that notification with a timeout rounded up past its deadline. A precise wait
+moves with the task if the scheduler migrates it. Application event waits
+publish the waiter before rechecking the event predicate.

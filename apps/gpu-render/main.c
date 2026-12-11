@@ -406,6 +406,7 @@ void gpu_application_irq(void)
 }
 void a733_smp_diagnostic_start(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
 #ifdef SUNSTONE_GPU_RUNTIME_TEXTURE
     __asm__ volatile("" :: "r"(gpu_runtime_texture_marker),"r"(gpu_depth_blend_marker),"r"(gpu_batch_marker) : "memory");
 #endif
@@ -455,7 +456,20 @@ void a733_smp_diagnostic_start(void)
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
     memcpy(b.usb_supply_uv,s->usb_supply_uv,sizeof(b.usb_supply_uv));
     memcpy(b.usb.fabric,s->fabric,sizeof(b.usb.fabric));memcpy(b.usb.rate_hz,s->fabric_hz,sizeof(b.usb.rate_hz));
-    if(!a733_native_usb_init(&app.shared,&b,gpu_application_live,gpu_application_fail,NULL))platform_panic("GPU shared providers",3);
+    /* USB0, GPU PMIC observation, GPU voltage change and domain supply verification. */
+    static struct a733_rail_holder rail_holders[4];
+    /* PMIC, USB0 and GPU parent. */
+    static struct a733_clock_holder clock_holders[3];
+#ifdef SUNSTONE_GPU_TRANSPORT_ONLY
+    struct a733_gpu_resource_client *pck_client=NULL;
+#else
+    enum { GPU_CLIENT=7 };
+    static struct a733_gpu_resource_client gpu_holder={.id=GPU_CLIENT};
+    struct a733_gpu_resource_client *pck_client=&gpu_holder;
+#endif
+    if(!a733_native_usb_init_clients(&app.shared,&b,gpu_application_live,gpu_application_fail,NULL,
+        A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders),pck_client,pck_client!=NULL))
+        platform_panic("GPU shared providers",3);
     TaskFunction_t functions[]={pmic,gpu_application_usb,client};
     const char *names[]={"gpu-pmic","gpu-usb","gpu-client"};
     for(unsigned i=0;i<3;++i){
@@ -486,17 +500,19 @@ void a733_smp_diagnostic_start(void)
     atomic_store_explicit(&app.preparation_failed,1,memory_order_release);
 #else
     if(!a733_gpu_platform_native_init(&app.native,&app.shared.locks.callbacks)||
-       !a733_gpu_platform_init(&app.power,&app.shared.gpu,7,&app.native.operations,&app.native))platform_panic("GPU platform",6);
+       !a733_gpu_platform_init(&app.power,&app.shared.gpu,GPU_CLIENT,&app.native.operations,&app.native))platform_panic("GPU platform",6);
     struct a733_pmic_lifetime lifetime;
     if(a733_pmic_identity(&app.shared.pmic,&lifetime)!=A733_PMIC_READY||
        !a733_gpu_platform_bind_pmic(&app.power,&app.shared.gpu_native,&app.shared.pmic,&lifetime,9))platform_panic("GPU supply",7);
 #ifndef SUNSTONE_GPU_COMPUTE_APPLICATION
 #ifdef SUNSTONE_GPU_RUNTIME_TEXTURE
-    uint32_t width,height;
+    uint32_t width,height,sample_stride,sample_height;
+    gpu_application_sample_capacity(&sample_stride,&sample_height);
     if(!gpu_application_texture_geometry(&width,&height))platform_panic("GPU texture session",7);
-    const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{width,height,16384},1024,1024,25,5000000,
+        .sample_stride=sample_stride,.sample_height=sample_height};
 #else
-    const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,1000000};
+    const struct a733_gpu_graphics_profile profile={{64,64,32},28,4,25,.operation_timeout_us=1000000};
 #endif
 #endif
     static const struct a733_gpu_backend_external external={.revoked=&app.fatal};
@@ -523,7 +539,7 @@ void a733_smp_diagnostic_start(void)
 #ifdef SUNSTONE_GPU_LIFECYCLE
        !bind_disposal()||
 #endif
-       !pvr_gpu_service_init(&app.service,&app.firmware.config,3,1)||
+       !pvr_gpu_service_init(&app.service,&app.firmware.config,3, 1, &service_table, sizeof(service_table))||
        !pvr_gpu_service_bind(&app.service,0,app.handles[2])){
         /* Preparation has not opened the GPU. Keep every allocation and
          * prevent a partially bound worker from running, while healthy

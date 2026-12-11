@@ -69,7 +69,7 @@ trusted model identity, and command admission must be checked separately.
 
 ## Preserve input bytes and distinguish invalid input from corruption
 
-`nbg_checksum_verify` accepts stable readable input up to 256 MiB. Fixed-header
+`nbg_checksum_verify` reads the stable byte span supplied by the caller. Fixed-header
 files require at least 592 bytes. Directory files require successful structural
 decoding before checksum reads. Input may be unaligned. The writable result
 must not overlap the file.

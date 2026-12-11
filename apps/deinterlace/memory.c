@@ -49,12 +49,26 @@ __attribute__((noinline)) int deinterlace_allocate(void)
 {
     if(deinterlace.pool||!deinterlace_input_ready(&deinterlace.supplied))return 0;
     deinterlace.pool=a733_memory_uncached_init();if(!deinterlace.pool)return 0;
-    for(unsigned i=0;i<allocations();++i){struct device_memory_extent e;
-        size_t size=!i?32768:(i<4?deinterlace.rounded:md_rounded())+8192;
+    static struct a733_iommu_span spans[5];
+    spans[0]=(struct a733_iommu_span){A733_DEINTERLACE_SOURCE_IOVA,0,deinterlace.rounded,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){A733_DEINTERLACE_OUTPUT_IOVA,0,deinterlace.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE};
+    if(motion()){
+        spans[2]=(struct a733_iommu_span){A733_DEINTERLACE_CURRENT_IOVA,0,deinterlace.rounded,A733_IOMMU_READ};
+        /* Repeated jobs alternate which MD flag buffer DI writes. */
+        spans[3]=(struct a733_iommu_span){A733_DEINTERLACE_FLAG_IN_IOVA,0,md_rounded(),
+            A733_IOMMU_READ|(deinterlace.session.repeats?A733_IOMMU_WRITE:0)};
+        spans[4]=(struct a733_iommu_span){deinterlace.session.mode==A733_DEINTERLACE_TNR?A733_DEINTERLACE_TNR_FLAG_OUT_IOVA:A733_DEINTERLACE_FLAG_OUT_IOVA,0,md_rounded(),A733_IOMMU_READ|A733_IOMMU_WRITE};
+    }
+    unsigned count=allocations()-1;
+    size_t table_bytes=a733_iommu_iova_table_bytes(spans,count);
+    if(!table_bytes)return 0;
+    for(unsigned i=0;i<=count;++i){struct device_memory_extent e;
+        size_t size=i?spans[i-1].bytes+8192:table_bytes;
         if(!device_memory_acquire_aligned(deinterlace.pool,deinterlace.session.owner,size,i?4096:16384,
            &deinterlace.leases[i],&e)||e.bytes!=size||e.physical!=e.cpu||e.cpu%(i?4096:16384))return 0;
         if(!i)deinterlace.table=(void *)e.cpu;
         else{memset((void *)e.cpu,0xa5,size);uint8_t *p=(void *)(e.cpu+4096);
+            spans[i-1].physical=e.physical+4096;
             if(i==1)deinterlace.input=p;else if(i==2)deinterlace.output=p;else if(i==3)deinterlace.current=p;
             else if(i==4)deinterlace.flag_input=p;else deinterlace.flag_output=p;}
     }
@@ -66,17 +80,7 @@ __attribute__((noinline)) int deinterlace_allocate(void)
         memset(deinterlace.flag_output,0,md_bytes());
     }
     if(!a733_deinterlace_commands(&deinterlace.plan,&deinterlace.session))return 0;
-    struct a733_iommu_span spans[5]={
-        {A733_DEINTERLACE_SOURCE_IOVA,(uintptr_t)deinterlace.input,deinterlace.rounded,A733_IOMMU_READ},
-        {A733_DEINTERLACE_OUTPUT_IOVA,(uintptr_t)deinterlace.output,deinterlace.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE}};
-    if(motion()){
-        spans[2]=(struct a733_iommu_span){A733_DEINTERLACE_CURRENT_IOVA,(uintptr_t)deinterlace.current,deinterlace.rounded,A733_IOMMU_READ};
-        /* Repeated jobs alternate which MD flag buffer DI writes. */
-        spans[3]=(struct a733_iommu_span){A733_DEINTERLACE_FLAG_IN_IOVA,(uintptr_t)deinterlace.flag_input,md_rounded(),
-            A733_IOMMU_READ|(deinterlace.session.repeats?A733_IOMMU_WRITE:0)};
-        spans[4]=(struct a733_iommu_span){deinterlace.session.mode==A733_DEINTERLACE_TNR?A733_DEINTERLACE_TNR_FLAG_OUT_IOVA:A733_DEINTERLACE_FLAG_OUT_IOVA,(uintptr_t)deinterlace.flag_output,md_rounded(),A733_IOMMU_READ|A733_IOMMU_WRITE};
-    }
-    if(a733_iommu_build(&deinterlace.tables,deinterlace.table,(uintptr_t)deinterlace.table,spans,motion()?5:2)!=1)return 0;
+    if(a733_iommu_build(&deinterlace.tables,deinterlace.table,table_bytes,(uintptr_t)deinterlace.table,spans,count)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<allocations();++i){struct device_memory_allocation *a=device_memory_lookup(deinterlace.pool,deinterlace.leases[i]);
         if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

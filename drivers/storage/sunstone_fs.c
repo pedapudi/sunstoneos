@@ -1,6 +1,18 @@
 #include "sunstone_fs.h"
 #include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
+
+struct ss_fs_file {
+    struct fwr_file file;
+    struct fwr_cursor cursor;
+    struct ss_fs_file *next_writer;
+    size_t pool_slot;
+    uint64_t position;
+    uint8_t writable, readable;
+    char path[];
+};
 
 int ss_errno(int s)
 {
@@ -13,18 +25,20 @@ int ss_errno(int s)
     case FWR_BUSY: return EBUSY;
     case FWR_REFUSED: return EACCES;
     case FWR_NOT_EMPTY: return ENOTEMPTY;
+    case FWR_NOMEM: return ENOMEM;
+    case FWR_TOO_LARGE: return EFBIG;
+    case FWR_NAME_TOO_LONG: return ENAMETOOLONG;
     case FWR_UNSUPPORTED: return ENOTSUP;
     default: return EIO;
     }
 }
 #define FAIL(s) (-ss_errno(s))
 
-int ss_fs_init_files(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes, unsigned files)
+int ss_fs_init_files(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes, unsigned pool_buffers)
 {
-    if (!fs || !v || !pool || buffer_bytes < FWR_SECTOR || buffer_bytes % FWR_SECTOR || !files || files > SS_FS_MAX_FILES) return -EINVAL;
-    memset(fs, 0, sizeof *fs);
-    fs->volume = v; fs->pool = pool; fs->buffer_bytes = buffer_bytes; fs->file_limit = files;
-    for (unsigned i = 0; i < SS_FS_MAX_FILES; ++i) fs->files[i].buffer = pool + (size_t)i * buffer_bytes;
+    if (!fs || !v || (pool == NULL) != (pool_buffers == 0) || buffer_bytes < FWR_SECTOR ||
+        buffer_bytes % FWR_SECTOR || pool_buffers > SIZE_MAX / buffer_bytes) return -EINVAL;
+    *fs = (struct ss_fs){.volume = v, .pool = pool, .pool_buffers = pool_buffers, .buffer_bytes = buffer_bytes};
     return 0;
 }
 int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)
@@ -33,31 +47,56 @@ int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buf
 #define FD_BASE 3
 static struct ss_fs_file *get(struct ss_fs *fs, int fd)
 {
-    if (fd < FD_BASE || fd >= FD_BASE + (int)SS_FS_MAX_FILES) return NULL;
-    struct ss_fs_file *f = &fs->files[fd - FD_BASE];
-    return f->used ? f : NULL;
+    return fs && fd >= FD_BASE && (size_t)(fd - FD_BASE) < fs->file_slots ? fs->files[fd - FD_BASE] : NULL;
+}
+
+static int open_slot(struct ss_fs *fs)
+{
+    size_t i = 0;
+    while (i < fs->file_slots && fs->files[i]) ++i;
+    if (i == fs->file_slots) {
+        const size_t fd_count = (size_t)INT_MAX - FD_BASE + 1;
+        const size_t memory_count = SIZE_MAX / sizeof *fs->files;
+        const size_t limit = fd_count < memory_count ? fd_count : memory_count;
+        if (i == limit) return limit == fd_count ? -EMFILE : -ENOMEM;
+        size_t slots = i ? (i > limit / 2 ? limit : i * 2) : 1;
+        struct ss_fs_file **files = realloc(fs->files, slots * sizeof *files);
+        if (!files) return -ENOMEM;
+        memset(files + i, 0, (slots - i) * sizeof *files);
+        fs->files = files;
+        fs->file_slots = slots;
+    }
+    return (int)i + FD_BASE;
+}
+
+static void free_idle_slots(struct ss_fs *fs)
+{
+    if (fs->open_files) return;
+    free(fs->files);
+    fs->files = NULL;
+    fs->file_slots = 0;
 }
 
 int ss_open(struct ss_fs *fs, const char *path, int flags)
 {
-    if (!fs || !path || strlen(path) >= SS_FS_PATH_MAX) return -EINVAL;
-    unsigned i = 0;
-    while (i < fs->file_limit && fs->files[i].used) ++i;
-    if (i == fs->file_limit) return -EMFILE;
-    struct ss_fs_file *f = &fs->files[i];
+    if (!fs || !path) return -EINVAL;
     int access = flags & 3;
+    if (access == 3) return -EINVAL;
+    int writable = access != SS_O_RDONLY;
     uint64_t size = 0;
-    int is_dir = 0, exists = fwr_exists(fs->volume, path, &size, &is_dir) == FWR_OK;
+    int is_dir = 0;
+    int r = fwr_exists(fs->volume, path, &size, &is_dir);
+    if (r != FWR_OK && r != FWR_NOT_FOUND) return FAIL(r);
+    int exists = r == FWR_OK;
     if (is_dir) return -EISDIR;
-    memset(&f->file, 0, sizeof f->file); memset(&f->cursor, 0, sizeof f->cursor);
-    f->position = 0; f->readable = access != SS_O_WRONLY; f->writable = access != SS_O_RDONLY;
-    int r;
-    if (!f->writable) {
+    unsigned mode = 0;
+    if (!writable) {
         if (!exists) return -ENOENT;
     } else {
-        unsigned mode;
-        if (flags & SS_O_TRUNC) { if (!(flags & SS_O_CREAT) && !exists) return -ENOENT; mode = FWR_O_REPLACE; }
-        else if (exists) {
+        if (flags & SS_O_TRUNC) {
+            if (!(flags & SS_O_CREAT) && !exists) return -ENOENT;
+            mode = FWR_O_REPLACE;
+        } else if (exists) {
             if ((flags & SS_O_CREAT) && (flags & SS_O_EXCL)) return -EEXIST;
             /* Writing at the start of existing data would overwrite it in place. */
             if (!(flags & SS_O_APPEND) && size) return -ENOTSUP;
@@ -66,13 +105,42 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
             if (!(flags & SS_O_CREAT)) return -ENOENT;
             mode = FWR_O_CREATE | ((flags & SS_O_APPEND) ? FWR_O_APPEND : 0);
         }
-        r = fwr_open(fs->volume, &f->file, path, mode, fs->prealloc_default, f->buffer, fs->buffer_bytes);
-        if (r) return FAIL(r);
-        f->position = f->file.size;
     }
-    strcpy(f->path, path);
-    f->used = 1;
-    return (int)i + FD_BASE;
+
+    size_t len = strlen(path);
+    if (len >= SIZE_MAX - sizeof(struct ss_fs_file)) return -ENOMEM;
+    struct ss_fs_file *f = calloc(1, sizeof *f + len + 1);
+    if (!f) return -ENOMEM;
+    f->writable = writable;
+    f->readable = access != SS_O_WRONLY;
+    memcpy(f->path, path, len + 1);
+    int fd = open_slot(fs);
+    if (fd < 0) { free(f); return fd; }
+
+    if (writable) {
+        /* The writer list holds pool-backed files in slot order, then heap-backed files. */
+        struct ss_fs_file **writer = &fs->writers;
+        size_t slot = 0;
+        while (*writer && (*writer)->pool_slot == slot) {
+            writer = &(*writer)->next_writer;
+            ++slot;
+        }
+        f->pool_slot = slot < fs->pool_buffers ? slot : SIZE_MAX;
+        uint8_t *buffer = f->pool_slot == SIZE_MAX ? malloc(fs->buffer_bytes) : fs->pool + slot * fs->buffer_bytes;
+        r = buffer ? FAIL(fwr_open(fs->volume, &f->file, path, mode, fs->prealloc_default, buffer, fs->buffer_bytes)) : -ENOMEM;
+        if (r) {
+            if (f->pool_slot == SIZE_MAX) free(buffer);
+            free(f);
+            free_idle_slots(fs);
+            return r;
+        }
+        f->position = f->file.size;
+        f->next_writer = *writer;
+        *writer = f;
+    }
+    fs->files[fd - FD_BASE] = f;
+    ++fs->open_files;
+    return fd;
 }
 
 ssize_t ss_write_nowait(struct ss_fs *fs, int fd, const void *data, size_t n)
@@ -80,6 +148,9 @@ ssize_t ss_write_nowait(struct ss_fs *fs, int fd, const void *data, size_t n)
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->writable) return -EBADF;
     if (f->file.failed) return -EIO;
+    if (!data && n) return -EINVAL;
+    if (n && f->file.size == UINT32_MAX) return -EFBIG;
+    if (n > UINT32_MAX - f->file.size) n = (size_t)(UINT32_MAX - f->file.size);
     size_t k = fwr_write(&f->file, data, n);
     f->position = f->file.size;
     return (ssize_t)k;
@@ -89,6 +160,10 @@ ssize_t ss_write(struct ss_fs *fs, int fd, const void *data, size_t n)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->writable) return -EBADF;
+    if (f->file.failed) return -EIO;
+    if (!data && n) return -EINVAL;
+    if (n && f->file.size == UINT32_MAX) return -EFBIG;
+    if (n > UINT32_MAX - f->file.size) n = (size_t)(UINT32_MAX - f->file.size);
     const uint8_t *p = data;
     size_t done = 0;
     while (done < n) {
@@ -117,10 +192,9 @@ ssize_t ss_write(struct ss_fs *fs, int fd, const void *data, size_t n)
 int64_t ss_fs_service(struct ss_fs *fs)
 {
     int64_t total = 0;
-    for (unsigned i = 0; i < SS_FS_MAX_FILES; ++i) {
-        if (!fs->files[i].used || !fs->files[i].writable) continue;
-        int64_t r = fwr_service(&fs->files[i].file, 0);
-        if (r < 0) return r;
+    for (struct ss_fs_file *f = fs->writers; f; f = f->next_writer) {
+        int64_t r = fwr_service(&f->file, 0);
+        if (r < 0) return FAIL((int)r);
         total += r;
     }
     return total;
@@ -154,8 +228,18 @@ int ss_close(struct ss_fs *fs, int fd)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f) return -EBADF;
-    int r = f->writable ? fwr_close(&f->file) : 0;
-    f->used = 0;
+    int r = 0;
+    if (f->writable) {
+        r = fwr_close(&f->file);
+        struct ss_fs_file **writer = &fs->writers;
+        while (*writer != f) writer = &(*writer)->next_writer;
+        *writer = f->next_writer;
+        if (f->pool_slot == SIZE_MAX) free(f->file.buffer);
+    }
+    fs->files[fd - FD_BASE] = NULL;
+    free(f);
+    --fs->open_files;
+    free_idle_slots(fs);
     return r ? FAIL(r) : 0;
 }
 
@@ -164,14 +248,21 @@ int64_t ss_lseek(struct ss_fs *fs, int fd, int64_t offset, int whence)
     struct ss_fs_file *f = get(fs, fd);
     if (!f) return -EBADF;
     int64_t size = f->writable ? (int64_t)f->file.size : 0;
-    if (!f->writable) {
+    if (!f->writable && whence == SS_SEEK_END) {           /* only SEEK_END needs a read descriptor's size */
         uint64_t s = 0;
         if (fwr_exists(fs->volume, f->path, &s, NULL)) return -EIO;
         size = (int64_t)s;
     }
-    int64_t target = whence == SS_SEEK_SET ? offset : whence == SS_SEEK_CUR ? (int64_t)f->position + offset
-                   : whence == SS_SEEK_END ? size + offset : -1;
-    if (target < 0) return -EINVAL;
+    int64_t base;
+    switch (whence) {
+    case SS_SEEK_SET: base = 0; break;
+    case SS_SEEK_CUR: base = (int64_t)f->position; break;
+    case SS_SEEK_END: base = size; break;
+    default: return -EINVAL;
+    }
+    if (offset > INT64_MAX - base) return -EOVERFLOW;
+    if (offset < -base) return -EINVAL;
+    int64_t target = base + offset;
     if (f->writable && (uint64_t)target != f->file.size) return -ESPIPE;
     f->position = (uint64_t)target;
     return target;
@@ -181,6 +272,7 @@ int ss_ftruncate(struct ss_fs *fs, int fd, uint64_t size)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->writable) return -EBADF;
+    if (size > UINT32_MAX) return -EFBIG;
     int r = fwr_truncate(&f->file, size);
     f->position = f->file.size;
     return r ? FAIL(r) : 0;
@@ -190,6 +282,7 @@ int ss_fallocate_keep(struct ss_fs *fs, int fd, uint64_t length)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->writable) return -EBADF;
+    if (length > UINT32_MAX) return -EFBIG;
     int r = fwr_preallocate(&f->file, length);
     return r ? FAIL(r) : 0;
 }
@@ -199,6 +292,7 @@ int ss_posix_fallocate(struct ss_fs *fs, int fd, uint64_t offset, uint64_t lengt
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->writable) return -EBADF;
     if (!length) return -EINVAL;
+    if (offset > UINT32_MAX || length > UINT32_MAX - offset) return -EFBIG;
     uint64_t end = offset + length;
     int r = fwr_preallocate(&f->file, end);
     if (r) return FAIL(r);
@@ -212,6 +306,33 @@ int ss_rename(struct ss_fs *fs, const char *from, const char *to)
     return r == FWR_UNSUPPORTED ? -EXDEV : r ? FAIL(r) : 0;
 }
 int ss_unlink(struct ss_fs *fs, const char *path) { int r = fwr_unlink(fs->volume, path); return r ? FAIL(r) : 0; }
+int ss_opendir(struct ss_fs *fs, const char *path, struct ss_dir *d)
+{
+    if (!fs || !path || !d) return -EINVAL;
+    int r = fwr_opendir(fs->volume, &d->position, path);
+    return r == FWR_INVALID && *path ? -ENOTDIR : r ? FAIL(r) : 0;
+}
+int ss_readdir(struct ss_fs *fs, struct ss_dir *d, char *name, size_t cap, struct ss_stat *st)
+{
+    if (!fs || !d || !name || !cap) return -EINVAL;
+    char entry[FWR_NAME_MAX + 1];
+    uint64_t size = 0;
+    int is_dir = 0, r = fwr_readdir(fs->volume, &d->position, entry, &size, &is_dir);
+    if (r <= 0) return r ? FAIL(r) : 0;
+    const size_t n = strlen(entry);
+    if (n >= cap) return -ENAMETOOLONG;
+    memcpy(name, entry, n + 1);
+    if (st) *st = (struct ss_stat){.size = is_dir ? 0 : size, .is_directory = is_dir};
+    return 1;
+}
+int ss_rmdir(struct ss_fs *fs, const char *path)
+{
+    uint64_t size = 0;
+    int is_dir = 0, r = fwr_exists(fs->volume, path, &size, &is_dir);
+    if (r) return FAIL(r);
+    if (!is_dir) return -ENOTDIR;
+    return (r = fwr_unlink(fs->volume, path)) ? FAIL(r) : 0;
+}
 int ss_mkdir(struct ss_fs *fs, const char *path) { int r = fwr_mkdir(fs->volume, path); return r ? FAIL(r) : 0; }
 
 int ss_stat(struct ss_fs *fs, const char *path, struct ss_stat *st)

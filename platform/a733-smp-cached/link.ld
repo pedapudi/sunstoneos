@@ -23,6 +23,11 @@ SECTIONS {
         __init_array_end = .;
     } > RAM
     .data : { *(.data*) *(.got*) } > RAM
+    /* The thread-local template (C11 thread_local): each task copies it to the
+     * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
+    .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
+    .tbss : { *(.tbss .tbss.*) *(.tcommon) __tbss_end = .; } > RAM
+    __tls_align = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss));
     .result 0x42000000 (NOLOAD) : {
         __a733_smp_result = .; . += 0x4000; __a733_smp_result_end = .;
     } > MONITOR

@@ -1,6 +1,7 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "os-task.h"
 #include "os_space.h"
@@ -13,27 +14,82 @@
 #include "sunstone_ble.h"
 #include "sunstone_deadline.h"
 #include "sunstone_wifi_credential.h"
+#include "wallclock.h"
 #ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
+#include "owner-memory.h"
 #include "pvr_compute_queue.h"
 extern const struct ss_gpu_share ss_gpu_share __attribute__((weak));
+extern const struct ss_gpu_share_set ss_gpu_shares __attribute__((weak));
 int os_gpu_queue_quiesce(void);
-static struct ss_grant peer_grant;
-static TaskHandle_t peer_task;
-static StaticTask_t peer_task_state;
-static StackType_t peer_stack[OS_GPU_PEER_STACK_BYTES/sizeof(StackType_t)];
-static atomic_uint peer_ready,peer_done;
+struct gpu_peer {
+    struct ss_grant grant;
+    StaticTask_t task_state;
+    TaskHandle_t task;
+    const struct ss_gpu_share *declaration;
+    StackType_t *stack;
+    unsigned client;
+    atomic_uint done;
+};
+static struct gpu_peer *gpu_peers;
+static unsigned gpu_peer_count;
+static atomic_uint peer_ready;
 static struct pvr_compute_queue *peer_queue;
+
+static int peer_declarations(const struct ss_gpu_share **declarations, unsigned *count)
+{
+    if (&ss_gpu_shares) {
+        if (&ss_gpu_share || !ss_gpu_shares.peers || !ss_gpu_shares.count ||
+            ss_gpu_shares.count >= configNUMBER_OF_CORES) return 0;
+        *declarations = ss_gpu_shares.peers;
+        *count = ss_gpu_shares.count;
+    } else {
+        *declarations = &ss_gpu_share;
+        *count = &ss_gpu_share != NULL;
+    }
+    return 1;
+}
+unsigned os_application_gpu_peer_count(void) { return gpu_peer_count; }
+int os_application_gpu_peer_capacity(unsigned *count)
+{
+    const struct ss_gpu_share *declarations;
+    return peer_declarations(&declarations, count);
+}
+void os_application_gpu_peer_memory(void)
+{
+    const struct ss_gpu_share *declarations;
+    unsigned count;
+    if (!peer_declarations(&declarations, &count) || !count) return;
+    /* Each peer requires a separate worker core. The declaration count is
+     * bounded by the board's core count before reading peer records. */
+    size_t records = (count * sizeof(*gpu_peers) + 15u) & ~(size_t)15u;
+    size_t bytes = records;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t stack_bytes = declarations[i].stack_bytes;
+        if (stack_bytes < 1024 || (stack_bytes & 15u) || stack_bytes > SIZE_MAX - bytes) return;
+        bytes += stack_bytes;
+    }
+    gpu_peers = os_owner_memory(bytes, 16u, OS_MEMORY_EL0_WRITE);
+    if (!gpu_peers) return;
+    unsigned char *stack = (unsigned char *)gpu_peers + records;
+    for (unsigned i = 0; i < count; ++i) {
+        gpu_peers[i].declaration = &declarations[i];
+        gpu_peers[i].stack = (StackType_t *)stack;
+        stack += declarations[i].stack_bytes;
+    }
+    gpu_peer_count = count;
+}
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *program)
-{return !peer_task || program==ss_gpu_share.program;}
+{ return !gpu_peer_count || program == gpu_peers[0].declaration->program; }
 int os_application_gpu_share_bind(struct pvr_compute_queue *q)
 {
-    if (!peer_task) return 1;
-    if (!pvr_compute_queue_client_register(q,peer_task)) return 0;
-    peer_queue=q; return 1;
+    for (unsigned i = 0; i < gpu_peer_count; ++i) {
+        if (!pvr_compute_queue_client_register(q, gpu_peers[i].task)) return 0;
+        gpu_peers[i].client = q->client_count - 1;
+    }
+    peer_queue = q;
+    return 1;
 }
-#else
-int os_application_gpu_share_bind(struct pvr_compute_queue *q){(void)q;return 1;}
 #endif
 #include "boot.h"
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
@@ -49,11 +105,14 @@ extern int os_headset_capture_frames(uint32_t *) __attribute__((weak));
 #include "sunstone_npu_service.h"
 #include "cpu-return.h"
 #include "owner-memory.h"
+#include "thermal-report.h"
 static struct ss_grant grant;
 static atomic_uint prepared,finished,usb_ready,activity_generation;
 static atomic_uint_fast64_t observed_until;
 static struct a733_typec_token attachment;
 static TaskHandle_t main_task;
+extern void (*const __app_task_init_start[])(void) __attribute__((weak));
+extern void (*const __app_task_init_end[])(void) __attribute__((weak));
 /* The main task, for the virtual board's tests that give it a notification the OS would not (platform/qemu-os). */
 TaskHandle_t os_application_main_task(void){return main_task;}
 /* 1 when the caller runs at EL1: a privileged task (the NPU's bootstrap, client and worker among them) or an exception
@@ -70,7 +129,11 @@ const struct ss_grant *ss_grant(void)
 {
     if (!atomic_load_explicit(&prepared,memory_order_acquire)) return NULL;
 #ifdef SUNSTONE_A733_OS_GPU
-    if (peer_task && xTaskGetCurrentTaskHandle()==peer_task) return &peer_grant;
+    if (gpu_peer_count) {
+        const TaskHandle_t task = xTaskGetCurrentTaskHandle();
+        for (unsigned i = 0; i < gpu_peer_count; ++i)
+            if (gpu_peers[i].task == task) return &gpu_peers[i].grant;
+    }
 #endif
     return &grant;
 }
@@ -120,24 +183,25 @@ void os_application_failed(const struct ss_failure *failure,uint64_t epoch,uint6
  * stack (os_wait_begin) and removes it when it ends (os_wait_end), inside the critical section that os_wake takes. */
 unsigned sunstone_deadline_notify_index(void)
 {
-    /* The trusted GPU peer runs in the application's space; its fence and runtime waits own index 2. */
-#ifdef SUNSTONE_A733_OS_GPU
-    if(peer_task && xTaskGetCurrentTaskHandle()==peer_task)return SS_NOTIFY_DEADLINE;
-#endif
     /* An application task, tagged when the application starts, waits on the runtime's index; an OS service task on its own. */
     return xTaskGetApplicationTaskTag(NULL)?SS_NOTIFY_DEADLINE:SS_NOTIFY_OWN;
 }
-struct os_waiter { TaskHandle_t task; unsigned gave; struct os_waiter *next; };
+struct os_waiter { TaskHandle_t task; unsigned gave, wake_on_time; struct os_waiter *next; };
 static struct os_waiter *waiters;
 /* A wake-up of the main task that finds it with no registered wait is kept here, and the main task's next OS wait
  * consumes it right after it registers, so an event between the caller's test and the registration is not lost. */
 static atomic_uint main_wake_pending;
+static void os_notify_waiter(struct os_waiter *w)
+{
+    w->gave=1;
+    xTaskNotifyGiveIndexed(w->task,SS_NOTIFY_DEADLINE);
+}
 static void os_wake(TaskHandle_t task)
 {
     if(!task)return;
     unsigned found=0;
     taskENTER_CRITICAL();
-    for(struct os_waiter *w=waiters;w;w=w->next)if(w->task==task){found=1;w->gave=1;xTaskNotifyGiveIndexed(task,SS_NOTIFY_DEADLINE);}
+    for(struct os_waiter *w=waiters;w;w=w->next)if(w->task==task){found=1;os_notify_waiter(w);}
     if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
     taskEXIT_CRITICAL();
 }
@@ -168,7 +232,7 @@ static void os_wait_end(struct os_waiter *w)
 {
     taskENTER_CRITICAL();
     for(struct os_waiter **p=&waiters;*p;p=&(*p)->next)if(*p==w){*p=w->next;break;}
-    /* What the OS gave after the wait returned would end the application's next wait on index 0. */
+    /* Clear a late OS event before the task's next OS wait. */
     if(w->gave)(void)ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0);
     taskEXIT_CRITICAL();
 }
@@ -195,61 +259,69 @@ uint64_t ss_counter_ticks(void)
 }
 void os_application_usb_changed(void)
 {os_wake(main_task);}
-/* A wake-up reaches only a task that has registered its wait (os_wake). An event that happens after the caller tested its
- * condition and before it registered finds no waiter, and the wait would last to its deadline. unless() tests the
- * condition again once the wait is registered: the event is then either seen by that test or delivered to the waiter. */
-static int application_wait_until_unless(uint64_t until,int (*unless)(void))
+/* Register before reading the predicate so an event either changes the
+ * predicate or reaches the task through its notification. */
+static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
 {
-    if(xTaskGetCurrentTaskHandle()==main_task){
+    struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
+    const int is_main=self.task==main_task;
+    if(is_main){
         uint64_t limit=board.session.deadline_us;
         uint64_t window=os_application_window_us;
         uint64_t health=until>UINT64_MAX-window?UINT64_MAX:until+window;
         if(health>limit)health=limit;
         if(!board_service_blocked_until(OS_SERVICE_APPLICATION,health))return SUNSTONE_DEADLINE_ERROR;
     }
-    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
     os_wait_begin(&self);
-    const int kept=xTaskGetCurrentTaskHandle()==main_task&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
-    const int result=kept||(unless&&unless())?0:sunstone_deadline_wait_until(until);
+    int result=0;
+    const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
+    if(!kept&&!(ready&&ready(context))){
+        result=is_main?sunstone_deadline_wait_until(until):
+                       sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+    }
     os_wait_end(&self);
     return result;
 }
-static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
-/* The wait of an application task that holds no deadline slot: a task the application created, which the deadline-owner
- * bound does not count (checks/deadline-owners.py). On CPUs 1 to 7 the kernel's precise wait ends it at until, as it
- * ends a slot's wait there; on CPU 0 a notification wait to the tick at or after until does. os_wake's notification
- * ends it early. */
-extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
-static int slotless_wait_until(uint64_t until)
+static int call_unless(void *context)
 {
-    const uint64_t key=sunstone_deadline_counter(until);
-    const int outcome=ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(SS_NOTIFY_DEADLINE,key):0;
-    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
-    /* until is in the deadline clock's epoch, which sunstone_deadline_counter converts for the kernel's wait. */
-    const uint64_t now=sunstone_deadline_now_us();
-    if(now>=until)return SUNSTONE_DEADLINE_EXPIRED;
-    const uint64_t ms=(until-now+999u)/1000u;
-    const TickType_t ticks=ms>=portMAX_DELAY/configTICK_RATE_HZ*1000u?portMAX_DELAY-1u:
-                           (TickType_t)(ms*configTICK_RATE_HZ/1000u)+1u;
-    return ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,ticks)?SUNSTONE_DEADLINE_NOTIFIED:SUNSTONE_DEADLINE_EXPIRED;
+    int (**unless)(void)=context;
+    return (*unless)();
 }
-/* The main task's condition with its context, for application_wait_until_unless: only the main task writes them. */
-static int (*main_ready)(void *);
-static void *main_ready_context;
-static int main_ready_call(void){return main_ready(main_ready_context);}
+static int application_wait_until_unless(uint64_t until,int (*unless)(void))
+{
+    return application_wait_event(until,unless?call_unless:NULL,&unless,0);
+}
+static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
+
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
 {
     if(!ready)return SUNSTONE_DEADLINE_ERROR;
-    if(xTaskGetCurrentTaskHandle()==main_task){
-        main_ready=ready;main_ready_context=context;
-        return application_wait_until_unless(until,main_ready_call);
+    return application_wait_event(until,ready,context,0);
+}
+
+static int time_generation_changed(void *context)
+{
+    struct ss_time_status status;
+    ss_time_status(&status);
+    return status.generation!=*(const uint64_t *)context;
+}
+
+/* The network task publishes the generation before waking its subscribers. */
+void os_time_changed(void)
+{
+    taskENTER_CRITICAL();
+    for(struct os_waiter *w=waiters;w;w=w->next)
+        if(w->wake_on_time)os_notify_waiter(w);
+    taskEXIT_CRITICAL();
+}
+
+int ss_time_wait(uint64_t generation,uint64_t until_us)
+{
+    while(!time_generation_changed(&generation)){
+        if(sunstone_deadline_now_us()>=until_us)return 0;
+        if(application_wait_event(until_us,time_generation_changed,&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
     }
-    struct os_waiter self={xTaskGetCurrentTaskHandle(),0,NULL};
-    os_wait_begin(&self);
-    const int result=ready(context)?0:
-        sunstone_deadline_registered()?sunstone_deadline_wait_until(until):slotless_wait_until(until);
-    os_wait_end(&self);
-    return result;
+    return 1;
 }
 /* The producer publishes its predicate before os_wake. Registration and the
  * second predicate check in application_wait_until_unless close the race. */
@@ -324,6 +396,24 @@ static _Noreturn void usb_port_report(void)
     if(!bytes)ss_fail(0x793);
     ss_finish(report,bytes);
 }
+
+static _Noreturn void usb_inventory(uint32_t observation_us)
+{
+    const uint64_t now=a733_smp_counter()/24;
+    const uint64_t end=now+observation_us;
+    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
+    if(!observation_us||end>=board.session.deadline_us-10000||(finish&&end>=finish))ss_fail(0x795);
+    while(a733_smp_counter()/24<end){
+        if(ss_live()<0)ss_fail(0x795);
+        ss_progress();
+        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
+    }
+    os_usb_inventory_request();
+    application_wait_for(os_usb_inventory_ready,0x795);
+    size_t bytes;
+    const void *report=os_usb_inventory_result(&bytes);
+    ss_finish(report,bytes);
+}
 #endif
 /* The OS wait with a condition test after registration (see application_wait_until_unless). */
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){return application_wait_until_unless(until,unless);}
@@ -362,6 +452,8 @@ void ss_radio_status(struct ss_radio_status *status){*status=(struct ss_radio_st
 int ss_bluetooth_status(struct ss_bluetooth_status *status){(void)status;return 0;}
 int ss_ble_scan(const struct ss_ble_scan *scan){(void)scan;return -1;}
 int ss_ble_scan_stop(void){return -1;}
+int ss_ble_advertise(const struct ss_ble_advertising *advertising){(void)advertising;return -1;}
+int ss_ble_advertise_stop(void){return -1;}
 int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss_ble_params *params,uint32_t timeout_ms,
                    unsigned *link)
 {(void)address_type;(void)address;(void)params;(void)timeout_ms;(void)link;return -1;}
@@ -369,6 +461,14 @@ int ss_ble_disconnect(unsigned link){(void)link;return -1;}
 int ss_ble_param_reply(unsigned link,int accept,const struct ss_ble_params *params)
 {(void)link;(void)accept;(void)params;return -1;}
 int ss_ble_gatt(unsigned link,const struct ss_ble_gatt_op *op){(void)link;(void)op;return -1;}
+int ss_ble_gatt_set(uint16_t handle,const void *data,uint16_t length)
+{(void)handle;(void)data;(void)length;return -1;}
+int ss_ble_gatt_reply(unsigned link,uint32_t token,uint8_t status,const void *data,uint16_t length)
+{(void)link;(void)token;(void)status;(void)data;(void)length;return -1;}
+int ss_ble_notify(unsigned link,uint16_t handle,const void *data,uint16_t length)
+{(void)link;(void)handle;(void)data;(void)length;return -1;}
+int ss_ble_indicate(unsigned link,uint16_t handle,const void *data,uint16_t length)
+{(void)link;(void)handle;(void)data;(void)length;return -1;}
 int ss_ble_event(struct ss_ble_event *event){(void)event;return 0;}
 #endif
 int ss_clock_ready(void)
@@ -465,32 +565,36 @@ static int peer_within_session(void)
     if (!limit || board.session.deadline_us<limit) limit=board.session.deadline_us;
     return ss_live()>=0 && limit && a733_smp_counter()/24<limit;
 }
-static void peer_entry(void *unused)
+static void peer_entry(void *context)
 {
-    (void)unused;
-    if(!sunstone_deadline_register())ss_fail(0x758);
+    struct gpu_peer *peer = context;
     while (!atomic_load_explicit(&peer_ready,memory_order_acquire)) {
         if (!peer_within_session()) ss_fail(0x759);
-        if(sunstone_deadline_wait_until(board.session.deadline_us)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
+        if(sunstone_deadline_task_wait_until(board.session.deadline_us,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
+            ss_fail(0x758);
     }
-    ss_gpu_share.main(&peer_grant);
+    peer->declaration->main(&peer->grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
-    if (!peer_queue) ss_fail(0x75a);
-    while (atomic_load(&peer_queue->peer.client_owed)) {
+    if (!peer_queue || !peer->client) ss_fail(0x75a);
+    while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
         if (!peer_within_session()) ss_fail(0x75b);
-        struct gpu_queue_context c={peer_queue->generation,1};
+        struct gpu_queue_context c={peer_queue->generation,peer->client};
         struct gpu_queue_record record;
         int r=gpu_queue_wait(c,&record,1);
         if (r!=GPU_QUEUE_OK && r!=GPU_QUEUE_TIMEOUT && r!=GPU_QUEUE_FAULT && r!=GPU_QUEUE_REFUSED)
             ss_fail(0x75c);
         ss_progress();
     }
-    atomic_store_explicit(&peer_done,1,memory_order_release);
+    atomic_store_explicit(&peer->done, 1, memory_order_release);
     os_wake(main_task);
     for (;;) vTaskSuspend(NULL);
 }
 static int peer_finished(void)
-{return !peer_task||atomic_load_explicit(&peer_done,memory_order_acquire);}
+{
+    for (unsigned i = 0; i < gpu_peer_count; ++i)
+        if (!atomic_load_explicit(&gpu_peers[i].done, memory_order_acquire)) return 0;
+    return 1;
+}
 #endif
 static void main_entry(void *unused)
 {
@@ -513,7 +617,7 @@ static void main_entry(void *unused)
         struct storage_digest h;storage_digest_init(&h);
         const uint8_t *p=grant.regions[input].base;size_t left=grant.regions[input].bytes;
         while(left){size_t n=left>4096?4096:left;
-            if(ss_live()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
+            if(application_entry_ready()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
             p+=n;left-=n;ss_progress();}
         uint8_t hash[32];storage_digest_end(&h,hash);
         sunstone_crumb(SUNSTONE_CRUMB_ASSET_DONE,input);
@@ -526,20 +630,28 @@ static void main_entry(void *unused)
         if(!grant.finish_by_us||limit<grant.finish_by_us)grant.finish_by_us=limit;
     }
     atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
+    /* Opted-in constructors run with the same task, TLS and grant as main. */
+    for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
+        (*entry)();
 #ifdef SUNSTONE_A733_OS_GPU
-    if (peer_task) {
-        peer_grant.finish_by_us=grant.finish_by_us;
-        atomic_store_explicit(&peer_ready,1,memory_order_release);
-        xTaskNotifyGiveIndexed(peer_task,SS_NOTIFY_DEADLINE);
-    }
+    for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
+    atomic_store_explicit(&peer_ready, 1, memory_order_release);
+    for (unsigned i = 0; i < gpu_peer_count; ++i)
+        xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
 #endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     /* Only this diagnostic waits for empty-port service startup. Keep the
      * private owner predicate out of the application's public ABI. */
     extern int os_usb_failure_ready(void);
     application_wait_for(os_usb_failure_ready,0x750);
-    /* The application checks its grant and returns; the launcher then counts the owners' wakes. */
+    /* The application checks its grant and returns. The launcher then takes the requested observation. */
     ss_application.main(&grant);
+    if(count){
+        uint32_t observation_us;
+        if(count!=1||grant.regions[0].bytes!=sizeof(observation_us))ss_fail(0x795);
+        memcpy(&observation_us,grant.regions[0].base,sizeof(observation_us));
+        usb_inventory(observation_us);
+    }
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
 #else
@@ -548,9 +660,11 @@ static void main_entry(void *unused)
 }
 int os_application_start(void)
 {return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
+uint64_t os_application_finish_by_us(void)
+{return atomic_load_explicit(&finish_by,memory_order_acquire);}
 int os_application_deadline(void)
 {
-    uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
+    uint64_t limit=os_application_finish_by_us();
     return !limit||os_application_finished()||a733_smp_counter()/24<limit;
 }
 int os_large_prepare(void);
@@ -563,6 +677,7 @@ static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
 static uint32_t main_affinity;
 static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
+SS_LINKED_TASKS(application_main, main_task_state);
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
  * start then checks the A76 boot point (os_cpu_boot_point_needed). */
 static unsigned a76_placed;
@@ -613,6 +728,7 @@ int os_application_prepare(void)
     const struct os_session *s=os_session_admitted();
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     if(!ss_application.main){
+        if(!os_host_memory())return 0;
 #ifdef SUNSTONE_SMP_NEWLIB
         void runtime_smp_init(void);runtime_smp_init();
 #endif
@@ -668,13 +784,26 @@ int os_application_prepare(void)
         if(hook_refused)return 0;
     }
 #ifdef SUNSTONE_A733_OS_GPU
-    if (&ss_gpu_share) {
-        if (!os_gpu_share_admit(&ss_gpu_share,ss_application.name,placement.priority,&grant,&peer_grant)) return 0;
-        grant.worker_cores&=~(1u<<peer_grant.main_core);
-        peer_task=xTaskCreateStaticAffinitySet(peer_entry,ss_gpu_share.name,
-            ss_gpu_share.stack_bytes/sizeof(StackType_t),NULL,ss_gpu_share.priority,
-            peer_stack,&peer_task_state,(UBaseType_t)1<<peer_grant.main_core);
-        if (!peer_task) return 0;
+    const struct ss_gpu_share *declarations;
+    unsigned count;
+    if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
+    for (unsigned i = 0; i < count; ++i) {
+        struct gpu_peer *peer = &gpu_peers[i];
+        const struct ss_gpu_share *declaration = peer->declaration;
+        if (declaration->program != declarations[0].program ||
+            !os_gpu_share_admit(declaration, ss_application.name, placement.priority, &grant, &peer->grant)) return 0;
+        for (unsigned j = 0; j < i; ++j)
+            if (!strcmp(declaration->name, declarations[j].name)) return 0;
+        grant.worker_cores &= ~(1u << peer->grant.main_core);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        struct gpu_peer *peer = &gpu_peers[i];
+        const struct ss_gpu_share *declaration = peer->declaration;
+        peer->task = xTaskCreateStaticAffinitySet(peer_entry, declaration->name,
+            declaration->stack_bytes / sizeof(StackType_t), peer, declaration->priority,
+            peer->stack, &peer->task_state, (UBaseType_t)1 << peer->grant.main_core);
+        if (!peer->task) return 0;
+        ss_large_attach(peer->task);
     }
 #endif
     main_task=xTaskCreateStaticAffinitySet(main_entry,ss_application.name,placement.stack_bytes/sizeof(StackType_t),NULL,
@@ -682,9 +811,6 @@ int os_application_prepare(void)
         (UBaseType_t)main_affinity);
     if(!main_task)return 0;
     ss_large_attach(main_task);     /* the main task runs in the application's address space */
-#ifdef SUNSTONE_A733_OS_GPU
-    ss_large_attach(peer_task);     /* the GPU peer reaches the owner's GPU memory (ss_gpu_share) */
-#endif
     return 1;
 }
 /* The kit's task creation (include/sunstone_app.h): the new task runs in the application's space, whichever task or hook calls.
@@ -780,18 +906,53 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(returning)os_cpu_return_begin(data,bytes);
     for(;;)vTaskSuspend(NULL);
 }
-/* Mailbox states: empty -> offered -> received -> reply -> delivered -> empty.
- * The USB owner serializes its next offer after delivery. */
-static struct { atomic_uint state;_Atomic(TaskHandle_t) waiter;struct ss_host_request request;
-    struct ss_host_reply reply;uint8_t payload[SS_HOST_PAYLOAD_BYTES]; } mailbox;
-static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=0;}
+/* One frame is enough because the USB owner accepts a new request only after
+ * completing all transfers of the previous response. */
+extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT] __attribute__((weak));
+_Static_assert(SS_HOST_OPERATION_COUNT==SS_HOST_OS_FIRST,"application operation range");
+enum host_state {HOST_EMPTY, HOST_OFFERED, HOST_RECEIVING, HOST_RECEIVED, HOST_REPLYING, HOST_REPLY};
+static struct {
+    atomic_uint state;
+    _Atomic(TaskHandle_t) waiter;
+    struct ss_host_request request;
+    struct ss_host_frame *frame;
+} mailbox;
+
+int os_host_memory(void)
+{
+    if(!os_granted(OS_GRANT_USB0))return 1;
+    size_t page=sizeof(struct ss_result)+published_capacity;
+    if(page<OS_RESULT_FIXED_BYTES)page=OS_RESULT_FIXED_BYTES;
+    if(os_granted(OS_GRANT_CPU_CLOCK)){
+        size_t thermal=os_thermal_report_capacity();
+        if(page<thermal)page=thermal;
+    }
+    /* The OS paginates records using the request's uint16_t count. An
+     * application's reply length is independent of the request count. */
+    if(page>UINT16_MAX)page=UINT16_MAX;
+    if(ss_application.main){
+        if(ss_host_reply_limits){
+            for(unsigned op=0;op<SS_HOST_OPERATION_COUNT;++op){
+                uint32_t bytes=ss_host_reply_limits[op];
+                if(op>=SS_HOST_OS_REPORT_FIRST&&op<=SS_HOST_OS_REPORT_LAST&&bytes)return 0;
+                if(page<bytes)page=bytes;
+            }
+        }else if(page<SS_HOST_PAYLOAD_BYTES)page=SS_HOST_PAYLOAD_BYTES;
+    }
+    if(page>SIZE_MAX-sizeof(*mailbox.frame))return 0;
+    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+page,0,
+        ss_application.main?OS_MEMORY_EL0_WRITE:OS_MEMORY_CACHED);
+    return mailbox.frame!=NULL;
+}
+struct ss_host_frame *os_host_frame(void){return mailbox.frame;}
+static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=HOST_EMPTY;}
 int os_host_offer(const struct ss_host_request *request)
 {
     /* The application owns every request number below the OS's except the OS reports. */
     if(!ss_application.main||!request||request->op>=SS_HOST_OS_FIRST||
        (request->op>=SS_HOST_OS_REPORT_FIRST&&request->op<=SS_HOST_OS_REPORT_LAST)||
        atomic_load_explicit(&mailbox.state,memory_order_seq_cst))return 0;
-    mailbox.request=*request;atomic_store_explicit(&mailbox.state,1,memory_order_seq_cst);
+    mailbox.request=*request;atomic_store_explicit(&mailbox.state,HOST_OFFERED,memory_order_seq_cst);
     TaskHandle_t waiter=atomic_load_explicit(&mailbox.waiter,memory_order_seq_cst);
     os_wake(waiter);return 1;
 }
@@ -803,27 +964,41 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
     unsigned state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     /* Sleep until a request arrives, the session ends or wait_us has passed; a wake-up for another reason, such as
      * a USB event the OS reports, does not end the call. */
-    for(uint64_t until=a733_smp_counter()/24+wait_us;state==0&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
+    for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */
         if(application_wait_until_unless(until,host_request_pending)==SUNSTONE_DEADLINE_ERROR)return -1;
         state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     }
     if(!board_live(NULL))return -1;
-    if(state!=1)return 0;
-    *request=mailbox.request;atomic_store_explicit(&mailbox.state,2,memory_order_release);return 1;
+    if(state!=HOST_OFFERED||!atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_RECEIVING,
+        memory_order_acquire,memory_order_relaxed))return 0;
+    *request=mailbox.request;
+    atomic_store_explicit(&mailbox.state,HOST_RECEIVED,memory_order_release);
+    return 1;
 }
 int ss_host_send(const struct ss_host_reply *reply)
 {
-    if(!reply||reply->bytes>SS_HOST_PAYLOAD_BYTES||(!reply->data&&reply->bytes)||
-       atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=2)return -1;
-    mailbox.reply=*reply;if(reply->bytes)memcpy(mailbox.payload,reply->data,reply->bytes);
-    mailbox.reply.data=mailbox.payload;atomic_store_explicit(&mailbox.state,3,memory_order_release);
+    if(!reply||(!reply->data&&reply->bytes)||!mailbox.frame)return -1;
+    unsigned state=HOST_RECEIVED;
+    if(!atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_REPLYING,
+        memory_order_acquire,memory_order_relaxed))return -1;
+    const uint8_t op=mailbox.request.op;
+    if(reply->bytes>(ss_host_reply_limits?ss_host_reply_limits[op]:SS_HOST_PAYLOAD_BYTES)){
+        atomic_store_explicit(&mailbox.state,HOST_RECEIVED,memory_order_release);
+        return -1;
+    }
+    struct ss_host_frame *frame=mailbox.frame;
+    *frame=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=reply->version,.state=reply->state,
+        .bytes=reply->bytes,.total=reply->total,.offset=mailbox.request.offset,.op=op,
+        .epoch=board.session.epoch,.generation=board.session.generation};
+    memcpy(frame->tag,reply->tag,sizeof(frame->tag));
+    if(reply->bytes)memcpy(frame+1,reply->data,reply->bytes);
+    atomic_store_explicit(&mailbox.state,HOST_REPLY,memory_order_release);
     os_usb0_notify(); /* the USB0 owner waits for the reply */
     return 1;
 }
-int os_host_reply(struct ss_host_reply *reply,uint8_t payload[SS_HOST_PAYLOAD_BYTES])
+struct ss_host_frame *os_host_reply(void)
 {
-    if(atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=3)return 0;
-    *reply=mailbox.reply;if(reply->bytes)memcpy(payload,mailbox.payload,reply->bytes);return 1;
+    return atomic_load_explicit(&mailbox.state,memory_order_acquire)==HOST_REPLY?mailbox.frame:NULL;
 }
-void os_host_delivered(void){atomic_store_explicit(&mailbox.state,0,memory_order_release);}
+void os_host_delivered(void){atomic_store_explicit(&mailbox.state,HOST_EMPTY,memory_order_release);}

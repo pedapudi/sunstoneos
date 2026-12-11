@@ -24,6 +24,7 @@ int pvr_compute_service_poll(void) { frame_stub_reached(); return 0; }
 int pvr_compute_service_prepare(void) { frame_stub_reached(); return 0; }
 int pvr_compute_service_replace(void) { frame_stub_reached(); return 0; }
 int pvr_free_lists_event(void) { frame_stub_reached(); return 0; }
+void *pvr_free_list_lookup(void) { frame_stub_reached(); return NULL; }
 int pvr_free_lists_init(void) { frame_stub_reached(); return 0; }
 int pvr_free_lists_poll(void) { frame_stub_reached(); return 0; }
 int pvr_fw_requirements(void) { frame_stub_reached(); return 0; }
