@@ -26,6 +26,8 @@ struct nbg_assembly_plan {
  * that keeps its result in the engine's own scratch (the steps of a softmax) carries a small offset there, up to 118,496
  * in compiled attention layers (docs/hardware/npu-command-formats.md, "Unpatched pointer words"). */
 #define NBG_ASSEMBLY_LOW_RESERVED A733_NPU_MMU_LOW_RESERVED
+/* Room after the command stream for END padding, including when streams are joined. */
+#define NBG_COMMAND_TAIL_BYTES 64u
 /* The entries of a layout's table for a graph of inputs and outputs tensors: the four fixed allocations, one for each tensor
  * and the dynamic-input allocation a graph may have. */
 #define NBG_LAYOUT_ENTRIES(inputs, outputs) ((size_t)NBG_ALLOC_INPUT + (inputs) + (outputs) + 1u)

@@ -14,7 +14,9 @@ void npu_lifecycle_main(const struct ss_grant *grant);
 void npu_lifecycle_init(void);
 
 #define MAIN_CORE 6u
-#define RUN_TIMEOUT_US 1000000u
+/* Exercise a synchronous caller deadline above one second and a declared command span above one fetch. */
+#define RUN_TIMEOUT_US 1500000u
+const uint32_t ss_npu_graph_command_bytes = 520u * 1024u;
 /* The longest any NPU request may take before the run is a failure: a restart, a load of the larger graph and its job take
  * tens of milliseconds; the OS bounds each transition to five seconds. */
 #define REQUEST_LIMIT_US 5000000u

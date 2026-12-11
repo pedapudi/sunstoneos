@@ -156,7 +156,7 @@ if not args.artifacts:
 # allocation, its mapping, the joined stream and the unchanged parts are checked (check_sequence in checks/os-npu-service.c).
 if not args.artifacts:
     done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
-                          env={**environment(), 'REGISTER_LATER': '6', 'REGISTER_MODEL': str(relu), 'NPU_BOUNDS': '6,262144,262144',
+                          env={**environment(), 'REGISTER_LATER': '6', 'REGISTER_MODEL': str(relu), 'NPU_BOUNDS': '6,262144,262144,532480',
                                'NPU_SEQUENCES': '1'})
     (out / 'case33-sequence.log').write_text(done.stdout + done.stderr)
     assert done.returncode == 0, ('case 33 with a joined sequence', done.stdout[-800:], done.stderr[-2500:])

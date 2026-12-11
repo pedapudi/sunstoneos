@@ -517,8 +517,10 @@ static void check_sequence(struct ss_npu_queue *q)
     const uint32_t before[2] = {npu_runtime_crc32c(UINT32_MAX, (const void *)first->command.cpu, first->stream_bytes),
                                 npu_runtime_crc32c(UINT32_MAX, (const void *)second->command.cpu, second->stream_bytes)};
     const struct npu_runtime_sequence *joined = &rt->sequence[0];
-    /* Reserved at prepare: one fetch, mapped readable and not writable, a guard page after it, all END pairs and unadmitted. */
-    assert(joined->command.bytes == NPU_RUNTIME_COMMAND_BYTES && !joined->stream_bytes);
+    /* Reserve from the admitted slots. The sequence is readable, guarded and empty until built. */
+    size_t command_bytes = 0;
+    for (unsigned i = 0; i < rt->slots; ++i) command_bytes += rt->slot[i].command.bytes;
+    assert(joined->command.bytes == command_bytes && !joined->stream_bytes);
     assert(walk_tables((uint32_t)joined->command.device, 0) == 1 && walk_tables((uint32_t)joined->command.device, 1) == 2);
     assert(walk_tables((uint32_t)(joined->command.device + joined->command.bytes - 1), 0) == 1);
     assert(walk_tables((uint32_t)(joined->command.device + joined->command.bytes), 0) == 0);
@@ -874,7 +876,7 @@ static void verify(void *unused)
         assert(queue_registered == register_later);
         if (getenv("NPU_SEQUENCES")) {
             assert(queue_sequences == 1);
-            puts("PASS a joined sequence of two resident graphs registers through the ring: one fetch mapped read-only behind a guard "
+            puts("PASS a joined sequence of two resident graphs registers through the ring: command storage mapped read-only behind a guard "
                  "page, the first part without its completion then the second whole, END after, parts unchanged and admitted");
         }
         if (getenv("EXPECT_WIDE")) assert(queue_wide_inputs == 12);
@@ -1108,9 +1110,11 @@ int main(int argc, char **argv)
     model.regs[0x20 / 4] = 0x9000; model.regs[0x24 / 4] = 0x9202;
     model.regs[0x30 / 4] = 0x1000003b; model.regs[0x28 / 4] = 0x20240101; model.regs[1] = IDLE;
     model.masked = 1;
-    /* NPU_BOUNDS=capacity,graph_bytes,tensor_bytes reserves for graphs registered later (case 29 sets its own). */
-    struct npu_runtime_bounds bounds = {0u, 16384, 65536};
-    if (getenv("NPU_BOUNDS")) sscanf(getenv("NPU_BOUNDS"), "%u,%zu,%zu", &bounds.capacity, &bounds.graph_bytes, &bounds.tensor_bytes);
+    /* NPU_BOUNDS=capacity,graph_bytes,tensor_bytes[,command_bytes] (case 29 sets its own). */
+    struct npu_runtime_bounds bounds = {.graph_bytes = 16384, .tensor_bytes = 65536};
+    if (getenv("NPU_BOUNDS"))
+        sscanf(getenv("NPU_BOUNDS"), "%u,%zu,%zu,%zu", &bounds.capacity, &bounds.graph_bytes, &bounds.tensor_bytes,
+               &bounds.command_bytes);
     /* Case 28: the 31 slots of the command mask. Case 30: one slot for each catalogue model, each sized by its own graph
      * (the queue image's layout); environment UNIFORM sizes every slot for the largest graph, to compare the totals. */
     /* NPU_SLOTS sets the slot count of case 30, as an application's declaration does. */
@@ -1168,6 +1172,13 @@ int main(int argc, char **argv)
     const size_t scratch_bytes = npu_runtime_scratch_bytes(run_models, run_count);
     assert(scratch_bytes);
     bounds.scratch = aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63); bounds.scratch_bytes = scratch_bytes;
+    if (bounds.command_bytes) {
+        struct npu_runtime_bounds oversized = bounds;
+        oversized.command_bytes = UINT32_MAX;
+        size_t unused;
+        assert(npu_runtime_reservation_with(run_models, linked, slots, SIZE_MAX / 4, &unused, &oversized) ==
+               NPU_DECLARATION_DEVICE_SPACE);
+    }
     const size_t need = npu_runtime_requirements_with(run_models, linked, slots, &bounds);
     const size_t meta_need = npu_runtime_meta_bytes_with(run_models, linked, slots, &bounds);
     assert(meta_need);
@@ -1207,6 +1218,15 @@ int main(int argc, char **argv)
     }
     if (!npu_runtime_prepare(&npu.device->runtime, &config)) { fprintf(stderr, "prepare refused: %s (meta %zu used %zu)\n", npu_declaration_name(npu.device->runtime.refusal), meta_need, meta_window.used); abort(); }
     check_trust(&npu.device->runtime, (uintptr_t)pool, (uintptr_t)pool + need + slack);
+    if (bounds.command_bytes) {
+        struct npu_runtime *rt = runtime_of_model;
+        assert(rt->slot[0].command.bytes == ((bounds.command_bytes + NBG_COMMAND_TAIL_BYTES + 4095u) & ~(size_t)4095u));
+        void *too_large = calloc(1, bounds.graph_bytes + 1);
+        unsigned unused;
+        assert(too_large && !npu_runtime_register(rt, too_large, bounds.graph_bytes + 1, &unused));
+        assert(rt->register_refusal == NPU_REGISTER_TOO_LARGE);
+        free(too_large);
+    }
     if (bounds.per_graph) {
         /* A pool sized exactly from its graphs has no room for another: a later registration is refused by name, and nothing
          * is taken from a slot or kept in reserve for it. */

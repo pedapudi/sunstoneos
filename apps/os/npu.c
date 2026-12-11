@@ -58,8 +58,9 @@ static struct os_npu_application {
 /* The EL1-private metadata of the runtime, the service and the queue adapter (include/npu_pool.h, struct npu_meta): memory that
  * no EL0 table maps and that the NPU's page tables do not map. It comes from kernel-owned ledger chunks, taken when a table is
  * asked for: at admission for the declaration's tables, and later for run-time links. A chunk starts with a header (the chunk
- * before it and its size); a block is carved from the newest chunk, and a block released last is given back to it. */
-struct meta_chunk { struct meta_chunk *previous; size_t bytes, used; uint64_t padding[5]; };
+ * before it and its ledger handle). A block released last is given back to its chunk, and an empty chunk goes back to the
+ * ledger. A rejected graph may have needed a chunk of its own before decoding. */
+struct meta_chunk { struct meta_chunk *previous; struct umem_buf buffer; size_t used; uint64_t padding[2]; };
 _Static_assert(sizeof(struct meta_chunk)==64,"a chunk's blocks start on a 64-byte line");
 static struct { struct npu_meta meta; struct umem *ledger; struct meta_chunk *newest; } meta_state;
 static void *meta_allocate(struct npu_meta *m,size_t bytes)
@@ -68,15 +69,19 @@ static void *meta_allocate(struct npu_meta *m,size_t bytes)
     bytes=(bytes+63u)&~(size_t)63;
     if(!meta_state.ledger||!bytes)return NULL;
     struct meta_chunk *c=meta_state.newest;
-    if(!c||c->bytes-c->used<bytes){
+    if(!c||c->buffer.bytes-sizeof(*c)-c->used<bytes){
         /* A new chunk: the request plus the header, in whole pages, and at least 64 KiB so that many small tables share it. */
         size_t want=(bytes+sizeof(struct meta_chunk)+4095u)&~(size_t)4095u;
         if(want<65536u)want=65536u;
         struct umem_buf b;
         struct umem_request r={.bytes=want,.align=4096,.owner=UMEM_OWNER_KERNEL,.flags=UMEM_RAW};
         if(umem_alloc(meta_state.ledger,&r,&b)!=UMEM_OK)return NULL;
+        if(umem_touch(meta_state.ledger,&b)!=UMEM_OK){
+            (void)umem_free(meta_state.ledger,&b);
+            return NULL;
+        }
         c=(struct meta_chunk *)(uintptr_t)b.base;
-        c->previous=meta_state.newest;c->bytes=b.bytes-sizeof(struct meta_chunk);c->used=0;
+        c->previous=meta_state.newest;c->buffer=b;c->used=0;
         meta_state.newest=c;
     }
     void *block=(uint8_t *)c+sizeof(struct meta_chunk)+c->used;
@@ -89,7 +94,13 @@ static void meta_release(struct npu_meta *m,void *block,size_t bytes)
     (void)m;
     bytes=(bytes+63u)&~(size_t)63;
     struct meta_chunk *c=meta_state.newest;
-    if(c&&bytes<=c->used&&(uint8_t *)block==(uint8_t *)c+sizeof(struct meta_chunk)+c->used-bytes)c->used-=bytes;
+    if(!c||bytes>c->used||(uint8_t *)block!=(uint8_t *)c+sizeof(*c)+c->used-bytes)return;
+    c->used-=bytes;
+    if(!c->used){
+        const struct umem_buf buffer=c->buffer;
+        struct meta_chunk *const previous=c->previous;
+        if(umem_free(meta_state.ledger,&buffer)==UMEM_OK)meta_state.newest=previous;
+    }
 }
 static struct npu_meta *meta_init(struct umem *ledger)
 {
@@ -935,7 +946,10 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
         bounds.per_graph=1;
     }else{
         if(!declared.graph_bytes||!declared.tensor_bytes)return UNPREPARED(0x808);
-        bounds=(struct npu_runtime_bounds){.capacity=declared.graphs,.graph_bytes=declared.graph_bytes,.tensor_bytes=declared.tensor_bytes};
+        extern const uint32_t ss_npu_graph_command_bytes __attribute__((weak));
+        bounds=(struct npu_runtime_bounds){.capacity=declared.graphs,.graph_bytes=declared.graph_bytes,
+            .tensor_bytes=declared.tensor_bytes,
+            .command_bytes=&ss_npu_graph_command_bytes?ss_npu_graph_command_bytes:0};
     }
     /* The ring keeps graph i resident in slot i: each slot is sized by its own graph, not by the largest. The queue's
      * tables (handles, tensors, edges, ring entries) are reserved with the rest, from the declared links and jobs in flight. */

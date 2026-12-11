@@ -181,7 +181,7 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     uint32_t command_bytes = p->command_body_bytes + (uint32_t)sizeof(footer);
     /* The allocation holds the stream and an END pair after it, rounded to a page. The first fetch is at most
      * A733_NPU_FETCH_BYTES; a longer stream continues through links. */
-    uint64_t fetch = (uint64_t)command_bytes + 64;
+    uint64_t fetch = (uint64_t)command_bytes + NBG_COMMAND_TAIL_BYTES;
     if (fetch < A733_NPU_MIN_COMMAND_BYTES) fetch = A733_NPU_MIN_COMMAND_BYTES;
     /* A graph of shader operations only has no neural-network record; its slot then holds one unused page. */
     const uint32_t nn_bytes = m->sections[NBG_NN].bytes ? m->sections[NBG_NN].bytes : 192;
