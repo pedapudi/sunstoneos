@@ -48,7 +48,7 @@ static struct {
     size_t bonds, output_bytes;
     uint64_t deadline, operation_by, link, tx_serial, output_by, progress;
     size_t tx_mtu;
-    uint32_t failure, disconnect_status;
+    uint32_t failure, failure_site, disconnect_status;
     _Atomic uint64_t closing_by;
     _Atomic uint64_t head, tail;
     _Atomic unsigned request, ready, accepting_io, output_pending, fault;
@@ -223,9 +223,43 @@ static int failed(enum fault_site site)
     return -1;
 }
 
+/* A failed ACL dispatch retains its serial. HCI also records the serial
+ * of a malformed event that failed before dispatch. Capture only a typed
+ * status or length, or the link key type from a complete notification. */
+static int failed_event(enum fault_site site, uint64_t serial)
+{
+    if (classic.failure) return -1;
+    struct bt_hci *hci = classic.acl.hci;
+    for (unsigned i = 0; serial && i < hci->transport.count; ++i) {
+        const struct bt_h4_record *r = &hci->transport.records[i];
+        if (r->serial != serial || r->type != 4 || r->length < 2) continue;
+        const uint8_t *p = r->storage.bytes;
+        unsigned detail = p[1], marker = 0x800;
+        const unsigned status_offset = p[0] == 0x0e ? 5 :
+            (p[0] == 0x01 || p[0] == 0x03 || p[0] == 0x05 || p[0] == 0x06 ||
+             p[0] == 0x08 || p[0] == 0x0f || p[0] == 0x30 || p[0] == 0x36) ? 2 : 0;
+        if (status_offset && r->length > status_offset && p[status_offset]) {
+            detail = p[status_offset];
+            marker |= 0x400;
+        } else if (p[0] == 0x18 && r->length == 25 && p[1] == 23) {
+            detail = p[24];
+            marker |= 0x200;
+        }
+        classic.failure = (uint32_t)hci->opcode << 16 | (unsigned)p[0] << 8 | detail;
+        classic.failure_site = marker | (unsigned)site << 4 | (unsigned)classic.state;
+        return -1;
+    }
+    return failed(site);
+}
+
 uint32_t os_classic_fault_detail(void)
 {
     return classic.failure;
+}
+
+uint32_t os_classic_fault_site(void)
+{
+    return classic.failure_site;
 }
 
 static int begin_security(void)
@@ -559,10 +593,11 @@ static int inquiry_step(unsigned budget)
         bt_classic_inquiry_stop(q);
         q->deadline = earlier(q->deadline, by);
     }
-    if (bt_hci_step(hci, budget, q->deadline) != 1) return failed(INQUIRY_HCI);
+    if (bt_hci_step(hci, budget, q->deadline) != 1)
+        return failed_event(INQUIRY_HCI, hci->fault_record);
     for (const struct bt_h4_record *r; (r = bt_hci_next(hci));) {
         if (bt_classic_inquiry_record(q, r) < 0 || bt_hci_release(hci, r->serial) != 1)
-            return failed(INQUIRY_RECORD);
+            return failed_event(INQUIRY_RECORD, r->serial);
     }
     if (bt_classic_inquiry_pump(q) < 0) return failed(INQUIRY_SEND);
     if (q->state != BT_CLASSIC_INQUIRY_DONE) return 1;
@@ -586,9 +621,14 @@ int os_classic_step(unsigned budget, uint64_t deadline)
 {
     if (classic.state == INQUIRING) return inquiry_step(budget);
     if (classic.closing && bt_hci_stopped(classic.acl.hci) == 1) return 1;
-    if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) return failed(LOWER_STEP);
+    if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) {
+        uint64_t serial = classic.acl.hci->fault_record;
+        if (!serial) serial = classic.acl.fault_record;
+        return failed_event(LOWER_STEP, serial);
+    }
     for (const struct bt_h4_record *unused; (unused = bt_l2cap_other(&classic.l2cap));)
-        if (bt_l2cap_release_other(&classic.l2cap, unused->serial) != 1) return failed(LOWER_RELEASE);
+        if (bt_l2cap_release_other(&classic.l2cap, unused->serial) != 1)
+            return failed_event(LOWER_RELEASE, unused->serial);
     if (classic.security.self && !classic.stopped && bt_security_service(&classic.security, deadline) != 1)
         return failed(SECURITY_STEP);
     if (profiles() < 0) return failed(PROFILE_STEP);

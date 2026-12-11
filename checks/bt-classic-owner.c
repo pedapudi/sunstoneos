@@ -90,5 +90,19 @@ int main(void)
     assert(failed(LOWER_STEP) == -1);
     assert(os_classic_fault_detail() == UINT32_C(0x420c1004));
     assert(failed(HCI_STOP) == -1 && os_classic_fault_detail() == UINT32_C(0x420c1004));
+    classic.failure = 0;
+    classic.state = CONNECTING;
+    uint8_t pairing_failure[] = {0x36, 7, 5, 1, 2, 3, 4, 5, 6};
+    struct bt_h4_record record = {.storage = {pairing_failure, sizeof(pairing_failure)},
+        .serial = 8, .type = 4, .length = sizeof(pairing_failure)};
+    controller.transport.records = &record;
+    controller.transport.count = 1;
+    controller.opcode = 0x042c;
+    assert(failed_event(LOWER_STEP, record.serial) == -1);
+    assert(os_classic_fault_detail() == UINT32_C(0x042c3605));
+    assert(os_classic_fault_site() == UINT32_C(0xc43));
+    assert(failed_event(HCI_STOP, record.serial) == -1);
+    assert(os_classic_fault_detail() == UINT32_C(0x042c3605) &&
+           os_classic_fault_site() == UINT32_C(0xc43));
     return 0;
 }

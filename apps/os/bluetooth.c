@@ -1477,11 +1477,15 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
     atomic_store_explicit(&bt.close_wanted,1,memory_order_release);
     const int c=os_bluetooth_closed();
     if(c<0){
-        uint32_t detail=0x140u|bt.status.fault;
+        uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(BOARD), detail=0x140u|bt.status.fault;
 #ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
-        if(bt.classic&&bt.status.fault==F_LINK&&bt.status.fault_detail)detail=bt.status.fault_detail;
+        if(bt.classic&&bt.status.fault==F_LINK&&bt.status.fault_detail){
+            detail=bt.status.fault_detail;
+            const uint32_t wire=os_classic_fault_site();
+            if(wire)site=(SUNSTONE_CRUMB_FAIL_BOARD<<12)|wire;
+        }
 #endif
-        (void)os_quiesce_fault(q,SUNSTONE_CRUMB_FAIL_SITE(BOARD),detail,SUNSTONE_CRUMB_HERE());
+        (void)os_quiesce_fault(q,site,detail,SUNSTONE_CRUMB_HERE());
         return OS_QUIESCE_FAULT;
     }
     if(c>0){os_quiesce_complete(q);return OS_QUIESCE_DONE;}

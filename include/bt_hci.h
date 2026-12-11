@@ -41,6 +41,7 @@ struct bt_hci {
     unsigned configuration_stage, configured, synchronous_ready, security_ack_pending;
     struct bt_hci_identity identity;
     uint64_t initialization_deadline, command_timeout_us, command_deadline, command_tag;
+    uint64_t fault_record; /* Retained malformed HCI record, if any. */
     uint16_t opcode;
     unsigned stage, credits, command_accepted, external_command;
     uint64_t return_deadline;

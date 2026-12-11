@@ -74,6 +74,7 @@ struct bt_acl {
     unsigned link_count, synchronous_links;
     struct bt_acl_packet packets[BT_ACL_TX_SLOTS];
     uint64_t next_link, next_packet, seen_record, incoming_timeout_us;
+    uint64_t fault_record; /* Record whose dispatch failed, if any. */
     unsigned capacity, credits, mtu, active_tx, command_link;
     uint64_t return_deadline;
     unsigned admission_closed, stopping;

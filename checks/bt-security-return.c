@@ -24,17 +24,24 @@ static void setup(struct fixture *f,struct bt_acl *a,struct bt_security *s,atomi
     static struct bt_conn connections[FIXTURE_ACL_LINKS];
     assert(bt_security_init(s,a,xTaskGetCurrentTaskHandle(),recovery,&policy,500,connections,keys,count)==1);
 }
-static void configured(struct fixture *f,struct bt_acl *a,struct bt_security *s)
+static void configure_security(struct fixture *f,struct bt_acl *a,struct bt_security *s,int sc)
 {
     for(unsigned pass=0;!s->configured && pass<12;++pass){
         assert(bt_security_service(s,10000)==1);if(!s->pending)continue;
         astep(a);unsigned op=f->hci.opcode;
-        if(op==0x0c55){uint8_t p[]={1,0x55,0x0c,0,1};event(f,HCI_EV_CMD_COMPLETE,p,sizeof(p));}
-        else if(op==0x1004){uint8_t p[14]={1,4,16,0};event(f,HCI_EV_CMD_COMPLETE,p,sizeof(p));}
-        else cc(f,op,1,1,0);
+        if(op==0x0c55 || op==0x0c79){uint8_t p[]={1,(uint8_t)op,0x0c,0,1};event(f,HCI_EV_CMD_COMPLETE,p,sizeof(p));}
+        else if(op==0x1004){
+            uint8_t page=s->commands[s->first].bytes[0];
+            uint8_t p[14]={1,4,16,0,page,sc ? 2 : 0,0,page==2 ? 1 : 0};
+            event(f,HCI_EV_CMD_COMPLETE,p,sizeof(p));
+        }else cc(f,op,1,1,0);
         astep(a);
     }
     assert(s->configured && !s->count && !s->pending);
+}
+static void configured(struct fixture *f,struct bt_acl *a,struct bt_security *s)
+{
+    configure_security(f,a,s,0);
 }
 static void security_command(struct fixture *f,struct bt_acl *a,struct bt_security *s,
                     uint16_t opcode,const void *body,size_t length)
@@ -47,13 +54,40 @@ static void security_command(struct fixture *f,struct bt_acl *a,struct bt_securi
     assert(!memcmp(f->tx+before,header,sizeof(header)));
     assert(!memcmp(f->tx+before+sizeof(header),body,length));
 }
-static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,int use_saved)
+/* Core 5.4 Vol 4 E 7.1.15, 7.1.29, 7.1.30, 7.7.24 and 7.7.45.
+ * Model the Just Works HCI transactions before publishing the link key. */
+static void confirmation(struct fixture *f,struct bt_acl *a,struct bt_security *s,
+                         const uint8_t address[6])
+{
+    event(f,0x17,address,6);astep(a);
+    security_command(f,a,s,0x040c,address,6);
+    uint8_t complete[]={1,0x0c,0x04,0,0,0,0,0,0,0};
+    memcpy(complete+4,address,6);
+    event(f,HCI_EV_CMD_COMPLETE,complete,sizeof(complete));astep(a);
+    event(f,0x31,address,6);astep(a);
+    uint8_t capabilities[]={0,0,0,0,0,0,0x03,0,0x02};
+    memcpy(capabilities,address,6);
+    security_command(f,a,s,0x042b,capabilities,sizeof(capabilities));
+    complete[1]=0x2b;
+    event(f,HCI_EV_CMD_COMPLETE,complete,sizeof(complete));astep(a);
+    capabilities[8]=0x04; /* The peer offers General Bonding. */
+    event(f,0x32,capabilities,sizeof(capabilities));astep(a);
+    uint8_t request[10]={0};
+    memcpy(request,address,6);
+    event(f,0x33,request,sizeof(request));astep(a);
+    security_command(f,a,s,0x042c,address,6);
+    complete[1]=0x2c;
+    event(f,HCI_EV_CMD_COMPLETE,complete,sizeof(complete));astep(a);
+    assert(!s->pending && !s->count && !s->connections[0].authenticated);
+}
+static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,int use_saved,int sc)
 {
     const struct ss_classic_bond bond={.address={1,2,3,4,5,6},
+        .flags=sc ? SS_CLASSIC_BOND_SECURE_CONNECTIONS : 0,
         .key={0x91,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0x9b,0x9c,0x9d,0x9e,0x9f,0xaa}};
     if(use_saved)
         assert(bt_security_import_bond(s,&bond)==1);
-    configured(f,a,s);
+    configure_security(f,a,s,sc);
     uint64_t gen=begin_connect_types(f,a,1,0x331e);
     assert(bt_security_attach(s,gen)==1);
     connected(f,a,gen,0x23);
@@ -75,7 +109,11 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
         uint8_t ack[]={1,0x0b,0x04,0,1,2,3,4,5,6};
         event(f,HCI_EV_CMD_COMPLETE,ack,sizeof(ack));astep(a);
     }else{
-        struct bt_hci_evt_link_key_notify key={.key_type=BT_LK_UNAUTH_COMBINATION_P192};
+        confirmation(f,a,s,bond.address);
+        uint8_t complete[7]={0};
+        memcpy(complete+1,bond.address,sizeof(bond.address));
+        event(f,0x36,complete,sizeof(complete));astep(a);
+        struct bt_hci_evt_link_key_notify key={.key_type=sc ? BT_LK_UNAUTH_COMBINATION_P256 : BT_LK_UNAUTH_COMBINATION_P192};
         memcpy(key.bdaddr.val,bond.address,sizeof(bond.address));
         memcpy(key.link_key,bond.key,sizeof(bond.key));
         event(f,0x18,&key,sizeof(key));astep(a);
@@ -86,7 +124,7 @@ static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s
     const uint8_t enable[]={0x23,0,1};
     security_command(f,a,s,BT_HCI_OP_SET_CONN_ENCRYPT,enable,sizeof(enable));
     cs(f,BT_HCI_OP_SET_CONN_ENCRYPT,1,0);astep(a);
-    const uint8_t encrypted[]={0,0x23,0,1};
+    const uint8_t encrypted[]={0,0x23,0,sc ? 2 : 1};
     event(f,0x08,encrypted,sizeof(encrypted));astep(a);
     security_command(f,a,s,0x1408,handle,sizeof(handle));
     assert(bt_security_bond(s,gen,&result,&restored)==0 && restored==99);
@@ -133,8 +171,8 @@ int main(int argc,char **argv)
         assert(keys[0].val[0]==0x42 && keys[0].flags==(BT_LINK_KEY_AUTHENTICATED|BT_LINK_KEY_SC));
         record.flags=0x80;
         assert(bt_security_import_bond(&s,&record)==-1);
-    }else if(which==8 || which==9){
-        secure_bond(&f,&a,&s,which==9);
+    }else if(which==8 || which==9 || which==10 || which==11){
+        secure_bond(&f,&a,&s,which==9 || which==11,which>=10);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);

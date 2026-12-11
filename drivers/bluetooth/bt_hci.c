@@ -250,7 +250,11 @@ int bt_hci_security_request(struct bt_hci *h,const void *owner,uint16_t op,const
 static int retain(struct bt_hci *h, const struct bt_h4_record *r)
 { return bt_h4_own(&h->transport,r->serial)==1 ? 1 : fail(h); }
 static int bad_record(struct bt_hci *h, const struct bt_h4_record *r)
-{ (void)retain(h,r);return fail(h); }
+{
+    h->fault_record=r->serial;
+    (void)retain(h,r);
+    return fail(h);
+}
 static void copy(uint8_t *to, const uint8_t *from, unsigned n)
 { for(unsigned i=0;i<n;++i) to[i]=from[i]; }
 static int dispatch(struct bt_hci *h, const struct bt_h4_record *r)

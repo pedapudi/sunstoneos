@@ -492,8 +492,10 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
         a->seen_record = r->serial;
         const int handled = dispatch(a, r);
         bt_measure_record(measure, r->type, r->length, 1);
-        if (handled != 1)
+        if (handled != 1) {
+            a->fault_record = r->serial;
             return -1;
+        }
     }
     if(a->stopping)for(unsigned i=0;i<a->link_count;++i){
         struct bt_acl_link *l=&a->links[i];
