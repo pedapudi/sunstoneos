@@ -6,6 +6,7 @@
 struct bt_hci;
 
 int os_classic_selected(void);
+int os_classic_hfp_selected(void);
 unsigned os_classic_receive_bytes(void);
 void os_classic_event_mask(uint8_t mask[8]);
 int os_classic_init(struct bt_hci *, uint64_t deadline);

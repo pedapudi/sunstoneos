@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Test the Classic audio peer with a fake BlueZ bus and packet sockets."""
 import argparse
-import hashlib
+from contextlib import nullcontext
 import os
 import socket
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,6 +15,7 @@ import dbus.service
 from dbus.types import UnixFd
 
 import bluetooth_audio_peer as audio
+import bluetooth_hfp_peer as hfp
 from bluetooth_classic_peer import MANAGER
 from bluetooth_hid_peer import ADAPTER, AGENT, OBJECT_MANAGER
 
@@ -39,6 +41,8 @@ class BlueZ(dbus.service.Object):
         self.error = None
         self.closed = self.removed = False
         self.sockets = ()
+        self.marker = self.hf_io = self.hf_audio = None
+        self.at_requests = self.pcm_samples = self.connect_calls = 0
 
     def close(self):
         for sock in self.sockets:
@@ -73,14 +77,18 @@ class BlueZ(dbus.service.Object):
         assert self.agent[1] == path
         self.agent = None
 
-    @dbus.service.method(MANAGER, in_signature='osa{sv}')
-    def RegisterProfile(self, path, marker, options):
+    @dbus.service.method(MANAGER, in_signature='osa{sv}', sender_keyword='sender')
+    def RegisterProfile(self, path, marker, options, sender):
         assert str(marker) in options['ServiceRecord'] and options['Role'] == 'server'
-        self.profile = path
+        self.profile = (sender, path)
+        self.marker = str(marker)
+        if self.role == 'hfp':
+            assert options['Channel'] == hfp.HF_CHANNEL and options['RequireAuthentication']
+            assert '<uuid value="0x111e"/>' in options['ServiceRecord']
 
     @dbus.service.method(MANAGER, in_signature='o')
     def UnregisterProfile(self, path):
-        assert self.profile == path
+        assert self.profile[1] == path
         self.profile = None
 
     @dbus.service.method(audio.PROPERTIES, in_signature='s', out_signature='a{sv}')
@@ -95,6 +103,8 @@ class BlueZ(dbus.service.Object):
             assert field == 'State'
             return 'pending'
         assert interface == ADAPTER
+        if field == 'UUIDs':
+            return dbus.Array([self.marker], signature='s')
         return dbus.Boolean(self.flags[field])
 
     @dbus.service.method(audio.PROPERTIES, in_signature='ssv')
@@ -152,6 +162,62 @@ class BlueZ(dbus.service.Object):
         if self.role == 'control':
             self.remote(self.player, audio.MPRIS).Play(reply_handler=self.disconnected,
                                                        error_handler=self.failed)
+        if self.role == 'hfp':
+            self.open_hfp()
+
+    def open_hfp(self):
+        control, remote = socket.socketpair()
+        media, peer_media = socket.socketpair(type=socket.SOCK_SEQPACKET)
+        self.sockets = control, remote, media, peer_media
+        self.hf_io, self.hf_audio = remote, media
+        commands = {
+            b'AT+BRSF=0\r': b'+BRSF: 0',
+            b'AT+CIND=?\r': b'+CIND: ("service",(0,1)),("call",(0,1))',
+            b'AT+CIND?\r': b'+CIND: 0,0,0,0,0,0,0',
+            b'AT+CMER=3,0,0,1\r': b'',
+        }
+        pending = bytearray()
+
+        def respond(fd, events):
+            del fd, events
+            try:
+                pending.extend(remote.recv(64))
+                if pending.endswith(b'\r'):
+                    value = commands[bytes(pending)]
+                    if value:
+                        remote.sendall(b'\r\n' + value + b'\r\n')
+                    remote.sendall(b'\r\nOK\r\n')
+                    pending.clear()
+                    self.at_requests += 1
+            except Exception as error:
+                self.failed(error)
+                return audio.GLib.SOURCE_REMOVE
+            return self.at_requests != len(commands)
+
+        def capture(fd, events):
+            del fd, events
+            try:
+                packet = peer_media.recv(255)
+                samples = struct.unpack(f'<{len(packet) // 2}h', packet)
+                position = self.pcm_samples
+                assert self.at_requests == len(commands)
+                assert samples == tuple(hfp.TONE[(position + i) % hfp.PERIOD] for i in range(len(samples)))
+                self.pcm_samples += len(samples)
+                if self.pcm_samples >= hfp.CAPTURE_SAMPLES:
+                    peer_media.close()
+                    remote.close()
+                    self.disconnected()
+                    return audio.GLib.SOURCE_REMOVE
+            except Exception as error:
+                self.failed(error)
+                return audio.GLib.SOURCE_REMOVE
+            return audio.GLib.SOURCE_CONTINUE
+
+        for sock, callback in ((remote, respond), (peer_media, capture)):
+            audio.GLib.io_add_watch(sock.fileno(), audio.GLib.PRIORITY_DEFAULT, audio.GLib.IO_IN, callback)
+        self.remote(self.profile, 'org.bluez.Profile1').NewConnection(
+            dbus.ObjectPath(BOARD), UnixFd(control.fileno()), dbus.Dictionary({}, signature='sv'),
+            reply_handler=lambda: None, error_handler=self.failed)
 
     def failed(self, error):
         self.error = error
@@ -176,6 +242,11 @@ class BlueZ(dbus.service.Object):
     @dbus.service.method(audio.DEVICE, in_signature='s', async_callbacks=('success', 'error'))
     def ConnectProfile(self, uuid, success, error):
         assert self.role == 'source' and uuid == audio.SINK
+        self.connect_calls += 1
+        if self.connect_calls == 1:
+            error(dbus.DBusException('busy', name='org.bluez.Error.InProgress'))
+            self.defer(self.changed, {'ServicesResolved': dbus.Boolean(True)})
+            return
         self.configure(success, error)
 
     def disconnected(self):
@@ -216,7 +287,7 @@ def exercise(role, fixture):
     args = SimpleNamespace(role=role, seconds=5, sbc=fixture if role != 'control' else None,
                            peer_file=None, packets=1, play=int(role == 'control'),
                            inquiry_periods=8, input=Path('mock-audio-input.bin'),
-                           digest=hashlib.sha256(fake.fixture[4:]).hexdigest())
+                           digest=None)
     record = {'packets': 0, 'sbc_bytes': 0, 'frames': 0, 'play': 0, 'cleanup_errors': []}
     peer = fake.peer = audio.AudioPeer(args, record)
 
@@ -244,6 +315,39 @@ def exercise(role, fixture):
         assert record['play'] == 1
     else:
         assert record['packets'] == 1 and record['frames'] == 4 and record['sbc_bytes'] == 332
+    if role == 'source':
+        assert fake.connect_calls == 2
+
+
+def exercise_hfp():
+    bus = dbus.SessionBus(private=True)
+    fake = BlueZ(bus, 'hfp', b'')
+    args = SimpleNamespace(seconds=5, inquiry_periods=8, input=Path('mock-hfp-input.bin'))
+    record = dict(channels=0, at_responses=0, pcm_samples=0, pcm_packets=0, cleanup_errors=[])
+    peer = fake.peer = hfp.HandsFreePeer(args, record)
+
+    def publish(path, data):
+        assert path == args.input and data == peer.fixture_uuid.bytes[::-1] + b'\x08'
+        fake.defer(fake.pair)
+
+    try:
+        with (patch.object(hfp, 'publish_input', side_effect=publish),
+              patch.object(peer, 'listen_sco', return_value=nullcontext()),
+              patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 60))):
+            peer.run()
+    except hfp.FixtureError:
+        if fake.error:
+            raise fake.error
+        raise
+    finally:
+        try:
+            peer.close()
+        finally:
+            fake.close()
+    assert record['stage'] == 'complete' and record['bonded'] and record['channels'] == 1
+    assert fake.at_requests == record['at_responses'] == 4 and fake.removed
+    assert record['pcm_samples'] == fake.pcm_samples >= hfp.CAPTURE_SAMPLES
+    assert fake.profile is fake.agent is None and not record['cleanup_errors']
 
 
 def main():
@@ -254,7 +358,8 @@ def main():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     for role in ('source', 'sink', 'control'):
         exercise(role, args.sbc)
-    print('Three Classic audio peer roles passed using private D-Bus and local packet sockets.')
+    exercise_hfp()
+    print('Four Classic audio peer roles passed using private D-Bus and local sockets.')
 
 
 if __name__ == '__main__':

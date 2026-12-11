@@ -303,21 +303,22 @@ static void notify(struct bt_hfp_ag *q)
     }
 #endif
 }
-int bt_hfp_ag_step(struct bt_hfp_ag *q,unsigned budget,unsigned bytes,uint64_t deadline)
+static int check_progress(struct bt_hfp_ag *q,unsigned bytes)
 {
-    if(!q || !q->rfcomm || !budget || budget>64 || !bytes || bytes>512 || q->phase==BT_HFP_AG_OFF || q->phase==BT_HFP_AG_FAULT)return -1;
+    if(!q || !q->rfcomm || !bytes || bytes>512 || q->phase==BT_HFP_AG_OFF || q->phase==BT_HFP_AG_FAULT)return -1;
     if(!identity(q))return fail(q,BT_HFP_AG_IDENTITY);
     if(q->phase==BT_HFP_AG_CLOSED)return 0;
     uint64_t now=stamp(q);if(now<q->now)return fail(q,BT_HFP_AG_LOWER);q->now=now;
     if(q->phase!=BT_HFP_AG_CLOSING && ((q->codec_deadline && now>=q->codec_deadline) || (q->phase==BT_HFP_AG_INITIALIZING && now>=q->setup_deadline) ||
        (q->line_deadline && now>=q->line_deadline) || (q->response_length && !q->response_accepted && now>=q->response_deadline)))return fail(q,BT_HFP_AG_EXPIRED);
-    if(bt_rfcomm_step(q->rfcomm,budget,deadline)<0)return fail(q,BT_HFP_AG_LOWER);
-    now=stamp(q);if(now<q->now)return fail(q,BT_HFP_AG_LOWER);q->now=now;
+    return 1;
+}
+static int pump_ag(struct bt_hfp_ag *q,unsigned bytes)
+{
     if(q->phase!=BT_HFP_AG_CLOSING && q->rfcomm->phase!=BT_RFCOMM_OPEN){
         if(q->rfcomm->phase==BT_RFCOMM_CLOSING || q->rfcomm->phase==BT_RFCOMM_CLOSED)q->phase=BT_HFP_AG_CLOSING;
         else return fail(q,BT_HFP_AG_LOWER);}
-    if(q->phase!=BT_HFP_AG_CLOSING && ((q->codec_deadline && now>=q->codec_deadline) || (q->phase==BT_HFP_AG_INITIALIZING && now>=q->setup_deadline) ||
-       (q->line_deadline && now>=q->line_deadline) || (q->response_length && !q->response_accepted && now>=q->response_deadline)))return fail(q,BT_HFP_AG_EXPIRED);
+    if(check_progress(q,bytes)!=1)return -1;
     if(tx_result(q)<0)return -1;
     if(q->phase==BT_HFP_AG_CLOSING){
         if(q->rfcomm->phase==BT_RFCOMM_CLOSED && !q->transmit){
@@ -328,6 +329,21 @@ int bt_hfp_ag_step(struct bt_hfp_ag *q,unsigned budget,unsigned bytes,uint64_t d
     if(!q->response_length && input(q,bytes)<0)return -1;
     if(!q->response_length && !q->line_deadline)notify(q);
     return publish(q);
+}
+int bt_hfp_ag_step(struct bt_hfp_ag *q,unsigned budget,unsigned bytes,uint64_t deadline)
+{
+    if(!budget || budget>64)return -1;
+    const int ready=check_progress(q,bytes);
+    if(ready!=1)return ready;
+    if(bt_rfcomm_step(q->rfcomm,budget,deadline)<0)return fail(q,BT_HFP_AG_LOWER);
+    return pump_ag(q,bytes);
+}
+int bt_hfp_ag_pump(struct bt_hfp_ag *q,unsigned bytes)
+{
+    const int ready=check_progress(q,bytes);
+    if(ready!=1)return ready;
+    if(bt_rfcomm_pump(q->rfcomm)<0)return fail(q,BT_HFP_AG_LOWER);
+    return pump_ag(q,bytes);
 }
 #ifdef SUNSTONE_BT_HFP_CALL_CONTROL
 int bt_hfp_ag_call(struct bt_hfp_ag *q,unsigned event,const char *text_number,unsigned type)

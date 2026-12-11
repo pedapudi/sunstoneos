@@ -303,6 +303,12 @@ IMAGES = {
         '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
         '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
     ], 'target': 'sunstone-a733-os-bluetooth-classic-audio-check', 'elf': 'sunstone-a733-os-bluetooth-classic-audio-check.elf'},
+    'ret-bluetooth-classic-hfp': {'configure': [
+        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
+        '-DSUNSTONE_APPLICATION=bluetooth-classic-hfp-check',
+        '-DSUNSTONE_A733_OS_RADIO_SCAN=ON',
+        '-DSUNSTONE_A733_OS_CLASSIC_PROFILES=ON',
+    ], 'target': 'sunstone-a733-os-bluetooth-classic-hfp-check', 'elf': 'sunstone-a733-os-bluetooth-classic-hfp-check.elf'},
     # the returning radio image with the SSH service, for the SSH server's board stages
     'ret-ssh-shell': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',

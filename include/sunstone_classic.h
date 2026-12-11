@@ -8,7 +8,7 @@
 
 enum ss_classic_profile {
     SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u, SS_CLASSIC_A2DP_SOURCE = 4u,
-    SS_CLASSIC_A2DP_SINK = 8u, SS_CLASSIC_AVRCP = 16u,
+    SS_CLASSIC_A2DP_SINK = 8u, SS_CLASSIC_AVRCP = 16u, SS_CLASSIC_HFP_AG = 32u,
 };
 /* Fixed RTP and SBC media headers. See A2DP 1.3, sections 4.3 and 4.4. */
 #define SS_CLASSIC_AUDIO_HEADER 13u
@@ -16,7 +16,7 @@ enum ss_classic_event_type {
     SS_CLASSIC_ENCRYPTED, SS_CLASSIC_BONDED, SS_CLASSIC_HID_DESCRIPTOR,
     SS_CLASSIC_CONNECTED, SS_CLASSIC_HID_REPORT, SS_CLASSIC_SPP_DATA,
     SS_CLASSIC_HID_UNPLUG, SS_CLASSIC_TRANSMITTED, SS_CLASSIC_DISCONNECTED,
-    SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND,
+    SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND, SS_CLASSIC_HFP_PCM,
 };
 
 enum ss_classic_pairing_step {
@@ -54,7 +54,11 @@ struct ss_classic_pairing_trace {
  * reports page, pairing or authentication failure, or
  * SS_CLASSIC_OPERATION_TIMEOUT when the host's time budget expires.
  * After an ACL attempt its payload is an ss_classic_pairing_trace.
- * Inquiry failure has no payload. */
+ * Inquiry failure has no payload.
+ *
+ * HFP PCM carries
+ * signed 16-bit little-endian CVSD output at 8 kHz. The status is the HCI
+ * synchronous packet's loss indication. A sample may span event boundaries. */
 struct ss_classic_event {
     enum ss_classic_event_type type;
     uint32_t status, restored;
@@ -85,12 +89,16 @@ extern const struct ss_bluetooth_classic ss_bluetooth_classic;
 /* Generic radio service registration. The one authenticated peer and the
  * active profile are selected by the app through ss_classic_connect. */
 #define SS_BLUETOOTH_CLASSIC_PROFILES(links_, channels_, pairings_, profiles_, events_, payload_) \
+    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(links_, channels_, 0, pairings_, profiles_, events_, payload_)
+
+#define SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(links_, channels_, synchronous_, pairings_, profiles_, events_, payload_) \
     static struct ss_classic_event ss_classic_events_[(events_)]; \
     static uint8_t ss_classic_payloads_[(size_t)(events_) * (payload_)]; \
     static uint8_t ss_classic_output_[(size_t)(payload_) + SS_CLASSIC_AUDIO_HEADER]; \
     static struct ss_classic_bond ss_classic_bonds_[(pairings_) ? (pairings_) : 1u]; \
     const struct ss_bluetooth_classic ss_bluetooth_classic = { \
-        .links = (links_), .channels = (channels_), .pairings = (pairings_), .profiles = (profiles_), \
+        .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), \
+        .pairings = (pairings_), .profiles = (profiles_), \
         .events = (events_), .payload_bytes = (payload_), .event_storage = ss_classic_events_, \
         .payload_storage = ss_classic_payloads_, .output_storage = ss_classic_output_, .bond_storage = ss_classic_bonds_ \
     }

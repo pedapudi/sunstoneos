@@ -121,6 +121,8 @@ int bt_hfp_ag_call(struct bt_hfp_ag *,unsigned event,const char *number,unsigned
  * remains independently owned and does not prove peer/application delivery.
  * Return1 active,0 closed,-1 retained fault/refusal. */
 int bt_hfp_ag_step(struct bt_hfp_ag *,unsigned uart_budget,unsigned byte_budget,uint64_t deadline);
+/* Advance RFCOMM and the AG after the common owner has advanced L2CAP. */
+int bt_hfp_ag_pump(struct bt_hfp_ag *,unsigned byte_budget);
 /* Copies truthful indicator state atomically. With call control enabled by
  * bt_hfp_ag_init_calls the call, callsetup and callheld values must equal the
  * AG's own state. Reports changed enabled values with CIEV after

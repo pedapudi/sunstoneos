@@ -112,6 +112,8 @@ static struct {
     unsigned mask_step;
 #ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
     unsigned classic;
+    _Atomic uint64_t hfp_irq_at;   /* Interrupt time plus one. */
+    _Atomic uint64_t hfp_irq_budget;
 #endif
     uint64_t mask_tag;
     uint32_t inherited_parent;
@@ -307,6 +309,41 @@ static int binding_current(void *context,uint64_t firmware,uint64_t uart)
     (void)context;
     return firmware==1&&uart==bt.clock.id&&atomic_load_explicit(&bt.live,memory_order_acquire)&&module_ready();
 }
+
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+static int synchronous_current(void *context, const struct bt_h4_binding *binding,
+                               uint64_t generation, uint64_t latency)
+{
+    const uint64_t irq = atomic_load_explicit(&bt.hfp_irq_at, memory_order_acquire);
+    const uint64_t budget = atomic_load_explicit(&bt.hfp_irq_budget, memory_order_relaxed);
+    return context == &bt && binding == &bt.hci.transport.binding &&
+        bt.hci.transport.deferred_irq && bt.uart.plan.mcr == 0x22u &&
+        generation == binding->uart_generation && budget && latency == 5 * budget &&
+        binding_current(NULL, binding->firmware_generation, binding->uart_generation) &&
+        (!irq || now_us() - (irq - 1) <= budget);
+}
+
+static int configure_synchronous(void)
+{
+    if (bt.uart.plan.fcr != A733_UART_FCR_HALF || !bt.uart.plan.actual_baud) return -1;
+    /* A 256-byte 8N1 FIFO has one half remaining after the trigger.
+     * The receive timeout follows four character times. Even a burst
+     * arriving just before successive timeouts triggers within four
+     * half-FIFO wire times. Bound the IRQ-to-drain part by the remaining
+     * half-FIFO wire time and check it again before rearming the IRQ. */
+    const uint64_t baud = bt.uart.plan.actual_baud;
+    const uint64_t bits = 10u * (bt.uart.plan.fifo_bytes / 2u);
+    const uint64_t budget = (bits * 1000000u + baud - 1) / baud;
+    atomic_store_explicit(&bt.hfp_irq_budget, budget, memory_order_relaxed);
+    const struct bt_hci_incoming_config configuration = {
+        .service_generation = bt.hci.transport.binding.uart_generation,
+        .receive_latency_us = 5 * budget,
+        .synchronous_audio = 1,
+        .current = synchronous_current, .context = &bt,
+    };
+    return bt_hci_configure_outgoing_audio(&bt.hci, &configuration, bt.identify_by);
+}
+#endif
 
 /* --- close -------------------------------------------------------------------------------------------------------- */
 /* Back to the leases from stage: the line masked, the FIFOs empty and the line idle, the controller reset and gated, PM3
@@ -804,13 +841,21 @@ static void configure(void)
 #ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
         if(os_classic_selected()){
             if(&ss_ble)ABANDON(F_DECLARATION,1);
+            if(bt.hci.state==BT_HCI_CONFIGURING)return;
             if(!bt.classic){
-                const int installed=install_receive_records();
-                if(installed<0)ABANDON(F_SETUP,3);
-                if(!installed)return;
+                if(!bt.hci.synchronous_ready){
+                    const int installed=install_receive_records();
+                    if(installed<0)ABANDON(F_SETUP,3);
+                    if(!installed)return;
+                    if(os_classic_hfp_selected()){
+                        if(configure_synchronous()!=1)ABANDON(F_SETUP,4);
+                        return;
+                    }
+                }
                 if(os_classic_init(&bt.hci,board.session.deadline_us)!=1)ABANDON(F_DECLARATION,2);
                 bt.classic=1;
             }
+            if(bt.hci.synchronous_ready){bt.mask_step=2;return;}
             os_classic_event_mask(mask);
         }
 #endif
@@ -1222,6 +1267,10 @@ void os_bluetooth_irq(void)
     bt_measure_interrupt();
 #endif
     (void)gicv3_spi_mask(&bt.gic);
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+    if(atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed))
+        atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
+#endif
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);
     BaseType_t woken=pdFALSE;
@@ -1347,6 +1396,14 @@ static void serve(void)
     /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
      * after the rearm interrupts again at once. */
     if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_exchange_explicit(&bt.masked,0,memory_order_acq_rel)){
+#ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
+        const uint64_t budget=atomic_load_explicit(&bt.hfp_irq_budget,memory_order_relaxed);
+        if(budget){
+            if(!synchronous_current(&bt,&bt.hci.transport.binding,
+                bt.hci.transport.binding.uart_generation,5*budget))ABANDON(F_SETUP,5);
+            atomic_store_explicit(&bt.hfp_irq_at,0,memory_order_release);
+        }
+#endif
         /* Cleared first: an interrupt during the rearm masks the line again and records it. */
         int r=0;
         for(unsigned tries=0;tries<100&&!r;++tries){r=gicv3_spi_rearm(&bt.gic);if(!r)delay_us(10);}

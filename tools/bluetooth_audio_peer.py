@@ -20,7 +20,7 @@ import dbus.service
 
 from bluetooth_classic_peer import ClassicPeer
 from bluetooth_central import METHOD_SECONDS
-from bluetooth_hid_peer import BLUEZ, DEVICE, PROPERTIES, FixtureError, publish_input
+from bluetooth_hid_peer import ADAPTER, BLUEZ, DEVICE, PROPERTIES, FixtureError, publish_input
 from bluetooth_peer import GLib, signal_add
 
 MEDIA = 'org.bluez.Media1'
@@ -265,6 +265,8 @@ class AudioPeer(ClassicPeer):
                                       signature='sv'))
             self.player_registered = True
         self.register('audio_marker', self.fixture_uuid, ServiceRecord=marker_record(self.fixture_uuid))
+        if str(self.fixture_uuid) not in self.call(self.adapter_properties.Get, ADAPTER, 'UUIDs'):
+            raise FixtureError('audio-sdp-registration')
         self.enable('Pairable')
         self.enable('Discoverable')
         profile = {'source': 8, 'sink': 4, 'control': 16}[self.args.role]
@@ -333,7 +335,8 @@ class AudioPeer(ClassicPeer):
             raise error
         self.record['media_ns'] = time.monotonic_ns() - started
         self.record['sbc_sha256'] = digest.hexdigest()
-        if self.args.digest and self.record['sbc_sha256'] != self.args.digest:
+        expected = self.args.digest or (hashlib.sha256(self.frames).hexdigest() if self.frames else None)
+        if expected and self.record['sbc_sha256'] != expected:
             raise FixtureError('sbc-digest')
 
     def observe_packet(self, packet, digest):
@@ -361,6 +364,21 @@ class AudioPeer(ClassicPeer):
             raise result[0]
         return result[0]
 
+    def connect_sink(self):
+        connect = self.interface(self.device, DEVICE).ConnectProfile
+        try:
+            self.call(connect, SINK)
+        except dbus.DBusException as error:
+            # Bonding can start BlueZ's own SDP browse. ConnectProfile
+            # rejects an overlapping browse, then permits the request once
+            # service resolution has completed.
+            if error.get_dbus_name() != 'org.bluez.Error.InProgress':
+                raise
+            self.wait(lambda: self.transport or self.devices[self.device].get('ServicesResolved'),
+                      'remote-sdp', min(self.deadline, time.monotonic() + METHOD_SECONDS))
+            if self.transport is None:
+                self.call(connect, SINK)
+
     def run(self):
         self.prepare()
         self.record['stage'] = 'endpoint-registered'
@@ -373,7 +391,7 @@ class AudioPeer(ClassicPeer):
             self.wait(lambda: self.board_closed, 'board-disconnect')
         else:
             if self.args.role == 'source':
-                self.call(self.interface(self.device, DEVICE).ConnectProfile, SINK)
+                self.connect_sink()
             self.wait(lambda: self.transport is not None and self.board_bonded, 'media-config')
             if self.args.role == 'sink':
                 self.state = self.call(self.interface(self.transport, PROPERTIES).Get, TRANSPORT, 'State')

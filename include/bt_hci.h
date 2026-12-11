@@ -38,7 +38,7 @@ struct bt_hci {
     const void *acl_owner, *synchronous_owner, *security_owner;
     struct bt_hci_incoming_config incoming_config;
     uint64_t configuration_deadline;
-    unsigned configuration_stage, configured, synchronous_ready, security_ack_pending;
+    unsigned configuration_stage, configured, synchronous_ready, outgoing_audio, security_ack_pending;
     struct bt_hci_identity identity;
     uint64_t initialization_deadline, command_timeout_us, command_deadline, command_tag;
     uint64_t fault_record; /* Retained malformed HCI record, if any. */
@@ -82,6 +82,11 @@ int bt_hci_use_receive(struct bt_hci *, struct bt_h4_record *, unsigned count);
  * handoff. On failure retain the entire generation; never retry or roll back. */
 int bt_hci_configure_incoming(struct bt_hci *,const struct bt_hci_incoming_config *,
                               uint64_t deadline);
+/* Configure HCI audio for a host that only establishes outgoing links. Read
+ * the controller's accept timeout for synchronous refusals. Leave page scan
+ * disabled. The authority callback has the same live service contract. */
+int bt_hci_configure_outgoing_audio(struct bt_hci *,const struct bt_hci_incoming_config *,
+                                   uint64_t deadline);
 /* Check retained scheduling authority and the read-back timeout against a
  * proposed incoming response bound. Invalid policy returns0 without I/O;
  * changed authority faults HCI and returns-1. Does not establish pairing. */

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bluetooth-classic.h"
 #include "bluetooth-classic-audio.h"
+#include "bluetooth-classic-hfp.h"
 #include "bt_hid_host.h"
 #include "bt_classic_inquiry.h"
 #include "bt_security.h"
 #include "bt_spp.h"
+#include "bt_sco.h"
 #include "owner-memory.h"
 #include "sunstone_classic.h"
 #include "sunstone_deadline.h"
@@ -28,7 +30,7 @@ enum fault_site {
 #define CLASSIC_ERTX_US UINT64_C(60000000)
 #define CLASSIC_MTU 672u
 #define AUDIO_PROFILES (SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK | SS_CLASSIC_AVRCP)
-#define ALL_PROFILES (SS_CLASSIC_HID | SS_CLASSIC_SPP | AUDIO_PROFILES)
+#define ALL_PROFILES (SS_CLASSIC_HID | SS_CLASSIC_SPP | AUDIO_PROFILES | SS_CLASSIC_HFP_AG)
 
 static struct {
     struct bt_acl acl;
@@ -69,6 +71,11 @@ static struct {
 int os_classic_selected(void)
 {
     return &ss_bluetooth_classic && ss_bluetooth_classic.profiles;
+}
+
+int os_classic_hfp_selected(void)
+{
+    return os_classic_selected() && (ss_bluetooth_classic.profiles & SS_CLASSIC_HFP_AG);
 }
 
 unsigned os_classic_receive_bytes(void)
@@ -125,12 +132,14 @@ static int psm(void *context, uint64_t acl, uint16_t psm_id, unsigned incoming)
     if (psm_id == 1) return 1;
     if (classic.profile == SS_CLASSIC_HID)
         return psm_id == BT_HID_CONTROL_PSM || psm_id == BT_HID_INTERRUPT_PSM;
-    return classic.profile == SS_CLASSIC_SPP && psm_id == 3;
+    return (classic.profile == SS_CLASSIC_SPP || classic.profile == SS_CLASSIC_HFP_AG) && psm_id == 3;
 }
 
 static int service(void *context, uint64_t acl, uint16_t uuid, uint8_t server)
 {
-    if (uuid != BT_SPP_SERVICE || !server || server > 30) return 0;
+    const uint16_t expected = classic.profile == SS_CLASSIC_HFP_AG ?
+        BT_HFP_HANDS_FREE_SERVICE : BT_SPP_SERVICE;
+    if (uuid != expected || !server || server > 30) return 0;
     return psm(context, acl, 3, 0);
 }
 
@@ -186,6 +195,10 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     if (d->profiles & (SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK))
         channels_required = 3 + ((d->profiles & SS_CLASSIC_AVRCP) != 0);
     if (d->channels < channels_required) return -1;
+    if (os_classic_hfp_selected() && (!d->synchronous_links ||
+        d->synchronous_links > BT_CLASSIC_HANDLES - d->links ||
+        d->payload_bytes < hci->identity.buffer_size[2] || !hci->synchronous_ready))
+        return -1;
 
     struct bt_acl_link *links = os_owner_memory((size_t)d->links * sizeof(*links), 0, 0);
     struct bt_l2cap_link *l2links = os_owner_memory((size_t)d->links * sizeof(*l2links), 0, 0);
@@ -206,6 +219,8 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
                                 sessions, d->links) != 1 ||
         bt_l2cap_init(&classic.l2cap, &classic.acl, (uint16_t)mtu, CLASSIC_RTX_US, CLASSIC_ERTX_US,
                      bt_rfcomm_admit, &classic.registry, l2links, channels, d->channels) != 1)
+        return -1;
+    if (os_classic_hfp_selected() && os_classic_hfp_init(&classic.acl, &classic.security, enqueue) != 1)
         return -1;
     classic.deadline = deadline;
     return 1;
@@ -355,7 +370,8 @@ static int secure_link(void)
         if (r == 1) classic.state = OPENING;
         return r;
     }
-    const uint16_t uuid = classic.profile == SS_CLASSIC_HID ? BT_HID_SERVICE : BT_SPP_SERVICE;
+    const uint16_t uuid = classic.profile == SS_CLASSIC_HID ? BT_HID_SERVICE :
+        classic.profile == SS_CLASSIC_HFP_AG ? BT_HFP_HANDS_FREE_SERVICE : BT_SPP_SERVICE;
     r = bt_sdp_begin(&classic.discovery, &classic.l2cap, classic.link, uuid, classic.operation_by);
     if (r == 1) classic.state = DISCOVERING;
     return r;
@@ -384,6 +400,8 @@ static int open_profile(void)
             r = bt_hid_host_begin(&classic.hid, s, i, classic.operation_by, hid_event, NULL);
             break;
         }
+    } else if (classic.profile == SS_CLASSIC_HFP_AG) {
+        r = os_classic_hfp_open(&classic.serial, &classic.registry, s, classic.operation_by);
     } else {
         const unsigned room = ss_bluetooth_classic.payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
@@ -445,6 +463,11 @@ static int profiles(void)
     if (classic.discovery.phase != BT_SDP_OFF && classic.discovery.phase != BT_SDP_CLOSED &&
         bt_sdp_pump(&classic.discovery) < 0)
         return -1;
+    if (classic.profile == SS_CLASSIC_HFP_AG) {
+        const int r = os_classic_hfp_pump(&classic.serial);
+        if (r == 1) classic.connected = 1;
+        return r;
+    }
     if (classic.hid.state != BT_HID_HOST_OFF && classic.hid.state != BT_HID_HOST_CLOSED) {
         const uint64_t output = classic.hid.output;
         int r = bt_hid_host_pump(&classic.hid);
@@ -503,6 +526,10 @@ static int close_profile(uint64_t by)
     } else if (s->phase != BT_SDP_OFF) {
         if (s->phase != BT_SDP_CLOSING && bt_sdp_close(s, by) != 1) return -1;
         return 0;
+    }
+    if (os_classic_hfp_selected()) {
+        const int closed = os_classic_hfp_close(classic.profile == SS_CLASSIC_HFP_AG ? &classic.serial : NULL, by);
+        if (closed != 1 || classic.profile == SS_CLASSIC_HFP_AG) return closed;
     }
     if (classic.hid.state == BT_HID_HOST_OPEN || classic.hid.state == BT_HID_HOST_OPENING) {
         if (bt_hid_host_close(&classic.hid, by) != 1) return -1;
@@ -671,9 +698,16 @@ int os_classic_step(unsigned budget, uint64_t deadline)
             return failed_event(LOWER_RELEASE, unused->serial);
     if (classic.security.self && !classic.stopped && bt_security_service(&classic.security, deadline) != 1)
         return failed(SECURITY_STEP);
+    if (os_classic_hfp_selected() && !classic.stopped && os_classic_hfp_service() != 1)
+        return failed(PROFILE_STEP);
     if (profiles() < 0) return failed(PROFILE_STEP);
     if (advance() < 0) return failed(OWNER_STEP);
     if (classic.closing && classic.state == TERMINAL && !classic.stopped) {
+        if (os_classic_hfp_selected()) {
+            const int audio = os_classic_hfp_close(NULL, deadline);
+            if (audio < 0) return failed(PROFILE_STEP);
+            if (!audio) return 1;
+        }
         if (classic.security.self) {
             if (!classic.security.stopping && bt_security_stop(&classic.security, deadline) != 1)
                 return failed(SECURITY_STOP);
@@ -711,6 +745,7 @@ uint64_t os_classic_progress(void)
     const uint64_t words[] = {classic.state, classic.auth_started, classic.encrypted,
         classic.bonded, classic.connected, classic.announced, classic.stopped, classic.progress,
         classic.profile & AUDIO_PROFILES ? os_classic_audio_progress() : 0,
+        os_classic_hfp_selected() ? os_classic_hfp_progress() : 0,
         classic.acl.seen_record, classic.acl.next_packet, classic.l2cap.next_serial,
         classic.hid.state, classic.hid.interrupt, classic.hid.control, classic.hid.output,
         classic.serial.next_serial, classic.serial.phase, classic.discovery.phase,
@@ -732,6 +767,7 @@ uint64_t os_classic_deadline(uint64_t until)
         if (close_by) until = earlier(until, close_by);
     }
     if (classic.profile & AUDIO_PROFILES) until = os_classic_audio_deadline(until);
+    if (os_classic_hfp_selected()) until = os_classic_hfp_deadline(until);
     if (classic.serial.timer) until = earlier(until, classic.serial.timer);
     if (classic.serial.phase == BT_RFCOMM_CLOSING) until = earlier(until, classic.serial.close_deadline);
     if (classic.hid.state == BT_HID_HOST_CLOSING) until = earlier(until, classic.hid.deadline);

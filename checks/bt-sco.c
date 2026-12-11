@@ -40,6 +40,44 @@ static void audio_config_ready(struct fixture *f,struct bt_acl *a)
     assert(f->hci.command_tag==18 && bt_hci_configuration_complete(&f->hci));
     memset(a,0,sizeof(*a));assert(fixture_acl_init(a,&f->hci)==1);
 }
+
+static void outgoing_audio_configuration(void)
+{
+    struct fixture f;
+    struct bt_acl acl={0};
+    audio_identify(&f,1);
+    struct bt_hci_incoming_config c=configuration(&f);
+    c.accept_timeout_slots=c.page_interval_slots=c.page_window_slots=0;
+    c.synchronous_audio=1;
+    assert(bt_hci_configure_outgoing_audio(&f.hci,&c,9000)==1);
+    /* Core 5.4 Vol. 4 E 7.3.1, 7.3.13, 7.3.36–37, 7.3.64–65.
+     * The inquiry events remain enabled. No scan enable is sent. */
+    const unsigned commands[]={0x0c01,0x0c15,0x0c2f,0x0c2e,0x0c5b,0x0c5a};
+    const unsigned lengths[]={8,0,1,0,1,0};
+    for(unsigned i=0;i<sizeof(commands)/sizeof(*commands);++i){
+        const unsigned op=commands[i],n=lengths[i];
+        if(f.hci.command==BT_HCI_IDLE)step(&f,64);
+        const size_t before=f.tn;
+        step(&f,64);
+        assert(f.hci.command==BT_HCI_WAITING);
+        const uint8_t expected[]={1,op,op>>8,n,1};
+        assert(f.tn==before+4+n && !memcmp(f.tx+before,expected,n==1?5:4));
+        if(i==0){
+            const uint8_t mask[]={0xbd,0x84,0xe1,0,0,0xd8,0x2f,0x04};
+            assert(!memcmp(f.tx+before+4,mask,sizeof(mask)));
+        }
+        uint8_t reply[]={1,op,op>>8,0,1,0};
+        if(i==1){reply[4]=0xa0;reply[5]=0x1f;}
+        event(&f,HCI_EV_CMD_COMPLETE,reply,i==1?6:n?4:5);
+        step(&f,64);
+        assert(f.hci.configuration_stage==i+1);
+    }
+    assert(f.hci.synchronous_ready && f.hci.command_tag==12 &&
+           f.hci.incoming_config.accept_timeout_slots==0x1fa0);
+    assert(bt_hci_configuration_complete(&f.hci) && bt_hci_incoming_bound(&f.hci,2000000)==1);
+    assert(fixture_acl_init(&acl,&f.hci)==1);
+    puts("Outgoing synchronous configuration verified all six commands and readbacks with page scan disabled");
+}
 #include "hfp-audio-fixture.h"
 struct audio_fixture {struct gateway g;struct bt_sco q;unsigned authority,secure;uint64_t link;};
 static int audio_current(void *ctx,const struct bt_h4_binding *b,uint64_t generation,uint64_t latency)
@@ -319,4 +357,4 @@ static void reopen_cases(void)
     puts("PASS local-close receipt, copied/H4 drain, unchanged security, generation refusal and five same-slot/handle reopenings");
 }
 int main(int argc,char **argv)
-{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}
+{(void)config_ready;if(argc==2&&!strcmp(argv[1],"--reopen")){reopen_cases();return 0;}if(argc==2 && !strcmp(argv[1],"--close-held")){closed_held_receive();return 0;}if(argc!=2 || strcmp(argv[1],"--remaining"))acknowledgement_backlog();outgoing_audio_configuration();credits_and_audio();mixed_refusal();incoming_and_fallback();refusals_and_partial();stray_refusal();stray_refusal_expiry();puts("New synchronous audio composition passed; prior Bluetooth scenario suites were not executed.");return 0;}

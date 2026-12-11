@@ -218,7 +218,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-hid-check")
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/fat32_rw.c"
             "${SUNSTONE_SOURCE_ROOT}/drivers/storage/sunstone_fs.c")
   add_sunstone_image(sunstone-a733-os-bluetooth-hid-check LIFETIME ${os_lifetime} APPLICATION bluetooth-hid-check)
-elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-(audio-)?check$")
+elseif(SUNSTONE_APPLICATION MATCHES "^bluetooth-classic-((audio|hfp)-)?check$")
   if(NOT SUNSTONE_A733_OS_CLASSIC_PROFILES)
     message(FATAL_ERROR "${SUNSTONE_APPLICATION} needs SUNSTONE_A733_OS_CLASSIC_PROFILES=ON")
   endif()
