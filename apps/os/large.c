@@ -78,11 +78,12 @@ static struct app_asid_pool asids;
 static uint16_t owner_asid;
 /* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
  * six extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
- * thermal reading table, the headset's state and the scheduler backing). A GPU image can also map the GPU service's client table. */
+ * thermal reading table, the headset's state and the scheduler backing). A GPU image can also map the service client
+ * table and the peer records with their stacks. */
 #define LARGE_CAPACITY SS_SESSION_LARGE_MAX
 enum { LEDGER_CAPACITY = SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 6u
 #ifdef SUNSTONE_A733_OS_GPU
-    + 1u
+    + 2u
 #endif
 };
 static struct large_slot slots[LARGE_CAPACITY];
