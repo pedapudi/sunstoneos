@@ -47,9 +47,14 @@ struct ss_classic_pairing_trace {
     uint8_t ssp_status, auth_status, key_type, encryption;
 };
 
+/* Host expiry is outside the controller's one-byte HCI status range. */
+#define SS_CLASSIC_OPERATION_TIMEOUT 0x100u
+
 /* For SS_CLASSIC_DISCONNECTED, status holds the HCI error when a controller
- * reports page, pairing or authentication failure. After an ACL attempt its
- * payload is an ss_classic_pairing_trace. Inquiry failure has no payload. */
+ * reports page, pairing or authentication failure, or
+ * SS_CLASSIC_OPERATION_TIMEOUT when the host's time budget expires.
+ * After an ACL attempt its payload is an ss_classic_pairing_trace.
+ * Inquiry failure has no payload. */
 struct ss_classic_event {
     enum ss_classic_event_type type;
     uint32_t status, restored;

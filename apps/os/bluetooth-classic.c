@@ -284,6 +284,16 @@ static int begin_security(void)
     return 1;
 }
 
+static void close_connecting(uint64_t now, uint32_t status)
+{
+    const uint64_t by = limit(now, CLASSIC_RTX_US);
+    uint64_t unset = 0;
+    (void)atomic_compare_exchange_strong_explicit(&classic.closing_by, &unset, by,
+        memory_order_release, memory_order_relaxed);
+    classic.disconnect_status = status;
+    classic.state = CLOSING;
+}
+
 static int secure_link(void)
 {
     const struct bt_acl_link *connected = link();
@@ -302,16 +312,16 @@ static int secure_link(void)
         if (connected->state == BT_ACL_CLOSED) {
             classic.state = DISCONNECTING;
         } else {
-            const uint64_t by = limit(classic.acl.hci->transport.now, CLASSIC_RTX_US);
-            uint64_t unset = 0;
-            (void)atomic_compare_exchange_strong_explicit(&classic.closing_by, &unset, by,
-                memory_order_release, memory_order_relaxed);
-            classic.state = CLOSING;
+            close_connecting(classic.acl.hci->transport.now, classic.disconnect_status);
         }
         return 1;
     }
-    if (connected->state != BT_ACL_CONNECTED)
-        return connected->state == BT_ACL_CLOSED ? -1 : 0;
+    if (connected->state == BT_ACL_CLOSED) {
+        classic.disconnect_status = connected->reason;
+        classic.state = DISCONNECTING;
+        return 1;
+    }
+    if (connected->state != BT_ACL_CONNECTED) return 0;
     if (!classic.auth_started) {
         int r = bt_security_start(&classic.security, classic.link);
         if (r != 1) return r;
@@ -510,6 +520,20 @@ static int close_profile(uint64_t by)
     return 1;
 }
 
+static int connection_expired(uint64_t now)
+{
+    const struct bt_acl_link *acl = link();
+    if (!acl) return -1;
+    if (acl->state == BT_ACL_CLOSED) return secure_link();
+    /* An acknowledged Authentication Requested does not own the HCI
+     * command slot while its asynchronous result is pending. The board
+     * can disconnect this live handle and report the host deadline. */
+    if (acl->state != BT_ACL_CONNECTED || !classic.auth_started ||
+        classic.security.pending || classic.security.count) return -1;
+    close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
+    return bt_security_stop(&classic.security, classic.deadline);
+}
+
 static int advance(void)
 {
     struct bt_hci *hci = classic.acl.hci;
@@ -520,7 +544,7 @@ static int advance(void)
         classic.state = CLOSING;
     }
     if (classic.state != INITIAL && classic.state < ACTIVE && now >= classic.operation_by)
-        return -1;
+        return classic.state == CONNECTING ? connection_expired(now) : -1;
     switch (classic.state) {
     case INITIAL:
         if (atomic_exchange_explicit(&classic.ready, 1, memory_order_release) == 0)

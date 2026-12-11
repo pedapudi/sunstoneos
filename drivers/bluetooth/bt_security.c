@@ -156,19 +156,21 @@ static void trace_event(struct ss_classic_pairing_trace *t, const uint8_t *p)
 }
 
 /* Core 5.4 Vol 4 Part E 7.1.15 leaves detachment after authentication
- * failure to the host. Pairing and authentication may both report failure
- * for the same attempt, including while the host's Disconnect is pending. */
-static int record_refusal(struct bt_security *s,const struct bt_h4_record *r)
+ * failure to the host. An attached link can still receive pairing events
+ * while its Disconnect is pending. A stopping owner records only the
+ * protocol fields and waits for the ACL handle to retire. */
+static int ending_pairing(struct bt_security *s,const struct bt_h4_record *r)
 {
     const uint8_t *p=r->storage.bytes;
     for(unsigned i=0;i<s->acl->link_count;++i){
         struct bt_conn *c=&s->connections[i];
         const struct bt_acl_link *l=&s->acl->links[i];
-        if(!c->attached || l->generation!=c->acl_generation || !l->handle_valid ||
-           (!c->refusal && l->state!=BT_ACL_CONNECTED) || c->authenticated)continue;
-        if(p[0]==0x06 ? l->handle!=le16(p+3) : memcmp(c->br.dst.val,p+3,6)!=0)continue;
+        if(!c->attached || l->generation!=c->acl_generation || !l->handle_valid)continue;
+        if(!s->stopping && ((!c->refusal && l->state!=BT_ACL_CONNECTED) || c->authenticated))continue;
+        if(p[0]==0x06 ? l->handle!=le16(p+3) :
+           memcmp(c->br.dst.val,p+2+(p[0]==0x36),6)!=0)continue;
         trace_event(&s->trace,p);
-        if(!c->refusal)c->refusal=p[2];
+        if(!s->stopping && !c->refusal)c->refusal=p[2];
         return release(s,r);
     }
     return fault(s);
@@ -244,7 +246,8 @@ static int event(void *ctx,const struct bt_h4_record *r)
     default:return 0;
     }
     if(!live(s)||!s->configured||n!=expected)return fault(s);
-    if(s->policy.report_refusal&&(e==0x06||e==0x36)&&p[2])return record_refusal(s,r);
+    if(s->policy.report_refusal && (s->stopping || ((e==0x06||e==0x36)&&p[2])))
+        return ending_pairing(s,r);
     if(s->stopping && e!=0x06 && e!=0x18 && e!=0x36 && e!=0x3b)return fault(s);
     struct bt_conn *c=e==0x06?bt_conn_lookup_handle((uint16_t)le16(p+3),BT_CONN_TYPE_BR):
         bt_conn_lookup_addr_br((const bt_addr_t *)(const void *)(p+2+(e==0x36)));

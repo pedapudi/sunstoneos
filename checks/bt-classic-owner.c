@@ -34,6 +34,13 @@ int bt_security_refusal(struct bt_security *s, uint64_t id)
     return (int)refusal;
 }
 
+int bt_security_stop(struct bt_security *s, uint64_t deadline)
+{
+    assert(s == &classic.security && deadline == classic.deadline);
+    s->stopping = 1;
+    return 1;
+}
+
 int bt_security_bond(struct bt_security *s, uint64_t id, struct ss_classic_bond *bond, unsigned *restored)
 {
     (void)s;
@@ -97,6 +104,26 @@ int main(void)
     assert(secure_link() == 1 && classic.state == CLOSING && classic.disconnect_status == 5);
     assert(atomic_load(&classic.closing_by) == classic.deadline);
     assert(!classic.auth_started && !classic.encrypted && !classic.failure);
+    atomic_store(&classic.closing_by, 0);
+
+    page.state = BT_ACL_CLOSED;
+    page.status = 0;
+    page.reason = 0x13; /* Core Vol 1 Part F §2.20, Remote User Terminated Connection. */
+    classic.state = CONNECTING;
+    refusal = 0;
+    assert(secure_link() == 1 && classic.state == DISCONNECTING);
+    assert(classic.disconnect_status == 0x13 && !classic.failure);
+
+    page.state = BT_ACL_CONNECTED;
+    classic.state = CONNECTING;
+    classic.auth_started = 1;
+    classic.security.pending = 1;
+    assert(connection_expired(1000) == -1 && classic.state == CONNECTING);
+    classic.security.pending = 0;
+    assert(connection_expired(1000) == 1 && classic.state == CLOSING);
+    assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT && !classic.failure);
+    assert(classic.security.stopping);
+    assert(atomic_load(&classic.closing_by) == classic.deadline);
     atomic_store(&classic.closing_by, 0);
 
     controller.last_status = 0x0c;

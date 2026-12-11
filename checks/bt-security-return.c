@@ -193,13 +193,43 @@ static void refused_bond(struct fixture *f,struct bt_acl *a,struct bt_security *
     assert(bt_security_stop(s,3000)==1 && bt_acl_stop(a,3000)==1);
     assert(bt_acl_quiescent(a)==1 && bt_security_quiescent(s)==1);
 }
+
+static void expire_pairing(struct fixture *f,struct bt_acl *a,struct bt_security *s)
+{
+    configured(f,a,s);
+    uint64_t gen=begin_connect_types(f,a,1,0x331e);
+    assert(bt_security_attach(s,gen)==1);
+    connected(f,a,gen,0x23);
+    assert(bt_security_start(s,gen)==1);
+    const uint8_t handle[]={0x23,0};
+    security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,handle,sizeof(handle));
+    cs(f,BT_HCI_OP_AUTH_REQUESTED,1,0);astep(a);
+    assert(s->trace.steps==SS_CLASSIC_PAIR_AUTH_REQUEST);
+    assert(bt_security_stop(s,3000)==1 && bt_acl_disconnect(a,gen,3000)==1);
+    astep(a);astep(a);
+    assert(f->hci.opcode==HCI_OP_DISCONNECT);
+    cs(f,HCI_OP_DISCONNECT,1,0);astep(a);
+
+    /* Late events may arrive while the Disconnect is pending. They cannot
+     * queue a new SSP command or publish an authenticated connection. */
+    event(f,0x17,s->policy.peer,sizeof(s->policy.peer));astep(a);
+    const uint8_t auth[]={0x02,0x23,0}; /* Unknown Connection Identifier. */
+    event(f,0x06,auth,sizeof(auth));astep(a);
+    assert(s->trace.steps==(SS_CLASSIC_PAIR_AUTH_REQUEST|SS_CLASSIC_PAIR_KEY_REQUEST|
+        SS_CLASSIC_PAIR_AUTH_COMPLETE) && s->trace.auth_status==0x02);
+    assert(!s->count && !s->pending && !s->connections[0].authenticated && !s->connections[0].br.link_key);
+    disconnect_event(f,0x23);astep(a);
+    assert(bt_acl_stop(a,3000)==1);
+    assert(bt_acl_quiescent(a)==1 && bt_security_quiescent(s)==1);
+}
+
 int main(int argc,char **argv)
 {
     (void)incoming_regression_main;assert(argc==2);unsigned which=(unsigned)atoi(argv[1]);
     struct fixture f;struct bt_acl a;struct bt_security s;atomic_uint recovery;
     enum { KEYS = 5 };
     struct bt_keys_link_key keys[KEYS];
-    setup(&f,&a,&s,&recovery,keys,KEYS,which>=12 && which<=14);
+    setup(&f,&a,&s,&recovery,keys,KEYS,(which>=12 && which<=14)||which==16);
     if(which==0){
         f.current=0;assert(bt_security_stop(&s,3000)==1);f.current=1;
         assert(bt_security_service(&s,3000)==1 && !s.count && !s.pending && !s.configured);
@@ -234,6 +264,8 @@ int main(int argc,char **argv)
         secure_bond(&f,&a,&s,which==9 || which==11,which>=10);
     }else if(which>=12 && which<=15){
         refused_bond(&f,&a,&s,which-12);
+    }else if(which==16){
+        expire_pairing(&f,&a,&s);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect_types(&f,&a,1,0x331e);
         assert(bt_security_attach(&s,gen)==1);

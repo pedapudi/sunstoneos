@@ -34,6 +34,10 @@ close. After an ACL attempt the event carries the observed pairing stages,
 the local and remote I/O and authentication requirements, and the controller's
 pairing and authentication statuses. The payload uses
 `ss_classic_pairing_trace` and contains no address, passkey or key material.
+If the time budget expires after the controller accepts Authentication
+Requested, the owner disconnects the live ACL handle and reports
+`SS_CLASSIC_OPERATION_TIMEOUT`. A pairing event that arrives during this
+close may update the trace without admitting new security commands.
 
 The radio task advances HCI, ACL and L2CAP once before it advances the
 selected profile. Fresh pairing during service setup uses General Bonding
