@@ -29,7 +29,7 @@ CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/v
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c']
 CASES = ['open-close', 'close-mask-busy', 'close-mask-enabled', 'open-deadline', 'quiesce-open', 'h264-stream',
          'h264-capacity', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce',
-         'quiesce-active', 'quiesce-fault']
+         'quiesce-active', 'quiesce-fault', 'jpeg-padding', 'h264-padding', 'late-owner', 'submit-fault']
 UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
          'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
          'drivers/storage/storage_digest.c', 'runtime/deadline.c']
@@ -43,6 +43,7 @@ MUTANTS = [
 ]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--case', choices=CASES, action='append', help='Run selected cases without mutants')
 args = parser.parse_args()
 out = args.output
 out.mkdir(parents=True, exist_ok=False)
@@ -72,9 +73,15 @@ def run(exe, case):
 
 
 exe = build('exe')
-for case in CASES:
+failures = []
+for case in args.case or CASES:
     done = run(exe, case)
-    assert done.returncode == 0 and f'PASS {case}' in done.stdout, (case, done.stdout[-500:], done.stderr[-1500:])
+    if done.returncode != 0 or f'PASS {case}' not in done.stdout:
+        failures.append((case, done.stdout[-500:], done.stderr[-1500:]))
+assert not failures, failures
+if args.case:
+    print(f'PASS video encoder service: {len(args.case)} selected cases')
+    sys.exit(0)
 refused = []
 text = (ROOT / 'apps/os/video_encode.c').read_text()
 for i, (name, old, new) in enumerate(MUTANTS):
