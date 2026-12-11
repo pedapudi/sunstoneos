@@ -175,11 +175,20 @@ static void retained(void)
 }
 unsigned typec_native_check(void)
 {
-    setup();finish_setup();unsigned look_saved=0,safe_saved=0;
+    setup();finish_setup();unsigned look_saved=0,safe_saved=0,bounced=0;
     if(typec_stop_case)return stop_check();
     for(unsigned i=0;i<40000&&!token.provider;i++){
         typec_checkpoint(10+port.stage);
         if(typec_stop_case)return stop_check();
+        if(typec_fault_case==12&&!bounced&&port.provider.state==A733_TYPEC_MEASURE&&
+           port.provider.after_measure==A733_TYPEC_DEBOUNCE&&port.provider.step==0){
+            /* The contact opens between classification and the debounce measurement. */
+            typec_partner_cc=0;bounced=1;
+        }
+        if(typec_fault_case==12&&bounced&&port.provider.dropped[1]&&!typec_partner_cc){
+            assert(port.provider.state==A733_TYPEC_LOOK&&!port.provider.revoked&&atomic_load(&port.output_state)==1);
+            typec_partner_cc=1;
+        }
         if(typec_fault_case==11&&port.provider.dropped[4]&&!typec_partner_cc){
             assert(port.provider.state==A733_TYPEC_LOOK&&!port.provider.revoked&&atomic_load(&port.output_state)==1);
             typec_partner_cc=1;
@@ -230,6 +239,7 @@ unsigned typec_native_check(void)
     }
     assert(token.provider==(uintptr_t)&port.provider&&token.polarity==(typec_fault_case==1?2u:1u));
     assert(port.provider.dropped[4]==(typec_fault_case==11)&&!port.provider.fault_record);
+    assert(port.provider.dropped[1]==(typec_fault_case==12));
     assert(token.observed_us==typec_monitor_request&&typec_test_time-token.observed_us>=250);
     assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
     assert(typec_translation_count>=8&&port.supplies[0].programmed_uv==3300000&&port.supplies[1].programmed_uv==3300000);
