@@ -127,6 +127,9 @@ class Image:
         self.read_only = set()
         self.mapping = defaultdict(dict)
         self.function_analysis = {}
+        self.read_only_objects = defaultdict(set)
+        self.callback_markers = defaultdict(dict)
+        self.callback_targets = defaultdict(set)
         with path.open('rb') as source:
             elf = ELFFile(source)
             if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian or elf['e_type'] != 'ET_EXEC':
@@ -162,15 +165,83 @@ class Image:
                 self.names[entry.name].add(entry)
                 if entry.file:
                     self.names[entry.label()].add(entry)
+                if kind == 'STT_OBJECT' and section in self.read_only:
+                    self.read_only_objects[address].add(entry)
                 if kind == 'STT_FUNC' and entry.size and section in executable:
                     existing = self.functions.get(address)
                     if existing is None or existing.size < entry.size:
                         self.functions[address] = entry
+            metadata = elf.get_section_by_name('.sunstone_callbacks')
+            if metadata is not None:
+                if metadata['sh_flags'] & 2 or any(segment['p_type'] == 'PT_LOAD' and
+                        segment['p_offset'] <= metadata['sh_offset'] < segment['p_offset'] + segment['p_filesz']
+                        for segment in elf.iter_segments()):
+                    raise StackError('callback declarations must be outside the loadable image')
+                self.read_callback_records(metadata.data())
         self.disassembler = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
         self.disassembler.detail = True
         self.marks = {section: sorted(marks) for section, marks in self.mapping.items()}
         self.source = None
         self.members = {}
+
+    def read_callback_records(self, data):
+        addresses = sorted(self.functions)
+        header = struct.Struct('<QQII')
+        offset = 0
+        while offset < len(data):
+            if len(data) - offset < header.size:
+                raise StackError('truncated callback declaration')
+            pc, target, kind, size = header.unpack_from(data, offset)
+            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 6):
+                raise StackError(f'invalid callback declaration at section offset {offset:#x}')
+            payload = data[offset + header.size:offset + size]
+            if kind in (4, 5):
+                if len(payload) <= 8:
+                    raise StackError(f'truncated callback table declaration at section offset {offset:#x}')
+                field, stride = struct.unpack_from('<II', payload)
+                payload = payload[8:]
+            fields = payload.split(b'\0', 2 if kind == 1 else 1)
+            if len(fields) != (3 if kind == 1 else 2) or not fields[0] or any(fields[-1]):
+                raise StackError(f'invalid callback declaration strings at section offset {offset:#x}')
+            offset += size
+            if not pc:
+                continue  # The linker discarded the owner of the record.
+            index = bisect_right(addresses, pc) - 1
+            function = self.functions[addresses[index]] if index >= 0 else None
+            if function is None or pc >= function.address + function.size or pc % 4:
+                raise StackError(f'callback declaration PC {pc:#x} lies outside a sized function')
+            slot = fields[0].decode('ascii')
+            if kind == 1:
+                register = fields[1].decode('ascii')
+                if target or register not in {f'x{i}' for i in range(31)}:
+                    raise StackError(f'{slot}: invalid callback register {register!r}')
+                self.callback_markers[function.address].setdefault((pc, register[1:]), set()).add(slot)
+            elif kind == 3:
+                if target:
+                    raise StackError(f'{slot}: empty callback declaration has a target')
+                self.callback_targets[slot]
+            elif target and kind in (4, 5):
+                self.callback_targets[slot].update(self.callback_table(target, field, stride, kind == 5))
+            elif target:
+                if target not in self.functions:
+                    raise StackError(f'{slot}: callback target {target:#x} is not a sized function entry')
+                self.callback_targets[slot].add(target)
+
+    def callback_table(self, address, field, stride, array):
+        symbols = self.read_only_objects.get(address, ())
+        extents = {symbol.size for symbol in symbols}
+        if field % 8 or stride % 8 or field + 8 > stride or len(extents) != 1:
+            raise StackError(f'{address:#x}: invalid read-only callback table')
+        size, = extents
+        if size % stride or (not array and size != stride):
+            raise StackError(f'{address:#x}: callback table extent does not match its declaration')
+        symbol = next(iter(symbols))
+        for entry in range(0, size, stride):
+            target, = struct.unpack('<Q', self.read(symbol, entry + field, 8))
+            if target:
+                if target not in self.functions:
+                    raise StackError(f'{symbol.label()}+{entry + field:#x}: invalid callback target {target:#x}')
+                yield target
 
     def symbol(self, name):
         entries = self.names.get(name, ())
@@ -261,7 +332,9 @@ class Image:
         return offsets
 
     def targets(self, spec, optional=False):
-        if isinstance(spec, str):
+        if isinstance(spec, int):
+            addresses = [spec]
+        elif isinstance(spec, str):
             addresses = [self.symbol(spec).address]
         else:
             table = self.immutable_table(spec['table'])
@@ -791,6 +864,174 @@ def static_targets(image, instructions, local_jumps):
     return targets
 
 
+def linked_callback_slots(image, function, instructions, local_jumps):
+    """Find declarations that reach an indirect transfer on every path."""
+    markers = image.callback_markers.get(function)
+    if not markers:
+        return {}
+    by_pc = {insn.address: insn for insn in instructions}
+    predecessors = defaultdict(set)
+    reachable = set()
+    pending = [function]
+    while pending:
+        pc = pending.pop()
+        if pc in reachable:
+            continue
+        reachable.add(pc)
+        for following in local_jumps.get(pc, successors(by_pc[pc])):
+            if following in by_pc:
+                predecessors[following].add(pc)
+                pending.append(following)
+
+    def declarations(pc, register):
+        slots = set()
+        seen = set()
+        work = [(pc, register)]
+        while work:
+            point, number = claim = work.pop()
+            if claim in seen:
+                continue
+            seen.add(claim)
+            keys = markers.get(claim)
+            if keys:
+                slots.update(keys)
+                continue
+            if point == function or not predecessors[point]:
+                return None
+            for before in predecessors[point]:
+                insn = by_pc[before]
+                if CS_GRP_CALL in insn.groups and number not in PRESERVED_REGISTERS:
+                    return None
+                if number not in {register_name(insn, reg) for reg in insn.regs_access()[1]}:
+                    work.append((before, number))
+                    continue
+                # Follow general-register moves and conditional selections. All
+                # possible inputs to a selection must have declarations.
+                if insn.mnemonic == 'mov':
+                    operands = insn.operands[1:2]
+                elif insn.mnemonic == 'csel':
+                    operands = insn.operands[1:3]
+                else:
+                    return None
+                for operand in operands:
+                    if operand.type != ARM64_OP_REG or not insn.reg_name(operand.reg).startswith('x'):
+                        return None
+                    work.append((before, register_name(insn, operand.reg)))
+        return slots
+
+    result = {}
+    for insn in instructions:
+        if (insn.address not in reachable or insn.address in local_jumps or
+                insn.mnemonic not in ('br', 'blr') or insn.operands[0].type != ARM64_OP_REG):
+            continue
+        slots = declarations(insn.address, register_name(insn, insn.operands[0].reg))
+        if slots:
+            result[insn.address] = slots
+    return result
+
+
+def kcfi_guard(instructions, index):
+    """Read the hash and entry offset from Clang's linked AArch64 check."""
+    if index < 6:
+        return None
+    load, low, high, compare, branch, trap, call = instructions[index - 6:index + 1]
+    if (call.mnemonic not in ('br', 'blr') or
+            [insn.mnemonic for insn in (load, low, high, compare, branch, trap)] !=
+            ['ldur', 'movk', 'movk', 'cmp', 'b.eq', 'brk'] or
+            load.address + 24 != call.address):
+        return None
+    target = call.operands[0].reg
+    loaded, word = load.operands
+    lo_register, lo_value = low.operands
+    hi_register, hi_value = high.operands
+    trap_code = 0x8000 | (int(register_name(low, lo_register.reg)) << 5) | int(register_name(call, target))
+    displacement = -word.mem.disp
+    if (word.mem.base != target or displacement < 4 or displacement % 4 or
+            lo_register.reg != hi_register.reg or lo_value.shift.value or hi_value.shift.value != 16 or
+            [operand.reg for operand in compare.operands] != [loaded.reg, lo_register.reg] or
+            branch.operands[0].imm != call.address or trap.operands[0].imm != trap_code):
+        return None
+    return lo_value.imm | hi_value.imm << 16, displacement
+
+
+def callback_identities(image):
+    bindings = {slot: {image.label(address) for address in targets}
+                for slot, targets in image.callback_targets.items()}
+    sites = set()
+    hashes = defaultdict(set)
+    for function in image.callback_markers:
+        instructions = list(image.instructions(image.functions[function]))
+        transfers = linked_callback_slots(image, function, instructions, local_switches(image, instructions))
+        for index, insn in enumerate(instructions):
+            slots = transfers.get(insn.address, ())
+            sites.update((image.label(function), slot) for slot in slots)
+            for slot in slots:
+                hashes[slot].add(kcfi_guard(instructions, index))
+    return bindings, sites, hashes
+
+
+def kcfi_target_type(image, target, displacement):
+    function = image.functions[target]
+    marks = image.mapping[function.section]
+    prefix = target - displacement
+    if marks.get(prefix) is not False or marks.get(prefix + 4) is not True:
+        return None
+    base, data = image.sections[function.section]
+    start, end = prefix - base, target - base
+    if start < 0 or data[start + 4:end] != b'\x1f\x20\x03\xd5' * (displacement // 4 - 1):
+        raise StackError(f'{function.label()}: malformed KCFI entry prefix')
+    return struct.unpack_from('<I', data, start)[0]
+
+
+def external_callback_types(paths, selected):
+    """Read Clang's type IDs for explicitly referenced prebuilt implementations."""
+    result = {}
+    for path in paths:
+        with path.open('rb') as stream:
+            elf = ELFFile(stream)
+            if elf['e_type'] != 'ET_REL' or elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian:
+                raise StackError(f'{path}: expected a little-endian AArch64 object')
+            symbols = elf.get_section_by_name('.symtab')
+            if symbols is None:
+                raise StackError(f'{path}: expected an unstripped object')
+            for symbol in symbols.iter_symbols():
+                name = symbol.name.removeprefix('__kcfi_typeid_')
+                if name == symbol.name or name not in selected:
+                    continue
+                value = symbol['st_value']
+                if (symbol['st_shndx'] != 'SHN_ABS' or symbol['st_info']['bind'] != 'STB_WEAK' or
+                        symbol['st_info']['type'] != 'STT_NOTYPE' or not 0 <= value < 1 << 32):
+                    raise StackError(f'{path}: invalid KCFI type declaration for {name}')
+                if result.setdefault(name, value) != value:
+                    raise StackError(f'{path}: conflicting KCFI type declarations for {name}')
+    return result
+
+
+def verify_callback_types(shipping, analysis, objects=()):
+    """Check each linked slot's declared targets against its analysis-build calls."""
+    bindings, sites, _ = callback_identities(shipping)
+    other_bindings, other_sites, hashes = callback_identities(analysis)
+    if not sites or sites != other_sites or bindings != other_bindings:
+        raise StackError('shipping and KCFI images have different linked callback declarations')
+    external = external_callback_types(objects, {analysis.functions[target].name for slot in hashes
+                                                 for target in analysis.callback_targets.get(slot, ())})
+    for slot, guards in hashes.items():
+        if None in guards or len(guards) != 1:
+            raise StackError(f'{slot}: the analysis build needs one KCFI type at every transfer')
+        if slot not in analysis.callback_targets:
+            raise StackError(f'{slot}: no linked callback binding')
+        (expected, displacement), = guards
+        for target in analysis.callback_targets[slot]:
+            observed = kcfi_target_type(analysis, target, displacement)
+            if observed is None and not analysis.functions[target].file:
+                observed = external.get(analysis.functions[target].name)
+            if observed is None:
+                raise StackError(f'{slot}: {analysis.label(target)} has no KCFI entry type')
+            if observed != expected:
+                raise StackError(f'{slot}: {analysis.label(target)} type {observed:#010x}, expected {expected:#010x}')
+    return len(hashes)
+
+
 def analyze_function(image, address, specification, exception):
     """Read transfers and frame information for one function in the current graph."""
     function = image.functions[address]
@@ -799,6 +1040,7 @@ def analyze_function(image, address, specification, exception):
     edges = []
     errors = []
     local_jumps = local_switches(image, instructions)
+    callback_slots = linked_callback_slots(image, address, instructions, local_jumps)
     inferred = static_targets(image, instructions, local_jumps) if any(
         (CS_GRP_CALL in insn.groups or CS_GRP_JUMP in insn.groups) and insn.operands[-1].type == ARM64_OP_REG
         for insn in instructions) else {}
@@ -821,6 +1063,16 @@ def analyze_function(image, address, specification, exception):
         else:
             options = indirect.pop(insn.address - address, None)
             proved = inferred.get(insn.address)
+            slots = callback_slots.get(insn.address)
+            if slots:
+                missing = slots - image.callback_targets.keys()
+                if missing:
+                    errors.append(f'{image.site(address, insn.address)}: no linked callback binding for '
+                                  + ', '.join(sorted(missing)))
+                    continue
+                declared = sorted({target for slot in slots for target in image.callback_targets[slot]})
+                if options is None:
+                    options = declared
             if options is not None:
                 try:
                     targets = [callee for target in options for callee in image.targets(target, optional=True)]
@@ -1035,12 +1287,25 @@ def depths(image, spec):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
-    parser.add_argument('--spec', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--spec', type=Path)
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--diagnostics', type=Path, help='write per-task results including incomplete proofs')
+    parser.add_argument('--kcfi-image', type=Path, help='type-check registrations using a matching Clang KCFI build')
+    parser.add_argument('--kcfi-object', type=Path, action='append', default=[],
+                        help='KCFI object declaring the C ABI of a linked assembly or prebuilt target')
     args = parser.parse_args()
+    if not args.spec and not args.kcfi_image:
+        parser.error('--spec or --kcfi-image is required')
+    if args.spec and not args.output:
+        parser.error('--spec requires --output')
     try:
-        report = depths(Image(args.image), json.loads(args.spec.read_text()))
+        image = Image(args.image)
+        if args.kcfi_image:
+            count = verify_callback_types(image, Image(args.kcfi_image), args.kcfi_object)
+            print(f'PASS linked callback types: {count} slots')
+        if not args.spec:
+            return
+        report = depths(image, json.loads(args.spec.read_text()))
     except (ValueError, OSError, KeyError, TypeError) as error:
         parser.exit(1, f'{args.image}: {error}\n')
     if args.diagnostics:

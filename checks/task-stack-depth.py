@@ -11,11 +11,12 @@ import sys
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/task-stack-depth.py']
+CHECK_INPUTS = ['tools/task-stack-depth.py', 'include/sunstone_stack_callbacks.h']
 GATE_RUNS = [['--output', '{output}', '--clang', '/usr/lib/llvm-21/bin/clang',
               '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld']]
 
 SOURCE = '''
+#include "sunstone_stack_callbacks.h"
 typedef unsigned (*callback)(unsigned);
 static volatile unsigned sink;
 
@@ -44,6 +45,25 @@ unsigned entry(unsigned n)
     volatile unsigned data[64];
     data[n % 64] = n;
     return apply(callbacks[n % 2], data[n % 64]) + data[n % 64];
+}
+
+unsigned registered(unsigned n)
+{
+    SS_STACK_ARRAY(fixture.run, named_callback_array, table.run);
+    return SS_STACK_CALL(fixture.run, named_callback_array[n & 1 ? 2 : 0].table.run)(n) + 1;
+}
+
+#ifdef WRONG_CALLBACK_TYPE
+static unsigned mismatched(unsigned long n) { return (unsigned)n; }
+#define SMALL_TARGET ((callback)mismatched)
+#else
+#define SMALL_TARGET small
+#endif
+
+unsigned typed_entry(unsigned n)
+{
+    callback run = SS_STACK_BIND(fixture.typed, SMALL_TARGET);
+    return SS_STACK_CALL(fixture.typed, run)(n) + sink;
 }
 
 unsigned cycle(unsigned n) { return n ? cycle(n - 1) + sink : sink; }
@@ -348,9 +368,10 @@ def check(args):
     obj = output / 'task.o'
     frame_obj = output / 'frame.o'
     image = output / 'task.elf'
-    subprocess.run([args.clang, '--target=aarch64-none-elf', '-O2', '-ffreestanding', '-fno-inline',
-                    '-g', '-fno-optimize-sibling-calls', '-fstack-size-section', '-fstack-usage',
-                    '-c', source, '-o', obj], check=True)
+    compiler = [args.clang, '--target=aarch64-none-elf', '-O2', '-ffreestanding', '-fno-inline',
+                '-g', '-fno-optimize-sibling-calls', '-fstack-size-section',
+                '-DSUNSTONE_STACK_CALLBACK_METADATA=1', '-I', str(ROOT / 'include')]
+    subprocess.run([*compiler, '-fstack-usage', '-c', source, '-o', obj], check=True)
     subprocess.run([args.clang, '--target=aarch64-none-elf', '-c', assembly, '-o', frame_obj], check=True)
     subprocess.run([args.lld, '--no-relax', '-e', 'entry', obj, frame_obj, '-o', image], check=True)
 
@@ -441,6 +462,23 @@ def check(args):
     run('undeclared-exception', 'exception_entry', error='unproved stack-bank selection')
     assert run('weak-fallthrough', 'weak_fallthrough')['bytes'] == 32
     run('dynamic', 'dynamic', error='no stack size')
+    registered = run('registered', 'registered')
+    assert registered['bytes'] == frames['registered'] + frames['large']
+
+    def type_image(name, *flags):
+        binary = output / (name + '.elf')
+        obj = binary.with_suffix('.o')
+        subprocess.run([*compiler, *flags, '-c', source, '-o', obj], check=True)
+        subprocess.run([args.lld, '--discard-locals', '-e', 'entry', obj, '-o', binary], check=True)
+        return binary
+
+    tool = [sys.executable, str(ROOT / 'tools/task-stack-depth.py')]
+    checked = type_image('kcfi', '-fsanitize=kcfi')
+    subprocess.run([*tool, image, '--kcfi-image', checked], check=True)
+    wrong = type_image('wrong', '-DWRONG_CALLBACK_TYPE')
+    wrong_checked = type_image('wrong-kcfi', '-DWRONG_CALLBACK_TYPE', '-fsanitize=kcfi')
+    result = subprocess.run([*tool, wrong, '--kcfi-image', wrong_checked], capture_output=True, text=True)
+    assert result.returncode == 1 and 'fixture.typed: mismatched@task.c' in result.stderr, result.stderr
     print(f'PASS task-stack-depth: {report["bytes"]} bytes through the linked callback table')
 
 
