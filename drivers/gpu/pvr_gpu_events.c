@@ -2,6 +2,7 @@
  * Firmware event layouts adapted from pvr_rogue_fwif.h and related headers.
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_events.h"
 #include "a733_range.h"
 #include <string.h>
@@ -82,7 +83,7 @@ static const struct pvr_gpu_event_resource *lookup(const struct pvr_gpu_events *
     enum pvr_gpu_event_resource_kind kind, uint32_t id)
 {
     if (kind == PVR_GPU_RESOURCE_FREELIST && s->lookup_free_list)
-        return s->lookup_free_list(s->context, id);
+        return SS_STACK_CALL(pvr_gpu_events.lookup_free_list, s->lookup_free_list)(s->context, id);
     for (unsigned i = 0; i < s->count; ++i)
         if (s->resources[i].kind == kind && s->resources[i].id == id) return &s->resources[i];
     return NULL;
@@ -134,7 +135,7 @@ int pvr_gpu_events_dispatch(struct pvr_gpu_events *s, uint64_t epoch, const void
     for (unsigned i = 0; i < count; ++i) if (!targets[i]) return fail(s, PVR_GPU_EVENTS_OWNERSHIP);
     if (!handler) return fail(s, PVR_GPU_EVENTS_UNSUPPORTED);
     s->phase = PVR_GPU_EVENTS_DISPATCHING;
-    int ok = handler(s->context, e, targets, count);
+    int ok = SS_STACK_CALL(pvr_gpu_event_handlers.dispatch, handler)(s->context, e, targets, count);
     if (s->phase != PVR_GPU_EVENTS_DISPATCHING) return 0;
     if (ok != 1) return fail(s, PVR_GPU_EVENTS_ACTION);
     s->phase = PVR_GPU_EVENTS_READY; return 1;

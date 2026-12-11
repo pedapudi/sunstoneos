@@ -5,6 +5,7 @@
  * The register sequence after the handshakes is the vendor DDK's RGXStop for
  * a MIPS core (rgxstartstop.c:992-1241; docs/designs/gpu-firmware-stop.md).
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_stop.h"
 #include "pvr_gpu_crumb.h"
 #include "pvr_internal.h"
@@ -93,7 +94,7 @@ static enum pvr_gpu_stop_result fail_at(struct pvr_gpu_stop *s, unsigned error,
 }
 static int clock_now(struct pvr_gpu_stop *s, uint64_t *now)
 {
-    if (!s->ops.now(s->context,now)) { fail(s,PVR_GPU_STOP_IO); return 0; }
+    if (!SS_STACK_CALL(pvr_gpu_stop_ops.now, s->ops.now)(s->context,now)) { fail(s,PVR_GPU_STOP_IO); return 0; }
     if (*now<s->last_now) { fail(s,PVR_GPU_STOP_CLOCK); return 0; }
     s->last_now=*now;
     if (*now>=s->deadline) { fail(s,PVR_GPU_STOP_TIMEOUT); return 0; }
@@ -120,7 +121,7 @@ enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
 #endif
     switch(s->phase) {
     case PVR_GPU_STOP_CLEAR_IDLE: case PVR_GPU_STOP_CLEAR_OFF:
-        if (!s->ops.sync_write(s->context,0)) return fail(s,PVR_GPU_STOP_IO);
+        if (!SS_STACK_CALL(pvr_gpu_stop_ops.sync_write, s->ops.sync_write)(s->context,0)) return fail(s,PVR_GPU_STOP_IO);
         ++s->phase; break;
     case PVR_GPU_STOP_SEND_IDLE: case PVR_GPU_STOP_SEND_OFF: {
         unsigned which=s->phase==PVR_GPU_STOP_SEND_OFF;
@@ -143,7 +144,7 @@ enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
         if (r!=PVR_GPU_CONTROL_OK) return fail(s,PVR_GPU_STOP_CONTROL);
 #ifdef SUNSTONE_A733_OS
         uint32_t ack=0;
-        if(!s->ops.sync_read(s->context,&ack))return fail(s,PVR_GPU_STOP_IO);
+        if(!SS_STACK_CALL(pvr_gpu_stop_ops.sync_read, s->ops.sync_read)(s->context,&ack))return fail(s,PVR_GPU_STOP_IO);
         if(!ack){
             if(!clock_now(s,&now))return PVR_GPU_STOP_FAULT;
             a733_gpu_wait_set(&s->wait,now,A733_GPU_OBSERVE_US,s->deadline,A733_GPU_WAIT_RETRY);
@@ -154,7 +155,7 @@ enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
          * from the first read so event servicing does not consume it. */
         uint32_t ack=0; struct a733_gpu_spin wait={0};
         for (;;) {
-            if (!s->ops.sync_read(s->context,&ack)) return fail(s,PVR_GPU_STOP_IO);
+            if (!SS_STACK_CALL(pvr_gpu_stop_ops.sync_read, s->ops.sync_read)(s->context,&ack)) return fail(s,PVR_GPU_STOP_IO);
             if (ack) break;
             if (!clock_now(s,&now)) return PVR_GPU_STOP_FAULT;
             if (!a733_gpu_spin_again(&wait,now)) return PVR_GPU_STOP_AGAIN;
@@ -173,18 +174,18 @@ enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
     case PVR_GPU_STOP_REGISTERS: {
         const struct pvr_gpu_stop_step *op=&s->steps[s->index];
         if (op->kind==WRITE) {
-            if (!s->ops.write(s->context,op->offset,op->width,op->value)) return fail(s,PVR_GPU_STOP_IO);
+            if (!SS_STACK_CALL(pvr_gpu_stop_ops.write, s->ops.write)(s->context,op->offset,op->width,op->value)) return fail(s,PVR_GPU_STOP_IO);
         } else if (op->kind==IRQ_READ) {
-            if (!s->ops.read(s->context,op->offset,op->width,&value)) return fail(s,PVR_GPU_STOP_IO);
+            if (!SS_STACK_CALL(pvr_gpu_stop_ops.read, s->ops.read)(s->context,op->offset,op->width,&value)) return fail(s,PVR_GPU_STOP_IO);
             s->last_read=value;
             s->irq_status=(uint32_t)value;
         } else if (op->kind==IRQ_CLEAR) {
             /* Clear only the event bit, and only when it was pending. */
-            if ((s->irq_status&1u) && !s->ops.write(s->context,op->offset,op->width,op->value))
+            if ((s->irq_status&1u) && !SS_STACK_CALL(pvr_gpu_stop_ops.write, s->ops.write)(s->context,op->offset,op->width,op->value))
                 return fail(s,PVR_GPU_STOP_IO);
         } else {
 #ifdef SUNSTONE_A733_OS
-            if(!s->ops.read(s->context,op->offset,op->width,&value))return fail(s,PVR_GPU_STOP_IO);
+            if(!SS_STACK_CALL(pvr_gpu_stop_ops.read, s->ops.read)(s->context,op->offset,op->width,&value))return fail(s,PVR_GPU_STOP_IO);
             s->last_read=value;
             if((value&op->mask)!=op->value){
                 if(!clock_now(s,&now))return PVR_GPU_STOP_FAULT;
@@ -195,7 +196,7 @@ enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
             /* A register poll re-reads for at most A733_GPU_SPIN_US. */
             struct a733_gpu_spin wait={0};
             for (;;) {
-                if (!s->ops.read(s->context,op->offset,op->width,&value)) return fail(s,PVR_GPU_STOP_IO);
+                if (!SS_STACK_CALL(pvr_gpu_stop_ops.read, s->ops.read)(s->context,op->offset,op->width,&value)) return fail(s,PVR_GPU_STOP_IO);
                 s->last_read=value;
                 if ((value&op->mask)==op->value) break;
                 if (!clock_now(s,&now)) return PVR_GPU_STOP_FAULT;
@@ -208,12 +209,12 @@ enum pvr_gpu_stop_result pvr_gpu_stop_poll(struct pvr_gpu_stop *s)
     }
     case PVR_GPU_STOP_ISOLATE:
         if (!s->isolation_started) {
-            if (s->ops.isolate(s->context) != 1) return fail(s,PVR_GPU_STOP_IO);
+            if (SS_STACK_CALL(pvr_gpu_stop_ops.isolate, s->ops.isolate)(s->context) != 1) return fail(s,PVR_GPU_STOP_IO);
             s->isolation_started=1;
             if (s->ops.isolate_poll) return PVR_GPU_STOP_AGAIN;
         }
         if (s->ops.isolate_poll) {
-            int result=s->ops.isolate_poll(s->context);
+            int result=SS_STACK_CALL(pvr_gpu_stop_ops.isolate_poll, s->ops.isolate_poll)(s->context);
             if (result==0) return PVR_GPU_STOP_AGAIN;
             if (result!=1) return fail(s,PVR_GPU_STOP_IO);
         }

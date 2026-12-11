@@ -20,6 +20,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_compute_job.h"
 #include "pvr_internal.h"
 #include "gpu_queue.h"
@@ -314,7 +315,7 @@ static int fail(struct pvr_compute_job *j,unsigned error)
 static int clock_ok(struct pvr_compute_job *j)
 {
     uint64_t now=0;
-    if(j->ops.now(j->context,&now)!=1||now<j->last_now||now<j->transport->last_now||
+    if(SS_STACK_CALL(pvr_compute_job_ops.now, j->ops.now)(j->context,&now)!=1||now<j->last_now||now<j->transport->last_now||
        now<j->transport->queue->last_now)return fail(j,PVR_JOB_CLOCK);
     j->last_now=now;
     if(now>=j->deadline)return fail(j,PVR_JOB_TIMEOUT);
@@ -378,7 +379,7 @@ int pvr_compute_job_poll(struct pvr_compute_job *j)
     case PVR_JOB_CHECK_FENCE:
     case PVR_JOB_WAIT_FENCE: {
         uint32_t value=UINT32_MAX;
-        if(j->ops.read_fence(j->context,&value)!=1)return fail(j,PVR_JOB_IO);
+        if(SS_STACK_CALL(pvr_compute_job_ops.read_fence, j->ops.read_fence)(j->context,&value)!=1)return fail(j,PVR_JOB_IO);
         if(clock_ok(j)!=1)return -1;
         if(j->phase==PVR_JOB_CHECK_FENCE) {
             if(value!=j->sequence-1)return fail(j,PVR_JOB_FENCE_VALUE);
@@ -388,7 +389,7 @@ int pvr_compute_job_poll(struct pvr_compute_job *j)
         break;
     }
     case PVR_JOB_PUBLISH:
-        if(j->ops.publish(j->context,j->config,j->deadline)!=1)return fail(j,PVR_JOB_IO);
+        if(SS_STACK_CALL(pvr_compute_job_ops.publish, j->ops.publish)(j->context,j->config,j->deadline)!=1)return fail(j,PVR_JOB_IO);
         if(clock_ok(j)!=1)return -1;
         j->phase=PVR_JOB_CHECK_FENCE;break;
     case PVR_JOB_SUBMIT: {
@@ -409,7 +410,7 @@ int pvr_compute_job_poll(struct pvr_compute_job *j)
     case PVR_JOB_READ_OUTPUT: {
         unsigned char data[4096];
         size_t bytes=pvr_compute_job_region_bytes(j->config,PVR_JOB_OUTPUT);
-        if(j->ops.read_output(j->context,data,bytes)!=1)return fail(j,PVR_JOB_IO);
+        if(SS_STACK_CALL(pvr_compute_job_ops.read_output, j->ops.read_output)(j->context,data,bytes)!=1)return fail(j,PVR_JOB_IO);
         if(clock_ok(j)!=1)return -1;
         unsigned count=pvr_compute_job_result_words(j->config);
         for(unsigned n=0;n<bytes/4;++n) {

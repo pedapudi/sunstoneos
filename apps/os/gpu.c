@@ -1,5 +1,6 @@
 /* OS GPU device ownership, thermal transitions and returning-image proof.
  * Application programs and data leases enter through gpu_queue.h. */
+#include "sunstone_stack_callbacks.h"
 #include "os.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_crumb.h"
@@ -134,12 +135,13 @@ void os_gpu_client_memory(void)
 }
 static int service_init(unsigned core)
 {
-    if(os_returning())gpu.firmware.config.park=return_park;
+    if(os_returning())gpu.firmware.config.park=SS_STACK_BIND(pvr_gpu_service_config.park, return_park);
     if (!pvr_gpu_service_init(&gpu.service, &gpu.firmware.config, OS_GPU_PRIORITY, (UBaseType_t)1 << core,
                               client_table, client_table_bytes)) return 0;
     /* Admission precedes the scheduler, so no provider callback can race
      * this one-time consumer binding. Row replies publish before notifying. */
-    gpu.power.power.row.wake=power_changed;gpu.power.power.row.wake_context=NULL;
+    gpu.power.power.row.wake=SS_STACK_BIND(a733_power_domain_row.wake, power_changed);
+    gpu.power.power.row.wake_context=NULL;
     return 1;
 }
 static int start_refused(unsigned reason)
@@ -168,6 +170,8 @@ static uint64_t recovery_limit(void *unused)
 static int gpu_start_body(unsigned core);
 int os_gpu_queue_start(unsigned core)
 {
+    SS_STACK_TARGET(os_quiesce.step, gpu_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&gpu_quiesce))return 0;
     sunstone_crumb(SUNSTONE_CRUMB_GPU_CONSTRUCT, (uint32_t)(core));
     int r = gpu_start_body(core);
@@ -184,6 +188,10 @@ static int gpu_start_body(unsigned core)
     struct a733_pmic_lifetime lifetime;
     static const struct a733_gpu_backend_external external = {
         .revoked=&board.fatal,.live=board_live,.recovery_limit=recovery_limit};
+    SS_STACK_TABLE(a733_gpu_backend_external.live, external, live);
+    SS_STACK_TABLE(a733_gpu_backend_external.recovery_limit, external, recovery_limit);
+    SS_STACK_TABLE(a733_gpu_backend_external.isolate, external, isolate);
+    SS_STACK_TABLE(a733_gpu_backend_external.event, external, event);
     if(previous_gpu_loss())return start_refused(1);
     if(!session_owners_distinct())return start_refused(2);
     if(!a733_gpu_platform_native_init(&gpu.native,&providers.shared.locks.callbacks))return start_refused(4);
@@ -210,7 +218,8 @@ static int gpu_start_body(unsigned core)
     gpu.session.ledger = os_large_umem();
     if (!gpu.session.ledger) return start_refused(10);
     if(!(gpu.component=a733_gpu_queue_prepare(&gpu.session,&gpu.firmware,&gpu.service,OS_GPU_SESSION_OWNER,
-                                            os_large_gpu_lease, os_large_gpu_lease_drop)))return start_refused(10);
+                                            SS_STACK_BIND(a733_gpu_queue.lease_of, os_large_gpu_lease),
+                                            SS_STACK_BIND(a733_gpu_queue.lease_drop, os_large_gpu_lease_drop))))return start_refused(10);
 #ifdef SUNSTONE_GPU_RENDER
     if(!a733_gpu_render_prepare(&gpu.render,&gpu.firmware,&gpu.service,gpu.component,OS_GPU_SESSION_OWNER,gpu.session.ledger))
         return start_refused(15);
@@ -220,6 +229,14 @@ static int gpu_start_body(unsigned core)
         return start_refused(10);
     gpu.firmware.config.compute_heap = &gpu.compute_heap;
 #endif
+    /* OS contexts manage free lists through their own ledger objects. The
+     * standalone graphics allocator supplies the backend's legacy callbacks. */
+    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.allocate, 0);
+    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.publish_page, 0);
+    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.read, 0);
+    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.write, 0);
+    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.publish, 0);
+    SS_STACK_TARGET(a733_gpu_backend.free_list_ops.recover_targets, 0);
     if(!a733_gpu_backend_bind(&gpu.backend,&gpu.service,&gpu.firmware.config,&gpu.firmware.memory,&gpu.power,
                              &external))return start_refused(11);
     if(!service_init(core))return start_refused(12);
