@@ -1,64 +1,85 @@
 # GPU compute queue
 
-Status: implemented and qualified on the board (ten open/job/close cycles with a peer job, full recorded recognition, injected-timeout recovery); host-tested. Recovery from a shader that never becomes idle, separate application address spaces and the submit-path timing through the queue are not qualified.
+The primary queue is qualified on the board with ten open/job/close cycles,
+a peer job, full recorded recognition and injected-timeout recovery. Additional
+raw compute contexts are implemented and checked in the host firmware model.
+Recovery from a shader that prevents the GPU from becoming idle remains
+unqualified.
 
-The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates one context with one program from `apps/gpu-program/compile.py` and up to four leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). `SUNSTONE_A733_OS_GPU` selects the service. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
+The GPU compute queue is the OS service through which an application runs a compute program on the A733 GPU. The application creates a context with one program from `apps/gpu-program/compile.py` and declares leases of memory it holds, submits jobs, and waits for each job's completion record. The application interface is [`include/gpu_queue.h`](../../include/gpu_queue.h). The service worker uses [`include/pvr_compute_queue.h`](../../include/pvr_compute_queue.h) (`drivers/gpu/pvr_compute_queue.c`), and the A733 constructor is [`platform/a733/gpu_queue.c`](../../platform/a733/gpu_queue.c). `SUNSTONE_A733_OS_GPU` selects the service. The external mimus application and [`apps/queue-add`](../../apps/queue-add/README.md) use the same application kit.
 
 Finding 6 of [the layering audit](../layering-audit.md) classes a per-application GPU session as a defect that blocks a second application. An image classifier with a GPU preprocessing kernel must use the queue by adding files under its own `apps/<name>/` directory only. The qualification service (`drivers/gpu/pvr_compute_service.c`), with its 4,096-byte input and 3,968-byte output limits (`include/pvr_compute_package.h:7-8`), is separate.
 
 ## Retained close, shared clients and fault recovery
 
-One GPU context retains one program, up to four leases and one published memory map. Two explicitly admitted application tasks may share it. Each has one submission slot and one completion queue; only one job executes at a time. The worker selects submitted slots in round-robin order. Application sequence numbers are independent. A separate increasing firmware serial prevents equal sequence numbers from satisfying the wrong job's timeline.
+One GPU context retains one program, its admitted leases and one published memory map. The main task and each peer declared in the image may share it. Each has one submission slot and one completion queue; only one job executes at a time. The worker selects submitted slots in round-robin order. Application sequence numbers are independent. A separate increasing firmware serial prevents equal sequence numbers from satisfying the wrong job's timeline.
 
 The primary controls device-wide lifecycle. `gpu_queue_close` seals admission, drains its owed record and returns `GPU_QUEUE_BUSY` while the peer still owns work. It preserves the peer's queued job. Successful close includes acknowledged firmware stop, idle checks and platform OFF. `gpu_queue_open` reconstructs firmware context state and repeats startup, health and MMU-cache completion. Program bytes, leases and GPU page tables remain retained. Explicit close stays closed until explicit open; thermal parking reopens automatically.
 
 A READY job timeout or decoded reset event starts automatic recovery when the native backend's clock, power ownership and session remain valid. The worker masks interrupts and stops kernel traffic, then runs the unacknowledged stop plan (`pvr_gpu_stop_init_unacknowledged`, derived from the pinned open driver's `pvr_power_reset` and `pvr_fw_stop`): mandatory Sidekick, BIF and SLC idle polls, full soft reset, the completed reset read and platform OFF. The [reset completion contract](gpu-recovery-reset-readback.md) defines that read. Only completed isolation and firmware-memory reclaim permit the failed job's FAULT record. The failed job is never replayed.
 
-Recovery reconstructs retained firmware state, increments the service epoch and requires fresh health and MMU-cache completion before another kick. The peer's submitted job, buffers and original kick deadline survive reconstruction; an expired queued deadline produces REFUSED. `gpu_queue_recover` waits for this bounded recovery and does not consume a caller's owed record.
+Recovery reconstructs the primary firmware state, increments the service
+epoch and requires fresh health and MMU-cache completion before another kick.
+The primary peer's queued job retains its buffers and kick deadline.
+Additional contexts return one terminal record per accepted job after
+proved isolation. The expired job reports HANG and other in-flight jobs
+report RESET. The owner can collect those records and create a new context
+after recovery. `gpu_queue_recover` waits for this bounded recovery and does not consume a caller's owed record.
 
 Stop is bounded by 300 ms and READY by one second from first fault detection, both clipped to the admitted session and the returning-image workload cutoff. A failed idle check, reset write or read, OFF, restart, clock or session check leaves the service failed and its backing retained. No fault record returns buffer ownership after unproven isolation. Recovery does not force reset through an idle failure, so arbitrary stuck hardware requires external recovery.
 
 Final application completion drains work and seals the context before the CPU return or resident task suspension. All caller slots, records, service replies, IRQ wakes and recovery work must be quiescent. A successful reversible close provides the same GPU quiescence prerequisite for a future system sleep path; complete system suspend and wake are not qualified. Returning images produce an untouched receipt when GPU construction was skipped (an application without a GPU grant or one that never uses it); it requires an admitted application, its current task, entirely zero GPU state and an unexpired return deadline.
 
-The fixed sharing composition is defined in [the application interface](app-abi.md). The second application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
+The image's sharing declaration appears in [the application interface](app-abi.md). The example peer application ([`apps/gpu-queue-peer`](../../apps/gpu-queue-peer/README.md)) uses independent mutable ranges. Separate application address spaces and GPU programs are outside the shared-context implementation. The vendor power, voltage, operating point and firmware-start sequence are unchanged.
 
-## Capacities come from the build
+## Context resources and job limits
 
-The application gives its job bound when it creates the context
-(`gpu_queue_context_config.job_us`), and the queue refuses a request above a
-build capacity when it is made.
+The application declares its job deadline, lease count and maximum submission
+sizes when it creates the context. The worker sizes its storage before it
+adopts memory or opens the device.
 
 | Quantity | Given by | Where it is bounded |
 | --- | --- | --- |
 | Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
-| Caller tasks | `gpu_queue_open` | Build capacity `GPU_QUEUE_CLIENTS` |
-| Jobs retained | submissions in flight | Build capacity `GPU_QUEUE_DEPTH`. The job slots are contiguous in as many payload pages as they need (`A733_GPU_QUEUE_JOB_PAGES`), at most 32: the job pages map at `0xda001e0000` in the PDS heap's first 2 MiB region, which the firmware's context-switch programs also use, and 32 pages reach the end of that region (depth 255 at the default slot size) |
-| Leases per context | `lease_count` | Build capacity `GPU_QUEUE_LEASES`, at most 65,535 (a 16-bit field of the binding record) |
-| Bindings per job | the job's bindings | Build capacity `GPU_QUEUE_BINDINGS`, at most 65,535 (a 16-bit field of the job record) |
-| Argument bytes per job | the job's arguments | Build capacity `GPU_QUEUE_ARGUMENT_BYTES`; the slot grows to hold them |
-| Translation-table pages | the leases | Build capacity `GPU_QUEUE_TABLE_PAGES`. Context creation counts the root, a directory and a leaf table for each of the three heaps, then one leaf table per 2 MiB and the 1 GiB directory pages of each lease (`pvr_gpu_vm_require`), and refuses a count above the capacity |
-| Program bytes | the program descriptor | The two 4 KiB program pages of the payload less one cache line (`GPU_QUEUE_PROGRAM_BYTES`); this is the payload layout |
+| Caller tasks | The main task and the image's declared GPU peers | Each peer uses a distinct granted worker core. The GPU service also reserves a ticket for the thermal owner, which submits no jobs. |
+| Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends at or before the context-switch terminator at `0xda001f0000`. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
+| Leases per context | `lease_count` | Each lease occupies at least 2 MiB of the 36-bit physical address space. The worker allocates one lease record and one GPU mapping per request. |
+| Bindings per job | `max_bindings` | The declaration sizes the retained cache ranges and argument block. The count is a 16-bit field. |
+| Argument bytes per job | `max_argument_bytes` | The declaration sizes the argument block. The count is a 16-bit field. The program ABI and PDS aperture bound the block. |
+| Translation-table pages | admitted GPU mappings | One root page, one directory per occupied 1 GiB region and one leaf per occupied 2 MiB region. The worker allocates the exact plan from the unified memory ledger. |
+| Program bytes | the program descriptor | The worker allocates 4 KiB pages for the complete USC program plus 32 bytes of instruction prefetch. The GPU instruction address must fit in the 4 GiB USC heap. |
 
-The build capacities are CMake cache variables, `SUNSTONE_GPU_QUEUE_CLIENTS`,
-`_DEPTH`, `_LEASES`, `_BINDINGS`, `_ARGUMENT_BYTES` and `_TABLE_PAGES`, passed as compile
-definitions to the OS and every application. An empty value keeps the header
-default (2, 4, 4, 4, 64 and 32, the smallest values that cover the in-tree
-applications). A request above a capacity is refused at the call that makes
-it; the variable to raise has the capacity's name. The job
-record is `32 + 16 * bindings + argument_bytes` bytes, 160 at the defaults.
+Applications can provide lease, binding and argument spans to use more
+entries than fit in the small inline descriptors. A zero `max_bindings`
+selects the capacity of the inline job arrays, subject to the program ABI.
+For an explicit declaration the worker rounds the 320-byte firmware prefix
+and the largest argument block up to a 64-byte cache line. For the inline
+argument ABI the header holds the argument block itself.
 
-One context and one program remain: the firmware compute context, the memory
-context and the program pages are single objects of the queue, and nothing in
-the code counts them. A second context needs its own firmware objects and
-payload pages and is not a capacity change.
+The primary context owns device open, close and reopen. The owner task can
+attach additional raw contexts while the device is ready. Each has its own
+program, client command ring, GPU address space, timeline and job records.
+The power lifetime, kernel command buffer and interrupt remain shared.
 
-The payload holds the job pages, the two program pages and 18 pages of fixed
-program images (the ten regions of `pvr_compute_program_bytes`, whose sizes the
-firmware programs fix; `a733_gpu_queue_prepare` checks the sum). Only the job
-pages depend on a capacity, so `A733_GPU_QUEUE_PAYLOAD_PAGES` is
-`A733_GPU_QUEUE_JOB_PAGES + 2 + 18`, 21 at the defaults. The uncached variant
-keeps its job slots in the firmware extent, which grows by the same number of
-pages less one.
+The worker allocates each additional context's firmware objects from the
+MIPS heap and flushes the translation caches before publishing its handle.
+The common context carries its own ring addresses, memory context address
+and firmware ID. The ID routes a firmware reset to that context. The
+application handle uses a separate generation that is never reused.
+The Vulkan winsys has its own context interface and lifecycle.
+
+Destroying an additional context requires all its records to be collected.
+The worker sends firmware CLEANUP, removes the MIPS mappings and completes
+an MMU flush before it releases the leases, tables and payload. It removes
+the handle from the lookup list and waits for readers before freeing its
+record. These commands follow the pinned Linux reference
+`pvr_queue.c:1059–1079`, `pvr_fw.c:1096–1138` and the common-context and reset records
+in `pvr_rogue_fwif.h:720–727,1343–1355`.
+
+The write-back allocation holds the application program, ten context-switch
+images, the lease and mapping arrays and CPU job records. The chosen cache
+policy places GPU job slots in that allocation or in uncached memory after
+the timeline's first cache line.
 
 ## The application interface
 
@@ -66,7 +87,12 @@ The interface is plain C without FreeRTOS types, so host checks and applications
 
 ### Creation opens the device, maps the leases and loads the program
 
-`gpu_queue_context_create` takes one `struct gpu_queue_context_config`: the job bound `job_us`, the program descriptor and up to `GPU_QUEUE_LEASES` lease requests. It travels through the GPU service ticket path (`pvr_gpu_service_send_epoch` and `pvr_gpu_service_collect`) and waits at most `wait_ticks`. A reply that arrives after the wait stays with the client's pending ticket, and the next call collects it.
+The creation call takes the job bound `job_us`, the program descriptor, lease
+requests and the maximum submission sizes. It sends a GPU service ticket and
+waits at most `wait_ticks`. A reply that arrives after the wait stays with the
+pending ticket. The next creation call collects it. A caller that supplies an
+external lease span keeps the span mapped and immutable until creation
+completes.
 
 The worker, with the device COLD:
 
@@ -77,15 +103,27 @@ The worker, with the device COLD:
 5. builds the firmware compute context;
 6. runs the OPEN sequence and replies when the device is READY.
 
-A context is created once per boot. `gpu_queue_close` stops the device and retains every page; `gpu_queue_open` reuses the context for another powered lifetime in the same boot. Final application completion permanently seals it. The device opens at the first context creation.
+The first creation opens the device. `gpu_queue_close` stops the device
+once all contexts have drained. It retains the primary context for
+`gpu_queue_open`. A proved stop retires the additional contexts, which the
+owner can destroy or replace with new handles after reopen. Final application
+completion drains the records the owner still holds and seals the device.
 
-### Submit and wait bypass the request queue
+### Direct submission and completion bypass the request queue
 
-1. `gpu_queue_submit` checks the fields that need no worker state: the binding count, the binding lease indices, the argument length and nonzero group counts. It copies the 160-byte job into the context's slot and wakes the worker. A slot that still holds an unanswered job returns BUSY; a closed device returns PARKED. Neither queues anything.
-2. The worker copies the slot into its own storage and checks only that copy, so it never reads fields the client can still change.
-3. `gpu_queue_wait` blocks in `xQueueReceive` on the context's record queue of one entry. The worker posts the record after the completion interrupt, so the client wakes without polling.
+The application enters the kernel to submit a job. The kernel checks the
+declared sizes, binding ranges and workgroup counts. External binding and
+argument spans must stay mapped and immutable until the call returns.
 
-The worker reaches the kick in one step with no tick wait.
+The queue copies the argument block into the GPU slot and saves the output
+ranges until collection. Submission returns BUSY when no slot is free or a
+retained record in any context still owns an overlapping writable range. The interrupt records timeline
+progress and notifies the waiting application task. The caller collects the
+record and acquires the output cache ranges in the kernel.
+
+The worker transport copies the admitted job into a caller-owned slot before
+sending its wake notification. The worker validates the saved job before it
+stages the commands and publishes its completion record.
 
 ### A job binds leases in place
 
@@ -121,22 +159,22 @@ A program that uses the inline argument ABI (`GPU_QUEUE_ABI_GRID_INLINE`, `compi
 
 The PDS dispatch program writes these registers once per task, with one extra data write (`DOUTW`) for registers 4-5. The queue programs in this repository use this ABI: the one-element add (`apps/queue-add/vector_add.cl`), the four-elements-per-lane add (`apps/accel-overlap/add4/vector_add4.cl`) and the counter build's two-mode add (`apps/accel-overlap/add4inline`). On the board, loading the four-elements-per-lane add's arguments once per task instead of in every lane ran it 1.54 times as fast ([concurrent-accel.md](concurrent-accel.md#arguments-once-per-task)). The one-element add in this form returned exact outputs over ten owner jobs and one peer job on port 3-1, at a median 119 µs per job against 120 µs for the per-lane form on port 3-3 (entry `1794736423674967053-cdb3e5f2`). A three-task job saves at most 0.74 µs, so per-job work sets its time. The four-elements-per-lane add's inline form has host checks only: it ships only in accel-overlap's GPU-width build, which has not run since the change. Such a job may carry at most 16 block bytes (`GPU_QUEUE_INLINE_BYTES`), for example one binding address and 8 argument bytes. The limit comes from the job page: the dispatch program fills all 16 instruction words of its 64-byte code line. `checks/gpu-queue-inline.py` runs the job writer's PDS data and program through an emulator of the PDS data and dispatch instructions, and compares the registers they write with the registers each compiled program reads.
 
-A program descriptor (`struct gpu_queue_program`) carries the code, its length (at most 8,128 bytes, the limit of `compile.py --session`), the compiler's temporary count, coefficient count and local size, and the three digests the compiler manifest records. The queue checks the descriptor's fields at creation. It cannot check the code's memory behavior: programs are trusted, and source admission is an offline review step (`include/pvr_compute_package.h:26-31`). The local-memory ABI is in [gpu-compute-local-memory.md](gpu-compute-local-memory.md).
+A program descriptor (`struct gpu_queue_program`) carries the code, its byte length, the compiler's temporary count, coefficient count and local size, and the three digests the compiler manifest records. The queue checks the descriptor's fields at creation. It cannot check the code's memory behavior: programs are trusted, and source admission is an offline review step (`include/pvr_compute_package.h:26-31`). The local-memory ABI is in [gpu-compute-local-memory.md](gpu-compute-local-memory.md).
 
 ### The worker repeats every check on its own copy
 
 | Check | Where | Refusal |
 | --- | --- | --- |
 | Context open | Submit, worker | REFUSED, `CLOSED` |
-| 1 to 4 bindings, each lease index below the lease count | Submit, worker | REFUSED, `BINDING` |
+| Nonzero binding count within the declared size and lease indices below the lease count | Submit, worker | REFUSED, `BINDING` |
 | Binding address and maintenance range inside the lease | Worker | REFUSED, `RANGE` |
 | Sequence above the caller's last sequence and below 2^32 - 1 | Worker | REFUSED, `SEQUENCE` |
 | Each group count nonzero | Submit, worker | REFUSED, `GRID` |
-| Argument bytes at most 64, and the argument block at most 88 bytes | Submit, worker | REFUSED, `ARGUMENTS` |
+| Argument bytes within the declared size | Submit, worker | REFUSED, `ARGUMENTS` |
 | For an inline-argument program, the argument block at most 16 bytes | Submit, worker | REFUSED, `ARGUMENTS` |
 | `not_after_us` not passed at the kick | Worker | REFUSED, `DEADLINE` |
 
-Lease access needs no per-job check, because creation already refused the combinations that maintenance cannot serve. Every check compares against the context's lease table, which never changes after creation. No check translates an address, hashes a buffer or takes a lock. A refused job gets a REFUSED record and nothing reaches the client ring.
+Lease access needs no per-job check, because creation already refused the combinations that maintenance cannot serve. Every check compares against the context's lease table, which never changes after creation. The EL0 call checks every page of an external job span before reading it. A refused job gets a REFUSED record and nothing reaches the client ring.
 
 ### REFUSED, PARKED and FAULT reach the application, which decides
 
@@ -181,7 +219,7 @@ The context has one job page in the PDS heap:
 | 256-315 | CDM stream: the grid kernel, the fence kernel, the terminate word | Per job |
 | 320-407 | Argument block: binding addresses, then argument bytes; unused by an inline-argument program | Per job |
 
-The worker writes the PDS data with `pvr_compute_job_grid_pds_abi`. For an inline-argument program it writes the argument block into the PDS data with `pvr_compute_job_grid_inline` on every job, so the per-job clean also covers the PDS data line at bytes 64-127. A program that reads no group counts, such as mimus's, keeps zero counts there; the CDM stream carries each job's grid. Per job the worker writes the CDM stream with `pvr_compute_job_grid_cdm`, the argument block and the 8-byte timeline UPDATE. It rewrites the binding-0 pointer only when the address differs from the previous job's, and the group counts only for a program with seven coefficients and only when they change. The per-job bytes are contiguous from byte 256, so one clean covers them (at most 3 lines). The 96-byte firmware compute command points at the CDM stream and is built once with `pvr_compute_job_command`.
+The worker writes the PDS data with `pvr_compute_job_grid_pds_abi`. For an inline-argument program it writes the argument block into the PDS data with `pvr_compute_job_grid_inline` on every job, so the per-job clean also covers the PDS data line at bytes 64-127. A program that reads no group counts, such as mimus's, keeps zero counts there; the CDM stream carries each job's grid. Per job the worker writes the CDM stream with `pvr_compute_job_grid_cdm`, the argument block and the 8-byte timeline UPDATE. It rewrites the binding-0 pointer only when the address differs from the previous job's, and the group counts only for a program with seven coefficients and only when they change. The per-job bytes are contiguous from byte 256, so one cache-clean operation covers them. The 96-byte firmware compute command points at the CDM stream and is built once with `pvr_compute_job_command`.
 
 ### Completion reads one timeline word
 
@@ -195,7 +233,7 @@ The slot state, the lost flag and the wake flag are atomics, and every access on
 2. The client exchanges the wake flag with 1. If the old value was 0, it sends one wake message to the worker's request queue.
 3. The worker, on that message, stores 0 to the wake flag, then loads the slot state. If the state is SUBMITTED, it takes the job.
 
-All these operations fall in one total order. Either the worker's clear precedes the client's exchange, which then reads 0 and sends, or the client's store precedes the worker's load, which then sees SUBMITTED. In both cases the worker takes the job, so it can wait with `portMAX_DELAY` when idle. The request queue holds `PVR_GPU_SERVICE_CLIENTS + 2` messages: one per client (each client has one pending request), one for the coalesced interrupt wake and one for the queue's wake, so a wake send never finds the queue full.
+All these operations fall in one total order. Either the worker's clear precedes the client's exchange, which then reads 0 and sends, or the client's store precedes the worker's load, which then sees SUBMITTED. In both cases the worker takes the job, so it can wait with `portMAX_DELAY` when idle. At admission the GPU service allocates one reply slot per registered client. Its request queue has space for one outstanding request per client, one coalesced interrupt wake and one compute-queue wake.
 
 ### The performance hold names no client
 
@@ -226,11 +264,11 @@ Every lease maps with 256 KiB GPU pages. BRN 71317 makes the hardware encodings 
 
 `pvr_gpu_vm_build` zeroes the firmware memory-context record and writes the catalogue marker `UINT32_MAX` into it, and requires the table extent to be the planned size. A rebuild while the firmware holds the context would reset a record the firmware owns, so the queue builds the map once, at creation, while the device is COLD:
 
-1. The mapping list is the four leases plus the 4 KiB internal pages (job page, program pages and context-switch programs) at their fixed heap addresses, sorted by address.
-2. `pvr_gpu_vm_require` plans the tables. The worker acquires the planned table bytes from the GPU write-back pool, at most 32 pages. An exhausted pool refuses the creation before any device access. Pool calls serialize every core in a critical section (`include/device_memory_pool.h:33-35`).
+1. The mapping list holds the declared leases and the job, program and context-switch spans at their fixed heap addresses. The worker allocates the spans at CREATE and sorts the mappings by address.
+2. `pvr_gpu_vm_require` counts the table pages. The worker allocates them and their physical-address list in one write-back extent from the unified memory ledger. If allocation fails, the worker releases its private payload, tables and firmware object storage before it returns the refusal.
 3. `pvr_gpu_vm_build` writes the tables and the memory-context record; `a733_gpu_vm_memory_publish_begin` and `_poll` clean the table pages.
 
-The map then never changes. Reopen restores the memory-context record from the saved root page without rebuilding the tables, and startup still requires MMU-cache completion before READY after reopen or recovery. The mimus mappings need 15 data leaves in one 1 GiB catalogue entry and the planner's 24 table pages (confirmed by the host check). The queue's table, payload and firmware pages come from the pools through the EL1 write-back mapping and the existing publication steps clean them before the GPU reads them.
+The map then never changes. Reopen restores the memory-context record from the saved root page without rebuilding the tables, and startup still requires MMU-cache completion before READY after reopen or recovery. The mimus mappings need 15 data leaves in one 1 GiB catalogue entry and the planner's 24 table pages (confirmed by the host check). The worker cleans the write-back tables and payload before GPU access. Firmware objects use the uncached device mapping. The standalone firmware diagnostic supplies its own reserved pools.
 
 ### Resources for the mimus context
 
@@ -238,11 +276,11 @@ The map then never changes. Reopen restores the memory-context record from the s
 | --- | --- |
 | MIPS firmware objects | 6 |
 | Uncached firmware pages | 6 |
-| Write-back payload pages | 21 |
-| GPU table pages | 24, at most 32 for another application |
-| CPU-side state | `struct pvr_compute_queue`, 2,632 bytes on AArch64, including two caller slots and completion queues; GPU images also reserve a fixed 16 KiB peer task stack |
+| Write-back payload pages | 22 for one page of job slots, the 7,624-byte USC program, the context-switch images and one page of CPU records |
+| GPU table pages | 24, plus one CPU page for their physical addresses |
+| CPU-side state | `struct pvr_compute_queue` with caller records and completion queues sized by image admission |
 
-The GPU holds 79 write-back pages (34 firmware, 21 payload, 24 table) and 51 uncached pages for the mimus layout.
+The AArch64 host check uses five leases, including a 64 MiB span, a 12 KiB USC program and slots for five bindings and 96 argument bytes. It walks the last lease translation, checks every code page and the zeroed prefetch page, and retries creation after releasing memory. See `checks/gpu-queue-storage.py`.
 
 ## The interrupt route follows the application's main core
 
@@ -314,19 +352,14 @@ The worker caps its wait at 4 ms while a job is in flight until the GPU interrup
 
 ## Risks and limitations
 
-- **Completion interrupts are unqualified on the board** (`docs/hardware.md`). The 4 ms backup poll bounds a lost interrupt.
+- **Additional contexts have host evidence.** QEMU exercises both raw rings, one shared interrupt, cleanup, a secondary hang and recreation. The primary queue has separate board evidence.
 - **The map is built after the scheduler starts**, from a pool that other tasks can also use. An exhausted pool refuses the creation.
 - **GPU read-only mappings are not shown to be enforced.** The board has not shown that the GPU MMU refuses a store through a read-only mapping (`apps/os/dispatch.c:228-230`). The queue does not rely on it.
 - **Recovery requires hardware idle.** A timeout or reset resumes the retained queue only after the reset and OFF proof; a failed isolation or restart keeps every resource retained. The timeout test does not cover a shader that never becomes idle.
 - **Programs are trusted.** A program can reach every lease of its context; the queue checks descriptors only.
 - **Compound transport, backup and restoration checks** belong to the external application launcher, not to the OS check of native retirement captures and the generic decoder.
 
-## Settled decisions
-
-One address space per context; a region with both CPU write and GPU write is refused; no priority field. A recoverable timeout or reset isolates the failed job and restarts the retained context while unproven isolation keeps the service failed. There is no zero fill of leases. The limits are one context, two admitted callers, one job in flight, one program, four leases, four bindings and 64 argument bytes. The worker calls the queue directly, and the 4 ms backup poll stays until the GPU interrupt is qualified on a board.
-
 ## Open work
 
-1. Choose the board measurement that qualifies the GPU interrupt and removes the 4 ms cap.
-2. A consumer that needs independent programs or address spaces needs another reviewed capacity extension.
-3. Measure the added submit-path CPU time and the eight-job kick-to-timeline times through the queue on a board.
+1. Qualify concurrent raw contexts and their reset records on the board.
+2. Measure caller CPU time from submission to the kick and measure kick-to-timeline time for an eight-job run.

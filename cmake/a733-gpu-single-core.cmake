@@ -17,9 +17,10 @@ endif()
 file(MAKE_DIRECTORY "${gpsc_build}")
 get_target_property(gpsc_sources sunstone-a733-gpu-render SOURCES)
 list(FILTER gpsc_sources EXCLUDE REGEX "(/platform/a733-smp-|/platform/a733/cpu_|/freertos-a733-smp-cached/|/storage-maintenance/(boot|platform|continue|port|build-id)\\.|/gpu-application/(boot[^/]*|platform|build-id)\\.)")
-# The SMP base links its patched tasks.c from the port directory, which the
-# filter removes; a boot-CPU-only image links the kernel's own tasks.c.
-list(APPEND gpsc_sources "${FREERTOS_DIR}/tasks.c")
+# The SMP base may replace tasks.c and queue.c with partitioned versions in
+# the filtered port directory. A boot-CPU-only image uses the kernel originals.
+list(REMOVE_ITEM gpsc_sources "${FREERTOS_DIR}/queue.c")
+list(APPEND gpsc_sources "${FREERTOS_DIR}/tasks.c" "${FREERTOS_DIR}/queue.c")
 list(APPEND gpsc_sources "${gpsc_root}/platform/a733/cpu_coherence.c"
  "${gpsc_root}/platform/a733/cpu_coherence.S" "${gpsc_root}/platform/a733/cpu_start.c"
  "${gpsc_root}/platform/a733-smp-cached/memory.c")

@@ -3,7 +3,7 @@
 #include "pvr_mips.h"
 #include "umem.h"
 
-enum pvr_fw_object_kind { PVR_FW_OBJECT_CONTEXT, PVR_FW_OBJECT_FREELIST, PVR_FW_OBJECT_DATA };
+enum pvr_fw_object_kind { PVR_FW_OBJECT_CONTEXT, PVR_FW_OBJECT_FREELIST, PVR_FW_OBJECT_DATA, PVR_FW_OBJECT_COMPUTE };
 
 /* The worker owns this record separately from the firmware-visible bytes.
  * Keep it at a stable address until flushed() releases the backing and clears

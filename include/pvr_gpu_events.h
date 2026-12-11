@@ -4,6 +4,7 @@
 
 #define PVR_GPU_EVENTS_RESOURCES 64u
 #define PVR_GPU_EVENTS_RECONSTRUCT 18u
+#define PVR_GPU_RESET_ALL_CONTEXTS 2u
 enum pvr_gpu_event_kind {
     PVR_GPU_EVENT_BACK = 101, PVR_GPU_EVENT_UNBACK, PVR_GPU_EVENT_GROW,
     PVR_GPU_EVENT_RECONSTRUCT, PVR_GPU_EVENT_RESET, PVR_GPU_EVENT_DEBUG,
@@ -75,6 +76,8 @@ struct pvr_gpu_events {
     uint64_t epoch;
     struct pvr_gpu_event_handlers handlers;
     void *context;
+    /* Optional live free-list directory, owned by the serialized control worker. */
+    const struct pvr_gpu_event_resource *(*lookup_free_list)(void *, uint32_t);
     unsigned count, phase, error, decode_error;
     struct pvr_gpu_event_resource resources[PVR_GPU_EVENTS_RESOURCES];
     struct pvr_gpu_event last_event;

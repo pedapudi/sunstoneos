@@ -50,7 +50,7 @@ void gpu_queue_peer_main(const struct ss_grant *grant)
         ss_progress();vTaskDelay(1);
     }
     struct gpu_queue_context c;
-    struct gpu_queue_lease_info leases[GPU_QUEUE_LEASES];
+    struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     if (gpu_queue_context_join(&c,leases)!=GPU_QUEUE_OK) ss_fail(0x762);
     /* The owner's leases, in its order: the output, which the GPU writes, then the input, which the GPU reads. */
     if (leases[0].bytes<PEER_OFFSET+4u*PEER_ELEMENTS || leases[1].bytes<PEER_OFFSET+8u*PEER_ELEMENTS) ss_fail(0x763);

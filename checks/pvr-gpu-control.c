@@ -190,6 +190,16 @@ int main(int argc,char **argv)
     /* No IRQ is required to drain a queued event or notice a command deadline. */
     event(106,5); m.irq=0; handlers=m.handler_count;
     assert(pvr_gpu_control_poll(&control,2)==PVR_GPU_CONTROL_OK && m.handler_count==handlers+1);
+    /* A slow handler keeps subsequent firmware commands in FWCCB until room
+     * returns. KCCB completions continue to progress during that interval. */
+    event(106,6); event(106,7);
+    handlers=m.handler_count;
+    control.event_pending=&m.handler_count; control.event_capacity=handlers+1;
+    assert(pvr_gpu_control_poll(&control,4)==PVR_GPU_CONTROL_AGAIN && m.handler_count==handlers+1);
+    unsigned held=q.firmware_read;
+    assert(pvr_gpu_control_poll(&control,4)==PVR_GPU_CONTROL_AGAIN && q.firmware_read==held);
+    control.event_capacity=handlers+3;
+    assert(pvr_gpu_control_poll(&control,4)==PVR_GPU_CONTROL_OK && m.handler_count==handlers+2);
     /* READY retains service after the initial boot deadline. */
     m.now=6000; assert(pvr_gpu_control_poll(&control,2)==PVR_GPU_CONTROL_OK);
 

@@ -17,11 +17,9 @@ applications such as the mimus speech recognizer build against this kit
 build and run an application against this interface.
 
 An image holds zero or one primary application. A primary GPU application may
-also admit one trusted GPU application through an immutable `ss_gpu_share`
-descriptor. The peer has its own task and a GPU-only grant. Both applications
-share one program and the primary's memory map. The primary application
-remains the session, input and result authority. General composition with
-separate input, result or host-operation records is unsupported.
+declare trusted GPU peer tasks. Each peer receives a GPU-only grant and uses
+the primary's program and memory map. The primary application owns the session,
+inputs, results and host operations.
 
 ## The kit
 
@@ -323,26 +321,27 @@ the image links:
   holds.
 - **Deadline slots:** one for each task that can register a deadline owner.
 
-## Two trusted GPU applications share one admitted memory map
+## Trusted GPU tasks share one admitted memory map
 
-`ss_gpu_share` names the peer task, its priority and stack, its entry and the
-shared program descriptor. Admission runs before scheduling. It requires an
-existing GPU grant and a fixed main core, and runs the peer on the first
-worker core of that main core (`os_first_worker`). The peer
-cannot add devices, inputs, outputs, heap or workers. Its
-stack is bounded by the OS's fixed 16 KiB storage.
+The image declares its peers through `ss_gpu_shares`. Each entry gives the
+task name, priority, stack size, entry function and shared compute program.
+An image can declare a single peer with `ss_gpu_share`. Admission requires a
+GPU grant and a fixed main core. It assigns each peer a distinct worker core
+from the primary application's grant and uses the declared stack size,
+which must be a multiple of 16 bytes. The unified allocator backs
+the peer tasks, deadline slots and compute client records. Peers receive a
+GPU-only grant without worker cores.
 
-The peer calls `gpu_queue_context_join` after the primary creates the context.
+A peer calls `gpu_queue_context_join` after the primary creates the context.
 Each task receives its own client handle, submission slot and completion
-queue. Only the primary creates the context or controls device-wide close,
-open and recovery waits. A task cannot use the other task's handle. Each
-application keeps its job's buffers stable until its own terminal record
-arrives. Concurrent mutable ranges must be disjoint or synchronized by the
-applications.
+queue. The handle belongs to the task that received it. The primary controls
+context creation, close, open and recovery waits. Each task keeps its job's
+buffers stable until its own terminal record arrives. Concurrent writes must
+use disjoint ranges or be synchronized by the tasks.
 
-Returning from the peer entry drains its owed record before marking it
-finished. The primary's `ss_finish` waits for peer completion within the
-admitted absolute deadline, quiesces GPU work and then publishes the result.
+Returning from a peer entry drains the peer's owed records before marking it
+finished. The primary's `ss_finish` waits for all peers within the admitted
+absolute deadline, quiesces GPU work and publishes the result.
 Resident completion also quiesces the GPU before suspending. Failed isolation
 retains memory and prevents successful completion. The composition supplies no
 isolation between trusted applications sharing the GPU address space. The

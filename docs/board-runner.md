@@ -308,8 +308,9 @@ publishes the entry.
 
 A branch that changes a policy file can still run on a board before it lands,
 once the coordinator has reviewed the change. `board.py approve-policy REVISION
---reason TEXT` records the Git object ID of every policy file at REVISION that
-differs from the daemon's revision, in `policy-approvals.json` in the queue
+--reason TEXT` records the Git object ID of every policy file that REVISION's
+branch changed (since its merge base with the daemon) and that differs from the
+daemon's revision, in `policy-approvals.json` in the queue
 directory. Admission and the claim admit a committed difference whose content
 matches an approved object ID. Any later edit of that file, and any uncommitted
 change, is refused again. Approval admits the reviewed content into the
