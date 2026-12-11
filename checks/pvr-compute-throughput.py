@@ -6,6 +6,9 @@ import pathlib
 import re
 import struct
 
+GATE_WAIVED = ('inputs | needs pinned and patched Mesa compiler captures and the external mimus shader. '
+               'sdk/mesa/README.md gives the host reproduction commands.')
+
 
 def groups(blob):
     # pco_data.h:250–263 and pco_isa.py:199–238 in Mesa 86c7176d.
