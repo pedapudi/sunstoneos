@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Check PCO compute encodings and fallback behavior in the A/B compiler captures."""
+import argparse
+import collections
+import pathlib
+import re
+import struct
+
+
+def groups(blob):
+    # pco_data.h:250–263 and pco_isa.py:199–238 in Mesa 86c7176d.
+    code = blob[8:]
+    if len(code) != int.from_bytes(blob[5:7], 'little') * 4:
+        raise ValueError('USC binary length differs from the resource header')
+    offset = 0
+    while offset < len(code):
+        words = code[offset] & 15 or 16
+        end = offset + words * 2
+        if end > len(code):
+            raise ValueError('USC group extends beyond the binary')
+        yield code[offset:end]
+        offset = end
+
+
+def fmad_groups(blob):
+    # pco_isa.py:142–152 defines p0/p0_p1. Binary phases are written in reverse
+    # order after decode-assist bytes (pco_binary.c:62–76). The FMAD opcode
+    # and its extension bit are defined at pco_isa.py:925,1101–1102,1526–1556.
+    counts = collections.Counter()
+    for group in groups(blob):
+        extended = group[1] & 0x80
+        if extended and group[2] & 0x60:
+            continue
+        organization = group[1] >> 4 & 7
+        if organization not in (0, 3):
+            continue
+        phase = group[0] >> 4
+        first = group[phase]
+        if first >> 5 != 6:
+            continue
+        if organization == 0:
+            counts['single'] += 1
+        else:
+            second = group[phase + (2 if first & 16 else 1)]
+            if second >> 5 != 6 or group[1] & 6 != 6:
+                raise ValueError('Paired FMAD has the wrong phase or destination encoding')
+            counts['paired'] += 1
+    return counts
+
+
+def final_ir(directory, name):
+    marker = f'shader ir after passes:\nname: "{name}"\n'
+    return (directory / 'usc.log').read_text().split(marker, 1)[1].split('\nname:', 1)[0]
+
+
+def shader_array(directory, name):
+    generated = (directory / 'kernel.c').read_text()
+    array = re.search(rf'static const uint32_t {name}_0_common\[\d+\] = \{{(.*?)\}};', generated, re.S)[1]
+    return b''.join(struct.pack('<I', int(word, 16)) for word in re.findall(r'0x[0-9a-fA-F]+', array))
+
+
+def width_guards(directory):
+    ir = final_ir(directory, 'cs_bitfields_common')
+    lines = re.findall(r'^\s+\d+: (.*)$', ir, re.M)
+    widths = collections.Counter()
+    guards = collections.Counter()
+    for extract, successor in zip(lines, lines[1:]):
+        if 'p0: msk_bbyp0s1 ' not in extract:
+            continue
+        width = re.search(r'\bs0 = (\w+)', extract)[1]
+        width_class = width if width.startswith('sc') else 'dynamic'
+        widths[width_class] += 1
+        if 'p2_tst: tst.u32.z.phase2end' in successor and f's1 = {width},' in successor:
+            dest = re.search(r'\bw0 = (\w+) }', extract)[1]
+            if f's0 = {dest},' in successor:
+                guards[width_class] += 1
+    return widths, guards
+
+
+def integer_loop(directory):
+    ir = final_ir(directory, 'cs_mimus_linear_common')
+    body = ir.split('block B12:\n', 1)[1].split('/* loop L1 interlogue start */', 1)[0]
+    return (len(re.findall(r'^\s+\d+:', body, re.M)), body.count('imadd32.s '),
+            body.count('shift.asr_mtb '), body.count('p2_mov: movc '),
+            body.count('backend: ld '), body.count('ctrl: wdf '))
+
+
+def expect(actual, expected, label):
+    if actual != expected:
+        if isinstance(actual, bytes):
+            raise ValueError(f'{label}: bytes differ')
+        raise ValueError(f'{label}: expected {expected}, found {actual}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('captures', type=pathlib.Path)
+    args = parser.parse_args()
+    before, after = args.captures / 'fp32-baseline', args.captures / 'fp32-grouped'
+    expect((before / 'kernel.spv').read_bytes(), (after / 'kernel.spv').read_bytes(), 'FP32 input')
+    expect(fmad_groups((before / 'program.bin').read_bytes()), {'single': 16}, 'Baseline FMAD groups')
+    expect(fmad_groups((after / 'program.bin').read_bytes()), {'single': 2, 'paired': 7}, 'Paired FMAD groups')
+
+    before, after = args.captures / 'isa-baseline', args.captures / 'isa-grouped'
+    original = shader_array(before, 'cs_dependent_common')
+    expect(fmad_groups(original), {'single': 2}, 'Dependent FMAD groups')
+    dependency_ir = final_ir(before, 'cs_dependent_common')
+    first, second = re.findall(r'^\s+(\d+): \{ (s0 = r.* p0: fmad .* w0 = r\d+) }$', dependency_ir, re.M)
+    first_register = first[1].split('w0 = ')[1]
+    expect(int(second[0]) - int(first[0]), 1, 'Dependent FMAD adjacency')
+    expect(second[1].split('s2 = ')[1].split(',')[0], first_register, 'Dependent FMAD operand')
+    expect(shader_array(after, 'cs_dependent_common'), original, 'Dependent FMAD binary')
+    widths = {'sc0': 1, 'sc8': 1, 'sc16': 1, 'dynamic': 2}
+    expect(width_guards(before), (widths, widths), 'Baseline bitfield widths and guards')
+    expect(width_guards(after), (widths, {'sc0': 1, 'dynamic': 2}), 'Optimized bitfield widths and guards')
+
+    before, after = args.captures / 'integer-baseline', args.captures / 'integer-grouped'
+    expect((before / 'kernel.spv').read_bytes(), (after / 'kernel.spv').read_bytes(), 'Integer input')
+    expect(integer_loop(before), (206, 64, 32, 32, 12, 12), 'Baseline integer loop')
+    expect(integer_loop(after), (174, 64, 32, 0, 12, 12), 'Optimized integer loop')
+    print('PASS PCO dual FMAD, dependent FMAD, and signed/unsigned bitfield widths')
+
+
+if __name__ == '__main__':
+    main()
