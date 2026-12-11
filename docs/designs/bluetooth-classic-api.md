@@ -140,6 +140,7 @@ received accepted press and release responses and the peer recorded one Play
 call. With the emulated Classic HID device, the board verified a 94-byte
 descriptor and received both a keyboard report and a gamepad report on
 device-initiated channels. The A2DP source sent four SBC frames and the
-emulated sink verified the 332 compressed bytes. A2DP sink media reception and
-HFP signal capture have host checks. The HFP board run verified all four AT
-exchanges and synchronous connection setup. [Board records](../evidence/radio.jsonl)
+emulated sink verified the 332 compressed bytes. The HFP gateway captured 512
+contiguous samples of the 500 Hz tone after the four control exchanges.
+The peer sends signed 16-bit PCM in 48-byte packets every 3 ms.
+A2DP sink media reception is host-tested. [Board records](../evidence/radio.jsonl)
