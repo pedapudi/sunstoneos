@@ -8,8 +8,8 @@
 
 static struct bt_hci hci;
 static struct bt_acl acl = {.hci = &hci};
-static struct bt_l2cap_channel channels[2];
-static struct bt_l2cap l2cap = {.acl = &acl, .channels = channels, .channel_count = 2,
+static struct bt_l2cap_channel channels[3];
+static struct bt_l2cap l2cap = {.acl = &acl, .channels = channels, .channel_count = 3,
                                .timeout_us = 1000000, .state = BT_L2CAP_ACTIVE};
 static unsigned opened, closed, released, received, announced, unplugged, ended, defer;
 static uint8_t sent[4];
@@ -226,6 +226,50 @@ int main(void)
     assert(unplugged == 1);
     while (bt_hid_host_pump(&host) == 1) {}
     assert(host.state == BT_HID_HOST_CLOSED && closed == 2 && released == 2 && ended == 1);
+
+    host = (struct bt_hid_host){0};
+    assert(bt_hid_host_listen(&host, &l2cap, link, 1000000, publish, &hci) == 1);
+    channels[2] = (struct bt_l2cap_channel){.generation = 3, .link = link + 1,
+        .psm = BT_HID_CONTROL_PSM, .state = BT_L2CAP_OPEN};
+    assert(bt_hid_host_admit(&host, link + 1, BT_HID_CONTROL_PSM) == 0);
+    assert(bt_hid_host_admit(&host, link, BT_HID_INTERRUPT_PSM) == 0);
+    assert(bt_hid_host_admit(&host, link, 3) == 0);
+    assert(bt_hid_host_admit(&host, link, BT_HID_CONTROL_PSM) == 1);
+    channels[0] = (struct bt_l2cap_channel){.generation = 1, .link = link,
+        .psm = BT_HID_CONTROL_PSM, .state = BT_L2CAP_CONFIGURING};
+    assert(bt_hid_host_admit(&host, link, BT_HID_CONTROL_PSM) == 0);
+    assert(bt_hid_host_admit(&host, link, BT_HID_INTERRUPT_PSM) == 1);
+    channels[0].state = BT_L2CAP_OPEN;
+    channels[1] = (struct bt_l2cap_channel){.generation = 2, .link = link,
+        .psm = BT_HID_INTERRUPT_PSM, .state = BT_L2CAP_OPEN};
+    assert(bt_hid_host_admit(&host, link, BT_HID_INTERRUPT_PSM) == 0);
+    defer = 1;
+    input(&host, 2, 0xa1, 3);
+    assert(l2cap.rx[0].state == BT_L2CAP_RECEIVED && host.control == 1 && host.interrupt == 2);
+    assert(announced == 1 && received == 1 && opened == 2);
+    --discovery.length;
+    assert(bt_hid_host_begin(&host, &discovery, 0, 1000000, publish, &hci) == -1);
+    ++discovery.length;
+    assert(bt_hid_host_begin(&host, &discovery, 0, 1000000, publish, &hci) == 1);
+    defer = 0;
+    assert(bt_hid_host_pump(&host) == 1 && announced == 2 && received == 1 && opened == 2);
+    assert(bt_hid_host_pump(&host) == 1 && received == 2);
+    closed = released = 0;
+    assert(bt_hid_host_close(&host, 1000000) == 1);
+    assert(!bt_hid_host_admit(&host, link, BT_HID_CONTROL_PSM));
+    while (bt_hid_host_pump(&host) == 1) {}
+    assert(host.state == BT_HID_HOST_CLOSED && closed == 2 && released == 2 && ended == 2);
+    assert(channels[2].state == BT_L2CAP_OPEN);
+
+    host = (struct bt_hid_host){0};
+    assert(bt_hid_host_listen(&host, &l2cap, link, 1000000, publish, &hci) == 1);
+    channels[0] = (struct bt_l2cap_channel){.generation = 1, .link = link,
+        .psm = BT_HID_CONTROL_PSM, .state = BT_L2CAP_OPEN};
+    closed = released = 1; /* Only control was attached. */
+    assert(bt_hid_host_close(&host, 1000000) == 1);
+    while (bt_hid_host_pump(&host) == 1) {}
+    assert(host.state == BT_HID_HOST_CLOSED && closed == 2 && released == 2 && ended == 3);
+    assert(announced == 2 && received == 2);
 
     discovery.service_uuid = BT_SPP_SERVICE;
     discovery.record[0].endpoints = 3;

@@ -115,13 +115,16 @@ struct ss_classic_peer {
     uint16_t clock_offset;
     uint8_t allow_just_works, minimum_security;
     uint8_t pin[17];
+    uint8_t accept_hid_channels;
 };
 
-/* Start an outgoing Classic connection and profile on the existing radio task.
+/* Start an outgoing Classic ACL and select a profile on the existing radio task.
  * The current Classic security owner binds one peer per module lifetime.
  * minimum_security is 2 (encrypted) or 3 (authenticated). Restore before ACL
  * creation from an app-owned bond list. When restore_only is set, the app
- * receives no profile data unless encryption used the stored key. */
+ * receives no profile data unless encryption used the stored key.
+ * For HID, accept_hid_channels lets the selected encrypted peer initiate
+ * the HID channels. Declare a third dynamic channel for concurrent SDP. */
 int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
                        const struct ss_classic_bond *, size_t bonds,
                        int restore_only, uint64_t timeout_us);

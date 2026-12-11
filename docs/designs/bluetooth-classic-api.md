@@ -44,9 +44,13 @@ close may update the trace without admitting new security commands.
 The radio task advances HCI, ACL and L2CAP once before it advances the
 selected profile. Fresh pairing during service setup uses General Bonding
 under Bluetooth Core 5.4 Vol. 3 Part C §6.5.3.1. Authentication and encryption precede the
-profile's service discovery. After HID service discovery, the application
-receives the descriptor and the owner opens the control channel followed by
-the interrupt channel. HID input events carry the report bytes, including
+profile's service discovery. The HID host opens the control channel followed
+by the interrupt channel by default. To let the device initiate those
+channels, set `accept_hid_channels` in the peer policy and declare three
+L2CAP channels so SDP can run while HID channels open. On that path the owner
+accepts the standard control and interrupt PSMs from the selected encrypted
+ACL and requires control first. In both modes the descriptor event precedes
+the connected event and any report. HID input carries the report bytes and
 the report ID when the descriptor defines one. The SPP client discovers the
 server channel through SDP and exchanges data over RFCOMM. A confirmed
 RFCOMM opening refusal closes the L2CAP channel and ACL link, then reports
@@ -60,7 +64,8 @@ with `ss_classic_send`. After the controller retires the frame, the owner
 publishes its completion. Disconnect waits for channel and ACL retirement.
 
 The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
-order. The SPP adaptation uses its SDP endpoint selection. The original
+order. The assigned channels and their connection order follow HID Profile
+1.1.1 §5.2.2. The SPP adaptation uses Bluedroid's SDP endpoint selection. The original
 copyright notices and source pins are in [NOTICE](../../NOTICE) and
 [sources.lock.json](../../sources.lock.json).
 
@@ -107,7 +112,8 @@ describe the protocol workers.
 
 The native fixture links as `bluetooth-classic-check` when the image includes
 the radio and Classic profile flags. Its input carries the service UUID,
-profile and inquiry duration. Its result counts encryption, pairing,
+profile and inquiry duration. HID fixture profile `0x81` selects
+device-initiated channels. Its result counts encryption, pairing,
 reports, serial bytes and disconnect events. The source-level host check
 exercises SDP record validation, HID channel and report handling, transmission
 and close, and selection of an RFCOMM server channel.

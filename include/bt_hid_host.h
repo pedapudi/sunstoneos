@@ -9,7 +9,7 @@
 #define BT_HID_INTERRUPT_PSM 0x0013u
 
 enum bt_hid_host_state {
-    BT_HID_HOST_OFF, BT_HID_HOST_OPENING, BT_HID_HOST_OPEN,
+    BT_HID_HOST_OFF, BT_HID_HOST_LISTENING, BT_HID_HOST_OPENING, BT_HID_HOST_OPEN,
     BT_HID_HOST_CLOSING, BT_HID_HOST_CLOSED, BT_HID_HOST_FAULT
 };
 
@@ -24,13 +24,21 @@ struct bt_hid_host {
     int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t);
     void *context;
     enum bt_hid_host_state state;
-    unsigned announced, unplugged;
+    unsigned incoming, unplugged;
 };
 
 /* The report descriptor view remains borrowed until the SDP client is released.
  * The record must advertise the assigned HID control and interrupt PSMs. */
 int bt_hid_host_descriptor(const struct bt_sdp *, unsigned record,
                            const uint8_t **descriptor, size_t *bytes);
+
+/* Bind the device-initiated channel listener before starting SDP. The
+ * caller must check current ACL security before admitting a request. */
+int bt_hid_host_listen(struct bt_hid_host *, struct bt_l2cap *, uint64_t link,
+                       uint64_t deadline,
+                       int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t),
+                       void *context);
+int bt_hid_host_admit(const struct bt_hid_host *, uint64_t link, uint16_t psm);
 
 /* Call on the sole Classic owner task after authenticating the exact ACL and
  * validating its HID SDP record. The L2CAP admission callback enforces current

@@ -128,10 +128,15 @@ static int psm(void *context, uint64_t acl, uint16_t psm_id, unsigned incoming)
     if (r != 1) return r;
     if (classic.profile & AUDIO_PROFILES)
         return os_classic_audio_admit(acl, psm_id, incoming);
-    if (incoming) return 0;
+    if (incoming)
+        return classic.profile == SS_CLASSIC_HID && classic.peer.accept_hid_channels &&
+            classic.state < CLOSING &&
+            (!classic.restore_only || classic.encrypted) &&
+            bt_hid_host_admit(&classic.hid, acl, psm_id);
     if (psm_id == 1) return 1;
     if (classic.profile == SS_CLASSIC_HID)
-        return psm_id == BT_HID_CONTROL_PSM || psm_id == BT_HID_INTERRUPT_PSM;
+        return !classic.peer.accept_hid_channels &&
+            (psm_id == BT_HID_CONTROL_PSM || psm_id == BT_HID_INTERRUPT_PSM);
     return (classic.profile == SS_CLASSIC_SPP || classic.profile == SS_CLASSIC_HFP_AG) && psm_id == 3;
 }
 
@@ -476,6 +481,10 @@ static int profiles(void)
         if (output && !classic.hid.output) classic.tx_serial = output;
     }
     if (classic.hid.state == BT_HID_HOST_OPEN) classic.connected = 1;
+    if (classic.state == OPENING && classic.hid.state == BT_HID_HOST_CLOSED) {
+        close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_PROFILE_REFUSED);
+        return 1;
+    }
     if (classic.profile == SS_CLASSIC_HID && classic.tx_serial) {
         int r = classic.state >= CLOSING ? 1 : enqueue(SS_CLASSIC_TRANSMITTED, 0, 0, NULL, 0);
         if (r < 0) return -1;
@@ -540,7 +549,8 @@ static int close_profile(uint64_t by)
         const int closed = os_classic_hfp_close(classic.profile == SS_CLASSIC_HFP_AG ? &classic.serial : NULL, by);
         if (closed != 1 || classic.profile == SS_CLASSIC_HFP_AG) return closed;
     }
-    if (classic.hid.state == BT_HID_HOST_OPEN || classic.hid.state == BT_HID_HOST_OPENING) {
+    if (classic.hid.state == BT_HID_HOST_OPEN || classic.hid.state == BT_HID_HOST_OPENING ||
+        classic.hid.state == BT_HID_HOST_LISTENING) {
         if (bt_hid_host_close(&classic.hid, by) != 1) return -1;
         return 0;
     }
@@ -579,8 +589,14 @@ static int advance(void)
         atomic_store_explicit(&classic.accepting_io, 0, memory_order_release);
         classic.state = CLOSING;
     }
-    if (classic.state != INITIAL && classic.state < ACTIVE && now >= classic.operation_by)
-        return classic.state == CONNECTING ? connection_expired(now) : -1;
+    if (classic.state != INITIAL && classic.state < ACTIVE && now >= classic.operation_by) {
+        if (classic.state == CONNECTING) return connection_expired(now);
+        if (classic.state == OPENING && classic.peer.accept_hid_channels) {
+            close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
+            return 1;
+        }
+        return -1;
+    }
     switch (classic.state) {
     case INITIAL:
         if (atomic_exchange_explicit(&classic.ready, 1, memory_order_release) == 0)
@@ -613,6 +629,10 @@ static int advance(void)
             int r = bt_acl_connect(&classic.acl, &p, classic.operation_by, &classic.link);
             if (r != 1) return r;
             if (bt_security_attach(&classic.security, classic.link) != 1) return -1;
+            if (classic.peer.accept_hid_channels &&
+                bt_hid_host_listen(&classic.hid, &classic.l2cap, classic.link,
+                                   classic.operation_by, hid_event, NULL) != 1)
+                return -1;
             classic.state = CONNECTING;
         }
         break;
@@ -806,6 +826,8 @@ static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_p
         !(profile & ALL_PROFILES) || !(d->profiles & profile) || count > d->pairings || (count && !bonds) ||
         (restore_only != 0 && restore_only != 1) || (restore_only && !count) ||
         peer->page_scan_mode > 2 || peer->role_switch > 1 || peer->allow_just_works > 1 ||
+        peer->accept_hid_channels > 1 ||
+        (peer->accept_hid_channels && (profile != SS_CLASSIC_HID || d->channels < 3)) ||
         peer->minimum_security < 2 || peer->minimum_security > 3 || peer->pin[16])
         return -1;
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST) return 0;

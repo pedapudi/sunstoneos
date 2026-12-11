@@ -47,7 +47,8 @@ def main():
                     '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-I', ROOT / 'checks/npu-startup-host', '-I', ROOT / 'include',
-                    '-I', security, ROOT / 'checks/bt-classic-owner.c', '-o', owner], check=True)
+                    '-I', security, ROOT / 'checks/bt-classic-owner.c',
+                    ROOT / 'drivers/bluetooth/bt_hid_host.c', '-o', owner], check=True)
     subprocess.run([owner], check=True)
 
 

@@ -124,6 +124,42 @@ static const struct bt_l2cap_channel *channel(const struct bt_hid_host *h,
     return NULL;
 }
 
+static const struct bt_l2cap_channel *channel_for_psm(const struct bt_hid_host *h, uint16_t psm)
+{
+    for (unsigned i = 0; i < h->l2cap->channel_count; ++i) {
+        const struct bt_l2cap_channel *c = &h->l2cap->channels[i];
+        if (c->state != BT_L2CAP_UNUSED && c->link == h->acl && c->psm == psm)
+            return c;
+    }
+    return NULL;
+}
+
+int bt_hid_host_listen(struct bt_hid_host *h, struct bt_l2cap *l2cap, uint64_t link,
+                       uint64_t deadline,
+                       int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t),
+                       void *context)
+{
+    if (!h || h->state != BT_HID_HOST_OFF || !l2cap || l2cap->state != BT_L2CAP_ACTIVE || !link ||
+        !publish || !bt_l2cap_storage_disjoint(l2cap, h, sizeof(*h)) ||
+        deadline <= l2cap->acl->hci->transport.now)
+        return -1;
+    *h = (struct bt_hid_host){.l2cap = l2cap, .acl = link, .deadline = deadline,
+        .publish = publish, .context = context, .state = BT_HID_HOST_LISTENING, .incoming = 1};
+    return 1;
+}
+
+int bt_hid_host_admit(const struct bt_hid_host *h, uint64_t link, uint16_t psm)
+{
+    if (!h || !h->incoming || link != h->acl ||
+        (h->state != BT_HID_HOST_LISTENING && h->state != BT_HID_HOST_OPENING))
+        return 0;
+    const struct bt_l2cap_channel *control = channel_for_psm(h, BT_HID_CONTROL_PSM);
+    if (psm == BT_HID_CONTROL_PSM) return !control;
+    return psm == BT_HID_INTERRUPT_PSM && control &&
+        (control->state == BT_L2CAP_CONFIGURING || control->state == BT_L2CAP_OPEN) &&
+        !channel_for_psm(h, BT_HID_INTERRUPT_PSM);
+}
+
 int bt_hid_host_begin(struct bt_hid_host *h, const struct bt_sdp *sdp, unsigned index,
                       uint64_t deadline,
                       int (*publish)(void *, enum bt_hid_host_event, const uint8_t *, size_t),
@@ -131,11 +167,19 @@ int bt_hid_host_begin(struct bt_hid_host *h, const struct bt_sdp *sdp, unsigned 
 {
     const uint8_t *descriptor;
     size_t bytes;
-    if (!h || h->state != BT_HID_HOST_OFF || !sdp || !sdp->l2cap || !publish ||
+    if (!h || (h->state != BT_HID_HOST_OFF && h->state != BT_HID_HOST_LISTENING) ||
+        !sdp || !sdp->l2cap || !publish ||
         !bt_l2cap_storage_disjoint(sdp->l2cap, h, sizeof(*h)) ||
         !bt_range_disjoint(h, sizeof(*h), sdp, sizeof(*sdp)) ||
         !bt_hid_host_descriptor(sdp, index, &descriptor, &bytes))
         return -1;
+    if (h->state == BT_HID_HOST_LISTENING) {
+        if (h->l2cap != sdp->l2cap || h->acl != sdp->link ||
+            h->deadline != deadline || h->publish != publish || h->context != context)
+            return -1;
+        h->state = BT_HID_HOST_OPENING;
+        return 1;
+    }
     uint64_t control;
     int r = bt_l2cap_open(sdp->l2cap, sdp->link, BT_HID_CONTROL_PSM, deadline, &control);
     if (r != 1) return r;
@@ -219,11 +263,17 @@ int bt_hid_host_pump(struct bt_hid_host *h)
 
     const struct bt_l2cap_channel *control = channel(h, h->control);
     const struct bt_l2cap_channel *interrupt = channel(h, h->interrupt);
+    if (h->incoming) {
+        if (!h->control && (control = channel_for_psm(h, BT_HID_CONTROL_PSM)))
+            h->control = control->generation;
+        if (!h->interrupt && (interrupt = channel_for_psm(h, BT_HID_INTERRUPT_PSM)))
+            h->interrupt = interrupt->generation;
+    }
     if ((h->control && (!control || control->state == BT_L2CAP_QUARANTINED)) ||
         (h->interrupt && (!interrupt || interrupt->state == BT_L2CAP_QUARANTINED)))
         return fault(h);
     if (h->state == BT_HID_HOST_OPENING) {
-        if (control && control->state == BT_L2CAP_OPEN && !interrupt) {
+        if (!h->incoming && control && control->state == BT_L2CAP_OPEN && !interrupt) {
             int r = bt_l2cap_open(h->l2cap, h->acl, BT_HID_INTERRUPT_PSM, h->deadline, &h->interrupt);
             return r < 0 ? fault(h) : r;
         }
@@ -235,7 +285,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
         }
     }
 
-    if (h->state != BT_HID_HOST_CLOSING &&
+    if (h->state != BT_HID_HOST_LISTENING && h->state != BT_HID_HOST_CLOSING &&
         (h->unplugged || (control && control->state == BT_L2CAP_CLOSED) ||
          (interrupt && interrupt->state == BT_L2CAP_CLOSED))) {
         const uint64_t now = h->l2cap->acl->hci->transport.now;
@@ -244,7 +294,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
         h->state = BT_HID_HOST_CLOSING;
     }
     const struct bt_l2cap_pdu *p = received(h);
-    if (p && h->state != BT_HID_HOST_OPENING) {
+    if (p && h->state != BT_HID_HOST_LISTENING && h->state != BT_HID_HOST_OPENING) {
         int r = h->state == BT_HID_HOST_OPEN ? report(h, p) : 1;
         if (r < 0) return fault(h);
         if (r == 1 && bt_l2cap_release_receive(h->l2cap, p->serial) != 1) return fault(h);
@@ -264,7 +314,8 @@ int bt_hid_host_pump(struct bt_hid_host *h)
 
 int bt_hid_host_close(struct bt_hid_host *h, uint64_t deadline)
 {
-    if (!h || (h->state != BT_HID_HOST_OPEN && h->state != BT_HID_HOST_OPENING) ||
+    if (!h || (h->state != BT_HID_HOST_OPEN && h->state != BT_HID_HOST_OPENING &&
+               h->state != BT_HID_HOST_LISTENING) ||
         deadline <= h->l2cap->acl->hci->transport.now)
         return -1;
     h->deadline = deadline;

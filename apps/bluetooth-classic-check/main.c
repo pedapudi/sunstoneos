@@ -8,10 +8,10 @@
 static const uint8_t serial_payload[] = {0x53, 0x75, 0x6e, 0x73, 0x74, 0x6f, 0x6e, 0x65};
 static const uint8_t keyboard[] = {1, 0, 0, 4, 0, 0, 0, 0, 0};
 static const uint8_t gamepad[] = {2, 1, 2, 0xfd};
-enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, PAYLOAD = 128 };
-/* One peer, two HID channels, one saved identity, and event room for SSP,
+enum { CLOSE_US = 5000000, LINK_CLOSE_US = 1000000, PAYLOAD = 128, DEVICE_INITIATES_HID = 0x80 };
+/* One peer, two HID channels plus concurrent SDP, one saved identity, and event room for SSP,
  * SDP and link events before the consumer starts. */
-SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 8, PAYLOAD);
+SS_BLUETOOTH_CLASSIC_PROFILES(1, 3, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 8, PAYLOAD);
 
 struct fixture_input {
     uint8_t uuid[16], profile, inquiry_periods;
@@ -73,9 +73,10 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
      * accepting its terminal event. */
     const uint64_t connect_by = deadline - LINK_CLOSE_US;
     uint32_t expected_serial = sizeof(serial_payload);
-    if (input->profile != SS_CLASSIC_HID && input->profile != SS_CLASSIC_SPP)
+    if (input->profile != SS_CLASSIC_HID && input->profile != SS_CLASSIC_SPP &&
+        input->profile != (SS_CLASSIC_HID | DEVICE_INITIATES_HID))
         ss_fail(2);
-    result.profile = input->profile;
+    result.profile = input->profile & ~DEVICE_INITIATES_HID;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     if (grant->region_count > 1) {
         if (grant->regions[1].bytes != sizeof(speed.expected) || result.profile != SS_CLASSIC_SPP)
@@ -86,7 +87,8 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
     }
 #endif
 
-    const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
+    const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2,
+        .accept_hid_channels = (input->profile & DEVICE_INITIATES_HID) != 0};
     int requested = 0, closing = 0;
     while (!result.status && !result.disconnected &&
            now() < (closing ? grant->finish_by_us : deadline)) {
@@ -100,7 +102,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             const uint64_t at = now();
             if (at >= connect_by) { result.status = 4; break; }
             requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
-                &peer, (enum ss_classic_profile)input->profile, NULL, 0, 0, connect_by - at);
+                &peer, (enum ss_classic_profile)result.profile, NULL, 0, 0, connect_by - at);
             if (requested < 0) { result.status = 4; break; }
         }
         while (requested == 1) {
@@ -137,7 +139,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                     speed.request_us = now() - started;
                 }
 #endif
-                if (input->profile == SS_CLASSIC_SPP &&
+                if (result.profile == SS_CLASSIC_SPP &&
                     ss_classic_send(serial_payload, sizeof(serial_payload), deadline - now()) != 1)
                     result.status = 9;
                 break;
@@ -180,7 +182,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
                 ++result.disconnected;
                 if (event->length == sizeof(result.pairing))
                     memcpy(&result.pairing, event->data, sizeof(result.pairing));
-                if (event->status == SS_CLASSIC_INQUIRY_UNMATCHED && event->length == sizeof(result.inquiry))
+                else if (event->status == SS_CLASSIC_INQUIRY_UNMATCHED && event->length == sizeof(result.inquiry))
                     memcpy(&result.inquiry, event->data, sizeof(result.inquiry));
                 else if (event->length)
                     result.status = 16;
@@ -192,7 +194,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             if (ss_classic_event_release(event) != 1) result.status = 13;
             if (result.status) break;
         }
-        const int complete = input->profile == SS_CLASSIC_HID ?
+        const int complete = result.profile == SS_CLASSIC_HID ?
             result.descriptor && result.keyboard && result.gamepad :
             result.serial_in == expected_serial && result.serial_out == sizeof(serial_payload);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -208,8 +210,8 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
         }
     }
     if (!result.status && (!result.disconnected || !result.encrypted || !result.bonded ||
-        (input->profile == SS_CLASSIC_HID && (!result.descriptor || !result.keyboard || !result.gamepad)) ||
-        (input->profile == SS_CLASSIC_SPP && (result.serial_in != expected_serial ||
+        (result.profile == SS_CLASSIC_HID && (!result.descriptor || !result.keyboard || !result.gamepad)) ||
+        (result.profile == SS_CLASSIC_SPP && (result.serial_in != expected_serial ||
                                             result.serial_out != sizeof(serial_payload)))))
         result.status = 15;
     result.elapsed_us = now() - started;

@@ -5,7 +5,7 @@
 SS_BLUETOOTH_CLASSIC_PROFILES(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 64);
 
 static struct bt_hci controller;
-static unsigned notice, refusal;
+static unsigned notice, refusal, secure;
 static struct bt_acl_link page;
 
 void os_application_wake_main(void)
@@ -25,6 +25,22 @@ int bt_security_start(struct bt_security *s, uint64_t id)
     (void)s;
     (void)id;
     assert(!"No security command may use a failed page");
+    return -1;
+}
+
+int bt_security_authorized(struct bt_security *s, uint64_t link_id,
+                           uint64_t *generation, unsigned *sc)
+{
+    assert(s == &classic.security && link_id == classic.link && generation && sc);
+    return (int)secure;
+}
+
+int os_classic_audio_admit(uint64_t link_id, uint16_t psm_id, unsigned incoming)
+{
+    (void)link_id;
+    (void)psm_id;
+    (void)incoming;
+    assert(!"HID admission must not call the audio worker");
     return -1;
 }
 
@@ -76,6 +92,10 @@ int main(void)
     const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
     atomic_store(&classic.ready, 1);
     classic.deadline = 100000;
+    struct ss_classic_peer incoming_hid = peer;
+    incoming_hid.accept_hid_channels = 1;
+    assert(ss_classic_connect(&incoming_hid, SS_CLASSIC_SPP, NULL, 0, 0, 1000) == -1);
+    assert(ss_classic_connect(&incoming_hid, SS_CLASSIC_HID, NULL, 0, 0, 1000) == -1);
     assert(ss_classic_connect(&peer, SS_CLASSIC_SPP, NULL, 0, 0, 1000) == 1);
     assert(atomic_load(&classic.request) == CONNECT_REQUEST);
     assert(request.profile == SS_CLASSIC_SPP && request.deadline == 1100 && classic.profile == 0);
@@ -146,5 +166,25 @@ int main(void)
     assert(failed_event(HCI_STOP, record.serial) == -1);
     assert(os_classic_fault_detail() == UINT32_C(0x042c3605) &&
            os_classic_fault_site() == UINT32_C(0xc43));
+
+    classic.state = DISCOVERING;
+    classic.profile = SS_CLASSIC_HID;
+    classic.hid = (struct bt_hid_host){.acl = classic.link, .l2cap = &classic.l2cap,
+        .state = BT_HID_HOST_LISTENING, .incoming = 1};
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
+    secure = 1;
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 0);
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 0) == 1);
+    classic.peer = incoming_hid;
+    assert(psm(NULL, classic.link + 1, BT_HID_CONTROL_PSM, 1) == 0);
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 1);
+    assert(psm(NULL, classic.link, BT_HID_INTERRUPT_PSM, 1) == 0);
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 0) == 0);
+    classic.restore_only = 1;
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 0);
+    classic.encrypted = 1;
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 1);
+    classic.state = CLOSING;
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 0);
     return 0;
 }
