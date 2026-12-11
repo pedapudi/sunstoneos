@@ -54,8 +54,7 @@ static int native_rail(void *context, struct a733_gpu_resource_rail *out, uint64
     uint64_t now;
     if (n->pmic) {
         native_now(n, &now);
-        const struct a733_gpu_resource_lease *lease=n->pmic_manager && n->pmic_client<A733_GPU_RESOURCE_CLIENTS ?
-            &n->pmic_manager->leases[n->pmic_client] : 0;
+        const struct a733_gpu_resource_lease *lease=a733_gpu_resources_client(n->pmic_manager,n->pmic_client);
         return now < deadline && n->pmic_view && lease && lease->token &&
             lease->mode==A733_GPU_RESOURCE_STABLE && (lease->mask==A733_GPU_RESOURCE_ALL || lease->mask==A733_GPU_RESOURCE_GPU) &&
             atomic_load_explicit(&n->pmic_manager->busy,memory_order_relaxed)==1 &&
@@ -127,14 +126,13 @@ int a733_gpu_resources_native_use_pmic(struct a733_gpu_resource_native *n,
         m->ops.now!=n->manager_operations.now || m->ops.read32!=n->manager_operations.read32 ||
         m->ops.update32!=n->manager_operations.update32 || m->ops.rail!=n->manager_operations.rail)return 0;
     if(n->pmic)return n->pmic==p && n->pmic_manager==m;
-    for(unsigned i=0;i<A733_GPU_RESOURCE_SLOTS;++i)
-        if(m->leases[i].mode!=A733_GPU_RESOURCE_FREE)return 0;
+    if(!a733_gpu_resources_empty(m))return 0;
     n->pmic=p;n->pmic_manager=m;return 1;
 }
 int a733_gpu_resources_native_bind_view(struct a733_gpu_resource_native *n,struct a733_pmic_consumer *c,unsigned client)
 {
     if(!n || !n->initialized || !n->pmic || n->pmic_view || !c || c->self!=c ||
         c->failed || c->stage || c->recipient || c->config.provider!=n->pmic ||
-        c->config.rail!=A733_RAIL_DCDC4 || client>=A733_GPU_RESOURCE_CLIENTS)return 0;
+        c->config.rail!=A733_RAIL_DCDC4 || !a733_gpu_resources_client(n->pmic_manager,client))return 0;
     c->recipient=n;c->destination=&n->pmic_manager->rail;n->pmic_view=c;n->pmic_client=client;return 1;
 }

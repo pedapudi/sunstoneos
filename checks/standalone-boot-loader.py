@@ -366,7 +366,7 @@ def main():
         stream.truncate(CARD_SECTORS * 512)
     allocation = work / 'allocation.json'
     tool(['allocate', '--backup', str(empty), '--slot-a', '40960:8192',
-                '--slot-b', '49152:8192', '--output', str(allocation)])
+                '--slot-b', '49152:8192', '--allocation-unit-sectors', '8192', '--output', str(allocation)])
     payloads = {}
     # area2: slot B's application image area extent, several requests long with a partial last sector.
     for name, size, seed in (('image1', 6000, 1), ('asset1', 3000, 2), ('image2', 131600 if args.sd_only else 7000, 3), ('asset2', 513 if args.sd_only else 2500, 4),

@@ -321,7 +321,7 @@ class Registers:
 
 def run_case(image, fields, name, width, height, stride, offset, refuse_cache=False, completes=True,
              stuck=False, launch_fault=False, attach_fault=False, close=False, blits=(), update_sticks=False,
-             fills=1, rotates=(), stray=None, converts=()):
+             fills=1, rotates=(), stray=None, converts=(), irq_delay=0, early_return=False):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(SURFACE, 2 * REGION_BYTES)
@@ -348,6 +348,7 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         put(at + slot['flags'], 1); put(at + slot['state'], 2)
     # The open service with one posted fill.
     put(field('dev.phase'), OPEN); put(field('op'), RUN_OP); put(field('request'), POSTED)
+    put(field('job_deadline'), 20_000_000 if early_return else 240_000 if completes else 140_000, 8)
     job = field('job')
     jl, sl = image.layouts['ss_g2d_job'], image.layouts['ss_g2d_surface']
     job_bytes = max(jl.values()) + 4                   # the job's last member is a 32-bit word
@@ -441,10 +442,22 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
 
     def wait(m):
         target = m.reg_read(UC_ARM64_REG_X0)
+        if early_return and engine.launched and not get(field('dev.quiesce_wanted')):
+            # The supervisor posts the owner notification while the job sleeps.
+            put(field('dev.quiesce_wanted'), 1)
+            ret(m, 0)
+            return
         if not engine.line() and engine.deferred:
             engine.deferred.pop(0)()                   # the launched operation's own finish, after the stray
             state['time'] += 5
         if engine.launched and engine.line() and get(field('armed')):
+            if irq_delay and not state['irq_entered']:
+                if state['time'] + irq_delay >= target:
+                    state['time'] = target
+                    ret(m, 1)
+                    return
+                state['time'] += irq_delay
+                state['ticks'] += irq_delay * 24
             # The interrupt: the image's handler runs and returns to the waiter's caller.
             state['irq_entered'] += 1
             if state['irq_entered'] > STORM:
@@ -555,8 +568,10 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'vTaskExitCritical': lambda m: critical(m, False),
         'vTaskEnterCriticalFromISR': lambda m: critical(m, True, 0),
         'vTaskExitCriticalFromISR': lambda m: critical(m, False),
-        'os_application_wake_task': stop,
+        'os_application_wake_task': (lambda m: ret(m)) if early_return else stop,
     }
+    if early_return:
+        hooks['ulTaskGenericNotifyTake'] = stop
     for symbol, callback in hooks.items():
         if symbol == 'os_iommu_prefetch' and not image.symbols.get(symbol):
             continue                                    # an image before the stage-3 record
@@ -953,7 +968,9 @@ def main():
     assert 'g2d' in fields, 'no g2d state in ' + UNIT
     rows, failures = [], []
     cases = [('surface-%dx%d-stride%d-offset%d' % s, s, {}) for s in shapes()]
-    cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False})]
+    cases += [('cache-refusal', stage2(), {'refuse_cache': True}), ('timeout', stage2(), {'completes': False}),
+              ('surface-late-irq', stage2(), {'irq_delay': 130_000}),
+              ('early-return-active', stage2(), {'completes': False, 'early_return': True})]
     closes = {'timeout-close': ({'completes': False}, STEP_RUN_TIMEOUT, True),
               'timeout-stuck-close': ({'completes': False, 'stuck': True}, STEP_RUN_TIMEOUT, False),
               'launch-fault-close': ({'launch_fault': True}, STEP_RUN_LAUNCH, True),
@@ -1043,6 +1060,10 @@ def main():
                     (name, o['result'], record['phase'], o['fault_step'], o['fault_value'])
                 assert not o['writes'] and not state['attach'] and not state['cache'], \
                     (name, 'a refused job must touch nothing', o['writes'], state['attach'], state['cache'])
+            elif name == 'early-return-active':
+                assert (record['result'], record['phase'], record['fault_step']) == (-1, CLOSED, STEP_RUN_TIMEOUT), record
+                assert record['detach'] == [(1 << G2D_MASTER, False)] and 'reset-0' in record['events'], record
+                assert state['time'] < 3_000_000, state['time']
             elif name == 'fills-update-sticks':
                 check_fills(record)
             elif name in blits:

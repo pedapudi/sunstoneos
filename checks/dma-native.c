@@ -68,15 +68,46 @@ void kernel_main(void)
     uint64_t *level2 = (void *)(uintptr_t)(root[1] & UINT64_C(0x000ffffffffff000));
     level2[(0x47000000 - 0x40000000) / 0x200000] |= 1u << 7;
     __asm__ volatile("dsb sy\n tlbi vmalle1\n dsb sy\n isb" ::: "memory");
-    struct dma_memory_window windows[] = {
-        {(uintptr_t)pool, (uintptr_t)pool, sizeof(pool), 7},
+    static struct dma_memory_window windows[19] = {
+        {(uintptr_t)pool, (uintptr_t)pool, 2 * 4096, 7},
         {0x47000000, 0x47000000, 4096, 7}
     };
+    for (unsigned i = 2; i < sizeof(windows) / sizeof(windows[0]); ++i) {
+        uintptr_t address = (uintptr_t)pool + 2 * 4096 + (i - 2) * 128;
+        windows[i] = (struct dma_memory_window){address, address, 64, DMA_MEMORY_ROLE(A733_DMA_READ)};
+    }
+    static struct dma_fifo_port ports[2 * A733_DMA_MAX_REQUEST];
+    for (unsigned i = 0; i < A733_DMA_MAX_REQUEST; ++i) {
+        uint64_t address = 0x09000100 + 4 * i;
+        ports[2 * i] = (struct dma_fifo_port){address, i + 1, 1u << 4, 1u << 8, A733_DMA_READ};
+        ports[2 * i + 1] = (struct dma_fifo_port){address, i + 1, 1u << 4, 1u << 8, A733_DMA_WRITE};
+    }
+    const size_t nwindow = sizeof(windows) / sizeof(windows[0]);
+    const size_t nport = sizeof(ports) / sizeof(ports[0]);
+    struct dma_memory_policy rejected = {0};
+    const struct dma_fifo_port last = ports[nport - 1];
+    ports[nport - 1].access = A733_DMA_READ;
+    configASSERT(!dma_memory_init(&rejected, windows, nwindow, ports, nport,
+                                 a733_dma_native_translate, NULL));
+    ports[nport - 1] = last;
+    ports[nport - 1].request = A733_DMA_MAX_REQUEST + 1;
+    configASSERT(!dma_memory_init(&rejected, windows, nwindow, ports, nport,
+                                 a733_dma_native_translate, NULL));
+    configASSERT(!rejected.initialized);
+    ports[nport - 1] = last;
     /* PL011 provides actual emulated Device memory for adapter MMIO checks.
      * No A733 DMA controller exists in this machine and none is accessed. */
     configASSERT(a733_dma_native_init(&adapter, 0x09000000, 0x09000000,
-                                      windows, 2, NULL, 0, fatal, NULL));
-    struct a733_dma_mapping m = {(void *)0x47000000, 0x47000000, 4096, A733_DMA_READ};
+                                      windows, nwindow, ports, nport, fatal, NULL));
+    const struct a733_dma_endpoint fifo = {last.address, last.request, 4, 8};
+    configASSERT(ops->validate_fifo(&adapter, &fifo, A733_DMA_WRITE));
+    struct a733_dma_mapping m = {
+        (void *)windows[nwindow - 1].cpu, windows[nwindow - 1].physical, 64, A733_DMA_READ
+    };
+    configASSERT(ops->validate_mapping(&adapter, &m));
+    m.bytes = 128;
+    configASSERT(!ops->validate_mapping(&adapter, &m));
+    m = (struct a733_dma_mapping){(void *)0x47000000, 0x47000000, 4096, A733_DMA_READ};
     configASSERT(ops->validate_mapping(&adapter, &m));
     m.access = A733_DMA_WRITE;
     configASSERT(!ops->validate_mapping(&adapter, &m));

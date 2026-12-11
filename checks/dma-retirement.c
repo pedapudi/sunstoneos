@@ -165,7 +165,7 @@ void kernel_main(void)
     platform_init();__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));configASSERT(frequency);
     regs[0x34/4]=1;regs[index_of(0,8)]=0x41000000;drain_allowed[0]=1;
     for(unsigned i=0;i<64;++i)pool[4096+i]=(uint8_t)(i^0xa5);
-    struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};
+    static const struct dma_memory_window window={(uintptr_t)pool,(uintptr_t)pool,sizeof(pool),7};
     configASSERT(a733_dma_native_init(&native,0x09000000,0x09000000,&window,1,NULL,0,fatal,NULL));
     mappings[0][0]=(struct a733_dma_mapping){pool+4096,(uintptr_t)pool+4096,64,A733_DMA_READ};
     mappings[0][1]=(struct a733_dma_mapping){pool+8192,(uintptr_t)pool+8192,64,A733_DMA_WRITE};

@@ -187,7 +187,8 @@ void kernel_main(void)
     platform_init();__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
     configASSERT(frequency && frequency<=UINT32_MAX);
     configASSERT(a733_counter_clock_init(&clock_source,(uint32_t)frequency));
-    configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source));
+    static struct a733_clock_holder clock_holders[2];
+    configASSERT(a733_clock_leases_init(&registry,a733_counter_clock_now,&clock_source,A733_CLOCK_HOLDERS(clock_holders)));
     configASSERT(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock_source));
     struct device_memory_pool *pool=a733_memory_reservations_init();configASSERT(pool);
     configASSERT(device_memory_acquire(pool,99,4096,&neighbor_lease,&neighbor));
@@ -202,6 +203,13 @@ void kernel_main(void)
     configASSERT(!a733_dma_pool_session_init(&session,&config));
     configASSERT(!session.admitted && !platform_accesses && !device_accesses);
     handoff.established=A733_DMA_HANDOFF_REQUIRED;
+    struct a733_dma_pool_config bad_registry=config;
+    bad_registry.registry=(struct a733_clock_leases *)(uintptr_t)UINT64_C(0x100000000);
+    configASSERT(!a733_dma_pool_session_init(&session,&bad_registry));
+    registry.holders=(struct a733_clock_holder *)(uintptr_t)UINT64_C(0x100000000);
+    configASSERT(!a733_dma_pool_session_init(&session,&config));
+    registry.holders=clock_holders;
+    configASSERT(!session.admitted && !platform_accesses && !device_accesses);
     configASSERT(a733_dma_pool_session_init(&session,&config));
     configASSERT(session.count==2 && session.extent.bytes==6*4096);
     configASSERT(!device_memory_release(pool,session.lease));

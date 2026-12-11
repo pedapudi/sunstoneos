@@ -21,9 +21,10 @@ const char a733_iommu_programmer[] = "a733_iommu";
 /* Table geometry: the directory index is IOVA bits 33:22. */
 #define IOVA_SPACE (UINT64_C(1)<<34)
 _Static_assert(A733_IOMMU_IOVA_LIMIT<=IOVA_SPACE,"IOVA policy exceeds table geometry");
-#define PAGE 4096u
-#define DIRECTORY_WORDS 4096u
-#define L2_WORDS 1024u
+#define PAGE A733_IOMMU_LEAF_BYTES
+#define DIRECTORY_WORDS (A733_IOMMU_DIRECTORY_BYTES / sizeof(uint32_t))
+#define L2_WORDS (A733_IOMMU_LEAF_BYTES / sizeof(uint32_t))
+#define MAX_ARENA_BYTES (A733_IOMMU_DIRECTORY_BYTES + DIRECTORY_WORDS * A733_IOMMU_LEAF_BYTES)
 #define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 static const struct a733_iommu_master masters[] = {
     {"USB",0,0,0,0x400}, {"CSI",1,0,1,0x600},
@@ -41,94 +42,139 @@ static int bounds(uint64_t a,uint64_t n,uint64_t minimum,uint64_t limit)
 {
     return a>=minimum && a<limit && n && n<=limit-a && !(a&(PAGE-1)) && !(n&(PAGE-1));
 }
-/* Returns number of unique L2 windows, first-use order. */
-static int windows(const struct a733_iommu_tables *t,uint16_t slots[A733_IOMMU_MAX_L2_TABLES])
+/* Track the directory indices selected by the mappings. The bitmap has one
+ * bit per hardware directory entry, regardless of the input span count. */
+struct layout {
+    uint64_t windows[DIRECTORY_WORDS / 64];
+    size_t window_count, page_count;
+};
+
+static int describe(const struct a733_iommu_span *spans,size_t count,struct layout *l)
 {
-    unsigned used=0;
-    if(!t || (t->bytes!=A733_IOMMU_TABLE_BYTES && t->bytes!=A733_IOMMU_LARGE_TABLE_BYTES) || !t->words || ((uintptr_t)t->words&16383) ||
-       (t->physical&16383) || !bounds(t->physical,t->bytes,0x40000000,A733_IOMMU_PHYSICAL_LIMIT) ||
-       !t->count || t->count>A733_IOMMU_MAX_SPANS)return -1;
-    if(a733_ranges_overlap_or_wrap(t,sizeof(*t),t->words,t->bytes))return -1;
-    for(unsigned i=0;i<t->count;++i) {
-        const struct a733_iommu_span *p=&t->spans[i];
+    if(!count || count>SIZE_MAX/sizeof(*spans) ||
+       !a733_span_excl_nonempty(spans,count*sizeof(*spans)))return 0;
+    for(size_t i=0;i<count;++i) {
+        const struct a733_iommu_span *p=&spans[i];
         if(!bounds(p->iova,p->bytes,PAGE,IOVA_SPACE) ||
            !bounds(p->physical,p->bytes,0x40000000,A733_IOMMU_PHYSICAL_LIMIT) ||
-           !p->access || (p->access&~3u) ||
-           a733_extents_overlap_or_wrap(p->physical,p->bytes,t->physical,t->bytes))return -1;
-        for(unsigned j=0;j<i;++j)
-            if(a733_extents_overlap_or_wrap(p->iova,p->bytes,t->spans[j].iova,t->spans[j].bytes) ||
-               a733_extents_overlap_or_wrap(p->physical,p->bytes,t->spans[j].physical,t->spans[j].bytes))return -1;
-        uint64_t first=p->iova>>22,last=(p->iova+p->bytes-1)>>22;
-        if(last-first>=(t->bytes-16384)/PAGE)return -1;
-        for(uint64_t w=first;w<=last;++w) {
-            unsigned k=0;while(k<used && slots[k]!=w)++k;
-            if(k==used) {
-                if(used==(t->bytes-16384)/PAGE)return -1;
-                slots[used++]=(uint16_t)w;
-            }
+           !p->access || (p->access&~(A733_IOMMU_READ|A733_IOMMU_WRITE)))return 0;
+        for(size_t j=0;j<i;++j)
+            if(a733_extents_overlap_prechecked(p->iova,p->bytes,spans[j].iova,spans[j].bytes) ||
+               a733_extents_overlap_prechecked(p->physical,p->bytes,spans[j].physical,spans[j].bytes))return 0;
+        unsigned first=(unsigned)(p->iova/A733_IOMMU_WINDOW_BYTES);
+        unsigned last=(unsigned)((p->iova+p->bytes-1)/A733_IOMMU_WINDOW_BYTES);
+        for(unsigned w=first;w<=last;++w) {
+            uint64_t bit=UINT64_C(1)<<(w%64);
+            if(!(l->windows[w/64]&bit))++l->window_count;
+            l->windows[w/64]|=bit;
         }
+        l->page_count+=p->bytes/PAGE;
     }
-    return (int)used;
+    return 1;
 }
+
+static size_t layout_bytes(const struct layout *l)
+{
+    return A733_IOMMU_DIRECTORY_BYTES+l->window_count*A733_IOMMU_LEAF_BYTES;
+}
+
+size_t a733_iommu_table_bytes(const struct a733_iommu_span *spans,size_t count)
+{
+    struct layout l={0};
+    return describe(spans,count,&l)?layout_bytes(&l):0;
+}
+
+static int table_layout(const struct a733_iommu_tables *t,struct layout *l)
+{
+    if(!t || !t->words || ((uintptr_t)t->words&(A733_IOMMU_DIRECTORY_BYTES-1)) ||
+       (t->physical&(A733_IOMMU_DIRECTORY_BYTES-1)) ||
+       t->bytes>MAX_ARENA_BYTES || !bounds(t->physical,t->bytes,0x40000000,A733_IOMMU_PHYSICAL_LIMIT) ||
+       !describe(t->spans,t->count,l) || t->bytes<layout_bytes(l) ||
+       !a733_ranges_disjoint_nonempty(t,sizeof(*t),t->words,t->bytes) ||
+       !a733_ranges_disjoint_nonempty(t->spans,t->count*sizeof(*t->spans),t->words,t->bytes) ||
+       !a733_ranges_disjoint_nonempty(t,sizeof(*t),t->spans,t->count*sizeof(*t->spans)))return 0;
+    for(size_t i=0;i<t->count;++i) {
+        const struct a733_iommu_span *p=&t->spans[i];
+        if(a733_extents_overlap_prechecked(p->physical,p->bytes,t->physical,t->bytes))return 0;
+    }
+    return 1;
+}
+
 static uint32_t address(uint64_t pa)
 {
     return ((uint32_t)pa&0xfffff000u)|(uint32_t)((pa>>24)&0x300u);
 }
+
 static uint32_t leaf(uint64_t pa,unsigned access)
 {
-    return address(pa)|2u|((access&1u)?4u:0)|((access&2u)?8u:0);
+    return address(pa)|2u|((access&A733_IOMMU_READ)?4u:0)|((access&A733_IOMMU_WRITE)?8u:0);
 }
-static uint32_t expected(const struct a733_iommu_tables *t,const uint16_t *slots,
-                         unsigned used,unsigned index)
+
+static uint32_t *entry(const struct a733_iommu_tables *t,uint64_t iova)
 {
-    if(index<DIRECTORY_WORDS) {
-        for(unsigned k=0;k<used;++k)if(slots[k]==index)
-            return address(t->physical+16384+k*PAGE)|1u;
-        return 0;
+    uint32_t directory=t->words[iova/A733_IOMMU_WINDOW_BYTES];
+    uint64_t physical=(directory&0xfffff000u)|((uint64_t)(directory&0x300u)<<24);
+    return t->words+(physical-t->physical)/sizeof(uint32_t)+(iova/PAGE)%L2_WORDS;
+}
+
+static int directory(const struct a733_iommu_tables *t,const struct layout *l,int build)
+{
+    uint64_t next=t->physical+A733_IOMMU_DIRECTORY_BYTES;
+    for(unsigned i=0;i<DIRECTORY_WORDS;++i) {
+        uint32_t expected=0;
+        if(l->windows[i/64]&(UINT64_C(1)<<(i%64))) {
+            expected=address(next)|1u;
+            next+=A733_IOMMU_LEAF_BYTES;
+        }
+        if(build)t->words[i]=expected;
+        else if(t->words[i]!=expected)return 0;
     }
-    unsigned k=(index-DIRECTORY_WORDS)/L2_WORDS;
-    if(k>=used)return 0;
-    uint64_t va=((uint64_t)slots[k]<<22)+((index%L2_WORDS)*PAGE);
-    for(unsigned i=0;i<t->count;++i) {
-        const struct a733_iommu_span *p=&t->spans[i];
-        if(va>=p->iova && va-p->iova<p->bytes)
-            return leaf(p->physical+va-p->iova,p->access);
-    }
-    return 0;
-}
-int a733_iommu_build(struct a733_iommu_tables *out,uint32_t *words,uint64_t pa,
-                    const struct a733_iommu_span *spans,unsigned count)
-{
-    return a733_iommu_build_sized(out,words,A733_IOMMU_TABLE_BYTES,pa,spans,count);
-}
-int a733_iommu_build_sized(struct a733_iommu_tables *out,uint32_t *words,size_t bytes,
-                    uint64_t pa,const struct a733_iommu_span *spans,unsigned count)
-{
-    struct a733_iommu_tables t={.words=words,.physical=pa,.bytes=bytes,.count=count};
-    uint16_t slots[A733_IOMMU_MAX_L2_TABLES];
-    if((bytes!=A733_IOMMU_TABLE_BYTES && bytes!=A733_IOMMU_LARGE_TABLE_BYTES) || !out || !words || !spans || !count || count>A733_IOMMU_MAX_SPANS ||
-       a733_ranges_overlap_or_wrap(out,sizeof(*out),words,bytes) ||
-       a733_ranges_overlap_or_wrap(spans,count*sizeof(*spans),words,bytes) ||
-       a733_ranges_overlap_or_wrap(out,sizeof(*out),spans,count*sizeof(*spans)))return -1;
-    for(unsigned i=0;i<count;++i)t.spans[i]=spans[i];
-    int used=windows(&t,slots);if(used<0)return -1;
-    for(unsigned i=0;i<bytes/4;++i)words[i]=expected(&t,slots,(unsigned)used,i);
-    *out=t;return 1;
-}
-int a733_iommu_validate(const struct a733_iommu_tables *t)
-{
-    uint16_t slots[A733_IOMMU_MAX_L2_TABLES];int used=windows(t,slots);if(used<0)return -1;
-    for(unsigned i=0;i<t->bytes/4;++i)
-        if(t->words[i]!=expected(t,slots,(unsigned)used,i))return -1;
     return 1;
 }
+
+int a733_iommu_build(struct a733_iommu_tables *out,uint32_t *words,size_t bytes,uint64_t pa,
+                    const struct a733_iommu_span *spans,size_t count)
+{
+    struct a733_iommu_tables t={.words=words,.physical=pa,.bytes=bytes,.spans=spans,.count=count};
+    struct layout l={0};
+    if(!out || !table_layout(&t,&l) ||
+       !a733_ranges_disjoint_nonempty(out,sizeof(*out),words,bytes) ||
+       !a733_ranges_disjoint_nonempty(out,sizeof(*out),spans,count*sizeof(*spans)))return -1;
+    directory(&t,&l,1);
+    for(size_t i=DIRECTORY_WORDS;i<bytes/sizeof(*words);++i)words[i]=0;
+    for(size_t i=0;i<count;++i) {
+        const struct a733_iommu_span *p=&spans[i];
+        for(uint64_t offset=0;offset<p->bytes;offset+=PAGE)
+            *entry(&t,p->iova+offset)=leaf(p->physical+offset,p->access);
+    }
+    *out=t;return 1;
+}
+
+int a733_iommu_validate(const struct a733_iommu_tables *t)
+{
+    struct layout l={0};
+    if(!table_layout(t,&l) || !directory(t,&l,0))return -1;
+    for(size_t i=0;i<t->count;++i) {
+        const struct a733_iommu_span *p=&t->spans[i];
+        for(uint64_t offset=0;offset<p->bytes;offset+=PAGE)
+            if(*entry(t,p->iova+offset)!=leaf(p->physical+offset,p->access))return -1;
+    }
+    /* Every declared page matched a nonzero word. Any extra word would map
+     * an undeclared page or leave data in an unused part of the arena. */
+    size_t entries=0;
+    for(size_t i=DIRECTORY_WORDS;i<t->bytes/sizeof(*t->words);++i)entries+=!!t->words[i];
+    return entries==l.page_count?1:-1;
+}
+
 int a733_iommu_translate(const struct a733_iommu_tables *t,uint64_t va,
                         unsigned access,uint64_t *pa)
 {
-    if(!pa || !access || (access&~3u) || va>=IOVA_SPACE || a733_iommu_validate(t)!=1 ||
+    if(!pa || !access || (access&~(A733_IOMMU_READ|A733_IOMMU_WRITE)) ||
+       va>=IOVA_SPACE || a733_iommu_validate(t)!=1 ||
        a733_ranges_overlap_or_wrap(pa,sizeof(*pa),t,sizeof(*t)) ||
-       a733_ranges_overlap_or_wrap(pa,sizeof(*pa),t->words,t->bytes))return -1;
-    for(unsigned i=0;i<t->count;++i) {
+       a733_ranges_overlap_or_wrap(pa,sizeof(*pa),t->words,t->bytes) ||
+       a733_ranges_overlap_or_wrap(pa,sizeof(*pa),t->spans,t->count*sizeof(*t->spans)))return -1;
+    for(size_t i=0;i<t->count;++i) {
         const struct a733_iommu_span *p=&t->spans[i];
         if(va>=p->iova && va-p->iova<p->bytes && (p->access&access)==access) {
             *pa=p->physical+va-p->iova;return 1;
@@ -167,14 +213,14 @@ int a733_iommu_init(struct a733_iommu *s,const struct a733_iommu_ops *ops,
                     void *ctx,const struct a733_iommu_tables *t)
 {
     if(!s || !ops || !t || s->initialized || s->state!=A733_IOMMU_NEW ||
-       (t->bytes!=A733_IOMMU_TABLE_BYTES && t->bytes!=A733_IOMMU_LARGE_TABLE_BYTES) ||
        !ops->now_us || !ops->admit || !ops->read || !ops->write || !ops->publish ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),ops,sizeof(*ops)) ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),t,sizeof(*t)) ||
        a733_ranges_overlap_or_wrap(s,sizeof(*s),t->words,t->bytes) ||
-       (ctx && a733_ranges_overlap_or_wrap(s,sizeof(*s),ctx,1)) || a733_iommu_validate(t)!=1)return -1;
+       (ctx && a733_ranges_overlap_or_wrap(s,sizeof(*s),ctx,1)) || a733_iommu_validate(t)!=1 ||
+       a733_ranges_overlap_or_wrap(s,sizeof(*s),t->spans,t->count*sizeof(*t->spans)))return -1;
     /* Master IOVA policy is narrower than the hardware's 34-bit IOVA space. */
-    for(unsigned i=0;i<t->count;++i)
+    for(size_t i=0;i<t->count;++i)
         if(t->spans[i].iova+t->spans[i].bytes>A733_IOMMU_IOVA_LIMIT)return -1;
     *s=(struct a733_iommu){.ops=*ops,.tables=*t,.context=ctx,.initialized=1,
         .translated_masters=2,.accessible_masters=A733_IOMMU_REAL_MASTERS};return 1;
@@ -224,8 +270,9 @@ int a733_iommu_init_deinterlace(struct a733_iommu *s,const struct a733_iommu_ops
 int a733_iommu_init_display(struct a733_iommu *s,const struct a733_iommu_ops *ops,
     void *ctx,const struct a733_iommu_tables *tables)
 {
-    if(!tables||!tables->count||tables->count>A733_IOMMU_MAX_SPANS)return -1;
-    for(unsigned i=0;i<tables->count;++i)if(tables->spans[i].access!=A733_IOMMU_READ)return -1;
+    if(!tables || tables->count>SIZE_MAX/sizeof(*tables->spans) ||
+       !a733_span_excl_nonempty(tables->spans,tables->count*sizeof(*tables->spans)))return -1;
+    for(size_t i=0;i<tables->count;++i)if(tables->spans[i].access!=A733_IOMMU_READ)return -1;
     int r=a733_iommu_init(s,ops,ctx,tables);
     if(r==1){s->translated_masters=0x100;s->accessible_masters=0x100;}
     return r;

@@ -104,7 +104,9 @@ static void probe(void *unused)
     uint64_t start;REQUIRE(now(NULL,&start)&&a733_deadline_after(start,1500000,&deadline),"counter sample");
     sample_deadline=start+1200000;
     REQUIRE(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock),"locks init");
-    REQUIRE(a733_clock_leases_init(&clocks,a733_counter_clock_now,&clock),"clock registry");
+    /* Thermal sensor. */
+    static struct a733_clock_holder clock_holders[1];
+    REQUIRE(a733_clock_leases_init(&clocks,a733_counter_clock_now,&clock,A733_CLOCK_HOLDERS(clock_holders)),"clock registry");
     owner=xTaskGetCurrentTaskHandle();
     REQUIRE(a733_adc_native_init(&binding,&locks,owner,unused_admit,NULL),"native binding");
     REQUIRE(current()&&quiet(),"owner/IRQ70/71 quiescence");

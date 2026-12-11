@@ -18,6 +18,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from sd_status_fixture import backup_status
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/training-record.py"
@@ -93,12 +94,14 @@ def main():
     with image.open("wb") as handle:
         handle.truncate(SECTORS * 512)
     overlap = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
-                  "--training-record", "49152:8192", "--output", out / "overlap.json")
+                  "--allocation-unit-sectors", "1024", "--training-record", "49152:8192",
+                  "--output", out / "overlap.json")
     assert overlap.returncode != 0 and "overlaps a slot" in overlap.stderr
     plain = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
-                "--output", out / "plain.json")
+                "--allocation-unit-sectors", "1024", "--output", out / "plain.json")
     allocated = run(SLOTS, "allocate", "--backup", image, "--slot-a", "40960:8192", "--slot-b", "49152:8192",
-                    "--training-record", f"{UNIT}:8192", "--output", out / "allocation.json")
+                    "--allocation-unit-sectors", "1024", "--training-record", f"{UNIT}:49",
+                    "--output", out / "allocation.json")
     assert plain.returncode == 0 and allocated.returncode == 0, allocated.stderr
 
     planned = run(TOOL, "plan", "--record", out / "record.bin", "--allocation", out / "allocation.json",
@@ -110,10 +113,13 @@ def main():
 
     card = {"kind": 1, "host": 0, "cid": [1, 2, 3, 4], "sectors": SECTORS,
             "target": {"port": "3-3", "sysfs": "/fixture"}}
-    sessions = update.plan(out / "record-plan/plan.json", out / "allocation.json", image, card, out / "update")
+    status = backup_status(card, 6, 1024)
+    def convert(plan_path, allocation_path, source, dest):
+        return update.plan(plan_path, allocation_path, source, card, dest, sd_status_report=status)
+    sessions = convert(out / "record-plan/plan.json", out / "allocation.json", image, out / "update")
     assert [s["name"] for s in sessions["sessions"]] == ["record-payload", "record-header"]
     assert all(s["region"] == "training-record" for s in sessions["sessions"])
-    refused(lambda: update.plan(out / "record-plan/plan.json", out / "plain.json", image, card, out / "no-unit"),
+    refused(lambda: convert(out / "record-plan/plan.json", out / "plain.json", image, out / "no-unit"),
             "Boot-slot plan was made with another allocation")
 
     forged_dir = out / "forged"
@@ -121,7 +127,7 @@ def main():
     forged = json.loads((forged_dir / "plan.json").read_text())
     forged["writes"][1]["first_sector"] = UNIT - 1
     (forged_dir / "plan.json").write_text(json.dumps(forged))
-    refused(lambda: update.plan(forged_dir / "plan.json", out / "allocation.json", image, card, out / "forged-update"),
+    refused(lambda: convert(forged_dir / "plan.json", out / "allocation.json", image, out / "forged-update"),
             "leaves the SunstoneOS training-record region")
     unallocated_dir = out / "unallocated"
     shutil.copytree(out / "record-plan", unallocated_dir)
@@ -129,7 +135,7 @@ def main():
     unallocated["allocation_sha256"] = update.tool_module("boot_slots", "boot-slots.py").sha(
         (out / "plain.json").read_bytes())
     (unallocated_dir / "plan.json").write_text(json.dumps(unallocated))
-    refused(lambda: update.plan(unallocated_dir / "plan.json", out / "plain.json", image, card, out / "unallocated-update"),
+    refused(lambda: convert(unallocated_dir / "plan.json", out / "plain.json", image, out / "unallocated-update"),
             "without a training-record allocation")
 
     interrupted = out / "interrupted.img"
@@ -144,7 +150,7 @@ def main():
     invalidated = run(TOOL, "invalidate", "--allocation", out / "allocation.json", "--card-image", complete,
                       "--output", out / "invalidate-plan")
     assert invalidated.returncode == 0, invalidated.stderr
-    clear = update.plan(out / "invalidate-plan/plan.json", out / "allocation.json", complete, card, out / "clear")
+    clear = convert(out / "invalidate-plan/plan.json", out / "allocation.json", complete, out / "clear")
     assert [s["name"] for s in clear["sessions"]] == ["record-invalidate"]
     apply_sessions(complete, out / "clear", clear)
     refused(lambda: record_tool.parse(read_record(complete)), "Header CRC mismatch")

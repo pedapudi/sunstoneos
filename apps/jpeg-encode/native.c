@@ -138,9 +138,10 @@ __attribute__((noinline)) int jpeg_encode_allocate(void)
     }
     memcpy(jpeg_encode.input,jpeg_encode.supplied.bytes,460800);
     memcpy(jpeg_encode.output,a733_jpeg_encode_header,623);
-    struct a733_iommu_span spans[]={{0x10000000,(uintptr_t)jpeg_encode.input,462848,A733_IOMMU_READ},
-      {0x10100000,(uintptr_t)jpeg_encode.output,1048576,A733_IOMMU_READ|A733_IOMMU_WRITE}};
-    if(a733_iommu_build(&jpeg_encode.tables,jpeg_encode.table,(uintptr_t)jpeg_encode.table,spans,2)!=1)return 0;
+    static struct a733_iommu_span spans[2];
+    spans[0]=(struct a733_iommu_span){0x10000000,(uintptr_t)jpeg_encode.input,462848,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){0x10100000,(uintptr_t)jpeg_encode.output,1048576,A733_IOMMU_READ|A733_IOMMU_WRITE};
+    if(a733_iommu_build(&jpeg_encode.tables,jpeg_encode.table,32768,(uintptr_t)jpeg_encode.table,spans,2)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<3;++i){struct device_memory_allocation *a=device_memory_lookup(jpeg_encode.pool,jpeg_encode.leases[i]);
         if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

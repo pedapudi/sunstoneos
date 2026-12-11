@@ -19,7 +19,7 @@ int hdmi_session_valid(const struct hdmi_session *s)
 #endif
         &&s->epoch&&s->generation&&s->lease&&s->supervisor&&s->owner&&!s->reserved&&
         present(s->image)&&present(s->evidence)&&present(s->analog)&&present(s->power)&&
-        present(s->supervision)&&s->pck_client<A733_GPU_RESOURCE_CLIENTS&&
+        present(s->supervision)&&
         s->request.mode==A733_HDMI_720P60&&s->request.range==A733_HDMI_LIMITED&&
         s->request.initial.id&&s->request.initial.generation&&
         (s->request.phy_reference_hz==24000000||s->request.phy_reference_hz==26000000)&&

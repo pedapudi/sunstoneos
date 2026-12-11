@@ -4,9 +4,9 @@
  * transfer stopped (os_sd_where_detail and os_sd_where_aux below). The report that a session returns carries the mode log with the same position per fault. */
 #include "sunxi_mmc.h"
 /* Where a write fault stopped, for the failure record of stages 33 and 34 (a watchdog reset loses the report). The detail's 26 bits: the raw interrupt status bits 15:1 in 14:0, the bus
- * timing in 16:15, the descriptor the IDMAC had reached in 22:17 (62 unreadable, 63 outside the list) and the core's error (clamped to 7) in 25:23. The record's aux field (15 bits): in
- * 8:0 the 512-byte blocks the card side had taken at the fault (SMHC_TBC0 / 512), in 12:9 the IDMAC error bits (sunxi_mmc_idst4) and in 14:13 the piece's size class
- * (sunxi_mmc_piece_class: 0 one sector, 1 two to 32, 2 33 to 255, 3 256). Protocol step 35 (the CMD25 data phase) is implied. */
+ * timing in 16:15, the descriptor the IDMAC had reached in 22:17 (61 saturated, 62 unreadable, 63 outside the list) and the core's error (clamped to 7) in 25:23. The record's aux field (15 bits): in
+ * 8:0 the 512-byte blocks the card side had taken at the fault (SMHC_TBC0 / 512, saturated at 511), in 12:9 the IDMAC error bits (sunxi_mmc_idst4) and in 14:13 the piece's size class
+ * (sunxi_mmc_piece_class: 0 one sector, 1 two to 32, 2 33 to 255, 3 256 or more). Protocol step 35 (the CMD25 data phase) is implied. */
 static inline uint64_t os_sd_where_detail(const struct sunxi_mmc *core, unsigned timing)
 {
     unsigned e = (unsigned)core->result.error; if (e > 7u) e = 7u;
@@ -14,7 +14,8 @@ static inline uint64_t os_sd_where_detail(const struct sunxi_mmc *core, unsigned
 }
 static inline uint64_t os_sd_where_aux(const struct sunxi_mmc *core)
 {
-    return (uint64_t)((core->result.tbc0 / 512u) & 511u) | (uint64_t)sunxi_mmc_idst4(core->result.dma_status) << 9 | (uint64_t)sunxi_mmc_piece_class(core->write_request.blocks) << 13;
+    uint32_t blocks = core->result.tbc0 / 512u;
+    return (uint64_t)(blocks > 511u ? 511u : blocks) | (uint64_t)sunxi_mmc_idst4(core->result.dma_status) << 9 | (uint64_t)sunxi_mmc_piece_class(core->write_request.blocks) << 13;
 }
 /* The first fault of a session, for the failure record of stages 37 to 40 (26 bits): the RINTSTS bits 15:2 of both reads (the one that raised the fault and the one taken as it was
  * raised) in 13:0, bit 18 of either (the write-busy timeout, outside the low 16 bits) in bit 14, and the source line of the check in sunxi_mmc.c that raised the fault in 25:15. */
@@ -49,13 +50,14 @@ static inline uint64_t os_sd_fault_events(const struct sunxi_mmc_card *c)
     return word;
 }
 /* Where each of those two faults stopped, for the upper half of os_sd_mode word 3, 16 bits per fault (the first in bits 47:32, the second in 63:48): the 512-byte blocks the card side had
- * taken (SMHC_TBC0 / 512) in 8:0, the IDMAC error bits in 12:9 and the piece's size class in 14:13; the descriptor the IDMAC had reached is in bits 31:26 of each fault in word 4. */
+ * taken (SMHC_TBC0 / 512, saturated at 511) in 8:0, the IDMAC error bits in 12:9 and the piece's size class in 14:13; the descriptor the IDMAC had reached is in bits 31:26 of each fault in word 4. */
 static inline uint64_t os_sd_fault_blocks(const struct sunxi_mmc_card *c)
 {
     uint64_t word = 0; unsigned seen = 0;
     for (unsigned i = 0; i < c->mode_steps && i < SUNXI_MMC_MODE_LOG && seen < 2; ++i) {
         if (c->mode_log[i].reason != SUNXI_MMC_MODE_RETUNE && c->mode_log[i].reason != SUNXI_MMC_MODE_ERRORS) continue;
-        word |= (uint64_t)((c->mode_log[i].blocks & 511u) | (c->mode_log[i].idst & 15u) << 9 | (c->mode_log[i].piece & 3u) << 13) << (32 + 16 * seen++);
+        uint32_t blocks = c->mode_log[i].blocks;
+        word |= (uint64_t)((blocks > 511u ? 511u : blocks) | (c->mode_log[i].idst & 15u) << 9 | (c->mode_log[i].piece & 3u) << 13) << (32 + 16 * seen++);
     }
     return word;
 }

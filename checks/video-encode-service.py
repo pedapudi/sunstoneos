@@ -27,15 +27,15 @@ GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/video_encode.c', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c']
-CASES = ['open-close', 'h264-stream', 'jpeg-stream', 'hang', 'quiesce', 'quiesce-fault']
+CASES = ['open-close', 'open-deadline', 'quiesce-open', 'h264-stream', 'h264-capacity', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'quiesce', 'quiesce-active', 'quiesce-fault']
 UNITS = ['checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',
          'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_jpeg_encode_tables.c',
          'drivers/storage/storage_digest.c', 'runtime/deadline.c']
 DEFINES = ['SUNSTONE_A733_OS=1', 'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_SUPERVISED=1']
 MUTANTS = [
-    ('the codec is not latched', 'if(job->codec>SS_VIDEO_CODEC_H264||(ve.codec&&ve.codec!=job->codec+1u))', 'if(job->codec>SS_VIDEO_CODEC_H264)'),
+    ('the codec is not latched', 'if(job->codec>SS_VIDEO_CODEC_H264||(ve.requested_codec&&ve.requested_codec!=job->codec+1u))', 'if(job->codec>SS_VIDEO_CODEC_H264)'),
     ('another size is accepted', 'j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format', '0'),
-    ('a fault leaves the queue standing', '    for(unsigned k=atomic_load(&ve.finished);k<atomic_load(&ve.submitted);++k)frame_done(k,-1);', '    (void)0;'),
+    ('a fault leaves the queue standing', '    for(uint64_t k=atomic_load(&ve.finished);k<atomic_load(&ve.submitted);++k)frame_done(k,-1);', '    (void)0;'),
     ('the parameter sets are left out of an IDR picture', 'const uint32_t hl=ordinal?0u:ve.h264.hlen;', 'const uint32_t hl=0u;'),
     ('the completion is not acknowledged', 'if(o->write(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||', 'if(0||'),
 ]

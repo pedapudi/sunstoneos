@@ -72,9 +72,16 @@ Little-endian, in one contiguous card extent.
 
 Registers are stored as runs: base address, count, then 16-bit values padded to 4 bytes, with a list of `(address, u16 mask, u16 zero)` for registers restored under a mask. Mode-register writes are `(channel, rank, register, value)` in write order, including MR16. At about 2 bytes per register, 64 KiB holds over 30,000 registers. On the card the header fills the unit's first sector and the payload starts at the second.
 
-## The record has its own 4 MiB unit on the card
+## Card training records have reserved extents
 
-The unit 16,384–24,575 holds the slot B header, which [boot-slots.md](../boot-slots.md#card-layout) keeps in a 4 MiB unit apart from other writes, and the vendor's SD parameter sector 24,504 and tuning pattern 24,512–24,571. The record therefore gets one 4 MiB unit at or beyond sector 40,960, assigned by the boot-slot allocation record like the slot regions (`boot-slots.py allocate --training-record`). `tools/storage-update.py` takes the `training-record` owned region from that allocation. Its plan input is a plan from `tools/training-record.py plan` or `invalidate`, every write lies inside the region, a host backup of the region precedes the write session under [docs/goal.md](../goal.md) section 4. The payload is written before the header, so an interrupted write leaves a header whose CRC fails and boot0 trains fully. Slot fallback is unaffected, because the record shares no unit with a slot header. Each card's backup must show the unit unallocated by partitions and zero or holding an earlier record.
+The vendor's SD parameter sector 24,504 and tuning pattern at sectors
+24,512–24,571 lie inside the fixed boot area. The boot-slot allocation
+assigns the training record at or beyond sector 40,960, clear of partitions
+and slots. A single record needs at least 49 sectors, including its
+separate header sector. A host backup precedes each write session. The
+writer commits the header after the payload, so a record with a mismatched
+CRC after an interruption causes boot0 to run full training.
+[Card layout](../boot-slots.md#card-layout) [Storage preservation](../goal.md)
 
 ## Card boots need a host-built boot0 variant
 
@@ -97,7 +104,12 @@ Raw instruction excerpts stay in `~/.cache/sunstoneos/evidence/dram-card-restore
 
 Only 1,024 bytes in parameter slots 8–15 (`0x476f4..0x47af4`) are available. A small Thumb bootstrap occupies them while leaving the first four bytes of every slot zero; branches skip those words. The selected set 5 at `0x47574` stays untouched. A separate timing trampoline calls boot0's original `0x4bca8` whenever restore mode is inactive, preserving all four-P-state training calls after a pre-admission rejection.
 
-Each paired 4 MiB record unit reserves its first 49 sectors for the record and sectors 64–127 for a helper of at most 32 KiB. A dedicated helper plan writes the two helper extents through the backup-first storage sessions and writes no record header, payload, boot slot or partition data. The derived boot0 embeds the unit addresses, helper length and CRC, so a stale helper cannot execute merely because a record is valid. Helper and boot0 updates can temporarily force full training without invalidating either saved record.
+Each paired extent reserves its first 49 sectors for the record and sectors
+64–127 for a helper of at most 32 KiB. A helper plan writes those two helper
+extents through the backup-first storage sessions. The derived boot0 embeds
+the extent addresses, helper length and CRC. The CRC check rejects a stale
+helper even if the record is valid. Helper and boot0 updates can temporarily
+force full training while both saved records still pass validation.
 
 The bootstrap uses the one-sector PIO interface to load the helper into `0x92000..0x9a000` and checks the complete helper CRC before entering it. A successful read with a bad helper CRC may try the other copy; a card-read error or deadline expiry stores an SRAM error and stops, without retrying storage or entering full training with uncertain controller state. The bootstrap saves `r0`, `r1`, callee-saved registers, the return address and the original stack pointer, and restores them before the one fallback `init_DRAM` call with its original two arguments.
 
@@ -200,7 +212,13 @@ The last four are mismatches. The runner writes every entry to `survey.json`, re
 
 ## Two-copy host selection and standby update
 
-The host tools reuse `boot-slots.py` allocations and `storage-update.py` backup-first sessions. The record bytes remain version 1, and single-unit allocations keep their behavior. The allocation field `training_records` assigns copies A and B to two separate 4 MiB units; it cannot coexist with `training_record`. Both units lie beyond the boot area, outside slots and partitions, and inside the backed-up image. Allocation reads the actual ordinary-file backup and records its capacity and hash; it does not establish a physical reservation.
+The host tools use `boot-slots.py` allocations and `storage-update.py`
+backup-first sessions. The record bytes are version 1. The allocation field
+`training_records` assigns copies A and B to separate extents and is
+mutually exclusive with `training_record`. The extents lie beyond the boot
+area, outside slots and partitions, and inside the backed-up image. The
+allocation records the backup's capacity and hash. Physical deployment also
+requires reviewed ownership of the record extents.
 
 `training-record.py select --allocation ALLOCATION --card-image IMAGE --record REFERENCE --restore-set ANALYSIS` reads each header before its bounded payload, checks both CRCs and the admitted RAM-restore profile (chip ID, boot0 identity, selected parameter CRC, temperature sentinel, size, register addresses and masks). It chooses the eligible copy with the highest 64-bit generation, A first on a tie. None eligible means `full-training`, before any parameter or PHY edit. The reference is a record from `from-capture` and the fixed analysis file is `restore-set-v4.json`. `plan-standby` takes the same arguments and `--output DIRECTORY`; its `plan.json` becomes the `--slot-plan` input to `storage-update.py plan`.
 

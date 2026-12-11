@@ -180,10 +180,30 @@ and the prediction then gets the measured DC rule as a stated, tested model of t
 
 ## Stage 2 so far: streaming on one open, board result
 
-Interface: `ss_video_encode_submit` and `ss_video_encode_reap` queue pictures (four ahead) on one open; `ss_video_encode_jpeg` is one
-picture through the same queue. The application's two regions are mapped for the device whole, once, so a ring of pictures inside them
-costs no mapping; each picture's extents are page aligned, the output capacity is the job's, and the owner cleans the picture's lines and
-cleans-and-invalidates the output's by range. Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 8
+`ss_video_encode_open_stream` reserves one application-mapped record for each submitted and unreaped picture the client declares.
+`ss_video_encode_submit` and `ss_video_encode_reap` use this queue. Each record contains a request and its answer.
+The owner copies a request into private memory before resolving its addresses. It needs two private records to overlap
+one JPEG picture's preparation with the preceding picture's encode. The owner prepares a successor during an active encode
+only when their output spans are disjoint. Applications keep output spans separate until reaping their answers.
+`ss_video_encode_picture` submits and reaps one picture.
+
+`ss_video_encode_open_stream_until`, `ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute
+deadline in counter microseconds. The plain calls use the session's application finish time. An application without a finish
+time supplies the deadline explicitly. Returning sessions limit the deadline to the CPU return cutoff. The open also observes
+the power provider's supply and transition deadlines. Each picture's deadline covers queued work, register accesses, the
+interrupt wait and result publication. An expired queued picture is refused before starting the encoder.
+
+The encoder closes by the supervisor's return deadline. A manual close uses the OS failure-return allowance, clipped to the
+session guard. If a return starts while the owner is waiting for an encoder interrupt, the supervisor wakes the owner.
+The owner can retire an interrupt it has already observed. A picture still waiting for its interrupt takes the fault close,
+which resets the encoder before detaching its mappings.
+
+The owner maps each application region once for the device. Every picture's extents are page aligned.
+The owner cleans the input cache lines and cleans and invalidates the output cache lines by range.
+The JPEG writer programs the whole admitted span in the stream size register
+(`ENC+0xb8c`) in bits. Its maximum representable page-aligned capacity is `(UINT32_MAX / 8) & ~4095` bytes. The file,
+including the CPU-written end marker, must fit the job's span.
+[Allwinner encoder register definitions](https://github.com/allwinner-zh/media-codec/blob/a912bbe300d522e199001bd903bab22e54eff37b/sunxi-cedarx/SOURCE/vencoder/include/video_enc_reg.h#L52-L56). Picture 0 runs the executor's full sequence. Each later picture starts with one batch of 8
 stores (the 6 words that carry the job, the output bit position and the trigger, plain stores to the Device mapping and one barrier) and finishes under one hold
 (status, acknowledgment, bit count). While the device encodes picture n the owner prepares n+1; at the interrupt it finishes n, starts n+1
 and only then does n's remaining work.
@@ -346,8 +366,13 @@ only, mapped whole, as for JPEG) and those nine extents. Each picture is served 
 4. the fault scan of master 3, the ring's range dropped from the cache, the parameter sets (IDR) and the entropy data copied into the application's output region;
 5. the answer: size, status, stamps, and `SS_VIDEO_ENCODE_DONE_KEY` for an IDR picture.
 
-A picture that does not fit its output slot is refused (the stream goes on, and the application sees the sizes in the answer); a picture needing more than 2 MiB cannot be written (the ring is 4 MiB and
-the executor starts a picture at most 2 MiB into it).
+The H.264 stream declaration can give the maximum size of a complete Annex B access unit, including the parameter sets.
+A zero declaration uses the registered output region's capacity, up to the stream size register's page-aligned limit of
+`(UINT32_MAX / 8) & ~4095` bytes. The owner maps a private bitstream ring for one access unit because it copies each picture
+before starting the next one. The executor starts at offset zero when the remaining contiguous space would run out.
+A picture whose finished access unit exceeds its job's output span is refused without copying it. The stream continues if
+the access unit fit the private ring.
+[Allwinner encoder register definitions](https://github.com/allwinner-zh/media-codec/blob/a912bbe300d522e199001bd903bab22e54eff37b/sunxi-cedarx/SOURCE/vencoder/include/video_enc_reg.h#L52-L56).
 
 ### Board results (640 by 480 and 1280 by 720, PLL_VE1 at 624 MHz, 36 pictures each, port 3-1)
 

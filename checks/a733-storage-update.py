@@ -26,6 +26,7 @@ def refused(action):
 
 def planned_card_update(host,fixture,base,Session,passed):
     """Plan a boot-card install from a boot-slot plan, then run each session."""
+    from sd_status_fixture import backup_status
     slots=host.tool_module('boot_slots','boot-slots.py')
     work=fixture/'card-plan';work.mkdir()
     sectors=131072
@@ -38,7 +39,8 @@ def planned_card_update(host,fixture,base,Session,passed):
     card[32800*512:32834*512]=pattern(34*512,3)
     original=bytes(card);image=work/'card.img';image.write_bytes(original)
     allocation=work/'allocation.json'
-    tool('allocate','--backup',image,'--slot-a','40960:8192','--slot-b','49152:8192','--output',allocation)
+    tool('allocate','--backup',image,'--slot-a','40960:8192','--slot-b','49152:8192',
+         '--allocation-unit-sectors',8192,'--output',allocation)
     boot0,package=pattern(245760,4),pattern(16384+1024,5)
     container=bytearray(20<<20);container[8192:8192+len(boot0)]=boot0;container[16793600:16793600+len(package)]=package
     (work/'synthetic.microsd-monitor-container.bin').write_bytes(container)
@@ -51,8 +53,22 @@ def planned_card_update(host,fixture,base,Session,passed):
          '--asset',f'{work/"asset"}@0x44000000','--container',work/'synthetic.manifest.json','--output',work/'slot-plan')
     slot_plan=work/'slot-plan'/'plan.json'
     record=dict(kind=1,host=0,cid=base['cid'],sectors=sectors,target=dict(port='model',sysfs='model'))
-    refused(lambda:host.plan(slot_plan,allocation,image,dict(record,kind=2),work/'refused-card'))
-    planned=host.plan(slot_plan,allocation,image,record,work/'update-plan')
+    unmeasured = work/'unmeasured.json'
+    unmeasured.write_text(json.dumps({k:v for k,v in json.loads(allocation.read_text()).items()
+                                     if k != 'allocation_unit_sectors'}))
+    unmeasured_plan = slot_plan.parent/'unmeasured-plan.json'
+    unmeasured_plan.write_text(json.dumps(dict(json.loads(slot_plan.read_text()),
+                                               allocation_sha256=slots.sha(unmeasured.read_bytes()))))
+    status=backup_status(record,8,4096,uhs_code=9,uhs_sectors=8192)
+    refused(lambda:host.plan(slot_plan,allocation,image,record,work/'refused-missing-status'))
+    refused(lambda:host.plan(unmeasured_plan,unmeasured,image,record,work/'refused-geometry',sd_status_report=status))
+    refused(lambda:host.plan(slot_plan,allocation,image,dict(record,cid=[1,2,3,4]),work/'refused-cid',sd_status_report=status))
+    refused(lambda:host.plan(slot_plan,allocation,image,record,work/'refused-capacity',
+                             sd_status_report=backup_status(dict(record,sectors=sectors+1),9,8192)))
+    refused(lambda:host.plan(slot_plan,allocation,image,record,work/'refused-au',sd_status_report=backup_status(record,8,4096)))
+    refused(lambda:host.plan(slot_plan,allocation,image,dict(record,kind=2),work/'refused-card',sd_status_report=status))
+    planned=host.plan(slot_plan,allocation,image,record,work/'update-plan',sd_status_report=status)
+    assert planned['sd_status_report_sha256']==slots.sha(status)
     sessions=planned['sessions']
     assert [s['name'] for s in sessions]==['payload','header','boot0','monitor-package'] and not planned['skipped']
     assert [(s['first'],s['blocks']) for s in sessions[2:]]==[(16,480),(32800,34)]
@@ -62,11 +78,11 @@ def planned_card_update(host,fixture,base,Session,passed):
     passed.append('boot-slot plan with container becomes four single-range sessions; gaps and the stock backup unit stay unplanned')
     # A changed card, a write outside its region and a foreign session refuse.
     changed=work/'changed.img';changed.write_bytes(original[:8192*512]+b'x'+original[8192*512+1:])
-    refused(lambda:host.plan(slot_plan,allocation,changed,record,work/'refused-changed'))
+    refused(lambda:host.plan(slot_plan,allocation,changed,record,work/'refused-changed',sd_status_report=status))
     forged=work/'forged-plan';shutil.copytree(work/'slot-plan',forged)
     value=json.loads((forged/'plan.json').read_text());value['writes'][3]['first_sector']=24576
     (forged/'plan.json').write_text(json.dumps(value))
-    refused(lambda:host.plan(forged/'plan.json',allocation,image,record,work/'refused-region'))
+    refused(lambda:host.plan(forged/'plan.json',allocation,image,record,work/'refused-region',sd_status_report=status))
     store=host.ProtectedDirectory(work/'update-plan')
     try:
         for index,session in enumerate(sessions):
@@ -101,7 +117,7 @@ def planned_card_update(host,fixture,base,Session,passed):
     try:assert slots.public(slots.inspect(fd,count))['selected']=='A'
     finally:os.close(fd)
     passed.append('each planned session runs a connected backup and update; slot A verifies and no other sector changes')
-    again=host.plan(slot_plan,allocation,image,record,work/'repeat-plan')
+    again=host.plan(slot_plan,allocation,image,record,work/'repeat-plan',sd_status_report=status)
     assert not again['sessions'] and [s['name'] for s in again['skipped']]==['payload','header','boot0','monitor-package']
     passed.append('ranges that already hold their planned bytes are skipped')
 
@@ -115,9 +131,9 @@ def high_speed(host,fixture,base,Session,passed):
     def backup(name,grant,media):
         session=Session(grant,media,'hs');client=host.Client(session.exchange,grant)
         with host.ProtectedDirectory(work/name,True) as store:host.backup(client,store)
-        session.close();assert session.output.read_bytes()==media.read_bytes() and client.read_blocks==8
+        session.close();assert session.output.read_bytes()==media.read_bytes() and client.read_blocks==9
         return client.sequence
-    # INFO, three BACKUP chunks of 8, 8 and 4 sectors, SEAL and FINISH.
+    # INFO, three BACKUP chunks, SEAL and FINISH.
     assert backup('backup',read,work/'initial.bin')==6
     def apply(name,prior,source,nonce,media,expected):
         g=dict(read,mode=1,nonce=nonce*32)
@@ -132,7 +148,7 @@ def high_speed(host,fixture,base,Session,passed):
     written=apply('update','backup',work/'candidate.bin','e2',work/'initial.bin',candidate)
     current=dict(read,nonce='e3'*32);backup('current-backup',current,written)
     apply('restore','current-backup',work/'backup/backup.bin','e4',written,initial)
-    passed.append('SD profile two: eight-sector backup reads, one-sector CMD24 writes with readback and restoration')
+    passed.append('PIO SD profile two: backup reads fit the command deadline; one-sector CMD24 writes with readback and restoration')
 
 
 def info_stride(host,base,passed):
@@ -180,8 +196,21 @@ def dma_cases(host,fixture,base,Session,passed):
     passed.append('DMA clean/invalidate failures and USB loss/deadline expiry retain borrowed readback, range and leases without media writes')
     session=Session(grant,media,'hs');client=host.Client(session.exchange,grant)
     with host.ProtectedDirectory(work/'legacy',True) as store:host.backup(client,store)
-    session.close();assert client.read_blocks==8 and client.sequence==12
-    passed.append('unchanged PIO high-speed image advertises 8 and reads the same 67 sectors in 9 commands')
+    session.close();assert client.read_blocks==9 and client.sequence==11
+    passed.append('PIO high-speed image reads 67 sectors in eight deadline-sized commands')
+    # Eight blocks fit 850 ms at 50 MHz on four lines and need over 880 ms
+    # at 400 kHz on one line. INFO retains the nominal stride in both cases.
+    short_media=work/'short-media';short_media.write_bytes(initial[:8*512])
+    short_grant=dict(grant,blocks=8)
+    session=Session(short_grant,short_media,'hs-short');client=host.Client(session.exchange,short_grant)
+    with host.ProtectedDirectory(work/'hs-short',True) as store:host.backup(client,store)
+    session.close();assert client.read_blocks==9 and session.output.read_bytes()==short_media.read_bytes()
+    session=Session(short_grant,short_media,'pio-short');client=host.Client(session.exchange,short_grant)
+    client.identify();assert client.read_blocks==9
+    try:client.call(2,0);assert False, 'PIO read exceeds its clipped command deadline'
+    except RuntimeError:pass
+    session.close();assert session.output.read_bytes()==short_media.read_bytes()
+    passed.append('an identical eight-sector tail fits a clipped deadline only at the higher admitted clock and width')
     info_stride(host,grant,passed)
 
 def main():
@@ -242,7 +271,7 @@ def main():
         run(flags+['-M','-MF',evidence/f'host-{i}.d',source],f'host-dependencies-{i}.log')
     for i, source in enumerate(native_sources):
         run(native+['-M','-MF',evidence/f'native-{i}.d',source],f'native-dependencies-{i}.log')
-    paths = {root/s for s in sources+native_sources+['checks/a733-mmc-sdc3.c','checks/sunxi-mmc-write.c','checks/a733-mmc-platform.py','checks/a733-mmc-sdc3.py','checks/sunxi-mmc-write.py']+['checks/a733-storage-update.py','tools/storage-update.py','tools/boot-slots.py','tools/check-a733-smp.py','checks/sunxi-mmc.c','checks/a733-mmc-platform.c']}
+    paths = {root/s for s in sources+native_sources+['checks/a733-mmc-sdc3.c','checks/sunxi-mmc-write.c','checks/a733-mmc-platform.py','checks/a733-mmc-sdc3.py','checks/sunxi-mmc-write.py']+['checks/a733-storage-update.py','tools/storage-update.py','tools/boot-slots.py','tools/card_ddr_layout.py','tools/check-a733-smp.py','checks/sunxi-mmc.c','checks/a733-mmc-platform.c','checks/sd_status_fixture.py','apps/sd-backup-probe/input.py']}
     paths.add(Path(compiler).resolve())
     for dep in evidence.glob('*.d'):
         paths.update((root/p).resolve() for p in dep.read_text().replace('\\\n',' ').split(':',1)[1].split())
@@ -295,7 +324,7 @@ def main():
     client=host.Client(session.exchange,base)
     with host.ProtectedDirectory(fixture/'backup',True) as store:
         host.backup(client,store)
-    session.close();assert session.output.read_bytes()==initial and client.read_blocks==8
+    session.close();assert session.output.read_bytes()==initial and client.read_blocks==9
     passed.append('actual card/platform/provider backup to protected fsynced host bytes')
     def prepared(path,prior,source,nonce):
         g=dict(base,mode=1,nonce=nonce*32)

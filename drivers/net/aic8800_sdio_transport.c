@@ -24,6 +24,10 @@ enum { BLOCK_LO_READ, BLOCK_HI_READ, BLOCK_LO_WRITE, BLOCK_HI_WRITE,
     POWER_SLEEP, POWER_WAKE, POWER_AWAKE, SOFT_READ, SOFT_CLEAR,
     SETUP_WAKE, SETUP_AWAKE, HOST_READY, HOST_BYTE_MODE, HOST_WAKE, HOST_AWAKE };
 #define SETUP_OPERATION 2u
+#define D80_SOFT_INTERRUPT (1u << 7)
+#define D80_RX_STATUS_MASK (D80_SOFT_INTERRUPT - 1u)
+#define D80_SHORT_COUNT_MASK (AIC8800_D80_RX_FUNCTION_BIT - 1u)
+_Static_assert(AIC8800_TRANSPORT_RX_BYTES <= SUNXI_SDIO_MAX_BYTES, "D80 receive fits CMD53");
 /* Data flow control, after the vendor's aicwf_sdio_tx_process (aic8800_fdrv/aicwf_sdio.c). Function 1 register 3 counts
  * the chip's free buffers. A data frame needs more than DATA_RESERVE free, which leaves buffers for commands (the
  * vendor's DATA_FLOW_CTRL_THRESH). The vendor spends a reading at once, on one aggregate of at most the count less
@@ -616,12 +620,15 @@ static int admit(struct aic8800_sdio_transport *t, uint64_t now)
                      t->tx_bytes, &r);
         radio_timeline_log(t->timeline,RADIO_TL_TX_START,t->data_tx?t->data->lent:0u,
             (unsigned)((t->data_tx?t->data->request_bytes:t->tx_bytes)/4u)); break;
-    case RX: radio_timeline_log(t->timeline,RADIO_TL_RX_READ,(unsigned)((t->rx_bytes+511u)/512u),(unsigned)(t->rx_bytes/4u));
+    case RX: radio_timeline_log(t->timeline,RADIO_TL_RX_READ,
+            (unsigned)((t->rx_bytes+AIC8800_D80_BLOCK_BYTES-1u)/AIC8800_D80_BLOCK_BYTES),
+            (unsigned)(t->rx_bytes/4u));
 #ifdef SUNSTONE_RADIO_CEILING
         if (t->data) aic8800_ceiling_read_started(t->data->ceiling, (uint32_t)t->rx_bytes);
 #endif
         ok = sdio_card_cmd53(t->card, 1, 0x0f, 0, 0,
-                     t->rx_bytes > 512 ? 512 : 0, t->rx, t->rx_bytes, &r); break;
+                     t->rx_bytes > AIC8800_D80_BLOCK_BYTES ? AIC8800_D80_BLOCK_BYTES : 0,
+                     t->rx, t->rx_bytes, &r); break;
     default: return 0;
     }
     if (!ok) return 0;
@@ -649,7 +656,8 @@ static void settle(struct aic8800_sdio_transport *t,uint64_t now)
 static void rx_size(struct aic8800_sdio_transport *t, size_t bytes)
 {
     t->rx_bytes = bytes; t->cursor = 0;
-    if (!bytes || bytes > sizeof(t->rx) || (bytes & 3) || (bytes > 512 && bytes % 512)) {
+    if (!bytes || bytes > sizeof(t->rx) || (bytes & 3) ||
+        (bytes > AIC8800_D80_BLOCK_BYTES && bytes % AIC8800_D80_BLOCK_BYTES)) {
         fail(t, AIC8800_TRANSPORT_RX_BOUNDS); return;
     }
     t->phase = RX;
@@ -674,8 +682,11 @@ static void slow_confirmation(struct aic8800_sdio_transport *t, uint64_t now)
 /* A receive status (function 1 register 4): nothing waiting, or the blocks or byte length of the next read. */
 static void rx_status(struct aic8800_sdio_transport *t, uint64_t now, uint8_t value)
 {
-    t->rx_idle = !(value & 0x7fu);
-    if (!(value & 0x7fu)) {
+    /* The soft interrupt was acknowledged separately. Bit 7 carries no
+     * length and would make every function-1 report select the short count. */
+    unsigned count = value & D80_RX_STATUS_MASK;
+    t->rx_idle = count == 0;
+    if (t->rx_idle) {
         /* The latch was acknowledged before this read; one seen since
          * keeps the declared protocol cadence instead of a wait. */
         if(t->card->host->events)t->irq_wait=!t->card->host->sdio_pending;
@@ -684,11 +695,13 @@ static void rx_status(struct aic8800_sdio_transport *t, uint64_t now, uint8_t va
         t->phase = t->runtime ? RUNTIME_STEP : RX_STATUS;
         return;
     }
-    if ((value | 8u) > 120u) {
-        if ((value | 8u) == 127u) t->phase = RX_LENGTH;
-        else rx_size(t, (value & 7u) * 512u);
-    } else if (value == 120) t->phase = RX_LENGTH;
-    else rx_size(t, (value & 0x7fu) * 512u);
+    const unsigned channel_code = count | AIC8800_D80_RX_FUNCTION_BIT;
+    if (count == AIC8800_D80_RX_BYTE_MODE || channel_code == D80_RX_STATUS_MASK) {
+        t->phase = RX_LENGTH;
+        return;
+    }
+    if (channel_code > AIC8800_D80_RX_BYTE_MODE) count &= D80_SHORT_COUNT_MASK;
+    rx_size(t, count * AIC8800_D80_BLOCK_BYTES);
 }
 static void completed(struct aic8800_sdio_transport *t, uint64_t now)
 {
@@ -866,9 +879,9 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             if ((value & 0x7fu) && t->unlatched.found < UINT32_MAX) ++t->unlatched.found;
             if ((value & 0x7fu) > t->unlatched.blocks_max) t->unlatched.blocks_max = (uint8_t)(value & 0x7fu);
         }
-        /* The chip's soft interrupt: read register 1 and write it back less bit 0, then take the status as the
-         * vendor does (aicwf_sdio_hal_irqhandler for the D80). */
-        if (value & 0x80) { t->phase = SOFT_READ; break; }
+        /* Read register 1 and write it back with bit 0 cleared before
+         * using the length from the original status. */
+        if (value & D80_SOFT_INTERRUPT) { t->phase = SOFT_READ; break; }
         rx_status(t, now, value); break;
     case SOFT_READ: t->soft_pending = (uint8_t)(value & ~1u); t->phase = SOFT_CLEAR; break;
     case SOFT_CLEAR: rx_status(t, now, t->raw_rx_status); break;
@@ -880,7 +893,11 @@ static void completed(struct aic8800_sdio_transport *t, uint64_t now)
             delay(t, now, us_ticks(t, WAKE_GAP_US)); break; }
         if (value & 1u) ++t->power.missed;
         ++t->power.wakes; t->power.asleep = 0; t->power.active_at = now; t->phase = t->power.resume; break;
-    case RX_LENGTH: t->byte_length = value; rx_size(t, (size_t)value * 4); break;
+    case RX_LENGTH:
+        t->byte_length = value;
+        if (value > AIC8800_D80_BLOCK_BYTES / 4u) fail(t, AIC8800_TRANSPORT_RX_BOUNDS);
+        else rx_size(t, (size_t)value * 4u);
+        break;
     case PROBE_READ:
         (t->probe.stage == 1 ? t->probe.before : t->probe.after)[t->probe.index] = value;
         if (++t->probe.index < 4u) break;

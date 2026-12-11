@@ -30,7 +30,7 @@ static const unsigned parent_mhz[3][8]={{24,0,0,600},{24,0,800,600,480},{24,600,
 int a733_usb2_platform_outside(struct a733_usb2_platform *p,const void *v,size_t n)
 {
     return p&&p->self==p&&a733_ranges_disjoint(p,sizeof(*p),v,n)&&
-        a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),v,n)&&a733_ranges_disjoint(p->rails,sizeof(*p->rails),v,n)&&
+        a733_clock_storage_disjoint(p->clocks,v,n)&&a733_rail_storage_disjoint(p->rails,v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&a733_ranges_disjoint(p->pck,sizeof(*p->pck),v,n)&&
         a733_ranges_disjoint(p->typec,sizeof(*p->typec),v,n)&&p->ops.outside(p->cookie,v,n)==1&&
         a733_pmic_outside(p->pmic,v,n)==1&&
@@ -45,7 +45,7 @@ static int supported(uint32_t revision)
 static int valid(const struct a733_usb2_platform_config *c)
 {
     if(!c->owner||!c->identity||!c->topology||!c->deadline||c->lifetime_deadline<c->deadline||
-        c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->pck_client>=A733_GPU_RESOURCE_CLIENTS||c->supply_uv[0]!=c->supply_uv[1])return 0;
+        c->topology_mode>2||(c->topology_mode&&!c->superspeed)||c->superspeed>1||c->companion_root>1||(c->companion_root&&!c->superspeed)||c->supply_uv[0]!=c->supply_uv[1])return 0;
     for(unsigned i=0;i<A733_USB2_SUPPLIES;++i)if(!c->supply_uv[i])return 0;
     if(c->revision&&!supported(c->revision))return 0;
     for(unsigned i=0;i<3;++i){unsigned m=parent_mhz[i][(c->fabric[i]>>24)&7],d=(c->fabric[i]&31)+1;
@@ -59,13 +59,13 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
     struct a733_typec *typec)
 {
     if(!p||p->self||!c||!o||!clocks||!rails||!pmic||!pck||!typec||
-        !clocks->initialized||rails->self!=rails||pmic->self!=pmic||!pck->initialized||
+        !clocks->initialized||rails->self!=rails||pmic->self!=pmic||!a733_gpu_resources_client(pck,c->pck_client)||
         typec->self!=typec||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||!valid(c)||!o->now||!o->current||
         (c->superspeed&&(!o->read16||!o->write16||typec->config.source_ma<900))||
         !o->admit||!o->enter||!o->leave||!o->retain||!o->read||!o->write||!o->outside||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
-        !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||!a733_ranges_disjoint(p,sizeof(*p),rails,sizeof(*rails))||
+        !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_rail_storage_disjoint(rails,p,sizeof(*p))||
         !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||!a733_ranges_disjoint(p,sizeof(*p),pck,sizeof(*pck))||
         !a733_ranges_disjoint(p,sizeof(*p),typec,sizeof(*typec))||o->outside(cookie,p,sizeof(*p))!=1||
         a733_pmic_outside(pmic,p,sizeof(*p))!=1||

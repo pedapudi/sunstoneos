@@ -14,7 +14,8 @@ int main(void)
     _Static_assert(A733_CLOCK_SDC2==(UINT64_C(1)<<57),"SDC2 allocation");
     _Static_assert(A733_CLOCK_SDC3==(UINT64_C(1)<<58),"SDC3 allocation");
     struct a733_clock_leases r={0};
-    assert(a733_clock_leases_init(&r,now,NULL));
+    static struct a733_clock_holder clock_holders[5];
+    assert(a733_clock_leases_init(&r,now,NULL,A733_CLOCK_HOLDERS(clock_holders)));
     const a733_clock_mask_t local[]={A733_CLOCK_SDC0,A733_CLOCK_SDC1,A733_CLOCK_SDC2,A733_CLOCK_SDC3};
     const a733_clock_mask_t parent=A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC;
     struct a733_clock_token live[4],out={.id=999},saved=out;
