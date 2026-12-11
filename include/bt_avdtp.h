@@ -10,7 +10,7 @@
 #define BT_AVDTP_PAYLOAD BT_L2CAP_MTU
 /* The A2DP media packet has a 12-byte RTP header and a 1-byte SBC header. */
 #define BT_AVDTP_SBC_HEADER 13u
-/* Stream endpoint states from AVDTP1.3 section 9 for the one SBC sink. */
+/* Stream endpoint states from AVDTP 1.3 section 9. */
 enum bt_avdtp_stream { BT_AVDTP_IDLE, BT_AVDTP_CONFIGURED, BT_AVDTP_OPEN,
     BT_AVDTP_STREAMING, BT_AVDTP_CLOSING, BT_AVDTP_ABORTING };
 enum bt_avdtp_error { BT_AVDTP_OK, BT_AVDTP_LOWER, BT_AVDTP_EXPIRED,
@@ -33,9 +33,10 @@ struct bt_avdtp {
     struct bt_l2cap *l2cap;
     int (*policy)(void *,uint64_t,uint16_t,unsigned);
     void *context;
+    int (*receive)(void *,const uint8_t *,size_t,unsigned frames,unsigned gap);
     uint64_t link, signal, media, tx_serial, deadline, response_us, close_deadline;
     uint64_t next_serial, dropped, invalid, gaps;
-    uint64_t source_setup_by, request_by, remote_endpoints;
+    uint64_t source_setup_by, request_by, remote_endpoints, media_retired;
     struct bt_avdtp_rtp rtp;
     uint8_t capabilities[4], configuration[4], response[BT_AVDTP_RESPONSE];
     unsigned response_length, int_seid, closing, sequence_valid;
@@ -60,6 +61,12 @@ struct bt_avdtp {
 int bt_avdtp_init(struct bt_avdtp *,struct bt_l2cap *,const uint8_t capabilities[4],uint64_t response_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,
     struct bt_avdtp_media *,unsigned slot_count);
+/* A sink that copies directly into its consumer's event ring. The callback
+ * borrows only this call's verified SBC data, returns 1 for publication,
+ * 0 to count a dropped packet, or -1 on terminal consumer failure. */
+int bt_avdtp_init_receiver(struct bt_avdtp *,struct bt_l2cap *,const uint8_t capabilities[4],uint64_t response_us,
+    int (*policy)(void *,uint64_t,uint16_t,unsigned),
+    int (*receive)(void *,const uint8_t *,size_t,unsigned,unsigned),void *context);
 /* One A2DP source endpoint. SBC masks describe the formats the application
  * can encode. The source initiates the stream on a secure ACL link and uses
  * the caller's RTP sequence, sample timestamp and synchronization source. */
@@ -93,8 +100,8 @@ int bt_avdtp_send(struct bt_avdtp *,uint8_t *packet,size_t bytes,uint64_t deadli
 /* Oldest published media; release it by serial to free the slot. */
 const struct bt_avdtp_media *bt_avdtp_media(const struct bt_avdtp *);
 int bt_avdtp_release_media(struct bt_avdtp *,uint64_t serial);
-/* Local shutdown: stop responses, close the media then the signaling channel
- * after outstanding response retirement, and release both after confirmed
- * closure. Published media stays readable. Exact1/-1. */
+/* Local shutdown closes the media then the signaling channel and releases
+ * them after lower completion. A streaming source first sends CLOSE.
+ * Published sink media stays readable. Exact1/-1. */
 int bt_avdtp_close(struct bt_avdtp *,uint64_t deadline);
 #endif

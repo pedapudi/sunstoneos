@@ -20,24 +20,54 @@ static int disjoint(struct bt_sdp_server *s)
        !bt_l2cap_storage_disjoint(l,s->sessions,bytes)||!bt_acl_lower_disjoint(l->acl,s->sessions,bytes))return 0;
     s->lower_checked=1;return 1;
 }
-int bt_sdp_server_init(struct bt_sdp_server *s,struct bt_l2cap *l,const struct bt_sdp_ag_profile *p,
-    uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,struct bt_sdp_server_session *sessions,unsigned count)
+static int init(struct bt_sdp_server *s,struct bt_l2cap *l,
+    uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,
+    struct bt_sdp_server_session *sessions,unsigned count)
 {
-    if(!s || !l || !p || !policy || s->initialized || l->state!=BT_L2CAP_OFF || !response || query<response ||
+    if(!s || !l || !policy || s->initialized || l->state==BT_L2CAP_FAULT || !response || query<response ||
        !count||count>BT_L2CAP_DYNAMIC_CIDS||!bt_classic_span(sessions,count,struct bt_sdp_server_session)||
        !bt_range_disjoint(s,sizeof(*s),sessions,count*sizeof(*sessions))||
-       !bt_range_disjoint(p,sizeof(*p),sessions,count*sizeof(*sessions))||
        !bt_l2cap_storage_disjoint(l,sessions,count*sizeof(*sessions))||
-       !bt_l2cap_storage_disjoint(l,s,sizeof(*s))||!bt_range_disjoint_empty(s,sizeof(*s),p,sizeof(*p))||
+       !bt_l2cap_storage_disjoint(l,s,sizeof(*s)))return -1;
+    for(unsigned i=0;i<count;++i)sessions[i]=(struct bt_sdp_server_session){0};
+    *s=(struct bt_sdp_server){.l2cap=l,.sessions=sessions,.session_count=count,.policy=policy,.context=ctx,
+        .response_us=response,.query_us=query,.next_query=1,.initialized=1};
+    return 1;
+}
+int bt_sdp_server_init(struct bt_sdp_server *s,struct bt_l2cap *l,const struct bt_sdp_ag_profile *p,
+    uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,
+    struct bt_sdp_server_session *sessions,unsigned count)
+{
+    if(!s || !l || !p || l->state!=BT_L2CAP_OFF ||
+       !bt_range_disjoint(p,sizeof(*p),sessions,count*sizeof(*sessions))||
+       !bt_range_disjoint(s,sizeof(*s),p,sizeof(*p))||
        (p->handle && (p->handle<0x10000 || !p->rfcomm_channel || p->rfcomm_channel>30 || p->version!=0x0109)) ||
        (!p->handle && (!p->sink_handle || p->rfcomm_channel || p->version || p->brsf_features || p->supported_features || p->network)) ||
        p->supported_features>63 || p->supported_features!=((p->brsf_features&31)|((p->brsf_features>>4)&32)) ||
        p->network!=((p->brsf_features>>5)&1) || (p->brsf_features&~0x3ffu) ||
        (p->sink_handle && (p->sink_handle<0x10000 || p->sink_handle==p->handle || !p->sink_features)) ||
        p->sink_features>15 || (!p->sink_handle && p->sink_features))return -1;
-    for(unsigned i=0;i<count;++i)sessions[i]=(struct bt_sdp_server_session){0};
-    *s=(struct bt_sdp_server){.l2cap=l,.sessions=sessions,.session_count=count,.profile=*p,.policy=policy,.context=ctx,
-        .response_us=response,.query_us=query,.next_query=1,.initialized=1};return 1;
+    if(init(s,l,response,query,policy,ctx,sessions,count)!=1)return -1;
+    s->profile=*p;
+    return 1;
+}
+int bt_sdp_server_init_audio(struct bt_sdp_server *s,struct bt_l2cap *l,const struct bt_sdp_audio_profile *p,
+    uint64_t response,uint64_t query,int (*policy)(void *,uint64_t,uint16_t,unsigned),void *ctx,
+    struct bt_sdp_server_session *sessions,unsigned count)
+{
+    if(!s || !p || !bt_range_disjoint(s,sizeof(*s),p,sizeof(*p)) ||
+       !bt_range_disjoint(p,sizeof(*p),sessions,count*sizeof(*sessions)))return -1;
+    const uint32_t handles[]={p->sink_handle,p->source_handle,p->target_handle,p->controller_handle};
+    unsigned found=0;
+    for(unsigned i=0;i<sizeof(handles)/sizeof(handles[0]);++i) {
+        if(!handles[i])continue;
+        if(handles[i]<0x10000)return -1;
+        for(unsigned j=0;j<i;++j)if(handles[i]==handles[j])return -1;
+        ++found;
+    }
+    if(!found || init(s,l,response,query,policy,ctx,sessions,count)!=1)return -1;
+    s->audio=*p;
+    return 1;
 }
 int bt_sdp_server_admit(void *ctx,uint64_t link,uint16_t psm,unsigned incoming)
 {
@@ -88,19 +118,37 @@ static int uuid(const uint8_t *p,struct de v,unsigned target)
     return v.type==3 && (v.length==2?b16(p+v.at)==target:
         b32(p+v.at)==target && (v.length==4 || eq(p+v.at+4,tail,12)));
 }
-/* All UUIDs actually contained in the immutable records: bit0 server,
- * bit1 AG, bit2 sink. MALFORMED is outside every record mask. */
-#define MALFORMED 8u
-static unsigned matches(const uint8_t *p,unsigned n,unsigned *at,unsigned sink)
+enum {SERVER,AG,SINK,SOURCE,TARGET,CONTROLLER,RECORDS};
+#define RECORD(kind) (1u<<(kind))
+#define MALFORMED RECORD(RECORDS)
+static uint32_t handle(const struct bt_sdp_server *s,unsigned kind)
+{
+    switch(kind) {
+    case AG:return s->profile.handle;
+    case SINK:return s->profile.sink_handle?s->profile.sink_handle:s->audio.sink_handle;
+    case SOURCE:return s->audio.source_handle;
+    case TARGET:return s->audio.target_handle;
+    case CONTROLLER:return s->audio.controller_handle;
+    default:return 0;
+    }
+}
+/* Match only UUIDs present in each advertised record. */
+static unsigned matches(const uint8_t *p,unsigned n,unsigned *at,unsigned enabled)
 {
     struct de list,v;if(!de(p,n,*at,&list) || list.type!=6 || !list.length)return MALFORMED;
-    unsigned mask=sink?7:3,count=0;
+    unsigned mask=enabled,count=0;
     for(unsigned i=list.at;i<list.end;i=v.end) {
         if(!de(p,list.end,i,&v) || v.type!=3 || ++count>12)return MALFORMED;
-        unsigned found=0;if(uuid(p,v,0x1000))found|=1;
-        if(uuid(p,v,0x111f)||uuid(p,v,0x1203)||uuid(p,v,0x0100)||uuid(p,v,3)||
-           uuid(p,v,0x111e)||uuid(p,v,0x1002))found|=2;
-        if(uuid(p,v,0x110b)||uuid(p,v,0x0100)||uuid(p,v,0x0019)||uuid(p,v,0x110d)||uuid(p,v,0x1002))found|=4;
+        unsigned found=0;
+        if(uuid(p,v,0x1000))found|=RECORD(SERVER);
+        if(uuid(p,v,0x111f)||uuid(p,v,0x1203)||uuid(p,v,0x111e)||uuid(p,v,3))found|=RECORD(AG);
+        if(uuid(p,v,0x110b))found|=RECORD(SINK);
+        if(uuid(p,v,0x110a))found|=RECORD(SOURCE);
+        if(uuid(p,v,0x110c))found|=RECORD(TARGET);
+        if(uuid(p,v,0x110f))found|=RECORD(CONTROLLER);
+        if(uuid(p,v,0x110d)||uuid(p,v,0x0019))found|=RECORD(SINK)|RECORD(SOURCE);
+        if(uuid(p,v,0x110e)||uuid(p,v,0x0017))found|=RECORD(TARGET)|RECORD(CONTROLLER);
+        if(uuid(p,v,0x0100)||uuid(p,v,0x1002))found|=((1u<<RECORDS)-1)&~RECORD(SERVER);
         mask&=found;
     }
     *at=list.end;return mask;
@@ -126,18 +174,22 @@ static void u16(struct enc *e,unsigned v){const uint8_t p[]={9,(uint8_t)(v>>8),(
 static void u32(struct enc *e,uint32_t v){uint8_t p[5]={10};p32(p+1,v);add(e,p,5);}
 static void attr(struct enc *e,const struct ranges *r,unsigned id,const uint8_t *p,unsigned n)
 {if(selected(r,id)){u16(e,id);add(e,p,n);}}
-enum {SERVER,AG,SINK};
-static void record(struct enc *e,const struct ranges *r,const struct bt_sdp_ag_profile *p,unsigned kind)
+static void record(struct enc *e,const struct ranges *r,const struct bt_sdp_server *s,unsigned kind)
 {
+    const struct bt_sdp_ag_profile *p=&s->profile;
     unsigned start=e->n,ag=kind==AG;const uint8_t seq[]={0x35,0};add(e,seq,2);
-    if(selected(r,0)){u16(e,0);u32(e,kind==AG?p->handle:kind==SINK?p->sink_handle:0);}
-    if(kind==SINK) {
-        const uint8_t classes[]={0x35,3,0x19,0x11,0x0b};
-        const uint8_t protocol[]={0x35,16,0x35,6,0x19,1,0,9,0,0x19,0x35,6,0x19,0,0x19,9,1,3};
+    if(selected(r,0)){u16(e,0);u32(e,handle(s,kind));}
+    if(kind>=SINK) {
+        const unsigned avrcp=kind==TARGET || kind==CONTROLLER;
+        const uint8_t id=avrcp?0x17:0x19,version=avrcp?0:3,profile_id=avrcp?0x0e:0x0d;
+        const uint8_t classes[]={0x35,kind==CONTROLLER?6:3,0x19,0x11,
+            kind==SINK?0x0b:kind==SOURCE?0x0a:kind==TARGET?0x0c:0x0e,0x19,0x11,0x0f};
+        const uint8_t protocol[]={0x35,16,0x35,6,0x19,1,0,9,0,id,0x35,6,0x19,0,id,9,1,version};
         const uint8_t browse[]={0x35,3,0x19,0x10,2};
-        const uint8_t profile[]={0x35,8,0x35,6,0x19,0x11,0x0d,9,1,3};
-        const uint8_t features[]={9,0,(uint8_t)p->sink_features};
-        attr(e,r,1,classes,sizeof(classes));attr(e,r,4,protocol,sizeof(protocol));attr(e,r,5,browse,sizeof(browse));
+        const uint8_t profile[]={0x35,8,0x35,6,0x19,0x11,profile_id,9,1,version};
+        /* Audio source Player, audio sink Recorder or AVRCP Category 1. */
+        const uint8_t features[]={9,0,kind==SINK?(p->sink_handle?(uint8_t)p->sink_features:4):1};
+        attr(e,r,1,classes,2u+classes[1]);attr(e,r,4,protocol,sizeof(protocol));attr(e,r,5,browse,sizeof(browse));
         attr(e,r,9,profile,sizeof(profile));attr(e,r,0x311,features,sizeof(features));
         e->p[start+1]=(uint8_t)(e->n-start-2);return;
     }
@@ -171,11 +223,16 @@ static void request(struct bt_sdp_server *s,struct bt_sdp_server_session *q,
     if(kind!=2 && kind!=4 && kind!=6){error(q,tid,3);return;}
     if(kind==4) {
         if(n-at<4){error(q,tid,4);return;}
-        uint32_t handle=b32(p+at);at+=4;
-        if(handle!=0 && handle!=s->profile.handle && (!s->profile.sink_handle || handle!=s->profile.sink_handle)){error(q,tid,2);return;}
-        mask=!handle?1:handle==s->profile.handle?2:4;
-    } else {mask=matches(p,n,&at,s->profile.sink_handle!=0);if(mask==MALFORMED){error(q,tid,3);return;}}
-    if(!s->profile.handle)mask&=~2u;
+        const uint32_t requested=b32(p+at);at+=4;
+        if(!requested)mask=RECORD(SERVER);
+        else for(unsigned i=AG;i<RECORDS;++i)if(handle(s,i)==requested)mask=RECORD(i);
+        if(!mask){error(q,tid,2);return;}
+    } else {
+        unsigned enabled=RECORD(SERVER);
+        for(unsigned i=AG;i<RECORDS;++i)if(handle(s,i))enabled|=RECORD(i);
+        mask=matches(p,n,&at,enabled);
+        if(mask==MALFORMED){error(q,tid,3);return;}
+    }
     if(n-at<2){error(q,tid,4);return;}maximum=b16(p+at);at+=2;
     if(maximum<(kind==2?1u:7u)){error(q,tid,3);return;}
     struct ranges r={0};if(kind!=2){unsigned e=ranges(p,n,&at,&r);if(e){error(q,tid,e);return;}}
@@ -192,15 +249,20 @@ static void request(struct bt_sdp_server *s,struct bt_sdp_server_session *q,
         q->request[0]=(uint8_t)kind;cp(q->request+1,p+5,key_length-1);q->request_length=key_length;
         struct enc e={q->result,0};
         if(kind==2) {
-            if(mask&1){p32(e.p+e.n,0);e.n+=4;}
-            if((mask&2) && e.n/4<maximum){p32(e.p+e.n,s->profile.handle);e.n+=4;}
-            if((mask&4) && e.n/4<maximum){p32(e.p+e.n,s->profile.sink_handle);e.n+=4;}
+            for(unsigned i=SERVER;i<RECORDS && e.n/4<maximum;++i)if(mask&RECORD(i)) {
+                p32(e.p+e.n,handle(s,i));e.n+=4;
+            }
         } else {
-            if(kind==6){e.p[e.n++]=0x35;e.p[e.n++]=0;}
-            if(mask&1)record(&e,&r,&s->profile,SERVER);
-            if(mask&2)record(&e,&r,&s->profile,AG);
-            if(mask&4)record(&e,&r,&s->profile,SINK);
-            if(kind==6)e.p[1]=(uint8_t)(e.n-2);
+            /* Encode records first and prepend a sequence wide enough for the result. */
+            if(kind==6){e.p+=3;e.n=0;}
+            for(unsigned i=SERVER;i<RECORDS;++i)if(mask&RECORD(i))record(&e,&r,s,i);
+            if(kind==6) {
+                if(e.n>UINT8_MAX){q->result[0]=0x36;p16(q->result+1,e.n);e.n+=3;}
+                else {
+                    for(unsigned i=0;i<e.n;++i)q->result[i+2]=e.p[i];
+                    q->result[0]=0x35;q->result[1]=(uint8_t)e.n;e.n+=2;
+                }
+            }
         }
         q->result_length=e.n;
     }
@@ -249,10 +311,10 @@ static void maintain(struct bt_sdp_server *s,struct bt_sdp_server_session *q)
         }
     }
 }
-int bt_sdp_server_step(struct bt_sdp_server *s,unsigned budget,uint64_t bound)
+int bt_sdp_server_pump(struct bt_sdp_server *s)
 {
     if(!s || !s->initialized || s->failed)return -1;
-    if(s->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(s) || bt_l2cap_step(s->l2cap,budget,bound)!=1){s->failed=1;return -1;}
+    if(s->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(s)){s->failed=1;return -1;}
     for(unsigned i=0;i<s->session_count;++i)maintain(s,&s->sessions[i]);
     for(unsigned i=0;i<s->session_count;++i) {
         unsigned slot=(s->rotation+i)%s->session_count;struct bt_sdp_server_session *q=&s->sessions[slot];
@@ -277,6 +339,23 @@ int bt_sdp_server_step(struct bt_sdp_server *s,unsigned budget,uint64_t bound)
         if(rx){request(s,q,c,rx);return 1;}
     }
     return 1;
+}
+int bt_sdp_server_step(struct bt_sdp_server *s,unsigned budget,uint64_t bound)
+{
+    if(!s || !s->initialized || s->failed)return -1;
+    if(s->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(s) || bt_l2cap_step(s->l2cap,budget,bound)!=1){s->failed=1;return -1;}
+    return bt_sdp_server_pump(s);
+}
+uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s,uint64_t until)
+{
+    if(!s || !s->initialized || s->failed)return until;
+    for(unsigned i=0;i<s->session_count;++i) {
+        const struct bt_sdp_server_session *q=&s->sessions[i];
+        if(!q->channel || q->error)continue;
+        if(q->closing && q->close_deadline<until)until=q->close_deadline;
+        if((q->pending_length || q->tx_serial) && q->deadline<until)until=q->deadline;
+    }
+    return until;
 }
 int bt_sdp_server_close(struct bt_sdp_server *s,uint64_t identity,uint64_t bound)
 {

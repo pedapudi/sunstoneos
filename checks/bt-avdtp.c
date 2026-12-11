@@ -11,7 +11,13 @@
 #include "sdp-ref.h"
 #include "sbc/sbc.h"
 #include <math.h>
-struct local {struct simulation lower;struct bt_sdp_server server;struct bt_avdtp sink;unsigned next,ident;int allow;};
+struct local {
+    struct simulation lower;
+    struct bt_sdp_server server;
+    struct bt_avdtp sink;
+    unsigned next,ident,packets,frames,gap;
+    int allow,drop;
+};
 /* Peer signaling identifiers rotate through1..255 before any reuse. */
 static unsigned ident(struct local *d){d->ident=d->ident%255+1;return d->ident;}
 static int local_policy(void *p,uint64_t link,uint16_t psm,unsigned incoming)
@@ -19,6 +25,16 @@ static int local_policy(void *p,uint64_t link,uint16_t psm,unsigned incoming)
 static int route(void *p,uint64_t link,uint16_t psm,unsigned incoming)
 {struct local *d=p;return psm==1?bt_sdp_server_admit(&d->server,link,psm,incoming):bt_avdtp_admit(&d->sink,link,psm,incoming);}
 static const uint8_t capabilities[]={0xff,0xff,2,53};
+static int receive_audio(void *context,const uint8_t *p,size_t bytes,unsigned frames,unsigned gap)
+{
+    struct local *d=context;
+    assert(bytes && p[0]==0x9c && frames);
+    if(d->drop)return 0;
+    ++d->packets;
+    d->frames+=frames;
+    d->gap=gap;
+    return 1;
+}
 static int apoll_result(struct local *d)
 {
     d->lower.f.room=1024;++d->lower.f.now;
@@ -42,11 +58,19 @@ static void start_role(struct local *d,unsigned source)
     connected(&d->lower.f,&d->lower.a,d->lower.link,0x23);
     d->lower.wire_cursor=d->lower.f.tn;d->lower.automatic_credits=1;d->allow=1;
     const struct bt_sdp_ag_profile p={0x10001,0,0x109,0,7,0,0x10002,1};
-    assert(fixture_sdp_init(&d->server,&d->lower.q,&p,1000,5000,local_policy,d)==1);
-    if(source) {
+    if(source==1) {
+        static struct bt_sdp_server_session sdp[FIXTURE_L2CAP_CHANNELS];
+        const struct bt_sdp_audio_profile profile={.sink_handle=0x10001,.source_handle=0x10002,
+            .target_handle=0x10003,.controller_handle=0x10004};
+        assert(bt_sdp_server_init_audio(&d->server,&d->lower.q,&profile,1000,5000,local_policy,d,sdp,
+                                        FIXTURE_L2CAP_CHANNELS)==1);
+    } else assert(fixture_sdp_init(&d->server,&d->lower.q,&p,1000,5000,local_policy,d)==1);
+    if(source==1) {
         const uint8_t caps[]={0x2f,0xff,2,53};
         assert(bt_avdtp_init_source(&d->sink,&d->lower.q,caps,100000,local_policy,d)==1);
-    } else assert(fixture_avdtp_init(&d->sink,&d->lower.q,capabilities,100000,local_policy,d)==1);
+    } else if(source==2)
+        assert(bt_avdtp_init_receiver(&d->sink,&d->lower.q,capabilities,100000,local_policy,receive_audio,d)==1);
+    else assert(fixture_avdtp_init(&d->sink,&d->lower.q,capabilities,100000,local_policy,d)==1);
     assert(fixture_l2cap_init(&d->lower.q,&d->lower.a,BT_L2CAP_MTU,1000000,60000000,route,d)==1);
 }
 static void start(struct local *d){start_role(d,0);}
@@ -407,9 +431,56 @@ static void source_stream(void)
     puts("AVDTP source negotiated SBC, sent two decodable RTP packets and closed both channels");
 }
 
+static void audio_records(void)
+{
+    static struct local d;
+    start_role(&d,1);
+    const unsigned sdp=connect_channel(&d,1,0x60,0);
+    /* A full attribute query for all four public audio records requires a
+     * length wider than eight bits. */
+    const uint8_t query[]={SDP_SVC_SEARCH_ATTR_REQ,0,1,0,15,SDP_SEQ8,3,SDP_UUID16,0x10,0x02,
+        4,0,SDP_SEQ8,5,0x0a,0,0,0xff,0xff,0};
+    incoming_pdu(&d.lower,sdp,query,sizeof(query),0);
+    const unsigned i=out(&d);
+    const uint8_t *p=d.lower.output[i]+4;
+    const unsigned n=(unsigned)p[5]<<8|p[6];
+    assert(p[0]==SDP_SVC_SEARCH_ATTR_RSP && p[7]==0x36 && n==270 &&
+           ((unsigned)p[8]<<8|p[9])==267 && !p[n+7]);
+    unsigned ids=0;
+    for(unsigned at=10;at+2<n+7;at+=2+p[at+1]) {
+        const uint8_t *rec=p+at;
+        assert(rec[0]==0x35 && rec[2]==SDP_UINT16 && rec[5]==0x0a && rec[7]==1 &&
+               rec[9]>=1 && rec[9]<=4);
+        ids|=1u<<rec[9];
+    }
+    assert(ids==30);
+}
+
+static void direct_audio_delivery(void)
+{
+    static struct local d;
+    start_role(&d,2);
+    struct peer peer;
+    open_signaling(&d,&peer);
+    const uint8_t config[]={0x21,0x15,2,35};
+    configure(&d,&peer,config);
+    uint8_t frame_bytes[256],packet[512];
+    int16_t pcm[512];
+    size_t samples;
+    const unsigned n=encode(config,35,1,frame_bytes,sizeof(frame_bytes),pcm,&samples);
+    for(unsigned i=0;i<3;++i) {
+        unsigned bytes=media_packet(packet,i,128*i,frame_bytes,1,n);
+        d.drop=i==1;
+        incoming_pdu(&d.lower,peer.media,packet,bytes,0);
+        for(unsigned j=0;j<10;++j)apoll(&d);
+    }
+    assert(d.packets==2 && d.frames==2 && d.gap==1 && d.sink.dropped==1 && !bt_avdtp_media(&d.sink));
+}
 int main(void)
 {
     source_stream();
+    audio_records();
+    direct_audio_delivery();
     signaling_and_media();local_close();refusals();
     puts("AVDTP SBC sink passes over actual UART/HCI/ACL/L2CAP with the local SDP sink record");return 0;
 }

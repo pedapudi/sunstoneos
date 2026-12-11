@@ -2,7 +2,9 @@
 #ifndef SUNSTONE_BT_SDP_SERVER_H
 #define SUNSTONE_BT_SDP_SERVER_H
 #include "bt_l2cap.h"
-#define BT_SDP_SERVER_RECORD_BYTES 256u
+/* Sequence header plus the maximum encoded sizes of the server, AG, A2DP
+ * sink, A2DP source, AVRCP target and AVRCP controller records. */
+#define BT_SDP_SERVER_RECORD_BYTES (3u + 26u + 70u + 66u + 66u + 66u + 69u)
 struct bt_sdp_ag_profile {
     /* handle0 omits AG; then all AG fields are zero and sink_handle is set. */
     uint32_t handle, brsf_features;
@@ -12,6 +14,9 @@ struct bt_sdp_ag_profile {
      * it. Features: headphone1, speaker2, recorder4, amplifier8. */
     uint32_t sink_handle;
     uint16_t sink_features;
+};
+struct bt_sdp_audio_profile {
+    uint32_t sink_handle, source_handle, target_handle, controller_handle;
 };
 enum bt_sdp_server_error { BT_SDP_SERVER_OK, BT_SDP_SERVER_LOWER,
     BT_SDP_SERVER_EXPIRED, BT_SDP_SERVER_IDENTITY, BT_SDP_SERVER_SHORT };
@@ -25,6 +30,7 @@ struct bt_sdp_server_session {
 struct bt_sdp_server {
     struct bt_l2cap *l2cap;
     struct bt_sdp_ag_profile profile;
+    struct bt_sdp_audio_profile audio;
     int (*policy)(void *,uint64_t,uint16_t,unsigned);
     void *context;
     uint64_t response_us, query_us, next_query;
@@ -50,6 +56,13 @@ int bt_sdp_server_init(struct bt_sdp_server *,struct bt_l2cap *,
     const struct bt_sdp_ag_profile *,uint64_t response_us,uint64_t query_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,
     struct bt_sdp_server_session *,unsigned session_count);
+/* Audio-only server for a negotiated Classic profile. Audio handles are
+ * distinct and at least 0x10000. An omitted record has handle zero. The
+ * owner installs the route before the peer can open SDP. */
+int bt_sdp_server_init_audio(struct bt_sdp_server *,struct bt_l2cap *,
+    const struct bt_sdp_audio_profile *,uint64_t response_us,uint64_t query_us,
+    int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context,
+    struct bt_sdp_server_session *,unsigned session_count);
 /* Chain below bt_rfcomm_registry.authorize_psm (an aggregate-context wrapper
  * may be needed). Other PSMs and outbound SDP delegate unchanged. Incoming
  * PSM1 reserves only the exact next channel generation after policy success.
@@ -61,6 +74,8 @@ int bt_sdp_server_admit(void *,uint64_t,uint16_t,unsigned);
  * to progress. Global lower failure prevents all further backend access.
  * UART budget/per-call deadline retain their lower meanings. */
 int bt_sdp_server_step(struct bt_sdp_server *,unsigned uart_budget,uint64_t deadline);
+int bt_sdp_server_pump(struct bt_sdp_server *);
+uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *,uint64_t until);
 /* Explicit close may discard owned RX after confirmed closure; it does not
  * erase unresolved TX or expire ownership. Release requires confirmed CLOSED
  * and every lower RX/TX lease retired; faulted lower resources need recovery. */
