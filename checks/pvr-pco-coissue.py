@@ -2,6 +2,7 @@
 """Verify general multi-phase PCO co-issue invariants and static group/MAC gains."""
 
 import argparse
+from collections import Counter
 from pathlib import Path
 import re
 
@@ -67,11 +68,18 @@ def check_group_safety(ir, label):
     return groups
 
 
+def count_overlapped_wdf_pairs(groups):
+    return sum(1 for i in range(len(groups) - 1)
+               if 'ctrl: wdf drc0;' in groups[i] and 'ctrl: wdf drc1;' in groups[i + 1])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pristine-ir', type=Path, required=True)
     parser.add_argument('--grouped-ir', type=Path, required=True)
     parser.add_argument('--vk-logs', type=Path, required=True)
+    parser.add_argument('--fp32-alu', type=Path)
+    parser.add_argument('--dependent-load', type=Path)
     args = parser.parse_args()
 
     # 1. Looped FP32 throughput (checks/pvr-compute-fp32.cl: 16 MACs/iter)
@@ -87,11 +95,13 @@ def main():
     int_new_all = check_group_safety(int_new_ir, 'integer-local-new')
     int_base_loop = loop_lines(int_base_ir, 'loop L1')
     int_new_loop = loop_lines(int_new_ir, 'loop L1')
-    int_main_p0p1 = sum(1 for g in int_new_loop if 'p1:' in g and 'bbyp0' not in g and 'p2_tst:' not in g)
+    int_base_mbyps = sum(g.count('mbyp ') for g in int_base_loop)
+    int_new_mbyps = sum(g.count('mbyp ') for g in int_new_loop)
     assert len(int_new_all) < len(int_base_all), f'integer-local total: {len(int_base_all)}->{len(int_new_all)}'
-    assert len(int_new_loop) < len(int_base_loop) and len(int_new_loop) / 64.0 <= 2.70, \
+    assert len(int_new_loop) < len(int_base_loop) and len(int_new_loop) / 64.0 <= 2.50, \
         f'integer-local L1: {len(int_base_loop)}->{len(int_new_loop)}'
-    assert int_main_p0p1 >= 16, f'integer-local expected >=16 main p0+p1 pairs in L1, got {int_main_p0p1}'
+    assert int_new_mbyps < int_base_mbyps and int_new_mbyps <= 36, \
+        f'integer-local expected loop-edge mbyp coalescing in L1, got {int_base_mbyps}->{int_new_mbyps}'
 
     # 3. Tiled linear GEMM (checks/pvr-compute-linear-tiled.cl: 64 MACs/iter in L1)
     lin_base_ir = final_ir(args.pristine_ir / 'linear-tiled-baseline/usc.log', 'cs_linear_tiled_common')
@@ -107,7 +117,9 @@ def main():
     fir_new_ir = final_ir(args.vk_logs / 'filter-candidate.log')
     fir_new = check_group_safety(fir_new_ir, 'filter-candidate')
     fir_dual = sum(1 for g in fir_new if 'p0: fmad' in g and 'p1: fmad' in g)
+    fir_ovlp = count_overlapped_wdf_pairs(fir_new)
     assert fir_dual == 64, f'filter expected 64 dual FMADs, got {fir_dual}'
+    assert fir_ovlp >= 2, f'filter expected >=2 overlapped vector-load DRC pairs, got {fir_ovlp}'
 
     # 5. Vulkan FP32 4x4 tiled GEMM (64 MACs/iter)
     gemm_base_ir = final_ir(args.vk_logs / 'fp32_gemm-pristine.log')
@@ -121,13 +133,42 @@ def main():
     assert gemm_dual == 32 and len(gemm_new_loop) < len(gemm_base_loop) and gemm_p0p1 > 50, \
         f'fp32_gemm: {len(gemm_base_loop)}->{len(gemm_new_loop)}, dual={gemm_dual}, p0+p1={gemm_p0p1}'
 
+    extra = []
+    if args.fp32_alu:
+        alu_ir = final_ir(args.fp32_alu, 'cs_fp32_throughput_common')
+        alu_all = check_group_safety(alu_ir, 'fp32-alu')
+        alu_loop = loop_lines(alu_ir, 'loop L0')
+        alu_duals = [g for g in alu_loop if 'p0: fmad' in g and 'p1: fmad' in g]
+        alu_mbyps = sum(g.count('mbyp ') for g in alu_loop)
+        tm = re.search(r'/\* temps: (\d+) \*/', alu_ir)
+        alu_temps = int(tm.group(1)) if tm else 999
+        col8 = sum(max(Counter(int(x) % 8 for x in re.findall(r's[0-5] = r(\d+)', g)).values()) - 1
+                   for g in alu_duals)
+        assert len(alu_duals) == 128, f'fp32-alu expected 128 dual FMADs, got {len(alu_duals)}'
+        assert alu_temps <= 16, f'fp32-alu expected <=16 temps after loop coalescing, got {alu_temps}'
+        assert alu_mbyps <= 6, f'fp32-alu expected <=6 loop mbyps after coalescing, got {alu_mbyps}'
+        assert col8 == 0, f'fp32-alu expected 0 mod-8 bank collisions, got {col8}'
+        assert count_overlapped_wdf_pairs(alu_all) >= 1, 'fp32-alu expected overlapped vector loads'
+        extra.append(f'fp32_alu {len(alu_loop)} L0 groups ({alu_temps} temps, {alu_mbyps} mbyps, 0 bank collisions)')
+
+    if args.dependent_load:
+        dep_ir = final_ir(args.dependent_load)
+        dep_all = check_group_safety(dep_ir, 'dependent-load')
+        dep_ovlp = count_overlapped_wdf_pairs(dep_all)
+        dep_drc1 = sum(1 for g in dep_all if 'drc1' in g)
+        assert dep_ovlp == 0 and dep_drc1 == 0, \
+            f'dependent-load must stay serial, got ovlp={dep_ovlp} drc1={dep_drc1}'
+        extra.append('dependent-load serial (0 drc1)')
+
+    suffix = (', ' + ', '.join(extra)) if extra else ''
     print(
         f'PASS multi-phase PCO co-issue: '
         f'fp32 {len(fp32_base)}->{len(fp32_new)} (8/8 dual FMAD), '
-        f'integer-local L1 {len(int_base_loop)}->{len(int_new_loop)} ({len(int_new_loop)/64:.3f} grp/MAC, {int_main_p0p1} main p0+p1), '
+        f'integer-local L1 {len(int_base_loop)}->{len(int_new_loop)} ({len(int_new_loop)/64:.3f} grp/MAC, {int_base_mbyps}->{int_new_mbyps} mbyps), '
         f'linear-tiled loop {len(lin_base_loop)}->{len(lin_new_loop)} ({len(lin_new_loop)/64:.3f} grp/MAC), '
-        f'filter {len(fir_new)} groups (64/64 dual FMAD), '
+        f'filter {len(fir_new)} groups (64/64 dual FMAD, {fir_ovlp} ld pairs), '
         f'fp32_gemm loop {len(gemm_base_loop)}->{len(gemm_new_loop)} ({len(gemm_new_loop)/64:.3f} grp/MAC, 32/32 dual FMAD, {gemm_p0p1} p0+p1)'
+        f'{suffix}'
     )
 
 
