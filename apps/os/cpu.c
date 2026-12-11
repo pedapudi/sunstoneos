@@ -173,10 +173,6 @@ static int clock_write(void *v,uintptr_t a,uint32_t value)
     return 1;
 }
 static const struct a733_cpu_clock_ops clock_ops={clock_now,clock_read,clock_write};
-SS_STACK_TARGET(a733_cpu_clock_ops.now, clock_now);
-SS_STACK_TARGET(a733_cpu_clock_ops.read, clock_read);
-SS_STACK_TARGET(a733_cpu_clock_ops.write, clock_write);
-SS_STACK_TARGET(a733_cpu_clock_report.read, clock_read);
 static void publish(void)
 {
     const struct a733_cpu_clock *c=&owner.driver;
@@ -226,6 +222,10 @@ int os_cpu_clock_step(const struct a733_thermal_policy *policy)
     if(owner.phase==START&&!os_cpu_return_requested()){
         /* The session is read once, here: later steps (1 kHz while the driver works) need nothing from it. */
         const struct os_session *s=os_session_admitted();
+        SS_STACK_TABLE(a733_cpu_clock_ops.now, clock_ops, now);
+        SS_STACK_TABLE(a733_cpu_clock_ops.read, clock_ops, read);
+        SS_STACK_TABLE(a733_cpu_clock_ops.write, clock_ops, write);
+        SS_STACK_TABLE(a733_cpu_clock_report.read, clock_ops, read);
         struct a733_cpu_clock_config config;
         if(!s||!a733_cpu_clock_grant_load(&s->cpu_clock,s->board.epoch,s->board.generation,&config)||
            !a733_cpu_clock_init(c,&config,&clock_ops,&owner,&providers.shared.clocks,&providers.shared.rails,

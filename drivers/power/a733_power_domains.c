@@ -55,8 +55,6 @@ static int wr(struct a733_power_domains *d,uintptr_t a,uint32_t v)
 {return SS_STACK_CALL(a733_power_domain_ops.write, d->ops.write)(d->context,a,v)==1;}
 static int bits(const struct a733_power_domains *d,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return rd(d,a,&v) && (v&mask)==expected;}
-/* Row initialization leaves wake unset until the consumer supplies one. */
-SS_STACK_TARGET(a733_power_domain_row.wake, 0);
 static void publish(struct a733_power_domain_row *r,unsigned generation,enum a733_power_row_state s)
 {
     const int k=slot(r->domain);

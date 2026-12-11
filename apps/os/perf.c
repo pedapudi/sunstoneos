@@ -271,9 +271,6 @@ static enum a733_perf_reason admit(void *v,unsigned blocks,unsigned cpu)
     return A733_PERF_OK;
 }
 static const struct a733_perf_ops ops={now,admit,act};
-SS_STACK_TARGET(a733_perf_ops.now, now);
-SS_STACK_TARGET(a733_perf_ops.admit, admit);
-SS_STACK_TARGET(a733_perf_ops.act, act);
 
 static void put(unsigned word,uint32_t value){atomic_store_explicit(&report[word],value,memory_order_relaxed);}
 static void publish(void)
@@ -315,6 +312,9 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         owned|=A733_PERF_BIT(A733_PERF_GPU);
 #endif
         /* A bin without an entry still reads back; every switch is refused. */
+        SS_STACK_TABLE(a733_perf_ops.now, ops, now);
+        SS_STACK_TABLE(a733_perf_ops.admit, ops, admit);
+        SS_STACK_TABLE(a733_perf_ops.act, ops, act);
         (void)a733_perf_init(&perf.engine,cpu->report.sid_word,owned,&ops,&perf);
     }
     const unsigned level=a733_thermal_policy_level(policy);

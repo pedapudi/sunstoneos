@@ -9,7 +9,6 @@ static int gpu_now(void *p,uint64_t *v)
 {return a733_counter_clock_now(&((struct a733_native_usb *)((char *)p - offsetof(struct a733_native_usb,gpu_native)))->counter,v);}
 /* Keep the installed clock binding in the linked image for the stack check. */
 static int (*const gpu_resource_clock)(void *, uint64_t *) __attribute__((used, retain)) = gpu_now;
-SS_STACK_TARGET(a733_gpu_resource_ops.now, gpu_now);
 static int enter(void *p,uint64_t deadline)
 {
     struct a733_native_usb *n=p;
@@ -175,6 +174,7 @@ static int native_usb_init(struct a733_native_usb *n,const struct a733_native_us
     if(!a733_pins_native_init(&n->pin_native,&pl)||
        !a733_pins_init_banks(&n->pins,&n->pin_native.operations,&n->pin_native,&n->boot.pins)||
        !a733_gpu_resources_native_init(&n->gpu_native,&n->locks.callbacks))return 0;
+    SS_STACK_TARGET(a733_gpu_resource_ops.now, gpu_now);
     n->gpu_native.operations.now=gpu_resource_clock;
     if(!a733_gpu_resources_init_clients(&n->gpu,&n->gpu_native.operations,&n->gpu_native,pck_clients,pck_client_count))
         return 0;
