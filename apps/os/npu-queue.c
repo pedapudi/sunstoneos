@@ -215,6 +215,7 @@ static int open_queue(void *unused,unsigned depth)
             if(r<0)return QFAIL(0x703);
             if(!r){os_npu_queue_end();return 0;}
         }
+        if(os_npu_stopping()){os_npu_queue_end();return 0;}
         if(!os_npu_queue_prepare_edges(rt))return QFAIL(0x704);
     }
     if(!rt||!edges_prepared||

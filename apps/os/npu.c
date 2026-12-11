@@ -630,7 +630,7 @@ int os_npu_queue_load_wait(void)
     uint64_t now;
     if(progress(&now)!=1)return 0;
     const uint64_t cutoff=submit_wait_limit(wait_limit());
-    return now<cutoff&&wait_until(cutoff,1,0)==1;
+    return now<cutoff&&wait_until(cutoff,1,0)==1&&clock_now(&now)&&now<cutoff;
 }
 void os_npu_queue_end(void){complete();}
 int os_npu_submit(uint64_t timeout)
