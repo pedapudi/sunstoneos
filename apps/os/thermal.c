@@ -511,10 +511,13 @@ int os_thermal_memory(void)
     const struct os_session *s=os_session_admitted();
     if(readings.rows)return 1;
     if(!s)return 0;
-    readings.capacity=a733_board_session_seconds(&s->board)*10u+2u;
-    readings.rows=os_owner_memory_below((uint64_t)readings.capacity*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ,
-                                        UINT64_C(1)<<32);
-    return readings.rows!=0;
+    const uint64_t capacity=(uint64_t)a733_board_session_seconds(&s->board)*10u+2u;
+    /* Operation 7 stores the complete report's byte count in a uint32_t. */
+    if(capacity>(UINT32_MAX-sizeof(struct os_thermal_report))/sizeof(*readings.rows))return 0;
+    readings.rows=os_owner_memory_below(capacity*sizeof(*readings.rows),0,OS_MEMORY_EL0_READ,UINT64_C(1)<<32);
+    if(!readings.rows)return 0;
+    readings.capacity=(unsigned)capacity;
+    return 1;
 }
 int os_thermal_start(void)
 {
