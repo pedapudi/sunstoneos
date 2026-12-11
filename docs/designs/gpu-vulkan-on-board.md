@@ -150,8 +150,23 @@ than the 9.35 µs change in the ideal transfer time for one read of each
 source byte. The timing is sensitive to repeated data requests and
 their service latency. The test gives no direct count of cache misses
 or transfers at the DRAM pins.
-[Source locality evidence](../evidence/gpu-fir-locality.jsonl)
-[Vulkan compute evidence](../evidence/gpu-vulkan-on-board.jsonl)
+
+**Register residency.** The same 216-group shader uses 35 temporary
+words per lane. Mesa rounds the allocation to 36 and requests four
+attribute words. The BXM compute store has 28,672 usable words, giving a
+register-capacity upper bound of 22 concurrent 32-lane tasks. A diagnostic
+changes only the DOUTU reservation to 76 temporary words, lowering that
+upper bound to 11. The ordinary reservation takes 0.780 ms per image and
+the larger one takes 0.768 ms. Lowering the cap gives no slowdown in this
+pair. The actual number of resident tasks and any stall cost at that
+residency remain unmeasured. See pinned Mesa
+`src/imagination/vulkan/rogue/rogue_hw_utils.h` and
+`src/imagination/vulkan/pvr_arch_pipeline.c`.
+
+The locality control still takes 0.601 ms per image above its own issue
+floor. The controlled differences share GPU resources and cannot be summed
+into a cycle breakdown. [Source locality and residency evidence](../evidence/gpu-fir-locality.jsonl)
+[Vulkan submission evidence](../evidence/gpu-vulkan-on-board.jsonl)
 
 ## The compiler runs on the board
 
