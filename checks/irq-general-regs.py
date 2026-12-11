@@ -633,6 +633,17 @@ def port_setting(entry):
     return match.group(1) if match else None
 
 
+def link_arguments(build, link):
+    """Read CMake's link command including any generated response files."""
+    arguments = []
+    for word in shlex.split(link.read_text()):
+        if word.startswith('@'):
+            arguments.extend(shlex.split((build / word[1:]).read_text()))
+        else:
+            arguments.append(word)
+    return arguments
+
+
 def linked_images(build):
     """(target, ELF, linker map, port setting) of each executable the build configures that links a port assembly unit,
     from compile_commands.json and the link commands CMake writes (CMakeFiles/TARGET.dir/link.txt)."""
@@ -642,7 +653,7 @@ def linked_images(build):
     links = sorted((build / 'CMakeFiles').glob('*.dir/link.txt'))
     assert links, 'no link commands in %s: the check reads the link.txt files of the Unix Makefiles generator' % build
     for link in links:
-        words = shlex.split(link.read_text())
+        words = link_arguments(build, link)
         linked = [w for w in words if w in ports]
         if not linked:
             continue
@@ -667,7 +678,7 @@ def relocation_image(build, target, original, scratch):
     audited = scratch / original.name
     link = build / 'CMakeFiles' / (target + '.dir') / 'link.txt'
     words = [w if not w.startswith('-Wl,-Map,') else '-Wl,-Map,' + str(scratch / 'image.map')
-             for w in shlex.split(link.read_text())]
+             for w in link_arguments(build, link)]
     words[words.index('-o') + 1] = str(audited)
     subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
     stack_sizes = runpy.run_path(str(ROOT / 'tools/task-stack-depth.py'))
