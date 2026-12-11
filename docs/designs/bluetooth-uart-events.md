@@ -218,18 +218,31 @@ packet occur before the timestamp. The ATT receive store appends a timestamp
 to the completed PDU and reserves timestamp memory beside its ordinary
 payload budget.
 
-The vendor Bluetooth configuration includes rates of 115,200, 921,600,
-1,500,000 and 3,250,000 baud. The AIC8800D80 board configuration supplies
-1,500,000 baud at firmware load. The A733 UART divides its clock by sixteen
-times an integer. At the board's documented PLL rates, the closest APB_UART
-setting to 3,250,000 baud is the 480 MHz parent divided by nine and a UART
-divisor of one. This yields 3,333,333 baud, 25,641 ppm above the requested
-rate. The UART format planner allows at most 5,000 ppm in the Bluetooth
-configuration. The radio owner also checks that the resulting integer baud
-matches the firmware setting. Its 24 MHz parent produces the firmware
-default exactly. The sources are
-the vendor `aic_bsp_driver.h:380–384,415`, `aic_bsp_8800d80.c:327` and
-`aic_bsp_driver.c:702`, and the A733 manual sections 4.1.6.69 and 18.10.
+The vendor Bluetooth driver lists 115,200, 921,600, 1,500,000 and 3,250,000
+baud. The fastest listed rate is 3,250,000 baud. The D80 loader defaults
+to 1,500,000 baud and writes the configured value into the Bluetooth mode
+patch before starting the controller. [Vendor rate enumeration and default][aic-uart-rates]
+[Vendor D80 configuration][aic-d80-config] [Vendor mode patch][aic-mode-patch]
+
+The fitted module is wired to UART1, whose only clock input is APB_UART.
+The A733 manual v1.00 sections 4.1.6.69 and 18.10.6.2 specify an integer
+divider in APB_UART and a second integer divider with 16× oversampling
+in UART1. The 24 MHz, 32 kHz and 16 MHz sources are below the 52 MHz
+minimum UART input for 3,250,000 baud. The other two sources are
+integer divisions of the shared 2.4 GHz PLL_PERI0. Reaching the requested
+rate needs a multiple of 52 MHz at the UART input. The 2,400 MHz PLL has
+no factor of 13, so neither source can generate such a multiple with
+integer division. [Pinned clock driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468)
+
+At the board's PLL rates, the closest setting is 480 MHz divided by
+nine and then by sixteen, yielding 3,333,333 baud. Its 25,641 ppm error
+exceeds the Bluetooth UART format allowance of 5,000 ppm. The radio
+owner also requires the UART rate to match the firmware configuration.
+A 2.496 GHz PLL_PERI0 could produce 52 MHz by dividing by 2, 2 and 12.
+Retuning that PLL changes the shared clock outputs that feed MBUS, AHB
+and other peripherals. The current board configuration uses
+the 24 MHz parent and divisor one for 1,500,000 baud.
+[Board clock audit](../clock-audit.md#memory-and-buses)
 
 At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
 second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172
@@ -290,3 +303,7 @@ without received data or an RBR read, with data still in the FIFO; sections
 These cached references establish modeled register
 effects. Board timing, physical interrupt routing, headset interoperability
 and fault recovery remain unqualified.
+
+[aic-uart-rates]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.h#L380-L415
+[aic-d80-config]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_8800d80.c#L324-L339
+[aic-mode-patch]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_bsp/aic_bsp_driver.c#L690-L719
