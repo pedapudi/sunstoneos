@@ -452,14 +452,23 @@ static int serial_events(void)
     return progress;
 }
 
+static int profile_security(void)
+{
+    if (classic.state < DISCOVERING || classic.state >= DISCONNECTING) return 1;
+    /* A listener bound before authentication must be able to retire even
+     * when authentication fails. In CLOSING it can only drain and close. */
+    if (classic.state == CLOSING && classic.hid.incoming &&
+        classic.hid.state == BT_HID_HOST_CLOSING && classic.discovery.phase == BT_SDP_OFF)
+        return 1;
+    uint64_t generation;
+    unsigned sc;
+    return bt_security_authorized(&classic.security, classic.link, &generation, &sc);
+}
+
 static int profiles(void)
 {
-    if (classic.state >= DISCOVERING && classic.state < DISCONNECTING) {
-        uint64_t generation;
-        unsigned sc;
-        const int security = bt_security_authorized(&classic.security, classic.link, &generation, &sc);
-        if (security != 1) return security;
-    }
+    const int security = profile_security();
+    if (security != 1) return security;
     if (classic.profile & AUDIO_PROFILES) {
         int r = os_classic_audio_pump();
         if (r == 1) classic.connected = 1;

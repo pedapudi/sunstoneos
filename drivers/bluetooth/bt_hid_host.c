@@ -247,6 +247,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
     if (!h || h->state == BT_HID_HOST_FAULT) return -1;
     if (h->state == BT_HID_HOST_OFF || h->state == BT_HID_HOST_CLOSED) return 0;
     if (h->l2cap->state != BT_L2CAP_ACTIVE) return fault(h);
+    if (h->state == BT_HID_HOST_LISTENING) return 0;
 
     if (h->output) {
         for (unsigned i = 0; i < BT_L2CAP_PDUS; ++i) {
@@ -285,7 +286,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
         }
     }
 
-    if (h->state != BT_HID_HOST_LISTENING && h->state != BT_HID_HOST_CLOSING &&
+    if (h->state != BT_HID_HOST_CLOSING &&
         (h->unplugged || (control && control->state == BT_L2CAP_CLOSED) ||
          (interrupt && interrupt->state == BT_L2CAP_CLOSED))) {
         const uint64_t now = h->l2cap->acl->hci->transport.now;
@@ -294,7 +295,7 @@ int bt_hid_host_pump(struct bt_hid_host *h)
         h->state = BT_HID_HOST_CLOSING;
     }
     const struct bt_l2cap_pdu *p = received(h);
-    if (p && h->state != BT_HID_HOST_LISTENING && h->state != BT_HID_HOST_OPENING) {
+    if (p && h->state != BT_HID_HOST_OPENING) {
         int r = h->state == BT_HID_HOST_OPEN ? report(h, p) : 1;
         if (r < 0) return fault(h);
         if (r == 1 && bt_l2cap_release_receive(h->l2cap, p->serial) != 1) return fault(h);

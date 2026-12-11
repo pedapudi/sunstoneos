@@ -245,7 +245,7 @@ int main(void)
     assert(bt_hid_host_admit(&host, link, BT_HID_INTERRUPT_PSM) == 0);
     defer = 1;
     input(&host, 2, 0xa1, 3);
-    assert(l2cap.rx[0].state == BT_L2CAP_RECEIVED && host.control == 1 && host.interrupt == 2);
+    assert(l2cap.rx[0].state == BT_L2CAP_RECEIVED && !host.control && !host.interrupt);
     assert(announced == 1 && received == 1 && opened == 2);
     --discovery.length;
     assert(bt_hid_host_begin(&host, &discovery, 0, 1000000, publish, &hci) == -1);
@@ -253,6 +253,7 @@ int main(void)
     assert(bt_hid_host_begin(&host, &discovery, 0, 1000000, publish, &hci) == 1);
     defer = 0;
     assert(bt_hid_host_pump(&host) == 1 && announced == 2 && received == 1 && opened == 2);
+    assert(host.control == 1 && host.interrupt == 2);
     assert(bt_hid_host_pump(&host) == 1 && received == 2);
     closed = released = 0;
     assert(bt_hid_host_close(&host, 1000000) == 1);

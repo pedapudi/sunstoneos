@@ -186,5 +186,10 @@ int main(void)
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 1);
     classic.state = CLOSING;
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == 0);
+    secure = 0;
+    assert(profile_security() == 0);
+    classic.hid.state = BT_HID_HOST_CLOSING;
+    assert(profile_security() == 1);
+    assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
     return 0;
 }
