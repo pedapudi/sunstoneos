@@ -241,7 +241,7 @@ __attribute__((noinline)) static void image(const struct pvr_compute_job_config 
 int pvr_compute_job_build(const struct pvr_compute_job_config *c,struct pvr_compute_job_image *out)
 {
     if((uintptr_t)out%_Alignof(struct pvr_compute_job_image)||!valid(c,out,sizeof(*out))||
-       c->admit(c->admission_context,c)!=1)return 0;
+       SS_STACK_CALL(pvr_compute_job_config.admit, c->admit)(c->admission_context,c)!=1)return 0;
     for(unsigned i=0;i<PVR_JOB_REGIONS;++i)clear(c->buffers[i].cpu,c->buffers[i].bytes);
     image(c,out);
     if(c->package)memcpy(c->buffers[PVR_JOB_USC].cpu,pvr_compute_package_code(c->package),c->package->code_bytes);
