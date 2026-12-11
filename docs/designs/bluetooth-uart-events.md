@@ -232,8 +232,12 @@ These sums exclude alignment, shared runtime code, task stacks and owner
 allocations. On the tested module, the 22-record H4 receive store for LE
 descriptors holds 22 × (1,025 payload bytes + 64 metadata bytes). The
 allocator reserves 24,576 bytes after rounding the 23,958-byte request.
-Classic channel, connection and key table allocations follow the application
-declaration. [H4 allocation](#the-le-service-sizes-h4-storage-after-controller-identification)
+The Classic measurement fixture reserves 65,536 bytes for its one ACL,
+one L2CAP link, three dynamic channels, one RFCOMM registry entry, one
+security connection and one link key. This includes the allocator's
+4 KiB rounding of each request. The L2CAP link state accounts for 42,896
+bytes before rounding. The Classic measurement image also reserves 24,576
+bytes for the H4 receive store, whose records include timestamps. [H4 allocation](#the-le-service-sizes-h4-storage-after-controller-identification)
 [Classic declaration](bluetooth-classic-api.md#connecting-and-reading-input)
 
 The vendor Bluetooth driver lists 115,200, 921,600, 1,500,000 and 3,250,000

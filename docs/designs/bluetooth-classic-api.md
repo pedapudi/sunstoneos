@@ -137,5 +137,9 @@ against the 500 Hz tone and reports correlation, packet loss and disconnect
 status.
 The AVRCP controller is board-qualified with an emulated player. The run
 received accepted press and release responses and the peer recorded one Play
-call. Classic HID, both A2DP directions and HFP are host-tested.
-[Board records](../evidence/radio.jsonl)
+call. With the emulated Classic HID device, the board verified a 94-byte
+descriptor and received both a keyboard report and a gamepad report on
+device-initiated channels. The A2DP source sent four SBC frames and the
+emulated sink verified the 332 compressed bytes. A2DP sink media reception and
+HFP signal capture have host checks. The HFP board run verified all four AT
+exchanges and synchronous connection setup. [Board records](../evidence/radio.jsonl)

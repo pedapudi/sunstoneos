@@ -31,7 +31,10 @@ Every OS image links the radio station, and it starts in a session that grants t
 | Bluetooth bonds on FAT32 | LE qualified across fresh runtime launches on port 3-3. Classic host-tested. | The LE restore read one 52-byte bond file from the SD data partition, restored encrypted HID and made zero card writes. The shared file format also stores Classic keys. | [LE design](../designs/bluetooth-le-api.md#the-application-stores-bonds-and-ccc-updates), [Classic design](../designs/bluetooth-classic-api.md), [records](../evidence/radio.jsonl) |
 | Bluetooth Classic SSP and SPP | board-qualified with the BlueZ serial fixture | P-256 Just Works and encrypted RFCOMM received 32 KiB at 44,939 bytes per second. Core 0 HCI event and ACL dispatch averaged 0.111 µs and 0.118 µs. | [design](../designs/bluetooth-classic-api.md), [records](../evidence/radio.jsonl) |
 | Bluetooth AVRCP controller | board-qualified with an emulated player | Two accepted Play responses produced one Play call on the peer. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
-| Bluetooth Classic HID host, A2DP source and sink | host-tested, board interoperability pending | Fixtures check two input reports or four SBC frames over encrypted links. | [design](../designs/bluetooth-classic-api.md), [records](../evidence/radio.jsonl) |
+| Bluetooth Classic HID host | board-qualified with an emulated device | The app checked a 94-byte descriptor and received one keyboard report and one gamepad report over encrypted, device-initiated channels. | [design](../designs/bluetooth-classic-api.md#connecting-and-reading-input), [records](../evidence/radio.jsonl) |
+| Bluetooth A2DP source | board-qualified with an emulated sink | The peer verified four 48 kHz joint stereo SBC frames totaling 332 compressed bytes over an encrypted stream. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
+| Bluetooth A2DP sink | host-tested | The native and BlueZ fixtures check the negotiated format and the received SBC frames. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
+| Bluetooth HFP gateway with CVSD capture | board-qualified for encrypted RFCOMM, HFP control and SCO setup | The peer completed four AT exchanges and an encrypted ACL with a synchronous link. Signal verification is pending. | [design](../designs/bluetooth-classic-api.md#hands-free-audio-capture-over-the-radio-owner), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
 | TCP data exchange with a public host (data stage, stage limit 7) | board-tested | 90,000,000 bytes at 117.7 Mbit/s on the network task (entry 1796886247402774358-bb878b7e) | [design](../designs/radio-service-stages.md#the-data-stage-fetches-a-known-number-of-bytes-from-a-public-host-over-tcp), open work 2 |
 | TCP download from a host on the local network through the board's own access point | board-tested, limited by the access point | 15 to 23 Mbit/s with 1.5 to 2.8% of segments lost inside the access point; 201 Mbit/s with no loss through a second access point | [local-network rate](#the-local-network-download-rate-is-the-access-points-forwarding-limit) |
@@ -70,7 +73,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-65 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+66 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -139,4 +142,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796971793087052216-52aa66ce` | 2026-12-11 | 3-3 | `4c7ad10bcfd6` | returned | passed | run_total 38.331 s, fresh_bonds 1, acl_encrypted 1, sbc_frames 4, sbc_bytes 332 B, application_elapsed 12.8181 s, normal_return 1 |
 | `1796971889848444534-2a79db25` | 2026-12-11 | 3-3 | `4c7ad10bcfd6` | watchdog-reset | failed | run_total 68.055 s, peer_admitted 1, peer_media_packets 0, classic_owner_failure 1.15763e+09 |
 | `1796972069762688822-0328a41f` | 2026-12-11 | 3-3 | `7758966c4df5` | returned | failed | run_total 36.527 s, acl_encrypted 1, at_responses 4, pcm_packets 14, loss_packets 5, pcm_samples 512, pcm_mean_absolute 0, peer_pcm_samples 1200, normal_return 1 |
+| `1796972194225097177-8f31be48` | 2026-12-11 | 3-3 | `bc7cbd1672c8` | returned | passed | run_total 37.507 s, fresh_bonds 1, classic_channels 2, descriptor_bytes 94 B, keyboard_reports 1, gamepad_reports 1, application_elapsed 13.3484 s, normal_return 1 |
 <!-- evidence-table:end -->
