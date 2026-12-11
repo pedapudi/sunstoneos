@@ -98,21 +98,7 @@ static int clock_lease(void *c, int take)
         (void)sunstone_deadline_wait_until(now_us() + 50);
     }
 }
-#define IOMMU_OPERATIONS(entry) \
-    entry(now_us, clock_now) \
-    entry(read, reg_read) \
-    entry(write, reg_write) \
-    entry(table, table) \
-    entry(release, release) \
-    entry(publish, publish) \
-    entry(clock, clock_lease)
-#define IOMMU_INITIALIZER(field, callback) .field = callback,
-static const struct a733_iommu_owner_ops ops = {IOMMU_OPERATIONS(IOMMU_INITIALIZER)};
-#undef IOMMU_INITIALIZER
-#define IOMMU_TARGET(field, callback) SS_STACK_TARGET(a733_iommu_owner_ops.field, callback);
-IOMMU_OPERATIONS(IOMMU_TARGET)
-#undef IOMMU_TARGET
-#undef IOMMU_OPERATIONS
+static const struct a733_iommu_owner_ops ops = {clock_now, reg_read, reg_write, table, release, publish, clock_lease};
 
 /* The mutex is created at the first call; the start entries run before any service task, one at a time. */
 static int enter(void)
@@ -121,8 +107,16 @@ static int enter(void)
         taskENTER_CRITICAL();
         if(!iommu.mutex) {
             iommu.mutex = xSemaphoreCreateMutexStatic(&iommu.mutex_storage);
-            if(iommu.mutex && !iommu.owner.initialized && a733_iommu_owner_init(&iommu.owner, &ops, NULL) != 1)
-                iommu.mutex = NULL;
+            if(iommu.mutex && !iommu.owner.initialized) {
+                SS_STACK_TABLE(a733_iommu_owner_ops.now_us, ops, now_us);
+                SS_STACK_TABLE(a733_iommu_owner_ops.read, ops, read);
+                SS_STACK_TABLE(a733_iommu_owner_ops.write, ops, write);
+                SS_STACK_TABLE(a733_iommu_owner_ops.table, ops, table);
+                SS_STACK_TABLE(a733_iommu_owner_ops.release, ops, release);
+                SS_STACK_TABLE(a733_iommu_owner_ops.publish, ops, publish);
+                SS_STACK_TABLE(a733_iommu_owner_ops.clock, ops, clock);
+                if(a733_iommu_owner_init(&iommu.owner, &ops, NULL) != 1) iommu.mutex = NULL;
+            }
             iommu.next_iova = IOVA_BASE; iommu.limit = A733_IOMMU_IOVA_LIMIT;
         }
         taskEXIT_CRITICAL();
