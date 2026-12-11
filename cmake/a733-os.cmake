@@ -484,6 +484,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-contexts")
   if(SUNSTONE_GPU_CONTEXTS_WRITEBACK_PROGRAM)
     target_compile_definitions(gpu-contexts PRIVATE GPU_CONTEXTS_WRITEBACK=1)
     target_include_directories(gpu-contexts PRIVATE "${SUNSTONE_GPU_CONTEXTS_WRITEBACK_PROGRAM}")
+    set_property(TARGET gpu-contexts APPEND PROPERTY SUNSTONE_APPLICATION_INPUTS
+      "${SUNSTONE_GPU_CONTEXTS_WRITEBACK_PROGRAM}/program.h")
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-contexts LIFETIME ${os_lifetime} APPLICATION gpu-contexts)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")

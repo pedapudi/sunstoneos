@@ -52,17 +52,21 @@ static void fill(unsigned char *input, const struct gpu_queue_job *job)
     }
 }
 
-static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job,
-                        struct gpu_queue_fence *fence)
+static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *jobs,
+                        unsigned count, struct gpu_queue_fence *fences)
 {
     const TickType_t began = xTaskGetTickCount();
-    int result;
-    while ((result = gpu_queue_submit_fence(context, job, fence)) == GPU_QUEUE_PARKED) {
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS) break;
+    for (;;) {
+        uint32_t accepted;
+        const int result = gpu_queue_submit_batch(context, jobs, count, fences, &accepted);
+        if (result == GPU_QUEUE_OK)
+            return accepted == count ? GPU_QUEUE_OK : GPU_QUEUE_FAULT;
+        if (accepted || (result != GPU_QUEUE_BUSY && result != GPU_QUEUE_PARKED) ||
+            ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
+            return result;
         ss_progress();
         vTaskDelay(1);
     }
-    return result;
 }
 
 static void collect(struct gpu_queue_fence fence, const struct gpu_queue_job *job, const unsigned char *output,
@@ -119,11 +123,11 @@ void gpu_contexts_main(const struct ss_grant *grant)
                                      .primary = primary.generation, .secondary = secondary.generation};
     fill(input, &first);
     fill(input, &second);
-    expect(submit_ready(primary, &first, &first_fence), GPU_QUEUE_OK, 4);
-    result.overlapping = submit_ready(secondary, &overlap, &second_fence);
+    expect(submit_ready(primary, &first, 1, &first_fence), GPU_QUEUE_OK, 4);
+    result.overlapping = gpu_queue_submit_fence(secondary, &overlap, &second_fence);
     expect(result.overlapping, GPU_QUEUE_BUSY, 5);
     if (second_fence.serial) ss_fail(6);
-    expect(submit_ready(secondary, &second, &second_fence), GPU_QUEUE_OK, 7);
+    expect(submit_ready(secondary, &second, 1, &second_fence), GPU_QUEUE_OK, 7);
     if (!primary.generation || secondary.generation <= primary.generation || first_fence.serial != 1 ||
         second_fence.serial != 1) ss_fail(8);
     collect(second_fence, &second, output, &result, 1, 0);
@@ -136,7 +140,7 @@ void gpu_contexts_main(const struct ss_grant *grant)
     fill(input, &third);
     result.stale = gpu_queue_submit(secondary, &third);
     expect(result.stale, GPU_QUEUE_REFUSED, 19);
-    expect(submit_ready(recreated, &third, &third_fence), GPU_QUEUE_OK, 20);
+    expect(submit_ready(recreated, &third, 1, &third_fence), GPU_QUEUE_OK, 20);
     if (third_fence.serial != 1) ss_fail(21);
     collect(third_fence, &third, output, &result, 2, 0);
 
@@ -144,7 +148,6 @@ void gpu_contexts_main(const struct ss_grant *grant)
      * the second. One KICK publishes two jobs with a timeline update each. */
     struct gpu_queue_job batch[] = {vector_job(16, 0), vector_job(23, STRIDE)};
     struct gpu_queue_fence fences[2];
-    uint32_t accepted = 0;
     if (PROBE_ROUNDS) {
         const uint32_t rounds = PROBE_ROUNDS;
         batch[1].argument_bytes += sizeof(rounds);
@@ -152,8 +155,8 @@ void gpu_contexts_main(const struct ss_grant *grant)
     }
     fill(input, &batch[0]);
     fill(input, &batch[1]);
-    expect(gpu_queue_submit_batch(primary, batch, 2, fences, &accepted), GPU_QUEUE_OK, 24);
-    if (accepted != 2 || fences[0].serial != 2 || fences[1].serial != 3) ss_fail(25);
+    expect(submit_ready(primary, batch, 2, fences), GPU_QUEUE_OK, 24);
+    if (fences[0].serial != 2 || fences[1].serial != 3) ss_fail(25);
     collect(fences[0], &batch[0], output, &result, 3, 0);
     if (PROBE_ROUNDS) {
         struct gpu_queue_record pending;
