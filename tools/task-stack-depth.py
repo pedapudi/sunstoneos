@@ -1077,9 +1077,13 @@ def kcfi_guard(instructions, index):
 
 
 def callback_identities(image):
+    labels = defaultdict(set)
+    for address, function in image.functions.items():
+        labels[function.label()].add(address)
+
     def identity(address):
         label = image.label(address)
-        if image.symbol(label).address != address:
+        if labels[label] != {address}:
             raise StackError(f'{label}: ambiguous linked callback identity')
         return label
 
