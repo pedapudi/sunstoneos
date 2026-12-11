@@ -908,31 +908,58 @@ numerical ordering, and no application header enters the OS.
 
 ## One-shot local timers replace periodic scheduler ticks
 
-The A733 OS uses a one-shot physical timer (CNTP, PPI30) on every core.
+The A733 OS uses a one-shot physical timer (`CNTP`, PPI30) on every core.
 At boot the platform publishes the architectural counter value that corresponds
 to the initial FreeRTOS tick and the number of counter periods per tick.
 Each CPU derives tick time from the elapsed counter periods. Software timers
 run in the timer-service task, which blocks until a command or its next expiry.
 
 Each CPU programs its earliest task deadline or time-slice boundary into its
-local timer. A slice is armed only while a running task has a ready peer at
-the same priority. The scheduler updates the compare after service and task
-selection, and when the slice deadline changes. It disables the timer when
-neither deadline exists. The timer interrupt stops the compare, then service
-at interrupt exit expires due work and arms the next compare. An EL0 task
-that advances the compare requests SGI0 so the interrupt exit can program it
-at EL1. A postponed compare can wait for the existing interrupt to rearm.
+local timer. A time slice is armed only while a running task has a ready peer
+at the same priority. One EL1 synchronization routine (`ssKernelTimerSync`)
+enforces the timer invariant on every CPU with interrupts masked: when a
+deadline or slice exists, `CNTP_CVAL_EL0` holds the earliest compare,
+`CNTP_CTL_EL0.ENABLE` is set and `CNTP_CTL_EL0.IMASK` is clear; when neither
+exists, `CNTP_CTL_EL0.ENABLE` is clear. The routine reads `CNTP_CTL_EL0` and
+`CNTP_CVAL_EL0` directly instead of trusting the software shadow
+(`cpu->timer_armed`), so hardware drift cannot leave a deadline unarmed or
+stale. When hardware registers already match the target compare, the routine
+skips register writes and `ISB`.
+
+The kernel enforces this invariant at two EL1 return boundaries: the end of task
+selection (`ssKernelSwitch`) and the end of a serviced interrupt exit that does
+not switch tasks (`ssKernelOwnerIRQExit`). Service passes (`ssKernelServiceOnce`)
+expire due deadlines during task selection as well as outside it, because
+selection runs only with preemption enabled (`preempt == 0`) and without local
+object or notification locks held. A mandatory frame save for a task that has
+already blocked or suspended therefore expires due deadlines and switches to
+the woken task in one exception.
+
+The local timer interrupt handler (`ss_kernel_local_timer_irq`) disables
+`CNTP_CTL_EL0` and sets the software shadow to `UINT64_MAX`. Ordinary interrupt
+exits then expire due work and re-synchronize hardware before returning to a
+task. Three task-context paths can change the timer target or exit a deferred state
+without entering selection: time-slice updates (`ssKernelSliceRefresh`),
+releasing the final preemption or object hold (`ssKernelLockExitTail`), and
+finishing a task-context control drain (`ssKernelControlDrain`). Each calls
+`ssKernelTimerRequest`. At EL1 that helper invokes `ssKernelTimerSync`
+directly. At EL0, where `CNTKCTL_EL1.EL0PTEN` blocks timer access, it requests
+SGI0 whenever the required compare is earlier than the software shadow
+(including any deadline after a stopped timer), and the SGI0 exit enforces the
+invariant at EL1. A postponed compare waits for the existing alarm to fire and
+re-synchronize.
 
 The CPU0 idle task reclaims deleted tasks in task context. The final retiring
 owner publishes cleanup work after the task has no remaining owner or lifetime
 references, and signals CPU0 with SGI0 when it adds work to an empty cleanup
-word. The idle task runs at EL1t. It masks IRQ entry using `PSTATE.I` while it
-checks for cleanup work and ready peers at idle priority. Before `WFI` it
-checks the hardware timer against the earliest deadline or slice. It repairs
-a disabled or stale compare and services a deadline that is already due.
-The GIC can signal a pending IRQ during this interval. The pending IRQ wakes
-`WFI`, and the idle task then unmasks IRQ entry. [Arm Critical Interrupt
-Prioritization, page 7](https://documentation-service.arm.com/static/5ed6547eca06a95ce53f9321#page=7).
+word. The CPU0 idle task runs at EL1t. It masks IRQ entry using `PSTATE.I`
+while it checks for cleanup work and ready peers at idle priority. Before `WFI`
+it runs `ssKernelTimerSync` against hardware `CNTP_CTL_EL0` and `CNTP_CVAL_EL0`,
+and services any deadline that is already due. Secondary CPUs run their passive
+idle tasks at EL0t and enter `WFI` after task selection or a serviced interrupt
+exit has run `ssKernelTimerSync`. The GIC can signal a pending IRQ during the
+masked idle check. The pending IRQ wakes `WFI`, and the idle task then unmasks
+IRQ entry. [Arm Critical Interrupt Prioritization, page 7](https://documentation-service.arm.com/static/5ed6547eca06a95ce53f9321#page=7).
 
 `sunstone_deadline_wait_until()` retains a cache-line record for each registered
 owner. On a core with a local timer, `ss_kernel_notify_take_until()` puts the
