@@ -1,6 +1,7 @@
 /* EL0 SPSC adapter of the existing resident NPU direct queue. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "npu.h"
 #include "npu_runtime_queue.h"
 #include "a733_npu_idle.h"
@@ -79,6 +80,7 @@ int os_npu_queue_tables(struct npu_runtime *rt)
     edges_ready=1;return 1;
 }
 static struct npu_runtime_queue direct;
+SS_LINKED_TASKS(npu_idle_power, direct.power_task_state);
 static struct npu_queue_job job;
 static struct npu_queue_fence hardware_fence;
 static unsigned opened,closed,cache_stride;

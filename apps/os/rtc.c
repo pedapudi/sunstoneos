@@ -9,6 +9,7 @@ static struct os_obs_device observed;
 static struct ss_obs_writer observed_clock;
 #endif
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_rtc.h"
@@ -48,6 +49,7 @@ static struct {
     TaskHandle_t waiter;
 } rtc={.dev={.site=0x921,.owner=&owner}};
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(rtc, owner_tcb);
 static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}

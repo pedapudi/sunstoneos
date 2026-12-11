@@ -11,16 +11,20 @@ cached configuration helper. The target is `sunstone-a733-os-gpu-fast`.
 
 `prepare.py --jobs 0|10000 --cache writeback|uncached --output DIRECTORY` writes
 the 16-byte input. Submit through the board
-queue, with `--kind cpu-return`, `--input DIRECTORY/input.bin`,
-an admitted GPU template and this checkout's
-`apps/gpu-fast/host.py` as `--decoder`, with `--decode-application`.
-Run the zero-job control before the measured input.
+queue with `--kind gpu-return`. Build a session with `--device gpu --clock-grant`,
+the generated input, a 128-byte result and `apps/gpu-fast/host.py` as the application
+decoder. Enable `--decode-application` when admitting and submitting the session.
 
-The measured input warms 64 jobs, records 10,000 serial round trips and submission
-wall times, then keeps four jobs queued across another 10,000 completions.
-The result contains counter-tick distributions and pipeline elapsed time.
+The measured input warms 64 jobs and records 10,000 serial round trips. Two
+10,000-job pipelines each hold up to four jobs. The first submits one job per
+KICK. The second submits two jobs per KICK. Two final jobs verify 65 additions
+each, for 30,066 GPU completions in the receipt.
+
+The result contains counter distributions and both pipeline elapsed times.
 `host.py` reports microseconds and jobs per second. Submission wall time includes
 preemption and measurement overhead; it bounds CPU time from above.
+The submit-return to IRQ-entry interval covers firmware and device work between
+the two observable CPU timestamps.
 IRQ entry to wait return also includes output collection and bounds the time
 until the waiting task runs. A second distribution ends immediately after the
 GPU notification returns, before collection. It contains only waits that block.

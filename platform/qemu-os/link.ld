@@ -11,7 +11,13 @@ MEMORY {
 }
 SECTIONS {
     .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*) } > CODE
-    .rodata : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) } > CODE
+    .rodata : {
+        *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*)
+        . = ALIGN(4);
+        __start_sunstone_task_counts = .;
+        KEEP(*(sunstone_task_counts))
+        __stop_sunstone_task_counts = .;
+    } > CODE
     __ram_start = ORIGIN(RAM);
     .data : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .data*) } > RAM
     /* The thread-local template (C11 thread_local): each task copies it to the

@@ -21,12 +21,14 @@
 #include <stdatomic.h>
 #include "qemu_os.h"
 #include "sunstone_deadline.h"
+#include "sunstone_task_capacity.h"
 #include "cached.h"
 #include "sunstone_crumb.h"
 #include "../../apps/board/session.h"
 #include "../../apps/board/application.h"
 #include "../../apps/os/os.h"
 #include "../../apps/os/application.h"
+#include "../../apps/os/os-task.h"
 #include "../../apps/os/cpu-return-el0.h"
 TaskHandle_t os_application_main_task(void);
 uint64_t os_sd_owner_entry_ttbr(void) __attribute__((weak));
@@ -325,6 +327,7 @@ static void monitor(void *unused)
     }
 }
 static StaticTask_t monitor_task;
+SS_LINKED_TASKS(monitor, monitor_task);
 static StackType_t monitor_stack[2048];
 
 /* ---- Start -------------------------------------------------------------- */
@@ -366,6 +369,7 @@ void kernel_main(void)
      * Admission of the first TCB already allocates its observation record. */
     extern void runtime_smp_init(void);
     runtime_smp_init();
+    configASSERT(os_scheduler_tasks_prepare());
     configASSERT(xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, monitor_stack,
         &monitor_task, 1u << 1));
     a733_smp_diagnostic_start();

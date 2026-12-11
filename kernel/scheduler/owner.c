@@ -104,6 +104,24 @@ static void signal(struct ss_owner *o, unsigned priority)
     ss_latency_cause_sgi_end(o->inbox.cpu);
 #endif
 }
+static void hint_store(struct ss_owner *o, unsigned source, unsigned i, ss_owner_hint_t entry)
+{
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    if (SS_OWNER_SLOTS > SS_OWNER_SHORT_SLOTS) {
+        atomic_store_explicit(&o->wide_outbox[source].entry[i], entry, memory_order_relaxed);
+        return;
+    }
+#endif
+    atomic_store_explicit(&o->outbox[source].entry[i], (ss_owner_entry_t)entry, memory_order_relaxed);
+}
+static ss_owner_hint_t hint_load(const struct ss_owner *o, unsigned source, unsigned i)
+{
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    if (SS_OWNER_SLOTS > SS_OWNER_SHORT_SLOTS)
+        return atomic_load_explicit(&o->wide_outbox[source].entry[i], memory_order_relaxed);
+#endif
+    return atomic_load_explicit(&o->outbox[source].entry[i], memory_order_relaxed);
+}
 void ss_owner_publish(struct ss_owner *o, unsigned source, unsigned slot, unsigned priority)
 {
     if (source >= SS_OWNER_SOURCES || slot >= SS_OWNER_SLOTS || priority >= SS_OWNER_PRIORITIES)
@@ -120,8 +138,8 @@ void ss_owner_publish(struct ss_owner *o, unsigned source, unsigned slot, unsign
         atomic_store_explicit(&in->limit[source], limit, memory_order_relaxed);
     }
     if ((uint16_t)(n - limit) < SS_OWNER_RING) {
-        atomic_store_explicit(&o->outbox[source].entry[n % SS_OWNER_RING],
-                              (uint16_t)(slot | priority << 7), memory_order_relaxed);
+        hint_store(o, source, n % SS_OWNER_RING,
+                   (ss_owner_hint_t)(slot | priority << SS_OWNER_SHIFT));
         atomic_store_explicit(&in->published[source], (uint16_t)(n + 1), memory_order_release);
     } else {
         /* The owner has not taken the last SS_OWNER_RING hints. The bit
@@ -144,9 +162,9 @@ extern void ss_owner_test_scan(unsigned kind);
 #else
 #define SCAN_STAT(kind) ((void)0)
 #endif
-static void detach(struct ss_owner *o, uint16_t entry)
+static void detach(struct ss_owner *o, ss_owner_hint_t entry)
 {
-    unsigned slot = entry & 127u, priority = (entry >> 7) & 7u;
+    unsigned slot = entry & (SS_OWNER_SLOTS - 1), priority = entry >> SS_OWNER_SHIFT;
     o->detached[priority][slot / 64] |= UINT64_C(1) << (slot % 64);
 }
 static void merge(struct ss_owner *o)
@@ -159,8 +177,7 @@ static void merge(struct ss_owner *o)
         if (n == t) continue;
         for (; t != n; ++t) {
             SCAN_STAT(1);
-            detach(o, atomic_load_explicit(&o->outbox[s].entry[t % SS_OWNER_RING],
-                                           memory_order_relaxed));
+            detach(o, hint_load(o, s, t % SS_OWNER_RING));
         }
         o->taken[s] = n;
         atomic_store_explicit(&o->consumed[s], n, memory_order_release);
@@ -170,18 +187,24 @@ static void merge(struct ss_owner *o)
     if (spilled == o->spilled_seen) return;
     o->spilled_seen = spilled;
     for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
-        for (unsigned w = 0; w < 2; ++w)
+        for (unsigned w = 0; w < SS_OWNER_WORDS; ++w)
             if (atomic_load_explicit(&o->spill[p][w], memory_order_relaxed)) {
                 SCAN_STAT(2);
                 o->detached[p][w] |= atomic_exchange_explicit(&o->spill[p][w], 0,
                                                               memory_order_acquire);
             }
 }
+static bool detached_present(const struct ss_owner *o, unsigned p)
+{
+    uint64_t present = 0;
+    for (unsigned w = 0; w < SS_OWNER_WORDS; ++w) present |= o->detached[p][w];
+    return present != 0;
+}
 static uint32_t detached_priorities(const struct ss_owner *o)
 {
     uint32_t priorities = 0;
     for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
-        if (o->detached[p][0] | o->detached[p][1]) priorities |= 1u << p;
+        if (detached_present(o, p)) priorities |= 1u << p;
     return priorities;
 }
 static unsigned first_bit(uint64_t bits)
@@ -190,13 +213,13 @@ static unsigned next_slot(struct ss_owner *o, unsigned p)
 {
     unsigned c = o->cursor[p], w = c / 64, b = c % 64;
     uint64_t bits = o->detached[p][w] & (UINT64_MAX << b);
-    if (!bits) {
-        w ^= 1; bits = o->detached[p][w];
-        if (!bits) { w ^= 1; bits = o->detached[p][w]; }
+    for (unsigned i = 0; i < SS_OWNER_WORDS && !bits; ++i) {
+        if (++w == SS_OWNER_WORDS) w = 0;
+        bits = o->detached[p][w];
     }
     unsigned slot = w * 64 + first_bit(bits);
     o->detached[p][w] &= ~(UINT64_C(1) << (slot % 64));
-    o->cursor[p] = (slot + 1) % SS_OWNER_SLOTS;
+    o->cursor[p] = (slot + 1) & (SS_OWNER_SLOTS - 1);
     return slot;
 }
 unsigned ss_owner_drain(struct ss_owner *o, ss_owner_inspect inspect, void *ctx)
@@ -226,7 +249,7 @@ bool ss_owner_has_pending(const struct ss_owner *o)
 {
     if (unmerged(o)) return true;
     for (unsigned p = 0; p < SS_OWNER_PRIORITIES; ++p)
-        if (o->detached[p][0] | o->detached[p][1]) return true;
+        if (detached_present(o, p)) return true;
     return false;
 }
 bool ss_owner_slot_pending(const struct ss_owner *o, unsigned slot)
@@ -240,23 +263,24 @@ bool ss_owner_slot_pending(const struct ss_owner *o, unsigned slot)
     for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s) {
         uint16_t n = atomic_load_explicit(&o->inbox.published[s], memory_order_acquire);
         for (uint16_t t = o->taken[s]; t != n; ++t)
-            if ((atomic_load_explicit(&o->outbox[s].entry[t % SS_OWNER_RING],
-                                      memory_order_relaxed) & 127u) == slot) return true;
+            if ((hint_load(o, s, t % SS_OWNER_RING) & (SS_OWNER_SLOTS - 1)) == slot) return true;
     }
     return false;
 }
 int ss_owner_pending_top(const struct ss_owner *o)
 {
     int top = -1;
-    for (unsigned p = SS_OWNER_PRIORITIES; p-- > 0;)
-        if (o->detached[p][0] | o->detached[p][1] ||
-            atomic_load_explicit(&o->spill[p][0], memory_order_acquire) |
-            atomic_load_explicit(&o->spill[p][1], memory_order_acquire)) { top = (int)p; break; }
+    for (unsigned p = SS_OWNER_PRIORITIES; p-- > 0;) {
+        if (detached_present(o, p)) { top = (int)p; break; }
+        uint64_t present = 0;
+        for (unsigned w = 0; w < SS_OWNER_WORDS; ++w)
+            present |= atomic_load_explicit(&o->spill[p][w], memory_order_acquire);
+        if (present) { top = (int)p; break; }
+    }
     for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s) {
         uint16_t n = atomic_load_explicit(&o->inbox.published[s], memory_order_acquire);
         for (uint16_t t = o->taken[s]; t != n; ++t) {
-            int p = (int)(atomic_load_explicit(&o->outbox[s].entry[t % SS_OWNER_RING],
-                                               memory_order_relaxed) >> 7);
+            int p = (int)(hint_load(o, s, t % SS_OWNER_RING) >> SS_OWNER_SHIFT);
             if (p > top) top = p;
         }
     }

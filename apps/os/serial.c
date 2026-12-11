@@ -18,6 +18,7 @@
 #include "os_obs_devices.h"
 #endif
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_uart.h"
@@ -100,6 +101,7 @@ struct port {
 static struct port ports[A733_UART_PORT_COUNT];
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(serial, owner_tcb);
 static StackType_t owner_stack[2048];
 static atomic_uint quiesce_wanted,quiesced,event_seq;
 /* The ports the board description lists, and those of them whose header pins the OS took at boot (os_serial_pins). */

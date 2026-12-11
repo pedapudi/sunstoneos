@@ -5,6 +5,7 @@
 #include "os-task.h"
 #include "a733_smp_placement.h"
 #include "sunstone_notify.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_storage.h"
 #include "sd-file-region.h"
 #include <errno.h>
@@ -36,6 +37,7 @@ static struct ssh_files *mount;
 static unsigned file_limit;
 static TaskHandle_t worker, stop_waiter;
 static StaticTask_t tcb;
+SS_LINKED_TASKS(ssh_files, tcb);
 /* Directory operations and FAT recovery use the same call stack formerly used inside the SSH service. */
 static StackType_t stack[48u * 1024u / sizeof(StackType_t)];
 static struct job *head, *tail, *handles;

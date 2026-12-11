@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "freertos_registry.h"
 
-_Static_assert((SS_OWNER_SLOTS & (SS_OWNER_SLOTS - 1)) == 0,
-               "the descriptor table is open-addressed by a power-of-two mask");
 _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "native handle-key loads required");
 #define TOMBSTONE UINTPTR_MAX
 
@@ -12,7 +10,7 @@ static unsigned handle_hash(uintptr_t handle)
      * low alignment bits. A multiplicative hash takes the home slot from the
      * product's top bits, which depend on every address bit. */
     uint64_t mixed = (uint64_t)handle * UINT64_C(0x9e3779b97f4a7c15);
-    return (unsigned)(mixed >> (64 - __builtin_ctz(SS_OWNER_SLOTS)));
+    return SS_OWNER_SHIFT ? (unsigned)(mixed >> (64u - SS_OWNER_SHIFT)) : 0;
 }
 
 void ss_kernel_registry_init(struct ss_kernel_registry *r,

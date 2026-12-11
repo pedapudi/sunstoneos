@@ -16,8 +16,13 @@
  * the handle while mapped, and a tombstone after unmap. A lookup without a
  * collision therefore touches one line, the target's descriptor. */
 struct ss_kernel_registry {
+#ifdef SS_OWNER_RUNTIME_STORAGE
+    struct ss_owner_descriptor *descriptor;
+    bool *registered, *mapped;
+#else
     struct ss_owner_descriptor descriptor[SS_OWNER_SLOTS];
     bool registered[SS_OWNER_SLOTS], mapped[SS_OWNER_SLOTS];
+#endif
     uint64_t next_incarnation;
     const struct ss_owner_backend *backend;
 };

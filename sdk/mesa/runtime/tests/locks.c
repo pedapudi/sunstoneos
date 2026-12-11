@@ -4,6 +4,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -11,6 +12,7 @@ static pthread_cond_t cond;
 static pthread_barrier_t barrier;
 static pthread_rwlock_t rw;
 static StaticTask_t tcb[2];
+SS_LINKED_TASKS(workers, tcb);
 static StackType_t stacks[2][1024];
 static unsigned once_calls, arrived, go, done, write_count, serial;
 static unsigned failures;

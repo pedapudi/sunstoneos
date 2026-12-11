@@ -3,6 +3,7 @@
  * (include/sunstone_net.h struct sunstone_net_call); the task moves bytes on the sockets' rings itself and sleeps until
  * the network task, the radio owner or the application wakes it, or until the engine's next deadline. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "sunstone_ssh.h"
 #include "sunstone_net.h"
@@ -115,6 +116,7 @@ static struct {
 
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(ssh, owner_tcb);
 
 /* A run and its words live in the EL0-readable kernel heap. For an outer SSH
  * channel the acceptor supplies the shared page and rings; EL1 validates their

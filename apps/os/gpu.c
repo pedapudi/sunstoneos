@@ -2,6 +2,7 @@
  * Application programs and data leases enter through gpu_queue.h. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_crumb.h"
 
 
@@ -69,6 +70,7 @@ static struct {
     /* Thermal-task private action state, independent of application fields. */
     struct {uint64_t ticket,end,outer,last;unsigned action;} performance;
 } gpu;
+SS_LINKED_TASKS(gpu_service, gpu.service.worker_state);
 static enum os_quiesce_result gpu_quiesce_step(struct os_quiesce *);
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
 void os_nsi_counters_quiesce(void);   /* drivers/dram/a733_nsi_counters_guard.c */

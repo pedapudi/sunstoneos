@@ -15,6 +15,7 @@
 #include "ss_obs_path.h"
 #endif
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_pins.h"
@@ -100,6 +101,7 @@ static struct a733_clock_token pwm_clock;
 static uint32_t pwm_initial_bgr;
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(hio, owner_tcb);
 static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}

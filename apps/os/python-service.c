@@ -3,6 +3,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_deadline.h"
+#include "sunstone_task_capacity.h"
 #include "owner-memory.h"
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@ static struct {
     _Atomic uint64_t signal_input_end;
     bool enabled;
 } service;
+SS_LINKED_TASKS(python, service.tcb);
 static struct {
     struct ssh_pipe *in,*out;
     bool in_outer,out_outer,raw;

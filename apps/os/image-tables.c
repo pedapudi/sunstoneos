@@ -11,6 +11,35 @@
 #include "../jpeg/a733_jpeg_application.h"
 #endif
 
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+#include "sunstone_task_capacity.h"
+#include <limits.h>
+
+SS_LINKED_TASKS(board, board.tasks);
+extern const unsigned __start_sunstone_task_counts[], __stop_sunstone_task_counts[];
+extern int ss_kernel_admit_owner_tasks(unsigned count);
+
+#ifndef SUNSTONE_APPLICATION_TASK_COUNT
+#define SUNSTONE_APPLICATION_TASK_COUNT 0u
+#endif
+_Static_assert(SUNSTONE_APPLICATION_TASK_COUNT <= UINT_MAX - configNUMBER_OF_CORES,
+               "The application's declared task count exceeds the scheduler's index type");
+
+int os_scheduler_tasks_prepare(void)
+{
+    unsigned count = configNUMBER_OF_CORES + SUNSTONE_APPLICATION_TASK_COUNT;
+#ifdef SUNSTONE_A733_OS_GPU
+    unsigned peers;
+    if (!os_application_gpu_peer_capacity(&peers) || peers > UINT_MAX - count) return 0;
+    count += peers;
+#endif
+    for (const unsigned *part = __start_sunstone_task_counts; part != __stop_sunstone_task_counts; ++part) {
+        if (*part > UINT_MAX - count) return 0;
+        count += *part;
+    }
+    return ss_kernel_admit_owner_tasks(count);
+}
+#endif
 /* One record for each PCK consumer in this image. USB2 and NPU take their
  * records only when the session grants them. */
 static struct a733_gpu_resource_client pck_clients[

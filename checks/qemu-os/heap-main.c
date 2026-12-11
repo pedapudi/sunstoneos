@@ -15,6 +15,7 @@
  *   mode 3: a worker task of the application writes the heap that the main task reads; no call attaches it. The
  *           main task waits on a flag the worker sets. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_obs.h"
 #include <string.h>
 
@@ -36,6 +37,10 @@ extern size_t runtime_heap_peak(void);
 #define MIB (1u << 20)
 
 static StaticTask_t intruder_state, worker_state, helper_state, grandchild_state;
+SS_LINKED_TASKS(intruder, intruder_state);
+SS_LINKED_TASKS(worker, worker_state);
+SS_LINKED_TASKS(helper, helper_state);
+SS_LINKED_TASKS(grandchild, grandchild_state);
 static StackType_t intruder_stack[512], worker_stack[512], helper_stack[512], grandchild_stack[512];
 extern char __heap_start[], __heap_end[];
 static volatile uint8_t *heap_base;

@@ -1,6 +1,7 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #ifdef SUNSTONE_SYSINFO
 #include "sunstone_obs_owner.h"
@@ -20,7 +21,6 @@
 #ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
 #include "owner-memory.h"
-#include "sunstone_deadline_slot.h"
 #include "pvr_compute_queue.h"
 extern const struct ss_gpu_share ss_gpu_share __attribute__((weak));
 extern const struct ss_gpu_share_set ss_gpu_shares __attribute__((weak));
@@ -53,6 +53,11 @@ static int peer_declarations(const struct ss_gpu_share **declarations, unsigned 
     return 1;
 }
 unsigned os_application_gpu_peer_count(void) { return gpu_peer_count; }
+int os_application_gpu_peer_capacity(unsigned *count)
+{
+    const struct ss_gpu_share *declarations;
+    return peer_declarations(&declarations, count);
+}
 void os_application_gpu_peer_memory(void)
 {
     const struct ss_gpu_share *declarations;
@@ -67,13 +72,8 @@ void os_application_gpu_peer_memory(void)
         if (stack_bytes < 1024 || (stack_bytes & 15u) || stack_bytes > SIZE_MAX - bytes) return;
         bytes += stack_bytes;
     }
-    const size_t align = _Alignof(struct sunstone_deadline_slot);
-    const size_t deadline_offset = (bytes + align - 1) & ~(align - 1);
-    const size_t deadlines = sunstone_deadline_image_bytes(count);
-    if (!deadlines || deadlines > SIZE_MAX - deadline_offset) return;
-    gpu_peers = os_owner_memory(deadline_offset + deadlines, align, OS_MEMORY_EL0_WRITE);
-    if (!gpu_peers || !sunstone_deadline_extend_image((unsigned char *)gpu_peers + deadline_offset,
-                                           deadlines, count)) return;
+    gpu_peers = os_owner_memory(bytes, 16u, OS_MEMORY_EL0_WRITE);
+    if (!gpu_peers) return;
     unsigned char *stack = (unsigned char *)gpu_peers + records;
     for (unsigned i = 0; i < count; ++i) {
         gpu_peers[i].declaration = &declarations[i];
@@ -262,25 +262,6 @@ uint64_t ss_counter_ticks(void)
 }
 void os_application_usb_changed(void)
 {os_wake(main_task);}
-/* The wait of an application task that holds no deadline slot: a task the application created, which the deadline-owner
- * bound does not count (checks/deadline-owners.py). On CPUs 1 to 7 the kernel's precise wait ends it at until, as it
- * ends a slot's wait there; on CPU 0 a notification wait to the tick at or after until does. os_wake's notification
- * ends it early. */
-static int slotless_wait_until(uint64_t until)
-{
-    extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
-    const uint64_t key=sunstone_deadline_counter(until);
-    if(!key)return SUNSTONE_DEADLINE_ERROR;
-    const int outcome=ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(SS_NOTIFY_DEADLINE,key):0;
-    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
-    /* until is in the deadline clock's epoch, which sunstone_deadline_counter converts for the kernel's wait. */
-    const uint64_t now=sunstone_deadline_now_us();
-    if(now>=until)return SUNSTONE_DEADLINE_EXPIRED;
-    const uint64_t ms=(until-now+999u)/1000u;
-    const TickType_t ticks=ms>=portMAX_DELAY/configTICK_RATE_HZ*1000u?portMAX_DELAY-1u:
-                           (TickType_t)(ms*configTICK_RATE_HZ/1000u)+1u;
-    return ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,ticks)?SUNSTONE_DEADLINE_NOTIFIED:SUNSTONE_DEADLINE_EXPIRED;
-}
 /* Register before reading the predicate so an event either changes the
  * predicate or reaches the task through its notification. */
 static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
@@ -298,8 +279,8 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     int result=0;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     if(!kept&&!(ready&&ready(context))){
-        const int has_slot=is_main||sunstone_deadline_registered();
-        result=has_slot?sunstone_deadline_wait_until(until):slotless_wait_until(until);
+        result=is_main?sunstone_deadline_wait_until(until):
+                       sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
     os_wait_end(&self);
     return result;
@@ -590,10 +571,10 @@ static int peer_within_session(void)
 static void peer_entry(void *context)
 {
     struct gpu_peer *peer = context;
-    if(!sunstone_deadline_register())ss_fail(0x758);
     while (!atomic_load_explicit(&peer_ready,memory_order_acquire)) {
         if (!peer_within_session()) ss_fail(0x759);
-        if(sunstone_deadline_wait_until(board.session.deadline_us)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
+        if(sunstone_deadline_task_wait_until(board.session.deadline_us,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
+            ss_fail(0x758);
     }
     peer->declaration->main(&peer->grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
@@ -697,6 +678,7 @@ static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
 static uint32_t main_affinity;
 static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
+SS_LINKED_TASKS(application_main, main_task_state);
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
  * start then checks the A76 boot point (os_cpu_boot_point_needed). */
 static unsigned a76_placed;

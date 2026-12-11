@@ -1,0 +1,118 @@
+; SPDX-License-Identifier: MIT
+; Output words are the signed zero-width extract, signed 8-bit extract, signed
+; run-time width extract, unsigned 16-bit extract, and unsigned run-time width
+; extract. A mask bounds the run-time width without removing zero as a case.
+OpCapability Addresses
+OpCapability Linkage
+OpCapability Kernel
+OpCapability BitInstructions
+OpExtension "SPV_KHR_bit_instructions"
+%cl = OpExtInstImport "OpenCL.std"
+OpMemoryModel Physical64 OpenCL
+OpEntryPoint Kernel %wrapper "cs_bitfields_common"
+OpEntryPoint Kernel %dependent_wrapper "cs_dependent_common"
+OpExecutionMode %wrapper LocalSize 32 1 1
+OpExecutionMode %dependent_wrapper LocalSize 32 1 1
+OpName %main "cs_bitfields_common"
+OpName %dependent "cs_dependent_common"
+OpName %load "nir_load_vtxin_pco__1"
+OpName %add "nir_uadd64_32"
+OpName %dma "nir_dma_ld_pco__2"
+OpName %store "nir_dma_st_pco__2"
+OpDecorate %main LinkageAttributes "cs_bitfields_common" Export
+OpDecorate %dependent LinkageAttributes "cs_dependent_common" Export
+OpDecorate %load LinkageAttributes "nir_load_vtxin_pco__1" Import
+OpDecorate %add LinkageAttributes "nir_uadd64_32" Import
+OpDecorate %dma LinkageAttributes "nir_dma_ld_pco__2" Import
+OpDecorate %store LinkageAttributes "nir_dma_st_pco__2" Import
+
+%void = OpTypeVoid
+%u32 = OpTypeInt 32 0
+%f32 = OpTypeFloat 32
+%v2u32 = OpTypeVector %u32 2
+%v4u32 = OpTypeVector %u32 4
+%zero = OpConstant %u32 0
+%one = OpConstant %u32 1
+%two = OpConstant %u32 2
+%three = OpConstant %u32 3
+%eight = OpConstant %u32 8
+%fifteen = OpConstant %u32 15
+%sixteen = OpConstant %u32 16
+%load_type = OpTypeFunction %u32 %u32
+%dma_type = OpTypeFunction %v2u32 %v2u32
+%add_type = OpTypeFunction %v2u32 %u32 %u32 %u32
+%store_type = OpTypeFunction %void %v4u32 %u32
+%main_type = OpTypeFunction %void
+
+%load = OpFunction %u32 None %load_type
+%reg = OpFunctionParameter %u32
+OpFunctionEnd
+%dma = OpFunction %v2u32 None %dma_type
+%dma_addr = OpFunctionParameter %v2u32
+OpFunctionEnd
+%add = OpFunction %v2u32 None %add_type
+%add_lo = OpFunctionParameter %u32
+%add_hi = OpFunctionParameter %u32
+%add_offset = OpFunctionParameter %u32
+OpFunctionEnd
+%store = OpFunction %void None %store_type
+%store_addr_data = OpFunctionParameter %v4u32
+%store_flags = OpFunctionParameter %u32
+OpFunctionEnd
+
+%main = OpFunction %void None %main_type
+%entry = OpLabel
+%word = OpFunctionCall %u32 %load %zero
+%arg_width = OpFunctionCall %u32 %load %one
+%out_lo = OpFunctionCall %u32 %load %two
+%out_hi = OpFunctionCall %u32 %load %three
+%width = OpBitwiseAnd %u32 %arg_width %fifteen
+%s0 = OpBitFieldSExtract %u32 %word %eight %zero
+%s8 = OpBitFieldSExtract %u32 %word %eight %eight
+%sd = OpBitFieldSExtract %u32 %word %eight %width
+%u16 = OpBitFieldUExtract %u32 %word %eight %sixteen
+%ud = OpBitFieldUExtract %u32 %word %eight %width
+%out0 = OpCompositeConstruct %v4u32 %out_lo %out_hi %s0 %s8
+%addr1 = OpFunctionCall %v2u32 %add %out_lo %out_hi %eight
+%out1 = OpCompositeConstruct %v4u32 %addr1 %sd %u16
+%addr2 = OpFunctionCall %v2u32 %add %out_lo %out_hi %sixteen
+%out2 = OpCompositeConstruct %v4u32 %addr2 %ud %zero
+%write0 = OpFunctionCall %void %store %out0 %one
+%write1 = OpFunctionCall %void %store %out1 %one
+%write2 = OpFunctionCall %void %store %out2 %one
+OpReturn
+OpFunctionEnd
+
+%wrapper = OpFunction %void None %main_type
+%wrapper_entry = OpLabel
+%call = OpFunctionCall %void %main
+OpReturn
+OpFunctionEnd
+
+; Keep both FMAD results live and make the second read the first result.
+%dependent = OpFunction %void None %main_type
+%dep_entry = OpLabel
+%in_lo = OpFunctionCall %u32 %load %zero
+%in_hi = OpFunctionCall %u32 %load %one
+%in_addr = OpCompositeConstruct %v2u32 %in_lo %in_hi
+%xy = OpFunctionCall %v2u32 %dma %in_addr
+%x_bits = OpCompositeExtract %u32 %xy 0
+%y_bits = OpCompositeExtract %u32 %xy 1
+%dep_out_lo = OpFunctionCall %u32 %load %two
+%dep_out_hi = OpFunctionCall %u32 %load %three
+%x = OpBitcast %f32 %x_bits
+%y = OpBitcast %f32 %y_bits
+%r0 = OpExtInst %f32 %cl fma %x %y %x
+%r1 = OpExtInst %f32 %cl fma %x %y %r0
+%r0_bits = OpBitcast %u32 %r0
+%r1_bits = OpBitcast %u32 %r1
+%dep_data = OpCompositeConstruct %v4u32 %dep_out_lo %dep_out_hi %r0_bits %r1_bits
+%dep_write = OpFunctionCall %void %store %dep_data %one
+OpReturn
+OpFunctionEnd
+
+%dependent_wrapper = OpFunction %void None %main_type
+%dependent_entry = OpLabel
+%dependent_call = OpFunctionCall %void %dependent
+OpReturn
+OpFunctionEnd

@@ -12,6 +12,7 @@
  * The result: the failure count, the rounds the peer ran, and both thread
  * pointers. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdint.h>
@@ -35,6 +36,7 @@ static _Thread_local uint8_t block[BLOCK_BYTES] __attribute__((aligned(64)));
 
 static StackType_t peer_stack[2048] __attribute__((aligned(16)));
 static StaticTask_t peer_state;
+SS_LINKED_TASKS(peer, peer_state);
 static volatile uint32_t peer_rounds, peer_done;
 static volatile uint32_t failures;
 static volatile uint64_t peer_pointer;

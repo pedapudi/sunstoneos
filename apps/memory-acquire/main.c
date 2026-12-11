@@ -7,6 +7,7 @@
  * nonzero words seen and the fold written XOR the fold read}. A status other than SS_MEMORY_OK ends the session with
  * ss_fail(0xa00 | index << 4 | -status). */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -49,6 +50,7 @@ static void take(unsigned index, uint64_t bytes)
 }
 
 static StaticTask_t worker_state;
+SS_LINKED_TASKS(workers, worker_state);
 static StackType_t worker_stack[2048];
 static TaskHandle_t main_handle;
 static void worker(void *unused)

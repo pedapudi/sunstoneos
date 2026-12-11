@@ -11,6 +11,7 @@
  *   mode 3: a device hint ends the deadline wait early. The next wait of the application on index 0 must then time
  *           out: {tag, status, elapsed us, take, elapsed us of the take}. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 
 void notify_test_main(const struct ss_grant *grant);
 void notify_test_init(void);
@@ -26,6 +27,8 @@ void notify_test_init(void);
 void os_application_usb_changed(void);
 #define WAIT_US 30000u
 static StaticTask_t poker_state, giver_state;
+SS_LINKED_TASKS(poker, poker_state);
+SS_LINKED_TASKS(giver, giver_state);
 static StackType_t poker_stack[512], giver_stack[512];
 static TaskHandle_t main_handle;
 static volatile unsigned giver_index, giver_delay_ms;

@@ -92,8 +92,10 @@ static void record_event(struct os_accel_queue_stats *queue, enum os_accel_sourc
         /* The fast firmware can advance the fence before the submitting SVC returns.
          * Each side publishes its serial. Settle only their common prefix. */
         if (event==OS_ACCEL_FENCE_SUBMIT) {
+            /* One doorbell commits the contiguous batch ending at value. */
+            uint64_t accepted=value-queue->accepted_fence;
             queue->accepted_fence=value;
-            ++queue->pending; SET(m,submitted,GET(m,submitted)+1); add_active(m,1,now);
+            queue->pending+=accepted; SET(m,submitted,GET(m,submitted)+accepted); add_active(m,accepted,now);
         } else queue->observed_fence=value;
         uint64_t end=queue->accepted_fence<queue->observed_fence?queue->accepted_fence:queue->observed_fence;
         if (end>queue->accounted_fence) {

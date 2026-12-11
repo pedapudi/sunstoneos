@@ -310,13 +310,19 @@ int main(void)
     uint32_t accepted = 0;
     assert(pvr_compute_fast_submit_batch(&q, 0, batch, 3, fences, &accepted) == GPU_QUEUE_OK);
     assert(accepted == 3 && fences[0].serial == 2 && fences[1].serial == 3 && fences[2].serial == 4);
+    assert(q.observations.pending == 4 && q.observations.accepted_fence == fences[2].serial);
     assert(worker_wakes == 1 && "later deadlines must not wake already-armed worker");
-    assert(doorbells == 4);
+    assert(doorbells == 2);
+    const unsigned char *batch_kick = kccb_cmds + PVR_CCB_COMMAND_BYTES;
+    assert(pvr_get32(batch_kick + 12) == 4 * 184);
+    for (uint32_t serial=2; serial<=4; ++serial)
+        assert(pvr_get32(cccb_ring + (serial - 1) * 184 + 180) == serial);
 
     /* Complete and collect all 4 jobs, then verify earlier deadline DOES wake worker. */
     timeline_word = 4;
     mock_now = 1200;
     pvr_compute_fast_snapshot(&q, NULL);
+    assert(!q.observations.pending && q.observations.accounted_fence == fences[2].serial);
     for (unsigned i = 0; i < 4; ++i) {
         struct gpu_queue_record rec = {0};
         assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);

@@ -9,6 +9,7 @@
 #include "../board/session.h"
 #include "application.h"
 #include "boot.h"
+#include "owner-memory.h"
 #include "a733_smp_placement.h"
 #include "sunstone_crumb.h"
 #ifdef SUNSTONE_SYSINFO
@@ -67,6 +68,10 @@ int board_application_start(void)
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffc,(const void *)os_obs_accels_start);return 0;}
     if(ss_account_start()!=0){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffb,(const void *)ss_account_start);return 0;}
+#endif
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+    if(!os_scheduler_publish_memory()){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffa,(const void *)os_scheduler_publish_memory);return 0;}
 #endif
 #ifdef SUNSTONE_SYSINFO_LOG
     os_log_boot_ready();

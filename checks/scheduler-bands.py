@@ -27,6 +27,7 @@ PLATFORMS = {
 ROUTE = re.compile(r'\{\s*[A-Za-z0-9_]+\s*,\s*[A-Za-z0-9_]+\s*,\s*(0x[0-9a-fA-F]+)\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*\}')
 PROGRAM = r'''
 #include <stdio.h>
+#include "FreeRTOSConfig.h"
 #include "bands.h"
 int main(void)
 {
@@ -42,18 +43,27 @@ int main(void)
 def definitions(platform):
     c = PLATFORMS[platform]
     lowest_usable = c['levels'] - 2
-    return ['-DconfigSS_BAND_SGIS=1', '-DconfigMAX_PRIORITIES=8',
-            '-DconfigMAX_API_CALL_INTERRUPT_PRIORITY=%dULL' % c['api'], '-DportPRIORITY_SHIFT=%d' % c['shift'],
-            '-DportLOWEST_USABLE_INTERRUPT_PRIORITY=%dUL' % lowest_usable,
-            '-DportMAX_API_PRIORITY_MASK=(%d<<%d)' % (c['api'], c['shift'])]
+    flags = ['-DconfigSS_BAND_SGIS=1', '-DportPRIORITY_SHIFT=%d' % c['shift'],
+             '-DportLOWEST_USABLE_INTERRUPT_PRIORITY=%dUL' % lowest_usable,
+             '-DportMAX_API_PRIORITY_MASK=(%d<<%d)' % (c['api'], c['shift'])]
+    if platform == 'a733':
+        flags.append('-DSUNSTONE_SECURE_MONITOR=1')
+    return flags
 
 
-def values(header, platform, work):
+def values(header, platform, work, maximum=None):
     (work / 'bands.h').write_text(header)
     (work / 'p.c').write_text(PROGRAM)
     binary = work / ('bands-' + platform)
-    subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', *definitions(platform), '-I', str(work),
-                    str(work / 'p.c'), '-o', str(binary)], check=True, env=dict(os.environ, TMPDIR=str(work)))
+    command = ['clang-21', '-std=c11', '-Wall', '-Wextra', '-Werror', *definitions(platform), '-I', str(work),
+               '-I', str(ROOT / 'include'), str(work / 'p.c'), '-o', str(binary)]
+    if maximum is not None:
+        command.append(f'-DSUNSTONE_TASK_PRIORITY_MAX={maximum}')
+    if maximum == 32:
+        refused = subprocess.run(command, capture_output=True, text=True)
+        assert refused.returncode and "32-bit priority bitmap" in refused.stderr, refused.stderr
+        return None
+    subprocess.run(command, check=True, env=dict(os.environ, TMPDIR=str(work)))
     out = {'sgi': {}, 'task': {}}
     for line in subprocess.run([str(binary)], check=True, capture_output=True, text=True).stdout.splitlines():
         kind, *numbers = line.split()
@@ -105,6 +115,7 @@ def judge(v, platform, platform_c=None):
     for b, priority in sgi.items():
         if priority <= api:
             return 'SGI %d at 0x%x is not held by the API mask 0x%x' % (b, priority, api)
+    devices = device_priorities(platform, platform_c)
     for p, (band, mask) in task.items():
         for q, (other, _) in task.items():
             taken = sgi[other] < mask
@@ -113,7 +124,7 @@ def judge(v, platform, platform_c=None):
                     p, band, mask, 'takes' if taken else 'holds', q, other, sgi[other])
         if not api < mask:
             return 'the mask of priority %d is not above the API mask' % p
-        for device in device_priorities(platform, platform_c):
+        for device in devices:
             if not (api <= device < mask):
                 return 'a device interrupt at 0x%x is held by the mask 0x%x of priority %d' % (device, mask, p)
         if v['command'] >= mask:
@@ -133,10 +144,19 @@ def main():
             v = values(header, platform, work)
             broken = judge(v, platform)
             assert broken is None, '%s: %s' % (platform, broken)
+            assert len(v['task']) == 8
             print('PASS %s bands: SGIs 1-3 at %s, masks %s, SGI 0 and the tick at 0x%x, devices at %s' % (
                 platform, ', '.join('0x%x' % v['sgi'][b] for b in (1, 2, 3)),
                 ', '.join('0x%x' % m for m in sorted({m for _, m in v['task'].values()})), v['command'],
                 ', '.join('0x%x' % d for d in sorted(device_priorities(platform)))))
+            for maximum in (12, 31):
+                expanded = values(header, platform, work, maximum)
+                assert len(expanded['task']) == maximum + 1
+                assert all(expanded['task'][p] == band for p, band in v['task'].items())
+                assert all(expanded['task'][p] == v['task'][7] for p in range(8, maximum + 1))
+                assert judge(expanded, platform) is None
+            values(header, platform, work, 32)
+            print(f'PASS {platform} declared priorities through 12 and 31, priority 32 refused')
         for label, (before, after), platform in (('strict mask', strict, 'a733'), ('SGIs below the API level', below_api, 'qemu')):
             assert header.count(before) == 1, label
             broken = judge(values(header.replace(before, after), platform, work), platform)

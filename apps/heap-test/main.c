@@ -12,6 +12,7 @@
  *      starts in the space of the task that creates it.
  * The result is deterministic: it holds no time or address that varies between boots. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdlib.h>
@@ -51,6 +52,8 @@ struct heap_test_result {
 _Static_assert(sizeof(struct heap_test_result) == 128, "result size is the --result-bytes of its session");
 
 static StaticTask_t intruder_state, worker_state;
+SS_LINKED_TASKS(intruder, intruder_state);
+SS_LINKED_TASKS(worker, worker_state);
 static StackType_t intruder_stack[512], worker_stack[512];
 static volatile uint8_t *region_base;       /* the start of the heap block of the mode */
 #define BLOCK_BYTES (2 * MIB)

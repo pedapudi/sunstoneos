@@ -88,6 +88,13 @@ int main(void)
     equals(gpu,"faults",1); equals(gpu,"active",1);
     os_accel_compute_event(&peer,OS_ACCEL_FENCE_DONE,20);
     equals(gpu,"completions",5); equals(gpu,"active",0);
+    /* The IRQ sees the first two jobs of a three-job batch before the caller
+     * returns from the doorbell. The final fence settles the remaining job. */
+    os_accel_compute_event(&peer,OS_ACCEL_FENCE_DONE,22);
+    os_accel_compute_event(&peer,OS_ACCEL_FENCE_SUBMIT,23);
+    equals(gpu,"submissions",9); equals(gpu,"completions",7); equals(gpu,"active",1);
+    os_accel_compute_event(&peer,OS_ACCEL_FENCE_DONE,23);
+    equals(gpu,"completions",8); equals(gpu,"active",0);
     os_accel_event(OS_ACCEL_DECODER,OS_ACCEL_ADMIT,0);
     os_accel_event(OS_ACCEL_DECODER,OS_ACCEL_SUBMIT,0);
     now=114; os_accel_event(OS_ACCEL_DECODER,OS_ACCEL_SIGNAL,0);
