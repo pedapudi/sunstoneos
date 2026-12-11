@@ -93,6 +93,14 @@ completion UPDATE for the eight dispatches. The receipt must count 45 firmware
 jobs while exact verification covers all 80 images. Use `--framing-compare`
 for the host fixture.
 
+The register reservation experiment builds the driver with the
+[DOUTU reservation patch](../../sdk/mesa/experiments/fir-reservation-probe.patch).
+Use the full-address locality shader and set `PVR_SUNSTONE_TEST_FIR_RESERVE=1`
+before creating the compute pipeline in the high-reservation condition.
+The frozen experiment at `3272af958` selects these conditions with
+`fir3` and `fir5` in its private fixture. Both use the same executable
+and compare 1,310,720 words. [Reservation evidence](../../docs/evidence/gpu-fir-locality.jsonl)
+
 The board input was compiled with the host-only Ubuntu `glslang-tools`
 package `16.2.0-2` (AMD64), SHA-256
 `2ad3ea819da071f1eff681415d35bc0af03e076ed5ff3993bffb558095adbb4d`.
