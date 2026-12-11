@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute linked latency readiness and fault branches with modeled OS API calls.
 
-The check replaces public OS API responses and the measured workload only.
+The check replaces public OS API responses and the load workers.
 Readiness loops, failure selection and workload progress execute from the ELF.
 It establishes no physical clock, thermal, scheduler or recovery evidence.
 """
@@ -20,9 +20,15 @@ CHECK_INPUTS = ['apps/latency/native.c', 'apps/latency/workload.c', 'include/sun
 GATE_RUNS = [['--image', '{elf:ret-latency}', '--output', '{output}']]
 SCRATCH, SCRATCH_BYTES = 0x81000000, 0x10000
 RETURN = SCRATCH + 0x100
+GRANT = SCRATCH + 4096
+TRAFFIC = SCRATCH + 0x8000
+FINISH_BY_OFFSET = 32  # struct ss_grant.finish_by_us in the AArch64 app ABI
+TICK_US = 1000
+COUNTER_TICKS_PER_US = 24
 CLOCK = b'CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 '
 CASES = ('delayed-thermal', 'delayed-clock', 'ready-at-entry', 'live-fails-during-warmup',
-         'measurement-thermal-failure', 'measurement-live-failure', 'measurement-progress')
+         'readiness-timeout', 'measurement-thermal-failure', 'measurement-live-failure',
+         'measurement-progress')
 
 
 class Image:
@@ -48,12 +54,15 @@ class Image:
 
 
 class Machine:
-    def __init__(self, image, clock_after=0, thermal_until=0, live_failure_at=None):
+    def __init__(self, image, clock_after=0, thermal_until=0, live_failure_at=None, finish_tick=12,
+                 baseline=False):
         self.image = image
         self.cpu = harness_machine()
-        self.tick = self.progress = self.delays = self.workloads = 0
+        self.tick = self.progress = self.delays = self.waits = self.workloads = 0
         self.clock_after, self.thermal_until = clock_after, thermal_until
         self.live_failure_at = live_failure_at
+        self.finish_tick = finish_tick
+        self.buffer_bound = False
         self.failure = self.failure_return_address = self.stop = None
         self.activity = []
         self.calls = []
@@ -72,11 +81,14 @@ class Machine:
         for low, high in merged:
             self.cpu.mem_map(low, high - low)
         self.cpu.mem_map(SCRATCH, SCRATCH_BYTES)
+        self.cpu.mem_write(GRANT + FINISH_BY_OFFSET, (finish_tick * TICK_US).to_bytes(8, 'little'))
         for address, _, data in image.parts:
             self.cpu.mem_write(address, data)
         names = ('ss_live', 'ss_clock_ready', 'ss_throttled', 'ss_progress', 'ss_fail',
                  'ss_clock_info', 'ss_activity_begin', 'ss_activity_end', 'ss_finish',
-                 'vTaskDelay', 'latency_workload_run', 'ss_memory_acquire')
+                 'vTaskDelay', 'latency_workload_bind', 'latency_workload_run', 'ss_memory_acquire')
+        if not baseline:
+            names += ('ss_counter_ticks', 'ss_wait_until')
         # Hooks cover only function entry instructions; application logic executes.
         self.hooks = {image.address(name): name for name in names}
         for address in (*self.hooks, RETURN):
@@ -103,6 +115,17 @@ class Machine:
         elif name == 'ss_progress':
             self.progress += 1
             self.returned()
+        elif name == 'ss_counter_ticks':
+            self.returned(self.tick * TICK_US * COUNTER_TICKS_PER_US)
+        elif name == 'ss_wait_until':
+            assert arg0 == self.finish_tick * TICK_US, arg0
+            # A readiness transition or supervisor notification can wake the task
+            # early. With neither pending, the wait ends at the granted deadline.
+            self.waits += 1
+            self.tick = min(tick for tick in (self.clock_after, self.thermal_until,
+                                             self.live_failure_at, self.finish_tick)
+                            if tick is not None and self.tick < tick <= self.finish_tick)
+            self.returned()
         elif name == 'vTaskDelay':
             assert arg0 == 1, arg0
             self.delays += 1
@@ -114,8 +137,12 @@ class Machine:
             self.returned(len(CLOCK))
         elif name == 'ss_memory_acquire':
             # The load workers' memory (latency_main): a base in scratch, which the measured workload never touches here.
-            cpu.mem_write(cpu.reg_read(UC_ARM64_REG_X2), (SCRATCH + 0x8000).to_bytes(8, 'little'))
+            cpu.mem_write(cpu.reg_read(UC_ARM64_REG_X2), TRAFFIC.to_bytes(8, 'little'))
             self.returned(0)                                                                    # SS_MEMORY_OK
+        elif name == 'latency_workload_bind':
+            assert arg0 == TRAFFIC and not self.buffer_bound
+            self.buffer_bound = True
+            self.returned()
         elif name == 'ss_activity_begin':
             self.activity.append('begin')
             self.returned()
@@ -125,7 +152,7 @@ class Machine:
             self.returned()
         elif name == 'latency_workload_run':
             assert self.tick >= max(self.clock_after, self.thermal_until), 'Measurement began before readiness.'
-            assert self.activity == ['begin']
+            assert self.buffer_bound and self.activity == ['begin']
             self.workloads += 1
             self.returned()
         elif name == 'ss_fail':
@@ -140,14 +167,14 @@ class Machine:
     def call(self, name):
         self.cpu.reg_write(UC_ARM64_REG_SP, SCRATCH + SCRATCH_BYTES - 16)
         self.cpu.reg_write(UC_ARM64_REG_LR, RETURN)
-        self.cpu.reg_write(UC_ARM64_REG_X0, SCRATCH + 4096)
+        self.cpu.reg_write(UC_ARM64_REG_X0, GRANT)
         self.cpu.emu_start(self.image.address(name), 0, count=100000)
         assert self.stop is not None, ('Execution budget exhausted', name, hex(self.cpu.reg_read(UC_ARM64_REG_PC)))
 
     def report(self):
         return dict(passed=True, stop=self.stop, failure=self.failure,
                     failure_return_address=self.failure_return_address,
-                    ticks=self.tick, progress_calls=self.progress, delay_calls=self.delays,
+                    ticks=self.tick, progress_calls=self.progress, delay_calls=self.delays, wait_calls=self.waits,
                     workload_calls=self.workloads, activity=self.activity, calls=self.calls)
 
 
@@ -155,22 +182,31 @@ def run_case(image, name, baseline=False):
     if name in ('delayed-thermal', 'delayed-clock', 'ready-at-entry'):
         clock, thermal = {'delayed-thermal': (2, 4), 'delayed-clock': (4, 2),
                           'ready-at-entry': (0, 0)}[name]
-        machine = Machine(image, clock_after=clock, thermal_until=thermal)
+        machine = Machine(image, clock_after=clock, thermal_until=thermal, baseline=baseline)
         machine.call('latency_main')
         if baseline and name != 'ready-at-entry':
             assert machine.failure == 0xb01 and machine.delays == machine.workloads == 0
         else:
             assert machine.stop == 'finished' and machine.failure is None
-            assert machine.progress == machine.delays == max(clock, thermal)
+            assert machine.tick == max(clock, thermal)
+            assert machine.delays == 0 and machine.progress == machine.waits == (2 if clock else 0)
         return machine.report()
     if name == 'live-fails-during-warmup':
-        machine = Machine(image, clock_after=4, thermal_until=0, live_failure_at=1)
+        machine = Machine(image, clock_after=4, live_failure_at=1, baseline=baseline)
         machine.call('latency_main')
         assert machine.failure == 0xb01 and machine.workloads == 0
-        assert machine.delays == machine.progress == 1
+        assert machine.progress == 1
+        assert (machine.delays, machine.waits) == ((1, 0) if baseline else (0, 1))
+        return machine.report()
+    if name == 'readiness-timeout':
+        assert not baseline
+        machine = Machine(image, clock_after=4, finish_tick=3)
+        machine.call('latency_main')
+        assert machine.failure == 0xb01 and machine.workloads == 0
+        assert machine.tick == 3 and machine.progress == machine.waits == 1 and machine.delays == 0
         return machine.report()
     machine = Machine(image, thermal_until=1 if name == 'measurement-thermal-failure' else 0,
-                      live_failure_at=0 if name == 'measurement-live-failure' else None)
+                      live_failure_at=0 if name == 'measurement-live-failure' else None, baseline=baseline)
     machine.call('latency_workload_progress')
     if name == 'measurement-thermal-failure':
         assert machine.failure == (0xb01 if baseline else 0xb05)
@@ -178,7 +214,7 @@ def run_case(image, name, baseline=False):
         assert machine.failure == 0xb01
     else:
         assert machine.stop == 'returned' and machine.failure is None and machine.progress == 1
-    assert machine.delays == machine.workloads == 0
+    assert machine.delays == machine.waits == machine.workloads == 0
     return machine.report()
 
 
@@ -197,7 +233,8 @@ def main():
     report = dict(passed=False, physical_access=False, modeled_os_api=True, native_workload=False,
                   image=str(args.image.resolve()), image_sha256=image.sha256, baseline=args.baseline, cases={})
     destination = args.output / 'result.json'
-    for name in args.case or CASES:
+    cases = args.case or tuple(case for case in CASES if not args.baseline or case != 'readiness-timeout')
+    for name in cases:
         report['cases'][name] = run_case(image, name, args.baseline)
         destination.write_text(json.dumps(report, indent=2) + '\n')
     report['passed'] = True
