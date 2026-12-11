@@ -88,10 +88,10 @@ static void complete(struct fixture *f,unsigned opcode,const void *ret,unsigned 
 }
 /* Setup: LE Read Buffer Size (27-byte packets, 3 of them), then the LE event mask with Remote Connection Parameter
  * Request. No host flow control: this controller refuses Host Buffer Size. */
-static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
+static void setup_storage(struct fixture *f, struct bt_le *le, unsigned security, void *records, unsigned count)
 {
     init(f);initialize_all(f);
-    assert(bt_le_init(le,&f->hci,500,storage,STRIDE,LINKS,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
+    assert(bt_le_init(le,&f->hci,500,records,STRIDE,count,MTU)==1 && f->hci.acl_owner==le && le->state==BT_LE_SETUP);
     le->security=security;
     size_t at=sent(f,le);command_at(f,at,0x2002,0,0);
     const uint8_t buffers[4]={0,27,0,3};complete(f,0x2002,buffers,4);route(f,le);
@@ -100,6 +100,10 @@ static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
     at=sent(f,le);const uint8_t mask[8]={security?0xbfu:0x3fu,(uint8_t)security};
     command_at(f,at,0x2001,mask,8);complete(f,0x2001,&ok,1);route(f,le);
     assert(le->state==BT_LE_IDLE && bt_le_link(le,0)->rx_capacity==7*251);
+}
+static void setup_mode(struct fixture *f,struct bt_le *le,unsigned security)
+{
+    setup_storage(f, le, security, storage, LINKS);
 }
 static void setup(struct fixture *f,struct bt_le *le){setup_mode(f,le,0);}
 /* A setup command the controller refuses ends the session with a fault that names the command and its status. */
@@ -133,6 +137,30 @@ static void connect(struct fixture *f,struct bt_le *le,unsigned i,unsigned handl
     const struct bt_le_link *l=bt_le_link(le,i);
     assert(l->state==BT_LE_CONNECTED && l->handle==handle && l->current.interval_min==0x28 && l->current.supervision==0x2a);
 }
+static void declared_multiple_links(void)
+{
+    static struct fixture f;
+    struct bt_le le;
+    enum { DECLARED = 6, ACCEPTED = DECLARED - 1 };
+    static _Alignas(16) uint8_t records[DECLARED][STRIDE];
+    setup_storage(&f, &le, 0, records, DECLARED);
+
+    /* Packet credits limit in-flight packets. The controller separately
+     * accepts links and can refuse a later Create Connection with 0x09. */
+    for (unsigned link = 0; link < ACCEPTED; ++link)
+        connect(&f, &le, link, 0x40 + link);
+    const struct bt_le_params params = {0x18, 0x28, 0, 0x2a};
+    assert(bt_le_connect(&le, ACCEPTED, 1, peer, &params, f.now + 100000) == 1);
+    (void)sent(&f, &le);
+    cs(&f, 0x200d, 1, 0x09);
+    route(&f, &le);
+    assert(bt_le_link(&le, ACCEPTED)->state == BT_LE_CLOSED && bt_le_link(&le, ACCEPTED)->status == 0x09);
+    for (unsigned link = 0; link < ACCEPTED; ++link)
+        assert(bt_le_link(&le, link)->state == BT_LE_CONNECTED);
+    assert(le.acl_capacity == 3 && le.acl_credits == 3);
+    puts("LE connection storage: five links share three packet credits; controller refusal leaves them open.");
+}
+
 /* Whether the bytes since from contain p. */
 static int contains(const struct fixture *f,size_t from,const void *p,size_t n)
 {
@@ -552,6 +580,7 @@ int main(void)
     setup_refused();
     receive_store();
     link_cases();
+    declared_multiple_links();
     peripheral_cases();
     security_store();
     gatt();

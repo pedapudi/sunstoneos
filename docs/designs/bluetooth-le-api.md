@@ -127,7 +127,9 @@ SS_BLE_DECLARE(SS_BLE_CENTRAL, 2, 64, 256, 247);
 
 `SS_BLE_DECLARE_SERVER` adds the server table to the same declaration. A
 connection beyond the controller's own limit fails with status 0x09
-(Connection Limit Exceeded). The `SS_BLE_DECLARE_SECURE` and
+(Connection Limit Exceeded). LE Read Buffer Size reports packet storage and
+credits, which the links share. The application declaration sizes the link
+records. The controller decides each connection's admission. The `SS_BLE_DECLARE_SECURE` and
 `SS_BLE_DECLARE_SECURE_SERVER` variants add an IO capability and the number
 of bonds the application can store. Declare zero bonds for unbonded pairing.
 
