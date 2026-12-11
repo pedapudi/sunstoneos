@@ -48,8 +48,11 @@ static int announce(const struct bt_avdtp *avdtp)
         ++audio.progress;
     }
     if (avdtp && !audio.configured) {
-        const unsigned mtu = (unsigned)bt_avdtp_media_mtu(avdtp);
-        const int r = audio.publish(SS_CLASSIC_AUDIO_CONFIG, mtu, 0,
+        const size_t mtu = bt_avdtp_media_mtu(avdtp);
+        const size_t payload = mtu > SS_CLASSIC_AUDIO_HEADER ? mtu - SS_CLASSIC_AUDIO_HEADER : 0;
+        const unsigned declared = ss_bluetooth_classic.payload_bytes;
+        const unsigned maximum = payload < declared ? (unsigned)payload : declared;
+        const int r = audio.publish(SS_CLASSIC_AUDIO_CONFIG, maximum, 0,
                                     avdtp->configuration, sizeof(avdtp->configuration));
         if (r != 1) return r;
         audio.configured = 1;

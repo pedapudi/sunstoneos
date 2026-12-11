@@ -60,7 +60,7 @@ static unsigned event_status(struct fixture_result *out, const struct ss_classic
     case SS_CLASSIC_AUDIO_CONFIG:
         if (!fixture || !out->connected || event->length != CONFIGURATION_BYTES ||
             memcmp(event->data, fixture, CONFIGURATION_BYTES)) return 6;
-        if (out->profile == SS_CLASSIC_A2DP_SOURCE && event->status < compressed + SS_CLASSIC_AUDIO_HEADER)
+        if (out->profile == SS_CLASSIC_A2DP_SOURCE && event->status < compressed)
             return 7;
         ++out->configuration;
         break;
