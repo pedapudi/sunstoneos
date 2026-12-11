@@ -32,18 +32,19 @@ Every OS image links the radio station, and it starts in a session that grants t
 
 ## The local-network download rate is the access point's forwarding limit
 
-When the sending host and board join the same access point on its 6 GHz and
-5 GHz radios, respectively, the board receives TCP at 15 to 23 Mbit/s. The
-access point loses 1.5 to 2.8% of segments between the two radios. A separate
-access point for the board raises throughput to 201 Mbit/s with zero
-retransmitted segments. The sending host stays on its access point.
-[Radio evidence](../evidence/radio.jsonl)
+The Linux host's wireless sending path limited the local TCP download to
+36.5 Mbit/s in entry 1796969511746730357-58e30eed. The sender recorded 354
+retransmissions and a median congestion window of 23 segments. At its median
+6.407 ms round-trip time, 23 segments of about 1,448 bytes allow about 42 Mbit/s.
+It recorded zero time limited by the board's receive window or its own send buffer.
+Earlier frame traces located missing segments before their transmission to the board.
+A path through a second access point delivered 201 Mbit/s with zero retransmissions.
+[Radio data](../radio-data.md) · [Radio evidence](../evidence/radio.jsonl)
 
-The board observes TCP gaps without gaps in the Wi-Fi frame sequence.
-Sequence-numbered UDP datagrams go missing between complete Wi-Fi aggregates
-as the offered rate rises. The board's receive path reports no dropped frames
-or failed aggregate parsing. A public HTTP download through the same access
-point reaches 240 Mbit/s. [Radio evidence](../evidence/radio.jsonl)
+The board received a 90 MB public HTTP response in 2.843 s, or 253.2 Mbit/s,
+with zero drops reported by the board's receive path. Both downloads used the
+same SunstoneOS TCP receive code and SDIO transport.
+[HTTP board run 1796974807383920394-e66335a3](../evidence/radio.jsonl)
 
 ## Open work
 
@@ -63,7 +64,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-39 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+40 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -106,4 +107,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796944009533518998-9a421631` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.277 s, first_link 3.06518e+06 us, restored_link 2.34997e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944171947072133-03bafe1c` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.875 s, first_link 3.86216e+06 us, restored_link 2.59998e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944506265424915-fd9f5b90` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | passed | run_total 31.876 s, first_link 3.06133e+06 us, restored_link 2.34998e+06 us, peripheral_link 4.73518e+06 us, application_elapsed 1.06691e+07 us, fresh_bonds 2, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 1, protected_reads 1, protected_writes 1 |
+| `1796974807383920394-e66335a3` | 2026-12-11 | 3-1 | `62ba0961a294` | returned | passed | run_total 36.745 s, http_body 9e+07 B, http_body_time 2843.09 ms, http_rate 253.245 Mbit/s, rx_dropped 0, tcp_out_of_order 13, owner_share 38.4 %, sdio_blocks_per_read 13.58 |
 <!-- evidence-table:end -->
