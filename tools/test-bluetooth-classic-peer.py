@@ -14,6 +14,7 @@ import dbus.service
 from bluetooth_classic_peer import ClassicPeer, FixtureError, MANAGER, PairingAgent, Rejected
 from bluetooth_hid_peer import AGENT, AGENT_PATH
 import bluetooth_central as identity
+import bluetooth_peer as inbound_identity
 
 
 class Profiles(dbus.service.Object):
@@ -30,6 +31,8 @@ class Profiles(dbus.service.Object):
 def exercise():
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bluez_bus, peer_bus, other_bus = (dbus.SessionBus(private=True) for _ in range(3))
+    for bus in (bluez_bus, peer_bus, other_bus):
+        bus.set_exit_on_disconnect(False)
     try:
         profiles = Profiles(bluez_bus)
         peer = ClassicPeer(SimpleNamespace(seconds=10), {})
@@ -95,14 +98,21 @@ def exercise_identity():
         def __init__(self):
             self.device = device
             self.adapter = device.rpartition('/')[0]
-            self.manager = SimpleNamespace(GetManagedObjects=lambda **args: {device: attributes})
+            self.present = True
+            self.manager = SimpleNamespace(GetManagedObjects=lambda **args: {device: attributes} if self.present else {})
 
         def close(self, receipt):
             receipt['disconnected'] = True
 
         def interface(self, path, name):
+            if path == self.device and name == identity.PROPERTIES:
+                return SimpleNamespace(GetAll=lambda bearer, **args: attributes.get(bearer, {}))
             assert path == self.adapter and name == identity.ADAPTER
-            return SimpleNamespace(RemoveDevice=lambda target, **args: removed.append(target))
+            return SimpleNamespace(RemoveDevice=self.remove)
+
+        def remove(self, target, **args):
+            removed.append(target)
+            self.present = False
 
     def run(args, central, receipt):
         assert args.observe_prior_bond and args.require_new_connection
@@ -126,6 +136,30 @@ def exercise_identity():
         else:
             raise AssertionError('unknown LE bearer state admitted bond removal')
         assert removed == [device]
+
+        def try_replace(expected_error):
+            try:
+                peer.keep_identified(Central(), receipt, False, replace_fixture_bond=True)
+            except FixtureError as error:
+                assert str(error) == expected_error
+            else:
+                assert expected_error is None
+
+        del attributes[identity.CLASSIC_BEARER]
+        receipt = {'prior_bond': identity.prior_bond(attributes), 'disconnected': True}
+        try_replace('fixture-bond-replacement-not-scoped')
+        receipt['read_write_match'] = True
+        attributes[identity.LE_BEARER] = {'Paired': False, 'Bonded': True}
+        receipt['prior_bond'] = identity.prior_bond(attributes)
+        try_replace('fixture-bond-replacement-not-scoped')
+        del attributes[identity.LE_BEARER]
+        receipt['prior_bond'] = identity.prior_bond(attributes)
+        attributes[identity.DEVICE]['Trusted'] = True
+        try_replace('test-board-state-changed')
+        attributes[identity.DEVICE]['Trusted'] = False
+        assert removed == [device]
+        try_replace(None)
+        assert removed == [device, device] and receipt['replaced_fixture_bond']
 
 
 def exercise_bearer_selection():
@@ -170,8 +204,63 @@ def exercise_bearer_selection():
     assert record['explicit_le_available'] is False and calls == ['explicit', 'explicit', 'default']
 
 
+def exercise_inbound_identity():
+    bluez_bus, peer_bus, other_bus = (dbus.SessionBus(private=True) for _ in range(3))
+    for bus in (bluez_bus, peer_bus, other_bus):
+        bus.set_exit_on_disconnect(False)
+    try:
+        assert bluez_bus.request_name(inbound_identity.BLUEZ) == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER
+        peer = ClassicPeer(SimpleNamespace(seconds=10), {})
+        adapter = '/org/bluez/controller'
+        device = adapter + '/fixture_peer'
+        unrelated = adapter + '/other_peer'
+        scope = inbound_identity.InboundIdentity(peer_bus, adapter, peer.loop)
+        scope.preexisting.add(unrelated)
+        record = inbound_identity.empty_record()
+        expected = inbound_identity.write_value(bytes(range(16)))
+        service = '/org/sunstone/service'
+        read = inbound_identity.Characteristic(peer_bus, service + '/read', service, str(uuid4()),
+                                               ['read'], record, value=b'synthetic', identity=scope)
+        write = inbound_identity.Characteristic(peer_bus, service + '/write', service, str(uuid4()),
+                                                ['write'], record, expected=expected, identity=scope)
+        options = dbus.Dictionary({'device': dbus.ObjectPath(device), 'link': 'LE'}, signature='sv')
+
+        def call(bus, obj, method, *args):
+            api = dbus.Interface(bus.get_object(peer_bus.get_unique_name(), obj.path, introspect=False),
+                                 inbound_identity.CHARACTERISTIC)
+            return peer.call(getattr(api, method), *args)
+
+        def refused(bus, obj, method, *args):
+            try:
+                call(bus, obj, method, *args)
+            except dbus.DBusException as error:
+                assert error.get_dbus_name() == inbound_identity.IdentityRejected._dbus_error_name
+            else:
+                raise AssertionError('unrelated GATT request was admitted')
+
+        refused(other_bus, read, 'ReadValue', options)
+        refused(bluez_bus, read, 'ReadValue', dbus.Dictionary({**options, 'link': 'BR/EDR'}, signature='sv'))
+        refused(bluez_bus, read, 'ReadValue', dbus.Dictionary(
+            {**options, 'device': dbus.ObjectPath(unrelated)}, signature='sv'))
+        refused(bluez_bus, write, 'WriteValue', dbus.ByteArray(expected), options)
+        assert bytes(call(bluez_bus, read, 'ReadValue', options)) == b'synthetic'
+        refused(bluez_bus, write, 'WriteValue', dbus.ByteArray(b'wrong'), options)
+        call(bluez_bus, write, 'WriteValue', dbus.ByteArray(expected), options)
+        assert scope.device == device and not scope.complete
+        assert bytes(call(bluez_bus, read, 'ReadValue', options)) == b'synthetic'
+        scope.disconnected(unrelated)
+        assert not scope.complete
+        scope.disconnected(device)
+        assert scope.complete and record['reads'] == 2 and record['writes_matching'] == 1
+    finally:
+        bluez_bus.close()
+        peer_bus.close()
+        other_bus.close()
+
+
 if __name__ == '__main__':
     exercise()
     exercise_identity()
     exercise_bearer_selection()
-    print('Classic service authorization passed for both HID channels and refused unrelated requests')
+    exercise_inbound_identity()
+    print('Classic service authorization and LE identity check passed')

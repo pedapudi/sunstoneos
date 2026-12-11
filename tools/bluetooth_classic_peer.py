@@ -14,6 +14,7 @@ import dbus.service
 from gi.repository import GLib
 
 import bluetooth_central as identity
+import bluetooth_peer as inbound_identity
 from bluetooth_hid_peer import (
     ADAPTER, AGENT, AGENT_PATH, BLUEZ, DEVICE, OBJECT_MANAGER, PROPERTIES,
     FixtureError, Peer, Rejected, publish_input,
@@ -185,27 +186,70 @@ class ClassicPeer(Peer):
                 publish_input(self.args.record, (json.dumps(self.record, sort_keys=True) + '\n').encode())
         if receipt['cleanup_errors'] or not receipt.get('disconnected'):
             raise FixtureError('identity-disconnect')
+        self.keep_identified(central, receipt, clear_stale_test_bond)
+
+    def identify_inbound(self, inputs, clear_stale_test_bond, replace_fixture_bond):
+        receipt = inbound_identity.empty_record()
+        self.record['identity'] = receipt
+        timeout = GLib.timeout_add_seconds(self.args.seconds, self.loop.quit)
+        try:
+            try:
+                scope = inbound_identity.serve(SimpleNamespace(input=inputs), receipt, self.loop, identify=True)
+            except SystemExit as error:
+                raise FixtureError(str(error)) from error
+        finally:
+            if GLib.MainContext.default().find_source_by_id(timeout):
+                GLib.source_remove(timeout)
+        try:
+            if receipt['errors'] or not scope.complete:
+                raise FixtureError('inbound-identity-incomplete')
+            receipt['read_write_match'] = True
+            receipt['disconnected'] = True
+            central = identity.Central()
+            central.bus, central.adapter, central.device = scope.bus, scope.adapter, scope.device
+            central.manager = central.interface('/', OBJECT_MANAGER)
+            before = central.manager.GetManagedObjects(timeout=identity.METHOD_SECONDS).get(scope.device, {})
+            prior = identity.selected_bond(central, scope.device, before)
+            receipt['prior_bond'] = prior
+            states = tuple(prior['device_' + key] for key in ('paired', 'bonded', 'trusted'))
+            if states != scope.prior.get(scope.device, (False, False, False)):
+                raise FixtureError('test-board-state-changed')
+            self.keep_identified(central, receipt, clear_stale_test_bond, replace_fixture_bond)
+        finally:
+            scope.bus.close()
+            publish_input(self.args.record, (json.dumps(self.record, sort_keys=True) + '\n').encode())
+
+    def keep_identified(self, central, receipt, clear_stale_test_bond, replace_fixture_bond=False):
         prior = receipt['prior_bond']
-        if not prior['public_identity']:
+        if not prior['public_identity'] or prior['device_connected'] is not False:
             raise FixtureError('identity-transport-mismatch')
         self.selected_device = central.device
         if all(prior[key] is False for key in ('device_paired', 'device_bonded', 'device_trusted')):
             return
-        if not clear_stale_test_bond:
+        if not (clear_stale_test_bond or replace_fixture_bond):
             raise FixtureError('identified-board-has-prior-bond')
-        if (prior['device_trusted'] is not False or prior['classic_bonded'] is not True or
-                prior['le_paired'] is not False or prior['le_bonded'] is not False):
+        if prior['device_trusted'] is not False:
             raise FixtureError('test-bond-removal-not-scoped')
-        # The held Device path came from the nonce and passed the full GATT
-        # read/write exchange. RemoveDevice affects both bearers, so require
-        # an explicit request and an observed empty LE bearer first.
+        if replace_fixture_bond:
+            if (not receipt.get('read_write_match') or not receipt.get('disconnected') or
+                    prior['device_bonded'] is not True or prior['classic_bonded'] is False or
+                    prior['le_paired'] is True or prior['le_bonded'] is True):
+                raise FixtureError('fixture-bond-replacement-not-scoped')
+        elif (prior['classic_bonded'] is not True or prior['le_paired'] is not False or
+              prior['le_bonded'] is not False):
+            raise FixtureError('test-bond-removal-not-scoped')
+        # RemoveDevice affects both bearers. Hold the selected public object
+        # path in memory and require an unchanged snapshot before removal.
         after = central.manager.GetManagedObjects(timeout=identity.METHOD_SECONDS)
         current = after.get(self.selected_device, {})
         if identity.selected_bond(central, self.selected_device, current) != prior:
             raise FixtureError('test-board-state-changed')
         central.interface(central.adapter, ADAPTER).RemoveDevice(
             dbus.ObjectPath(self.selected_device), timeout=identity.METHOD_SECONDS)
-        receipt['cleared_test_bond'] = True
+        remaining = central.manager.GetManagedObjects(timeout=identity.METHOD_SECONDS).get(self.selected_device, {})
+        if any(remaining.get(DEVICE, {}).get(key) for key in ('Paired', 'Bonded')):
+            raise FixtureError('fixture-bond-still-present')
+        receipt['replaced_fixture_bond' if replace_fixture_bond else 'cleared_test_bond'] = True
 
     def added(self, path, interfaces):
         if DEVICE in interfaces:
@@ -435,15 +479,23 @@ def main():
     parser.add_argument('--seconds', type=int, default=1800)
     parser.add_argument('--serial-stream-bytes', type=int, default=0,
                         help='Send this many patterned bytes after the serial trigger.')
-    parser.add_argument('--identify-input', type=Path,
-                        help='publish a peripheral fixture input and bind the Classic peer to its LE identity')
-    parser.add_argument('--clear-stale-test-bond', action='store_true',
-                        help='after the identification exchange, remove only a confirmed Classic-only test bond')
+    identity_input = parser.add_mutually_exclusive_group()
+    identity_input.add_argument('--identify-input', type=Path,
+                                help='publish a board peripheral input and bind the Classic peer to its LE identity')
+    identity_input.add_argument('--identify-central-input', type=Path,
+                                help='publish a board central input and identify it through the inbound LE exchange')
+    replacement = parser.add_mutually_exclusive_group()
+    replacement.add_argument('--clear-stale-test-bond', action='store_true',
+                             help='after identifying the board, remove only a confirmed Classic-only test bond')
+    replacement.add_argument('--replace-identified-fixture-bond', action='store_true',
+                             help='remove the verified scratch board’s aggregate bond after the inbound exchange')
     args = parser.parse_args()
     if args.seconds <= 0:
         parser.error('--seconds must be positive')
-    if args.clear_stale_test_bond and not args.identify_input:
-        parser.error('--clear-stale-test-bond requires --identify-input')
+    if args.clear_stale_test_bond and not (args.identify_input or args.identify_central_input):
+        parser.error('--clear-stale-test-bond requires an identity input')
+    if args.replace_identified_fixture_bond and not args.identify_central_input:
+        parser.error('--replace-identified-fixture-bond requires --identify-central-input')
     if not 0 <= args.serial_stream_bytes <= 0xffffffff or (args.serial_stream_bytes and args.profile != 'spp'):
         parser.error('--serial-stream-bytes requires SPP and a 32-bit byte count')
     record = {'stage': 'prepare', 'channels': 0, 'reports': 0, 'serial_bytes': 0,
@@ -454,6 +506,9 @@ def main():
     try:
         if args.identify_input:
             peer.identify(args.identify_input, args.clear_stale_test_bond)
+        if args.identify_central_input:
+            peer.identify_inbound(args.identify_central_input, args.clear_stale_test_bond,
+                                  args.replace_identified_fixture_bond)
         peer.run()
     except FixtureError as error:
         record['errors'].append(str(error))

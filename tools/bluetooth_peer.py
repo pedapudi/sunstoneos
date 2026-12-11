@@ -102,9 +102,11 @@ CHARACTERISTIC = 'org.bluez.GattCharacteristic1'
 class Characteristic(dbus.service.Object):
     """One characteristic: readable with a fixed value, writable with an expected value, or notifying."""
 
-    def __init__(self, bus, path, service_path, characteristic, flags, record, value=b'', expected=b'', seed=b''):
+    def __init__(self, bus, path, service_path, characteristic, flags, record, value=b'', expected=b'', seed=b'',
+                 identity=None):
         self.path, self.service_path, self.characteristic, self.flags = path, service_path, characteristic, flags
         self.value, self.expected, self.seed, self.record = value, expected, seed, record
+        self.identity = identity
         super().__init__(bus, path)
 
     def values(self):
@@ -116,16 +118,21 @@ class Characteristic(dbus.service.Object):
     def GetAll(self, interface):
         return self.values()[interface]
 
-    @dbus.service.method(CHARACTERISTIC, in_signature='a{sv}', out_signature='ay')
-    def ReadValue(self, options):
+    @dbus.service.method(CHARACTERISTIC, in_signature='a{sv}', out_signature='ay', sender_keyword='sender')
+    def ReadValue(self, options, sender):
+        if self.identity:
+            self.identity.read(options, sender)
         self.record['reads'] += 1
         offset = int(options.get('offset', 0))
         return dbus.Array(self.value[offset:], signature='y')
 
-    @dbus.service.method(CHARACTERISTIC, in_signature='aya{sv}')
-    def WriteValue(self, value, options):
+    @dbus.service.method(CHARACTERISTIC, in_signature='aya{sv}', sender_keyword='sender')
+    def WriteValue(self, value, options, sender):
+        matched = int(options.get('offset', 0)) == 0 and bytes(value) == self.expected
+        if self.identity:
+            self.identity.write(options, sender, matched)
         self.record['writes'] += 1
-        if int(options.get('offset', 0)) == 0 and bytes(value) == self.expected:
+        if matched:
             self.record['writes_matching'] += 1
 
     @dbus.service.method(CHARACTERISTIC)
@@ -175,9 +182,11 @@ class Application(dbus.service.Object):
         return {dbus.ObjectPath(o.path): o.values() for o in self.objects}
 
 
-def adapter_path(bus):
+def adapter_path(bus, require_unique=False):
     """The first adapter that offers both GATT and LE advertising managers; its address is not read."""
     managed = dbus.Interface(bus.get_object(BLUEZ, '/'), OBJECT_MANAGER).GetManagedObjects()
+    if require_unique and sum(bool(x.get('org.bluez.Adapter1', {}).get('Powered')) for x in managed.values()) != 1:
+        raise SystemExit('identity-adapter-selection')
     for path, interfaces in sorted(managed.items()):
         if 'org.bluez.GattManager1' in interfaces and 'org.bluez.LEAdvertisingManager1' in interfaces:
             if not interfaces.get('org.bluez.Adapter1', {}).get('Powered'):
@@ -187,8 +196,9 @@ def adapter_path(bus):
 
 
 class Connections:
-    def __init__(self, bus, adapter, record):
+    def __init__(self, bus, adapter, record, identity=None):
         self.adapter, self.record = adapter, record
+        self.identity = identity
         self.connected = set()
         bus.add_signal_receiver(self.added, bus_name=BLUEZ, dbus_interface=OBJECT_MANAGER,
                                 signal_name='InterfacesAdded')
@@ -197,8 +207,13 @@ class Connections:
         bus.add_signal_receiver(self.changed, bus_name=BLUEZ, dbus_interface=PROPERTIES,
                                 signal_name='PropertiesChanged', arg0=DEVICE, path_keyword='path')
         manager = dbus.Interface(bus.get_object(BLUEZ, '/'), OBJECT_MANAGER)
-        self.connected.update(path for path, interfaces in manager.GetManagedObjects().items()
-                              if self.on_adapter(path) and interfaces.get(DEVICE, {}).get('Connected'))
+        devices = {path: interfaces[DEVICE] for path, interfaces in manager.GetManagedObjects().items()
+                   if self.on_adapter(path) and DEVICE in interfaces}
+        self.connected.update(path for path, properties in devices.items() if properties.get('Connected'))
+        if identity:
+            identity.preexisting = set(self.connected)
+            identity.prior = {path: tuple(properties.get(key) for key in ('Paired', 'Bonded', 'Trusted'))
+                              for path, properties in devices.items()}
 
     def on_adapter(self, path):
         return path.rpartition('/')[0] == self.adapter
@@ -212,6 +227,8 @@ class Connections:
         else:
             self.connected.remove(path)
             self.record['disconnections'] += 1
+            if self.identity:
+                self.identity.disconnected(path)
 
     def added(self, path, interfaces):
         # BlueZ can publish a new device with Connected already true.
@@ -227,7 +244,59 @@ class Connections:
             self.update(path, bool(changed['Connected']))
 
 
-def serve(args, record, loop):
+class IdentityRejected(dbus.DBusException):
+    _dbus_error_name = 'org.bluez.Error.NotAuthorized'
+
+
+class InboundIdentity:
+    def __init__(self, bus, adapter, loop):
+        self.adapter, self.loop, self.bus = adapter, loop, bus
+        self.bluez = bus.get_name_owner(BLUEZ)
+        self.preexisting = set()
+        self.prior = {}
+        self.readers = set()
+        self.device = None
+        self.reread = self.complete = False
+
+    def path(self, options, sender):
+        device = options.get('device', '')
+        if (sender != self.bluez or options.get('link') != 'LE' or
+                device.rpartition('/')[0] != self.adapter or device in self.preexisting or
+                self.device not in (None, device)):
+            raise IdentityRejected()
+        return device
+
+    def read(self, options, sender):
+        device = self.path(options, sender)
+        if not options.get('offset'):
+            self.readers.add(device)
+            if device == self.device:
+                self.reread = True
+
+    def write(self, options, sender, matched):
+        device = self.path(options, sender)
+        if device not in self.readers:
+            raise IdentityRejected()
+        if options.get('prepare-authorize'):
+            return
+        if not matched:
+            raise IdentityRejected()
+        self.device = device
+
+    def disconnected(self, device):
+        self.readers.discard(device)
+        if device == self.device:
+            self.complete = self.reread
+            self.loop.quit()
+
+
+def empty_record():
+    return {'reads': 0, 'writes': 0, 'writes_matching': 0, 'subscriptions': 0, 'unsubscriptions': 0,
+            'notifications_sent': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False,
+            'errors': []}
+
+
+def serve(args, record, loop, identify=False):
     service, readable, writable, notifying = (str(uuid.uuid4()) for _ in range(4))
     seed = secrets.token_bytes(16)
 
@@ -237,15 +306,19 @@ def serve(args, record, loop):
                NOTIFICATIONS.to_bytes(2, 'little') + NOTIFICATION_BYTES.to_bytes(2, 'little') + bytes(12))
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
-    bus = dbus.SystemBus()
-    adapter = adapter_path(bus)
-    connections = Connections(bus, adapter, record)
+    bus = dbus.SystemBus(private=identify)
+    if identify:
+        bus.set_exit_on_disconnect(False)
+    adapter = adapter_path(bus, require_unique=identify)
+    identity = InboundIdentity(bus, adapter, loop) if identify else None
+    connections = Connections(bus, adapter, record, identity)
     service_object = Service(bus, ROOT + '/service0', service)
     base = ROOT + '/service0/char'
     objects = [service_object,
-               Characteristic(bus, base + '0', service_object.path, readable, ['read'], record, value=read_value(seed)),
+               Characteristic(bus, base + '0', service_object.path, readable, ['read'], record, value=read_value(seed),
+                              identity=identity),
                Characteristic(bus, base + '1', service_object.path, writable, ['write'], record,
-                              expected=write_value(seed)),
+                              expected=write_value(seed), identity=identity),
                Characteristic(bus, base + '2', service_object.path, notifying, ['notify'], record, seed=seed)]
     application = Application(bus, objects)
     advertisement = Advertisement(bus, ROOT + '/advertisement0', service)
@@ -277,8 +350,10 @@ def serve(args, record, loop):
         for call, path in ((advertising.UnregisterAdvertisement, advertisement.path), (gatt.UnregisterApplication, ROOT)):
             try:
                 call(dbus.ObjectPath(path), timeout=2)
-            except dbus.DBusException:
-                pass
+            except dbus.DBusException as error:
+                if identify and error.get_dbus_name() != 'org.bluez.Error.DoesNotExist':
+                    record['errors'].append('identity-unregister')
+    return identity
 
 
 def main(argv=None):
@@ -287,9 +362,7 @@ def main(argv=None):
     parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
     parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
     args = parser.parse_args(argv)
-    record = {'reads': 0, 'writes': 0, 'writes_matching': 0, 'subscriptions': 0, 'unsubscriptions': 0,
-              'notifications_sent': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False,
-              'errors': []}
+    record = empty_record()
     loop = GLib.MainLoop()
     try:
         for number in (signal.SIGINT, signal.SIGTERM):
