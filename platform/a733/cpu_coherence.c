@@ -4,6 +4,7 @@
  */
 #include "a733_cpu_coherence.h"
 #define BIT(n) (UINT64_C(1)<<(n))
+#define A76_DISABLE_LOAD_PASS_STORE BIT(16)
 static int overlap(const void *a,size_t an,const void *b,size_t bn)
 {
     uintptr_t x=(uintptr_t)a,y=(uintptr_t)b;
@@ -31,8 +32,10 @@ int a733_cpu_coherence_plan(struct a733_cpu_coherence_plan *out,
         if(r!=0 && r!=0x10 && r!=0x20 && r!=0x30 && r!=0x31 && r!=0x40 && r!=0x41)return -1;
         if(r<=0x10)p.actlr|=BIT(6); /* 1073348. */
         if(r<=0x40)p.actlr|=BIT(13); /* 1262606/1275112/1868343. */
-        /* 2356586, 3888013; static CVE-2018-3639 mitigation. */
-        p.actlr2=BIT(0)|BIT(22)|BIT(16);
+        p.actlr2=BIT(0)|BIT(22); /* 2356586, 3888013. */
+#ifndef SUNSTONE_A733_SPECULATION_OFF
+        p.actlr2|=A76_DISABLE_LOAD_PASS_STORE; /* Static CVE-2018-3639 mitigation. */
+#endif
         if(r<=0x20)p.actlr2|=BIT(59)|BIT(15)|BIT(11); /* 1130799/1165347/1207823. */
         if(r<=0x40)p.actlr2|=BIT(2); /* 1791580. */
         if(r<=0x30)p.actlr3=BIT(10); /* 1257314. */
@@ -141,7 +144,12 @@ int a733_cpu_coherence_poll(struct a733_cpu_coherence *s)
                 if((v&mask)!=mask)return fail(s,4);
                 ++s->index;return 0; /* Only primary writes shared DSU. */
             }
-            s->value=v|mask;s->phase=1;
+            s->value=v|mask;
+#ifdef SUNSTONE_A733_SPECULATION_OFF
+            /* Clear inherited SSBD on A76 while preserving the errata and unrelated controls. */
+            if(s->core>=6 && reg==A733_COH_ACTLR2)s->value&=~A76_DISABLE_LOAD_PASS_STORE;
+#endif
+            s->phase=1;
         } else if(s->phase==1) {
             if(writereg(s,reg,s->value)!=1)return -1;
             s->phase=2;

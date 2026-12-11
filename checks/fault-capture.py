@@ -64,6 +64,9 @@ class Image:
                 if s.name and s['st_info']['bind'] == 'STB_GLOBAL':
                     self.symbols[s.name] = s['st_value']
                     self.sizes[s.name] = s['st_size']
+        self.speculation_mitigations = self.symbols.get('a733_speculation_mitigations', 1)
+        assert self.speculation_mitigations in (0, 1)
+        assert ('a733_cached_el1_bhb_vectors' in self.symbols) == bool(self.speculation_mitigations)
         self.path = Path(path)
         self.decoder = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
         self.decoded = {}
@@ -171,13 +174,14 @@ def prepare(image, uc, core, state=3, name=b'app-worker\0'):
 
 
 def active_vector(image, core, slot):
-    table = 'a733_cached_el1_vectors' if core < 6 else 'a733_cached_el1_bhb_vectors'
+    table = ('a733_cached_el1_bhb_vectors' if core >= 6 and image.speculation_mitigations
+             else 'a733_cached_el1_vectors')
     return image.symbols[table] + slot * 128
 
 
 def check_el1_bhb(image, core, slot, r):
     """A76 lower-EL entries complete 24 iterations before dispatch or SMC."""
-    mitigated = core >= 6 and slot >= 8
+    mitigated = image.speculation_mitigations and core >= 6 and slot >= 8
     trace = r['trace'][:r['smc_at']]
     steps = [image.decoded[pc] for pc in trace]
     assert sum(i.mnemonic == 'subs' and i.op_str == 'x16, x16, #1' for i in steps) == (24 if mitigated else 0)
@@ -341,7 +345,7 @@ def irq_entry(image):
             check_el1_bhb(image, core, vector, r)
             assert r['stop'] == 'FreeRTOS_IRQ_Handler' and model['tpidr_el1'] == core
             assert all(uc.reg_read(reg) == value for reg, value in registers.items()), (core, vector)
-            stack_accesses = 1 if core >= 6 and mode == 0 else 0
+            stack_accesses = 1 if image.speculation_mitigations and core >= 6 and mode == 0 else 0
             assert len(r['reads']) == len(r['writes']) == stack_accesses, (core, vector, r)
             rows.append(dict(core=core, vector=vector, instructions=len(r['trace']), stack_accesses=2 * stack_accesses))
     return rows

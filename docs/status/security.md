@@ -8,14 +8,18 @@ CE hashing, SHA and HMAC, MD5 and SM3, AES ECB, CBC and CTR, GCM through CE AES 
 
 CE cryptographic and entropy operations have no physical qualification; read-only clock and identity observations do not qualify engine execution.
 
-## A76 speculative store bypass
+## A733 builds trust one application per image
 
-Startup sets the static speculative store bypass mitigation on Cortex-A76.
-Applications still enter the kernel from EL0. The same-image design and
-architectural memory maps do not establish a speculative access boundary.
-The scheduler latency comparison keeps the mitigation in both images, so
-it establishes no separate cost for the mitigation.
-[CPU coherence setup](../../platform/a733/cpu_coherence.c)
+The image owner builds and trusts the application, including the code that
+runs at EL0. The operating system enforces architectural memory permissions
+through CPU page tables and device MMUs.
+
+Cached eight-core A733 images default to `SUNSTONE_SPECULATION_MITIGATIONS=OFF`.
+The Cortex-A76 cores can bypass stores speculatively, and exceptions to EL1
+use the ordinary vector table. Set `SUNSTONE_SPECULATION_MITIGATIONS=ON`
+to disable speculative store bypass on Cortex-A76 and clear its branch history
+on lower-level exception entry. These settings select processor behavior at
+build time. [CPU coherence setup](../../platform/a733/cpu_coherence.c)
 
 ## Capabilities
 

@@ -29,6 +29,9 @@ static struct model model(unsigned core,unsigned rev)
     m.reg[A733_COH_MPIDR]=0x81000000|(core<<8);m.reg[A733_COH_CLIDR]=0x124;
     m.reg[A733_COH_MMFR0]=2;m.reg[A733_COH_CLUSTERIDR]=0x30;
     for(unsigned i=A733_COH_ACTLR;i<=A733_COH_CLUSTERACTLR;++i)m.reg[i]=UINT64_C(1)<<40;
+#ifdef SUNSTONE_A733_SPECULATION_OFF
+    if(core>=6)m.reg[A733_COH_ACTLR2]|=UINT64_C(1)<<16;
+#endif
     return m;
 }
 static int run(struct a733_cpu_coherence *s)
@@ -79,6 +82,11 @@ int main(int argc,char **argv)
         assert(s.state==A733_COH_PREPARED && s.token==9 && s.plan.core==core);
         unsigned calls=m.calls;assert(a733_cpu_coherence_poll(&s)==1 && m.calls==calls);
         for(unsigned r=A733_COH_ACTLR;r<=A733_COH_CLUSTERACTLR;++r)assert(m.reg[r]&(UINT64_C(1)<<40));
+#ifdef SUNSTONE_A733_SPECULATION_OFF
+        assert(!(m.reg[A733_COH_ACTLR2]&(UINT64_C(1)<<16)));
+#else
+        assert(!!(m.reg[A733_COH_ACTLR2]&(UINT64_C(1)<<16))==(core>=6));
+#endif
     }
     struct model good=model(6,0);struct a733_cpu_coherence s={0};
     assert(a733_cpu_coherence_init(&s,&ops,&good,6,9,10000)==1 && run(&s)==1);

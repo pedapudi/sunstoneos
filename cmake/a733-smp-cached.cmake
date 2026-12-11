@@ -5,6 +5,8 @@ if(NOT DEFINED SUNSTONE_SOURCE_ROOT)
   set(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 set(a733_root "${SUNSTONE_SOURCE_ROOT}")
+option(SUNSTONE_SPECULATION_MITIGATIONS "Enable A76 store-bypass and EL1 branch-history mitigations" OFF)
+set(a733_speculation_definition "$<$<NOT:$<BOOL:${SUNSTONE_SPECULATION_MITIGATIONS}>>:SUNSTONE_A733_SPECULATION_OFF=1>")
 set(a733_port "${FREERTOS_DIR}/portable/GCC/ARM_CR82")
 set(a733_build "${CMAKE_CURRENT_BINARY_DIR}/freertos-a733-smp-cached")
 file(MAKE_DIRECTORY "${a733_build}")
@@ -69,7 +71,7 @@ set(a733_identity_inputs ${a733_sources}
 file(GLOB a733_kernel_headers "${FREERTOS_DIR}/include/*.h")
 list(APPEND a733_identity_inputs ${a733_kernel_headers}
   "${a733_root}/include/platform.h" "${a733_root}/runtime/include/string.h")
-set(a733_identity "${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};armv8-a;O2;WBWA;Device-monitor;8")
+set(a733_identity "${CMAKE_C_COMPILER_ID};${CMAKE_C_COMPILER_VERSION};armv8-a;O2;WBWA;Device-monitor;8;speculation-mitigations=${SUNSTONE_SPECULATION_MITIGATIONS}")
 file(GLOB a733_owner_headers "${a733_root}/kernel/scheduler/*.h"
   "${a733_build}/include/*.h")
 set(a733_owner_inputs ${a733_owner_headers}
@@ -107,6 +109,7 @@ add_executable(a733-smp-cached-diagnostic EXCLUDE_FROM_ALL ${a733_sources}
 target_include_directories(a733-smp-cached-diagnostic PRIVATE "${a733_root}/platform/a733-smp-cached"
   "${a733_root}/include" "${a733_root}/runtime/include" "${FREERTOS_DIR}/include" "${a733_build}")
 target_compile_definitions(a733-smp-cached-diagnostic PRIVATE SUNSTONE_A733_SMP_DIAGNOSTIC=1 SUNSTONE_SECURE_MONITOR=1
+  "${a733_speculation_definition}"
   $<$<BOOL:${SUNSTONE_A733_PERF_SESSION}>:SUNSTONE_A733_PERF_SESSION=1>)
 target_compile_options(a733-smp-cached-diagnostic PRIVATE -march=armv8-a -mstrict-align
   $<$<COMPILE_LANGUAGE:C>:-mgeneral-regs-only>
