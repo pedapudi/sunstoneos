@@ -145,6 +145,21 @@ struct a733_mmc_platform {
 /* Zero once. All managers, adapter storage and physical authority have platform
  * lifetime. Shared PMIC worker advances independently; the consumer never owns
  * its bus. Init performs no hardware operations. */
+/* The low byte of the classified reason. The next byte holds the affected pin, the mask of
+ * non-passive PF pins for MUX, or the provider status for IDENTITY. */
+enum a733_mmc_init_reason {
+    A733_MMC_INIT_OK, A733_MMC_INIT_ARGUMENT, A733_MMC_INIT_OPS, A733_MMC_INIT_PROVIDERS,
+    A733_MMC_INIT_ALIAS, A733_MMC_INIT_DMA_ADDRESS, A733_MMC_INIT_DMA_ALIAS, A733_MMC_INIT_MUX,
+    A733_MMC_INIT_EXPECTED_PIN, A733_MMC_INIT_DESIRED_PIN, A733_MMC_INIT_PULL, A733_MMC_INIT_IDENTITY_BUSY,
+    A733_MMC_INIT_IDENTITY, A733_MMC_INIT_CORE, A733_MMC_INIT_PROFILE
+};
+/* Zero on success. On refusal the low 32 bits are the source line and the high 32 bits are the classified reason. */
+uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *,const struct a733_mmc_platform_config *,
+    const struct a733_mmc_platform_ops *,void *,struct a733_clock_leases *,
+    struct a733_pins *,struct a733_rail_leases *,struct a733_pmic *);
+unsigned a733_mmc_platform_init_reason(struct a733_mmc_platform *,const struct a733_mmc_platform_config *,
+    const struct a733_mmc_platform_ops *,void *,struct a733_clock_leases *,
+    struct a733_pins *,struct a733_rail_leases *,struct a733_pmic *);
 /* Zero on success, otherwise the source line of the refused check. */
 unsigned a733_mmc_platform_init_detail(struct a733_mmc_platform *,
     const struct a733_mmc_platform_config *,const struct a733_mmc_platform_ops *,

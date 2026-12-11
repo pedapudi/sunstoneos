@@ -22,6 +22,7 @@ def run_host_invariants(output):
     binary = output / 'gpu-fast-invariants'
     sources = [
         ROOT / 'checks/gpu-fast-invariants.c',
+        ROOT / 'apps/os/obs-accel.c',
         ROOT / 'drivers/gpu/pvr_compute_queue.c',
         ROOT / 'drivers/gpu/pvr_compute_job.c',
         ROOT / 'drivers/gpu/pvr_cccb.c',
@@ -31,7 +32,7 @@ def run_host_invariants(output):
         'clang-21', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
         '-ffunction-sections', '-Wl,--gc-sections',
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-        '-DSUNSTONE_A733_OS=1',
+        '-DSUNSTONE_A733_OS=1', '-DSUNSTONE_SYSINFO', '-DSUNSTONE_COUNTER_MODEL',
         '-I' + str(ROOT / 'include'),
         '-I' + str(ROOT / 'apps/os'),
         '-I' + str(ROOT / 'checks/host'),

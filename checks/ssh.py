@@ -26,6 +26,7 @@ import argparse
 import hashlib
 import struct
 import os
+import select
 from pathlib import Path
 import shutil
 import socket
@@ -41,12 +42,13 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{output}']]
 ENGINE = ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_channel.c',
+          'network/ssh/ssh_shell.c', 'network/ssh/ssh_pipe.c', 'network/ssh/ssh_editor.c', 'network/ssh/ssh_file_commands.c',
           'network/ssh/ssh_commands.c', 'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c',
           'network/ssh/ssh_mlkem.c', 'drivers/storage/storage_digest.c']
 CARD = ['network/ssh/ssh_files.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32_rw.c',
         'drivers/storage/sunstone_fs.c']
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
-                'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
+                'checks/ssh-pipe.c', 'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                 'include/fat32_rw.h', 'include/sunstone_fs.h']
 # The card image: one FAT32 partition from sector CARD_BASE, 512 MiB with 4 KiB clusters (FAT32 needs 65525 clusters).
 CARD_BASE = 2048
@@ -72,8 +74,10 @@ def build(out, monocypher):
                                                                     'network/ssh/ssh_drbg.c',
                                                                     'network/ssh/ssh_mlkem.c',
                                                                     'drivers/storage/storage_digest.c']),
+                                ('ssh-pipe', 'checks/ssh-pipe.c', ['network/ssh/ssh_pipe.c']),
+                                ('ssh-editor', 'checks/ssh-editor.c', ['network/ssh/ssh_editor.c']),
                                 ('ssh-linux', 'checks/ssh-linux.c', ENGINE + CARD)]:
-        subprocess.run([str(harness.CLANG), *flags, str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
+        subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []), str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
                         '-o', str(out / name)], check=True)
 
 
@@ -112,7 +116,7 @@ def run(args, data=b'', timeout=60):
 def shell_session(out, key, port):
     """Types into a terminal session at a human pace: each line waits for the previous prompt."""
     keystrokes = [b'help\r', b'echo "a  b" c\r', b'ecjo\x7f\x7fho edited\r', b'sleep 30\r', b'\x03',
-                  b'exit 3\r']
+                  b'watch 0.05 echo watch-tick; echo after-watch\r', b'\x03', b'exit 3\r']
     proc = subprocess.Popen([*ssh_args(out, key, port)[:-1], '-tt', ssh_args(out, key, port)[-1]],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     start = time.monotonic()
@@ -129,7 +133,64 @@ def shell_session(out, key, port):
     check('shell groups quoted words', 'a  b c\r\n' in text)
     check('shell line editing erases with backspace', 'edited\r\n' in text and 'ecjo' in text)
     check('Ctrl-C interrupts a running command', elapsed < 15, f'{elapsed:.1f} s')
+    check('watch repeats on its deadline and interrupt skips the rest of the line',
+          text.count('\r\nwatch-tick\r\n') >= 2 and '\r\nafter-watch\r\n' not in text)
     check('exit ends the shell with its status', proc.returncode == 3, str(proc.returncode))
+
+
+def pipelines(owner, root):
+    def command(line):
+        return run([*owner, line])
+
+    text = 'x' * 135
+    script = f"mkdir folder && cd folder; echo '{text}|&&;' >a && echo b >>a; cat <a|cat|cat >b; pwd && cat b"
+    r = command(script)
+    expected = (text + '|&&;\nb\n').encode()
+    check('relative redirects, append, wrapped pipes, pwd and lists', r.returncode == 0
+          and r.stdout == b'/folder\n' + expected and (root / 'folder/b').read_bytes() == expected, repr(r))
+    r = command("no-such-command && echo wrong >skipped; echo '' a\\ b | cat;")
+    check('failed conditional skips file open, semicolon resumes with escaped and empty arguments',
+          r.returncode == 0 and r.stdout == b' a b\n' and not (root / 'skipped').exists(), repr(r))
+    for line in ("echo bad >absent; echo x|", "echo bad >absent|cat", "echo bad >absent; cat <",
+                 "echo bad >absent; echo 'unterminated", "echo bad >absent; echo x|cat <folder/a"):
+        r = command(line)
+        check('parse before side effects: ' + line, r.returncode == 2 and not (root / 'absent').exists(), repr(r))
+    r = command('cat <missing && echo wrong; echo final | cat')
+    check('failed input open and a subsequent pipeline', r.returncode == 0 and r.stdout == b'final\n'
+          and b'missing' in r.stderr, repr(r))
+    r = command('no-such | echo downstream && echo final')
+    check('the last pipeline stage supplies its status', r.returncode == 0 and r.stdout == b'downstream\nfinal\n'
+          and b'no-such: unknown command' in r.stderr, repr(r))
+    r = command('cd folder | cat')
+    check('cd requires one command', r.returncode == 2, repr(r))
+    for line, catches in [('trap-int', True), ('trap-int | cat', False),
+                          ('trap-int; echo unwanted', False), ('watch 1 trap-int', False)]:
+        proc = subprocess.Popen([*owner[:-1], '-tt', owner[-1], line], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def reply():
+            assert select.select([proc.stdout], [], [], 10)[0], f'{line} did not reply'
+            return proc.stdout.readline()
+
+        try:
+            ready = reply()
+            for _ in range(2 if catches else 1):
+                proc.stdin.write(bytes([3]))
+                proc.stdin.flush()
+                if catches:
+                    assert reply() == b'caught\r\n'
+            out, _ = proc.communicate(timeout=10)
+            check('foreground interrupt handling in ' + line, ready == b'ready\r\n' and out == b''
+                  and proc.returncode == (42 if catches else 130), repr((ready, out, proc.returncode)))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    r = command('help | cat')
+    check('a formatted help row crosses a tiny ring', r.returncode == 0 and b'copy input, or FILE...' in r.stdout)
+    r = command('echo short | echo early')
+    check('early consumer exit supplies the last status', r.returncode == 0 and r.stdout == b'early\n', repr(r))
+    r = command('rm folder/a folder/b && rmdir folder')
+    check('remove pipeline fixture through the shell', r.returncode == 0, repr(r))
 
 
 class Sftp:
@@ -457,6 +518,8 @@ def main():
         if not shutil.which(tool):
             sys.exit(f'{tool} is missing')
     build(out, args.monocypher)
+    run([str(out / 'ssh-pipe')]).check_returncode()
+    subprocess.run([str(out / 'ssh-editor')], check=True, env={**os.environ, **SANITIZER_ENV})
     kat = subprocess.run([str(out / 'ssh-kat')], capture_output=True, text=True, env={**os.environ, **SANITIZER_ENV})
     print(kat.stdout, end='')
     check('known-answer tests', kat.returncode == 0)
@@ -497,6 +560,7 @@ def main():
         r = run([*owner, 'no-such-command'])
         check('an unknown command exits 127 with a message on standard error',
               r.returncode == 127 and b'no-such-command: unknown command' in r.stderr, repr(r))
+        pipelines(owner, root)
         data = os.urandom(16 << 20)
         start = time.monotonic()
         r = run([*owner, 'cat'], data)

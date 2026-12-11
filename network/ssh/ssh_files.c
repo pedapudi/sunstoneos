@@ -61,8 +61,11 @@ static int files_open(void *ctx, const char *path, unsigned flags)
 
 static long files_read(void *ctx, int fd, uint64_t offset, void *data, size_t n)
 {
-    int64_t at = ss_lseek(of(ctx)->volume, fd, (int64_t)offset, SS_SEEK_SET);
-    if (at < 0) return (long)at;
+    if (offset != UINT64_MAX) {
+        if (offset > INT64_MAX) return -EINVAL;
+        int64_t at = ss_lseek(of(ctx)->volume, fd, (int64_t)offset, SS_SEEK_SET);
+        if (at < 0) return (long)at;
+    }
     return (long)ss_read(of(ctx)->volume, fd, data, n);
 }
 
@@ -70,7 +73,7 @@ static long files_write(void *ctx, int fd, uint64_t offset, const void *data, si
 {
     int64_t end = ss_lseek(of(ctx)->volume, fd, 0, SS_SEEK_CUR);   /* a writable descriptor stays at its end */
     if (end < 0) return (long)end;
-    if ((uint64_t)end != offset) return -ENOTSUP;
+    if (offset != UINT64_MAX && (uint64_t)end != offset) return -ENOTSUP;
     return (long)ss_write(of(ctx)->volume, fd, data, n);
 }
 
@@ -115,7 +118,7 @@ static int files_opendir(void *ctx, const char *path)
     if (!d) return -ENOMEM;
     int rc = ss_opendir(f->volume, path, &d->position);
     if (rc < 0) { f->env->release(f->env->ctx, d, sizeof *d); return rc; }
-    do d->id = f->next_dir++ & 0x7fffffff; while (*find_dir(f, d->id));
+    do d->id = (int)(f->next_dir++ & 0x7fffffffu); while (*find_dir(f, d->id));
     d->next = f->dirs;
     f->dirs = d;
     return d->id;
