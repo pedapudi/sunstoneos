@@ -58,15 +58,16 @@ once. The two output rows share the temporary value. The direct encoding
 removes 32 moves, uses 188 groups and rereads each weight from the
 coefficient store for the second row.
 
-| Layout | Groups per 64 MACs | Coefficient words written per tile | Coefficient operands read per lane | Useful issue ceiling | Board rate |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Packed | 231 | 96 | 16 | 4.268 GMAC/s | 3.125 GMAC/s |
-| Expanded, reused weight temporaries | 220 | 256 | 48 | 4.482 GMAC/s | 2.601 GMAC/s |
-| Expanded, indexed SMADD32 | 188 | 256 | 80 | 5.245 GMAC/s | 2.385 GMAC/s |
+| Layout | Groups per 64 MACs | Coefficient words written per tile | Coefficient operands read per lane | Useful issue ceiling | SLC bypass | Default SLC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Packed | 231 | 96 | 16 | 4.268 GMAC/s | 3.125 GMAC/s | 3.199 GMAC/s |
+| Expanded, reused weight temporaries | 220 | 256 | 48 | 4.482 GMAC/s | 2.601 GMAC/s | 2.633 GMAC/s |
+| Expanded, indexed SMADD32 | 188 | 256 | 80 | 5.245 GMAC/s | 2.385 GMAC/s | 2.410 GMAC/s |
 
 The issue ceiling accounts for 591,765,504 padded MACs and 565,289,472
 useful MACs at 1008 MHz. The direct layout saves 18.35 ms of ideal issue
-time against the materialized layout, yet takes 19.62 ms longer. Both
+time against the materialized layout. It takes 19.88 ms longer with the
+default cache policy. Both
 variants use the same SPIR-V, write the same coefficient words, and keep
 the same two global loads and waits. The changed storage access trades
 temporary reuse for extra common-store reads. Actual common-store latency
@@ -84,9 +85,9 @@ count. An ideal exact GPU at 16.128 GMAC/s needs 104.69 ms for the same
 eligible MACs even before launch, padding, tile initialization and readout.
 With the other 80.001 ms from the measured CPU path, serial full offload
 would therefore take at least 184.69 ms in that model. The packed replay
-predicts a 2.30 ms saving, or 1.70% of total recognition time,
-with concurrent GPU slices of 16 subsampling channels, 48 feed-forward
-expansion channels and 80 output-head channels. The model assigns CPU
+predicts a 2.37 ms saving, or 1.75% of total recognition time, mostly
+from concurrent GPU slices of 16 subsampling channels and 48 feed-forward
+expansion channels. The model assigns CPU
 time by MAC count and assumes no contention, packing or readout cost.
 The production recognition path keeps all layers on the CPU. See Mimus `e7e35f3a` in
 `docs/sunstoneos-gpu-measured-budget.md` and `docs/status/sunstoneos-gpu.md`.

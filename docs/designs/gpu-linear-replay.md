@@ -1,4 +1,4 @@
-# Recorded linear-layer grids reach 3.13 GMAC/s
+# Recorded linear-layer grids reach 3.20 GMAC/s
 
 The `gpu-linear-replay` application submits the 148 job grids from the
 reference Mimus recognition recording over the raw GPU queue. The paired
@@ -73,6 +73,6 @@ integer phase ceiling. [Board evidence](../evidence/gpu-linear-replay.jsonl)
 | 90 × 176 × 112 × 1 | 16 | 2.2455 | 2.7077 |
 | 90 × 176 × 368 × 1 | 1 | 2.5104 | 3.1663 |
 
-The paired layout replay confirms that the packed program leads all nine
-shapes. The [operand-layout analysis](gpu-operand-layout.md) explains the
-coefficient access counts and the CPU placement result.
+The packed program leads all nine shapes with the default SLC policy at
+3.199 useful GMAC/s. The [operand-layout analysis](gpu-operand-layout.md)
+explains the coefficient access counts and the CPU placement result.
