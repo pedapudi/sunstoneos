@@ -699,12 +699,7 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
     }
 #endif
     if (sent == PVR_CCCB_AGAIN || sent == PVR_CCCB_INVALID) {
-        if (!pvr_get32(q->command + 60)) {
-        memset(q->command, 0, sizeof(q->command));
-        pvr_compute_job_command_flags(q->command, 0, q->job_gpu + PVR_COMPUTE_QUEUE_CDM, q->resume, q->command_flags);
-    }
-    pvr_put32(q->update, q->firmware_address[TIMELINE]);
-    atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
+        atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
         result = sent == PVR_CCCB_AGAIN ? GPU_QUEUE_BUSY : GPU_QUEUE_REFUSED;
         goto discard;
     }
@@ -830,10 +825,15 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     if (target == pending) {
         uint32_t next = 0;
         if (atomic_load_explicit(v.client_owed, memory_order_relaxed) > 1) {
-            for (unsigned i = 0; i < q->fast.capacity; ++i) {
-                const struct pvr_compute_fast_entry *entry = &q->fast.entry[i];
-                if (entry->serial && entry->client == client && (!next || entry->serial < next))
-                    next = entry->serial;
+            const struct pvr_compute_fast_entry *sequential = &q->fast.entry[target % q->fast.capacity];
+            if (sequential->serial == target + 1 && sequential->client == client) {
+                next = sequential->serial;
+            } else {
+                for (unsigned i = 0; i < q->fast.capacity; ++i) {
+                    const struct pvr_compute_fast_entry *entry = &q->fast.entry[i];
+                    if (entry->serial && entry->client == client && (!next || entry->serial < next))
+                        next = entry->serial;
+                }
             }
         }
         atomic_store_explicit(&q->clients[client].pending, next, memory_order_release);
@@ -1378,11 +1378,12 @@ int pvr_compute_queue_quiesce(struct pvr_compute_queue *q, uint32_t *abandoned)
         struct pvr_compute_queue_client_view v;
         if (!pvr_compute_queue_client_view(q, i, &v)) continue;
         if (direct) {
-            if (atomic_load(v.client_owed)) {
+            while (atomic_load(v.client_owed)) {
                 struct gpu_queue_record record;
                 int r = pvr_compute_fast_collect(q, i, 0, 0, &record);
                 if (r == GPU_QUEUE_OK) ++*abandoned;
                 else if (r == GPU_QUEUE_FAULT) return -1;
+                else break;
             }
             continue;
         }

@@ -92,13 +92,15 @@ the active-power-management delay as time before signalling IDLE
 (`pvr_rogue_fwif.h:105–110,1673–1684`). SunstoneOS configures both
 `active_pm_latency_ms` fields (`PVR_FW_SYSTEM_INIT + 348` and
 `PVR_FW_RUNTIME_CONFIG + 0`) to 10 ms by default (`PVR_FW_DEFAULT_APM_LATENCY_MS`,
-matching the vendor A733 `SYS_RGX_ACTIVE_POWER_LATENCY_MS`), keeping CDM and
-USC clocks warm across back-to-back jobs, and allows optional
-`PVR_FW_CONFIG_DISABLE_CLKGATING` (`BIT(8)` of `PVR_FW_SYSTEM_DATA + 0`) for
-clock-gating controls. The native owner retires power only after firmware
-acknowledgements and device isolation. The ordinary MTS doorbell writes zero
-(`pvr_ccb.c:278–280` in the open driver, `platform/a733/gpu_backend.c` in
-SunstoneOS).
+selectable via `SUNSTONE_GPU_APM_LATENCY_MS`, matching the vendor A733
+`SYS_RGX_ACTIVE_POWER_LATENCY_MS`), keeping `sysdata.pow_state` at
+`ROGUE_FWIF_POW_ON` across short idle gaps while hardware auto clock gating of
+CDM and USC remains governed by `PVR_FW_CONFIG_DISABLE_CLKGATING` (`BIT(8)` of
+`PVR_FW_SYSTEM_DATA + 0`, selectable via `SUNSTONE_GPU_FW_CONFIG_FLAGS`). The
+native owner retires power only after firmware acknowledgements and device
+isolation, and drains all completed owed direct-queue entries during quiesce.
+The ordinary MTS doorbell writes zero (`pvr_ccb.c:278–280` in the open driver,
+`platform/a733/gpu_backend.c` in SunstoneOS).
 
 The optional fast-timing image brackets staging and the MTS write with the CPU
 counter for instrumented jobs. It puts PRE, CDM, POST and UPDATE in one KICK,

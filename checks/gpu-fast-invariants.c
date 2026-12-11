@@ -57,7 +57,12 @@ QueueHandle_t xQueueGenericCreateStatic(const UBaseType_t len, const UBaseType_t
 { (void)len; (void)sz; (void)buf; (void)type; return (QueueHandle_t)state; }
 BaseType_t xQueueGenericSend(QueueHandle_t q, const void *item, TickType_t wait, const BaseType_t pos)
 { (void)q; (void)item; (void)wait; (void)pos; return pdTRUE; }
+BaseType_t xQueueReceive(QueueHandle_t q, void *const buf, TickType_t wait)
+{ (void)q; (void)buf; (void)wait; return pdFALSE; }
 UBaseType_t uxQueueMessagesWaiting(const QueueHandle_t q) { (void)q; return 0; }
+static TaskHandle_t current_task;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
+static int mock_irq_ack(void *ctx) { (void)ctx; return 1; }
 
 void pvr_gpu_service_irq_lock(struct pvr_gpu_service *s) { (void)s; }
 void pvr_gpu_service_irq_unlock(struct pvr_gpu_service *s) { (void)s; }
@@ -557,7 +562,160 @@ int main(void)
         assert(pvr_get32((const unsigned char *)fw_bufs[PVR_FW_SYSTEM_DATA].storage.cpu + 0) == PVR_FW_CONFIG_DISABLE_CLKGATING);
     }
 
-    printf("PASS fast-path host invariants: local_words, wake_coalesce, cdm_chain_64, fw_apm, cccb_cache (reads=%u/38 jobs), "
+    /* 6. 64-slot ring wrap starting from slot 48 + 30 consecutive 64-dispatch batches
+     * wrapping BOTH payload ring and 4 KiB CCCB ring + slot reuse + partial-batch conflict at slot 48. */
+    {
+        setup_queue(GPU_QUEUE_ABI_GRID, 7);
+        q.lease[0].access = SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE;
+        static struct gpu_queue_job b64[64];
+        static struct gpu_queue_fence f64[64];
+        uint32_t seq6 = 0;
+        /* Advance q.fast.head to slot 48 via a 48-dispatch batch. */
+        for (unsigned i = 0; i < 48; ++i) b64[i] = make_job(++seq6, i * 64);
+        uint32_t acc = 0;
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64, 48, f64, &acc) == GPU_QUEUE_OK && acc == 48);
+        assert(q.fast.head == 48);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        for (unsigned i = 0; i < 48; ++i) {
+            struct gpu_queue_record rec = {0};
+            assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == i + 1);
+        }
+        assert(!q.fast.used && q.fast.head == 48);
+
+        /* Submit a full 64-dispatch CDM-chained batch wrapping slot 48..63 -> 0..47. */
+        for (unsigned i = 0; i < 64; ++i) b64[i] = make_job(++seq6, i * 64);
+        unsigned cleans_wrap = cache_cleans;
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64, 64, f64, &acc) == GPU_QUEUE_OK && acc == 64);
+        assert(q.fast.head == 48 && q.fast.used == 64);
+        /* 64 input cleans + 2 wrapped payload segment cleans (48..63 and 0..47). */
+        assert(cache_cleans - cleans_wrap == 64 + 2);
+        /* Verify CDM STREAM_LINK across the wrap boundary (63 -> 0) and terminate at slot 47. */
+        for (unsigned i = 0; i < 63; ++i) {
+            unsigned cur = (48 + i) & 63u, nxt = (cur + 1) & 63u;
+            const unsigned char *cdm = job_slots + cur * STRIDE + PVR_COMPUTE_QUEUE_CDM;
+            const uint64_t next_cdm = q.job_gpu + nxt * STRIDE + PVR_COMPUTE_QUEUE_CDM;
+            assert(pvr_get32(cdm + 28) == ((1u << 30) | (uint32_t)((next_cdm >> 32) & 0xffu)));
+            assert(pvr_get32(cdm + 32) == (uint32_t)(next_cdm & ~UINT64_C(3)));
+        }
+        assert((pvr_get32(job_slots + 47 * STRIDE + PVR_COMPUTE_QUEUE_CDM + 56) >> 30) == 2u);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        for (unsigned i = 0; i < 64; ++i) {
+            struct gpu_queue_record rec = {0};
+            assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == 48 + i + 1);
+        }
+        assert(!q.fast.used && atomic_load(&q.clients[0].pending) == 0);
+
+        /* Reusing previously-linked slot 48 for a single dispatch must overwrite STREAM_LINK with TERMINATE. */
+        struct gpu_queue_job single = make_job(++seq6, 0);
+        uint32_t single_f = 0;
+        assert(pvr_compute_fast_submit(&q, 0, &single, &single_f) == GPU_QUEUE_OK);
+        assert((pvr_get32(job_slots + 48 * STRIDE + PVR_COMPUTE_QUEUE_CDM + 56) >> 30) == 2u);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        {
+            struct gpu_queue_record rec = {0};
+            assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == seq6);
+        }
+
+        /* 30 consecutive 64-dispatch batches wrapping both payload ring (64) and CCCB (4096 B). */
+        for (unsigned round = 0; round < 30; ++round) {
+            pvr_put32(cccb_ctrl + 4, q.client.write);
+            pvr_put32(kccb_ctrl + 128, svc.queue.host_write);
+            for (unsigned i = 0; i < 64; ++i) b64[i] = make_job(++seq6, i * 64);
+            mock_now += 100;
+            assert(pvr_compute_fast_submit_batch(&q, 0, b64, 64, f64, &acc) == GPU_QUEUE_OK && acc == 64);
+            timeline_word = q.timeline_serial;
+            mock_now += 50;
+            pvr_compute_fast_snapshot(&q, NULL);
+            for (unsigned i = 0; i < 64; ++i) {
+                struct gpu_queue_record rec = {0};
+                assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK &&
+                       rec.sequence == b64[i].sequence);
+            }
+            assert(!q.fast.used);
+        }
+
+        /* Partial-batch conflict prefix starting at wrapped slot 48: 17th job conflicts with 1st. */
+        setup_queue(GPU_QUEUE_ABI_GRID, 7);
+        q.lease[0].access = SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_WRITE;
+        seq6 = 0;
+        for (unsigned i = 0; i < 48; ++i) b64[i] = make_job(++seq6, i * 64);
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64, 48, f64, &acc) == GPU_QUEUE_OK && acc == 48);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        for (unsigned i = 0; i < 48; ++i) {
+            struct gpu_queue_record rec = {0};
+            assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+        }
+        assert(q.fast.head == 48 && !q.fast.used);
+        struct gpu_queue_job partial[20];
+        struct gpu_queue_fence pfences[20] = {0};
+        for (unsigned i = 0; i < 20; ++i) partial[i] = make_job(++seq6, (i == 16 ? 0u : i) * 64u);
+        acc = 0;
+        pvr_put32(cccb_ctrl + 4, q.client.write);
+        pvr_put32(kccb_ctrl + 128, svc.queue.host_write);
+        mock_now += 100;
+        assert(pvr_compute_fast_submit_batch(&q, 0, partial, 20, pfences, &acc) == GPU_QUEUE_BUSY && acc == 16);
+        assert(q.fast.head == 0 && q.fast.used == 16);
+        assert((pvr_get32(job_slots + 63 * STRIDE + PVR_COMPUTE_QUEUE_CDM + 56) >> 30) == 2u);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        for (unsigned i = 0; i < 16; ++i) {
+            struct gpu_queue_record rec = {0};
+            assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+        }
+        assert(!q.fast.used);
+    }
+
+    /* 7. Run 2 quiesce-stall reproduction: pvr_compute_queue_quiesce must drain ALL
+     * completed owed jobs (4 and 64) in a single call so failure return never stalls
+     * waiting for an already-complete job. */
+    {
+        setup_queue(GPU_QUEUE_ABI_GRID, 7);
+        svc.config.job_irq_ack = mock_irq_ack;
+        current_task = svc.worker;
+        /* Case A: 4 pipelined single jobs completed before failure quiesce (Run 2 shape). */
+        for (unsigned i = 1; i <= 4; ++i) {
+            struct gpu_queue_job j = make_job(i, i * 64);
+            uint32_t f = 0;
+            assert(pvr_compute_fast_submit(&q, 0, &j, &f) == GPU_QUEUE_OK);
+        }
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        atomic_store(&q.final_close, 1);
+        uint32_t abandoned = 0;
+        assert(pvr_compute_queue_quiesce(&q, &abandoned) == 1);
+        assert(abandoned == 4 && !q.fast.used && !atomic_load(&q.clients[0].client_owed) &&
+               !atomic_load(&q.clients[0].pending) && q.phase == PVR_COMPUTE_QUEUE_READY && !q.owed);
+
+        /* Case B: 64 batched jobs completed before failure quiesce. */
+        setup_queue(GPU_QUEUE_ABI_GRID, 7);
+        svc.config.job_irq_ack = mock_irq_ack;
+        current_task = svc.worker;
+        static struct gpu_queue_job b64q[64];
+        static struct gpu_queue_fence f64q[64];
+        for (unsigned i = 0; i < 64; ++i) b64q[i] = make_job(i + 1, i * 64);
+        uint32_t acc = 0;
+        assert(pvr_compute_fast_submit_batch(&q, 0, b64q, 64, f64q, &acc) == GPU_QUEUE_OK && acc == 64);
+        timeline_word = q.timeline_serial;
+        mock_now += 50;
+        pvr_compute_fast_snapshot(&q, NULL);
+        atomic_store(&q.final_close, 1);
+        abandoned = 0;
+        assert(pvr_compute_queue_quiesce(&q, &abandoned) == 1);
+        assert(abandoned == 64 && !q.fast.used && !atomic_load(&q.clients[0].client_owed));
+    }
+
+    printf("PASS fast-path host invariants: local_words, wake_coalesce, cdm_chain_64, ring_wrap_48, "
+           "quiesce_multi, fw_apm, cccb_cache (reads=%u/38 jobs), "
            "dekker_model (%lu states, %lu terminal interleavings)\n",
         cccb_control_reads, dekker_states, dekker_terminals);
     return 0;

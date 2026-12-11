@@ -1698,11 +1698,22 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
             if (!atomic_load(&c->fast.enabled)) continue;
             const uint32_t complete = atomic_load_explicit(&c->fast.completed, memory_order_acquire);
             uint64_t job_end = 0;
+            unsigned collectable = 0;
             for (unsigned i = 0; i < c->fast.capacity; ++i) {
                 const struct pvr_compute_fast_entry *e = &c->fast.entry[i];
-                if (e->serial > complete && !e->fault && (!job_end || e->deadline < job_end)) job_end = e->deadline;
+                if (!e->serial) continue;
+                if (e->serial > complete && !e->fault) {
+                    if (!job_end || e->deadline < job_end) job_end = e->deadline;
+                } else if (closing) {
+                    collectable = 1;
+                }
             }
             atomic_store_explicit(&c->fast.armed_deadline, job_end, memory_order_release);
+            if (collectable) {
+                pvr_compute_fast_unlock(q);
+                xTaskNotifyGive(s->worker);
+                return PVR_GPU_SERVICE_WAIT_CONTENTION;
+            }
             if (job_end && job_end < end) end = job_end;
         }
         pvr_compute_fast_unlock(q);

@@ -322,8 +322,47 @@ static void fast_cases(unsigned c)
             configASSERT(!compute->fast.used && uxQueueMessagesWaiting(service.requests) == requests);
         }
         configASSERT(compute->completed_jobs == 1 + 8 + 64 && fast_doorbells == 3);
+        /* Advance head from slot 9 to slot 48 (39 dispatches), then wrap a full 64-dispatch
+         * CDM-chained batch across 48..63 -> 0..47, and reuse slot 48 as a single dispatch. */
+        configASSERT(compute->fast.head == 9);
+        for (unsigned i = 0; i < 39; ++i) jobs[i] = fast_job(++seq, i);
+        {
+            uint32_t accepted = 0;
+            configASSERT(gpu_queue_submit_batch(context, jobs, 39, fences, &accepted) == GPU_QUEUE_OK && accepted == 39);
+            configASSERT(compute->fast.head == 48 && fast_doorbells == 4);
+            for (unsigned i = 0; i < 39; ++i) {
+                struct gpu_queue_record record;
+                configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                    record.sequence == jobs[i].sequence);
+            }
+            configASSERT(!compute->fast.used);
+        }
+        for (unsigned i = 0; i < 64; ++i) jobs[i] = fast_job(++seq, i);
+        {
+            uint64_t payload_before = payload_cache_calls;
+            uint32_t accepted = 0;
+            configASSERT(gpu_queue_submit_batch(context, jobs, 64, fences, &accepted) == GPU_QUEUE_OK && accepted == 64);
+            configASSERT(compute->fast.head == 48 && fast_doorbells == 5 &&
+                payload_cache_calls - payload_before == 2);
+            for (unsigned i = 0; i < 64; ++i) {
+                struct gpu_queue_record record;
+                configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                    record.sequence == jobs[i].sequence &&
+                    word((void *)(uintptr_t)(FIXTURE_OUTPUT + i * 128), 4) == jobs[i].sequence);
+            }
+            configASSERT(!compute->fast.used);
+        }
+        {
+            struct gpu_queue_job single = fast_job(++seq, 0);
+            struct gpu_queue_record record;
+            configASSERT(gpu_queue_submit(context, &single) == GPU_QUEUE_OK && fast_doorbells == 6 &&
+                gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == single.sequence &&
+                word((void *)(uintptr_t)FIXTURE_OUTPUT, 4) == single.sequence && !compute->fast.used);
+        }
+        configASSERT(compute->completed_jobs == 1 + 8 + 64 + 39 + 64 + 1 && fast_doorbells == 6);
         platform_puts("PASS GPU queue case ");platform_hex(c);
-        platform_puts("; 1, 8 and 64 CDM-chained dispatches execute behind one KICK each with coalesced cleans\n");
+        platform_puts("; 1, 8 and 64 CDM-chained dispatches + slot-48 ring wrap execute behind one KICK each\n");
         platform_exit(0);
     }
     if (c==64) {
