@@ -144,11 +144,13 @@ static int gpu_rail(void *v,struct a733_gpu_resource_rail *out,uint64_t deadline
     if(!ok)retain_owned();
     return ok;
 }
-static int gpu_manager_init(void)
+static int gpu_manager_init(unsigned client)
 {
     if(!a733_gpu_resources_native_init(&app.gpu_native,&app.locks.callbacks))return 0;
     const struct a733_gpu_resource_ops ops={gpu_now,gpu_read,gpu_update,gpu_rail};
-    if(!a733_gpu_resources_init(&app.gpu,&ops,&app))return 0;
+    static struct a733_gpu_resource_client pck_client;
+    pck_client.id=client;
+    if(!a733_gpu_resources_init_clients(&app.gpu,&ops,&app,&pck_client,1))return 0;
     app.gpu_native.manager=&app.gpu;app.gpu_native.manager_operations=ops;app.gpu_native.manager_context=&app;
     return 1;
 }
@@ -336,6 +338,7 @@ int a733_npu_application_runtime_init(TaskHandle_t client,const struct npu_runti
        !p->command_admission || b->pmic.owner!=p->pmic_owner || b->pmic.identity!=p->pmic_evidence || b->pmic.startup_deadline)return 0;
     app.used=1;app.client=client;
     uint64_t deadline=a733_observe_identity.deadline/24;
+    const struct a733_npu_startup_config startup={b->npu,p->npu_owner,deadline,0};
     /* NPU and power-domain supply verification. */
     static struct a733_rail_holder rail_holders[2];
     /* PMIC, NPU and thermal sensor. */
@@ -343,7 +346,7 @@ int a733_npu_application_runtime_init(TaskHandle_t client,const struct npu_runti
     if(!a733_counter_clock_init(&app.clock,24000000) ||
        !a733_clock_leases_init(&app.registry,a733_counter_clock_now,&app.clock,A733_CLOCK_HOLDERS(clock_holders)) ||
        !a733_platform_locks_init(&app.locks,a733_counter_clock_now,&app.clock) ||
-       !gpu_manager_init())goto failed;
+       !gpu_manager_init(startup.pck_client))goto failed;
     const struct a733_pins_locks pin_locks={pin_enter,pin_leave,pin_now,&app};
     const struct a733_rail_binding rail_binding={&app.registry,&app.gpu,
         p->bridge_owner,a733_counter_clock_now,&app.clock};
@@ -366,7 +369,6 @@ int a733_npu_application_runtime_init(TaskHandle_t client,const struct npu_runti
         goto failed;
     /* The startup borrows the image's providers; the domain-4 row is
      * registered here, before the power service first runs. */
-    const struct a733_npu_startup_config startup={b->npu,p->npu_owner,deadline,0};
     const struct a733_npu_startup_providers providers={&app.clock,&app.registry,&app.locks,
         &app.gpu,&app.rails,&app.domains};
     const TaskHandle_t clients[]={client};

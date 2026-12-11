@@ -109,15 +109,24 @@ def allocation_check(proof,raw,table,image):
     session_check(raw);_image_parts(image)
     symbols={s.name:int(s['st_value']) for s in ELFFile(io.BytesIO(image)).get_section_by_name('.symtab').iter_symbols()}
     wb_low,wb_high=(symbols[k] for k in ('__device_pool_start','__device_pool_end'))
+    iovas=(0x100000,0x300000,0x380000,0x200000,0x210000,0x220000,0x230000)
+    access=(1,3,3,1,3,3,1)
+    # Input+64-byte prefetch, Y, UV, load, save, save-load and VIPP.
+    rounded=(618496,307200,307200,32768,28672,16384,4096)
+    mapping=list(zip(iovas,rounded,access))
+    windows=sorted({window for iova,size,_ in mapping for window in range(iova>>22,((iova+size-1)>>22)+1)})
+    table_bytes=len(table)
+    minimum_table_bytes=16384+4096*len(windows)
+    # The sealed version 1 evidence can carry a zero-padded 32 KiB arena.
+    require(table_bytes in (minimum_table_bytes,32768) and table_bytes>=minimum_table_bytes and
+        proof.get('table_bytes')==table_bytes,'Invalid IOMMU table extent.')
     groups=proof.get('allocations',{})
     require(set(groups)=={'boot_pool','uncached_pool'} and
-        len(groups['boot_pool'])==2 and len(groups['uncached_pool'])==8 and proof.get('table_bytes')==32768,
+        len(groups['boot_pool'])==2 and len(groups['uncached_pool'])==8,
         'Incomplete ISP0 native allocations.')
-    # Table, input+64-byte prefetch, Y, UV, load, save, save-load and VIPP.
-    rounded=[32768,618496,307200,307200,32768,28672,16384,4096]
     extents=[]
     for pool,low,high,sizes,state in [('boot_pool',wb_low,wb_high,[614400]*2,1),
-            ('uncached_pool',0x41c00000,0x41e00000,[n+(8192 if i else 0) for i,n in enumerate(rounded)],2)]:
+            ('uncached_pool',0x41c00000,0x41e00000,[table_bytes]+[n+8192 for n in rounded],2)]:
         for slot,(row,size) in enumerate(zip(groups[pool],sizes)):
             address=row.get('physical');alignment=16384 if pool=='uncached_pool' and slot==0 else 4096
             require(type(address) is int and row.get('slot')==slot and row.get('cpu')==address and
@@ -126,24 +135,17 @@ def allocation_check(proof,raw,table,image):
             require(all(address>=a+n or a>=address+size for a,n in extents),'ISP0 native physical extents alias.')
             extents.append((address,size))
     nc=groups['uncached_pool'];pa=nc[0]['physical']
-    iovas=(0x100000,0x300000,0x380000,0x200000,0x210000,0x220000,0x230000)
-    access=(1,3,3,1,3,3,1)
-    spans=[dict(iova=iova,physical=nc[i+1]['physical']+4096,bytes=rounded[i+1],access=permission)
-        for i,(iova,permission) in enumerate(zip(iovas,access))]
+    spans=[dict(iova=iova,physical=nc[i+1]['physical']+4096,bytes=size,access=permission)
+        for i,(iova,size,permission) in enumerate(mapping)]
     require(proof.get('spans')==spans and proof.get('table_physical')==pa,'ISP0 guarded mapping differs.')
-    words=[0]*8192
+    words=[0]*(table_bytes//4)
     def descriptor_address(value):return (value&0xfffff000)|((value>>24)&0x300)
-    windows=[]
-    for span in spans:
-        for window in range(span['iova']>>22,((span['iova']+span['bytes']-1)>>22)+1):
-            if window not in windows:windows.append(window)
-    require(len(windows)<=4,'ISP0 table capacity exceeded.')
     for slot,window in enumerate(windows):words[window]=descriptor_address(pa+16384+slot*4096)|1
     for span in spans:
         for offset in range(0,span['bytes'],4096):
             va=span['iova']+offset;slot=windows.index(va>>22)
             words[4096+slot*1024+((va>>12)&1023)]=descriptor_address(span['physical']+offset)|6|(8 if span['access']&2 else 0)
-    require(table==struct.pack('<8192I',*words) and hashlib.sha256(table).hexdigest()==proof.get('table_sha256'),
+    require(table==struct.pack(f'<{len(words)}I',*words) and hashlib.sha256(table).hexdigest()==proof.get('table_sha256'),
         'ISP0 descriptors, permissions or unmapped guard holes differ.')
 
 

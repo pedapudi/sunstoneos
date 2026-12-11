@@ -14,9 +14,7 @@ int a733_board_session_valid(const struct a733_board_session *s,uint64_t now)
        !s->epoch||!s->generation||!s->lease||!present(s->image,32)||
        !present(s->qualification,32)||!present(s->wiring,32)||!present(s->memory,32)||
        !present(s->recovery,32)||memcmp(s->qualification,s->recovery,32)||
-#ifdef SUNSTONE_A733_OS
-       s->lifetime_seconds>A733_BOARD_LIFETIME_MAX_SECONDS||
-#else
+#ifndef SUNSTONE_A733_OS
        s->lifetime_seconds||
 #endif
        s->usb_topology>1||(s->usb_topology&&

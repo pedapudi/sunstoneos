@@ -187,11 +187,16 @@ static int completed(struct a733_pcie_nvme *n)
         if(id->vendor!=n->config.vendor||id->namespaces<n->config.namespace_id)return 0;
         clear(region(n,IDENTIFY),PAGE);n->stage=IDENTIFY_NAMESPACE;return 1;
     case IDENTIFY_NAMESPACE: {
-        /* The formatted LBA size must be 512..4096 bytes without metadata. */
+        /* NVM Command Set 1.0c, Figures 97 and 98. FLBAS splits the six-bit
+         * format index around the metadata placement bit. Require an entry for
+         * the reported index before using its size to build the DMA list. */
         id->blocks=word(n,0)|(uint64_t)word(n,4)<<32;
-        unsigned format=byte(n,26)&15;uint32_t lbaf=word(n,128+4*format);
+        unsigned flbas=byte(n,26),last_format=byte(n,25);
+        unsigned format=(flbas&0xf)|((flbas&0x60)>>1);
+        if(!id->blocks||last_format>0x3f||format>last_format)return 0;
+        uint32_t lbaf=word(n,128+4*format);
         id->lba_shift=(lbaf>>16)&255;
-        if(!id->blocks||format>byte(n,25)||(lbaf&0xffff)||id->lba_shift<9||id->lba_shift>12)return 0;
+        if((lbaf&0xffff)||id->lba_shift<9||id->lba_shift>=sizeof(size_t)*8)return 0;
         /* MDTS is a power of two in units of CAP.MPSMIN. check() requires
          * MPSMIN=0 (4 KiB). MDTS=0 declares no controller size limit. */
         size_t bytes=n->config.read_bytes;
@@ -199,10 +204,11 @@ static int completed(struct a733_pcie_nvme *n)
             size_t mdts=(size_t)PAGE<<id->mdts;
             if(bytes>mdts)bytes=mdts;
         }
-        id->max_read_blocks=(uint32_t)(bytes>>id->lba_shift);
-        if(id->max_read_blocks>NLB_MAX)id->max_read_blocks=NLB_MAX;
-        if(id->max_read_blocks>id->blocks)id->max_read_blocks=(uint32_t)id->blocks;
-        if(!id->max_read_blocks)return 0;
+        size_t blocks=bytes>>id->lba_shift;
+        if(blocks>NLB_MAX)blocks=NLB_MAX;
+        if(blocks>id->blocks)blocks=(size_t)id->blocks;
+        if(!blocks)return 0;
+        id->max_read_blocks=(uint32_t)blocks;
         n->stage=QUEUES;return 1;
     }
     case QUEUES:n->stage=CREATE_CQ;return 1;
@@ -275,7 +281,7 @@ int a733_pcie_nvme_init(struct a733_pcie_nvme *n,struct a733_pcie *p,
     if(!n||n->self||!p||p->self!=p||!c||!c->identity||!c->timeout_us||c->timeout_us>30000000||
        !c->namespace_id||c->namespace_id==UINT32_MAX||!pool||!pool->initialized||
        pool->memory_type!=DEVICE_MEMORY_NON_CACHEABLE||!c->reads||
-       !c->read_concurrency||c->read_concurrency>UINT16_MAX||c->read_bytes<512||c->read_bytes>(size_t)NLB_MAX*PAGE||
+       !c->read_concurrency||c->read_concurrency>UINT16_MAX||c->read_bytes<512||
        !a733_ranges_disjoint(n,sizeof(*n),c,sizeof(*c))||!a733_ranges_disjoint(n,sizeof(*n),pool,sizeof(*pool))||
        !a733_ranges_disjoint(n,sizeof(*n),(void *)pool->backing.cpu,pool->backing.bytes)||
        !a733_ranges_disjoint(n,sizeof(*n),p,sizeof(*p))||a733_pcie_output_outside(p,n,sizeof(*n))!=1)return 0;
@@ -287,10 +293,10 @@ int a733_pcie_nvme_init(struct a733_pcie_nvme *n,struct a733_pcie *p,
        a733_pcie_output_outside(p,c->reads,state_bytes)!=1)return 0;
     unsigned depth=c->read_concurrency+1;
     size_t data_pages=pages(c->read_bytes),list_pages=data_pages<=2?0:(data_pages-3)/(PRP_ENTRIES-1)+1;
-    size_t stride=(data_pages+list_pages)*PAGE;
     size_t io_cq=(2+pages(depth*64))*PAGE,identify=io_cq+pages(depth*16)*PAGE,data=identify+PAGE;
-    if(data>pool->backing.bytes||c->read_concurrency>(pool->backing.bytes-data)/stride)return 0;
-    size_t needed=data+c->read_concurrency*stride;
+    if(data>pool->backing.bytes||
+       data_pages+list_pages>(pool->backing.bytes-data)/PAGE/c->read_concurrency)return 0;
+    size_t stride=(data_pages+list_pages)*PAGE,needed=data+c->read_concurrency*stride;
     *n=(struct a733_pcie_nvme){.self=n,.pool=pool,.config=*c,.phase={1,1},.depth=depth,
         .offsets={0,PAGE,2*PAGE,io_cq,identify,data},.data_pages=data_pages,.data_stride=stride};
     /* Queue bases and PRP entries carry 64 bits, but the root port's inbound
@@ -378,7 +384,7 @@ int a733_pcie_nvme_submit_reads(struct a733_pcie_nvme *n,
 int a733_pcie_nvme_read(struct a733_pcie_nvme *n,uint64_t lba)
 {
     if(!n||n->self!=n||n->stage!=READY)return 0;
-    struct a733_pcie_nvme_read_request request={lba,A733_PCIE_NVME_BYTES>>n->identity.lba_shift};
+    struct a733_pcie_nvme_read_request request={lba,(size_t)A733_PCIE_NVME_BYTES>>n->identity.lba_shift};
     return a733_pcie_nvme_submit_reads(n,&request,1);
 }
 enum a733_pcie_result a733_pcie_nvme_copy_read(struct a733_pcie_nvme *n,unsigned index,void *out,size_t bytes)

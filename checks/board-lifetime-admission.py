@@ -8,8 +8,8 @@ image admits both lifetimes; a board image admits its own supervised magic alone
 zero. This check compiles the file for the host both ways, with the board session of the supervised layout, and requires:
   os, supervised        the supervised contract (deadline at the session's 97 s, WDT0 fields zero) is admitted;
   os, session lifetime  a contract whose deadline differs from the session's lifetime by one second is refused as timing
-                        (diagnostic), as is a session lifetime that does not outlast the 1 s startup; a lifetime above
-                        3600 s fails the session check (session_bind, board prefix);
+                        (diagnostic), as is a session lifetime that does not outlast the 1 s startup. A contract with
+                        matching timing admits a lifetime above 3600 s and the maximum encoded lifetime;
   os, resident          the resident contract (no deadline, expiry at armed plus 4 s, WDT0 mode 0x41, configuration 1,
                         output 2, no FEL flag or redirect) is admitted, and so is the card's (the gate's mode 0xb1 with
                         expiry at armed plus 16 s); each mode with the other's expiry, and any other mode, is refused;
@@ -116,8 +116,13 @@ int main(void)
         c = supervised; c.diagnostic_deadline = c.expires_at = armed + A733_BOARD_STARTUP_SECONDS * HZ;
         storage_digest_bytes(&t, sizeof t, (uint8_t *)&c.reserved[2]);
         expect("os-lifetime-within-startup", a733_board_contract_refusal(&c, &t, a733_smp_build_id, now), diagnostic);
-        t.lifetime_seconds = A733_BOARD_LIFETIME_MAX_SECONDS + 1;
-        expect("os-lifetime-over-limit", a733_board_contract_refusal(&supervised, &t, a733_smp_build_id, now), prefix);
+        const uint32_t extended[] = {3601, UINT32_MAX};
+        for (size_t i = 0; i < sizeof extended / sizeof *extended; ++i) {
+            t.lifetime_seconds = extended[i];
+            c.diagnostic_deadline = c.expires_at = armed + (uint64_t)t.lifetime_seconds * HZ;
+            storage_digest_bytes(&t, sizeof t, (uint8_t *)&c.reserved[2]);
+            expect("os-extended-lifetime", a733_board_contract_refusal(&c, &t, a733_smp_build_id, now), 0);
+        }
     }
     for (unsigned lifetime = 0; lifetime < 3; ++lifetime) {
         a733_smp_lifetime = lifetime;
@@ -169,7 +174,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     admission = ROOT / 'apps/board/admission.c'
     code, text = build_and_run(out, 'os', admission, True)
-    assert code == 0 and text.count('ok ') == 34, text
+    assert code == 0 and text.count('ok ') == 35, text
     code, text = build_and_run(out, 'board', admission, False)
     assert code == 0 and text.count('ok ') == 5, text
     # Negative control: the timing branch forced to the supervised terms refuses the resident contract.

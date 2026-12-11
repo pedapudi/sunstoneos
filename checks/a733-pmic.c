@@ -58,6 +58,9 @@ struct pmic_model {
     struct a733_rail_leases rails;
     struct a733_rail_holder rail_holders[A733_PMIC_REQUESTS+4];
     struct a733_gpu_resource_manager gpu;
+#ifdef PMIC_MODEL_PCK_CLIENT
+    struct a733_gpu_resource_client pck_client;
+#endif
     struct a733_pins pins;
     struct a733_pmic_lifetime lifetime;
     struct pmic_model_word words[256];unsigned word_count;
@@ -237,7 +240,12 @@ static void pmic_model_setup(struct pmic_model *m)
     m->pmic[0x2e]=m->pmic[0x2f]=13;
     assert(a733_clock_leases_init(&m->clocks,pmic_model_now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     const struct a733_gpu_resource_ops gpu={pmic_model_now,pmic_model_gpu_read,pmic_model_gpu_write,pmic_model_gpu_rail};
+#if defined(PMIC_MODEL_PCK_CLIENT) && !defined(a733_gpu_resources_init)
+    m->pck_client.id=PMIC_MODEL_PCK_CLIENT;
+    assert(a733_gpu_resources_init_clients(&m->gpu,&gpu,m,&m->pck_client,1));
+#else
     assert(a733_gpu_resources_init(&m->gpu,&gpu,m));
+#endif
     const struct a733_rail_binding binding={&m->clocks,&m->gpu,900,pmic_model_now,m};
     assert(a733_rail_leases_init(&m->rails,&binding,A733_RAIL_HOLDERS(m->rail_holders)));
     const struct a733_pins_operations pin_ops={pmic_model_pin_enter,pmic_model_pin_leave,

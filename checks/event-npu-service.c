@@ -33,8 +33,8 @@ static int request_model(void *cookie,unsigned client,const struct npu_service_r
                          enum npu_service_result *result)
 {(void)cookie;(void)client;(void)request;(void)result;assert(0);return 0;}
 static int step_model(void *cookie){(void)cookie;return 0;}
-static void fault_model(void *cookie,unsigned client,int failed)
-{(void)cookie;assert(client==NPU_SERVICE_NONE&&failed);++faults;}
+static void fault_model(void *cookie,unsigned client,enum npu_service_result result)
+{(void)cookie;assert(client==NPU_SERVICE_NONE&&result==NPU_SERVICE_FAULT);++faults;}
 static void closed_model(void *cookie,unsigned client){(void)cookie;(void)client;assert(0);}
 static void irq(void *cookie)
 {

@@ -671,7 +671,7 @@ void vApplicationStackOverflowHook(TaskHandle_t handle, char *name)
 void kernel_main(void)
 {
     platform_init();
-    if (!bb_power_snapshot_init(client, "cpu-opp-step"))
+    if (!bb_power_snapshot_init(client, "cpu-opp-step", NULL))
         platform_panic(BUNDLE " power initialization", 0);
     vTaskStartScheduler();
     platform_panic("scheduler returned", 0);

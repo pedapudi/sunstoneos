@@ -293,9 +293,12 @@ the image, and collects a result. These parts of the kit serve it:
   session is live, and -1 once it has ended.
 - **`ss_finish`** copies the result into the result record. In the returning
   lifetime the host reads it after the board returns to the boot ROM.
-- **`ss_host_recv` and `ss_host_send`** form a mailbox for one 16-byte request
-  and its reply of up to 1,024 bytes over USB0, with a host program on the other
-  end.
+- **`ss_host_recv` and `ss_host_send`** exchange one 16-byte host request and
+  its reply over USB0. Declare the maximum payload for each operation in
+  `ss_host_reply_limits`. Applications without this array use the original
+  1,024-byte limit. The host reads the 64-byte frame header and collects the
+  payload across transfers.
+  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions-that-are-safe-at-el0).
 
 A long-running application, in the resident lifetime, uses the same entry point
 and calls. Its `finish_by_us` is 0, it uses the device classes, `ss_progress`

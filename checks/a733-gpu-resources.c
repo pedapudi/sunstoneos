@@ -15,6 +15,7 @@ struct model {
 };
 static struct model model;
 static struct a733_gpu_resource_manager manager;
+static struct a733_gpu_resource_client default_clients[3];
 static int callback(struct model *m)
 {
     ++m->calls; ++m->now;
@@ -77,7 +78,10 @@ static void fresh(void)
     /* DCDC4 at the GPU operating point's 960 mV, boot0's bit 7 kept. */
     model.rail = (struct a733_gpu_resource_rail){0, 3, 0, 0xff, 0x80 | A733_GPU_DCDC4_SELECTOR, 0};
     model.now = 100;
-    assert(a733_gpu_resources_init(&manager, &ops, &model));
+    memset(default_clients,0,sizeof(default_clients));
+    for(unsigned i=0;i<sizeof(default_clients)/sizeof(*default_clients);++i)default_clients[i].id=i;
+    assert(a733_gpu_resources_init_clients(&manager,&ops,&model,default_clients,
+        sizeof(default_clients)/sizeof(*default_clients)));
 }
 static void terminal(void)
 {
@@ -85,8 +89,9 @@ static void terminal(void)
     unsigned calls = model.calls;
     assert(a733_gpu_resources_acquire(&manager, 2, 1, 10000, &token, &ready) == A733_GPU_RESOURCE_FAULT);
     assert(a733_gpu_resources_change(&manager, 2, 1, &token) == A733_GPU_RESOURCE_FAULT);
-    assert(a733_gpu_resources_release(&manager, 0, 1, 10000) == A733_GPU_RESOURCE_FAULT);
-    assert(a733_gpu_resources_change_end(&manager, 0, 1, 1) == A733_GPU_RESOURCE_FAULT);
+    const uint64_t slot_zero=manager.client_index_mask+1;
+    assert(a733_gpu_resources_release(&manager, 0, slot_zero, 10000) == A733_GPU_RESOURCE_FAULT);
+    assert(a733_gpu_resources_change_end(&manager, 0, slot_zero, 1) == A733_GPU_RESOURCE_FAULT);
     assert(calls == model.calls);
 }
 static enum a733_gpu_resource_result acquire(unsigned client, uint32_t mask, uint64_t *token)
@@ -112,6 +117,15 @@ static void declared_clients(void)
     memset(&manager,0,sizeof(manager));
     assert(!a733_gpu_resources_init_clients(&manager,&ops,&model,clients,20));
     assert(!manager.initialized);
+    assert(a733_gpu_resources_init(&manager,&ops,&model));
+    uint64_t empty_token=0;
+    assert(acquire(0,A733_GPU_RESOURCE_PCK,&empty_token)==A733_GPU_RESOURCE_INVALID && !empty_token);
+    assert(a733_gpu_resources_empty(&manager));
+    memset(&manager,0,sizeof(manager));
+    assert(a733_gpu_resources_init_clients(&manager,&ops,&model,&clients[1],0));
+    assert(a733_gpu_resources_storage_disjoint(&manager,clients,sizeof(clients)));
+    assert(a733_gpu_resources_empty(&manager));
+    memset(&manager,0,sizeof(manager));
     for(unsigned i=0;i<20;++i)clients[i].id=16+15*i;
     clients[19].id=UINT32_MAX;
     assert(a733_gpu_resources_init_clients(&manager,&ops,&model,clients,20));
@@ -127,11 +141,6 @@ static void declared_clients(void)
         assert(a733_gpu_resources_status(&manager,clients[(i+1)%20].id,&observed)==A733_GPU_RESOURCE_INVALID);
     }
     assert(a733_gpu_resources_change(&manager,16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_BUSY);
-    struct a733_gpu_rail_guard guard={0};
-    assert(a733_gpu_rail_guard_acquire(&manager,0,&guard)==A733_GPU_RESOURCE_OK);
-    assert(guard.client==clients[0].id);
-    assert(a733_gpu_resources_release(&manager,guard.client,guard.lease.token,10000)==A733_GPU_RESOURCE_INVALID);
-    assert(a733_gpu_rail_guard_end(&manager,&guard)==A733_GPU_RESOURCE_OK);
     for(unsigned i=0;i<20;++i)
         assert(a733_gpu_resources_release(&manager,clients[i].id,tokens[i],10000)==A733_GPU_RESOURCE_OK);
     assert(a733_gpu_resources_empty(&manager));
@@ -141,9 +150,8 @@ static void declared_clients(void)
     manager.next_token=UINT64_MAX;
     calls=model.calls;
     assert(acquire(16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_BUSY);
-    assert(a733_gpu_rail_guard_acquire(&manager,0,&guard)==A733_GPU_RESOURCE_BUSY);
     assert(model.calls==calls && a733_gpu_resources_empty(&manager));
-    puts("PASS PCK declared sparse IDs, twenty live clients, exact token lookup, bridge isolation and overflow refusal");
+    puts("PASS PCK declared sparse IDs, twenty live clients, exact token lookup, generation overflow refusal");
 }
 int main(int argc, char **argv)
 {
@@ -153,7 +161,7 @@ int main(int argc, char **argv)
         assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK);
         unsigned writes = model.updates;
         assert(a733_gpu_resources_release(&manager, 0, token, 10000) == A733_GPU_RESOURCE_OK);
-        assert(model.updates == writes && manager.leases[0].mode == A733_GPU_RESOURCE_FREE);
+        assert(model.updates == writes && default_clients[0].lease.mode == A733_GPU_RESOURCE_FREE);
         for (unsigned word = 0; word < 2; ++word) {
             for (unsigned kind = 0; kind < 4; ++kind) {
                 fresh(); assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK);
@@ -163,8 +171,8 @@ int main(int argc, char **argv)
                 if (kind == 3) model.late_address = address;
                 writes = model.updates;
                 assert(a733_gpu_resources_release(&manager, 0, token, 10000) == A733_GPU_RESOURCE_FAULT);
-                assert(model.updates == writes && manager.leases[0].mode == A733_GPU_RESOURCE_RETAINED);
-                assert(manager.leases[0].token == token && manager.leases[0].mask == A733_GPU_RESOURCE_ALL);
+                assert(model.updates == writes && default_clients[0].lease.mode == A733_GPU_RESOURCE_RETAINED);
+                assert(default_clients[0].lease.token == token && default_clients[0].lease.mask == A733_GPU_RESOURCE_ALL);
                 terminal();
             }
         }
@@ -172,7 +180,7 @@ int main(int argc, char **argv)
         fresh(); assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK);
         *reg(&model, 0x020020e0) |= 0x80000000;
         assert(a733_gpu_resources_release(&manager, 0, token, 10000) == A733_GPU_RESOURCE_FAULT);
-        assert(manager.error == A733_GPU_RESOURCE_LIVE && manager.leases[0].mode == A733_GPU_RESOURCE_RETAINED);
+        assert(manager.error == A733_GPU_RESOURCE_LIVE && default_clients[0].lease.mode == A733_GPU_RESOURCE_RETAINED);
         terminal();
         puts("PASS CORE release: exact policy/status OFF and PLL_GPU0 disabled, nine live/dynamic/failed/late refusals, full lease retained and no release writes");
         return 0;
@@ -187,14 +195,14 @@ int main(int argc, char **argv)
                 *reg(&model,kind==2?0x02003988:0x02003908)&=~(1u<<(bit+(kind?16:0)));
                 assert(acquire(0,A733_GPU_RESOURCE_PARENT,&token)==A733_GPU_RESOURCE_FAULT);
                 assert(manager.error==A733_GPU_RESOURCE_PLL && !model.updates);
-                assert(manager.leases[0].mode==A733_GPU_RESOURCE_RETAINED);terminal();
+                assert(default_clients[0].lease.mode==A733_GPU_RESOURCE_RETAINED);terminal();
             }
         }
         for(unsigned i=0;i<2;++i) for(unsigned late=0;late<2;++late) {
             fresh();uintptr_t address=i?0x02003988:0x02003908;
             if(late)model.late_address=address;else model.fail_address=address;
             assert(acquire(0,A733_GPU_RESOURCE_PARENT,&token)==A733_GPU_RESOURCE_FAULT && !model.updates);
-            assert(manager.leases[0].mode==A733_GPU_RESOURCE_RETAINED);terminal();
+            assert(default_clients[0].lease.mode==A733_GPU_RESOURCE_RETAINED);terminal();
         }
         fresh();model.fail_address=0x02003908;
         assert(acquire(0,A733_GPU_RESOURCE_OSC,&token)==A733_GPU_RESOURCE_OK && !model.updates);
@@ -207,7 +215,7 @@ int main(int argc, char **argv)
         fresh(); *reg(&model, 0x020020a0) |= 2;
         assert(acquire(0, A733_GPU_RESOURCE_PARENT, &token) == A733_GPU_RESOURCE_FAULT);
         assert(manager.error == A733_GPU_RESOURCE_PLL && !model.updates);
-        assert(manager.leases[0].mode == A733_GPU_RESOURCE_RETAINED);
+        assert(default_clients[0].lease.mode == A733_GPU_RESOURCE_RETAINED);
         terminal();
         puts("GPU inherited PERI0 input divisor: unchanged profile admitted, divided input retained without writes");
         return 0;
@@ -217,7 +225,7 @@ int main(int argc, char **argv)
     /* With TOP5 ON the GPU owner opens closed master gates. */
     *reg(&model, 0x07065008) = 8;
     assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK);
-    assert(token == 1 && model.updates == 3);
+    assert(token && model.updates == 3);
     assert(*reg(&model, 0x070101ac) == 0x41);
     assert(*reg(&model, 0x020025c0) == 0x110000ff);
     assert(*reg(&model, 0x020025e0) == 0x61055802);
@@ -228,7 +236,7 @@ int main(int argc, char **argv)
     FILE *f = fopen(argv[1], "w"); assert(f);
     for (unsigned i = 0; i < 15; ++i) fprintf(f, "%lx %08x\n", (unsigned long)model.regs[i].address, model.regs[i].value);
     assert(!fclose(f));
-    assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK && token == 2);
+    assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK && token);
     assert(model.updates == 3); /* Adopt already enabled gates without a write. */
     assert(acquire(1, A733_GPU_RESOURCE_PARENT | A733_GPU_RESOURCE_RAIL, &shared) == A733_GPU_RESOURCE_OK);
     unsigned calls = model.calls;
@@ -252,7 +260,7 @@ int main(int argc, char **argv)
         *reg(&model, 0x07065008) = 0;
         if (r == A733_GPU_RESOURCE_OK) r = a733_gpu_resources_release(&manager, 0, token, 10000);
         assert(r == A733_GPU_RESOURCE_FAULT && manager.error == A733_GPU_RESOURCE_IO);
-        assert(manager.leases[0].mode == A733_GPU_RESOURCE_RETAINED);
+        assert(default_clients[0].lease.mode == A733_GPU_RESOURCE_RETAINED);
         terminal(); ++faults;
     }
     const struct { uintptr_t address; uint32_t xor; enum a733_gpu_resource_error error; } bad[] = {
@@ -296,7 +304,7 @@ int main(int argc, char **argv)
     assert(!model.calls);
     fresh(); model.partial = 1;
     assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_FAULT);
-    assert(*reg(&model, 0x070101ac) == 0x41 && manager.leases[0].mask == A733_GPU_RESOURCE_ALL);
+    assert(*reg(&model, 0x070101ac) == 0x41 && default_clients[0].lease.mask == A733_GPU_RESOURCE_ALL);
     terminal(); ++faults;
     fresh(); model.corrupt = 1; *reg(&model, 0x07065008) = 8;
     assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_FAULT);
@@ -320,7 +328,7 @@ int main(int argc, char **argv)
     fresh(); assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK);
     *reg(&model, 0x07065008) = 8;
     assert(a733_gpu_resources_release(&manager, 0, token, 10000) == A733_GPU_RESOURCE_FAULT);
-    assert(manager.leases[0].mode == A733_GPU_RESOURCE_RETAINED); terminal(); ++faults;
+    assert(default_clients[0].lease.mode == A733_GPU_RESOURCE_RETAINED); terminal(); ++faults;
     fresh(); assert(a733_gpu_resources_change(&manager, 0, A733_GPU_RESOURCE_RAIL, &token) == A733_GPU_RESOURCE_OK);
     assert(a733_gpu_resources_change_end(&manager, 0, token, 0) == A733_GPU_RESOURCE_FAULT);
     terminal(); ++faults;

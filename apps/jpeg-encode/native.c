@@ -31,7 +31,7 @@ static int jpeg_encode_iommu_write(void *v,uint64_t token,uint32_t off,uint32_t 
 }
 static int jpeg_encode_publish(void *v,uint64_t token,const void *p,size_t n,uint64_t d)
 {
-    if(v!=&jpeg_encode||token!=jpeg_encode.session.authority||p!=jpeg_encode.table||n!=32768||d!=jpeg_encode_deadline())return -1;
+    if(v!=&jpeg_encode||token!=jpeg_encode.session.authority||p!=jpeg_encode.table||n!=jpeg_encode.tables.bytes||d!=jpeg_encode_deadline())return -1;
     __asm__ volatile("dsb sy":::"memory");return board_live(NULL)?1:-1;
 }
 static int jpeg_encode_iommu_admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)
@@ -128,20 +128,23 @@ int jpeg_encode_upload_allocate(void)
 __attribute__((noinline)) int jpeg_encode_allocate(void)
 {
     jpeg_encode.pool=a733_memory_uncached_init();if(!jpeg_encode.pool)return 0;
+    static struct a733_iommu_span spans[2];
+    spans[0]=(struct a733_iommu_span){0x10000000,0,462848,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){0x10100000,0,1048576,A733_IOMMU_READ|A733_IOMMU_WRITE};
+    size_t table_bytes=a733_iommu_iova_table_bytes(spans,2);
+    if(!table_bytes)return 0;
     for(unsigned i=0;i<3;++i){
-        size_t size=i==0?32768:i==1?471040:1056768;
+        size_t size=i?spans[i-1].bytes+8192:table_bytes;
         struct device_memory_extent e;
         if(!device_memory_acquire_aligned(jpeg_encode.pool,jpeg_encode.session.owner,size,i?4096:16384,
            &jpeg_encode.leases[i],&e)||e.bytes!=size||e.cpu%(i?4096:16384))return 0;
         if(!i)jpeg_encode.table=(void *)e.cpu;
-        else{memset((void *)e.cpu,0xa5,e.bytes);if(i==1)jpeg_encode.input=(void *)(e.cpu+4096);else jpeg_encode.output=(void *)(e.cpu+4096);}
+        else{memset((void *)e.cpu,0xa5,e.bytes);spans[i-1].physical=e.physical+4096;
+            if(i==1)jpeg_encode.input=(void *)(e.cpu+4096);else jpeg_encode.output=(void *)(e.cpu+4096);}
     }
     memcpy(jpeg_encode.input,jpeg_encode.supplied.bytes,460800);
     memcpy(jpeg_encode.output,a733_jpeg_encode_header,623);
-    static struct a733_iommu_span spans[2];
-    spans[0]=(struct a733_iommu_span){0x10000000,(uintptr_t)jpeg_encode.input,462848,A733_IOMMU_READ};
-    spans[1]=(struct a733_iommu_span){0x10100000,(uintptr_t)jpeg_encode.output,1048576,A733_IOMMU_READ|A733_IOMMU_WRITE};
-    if(a733_iommu_build(&jpeg_encode.tables,jpeg_encode.table,32768,(uintptr_t)jpeg_encode.table,spans,2)!=1)return 0;
+    if(a733_iommu_build(&jpeg_encode.tables,jpeg_encode.table,table_bytes,(uintptr_t)jpeg_encode.table,spans,2)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<3;++i){struct device_memory_allocation *a=device_memory_lookup(jpeg_encode.pool,jpeg_encode.leases[i]);
         if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

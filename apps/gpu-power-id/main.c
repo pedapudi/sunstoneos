@@ -170,14 +170,14 @@ static uint32_t id_read(unsigned offset)
 static void off_proof(void)
 {
     const struct a733_power_domain_row *row = &gpu.power.row;
+    const struct a733_gpu_resource_lease *lease = a733_gpu_resources_client(&bb_power.gpu, GPU_CLIENT);
     if (gpu.phase != A733_GPU_PLATFORM_OFF || gpu.token || gpu.delegated ||
         gpu.power.phase != A733_GPU_POWER_OFF || gpu.power.lease_held ||
         row->domains != &bb_power.domains || row->domain != 5 || row->counted ||
         a733_power_domain_state(row) != A733_POWER_ROW_OFF ||
         bb_power.domains.failed || bb_power.domains.domain[2].id != 5 ||
         bb_power.domains.domain[2].state != A733_POWER_DOMAIN_OFF || bb_power.domains.domain[2].count ||
-        bb_power.gpu.failed || bb_power.gpu.leases[GPU_CLIENT].token ||
-        bb_power.gpu.leases[GPU_CLIENT].mode != A733_GPU_RESOURCE_FREE ||
+        bb_power.gpu.failed || !lease || lease->token || lease->mode != A733_GPU_RESOURCE_FREE ||
         !gpu.pmic.rail.id || gpu.pmic.failed)
         bb_power_fail("GPU OFF ownership proof");
 }
@@ -275,7 +275,8 @@ void kernel_main(void)
 {
     platform_init();
     struct a733_pmic_lifetime life;
-    if (!bb_power_snapshot_init(gpu_power_id_client, "gpu-id") ||
+    static struct a733_gpu_resource_client pck_client={.id=GPU_CLIENT};
+    if (!bb_power_snapshot_init(gpu_power_id_client, "gpu-id", &pck_client) ||
         !a733_gpu_platform_native_init(&native, &bb_power.locks.callbacks) ||
         !a733_gpu_platform_init(&gpu, &bb_power.gpu, GPU_CLIENT, &native.operations, &native) ||
         a733_pmic_identity(&bb_power.pmic, &life) != A733_PMIC_READY ||

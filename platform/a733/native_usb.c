@@ -162,10 +162,8 @@ static int native_usb_init(struct a733_native_usb *n,const struct a733_native_us
        !a733_pins_init_banks(&n->pins,&n->pin_native.operations,&n->pin_native,&n->boot.pins)||
        !a733_gpu_resources_native_init(&n->gpu_native,&n->locks.callbacks))return 0;
     n->gpu_native.operations.now=gpu_now;
-    int pck_ok=pck_clients ?
-        a733_gpu_resources_init_clients(&n->gpu,&n->gpu_native.operations,&n->gpu_native,pck_clients,pck_client_count) :
-        a733_gpu_resources_init(&n->gpu,&n->gpu_native.operations,&n->gpu_native);
-    if(!pck_ok)return 0;
+    if(!a733_gpu_resources_init_clients(&n->gpu,&n->gpu_native.operations,&n->gpu_native,pck_clients,pck_client_count))
+        return 0;
     struct a733_rail_binding rb={&n->clocks,&n->gpu,b->identity,a733_counter_clock_now,&n->counter};
     if(!a733_rail_leases_init(&n->rails,&rb,rail_holders,rail_holder_count))return 0;
     return 1;
@@ -183,7 +181,6 @@ int a733_native_usb_init_clients(struct a733_native_usb *n,const struct a733_nat
     struct a733_clock_holder *clock_holders,unsigned clock_holder_count,
     struct a733_gpu_resource_client *pck_clients,size_t pck_client_count)
 {
-    if(!pck_clients)return 0;
     return native_usb_init(n,b,live,fail,context,rail_holders,rail_holder_count,clock_holders,clock_holder_count,
         pck_clients,pck_client_count);
 }

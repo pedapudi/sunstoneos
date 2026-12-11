@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_GPU_DISPLAY_APPLICATION_H
 #define SUNSTONE_GPU_DISPLAY_APPLICATION_H
-#include "../hdmi/session.h"
+#include "session.h"
 #include "../hdmi/framebuffer.h"
 #include "input.h"
 #include "observation.h"

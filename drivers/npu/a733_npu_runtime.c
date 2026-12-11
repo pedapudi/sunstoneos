@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define PAGE 4096u
+#define DEVICE_END (UINT64_C(1) << 32)
 #define END_PAIR UINT64_C(0x10000000)
 
 /* Worker phases. A LOAD opens the kernel's copy of the model (made at registration), assembles it in steps,
@@ -102,7 +103,7 @@ struct record { struct sizes size; unsigned entries; size_t coeff; };
  * allocation. */
 struct placement {
     size_t tables_bytes, arena, arena_bytes, bootstrap, sequence0, bytes;
-    size_t command0, read0, write0;
+    size_t command0, read0, write0, sequence_bytes;
     uint32_t bootstrap_device, sequence_device0, command_device0, read_device0, write_device0;
 };
 /* The regions of one slot, running offsets from the three bases. */
@@ -158,15 +159,18 @@ size_t npu_runtime_tables_bytes(unsigned count, unsigned slots)
 }
 /* The joined sequences' command allocations follow the bootstrap stream, in CPU and device addresses, each with its guard page. */
 static int place(struct placement *p, const struct sizes *z, size_t tables_bytes, const struct slot_dims *total,
-                 unsigned sequences)
+                 unsigned sequences, size_t slot_command_bytes)
 {
     memset(p, 0, sizeof(*p));
     if (!z->command || !z->constant || !z->read || !z->write || z->constant > UINT32_MAX ||
         z->read > UINT32_MAX || z->write > UINT32_MAX) return 0;
     uint64_t device = NPU_RUNTIME_DEVICE_BASE;
-    p->bootstrap_device = (uint32_t)device; device += (uint64_t)z->command + PAGE;
-    if (device + (uint64_t)sequences * (NPU_RUNTIME_COMMAND_BYTES + PAGE) > UINT64_C(1) << 32) return 0;
-    p->sequence_device0 = (uint32_t)device; device += (uint64_t)sequences * (NPU_RUNTIME_COMMAND_BYTES + PAGE);
+    p->bootstrap_device = (uint32_t)device; device += pages(A733_NPU_BOOTSTRAP_BYTES) + PAGE;
+    /* A sequence names distinct slots. The trailing padding in each slot covers the LINK and its alignment. */
+    p->sequence_bytes = slot_command_bytes;
+    const uint64_t sequence_stride = (uint64_t)p->sequence_bytes + PAGE;
+    if (sequences > (DEVICE_END - device) / sequence_stride) return 0;
+    p->sequence_device0 = (uint32_t)device; device += sequences * sequence_stride;
     if (TENSOR_ROOTS) device = round_up(device, ROOT);
     p->command_device0 = (uint32_t)device; device += total->command_dev;
     if (TENSOR_ROOTS) device = round_up(device, ROOT);
@@ -174,15 +178,15 @@ static int place(struct placement *p, const struct sizes *z, size_t tables_bytes
     if (TENSOR_ROOTS) device = round_up(device, ROOT);
     p->write_device0 = (uint32_t)device; device += total->write_dev;
     /* The NPU's device addresses are 32 bits: the one hardware bound on the memory a declaration can map. */
-    if (device > UINT64_C(1) << 32) return 0;
+    if (device > DEVICE_END) return 0;
     /* One 16 KiB leaf table per 16 MiB the device range touches. */
     uint64_t roots = ((device - PAGE - 1) >> 24) - (NPU_RUNTIME_DEVICE_BASE >> 24) + 1;
     p->arena_bytes = PAGE + roots * 16384u;
     size_t offset = 0;
     p->tables_bytes = pages(tables_bytes); offset += p->tables_bytes;
     p->arena = offset; offset += p->arena_bytes;
-    p->bootstrap = offset; offset += z->command;
-    p->sequence0 = offset; offset += (size_t)sequences * NPU_RUNTIME_COMMAND_BYTES;
+    p->bootstrap = offset; offset += pages(A733_NPU_BOOTSTRAP_BYTES);
+    p->sequence0 = offset; offset += (size_t)sequences * p->sequence_bytes;
     if (TENSOR_ROOTS) offset = round_up(offset, UINT64_C(1) << 20);     /* a constant region's 1 MiB pages */
     p->command0 = offset; offset += total->command_cpu;
     offset = whole_groups(offset);
@@ -213,7 +217,7 @@ size_t npu_runtime_scratch_bytes(const struct npu_runtime_model *models, unsigne
     for (unsigned m = 0; m < count; ++m) {
         struct nbg_model view;
         if (models[m].shares) continue;     /* a copy's layout is its original's */
-        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) || models[m].bytes > NBG_MODEL_MAX_BYTES ||
+        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) ||
             nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return 0;
         const size_t entries = nbg_assembly_layout_entries(&view);
         if (!entries || entries > UINT_MAX) return 0;
@@ -251,7 +255,7 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
                 models[o].bytes != models[m].bytes) return NPU_DECLARATION_MODEL;
             continue;
         }
-        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) || models[m].bytes > NBG_MODEL_MAX_BYTES ||
+        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) ||
             nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
         const size_t e = nbg_assembly_layout_entries(&view);
         if (!e || e > UINT_MAX) return NPU_DECLARATION_MODEL;
@@ -318,11 +322,14 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
      * program sections are parts of it; each allocation is rounded to a page, up to five of them) and the tensors are at
      * most tensor_bytes. */
     if (capacity) {
-        if (!bounds->graph_bytes || !bounds->tensor_bytes || bounds->graph_bytes > NBG_MODEL_MAX_BYTES ||
-            bounds->tensor_bytes > UINT32_MAX) return NPU_DECLARATION_MODEL;
+        if (!bounds->graph_bytes || !bounds->tensor_bytes) return NPU_DECLARATION_MODEL;
+        if (bounds->graph_bytes >= DEVICE_END || bounds->tensor_bytes >= DEVICE_END ||
+            bounds->command_bytes >= DEVICE_END) return NPU_DECLARATION_DEVICE_SPACE;
         const size_t model = pages(bounds->graph_bytes) + 5 * PAGE,
                      tensors = pages(bounds->tensor_bytes + 64); /* whole pages: the memory layer registers whole pages */
-        z->command = NPU_RUNTIME_COMMAND_BYTES; /* a later graph's stream length is not known: the hardware bound */
+        const size_t command = bounds->command_bytes ? pages(bounds->command_bytes + NBG_COMMAND_TAIL_BYTES) :
+            NPU_RUNTIME_COMMAND_BYTES;
+        if (command > z->command) z->command = command;
         if (model > z->constant) z->constant = model;
         if (tensors > z->read) z->read = tensors;
         if (tensors > z->write) z->write = tensors;
@@ -343,6 +350,7 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
     }
     /* Each slot's own tables and regions. */
     struct slot_dims *total = &w->total;
+    size_t slot_command_bytes = 0;
     for (unsigned i = 0; i < slots; ++i) {
         unsigned m = 0, entries = uniform_entries;
         struct sizes s = *z;
@@ -351,6 +359,10 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
             s = graph_sizes(plans, records, models, m);
             entries = records ? records[m].entries : plans[m].capacity;
         }
+        total->size = s; slot_begin(total, i); slot_advance(total);
+        if (total->command_dev + total->read_dev + total->write_dev > DEVICE_END - NPU_RUNTIME_DEVICE_BASE)
+            return NPU_DECLARATION_DEVICE_SPACE;
+        slot_command_bytes += s.command;
         if (entries > w->max_slot_entries) w->max_slot_entries = entries;
         w->slot_tensors += entries - NBG_ALLOC_INPUT;
         if (rt) {
@@ -366,7 +378,6 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
             (void)take_meta(b, (size_t)entries * sizeof(struct nbg_assembly_buffer));
             (void)take_meta(b, (size_t)(entries - NBG_ALLOC_INPUT) * sizeof(struct npu_runtime_tensor));
         }
-        total->size = s; slot_begin(total, i); slot_advance(total);
     }
     /* The tables shared by the slots: the worker's spans and scratch, the commands, the registered buffers and the memory
      * layer's tables behind them, the service's tables and, for a queue image, the queue's. */
@@ -405,7 +416,7 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
     }
     w->meta_bytes = b->meta_used;
     const uint64_t place_begin = parts_now(rt);
-    if (!place(&w->p, z, b->used, total, sequences)) return NPU_DECLARATION_DEVICE_SPACE;
+    if (!place(&w->p, z, b->used, total, sequences, slot_command_bytes)) return NPU_DECLARATION_DEVICE_SPACE;
     if (rt) {
         rt->parts.place_us += parts_now(rt) - place_begin;
         const uint64_t whole = parts_now(rt) - lay_begin;
@@ -504,6 +515,8 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
     const size_t entries = (size_t)v.count + v.bounds.capacity;
     for (unsigned m = 0; m < v.count; ++m) rt->catalogue[m] = v.models[m];
     atomic_init(&rt->count, v.count); rt->capacity = (unsigned)entries; rt->slots = v.slots;
+    rt->later_graph_bytes = v.bounds.graph_bytes;
+    rt->later_command_bytes = v.bounds.command_bytes;
     rt->later_entries = w.later_entries;
     rt->queue_links = v.bounds.queue_links; rt->queue_image_links = v.bounds.queue_image_links;
     rt->queue_depth = v.bounds.queue_depth;
@@ -518,7 +531,7 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
     const uint64_t fill_begin = parts_now(rt);
 #define REGION(r, offset, size, dev) ((r) = (struct npu_runtime_region){v.cpu + (offset), v.physical + (offset), (size), (dev)})
     rt->bootstrap = all[n++] = (struct a733_npu_buffer){v.cpu + p.bootstrap, v.physical + p.bootstrap,
-        z.command, p.bootstrap_device, A733_NPU_BUFFER_BOOTSTRAP, 0};
+        pages(A733_NPU_BOOTSTRAP_BYTES), p.bootstrap_device, A733_NPU_BUFFER_BOOTSTRAP, 0};
     struct slot_dims d = {0};
     for (unsigned i = 0; i < v.slots; ++i) {
         struct npu_runtime_slot *s = &rt->slot[i];
@@ -547,8 +560,8 @@ int npu_runtime_prepare(struct npu_runtime *rt, const struct npu_runtime_config 
     rt->sequences = v.bounds.sequences;
     for (unsigned k = 0; k < rt->sequences; ++k) {
         struct npu_runtime_sequence *q = &rt->sequence[k];
-        REGION(q->command, p.sequence0 + (size_t)k * NPU_RUNTIME_COMMAND_BYTES, NPU_RUNTIME_COMMAND_BYTES,
-               p.sequence_device0 + k * (NPU_RUNTIME_COMMAND_BYTES + PAGE));
+        REGION(q->command, p.sequence0 + (size_t)k * p.sequence_bytes, p.sequence_bytes,
+               p.sequence_device0 + (size_t)k * (p.sequence_bytes + PAGE));
         all[n++] = (struct a733_npu_buffer){q->command.cpu, q->command.physical, q->command.bytes,
             q->command.device, A733_NPU_BUFFER_COMMAND, 0};
         fill_end(q->command.cpu, q->command.bytes);
@@ -680,7 +693,7 @@ static int finish(void *cookie, const struct a733_npu_command *command, int canc
     if (same_command(command, &rt->commands[0]))
         return a733_npu_native_operations.finish(&rt->native, command, canceled) ? 1 : fault(rt);
     struct npu_runtime_slot *s = slot_of(rt, command);
-    if (!s || canceled || state(s) != NPU_RUNTIME_RUNNING || !npu_runtime_tables_intact(rt)) return fault(rt);
+    if (!s || state(s) != NPU_RUNTIME_RUNNING || !npu_runtime_tables_intact(rt)) return fault(rt);
     const struct nbg_assembly_layout *l = &s->layout;
     for (unsigned j = 0; j < l->outputs; ++j) {
         const struct nbg_assembly_buffer *b = &s->targets[NBG_ALLOC_INPUT + l->inputs + j];
@@ -995,10 +1008,10 @@ static int check_step(struct npu_runtime *rt)
         return 1;
     }
     set_state(s, NPU_RUNTIME_READY);
-    const unsigned job_fault = s->faulted;
-    s->faulted = 0;
-    npu_service_release(&rt->service, index, job_fault ? NPU_SERVICE_JOB_FAULT : NPU_SERVICE_OK,
-                        job_fault ? A733_NPU_FAULT : A733_NPU_DONE);
+    const enum npu_service_result outcome = s->outcome;
+    npu_service_release(&rt->service, index, outcome,
+                        outcome == NPU_SERVICE_OK ? A733_NPU_DONE :
+                        outcome == NPU_SERVICE_CANCELED ? A733_NPU_DRAINED : A733_NPU_FAULT);
     return 1;
 }
 
@@ -1018,9 +1031,13 @@ static void start(struct npu_runtime *rt, unsigned i)
 {
     ++rt->counters.steps[NPU_RUNTIME_STEP_START];
     uint64_t since = clock_us(rt);
-    int started = npu_service_start(&rt->service, i, i + 1, rt->slot[i].timeout_us);
+    int started = npu_service_start(&rt->service, i, i + 1, rt->slot[i].timeout_us,
+                                    a733_counter_clock_now, rt->startup->providers.counter);
     timed(rt, NPU_RUNTIME_STEP_START, since);
-    if (started > 0) {
+    if (started == 2) {
+        set_state(&rt->slot[i], NPU_RUNTIME_READY);
+        npu_service_release(&rt->service, i, NPU_SERVICE_EXPIRED, A733_NPU_READY);
+    } else if (started == 1) {
         set_state(&rt->slot[i], NPU_RUNTIME_RUNNING);
         rt->last_started = i; ++rt->counters.jobs;
     } else if (started < 0) {
@@ -1107,15 +1124,15 @@ static int request(void *cookie, unsigned client, const struct npu_service_reque
     set_state(s, NPU_RUNTIME_QUEUED);
     return 1;
 }
-static void finished(void *cookie, unsigned client, int faulted)
+static void finished(void *cookie, unsigned client, enum npu_service_result outcome)
 {
     struct npu_runtime *rt = cookie;
-    /* faulted 2: the job failed with an NPU MMU exception and the service recovers the NPU. The slot goes through the
-     * same check of its read-only region as after a finished job, and its output is not used. */
-    if ((faulted && faulted != 2) || client >= rt->slots || state(&rt->slot[client]) != NPU_RUNTIME_RUNNING) {
+    if (outcome == NPU_SERVICE_FAULT || client >= rt->slots || state(&rt->slot[client]) != NPU_RUNTIME_RUNNING) {
         fault(rt); return;
     }
-    if (faulted == 2) { ++rt->counters.faulted_jobs; rt->slot[client].faulted = 1; }
+    /* Success, an MMU exception and a confirmed cancel all check the slot's read-only bytes before the reply. */
+    if (outcome == NPU_SERVICE_JOB_FAULT) ++rt->counters.faulted_jobs;
+    rt->slot[client].outcome = outcome;
     rt->slot[client].finished = ++rt->finishes;
     set_state(&rt->slot[client], NPU_RUNTIME_FINISHED);
 }
@@ -1263,12 +1280,13 @@ static void copy_layout(struct nbg_assembly_layout *to, const struct nbg_assembl
 int npu_runtime_register(struct npu_runtime *rt, const void *model, size_t bytes, unsigned *index)
 {
     if (rt) rt->register_refusal = NPU_REGISTER_NOT_ADMISSIBLE;
-    if (!good(rt) || !rt->prepared || !index || !model || !bytes || bytes > NBG_MODEL_MAX_BYTES ||
+    if (!good(rt) || !rt->prepared || !index || !model || !bytes ||
         !a733_span_incl_nonempty(model, bytes) || private_overlap(rt, (uintptr_t)model, bytes)) return 0;
     const unsigned n = atomic_load_explicit(&rt->count, memory_order_acquire);
     /* A pool sized exactly from the graphs admission copied (no capacity for more) has nothing to give a later graph: it is
      * refused by name. Memory is never taken from another slot, and no reserve is kept for the purpose. */
     if (n >= rt->capacity) { rt->register_refusal = rt->capacity == n && rt->later_entries == 0 ? NPU_REGISTER_SEALED : NPU_REGISTER_FULL; return 0; }
+    if (bytes > rt->later_graph_bytes) { rt->register_refusal = NPU_REGISTER_TOO_LARGE; return 0; }
     if (!rt->meta) return 0;
     /* One copy, into kernel-owned memory that no task of the application reaches: everything after this reads the copy, so the
      * application may reuse its buffer once this returns, and what was admitted is what LOAD assembles. */
@@ -1287,7 +1305,8 @@ int npu_runtime_register(struct npu_runtime *rt, const void *model, size_t bytes
     struct sizes z = {0};
     if (!admit(&view, &plan)) { npu_meta_release(rt->meta, copy, bytes); return 0; }
     need(&plan, bytes, 0, &z);
-    if (z.command > rt->command_bytes || z.constant > rt->constant_bytes || z.read > rt->read_bytes || z.write > rt->write_bytes) {
+    if ((rt->later_command_bytes && plan.buffers[NBG_ALLOC_COMMAND].payload_bytes > rt->later_command_bytes) ||
+        z.command > rt->command_bytes || z.constant > rt->constant_bytes || z.read > rt->read_bytes || z.write > rt->write_bytes) {
         npu_meta_release(rt->meta, copy, bytes); rt->register_refusal = NPU_REGISTER_TOO_LARGE; return 0;
     }
     const uint64_t t3 = clock_us(rt);
@@ -1476,8 +1495,8 @@ static struct npu_runtime_slot *client_identity(struct npu_runtime *rt, unsigned
 }
 static struct npu_runtime_slot *client(struct npu_runtime *rt, unsigned slot)
 {return good(rt) ? client_identity(rt,slot) : NULL;}
-int npu_runtime_send(struct npu_runtime *rt, unsigned slot, enum npu_service_operation op, unsigned model,
-                     uint64_t timeout, TickType_t wait, uint64_t *ticket)
+static int send(struct npu_runtime *rt, unsigned slot, enum npu_service_operation op, unsigned model,
+                uint64_t timeout, uint64_t until, TickType_t wait, uint64_t *ticket)
 {
     struct npu_runtime_slot *s = client(rt, slot);
     if (!s || (rt->resident && slot) || rt->service.direct || s->closed || s->pending || !ticket || wait == portMAX_DELAY ||
@@ -1502,11 +1521,21 @@ int npu_runtime_send(struct npu_runtime *rt, unsigned slot, enum npu_service_ope
     default: return 0;
     }
     uint64_t t;
-    if (!npu_service_send(&rt->service, &r, wait, &t)) return 0;
+    if (!npu_service_send_until(&rt->service, &r, until, wait, &t)) return 0;
     s->pending = t; s->pending_operation = op;
     if (op == NPU_SERVICE_OPEN) s->opened = 1;
     *ticket = t;
     return 1;
+}
+int npu_runtime_send(struct npu_runtime *rt, unsigned slot, enum npu_service_operation op, unsigned model,
+                     uint64_t timeout, TickType_t wait, uint64_t *ticket)
+{
+    return send(rt, slot, op, model, timeout, 0, wait, ticket);
+}
+int npu_runtime_submit_until(struct npu_runtime *rt, unsigned slot, uint64_t timeout, uint64_t until,
+                             TickType_t wait, uint64_t *ticket)
+{
+    return until && send(rt, slot, NPU_SERVICE_SUBMIT, 0, timeout, until, wait, ticket);
 }
 int npu_runtime_collect(struct npu_runtime *rt, unsigned slot, uint64_t ticket,
                         struct npu_service_reply *out, TickType_t wait)
