@@ -58,13 +58,28 @@ unobserved. [SLC coherence evidence](../evidence/gpu-slc-coherence.jsonl)
 ## Vulkan host mappings require bidirectional ownership
 
 Mesa reports host-coherent memory in the Vulkan driver. Its winsys
-suballocates ordinary buffer objects from uncached CPU blocks, and its
-GPU maps bypass the SLC
-(`sdk/mesa/winsys/pvr_sunstone_bo.c:79–105,298–324`).
+suballocates ordinary buffer objects from uncached CPU blocks. It enables
+the SLC for those GPU mappings unless Mesa requests
+`PVR_WINSYS_BO_FLAG_GPU_UNCACHED`. Firmware-protected parameter-manager
+allocations also retain bypass. The policy follows the cache flag in Mesa
+`src/imagination/vulkan/winsys/powervr/pvr_drm_bo.c:167–179` at
+`86c7176d`. [SunstoneOS winsys](../../sdk/mesa/winsys/pvr_sunstone_bo.c)
+
 The [application memory contract](../dma-memory.md) permits both CPU and
 GPU writes through an uncached CPU mapping. Current write-back memory
-requires an exclusive writer. Enabling CPU write-back for Vulkan memory
-requires a way to observe host writes and acquire GPU writes across all
-legally synchronized access patterns, including persistent maps. The raw
-queue's per-job binding ranges express its specific ownership rules and
-are insufficient to establish the Vulkan contract.
+requires an exclusive writer. Enabling CPU write-back for host-coherent
+Vulkan memory requires a publication and acquisition contract for
+persistent CPU mappings as well as the GPU fence.
+
+The Vulkan filter performs 32 taps for each output channel using ordinary
+storage-buffer loads and stores. PCO can emit write-back stores for
+these buffer instructions without the coherent or volatile qualifier
+(`src/imagination/pco/pco_trans_nir.c:187–225,1605–1614`).
+The CPU rewrites the same mapped source, resets the output between five
+fenced rounds and verifies every output. With the SLC enabled it matches
+1,310,720 reference words and reaches 1.090 GMAC/s, 3.38% of FP32 peak.
+At the same compiler and 40 KICKs, the all-bypass control measures
+0.369 GMAC/s. The 2.96-fold difference tracks the cache policy, and is
+consistent with reuse among overlapping source taps. Cache miss counts
+and the individual costs of instruction issue, memory stalls and
+firmware execution remain unmeasured. [Filter evidence](../evidence/gpu-slc-coherence.jsonl)
