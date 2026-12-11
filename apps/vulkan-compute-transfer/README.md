@@ -66,6 +66,41 @@ Append `--filter` to the host command and pass the compiled filter shader.
 For the board, pass the shader and a four-byte `fir1` input in that order,
 reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
 
+Pass `fir2` with 640 result bytes for the dispatch comparison. It runs the
+same eight command buffers behind one final fence per round. The batched
+condition sends all eight buffers in one Vulkan call. The serial condition
+makes one call for each command buffer. Mesa merges consecutive sync-free
+submit records within a call, so separate calls preserve the serial boundary. The
+conditions share the pipeline and buffers, rewrite the same input for each
+round, and alternate order. The receipt counts both warmups and all measured
+jobs. Its decoder requires 5 KICKs for the batched condition and 40 for the
+serial condition. The Vulkan submit-call time includes any waits inside Mesa.
+Use `--dispatch-compare` for the host fixture.
+
+The explicit `fir3` and `fir4` inputs are for a filter shader that accepts the
+image number in the low three push-constant bits and tests bit three to
+restrict source addresses to four rows. The CPU repeats the same four input
+rows across the full source span and verifies the ordinary output layout.
+The two modes select full and four-row addressing respectively. They both
+use the 320-byte result and one batch per round. The corresponding host
+arguments are `--locality-full` and `--locality-short`.
+
+Pass `fir5` with 640 result bytes for the CDM framing comparison. Both
+conditions record the same eight dispatches and use one KICK and fence per
+round. The first records eight command buffers. The second records one buffer,
+and Mesa emits one compute fence, stream terminate sequence and firmware
+completion UPDATE for the eight dispatches. The receipt must count 45 firmware
+jobs while exact verification covers all 80 images. Use `--framing-compare`
+for the host fixture.
+
+The register reservation experiment builds the driver with the
+[DOUTU reservation patch](../../sdk/mesa/experiments/fir-reservation-probe.patch).
+Use the full-address locality shader and set `PVR_SUNSTONE_TEST_FIR_RESERVE=1`
+before creating the compute pipeline in the high-reservation condition.
+The frozen experiment at `3272af958` selects these conditions with
+`fir3` and `fir5` in its private fixture. Both use the same executable
+and compare 1,310,720 words. [Reservation evidence](../../docs/evidence/gpu-fir-locality.jsonl)
+
 The board input was compiled with the host-only Ubuntu `glslang-tools`
 package `16.2.0-2` (AMD64), SHA-256
 `2ad3ea819da071f1eff681415d35bc0af03e076ed5ff3993bffb558095adbb4d`.
