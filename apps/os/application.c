@@ -1,8 +1,11 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
+#undef os_application_wait_ready
+#undef os_application_wait_unless
 #include "os-task.h"
 #include "os_space.h"
 #include "sunstone_notify.h"
@@ -287,7 +290,7 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     os_wait_begin(&self);
     int result=0;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
-    if(!kept&&!(ready&&ready(context))){
+    if(!kept&&!(ready&&SS_STACK_CALL(app_wait_ready,ready)(context))){
         result=is_main?sunstone_deadline_wait_until(until):
                        sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
@@ -297,11 +300,11 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 static int call_unless(void *context)
 {
     int (**unless)(void)=context;
-    return (*unless)();
+    return SS_STACK_CALL(app_wait_unless,*unless)();
 }
 static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 {
-    return application_wait_event(until,unless?call_unless:NULL,&unless,0);
+    return application_wait_event(until,unless?SS_STACK_BIND(app_wait_ready,call_unless):NULL,&unless,0);
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
 
@@ -331,7 +334,7 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
 {
     while(!time_generation_changed(&generation)){
         if(sunstone_deadline_now_us()>=until_us)return 0;
-        if(application_wait_event(until_us,time_generation_changed,&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
+        if(application_wait_event(until_us,SS_STACK_BIND(app_wait_ready,time_generation_changed),&generation,1)==SUNSTONE_DEADLINE_ERROR)return 0;
     }
     return 1;
 }
@@ -343,12 +346,16 @@ static void application_wait_for(int (*done)(void),uint32_t failure)
     uint64_t until=board.session.deadline_us-10000;
     const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
     if(finish&&finish<until)until=finish;
-    while(!done()){
+    while(!SS_STACK_CALL(app_wait_done,done)()){
         if(ss_live()<0||a733_smp_counter()/24>=until)ss_fail(failure);
         ss_progress();
         if(application_wait_until_unless(until,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);
     }
 }
+#define application_wait_for(callback, failure) do { \
+    SS_STACK_TARGET(app_wait_unless, callback); \
+    application_wait_for(SS_STACK_BIND(app_wait_done, callback), failure); \
+} while (0)
 #endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
 #include "owner-wakes.h"
@@ -372,7 +379,7 @@ static _Noreturn void usb_empty_measure(void)
     while(a733_smp_counter()/24<end){
         if(ss_live()<0)ss_fail(0x750);
         ss_progress();
-        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
+        if(application_wait_until_unless(end,SS_STACK_BIND(app_wait_unless,usb_empty_never))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x750);
     }
     os_usb_empty_observe(after);
     if(os_usb_failure_state()&4u)usb_port_report();
@@ -402,7 +409,7 @@ static _Noreturn void usb_port_report(void)
         if(ss_live()<0||a733_smp_counter()/24>=limit)
             ss_fail_value(0x792|(uint32_t)board.typec.provider.device_id<<16,os_usb_host_state());
         ss_progress();
-        if(application_wait_until_unless(limit,usb_port_mounted)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
+        if(application_wait_until_unless(limit,SS_STACK_BIND(app_wait_unless,usb_port_mounted))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x792);
     }
     uint8_t report[256];const size_t bytes=os_usb_port_report(report,sizeof(report));
     if(!bytes)ss_fail(0x793);
@@ -418,7 +425,7 @@ static _Noreturn void usb_inventory(uint32_t observation_us)
     while(a733_smp_counter()/24<end){
         if(ss_live()<0)ss_fail(0x795);
         ss_progress();
-        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
+        if(application_wait_until_unless(end,SS_STACK_BIND(app_wait_unless,usb_empty_never))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
     }
     os_usb_inventory_request();
     application_wait_for(os_usb_inventory_ready,0x795);
@@ -615,7 +622,7 @@ static void main_entry(void *unused)
     int live;
     while(!(live=application_entry_ready())){
         ss_progress();
-        if(application_wait_until_unless(board.session.deadline_us-10000,live_changed)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(board.session.deadline_us-10000,SS_STACK_BIND(app_wait_unless,live_changed))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
         if(a733_smp_counter()/24>=board.session.deadline_us-10000&&application_entry_ready()!=1)ss_fail(0x750);
     }
     if(live<0)ss_fail(0x750);
@@ -910,7 +917,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
          * ends one second before the supervisor's cutoff, where the check above names the unmet conditions. */
         uint64_t giveup=os_cpu_return_cutoff()/24-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
         if(grant.finish_by_us&&grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24<giveup)giveup=grant.finish_by_us-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
-        if(application_wait_until_unless(giveup,npu_retired)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(giveup,SS_STACK_BIND(app_wait_unless,npu_retired))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
     /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
      * this task runs. The radio owner and the return supervisor, both EL1, wipe once os_application_finished()
@@ -988,7 +995,7 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
      * a USB event the OS reports, does not end the call. */
     for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */
-        if(application_wait_until_unless(until,host_request_pending)==SUNSTONE_DEADLINE_ERROR)return -1;
+        if(application_wait_until_unless(until,SS_STACK_BIND(app_wait_unless,host_request_pending))==SUNSTONE_DEADLINE_ERROR)return -1;
         state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     }
     if(!board_live(NULL))return -1;

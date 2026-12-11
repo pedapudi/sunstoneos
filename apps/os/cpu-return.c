@@ -2,6 +2,7 @@
  * owners. Only the final per-core terminal stops the scheduler context. */
 #include "cpu-return.h"
 #include "os-task.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
@@ -117,7 +118,7 @@ static enum os_quiesce_result pmic_quiesce_step(struct os_quiesce *q)
     xTaskNotifyGive(board.handles[0]);return os_quiesce_result(q);
 }
 static struct os_quiesce pmic_quiesce={.owner=OS_QUIESCE_PMIC_OWNER,
-    .order=OS_QUIESCE_PMIC,.step=pmic_quiesce_step};
+    .order=OS_QUIESCE_PMIC};
 int os_cpu_return_pmic_fault(uint32_t site,uint32_t value,const void *caller)
 {return os_quiesce_fault(&pmic_quiesce,site,value,caller);}
 static enum os_quiesce_result terminal_quiesce_step(struct os_quiesce *q)
@@ -127,7 +128,7 @@ static enum os_quiesce_result terminal_quiesce_step(struct os_quiesce *q)
     return OS_QUIESCE_DONE;
 }
 static struct os_quiesce terminal_quiesce={.owner=OS_QUIESCE_TERMINAL_OWNER,
-    .order=OS_QUIESCE_TERMINALS,.step=terminal_quiesce_step};
+    .order=OS_QUIESCE_TERMINALS};
 int os_cpu_return_start(void)
 {
 #ifdef SUNSTONE_A733_OS_RADIO_SCAN
@@ -137,8 +138,10 @@ int os_cpu_return_start(void)
 #else
     if(board.session.workload!=2||board.session.deadline_us<=OS_CPU_RETURN_RESERVE_US+10000)return 0;
 #endif
-    providers.shared.locks.deadline=return_lock_deadline;
-    providers.shared.pin_native.locks.now=return_pin_now;
+    providers.shared.locks.deadline=SS_STACK_BIND(a733_platform_locks.deadline,return_lock_deadline);
+    providers.shared.pin_native.locks.now=SS_STACK_BIND(a733_pin_lock.now,return_pin_now);
+    pmic_quiesce.step=SS_STACK_BIND(os_quiesce.step,pmic_quiesce_step);
+    terminal_quiesce.step=SS_STACK_BIND(os_quiesce.step,terminal_quiesce_step);
     if(!os_quiesce_register(&pmic_quiesce)||!os_quiesce_register(&terminal_quiesce))return 0;
     for(unsigned c=0;c<8;++c){
         terminal_handle[c]=os_guarded_task_create_affinity(terminal,"os-cpu-return",1024,(void *)(uintptr_t)c,
@@ -329,8 +332,8 @@ void os_cpu_return_supervise(void)
         atomic_store_explicit(&return_since_us,since,memory_order_release);
     }
     if(os_cpu_return_expired(now,since,OS_FAILURE_RETURN_US)){
-        os_quiesce_expire();os_quiesce_note_faults(board_fail_note);fail(0x742);}
-    if(os_quiesce_step(board_fail_note)!=OS_QUIESCE_DONE)return;
+        os_quiesce_expire();os_quiesce_note_faults(SS_STACK_BIND(os_quiesce.note,board_fail_note));fail(0x742);}
+    if(os_quiesce_step(SS_STACK_BIND(os_quiesce.note,board_fail_note))!=OS_QUIESCE_DONE)return;
     /* The readiness task never calls USB0 startup. Constructors
      * alone cannot acquire USB ownership or invoke controller callbacks. */
     const struct a733_native_usb *p=&providers.shared;

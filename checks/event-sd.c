@@ -6,6 +6,7 @@
 #include "a733_mmc_platform.h"
 #include "device_memory_pool.h"
 #include "sunstone_notify.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_storage.h"
 #include <assert.h>
 #include <stdatomic.h>

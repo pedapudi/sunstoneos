@@ -76,6 +76,13 @@ void os_application_wake_task_from_isr(TaskHandle_t,long *woken); /* a BaseType_
 int os_application_wait_unless(uint64_t until,int (*unless)(void));
 /* The same with a condition that takes a context: ready(context) nonzero ends the wait. */
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
+#ifdef SUNSTONE_STACK_CALLBACK_METADATA
+#include "sunstone_stack_callbacks.h"
+#define os_application_wait_unless(until, predicate) \
+    os_application_wait_unless(until, SS_STACK_BIND(app_wait_unless, predicate))
+#define os_application_wait_ready(until, predicate, context) \
+    os_application_wait_ready(until, SS_STACK_BIND(app_wait_ready, predicate), context)
+#endif
 /* The low 32 bits of the return address of the application's latest ss_progress call (0 before the first): where its
  * waiting loop is. The cutoff failure of the return supervisor records it. */
 uint32_t os_application_progress_site(void);
