@@ -1,7 +1,7 @@
 --- portmacro.h
 +++ portmacro.h
-@@ -245,8 +245,24 @@
-                          : "r" ( xPortCoreStates ), "i" ( portOPEN_MASK_OFFSET ), "i" ( ulSvc ), "i" ( SS_CPU_SHIFT(6) ) \
+@@ -240,8 +240,24 @@
+                          : "r" ( xPortCoreStates ), "i" ( portOPEN_MASK_OFFSET ), "i" ( ulSvc ) \
                           : "memory" );                                                     \
      } while( 0 )
 +    #if defined( SUNSTONE_LATENCY ) && !defined( __ASSEMBLER__ )

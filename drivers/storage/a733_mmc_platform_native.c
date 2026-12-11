@@ -15,7 +15,6 @@ int a733_native_host_current(void *binding);
 #define BARRIER() ((void)0)
 #else
 #include "task.h"
-#include "sunstone_percpu.h"
 #if INCLUDE_xTaskGetSchedulerState != 1 || INCLUDE_xTaskGetCurrentTaskHandle != 1 || INCLUDE_xSemaphoreGetMutexHolder != 1
 #error "MMC native binding requires scheduler-state, task and mutex-owner APIs"
 #endif
@@ -40,8 +39,8 @@ static int current(void *cookie)
     extern volatile uint64_t ullPortInterruptNestings[],ullCriticalNestings[];
     uint64_t core;
     __asm__ volatile("mrs %0, tpidr_el1" : "=r"(core));
-    nesting=core<configNUMBER_OF_CORES ? SS_CPU_AT(ullPortInterruptNestings, core) : 1;
-    critical=core<configNUMBER_OF_CORES ? SS_CPU_AT(ullCriticalNestings, core) : 1;
+    nesting=core<configNUMBER_OF_CORES ? ullPortInterruptNestings[core] : 1;
+    critical=core<configNUMBER_OF_CORES ? ullCriticalNestings[core] : 1;
 #else
     extern uint64_t ullPortInterruptNesting;
     extern volatile uint64_t ullCriticalNesting;

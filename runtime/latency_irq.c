@@ -1,5 +1,4 @@
 #include "sunstone_latency.h"
-#include "sunstone_percpu.h"
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
 #include "latency_trace.h"
 extern volatile uint64_t ullPortInterruptNestings[];
@@ -22,7 +21,7 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
 #ifdef SUNSTONE_LATENCY_CAUSE
     ss_latency_cause_irq_begin((unsigned)trace_core, (unsigned)interrupt);
 #endif
-    const uint64_t dispatch = !trace_core && SS_CPU_AT(ullPortInterruptNestings, 0) == 1 ?
+    const uint64_t dispatch = !trace_core && ullPortInterruptNestings[0] == 1 ?
         ss_sched_trace_dispatch_begin(0, (unsigned)interrupt, trace_pc, trace_spsr) : 0;
 #endif
 #ifdef SUNSTONE_LATENCY_PMU
@@ -33,13 +32,13 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
      * timer dispatch owns this window; nested interrupts preserve its capture. */
 #ifdef SUNSTONE_SCHED_PMU
     unsigned char pmu_tick_scope;
-    if (interrupt == 30 && !trace_core && SS_CPU_AT(ullPortInterruptNestings, 0) == 1 &&
+    if (interrupt == 30 && !trace_core && ullPortInterruptNestings[0] == 1 &&
         ss_sched_pmu_prepare(0, SS_SCHED_PMU_TICK) == SS_SCHED_PMU_OK)
         (void)ss_sched_pmu_begin_scope(0, SS_SCHED_PMU_TICK, UINT32_MAX, 0, &pmu_tick_scope);
 #endif
     if (interrupt == 30 && !trace_core) ss_sched_trace_tick_begin();
 #ifdef SUNSTONE_LATENCY_CAUSE
-    if (interrupt == 30 && !trace_core && SS_CPU_AT(ullPortInterruptNestings, 0) == 1)
+    if (interrupt == 30 && !trace_core && ullPortInterruptNestings[0] == 1)
         ss_latency_cause_tick_begin();
 #endif
 #endif
@@ -58,11 +57,11 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
     __real_vApplicationIRQHandler(interrupt);
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
 #ifdef SUNSTONE_SCHED_PMU
-    if (interrupt == 30 && !trace_core && SS_CPU_AT(ullPortInterruptNestings, 0) == 1)
+    if (interrupt == 30 && !trace_core && ullPortInterruptNestings[0] == 1)
         (void)ss_sched_pmu_end_scope(0, &pmu_tick_scope);
 #endif
 #ifdef SUNSTONE_LATENCY_CAUSE
-    if (interrupt == 30 && !trace_core && SS_CPU_AT(ullPortInterruptNestings, 0) == 1)
+    if (interrupt == 30 && !trace_core && ullPortInterruptNestings[0] == 1)
         ss_latency_cause_tick_end();
 #endif
     if (interrupt == 30 && !trace_core) ss_sched_trace_tick_end();

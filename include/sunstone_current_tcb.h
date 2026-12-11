@@ -1,15 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef SUNSTONE_CURRENT_TCB_H
 #define SUNSTONE_CURRENT_TCB_H
-#include "sunstone_percpu.h"
 /* The kernel that defines pxCurrentTCBs sets its layout, and every unit of
- * an image indexes the storage with portCURRENT_TCB(core) in C or by shifting
+ * an image indexes the array with portCURRENT_TCB(core) in C or by shifting
  * the core ID left by portCURRENT_TCB_SHIFT in assembly.
  *
- * - The A733 OS puts each slot in its core's scheduler block. Every context
- *   switch writes its own slot and every exception return reads it.
- * - Other images with the patched SunstoneOS tasks.c use one 64-byte line
- *   per slot. The build defines portCURRENT_TCB_SHIFT=6 for those images.
+ * - The SunstoneOS kernels (FreeRTOS tasks.c with patches/freertos-smp-tasks.patch,
+ *   and the control and partitioned schedulers built on it) give each core's
+ *   entry its own 64-byte cache line, the line size of the A733's Cortex-A55
+ *   and Cortex-A76 cores. Every context switch writes the switching core's
+ *   entry, so with eight entries on one line a real-time core's switch took
+ *   the line from whichever core switched last, and from DRAM when that core
+ *   was streaming. An image with such a kernel compiles every unit with
+ *   portCURRENT_TCB_SHIFT=6; the build adds it to each target that compiles
+ *   the patched tasks.c.
  * - The unmodified FreeRTOS tasks.c, which the emulator models of the device
  *   services and some bring-up images use, keeps 8-byte entries; the default
  *   shift is 3.
@@ -23,10 +27,6 @@
  * checks/current-tcb-lines.py links each pairing. */
 #define portCURRENT_TCB_LINE_SHIFT 6
 #define portCURRENT_TCB_LINE_BYTES 64
-#ifdef SS_PERCPU_SHIFT
-#undef portCURRENT_TCB_SHIFT
-#define portCURRENT_TCB_SHIFT SS_PERCPU_SHIFT
-#endif
 #ifndef portCURRENT_TCB_SHIFT
 #define portCURRENT_TCB_SHIFT 3
 #endif
@@ -51,23 +51,14 @@
 .endm
 #else
 #define portCURRENT_TCB_STRIDE ( portCURRENT_TCB_BYTES / sizeof( void * ) )
-#ifdef SS_PERCPU_SHIFT
-#define portCURRENT_TCB( xCoreID ) SS_CPU_AT(pxCurrentTCBs, xCoreID)
-#define portDEFINE_CURRENT_TCBS() \
-    SS_CPU_DEFINE(portDONT_DISCARD PRIVILEGED_DATA, TCB_t * volatile, pxCurrentTCBs, configNUMBER_OF_CORES, 0)
-#else
 #define portCURRENT_TCB( xCoreID ) pxCurrentTCBs[ ( xCoreID ) * portCURRENT_TCB_STRIDE ]
-#define portDEFINE_CURRENT_TCBS() \
-    portDONT_DISCARD PRIVILEGED_DATA TCB_t * volatile pxCurrentTCBs[ configNUMBER_OF_CORES * portCURRENT_TCB_STRIDE ] \
-        __attribute__((aligned(portCURRENT_TCB_BYTES)))
-#endif
 #define portCURRENT_TCB_TEXT_( x ) #x
 #define portCURRENT_TCB_TEXT( x ) portCURRENT_TCB_TEXT_( x )
 /* For the kernel that defines pxCurrentTCBs with one line per core: define
  * the layout symbol and reference the port's. It refuses to compile with
  * any other shift. */
 #define portCURRENT_TCB_KERNEL_GUARD() \
-    _Static_assert( portCURRENT_TCB_SHIFT == SS_CPU_SHIFT(portCURRENT_TCB_LINE_SHIFT), "kernel current-task stride" ); \
+    _Static_assert( portCURRENT_TCB_SHIFT == portCURRENT_TCB_LINE_SHIFT, "a SunstoneOS kernel needs portCURRENT_TCB_SHIFT=6" ); \
     __asm__( ".globl " portCURRENT_TCB_TEXT( portCURRENT_TCB_LAYOUT_SYMBOL ) "\n" \
              ".set " portCURRENT_TCB_TEXT( portCURRENT_TCB_LAYOUT_SYMBOL ) ", " portCURRENT_TCB_TEXT( portCURRENT_TCB_SHIFT ) "\n" \
              ".pushsection .rodata.ss_current_tcb_kernel_guard, \"aR\"\n" \

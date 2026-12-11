@@ -50,12 +50,7 @@ def linked_audit(image, port_object, output, objdump):
     if startup:
         guard = next((line.split() for line in symbols.splitlines()
                       if line.endswith(' ss_latency_first_return_seen')), None)
-        if '__ss_percpu_stride' in symbols:
-            copies = [line.split() for line in symbols.splitlines() if ' ss_latency_first_return_seen__cpu' in line]
-            assert guard and len(copies) == 7 and all(int(row[-2], 16) == 8 for row in [guard, *copies]), \
-                'startup return guards must occupy one word per CPU'
-        else:
-            assert guard and int(guard[-2], 16) == 8 * 8, 'startup return guards must occupy eight words'
+        assert guard and int(guard[-2], 16) == 8 * 8, 'startup return guards must occupy eight words'
     instructions = []
     for line in port.splitlines():
         instruction = re.match(r'^\s*[0-9a-f]+:\s+([a-z0-9.]+)\s*(.*)$', line)
@@ -105,7 +100,7 @@ def main():
         linked_audit(args.image, args.port_object, output, str(args.objdump))
         return
     common = [str(CLANG), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-              '-DSS_RESTORE_SPAN_TEST=1', '-I'+str(root/'checks/latency-restore-host'), '-I'+str(root/'include')]
+              '-DSS_RESTORE_SPAN_TEST=1', '-I'+str(root/'checks/latency-restore-host')]
     source = root/'runtime/latency_restore.c'
     binary = output/'restore-spans'
     subprocess.run([*common, *SANITIZE, source, root/'checks/latency-restore.c', '-o', binary],

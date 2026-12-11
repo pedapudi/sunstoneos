@@ -1,30 +1,16 @@
 --- portmacro.h
 +++ portmacro.h
-@@ -30,6 +30,9 @@
- 
+@@ -31,6 +31,9 @@
  #ifndef PORTMACRO_H
  #define PORTMACRO_H
-+
+ 
 +/* The layout of pxCurrentTCBs, which the kernel sets (sunstone_current_tcb.h). */
 +#include "sunstone_current_tcb.h"
- 
++
  /* *INDENT-OFF* */
  #ifdef __cplusplus
-@@ -96,11 +99,11 @@
-     #else
-         #define portEND_SWITCHING_ISR( xSwitchRequired )                   \
-         {                                                                  \
--            extern uint64_t ullPortYieldRequired[ configNUMBER_OF_CORES ]; \
-+            extern uint64_t ullPortYieldRequired[]; \
-                                                                         \
-             if( xSwitchRequired != pdFALSE )                               \
-             {                                                              \
--                ullPortYieldRequired[ portGET_CORE_ID() ] = pdTRUE;        \
-+                SS_CPU_AT(ullPortYieldRequired, portGET_CORE_ID()) = pdTRUE;        \
-             }                                                              \
-         }
-     #endif /* if ( configNUMBER_OF_CORES == 1 ) */
-@@ -142,10 +145,109 @@
+     extern "C" {
+@@ -142,10 +145,105 @@
      extern void vInterruptCore( uint32_t ulInterruptID, uint8_t ucCoreID );
  #endif /* if !defined(__ASSEMBLER__) */
  
@@ -46,11 +32,7 @@
 +            uint64_t ullTaskHasFPUContext;
 +            volatile uint64_t ullOwnedLocks;
 +            volatile uint64_t ullOpenMask;
-+        }
-+        #ifndef SS_PERCPU_SHIFT
-+            __attribute__((aligned(64)))
-+        #endif
-+        PortCoreState_t;
++        } __attribute__( ( aligned( 64 ) ) ) PortCoreState_t;
 +        extern PortCoreState_t xPortCoreStates[];
 +
 +        /* EL1 only: the mask this core opens to. */
@@ -59,12 +41,12 @@
 +            uint64_t ullCore;
 +
 +            __asm volatile ( "MRS %0, tpidr_el1" : "=r" ( ullCore ) );
-+            return SS_CPU_AT(xPortCoreStates, ullCore & 0xffU).ullOpenMask ^ 0xffU;
++            return xPortCoreStates[ ullCore & 0xffU ].ullOpenMask ^ 0xffU;
 +        }
 +        #define portOPEN_MASK()    ullPortOpenMask()
 +        /* EL1, on core ulCore, with the API mask held. */
 +        #define portSET_OPEN_MASK( ulCore, ulMask ) \
-+    ( SS_CPU_AT(xPortCoreStates, ( ulCore )).ullOpenMask = ( ( uint64_t ) ( ulMask ) ^ 0xffU ) )
++    ( xPortCoreStates[ ( ulCore ) ].ullOpenMask = ( ( uint64_t ) ( ulMask ) ^ 0xffU ) )
 +    #endif /* if !defined(__ASSEMBLER__) */
 +#endif /* if ( configNUMBER_OF_CORES > 1 ) */
 +
@@ -80,13 +62,12 @@
 +#if ( configNUMBER_OF_CORES == 1 )
  /* Use SVC so this is safe from EL0. EL1 sites in the port use direct MSR. */
 -#define portDISABLE_INTERRUPTS() __asm volatile ( "SVC %0" : : "i" ( portSVC_DISABLE_INTERRUPTS ) : "memory" )
--
--#define portENABLE_INTERRUPTS()  __asm volatile ( "SVC %0" : : "i" ( portSVC_ENABLE_INTERRUPTS ) : "memory" )
 +    #define portDISABLE_INTERRUPTS() __asm volatile ( "SVC %0" : : "i" ( portSVC_DISABLE_INTERRUPTS ) : "memory" )
 +
 +    #define portENABLE_INTERRUPTS()  __asm volatile ( "SVC %0" : : "i" ( portSVC_ENABLE_INTERRUPTS ) : "memory" )
 +#else
-+
+ 
+-#define portENABLE_INTERRUPTS()  __asm volatile ( "SVC %0" : : "i" ( portSVC_ENABLE_INTERRUPTS ) : "memory" )
 +/* TPIDRRO_EL0 describes the task that a core runs: bits [47:0] hold its TCB,
 + * bits [55:48] the core index and bit 56 is set when the task runs at EL1.
 + * Only EL1 writes it; EL0 can read it. A zero TCB field means that the core
@@ -118,7 +99,7 @@
 +                         "TBZ %0, #56, 1f            \n"                                    \
 +                         "MRS %0, tpidr_el1          \n"                                    \
 +                         "AND %0, %0, #0xff          \n"                                    \
-+                         "ADD %1, %2, %0, LSL %5     \n"                                    \
++                         "ADD %1, %2, %0, LSL #6     \n"                                    \
 +                         "LDR %0, [%1, %3]           \n"                                    \
 +                         "EOR %0, %0, #0xff          \n"                                    \
 +                         "MSR ICC_PMR_EL1, %0        \n"                                    \
@@ -128,7 +109,7 @@
 +                         "1: SVC %4                  \n"                                    \
 +                         "2:                         \n"                                    \
 +                         : "=&r" ( ullTaskRegister ), "=&r" ( ullLine )                    \
-+                         : "r" ( xPortCoreStates ), "i" ( portOPEN_MASK_OFFSET ), "i" ( ulSvc ), "i" ( SS_CPU_SHIFT(6) ) \
++                         : "r" ( xPortCoreStates ), "i" ( portOPEN_MASK_OFFSET ), "i" ( ulSvc ) \
 +                         : "memory" );                                                     \
 +    } while( 0 )
 +    #define portDISABLE_INTERRUPTS()    portSET_PRIORITY_MASK( portSVC_DISABLE_INTERRUPTS, portMAX_API_PRIORITY_MASK )
@@ -137,14 +118,7 @@
  
  /* In all GICs 255 can be written to the priority mask register to unmask all
   * (but the lowest) interrupt priority. */
-@@ -263,12 +365,26 @@
-             eLockCount
-         } ePortRTOSLock;
- 
--        extern volatile uint64_t ullCriticalNestings[ configNUMBER_OF_CORES ];
-+        extern volatile uint64_t ullCriticalNestings[];
-         extern void vPortRecursiveLock( uint8_t ucCoreID,
-                                         ePortRTOSLock eLockNum,
+@@ -269,6 +367,20 @@
                                          BaseType_t uxAcquire );
          extern uint8_t ucPortGetCoreID( void );
          extern uint8_t ucPortGetCoreIDFromIsr( void );
@@ -165,18 +139,7 @@
      #endif /* if !defined(__ASSEMBLER__) */
  
      #define portSET_INTERRUPT_MASK()         uxPortSetInterruptMask()
-@@ -286,14 +402,14 @@
- 
-     #define portRELEASE_TASK_LOCK( xCoreID )                   vPortRecursiveLock( ( uint8_t ) xCoreID, eTaskLock, pdFALSE )
-     #define portGET_TASK_LOCK( xCoreID )                       vPortRecursiveLock( ( uint8_t ) xCoreID, eTaskLock, pdTRUE )
--    #define portGET_CRITICAL_NESTING_COUNT( xCoreID )          ( ullCriticalNestings[ ( uint8_t ) xCoreID ] )
--    #define portSET_CRITICAL_NESTING_COUNT( xCoreID, x )       ( ullCriticalNestings[ ( uint8_t ) xCoreID ] = ( x ) )
--    #define portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( ullCriticalNestings[ ( uint8_t ) xCoreID ]++ )
--    #define portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( ullCriticalNestings[ ( uint8_t ) xCoreID ]-- )
-+    #define portGET_CRITICAL_NESTING_COUNT( xCoreID )          ( SS_CPU_AT(ullCriticalNestings, ( uint8_t ) xCoreID) )
-+    #define portSET_CRITICAL_NESTING_COUNT( xCoreID, x )       ( SS_CPU_AT(ullCriticalNestings, ( uint8_t ) xCoreID) = ( x ) )
-+    #define portINCREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( SS_CPU_AT(ullCriticalNestings, ( uint8_t ) xCoreID)++ )
-+    #define portDECREMENT_CRITICAL_NESTING_COUNT( xCoreID )    ( SS_CPU_AT(ullCriticalNestings, ( uint8_t ) xCoreID)-- )
+@@ -293,7 +405,7 @@
  
  #endif /* configNUMBER_OF_CORES > 1 */
  

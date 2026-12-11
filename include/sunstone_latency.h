@@ -76,7 +76,7 @@ static inline uint64_t ss_latency_now(void)
     __asm__ volatile("isb\n mrs %0, cntvct_el0" : "=r"(value) :: "memory");
     return value;
 }
-extern struct ss_latency_core ss_latency_results[];
+extern struct ss_latency_core ss_latency_results[8];
 extern uint64_t ss_latency_frequency;
 extern const uint64_t ss_latency_budget_us[SS_LAT_METRICS];
 /* Initialize once before measurement; each core freezes itself before the

@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-#include "sunstone_percpu.h"
 #include "latency_trace.h"
 #ifdef SUNSTONE_SCHED_LATENCY_TRACE
 #include "sunstone_latency.h"
@@ -17,7 +16,7 @@ struct ss_sched_switch_history {
     _Atomic uint64_t generation, begin, end, selected_slot, sequence, previous_end, irq_sequence;
 };
 static struct ss_sched_trace_report trace;
-struct ss_sched_trace_state {
+static struct {
     _Alignas(64) unsigned frozen, drain_active, drain_best, irq_active;
     /* Swap two buffers on a new maximum; copying every record under the API
      * mask would itself create a long span. Snapshot performs the copy. */
@@ -34,9 +33,7 @@ struct ss_sched_trace_state {
         uint64_t start, end, serving, ticket;
         unsigned valid;
     } fifo;
-};
-SS_CPU_DEFINE(static, struct ss_sched_trace_state, ssSchedTraceState, SS_SCHED_TRACE_CORES, 2);
-#define TRACE_STATE(core) SS_CPU_AT(ssSchedTraceState, core)
+} state[SS_SCHED_TRACE_CORES];
 static uint64_t tick_start;
 struct ss_sched_dispatch_entry {
     _Atomic uint64_t generation, dispatch;
@@ -48,28 +45,20 @@ static struct {
 } cpu0_dispatch;
 /* SVC entry clears this tag using X0/X1 before either register is restored.
  * A voluntary selection cannot inherit the preceding IRQ's origin. */
-SS_CPU_DEFINE(, _Atomic uint64_t, ss_sched_trace_switch_irq, SS_SCHED_TRACE_CORES, 1);
+_Atomic uint64_t ss_sched_trace_switch_irq[SS_SCHED_TRACE_CORES];
 /* Assembly writes the first restore marker with only X0/X1 still saved.
  * Each CPU owns its row; snapshot reads after all diagnostic writers freeze. */
-typedef uint64_t ss_startup_markers[2];
-SS_CPU_DEFINE(, ss_startup_markers, ss_sched_trace_startup_markers, SS_SCHED_TRACE_CORES, 1);
-
-#ifdef SS_PERCPU_SHIFT
-SS_CPU_DEFINE(static, struct ss_sched_trace_core, ssSchedTraceCore, SS_SCHED_TRACE_CORES, 2);
-#define TRACE_CORE(cpu) SS_CPU_AT(ssSchedTraceCore, cpu)
-#else
-#define TRACE_CORE(cpu) (trace.core[cpu])
-#endif
+uint64_t ss_sched_trace_startup_markers[SS_SCHED_TRACE_CORES][2];
 
 static int enabled(unsigned core)
 {
     return core < SS_SCHED_TRACE_CORES &&
-        !__atomic_load_n(&TRACE_STATE(core).frozen, __ATOMIC_RELAXED);
+        !__atomic_load_n(&state[core].frozen, __ATOMIC_RELAXED);
 }
 void ss_sched_trace_freeze(unsigned core)
 {
     if (core < SS_SCHED_TRACE_CORES)
-        __atomic_store_n(&TRACE_STATE(core).frozen, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&state[core].frozen, 1, __ATOMIC_RELEASE);
 }
 void ss_sched_trace_snapshot(struct ss_sched_trace_report *out)
 {
@@ -84,30 +73,27 @@ void ss_sched_trace_snapshot(struct ss_sched_trace_report *out)
     out->history_capacity = SS_SCHED_TRACE_HISTORY;
     out->cpu0_window.capacity = SS_SCHED_TRACE_HISTORY;
     for (unsigned core = 0; core < SS_SCHED_TRACE_CORES; ++core) {
-#ifdef SS_PERCPU_SHIFT
-        out->core[core] = TRACE_CORE(core);
-#endif
-        out->core[core].drain = TRACE_STATE(core).drain[TRACE_STATE(core).drain_best];
+        out->core[core].drain = state[core].drain[state[core].drain_best];
         for (unsigned marker = 0; marker < 2; ++marker)
-            out->startup[core][marker] = SS_CPU_AT(ss_sched_trace_startup_markers, core)[marker];
+            out->startup[core][marker] = ss_sched_trace_startup_markers[core][marker];
     }
 }
 void ss_sched_trace_startup(unsigned core, unsigned marker)
 {
-    if (core < SS_SCHED_TRACE_CORES && marker < 2 && !SS_CPU_AT(ss_sched_trace_startup_markers, core)[marker])
-        SS_CPU_AT(ss_sched_trace_startup_markers, core)[marker] = ss_sched_trace_now();
+    if (core < SS_SCHED_TRACE_CORES && marker < 2 && !ss_sched_trace_startup_markers[core][marker])
+        ss_sched_trace_startup_markers[core][marker] = ss_sched_trace_now();
 }
 static uint64_t command_ticks(const struct ss_sched_trace_command *command)
 { return command->stamp[6] - command->stamp[0]; }
 void ss_sched_trace_command(unsigned core, const struct ss_sched_trace_command *command)
 {
     if (!enabled(core)) return;
-    struct ss_sched_trace_core *row = &TRACE_CORE(core);
+    struct ss_sched_trace_core *row = &trace.core[core];
     ++row->command_count;
     /* The task's own path completed its opened self-suspension. */
-    if (command->command == 2 && (command->flags & 1) && TRACE_STATE(core).open_suspend_active &&
-        TRACE_STATE(core).open_suspend.slot == command->slot)
-        TRACE_STATE(core).open_suspend_active = 0;
+    if (command->command == 2 && (command->flags & 1) && state[core].open_suspend_active &&
+        state[core].open_suspend.slot == command->slot)
+        state[core].open_suspend_active = 0;
     if (command_ticks(command) > command_ticks(&row->command)) row->command = *command;
     /* SS_K_SUSPEND is command 2; keep its own maximum because this is the
      * measured simultaneous worker shutdown after the busy phase. */
@@ -135,11 +121,11 @@ void ss_sched_trace_command(unsigned core, const struct ss_sched_trace_command *
 void ss_sched_trace_direct_suspend_begin(unsigned core, const struct ss_sched_trace_command *command)
 {
     if (!enabled(core)) return;
-    TRACE_STATE(core).direct_suspend = *command;
-    TRACE_STATE(core).direct_suspend.command = 2;
-    TRACE_STATE(core).direct_suspend.flags = (command->flags | UINT64_C(65)) & ~UINT64_C(58);
-    TRACE_STATE(core).direct_suspend_active = 1;
-    TRACE_STATE(core).open_suspend_active = 0;
+    state[core].direct_suspend = *command;
+    state[core].direct_suspend.command = 2;
+    state[core].direct_suspend.flags = (command->flags | UINT64_C(65)) & ~UINT64_C(58);
+    state[core].direct_suspend_active = 1;
+    state[core].open_suspend_active = 0;
 }
 #ifdef SS_SCHED_TRACE_TEST_EXIT_SUSPEND
 struct ss_sched_trace_command ss_sched_trace_test_exit_parked[SS_SCHED_TRACE_CORES];
@@ -147,8 +133,8 @@ struct ss_sched_trace_command ss_sched_trace_test_exit_parked[SS_SCHED_TRACE_COR
 void ss_sched_trace_self_suspend_open(unsigned core, const struct ss_sched_trace_command *command)
 {
     if (!enabled(core)) return;
-    TRACE_STATE(core).open_suspend = *command;
-    TRACE_STATE(core).open_suspend_active = 1;
+    state[core].open_suspend = *command;
+    state[core].open_suspend_active = 1;
 }
 /* The caller is this core's control drain at an exception exit, parking the
  * interrupted task whose self-suspension it found published. The selection
@@ -156,49 +142,49 @@ void ss_sched_trace_self_suspend_open(unsigned core, const struct ss_sched_trace
 void ss_sched_trace_self_suspend_parked(unsigned core, uint64_t slot)
 {
     const uint64_t now = ss_sched_trace_now();
-    if (!enabled(core) || !TRACE_STATE(core).open_suspend_active || TRACE_STATE(core).open_suspend.slot != slot ||
-        TRACE_STATE(core).direct_suspend_active) return;
-    struct ss_sched_trace_command *d = &TRACE_STATE(core).direct_suspend;
-    *d = TRACE_STATE(core).open_suspend;
+    if (!enabled(core) || !state[core].open_suspend_active || state[core].open_suspend.slot != slot ||
+        state[core].direct_suspend_active) return;
+    struct ss_sched_trace_command *d = &state[core].direct_suspend;
+    *d = state[core].open_suspend;
     d->command = 2;
     d->flags = (d->flags | UINT64_C(197)) & ~UINT64_C(58);
     if (!d->stamp[2]) d->stamp[2] = now;
     d->stamp[3] = d->stamp[4] = now;
     d->stamp[5] = d->stamp[6] = 0;
-    TRACE_STATE(core).direct_suspend_active = 1;
-    TRACE_STATE(core).open_suspend_active = 0;
+    state[core].direct_suspend_active = 1;
+    state[core].open_suspend_active = 0;
 }
 void ss_sched_trace_direct_suspend_mark(unsigned core)
 {
-    if (enabled(core) && TRACE_STATE(core).direct_suspend_active)
-        TRACE_STATE(core).direct_suspend.stamp[4] = ss_sched_trace_now();
+    if (enabled(core) && state[core].direct_suspend_active)
+        state[core].direct_suspend.stamp[4] = ss_sched_trace_now();
 }
 void ss_sched_trace_drain_begin(unsigned core)
 {
     if (!enabled(core)) return;
-    const unsigned current = TRACE_STATE(core).drain_best ^ 1u;
-    struct ss_sched_trace_drain *d = &TRACE_STATE(core).drain[current];
+    const unsigned current = state[core].drain_best ^ 1u;
+    struct ss_sched_trace_drain *d = &state[core].drain[current];
     d->count = 0;
     d->dropped = 0;
-    TRACE_STATE(core).drain_active = current + 1;
+    state[core].drain_active = current + 1;
     d->start = ss_sched_trace_now();
 }
 void ss_sched_trace_drain_end(unsigned core)
 {
     const uint64_t end = ss_sched_trace_now();
-    if (!enabled(core) || !TRACE_STATE(core).drain_active) return;
-    const unsigned current = TRACE_STATE(core).drain_active - 1;
-    struct ss_sched_trace_drain *d = &TRACE_STATE(core).drain[current];
+    if (!enabled(core) || !state[core].drain_active) return;
+    const unsigned current = state[core].drain_active - 1;
+    struct ss_sched_trace_drain *d = &state[core].drain[current];
     d->end = end;
-    const struct ss_sched_trace_drain *best = &TRACE_STATE(core).drain[TRACE_STATE(core).drain_best];
-    if (d->end - d->start > best->end - best->start) TRACE_STATE(core).drain_best = current;
-    ++TRACE_CORE(core).drain_count;
-    TRACE_STATE(core).drain_active = 0;
+    const struct ss_sched_trace_drain *best = &state[core].drain[state[core].drain_best];
+    if (d->end - d->start > best->end - best->start) state[core].drain_best = current;
+    ++trace.core[core].drain_count;
+    state[core].drain_active = 0;
 }
 void ss_sched_trace_record(unsigned core, const struct ss_sched_trace_record *record)
 {
-    if (!enabled(core) || !TRACE_STATE(core).drain_active) return;
-    struct ss_sched_trace_drain *d = &TRACE_STATE(core).drain[TRACE_STATE(core).drain_active - 1];
+    if (!enabled(core) || !state[core].drain_active) return;
+    struct ss_sched_trace_drain *d = &state[core].drain[state[core].drain_active - 1];
     if (d->count < SS_SCHED_TRACE_RECORDS) d->record[d->count++] = *record;
     else ++d->dropped;
 }
@@ -244,10 +230,10 @@ static void dispatch_owner(unsigned field, uint64_t value, uint64_t irq_sequence
 }
 bool ss_sched_trace_irq_begin(unsigned core, uint64_t start)
 {
-    if (!enabled(core) || TRACE_STATE(core).irq_active) return false;
-    TRACE_STATE(core).irq = (struct ss_sched_trace_irq){.stamp = {start}};
-    TRACE_STATE(core).guard_end = 0;
-    TRACE_STATE(core).irq_active = 1;
+    if (!enabled(core) || state[core].irq_active) return false;
+    state[core].irq = (struct ss_sched_trace_irq){.stamp = {start}};
+    state[core].guard_end = 0;
+    state[core].irq_active = 1;
     WAKE_POINT(core, 2);
     if (!core) {
         atomic_store_explicit(&cpu0_dispatch.owner,
@@ -259,22 +245,22 @@ bool ss_sched_trace_irq_begin(unsigned core, uint64_t start)
 void ss_sched_trace_irq_guard(unsigned core)
 {
     const uint64_t now = ss_sched_trace_now();
-    if (enabled(core) && TRACE_STATE(core).irq_active) TRACE_STATE(core).guard_end = now;
+    if (enabled(core) && state[core].irq_active) state[core].guard_end = now;
 }
 void ss_sched_trace_irq_fast(unsigned core)
 {
-    if (!enabled(core) || !TRACE_STATE(core).irq_active) return;
+    if (!enabled(core) || !state[core].irq_active) return;
 #ifdef SUNSTONE_LATENCY_WAKE_SEGMENTS
     ss_wake_seg_fast(core);
 #endif
-    for (unsigned i = 1; i < 4; ++i) TRACE_STATE(core).irq.stamp[i] = TRACE_STATE(core).guard_end;
+    for (unsigned i = 1; i < 4; ++i) state[core].irq.stamp[i] = state[core].guard_end;
     ss_sched_trace_irq_end(core, 3);
 }
 void ss_sched_trace_irq_stamp(unsigned core, unsigned stamp)
 {
     const uint64_t now = ss_sched_trace_now();
-    if (enabled(core) && TRACE_STATE(core).irq_active && stamp < 4) {
-        TRACE_STATE(core).irq.stamp[stamp] = now;
+    if (enabled(core) && state[core].irq_active && stamp < 4) {
+        state[core].irq.stamp[stamp] = now;
         if (stamp) WAKE_POINT(core, 2 + stamp);
     }
 }
@@ -315,7 +301,7 @@ extern void ss_sched_trace_test_history_read(unsigned, unsigned, uint64_t) __att
 #endif
 static bool irq_history_read(unsigned core, uint64_t sequence, struct ss_sched_trace_irq_chain *out)
 {
-    const struct ss_sched_irq_history *in = &TRACE_STATE(core).irq_history[(sequence - 1) % SS_SCHED_TRACE_HISTORY];
+    const struct ss_sched_irq_history *in = &state[core].irq_history[(sequence - 1) % SS_SCHED_TRACE_HISTORY];
     uint64_t generation = atomic_load_explicit(&in->generation, memory_order_acquire);
     if (generation & 1) return false;
     for (unsigned i = 0; i < 5; ++i) {
@@ -332,7 +318,7 @@ static bool irq_history_read(unsigned core, uint64_t sequence, struct ss_sched_t
 }
 static bool switch_history_read(unsigned core, uint64_t sequence, struct ss_sched_trace_switch *out)
 {
-    const struct ss_sched_switch_history *in = &TRACE_STATE(core).switch_history[(sequence - 1) % SS_SCHED_TRACE_HISTORY];
+    const struct ss_sched_switch_history *in = &state[core].switch_history[(sequence - 1) % SS_SCHED_TRACE_HISTORY];
     uint64_t generation = atomic_load_explicit(&in->generation, memory_order_acquire);
     if (generation & 1) return false;
     out->begin = atomic_load_explicit(&in->begin, memory_order_relaxed);
@@ -347,56 +333,56 @@ static bool switch_history_read(unsigned core, uint64_t sequence, struct ss_sche
 }
 void ss_sched_trace_irq_end(unsigned core, unsigned result)
 {
-    if (!enabled(core) || !TRACE_STATE(core).irq_active) return;
-    struct ss_sched_trace_irq *irq = &TRACE_STATE(core).irq;
-    struct ss_sched_trace_core *row = &TRACE_CORE(core);
+    if (!enabled(core) || !state[core].irq_active) return;
+    struct ss_sched_trace_irq *irq = &state[core].irq;
+    struct ss_sched_trace_core *row = &trace.core[core];
     irq->result = result;
     ++row->irq_count;
     if (irq->stamp[3] - irq->stamp[0] > row->irq.stamp[3] - row->irq.stamp[0]) row->irq = *irq;
-    uint64_t sequence = atomic_load_explicit(&TRACE_STATE(core).irq_sequence, memory_order_relaxed) + 1;
-    atomic_store_explicit(&SS_CPU_AT(ss_sched_trace_switch_irq, core), sequence, memory_order_relaxed);
+    uint64_t sequence = atomic_load_explicit(&state[core].irq_sequence, memory_order_relaxed) + 1;
+    atomic_store_explicit(&ss_sched_trace_switch_irq[core], sequence, memory_order_relaxed);
     if (!core) {
         dispatch_owner(6, irq->stamp[3], sequence);
         atomic_store_explicit(&cpu0_dispatch.owner, 0, memory_order_relaxed);
     }
     struct ss_sched_trace_irq_chain last = {.sequence = sequence,
-        .previous_end = atomic_load_explicit(&TRACE_STATE(core).irq_end, memory_order_relaxed),
+        .previous_end = atomic_load_explicit(&state[core].irq_end, memory_order_relaxed),
         .passes = irq->passes, .result = result};
     last.stamp[0] = irq->stamp[0];
-    last.stamp[1] = TRACE_STATE(core).guard_end;
+    last.stamp[1] = state[core].guard_end;
     for (unsigned i = 1; i < 4; ++i) last.stamp[i + 1] = irq->stamp[i];
     for (unsigned i = 0; i < 5; ++i) last.service[i] = irq->service[i];
-    irq_history_store(&TRACE_STATE(core).irq_history[(sequence - 1) % SS_SCHED_TRACE_HISTORY], &last);
-    atomic_store_explicit(&TRACE_STATE(core).irq_end, irq->stamp[3], memory_order_relaxed);
-    atomic_store_explicit(&TRACE_STATE(core).irq_sequence, sequence, memory_order_release);
-    TRACE_STATE(core).irq_active = 0;
+    irq_history_store(&state[core].irq_history[(sequence - 1) % SS_SCHED_TRACE_HISTORY], &last);
+    atomic_store_explicit(&state[core].irq_end, irq->stamp[3], memory_order_relaxed);
+    atomic_store_explicit(&state[core].irq_sequence, sequence, memory_order_release);
+    state[core].irq_active = 0;
 }
 void ss_sched_trace_switch_begin(unsigned core)
 {
     const uint64_t now = ss_sched_trace_now();
     if (!enabled(core)) return;
     WAKE_POINT(core, 6);
-    TRACE_STATE(core).active_switch = (struct ss_sched_trace_switch){.begin = now,
-        .previous_end = atomic_load_explicit(&TRACE_STATE(core).switch_end, memory_order_relaxed),
-        .irq_sequence = atomic_load_explicit(&SS_CPU_AT(ss_sched_trace_switch_irq, core), memory_order_relaxed),
-        .sequence = atomic_load_explicit(&TRACE_STATE(core).switch_sequence, memory_order_relaxed) + 1};
-    if (TRACE_STATE(core).direct_suspend_active) TRACE_STATE(core).direct_suspend.stamp[5] = now;
+    state[core].active_switch = (struct ss_sched_trace_switch){.begin = now,
+        .previous_end = atomic_load_explicit(&state[core].switch_end, memory_order_relaxed),
+        .irq_sequence = atomic_load_explicit(&ss_sched_trace_switch_irq[core], memory_order_relaxed),
+        .sequence = atomic_load_explicit(&state[core].switch_sequence, memory_order_relaxed) + 1};
+    if (state[core].direct_suspend_active) state[core].direct_suspend.stamp[5] = now;
 }
 void ss_sched_trace_switch_end(unsigned core, unsigned slot)
 {
     const uint64_t now = ss_sched_trace_now();
     if (!enabled(core)) return;
     WAKE_POINT(core, 7);
-    struct ss_sched_trace_switch *s = &TRACE_STATE(core).active_switch;
+    struct ss_sched_trace_switch *s = &state[core].active_switch;
     s->end = now;
     s->selected_slot = slot;
-    switch_history_store(&TRACE_STATE(core).switch_history[(s->sequence - 1) % SS_SCHED_TRACE_HISTORY], s);
-    atomic_store_explicit(&TRACE_STATE(core).switch_end, now, memory_order_relaxed);
-    atomic_store_explicit(&TRACE_STATE(core).switch_sequence, s->sequence, memory_order_release);
-    if (TRACE_STATE(core).direct_suspend_active) {
-        TRACE_STATE(core).direct_suspend.stamp[6] = now;
-        ss_sched_trace_command(core, &TRACE_STATE(core).direct_suspend);
-        TRACE_STATE(core).direct_suspend_active = 0;
+    switch_history_store(&state[core].switch_history[(s->sequence - 1) % SS_SCHED_TRACE_HISTORY], s);
+    atomic_store_explicit(&state[core].switch_end, now, memory_order_relaxed);
+    atomic_store_explicit(&state[core].switch_sequence, s->sequence, memory_order_release);
+    if (state[core].direct_suspend_active) {
+        state[core].direct_suspend.stamp[6] = now;
+        ss_sched_trace_command(core, &state[core].direct_suspend);
+        state[core].direct_suspend_active = 0;
     }
 }
 static void summarize(struct ss_sched_trace_summary *summary, uint64_t ticks)
@@ -465,8 +451,8 @@ void ss_sched_trace_wake_sample(unsigned core, uint64_t ready, uint64_t running,
     if (!enabled(core) || !ready || running < ready) return;
     struct ss_sched_trace_irq_chain irq_snapshot[SS_SCHED_TRACE_HISTORY] = {0};
     struct ss_sched_trace_switch switch_snapshot[SS_SCHED_TRACE_HISTORY] = {0};
-    const uint64_t irq_count = atomic_load_explicit(&TRACE_STATE(core).irq_sequence, memory_order_acquire);
-    const uint64_t switch_count = atomic_load_explicit(&TRACE_STATE(core).switch_sequence, memory_order_acquire);
+    const uint64_t irq_count = atomic_load_explicit(&state[core].irq_sequence, memory_order_acquire);
+    const uint64_t switch_count = atomic_load_explicit(&state[core].switch_sequence, memory_order_acquire);
     bool incomplete = false;
     uint64_t first = irq_count > SS_SCHED_TRACE_HISTORY ? irq_count - SS_SCHED_TRACE_HISTORY + 1 : 1;
     for (uint64_t sequence = first; sequence <= irq_count; ++sequence)
@@ -551,12 +537,12 @@ void ss_sched_trace_wake_sample(unsigned core, uint64_t ready, uint64_t running,
 }
 void ss_sched_trace_service(unsigned core, unsigned part, uint64_t begin, uint64_t end)
 {
-    if (enabled(core) && TRACE_STATE(core).irq_active && part < 5)
-        TRACE_STATE(core).irq.service[part] += end - begin;
+    if (enabled(core) && state[core].irq_active && part < 5)
+        state[core].irq.service[part] += end - begin;
 }
 void ss_sched_trace_service_pass(unsigned core)
 {
-    if (enabled(core) && TRACE_STATE(core).irq_active) ++TRACE_STATE(core).irq.passes;
+    if (enabled(core) && state[core].irq_active) ++state[core].irq.passes;
 }
 void ss_sched_trace_tick_begin(void)
 { if (enabled(0)) tick_start = ss_sched_trace_now(); }
@@ -574,13 +560,13 @@ void ss_sched_trace_tick_end(void)
 void ss_sched_trace_fifo_sample(unsigned core, uint64_t start, uint64_t end, uint32_t word)
 {
     if (core >= SS_SCHED_TRACE_CORES) return;
-    TRACE_STATE(core).fifo.valid = 0;
+    state[core].fifo.valid = 0;
     if (!enabled(core)) return;
-    TRACE_STATE(core).fifo.start = start;
-    TRACE_STATE(core).fifo.end = end;
-    TRACE_STATE(core).fifo.serving = word & UINT32_C(0xffff);
-    TRACE_STATE(core).fifo.ticket = word >> 16;
-    TRACE_STATE(core).fifo.valid = 1;
+    state[core].fifo.start = start;
+    state[core].fifo.end = end;
+    state[core].fifo.serving = word & UINT32_C(0xffff);
+    state[core].fifo.ticket = word >> 16;
+    state[core].fifo.valid = 1;
 }
 struct ss_sched_trace_wait ss_sched_trace_lock_begin(const struct ss_sched_trace_lock *lock,
     unsigned id, uintptr_t site, uint64_t serving, uint64_t next, unsigned tickets)
@@ -610,16 +596,16 @@ void ss_sched_trace_lock_acquired(struct ss_sched_trace_lock *lock, unsigned cor
     if (core < SS_SCHED_TRACE_CORES) {
         /* Consume even a stale sample or one followed by a different lock.
          * Recursion and TAS paths never produce a fresh FIFO sample. */
-        const unsigned valid = TRACE_STATE(core).fifo.valid;
-        TRACE_STATE(core).fifo.valid = 0;
+        const unsigned valid = state[core].fifo.valid;
+        state[core].fifo.valid = 0;
         if (valid && wait->lock == 0 &&
-            wait->start <= TRACE_STATE(core).fifo.start &&
-            TRACE_STATE(core).fifo.start <= TRACE_STATE(core).fifo.end &&
-            TRACE_STATE(core).fifo.end <= wait->end) {
-            wait->fifo_start = TRACE_STATE(core).fifo.start;
-            wait->fifo_end = TRACE_STATE(core).fifo.end;
-            wait->fifo_serving = TRACE_STATE(core).fifo.serving;
-            wait->fifo_ticket = TRACE_STATE(core).fifo.ticket;
+            wait->start <= state[core].fifo.start &&
+            state[core].fifo.start <= state[core].fifo.end &&
+            state[core].fifo.end <= wait->end) {
+            wait->fifo_start = state[core].fifo.start;
+            wait->fifo_end = state[core].fifo.end;
+            wait->fifo_serving = state[core].fifo.serving;
+            wait->fifo_ticket = state[core].fifo.ticket;
             wait->flags |= SS_SCHED_WAIT_ACTUAL_FIFO;
         }
     }
@@ -641,7 +627,7 @@ void ss_sched_trace_lock_acquired(struct ss_sched_trace_lock *lock, unsigned cor
     atomic_store_explicit(&lock->site, wait->site, memory_order_relaxed);
     atomic_store_explicit(&lock->generation, generation + 2, memory_order_release);
     if (!enabled(core)) return;
-    struct ss_sched_trace_core *row = &TRACE_CORE(core);
+    struct ss_sched_trace_core *row = &trace.core[core];
     const uint64_t elapsed = wait->end - wait->start;
     if (elapsed > row->wait_max.end - row->wait_max.start) row->wait_max = *wait;
     const uint64_t frequency = ss_latency_counter_frequency();

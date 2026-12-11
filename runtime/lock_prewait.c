@@ -43,6 +43,8 @@ static inline uint32_t pw_arm(const volatile uint32_t *word)
 #define TCB_MASK UINT64_C(0xffffffffffff)
 
 extern uint32_t xPortLocks[][16];
+/* One 64-byte line per core: the second word is the set of locks the core holds. */
+extern volatile uint64_t xPortCoreStates[][8];
 extern volatile uint64_t ullCriticalNestings[];
 #ifdef SUNSTONE_LATENCY_SWEEP
 #define REJECT(core, reason) ss_latency_prewait_reject((unsigned)(core), (reason))
@@ -64,7 +66,7 @@ void ss_lock_prewait(void)
          * any value above the API mask, not the 0xff that was written. */
         if (pmr <= portMAX_API_PRIORITY_MASK) { REJECT(core, 1); return; }
         if (daif & 0x80u) { REJECT(core, 2); return; }
-    } else if (SS_CPU_AT(ullCriticalNestings, core)) {
+    } else if (ullCriticalNestings[core]) {
         /* An EL0 task cannot read the mask. It is outside every critical section when the nesting count is zero,
          * and then the mask is open: the only other way to mask is a bare portSET_INTERRUPT_MASK, which the lock
          * ownership test below also excludes whenever it holds the task lock. */
@@ -73,7 +75,7 @@ void ss_lock_prewait(void)
     }
     /* A task that suspended the scheduler holds the task lock with the mask open. Waiting for the
      * queue behind its own hold to shrink would wait for itself. */
-    if (SS_CPU_AT(xPortCoreStates, core).ullOwnedLocks & (UINT64_C(1) << TASK_LOCK)) { REJECT(core, 3); return; }
+    if (xPortCoreStates[core][1] & (UINT64_C(1) << TASK_LOCK)) { REJECT(core, 3); return; }
     const volatile uint32_t *word = &xPortLocks[TASK_LOCK][0];
     uint32_t value = *word;
     if (ss_prewait_depth(value) <= SUNSTONE_PREWAIT_DEPTH) { REJECT(core, 4); return; }

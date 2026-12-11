@@ -25,8 +25,7 @@ The check has four parts:
   ss_current_tcb_layout_6 must hold one aligned line per core (the core count
   from xIdleTaskHandles) and its port's ss_current_tcb_port_6; an image with
   the unmodified kernel must hold 8-byte entries and the port's
-  ss_current_tcb_port_3. An A733 OS image keeps each entry at the same
-  offset within its core's per-CPU block and uses guards for that stride.
+  ss_current_tcb_port_3.
 - Link pairing: small units that use the header's kernel and port guards are
   compiled with each shift and linked with --gc-sections, as the images are.
   A line-per-core kernel links only with a port built with shift 6, the
@@ -117,29 +116,9 @@ def layout_hits(elf):
         idle = table.get_symbol_by_name('xIdleTaskHandles') if table else None
         if not current:
             return None
-        stride_symbol = table.get_symbol_by_name('__ss_percpu_stride')
-        if stride_symbol:
-            return percpu_layout_problem(table, current[0], stride_symbol[0]['st_value'])
         guards = {name for name in GUARDS if table.get_symbol_by_name(name)}
         return layout_problem(current[0]['st_value'], current[0]['st_size'],
                               idle[0]['st_size'] // 8 if idle else None, guards)
-
-
-def percpu_layout_problem(table, first, stride):
-    if stride < line_bytes() or stride & (stride - 1):
-        return f'invalid per-CPU stride {stride}'
-    shift = stride.bit_length() - 1
-    for kind in ('layout', 'port'):
-        guards = table.get_symbol_by_name(f'ss_current_tcb_{kind}_{shift}')
-        if not guards or guards[0]['st_value'] != shift:
-            return f'per-CPU current-task stride lacks the {kind} guard for shift {shift}'
-    if first['st_size'] != 8:
-        return 'CPU 0 current-task entry must be one pointer'
-    for core in range(1, 8):
-        copies = table.get_symbol_by_name(f'pxCurrentTCBs__cpu{core}') or []
-        if len(copies) != 1 or copies[0]['st_size'] != 8 or copies[0]['st_value'] != first['st_value'] + core * stride:
-            return f'CPU {core} current-task entry does not match the per-CPU stride'
-    return ''
 
 
 GUARDS = ('ss_current_tcb_layout_6', 'ss_current_tcb_port_6', 'ss_current_tcb_port_3')

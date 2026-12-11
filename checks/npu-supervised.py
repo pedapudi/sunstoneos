@@ -264,12 +264,7 @@ def execute(image,out,selected_case=None):
     assert row in rows and v(row+off('a733_power_domain_row','domain'))==4,rows
     uint(sym['xSchedulerRunning'],1)
     # Model scheduler entry only; the existing scheduler scenarios are not run.
-    for name in ('ullCriticalNestings', 'ullPortInterruptNestings'):
-        if '__ss_percpu_stride' in sym:
-            for core in range(8):
-                word(sym[name if not core else f'{name}__cpu{core}'], 0)
-        else:
-            write(sym[name], bytes(8 * 8))
+    for name in ('ullCriticalNestings','ullPortInterruptNestings'):write(sym[name],bytes(8*8))
     checkpoint=bytes(m.ram);clock_at=m.clock
     stage=startup+off('a733_npu_startup','stage');failed=startup+off('a733_npu_startup','failed')
     results={}
