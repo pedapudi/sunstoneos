@@ -217,7 +217,7 @@ class Image:
             if kind == 9:
                 if len(payload) <= 12:
                     raise StackError(f'truncated call bound at section offset {offset:#x}')
-                caller, maximum = struct.unpack_from('<QI', payload)
+                caller, maximum = struct.unpack_from('<Qi', payload)
                 payload = payload[12:]
             has_detail = kind in (1, 7, 8)
             fields = payload.split(b'\0', 2 if has_detail else 1)
@@ -256,7 +256,8 @@ class Image:
                 if caller != function.address or not target:
                     continue
                 key = (caller, target)
-                if target not in self.functions or self.call_bounds.setdefault(key, maximum) != maximum:
+                if (maximum < 0 or target not in self.functions or
+                        self.call_bounds.setdefault(key, maximum) != maximum):
                     raise StackError(f'{slot}: invalid or conflicting call bound')
             elif target:
                 if target not in self.functions:
@@ -1322,8 +1323,17 @@ def components(nodes):
 
 
 def bounded_transfers(image, nodes, spec):
-    limits = {(caller, target, pc): image.call_bounds[caller, target]
-              for caller, edges in nodes.items() for target, pc in edges if (caller, target) in image.call_bounds}
+    limits = {}
+    declared = set()
+    for caller, edges in nodes.items():
+        for target, pc in edges:
+            pair = caller, target
+            if pair not in image.call_bounds:
+                continue
+            if pair in declared:
+                raise StackError(f'{image.site(caller, pc)}: call bound matches more than one transfer to {image.label(target)}')
+            declared.add(pair)
+            limits[caller, target, pc] = image.call_bounds[pair]
     for caller, sites in spec.get('bounded', {}).items():
         address = image.target(caller)
         for offset, site in sites.items():

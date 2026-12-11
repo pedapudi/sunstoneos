@@ -106,8 +106,8 @@
                       SS_STACK_SLOT(slot) SS_STACK_SLOT(prerequisite)               \
                       SS_STACK_RECORD_END :::)
 
-/* The caller's code establishes how often its edge to target can be
- * active on one stack. Zero means the linked edge cannot execute. */
+/* The caller's code establishes how often its single edge to target can
+ * be active on one stack. Zero means the linked edge cannot execute. */
 #define SS_STACK_BOUND_CALLS(caller, target, maximum)                              \
     __asm__ volatile (SS_STACK_RECORD("%c[destination_symbol]", "9")               \
                       ".xword %c[source_symbol]\n\t.long %c[depth]\n\t"             \
