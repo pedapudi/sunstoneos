@@ -38,9 +38,14 @@
 #ifndef SUNSTONE_USB_HOST_AUDIO
 #define SUNSTONE_USB_HOST_AUDIO 0
 #endif
-/* The fixed host owns every control producer and each supplies a completion.
- * The generic and audio transports retain the full TinyUSB control API. */
-#define SUNSTONE_USB_HOST_FIXED (!SUNSTONE_USB_HOST_GENERIC && !SUNSTONE_USB_HOST_AUDIO)
+/* The fixed host and the OS's generic host own every control producer.
+ * Their requests carry completions so the owner never pumps another event
+ * while dispatching one. Standalone generic and audio hosts keep sync calls. */
+#if !SUNSTONE_USB_HOST_AUDIO && (!SUNSTONE_USB_HOST_GENERIC || defined(SUNSTONE_USB_APP_ALIAS))
+#define SUNSTONE_USB_HOST_ASYNC_ONLY 1
+#else
+#define SUNSTONE_USB_HOST_ASYNC_ONLY 0
+#endif
 #if !SUNSTONE_USB_HOST_AUDIO
 #include "sunstone_stack_callbacks.h"
 #define USBH_STACK_BIND(slot, callback) SS_STACK_BIND(tinyusb_host.slot, callback)

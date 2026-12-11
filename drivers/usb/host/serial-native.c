@@ -108,7 +108,7 @@ void os_usb_serial_native_poll(void) {
   p->vid=d.idVendor; p->pid=d.idProduct;
   if(!d.iSerialNumber) { identified(n,false); continue; }
   memset(p->string,0,sizeof(p->string)); p->identify=2;
-  if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),USBH_STACK_BIND(control_complete, serial_read),n)) p->identify=1;
+  if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),SS_STACK_BIND(tinyusb_host.control_complete, serial_read),n)) p->identify=1;
  }
 }
 static void publish(void) {

@@ -13,7 +13,7 @@
    // that becomes IDLE between the check and the enqueue can't strand an async
    // request in a queue nothing else drains.
 -  const bool is_nonblocking = (xfer->complete_cb != NULL);
-+#if SUNSTONE_USB_HOST_FIXED
++#if SUNSTONE_USB_HOST_ASYNC_ONLY
 +  // The sole host task submits asynchronous requests and drives completions.
 +  TU_VERIFY(xfer->complete_cb != NULL);
 +  const bool is_nonblocking = true;

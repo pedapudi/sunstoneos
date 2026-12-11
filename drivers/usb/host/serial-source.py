@@ -24,6 +24,7 @@ def prepare(source, output):
 #include "sunstone_usb_serial.h"
 #include "sunstone_stack_callbacks.h"
 extern bool sunstone_serial_prepare(unsigned,uint8_t,uint8_t,uint8_t);
+extern void sunstone_usbh_config_continue(uint8_t,uint8_t);
 static uint64_t sunstone_rx_cookie[CFG_TUH_CDC];
 static uint64_t sunstone_generation[CFG_TUH_CDC];
 bool sunstone_cdch_rx_start(uint8_t idx) {
@@ -58,6 +59,21 @@ static void sunstone_cdch_rx_done(uint8_t idx,uint32_t count,bool ok) {
 ''' + old)
     s = s.replace('      tuh_cdc_umount_cb(idx);',
                   '      ss_usb_serial_detach(idx);\n      tuh_cdc_umount_cb(idx);')
+    # Preserve the original interface before a failed setup clears its slot.
+    marker = 'static void set_config_complete(cdch_interface_t *p_cdc, bool success) {\n'
+    assert marker in s
+    s = s.replace(marker, marker +
+        '  const uint8_t daddr = p_cdc->daddr;\n'
+        '  const uint8_t itf_offset = (p_cdc->serial_drid == SERIAL_DRIVER_ACM) ? 1 : 0;\n'
+        '  const uint8_t interface = p_cdc->bInterfaceNumber + itf_offset;\n')
+    old = ('  const uint8_t itf_offset = (p_cdc->serial_drid == SERIAL_DRIVER_ACM) ? 1 : 0;\n'
+           '  usbh_driver_set_config_complete(p_cdc->daddr, p_cdc->bInterfaceNumber + itf_offset);')
+    assert old in s
+    s = s.replace(old, '''#if SUNSTONE_USB_HOST_ASYNC_ONLY
+  sunstone_usbh_config_continue(daddr, interface);
+#else
+  usbh_driver_set_config_complete(daddr, interface);
+#endif''')
     # The class switches on the immutable table for the enumerated bridge.
     members = ('open', 'process_set_config', 'request_complete', 'set_control_line_state',
                'set_baudrate', 'set_data_format', 'set_line_coding')
@@ -73,9 +89,9 @@ static void sunstone_cdch_rx_done(uint8_t idx,uint32_t count,bool ok) {
                   'SS_STACK_LOAD(tinyusb_cdc.user_complete, xfer->complete_cb)(xfer);')
     for callback in ('cdch_process_set_config', 'cdch_set_line_coding_stage1_baudrate_complete',
                      'cdch_set_line_coding_stage2_data_format_complete'):
-        s = s.replace(f', {callback},', f', USBH_STACK_BIND(control_complete, {callback}),')
+        s = s.replace(f', {callback},', f', SS_STACK_BIND(tinyusb_host.control_complete, {callback}),')
     s = s.replace('? cdch_internal_control_complete :',
-                  '? USBH_STACK_BIND(control_complete, cdch_internal_control_complete) :')
+                  '? SS_STACK_BIND(tinyusb_host.control_complete, cdch_internal_control_complete) :')
     s += '\n' + Path(__file__).with_name('serial-control.inc').read_text()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(s)

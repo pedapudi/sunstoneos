@@ -4,18 +4,43 @@
        _usbh_data.enumerating_daddr = new_addr;
 -
 +
-+      #if SUNSTONE_USB_HOST_FIXED
++      #if SUNSTONE_USB_HOST_ASYNC_ONLY
 +      // SET_ADDRESS published IDLE before this continuation. No other
 +      // control transfer can start on the sole host task before the close.
 +      SS_STACK_BOUND_CALLS(process_enumeration, control_xfer_complete, 0);
 +      #endif
        usbh_device_close(dev0_bus->rhport, 0); // close dev0
        usbh_defer_func_ms_async(ENUM_SET_ADDRESS_RECOVERY_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_SET_ADDRESS_RECOVERY_DELAY);
+@@ -2346,4 +2351,7 @@
+
++#if SUNSTONE_USB_HOST_ASYNC_ONLY
++__attribute__((noinline))
++#endif
+ void usbh_driver_set_config_complete(uint8_t dev_addr, uint8_t itf_num) {
+   usbh_device_t* dev = get_device(dev_addr);
+
+@@ -2376,4 +2384,16 @@
+ }
+
++void sunstone_usbh_config_continue(uint8_t dev_addr, uint8_t itf_num) {
++#if SUNSTONE_USB_HOST_ASYNC_ONLY
++  // The native CDC and UVC completions continue on this same device.
++  // The dispatcher advances past itf_num before calling the next class.
++  // Each synchronous continuation consumes one of its interface slots.
++  SS_STACK_BOUND_CALLS(sunstone_usbh_config_continue,
++                       usbh_driver_set_config_complete,
++                       CFG_TUH_INTERFACE_MAX);
++#endif
++  usbh_driver_set_config_complete(dev_addr, itf_num);
++}
++
+ // Watchdog expired (e.g. the device NAKs a stage forever, or a completion was lost): abort and
+ // complete as TIMEOUT. A completion the hcd still delivers is dropped as stale unless the same
 @@ -2392,4 +2397,9 @@
 -
 +
    if (!success && daddr <= TOTAL_DEVICES) {
-+    #if SUNSTONE_USB_HOST_FIXED
++    #if SUNSTONE_USB_HOST_ASYNC_ONLY
 +    // A failed control callback can reenter teardown. The invalid
 +    // enumeration address above prevents a second close on that stack.
 +    SS_STACK_BOUND_CALLS(enum_teardown, process_enumeration, 1);

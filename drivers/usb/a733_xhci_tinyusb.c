@@ -1931,11 +1931,12 @@ static uint16_t camera_class_open(uint8_t rhport,uint8_t address,const tusb_desc
     }
     return (uint16_t)at;
 }
+extern void sunstone_usbh_config_continue(uint8_t,uint8_t);
 static bool camera_class_config(uint8_t address,uint8_t interface)
 {
     if(camera.address!=address)return false;
     camera.interface=interface;camera.ready=1;
-    usbh_driver_set_config_complete(address,interface);return true;
+    sunstone_usbh_config_continue(address,interface);return true;
 }
 static bool camera_class_transfer(uint8_t address,uint8_t ep,xfer_result_t result,uint32_t bytes)
 {(void)address;(void)ep;(void)result;(void)bytes;return false;}

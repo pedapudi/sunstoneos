@@ -120,7 +120,8 @@ if(SUNSTONE_A733_OS_USB_CLASSES)
     "${board_root}/drivers/usb/host/uvc.c" "${board_root}/drivers/usb/host/uvc-camera.c"
     "${board_root}/drivers/usb/host/serial-native.c")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${board_root}/drivers/usb/host/serial-source.py")
+    "${board_root}/drivers/usb/host/serial-source.py"
+    "${board_root}/drivers/usb/host/serial-control.inc")
 endif()
 add_library(a733-board-usb2-host OBJECT ${board_host_sources})
 if(SUNSTONE_A733_OS_USB_CLASSES)
