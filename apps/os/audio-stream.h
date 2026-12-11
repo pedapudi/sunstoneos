@@ -20,7 +20,8 @@
  * or a stream that stops by itself ends the session through board_fail and
  * keeps every reservation, lease and the stream held.
  *
- * Run-time calls are EL0-safe and belong to one client task. */
+ * Run-time calls belong to the EL1 stream owner. The application uses the
+ * scalar capture mailbox instead. */
 #include <stddef.h>
 #include <stdint.h>
 

@@ -48,6 +48,17 @@ AUDIO1 gate policy, DMA security, routes, automatic gating and leaf clocks.
 The CPU return restores the distributor's inherited SPI configuration. A
 refused or uncertain access leaves the host-armed watchdog in control.
 
+## Application capture boundary
+
+The ledger reserves the granted frame extent before it exports the
+application's mappings. The extent holds up to two 16-bit channels with
+period padding and 64 writable headroom bytes. The application posts format
+and sequence values, waits for the open reply and receives a completion
+notification after stop and drain. The EL1 audio owner validates the format,
+uses its private buffer bounds and DMA state, and publishes the completed PCM.
+The application reads that same PCM allocation. The owner writes each DMA
+period there once. Its progress counters and DMA descriptors remain private.
+
 ## Fixture measurement
 
 The fixture captures 8192 signed 16-bit mono samples at 16 kHz. Its four
