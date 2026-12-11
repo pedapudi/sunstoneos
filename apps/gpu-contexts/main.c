@@ -5,14 +5,14 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-enum { ELEMENTS = 65, STRIDE = 1024, JOB_US = 200000, JOBS = 3 };
+enum { ELEMENTS = 65, STRIDE = 1024, JOB_US = 200000, JOBS = 5 };
 #define WAIT_TICKS pdMS_TO_TICKS(1000)
 
 struct contexts_result {
     uint32_t magic, version, jobs, primary, secondary, recreated, overlapping, stale;
     uint32_t sums[JOBS], kick_to_done_us[JOBS];
 };
-_Static_assert(sizeof(struct contexts_result) == 56, "raw context result size");
+_Static_assert(sizeof(struct contexts_result) == 72, "raw context result size");
 
 static void expect(int actual, int expected, unsigned step)
 {
@@ -89,7 +89,7 @@ void gpu_contexts_main(const struct ss_grant *grant)
             != SS_MEMORY_OK) ss_fail(1);
 
     const struct gpu_queue_context_config config = {
-        .job_us = JOB_US, .program = &gpu_queue_program, .lease_count = 2,
+        .job_us = JOB_US, .program = &gpu_queue_program, .lease_count = 2, .outstanding_jobs = 2,
         .lease = {{.address = (uintptr_t)output}, {.address = (uintptr_t)input}}
     };
     struct gpu_queue_context primary, secondary, recreated;
@@ -99,7 +99,7 @@ void gpu_contexts_main(const struct ss_grant *grant)
     const struct gpu_queue_job first = vector_job(1, 0), second = vector_job(7, STRIDE);
     const struct gpu_queue_job overlap = vector_job(7, 0), third = vector_job(9, STRIDE);
     struct gpu_queue_fence first_fence, second_fence = {0}, third_fence;
-    struct contexts_result result = {.magic = UINT32_C(0x31584347), .version = 1,
+    struct contexts_result result = {.magic = UINT32_C(0x31584347), .version = 2,
                                      .primary = primary.generation, .secondary = secondary.generation};
     fill(input, &first);
     fill(input, &second);
@@ -123,6 +123,19 @@ void gpu_contexts_main(const struct ss_grant *grant)
     expect(submit_ready(recreated, &third, &third_fence), GPU_QUEUE_OK, 20);
     if (third_fence.serial != 1) ss_fail(21);
     collect(third_fence, &third, output, &result, 2);
+
+    /* Reuse both ranges through the primary after the other mapping wrote
+     * the second. One KICK publishes two jobs with a timeline update each. */
+    const struct gpu_queue_job batch[] = {vector_job(16, 0), vector_job(23, STRIDE)};
+    struct gpu_queue_fence fences[2];
+    uint32_t accepted = 0;
+    fill(input, &batch[0]);
+    fill(input, &batch[1]);
+    expect(gpu_queue_submit_batch(primary, batch, 2, fences, &accepted), GPU_QUEUE_OK, 24);
+    if (accepted != 2 || fences[0].serial != 2 || fences[1].serial != 3) ss_fail(25);
+    collect(fences[1], &batch[1], output, &result, 4);
+    collect(fences[0], &batch[0], output, &result, 3);
+
     expect(gpu_queue_context_destroy(recreated, WAIT_TICKS), GPU_QUEUE_OK, 22);
     expect(gpu_queue_close(primary, WAIT_TICKS), GPU_QUEUE_OK, 23);
     ss_finish(&result, sizeof(result));
