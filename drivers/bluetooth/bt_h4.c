@@ -3,7 +3,6 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_h4.h"
-#include "bt_measure.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define H4_ACL 2u

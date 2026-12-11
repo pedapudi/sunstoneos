@@ -2,6 +2,14 @@
 #define SUNSTONE_BT_H4_H
 #include "a733_uart.h"
 
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+#include "bt_measure.h"
+#else
+#define BT_MEASURE_BEGIN(name) ((void)0)
+#define bt_measure_fifo(start, rx, tx) ((void)0)
+#define bt_measure_record(start, type, bytes, owner) ((void)0)
+#endif
+
 #define BT_H4_BUDGET 64u
 #define BT_H4_EVENT_BYTES (2u + UINT8_MAX)
 #define BT_H4_MAX_PACKET 65539u

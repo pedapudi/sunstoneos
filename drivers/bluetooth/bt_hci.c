@@ -3,7 +3,6 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_hci.h"
-#include "bt_measure.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define HCI_OP_RESET 0x0c03u

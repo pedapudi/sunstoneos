@@ -39,7 +39,6 @@
 #include "a733_pins.h"
 #include "gicv3_spi.h"
 #include "bt_hci.h"
-#include "bt_measure.h"
 #ifdef SUNSTONE_A733_OS_CLASSIC_PROFILES
 #include "bluetooth-classic.h"
 #endif
@@ -475,7 +474,9 @@ static void start_hci(void)
     if(bt_hci_init(&bt.hci,&bt.binding,bt.boot_records,BT_HCI_BOOT_RX_RECORDS,bt.identify_by,COMMAND_US)!=1)
         ABANDON(F_HCI_INIT,bt.hci.state);
     if(bt_h4_irq_enable(&bt.hci.transport,bt.identify_by)!=1)ABANDON(F_IRQ_ENABLE,bt.hci.transport.state);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     bt_measure_setup(portGET_CORE_ID(),bt.uart.plan.actual_baud);
+#endif
     bt.stage=S_IRQ;
     bt.phase=IDENTIFYING;
 }
@@ -1214,7 +1215,9 @@ static void publish_counts(void)
 /* --- service ------------------------------------------------------------------------------------------------------- */
 void os_bluetooth_irq(void)
 {
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     bt_measure_interrupt();
+#endif
     (void)gicv3_spi_mask(&bt.gic);
     atomic_store_explicit(&bt.masked,1,memory_order_release);
     atomic_store_explicit(&bt.pending,1,memory_order_release);

@@ -8,7 +8,6 @@
 #include "bt_gatt.h"
 #include "bt_gatts.h"
 #include "bt_unique.h"
-#include "bt_measure.h"
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 static uint64_t clock_ticks, last_acl_received_ticks;
