@@ -17,7 +17,8 @@ def main():
     compiler = shutil.which('clang-21') or shutil.which('clang')
     exe = args.output.resolve() / 'hio-service'
     subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g',
-                    '-ffunction-sections', '-Wl,--gc-sections', '-Iinclude', 'checks/hio-service.c',
+                    '-ffunction-sections', '-Wl,--gc-sections', '-Iinclude', '-Ichecks/usb-diagnostic-protocol/include',
+                    'checks/hio-service.c',
                     'drivers/pinctrl/a733_pin_tables.c', '-o', str(exe)], cwd=ROOT, check=True)
     done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     (args.output / 'check.log').write_text(done.stdout)
