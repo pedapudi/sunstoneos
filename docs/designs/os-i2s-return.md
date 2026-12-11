@@ -63,9 +63,10 @@ period there once. Its progress counters and DMA descriptors remain private.
 
 The fixture captures 8192 signed 16-bit mono samples at 16 kHz. Its four
 4,096-byte DMA periods each represent 128 ms of I2S traffic. The expected
-payload duration is 512 ms. The application waits for period and stop
-notifications under an absolute deadline. Its output gives open duration,
-request-to-stopped duration, frames, wake count and nonzero sample count.
+payload duration is 512 ms. The DMA interrupt advances the audio owner. The
+application waits under an absolute deadline until the owner publishes the
+completed capture. Its output records open and capture-through-stop durations,
+frames, observed application wakes and nonzero samples.
 
 With the board header empty, an internal pull-down on PB8 gives a known
 zero input without driving a wire or adding an I2S transmit stream. The

@@ -38,6 +38,10 @@ Native mappings, privileged reservation pools, cache maintenance, DMA0 services 
 
 **Board-qualified scope:** Cyclic DMA0 transfers for the internal I2S0 loopback pass three returning runs on port 3-3: continuous loopback with cancel, drain, close and reopen rounds, a held capture copy across a raw-ring overrun, and the return of both DMA0 channels (`1793561347028719264-5a2bab37`, `1793561377196205560-f9163edf`, `1793561406349236252-f1275fd8` in [audio.jsonl](../evidence/audio.jsonl); [audio status](audio.md)).
 
+The returning OS capture uses DMA0 channel 0 on the same port. Secure EL3
+grants the channel to the audio engine and restores the inherited controller
+state after the OS drains four 4,096-byte periods. [Audio evidence](../evidence/audio.jsonl)
+
 The returning media fixtures exercise IOMMU translation and retirement for VE0 masters 6 and 7 and DI301 master 9. See the [video](video.md) status. The DMA0 RAM-copy service and DMA1 remain unqualified. The DMA0 copy run `1793603527212274330-dcf070c1` was refused before launch. Host checks cover descriptor bounds, DMA0 admission, retained-allocation exclusion and IOMMU table construction. FreeRTOS emulator checks cover DMA service ownership and cyclic shutdown ordering. DMA0 supports bounded descriptor chains, 35-bit addressing, polled and interrupt completion, copied and cyclic receive services.
 
 The DMA0 RAM-copy service needs physical channel, controller and data-access authority and transfer tests. DMA1 is blocked by an unresolved CPUS request and DRAM encoding. Additional IOMMU masters, concurrent media traffic and DMA-engine load on the memory system need physical evidence. See [memory map](../memory-protection.md), [DMA](../dma.md), [IOMMU](../iommu.md) and [storage](storage.md) for the physical SD DMA reads.

@@ -11,14 +11,16 @@ into applications that declare the headset device. See [OS composition](../desig
 
 **Board-qualified scope:** A standalone returning diagnostic exercises I2S0
 internal loopback on port 3-3, including cyclic cancellation, drain and raw-ring
-overrun. OS capture, external microphone and headset operation remain unqualified.
+overrun. The returning OS image on that port captured 8,192 mono samples from
+an empty header with the I2S0 input pulled low, drained DMA0 and returned to
+ROM. External microphone and headset operation remain unqualified.
 
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
 | Standalone I2S0 internal loopback, cyclic cancellation and drain, raw-ring overrun | qualified on the board | 16 kHz mono, 32-bit samples, 72 copied periods in three rounds | [audio.jsonl](../evidence/audio.jsonl) |
-| Returning OS capture from a biased I2S0 input | cross-built and host-admitted | four 4,096-byte periods at 16 kHz mono, 16-bit PCM | [design and validation](../designs/os-i2s-return.md) |
+| Returning OS capture from a biased I2S0 input | qualified on the board | Four 4,096-byte periods at 16 kHz mono. Open took 0.738 ms. Capture through stop took 514.143 ms for 512 ms of nominal PCM time. | [design and validation](../designs/os-i2s-return.md), [audio evidence](../evidence/audio.jsonl) |
 | HDMI audio streaming through I2S3, four 4,096-byte periods, up to 576,000 frames | host-tested | 50,177 frames and 50 periods in the modeled run | [design](../designs/hdmi-audio-streaming.md), `hdmi-audio-streaming-software` |
 | Bluetooth headset voice-recognition capture (CVSD and mSBC segments) | host-tested | 2,090,169 owner instructions per 48,000-byte CVSD segment. mSBC decode adds about 36,800 instructions per 60-byte frame | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-measure` |
 | I2S and native UART owner notification waits | host-tested | modeled quiet I2S/UART rates 1,000 to 0 wakes/s; headset segment client 4 to 0 wakes/s | [audio owner](../designs/dma-audio-owner-events.md), [UART owner](../designs/bluetooth-uart-events.md) |
@@ -28,10 +30,9 @@ overrun. OS capture, external microphone and headset operation remain unqualifie
 ## Open work
 
 1. Measure the unguarded DMA ordering margin.
-2. Measure OS capture and retirement on the board with the I2S0 input biased to a known level. See [DMA status](memory-dma.md#dma).
-3. Qualify external microphone and headset operation, including physical pairing, interoperability and safe shutdown.
-4. Keep the generic capture and paced or recorded input services independent of the external recognition application.
-5. Make the HDMI audio variants configure on their own, or state what they need: `-DSUNSTONE_HDMI_AUDIO_STREAM=ON` alone stops with `HDMI streaming requires audio and USB`, and `-DSUNSTONE_HDMI_AUDIO_USB=ON` alone with `HDMI audio observation requires the finite audio profile` (cmake/a733-hdmi-application.cmake).
+2. Qualify external microphone and headset operation, including physical pairing, interoperability and safe shutdown.
+3. Keep the generic capture and paced or recorded input services independent of the external recognition application.
+4. Make the HDMI audio variants configure on their own, or state what they need: `-DSUNSTONE_HDMI_AUDIO_STREAM=ON` alone stops with `HDMI streaming requires audio and USB`, and `-DSUNSTONE_HDMI_AUDIO_USB=ON` alone with `HDMI audio observation requires the finite audio profile` (cmake/a733-hdmi-application.cmake).
 
 ## Evidence
 
@@ -40,7 +41,7 @@ Designs: [HDMI audio streaming](../designs/hdmi-audio-streaming.md) (records in 
 Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-audio-20261101.md).
 
 <!-- evidence-table:begin -->
-8 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+9 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -52,4 +53,5 @@ Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/ev
 | `1796980148312100404-afade22c` | 2026-12-11 | 3-3 | `7561ea004381` | watchdog-reset | failed | run_total 22.893 s |
 | `1796980580783607303-d1100aed` | 2026-12-11 | 3-3 | `b4c7e4eda661` | watchdog-reset | failed | run_total 21.264 s, owner_stage 4, dma_phase 7, dma_result 4 |
 | `1796980857671345831-7f724b80` | 2026-12-11 | 3-3 | `d71ccbb2681c` | watchdog-reset | failed | run_total 22.711 s, owner_stage 4, dma_phase 7, dma_result 4 |
+| `1796981094280788464-dfa4e4a6` | 2026-12-11 | 3-3 | `6e66bf6ffe9f` | returned | passed | run_total 24.094 s, application_open 738 µs, capture_and_stop 514143 µs, nominal_payload_time 512000 µs, captured_frames 8192 count, period_frames 2048 count, copied_periods 4 count, application_wakes 4 count, nonzero_samples 0 count |
 <!-- evidence-table:end -->
