@@ -40,6 +40,11 @@ void vulkan_compute_transfer_main(const struct ss_grant *grant)
     if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(2);
     if (grant->region_count == 2) {
         if (shader[1].bytes != 4 || memcmp(shader[1].base, "fir1", 4)) ss_fail(3);
+        while (!ss_clock_ready() || ss_throttled()) {
+            if (ss_live() < 0 || now_us() >= grant->finish_by_us) ss_fail(4);
+            ss_progress();
+            ss_wait_until(now_us() + 1000);
+        }
         compute_filter_run(vk_icdGetInstanceProcAddr, shader->base, shader->bytes, now_us, read_kicks, &filter);
         ss_finish(&filter, sizeof(filter));
     }
