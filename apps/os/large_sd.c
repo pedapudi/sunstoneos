@@ -865,6 +865,13 @@ void os_large_device_close(void)
 }
 
 #ifndef OS_SD_WRITE
+int ss_storage_mode(uint64_t out[5])
+{
+    if (!out || !atomic_load_explicit(&close_proven, memory_order_acquire)) return 0;
+    memcpy(out, os_sd_mode, sizeof os_sd_mode);
+    return 1;
+}
+
 int ss_storage_owner_stats(struct ss_storage_owner_stats *out)
 {
     if(!out||!atomic_load_explicit(&close_proven,memory_order_acquire))return 0;
