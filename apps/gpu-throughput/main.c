@@ -10,13 +10,18 @@ extern const struct gpu_queue_program *const fp32_baseline, *const fp32_grouped;
 extern const struct gpu_queue_program *const integer_baseline, *const integer_grouped;
 
 enum {
-    FP_GROUPS = 2048, FP_LANES = FP_GROUPS * 32, FP_STEPS = 256,
+    FP_GROUPS = 2048, FP_LANES = FP_GROUPS * 32, FP_STEPS = 2048,
     ROWS = 128, CHANNELS = 128, K = 1024, SUMS = 65536,
     VARIANTS = 4, WARMUP = 2, SAMPLES = 16,
     FP_OUTPUT_BYTES = FP_LANES * 2 * sizeof(float),
     INTEGER_OUTPUT_BYTES = SUMS + ROWS * CHANNELS * sizeof(int64_t),
 };
-#define WAIT_TICKS pdMS_TO_TICKS(1000)
+#define WAIT_TICKS pdMS_TO_TICKS(4000)
+
+static uint64_t now_us(void)
+{
+    return ss_counter_ticks() / 24;
+}
 
 struct integer_input {
     int8_t weight[CHANNELS][K];
@@ -82,6 +87,7 @@ static unsigned verify_fp(const float input[FP_LANES][6], const volatile float o
         const float *v = input[lane];
         if (output[lane][0] != v[0] + FP_STEPS * v[2] * v[3] ||
             output[lane][1] != v[1] + FP_STEPS * v[4] * v[5]) ss_fail_value(10, lane);
+        if (!(lane & 4095)) ss_progress();
     }
     return FP_LANES * 2;
 }
@@ -197,7 +203,7 @@ void gpu_throughput_main(const struct ss_grant *grant);
 
 void gpu_throughput_init(void)
 {
-    ss_main_task(2, 8192, SS_CORE(2));
+    ss_main_task(2, 8192, SS_CORE(6));
 }
 
 void gpu_throughput_main(const struct ss_grant *grant)
@@ -212,9 +218,16 @@ void gpu_throughput_main(const struct ss_grant *grant)
         if (!supported)
             ss_fail_value(14, variant);
     }
+    if (grant->main_core != 6 || !(grant->devices & SS_DEVICE_GPU) || grant->region_count)
+        ss_fail(1);
+    while (!ss_clock_ready() || ss_throttled()) {
+        if (ss_live() < 0 || now_us() >= grant->finish_by_us)
+            ss_fail_value(15, (uint32_t)ss_clock_ready() | ((uint32_t)ss_throttled() << 1));
+        ss_progress();
+        ss_wait_until(now_us() + 1000);
+    }
     void *in, *out;
-    if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count ||
-        ss_memory_acquire(sizeof(union kernel_input), SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ, &in)
+    if (ss_memory_acquire(sizeof(union kernel_input), SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ, &in)
             != SS_MEMORY_OK ||
         ss_memory_acquire(2 * FP_OUTPUT_BYTES, SS_MEMORY_READ|SS_MEMORY_GPU_WRITE, &out)
             != SS_MEMORY_OK) ss_fail(1);
@@ -225,8 +238,9 @@ void gpu_throughput_main(const struct ss_grant *grant)
         .program = programs[0],
     };
     struct throughput_result result = {
-        .magic = UINT32_C(0x31545047), .version = 2, .warmup = WARMUP,
+        .magic = UINT32_C(0x31545047), .version = 3, .warmup = WARMUP,
     };
+    ss_progress();
     struct gpu_queue_context primary;
     check(gpu_queue_context_create(&config, WAIT_TICKS, &primary, NULL), 2);
     fill_fp(input->fp);
