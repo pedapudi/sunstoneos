@@ -46,6 +46,7 @@ set(SUNSTONE_STRICT_ALIGN_DEFAULT
   "/bluetooth-msbc/"
   "/network/ssh/"
   "/monocypher-[^/]+/"
+  "/tinycrypt-[^/]+/"
   "/runtime/")
 # Relaxed, and why: the unit works on Normal memory only.
 set(SUNSTONE_RELAXED_ALIGN
