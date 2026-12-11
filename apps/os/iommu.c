@@ -10,6 +10,7 @@
 #include "aarch64_device_memory.h"
 #include "dma_address_width.h"
 #include "sunstone_deadline.h"
+#include "sunstone_stack_callbacks.h"
 #include "umem.h"
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -97,7 +98,21 @@ static int clock_lease(void *c, int take)
         (void)sunstone_deadline_wait_until(now_us() + 50);
     }
 }
-static const struct a733_iommu_owner_ops ops = {clock_now, reg_read, reg_write, table, release, publish, clock_lease};
+#define IOMMU_OPERATIONS(entry) \
+    entry(now_us, clock_now) \
+    entry(read, reg_read) \
+    entry(write, reg_write) \
+    entry(table, table) \
+    entry(release, release) \
+    entry(publish, publish) \
+    entry(clock, clock_lease)
+#define IOMMU_INITIALIZER(field, callback) .field = callback,
+static const struct a733_iommu_owner_ops ops = {IOMMU_OPERATIONS(IOMMU_INITIALIZER)};
+#undef IOMMU_INITIALIZER
+#define IOMMU_TARGET(field, callback) SS_STACK_TARGET(a733_iommu_owner_ops.field, callback);
+IOMMU_OPERATIONS(IOMMU_TARGET)
+#undef IOMMU_TARGET
+#undef IOMMU_OPERATIONS
 
 /* The mutex is created at the first call; the start entries run before any service task, one at a time. */
 static int enter(void)
