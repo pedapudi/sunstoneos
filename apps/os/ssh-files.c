@@ -10,7 +10,6 @@
 #include "sd-file-region.h"
 #include <sunstone_stack_callbacks.h>
 #include <errno.h>
-#include <stdlib.h>
 #include <string.h>
 
 void *sunstone_net_memory(size_t bytes);
@@ -32,7 +31,7 @@ struct job {
 static void release_job(struct job *j)
 {
     if (j->owns_extent) sunstone_net_memory_release(j);
-    else free(j);
+    else vPortFree(j);
 }
 
 static struct ssh_files *mount;
@@ -162,11 +161,11 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
     /* Copied paths and stream buffers share a kernel-owned extent with their ticket. Synchronous calls
      * borrow their operands, so only their small ticket needs space on the RTOS heap. */
     bool staged = a || b || data;
-    struct job *j = staged ? sunstone_net_memory(sizeof *j + a + b + data) : malloc(sizeof *j);
+    struct job *j = staged ? sunstone_net_memory(sizeof *j + a + b + data) : pvPortMalloc(sizeof *j);
     if (!j) return -ENOMEM;
     *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index, .owns_extent = staged };
     if (opens(r->op)) {
-        j->handle = malloc(sizeof *j->handle);
+        j->handle = pvPortMalloc(sizeof *j->handle);
         if (!j->handle) { release_job(j); return -ENOMEM; }
         *j->handle = (struct job){ .request.op = r->op == SSH_FILE_OPEN ? SSH_FILE_CLOSE : SSH_FILE_CLOSEDIR,
                                    .canceled = true };
@@ -183,7 +182,7 @@ static int post(const struct ssh_file_request *r, bool borrowed, struct job **ou
     else enqueue(j);
     taskEXIT_CRITICAL();
     if (rc) {
-        if (j->handle) free(j->handle);
+        if (j->handle) vPortFree(j->handle);
         release_job(j);
         return rc;
     }
@@ -274,7 +273,7 @@ static void serve(struct job *j)
     j->result = result;
     if (!discard) xTaskNotifyGiveIndexed(j->waiter, j->notify_index);
     taskEXIT_CRITICAL();
-    if (unused) free(unused);
+    if (unused) vPortFree(unused);
     if (discard) release_job(j);
 }
 

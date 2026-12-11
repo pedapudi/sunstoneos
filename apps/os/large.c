@@ -352,11 +352,14 @@ static void publish_tables(const void *base, size_t bytes)
 #endif
 }
 
-/* Kernel task aliases descend from the end of TTBR0. Application stack
- * aliases ascend from the end of the physical identity map. They never share
- * a level-1 slot because their EL0 permissions differ. */
+/* Give the shared heap one alias per possible ledger page in the final TTBR0
+ * slots. This is a virtual reservation. Heap pages and tables come from the
+ * ledger only when mapped. The stacks use distinct slots for EL0 permissions. */
 #define STACK_VA_END (UINT64_C(1) << (64 - (A733_CPU_COHERENCE_TCR & 63)))
-static uint64_t system_stack_top = STACK_VA_END;
+#define SHARED_HEAP_ROOTS ((APP_REGION_LIMIT - APP_REGION_FLOOR + APP_REGION_GIB - 1) / APP_REGION_GIB)
+#define SHARED_HEAP_BASE (STACK_VA_END - SHARED_HEAP_ROOTS * APP_REGION_GIB)
+_Static_assert(SHARED_HEAP_BASE > APP_REGION_LIMIT, "TTBR0 must hold the shared heap and stack aliases");
+static uint64_t system_stack_top = SHARED_HEAP_BASE;
 static uint64_t application_stack_end = APP_REGION_LIMIT;
 
 #ifdef SUNSTONE_A733_OS_STACK_WATERMARK
@@ -371,6 +374,149 @@ static int stack_guard_verified(uintptr_t first, uintptr_t last)
 
 static uint64_t *stack_table(uint64_t descriptor)
 { return (uint64_t *)(uintptr_t)(descriptor & APP_PTE_ADDR_MASK); }
+
+static int shared_heap_pages(uint64_t bytes, struct umem_buf *pages)
+{
+    struct umem_request request = {.bytes = bytes, .align = UMEM_PAGE,
+        .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW};
+    uint64_t free_base, free_bytes;
+    int status = umem_largest(&ledger, &request, &free_base, &free_bytes);
+    if (status) return status;
+    if (free_bytes < bytes) return UMEM_NO_SPACE;
+    request.base = free_base + free_bytes - bytes;
+    request.flags |= UMEM_AT;
+    status = umem_alloc(&ledger, &request, pages);
+    if (!status) (void)umem_touch(&ledger, pages);
+    return status;
+}
+
+static int shared_heap_table(uint64_t *entry)
+{
+    if (*entry) return UMEM_OK;
+    struct umem_buf pages;
+    int status = shared_heap_pages(UMEM_PAGE, &pages);
+    if (status) return status;
+    uint64_t *table = (void *)(uintptr_t)pages.base;
+    memset(table, 0, UMEM_PAGE);
+    publish_tables(table, UMEM_PAGE);
+    *entry = pages.base | APP_PTE_TABLE;
+    publish_tables(entry, sizeof(*entry));
+    return UMEM_OK;
+}
+
+static int shared_heap_table_empty(const uint64_t *table)
+{
+    for (unsigned i = 0; i < UMEM_PAGE / sizeof(*table); ++i)
+        if (table[i]) return 0;
+    return 1;
+}
+
+static void shared_heap_put_table(uint64_t *entry, uint64_t *other)
+{
+    const uint64_t pa = *entry & APP_PTE_ADDR_MASK;
+    *entry = 0;
+    publish_tables(entry, sizeof(*entry));
+    if (other) {
+        *other = 0;
+        publish_tables(other, sizeof(*other));
+    }
+    /* Invalidate cached walk descriptors as well as leaf translations. */
+    __asm__ volatile("tlbi vmalle1is\n dsb ish\n isb" ::: "memory");
+    struct umem_buf pages;
+    if (!umem_lookup(&ledger, pa, &pages)) (void)umem_free(&ledger, &pages);
+}
+
+static void shared_heap_unmap(uint64_t base, uint64_t end)
+{
+    uint64_t *root = os_kernel_l1_mutable();
+    for (uint64_t va = base; va < end;) {
+        const unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
+        const uint64_t boundary = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
+        const uint64_t stop = end < boundary ? end : boundary;
+        uint64_t *directory = stack_table(root[l1]);
+        if (directory && directory[l2]) {
+            uint64_t *leaves = stack_table(directory[l2]);
+            const unsigned start = va / UMEM_PAGE % 512;
+            const size_t count = (stop - va) / UMEM_PAGE;
+            memset(leaves + start, 0, count * sizeof(*leaves));
+            publish_tables(leaves + start, count * sizeof(*leaves));
+            if (shared_heap_table_empty(leaves)) {
+                shared_heap_put_table(directory + l2, NULL);
+            } else {
+                for (uint64_t address = va; address < stop; address += UMEM_PAGE)
+                    __asm__ volatile("tlbi vaae1is, %0" :: "r"(address / UMEM_PAGE) : "memory");
+                __asm__ volatile("dsb ish\n isb" ::: "memory");
+            }
+        }
+        if (directory && shared_heap_table_empty(directory))
+            shared_heap_put_table(root + l1, admitted ? space.root + l1 : NULL);
+        va = stop;
+    }
+}
+
+int os_large_shared_acquire(uint64_t bytes, uint64_t *base)
+{
+    if (!bytes || (bytes % UMEM_PAGE) || bytes > APP_REGION_LIMIT - APP_REGION_FLOOR) return UMEM_INVALID;
+    struct umem_buf pages;
+    taskENTER_CRITICAL();
+    int status = ledger_prepare() ? shared_heap_pages(bytes, &pages) : UMEM_NO_SPACE;
+    taskEXIT_CRITICAL();
+    if (status) return status;
+    memset((void *)(uintptr_t)pages.base, 0, bytes);
+
+    const uint64_t start = SHARED_HEAP_BASE + pages.base - APP_REGION_FLOOR;
+    const uint64_t end = start + bytes;
+    uint64_t *root = os_kernel_l1_mutable();
+    taskENTER_CRITICAL();
+    uint64_t va = start, pa = pages.base;
+    while (va < end) {
+        const unsigned l1 = va / APP_REGION_GIB, l2 = va / APP_REGION_BLOCK % 512;
+        if ((status = shared_heap_table(root + l1))) break;
+        if (admitted && !space.root[l1]) {
+            space.root[l1] = root[l1];
+            publish_tables(space.root + l1, sizeof(*space.root));
+        }
+        uint64_t *directory = stack_table(root[l1]);
+        if ((status = shared_heap_table(directory + l2))) break;
+        uint64_t *leaves = stack_table(directory[l2]);
+        const unsigned first = va / UMEM_PAGE % 512;
+        uint64_t limit = (va & ~(APP_REGION_BLOCK - 1)) + APP_REGION_BLOCK;
+        if (limit > end) limit = end;
+        const size_t count = (limit - va) / UMEM_PAGE;
+        for (; va < limit; va += UMEM_PAGE, pa += UMEM_PAGE)
+            leaves[va / UMEM_PAGE % 512] = KERNEL_BLOCK(pa) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
+        publish_tables(leaves + first, count * sizeof(*leaves));
+    }
+    if (status) {
+        /* Include the failing slot so a new empty directory is reclaimed. */
+        shared_heap_unmap(start, va + UMEM_PAGE);
+        (void)umem_free(&ledger, &pages);
+    } else {
+        *base = start;
+        __asm__ volatile("isb" ::: "memory");
+    }
+    taskEXIT_CRITICAL();
+    return status;
+}
+
+int os_large_shared_release(uint64_t base)
+{
+    if (base < SHARED_HEAP_BASE || base >= STACK_VA_END || (base % UMEM_PAGE)) return UMEM_INVALID;
+    const uint64_t pa = APP_REGION_FLOOR + base - SHARED_HEAP_BASE;
+    uint64_t *root = os_kernel_l1_mutable();
+    taskENTER_CRITICAL();
+    uint64_t *directory = stack_table(root[base / APP_REGION_GIB]);
+    uint64_t *leaves = directory ? stack_table(directory[base / APP_REGION_BLOCK % 512]) : NULL;
+    struct umem_buf pages;
+    int status = UMEM_NOT_OWNED;
+    if (leaves && (leaves[base / UMEM_PAGE % 512] & APP_PTE_ADDR_MASK) == pa &&
+        !umem_lookup(&ledger, pa, &pages)) {
+        shared_heap_unmap(base, base + pages.bytes);
+        status = umem_free(&ledger, &pages);
+    }
+    taskEXIT_CRITICAL();
+    return status;
+}
 
 static void *system_stack_allocate(uint64_t bytes)
 {
@@ -604,8 +750,10 @@ int os_large_prepare(void)
         return large_failed(8);
     }
     uint64_t *kernel_root = os_kernel_l1_mutable();
-    for (unsigned i = system_stack_top / APP_REGION_GIB; i < 512; ++i)
+    for (unsigned i = system_stack_top / APP_REGION_GIB; i < SHARED_HEAP_BASE / APP_REGION_GIB; ++i)
         if (kernel_root[i]) space.root[i] = kernel_root[i] | APP_PTE_TABLE_NO_EL0;
+    for (unsigned i = SHARED_HEAP_BASE / APP_REGION_GIB; i < STACK_VA_END / APP_REGION_GIB; ++i)
+        space.root[i] = kernel_root[i];
     publish_tables(arena_pages, sizeof arena_pages);
     unsigned tables = 0;
     for (unsigned slot = 1; slot < 2 + UMEM_POLICY_UPPER_SLOTS; ++slot)

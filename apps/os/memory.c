@@ -26,7 +26,7 @@
 
 struct request {
     uint64_t bytes, base;      /* base: the address to release, or for an acquire the one it must start at (0 anywhere) */
-    unsigned access, release, held;   /* held: memory a device class takes and gives back (os_memory_held_acquire) */
+    unsigned access, release, held, shared;
     int status;
     TaskHandle_t waiter;
     struct request *next;
@@ -49,12 +49,18 @@ static int status_of(int umem)
     }
 }
 /* The waiter is read before `done` is stored: the request lives on the waiter's stack and is gone once it sees `done`. */
+static int execute(struct request *r)
+{
+    if (r->shared)
+        return r->release ? os_large_shared_release(r->base) : os_large_shared_acquire(r->bytes, &r->base);
+    if (r->release) return os_large_release(r->base, r->held);
+    if (r->held) return os_large_acquire_held(r->bytes, r->access, &r->base);
+    return os_large_acquire(r->bytes, r->access, r->base, &r->base);
+}
 static void serve(struct request *r)
 {
     TaskHandle_t waiter = r->waiter;
-    r->status = status_of(r->release ? os_large_release(r->base, r->held) :
-                          r->held ? os_large_acquire_held(r->bytes, r->access, &r->base) :
-                          os_large_acquire(r->bytes, r->access, r->base, &r->base));
+    r->status = status_of(execute(r));
     atomic_store_explicit(&r->done, 1, memory_order_release);
     xTaskNotifyGiveIndexed(waiter, SS_NOTIFY_REQUEST_WAIT);
     if (waiter == os_application_main_task()) os_application_wake_task(waiter);
@@ -86,7 +92,7 @@ static int main_request_done(void)
 }
 static int post(struct request *r)
 {
-    if (!service || os_cpu_return_requested()) return SS_MEMORY_FAILED;
+    if (!service || (os_cpu_return_requested() && !(r->shared && r->release))) return SS_MEMORY_FAILED;
     r->waiter = xTaskGetCurrentTaskHandle();
     atomic_init(&r->done, 0);
     struct request *head = atomic_load(&pending);
@@ -107,6 +113,18 @@ static int post(struct request *r)
      * follow an ISB. */
     __asm__ volatile("isb" ::: "memory");
     return r->status;
+}
+void *os_memory_shared_acquire(size_t bytes)
+{
+    struct request r = {.bytes = bytes, .shared = 1};
+    const int status = os_task_at_el1() ? status_of(execute(&r)) : post(&r);
+    return status == SS_MEMORY_OK ? (void *)(uintptr_t)r.base : NULL;
+}
+void os_memory_shared_release(void *base)
+{
+    struct request r = {.base = (uintptr_t)base, .release = 1, .shared = 1};
+    if (os_task_at_el1()) (void)execute(&r);
+    else (void)post(&r);
 }
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 {

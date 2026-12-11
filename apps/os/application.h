@@ -38,6 +38,11 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address);
 /* The memory service's task: created by the large start entry, at EL1. */
 int os_memory_start(void);
 int os_memory_task_privileged(void (*entry)(void *));
+int os_task_at_el1(void);
+void *os_memory_shared_acquire(size_t bytes);
+void os_memory_shared_release(void *base);
+int os_large_shared_acquire(uint64_t bytes, uint64_t *base);
+int os_large_shared_release(uint64_t base);
 struct a733_pin_handoff;
 struct os_application {
     const char *name;

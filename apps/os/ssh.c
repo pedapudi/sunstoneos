@@ -33,7 +33,6 @@
 #include "sunstone_fs.h"
 #endif
 #include <stdatomic.h>
-#include <stdlib.h>
 #include <string.h>
 
 uint64_t a733_smp_counter(void);
@@ -268,8 +267,8 @@ static void run_free(struct ss_ssh_run *r)
     for(struct ss_ssh_run **p=&ssh.runs;*p;p=&(*p)->next_run)if(*p==r){*p=r->next_run;break;}
     ssh_pipe_release(r->input);
     ssh_pipe_release(r->output);
-    free(r->argv);
-    free(r);
+    vPortFree(r->argv);
+    vPortFree(r);
 }
 /* The task sees an interrupt distinctly from disconnect or invalid indices.
  * In both cases the run stops consuming bytes and releases its waiter. */
@@ -293,9 +292,9 @@ static struct ss_ssh_run *run_new(struct ssh_cmd *cmd)
         if(n>SIZE_MAX-bytes)return NULL;
         bytes+=n;
     }
-    struct ss_ssh_run *r=malloc(sizeof *r);
-    char **argv=malloc(bytes);
-    if(!r||!argv){free(r);free(argv);return NULL;}
+    struct ss_ssh_run *r=pvPortMalloc(sizeof *r);
+    char **argv=pvPortMalloc(bytes);
+    if(!r||!argv){vPortFree(r);vPortFree(argv);return NULL;}
     char *w=(char *)(argv+argc+1);
     for(int i=0;i<argc;++i){const size_t n=strlen(ssh_cmd_arg(cmd,i))+1u;memcpy(w,ssh_cmd_arg(cmd,i),n);argv[i]=w;w+=n;}
     argv[argc]=NULL;
@@ -452,12 +451,12 @@ static int bind_run_pipe(struct ss_ssh_run *r,struct ssh_pipe *pipe,bool output)
 {
     if(!pipe)return 0;
     if(!ssh_pipe_wake_ctx(pipe,output)){
-        struct pipe_waiter *w=malloc(sizeof *w);
+        struct pipe_waiter *w=pvPortMalloc(sizeof *w);
         if(!w)return -ENOMEM;
         w->task=NULL;
         int error=ssh_pipe_bind_wake(pipe,output,SS_STACK_BIND(ssh_pipe.wake, wake_pipe),w,
-                                    SS_STACK_BIND(ssh_pipe.release_ctx, free));
-        if(error){free(w);return error;}
+                                    SS_STACK_BIND(ssh_pipe.release_ctx, vPortFree));
+        if(error){vPortFree(w);return error;}
     }
     ssh_pipe_retain(pipe);
     if(output)r->output=pipe;else r->input=pipe;
@@ -1006,7 +1005,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
         }
     }
     if(config->command_count){
-        struct app_command *app=malloc(bytes);
+        struct app_command *app=pvPortMalloc(bytes);
         if(!app){atomic_store(&ssh.requested,0u);return 0;}
         char *w=(char *)(app+config->command_count);
         for(size_t i=0;i<config->command_count;++i){
