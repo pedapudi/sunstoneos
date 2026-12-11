@@ -78,6 +78,14 @@ Pass the captures' parent directory to the check. The generated queue program
 headers provide the same resource metadata and raw USC used by the board
 fixture.
 
+Compile `checks/pvr-compute-fp32-dense.cl`, `checks/pvr-compute-fp32-interleaved.cl`
+and `checks/pvr-compute-fp32-spaced.cl` with the grouping overlay and the same
+profile 3 command. Pass their capture directories as `--dense-fp32`,
+`--interleaved-fp32` and `--spaced-fp32` to check the grouped instructions
+and the dependency spacing in the allocated registers. Compile
+`checks/pvr-compute-integer-local.cl` with pristine Mesa and
+`--profile 4 --session --queue-program` for the coefficient-staged comparison.
+
 `pco-prefetch.patch` uses the two USC data-request counters to overlap
 independent cached compute loads. Register allocation keeps both addresses
 live until both waits. Post-allocation legalization checks the physical
