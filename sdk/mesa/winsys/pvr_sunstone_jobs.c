@@ -29,6 +29,7 @@
 #include "sunstone_gpu_vulkan.h"
 #include "util/list.h"
 #include "util/stack_array.h"
+#include "util/u_atomic.h"
 #include "vk_alloc.h"
 
 struct ss_free_list {
@@ -480,8 +481,14 @@ compute_submit_batch(const struct pvr_winsys_compute_ctx *base,
       for (size_t i = 0; i < count; i++) {
          VkResult result = compute_submit(base, &infos[i], dev_info,
                                           i + 1 == count ? signal : NULL);
-         if (result != VK_SUCCESS)
-            return result;
+         if (result != VK_SUCCESS) {
+            if (!i)
+               return result;
+            /* A previous request can already be executing. Keep its
+             * ownership in the service and report loss to the caller. */
+            p_atomic_set(&pvr_ss(base->ws)->lost, true);
+            return VK_ERROR_DEVICE_LOST;
+         }
       }
       return VK_SUCCESS;
    }
