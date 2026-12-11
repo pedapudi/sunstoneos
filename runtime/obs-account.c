@@ -222,6 +222,9 @@ static __attribute__((noinline)) void irq_published(uint64_t id,uint64_t nesting
 { account_interrupt(id,nesting,false); }
 #endif
 
+#if defined(__aarch64__) && !defined(SS_ACCOUNT_HOST)
+__attribute__((section(".text.wake")))
+#endif
 void ss_account_irq_dispatch(uint64_t intid, uint64_t nesting)
 {
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE

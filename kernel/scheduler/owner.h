@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdatomic.h>
 #include "../../include/sunstone_task_priorities.h"
+#include "wake_hot.h"
 
 #define SS_OWNER_PRIORITIES SS_TASK_PRIORITY_COUNT
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
@@ -47,12 +48,15 @@ void ss_owner_event(const struct ss_owner_backend *);
 struct ss_owner_task {
     struct ss_owner_task *previous, *next;
     void *context;
-    unsigned slot, priority;
+    uint32_t slot;
+    uint8_t priority;
     bool queued;
     /* A copy of the task's core affinity (CPUs 0-7), written with it, so that
      * an owner's scan of its queues for movable tasks reads only these links. */
     uint8_t affinity;
 };
+_Static_assert(sizeof(struct ss_owner_task) == 32 || sizeof(void *) != 8,
+               "an owner queue link fits in 32 bytes on 64-bit targets");
 struct ss_owner_fifo { struct ss_owner_task *head, *tail; };
 #include "../../include/sunstone_cache_line.h" /* SS_CACHE_LINE */
 #define SS_OWNER_SOURCES 8u /* publishing CPUs */
@@ -110,11 +114,17 @@ struct ss_owner_wide_outbox {
  * owner wrote, and the owner reads no line it wrote that another CPU must
  * fetch back. */
 struct ss_owner {
-    /* A local wake and a selection read the current task, the bitmap and one
-     * FIFO. The FIFOs are stored highest priority first, so the top priorities
-     * share the first line with current and the bitmap; use ss_owner_ready(). */
+    /* First 64-byte line: every owner-private field a wake reads or writes
+     * (current task, ready/detached bitmaps, source taken counts, spilled
+     * counter, migratable count and the top-priority ready FIFO). The FIFOs
+     * are stored highest priority first; use ss_owner_ready(). */
     _Alignas(SS_CACHE_LINE) struct ss_owner_task *current;
     uint32_t ready_bitmap;
+    uint32_t detached_bitmap;
+    uint16_t taken[SS_OWNER_SOURCES]; /* owner's copy of consumed; 8-byte aligned */
+    uint32_t spilled_seen;
+    uint16_t migratable_queued;
+    uint8_t cpu_mask;
     struct ss_owner_fifo ready_by_rank[SS_OWNER_PRIORITIES];
     struct ss_owner_inbox inbox;
     struct ss_owner_outbox outbox[SS_OWNER_SOURCES];
@@ -131,9 +141,10 @@ struct ss_owner {
     _Alignas(SS_CACHE_LINE) uint64_t detached[SS_OWNER_PRIORITIES][SS_OWNER_WORDS];
 #endif
     unsigned cursor[SS_OWNER_PRIORITIES];
-    uint16_t taken[SS_OWNER_SOURCES]; /* owner's copy of consumed */
-    uint32_t spilled_seen;
 };
+_Static_assert(__builtin_offsetof(struct ss_owner, ready_by_rank[0]) + sizeof(struct ss_owner_fifo) <= SS_CACHE_LINE ||
+               sizeof(void *) != 8,
+               "hot owner fields and top-priority FIFO share the first cache line");
 static inline struct ss_owner_fifo *ss_owner_ready(struct ss_owner *o, unsigned priority)
 { return &o->ready_by_rank[SS_OWNER_PRIORITIES - 1u - priority]; }
 void ss_owner_init(struct ss_owner *, unsigned, const struct ss_owner_backend *);

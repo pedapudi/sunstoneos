@@ -27,6 +27,9 @@ struct ss_deadline_publication {
 };
 struct ss_deadline_heap {
     struct ss_deadline_entry **entries;
+    /* Cache slot 0 on the heap header line so a single-entry heap never
+     * touches the backing entries array on expiry or cancellation. */
+    struct ss_deadline_entry *root;
     uint64_t order;
     unsigned count, capacity;
     bool unpublished; /* ss_deadline_unpublish: the publication below is no longer written */

@@ -277,7 +277,7 @@ uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES], qemu_smp_deadline_irqs, qem
 #else
 #define IRQ_COUNT(counter) ((void)0)
 #endif
-void vApplicationIRQHandler(uint64_t interrupt) {
+__attribute__((section(".text.wake"))) void vApplicationIRQHandler(uint64_t interrupt) {
     const unsigned c = core();
 #ifdef SS_WAKE
     if (c && ss_wake_period) {

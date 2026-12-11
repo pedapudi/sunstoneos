@@ -60,7 +60,7 @@ enum ss_notification_state ss_notification_payload_state(uint64_t);
 enum ss_notification_wait_kind { SS_NOTIFY_WAIT_STATE, SS_NOTIFY_WAIT_COUNT };
 struct ss_notification_wait {
     uint64_t generation;
-    enum ss_notification_wait_kind kind;
+    uint8_t kind;
     bool active, blocked;
 };
 /* These helpers require an already-held guard. The owner commits its task
