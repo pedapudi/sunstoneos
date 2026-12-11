@@ -63,6 +63,10 @@ struct bt_acl_security_ops {
     int (*prepare)(void *);
     int (*event)(void *,const struct bt_h4_record *);
 };
+enum bt_acl_fault_stage { BT_ACL_FAULT_NONE,
+    BT_ACL_FAULT_SECURITY_BEFORE_HCI, BT_ACL_FAULT_SYNC_BEFORE_HCI, BT_ACL_FAULT_HCI_STEP,
+    BT_ACL_FAULT_SECURITY_AFTER_HCI, BT_ACL_FAULT_SYNC_AFTER_HCI, BT_ACL_FAULT_DISPATCH,
+    BT_ACL_FAULT_LINK_COMMAND, BT_ACL_FAULT_TRANSMIT };
 struct bt_acl {
     struct bt_hci *hci;
     const void *l2cap_owner;
@@ -75,6 +79,7 @@ struct bt_acl {
     struct bt_acl_packet packets[BT_ACL_TX_SLOTS];
     uint64_t next_link, next_packet, seen_record, incoming_timeout_us;
     uint64_t fault_record; /* Record whose dispatch failed, if any. */
+    enum bt_acl_fault_stage fault_stage;
     unsigned capacity, credits, mtu, active_tx, command_link;
     uint64_t return_deadline;
     unsigned admission_closed, stopping;

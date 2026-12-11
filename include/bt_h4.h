@@ -39,6 +39,9 @@ struct bt_h4_binding {
     void *context;
 };
 enum bt_h4_state { BT_H4_CLOSED, BT_H4_ACTIVE, BT_H4_FAULT };
+enum bt_h4_fault { BT_H4_ERROR_NONE, BT_H4_ERROR_UART, BT_H4_ERROR_BINDING, BT_H4_ERROR_CLOCK,
+    BT_H4_ERROR_STEP_DEADLINE, BT_H4_ERROR_PARTIAL_DEADLINE, BT_H4_ERROR_TX_DEADLINE,
+    BT_H4_ERROR_TYPE, BT_H4_ERROR_LENGTH, BT_H4_ERROR_RECORD, BT_H4_ERROR_LINE };
 /* Zero-init once. One serialized task owns transport and UART for the entire
  * lifetime. Other task/ISR UART accesses are forbidden. Keep the UART GIC
  * interrupt masked by default; the platform schedules bounded task polls.
@@ -58,6 +61,7 @@ struct bt_h4 {
     uint64_t now, deadline, partial_deadline, tx_deadline, next_serial, stage_tag;
     unsigned count, assembling, deferred_irq;
     enum bt_h4_state state;
+    enum bt_h4_fault fault_reason;
 };
 /* Each record supplies its .storage before init. Record metadata and packet
  * storage must be disjoint from each other, UART, transport and config.

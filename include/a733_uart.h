@@ -47,6 +47,8 @@ enum a733_uart_state {
     A733_UART_CLOSED, A733_UART_CONFIGURING, A733_UART_READY,
     A733_UART_DRAINING, A733_UART_DRAINED, A733_UART_FAULT
 };
+enum a733_uart_fault { A733_UART_ERROR_NONE, A733_UART_ERROR_STATE, A733_UART_ERROR_CLOCK,
+    A733_UART_ERROR_DEADLINE, A733_UART_ERROR_READ, A733_UART_ERROR_WRITE, A733_UART_ERROR_IRQ };
 /* Return 1 on success; any other result means uncertain access and retains
  * FAULT. All register callbacks use ordered 32-bit Device accesses. Deadline
  * units are monotonic nonwrapping microseconds; callbacks must be bounded.
@@ -70,6 +72,7 @@ struct a733_uart {
     void *context;
     uint64_t deadline, last_now;
     enum a733_uart_state state;
+    enum a733_uart_fault fault_reason;
     uint32_t ier, errors;
     unsigned dma_owned, dma_requests, dma_released, mode;
     /* Optional: called from an interrupt-mode service call as soon as the IIR read has named a receive cause (4, 6 or 12),

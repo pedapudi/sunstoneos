@@ -10,23 +10,36 @@
 #define H4_EVENT 4u
 #define H4_ISO 5u
 void bt_h4_fail(struct bt_h4 *q) { if (q) q->state=BT_H4_FAULT; }
+static void fault_reason(struct bt_h4 *q,enum bt_h4_fault reason)
+{
+    if(!q->fault_reason)q->fault_reason=reason;
+    bt_h4_fail(q);
+}
 static int valid(struct bt_h4 *q, uint64_t deadline)
 {
     uint64_t now;
     struct a733_uart *u=q->binding.uart;
     if (q->state!=BT_H4_ACTIVE) return 0;
-    if (u->state!=A733_UART_READY || u->errors ||
-        u->plan.base!=q->uart_plan.base || u->plan.lcr!=q->uart_plan.lcr ||
+    if(u->state!=A733_UART_READY || u->errors) {fault_reason(q,BT_H4_ERROR_UART);return 0;}
+    if (u->plan.base!=q->uart_plan.base || u->plan.lcr!=q->uart_plan.lcr ||
         u->plan.mcr!=q->uart_plan.mcr || u->plan.divisor!=q->uart_plan.divisor ||
         u->plan.actual_baud!=q->uart_plan.actual_baud ||
         (q->deferred_irq && (u->plan.fcr!=q->uart_plan.fcr || u->dma_owned || u->dma_released ||
                             u->mode!=A733_UART_MODE_UART)) ||
         q->binding.current(q->binding.context,q->binding.firmware_generation,
-                           q->binding.uart_generation)!=1 ||
-        u->ops.now_us(u->context,&now)!=1 || now<q->now || now<u->last_now ||
-        now>=deadline || (q->partial_deadline && now>=q->partial_deadline) ||
-        (q->tx_offset<q->tx_length && now>=q->tx_deadline)) {
-        bt_h4_fail(q); return 0;
+                           q->binding.uart_generation)!=1) {fault_reason(q,BT_H4_ERROR_BINDING);return 0;}
+    if(u->ops.now_us(u->context,&now)!=1 || now<q->now || now<u->last_now) {
+        fault_reason(q,BT_H4_ERROR_CLOCK);return 0;
+    }
+    if(now>=deadline || (q->partial_deadline && now>=q->partial_deadline) ||
+       (q->tx_offset<q->tx_length && now>=q->tx_deadline)) {
+        enum bt_h4_fault reason=BT_H4_ERROR_STEP_DEADLINE;
+        if(q->partial_deadline && q->partial_deadline<=deadline) {
+            deadline=q->partial_deadline;
+            reason=BT_H4_ERROR_PARTIAL_DEADLINE;
+        }
+        if(q->tx_offset<q->tx_length && q->tx_deadline<=deadline)reason=BT_H4_ERROR_TX_DEADLINE;
+        fault_reason(q,reason);return 0;
     }
     q->now=now;return 1;
 }
@@ -110,7 +123,7 @@ static int tx_irq(struct bt_h4 *q,unsigned enabled,uint64_t deadline)
 {
     if(!q->deferred_irq || !!(q->binding.uart->ier&2u)==enabled)return 1;
     if(a733_uart_tx_irq(q->binding.uart,enabled,deadline)==A733_UART_READY)return 1;
-    bt_h4_fail(q);return -1;
+    fault_reason(q,BT_H4_ERROR_UART);return -1;
 }
 int bt_h4_command(struct bt_h4 *q, uint16_t opcode, const uint8_t *p, size_t n,
                   uint64_t deadline)
@@ -177,14 +190,16 @@ static int parse(struct bt_h4 *q, unsigned budget)
 {
     for(unsigned n=0;n<budget && q->stage_offset<q->staged;++n) {
         struct a733_uart_byte byte=q->staging[q->stage_offset];
-        if(byte.status) {bt_h4_fail(q);return 0;}
+        if(byte.status) {fault_reason(q,BT_H4_ERROR_LINE);return 0;}
         if(q->assembling==q->count) {
             unsigned i=free_slot(q), h;
             if(i==q->count) break;
             h=byte.value==H4_EVENT ? 2 : byte.value==H4_SCO ? 3 :
               (byte.value==H4_ACL || byte.value==H4_ISO) ? 4 : 0;
-            if(!h || q->next_serial==UINT64_MAX ||
-               q->now>UINT64_MAX-q->binding.frame_timeout_us) {bt_h4_fail(q);return 0;}
+            if(!h) {fault_reason(q,BT_H4_ERROR_TYPE);return 0;}
+            if(q->next_serial==UINT64_MAX || q->now>UINT64_MAX-q->binding.frame_timeout_us) {
+                fault_reason(q,BT_H4_ERROR_RECORD);return 0;
+            }
             struct bt_h4_record *r=&q->records[i];
             r->owner=BT_H4_PARTIAL;r->length=0;r->expected=h;r->header=h;
             r->type=byte.value;r->serial=q->next_serial++;r->tag=q->stage_tag;
@@ -198,7 +213,7 @@ static int parse(struct bt_h4 *q, unsigned budget)
             size_t len=r->type==H4_EVENT ? p[1] : r->type==H4_SCO ? p[2] :
                        (size_t)p[2]|((size_t)p[3]<<8);
             if(r->type==H4_ISO) len &= 0x3fffu;
-            if(len>r->storage.capacity-r->header) {bt_h4_fail(q);return 0;}
+            if(len>r->storage.capacity-r->header) {fault_reason(q,BT_H4_ERROR_LENGTH);return 0;}
             r->expected=r->header+len;
         }
         if(r->length==r->expected) {
@@ -238,12 +253,12 @@ static int interrupt_step(struct bt_h4 *q,unsigned budget,uint64_t tag,uint64_t 
     bt_measure_fifo(measure,result.received,result.transmitted);
     q->tx_offset+=result.transmitted;
     if(room){q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;}
-    if(state!=A733_UART_READY || result.errors){bt_h4_fail(q);return -1;}
+    if(state!=A733_UART_READY || result.errors){fault_reason(q,BT_H4_ERROR_UART);return -1;}
     if(!valid(q,deadline) || !parse(q,budget) || !valid(q,deadline))return -1;
     unsigned arm=0;
     if(tx_eligible(q)){
         int empty=a733_uart_rx_empty(u,deadline);
-        if(empty<0){bt_h4_fail(q);return -1;}
+        if(empty<0){fault_reason(q,BT_H4_ERROR_UART);return -1;}
         arm=(unsigned)empty;
     }
     /* A header can consume its whole span while its payload remains. Arm
@@ -265,7 +280,7 @@ int bt_h4_step(struct bt_h4 *q, unsigned budget, uint64_t tag, uint64_t deadline
             0,0,budget,deadline,&result);
         bt_measure_fifo(measure,result.received,result.transmitted);
         q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;
-        if(state!=A733_UART_READY || result.errors) {bt_h4_fail(q);return -1;}
+        if(state!=A733_UART_READY || result.errors) {fault_reason(q,BT_H4_ERROR_UART);return -1;}
         /* A short receive proves that the UART core observed LSR.DR clear.
          * Exhausting the budget says nothing about the remaining FIFO tail. */
         rx_empty=result.received<room;
@@ -281,7 +296,7 @@ int bt_h4_step(struct bt_h4 *q, unsigned budget, uint64_t tag, uint64_t deadline
             bytes,remaining,budget,deadline,&result);
         bt_measure_fifo(measure,result.received,result.transmitted);
         q->tx_offset+=result.transmitted;
-        if(state!=A733_UART_READY || result.errors) {bt_h4_fail(q);return -1;}
+        if(state!=A733_UART_READY || result.errors) {fault_reason(q,BT_H4_ERROR_UART);return -1;}
         if(!valid(q,deadline)) return -1;
     }
     return 1;

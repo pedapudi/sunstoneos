@@ -107,8 +107,9 @@ int bt_hci_configuration_complete(const struct bt_hci *h)
 static int config_authority(struct bt_hci *h)
 {
     const struct bt_hci_incoming_config *c=&h->incoming_config;
-    return c->current(c->context,&h->transport.binding,c->service_generation,
-                      c->receive_latency_us)==1 ? 1 : fail(h);
+    if(c->current(c->context,&h->transport.binding,c->service_generation,c->receive_latency_us)==1)return 1;
+    h->authority_fault=1;
+    return fail(h);
 }
 static int configure_classic(struct bt_hci *h,const struct bt_hci_incoming_config *c,
                              uint64_t deadline,unsigned outgoing_audio)

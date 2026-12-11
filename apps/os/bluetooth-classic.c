@@ -24,6 +24,8 @@ enum fault_site {
     INQUIRY_HCI = 1, INQUIRY_RECORD, INQUIRY_SEND, LOWER_STEP, LOWER_RELEASE,
     SECURITY_STEP, PROFILE_STEP, OWNER_STEP, SECURITY_STOP, ACL_STOP, HCI_STOP
 };
+_Static_assert(BT_ACL_FAULT_TRANSMIT < 16 && BT_H4_ERROR_LINE < 16 && A733_UART_ERROR_IRQ < 8,
+               "Classic lower fault bit widths");
 /* Core 5.4 Vol 3 Part A 6.2.1 and 6.2.2. Use the lower bounds of RTX and ERTX.
  * The application supplies its own limit for the complete operation. */
 #define CLASSIC_RTX_US UINT64_C(1000000)
@@ -250,9 +252,12 @@ static int failed_event(enum fault_site site, uint64_t serial)
 {
     if (classic.failure) return -1;
     struct bt_hci *hci = classic.acl.hci;
+    const struct bt_h4_record *fault_record = NULL;
     for (unsigned i = 0; serial && i < hci->transport.count; ++i) {
         const struct bt_h4_record *r = &hci->transport.records[i];
-        if (r->serial != serial || r->type != 4 || r->length < 2) continue;
+        if (r->serial != serial) continue;
+        fault_record = r;
+        if (r->type != 4 || r->length < 2) break;
         const uint8_t *p = r->storage.bytes;
         unsigned detail = p[1], marker = 0x800;
         const unsigned status_offset = p[0] == 0x0e ? 5 :
@@ -267,6 +272,25 @@ static int failed_event(enum fault_site site, uint64_t serial)
         }
         classic.failure = (uint32_t)hci->opcode << 16 | (unsigned)p[0] << 8 | detail;
         classic.failure_site = marker | (unsigned)site << 4 | (unsigned)classic.state;
+        return -1;
+    }
+    if (site == LOWER_STEP && classic.l2cap.fault_stage == BT_L2CAP_FAULT_ACL && classic.acl.fault_stage) {
+        const struct bt_h4 *h4 = &hci->transport;
+        const struct a733_uart *uart = h4->binding.uart;
+        if (!fault_record && h4->assembling < h4->count)
+            fault_record = &h4->records[h4->assembling];
+        unsigned type = 0, length = 0;
+        if (fault_record && fault_record->type >= 2 && fault_record->type <= 5) {
+            type = fault_record->type;
+            length = fault_record->length > 0x7fff ? 0x7fff : (unsigned)fault_record->length;
+        }
+        const unsigned uart_errors = uart ? uart->errors : 0;
+        const unsigned line_errors = ((uart_errors & 0x1e) >> 1) | ((uart_errors & 0x80) >> 3);
+        /* There are no packet bytes in this word. The record type was accepted
+         * by H4 before assembly and length is the retained byte count. */
+        classic.failure = UINT32_C(0x80000000) | length << 16 | type << 13 | line_errors << 8 |
+            hci->authority_fault << 7 | (uart ? (unsigned)uart->fault_reason << 4 : 0) | h4->fault_reason;
+        classic.failure_site = 0x200 | (unsigned)classic.acl.fault_stage << 4 | (unsigned)classic.state;
         return -1;
     }
     if (site == LOWER_STEP && classic.l2cap.fault_stage) {

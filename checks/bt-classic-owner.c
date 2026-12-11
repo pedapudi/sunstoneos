@@ -170,12 +170,32 @@ int main(void)
     controller.opcode = 0x042c;
     classic.l2cap.error = BT_L2CAP_LOWER;
     classic.l2cap.fault_stage = BT_L2CAP_FAULT_ACL;
+    classic.acl.fault_stage = BT_ACL_FAULT_DISPATCH;
     assert(failed_event(LOWER_STEP, record.serial) == -1);
     assert(os_classic_fault_detail() == UINT32_C(0x042c3605));
     assert(os_classic_fault_site() == UINT32_C(0xc43));
     assert(failed_event(HCI_STOP, record.serial) == -1);
     assert(os_classic_fault_detail() == UINT32_C(0x042c3605) &&
            os_classic_fault_site() == UINT32_C(0xc43));
+
+    classic.failure = classic.failure_site = 0;
+    classic.state = OPENING;
+    classic.acl.fault_stage = BT_ACL_FAULT_HCI_STEP;
+    struct a733_uart uart = {.errors = 0x82, .fault_reason = A733_UART_ERROR_READ};
+    controller.transport.binding.uart = &uart;
+    controller.transport.fault_reason = BT_H4_ERROR_UART;
+    record.type = 2;
+    record.length = 7;
+    assert(failed_event(LOWER_STEP, record.serial) == -1);
+    assert(os_classic_fault_site() == UINT32_C(0x235));
+    assert(os_classic_fault_detail() == UINT32_C(0x80075141));
+
+    classic.failure = classic.failure_site = 0;
+    controller.transport.binding.uart = NULL;
+    controller.transport.fault_reason = BT_H4_ERROR_TYPE;
+    controller.transport.assembling = controller.transport.count;
+    assert(failed_event(LOWER_STEP, 0) == -1);
+    assert(os_classic_fault_detail() == UINT32_C(0x80000007));
 
     classic.failure = classic.failure_site = 0;
     classic.state = OPENING;

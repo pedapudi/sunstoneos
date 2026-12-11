@@ -14,6 +14,11 @@ static int private(const struct bt_acl *a,const void *p,size_t n)
 }
 static int fault(struct bt_acl *a)
 { a->state=BT_ACL_FAULT;bt_h4_fail(&a->hci->transport);a->hci->state=BT_HCI_FAULT;return -1; }
+static int step_fault(struct bt_acl *a,enum bt_acl_fault_stage stage)
+{
+    if(!a->fault_stage)a->fault_stage=stage;
+    return fault(a);
+}
 static struct bt_acl_link *link(struct bt_acl *a,uint64_t generation)
 {
     for(unsigned i=0;i<a->link_count;++i)
@@ -466,18 +471,23 @@ static int dispatch(struct bt_acl *a,const struct bt_h4_record *r)
 }
 int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
 {
-    if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE || !deadline || !budget || budget>BT_H4_BUDGET) return -1;
+    if(!a || !a->hci || a->hci->self!=a->hci || a->hci->acl_owner!=a || a->state!=BT_ACL_ACTIVE ||
+       !deadline || !budget || budget>BT_H4_BUDGET)return -1;
     if(a->return_deadline && deadline>a->return_deadline)deadline=a->return_deadline;
     for(unsigned i=0;i<a->link_count;++i) if((pending(a->links[i].state) ||
         a->links[i].state==BT_ACL_WAIT_REQUEST) && deadline>a->links[i].deadline)
         deadline=a->links[i].deadline;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i) if(a->packets[i].state>=BT_ACL_QUEUED &&
         a->packets[i].state<=BT_ACL_SENT && deadline>a->packets[i].deadline) deadline=a->packets[i].deadline;
-    if(a->security&&a->security->prepare(a->security_context)!=1)return fault(a);
-    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)return fault(a);
-    if(bt_hci_step(a->hci,budget,deadline)!=1) return fault(a);
-    if(a->security&&a->security->prepare(a->security_context)!=1)return fault(a);
-    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)return fault(a);
+    if(a->security&&a->security->prepare(a->security_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SECURITY_BEFORE_HCI);
+    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SYNC_BEFORE_HCI);
+    if(bt_hci_step(a->hci,budget,deadline)!=1)return step_fault(a,BT_ACL_FAULT_HCI_STEP);
+    if(a->security&&a->security->prepare(a->security_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SECURITY_AFTER_HCI);
+    if(a->synchronous && a->synchronous->prepare(a->synchronous_context)!=1)
+        return step_fault(a,BT_ACL_FAULT_SYNC_AFTER_HCI);
     if(a->active_tx<BT_ACL_TX_SLOTS && a->hci->transport.tx_offset==a->hci->transport.tx_length) {
         a->packets[a->active_tx].state=BT_ACL_SENT;a->active_tx=BT_ACL_TX_SLOTS;
     }
@@ -494,6 +504,7 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
         bt_measure_record(measure, r->type, r->length, 1);
         if (handled != 1) {
             a->fault_record = r->serial;
+            a->fault_stage = BT_ACL_FAULT_DISPATCH;
             return -1;
         }
     }
@@ -531,7 +542,7 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
             if(bound>a->return_deadline)bound=a->return_deadline;
         }
         int accepted=bt_hci_request(a->hci,(uint16_t)opcode,params,n,bound);
-        if(accepted<0) return fault(a);
+        if(accepted<0)return step_fault(a,BT_ACL_FAULT_LINK_COMMAND);
         if(accepted==1) {l->state=opcode==0x0405 ? BT_ACL_CONNECT_STATUS :
             opcode==0x0409 ? BT_ACL_ACCEPT_STATUS : opcode==0x040a ? BT_ACL_REJECT_STATUS :
             opcode==0x0408 ? BT_ACL_CANCEL_STATUS : BT_ACL_DISCONNECT_STATUS;
@@ -546,7 +557,7 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
     struct bt_acl_link *l=link(a,t->link_generation);
     if(l->state!=BT_ACL_CONNECTED || l->flush_seen) {t->state=BT_ACL_NOT_SENT;return 1;}
     int accepted=bt_h4_acl(&a->hci->transport,t->handle_flags,t->bytes,t->length,t->deadline);
-    if(accepted<0) return fault(a);
+    if(accepted<0)return step_fault(a,BT_ACL_FAULT_TRANSMIT);
     if(accepted==1) {--a->credits;t->state=BT_ACL_PARTIAL;a->active_tx=index;}
     return 1;
 }
