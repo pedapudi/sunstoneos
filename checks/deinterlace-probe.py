@@ -14,8 +14,8 @@ from unicorn.arm64_const import (UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_
                                  UC_ARM64_REG_X7,
                                  UC_ARM64_REG_PSTATE)
 
-GATE_RUNS = [['--image', '{build:a733-applications}/sunstone-a733-deinterlace-probe.elf',
-              '--retained', '{build:a733-applications}/sunstone-a733-deinterlace.elf', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:di301}', '--retained', '{build:di301}/sunstone-a733-deinterlace.elf',
+              '--output', '{output}']]
 CHECK_INPUTS = ['apps/deinterlace/probe.c', 'apps/deinterlace/probe-platform.c',
                 'apps/deinterlace/probe-decode.py', 'drivers/deinterlace/a733_deinterlace.c',
                 'drivers/iommu/a733_iommu_owner.c', 'cmake/a733-deinterlace.cmake',
