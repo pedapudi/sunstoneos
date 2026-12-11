@@ -45,7 +45,7 @@ decoder. Pass the base model, `replay/overlay-with-edge.bin` and
 
 Compile [the expanded kernel](../../checks/pvr-compute-linear-unpacked.cl)
 twice with profile 4. Use the complete workload overlay for
-`unpacked-moves`, then add the [indexed coefficient patch](../../checks/pvr-indexed-smadd.patch) for
+`unpacked-moves`, then add the [indexed coefficient patch](../../sdk/mesa/experiments/pco-indexed-smadd.patch) for
 `unpacked-forwarded`. The pair must have identical SPIR-V hashes.
 Keep the prior `tiled-indexed` capture as the packed control.
 [SDK patch series](../../sdk/mesa/README.md)

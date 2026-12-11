@@ -144,7 +144,7 @@ coefficient value directly in S0. It proves all uses before deleting a
 temporary load. It keeps the same IDX0 value and leaves the load in place
 across a write, a change in execution condition or another possible mutation.
 For the control build, apply
-[`checks/pvr-indexed-smadd.patch`](../../checks/pvr-indexed-smadd.patch)
+[`pco-indexed-smadd.patch`](experiments/pco-indexed-smadd.patch)
 after `pco-shared-offsets.patch`. The SDK uses the materialized form:
 the direct coefficient form was slower on the paired board replay.
 `checks/pvr-indexed-smadd.py` checks the operand encodings against the
