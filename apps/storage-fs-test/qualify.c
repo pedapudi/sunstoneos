@@ -1,4 +1,5 @@
 #include "qualify.h"
+#include <sunstone_stack_callbacks.h>
 #include <errno.h>
 #include <string.h>
 
@@ -82,7 +83,16 @@ static const size_t SECOND_PIECES[] = {777, 3, 262144, 1000003};
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define REPL_BYTES 100000u
 
-static void tick(struct sfq_env *e) { if (e->progress) e->progress(); }
+static void tick(struct sfq_env *e)
+{
+    void (*progress)(void) = SS_STACK_LOAD(sfq_env.progress, e->progress);
+    if (progress) progress();
+}
+
+static uint64_t ticks(struct sfq_env *e)
+{
+    return SS_STACK_LOAD(sfq_env.ticks, e->ticks)();
+}
 static size_t half(const struct sfq_env *e) { return e->buffer_bytes / 2; }
 static uint8_t *src(struct sfq_env *e) { return e->buffer; }
 static uint8_t *dst(struct sfq_env *e) { return e->buffer + half(e); }
@@ -131,7 +141,11 @@ static int size_is(struct sfq_env *e, const char *path, uint64_t want)
     return ss_stat(e->fs, path, &st) == 0 && !st.is_directory && st.size == want;
 }
 static int gone(struct sfq_env *e, const char *path) { struct ss_stat st; return ss_stat(e->fs, path, &st) == -ENOENT; }
-static int remount(struct sfq_env *e) { return e->remount ? e->remount(e->remount_context) : 0; }
+static int remount(struct sfq_env *e)
+{
+    int (*mount)(void *) = SS_STACK_LOAD(sfq_env.remount, e->remount);
+    return mount ? mount(e->remount_context) : 0;
+}
 
 void sfq_functional(struct sfq_env *e, struct sfq_result *r)
 {
@@ -226,7 +240,7 @@ void sfq_functional(struct sfq_env *e, struct sfq_result *r)
 static int64_t limit_result(struct sfq_env *e, struct sfq_limit_result *r,
                             enum sfq_limit_operation op, uint64_t start, int64_t rc)
 {
-    uint64_t elapsed = e->ticks() - start;
+    uint64_t elapsed = ticks(e) - start;
     struct sfq_limit_timing *timing = &r->timing[op];
     ++timing->calls;
     timing->ticks += elapsed;
@@ -240,7 +254,7 @@ static int io_size(ssize_t actual, size_t expected)
     return actual < 0 ? (int)actual : (size_t)actual != expected ? -EIO : 0;
 }
 
-#define TIMED(op, call) (start = e->ticks(), limit_result(e, r, op, start, (call)))
+#define TIMED(op, call) (start = ticks(e), limit_result(e, r, op, start, (call)))
 #define TRY(op, call) do { \
     rc = (int)TIMED(op, call); \
     if (rc < 0) { r->error_operation = (op) + 1; goto cleanup; } \
@@ -364,7 +378,7 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     path[sizeof path - 6] = (char)('0' + index + (period ? 3 : 0));
     s->request_bytes = request; s->total_bytes = total; s->period_ticks = period;
     if (!request || request > half(e) || total % request || total / request > SFQ_MAX_REQUESTS) { s->status = (uint64_t)EINVAL; return; }
-    if (deadline && e->ticks() >= deadline) { s->status = (uint64_t)ETIMEDOUT; return; }
+    if (deadline && ticks(e) >= deadline) { s->status = (uint64_t)ETIMEDOUT; return; }
     int rc = ss_mkdir(e->fs, SFQ_DIR);
     if (rc && rc != -EEXIST) { s->status = (uint64_t)-rc; return; }
     rc = ss_unlink(e->fs, path);
@@ -372,13 +386,13 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
     int fd = ss_open(e->fs, path, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
     if (fd < 0) { s->status = (uint64_t)-fd; return; }
     const uint64_t n = total / request, seed = SEED_RATE + index + (period ? 3 : 0);
-    uint64_t due = e->ticks();                                          /* when the next request is due, for a paced producer */
+    uint64_t due = ticks(e);                                          /* when the next request is due, for a paced producer */
     for (uint64_t i = 0; i < n; ++i) {
         sfq_fill(src(e), seed, i * request, (size_t)request);                  /* not timed: the caller's data exists before the call */
-        while (period && e->ticks() < due) tick(e);
-        uint64_t t0 = e->ticks();
+        while (period && ticks(e) < due) tick(e);
+        uint64_t t0 = ticks(e);
         ssize_t w = ss_write(e->fs, fd, src(e), (size_t)request);
-        uint64_t t1 = e->ticks(), dt = t1 - t0;
+        uint64_t t1 = ticks(e), dt = t1 - t0;
         if (w != (ssize_t)request) { s->status = (uint64_t)(w < 0 ? -w : EIO); (void)ss_close(e->fs, fd); return; }
         latency[i] = dt > UINT32_MAX ? UINT32_MAX : (uint32_t)dt;
         s->write_ticks += dt; ++s->requests;
@@ -387,12 +401,12 @@ static void rate_step(struct sfq_env *e, struct sfq_rate *s, unsigned index, uin
         if (period && t1 > due) ++s->overruns;
         tick(e);
     }
-    uint64_t t0 = e->ticks();
+    uint64_t t0 = ticks(e);
     rc = ss_fsync(e->fs, fd);
-    s->fsync_ticks = e->ticks() - t0;
-    t0 = e->ticks();
+    s->fsync_ticks = ticks(e) - t0;
+    t0 = ticks(e);
     int rc2 = ss_close(e->fs, fd);
-    s->close_ticks = e->ticks() - t0;
+    s->close_ticks = ticks(e) - t0;
     if (rc || rc2) { s->status = (uint64_t)-(rc ? rc : rc2); return; }
     sort_ticks(latency, (unsigned)n);
     s->p50 = latency[n / 2];
