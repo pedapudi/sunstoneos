@@ -65,6 +65,8 @@ directly cuts the issue count from 231 to 188 groups per 64 MACs,
 yet lowers the board rate to 2.410 GMAC/s as coefficient traffic rises.
 CPU-only placement remains selected. [Operand layout and CPU placement](../designs/gpu-operand-layout.md)
 
+The SDK's GPU layout helpers convert operands once at model load into tile layouts for GEMM, convolution, element-wise and reduction shaders. On port 3-1 with the SDK compiler, the exact outputs run at 6.62 GMAC/s for FP32 GEMM, 7.77 for FP16 GEMM, 5.58 for int8 GEMM with exact sums, 4.69 for exact int32 GEMM, 5.08 for FP32 convolution and 5.50 for FP16 convolution. GPU reads reach 10.78 GB/s from the system-level cache and 5.05 GB/s streaming from DRAM, which bound kernels that do not reuse operands from local memory or registers. [GPU compute layout](../designs/gpu-compute-layout.md)
+
 ## Open work
 
 1. Correct the queue-add submission expectation to schema `sunstone-board-expect-u32-v1` (12 output words and bounds), check it without USB, and request one new queued entry. Keep the failed entry as it is.
@@ -82,7 +84,7 @@ CPU-only placement remains selected. [Operand layout and CPU placement](../desig
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-46 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+48 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -132,4 +134,6 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1796896618589387531-fc82b0f4` | 2026-12-10 | 3-1 | `78f1c728eed2` | returned | passed | run_total 22.642 s, recoveries 1, peer_jobs 1, checksum 8840 |
 | `1796951068182903285-b2530211` | 2026-12-11 | 3-1 | `0b6d1a4a709d` | returned | passed | run_total 27.662 s, rtt_p50 102.583 µs, rtt_p99 108.625 µs, submit_wall_p50 3.833 µs, submit_return_to_irq_p50 90.792 µs, irq_to_notification_return_p50 4.875 µs, irq_to_notification_return_maximum 15.792 µs, irq_to_wait_return_p50 7.958 µs, individual_pipeline 9655.75 jobs/s, paired_pipeline 12409.2 jobs/s, paired_gain 28.516 %, individual_pipeline_submit_wall 39607.8 µs, paired_pipeline_submit_wall 28216.3 µs, completed_jobs 30066 jobs, verified_words 130 words |
 | `1796959219180315979-11ccdc10` | 2026-12-11 | 3-1 | `35a6881b64af` | returned | passed | run_total 23.334 s, completed_jobs 194 jobs, verified_words 130 words, complete_phase_samples 96 samples, ordinary_warm_rtt_p50 130.542 µs, timed_warm_rtt_p50 136.125 µs, warm_kick_to_kccb_lower_p50 27.083 µs, warm_kick_to_kccb_upper_p50 28.75 µs, warm_kick_to_pre_p50 42.646 µs, warm_kccb_to_pre_p50 14.754 µs, warm_pre_to_post_p50 61.714 µs, idle_reissue_gap_p50 1890.75 µs, idle_kick_to_pre_p50 36.722 µs, idle_kccb_to_pre_p50 15.021 µs, switch_kick_to_pre_p50 44.929 µs, switch_kccb_to_pre_p50 14.762 µs |
+| `1797019063711300153-8651211d` | 2026-12-11 | 3-1 | `843cfde2e6c3` | returned | passed | run_total 24.424 s, gemm_f32 6.62 GMAC/s, gemm_f16 7.77 GMAC/s, gemm_i8_f32_exact 5.58 GMAC/s, gemm_i32_exact 4.69 GMAC/s, gemm_f32_local 5.64 GMAC/s, conv2d_f32 5.08 GMAC/s, conv2d_i32_exact 3.55 GMAC/s, conv2d_f16 5.5 GMAC/s, gpu_slc_read 10.78 GB/s, gpu_dram_stream 5.05 GB/s |
+| `1797019104045361102-25adb198` | 2026-12-11 | 3-1 | `11c6fe2af096` | returned | passed | run_total 24.73 s, gemm_f32 2.42 GMAC/s, gemm_f16 7.67 GMAC/s, gemm_i8_f32_exact 5.07 GMAC/s, gemm_i32_exact 2.72 GMAC/s, conv2d_f32 2.64 GMAC/s |
 <!-- evidence-table:end -->
