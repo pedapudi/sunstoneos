@@ -153,9 +153,41 @@ materialized and forwarded captures from the
 two compiler captures of `checks/pvr-indexed-smadd-mutation.cl` under
 profile 4. The checker requires byte-identical code for the mutation case.
 
-The recurrence, register preference, group encoding and shared-offset
-changes use Mesa infrastructure and can be reviewed upstream independently.
-The context allocation flag correction also applies to upstream Mesa.
+### Multi-phase instruction grouping and FP16 vectors
+
+`pco-general-groups.patch` replaces the float-only pairer with a general
+multi-phase grouper for compute shaders, following the BXM-4-64 / Rogue PCO
+co-issue rules documented in [gpu-pco-coissue.md](../../docs/designs/gpu-pco-coissue.md).
+Within one basic block and one execution condition, it pairs independent
+Phase 0 (`FADD`, `FMUL`, `FMAD`, `MBYP`, `UNPCK`, `FDS*`, `IMADD32`,
+`IADD32`, `IMUL32`) and Phase 1 (`FADD`, `FMUL`, `FMAD`, `MBYP`, `FDS*`)
+operations across a 16-instruction dependency-safe lookahead window, swaps
+Phase 0 and Phase 1 when a Phase 0-only operation follows a Phase 1-capable
+one, attaches dependent or independent Phase 2 `PCK` operations (`p0_p2` and
+three-phase `p0_p1_p2`), and caps each group at one common-store or indexed
+source read. Run `checks/pvr-pco-coissue.py` on pristine and patched compiler
+captures to check group counts, writeback non-aliasing and the single
+common-store port invariant.
+
+`pco-fp16.patch` enables 16-bit floating-point storage and vector arithmetic
+for OpenCL C (`half2`, `half4`) and Vulkan (`VK_KHR_16bit_storage` and
+`VK_KHR_shader_float16_int8` with `shaderFloat16`, `storageBuffer16BitAccess`
+and `uniformAndStorageBuffer16BitAccess`). Pinned Mesa `86c7176d` reserves
+`F16SOP` (`0b0100`) in `F_SNGL_OP` without defining its binary bitfield
+encoding (`pco_isa.py:1383-1384`), so this patch lowers 16-bit buffer and
+shared-memory accesses to packed 32-bit transfers, promotes 16-bit float ALU
+to FP32 with IEEE-754 round-to-nearest-even `f2f16`, and folds packed
+two-lane unpack and pack sequences directly into hardware `UNPCK.F16F16` and
+`PCK.F16F16` (`.rpt = 2`). Together with `pco-general-groups.patch`, packed
+FP16 vectors execute dual-issue FP32 FMADs for FP32 accumulation and
+three-phase `unpck.f16f16` + `fmad` + `pck.f16f16` groups for per-step FP16
+rounding. Run `checks/pvr-compute-fp16.py` with `checks/pvr-compute-fp16.cl`,
+the Vulkan FP16 captures and a host Lavapipe ICD to verify both emitted PCO
+groups and bit-exact IEEE-754 binary16 results.
+
+The recurrence, register preference, multi-phase grouping, FP16 lowering and
+shared-offset changes use Mesa infrastructure and can be reviewed upstream
+independently. The context allocation flag correction also applies to upstream Mesa.
 The optional compute batch hook could be shared by other winsys backends.
 The SunstoneOS queue transport, cache admission and runtime shim belong
 to this port.
