@@ -17,12 +17,13 @@ exchange, quiesces USB and returns responsively
 (record `usb-session-takeover-r9-v3`). On port 3-1, with TYPEC24 physically
 empty, the source-disabled control, a one-second VBUS pulse and a ten-second
 VBUS hold return normally; VBUS rises within 6.8 ms and falls within 2.0 ms
-(records in the table below). Loaded-port operation and attached
-peripherals remain unqualified.
+(records in the table below). Port 3-3 has passing full-speed ESP32-S3
+enumeration, CDC-ACM control and data transfer, and disconnect and
+re-enumeration after a peripheral watchdog reset.
 
-The empty-port inventory on 3-1 found zero devices and left xHCI stopped.
-MaxSlots and MaxPorts remain unmeasured until a device is attached
-(entry `1796938843694057933-114428e9`).
+The empty-port inventory on 3-1 found zero devices and left xHCI stopped
+(entry `1796938843694057933-114428e9`). That inventory lacks MaxSlots
+and MaxPorts because the controller was inactive.
 
 ## Capabilities
 
@@ -31,12 +32,20 @@ MaxSlots and MaxPorts remain unmeasured until a device is attached
 | USB0 takeover from the ROM device session (port 3-3) | qualified on the board | exchange of 40 bytes sent, 1 packet received | [design](../designs/usb-session-takeover.md), `usb-session-takeover-r9-v3` |
 | Type-C source-disabled control, one-second VBUS pulse, ten-second VBUS hold (port 3-1, TYPEC24 empty) | qualified on the board | VBUS rise at most 6.8 ms, fall at most 2.0 ms | [usb.jsonl](../evidence/usb.jsonl) |
 | Host classes: HID, BOT sector reads, serial bridges, UVC, UAC1 microphone | host-tested | 640 by 480 YUYV at 30 frames/s needs 18.432 MB/s | [design](../designs/usb-host-classes.md) |
-| Registered host and Type-C retirement | empty port qualified on the board (port 3-1); started controller host-tested | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
-| Loaded-port operation, attached peripherals, higher modes | open | none | open work 1 to 6 |
+| Full-speed CDC-ACM with attached ESP32-S3 (port 3-3) | qualified on the board for a returning lifetime | 8 SYNC replies before and after peripheral reset | `1796806484924109101-9476a4b9` |
+| Registered host and Type-C retirement | empty port and attached ESP32-S3 qualified on their respective boards | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
+| Physical HID, UVC, additional serial devices and higher modes | open | none | open work 1 to 6 |
 
 ## Open work
 
-1. Qualify the registered return path with a device attached. The `usb-host` board profile in `tools/session-facts.json` pins the launch admission facts with their sources; `tools/session.py build --device-profile usb-host` (keyboard) or `usb-camera` (webcam) selects it. The FUSB302 Device ID and the DWC_usb31 release are read from the hardware, not pinned. On 3-1 with TYPEC24 empty, entry `1796755470812831084-aaa770a3` admitted the session, started the USB2 host, Type-C and GPIO power owners, read Device ID 0x81, reached ATTACH and returned through the registered USB return with VBUS off. In one second with the provider waiting on its toggle interrupt the three owners woke 1, 0 and 0 times; before, the Type-C and power owners woke at the 1 ms tick and the host every 50 µs. USB0 does not run in a returning session. The empty-port run stops before xHCI starts; started-controller retirement needs an attached device: `apps/usb-webcam` checksums one UVC frame and returns, and its session is admitted. Gen1 needs at least 900 mA plus image-bound COMB0 and topology authority.
+1. Qualify HID, UVC and additional serial devices with their admitted
+   topology, interrupt timing and the registered return path. The
+   `usb-host` board profile in `tools/session-facts.json` pins the
+   launch facts with their sources. The session builder selects keyboard,
+   webcam or serial with `--device-profile usb-host`, `usb-camera` or
+   `usb-serial`. The hardware supplies the FUSB302 Device ID and DWC_usb31
+   release at startup. Gen1 requires admitted source current, COMB0 and
+   topology authority.
 2. Qualify physical devices, DMA visibility, interrupt delivery, source current and cutoff, sustained traffic, capture contents and continuity, serial flow control and overruns, repeated attachment and recovery. An overloaded output may stay above the controller threshold, so VBUS loss does not always reveal an overload.
 3. Qualify physical cold start, fabric and security ownership, and wider USB1, USB2 and DWC3 operation.
 4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
@@ -46,7 +55,11 @@ MaxSlots and MaxPorts remain unmeasured until a device is attached
 
 ## Host and Type-C
 
-**Board-qualified scope:** With TYPEC24 empty on port 3-1, the admitted host session starts the USB2 host, Type-C and GPIO power owners, which then sleep on their events, and returns through the registered USB return (open work 1). Attached devices are unqualified.
+On port 3-1 with TYPEC24 empty, the Type-C, GPIO power and USB host owners
+wake on events and the session returns through the registered USB path
+(entry `1796755470812831084-aaa770a3`). On port 3-3, the attached serial
+device exercises xHCI startup and the class, controller and Type-C return
+path (entry `1796806484924109101-9476a4b9`).
 
 TYPEC24, the USB-C and DisplayPort connector, requires a USB-C adapter or hub. The native stack supplies Type-C ownership, USB2 and selected Gen1 profiles, bounded hubs, HID, BOT sector reads and recovery, serial bridges, UVC and UAC1 microphone capture. Hot-plug inside an admitted adapter or hub connection is implemented; removing TYPEC24 requires a new source session. The runner accepts finite `usb-class` probes through the watchdog marker, quiescence hook and normal-return receipt. The OS has registered host drain and Type-C stop under the returning lifetime; their physical qualification still depends on the admitted topology and source-power facts. Image hashes and superseded queue entries are in [the image guide](../usb-host-images.md). See [host USB](../usb2-host.md) and [Type-C](../typec.md).
 
