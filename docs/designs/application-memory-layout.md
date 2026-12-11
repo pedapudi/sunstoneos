@@ -99,7 +99,7 @@ The native build reads the compiler's `.stack_sizes` records and traces the link
 
 Secondary idle uses 896 bytes in an image without task TLS, including 48 bytes of call frames and 816 bytes of context. The GPU lifecycle and SSH images use 3,840 bytes for primary idle.
 
-The GPU lifecycle image proves 26 of its 29 task and idle paths. The main task, GPU peer and GPU worker require 16,192, 15,152 and 18,544 bytes. The peer declares a 4 KiB minimum. Admission uses the larger linked bound. The NPU bootstrap, client, worker and power owner require 4,432, 13,088, 4,176 and 3,584 bytes. DMA bootstrap and worker use 4,128 and 10,336 bytes. The G2D, audio and thermal tasks use 13,184, 4,032 and 5,472 bytes. The supervisor uses 3,984 bytes, the radio client 7,504, the memory service 3,616 and each returning CPU terminal 2,368. The board PMIC and Type-C tasks use 9,376 bytes each. Board power, I²C, serial, HIO and RTC use 3,952, 9,216, 9,200, 9,296 and 4,448 bytes. The loader uses 4,016 bytes, or 5,552 in the SSH composition with SD write support. The pin driver sizes its acquire and release frames from one mask per implemented bank.
+The GPU lifecycle image proves 27 of its 29 task and idle paths. The main task, GPU peer and GPU worker require 16,192, 15,152 and 18,544 bytes. The peer declares a 4 KiB minimum. Admission uses the larger linked bound. The NPU bootstrap, client, worker and power owner require 4,432, 13,088, 4,176 and 3,584 bytes. DMA bootstrap and worker use 4,128 and 10,336 bytes. The G2D, audio and thermal tasks use 13,184, 4,032 and 5,472 bytes. The supervisor uses 3,984 bytes, the radio client 7,504, the memory service 3,616 and each returning CPU terminal 2,368. The board PMIC and Type-C tasks use 9,376 bytes each. USB0 uses 4,032 bytes. Board power, I²C, serial, HIO and RTC use 3,952, 9,216, 9,200, 9,296 and 4,448 bytes. The loader uses 4,016 bytes, or 5,552 in the SSH composition with SD write support. The pin driver sizes its acquire and release frames from one mask per implemented bank.
 
 The SSH shell image requires 37,104 bytes for the SSH task, including ML-KEM. With SD write support, the file command and SFTP paths fit in 37,168 bytes. Both map ten 4 KiB pages with one guard page.
 
@@ -109,16 +109,15 @@ The guarded allocator still uses caller-supplied sizes where a task has an unres
 
 | Task or entry | Remaining proof |
 | --- | --- |
-| USB device and USB host | Controller and USB stack registrations. |
+| USB host and USB device in compositions with additional class callbacks | Host transfer and timer providers, and any new device providers listed in the linked report. The USB host completion chain can reenter the event loop if a reachable producer submits a synchronous control transfer. |
 | Board PMIC, Type-C, G2D and NPU bootstrap in other profiles | Any additional provider paths listed in the linked report, including shared rail operations in the SSH composition. |
 | Radio owner | Bus, firmware, connection and network transport providers. |
 | Thermal, video decode, video encode and audio where the linked path remains open | Driver providers. |
 | Headset client and Bluetooth owner | Controller and audio codec providers. |
 | SD owner | Card controller and storage providers. |
-| NPU bootstrap | Startup and GPU-resource providers. |
 | TLBI diagnostic | Diagnostic callbacks. |
 | Main application and GPU peer where the linked path remains open | Driver or application callbacks listed in the image's call-path report. |
-| EL1 continuation and exception stacks | Single-IRQ context saving uses 1,008 bytes with FP saving or 480 bytes with FP saving disabled. The SVC dispatcher has a separate 224-byte frame before calling C. Post-EOI IRQ nesting and the startup continuation still need bounds. The shared self-delete SVC can yield with a live C frame on SP_EL1 (`kernel/scheduler/freertos.c:3426`), so the GIC nesting limit cannot bound that path. |
+| EL1 continuation and exception stacks | Single-IRQ context saving uses 1,008 bytes with FP saving or 480 bytes with FP saving disabled. The SVC dispatcher has a separate 224-byte frame before calling C. Post-EOI IRQ nesting and the startup continuation still need bounds. The shared self-delete SVC can yield with a live C frame on SP_EL1 (`kernel/scheduler/freertos.c:3567`), so the GIC nesting limit cannot bound that path. |
 
 The first primary and secondary EL3 stacks start with translation disabled. They use physical addresses before an invalid PTE can prevent access. The early primary stack has 16 KiB and the early secondary entry stacks have 4 KiB per core. The EL0 fault-return path also keeps its dedicated 2 KiB emergency backing per core. These paths have no board high-water measurements in this design.
 
