@@ -547,7 +547,8 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(irq_model&&off==0x44){assert(value==8);registers[off/4]&=~value;return 1;}
     if(irq_model&&off==0x1020){
         if(value&1)assert(!(registers[0x44/4]&8));
-        if((value&1)&&(registers[off/4]&1))imod_at=m.now+1000;
+        if((value&1)&&(registers[off/4]&1))
+            imod_at=m.now+((registers[0x1024/4]&65535u)+3)/4;
         registers[off/4]=(registers[off/4]&~2u)|(value&2);
         if(value&1)registers[off/4]&=~1u;
         return 1;
@@ -556,6 +557,8 @@ static int ww(void *v,uint32_t off,uint32_t value)
     if(off==0x40){
         if(value&2){
             registers[0x44/4]=1|(1u<<11);
+            registers[0x1024/4]=4000;
+            imod_at=0;
             reg_latency_schedule(&reset_effect,m.now,200,2,0);reset_effect.stuck=latency_stuck==1;
             reg_latency_schedule(&cnr_effect,m.now,800,1u<<11,0);cnr_effect.stuck=latency_stuck==2;
         }else if(value&1){
@@ -885,6 +888,8 @@ int main(int argc,char **argv)
     unsigned burst=!strcmp(mode,"burst"),overflow=!strcmp(mode,"overflow"),gate=!strcmp(mode,"gate");
     if(!strcmp(mode,"race")){irq_race=1;mode="read";}
     if(!strcmp(mode,"moderation")){irq_race=12;irq_moderation=1;mode="read";}
+    const int irq_interval=!strcmp(mode,"interval");
+    if(irq_interval)mode="read";
     if(!strcmp(mode,"busy-read")){busy_inject=1;mode="read";}
     if(burst||overflow||gate)mode="read";if(!strcmp(mode,"admission")){usb2_native_mapping_check();puts("PASS exact native NC mapping admission accepts shareability2/3 and rejects invalid spans");return 0;}setup();
     if(!strcmp(mode,"busy-stuck-platform")){
@@ -1267,6 +1272,7 @@ int main(int argc,char **argv)
     /* The burst kept a re-begun service open past the moderation interval: IP asserted for events it had consumed,
      * and the service released EHB without an event to handle. */
     if(irq_moderation)assert(irq_empty);
+    if(irq_interval)assert((registers[0x1024/4]&65535u)==160);
     if(!bot_case){
         const struct a733_xhci_endpoint *control=&n.core.devices[hub_mode?1:0].endpoints[0];
         /* Enumeration publishes the control ring's final Link TRB. */
