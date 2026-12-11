@@ -137,6 +137,7 @@ int os_iommu_map(const struct a733_iommu_span *s, unsigned count, uint16_t maste
 }
 int os_iommu_release(struct os_iommu_iova *range)
 {
+    if(range && !range->masters) return 1;
     if(!enter()) return -1;
     const int r = os_iommu_space_release(&iommu.space, range);
     leave();

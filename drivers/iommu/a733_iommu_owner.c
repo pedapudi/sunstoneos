@@ -195,14 +195,27 @@ static int invalidate(struct a733_iommu_owner *o, uint64_t iova, uint64_t bytes,
         pulse(o, PC_START, PC_END, PC_ENABLE, (uint32_t)(iova >> 22), (uint32_t)(end >> 22)) == 1 ? 1 : -1;
 }
 #define MAP_TAIL (8u * PAGE)
+/* The vendor sunxi_tlb_flush requests each micro flush with 1 and waits 10 us. Only the bank-global
+ * request has a separate clear. The range invalidations above do not document micro-TLB coverage. */
+static int request_micro_flush(struct a733_iommu_owner *o, uint16_t masters)
+{
+    for(unsigned id = 0; id < A733_IOMMU_OWNER_MASTERS; ++id)
+        if((masters >> id & 1) && wr(o, micro(id) + MIC_FLUSH, 1) != 1) return -1;
+    return 1;
+}
+static int flush_micros(struct a733_iommu_owner *o, uint16_t masters)
+{
+    return request_micro_flush(o, masters) == 1 && wait10(o) == 1 ? 1 : -1;
+}
 /* sunxi_tlb_flush: per bank, the global flush request and the listed masters' micro flush requests; then one 10 us
  * wait and the global requests cleared. */
 static int flush(struct a733_iommu_owner *o, uint16_t masters)
 {
+    const uint16_t bank0_masters = (1u << 6) - 1u; /* six master slots per bank */
     for(unsigned b = 0; b < 2; ++b) {
         if(wr(o, b * BANK + FLUSH, 3) != 1) return -1;
-        for(unsigned id = b ? 6 : 0; id < (b ? A733_IOMMU_OWNER_MASTERS : 4); ++id)
-            if((masters >> id & 1) && wr(o, micro(id) + MIC_FLUSH, 1) != 1) return -1;
+        const uint16_t bank_mask = b ? (uint16_t)~bank0_masters : bank0_masters;
+        if(request_micro_flush(o, masters & bank_mask) != 1) return -1;
     }
     return wait10(o) == 1 && set(o, FLUSH, 0) == 1 && set(o, BANK + FLUSH, 0) == 1 ? 1 : -1;
 }
@@ -266,9 +279,9 @@ int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const 
         if(write_spans(o, s, count) != 1) return -1;
         for(unsigned i = 0; i < count; ++i) if(invalidate(o, s[i].iova, s[i].bytes, MAP_TAIL) != 1) return -1;
         /* Attached and touched before their micro writes, so a failure among them leaves detach able to bypass them
-         * and the last detach flushes them. */
+         * and the last detach flushes them. Clear the recipient's cached translations before it leaves bypass. */
         o->attached |= masters; o->touched |= masters;
-        if(masters_set(o, masters, masters) != 1) return -1;
+        if(flush_micros(o, masters) != 1 || masters_set(o, masters, masters) != 1) return -1;
         o->translated |= masters;
         return 1;
     }
@@ -297,16 +310,17 @@ int a733_iommu_owner_attach(struct a733_iommu_owner *o, uint16_t masters, const 
     o->state = A733_IOMMU_OWNER_ACTIVE;
     return 1;
 }
-int a733_iommu_owner_map(struct a733_iommu_owner *o, const struct a733_iommu_span *s, unsigned count)
+int a733_iommu_owner_map(struct a733_iommu_owner *o, uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
-    if(!o || o->state != A733_IOMMU_OWNER_ACTIVE || !spans_free(o, s, count)) return -1;
+    if(!o || o->state != A733_IOMMU_OWNER_ACTIVE || !real(masters) || (masters & ~o->attached) ||
+       !spans_free(o, s, count)) return -1;
     if(write_spans(o, s, count) != 1) return -1;
     for(unsigned i = 0; i < count; ++i) if(invalidate(o, s[i].iova, s[i].bytes, MAP_TAIL) != 1) return -1;
-    return 1;
+    return flush_micros(o, masters);
 }
-int a733_iommu_owner_unmap(struct a733_iommu_owner *o, const struct a733_iommu_span *s, unsigned count)
+int a733_iommu_owner_unmap(struct a733_iommu_owner *o, uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
-    if(!o || o->state != A733_IOMMU_OWNER_ACTIVE || !s || !count) return -1;
+    if(!o || o->state != A733_IOMMU_OWNER_ACTIVE || !real(masters) || (masters & ~o->touched) || !s || !count) return -1;
     for(unsigned i = 0; i < count; ++i) {
         if(!span_valid(&s[i])) return -1;
         for(uint64_t off = 0; off < s[i].bytes; off += PAGE) {
@@ -318,7 +332,7 @@ int a733_iommu_owner_unmap(struct a733_iommu_owner *o, const struct a733_iommu_s
         for(uint64_t off = 0; off < s[i].bytes; off += PAGE) { *entry_of(o, s[i].iova + off) = 0; --o->entries; }
     if(o->ops.publish(o->context) != 1) return fail(o, STEP_PUBLISH, 1);
     for(unsigned i = 0; i < count; ++i) if(invalidate(o, s[i].iova, s[i].bytes, 0) != 1) return -1;
-    return 1;
+    return flush_micros(o, masters);
 }
 int a733_iommu_owner_detach(struct a733_iommu_owner *o, uint16_t masters)
 {

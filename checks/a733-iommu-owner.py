@@ -74,6 +74,17 @@ if done.returncode != 1 or 'IOVA churn: 59 operations,' not in done.stdout:
     sys.exit('the original bump allocator did not exhaust at the expected operation:\n' + done.stdout + done.stderr)
 print(next(line for line in done.stdout.splitlines() if line.startswith('IOVA churn:')).replace('IOVA churn:', 'Bump allocator:'))
 
+# Bank invalidation alone need not clear per-master translations.
+unmap = text.index('int a733_iommu_owner_unmap(')
+detach = text.index('int a733_iommu_owner_detach(')
+no_micro = a.evidence / 'iommu-owner-no-unmap-micro-flush.c'
+no_micro.write_text(text[:unmap] + text[unmap:detach].replace('return flush_micros(o, masters);', 'return 1;') + text[detach:])
+done = build(no_micro, 'no-unmap-micro-flush')
+(a.evidence / 'no-unmap-micro-flush.txt').write_text(done.stdout + done.stderr)
+if done.returncode != 1 or 'G2D micro-TLB kept an unmapped translation' not in done.stdout:
+    sys.exit('the missing micro flush was not detected:\n' + done.stdout + done.stderr)
+print('mutant (missing unmap micro-TLB flush) detected')
+
 # One IOMMU programmer per image: a link of the owner with drivers/iommu/a733_iommu.c, as an OS image with USB JPEG
 # would make, must fail on their shared symbol; each file alone links.
 link = a.evidence / 'one-programmer'

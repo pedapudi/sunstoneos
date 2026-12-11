@@ -274,16 +274,20 @@ reservations and unmapped guard pages also occupy address space.
   touches a 4 MiB window. It then invalidates the TLB from the span's first
   page to eight pages past its end, and the page-walk cache over the windows
   the span touches, in both banks, as `sunxi_zap_tlb` does for version 0x16.
-  An attach then sets the new masters' interrupt enable to 0 and bypass to 0,
+  It then flushes the recipient masters' micro-TLBs while those masters are
+  drained. An attach next sets the new masters' interrupt enable to 0 and bypass to 0,
   as `sunxi_enable_device_iommu` does. Neither writes a bank's directory base,
   enable or global flush, which other attached masters depend on. The new
   masters count as attached before their first micro write, so a failure
   among those writes still lets a detach return them to bypass.
 - **Unmap.** The owner clears the entries, then invalidates the TLB and the
   page-walk cache over each span. Linux invalidates before clearing; clearing
-  first prevents later walks from caching the old entries. The allocator
-  releases the addresses after both invalidations finish. Second-level tables
-  stay allocated until the last detach.
+  first prevents later walks from caching the old entries. The owner then
+  flushes the drained masters' micro-TLBs before returning the addresses.
+  The flush writes each master's request and waits 10 microseconds, as in
+  `sunxi_tlb_flush` in `sunxi-iommu-v2.c:516–546`. The bank range registers
+  have no documented guarantee of micro-TLB coverage. Second-level tables stay
+  allocated until the last detach.
 - **Detach.** The owner reads each detached master's fault words into its
   fault record, then returns the master to bypass. If another master remains
   attached, the OS unmaps the detached masters' spans and releases their
@@ -299,8 +303,9 @@ reservations and unmapped guard pages also occupy address space.
   leaves the owner in its fault state for the lifetime; later attaches are
   refused, and detach still runs. The owner keeps the first failure's step and
   register offset, and for a register that does not read back its write, the
-  value read. An unresolved hardware update retains the affected reservations
-  and prevents further allocation for that IOMMU lifetime.
+  value read. A failed hardware update retires the address space for that
+  IOMMU lifetime. Reservations left linked after a faulted partial detach
+  stay unavailable even when the last detach frees the tables.
 
 The owner is the only IOMMU programmer in an OS image. The OS build refuses
 `SUNSTONE_A733_OS_USB_JPEG`, whose decoder still programs the banks through
@@ -336,8 +341,10 @@ both decoder masters attached. The highest reserved address stays at
 `0x14004000` (exclusive). Restoring bump allocation exhausts the space
 on operation 60. The model also checks decoder mappings and guard pages
 through G2D detach, and reservation retention after an invalidation readback
-failure. The later-attach, unmap, reuse and partial-detach sequences have host
-evidence.
+failure. It models a stale micro-TLB entry both on unmap and on transfer to a
+different recipient. A mutant that omits the unmap micro-TLB flush leaves the
+old translation accessible. The later-attach, unmap, reuse and partial-detach
+sequences have host evidence.
 
 ## Sources and focused evidence
 

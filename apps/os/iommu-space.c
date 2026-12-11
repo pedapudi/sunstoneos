@@ -52,7 +52,7 @@ int os_iommu_space_release(struct os_iommu_space *s, struct os_iommu_iova *range
     struct os_iommu_iova **slot = &s->ranges;
     while(*slot && *slot != range) slot = &(*slot)->next;
     if(!*slot || s->owner.state == A733_IOMMU_OWNER_FAULT) return -1;
-    if(range->mapped.bytes && a733_iommu_owner_unmap(&s->owner, &range->mapped, 1) != 1) return -1;
+    if(range->mapped.bytes && a733_iommu_owner_unmap(&s->owner, range->masters, &range->mapped, 1) != 1) return -1;
     forget(slot);
     return 1;
 }
@@ -71,7 +71,7 @@ static int install(struct os_iommu_space *s, uint16_t masters, const struct a733
     for(unsigned i = 0; i < count; ++i)
         if(!pending(s, masters, &spans[i])) return -1;
     const int result = attach ? a733_iommu_owner_attach(&s->owner, masters, spans, count) :
-        (s->owner.attached & masters) == masters ? a733_iommu_owner_map(&s->owner, spans, count) : -1;
+        a733_iommu_owner_map(&s->owner, masters, spans, count);
     if(result == 1)
         for(unsigned i = 0; i < count; ++i) pending(s, masters, &spans[i])->mapped = spans[i];
     return result;
@@ -93,8 +93,8 @@ int os_iommu_space_detach(struct os_iommu_space *s, uint16_t masters)
     for(const struct os_iommu_iova *r = s->ranges; r; r = r->next)
         if((r->masters & masters) && r->masters != masters) return -1;
     if((s->owner.attached & masters) && a733_iommu_owner_detach(&s->owner, masters) != 1) return -1;
-    /* An incomplete register or table operation can leave mappings even for a master whose attach failed.
-     * Keep those ranges until the last detach has disabled the banks and released the tables. */
+    /* An incomplete update can leave entries even for a master whose attach failed. A fault retires
+     * the address space for this IOMMU lifetime, including ranges left linked after partial detach. */
     if(s->owner.state == A733_IOMMU_OWNER_FAULT && (s->owner.directory || s->owner.clock_held)) return 1;
     struct os_iommu_iova **slot = &s->ranges;
     while(*slot) {
@@ -103,7 +103,7 @@ int os_iommu_space_detach(struct os_iommu_space *s, uint16_t masters)
             slot = &r->next;
             continue;
         }
-        if(s->owner.attached && r->mapped.bytes && a733_iommu_owner_unmap(&s->owner, &r->mapped, 1) != 1) return -1;
+        if(s->owner.attached && r->mapped.bytes && a733_iommu_owner_unmap(&s->owner, masters, &r->mapped, 1) != 1) return -1;
         forget(slot);
     }
     return 1;

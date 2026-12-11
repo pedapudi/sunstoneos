@@ -52,6 +52,13 @@ struct access { char op; uint32_t offset, value; };
 static struct access trace[4096];
 static unsigned traced;
 static int failures;
+/* The churn model conservatively keeps micro-TLB entries through bank-only range invalidations. */
+static int cache_micros;
+struct micro_entry {
+    uint64_t iova, physical, flush_at;
+    unsigned access;
+};
+static struct micro_entry micro_entries[A733_IOMMU_OWNER_MASTERS];
 
 #define CHECK(c) do { if(!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); ++failures; } } while(0)
 
@@ -71,6 +78,11 @@ static int wr(void *c, uint32_t off, uint32_t v)
     regs[off / 4] = off == stuck_offset ? stuck_value : v;
     if(prefetch_shared && (off == 0x2c || off == 0x1002c)) regs[0x2c / 4] = regs[0x1002c / 4] = v;
     if(traced < 4096) trace[traced++] = (struct access){'W', off, v};
+    if(cache_micros && v == 1)
+        for(unsigned id = 0; id < A733_IOMMU_OWNER_MASTERS; ++id) {
+            const struct a733_iommu_master *m = a733_iommu_master(id);
+            if(m && off == m->micro_offset + 0x18) micro_entries[id].flush_at = now + 10;
+        }
     return 1;
 }
 static int table(void *c, size_t bytes, size_t align, uint32_t **cpu, uint64_t *pa)
@@ -109,6 +121,16 @@ static int walk(unsigned id, uint64_t iova, unsigned access, uint64_t *pa)
     const struct a733_iommu_master *m = a733_iommu_master(id);
     const uint32_t bank = m->bank * 0x10000u;
     if(regs[(bank + 0x14) / 4] != 1 || regs[(m->micro_offset + 4) / 4] != 0) return -1;
+    struct micro_entry *cached = &micro_entries[id];
+    const uint64_t page = iova & ~UINT64_C(4095);
+    if(cache_micros) {
+        if(cached->flush_at && now >= cached->flush_at) *cached = (struct micro_entry){0};
+        if(cached->access && cached->iova == page) {
+            if((cached->access & access) != access) return -1;
+            *pa = cached->physical | (iova & 4095);
+            return 1;
+        }
+    }
     const uint64_t dir = (uint64_t)regs[(bank + 0x20) / 4] << 14;
     if(dir < ARENA_PHYSICAL || dir >= ARENA_PHYSICAL + ARENA_BYTES) return -1;
     const uint32_t d = word_at(dir + (iova >> 22) * 4);
@@ -118,6 +140,7 @@ static int walk(unsigned id, uint64_t iova, unsigned access, uint64_t *pa)
     const unsigned granted = ((e & 4) ? A733_IOMMU_READ : 0) | ((e & 8) ? A733_IOMMU_WRITE : 0);
     if((granted & access) != access) return -1;
     *pa = entry_pa(e) | (iova & 4095);
+    if(cache_micros) *cached = (struct micro_entry){.iova = page, .physical = entry_pa(e), .access = granted};
     return 1;
 }
 static int walks(unsigned id, const struct a733_iommu_span *s, unsigned n)
@@ -152,6 +175,7 @@ static void space_churn(void)
     struct a733_iommu_span decode = {0, 0x88000000, page, 2};
     arena_used = traced = 0;
     memset(regs, 0, sizeof(regs));
+    cache_micros = 1;
     CHECK(a733_iommu_owner_init(&space.owner, &ops, NULL) == 1);
     CHECK(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) == 1);
     CHECK(os_iommu_space_reserve(&space, page, page, &g2d[1].iova, &command, g2d_master, 0) == 1);
@@ -168,8 +192,12 @@ static void space_churn(void)
     unsigned completed = 0;
     for(; completed < 1000; ++completed) {
         if(completed) {
+            CHECK(walk(10, g2d[0].iova, 1, &pa) == 1 && pa == g2d[0].physical);
             if(os_iommu_space_release(&space, &region) != 1) break;
-            CHECK(walk(10, g2d[0].iova, 1, &pa) == -1);
+            if(walk(10, g2d[0].iova, 1, &pa) != -1) {
+                CHECK(!"G2D micro-TLB kept an unmapped translation");
+                break;
+            }
             g2d[0].physical = completed % 2 ? 0x90000000 : 0x80000000;
             if(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) != 1 ||
                os_iommu_space_map(&space, g2d_master, g2d, 1) != 1) break;
@@ -192,6 +220,18 @@ static void space_churn(void)
           g2d[0].iova == first);
     CHECK(os_iommu_space_attach(&space, g2d_master, g2d, 1) == 1);
     CHECK(walks(10, g2d, 1));
+
+    /* Model an old translation prefetched by the recipient before its neighbor changes owners. */
+    CHECK(walk(6, first, 1, &pa) == 1 && pa == g2d[0].physical);
+    CHECK(os_iommu_space_release(&space, &region) == 1);
+    struct a733_iommu_span incoming = {0, 0x98000000, page, 1};
+    CHECK(os_iommu_space_reserve(&space, page, page, &incoming.iova, &pending, decoder_masters, 0) == 1 &&
+          incoming.iova == first);
+    CHECK(os_iommu_space_map(&space, decoder_masters, &incoming, 1) == 1);
+    CHECK(walk(6, first, 1, &pa) == 1 && pa == incoming.physical);
+    CHECK(os_iommu_space_release(&space, &pending) == 1);
+    CHECK(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) == 1);
+    CHECK(os_iommu_space_map(&space, g2d_master, g2d, 1) == 1);
 
     /* Fail readback of the cache invalidation's final clear. No address can be handed out after that failure. */
     stuck_offset = 0x1006c; stuck_value = 1;
@@ -361,7 +401,7 @@ int main(void)
     CHECK(a733_iommu_owner_attach(&o, 1u << 9, overlap, 1) == -1);
     CHECK(a733_iommu_owner_attach(&o, 1u << 4, fresh, 1) == -1);
     CHECK(a733_iommu_owner_attach(&o, 1u << 10, fresh, 1) == -1);
-    CHECK(a733_iommu_owner_map(&o, overlap, 1) == -1);
+    CHECK(a733_iommu_owner_map(&o, 1u << 10, overlap, 1) == -1);
     CHECK(traced == mark && o.state == A733_IOMMU_OWNER_ACTIVE);
 
     /* 6 */
@@ -374,13 +414,13 @@ int main(void)
     {
         const unsigned tables = o.tables;
         const struct a733_iommu_span cross[] = {{0x303fe000, 0x52000000, 0x4000, A733_IOMMU_READ | A733_IOMMU_WRITE}};
-        CHECK(a733_iommu_owner_map(&o, cross, 1) == 1 && o.tables == tables + 2);
+        CHECK(a733_iommu_owner_map(&o, 1u << 7, cross, 1) == 1 && o.tables == tables + 2);
         CHECK(walks(7, cross, 1));
-        CHECK(a733_iommu_owner_unmap(&o, &decoder[0], 1) == 1);
+        CHECK(a733_iommu_owner_unmap(&o, (1u << 6) | (1u << 7), &decoder[0], 1) == 1);
         uint64_t pa;
         CHECK(walk(6, 0x20000000, A733_IOMMU_READ, &pa) == -1 && walks(6, &decoder[1], 1));
         const struct a733_iommu_span wrong[] = {{0x20400000, 0x51300000, 0x1000, A733_IOMMU_READ}};
-        CHECK(a733_iommu_owner_unmap(&o, wrong, 1) == -1);
+        CHECK(a733_iommu_owner_unmap(&o, 1u << 6, wrong, 1) == -1);
     }
 
     /* 8, with 11: master 10's fault words are read before its bypass. */

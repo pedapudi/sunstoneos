@@ -581,9 +581,12 @@ static int frame_prepare(struct ve_slot *f,unsigned seq)
                 ve.region[0]=j->input_region;ve.region[1]=j->output_region;
                 if(!map_extent(&ve.buffer[0],(uint8_t *)(uintptr_t)in->base,(uint32_t)in->bytes,(uint32_t)in->bytes)||
                    !map_extent(&ve.buffer[1],(uint8_t *)(uintptr_t)out->base,(uint32_t)out->bytes,(uint32_t)out->bytes)){
-                    (void)os_iommu_release(&ve.buffer[0].range);
-                    ve.buffer[0].cpu=NULL;
-                    r=refuse(VE_STEP_ENCODE_MEMORY,0);f->prepared=2;return r;
+                    const int released=os_iommu_release(&ve.buffer[0].range);
+                    if(released==1){
+                        ve.buffer[0].cpu=NULL;
+                        r=refuse(VE_STEP_ENCODE_MEMORY,0);
+                    }else r=fail(VE_STEP_ENCODE_MEMORY,0);
+                    f->prepared=2;return r;
                 }
             }
             f->src=(uint8_t *)(uintptr_t)(in->base+j->input_offset);
@@ -798,6 +801,13 @@ static int h264_scratch(const struct a733_h264_encode_sizes *z,uint32_t picture_
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)ve.h264.scratch[0].cpu,ve.h264.scratch[0].mapped))return 0x30;
     return 0;
 }
+static int refuse_scratch(unsigned step)
+{
+    int released=1;
+    for(unsigned i=0;i<8;++i)
+        if(os_iommu_release(&ve.h264.scratch[i].range)!=1)released=0;
+    return released?refuse(VE_STEP_ENCODE_MEMORY,step):fail(VE_STEP_ENCODE_MEMORY,step);
+}
 /* The slice header's first bytes, written by the CPU ahead of the device's entropy data. */
 static int h264_prime(void *cookie,uint64_t token,unsigned ordinal,size_t cursor,uint64_t d)
 {
@@ -878,15 +888,13 @@ static int h264_prepare(struct ve_slot *f,unsigned seq)
                     picture_bytes=out->bytes>A733_H264_ENCODE_MAX_RING_BYTES?A733_H264_ENCODE_MAX_RING_BYTES:(uint32_t)out->bytes;
                 const int e=h264_scratch(&z,picture_bytes);
                 if(e){
-                    for(unsigned i=0;i<8;++i)(void)os_iommu_release(&h->scratch[i].range);
-                    r=refuse(VE_STEP_ENCODE_MEMORY,(uint32_t)e);f->prepared=2;return r;
+                    r=refuse_scratch((uint32_t)e);f->prepared=2;return r;
                 }
                 h->z=z;h->picture_bytes=picture_bytes;h->width=j->width;h->height=j->height;h->stride=j->stride;h->format=fmt-1u;
                 h->hlen=(unsigned)a733_h264_encode_headers(j->width,j->height,h->headers);
                 static const struct a733_h264_encode_platform_ops ops={0,0,0,h264_prime,h264_copied,0,0,0,0};
                 if(!h->hlen||!a733_h264_encode_platform_attach(&h->plat,&ve.platform.encoder,&ops,NULL)){
-                    for(unsigned i=0;i<8;++i)(void)os_iommu_release(&h->scratch[i].range);
-                    r=refuse(VE_STEP_ENCODE_MEMORY,0x20);f->prepared=2;return r;
+                    r=refuse_scratch(0x20);f->prepared=2;return r;
                 }
                 h->allocated=1;
             }

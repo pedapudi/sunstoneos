@@ -412,12 +412,14 @@ static void record_owner(struct ss_g2d_done *d)
 }
 /* The operation's regions mapped for master 10, with the command page: an attach at the open's first operation; later,
  * an unmap of each mapped region the operation does not use with the same access, then a map of each one missing. */
-static void unreserve(const unsigned *slots,unsigned n)
+static int unreserve(const unsigned *slots,unsigned n)
 {
+    int released=1;
     for(unsigned k=0;k<n;++k){
-        (void)os_iommu_release(&g2d.maps[slots[k]].range);
-        g2d.maps[slots[k]].region=0;
+        if(os_iommu_release(&g2d.maps[slots[k]].range)==1)g2d.maps[slots[k]].region=0;
+        else released=0;
     }
+    return released;
 }
 static int map_regions(const struct need *need,unsigned count)
 {
@@ -439,22 +441,23 @@ static int map_regions(const struct need *need,unsigned count)
     }
     struct a733_iommu_span fresh[3];
     unsigned slots[2],n=0;
+    uint32_t refused_region;
     for(unsigned k=0;k<count;++k){
         if(present>>k&1)continue;
         const struct large_slot *l=need[k].slot;
         unsigned i=0;
         while(i<2&&g2d.maps[i].region)++i;
-        if(i==2){unreserve(slots,n);return run_refuse(G2D_STEP_RUN_IOVA,0xfffe);}
+        if(i==2){refused_region=0xfffe;goto refuse_iova;}
         fresh[n]=(struct a733_iommu_span){0,l->base,l->bytes,need[k].access};
         if(os_iommu_iova(l->bytes,UINT64_C(0x200000),&fresh[n].iova,&g2d.maps[i].range,1u<<G2D_MASTER,0)!=1){
-            unreserve(slots,n);return run_refuse(G2D_STEP_RUN_IOVA,need[k].region);
+            refused_region=need[k].region;goto refuse_iova;
         }
         /* Reserved for this region now, so the next missing region takes the other entry; published on success. */
         g2d.maps[i].region=UINT32_MAX;slots[n++]=i;
     }
     if(!g2d.attached){
         if(os_iommu_iova(G2D_RCQ_BYTES,G2D_RCQ_BYTES,&g2d.rcq_iova,&g2d.rcq_range,1u<<G2D_MASTER,0)!=1){
-            unreserve(slots,n);return run_refuse(G2D_STEP_RUN_IOVA,0xffff);
+            refused_region=0xffff;goto refuse_iova;
         }
         fresh[n]=(struct a733_iommu_span){g2d.rcq_iova,(uint64_t)(uintptr_t)g2d.rcq,G2D_RCQ_BYTES,A733_IOMMU_READ};
         d->surface_physical=need[0].slot->base;
@@ -471,12 +474,11 @@ static int map_regions(const struct need *need,unsigned count)
         }
         record_owner(d);d->iommu_refused=o->refused_word;d->directory_physical=o->directory_physical;
         if(r!=1){
-            unreserve(slots,n);
-            /* A refusal with no write leaves the IOMMU closed; anything else is a fault of the session. The fault
-             * value keeps the owner's step and the whole 17-bit register offset. */
+            /* A clean refusal can be retried only after the pending addresses have been returned. */
             if(o->state!=A733_IOMMU_OWNER_FAULT){
-                (void)os_iommu_release(&g2d.rcq_range);
-                return run_refuse(G2D_STEP_RUN_ATTACH,o->refused_word);
+                const int regions_released=unreserve(slots,n);
+                if(os_iommu_release(&g2d.rcq_range)==1&&regions_released)
+                    return run_refuse(G2D_STEP_RUN_ATTACH,o->refused_word);
             }
             return fail(G2D_STEP_RUN_ATTACH,o->fault_step<<20|(o->fault_word&0xfffff));
         }
@@ -486,7 +488,6 @@ static int map_regions(const struct need *need,unsigned count)
          * was refused, which no prefetch word can be. */
         if(os_iommu_prefetch(d->iommu_prefetch)!=1)d->iommu_prefetch[0]=d->iommu_prefetch[1]=UINT32_MAX;
     }else if(n&&os_iommu_map(fresh,n,1u<<G2D_MASTER)!=1){
-        unreserve(slots,n);
         record_owner(d);
         return fail(G2D_STEP_RUN_MAP,os_iommu_owner()->fault_step<<20|(os_iommu_owner()->fault_word&0xfffff));
     }
@@ -495,6 +496,9 @@ static int map_regions(const struct need *need,unsigned count)
         g2d.maps[slots[f]].region=need[k].region+1;g2d.maps[slots[f]].span=fresh[f];++f;
     }
     return 1;
+refuse_iova:
+    if(!unreserve(slots,n))return fail(G2D_STEP_RUN_IOVA,refused_region);
+    return run_refuse(G2D_STEP_RUN_IOVA,refused_region);
 }
 /* The whole 64-byte lines a plane of height rows of stride bytes at offset touches; they lie in its page-aligned
  * region, and the rows' padding is the application's own memory. */
