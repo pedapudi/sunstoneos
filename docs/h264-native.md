@@ -894,7 +894,7 @@ to the compressed input and read/write access to frame and scratch spans.
 It leaves unmapped gaps between the spans.
 
 The owner programs the registers in the order specified above. The
-[Cedrus H.264 interrupt handler](../video-codecs.md) checks the slice decode,
+[Cedrus H.264 interrupt handling](https://github.com/torvalds/linux/blob/70dd4ee72eb2d5793c62e71c14e3aba78e5a4e56/drivers/staging/media/sunxi/cedrus/cedrus_h264.c#L486) checks the slice decode,
 decode error and data-request bits, disables the source and clears the
 latched status. SunstoneOS arms INTID 81 before the final decode trigger.
 The interrupt wakes the owner through its precise deadline wait.
