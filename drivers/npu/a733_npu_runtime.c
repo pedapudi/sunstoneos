@@ -241,30 +241,21 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
     if (bounds && bounds->per_graph && (capacity || slots > count)) return NPU_DECLARATION_MODEL;
     if (capacity > UINT32_MAX - count) return NPU_DECLARATION_MODEL;
     const size_t entries_all = (size_t)count + capacity;
-    /* The graphs' tensor counts, from their headers. */
-    unsigned max_entries = 0;
     const uint64_t lay_begin = parts_now(rt);
-    uint64_t decode_pass = 0;
-    for (unsigned m = 0; m < count; ++m) {
-        struct nbg_model view;
-        if (models[m].shares) {
-            /* A copy names an earlier graph of its own, holds the same graph, and keeps its slot (per_graph): it is laid out
-             * once, as that graph. */
-            const unsigned o = models[m].shares - 1;
-            if (!bounds || !bounds->per_graph || o >= m || models[o].shares || models[o].data != models[m].data ||
-                models[o].bytes != models[m].bytes) return NPU_DECLARATION_MODEL;
-            continue;
-        }
-        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) ||
-            nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
-        const size_t e = nbg_assembly_layout_entries(&view);
-        if (!e || e > UINT_MAX) return NPU_DECLARATION_MODEL;
-        if (e > max_entries) max_entries = (unsigned)e;
-    }
-    if (rt) { decode_pass = parts_now(rt) - lay_begin; rt->parts.decode_us += decode_pass; }
+    unsigned max_entries = 0;
     struct record *records = NULL;
     struct nbg_allocation_requirement *one_table = NULL;
     if (!rt) {
+        /* The counting pass reuses one layout table. Size it before writing any layout. Native prepare allocates
+         * each table as it decodes its model, so it can open and admit each graph in the same pass. */
+        for (unsigned m = 0; m < count; ++m) {
+            if (models[m].shares) continue;
+            struct nbg_model view;
+            if (nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
+            const size_t entries = nbg_assembly_layout_entries(&view);
+            if (!entries || entries > UINT_MAX) return NPU_DECLARATION_MODEL;
+            if (entries > max_entries) max_entries = (unsigned)entries;
+        }
         if (!bounds || !bounds->scratch || bounds->scratch_bytes < scratch_need(count, max_entries) ||
             ((uintptr_t)bounds->scratch & 7)) return NPU_DECLARATION_MEMORY;
         one_table = bounds->scratch;
@@ -290,6 +281,8 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
         if (models[m].shares) {
             /* The original's plan, table included; no region of the copy exceeds the original's, so z is unchanged. */
             const unsigned o = models[m].shares - 1;
+            if (!bounds || !bounds->per_graph || o >= m || models[o].shares || models[o].data != models[m].data ||
+                models[o].bytes != models[m].bytes) return NPU_DECLARATION_MODEL;
             if (rt) plans[m] = plans[o];
             if (records) {
                 records[m] = records[o];
@@ -298,10 +291,15 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
             continue;
         }
         const uint64_t o0 = parts_now(rt);
-        (void)nbg_model_open(models[m].data, models[m].bytes, &view);
+        if (nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
+        const size_t entries = nbg_assembly_layout_entries(&view);
+        if (!entries || entries > UINT_MAX) return NPU_DECLARATION_MODEL;
+        if (entries > max_entries) {
+            if (!rt) return NPU_DECLARATION_MODEL;
+            max_entries = (unsigned)entries;
+        }
         open_us += parts_now(rt) - o0;
-        const unsigned entries = (unsigned)nbg_assembly_layout_entries(&view);
-        struct nbg_assembly_layout one = {.buffers = one_table, .capacity = entries}, *plan = &one;
+        struct nbg_assembly_layout one = {.buffers = one_table, .capacity = (unsigned)entries}, *plan = &one;
         if (rt) {
             plans[m].buffers = take_meta(b, (size_t)entries * sizeof(struct nbg_allocation_requirement));
             plans[m].capacity = entries;
