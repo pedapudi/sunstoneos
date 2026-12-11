@@ -407,6 +407,8 @@ a733_cached_cold_vectors:
 .macro el1_vector handler, mitigate=0
 .Lvector\@:
     .if \mitigate
+    // These slots enter the terminal fault path. It records ESR and the
+    // vector slot and never resumes the interrupted x16.
     clear_bhb nsh
     .endif
 #ifdef SUNSTONE_A733_FAULT_PAGE
