@@ -3,7 +3,7 @@
 **Status: implemented.**
 
 The OS exposes baseline JPEG decode and JPEG and H.264 encode. The
-standalone H.264 and HEVC decoders and DI301 deinterlacer have host evidence.
+returning H.264 and HEVC diagnostics and standalone DI301 deinterlacer have host evidence.
 
 **Board-qualified scope:** One returning board run decoded 64 exact 48-by-32 JPEG frames under a single
 open on port 3-1. Board runs also cover JPEG encoding through 1080p and
@@ -15,8 +15,8 @@ H.264 encoding at VGA and 720p. See the [video evidence](../evidence/video.jsonl
 | --- | --- | --- |
 | VE0 cold start | Passed on port 3-1 at the vendor 624 MHz point | The sequence configures PLL_VE0 with N=78 and P0=3 once per power lifetime. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact frames on one open with INTID 81 and a clean return | The 48-by-32 fixture took 642.0 µs for the first owner request and 343.8 µs median from application submission to pixel publication across warm frames. Median warm trigger-to-IRQ was 12.8 µs. The API admits input up to 1920 by 1080. Larger-frame throughput and idle power remain open. [Decoder service](../video-decode-os.md#board-stages) |
-| H.264 decode | Standalone host-checked startup and programmed decode | The retained full-HD profile admits pictures up to 1920 by 1080 under its declared reference limits. Board timing and pixels remain unmeasured. The current fixture requires whole-board power removal after the run. [H.264 native](../h264-native.md) |
-| HEVC decode | Standalone host-checked startup and programmed decode | The current Main 8-bit fixture uses two 640-by-480 pictures. Board timing and pixels remain unmeasured. The fixture retains DMA mappings and requires whole-board power removal. [HEVC native](../hevc-native.md) |
+| H.264 decode | Returning diagnostic host-tested on a 48-by-32 Baseline IDR/P pair | The returning fixture reports engine and owner timing and verifies packed YU12 pixels. The separate retained full-HD profile admits pictures up to 1920 by 1080 under its declared reference limits. [H.264 native](../h264-native.md) |
+| HEVC decode | Returning diagnostic host-tested on a 640-by-480 Main 8-bit IDR/P pair | The returning fixture reports engine and owner timing and verifies packed NV12 pixels. [HEVC native](../hevc-native.md) |
 | DI301 deinterlacing | Standalone host evidence | See the DI301 fixture's [hardware limits and preparation](../deinterlace-preparation.md). |
 | VE1 cold start | Passed on the board at the vendor 624 MHz point | The returning encoder acquires power domain 3 and programs PLL_VE1. [Encoder design](../designs/video-encode.md#the-cold-start-of-the-encoder) |
 | JPEG encode | Board-measured YUV 4:2:0 formats and sizes through 1080p | Quality 75 streaming reached 871 pictures/s at VGA and 296 pictures/s at 720p. [Encoder design](../designs/video-encode.md#the-service-and-the-interface) |
@@ -25,7 +25,7 @@ H.264 encoding at VGA and 720p. See the [video evidence](../evidence/video.jsonl
 ## Open work
 
 1. Qualify sustained decode at larger JPEG sizes and validate fault recovery on the board.
-2. Add returning H.264 and HEVC fixtures with measured output, retirement and recovery.
+2. Run the H.264 and HEVC fixtures on the board to measure output, interrupt delivery and retirement.
 3. Qualify DI301 arithmetic, interrupt delivery and drain.
 4. Add encoder rate control, unique per-picture inputs and wider modes, quality and geometry.
 
