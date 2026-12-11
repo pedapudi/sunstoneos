@@ -71,12 +71,12 @@ struct hid_result {
     uint64_t elapsed_us, peripheral_us;
     struct central_result central[CENTRAL_LINKS];
 #ifdef BLUETOOTH_HID_CARD_BONDS
-    uint64_t phase, file_bytes, data_written, metadata_written;
+    uint64_t phase, file_bytes, data_written, metadata_written, interval_us;
 #endif
 };
 _Static_assert(sizeof(struct peer_input) == 48, "BlueZ fixture input size");
 #ifdef BLUETOOTH_HID_CARD_BONDS
-_Static_assert(sizeof(struct hid_result) == 160, "host.py SD result size");
+_Static_assert(sizeof(struct hid_result) == 168, "host.py SD result size");
 #else
 _Static_assert(sizeof(struct hid_result) == 128, "host.py result size");
 #endif
@@ -181,6 +181,10 @@ static int next(void)
             if (r != 1) return failed(REQUEST, r);
             continue;
         }
+#ifdef BLUETOOTH_HID_CARD_BONDS
+        if (central && event.link == link && event.type == SS_BLE_EVENT_PARAMS_UPDATED && !event.status)
+            result.interval_us = 1250u * event.params.interval_min;
+#endif
         int handled = security_event();
         if (handled < 0) return 0;
         /* A security event itself can satisfy a stage's completion condition. */
@@ -216,13 +220,19 @@ static int scan_and_connect(int reconnect)
     }
     if (result.error) return 0;
     ++result.stage;
-    r = ss_ble_connect(type, address, NULL, CONNECT_MS, &link);
+    /* Core 5.4 Vol 6 Part B 4.5.1 allows 6 x 1.25 ms. A peer can
+     * request a different interval through the SDK parameter exchange. */
+    const struct ss_ble_params hid_params = { .interval_min = 6, .interval_max = 6, .supervision = 0x2a };
+    r = ss_ble_connect(type, address, &hid_params, CONNECT_MS, &link);
     memset(address, 0, sizeof(address));
     if (r != 1) return failed(REQUEST, r);
     while (next()) {
         if (event.type != SS_BLE_EVENT_CONNECTED || event.link != link) continue;
         if (event.status) return failed(PROTOCOL, event.status);
         central->connected = 1;
+#ifdef BLUETOOTH_HID_CARD_BONDS
+        result.interval_us = 1250u * event.params.interval_min;
+#endif
         return 1;
     }
     return 0;

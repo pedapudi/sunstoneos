@@ -289,7 +289,9 @@ syncs the file and unmounts and closes the card before the runner retires the
 session. The restore phase opens the card with writes disabled, loads the
 same file before connecting, and requires the stored-key encryption event
 and both protected HID reports. It fails on a new bond event or any card
-write. One BlueZ fixture process retains its bond across both sessions.
+write. One BlueZ fixture process retains its bond across both sessions. The
+fixture requests the 7.5 ms minimum interval in Core 5.4 Vol 6 Part B 4.5.1.
+The SD result records the negotiated interval, including peer updates.
 
 Physical HID peripherals and bond persistence across a board power cycle
 still need qualification.

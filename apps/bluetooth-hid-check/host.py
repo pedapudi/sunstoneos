@@ -5,9 +5,9 @@ import struct
 HEADER = struct.Struct('<IIi5I2Q')
 CENTRAL = struct.Struct('<8IQ')
 RESULT_BYTES = HEADER.size + 2 * CENTRAL.size
-SD = struct.Struct('<4Q')
+SD = struct.Struct('<5Q')
 SD_RESULT_BYTES = RESULT_BYTES + SD.size
-SD_FIELDS = ('phase', 'file_bytes', 'data_written', 'metadata_written')
+SD_FIELDS = ('phase', 'file_bytes', 'data_written', 'metadata_written', 'interval_us')
 STAGES = (
     'starting', 'first-scan', 'first-connect', 'first-rendezvous', 'first-pair', 'first-hid', 'first-close',
     'bond-reload', 'second-scan', 'second-connect', 'second-rendezvous', 'second-encrypt', 'second-hid',
@@ -83,4 +83,7 @@ def failures(result):
                 errors.append(f'{name} was {got!r}, expected {value!r}.')
         return errors
 
-    return compare(result, expected(phase))
+    errors = compare(result, expected(phase))
+    if phase and result['sd']['interval_us'] < 7500:
+        errors.append('The board did not report a valid connection interval.')
+    return errors
