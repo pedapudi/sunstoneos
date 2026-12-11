@@ -1,6 +1,9 @@
 #include "npu_idle.h"
 #include <stddef.h>
 
+/* The time limits govern these waits. A stalled counter must also terminate them. */
+#define COUNTER_POLL_LIMIT 100000u
+
 static uint64_t us_ticks(const struct npu_idle *p, uint64_t us)
 { return (p->frequency * us + UINT64_C(999999)) / UINT64_C(1000000); }
 void npu_idle_retain(struct npu_idle *p, unsigned site, uint32_t offset, uint32_t value, uint32_t expected)
@@ -37,7 +40,7 @@ static int settle(struct npu_idle *p, uint64_t start, uint64_t budget_start)
 {
     const uint64_t hold = us_ticks(p, 1),
         limit = us_ticks(p, p->strict ? p->part->resume_us : p->part->hard_us);
-    for (unsigned i = 0; i < 100000; ++i) {
+    for (unsigned i = 0; i < COUNTER_POLL_LIMIT; ++i) {
         const uint64_t now = p->ops.now(p->context);
         if (now - budget_start > limit) break;
         if (now - start >= hold) return health(p);
@@ -154,16 +157,33 @@ int npu_idle_resume(struct npu_idle *p)
     if (shader != p->shader_value) p->observed.deviation |= NPU_IDLE_DEV_RESUME_SHADER;
     if (!write_reg(p, part->shader, shader | part->shader_pulse) ||
         !write_reg(p, part->shader, shader & ~part->shader_pulse)) return -1;
-    uint32_t clock_after, shader_after, status;
+    uint32_t clock_after, shader_after;
     if (!read_reg(p, part->clock, &clock_after) || !read_reg(p, part->shader, &shader_after) ||
-        !read_reg(p, part->status, &status)) return -1;
+        !read_reg(p, part->status, &p->observed.resume_status)) return -1;
     p->observed.resume_clock_after = clock_after; p->observed.resume_shader_after = shader_after;
-    p->observed.resume_status = status;
-    if ((status & part->full_idle) != part->full_idle) p->observed.deviation |= NPU_IDLE_DEV_RESUME_STATUS;
     if (clock_after != clock || shader_after != (shader & ~part->shader_pulse))
         p->observed.deviation |= NPU_IDLE_DEV_RESUME_CLOCK | NPU_IDLE_DEV_RESUME_SHADER;
-    const uint64_t now = p->ops.now(p->context), elapsed = now - began,
-        budget = us_ticks(p, part->resume_us);
+    const uint64_t budget = us_ticks(p, part->resume_us);
+    uint64_t now = p->ops.now(p->context);
+    uint32_t seen = p->observed.resume_status;
+    if ((seen & part->full_idle) != part->full_idle) {
+        /* Use the vendor's full-idle predicate before a doorbell or CLOSE.
+         * The remaining resume budget bounds the wait even in non-strict mode. */
+        p->observed.deviation |= NPU_IDLE_DEV_RESUME_STATUS;
+        for (unsigned i = 0; i < COUNTER_POLL_LIMIT && now - began < budget; ++i) {
+            uint32_t status;
+            if (!read_reg(p, part->status, &status)) return -1;
+            now = p->ops.now(p->context);
+            if (now - began > budget) break;
+            seen = status;
+            if ((seen & part->full_idle) == part->full_idle) break;
+        }
+        if ((seen & part->full_idle) != part->full_idle) {
+            npu_idle_retain(p, NPU_IDLE_FULL_IDLE, part->status, seen, part->full_idle);
+            return -1;
+        }
+    }
+    const uint64_t elapsed = now - began;
     p->counters.gated_ticks += began - p->gated_since;
     p->counters.resume_ticks += elapsed;
     if (elapsed > p->counters.resume_max_ticks) p->counters.resume_max_ticks = elapsed;

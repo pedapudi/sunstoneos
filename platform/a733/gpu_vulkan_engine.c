@@ -18,10 +18,12 @@ enum {
      * padding header must fit within half the ring (pvr_cccb.c:41-65). */
     MAX_JOB_BYTES = 4 * PVR_CCCB_HEADER_BYTES + PVR_JOB_TRANSFER_BYTES +
                     3 * sizeof(struct pvr_job_ufo),
-    RING_BYTES = 1024
+    /* The context and its ring share one MIPS page. Reserve the largest
+     * power-of-two ring that leaves room for the fixed context fields. */
+    RING_BYTES = PVR_MIPS_PAGE_BYTES / 2
 };
-_Static_assert(RING_BYTES / 4 < MAX_JOB_BYTES && MAX_JOB_BYTES <= RING_BYTES / 2,
-               "smallest power-of-two ring for a complete engine job");
+_Static_assert(MAX_JOB_BYTES <= RING_BYTES / 2 && RING_BYTES <= PVR_CCCB_MAX_BYTES,
+               "engine job and padding fit the CCCB command contract");
 
 struct fw_engine {
     _Alignas(8) union {
@@ -36,6 +38,8 @@ struct fw_engine {
     _Alignas(64) unsigned char ring[RING_BYTES];
     _Alignas(64) uint32_t timeline;
 };
+_Static_assert(sizeof(struct fw_engine) <= PVR_MIPS_PAGE_BYTES,
+               "one firmware page houses the engine and its ring");
 
 struct a733_vk_engine *a733_vk_engine_lookup(struct a733_vk_engines *set, uint64_t id)
 {

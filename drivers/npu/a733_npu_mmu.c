@@ -49,15 +49,16 @@ static unsigned table_bytes(unsigned shift)
     return size < 64u ? 64u : size;
 }
 
-int a733_npu_mmu_build(void *arena, size_t capacity, uint64_t physical,
-                       const struct a733_npu_region *regions, size_t count,
-                       struct a733_npu_mmu_image *result)
+static int build(void *arena, size_t capacity, uint64_t physical,
+                 const struct a733_npu_region *regions, size_t count,
+                 struct a733_npu_mmu_image *result, int disjoint)
 {
     unsigned shifts[ROOT_ENTRIES] = {0};
     size_t offsets[ROOT_ENTRIES] = {0};
     size_t used = ROOT_BYTES;
     unsigned tables = 0;
     if (!a733_span_incl_nonempty(arena, capacity) || !a733_span_incl_nonempty(result, sizeof(*result)) ||
+        count > SIZE_MAX / sizeof(*regions) ||
         (count && !a733_span_incl_nonempty(regions, count * sizeof(*regions))) ||
         ((uintptr_t)arena & 4095u) || (physical & 4095u) ||
         capacity < ROOT_BYTES || capacity > A733_NPU_MMU_MAX_BYTES || (capacity & 63u) ||
@@ -78,11 +79,15 @@ int a733_npu_mmu_build(void *arena, size_t capacity, uint64_t physical,
             r->physical >= PA_LIMIT || r->bytes > PA_LIMIT - r->physical ||
             r->bytes > VA_LIMIT - r->device ||
             a733_extents_intersect(r->physical, r->bytes, physical, capacity)) return 0;
-        for (size_t j = 0; j < i; ++j) {
-            const struct a733_npu_region *prev = &regions[j];
-            if (a733_extents_intersect(r->device, r->bytes, prev->device, prev->bytes) ||
-                ((r->writable || prev->writable) &&
-                 a733_extents_intersect(r->physical, r->bytes, prev->physical, prev->bytes))) return 0;
+        if (disjoint) {
+            if (i && r->device < (uint64_t)regions[i - 1].device + regions[i - 1].bytes) return 0;
+        } else {
+            for (size_t j = 0; j < i; ++j) {
+                const struct a733_npu_region *prev = &regions[j];
+                if (a733_extents_intersect(r->device, r->bytes, prev->device, prev->bytes) ||
+                    ((r->writable || prev->writable) &&
+                     a733_extents_intersect(r->physical, r->bytes, prev->physical, prev->bytes))) return 0;
+            }
         }
         unsigned first = r->device >> 24;
         unsigned last = (unsigned)(((uint64_t)r->device + r->bytes - 1) >> 24);
@@ -131,4 +136,18 @@ int a733_npu_mmu_build(void *arena, size_t capacity, uint64_t physical,
         .pd_entry = (uint32_t)((physical >> 12) << 4) | 1u, .tables = tables
     };
     return 1;
+}
+
+int a733_npu_mmu_build(void *arena, size_t capacity, uint64_t physical,
+                      const struct a733_npu_region *regions, size_t count,
+                      struct a733_npu_mmu_image *result)
+{
+    return build(arena, capacity, physical, regions, count, result, 0);
+}
+
+int a733_npu_mmu_build_disjoint(void *arena, size_t capacity, uint64_t physical,
+                               const struct a733_npu_region *regions, size_t count,
+                               struct a733_npu_mmu_image *result)
+{
+    return build(arena, capacity, physical, regions, count, result, 1);
 }

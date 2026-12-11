@@ -45,6 +45,12 @@ enum a733_radio_profile_region {
     A733_PROFILE_OWNER_CHECK,  /* one owner check by the SD controller's clock read (host_time, ops.current) */
     A733_PROFILE_REGIONS
 };
+/* Standalone timeline fields outside the paired duration and count indices. */
+enum {
+    A733_PROFILE_TABLE_WRITE_US=96,
+    A733_PROFILE_TABLE_READBACK_US,
+    A733_PROFILE_TABLE_VERIFIED_WORDS
+};
 #ifdef SUNSTONE_RADIO_PROFILE
 struct a733_radio_profile {
     uint64_t ticks[A733_PROFILE_REGIONS]; uint32_t count[A733_PROFILE_REGIONS]; uint32_t on;

@@ -290,10 +290,11 @@ extended-data header bytes. Outgoing packets stay within the 32,768-byte
 payload size that RFC 4253 section 6.1 requires peers to receive.
 [Channel sizing](../../network/ssh/ssh_channel.c), [Transport framing](../../network/ssh/ssh_internal.h)
 
-- **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
-  and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and
-  decrypted in place. Each byte therefore takes one cipher pass and one copy in each direction; the copy costs a
-  small fraction of the cipher's time.
+- **Copies.** An outgoing SFTP read goes from the file provider to the SFTP reply buffer, the channel payload
+  buffer, the transport output queue and the TCP transmit ring. Incoming bytes cross the receive ring, transport
+  input, channel input and SFTP request buffer, with compaction when the transport retains trailing bytes.
+  ChaCha20 and Poly1305 each traverse the bulk packet. [Channel copies](../../network/ssh/ssh_channel.c),
+  [Transport buffers](../../network/ssh/ssh_transport.c), [SFTP buffers](../../network/ssh/ssh_sftp.c)
 - **Channels do not block each other.** Each channel's window is space its consumer already holds, so a packet for a
   channel is always taken from the TCP ring when it arrives, and a stalled channel holds back only its own peer.
 - **Unauthenticated connections.** A peer on the network can open connections without a key, and each one holds its
