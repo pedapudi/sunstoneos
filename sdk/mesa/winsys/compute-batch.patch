@@ -200,23 +200,20 @@
  static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
                                          struct vk_queue_submit *submit)
  {
-@@ -1071,17 +1152,39 @@
+@@ -1071,17 +1152,36 @@
     }
  
     struct pvr_suspended_data suspended_data = {0};
 +   struct pvr_compute_batch batch = {0};
 +   if (device->ws->ops->compute_submit_batch) {
 +      const size_t count = pvr_max_compute_batch(submit);
-+      if (count > SIZE_MAX / sizeof(*batch.jobs))
-+         return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
-+
-+      if (count > 1) {
++      /* Scratch enables an optimization. Allocation refusal leaves the
++       * installed queue waits usable by the original single-job path. */
++      if (count > 1 && count <= SIZE_MAX / sizeof(*batch.jobs)) {
 +         batch.jobs = vk_alloc(&device->vk.alloc,
 +                               count * sizeof(*batch.jobs),
 +                               8,
 +                               VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
-+         if (!batch.jobs)
-+            return vk_error(queue, VK_ERROR_OUT_OF_HOST_MEMORY);
 +      }
 +   }
  

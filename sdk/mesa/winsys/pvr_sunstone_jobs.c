@@ -440,26 +440,55 @@ static void compute_ctx_destroy(struct pvr_winsys_compute_ctx *base)
 }
 
 /* Mesa pvr_drm_job_compute.c:155-215 and include/drm-uapi/pvr_drm.h:1176-1177. */
+static struct ss_gpu_vk_stream
+compute_stream(const struct pvr_winsys_compute_submit_info *info)
+{
+   return (struct ss_gpu_vk_stream){
+      .data = info->fw_stream,
+      .bytes = info->fw_stream_len,
+      .flags = info->flags.prevent_all_overlap | (info->flags.use_single_core << 1),
+   };
+}
+
+static VkResult
+compute_submit(const struct pvr_winsys_compute_ctx *base,
+               const struct pvr_winsys_compute_submit_info *info,
+               UNUSED const struct pvr_device_info *dev_info,
+               struct vk_sync *signal)
+{
+   const struct ss_compute_ctx *ctx = (const struct ss_compute_ctx *)base;
+   const struct ss_gpu_vk_stream stream = compute_stream(info);
+   const struct ss_gpu_vk_dispatch dispatch = {
+      .streams = &stream,
+      .count = 1,
+      .wait = pvr_ss_sync_id(info->wait),
+      .signal = pvr_ss_sync_id(signal),
+   };
+   return engine_submit(base->ws, ctx->id, &dispatch);
+}
+
 static VkResult
 compute_submit_batch(const struct pvr_winsys_compute_ctx *base,
                      const struct pvr_winsys_compute_submit_info *infos,
                      size_t count,
-                     UNUSED const struct pvr_device_info *dev_info,
+                     const struct pvr_device_info *dev_info,
                      struct vk_sync *signal)
 {
    const struct ss_compute_ctx *ctx = (const struct ss_compute_ctx *)base;
    STACK_ARRAY(struct ss_gpu_vk_stream, streams, count);
-   if (!streams)
-      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   if (!streams) {
+      for (size_t i = 0; i < count; i++) {
+         VkResult result = compute_submit(base, &infos[i], dev_info,
+                                          i + 1 == count ? signal : NULL);
+         if (result != VK_SUCCESS)
+            return result;
+      }
+      return VK_SUCCESS;
+   }
 
    for (size_t i = 0; i < count; i++) {
-      const struct pvr_winsys_compute_submit_info *info = &infos[i];
-      assert(!i || !info->wait);
-      streams[i] = (struct ss_gpu_vk_stream){
-         .data = info->fw_stream,
-         .bytes = info->fw_stream_len,
-         .flags = info->flags.prevent_all_overlap | (info->flags.use_single_core << 1),
-      };
+      assert(!i || !infos[i].wait);
+      streams[i] = compute_stream(&infos[i]);
    }
    const struct ss_gpu_vk_dispatch dispatch = {
       .streams = streams,
@@ -470,15 +499,6 @@ compute_submit_batch(const struct pvr_winsys_compute_ctx *base,
    VkResult result = engine_submit(base->ws, ctx->id, &dispatch);
    STACK_ARRAY_FINISH(streams);
    return result;
-}
-
-static VkResult
-compute_submit(const struct pvr_winsys_compute_ctx *base,
-               const struct pvr_winsys_compute_submit_info *info,
-               const struct pvr_device_info *dev_info,
-               struct vk_sync *signal)
-{
-   return compute_submit_batch(base, info, 1, dev_info, signal);
 }
 
 static VkResult
