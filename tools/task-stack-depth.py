@@ -134,6 +134,7 @@ class Image:
         self.callback_markers = defaultdict(dict)
         self.callback_loads = defaultdict(dict)
         self.callback_targets = defaultdict(set)
+        self.call_bounds = {}
         with path.open('rb') as source:
             elf = ELFFile(source)
             if elf['e_machine'] != 'EM_AARCH64' or not elf.little_endian or elf['e_type'] != 'ET_EXEC':
@@ -205,7 +206,7 @@ class Image:
             if len(data) - offset < header.size:
                 raise StackError('truncated callback declaration')
             pc, target, kind, size = header.unpack_from(data, offset)
-            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 9):
+            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 10):
                 raise StackError(f'invalid callback declaration at section offset {offset:#x}')
             payload = data[offset + header.size:offset + size]
             if kind in (4, 5):
@@ -213,6 +214,11 @@ class Image:
                     raise StackError(f'truncated callback table declaration at section offset {offset:#x}')
                 field, stride = struct.unpack_from('<II', payload)
                 payload = payload[8:]
+            if kind == 9:
+                if len(payload) <= 12:
+                    raise StackError(f'truncated call bound at section offset {offset:#x}')
+                caller, maximum = struct.unpack_from('<QI', payload)
+                payload = payload[12:]
             has_detail = kind in (1, 7, 8)
             fields = payload.split(b'\0', 2 if has_detail else 1)
             if len(fields) != (3 if has_detail else 2) or not all(fields[:-1]) or any(fields[-1]):
@@ -244,6 +250,14 @@ class Image:
                 if target:
                     raise StackError(f'{slot}: required callback declaration has a target')
                 requirements[slot].add(fields[1].decode('ascii'))
+            elif kind == 9:
+                # An inlined copy can appear in another caller. Its edges
+                # need a proof of their own.
+                if caller != function.address or not target:
+                    continue
+                key = (caller, target)
+                if target not in self.functions or self.call_bounds.setdefault(key, maximum) != maximum:
+                    raise StackError(f'{slot}: invalid or conflicting call bound')
             elif target:
                 if target not in self.functions:
                     raise StackError(f'{slot}: callback target {target:#x} is not a sized function entry')
@@ -1308,7 +1322,8 @@ def components(nodes):
 
 
 def bounded_transfers(image, nodes, spec):
-    limits = {}
+    limits = {(caller, target, pc): image.call_bounds[caller, target]
+              for caller, edges in nodes.items() for target, pc in edges if (caller, target) in image.call_bounds}
     for caller, sites in spec.get('bounded', {}).items():
         address = image.target(caller)
         for offset, site in sites.items():

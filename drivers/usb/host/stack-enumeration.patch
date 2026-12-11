@@ -1,0 +1,24 @@
+--- host/usbh.c
++++ host/usbh.c
+@@ -2059,4 +2059,9 @@
+       _usbh_data.enumerating_daddr = new_addr;
+-
++
++      #if SUNSTONE_USB_HOST_FIXED
++      // SET_ADDRESS published IDLE before this continuation. No other
++      // control transfer can start on the sole host task before the close.
++      SS_STACK_BOUND_CALLS(process_enumeration, control_xfer_complete, 0);
++      #endif
+       usbh_device_close(dev0_bus->rhport, 0); // close dev0
+       usbh_defer_func_ms_async(ENUM_SET_ADDRESS_RECOVERY_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_SET_ADDRESS_RECOVERY_DELAY);
+@@ -2392,4 +2397,9 @@
+-
++
+   if (!success && daddr <= TOTAL_DEVICES) {
++    #if SUNSTONE_USB_HOST_FIXED
++    // A failed control callback can reenter teardown. The invalid
++    // enumeration address above prevents a second close on that stack.
++    SS_STACK_BOUND_CALLS(enum_teardown, process_enumeration, 1);
++    #endif
+     usbh_device_close(_usbh_data.dev0_bus.rhport, daddr);
+     if (daddr > 0) {

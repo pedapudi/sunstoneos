@@ -106,6 +106,16 @@
                       SS_STACK_SLOT(slot) SS_STACK_SLOT(prerequisite)               \
                       SS_STACK_RECORD_END :::)
 
+/* The caller's code establishes how often its edge to target can be
+ * active on one stack. Zero means the linked edge cannot execute. */
+#define SS_STACK_BOUND_CALLS(caller, target, maximum)                              \
+    __asm__ volatile (SS_STACK_RECORD("%c[destination_symbol]", "9")               \
+                      ".xword %c[source_symbol]\n\t.long %c[depth]\n\t"             \
+                      SS_STACK_SLOT(target) SS_STACK_RECORD_END                    \
+                      :: [source_symbol] "i" ((__UINTPTR_TYPE__)(caller)),         \
+                         [destination_symbol] "i" ((__UINTPTR_TYPE__)(target)),    \
+                         [depth] "i" (maximum))
+
 #else
 
 #define SS_STACK_CALL(slot, pointer) (pointer)
@@ -116,6 +126,7 @@
 #define SS_STACK_ARRAY(slot, table, member) ((void)0)
 #define SS_STACK_EMPTY_IF_DEAD(slot, producer) ((void)0)
 #define SS_STACK_REQUIRE(slot, prerequisite) ((void)0)
+#define SS_STACK_BOUND_CALLS(caller, target, maximum) ((void)0)
 
 #endif
 #endif

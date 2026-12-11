@@ -90,6 +90,7 @@ endif()
 set(board_host_tiny "${board_build}/tinyusb-ss")
 set(board_tiny_stack_patches "${board_root}/drivers/usb/host/stack-usbh.patch"
   "${board_root}/drivers/usb/host/stack-osal-none.patch" "${board_root}/drivers/usb/host/stack-control.patch"
+  "${board_root}/drivers/usb/host/stack-enumeration.patch"
   "${board_root}/drivers/usb/host/stack-msc.patch" "${board_root}/drivers/usb/host/stack-hid.patch"
   "${board_root}/drivers/usb/host/stack-hub.patch")
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${board_root}/drivers/usb/host/superspeed.py"

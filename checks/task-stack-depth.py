@@ -84,6 +84,12 @@ unsigned typed_entry(unsigned n)
 
 unsigned cycle(unsigned n) { return n ? cycle(n - 1) + sink : sink; }
 unsigned bounded_cycle(unsigned n) { return cycle(n & 3); }
+static unsigned declared_cycle(unsigned n)
+{
+    SS_STACK_BOUND_CALLS(declared_cycle, declared_cycle, 3);
+    return n ? declared_cycle(n - 1) + sink : sink;
+}
+unsigned declared_entry(unsigned n) { return declared_cycle(n & 3); }
 unsigned dynamic(unsigned n)
 {
     if (!n) return 0;
@@ -561,6 +567,8 @@ def check(args):
     cycle_call = int(re.search(r'^\s*([\da-f]+):.*\bbl\b.*<cycle>', cycle_dump, re.M)[1], 16)
     bounded = {'cycle': {hex(cycle_call - cycle_start): {'target': 'cycle', 'max_active': 3}}}
     finite = run('bounded-recursion', 'bounded_cycle', bounded=bounded)
+    declared = run('declared-recursion', 'declared_entry')
+    assert declared['bytes'] == frames['declared_entry'] + 4 * frames['declared_cycle']
     assert finite['bytes'] == frames['bounded_cycle'] + 4 * frames['cycle']
     assert [frame[0].split('@', 1)[0] for frame in finite['path']].count('cycle') == 4
     run('unbalanced', 'unbalanced', error='inconsistent SP at control-flow join')

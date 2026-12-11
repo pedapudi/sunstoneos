@@ -204,6 +204,7 @@ bool tuh_task_event_ready(void) {''')
     case ENUM_GET_STRING_LANGUAGE_ID: {''')
     change('host/usbh.c',host)
     for name, patch in (('host/usbh.c', 'stack-usbh.patch'), ('host/usbh.c', 'stack-control.patch'),
+                        ('host/usbh.c', 'stack-enumeration.patch'),
                         ('osal/osal_none.h', 'stack-osal-none.patch'), ('class/msc/msc_host.c', 'stack-msc.patch'),
                         ('class/hid/hid_host.c', 'stack-hid.patch')):
         path=out/name
