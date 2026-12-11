@@ -129,7 +129,10 @@ Full task timing exceeds the 1 µs wake allowance. With RT task timing disabled,
 comparison has one no-reader miss. Core 1 increases by 1.583 µs across the three runs, within its
 2.917 µs base spread. With `top` scanning every 10 ms, cores 2, 5 and 7 exceed the allowance. Core 2
 increases by 1.167 µs against a 1.625 µs spread. Core 5 increases by 6.750 µs against 2.875 µs,
-and core 7 by 1.917 µs against 0.958 µs. Both conditions remain outside real-time qualification.
+and core 7 by 1.917 µs against 0.958 µs. This profile releases core 5 through core 0's tick.
+With `top` active and the real-time cores using their own timers, all seven meet the 1 µs allowance
+against the CPU0-tick controls. Core 5's worst wake falls from 67.458 to 36.500 µs.
+[Scheduler board measurements](../evidence/scheduler.jsonl) (`5dc543a9f`)
 [Interleaved A733 runs](../evidence/sysinfo-latency.jsonl)
 
 [Scheduler](../../kernel/scheduler/freertos.c) · [Accounting](../../runtime/obs-account.c) · [Radio cursor](../../apps/os/core_load.c)
