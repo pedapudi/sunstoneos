@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_jpeg_encode.h"
 #include "a733_range.h"
 #include <string.h>
@@ -8,13 +9,13 @@
 static int fail(struct a733_jpeg_encode_run *s)
 {s->state=A733_JPEG_ENCODE_FAULT;return -1;}
 static int tick(struct a733_jpeg_encode_run *s)
-{uint64_t n;if(s->ops.now_us(s->context,&n)!=1||!a733_deadline_admit(n,&s->last_now,s->deadline))return fail(s);return 1;}
+{uint64_t n;if(SS_STACK_CALL(a733_jpeg_encode_ops.now_us, s->ops.now_us)(s->context,&n)!=1||!a733_deadline_admit(n,&s->last_now,s->deadline))return fail(s);return 1;}
 static int rd(struct a733_jpeg_encode_run *s,uint32_t o,uint32_t *v)
-{return s->ops.read(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
+{return SS_STACK_CALL(a733_jpeg_encode_ops.read, s->ops.read)(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
 static int wr(struct a733_jpeg_encode_run *s,uint32_t o,uint32_t v)
-{return s->ops.write(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
+{return SS_STACK_CALL(a733_jpeg_encode_ops.write, s->ops.write)(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
 static int many(struct a733_jpeg_encode_run *s,const uint32_t (*pairs)[2],unsigned n)
-{return s->ops.write_many(s->context,s->token,pairs,n,s->deadline)==1&&tick(s)==1?1:fail(s);}
+{return SS_STACK_CALL(a733_jpeg_encode_ops.write_many, s->ops.write_many)(s->context,s->token,pairs,n,s->deadline)==1&&tick(s)==1?1:fail(s);}
 uint32_t a733_jpeg_encode_format_code(uint32_t format)
 {
     switch(format){case A733_JPEG_FORMAT_NV12:return 0x00;case A733_JPEG_FORMAT_NV21:return 0x20;
@@ -129,11 +130,11 @@ int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *s)
     int r;uint32_t o,v;uint64_t old;
     switch(s->state){
     case A733_JPEG_ENCODE_ACQUIRE:
-        old=s->token;r=s->ops.acquire(s->context,&s->job,s->deadline,&s->token);
+        old=s->token;r=SS_STACK_CALL(a733_jpeg_encode_ops.acquire, s->ops.acquire)(s->context,&s->job,s->deadline,&s->token);
         if(tick(s)!=1||r<0||(r!=0&&r!=1)||!s->token||(old&&old!=s->token))return fail(s);
         if(r==1)s->state=A733_JPEG_ENCODE_PREPARE;break;
     case A733_JPEG_ENCODE_PREPARE:
-        r=s->ops.prepare(s->context,s->token,&s->job,s->deadline);
+        r=SS_STACK_CALL(a733_jpeg_encode_ops.prepare, s->ops.prepare)(s->context,s->token,&s->job,s->deadline);
         if(tick(s)!=1||r<0||(r!=0&&r!=1))return fail(s);
         if(r==1)s->state=A733_JPEG_ENCODE_RESET_READ;break;
     case A733_JPEG_ENCODE_RESET_READ:
@@ -195,7 +196,7 @@ int a733_jpeg_encode_poll(struct a733_jpeg_encode_run *s)
         if(!s->jpeg_bytes)return fail(s);
         s->bits=v;s->state=A733_JPEG_ENCODE_COPY;break;
     case A733_JPEG_ENCODE_COPY:
-        r=s->ops.copied(s->context,s->token,s->jpeg_bytes,s->deadline);
+        r=SS_STACK_CALL(a733_jpeg_encode_ops.copied, s->ops.copied)(s->context,s->token,s->jpeg_bytes,s->deadline);
         if(tick(s)!=1||r<0||(r!=0&&r!=1))return fail(s);
         if(r==1){s->state=A733_JPEG_ENCODE_COPIED;return 1;}break;
     default:return fail(s);

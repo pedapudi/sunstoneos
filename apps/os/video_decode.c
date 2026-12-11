@@ -203,7 +203,8 @@ static int drain(void *cookie,uint64_t token,uint64_t d)
 /* The executor's write, logged: every decoder write of the picture, in order. */
 static int logged_write(void *v,uint64_t token,uint32_t off,unsigned width,uint32_t value,uint64_t d)
 {
-    const int r=a733_video_platform_jpeg_ops()->write(v,token,off,width,value,d);
+    const int r=SS_STACK_CALL(a733_video_platform_jpeg_ops.write, a733_video_platform_jpeg_ops()->write)
+        (v,token,off,width,value,d);
     if(r==1){
         RECORD(if(vd.writes<VDEC_CHECK_LOG){vd.info.decode.log[vd.writes][0]=off|(uint32_t)width<<24;
             vd.info.decode.log[vd.writes][1]=value;})
@@ -296,6 +297,16 @@ static int tokens(void)
         /* The binding's init checks the pages once, outside every hold; a page that fails the check refuses the
          * service here, before any access. */
         if(!a733_video_unit_native_map())return refuse(VD_STEP_CONFIG,3);
+        SS_STACK_TABLE(a733_video_unit_ops.now_us, platform_ops, now_us);
+        SS_STACK_TABLE(a733_video_unit_ops.enter, platform_ops, enter);
+        SS_STACK_TABLE(a733_video_unit_ops.leave, platform_ops, leave);
+        SS_STACK_TABLE(a733_video_unit_ops.read, platform_ops, read);
+        SS_STACK_TABLE(a733_video_unit_ops.write, platform_ops, write);
+        SS_STACK_TABLE(a733_video_unit_ops.spin_now_us, platform_ops, spin_now_us);
+        SS_STACK_TABLE(a733_video_unit_ops.write_batch, platform_ops, write_batch);
+        SS_STACK_TABLE(a733_video_platform_ops.admit, platform_ops, admit);
+        SS_STACK_TABLE(a733_video_platform_ops.memory, platform_ops, memory);
+        SS_STACK_TABLE(a733_video_platform_ops.drain, platform_ops, drain);
         if(!a733_video_platform_init(&vd.platform,c,&platform_ops,NULL))return refuse(VD_STEP_CONFIG,2);
         vd.initialized=1;
     }
@@ -584,8 +595,13 @@ static int do_decode(void)
             return decode_fault(VD_STEP_DECODE_MEMORY,i);
     }
     struct a733_video_jpeg_ops ops=*a733_video_platform_jpeg_ops();
-    ops.write_many=a733_video_platform_jpeg_write_many;
-    RECORD(ops.write=logged_write;ops.write_many=logged_many;)
+#ifdef SUNSTONE_VIDEO_DECODE_MEASURE
+    ops.write=SS_STACK_BIND(a733_video_jpeg_ops.write, logged_write);
+    ops.write_many=SS_STACK_BIND(a733_video_jpeg_ops.write_many, logged_many);
+#else
+    SS_STACK_REQUIRE(a733_video_jpeg_ops.write, a733_video_platform_jpeg_ops.write);
+    ops.write_many=SS_STACK_BIND(a733_video_jpeg_ops.write_many, a733_video_platform_jpeg_write_many);
+#endif
     const struct a733_video_jpeg_job job={b[0].cpu,j->input_bytes,b[0].iova,input_bytes,b[1].iova,b[1].mapped,
         b[2].iova,b[2].mapped};
     memset(&vd.run,0,sizeof(vd.run));vd.writes=0;vd.drain_step=0;vd.drain_value=0;

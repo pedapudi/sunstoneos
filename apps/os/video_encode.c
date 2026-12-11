@@ -267,7 +267,8 @@ static int copied(void *cookie,uint64_t token,size_t bytes,uint64_t d)
 }
 static int logged_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigned n,uint64_t d)
 {
-    const int r=a733_encode_platform_jpeg_ops()->write_many(v,token,pairs,n,d);
+    const int r=SS_STACK_CALL(a733_encode_platform_jpeg_ops.write_many, a733_encode_platform_jpeg_ops()->write_many)
+        (v,token,pairs,n,d);
     if(r==1)for(unsigned i=0;i<n;++i){
         RECORD(if(ve.writes<VENC_CHECK_LOG){ve.info.encode.log[ve.writes][0]=pairs[i][0];ve.info.encode.log[ve.writes][1]=pairs[i][1];})
         ++ve.writes;
@@ -277,7 +278,8 @@ static int logged_many(void *v,uint64_t token,const uint32_t (*pairs)[2],unsigne
 /* The executor's write, logged: every encoder write of the picture, in order. */
 static int logged_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64_t d)
 {
-    const int r=a733_encode_platform_jpeg_ops()->write(v,token,off,value,d);
+    const int r=SS_STACK_CALL(a733_encode_platform_jpeg_ops.write, a733_encode_platform_jpeg_ops()->write)
+        (v,token,off,value,d);
     if(r==1){
         RECORD(if(ve.writes<VENC_CHECK_LOG){ve.info.encode.log[ve.writes][0]=off;ve.info.encode.log[ve.writes][1]=value;})
         ++ve.writes;
@@ -353,6 +355,16 @@ static int tokens(void)
         static const struct a733_encode_platform_ops platform_ops={op_now,admit,memory,copied,op_enter,op_leave,
             a733_encode_native_read,a733_encode_native_write,op_spin_now,a733_encode_native_write_batch};
         if(!a733_video_unit_native_map())return refuse(VE_STEP_CONFIG,3);
+        SS_STACK_TABLE(a733_video_unit_ops.now_us, platform_ops, now_us);
+        SS_STACK_TABLE(a733_video_unit_ops.enter, platform_ops, enter);
+        SS_STACK_TABLE(a733_video_unit_ops.leave, platform_ops, leave);
+        SS_STACK_TABLE(a733_video_unit_ops.read, platform_ops, read);
+        SS_STACK_TABLE(a733_video_unit_ops.write, platform_ops, write);
+        SS_STACK_TABLE(a733_video_unit_ops.spin_now_us, platform_ops, spin_now_us);
+        SS_STACK_TABLE(a733_video_unit_ops.write_batch, platform_ops, write_batch);
+        SS_STACK_TABLE(a733_encode_platform_ops.admit, platform_ops, admit);
+        SS_STACK_TABLE(a733_encode_platform_ops.memory, platform_ops, memory);
+        SS_STACK_TABLE(a733_encode_platform_ops.copied, platform_ops, copied);
         if(!a733_encode_platform_init(&ve.platform,c,&platform_ops,NULL))return refuse(VE_STEP_CONFIG,2);
         ve.initialized=1;
     }
@@ -659,7 +671,9 @@ static int frame_start(struct ve_slot *f,unsigned seq)
     struct a733_jpeg_encode_run *r=&ve.run;
     if(!ve.primed){
         static struct a733_jpeg_encode_ops logged_ops;
-        logged_ops=*a733_encode_platform_jpeg_ops();logged_ops.write=logged_write;logged_ops.write_many=logged_many;
+        logged_ops=*a733_encode_platform_jpeg_ops();
+        logged_ops.write=SS_STACK_BIND(a733_jpeg_encode_ops.write, logged_write);
+        logged_ops.write_many=SS_STACK_BIND(a733_jpeg_encode_ops.write_many, logged_many);
         memset(r,0,sizeof(*r));ve.writes=0;ve.drain_step=0;ve.drain_value=0;
         if(!a733_jpeg_encode_begin(r,&logged_ops,&ve.platform,&job,ve.limit))return refuse(VE_STEP_ENCODE,2);
         RECORD(const uint64_t p0=ss_counter_ticks();)
@@ -739,7 +753,8 @@ static int frame_finish(struct ve_slot *f,unsigned seq,uint32_t *bytes)
         ve.primed=1;
     }else{
         uint32_t status=0,bits=0;
-        if(a733_encode_platform_jpeg_ops()->finish(&ve.platform,VE_TOKEN,&status,&bits,ve.limit)!=1)
+        if(SS_STACK_CALL(a733_encode_platform_jpeg_ops.finish, a733_encode_platform_jpeg_ops()->finish)
+            (&ve.platform,VE_TOKEN,&status,&bits,ve.limit)!=1)
             return encode_fault(VE_STEP_ENCODE_STATUS,status);
         if(copied(NULL,VE_TOKEN,0,ve.limit)!=1)
             return encode_fault(ve.drain_step?ve.drain_step:VE_STEP_ENCODE_DRAIN,ve.drain_value);
@@ -908,6 +923,8 @@ static int h264_prepare(struct ve_slot *f,unsigned seq)
                 h->picture_bytes=picture_bytes;h->width=j->width;h->height=j->height;h->stride=j->stride;h->format=fmt-1u;
                 h->hlen=(unsigned)a733_h264_encode_headers(j->width,j->height,h->headers);
                 static const struct a733_h264_encode_platform_ops ops={0,0,0,h264_prime,h264_copied,0,0,0,0};
+                SS_STACK_TABLE(a733_h264_encode_platform_ops.prime, ops, prime);
+                SS_STACK_TABLE(a733_h264_encode_platform_ops.copied, ops, copied);
                 if(!h->hlen||!a733_h264_encode_platform_attach(&h->plat,&ve.platform.encoder,&ops,NULL)){
                     r=refuse(VE_STEP_ENCODE_MEMORY,0x20);f->prepared=2;return r;
                 }
@@ -980,7 +997,8 @@ static int h264_finish(struct ve_slot *f)
      * nibble back and require it clear. The executor leaves the clearing to the next picture's own sequence, after that check. */
     const struct a733_h264_encode_ops *o=a733_encode_platform_h264_ops();
     uint32_t after=0;
-    if(o->write(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||o->read(&ve.h264.plat,VE_TOKEN,0xb1c,&after,ve.limit)!=1||(after&15u))
+    if(SS_STACK_CALL(a733_h264_encode_ops.write, o->write)(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||
+       SS_STACK_CALL(a733_h264_encode_ops.read, o->read)(&ve.h264.plat,VE_TOKEN,0xb1c,&after,ve.limit)!=1||(after&15u))
         return encode_fault(VE_STEP_ENCODE_STATUS,after);
     os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_COMPLETE, 0);
     return 1;

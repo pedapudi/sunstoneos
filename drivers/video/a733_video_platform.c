@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_platform.h"
 #include "a733_range.h"
 #define CCU UINT32_C(0x02002000)
@@ -203,7 +204,7 @@ static int acquire(struct a733_video_decoder *p,const void *j,uint64_t d,uint64_
     if(!timely(u))return fail(u);
     if(!p->admitted) {
         uint64_t previous=u->token;
-        int r=p->admit(p->context,&p->config,j,d,&u->token);
+        int r=SS_STACK_CALL(a733_video_decoder.admit, p->admit)(p->context,&p->config,j,d,&u->token);
         *token=u->token;
         if(!u->token||(previous&&previous!=u->token)||(r!=0&&r!=1)||!timely(u))return fail(u);
         if(!r)return 0;
@@ -240,7 +241,7 @@ int a733_video_decoder_open(struct a733_video_decoder *p,uint64_t d)
      * pending admission has written nothing. */
     if(r==1&&p->admit&&!p->admitted) {
         const uint64_t previous=u->token;
-        r=p->admit(p->context,&p->config,0,d,&u->token);
+        r=SS_STACK_CALL(a733_video_decoder.admit, p->admit)(p->context,&p->config,0,d,&u->token);
         if(!u->token||(previous&&previous!=u->token)||(r!=0&&r!=1)||!timely(u))r=fail(u);
         else if(r==1)p->admitted=1;
     }
@@ -332,7 +333,7 @@ static int prepare(struct a733_video_decoder *p,uint64_t token,const void *j,uin
     }
     if(!p->mapped) {
         int h=held(u);if(h!=1)return h;
-        int r=p->memory(p->context,token,j,d);
+        int r=SS_STACK_CALL(a733_video_decoder.memory, p->memory)(p->context,token,j,d);
         if((r!=0&&r!=1)||!timely(u))return fail(u);
         if(r==1)p->mapped=1;
         return 0;
@@ -382,11 +383,11 @@ struct jpeg_memory_job {
     uint32_t stride,rows;
 };
 static int jpeg_admit(void *v,const struct a733_video_platform_config *c,const void *j,uint64_t d,uint64_t *t)
-{struct a733_video_platform *p=v;return p->ops.admit(p->cookie,c,j,d,t);}
+{struct a733_video_platform *p=v;return SS_STACK_CALL(a733_video_platform_ops.admit, p->ops.admit)(p->cookie,c,j,d,t);}
 static int jpeg_memory(void *v,uint64_t t,const void *job,uint64_t d)
 {
     struct a733_video_platform *p=v;const struct jpeg_memory_job *m=job;
-    return p->ops.memory(p->cookie,t,m->job,m->picture,m->stride,m->rows,d);
+    return SS_STACK_CALL(a733_video_platform_ops.memory, p->ops.memory)(p->cookie,t,m->job,m->picture,m->stride,m->rows,d);
 }
 int a733_video_platform_init(struct a733_video_platform *p,
  const struct a733_video_platform_config *c,const struct a733_video_platform_ops *o,void *cookie)
@@ -394,7 +395,8 @@ int a733_video_platform_init(struct a733_video_platform *p,
     if(!p||!o||!o->admit||!o->memory||!o->drain)return 0;
     const struct a733_video_unit_ops unit={o->now_us,o->enter,o->leave,o->read,o->write,o->spin_now_us,o->write_batch};
     const struct a733_video_platform_ops ops=*o;
-    if(!decoder_init(&p->decoder,c,&unit,cookie,jpeg_admit,jpeg_memory,p))return 0;
+    if(!decoder_init(&p->decoder,c,&unit,cookie,SS_STACK_BIND(a733_video_decoder.admit, jpeg_admit),
+        SS_STACK_BIND(a733_video_decoder.memory, jpeg_memory),p))return 0;
     p->ops=ops;p->cookie=cookie;
     return 1;
 }
@@ -446,7 +448,7 @@ static int finish(void *v,uint64_t token,uint64_t d)
     struct a733_video_platform *p=v;struct a733_video_unit *u=&p->decoder.unit;
     if(u->failed||!p->decoder.prepared||token!=u->token||d!=u->deadline||!timely(u))return fail(u);
     int h=held(u);if(h!=1)return h;
-    int r=p->ops.drain(p->cookie,token,d);
+    int r=SS_STACK_CALL(a733_video_platform_ops.drain, p->ops.drain)(p->cookie,token,d);
     if ((r!=0&&r!=1)||!timely(u)) return fail(u);
     if (r==1) u->deadline=0;
     return r;
@@ -461,6 +463,12 @@ int a733_video_platform_retained_copy(void *v,uint64_t token,uint64_t d,
 const struct a733_video_jpeg_ops *a733_video_platform_jpeg_ops(void)
 {
     static const struct a733_video_jpeg_ops ops={jpeg_now,jpeg_acquire,jpeg_prepare,jpeg_read,jpeg_write,finish,0};
+    SS_STACK_TABLE(a733_video_jpeg_ops.now_us, ops, now_us);
+    SS_STACK_TABLE(a733_video_jpeg_ops.acquire, ops, acquire);
+    SS_STACK_TABLE(a733_video_jpeg_ops.prepare, ops, prepare);
+    SS_STACK_TABLE(a733_video_jpeg_ops.read, ops, read);
+    SS_STACK_TABLE(a733_video_jpeg_ops.finish, ops, finish);
+    SS_STACK_TABLE(a733_video_platform_jpeg_ops.write, ops, write);
     return &ops;
 }
 
