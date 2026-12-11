@@ -79,7 +79,8 @@ OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
 # The task creations: the function and the argument register that holds the new task's entry function.
 CREATE = {'xTaskCreateStatic': 0, 'xTaskCreateStaticAffinitySet': 0, 'os_task_create_static': 1,
           'os_task_create_static_affinity_set': 1, 'ss_task_create_static_affinity_set': 0,
-          'os_guarded_task_create_words': 0, 'os_guarded_task_create_affinity_words': 0}
+          'os_guarded_task_create_words': 0, 'os_guarded_task_create_affinity_words': 0,
+          'os_guarded_task_create_runtime': 0}
 # The registration entry points: each takes one slot (runtime/deadline.c).
 REGISTER = ('sunstone_deadline_register', 'sunstone_deadline_register_index')
 # The roots of the terms outside the start list.
