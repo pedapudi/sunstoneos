@@ -370,7 +370,7 @@ void os_usb_service_stopped(void)
     if(state==1||state==2){config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);notify=1;}
     if(notify)changed();
 }
-int os_usb_service_idle(void)
+static int retirement_drained(void)
 {
     if(!atomic_load_explicit(&retiring,memory_order_acquire))return 0;
     unsigned state=atomic_load_explicit(&tx.state,memory_order_acquire);
@@ -379,6 +379,11 @@ int os_usb_service_idle(void)
     for(unsigned i=0;i<serial_SLOTS;++i)if(atomic_load_explicit(&serial[i].state,memory_order_acquire))return 0;
     for(unsigned i=0;i<camera_SLOTS;++i)if(camera[i].value.token)return 0;
     return 1;
+}
+int os_usb_service_idle(void)
+{
+    /* Application tasks observe the host's drain proof, not its lease records. */
+    return atomic_load_explicit(&retirement_published,memory_order_acquire);
 }
 unsigned os_usb_service_busy(void)
 {
@@ -456,5 +461,5 @@ void os_usb_service_dispatch(void)
             os_usb_service_write_complete(sequence,-1,0);
     }else if(w==2&&tx_cancel==atomic_load_explicit(&tx.sequence,memory_order_relaxed)&&ops.cancel)ops.cancel(context,0);
     /* Lease release completes before the application observes retirement. */
-    if(os_usb_service_idle()&&!atomic_exchange_explicit(&retirement_published,1,memory_order_acq_rel))changed();
+    if(retirement_drained()&&!atomic_exchange_explicit(&retirement_published,1,memory_order_acq_rel))changed();
 }

@@ -7,7 +7,8 @@ UVC probe/commit and bulk or isochronous reception. The OS application kit
 grants these classes separately. Completed serial data and camera payload
 spans remain in retained DMA memory until application release.
 The [class design](designs/usb-host-classes.md) describes ownership and traffic
-budgets. Physical device operation and sustained traffic remain unqualified.
+budgets. The attached ESP32-S3 has passing CDC-ACM runs at full speed.
+Sustained traffic and other peripherals remain open. See [USB status](status/usb.md).
 
 The narrower profiles below remain separate admission choices. Their copied
 storage, raw HID and audio APIs preserve their existing contracts.
@@ -820,13 +821,11 @@ teardown the port is unannounced; a later connection sends a new ATTACH notice
 and enumerates again on the same pages and slot numbers. A cleared child record
 can be bound again by `a733_xhci_bind_child`.
 
-A transfer completing with USB Transaction Error or Split Transaction Error
-retires its TD and halts the endpoint. A disconnect can report this error before
-its port change. The core therefore revokes the caller destination and holds
-that endpoint without a class completion. A detach that follows resets the
-endpoint. Otherwise the session is retained 1 s after the error, or earlier at
-the TD's own deadline. The 1 s limit covers a hub status interval of up to
-256 ms and the port status request that follows it.
+A USB Transaction Error or Split Transaction Error halts the endpoint. The
+core starts Reset Endpoint and Set TR Dequeue when it consumes the error event.
+It reports the retired transfer to the owner, with any bytes xHCI reports
+transferred for a data endpoint. The class handles device-side halt recovery
+when supported. A pending port change still tears the slot down.
 
 Teardown waits for an Address Device command that is still in flight. A
 successful completion, or a USB Transaction Error completion after teardown has
@@ -896,15 +895,9 @@ power, so hub topologies need separate evidence before reuse.
 with address and undefined-behavior sanitizers. Successful cases detach and
 reattach a direct device with a bulk read on each attachment, replace a hub
 child while the hub status TD stays outstanding, and detach a hub with its
-child. Further successful cases cover a stop that races a halt, a held
-transaction error before disconnect, and a child detach while its Address
-Device command is in flight, with either a successful or a Transaction Error
-completion. Retention cases cover a missing CSC, Type-C loss, a stop that never
-completes, a failed Disable Slot, a transfer event for a disabled slot, and a
-held error without disconnect on a bulk TD and on a hub status TD whose deadline
-is the session lifetime. In each held-error case, retention follows 1 s after
-the error. The model checks that contexts and rings keep their contents until
-Disable Slot completes.
+child. The controller model checks that contexts and rings keep their
+contents until Disable Slot completes. A separate generic-host serial case
+exercises immediate recovery from a bulk IN transaction error.
 
 `checks/a733-usb2-host.py` runs the adapter, the actual TinyUSB classes and the
 core together against a controller model that completes Stop Endpoint, Reset
@@ -1259,9 +1252,8 @@ qualification needs available supervised recovery, reviewed board/rail/Type-C
 admission, the exposed TYPEC24 data connector, an electrically suitable adapter,
 a supported directly attached HID device and a way to produce known reports.
 VBUS shutdown, device enumeration, report timing and observed report contents
-remain physically unqualified. Both microSD cards remain preserved. Physical CPU
-interrupt delivery and device replacement after a Type-C attachment change
-remain required work.
+remain physically unqualified for HID. The attached CDC-ACM case exercises
+CPU interrupt delivery on port 3-3.
 
 ## Offline topology, power and audio evidence
 

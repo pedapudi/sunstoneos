@@ -51,13 +51,11 @@ accessories and cables that require VCONN.
 The A733 manual section 18.11.7 gives S_TWI1 the TWI0 register map at
 `0x07084000`. Its R_CCU word `0x0701019c` uses gate bit 1 and reset bit 17.
 S_TWI0's additional PMU registers are absent from the S_TWI1 map and are never
-probed. The native adapter requires APBS1 source 0, raw DCXO, with divider 1.
-Manual section 4.2.5.3 and the pinned CCU driver identify this source separately
-from source 4, the normalized 24 MHz reference. Under its OSC/APBS1 leases,
-the provider verifies XO_CTRL0 enabled/stable bits and decodes the raw
-24, 19.2 or 26 MHz rate with `a733_clock_dcxo_hz`. It derives the I2C divider
-from that rate and does not retune the shared parent. It observes both local gate/reset bits
-clear, releases reset, enables the gate, and programs a source-derived divider
+probed. The native adapter accepts APBS1 with divider 1 and either source 0
+or source 4. Manual section 4.2.5.3 and the pinned CCU driver identify source 0
+as raw DCXO and source 4 as the normalized 24 MHz reference. Under its
+OSC/APBS1/REF leases, the provider verifies the selected reference against the
+oscillator and clock registers and derives the I2C divider from that rate. It observes both local gate/reset bits clear, releases reset, enables the gate, and programs a source-derived divider
 at or below 100 kHz. Legacy, autonomous driver, DMA, FIFO and IRQ conditions
 must be inactive before transactions begin.
 
