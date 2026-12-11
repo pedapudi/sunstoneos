@@ -16,6 +16,8 @@ PMIC = 'drivers/power/a733_pmic.c'
 BUS = 'drivers/power/a733_pmic_native.c'
 DOMAINS = 'drivers/power/a733_power_domains.c'
 DOMAIN_NATIVE = 'drivers/power/a733_power_domains_native.c'
+RAIL = 'drivers/power/a733_rail_leases.c'
+RAIL_CONSUMER = 'drivers/power/a733_pmic_consumer.c'
 PMIC_HEADER = 'include/a733_pmic.h'
 NATIVE_HEADER = 'include/a733_pmic_native.h'
 ROW_HEADER = 'include/a733_power_domain_row.h'
@@ -29,6 +31,7 @@ ROW_SOURCES = {
     'drivers/npu/a733_npu_startup.c': 's->row',
 }
 CONSTRUCTORS = {
+    'a733_rail_leases_init': ('native_usb_init@native_usb.c', SHARED, r'a733_rail_leases_init\(&n->rails,&rb,rail_holders,rail_holder_count\)'),
     'a733_pmic_native_init': ('a733_native_usb_bind', SHARED, r'a733_pmic_native_init\(&n->pmic_native,&n->locks,pmic\)'),
     'a733_pmic_init': ('a733_native_usb_bind', NATIVE_HEADER, r'a733_pmic_init\(p,c,&n->pmic_bus_ops,n,clocks,rails,pins\)'),
     'a733_pmic_bind_service': ('a733_power_domains_init', DOMAINS, r'a733_pmic_bind_service\(p,ops.notify,context,d\)'),
@@ -68,9 +71,14 @@ def targets_from_constructors(image, root, files):
     bus = provider_table(root, '\n'.join(files[BUS]), r'\(struct a733_pmic_ops\)\{([^}]+)\}', 'a733_pmic_ops')
     domain = provider_table(root, '\n'.join(files[DOMAIN_NATIVE]), r'\.operations\s*=\s*\{([^}]+)\}',
                             'a733_power_domain_ops', 'a733_power_domains')
+    rail = re.findall(r'\bstruct a733_rail_binding rb\s*=\s*\{\s*&n->clocks\s*,\s*&n->gpu\s*,\s*b->identity\s*,'
+                      r'\s*(\w+)\s*,\s*&n->counter\s*\};', '\n'.join(files[SHARED]))
+    if len(rail) != 1:
+        raise ValueError('The native rail clock registration changed')
     callbacks = {
         'bus': {field: [image.label(image.target(f'{name}@{Path(BUS).name}'))] for field, name in bus.items()},
         'domain': {field: [image.label(image.target(f'{name}@{Path(DOMAIN_NATIVE).name}'))] for field, name in domain.items()},
+        'rail': {'now': [image.label(image.target(rail[0]))]},
     }
     wakes = []
     # Row initialization clears wake. Each native consumer with a callback
@@ -97,7 +105,14 @@ def source_fields(file, line):
         return fields
     if file == ROW_HEADER and re.search(r'\br->notify\s*\(', line):
         return {('domain', 'notify')}
+    if file in (RAIL, RAIL_CONSUMER) and re.search(r'->binding\.now\s*\(', line):
+        return {('rail', 'now')}
     return set()
+
+
+def writes_register(instruction, name):
+    # A W write also replaces the corresponding X register.
+    return any(instruction.reg_name(reg).lstrip('wx') == name.lstrip('wx') for reg in instruction.regs_access()[1])
 
 
 def callback_load(image, function, offset):
@@ -106,15 +121,16 @@ def callback_load(image, function, offset):
     index = next(i for i, insn in enumerate(instructions) if insn.address == address)
     call = instructions[index]
     register = call.operands[0].reg
+    name = call.reg_name(register)
     for insn in reversed(instructions[:index]):
         if CS_GRP_CALL in insn.groups or CS_GRP_JUMP in insn.groups:
             # An optional callback's null check only skips past this call.
             if insn.mnemonic != 'cbz' or insn.operands[0].reg != register or insn.operands[1].imm <= address:
                 return None
-        if register not in insn.regs_access()[1]:
+        if not writes_register(insn, name):
             continue
-        if (insn.mnemonic != 'ldr' or insn.operands[1].type != ARM64_OP_MEM or insn.writeback or
-                insn.operands[1].mem.index):
+        if (insn.mnemonic != 'ldr' or insn.operands[0].reg != register or insn.operands[1].type != ARM64_OP_MEM or
+                insn.writeback or insn.operands[1].mem.index):
             return None
         # No direct transfer may reach a later instruction and bypass the load.
         if any(CS_GRP_JUMP in other.groups and other.operands[-1].type == ARM64_OP_IMM and
@@ -154,8 +170,7 @@ def merged_bus_fields(image, function, load, offsets, fields):
     for insn in image.instructions(function):
         if insn.address >= load.address:
             break
-        if any(insn.reg_name(reg).removeprefix('w').removeprefix('x') == base_name[1:]
-               for reg in insn.regs_access()[1]):
+        if writes_register(insn, base_name):
             copies.append(insn)
     if (len(copies) != 1 or not re.fullmatch(r'x(?:19|2[0-8])', base_name) or
             copies[0].mnemonic != 'mov' or copies[0].op_str != f'{base_name}, x0'):
@@ -172,6 +187,7 @@ def merged_domain_fields(image, function, offset, lines, layout, successors):
     address = function.address + offset
     call = instructions[address]
     register = call.operands[0].reg
+    name = call.reg_name(register)
     predecessors = defaultdict(list)
     for insn in instructions.values():
         for target in successors(insn):
@@ -186,8 +202,8 @@ def merged_domain_fields(image, function, offset, lines, layout, successors):
         visited.add(insn.address)
         if CS_GRP_CALL in insn.groups:
             return set()
-        if register in insn.regs_access()[1]:
-            if (insn.mnemonic != 'ldr' or insn.operands[1].type != ARM64_OP_MEM or
+        if writes_register(insn, name):
+            if (insn.mnemonic != 'ldr' or insn.operands[0].reg != register or insn.operands[1].type != ARM64_OP_MEM or
                     insn.operands[1].mem.index or insn.writeback):
                 return set()
             loads.append(insn)
@@ -208,15 +224,18 @@ def merged_domain_fields(image, function, offset, lines, layout, successors):
             annotations.update(source_fields(DOMAINS, lines[int(location[2]) - 1]))
     if annotations == {('row', 'wake')} and displacement == layout[('a733_power_domain_row', 'wake')]:
         return annotations
-    if function.name == 'level_before' and displacement == (layout[('a733_power_domains', 'ops')] +
-                                                             layout[('a733_power_domain_ops', 'read')]):
-        return {('domain', 'read')}
+    if function.name == 'level_before':
+        read = layout[('a733_power_domains', 'ops')] + layout[('a733_power_domain_ops', 'read')]
+        expected = 'return f->gates_after_on ? bits(d,R_CCU+0x1ac,1,1) : level(d,f);'
+        if displacement == read and any(expected in line for line in lines):
+            return {('domain', 'read')}
     return set()
 
 
 def complete_pmic_spec(image, spec, depths, *, root=ROOT):
     """Close the PMIC's function callbacks while leaving local switches to the analyzer."""
-    paths = set(ROW_SOURCES) | {PMIC, BUS, DOMAINS, DOMAIN_NATIVE, PMIC_HEADER, NATIVE_HEADER, ROW_HEADER, MAIN, SHARED}
+    paths = set(ROW_SOURCES) | {PMIC, BUS, DOMAINS, DOMAIN_NATIVE, PMIC_HEADER, NATIVE_HEADER, ROW_HEADER,
+                               MAIN, SHARED, RAIL, RAIL_CONSUMER}
     files = {path: (root / path).read_text().splitlines() for path in paths}
     names = {Path(path).name: path for path in paths}
     callbacks = None
