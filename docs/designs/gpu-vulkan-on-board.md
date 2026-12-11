@@ -123,11 +123,33 @@ between fenced rounds to check visibility at the same addresses.
 
 All configurations pass 1,310,720 exact output comparisons. With all
 three changes, mean time per measured image is 0.783 ms. The ideal issue
-time is 0.106 ms, and the 0.677 ms remainder includes data service, shader
-stalls and dispatch. The shader requests 5.37 MB per image across all
-lanes, with 294 KB of distinct bytes. At the 16.32 GB/s DRAM pin rate
-those endpoints take 0.329 ms and 0.018 ms respectively. These are traffic
-models. Effective memory service and actual occupancy were not measured.
+time is 0.106 ms. The following controls isolate changes to its 0.677 ms
+remainder.
+
+**Submission and firmware framing.** Across 32 timed images, eight
+individual queue calls per round take 32.395 ms and one call per round
+takes 25.045 ms. The paired test uses the same recorded command buffers.
+Each of the 28 removed submission boundaries saves an average 262.5 µs,
+including the scheduling and backpressure induced by the extra boundaries.
+With one call and one KICK in both conditions, recording the eight
+dispatches into one command buffer reduces 25.102 ms to 23.569 ms.
+The resulting single CDM task avoids seven stream terminations and
+firmware UPDATEs per round. This saves 47.9 µs per image. Host
+`vkQueueSubmit` wall time changes by 67 µs across the 32 images. The
+combined stream still takes 0.737 ms per image.
+
+**Data service.** The shader requests 5.37 MB per image across all lanes,
+with 294 KB of distinct bytes. At the 16.32 GB/s DRAM pin rate, the
+corresponding ideal transfer times are 0.329 ms and 0.018 ms. Cache and
+coefficient reuse determine how often the GPU transfers those bytes and
+how the resulting waits overlap instruction issue. An address-mask
+control uses one binary and identical output values. Restricting the
+source to four rows reduces unique source bytes per image from 162,816
+to 10,176 and time from 0.781 to 0.711 ms. The 70.8 µs saving is greater
+than the 9.35 µs change in the ideal transfer time for one read of each
+source byte. The timing is sensitive to repeated data requests and
+their service latency. The test gives no direct count of cache misses
+or transfers at the DRAM pins.
 [Vulkan compute evidence](../evidence/gpu-vulkan-on-board.jsonl)
 
 ## The compiler runs on the board

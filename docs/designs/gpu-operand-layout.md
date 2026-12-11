@@ -48,25 +48,30 @@ limit, including system words. The replay needs 259. The offline compiler's
 12-bit coefficient-count header can represent up to 4,095 words.
 [Common-store admission](gpu-compute-local-memory.md)
 
-The initial paper model for a four-deep tile assigned 32 groups to
-arithmetic, four to loads and waits, eight to sign extension, eight to
-publication, eight to activation reads, three to index setup and 7–15
-to address and loop work. It predicted 70–78 groups per 32 MACs with direct
-weights, or 86–94 with 16 materialized weight reads. The four-deep
-capture needed 135 groups even with direct weights. The estimate counted
-source-level vectors and missed scalar copies, dependency moves and
-index changes after register allocation.
-
-The eight-deep capture retains 64 MAC groups, 15 index setup groups, and
+The eight-deep layout uses 64 MAC groups, 15 index setup groups and
 109 groups for operand preparation, data waits, dependencies and loop
-control. The same SPIR-V needs 220 groups with the reads materialized and
-188 with indexed coefficients in SMADD32 S0. The compiler removes 32
-weight reads and lowers the number of temporaries from 70 to 67.
-Rereading each coefficient for a second row can increase coefficient-store
-service. At 1008 MHz and 16 lanes, 188 groups and the recorded padded
-work of 591,765,504 MACs imply 107.78 ms ideal issue time. This is 5.245
-useful GMAC/s for the 565,289,472 valid MACs, below the hardware phase-0
-bound of 16.128 GMAC/s.
+control when SMADD32 reads coefficients directly. Materializing the
+weights in temporaries costs 220 groups and reads each weight coefficient
+once. The two output rows share the temporary value. The direct encoding
+removes 32 moves, uses 188 groups and rereads each weight from the
+coefficient store for the second row.
+
+| Layout | Groups per 64 MACs | Coefficient words written per tile | Coefficient operands read per lane | Useful issue ceiling | Board rate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Packed | 231 | 96 | 16 | 4.268 GMAC/s | 3.125 GMAC/s |
+| Expanded, reused weight temporaries | 220 | 256 | 48 | 4.482 GMAC/s | 2.601 GMAC/s |
+| Expanded, indexed SMADD32 | 188 | 256 | 80 | 5.245 GMAC/s | 2.385 GMAC/s |
+
+The issue ceiling accounts for 591,765,504 padded MACs and 565,289,472
+useful MACs at 1008 MHz. The direct layout saves 18.35 ms of ideal issue
+time against the materialized layout, yet takes 19.62 ms longer. Both
+variants use the same SPIR-V, write the same coefficient words, and keep
+the same two global loads and waits. The changed storage access trades
+temporary reuse for extra common-store reads. Actual common-store latency
+and residency have no separate counter in this test. The packed layout
+gives the lowest elapsed time on all nine measured shapes and remains the
+selected replay kernel. All three variants match the scalar reference,
+including the +2³¹ boundary. [Board evidence](../evidence/gpu-linear-replay.jsonl)
 
 ## CPU placement bound
 
@@ -76,7 +81,10 @@ equivalent to 30.4 GMAC/s. It allocates a small punctuation share by MAC
 count. An ideal exact GPU at 16.128 GMAC/s needs 104.69 ms for the same
 eligible MACs even before launch, padding, tile initialization and readout.
 With the other 80.001 ms from the measured CPU path, serial full offload
-would therefore take at least 184.69 ms in that model. The per-layer
-decision also needs an estimate of how much useful work can overlap a
-dependent call's CPU remainder. See Mimus `e7e35f3a` in
+would therefore take at least 184.69 ms in that model. The packed replay
+predicts a 2.30 ms saving, or 1.70% of total recognition time,
+with concurrent GPU slices of 16 subsampling channels, 48 feed-forward
+expansion channels and 80 output-head channels. The model assigns CPU
+time by MAC count and assumes no contention, packing or readout cost.
+The production recognition path keeps all layers on the CPU. See Mimus `e7e35f3a` in
 `docs/sunstoneos-gpu-measured-budget.md` and `docs/status/sunstoneos-gpu.md`.

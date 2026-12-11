@@ -36,7 +36,12 @@ on the admitted ring). General GPU coverage remains unqualified.
 
 The GPU is an Imagination BXM-4-64 MC1 (BVNC 36.56.104.183): one cluster, one shader core of 16 ALU pipelines, each with two FP32 multiply-add units. The vendor rates it at 64 FP32 and 128 FP16 operations per clock. At the driver's 1008 MHz (`include/a733_gpu_opp.h:12`) the FP32 peak is 32.3 billion multiply-accumulates per second (GMAC/s) and the FP16 peak is 64.5 GMAC/s. Eight CPU cores compute recognition's linear layers at 30.4 GMAC/s, so the GPU's FP32 peak is 1.06 times the CPU rate.
 
-Memory does not limit recognition. The 32-bit DRAM at 2040 MHz transfers at most 16.32 GB/s; one CPU core reads 14.8 GB/s, and the GPU's own read rate is unmeasured. Every recognition shape reuses each weight byte over 90 or more rows, which gives 22 to 56 multiply-accumulates per byte of unique traffic. The FP32 peak needs only 2.2 per byte at 14.8 GB/s. A one-row matrix-vector product (1 per byte with 8-bit weights) is limited by DRAM to about 15 GMAC/s on the CPU and the GPU alike.
+The 32-bit DRAM at 2040 MHz transfers at most 16.32 GB/s. One CPU core
+reads 14.8 GB/s. Every recognition shape reuses each weight byte over
+90 or more rows, giving 22 to 56 MACs per byte of unique traffic. That
+traffic fits at the phase-0 issue ceiling if each byte is transferred
+once. The layout still pays for repeated device accesses and
+coefficient-store service.
 
 The recognition reference reaches 2.61 GMAC/s with the pinned integer shader on its original job shapes. The factors for that reference multiply as follows:
 
@@ -54,7 +59,11 @@ The current raw queue reaches 9,656 jobs/s with individual KICKs and 12,409 jobs
 
 The PCO overlay pairs independent FP32 multiply-adds, removes the zero-width select for constant nonzero integer extracts and overlaps independent loads. The board fixture reaches 20.32 GMAC/s on the eight-chain FP32 kernel, 63.0% of FP32 peak. The full-range 128 × 128 × 1,024 integer fixture reaches 2.724 GMAC/s with coefficient staging, 16.9% of the single-phase integer issue bound. [PowerVR compute throughput](../designs/gpu-compute-throughput.md#issue-and-wait-limits)
 
-The exact replay of 148 recognition grids reaches 3.126 GMAC/s, 19.4% of the integer issue bound. The tiled compiler variants share operands in coefficient memory, eliminate redundant width guards and reuse index registers. Replay inputs preserve the original weights and grids and use generated activations with a scalar reference. The measured CPU-only recognition result still determines the default placement. [Recognition grid replay](../designs/gpu-linear-replay.md)
+The exact replay of 148 recognition grids reaches 3.125 GMAC/s with
+packed coefficients. Expanding both operands and reading weights
+directly cuts the issue count from 231 to 188 groups per 64 MACs,
+yet lowers the board rate to 2.385 GMAC/s as coefficient traffic rises.
+CPU-only placement remains selected. [Operand layout and CPU placement](../designs/gpu-operand-layout.md)
 
 ## Open work
 

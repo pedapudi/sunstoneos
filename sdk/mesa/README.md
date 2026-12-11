@@ -139,20 +139,22 @@ For the explicit loop-control check, disassemble the filter SPIR-V with
 same candidate ICD. Pass the control, candidate and `DontUnroll` console
 logs to `checks/pvr-fir-pco.py` in that order.
 
-The indexed coefficient patch allows signed SMADD32 to consume a stable
+The experimental indexed coefficient patch allows signed SMADD32 to consume a stable
 coefficient value directly in S0. It proves all uses before deleting a
 temporary load. It keeps the same IDX0 value and leaves the load in place
 across a write, a change in execution condition or another possible mutation.
-Apply `pco-indexed-smadd.patch` after `pco-shared-offsets.patch`.
+For the control build, apply
+[`checks/pvr-indexed-smadd.patch`](../../checks/pvr-indexed-smadd.patch)
+after `pco-shared-offsets.patch`. The SDK uses the materialized form:
+the direct coefficient form was slower on the paired board replay.
 `checks/pvr-indexed-smadd.py` checks the operand encodings against the
 materialized and forwarded captures from the
 [recognition replay](../../apps/gpu-linear-replay/README.md). Also pass the
 two compiler captures of `checks/pvr-indexed-smadd-mutation.cl` under
 profile 4. The checker requires byte-identical code for the mutation case.
 
-The recurrence, register preference, group encoding, shared-offset and
-indexed coefficient changes use Mesa infrastructure and can be reviewed
-upstream independently.
+The recurrence, register preference, group encoding and shared-offset
+changes use Mesa infrastructure and can be reviewed upstream independently.
 The context allocation flag correction also applies to upstream Mesa.
 The optional compute batch hook could be shared by other winsys backends.
 The SunstoneOS queue transport, cache admission and runtime shim belong
