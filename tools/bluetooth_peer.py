@@ -326,13 +326,14 @@ def empty_record():
 def serve(args, record, loop, identify=False):
     service, readable, writable, notifying = (str(uuid.uuid4()) for _ in range(4))
     seed = secrets.token_bytes(16)
+    stream = getattr(args, 'stream', False)
 
     def little(text):
         return uuid.UUID(text).bytes[::-1]
-    count, length = (STREAM_COUNT, STREAM_CHUNK) if args.stream else (NOTIFICATIONS, NOTIFICATION_BYTES)
+    count, length = (STREAM_COUNT, STREAM_CHUNK) if stream else (NOTIFICATIONS, NOTIFICATION_BYTES)
     payload = (little(service) + little(readable) + seed + little(writable) + little(notifying) +
                count.to_bytes(2, 'little') + length.to_bytes(2, 'little') +
-               int(args.stream).to_bytes(2, 'little') + bytes(10))
+               int(stream).to_bytes(2, 'little') + bytes(10))
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus(private=identify)
@@ -343,7 +344,6 @@ def serve(args, record, loop, identify=False):
     connections = Connections(bus, adapter, record, identity)
     service_object = Service(bus, ROOT + '/service0', service)
     base = ROOT + '/service0/char'
-    stream = getattr(args, 'stream', False)
     objects = [service_object,
                Characteristic(bus, base + '0', service_object.path, readable, ['read'], record, value=read_value(seed),
                               identity=identity),
