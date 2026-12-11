@@ -132,13 +132,32 @@ class ClassicPeer(Peer):
         self.profiles = []
         self.saved_properties = {}
         self.prior_bonds = set()
+        self.devices = {}
+
+    def added(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.devices[path] = dict(interfaces[DEVICE])
+
+    def removed(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.devices.pop(path, None)
+
+    def observe(self, interface, changed, invalidated, path):
+        properties = self.devices.setdefault(path, {})
+        properties.update(changed)
+        for name in invalidated:
+            properties.pop(name, None)
 
     def claim(self, device, sender, pairing):
         if sender != self.bluez or self.device not in (None, device) or device in self.prior_bonds:
             raise Rejected()
         if self.device is None:
-            props = self.call(self.interface(device, PROPERTIES).GetAll, DEVICE)
-            if not props.get('Connected') or props.get('Trusted') or pairing == self.bond_present(props):
+            # BlueZ's agent method is already a D-Bus callback. A nested
+            # GetAll on that connection cannot dispatch its own reply.
+            props = self.devices.get(device, {})
+            if not props.get('Connected') or props.get('Trusted') or 'Bonded' not in props:
+                raise Rejected()
+            if pairing == bool(props['Bonded']):
                 raise Rejected()
             self.device = self.created_bond = device
             self.loop.quit()
@@ -153,6 +172,14 @@ class ClassicPeer(Peer):
         if len(adapters) != 1:
             raise FixtureError('classic-adapter-selection')
         self.adapter = adapters[0]
+        for path, interfaces in managed.items():
+            self.added(path, interfaces)
+        self.bus.add_signal_receiver(self.observe, bus_name=BLUEZ, dbus_interface=PROPERTIES,
+                                     signal_name='PropertiesChanged', arg0=DEVICE, path_keyword='path')
+        self.bus.add_signal_receiver(self.added, bus_name=BLUEZ, dbus_interface=OBJECT_MANAGER,
+                                     signal_name='InterfacesAdded')
+        self.bus.add_signal_receiver(self.removed, bus_name=BLUEZ, dbus_interface=OBJECT_MANAGER,
+                                     signal_name='InterfacesRemoved')
         self.prior_bonds.update(path for path, interfaces in managed.items()
                                 if any(interfaces.get(DEVICE, {}).get(k) for k in ('Paired', 'Bonded', 'Trusted')))
         self.adapter_api = self.interface(self.adapter, ADAPTER)
