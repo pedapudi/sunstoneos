@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Emulate a Classic HID device or RFCOMM serial peer through BlueZ."""
+import argparse
+import json
+from pathlib import Path
+import signal
+import socket
+import uuid
+
+import dbus
+import dbus.service
+from gi.repository import GLib
+
+from bluetooth_hid_peer import (
+    ADAPTER, AGENT, AGENT_PATH, BLUEZ, DEVICE, OBJECT_MANAGER, PROPERTIES,
+    FixtureError, Peer, Rejected, publish_input,
+)
+
+PROFILE = 'org.bluez.Profile1'
+MANAGER = 'org.bluez.ProfileManager1'
+KEYBOARD = bytes.fromhex('a1010000040000000000')
+GAMEPAD = bytes.fromhex('a1020102fd')
+SERIAL = b'Sunstone'
+# A keyboard with six key codes, then a game pad with one button and X/Y.
+REPORT_MAP = (
+    '05010906a1018501050719e029e715002501750195088102950175088101'
+    '95067508150025650507190029658100c0'
+    '05010905a101850205091901290115002501750195018102750795018101'
+    '0501093009311581257f750895028102c0'
+)
+
+
+def service_record(marker, mode):
+    primary = '0x1124' if mode == 'hid' else '0x1101'
+    layers = '<uuid value="0x0100"/>'
+    if mode == 'hid':
+        layers += '<uint16 value="0x0011"/>'
+        upper = '<uuid value="0x0011"/>'
+        extra = (
+            '<attribute id="0x000d"><sequence><sequence>'
+            '<sequence><uuid value="0x0100"/><uint16 value="0x0013"/></sequence>'
+            '<sequence><uuid value="0x0011"/></sequence></sequence></sequence></attribute>'
+            '<attribute id="0x0206"><sequence><sequence><uint8 value="0x22"/>'
+            f'<text encoding="hex" value="{REPORT_MAP}"/></sequence></sequence></attribute>'
+        )
+    else:
+        upper = '<uuid value="0x0003"/><uint8 value="0x01"/>'
+        extra = ''
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<record><attribute id="0x0001"><sequence>'
+        f'<uuid value="{marker}"/><uuid value="{primary}"/>'
+        '</sequence></attribute><attribute id="0x0004"><sequence>'
+        f'<sequence>{layers}</sequence><sequence>{upper}</sequence>'
+        '</sequence></attribute><attribute id="0x0005"><sequence><uuid value="0x1002"/></sequence></attribute>'
+        f'{extra}</record>'
+    )
+
+
+class PairingAgent(dbus.service.Object):
+    def __init__(self, peer):
+        self.peer = peer
+        super().__init__(peer.bus, AGENT_PATH)
+
+    @dbus.service.method(AGENT, sender_keyword='sender')
+    def Release(self, sender):
+        if sender == self.peer.bluez:
+            self.peer.agent_registered = False
+
+    @dbus.service.method(AGENT, in_signature='o', sender_keyword='sender')
+    def RequestAuthorization(self, device, sender):
+        self.peer.claim(device, sender, pairing=True)
+
+    @dbus.service.method(AGENT, in_signature='ou')
+    def RequestConfirmation(self, device, passkey):
+        raise Rejected()
+
+    @dbus.service.method(AGENT)
+    def Cancel(self):
+        pass
+
+
+class Profile(dbus.service.Object):
+    def __init__(self, peer, name):
+        self.peer = peer
+        self.path = '/org/sunstone/classic/' + name
+        self.channel = None
+        self.watch = None
+        super().__init__(peer.bus, self.path)
+
+    @dbus.service.method(PROFILE, sender_keyword='sender')
+    def Release(self, sender):
+        if sender == self.peer.bluez:
+            self.close()
+
+    @dbus.service.method(PROFILE, in_signature='oha{sv}', sender_keyword='sender')
+    def NewConnection(self, device, fd, properties, sender):
+        if self.channel is not None:
+            raise Rejected()
+        self.peer.claim(device, sender, pairing=False)
+        self.channel = socket.socket(fileno=fd.take())
+        self.channel.setblocking(False)
+        self.watch = GLib.io_add_watch(self.channel, GLib.PRIORITY_DEFAULT,
+                                       GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, self.disconnected)
+        self.peer.record['channels'] += 1
+        self.peer.loop.quit()
+
+    @dbus.service.method(PROFILE, in_signature='o', sender_keyword='sender')
+    def RequestDisconnection(self, device, sender):
+        if sender == self.peer.bluez and device == self.peer.device:
+            self.close()
+
+    def disconnected(self, fd, condition):
+        self.watch = None
+        self.close()
+        return GLib.SOURCE_REMOVE
+
+    def close(self):
+        if self.watch is not None:
+            GLib.source_remove(self.watch)
+            self.watch = None
+        if self.channel is not None:
+            self.channel.close()
+            self.channel = None
+            self.peer.loop.quit()
+
+
+class ClassicPeer(Peer):
+    def __init__(self, args, record):
+        super().__init__(args, record)
+        self.profiles = []
+        self.saved_properties = {}
+        self.prior_bonds = set()
+
+    def claim(self, device, sender, pairing):
+        if sender != self.bluez or self.device not in (None, device) or device in self.prior_bonds:
+            raise Rejected()
+        if self.device is None:
+            props = self.call(self.interface(device, PROPERTIES).GetAll, DEVICE)
+            if not props.get('Connected') or props.get('Trusted') or pairing == self.bond_present(props):
+                raise Rejected()
+            self.device = self.created_bond = device
+            self.loop.quit()
+
+    def setup(self):
+        dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+        self.bus = dbus.SystemBus(private=True)
+        self.bus.set_exit_on_disconnect(False)
+        self.bluez = self.bus.get_name_owner(BLUEZ)
+        managed = self.call(self.interface('/', OBJECT_MANAGER).GetManagedObjects)
+        adapters = [path for path, interfaces in managed.items() if interfaces.get(ADAPTER, {}).get('Powered')]
+        if len(adapters) != 1:
+            raise FixtureError('classic-adapter-selection')
+        self.adapter = adapters[0]
+        self.prior_bonds.update(path for path, interfaces in managed.items()
+                                if any(interfaces.get(DEVICE, {}).get(k) for k in ('Paired', 'Bonded', 'Trusted')))
+        self.adapter_api = self.interface(self.adapter, ADAPTER)
+        self.adapter_properties = self.interface(self.adapter, PROPERTIES)
+        self.agent_manager = self.interface('/org/bluez', 'org.bluez.AgentManager1')
+        self.profile_manager = self.interface('/org/bluez', MANAGER)
+        self.agent = PairingAgent(self)
+        self.call(self.agent_manager.RegisterAgent, dbus.ObjectPath(AGENT_PATH), 'NoInputNoOutput')
+        self.agent_registered = True
+        self.call(self.agent_manager.RequestDefaultAgent, dbus.ObjectPath(AGENT_PATH))
+
+    def register(self, name, marker, **options):
+        profile = Profile(self, name)
+        self.call(self.profile_manager.RegisterProfile, dbus.ObjectPath(profile.path), str(marker),
+                  dbus.Dictionary({'Role': 'server', 'RequireAuthentication': True, **options}, signature='sv'))
+        self.profiles.append(profile)
+
+    def enable(self, name):
+        original = self.call(self.adapter_properties.Get, ADAPTER, name)
+        if not original:
+            self.saved_properties[name] = original
+            self.call(self.adapter_properties.Set, ADAPTER, name, dbus.Boolean(True, variant_level=1))
+
+    def serial(self, channel):
+        received = bytearray()
+        ended = False
+
+        def read_ready(unused, condition):
+            nonlocal ended
+            try:
+                data = channel.recv(len(SERIAL) - len(received))
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            except OSError:
+                data = b''
+            received.extend(data)
+            ended = not data or bool(condition & GLib.IO_HUP)
+            self.loop.quit()
+            return len(received) < len(SERIAL) and not ended
+
+        watch = GLib.io_add_watch(channel, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, read_ready)
+        try:
+            self.wait(lambda: len(received) == len(SERIAL) or ended, 'serial-input')
+            if received != SERIAL or channel.send(received) != len(SERIAL):
+                raise FixtureError('serial-echo')
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        self.record['serial_bytes'] = len(received)
+
+    def exchange(self):
+        self.wait(lambda: all(profile.channel is not None for profile in self.profiles), 'authenticated-channels')
+        if not self.bond_present(self.properties()):
+            raise FixtureError('classic-bond-missing')
+        self.record['bonded'] = True
+        channel = self.profiles[-1].channel
+        if self.args.profile == 'hid':
+            for packet in (KEYBOARD, GAMEPAD):
+                if channel.send(packet) != len(packet):
+                    raise FixtureError('short-report')
+                self.record['reports'] += 1
+        else:
+            self.serial(channel)
+        self.wait(lambda: all(profile.channel is None for profile in self.profiles), 'disconnect')
+
+    def run(self):
+        self.setup()
+        self.record['stage'] = 'register'
+        record = service_record(self.fixture_uuid, self.args.profile)
+        if self.args.profile == 'hid':
+            self.register('control', self.fixture_uuid, PSM=dbus.UInt16(0x11), ServiceRecord=record)
+            self.register('interrupt', uuid.uuid4(), PSM=dbus.UInt16(0x13))
+        else:
+            self.register('serial', self.fixture_uuid, Channel=dbus.UInt16(1), ServiceRecord=record)
+        self.enable('Pairable')
+        self.enable('Discoverable')
+        payload = self.fixture_uuid.bytes[::-1] + bytes([1 if self.args.profile == 'hid' else 2, 8])
+        publish_input(self.args.input, payload)
+        self.record['stage'] = 'exchange'
+        self.exchange()
+        self.record['stage'] = 'complete'
+
+    def close(self):
+        if self.bus is None:
+            return
+        actions = []
+        for profile in self.profiles:
+            profile.close()
+            actions.append(('unregister-profile', lambda p=profile: self.call(
+                self.profile_manager.UnregisterProfile, dbus.ObjectPath(p.path), cleanup=True)))
+        for name, state in reversed(self.saved_properties.items()):
+            actions.append(('restore-property', lambda n=name, s=state: self.call(
+                self.adapter_properties.Set, ADAPTER, n, dbus.Boolean(s, variant_level=1), cleanup=True)))
+        actions.extend([('forget-fixture-bond', lambda: self.forget_bond(cleanup=True)),
+                        ('unregister-agent', self.unregister_agent)])
+        for label, action in actions:
+            try:
+                action()
+            except (dbus.DBusException, FixtureError):
+                self.record['cleanup_errors'].append(label)
+        self.bus.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('hid', 'spp'), required=True)
+    parser.add_argument('--input', type=Path, required=True)
+    parser.add_argument('--record', type=Path, required=True)
+    parser.add_argument('--seconds', type=int, default=1800)
+    args = parser.parse_args()
+    if args.seconds <= 0:
+        parser.error('--seconds must be positive')
+    record = {'stage': 'prepare', 'channels': 0, 'reports': 0, 'serial_bytes': 0,
+              'bonded': False, 'errors': [], 'cleanup_errors': []}
+    peer = ClassicPeer(args, record)
+    for number in (signal.SIGINT, signal.SIGTERM):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, number, peer.stop)
+    try:
+        peer.run()
+    except FixtureError as error:
+        record['errors'].append(str(error))
+    except dbus.DBusException as error:
+        record['errors'].append(error.get_dbus_name() or 'dbus')
+    except Exception as error:
+        record['errors'].append(type(error).__name__)
+    finally:
+        peer.close()
+        publish_input(args.record, (json.dumps(record, sort_keys=True) + '\n').encode())
+    return int(record['stage'] != 'complete' or bool(record['cleanup_errors']))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

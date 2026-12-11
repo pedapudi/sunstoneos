@@ -19,9 +19,10 @@ struct fixture_input {
 struct fixture_result {
     uint32_t status, profile, connected, encrypted, restored, bonded;
     uint32_t descriptor, keyboard, gamepad, serial_in, serial_out, disconnected;
+    uint32_t failure_event, failure_detail;
     uint64_t elapsed_us, connected_us, data_us;
 };
-_Static_assert(sizeof(struct fixture_result) == 72, "host result layout");
+_Static_assert(sizeof(struct fixture_result) == 80, "host result layout");
 
 static uint64_t now(void)
 {
@@ -50,9 +51,10 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
     const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     int requested = 0, closing = 0;
     while (!result.status && !result.disconnected && now() < deadline) {
-        struct ss_bluetooth_status controller;
+        struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
             result.status = 3;
+            result.failure_detail = controller.fault_detail;
             break;
         }
         if (!requested) {
@@ -63,7 +65,11 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
         while (requested == 1) {
             const struct ss_classic_event *event = ss_classic_event();
             if (!event) break;
-            if (event->status) result.status = 5;
+            if (event->status) {
+                result.status = 5;
+                result.failure_event = event->type;
+                result.failure_detail = event->status;
+            }
             switch (event->type) {
             case SS_CLASSIC_ENCRYPTED:
                 ++result.encrypted;
