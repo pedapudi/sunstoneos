@@ -35,7 +35,7 @@ static int h264_encode_iommu_write(void *v,uint64_t token,uint32_t off,uint32_t 
 }
 static int h264_encode_publish(void *v,uint64_t token,const void *p,size_t n,uint64_t d)
 {
-    if(v!=&h264_encode||token!=h264_encode.session.authority||p!=h264_encode.storage.table||n!=32768||d!=h264_encode_deadline())return -1;
+    if(v!=&h264_encode||token!=h264_encode.session.authority||p!=h264_encode.storage.table||n!=h264_encode.storage.tables.bytes||d!=h264_encode_deadline())return -1;
     __asm__ volatile("dsb sy":::"memory");return board_live(NULL)?1:-1;
 }
 static int h264_encode_iommu_admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)

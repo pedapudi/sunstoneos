@@ -13,6 +13,8 @@ def load(image, kind):
     with image.open('rb') as file:
         elf=ELFFile(file);candidates=defaultdict(set);definitions=defaultdict(set);layouts={}
         for symbol in elf.get_section_by_name('.symtab').iter_symbols():
+            if symbol.name=='board' and symbol['st_info']['bind']!='STB_GLOBAL':
+                continue
             if symbol['st_value']:candidates[symbol.name].add(int(symbol['st_value']))
         for cu in elf.get_dwarf_info().iter_CUs():
             unit=cu.get_top_DIE().attributes['DW_AT_name'].value.decode()
@@ -29,7 +31,7 @@ def load(image, kind):
         segments=[(int(s['p_vaddr']),bytes(s.data())) for s in elf.iter_segments() if s['p_type']=='PT_LOAD']
     required=['board_session_prepare','board_session_snapshot','board_identity_prepare','a733_smp_counter','a733_cpu_coherence_publish','storage_digest_bytes','board_radio_chip_id','a733_smp_build_id','a733_board_session_valid','a733_smp_contract_valid']
     if kind=='bluetooth':required+=['bluetooth_admitted_profile','board_application_pins','bluetooth_boot_profile','aarch64_device_translate','board']
-    else:required+=['radio_profile','board_radio_profile_runtime','aarch64_device_translate','board','a733_smp_diagnostic_start','a733_smp_device_preparation_admitted','a733_native_usb_init','a733_cached_runtime','platform_panic']
+    else:required+=['radio_profile','board_radio_profile_runtime','aarch64_device_translate','board','a733_smp_diagnostic_start','a733_smp_device_preparation_admitted','a733_native_usb_init_clients','a733_cached_runtime','platform_panic']
     symbols={}
     for name in required:
         if name=='radio_profile':
@@ -161,7 +163,7 @@ def run(out,source,step):
             reached=[]
             def provider(address):
                 if address==m.symbols['a733_smp_device_preparation_admitted']:m.returned(1);return True
-                if address==m.symbols['a733_native_usb_init']:
+                if address==m.symbols['a733_native_usb_init_clients']:
                     fields=m.layouts['board_application'];assert bytes(m.cpu.mem_read(m.symbols['board']+fields['admitted_session'],592))==m.raw
                     reached.append(True);m.finished=True;m.cpu.emu_stop();return True
                 if address==m.symbols['platform_panic']:raise AssertionError('Unexpected board startup refusal')

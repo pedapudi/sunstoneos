@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 CHECK_INPUTS = ['include/npu_queue.h', 'drivers/npu/npu_queue.c', 'checks/npu-queue.c',
-                'include/a733_npu_sequence.h', 'drivers/npu/a733_npu_sequence.c']
+                'include/a733_npu_controller.h', 'include/a733_npu_sequence.h', 'drivers/npu/a733_npu_sequence.c']
 ROOT = Path(__file__).resolve().parents[1]
 
 def main():

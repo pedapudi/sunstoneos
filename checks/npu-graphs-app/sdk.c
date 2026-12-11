@@ -133,7 +133,7 @@ int ss_npu_model_info(unsigned index, struct ss_npu_model *m)
 }
 int ss_npu_run(unsigned model, const void *input, size_t input_bytes, void *output, size_t output_bytes, uint64_t timeout)
 {
-    if (sync_closed || !timeout || timeout > 1000000) return -1;
+    if (sync_closed || !timeout) return -1;
     if (!sync_pending) { sync_pending = 1; return 0; }
     sync_pending = 0;
     if (model < npu_graph_count || model >= npu_graph_count + registered) return -2;

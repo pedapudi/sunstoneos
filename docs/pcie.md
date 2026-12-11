@@ -290,9 +290,12 @@ timeout and doorbells inside BAR0. The driver then programs the admin queue
 registers and moves its memory to device ownership. Next it enables bus
 mastering and sets CC.EN, and waits for CSTS.RDY within CAP.TO. A controller
 fatal status at any point retains the port. The driver identifies the
-controller and the configured namespace. The namespace format must use
-512 to 4096-byte blocks without metadata. The driver then requests one I/O
+controller and the configured namespace. The namespace must report the
+active logical block format with a data size of at least 512 bytes and
+without metadata. Both the registered data extent and the controller's
+transfer limit must fit at least one logical block. The driver then requests one I/O
 queue pair and creates the I/O completion and submission queues.
+[NVM Express NVM Command Set Specification 1.0c §4.1.5.1, Figures 97 and 98](https://nvmexpress.org/wp-content/uploads/NVM-Express-NVM-Command-Set-Specification-1.0c-2022.10.03-Ratified.pdf)
 
 Each read names its starting block and block count. The transfer must fit
 the registered span, the namespace, the 16-bit zero-based NLB field and

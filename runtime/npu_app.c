@@ -112,7 +112,7 @@ int ss_npu_run(unsigned model,const void *input,size_t input_bytes,
     unsigned state=atomic_load_explicit(&box.state,memory_order_acquire);
     if(state==UNBOUND||state==FAILED||state==RETIRED)return -1;
     if(!input||!output||!input_bytes||!output_bytes||input_bytes>SS_NPU_MAX_TENSOR_BYTES||
-       output_bytes>SS_NPU_MAX_TENSOR_BYTES||!timeout_us||timeout_us>1000000)return -1;
+       output_bytes>SS_NPU_MAX_TENSOR_BYTES||!timeout_us)return -1;
     if(open_state(state)) {
         /* A graph registered at run time has no entry here: the OS compares its tensor sizes with the request. */
         /* A model the OS holds that this mailbox did not register (the backend's own decoded plan) is still a model: the owner,

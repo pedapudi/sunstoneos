@@ -177,7 +177,8 @@ int main(int argc,char **argv)
         static struct a733_clock_holder clock_holders[2];
         struct a733_clock_leases clocks={0};assert(a733_clock_leases_init(&clocks,now,&m,A733_CLOCK_HOLDERS(clock_holders)));
         struct a733_gpu_resource_manager power={0};struct a733_gpu_resource_ops po={now,resource_read,unused_update,unused_rail};
-        assert(a733_gpu_resources_init(&power,&po,&m));uint64_t pt=0;struct a733_gpu_power_resources ready;
+        struct a733_gpu_resource_client pck_client={.id=2};
+        assert(a733_gpu_resources_init_clients(&power,&po,&m,&pck_client,1));uint64_t pt=0;struct a733_gpu_power_resources ready;
         assert(a733_gpu_resources_acquire(&power,2,9,DEADLINE,&pt,&ready)==A733_GPU_RESOURCE_OK);
         struct a733_video_platform_config c={.clocks=&clocks,.power=&power,.power_client=2,.owner=99,.handoff=123,
             .pck={pt,9,A733_GPU_RESOURCE_STABLE},.module=0x80000001,.module_hz=234000000,

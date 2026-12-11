@@ -25,7 +25,8 @@ def main():
     env = dict(os.environ, TMPDIR=str(build))
     binary = build / 'scheduler-registry'
     subprocess.run([args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
-                    '-fsanitize=address,undefined', str(ROOT / 'kernel/scheduler/owner.c'),
+                    '-fsanitize=address,undefined', '-pthread', '-D_XOPEN_SOURCE=700',
+                    '-DSS_KERNEL_TEST_METADATA_REUSE', str(ROOT / 'kernel/scheduler/owner.c'),
                     str(ROOT / 'kernel/scheduler/freertos_registry.c'),
                     str(ROOT / 'checks/scheduler-registry.c'), '-o', str(binary)], check=True, env=env)
     print(subprocess.run([str(binary)], check=True, text=True, capture_output=True, env=env).stdout, end='')

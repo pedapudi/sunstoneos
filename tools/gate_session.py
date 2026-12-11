@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -104,19 +105,15 @@ def session_for(image, scratch, bounds=None, inputs=0):
         path.write_bytes(b'x')
         values += ['--input', str(path)]
     args = parser.parse_args(values)
-    records = images.load('board_policy_records', ROOT / 'apps/os/host.py')
-    # Decode the offline fixture exactly as the runner does. Hardware
-    # authorization belongs to board.py, where a real run is submitted.
-    def fixture_policy(info, _args, session=None):
-        if info['generic'] and session is not None:
-            return records.session_decode(session)
+    # A gate fixture prepares bytes without applying for a physical run. The runner still
+    # needs the decoded grants for a typed session when it computes the rail restoration plan.
+    records = images.load('gate_session_records', ROOT / 'apps/os/host.py')
 
-    keep = images.policy
-    images.policy = fixture_policy
-    try:
+    def fixture_grants(info, _args, session=None):
+        return records.session_decode(session) if info['generic'] and session is not None else None
+
+    with patch.object(images, 'policy', fixture_grants):
         images.prepare(args, images.inspect(image, 'cpu-return'), {'words': words}, Path(scratch) / 'bundle')
-    finally:
-        images.policy = keep
     return (Path(scratch) / 'bundle/session.bin').read_bytes()
 
 

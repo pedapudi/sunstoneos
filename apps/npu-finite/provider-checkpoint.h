@@ -21,6 +21,7 @@ static int provider_checkpoint_ready(void)
         } else if(!zero_bytes(a,sizeof(*a)))return 0;
     }
     const struct a733_npu_startup *s=&app.startup;
+    const struct a733_gpu_resource_lease *pck=a733_gpu_resources_client(&app.gpu,s->config.pck_client);
     const struct npu_service *v=&app.reserved.convolution.service;
     for(unsigned i=0;i<A733_POWER_DOMAINS;++i) {
         const struct a733_power_domain *d=&app.domains.domain[i];
@@ -39,7 +40,7 @@ static int provider_checkpoint_ready(void)
         app.registry.next_generation==1 && !atomic_load(&app.registry.busy) &&
         app.locks.initialized && !atomic_load(&app.locks.retained) &&
         app.gpu.initialized && !app.gpu.failed && !app.gpu.stage &&
-        zero_bytes(app.gpu.leases,sizeof(app.gpu.leases)) &&
+        app.gpu.client_count==1 && pck && zero_bytes(pck,sizeof(*pck)) &&
         app.rails.self==&app.rails && !app.rails.shared_held && !app.rails.exclusive_held &&
         zero_bytes(app.rails.borrows,sizeof(app.rails.borrows)) &&
         app.pmic.self==&app.pmic && app.pmic.stage==0 && !app.pmic.held &&

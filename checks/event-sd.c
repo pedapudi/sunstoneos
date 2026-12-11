@@ -224,7 +224,7 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
     case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
     case K_UNIT: us=OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;break;
-    case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
+    case K_REGION: case K_RELEASE_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
     }
     return us+(loader_term?OS_SD_STEP_US+OS_SD_PROGRESS_READ_US:0);

@@ -25,6 +25,7 @@
 *****************************************************************************/
 /* Register sequences adapted from the pinned VIPLite 2 hardware/device code.
  * The native state machine owns bounded polling and retains resources on fault. */
+#include "sunstone_accel_obs.h"
 #include "a733_npu_controller.h"
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
 #include "sunstone_crumb.h"
@@ -51,6 +52,7 @@ static void diagnostic_timeout_note(struct a733_npu_controller *c,uint64_t elaps
 
 static int fail(struct a733_npu_controller *c, enum a733_npu_fault why)
 {
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_FAULT, 0);
     c->state = A733_NPU_FAULT;
     c->fault = why;
     return 0;
@@ -108,6 +110,7 @@ static int trigger(struct a733_npu_controller *c)
 {
     if (!deadline(c) || !write_reg(c, 0x654, c->job.device)) return 0;
     c->ops.barrier(c->cookie);
+    if (!c->bootstrap) os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SUBMIT, 0);
     return write_reg(c, 0x3a4, a733_npu_fetch_word(c->job.readable_bytes));
 }
 /* Before the bootstrap trigger only: the programmed configuration, full idle
@@ -182,17 +185,28 @@ int a733_npu_open(struct a733_npu_controller *c, const struct a733_npu_ops *ops,
     return ready_to_start(c) && trigger(c);
 }
 
-int a733_npu_submit(struct a733_npu_controller *c, const struct a733_npu_command *cmd,
-                    uint64_t timeout)
+int a733_npu_submit_bounded(struct a733_npu_controller *c, const struct a733_npu_command *cmd,
+                            uint64_t timeout, uint64_t sampled_us, uint64_t cutoff_us)
 {
     if (!c || c->state != A733_NPU_READY || !command_valid(cmd) || !duration(timeout)) return 0;
+    const uint64_t start = c->ops.microseconds(c->cookie);
+    if (cutoff_us) {
+        const uint64_t elapsed = start - sampled_us;
+        if (elapsed >= cutoff_us) return -1;
+        if (cutoff_us - elapsed < timeout) timeout = cutoff_us - elapsed;
+    }
     c->job = *cmd; c->bootstrap = 0; c->irq_seen = 0;
-    c->start = c->ops.microseconds(c->cookie); c->timeout = timeout;
+    c->start = start; c->timeout = timeout;
     c->state = A733_NPU_RUNNING;
     int published = c->ops.publish(c->cookie, &c->mmu, &c->job, 0);
     if (published != 1) return fail(c, published < 0 ? A733_NPU_COUNTER : A733_NPU_MEMORY);
     c->ops.barrier(c->cookie);
     return trigger(c);
+}
+
+int a733_npu_submit(struct a733_npu_controller *c, const struct a733_npu_command *cmd, uint64_t timeout)
+{
+    return a733_npu_submit_bounded(c, cmd, timeout, 0, 0);
 }
 
 int a733_npu_recover(struct a733_npu_controller *c, const struct a733_npu_command *boot, uint64_t timeout,
@@ -207,10 +221,10 @@ int a733_npu_recover(struct a733_npu_controller *c, const struct a733_npu_comman
     /* The fault state refuses every register access; the recovery leaves it first. A failed access faults again. */
     c->job.token = 0; c->state = A733_NPU_CLOSED; c->fault = A733_NPU_NO_FAULT; c->mmu_stage = 0;
     if (!read_reg(c, 0x3a8, &value) || !write_reg(c, 0x3a8, value | 8u)) return 0;
-    c->ops.delay(c->cookie, 100);
+    c->ops.delay(c->cookie, A733_NPU_RECOVERY_CANCEL_INTERVAL_US);
     if (!read_reg(c, 0x3a8, &value) || !write_reg(c, 0x3a8, value & ~8u)) return 0;
-    for (unsigned tries = 0; tries < 200; ++tries) {
-        c->ops.delay(c->cookie, 100);
+    for (unsigned tries = 0; tries < A733_NPU_RECOVERY_CANCEL_POLLS; ++tries) {
+        c->ops.delay(c->cookie, A733_NPU_RECOVERY_CANCEL_INTERVAL_US);
         if (!read_reg(c, 0x3a8, &value)) return 0;
         if (value & 16u) { if (cancel_seen) *cancel_seen = 1; break; }
     }
@@ -322,12 +336,27 @@ enum a733_npu_state a733_npu_advance(struct a733_npu_controller *c, int sample_e
      * profile samples it between jobs, the next completion's read attributes
      * it, and close refuses it. */
     if (!read_reg(c, 4, &c->last_idle) || (c->last_idle & IDLE_ALL) != IDLE_ALL) return c->state;
+    /* A job may have raised its completion while the interrupt was masked
+     * for cancellation. Once idle, drain that event before releasing it. */
+    if (canceled) {
+        if (!read_reg(c, 0x10, &value)) return c->state;
+        if (value & EVENT_MMU) {
+            c->mmu_stage = 1;
+            if (mmu_capture(c)) fail(c, A733_NPU_MMU);
+            return c->state;
+        }
+        if (value & ~EVENT_DONE) { fail(c, A733_NPU_IRQ); return c->state; }
+    }
+    if (!c->bootstrap) os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SIGNAL, 0);
     c->ops.barrier(c->cookie);
     int finished = c->ops.finish(c->cookie, &c->job, canceled);
     if (finished != 1) {
         fail(c, finished < 0 ? A733_NPU_COUNTER : A733_NPU_MEMORY); return c->state;
     }
-    if (canceled) c->state = A733_NPU_CANCELED;
+    if (canceled) {
+        os_accel_event(OS_ACCEL_NPU, OS_ACCEL_CANCEL, 0);
+        c->state = A733_NPU_CANCELED;
+    }
     else if (c->bootstrap) {
         /* Preserve VIPLite's 10 us post-initialization settling delay
          * before publishing READY (vip_drv_hardware.c:848-850). */
@@ -335,7 +364,10 @@ enum a733_npu_state a733_npu_advance(struct a733_npu_controller *c, int sample_e
         if (!deadline(c)) return c->state;
         c->job.token = 0; c->state = A733_NPU_READY;
     }
-    else c->state = A733_NPU_DONE;
+    else {
+        os_accel_event(OS_ACCEL_NPU, OS_ACCEL_COMPLETE, 0);
+        c->state = A733_NPU_DONE;
+    }
     return c->state;
 }
 

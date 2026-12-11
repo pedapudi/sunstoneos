@@ -33,7 +33,7 @@ int os_npu_tensor(enum nbg_section_id kind,unsigned index,struct npu_runtime_ten
 struct os_npu_fault_info os_npu_last_fault;
 int os_npu_register(const void *model,size_t bytes,unsigned *entry){(void)model;(void)bytes;(void)entry;return 0;}
 int os_npu_submit(uint64_t timeout)
-{assert(timeout==100);++submits;memcpy(tensor_output,tensor_input,4);return 1;}
+{assert(timeout==(submits==4?UINT64_C(3000000):100));++submits;memcpy(tensor_output,tensor_input,4);return 1;}
 int os_npu_close(void){closed=1;return 1;}
 /* After CLOSE and the stop, a run starts the NPU again; the slot keeps its loaded graph (ready stays). */
 static unsigned reopens;
@@ -76,9 +76,9 @@ uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t w
     } else if(waits==5) {
         /* Closed and stopped; the owner serves the mailbox until the application retires it, so a run starts the NPU again. */
         assert(ss_npu_close()==1&&closed&&!reopens);
-        memset(output,0,4);assert(ss_npu_run(0,input,4,output,4,100)==0);
+        memset(output,0,4);assert(ss_npu_run(0,input,4,output,4,3000000)==0);
     } else if(waits==6) {
-        assert(ss_npu_run(0,input,4,output,4,100)==1&&!memcmp(input,output,4)&&reopens==1&&!closed);
+        assert(ss_npu_run(0,input,4,output,4,3000000)==1&&!memcmp(input,output,4)&&reopens==1&&!closed);
         assert(ss_npu_close()==0);
     } else if(waits==7) {
         assert(ss_npu_close()==1&&closed&&ss_npu_service_retire()==1);

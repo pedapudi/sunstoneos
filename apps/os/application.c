@@ -3,6 +3,9 @@
 #include "os.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
+#ifdef SUNSTONE_SYSINFO
+#include "sunstone_obs_owner.h"
+#endif
 #include "os-task.h"
 #include "os_space.h"
 #include "sunstone_notify.h"
@@ -660,9 +663,11 @@ static void main_entry(void *unused)
 }
 int os_application_start(void)
 {return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
+uint64_t os_application_finish_by_us(void)
+{return atomic_load_explicit(&finish_by,memory_order_acquire);}
 int os_application_deadline(void)
 {
-    uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
+    uint64_t limit=os_application_finish_by_us();
     return !limit||os_application_finished()||a733_smp_counter()/24<limit;
 }
 int os_large_prepare(void);
@@ -727,9 +732,6 @@ int os_application_prepare(void)
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     if(!ss_application.main){
         if(!os_host_memory())return 0;
-#ifdef SUNSTONE_SMP_NEWLIB
-        void runtime_smp_init(void);runtime_smp_init();
-#endif
 #ifdef SUNSTONE_NEWLIB
         runtime_init();
 #endif
@@ -761,9 +763,6 @@ int os_application_prepare(void)
         grant.finish_by_us=board.session.deadline_us-run->return_reserve_us;
     }
     atomic_store_explicit(&prepared,1,memory_order_release);
-#ifdef SUNSTONE_SMP_NEWLIB
-    void runtime_smp_init(void);runtime_smp_init();
-#endif
 #ifdef SUNSTONE_NEWLIB
     /* The static constructors run only here, after os_large_prepare attached the ledger's region as the C library's
      * heap: a constructor that allocates takes its memory from that heap (checks/qemu-os-boot.py,
@@ -891,6 +890,9 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     /* The Wi-Fi credential does not leave RAM here: the wipe's cache maintenance (dc civac) traps at EL0, where
      * this task runs. The radio owner and the return supervisor, both EL1, wipe once os_application_finished()
      * holds (os_wifi_credential_poll); board_fail wipes directly only from EL1. */
+#ifdef SUNSTONE_SYSINFO
+    os_obs_app_end();
+#endif
     /* Admission wrote the record's header (os_result_memory). */
     struct ss_result *r=published;
     r->payload_bytes=bytes;if(bytes)memcpy(r+1,data,bytes);

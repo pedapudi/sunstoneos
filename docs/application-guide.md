@@ -261,6 +261,9 @@ grouped by device class; the header comments define each one.
 | Session and supervision | `ss_grant`, `ss_live`, `ss_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
 | Tasks, time and CPU | `ss_task_create_static_affinity_set`, `ss_wait_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
+| System information | `ss_obs_next`, `ss_obs_open`, `ss_obs_schema`, `ss_obs_read`, `ss_obs_close` | [sunstone_obs.h](../include/sunstone_obs.h) |
+| Application objects | `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire` | [sunstone_obs.h](../include/sunstone_obs.h) |
+| Boot and runtime logs | `ss_log_batch`, `ss_log_next` | [sunstone_log.h](../include/sunstone_log.h) |
 | Memory | `ss_large_base`, `ss_large_status`, `ss_large_wait`, `ss_large_attach` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_large.h](../include/sunstone_large.h) |
 | Host channel (USB0, `usb-device`) | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
 | USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
@@ -280,6 +283,20 @@ The USB class calls return 1 for a result, 0 while pending and -1 on refusal
 or disconnect; the other headers state their own return values. A class's wait
 call (`ss_usb_wait`, `ss_g2d_wait` and so on) runs only in the main task.
 
+### Reading and publishing system information
+
+Start with a zeroed cursor. Enumerate a class such as `thermal` and open a reader by ID.
+The schema gives each field's name, type and unit. A read copies a timestamped row into
+the caller's buffer. On `-ENOSPC`, resize the buffer to `needed` and repeat the call.
+On `-EAGAIN`, sample again. If an object disappears, close its reader and enumerate
+again. Each consumer keeps its own previous sample when calculating rates.
+
+To expose application state, register an instance with a field schema and a zeroed
+writer. One task owns each writer and publishes all the fields together. For example,
+instance `motor` in an application registered as `rover` appears at `app/rover/motor`.
+The shell's `info` and Python's `sunstone.get` read that same object. Retire the writer
+when the instance ends. [Registry and sample layout](designs/system-information.md)
+
 ### Some calls exist for the bring-up session
 
 The finite session is the bring-up harness: the host uploads inputs, launches
@@ -293,9 +310,12 @@ the image, and collects a result. These parts of the kit serve it:
   session is live, and -1 once it has ended.
 - **`ss_finish`** copies the result into the result record. In the returning
   lifetime the host reads it after the board returns to the boot ROM.
-- **`ss_host_recv` and `ss_host_send`** form a mailbox for one 16-byte request
-  and its reply of up to 1,024 bytes over USB0, with a host program on the other
-  end.
+- **`ss_host_recv` and `ss_host_send`** exchange one 16-byte host request and
+  its reply over USB0. Declare the maximum payload for each operation in
+  `ss_host_reply_limits`. Applications without this array use the original
+  1,024-byte limit. The host reads the 64-byte frame header and collects the
+  payload across transfers.
+  [Host channel contract](designs/app-abi.md#applications-call-the-os-through-plain-functions-that-are-safe-at-el0).
 
 A long-running application, in the resident lifetime, uses the same entry point
 and calls. Its `finish_by_us` is 0, it uses the device classes, `ss_progress`

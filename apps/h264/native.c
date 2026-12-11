@@ -34,7 +34,7 @@ static int h264_iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,u
 }
 static int h264_publish(void *v,uint64_t token,const void *p,size_t n,uint64_t d)
 {
-    if(v!=&h264||token!=h264.session.authority||p!=h264.table||n!=32768||d!=h264_deadline())return -1;
+    if(v!=&h264||token!=h264.session.authority||p!=h264.table||n!=h264.tables.bytes||d!=h264_deadline())return -1;
     __asm__ volatile("dsb sy":::"memory");return board_live(NULL)?1:-1;
 }
 static int h264_iommu_admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)
@@ -263,26 +263,6 @@ static int h264_allocate(void)
     h264.pool=a733_memory_uncached_init();if(!h264.pool)return 0;
     const uint32_t *cap=vga()?vga_capacity:capacity,*step=vga()?vga_slot_capacity:slot_capacity;
     const uint32_t *limit=vga()?vga_used:used;const unsigned *count=vga()?vga_slots:slots;
-    for(unsigned i=0;i<1+A733_H264_BUFFERS;++i){
-        struct device_memory_extent e;
-        uint64_t bytes=i?prefix[i-1]+cap[i-1]+4096:32768;
-        uint64_t alignment=!i||i==1+A733_H264_NEIGHBOR?16384:4096;
-        if(!device_memory_acquire_aligned(h264.pool,h264.session.owner,bytes,alignment,&h264.leases[i],&e))return 0;
-        if(i==0)h264.table=(void *)e.cpu;
-        else{memset((void *)e.cpu,0xa5,e.bytes);h264.buffers[i-1]=(void *)(e.cpu+prefix[i-1]);
-            for(unsigned slot=0;slot<count[i-1];++slot)
-                memset(h264.buffers[i-1]+slot*step[i-1],0,limit[i-1]);}
-    }
-    h264.input=h264.buffers[A733_H264_INPUT];h264.luma=h264.buffers[A733_H264_Y];h264.chroma=h264.buffers[A733_H264_C];
-    const struct a733_h264_sequence *sequence=&h264.supplied.sequence;
-    for(unsigned slot=0;!vga()&&slot<sequence->count;++slot){
-        const struct a733_h264_picture *p=&sequence->pictures[slot];
-        memcpy(h264.input+slot*4096,h264.supplied.stream+p->slice_offset,p->slice_bytes);
-    }
-    if(vga()){
-        memcpy(h264.input,h264_stream.input+h264_stream.picture.slice_offset,h264_stream.picture.slice_bytes);
-        h264_input_end=h264_stream.picture.slice_bytes;
-    }
     static const uint32_t addresses[2][A733_H264_BUFFERS]={
         {0x10001000,0x10010000,0x10014000,0x10020000,0x10068000,0x10070000},
         {0x10000000,0x10100000,0x10200000,0x10300000,0x10400000,0x10500000}};
@@ -302,10 +282,34 @@ static int h264_allocate(void)
     h264.job.profile=vga()?H264_STREAM_PROFILE:A733_H264_LEGACY;
     for(unsigned i=0;i<A733_H264_BUFFERS;++i){
         h264.job.buffers[i]=(struct a733_h264_span){iova[i],cap[i]};
-        spans[i]=(struct a733_iommu_span){iova[i],(uintptr_t)h264.buffers[i],cap[i],
+        spans[i]=(struct a733_iommu_span){iova[i],0,cap[i],
             i==A733_H264_INPUT?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};
     }
-    if(a733_iommu_build(&h264.tables,h264.table,32768,(uintptr_t)h264.table,spans,A733_H264_BUFFERS)!=1)return 0;
+    size_t table_bytes=a733_iommu_iova_table_bytes(spans,A733_H264_BUFFERS);
+    if(!table_bytes)return 0;
+    uint64_t table=0;
+    for(unsigned i=0;i<1+A733_H264_BUFFERS;++i){
+        struct device_memory_extent e;
+        uint64_t bytes=i?prefix[i-1]+cap[i-1]+4096:table_bytes;
+        uint64_t alignment=!i||i==1+A733_H264_NEIGHBOR?16384:4096;
+        if(!device_memory_acquire_aligned(h264.pool,h264.session.owner,bytes,alignment,&h264.leases[i],&e))return 0;
+        if(!i){h264.table=(void *)e.cpu;table=e.physical;}
+        else{memset((void *)e.cpu,0xa5,e.bytes);h264.buffers[i-1]=(void *)(e.cpu+prefix[i-1]);
+            spans[i-1].physical=e.physical+prefix[i-1];
+            for(unsigned slot=0;slot<count[i-1];++slot)
+                memset(h264.buffers[i-1]+slot*step[i-1],0,limit[i-1]);}
+    }
+    h264.input=h264.buffers[A733_H264_INPUT];h264.luma=h264.buffers[A733_H264_Y];h264.chroma=h264.buffers[A733_H264_C];
+    const struct a733_h264_sequence *sequence=&h264.supplied.sequence;
+    for(unsigned slot=0;!vga()&&slot<sequence->count;++slot){
+        const struct a733_h264_picture *p=&sequence->pictures[slot];
+        memcpy(h264.input+slot*4096,h264.supplied.stream+p->slice_offset,p->slice_bytes);
+    }
+    if(vga()){
+        memcpy(h264.input,h264_stream.input+h264_stream.picture.slice_offset,h264_stream.picture.slice_bytes);
+        h264_input_end=h264_stream.picture.slice_bytes;
+    }
+    if(a733_iommu_build(&h264.tables,h264.table,table_bytes,table,spans,A733_H264_BUFFERS)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<1+A733_H264_BUFFERS;++i){
         struct device_memory_allocation *a=device_memory_lookup(h264.pool,h264.leases[i]);

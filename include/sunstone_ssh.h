@@ -37,16 +37,22 @@ struct ss_ssh {
     uint16_t announce;
     const struct ss_ssh_command *commands;
     size_t command_count;
-    /* The card's files (docs/designs/ssh.md 8). files > 0 serves the card's one FAT32 partition over SFTP and the shell's
-     * file commands (ls, cat, mv, rm, mkdir, rmdir), with at most files (up to SS_FS_MAX_FILES) open at once, each with a
-     * flush buffer of file_buffer_bytes, a multiple of 512. A buffer holds one allocation unit while the card writes the
-     * one before it, so it needs the unit (4 MiB on the boards' cards) plus what a client sends in the card's slowest
-     * unit write, 0.75 s (include/sunstone_fs.h ss_fs_init_files). The service takes files * file_buffer_bytes and the
-     * volume's own memory from the OS's memory and mounts the volume before it answers. The image is built with
-     * SUNSTONE_A733_OS_SD_WRITE; the application has enabled the card's writes (ss_storage_enable) and leaves the card to
-     * the service until ss_ssh_stop returns. */
+    /* The card's files (docs/designs/ssh.md 8). With files > 0 the shell and SFTP serve the card's FAT32 partition
+     * and can open up to files regular-file descriptors at once. The service mounts the volume before it answers.
+     * A writable mount reserves files * file_buffer_bytes in addition to the volume's own memory. Each flush buffer
+     * is a multiple of 512 bytes and holds one allocation unit (4 MiB on the boards' cards) plus what a client sends
+     * during the card's slowest unit write, 0.75 s (include/sunstone_fs.h ss_fs_init_files).
+     * A read-only mount serves a clean card and needs no flush pool. Writes require SUNSTONE_A733_OS_SD_WRITE
+     * and ss_storage_enable. The application leaves the card to the service until ss_ssh_stop returns. */
     unsigned files;
     size_t file_buffer_bytes;
+    /* Per-channel editor history and the interval for periodic commands, in bytes and microseconds. */
+    size_t history_bytes;
+    uint64_t refresh_us;
+    /* Interpreter memory reserved when the service starts. Set all three to zero to omit the interpreter. */
+    size_t python_heap_bytes, python_stack_bytes, python_ring_bytes;
+    /* A returning application's main task can accept a request to drain the service and finish. */
+    unsigned allow_restart;
     /* Use /ssh/host_ed25519 and its public companion from the card. Reload /ssh/authorized_keys at each
      * authentication. Requires files and an empty in-memory authorized_keys declaration. */
     bool card_identity;
@@ -57,14 +63,16 @@ struct ss_ssh {
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
  * ss_ssh_stop or the session's end. 0 when the image lacks the service, the call repeats, or the arguments are refused.
  * Negative when the card's files could not be served: bits 15:8 name the step (1 memory, 2 the flush buffer's
- * registration, 3 the card's device, 4 the partition, 5 the mount, 6 the file calls, 7 the provisioned host key)
- * and bits 7:0 hold the FAT32 status (include/fat32_rw.h FWR_) or the host-key step's errno.
+ * registration, 3 the card's device, 4 the partition, 5 the mount, 6 the file calls, 7 the provisioned host key, 8 the file worker)
+ * and bits 7:0 hold the FAT32 status (include/fat32_rw.h FWR_) or errno.
  * The service then serves nothing. */
 int ss_ssh_serve(const struct ss_ssh *config);
 /* Ends the service: every connection ends, which closes its open files and removes unfinished replacements, and a
  * mounted volume is unmounted, its free-space hint and clean flag written. 1 when that succeeded, 0 when the unmount
  * failed or nothing was served. An application that gave the service the card calls it before ss_storage_close. */
 int ss_ssh_stop(void);
+/* True after an authenticated reboot command requests the returning application's normal finish path. */
+int ss_ssh_restart_requested(void);
 
 /* One run of an application command. Its bytes move on two rings in the memory the accepting task gives: the input
  * ring holds what the client sent and the command has not read, the output ring what the command wrote and the client

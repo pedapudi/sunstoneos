@@ -1,6 +1,15 @@
 --- link.ld
 +++ link-gpu-display.ld
-@@ -50,7 +50,8 @@
+@@ -12,7 +12,7 @@
+         KEEP(*(.text.a733_smp_boot)) *(.text*)
+     } > CODE
+     .rodata : { *(.rodata*) } > CODE
+-    .data : { *(.data*) } > RAM
++    .data : { *(.data*) *(.got .got.*) } > RAM
+     /* The thread-local template (C11 thread_local): each task copies it to the
+      * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
+     .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
+@@ -55,7 +55,8 @@
      ASSERT(__device_pool_start == 0x48000000 && __device_pool_end == 0x78000000 &&
             __uncached_pool_start == 0x78000000 && __uncached_pool_end == 0x79000000,
             "device reservations differ from the admitted profile")

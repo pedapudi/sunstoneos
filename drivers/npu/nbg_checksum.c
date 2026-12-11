@@ -98,7 +98,7 @@ static enum nbg_checksum_result directory(const unsigned char *data, size_t byte
         for (size_t i = end; i < offset; ++i)
             if (data[i]) return NBG_CHECKSUM_INVALID;
         /* The checksum section's own stored words count as zero; everything else is read as it is, in runs. */
-        const size_t stop = offset + length, sum_begin = sums->offset, sum_end = sums->offset + sums->bytes;
+        const size_t stop = offset + length, sum_begin = sums->offset, sum_end = (size_t)sums->offset + sums->bytes;
         unsigned own = 0;
         for (uint32_t at = 0; at < sums->bytes; at += 8) {
             const unsigned kind = word(data + sums->offset + at);
@@ -149,7 +149,7 @@ enum nbg_checksum_result nbg_checksum_verify(const void *input, size_t bytes,
                                              struct nbg_checksum *out)
 {
     uintptr_t begin = (uintptr_t)input, result = (uintptr_t)out;
-    if (!input || !out || bytes < NBG_MODEL_DIRECTORY_HEADER_BYTES || bytes > NBG_MODEL_MAX_BYTES ||
+    if (!input || !out || bytes < NBG_MODEL_DIRECTORY_HEADER_BYTES ||
         bytes > UINTPTR_MAX - begin || sizeof(*out) > UINTPTR_MAX - result ||
         (begin < result + sizeof(*out) && result < begin + bytes)) return NBG_CHECKSUM_INVALID;
     const unsigned char *data = input;

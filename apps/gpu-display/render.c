@@ -36,7 +36,7 @@ int gpu_display_render_prepare(void)
     const struct a733_gpu_graphics_profile profile={{GPU_DISPLAY_WIDTH,GPU_DISPLAY_HEIGHT,16384},1024,1024,25,.operation_timeout_us=5000000};
     static const struct a733_gpu_backend_external external={.revoked=&app.fatal};
     return a733_gpu_platform_native_init(&app.gpu_native,&app.locks.callbacks) &&
-        a733_gpu_platform_init(&app.gpu_power,&app.pck,7,&app.gpu_native.operations,&app.gpu_native) &&
+        a733_gpu_platform_init(&app.gpu_power,&app.pck,GPU_DISPLAY_GPU_CLIENT,&app.gpu_native.operations,&app.gpu_native) &&
         a733_pmic_identity(&app.pmic,&life)==A733_PMIC_READY &&
         a733_gpu_platform_bind_pmic(&app.gpu_power,&app.pck_native,&app.pmic,&life,9) &&
         a733_gpu_reserved_prepare(&app.gpu_firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000) &&

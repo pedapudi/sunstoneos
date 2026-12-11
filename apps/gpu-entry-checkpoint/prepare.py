@@ -40,7 +40,7 @@ def image_profile(path, manifest):
     for name in ('gpu_entry_checkpoint', 'gpu_checkpoint_ready', 'gpu_return_finish', 'gpu_return_reset',
                  'gpu_finite_smc', 'gpu_return_allocations', 'gpu_checkpoint_interrupt_quiet'): at(name)
     require(at('sd_single_core_entry') == 0x41000000 and not any(n in symbols for n in
-        ('a733_smp_diagnostic_start', 'a733_native_usb_init', 'a733_pmic_poll', 'pvr_gpu_service_init',
+        ('a733_smp_diagnostic_start', 'a733_native_usb_init', 'a733_native_usb_init_clients', 'a733_pmic_poll', 'pvr_gpu_service_init',
          'a733_cpu_start_init', 'a733_cpu_primary_continue', 'FreeRTOS_SGI_Handler')), 'Provider or multicore entry linked.')
     lo, hi = at('__gpu_private_start'), (at('__gpu_private_end') + 63) & ~63
     receipt, log = at('gpu_return_receipt'), at('__gpu_platform_log')

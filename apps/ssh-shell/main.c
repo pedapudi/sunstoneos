@@ -18,11 +18,15 @@
 #include "sunstone_app.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_ssh.h"
+#ifdef SUNSTONE_SYSINFO
+#include "sunstone_obs.h"
+#endif
 #ifdef SSH_SHELL_FILES
 #include "sunstone_storage.h"
 #endif
 #include "FreeRTOS.h"
 #include "task.h"
+#include <stdbool.h>
 #include <stdlib.h>
 
 #define ANNOUNCE_PORT 41731u
@@ -67,6 +71,42 @@ static StackType_t relay_stack[RELAY_STACK_WORDS];
 static StaticTask_t relay_tcb;
 SS_LINKED_TASKS(workers, relay_tcb);
 static uint8_t buffer[16u << 10];
+
+#ifdef SUNSTONE_SYSINFO
+static struct ss_obs_writer fixture;
+
+static void publish_fixture(void)
+{
+    static const struct ss_obs_field fields[] = {
+        {.name = "payload_bytes", .type = SS_OBS_U64, .unit = "bytes", .meaning = "relay copy buffer size"},
+        {.name = "relay_core", .type = SS_OBS_U64, .meaning = "core assigned to the relay task"}
+    };
+    const struct ss_obs_schema schema = {fields, sizeof fields / sizeof fields[0]};
+    const struct ss_obs_value values[] = {
+        {.present = true, .as.u64 = sizeof buffer},
+        {.present = true, .as.u64 = RELAY_CORE}
+    };
+    const struct ss_obs_sample sample = {
+        .ticks = ss_counter_ticks(), .frequency = a733_counter_time_frequency(),
+        .values = values, .count = sizeof values / sizeof values[0]
+    };
+    if (ss_app_obs_register("fixture", &schema, &fixture) || ss_obs_publish(&fixture, &sample))
+        ss_fail(5);
+    struct {
+        struct ss_obs_row row;
+        struct ss_obs_cell cells[sizeof values / sizeof values[0]];
+    } snapshot;
+    struct ss_obs_buf copy = {.data = &snapshot, .capacity = sizeof snapshot};
+    struct ss_obs_reader reader = {0};
+    if (ss_obs_open(fixture.id, &reader)) ss_fail(6);
+    int read_error = ss_obs_read(&reader, &copy);
+    ss_obs_close(&reader);
+    if (read_error || snapshot.row.id != fixture.id || snapshot.row.count != sample.count ||
+        snapshot.row.ticks != sample.ticks || snapshot.row.frequency != sample.frequency) ss_fail(6);
+    for (size_t i = 0; i < sample.count; ++i)
+        if (!snapshot.cells[i].present || snapshot.cells[i].value != values[i].as.u64) ss_fail(6);
+}
+#endif
 
 /* One run: moves bytes until the input ends with every byte written, an interrupt, or the channel's end. */
 static int relay(struct ss_ssh_run *run, int status)
@@ -119,6 +159,24 @@ void ssh_shell_init(void)
 {
     ss_main_task(2, 4096, SS_CORE(2));
 }
+static void wait_station(uint64_t until, struct ss_radio_status *status, bool allow_restart)
+{
+    for (;;) {
+        if (ss_live() < 0) ss_fail(1);
+        ss_progress();
+        ss_radio_status(status);
+        if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
+        if (status->done) return;
+#ifdef SUNSTONE_SYSINFO
+        if (allow_restart && ss_ssh_restart_requested()) return;
+#else
+        (void)allow_restart;
+#endif
+        /* The main task keeps a service wake received before it registers this wait. */
+        ss_wait_until(until);
+    }
+}
+
 void ssh_shell_main(const struct ss_grant *grant)
 {
     if (!grant || !grant->finish_by_us || !grant->region_count) ss_fail(2);
@@ -138,6 +196,19 @@ void ssh_shell_main(const struct ss_grant *grant)
     } else {
         ssh.card_identity = true;
     }
+#ifdef SUNSTONE_MICROPYTHON
+    /* The script retains 16 KiB of objects across GC. The rest of the heap holds the compiler,
+     * module dictionaries, registry snapshots and collection temporaries. */
+    ssh.python_heap_bytes = 256u << 10;
+    ssh.python_stack_bytes = 32u << 10;
+    ssh.python_ring_bytes = RELAY_RING_BYTES;
+#endif
+#ifdef SUNSTONE_SYSINFO
+    ssh.allow_restart = 1;  /* The service admits this only in a returning session. */
+    ssh.history_bytes = 512;  /* keep the fixture's editor commands and its partially typed line */
+    ssh.refresh_us = 250000;  /* the shell's requested four samples per second */
+    publish_fixture();
+#endif
     result.enabled = result.closed = 2;
 #ifdef SSH_SHELL_FILES
     result.enabled = (uint32_t)ss_storage_enable(grant->regions[0].base, grant->regions[0].bytes);
@@ -154,20 +225,21 @@ void ssh_shell_main(const struct ss_grant *grant)
                                                               relay_stack, &relay_tcb, SS_CORE(RELAY_CORE)))
         ss_fail(4);
     struct ss_radio_status status;
-    for (;;) {
-        if (ss_live() < 0) ss_fail(1);
-        ss_progress();
-        ss_radio_status(&status);
-        if (a733_counter_time_us(ss_counter_ticks()) >= until) ss_fail(2);
-        if (status.done) break;
-        ss_wait_until(until);
-    }
-    result.stage = status.stage;
-    result.failed = status.failed;
-    result.done = status.done;
+    wait_station(until, &status, true);
     result.stopped = (uint32_t)ss_ssh_stop();
 #ifdef SSH_SHELL_FILES
     result.closed = (uint32_t)ss_storage_close();   /* enabling opened the card even when it then refused */
 #endif
+#ifdef SUNSTONE_SYSINFO
+    if (ss_ssh_restart_requested()) {
+        if (!result.stopped || !result.closed) ss_fail(7);
+        /* The drained service asked the network owner to fence this serve stage. */
+        wait_station(until, &status, false);
+    }
+    ss_obs_retire(&fixture);
+#endif
+    result.stage = status.stage;
+    result.failed = status.failed;
+    result.done = status.done;
     ss_finish(&result, sizeof(result));
 }

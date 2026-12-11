@@ -8,6 +8,7 @@
 #include <string.h>
 #include "register_latency.h"
 static int usb_gpu_init(struct a733_gpu_resource_manager *,const struct a733_gpu_resource_ops *,void *);
+#define PMIC_MODEL_PCK_CLIENT USB_PCK_CLIENT
 #define PMIC_MODEL_NO_MAIN
 #define a733_gpu_resources_init usb_gpu_init
 #include "a733-pmic.c"
@@ -67,9 +68,10 @@ enum { USB_PCK_CLIENT=33 };
 static int usb_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_gpu_resource_ops *unused,void *v)
 {
     (void)unused;
-    static struct a733_gpu_resource_client client={.id=USB_PCK_CLIENT};
+    struct pmic_model *model=v;
+    model->pck_client.id=PMIC_MODEL_PCK_CLIENT;
     const struct a733_gpu_resource_ops o={pmic_model_now,gpu_read,gpu_update,pmic_model_gpu_rail};
-    return a733_gpu_resources_init_clients(g,&o,v,&client,1);
+    return a733_gpu_resources_init_clients(g,&o,v,&model->pck_client,1);
 }
 static int current(void *v){(void)v;return !m.worker;}
 static int admit(void *v,const struct a733_usb2_platform_config *c){assert(v==&m&&c->identity==88&&c->topology==12);return 1;}

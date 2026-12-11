@@ -363,7 +363,8 @@ static void service(void *unused)
     }
 }
 
-static int power_init(TaskFunction_t client, const char *name, unsigned domain_row)
+static int power_init(TaskFunction_t client, const char *name, unsigned domain_row,
+                      struct a733_gpu_resource_client *pck_client)
 {
     struct bb_power *p = &bb_power;
     p->deadline = RESULT->start_counter / 24 + BB_POWER_SESSION_US;
@@ -385,7 +386,8 @@ static int power_init(TaskFunction_t client, const char *name, unsigned domain_r
         !a733_gpu_resources_native_init(&p->gpu_native, &p->locks.callbacks))
         return 0;
     p->gpu_native.operations.now = clock_now;
-    if (!a733_gpu_resources_init(&p->gpu, &p->gpu_native.operations, &p->gpu_native))
+    if (!a733_gpu_resources_init_clients(&p->gpu, &p->gpu_native.operations, &p->gpu_native,
+                                        pck_client, pck_client!=NULL))
         return 0;
     const struct a733_rail_binding binding = {&p->clocks, &p->gpu, 1, a733_counter_clock_now, &p->counter};
     /* Domain supply verification, domain client, GPU PMIC observation and exclusive voltage change. */
@@ -422,10 +424,10 @@ static int power_init(TaskFunction_t client, const char *name, unsigned domain_r
 }
 
 int bb_power_init(TaskFunction_t client, const char *name)
-{ return power_init(client, name, 1); }
+{ return power_init(client, name, 1, NULL); }
 
-int bb_power_snapshot_init(TaskFunction_t client, const char *name)
-{ return power_init(client, name, 0); }
+int bb_power_snapshot_init(TaskFunction_t client, const char *name, struct a733_gpu_resource_client *pck_client)
+{ return power_init(client, name, 0, pck_client); }
 
 uint64_t bb_power_now(void)
 {

@@ -737,6 +737,7 @@ def prepare(args, info, live, out, *, dma_binding=None):
         session_lifetime = struct.unpack_from('<I', prefix, LIFETIME_OFFSET)[0] or info['watchdog']['session_seconds']
         require(2 <= session_lifetime <= SESSION.MAX_SECONDS, 'The session lifetime of %d s is outside 2..%d s.' % (
             session_lifetime, SESSION.MAX_SECONDS))
+        SESSION.check_thermal(session_lifetime)
         struct.pack_into('<I', prefix, LIFETIME_OFFSET, session_lifetime)
     radio_profile = None
     if 'os_radio_result_descriptor' in (info.get('symbols') or {}):
@@ -1214,7 +1215,8 @@ def capture(owner, plan, args):
     if 'thermal' in geo:
         # The rows are in ledger DRAM that the OS took at run time, so their address comes from the copied table head.
         try:
-            name, address, size = records.thermal_capture.rows_capture(geo['thermal'], copied)
+            name, address, size = records.thermal_capture.rows_capture(
+                geo['thermal'], copied, lifetime_seconds=plan['watchdog']['session_seconds'])
             copied[name] = owner.read(address, size, out/(name + '.bin'))
         except (ValueError, struct.error) as error:
             thermal_rows_error = str(error)

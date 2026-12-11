@@ -15,9 +15,12 @@ implemented in [nbg_model.c](../drivers/npu/nbg_model.c).
 
 ## Validate structure before publishing a view
 
-The decoder limits files to 256 MiB. Fixed-header files require at least 592
-bytes; directory files require their complete header, directory, and declared
-payloads. It reads little-endian fields explicitly and permits unaligned input.
+Fixed-header files require at least 592 bytes. Each section has a 32-bit
+offset and a 32-bit length, so its end can exceed 4 GiB. The decoder checks
+both fields against the caller's byte span and rejects overlap using wide
+arithmetic. The supported directory profile requires the total size, offsets,
+and lengths to fit 32 bits. The decoder reads little-endian fields explicitly
+and permits unaligned input. [Directory container layout](nbg-directory.md)
 A successful view has 40 section slots; absent sections have zero length.
 The older format populates its original 27 slots. Validation covers:
 

@@ -12,6 +12,14 @@
 #include "owner-memory.h"
 #include "a733_smp_placement.h"
 #include "sunstone_crumb.h"
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#include "ss_account.h"
+#include "sunstone_accel_obs.h"
+#endif
+#ifdef SUNSTONE_SYSINFO_LOG
+#include "sunstone_log_owner.h"
+#endif
 #include <string.h>
 #ifdef OS_RECOGNITION_CORE
 /* The GPU build's recognition core comes from cmake/a733-os.cmake. */
@@ -28,6 +36,9 @@ int board_application_task_privileged(void (*entry)(void *),void *context)
 }
 int board_application_pins(struct a733_pin_handoff *pins)
 {
+#ifdef SUNSTONE_SYSINFO_LOG
+    os_log_boot_start();
+#endif
     for(unsigned i=0;i<os_application_count;++i)if(os_applications[i].pins(pins)!=1)return 0;
     return 1;
 }
@@ -38,15 +49,32 @@ int board_application_start(void)
 {
     if(!os_application_prepare()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xffff,(const void *)os_application_prepare);return 0;}
-    for(unsigned i=0;i<os_application_count;++i)
-        if(os_applications[i].start()!=1){
+    for(unsigned i=0;i<os_application_count;++i){
+        int started=os_applications[i].start();
+#ifdef SUNSTONE_SYSINFO_LOG
+        os_log_boot_append(started==1 ? SS_LOG_INFO : SS_LOG_ERROR,os_applications[i].name);
+#endif
+        if(started!=1){
             board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),i,(const void *)os_applications[i].start);return 0;}
+    }
     /* The returning lifetime's per-core terminal tasks (apps/os/cpu-return.c). */
     if(os_returning()&&!os_cpu_return_start()){
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffe,(const void *)os_cpu_return_start);return 0;}
+#ifdef SUNSTONE_SYSINFO
+    /* Grants and start entries now describe the devices and tasks present in this image. */
+    if(!os_obs_devices_start()){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffd,(const void *)os_obs_devices_start);return 0;}
+    if(!os_obs_accels_start()){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffc,(const void *)os_obs_accels_start);return 0;}
+    if(ss_account_start()!=0){
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffb,(const void *)ss_account_start);return 0;}
+#endif
 #ifdef SUNSTONE_IMAGE_TASK_COUNTS
     if(!os_scheduler_publish_memory()){
-        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffdu,(const void *)os_scheduler_publish_memory);return 0;}
+        board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffa,(const void *)os_scheduler_publish_memory);return 0;}
+#endif
+#ifdef SUNSTONE_SYSINFO_LOG
+    os_log_boot_ready();
 #endif
     return 1;
 }

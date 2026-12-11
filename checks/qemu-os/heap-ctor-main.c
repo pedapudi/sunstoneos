@@ -15,17 +15,12 @@ void heap_test_init(void);
 
 extern void *_sbrk(ptrdiff_t change);
 extern size_t runtime_heap_peak(void);
-static struct _reent test_reent;
-struct _reent *_impure_ptr = &test_reent;
-/* The C library is not linked into the virtual board: the references that SUNSTONE_NEWLIB adds are met here. */
-void _reclaim_reent(struct _reent *context) { (void)context; }
-FILE __sf[3];   /* the per-task reentrancy initialization of the kernel under SUNSTONE_NEWLIB names it */
-
 extern char __heap_start[];
 static void *constructor_block;
-static unsigned constructor_dirty;
+static unsigned constructor_dirty, constructor_calls;
 __attribute__((constructor)) static void take_early(void)
 {
+    ++constructor_calls;
     constructor_block = _sbrk(1024);
     if (constructor_block == (void *)-1) return;
     for (unsigned i = 0; i < 1024; ++i) constructor_dirty |= ((volatile uint8_t *)constructor_block)[i];
@@ -34,12 +29,16 @@ __attribute__((constructor)) static void take_early(void)
 
 void heap_test_init(void)
 {
+    if (constructor_calls != 1) ss_fail(0xe0d);
     ss_main_task(2, 8192, SS_CORE(2));
 }
 
 void heap_test_main(const struct ss_grant *grant)
 {
     (void)grant;
+    if (constructor_calls != 1 || constructor_block == (void *)-1) ss_fail(0xe0d);
+    for (unsigned i=0;i<1024;++i)
+        if (((const unsigned char *)constructor_block)[i]!=0xa5) ss_fail(0xe0e);
     void *own = _sbrk(1024);
     const uint64_t result[6] = {UINT64_C(0x4354524f48454150), (uintptr_t)constructor_block, constructor_dirty,
                                 (uintptr_t)own, runtime_heap_peak(), (uintptr_t)__heap_start};
