@@ -42,7 +42,7 @@
  .set freertos_vector_base, _freertos_vector_table
  /* Install the FreeRTOS interrupt handlers. */
  LDR X1, = freertos_vector_base
-@@ -1190,9 +1204,18 @@
+@@ -1181,10 +1194,18 @@
  /* Maintain the interrupt ID value across the function call. */
  STP X0, X1, [ SP, # - 0x10 ] !
  
@@ -51,31 +51,30 @@
 +MRS X2, TPIDRRO_EL0
 +ORR X2, X2, #(1 << 56)
 +MSR TPIDRRO_EL0, X2
- savefuncontextgpregs
+-savefuncontextgpregs
 -/* Call the C handler. */
-+/* Call the C handler. X1 still holds the old nesting count. */
++/* The IRQ frame holds the interrupted registers. X1 holds the old nesting
++ * count on entry to the accounting dispatch. */
 +#ifdef SUNSTONE_SYSINFO_ACCOUNT
 +BL ss_account_irq_dispatch
 +#else
  BL vApplicationIRQHandler
 +#endif
- restorefuncontextgpregs
+-restorefuncontextgpregs
  
  /* Disable interrupts. The FromISR mask functions can have cleared PSTATE.I.
-@@ -1218,6 +1241,26 @@
+  * A DAIFSet write masks IRQs from the next instruction; Linux kernel_exit
+@@ -1216,8 +1238,23 @@
+ /* Has interrupt nesting unwound? */
  CMP X1, # 0
  B.NE Exit_IRQ_No_Context_Switch
  
 +/* Drain remote owner work only after the outermost handler has completed.
-+ * Preserve the saved exception frame and feed the ordinary yield decision. */
-+savefuncontextgpregs
++ * The exception frame still holds the interrupted register values. */
 +BL ssKernelOwnerIRQExit
 +/* 2: the interrupted code held the API mask, so this was an interrupt above it. It must not switch tasks. */
 +CMP X0, #2
-+B.NE 89f
-+restorefuncontextgpregs
-+B Exit_IRQ_No_Context_Switch
-+89:
++B.EQ Exit_IRQ_No_Context_Switch
 +CBZ X0, 90f
 +adrp X0, ullPortYieldRequired
 +add X0, X0, :lo12:ullPortYieldRequired
@@ -84,12 +83,22 @@
 +MOV X2, #1
 +STR X2, [X0, X1, LSL #3]
 +90:
-+restorefuncontextgpregs
 +
  /* Is a context switch required? */
  adrp    X0, ullPortYieldRequired
  add     X0, X0, :lo12:ullPortYieldRequired  /* X0 = &ullPortYieldRequired */
-@@ -1281,6 +1324,12 @@
+ #if ( configNUMBER_OF_CORES > 1 )
+@@ -1265,7 +1290,7 @@
+    AND x0, x0, 255
+ #endif
+-savefuncontextgpregs
++/* Both task frames now live on their task stacks. C may clobber the
++ * scratch registers because restoration reads the selected frame. */
+ BL vTaskSwitchContext
+-restorefuncontextgpregs
+ portRESTORE_CONTEXT
+ ERET
+@@ -1280,6 +1305,12 @@
   * ERET with no DSB or ISB between. */
  LDP X4, X5, [ SP ], # 0x10 /* SPSR and ELR. */
  

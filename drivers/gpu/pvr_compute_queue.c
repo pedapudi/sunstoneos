@@ -310,9 +310,9 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
     if (has_children) pvr_compute_queue_read_enter(q);
     /* Store-buffering pair with direct_wait_core, which stores lock_waiter or
      * waiter and then loads locked: both sides are seq_cst, so at least one
-     * side sees the other. Release/acquire alone permits both to miss (an
-     * RCpc LDAPR may pass the earlier STLR); on armv8-a both compile to
-     * STLR/LDAR either way. */
+     * side sees the other. Keep the C ordering independent of code generation:
+     * release/acquire permits both loads to miss, including with STLR and
+     * RCpc LDAPR. */
     atomic_store_explicit(&q->fast.locked, 0, memory_order_seq_cst);
 #ifdef SUNSTONE_A733_OS
     if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_acq_rel))

@@ -285,9 +285,8 @@
  
  /* Restore the interrupt ID value. */
  LDP X0, X1, [ SP ], # 0x10
-@@ -1341,6 +1458,9 @@
+@@ -1341,5 +1458,8 @@
  BL vTaskSwitchContext
- restorefuncontextgpregs
  portRESTORE_CONTEXT
 +#ifdef SUNSTONE_LATENCY_RESTORE_SPANS
 +ss_latency_return_point
