@@ -100,6 +100,7 @@ def main():
     parser.add_argument('captures', type=pathlib.Path)
     parser.add_argument('--dense-fp32', type=pathlib.Path, help='Capture of the fully unrolled FP32 program')
     parser.add_argument('--interleaved-fp32', type=pathlib.Path, help='Capture of the four FP32 partial chains')
+    parser.add_argument('--spaced-fp32', type=pathlib.Path, help='Capture of the eight FP32 partial chains')
     args = parser.parse_args()
     before, after = args.captures / 'fp32-baseline', args.captures / 'fp32-grouped'
     expect((before / 'kernel.spv').read_bytes(), (after / 'kernel.spv').read_bytes(), 'FP32 input')
@@ -123,6 +124,19 @@ def main():
         for current, following in zip(writes, writes[1:]):
             expect(bool(set(current) & set(following)), False, 'Adjacent pairs write different accumulators')
         print(f'PASS interleaved FP32: {len(list(groups(interleaved)))} groups, {len(interleaved) - 8} instruction bytes')
+
+    if args.spaced_fp32:
+        spaced = (args.spaced_fp32 / 'program.bin').read_bytes()
+        expect(fmad_groups(spaced), {'single': 2, 'paired': 255}, 'Eight-chain FMAD groups')
+        ir = final_ir(args.spaced_fp32, 'cs_fp32_throughput_common')
+        writes = re.findall(r'p0: fmad [^\n]*p1: fmad [^\n]*w0 = (r\d+), w1 = (r\d+)', ir)
+        expect(len(writes), 255, 'Eight-chain register pairs')
+        # The prologue and epilogue can assign different registers to the partial sums.
+        steady = [set(pair) for pair in writes[8:-8]]
+        for distance in (1, 2, 3):
+            for current, following in zip(steady, steady[distance:]):
+                expect(bool(current & following), False, f'Eight-chain writes {distance} groups apart')
+        print(f'PASS eight-chain FP32: {len(list(groups(spaced)))} groups, {len(spaced) - 8} instruction bytes')
 
     before, after = args.captures / 'isa-baseline', args.captures / 'isa-grouped'
     original = shader_array(before, 'cs_dependent_common')
