@@ -6,7 +6,7 @@
 static _Alignas(64) uint8_t memory[4][4096];
 int main(void) {
  uint8_t *buffers[]={memory[0],memory[1],memory[2],memory[3]};
- assert(ss_usb_serial_bind(0,buffers)); assert(ss_usb_serial_attach(0,1,64,true));
+ assert(ss_usb_serial_bind(0,buffers,sizeof(buffers)/sizeof(buffers[0]))); assert(ss_usb_serial_attach(0,1,64,true));
  uint64_t cookie; size_t size; struct ss_usb_serial_view view;
  uint8_t *p=ss_usb_serial_rx_buffer(0,&cookie,&size); assert(p && size==4096);
  memset(p,0x55,130); p[0]=0x11; p[1]=0x22; p[64]=0x33; p[65]=0x44; p[128]=0x66; p[129]=0x77;

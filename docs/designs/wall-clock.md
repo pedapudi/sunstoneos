@@ -28,8 +28,12 @@ The first accepted sample steps UTC. Later accepted corrections below
 the frequency correction. The client can skip a newer measurement when
 an older sample still has a smaller delay and age estimate. Half the
 network round trip bounds the offset error from path asymmetry. The host's
-root delay and dispersion increase the error bound relative to UTC.
-[Clock discipline](../../network/sntp.c), [POSIX clock implementation](../../runtime/wallclock.c)
+timestamp precision and the client's reading resolution also contribute to
+the offset error. The reply holds the host's precision as a signed base-two
+exponent in the fourth octet. Half the host's root delay and its root
+dispersion extend the bound to UTC.
+[Clock discipline](../../network/sntp.c), [POSIX clock implementation](../../runtime/wallclock.c),
+[RFC 5905 section 7.3](https://www.rfc-editor.org/rfc/rfc5905.html#section-7.3)
 
 The returning `time-check` application records the POSIX readings before
 synchronization and at the first observed step. It also records the status

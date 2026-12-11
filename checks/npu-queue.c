@@ -1,4 +1,5 @@
 #include "npu_queue.h"
+#include "a733_npu_controller.h"
 #include "a733_npu_sequence.h"
 #include <string.h>
 #include <assert.h>
@@ -104,18 +105,27 @@ static void sequence(void)
         0x08010e02, 0x30000701, 0x48000000, 0x30000701,
         0x08010e03, 0xc23, 0x08010e01, 0x40, 0x10000000, 0, 0, 0, 0, 0};
     uint32_t second[16]; memcpy(second, first, sizeof second); second[1] = 2;
-    struct a733_npu_sequence_part parts[] = {{first, sizeof first}, {second, sizeof second}};
+    struct a733_npu_sequence_part parts[] = {{first, sizeof first, 0}, {second, sizeof second, 0}};
+    const uint32_t device = 0x10000000;
     size_t bytes = 77;
     memset(destination, 0x71, sizeof destination); memcpy(before, destination, sizeof before);
     second[9] = 0; /* Wrong completion event: validation must precede all writes. */
-    assert(!a733_npu_sequence_prepare(destination, sizeof destination, parts, 2, &bytes));
+    assert(!a733_npu_sequence_prepare(destination, device, sizeof destination, parts, 2, &bytes));
     assert(bytes == 77 && !memcmp(before, destination, sizeof before));
     second[9] = 0x40;
-    assert(a733_npu_sequence_prepare(destination, sizeof destination, parts, 2, &bytes));
+    assert(a733_npu_sequence_prepare(destination, device, sizeof destination, parts, 2, &bytes));
     assert(bytes == 96);
     assert(!memcmp(destination, first, 32));
     assert(!memcmp(destination + 32, second, 32));
     assert(!memcmp(destination + 64, first + 8, 32));
+    /* A multi-register LOAD_STATE can contain a word pair that looks like a LINK. */
+    const uint32_t shader[] = {0x0803d800, 1, 0x40000001, device + 64,
+        0x08010e02, 0x30000701, 0x48000000, 0x30000701,
+        0x08010e03, 0xc23, 0x08010e01, 0x40, 0x10000000, 0, 0, 0, 0, 0};
+    const struct a733_npu_sequence_part shader_parts[] = {{shader, sizeof shader, device}, parts[1]};
+    assert(a733_npu_sequence_prepare(destination, device, sizeof destination, shader_parts, 2, &bytes));
+    assert(bytes == 104 && !memcmp(destination, shader, sizeof shader - 32));
+    assert(a733_npu_sequence_prepare(destination, device, sizeof destination, parts, 2, &bytes));
     /* Decode the actual prepared packets: both dependency synchronizations
      * survive, and only the final packet raises an event and ends execution. */
     unsigned events = 0, stalls = 0, marks = 0, ended = 0;
@@ -131,9 +141,71 @@ static void sequence(void)
         uint64_t packet; memcpy(&packet, destination + at, 8); assert(packet == 0x10000000);
     }
 }
+
+static void linked_sequence(void)
+{
+    enum { FIRST_BODY = 256u * 1024u, SOURCE_LINK = A733_NPU_FETCH_BYTES - 40u,
+           SOURCE_NEXT = (SOURCE_LINK + 8u + 63u) & ~63u };
+    const uint32_t tail[] = {
+        0x08010e02, 0x30000701, 0x48000000, 0x30000701,
+        0x08010e03, 0xc23, 0x08010e01, 0x40, 0x10000000, 0, 0, 0, 0, 0
+    };
+    static uint32_t first[FIRST_BODY / 4 + sizeof tail / 4];
+    static uint32_t linked[SOURCE_NEXT / 4 + sizeof tail / 4];
+    static _Alignas(64) uint32_t out[(sizeof first + sizeof linked + 64) / 4];
+    for (size_t i = 0; i < FIRST_BODY / 4; i += 2) { first[i] = 0x08010a00; first[i + 1] = 1; }
+    for (size_t i = 0; i < SOURCE_LINK / 4; i += 2) { linked[i] = 0x08010a00; linked[i + 1] = 2; }
+    memcpy(first + FIRST_BODY / 4, tail, sizeof tail);
+    memcpy(linked + SOURCE_NEXT / 4, tail, sizeof tail);
+    const uint32_t device = 0x10000000, source_device = 0x24000000;
+    linked[SOURCE_LINK / 4] = 0x40000000 | (sizeof tail / 8);
+    linked[SOURCE_LINK / 4 + 1] = source_device + SOURCE_NEXT;
+    const struct a733_npu_sequence_part parts[] = {
+        {first, sizeof first, 0}, {linked, sizeof linked, source_device}
+    };
+    size_t bytes = 0;
+    memset(out, 0x71, sizeof out);
+    assert(!a733_npu_sequence_prepare(out, device, A733_NPU_FETCH_BYTES, parts, 2, &bytes));
+    assert(!a733_npu_sequence_prepare(out, 0xffff0000, sizeof out, parts, 2, &bytes));
+    linked[SOURCE_LINK / 4 + 1] += 64;
+    assert(!a733_npu_sequence_prepare(out, device, sizeof out, parts, 2, &bytes));
+    assert(!bytes && out[0] == 0x71717171 && out[sizeof out / 4 - 1] == 0x71717171);
+    linked[SOURCE_LINK / 4 + 1] -= 64;
+    assert(a733_npu_sequence_prepare(out, device, sizeof out, parts, 2, &bytes));
+    assert(bytes > A733_NPU_FETCH_BYTES);
+
+    size_t offset = 0, fetch_end = A733_NPU_FETCH_BYTES;
+    unsigned first_pairs = 0, second_pairs = 0, links = 0, stalls = 0, events = 0;
+    while (offset < bytes) {
+        assert(offset + 8 <= fetch_end);
+        const uint32_t *pair = out + offset / 4;
+        if (pair[0] >> 27 == 8) {
+            const size_t next = pair[1] - device;
+            const size_t fetch = (pair[0] & 0xffff) * 8u;
+            assert(next > offset && !(next & 63) && next < bytes && fetch && fetch <= sizeof out - next);
+            offset = next;
+            fetch_end = next + fetch;
+            ++links;
+            continue;
+        }
+        if (pair[0] == 0x08010a00) {
+            if (pair[1] == 1) { assert(!second_pairs); ++first_pairs; }
+            else { assert(pair[1] == 2 && stalls == 1); ++second_pairs; }
+        }
+        if (pair[0] == 0x48000000) ++stalls;
+        if (pair[0] == 0x08010e01) { assert(stalls == 2 && pair[1] == 0x40); ++events; }
+        if (pair[0] == 0x10000000) break;
+        offset += 8;
+    }
+    assert(links == 2 && events == 1 && stalls == 2 && offset < bytes);
+    assert(first_pairs == FIRST_BODY / 8 && second_pairs == SOURCE_LINK / 8);
+    assert(linked[SOURCE_LINK / 4 + 1] == source_device + SOURCE_NEXT);
+}
+
 int main(int argc, char **argv)
 {
     sequence();
+    linked_sequence();
     scenario(argc > 1 ? (unsigned)strtoul(argv[1], NULL, 10) : 0);
     puts("PASS ordered NPU fences, direct ISR starts, ownership and retention");
     return 0;

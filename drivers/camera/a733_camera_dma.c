@@ -7,6 +7,7 @@
  */
 #include "a733_camera_dma.h"
 #include "a733_camera_common.h"
+#include <limits.h>
 #include <stddef.h>
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
 #define BUS_LIMIT (UINT64_C(1)<<34)
@@ -14,7 +15,7 @@
 #define NORMAL UINT32_C(0xa3)
 #define FRAME_DONE 2u
 #define FRAME_START 0x80u
-#define NONE 0xffu
+#define NONE UINT_MAX
 #define UNKNOWN A733_CAMERA_DMA_OWED_UNKNOWN
 struct step { uint16_t off; uint8_t kind; uint32_t mask, value; };
 /* kind 1: Y address, 2: UV address, 3: write-one-to-clear, 4: geometry. */
@@ -103,20 +104,47 @@ int a733_camera_dma_rearm(struct a733_camera_dma *s,uint64_t d)
        s->owner!=A733_CAMERA_DEVICE || !(s->saved&1) || (s->saved&~NORMAL))return -1;
     return begin(s,A733_CAM_DMA_REARM,d);
 }
-int a733_camera_dma_stream(struct a733_camera_dma *s,unsigned slots,uint64_t slot_bytes,
-                           uint64_t interval,uint64_t d)
+static void enqueue(struct a733_camera_ring *r,struct a733_camera_slot_queue *q,unsigned slot)
 {
+    if(q->first==NONE)q->first=slot;
+    else r->slots[q->last].next=slot;
+    r->slots[slot].next=NONE;
+    q->last=slot;
+}
+static unsigned dequeue(struct a733_camera_ring *r,struct a733_camera_slot_queue *q)
+{
+    unsigned slot=q->first;
+    if(slot!=NONE)q->first=r->slots[slot].next;
+    return slot;
+}
+static void free_slot(struct a733_camera_ring *r,unsigned slot)
+{
+    r->slots[slot].state=A733_SLOT_FREE;
+    enqueue(r,&r->free,slot);
+}
+int a733_camera_dma_stream(struct a733_camera_dma *s,struct a733_camera_dma_slot *metadata,
+                           unsigned slots,uint64_t slot_bytes,uint64_t interval,uint64_t d)
+{
+    size_t metadata_bytes;
     if(!s || !s->initialized || s->state!=A733_CAM_DMA_ARMED || s->stream ||
-       !s->ops.start_stream || !s->ops.sync_slot || slots<2 || slots>A733_CAMERA_DMA_SLOTS ||
+       !s->ops.start_stream || !s->ops.sync_slot || slots<2 || !metadata ||
+       (uintptr_t)metadata%_Alignof(struct a733_camera_dma_slot) ||
+       __builtin_mul_overflow((size_t)slots,sizeof(*metadata),&metadata_bytes) ||
+       a733_ranges_overlap_or_wrap(s,sizeof(*s),metadata,metadata_bytes) ||
+       (s->context && a733_ranges_overlap_or_wrap(s->context,1,metadata,metadata_bytes)) ||
        slot_bytes<a733_camera_plane_bytes(&s->format) || (slot_bytes&4095) ||
        slot_bytes>s->config.y.mapped_bytes/slots || slot_bytes>s->config.uv.mapped_bytes/slots ||
        !interval || !a733_camera_clock(s->ops.now_us,s->context,&s->now,d) ||
        begin(s,A733_CAM_DMA_STREAM_START,d)!=1)return -1;
     /* Configuration already programmed slot 0's planes. No frame has started
      * yet, so this clock reading opens the first status interval. */
-    s->ring=(struct a733_camera_ring){.slot_bytes=slot_bytes,.interval=interval,.status_at=s->now,
-        .count=(uint8_t)slots,.next=0,.active=NONE};
-    s->ring.state[0]=A733_SLOT_NEXT;s->stream=1;return 1;
+    s->ring=(struct a733_camera_ring){.slots=metadata,.slot_bytes=slot_bytes,
+        .interval=interval,.status_at=s->now,.count=slots,.next=0,.active=NONE,
+        .syncing=NONE,.free={1,slots-1},.ready={NONE,NONE}};
+    metadata[0]=(struct a733_camera_dma_slot){.state=A733_SLOT_NEXT,.next=NONE};
+    for(unsigned i=1;i<slots;++i)
+        metadata[i]=(struct a733_camera_dma_slot){.next=i+1<slots?i+1:NONE};
+    s->stream=1;return 1;
 }
 int a733_camera_dma_renew(struct a733_camera_dma *s,uint64_t d)
 {
@@ -127,21 +155,22 @@ int a733_camera_dma_take(struct a733_camera_dma *s,unsigned *slot,uint32_t *sequ
 {
     if(!s || !s->initialized || s->state!=A733_CAM_DMA_STREAMING || !slot || !sequence)return -1;
     struct a733_camera_ring *g=&s->ring;
-    if(!g->queued)return 0;
-    unsigned k=g->queue[0];
-    for(unsigned i=1;i<g->queued;i++)g->queue[i-1]=g->queue[i];
-    --g->queued;g->state[k]=A733_SLOT_HELD;*slot=k;*sequence=g->sequence[k];return 1;
+    unsigned k=dequeue(g,&g->ready);
+    if(k==NONE)return 0;
+    g->slots[k].state=A733_SLOT_HELD;
+    ++g->held;
+    *slot=k;*sequence=g->slots[k].sequence;return 1;
 }
 int a733_camera_dma_give(struct a733_camera_dma *s,unsigned slot)
 {
     if(!s || !s->initialized || s->state!=A733_CAM_DMA_STREAMING || slot>=s->ring.count ||
-       s->ring.state[slot]!=A733_SLOT_HELD)return -1;
-    s->ring.state[slot]=A733_SLOT_FREE;return 1;
+       s->ring.slots[slot].state!=A733_SLOT_HELD)return -1;
+    --s->ring.held;
+    free_slot(&s->ring,slot);return 1;
 }
 int a733_camera_dma_stop_stream(struct a733_camera_dma *s,uint64_t d)
 {
-    if(!s || !s->initialized || s->state!=A733_CAM_DMA_STREAMING)return -1;
-    for(unsigned i=0;i<s->ring.count;i++)if(s->ring.state[i]==A733_SLOT_HELD)return -1;
+    if(!s || !s->initialized || s->state!=A733_CAM_DMA_STREAMING || s->ring.held)return -1;
     return begin(s,A733_CAM_DMA_STOP,d);
 }
 /* One observed frame start. The programmed slot becomes active unless it
@@ -159,17 +188,18 @@ static void frame_start(struct a733_camera_dma *s,int uncertain)
     struct a733_camera_ring *g=&s->ring;
     ++g->starts;
     if(g->active==NONE){
-        g->active=g->next;g->state[g->active]=A733_SLOT_ACTIVE;g->trusted=1;
+        g->active=g->next;g->slots[g->active].state=A733_SLOT_ACTIVE;g->trusted=1;
     } else if(uncertain){
         g->trusted=0;
     } else if(g->next!=g->active){
         unsigned old=g->active;
-        g->active=g->next;g->state[g->active]=A733_SLOT_ACTIVE;
-        if(!g->owed && g->trusted){g->state[old]=A733_SLOT_SYNC;++g->delivered;}
-        else g->state[old]=A733_SLOT_FREE;
+        g->active=g->next;g->slots[g->active].state=A733_SLOT_ACTIVE;
+        if(!g->owed && g->trusted){
+            g->slots[old].state=A733_SLOT_SYNC;g->syncing=old;++g->delivered;
+        }else free_slot(g,old);
         g->trusted=1;
     }
-    if(!uncertain)g->sequence[g->active]=g->starts;
+    if(!uncertain)g->slots[g->active].sequence=g->starts;
     if(g->owed!=UNKNOWN)++g->owed;
     g->dropped=g->starts-1-g->delivered;
 }
@@ -247,11 +277,14 @@ static int stream_poll(struct a733_camera_dma *s)
     uint32_t v;int r;
     switch(s->index) {
     case 0:
-        for(unsigned k=0;k<g->count;k++) {
-            if(g->state[k]!=A733_SLOT_SYNC)continue;
+        if(g->syncing!=NONE) {
+            unsigned k=g->syncing;
             r=s->ops.sync_slot(s->context,s->token,k,s->deadline);
             if(r<0 || r>1 || tick(s)!=1)return fail(s);
-            if(r){g->state[k]=A733_SLOT_READY;g->queue[g->queued++]=(uint8_t)k;}
+            if(r){
+                g->slots[k].state=A733_SLOT_READY;g->syncing=NONE;
+                enqueue(g,&g->ready,k);
+            }
             return 1;
         }
         if(stream_status(s,&v)!=1)return -1;
@@ -264,12 +297,9 @@ static int stream_poll(struct a733_camera_dma *s)
         s->index=0;
         if(!(s->saved&FRAME_START))return 1;
         frame_start(s,0);
-        /* Program the first free slot after the active one, if any. */
-        g->next=g->active;
-        for(unsigned i=1;i<g->count;i++) {
-            unsigned k=(g->active+i)%g->count;
-            if(g->state[k]==A733_SLOT_FREE){g->next=(uint8_t)k;g->state[k]=A733_SLOT_NEXT;s->index=2;break;}
-        }
+        g->next=dequeue(g,&g->free);
+        if(g->next==NONE)g->next=g->active;
+        else {g->slots[g->next].state=A733_SLOT_NEXT;s->index=2;}
         return 1;
     case 2:
     case 3:

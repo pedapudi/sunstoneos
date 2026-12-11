@@ -82,6 +82,16 @@ callback must preserve unrelated fields atomically under the shared register
 lock. GPU clock writes include the update bit at bit 27, which clears when the
 configuration becomes valid; ON waits for it to clear.
 
+A PCK resource manager receives one lease record for every ordinary client
+its image enables. The integrated OS selects clients from the sealed board
+and application declarations. Standalone images register their GPU, NPU or
+display clients at provider initialization. Each token encodes the record
+index and a generation so status, release and stale-token rejection address
+one record directly.
+[Integrated OS declarations](../apps/os/image-tables.c),
+[GPU display clients](../apps/gpu-display/main.c),
+[NPU client](../apps/npu-convolution/native.c)
+
 ## Startup and shutdown follow the vendor order
 
 ON records the GPU AHB and MBUS master gate words (CCU `0x5c0` and `0x5e0`)

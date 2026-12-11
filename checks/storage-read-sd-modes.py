@@ -10,7 +10,8 @@ def module(name,path):
 service=module('sd_modes_service',ROOT/'checks/storage-read-service.py')
 class Machine(service.Machine):
  def __init__(self,image,session):
-  super().__init__(image,session);self.reject_mapping=False
+  self.reject_mapping=False
+  super().__init__(image,session)
   self.regs.update({0x020020a0:0xfe000000|(99<<8)|(1<<20),0x02003908:((1<<11)|(1<<2)|(1<<1))*0x10001,0x02003988:((1<<11)|(1<<2)|(1<<1))<<16})
   csd=(1<<126)|(9<<80)|((5|(1<<10))<<84)|(0x7fff<<48)|(0x32<<96)
   self.csd=[(csd>>(96-32*i))&0xffffffff for i in range(4)]

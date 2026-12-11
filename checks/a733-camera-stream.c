@@ -16,11 +16,13 @@
 
 #define SLOTS 3u
 #define SLOT_BYTES 81920u /* 320x240 plane rounded up to whole pages. */
-#define SPAN (SLOTS*SLOT_BYTES)
+#define MODEL_SLOTS 7u
+#define SPAN (MODEL_SLOTS*SLOT_BYTES)
 #define Y_IOVA 0x48100000u
 #define UV_IOVA 0x48200000u
 static _Alignas(16384) uint32_t table[8192];
 static _Alignas(4096) uint8_t parameters[4096],y_cpu[SPAN],uv_cpu[SPAN];
+static struct a733_camera_dma_slot metadata[MODEL_SLOTS];
 static uint8_t y_device[SPAN],uv_device[SPAN];
 struct model {
     struct a733_camera_capture *capture;
@@ -56,19 +58,19 @@ static int streaming(const struct model *m){
 }
 static unsigned slot_of(const struct model *m,unsigned plane,uint32_t field){
     uint64_t address=(uint64_t)field<<2,base=plane?UV_IOVA:Y_IOVA;
-    assert(address>=base && (address-base)%SLOT_BYTES==0 && (address-base)/SLOT_BYTES<SLOTS);
+    assert(address>=base && (address-base)%SLOT_BYTES==0 && (address-base)/SLOT_BYTES<MODEL_SLOTS);
     (void)m;return (unsigned)((address-base)/SLOT_BYTES);
 }
 /* The device never writes a slot that the CPU may read or that no address
  * register named when the frame started. */
 static void writable(const struct model *m,unsigned slot){
-    uint8_t state=m->capture->dma.ring.state[slot];
+    uint8_t state=m->capture->dma.ring.slots[slot].state;
     assert(state==A733_SLOT_NEXT || state==A733_SLOT_ACTIVE);
 }
 /* A late frame's tail may land in a slot the driver has already freed or
  * reprogrammed, but never in one the CPU may read. */
 static void device_owned(const struct model *m,unsigned slot){
-    assert(m->capture->dma.ring.state[slot]<A733_SLOT_SYNC);
+    assert(m->capture->dma.ring.slots[slot].state<A733_SLOT_SYNC);
 }
 static void frame_start(struct model *m){
     m->latched[0]=m->dma[0x220/4];m->latched[1]=m->dma[0x228/4];
@@ -276,7 +278,7 @@ static int dma_sync(void *p,uint64_t t,uint64_t d){
     memcpy(y_cpu,y_device,SPAN);memcpy(uv_cpu,uv_device,SPAN);++m->final_syncs;return 1;
 }
 static int dma_sync_slot(void *p,uint64_t t,unsigned slot,uint64_t d){
-    struct model *m=p;assert(t==205 && m->now<d && slot<SLOTS);
+    struct model *m=p;assert(t==205 && m->now<d && slot<MODEL_SLOTS);
     /* Neither address register nor the latched frame names the slot. */
     assert(slot_of(m,0,m->dma[0x220/4])!=slot && slot_of(m,1,m->dma[0x228/4])!=slot);
     assert(!m->writing || (slot_of(m,0,m->latched[0])!=slot && slot_of(m,1,m->latched[1])!=slot));
@@ -303,10 +305,10 @@ static int setup_with(const struct ov5640_mode *mode,unsigned port,unsigned slot
     struct a733_camera_capture_config c={
         .ops={now,global_acquire,handoff,packet_quiet},.context=&model,
         .memory={{parameters,0x48000000,0x50000000,4096},image[0],image[1]},
-        .table_words=table,.table_physical=0x4f000000,.frame_id=19,
+        .table_words=table,.table_bytes=sizeof(table),.table_physical=0x4f000000,.frame_id=19,
         .receiver={(uint8_t)port,(uint8_t)port,42,(uint8_t)(port?7:2),324000000},.mode=*mode,
         .sensor_bus=&bus,.sensor_drivers=camera_sensor_drivers,.sensor_driver_count=camera_sensor_driver_count,
-        .slots=(uint8_t)slots,.slot_bytes=slot_bytes,.color_bars=1,
+        .slots=slots,.slot_bytes=slot_bytes,.slot_metadata=slots?metadata:NULL,.color_bars=1,
         .sensor={.acquire=sensor_acquire,.line=sensor_line,.read=sensor_read,.write=sensor_write,.receiver=sensor_receiver,.release=sensor_release},
         .analog={.admit=analog_admit,.read=analog_read,.write=analog_write},
         .iommu={.admit=mmu_admit,.read=mmu_read,.write=mmu_write,.publish=mmu_publish},
@@ -349,7 +351,7 @@ static void accounting(void){
     assert(!g->starts || g->starts==g->delivered+g->dropped+1);
 }
 static int syncing(void){
-    for(unsigned k=0;k<SLOTS;k++)if(capture.dma.ring.state[k]==A733_SLOT_SYNC)return 1;
+    for(unsigned k=0;k<capture.dma.ring.count;k++)if(capture.dma.ring.slots[k].state==A733_SLOT_SYNC)return 1;
     return 0;
 }
 /* Run until stopped after `frames` starts, taking every frame at once or
@@ -457,6 +459,11 @@ int main(int argc,char **argv){
         stop();
     }
     start_failures();
+    assert(setup_mode(0,OV5640_UYVY,MODEL_SLOTS,SLOT_BYTES,SPAN)==1);
+    assert(a733_camera_capture_open_stream(&capture,100000000)==1);
+    run(12,0,0);
+    assert(model.checked_frames==11 && capture.dma.ring.count==MODEL_SLOTS);
+    stop();
     /* A consumer holding two slots of three leaves none free: the active
      * slot repeats, each repeated frame is dropped and counted. */
     setup(0,OV5640_UYVY);run(20,2,70);
@@ -562,10 +569,10 @@ int main(int argc,char **argv){
     assert(!model.syncs && capture.dma.token==205 && !model.releases);
     /* Refused configurations. */
     assert(setup_mode(0,OV5640_UYVY,1,SLOT_BYTES,SPAN)==-1);
-    assert(setup_mode(0,OV5640_UYVY,5,SLOT_BYTES,SPAN)==-1);
+    assert(setup_mode(0,OV5640_UYVY,MODEL_SLOTS+1,SLOT_BYTES,SPAN)==-1);
     assert(setup_mode(0,OV5640_UYVY,SLOTS,SLOT_BYTES-8192,SPAN)==-1); /* Below one plane. */
     assert(setup_mode(0,OV5640_UYVY,SLOTS,SLOT_BYTES+100,SPAN)==-1);
-    assert(setup_mode(0,OV5640_UYVY,SLOTS,SLOT_BYTES,SPAN-4096)==-1);
+    assert(setup_mode(0,OV5640_UYVY,MODEL_SLOTS,SLOT_BYTES,SPAN-4096)==-1);
     assert(setup_mode(0,OV5640_SBGGR8,SLOTS,SLOT_BYTES,SPAN)==-1);
     /* A still-image open of a ring configuration keeps the SCAP path, and a
      * single-image configuration cannot stream. */

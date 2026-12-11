@@ -40,8 +40,7 @@ BASE = 0x40000000
 RETURN = 0x40ff0000
 # Configurations: (clock leases, rail leases).
 SMALL = (42, 16)
-# The merge-base ledger has 128 slots and the new one 32, so the full
-# configuration fills whichever table the tree has, less the measured cycle.
+# Keep one slot free for the measured acquire and release.
 FULL_CLOCKS = 126
 
 
@@ -203,8 +202,13 @@ def measure(root):
         ledger = probe.word('cost_ledger_bytes')
         results = {'ledger_bytes': ledger, 'registry_bytes': probe.word('cost_registry_bytes')}
         # The full rail configuration leaves one slot for the measured cycle.
-        rail_capacity = 32 if ledger < 4096 else 128
-        for label, (clocks, rails) in [('small', SMALL), ('full', (FULL_CLOCKS, rail_capacity - 1))]:
+        configurable = probe.word('cost_configurable_holders')
+        configurable_clocks = probe.word('cost_configurable_clocks')
+        clock_count = 129 if configurable_clocks else FULL_CLOCKS
+        # A 65-record table exceeds the old 32-holder cap and tests a
+        # non-power-of-two declaration.
+        rail_capacity = 65 if configurable else 32 if ledger < 4096 else 128
+        for label, (clocks, rails) in [('small', SMALL), ('full', (clock_count, rail_capacity - 1))]:
             m = Machine(elf)
             m.call('cost_setup', clocks, rails)
             row = {'clock_leases': clocks, 'rail_leases': rails,
@@ -214,6 +218,10 @@ def measure(root):
                    'borrow': m.call('cost_borrow')}
             row['authority_per_transaction'] = m.call('cost_authority')
             row['end_borrow'] = m.call('cost_end_borrow')
+            if configurable:
+                m.call('cost_rail_capacity')
+            if configurable_clocks:
+                m.call('cost_clock_capacity')
             results[label] = row
     results['row_state'] = measure_row(root)
     return results
@@ -255,7 +263,7 @@ def main():
         row = results['row_state']
         assert row['owner'] and row['instructions'] <= 100 and row['acquire_loads'] == 1, row
         assert row['exclusive_accesses'] == 0, row
-        print('PASS rail and clock lease costs and the domain-state read within the design budgets')
+        print('PASS declared rail capacity, lease costs and domain-state read')
 
 
 if __name__ == '__main__':

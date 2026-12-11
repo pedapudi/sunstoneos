@@ -226,7 +226,7 @@ for name, old_text, new_text in mutations:
 # Mutations of the runtime recovery, each caught by the platform check: the platform and core sources are replaced by a mutated copy in the platform build.
 runtime_mutations = [
     ('no-runtime-step-down', 'drivers/storage/a733_mmc_platform.c', 'ceiling=timing-1;why=SUNXI_MMC_MODE_ERRORS;', 'ceiling=timing;why=SUNXI_MMC_MODE_ERRORS;'),
-    ('no-retune-first', 'drivers/storage/a733_mmc_platform.c', 'if(p->recover_errors>=2){', 'if(p->recover_errors>=1){'),
+    ('no-retune-first', 'drivers/storage/a733_mmc_platform.c', 'if(errors>=2){', 'if(errors>=1){'),
     ('irq-mode-not-left-after-fault', 'drivers/storage/a733_mmc_platform.c', 'if(p&&p->initialized&&!enable){p->irq_mode=0;return 1;}', ''),
     ('writes-not-recoverable', 'drivers/storage/sunxi_mmc.c', 'h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&', 'h->state == SUNXI_MMC_FAULT && !h->writing && h->config.kind == SUNXI_MMC_SD &&'),
     ('setup-clock-update-unmasked', 'drivers/storage/sunxi_mmc.c', '!wr(h, 4, (1u << 16) | MASK_DAT0) || !fence(h) || !wr(h, 0x18, UPDATE)', '!wr(h, 4, 1u << 16) || !fence(h) || !wr(h, 0x18, UPDATE)'),

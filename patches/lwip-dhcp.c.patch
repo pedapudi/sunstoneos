@@ -1,0 +1,70 @@
+--- dhcp.c
++++ dhcp.c
+@@ -77,6 +77,7 @@
+ #include "lwip/autoip.h"
+ #include "lwip/acd.h"
+ #include "lwip/dns.h"
++#include "sunstone_lwip_port.h"
+ #include "lwip/etharp.h"
+ #include "lwip/prot/dhcp.h"
+ #include "lwip/prot/iana.h"
+@@ -210,9 +211,7 @@
+   DHCP_OPTION_SUBNET_MASK,
+   DHCP_OPTION_ROUTER,
+   DHCP_OPTION_BROADCAST
+-#if LWIP_DHCP_PROVIDE_DNS_SERVERS
+   , DHCP_OPTION_DNS_SERVER
+-#endif /* LWIP_DHCP_PROVIDE_DNS_SERVERS */
+ #if LWIP_DHCP_GET_NTP_SRV
+   , DHCP_OPTION_NTP
+ #endif /* LWIP_DHCP_GET_NTP_SRV */
+@@ -1596,16 +1595,13 @@
+         LWIP_DHCP_INPUT_ERROR("len >= decode_len", len >= decode_len, return ERR_VAL;);
+         decode_idx = DHCP_OPTION_IDX_ROUTER;
+         break;
+-#if LWIP_DHCP_PROVIDE_DNS_SERVERS
+       case (DHCP_OPTION_DNS_SERVER):
+-        /* special case: there might be more than one server */
+-        LWIP_DHCP_INPUT_ERROR("len %% 4 == 0", len % 4 == 0, return ERR_VAL;);
+-        /* limit number of DNS servers */
+-        decode_len = LWIP_MIN(len, 4 * LWIP_DHCP_PROVIDE_DNS_SERVERS);
+-        LWIP_DHCP_INPUT_ERROR("len >= decode_len", len >= decode_len, return ERR_VAL;);
+-        decode_idx = DHCP_OPTION_IDX_DNS_SERVER;
++        decode_len = 0;
++        if (offset + len + 2 > offset_max ||
++            !sunstone_dhcp_dns_option(q, val_offset, len, p->tot_len)) {
++          return ERR_VAL;
++        }
+         break;
+-#endif /* LWIP_DHCP_PROVIDE_DNS_SERVERS */
+       case (DHCP_OPTION_LEASE_TIME):
+         LWIP_DHCP_INPUT_ERROR("len == 4", len == 4, return ERR_VAL;);
+         decode_idx = DHCP_OPTION_IDX_LEASE_TIME;
+@@ -1832,6 +1828,9 @@
+     /* in requesting state or just reconnected to the network? */
+     if ((dhcp->state == DHCP_STATE_REQUESTING) ||
+         (dhcp->state == DHCP_STATE_REBOOTING)) {
++      if (!sunstone_dhcp_dns_commit()) {
++        goto free_pbuf_and_return;
++      }
+       dhcp_handle_ack(netif, msg_in);
+ #if LWIP_DHCP_DOES_ACD_CHECK
+       if ((netif->flags & NETIF_FLAG_ETHARP) != 0) {
+@@ -1847,6 +1846,9 @@
+     /* already bound to the given lease address and using it? */
+     else if ((dhcp->state == DHCP_STATE_REBINDING) ||
+              (dhcp->state == DHCP_STATE_RENEWING)) {
++      if (!sunstone_dhcp_dns_commit()) {
++        goto free_pbuf_and_return;
++      }
+       dhcp_handle_ack(netif, msg_in);
+ #if LWIP_DHCP_DOES_ACD_CHECK
+       if (((netif->flags & NETIF_FLAG_ETHARP) != 0) &&
+@@ -1880,6 +1882,7 @@
+   }
+ 
+ free_pbuf_and_return:
++  sunstone_dhcp_dns_discard();
+   pbuf_free(p);
+ }
+ 

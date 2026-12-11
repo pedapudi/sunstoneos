@@ -1,4 +1,5 @@
 #include "quiesce.h"
+#include "sunstone_task_capacity.h"
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
  * this consumer owns one fixed RAM reservation, startup row and client slot. */
 #include "os.h"
@@ -12,6 +13,7 @@
 #include "app_large.h"
 #include "device-ranges.h"
 #include "application.h"
+#include "cpu-return.h"
 #include "sunstone_crumb.h"
 #include "boot.h"
 #include "sunstone_npu_service.h"
@@ -52,13 +54,16 @@ static struct os_npu_application {
     unsigned attempted,started,opened,jobs;
     uint32_t window_ms; /* the reply wait window of the last call */
 } npu;
+SS_LINKED_TASKS(npu_boot_and_client, npu.device->tasks);
+SS_LINKED_TASKS(npu_service, npu.device->runtime.service.worker_state);
 /* The runtime and its service: EL1 code only (the NPU's own tasks, the queue's supervisor call and admission). */
 #define RT (npu.device->runtime)
 /* The EL1-private metadata of the runtime, the service and the queue adapter (include/npu_pool.h, struct npu_meta): memory that
  * no EL0 table maps and that the NPU's page tables do not map. It comes from kernel-owned ledger chunks, taken when a table is
  * asked for: at admission for the declaration's tables, and later for run-time links. A chunk starts with a header (the chunk
- * before it and its size); a block is carved from the newest chunk, and a block released last is given back to it. */
-struct meta_chunk { struct meta_chunk *previous; size_t bytes, used; uint64_t padding[5]; };
+ * before it and its ledger handle). A block released last is given back to its chunk, and an empty chunk goes back to the
+ * ledger. A rejected graph may have needed a chunk of its own before decoding. */
+struct meta_chunk { struct meta_chunk *previous; struct umem_buf buffer; size_t used; uint64_t padding[2]; };
 _Static_assert(sizeof(struct meta_chunk)==64,"a chunk's blocks start on a 64-byte line");
 static struct { struct npu_meta meta; struct umem *ledger; struct meta_chunk *newest; } meta_state;
 static void *meta_allocate(struct npu_meta *m,size_t bytes)
@@ -67,15 +72,19 @@ static void *meta_allocate(struct npu_meta *m,size_t bytes)
     bytes=(bytes+63u)&~(size_t)63;
     if(!meta_state.ledger||!bytes)return NULL;
     struct meta_chunk *c=meta_state.newest;
-    if(!c||c->bytes-c->used<bytes){
+    if(!c||c->buffer.bytes-sizeof(*c)-c->used<bytes){
         /* A new chunk: the request plus the header, in whole pages, and at least 64 KiB so that many small tables share it. */
         size_t want=(bytes+sizeof(struct meta_chunk)+4095u)&~(size_t)4095u;
         if(want<65536u)want=65536u;
         struct umem_buf b;
         struct umem_request r={.bytes=want,.align=4096,.owner=UMEM_OWNER_KERNEL,.flags=UMEM_RAW};
         if(umem_alloc(meta_state.ledger,&r,&b)!=UMEM_OK)return NULL;
+        if(umem_touch(meta_state.ledger,&b)!=UMEM_OK){
+            (void)umem_free(meta_state.ledger,&b);
+            return NULL;
+        }
         c=(struct meta_chunk *)(uintptr_t)b.base;
-        c->previous=meta_state.newest;c->bytes=b.bytes-sizeof(struct meta_chunk);c->used=0;
+        c->previous=meta_state.newest;c->buffer=b;c->used=0;
         meta_state.newest=c;
     }
     void *block=(uint8_t *)c+sizeof(struct meta_chunk)+c->used;
@@ -88,7 +97,13 @@ static void meta_release(struct npu_meta *m,void *block,size_t bytes)
     (void)m;
     bytes=(bytes+63u)&~(size_t)63;
     struct meta_chunk *c=meta_state.newest;
-    if(c&&bytes<=c->used&&(uint8_t *)block==(uint8_t *)c+sizeof(struct meta_chunk)+c->used-bytes)c->used-=bytes;
+    if(!c||bytes>c->used||(uint8_t *)block!=(uint8_t *)c+sizeof(*c)+c->used-bytes)return;
+    c->used-=bytes;
+    if(!c->used){
+        const struct umem_buf buffer=c->buffer;
+        struct meta_chunk *const previous=c->previous;
+        if(umem_free(meta_state.ledger,&buffer)==UMEM_OK)meta_state.newest=previous;
+    }
 }
 static struct npu_meta *meta_init(struct umem *ledger)
 {
@@ -256,8 +271,9 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now)
         next=(end<<3)|(old&ACCEPTED)|(stop?STOP:allow?ALLOW:0);
     } while(!atomic_compare_exchange_weak_explicit(&npu.gate,&old,next,memory_order_acq_rel,memory_order_acquire));
     if(!((old^next)&(STOP|ALLOW)))return;
-    /* Freshness alone updates admission time. Policy changes wake both owners;
-     * requests and final retirement publish their own notifications. */
+    /* Fresh readings update admission time. Policy changes wake the owners.
+     * A terminal STOP also wakes the worker to drain an outstanding job. */
+    if(stop&&npu.device)npu_service_runtime_stop(&RT.service,next>>3);
     if(npu.client)xTaskNotifyGive(npu.client);
     if(npu.bootstrap)xTaskNotifyGive(npu.bootstrap);
 }
@@ -411,6 +427,18 @@ static void stopped_wait(void)
 }
 static int caller(void)
 {return live()&&npu.client&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING&&xTaskGetCurrentTaskHandle()==npu.client;}
+static uint64_t submit_wait_limit(uint64_t end)
+{
+    uint64_t finish=os_application_finish_by_us();
+    if(os_returning()){
+        const uint64_t cutoff=os_cpu_return_cutoff()/24;
+        const uint64_t margin=OS_NPU_RETIREMENT_MARGIN_TICKS/24;
+        if(!finish||cutoff<finish)finish=cutoff;
+        if(finish<=margin)return 0;
+        finish-=margin;
+    }
+    return finish&&finish<end?finish:end;
+}
 /* A stalled or mismatched reply retains the outstanding runtime ticket;
  * wrappers never retry a submission or free its windows. */
 static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
@@ -420,25 +448,38 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     struct watch_failure why;
     if(!watch(&now,&why))return fail_watch(op,model,0,NULL,&why);
     BOARD_PROGRESS(OS_SERVICE_NPU);
-    uint64_t end=npu.end,word=atomic_load_explicit(&npu.gate,memory_order_acquire);
-    if((word&STOP)&&(word>>3)<end)end=word>>3;
-    if(end<=now)return FAIL_REQUEST(op,model,0,NULL,end,now);
+    uint64_t end=wait_limit(),submit_until=0;
+    if(op==NPU_SERVICE_SUBMIT){
+        end=submit_wait_limit(end);
+        /* An MMU exception may need the vendor cancel handshake followed by
+         * the same bootstrap timeout used for OPEN. Leave that time before
+         * the application, session or thermal work deadline. */
+        const uint64_t recovery=RT.service.runtime->open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
+        if(end<=now||end-now<=recovery)return 0;
+        submit_until=end-recovery;
+        if(timeout>submit_until-now)timeout=submit_until-now;
+        if(timeout>INT64_MAX)timeout=INT64_MAX;
+        RT.service.runtime->marks=0;
+    } else {
+        if(end<=now)return FAIL_REQUEST(op,model,0,NULL,end,now);
 #ifdef SUNSTONE_NPU_FAULT_HOOK
-    const uint64_t window=8000000; /* wait for the controller verdict in fault images */
+        const uint64_t window=8000000; /* wait for the controller verdict in fault images */
 #else
-    const uint64_t window=2000000;
+        const uint64_t window=2000000;
 #endif
-    if(end-now>window)end=now+window;
+        if(end-now>window)end=now+window;
+    }
     npu.window_ms=(uint32_t)((end-now)/1000);
-    if(op==NPU_SERVICE_SUBMIT&&RT.service.runtime)RT.service.runtime->marks=0;
-    if(!npu_runtime_send(&RT,0,op,model,timeout,0,&ticket))
+    const int sent=submit_until?npu_runtime_submit_until(&RT,0,timeout,submit_until,0,&ticket):
+        npu_runtime_send(&RT,0,op,model,timeout,0,&ticket);
+    if(!sent)
         return FAIL_REQUEST(op,model,0,NULL,1,atomic_load_explicit(&RT.slot[0].state,memory_order_acquire));
     if(RT.service.runtime)RT.service.runtime->marks|=NPU_MARK_COLLECT;
     int collected;
     while(!(collected=npu_runtime_collect(&RT,0,ticket,&reply,0))){
         /* Recheck the authoritative reply before testing expiry. The service
          * publishes the queue entry before notifying this task. */
-        if(!clock_now(&now)||now>=end||wait_until(end,1,0)!=1)break;
+        if(!clock_now(&now)||now>=end||now>=wait_limit()||wait_until(end,1,0)!=1)break;
     }
     if(!collected) {
 #ifdef SUNSTONE_NPU_FAULT_HOOK
@@ -455,6 +496,9 @@ static int call(enum npu_service_operation op,unsigned model,uint64_t timeout)
     }
     if(RT.service.runtime)RT.service.runtime->marks|=NPU_MARK_WOKE;
     if(reply.ticket!=ticket)return FAIL_REQUEST(op,model,ticket,&reply,ticket,reply.ticket);
+    if(op==NPU_SERVICE_SUBMIT&&reply.fault==A733_NPU_NO_FAULT&&
+        ((reply.result==NPU_SERVICE_EXPIRED&&reply.state==A733_NPU_READY)||
+         (reply.result==NPU_SERVICE_CANCELED&&reply.state==A733_NPU_DRAINED)))return 0;
     if(reply.result==NPU_SERVICE_JOB_FAULT&&reply.fault==A733_NPU_MMU&&op==NPU_SERVICE_SUBMIT) {
         /* An NPU MMU exception failed this job; the service recovers the NPU and the session goes on. The fault is
          * published for the application (os_npu_last_fault) and the call returns 2. */
@@ -585,7 +629,7 @@ void os_npu_queue_end(void){complete();}
 int os_npu_submit(uint64_t timeout)
 {
     const struct os_session *s=os_session();
-    if(!caller()||!npu.opened||!timeout||timeout>1000000||!s||!claim())return 0;
+    if(!caller()||!npu.opened||!timeout||!s||!claim())return 0;
     int result=call(NPU_SERVICE_SUBMIT,0,timeout);
     complete();
 #ifdef SUNSTONE_NPU_FAULT_HOOK
@@ -907,7 +951,10 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
         bounds.per_graph=1;
     }else{
         if(!declared.graph_bytes||!declared.tensor_bytes)return UNPREPARED(0x808);
-        bounds=(struct npu_runtime_bounds){.capacity=declared.graphs,.graph_bytes=declared.graph_bytes,.tensor_bytes=declared.tensor_bytes};
+        extern const uint32_t ss_npu_graph_command_bytes __attribute__((weak));
+        bounds=(struct npu_runtime_bounds){.capacity=declared.graphs,.graph_bytes=declared.graph_bytes,
+            .tensor_bytes=declared.tensor_bytes,
+            .command_bytes=&ss_npu_graph_command_bytes?ss_npu_graph_command_bytes:0};
     }
     /* The ring keeps graph i resident in slot i: each slot is sized by its own graph, not by the largest. The queue's
      * tables (handles, tensors, edges, ring entries) are reserved with the rest, from the declared links and jobs in flight. */

@@ -36,21 +36,24 @@ __attribute__((noinline)) int g2d_allocate(void)
 {
     if(g2d.pool||!g2d_input_ready(&g2d.supplied))return 0;
     g2d.pool=a733_memory_uncached_init();if(!g2d.pool)return 0;
+    static struct a733_iommu_span spans[3];
+    spans[0]=(struct a733_iommu_span){A733_G2D_SOURCE_IOVA,0,g2d.rounded,A733_IOMMU_READ};
+    spans[1]=(struct a733_iommu_span){A733_G2D_OUTPUT_IOVA,0,g2d.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE};
+    spans[2]=(struct a733_iommu_span){A733_G2D_RCQ_IOVA,0,4096,A733_IOMMU_READ};
+    size_t table_bytes=a733_iommu_iova_table_bytes(spans,3);
+    if(!table_bytes)return 0;
     for(unsigned i=0;i<4;++i){struct device_memory_extent e;
-        size_t size=!i?32768:i==3?12288:g2d.rounded+8192;
+        size_t size=i?spans[i-1].bytes+8192:table_bytes;
         if(!device_memory_acquire_aligned(g2d.pool,g2d.session.owner,size,i?4096:16384,
            &g2d.leases[i],&e)||e.bytes!=size||e.physical!=e.cpu||e.cpu%(i?4096:16384))return 0;
         if(!i)g2d.table=(void *)e.cpu;
         else{memset((void *)e.cpu,0xa5,size);uint8_t *p=(void *)(e.cpu+4096);
+            spans[i-1].physical=e.physical+4096;
             if(i==1)g2d.input=p;else if(i==2)g2d.output=p;else g2d.commands=p;}
     }
     memcpy(g2d.input,g2d.supplied.bytes,g2d.bytes);memset(g2d.output,0,g2d.bytes);
     if(!a733_g2d_commands(g2d.commands,4096,&g2d.session))return 0;
-    struct a733_iommu_span spans[]={
-        {A733_G2D_SOURCE_IOVA,(uintptr_t)g2d.input,g2d.rounded,A733_IOMMU_READ},
-        {A733_G2D_OUTPUT_IOVA,(uintptr_t)g2d.output,g2d.rounded,A733_IOMMU_READ|A733_IOMMU_WRITE},
-        {A733_G2D_RCQ_IOVA,(uintptr_t)g2d.commands,4096,A733_IOMMU_READ}};
-    if(a733_iommu_build(&g2d.tables,g2d.table,(uintptr_t)g2d.table,spans,3)!=1)return 0;
+    if(a733_iommu_build(&g2d.tables,g2d.table,table_bytes,(uintptr_t)g2d.table,spans,3)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<4;++i){struct device_memory_allocation *a=device_memory_lookup(g2d.pool,g2d.leases[i]);
         if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

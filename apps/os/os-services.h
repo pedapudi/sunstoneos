@@ -158,8 +158,7 @@ enum { OS_SERVICE_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_SERVICE_ID_) OS_SERVICE
  * - the board's seven registering tasks (apps/board/main.c): board-usb0 (apps/os/usb0-wait.h), board-typec and
  *   board-power (apps/os/typec-wait.h), board-usb2, board-radio, board-net and board-watchdog, the supervisor.
  *   board-pmic registers none;
- * - the application's main task. GPU peers extend the image table at admission from their declaration count
- *   (apps/os/application.c);
+ * - the supervised application's main task (apps/os/application.c);
  * - the large-region loader task in an image that links the loader's read-only SD0 binding (apps/os/large_sd.c,
  *   SUNSTONE_A733_OS_LARGE_SD, set by cmake/sunstone-image.cmake for the image's tables). In a write-capable image the
  *   loader reads through the SD0 owner (the sd row) and registers none;

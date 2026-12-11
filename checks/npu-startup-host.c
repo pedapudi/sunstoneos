@@ -235,7 +235,16 @@ static void setup(void)
     else{domains_model_setup(0x28,23);m.now_ns=40;m.access_ns=200;m.edge_us=5;}
     npu_registers();memset(&s,0,sizeof(s));scheduler_running=0;
     static const struct a733_gpu_resource_ops gpu={gpu_now,gpu_read,gpu_update,gpu_rail};
-    m.gpu=(struct a733_gpu_resource_manager){0};assert(a733_gpu_resources_init(&m.gpu,&gpu,&r));
+    static const struct a733_gpu_resource_client declared[]={
+        {.id=4},
+#ifdef SHARED_GPU_PCK
+        {.id=8},{.id=9},
+#endif
+    };
+    static struct a733_gpu_resource_client clients[sizeof(declared)/sizeof(*declared)];
+    memcpy(clients,declared,sizeof(clients));
+    m.gpu=(struct a733_gpu_resource_manager){0};
+    assert(a733_gpu_resources_init_clients(&m.gpu,&gpu,&r,clients,sizeof(clients)/sizeof(*clients)));
     counter=(struct a733_counter_clock){0};counter.initialized=1;
     locks=(struct a733_platform_locks){0};locks.initialized=1;
     const struct a733_npu_startup_config c=config();
@@ -315,7 +324,7 @@ static int inherited_on(void)
     struct run b=boot(200,1,0);
     assert(b.result==A733_NPU_PLATFORM_READY && tokens_held());
     assert(!d.ppu_writes && s.row.counted==1 && d.owner.domain[1].count==1);
-    assert(m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==1);
+    assert(m.rails.holders[s.rail.id&m.rails.index_mask].pins==1);
     assert(b.ticks<=13 && r.writes<=13 && !r.pmic_reads_before && r.sysctrl==0);
     printf("{\"inherited_on\":{\"ticks\":%u,\"elapsed_us\":%llu,\"settle_us\":%llu,\"local_writes\":%u,\"pck_writes\":%u},",
         b.ticks,(unsigned long long)b.elapsed_us,
@@ -323,7 +332,7 @@ static int inherited_on(void)
     /* Local stop retains the physical domain and its pin. */
     bootstrap_running=1;assert(a733_npu_startup_stop(&s)==A733_NPU_PLATFORM_READY);bootstrap_running=0;
     assert(s.row.counted && d.owner.domain[1].count==1 && tokens_held());
-    assert(m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==1);
+    assert(m.rails.holders[s.rail.id&m.rails.index_mask].pins==1);
     /* Each field below invalidates the inherited-state precheck separately. */
     static const struct { unsigned offset,bit; } unsafe[]={
         {0xb00,31},{0xb04,0},{0xb04,16},{0xb04,17},{0xb04,18},{0x2a0,31}};
@@ -635,7 +644,7 @@ static int power_cycle(void)
         if(variant==5)assert(a733_power_domain_request(&s.row,1)); /* pending service answer */
         if(variant==6)s.stage=A733_NPU_STARTUP_POWER_OFF; /* fabricated legacy stage */
         const unsigned request=atomic_load(&s.row.request),local=r.writes,ppu=d.ppu_writes,pmic=m.writes;
-        const unsigned pins=m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)],reads=r.reads,trace=d.trace_n;
+        const unsigned pins=m.rails.holders[s.rail.id&m.rails.index_mask].pins,reads=r.reads,trace=d.trace_n;
         const uint64_t clock=s.clock.id,rail=s.rail.id,pck=s.pck.token;
         if(variant==1)d.fail_read=1;
         if(variant==2)d.status_override[4]=3;
@@ -652,7 +661,7 @@ static int power_cycle(void)
         assert(a733_npu_startup_power_restart(&s)==A733_NPU_PLATFORM_RETAINED);
         assert(a733_npu_startup_restart(&s)==A733_NPU_PLATFORM_RETAINED);
         assert(s.failed && atomic_load(&s.row.request)==request && s.row.counted && d.owner.domain[1].count==1);
-        assert(s.clock.id==clock && s.rail.id==rail && s.pck.token==pck && m.rails.pins[s.rail.id&(A733_RAIL_CLIENTS-1)]==pins);
+        assert(s.clock.id==clock && s.rail.id==rail && s.pck.token==pck && m.rails.holders[s.rail.id&m.rails.index_mask].pins==pins);
         assert(r.writes==local && d.ppu_writes==ppu && m.writes==pmic && r.reads==reads && d.trace_n==trace);
         assert((d.ppu[4][0]&15)==8 && (d.ppu[4][2]&15)==8);
         bootstrap_running=0;
@@ -696,7 +705,7 @@ static int cold_fabric(void)
         struct run b=boot(200,1,0);
         assert(b.result==A733_NPU_PLATFORM_RETAINED && s.failed && !r.writes && !r.pck_reads);
         assert(s.clock.id && s.rail.id && s.pck.token && r.fabric_updates==at);
-        assert(m.gpu.failed && m.gpu.leases[s.config.pck_client].mode==A733_GPU_RESOURCE_RETAINED);
+        assert(m.gpu.failed && a733_gpu_resources_client(&m.gpu,s.config.pck_client)->mode==A733_GPU_RESOURCE_RETAINED);
         assert(a733_clock_token_status(&m.clocks,&s.clock)==A733_CLOCK_OK);
         assert(a733_rail_status(&m.rails,&s.rail)==A733_RAIL_READY);
         struct a733_clock_token contender={0};
@@ -856,8 +865,8 @@ int main(int argc,char **argv)
             b.result==A733_NPU_PLATFORM_RETAINED && s.failed && !r.writes && !d.ppu_writes &&
             a733_clock_token_status(&m.clocks,&s.clock)==A733_CLOCK_OK &&
             a733_rail_status(&m.rails,&s.rail)==A733_RAIL_READY &&
-            m.gpu.leases[s.config.pck_client].token==s.pck.token && s.pck.token &&
-            m.gpu.leases[s.config.pck_client].mode==A733_GPU_RESOURCE_RETAINED);
+            a733_gpu_resources_client(&m.gpu,s.config.pck_client)->token==s.pck.token && s.pck.token &&
+            a733_gpu_resources_client(&m.gpu,s.config.pck_client)->mode==A733_GPU_RESOURCE_RETAINED);
     }
     puts("\"cases\":18}");
     puts("PASS NPU startup sequencer over the power-domain owner: boot, a late power service, stop, four refusals, five retentions and seven reference-clock cases");

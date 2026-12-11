@@ -127,9 +127,10 @@ interruption before capture requires coordinator recovery.
 
 `a733_camera_dma_stream` starts continuous capture from `ARMED` with the
 parser in video capture mode. It needs the optional `start_stream` and
-`sync_slot` operations, 2–4 slots and a slot size that is a multiple of 4096,
-covers one plane and fits both spans that many times. Slot k's planes start
-k × slot size into the Y and UV spans. Configuration has already programmed
+`sync_slot` operations and at least two slots. Each slot is a multiple of
+4096 bytes, covers one plane and fits within both spans. The caller supplies
+one CPU-only metadata record per slot. Slot k's planes start k × slot size
+into the Y and UV spans. Configuration has already programmed
 slot 0. Every slot stays device-owned until it is delivered. The call also
 takes a status interval and reads the clock; the producer must not start a
 frame before this call.
@@ -140,8 +141,9 @@ two address writes, or a status read after them. The ring counts frame-done
 flags still owed: each observed frame start (bit 7) adds one, and each status
 read that shows frame done (bit 1) removes one. A frame start activates the
 programmed slot, delivers the previous slot only if no flag is then owed, and
-programs the next free slot. The reference driver's frame-start handler relies
-on the same latching of the address registers.
+programs the oldest free slot. The free and ready queues link the slot records,
+so selecting, delivering and returning a slot each take constant time. The
+reference driver's frame-start handler relies on the same address latching.
 
 The count is exact only while every frame start appears in a status read of
 its own. Two starts merge into one observation when both fall between two

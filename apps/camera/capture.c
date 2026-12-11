@@ -92,7 +92,7 @@ int camera_capture_step(void)
   enum a733_gpu_resource_result r=a733_gpu_resources_acquire(&app.shared.gpu,app.session.pck_client,
    A733_GPU_RESOURCE_PCK,deadline,&token,&ready);
   if(r==A733_GPU_RESOURCE_BUSY)return 0;if(r!=A733_GPU_RESOURCE_OK)return fault();
-  struct a733_gpu_resource_lease pck=app.shared.gpu.leases[app.session.pck_client];
+  struct a733_gpu_resource_lease pck={token,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,A733_GPU_RESOURCE_STABLE};
   struct a733_media_clock_ops ops={now,authorize,enter,leave,retain,read_word,write_word};
   if(!a733_media_clock_init(&app.media,&app.session.media,&ops,&app,&app.shared.clocks,
      &app.shared.gpu,app.session.pck_client,&pck))return fault();

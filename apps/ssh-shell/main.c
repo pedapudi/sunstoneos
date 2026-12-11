@@ -16,6 +16,7 @@
  * the application stops the service, which unmounts the volume, and closes the card. */
 #include "a733_counter_time.h"
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_ssh.h"
 #ifdef SSH_SHELL_FILES
 #include "sunstone_storage.h"
@@ -64,6 +65,7 @@ static struct ssh_shell_result result;
 static uint64_t relay_until;
 static StackType_t relay_stack[RELAY_STACK_WORDS];
 static StaticTask_t relay_tcb;
+SS_LINKED_TASKS(workers, relay_tcb);
 static uint8_t buffer[16u << 10];
 
 /* One run: moves bytes until the input ends with every byte written, an interrupt, or the channel's end. */

@@ -28,7 +28,8 @@ EPF_MODES = ["nominal", "wide", "other-bar", "high-half", "oversize", "deadline"
 TRACE_MODES = ["core", "nominal", "wide"]
 # The function layer and NVMe driver postdate the trace baseline.
 NVME_UNITS = UNITS + ["drivers/pci/a733_pcie_function.c", "drivers/pci/a733_pcie_nvme.c"]
-NVME_MODES = ["poll", "msix", "intx", "gen2", "forged", "inherited", "fatal", "identify-error",
+NVME_MODES = ["poll", "batch", "prp-chain", "large-lba", "unlisted-format", "read-span-fills-pool", "mqes",
+              "msix", "intx", "gen2", "forged", "inherited", "fatal", "identify-error",
               "timeout", "extra-vector", "extra-intx", "shutdown-stuck", "suspend", "suspend-keep",
               "multifunction", "bridge", "warm-sibling", "large-bar", "assigned-bar", "table-outside",
               "class", "stop-config", "stop-test", "stop-link-stuck", "atu1-stuck-stop",

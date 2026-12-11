@@ -261,10 +261,22 @@ list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wal
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
+set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
     core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
-  list(APPEND os_network_task "${os_lwip}/${name}")
+  get_filename_component(unit "${name}" NAME)
+  if(name IN_LIST lwip_patched_sources)
+    set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
+    set(lwip_unit "${os_build}/lwip-${unit}")
+    apply_build_patch("${lwip_unit}" "${os_lwip}/${name}" "${lwip_patch}")
+    list(APPEND os_external_inputs "${os_lwip}/${name}")
+    list(APPEND os_generated "${lwip_unit}")
+    list(APPEND os_patches "${lwip_patch}")
+  else()
+    set(lwip_unit "${os_lwip}/${name}")
+  endif()
+  list(APPEND os_network_task "${lwip_unit}")
 endforeach()
 file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
 list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
@@ -698,6 +710,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   SUNSTONE_CRUMBS=1
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
+  SUNSTONE_IMAGE_TASK_COUNTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
   "$<$<BOOL:${os_usb_return}>:SUNSTONE_A733_USB_RETURN=1>"
   "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"

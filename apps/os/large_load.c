@@ -4,6 +4,7 @@
  * kernel's table, so the application's read-only mapping does not matter, and it runs before the application's
  * main task is released (the application waits in ss_large_wait). */
 #include "FreeRTOS.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include "app_large.h"
 #include "a733_storage_digest.h"
@@ -13,6 +14,7 @@
 
 #define PRIORITY 2
 static StaticTask_t task_state;
+SS_LINKED_TASKS(large_load, task_state);
 static StackType_t task_stack[2048];
 static struct fat32 volume;
 static struct storage_digest digest;
@@ -46,15 +48,15 @@ static int sink_consume(void *unused, const uint8_t *data, uint64_t bytes, uint6
     return 1;
 }
 
-/* A raw extent in 128 KiB requests, double buffered as fat32_stream does. */
+/* Stream a raw extent through the two admitted read buffers. */
 static int stream_extent(const struct os_large_device *d, uint64_t first, uint64_t bytes, const struct fat32_sink *sink)
 {
-    uint8_t *buffer[2] = {d->buffers, d->buffers + OS_LARGE_BUFFER_BYTES};
+    uint8_t *buffer[2] = {d->buffers, d->buffers + (size_t)d->buffer_sectors * 512u};
     uint64_t sector = first, remaining = bytes, offset = 0, want, got;
     uint32_t count;
     unsigned k = 0;
     if (!remaining) return FAT32_OK;
-    count = remaining / 512 > 256 ? 256 : (uint32_t)((remaining + 511) / 512);
+    count = (remaining - 1) / 512 >= d->buffer_sectors ? d->buffer_sectors : (uint32_t)((remaining - 1) / 512 + 1);
     got = remaining > (uint64_t)count * 512 ? (uint64_t)count * 512 : remaining;
     if (d->async.submit(d->async.context, sector, count, buffer[0]) != 1) return FAT32_IO;
     for (;;) {
@@ -65,7 +67,7 @@ static int stream_extent(const struct os_large_device *d, uint64_t first, uint64
         sector += count; remaining -= done;
         int more = remaining > 0;
         if (more) {
-            count = remaining / 512 > 256 ? 256 : (uint32_t)((remaining + 511) / 512);
+            count = (remaining - 1) / 512 >= d->buffer_sectors ? d->buffer_sectors : (uint32_t)((remaining - 1) / 512 + 1);
             want = (uint64_t)count * 512;
             got = remaining > want ? want : remaining;
             if (d->async.submit(d->async.context, sector, count, buffer[k ^ 1]) != 1) return FAT32_IO;
@@ -112,7 +114,7 @@ static void load(unsigned index, const struct os_large_device *d, int mounted)
         if (status == FAT32_OK) status = fat32_open(&volume, &entry, &file);
         if (status == FAT32_OK && file.size != r->source_bytes) status = FAT32_INVALID;
         if (status == FAT32_OK)
-            status = fat32_stream(&volume, &file, &d->async, d->buffers, d->buffers + OS_LARGE_BUFFER_BYTES, 256, &sink);
+            status = fat32_stream(&volume, &file, &d->async, d->buffers, d->buffers + (size_t)d->buffer_sectors * 512u, d->buffer_sectors, &sink);
     }
     uint8_t sum[32];
     if (status == FAT32_OK && hashing) {

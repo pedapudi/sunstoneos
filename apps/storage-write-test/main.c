@@ -69,12 +69,9 @@ void storage_write_init(void);
 #define PROGRESS_WINDOW_US UINT64_C(2000000)
 #define TAG UINT64_C(0x5357544553544f4b)          /* "SWTESTOK" */
 #define COUNTER_HZ UINT64_C(24000000)
-/* The long modes stop issuing writes when one walk of the SD ladder and the progress window no longer fit before the session's own
- * deadline (grant->finish_by_us, which the OS derives from the session's run deadline and the session lifetime). That is the end of the
- * test's own work: the session holds its own work, one ladder walk and the window (tools/storage_session.py), so the sync, the close and
- * the report that follow have the time a failing card's recovery takes, and a request that hangs ends at its bound before the session
- * does. The guard is therefore a function of the declared lifetime and the owner's constants; no figure here is fitted to it. A build may
- * set CLOSE_RESERVE_US (the host guard checks) or GUARD_US to stop that long after the phase began instead. */
+/* Stop starting writes with enough time for the default recovery allowance
+ * and a final sync. The application grant supplies the total deadline.
+ * The host fixture can override the close reserve or phase duration. */
 #ifndef CLOSE_RESERVE_US
 #define CLOSE_RESERVE_US (OS_SD_SESSION_LADDER_US + PROGRESS_WINDOW_US)
 #endif

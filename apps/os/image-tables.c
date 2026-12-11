@@ -6,6 +6,97 @@
 #include "application.h"
 #include "irq_table.h"
 #include "a733_smp_placement.h"
+#include "../board/application.h"
+#ifdef SUNSTONE_A733_OS_USB_JPEG
+#include "../jpeg/a733_jpeg_application.h"
+#endif
+
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+#include "sunstone_task_capacity.h"
+#include <limits.h>
+
+SS_LINKED_TASKS(board, board.tasks);
+extern const unsigned __start_sunstone_task_counts[], __stop_sunstone_task_counts[];
+extern int ss_kernel_admit_owner_tasks(unsigned count);
+
+#ifndef SUNSTONE_APPLICATION_TASK_COUNT
+#define SUNSTONE_APPLICATION_TASK_COUNT 0u
+#endif
+_Static_assert(SUNSTONE_APPLICATION_TASK_COUNT <= UINT_MAX - configNUMBER_OF_CORES,
+               "The application's declared task count exceeds the scheduler's index type");
+
+int os_scheduler_tasks_prepare(void)
+{
+    unsigned count = configNUMBER_OF_CORES + SUNSTONE_APPLICATION_TASK_COUNT;
+#ifdef SUNSTONE_A733_OS_GPU
+    unsigned peers;
+    if (!os_application_gpu_peer_capacity(&peers) || peers > UINT_MAX - count) return 0;
+    count += peers;
+#endif
+    for (const unsigned *part = __start_sunstone_task_counts; part != __stop_sunstone_task_counts; ++part) {
+        if (*part > UINT_MAX - count) return 0;
+        count += *part;
+    }
+    return ss_kernel_admit_owner_tasks(count);
+}
+#endif
+/* One record for each PCK consumer in this image. USB2 and NPU take their
+ * records only when the session grants them. */
+static struct a733_gpu_resource_client pck_clients[
+    3 /* USB2, NPU, G2D */
+#ifdef SUNSTONE_A733_OS_GPU
+    +1
+#endif
+#ifdef SUNSTONE_A733_OS_VIDEO_DECODE
+    +1
+#endif
+#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
+    +1
+#endif
+#ifdef SUNSTONE_A733_OS_USB_JPEG
+    +1
+#endif
+];
+static unsigned media_pck_clients[OS_PCK_MEDIA_COUNT];
+unsigned os_pck_media_client(enum os_pck_media_client role){return media_pck_clients[role];}
+static void register_media_pck(enum os_pck_media_client role,size_t *count)
+{
+    unsigned id=0;
+    for(size_t i=0;i<*count;){
+        if(pck_clients[i].id==id){++id;i=0;}
+        else ++i;
+    }
+    media_pck_clients[role]=id;
+    pck_clients[(*count)++].id=id;
+}
+int os_board_providers_init(const struct a733_native_usb_config *config,void (*fail)(void *),
+    struct a733_rail_holder *rail_holders,unsigned rail_holder_count,
+    struct a733_clock_holder *clock_holders,unsigned clock_holder_count)
+{
+    const struct os_session *session=os_session_admitted();
+    if(!session)return 0;
+    size_t count=0;
+    if(a733_board_host_workload(session->board.workload))pck_clients[count++].id=session->board.pck_client;
+    if(session->granted&OS_GRANT_NPU)pck_clients[count++].id=session->npu.pck_client;
+#ifdef SUNSTONE_A733_OS_GPU
+    pck_clients[count++].id=OS_GPU_CLIENT;
+#endif
+#ifdef SUNSTONE_A733_OS_USB_JPEG
+    size_t bytes=0;
+    const struct a733_jpeg_session *jpeg=os_session_extent(board_session_sealed(),SS_EXTENT_JPEG,&bytes);
+    if(!jpeg || bytes!=sizeof(*jpeg) || jpeg->pck_client>UINT32_MAX)return 0;
+    pck_clients[count++].id=(unsigned)jpeg->pck_client;
+#endif
+    register_media_pck(OS_PCK_G2D,&count);
+#ifdef SUNSTONE_A733_OS_VIDEO_DECODE
+    register_media_pck(OS_PCK_VIDEO_DECODE,&count);
+#endif
+#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
+    register_media_pck(OS_PCK_VIDEO_ENCODE,&count);
+#endif
+    return a733_native_usb_init_clients(&providers.shared,config,board_live,fail,NULL,
+        rail_holders,rail_holder_count,clock_holders,clock_holder_count,pck_clients,count);
+}
 #ifdef SUNSTONE_APPLICATION_ENTRY
 #define ENTRY_(name, suffix) name##suffix
 #define ENTRY(name, suffix) ENTRY_(name, suffix)

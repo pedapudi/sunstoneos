@@ -242,7 +242,7 @@ enum sntp_reply_result sntp_reply(struct sntp *s, uint32_t addr, uint16_t port, 
     struct sntp_sample *sample = &s->filter[s->head];
     *sample = (struct sntp_sample){.offset = ((t2 - t1) + (t3 - t4)) / 2, .delay = delay > 0 ? (uint64_t)delay : 0,
         .at = now, .stratum = stratum, .distance = root_delay / 2 + root_dispersion,
-        .precision = precision_ns((int8_t)p[2]) + CLIENT_PRECISION_NS};
+        .precision = precision_ns((int8_t)p[3]) + CLIENT_PRECISION_NS}; /* RFC 5905 7.3, Figure 8 */
     s->head = (s->head + 1) % SNTP_STAGES;
     if (s->filled < SNTP_STAGES)
         s->filled++;

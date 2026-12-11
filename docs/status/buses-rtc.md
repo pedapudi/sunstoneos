@@ -21,13 +21,13 @@ These results do not qualify every exposed bus or reset scenario.
 | Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
 | Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
 | SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
-| Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.6 us p50, 8.3 us max under load | [design](../designs/header-gpio-pwm.md) |
-| Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for 8 waveforms from 10 us to 2 ms; the capture latch reads the low time plus 3 ticks | [design](../designs/header-gpio-pwm.md) |
+| Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.92 µs p99 and 8.04 µs maximum under load | [design](../designs/header-gpio-pwm.md) |
+| Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
 | RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
 | RTC crystal selection at open, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy; RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
-| POSIX wall clock synchronized over Wi-Fi | qualified with a declared LAN peer; reported uncertainty open | one UTC step; 500 ppm slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
+| POSIX wall clock synchronized over Wi-Fi | qualified with a declared peer | one UTC step and bounded slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
 | Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
 | LEDs, buttons, infrared, Ethernet, debug | open | | [board wiring](../board-wiring.md) |
 
@@ -38,7 +38,6 @@ These results do not qualify every exposed bus or reset scenario.
 3. Qualify UART, SPI and PWM electrically: wiring, timing, IRQs, DMA visibility and waveform.
 4. Qualify ADC values, accuracy, IRQs and recovery; resolve the LRADC electrical block.
 5. Audit the remaining board functions (LEDs, buttons, infrared, Ethernet and debug) against the wiring record.
-6. Correct the SNTP reply's precision-field decode and recheck the reported UTC error.
 
 The sections below hold each area's scope.
 
@@ -91,9 +90,9 @@ fault breadcrumbs and FEL recovery have evidence in the record
 Calendar setting, cold crystal initialization, non-waking alarms and a serialized two-client service are implemented. Returning RTC images need the current watchdog, breadcrumb and runner integration. See [RTC](../rtc-application.md), [alarm qualification](../../apps/rtc/qualification.md) and [watchdog](../watchdog.md).
 
 The POSIX wall clock uses system counter time and a UTC correction from the
-network task. A declared peer on the LAN qualifies the initial UTC step and
-subsequent slew over Wi-Fi. The client reads the poll field as the precision
-exponent and adds about one second to the reported error for this peer.
+network task. A board run with a declared peer verified the initial UTC step,
+subsequent slew, and an uncertainty estimate derived from the measured
+round trip, clock precision and the peer's distance from UTC.
 [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl)
 
 ## Remaining functions
@@ -107,7 +106,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-28 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+31 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -139,4 +138,7 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796807823782480705-ab818f58` | 2026-12-09 | 3-1 | `fe39ae50f535` | returned | passed | run_total 28.379 s, edge_wake_p50_idle_excluding_diagnostic 7.58 us, edge_wake_max_idle_excluding_diagnostic 7.79 us, timed_wait_lateness_20us_sleep 3.67 us, timed_wait_lateness_30ms_sleep 4.08 us |
 | `1796938570291938419-c527b382` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | inconclusive | run_total 73.422 s, host_requests 0, observed_samples 0, observed_utc_steps 0, dhcp_ack_after_discover 1715 ms, dns_responses 1, before_read_separation 1833 ns, peer_bind_after_runner_start 60.79 s |
 | `1796939418896882719-fd1d47e7` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | failed | run_total 43.749 s, peer_bind_before_runner_start 4.177 s, host_requests 8, accepted_samples 8, utc_steps 1, utc_step 1.79694e+09 s, stratum 5, first_rtt 13.6308 ms, median_rtt 10.1116 ms, max_rtt 194.549 ms, first_read_after_peer_transmit 6.84124 ms, subsequent_slew 500 ppm, first_reported_utc_bound 1073.06 ms |
+| `1796950023770873135-b66a9862` | 2026-12-11 | 3-1 | `cae05110f0fd` | returned | passed | run_total 44.415 s, peer_bind_before_runner_start 5.841 s, host_requests 8, accepted_samples 8, utc_steps 1, stratum 5, first_rtt 24.2663 ms, median_rtt 7.13836 ms, max_rtt 50.5758 ms, first_offset_uncertainty 12.1351 ms, first_utc_uncertainty 83.5768 ms, peer_root_distance 71.4416 ms, first_uncertainty_growth 5 ns, first_clock_read_from_peer_transmit 12.1589 ms, observed_slew 500 ppm |
+| `1796956658196005835-e137f2e7` | 2026-12-11 | 3-1 | `0b5d5fbb541b` | watchdog-reset | failed | run_total 22.308 s |
+| `1796957113931353532-2e415d12` | 2026-12-11 | 3-1 | `3cbaed2f99b1` | returned | passed | run_total 25.561 s, pwm_low_count 48003 ticks, pwm_low_time 30.0019 ms, edge_events_idle 1000, edge_events_loaded 1000, edges_lost 0, edge_handler_wake_p99_idle 7.08 µs, edge_handler_wake_p99_loaded 7.92 µs |
 <!-- evidence-table:end -->

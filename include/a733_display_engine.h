@@ -106,10 +106,11 @@ int a733_de_request(struct a733_de *, enum a733_de_action, uint64_t deadline);
  * DMA-drain claim; published pixel contents remain immutable. */
 enum a733_de_state a733_de_poll(struct a733_de *);
 /* Optional closed replay ring: [F0]..[Fn-1][4KiB RCQ0]..[4KiB RCQn-1] with
- * 2 <= n <= A733_DE_RING_SLOTS; the surface mapping is exactly n*(F+4096).
+ * n is at least two and the surface mapping is exactly n*(F+4096).
  * F is page aligned and covers the admitted padded surface. F is fixed by the
  * configuration: a nonzero ring_frame_bytes is F and init refuses a mapping
- * it does not fill with 2..4 slots; zero means n=2 and the mapping alone fixes
+ * it does not fill with page-aligned slots below 4 GiB; zero means n=2 and
+ * the mapping alone fixes
  * F. Requests and writable() accept only that F. The owner's admit callback
  * must check the published command pages with a733_de_ring_valid() before
  * START. Command pages stay immutable; the whole ring stays mapped READ and
@@ -119,7 +120,7 @@ enum a733_de_state a733_de_poll(struct a733_de *);
  * the readback shows it clear, bounded by the request deadline. The replay
  * functions without "ring" in their name build and check the original
  * two-slot bank. */
-#define A733_DE_RING_SLOTS 4u
+/* commands covers slots whole CPU pages retained by the caller. */
 int a733_de_ring_build(void *commands,uint64_t bank_iova,uint64_t frame_bytes,unsigned slots);
 int a733_de_ring_valid(const void *commands,uint64_t bank_iova,uint64_t frame_bytes,unsigned slots);
 int a733_de_replay_build(void *commands,uint64_t bank_iova,uint64_t frame_bytes);

@@ -38,7 +38,7 @@ static int hevc_iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,u
 }
 static int hevc_publish(void *v,uint64_t token,const void *p,size_t n,uint64_t d)
 {
-    if(v!=&hevc||token!=hevc.session.authority||p!=hevc.storage.table||n!=A733_IOMMU_TABLE_BYTES||d!=hevc_deadline())return -1;
+    if(v!=&hevc||token!=hevc.session.authority||p!=hevc.storage.table||n!=hevc.storage.tables.bytes||d!=hevc_deadline())return -1;
     __asm__ volatile("dsb sy":::"memory");return board_live(NULL)?1:-1;
 }
 static int hevc_iommu_admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)

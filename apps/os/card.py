@@ -124,6 +124,7 @@ def monitor_check(elf_bytes, binary, package):
 def cold_profile(raw, image, linked):
     decoded = template_check(raw, image)
     module('cold_board_prefix', 'apps/board/prepare.py').session_check(raw[:host.PREFIX_BYTES], usb_reference_modes=(1,), lifetime=True)
+    host.session_lifetime.check_thermal(host.session_seconds(raw))
     require(struct.unpack_from('<3Q', raw) == (0x4153373342535332, 2, host.PREFIX_BYTES) and
             struct.unpack_from('<Q', raw, 40)[0] and raw[48:80].hex() == linked['build_id'],
             'Cold board prefix differs from the linked image.')
@@ -461,6 +462,7 @@ def prepare(args):
     read = lambda path: package.read_regular(path, slots.LOAD_LIMIT - slots.LOAD_BASE)
     inputs = {name: read(getattr(args, name)) for name in
               ('image', 'link_check', 'session', 'policy', 'stage2', 'stage2_elf', 'allocation', 'card', 'boot0')}
+    sd_status = read(args.sd_status_report) if getattr(args, 'sd_status_report', None) else None
     assets = [(load, read(path)) for path, load in (slots.parse_load(value) for value in args.asset)]
     require(len(assets) <= 2, 'A card slot has room for at most two prepacked assets.')
     boot0 = inputs['boot0']
@@ -516,6 +518,8 @@ def prepare(args):
             frozen['area.bin'] = area[1]
         if packer is not None:
             frozen['packer.bin'] = packer
+        if sd_status is not None:
+            frozen['sd-status-report.bin'] = sd_status
         for name, data in frozen.items():
             slots.write_new(out / name, data)
         monitor = {'schema': 1, 'kind': package.INPUT_KIND,
@@ -534,7 +538,8 @@ def prepare(args):
                          area=str(out / 'area.bin') + '@' + hex(area[0]) if area is not None else None,
                          container=out / 'boot.manifest.json', output=out / 'slot'))
         original.check(); current.check()
-        storage = updates.plan(out / 'slot/plan.json', out / 'allocation.json', current.path, card, out / 'storage')
+        storage = updates.plan(out / 'slot/plan.json', out / 'allocation.json', current.path, card, out / 'storage',
+                               sd_status_report=sd_status)
         original.check(); current.check()
         result = {'schema': BUNDLE, 'physical_qualified': False, 'evidence_class': p['evidence_class'],
                   'policy_sha256': sha(inputs['policy']), 'board_identity': p['identity'], 'target': card['target'],

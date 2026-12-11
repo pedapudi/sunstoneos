@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: MIT */
+#include "@variant@/program.h"
+
+const struct gpu_queue_program *const @symbol@ = &gpu_queue_program;

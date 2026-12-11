@@ -263,14 +263,20 @@ rollback. A late fault therefore leaves memory decode set as it was.
 
 ## The NVMe driver reads one namespace without write commands
 
-`a733_pcie_nvme.c` is a polled driver for one NVMe controller (class
-0x010802), adapted from the pinned U-Boot `drivers/nvme/nvme.c`. It owns six
-4 KiB pages from the device memory pool: the admin submission and completion
-queues, the I/O submission and completion queues, an identify buffer and a
-data buffer. Both queue pairs are two entries deep, so at most one command is
-outstanding. `A733_PCIE_NVME_POOL_BYTES` names the six pages.
+`a733_pcie_nvme.c` is a read-only driver for one NVMe controller (class
+0x010802), adapted from the pinned U-Boot `drivers/nvme/nvme.c`. The owner
+registers the maximum number of concurrent reads, the maximum bytes per
+read and CPU storage for the request records. Each I/O queue has one entry
+per registered read plus the empty entry the ring needs to distinguish full
+from empty. The driver refuses a queue larger than the controller's
+zero-based CAP.MQES plus one before enabling the controller. The admin queue
+executes one lifecycle command at a time and therefore needs two entries.
+[NVM Express Base Specification 2.0c §§3.1.3.1 and 3.3.3.3](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-2.0c-2022.10.04-Ratified.pdf)
 
-The pages must be identity mapped and must end at or below 4 GiB
+The device memory pool supplies page-rounded queue and identify buffers,
+one data extent per concurrent read and Physical Region Page lists for
+requests that span more than two pages. The pages must be non-cacheable,
+identity mapped and end at or below 4 GiB
 (`DMA_ADDRESS_32BIT_LIMIT`). The driver writes queue bases and PRP entries as
 two 32-bit halves, but no pinned source states the root port's inbound address
 width, so a higher address could reach a different location without an error.
@@ -284,24 +290,29 @@ timeout and doorbells inside BAR0. The driver then programs the admin queue
 registers and moves its memory to device ownership. Next it enables bus
 mastering and sets CC.EN, and waits for CSTS.RDY within CAP.TO. A controller
 fatal status at any point retains the port. The driver identifies the
-controller and the configured namespace. The namespace format must use
-512 to 4096-byte blocks without metadata. The driver then requests one I/O
+controller and the configured namespace. The namespace must report the
+active logical block format with a data size of at least 512 bytes and
+without metadata. Both the registered data extent and the controller's
+transfer limit must fit at least one logical block. The driver then requests one I/O
 queue pair and creates the I/O completion and submission queues.
+[NVM Express NVM Command Set Specification 1.0c §4.1.5.1, Figures 97 and 98](https://nvmexpress.org/wp-content/uploads/NVM-Express-NVM-Command-Set-Specification-1.0c-2022.10.03-Ratified.pdf)
 
-A read request names one starting block. The request covers 4096 bytes, must
-lie inside the namespace and is copied out only after completion. Completion is
-the phase-tagged completion entry with the expected command identifier,
-queue, submission head and zero status. Between the phase observation and the
-entry and data reads, the driver reads CSTS through the native path. The
-barriers around that read order the later memory reads, and the read also
-detects a controller fatal status. Each command has a deadline; a missing
-completion retains the queues, the data memory and bus mastering.
+Each read names its starting block and block count. The transfer must fit
+the registered span, the namespace, the 16-bit zero-based NLB field and
+Identify Controller MDTS. A nonzero MDTS is a power of two in units of
+the controller's minimum page size. The driver uses one doorbell for
+the batch and holds each data buffer through the result copy.
+[NVM Express Base Specification 2.0c §5.17.2.2, Figure 275](https://nvmexpress.org/wp-content/uploads/NVM-Express-Base-Specification-2.0c-2022.10.04-Ratified.pdf)
+[NVM Express NVM Command Set Specification 1.0c §3.2.4](https://nvmexpress.org/wp-content/uploads/NVM-Express-NVM-Command-Set-Specification-1.0c-2022.10.03-Ratified.pdf)
 
-The driver builds the single command that its current stage permits. The
-BAR0 write rule admits a submission doorbell only when the queued entry equals
-that command word for word. No write, format, firmware or vendor command can
-therefore be submitted, even by a corrupted entry. Controller configuration
-writes are limited to the admin queue addresses and two CC values.
+The driver matches phase-tagged completions to active command identifiers
+even when the controller completes reads out of order. Its native CSTS
+read orders the following entry and data reads and checks for fatal
+status. The owner supplies the deadline for each submitted batch.
+A missing completion retains queues, data memory and bus mastering.
+The BAR0 write rule accepts a submission doorbell only when the complete
+entries and their page lists match the commands built from owner state.
+Only the read opcode is admitted on the I/O queue.
 
 Shutdown deletes the I/O submission and completion queues and requests a
 normal controller shutdown. When CSTS reports shutdown complete, the driver

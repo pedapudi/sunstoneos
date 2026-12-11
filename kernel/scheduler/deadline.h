@@ -1,19 +1,19 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef SS_SCHEDULER_DEADLINE_H
 #define SS_SCHEDULER_DEADLINE_H
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
 
-#define SS_DEADLINE_CAPACITY 128u
-#define SS_DEADLINE_NONE UINT16_MAX
+#define SS_DEADLINE_NONE UINT_MAX
 #define SS_DEADLINE_BATCH 16u
 struct ss_deadline_heap;
 struct ss_deadline_entry {
     void *context;
     uint64_t generation, deadline, order;
     struct ss_deadline_heap *owner;
-    uint16_t index;
+    unsigned index;
 };
 struct ss_deadline_result {
     void *context;
@@ -26,14 +26,16 @@ struct ss_deadline_publication {
     _Atomic uint64_t sequence, deadline, present;
 };
 struct ss_deadline_heap {
-    struct ss_deadline_entry *entries[SS_DEADLINE_CAPACITY];
+    struct ss_deadline_entry **entries;
     uint64_t order;
-    uint16_t count;
+    unsigned count, capacity;
     bool unpublished; /* ss_deadline_unpublish: the publication below is no longer written */
     /* CPU0's tick reads this snapshot of every owner: keep it off the owner's lines. */
     _Alignas(64) struct ss_deadline_publication published;
 };
-/* All mutations and local queries require this heap's owner CPU with local API
+/* The caller supplies exclusive backing for every wait that can belong to
+ * this owner concurrently. The array must outlive the heap.
+ * All mutations and local queries require this heap's owner CPU with local API
  * interrupts excluded. Entry storage outlives membership. Each entry represents
  * one task wait. Never initialize a member entry or an occupied heap again.
  * Absolute deadlines and now use one monotonic unsigned 64-bit boot era. The
@@ -45,7 +47,7 @@ struct ss_deadline_heap {
  * A wrapping hardware counter needs era extension before calling this module.
  * The adapter checks a newly inserted deadline against now before sleeping or
  * programming its owner compare. This module never accesses clock or MMIO. */
-void ss_deadline_init(struct ss_deadline_heap *);
+void ss_deadline_init(struct ss_deadline_heap *, struct ss_deadline_entry **, unsigned capacity);
 void ss_deadline_entry_init(struct ss_deadline_entry *);
 bool ss_deadline_insert(struct ss_deadline_heap *, struct ss_deadline_entry *,
                         void *context, uint64_t generation, uint64_t deadline);

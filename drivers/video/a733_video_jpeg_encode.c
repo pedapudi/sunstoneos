@@ -32,12 +32,17 @@ uint32_t a733_jpeg_encode_input_bytes(uint32_t width,uint32_t height,uint32_t st
     if(quality<A733_JPEG_ENCODE_QUALITY_MIN||quality>A733_JPEG_ENCODE_QUALITY_MAX)return 0;
     return a733_jpeg_encode_picture_bytes(width,height,stride,format);
 }
+int a733_jpeg_encode_output_valid(uint32_t capacity)
+{
+    /* Space for the header, at least one entropy byte and the end marker. */
+    return capacity >= A733_JPEG_ENCODE_HEADER_BYTES + 3u &&
+        capacity <= A733_JPEG_ENCODE_MAX_CAPACITY && !(capacity & 4095u);
+}
 static int valid(const struct a733_jpeg_encode_job *j)
 {
     if(!j||!j->input||!a733_jpeg_encode_input_bytes(j->width,j->height,j->stride,j->format,j->quality)||
        j->input_bytes!=a733_jpeg_encode_input_bytes(j->width,j->height,j->stride,j->format,j->quality)||
-       j->input_capacity<j->input_bytes||(j->input_capacity&4095)||j->output_capacity<A733_JPEG_ENCODE_MIN_CAPACITY||
-       j->output_capacity>A733_JPEG_ENCODE_CAPACITY||(j->output_capacity&4095)||
+       j->input_capacity<j->input_bytes||(j->input_capacity&4095)||!a733_jpeg_encode_output_valid(j->output_capacity)||
        !j->input_iova||!j->output_iova||(j->input_iova&4095)||(j->output_iova&4095)||
        j->input_iova>UINT32_MAX-j->input_capacity||j->output_iova>UINT32_MAX-j->output_capacity)return 0;
     return j->input_iova+j->input_capacity<=j->output_iova||j->output_iova+j->output_capacity<=j->input_iova;
@@ -73,8 +78,9 @@ unsigned a733_jpeg_encode_frame_pairs(const struct a733_jpeg_encode_job *prev,co
 }
 size_t a733_jpeg_encode_file_bytes(uint32_t bits,uint32_t capacity)
 {
-    if(bits<=A733_JPEG_ENCODE_HEADER_BYTES*8||bits>(capacity-2)*8||bits%8)return 0;
-    return bits/8+2;
+    const uint32_t file_bytes=bits/8u+2u;
+    if(bits<=A733_JPEG_ENCODE_HEADER_BYTES*8u||file_bytes>capacity||bits%8u)return 0;
+    return file_bytes;
 }
 int a733_jpeg_encode_begin(struct a733_jpeg_encode_run *s,const struct a733_jpeg_encode_ops *o,
     void *v,const struct a733_jpeg_encode_job *j,uint64_t d)

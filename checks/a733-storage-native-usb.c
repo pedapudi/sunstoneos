@@ -56,11 +56,13 @@ void a733_storage_native_worker_task(void *p){(void)p;abort();}
 static void setup(void)
 {
     pmic_model_setup(&power);
-    assert(a733_clock_leases_init(&u->clocks,pmic_model_now,&power));
+    static struct a733_clock_holder clock_holders[2];
+    assert(a733_clock_leases_init(&u->clocks,pmic_model_now,&power,A733_CLOCK_HOLDERS(clock_holders)));
     const struct a733_gpu_resource_ops go={pmic_model_now,pmic_model_gpu_read,pmic_model_gpu_write,pmic_model_gpu_rail};
     assert(a733_gpu_resources_init(&u->gpu,&go,&power));
     const struct a733_rail_binding rb={&u->clocks,&u->gpu,900,pmic_model_now,&power};
-    assert(a733_rail_leases_init(&u->rails,&rb));
+    static struct a733_rail_holder rail_holders[1];
+    assert(a733_rail_leases_init(&u->rails,&rb,A733_RAIL_HOLDERS(rail_holders)));
     const struct a733_pins_operations po={pmic_model_pin_enter,pmic_model_pin_leave,pmic_model_now,pmic_model_pin_read,pmic_model_pin_write};
     struct a733_pin_handoff handoff={0};
     for(unsigned b=1;b<A733_PIN_BANKS;++b)handoff.authorized[b]=a733_pin_bank_mask(b);

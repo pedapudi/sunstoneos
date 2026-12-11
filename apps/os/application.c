@@ -1,6 +1,7 @@
 /* Application execution and the EL0-safe calls. Device ownership stays in the
  * USB, capture, thermal and clock service tasks. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "os-task.h"
 #include "os_space.h"
@@ -17,7 +18,6 @@
 #ifdef SUNSTONE_A733_OS_GPU
 #include "gpu-share.h"
 #include "owner-memory.h"
-#include "sunstone_deadline_slot.h"
 #include "pvr_compute_queue.h"
 extern const struct ss_gpu_share ss_gpu_share __attribute__((weak));
 extern const struct ss_gpu_share_set ss_gpu_shares __attribute__((weak));
@@ -50,6 +50,11 @@ static int peer_declarations(const struct ss_gpu_share **declarations, unsigned 
     return 1;
 }
 unsigned os_application_gpu_peer_count(void) { return gpu_peer_count; }
+int os_application_gpu_peer_capacity(unsigned *count)
+{
+    const struct ss_gpu_share *declarations;
+    return peer_declarations(&declarations, count);
+}
 void os_application_gpu_peer_memory(void)
 {
     const struct ss_gpu_share *declarations;
@@ -64,13 +69,8 @@ void os_application_gpu_peer_memory(void)
         if (stack_bytes < 1024 || (stack_bytes & 15u) || stack_bytes > SIZE_MAX - bytes) return;
         bytes += stack_bytes;
     }
-    const size_t align = _Alignof(struct sunstone_deadline_slot);
-    const size_t deadline_offset = (bytes + align - 1) & ~(align - 1);
-    const size_t deadlines = sunstone_deadline_image_bytes(count);
-    if (!deadlines || deadlines > SIZE_MAX - deadline_offset) return;
-    gpu_peers = os_owner_memory(deadline_offset + deadlines, align, OS_MEMORY_EL0_WRITE);
-    if (!gpu_peers || !sunstone_deadline_extend_image((unsigned char *)gpu_peers + deadline_offset,
-                                           deadlines, count)) return;
+    gpu_peers = os_owner_memory(bytes, 16u, OS_MEMORY_EL0_WRITE);
+    if (!gpu_peers) return;
     unsigned char *stack = (unsigned char *)gpu_peers + records;
     for (unsigned i = 0; i < count; ++i) {
         gpu_peers[i].declaration = &declarations[i];
@@ -105,6 +105,7 @@ extern int os_headset_capture_frames(uint32_t *) __attribute__((weak));
 #include "sunstone_npu_service.h"
 #include "cpu-return.h"
 #include "owner-memory.h"
+#include "thermal-report.h"
 static struct ss_grant grant;
 static atomic_uint prepared,finished,usb_ready,activity_generation;
 static atomic_uint_fast64_t observed_until;
@@ -258,25 +259,6 @@ uint64_t ss_counter_ticks(void)
 }
 void os_application_usb_changed(void)
 {os_wake(main_task);}
-/* The wait of an application task that holds no deadline slot: a task the application created, which the deadline-owner
- * bound does not count (checks/deadline-owners.py). On CPUs 1 to 7 the kernel's precise wait ends it at until, as it
- * ends a slot's wait there; on CPU 0 a notification wait to the tick at or after until does. os_wake's notification
- * ends it early. */
-static int slotless_wait_until(uint64_t until)
-{
-    extern int ss_kernel_notify_take_until(UBaseType_t index,uint64_t until) __attribute__((weak));
-    const uint64_t key=sunstone_deadline_counter(until);
-    if(!key)return SUNSTONE_DEADLINE_ERROR;
-    const int outcome=ss_kernel_notify_take_until&&key!=UINT64_MAX?ss_kernel_notify_take_until(SS_NOTIFY_DEADLINE,key):0;
-    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
-    /* until is in the deadline clock's epoch, which sunstone_deadline_counter converts for the kernel's wait. */
-    const uint64_t now=sunstone_deadline_now_us();
-    if(now>=until)return SUNSTONE_DEADLINE_EXPIRED;
-    const uint64_t ms=(until-now+999u)/1000u;
-    const TickType_t ticks=ms>=portMAX_DELAY/configTICK_RATE_HZ*1000u?portMAX_DELAY-1u:
-                           (TickType_t)(ms*configTICK_RATE_HZ/1000u)+1u;
-    return ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,ticks)?SUNSTONE_DEADLINE_NOTIFIED:SUNSTONE_DEADLINE_EXPIRED;
-}
 /* Register before reading the predicate so an event either changes the
  * predicate or reaches the task through its notification. */
 static int application_wait_event(uint64_t until,int (*ready)(void *),void *context,unsigned wake_on_time)
@@ -294,8 +276,8 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     int result=0;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     if(!kept&&!(ready&&ready(context))){
-        const int has_slot=is_main||sunstone_deadline_registered();
-        result=has_slot?sunstone_deadline_wait_until(until):slotless_wait_until(until);
+        result=is_main?sunstone_deadline_wait_until(until):
+                       sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
     os_wait_end(&self);
     return result;
@@ -412,6 +394,24 @@ static _Noreturn void usb_port_report(void)
     }
     uint8_t report[256];const size_t bytes=os_usb_port_report(report,sizeof(report));
     if(!bytes)ss_fail(0x793);
+    ss_finish(report,bytes);
+}
+
+static _Noreturn void usb_inventory(uint32_t observation_us)
+{
+    const uint64_t now=a733_smp_counter()/24;
+    const uint64_t end=now+observation_us;
+    const uint64_t finish=atomic_load_explicit(&finish_by,memory_order_acquire);
+    if(!observation_us||end>=board.session.deadline_us-10000||(finish&&end>=finish))ss_fail(0x795);
+    while(a733_smp_counter()/24<end){
+        if(ss_live()<0)ss_fail(0x795);
+        ss_progress();
+        if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
+    }
+    os_usb_inventory_request();
+    application_wait_for(os_usb_inventory_ready,0x795);
+    size_t bytes;
+    const void *report=os_usb_inventory_result(&bytes);
     ss_finish(report,bytes);
 }
 #endif
@@ -568,10 +568,10 @@ static int peer_within_session(void)
 static void peer_entry(void *context)
 {
     struct gpu_peer *peer = context;
-    if(!sunstone_deadline_register())ss_fail(0x758);
     while (!atomic_load_explicit(&peer_ready,memory_order_acquire)) {
         if (!peer_within_session()) ss_fail(0x759);
-        if(sunstone_deadline_wait_until(board.session.deadline_us)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
+        if(sunstone_deadline_task_wait_until(board.session.deadline_us,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
+            ss_fail(0x758);
     }
     peer->declaration->main(&peer->grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
@@ -617,7 +617,7 @@ static void main_entry(void *unused)
         struct storage_digest h;storage_digest_init(&h);
         const uint8_t *p=grant.regions[input].base;size_t left=grant.regions[input].bytes;
         while(left){size_t n=left>4096?4096:left;
-            if(ss_live()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
+            if(application_entry_ready()!=1||!storage_digest_add(&h,p,n))ss_fail(0x752);
             p+=n;left-=n;ss_progress();}
         uint8_t hash[32];storage_digest_end(&h,hash);
         sunstone_crumb(SUNSTONE_CRUMB_ASSET_DONE,input);
@@ -644,8 +644,14 @@ static void main_entry(void *unused)
      * private owner predicate out of the application's public ABI. */
     extern int os_usb_failure_ready(void);
     application_wait_for(os_usb_failure_ready,0x750);
-    /* The application checks its grant and returns; the launcher then counts the owners' wakes. */
+    /* The application checks its grant and returns. The launcher then takes the requested observation. */
     ss_application.main(&grant);
+    if(count){
+        uint32_t observation_us;
+        if(count!=1||grant.regions[0].bytes!=sizeof(observation_us))ss_fail(0x795);
+        memcpy(&observation_us,grant.regions[0].base,sizeof(observation_us));
+        usb_inventory(observation_us);
+    }
     if(os_usb_failure_state()&4u)usb_port_report();
     usb_empty_measure();
 #else
@@ -654,9 +660,11 @@ static void main_entry(void *unused)
 }
 int os_application_start(void)
 {return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
+uint64_t os_application_finish_by_us(void)
+{return atomic_load_explicit(&finish_by,memory_order_acquire);}
 int os_application_deadline(void)
 {
-    uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
+    uint64_t limit=os_application_finish_by_us();
     return !limit||os_application_finished()||a733_smp_counter()/24<limit;
 }
 int os_large_prepare(void);
@@ -669,6 +677,7 @@ static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
 static uint32_t main_affinity;
 static StackType_t static_stack[4096/sizeof(StackType_t)];
 static StaticTask_t main_task_state;
+SS_LINKED_TASKS(application_main, main_task_state);
 /* Set before the scheduler starts when the main task or a task of the init hook may run on a Cortex-A76 core: the thermal
  * start then checks the A76 boot point (os_cpu_boot_point_needed). */
 static unsigned a76_placed;
@@ -719,6 +728,7 @@ int os_application_prepare(void)
     const struct os_session *s=os_session_admitted();
     if(!s||atomic_load_explicit(&prepared,memory_order_acquire))return 0;
     if(!ss_application.main){
+        if(!os_host_memory())return 0;
 #ifdef SUNSTONE_SMP_NEWLIB
         void runtime_smp_init(void);runtime_smp_init();
 #endif
@@ -896,18 +906,53 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(returning)os_cpu_return_begin(data,bytes);
     for(;;)vTaskSuspend(NULL);
 }
-/* Mailbox states: empty -> offered -> received -> reply -> delivered -> empty.
- * The USB owner serializes its next offer after delivery. */
-static struct { atomic_uint state;_Atomic(TaskHandle_t) waiter;struct ss_host_request request;
-    struct ss_host_reply reply;uint8_t payload[SS_HOST_PAYLOAD_BYTES]; } mailbox;
-static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=0;}
+/* One frame is enough because the USB owner accepts a new request only after
+ * completing all transfers of the previous response. */
+extern const uint32_t ss_host_reply_limits[SS_HOST_OPERATION_COUNT] __attribute__((weak));
+_Static_assert(SS_HOST_OPERATION_COUNT==SS_HOST_OS_FIRST,"application operation range");
+enum host_state {HOST_EMPTY, HOST_OFFERED, HOST_RECEIVING, HOST_RECEIVED, HOST_REPLYING, HOST_REPLY};
+static struct {
+    atomic_uint state;
+    _Atomic(TaskHandle_t) waiter;
+    struct ss_host_request request;
+    struct ss_host_frame *frame;
+} mailbox;
+
+int os_host_memory(void)
+{
+    if(!os_granted(OS_GRANT_USB0))return 1;
+    size_t page=sizeof(struct ss_result)+published_capacity;
+    if(page<OS_RESULT_FIXED_BYTES)page=OS_RESULT_FIXED_BYTES;
+    if(os_granted(OS_GRANT_CPU_CLOCK)){
+        size_t thermal=os_thermal_report_capacity();
+        if(page<thermal)page=thermal;
+    }
+    /* The OS paginates records using the request's uint16_t count. An
+     * application's reply length is independent of the request count. */
+    if(page>UINT16_MAX)page=UINT16_MAX;
+    if(ss_application.main){
+        if(ss_host_reply_limits){
+            for(unsigned op=0;op<SS_HOST_OPERATION_COUNT;++op){
+                uint32_t bytes=ss_host_reply_limits[op];
+                if(op>=SS_HOST_OS_REPORT_FIRST&&op<=SS_HOST_OS_REPORT_LAST&&bytes)return 0;
+                if(page<bytes)page=bytes;
+            }
+        }else if(page<SS_HOST_PAYLOAD_BYTES)page=SS_HOST_PAYLOAD_BYTES;
+    }
+    if(page>SIZE_MAX-sizeof(*mailbox.frame))return 0;
+    mailbox.frame=os_owner_memory(sizeof(*mailbox.frame)+page,0,
+        ss_application.main?OS_MEMORY_EL0_WRITE:OS_MEMORY_CACHED);
+    return mailbox.frame!=NULL;
+}
+struct ss_host_frame *os_host_frame(void){return mailbox.frame;}
+static int host_request_pending(void){return atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=HOST_EMPTY;}
 int os_host_offer(const struct ss_host_request *request)
 {
     /* The application owns every request number below the OS's except the OS reports. */
     if(!ss_application.main||!request||request->op>=SS_HOST_OS_FIRST||
        (request->op>=SS_HOST_OS_REPORT_FIRST&&request->op<=SS_HOST_OS_REPORT_LAST)||
        atomic_load_explicit(&mailbox.state,memory_order_seq_cst))return 0;
-    mailbox.request=*request;atomic_store_explicit(&mailbox.state,1,memory_order_seq_cst);
+    mailbox.request=*request;atomic_store_explicit(&mailbox.state,HOST_OFFERED,memory_order_seq_cst);
     TaskHandle_t waiter=atomic_load_explicit(&mailbox.waiter,memory_order_seq_cst);
     os_wake(waiter);return 1;
 }
@@ -919,27 +964,41 @@ int ss_host_recv(struct ss_host_request *request,uint32_t wait_us)
     unsigned state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     /* Sleep until a request arrives, the session ends or wait_us has passed; a wake-up for another reason, such as
      * a USB event the OS reports, does not end the call. */
-    for(uint64_t until=a733_smp_counter()/24+wait_us;state==0&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
+    for(uint64_t until=a733_smp_counter()/24+wait_us;state==HOST_EMPTY&&wait_us&&a733_smp_counter()/24<until&&board_live(NULL);){
         /* The offer wakes only a registered waiter: test the mailbox again once registered. */
         if(application_wait_until_unless(until,host_request_pending)==SUNSTONE_DEADLINE_ERROR)return -1;
         state=atomic_load_explicit(&mailbox.state,memory_order_seq_cst);
     }
     if(!board_live(NULL))return -1;
-    if(state!=1)return 0;
-    *request=mailbox.request;atomic_store_explicit(&mailbox.state,2,memory_order_release);return 1;
+    if(state!=HOST_OFFERED||!atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_RECEIVING,
+        memory_order_acquire,memory_order_relaxed))return 0;
+    *request=mailbox.request;
+    atomic_store_explicit(&mailbox.state,HOST_RECEIVED,memory_order_release);
+    return 1;
 }
 int ss_host_send(const struct ss_host_reply *reply)
 {
-    if(!reply||reply->bytes>SS_HOST_PAYLOAD_BYTES||(!reply->data&&reply->bytes)||
-       atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=2)return -1;
-    mailbox.reply=*reply;if(reply->bytes)memcpy(mailbox.payload,reply->data,reply->bytes);
-    mailbox.reply.data=mailbox.payload;atomic_store_explicit(&mailbox.state,3,memory_order_release);
+    if(!reply||(!reply->data&&reply->bytes)||!mailbox.frame)return -1;
+    unsigned state=HOST_RECEIVED;
+    if(!atomic_compare_exchange_strong_explicit(&mailbox.state,&state,HOST_REPLYING,
+        memory_order_acquire,memory_order_relaxed))return -1;
+    const uint8_t op=mailbox.request.op;
+    if(reply->bytes>(ss_host_reply_limits?ss_host_reply_limits[op]:SS_HOST_PAYLOAD_BYTES)){
+        atomic_store_explicit(&mailbox.state,HOST_RECEIVED,memory_order_release);
+        return -1;
+    }
+    struct ss_host_frame *frame=mailbox.frame;
+    *frame=(struct ss_host_frame){.magic=SS_FRAME_MAGIC,.version=reply->version,.state=reply->state,
+        .bytes=reply->bytes,.total=reply->total,.offset=mailbox.request.offset,.op=op,
+        .epoch=board.session.epoch,.generation=board.session.generation};
+    memcpy(frame->tag,reply->tag,sizeof(frame->tag));
+    if(reply->bytes)memcpy(frame+1,reply->data,reply->bytes);
+    atomic_store_explicit(&mailbox.state,HOST_REPLY,memory_order_release);
     os_usb0_notify(); /* the USB0 owner waits for the reply */
     return 1;
 }
-int os_host_reply(struct ss_host_reply *reply,uint8_t payload[SS_HOST_PAYLOAD_BYTES])
+struct ss_host_frame *os_host_reply(void)
 {
-    if(atomic_load_explicit(&mailbox.state,memory_order_seq_cst)!=3)return 0;
-    *reply=mailbox.reply;if(reply->bytes)memcpy(payload,mailbox.payload,reply->bytes);return 1;
+    return atomic_load_explicit(&mailbox.state,memory_order_acquire)==HOST_REPLY?mailbox.frame:NULL;
 }
-void os_host_delivered(void){atomic_store_explicit(&mailbox.state,0,memory_order_release);}
+void os_host_delivered(void){atomic_store_explicit(&mailbox.state,HOST_EMPTY,memory_order_release);}

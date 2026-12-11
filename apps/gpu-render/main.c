@@ -456,7 +456,20 @@ void a733_smp_diagnostic_start(void)
     b.usb.owner=s->usb0_owner;b.usb.handoff=s->generation;b.usb.deadline_us=s->deadline_us;b.usb.cold_reference=s->usb0_cold_reference;
     memcpy(b.usb_supply_uv,s->usb_supply_uv,sizeof(b.usb_supply_uv));
     memcpy(b.usb.fabric,s->fabric,sizeof(b.usb.fabric));memcpy(b.usb.rate_hz,s->fabric_hz,sizeof(b.usb.rate_hz));
-    if(!a733_native_usb_init(&app.shared,&b,gpu_application_live,gpu_application_fail,NULL))platform_panic("GPU shared providers",3);
+    /* USB0, GPU PMIC observation, GPU voltage change and domain supply verification. */
+    static struct a733_rail_holder rail_holders[4];
+    /* PMIC, USB0 and GPU parent. */
+    static struct a733_clock_holder clock_holders[3];
+#ifdef SUNSTONE_GPU_TRANSPORT_ONLY
+    struct a733_gpu_resource_client *pck_client=NULL;
+#else
+    enum { GPU_CLIENT=7 };
+    static struct a733_gpu_resource_client gpu_holder={.id=GPU_CLIENT};
+    struct a733_gpu_resource_client *pck_client=&gpu_holder;
+#endif
+    if(!a733_native_usb_init_clients(&app.shared,&b,gpu_application_live,gpu_application_fail,NULL,
+        A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders),pck_client,pck_client!=NULL))
+        platform_panic("GPU shared providers",3);
     TaskFunction_t functions[]={pmic,gpu_application_usb,client};
     const char *names[]={"gpu-pmic","gpu-usb","gpu-client"};
     for(unsigned i=0;i<3;++i){
@@ -487,7 +500,7 @@ void a733_smp_diagnostic_start(void)
     atomic_store_explicit(&app.preparation_failed,1,memory_order_release);
 #else
     if(!a733_gpu_platform_native_init(&app.native,&app.shared.locks.callbacks)||
-       !a733_gpu_platform_init(&app.power,&app.shared.gpu,7,&app.native.operations,&app.native))platform_panic("GPU platform",6);
+       !a733_gpu_platform_init(&app.power,&app.shared.gpu,GPU_CLIENT,&app.native.operations,&app.native))platform_panic("GPU platform",6);
     struct a733_pmic_lifetime lifetime;
     if(a733_pmic_identity(&app.shared.pmic,&lifetime)!=A733_PMIC_READY||
        !a733_gpu_platform_bind_pmic(&app.power,&app.shared.gpu_native,&app.shared.pmic,&lifetime,9))platform_panic("GPU supply",7);

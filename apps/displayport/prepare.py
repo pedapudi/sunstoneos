@@ -168,16 +168,22 @@ def allocation_check(proof,raw,table,allocation):
     require(type(pa) is int and row.get('cpu')==pa and row.get('bytes')==2097152 and
         row.get('state')==2 and not pa%16384 and 0x78000000<=pa<=0x79000000-2097152,
         'DisplayPort actual NC allocation differs.')
-    span=dict(iova=0x10000000,physical=pa+32768,bytes=2097152-32768,access=1)
-    require(proof.get('spans')==[span] and proof.get('table_physical')==pa and proof.get('table_bytes')==32768 and
-        proof.get('pixel_physical')==pa+36864 and proof.get('pixel_bytes')==1843200 and
+    table_bytes=len(table)
+    # This frame fits in one 4 MiB window. Sealed version 1 evidence may
+    # contain the former 32 KiB arena with zero-padded leaf storage.
+    require(table_bytes in (16384+4096,32768) and proof.get('table_bytes')==table_bytes,
+        'Invalid DisplayPort IOMMU table extent.')
+    span=dict(iova=0x10000000,physical=pa+table_bytes,bytes=row['bytes']-table_bytes,access=1)
+    pixel_offset=table_bytes+4096
+    require(proof.get('spans')==[span] and proof.get('table_physical')==pa and
+        proof.get('pixel_physical')==pa+pixel_offset and proof.get('pixel_bytes')==1843200 and
         proof.get('scanned_masters')==0,'DisplayPort prelaunch mapping or unexecuted scan state differs.')
-    words=[0]*8192;words[64]=((pa+16384)&0xfffff000)|1
-    for offset in range(0,span['bytes'],4096):words[4096+offset//4096]=((pa+32768+offset)&0xfffff000)|6
-    require(table==struct.pack('<8192I',*words) and hashlib.sha256(table).hexdigest()==proof.get('table_sha256'),
+    words=[0]*(table_bytes//4);words[64]=((pa+16384)&0xfffff000)|1
+    for offset in range(0,span['bytes'],4096):words[4096+offset//4096]=((span['physical']+offset)&0xfffff000)|6
+    require(table==struct.pack(f'<{len(words)}I',*words) and hashlib.sha256(table).hexdigest()==proof.get('table_sha256'),
         'DisplayPort page-table descriptors, permissions or holes differ.')
     pixels=pattern_bytes()
-    expected=table+bytes([0xa5])*4096+pixels+bytes([0xa5])*(2097152-36864-len(pixels))
+    expected=table+bytes([0xa5])*4096+pixels+bytes([0xa5])*(row['bytes']-pixel_offset-len(pixels))
     require(allocation==expected and hashlib.sha256(allocation).hexdigest()==proof.get('allocation_sha256') and
         hashlib.sha256(pixels).hexdigest()==proof.get('pixel_sha256'),
         'DisplayPort generated pixels, padding or sentinel redzones differ.')
@@ -193,7 +199,8 @@ def prepare(image,manifest,admission,template,output,clang,lld):
     struct.pack_into('<3Q',raw,24,epoch,generation,lease)
     out=board.new_directory(output)
     for name,data in snapshots.items():(out/name).write_bytes(data)
-    segments,address,identity=image_parts(out/'image.elf')
+    table_bytes=len(cache[str(board.input_path(record['page_table'],cache))])
+    segments,address,identity=image_parts(out/'image.elf',table_bytes)
     # Runtime authenticates linked build identity, not the ELF file hash.
     raw[48:80]=identity
     build_launcher(out,clang,lld)
@@ -222,8 +229,11 @@ def validate_bundle(bundle):
     require((out/'result-zero.bin').read_bytes()==bytes(16384) and (out/'report-zero.bin').read_bytes()==bytes(128),'DisplayPort initial report backing changed.')
     raw=(out/'session.bin').read_bytes();session_check(raw)
     template=(out/'session-template.bin').read_bytes();cache=board.input_cache(out,p)
-    validate_admission(json.loads((out/'admission.json').read_text()),p['image_sha256'],hashlib.sha256(template).hexdigest(),template,cache,True)
-    segments,address,identity=image_parts(out/'image.elf');require(identity.hex()==p['build_id'],'DisplayPort build identity changed.')
+    record=json.loads((out/'admission.json').read_text())
+    validate_admission(record,p['image_sha256'],hashlib.sha256(template).hexdigest(),template,cache,True)
+    table_bytes=len(cache[str(board.input_path(record['page_table'],cache))])
+    segments,address,identity=image_parts(out/'image.elf',table_bytes)
+    require(identity.hex()==p['build_id'],'DisplayPort build identity changed.')
     expected_raw=bytearray(template);struct.pack_into('<3Q',expected_raw,24,p['epoch'],p['generation'],p['lease']);expected_raw[48:80]=identity
     require(raw==expected_raw,'DisplayPort session differs from admitted derivation.')
     expected=[]
@@ -235,10 +245,10 @@ def validate_bundle(bundle):
     p['_reference']=None
     p['_input_files']=board.snapshot_files(p);p['_sizes']={name:(out/name).stat().st_size for name in board.snapshot_files(p)};return p
 
-def image_parts(path):
-    return _image_parts(Path(path).read_bytes())
+def image_parts(path, table_bytes=None):
+    return _image_parts(Path(path).read_bytes(),table_bytes)
 
-def _image_parts(data):
+def _image_parts(data, table_bytes=None):
     import io
     elf=ELFFile(io.BytesIO(data));require(elf['e_machine']=='EM_AARCH64' and elf['e_entry']==0x41000000,'Native extended-memory DisplayPort ELF required.')
     table=elf.get_section_by_name('.symtab');require(table is not None,'Native DisplayPort symbol table required.')
@@ -268,7 +278,11 @@ def _image_parts(data):
     _,rate=immutable('displayport_link_rate_mbps',8)
     require(struct.unpack('<Q',rate)==(5400,),'DisplayPort compiled link rate must be 5.4 Gb/s.')
     _,geometry=immutable('displayport_geometry',104)
-    require(struct.unpack('<13Q',geometry)==(0x4153373344504131,1,952,288,0x41f00000,20,1024,1280,720,2560,2097152,36864,0x10001000),'DisplayPort compiled geometry differs.')
+    layout=struct.unpack('<13Q',geometry)
+    table_sizes=(16384+4096,32768) if table_bytes is None else (table_bytes,)
+    require(layout[:11]==(0x4153373344504131,1,952,288,0x41f00000,20,1024,1280,720,2560,2097152) and
+        layout[11]-4096 in table_sizes and layout[12]==0x10001000,
+        'DisplayPort compiled geometry differs from its allocation.')
     address,identity=immutable('a733_smp_build_id',32)
     for p in parts:p.pop('flags')
     return parts,address,identity

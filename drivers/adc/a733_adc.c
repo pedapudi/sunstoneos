@@ -18,6 +18,8 @@ int a733_adc_init(struct a733_adc *p,const struct a733_adc_config *c,
  !o->enter||!o->leave||!o->retain||!o->read||!o->write||!token->id||token->owner!=c->owner)return 0;
  const void *objects[]={p,c,o,registry,token};size_t sizes[]={sizeof(*p),sizeof(*c),sizeof(*o),sizeof(*registry),sizeof(*token)};
  for(unsigned i=0;i<5;++i)for(unsigned j=i+1;j<5;++j)if(!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j]))return 0;
+ for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+     if(objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i]))return 0;
  unsigned parent=c->apb1>>24,div=(c->apb1&31)+1;uint32_t hz=parent==0?24000000u:parent==3?600000000u:0;
  a733_clock_mask_t stable=A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC|A733_CLOCK_GPADC24M;
  if(parent==3)stable|=A733_CLOCK_PERI0;
@@ -169,7 +171,7 @@ enum a733_adc_result a733_adc_poll(struct a733_adc *p)
 enum a733_adc_result a733_adc_read(struct a733_adc *p,uint64_t deadline,struct a733_adc_sample *out)
 {
  if(!p||!p->initialized||!out||!a733_ranges_disjoint(out,sizeof(*out),p,sizeof(*p))||
- !a733_ranges_disjoint(out,sizeof(*out),p->registry,sizeof(*p->registry)))return A733_ADC_INVALID;
+ !a733_clock_storage_disjoint(p->registry,out,sizeof(*out)))return A733_ADC_INVALID;
  if(!claim(p))return A733_ADC_BUSY;if(p->stage==STOPPED) return finish(p,A733_ADC_STOPPED);
  if(p->stage==FAILED)return finish(p,A733_ADC_RETAINED);if(p->fault)return fault(p);
  if(p->stage!=ACTIVE||!deadline)return finish(p,A733_ADC_INVALID);

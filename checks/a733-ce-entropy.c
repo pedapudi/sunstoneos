@@ -8,6 +8,8 @@
 struct reg {uintptr_t a;uint32_t v;};
 struct model {
     struct a733_clock_leases registry;
+    struct a733_clock_holder clock_holders[3];
+
     struct a733_clock_token token;
     struct device_memory_pool pool;
     struct device_memory_lease lease;
@@ -83,7 +85,7 @@ static const struct a733_ce_ops ops={now,authorize,enter,leave,retain,read_reg,w
 static void setup(struct model *m,unsigned cold)
 {
     memset(m,0,sizeof(*m));m->now=1;
-    assert(a733_clock_leases_init(&m->registry,now,m));
+    assert(a733_clock_leases_init(&m->registry,now,m,A733_CLOCK_HOLDERS(m->clock_holders)));
     a733_clock_mask_t shared=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
     assert(a733_clock_acquire(&m->registry,5,shared,A733_CLOCK_CE,10000,&m->token)==A733_CLOCK_OK);
     assert(device_memory_pool_init(&m->pool,(uintptr_t)m->pages,0x41000000,sizeof(m->pages)));

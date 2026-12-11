@@ -163,6 +163,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
     target_link_options(sunstone-a733-os-radio-scan PRIVATE
       -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
   endif()
+elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "wifi-udp-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_library(sunstone-a733-os-wifi-udp-fixture OBJECT EXCLUDE_FROM_ALL
+    "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/client.c"
+    "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/check.h")
+  target_link_libraries(sunstone-a733-os-wifi-udp-fixture PRIVATE sunstone-os-settings)
+  add_sunstone_application(wifi-udp-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/main.c"
+    LIBRARIES sunstone-a733-os-wifi-udp-fixture)
+  add_sunstone_image(sunstone-a733-os-wifi-udp-check LIFETIME return APPLICATION wifi-udp-check)
+  target_link_options(sunstone-a733-os-wifi-udp-check PRIVATE -Wl,--wrap=board_radio_client_poll)
 elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
   # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
   # network task's time client follows the session's declared server.
@@ -414,6 +427,26 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
   add_sunstone_application(gpu-fast
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-fast/main.c")
   add_sunstone_image(sunstone-a733-os-gpu-fast LIFETIME ${os_lifetime} APPLICATION gpu-fast)
+elseif(SUNSTONE_APPLICATION STREQUAL "gpu-throughput")
+  if(NOT SUNSTONE_A733_OS_GPU)
+    message(FATAL_ERROR "GPU compiler timing requires SUNSTONE_A733_OS_GPU=ON")
+  endif()
+  set(SUNSTONE_GPU_THROUGHPUT_PROGRAMS "" CACHE PATH "Directory with four compiled throughput programs")
+  set(throughput_program_sources)
+  foreach(variant fp32-baseline fp32-grouped integer-baseline integer-grouped)
+    if(NOT EXISTS "${SUNSTONE_GPU_THROUGHPUT_PROGRAMS}/${variant}/program.h")
+      message(FATAL_ERROR "Compile ${variant}/program.h for the GPU compiler timing application")
+    endif()
+    string(REPLACE "-" "_" symbol "${variant}")
+    set(program_source "${CMAKE_CURRENT_BINARY_DIR}/gpu-throughput/${variant}.c")
+    configure_file("${SUNSTONE_SOURCE_ROOT}/apps/gpu-throughput/program.c.in" "${program_source}" @ONLY)
+    list(APPEND throughput_program_sources "${program_source}")
+  endforeach()
+  add_sunstone_application(gpu-throughput
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/gpu-throughput/main.c"
+            ${throughput_program_sources}
+    INCLUDE_DIRECTORIES "${SUNSTONE_GPU_THROUGHPUT_PROGRAMS}")
+  add_sunstone_image(sunstone-a733-os-gpu-throughput LIFETIME ${os_lifetime} APPLICATION gpu-throughput)
 elseif(SUNSTONE_APPLICATION STREQUAL "vulkan-replay")
   if(NOT SUNSTONE_GPU_RENDER)
     message(FATAL_ERROR "The Vulkan replay requires SUNSTONE_GPU_RENDER=ON")

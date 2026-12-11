@@ -50,7 +50,7 @@ for version in (1,2):
   op,unused,count,offset,expected=struct.unpack('<BBHIQ',request);assert op==7 and expected in (0,7)
   body=raw[offset:offset+count]
   return struct.pack('<8I2Q16x',0x424d494d,1,1,len(body),len(raw),offset,0,7,11,12)+body
- usb=report.decode(report.capture(exchange,11,12),11,12)
+ usb=report.decode(report.capture(exchange,11,12,lifetime_seconds=60),11,12)
  head=report.HEADER_BYTES if version==2 else report.LEGACY_HEADER_BYTES
  w=raw[:head]+struct.pack('<3I4x',0,1,1)
  # The table's head in image RAM (rows pointer, capacity, count, overflow, next) and its rows, read at the pointer.

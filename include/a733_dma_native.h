@@ -7,7 +7,8 @@
  * translation, IOMMU, or nonidentity physical-to-device bus translation is used.
  * Page-table attributes must describe actual RAM/device behavior. Register only
  * RAM reserved by the platform, never the general heap or firmware memory.
- * All CPUs sharing buffers need qualified coherent caches with <=64-byte CWG.
+ * Keep admitted window and FIFO tables pinned and immutable as required by
+ * dma_memory_init. All CPUs sharing buffers need qualified coherent caches with <=64-byte CWG.
  */
 struct a733_dma_native {
     struct dma_memory_policy memory;

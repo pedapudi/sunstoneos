@@ -8,12 +8,13 @@ checksums, so only the loader's own rule can refuse it) and the copy must be ref
 assembler without the rule that the case tests; the mutated copy must then be admitted, so the case does test the
 rule. The graphs are found under --graphs (one directory per graph with export_nbg_unify/network_binary.nb).
 """
-import struct, argparse, ctypes as c, importlib.util, struct, subprocess, sys
+import argparse, ctypes as c, importlib.util, mmap, struct, subprocess, sys, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'drivers/npu/nbg_assembly.c', 'drivers/npu/nbg_relocation.c', 'drivers/npu/nbg_model.c',
-                'include/nbg_assembly.h', 'tools/npu-nbg-mutate.py', 'checks/nbg-graph-admission.py')
+                'drivers/npu/nbg_checksum.c', 'include/nbg_assembly.h', 'include/nbg_model.h',
+                'tools/npu-nbg-mutate.py', 'checks/nbg-graph-admission.py')
 GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 GRAPHS = ('add', 'sub', 'mul', 'relu', 'sig', 'tanh', 'swish', 'ln176', 'ln64', 'sm64', 'sm32', 'chainA', 'chainB',
           'chainC', 'deep', 'mm', 'glu', 'sh-exp', 'sh-gather', 'sh-resize', 'sh-pad')
@@ -48,15 +49,66 @@ def build(work, name, replacements=()):
 
 
 def admit(library, data):
-    lib = c.CDLL(str(library))
     buf = c.create_string_buffer(data, len(data))
+    return admit_span(library, buf, len(data))
+
+
+def admit_span(library, buf, length):
+    lib = c.CDLL(str(library))
     model, layout = (c.c_ubyte * 4096)(), (c.c_ubyte * 16384)()
     table = (c.c_uint32 * 192)(); struct.pack_into('<QI', layout, 0, c.addressof(table), 64); layout.table = table  # the caller's table of the layout
     lib.nbg_model_open.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
     lib.nbg_assembly_layout.argtypes = [c.c_void_p, c.c_void_p]
-    if lib.nbg_model_open(buf, len(data), model) != 0:
+    if lib.nbg_model_open(buf, length, model) != 0:
         return False
     return bool(lib.nbg_assembly_layout(model, layout))
+
+
+def large_models(library, graph):
+    previous_limit = 256 * 1024 * 1024
+    flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS
+    # Move the last directory payload across a sparse zero-filled alignment gap.
+    # Directory checksums cover the payloads, so the same graph needs no new CRC.
+    last_entry = 60 + (struct.unpack_from('<I', graph, 56)[0] - 1) * 44
+    last_offset = struct.unpack_from('<I', graph, last_entry + 4)[0]
+    length = previous_limit + len(graph)
+    with mmap.mmap(-1, length, flags=flags) as data:
+        data[:last_offset] = graph[:last_offset]
+        data[previous_limit + last_offset:] = graph[last_offset:]
+        struct.pack_into('<Q', data, 16, length)
+        struct.pack_into('<I', data, last_entry + 4, previous_limit + last_offset)
+        address = c.addressof(c.c_char.from_buffer(data))
+        assert admit_span(library, address, length), 'large directory graph refused'
+
+    lib = c.CDLL(str(library))
+    lib.nbg_model_open.argtypes = [c.c_void_p, c.c_size_t, c.POINTER(nm.View)]
+    lib.nbg_model_section.argtypes = [c.POINTER(nm.View), c.c_int, c.POINTER(nm.Span)]
+    lib.nbg_checksum_verify.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
+    model, span, checksum = nm.View(), nm.Span(), (c.c_uint32 * 2)()
+    # The zero pages are read by the checksum test. The 4 GiB boundary cases
+    # need only the header and virtual address space.
+    with mmap.mmap(-1, (1 << 32) + 4096, flags=flags) as data:
+        address = c.addressof(c.c_char.from_buffer(data))
+        struct.pack_into('<4sI', data, 0, b'VPMN', 0x1001e)
+        struct.pack_into('<I', data, 352, 64)
+        struct.pack_into('<II', data, 376 + 23 * 8, 592, previous_limit)
+        length = previous_limit + 592
+        with memoryview(data)[:length] as contents:
+            struct.pack_into('<I', data, 108, zlib.crc32(contents))
+        assert lib.nbg_model_open(address, length, c.byref(model)) == 0
+        assert lib.nbg_model_section(c.byref(model), 23, c.byref(span)) == 1
+        assert span.data == address + 592 and span.bytes == previous_limit
+        assert lib.nbg_checksum_verify(address, length, checksum) == 1
+        assert lib.nbg_model_open(address, length - 1, c.byref(model)) == 1
+
+        struct.pack_into('<II', data, 376 + 23 * 8, 0xfffff000, 0x2000)
+        assert lib.nbg_model_open(address, len(data), c.byref(model)) == 0
+        assert lib.nbg_model_section(c.byref(model), 23, c.byref(span)) == 1
+        assert span.data == address + 0xfffff000 and span.bytes == 0x2000
+        struct.pack_into('<II', data, 376 + 5 * 8, 0xfffffffc, 8)
+        assert lib.nbg_model_open(address, len(data), c.byref(model)) == 1
+        assert model.sections[5].bytes == 0
+    print('admitted large directory graph and verified large fixed container, including a section ending beyond 4 GiB')
 
 
 def admission_reason(graph, edits):
@@ -150,6 +202,7 @@ def main():
         graphs[name] = Graph(path.read_bytes(), native)
         assert admit(native, graphs[name].data), name + ' is refused'
     print('admitted', len(GRAPHS), 'graphs:', ' '.join(GRAPHS))
+    large_models(native, graphs['add'].data)
     results = []
     RELOCATION_OFF = [('nbg_relocation.c', 'p->source_offset >= p->source_bytes ||', '0 ||'),
                       ('nbg_relocation.c', 'p->referenced_bytes > p->source_bytes - p->source_offset ||', '0 ||')]

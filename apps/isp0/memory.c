@@ -44,23 +44,28 @@ __attribute__((noinline)) int isp0_allocate(void)
 {
  if(isp0.pool||!isp0_input_ready(&isp0.supplied))return 0;
  isp0.pool=a733_memory_uncached_init();if(!isp0.pool)return 0;
- const size_t sizes[]={32768,A733_ISP0_INPUT_BYTES+64,A733_ISP0_PLANE_BYTES,A733_ISP0_PLANE_BYTES,
+ size_t sizes[]={0,A733_ISP0_INPUT_BYTES+64,A733_ISP0_PLANE_BYTES,A733_ISP0_PLANE_BYTES,
    A733_ISP0_LOAD_BYTES,A733_ISP0_SAVE_BYTES,A733_ISP0_SAVE_LOAD_BYTES,1024};
  const uint64_t iovas[]={0,A733_ISP0_INPUT_IOVA,A733_ISP0_Y_IOVA,A733_ISP0_UV_IOVA,
    A733_ISP0_LOAD_IOVA,A733_ISP0_SAVE_IOVA,A733_ISP0_SAVE_LOAD_IOVA,A733_ISP0_VIPP_IOVA};
- struct a733_iommu_span spans[7];
+ static struct a733_iommu_span spans[ISP0_EXTENTS-1];
+ for(unsigned i=1;i<ISP0_EXTENTS;i++){
+  unsigned permission=A733_IOMMU_READ;
+  if(i==ISP0_Y||i==ISP0_UV||i==ISP0_SAVE||i==ISP0_SAVE_LOAD)permission|=A733_IOMMU_WRITE;
+  spans[i-1]=(struct a733_iommu_span){iovas[i],0,rounded(sizes[i]),permission};
+ }
+ sizes[ISP0_TABLE]=a733_iommu_iova_table_bytes(spans,ISP0_EXTENTS-1);
+ if(!sizes[ISP0_TABLE])return 0;
  for(unsigned i=0;i<ISP0_EXTENTS;i++){struct device_memory_extent e;size_t n=rounded(sizes[i]);isp0.sizes[i]=sizes[i];
   if(!device_memory_acquire_aligned(isp0.pool,isp0.session.owner,n+(i?8192:0),i?4096:16384,
     &isp0.leases[i],&e)||e.bytes!=n+(i?8192:0)||e.physical!=e.cpu||e.cpu%(i?4096:16384))return 0;
   memset((void *)e.cpu,0xa5,e.bytes);isp0.memory[i]=(void *)(e.cpu+(i?4096:0));
-  if(i){memset(isp0.memory[i],0,sizes[i]);unsigned permission=A733_IOMMU_READ;
-   if(i==ISP0_Y||i==ISP0_UV||i==ISP0_SAVE||i==ISP0_SAVE_LOAD)permission|=A733_IOMMU_WRITE;
-   spans[i-1]=(struct a733_iommu_span){iovas[i],(uintptr_t)isp0.memory[i],n,permission};}
+  if(i){memset(isp0.memory[i],0,sizes[i]);spans[i-1].physical=e.physical+4096;}
  }
  memcpy(isp0.memory[ISP0_RAW],isp0.supplied.bytes,A733_ISP0_INPUT_BYTES);
  if(!a733_isp0_parameters(isp0.memory[ISP0_LOAD],sizes[ISP0_LOAD],isp0.memory[ISP0_SAVE_LOAD],
    sizes[ISP0_SAVE_LOAD],isp0.memory[ISP0_VIPP],1024)||
-   a733_iommu_build(&isp0.tables,(void *)isp0.memory[ISP0_TABLE],(uintptr_t)isp0.memory[ISP0_TABLE],spans,7)!=1)return 0;
+   a733_iommu_build(&isp0.tables,(void *)isp0.memory[ISP0_TABLE],sizes[ISP0_TABLE],(uintptr_t)isp0.memory[ISP0_TABLE],spans,ISP0_EXTENTS-1)!=1)return 0;
  __asm__ volatile("dsb sy":::"memory");
  for(unsigned i=0;i<ISP0_EXTENTS;i++){struct device_memory_allocation *a=device_memory_lookup(isp0.pool,isp0.leases[i]);
   if(!a||a->state!=DEVICE_MEMORY_CPU)return 0;a->state=DEVICE_MEMORY_DEVICE;}

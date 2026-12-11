@@ -93,20 +93,21 @@ until whole-board power removal.
 
 ## Page construction has explicit size and address limits
 
-The [public interface](../include/a733_iommu.h) accepts up to eight disjoint
-page-aligned spans. Each specifies device address, physical address, length,
-and device read/write permissions. The legacy builder admits four distinct
-4 MiB device-address windows in 32 KiB. The sized builder also accepts a 36 KiB
-arena with five windows for the maximum native camera ring. A sixth window is
-refused. Both APIs keep eight spans and fixed offline mappings.
+The [public interface](../include/a733_iommu.h) takes disjoint page-aligned
+spans that specify device and physical addresses, lengths and device access
+permissions. The caller keeps these declarations pinned and immutable until
+the last table owner releases them.
 
-The directory has 4096 32-bit entries and occupies 16 KiB. Each second-level
-table has 1024 32-bit entries and occupies 4 KiB. The caller supplies one
-exclusive 32 KiB arena, aligned to 16 KiB in both CPU and physical address space.
-The legacy builder emits the directory followed by four table slots. The sized
-camera arena has five slots; its admitted length also governs overlap checks,
-validation, translation-output exclusion, and publication. Unused entries
-and unused slots are zero.
+The directory has 4096 32-bit entries and occupies 16 KiB. Each distinct
+4 MiB device-address window touched by the mappings needs one 4 KiB leaf
+table with 1024 entries. Standalone media applications count the windows
+from the device addresses and lengths in their mapping declarations before
+allocating the arena. They fill in physical addresses from the acquired extents
+and submit the complete declarations to the builder. Camera capture and display
+derive the count from their contiguous allocations. The caller aligns the arena
+to 16 KiB in CPU and physical address space. The builder clears all unused
+directory and leaf entries, including any extra slots in a reserved arena.
+[Allwinner v2 table format](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/iommu/sunxi-iommu-pgtable.c)
 
 A device address uses bits 33:22 for the directory index, bits 21:12 for the
 second-level index, and bits 11:0 for the page offset. Directory entries contain
@@ -128,8 +129,8 @@ and applies to the decoder, encoder, ISP, G2D, deinterlace and display profiles
 as well. [DMA address widths](dma-address-width.md) give the rule for every
 DMA master.
 
-The builder rejects incomplete pages, excess table capacity, address overflow,
-physical aliases between mappings, and mappings over its own table storage.
+The builder rejects incomplete pages, short or unaligned arenas, address
+overflow, physical aliases and mappings over its own table storage.
 It validates all inputs before modifying the arena or output binding.
 Canonical validation compares every directory and leaf word with the admitted
 spans, including unused entries. The platform must additionally reserve the

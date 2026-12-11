@@ -74,10 +74,10 @@ int uart_dma_construct(void)
  if(!d->pool||!device_memory_acquire(d->pool,w->owner,16384,&d->lease,&d->extent))return 0;
  struct device_memory_allocation *a=device_memory_lookup(d->pool,d->lease);
  if(!a)return 0;a->state=DEVICE_MEMORY_DEVICE;d->allocation=*a;
- struct dma_memory_window windows[4];
+ static struct dma_memory_window windows[4];
  for(unsigned i=0;i<4;++i)windows[i]=(struct dma_memory_window){d->extent.cpu+4096*i,d->extent.physical+4096*i,4096,
  DMA_MEMORY_ROLE(i<2?A733_DMA_DESCRIPTORS:i==2?A733_DMA_WRITE:A733_DMA_READ)};
- const struct dma_fifo_port ports[]={{0x02502000,16,2,2,A733_DMA_READ},{0x02502000,16,2,2,A733_DMA_WRITE}};
+ static const struct dma_fifo_port ports[]={{0x02502000,16,2,2,A733_DMA_READ},{0x02502000,16,2,2,A733_DMA_WRITE}};
  if(!parent()||!a733_dma_native_init(&d->native,0x04601000,0x04601000,windows,4,ports,2,fatal,d))return 0;
  memset((void *)d->extent.cpu,0,16384);
  memcpy((void *)(d->extent.cpu+12288),uart.tx,uart.session.tx_bytes);

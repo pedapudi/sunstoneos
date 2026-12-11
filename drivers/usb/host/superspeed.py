@@ -15,6 +15,53 @@ def prepare(source,out):
     change('common/tusb_types.h',lambda s:replace(s,'TUSB_SPEED_HIGH = 2,','TUSB_SPEED_HIGH = 2,\n  TUSB_SPEED_SUPER = 3,'))
     change('tusb.c',lambda s:replace(replace(s,'{"Full", "Low", "High"}','{"Full", "Low", "High", "Super"}'),'if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed', 'if (speed == TUSB_SPEED_SUPER) {\n        TU_ASSERT(max_packet_size == 1024);\n      } else if (speed == TUSB_SPEED_HIGH) {\n        // Bulk highspeed'))
     def msc(s):
+        s=replace(s,'#include "tusb_option.h"','#include "tusb_option.h"\n#include "usb-host-memory.h"')
+        s=replace(s,'} capacity[CFG_TUH_MSC_MAXLUN];','} *capacity;')
+        s=replace(s,'  return p_msc->capacity[lun].block_',
+                    '  TU_VERIFY(p_msc->capacity && lun < p_msc->max_lun, 0);\n  return p_msc->capacity[lun].block_')
+        s=replace(s,'  const uint32_t block_size = p_msc->capacity[lun].block_size;',
+                    '  TU_VERIFY(p_msc->capacity && lun < p_msc->max_lun);\n'
+                    '  const uint32_t block_size = p_msc->capacity[lun].block_size;\n  TU_VERIFY(block_size);')
+        s=replace(s,'  tu_memclr(p_msc, sizeof(msch_interface_t));',
+                    '  usb_host_free(p_msc->capacity);\n  tu_memclr(p_msc, sizeof(msch_interface_t));')
+        s=replace(s,'  // MAXLUN\'s response is minus 1 by specs, STALL means 1',"""  // BOT 1.0 section 3.2: the reply names the last LUN. A STALL means LUN 0.
+  TU_VERIFY(xfer->result==XFER_RESULT_STALLED ||
+      (xfer->result==XFER_RESULT_SUCCESS && xfer->actual_len==1 && usbh_get_enum_buf()[0]<=15),);""")
+        s=replace(s,'  // TODO multiple LUN support',
+                    '  p_msc->capacity=usb_host_zalloc(p_msc->max_lun*sizeof(*p_msc->capacity));\n  TU_VERIFY(p_msc->capacity,);')
+        s=replace(s,'static bool config_test_unit_ready_complete(uint8_t dev_addr, tuh_msc_complete_data_t const* cb_data) {',
+                    """static bool config_next_lun(uint8_t dev_addr, uint8_t lun) {
+  msch_interface_t* p_msc = get_itf(dev_addr);
+  if (++lun < p_msc->max_lun)
+    return tuh_msc_test_unit_ready(dev_addr,lun,config_test_unit_ready_complete,0);
+  p_msc->mounted = true;
+  tuh_msc_mount_cb(dev_addr);
+  usbh_driver_set_config_complete(dev_addr, p_msc->itf_num);
+  return true;
+}
+
+static bool config_test_unit_ready_complete(uint8_t dev_addr, tuh_msc_complete_data_t const* cb_data) {""")
+        s=replace(s,'    // TODO limit number of retries',
+                    '    // The adapter bounds selection by the attachment deadline.')
+        s=replace(s,'  TU_ASSERT(csw->status == 0);\n  TU_ASSERT(tuh_msc_test_unit_ready',
+                    """  if (csw->status != 0) return config_next_lun(dev_addr,cbw->lun);
+  const uint8_t *sense=cb_data->scsi_data;
+  // A vacant slot has no capacity. Retry UNIT ATTENTION and temporary
+  // NOT READY under the attachment deadline.
+  const unsigned key=sense[2]&15;
+  if (key!=SCSI_SENSE_UNIT_ATTENTION && !(key==SCSI_SENSE_NOT_READY && sense[12]==4 && sense[13]==1))
+    return config_next_lun(dev_addr,cbw->lun);
+  TU_ASSERT(tuh_msc_test_unit_ready""")
+        s=replace(s,'  TU_ASSERT(csw->status == 0);\n  msch_interface_t* p_msc',
+                    '  if (csw->status != 0) return config_next_lun(dev_addr,cbw->lun);\n  msch_interface_t* p_msc')
+        s=replace(s,"""  // Mark enumeration is complete
+  p_msc->mounted = true;
+  tuh_msc_mount_cb(dev_addr);
+
+  // notify usbh that driver enumeration is complete
+  usbh_driver_set_config_complete(dev_addr, p_msc->itf_num);
+
+  return true;""","""  return config_next_lun(dev_addr,cbw->lun);""")
         s=replace(s,'bool msch_xfer_cb(uint8_t dev_addr,','''extern bool a733_tinyusb_bot_recover(uint8_t daddr);
 /* Called only after the board adapter completes its bounded reset sequence. */
 bool a733_tinyusb_msc_retry(uint8_t daddr) {
@@ -36,6 +83,37 @@ bool msch_xfer_cb(uint8_t dev_addr,''')
     }''')
     change('class/msc/msc_host.c',msc)
     def hid(s):
+        s=replace(s,'  uint16_t epin_size;',"""#if SUNSTONE_USB_HOST_GENERIC
+  uint8_t *input;
+#endif
+  uint16_t epin_size;""")
+        s=replace(s,'bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {',"""#if SUNSTONE_USB_HOST_GENERIC
+/* Native Report protocol receives into the owning interface's parsed length. */
+bool a733_tinyusb_hid_receive(uint8_t daddr, uint8_t idx, uint8_t *buffer, uint16_t bytes) {
+  hidh_interface_t *hid=get_hid_itf(daddr,idx);
+  TU_VERIFY(hid && hid->ep_in && buffer && bytes);
+  TU_VERIFY(usbh_edpt_claim(daddr,hid->ep_in));
+  if(!usbh_edpt_xfer(daddr,hid->ep_in,buffer,bytes)){
+    usbh_edpt_release(daddr,hid->ep_in);
+    return false;
+  }
+  hid->input=buffer;
+  return true;
+}
+#endif
+
+bool tuh_hid_receive_report(uint8_t daddr, uint8_t idx) {""")
+        s=replace(s,'    TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);',"""#if SUNSTONE_USB_HOST_GENERIC
+    if(p_hid->input){
+      // The owner rearms after terminal completion. Failed bytes are not input.
+      tuh_hid_report_received_cb(daddr,idx,p_hid->input,
+          result==XFER_RESULT_SUCCESS?(uint16_t)xferred_bytes:0);
+      return true;
+    }
+#endif
+    TU_LOG3_MEM(epbuf->epin, xferred_bytes, 2);""")
+        s=replace(s,'const uint16_t desc_len    = tu_le16toh(xfer->setup->wLength);',
+                    'const uint16_t desc_len = xfer->actual_len == tu_le16toh(xfer->setup->wLength) ? (uint16_t)xfer->actual_len : 0;')
         s=replace(s,'desc_itf->bNumEndpoints * sizeof(tusb_desc_endpoint_t));',
           'desc_itf->bNumEndpoints * (sizeof(tusb_desc_endpoint_t) + (tuh_speed_get(daddr)==TUSB_SPEED_SUPER?6:0)));')
         s=replace(s,'    p_desc = tu_desc_next(p_desc);\n  }\n\n  // Assume bNumDescriptors','''    p_desc = tu_desc_next(p_desc);
@@ -50,6 +128,39 @@ bool msch_xfer_cb(uint8_t dev_addr,''')
         return s
     change('class/hid/hid_host.c',hid)
     def host(s):
+        s=replace(s,'#define TOTAL_DEVICES   (CFG_TUH_DEVICE_MAX + CFG_TUH_HUB)', '''#if SUNSTONE_USB_HOST_GENERIC
+// A hub and a function use the same USB address space.
+#define TOTAL_DEVICES CFG_TUH_DEVICE_MAX
+#define HUB_INDEX_START 0
+extern unsigned a733_tinyusb_slot_count(void);
+#else
+#define TOTAL_DEVICES (CFG_TUH_DEVICE_MAX + CFG_TUH_HUB)
+#define HUB_INDEX_START CFG_TUH_DEVICE_MAX
+#endif''')
+        s=replace(s,'  return (CFG_TUH_HUB > 0) && (daddr > CFG_TUH_DEVICE_MAX); //-V560', '''#if SUNSTONE_USB_HOST_GENERIC
+  const usbh_device_t *dev=get_device(daddr);
+  return dev && dev->desc_device.bDeviceClass==TUSB_CLASS_HUB;
+#else
+  return (CFG_TUH_HUB > 0) && (daddr > CFG_TUH_DEVICE_MAX); //-V560
+#endif''')
+        s=replace(s,'dev_id - CFG_TUH_DEVICE_MAX', 'dev_id - HUB_INDEX_START')
+        s=replace(s,'h_id + 1 + CFG_TUH_DEVICE_MAX', 'h_id + 1 + HUB_INDEX_START')
+        s=replace(s,'      TU_ASSERT(new_addr != 0,);', '''      if (!new_addr) {
+        is_enum_failed = true;
+        break;
+      }''')
+        s=replace(s,'      new_dev->bus_info = *dev0_bus;',
+                    '      new_dev->bus_info = *dev0_bus;\n      new_dev->desc_device.bDeviceClass = desc_device->bDeviceClass;')
+        s=replace(s,'  uint8_t start;\n  uint8_t end;\n\n  if ( is_hub ) {', '''#if SUNSTONE_USB_HOST_GENERIC
+  const uint8_t start=0;
+  const unsigned slots=a733_tinyusb_slot_count();
+  const uint8_t end=slots<TOTAL_DEVICES?slots:TOTAL_DEVICES;
+#else
+  uint8_t start;
+  uint8_t end;
+
+  if ( is_hub ) {''')
+        s=replace(s,'    end   = start + CFG_TUH_DEVICE_MAX;\n  }', '    end   = start + CFG_TUH_DEVICE_MAX;\n  }\n#endif')
         s=replace(s,'bool tuh_task_event_ready(void) {','''/* Owner-serialized metadata for the native one-shot deadline waiter. */
 uint32_t a733_tinyusb_next_timeout_ms(uint32_t now_ms) {
   uint32_t next=UINT32_MAX;

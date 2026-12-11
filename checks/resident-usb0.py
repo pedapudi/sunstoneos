@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute grant-controlled USB0 task creation and application readiness.
 
-Session admission, task allocation, pins, PMIC/GPU binding and power-domain
+Session admission, scheduler storage and task allocation, pins, PMIC/GPU binding and power-domain
 construction are modeled. The linked board start, native provider binding,
 application readiness and service health selection execute. No hardware access.
 """
@@ -14,26 +14,51 @@ import struct
 import subprocess
 import sys
 
+from elftools.elf.elffile import ELFFile
+from unicorn.arm64_const import UC_ARM64_REG_SP
 from harness import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['{elf:resident-stop}', '--out', '{output}']]
 CHECK_INPUTS = ['apps/os/main.patch', 'apps/os/application.c', 'apps/os/session.c',
-                'apps/os/services.c', 'apps/os/os-services.h', 'platform/a733/native_usb.c',
+                'apps/os/services.c', 'apps/os/os-services.h', 'apps/os/image-tables.c', 'platform/a733/native_usb.c',
                 'include/sunstone_app.h', 'include/a733_native_usb.h', 'apps/os/grants.c',
                 'tools/session.py', 'checks/resident-linked.py', 'apps/board/main.c',
-                'apps/board/application.h', 'apps/os/start.c']
+                'apps/board/application.h', 'apps/os/start.c', 'apps/os/image-tables.c']
 spec = importlib.util.spec_from_file_location('resident_linked', ROOT / 'checks/resident-linked.py')
 linked = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(linked)
 USB0_GRANT, USB_DEVICE = 1 << 6, 1 << 9
 
 
+def provider_capacities(path):
+    declarations = {'board_rail_holders': 'os-image/main.c', 'board_clock_holders': 'os-image/main.c',
+                    'pck_clients': 'apps/os/image-tables.c'}
+    capacities = {}
+    with path.open('rb') as stream:
+        for unit in ELFFile(stream).get_dwarf_info().iter_CUs():
+            source = unit.get_top_DIE().attributes['DW_AT_name'].value.decode()
+            if not source.endswith(tuple(declarations.values())):
+                continue
+            for die in unit.iter_DIEs():
+                name = die.attributes.get('DW_AT_name')
+                if die.tag != 'DW_TAG_variable' or not name or name.value.decode() not in declarations:
+                    continue
+                name = name.value.decode()
+                if source.endswith(declarations[name]):
+                    array = die.get_DIE_from_attribute('DW_AT_type')
+                    (extent,) = array.iter_children()
+                    capacities[name] = int(extent.attributes['DW_AT_count'].value)
+    assert set(capacities) == set(declarations), capacities
+    return capacities
+
+
 class Boot(linked.Model):
-    def __init__(self, image, layout, grant, lifetime):
+    def __init__(self, image, layout, grant, lifetime, capacities):
         super().__init__(image, layout)
         self.lifetime(lifetime, None, lifetime)
         self.created, self.usb_initializations, self.binds = [], 0, []
+        self.capacities, self.provider_initializations = capacities, 0
         self.put32(layout.address('granted_word', 'apps/os/grants.c'), 0x80000000 | grant)
         self.put32(self.session + layout.layouts['os_session']['granted'], grant)
         runtime = self.s['a733_cached_runtime']
@@ -43,10 +68,10 @@ class Boot(linked.Model):
                           ('a733_smp_device_preparation_admitted', 'a733_board_session_valid',
                            'board_application_pins', 'a733_pmic_native_init', 'a733_pmic_init',
                            'a733_gpu_resources_native_use_pmic', 'a733_power_domains_native_init',
-                           'a733_power_domains_init', 'board_application_start')})
+                           'a733_power_domains_init', 'os_scheduler_tasks_prepare', 'board_application_start')})
         self.hooks[self.s['board_session_snapshot']] = lambda: self.session
         self.hooks[self.s['vTaskCoreAffinitySet']] = lambda: 0
-        self.hooks[self.s['a733_native_usb_init']] = self.native_init
+        self.hooks[self.s['a733_native_usb_init_clients']] = self.native_init
         self.hooks[self.s['a733_usb_platform_init']] = self.usb_init
         self.hooks[self.s['xTaskCreateStatic']] = self.create
 
@@ -60,9 +85,23 @@ class Boot(linked.Model):
         return 0x41e00000 + 256 * len(self.created)
 
     def native_init(self):
-        p = self.arg(0)
-        nf = self.layout.layouts['a733_native_usb']
-        self.put32(p + nf['used'], 1)
+        layouts = self.layout.layouts
+        shared = self.layout.address('providers') + layouts['board_provider']['shared']
+        rails = self.layout.address('board_rail_holders', 'os-image/main.c')
+        clocks = self.layout.address('board_clock_holders', 'os-image/main.c')
+        assert self.arg(0) == shared
+        assert (self.arg(5), self.arg(6)) == (rails, self.capacities['board_rail_holders'])
+        assert self.arg(7) == clocks
+        # AAPCS64 puts arguments nine onward on the stack. With no USB2 or
+        # NPU grant, the resident composition registers one PCK client for G2D.
+        stack = self.uc.reg_read(UC_ARM64_REG_SP)
+        assert self.u32(stack) == self.capacities['board_clock_holders']
+        clients = self.layout.address('pck_clients', 'apps/os/image-tables.c')
+        assert self.u64(stack + 8) == clients
+        assert self.u64(stack + 16) == 1 <= self.capacities['pck_clients']
+        assert self.u32(clients + layouts['a733_gpu_resource_client']['id']) == 0
+        self.provider_initializations += 1
+        self.put32(shared + layouts['a733_native_usb']['used'], 1)
         return 1
 
     def usb_init(self):
@@ -88,9 +127,10 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     names = {'board_application', 'a733_board_session', 'os_session', 'board_provider',
-             'a733_native_usb', 'a733_cached_runtime', 'ss_grant', 'ss_application'}
+             'a733_native_usb', 'a733_gpu_resource_client', 'a733_cached_runtime', 'ss_grant', 'ss_application'}
     layout, rows = Image(args.elf, names), []
     image = linked.prior.fault.Image(args.elf)
+    capacities = provider_capacities(args.elf)
     # Use the real producer for framing, facts, input records and CPU grant.
     # A resident image routes the USB0 interrupt (apps/os/image-tables.c), so admission grants the USB device without any
     # application setting (apps/os/session.c); the grant bit is the only mutation.
@@ -120,11 +160,12 @@ def main():
     rows.append({'case': 'returning-usb0-requires-shutdown'})
     for lifetime in (2, 3):
         for grant in (0, USB0_GRANT):
-            m = Boot(image, layout, grant, lifetime)
+            m = Boot(image, layout, grant, lifetime, capacities)
             m.call(0, 'a733_smp_diagnostic_start', budget=500000)
             assert m.stop == 'scheduler-start'
             assert ('board-usb0' in m.created) == bool(grant), (lifetime, grant, m.created)
             assert {'board-pmic', 'board-watchdog'} <= set(m.created)
+            assert m.provider_initializations == 1
             assert m.usb_initializations == bool(grant), (grant, m.usb_initializations)
             assert len(m.binds) == 1 and bool(m.binds[0][1]) == bool(grant)
             # The real binding stays one-shot even without a USB owner.
@@ -156,7 +197,8 @@ def main():
     assert m.call(0, 'board_resident_renew', (0, 4 * 24000000)) == 0
     assert m.uc.mem_read(m.completion, 1) == b'\1'
     rows.append({'case': 'ungranted-usb0-not-supervised'})
-    (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'cases': rows}, indent=2) + '\n')
+    (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'provider_capacities': capacities,
+                                                        'cases': rows}, indent=2) + '\n')
     print('PASS %d linked USB0 grant cases; no device access' % len(rows))
 
 

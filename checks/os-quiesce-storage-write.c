@@ -2,6 +2,7 @@
  * suspend the application at each owner-event and sector-write boundary. */
 #include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "storage-owner-model.h"
 
@@ -137,6 +138,7 @@ static void operation_run(int operation)
 static void return_without_application(void)
 {
     tracking=0;requested=failing=1;atomic_store(&storage_quiesce.requested,1);
+    struct fwr_run *reservations = file.runs;
     /* The owner has no usable filesystem object or application lock. */
     memset(&volume,0xa5,sizeof volume);memset(&file,0x5a,sizeof file);
     enum os_quiesce_result q=os_quiesce_step(NULL);
@@ -148,6 +150,7 @@ static void return_without_application(void)
         assert(storage_quiesce_step(&storage_quiesce)==OS_QUIESCE_DONE&&close_calls==1);
         consistent_disk();
     }
+    free(reservations);
 }
 static void protocol_cases(void)
 {
@@ -184,6 +187,8 @@ int main(int argc,char **argv)
         assert(events==(reference_mode||op==7||op==8?0:2));
         printf("operation %d: data/metadata write requests %d, added control requests %d\n",op,writes,events);
         consistent_disk();
+        free(file.runs);
+        file.runs = NULL;
         if(reference_mode)continue;
         for(int cut=1;cut<=points;++cut){
             prepare(op);inject=cut;

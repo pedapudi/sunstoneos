@@ -5,6 +5,7 @@
 #include "register_latency.h"
 static int pcie_gpu_init(struct a733_gpu_resource_manager *,const struct a733_gpu_resource_ops *,void *);
 static int pcie_pins_init(struct a733_pins *,const struct a733_pins_operations *,void *,const struct a733_pin_handoff *);
+#define PMIC_MODEL_PCK_CLIENT 2
 #define PMIC_MODEL_NO_MAIN
 #define a733_gpu_resources_init pcie_gpu_init
 #define a733_pins_init_banks pcie_pins_init
@@ -67,7 +68,9 @@ static int pcie_gpu_update(void *v,uintptr_t a,uint32_t required,uint32_t set,ui
 static int pcie_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_gpu_resource_ops *ignored,void *v)
 {
     (void)ignored;const struct a733_gpu_resource_ops o={pmic_model_now,pcie_gpu_read,pcie_gpu_update,pmic_model_gpu_rail};
-    return a733_gpu_resources_init(g,&o,v);
+    struct pmic_model *model=v;
+    model->pck_client.id=PMIC_MODEL_PCK_CLIENT;
+    return a733_gpu_resources_init_clients(g,&o,v,&model->pck_client,1);
 }
 static int pcie_pin_write(void *v,uintptr_t a,uint32_t value)
 {
@@ -238,7 +241,8 @@ static void decode(void)
 static void scopes(void)
 {
     struct a733_clock_leases m={0};struct a733_clock_token a={0},b={0},out={0};
-    assert(a733_clock_leases_init(&m,pmic_model_now,&model));
+    static struct a733_clock_holder clock_holders[2];
+    assert(a733_clock_leases_init(&m,pmic_model_now,&model,A733_CLOCK_HOLDERS(clock_holders)));
     assert(a733_clock_acquire(&m,1,A733_CLOCK_PCIE0,0,10000000,&a)==A733_CLOCK_INVALID);
     assert(a733_clock_acquire(&m,1,A733_CLOCK_COMB1,0,10000000,&a)==A733_CLOCK_INVALID);
     assert(a733_clock_acquire(&m,1,0,A733_CLOCK_ALL+1,10000000,&a)==A733_CLOCK_INVALID);

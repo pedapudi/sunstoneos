@@ -21,9 +21,7 @@ static void unused_gpu(void)
     for (unsigned i = 0; i < A733_POWER_DOMAINS; ++i)
         if (bb_power.domains.domain[i].state != A733_POWER_DOMAIN_UNKNOWN || bb_power.domains.domain[i].count)
             bb_power_fail("GPU readiness domain used");
-    for (unsigned i = 0; i < A733_GPU_RESOURCE_SLOTS; ++i)
-        if (bb_power.gpu.leases[i].mode != A733_GPU_RESOURCE_FREE || bb_power.gpu.leases[i].token)
-            bb_power_fail("GPU readiness resource used");
+    if (!a733_gpu_resources_empty(&bb_power.gpu)) bb_power_fail("GPU readiness resource used");
 }
 
 static unsigned verified(void)
@@ -46,8 +44,8 @@ static void empty_requests(void)
         bb_power.domains.supply_request.id ||
         atomic_load_explicit(&bb_power.pmic.queued, memory_order_acquire))
         bb_power_fail("GPU readiness rail accounting");
-    for (unsigned i = 0; i < A733_RAIL_CLIENTS; ++i)
-        if (rails->slots[i].id || rails->pins[i]) bb_power_fail("GPU readiness rail retained");
+    for (unsigned i = 0; i < rails->holder_count; ++i)
+        if (rails->holders[i].slot.id || rails->holders[i].pins) bb_power_fail("GPU readiness rail retained");
     for (unsigned i = 0; i < A733_RAIL_BORROWS; ++i)
         if (rails->borrows[i].id) bb_power_fail("GPU readiness borrow retained");
     for (unsigned i = 0; i < A733_RAIL_COUNT; ++i)
@@ -92,9 +90,11 @@ void kernel_main(void)
 {
     platform_init();
     struct a733_pmic_lifetime life;
-    if (!bb_power_snapshot_init(gpu_provider_ready_client, "gpu-ready") ||
+    enum { GPU_CLIENT=7 };
+    static struct a733_gpu_resource_client pck_client={.id=GPU_CLIENT};
+    if (!bb_power_snapshot_init(gpu_provider_ready_client, "gpu-ready", &pck_client) ||
         !a733_gpu_platform_native_init(&native, &bb_power.locks.callbacks) ||
-        !a733_gpu_platform_init(&gpu, &bb_power.gpu, 7, &native.operations, &native) ||
+        !a733_gpu_platform_init(&gpu, &bb_power.gpu, GPU_CLIENT, &native.operations, &native) ||
         a733_pmic_identity(&bb_power.pmic, &life) != A733_PMIC_READY ||
         !a733_gpu_platform_bind_pmic(&gpu, &bb_power.gpu_native, &bb_power.pmic, &life, BB_POWER_CLIENT_OWNER))
         platform_panic("GPU readiness initialization", 0);

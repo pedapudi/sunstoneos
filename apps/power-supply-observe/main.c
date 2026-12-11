@@ -83,7 +83,9 @@ static void probe(void *unused)
     REQUIRE(now(NULL,&start) && start<=UINT64_MAX-1500000,"counter sample");
     deadline=start+1500000;
     REQUIRE(a733_platform_locks_init(&locks,a733_counter_clock_now,&clock),"locks init");
-    REQUIRE(a733_clock_leases_init(&clocks,a733_counter_clock_now,&clock),"clock leases init");
+    /* PMIC. */
+    static struct a733_clock_holder clock_holders[1];
+    REQUIRE(a733_clock_leases_init(&clocks,a733_counter_clock_now,&clock,A733_CLOCK_HOLDERS(clock_holders)),"clock leases init");
     struct a733_pins_locks pin_locks={pin_enter,pin_leave,now,NULL};
     REQUIRE(a733_pins_native_init(&pin_native,&pin_locks),"native pins init");
     handoff.authorized[A733_PIN_L]=3;
@@ -92,7 +94,9 @@ static void probe(void *unused)
     gpu_native.operations.now=now;
     REQUIRE(a733_gpu_resources_init(&gpu,&gpu_native.operations,&gpu_native),"GPU metadata init");
     struct a733_rail_binding binding={&clocks,&gpu,1,a733_counter_clock_now,&clock};
-    REQUIRE(a733_rail_leases_init(&rails,&binding),"rail ledger init");
+    /* Supply observer. */
+    static struct a733_rail_holder rail_holders[1];
+    REQUIRE(a733_rail_leases_init(&rails,&binding,A733_RAIL_HOLDERS(rail_holders)),"rail ledger init");
     REQUIRE(a733_pmic_native_init(&native,&locks,xTaskGetCurrentTaskHandle()),"native PMIC init");
     config.owner=2; config.identity=1; config.startup_deadline=deadline;
     const uintptr_t observed[]={0x07025000,0x07025014,0x07025024,0x0708300c,
