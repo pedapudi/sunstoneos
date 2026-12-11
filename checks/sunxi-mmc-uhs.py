@@ -188,6 +188,9 @@ steps = [('core-build', sanitize + ['drivers/storage/sunxi_mmc.c', 'checks/sunxi
          # The shared fixture also defines helpers that only other checks call.
          ('platform-build', sanitize + ['-Wno-unused-function'] + sources + ['checks/a733-mmc-uhs.c', '-o', str(a.output / 'platform')]),
          ('platform-run', [str(a.output / 'platform')]),
+         ('platform-200-build', sanitize + ['-Wno-unused-function', '-DSUNSTONE_A733_OS_SD_SDR104_200=1'] + sources +
+          ['checks/a733-mmc-uhs.c', '-o', str(a.output / 'platform-200')]),
+         ('platform-200-run', [str(a.output / 'platform-200')]),
          ('native-core', native + ['drivers/storage/sunxi_mmc.c', '-o', str(a.output / 'sunxi_mmc.o')]),
          ('native-platform', native + ['drivers/storage/a733_mmc_platform.c', '-o', str(a.output / 'a733_mmc_platform.o')]),
          # The stage-2 loader's build: no UHS-I code may remain.

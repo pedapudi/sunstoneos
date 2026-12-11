@@ -55,7 +55,7 @@ The recognition reference reaches 2.61 GMAC/s with the pinned integer shader on 
 
 Exact integer sums cannot use the FP16 rate: an int16 activation does not fit the 11-bit FP16 significand, and the pinned compiler has no FP16 sum-of-products instruction. With exact sums the GPU therefore cannot exceed eight CPU cores on these shapes, so CPU-only recognition stays selected. Splitting each linear call between the CPU and the GPU at the 104 µs dispatch interval saves an estimated 3.9 percent of recognition time at the shader's issue limit, 9.9 percent at the compiler's limit and 14.7 percent at the FP32 peak. These estimates allocate the measured CPU time by multiply-accumulate count.
 
-The current raw queue reaches 9,656 jobs/s with individual KICKs and 12,409 jobs/s with two-job KICKs at depth four. The median serial round trip is 102.6 µs, with 90.8 µs between submit return and interrupt entry. See [GPU fast path](../designs/gpu-fast-path.md#qualified-figures).
+The firmware spends about 100 µs on each compute task, even for an empty kernel: 36-45 µs from KICK to job start and 62 µs from start to end. Disabling firmware clock gating and raising the context priority leave both intervals unchanged. A batched submission therefore chains its dispatches through the CDM control stream behind one KICK and one firmware task. On port 3-1 this costs 103.1 µs per job at one dispatch per submission, 15.0 µs per job at 8 and 3.72 µs per job at 64 (268,832 jobs/s). See [GPU fast path](../designs/gpu-fast-path.md#qualified-figures).
 
 The PCO overlay pairs independent FP32 multiply-adds, removes the zero-width select for constant nonzero integer extracts and overlaps independent loads. The board fixture reaches 20.32 GMAC/s on the eight-chain FP32 kernel, 63.0% of FP32 peak. The full-range 128 × 128 × 1,024 integer fixture reaches 2.724 GMAC/s with coefficient staging, 16.9% of the single-phase integer issue bound. [PowerVR compute throughput](../designs/gpu-compute-throughput.md#issue-and-wait-limits)
 
@@ -72,19 +72,18 @@ CPU-only placement remains selected. [Operand layout and CPU placement](../desig
 1. Correct the queue-add submission expectation to schema `sunstone-board-expect-u32-v1` (12 output words and bounds), check it without USB, and request one new queued entry. Keep the failed entry as it is.
 2. Run the built recognition image with the same model, input and placement as the 154-job baseline, then compare recognition time against the pinned baseline.
 3. Calibrate the GPU-master traffic counters (`SUNSTONE_GPU_NSI_PMU`; host-checked, no board result) before reporting measured bytes.
-4. Revisit the CPU and GPU split only if a shader reaches about 0.3 times the CPU rate per multiply-accumulate or the dispatch interval falls below 20 us.
+4. Revisit the CPU and GPU split now that batched dispatch costs 15.0 µs per job at 8 per submission; the remaining condition is a shader at about 0.3 times the CPU rate per multiply-accumulate.
 5. Select the fastest qualified shader; the shared byte-split screen is rejected (`gpu-shader-byte-split-screen`).
-6. Attribute the direct-path delay before firmware consumes a KICK and the remaining notification tail. The firmware cursor and timestamps localize the delay. See [GPU fast path](../designs/gpu-fast-path.md#measure-the-firmware-dispatch-interval).
-7. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics beyond the replayed triangle.
-8. Qualify sustained notification-driven lifecycle, no-work idle rates and WFI residency. Preserve the registered GPU stop and returning failure proofs.
-9. Make `-DSUNSTONE_GPU_SINGLE_CORE_APPLICATION=ON` configure on its own, or state what it needs: alone it stops with `Single-core GPU mode requires supervised compute or copied draw` (cmake/a733-gpu-application.cmake).
+6. Qualify sustained concurrent workloads, arbitrary stuck-device recovery, thermal throttling, critical-temperature protection and graphics beyond the replayed triangle.
+7. Qualify sustained notification-driven lifecycle, no-work idle rates and WFI residency. Preserve the registered GPU stop and returning failure proofs.
+8. Make `-DSUNSTONE_GPU_SINGLE_CORE_APPLICATION=ON` configure on its own, or state what it needs: alone it stops with `Single-core GPU mode requires supervised compute or copied draw` (cmake/a733-gpu-application.cmake).
 
 ## Evidence
 
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-50 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+53 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -134,6 +133,9 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1796896618589387531-fc82b0f4` | 2026-12-10 | 3-1 | `78f1c728eed2` | returned | passed | run_total 22.642 s, recoveries 1, peer_jobs 1, checksum 8840 |
 | `1796951068182903285-b2530211` | 2026-12-11 | 3-1 | `0b6d1a4a709d` | returned | passed | run_total 27.662 s, rtt_p50 102.583 µs, rtt_p99 108.625 µs, submit_wall_p50 3.833 µs, submit_return_to_irq_p50 90.792 µs, irq_to_notification_return_p50 4.875 µs, irq_to_notification_return_maximum 15.792 µs, irq_to_wait_return_p50 7.958 µs, individual_pipeline 9655.75 jobs/s, paired_pipeline 12409.2 jobs/s, paired_gain 28.516 %, individual_pipeline_submit_wall 39607.8 µs, paired_pipeline_submit_wall 28216.3 µs, completed_jobs 30066 jobs, verified_words 130 words |
 | `1796959219180315979-11ccdc10` | 2026-12-11 | 3-1 | `35a6881b64af` | returned | passed | run_total 23.334 s, completed_jobs 194 jobs, verified_words 130 words, complete_phase_samples 96 samples, ordinary_warm_rtt_p50 130.542 µs, timed_warm_rtt_p50 136.125 µs, warm_kick_to_kccb_lower_p50 27.083 µs, warm_kick_to_kccb_upper_p50 28.75 µs, warm_kick_to_pre_p50 42.646 µs, warm_kccb_to_pre_p50 14.754 µs, warm_pre_to_post_p50 61.714 µs, idle_reissue_gap_p50 1890.75 µs, idle_kick_to_pre_p50 36.722 µs, idle_kccb_to_pre_p50 15.021 µs, switch_kick_to_pre_p50 44.929 µs, switch_kccb_to_pre_p50 14.762 µs |
+| `1797014810677471893-7e725019` | 2026-12-11 | 3-1 | `69e48a6d26e7` | returned | passed | run_total 25.729 s, serial_rtt_p50 103.1 µs, pipelined_per_job 103.8 µs, batch8_per_job 15 µs, batch64_per_job 3.72 µs, batch8_rate 66626 jobs/s, batch64_rate 268832 jobs/s, irq_to_wait_return_p50 6.708 µs, busy_retries 1 |
+| `1797014866560074186-57edbfcc` | 2026-12-11 | 3-1 | `55d6b82a9d0e` | returned | passed | run_total 23.686 s, kick_to_pre_idle_p50 36.4 µs, kick_to_pre_warm_p50 44.6 µs, pre_to_post_p50 61.6 µs, ordinary_warm_rtt_p50 102.6 µs, cdm_running_before 32 /32 |
+| `1797015642069763749-c088aef2` | 2026-12-11 | 3-1 | `98d613f839fd` | returned | passed | run_total 25.803 s, serial_rtt_p50 103.167 µs, batch8_per_job 15.009 µs, batch64_per_job 3.714 µs, batch64_rate 269265 jobs/s, busy_retries 0, irq_to_wait_return_p50 6.625 µs, submit_wall_p50 3.917 µs |
 | `1797016034510873158-5925725e` | 2026-12-11 | 3-1 | `941d2283404a` | returned | passed | run_total 24.314 s, fp32_alu_unpatched 13.65 GMAC/s, fp32_alu_patched 19.21 GMAC/s, fp32_alu_speedup 1.408 x, integer_local_unpatched 3.49 GMAC/s, integer_local_patched 4.56 GMAC/s, integer_local_speedup 1.307 x, exact_fp32_words 131072, exact_integer_words 67584 |
 | `1797016077016923447-8b50f9e0` | 2026-12-11 | 3-1 | `d75031859715` | returned | passed | run_total 44.083 s, verified_halfwords 163840, elapsed 1537 µs, jobs 5 |
 | `1797018856661938876-d01b5c0d` | 2026-12-11 | 3-1 | `857991382e7a` | returned | passed | run_total 24.146 s, fp32_alu_patched 24.61 GMAC/s, fp32_alu_peak_share 76.3 %, fp32_alu_speedup 1.8 x, integer_local_patched 4.735 GMAC/s, integer_local_speedup 1.36 x |

@@ -18,12 +18,16 @@ enum {
      * padding header must fit within half the ring (pvr_cccb.c:41-65). */
     MAX_JOB_BYTES = 4 * PVR_CCCB_HEADER_BYTES + PVR_JOB_TRANSFER_BYTES +
                     3 * sizeof(struct pvr_job_ufo),
-    /* The context and its ring share one MIPS page. Reserve the largest
-     * power-of-two ring that leaves room for the fixed context fields. */
-    RING_BYTES = PVR_MIPS_PAGE_BYTES / 2
+    /* Transfer keeps a single MIPS page (2 KiB ring). Compute uses a 16 KiB
+     * ring (within PVR_CCCB_MAX_BYTES = 32 KiB) so 64+ consecutive Vulkan
+     * compute command buffers stage behind one KICK. */
+    TRANSFER_RING_BYTES = PVR_MIPS_PAGE_BYTES / 2,
+    COMPUTE_RING_BYTES = 16384u
 };
-_Static_assert(MAX_JOB_BYTES <= RING_BYTES / 2 && RING_BYTES <= PVR_CCCB_MAX_BYTES,
-               "engine job and padding fit the CCCB command contract");
+_Static_assert(MAX_JOB_BYTES <= TRANSFER_RING_BYTES / 2 && TRANSFER_RING_BYTES <= PVR_CCCB_MAX_BYTES,
+               "transfer job and padding fit the CCCB command contract");
+_Static_assert(MAX_JOB_BYTES <= COMPUTE_RING_BYTES / 2 && COMPUTE_RING_BYTES <= PVR_CCCB_MAX_BYTES,
+               "compute job and padding fit the CCCB command contract");
 
 struct fw_engine {
     _Alignas(8) union {
@@ -35,11 +39,33 @@ struct fw_engine {
         unsigned char transfer[TRANSFER_STATE_BYTES];
     } state;
     _Alignas(8) unsigned char control[PVR_CCCB_CONTROL_BYTES];
-    _Alignas(64) unsigned char ring[RING_BYTES];
     _Alignas(64) uint32_t timeline;
+    _Alignas(64) unsigned char ring[TRANSFER_RING_BYTES];
+};
+struct fw_compute_engine {
+    _Alignas(8) union {
+        unsigned char compute[PVR_COMPUTE_CONTEXT_BYTES];
+        unsigned char transfer[TRANSFER_CONTEXT_BYTES];
+    } context;
+    _Alignas(8) union {
+        unsigned char compute[PVR_COMPUTE_STATE_BYTES];
+        unsigned char transfer[TRANSFER_STATE_BYTES];
+    } state;
+    _Alignas(8) unsigned char control[PVR_CCCB_CONTROL_BYTES];
+    _Alignas(64) uint32_t timeline;
+    _Alignas(64) unsigned char ring[COMPUTE_RING_BYTES];
 };
 _Static_assert(sizeof(struct fw_engine) <= PVR_MIPS_PAGE_BYTES,
-               "one firmware page houses the engine and its ring");
+               "one firmware page houses the transfer engine and its ring");
+_Static_assert(offsetof(struct fw_engine, control) == offsetof(struct fw_compute_engine, control) &&
+               offsetof(struct fw_engine, timeline) == offsetof(struct fw_compute_engine, timeline) &&
+               offsetof(struct fw_engine, ring) == offsetof(struct fw_compute_engine, ring),
+               "compute and transfer firmware engine headers share one layout");
+
+static size_t engine_ring_bytes(const struct a733_vk_engine *engine)
+{
+    return engine->kind == PVR_JOB_COMPUTE ? COMPUTE_RING_BYTES : TRANSFER_RING_BYTES;
+}
 
 struct a733_vk_engine *a733_vk_engine_lookup(struct a733_vk_engines *set, uint64_t id)
 {
@@ -56,13 +82,28 @@ static int ring_now(void *ctx, uint64_t *time)
 static int ring_io(void *ctx, enum pvr_cccb_region region, uint32_t offset,
                    const void *source, void *destination, size_t bytes)
 {
-    struct fw_engine *fw = ((struct a733_vk_engine *)ctx)->fw.cpu;
+    struct a733_vk_engine *engine = ctx;
+    struct fw_engine *fw = engine->fw.cpu;
     if (region != PVR_CCCB_CONTROL && region != PVR_CCCB_COMMANDS) return 0;
     unsigned char *base = region == PVR_CCCB_CONTROL ? fw->control : fw->ring;
-    size_t capacity = region == PVR_CCCB_CONTROL ? sizeof(fw->control) : sizeof(fw->ring);
+    size_t capacity = region == PVR_CCCB_CONTROL ? sizeof(fw->control) : engine_ring_bytes(engine);
     if (!bytes || ((offset | bytes) & 3u) || offset > capacity || bytes > capacity - offset)
         return 0;
-    for (size_t i = 0; i < bytes; i += sizeof(uint32_t)) {
+    size_t i = 0;
+    while (i < bytes) {
+        if (!((offset + i) & 7u) && bytes - i >= sizeof(uint64_t)) {
+            uint64_t value;
+            uint64_t *dword = (uint64_t *)(base + offset + i);
+            if (source) {
+                memcpy(&value, (const unsigned char *)source + i, sizeof(value));
+                __atomic_store_n(dword, value, __ATOMIC_RELAXED);
+            } else {
+                value = __atomic_load_n(dword, __ATOMIC_ACQUIRE);
+                memcpy((unsigned char *)destination + i, &value, sizeof(value));
+            }
+            i += sizeof(uint64_t);
+            continue;
+        }
         uint32_t value;
         uint32_t *word = (uint32_t *)(base + offset + i);
         if (source) {
@@ -72,6 +113,7 @@ static int ring_io(void *ctx, enum pvr_cccb_region region, uint32_t offset,
             value = __atomic_load_n(word, __ATOMIC_ACQUIRE);
             memcpy((unsigned char *)destination + i, &value, sizeof(value));
         }
+        i += sizeof(uint32_t);
     }
     return 1;
 }
@@ -158,12 +200,13 @@ static int build_context(struct a733_vk_engines *set, struct a733_vk_engine *eng
     const uint32_t control = base + offsetof(struct fw_engine, control);
     const uint32_t ring = base + offsetof(struct fw_engine, ring);
     const uint32_t state = base + offsetof(struct fw_engine, state);
+    const size_t ring_bytes = engine_ring_bytes(engine);
     if (engine->kind == PVR_JOB_COMPUTE) {
         const struct pvr_compute_buffer buffers[PVR_COMPUTE_REGIONS] = {
             {fw->context.compute, sizeof(fw->context.compute), base},
             {fw->state.compute, sizeof(fw->state.compute), state},
             {fw->control, sizeof(fw->control), control},
-            {fw->ring, sizeof(fw->ring), ring},
+            {fw->ring, ring_bytes, ring},
             {set->vm_record->cpu, PVR_GPU_VM_CONTEXT_BYTES, set->vm_record->address}
         };
         struct pvr_compute_config config = {.bvnc = PVR_FW_A733_BVNC, .priority = request->priority,
@@ -179,7 +222,7 @@ static int build_context(struct a733_vk_engines *set, struct a733_vk_engine *eng
     engine->timeline_cpu = &fw->timeline;
     engine->timeline_fw = base + offsetof(struct fw_engine, timeline);
     static const struct pvr_cccb_ops ops = {ring_now, ring_read, ring_write, ring_barrier};
-    if (!pvr_cccb_init(&engine->ring, &ops, engine, &set->service->queue, sizeof(fw->ring), base, deadline) ||
+    if (!pvr_cccb_init(&engine->ring, &ops, engine, &set->service->queue, ring_bytes, base, deadline) ||
         pvr_cccb_poll(&engine->ring) != PVR_CCCB_OK) return SS_GPU_VK_LOST;
     return SS_GPU_VK_OK;
 }
@@ -212,9 +255,10 @@ int a733_vk_engine_create(struct a733_vk_engines *set, const struct ss_gpu_vk_en
         .kind = request->kind == SS_GPU_VK_COMPUTE ? PVR_JOB_COMPUTE : PVR_JOB_TRANSFER};
     set->head = *out = engine;
 
+    const size_t fw_bytes = engine->kind == PVR_JOB_COMPUTE ? sizeof(struct fw_compute_engine) : sizeof(struct fw_engine);
     if (engine->kind == PVR_JOB_COMPUTE && !pin_compute(set->vm, engine, request->switch_regs)) {
         result = SS_GPU_VK_REFUSED;
-    } else if (!pvr_fw_heap_alloc(set->heap, &engine->fw, PVR_FW_OBJECT_CONTEXT, engine, sizeof(struct fw_engine))) {
+    } else if (!pvr_fw_heap_alloc(set->heap, &engine->fw, PVR_FW_OBJECT_CONTEXT, engine, fw_bytes)) {
         result = set->heap->failed ? SS_GPU_VK_LOST : SS_GPU_VK_NO_MEMORY;
     } else {
         result = build_context(set, engine, request, deadline);

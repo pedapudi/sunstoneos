@@ -213,7 +213,7 @@ int bluetooth_application_init(struct bluetooth_application *a,const struct blue
         (p->version==4&&!a733_radio_platform_bluetooth_stop(&a->radio,&p->bluetooth_stop)))return 0;
     a->session_config=(struct a733_radio_session_config){.owner_task=owner,.owner=p->session_owner,
         .bootstrap_deadline=a->radio_config.deadline_us,.runtime_lease_us=p->runtime_lease_us,.renew_margin_us=p->renew_margin_us,
-        .transport=p->transport,.bootstrap=p->bootstrap,.firmware={.identity=p->identity,.profile=1},
+        .transport=p->transport,.bootstrap=p->bootstrap,.firmware={.identity=p->identity,.profile=1,.bluetooth_baud=p->uart.format.baud},
         .runtime={platform_id,(void *)id,p->binding_timeout_us}};
     for(unsigned i=0;i<4;++i)a->session_config.firmware.blobs[i]=(struct aic8800_firmware_blob){
         (const uint8_t *)(uintptr_t)p->firmware_address[i],(size_t)p->firmware_bytes[i]};

@@ -2,7 +2,7 @@
  * retained native memory and GIC interrupt path. No GPU shader is executed. */
 struct fast_model_job {
     uint32_t serial, cccb, kccb;
-    int last_in_kick;
+    int first_in_chain, last_in_chain, last_in_kick;
     unsigned char *page;
     struct pvr_compute_queue *queue;
     unsigned char snapshot[512];
@@ -70,18 +70,34 @@ static int fast_kick(void *ctx,unsigned offset,unsigned value,unsigned char *com
         configASSERT(used && used <= remaining);
         remaining -= used;
         configASSERT(word(update+40,4) == queue->firmware_address[5]);
-        uint32_t serial = (uint32_t)word(update+44,4);
-        const uint64_t cdm_address = word(cdm+80,8);
-        configASSERT(cdm_address >= queue->job_gpu+PVR_COMPUTE_QUEUE_CDM);
-        uint64_t slot = cdm_address - queue->job_gpu - PVR_COMPUTE_QUEUE_CDM;
-        configASSERT(!(slot % queue->job_stride) && slot < queue->fast.capacity * queue->job_stride);
-        configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS && (gpu_queue_case>=79 || serial==produced+1));
-        struct fast_model_job *j = &fast_jobs[produced % FAST_MODEL_JOBS];
-        *j = (struct fast_model_job){.serial=serial,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
-            .last_in_kick=!remaining,.page=queue->job_cpu+slot,.queue=queue,.doorbell=doorbell};
-        configASSERT(queue->job_stride <= sizeof(j->snapshot));
-        memcpy(j->snapshot,j->page,queue->job_stride);
-        ++produced;
+        uint32_t last_serial = (uint32_t)word(update+44,4);
+        uint64_t cdm_address = word(cdm+80,8);
+        unsigned chain = 0;
+        for (;;) {
+            configASSERT(cdm_address >= queue->job_gpu+PVR_COMPUTE_QUEUE_CDM && chain < queue->fast.capacity);
+            uint64_t slot = cdm_address - queue->job_gpu - PVR_COMPUTE_QUEUE_CDM;
+            configASSERT(!(slot % queue->job_stride) && slot < queue->fast.capacity * queue->job_stride);
+            const unsigned char *page = queue->job_cpu + slot;
+            const uint32_t link0 = (uint32_t)word(page + PVR_COMPUTE_QUEUE_CDM + 28, 4);
+            const int linked = (link0 >> 30) == 1u;
+            if (!linked) configASSERT((word(page + PVR_COMPUTE_QUEUE_CDM + 56, 4) >> 30) == 2u);
+            configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS);
+            struct fast_model_job *j = &fast_jobs[produced % FAST_MODEL_JOBS];
+            *j = (struct fast_model_job){.serial=0,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
+                .first_in_chain=!chain,.last_in_chain=!linked,.last_in_kick=!linked && !remaining,
+                .page=queue->job_cpu+slot,.queue=queue,.doorbell=doorbell};
+            configASSERT(queue->job_stride <= sizeof(j->snapshot));
+            memcpy(j->snapshot,j->page,queue->job_stride);
+            ++produced;
+            ++chain;
+            if (!linked) {
+                j->serial = last_serial;
+                configASSERT(gpu_queue_case>=79 || last_serial==produced);
+                break;
+            }
+            const uint32_t link1 = (uint32_t)word(page + PVR_COMPUTE_QUEUE_CDM + 32, 4);
+            cdm_address = (((uint64_t)(link0 & 0xffu)) << 32) | (link1 & ~UINT64_C(3));
+        }
     } while (remaining);
     configASSERT(cursor == tail);
     atomic_store_explicit(&fast_produced,produced,memory_order_release);
@@ -101,11 +117,13 @@ static void fast_model(void *unused)
         struct fast_model_job *j=&fast_jobs[consumed%FAST_MODEL_JOBS];
         /* Model firmware command acquisition 3 us after the doorbell. Old
          * read offsets remain visible until that acquisition completes. */
-        while (now_us()<j->doorbell+3) {}
-        put(j->queue->firmware[2].storage.cpu,4,j->cccb);
-        put((unsigned char *)j->queue->firmware[2].storage.cpu+4,4,j->cccb%FIXTURE_RING_BYTES);
-        set((uint32_t *)(resource(0)+128),j->kccb);
-        fixture_executed();
+        if (j->first_in_chain) {
+            while (now_us()<j->doorbell+3) {}
+            put(j->queue->firmware[2].storage.cpu,4,j->cccb);
+            put((unsigned char *)j->queue->firmware[2].storage.cpu+4,4,j->cccb%FIXTURE_RING_BYTES);
+            set((uint32_t *)(resource(0)+128),j->kccb);
+            fixture_executed();
+        }
         if (gpu_queue_case == 80 && consumed < 2) {
             /* Hold both context timelines even though firmware consumed both
              * KCCB records. The secondary's shorter deadline is the cause. */
@@ -114,12 +132,16 @@ static void fast_model(void *unused)
         }
         /* Execution and publication take a further 17 us. The payload must
          * stay unchanged through completion, including pipelined jobs. */
-        while (now_us()<j->doorbell+20 || atomic_load(&hold_completion)) {}
+        if (j->first_in_chain) while (now_us()<j->doorbell+20 || atomic_load(&hold_completion)) {}
         configASSERT(!memcmp(j->page,j->snapshot,j->queue->job_stride));
         uint64_t output=word(j->page+96,8);
         uint32_t argument=(uint32_t)word(j->page+PVR_COMPUTE_QUEUE_ARGUMENTS+8,4);
         configASSERT(output>=FIXTURE_OUTPUT && output+4<=FIXTURE_OUTPUT+FIXTURE_OUTPUT_BYTES);
         put((void *)(uintptr_t)output,4,argument);
+        if (!j->last_in_chain) {
+            atomic_store_explicit(&fast_consumed,consumed+1,memory_order_release);
+            continue;
+        }
         __asm__ volatile("dsb sy" ::: "memory");
         set(j->queue->firmware[5].storage.cpu,j->serial+(gpu_queue_case==58));
         /* Model 2 us from timeline publication to level interrupt assertion. */
@@ -215,7 +237,7 @@ static void independent_recovery(const struct gpu_queue_context_config *creation
 
 static void fast_cases(unsigned c)
 {
-    configASSERT(((c>=54 && c<=68) || c==77) && level()==0);
+    configASSERT(((c>=54 && c<=68) || c==77 || c==81 || c==82) && level()==0);
     while (service.irq_masked) vTaskDelay(1);
     if (c==56 || c==58) vTaskPrioritySet(NULL,5);
     else if (c!=66 && c!=68) vTaskSuspend(service.worker);
@@ -239,29 +261,27 @@ static void fast_cases(unsigned c)
     }
 #endif
     if (c == 77) {
-        struct gpu_queue_job jobs[FAST_MODEL_JOBS];
-        struct gpu_queue_fence fences[FAST_MODEL_JOBS];
-        configASSERT(compute->fast.capacity == FAST_MODEL_JOBS &&
-            session.job_bytes > 4096 && session.job_bytes >= FAST_MODEL_JOBS * compute->job_stride);
-        for (unsigned i = 0; i < FAST_MODEL_JOBS; ++i) jobs[i] = fast_job(i + 1, i);
+        struct gpu_queue_job jobs[CASE77_JOBS];
+        struct gpu_queue_fence fences[CASE77_JOBS];
+        configASSERT(compute->fast.capacity == CASE77_JOBS &&
+            session.job_bytes > 4096 && session.job_bytes >= CASE77_JOBS * compute->job_stride);
+        for (unsigned i = 0; i < CASE77_JOBS; ++i) jobs[i] = fast_job(i + 1, i);
         uint32_t rejected = 1;
-        configASSERT(gpu_queue_submit_batch(context, jobs, FAST_MODEL_JOBS, (void *)jobs,
+        configASSERT(gpu_queue_submit_batch(context, jobs, CASE77_JOBS, (void *)jobs,
             &rejected) == GPU_QUEUE_REFUSED && !rejected && !atomic_load(&fast_produced));
         unsigned retained = 0;
         const uint64_t deadline = now_us() + 1000000;
-        /* The firmware can consume commands while the application retains
-         * the records. A partial batch may reflect CCCB space rather than
-         * the host's retention capacity. */
-        while (retained < FAST_MODEL_JOBS) {
+        while (retained < CASE77_JOBS) {
             uint32_t accepted = 0;
-            int result = gpu_queue_submit_batch(context, jobs + retained, FAST_MODEL_JOBS - retained,
+            int result = gpu_queue_submit_batch(context, jobs + retained, CASE77_JOBS - retained,
                 fences + retained, &accepted);
             configASSERT((result == GPU_QUEUE_OK || result == GPU_QUEUE_BUSY) && now_us() < deadline);
             retained += accepted;
         }
-        struct gpu_queue_job more = fast_job(FAST_MODEL_JOBS + 1, FAST_MODEL_JOBS);
-        configASSERT(gpu_queue_submit(context, &more) == GPU_QUEUE_BUSY && compute->fast.used == FAST_MODEL_JOBS);
-        for (unsigned i = FAST_MODEL_JOBS; i-- > 0;) {
+        configASSERT(fast_doorbells == 1);
+        struct gpu_queue_job more = fast_job(CASE77_JOBS + 1, CASE77_JOBS);
+        configASSERT(gpu_queue_submit(context, &more) == GPU_QUEUE_BUSY && compute->fast.used == CASE77_JOBS);
+        for (unsigned i = CASE77_JOBS; i-- > 0;) {
             struct gpu_queue_record record;
             configASSERT(gpu_queue_wait_fence(fences[i], &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
                 record.sequence == i + 1);
@@ -269,9 +289,114 @@ static void fast_cases(unsigned c)
         configASSERT(gpu_queue_submit(context, &more) == GPU_QUEUE_OK);
         struct gpu_queue_record record;
         configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
-            record.sequence == FAST_MODEL_JOBS + 1 && !compute->fast.used);
+            record.sequence == CASE77_JOBS + 1 && !compute->fast.used);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; nine retained jobs span two payload pages and collect in reverse order\n");
+        platform_exit(0);
+    }
+    if (c == 81) {
+        static struct gpu_queue_job jobs[FAST_MODEL_JOBS];
+        static struct gpu_queue_fence fences[FAST_MODEL_JOBS];
+        static const unsigned widths[] = {1, 8, 64};
+        configASSERT(compute->fast.capacity == FAST_MODEL_JOBS &&
+            session.job_bytes >= FAST_MODEL_JOBS * compute->job_stride);
+        uint32_t seq = 0;
+        unsigned expected_kicks = 0;
+        for (unsigned w = 0; w < 3; ++w) {
+            const unsigned n = widths[w];
+            for (unsigned i = 0; i < n; ++i) jobs[i] = fast_job(++seq, i);
+            uint64_t payload_before = payload_cache_calls;
+            uint32_t accepted = 0;
+            configASSERT(gpu_queue_submit_batch(context, jobs, n, fences, &accepted) == GPU_QUEUE_OK &&
+                accepted == n);
+            ++expected_kicks;
+            configASSERT(fast_doorbells == expected_kicks);
+            /* Coalesced WB payload clean: <= 2 calls even for 64 chained dispatches. */
+            configASSERT(payload_cache_calls - payload_before <= 2);
+            for (unsigned i = n; i-- > 0;) {
+                struct gpu_queue_record record;
+                configASSERT(gpu_queue_wait_fence(fences[i], &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                    record.sequence == jobs[i].sequence &&
+                    word((void *)(uintptr_t)(FIXTURE_OUTPUT + i * 128), 4) == jobs[i].sequence);
+            }
+            configASSERT(!compute->fast.used && uxQueueMessagesWaiting(service.requests) == requests);
+        }
+        configASSERT(compute->completed_jobs == 1 + 8 + 64 && fast_doorbells == 3);
+        /* Advance head from slot 9 to slot 48 (39 dispatches), then wrap a full 64-dispatch
+         * CDM-chained batch across 48..63 -> 0..47, and reuse slot 48 as a single dispatch. */
+        configASSERT(compute->fast.head == 9);
+        for (unsigned i = 0; i < 39; ++i) jobs[i] = fast_job(++seq, i);
+        {
+            uint32_t accepted = 0;
+            configASSERT(gpu_queue_submit_batch(context, jobs, 39, fences, &accepted) == GPU_QUEUE_OK && accepted == 39);
+            configASSERT(compute->fast.head == 48 && fast_doorbells == 4);
+            for (unsigned i = 0; i < 39; ++i) {
+                struct gpu_queue_record record;
+                configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                    record.sequence == jobs[i].sequence);
+            }
+            configASSERT(!compute->fast.used);
+        }
+        for (unsigned i = 0; i < 64; ++i) jobs[i] = fast_job(++seq, i);
+        {
+            uint64_t payload_before = payload_cache_calls;
+            uint32_t accepted = 0;
+            configASSERT(gpu_queue_submit_batch(context, jobs, 64, fences, &accepted) == GPU_QUEUE_OK && accepted == 64);
+            configASSERT(compute->fast.head == 48 && fast_doorbells == 5 &&
+                payload_cache_calls - payload_before == 2);
+            for (unsigned i = 0; i < 64; ++i) {
+                struct gpu_queue_record record;
+                configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                    record.sequence == jobs[i].sequence &&
+                    word((void *)(uintptr_t)(FIXTURE_OUTPUT + i * 128), 4) == jobs[i].sequence);
+            }
+            configASSERT(!compute->fast.used);
+        }
+        {
+            struct gpu_queue_job single = fast_job(++seq, 0);
+            struct gpu_queue_record record;
+            configASSERT(gpu_queue_submit(context, &single) == GPU_QUEUE_OK && fast_doorbells == 6 &&
+                gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == single.sequence &&
+                word((void *)(uintptr_t)FIXTURE_OUTPUT, 4) == single.sequence && !compute->fast.used);
+        }
+        configASSERT(compute->completed_jobs == 1 + 8 + 64 + 39 + 64 + 1 && fast_doorbells == 6);
+        platform_puts("PASS GPU queue case ");platform_hex(c);
+        platform_puts("; 1, 8 and 64 CDM-chained dispatches + slot-48 ring wrap execute behind one KICK each\n");
+        platform_exit(0);
+    }
+    if (c == 82) {
+        /* Force transport-lock contention from fast_model (which waits for
+         * clients[0].lock_waiter == 1 before unlocking) and prove single and
+         * batched submits sleep on lock_waiter and succeed on the first call
+         * without any application retry, while real full-ring still returns BUSY. */
+        static struct gpu_queue_job jobs[8];
+        static struct gpu_queue_fence fences[8];
+        struct gpu_queue_job first = fast_job(1, 0);
+        atomic_store(&compute->fast.locked, 1);
+        atomic_store(&fast_unlock_request, 1);
+        configASSERT(gpu_queue_submit(context, &first) == GPU_QUEUE_OK &&
+            !atomic_load(&compute->clients[0].lock_waiter) && fast_doorbells == 1);
+        struct gpu_queue_record record;
+        configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+            record.sequence == 1 && word((void *)(uintptr_t)FIXTURE_OUTPUT, 4) == 1);
+        for (unsigned i = 0; i < 8; ++i) jobs[i] = fast_job(2 + i, i);
+        uint32_t accepted = 0;
+        atomic_store(&compute->fast.locked, 1);
+        atomic_store(&fast_unlock_request, 1);
+        configASSERT(gpu_queue_submit_batch(context, jobs, 8, fences, &accepted) == GPU_QUEUE_OK &&
+            accepted == 8 && !atomic_load(&compute->clients[0].lock_waiter) && fast_doorbells == 2);
+        /* Real queue-full backpressure (capacity == 8) must still return BUSY without sleeping. */
+        struct gpu_queue_job overflow = fast_job(10, 0);
+        configASSERT(gpu_queue_submit(context, &overflow) == GPU_QUEUE_BUSY && compute->fast.used == 8);
+        for (unsigned i = 0; i < 8; ++i) {
+            configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == jobs[i].sequence &&
+                word((void *)(uintptr_t)(FIXTURE_OUTPUT + i * 128), 4) == jobs[i].sequence);
+        }
+        configASSERT(!compute->fast.used && compute->completed_jobs == 9);
+        platform_puts("PASS GPU queue case ");platform_hex(c);
+        platform_puts("; contended submit and batch sleep on lock_waiter and succeed without retry while full ring returns BUSY\n");
         platform_exit(0);
     }
     if (c==64) {

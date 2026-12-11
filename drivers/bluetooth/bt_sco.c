@@ -28,11 +28,11 @@ static int lower_external(const struct bt_acl *a,const void *p,size_t n)
 }
 static int ag_external(const struct bt_hfp_ag *a,const void *p,size_t n)
 {
-    if(!bt_range_disjoint(a,sizeof(*a),p,n) || !bt_range_disjoint(a->rfcomm,sizeof(*a->rfcomm),p,n) ||
+    if(!bt_range_disjoint(a,sizeof(*a),p,n) || !bt_rfcomm_storage_disjoint(a->rfcomm,p,n) ||
        !bt_range_disjoint(a->registry,sizeof(*a->registry),p,n) || !bt_l2cap_storage_disjoint(a->rfcomm->l2cap,p,n)||
        !bt_range_disjoint(a->registry->session,a->registry->sessions*sizeof(*a->registry->session),p,n))return 0;
     for(unsigned i=0;i<a->registry->sessions;++i)if(a->registry->session[i] &&
-        !bt_range_disjoint(a->registry->session[i],sizeof(struct bt_rfcomm),p,n))return 0;
+        !bt_rfcomm_storage_disjoint(a->registry->session[i],p,n))return 0;
     return 1;
 }
 static int external(const struct bt_sco *q,const void *p,size_t n)

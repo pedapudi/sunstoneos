@@ -165,9 +165,11 @@ int bt_l2cap_init_bootstrap(struct bt_l2cap *q,struct bt_acl *a,uint16_t mtu,uin
                   int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *binding,
                   struct bt_l2cap_link *links,struct bt_l2cap_channel *channels,unsigned count)
 {return binding?initialize(q,a,mtu,timeout,ertx,authorize,context,binding,links,channels,count):-1;}
-int bt_l2cap_open(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint64_t bound,uint64_t *identity)
+int bt_l2cap_open_with_mtu(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint16_t receive_mtu,
+                          uint64_t bound,uint64_t *identity)
 {
     if(!q || q->state!=BT_L2CAP_ACTIVE || !identity || !outside(q,identity,sizeof(*identity)) ||
+       receive_mtu<48 || receive_mtu>BT_L2CAP_MTU ||
        !live(q,link) || !(psm&1) || (psm&0x100) || bound<=q->acl->hci->transport.now)return -1;
     unsigned slot=q->channel_count;
     if(q->next_cid>0xffff || q->next_channel==UINT64_MAX)return BT_L2CAP_EXHAUSTED;
@@ -176,11 +178,13 @@ int bt_l2cap_open(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint64_t bound,u
     if(!free_pdu(q->tx))return 0;
     if(q->authorize(q->context,link,psm,0)!=1)return -1;
     struct bt_l2cap_channel c={.generation=q->next_channel,.link=link,.deadline=bound,.local_cid=(uint16_t)q->next_cid,
-        .psm=psm,.local_mtu=q->local_mtu,.remote_mtu=672,.state=BT_L2CAP_CONNECTING};
+        .psm=psm,.local_mtu=receive_mtu,.remote_mtu=672,.state=BT_L2CAP_CONNECTING};
     uint8_t bytes[4];put16(bytes,psm);put16(bytes+2,c.local_cid);
     int r=request(q,&c,2,bytes,4);
     if(r==1){q->channels[slot]=c;*identity=c.generation;++q->next_channel;++q->next_cid;}return r;
 }
+int bt_l2cap_open(struct bt_l2cap *q,uint64_t link,uint16_t psm,uint64_t bound,uint64_t *identity)
+{return q ? bt_l2cap_open_with_mtu(q,link,psm,q->local_mtu,bound,identity) : -1;}
 int bt_l2cap_close(struct bt_l2cap *q,uint64_t identity,uint64_t bound)
 {
     if(!q || q->state!=BT_L2CAP_ACTIVE || bound<=q->acl->hci->transport.now)return -1;

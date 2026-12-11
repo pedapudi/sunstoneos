@@ -152,7 +152,8 @@ void kernel_main(void)
     invalid = (struct gicv3_spi){0x08000000, 1000};
     configASSERT(gicv3_spi_rearm(&invalid) == -1);
     config.firmware = gpu_firmware; config.firmware_bytes = (size_t)(gpu_firmware_end - gpu_firmware);
-    config.state = (struct pvr_fw_state_config){PVR_FW_A733_BVNC, 123456789, 1, 16};
+    config.state = (struct pvr_fw_state_config){.bvnc = PVR_FW_A733_BVNC, .gpu_clock_hz = 123456789,
+        .clusters = 1, .slc_kilobytes = 16};
     config.queue = (struct pvr_ccb_ops){read_mem, write_mem, barrier, kick};
     config.start = (struct pvr_gpu_start_ops){now, read_reg, write_reg, started, publish};
     config.control = (struct pvr_gpu_control_ops){now, irq_read, irq_write, compat, event};

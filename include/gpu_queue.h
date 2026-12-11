@@ -123,10 +123,12 @@ struct gpu_queue_program {
  *   from the zeroing and earlier reads, and each job's declared range after
  *   the timeline;
  * - CPU read and GPU read: no maintenance (an input was published at boot).
+ * - Uncached memory (SS_MEMORY_UNCACHED, SS_ACCESS_UNCACHED): CPU accesses
+ *   bypass the CPU cache (MAIR 0x44), so the queue skips per-job cache
+ *   maintenance on that lease while preserving overlap checks and bounds.
  * The OS records each lease as a mapping in the memory ledger, so
  * ss_memory_release refuses the memory for the rest of the session and the
- * GPU's map, which never changes, stays valid. Uncached memory
- * (SS_MEMORY_UNCACHED) is refused: the maintenance above assumes write-back. */
+ * GPU's map, which never changes, stays valid. */
 struct gpu_queue_lease_request { uint64_t address, bytes; };
 struct gpu_queue_lease_info {
     uint64_t address;          /* CPU, physical and GPU address */

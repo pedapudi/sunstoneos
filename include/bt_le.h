@@ -41,10 +41,13 @@
 #define BT_LE_RX_BYTES(links, att_mtu) ((BT_LE_BOUNDED + 1u) * (BT_LE_PDU_MAX(att_mtu) + 4u))
 #define BT_LE_RX_STORAGE_BYTES(links, att_mtu) \
     (BT_LE_RX_BYTES(links, att_mtu) + (BT_LE_RX_BYTES(links, att_mtu) / 4u) * BT_LE_RX_TIMESTAMP_BYTES)
-/* Frames waiting to be sent, one per producer that can have one outstanding: the ATT client's request, the ATT server's
- * response or the client's confirmation (Vol 3 Part F 3.3.2), each up to att_mtu bytes, and a signalling and a
- * Security Manager reply, each at most BT_LE_SMALL_FRAME bytes with the L2CAP header. */
-#define BT_LE_TX_LARGE 2u
+/* Frames waiting to be sent: slot 1 is reserved for the ATT server's response
+ * or the client's indication confirmation (Vol 3 Part F 3.3.2); slots 0, 2 and
+ * 3 pipeline ATT client requests and server notifications/indications so UART
+ * TX stays fed while controller LE ACL credits are available, each up to
+ * att_mtu bytes. Signalling and Security Manager replies have separate slots,
+ * each at most BT_LE_SMALL_FRAME bytes with the L2CAP header. */
+#define BT_LE_TX_LARGE 4u
 #define BT_LE_TX_SMALL 2u
 #define BT_LE_SMALL_FRAME 32u
 #define BT_LE_SMP_FRAME (4u + BT_LE_SMP_PDU_MAX)
@@ -59,6 +62,9 @@ enum bt_le_link_state { BT_LE_FREE, BT_LE_CONNECTING, BT_LE_CANCELLING, BT_LE_CO
 /* Where a pending parameter request came from: the link layer (LE Remote Connection Parameter Request) or the LE
  * signalling channel (Connection Parameter Update Request, with its identifier). */
 enum bt_le_request { BT_LE_REQUEST_NONE, BT_LE_REQUEST_LL, BT_LE_REQUEST_L2CAP };
+enum bt_le_update { BT_LE_UPDATE_IDLE, BT_LE_UPDATE_QUEUED, BT_LE_UPDATE_COMMAND, BT_LE_UPDATE_WAIT,
+    BT_LE_UPDATE_DONE, BT_LE_UPDATE_PEER_COMMAND, BT_LE_UPDATE_PEER_WAIT, BT_LE_UPDATE_L2CAP_QUEUED,
+    BT_LE_UPDATE_L2CAP_WAIT };
 struct bt_le_params { uint16_t interval_min, interval_max, latency, supervision; };
 struct bt_le_frame { uint16_t length, sent; uint8_t *bytes; };
 struct bt_le_link {
@@ -67,12 +73,18 @@ struct bt_le_link {
     uint8_t peer_type, peer[6], peripheral, confirmed;
     /* status: the failed connection's or first refused command's HCI status; reason: the disconnection's. */
     uint8_t status, reason;
-    uint64_t connect_by;
-    struct bt_le_params requested;     /* this host's connection parameters */
+    uint64_t procedure_by; /* Connection attempt or later parameter update. */
+    union {
+        struct bt_le_params requested; /* Before opening the link. */
+        struct bt_le_params update_result;
+    };
     /* Interval (in both interval fields), latency and supervision timeout as LE Connection Complete set them and as
-     * they stand; updates counts the successful LE Connection Update Completes, params_changed is set by each. */
+     * they stand. Successful changes set params_changed. */
     struct bt_le_params connected, current;
-    uint32_t updates, params_changed;
+    uint32_t params_changed, timing_generation;
+    uint32_t update_generation;
+    uint16_t update_status;
+    uint8_t update, update_command_status, update_id, update_method;
     /* A pending request from the peer, and this host's answer. */
     enum bt_le_request request;
     uint8_t request_id;
@@ -108,7 +120,7 @@ struct bt_le {
     uint16_t acl_length;
     unsigned acl_capacity, acl_credits, att_mtu, pdu_max;
     struct ss_ble_data_length maximum_length;
-    uint8_t local_features, usable_features, read_peer_features, peripheral_feature_exchange, phy_events;
+    uint8_t local_features, usable_features, read_peer_features, peripheral_feature_exchange, phy_events, ll_param_request;
     /* The links: count entries of stride bytes from base, each a struct bt_le_link followed by
      * BT_LE_LINK_BUFFERS(count, att_mtu) bytes. */
     uint8_t *base;
@@ -140,6 +152,7 @@ int bt_le_disconnect(struct bt_le *, unsigned i);
 /* Answer link i's pending parameter request: accept with params (NULL: the peer's), or reject.
  * 1 accepted, 0 no frame free for the signalling response yet, -1 nothing pending or invalid. */
 int bt_le_param_reply(struct bt_le *, unsigned i, int accept, const struct bt_le_params *);
+int bt_le_update_params(struct bt_le *, unsigned i, const struct bt_le_params *, uint64_t deadline);
 /* Free a CLOSED link for a new connection. */
 void bt_le_link_free(struct bt_le *, unsigned i);
 /* Queue one frame for cid on link i: ATT frames carry at most att_mtu bytes and go to large slot `large` (0 the client's

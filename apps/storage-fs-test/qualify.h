@@ -12,6 +12,8 @@
 #define SFQ_CUT_MARK SFQ_DIR "/cut.mark"
 #define SFQ_RATES 3u
 #define SFQ_MAX_REQUESTS 8192u          /* the largest request count of one rate step: latency samples are kept for each */
+#define SFQ_ODD_WRITE_REQUEST 1003u     /* consecutive calls change the destination alignment modulo eight */
+#define SFQ_ODD_READ_REQUEST 1000003u   /* full sectors and a partial sector in a request spanning many clusters */
 #define SFQ_CUT_CHUNK 65536u
 #define SFQ_MARK_MAGIC UINT64_C(0x534651494d41524b)     /* "SFQIMARK" */
 #define SFQ_RESULT_BYTES 2048u
@@ -59,7 +61,7 @@ struct sfq_result {
     uint64_t cut_recoveries, cut_recovered_clusters;
     uint64_t wear_bytes, wear_data_bytes, wear_metadata_bytes, wear_syncs, wear_flushes;
     uint64_t sdmode[5], diag[4];
-    uint64_t cpu_hz, app_core, reserved[6];
+    uint64_t cpu_hz, app_core, odd_read_ticks, reserved[5];
     struct sfq_limit_result limits;
 };
 _Static_assert(sizeof(struct sfq_result) <= SFQ_RESULT_BYTES, "the result fits the manifest's output_limit");
@@ -88,6 +90,8 @@ void sfq_rate(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t re
 /* The same with a producer that issues one request every period_ticks of the counter (slot `index` of result->paced): the producer's
  * calls then show what the card's speed costs a caller that is slower than the card. */
 void sfq_paced(struct sfq_env *, struct sfq_result *, unsigned index, uint64_t request, uint64_t total, uint64_t period_ticks, uint64_t deadline);
+/* A paced step in rate[0] whose read-back uses odd requests. */
+void sfq_odd(struct sfq_env *, struct sfq_result *, uint64_t period_ticks, uint64_t deadline);
 /* The writer of the power-loss test: stream into SFQ_CUT_LOG, an fsync every `sync_every` bytes and after it a marker record of the
  * size just made durable, appended to SFQ_CUT_MARK and fsynced. Returns when `cap` bytes are written, or at the first error. */
 int sfq_cut_writer(struct sfq_env *, uint64_t cap, uint64_t sync_every);

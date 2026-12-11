@@ -4,6 +4,9 @@
 #include "a733_storage_digest.h"
 #define AIC8800_FIRMWARE_PACKET_BYTES 1536u
 #define AIC8800_FIRMWARE_BLOBS 4u
+#define AIC8800_BT_UART_VENDOR_BAUD 1500000u
+#define AIC8800_BT_UART_DEFAULT_BAUD 3125000u
+#define AIC8800_BT_UART_MAX_VENDOR_BAUD 3250000u
 /* Artifact bytes hashed per step; bounded and below one tick on an A55. */
 #define AIC8800_FIRMWARE_HASH_STEP_BYTES 4096u
 /* Roles are separate radio resources, not files in a runtime filesystem. */
@@ -19,9 +22,10 @@ struct aic8800_firmware_blob { const uint8_t *data; size_t bytes; };
 struct aic8800_firmware_config {
     struct aic8800_radio_identity identity; /* Raw words are decoded again. */
     struct aic8800_firmware_blob blobs[AIC8800_FIRMWARE_BLOBS];
-    /* Only profile 1: normal SDIO, shared antenna, UART 1.5M with flow control
+    /* Only profile 1: normal SDIO, shared antenna, UART with flow control
      * and low-power signaling, AMSDU receive, no OOB/adaptivity/RF-test overrides. */
     unsigned profile;
+    uint32_t bluetooth_baud; /* Zero selects AIC8800_BT_UART_DEFAULT_BAUD. */
     /* 0: write each Bluetooth table pair separately, as the pinned source does.
      * 1: write runs of at least 16 consecutive radio-RAM words within one record
      * as 1,024-byte block writes. Unqualified on hardware; keep 0 until a

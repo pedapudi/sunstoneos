@@ -155,9 +155,17 @@ WB request needs it and no WB extent fits.
 
 Policy follows use. CPU-written, device-read data that the CPU rereads (weights, tensors, command buffers) is `WB` with a clean at hand-off. Descriptor rings, firmware queues, scanout buffers and any buffer that a device writes while the CPU polls are `NC`. A write-combining CPU mapping is the `NC` attribute on this core family; no further attribute is used.
 
-### Allocation returns zeroed, clean memory
+### Allocation prepares memory for its declared users
 
-Every allocation of a `WB` extent returns memory that holds no dirty line, and every allocation returns zeroed memory when the owner changes. The ledger zeroes with `DC ZVA` (or stores on an `NC` extent), then cleans the extent when `dirty` was set or the zeroing dirtied it. The work runs on an EL1 memory worker in steps of at most 80 µs, the step size the NPU runtime already uses for pool zeroing. `ss_mem_alloc` returns a handle at once; the buffer becomes ready when the worker finishes. A same-owner reallocation skips zeroing and still cleans a `dirty` extent. This is the zeroed acquire that [memory-architecture.md](memory-architecture.md) lists as open work.
+The ledger zeroes a new extent before use. Explicit same-owner reuse preserves its contents. The AArch64 hook uses
+`DC ZVA` on aligned Normal memory when the size in `DCZID_EL0` permits it, with stores as a fallback (Arm Cortex-A55
+Technical Reference Manual, section B2.38, and Cortex-A76 r4p1 Technical Reference Manual, section B2.40).
+
+Write-back memory eligible for device use gets a cache clean after zeroing or when the prior allocation left dirty
+lines. A request marked `UMEM_CPU_ONLY` excludes device mappings and handoffs and keeps its zeros in the coherent CPU
+caches. Zeroing marks write-back memory potentially dirty even if preparation fails. Freeing an extent preserves that
+state so a later device allocation does the required clean. When no clean follows zeroing, a store barrier orders the
+zeros before publication.
 
 ### Free is deferred until every device has drained
 
