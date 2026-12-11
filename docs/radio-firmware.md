@@ -5,14 +5,14 @@ AIC8800D80 SDIO bootstrap protocol. It verifies pinned artifacts, uploads
 Bluetooth data and patches, applies their configuration, loads the Wi-Fi image,
 publishes its patch metadata, and requests application start. The engine uses
 the [native SDIO transport](radio-transport.md), controller, and card APIs.
-An integrated host register model passes; physical firmware execution remains
-unqualified.
+The board has uploaded and started the pinned firmware, completed runtime binding and
+run Wi-Fi data transfers and SSH. [Radio evidence](evidence/radio.jsonl), [SSH evidence](evidence/ssh.jsonl)
 
 `START_CONFIRMED` means that the published start-confirmation message arrived.
 It does not establish Wi-Fi traffic, Bluetooth HCI operation, pairing, or audio.
 The loader keeps Bluetooth patch application and Wi-Fi startup as separate
-progress states. The subsequent [runtime worker](radio-runtime.md) handles the
-binding exchange and continuous receive; both remain physically unqualified.
+progress states. The subsequent runtime worker handles binding and continuous
+receive. [Runtime worker](radio-runtime.md)
 
 ## Selection follows completed identity and pinned artifact availability
 
@@ -100,7 +100,7 @@ zeros unused bytes and the transport pads each request to 1,536 bytes.
 These addresses belong to the radio processor's memory space. They are never
 used as A733 CPU or MMIO pointers.
 
-## Optional block writes for long table runs
+## Block writes for long table runs
 
 The source loader writes each Bluetooth table pair with its own confirmed memory
 write. In the pinned table, the trap record ends with 2,763 pairs whose radio-RAM
@@ -117,10 +117,12 @@ individual word writes in record order. With the pinned table, the Bluetooth
 table needs 126 commands instead of 2,878, and the complete upload needs 509
 instead of 3,261.
 
-The source does not write this table with block writes, and no hardware
-readback has confirmed that the radio accepts them for this region. The default
-value 0 keeps the source's per-pair sequence. Enabling the option requires a
-board run that reads the run back with memory-read requests after the upload.
+Staged OS radio sessions enable block writes for the pinned table. A qualification
+build with `SUNSTONE_RADIO_TEST_TABLE_BURSTS` read back all 2,763 block-written words
+and matched them against the artifact before starting Wi-Fi. The measured table
+write phase was 23.6 ms with bursts, excluding 602 ms of diagnostic reads, versus
+507 ms with word writes. Standalone Bluetooth firmware loading retains the
+vendor's per-pair sequence. [Radio evidence](evidence/radio.jsonl)
 
 The accepted images contain version `0x06090101`. Both name patch structure
 `0x00174000`. The non-H image names pair buffer `0x0017b57c` and configuration

@@ -18,7 +18,23 @@ struct compute_transfer_result {
     char device[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
 };
 
+enum { COMPUTE_FILTER_JOBS = 8, COMPUTE_FILTER_ROUNDS = 5 };
+#define COMPUTE_FILTER_MACS_PER_JOB UINT32_C(1048576)
+#define COMPUTE_FILTER_WORDS_PER_JOB UINT32_C(32768)
+
+struct compute_filter_result {
+    struct compute_transfer_result common;
+    uint32_t jobs;
+    uint32_t checked_words;
+    uint64_t submit_us;
+    uint64_t elapsed_us;
+    uint64_t kicks;
+};
+
 void compute_transfer_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
                           size_t bytes, struct compute_transfer_result *out);
+void compute_filter_run(PFN_vkGetInstanceProcAddr gipa, const uint32_t *code,
+                        size_t bytes, uint64_t (*now_us)(void), uint64_t (*read_kicks)(void),
+                        struct compute_filter_result *out);
 
 #endif

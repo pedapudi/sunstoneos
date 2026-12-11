@@ -49,6 +49,23 @@ static int build(struct stage_commands *s, uint32_t task, const void *command, u
     return pvr_job_sync_command(&s->commands[s->count++], PVR_JOB_UPDATE, s->updates, n);
 }
 
+static int build_dispatch(struct stage_commands *s, enum pvr_job_kind kind, const void *command,
+                          const struct pvr_job_stage *stage)
+{
+    const int compute = kind == PVR_JOB_COMPUTE;
+    return (compute || kind == PVR_JOB_TRANSFER) &&
+           build(s, compute ? 205 : 202, command, compute ? PVR_JOB_COMPUTE_BYTES : PVR_JOB_TRANSFER_BYTES,
+                 stage, NULL);
+}
+
+enum pvr_cccb_result pvr_job_append_dispatch(struct pvr_cccb *ring, enum pvr_job_kind kind, const void *command,
+                                              const struct pvr_job_stage *stage, uint64_t now, uint64_t deadline)
+{
+    struct stage_commands s = {0};
+    if (!build_dispatch(&s, kind, command, stage)) return PVR_CCCB_INVALID;
+    return pvr_cccb_try_append(ring, s.commands, s.count, now, deadline);
+}
+
 enum pvr_cccb_result pvr_job_kick_stream(
     struct pvr_cccb *ring, enum pvr_job_kind kind, uint32_t flags, const void *stream, size_t stream_bytes,
     const struct pvr_job_stage *stage, uint64_t now, uint64_t deadline)
@@ -56,11 +73,9 @@ enum pvr_cccb_result pvr_job_kick_stream(
     if (kind != PVR_JOB_COMPUTE && kind != PVR_JOB_TRANSFER) return PVR_CCCB_INVALID;
     unsigned char command[PVR_JOB_TRANSFER_BYTES];
     _Static_assert(PVR_JOB_COMPUTE_BYTES <= PVR_JOB_TRANSFER_BYTES, "DM command workspace");
-    const int compute = kind == PVR_JOB_COMPUTE;
-    const uint32_t bytes = compute ? PVR_JOB_COMPUTE_BYTES : PVR_JOB_TRANSFER_BYTES;
     struct stage_commands s = {0};
     if (!pvr_job_stream_decode(kind, flags, stream, stream_bytes, command, sizeof(command)) ||
-        !build(&s, compute ? 205 : 202, command, bytes, stage, NULL)) return PVR_CCCB_INVALID;
+        !build_dispatch(&s, kind, command, stage)) return PVR_CCCB_INVALID;
     return pvr_cccb_try_kick(ring, s.commands, s.count, NULL, 0, now, deadline);
 }
 

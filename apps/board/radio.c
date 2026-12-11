@@ -350,6 +350,14 @@ static void load_follow(struct board_radio *r,unsigned ended)
         radio_timeline_list(t,RADIO_TL_PROFILE,k,ended,us>UINT32_MAX?UINT32_MAX:(uint32_t)us);
         radio_timeline_list(t,RADIO_TL_PROFILE,k|128u,ended,a733_radio_profile.count[k]);
     }
+    /* Firmware advances on the session's microsecond clock. */
+    const struct aic8800_firmware *f=&r->session.firmware;
+    const uint64_t write_us=f->table_elapsed-f->verify_elapsed;
+    radio_timeline_list(t,RADIO_TL_PROFILE,A733_PROFILE_TABLE_WRITE_US,ended,
+        write_us>UINT32_MAX?UINT32_MAX:(uint32_t)write_us);
+    radio_timeline_list(t,RADIO_TL_PROFILE,A733_PROFILE_TABLE_READBACK_US,ended,
+        f->verify_elapsed>UINT32_MAX?UINT32_MAX:(uint32_t)f->verify_elapsed);
+    radio_timeline_list(t,RADIO_TL_PROFILE,A733_PROFILE_TABLE_VERIFIED_WORDS,ended,f->table_verified);
 #endif
     radio_timeline_list(t,RADIO_TL_TCP_COUNT,AIC8800_TCP_COUNTS,ended,pacing_waits>UINT32_MAX?UINT32_MAX:(uint32_t)pacing_waits);
     struct radio_timeline_passes *p=&t->passes[ended<5u?ended:0u];
@@ -964,7 +972,8 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
             /* The access point this chip can expect the highest rate from, by band, width and RSSI
              * (aic8800_wifi_expected_kbit); the stronger one at an equal rate. */
             unsigned width=20;
-            const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,sc->rssi_dbm,e->payload+36,e->bytes-36u,&width);
+            const uint32_t kbit=aic8800_wifi_expected_kbit(sc->band,r->config.session.wifi.he,
+                sc->rssi_dbm,e->payload+36,e->bytes-36u,&width);
             if(!r->cand_found||kbit>r->cand_kbit||(kbit==r->cand_kbit&&sc->rssi_dbm>r->cand_rssi)){
                 r->cand_kbit=kbit;r->cand_width=(uint8_t)(width==80?2u:width==40?1u:0u);
                 memcpy(r->cand_bssid,sc->bssid,6);memcpy(r->cand_rsn,t->ap_rsn,n);r->cand_rsn_bytes=(uint16_t)n;
@@ -1851,7 +1860,11 @@ static uint8_t wifi_power(const struct ss_wifi *stated,uint8_t profile_mode)
 }
 static struct aic8800_wifi_config wifi_config(const struct board_radio_profile *f)
 {
-    struct aic8800_wifi_config c=f->wifi;c.power_save=wifi_power(&ss_wifi,c.power_save);return c;
+    struct aic8800_wifi_config c=f->wifi;c.power_save=wifi_power(&ss_wifi,c.power_save);
+#ifdef SUNSTONE_RADIO_TEST_HE
+    c.he=1;
+#endif
+    return c;
 }
 static int ce_authorize(void *cookie,const struct a733_ce_config *c,const struct a733_clock_token *t,
     const struct a733_ce_memory *memory)
@@ -1975,11 +1988,15 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
             .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
             .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
-            .firmware={.identity=f->radio_identity,.profile=1},.runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
+            .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1},
+            .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
             .enumeration_only=sc.enumeration_only,
             .identity_only=board_radio_profile_stage_limit(f)>=BOARD_RADIO_STAGE_IDENTITY&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .firmware_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE};
+#ifdef SUNSTONE_RADIO_TEST_TABLE_BURSTS
+        sc.session.firmware.table_verify=1;
+#endif
         if(sc.data){sc.resolve_name=data_name;sc.resolve_bytes=sizeof(data_name)-1u;}
         for(unsigned i=0;i<4;++i)sc.session.firmware.blobs[i]=(struct aic8800_firmware_blob){
             (const uint8_t *)(uintptr_t)f->firmware_address[i],(size_t)f->firmware_bytes[i]};

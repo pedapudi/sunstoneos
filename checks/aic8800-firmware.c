@@ -185,6 +185,20 @@ static void table_bursts(void)
     assert(table[1] == 126 && commands[1] == 3261 - 2763 + 11 && blocks[1] == 364 + 11);
     assert(!memcmp(ram[0], ram[1], sizeof(ram[0])) && !memcmp(written[0], written[1], sizeof(written[0])));
     assert(other_count[0] == other_count[1] && !memcmp(other[0], other[1], sizeof(other[0])));
+
+    model_run = 1;
+    other_count[1] = 0;
+    m = identified_model; host = identified_host; transport = identified_transport;
+    memset(&firmware, 0, sizeof(firmware));
+    struct aic8800_firmware_config c = config();
+    c.table_verify = 1; assert(!aic8800_firmware_init(&firmware, &c));
+    c.table_bursts = 1; assert(aic8800_firmware_init(&firmware, &c));
+    firmware_commands = fw_block_commands = table_commands = held_events = 0;
+    assert(aic8800_transport_load_firmware(&transport, &firmware, m.now + 200000));
+    run_firmware();
+    assert(transport.state == AIC8800_TRANSPORT_START_CONFIRMED && firmware.bt_patch_applied);
+    assert(firmware.table_verified == 2763 && firmware.verify_elapsed > 0);
+    assert(firmware.verify_elapsed < firmware.table_elapsed && table_commands == 126 + 2763);
     memory_model = 0;
 }
 int main(int argc, char **argv)
