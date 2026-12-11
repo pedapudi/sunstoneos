@@ -264,6 +264,51 @@ wide_switch caller_saved_base, 1, 0, 4
 wide_switch restored_caller_base, 1, 0, 0, x17, 1
 wide_switch lost_caller_base, 1, 0, 0, x17
 
+.macro multiple_bases name, bypass
+.global \\name
+.type \\name,%function
+\\name:
+    stp x27, x30, [sp, #-16]!
+    adrp x27, .Lfirst_base\\@
+    add x27, x27, :lo12:.Lfirst_base\\@
+    cmp x0, #1
+    b.hi .Lmulti_done\\@
+    adr x9, .Lfirst_case\\@
+    ldrb w10, [x27, x0]
+    add x9, x9, x10, lsl #2
+    br x9
+.Lfirst_case\\@:
+    cbz x1, .Lmulti_done\\@
+.Lload_second\\@:
+.if \\bypass
+    cbz x2, .Lsecond_guard\\@
+.endif
+    adrp x27, .Lsecond_base\\@
+    add x27, x27, :lo12:.Lsecond_base\\@
+.Lsecond_guard\\@:
+    cmp x0, #1
+    b.hi .Lmulti_done\\@
+    adr x9, .Lsecond_case\\@
+    ldrb w10, [x27, x0]
+    add x9, x9, x10, lsl #2
+    br x9
+.Lsecond_case\\@:
+    bl assembly_frame
+.Lmulti_done\\@:
+    ldp x27, x30, [sp], #16
+    ret
+.size \\name, .-\\name
+.pushsection .rodata.fixture,"a"
+.Lfirst_base\\@:
+    .byte 0, (.Lload_second\\@ - .Lfirst_case\\@) / 4
+.Lsecond_base\\@:
+    .byte 0, (.Lmulti_done\\@ - .Lsecond_case\\@) / 4
+.popsection
+.endm
+
+multiple_bases separate_bases, 0
+multiple_bases joined_bases, 1
+
 .macro narrow_switch name, copy_index
 .global \\name
 .type \\name,%function
@@ -534,6 +579,8 @@ def check(args):
     run('caller-saved-base', 'caller_saved_base', error='unresolved br x9')
     assert run('restored-caller-base', 'restored_caller_base')['bytes'] == 80
     run('lost-caller-base', 'lost_caller_base', error='unresolved br x9')
+    assert run('separate-bases', 'separate_bases')['bytes'] == 64
+    run('joined-bases', 'joined_bases', error='unresolved br x9')
     assert run('copied-index', 'copied_index')['bytes'] == 64
     run('narrow-index', 'narrow_index', error='unresolved br x9')
     assert run('checked-taken-switch', 'checked_taken_switch')['bytes'] == 64

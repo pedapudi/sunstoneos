@@ -595,7 +595,7 @@ def switch_cases(image, block, compare, index_write, index_copy, jump, carried, 
             reg = register_name(insn, field.mem.base)
             definition = definitions.get(reg)
             base = bases.get(definition.address) if definition is not None else None
-            carried_base = carried.get(reg) if definition is None else None
+            carried_base = carried.get(insn.address) if definition is None else None
             if carried_base:
                 base = carried_base[0]
             index = register_name(insn, field.mem.index)
@@ -675,9 +675,15 @@ def switch_index_write(instructions, compare_index):
 
 
 def carried_table_bases(instructions):
-    """Find a candidate constant assigned to a general register."""
-    candidates = defaultdict(lambda: defaultdict(dict))
+    """Choose the preceding literal assignment for each indexed load."""
+    materializations = defaultdict(dict)
+    latest = {}
+    by_load = {}
     for page, add in zip(instructions, instructions[1:]):
+        if page.mnemonic in SWITCH_OFFSETS and len(page.operands) == 2 and page.operands[1].type == ARM64_OP_MEM:
+            reg = register_name(page, page.operands[1].mem.base)
+            if reg in latest:
+                by_load[page.address] = (reg, latest[reg])
         if (page.mnemonic != 'adrp' or add.mnemonic != 'add' or page.address + page.size != add.address or
                 len(add.operands) != 3 or add.operands[0].type != ARM64_OP_REG or
                 add.operands[1].type != ARM64_OP_REG or add.operands[2].type != ARM64_OP_IMM):
@@ -687,8 +693,12 @@ def carried_table_bases(instructions):
             reg = register_name(page, register)
             offset = immediate(add.operands[2])
             if reg.isdecimal() and offset is not None:
-                candidates[reg][page.operands[1].imm + offset][page.address] = add.address
-    return {reg: next(iter(bases.items())) for reg, bases in candidates.items() if len(bases) == 1}
+                base = page.operands[1].imm + offset
+                latest[reg] = base
+                materializations[reg, base][page.address] = add.address
+    # Lexical order supplies a single candidate. The control-flow proof must
+    # establish that same value on every path that reaches the load.
+    return {site: (base, materializations[reg, base]) for site, (reg, base) in by_load.items()}
 
 
 def preserved_table_base(instructions, local_jumps, claim):
