@@ -24,8 +24,13 @@
 #include "umem.h"
 #include "sunstone_crumb.h"
 #include "sunstone_deadline.h"
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+#include "a733_mmio.h"
+#include "application.h"
+#endif
 #include <string.h>
 struct umem *os_large_umem(void);
+_Static_assert(OS_AUDIO_DMA_ESTABLISHED(A733_LIFETIME_RETURN)==A733_DMA_HANDOFF_REQUIRED,"returning DMA handoff");
 _Static_assert(OS_AUDIO_DMA_ESTABLISHED(A733_LIFETIME_RESIDENT)==A733_DMA_HANDOFF_REQUIRED,"resident DMA handoff");
 _Static_assert(OS_AUDIO_DMA_ESTABLISHED(A733_LIFETIME_SUPERVISED)==A733_DMA_HANDOFF_SUPERVISED,"supervised DMA handoff");
 _Static_assert(A733_DMA0_INTID==143,"OS interrupt table DMA0 entry");
@@ -259,7 +264,11 @@ static int step(void)
         }else memcpy(slot,audio->pool.stream_mappings[p.slot].cpu,audio->client.period_bytes);
         audio->ring[(n-audio->first)%audio->client.periods]=(struct os_audio_period){slot,audio->client.period_bytes,
             p.frames,p.first_frame,p.observed_before_us,p.observed_after_us};
-        atomic_store_explicit(&audio->written,n+1,memory_order_release);return 0;}
+        atomic_store_explicit(&audio->written,n+1,memory_order_release);
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        os_application_wake_main();
+#endif
+        return 0;}
     case CHECK:
         r=request(DMA_SERVICE_STATUS,0,0);if(r<0)return -1;if(!r)return 0;
         if(audio->reply.phase!=DMA_SERVICE_RUNNING&&audio->reply.phase!=DMA_SERVICE_READY)return -1;
@@ -279,7 +288,11 @@ static int step(void)
         if(audio->reply.phase!=DMA_SERVICE_RESULT||audio->reply.outcome!=DMA_SERVICE_CANCELED||
            !audio->reply.holds_buffers)return -1;
         audio->reap=1;audio->stage=IDLE;
-        atomic_store_explicit(&audio->stopped,audio->run,memory_order_release);return 0;
+        atomic_store_explicit(&audio->stopped,audio->run,memory_order_release);
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        os_application_wake_main();
+#endif
+        return 0;
     case REAP:
         r=request(DMA_SERVICE_REAP,0,0);if(r<0)return -1;if(!r)return 0;
         audio->reap=0;audio->stage=CLOSE;return 0;
@@ -519,14 +532,34 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     uint64_t deadline=board.session.deadline_us,owner=a->dma.owner;
     audio->dma=(struct a733_dma_handoff){a->dma,a->dma_controller,a->dma_evidence,a->dma_established,
         a->dma_owned_channels,a->dma_service_channels};
+    if(os_lifetime()==A733_LIFETIME_RETURN){
+        /* Secure EL3 has established this sealed session's DMA0 access. The
+         * runner can reseed a template without restamping private DMA IDs. */
+        audio->dma.allowed.handoff=s->board.lease;
+        audio->dma.evidence=s->board.lease;
+    }
     audio->dma.allowed.deadline_us=deadline;
     audio->handle=xTaskCreateStatic(os_audio_task,"os-audio",2048,NULL,4,audio->stack,&audio->task);
     if(!audio->handle)return 0;
     struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
     struct a733_pin_request pins[3];
     static const unsigned pb[3]={5,6,8};
-    for(unsigned i=0;i<3;++i)pins[i]=(struct a733_pin_request){pb[i],
-        {a->inherited[i][0],a->inherited[i][1],a->inherited[i][2]},{3,0,0}};
+    for(unsigned i=0;i<3;++i){
+        pins[i]=(struct a733_pin_request){pb[i],
+            {a->inherited[i][0],a->inherited[i][1],a->inherited[i][2]},{3,0,0}};
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        struct a733_pin_fields f;
+        if(!a733_pin_fields(pb[i],&f)||!mapped(f.mux_address,0)||!mapped(f.pull_address,0)||
+           !mapped(f.drive_address,0))return 0;
+        pins[i].expected=(struct a733_pin_config){
+            (a733_mmio_read32_dsb_sy_both(f.mux_address)>>f.mux_shift)&15,
+            (a733_mmio_read32_dsb_sy_both(f.pull_address)>>f.pull_shift)&3,
+            (a733_mmio_read32_dsb_sy_both(f.drive_address)>>f.drive_shift)&15};
+        /* With the board header empty, ground DIN with its internal bias.
+         * The I2S pin owner restores the complete inherited configuration. */
+        if(pb[i]==8)pins[i].desired.pull=2;
+#endif
+    }
     if(!a733_audio_leases_init(&audio->leases,&providers.shared.clocks,owner,&backend,audio)||
        !a733_audio_parent_init(&audio->parent,&audio->leases.operations,&audio->leases,a->audio_cold,deadline)||
        !a733_i2s_platform_stream_init(&audio->binding,&audio->parent,&providers.shared.pins,&audio->leases,
@@ -536,7 +569,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     audio->config=(struct a733_dma_pool_config){&audio->dma,&providers.shared.counter,&providers.shared.clocks,
         &providers.shared.locks,240000,4096,5,A733_SMP_SERVICE_MASK,dma_fatal,audio};
     /* The admitted lifetime chose the handoff's established facts (OS_AUDIO_DMA_ESTABLISHED); the pool takes the same. */
-    if(!(os_lifetime()==A733_LIFETIME_RESIDENT?
+    if(!(os_lifetime()!=A733_LIFETIME_SUPERVISED?
          a733_dma_pool_session_stream_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes):
          a733_dma_pool_session_stream_supervised_init(&audio->pool,&audio->config,&audio->stream,PERIODS,c->period_bytes)))
         return 0;

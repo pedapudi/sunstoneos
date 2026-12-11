@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""Check the audio-only OS session and the Secure DMA0 sequence offline."""
+import argparse
+import importlib.util
+from pathlib import Path
+import struct
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['{elf:ret-audio}', '{output}']]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('image', type=Path, help='the returning audio fixture ELF under its CMake build')
+    parser.add_argument('out', type=Path, help='the output directory for the model and its session')
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    model = args.out / 'audio-el3-model'
+    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-Iinclude', '-Iapps/os',
+                    'checks/os-audio-return.c', 'apps/os/audio-return.c', '-o', model], cwd=ROOT, check=True)
+    cases = ('nominal', 'no-grant', 'running', 'remote', 'pending', 'deadline', 'security',
+             'audio-pll-live', 'busy-at-entry', 'busy-at-return', 'remote-at-return', 'route-drift', 'i2s-drift')
+    for case in cases:
+        subprocess.run([model, case], check=True)
+
+    session = load('session_tool', 'tools/session.py')
+    producer = dict(clock_grant=True, devices=('audio-i2s',), device_profile='audio-i2s', run_us=2500000)
+    session.build(args.image, args.out, **producer)
+    raw = (args.out / 'template/session.bin').read_bytes()
+    host = session.records()
+    original = host.session_decode(raw)
+    base = original['offsets'][host.AUDIO]
+    assert session.admit(args.image, raw)['admitted']
+    # The daemon always reseeds the board prefix and CPU grant. The sealed
+    # audio request fills its private handoff with that boot's lease at EL1.
+    reseeded = bytearray(raw)
+    struct.pack_into('<3Q', reseeded, 24, 51, 53, 55)
+    struct.pack_into('<2Q', reseeded, original['offsets'][host.CPU_GRANT]+32, 51, 53)
+    assert session.admit(args.image, reseeded)['admitted']
+    corruptions = {'evidence': 1, 'handoff': 1, 'dma_evidence': 1, 'expected_cpu': 2,
+                   'desired_mcu': 1, 'service_channels': 3, 'established': 0x5f, 'inherited': 1}
+    for field, value in corruptions.items():
+        corrupt = bytearray(raw)
+        corrupt[base+session.offset('audio', field)] = value
+        assert not session.admit(args.image, corrupt)['admitted'], field
+    try:
+        session.build(args.image, args.out, **{**producer, 'device_profile': None})
+    except session.SessionError as failure:
+        assert 'cannot be granted' in str(failure)
+    else:
+        raise AssertionError('the session builder granted audio without its profile')
+    print(f'PASS {len(cases)} modeled EL3 cases, returning and reseeded session, {len(corruptions)} extent refusals')
+
+
+if __name__ == '__main__':
+    main()

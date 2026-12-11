@@ -253,8 +253,9 @@ def session_decode(raw, identity=None, admit=False):
         capture = devices & 12
         require(capture in (0, 4, 8), 'Multiple capture devices granted.')
 
-        require(devices & 1 or not capture and flags & BIND_SID,
-                'Session without storage requires SID binding and no capture.')
+        dedicated_audio = devices == abi.DEVICES['audio-i2s'] and AUDIO in extents
+        require(devices & 1 or flags & BIND_SID and (not capture or dedicated_audio),
+                'A session without storage requires SID binding and admits only dedicated I2S capture.')
         workload = struct.unpack_from('<I', raw, 400)[0]
         expected = 0 if devices & 0xe2 else 0 if devices & 1 else 2
         if devices & abi.DEVICES['radio']:
