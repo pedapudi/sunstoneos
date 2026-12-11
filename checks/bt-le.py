@@ -33,12 +33,14 @@ wire = [text[:text.index('#ifndef')], '#define BT_OGF_LE 8u',
         '#define BT_OP(ogf, ocf) (((ogf) << 10) | (ocf))', '#define BIT(n) (1u << (n))']
 for name in ('OP_LE_READ_LOCAL_FEATURES', 'OP_LE_READ_REMOTE_FEATURES', 'OP_LE_READ_MAX_DATA_LEN',
              'OP_LE_SET_DATA_LEN', 'OP_LE_SET_PHY', 'EVT_LE_REMOTE_FEAT_COMPLETE', 'EVT_LE_DATA_LEN_CHANGE',
-             'EVT_LE_PHY_UPDATE_COMPLETE', 'LE_PHY_1M', 'LE_PHY_2M', 'LE_PHY_PREFER_2M'):
+             'EVT_LE_PHY_UPDATE_COMPLETE', 'LE_PHY_1M', 'LE_PHY_2M', 'LE_PHY_PREFER_2M',
+             'OP_LE_CONN_UPDATE', 'EVT_LE_CONN_UPDATE_COMPLETE'):
     wire.append(re.search(r'^#define BT_HCI_' + name + r'\s+[^\n]+', text, re.M)[0])
 for name in ('rp_le_read_local_features', 'cp_le_read_remote_features', 'evt_le_remote_feat_complete',
              'rp_le_read_max_data_len', 'cp_le_set_phy', 'evt_le_phy_update_complete',
-             'cp_le_set_data_len', 'rp_le_set_data_len', 'evt_le_data_len_change'):
+             'cp_le_set_data_len', 'rp_le_set_data_len', 'evt_le_data_len_change', 'evt_le_conn_update_complete'):
     wire.append(re.search(r'struct bt_hci_' + name + r' \{.*?\} __packed;', text, re.S)[0])
+wire.append(re.search(r'struct hci_cp_le_conn_update \{.*?\} __packed;', text, re.S)[0])
 (hci / 'bt-le-ref.h').write_text('\n'.join(wire) + '\n')
 cc = shutil.which('clang-21')
 assert cc

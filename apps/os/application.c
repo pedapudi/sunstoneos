@@ -463,6 +463,7 @@ int ss_ble_connect(uint8_t address_type,const uint8_t address[6],const struct ss
 int ss_ble_disconnect(unsigned link){(void)link;return -1;}
 int ss_ble_param_reply(unsigned link,int accept,const struct ss_ble_params *params)
 {(void)link;(void)accept;(void)params;return -1;}
+int ss_ble_update_params(unsigned link,const struct ss_ble_params *params){(void)link;(void)params;return -1;}
 int ss_ble_gatt(unsigned link,const struct ss_ble_gatt_op *op){(void)link;(void)op;return -1;}
 int ss_ble_gatt_set(uint16_t handle,const void *data,uint16_t length)
 {(void)handle;(void)data;(void)length;return -1;}

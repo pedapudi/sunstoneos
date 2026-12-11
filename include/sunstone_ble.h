@@ -36,7 +36,7 @@ enum { SS_BLE_CENTRAL = 1u, SS_BLE_PERIPHERAL = 2u };
 #define SS_BLE_DATA_MAX (SS_BLE_ATT_MTU_MAX - 3u)
 /* Link events a link can have queued at once, each kind at most once. A parameter or transport change while an
  * earlier update is queued is delivered after the application takes it. */
-#define SS_BLE_LINK_EVENTS 5u
+#define SS_BLE_LINK_EVENTS 6u
 #define SS_BLE_SECURITY_EVENTS 3u /* one prompt, encryption result and bond update per secure link */
 /* GATT_DONE status for a response that breaks its procedure's rules (a wrong length, or a discovery that does not
  * advance). */
@@ -72,6 +72,7 @@ enum ss_ble_event_type {
     SS_BLE_EVENT_ENCRYPTED,        /* status; security reached, restored when a stored key was used */
     SS_BLE_EVENT_BONDED,           /* status, bond record in data on success */
     SS_BLE_EVENT_TRANSPORT,        /* link, current struct ss_ble_transport in data */
+    SS_BLE_EVENT_PARAM_UPDATE_DONE, /* link, status, applied params and command status in event_type */
 };
 /* Connection parameters in the controller's units: interval 1.25 ms, latency in connection events, supervision timeout
  * 10 ms. A request gives the interval range; an event reports the interval in both fields. */
@@ -105,7 +106,7 @@ struct ss_ble_event {
     uint8_t uuid[16];             /* little-endian, as ATT carries it */
     uint8_t data[SS_BLE_DATA_MAX];
     uint16_t offset;
-    uint32_t token;
+    uint32_t token; /* On connection, parameter and transport updates, the link timing generation. */
     uint32_t passkey;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     /* Raw interval in HCI LE Connection Complete, in 1.25 ms units. Set on
@@ -210,6 +211,12 @@ int ss_ble_disconnect(unsigned link);
 /* Answer a PARAM_REQUEST: accept with the parameters to use (NULL: the peer's), or reject. A request left unanswered
  * ends the link once the peer's procedure times out (40 s, Vol 6 Part B 5.2). */
 int ss_ble_param_reply(unsigned link, int accept, const struct ss_ble_params *params);
+/* Change the parameters of an open central link. A successful post
+ * completes with PARAM_UPDATE_DONE, or DISCONNECTED if the link closes.
+ * The result reports applied parameters and an HCI status, or this timeout.
+ * Its command status is 0xff if the command was never sent. */
+#define SS_BLE_PARAM_UPDATE_TIMEOUT 0x100u
+int ss_ble_update_params(unsigned link, const struct ss_ble_params *params);
 
 /* One GATT client operation on a link at a time (ATT allows one outstanding request per bearer, Vol 3 Part F 3.3.2).
  * Results arrive as GATT_* events and the operation ends with GATT_DONE. Discovery covers start..end; a discovery that
@@ -269,7 +276,7 @@ int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result);
  * The store holds one PDU of each of six kinds that the protocol limits to one outstanding and one more, each at most
  * P + 4 bytes for P the larger of att_mtu and 65 (the Security Manager's longest PDU). Transmit uses two ATT frames,
  * two 32-byte signalling frames and one 69-byte SMP frame. */
-#define SS_BLE_LINK_STATE 3152u
+#define SS_BLE_LINK_STATE 3184u
 #define SS_BLE_PDU(att_mtu) ((att_mtu) > 65u ? (att_mtu) : 65u)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 #define SS_BLE_RX_TIMESTAMP_BYTES 8u

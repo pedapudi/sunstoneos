@@ -224,6 +224,61 @@ static void transport_properties(void)
     assert(first->phy_status==SS_BLE_TRANSPORT_TIMEOUT&&bt_le_link(&le,0)->state==BT_LE_CONNECTED);
     puts("LE transport: optional PHY and data length, independent links, fallback and procedure deadline.");
 }
+static void exact_interval(void)
+{
+    struct fixture f;struct bt_le le;setup(&f,&le);connect(&f,&le,0,0x40);
+    struct bt_le_link *l=bt_le_link(&le,0);
+    const struct bt_le_params desired={6,6,0,0x2a};
+    assert(l->connected.interval_min==0x28&&l->timing_generation==0);
+
+    /* A Linux peripheral's 30–50 ms proposal is refused before the DUT
+     * starts its explicit update. The L2CAP result does not change the link. */
+    const uint8_t peer_request[16]={12,0,5,0,0x12,7,8,0,0x18,0,0x28,0,0,0,0x2a,0};
+    acl_in(&f,0x2040,peer_request,sizeof(peer_request));route(&f,&le);
+    assert(bt_le_update_params(&le,0,&desired)==0);
+    assert(bt_le_param_reply(&le,0,0,NULL)==1);
+    const size_t rejection=sent(&f,&le);
+    const uint8_t refused[]={HCI_ACLDATA_PKT,0x40,0,10,0,6,0,5,0,0x13,7,2,0,1,0};
+    assert(f.tn==rejection+sizeof(refused)&&!memcmp(f.tx+rejection,refused,sizeof(refused)));
+    assert(l->current.interval_min==0x28);
+
+    const struct hci_cp_le_conn_update wire={.handle=0x40,.conn_interval_min=6,.conn_interval_max=6,
+                                             .supervision_timeout=0x2a};
+    assert(bt_le_update_params(&le,0,&desired)==1);
+    command_at(&f,sent(&f,&le),BT_HCI_OP_LE_CONN_UPDATE,&wire,sizeof(wire));
+    cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_WAIT&&l->current.interval_min==0x28);
+    assert(bt_le_update_params(&le,0,&desired)==0);
+    struct bt_hci_evt_le_conn_update_complete applied={.handle=0x40,.interval=6,.supv_timeout=0x2a};
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&!l->update_status&&!l->update_command_status);
+    assert(l->update_result.interval_min==6&&l->update_generation==1&&l->timing_generation==1);
+
+    /* A return to the same interval cannot hide a change during a stream. */
+    applied.interval=11;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    applied.interval=6;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->current.interval_min==6&&l->update_generation==1&&l->timing_generation==3);
+
+    l->update=BT_LE_UPDATE_IDLE;
+    assert(bt_le_update_params(&le,0,&desired)==1);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0x0c);route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==0x0c&&l->update_command_status==0x0c);
+    l->update=BT_LE_UPDATE_IDLE;
+    assert(bt_le_update_params(&le,0,&desired)==1);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    applied.status=0x3b;
+    le_meta(&f,BT_HCI_EVT_LE_CONN_UPDATE_COMPLETE,&applied,sizeof(applied));route(&f,&le);
+    assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==0x3b&&!l->update_command_status);
+    l->update=BT_LE_UPDATE_IDLE;
+    assert(bt_le_update_params(&le,0,&desired)==1);
+    (void)sent(&f,&le);cs(&f,BT_HCI_OP_LE_CONN_UPDATE,1,0);route(&f,&le);
+    const uint64_t deadline=bt_le_next_deadline(&le,UINT64_MAX);
+    assert(deadline==f.now+40000000&&bt_le_advance(&le,deadline)==1);
+    assert(l->update==BT_LE_UPDATE_DONE&&l->update_status==SS_BLE_PARAM_UPDATE_TIMEOUT&&!l->update_command_status);
+    puts("LE interval: peer refusal, explicit central command, applied parameters, transient changes and timeout.");
+}
 static void declared_multiple_links(void)
 {
     static struct fixture f;
@@ -346,7 +401,7 @@ static void link_cases(void)
     const uint8_t reply[14]={0x40,0,0x10,0,0x20,0,0,0,0x2c,0x01,0,0,0,0};command_at(&f,at,0x2020,reply,14);
     const uint8_t replied[3]={0,0x40,0};complete(&f,0x2020,replied,3);route(&f,&le);
     const uint8_t updated[10]={0x03,0,0x40,0,0x20,0,0,0,0x2c,0x01};event(&f,0x3e,updated,10);route(&f,&le);
-    assert(l->current.interval_min==0x20 && l->current.supervision==300 && l->updates==1 && l->params_changed &&
+    assert(l->current.interval_min==0x20 && l->current.supervision==300 && l->timing_generation==1 && l->params_changed &&
            l->connected.supervision==0x2a);
     /* A signalling update request: the response, then the central's LE Connection Update. */
     const uint8_t update[16]={12,0,5,0,0x12,7,8,0,0x18,0,0x28,0,0,0,0x2a,0};acl_in(&f,0x2040,update,16);route(&f,&le);
@@ -666,6 +721,7 @@ int main(void)
 #endif
     setup_refused();
     transport_properties();
+    exact_interval();
     receive_store();
     link_cases();
     declared_multiple_links();

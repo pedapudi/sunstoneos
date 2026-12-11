@@ -14,7 +14,8 @@ The readable characteristic holds a 300-byte value and the board expects a 200-b
 as apps/bluetooth-check/main.c derives them. Once the board subscribes to the notifying characteristic, the peer sends
 all its notifications at once: a 16-bit sequence number, then content derived from the seed and the number. The peer
 also accepts Write Commands on a separate characteristic in stream mode. It verifies 64 KiB of commands and sends
-64 KiB of notifications. The default notification burst remains 100 values of 200 bytes. The peer
+64 KiB of notifications. With --stream --exact-7p5, the board waits for a stable 7.5 ms interval, LE 2M and 251
+link-layer octets in each direction before sending. The default burst remains 100 values of 200 bytes. The peer
 serves for --seconds, or until SIGINT or SIGTERM, then unregisters both and writes a JSON record to --record: the
 counts of reads, of writes and of writes that matched, of subscriptions and notifications sent, and of connections
 and disconnections that BlueZ reported. The record holds no address, name or value, and the adapter's address and
@@ -327,13 +328,14 @@ def serve(args, record, loop, identify=False):
     service, readable, writable, notifying = (str(uuid.uuid4()) for _ in range(4))
     seed = secrets.token_bytes(16)
     stream = getattr(args, 'stream', False)
+    stream_mode = 2 if getattr(args, 'exact_7p5', False) else int(stream)
 
     def little(text):
         return uuid.UUID(text).bytes[::-1]
     count, length = (STREAM_COUNT, STREAM_CHUNK) if stream else (NOTIFICATIONS, NOTIFICATION_BYTES)
     payload = (little(service) + little(readable) + seed + little(writable) + little(notifying) +
                count.to_bytes(2, 'little') + length.to_bytes(2, 'little') +
-               int(stream).to_bytes(2, 'little') + bytes(10))
+               stream_mode.to_bytes(2, 'little') + bytes(10))
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus(private=identify)
@@ -399,7 +401,10 @@ def main(argv=None):
     parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
     parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
     parser.add_argument('--stream', action='store_true', help='exercise 64 KiB in each direction')
+    parser.add_argument('--exact-7p5', action='store_true', help='require a stable 7.5 ms interval and LE 2M with 251 octets')
     args = parser.parse_args(argv)
+    if args.exact_7p5 and not args.stream:
+        parser.error('--exact-7p5 requires --stream')
     record = empty_record()
     if args.stream:
         record.update(commands=0, commands_matching=0, command_bytes=0, command_span_ns=0)

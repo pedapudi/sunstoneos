@@ -133,7 +133,8 @@ static void link_reset(struct bt_le_link *l)
 {
     l->status=l->reason=0;l->handle=0;l->want=0;
     l->peripheral=l->confirmed=0;
-    l->connected=l->current=(struct bt_le_params){0};l->updates=l->params_changed=0;
+    l->connected=l->current=(struct bt_le_params){0};l->params_changed=l->timing_generation=0;
+    l->update=BT_LE_UPDATE_IDLE;
     l->request=BT_LE_REQUEST_NONE;
     l->transport_step=TRANSPORT_IDLE;l->transport_changed=0;l->transport_by=0;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=l->unacked=0;
@@ -174,7 +175,7 @@ int bt_le_connect(struct bt_le *le,unsigned i,uint8_t type,const uint8_t address
     struct bt_le_link *l=at(le,i);
     if(le->state!=BT_LE_IDLE||l->state!=BT_LE_FREE)return -1;
     link_reset(l);
-    l->peer_type=type;copy(l->peer,address,6);l->connect_by=deadline;l->requested=*q;
+    l->peer_type=type;copy(l->peer,address,6);l->procedure_by=deadline;l->requested=*q;
     l->want=OP_LE_CREATE_CONNECTION;l->state=BT_LE_CONNECTING;le->connecting=i;
     return 1;
 }
@@ -207,7 +208,8 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
 {
     if(!le||i>=le->count)return -1;
     struct bt_le_link *l=at(le,i);
-    if(l->state!=BT_LE_CONNECTED||l->request==BT_LE_REQUEST_NONE||l->want)return -1;
+    if(l->state!=BT_LE_CONNECTED||l->request==BT_LE_REQUEST_NONE)return -1;
+    if(l->want||(accept&&l->update!=BT_LE_UPDATE_IDLE))return 0;
     const struct bt_le_params *use=q?q:&l->request_params;
     if(accept&&!params_valid(use))return -1;
     l->reply_params=*use;
@@ -222,6 +224,21 @@ int bt_le_param_reply(struct bt_le *le,unsigned i,int accept,const struct bt_le_
     }
     l->request=BT_LE_REQUEST_NONE;
     return 1;
+}
+int bt_le_update_params(struct bt_le *le,unsigned i,const struct bt_le_params *q)
+{
+    if(!le||i>=le->count||!q||!params_valid(q))return -1;
+    struct bt_le_link *l=at(le,i);
+    if(l->state!=BT_LE_CONNECTED||l->peripheral)return -1;
+    if(l->want||l->request!=BT_LE_REQUEST_NONE||l->update!=BT_LE_UPDATE_IDLE)return 0;
+    l->reply_params=*q;l->want=OP_LE_CONNECTION_UPDATE;l->update=BT_LE_UPDATE_QUEUED;
+    l->update_command_status=0xff;
+    return 1;
+}
+static void update_done(struct bt_le_link *l,unsigned status)
+{
+    l->update_result=l->current;l->update_generation=l->timing_generation;
+    l->update_status=(uint16_t)status;l->update=BT_LE_UPDATE_DONE;
 }
 /* Not while H4 still reads a packet from the link's frames. */
 void bt_le_link_free(struct bt_le *le,unsigned i)
@@ -493,7 +510,18 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         }
         if(status&&l->state==BT_LE_DISCONNECTING){l->status=(uint8_t)status;closed(le,le->op_link);}
         return 1;
-    case OP_LE_CONNECTION_UPDATE:case OP_LE_PARAM_REPLY:case OP_LE_PARAM_NEGATIVE_REPLY:
+    case OP_LE_CONNECTION_UPDATE:case OP_LE_PARAM_REPLY:
+        if(l&&le->op==OP_LE_CONNECTION_UPDATE&&l->update==BT_LE_UPDATE_COMMAND){
+            l->update_command_status=(uint8_t)status;
+            if(status)update_done(l,status);
+            else l->update=BT_LE_UPDATE_WAIT;
+            return 1;
+        }
+        if(l&&l->update==BT_LE_UPDATE_PEER_COMMAND)
+            l->update=status?BT_LE_UPDATE_IDLE:BT_LE_UPDATE_PEER_WAIT;
+        if(status&&l&&!l->status)l->status=(uint8_t)status;
+        return 1;
+    case OP_LE_PARAM_NEGATIVE_REPLY:
         /* A refusal leaves the parameters as they are; a success ends in LE Connection Update Complete. */
         if(status&&l&&!l->status)l->status=(uint8_t)status;
         return 1;
@@ -560,18 +588,25 @@ static int transport_record(struct bt_le *le,const uint8_t *p,unsigned n)
     const unsigned i=find(le,le16(p+(code==LE_DATA_LENGTH_CHANGE?3:4))&0xfffu);
     if(i==NO_LINK)return -1;
     struct bt_le_link *l=at(le,i);
-    if(l->state!=BT_LE_CONNECTED)return 1;
     if(code==LE_REMOTE_FEATURES_COMPLETE){
+        if(l->state!=BT_LE_CONNECTED)return 1;
         if(l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_FEATURES)
             peer_features(le,l,p[3],p[3]?0:transport_features(p+6));
     }else if(code==LE_DATA_LENGTH_CHANGE){
         const struct ss_ble_data_length length=data_length(p+5);
-        if(valid_length(&length)){l->transport.length=length;l->transport_changed=1;}
+        if(valid_length(&length)){
+            if(l->transport.length.tx_octets!=length.tx_octets||l->transport.length.rx_octets!=length.rx_octets)
+                ++l->timing_generation;
+            l->transport.length=length;l->transport_changed=1;
+        }
     }else{
         unsigned status=p[3];
         if(!status){
             if(p[6]<1||p[6]>3||p[7]<1||p[7]>3)status=0x1fu;
-            else{l->transport.tx_phy=p[6];l->transport.rx_phy=p[7];l->transport_changed=1;}
+            else{
+                if(l->transport.tx_phy!=p[6]||l->transport.rx_phy!=p[7])++l->timing_generation;
+                l->transport.tx_phy=p[6];l->transport.rx_phy=p[7];l->transport_changed=1;
+            }
         }
         if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,status);
     }
@@ -615,8 +650,13 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
             const unsigned i=find(le,le16(p+4)&0xfffu);
             if(i==NO_LINK)return -1;
             struct bt_le_link *l=at(le,i);
-            if(!p[3]){l->current=(struct bt_le_params){le16(p+6),le16(p+6),le16(p+8),le16(p+10)};
-                ++l->updates;l->params_changed=1;}
+            if(!p[3]){
+                const uint16_t interval=le16(p+6),latency=le16(p+8);
+                if(l->current.interval_min!=interval||l->current.latency!=latency)++l->timing_generation;
+                l->current=(struct bt_le_params){interval,interval,latency,le16(p+10)};
+                l->params_changed=1;}
+            if(l->update==BT_LE_UPDATE_WAIT)update_done(l,p[3]);
+            if(l->update==BT_LE_UPDATE_PEER_WAIT)l->update=BT_LE_UPDATE_IDLE;
             return 1;
         }
         if(p[2]==LE_REMOTE_PARAM_REQUEST&&n==11){
@@ -701,7 +741,13 @@ static int link_command(struct bt_le *le,unsigned i,uint64_t now)
     default:l->want=0;return 1;
     }
     const int r=issue(le,op,i,p,n,now);
-    if(r==1)l->want=0;
+    if(r==1){
+        l->want=0;
+        if(op==OP_LE_CONNECTION_UPDATE||op==OP_LE_PARAM_REPLY){
+            l->update=l->update==BT_LE_UPDATE_QUEUED?BT_LE_UPDATE_COMMAND:BT_LE_UPDATE_PEER_COMMAND;
+            l->procedure_by=now+LE_PROCEDURE_US;
+        }
+    }
     return r;
 }
 /* The next packet of link i's oldest frame. PB 0b00 starts a PDU on LE-U, 0b01 continues it (Vol 4 Part E 5.4.2). */
@@ -735,9 +781,11 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
     if(le->sending&&t->tx_offset==t->tx_length){if(le->sending==1)frame_sent(le,le->sending_link);le->sending=0;}
     for(unsigned i=0;i<le->count;++i){
         struct bt_le_link *l=at(le,i);
-        if(l->state==BT_LE_CONNECTING&&now>=l->connect_by)bt_le_disconnect(le,i);
+        if(l->state==BT_LE_CONNECTING&&now>=l->procedure_by)bt_le_disconnect(le,i);
         if(l->state==BT_LE_CONNECTED){
             answer(le,i);
+            if(l->update==BT_LE_UPDATE_WAIT&&now>=l->procedure_by)update_done(l,SS_BLE_PARAM_UPDATE_TIMEOUT);
+            if(l->update==BT_LE_UPDATE_PEER_WAIT&&now>=l->procedure_by)l->update=BT_LE_UPDATE_IDLE;
             if(now>=l->transport_by){
                 if(l->transport_step==TRANSPORT_WAIT_FEATURES)peer_features(le,l,SS_BLE_TRANSPORT_TIMEOUT,0);
                 if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,SS_BLE_TRANSPORT_TIMEOUT);
@@ -827,7 +875,9 @@ uint64_t bt_le_next_deadline(const struct bt_le *le,uint64_t until)
     if(le->reject==REJECT_WAIT&&le->reject_by<until)until=le->reject_by;
     for(unsigned i=0;i<le->count;++i){
         const struct bt_le_link *l=at(le,i);
-        if(l->state==BT_LE_CONNECTING&&l->connect_by<until)until=l->connect_by;
+        if(l->state==BT_LE_CONNECTING&&l->procedure_by<until)until=l->procedure_by;
+        if(l->state==BT_LE_CONNECTED&&(l->update==BT_LE_UPDATE_WAIT||l->update==BT_LE_UPDATE_PEER_WAIT)&&
+           l->procedure_by<until)until=l->procedure_by;
         if(l->state==BT_LE_CONNECTED&&l->transport_by<until&&
            (l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_WAIT_PHY))
             until=l->transport_by;
