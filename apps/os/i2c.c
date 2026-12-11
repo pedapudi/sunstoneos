@@ -8,6 +8,7 @@
  * the interrupt and the application. The owner sleeps on its notification and on the precise timer (sunstone_deadline),
  * never on the tick. The owner and the interrupt handler share a bus only inside a kernel critical section, so the
  * engine needs no lock. A controller is held by this service from open until close, and never touched otherwise. */
+#include "sunstone_stack_callbacks.h"
 #include "os.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
@@ -339,7 +340,8 @@ static void open_bus(struct bus *b,unsigned n)
     if(!ok)ABANDON(F_GATE,5);
     /* Bring-up of the controller: quiet registers first, then soft reset and the rate. */
     if(!controller_quiet(b))ABANDON(F_IDLE,rd(b->data->base+A733_I2C_STAT));
-    a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){engine_read,engine_write,b});
+    a733_i2c_engine_init(&b->engine,&(struct a733_i2c_io){SS_STACK_BIND(a733_i2c_io.read,engine_read),
+        SS_STACK_BIND(a733_i2c_io.write,engine_write),b});
     a733_i2c_engine_reset(&b->engine);
     if(!settle(reset_done,b,wall))ABANDON(F_RESET,rd(b->data->base+A733_I2C_SRST));
     /* INT_EN stays set while idle: INT_FLAG, and so the interrupt line, rises only after a START request. */

@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "irq_table.h"
 #ifndef A733_IRQ_TABLE_MMIO_DEFINED
 #define GICD UINT64_C(0x03400000)
@@ -36,7 +37,8 @@ int a733_irq_table_dispatch(unsigned intid,unsigned core)
     if(!row)return 0;
     const struct a733_irq_route *r=&a733_irq_routes[row-1];
     if(r->core!=core)return 0;
-    r->handler();
+    SS_STACK_ARRAY(a733_irq_route.handler,a733_irq_routes,handler);
+    SS_STACK_CALL(a733_irq_route.handler,r->handler)();
     return 1;
 }
 /* A733 numbers cores in MPIDR affinity level 1, so core c routes to Aff1=c. */

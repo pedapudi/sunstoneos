@@ -14,6 +14,7 @@
  * (checks/serial-irq-regs.py reads the linked image to show that no FP or vector register is used on the path). The only waits
  * on hardware bits are the microsecond settles at open and close (reset hold, line-control update, transmitter empty),
  * as in the I2C class. A port is held by this service from open until close, and never touched otherwise. */
+#include "sunstone_stack_callbacks.h"
 #include "os.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
@@ -441,6 +442,9 @@ static void open_port(struct port *p,unsigned n)
     if(!ok)ABANDON(F_RESET,rd(p->data->bgr));
     /* Controller configuration: divisor, line control and FIFOs, then the interrupt enables the driver sets at READY. */
     p->uart=(struct a733_uart){0};
+    SS_STACK_TABLE(a733_uart_ops.read32,uart_ops,read32);
+    SS_STACK_TABLE(a733_uart_ops.write32,uart_ops,write32);
+    SS_STACK_TABLE(a733_uart_ops.now_us,uart_ops,now_us);
     int s=a733_uart_begin(&p->uart,&uart_ops,p,&p->wire,counter_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     stage=S_UART;
@@ -455,7 +459,7 @@ static void open_port(struct port *p,unsigned n)
     /* The interrupt: live first, then the line (which the teardown masks from here on). */
     a733_uart_stream_init(&p->stream,&p->uart,p->memory,p->format.rx_bytes,p->scratch,
         p->format.trace?(struct ss_serial_event *)(p->memory+p->format.rx_bytes):NULL,p->format.trace);
-    p->stream.early=early_wake;p->stream.early_context=p;p->yield=0;
+    p->stream.early=SS_STACK_BIND(a733_uart_stream.early,early_wake);p->stream.early_context=p;p->yield=0;
     atomic_store_explicit(&p->live,1,memory_order_release);
     stage=S_IRQ;
     r=0;

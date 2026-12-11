@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_uart_stream.h"
 #include <string.h>
 
@@ -12,7 +13,7 @@ static void stream_cause(void *context, unsigned cause)
         s->early_index = kept;
         atomic_store_explicit(&s->events, kept + 1, memory_order_release);
     }
-    if (s->early) s->early(s->early_context);
+    if (s->early) SS_STACK_CALL(a733_uart_stream.early,s->early)(s->early_context);
 }
 int a733_uart_stream_init(struct a733_uart_stream *s, struct a733_uart *uart, uint8_t *rx, uint32_t rx_bytes,
                            struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events)
@@ -20,7 +21,7 @@ int a733_uart_stream_init(struct a733_uart_stream *s, struct a733_uart *uart, ui
     if (!a733_uart_stream_rx_valid(rx_bytes)) return 0;
     *s = (struct a733_uart_stream){.uart = uart, .rx = rx, .rx_bytes = rx_bytes, .scratch = scratch,
                                    .trace = trace, .trace_events = trace_events, .early_index = A733_UART_STREAM_EARLY_NONE};
-    if (uart) { uart->cause_hook = stream_cause; uart->hook_context = s; }
+    if (uart) { uart->cause_hook = SS_STACK_BIND(a733_uart.cause_hook,stream_cause); uart->hook_context = s; }
     return 1;
 }
 static void ring_put(struct a733_uart_stream *s, uint8_t byte)

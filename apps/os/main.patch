@@ -1,6 +1,6 @@
 --- main.c
 +++ main-os.c
-@@ -1,4 +1,16 @@
+@@ -1,4 +1,17 @@
 -#include "application.h"
 +/* Generated in the build directory, where "application.h" would name the
 + * generated application header. */
@@ -11,6 +11,7 @@
 +#include "cpu-return.h"
 +#include "radio-quiesce.h"
 +#include "a733_smp_placement.h"
++#include "sunstone_stack_callbacks.h"
 +extern int os_usb_quiesce_start(void) __attribute__((weak));
 +#ifdef SUNSTONE_A733_USB_FAILURE_TEST
 +extern void os_usb_failure_checkpoint(unsigned);
@@ -382,7 +383,7 @@
 -    if(!a733_native_usb_init_clients(&providers.shared,&b,board_live,board_fail,NULL,A733_RAIL_HOLDERS(board_rail_holders),
 -        A733_CLOCK_HOLDERS(board_clock_holders),pck_clients,pck_count))platform_panic("board shared providers",4);
 +    if(!os_scheduler_tasks_prepare())platform_panic("scheduler task capacity",4);
-+    if(!os_board_providers_init(&b,board_usb0_provider_fail,
++    if(!os_board_providers_init(&b,SS_STACK_BIND(a733_native_usb.fail,board_usb0_provider_fail),
 +         A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
 +    if(a733_board_host_workload(s->workload)&&(!os_usb_quiesce_start||!os_usb_quiesce_start()))
 +        platform_panic("USB return registration",5);

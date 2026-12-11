@@ -26,6 +26,7 @@
  * closes before the radio shuts the module down (os_bluetooth_closed, which
  * apps/os/radio.c waits for): the links disconnected, the line masked, the FIFOs drained, UART1 in reset and gated,
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
+#include "sunstone_stack_callbacks.h"
 #include "os.h"
 #include "application.h"
 #include "quiesce.h"
@@ -435,6 +436,9 @@ static void open_port(void)
     if(!ok)ABANDON(F_RESET,rd(d->bgr));
     const struct a733_uart_format wire={PORT,8,2,0,1,CLOCK_HZ,BAUD,5000};
     bt.uart=(struct a733_uart){0};
+    SS_STACK_TABLE(a733_uart_ops.read32,uart_ops,read32);
+    SS_STACK_TABLE(a733_uart_ops.write32,uart_ops,write32);
+    SS_STACK_TABLE(a733_uart_ops.now_us,uart_ops,now_us);
     int s=a733_uart_begin(&bt.uart,&uart_ops,NULL,&wire,now_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     bt.stage=S_UART;

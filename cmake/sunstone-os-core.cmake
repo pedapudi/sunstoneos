@@ -661,7 +661,7 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
 endforeach()
 get_target_property(os_links sunstone-a733-os-core LINK_OPTIONS)
 list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,|__uncached_pool_size|__device_pool_size")
-list(APPEND os_links "-Wl,-T,${os_build}/link-os.ld")
+list(APPEND os_links "-Wl,-T,${os_build}/link-os.ld" -Wl,--discard-locals)
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_links}")
 get_target_property(os_includes sunstone-a733-os-core INCLUDE_DIRECTORIES)
 list(REMOVE_ITEM os_includes "${os_root}/runtime/include" "${SUNSTONE_NETWORK_C_HEADERS}")
@@ -687,6 +687,7 @@ if(SUNSTONE_A733_OS_USB_CLASSES)
 endif()
 target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_NATIVE_PASSIVE_IDLE_STACK=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
+  SUNSTONE_STACK_CALLBACK_METADATA=1
   SUNSTONE_A733_OS_HEADSET_IRQ=1
   SUNSTONE_CRUMBS=1
   "$<$<BOOL:${SUNSTONE_A733_OS_STACK_WATERMARK}>:SUNSTONE_A733_OS_STACK_WATERMARK=1>"
