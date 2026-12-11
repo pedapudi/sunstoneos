@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#ifdef SUNSTONE_SYSINFO
+struct a733_pmic_snapshot;
+extern void os_obs_pmic(const struct a733_pmic_snapshot *) __attribute__((weak));
+#endif
 #include "a733_pmic.h"
 #include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
@@ -417,6 +421,9 @@ static enum a733_pmic_status phase(struct a733_pmic *p)
         snapshot.page_before=p->values[0];snapshot.chip=p->values[1];snapshot.revision=p->values[2];snapshot.page_after=p->values[5];
         SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);p->held=0;
         if(!timely(p))return fault(p);
+#ifdef SUNSTONE_SYSINFO
+        if(os_obs_pmic)os_obs_pmic(&snapshot);
+#endif
         s->snapshot=snapshot;s->state=DONE;p->active=A733_PMIC_REQUESTS;return A733_PMIC_READY;
     }
     default:return fault(p);

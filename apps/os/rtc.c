@@ -3,6 +3,11 @@
  * interrupt (INTID 228, level) is routed to core 0: its handler only masks the line, stamps the counter and wakes the
  * owner; the owner acknowledges the RTC, clears the pending state, restores the alarm registers and wakes the
  * application. The RTC runs from the inherited internal RC oscillator and no clock-source register is written. */
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+static struct os_obs_device observed;
+static struct ss_obs_writer observed_clock;
+#endif
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
@@ -151,6 +156,9 @@ static int do_select(void)
     if(!ok){fail(10);return -1;}
     memcpy(&rtc.sw,&s,sizeof(s));
     rtc.info.source=rtc.rtc.read_source;
+#ifdef SUNSTONE_SYSINFO
+    os_obs_clock_readback(&observed_clock,rtc.info.source==A733_RTC_READ_EXTERNAL?32768:0,rtc.info.source,1);
+#endif
     rtc.info.clock_control=rtc.rtc.snapshot.clock_control;rtc.info.clock_status=rtc.rtc.snapshot.clock_status;
     return 1;
 }
@@ -211,7 +219,11 @@ static int do_open(void)
     rtc.info.initial=*(struct ss_rtc_time *)&rtc.rtc.snapshot.initial;
     rtc.info.clock_control=rtc.rtc.snapshot.clock_control;rtc.info.clock_status=rtc.rtc.snapshot.clock_status;
     rtc.info.prescaler=rtc.rtc.prescaler;rtc.info.calibration=rtc.rtc.calibration;rtc.info.oscillator=rtc.rtc.oscillator;
-    rtc.info.source=rtc.rtc.read_source;rtc.info.opened_ticks=ss_counter_ticks();
+    rtc.info.source=rtc.rtc.read_source;
+#ifdef SUNSTONE_SYSINFO
+    os_obs_clock_readback(&observed_clock,rtc.info.source==A733_RTC_READ_EXTERNAL?32768:0,rtc.info.source,1);
+#endif
+    rtc.info.opened_ticks=ss_counter_ticks();
     memset(&rtc.sw,0,sizeof(rtc.sw));
     atomic_store(&rtc.dev.phase,OS_DEVICE_OPEN);
     if(!(rtc.a&SS_RTC_KEEP_RC)&&rtc.rtc.read_source==A733_RTC_READ_RC_NORMAL&&do_select()<0)return -1;
@@ -313,6 +325,9 @@ void os_rtc_task(void *unused)
             if(closable()){rtc.op=CLOSE_OP;atomic_store(&rtc.request,POSTED);continue;}
             if(atomic_load(&rtc.dev.phase)==OS_DEVICE_CLOSED)atomic_store(&rtc.dev.quiesced,1);
         }
+#ifdef SUNSTONE_SYSINFO
+        os_obs_device_state(&observed,atomic_load(&rtc.dev.phase),rtc.dev.fault_step,rtc.dev.fault_value);
+#endif
         if(now_us()<next)(void)sunstone_deadline_wait_until(next);
     }
 }
@@ -383,3 +398,10 @@ int ss_rtc_fault(uint32_t *step)
     if(step)*step=rtc.dev.fault_step;
     return rtc.dev.fault_step?1:0;
 }
+
+#ifdef SUNSTONE_SYSINFO
+int os_rtc_obs_start(void)
+{
+    return os_obs_clock_register(&observed_clock,"clock/rtc") && os_obs_device_register(&observed,"rtc",OS_OBS_RTC,owner!=NULL,1);
+}
+#endif

@@ -62,8 +62,11 @@ static int files_open(void *ctx, const char *path, unsigned flags)
 
 static long files_read(void *ctx, int fd, uint64_t offset, void *data, size_t n)
 {
-    int64_t at = ss_lseek(of(ctx)->volume, fd, (int64_t)offset, SS_SEEK_SET);
-    if (at < 0) return (long)at;
+    if (offset != UINT64_MAX) {
+        if (offset > INT64_MAX) return -EINVAL;
+        int64_t at = ss_lseek(of(ctx)->volume, fd, (int64_t)offset, SS_SEEK_SET);
+        if (at < 0) return (long)at;
+    }
     return (long)ss_read(of(ctx)->volume, fd, data, n);
 }
 
@@ -71,7 +74,7 @@ static long files_write(void *ctx, int fd, uint64_t offset, const void *data, si
 {
     int64_t end = ss_lseek(of(ctx)->volume, fd, 0, SS_SEEK_CUR);   /* a writable descriptor stays at its end */
     if (end < 0) return (long)end;
-    if ((uint64_t)end != offset) return -ENOTSUP;
+    if (offset != UINT64_MAX && (uint64_t)end != offset) return -ENOTSUP;
     return (long)ss_write(of(ctx)->volume, fd, data, n);
 }
 
@@ -116,7 +119,7 @@ static int files_opendir(void *ctx, const char *path)
     if (!d) return -ENOMEM;
     int rc = ss_opendir(f->volume, path, &d->position);
     if (rc < 0) { SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, d, sizeof *d); return rc; }
-    do d->id = f->next_dir++ & 0x7fffffff; while (*find_dir(f, d->id));
+    do d->id = (int)(f->next_dir++ & 0x7fffffffu); while (*find_dir(f, d->id));
     d->next = f->dirs;
     f->dirs = d;
     return d->id;
@@ -173,24 +176,21 @@ static int files_rename(void *ctx, const char *from, const char *to)
 
 void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_env *env)
 {
-    SS_STACK_TARGET(ssh_fs.path, files_remove);
-    SS_STACK_TARGET(ssh_fs.path, files_mkdir);
-    SS_STACK_TARGET(ssh_fs.path, files_rmdir);
     *f = (struct ssh_files){
         .fs = {
-            .open = SS_STACK_BIND(ssh_fs.open, files_open),
-            .read = SS_STACK_BIND(ssh_fs.read, files_read),
-            .write = SS_STACK_BIND(ssh_fs.write, files_write),
-            .close = SS_STACK_BIND(ssh_fs.close, files_close),
-            .stat = SS_STACK_BIND(ssh_fs.stat, files_stat),
-            .fstat = SS_STACK_BIND(ssh_fs.fstat, files_fstat),
-            .opendir = SS_STACK_BIND(ssh_fs.opendir, files_opendir),
-            .readdir = SS_STACK_BIND(ssh_fs.readdir, files_readdir),
-            .closedir = SS_STACK_BIND(ssh_fs.closedir, files_closedir),
-            .remove = SS_STACK_BIND(ssh_fs.remove, files_remove),
-            .mkdir = SS_STACK_BIND(ssh_fs.mkdir, files_mkdir),
-            .rmdir = SS_STACK_BIND(ssh_fs.rmdir, files_rmdir),
-            .rename = SS_STACK_BIND(ssh_fs.rename, files_rename),
+            .open = SS_STACK_BIND(ssh_volume_ops.open, files_open),
+            .read = SS_STACK_BIND(ssh_volume_ops.read, files_read),
+            .write = SS_STACK_BIND(ssh_volume_ops.write, files_write),
+            .close = SS_STACK_BIND(ssh_volume_ops.close, files_close),
+            .stat = SS_STACK_BIND(ssh_volume_ops.stat, files_stat),
+            .fstat = SS_STACK_BIND(ssh_volume_ops.fstat, files_fstat),
+            .opendir = SS_STACK_BIND(ssh_volume_ops.opendir, files_opendir),
+            .readdir = SS_STACK_BIND(ssh_volume_ops.readdir, files_readdir),
+            .closedir = SS_STACK_BIND(ssh_volume_ops.closedir, files_closedir),
+            .remove = SS_STACK_BIND(ssh_volume_ops.remove, files_remove),
+            .mkdir = SS_STACK_BIND(ssh_volume_ops.mkdir, files_mkdir),
+            .rmdir = SS_STACK_BIND(ssh_volume_ops.rmdir, files_rmdir),
+            .rename = SS_STACK_BIND(ssh_volume_ops.rename, files_rename),
             .ctx = f },
         .volume = volume, .env = env };
 }

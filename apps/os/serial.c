@@ -14,7 +14,9 @@
  * (checks/serial-irq-regs.py reads the linked image to show that no FP or vector register is used on the path). The only waits
  * on hardware bits are the microsecond settles at open and close (reset hold, line-control update, transmitter empty),
  * as in the I2C class. A port is held by this service from open until close, and never touched otherwise. */
-#include "sunstone_stack_callbacks.h"
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
@@ -69,6 +71,9 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_BEGIN,
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ISR, F_TX, F_CONTROL, F_MEMORY };
 
 struct port {
+#ifdef SUNSTONE_SYSINFO
+    struct os_obs_device obs;
+#endif
     unsigned yield;   /* the early wake readied a task on this core: yield when the handler ends */
     const struct a733_uart_port_data *data;
     const struct sunstone_serial_route *route;
@@ -173,9 +178,20 @@ static uint64_t memory_bytes(const struct ss_serial_format *f)
 {return (uint64_t)f->rx_bytes+(uint64_t)f->trace*sizeof(struct ss_serial_event);}
 
 /* --- failure and waiting -------------------------------------------------------------------------------------------- */
+/* A refused operation can record a fault and return to CLOSED. Interrupts
+ * also report failures; the observer copies the two fault words as a pair. */
+static void note(struct port *p,unsigned step,uint32_t detail)
+{
+    if(!p->fault){
+        p->fault=step;p->fault_detail=detail;
+#ifdef SUNSTONE_SYSINFO
+        os_obs_port_fault(&p->obs,step,detail);
+#endif
+    }
+}
 static void fail(struct port *p,unsigned step,uint32_t detail)
 {
-    if(!p->fault){p->fault=step;p->fault_detail=detail;}
+    note(p,step,detail);
     atomic_store_explicit(&p->live,0,memory_order_release);
     atomic_store_explicit(&p->phase,FAULT,memory_order_release);
 }
@@ -367,7 +383,7 @@ static int teardown(struct port *p,enum stage stage,uint64_t limit,uint64_t wall
  * failure recorded. Only a teardown that itself fails retains the port. */
 static void abandon(struct port *p,enum stage stage,unsigned step,uint32_t detail)
 {
-    if(!p->fault){p->fault=step;p->fault_detail=detail;}
+    note(p,step,detail);
     p->open_failed=1;
     (void)teardown(p,stage,lease_now()+50000,now_us()+50000);
 }
@@ -495,7 +511,7 @@ static void start_write(struct port *p)
     const int s=a733_uart_stream_write(&p->stream,p->tx_data,p->tx_length,ss_counter_ticks());
     taskEXIT_CRITICAL();
     if(s!=A733_UART_READY){
-        if(!p->fault){p->fault=F_TX;p->fault_detail=(uint32_t)s&0xff;}
+        note(p,F_TX,(uint32_t)s&0xff);
         finish_write(p,SS_SERIAL_TX_FAULT);
     }
 }
@@ -527,7 +543,7 @@ static void run_control(struct port *p)
     default:s=-1;break;
     }
     taskEXIT_CRITICAL();
-    if(s==A733_UART_FAULT&&!p->fault){p->fault=F_CONTROL;p->fault_detail=p->control_op;}
+    if(s==A733_UART_FAULT)note(p,F_CONTROL,p->control_op);
     p->control_status=s==A733_UART_READY?1:-1;
     p->control_state_out=st;
     atomic_store_explicit(&p->control_state,CTL_DONE,memory_order_release);
@@ -567,6 +583,10 @@ static void owner_task_body(void)
                     else if(p->tx_deadline_us<next)next=p->tx_deadline_us;
                 }
             }
+#ifdef SUNSTONE_SYSINFO
+            unsigned state=atomic_load_explicit(&p->phase,memory_order_acquire);
+            os_obs_port_state(&p->obs,state);
+#endif
             if(phase!=CLOSED)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
@@ -734,3 +754,14 @@ int ss_serial_close(unsigned n)
     if(atomic_compare_exchange_strong_explicit(&p->command,&none,CLOSE_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
     return 0;
 }
+
+#ifdef SUNSTONE_SYSINFO
+int os_serial_obs_start(void)
+{
+    for(unsigned i=0;i<A733_UART_PORT_COUNT;++i){
+        if(!os_obs_device_register(&ports[i].obs,a733_uart_port_data(i)->name,OS_OBS_SERIAL,
+                                   owner && (offered_mask&(1u<<i)),1))return 0;
+    }
+    return 1;
+}
+#endif

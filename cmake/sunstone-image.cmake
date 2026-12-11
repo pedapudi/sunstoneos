@@ -221,6 +221,10 @@ function(add_sunstone_image target)
       list(REMOVE_ITEM app_libraries sunstone-a733-os-sd)
     endif()
   endif()
+  if(SUNSTONE_MICROPYTHON AND "sunstone-a733-os-ssh" IN_LIST app_libraries)
+    # Include references to data as well as calls, so the IRQ proof can check who can reach VM method tables.
+    target_link_options(${target} PRIVATE -Wl,--cref)
+  endif()
   if(image_uses_card)
     target_link_libraries(${target} PRIVATE sunstone-a733-os-sd)
     # A read-only image's tables then count the loader's deadline owner (apps/os/os-services.h, OS_LARGE_SD_DEADLINES); in

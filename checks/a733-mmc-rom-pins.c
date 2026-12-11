@@ -20,7 +20,11 @@ static void setup_rom(void)
  const unsigned rom[]={3,3,15,3,15,3,15};
  for(unsigned i=0;i<7;++i)c.expected[i].function=rom[i];
  memset(&m.platform,0,sizeof(m.platform));
- assert(a733_mmc_platform_init(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider));
+ atomic_store(&m.power.provider.busy,1);
+ assert(a733_mmc_platform_init_reason(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
+     &m.power.rails,&m.power.provider)==A733_MMC_INIT_OK);
+ assert(m.platform.initialized&&!m.accesses&&atomic_load(&m.power.provider.busy));
+ atomic_store(&m.power.provider.busy,0);
  *pmic_model_word(&m.power,0x02000300)=0x0f3f3f33;
  m.power.pins.operations.write=observed_pin_write;
 }
@@ -52,6 +56,11 @@ int main(int argc,char **argv)
  setup_rom();struct a733_mmc_platform_config c=m.platform.config;
  struct a733_mmc_platform_ops ops=m.platform.ops;c.expected[2].function=3;
  memset(&m.platform,0,sizeof(m.platform));
+ const uint64_t report=a733_mmc_platform_init_report(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
+     &m.power.rails,&m.power.provider);
+ assert((unsigned)(report>>32)==(A733_MMC_INIT_MUX|(0x2fu<<8)));
+ assert((unsigned)report&&a733_mmc_platform_init_detail(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,
+     &m.power.rails,&m.power.provider)==(unsigned)report);
  assert(!a733_mmc_platform_init(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider));
  assert(!pf_writes);
  }

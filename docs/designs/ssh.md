@@ -26,10 +26,10 @@ moves the board's Wi-Fi network onto [the SunstoneOS TCP](../network-tcp.md); ev
   (`network/tcp/tcp.h:93-95`) with a listen backlog. Its sockets are two rings indexed by sequence number. The reserve,
   commit, peek and consume calls (`tcp.h:103-110`) give in-place access in at most two parts, so a sender can encrypt
   straight into the TX ring. BBR is the default congestion control ([the BBR design](tcp-bbr.md)).
-- **The network task** owns every socket and runs in the radio owner on core 0 (`net:docs/network-task.md`, "On the
-  board"). It opens listening sockets with `net_tcp_listen` and accepts with `net_tcp_accept` (`net:network/net.h:100,103`).
-  An application reaches a socket through a shared page and the two rings (`network/sockring.h`); the side that waits sets
-  a flag, and the other side wakes it only when the flag is set.
+- **The network task** owns every socket and runs in the radio owner. The board's network build places that owner
+  on core 5. The task opens listening sockets with `net_tcp_listen` and accepts with `net_tcp_accept`. An
+  application reaches a socket through a shared page and two rings. The side that waits sets a flag, and the other
+  side wakes it when the flag is set. [Network API](../../network/net.h) · [Build placement](../../cmake/service-mask.cmake)
 - **What a server needed, and now has.** The task woke one client task for every socket, and sockets were opened only
   by the radio owner on a request word from that one client, which connects and never listens
   (`apps/board/radio.c` `owner_serve`). Three additions serve an OS service ([section 2](#2-layers-and-placement)): a
@@ -67,9 +67,8 @@ must not be used for keys.
 
 ### Shell, tasks and the application
 
-- **No command interpreter or console exists.** `_read` returns `ENOSYS` (`runtime/newlib.c:111-116`); `_write`
-  reaches a weak `platform_puts`, which the eight-core platform does not define (`runtime/newlib.c:85`). There is no
-  process, file-descriptor table, environment or `exec`.
+- **The SSH channel supplies the console.** The engine edits a line and dispatches a command from its table.
+  SSH `exec` uses that table too. Each command runs in an existing task. [Channel engine](../../network/ssh/ssh_channel.c)
 - **One application per image** (`docs/application-guide.md:17`), linked into the image and started once; owners
   reclaim nothing when it ends (`docs/application-guide.md:436`). Applications run at EL0 in their own translation
   table but are trusted: kernel memory is writable from EL0 (`docs/application-guide.md:29-34`). Calls into the OS are
@@ -98,12 +97,12 @@ must not be used for keys.
 ## 2. Layers and placement
 
 ```
- host (ssh, sftp)                     core 0 (the service mask)                               cores 1 to 5
+ host (ssh, sftp)                         OS services                                    application cores
  +--------------+   Wi-Fi   +------------------------------------------------+   rings   +------------------+
- |  OpenSSH     | <=======> | radio owner: network task, TCP, TRNG           |           | application task |
+ |  OpenSSH     | <=======> | core 5 radio owner: network task, TCP, TRNG    |           | application task |
  +--------------+           |   ^ socket rings      ^ calls: listen, accept, |           | (its commands)   |
                             |   v                   v close, entropy         |           +------------------+
-                            | SSH service task: transport, authentication,   | <=======> channel rings
+                            | core 0 by default: SSH transport, auth,        | <=======> channel rings
                             |   connection, shell, SFTP                      |
                             |   -> SD owner (files)                          |
                             +------------------------------------------------+
@@ -115,9 +114,9 @@ must not be used for keys.
 - **The SSH service** (`apps/os/ssh.c`) is an OS service like the others: an image has it when its application lists
   `sunstone-a733-os-ssh` in `LIBRARIES`, which puts the `ssh` row in the image's start list
   (`apps/os/os-services.h`). Its task starts with the other services, on the service mask
-  (`A733_SMP_SERVICE_MASK`), at priority 3, below the radio owner's 4, so the network task's passes run first. It
-  serves once the application calls `ss_ssh_serve` (`include/sunstone_ssh.h`). The declaration gives the port,
-  connection capacities, login-key source and, for file service, the file buffer sizes.
+  (`A733_SMP_SERVICE_MASK`), at priority 3, below the radio owner's 4. The application calls `ss_ssh_serve`
+  with the port, connection capacities and login-key source. It also declares the buffers for card access,
+  shell history and the optional MicroPython service. [SSH service declaration](../../include/sunstone_ssh.h)
 - **Network calls.** The network task belongs to the radio owner, so the service asks the owner for a listening
   socket, each accept and each close, and for TRNG bytes, with a `struct sunstone_net_call` that it posts onto a
   lock-free list and the owner performs at its next pass (`apps/board/radio.c` `owner_calls`). The listener and its
@@ -203,8 +202,7 @@ tick, and each needs cache maintenance of its buffers. The AES instructions take
 already occupies and finish in the calling task. Measurements on other Cortex-A cores put AES-256-GCM with these
 instructions at about 2 to 4 cycles per byte, and a portable ChaCha20-Poly1305 at about 10 to 15; both figures are
 estimates for this chip until stage 6 measures them. At an SFTP rate of 30 MB/s on a 1.8 GHz core 0, the estimates
-give 3 to 7% of the core for AES-GCM and 17 to 25% for ChaCha20-Poly1305. Core 0 also carries the network task,
-which takes 40 to 80% of it at 250 Mbit/s, so the difference matters for bulk transfer. A client chooses the first
+give 3 to 7% of the core for AES-GCM and 17 to 25% for ChaCha20-Poly1305. A client chooses the first
 cipher in its own list that the server offers (RFC 4253 section 7.1), and OpenSSH lists ChaCha20-Poly1305 first. The
 server offers ChaCha20-Poly1305 first and `aes256-gcm@openssh.com` second, so a client chooses AES-GCM by naming it
 (`ssh -c aes256-gcm@openssh.com`) where bulk transfer's core 0 cost matters.
@@ -316,14 +314,11 @@ reach the client as channel data and `exit-status` (RFC 4254 section 6.10).
 
 - **Built-in commands** run in the SSH task on the service core. Each is a step function: it runs until it has
   written what the channel's window allows or has nothing more to do, and is called again when the window opens, input
-  arrives or its deadline passes. The SSH task never blocks in a command. The first set reads state only: `help`,
-  `uptime`, `stats` (where the previous connection's time went: the engine's input with decryption, its commands with
-  encryption, the copy to the socket, and the service's waits for input and for socket room, with the count of waits
-  of 10 ms or more; `apps/os/ssh.c` `struct conn_stats`, in images built with the CMake option `SUNSTONE_SSH_PROFILE`
-  only), `net` (the network task's counters and each connection's `stcp_info`), `load` (core time per task,
-  `include/core_load.h`), and `exit`. A server that serves files (below) adds the file commands `ls [PATH]`, `cat
-  FILE...`, `mv FROM TO`, `rm PATH...`, `mkdir PATH...` and `rmdir PATH...` (`network/ssh/ssh_commands.c`), over the
-  same volume and with the same paths as SFTP. A failure writes `NAME: PATH: reason` to standard error and exits 1.
+  arrives or its deadline passes. The engine provides `help`, `echo`, `cat` (stdin to stdout), `uptime`, `sleep`
+  and `exit`. A build with `SUNSTONE_SSH_PROFILE` adds `stats` for the previous connection's transfer and wait
+  times. A server that serves files also accepts `ls [PATH]`, `cat FILE...`, `mv FROM TO`, `rm PATH...`,
+  `mkdir PATH...` and `rmdir PATH...` on the SFTP volume. A file error writes the path and reason to stderr and
+  exits with status 1. [Built-ins](../../network/ssh/ssh_commands.c) · [Board commands](../../apps/os/ssh.c)
 - **Application commands** run in the application's own task, on its cores. Their channel is a pair of rings with the
   socket protocol of `network/sockring.h`: the SSH task is the kernel side and the application's task the other. An
   application command therefore reads and writes the channel as it would a stream socket, and the SSH task never runs
@@ -376,13 +371,70 @@ void ss_ssh_exit(struct ss_ssh_run *r, int status); /* the exit status, after th
   [the network stack's application sockets](network-stack.md#8-stages) on the same rings. When those land, a run
   becomes a stream socket for them and these calls remain as their names for a command.
 
-### The shell is a line editor over the command table
+### The shell runs stream commands
 
-A `shell` request starts a line editor on the channel. With a `pty-req` it echoes typed characters, handles
-backspace, Ctrl-C (discards the line or interrupts the running command), Ctrl-D (ends the session on an empty line),
-Ctrl-U, and writes CR LF for each line feed; without one it reads lines as sent. Each line is split into words at
-spaces, with double quotes grouping words, and the first word names the command. There is no pipe, redirection,
-variable or job control: a command runs to completion or until Ctrl-C, and the prompt returns.
+The line editor supports backspace, Ctrl-U, Ctrl-C, history, completion and Ctrl-D on an empty line.
+A terminal gets echo and CR LF output. A nonterminal channel accepts lines as sent.
+The shell and SSH exec use the same command parser. [Editor](../../network/ssh/ssh_editor.c) · [Parser](../../network/ssh/ssh_shell.c)
+
+Each shell channel owns its working directory, draft line and history. Up/down recall earlier lines and restore
+the draft when the user moves past the newest entry. Tab completes a command name at a command position, a registry
+name for an object argument, or a card path relative to the current directory. It inserts the common quoted prefix
+and lists the alternatives on ambiguity. History uses the session's declared history bytes and evicts whole lines.
+Exec requests start at the served root. Closing a channel discards its history.
+
+```text
+list      = pipeline { (";" | "&&") pipeline } [ ";" ]
+pipeline  = command { "|" command }
+command   = word { word | ("<" | ">" | ">>") word }
+```
+
+Single and double quotes group literal bytes, including empty arguments. Outside quotes, backslash quotes the
+next byte. Recognize the longest unquoted operator first, even adjacent to a word. There is no expansion step.
+Parse the whole line before opening files or running commands. Reject missing operands, unclosed quotes and two
+sources for one input or sinks for one output. A pipe connects stdout to the next stdin. Stderr stays on the
+channel. The pipeline returns its last stage's status, including a failed final file flush or close. Lists run left to right. `&&` runs the next pipeline on
+success and `;` runs it after either status. For example, `cd /logs && cat boot.txt | cat` reads the file only
+after changing directory succeeds.
+
+Each stage's stdin and stdout bind to a channel, pipe or file endpoint. A pipe edge is **one byte ring**. The producing
+stage reserves writable spans and commits bytes. The consumer peeks those same spans and consumes them. Wrap can
+split a span in two. This adds the ring storage and index updates, with no forwarding task, intermediate payload
+copy or separate socket. A single command still writes directly to the channel. Existing read/write calls wrap the
+span operations for commands that copy bytes themselves. Terminal translation happens only at the outer channel.
+[Command operations](../../network/ssh/ssh_channel.c) · [Ring spans and wait handshake](../../network/sockring.h)
+
+Allocate edges at pipeline admission from the endpoints' declared byte requirements. An edge satisfying two
+minimum capacities takes the larger one. The SSH service takes rings used by built-ins and the interpreter from
+the unified memory ledger. For an edge that an application reads or writes, the memory service maps the
+reservation into the application's address space and holds it until the last endpoint releases it. An application
+run uses that edge directly in its existing read/write API. Validate peer indices before using a span. A single application command keeps its existing queue. For a pipeline, reserve its application
+acceptors and interpreter together before starting stages. Waiting `ss_ssh_accept` calls supply application ring
+sizes. If admission cannot supply all workers, release the reservations and report busy. A single worker cannot drain its own blocked upstream command.
+
+The SSH task steps ready built-ins while other tasks wait or run. A stage retains its offset even within a formatted row and yields on
+empty input, full output, a pending owner request or an absolute deadline. Apply fair service across ready
+channels. Producer close supplies EOF after buffered bytes drain. Early consumer close wakes the producer with
+a broken pipe. Ctrl-C interrupts the entire pipeline (status 130) and cancels the rest of the line. In a standalone
+Python invocation it raises a catchable `KeyboardInterrupt`. At the friendly prompt it discards the interrupted
+draft and preserves subsequent keystrokes. Disconnect
+calls each live stop hook once, closes endpoints and frees each ring after its last user releases it.
+
+| Commands | Data source or action |
+| --- | --- |
+| `info [path]` | Enumerates typed objects or shows the named object, including application-published fields. |
+| `ps`, `top`, `load` | Task inventory and per-core task/CPU/IRQ counters. `ps` lists the current inventory. `top` and the core-load view compute deltas for their own interval. |
+| `free`, `lsdev`, `lsusb` | Memory ledger and heap, linked/granted devices and accelerators, and live USB attachment descriptors, respectively. |
+| `sensors`, `clocks`, `rails` | Thermal policy values and freshness, last verified clock values and rail records. These commands only read. |
+| `rt`, `irqs`, `accel` | Per-core wake maxima, jitter and misses for measured paths, IRQ counts by core and ID, and busy-time deltas for GPU, NPU, video and DMA engines. |
+| `net`, `wifi`, `bt` | Interface, socket, radio and controller publications. `ping` posts an asynchronous ICMP echo request to the network owner. `nslookup` uses the owner's resolver. Both return request results to the invoking command. [Network API](../../network/net.h) |
+| `dmesg`, `log -f`, `watch INTERVAL COMMAND` | Retained boot and runtime log, a private follow cursor, or a repeated command on an absolute deadline. A slow iteration skips elapsed periods. `watch` releases a completed iteration's resources before starting another. |
+| `ls`, `cd`, `pwd`, `cat [file]`, `mkdir`, `mv`, `rm` and file redirection | Use the channel's working directory and the SD owner's file adapter. Normalize `.` and `..` within the served root as SFTP does. Directory completion needs an owner directory iterator. Open `<` for reading, `>` for create/truncate and `>>` for create/append. Report open, flush and close errors. Issue blocking card calls outside the SSH task and enforce the session's write grant. |
+| `python`, `python path.py`, `python --raw` | Interpreter task on core 0 with the same command streams. File scripts use the card, and the `sunstone` module reads the registry. |
+| `help`, `echo`, `cat` without a path, `uptime`, `sleep`, `stats`, `exit`, `reboot` | Command table, arguments, stdin, monotonic clock, command deadline, SSH profile, channel status, or an explicit supervisor request, respectively. `reboot` wakes a returning application that set `ss_ssh.allow_restart`. Its main task observes `ss_ssh_restart_requested()`, drains SSH and files, then calls `ss_finish` to return the board to the boot ROM. Other lifetimes report restart unavailable. |
+
+`cd`, `exit` and `reboot` act on a shell or board. Run them only when the pipeline contains one command.
+File commands use the card volume and directory iterator supplied at server creation. [Board service](../../apps/os/ssh.c) · [Registry and qualification stages](system-information.md)
 
 ### SFTP
 
@@ -392,16 +444,17 @@ directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and nega
 without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules, and
 a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
 
-On the board the application gives the service the card in its declaration (`struct ss_ssh` `files` and
-`file_buffer_bytes`, `include/sunstone_ssh.h`), after it has enabled the card's writes with the runner's bounds. The
-service never runs the application's code, so it links its own FAT32 service and file calls; `network/ssh/ssh_files.c`
-maps the interface onto them. Before it answers `ss_ssh_serve`, it takes the files' flush buffers from the OS's memory
-and registers them with the SD owner so that the owner writes file data from them without a copy, finds the card's one
-FAT32 partition and sizes the volume's own memory from its boot sector (`fwr_probe`), and mounts the volume, recovering
-it if its dirty flag is set. The file calls run in the SSH task and every card request goes to the SD owner task
-(`apps/os/sd_owner.c`), which stays the card's one writer; the SSH task sleeps until each request is done, so the other
-connections wait for that request, at most one unit write of 0.35 to 0.75 s in the common case. `ss_ssh_stop` ends the
-connections, which closes their files, and unmounts the volume before the application closes the card:
+The application declares how many regular files can be open and how many bytes each write buffer holds
+(`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`). Before `ss_ssh_serve` answers, the service
+finds the card's FAT32 partition and sizes its mount from the boot sector. A writable mount reserves one
+flush buffer per declared file, registers the buffers with the SD owner for direct writes, and recovers a
+dirty volume. A read-only mount serves a clean volume without allocating flush buffers.
+
+The file worker serializes requests from SFTP, shell commands and Python. When the declared number of regular
+files is open, another open returns `EMFILE` until a client closes a file. Login can still read the private
+key policy through a separate FAT cursor. The SD owner carries out each card request. A common allocation-unit
+write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, drains the file worker and unmounts the
+volume before the application closes the card.
 
 | SFTP | Board file service | Gap |
 | --- | --- | --- |
@@ -440,24 +493,23 @@ the owner named. This stage waits for application sockets, stage 4 of [the netwo
 The real-time guarantees are judged on cores 1 to 7 ([scheduler realtime](scheduler-realtime.md); the service-core
 ruling of 2026-11-14 in [the handoff](../handoff.md), open decision on the service core). The server touches them only in these ways:
 
-- **Placement.** The SSH task is a service task with the default service affinity. Its wakes come from the network
-  task, the SD owner and its own deadline, all on the service mask, so it sends no software-generated interrupt to
-  cores 1 to 7. The only cross-core wakes it makes are to an application task that runs one of the application's
-  commands, which the application asked for.
+- **Placement.** The SSH task is a service task with the default service affinity. SSH and the network owner on core 5 can wake each other across cores.
+  An application command can also wake a task on its application core. Reading remote accounting lines adds
+  cache traffic without sending an interrupt to request a sample. [Service placement](../../cmake/service-mask.cmake)
 - **No page-table or cache maintenance.** The cipher and hashes run on the CPU in cached memory that the task already
   owns, so no buffer needs a clean or invalidate, and the server maps nothing; a page-table change would broadcast a
   TLB invalidation to every core. Its objects come from the heap, which grows in 2 MiB steps from the ledger
   (`runtime/newlib.c:16-23`); a connection's memory is allocated at accept, not per packet.
-- **No masked spans of its own.** The task uses task notifications and the ring protocol's atomics, and no critical
-  section.
+- **Command admission.** Application accept and teardown have short critical sections. Streaming uses task
+  notifications and the shared ring indices. [Application command service](../../apps/os/ssh.c)
 - **The shared L3.** All eight cores share the 1 MiB L3 (`docs/hardware/a733-facts.md`, CPU identity). An SFTP
   transfer streams its file and ring data through it and can evict a real-time task's lines, which raises that task's
   worst-case time. No placement avoids this. Stage 6 measures it: the latency workload's worst busy wake on cores 1 to
   7 during a full-rate SFTP transfer, against the same workload with an idle network, by the criterion of the
   service-core ruling (the maximum over three runs within 1 µs of the baseline's maximum).
 
-Core 0's own load is reported for each stage: the SSH task's time per transferred megabyte from `core_load`, beside
-the network task's.
+Report the SSH and network tasks' CPU time per transferred megabyte with the core each runs on. The existing
+`core_load` wrapper measures only core 0.
 
 ## 10. Host testing against OpenSSH
 

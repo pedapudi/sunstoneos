@@ -8,7 +8,9 @@
  * the interrupt and the application. The owner sleeps on its notification and on the precise timer (sunstone_deadline),
  * never on the tick. The owner and the interrupt handler share a bus only inside a kernel critical section, so the
  * engine needs no lock. A controller is held by this service from open until close, and never touched otherwise. */
-#include "sunstone_stack_callbacks.h"
+#ifdef SUNSTONE_SYSINFO
+#include "os_obs_devices.h"
+#endif
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
@@ -49,6 +51,9 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_IDLE, 
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ABORT, F_TIME };
 
 struct bus {
+#ifdef SUNSTONE_SYSINFO
+    struct os_obs_device obs;
+#endif
     const struct a733_i2c_bus_data *data;
     const struct sunstone_i2c_route *route;
     struct gicv3_spi gic;
@@ -127,9 +132,20 @@ int os_i2c_pins(struct a733_pin_handoff *pins)
 }
 
 /* --- failure and waiting -------------------------------------------------------------------------------------------- */
+/* A refused operation can record a fault and return to CLOSED. Interrupts
+ * also report failures; the observer copies the two fault words as a pair. */
+static void note(struct bus *b,unsigned step,uint32_t detail)
+{
+    if(!b->fault){
+        b->fault=step;b->fault_detail=detail;
+#ifdef SUNSTONE_SYSINFO
+        os_obs_port_fault(&b->obs,step,detail);
+#endif
+    }
+}
 static void fail(struct bus *b,unsigned step,uint32_t detail)
 {
-    if(!b->fault){b->fault=step;b->fault_detail=detail;}
+    note(b,step,detail);
     atomic_store_explicit(&b->live,0,memory_order_release);
     atomic_store_explicit(&b->phase,FAULT,memory_order_release);
 }
@@ -277,7 +293,7 @@ static int teardown(struct bus *b,enum stage stage,int check_idle,uint64_t limit
  * failure recorded. Only a teardown that itself fails retains the bus. */
 static void abandon(struct bus *b,enum stage stage,unsigned step,uint32_t detail)
 {
-    if(!b->fault){b->fault=step;b->fault_detail=detail;}
+    note(b,step,detail);
     b->open_failed=1;
     (void)teardown(b,stage,0,lease_now()+50000,now_us()+50000);
 }
@@ -424,6 +440,10 @@ static void owner_task_body(void)
                     else if(b->deadline_us<next)next=b->deadline_us;
                 }
             }
+#ifdef SUNSTONE_SYSINFO
+            unsigned state=atomic_load_explicit(&b->phase,memory_order_acquire);
+            os_obs_port_state(&b->obs,state);
+#endif
             if(phase!=CLOSED)all_closed=0;
         }
         if(quit&&all_closed)atomic_store_explicit(&quiesced,1,memory_order_release);
@@ -553,3 +573,14 @@ int ss_i2c_close(unsigned n)
     if(atomic_compare_exchange_strong_explicit(&b->command,&none,CLOSE_COMMAND,memory_order_acq_rel,memory_order_acquire))kick();
     return 0;
 }
+
+#ifdef SUNSTONE_SYSINFO
+int os_i2c_obs_start(void)
+{
+    for(unsigned i=0;i<A733_I2C_BUS_COUNT;++i){
+        if(!os_obs_device_register(&buses[i].obs,a733_i2c_bus_data(i)->name,OS_OBS_I2C,
+                                   owner && (routed_mask&(1u<<i)),1))return 0;
+    }
+    return 1;
+}
+#endif

@@ -234,7 +234,7 @@ static int dma_sync(void *cookie, uint8_t *b, size_t n, unsigned phase)
 /* Where an open or an enable stopped, for the application's report (ss_storage_diagnostic): [0] the stage, [1] a detail, [2] the first
  * failed bounds read (sector + 1), [3] the bounds reads made. For an open that stopped, [2] is INTID 193's state before the owner masked it
  * (bit 0 enabled, 1 pending, 2 active; stray handler entries << 8) and [3] its state after the mask settled. Stages: 1 declared or already open, 2 PMIC service, 3 descriptor memory,
- * 4 configure, 5 native binding, 6 platform init, 7 identification (detail: result), 8 card query (result), 9 interrupt and timer
+ * 4 configure, 5 native binding, 6 platform init (failed source line in 31:0, classified reason in 63:32), 7 identification (detail: result), 8 card query (result), 9 interrupt and timer
  * registration or irq arming (detail 1 platform, 2 or 3 GIC rearm), 10 and 11 not used, 12 GIC mask before the baseline, 37 to 42 the recovery of a failed read (37 restart refused, 38 identification again, 39 card query, 40 interrupt re-armed) or the re-opening of a card found at 1.8 V (41 its read, 42 its close), 30 to 36 a refused read, write or status request (detail: result | platform stage << 8 | platform fault << 16 | core error << 24), 20 enable preconditions, 21 blob copy, 22 blob parse, 23 bounds verify (detail: object state), 24 write binding. */
 uint64_t os_sd_diag[4];
 /* The PF bank's power-mode register, voltage status and selector, raw, as the first open found them at its baseline and as the reopen at
@@ -743,9 +743,9 @@ const struct os_large_device *os_large_device(void)
         if (!a733_mmc_platform_native_init_selected(&native, &providers.shared.locks, xTaskGetCurrentTaskHandle(), SUNXI_MMC_SD,
                 A733_MMC_EMMC_SDC2, SS_STACK_BIND(a733_mmc_native.admit, admit), &platform)) return DIAGP(5, 0);
         native.operations.dma_sync = SS_STACK_BIND(a733_mmc_platform_ops.dma_sync, dma_sync);
-        unsigned init_line = a733_mmc_platform_init_detail(&platform, &config, &native.operations,
+        uint64_t init_report = a733_mmc_platform_init_report(&platform, &config, &native.operations,
                 &native, &providers.shared.clocks, &providers.shared.pins, &providers.shared.rails, &providers.shared.pmic);
-        if (init_line) return DIAGP(6, init_line);
+        if (init_report) return DIAGP(6, init_report);
         opened = 1;
         /* Identification polls for up to a millisecond per wake and yields so that the PMIC task can answer. */
         for (;;) {
@@ -1072,6 +1072,13 @@ static int hw_set_write_region(uint8_t *base, size_t bytes)
     write_region = base; write_region_bytes = bytes;
     return 1;
 }
+static int release_write_region(uint8_t *base, size_t bytes)
+{
+    if (!base || write_region != base || write_region_bytes != bytes) return 0;
+    write_region = NULL;
+    write_region_bytes = 0;
+    return 1;
+}
 static int in_region(const uint8_t *p, size_t bytes)
 {
     uintptr_t a = (uintptr_t)p;
@@ -1174,6 +1181,7 @@ const struct os_sd_hw *os_sd_open_owner(void)
         .irq_counts = SS_STACK_BIND(os_sd_hw.irq_counts, hw_irq_counts),
         .close = SS_STACK_BIND(os_sd_hw.close, os_sd_close_owner),
         .closed = SS_STACK_BIND(os_sd_hw.closed, hw_closed),
+        .release_write_region = SS_STACK_BIND(os_sd_hw.release_write_region, release_write_region),
     };
     return &hw;
 }

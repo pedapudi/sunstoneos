@@ -25,6 +25,7 @@
 *****************************************************************************/
 /* Register sequences adapted from the pinned VIPLite 2 hardware/device code.
  * The native state machine owns bounded polling and retains resources on fault. */
+#include "sunstone_accel_obs.h"
 #include "a733_npu_controller.h"
 #include "sunstone_stack_callbacks.h"
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
@@ -52,6 +53,7 @@ static void diagnostic_timeout_note(struct a733_npu_controller *c,uint64_t elaps
 
 static int fail(struct a733_npu_controller *c, enum a733_npu_fault why)
 {
+    os_accel_event(OS_ACCEL_NPU, OS_ACCEL_FAULT, 0);
     c->state = A733_NPU_FAULT;
     c->fault = why;
     return 0;
@@ -109,6 +111,7 @@ static int trigger(struct a733_npu_controller *c)
 {
     if (!deadline(c) || !write_reg(c, 0x654, c->job.device)) return 0;
     SS_STACK_CALL(npu_controller_ops.barrier, c->ops.barrier)(c->cookie);
+    if (!c->bootstrap) os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SUBMIT, 0);
     return write_reg(c, 0x3a4, a733_npu_fetch_word(c->job.readable_bytes));
 }
 /* Before the bootstrap trigger only: the programmed configuration, full idle
@@ -345,12 +348,16 @@ enum a733_npu_state a733_npu_advance(struct a733_npu_controller *c, int sample_e
         }
         if (value & ~EVENT_DONE) { fail(c, A733_NPU_IRQ); return c->state; }
     }
+    if (!c->bootstrap) os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SIGNAL, 0);
     SS_STACK_CALL(npu_controller_ops.barrier, c->ops.barrier)(c->cookie);
     int finished = SS_STACK_CALL(npu_controller_ops.finish, c->ops.finish)(c->cookie, &c->job, canceled);
     if (finished != 1) {
         fail(c, finished < 0 ? A733_NPU_COUNTER : A733_NPU_MEMORY); return c->state;
     }
-    if (canceled) c->state = A733_NPU_CANCELED;
+    if (canceled) {
+        os_accel_event(OS_ACCEL_NPU, OS_ACCEL_CANCEL, 0);
+        c->state = A733_NPU_CANCELED;
+    }
     else if (c->bootstrap) {
         /* Preserve VIPLite's 10 us post-initialization settling delay
          * before publishing READY (vip_drv_hardware.c:848-850). */
@@ -358,7 +365,10 @@ enum a733_npu_state a733_npu_advance(struct a733_npu_controller *c, int sample_e
         if (!deadline(c)) return c->state;
         c->job.token = 0; c->state = A733_NPU_READY;
     }
-    else c->state = A733_NPU_DONE;
+    else {
+        os_accel_event(OS_ACCEL_NPU, OS_ACCEL_COMPLETE, 0);
+        c->state = A733_NPU_DONE;
+    }
     return c->state;
 }
 

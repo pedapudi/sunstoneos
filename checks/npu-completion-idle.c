@@ -11,6 +11,7 @@
  *   0x00004001 and waits of at most 0.25 us on the subsampling graph only. */
 #include "npu_runtime_queue.h"
 #include "a733_npu_idle.h"
+#include "sunstone_accel_obs.h"
 #include "sunstone_crumb.h"
 #include "strict_mmio.h"
 #include <assert.h>
@@ -33,6 +34,19 @@ static void host_crumb_fail(uint32_t site, uint32_t value, const void *caller)
 {
     (void)caller;
     if (!crumbs++) { crumb_site = site; crumb_value = value; }
+}
+
+static unsigned signals, completions;
+void os_accel_event(enum os_accel_source source, enum os_accel_event event, uint64_t value)
+{
+    assert(source == OS_ACCEL_NPU && !value);
+    if (event == OS_ACCEL_SIGNAL) {
+        assert(!signals && !completions);
+        ++signals;
+    } else {
+        assert(event == OS_ACCEL_COMPLETE && signals == 1 && !completions);
+        ++completions;
+    }
 }
 
 #include "npu_completion_extract.h"
@@ -75,11 +89,13 @@ static int scenario(uint32_t events, uint32_t busy, uint64_t settle)
     queue.runtime = &runtime; queue.claimed = 1; queue.frequency = FREQUENCY;
     queue.started = 0; queue.timeout_ticks = FREQUENCY; /* 1 s: the job deadline plays no part */
     clock_ticks = 0; crumbs = 0; crumb_site = crumb_value = 0;
+    signals = completions = 0;
     busy_word = busy; settle_at = settle;
     strict_mmio_define(regs, sizeof regs / sizeof regs[0]);
     regs[0].value = events;
     const int done = complete(&queue);
     assert(!strict_mmio_refusals());
+    assert(signals == (unsigned)done && completions == (unsigned)done);
     printf("events %#x busy %#x settle %llu: complete %d crumbs %u site %#x value %#x wait %llu busy_bits %#x\n",
            events, busy, (unsigned long long)settle, done, crumbs, crumb_site, crumb_value,
            (unsigned long long)queue.idle_wait_ticks, queue.idle_busy_bits);

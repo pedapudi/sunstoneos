@@ -14,7 +14,17 @@
  #if ( configNUMBER_OF_CORES > 1 )
     MRS x0, tpidr_el1
     AND x0, x0, 255
-@@ -1104,6 +1111,7 @@
+@@ -1099,6 +1106,9 @@
+ ERET
+ 
+ Start_First_Task:
++#ifdef SUNSTONE_SYSINFO_ACCOUNT
++   BL ssKernelAccountFirst
++#endif
+    /* Restore X5-X0 to their original values. */
+    LDP X4, X5, [SP], #0x10
+    LDP X2, X3, [SP], #0x10
+@@ -1115,6 +1125,7 @@
  vPortSaveTaskContext:
  portSAVE_CONTEXT
  RET
@@ -22,7 +32,17 @@
  
  /******************************************************************************
   * vPortRestoreTaskContext is used to start the scheduler.
-@@ -1189,6 +1197,11 @@
+@@ -1122,6 +1133,9 @@
+    .align 8
+    .type vPortRestoreTaskContext, % function
+ vPortRestoreTaskContext:
++#ifdef SUNSTONE_SYSINFO_ACCOUNT
++BL ssKernelAccountFirst
++#endif
+ .set freertos_vector_base, _freertos_vector_table
+ /* Install the FreeRTOS interrupt handlers. */
+ LDR X1, = freertos_vector_base
+@@ -1190,9 +1204,18 @@
  /* Maintain the interrupt ID value across the function call. */
  STP X0, X1, [ SP, # - 0x10 ] !
  
@@ -32,9 +52,17 @@
 +ORR X2, X2, #(1 << 56)
 +MSR TPIDRRO_EL0, X2
  savefuncontextgpregs
- /* Call the C handler. */
+-/* Call the C handler. */
++/* Call the C handler. X1 still holds the old nesting count. */
++#ifdef SUNSTONE_SYSINFO_ACCOUNT
++BL ss_account_irq_dispatch
++#else
  BL vApplicationIRQHandler
-@@ -1217,6 +1230,26 @@
++#endif
+ restorefuncontextgpregs
+ 
+ /* Disable interrupts. The FromISR mask functions can have cleared PSTATE.I.
+@@ -1218,6 +1241,26 @@
  CMP X1, # 0
  B.NE Exit_IRQ_No_Context_Switch
  
@@ -61,7 +89,7 @@
  /* Is a context switch required? */
  adrp    X0, ullPortYieldRequired
  add     X0, X0, :lo12:ullPortYieldRequired  /* X0 = &ullPortYieldRequired */
-@@ -1280,6 +1313,12 @@
+@@ -1281,6 +1324,12 @@
   * ERET with no DSB or ISB between. */
  LDP X4, X5, [ SP ], # 0x10 /* SPSR and ELR. */
  

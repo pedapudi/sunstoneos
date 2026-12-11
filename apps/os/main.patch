@@ -361,7 +361,12 @@
      }
  }
  #else
-@@ -396,28 +580,16 @@
+@@ -396,28 +580,21 @@
++#ifdef SUNSTONE_SMP_NEWLIB
++    /* The board starts newlib's task locks once before admitting the first task. */
++    extern void runtime_smp_init(void);
++    runtime_smp_init();
++#endif
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif

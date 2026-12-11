@@ -195,8 +195,6 @@ int a733_cpu_coherence_publish(uint64_t base, uint64_t bytes, uint64_t deadline)
 /* The virtual board has no cache to flush: it seals at EL1 and keeps the sealed session in .bss (apps/os/sealed.c). */
 int a733_cpu_coherence_flush(uint64_t base, uint64_t bytes, uint64_t deadline)
 { (void)base; (void)bytes; (void)deadline; return 1; }
-void *pvPortMalloc(size_t size) { (void)size; platform_panic("heap allocation", 0); }
-void vPortFree(void *p) { (void)p; }
 
 /* Shared peripheral interrupts: the interrupt controller of the A733 is not
  * here. The thermal sensor's interrupt is enabled and masked as a flag and
@@ -388,6 +386,10 @@ void kernel_main(void)
     put(&l, " epoch="); put_dec(&l, c.epoch); put(&l, " workload="); put_dec(&l, board_session_snapshot()->workload);
     put(&l, " t_us="); put_dec(&l, now_us());
     flush(&l);
+    /* This board creates its monitor before the production board's tasks.
+     * Admission of the first TCB already allocates its observation record. */
+    extern void runtime_smp_init(void);
+    runtime_smp_init();
     configASSERT(os_scheduler_tasks_prepare());
     configASSERT(xTaskCreateStaticAffinitySet(monitor, "board-monitor", 2048, NULL, 1, monitor_stack,
         &monitor_task, 1u << 1));

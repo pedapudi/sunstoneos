@@ -3,6 +3,7 @@
 #define SUNSTONE_SSH_INTERNAL_H
 
 #include "ssh.h"
+#include "ssh_editor.h"
 #include "a733_storage_digest.h"
 #include <sunstone_stack_callbacks.h>
 
@@ -93,12 +94,18 @@ struct ssh_cmd {
     struct ssh_chan *chan;
     int argc;
     char **argv;                /* argc + 1 pointers into words, allocated for each command line. */
-    char *words;
-    size_t words_bytes;
+    struct ssh_pipe *input, *output;
+    size_t input_bytes, output_bytes;
+    bool application_io;
     uint64_t state[4];
-    uint64_t wake_us;
-    bool running;
+    uint64_t wake_us, period_us, next_us;
+    bool started, finished, admitted, handles_interrupt;
+    int status;
 };
+
+/* Join adjacent commands with one appropriately sized and mapped edge. */
+struct ssh_pipe *ssh_pipe_connect(struct ssh_server *, struct ssh_cmd *producer, struct ssh_cmd *consumer,
+                                  size_t default_bytes);
 
 struct ssh_chan {
     struct ssh_chan *next;
@@ -115,7 +122,12 @@ struct ssh_chan {
     int exit_status;
     char *line;                 /* The shell's line being edited, config.line_bytes. */
     size_t line_len;
-    struct ssh_cmd cmd;
+    struct ssh_program *program;
+    char *cwd;
+    const char *diagnostic;
+    struct ssh_editor editor;
+    bool pending_lf, previous_cr;
+    uint64_t progress;
     struct ssh_sftp *sftp;
 };
 
@@ -184,6 +196,13 @@ const struct ssh_command *ssh_find_command(const struct ssh_server *s, const cha
  * server serves files. */
 const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i);
 
+bool ssh_duration_us(const char *text, uint64_t *out);
+int ssh_shell_start(struct ssh_chan *, const char *, size_t);
+void ssh_shell_poll(struct ssh_chan *, uint64_t *deadline);
+void ssh_shell_stop(struct ssh_chan *);
+const char *ssh_shell_cwd(const struct ssh_chan *);
+char *ssh_shell_path(struct ssh_chan *, const char *);
+void ssh_shell_free_path(struct ssh_chan *, char *);
 /* Channel input and output for the SFTP server: bytes taken from the input ring, and bytes sent as channel data. */
 size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n);
 size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);

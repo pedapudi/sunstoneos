@@ -30,15 +30,18 @@ int a733_irq_table_valid(void)
     }
     return 1;
 }
+int a733_irq_table_row(unsigned intid,unsigned core)
+{
+    if(intid<32 || intid>=SUNSTONE_BOARD_GIC_LINES)return -1;
+    const unsigned row=route_index[intid-32];
+    return row && a733_irq_routes[row-1].core==core ? (int)row-1 : -1;
+}
 int a733_irq_table_dispatch(unsigned intid,unsigned core)
 {
-    if(intid<32 || intid>=SUNSTONE_BOARD_GIC_LINES)return 0;
-    const unsigned row=route_index[intid-32];
-    if(!row)return 0;
-    const struct a733_irq_route *r=&a733_irq_routes[row-1];
-    if(r->core!=core)return 0;
+    int row=a733_irq_table_row(intid,core);
+    if(row<0)return 0;
     SS_STACK_ARRAY(a733_irq_route.handler,a733_irq_routes,handler);
-    SS_STACK_CALL(a733_irq_route.handler,r->handler)();
+    SS_STACK_CALL(a733_irq_route.handler,a733_irq_routes[row].handler)();
     return 1;
 }
 /* A733 numbers cores in MPIDR affinity level 1, so core c routes to Aff1=c. */

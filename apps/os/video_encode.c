@@ -8,6 +8,7 @@
  * the file), completion on INTID 80, then the end-of-image marker and the file's hash. Close masks INTID 80, detaches the master and runs the binding's
  * a733_video_encoder_close: module gate, bus gate, reset, then PLL_VE1 disabled; domain 3 stays ON. The service is the
  * decoder's (apps/os/video_decode.c) with the encoder's registers and one picture geometry; the two share no state. */
+#include "sunstone_accel_obs.h"
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
@@ -503,6 +504,7 @@ static void encode_record(void)
 }
 static int encode_fault(unsigned step,uint32_t value)
 {
+    os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_FAULT, 0);
     encode_record();
     return fault(step,value&0xffffffu);
 }
@@ -657,6 +659,7 @@ static int frame_start(struct ve_slot *f,unsigned seq)
     if(irq_arm()!=1)return -1;
     RECORD(if(seq==0)ve.info.encode.armed_ticks=ss_counter_ticks();)
     const uint64_t trigger=ss_counter_ticks();
+    os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_SUBMIT, 0);
     if(!ve.primed){
         if(a733_jpeg_encode_poll(r)<0||r->state!=A733_JPEG_ENCODE_WAIT)return encode_fault(VE_STEP_ENCODE_RUN,at(r));
     }else{
@@ -723,6 +726,7 @@ static int frame_finish(struct ve_slot *f,unsigned seq,uint32_t *bytes)
         if(!n)return encode_fault(VE_STEP_ENCODE_STATUS,bits);
         *bytes=(uint32_t)n;f->done.status=status;
     }
+    os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_COMPLETE, 0);
     (void)seq;
     return 1;
 }
@@ -938,6 +942,7 @@ static int h264_start(struct ve_slot *f)
     if(h264_advance_to(A733_H264_ENCODE_TRIGGER)!=1)return encode_fault(VE_STEP_ENCODE_RUN,h264_at());
     if(irq_arm()!=1)return -1;
     const uint64_t trigger=ss_counter_ticks();
+    os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_SUBMIT, 0);
     if(a733_h264_encode_poll(&h->run)<0||h->run.state!=A733_H264_ENCODE_WAIT)return encode_fault(VE_STEP_ENCODE_RUN,h264_at());
     f->done.trigger_ticks=trigger;
     atomic_fetch_add(&ve.started,1);
@@ -956,6 +961,7 @@ static int h264_finish(struct ve_slot *f)
     uint32_t after=0;
     if(o->write(&ve.h264.plat,VE_TOKEN,0xb1c,r->status&15u,ve.limit)!=1||o->read(&ve.h264.plat,VE_TOKEN,0xb1c,&after,ve.limit)!=1||(after&15u))
         return encode_fault(VE_STEP_ENCODE_STATUS,after);
+    os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_COMPLETE, 0);
     return 1;
 }
 static void h264_publish(struct ve_slot *f,unsigned seq,uint64_t finish_from)
@@ -1144,6 +1150,7 @@ void os_video_encode_irq(void)
     atomic_fetch_add_explicit(&ve.irq_count,1,memory_order_relaxed);
     if(atomic_exchange_explicit(&ve.armed,0,memory_order_acq_rel)){
         ve.irq_ticks=ss_counter_ticks();
+        os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_SIGNAL, 0);
         atomic_store_explicit(&ve.irq_seen,1,memory_order_release);
     } else atomic_fetch_add_explicit(&ve.stray,1,memory_order_relaxed);
     if(owner)vTaskNotifyGiveIndexedFromISR(owner,SS_NOTIFY_DEADLINE,&woken);
@@ -1164,6 +1171,7 @@ int os_video_encode_start(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_VIDEO_ENCODE))return 1;
+    os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_ADMIT, 0);
     SS_STACK_TARGET(os_quiesce.step, quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&video_encode_quiesce))return 0;

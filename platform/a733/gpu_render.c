@@ -7,6 +7,7 @@
  * commands are the native renderer's (drivers/gpu/pvr_render_service.c),
  * which match pvr_queue.c's. */
 #include "sunstone_stack_callbacks.h"
+#include "sunstone_accel_obs.h"
 #include "a733_gpu_render.h"
 #ifdef SUNSTONE_GPU_VULKAN
 #include "a733_gpu_vulkan.h"
@@ -188,6 +189,8 @@ static void collect_target(struct a733_gpu_render *r)
 
 static void finish(struct a733_gpu_render *r, unsigned result, unsigned detail, unsigned line)
 {
+    if (result!=GPU_QUEUE_OK)
+        os_accel_event(OS_ACCEL_REPLAY,result==GPU_QUEUE_REFUSED?OS_ACCEL_CANCEL:OS_ACCEL_FAULT,0);
     r->result.result = (uint16_t)result; r->result.detail = (uint16_t)detail; r->line = line;
     collect_target(r);
     /* A refusal leaves the device in service; only a fault ends replays. */
@@ -816,6 +819,7 @@ static int step(struct a733_gpu_render *r)
          * its interrupt reports. */
         if (k == PVR_CCCB_AGAIN) return 0;
         if (k != PVR_CCCB_OK) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
+        os_accel_event(OS_ACCEL_REPLAY, OS_ACCEL_SUBMIT, 0);
         r->kicked = counter();
         if (r->request.fence_probe == 1) {
             uint64_t kicked_us;
@@ -867,6 +871,7 @@ static int step(struct a733_gpu_render *r)
             /* The final fragment signals its Mesa binary fence and then the
              * queue timeline in the same UPDATE. Both must be visible. */
             if (!pvr_job_sync_completed(&r->current->submitted)) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
+            os_accel_event(OS_ACCEL_REPLAY, OS_ACCEL_COMPLETE, 0);
             pvr_job_sync_retire(&r->current->submitted);
             if (r->syncs.joins && !pvr_job_sync_progress(&r->syncs)) return fault(r, GPU_QUEUE_SERVICE, __LINE__);
             r->phase = INVALIDATE;

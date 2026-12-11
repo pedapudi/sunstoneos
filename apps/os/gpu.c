@@ -1,6 +1,7 @@
 /* OS GPU device ownership, thermal transitions and returning-image proof.
  * Application programs and data leases enter through gpu_queue.h. */
 #include "sunstone_stack_callbacks.h"
+#include "sunstone_accel_obs.h"
 #include "os.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_crumb.h"
@@ -839,6 +840,7 @@ int os_gpu_queue_start_entry(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_GPU))return 1;
+    os_accel_event(OS_ACCEL_COMPUTE, OS_ACCEL_ADMIT, 0);
     if(!ss_application.main||!os_application_main_task())return 0;
     os_gpu_client_task=os_application_main_task();
     /* The service core takes the GPU's interrupt and its worker, so their work stays off the application's cores
