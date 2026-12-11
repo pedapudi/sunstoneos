@@ -18,6 +18,18 @@ LOCAL_SOURCE_HASHES={
  'src/imagination/pco/pco_nir_sync.c':'a79650155605cb95b0fa0f57bd1ca8377d07c9096456549e444afd765fbabfe0',
  'src/imagination/pco/pco_trans_nir.c':'a25cd9853a00759517c1787946d54689c2a092f14910cc055e5518d444b24025',
 }
+# The source combinations checked with the local-memory adapter. Use the
+# pinned lowering or the corresponding Mesa overlay's exact source.
+LOCAL_COMPUTE_OVERLAY={
+ **LOCAL_SOURCE_HASHES,
+ 'src/imagination/pco/pco_trans_nir.c':'c5e57e4ba21402eb4d101bebadec253404948a22837cd00978a913cc46f2d19a',
+}
+LOCAL_WORKLOAD_OVERLAY={
+ **LOCAL_COMPUTE_OVERLAY,
+ 'src/imagination/pco/pco_nir.c':'470c675b5a27daf1a0113961e9048835d32a304613078ffc5c449db8c64a9ea5',
+ 'src/imagination/pco/pco_nir_io.c':'89b8bc80613bfb1302b769af566724f930c13e60cb65b9b3e8b2824bd4e411e8',
+ 'src/imagination/pco/pco_trans_nir.c':'ca0622e22f9b95c72e90c5d0092d201ea82e498c00a36f67c7d2d2f48b44429b',
+}
 CODE=4032
 # A native session program (--session) has no package: its code is linked
 # into the image and copied into two 4 KiB program pages at session open.
@@ -32,8 +44,8 @@ def run(command,cwd,out,name,env=None):
     if p.returncode:raise ValueError(name+' failed; inspect '+str(out/(name+'.log')))
     return p.stdout,p.stderr
 
-def upstream_binary(build,out,compiler=None):
-    env={**os.environ,'PCO_DEBUG':'no_pred_cf'}
+def upstream_binary(build,out,compiler=None,predicated_cf=False):
+    env={**os.environ,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf'}
     command=[str(compiler or build/'src/imagination/pco/uscgen/pco_clc'),str(out/'kernel.spv'),str(out/'upstream.h'),str(out/'upstream.c')]
     run(command,build,out,'upstream-usc',env)
     arrays=re.findall(r'static const uint32_t \w+\[\d+\] = \{(.*?)\};',(out/'upstream.c').read_text(),re.S)
@@ -111,7 +123,7 @@ def grid_compiler_source(original,mesa,local_memory=False,vtxins=GRID_VTXINS):
             'struct pvr_device_runtime_info dev_runtime_info = { .cdm_max_local_mem_size_regs = 4096 };')
     return source.replace('   pco_postprocess_nir(ctx, nir, data);','   pco_postprocess_nir(ctx, nir, data);'+allocation)
 
-def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_program=False,inline_arguments=False):
+def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_program=False,inline_arguments=False,predicated_cf=False):
     """Compile a supported GPU profile and check its resource metadata.
 
     inline_arguments: a profile 3 queue program for GPU_QUEUE_ABI_GRID_INLINE,
@@ -121,9 +133,11 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
        (inline_arguments and (profile!=3 or not queue_program)):raise ValueError('Unsupported register/dispatch ABI')
     source,mesa,build,out=map(lambda p:Path(p).resolve(),(source,mesa,build,out))
     out.mkdir(parents=True,exist_ok=True)
+    local_source_hashes = {}
     if profile==4:
-        for name,sha in LOCAL_SOURCE_HASHES.items():
-            if digest((mesa/name).read_bytes())!=sha:raise ValueError('Pinned local-memory compiler source differs: '+name)
+        local_source_hashes={name:digest((mesa/name).read_bytes()) for name in LOCAL_SOURCE_HASHES}
+        if local_source_hashes not in (LOCAL_SOURCE_HASHES, LOCAL_COMPUTE_OVERLAY, LOCAL_WORKLOAD_OVERLAY):
+            raise ValueError('Pinned local-memory compiler source combination differs')
     original=(mesa/'src/imagination/pco/uscgen/pco_clc.c').read_bytes()
     if digest(original)!=CLC_HASH:raise ValueError('Pinned Mesa pco_clc source differs')
     # Instrument only metadata export; compilation passes and code output stay upstream.
@@ -198,7 +212,7 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     clc=[str(build/'src/compiler/clc/mesa_clc'),'-o',str(out/'kernel.spv'),str(source),'--']
     clc+=['-I'+str(mesa/x) for x in includes]+['-I'+str(build/'src/imagination'),'-cl-std=cl2.0','-D__OPENCL_VERSION__=200','-DHAVE___BUILTIN_FFS','-DHAVE___BUILTIN_CLZ','-DNDEBUG']
     commands.append(clc);run(clc,build,out,'spirv')
-    env={**os.environ,'PCO_DEBUG':'no_pred_cf','PYTHONDONTWRITEBYTECODE':'1'}
+    env={**os.environ,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf','PYTHONDONTWRITEBYTECODE':'1'}
     cmd=[str(out/'pco_clc_metadata'),str(out/'kernel.spv'),str(out/'kernel.h'),str(out/'kernel.c')]
     commands.append(cmd);_,err=run(cmd,build,out,'usc',env)
     lines=re.findall(r'^SUNSTONE_META (.*)$',err,re.M)
@@ -220,7 +234,7 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     if not queue_program and len(blob) - 8 > (SESSION_CODE if session else CODE - (32 if profile == 3 else 0)):
         raise ValueError('USC exceeds the diagnostic payload')
     if blob[:2]!=bytes(meta[:2]) or blob[2:5]!=precomp_prefix(meta)[2:5]:raise ValueError('Metadata/header disagreement')
-    upstream,command=upstream_binary(build,out,reference_compiler)
+    upstream,command=upstream_binary(build,out,reference_compiler,predicated_cf)
     commands.append(command)
     if upstream!=blob:raise ValueError('Instrumented compiler changed USC bytes')
     sysvals=[]
@@ -244,8 +258,9 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
       'metadata_export_source_sha256':digest(patched.encode()),'commands':commands,
       'source_bounds':'Native package validation checks the selected format and resource bounds.'}
     if profile==4:
-        manifest['local_source_hashes']=LOCAL_SOURCE_HASHES
+        manifest['local_source_hashes']=local_source_hashes
         manifest['source_bounds']='Native queue admission checks descriptor and resource bounds; source review establishes accesses and uniform barriers.'
+    if predicated_cf:manifest['predicated_cf']=True
     if inline_arguments:manifest['queue_abi']='grid_inline'
     if queue_program:
         manifest['queue_program']=True
@@ -348,9 +363,10 @@ if __name__=='__main__':
     c.add_argument('--session',action='store_true',help='Grid profile without a package: code linked into the image')
     c.add_argument('--queue-program',action='store_true',help='Grid profile with a gpu_queue_program descriptor in program.h')
     c.add_argument('--inline-arguments',action='store_true',help='With --queue-program: the argument block in unified registers 0-1 and 4-5 (GPU_QUEUE_ABI_GRID_INLINE)')
+    c.add_argument('--predicated-cf',action='store_true',help='Allow PCO to predicate eligible control flow')
     b=sub.add_parser('package')
     for x in ('program','manifest','input','output'):b.add_argument('--'+x,type=Path,required=True)
     for x in ('output-bytes','input-header-bytes','input-element-bytes','output-element-bytes'):b.add_argument('--'+x,type=int,required=True)
     a=p.parse_args()
-    if a.operation=='compile':compile_program(a.source,a.mesa,a.build,a.output,a.ninja,a.profile,a.session,a.queue_program,a.inline_arguments)
+    if a.operation=='compile':compile_program(a.source,a.mesa,a.build,a.output,a.ninja,a.profile,a.session,a.queue_program,a.inline_arguments,a.predicated_cf)
     else:a.output.write_bytes(package(a.program,a.manifest,a.input,a.output_bytes,a.input_header_bytes,a.input_element_bytes,a.output_element_bytes))
