@@ -1760,7 +1760,7 @@ def native_stack_proofs(image, roots):
         report.update(depths(image, {**spec, 'roots': group, 'bounded': json.loads(limits)}))
     return report
 
-def write_native_sizes(image, verify, task_report=None):
+def write_native_sizes(image, verify, task_report=None, require_complete=False):
     path = image.path
     address = image.target(IDLE)
     if address not in image.frames:
@@ -1776,6 +1776,11 @@ def write_native_sizes(image, verify, task_report=None):
         results = graph[IDLE]
         if results['status'] != 'proven':
             raise ValueError('\n  '.join(['incomplete passive idle call path', *results['errors']]))
+        if require_complete:
+            incomplete = [f'{name}: {error}' for name, result in graph.items()
+                          if result['status'] != 'proven' for error in result['errors']]
+            if incomplete:
+                raise ValueError('\n  '.join(['incomplete native task call paths', *incomplete]))
         symbols = elf.get_section_by_name('.symtab')
         values = {name: image_symbol(symbols, name)['st_value'] for name in
                   ('__tdata_start', '__tbss_end', '__tls_align', 'os_task_stack_alignment', 'os_task_stack_check_bytes')}
@@ -1845,6 +1850,7 @@ def main():
     parser.add_argument('--report', type=Path, help='write the native passive idle proof')
     parser.add_argument('--task-report', type=Path, help='write native task paths and allocation sizes')
     parser.add_argument('--verify', action='store_true', help='check native size words without modifying the image')
+    parser.add_argument('--require-complete', action='store_true', help='reject every incomplete native task proof')
     parser.add_argument('--kcfi-image', type=Path, help='type-check registrations using a matching Clang KCFI build')
     parser.add_argument('--kcfi-object', type=Path, action='append', default=[],
                         help='KCFI object declaring the C ABI of a linked assembly or prebuilt target')
@@ -1857,6 +1863,8 @@ def main():
         parser.error('--spec and --native are mutually exclusive')
     if args.spec and not args.output:
         parser.error('--spec requires --output')
+    if args.require_complete and not args.native:
+        parser.error('--require-complete requires --native')
     if (args.kcfi_object or args.kcfi_objects) and not args.kcfi_image:
         parser.error('KCFI objects require --kcfi-image')
     try:
@@ -1868,7 +1876,7 @@ def main():
             count = verify_callback_types(image, Image(args.kcfi_image), objects)
             print(f'PASS linked callback types: {count} slots')
         if args.native:
-            result = write_native_sizes(image, args.verify, args.task_report)
+            result = write_native_sizes(image, args.verify, args.task_report, args.require_complete)
             if args.report:
                 args.report.write_text(json.dumps(result, indent=2) + '\n')
             print(f'PASS passive idle stack: {result["stack_bytes"]} bytes')

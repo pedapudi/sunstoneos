@@ -29,5 +29,6 @@ if __name__ == '__main__':
         parser.error('--kcfi-image and --kcfi-objects must be supplied together')
     command = [sys.executable, '-B', str(ROOT / 'tools/task-stack-depth.py'), str(args.image), '--native', '--verify']
     if args.kcfi_image:
-        command.extend(('--kcfi-image', str(args.kcfi_image), '--kcfi-objects', str(args.kcfi_objects)))
+        command.extend(('--require-complete', '--kcfi-image', str(args.kcfi_image),
+                        '--kcfi-objects', str(args.kcfi_objects)))
     subprocess.run(command, check=True)
