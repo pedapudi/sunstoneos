@@ -64,7 +64,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-38 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+39 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -106,4 +106,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796944171947072133-03bafe1c` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.875 s, first_link 3.86216e+06 us, restored_link 2.59998e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944506265424915-fd9f5b90` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | passed | run_total 31.876 s, first_link 3.06133e+06 us, restored_link 2.34998e+06 us, peripheral_link 4.73518e+06 us, application_elapsed 1.06691e+07 us, fresh_bonds 2, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 1, protected_reads 1, protected_writes 1 |
 | `1796951936455356517-f5c463a0` | 2026-12-11 | 3-1 | `d3773144e2f7` | returned | failed | run_total 23.641 s, application_connected_interval 13.75 ms, parameter_updates 1, notification_count 100, received_payload 20000 B, notification_span 377.537 ms, payload_rate 52445 B/s, uart_interrupts 609, fifo_mean 22.598 us, fifo_max 41.083 us, fifo_interrupted 11, hci_event_mean 0.221 us, owner_event_mean 0.615 us, hci_acl_mean 0.111 us, owner_acl_mean 0.971 us, frame_to_notification_mean 12.416 us, frame_to_notification_max 14.292 us, frame_to_scan_report 14.333 us, notification_overflow 0 |
+| `1796952524268112456-f851577c` | 2026-12-11 | 3-1 | `e9c755c87482` | watchdog-reset | failed | run_total 43.138 s, peer_channels 0 |
 <!-- evidence-table:end -->
