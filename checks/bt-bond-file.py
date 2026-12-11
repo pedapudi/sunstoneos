@@ -9,15 +9,27 @@ import subprocess
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ['checks/bt-bond-file.c', 'drivers/bluetooth/sunstone_ble_bonds.c',
-           'drivers/bluetooth/bt_le_security.c',
-           'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
-           'apps/bluetooth-hid-check/bond_card.c']
-CHECK_INPUTS = SOURCES + ['include/sunstone_ble.h', 'include/sunstone_bonds.h',
-                         'drivers/bluetooth/bt_bond_record.h', 'include/bt_le_security.h',
-                         'include/bt_le.h', 'include/bt_smp.h', 'include/sunstone_fs.h',
-                         'include/fat32_rw.h', 'include/fat32_dir.h', 'include/sunstone_storage.h',
-                         'include/sunstone_app.h', 'apps/bluetooth-hid-check/bond_card.h']
+CHECK_INPUTS = [
+    'checks/bt-bond-file.c',
+    'drivers/bluetooth/sunstone_ble_bonds.c',
+    'drivers/bluetooth/bt_le_security.c',
+    'drivers/storage/fat32_rw.c',
+    'drivers/storage/sunstone_fs.c',
+    'apps/bluetooth-hid-check/bond_card.c',
+    'include/sunstone_ble.h',
+    'include/sunstone_bonds.h',
+    'drivers/bluetooth/bt_bond_record.h',
+    'include/bt_le_security.h',
+    'include/bt_le.h',
+    'include/bt_smp.h',
+    'include/sunstone_fs.h',
+    'include/fat32_rw.h',
+    'include/fat32_dir.h',
+    'include/sunstone_storage.h',
+    'include/sunstone_app.h',
+    'apps/bluetooth-hid-check/bond_card.h',
+]
+SOURCES = [name for name in CHECK_INPUTS if name.endswith('.c')]
 GATE_RUNS = [['--output', '{output}']]
 
 
