@@ -51,6 +51,9 @@ def indexed_smadds(directory):
 
 def final_groups(directory):
     log = (directory / 'usc.log').read_text()
+    evidence = 'shader ir local-memory compiler evidence:\n'
+    if evidence in log:
+        return log.split(evidence, 1)[1].split('\nSUNSTONE_META ', 1)[0]
     return log.split('shader ir after passes:\n', 1)[1].split('\nCS shader:', 1)[0]
 
 
