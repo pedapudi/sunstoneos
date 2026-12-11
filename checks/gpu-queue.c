@@ -96,7 +96,7 @@ static void fast_cases(unsigned);
 static void independent_cases(const struct gpu_queue_context_config *);
 static void independent_recovery(const struct gpu_queue_context_config *);
 static void fast_peer(void);
-enum { FAST_MODEL_JOBS = 9 };
+enum { FAST_MODEL_JOBS = 64, CASE77_JOBS = 9 };
 static struct gpu_queue_job fast_job(unsigned,unsigned);
 
 /* GPU and firmware model state. */
@@ -786,7 +786,8 @@ static void client(void *unused)
 #endif
     struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52?200000:1000000,.program=&program,.lease_count=4};
     if (c>=53 && c<=68) creation.outstanding_jobs=4;
-    if (c==77) creation.outstanding_jobs=FAST_MODEL_JOBS;
+    if (c==77) creation.outstanding_jobs=CASE77_JOBS;
+    if (c==81) creation.outstanding_jobs=FAST_MODEL_JOBS;
     if (c == 78) {
         /* The PDS terminator occupies the next page at 0xda001f0000. */
         creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;
@@ -1169,7 +1170,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 80 && gpu_queue_case != 76);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 81 && gpu_queue_case != 76);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();

@@ -542,13 +542,15 @@ static int direct_wait_core(struct pvr_compute_queue *q, struct gpu_queue_contex
             direct_wait_clear(&q->clients[c.client].waiter);
             return woke < 0 ? GPU_QUEUE_FAULT : GPU_QUEUE_TIMEOUT;
         }
+        const int completed_now = target <= atomic_load_explicit(&q->fast.completed, memory_order_acquire);
 #ifdef SUNSTONE_GPU_FAST_TIMING
         uint64_t resumed;
         __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(resumed) :: "memory");
-        if (target <= atomic_load_explicit(&q->fast.completed, memory_order_acquire))
+        if (completed_now)
             atomic_store_explicit(&q->clients[c.client].last_wake, resumed, memory_order_release);
 #endif
-        direct_wait_clear(&q->clients[c.client].waiter);
+        if (!completed_now || atomic_load_explicit(&q->clients[c.client].waiter, memory_order_acquire))
+            direct_wait_clear(&q->clients[c.client].waiter);
     }
 }
 #ifdef SUNSTONE_A733_OS
