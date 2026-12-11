@@ -12,7 +12,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c', 'apps/os/sd_hw.h',
-                'apps/os/large_load.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h']
+                'apps/os/large_load.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
+                'include/sunstone_stack_callbacks.h']
 
 
 def function(source, name):
@@ -34,6 +35,7 @@ PREAMBLE = r'''
 #include <stdlib.h>
 #include "quiesce.h"
 #include "fat32_rw.h"
+#include "sunstone_stack_callbacks.h"
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)0x1234)
 static int requested, failing;
