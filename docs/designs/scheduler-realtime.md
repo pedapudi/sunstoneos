@@ -42,7 +42,8 @@ medium-priority interferers has no isolated physical test.
 ## The global tick has one owner
 
 [The configuration](../../include/FreeRTOSConfig.h#L35) selects preemption, time
-slicing, eight priorities and a 1 kHz tick. [CPU0 programs the physical generic
+slicing and a 1 kHz tick. The image sets its priority count from the
+standard priority range and the application's declaration. [CPU0 programs the physical generic
 timer](../../platform/a733-smp-cached/platform.c#L122), and only [CPU0 private
 peripheral interrupt 30 (PPI30) advances global time](../../platform/a733-smp-cached/platform.c#L146).
 Secondaries receive scheduler software-generated interrupts (SGIs) and [execute
@@ -565,3 +566,14 @@ notification index zero. Registered tasks must not be deleted. The caller rechec
 its device predicate after every result, including expiry. Overshoot distributions,
 burst expiry, cancellation and cross-core delivery are unmeasured, and the
 scheduler tick rate does not satisfy this requirement.
+
+### Application workers use the local deadline heap without a slot
+
+The application main task keeps a slot that the supervisor reads to verify a
+wait. A worker can wait without registering a slot. On CPUs 1–7 the worker
+uses the same kernel timer wait as the main task, with the application's
+deadline notification index. This path also serves the GPU peer and SSH stream
+waits. When the kernel declines the local wait on CPU0, the worker waits on
+that notification with a timeout rounded up past its deadline. A precise wait
+moves with the task if the scheduler migrates it. Application event waits
+publish the waiter before rechecking the event predicate.

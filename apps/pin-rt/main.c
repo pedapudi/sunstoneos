@@ -12,6 +12,7 @@
  * It runs on core 2 (pinned here) with the default stack and progress window.
  * apps/pin-rt/host.py decodes the record. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_gpio.h"
 #include "sunstone_pwm.h"
 #include "FreeRTOS.h"
@@ -86,6 +87,7 @@ static atomic_uint load_level;
 static volatile uint64_t load_pass[8];
 static uint64_t load_mem[8][LOAD_WORDS];
 static StaticTask_t load_tcb[8];
+SS_LINKED_TASKS(workers, load_tcb);
 static StackType_t load_stack[8][256];
 static TaskHandle_t load_task[8];
 static void load_worker(void *argument)

@@ -15,6 +15,7 @@
  *   LARGE_6G_PROBE 3: a task that runs in no application space reads the region's first byte: a fault.
  * Probes 1 to 3 first read the region's first and last words, so a fault they report is the probe's own. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 
@@ -131,6 +132,7 @@ _Static_assert(sizeof(struct result) == 512, "result size is the --result-bytes 
 
 #if LARGE_6G_PROBE == 3
 static StaticTask_t intruder_state;
+SS_LINKED_TASKS(workers, intruder_state);
 static StackType_t intruder_stack[512];
 static volatile uint8_t *intruder_target;
 static void intruder(void *unused)

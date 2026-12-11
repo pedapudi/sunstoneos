@@ -16,7 +16,7 @@ enum { NEW, ACQUIRED, BUILT, BOUND, FAILED, REBUILDING };
 #define USC_HEAP_BYTES (UINT64_C(1) << 32)
 #define BLOCK GPU_QUEUE_LEASE_ALIGN
 #define LEASE_ADDRESS_BYTES (UINT64_C(1) << 36)
-static const uint32_t context_bytes[PVR_COMPUTE_QUEUE_OBJECTS] = {232, 4, 32, 1024u, 32, 64};
+static const uint32_t context_bytes[PVR_COMPUTE_QUEUE_OBJECTS] = {232, 4, 32, PAGE, 32, 64};
 /* Firmware PDS and USC heap bases, programmed by the firmware's system
  * initialization, and the general heap of the pinned native profile. */
 static const uint64_t heap_base[3] = {UINT64_C(0xda00000000), UINT64_C(0xe000000000), UINT64_C(0x8000000000)};

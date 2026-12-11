@@ -15,7 +15,9 @@ struct slot {
     _Alignas(64) uint64_t payload[REL_WORDS];
 };
 static struct slot slots[REL_CORES];
+#include "sunstone_task_capacity.h"
 static StaticTask_t tasks[REL_CORES];
+SS_LINKED_TASKS(workers, tasks);
 static StackType_t stacks[REL_CORES][1024];
 static TaskHandle_t handles[REL_CORES];
 static atomic_uint started,done[REL_CORES];

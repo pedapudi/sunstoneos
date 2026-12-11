@@ -1,4 +1,5 @@
 #include "quiesce.h"
+#include "sunstone_task_capacity.h"
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
  * this consumer owns one fixed RAM reservation, startup row and client slot. */
 #include "os.h"
@@ -52,6 +53,8 @@ static struct os_npu_application {
     unsigned attempted,started,opened,jobs;
     uint32_t window_ms; /* the reply wait window of the last call */
 } npu;
+SS_LINKED_TASKS(npu_boot_and_client, npu.device->tasks);
+SS_LINKED_TASKS(npu_service, npu.device->runtime.service.worker_state);
 /* The runtime and its service: EL1 code only (the NPU's own tasks, the queue's supervisor call and admission). */
 #define RT (npu.device->runtime)
 /* The EL1-private metadata of the runtime, the service and the queue adapter (include/npu_pool.h, struct npu_meta): memory that

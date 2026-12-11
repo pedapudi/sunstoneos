@@ -280,8 +280,9 @@ for name,fail_step,mutation in cases:
   (a.output/(name+'-result.bin')).write_bytes(u.mem_read(result_address,56))
   if thermal_layout is not None:
    # The table's rows, which os_thermal_start takes from the ledger below 4 GiB: a 60 s session's 602.
-   rl=thermal_layout['readings'];u.mem_map(0x80100000,0x9000)
-   put(rl['address']+rl['members']['rows'],0x80100000,8);put(rl['address']+rl['members']['capacity'],602)
+   rows_address=SCRATCH + 0x20000
+   rl=thermal_layout['readings'];u.mem_map(rows_address,0x9000)
+   put(rl['address']+rl['members']['rows'],rows_address,8);put(rl['address']+rl['members']['capacity'],602)
    policy=field(im.address('thermal','apps/os/thermal.c'),'os_thermal_service','policy')
    sf(policy,'a733_thermal_policy','seen',31,1);sf(policy,'a733_thermal_policy','cpu_critical_millicelsius',70000)
    for i in range(5):

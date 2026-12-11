@@ -274,9 +274,9 @@ from the configuration the application declares, or from protocol limits:
 
 | Memory | Size | Source of the size |
 | --- | --- | --- |
-| TCP rings of a connection | The application's `tcp_buffer_bytes` per direction | The `ssh-shell` image declares 187,500 bytes, the product of 300 Mbit/s and the test link's 5 ms round trip |
-| Pending TCP opens | The application's `pending_opens` | Holds the expected burst through TCP handshake and the socket accept queue. The sequential board fixture opens one connection at a time |
-| Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | RFC 4253 section 6.1 requires at least 35,000 bytes |
+| TCP rings of a connection | The application's `tcp_buffer_bytes` per direction | `ssh-shell` declares 187,500 bytes per ring from its 300 Mbit/s target and the measured 5 ms round trip. TCP allocates both rings when the connection opens and refuses the open if either allocation fails. [Application budget](../../apps/ssh-shell/main.c), [TCP allocator](../../network/tcp/tcp.c) |
+| Pending TCP opens | The application's `pending_opens` | One for the sequential `ssh-shell` fixture. The charge lasts from the start of the TCP handshake through the socket accept queue. [Listener declaration](../../include/sunstone_ssh.h), [TCP listener](../../network/tcp/tcp.c) |
+| Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | 35,000 wire bytes by default, the mandatory receive capacity in [RFC 4253 section 6.1](https://www.rfc-editor.org/rfc/rfc4253.html#section-6.1). The transport guard uses the allocated capacity. [Transport](../../network/ssh/ssh_transport.c) |
 | Payload buffer of a connection | The input size plus 36 bytes | A signed authentication request can prepend a 32-byte session identifier with its four-byte string length (RFC 4252 section 7) |
 | Output queue of a connection | Declared `out_bytes`, at least two packets of the supported outgoing size | An output packet can wait while the server generates a reply |
 | Shell line | Declared `line_bytes`, default 4 KiB | The longest command line a shell takes |
@@ -285,9 +285,12 @@ from the configuration the application declares, or from protocol limits:
 | Replies held during a key exchange | One allocation per reply | RFC 4253 section 7.1 forbids other messages between the server's `KEXINIT` and its `NEWKEYS`; a reply to a request that arrives then waits |
 | Channel object | One object per channel | Holds the channel's state and its command |
 
-The channel's advertised packet size fits its window and the declared receive budget after transport and
-extended-data overhead. Outgoing packets stay within the payload size that RFC 4253 section 6.1 requires peers to
-receive.
+The channel advertises the smaller of its receive window and the transport
+receive buffer minus 289 bytes. This reserves four length bytes, one padding
+count byte, up to 255 padding bytes, a 16-byte authentication tag and 13
+extended-data header bytes. Outgoing packets stay within the 32,768-byte
+payload size that RFC 4253 section 6.1 requires peers to receive.
+[Channel sizing](../../network/ssh/ssh_channel.c), [Transport framing](../../network/ssh/ssh_internal.h)
 
 - **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
   and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and

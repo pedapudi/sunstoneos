@@ -59,4 +59,8 @@ static inline void *os_owner_memory_from(struct umem *ledger, uint64_t bytes, ui
 void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes);
 /* The same request with an exclusive physical limit from the device's DMA reach. */
 void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes, uint64_t physical_limit);
+/* Reserve scheduler storage before application admission and publish the
+ * kernel view before any task runs. Both EL0 views reach the same lease. */
+void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align);
+int os_scheduler_publish_memory(void);
 #endif

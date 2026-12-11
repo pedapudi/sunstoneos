@@ -83,7 +83,7 @@ void ss_control_test_park(struct ss_control *c, unsigned cpu, unsigned slot, uns
     if (kind >= 3) {
         if (kind == 3) ss_control_wake_on(c, cpu, slot, &race_resource);
         else {
-            uint64_t records[2] = { UINT64_C(1) << slot, 0 };
+            _Atomic uint64_t records[SS_OWNER_WORDS] = { UINT64_C(1) << slot };
             ss_control_wake_mask(c, cpu, records, &race_resource);
         }
         return;
