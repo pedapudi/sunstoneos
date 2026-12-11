@@ -331,9 +331,10 @@ void os_cpu_return_supervise(void)
         since=os_cpu_return_failing()?atomic_load_explicit(&failing_since_us,memory_order_acquire):now;
         atomic_store_explicit(&return_since_us,since,memory_order_release);
     }
+    SS_STACK_TARGET(os_quiesce.note,board_fail_note);
     if(os_cpu_return_expired(now,since,OS_FAILURE_RETURN_US)){
-        os_quiesce_expire();os_quiesce_note_faults(SS_STACK_BIND(os_quiesce.note,board_fail_note));fail(0x742);}
-    if(os_quiesce_step(SS_STACK_BIND(os_quiesce.note,board_fail_note))!=OS_QUIESCE_DONE)return;
+        os_quiesce_expire();os_quiesce_note_faults(board_fail_note);fail(0x742);}
+    if(os_quiesce_step(board_fail_note)!=OS_QUIESCE_DONE)return;
     /* The readiness task never calls USB0 startup. Constructors
      * alone cannot acquire USB ownership or invoke controller callbacks. */
     const struct a733_native_usb *p=&providers.shared;

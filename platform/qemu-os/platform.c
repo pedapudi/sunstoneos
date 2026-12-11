@@ -79,8 +79,8 @@ static void write32(uintptr_t address, uint32_t value) { *(volatile uint32_t *)a
 static uint64_t raw_counter(void) { uint64_t n; __asm__ volatile("isb\n mrs %0, cntpct_el0" : "=r"(n) :: "memory"); return n; }
 static uint64_t frequency(void) { uint64_t n; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(n)); return n; }
 static unsigned core(void) { uint64_t n; __asm__ volatile("mrs %0, tpidr_el1" : "=r"(n)); return n; }
-/* The guest gives each boot wait one second of its own counter. Expiry before the application runs says nothing about the claim a
- * check makes, so it prints a line that checks/harness.py reads as a boot-stage failure (run_qemu runs the guest again). */
+/* Hardware initialization waits use one second of the guest counter. Expiry
+ * prints a boot-stage failure that checks/harness.py uses to retry the run. */
 _Noreturn static void boot_timeout(const char *wait) {
     qemu_os_puts("FAIL boot-timeout "); qemu_os_puts(wait); qemu_os_puts("\n"); platform_exit_privileged(1);
 }
