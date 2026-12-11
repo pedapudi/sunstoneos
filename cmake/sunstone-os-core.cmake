@@ -3,6 +3,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_WRITE "OS image whose SD0 owner task writes the card under runner-admitted bounds (write-capable: the runner needs a coordinator approval record)" OFF)
+option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
 option(SUNSTONE_A733_OS_USB_CLASSES "OS input, serial and camera host services" OFF)
 option(SUNSTONE_A733_OS_USB_JPEG "OS camera MJPEG hardware decoder" OFF)
 option(SUNSTONE_A733_OS_DMA "Adopted DMA0 RAM-copy service with normal retirement" OFF)
@@ -12,6 +13,7 @@ option(SUNSTONE_A733_OS_GPU "OS GPU compute queue" OFF)
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
+option(SUNSTONE_CPU0_PERIODIC_TICK "Retain CPU0's periodic scheduler tick for comparison measurements" OFF)
 option(SUNSTONE_G2D_CONVERT_VARIANTS "G2D convert variants for the g2d-convert board stage only (include/a733_g2d_convert.h)" OFF)
 if(SUNSTONE_G2D_CONVERT_VARIANTS AND NOT SUNSTONE_APPLICATION STREQUAL "g2d-convert")
   message(FATAL_ERROR "SUNSTONE_G2D_CONVERT_VARIANTS is for the g2d-convert board stage only")
@@ -184,7 +186,7 @@ set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/ide
   apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
-  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
+  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
   drivers/thermal/a733_thermal_native.c drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c)
 if(SUNSTONE_A733_OS_SD_WRITE)
   # One SD0 owner task serves the loader's reads and the FAT32 write service (apps/os/sd_owner.c); the SD core is built with its write path.
@@ -705,6 +707,15 @@ sunstone_smp_compile(sunstone-a733-os-core)
 get_target_property(os_definitions sunstone-a733-os-core COMPILE_DEFINITIONS)
 list(FILTER os_definitions EXCLUDE REGEX "^A733_SMP_(CONTRACT|RESULT)_MAGIC=")
 set_property(TARGET sunstone-a733-os-core PROPERTY COMPILE_DEFINITIONS "${os_definitions}")
+# Control images own PPI30 separately. Tick measurements, remote releases and
+# the TLBI fixture still need a periodic interrupt on CPU0.
+if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_CONTROL OR
+        SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE OR
+        SUNSTONE_APPLICATION STREQUAL "latency-cost" OR
+        (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
+         (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
+endif()
 if(SUNSTONE_A733_OS_USB_JPEG)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_USB_JPEG=1)
 endif()
@@ -801,6 +812,9 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwi
 set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
   PROPERTIES COMPILE_OPTIONS "-Wno-error")
 target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
+if(SUNSTONE_A733_OS_SD_SDR104_200)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_SD_SDR104_200=1)
+endif()
 if(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH)
   if(NOT SUNSTONE_APPLICATION)
     message(FATAL_ERROR "Resident completion diagnostic requires an application")

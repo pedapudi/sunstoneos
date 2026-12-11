@@ -17,4 +17,6 @@ _Static_assert(sizeof(struct latency_top_report) == 256, "IRQ comparison trailer
 #else
 _Static_assert(sizeof(struct latency_top_report) == 128, "top session trailer");
 #endif
+
+struct latency_idle_sample { uint64_t at, idle, timer_irqs; };
 #endif

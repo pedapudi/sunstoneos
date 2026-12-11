@@ -91,6 +91,7 @@ static inline uint32_t fwr_write_piece_sectors(uint64_t sector, uint32_t remaini
 struct fwr_config {
     struct fwr_device device;
     uint64_t base, sectors;            /* the partition inside the device */
+    /* Filesystem buffers reside in Normal memory. */
     uint8_t *cluster_buffer;           /* at least one cluster, 64-byte aligned */
     size_t cluster_buffer_bytes;
     uint8_t *fat_window;               /* 2 * FWR_FAT_WINDOW_SECTORS * 512 bytes: window and compare area */
@@ -159,15 +160,16 @@ struct fwr_file {
     struct fwr_loc loc;
     uint32_t first_cluster, tail, chained;       /* chained clusters on disk */
     uint64_t synced_size, size;                  /* size in the directory entry; bytes accepted */
-    uint64_t written_to;                         /* logical bytes on the card; buffer[0] is at written_to & ~511 */
+    uint64_t written_to;                         /* logical bytes on the card */
+    /* Byte at file offset o resides at buffer[o % capacity]. The sector containing written_to
+     * through size is retained, including any run the device is using. Capacity is a sector multiple. */
     uint8_t *buffer;
     size_t capacity;
     struct fwr_run *runs;                        /* reserved, not yet chained, in file order */
     uint32_t run_count, run_capacity, pending_clusters;
     uint32_t lookup_run, lookup_base;            /* cached run and its index among pending clusters */
     uint8_t replace_pending;                     /* FWR_O_REPLACE not yet published */
-    /* A write-behind run (volume->flushing == this file): the buffer holds its bytes from the start up to file offset flight_to,
-     * and nothing moves until the device has finished; then the rest slides to the start. */
+    /* A write-behind run (volume->flushing == this file) ends at file offset flight_to. */
     uint64_t flight_to, flight_sector;
     uint32_t flight_sectors;
 };
@@ -198,11 +200,10 @@ int fwr_exists(struct fwr_volume *, const char *path, uint64_t *size, int *is_di
  * body that replaces the path (created when absent): the first sync makes data and chain
  * durable, then switches the directory entry in one sector write. prealloc_bytes reserves clusters, contiguous where
  * the volume has a run. buffer and capacity (a multiple of 512, at least two allocation
- * units advised) belong to the file until close. */
+ * units advised) belong to the file until close. The buffer resides in Normal memory. */
 int fwr_open(struct fwr_volume *, struct fwr_file *, const char *path, unsigned mode,
              uint64_t prealloc_bytes, uint8_t *buffer, size_t capacity);
-/* Buffers up to n bytes without touching the card and returns the number accepted (the
- * buffer may be full). */
+/* Buffers up to n bytes from Normal memory without touching the card and returns the number accepted. */
 size_t fwr_write(struct fwr_file *, const void *data, size_t n);
 /* Writer-task call. With force it writes everything buffered and returns when the card has it. Otherwise it flushes aligned
  * data once at least one flush unit is buffered; on a device with write-behind (write_start) it only starts the run, never waits
@@ -221,7 +222,7 @@ int fwr_truncate(struct fwr_file *, uint64_t size);
 /* posix_fallocate semantic: reserve clusters so the file can reach `size` bytes. */
 int fwr_preallocate(struct fwr_file *, uint64_t size);
 
-/* Sequential read of a whole file's bytes (verification and small config reads). */
+/* Sequential read of a whole file's bytes into Normal memory. */
 int fwr_read(struct fwr_volume *, const char *path, uint64_t offset, void *out, size_t n, size_t *got);
 
 /* A read position that makes sequential reads of one open file linear in its size. It caches the file's first cluster and

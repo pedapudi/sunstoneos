@@ -9,6 +9,8 @@
 /* The granted set and the admitted session, as far as perf.c reads them: the CPU clock grant's perf and the NPU. */
 enum { OS_GRANT_NPU=1u<<0, OS_GRANT_CPU_CLOCK=1u<<2 };
 struct os_session { struct a733_cpu_clock_grant_record cpu_clock; unsigned granted; };
+void *os_thermal_task_handle(void);
+int xTaskNotifyGive(void *task);
 extern struct os_session perf_model_session;
 static inline const struct os_session *os_session_admitted(void){return &perf_model_session;}
 static inline int os_granted(unsigned mask){return mask&&(perf_model_session.granted&mask)==mask;}

@@ -5,13 +5,11 @@
 #include "sunstone_latency.h"
 #include "FreeRTOS.h"
 #include "task.h"
-#include <stdatomic.h>
-#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
 #include "ss_account.h"
 #include "sunstone_obs.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <string.h>
-#endif
 
 static struct latency_top_report result;
 static atomic_bool stopped;
@@ -92,6 +90,43 @@ void ss_latency_top_stop(void)
     atomic_store_explicit(&stopped, true, memory_order_release);
 }
 
+struct latency_irq_row {
+    struct ss_obs_row header;
+    struct ss_obs_cell fields[2];
+};
+
+static struct latency_irq_row read_irq(ss_obs_id id)
+{
+    struct ss_obs_reader reader = {0};
+    struct latency_irq_row row;
+    struct ss_obs_buf buffer = {.data = &row, .capacity = sizeof(row)};
+    if (ss_obs_open(id, &reader)) ss_fail(0xb14);
+    int rc;
+    do rc = ss_obs_read(&reader, &buffer); while (rc == -EAGAIN);
+    ss_obs_close(&reader);
+    if (rc || row.header.count != 2 || !row.fields[0].present || !row.fields[1].present)
+        ss_fail(0xb15);
+    return row;
+}
+
+void ss_latency_cpu0_idle_sample(struct latency_idle_sample *sample)
+{
+    struct ss_obs_cursor cursor = {0};
+    char path[sizeof("irq/7/4294967295")];
+    struct ss_obs_entry entry = {.path = {.data = path, .capacity = sizeof(path)}};
+    int rc;
+    do {
+        rc = ss_obs_next(&cursor, "irq", &entry);
+        if (rc <= 0) ss_fail(0xb16);
+    } while (strcmp(path, "irq/0/30"));
+    sample->timer_irqs = read_irq(entry.id).fields[0].value;
+
+    struct ss_account_cpu cpu;
+    do rc = ss_account_cpu(0, &cpu); while (rc == -EAGAIN);
+    if (rc || !cpu.task_time) ss_fail(0xb17);
+    sample->at = cpu.ticks;
+    sample->idle = cpu.idle_ticks;
+}
 
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
 void ss_latency_top_select_irq_writer(uint64_t original)
@@ -112,17 +147,7 @@ static void capture_irqs(struct latency_top_report *out)
         if (strncmp(path, "irq/", 4) || path[4] < '0' || path[4] > '7' || path[5] != '/')
             ss_fail(0xb13);
         unsigned cpu = (unsigned)(path[4] - '0');
-        struct ss_obs_reader reader = {0};
-        if (ss_obs_open(entry.id, &reader)) ss_fail(0xb14);
-        struct {
-            struct ss_obs_row header;
-            struct ss_obs_cell fields[2];
-        } row;
-        struct ss_obs_buf buffer = {.data = &row, .capacity = sizeof(row)};
-        do rc = ss_obs_read(&reader, &buffer); while (rc == -EAGAIN);
-        ss_obs_close(&reader);
-        if (rc || row.header.count != 2 || !row.fields[0].present || !row.fields[1].present)
-            ss_fail(0xb15);
+        struct latency_irq_row row = read_irq(entry.id);
         out->count[cpu] += row.fields[0].value;
         out->outer_ticks[cpu] += row.fields[1].value;
     }

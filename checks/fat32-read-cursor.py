@@ -8,6 +8,8 @@ clusters, so 512 and 2048 clusters) this check requires:
   - the data to match the stream at every piece, behind the cursor, past the end, and after every change;
   - with a kept cursor, one resolution and at most one link per cluster boundary crossed (linear: quadrupling the size at most quadruples the work);
   - with a fresh cursor per call the work is quadratic, which the check shows (it grows by about 16) so that the counters are known to measure it.
+
+The coalescing case counts device commands and verifies the exact byte range with odd requests on contiguous and fragmented files.
 """
 import argparse
 from pathlib import Path
@@ -59,6 +61,15 @@ def main():
     assert big['legacy_steps'] >= 12 * small['legacy_steps'], (small, big)       # quadratic, the counters see it
     assert big['cursor_steps'] * 50 < big['legacy_steps'], big
     print('sequential small reads with a cursor are linear in the file size; the cursor follows appends, replacement and unlink')
+
+    coalesce = out / 'coalesce.img'
+    sectors = 2 * PART_SECTORS
+    with open(coalesce, 'wb') as f:
+        f.truncate((BASE + sectors) * 512)
+    subprocess.run(['/usr/sbin/mkfs.fat', '-F', '32', '-s', '2', '-n', 'SUNSTONE', '--offset', str(BASE), str(coalesce),
+                    str(sectors // 2)], check=True, capture_output=True)
+    subprocess.run([str(binary), 'coalesce', str(coalesce), str(BASE), str(sectors), str(AU)],
+                   check=True, env=harness.environment())
 
 
 if __name__ == '__main__':

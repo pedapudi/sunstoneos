@@ -8,6 +8,30 @@ CE hashing, SHA and HMAC, MD5 and SM3, AES ECB, CBC and CTR, GCM through CE AES 
 
 CE cryptographic and entropy operations have no physical qualification; read-only clock and identity observations do not qualify engine execution.
 
+## A733 builds trust one application per image
+
+The image owner builds and trusts the application, including the code that
+runs at EL0. The operating system enforces architectural memory permissions
+through CPU page tables and device MMUs.
+
+Cached eight-core A733 images default to `SUNSTONE_SPECULATION_MITIGATIONS=ON`.
+The Cortex-A76 cores disable speculative store bypass and clear branch
+history on lower-level exceptions to EL1. An owner who trusts the application
+can set `SUNSTONE_SPECULATION_MITIGATIONS=OFF` after measuring a benefit
+on their workload. OFF allows speculative store bypass and uses the ordinary
+vector table on Cortex-A76. [CPU coherence setup](../../platform/a733/cpu_coherence.c)
+
+Boot with the option off requires Arm's SSBS feature on every core because
+task frames can migrate across cores. The A733 Cortex-A55 r2p0 and Cortex-A76
+r4p1 cores report this feature. [A733 hardware facts](../hardware/a733-facts.json)
+
+The same unpaced four-stream fixture showed no A76 wake or throughput
+gain from the OFF one-shot profile. Relative to ON with periodic CPU0,
+CPU6 and CPU7 maximum wakes rose from 12.833 and 12.333 µs to 13.000 and
+13.708 µs. CPU4 and CPU5 maxima rose by 1.958 and 3.375 µs. Both profiles
+used the same fixture build and similar A76 stream rates.
+[Scheduler board records](../evidence/scheduler.jsonl)
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
