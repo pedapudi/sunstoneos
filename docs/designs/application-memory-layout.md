@@ -97,11 +97,11 @@ In that diagnostic build, admission uses the hardware address-translation instru
 
 The native build reads the compiler's `.stack_sizes` records and traces the linked call graph from each registered task entry. For linked routines without a record, including newlib, it verifies the stack adjustments in the machine code. It adds the port's context save, TLS template, alignment and overflow sentinel to a complete bound. The linked size feeds the guarded allocator. The per-image `task-stacks.json` names the longest path or the unresolved transfers for each task. A host check rederives the sizes and compares them with the stored values. [Native stack check](../../checks/os-passive-idle-stack.py)
 
-Secondary idle uses 896 bytes in an image without task TLS, including 48 bytes of call frames and 816 bytes of context. The GPU lifecycle and SSH images use 3,808 bytes for primary idle.
+Secondary idle uses 896 bytes in an image without task TLS, including 48 bytes of call frames and 816 bytes of context. The GPU lifecycle and SSH images use 3,840 bytes for primary idle.
 
-In the GPU lifecycle image, the linked paths require 15,968 bytes for the main task, 14,928 for the peer and 18,544 for the GPU worker. The peer declares a 4 KiB minimum. Admission uses the larger linked bound. The NPU client, worker and power owner use 13,088, 4,160 and 3,568 bytes. The DMA bootstrap and worker use 4,128 and 10,336 bytes. The supervisor uses 3,984 bytes, the radio client 7,520, the memory service 3,616 and each returning CPU terminal 2,384. The board power, I²C, serial, HIO and RTC tasks use 3,952, 9,216, 9,200, 9,296 and 4,448 bytes. The shared pin driver sizes its acquire and release frames from one mask per implemented bank. The loader uses 4,016 bytes in this image and 5,504 in the SD-owner composition.
+The GPU lifecycle image proves 25 of its 29 task and idle paths. The main task, GPU peer and GPU worker require 16,192, 15,152 and 18,544 bytes. The peer declares a 4 KiB minimum. Admission uses the larger linked bound. The NPU bootstrap, client, worker and power owner require 4,432, 13,088, 4,176 and 3,584 bytes. DMA bootstrap and worker use 4,128 and 10,336 bytes. The G2D and audio tasks use 13,184 and 4,032 bytes. The supervisor uses 3,984 bytes, the radio client 7,504, the memory service 3,616 and each returning CPU terminal 2,368. The board PMIC and Type-C tasks use 9,376 bytes each. Board power, I²C, serial, HIO and RTC use 3,952, 9,216, 9,200, 9,296 and 4,448 bytes. The loader uses 4,016 bytes. The pin driver sizes its acquire and release frames from one mask per implemented bank.
 
-The SSH shell image with SD write support uses 37,168 bytes for its SSH task, including the ML-KEM, file-command and SFTP paths. The allocator maps ten 4 KiB pages for the stack and leaves one guard page unmapped.
+The SSH shell image uses 37,104 bytes for the SSH task, including ML-KEM. The allocator maps ten 4 KiB pages and leaves one guard page unmapped.
 
 The linked graph accounts for recursion on three scheduler paths. The API-mask assertion runs with that mask already raised (`kernel/scheduler/freertos.c:548`), so a nested query returns before the assertion. The failure claim publishes `failing` before calling the pre-scheduler terminal (`apps/os/cpu-return.c:219`), which prevents a second claim. Newlib reclamation can run more scheduler cleanup (`kernel/scheduler/freertos.c:2772`). Each active destructor has cleared a distinct pending bit whose registry slot remains reserved until the destructor returns. The linked completion table bounds the number of active destructors. Primary idle, the SSH owner and tasks whose only task command suspends execution cannot create a deferred deletion obligation. Their stack proofs exclude the corresponding wait and recursive cleanup.
 
@@ -109,9 +109,10 @@ The guarded allocator still uses caller-supplied sizes where a task has an unres
 
 | Task or entry | Remaining proof |
 | --- | --- |
-| Board PMIC, USB device, Type-C and USB host | Board provider registrations. |
+| USB device and USB host | Controller and USB stack registrations. |
+| Board PMIC, Type-C, G2D and NPU bootstrap in other profiles | Any additional provider paths listed in the linked report, including shared rail operations in the SSH composition. |
 | Radio owner | Bus, firmware, connection and network transport providers. |
-| Thermal, G2D, video decode, video encode and audio | Driver providers. |
+| Thermal, video decode, video encode and audio where the linked path remains open | Driver providers. |
 | Headset client and Bluetooth owner | Controller and audio codec providers. |
 | SD owner | Card controller and storage providers. |
 | NPU bootstrap | Startup and GPU-resource providers. |

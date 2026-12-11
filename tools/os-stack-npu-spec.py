@@ -19,6 +19,9 @@ CONTROLLER = 'drivers/npu/a733_npu_controller.c'
 SERVICE = 'drivers/npu/npu_service.c'
 RUNTIME = 'drivers/npu/a733_npu_runtime.c'
 OS_NPU = 'apps/os/npu.c'
+STARTUP = 'drivers/npu/a733_npu_startup.c'
+STARTUP_INIT = 'a733_npu_startup_init'
+PLL_WAIT = 'pll_wait@a733_npu_startup.c'
 IRQ = 'platform/a733/npu_irq.c'
 OBSERVER = 'apps/os/npu-observe.c'
 NATIVE = 'platform/a733/npu_native.c'
@@ -49,6 +52,8 @@ REGISTRATIONS = {
     'npu_runtime_prepare': (OS_NPU,),
     'npu_runtime_queue_power_start': (QUEUE,),
     'ss_npu_observe': (OBSERVE_APPLICATION,),
+    STARTUP_INIT: (OS_NPU,),
+    PLL_WAIT: (STARTUP,),
 }
 
 
@@ -59,7 +64,7 @@ def source_file(filename, path):
 def registration_sites(image):
     """Reject any linked provider besides the constructors used by the OS."""
     constructors = {image.target(name): name for name in REGISTRATIONS if name in image.names}
-    observed = set()
+    observed = {}
     for function in image.functions.values():
         for instruction in image.instructions(function):
             if CS_GRP_CALL not in instruction.groups and CS_GRP_JUMP not in instruction.groups:
@@ -69,9 +74,10 @@ def registration_sites(image):
             if not constructor:
                 continue
             match = LOCATION.fullmatch(image.location(instruction.address))
-            if not match or not any(source_file(match[1], path) for path in REGISTRATIONS[constructor]):
+            source = next((path for path in REGISTRATIONS[constructor] if match and source_file(match[1], path)), None)
+            if not source:
                 raise ValueError(f'Unknown NPU provider at {image.site(function.address, instruction.address)}')
-            observed.add(constructor)
+            observed.setdefault(constructor, set()).add((source, int(match[2])))
     return observed
 
 
@@ -90,6 +96,29 @@ def positional(source, record, name):
 def linked(image, path, name):
     local = f'{name}@{Path(path).name}'
     return image.label(image.target(local if local in image.names else name))
+
+
+def startup_callbacks(image, root, observed):
+    ops, pll = {}, {}
+    if STARTUP_INIT in observed:
+        for file, line in observed[STARTUP_INIT]:
+            # The driver's initializer copies a caller-supplied ops table if
+            # present. Every linked OS initializer must choose the native one.
+            unique((root / file).read_text().splitlines()[line - 1],
+                   r'\ba733_npu_startup_init\((?:[^,]+,){3}\s*NULL\s*,\s*NULL\s*\)')
+        source = (root / STARTUP).read_text()
+        registers, rest = unique(source, r'\bstruct a733_npu_startup_ops native\s*=\s*\{\{([^}]+)\},([^}]+)\};')
+        fields = ('registers.read', 'registers.write', 'now', 'spin_us', 'enter', 'leave', 'retain', 'wake')
+        ops = {field: [linked(image, STARTUP, name.strip())] for field, name in
+               zip(fields, (registers + ',' + rest).split(','), strict=True)}
+    for file, line in observed.get(PLL_WAIT, ()):
+        # Read only the compiled calls to pll_wait. A retune may inline the
+        # loop and leave no out-of-line registration in this image.
+        names = unique((root / file).read_text().splitlines()[line - 1],
+                       r'\bpll_wait\(\s*(\w+)\s*,\s*(\w+)\s*,')
+        for field, name in zip(('read', 'now'), names, strict=True):
+            pll.setdefault(field, set()).add(linked(image, STARTUP, name))
+    return ops, pll
 
 
 def callbacks(image, root, observed):
@@ -158,6 +187,7 @@ def callbacks(image, root, observed):
     if 'ss_npu_observe' in observed:
         name = unique((root / OBSERVE_APPLICATION).read_text(), r'\bss_npu_observe\(\s*(\w+)\s*,')
         native['observe'] = [linked(image, OBSERVE_APPLICATION, name)]
+    native['startup'], native['pll_wait'] = startup_callbacks(image, root, observed)
     return mailbox, queue, runtime, service, native
 
 
@@ -193,6 +223,12 @@ def source_targets(caller, file, line, observed, providers):
                 field_targets(line, r'\bs->(?:(?:runtime->|activation\.))?(\w+)\s*\(', service))
     if file == MEMORY:
         return field_targets(line, r'\bm->ops\.(\w+)\s*\(', native.get('memory', {}))
+    if file == STARTUP:
+        if caller == PLL_WAIT:
+            targets = field_targets(line, r'\b(read|now)\s*\(\s*cookie\s*,', native['pll_wait'])
+            if targets is not None:
+                return targets
+        return field_targets(line, r'->ops\.((?:registers\.)?\w+)\s*\(', native['startup'])
     if file == NATIVE and 'n->fatal(' in line:
         return native.get('fatal')
     if file == POOL and caller == 'npu_runtime_register':
@@ -233,7 +269,7 @@ def callback_load(image, function, offset):
 def complete_npu_spec(image, spec, depths, *, root=ROOT):
     """Resolve reachable NPU indirections from linked native registrations."""
     files = {file: (root / file).read_text().splitlines() for file in
-             (APP, APP_QUEUE, CONTROLLER, SERVICE, OBSERVER, NATIVE, MEMORY, RUNTIME_QUEUE, POOL, START)}
+             (APP, APP_QUEUE, CONTROLLER, SERVICE, OBSERVER, NATIVE, MEMORY, RUNTIME_QUEUE, POOL, START, STARTUP)}
     providers = None
     mappings = spec.setdefault('indirect', {})
     while True:

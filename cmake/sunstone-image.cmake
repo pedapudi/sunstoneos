@@ -225,6 +225,9 @@ function(add_sunstone_image target)
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-umem-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-npu-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-dma-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-iommu-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-pmic-spec.py"
+    "${SUNSTONE_SOURCE_ROOT}/tools/os-stack-typec-spec.py"
     "${SUNSTONE_SOURCE_ROOT}/tools/task-stack-depth.py")
   list(APPEND inputs ${app_inputs} "${SUNSTONE_SOURCE_ROOT}/apps/os/image-tables.c"
     "${SUNSTONE_SOURCE_ROOT}/cmake/sunstone-application.cmake"
