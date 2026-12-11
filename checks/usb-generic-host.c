@@ -219,6 +219,11 @@ static void generic_wire(void)
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
             last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
         }
+        if(!i&&e->kind==4&&fixture_class==4&&request[0]==1&&request[1]==11){
+            /* USB 2.0 section 9.4.10 permits this STALL on a default-only interface. */
+            uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,6,0,e->number,d->slot);return;
+        }
         if(!i&&e->kind==2&&d->setup[0]==2&&d->setup[1]==1){
             /* CLEAR_FEATURE(ENDPOINT_HALT) reaches the device only once the host has reset its endpoint. */
             assert(!d->setup[2]&&!d->setup[3]&&!d->setup[5]&&!d->setup[6]&&!d->setup[7]);
