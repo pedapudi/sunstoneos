@@ -77,6 +77,10 @@ four SBC information bytes in the audio configuration event. For a source, its
 status field gives the maximum SBC payload the remote transport accepts.
 The application can submit whole SBC frames. A sink receives whole frames
 with the frame count and the number of missing RTP packets before the event.
+If the sink's peer disconnects during setup or streaming, the owner retires
+the closed channels and publishes the HCI reason. If the opening time budget
+expires with the link still up, it closes the link and reports
+`SS_CLASSIC_OPERATION_TIMEOUT`.
 
 The audio declaration can include AVRCP. It then accepts media controls on the
 same authenticated connection. The standalone AVRCP profile also sends a two

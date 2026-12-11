@@ -515,9 +515,10 @@ static int serial_open_failed(void)
     return 1;
 }
 
-static int cancel_opening_sink(void)
+static int cancel_sink(void)
 {
-    if (classic.state != OPENING || classic.profile != SS_CLASSIC_A2DP_SINK)
+    if (classic.profile != SS_CLASSIC_A2DP_SINK ||
+        (classic.state != OPENING && classic.state != ACTIVE))
         return 0;
     const struct bt_acl_link *acl = link();
     if (!acl || !classic.encrypted) return -1;
@@ -528,7 +529,7 @@ static int cancel_opening_sink(void)
         close_connecting(now, acl->reason);
         return 1;
     }
-    if (now >= classic.operation_by &&
+    if (classic.state == OPENING && now >= classic.operation_by &&
         !atomic_load_explicit(&classic.closing_by, memory_order_acquire)) {
         close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
         return 1;
@@ -538,7 +539,7 @@ static int cancel_opening_sink(void)
 
 static int profiles(void)
 {
-    const int cancelled = cancel_opening_sink();
+    const int cancelled = cancel_sink();
     if (cancelled) return cancelled;
     const int security = profile_security();
     if (security != 1) return security;

@@ -95,7 +95,7 @@ int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoi
     return -1;
 }
 
-static void passive_sink_cancellation(void)
+static void sink_cancellation(void)
 {
     classic.profile = SS_CLASSIC_A2DP_SINK;
     classic.state = OPENING;
@@ -105,7 +105,7 @@ static void passive_sink_cancellation(void)
     controller.transport.now = 2000;
     page.state = BT_ACL_CONNECTED;
     atomic_store(&classic.closing_by, 0);
-    assert(cancel_opening_sink() == 0 && classic.state == OPENING);
+    assert(cancel_sink() == 0 && classic.state == OPENING);
 
     /* The lower step delivered Disconnection Complete and closed its
      * channels on this pass. The HCI reason wins if the operation also expires. */
@@ -113,25 +113,33 @@ static void passive_sink_cancellation(void)
     page.reason = 0x13;
     controller.transport.now = classic.operation_by;
     secure = 0;
-    assert(cancel_opening_sink() == 1 && classic.state == CLOSING);
+    assert(cancel_sink() == 1 && classic.state == CLOSING);
     assert(classic.disconnect_status == page.reason);
     assert(atomic_load(&classic.closing_by) == classic.operation_by + CLASSIC_RTX_US);
-    assert(cancel_opening_sink() == 0);
+    assert(cancel_sink() == 0);
 
     classic.state = OPENING;
     atomic_store(&classic.closing_by, 0);
     page.state = BT_ACL_CONNECTED;
-    assert(cancel_opening_sink() == 1 && classic.state == CLOSING);
+    assert(cancel_sink() == 1 && classic.state == CLOSING);
     assert(classic.disconnect_status == SS_CLASSIC_OPERATION_TIMEOUT);
     assert(atomic_load(&classic.closing_by) == classic.operation_by + CLASSIC_RTX_US);
 
     classic.state = OPENING;
     atomic_store(&classic.closing_by, classic.operation_by + 17);
-    assert(cancel_opening_sink() == 0 && classic.state == OPENING);
+    assert(cancel_sink() == 0 && classic.state == OPENING);
     assert(atomic_load(&classic.closing_by) == classic.operation_by + 17);
 
+    classic.state = ACTIVE;
+    atomic_store(&classic.closing_by, 0);
+    assert(cancel_sink() == 0 && classic.state == ACTIVE);
+    page.state = BT_ACL_CLOSED;
+    assert(cancel_sink() == 1 && classic.state == CLOSING);
+    assert(classic.disconnect_status == page.reason);
+
+    classic.state = OPENING;
     classic.profile = SS_CLASSIC_A2DP_SOURCE;
-    assert(cancel_opening_sink() == 0 && classic.state == OPENING);
+    assert(cancel_sink() == 0 && classic.state == OPENING);
 }
 
 int main(void)
@@ -269,6 +277,6 @@ int main(void)
     classic.hid.state = BT_HID_HOST_CLOSING;
     assert(profile_security() == 1);
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
-    passive_sink_cancellation();
+    sink_cancellation();
     return 0;
 }
