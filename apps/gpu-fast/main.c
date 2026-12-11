@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "sunstone_app.h"
 #include "gpu_queue.h"
+#include "gpu_queue_dispatch_probe.h"
 #include "../queue-add/program.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -13,7 +14,19 @@ void gpu_fast_init(void);
 #define SAMPLES 10000u
 #define WARMUP 64u
 enum { PIPELINE_DEPTH = 4, JOBS_PER_KICK = 2, VERIFY_ELEMENTS = 65, VERIFY_STRIDE = 1024 };
-struct bench_input {uint32_t magic,jobs,payload_cache,reserved;};
+enum dispatch_mode { ORDINARY_WARM, TIMED_WARM, TIMED_IDLE, TIMED_SWITCH, DISPATCH_MODES };
+enum { DISPATCH_SAMPLES = 32 };
+struct bench_input {uint32_t magic,jobs,payload_cache,dispatch;};
+struct dispatch_sample {
+    uint64_t previous_completion, submit, completion;
+    struct gpu_queue_dispatch_probe probe;
+};
+struct dispatch_result {
+    uint32_t magic, version, payload_cache, samples, frequency, warmup, verified_jobs, verified_words;
+    struct dispatch_sample data[DISPATCH_MODES][DISPATCH_SAMPLES];
+};
+_Static_assert(sizeof(struct dispatch_sample) == 192 && sizeof(struct dispatch_result) == 24608,
+    "GPU dispatch result");
 struct bench_result {
     uint32_t magic,version,payload_cache,jobs,frequency,serial_jobs,pipeline_jobs,irq_samples;
     uint32_t rtt[3],submit[3],irq_wait[3];
@@ -130,6 +143,65 @@ static void verify_batch(struct gpu_queue_context context, void *input, const vo
         ++result->verified_jobs;
     }
 }
+static void measure_dispatch(struct gpu_queue_context primary, const struct gpu_queue_context_config *config,
+    struct gpu_queue_job prototype, const struct bench_input *input, uint32_t frequency, void *inout,
+    void *input_words, void *output_words)
+{
+    struct gpu_queue_context context[2] = {primary};
+    if (gpu_queue_context_create(config,4000,&context[1],NULL)!=GPU_QUEUE_OK) ss_fail(14);
+
+    struct dispatch_result *result = inout;
+    memset(result, 0, sizeof(*result));
+    result->magic = input->magic;
+    result->version = 4;
+    result->payload_cache = input->payload_cache;
+    result->frequency = frequency;
+    result->samples = DISPATCH_SAMPLES;
+    struct gpu_queue_record record;
+    uint32_t sequence = 0;
+    for (unsigned i = 0; i < WARMUP; ++i) {
+        const struct gpu_queue_context c = context[(i + 1) & 1];
+        prototype.sequence = ++sequence;
+        if (submit_ready(c,&prototype)!=GPU_QUEUE_OK || gpu_queue_wait(c,&record,1000)!=GPU_QUEUE_OK ||
+            record.sequence!=sequence) ss_fail(15);
+        ++result->warmup;
+    }
+    uint64_t previous_completion = counter();
+    for (unsigned mode = 0; mode < DISPATCH_MODES; ++mode) {
+        for (unsigned i = 0; i < DISPATCH_SAMPLES; ++i) {
+            const unsigned c = mode == TIMED_SWITCH ? (i + 1) & 1 : 0;
+            struct dispatch_sample *sample = &result->data[mode][i];
+            struct gpu_queue_fence fence;
+            if (mode == TIMED_IDLE) vTaskDelay(pdMS_TO_TICKS(2));
+            sample->previous_completion = previous_completion;
+            prototype.sequence = ++sequence;
+            const TickType_t began = xTaskGetTickCount();
+            int r;
+            do {
+                sample->submit = counter();
+                r = mode == ORDINARY_WARM ? gpu_queue_submit_fence(context[c],&prototype,&fence) :
+                    gpu_queue_submit_probe(context[c],&prototype,&fence,&sample->probe);
+                if (r != GPU_QUEUE_BUSY && r != GPU_QUEUE_PARKED) break;
+                ss_progress();
+                vTaskDelay(1);
+            } while (ss_live() >= 0 && xTaskGetTickCount() - began < pdMS_TO_TICKS(500));
+            if (r != GPU_QUEUE_OK) ss_fail_value(16,r);
+            if (gpu_queue_wait_fence(fence,&record,pdMS_TO_TICKS(1000))!=GPU_QUEUE_OK ||
+                record.sequence!=sequence) ss_fail(17);
+            previous_completion = sample->completion = counter();
+            ss_progress();
+        }
+    }
+    if (gpu_queue_context_destroy(context[1],4000)!=GPU_QUEUE_OK) ss_fail(18);
+
+    struct bench_result verified = {0};
+    verify_batch(primary,input_words,output_words,sequence,&verified);
+    result->verified_jobs = verified.verified_jobs;
+    result->verified_words = verified.verified_words;
+    if (gpu_queue_close(primary,4000)!=GPU_QUEUE_OK) ss_fail(10);
+    ss_finish(result,sizeof(*result));
+}
+
 void gpu_fast_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
@@ -144,8 +216,9 @@ void gpu_fast_main(const struct ss_grant *grant)
         ss_memory_acquire(262144,SS_MEMORY_READ|SS_MEMORY_WRITE,&taken)!=SS_MEMORY_OK) ss_fail(1);
     struct bench_input input;
     memcpy(&input,grant->regions[GPU_FAST_REGION_CONFIG].base,sizeof(input));
-    if (input.magic!=UINT32_C(0x31464750) || (input.jobs && input.jobs!=SAMPLES) ||
-        input.payload_cache>GPU_QUEUE_PAYLOAD_UNCACHED || input.reserved) ss_fail(2);
+    if (input.magic!=UINT32_C(0x31464750) || input.payload_cache>GPU_QUEUE_PAYLOAD_UNCACHED ||
+        input.dispatch>1 || (input.dispatch ? input.jobs!=DISPATCH_SAMPLES : (input.jobs && input.jobs!=SAMPLES)))
+        ss_fail(2);
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
     struct bench_result result={.magic=input.magic,.version=3,.payload_cache=input.payload_cache,
@@ -163,6 +236,10 @@ void gpu_fast_main(const struct ss_grant *grant)
      * necessary for this empty workload. */
     struct gpu_queue_job job={.bindings=2,.argument_bytes=4,.groups={1,1,1},
         .binding={{.lease=1},{.lease=1}}};
+    if (input.dispatch) {
+        measure_dispatch(context,&config,job,&input,(uint32_t)frequency,taken,in,out);
+        return;
+    }
     uint32_t sequence=0;
     struct gpu_queue_record record;
     if (input.jobs) {
