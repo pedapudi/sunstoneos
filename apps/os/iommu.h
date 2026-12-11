@@ -4,13 +4,16 @@
  * drives. A service attaches its masters, from its own owner task, while their power domain is on and their clocks
  * run, and detaches them from its close or quiesce path after draining them; the last detach disables both banks and
  * returns the IOMMU clock lease. Device addresses come from os_iommu_iova, so that every master's spans share the one
- * directory without overlap. Calls are serialized and bounded; each returns 1 done or -1 refused or failed. */
+ * directory without overlap. Calls are serialized and bounded. */
 #include "../../drivers/iommu/a733_iommu_owner.h"
 
 /* Reserve bytes (a page multiple) of device address space below A733_IOMMU_IOVA_LIMIT, aligned to align (a power of
- * two, at least a page). The space is handed out in address order and reused from its start once every master has
- * detached. */
+ * two, at least a page). Reservations advance for the image lifetime because
+ * an owner can reserve its address before attaching its master. */
 int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova);
+/* An attach can fail after recording ownership. Its caller must drain and
+ * detach those masters before releasing the backing pages. */
+enum { OS_IOMMU_ATTACH_RETAINED = -2 };
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *, unsigned count);
 int os_iommu_map(const struct a733_iommu_span *, unsigned count);
 int os_iommu_unmap(const struct a733_iommu_span *, unsigned count);

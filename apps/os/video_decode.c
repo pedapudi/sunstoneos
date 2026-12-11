@@ -164,9 +164,9 @@ static int memory(void *cookie,uint64_t token,const struct a733_video_jpeg_job *
         {b[0].iova,(uintptr_t)b[0].cpu,b[0].mapped,A733_IOMMU_READ},
         {b[1].iova,(uintptr_t)b[1].cpu,b[1].mapped,A733_IOMMU_WRITE},
         {b[2].iova,(uintptr_t)b[2].cpu,b[2].mapped,A733_IOMMU_WRITE}};
-    if(os_iommu_attach(A733_VIDEO_DEC_MASTERS,spans,3)!=1)return -1;
-    vd.attached=1;
-    return 1;
+    const int attached=os_iommu_attach(A733_VIDEO_DEC_MASTERS,spans,3);
+    vd.attached=attached==1||attached==OS_IOMMU_ATTACH_RETAINED;
+    return attached==1?1:-1;
 }
 /* The executor's finish, after the completion interrupt, the status word with completion, the interrupt enables
  * cleared and completion acknowledged. Stopped: the status word reads the idle value the executor requires before a

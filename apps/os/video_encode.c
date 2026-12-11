@@ -240,9 +240,9 @@ static int memory(void *cookie,uint64_t token,const struct a733_jpeg_encode_job 
     const struct a733_iommu_span spans[2]={
         {b[0].iova,(uintptr_t)b[0].cpu,b[0].mapped,A733_IOMMU_READ},
         {b[1].iova,(uintptr_t)b[1].cpu,b[1].mapped,A733_IOMMU_READ|A733_IOMMU_WRITE}};
-    if(os_iommu_attach(A733_VIDEO_ENC_MASTERS,spans,2)!=1)return -1;
-    ve.attached=1;
-    return 1;
+    const int attached=os_iommu_attach(A733_VIDEO_ENC_MASTERS,spans,2);
+    ve.attached=attached==1||attached==OS_IOMMU_ATTACH_RETAINED;
+    return attached==1?1:-1;
 }
 /* Check master 3 after the executor acknowledges completion and reads the bit count.
  * Output cache maintenance follows before the CPU accesses the device's bytes. */
@@ -797,9 +797,9 @@ static int h264_memory(uint64_t token,const struct a733_h264_encode_job *j)
     for(unsigned i=0;i<8;++i)
         spans[1+i]=(struct a733_iommu_span){h->scratch[i].iova,(uintptr_t)h->scratch[i].cpu,h->scratch[i].mapped,
             A733_IOMMU_READ|A733_IOMMU_WRITE};
-    if(os_iommu_attach(A733_VIDEO_ENC_MASTERS,spans,9)!=1)return -1;
-    ve.attached=1;
-    return 1;
+    const int attached=os_iommu_attach(A733_VIDEO_ENC_MASTERS,spans,9);
+    ve.attached=attached==1||attached==OS_IOMMU_ATTACH_RETAINED;
+    return attached==1?1:-1;
 }
 /* The buffers of the library's allocation, each between two unmapped device pages. Memory comes from the ledger once and
  * stays with the owner for the session, as the decoder's does. The ring is cached memory with its lines maintained by range;

@@ -22,7 +22,7 @@ def check(image):
     critical, paused, blocked = None, False, False
     core = 0
     symbols = ('a733_iommu_owner_init', 'vTaskEnterCritical', 'vTaskExitCritical', 'xQueueCreateMutexStatic',
-               'xQueueSemaphoreTake', 'xQueueGenericSend')
+               'xQueueSemaphoreTake', 'xQueueGenericSend', 'a733_iommu_owner_detach')
     hooks = {image.address(name): name for name in symbols}
 
     def intercept(uc, address, size, _):
@@ -47,6 +47,10 @@ def check(image):
         elif name == 'xQueueCreateMutexStatic':
             assert core == critical == 0
             uc.reg_write(UC_ARM64_REG_X0, mutex)
+        elif name == 'a733_iommu_owner_detach':
+            # Model a successful last detach while another client holds the
+            # address it reserved before calling attach.
+            uc.reg_write(UC_ARM64_REG_X0, 1)
         else:
             assert uc.reg_read(UC_ARM64_REG_X0) == mutex
             uc.reg_write(UC_ARM64_REG_X0, 1)
@@ -82,6 +86,14 @@ def check(image):
     assert run() == 1 and critical is None
     addresses = [int.from_bytes(uc.mem_read(out, 8), 'little') for out in outputs]
     assert addresses == [0x10000000, 0x10001000], addresses
+    uc.reg_write(UC_ARM64_REG_LR, sentinel)
+    uc.reg_write(UC_ARM64_REG_X0, 1 << 10)
+    uc.reg_write(UC_ARM64_REG_PC, image.address('os_iommu_detach'))
+    assert run() == 1
+    assert start(1) == 1
+    after_detach = int.from_bytes(uc.mem_read(outputs[1], 8), 'little')
+    assert after_detach == 0x10002000, f'last detach recycled a live IOVA reservation: {after_detach:#x}'
+    addresses.append(after_detach)
     return addresses
 
 
@@ -93,4 +105,4 @@ if __name__ == '__main__':
     addresses = check(Image(args.image, layout_names=set()))
     args.output.mkdir(parents=True, exist_ok=True)
     save(args.output / 'iommu-mutex.json', {'iovas': addresses})
-    print('PASS concurrent IOMMU allocations wait for initialization and return distinct pages')
+    print('PASS IOMMU allocations wait for initialization and stay distinct across the last detach')

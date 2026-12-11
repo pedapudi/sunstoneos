@@ -131,7 +131,9 @@ int os_iommu_iova(uint64_t bytes, uint64_t align, uint64_t *iova)
 int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *s, unsigned count)
 {
     if(!enter()) return -1;
-    const int r = a733_iommu_owner_attach(&iommu.owner, masters, s, count);
+    const uint16_t prior = iommu.owner.attached;
+    int r = a733_iommu_owner_attach(&iommu.owner, masters, s, count);
+    if(r < 0 && (iommu.owner.attached & masters & ~prior)) r = OS_IOMMU_ATTACH_RETAINED;
     leave();
     return r;
 }
@@ -153,7 +155,6 @@ int os_iommu_detach(uint16_t masters)
 {
     if(!enter()) return -1;
     const int r = a733_iommu_owner_detach(&iommu.owner, masters);
-    if(r == 1 && !iommu.owner.attached) iommu.next_iova = IOVA_BASE;
     leave();
     return r;
 }

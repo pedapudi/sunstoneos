@@ -413,9 +413,9 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
-    if decode == 'run':
+    if decode in ('run', 'attach-retained'):
         return decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder,
-                               unit_field)
+                               unit_field, attach_result=-2 if decode == 'attach-retained' else 1)
     if row_wait:
         return row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call=lambda: call(
             image.address('os_video_decode_task', UNIT), 0, stack=STACKS + 0x40000), ccu=ccu, others=others, vd=vd,
@@ -527,7 +527,8 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     }
 
 
-def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field):
+def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field,
+                    attach_result=1):
     """The service's decode, from an OPEN service whose decoder is started (as after run 6b3ec3f5's open), through
     the image's own do_decode, executor, binding and INTID 81 handler, then the application's close. The IOMMU owner
     and the allocator are answered by hooks; the decoder model completes at the trigger, and the planes are filled
@@ -575,7 +576,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         masters, spans, count = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         alloc['spans'] = [(masters, *(get(spans + 32 * i + 8 * k, 8) for k in range(3)), get(spans + 32 * i + 24))
                           for i in range(count)]
-        ret(m, 1)
+        ret(m, attach_result)
 
     def span_arg(m):
         address = m.reg_read(UC_ARM64_REG_X0)
@@ -638,6 +639,15 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         put(vd + layout['request'], enums['POSTED'])
         state['slice_done'] = False
         call(task, 0, stack=STACKS + 0x40000)
+        if attach_result == -2:
+            if not alloc['spans'] or getattr(ve, 'triggered', False) or get(vd + layout['result']) != 0xffffffff:
+                problems.append('an attach that retains ownership must fault before starting the decoder')
+            put(vd + layout['op'], enums['CLOSE_OP']); put(vd + layout['request'], enums['POSTED'])
+            state['slice_done'] = False
+            call(task, 0, stack=STACKS + 0x40000)
+            if not (len(state['detaches']) == 1 and state['detaches'][0][0] == 0xc0 and state['detaches'][0][1] > 0):
+                problems.append(f'fault close must retire both retained masters after closing VE0: {state["detaches"]}')
+            return {'case': 'decode-attach-retained', 'passed': not problems, 'problems': problems}
         if not getattr(ve, 'triggered', False) or get(vd + layout['request']) == enums['DONE']:
             problems.append(f'frame {frame} must block for INTID 81 after the trigger; '
                             f"fault {get(vd + layout['dev.fault_step']):#x} "
@@ -897,6 +907,10 @@ def main():
     rows.append(row)
     if not row['passed']:
         failures.append('decode-runs')
+    row = run_case(image, layout, enums, 'decode-attach-retained', decode='attach-retained')
+    rows.append(row)
+    if not row['passed']:
+        failures.append('decode-attach-retained')
     for name, how in (('row-wait', True), ('row-wait-deadline', 'deadline')):
         row = run_case(image, layout, enums, name, row_wait=how)
         rows.append(row)

@@ -241,7 +241,11 @@ its masters in its quiesce step after draining them. Each span is a run of whole
 pages with an IOVA below 4 GiB (`A733_IOMMU_IOVA_LIMIT`), a physical address in
 DRAM below 2^34, and read, write or both permissions. The first caller initializes
 the owner and device address allocator before publishing the mutex that
-serializes calls.
+serializes calls. Address reservations advance until the image retires. The
+last detach releases page tables, while another service can still hold a
+reservation that it has yet to attach. When an attach fails after taking
+ownership, the service keeps the backing memory and detaches its masters
+after the normal fault drain.
 
 - **First attach.** The owner takes the `A733_CLOCK_IOMMU_SYS` lease. It then
   records both banks' enable, interrupt status and walk status words, and the
