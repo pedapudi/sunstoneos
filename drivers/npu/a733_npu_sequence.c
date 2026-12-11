@@ -9,6 +9,7 @@ static const uint32_t tail[] = {
 };
 #define PAIR_BYTES 8u
 #define LINK_ALIGNMENT 64u
+#define LOAD_STATE_OPCODE UINT32_C(0x08000000)
 #define LINK_OPCODE UINT32_C(0x40000000)
 #define OPCODE_MASK UINT32_C(0xf8000000)
 #define FETCH_UNITS UINT32_C(0xffff)
@@ -41,10 +42,16 @@ static int part_links(const struct a733_npu_sequence_part *p, size_t *last,
         if (offset >= fetch_end) return 0;
         uint32_t pair[2];
         memcpy(pair, source + offset, sizeof pair);
-        if ((pair[0] & OPCODE_MASK) != LINK_OPCODE) {
-            offset += PAIR_BYTES;
+        const uint32_t opcode = pair[0] & OPCODE_MASK;
+        if (opcode == LOAD_STATE_OPCODE) {
+            /* The header, operands and pad occupy whole pairs. An operand can look like a LINK. */
+            const unsigned operands = (pair[0] >> 16) & 0x7ff;
+            const size_t packet = (1u + operands + 1u) / 2u * PAIR_BYTES;
+            if (!operands || packet > body - offset || packet > fetch_end - offset) return 0;
+            offset += packet;
             continue;
         }
+        if (opcode != LINK_OPCODE) { offset += PAIR_BYTES; continue; }
         const size_t next = next_segment(offset);
         const size_t fetch = (pair[0] & FETCH_UNITS) * PAIR_BYTES;
         if ((pair[0] & ~(LINK_OPCODE | FETCH_UNITS)) || !fetch ||

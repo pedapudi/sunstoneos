@@ -118,6 +118,14 @@ static void sequence(void)
     assert(!memcmp(destination, first, 32));
     assert(!memcmp(destination + 32, second, 32));
     assert(!memcmp(destination + 64, first + 8, 32));
+    /* A multi-register LOAD_STATE can contain a word pair that looks like a LINK. */
+    const uint32_t shader[] = {0x0803d800, 1, 0x40000001, device + 64,
+        0x08010e02, 0x30000701, 0x48000000, 0x30000701,
+        0x08010e03, 0xc23, 0x08010e01, 0x40, 0x10000000, 0, 0, 0, 0, 0};
+    const struct a733_npu_sequence_part shader_parts[] = {{shader, sizeof shader, device}, parts[1]};
+    assert(a733_npu_sequence_prepare(destination, device, sizeof destination, shader_parts, 2, &bytes));
+    assert(bytes == 104 && !memcmp(destination, shader, sizeof shader - 32));
+    assert(a733_npu_sequence_prepare(destination, device, sizeof destination, parts, 2, &bytes));
     /* Decode the actual prepared packets: both dependency synchronizations
      * survive, and only the final packet raises an event and ends execution. */
     unsigned events = 0, stalls = 0, marks = 0, ended = 0;
