@@ -44,7 +44,7 @@ in their subsystem file; host evidence establishes no physical qualification.
 - [Storage](status/storage.md): implemented; scoped PIO/DMA reads pass, while SDR104, writes and autonomous card boot remain unqualified.
 - [Radio](status/radio.md): implemented; fitted wiring, top-rate SDIO, returning shutdown and physical interoperability remain blocked.
 - [Display/G2D](status/display-g2d.md) records returning G2D fill, copy, rotate and conversion. Display scanout and flip timing still need an admitted sink and a supported physical lifetime.
-- [Video](status/video.md) records a returning 64-frame JPEG decode stream and measured JPEG and H.264 encoding. Standalone H.264 and HEVC decode and DI301 still need physical frame and retirement evidence.
+- [Video](status/video.md) records a returning 64-frame JPEG decode stream, exact H.264 and HEVC decode pairs, exact DI301 VGA WEAVE, and measured JPEG and H.264 encoding.
 - [Audio](status/audio.md): implemented; internal I2S0 loopback, cyclic cancellation and drain, and raw-ring overrun pass on port 3-3. External microphone and headset operation remain unqualified.
 - [Camera/ISP](status/camera-isp.md): implemented; no camera is attached. The ISP control with the 324 MHz video PLL passes; IRQ replay and the pixel comparison remain open. Sensors sit behind a class interface (`include/camera_sensor.h`).
 - [Buses/RTC](status/buses-rtc.md): implemented; exposed I2C empty-bus scans, PMIC reads, RTC progression and watchdog records pass. The public serial service is board-qualified in internal loopback (UART2, S_UART0); external UART, I2C and other peripheral qualification remains open.

@@ -40,7 +40,7 @@ Designs: [HDMI audio streaming](../designs/hdmi-audio-streaming.md) (records in 
 Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-audio-20261101.md).
 
 <!-- evidence-table:begin -->
-4 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+5 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -48,4 +48,5 @@ Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/ev
 | `1793561377196205560-f9163edf` | 2026-11-01 | 3-3 | `63840ec870d4` | returned | passed | run_total 11.743 s, probe_lifetime 1.25424 s, format_rate 16000 Hz, copied_periods 72, copied_frames 18419, irq_notifications 150, closed_rounds 3 |
 | `1793561406349236252-f1275fd8` | 2026-11-01 | 3-3 | `63840ec870d4` | returned | passed | run_total 10.963 s |
 | `1796979061577757084-4144f485` | 2026-12-11 | 3-3 | `c88099dbcdbf` | watchdog-reset | failed | run_total 22.617 s |
+| `1796979347880620475-1b5efa0f` | 2026-12-11 | 3-3 | `3e608719ebf7` | failure-return | failed | run_total 23.058 s |
 <!-- evidence-table:end -->
