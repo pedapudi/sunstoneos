@@ -2,9 +2,9 @@
 #include "a733_cpu_coherence.h"
 #include "a733_storage_digest.h"
 #include "boot.h"
+#include "../board/session.h"
 #ifdef SUNSTONE_H264_FULLHD
 #include "fullhd-boot.h"
-#include "../board/session.h"
 #endif
 #include <string.h>
 #ifndef __aarch64__

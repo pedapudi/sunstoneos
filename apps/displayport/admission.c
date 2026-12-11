@@ -1,6 +1,7 @@
 #include "a733_displayport_application.h"
 #include "boot-record.h"
 #include "a733_device_memory_layout.h"
+#include "a733_iommu.h"
 #include "../../drivers/display/a733_dp_internal.h"
 #define a733_smp_contract_valid board_contract_unused
 #include "../board/admission.c"
@@ -14,7 +15,8 @@ __attribute__((used,retain)) const uint64_t displayport_geometry[13]={
     sizeof(struct displayport_boot_contract),A733_BOARD_SESSION_ADDRESS,
     A733_DISPLAYPORT_SESSION_SECONDS,A733_DISPLAYPORT_RESULT_BYTES,
     A733_DISPLAYPORT_WIDTH,A733_DISPLAYPORT_HEIGHT,A733_DISPLAYPORT_STRIDE,
-    A733_DISPLAYPORT_ALLOCATION_BYTES,A733_DISPLAYPORT_PIXEL_OFFSET,
+    A733_DISPLAYPORT_ALLOCATION_BYTES,
+    A733_IOMMU_ALIGNED_SPAN_TABLE_BYTES(A733_DISPLAYPORT_ALLOCATION_BYTES)+A733_IOMMU_LEAF_BYTES,
     A733_DISPLAYPORT_PIXEL_IOVA};
 int a733_displayport_session_valid(const struct a733_displayport_session *s)
 {

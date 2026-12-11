@@ -79,7 +79,7 @@ void vApplicationStackOverflowHook(TaskHandle_t handle, char *name)
 void kernel_main(void)
 {
     platform_init();
-    if (!bb_power_snapshot_init(client, SNAPSHOT_TASK))
+    if (!bb_power_snapshot_init(client, SNAPSHOT_TASK, NULL))
         platform_panic(SNAPSHOT_LABEL " power initialization", 0);
     vTaskStartScheduler();
     platform_panic("scheduler returned", 0);

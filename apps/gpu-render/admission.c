@@ -52,7 +52,7 @@ int a733_board_session_valid(const struct a733_board_session *s,uint64_t now)
        (!s->workload&&s->deadline_us>s->reload_before_ticks/24+s->minimum_reload_us-s->guard_us-1000)||
        s->source_min_mv<4750||s->source_max_mv>5500||s->source_min_mv>s->source_max_mv||
        s->source_ma<500||!s->zero_threshold_max_mv||s->zero_threshold_max_mv>800||
-       s->fusb_device_id<0x80||s->fusb_device_id>0x82||s->pck_client>=16||
+       s->fusb_device_id<0x80||s->fusb_device_id>0x82||
        s->usb0_cold_reference!=1||!s->usb2_revision)return 0;
     if(s->workload){
         if(s->radio_profile_address!=UINT64_C(0x43000000)||!s->radio_profile_bytes||

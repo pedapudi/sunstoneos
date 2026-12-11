@@ -22,6 +22,7 @@
 #include "gicv3_spi.h"
 #include "quiesce.h"
 #include "owner-memory.h"
+#include "os_space.h"
 #include "sunstone_board.h"
 #include "sunstone_deadline.h"
 #include "sunstone_gpio.h"
@@ -179,11 +180,13 @@ void os_hio_irq(void)
     for(size_t i=0;i<slot_count;++i){
         struct slot *s=&slots[i];
         if(!s->pin||!(mine&(UINT32_C(1)<<s->pin->pin))||atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)continue;
+        const struct os_space_irq_state interrupted=os_space_enter_kernel();
         const uint32_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
         if(n<s->event_capacity){
             s->events[n]=(struct ss_gpio_event){ticks,(level>>s->pin->pin)&1u,n};
             atomic_store_explicit(&s->event_count,n+1,memory_order_release);
         }else atomic_fetch_add_explicit(&s->event_lost,1,memory_order_relaxed);
+        os_space_leave_kernel(interrupted);
         _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
         os_application_wake_task_from_isr(s->waiter,(long *)&woken);
     }

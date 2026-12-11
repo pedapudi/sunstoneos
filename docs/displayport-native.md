@@ -71,11 +71,12 @@ the internal AUX APB source.
 
 Before scheduling, the actual uncached allocator returns one 2 MiB allocation
 aligned to 16 KiB. CPU and physical addresses must match within the admitted
-extended uncached pool. The first 32 KiB holds the IOMMU tables. One read-only
-span maps the remaining allocation to display master 8 at IOVA `0x10000000`.
-Pixels start 4096 bytes into that span, at IOVA `0x10001000`, with a 2560-byte
-pitch. The eight colored bars, black border and diagonal marks come from CPU
-writes before publication.
+extended uncached pool. The frame fits in one 4 MiB device address window.
+The IOMMU uses 20 KiB of the allocation for its 16 KiB directory and one 4 KiB
+leaf. One read-only span maps the remaining allocation to display master 8 at
+IOVA `0x10000000`. Pixels start 4096 bytes into that span, at IOVA
+`0x10001000`, with a 2560-byte pitch. The eight colored bars, black border
+and diagonal marks come from CPU writes before publication.
 
 The allocation, media clock, DE_SYS power domain, IOMMU and DE use the retained
 framebuffer source `drivers/display/a733_display_framebuffer.c`, shared with the

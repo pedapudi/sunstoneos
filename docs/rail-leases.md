@@ -38,19 +38,20 @@ masks and a count of shared holders per output, so admission compares two masks
 instead of scanning holders. An exclusive token grants a selector write only for
 DCDC3 and DCDC5; on any other output it only excludes other holders.
 
-The ledger takes no lease in the clock registry or the GPU resource manager.
-The registry's `A733_POWER_DCDC2` scope and the GPU manager's DCDC4 guard
-remain for their existing callers but grant no rail authority: nothing writes
-DCDC2 or DCDC4.
+The PMIC rail ledger grants authority to change a rail. The clock registry's
+`A733_POWER_DCDC2` scope reserves a legacy clock scope. The GPU resource
+manager's ordinary DCDC4 lease verifies the inherited voltage for its
+registered GPU client.
 
 ## A token names its slot
 
-The ledger has 32 holder slots and 10 borrow slots. The images create 31
-holders; the borrows cover the provider's eight request slots, the camera's
-lifetime borrow and one spare. A token identifier holds its slot index in its
-low five bits and a never-reused generation above them, so status, poll,
-release and borrow compare one slot. A full table returns `BUSY` and leaves the
-output unchanged.
+The image declares one holder record for every simultaneous rail lease its
+providers and enabled consumers can take. The token holds the slot index in
+the fewest low bits that cover those records and the generation above it.
+Status, poll, release and borrow authenticate one record. When every
+declared holder is in use, acquisition returns `BUSY` and preserves the
+caller's output. Borrow records cover outstanding PMIC requests and
+peripheral borrows.
 
 `a733_rail_acquire` admits the request and returns `PENDING` with the token;
 `a733_rail_poll` returns `READY` on its first call without bus access. The
@@ -105,20 +106,20 @@ the production flags (`-march=armv8-a -mstrict-align -O2`, tuned for the
 Cortex-A55) and runs each operation once under Unicorn. It counts the
 instructions outside the measuring wrappers and the 64-byte lines of the ledger,
 registry and GPU manager that each operation touches. The configurations hold
-42 clock and 16 rail leases, then 126 clock leases and a full rail table.
+42 clock and 16 rail leases, then 129 clock and 64 rail leases. The check
+also fills the declared tables and verifies refusal and slot reuse.
 
-| Operation | Instructions (16 leases and full table) |
-| --- | --- |
-| Rail status, one-rail token | 37 / 37; 3 / 3 lines |
-| Clock token status | 51 / 51 |
-| Acquire, poll and release | 335 / 335 |
-| Borrow | 153 / 153 |
-| End borrow | 86 / 86 |
-| Authority check per PMIC transaction | 6 / 6; 1 line |
-| Ledger storage | 1,600 bytes |
+| Operation | Instructions in both configurations |
+| --- | ---: |
+| Rail status | 41 |
+| Clock token status | 49 |
+| Rail acquire, poll and release | 380 |
+| Borrow | 222 |
+| End borrow | 86 |
+| Authority check per PMIC transaction | 6 |
 
-Equal costs in the two configurations show that no operation scans holders. The
-ledger holds 31 rail leases. The power-domain row read costs 12 instructions with
+Equal instruction counts reflect the indexed lookup of the declared holders.
+The power-domain row read costs 12 instructions with
 one acquire load and no exclusive access; load/store exclusive instructions and
 ARMv8.1 LSE atomics count as exclusive accesses. With `--limits`, which the gate passes (`GATE_RUNS`), the check
 enforces the budgets of `docs/designs/power-authority.md`. The clock status budget is the sum of the instructions that the operation must do,
@@ -132,9 +133,8 @@ a 128-slot ledger design is in [the evidence file](evidence/rail-leases.jsonl).
 - `checks/rail-leases-cost.py` measures the costs above and the power-domain
   row read.
 - Acquire, poll and release for all fifteen outputs, refusal of every other
-  output, exclusion, aliases, a full table, never-reused identifiers, borrow
-  capacity, fault retention and row pins have no retained host check; a
-  sanitizer run of them is in the evidence file.
+  output, exclusion, aliases, borrow capacity, fault retention and row pins
+  are covered by a sanitizer run in the evidence file.
 
 These checks establish metadata behavior only; physical PMIC, rail and
 peripheral qualification remains pending.

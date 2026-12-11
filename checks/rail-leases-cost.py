@@ -203,7 +203,8 @@ def measure(root):
         results = {'ledger_bytes': ledger, 'registry_bytes': probe.word('cost_registry_bytes')}
         # The full rail configuration leaves one slot for the measured cycle.
         configurable = probe.word('cost_configurable_holders')
-        clock_count = 129 if probe.word('cost_configurable_clocks') else FULL_CLOCKS
+        configurable_clocks = probe.word('cost_configurable_clocks')
+        clock_count = 129 if configurable_clocks else FULL_CLOCKS
         # A 65-record table exceeds the old 32-holder cap and tests a
         # non-power-of-two declaration.
         rail_capacity = 65 if configurable else 32 if ledger < 4096 else 128
@@ -219,6 +220,8 @@ def measure(root):
             row['end_borrow'] = m.call('cost_end_borrow')
             if configurable:
                 m.call('cost_rail_capacity')
+            if configurable_clocks:
+                m.call('cost_clock_capacity')
             results[label] = row
     results['row_state'] = measure_row(root)
     return results

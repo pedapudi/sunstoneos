@@ -126,14 +126,20 @@ def physical_authority(record):
 def allocation_check(proof,raw,table):
     """Check actual provider rows and every IOMMU descriptor, including holes."""
     rounded=(geometry_check(*session_geometry(raw))+4095)&~4095
-    require(proof.get('rounded')==rounded and proof.get('table_bytes')==32768,
-        'G2D allocation geometry differs.')
+    require(proof.get('rounded')==rounded,'G2D allocation geometry differs.')
+    mapping=[(0x10000000,rounded,1),(0x10400000,rounded,3),(0x10800000,4096,1)]
+    windows=sorted({window for iova,size,_ in mapping for window in range(iova>>22,((iova+size-1)>>22)+1)})
+    table_bytes=len(table)
+    minimum_table_bytes=16384+4096*len(windows)
+    # The sealed version 1 evidence can carry a zero-padded 32 KiB arena.
+    require(table_bytes in (minimum_table_bytes,32768) and table_bytes>=minimum_table_bytes and
+        proof.get('table_bytes')==table_bytes,'Invalid IOMMU table extent.')
     groups=proof.get('allocations',{})
     require(set(groups)=={'boot_pool','uncached_pool'} and
         len(groups['boot_pool'])==2 and len(groups['uncached_pool'])==4,'Incomplete G2D allocations.')
     extents=[]
     for pool,low,high,sizes,state in [('boot_pool',0x48000000,0x78000000,[rounded]*2,1),
-            ('uncached_pool',0x78000000,0x79000000,[32768,rounded+8192,rounded+8192,12288],2)]:
+            ('uncached_pool',0x78000000,0x79000000,[table_bytes,rounded+8192,rounded+8192,12288],2)]:
         for slot,(row,size) in enumerate(zip(groups[pool],sizes)):
             address=row.get('physical');alignment=16384 if pool=='uncached_pool' and slot==0 else 4096
             require(type(address) is int and row.get('slot')==slot and row.get('cpu')==address and
@@ -143,25 +149,20 @@ def allocation_check(proof,raw,table):
             extents.append((address,size))
     nc=groups['uncached_pool'];pa=nc[0]['physical']
     spans=[dict(iova=iova,physical=nc[i+1]['physical']+4096,bytes=size,access=access)
-        for i,(iova,size,access) in enumerate([(0x10000000,rounded,1),(0x10400000,rounded,3),(0x10800000,4096,1)])]
+        for i,(iova,size,access) in enumerate(mapping)]
     require(proof.get('spans')==spans and proof.get('table_physical')==pa and
         proof.get('source_physical')==spans[0]['physical'] and
         proof.get('destination_physical')==spans[1]['physical'] and
         proof.get('rcq_physical')==spans[2]['physical'] and proof.get('rcq_bytes')==4096,
         'G2D guarded mapping differs.')
-    words=[0]*8192
+    words=[0]*(table_bytes//4)
     def address(value):return (value&0xfffff000)|((value>>24)&0x300)
-    windows=[]
-    for span in spans:
-        for window in range(span['iova']>>22,((span['iova']+span['bytes']-1)>>22)+1):
-            if window not in windows:windows.append(window)
-    require(len(windows)<=4,'G2D mapping exceeds table capacity.')
     for slot,window in enumerate(windows):words[window]=address(pa+16384+slot*4096)|1
     for span in spans:
         for offset in range(0,span['bytes'],4096):
             va=span['iova']+offset;slot=windows.index(va>>22)
             words[4096+slot*1024+((va>>12)&1023)]=address(span['physical']+offset)|2|4|(8 if span['access']&2 else 0)
-    require(table==struct.pack('<8192I',*words) and
+    require(table==struct.pack(f'<{len(words)}I',*words) and
         hashlib.sha256(table).hexdigest()==proof.get('table_sha256'),
         'G2D page-table bytes, permissions or unmapped guards differ.')
 

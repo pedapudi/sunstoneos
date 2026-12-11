@@ -41,6 +41,9 @@ struct a733_iommu_tables {
 /* Minimum table bytes for these mappings, or zero for an invalid declaration.
  * The directory needs one 4 KiB leaf for every distinct 4 MiB IOVA window. */
 size_t a733_iommu_table_bytes(const struct a733_iommu_span *, size_t count);
+/* Size an arena before allocation fills the physical addresses. Only the
+ * IOVA and byte counts are used. Build checks the completed declaration. */
+size_t a733_iommu_iova_table_bytes(const struct a733_iommu_span *, size_t count);
 /* Offline only. IOVA [0x1000,2^34); CPU physical [0x40000000,2^34).
  * Refuses aliases, incomplete pages, overlapping physical/IOVA spans, and a
  * short or unaligned arena. Refusal changes neither output nor the arena.

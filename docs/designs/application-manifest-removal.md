@@ -323,8 +323,9 @@ its rows from the ledger below 4 GiB at admission, before the application's
 tables are built, which map the rows read-only because the application's tasks
 read the first row of a recording window (`ss_activity_end`). The
 runner copies them over FEL from the address in the table's head after the
-return. A table for the longest lifetime, 3600 s, would need 2 MB of image RAM,
-more than the latency images have free. The QEMU board maps its RAM above
+return. The allocation holds ten rows per declared second and two more for
+the initial and terminal samples. Admission checks the report's 32-bit byte
+count and takes the space from the ledger below 4 GiB. The QEMU board maps its RAM above
 256 MiB for the ledger, as the A733 maps DRAM. The watchdog marker becomes
 version 3, whose lifetime word is zero; the runner reads the lifetime from the
 session. `tools/session.py build` writes the derived lifetime or the one given
