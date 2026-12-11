@@ -127,7 +127,7 @@ static int hevc_setup(void)
     struct a733_video_platform_config *c=&hevc.config;
     if(!c->owner)*c=(struct a733_video_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
         .power_client=(unsigned)hevc.session.pck_client,.owner=hevc.session.owner,.handoff=hevc.session.board.generation,
-        .module=hevc.session.module|0x80000000,.module_hz=hevc.session.module_hz,.start=A733_VIDEO_COLD_NS_ROM};
+        .module=hevc.session.module|0x80000000,.module_hz=hevc.session.module_hz,.start=A733_VIDEO_COLD_NS_ROM,.row=&hevc.row};
     memcpy(c->fabric,hevc.session.board.fabric,sizeof(c->fabric));memcpy(c->fabric_hz,hevc.session.board.fabric_hz,sizeof(c->fabric_hz));
     enum a733_rail_result rr;
     if(!hevc.rail.id)rr=a733_rail_acquire(&providers.shared.rails,c->owner,

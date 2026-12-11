@@ -23,9 +23,7 @@ static int admit(void *v,enum a733_de_action action)
     if(v!=&app)return 0;
     if(action==A733_DE_PREPARE||action==A733_DE_START)return h==A733_HDMI_PREPARED;
     if(action==A733_DE_REPLAY)return h==A733_HDMI_ACTIVE &&
-        atomic_load_explicit(&app.frames_ready,memory_order_acquire) &&
-        a733_de_replay_valid((void *)(framebuffer.extent.cpu+FRAME_OFFSET+2u*GPU_DISPLAY_FRAME_BYTES),
-            IOVA+4096,GPU_DISPLAY_FRAME_BYTES);
+        atomic_load_explicit(&app.frames_ready,memory_order_acquire);
     if(action==A733_DE_STOP)return h==A733_HDMI_STOPPED_RETAINED;
     return h==A733_HDMI_ACTIVE;
 }
@@ -69,7 +67,8 @@ int gpu_display_bank_seal(void)
        app.copied[1]!=GPU_DISPLAY_WIDTH*GPU_DISPLAY_HEIGHT*4u ||
        app.frame_sequence[0]!=1 || app.frame_sequence[1]!=2)return 0;
     void *commands=(void *)(framebuffer.extent.cpu+FRAME_OFFSET+2u*GPU_DISPLAY_FRAME_BYTES);
-    if(!a733_de_replay_build(commands,IOVA+4096,GPU_DISPLAY_FRAME_BYTES))return 0;
+    if(!a733_de_replay_build(commands,IOVA+4096,GPU_DISPLAY_FRAME_BYTES) ||
+       !a733_de_replay_valid(commands,IOVA+4096,GPU_DISPLAY_FRAME_BYTES))return 0;
     /* NC mappings were verified by the actual pool constructor; no cached alias
      * or CPU cache clean is substituted for publication. No device has begun
      * fetching this bank. Every byte remains immutable after this barrier. */
@@ -141,32 +140,32 @@ int gpu_display_output_step(void)
         r=a733_hdmi_service(h,app.deadline);if(r<0 || h->state!=A733_HDMI_ACTIVE)return output_fault();
         if(app.presentations<3){
             static const unsigned slots[3]={0,1,0};
-            if(framebuffer.de.state==A733_DE_PENDING){
-                if(framebuffer.de.action!=A733_DE_REPLAY)return output_fault();
-                enum a733_de_state state=a733_de_poll(&framebuffer.de);
-                if(state==A733_DE_PENDING)return 0;
-                if(state!=A733_DE_ARMED || framebuffer.de.replay_slot!=slots[app.presentations] ||
-                   !framebuffer.de.replay_rcq_done || framebuffer.de.replay_frame_end<framebuffer.de.replay_rcq_done)
+            const unsigned slot=slots[app.presentations];
+            if(framebuffer.de.state!=A733_DE_PENDING){
+                /* The scan only reads a fixed register list. Finish it before
+                 * admitting replay without sleeping between those reads. */
+                do {
+                    r=a733_display_framebuffer_service(&framebuffer);
+                } while(r==0);
+                if(r<0||!a733_de_replay_request(&framebuffer.de,slot,GPU_DISPLAY_FRAME_BYTES,app.stop_at))
                     return output_fault();
-                uint64_t observed;
-                if(!a733_counter_clock_now(&app.counter,&observed)||observed<time||
-                   observed<framebuffer.de.replay_frame_end||observed>=app.deadline)return output_fault();
-                app.presented[app.presentations]=app.frame_sequence[slots[app.presentations]];
-                app.presentation[app.presentations]=(struct gpu_display_presentation){
-                    .slot=slots[app.presentations],.sequence=app.presented[app.presentations],
-                    .rcq_done_us=framebuffer.de.replay_rcq_done,.frame_end_us=framebuffer.de.replay_frame_end,
-                    .verified_source_address=framebuffer.de.config.surface.device_address+
-                        slots[app.presentations]*GPU_DISPLAY_FRAME_BYTES,
-                    .raw_status=framebuffer.de.raw_status,.flags=1,.observed_us=observed};
-                ++app.presentations;return 0;
             }
-            /* Never run a fault scan concurrently with RCQ admission/polling.
-             * The replay callback requires the completed ACTIVE IOMMU state. */
-            r=a733_display_framebuffer_service(&framebuffer);if(r<0)return output_fault();if(!r)return 0;
-            if(framebuffer.iommu.state!=A733_IOMMU_ACTIVE ||
-               !a733_de_replay_request(&framebuffer.de,slots[app.presentations],GPU_DISPLAY_FRAME_BYTES,app.stop_at))
+            if(framebuffer.de.action!=A733_DE_REPLAY)return output_fault();
+            enum a733_de_state state=a733_de_poll(&framebuffer.de);
+            if(state==A733_DE_PENDING)return 0;
+            if(state!=A733_DE_ARMED || framebuffer.de.replay_slot!=slot ||
+               !framebuffer.de.replay_rcq_done || framebuffer.de.replay_frame_end<framebuffer.de.replay_rcq_done)
                 return output_fault();
-            return 0;
+            uint64_t observed;
+            if(!a733_counter_clock_now(&app.counter,&observed)||observed<time||
+               observed<framebuffer.de.replay_frame_end||observed>=app.deadline)return output_fault();
+            app.presented[app.presentations]=app.frame_sequence[slot];
+            app.presentation[app.presentations]=(struct gpu_display_presentation){
+                .slot=slot,.sequence=app.presented[app.presentations],
+                .rcq_done_us=framebuffer.de.replay_rcq_done,.frame_end_us=framebuffer.de.replay_frame_end,
+                .verified_source_address=framebuffer.de.config.surface.device_address+slot*GPU_DISPLAY_FRAME_BYTES,
+                .raw_status=framebuffer.de.raw_status,.flags=1,.observed_us=observed};
+            ++app.presentations;return 0;
         }
         r=a733_display_framebuffer_service(&framebuffer);if(r<0)return output_fault();return r;
     case 4:

@@ -1,9 +1,9 @@
 # A733 display engine: one immutable RGB framebuffer
 
-The native display-engine driver programs one full-frame, linear XRGB8888
-surface for LCD1 and DSI1. It is implemented and derived from published
-register-programming code; no host check remains. Physical scanout is unqualified. Platform resource
-binding, a selected panel, and board execution remain prerequisites.
+The native display-engine driver programs a full-frame linear XRGB8888
+surface for LCD1 and DSI1, or a 720p RGB565 surface for TV0 or TV1. Retained
+bindings supply the memory and platform authority. Host checks exercise the
+register sequence and immutable replay. Physical scanout remains unqualified.
 
 The implementation is in `drivers/display/a733_display_engine.c`, with its
 interface in `include/a733_display_engine.h`. It allocates no memory, starts no
@@ -130,15 +130,16 @@ drain independently before the [LCD1 stop contract](tcon-lcd.md) can be met.
 The source inspected here does not supply a sufficient drain proof. That
 platform completion mechanism remains required work.
 
-Each poll performs at most one admission, MMIO, or barrier callback, with a
-monotonic absolute deadline checked before and after it. A word whose mask
+Preparation, startup, status observation and shutdown perform at most one
+admission, MMIO or barrier callback per poll. Each operation checks the
+monotonic absolute deadline before and after its callback. A word whose mask
 covers all 32 bits is written without a preceding read, because none of its
 current bits survive; its readback still verifies the written value. An uncertain write,
 failed readback, callback failure, clock regression, deadline, or reentry ends
 in `FAULT_RETAINED`. There is no automatic rollback, reset, retry, or release.
 Terminal states perform no callbacks.
 
-## The register images derive from source; no host check covers them
+## Host checks compare the register images against the published driver
 
 The primary register reference is the published Linux display driver at
 [revision 2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/drm/sunxi_device/hardware/lowlevel_de).
@@ -149,8 +150,9 @@ not provide its register map. Source hashes are in `sources.lock.json`.
 
 The overlay, blender and top register images for preparation, start and stop
 follow the source functions for ordinary and padded pitch, high address bits,
-the 40-bit boundary and the burst/loose-RGB666 timing profile. No host check
-compares them with the unchanged source functions.
+the 40-bit boundary and the burst/loose-RGB666 timing profile.
+The [display-engine host check](../checks/a733-display-engine.py) compares
+the register images against the pinned source functions.
 
 The driver has two intentional control differences from the source: producer
 and automatic-clock enable are deferred until `START`; automatic-clock control
@@ -160,29 +162,25 @@ No other register-image difference is accepted.
 
 The driver rejects bad address or timing, denied authority, an active RCQ,
 enabled bypass blocks, conflicting routes, uncertain writes, readback mismatch,
-missed post-write deadlines, clock regression, reentry and stop while busy. No
-host check exercises these refusals.
-
-The freestanding AArch64 object is 3024 bytes, with direct stack frames of
-336 bytes for planning, 592 for initialization, and 96 for polling. Planning
-nests the LCD/DSI planners, so the FreeRTOS task budget must include their
-frames and callback frames. These build measurements do not measure execution performance.
+missed post-write deadlines, clock regression, reentry and stop while busy.
+The host check exercises register refusal and fault retention. It also builds
+the freestanding AArch64 object and records its size and stack usage.
 
 ## Complete display support requires further work
 
-Required follow-ons include production resource and memory binding, physical
-fetch/scanout qualification, independent DMA drain, an application that
-streams through the replay ring, physical qualification of slot retirement,
-interrupt/error handling, and recovery.
+Required follow-ons include physical fetch and scanout qualification,
+independent DMA drain, an application that streams through the replay ring,
+physical qualification of slot retirement, interrupt-driven completion and
+recovery.
 Further profiles must cover the remaining formats, layers, channels, scalers,
 color processing, compression, dual outputs, HDMI/eDP routes, writeback, and
 other supported display modes. The immutable RGB plane is one implemented
 component of full board support.
 
-## DE352 replay over a ring of two to four frames
+## DE352 replay over an immutable frame ring
 
-The optional replay operation uses a fixed ring of `n` page-rounded frames
-followed by `n` 4 KiB command pages, where `n` is 2, 3 or 4. The surface
+The optional replay operation uses a fixed ring of at least two page-rounded
+frames, with one 4 KiB command page after the frame bank for each slot. The surface
 mapping must equal `n` times the sum of the frame size and 4 KiB. Every frame
 has the same format, pitch and dimensions. Each command page contains an
 aligned pair of 16-byte RCQ headers and a 32-byte-aligned source word. One
@@ -200,8 +198,8 @@ therefore fixes the frame size before the engine starts:
 - A nonzero `ring_frame_bytes` in `struct a733_de_config` is the frame size.
   `a733_de_init()` derives `n` from the mapping and refuses the configuration
   unless the frame is page aligned, covers the padded surface, and fills the
-  mapping with 2, 3 or 4 slots. The configuration must also supply RCQ
-  submission.
+  mapping with at least two slots. Every slot and command page must fit
+  below 4 GiB. The configuration must also supply RCQ submission.
 - Zero selects the original two-frame bank, whose layout is unchanged. The
   frame size is then the mapping size minus 8 KiB, divided by two.
 
@@ -238,6 +236,32 @@ the readback after the post-RCQ clear sends the operation back to that clear.
 Frame-end therefore counts only after a readback has shown it clear, and a flag
 that never clears ends at the request deadline as a time fault.
 
+### Replay advances through ready operations before returning to its owner
+
+A replay poll runs consecutive register operations until it reaches a
+hardware wait, a frame-end clear retry or a terminal state. Submission still
+requires a busy observation and completion still requires a fresh frame-end.
+The GPU-to-HDMI owner finishes its IOMMU fault scan and starts replay in the
+same task turn. IOMMU open validates the private page tables before enabling
+DE translation. The owner checks its lease and mapping identity on replay and
+verifies the immutable RCQ pages before publishing the bank.
+
+The retained HDMI application samples hardware status on the scheduler tick
+during pending replay. Direct completion interrupt delivery still needs an
+admitted route and retirement procedure. The vendor Linux driver polls RCQ
+finish in `sunxi_de_atomic_flush()` and uses timing-controller interrupts for
+vertical blanking events. Both behaviors are in the pinned display driver
+linked above.
+
+At nominal 720p60, every frame spans 16.67 ms. The GPU-to-HDMI observation
+records when software sees RCQ finish and the later DE frame-end. Differences
+between consecutive frame-end timestamps measure completed replay cadence
+under that workload. The timestamps identify controller observations.
+Physical output also depends on HDMI negotiation, electrical timing and
+sink behavior. The retained GPU-to-HDMI image requires a monitor and a
+supervisor with whole-board power removal for recovery.
+[GPU-to-HDMI preparation](gpu-display-preparation.md).
+
 ### Published frames remain immutable until retirement can be proved
 
 `a733_de_replay_writable()` always returns zero. RCQ finish establishes a
@@ -260,9 +284,8 @@ Replay source authority remains Linux revision
 `sunxi_de.c`, `sunxi_drm_crtc.c`, `sunxi_drm_drv.c` and `drm_atomic_helper.c`,
 with hashes in `sources.lock.json`. Failed admission, uncertain submission,
 readback mismatch, stale completion or deadline retains the bank and resources.
-The driver replays immutable contents through two-, three- and four-slot rings
-and grants rewrite permission in no lifecycle state, including successful
-replay. It refuses:
+The driver preserves immutable contents through replay and grants no rewrite
+permission. It refuses these requests.
 
 - invalid slot counts and ring geometry at initialization;
 - `START` over command pages that do not match the configured ring;
@@ -271,9 +294,9 @@ replay. It refuses:
 - requests while a replay is pending, after `STOP`, and after deadline and
   stale-completion faults.
 
-No host check exercises these refusals. No application writes recycled slots:
-the GPU-to-HDMI and DSI applications present sealed two-frame banks with a zero
-`ring_frame_bytes`. A streaming producer, source-backed retirement and physical
-scanout remain outstanding.
+The host checks exercise ring geometry, stale completions, deadlines and
+rewrite refusal. They cover replay through rings of two to seven slots.
+The GPU-to-HDMI application presents a sealed two-frame bank. The DSI
+application declares its frame size in the selected replay profile.
 
 The recorded results of the removed host checks are in [the evidence record](evidence/display-engine.jsonl).

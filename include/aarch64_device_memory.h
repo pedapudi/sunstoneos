@@ -35,4 +35,9 @@ int aarch64_device_translate(uintptr_t, int write, struct aarch64_translation *)
  * any access to a page closed to EL0. */
 int aarch64_device_translate_el0(uintptr_t, int write, struct aarch64_translation *);
 int aarch64_device_cache(enum aarch64_cache_op, uintptr_t, size_t);
+/* Maintain the union of the 64-byte lines intersecting rows of row_bytes,
+ * starting at cpu with row_stride bytes between starts. The caller owns the
+ * complete intersecting lines. One barrier pair orders the entire rectangle. */
+int aarch64_device_cache_rect(enum aarch64_cache_op, uintptr_t cpu, size_t row_bytes,
+                              size_t row_stride, size_t rows);
 #endif

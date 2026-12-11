@@ -159,7 +159,7 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | PLL_VIDEO0, 1, 2 | VIDEO0 4X checked at 324; VIDEO1 4X checked at 1188 for DisplayPort; VIDEO2 unused | Mode-dependent | VCO 1.26–2.52 GHz | Unknown until the dump |
 | PLL_VE0, PLL_VE1 | Disabled at FEL entry (546 and 696 configured); the decoder's cold start sets PLL_VE0 to 624 | Set for 624 | Same | PLL_VE0 done in software; PLL_VE1 is set by the encoder's cold start, host-modeled |
 | PLL_DE | 3X checked at 600 | 600 | Same | None |
-| PLL_AUDIO0, PLL_AUDIO1 | AUDIO0 unused; AUDIO1 VCO 3072 | AUDIO0 90.3168 for 44.1 kHz rates; AUDIO1 3072 | AUDIO1 VCO 1.8–3.1 GHz | None |
+| PLL_AUDIO0, PLL_AUDIO1 | AUDIO0 unused; AUDIO1 VCO 3072 | AUDIO0 90.3168 for 44.1 kHz rates; AUDIO1 3072 | AUDIO1 VCO 1.8–3.1 GHz | 44.1 kHz family needs the AUDIO0 path |
 
 ## DRAM runs the only set that boot0 holds for this board's strap
 

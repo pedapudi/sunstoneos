@@ -127,11 +127,27 @@ static int resume_irq(void)
     const int r = npu_queue_submit(&q.queue, &job, &command, (struct npu_queue_fence){0}, 100000, &out);
     return r != 1 && q.power.phase == NPU_IDLE_RETAINED && reg(NPU_REG_COMMAND_ADDRESS) == 0;
 }
+/* A busy unit after clock resume keeps the failed job's DMA buffers held. The
+ * failure leaves both doorbell registers and the read-to-acknowledge event alone. */
+static int resume_busy(void)
+{
+    if (!owner_gates()) return 0;
+    regs[a733_npu_idle_part.status / 4] = FULL_IDLE & ~UINT32_C(8);
+    struct npu_queue_fence out;
+    if (npu_queue_submit(&q.queue, &job, &command, (struct npu_queue_fence){0}, 100000, &out) != -1)
+        return 0;
+    interrupt();
+    return q.power.phase == NPU_IDLE_RETAINED && q.power.failure.site == NPU_IDLE_FULL_IDLE &&
+        q.power.failure.step == NPU_IDLE_STEP_RESUME && atomic_load(&rt.service.signals->runtime_failed) == 1 &&
+        reg(NPU_REG_COMMAND_ADDRESS) == 0 && reg(NPU_REG_COMMAND_FETCH) == 0 && reg(NPU_REG_EVENTS) == 1 &&
+        q.queue.head == &job && job.held && command.users == 1 && !npu_queue_release(&q.queue, &job) &&
+        npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&q.queue.completed) == 0;
+}
 int main(int argc, char **argv)
 {
     static const struct { const char *name; int (*run)(void); } cases[] = {
         {"doorbell-ungate", doorbell_ungate}, {"in-flight", in_flight}, {"fence-while-gated", fence_while_gated},
-        {"stop-ungates", stop_ungates}, {"resume-irq", resume_irq}};
+        {"stop-ungates", stop_ungates}, {"resume-irq", resume_irq}, {"resume-busy", resume_busy}};
     if (argc != 2) return 2;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         if (strcmp(argv[1], cases[i].name)) continue;

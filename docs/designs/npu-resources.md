@@ -62,7 +62,7 @@ The memory the declaration needs is computed: for each slot, the command buffer,
 
 **At start** (`os_npu_start`) the memory is computed from the declaration and the linked graphs (`npu_runtime_reservation`). A graph that is not admissible, a device address space that the regions overflow, or a reservation beyond the pool is refused with the resource's code in the start record. The pool is carved for the declared slots, the tables are built and the runtime is prepared; nothing is allocated afterwards. A queue opened deeper than the declared in-flight depth is refused at open.
 
-The graph catalogue, plans and digests and every table named in the first row above are carved in the order `lay_out` walks the declaration, the device-visible ones from the pool and the trusted ones from the metadata arena; the regions follow the pool's tables. The arithmetic is one function for sizing and for prepare, so the pool size that `checks/npu-pool-size.py` reports covers the tables. The peak stack of the start-up and loading tasks is 4,144 bytes for `os_npu_start` and at most 3,856 for the other start and load entries (`npu-resources-stack-depth`).
+The graph catalogue, plans and every table named in the first row above are carved in the order `lay_out` walks the declaration, the device-visible ones from the pool and the trusted ones from the metadata arena; the regions follow the pool's tables. The arithmetic is one function for sizing and for prepare, so the pool size that `checks/npu-pool-size.py` reports covers the tables. The peak stack of the start-up and loading tasks is 4,144 bytes for `os_npu_start` and at most 3,856 for the other start and load entries (`npu-resources-stack-depth`).
 
 ## The pool
 
@@ -87,7 +87,7 @@ The runtime takes every fact about a graph from the graph itself: tensor counts,
 
 ## What registration costs
 
-Admission records the number of graphs and bytes, the microseconds in the copy and in the runtime's prepare (which decodes and lays out every graph, then places and fills the slots) in `os_npu_register_record`; the runner decodes it as `npu_register`. On the encoder's 80 graphs (13,815,360 bytes) at the boot clock the copy took 14.6 ms and prepare 800.9 ms, 10.0 ms a graph. The decode alone is not separated from the layout and the placement inside prepare. Prepare runs before the scheduler, where the secondary cores wait one second for the primary core, so the 815 ms leaves 185 ms of margin: a larger graph set needs prepare's time measured by part first.
+Admission records the number and byte size of the graphs in `npu_register`. The `npu_prepare` record measures decode, layout, metadata allocation, placement, initial buffer writes and native setup separately. The secondary cores allow one second for startup before the scheduler runs. At the 494 MHz boot clock, the 96-graph encoder prepared in 57.0 ms, including the graph copy. The 145-graph recognition image prepared in 62.9 ms, with 7.36 ms in native setup. The native setup checks CPU, physical and device address ranges with sorted sweeps. At queue open, the worker publishes each resident load's result and notifies the caller. The 96-graph encoder opened in 33.72 ms at a 1,794 MHz A55 clock. See the [NPU status measurements](../status/npu.md).
 
 ## Chains of graphs
 
@@ -115,5 +115,5 @@ On the board (port 3-3, NPU at 852 MHz and 800 mV, A55 submitting core at 1,794 
 
 ## Open work
 
-1. Choose the default in-flight depth, `ceil(job time / submit cost) + 1`, from a board measurement for the encoder graph (`npu-resources-depth-default`).
+1. Measure producer turnaround and device job time for the encoder. For equal-duration jobs, an initial depth is `ceil(producer turnaround / job time) + 1`. Check wake latency and input preparation in the measured turnaround before choosing a default.
 2. Order requests between applications by a priority that the session grants, with a bounded wait for lower priorities. Not built.

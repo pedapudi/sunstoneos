@@ -241,7 +241,6 @@ def run_case(image, fields, enums, name, verified=None, answer=None, session=60_
     }
     for symbol, callback in hooks.items():
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
-    hook_addresses(uc, {image.address('pause_us', UNIT)}, lambda m, a, s, u: ret(m))
     hook_addresses(uc, {PMIC_NOW}, lambda m, a, s, u: ret(m, 0) if clock_fails else clock_out(m))
 
     def written(m, access, address, size, value, data):

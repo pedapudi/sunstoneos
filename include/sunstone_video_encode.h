@@ -17,11 +17,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Raw picture layouts (4:2:0), luma first with the job's stride as its pitch and height rows, then the chroma at stride * height
- * bytes beyond it. NV12: one plane of interleaved Cb,Cr (the same stride, half the rows); NV21: the same with Cr first; I420: the
- * Cb plane (half the stride, half the rows) and then the Cr plane; YV12: Cr then Cb. The part reads whole 16 by 16 blocks, so a
- * picture whose size is not a multiple of 16 is read past its last columns and rows (from the stride's padding and from what
- * follows); the file's header crops them. */
+/* The luma plane has height rows at the job's stride. Chroma starts at stride * height.
+ * NV12 and NV21 interleave the chroma samples, with Cb and Cr first respectively.
+ * I420 and YV12 store separate half-stride planes, with Cb and Cr first respectively.
+ * The encoder reads complete 16 by 16 macroblocks and the file describes only the active dimensions. */
 enum { SS_VIDEO_FORMAT_NV12 = 1, SS_VIDEO_FORMAT_NV21 = 2, SS_VIDEO_FORMAT_I420 = 3, SS_VIDEO_FORMAT_YV12 = 4 };
 /* What the open encoder part accepts for one JPEG picture: a side from the minimum to the maximum, at most max_pixels in all, the
  * formats of the mask, a quality in range, and a stride from the width to max_stride. */
@@ -53,12 +52,11 @@ int ss_video_encode_open(void);
 /* Reap every submitted picture before close to collect all answers. An early close may abandon work that has yet to
  * start. Published answers remain available through reap. */
 int ss_video_encode_close(void);
-/* One baseline JPEG picture (4:2:0) from input_bytes bytes at input_offset of the large region input_region, written as a
- * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes in whole pages.
- * The file must fit that span and the hardware limit in max_output_bytes. input_bytes is at least the planes' extent, stride * height * 3 / 2 rounded up; both
- * offsets are page aligned. The two
- * extents must not overlap. The owner stages the picture in memory the device reads, never lets the device see the
- * application's regions, and writes the output only after the completion interrupt, the drain and its fault scan. */
+/* Input and output use distinct large regions and page-aligned offsets. input_bytes describes the active layout and
+ * must be at least stride * height * 3 / 2 rounded up. The backing input within its region also covers the complete
+ * macroblocks, including bottom padding up to the next 16-row boundary. Keep that backing immutable through reap.
+ * The encoder reads the application input directly. For JPEG it writes entropy data into the application's output
+ * between the header and end marker the owner writes. output_bytes is a whole number of pages within max_output_bytes. */
 /* An H.264 picture (codec SS_VIDEO_CODEC_H264) uses the same job. quality must be 0: the encoder codes with a fixed quantiser (26) and the
  * 8x8 transform (High profile). width and height are even and within caps (h264_*); input_bytes is at least the planes' extent; the access unit
  * (Annex B: the sequence and picture parameter sets first on an IDR picture, then the slice) is written at output_offset, and the
@@ -106,15 +104,17 @@ int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_
  * All pictures use the same two large regions, one for input and one for output. Keep each submitted input immutable and
  * give each outstanding picture a disjoint output span until it is reaped. */
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
-/* Absolute counter microseconds for the queued picture, hardware completion
- * and result. Zero selects the application's finish time, which also bounds an
- * explicit deadline when present. A resident application without a finish
- * time supplies a deadline for each picture. */
+/* Absolute counter microseconds for the queued picture, hardware completion and result.
+ * When the interrupt arrives in time and the owner observes it late, the owner retires the picture and reap reports
+ * a late result. Zero selects the application's finish time, which also bounds an explicit deadline when present.
+ * A resident application without a finish time supplies a deadline for each picture. */
 int ss_video_encode_submit_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
 /* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */
 int ss_video_encode_done(struct ss_video_encode_done *out);
-/* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted. */
+/* 1 with the step and value of the check that refused or failed, 0 when none, -1 when the device is not granted.
+ * While open, the submitting task sees its immediate refusal until its next submit, completed reap or lifecycle call.
+ * A service fault takes precedence. */
 int ss_video_encode_fault(uint32_t *step, uint32_t *value);
 /* Block until the request in flight is answered or wait_us elapses. */
 void ss_video_encode_wait(uint32_t wait_us);

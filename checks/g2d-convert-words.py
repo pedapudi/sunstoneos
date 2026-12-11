@@ -161,9 +161,9 @@ def vendor_blocks(src, dst, table, lan2):
     vs[0x40] = ((outw - 1) & 0x1fff) | ((outh - 1) & 0x1fff) << 16      # 292-293 out_size
     vs[0x44] = 0xff                                                     # 294 glb_alpha
     vs[0x80] = ((midw - 1) & 0x1fff) | ((midh - 1) & 0x1fff) << 16      # 296-297 y_ch_size
-    yhstep = ((midw << 19) & M32) // outw                               # 299-305
+    yhstep = (midw << 19) // outw                                       # 299-305
     vs[0x88] = (yhstep << 1) & M32                                      # 306
-    yvstep = ((midh << 19) & M32) // outh                               # 307-312
+    yvstep = (midh << 19) // outh                                       # 307-312
     vs[0x8c] = (yvstep << 1) & M32                                      # 313
     for i in range(32):                                                 # 315-317 y horizontal
         vs[0x200 + 4 * i] = lan2[fir_coef(yhstep) + i]
@@ -274,14 +274,16 @@ def cases():
     shapes = [((640, 480), (320, 240)), ((640, 480), (224, 224)), ((320, 240), (640, 480)), ((640, 480), (1280, 720)),
               ((640, 480), (160, 120)), ((1792, 64), (224, 64)), ((1920, 1080), (224, 224)), ((1920, 1080), (240, 135)), ((2592, 1944), (320, 240)),
               ((4000, 64), (4000, 64)), ((4096, 16), (3000, 8)), ((641, 3), (17, 1)), ((2, 2), (1, 1)),
-              ((1, 1), (8192, 1)), ((8, 8191), (8, 2047)), ((16, 8191), (16, 2048))]
+              ((1, 1), (8192, 1)), ((8, 8191), (8, 2047)), ((16, 8191), (16, 2048)),
+              ((16, 8192), (16, 2048)), ((16, 8192), (16, 8192))]
     for (w, h), (ow, oh) in shapes:
         for fmt in (0x24, 0x25):
             out_.append((f'scale-{w}x{h}-{ow}x{oh}-{fmt:#x}', image(fmt, w + (w & 1), 0, 0, w, h, (y, c, 0), (4, 4, 0)),
                          image(0, ow, 0, 0, ow, oh, (out, 0, 0)), 2))
     packed_shapes = [((640, 480), (640, 480)), ((640, 480), (224, 224)), ((640, 480), (320, 240)),
-                     ((320, 240), (640, 480)), ((1920, 1080), (224, 224)), ((2048, 8), (2048, 8)), ((2048, 64), (16, 8)),
-                     ((2, 2), (1, 1)), ((2, 1), (8192, 8191)), ((640, 8191), (64, 8))]
+                     ((320, 240), (640, 480)), ((1920, 1080), (224, 224)), ((2048, 8), (2048, 8)),
+                     ((2, 2), (1, 1)), ((2, 1), (8192, 8191)), ((2046, 8191), (128, 512)),
+                     ((640, 8192), (64, 1024))]
     for (w, h), (ow, oh) in packed_shapes:
         for fmt in PACKED:
             out_.append((f'packed-{w}x{h}-{ow}x{oh}-{fmt:#x}', image(fmt, w, 0, 0, w, h, (y, 0, 0), (4, 0, 0)),
@@ -322,6 +324,8 @@ def refusals():
             ('packed-odd-w', with_(format=0x20, chroma=0, chroma_stride=0, luma_stride=1280, w=639)),
             ('packed-odd-sx', with_(format=0x20, chroma=0, chroma_stride=0, luma_stride=1280, sx=1, w=638)),
             ('packed-2050', with_(format=0x21, chroma=0, chroma_stride=0, luma_stride=4100, w=2050)),
+            ('packed-hstep-16', with_(format=0x20, chroma=0, chroma_stride=0, luma_stride=1280, ow=40)),
+            ('packed-vstep-16', with_(format=0x20, chroma=0, chroma_stride=0, luma_stride=1280, oh=30)),
             ('packed-past-4g', with_(format=0x22, chroma=0, chroma_stride=0, luma_stride=1280, luma=0xffff0000,
                                      sy=479))]
 
@@ -421,7 +425,7 @@ def main():
         want = vendor_blocks(src, dst, tables[csc], lan2)
         vs = want[G2D_VSU]
         vs[0x00] |= 1 << 16
-        yvstep = ((src['h'] << 19) & M32) // dst['h']
+        yvstep = (src['h'] << 19) // dst['h']
         for i in range(32):
             vs[0x300 + 4 * i] = lan2[fir_coef(yvstep) + i]
         problems += check_page('lanczos-vertical ' + name, bytes.fromhex(out[at + k]), want, 0x10800000)
