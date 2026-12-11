@@ -141,6 +141,62 @@ drop policy. The 20-second session deadline bounds upload, execution and USB
 service; expiry stops service and retains memory, even if delivery is incomplete.
 The host workflow is described in [deinterlace preparation](deinterlace-preparation.md).
 
+## The returning WEAVE probe measures one completed frame
+
+`sunstone-a733-deinterlace-probe` accepts one 640 × 480 NV12 frame through the
+native watchdog probe contract. It reuses the DI301 WEAVE program from the
+retained application. On an idle board with the IOMMU clocks open, it requires
+DE_SYS already on and its shared reset released. It reads page 0 of the AXP717
+to check DCDC2 is enabled and programmed to 800 mV. No rail or PCK policy is
+changed. The clock selector and divider choose PERI0_600M ÷ 2. The probe checks
+the PERI0 factors and ignores the PLL register's reserved bits. Port 3-1
+records these inherited prerequisites in the [G2D result](evidence/display-g2d.jsonl)
+for entry `1796969668721552047-b4090851`.
+
+The selected vendor `di_clk_enable` releases DE_SYS and DI reset, sets the
+module rate, then opens the bus and module gates. The probe adopts the released
+DE_SYS reset and applies that order to DI after checking the other media master
+clocks are closed. It allocates guarded non-cacheable image pages from the
+native memory pool and uses the shared IOMMU owner to map master 9. The input
+is read-only and the output is read/write. The probe keeps the original IOMMU
+configuration words for restoration after the banks are disabled.
+
+The device tree names level-high SPI 52, which is GIC INTID 84. The monitor
+requires its inherited enable, pending and active bits clear. It saves the
+route and configures a Group 1 nonsecure level interrupt on CPU0. The task
+clears stale finish and publishes the WEAVE words while DI is idle. It enables
+the finish source, arms ownership and writes START. The interrupt handler
+requires a fresh finish with BUSY clear, acknowledges bit 0 and wakes the
+waiting task. A two-second secure compare set by the probe monitor immediately
+before START provides an independent deadline. Missing or invalid completion
+leaves translation and buffers owned and the host-armed watchdog running.
+
+In the pinned vendor code, `di_driver.c:894–920` acknowledges finish and wakes
+the processing caller. `di_client.c:646` waits for that operation and the same
+function unmaps its frame buffers through `di_client_put_fbs` at line 676.
+`common/di_utils.c:184–198` passes the DMA direction to the dma-buf unmap and
+releases the attachment. The successful path therefore uses completion to
+end the device's frame access before handing the buffer back. The returning
+probe additionally checks START and BUSY clear, the source disabled, the SPI
+masked, no IOMMU fault and intact guards. Non-cacheable output has no CPU
+cache lines to invalidate. It copies the frame, confirms the source is intact,
+then detaches master 9. A final flush and disable stop both banks before it
+restores their original configuration and checks fault and walk status again.
+It closes the DI module gate, closes the bus gate and asserts the previously
+held DI reset in the order used by `di_clk_disable`. The monitor restores the
+original interrupt configuration before ordinary ROM return.
+
+The payload identifies the configured rate, the IRQ and mask results, and the
+copied output. Counter stamps cover task start, start of job programming,
+START, interrupt entry, end of output copy and end of retirement. The host
+compares the full output digest against the generated input and checks the
+completion and restoration fields. Program-to-copy measures the work spanned
+by the retained implementation's former 34 register passes and 15 copy
+passes. Trigger-to-interrupt measures the engine, fabric and IRQ delivery.
+Owner time includes clock, power and IOMMU admission, buffer preparation,
+completion checks and retirement. The probe supplies one sample for this
+input. It does not establish throughput for motion-adaptive or TNR jobs.
+
 ## Initial motion-adaptive operation
 
 Mode 2 reuses the pinned `DI_MODE_30HZ` configuration: `MOTION` with one output
