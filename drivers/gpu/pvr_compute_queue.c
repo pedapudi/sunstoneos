@@ -469,7 +469,10 @@ static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_p
         (const volatile uint64_t *)((const unsigned char *)q->firmware[TIMELINE].storage.cpu + 8);
     probe->kick_before = span.before;
     probe->kick_after = span.after;
-    probe->kccb_last = span.before;
+    /* Firmware can read the published cursor before the doorbell. Set
+     * the initial lower bound before publication and advance it only
+     * while the old cursor remains observable. */
+    probe->kccb_last = span.publication_before;
     if (!span.after) return;
     /* Two p99 empty-job round trips fit in 240 us. Diagnostic reads end
      * here even if the ordinary job is still waiting on its fence. */

@@ -10,6 +10,10 @@ DISPATCH_HEADER = struct.Struct('<8I')
 DISPATCH_CASES = ('ordinary_warm', 'timed_warm', 'timed_idle', 'timed_switch')
 DISPATCH_SAMPLES = 32
 
+# SHIFT fields in pvr_rogue_cr_defs.h for CR_CLK_STATUS.
+CDM_RUNNING = 1 << 23
+USC_RUNNING = 1 << 10
+
 
 def distribution(values):
     values = sorted(values)
@@ -23,8 +27,9 @@ def distribution(values):
 def dispatch_case(data, measured, frequency):
     ns = lambda ticks: ticks * 1_000_000_000 // frequency
     observations = {}
-    intervals = dict(rtt=[], reissue_gap=[], kick_to_kccb=[], kccb_observation_width=[], kick_to_pre=[],
-                     pre_minus_kccb_read=[], pre_to_post=[], clock_alignment_drift=[], kick_bracket=[])
+    intervals = dict(rtt=[], reissue_gap=[], kick_to_kccb_lower=[], kick_to_kccb_upper=[],
+                     kccb_observation_width=[], kick_to_pre=[], pre_minus_kccb_read=[],
+                     pre_to_post=[], clock_alignment_drift=[], kick_bracket=[])
     complete = 0
     first_earlier = 0
     after_ok = 0
@@ -47,20 +52,22 @@ def dispatch_case(data, measured, frequency):
             raise ValueError('GPU dispatch kick or first clock observation differs')
         intervals['kick_bracket'].append((ns(kick_after) - ns(kick_before)) / 1000)
         intervals['reissue_gap'].append((ns(kick_before) - ns(prior)) / 1000)
-        key = (power_before, bool(clock_before & (1 << 23)), bool(clock_before & (1 << 26)), latency, hz)
+        key = (power_before, bool(clock_before & CDM_RUNNING), bool(clock_before & USC_RUNNING), latency, hz)
         observations[key] = observations.get(key, [0, {}])
         observations[key][0] += 1
+        if not before_end <= kccb_last <= completion or (
+                kccb_first and not max(kick_after, kccb_last) <= kccb_first <= completion):
+            raise ValueError('GPU KCCB cursor observation differs')
         if kccb_first:
-            if not kick_before <= kccb_last <= kccb_first <= completion:
-                raise ValueError('GPU KCCB cursor observation differs')
-            intervals['kick_to_kccb'].append((ns(kccb_first) - ns(kick_before)) / 1000)
+            intervals['kick_to_kccb_lower'].append((ns(kccb_last) - ns(kick_after)) / 1000)
+            intervals['kick_to_kccb_upper'].append((ns(kccb_first) - ns(kick_before)) / 1000)
             intervals['kccb_observation_width'].append((ns(kccb_first) - ns(kccb_last)) / 1000)
         if not sampled_after:
             continue
         if not (kick_after <= after_start <= after_end <= completion and 0 <= after_cr < 1 << 48):
             raise ValueError('GPU dispatch second clock observation differs')
         after_ok += 1
-        activity = (power_after, bool(clock_after & (1 << 23)), bool(clock_after & (1 << 26)),
+        activity = (power_after, bool(clock_after & CDM_RUNNING), bool(clock_after & USC_RUNNING),
                     (executed_after - executed_before) & 0xffffffff)
         after_counts = observations[key][1]
         after_counts[activity] = after_counts.get(activity, 0) + 1

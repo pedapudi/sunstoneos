@@ -83,7 +83,9 @@ PRE has the task bit and POST has it cleared
 (`pvr_rogue_fwif.h:871–880,1523–1543` in the pinned open interface). Coherent
 observation of the kernel read cursor identifies consumption of the KICK. It
 can follow client processing, so the decoder reports PRE minus cursor
-observation with a sign and retains the cursor's sampling bracket.
+observation with a sign. The cursor bracket starts before KCCB publication,
+which precedes the doorbell, and narrows when the host observes the old
+cursor again.
 
 The same interface defines firmware IDLE as waiting for a host handshake and
 the active-power-management delay as time before signalling IDLE
@@ -100,12 +102,11 @@ The optional fast-timing image brackets the same MTS write with the CPU
 counter for instrumented jobs. It puts PRE, CDM, POST and UPDATE in one KICK,
 then observes the firmware read cursor and completed timeline for at most
 240 µs. An acquire read of the submitted serial publishes both halves of
-each 64-bit timestamp before inspection. The observation loop ends
-independently of the ordinary
-interrupt-based completion. The owner holds the transport lock and uses the
+each 64-bit timestamp before inspection. Ordinary interrupt-based completion
+continues independently of the observation loop. The owner holds the transport lock and uses the
 retained uncached page and admitted registers. There is no polling in the
 ordinary submission. The trace samples firmware power state and the SIDEKICK
-CDM and USC clocks (`pvr_rogue_cr_defs.h:222–265`) without changing them. It
+CDM and USC clocks (`pvr_rogue_cr_defs.h:222–293`) without changing them. It
 uses the published counter correlation (`platform/a733/gpu_memory.c:210–230`)
 and a hardware timer read before and after the job. The decoder reports their
 clock alignment difference and a range for the kick-to-PRE estimate. The

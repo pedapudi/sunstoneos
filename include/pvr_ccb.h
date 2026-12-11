@@ -41,7 +41,7 @@ struct pvr_ccb_slot { uint64_t serial, deadline; uint32_t state, status; };
  * kick completes the one MTS write. The same lock owns this view and all
  * guarded KCCB producers. Revoke it before abort, stop or mapping retirement. */
 #ifdef SUNSTONE_GPU_FAST_TIMING
-struct pvr_ccb_doorbell_span { uint64_t before, after; };
+struct pvr_ccb_doorbell_span { uint64_t publication_before, before, after; };
 #endif
 struct pvr_ccb_direct {
     volatile unsigned char *control,*commands,*returns;

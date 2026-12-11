@@ -7,6 +7,9 @@
 #include "pvr_internal.h"
 #include "a733_mmio.h"
 #include "pvr_gpu_crumb.h"
+#ifdef SUNSTONE_GPU_FAST_TIMING
+#include "gpu_queue_dispatch_probe.h"
+#endif
 #include <string.h>
 
 enum { WRITE_OFFSET = 0, READ_OFFSET = 128, WRAP_MASK = 132, COMMAND_SIZE = 136 };
@@ -225,6 +228,9 @@ static enum pvr_ccb_result submit_direct(struct pvr_ccb *q,const void *command,u
     /* Vendor pvr_ccb.c publication: command bytes reach Normal-NC before the
      * write-offset store (DMB OSHST), which completes before the MTS doorbell. */
     q->host_write=next;++q->serial;
+#if defined(SUNSTONE_GPU_FAST_TIMING) && defined(__aarch64__)
+    if (q->direct.span) q->direct.span->publication_before = gpu_dispatch_counter();
+#endif
     direct_write32_release(q->direct.control+WRITE_OFFSET,next);
     direct_barrier();
     if (q->direct.doorbell(q->direct.context)!=1) return direct_fault(q,3,read,__LINE__);
