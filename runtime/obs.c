@@ -393,9 +393,9 @@ int ss_app_obs_register(const char *instance, const struct ss_obs_schema *schema
     strcat(path, app);
     strcat(path, "/");
     strcat(path, instance);
-    struct ss_obs_def def = { .path = path, .schema = *schema,
-                              .read = SS_STACK_BIND(ss_obs_def.read, 0),
-                              .release = SS_STACK_BIND(ss_obs_def.release, 0) };
+    SS_STACK_TARGET(ss_obs_def.read, 0);
+    SS_STACK_TARGET(ss_obs_def.release, 0);
+    struct ss_obs_def def = { .path = path, .schema = *schema };
     int error = register_object(&def, true, writer);
     os_obs_free(path);
     return error;

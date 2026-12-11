@@ -2,6 +2,7 @@
  * a server that serves files (struct ssh_config fs). The OS adds its own, such as the network's counters and core load,
  * through the server's command table. */
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 
 #include "ssh_file_commands.h"
 #include <stdlib.h>

@@ -1,6 +1,7 @@
 /* Session channels (RFC 4254 5, 6): a shell's line editor and commands from the server's table, run by a shell line or
  * an exec request (docs/designs/ssh.md 7, 8). */
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 
 #ifdef SSH_NO_FILE_PROVIDER
 /* No channel in this composition can enter file transfer mode. */
