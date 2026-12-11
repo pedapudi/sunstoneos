@@ -2421,6 +2421,34 @@
     "sha256": "84a9e250d78469e8fac22a785f19c00ff35d53066ebc3183f2c7cec80111af30",
     "license": "Apache-2.0"
   },
+  "esp-idf-v5.5.1-classic-hidh_conn.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/stack/hid/hidh_conn.c",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/hidh_conn.c",
+    "sha256": "78d70d6ab5d8e370e243b1ef622a58abee18af69271e9452fa555f2a3484ecec",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-classic-hiddefs.h": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/stack/include/stack/hiddefs.h",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/hiddefs.h",
+    "sha256": "04f713d8d4ba103335c9076321d9cbb6d75aaab381cd194147ecfead70172fbb",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-classic-bta_jv_act.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/bta/jv/bta_jv_act.c",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/bta_jv_act.c",
+    "sha256": "ae0de3374b179be80b6eaa00b9118753547ef0444e2db2fbe2a32a676cb04219",
+    "license": "Apache-2.0"
+  },
+  "esp-idf-v5.5.1-classic-esp_spp_api.c": {
+    "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
+    "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/bt/host/bluedroid/api/esp_spp_api.c",
+    "archive": "bluetooth-classic-esp-idf-v5.5.1/esp_spp_api.c",
+    "sha256": "f85c748cf760bc3c11461497f0c9e6a8fcdf0d36855ac2990c4b84890cee7a29",
+    "license": "Apache-2.0"
+  },
   "esp-idf-v5.5.1-nimble-hidh.c": {
     "revision": "fcae32885b0296b32044cb99ecbdc50d98dddb83",
     "url": "https://raw.githubusercontent.com/espressif/esp-idf/fcae32885b0296b32044cb99ecbdc50d98dddb83/components/esp_hid/src/nimble_hidh.c",
@@ -2444,6 +2472,69 @@
       "lib/source/cmac_mode.c": "67e2a2ac539ed72bd5ee80cd377b1b5f5148f6c743bd8c89904a393d39a5a8d7",
       "lib/source/utils.c": "5039b34c8e912927d8fea4fbadc65d8d8c7a80707e21494dc79da99f64ebe0da"
     }
+  },
+  "zephyr-v4.2.1-a2dp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/a2dp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/a2dp.c",
+    "sha256": "e72de58d1557c7fc150c932ff896fc7b31d13ac917f50d58ee3db2ff1a6e88b5",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-a2dp.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/include/zephyr/bluetooth/classic/a2dp.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/a2dp.h",
+    "sha256": "56718f0ff1f456f30136636bfeb7f82743581c031e8869294d2a6ed4ae888587",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avdtp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avdtp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avdtp.c",
+    "sha256": "9001680734d7f456002fd5686fabbaa58427e9f00588bdc25d8d7629ff042eec",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avdtp.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/include/zephyr/bluetooth/classic/avdtp.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avdtp.h",
+    "sha256": "e708ba6f90b5362095c42ead535b4f11ae71f05155683803085adaab2a562fe8",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avdtp_internal.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avdtp_internal.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avdtp_internal.h",
+    "sha256": "e0bf809b7cdf774ebe605562affea62e801910d30f71cf8d4826c54f85ae5bec",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avctp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avctp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avctp.c",
+    "sha256": "7059731b61b18b17cb6eefc3a83eeb2524df0f67b4d25cae7cde3ad6ba8713af",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avctp_internal.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avctp_internal.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avctp_internal.h",
+    "sha256": "678afdef9ccc30183bd6c0d0c95a52370ff8d4421e2f976b9c198f474c891ccc",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avrcp.c": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avrcp.c",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avrcp.c",
+    "sha256": "04c491bb4c806a44b81a0a3b28bc4a73f9f87b7d34434376728d4cd9fde0b205",
+    "license": "Apache-2.0"
+  },
+  "zephyr-v4.2.1-avrcp_internal.h": {
+    "revision": "64e98eb5278d790f3b3e5279ca8b39b45097bbc0",
+    "url": "https://raw.githubusercontent.com/zephyrproject-rtos/zephyr/64e98eb5278d790f3b3e5279ca8b39b45097bbc0/subsys/bluetooth/host/classic/avrcp_internal.h",
+    "archive": "bluetooth-audio-zephyr-v4.2.1/avrcp_internal.h",
+    "sha256": "845094a8fc63fcc24c3dd2bc06471dea84c3deb7f3d195a6c15b16701ab06161",
+    "license": "Apache-2.0"
   },
   "bluetooth-core-5-4-hci": {
     "revision": "5.4",

@@ -74,7 +74,7 @@ def main():
         (a.output/'radio-plan-events.inc').write_text(re.search(r'#define ADDRESS_FENCE_BOUND_US .*\n',board)[0]+module.function(definitions,'event_min')+module.function(definitions,'certify')+module.function(definitions,'event_work'))
         transport=(ROOT/'drivers/net/aic8800_sdio_transport.c').read_text()
         (a.output/'radio-protocol-deadline.inc').write_text(re.search(r'#define POWER_IDLE_MS .*\n',transport)[0]+''.join(module.function(transport,n) for n in
-            ('power_quiet','power_sleep_at','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
+            ('power_quiet','power_sleep_at','active_state','earlier_future','earlier_timer','aic8800_transport_event_deadline')))
         exe=host_rtos.build(a.output/'build',['checks/event-misc-radio-plan.c','runtime/deadline.c'],'plan',
             includes=[a.output,ROOT/'apps/board',ROOT/'network/include'],
             defines=['SUNSTONE_A733_RADIO_IRQ=1','SUNSTONE_AIC8800_RSN=1'])

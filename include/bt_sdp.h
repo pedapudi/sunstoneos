@@ -50,6 +50,8 @@ int bt_sdp_begin(struct bt_sdp *,struct bt_l2cap *,uint64_t link,uint16_t servic
  * unrelated HCI records remain owned by their respective callers. Return1 for
  * successful worker progress (inspect status),0 CLOSED,-1 retained lower fault. */
 int bt_sdp_step(struct bt_sdp *,unsigned uart_budget,uint64_t deadline);
+/* Process SDP after the common Classic owner has stepped L2CAP. */
+int bt_sdp_pump(struct bt_sdp *);
 /* Explicitly cancel any pending query and request channel close. The close
  * deadline is independent. Only confirmed close plus released RX/TX permits
  * CLOSED. A quarantined opening needs lower link closure/recovery. */

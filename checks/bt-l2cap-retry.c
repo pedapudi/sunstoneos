@@ -28,7 +28,7 @@ static void retirement_after_timeout(void)
     struct l2cap_conn_rsp late={0x60,s.q.channels[0].local_cid,0,0};signal_in(&s,L2CAP_CONN_RSP,id,&late,8);poll(&s);
     assert(s.q.channels[0].state==BT_L2CAP_QUARANTINED && bt_l2cap_release_channel(&s.q,identity)==-1);
     setup(&s);assert(bt_l2cap_open(&s.q,s.link,1,s.f.now+1,&identity)==1);tx=s.f.tn;poll(&s);
-    assert(s.q.channels[0].completion==BT_L2CAP_CALLER_EXPIRED && s.q.rotation_broken[0] &&
+    assert(s.q.channels[0].completion==BT_L2CAP_CALLER_EXPIRED && s.q.links[0].rotation_broken &&
         s.f.tn==tx && s.q.tx[0].state==BT_L2CAP_FREE && s.a.credits==2);
 }
 static void pending_and_ertx(void)
@@ -58,7 +58,7 @@ static void close_cancel_and_reuse(void)
     const struct bt_l2cap_pdu *rx=bt_l2cap_receive(&s.q);assert(rx && rx->channel==old);uint64_t receive=rx->serial;
     assert(bt_l2cap_close(&s.q,old,UINT64_MAX)==1);
     struct l2cap_disconn_req pair={cid,0x60};signal_in(&s,L2CAP_DISCONN_REQ,41,&pair,4);poll(&s);
-    assert(s.q.channels[0].state==BT_L2CAP_CLOSED && s.q.rotation_broken[0]);
+    assert(s.q.channels[0].state==BT_L2CAP_CLOSED && s.q.links[0].rotation_broken);
     unsigned out=output(&s);command_out(&s,out,L2CAP_DISCONN_RSP);
     assert(bt_l2cap_release_channel(&s.q,old)==0);
     assert(bt_l2cap_release_receive(&s.q,receive)==1 && bt_l2cap_release_channel(&s.q,old)==1);
@@ -103,9 +103,9 @@ static void peer_rotation(void)
         s.outputs=0;
     }
     uint8_t replacement=77;signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);unsigned out=output(&s);
-    assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.peer_sequence[0]==256);
+    assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.links[0].peer_sequence==256);
     signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);out=output(&s);
-    assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.peer_sequence[0]==256);
+    assert(((const uint8_t *)command_out(&s,out,9))[4]==replacement && s.q.links[0].peer_sequence==256);
     replacement=78;signal_in(&s,L2CAP_ECHO_REQ,1,&replacement,1);
     assert(bt_l2cap_step(&s.q,64,UINT64_MAX)==-1 && s.q.error==BT_L2CAP_PROTOCOL);
 }

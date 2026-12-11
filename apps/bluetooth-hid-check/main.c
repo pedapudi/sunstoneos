@@ -1,5 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#ifdef BLUETOOTH_HID_CARD_BONDS
+#include "bond_card.h"
+#include "sunstone_bonds.h"
+#include <errno.h>
+#else
 #include "bond_disk.h"
+#endif
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
 #include "sunstone_hogp.h"
@@ -10,7 +16,11 @@ enum { GAP = 1, NAME_DECL, NAME_VALUE, APPEARANCE_DECL, APPEARANCE_VALUE,
 enum { UUID_BYTES = 16 };
 enum { FIRST_LINK, RECONNECTED_LINK, CENTRAL_LINKS };
 enum { SCAN_MS = 10240, CONNECT_MS = 6000, CLOSE_RESERVE_US = 5000000 };
+#ifdef BLUETOOTH_HID_CARD_BONDS
+static char bond_path[2 + 2 * UUID_BYTES + sizeof(".BIN")];
+#else
 static const char bond_path[] = "/BONDS.BIN";
+#endif
 
 struct peer_input {
     uint8_t service[UUID_BYTES], characteristic[UUID_BYTES], peripheral[UUID_BYTES];
@@ -60,9 +70,16 @@ struct hid_result {
     uint32_t peripheral_connected, peripheral_security, peripheral_bonds, protected_writes;
     uint64_t elapsed_us, peripheral_us;
     struct central_result central[CENTRAL_LINKS];
+#ifdef BLUETOOTH_HID_CARD_BONDS
+    uint64_t phase, file_bytes, data_written, metadata_written, interval_us;
+#endif
 };
 _Static_assert(sizeof(struct peer_input) == 48, "BlueZ fixture input size");
+#ifdef BLUETOOTH_HID_CARD_BONDS
+_Static_assert(sizeof(struct hid_result) == 168, "host.py SD result size");
+#else
 _Static_assert(sizeof(struct hid_result) == 128, "host.py result size");
+#endif
 
 static struct hid_result result;
 static struct ss_ble_event event;
@@ -164,6 +181,10 @@ static int next(void)
             if (r != 1) return failed(REQUEST, r);
             continue;
         }
+#ifdef BLUETOOTH_HID_CARD_BONDS
+        if (central && event.link == link && event.type == SS_BLE_EVENT_PARAMS_UPDATED && !event.status)
+            result.interval_us = 1250u * event.params.interval_min;
+#endif
         int handled = security_event();
         if (handled < 0) return 0;
         /* A security event itself can satisfy a stage's completion condition. */
@@ -199,13 +220,19 @@ static int scan_and_connect(int reconnect)
     }
     if (result.error) return 0;
     ++result.stage;
-    r = ss_ble_connect(type, address, NULL, CONNECT_MS, &link);
+    /* Core 5.4 Vol 6 Part B 4.5.1 allows 6 x 1.25 ms. A peer can
+     * request a different interval through the SDK parameter exchange. */
+    const struct ss_ble_params hid_params = { .interval_min = 6, .interval_max = 6, .supervision = 0x2a };
+    r = ss_ble_connect(type, address, &hid_params, CONNECT_MS, &link);
     memset(address, 0, sizeof(address));
     if (r != 1) return failed(REQUEST, r);
     while (next()) {
         if (event.type != SS_BLE_EVENT_CONNECTED || event.link != link) continue;
         if (event.status) return failed(PROTOCOL, event.status);
         central->connected = 1;
+#ifdef BLUETOOTH_HID_CARD_BONDS
+        result.interval_us = 1250u * event.params.interval_min;
+#endif
         return 1;
     }
     return 0;
@@ -255,6 +282,8 @@ static int rendezvous(void)
 
 static int encrypt(int reconnect)
 {
+    if (reconnect && !result.bond_reloaded)
+        return failed(PROTOCOL, SS_BLE_EVENT_ENCRYPTED);
     if (reconnect && !central->security) {
         int r = ss_ble_secure(link, SS_BLE_ENCRYPTED);
         if (r < 0) return failed(REQUEST, r);
@@ -341,6 +370,7 @@ static int round_trip(unsigned index)
     return ok;
 }
 
+#ifndef BLUETOOTH_HID_CARD_BONDS
 static int peripheral(void)
 {
     result.stage = PERIPHERAL_ADVERTISE;
@@ -384,6 +414,71 @@ static int peripheral(void)
     return disconnect(0);
 }
 
+#else
+enum card_phase { PAIR_ON_SD = 1, RESTORE_FROM_SD };
+
+struct card_input {
+    struct peer_input peer;
+    uint8_t phase;
+};
+_Static_assert(sizeof(struct card_input) == 49, "BlueZ SD fixture input size");
+
+static void set_bond_path(void)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    bond_path[0] = '/';
+    bond_path[1] = 'B';
+    for (unsigned i = 0; i < UUID_BYTES; ++i) {
+        const unsigned byte = input->peripheral[i];
+        bond_path[2 + 2 * i] = hex[byte >> 4];
+        bond_path[3 + 2 * i] = hex[byte & 15u];
+    }
+    memcpy(bond_path + 2 + 2 * UUID_BYTES, ".BIN", sizeof(".BIN"));
+}
+
+static int stored_bond(void)
+{
+    struct ss_stat stat;
+    const int r = ss_stat(&bond_files, bond_path, &stat);
+    if (r)
+        return r;
+    if (stat.is_directory || stat.size != SS_BOND_FILE_RECORD_BYTES)
+        return -EBADMSG;
+    result.file_bytes = stat.size;
+    return 0;
+}
+
+static int card_run(const struct ss_span *bounds, int restore)
+{
+    set_bond_path();
+    if (restore)
+        result.stage = BOND_RELOAD;
+    int r = bond_card_start(bounds->base, bounds->bytes, restore);
+    if (r)
+        return failed(STORAGE, r);
+    if (restore) {
+        r = stored_bond();
+        /* The SDK clears the live table before importing. The restore link
+         * can only accept encryption proved with a key from this boot's read. */
+        if (!r)
+            r = ss_ble_bond_load(&bond_files, bond_path);
+        if (r)
+            return failed(STORAGE, r);
+        result.bond_reloaded = 1;
+        return round_trip(RECONNECTED_LINK);
+    }
+
+    struct ss_stat stat;
+    r = ss_stat(&bond_files, bond_path, &stat);
+    if (r != -ENOENT)
+        return failed(STORAGE, r ? r : -EEXIST);
+    if (!round_trip(FIRST_LINK))
+        return 0;
+    r = stored_bond();
+    return !r || failed(STORAGE, r);
+}
+#endif
+
 void bluetooth_hid_check_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(2));
@@ -393,12 +488,23 @@ void bluetooth_hid_check_main(const struct ss_grant *grant)
 {
     const uint64_t started = now();
     if (!grant || grant->finish_by_us <= started + CLOSE_RESERVE_US ||
-        !(grant->devices & SS_DEVICE_BLUETOOTH) || !grant->region_count ||
-        grant->regions[0].bytes != sizeof(*input)) ss_fail(1);
+        !(grant->devices & SS_DEVICE_BLUETOOTH)) ss_fail(1);
+#ifdef BLUETOOTH_HID_CARD_BONDS
+    if (grant->region_count < 2 || grant->regions[1].bytes != sizeof(struct card_input)) ss_fail(1);
+    const struct card_input *card = grant->regions[1].base;
+    if (card->phase != PAIR_ON_SD && card->phase != RESTORE_FROM_SD) ss_fail(1);
+    input = &card->peer;
+    result.phase = card->phase;
+#else
+    if (!grant->region_count || grant->regions[0].bytes != sizeof(*input)) ss_fail(1);
     input = grant->regions[0].base;
+#endif
     deadline = grant->finish_by_us - CLOSE_RESERVE_US;
 
-    int state;
+    int state, r;
+#ifdef BLUETOOTH_HID_CARD_BONDS
+    struct fwr_wear wear = {0};
+#endif
     while (!(state = ready(1))) {
         if (result.error || !wait()) goto finish;
     }
@@ -413,7 +519,11 @@ void bluetooth_hid_check_main(const struct ss_grant *grant)
     memcpy(attributes[FIXTURE - 1].uuid, input->peripheral, UUID_BYTES);
     memcpy(attributes[PROTECTED_VALUE - 1].uuid, input->characteristic, UUID_BYTES);
 
-    int r = bond_disk_start();
+#ifdef BLUETOOTH_HID_CARD_BONDS
+    if (card_run(&grant->regions[0], card->phase == RESTORE_FROM_SD))
+        result.stage = COMPLETE;
+#else
+    r = bond_disk_start();
     if (r) { failed(STORAGE, r); goto finish; }
     if (!round_trip(FIRST_LINK)) goto finish;
 
@@ -435,9 +545,18 @@ void bluetooth_hid_check_main(const struct ss_grant *grant)
     int ok = peripheral();
     result.peripheral_us = now() - peripheral_started;
     if (ok) result.stage = COMPLETE;
+#endif
 
 finish:
+#ifdef BLUETOOTH_HID_CARD_BONDS
+    r = bond_card_close(&wear);
+    result.data_written = wear.data_bytes;
+    result.metadata_written = wear.metadata_bytes;
+    if (!r && card->phase == RESTORE_FROM_SD && wear.bytes_written)
+        r = -EIO;
+#else
     r = bond_disk_close();
+#endif
     if (r && !result.error) failed(STORAGE, r);
     memset(&event, 0, sizeof(event));
     result.elapsed_us = now() - started;

@@ -14,6 +14,7 @@
 struct fixture {
     struct a733_uart uart;
     struct bt_h4 h4;
+    struct bt_h4_record records[2];
     uint8_t storage[2][512],rx[512],tx[1024];
     size_t received,consumed,transmitted,room;
     uint32_t registers[64];
@@ -77,9 +78,10 @@ static void initialize(struct fixture *f)
     struct a733_uart_format format={1,8,2,0,1,24000000,1500000,0};
     assert(a733_uart_begin(&f->uart,&ops,f,&format,3000000)==A733_UART_CONFIGURING);
     assert(a733_uart_poll(&f->uart)==A733_UART_READY);
-    struct bt_h4_storage slots[2]={{f->storage[0],512},{f->storage[1],512}};
+    f->records[0].storage=(struct bt_h4_storage){f->storage[0],512};
+    f->records[1].storage=(struct bt_h4_storage){f->storage[1],512};
     struct bt_h4_binding binding={&f->uart,4,9,100000,1500000,current,f};
-    assert(bt_h4_init(&f->h4,&binding,slots,2,3000000)==1);
+    assert(bt_h4_init(&f->h4,&binding,f->records,2,3000000)==1);
     assert(bt_h4_irq_enable(&f->h4,3000000)==1);
     assert(bt_h4_irq_enable(&f->h4,3000000)==-1);
     f->accesses=f->iir_reads=f->usr_reads=f->lsr_reads=f->ier_writes=0;
@@ -196,6 +198,15 @@ static void inject(void *unused)
     (void)unused;const uint8_t frame[]={4,0xff,0};append(&task_fixture,frame,sizeof(frame));
     task_fixture.timeout=1;uart_irq(NULL);
 }
+static void inject_threshold(void *unused)
+{
+    (void)unused;
+    uint8_t frame[BT_H4_FIFO_BYTES / 2]={4,0xff,sizeof(frame)-3};
+    for(unsigned i=3;i<sizeof(frame);++i)frame[i]=(uint8_t)i;
+    append(&task_fixture,frame,sizeof(frame));
+    assert(cause(&task_fixture)==4);
+    uart_irq(NULL);
+}
 static void owner_task(void *unused)
 {
     (void)unused;struct fixture *f=&task_fixture;initialize(f);
@@ -205,27 +216,39 @@ static void owner_task(void *unused)
         assert(sunstone_deadline_wait_until(bt_h4_deadline(&f->h4,2000000))!=SUNSTONE_DEADLINE_ERROR);
         ++f->wakes;
         assert(f->pending&&!f->enabled);f->pending=0;
-        assert(step(f,0,2000000)==1);f->enabled=(unsigned)bt_h4_irq_ready(&f->h4);
+        size_t offset;
+        do {
+            offset=f->h4.stage_offset;
+            assert(step(f,0,2000000)==1);
+        } while(f->h4.staged&&f->h4.stage_offset!=offset);
+        f->enabled=(unsigned)bt_h4_irq_ready(&f->h4);
     }
 }
 static void wait_until(uint64_t until)
 {
     while(host_time_us()<until)assert(sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR);
 }
-static void no_event(void)
+static void notification(unsigned threshold)
 {
     assert(sunstone_deadline_register());host_timer_handler(sunstone_deadline_irq);
     assert(host_task_create("H4 owner",owner_task,NULL,3));
     wait_until(1000000);
     assert(task_fixture.wakes==0&&task_fixture.iir_reads==1&&!task_fixture.usr_reads&&!task_fixture.lsr_reads);
-    host_irq_at(1000123,inject,NULL);wait_until(1000200);
-    assert(task_fixture.wakes==1&&bt_h4_next(&task_fixture.h4,BT_H4_COMPLETE));
-    puts("PASS zero idle owner wakes in one second; interrupt notification services short RX at 123 us phase");
+    host_irq_at(1000123,threshold?inject_threshold:inject,NULL);wait_until(1000200);
+    const struct bt_h4_record *r=bt_h4_next(&task_fixture.h4,BT_H4_COMPLETE);
+    assert(task_fixture.wakes==1&&r);
+    if(threshold){
+        assert(task_fixture.enabled&&task_fixture.consumed==BT_H4_FIFO_BYTES/2u&&
+               r->length==BT_H4_FIFO_BYTES/2u-1u);
+        for(unsigned i=2;i<r->length;++i)assert(r->storage.bytes[i]==(uint8_t)(i+1));
+        puts("PASS one notification drains the half-full FIFO and parses both slices");
+    }else puts("PASS zero idle owner wakes in one second; interrupt notification services short RX at 123 us phase");
 }
 static void run(void *argument)
 {
     const char *name=argument;
-    if(!strcmp(name,"idle"))no_event();
+    if(!strcmp(name,"idle"))notification(0);
+    else if(!strcmp(name,"fifo-burst"))notification(1);
     else if(!strcmp(name,"short-rx"))short_rx();
     else if(!strcmp(name,"suffix"))suffix();
     else if(!strcmp(name,"pool"))pool();

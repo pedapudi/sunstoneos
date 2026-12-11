@@ -2,6 +2,10 @@
 #define SUNSTONE_BT_HCI_H
 #include "bt_h4.h"
 
+/* Identification has one command outstanding. A second record lets its reply
+ * be retained alongside an unsolicited event delivered at the same time. */
+#define BT_HCI_BOOT_RX_RECORDS 2u
+
 enum bt_hci_state { BT_HCI_CLOSED, BT_HCI_INITIALIZING, BT_HCI_IDENTIFIED, BT_HCI_FAULT, BT_HCI_CONFIGURING, BT_HCI_STOPPED };
 enum bt_hci_command_state { BT_HCI_IDLE, BT_HCI_SENDING, BT_HCI_WAITING };
 struct bt_hci_identity {
@@ -34,9 +38,11 @@ struct bt_hci {
     const void *acl_owner, *synchronous_owner, *security_owner;
     struct bt_hci_incoming_config incoming_config;
     uint64_t configuration_deadline;
-    unsigned configuration_stage, configured, synchronous_ready, security_ack_pending;
+    unsigned configuration_stage, configured, synchronous_ready, outgoing_audio, security_ack_pending;
     struct bt_hci_identity identity;
     uint64_t initialization_deadline, command_timeout_us, command_deadline, command_tag;
+    uint64_t fault_record; /* Retained malformed HCI record, if any. */
+    unsigned authority_fault;
     uint16_t opcode;
     unsigned stage, credits, command_accepted, external_command;
     uint64_t return_deadline;
@@ -55,8 +61,13 @@ struct bt_hci {
  * Buffers, descriptors, binding and UART must be disjoint from this object.
  * Exact 1 accepted; -1 invalid/fault. No automatic retry or reset on failure. */
 int bt_hci_init(struct bt_hci *, const struct bt_h4_binding *,
-                const struct bt_h4_storage *, unsigned count,
+                struct bt_h4_record *, unsigned count,
                 uint64_t initialization_deadline, uint64_t command_timeout_us);
+/* Largest event or data record implied by identification, LE ACL length and
+ * the largest incoming ACL payload the consumer admits. The lengths exclude
+ * the four-byte HCI ACL header. The result excludes the H4 type byte. */
+size_t bt_hci_receive_capacity(const struct bt_hci *, unsigned le_acl_length, unsigned incoming_acl_length);
+int bt_hci_use_receive(struct bt_hci *, struct bt_h4_record *, unsigned count);
 /* Configure Classic incoming connections once, after the six bootstrap
  * commands and before any ACL claim or external command. Copies policy; no
  * UART access here. Requires no inherited RX, supported commands and BR/EDR.
@@ -72,6 +83,11 @@ int bt_hci_init(struct bt_hci *, const struct bt_h4_binding *,
  * handoff. On failure retain the entire generation; never retry or roll back. */
 int bt_hci_configure_incoming(struct bt_hci *,const struct bt_hci_incoming_config *,
                               uint64_t deadline);
+/* Configure HCI audio for a host that only establishes outgoing links. Read
+ * the controller's accept timeout for synchronous refusals. Leave page scan
+ * disabled. The authority callback has the same live service contract. */
+int bt_hci_configure_outgoing_audio(struct bt_hci *,const struct bt_hci_incoming_config *,
+                                   uint64_t deadline);
 /* Check retained scheduling authority and the read-back timeout against a
  * proposed incoming response bound. Invalid policy returns0 without I/O;
  * changed authority faults HCI and returns-1. Does not establish pairing. */

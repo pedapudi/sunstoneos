@@ -1,0 +1,153 @@
+# Classic Bluetooth application profiles
+
+The radio owner supports an outgoing Classic Bluetooth connection on UART1.
+An application declares Classic HID, Serial Port Profile (SPP), A2DP audio,
+AVRCP media control or Hands-Free Profile (HFP) audio capture in
+[the Classic Bluetooth SDK](../../include/sunstone_classic.h). The declaration
+gives the owner its ACL link, L2CAP channel and link-key counts. The owner
+allocates those records from the unified memory ledger. The application
+declares and supplies the shared event and payload storage it can consume.
+
+The session grants the radio and Bluetooth devices. The application chooses
+Classic or LE for that session. The radio owner's one H4 connection serves
+the selected host. The Classic security worker binds one peer for the
+controller lifetime. The audio-headset service has its existing independent
+registration and runs when the session grants that service.
+
+## Connecting and reading input
+
+Call `ss_classic_connect` from the application task with the selected peer,
+security level, profile and time budget. Call `ss_classic_connect_discovered`
+to select a unique responder whose Extended Inquiry Response lists a 128-bit
+UUID. The owner discards the other inquiry responses and keeps the selected
+identity in memory. Pass existing link keys to restore
+encryption. With `restore_only`, the SDK publishes profile events only after
+the controller authenticated and encrypted the link using a restored key.
+The encryption event carries the key provenance. Fresh pairing publishes a
+bond event with the link key for the application to save through
+[the bond file API](../../include/sunstone_bonds.h).
+
+If the controller reports a pairing or authentication failure, the owner
+closes the ACL connection and publishes `SS_CLASSIC_DISCONNECTED` with the
+HCI status. A page failure has the same event status and no ACL handle to
+close. After an ACL attempt the event carries the observed pairing stages,
+the local and remote I/O and authentication requirements, and the controller's
+pairing and authentication statuses. The payload uses
+`ss_classic_pairing_trace` and contains no address, passkey or key material.
+An unmatched inquiry carries the number of extended reports and the number
+containing 128-bit service UUIDs.
+If the time budget expires after the controller accepts Authentication
+Requested, the owner disconnects the live ACL handle and reports
+`SS_CLASSIC_OPERATION_TIMEOUT`. A pairing event that arrives during this
+close may update the trace without admitting new security commands.
+
+The radio task advances HCI, ACL and L2CAP once before it advances the
+selected profile. Fresh pairing during service setup uses General Bonding
+under Bluetooth Core 5.4 Vol. 3 Part C §6.5.3.1. Authentication and encryption precede the
+profile's service discovery. The HID host opens the control channel followed
+by the interrupt channel by default. To let the device initiate those
+channels, set `accept_hid_channels` in the peer policy and declare three
+L2CAP channels so SDP can run while HID channels open. On that path the owner
+accepts the standard control and interrupt PSMs from the selected encrypted
+ACL and requires control first. In both modes the descriptor event precedes
+the connected event and any report. HID input carries the report bytes and
+the report ID when the descriptor defines one. The SPP client discovers the
+server channel through SDP and exchanges data over RFCOMM. A confirmed
+RFCOMM opening refusal closes the L2CAP channel and ACL link, then reports
+`SS_CLASSIC_PROFILE_REFUSED`.
+
+Borrow an event with `ss_classic_event` and release it with
+`ss_classic_event_release`. An application can copy the data before release
+if it needs to retain a report. Releasing a bond event clears its key from
+the queue. The application submits a HID output report or one SPP frame
+with `ss_classic_send`. After the controller retires the frame, the owner
+publishes its completion. Disconnect waits for channel and ACL retirement.
+
+The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
+order. The assigned channels and their connection order follow HID Profile
+1.1.1 §5.2.2. The SPP adaptation uses Bluedroid's SDP endpoint selection. The original
+copyright notices and source pins are in [NOTICE](../../NOTICE) and
+[sources.lock.json](../../sources.lock.json).
+
+## Audio and media controls
+
+The A2DP source and sink negotiate the Subband Codec (SBC) configuration over
+the Audio/Video Distribution Transport Protocol (AVDTP). The SDK delivers the
+four SBC information bytes in the audio configuration event. For a source, its
+status field gives the maximum SBC payload the remote transport accepts.
+The application can submit whole SBC frames. A sink receives whole frames
+with the frame count and the number of missing RTP packets before the event.
+If the sink's peer disconnects during setup or streaming, the owner retires
+the closed channels and publishes the HCI reason. If the opening time budget
+expires with the link still up, it closes the link and reports
+`SS_CLASSIC_OPERATION_TIMEOUT`.
+
+The audio declaration can include AVRCP. It then accepts media controls on the
+same authenticated connection. The standalone AVRCP profile also sends a two
+byte operation and press or release value. The completion event carries the
+peer's response.
+
+## Hands-Free audio capture over the radio owner
+
+The Hands-Free Profile audio gateway receives a headset microphone stream.
+The application declares its synchronous link capacity with
+`SS_BLUETOOTH_CLASSIC_SYNC_PROFILES` and selects `SS_CLASSIC_HFP_AG`.
+The radio owner checks that the HCI command list and buffer limits support
+synchronous audio. Before connecting, it sets the event mask, reads the
+controller's connection-accept timeout, and enables and reads back
+synchronous flow control and erroneous-data reporting. The owner leaves
+page scan disabled because this profile uses an outgoing ACL connection.
+The half-full UART receive trigger bounds the service delay. The owner
+checks that bound from interrupt delivery through the FIFO drain before
+rearming the interrupt.
+
+After the ACL is encrypted, the owner discovers the Hands-Free service and
+opens its RFCOMM channel. Callers can select a specific advertised channel
+when a peer publishes several Hands-Free records. The headset and gateway
+complete the HFP 1.9 service-level exchange over that channel. The gateway then starts a
+synchronous link for narrowband CVSD audio. The SDK reports connected
+after the synchronous link opens, then supplies signed 16-bit
+little-endian samples at 8 kHz with the controller's packet status. The
+gateway retains the authenticated RFCOMM channel until the synchronous
+link and its packets retire. It then closes RFCOMM, L2CAP and ACL.
+[HFP control](../bluetooth-hfp.md) and [audio transport](../bluetooth-audio.md)
+describe the protocol workers.
+
+## Qualification
+
+The native fixture links as `bluetooth-classic-check` when the image includes
+the radio and Classic profile flags. Its input carries the service UUID,
+profile and inquiry duration. HID fixture profile `0x81` selects
+device-initiated channels. Its result counts encryption, pairing,
+reports, serial bytes and disconnect events. The source-level host check
+exercises SDP record validation, HID channel and report handling, transmission
+and close, and selection of an RFCOMM server channel.
+
+The SPP fixture can measure an ordered receive stream from BlueZ and
+the HCI and ACL dispatch costs on core 0. The board-qualified path
+uses fresh Just Works pairing, verified encrypted transport, and a
+scoped service authorization on the host. The fixture can bind the
+host's Classic peer in memory using a preceding randomized LE exchange.
+
+The `bluetooth-classic-audio-check` fixture uses the same inquiry input. For
+A2DP it also takes four SBC configuration bytes followed by complete frames.
+It checks the negotiated format and the frames transmitted or received. For
+AVRCP it requires successful peer responses to play press and release.
+The `bluetooth-classic-hfp-check` fixture takes the inquiry UUID, inquiry
+duration and RFCOMM channel. Its BlueZ peer uses a free channel assigned by
+Linux and verifies that BlueZ publishes the corresponding SDP record before
+writing the fixture input. The application checks 512 contiguous samples
+against the 500 Hz tone and reports correlation, packet loss and disconnect
+status.
+The AVRCP controller is board-qualified with an emulated player. The run
+received accepted press and release responses and the peer recorded one Play
+call. With the emulated Classic HID device, the board verified a 94-byte
+descriptor and received both a keyboard report and a gamepad report on
+device-initiated channels. Both A2DP directions transferred four SBC frames
+totaling 332 compressed bytes. For sink qualification, BlueZ paired the
+peer and the source fixture sent AVDTP signaling and media directly over two
+encrypted L2CAP channels. The fixture began configuration after holding
+signaling open for 30 seconds. BlueZ's Media API supplied the emulated sink
+for source qualification. The HFP gateway captured 512 contiguous samples
+of the 500 Hz tone after the four control exchanges. The peer sends signed
+16-bit PCM in 48-byte packets every 3 ms. [Board records](../evidence/radio.jsonl)

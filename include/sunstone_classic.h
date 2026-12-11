@@ -1,0 +1,159 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef SUNSTONE_CLASSIC_H
+#define SUNSTONE_CLASSIC_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "sunstone_bonds.h"
+
+enum ss_classic_profile {
+    SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u, SS_CLASSIC_A2DP_SOURCE = 4u,
+    SS_CLASSIC_A2DP_SINK = 8u, SS_CLASSIC_AVRCP = 16u, SS_CLASSIC_HFP_AG = 32u,
+};
+/* Fixed RTP and SBC media headers. See A2DP 1.3, sections 4.3 and 4.4. */
+#define SS_CLASSIC_AUDIO_HEADER 13u
+enum ss_classic_event_type {
+    SS_CLASSIC_ENCRYPTED, SS_CLASSIC_BONDED, SS_CLASSIC_HID_DESCRIPTOR,
+    SS_CLASSIC_CONNECTED, SS_CLASSIC_HID_REPORT, SS_CLASSIC_SPP_DATA,
+    SS_CLASSIC_HID_UNPLUG, SS_CLASSIC_TRANSMITTED, SS_CLASSIC_DISCONNECTED,
+    SS_CLASSIC_AUDIO_CONFIG, SS_CLASSIC_AUDIO_DATA, SS_CLASSIC_AVRCP_COMMAND, SS_CLASSIC_HFP_PCM,
+};
+
+enum ss_classic_pairing_step {
+    SS_CLASSIC_PAIR_AUTH_REQUEST = 1u << 0,
+    SS_CLASSIC_PAIR_KEY_REQUEST = 1u << 1,
+    SS_CLASSIC_PAIR_KEY_REPLY = 1u << 2,
+    SS_CLASSIC_PAIR_KEY_NEGATIVE = 1u << 3,
+    SS_CLASSIC_PAIR_LOCAL_IO = 1u << 4,
+    SS_CLASSIC_PAIR_REMOTE_IO = 1u << 5,
+    SS_CLASSIC_PAIR_CONFIRM_REQUEST = 1u << 6,
+    SS_CLASSIC_PAIR_CONFIRM_REPLY = 1u << 7,
+    SS_CLASSIC_PAIR_CONFIRM_NEGATIVE = 1u << 8,
+    SS_CLASSIC_PAIR_SSP_COMPLETE = 1u << 9,
+    SS_CLASSIC_PAIR_AUTH_COMPLETE = 1u << 10,
+    SS_CLASSIC_PAIR_NEW_KEY = 1u << 11,
+    SS_CLASSIC_PAIR_ENCRYPTION = 1u << 12,
+    SS_CLASSIC_PAIR_KEY_SIZE = 1u << 13,
+    SS_CLASSIC_PAIR_PIN_REQUEST = 1u << 14,
+    SS_CLASSIC_PAIR_IO_NEGATIVE = 1u << 15,
+};
+
+/* HCI protocol values from this attempt. A field is present only when its
+ * step bit is set. Reply bits mean the controller acknowledged the command.
+ * This record carries no address, passkey or key material. */
+struct ss_classic_pairing_trace {
+    uint16_t steps;
+    uint8_t local_io, local_oob, local_auth, remote_io, remote_oob, remote_auth;
+    uint8_t ssp_status, auth_status, key_type, encryption;
+};
+
+/* Host expiry is outside the controller's one-byte HCI status range. */
+#define SS_CLASSIC_OPERATION_TIMEOUT 0x100u
+#define SS_CLASSIC_PROFILE_REFUSED 0x101u
+#define SS_CLASSIC_INQUIRY_UNMATCHED 0x102u
+
+struct ss_classic_inquiry_trace {
+    uint16_t extended_reports, reports_with_128bit_services;
+};
+
+/* For SS_CLASSIC_DISCONNECTED, status holds the HCI error when a controller
+ * reports page, pairing or authentication failure, or
+ * SS_CLASSIC_OPERATION_TIMEOUT when the host's time budget expires, or
+ * SS_CLASSIC_PROFILE_REFUSED for a confirmed profile opening refusal.
+ * After an ACL attempt its payload is an ss_classic_pairing_trace.
+ * An unmatched inquiry carries counts in ss_classic_inquiry_trace.
+ *
+ * HFP PCM carries
+ * signed 16-bit little-endian CVSD output at 8 kHz. The status is the HCI
+ * synchronous packet's loss indication. A sample may span event boundaries. */
+struct ss_classic_event {
+    enum ss_classic_event_type type;
+    uint32_t status, restored;
+    size_t length;
+    const uint8_t *data;
+};
+
+/* Counts come from the application. The native owner allocates its protocol
+ * objects from the unified ledger. The app declares the shared-event storage
+ * it can consume and the maximum size of a report or descriptor it needs. */
+struct ss_bluetooth_classic {
+    uint32_t links, channels, synchronous_links, pairings;
+    uint32_t profiles, events, payload_bytes;
+    struct ss_classic_event *event_storage;
+    uint8_t *payload_storage;
+    uint8_t *output_storage;
+    struct ss_classic_bond *bond_storage;
+};
+
+extern const struct ss_bluetooth_classic ss_bluetooth_classic;
+
+/* Registration for the existing Classic audio-headset service. */
+#define SS_BLUETOOTH_CLASSIC_DECLARE(links_, channels_, synchronous_, pairings_) \
+    const struct ss_bluetooth_classic ss_bluetooth_classic = { \
+        .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), .pairings = (pairings_) \
+    }
+
+/* Generic radio service registration. The one authenticated peer and the
+ * active profile are selected by the app through ss_classic_connect. */
+#define SS_BLUETOOTH_CLASSIC_PROFILES(links_, channels_, pairings_, profiles_, events_, payload_) \
+    SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(links_, channels_, 0, pairings_, profiles_, events_, payload_)
+
+#define SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(links_, channels_, synchronous_, pairings_, profiles_, events_, payload_) \
+    static struct ss_classic_event ss_classic_events_[(events_)]; \
+    static uint8_t ss_classic_payloads_[(size_t)(events_) * (payload_)]; \
+    static uint8_t ss_classic_output_[(size_t)(payload_) + SS_CLASSIC_AUDIO_HEADER]; \
+    static struct ss_classic_bond ss_classic_bonds_[(pairings_) ? (pairings_) : 1u]; \
+    const struct ss_bluetooth_classic ss_bluetooth_classic = { \
+        .links = (links_), .channels = (channels_), .synchronous_links = (synchronous_), \
+        .pairings = (pairings_), .profiles = (profiles_), \
+        .events = (events_), .payload_bytes = (payload_), .event_storage = ss_classic_events_, \
+        .payload_storage = ss_classic_payloads_, .output_storage = ss_classic_output_, .bond_storage = ss_classic_bonds_ \
+    }
+
+struct ss_classic_peer {
+    uint8_t address[6], page_scan_mode, role_switch;
+    uint16_t clock_offset;
+    uint8_t allow_just_works, minimum_security;
+    uint8_t pin[17];
+    uint8_t accept_hid_channels, hfp_rfcomm_channel;
+    /* A2DP Source only. Match this exact advertised SBC endpoint format.
+     * All zero selects any compatible endpoint. */
+    uint8_t source_sbc_endpoint[4];
+};
+
+/* Start an outgoing Classic ACL and select a profile on the existing radio task.
+ * The current Classic security owner binds one peer per module lifetime.
+ * minimum_security is 2 (encrypted) or 3 (authenticated). Restore before ACL
+ * creation from an app-owned bond list. When restore_only is set, the app
+ * receives no profile data unless encryption used the stored key.
+ * For HID, accept_hid_channels lets the selected encrypted peer initiate
+ * the HID channels. Declare a third dynamic channel for concurrent SDP.
+ * For HFP, hfp_rfcomm_channel selects an advertised channel in SDP (1–30).
+ * Zero selects the first Hands-Free endpoint. */
+int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
+                       const struct ss_classic_bond *, size_t bonds,
+                       int restore_only, uint64_t timeout_us);
+
+/* Discover one peer by a 128-bit service UUID in Bluetooth advertising
+ * byte order. periods gives the inquiry length in 1.28 s units. */
+int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
+                                  const struct ss_classic_peer *policy,
+                                  enum ss_classic_profile,
+                                  const struct ss_classic_bond *, size_t bonds,
+                                  int restore_only, uint64_t timeout_us);
+
+/* The application's single task borrows the oldest queued event until it calls
+ * release. Copy key updates before releasing them. Borrowing is copy-free;
+ * only the application task may persist a bond using the file SDK. */
+const struct ss_classic_event *ss_classic_event(void);
+int ss_classic_event_release(const struct ss_classic_event *);
+
+/* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
+ * frame. For an A2DP source, send whole SBC frames in the negotiated format.
+ * For AVRCP, send the operation byte and the released flag. The owner copies
+ * the request before submission. TRANSMITTED means transport retirement or
+ * an AVRCP response. Return 1 accepted, 0 busy, -1 invalid or inactive. */
+int ss_classic_send(const void *, size_t bytes, uint64_t timeout_us);
+int ss_classic_disconnect(uint64_t timeout_us);
+
+#endif

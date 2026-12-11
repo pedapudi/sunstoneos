@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Original bounded SDP client based on Bluetooth Core Vol3B protocol rules. */
 #include "bt_sdp.h"
-#include "bt_memory.h"
+#include "bt_classic_memory.h"
 static unsigned be16(const uint8_t *p) {return ((unsigned)p[0]<<8)|p[1];}
 static uint32_t be32(const uint8_t *p)
 {return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
@@ -9,17 +9,11 @@ static void put16(uint8_t *p,unsigned v) {p[0]=(uint8_t)(v>>8);p[1]=(uint8_t)v;}
 static void copy(uint8_t *d,const uint8_t *s,size_t n) {for(size_t i=0;i<n;++i)d[i]=s[i];}
 static int disjoint(const struct bt_sdp *q,const struct bt_l2cap *l)
 {
-    if(!bt_range_disjoint_empty(q,sizeof(*q),l,sizeof(*l)) || !bt_range_disjoint_empty(q,sizeof(*q),l->acl,sizeof(*l->acl)) ||
-       !bt_range_disjoint_empty(q,sizeof(*q),l->acl->hci,sizeof(*l->acl->hci)) ||
-       !bt_range_disjoint_empty(q,sizeof(*q),l->acl->hci->transport.binding.uart,sizeof(struct a733_uart)))return 0;
-    for(unsigned i=0;i<l->acl->hci->transport.count;++i)
-        if(!bt_range_disjoint_empty(q,sizeof(*q),l->acl->hci->transport.records[i].storage.bytes,
-                    l->acl->hci->transport.records[i].storage.capacity))return 0;
-    return 1;
+    return bt_l2cap_storage_disjoint(l,q,sizeof(*q))&&bt_acl_lower_disjoint(l->acl,q,sizeof(*q));
 }
 static const struct bt_l2cap_channel *channel(const struct bt_sdp *q)
 {
-    for(unsigned i=0;i<BT_L2CAP_CHANNELS;++i)if(q->l2cap->channels[i].generation==q->channel &&
+    for(unsigned i=0;i<q->l2cap->channel_count;++i)if(q->l2cap->channels[i].generation==q->channel &&
         q->l2cap->channels[i].state!=BT_L2CAP_UNUSED)return &q->l2cap->channels[i];
     return 0;
 }
@@ -249,6 +243,12 @@ int bt_sdp_step(struct bt_sdp *q,unsigned budget,uint64_t bound)
     if(!q || q->phase==BT_SDP_OFF || q->phase==BT_SDP_FAULT)return -1;
     if(q->phase==BT_SDP_CLOSED)return 0;
     if(bt_l2cap_step(q->l2cap,budget,bound)!=1)return fault(q);
+    return bt_sdp_pump(q);
+}
+int bt_sdp_pump(struct bt_sdp *q)
+{
+    if(!q || q->phase==BT_SDP_OFF || q->phase==BT_SDP_FAULT)return -1;
+    if(q->phase==BT_SDP_CLOSED)return 0;
     if(transmit_result(q)!=1)return -1;
     const struct bt_l2cap_channel *c=channel(q);if(!c || c->link!=q->link)return fault(q);
     uint64_t now=q->l2cap->acl->hci->transport.now;

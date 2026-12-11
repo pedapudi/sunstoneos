@@ -19,7 +19,7 @@ attempt. Requests preserved through configured handoff remain owned.
 generation. The absolute deadline covers waiting for the request and completing
 the connection. The local controller address and every peer that is reserved,
 being rejected or has held a handle are refused. Caller address storage may
-change after return. The reservation takes one of the four link slots
+change after return. The reservation takes one of the declared link slots
 immediately. When the peer's previous attempt closed before the controller
 assigned a handle, the reservation reuses that slot under a new generation.
 Until the caller reserves the peer again, a new request from it receives no

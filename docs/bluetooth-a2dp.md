@@ -1,18 +1,37 @@
-# A2DP sink signaling and SBC media transport
+# A2DP signaling and SBC media transport
 
-SunstoneOS can act as an Advanced Audio Distribution Profile (A2DP) sink: a
-phone or other audio source streams SBC-encoded audio to the board. The
-implementation is the Audio/Video Distribution Transport Protocol (AVDTP) layer
-in [bt_avdtp.c](../drivers/bluetooth/bt_avdtp.c), with its interface in
-[bt_avdtp.h](../include/bt_avdtp.h). It runs over the existing
-[L2CAP worker](bluetooth-l2cap.md) and is published through the optional sink
-record of the [local SDP server](bluetooth-sdp-server.md). This document assumes
-familiarity with those components.
+The Bluetooth audio worker sends or receives SBC audio over the Advanced Audio
+Distribution Profile (A2DP). It uses the Audio/Video Distribution Transport
+Protocol (AVDTP) to negotiate the stream over L2CAP. A native recorder uses
+the sink to provide bounded PCM capture. Host checks exercise that recorder,
+both streaming roles and the source's media transmission. Physical peer
+interoperability and audio output remain unqualified.
+[Worker interface](../include/bt_avdtp.h)
 
-Status: the optional native Bluetooth image decodes real SBC media into a
-bounded PCM capture and delivers it through the existing USB observation path.
-Composed host checks cover the complete native producer and host capture.
-Physical source interoperability and audio output remain unqualified.
+## The source negotiates SBC and sends frames
+
+The source connects to a paired Classic peer and discovers its stream
+endpoints. It considers unoccupied audio sinks and reads their codec
+capabilities until one supports the declared SBC formats. The application can
+restrict the format to match its PCM input. The source selects the lowest
+set bit in each compatible field. With all standard values available, the
+selection is 48 kHz, joint stereo, 16 blocks, eight subbands and loudness
+allocation. The bitpool range is the intersection of both endpoints' ranges.
+
+The source configures and opens the stream, connects a second L2CAP channel
+for media and starts transmission after the peer accepts START. Each control
+response must match the active signal and transaction label. Application
+buffers include thirteen bytes for the RTP and SBC headers followed by whole
+SBC frames. The worker checks the format, frame count and negotiated media
+MTU before copying the packet to the L2CAP transmit queue. It advances the
+RTP timestamp by the decoded sample count per channel. The source sends
+CLOSE and waits for the peer's response before releasing the channels.
+
+A shared owner calls `bt_avdtp_pump` after advancing L2CAP. The standalone
+recorder uses `bt_avdtp_step`, which also advances L2CAP. Both report the
+next AVDTP deadline for an owner that waits on interrupts and timers. The
+source request handling adapts Zephyr v4.2.1 AVDTP under Apache-2.0.
+[Implementation](../drivers/bluetooth/bt_avdtp.c), [source pins](../sources.lock.json)
 
 ## One SBC sink endpoint accepts a source's commands
 
@@ -96,11 +115,12 @@ mode, allocation method and subband count, with a bitpool inside the configured
 range. The frame lengths computed from A2DP 1.3 section 12.9 must exactly cover
 the payload.
 
-A valid packet is copied into one of four 1024-byte slots with its RTP sequence
-number and timestamp, its frame count and its L2CAP receive serial. The `gap`
+A valid packet is copied into a caller-provided slot with its RTP sequence
+number, timestamp, frame count and L2CAP receive serial. Each slot holds up to
+the supported L2CAP MTU. The `gap`
 field counts the packets the application never received before this one,
-whether they were lost on the link, invalid or dropped. When all four slots
-are published, the packet is dropped and counted. Invalid packets are also
+whether they were lost on the link, invalid or dropped. When all declared
+slots are published, the packet is dropped and counted. Invalid packets are also
 counted and never published. Packets that arrive while the stream is not
 streaming are discarded. The L2CAP receive record is released as soon as the
 packet is copied or discarded, so media cannot exhaust the shared L2CAP pool.
@@ -133,6 +153,8 @@ sanitizers. The source side of each exchange is encoded independently in
 [bt-avdtp.c](../checks/bt-avdtp.c). The cases cover:
 
 - SDP discovery of the sink record through the same composed stack.
+- Source selection of a compatible SBC endpoint, negotiated MTU checks,
+  two decodable media packets and confirmed stream closure.
 - Discovery, capabilities, 21 configuration refusals and the in-use endpoint.
 - The complete open, start, suspend, close and abort sequence, including
   refused extra channels and commands in the wrong state.
@@ -157,10 +179,27 @@ specifications; those specification documents are not yet pinned in the source
 cache, so the check encodes them independently but has no pinned copy to
 compare against.
 
+## The BlueZ peer exercises both streaming roles
+
+The native audio qualification app selects a Classic peer by a generated
+inquiry UUID. Its A2DP input contains a four-byte SBC configuration followed
+by four complete frames from the pinned codec. The source sends those frames.
+The sink compares its input with the same bytes. Each role reports encryption,
+bond creation, media and a confirmed disconnect.
+[Native app](../apps/bluetooth-classic-audio-check/main.c)
+
+The host tool registers a temporary BlueZ MediaEndpoint1 and acquires the
+negotiated MediaTransport1 socket. Its source sends the fixture's SBC frames.
+Its sink checks frame geometry, successive RTP counters and the compressed
+data digest. Receipts contain media counts and timings. The fake D-Bus check
+exercises endpoint registration, transport transfer and cleanup with local
+packet sockets. The physical exchange remains unqualified.
+[Host tool](../tools/bluetooth_audio_peer.py), [fake D-Bus check](../tools/test-bluetooth-audio-peer.py),
+[BlueZ Media API](https://github.com/bluez/bluez/blob/5.85/doc/org.bluez.Media.rst)
+
 ## Remaining work
 
-- Content protection, delay reporting and the initiator role, if a source
-  requires them.
+- Content protection, delay reporting and fragmented signaling.
 - Pinned copies of the AVDTP 1.3 and A2DP 1.3 specifications.
 - Physical qualification with a real source device.
 
@@ -222,7 +261,7 @@ fields, the full PCM digest and the immutable result identity. It writes a
 file named for the actual rate and channels. No device output or acoustic
 quality is inferred from copied PCM.
 
-no host check compiles the actual application, security and
+The recorder host check compiles the actual application, security and
 transport workers with address and undefined-behavior sanitizers. It extracts
 the production USB serialization function directly from `apps/bluetooth/usb0.c`.
 The passing evidence is under

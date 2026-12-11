@@ -25,6 +25,8 @@ int ss_account_radio_irq(struct ss_obs_reader *, uint64_t *count, uint64_t *tick
 uint64_t ss_account_first_tick(void);
 int ss_account_start(void);
 int ss_account_cpu(unsigned core, struct ss_account_cpu *out);
+/* An odd generation marks an update. A changed generation spans an IRQ or scheduler accounting update. */
+unsigned ss_account_core0_generation(void);
 struct ss_account_task *ss_account_task_create(const char *name);
 void ss_account_task_bind(struct ss_account_task *, unsigned slot, uint64_t incarnation,
                           unsigned priority, uint64_t affinity);

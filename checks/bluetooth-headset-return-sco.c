@@ -1,5 +1,6 @@
 /* Reuse the pinned Core/HFP wire model and actual UART/HCI/ACL/SCO workers.
  * The fixture's security callback supplies an admitted, unchanged service. */
+#include "bt-classic-fixture.h"
 #include "headset-sco-fixture.h"
 static struct audio_fixture scan;
 static uint64_t scan_partial_serial;
@@ -11,7 +12,7 @@ static void owned_scan_input(void)
 {
     opened(&scan);struct simulation *s=&scan.g.rf.d.lower;struct fixture *h=&s->f;
     for(unsigned i=0;i<9;++i){uint8_t byte=(uint8_t)i;sco_input(&scan,0,0,&byte,1);assert(audio_poll(&scan)==1);}
-    unsigned held=0;for(unsigned i=0;i<BT_H4_SLOTS;++i)held+=scan.q.held_rx[i]!=0;assert(held==1);
+    unsigned held=0;for(unsigned i=0;i<scan.q.acl->hci->transport.count;++i)held+=scan.q.held_rx[i]!=0;assert(held==1);
     uint8_t frame[16];const uint8_t newline='\r';
     unsigned n=reference_frame(frame,14,RFCOMM_UIH,1,&newline,1,-1);
     incoming_pdu(s,0x41,frame,n,0);
@@ -27,7 +28,7 @@ static void owned_scan_input(void)
             cc(h,0x0c1a,1,1,0);replied=1;}
     }
     assert(replied&&bt_hci_scan_disabled(&h->hci)==1&&!bt_acl_receive(&s->a));
-    for(unsigned i=0;i<BT_H4_SLOTS;++i)assert(!scan.q.held_rx[i]);
+    for(unsigned i=0;i<scan.q.acl->hci->transport.count;++i)assert(!scan.q.held_rx[i]);
     puts("PASS production consumer round with owned ACL and full copied SCO receive pool");
 }
 static void stopped_disconnect(struct audio_fixture *f)
@@ -41,7 +42,7 @@ static void owned_voice_input(void)
 {
     memset(&scan,0,sizeof(scan));voice_establish(&scan.g,BT_HFP_AG_HF_VOICE);scan.authority=1;
     struct bt_sco_binding b={27,1000,2000,audio_current,audio_security,&scan};
-    assert(bt_sco_init(&scan.q,&scan.g.rf.d.lower.a,&b)==1);
+    assert(fixture_sco_init(&scan.q,&scan.g.rf.d.lower.a,&b)==1);
     assert(bt_sco_open(&scan.q,&scan.g.ag,0,90000,&scan.link)==1);
     remote(&scan,1);enhanced(&scan,0,1);complete(&scan,0,0,2);
     struct simulation *s=&scan.g.rf.d.lower;struct fixture *h=&s->f;s->wire_cursor=h->tn;
@@ -51,7 +52,7 @@ static void owned_voice_input(void)
     for(unsigned i=0;i<8;++i){++h->now;h->room=1024;assert(bt_hfp_ag_step(&scan.g.ag,64,128,90000)>=0);}
     assert(scan.g.ag.transmit&&scan.g.ag.response_length);
     for(unsigned i=0;i<11;++i){uint8_t byte=(uint8_t)i;sco_input(&scan,0,0,&byte,1);assert(audio_poll(&scan)==1);}
-    unsigned held=0;for(unsigned i=0;i<BT_H4_SLOTS;++i)held+=scan.q.held_rx[i]!=0;assert(held==3);
+    unsigned held=0;for(unsigned i=0;i<scan.q.acl->hci->transport.count;++i)held+=scan.q.held_rx[i]!=0;assert(held==3);
     wire(s);
     for(unsigned i=0;i<80&&(scan.g.ag.response_length||scan.g.ag.transmit);++i){
         ++h->now;h->room=1024;assert(stop_consumers_step(90000)>=0);

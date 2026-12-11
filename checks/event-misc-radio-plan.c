@@ -35,6 +35,7 @@ static void owner(void *unused)
     assert(!event_work(&radio)&&radio.event_until==2000000&&certificates==1);
     atomic_store(&shared.pmic_ready,1);radio.stage=ONLINE;radio.platform.stage=RSTAGE_READY;
     radio.platform.host.state=SUNXI_SDIO_READY;radio.session.transport.initialized=1;
+    radio.session.transport.state=AIC8800_TRANSPORT_RUNTIME;
     radio.session.deadline=4000000;radio.session.config.renew_margin_us=500000;radio.session.transport.deadline=3700000;
     assert(!event_work(&radio)&&radio.event_until==3500000); /* Renewal wins; startup bound is retired. */
     radio.event_caller_limit=3000000;assert(!event_work(&radio)&&radio.event_until==3000000);
@@ -55,6 +56,8 @@ static void owner(void *unused)
     /* A matured timer is work, not a refusal: -1 here parked the owner silently (runs 3d0af815 to 49022362). */
     radio.session.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
     radio.session.transport.deadline=4000000;
+    radio.session.transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
+    assert(!aic8800_transport_event_deadline(&radio.session.transport,host_time_us()));
     radio.session.transport.initialized=0;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;
     radio.platform.stage=RSTAGE_SUPPLY_WAIT;radio.platform.wait_since=0;
     assert(!event_work(&radio)&&radio.event_until==10001);

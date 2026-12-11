@@ -29,7 +29,7 @@ assert re.search(r'#define SUNXI_UART_USR_BUSY\s+\(BIT\(0\)\)',text)
 assert re.search(r'#define SUNXI_UART_RFL\s+\(0x84\)',text)
 sources=['checks/event-uart-h4.c','drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','runtime/deadline.c']
 exe=host_rtos.build(a.output/'host',sources,'event-uart-h4')
-cases=['idle','short-rx','suffix','pool','deadlines','faults','quiet-busy'];logs=[]
+cases=['idle','fifo-burst','short-rx','suffix','pool','deadlines','faults','quiet-busy'];logs=[]
 for case in cases:
     result=subprocess.run([str(exe),case],capture_output=True,text=True,env=environment(),timeout=20)
     assert result.returncode==0,(case,result.stdout,result.stderr)
@@ -82,6 +82,15 @@ control=host_rtos.build(a.output/'rx-control',control_sources,'event-uart-h4')
 result=subprocess.run([str(control),'short-rx'],capture_output=True,text=True,env=environment(),timeout=20)
 assert result.returncode!=0 and '!f.transmitted' in result.stderr,result.stderr
 (a.output/'rx-control-failure.log').write_text(result.stdout+result.stderr)
+# Limiting hardware RX to a parser slice leaves the FIFO tail until another IRQ.
+burst_mutant=host_rtos.mutated(a.output,'drivers/uart/a733_uart.c',
+    'const unsigned receive_budget = irq == 2 ? u->plan.fifo_bytes : budget;',
+    'const unsigned receive_budget = budget;', 'uart-rx-slice.c')
+control=host_rtos.build(a.output/'burst-control',
+    [burst_mutant if name=='drivers/uart/a733_uart.c' else name for name in sources],'event-uart-h4')
+result=subprocess.run([str(control),'fifo-burst'],capture_output=True,text=True,env=environment(),timeout=20)
+assert result.returncode!=0 and 'task_fixture.wakes==1&&r' in result.stderr,result.stderr
+(a.output/'burst-control-failure.log').write_text(result.stdout+result.stderr)
 query=host_rtos.mutated(a.output,'drivers/uart/a733_uart.c',
     'if(!read_reg(u,RFL,&status))return -1;\n    return !(status&0x1ffu);',
     'if(!read_reg(u,USR,&status))return -1;\n    return !(status&8u);','uart-destructive-quiet.c')
@@ -100,9 +109,10 @@ for source in ['drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c']:
 (a.output/'result.json').write_text(json.dumps(dict(passed=True,cases=cases,idle_wakes_per_second=0,
     protocol_timer_cases=41,
     negative_controls=['polled H4 fails no-event register-read check','missing RFNE gate fails short-RX check',
+        'one parser slice of FIFO RX leaves the burst incomplete after its first wake',
         'missing HFP line timer fails timer query','periodic-owner gap fails event idle case',
         'destructive quiet query clears BUSY before IIR service'],
     source_sha256={s:hashlib.sha256((ROOT/s).read_bytes()).hexdigest() for s in CHECK_INPUTS},
     reference_sha256=hashlib.sha256(raw).hexdigest(),native_objects=[str(obj) for obj in objects],
     limits='Actual UART/H4, FreeRTOS kernel and deadline timer; modeled UART/GIC effects, no native headset binding or physical qualification.'),indent=2)+'\n')
-print(''.join(logs),end='');print('PASS UART/H4 event cases, five negative controls and native compilation')
+print(''.join(logs),end='');print('PASS UART/H4 event cases, six negative controls and native compilation')
