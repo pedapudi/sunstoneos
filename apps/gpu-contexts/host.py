@@ -16,6 +16,7 @@ def decode(payload):
     expected_sums = [8905, 9295, 9425, 9880, 3242057038 if version == 3 else 10335]
     if sums != expected_sums[:jobs] or any(t >= 200000 for t in kick_to_done_us):
         raise ValueError('Raw GPU sums or job deadline differ.')
-    return {'total_gpu_jobs': jobs, 'verified_words': jobs * 65, 'first_output_before_last_fence': version == 3,
+    return {'jobs': jobs, 'total_gpu_jobs': jobs, 'verified_words': jobs * 65,
+            'first_output_before_last_fence': version == 3,
             'generations': [primary, secondary, recreated], 'overlapping_job_busy': True,
             'stale_context_refused': True, 'sums': sums, 'kick_to_done_us': kick_to_done_us}
