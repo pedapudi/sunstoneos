@@ -208,15 +208,15 @@ direction. BlueZ sends notifications and the board sends Write Commands.
 The bursts use 244-byte ATT values and a final 144-byte value. Each side
 verifies the other side's data using the session seed and sequence numbers.
 
-The host fixture's `--stream --exact-7p5` mode requires a 7.5 ms interval
-with zero peripheral latency, 2M PHY and 251 link-layer octets in both
-directions. It declines peer proposals that change the interval or permit
-skipped events. It requests a central connection update if the interval
-or latency differs and starts both bursts after observing the required
-conditions. A link generation in
-the SDK events counts changes to interval, peripheral latency, PHY and
-data length. The decoder requires the start and disconnection generations
-to match even if a later update restored the initial values.
+The host fixture's `--stream --hold-interval-ms` mode requires the specified
+interval with zero peripheral latency, 2M PHY and 251 link-layer octets in
+both directions. `--exact-7p5` selects the 7.5 ms minimum. The fixture
+declines peer proposals that change the interval or permit skipped events.
+It requests a central connection update if the interval or latency differs
+and starts both bursts after observing the required conditions. A link
+generation in the SDK events counts changes to interval, peripheral latency,
+PHY and data length. The decoder requires the start and disconnection
+generations to match even if a later update restored the initial values.
 
 ### Concurrent link fixture
 

@@ -292,9 +292,10 @@ HCI identification, a GATT exchange and 100 ordered notifications at
 normally after restoring APB_UART. [Vendor configuration parser][aic-baud-override]
 [Radio evidence](../evidence/radio.jsonl)
 
-At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
-second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172
-threshold-sized bursts per second. A shorter burst can interrupt when the
+A continuous 8N1 stream carries up to 150,000 wire bytes per second at the
+1.5 Mbaud default and 312,500 at 3.125 Mbaud. The 128-byte FIFO trigger
+corresponds to about 1,172 and 2,441 threshold-sized bursts per second,
+respectively. A shorter burst can interrupt when the
 FIFO's character timeout expires. The owner drains up to one 256-byte FIFO
 on that wake and preserves each byte's line status. It parses staged data
 in 64-byte slices, with the interrupt masked until staging drains. Keeping
