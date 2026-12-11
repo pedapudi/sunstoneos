@@ -67,7 +67,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-55 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+56 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -126,4 +126,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796969505913682513-f9a07fda` | 2026-12-11 | 3-3 | `deef45fe2013` | returned | inconclusive | run_total 32.123 s, att_requests 12, board_connections 1, prior_aggregate_bond_present 1, gatt_identity_operations_verified 0 |
 | `1796969692625306460-5b0bc974` | 2026-12-11 | 3-1 | `25a9a7fa10e7` | returned | failed | run_total 42.672 s, application_us 1.2179e+07 µs, encrypted_links 0, sbc_bytes 0 |
 | `1796969809192798359-73a6fdfe` | 2026-12-11 | 3-1 | `06d992db3186` | returned | passed | run_total 26.574 s, notification_count 100, notification_overflow 0, received_payload 20000 B, notification_span 281775 µs, payload_rate 70978.7 B/s, uart_interrupts 300, uart_rx_bytes 22601 B, uart_tx_bytes 654 B, fifo_calls 319, fifo_uninterrupted_total 12930.7 µs, hci_event_mean 0.201 µs, hci_acl_mean 0.1 µs, owner_event_mean 0.592 µs, owner_acl_mean 0.945 µs, frame_to_notification_mean 12.3 µs, frame_to_notification_max 12.917 µs |
+| `1796969902928023341-bc1bc311` | 2026-12-11 | 3-1 | `53b7f389cefb` | returned | failed | run_total 57.971 s, application_us 3.10822e+07 µs, hci_disconnect_status 8, encrypted_links 0, synchronous_packets 0 |
 <!-- evidence-table:end -->
