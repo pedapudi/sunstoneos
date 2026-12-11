@@ -133,10 +133,30 @@ The peer submits bulk socket writes and Linux forms RFCOMM frames at the
 negotiated maximum. The fixture reports that maximum, both L2CAP MTUs,
 controller transmit buffer limits, receive-credit availability, and UART
 byte counts. The peer receipt records how much send memory was available
-while it queued the stream. The board-qualified path
-uses fresh Just Works pairing, verified encrypted transport, and a
-scoped service authorization on the host. The fixture can bind the
-host's Classic peer in memory using a preceding randomized LE exchange.
+while it queued the stream. The board-qualified path uses fresh Just Works
+pairing, verified encrypted transport, and a scoped service authorization
+on the host. The fixture can bind the Classic peer in memory using a
+preceding randomized LE exchange.
+
+The AIC reports a 1,021-byte Classic ACL buffer and nine transmit credits.
+Those credits control traffic from SunstoneOS to the controller.
+The receive direction relies on UART RTS and CTS. The controller refuses
+HCI Host Buffer Size with status 0x11, so it receives no HCI credit grant
+from the host. The fixture computes the UART serialization time from
+the transmitted or received byte count and ten wire bits per byte.
+Its RFCOMM credit timing ends when the UART accepts the grant, before
+the remote sender receives it.
+
+A full 667-byte RFCOMM frame uses 676 ACL payload bytes including the Basic
+L2CAP header. It fits in a 679-byte 2-DH5 packet. A full 1,012-byte frame
+requires 1,021 ACL payload bytes, fitting one 3-DH5 packet or multiple
+smaller packets. The sustained BlueZ result with 667-byte frames was
+164,731 payload bytes per second at 3.125 Mbaud. The 1,012-byte frames
+used fewer UART bytes per payload byte and delivered 155,370 payload
+bytes per second with the same four-credit window. The HCI counters
+do not record the packet types used over the air.
+[Core 5.4 Volume 2 Part B Table 6.8](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/br-edr-controller/baseband-specification.html)
+[Radio evidence](../evidence/radio.jsonl)
 
 The `bluetooth-classic-audio-check` fixture uses the same inquiry input. For
 A2DP it also takes four SBC configuration bytes followed by complete frames.

@@ -78,6 +78,7 @@ on both tested TCP flows. A higher PHY rate alone did not improve both direction
 6. Qualify physical entropy and key-state observations, RF traffic, coexistence, sustained receive deadlines, broader modes, fault recovery and headset interoperability.
 
 7. Qualify physical LE keyboards and mice.
+8. Establish 7.5 ms LE operation. The AIC reported 13.75 ms for exact 7.5 ms requests in both roles. Both stream fixtures require the applied interval before measuring.
 
 ## Evidence
 
