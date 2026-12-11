@@ -630,16 +630,25 @@ def switch_cases(image, block, compare, index_write, index_copy, jump, carried, 
     return dispatches.get(definition.address) if definition is not None else None
 
 
-def flags_definition(instructions, position):
-    """Find the NZCV producer before a conditional branch in its own block."""
-    for i in range(position - 1, -1, -1):
-        insn = instructions[i]
-        if any(group in insn.groups for group in (CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET)):
+def flags_path(by_pc, predecessors, guard):
+    """Trace the guard through unique predecessors and flag-preserving branches."""
+    path = [guard]
+    seen = {guard.address}
+    while len(predecessors[path[-1].address]) == 1:
+        before, = predecessors[path[-1].address]
+        if before in seen:
             break
+        insn = by_pc[before]
+        if (CS_GRP_CALL in insn.groups or CS_GRP_RET in insn.groups or
+                (CS_GRP_JUMP in insn.groups and insn.mnemonic not in ('b', 'cbnz', 'cbz', 'tbnz', 'tbz')) or
+                insn.mnemonic in ('brk', 'hlt', 'hvc', 'smc', 'svc', 'udf')):
+            break
+        path.append(insn)
+        seen.add(before)
         if ((insn.mnemonic == 'msr' and insn.op_str.startswith('nzcv,')) or
                 any(insn.reg_name(reg) == 'nzcv' for reg in insn.regs_access()[1])):
-            return i
-    return None
+            return list(reversed(path))
+    return []
 
 
 def switch_index_write(instructions, compare_index):
@@ -754,19 +763,26 @@ def local_switches(image, instructions):
     upper_zero_checks = []
     transfers = set()
     indirect = set()
-    addresses = {insn.address for insn in instructions}
+    positions = {insn.address: i for i, insn in enumerate(instructions)}
+    by_pc = {insn.address: insn for insn in instructions}
     carried = carried_table_bases(instructions)
     taken_guards = defaultdict(list)
+    predecessors = defaultdict(set)
     for i, insn in enumerate(instructions):
         if insn.mnemonic == 'b.ls':
             taken_guards[insn.operands[0].imm].append(i)
+        for successor in successors(insn):
+            if successor in by_pc:
+                predecessors[successor].add(insn.address)
     for position, insn in enumerate(instructions):
         groups = insn.groups
-        if insn.mnemonic == 'br':
+        if CS_GRP_JUMP in groups and CS_GRP_CALL not in groups and CS_GRP_RET not in groups and (
+                insn.operands and insn.operands[-1].type != ARM64_OP_IMM):
             indirect.add(insn.address)
+        if insn.mnemonic == 'br':
             previous = instructions[block_start - 1] if block_start else None
             guard_index = None
-            allowed = None
+            guard_taken = False
             if previous and previous.mnemonic == 'b.hi':
                 guard_index = block_start - 1
             elif previous and (previous.mnemonic in ('b', 'br') or CS_GRP_RET in previous.groups):
@@ -774,14 +790,15 @@ def local_switches(image, instructions):
                 candidates = taken_guards[entry]
                 if len(candidates) == 1:
                     guard_index, = candidates
-                    allowed = (instructions[guard_index].address, entry)
+                    guard_taken = True
             if guard_index is not None:
-                compare_index = flags_definition(instructions, guard_index)
-                if compare_index is not None:
-                    compare = instructions[compare_index]
+                flags = flags_path(by_pc, predecessors, instructions[guard_index])
+                if flags:
+                    compare = flags[0]
+                    compare_index = positions[compare.address]
                     index_write = switch_index_write(instructions, compare_index)
                     first = index_write + 1 if index_write is not None else compare_index
-                    pre_guard = instructions[first:guard_index + 1]
+                    before_compare = instructions[first:compare_index]
                     copy = instructions[compare_index - 1] if compare_index else None
                     index_copy = (copy if copy and compare.mnemonic == 'cmp' and copy.mnemonic == 'mov' and
                                   copy.address + copy.size == compare.address and len(copy.operands) == 2 and
@@ -789,12 +806,12 @@ def local_switches(image, instructions):
                                       for op in copy.operands) and
                                   copy.operands[1].reg == compare.operands[0].reg else None)
                     block = instructions[block_start:position]
-                    contiguous = all(a.address + a.size == b.address for part in (pre_guard, [*block, insn])
+                    contiguous = all(a.address + a.size == b.address for part in ([*before_compare, compare], [*block, insn])
                                      for a, b in zip(part, part[1:]))
                     decoded = None
                     independent_index = False
                     needs_upper_zero_proof = False
-                    if contiguous and (allowed or pre_guard[-1].address + pre_guard[-1].size ==
+                    if contiguous and (guard_taken or flags[-1].address + flags[-1].size ==
                                        instructions[block_start].address):
                         decoded = switch_cases(image, block, compare, None, None, insn, carried)
                         independent_index = decoded is not None
@@ -803,7 +820,7 @@ def local_switches(image, instructions):
                         if decoded is None:
                             decoded = switch_cases(image, block, compare, None, None, insn, carried, upper_zero=True)
                             needs_upper_zero_proof = decoded is not None
-                    if decoded is not None and decoded[0] <= addresses:
+                    if decoded is not None and decoded[0] <= by_pc.keys():
                         targets, claim = decoded
                         register = compare.operands[0].reg
                         index = register_name(compare, register)
@@ -811,13 +828,15 @@ def local_switches(image, instructions):
                         needs_prior_instruction = not (independent_index or needs_upper_zero_proof)
                         if index_copy and needs_prior_instruction:
                             indices.add(register_name(index_copy, index_copy.operands[0].reg))
-                        intervening = instructions[compare_index + 1:guard_index]
+                        intervening = flags[1:-1]
                         stable = not any(register_name(step, reg) in indices for step in intervening
                                          for reg in step.regs_access()[1])
                         if stable:
                             # A block-local proof also relies on the instructions before CMP.
-                            required = pre_guard if needs_prior_instruction else instructions[compare_index + 1:guard_index + 1]
-                            guarded = {entry.address for entry in (*required, *block, insn)}
+                            required = [*before_compare, *flags] if needs_prior_instruction else flags[1:]
+                            dispatch = [*required, *block, insn]
+                            guarded = {entry.address for entry in dispatch}
+                            allowed = {(a.address, b.address) for a, b in zip(dispatch, dispatch[1:])}
                             switches[insn.address] = (targets, guarded, claim, allowed)
                             if needs_upper_zero_proof:
                                 upper_zero_checks.append(compare)
@@ -825,17 +844,36 @@ def local_switches(image, instructions):
             block_start = position + 1
             if insn.operands and insn.operands[-1].type == ARM64_OP_IMM:
                 transfers.add((insn.address, insn.operands[-1].imm))
-    if set(switches) != indirect:
+    if not switches:
         return {}
     transfers.update((site, target) for site, (targets, _, _, _) in switches.items() for target in targets)
-    if any(any(target in guarded and (site, target) != allowed for site, target in transfers)
+    if any(any(target in guarded and (site, target) not in allowed for site, target in transfers)
            for _, guarded, _, allowed in switches.values()):
         return {}
     local_jumps = {site: targets for site, (targets, _, _, _) in switches.items()}
+    outgoing = indirect - local_jumps.keys()
+    if outgoing:
+        # Prove every other computed jump is an annotated transfer to function
+        # entries outside this body. Include the candidate switch edges so a
+        # switch case cannot bypass the callback's declaration.
+        start = instructions[0].address
+        function = image.functions.get(start)
+        if function is None:
+            return {}
+        end = start + function.size
+        slots = linked_callback_slots(image, start, instructions, local_jumps)
+        for site in outgoing:
+            keys = slots.get(site)
+            if not keys or not keys <= image.callback_targets.keys():
+                return {}
+            targets = {target for key in keys for target in image.callback_targets[key]}
+            if not targets or any(target not in image.functions or start <= target < end for target in targets):
+                return {}
+    closed_jumps = local_jumps | {site: () for site in outgoing}
     # Include the candidate case edges when checking index and base clobbers.
-    if any(not zero_upper_half_at(instructions, local_jumps, compare) for compare in upper_zero_checks):
+    if any(not zero_upper_half_at(instructions, closed_jumps, compare) for compare in upper_zero_checks):
         return {}
-    if any(claim and not preserved_table_base(instructions, local_jumps, claim)
+    if any(claim and not preserved_table_base(instructions, closed_jumps, claim)
            for _, _, claim, _ in switches.values()):
         return {}
     return local_jumps
