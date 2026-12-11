@@ -64,6 +64,8 @@ class ReturnModel(Model):
  def __init__(self,image,layout,owner_fields,phase,cluster,raised=(),flight=None):
   super().__init__(image,layout,owner_fields)
   self.fields=owner_fields;self.cf=layout.layouts['a733_cpu_clock']
+  # The production initializer binds self before the real close planner runs.
+  self.put64(self.c+self.cf['self'],self.c)
   self.initial_owner_phase=phase
   self.put32(self.owner+owner_fields['phase'],phase);self.put32(self.owner+owner_fields['cluster'],cluster)
   if phase==3:self.put32(self.owner+owner_fields['ready'],1)
