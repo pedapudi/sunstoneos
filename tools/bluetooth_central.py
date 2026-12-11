@@ -239,6 +239,41 @@ def prior_bond(interfaces):
             'le_bonded': observed(le, 'Bonded')}
 
 
+def selected_bond(central, target, interfaces):
+    snapshot = dict(interfaces)
+    for bearer in (CLASSIC_BEARER, LE_BEARER):
+        if {'Paired', 'Bonded'} <= snapshot.get(bearer, {}).keys():
+            continue
+        try:
+            snapshot[bearer] = central.interface(target, PROPERTIES).GetAll(bearer, timeout=METHOD_SECONDS)
+        except dbus.DBusException as error:
+            if error.get_dbus_name() not in ('org.freedesktop.DBus.Error.InvalidArgs',
+                                             'org.freedesktop.DBus.Error.UnknownInterface'):
+                raise
+    return prior_bond(snapshot)
+
+
+def connect(central, scoped, device_properties, record, deadline):
+    if scoped and any(record['prior_bond'][state] for state in ('device_paired', 'device_bonded')):
+        # A lone BR/EDR bond makes Device1.Connect prefer that bearer.
+        # Request the verified public LE bearer when BlueZ exposes the method.
+        options = dbus.Dictionary({'Address': device_properties['Address'],
+                                   'AddressType': 'public'}, signature='sv')
+        try:
+            connected = central.interface(central.adapter, ADAPTER).ConnectDevice(
+                options, timeout=method_timeout(deadline, CONNECT_SECONDS))
+        except dbus.DBusException as error:
+            if error.get_dbus_name() != 'org.freedesktop.DBus.Error.UnknownMethod':
+                raise
+            record['explicit_le_available'] = False
+        else:
+            record['explicit_le_available'] = True
+            if connected != central.device:
+                raise FixtureError('identity-transport-mismatch')
+            return
+    central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
+
+
 def exchange(central, seed, record, deadline):
     record['stage'] = 'discover-services'
     long_path, stored_path, deferred_path, notify_path, indicate_path = central.characteristics(deadline)
@@ -298,7 +333,7 @@ def run(args, central, record):
         before = central.manager.GetManagedObjects(timeout=METHOD_SECONDS)
         selected = before.get(target, {})
         device_properties = selected.get(DEVICE, {})
-        record['prior_bond'] = prior_bond(selected)
+        record['prior_bond'] = selected_bond(central, target, selected)
         if scoped and (
                 not record['prior_bond']['public_identity'] or
                 record['prior_bond']['device_connected'] is not False):
@@ -308,18 +343,7 @@ def run(args, central, record):
     deadline = found + EXCHANGE_SECONDS
     central.stop_discovery()
     record['stage'] = 'connect'
-    if scoped and record['prior_bond']['classic_bonded']:
-        # A single BR/EDR bond makes Device1.Connect prefer that bearer.
-        # This experimental call explicitly requests the verified public LE
-        # peer and returns its in-process object path.
-        options = dbus.Dictionary({'Address': device_properties['Address'],
-                                   'AddressType': 'public'}, signature='sv')
-        connected = central.interface(central.adapter, ADAPTER).ConnectDevice(
-            options, timeout=method_timeout(deadline, CONNECT_SECONDS))
-        if connected != central.device:
-            raise FixtureError('identity-transport-mismatch')
-    else:
-        central.interface(central.device, DEVICE).Connect(timeout=method_timeout(deadline, CONNECT_SECONDS))
+    connect(central, scoped, device_properties, record, deadline)
     record['connected'] = True
     record['connect_ms'] = round((time.monotonic() - found) * 1000, 3)
     exchange(central, seed, record, deadline)

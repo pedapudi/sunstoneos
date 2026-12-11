@@ -201,7 +201,7 @@ class ClassicPeer(Peer):
         # an explicit request and an observed empty LE bearer first.
         after = central.manager.GetManagedObjects(timeout=identity.METHOD_SECONDS)
         current = after.get(self.selected_device, {})
-        if identity.prior_bond(current) != prior:
+        if identity.selected_bond(central, self.selected_device, current) != prior:
             raise FixtureError('test-board-state-changed')
         central.interface(central.adapter, ADAPTER).RemoveDevice(
             dbus.ObjectPath(self.selected_device), timeout=identity.METHOD_SECONDS)

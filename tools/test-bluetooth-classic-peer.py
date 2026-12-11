@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise Classic service authorization on an isolated D-Bus session."""
 
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -127,7 +128,50 @@ def exercise_identity():
         assert removed == [device]
 
 
+def exercise_bearer_selection():
+    adapter = '/org/bluez/controller'
+    device = adapter + '/fixture_peer'
+    device_properties = {'Address': 'synthetic', 'AddressType': 'public', 'Bonded': True}
+    calls = []
+    unknown_bearer = dbus.DBusException(name='org.freedesktop.DBus.Error.InvalidArgs')
+    unavailable = dbus.DBusException(name='org.freedesktop.DBus.Error.UnknownMethod')
+
+    def get_bearer(name, **kwargs):
+        assert kwargs['timeout'] > 0
+        if name == identity.CLASSIC_BEARER:
+            return {'Paired': True, 'Bonded': True}
+        assert name == identity.LE_BEARER
+        raise unknown_bearer
+
+    def connect_le(options, **kwargs):
+        assert options == {'Address': 'synthetic', 'AddressType': 'public'}
+        assert kwargs['timeout'] > 0
+        calls.append('explicit')
+        if len(calls) == 2:
+            raise unavailable
+        return device
+
+    def interface(path, name):
+        if path == device and name == identity.PROPERTIES:
+            return SimpleNamespace(GetAll=get_bearer)
+        if path == adapter and name == identity.ADAPTER:
+            return SimpleNamespace(ConnectDevice=connect_le)
+        assert path == device and name == identity.DEVICE
+        return SimpleNamespace(Connect=lambda **kwargs: calls.append('default'))
+
+    central = SimpleNamespace(adapter=adapter, device=device, interface=interface)
+    prior = identity.selected_bond(central, device, {identity.DEVICE: device_properties})
+    assert prior['classic_bonded'] is True and prior['le_bonded'] is None
+    record = {'prior_bond': identity.prior_bond({identity.DEVICE: device_properties})}
+    deadline = time.monotonic() + 5
+    identity.connect(central, True, device_properties, record, deadline)
+    assert record['explicit_le_available'] is True and calls == ['explicit']
+    identity.connect(central, True, device_properties, record, deadline)
+    assert record['explicit_le_available'] is False and calls == ['explicit', 'explicit', 'default']
+
+
 if __name__ == '__main__':
     exercise()
     exercise_identity()
+    exercise_bearer_selection()
     print('Classic service authorization passed for both HID channels and refused unrelated requests')
