@@ -2,7 +2,8 @@
 #ifndef SUNSTONE_BT_RFCOMM_H
 #define SUNSTONE_BT_RFCOMM_H
 #include "bt_sdp.h"
-#define BT_RFCOMM_MTU 512u
+#include "sunstone_classic.h"
+#define BT_RFCOMM_MTU SS_CLASSIC_SPP_FRAME_MAX
 #define BT_RFCOMM_DATA 4u
 #define BT_RFCOMM_CONTROL 4u
 #define BT_RFCOMM_SLOTS (BT_RFCOMM_DATA+BT_RFCOMM_CONTROL)
@@ -29,8 +30,15 @@ struct bt_rfcomm_buffer {
     size_t length;
     unsigned action, accepted, grant;
     enum bt_rfcomm_buffer_state state;
-    uint8_t bytes[BT_RFCOMM_MTU+6];
+    uint8_t bytes[BT_RFCOMM_MTU+SS_CLASSIC_RFCOMM_UIH_OVERHEAD];
 };
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+struct bt_rfcomm_receive_measurement {
+    uint64_t frames, grant_frames, credits_granted;
+    uint64_t empty_windows, empty_us, empty_max_us;
+    uint64_t empty_since_us, empty_restored_us;
+};
+#endif
 struct bt_rfcomm {
     struct bt_rfcomm_registry *registry;
     struct bt_l2cap *l2cap;
@@ -47,6 +55,9 @@ struct bt_rfcomm {
     enum bt_rfcomm_phase phase;
     enum bt_rfcomm_error error;
     struct bt_rfcomm_buffer tx[BT_RFCOMM_SLOTS],rx[BT_RFCOMM_DATA];
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    struct bt_rfcomm_receive_measurement receive_measurement;
+#endif
 };
 /* Initialize before L2CAP; pass bt_rfcomm_admit and this registry to L2CAP init.
  * Both callbacks are mandatory, bounded and non-reentrant. Exact1 authorizes;
@@ -62,7 +73,8 @@ int bt_rfcomm_registry_init(struct bt_rfcomm_registry *,struct bt_l2cap *,
  * acquisition or listener, explicit policy success and no existing session. */
 int bt_rfcomm_admit(void *,uint64_t,uint16_t,unsigned);
 /* Uses an actual COMPLETE SDP record on this link, retaining a copy of its
- * advertised service/channel. This does not authenticate the peer. MTU23..512.
+ * advertised service/channel. This does not authenticate the peer. The
+ * requested MTU is 23..BT_RFCOMM_MTU and is bounded by both L2CAP MTUs.
  * One outbound data DLC per session; credit mode required. Control timers20s,
  * data-DLC SABM timer60s. Caller deadline independently bounds total opening.
  * Exact1 accepted,0 capacity,-1 refusal,-2 exhausted lower identity. */
@@ -72,7 +84,7 @@ int bt_rfcomm_begin(struct bt_rfcomm *,struct bt_rfcomm_registry *,
  * must publish a matching SDP record separately. Local service authorization is
  * mandatory before listener reservation and each incoming admission. Only the
  * exact L2CAP generation captured by this registry's admission can be adopted.
- * One credit-mode data DLC; server channel1..30, MTU23..512. Absolute deadline
+ * One credit-mode data DLC; server channel1..30, MTU23..BT_RFCOMM_MTU. Absolute deadline
  * bounds listening and complete setup. No pairing or incoming ACL setup occurs.
  * Return1 accepted,0 registry capacity,-1 refusal. Keep backing until release. */
 int bt_rfcomm_listen(struct bt_rfcomm *,struct bt_rfcomm_registry *,uint64_t link,

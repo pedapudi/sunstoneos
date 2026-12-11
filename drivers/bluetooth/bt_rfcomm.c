@@ -161,7 +161,8 @@ static int frame(struct bt_rfcomm *q,unsigned dlci,unsigned control,unsigned cr,
 {
     struct bt_rfcomm_buffer *b=free_tx(q,action==DATA);if(!b)return 0;
     if(q->next_serial==UINT64_MAX)return fault(q,BT_RFCOMM_EXHAUSTED);
-    uint8_t bytes[BT_RFCOMM_MTU+6];bytes[0]=(uint8_t)((dlci<<2)|(cr<<1)|1);bytes[1]=(uint8_t)control;
+    uint8_t bytes[BT_RFCOMM_MTU+SS_CLASSIC_RFCOMM_UIH_OVERHEAD];
+    bytes[0]=(uint8_t)((dlci<<2)|(cr<<1)|1);bytes[1]=(uint8_t)control;
     unsigned at=2+length_put(bytes+2,n),covered=(control&0xef)==0xef ? 2 : at;
     if(grant)bytes[at++]=(uint8_t)grant;
     copy(bytes+at,p,n);at+=n;bytes[at++]=fcs(bytes,covered);
@@ -195,6 +196,31 @@ static void done(struct bt_rfcomm *q,unsigned next)
 {q->request=0;q->waiting=0;q->request_sent=0;q->timer=0;q->next_action=next;}
 static int eligible(const struct bt_rfcomm *q,const struct bt_l2cap_pdu *p,unsigned action)
 {return q->waiting==action && q->request_sent && p->first_record>q->request_after;}
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void measure_grant(struct bt_rfcomm *q,unsigned credits,uint64_t accepted_us)
+{
+    struct bt_rfcomm_receive_measurement *m=&q->receive_measurement;
+    ++m->grant_frames;
+    m->credits_granted+=credits;
+    if(!q->rx_credits && m->empty_since_us && !m->empty_restored_us)
+        m->empty_restored_us=accepted_us;
+}
+static void measure_receive(struct bt_rfcomm *q)
+{
+    struct bt_rfcomm_receive_measurement *m=&q->receive_measurement;
+    ++m->frames;
+    /* Require a subsequent data frame so the final receive and its credit
+     * refill cannot add an idle interval after the completed stream. */
+    if(m->empty_restored_us) {
+        const uint64_t elapsed=m->empty_restored_us-m->empty_since_us;
+        ++m->empty_windows;
+        m->empty_us+=elapsed;
+        if(elapsed>m->empty_max_us)m->empty_max_us=elapsed;
+        m->empty_since_us=m->empty_restored_us=0;
+    }
+    if(!q->rx_credits)m->empty_since_us=clock_now(q);
+}
+#endif
 static int transmit_results(struct bt_rfcomm *q)
 {
     for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i) {
@@ -205,6 +231,9 @@ static int transmit_results(struct bt_rfcomm *q)
         if(!b->accepted && p->accepted==p->length) {
             b->accepted=1;
             if(b->grant>q->reserved_credits || b->grant>BT_RFCOMM_DATA-q->rx_credits)return fault(q,BT_RFCOMM_PROTOCOL);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+            if(b->action==CREDIT)measure_grant(q,b->grant,p->accepted_at);
+#endif
             q->reserved_credits-=b->grant;
             for(unsigned g=0;g<b->grant;++g)q->credit_after[q->rx_credits++]=p->accepted_after;
             if(q->request==b->serial){q->request_sent=1;q->request_after=p->accepted_after;
@@ -377,6 +406,9 @@ static int receive_frame(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx)
         *b=(struct bt_rfcomm_buffer){.serial=q->next_serial++,.length=length,.state=BT_RFCOMM_RECEIVED};
         copy(b->bytes,p+at,length);--q->rx_credits;
         for(unsigned i=credit_index;i<q->rx_credits;++i)q->credit_after[i]=q->credit_after[i+1];
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        measure_receive(q);
+#endif
     }
     q->tx_credits+=grant;return 1;
 }
@@ -425,11 +457,12 @@ int bt_rfcomm_pump(struct bt_rfcomm *q)
     const struct bt_l2cap_channel *c=channel(q);if(!c || c->link!=q->link)return fault(q,BT_RFCOMM_LOWER);
     if(c->state==BT_L2CAP_QUARANTINED)return fault(q,BT_RFCOMM_LOWER);
     if(q->phase==BT_RFCOMM_OPENING && c->state==BT_L2CAP_OPEN) {
-        if(q->incoming) {
-            unsigned cap=c->remote_mtu<c->local_mtu ? c->remote_mtu : c->local_mtu;
-            if(cap<29)return fault(q,BT_RFCOMM_UNSUPPORTED);
-            if(q->mtu>cap-6)q->mtu=(uint16_t)(cap-6);
-        } else if(c->remote_mtu<q->mtu+6 || c->local_mtu<q->mtu+6)return fault(q,BT_RFCOMM_UNSUPPORTED);
+        const unsigned cap=c->remote_mtu<c->local_mtu ? c->remote_mtu : c->local_mtu;
+        const unsigned short_header=SS_CLASSIC_RFCOMM_UIH_OVERHEAD-1;
+        if(cap<23+short_header)return fault(q,BT_RFCOMM_UNSUPPORTED);
+        unsigned maximum=cap-short_header;
+        if(maximum>=128)--maximum; /* The second Length octet starts at 128 data bytes. */
+        if(q->mtu>maximum)q->mtu=(uint16_t)maximum;
         q->phase=BT_RFCOMM_NEGOTIATING;q->next_action=q->incoming ? 0 : MUX;
     }
     if(q->phase==BT_RFCOMM_NEGOTIATING && q->own_msc && q->peer_msc)q->phase=BT_RFCOMM_OPEN;

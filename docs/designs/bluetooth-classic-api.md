@@ -124,7 +124,13 @@ exercises SDP record validation, HID channel and report handling, transmission
 and close, and selection of an RFCOMM server channel.
 
 The SPP fixture can measure an ordered receive stream from BlueZ and
-the HCI and ACL dispatch costs on core 0. The board-qualified path
+the HCI and ACL dispatch costs on core 0. It declares
+`SS_CLASSIC_SPP_FRAME_MAX` payload bytes and checks the transferred content.
+The peer submits bulk socket writes and Linux forms RFCOMM frames at the
+negotiated maximum. The fixture reports that maximum, both L2CAP MTUs,
+controller transmit buffer limits, receive-credit availability, and UART
+byte counts. The peer receipt records how much send memory was available
+while it queued the stream. The board-qualified path
 uses fresh Just Works pairing, verified encrypted transport, and a
 scoped service authorization on the host. The fixture can bind the
 host's Classic peer in memory using a preceding randomized LE exchange.
