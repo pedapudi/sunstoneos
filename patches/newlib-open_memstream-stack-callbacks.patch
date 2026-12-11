@@ -1,0 +1,26 @@
+--- a/newlib/libc/stdio/open_memstream.c
++++ b/newlib/libc/stdio/open_memstream.c
+@@ -69,4 +69,5 @@
+ #include <stdint.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #ifndef __LARGE64_FILES
+@@ -360,12 +361,12 @@
+   fp->_flags = __SWR;
+   fp->_cookie = c;
+-  fp->_read = NULL;
+-  fp->_write = memwriter;
+-  fp->_seek = memseeker;
++  fp->_read = SS_STACK_BIND(newlib.file.read, NULL);
++  fp->_write = SS_STACK_BIND(newlib.file.write, memwriter);
++  fp->_seek = SS_STACK_BIND(newlib.file.seek, memseeker);
+ #ifdef __LARGE64_FILES
+-  fp->_seek64 = memseeker64;
++  fp->_seek64 = SS_STACK_BIND(newlib.file.seek64, memseeker64);
+   fp->_flags |= __SL64;
+ #endif
+-  fp->_close = memcloser;
++  fp->_close = SS_STACK_BIND(newlib.file.close, memcloser);
+   (void) ORIENT (fp, wide);
+   _newlib_flockfile_end (fp);

@@ -1,0 +1,29 @@
+--- a/newlib/libc/stdio/vfprintf.c
++++ b/newlib/libc/stdio/vfprintf.c
+@@ -156,4 +156,5 @@
+ #include <stdarg.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ #include "../stdlib/local.h"
+ #include "fvwrite.h"
+@@ -616,4 +617,6 @@
+ 	    fp->_file >= 0) {
+ 		_newlib_flockfile_exit (fp);
++		/* __sbprintf clears __SNBF on the FILE passed to its inner call. */
++		SS_STACK_BOUND_CALLS(_VFPRINTF_R, __sbprintf, 1);
+ 		return (__sbprintf (data, fp, fmt0, ap));
+ 	}
+@@ -654,5 +657,5 @@
+ 	        cp = fmt;
+ #ifdef _MB_CAPABLE
+-	        while ((n = __MBTOWC (data, &wc, fmt, MB_CUR_MAX,
++	        while ((n = SS_STACK_CALL(newlib.locale.mbtowc, __MBTOWC) (data, &wc, fmt, MB_CUR_MAX,
+ 				      &state)) != 0) {
+ 		    if (n < 0) {
+@@ -1826,5 +1829,5 @@
+     {
+ # ifdef _MB_CAPABLE
+-      while ((nbytes = __MBTOWC (data, &wc, fmt, MB_CUR_MAX, &wc_state)) > 0)
++      while ((nbytes = SS_STACK_CALL(newlib.locale.mbtowc, __MBTOWC) (data, &wc, fmt, MB_CUR_MAX, &wc_state)) > 0)
+ 	{
+ 	  fmt += nbytes;

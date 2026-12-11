@@ -35,6 +35,13 @@ static unsigned small(unsigned n)
 }
 
 callback const callbacks[] = {large, small};
+callback volatile initialized = large;
+SS_STACK_STATIC_TARGET(fixture.initial, initialized, large);
+
+unsigned initialized_entry(unsigned n)
+{
+    return SS_STACK_CALL(fixture.initial, initialized)(n) + sink;
+}
 struct options { unsigned mode; struct { callback run; } table; };
 const struct options named_callbacks = {0, {large}};
 const struct options named_callback_array[] = {{0, {small}}, {1, {0}}, {2, {large}}};
@@ -190,7 +197,7 @@ switch bypassed_switch, 1, 0
 switch joined_switch, 2, 0
 switch clobbered_switch, 0, 1
 
-.macro wide_switch name, half, skip_base, clobber_base, base=x27, save_across_call=0
+.macro wide_switch name, half, skip_base, clobber_base, base=x27, save_across_call=0, single_adr=0
 .global \\name
 .type \\name,%function
 \\name:
@@ -199,8 +206,12 @@ switch clobbered_switch, 0, 1
 .if \\skip_base
     cbz x1, .Lhead\\@
 .endif
+.if \\single_adr
+    adr \\base, .Lwide_table\\@
+.else
     adrp \\base, .Lwide_table\\@
     add \\base, \\base, :lo12:.Lwide_table\\@
+.endif
 .Lhead\\@:
     mov x19, x0
 .if \\save_across_call
@@ -262,6 +273,8 @@ switch clobbered_switch, 0, 1
 
 wide_switch halfword_switch, 1, 0, 0
 wide_switch signed_switch, 0, 0, 0
+wide_switch adr_switch, 0, 0, 0, x27, 0, 1
+wide_switch bypassed_adr, 0, 1, 0, x27, 0, 1
 wide_switch bypassed_base, 0, 1, 0
 wide_switch clobbered_base, 0, 0, 1
 wide_switch restored_base, 1, 0, 2
@@ -580,6 +593,8 @@ def check(args):
     run('clobbered-switch', 'clobbered_switch', error='unresolved br x9')
     assert run('halfword-switch', 'halfword_switch')['bytes'] == 80
     assert run('signed-switch', 'signed_switch')['bytes'] == 80
+    assert run('adr-switch', 'adr_switch')['bytes'] == 80
+    run('bypassed-adr', 'bypassed_adr', error='unresolved br x9')
     run('bypassed-base', 'bypassed_base', error='unresolved br x9')
     run('clobbered-base', 'clobbered_base', error='unresolved br x9')
     assert run('restored-base', 'restored_base')['bytes'] == 80
@@ -604,6 +619,8 @@ def check(args):
     run('dynamic', 'dynamic', error='no stack size')
     registered = run('registered', 'registered')
     assert registered['bytes'] == frames['registered'] + frames['large']
+    initialized = run('initialized', 'initialized_entry')
+    assert initialized['bytes'] == frames['initialized_entry'] + frames['large']
     joined = run('joined-callback', 'joined_callback')
     assert joined['bytes'] == frames['joined_callback'] + frames['large']
 

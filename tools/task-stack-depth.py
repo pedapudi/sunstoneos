@@ -131,6 +131,7 @@ class Image:
         self.mapping = defaultdict(dict)
         self.function_analysis = {}
         self.read_only_objects = defaultdict(set)
+        self.static_objects = set()
         self.callback_markers = defaultdict(dict)
         self.callback_loads = defaultdict(dict)
         self.callback_targets = defaultdict(set)
@@ -172,6 +173,8 @@ class Image:
                     self.names[entry.label()].add(entry)
                 if kind == 'STT_OBJECT' and section in self.read_only:
                     self.read_only_objects[address].add(entry)
+                if kind == 'STT_OBJECT' and entry.size:
+                    self.static_objects.add(address)
                 if kind == 'STT_FUNC' and entry.size and section in executable:
                     existing = self.functions.get(address)
                     if existing is None or existing.size < entry.size:
@@ -206,7 +209,7 @@ class Image:
             if len(data) - offset < header.size:
                 raise StackError('truncated callback declaration')
             pc, target, kind, size = header.unpack_from(data, offset)
-            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 10):
+            if size <= header.size or size % 8 or size > len(data) - offset or kind not in range(1, 11):
                 raise StackError(f'invalid callback declaration at section offset {offset:#x}')
             payload = data[offset + header.size:offset + size]
             if kind in (4, 5):
@@ -226,11 +229,16 @@ class Image:
             offset += size
             if not pc:
                 continue  # The linker discarded the owner of the record.
+            slot = fields[0].decode('ascii')
+            if kind == 10:
+                if pc not in self.static_objects or target not in self.functions:
+                    raise StackError(f'{slot}: invalid static callback declaration')
+                self.callback_targets[slot].add(target)
+                continue
             index = bisect_right(addresses, pc) - 1
             function = self.functions[addresses[index]] if index >= 0 else None
             if function is None or pc >= function.address + function.size or pc % 4:
                 raise StackError(f'callback declaration PC {pc:#x} lies outside a sized function')
-            slot = fields[0].decode('ascii')
             if kind in (1, 8):
                 register = fields[1].decode('ascii')
                 if target or register not in {f'x{i}' for i in range(31)}:
@@ -699,6 +707,11 @@ def carried_table_bases(instructions):
             reg = register_name(page, page.operands[1].mem.base)
             if reg in latest:
                 by_load[page.address] = (reg, latest[reg])
+        if page.mnemonic == 'adr':
+            reg = register_name(page, page.operands[0].reg)
+            base = page.operands[1].imm
+            latest[reg] = base
+            materializations[reg, base][page.address] = page.address
         if (page.mnemonic != 'adrp' or add.mnemonic != 'add' or page.address + page.size != add.address or
                 len(add.operands) != 3 or add.operands[0].type != ARM64_OP_REG or
                 add.operands[1].type != ARM64_OP_REG or add.operands[2].type != ARM64_OP_IMM):
@@ -747,7 +760,7 @@ def preserved_table_base(instructions, local_jumps, claim):
                 return False
             after = {reg: definition for reg, definition in after.items() if reg in PRESERVED_REGISTERS}
         if address in pages:
-            after[register] = pages[address]
+            after[register] = 'base' if pages[address] == address else pages[address]
         elif address in adds and before.get(register) == address:
             after[register] = 'base'
         elif insn.mnemonic == 'mov' and len(insn.operands) == 2:

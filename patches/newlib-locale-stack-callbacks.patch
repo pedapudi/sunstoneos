@@ -1,0 +1,179 @@
+--- a/newlib/libc/locale/locale.c
++++ b/newlib/libc/locale/locale.c
+@@ -164,4 +164,5 @@
+ #include <wchar.h>
+ #include "setlocale.h"
++#include "sunstone_stack_callbacks.h"
+ #include "../ctype/ctype_.h"
+ #include "../stdlib/local.h"
+@@ -209,4 +210,6 @@
+ char __default_locale[ENCODING_LEN + 1] = DEFAULT_LOCALE;
+ 
++SS_STACK_STATIC_TARGET(newlib.locale.wctomb, __C_locale, __ascii_wctomb);
++SS_STACK_STATIC_TARGET(newlib.locale.mbtowc, __C_locale, __ascii_mbtowc);
+ const struct __locale_t __C_locale =
+ {
+@@ -245,4 +248,11 @@
+ #endif /* _MB_CAPABLE */
+ 
++#ifdef __CYGWIN__
++SS_STACK_STATIC_TARGET(newlib.locale.wctomb, __global_locale, __utf8_wctomb);
++SS_STACK_STATIC_TARGET(newlib.locale.mbtowc, __global_locale, __utf8_mbtowc);
++#else
++SS_STACK_STATIC_TARGET(newlib.locale.wctomb, __global_locale, __ascii_wctomb);
++SS_STACK_STATIC_TARGET(newlib.locale.mbtowc, __global_locale, __ascii_mbtowc);
++#endif
+ struct __locale_t __global_locale =
+ {
+@@ -627,6 +637,6 @@
+       strcpy (charset, "UTF-8");
+       mbc_max = 6;
+-      l_wctomb = __utf8_wctomb;
+-      l_mbtowc = __utf8_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __utf8_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __utf8_mbtowc);
+     break;
+ #ifndef __CYGWIN__
+@@ -638,6 +648,6 @@
+       strcpy (charset, "JIS");
+       mbc_max = 8;
+-      l_wctomb = __jis_wctomb;
+-      l_mbtowc = __jis_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __jis_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __jis_mbtowc);
+     break;
+ #endif /* !__CYGWIN__ */
+@@ -653,6 +663,6 @@
+ 	  strcpy (charset, "EUCJP");
+ 	  mbc_max = 3;
+-	  l_wctomb = __eucjp_wctomb;
+-	  l_mbtowc = __eucjp_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __eucjp_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __eucjp_mbtowc);
+ 	}
+ #ifdef __CYGWIN__
+@@ -663,6 +673,6 @@
+ 	  strcpy (charset, "EUCKR");
+ 	  mbc_max = 2;
+-	  l_wctomb = __kr_wctomb;
+-	  l_mbtowc = __kr_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __kr_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __kr_mbtowc);
+ 	}
+       else if (!strcasecmp (c, "CN"))
+@@ -670,6 +680,6 @@
+ 	  strcpy (charset, "EUCCN");
+ 	  mbc_max = 2;
+-	  l_wctomb = __gbk_wctomb;
+-	  l_mbtowc = __gbk_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __gbk_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __gbk_mbtowc);
+ 	}
+ #endif /* __CYGWIN__ */
+@@ -683,6 +693,6 @@
+       strcpy (charset, "SJIS");
+       mbc_max = 2;
+-      l_wctomb = __sjis_wctomb;
+-      l_mbtowc = __sjis_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __sjis_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __sjis_mbtowc);
+     break;
+     case 'I':
+@@ -714,6 +724,6 @@
+       l_mbtowc = __iso_mbtowc (val);
+ #else /* !_MB_EXTENDED_CHARSETS_ISO */
+-      l_wctomb = __ascii_wctomb;
+-      l_mbtowc = __ascii_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+ #endif /* _MB_EXTENDED_CHARSETS_ISO */
+     break;
+@@ -755,12 +765,12 @@
+ 	  l_mbtowc = __cp_mbtowc (val);
+ #else /* !_MB_EXTENDED_CHARSETS_WINDOWS */
+-	  l_wctomb = __ascii_wctomb;
+-	  l_mbtowc = __ascii_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+ #endif /* _MB_EXTENDED_CHARSETS_WINDOWS */
+ 	  break;
+ 	case 932:
+ 	  mbc_max = 2;
+-	  l_wctomb = __sjis_wctomb;
+-	  l_mbtowc = __sjis_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __sjis_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __sjis_mbtowc);
+ 	  break;
+ 	default:
+@@ -798,6 +808,6 @@
+       l_mbtowc = __cp_mbtowc (val);
+ #else /* !_MB_EXTENDED_CHARSETS_WINDOWS */
+-      l_wctomb = __ascii_wctomb;
+-      l_mbtowc = __ascii_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+ #endif /* _MB_EXTENDED_CHARSETS_WINDOWS */
+       break;
+@@ -808,6 +818,6 @@
+       strcpy (charset, "ASCII");
+       mbc_max = 1;
+-      l_wctomb = __ascii_wctomb;
+-      l_mbtowc = __ascii_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+       break;
+     case 'G':
+@@ -821,6 +831,6 @@
+ 	  strcpy (charset, charset[2] == '2' ? "GB2312" : "GBK");
+ 	  mbc_max = 2;
+-	  l_wctomb = __gbk_wctomb;
+-	  l_mbtowc = __gbk_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __gbk_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __gbk_mbtowc);
+ 	}
+       else if (!strcasecmp (charset, "GB18030"))
+@@ -828,6 +838,6 @@
+ 	  strcpy (charset, "GB18030");
+ 	  mbc_max = 4;
+-	  l_wctomb = __gb18030_wctomb;
+-	  l_mbtowc = __gb18030_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __gb18030_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __gb18030_mbtowc);
+ 	}
+       else
+@@ -848,6 +858,6 @@
+ 	  l_mbtowc = __cp_mbtowc (val);
+ #else /* !_MB_EXTENDED_CHARSETS_WINDOWS */
+-	  l_wctomb = __ascii_wctomb;
+-	  l_mbtowc = __ascii_mbtowc;
++	  l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++	  l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+ #endif /* _MB_EXTENDED_CHARSETS_WINDOWS */
+ 	}
+@@ -867,6 +877,6 @@
+       l_mbtowc = __cp_mbtowc (val);
+ #else /* !_MB_EXTENDED_CHARSETS_WINDOWS */
+-      l_wctomb = __ascii_wctomb;
+-      l_mbtowc = __ascii_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+ #endif /* _MB_EXTENDED_CHARSETS_WINDOWS */
+       break;
+@@ -887,6 +897,6 @@
+       l_mbtowc = __cp_mbtowc (val);
+ #else /* !_MB_EXTENDED_CHARSETS_WINDOWS */
+-      l_wctomb = __ascii_wctomb;
+-      l_mbtowc = __ascii_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __ascii_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __ascii_mbtowc);
+ #endif /* _MB_EXTENDED_CHARSETS_WINDOWS */
+       break;
+@@ -900,6 +910,6 @@
+       strcpy (charset, "BIG5");
+       mbc_max = 2;
+-      l_wctomb = __big5_wctomb;
+-      l_mbtowc = __big5_mbtowc;
++      l_wctomb = SS_STACK_BIND(newlib.locale.wctomb, __big5_wctomb);
++      l_mbtowc = SS_STACK_BIND(newlib.locale.mbtowc, __big5_mbtowc);
+       break;
+ #endif /* __CYGWIN__ */

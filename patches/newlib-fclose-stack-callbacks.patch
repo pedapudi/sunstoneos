@@ -1,0 +1,15 @@
+--- a/newlib/libc/stdio/fclose.c
++++ b/newlib/libc/stdio/fclose.c
+@@ -55,4 +55,5 @@
+ #include <sys/lock.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ int
+@@ -94,5 +95,5 @@
+   r = __sflush_r (rptr, fp);
+ #endif
+-  if (fp->_close != NULL && fp->_close (rptr, fp->_cookie) < 0)
++  if (fp->_close != NULL && SS_STACK_CALL(newlib.file.close, fp->_close) (rptr, fp->_cookie) < 0)
+     r = EOF;
+   if (fp->_flags & __SMBF)

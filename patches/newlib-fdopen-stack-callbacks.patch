@@ -1,0 +1,21 @@
+--- a/newlib/libc/stdio/fdopen.c
++++ b/newlib/libc/stdio/fdopen.c
+@@ -51,4 +51,5 @@
+ #include <errno.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ #include <_syslist.h>
+ 
+@@ -101,8 +102,8 @@
+ #undef _close
+ 
+-  fp->_read = __sread;
+-  fp->_write = __swrite;
+-  fp->_seek = __sseek;
+-  fp->_close = __sclose;
++  fp->_read = SS_STACK_BIND(newlib.file.read, __sread);
++  fp->_write = SS_STACK_BIND(newlib.file.write, __swrite);
++  fp->_seek = SS_STACK_BIND(newlib.file.seek, __sseek);
++  fp->_close = SS_STACK_BIND(newlib.file.close, __sclose);
+ 
+ #ifdef __SCLE

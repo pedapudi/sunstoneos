@@ -6,10 +6,35 @@
 +#include "sunstone_stack_callbacks.h"
  
  void (*__stdio_exit_handler) (void);
+@@ -75,17 +76,17 @@
+   memset (&ptr->_mbstate, 0, sizeof (_mbstate_t));
+   ptr->_cookie = ptr;
+-  ptr->_read = __sread;
++  ptr->_read = SS_STACK_BIND(newlib.file.read, __sread);
+ #ifndef __LARGE64_FILES
+-  ptr->_write = __swrite;
++  ptr->_write = SS_STACK_BIND(newlib.file.write, __swrite);
+ #else /* __LARGE64_FILES */
+-  ptr->_write = __swrite64;
+-  ptr->_seek64 = __sseek64;
++  ptr->_write = SS_STACK_BIND(newlib.file.write, __swrite64);
++  ptr->_seek64 = SS_STACK_BIND(newlib.file.seek64, __sseek64);
+   ptr->_flags |= __SL64;
+ #endif /* __LARGE64_FILES */
+-  ptr->_seek = __sseek;
++  ptr->_seek = SS_STACK_BIND(newlib.file.seek, __sseek);
+ #ifdef _STDIO_CLOSE_PER_REENT_STD_STREAMS
+-  ptr->_close = __sclose;
++  ptr->_close = SS_STACK_BIND(newlib.file.close, __sclose);
+ #else /* _STDIO_CLOSE_STD_STREAMS */
+-  ptr->_close = NULL;
++  ptr->_close = SS_STACK_BIND(newlib.file.close, NULL);
+ #endif /* _STDIO_CLOSE_STD_STREAMS */
+ #ifndef __SINGLE_THREAD__
 @@ -254,5 +255,5 @@
  
    /* make sure we clean up on exit */
 -  _REENT_CLEANUP(s) = cleanup_stdio;	/* conservative */
-+  _REENT_CLEANUP(s) = SS_STACK_BIND(newlib.reent.cleanup, cleanup_stdio);
++  _REENT_CLEANUP(s) = SS_STACK_BIND(newlib.reent.cleanup, cleanup_stdio);	/* conservative */
  
    global_stdio_init ();

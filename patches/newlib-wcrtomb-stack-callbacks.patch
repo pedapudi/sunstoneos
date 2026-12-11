@@ -1,0 +1,28 @@
+--- a/newlib/libc/stdlib/wcrtomb.c
++++ b/newlib/libc/stdlib/wcrtomb.c
+@@ -6,4 +6,5 @@
+ #include <errno.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #ifdef _REENT_THREAD_LOCAL
+@@ -29,7 +30,7 @@
+ 
+   if (s == NULL)
+-    retval = __WCTOMB (ptr, buf, L'\0', ps);
++    retval = SS_STACK_CALL(newlib.locale.wctomb, __WCTOMB) (ptr, buf, L'\0', ps);
+   else
+-    retval = __WCTOMB (ptr, s, wc, ps);
++    retval = SS_STACK_CALL(newlib.locale.wctomb, __WCTOMB) (ptr, s, wc, ps);
+ 
+   if (retval == -1)
+@@ -65,7 +66,7 @@
+ 
+   if (s == NULL)
+-    retval = __WCTOMB (reent, buf, L'\0', ps);
++    retval = SS_STACK_CALL(newlib.locale.wctomb, __WCTOMB) (reent, buf, L'\0', ps);
+   else
+-    retval = __WCTOMB (reent, s, wc, ps);
++    retval = SS_STACK_CALL(newlib.locale.wctomb, __WCTOMB) (reent, s, wc, ps);
+ 
+   if (retval == -1)

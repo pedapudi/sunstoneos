@@ -77,6 +77,14 @@
         (target);                                                                  \
     })
 
+/* A static initializer uses its data symbol to keep the declaration live. */
+#define SS_STACK_STATIC_TARGET(slot, owner, target)                                \
+    __asm__ (".pushsection .sunstone_callbacks,\"\",%progbits\n\t"                 \
+             ".balign 8\n\t"                                                       \
+             "1:\n\t.reloc ., R_AARCH64_ABS64, " #owner "\n\t.xword 0\n\t"        \
+             ".xword " #target "\n\t.word 10\n\t.word 2f - 1b\n\t"                 \
+             SS_STACK_SLOT(slot) ".balign 8\n\t2:\n\t.popsection")
+
 /* Immutable table records place the member offset and row size before the
  * slot. The linked object supplies the array's extent. */
 #define SS_STACK_TABLE_RECORD(slot, address, row, member, kind)                    \
@@ -122,6 +130,7 @@
 #define SS_STACK_LOAD(slot, member) (member)
 #define SS_STACK_BIND(slot, target) (target)
 #define SS_STACK_TARGET(slot, target) ((void)0)
+#define SS_STACK_STATIC_TARGET(slot, owner, target)
 #define SS_STACK_TABLE(slot, table, member) ((void)0)
 #define SS_STACK_ARRAY(slot, table, member) ((void)0)
 #define SS_STACK_EMPTY_IF_DEAD(slot, producer) ((void)0)

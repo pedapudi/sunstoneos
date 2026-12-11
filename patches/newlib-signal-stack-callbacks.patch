@@ -1,0 +1,24 @@
+--- a/newlib/libc/signal/signal.c
++++ b/newlib/libc/signal/signal.c
+@@ -88,4 +88,5 @@
+ #include <reent.h>
+ #include <_syslist.h>
++#include "sunstone_stack_callbacks.h"
+ 
+ #ifdef _REENT_THREAD_LOCAL
+@@ -162,5 +163,6 @@
+     {
+       _REENT_SIG_FUNC(ptr)[sig] = SIG_DFL;
+-      func (sig);
++      SS_STACK_EMPTY_IF_DEAD(newlib.signal.handler, _signal_r);
++      SS_STACK_CALL(newlib.signal.handler, func) (sig);
+       return 0;
+     }
+@@ -191,5 +193,6 @@
+     {
+       _REENT_SIG_FUNC(ptr)[sig] = SIG_DFL;
+-      func (sig);
++      SS_STACK_EMPTY_IF_DEAD(newlib.signal.handler, _signal_r);
++      SS_STACK_CALL(newlib.signal.handler, func) (sig);
+       return 0;
+     }
