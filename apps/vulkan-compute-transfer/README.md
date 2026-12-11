@@ -65,3 +65,12 @@ Compile and validate `filter.comp` for Vulkan 1.1 with `glslangValidator -V
 Append `--filter` to the host command and pass the compiled filter shader.
 For the board, pass the shader and a four-byte `fir1` input in that order,
 reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
+
+The board input was compiled with the host-only Ubuntu `glslang-tools`
+package `16.2.0-2` (AMD64), SHA-256
+`2ad3ea819da071f1eff681415d35bc0af03e076ed5ff3993bffb558095adbb4d`.
+The package records the compiler's BSD-3-Clause and other component
+licenses in `/usr/share/doc/glslang-tools/copyright`. The resulting
+filter SPIR-V has SHA-256
+`ef28bb3590a4b65d169460cefdcd138f5a723986d4b49a50c32cfda2daff1edf`.
+[Ubuntu package source](https://us.archive.ubuntu.com/ubuntu/pool/universe/g/glslang/)
