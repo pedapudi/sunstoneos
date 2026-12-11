@@ -4,11 +4,16 @@
 #define OP_DISCONNECT 0x0406u
 #define OP_LE_SET_EVENT_MASK 0x2001u
 #define OP_LE_READ_BUFFER_SIZE 0x2002u
+#define OP_LE_READ_LOCAL_FEATURES 0x2003u
 #define OP_LE_CREATE_CONNECTION 0x200du
 #define OP_LE_CREATE_CONNECTION_CANCEL 0x200eu
 #define OP_LE_CONNECTION_UPDATE 0x2013u
+#define OP_LE_READ_REMOTE_FEATURES 0x2016u
 #define OP_LE_PARAM_REPLY 0x2020u
 #define OP_LE_PARAM_NEGATIVE_REPLY 0x2021u
+#define OP_LE_SET_DATA_LENGTH 0x2022u
+#define OP_LE_READ_MAX_DATA_LENGTH 0x202fu
+#define OP_LE_SET_PHY 0x2032u
 #define EV_DISCONNECTION_COMPLETE 0x05u
 #define EV_COMMAND_COMPLETE 0x0eu
 #define EV_COMMAND_STATUS 0x0fu
@@ -16,7 +21,10 @@
 #define EV_LE_META 0x3eu
 #define LE_CONNECTION_COMPLETE 0x01u
 #define LE_CONNECTION_UPDATE_COMPLETE 0x03u
+#define LE_REMOTE_FEATURES_COMPLETE 0x04u
 #define LE_REMOTE_PARAM_REQUEST 0x06u
+#define LE_DATA_LENGTH_CHANGE 0x07u
+#define LE_PHY_UPDATE_COMPLETE 0x0cu
 /* The LE events this host handles: Connection Complete, Advertising Report, Connection Update Complete, Read Remote
  * Features Complete, Long Term Key Request (the specification's default, bits 0 to 4) and Remote Connection Parameter
  * Request (bit 5), so that a peer's link-layer request reaches the application (Vol 6 Part B 5.1.7.2). */
@@ -37,8 +45,16 @@
 #define ATT_NOTIFICATION 0x1bu
 #define ATT_COMMAND 0x40u
 /* Setup steps, in order. */
-enum { SETUP_BUFFERS = 1, SETUP_EVENTS, SETUP_DONE };
+enum { SETUP_BUFFERS = 1, SETUP_FEATURES, SETUP_LENGTH, SETUP_EVENTS, SETUP_DONE };
 enum { REJECT_NONE, REJECT_SEND, REJECT_WAIT };
+enum { TRANSPORT_IDLE, TRANSPORT_FEATURES, TRANSPORT_WAIT_FEATURES, TRANSPORT_PHY,
+       TRANSPORT_WAIT_PHY, TRANSPORT_LENGTH, TRANSPORT_WAIT_LENGTH };
+#define LE_PHY_2M_MASK 0x02u
+/* LL procedure timeout (Core 5.4 Vol 6 Part B 5.2). The application can
+ * use the link during a feature exchange or PHY change. */
+#define LE_PROCEDURE_US UINT64_C(40000000)
+#define LE_DEFAULT_OCTETS 27u
+#define LE_DEFAULT_TIME 328u
 #define NO_LINK 0xffffffffu
 
 /* The drivers build freestanding, without the C library. */
@@ -65,12 +81,61 @@ static int params_valid(const struct bt_le_params *q)
         (uint32_t)q->supervision*4u>(1u+q->latency)*(uint32_t)q->interval_max;
 }
 
+/* Core 5.4 Vol 6 Part B 4.6, feature octets 0 and 1. */
+static unsigned transport_features(const uint8_t *p)
+{
+    return ((p[0]&0x20u)?SS_BLE_DATA_LENGTH:0u)|((p[1]&1u)?SS_BLE_PHY_2M:0u);
+}
+static struct ss_ble_data_length data_length(const uint8_t *p)
+{
+    return (struct ss_ble_data_length){le16(p),le16(p+2),le16(p+4),le16(p+6)};
+}
+static int valid_length(const struct ss_ble_data_length *p)
+{
+    return p->tx_octets>=LE_DEFAULT_OCTETS&&p->tx_octets<=251&&
+        p->rx_octets>=LE_DEFAULT_OCTETS&&p->rx_octets<=251&&
+        p->tx_us>=LE_DEFAULT_TIME&&p->tx_us<=17040&&p->rx_us>=LE_DEFAULT_TIME&&p->rx_us<=17040;
+}
+static void transport_start(const struct bt_le *le,struct bt_le_link *l)
+{
+    const int read=le->usable_features&&le->read_peer_features&&(!l->peripheral||le->peripheral_feature_exchange);
+    l->transport=(struct ss_ble_transport){
+        .length={LE_DEFAULT_OCTETS,LE_DEFAULT_TIME,LE_DEFAULT_OCTETS,LE_DEFAULT_TIME},
+        .maximum=le->maximum_length,.local_features=le->local_features,
+        .tx_phy=1,.rx_phy=1,
+        .peer_status=read?SS_BLE_TRANSPORT_PENDING:SS_BLE_TRANSPORT_UNAVAILABLE,
+        .length_status=SS_BLE_TRANSPORT_UNAVAILABLE,.phy_status=SS_BLE_TRANSPORT_UNAVAILABLE,
+    };
+    l->transport_step=read?TRANSPORT_FEATURES:TRANSPORT_IDLE;
+    l->transport_changed=1;
+}
+static void peer_features(const struct bt_le *le,struct bt_le_link *l,unsigned status,unsigned features)
+{
+    const unsigned usable=le->usable_features&features;
+    l->transport.peer_status=(uint16_t)status;
+    l->transport.peer_features=(uint8_t)features;
+    if(!status){
+        if(usable&SS_BLE_DATA_LENGTH)l->transport.length_status=SS_BLE_TRANSPORT_PENDING;
+        if(usable&SS_BLE_PHY_2M)l->transport.phy_status=SS_BLE_TRANSPORT_PENDING;
+    }
+    l->transport_step=l->transport.phy_status==SS_BLE_TRANSPORT_PENDING?TRANSPORT_PHY:
+        l->transport.length_status==SS_BLE_TRANSPORT_PENDING?TRANSPORT_LENGTH:TRANSPORT_IDLE;
+    l->transport_changed=1;
+}
+static void phy_status(struct bt_le_link *l,unsigned status)
+{
+    l->transport.phy_status=(uint16_t)status;
+    l->transport_step=l->transport.length_status==SS_BLE_TRANSPORT_PENDING?TRANSPORT_LENGTH:TRANSPORT_IDLE;
+    l->transport_changed=1;
+}
+
 static void link_reset(struct bt_le_link *l)
 {
     l->status=l->reason=0;l->handle=0;l->want=0;
     l->peripheral=l->confirmed=0;
     l->connected=l->current=(struct bt_le_params){0};l->updates=l->params_changed=0;
     l->request=BT_LE_REQUEST_NONE;
+    l->transport_step=TRANSPORT_IDLE;l->transport_changed=0;l->transport_by=0;
     l->tx_head=l->tx_tail=l->large_used=l->small_used=l->smp_used=l->unacked=0;
     l->rx_used=l->rx_open=l->skip=l->undecided=0;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -89,6 +154,7 @@ int bt_le_init(struct bt_le *le,struct bt_hci *h,uint64_t command_timeout_us,voi
     le->hci=h;le->command_timeout_us=command_timeout_us;
     le->base=links;le->stride=stride;le->count=count;le->att_mtu=att_mtu;le->connecting=le->accepting=NO_LINK;
     le->pdu_max=BT_LE_PDU_MAX(att_mtu);
+    le->read_peer_features=(h->identity.supported_commands[27]>>5)&1u;
     for(unsigned i=0;i<count;++i){
         struct bt_le_link *l=at(le,i);
         *l=(struct bt_le_link){0};
@@ -382,6 +448,28 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
         }
         if(length<27||!count)return fault(le);
         le->acl_length=(uint16_t)length;le->acl_capacity=le->acl_credits=count;
+        le->setup=(le->hci->identity.supported_commands[25]&0x04u)?SETUP_FEATURES:SETUP_EVENTS;
+        return 1;
+    }
+    case OP_LE_READ_LOCAL_FEATURES:{
+        const uint8_t *commands=le->hci->identity.supported_commands;
+        if(!status&&event==EV_COMMAND_COMPLETE&&n==12){
+            le->local_features=(uint8_t)transport_features(p+6);
+            le->peripheral_feature_exchange=(p[6]>>3)&1u;
+            le->phy_events=(p[7]&0x09u)!=0; /* LE 2M and LE Coded, feature bits 8 and 11. */
+            if(commands[35]&0x40u)le->usable_features=le->local_features&SS_BLE_PHY_2M;
+        }
+        le->setup=(le->local_features&SS_BLE_DATA_LENGTH)&&(commands[35]&0x08u)?SETUP_LENGTH:SETUP_EVENTS;
+        return 1;
+    }
+    case OP_LE_READ_MAX_DATA_LENGTH:{
+        if(!status&&event==EV_COMMAND_COMPLETE&&n==12){
+            const struct ss_ble_data_length maximum=data_length(p+6);
+            if(valid_length(&maximum)){
+                le->maximum_length=maximum;
+                if(le->hci->identity.supported_commands[33]&0x40u)le->usable_features|=SS_BLE_DATA_LENGTH;
+            }
+        }
         le->setup=SETUP_EVENTS;
         return 1;
     }
@@ -408,6 +496,23 @@ static int acknowledgement(struct bt_le *le,const uint8_t *p,unsigned event,unsi
     case OP_LE_CONNECTION_UPDATE:case OP_LE_PARAM_REPLY:case OP_LE_PARAM_NEGATIVE_REPLY:
         /* A refusal leaves the parameters as they are; a success ends in LE Connection Update Complete. */
         if(status&&l&&!l->status)l->status=(uint8_t)status;
+        return 1;
+    case OP_LE_READ_REMOTE_FEATURES:
+        if(l&&l->state==BT_LE_CONNECTED&&l->transport_step==TRANSPORT_WAIT_FEATURES&&status)
+            peer_features(le,l,status,0);
+        return 1;
+    case OP_LE_SET_PHY:
+        if(l&&l->state==BT_LE_CONNECTED&&l->transport_step==TRANSPORT_WAIT_PHY&&status)
+            phy_status(l,status);
+        return 1;
+    case OP_LE_SET_DATA_LENGTH:
+        if(l&&l->state==BT_LE_CONNECTED&&l->transport_step==TRANSPORT_WAIT_LENGTH){
+            /* Acceptance does not itself establish an effective change. */
+            l->transport.length_status=event==EV_COMMAND_COMPLETE&&n==6&&le16(p+6)==l->handle?
+                (uint16_t)status:0x1fu;
+            l->transport_step=TRANSPORT_IDLE;
+            l->transport_changed=1;
+        }
         return 1;
     default:return fault(le);
     }
@@ -444,6 +549,32 @@ static int connection_complete(struct bt_le *le,const uint8_t *p,unsigned n)
     const int cancelled=l->state==BT_LE_CANCELLING;
     l->state=BT_LE_CONNECTED;l->want=0;
     if(cancelled)bt_le_disconnect(le,i);
+    else transport_start(le,l);
+    return 1;
+}
+static int transport_record(struct bt_le *le,const uint8_t *p,unsigned n)
+{
+    const unsigned code=p[2];
+    if(!((code==LE_REMOTE_FEATURES_COMPLETE&&n==12)||(code==LE_DATA_LENGTH_CHANGE&&n==11)||
+         (code==LE_PHY_UPDATE_COMPLETE&&n==6)))return -1;
+    const unsigned i=find(le,le16(p+(code==LE_DATA_LENGTH_CHANGE?3:4))&0xfffu);
+    if(i==NO_LINK)return -1;
+    struct bt_le_link *l=at(le,i);
+    if(l->state!=BT_LE_CONNECTED)return 1;
+    if(code==LE_REMOTE_FEATURES_COMPLETE){
+        if(l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_FEATURES)
+            peer_features(le,l,p[3],p[3]?0:transport_features(p+6));
+    }else if(code==LE_DATA_LENGTH_CHANGE){
+        const struct ss_ble_data_length length=data_length(p+5);
+        if(valid_length(&length)){l->transport.length=length;l->transport_changed=1;}
+    }else{
+        unsigned status=p[3];
+        if(!status){
+            if(p[6]<1||p[6]>3||p[7]<1||p[7]>3)status=0x1fu;
+            else{l->transport.tx_phy=p[6];l->transport.rx_phy=p[7];l->transport_changed=1;}
+        }
+        if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,status);
+    }
     return 1;
 }
 int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
@@ -498,6 +629,7 @@ int bt_le_record(struct bt_le *le,const struct bt_h4_record *rec)
             l->request_params=(struct bt_le_params){le16(p+5),le16(p+7),le16(p+9),le16(p+11)};
             return 1;
         }
+        return transport_record(le,p,n);
     }
     return -1;
 }
@@ -515,12 +647,37 @@ static int setup_command(struct bt_le *le,uint64_t now)
     uint8_t p[8]={0};
     switch(le->setup){
     case SETUP_BUFFERS:return issue(le,OP_LE_READ_BUFFER_SIZE,NO_LINK,p,0,now);
+    case SETUP_FEATURES:return issue(le,OP_LE_READ_LOCAL_FEATURES,NO_LINK,p,0,now);
+    case SETUP_LENGTH:return issue(le,OP_LE_READ_MAX_DATA_LENGTH,NO_LINK,p,0,now);
     case SETUP_EVENTS:
         p[0]=LE_EVENTS;
         if(le->security){p[0]|=0x80u;p[1]=1u;} /* P-256 and DHKey complete, bits 7 and 8 */
+        if(le->local_features&SS_BLE_DATA_LENGTH)p[0]|=0x40u; /* Data Length Change, bit 6 */
+        if(le->phy_events)p[1]|=0x08u; /* PHY Update Complete, bit 11 */
         return issue(le,OP_LE_SET_EVENT_MASK,NO_LINK,p,8,now);
     default:return 1;
     }
+}
+static int transport_command(struct bt_le *le,unsigned i,uint64_t now)
+{
+    struct bt_le_link *l=at(le,i);
+    uint8_t p[7]={0};
+    unsigned op,wait,n;
+    put16(p,l->handle);
+    switch(l->transport_step){
+    case TRANSPORT_FEATURES:
+        op=OP_LE_READ_REMOTE_FEATURES;wait=TRANSPORT_WAIT_FEATURES;n=2;break;
+    case TRANSPORT_PHY:
+        op=OP_LE_SET_PHY;wait=TRANSPORT_WAIT_PHY;n=7;
+        p[3]=p[4]=LE_PHY_2M_MASK;break;
+    case TRANSPORT_LENGTH:
+        op=OP_LE_SET_DATA_LENGTH;wait=TRANSPORT_WAIT_LENGTH;n=6;
+        put16(p+2,le->maximum_length.tx_octets);put16(p+4,le->maximum_length.tx_us);break;
+    default:return 0;
+    }
+    const int r=issue(le,(uint16_t)op,i,p,n,now);
+    if(r==1){l->transport_step=(uint8_t)wait;l->transport_by=now+LE_PROCEDURE_US;}
+    return r;
 }
 static int link_command(struct bt_le *le,unsigned i,uint64_t now)
 {
@@ -579,7 +736,13 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
     for(unsigned i=0;i<le->count;++i){
         struct bt_le_link *l=at(le,i);
         if(l->state==BT_LE_CONNECTING&&now>=l->connect_by)bt_le_disconnect(le,i);
-        if(l->state==BT_LE_CONNECTED)answer(le,i);
+        if(l->state==BT_LE_CONNECTED){
+            answer(le,i);
+            if(now>=l->transport_by){
+                if(l->transport_step==TRANSPORT_WAIT_FEATURES)peer_features(le,l,SS_BLE_TRANSPORT_TIMEOUT,0);
+                if(l->transport_step==TRANSPORT_WAIT_PHY)phy_status(l,SS_BLE_TRANSPORT_TIMEOUT);
+            }
+        }
     }
     if(le->state==BT_LE_FAULT)return -1;
     if(le->reject==REJECT_WAIT&&now>=le->reject_by)return fault(le);
@@ -594,6 +757,9 @@ int bt_le_advance(struct bt_le *le,uint64_t now)
         }
         else for(unsigned k=0;k<le->count&&!le->awaiting;++k)
             if(at(le,k)->want&&link_command(le,k,now)<0)return -1;
+        if(le->state==BT_LE_IDLE&&le->reject==REJECT_NONE)
+            for(unsigned i=0;i<le->count&&!le->awaiting;++i)
+                if(at(le,i)->state==BT_LE_CONNECTED&&transport_command(le,i,now)<0)return -1;
     }
     /* One packet at a time, the links in turn. */
     if(!le->sending&&le->acl_credits&&t->tx_offset==t->tx_length)
@@ -662,6 +828,9 @@ uint64_t bt_le_next_deadline(const struct bt_le *le,uint64_t until)
     for(unsigned i=0;i<le->count;++i){
         const struct bt_le_link *l=at(le,i);
         if(l->state==BT_LE_CONNECTING&&l->connect_by<until)until=l->connect_by;
+        if(l->state==BT_LE_CONNECTED&&l->transport_by<until&&
+           (l->transport_step==TRANSPORT_WAIT_FEATURES||l->transport_step==TRANSPORT_WAIT_PHY))
+            until=l->transport_by;
     }
     return until;
 }

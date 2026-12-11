@@ -4,8 +4,8 @@ docs/designs/bluetooth-bringup.md and step 1 of docs/designs/bluetooth-le-api.md
 
 The peer draws fresh random 128-bit UUIDs for a service and three characteristics and a 16-byte seed, and writes the
 run's 96-byte input to --input: the service, readable characteristic, seed, writable characteristic and notifying
-characteristic (UUIDs little-endian, as ATT carries them), then the number and length of the notifications, both
-16-bit little-endian, and 12 zero bytes. Through BlueZ's D-Bus API it then registers one GATT application with that
+characteristic (UUIDs little-endian, as ATT carries them), then the notification count, length and stream flag
+as 16-bit little-endian integers and ten zero bytes. Through BlueZ's D-Bus API it registers one GATT application with that
 primary service and its characteristics, and one LE advertisement: connectable undirected (BlueZ type 'peripheral')
 listing only the service UUID, with no local name. The board finds the advertiser by the UUID, so no address appears in
 the run's configuration.
@@ -13,6 +13,8 @@ the run's configuration.
 The readable characteristic holds a 300-byte value and the board expects a 200-byte write, both derived from the seed
 as apps/bluetooth-check/main.c derives them. Once the board subscribes to the notifying characteristic, the peer sends
 all its notifications at once: a 16-bit sequence number, then content derived from the seed and the number. The peer
+also accepts Write Commands on a separate characteristic in stream mode. It verifies 64 KiB of commands and sends
+64 KiB of notifications. The default notification burst remains 100 values of 200 bytes. The peer
 serves for --seconds, or until SIGINT or SIGTERM, then unregisters both and writes a JSON record to --record: the
 counts of reads, of writes and of writes that matched, of subscriptions and notifications sent, and of connections
 and disconnections that BlueZ reported. The record holds no address, name or value, and the adapter's address and
@@ -29,6 +31,7 @@ import json
 import secrets
 import signal
 import sys
+import time
 import uuid
 from pathlib import Path
 
@@ -60,6 +63,10 @@ READ_BYTES = 300
 # The pause between the subscription's reply and the first notification; any pause after the reply serves.
 NOTIFY_DELAY_MS = 100
 WRITE_BYTES = 200
+STREAM_BYTES = 65536
+# ATT's three-byte header follows L2CAP's four bytes in a 251-byte packet.
+STREAM_CHUNK = 244
+STREAM_COUNT = (STREAM_BYTES + STREAM_CHUNK - 1) // STREAM_CHUNK
 
 
 def read_value(seed):
@@ -70,8 +77,12 @@ def write_value(seed):
     return bytes(seed[i % 16] ^ ((i * 13 + 7) & 0xff) for i in range(WRITE_BYTES))
 
 
-def notification(seed, sequence):
-    return sequence.to_bytes(2, 'little') + bytes((seed[i % 16] + sequence) & 0xff for i in range(2, NOTIFICATION_BYTES))
+def notification(seed, sequence, length=NOTIFICATION_BYTES):
+    return sequence.to_bytes(2, 'little') + bytes((seed[i % 16] + sequence) & 0xff for i in range(2, length))
+
+
+def stream_length(sequence):
+    return min(STREAM_CHUNK, max(0, STREAM_BYTES - sequence * STREAM_CHUNK))
 
 
 def properties(interface, values):
@@ -103,10 +114,11 @@ class Characteristic(dbus.service.Object):
     """One characteristic: readable with a fixed value, writable with an expected value, or notifying."""
 
     def __init__(self, bus, path, service_path, characteristic, flags, record, value=b'', expected=b'', seed=b'',
-                 identity=None):
+                 identity=None, stream=False):
         self.path, self.service_path, self.characteristic, self.flags = path, service_path, characteristic, flags
         self.value, self.expected, self.seed, self.record = value, expected, seed, record
         self.identity = identity
+        self.stream, self.first_command_ns = stream, None
         super().__init__(bus, path)
 
     def values(self):
@@ -128,12 +140,26 @@ class Characteristic(dbus.service.Object):
 
     @dbus.service.method(CHARACTERISTIC, in_signature='aya{sv}', sender_keyword='sender')
     def WriteValue(self, value, options, sender):
+        if self.stream:
+            self.write_command(bytes(value), int(options.get('offset', 0)))
+            return
         matched = int(options.get('offset', 0)) == 0 and bytes(value) == self.expected
         if self.identity:
             self.identity.write(options, sender, matched)
         self.record['writes'] += 1
         if matched:
             self.record['writes_matching'] += 1
+
+    def write_command(self, value, offset):
+        sequence = self.record['commands']
+        now = time.monotonic_ns()
+        if self.first_command_ns is None:
+            self.first_command_ns = now
+        self.record['command_span_ns'] = now - self.first_command_ns
+        self.record['commands'] += 1
+        self.record['command_bytes'] += len(value)
+        if not offset and sequence < STREAM_COUNT and value == notification(self.seed, sequence, stream_length(sequence)):
+            self.record['commands_matching'] += 1
 
     @dbus.service.method(CHARACTERISTIC)
     def StartNotify(self):
@@ -144,8 +170,9 @@ class Characteristic(dbus.service.Object):
 
     def notify_all(self):
         # Give BlueZ the entire burst so the board can measure drops while its reader is paused.
-        for sequence in range(NOTIFICATIONS):
-            value = dbus.Array(notification(self.seed, sequence), signature='y')
+        for sequence in range(STREAM_COUNT if self.stream else NOTIFICATIONS):
+            length = stream_length(sequence) if self.stream else NOTIFICATION_BYTES
+            value = dbus.Array(notification(self.seed, sequence, length), signature='y')
             self.PropertiesChanged(CHARACTERISTIC, {'Value': value}, [])
             self.record['notifications_sent'] += 1
         return False
@@ -302,8 +329,10 @@ def serve(args, record, loop, identify=False):
 
     def little(text):
         return uuid.UUID(text).bytes[::-1]
+    count, length = (STREAM_COUNT, STREAM_CHUNK) if args.stream else (NOTIFICATIONS, NOTIFICATION_BYTES)
     payload = (little(service) + little(readable) + seed + little(writable) + little(notifying) +
-               NOTIFICATIONS.to_bytes(2, 'little') + NOTIFICATION_BYTES.to_bytes(2, 'little') + bytes(12))
+               count.to_bytes(2, 'little') + length.to_bytes(2, 'little') +
+               int(args.stream).to_bytes(2, 'little') + bytes(10))
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus(private=identify)
@@ -314,12 +343,20 @@ def serve(args, record, loop, identify=False):
     connections = Connections(bus, adapter, record, identity)
     service_object = Service(bus, ROOT + '/service0', service)
     base = ROOT + '/service0/char'
+    stream = getattr(args, 'stream', False)
     objects = [service_object,
                Characteristic(bus, base + '0', service_object.path, readable, ['read'], record, value=read_value(seed),
                               identity=identity),
                Characteristic(bus, base + '1', service_object.path, writable, ['write'], record,
                               expected=write_value(seed), identity=identity),
-               Characteristic(bus, base + '2', service_object.path, notifying, ['notify'], record, seed=seed)]
+               Characteristic(bus, base + '2', service_object.path, notifying, ['notify'], record, seed=seed,
+                              stream=stream)]
+    if stream:
+        # BlueZ's server callback does not pass the ATT opcode to WriteValue.
+        # Give commands their own characteristic, one low UUID bit from writable.
+        command = str(uuid.UUID(int=uuid.UUID(writable).int ^ 1))
+        objects.append(Characteristic(bus, base + '3', service_object.path, command, ['write-without-response'],
+                                      record, seed=seed, stream=True))
     application = Application(bus, objects)
     advertisement = Advertisement(bus, ROOT + '/advertisement0', service)
     gatt = dbus.Interface(bus.get_object(BLUEZ, adapter), 'org.bluez.GattManager1')
@@ -361,8 +398,11 @@ def main(argv=None):
     parser.add_argument('--input', type=Path, required=True, help='where to write the run\'s 96-byte input')
     parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
     parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
+    parser.add_argument('--stream', action='store_true', help='exercise 64 KiB in each direction')
     args = parser.parse_args(argv)
     record = empty_record()
+    if args.stream:
+        record.update(commands=0, commands_matching=0, command_bytes=0, command_span_ns=0)
     loop = GLib.MainLoop()
     try:
         for number in (signal.SIGINT, signal.SIGTERM):

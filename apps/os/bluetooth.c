@@ -126,7 +126,7 @@ static struct {
 extern const struct ss_ble ss_ble __attribute__((weak));
 /* Link event kinds, one bit each in a link's queued set, and the requests an application posts to a link. */
 enum { K_CONNECTED = 1u, K_DISCONNECTED = 2u, K_PARAMS = 4u, K_REQUEST = 8u,
-       K_PROMPT = 16u, K_ENCRYPTED = 32u, K_BONDED = 64u };
+       K_PROMPT = 16u, K_ENCRYPTED = 32u, K_BONDED = 64u, K_TRANSPORT = 128u };
 enum { W_CONNECT = 1u, W_DISCONNECT = 2u, W_REPLY = 4u, W_GATT = 8u };
 /* A link as the application sees it: FREE; CONNECTING until CONNECTED is queued; OPEN; ENDED once its last event
  * (DISCONNECTED, or CONNECTED with a failure) is queued. Taking that event frees it. */
@@ -1228,6 +1228,10 @@ static void link_service(unsigned i,uint64_t now)
         if(k->connected_queued&&l->params_changed&&link_event(i,K_PARAMS,SS_BLE_EVENT_PARAMS_UPDATED,&e)){
             set_params(&e->params,&l->current);push();l->params_changed=0;
         }
+        if(k->connected_queued&&l->transport_changed&&link_event(i,K_TRANSPORT,SS_BLE_EVENT_TRANSPORT,&e)){
+            e->length=sizeof(l->transport);memcpy(e->data,&l->transport,e->length);
+            push();l->transport_changed=0;
+        }
         if(k->connected_queued&&l->request!=BT_LE_REQUEST_NONE&&!k->request_reported&&
            link_event(i,K_REQUEST,SS_BLE_EVENT_PARAM_REQUEST,&e)){
             set_params(&e->params,&l->request_params);push();k->request_reported=1;
@@ -1875,6 +1879,7 @@ int ss_ble_event(struct ss_ble_event *e)
         atomic_fetch_and_explicit(&k->queued,~K_PROMPT,memory_order_acq_rel);break;
     case SS_BLE_EVENT_ENCRYPTED:atomic_fetch_and_explicit(&k->queued,~K_ENCRYPTED,memory_order_acq_rel);break;
     case SS_BLE_EVENT_BONDED:atomic_fetch_and_explicit(&k->queued,~K_BONDED,memory_order_acq_rel);break;
+    case SS_BLE_EVENT_TRANSPORT:atomic_fetch_and_explicit(&k->queued,~K_TRANSPORT,memory_order_acq_rel);break;
     default:atomic_fetch_add_explicit(&ble.data_taken,1,memory_order_acq_rel);break;
     }
     if(atomic_exchange_explicit(&ble.blocked,0,memory_order_seq_cst))wake_owner();

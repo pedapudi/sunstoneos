@@ -177,12 +177,13 @@ static int discovery_complete(uint16_t op,size_t n)
 static int advertising_complete(uint16_t op,size_t n)
 {return (op==0x2006 && n==15) || ((op==0x2008 || op==0x2009) && n==32) || (op==0x200a && n==1);}
 /* LE connection commands (include/bt_le.h) that complete with Command Complete: LE Set Event Mask, LE Read Buffer
- * Size, LE Create Connection Cancel and the two answers to LE Remote Connection Parameter Request. LE Create Connection
- * and LE Connection Update are acknowledged with Command Status and end with their LE events. */
+ * Size, local features, data length, LE Create Connection Cancel and the parameter request replies.
+ * Other asynchronous LE procedures return Command Status before their LE events. */
 static int le_complete(uint16_t op,size_t n)
 {
-    return (op==0x2001 && n==8) || (op==0x2002 && !n) ||
+    return (op==0x2001 && n==8) || (op==0x2002 && !n) || (op==0x2003 && !n) ||
         (op==0x200e && !n) || (op==0x2020 && n==14) || (op==0x2021 && n==3) ||
+        (op==0x2022 && n==6) || (op==0x202f && !n) ||
         (op==0x2018 && !n) || (op==0x201a && n==18) || (op==0x201b && n==2);
 }
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
@@ -192,6 +193,7 @@ int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64
         advertising_complete(op,n);
     if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
        (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) &&
+       (op!=0x2016 || n!=2) && (op!=0x2032 || n!=7) &&
        (op!=0x2019 || n!=28) && (op!=0x2025 || n) && (op!=0x2026 || n!=64) && !complete)return -1;
     int result=request(h,op,p,n,deadline);
     if(result==1 && complete)h->external_command=2;

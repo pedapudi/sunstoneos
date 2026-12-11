@@ -173,6 +173,33 @@ of bonds the application can store. Declare zero bonds for unbonded pairing.
   `bt_gatt_subscribe` (`gatt.h:1889-2286`) and NimBLE's `ble_gattc_*`
   (`ble_gatt.h:356-579`).
 
+### Link-layer data length and PHY
+
+The radio owner reads the controller's supported commands and LE features.
+If the controller supports Data Length Extension, its LE Read Maximum Data
+Length response supplies the local transmit and receive limits. LE Read
+Buffer Size remains the independent HCI packet credit limit.
+
+For a supported connection, the radio owner reads the peer's LE features,
+requests 2M only when both ends support it, and then requests the
+controller's reported transmit length and airtime. The asynchronous PHY
+procedure does not block application data. A 1M-only peer keeps the 1M PHY,
+and a refusal or timeout leaves the current connection usable. The source
+for the procedure is Core 5.4 Vol 4 Part E §§7.8.3, 7.8.21, 7.8.33, 7.8.46
+and 7.8.49 and Vol 6 Part B §5.2. The HCI command and event layout tests use
+Zephyr v4.2.1.
+
+`SS_BLE_EVENT_TRANSPORT` reports the limits and PHY supplied by the
+controller, including each direction separately. Acceptance of the LE Set
+Data Length command records command status. The later Data Length Change
+event reports the effective packet lengths and times. The result can
+therefore show an accepted request with the previous effective values.
+
+The measured `bluetooth-check` session supports a 64 KiB stream in each
+direction. BlueZ sends notifications and the board sends Write Commands.
+The bursts use 244-byte ATT values and a final 144-byte value. Each side
+verifies the other side's data using the session seed and sequence numbers.
+
 ### Concurrent link fixture
 
 The `bluetooth-le-links-check` image connects to a native GATT peripheral

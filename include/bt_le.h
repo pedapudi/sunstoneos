@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_BT_LE_H
 #define SUNSTONE_BT_LE_H
 #include "bt_hci.h"
+#include "sunstone_ble.h"
 /* LE connections in the central role over an identified HCI worker, and the L2CAP fixed channels each carries (Core 5.4
  * Vol 3 Part A 2.1): ATT (4), LE signalling (5) and the Security Manager (6). The object is the worker's exclusive ACL
  * owner. The owner task calls bt_le_record with every retained record and bt_le_advance after each worker step.
@@ -76,6 +77,9 @@ struct bt_le_link {
     enum bt_le_request request;
     uint8_t request_id;
     struct bt_le_params request_params, reply_params;
+    struct ss_ble_transport transport;
+    uint64_t transport_by;
+    uint8_t transport_step, transport_changed;
     /* Transmission: frames in order of queuing, each sent in packets of at most the controller's LE ACL length;
      * unacked counts this link's packets the controller has not completed. */
     struct bt_le_frame tx[BT_LE_TX_FRAMES];
@@ -103,6 +107,8 @@ struct bt_le {
     /* The controller's LE ACL buffers, shared by every link. */
     uint16_t acl_length;
     unsigned acl_capacity, acl_credits, att_mtu, pdu_max;
+    struct ss_ble_data_length maximum_length;
+    uint8_t local_features, usable_features, read_peer_features, peripheral_feature_exchange, phy_events;
     /* The links: count entries of stride bytes from base, each a struct bt_le_link followed by
      * BT_LE_LINK_BUFFERS(count, att_mtu) bytes. */
     uint8_t *base;
@@ -154,6 +160,6 @@ uint64_t bt_le_receive_ticks(const struct bt_le *, unsigned i);
 /* Take the first SMP PDU without waiting for an ATT consumer. The stored bytes remain valid until release. */
 const uint8_t *bt_le_receive_smp(const struct bt_le *, unsigned i, size_t *n, unsigned *security);
 void bt_le_receive_smp_release(struct bt_le *, unsigned i);
-/* Earliest connect deadline before until. */
+/* Earliest connect or link procedure deadline before until. */
 uint64_t bt_le_next_deadline(const struct bt_le *, uint64_t until);
 #endif

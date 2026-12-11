@@ -6,21 +6,40 @@ bt-hci.py builds the pinned Linux wire-layout header and runs the HCI model; thi
 against the same header with the UART, H4, HCI, LE, GATT and filter sources under ASan and UBSan, runs it, and compiles
 bt_le.c, bt_gatt.c, bt_gatts.c and bt_unique.c for the board's target, freestanding."""
 import argparse
+import hashlib
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 
-GATE_RUNS = [['--source', '{cache}/sources/bluetooth-hci', '--output', '{output}']]
+GATE_RUNS = [['--source', '{cache}/sources/bluetooth-hci', '--output', '{output}',
+              '--zephyr', '{cache}/sources/bluetooth-security-zephyr-v4.2.1']]
 parser = argparse.ArgumentParser()
 parser.add_argument('--source', type=pathlib.Path, required=True)
 parser.add_argument('--output', type=pathlib.Path, required=True)
+parser.add_argument('--zephyr', type=pathlib.Path)
 args = parser.parse_args()
 root = pathlib.Path(__file__).resolve().parents[1]
 args.output.mkdir(parents=True, exist_ok=False)
 hci = args.output / 'hci'
 subprocess.run([sys.executable, '-B', str(root / 'checks/bt-hci.py'), '--source', str(args.source), '--output', str(hci)],
                cwd=root, check=True, stdout=subprocess.DEVNULL)
+zephyr = args.zephyr or args.source.parent / 'bluetooth-security-zephyr-v4.2.1'
+types = (zephyr / 'include/zephyr/bluetooth/hci_types.h').read_bytes()
+assert hashlib.sha256(types).hexdigest() == 'd93513765c29c3f93d3c83f47204c92804f1fcdd80daac0be63a132bdd5eaf81'
+text = types.decode()
+wire = [text[:text.index('#ifndef')], '#define BT_OGF_LE 8u',
+        '#define BT_OP(ogf, ocf) (((ogf) << 10) | (ocf))', '#define BIT(n) (1u << (n))']
+for name in ('OP_LE_READ_LOCAL_FEATURES', 'OP_LE_READ_REMOTE_FEATURES', 'OP_LE_READ_MAX_DATA_LEN',
+             'OP_LE_SET_DATA_LEN', 'OP_LE_SET_PHY', 'EVT_LE_REMOTE_FEAT_COMPLETE', 'EVT_LE_DATA_LEN_CHANGE',
+             'EVT_LE_PHY_UPDATE_COMPLETE', 'LE_PHY_1M', 'LE_PHY_2M', 'LE_PHY_PREFER_2M'):
+    wire.append(re.search(r'^#define BT_HCI_' + name + r'\s+[^\n]+', text, re.M)[0])
+for name in ('rp_le_read_local_features', 'cp_le_read_remote_features', 'evt_le_remote_feat_complete',
+             'rp_le_read_max_data_len', 'cp_le_set_phy', 'evt_le_phy_update_complete',
+             'cp_le_set_data_len', 'rp_le_set_data_len', 'evt_le_data_len_change'):
+    wire.append(re.search(r'struct bt_hci_' + name + r' \{.*?\} __packed;', text, re.S)[0])
+(hci / 'bt-le-ref.h').write_text('\n'.join(wire) + '\n')
 cc = shutil.which('clang-21')
 assert cc
 
