@@ -7,6 +7,7 @@ import struct
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+GATE_RUNS = [['{elf:ret-audio}', '{output}']]
 
 
 def load(name, path):

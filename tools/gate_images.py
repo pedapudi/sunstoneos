@@ -80,6 +80,10 @@ IMAGES = {
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_APPLICATION=g2d-check',
     ], 'target': 'sunstone-a733-os-g2d-check', 'elf': 'sunstone-a733-os-g2d-check.elf'},
+    'ret-audio': {'configure': [
+        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=audio-returning',
+        '-DSUNSTONE_APPLICATION_audio-returning_ROOT={source}/apps/audio-returning',
+    ], 'target': 'sunstone-a733-os', 'elf': 'sunstone-a733-os.elf'},
     # the returning RTC alarm image (apps/rtc-alarm), whose fault return checks/os-rtc-fault-return.py runs
     'ret-rtc': {'configure': [
         '-DSUNSTONE_APPLICATION=rtc-alarm',
