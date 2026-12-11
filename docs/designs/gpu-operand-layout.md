@@ -13,9 +13,10 @@ IMAD8 and IMAD16 execute in phase 0. Their element fields select a byte
 or halfword for each of S0, S1 and S2, including the addend. The product
 `−32768 × −128` is +2²². A halfword cannot feed that result back for a
 second accumulation, even if the first result is available in a full
-register. A multiply and a separate wide phase-0 addition would spend
-at least two groups per MAC, for an ideal 8.064 GMAC/s before the layout,
-loop and output work. [IMAD8](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/integer-instructions/IMAD8.html), [IMAD16](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/integer-instructions/IMAD16.html), [IMUL16](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/integer-instructions/IMUL16.html)
+register. Even if IMUL16 produces a full-width product, following it
+with a separate wide phase-0 addition costs at least two groups per MAC.
+The ideal rate would be 8.064 GMAC/s before layout, loop and output work.
+[IMAD8](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/integer-instructions/IMAD8.html), [IMAD16](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/integer-instructions/IMAD16.html), [IMUL16](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/integer-instructions/IMUL16.html)
 
 SMADD32 reads full signed words and accumulates in phase 0. SMADD64 also
 uses phase 0 and accepts a second word of accumulator input. Neither
