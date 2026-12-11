@@ -758,7 +758,8 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_SYSINFO_LOG=1
   SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
   "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
-target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
+target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_STACK_CALLBACK_METADATA=1)
+target_compile_options(a733-board-usb2-host PRIVATE -fstack-size-section)
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
 endif()

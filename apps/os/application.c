@@ -534,7 +534,7 @@ void os_application_host_observed(int ready)
 #endif
     enum a733_usb2_device_kind expected=(grant.devices&SS_DEVICE_USB_KEYBOARD)?A733_USB2_DEVICE_DUAL:A733_USB2_DEVICE_MSC;
     if(a733_usb2_device_kind(&board.host)!=expected){board_fail(NULL);return;}
-    int live=board.host.core.ops.live?board.host.core.ops.live(board.host.core.context,
+    int live=board.host.core.ops.live?SS_STACK_CALL(a733_xhci.live, board.host.core.ops.live)(board.host.core.context,
         board.host.core.generation,board.host.platform.config.lifetime_deadline):-1;
     if(live<0){atomic_store_explicit(&observed_until,0,memory_order_release);os_wake(main_task);return;}
     if(!live)return;
