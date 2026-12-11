@@ -15,7 +15,7 @@ int os_iommu_attach(uint16_t masters, const struct a733_iommu_span *, unsigned c
 int os_iommu_map(const struct a733_iommu_span *, unsigned count);
 int os_iommu_unmap(const struct a733_iommu_span *, unsigned count);
 int os_iommu_detach(uint16_t masters);
-/* Read master's fault words into out: 1 none, 0 a fault recorded, -1 failed. */
+/* Collect and acknowledge faults. Returns 1 if this master is clean, 0 with its recorded fault, or -1 on error. */
 int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out);
 /* Read both banks' prefetch words (offset 0x2c of each bank) while the IOMMU is active: 1 read, -1 refused. */
 int os_iommu_prefetch(uint32_t words[2]);
