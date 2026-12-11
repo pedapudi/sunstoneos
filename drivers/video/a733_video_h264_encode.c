@@ -93,12 +93,14 @@ size_t a733_h264_encode_prefix(unsigned ordinal,uint8_t prefix[10])
  for(unsigned i=0;i<4;++i)prefix[5+i]=(uint8_t)(bits>>(24-8*i));
  return 9;
 }
-size_t a733_h264_encode_cursor(size_t end)
+size_t a733_h264_encode_cursor(const struct a733_h264_encode_job *job,size_t end)
 {
- /* Keep the source 2MiB minimum-free guard as contiguous space before the
-  * ring end, so a bounded 1MiB output never reaches the device wrap. */
- size_t cursor=(end+63u)&~(size_t)63u;
- return cursor>A733_H264_ENCODE_RING_BYTES-A733_H264_ENCODE_OUTPUT_BYTES?0:cursor;
+ /* All preceding output has been copied. Wrap in software if the space after
+  * its end cannot hold the next picture's declared capacity. */
+ const uint64_t ring_bytes=job->buffers[A733_H264_ENCODE_RING].bytes;
+ if(end>ring_bytes||ring_bytes>A733_H264_ENCODE_MAX_RING_BYTES||job->picture_bytes>ring_bytes)return 0;
+ const size_t cursor=(end+63u)&~(size_t)63u;
+ return cursor>ring_bytes-job->picture_bytes?0:cursor;
 }
 static int fail(struct a733_h264_encode_run *s){s->state=A733_H264_ENCODE_FAULT;return -1;}
 static int tick(struct a733_h264_encode_run *s)
@@ -113,11 +115,13 @@ static int valid(const struct a733_h264_encode_job *j)
  if(!j||!j->input[0]||!j->input[1]||!j->frames||
     j->frames>A733_H264_ENCODE_GOP_FRAMES||!a733_h264_encode_sizes(j->width,j->height,j->stride,j->format,&z))return 0;
  /* Each buffer holds at least what the library allocates; the page-aligned spans are disjoint and below 4 GiB. */
- const uint64_t need[A733_H264_ENCODE_BUFFERS]={z.input,z.input,A733_H264_ENCODE_RING_BYTES,z.recon,z.recon,z.aux,z.aux,
+ const uint64_t ring_bytes=j->buffers[A733_H264_ENCODE_RING].bytes;
+ if(!j->picture_bytes||j->picture_bytes>ring_bytes||ring_bytes>A733_H264_ENCODE_MAX_RING_BYTES||(ring_bytes&4095u))return 0;
+ const uint64_t need[A733_H264_ENCODE_BUFFERS]={z.input,z.input,j->picture_bytes,z.recon,z.recon,z.aux,z.aux,
   z.line,z.line,z.misc};
  for(unsigned i=0;i<A733_H264_ENCODE_BUFFERS;++i){
   uint64_t a=j->buffers[i].iova,n=j->buffers[i].bytes;
-  if(!a||(a&4095)||n<need[i]||(i==A733_H264_ENCODE_RING&&n!=need[i])||a>UINT32_MAX-n)return 0;
+  if(!a||(a&4095)||n<need[i]||n>UINT32_MAX||a>UINT32_MAX-n)return 0;
   /* The two source pictures lie inside the caller's input and may be one place; every other buffer is the executor's alone. */
   for(unsigned k=0;k<i;++k)if(!(i<=A733_H264_ENCODE_INPUT1&&k<=A733_H264_ENCODE_INPUT1)&&
       a<j->buffers[k].iova+j->buffers[k].bytes&&j->buffers[k].iova<a+n)return 0;
@@ -130,8 +134,11 @@ int a733_h264_encode_begin(struct a733_h264_encode_run *s,const struct a733_h264
  if(!s||s->state!=A733_H264_ENCODE_NEW||!o||!o->now_us||!o->acquire||!o->prepare||!o->prime||
   !o->read||!o->write||!o->copied||!d||!valid(j))return 0;
  uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];
+ const unsigned headers=(unsigned)a733_h264_encode_headers(j->width,j->height,sets);
+ /* The first picture needs its parameter sets, 10 bytes of slice prefix and entropy bytes. */
+ if(j->picture_bytes<=headers+10u)return 0;
  *s=(struct a733_h264_encode_run){.ops=*o,.job=*j,.context=v,.deadline=d,.state=A733_H264_ENCODE_ACQUIRE,
-  .headers=(unsigned)a733_h264_encode_headers(j->width,j->height,sets)};return tick(s)==1;
+  .headers=headers};return tick(s)==1;
 }
 void a733_h264_encode_pair(const struct a733_h264_encode_job *job,unsigned ordinal,size_t cursor,unsigned index,uint32_t *off,uint32_t *value)
 {
@@ -235,8 +242,8 @@ void a733_h264_encode_pair(const struct a733_h264_encode_job *job,unsigned ordin
  case 0xbc4:*value=(uint32_t)(job->buffers[A733_H264_ENCODE_LINE1].iova>>8);break;
  case 0xb88:*value=(uint32_t)((cursor+(ordinal?9:10))*8);break;
  case 0xb80:*value=(uint32_t)(job->buffers[A733_H264_ENCODE_RING].iova>>8);break;
- case 0xb84:*value=(uint32_t)((job->buffers[A733_H264_ENCODE_RING].iova+4194304-1)>>8);break;
- case 0xb8c:*value=4194304*8;break;
+ case 0xb84:*value=(uint32_t)((job->buffers[A733_H264_ENCODE_RING].iova+job->buffers[A733_H264_ENCODE_RING].bytes-1)>>8);break;
+ case 0xb8c:*value=(uint32_t)(job->buffers[A733_H264_ENCODE_RING].bytes*8u);break;
  default:break;
  }
 }
@@ -257,7 +264,7 @@ int a733_h264_encode_next(struct a733_h264_encode_run *s,uint64_t input_iova)
  if(!s||s->state!=A733_H264_ENCODE_COPIED||s->ordinal+1>=s->job.frames)return 0;
  if(tick(s)!=1)return 0;
  /* The finished picture's range is already copied; its ring bytes may be reused. */
- s->cursor=a733_h264_encode_cursor(s->end);++s->ordinal;s->index=0;
+ s->cursor=a733_h264_encode_cursor(&s->job,s->end);++s->ordinal;s->index=0;
  s->job.buffers[A733_H264_ENCODE_INPUT0+(s->ordinal&1u)].iova=input_iova;
  /* A predicted picture after a predicted picture needs only the words that moved; the reset, enables and the unchanged words stand. */
  s->fast=s->ops.write_many&&s->ordinal>=2;s->state=A733_H264_ENCODE_PRIME;return 1;
@@ -328,8 +335,8 @@ int a733_h264_encode_poll(struct a733_h264_encode_run *s)
   if((s->status&15)!=1)return fail(s);s->state=A733_H264_ENCODE_COUNT;break;
  case A733_H264_ENCODE_COUNT:
   if(rd(s,0xb90,&v)!=1)return -1;
-  if(v<=(s->cursor+(s->ordinal?9:10))*8+(s->ordinal?6:0)||v%8||v/8>4194304||
-     v/8-s->cursor>A733_H264_ENCODE_OUTPUT_BYTES-(s->ordinal?0:s->headers))return fail(s);
+  if(v<=(s->cursor+(s->ordinal?9:10))*8+(s->ordinal?6:0)||v%8||v/8>s->job.buffers[A733_H264_ENCODE_RING].bytes||
+     v/8-s->cursor>s->job.picture_bytes-(s->ordinal?0:s->headers))return fail(s);
   s->end=v/8;s->state=A733_H264_ENCODE_COPY;break;
  case A733_H264_ENCODE_COPY:
   r=s->ops.copied(s->context,s->token,s->ordinal,s->cursor,s->end,s->deadline);

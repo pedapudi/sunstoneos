@@ -318,8 +318,8 @@ int os_large_prepare(void)
 #endif
     if (!os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
-    /* The published result record (apps/os/application.c), which the main task writes in ss_finish. */
-    if (!os_result_memory()) return large_failed(11);
+    /* Results and responses the application writes for the host (apps/os/application.c). */
+    if (!os_result_memory() || !os_host_memory()) return large_failed(11);
     /* Every output starts zeroed, in the window as in upper memory, which the kernel's tables map at EL1. */
     {
         unsigned outputs = 0;

@@ -15,8 +15,8 @@ static unsigned board_up=1,board_failed,parent_polls,mode,phase,produced,puts_do
 static unsigned model_bytes=4096,model_frame=2;
 static uint64_t sent,held_ticket;
 static struct dma_service_request queued;
-static uint8_t memory[PERIODS][4096];
-static uint8_t staging[4096];
+static uint8_t memory[PERIODS][8192];
+static uint8_t staging[8192];
 static char log[512];static unsigned logged;
 int board_live(void *v){(void)v;return board_up;}
 static uint64_t model_ticks;

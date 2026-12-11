@@ -161,6 +161,19 @@ elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   target_sources(sunstone-a733-os-radio-scan PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
   target_link_options(sunstone-a733-os-radio-scan PRIVATE
     -Wl,--wrap=vTaskSwitchContext -Wl,--wrap=vApplicationIRQHandler)
+elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
+  if(NOT SUNSTONE_A733_OS_RADIO_SCAN)
+    message(FATAL_ERROR "wifi-udp-check needs SUNSTONE_A733_OS_RADIO_SCAN=ON")
+  endif()
+  add_library(sunstone-a733-os-wifi-udp-fixture OBJECT EXCLUDE_FROM_ALL
+    "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/client.c"
+    "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/check.h")
+  target_link_libraries(sunstone-a733-os-wifi-udp-fixture PRIVATE sunstone-os-settings)
+  add_sunstone_application(wifi-udp-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/wifi-udp-check/main.c"
+    LIBRARIES sunstone-a733-os-wifi-udp-fixture)
+  add_sunstone_image(sunstone-a733-os-wifi-udp-check LIFETIME return APPLICATION wifi-udp-check)
+  target_link_options(sunstone-a733-os-wifi-udp-check PRIVATE -Wl,--wrap=board_radio_client_poll)
 elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
   # The wall clock's board run (docs/designs/wall-clock.md): the radio station's serve stage keeps the network up while the
   # network task's time client follows the session's declared server.

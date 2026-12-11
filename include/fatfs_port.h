@@ -11,7 +11,8 @@
  * port, its device and every FatFs object; there is no locking. The port reads
  * into its private bounce buffer and copies to FatFs only after success. */
 #define FATFS_PORT_SECTOR_BYTES 512u
-#define FATFS_PORT_MAX_BLOCKS SUNXI_MMC_MAX_BLOCKS
+/* The port's admitted scratch span is one CPU page. */
+#define FATFS_PORT_MAX_BLOCKS (4096u / FATFS_PORT_SECTOR_BYTES)
 
 enum fatfs_port_state { FATFS_PORT_UNBOUND, FATFS_PORT_READY, FATFS_PORT_RETAINED };
 

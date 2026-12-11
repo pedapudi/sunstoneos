@@ -19,7 +19,7 @@ int npu_board_session_valid(const struct npu_board_session *s)
        !s->owner||!s->command_admission||!s->supervisor||s->reserved||
        s->owner==s->board.pmic_owner||s->owner==s->board.usb0_owner||
        s->owner==s->board.typec_owner||s->owner==s->board.usb2_owner||
-       s->pck_client>=16||s->pck_client==s->board.pck_client||
+       s->pck_client==s->board.pck_client||
        memcmp(s->catalogue,npu_board_catalogue_digest,32)||
        !present(s->admission,32)||!present(s->clock,32)||!present(s->power,32)||!present(s->supervision,32))return 0;
     if(!s->thermal_owner||!s->thermal_authority||s->thermal_owner==s->owner||

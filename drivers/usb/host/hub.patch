@@ -1,15 +1,73 @@
 --- hub.c
 +++ hub-native.c
-@@ -188,7 +188,7 @@
+@@ -39,7 +39,6 @@
+ } hub_interface_t;
+
+ typedef struct {
+-  TUH_EPBUF_DEF(status_change, 4); // interrupt endpoint
+   TUH_EPBUF_DEF(ctrl_buf, CFG_TUH_HUB_BUFSIZE);
+ } hub_epbuf_t;
+
+@@ -47,12 +46,18 @@
+ CFG_TUH_MEM_SECTION static hub_epbuf_t hub_epbufs[CFG_TUH_HUB];
+
+
++#if SUNSTONE_USB_HOST_GENERIC
++#define HUB_INDEX_START 0
++#else
++#define HUB_INDEX_START CFG_TUH_DEVICE_MAX
++#endif
++
+ TU_ATTR_ALWAYS_INLINE static inline hub_interface_t* get_hub_itf(uint8_t daddr) {
+-  return &hub_itfs[daddr-1-CFG_TUH_DEVICE_MAX];
++  return &hub_itfs[daddr-1-HUB_INDEX_START];
+ }
+
+ TU_ATTR_ALWAYS_INLINE static inline hub_epbuf_t* get_hub_epbuf(uint8_t daddr) {
+-  return &hub_epbufs[daddr-1-CFG_TUH_DEVICE_MAX];
++  return &hub_epbufs[daddr-1-HUB_INDEX_START];
+ }
+
+ // last port GET_STATUS response, kept in ctrl_buf until the next data-stage request to this hub
+@@ -188,7 +193,7 @@
    (void)rhport;
    TU_VERIFY(TUSB_CLASS_HUB == itf_desc->bInterfaceClass && 0 == itf_desc->bInterfaceSubClass, 0);
- 
+
 -  const uint16_t itf_ep_len = sizeof(tusb_desc_interface_t) + sizeof(tusb_desc_endpoint_t);
 +  const uint16_t itf_ep_len = sizeof(tusb_desc_interface_t) + sizeof(tusb_desc_endpoint_t) + (tuh_speed_get(dev_addr)==TUSB_SPEED_SUPER?6:0);
    uint16_t       drv_len    = itf_ep_len;
    TU_ASSERT(drv_len <= max_len, 0);
- 
-@@ -249,6 +249,12 @@
+
+@@ -222,7 +227,7 @@
+ }
+
+ void hub_close(uint8_t dev_addr) {
+-  TU_VERIFY(dev_addr > CFG_TUH_DEVICE_MAX, );
++  TU_VERIFY(dev_addr>HUB_INDEX_START && dev_addr<=HUB_INDEX_START+CFG_TUH_HUB, );
+   hub_interface_t* p_hub = get_hub_itf(dev_addr);
+
+   if (p_hub->ep_in) {
+@@ -231,13 +236,17 @@
+   }
+ }
+
++extern uint8_t *a733_tinyusb_hub_status_buffer(uint8_t daddr);
++
+ bool hub_edpt_status_xfer(uint8_t daddr) {
+   hub_interface_t* p_hub = get_hub_itf(daddr);
+-  hub_epbuf_t* p_epbuf = get_hub_epbuf(daddr);
++  uint8_t *buffer=a733_tinyusb_hub_status_buffer(daddr);
++  const unsigned bytes=p_hub->bNbrPorts/8u+1u;
++  TU_VERIFY(buffer);
+
+   TU_VERIFY(p_hub->ep_in != 0); // closed
+   TU_VERIFY(usbh_edpt_claim(daddr, p_hub->ep_in));
+-  if (!usbh_edpt_xfer(daddr, p_hub->ep_in, p_epbuf->status_change, 1)) {
++  if (!usbh_edpt_xfer(daddr, p_hub->ep_in, buffer, (uint16_t)bytes)) {
+     usbh_edpt_release(daddr, p_hub->ep_in);
+     return false;
+   }
+@@ -249,6 +258,12 @@
  // Set Configure
  //--------------------------------------------------------------------+
  static void config_set_port_power (tuh_xfer_t* xfer);
@@ -21,8 +79,8 @@
 +static void config_port_start(uint8_t daddr,uint8_t port);
  static void config_port_power_complete (tuh_xfer_t* xfer);
  static void config_get_hub_descriptor(tuh_xfer_t* xfer);
- 
-@@ -279,9 +285,9 @@
+
+@@ -279,9 +294,9 @@
        .direction = TUSB_DIR_IN
      },
      .bRequest = HUB_REQUEST_GET_DESCRIPTOR,
@@ -32,12 +90,31 @@
 -    .wLength  = sizeof(hub_desc_cs_t)
 +    .wLength  = tuh_speed_get(xfer->daddr)==TUSB_SPEED_SUPER?12:sizeof(hub_desc_cs_t)
    };
- 
+
    xfer->setup       = &request;
-@@ -305,9 +311,52 @@
- 
+@@ -298,16 +313,70 @@
+   hub_interface_t* p_hub = get_hub_itf(daddr);
+   hub_epbuf_t* p_epbuf = get_hub_epbuf(daddr);
+
+-  // only use the number of ports in the hub descriptor
++  /* USB2 reports two variable bitmaps after the seven fixed bytes. Fetch
++   * the full descriptor if its prefix names more than seven ports. */
++  const unsigned desc_len=p_epbuf->ctrl_buf[0];
++  if(desc_len>tu_le16toh(xfer->setup->wLength)){
++    TU_VERIFY(desc_len<=CFG_TUH_HUB_BUFSIZE,);
++    tusb_control_request_t request=*xfer->setup;
++    request.wLength=tu_htole16((uint16_t)desc_len);
++    xfer->setup=&request;
++    TU_ASSERT(tuh_control_xfer(xfer),);
++    return;
++  }
++  TU_VERIFY(desc_len==xfer->actual_len,);
+   hub_desc_cs_t const* desc_hub = (hub_desc_cs_t const*) p_epbuf->ctrl_buf;
+   p_hub->bNbrPorts = desc_hub->bNbrPorts;
+   p_hub->bPwrOn2PwrGood_2ms = desc_hub->bPwrOn2PwrGood;
+
    // May need to GET_STATUS
- 
+
 -  // Set Port Power to be able to detect connection, starting with port 1
 -  uint8_t const hub_port = 1;
 -  hub_port_set_feature(daddr, hub_port, HUB_FEATURE_PORT_POWER, config_port_power_complete, 0);
@@ -88,9 +165,9 @@
 +  TU_ASSERT(xfer->result==XFER_RESULT_SUCCESS,);
 +  hub_port_set_feature(xfer->daddr,(uint8_t)xfer->setup->wIndex,HUB_FEATURE_PORT_POWER,config_port_power_complete,0);
  }
- 
+
  static void config_port_power_complete (tuh_xfer_t* xfer) {
-@@ -327,7 +376,7 @@
+@@ -327,7 +396,7 @@
    } else {
      // power next port
      uint8_t const hub_port = (uint8_t) (xfer->setup->wIndex + 1);
@@ -98,4 +175,34 @@
 +    config_port_start(daddr,hub_port);
    }
  }
- 
+
+@@ -355,22 +424,15 @@
+   if (result == XFER_RESULT_SUCCESS) {
+     p_hub->poll_failed_count = 0;
+     hub_epbuf_t *p_epbuf = get_hub_epbuf(daddr);
+-    const uint8_t status_change = p_epbuf->status_change[0];
+-    TU_LOG_DRV("  Hub Status Change = 0x%02X\r\n", status_change);
+-
+-    if (status_change == 0) {
+-      // The status change event was neither for the hub, nor for any of its ports.
+-      // This shouldn't happen, but it does with some devices. Re-Initiate the interrupt poll.
+-      processed = false;
+-    } else if (tu_bit_test(status_change, 0)) {
+-      // Hub bit 0 is for the hub device events
++    const uint8_t *status_change=a733_tinyusb_hub_status_buffer(daddr);
++    TU_VERIFY(status_change && xferred_bytes==p_hub->bNbrPorts/8u+1u);
++    if(status_change[0]&1u){
+       processed = hub_get_status(daddr, p_epbuf->ctrl_buf, process_new_status, STATE_HUB_STATUS);
+     } else {
+-      // Hub bits 1 to n are hub port events
+-      for (uint8_t port=1; port <= p_hub->bNbrPorts; port++) {
+-        if (tu_bit_test(status_change, port)) {
+-          processed = hub_port_get_status(daddr, port, NULL, process_new_status, STATE_CLEAR_CHANGE);
+-          break; // after completely processed one port, we will re-queue the status poll and handle next one
++      for(unsigned port=1;port<=p_hub->bNbrPorts;++port){
++        if(status_change[port/8]&(1u<<(port%8))){
++          processed = hub_port_get_status(daddr,(uint8_t)port,NULL,process_new_status,STATE_CLEAR_CHANGE);
++          break;
+         }
+       }
+     }

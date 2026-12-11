@@ -19,7 +19,7 @@ int a733_h264_session_valid(const struct a733_h264_session *s)
 #endif
         s->bytes==sizeof(*s)&&(s->version==1||!present(s->reference,32))&&
         s->owner&&s->owner!=s->board.pmic_owner&&s->owner!=s->board.usb0_owner&&
-        s->authority&&s->pck_client<16&&s->module_hz&&s->module_hz<=720000000&&
+        s->authority&&s->pck_client<=UINT32_MAX&&s->module_hz&&s->module_hz<=720000000&&
         !(s->module&~UINT32_C(0x8700001f))&&((s->module>>24)&7)<=1&&
         !(s->module&UINT32_C(0x80000000))&&s->supply_uv==800000&&s->supply_rail==A733_RAIL_DCDC2&&
         s->iommu_gates[0]==0x10007&&s->iommu_gates[1]==0x10007&&

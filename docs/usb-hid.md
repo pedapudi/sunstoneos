@@ -34,11 +34,11 @@ rollover reports also preserve state and return a separate result. Reports with
 different IDs retain independent held states. The decoder publishes the union,
 so releasing one report ID cannot release a key still held by another.
 Detachment releases every held key and button before publishing the detach
-event. The state contains no retained descriptor or report-buffer pointers.
+event. The decoder retains the parsed layout and owns its receive buffer.
 
-## Supported descriptors and fixed limits
+## Report descriptors size decoder storage
 
-The parser supports short HID items, bounded global Push/Pop, nested
+The parser supports short HID items, global Push/Pop, nested
 collections, report IDs, explicit usage lists and usage ranges. Keyboard arrays
 and variable bitmaps are supported, including modifier bits and bitmap reports
 that represent many simultaneously held keys. Mouse input supports variable
@@ -46,44 +46,32 @@ buttons and signed relative X, Y and wheel fields, including packed 12-bit axes.
 The parser skips fields in other application collections while preserving their
 input offsets and report IDs.
 
-The limits are 1,024 descriptor bytes, eight report IDs, 48 input fields,
-32 explicit usages per field, eight collection levels and four global stack
-entries. Reports contain at most 64 bytes including their report ID. Each field
-has at most 32 bits per element; each input item has at most 512 elements.
-Keys above usage 255 and buttons above 32 are omitted. Consumer controls,
-horizontal pan, absolute pointers, LEDs and output reports have no event API.
-Long items, usage delimiters and mouse arrays are refused. These bounds cover
-the recorded fixtures below; they do not establish compatibility with every
-receiver or keyboard.
+The decoder allocates report records, input fields, explicit usages and
+temporary parser stacks as it reads the descriptor. It derives the receive
+buffer from the longest input report, including the report-ID byte when
+present. TinyUSB fetches the descriptor length declared by the interface and
+requires that length in the completed transfer. Its enumeration buffer and the
+xHCI bounce extent bound the descriptor and report transfers respectively.
+A report that exceeds the admitted transfer size prevents the decoder from
+mounting that interface.
 
-The decoder performs no allocation. Work is bounded by descriptor and report
-limits. Its caller allocates one state per admitted interface. Admission must
-also enforce TinyUSB's enumeration-buffer, interface-count and endpoint-buffer
-limits; a larger decoder limit cannot enlarge the transport's buffers.
+Each field has at most 32 bits per element. The event interface represents
+keys through usage 255 and up to 32 mouse buttons. Consumer controls,
+horizontal pan, absolute pointers, LEDs and output reports have no event API.
+The parser rejects long items, usage delimiters and mouse arrays.
+After attachment, report decoding uses the allocated state without allocating.
+The host revokes the controller's bounced transfer destinations before
+releasing the report buffer on detach.
 
 ## Host evidence
 
-Run the focused check with cached public captures:
-
-```sh
-cache="$HOME/.cache/sunstoneos"
-"$cache/venv/bin/python3" no host check \
-  --output "$cache/build/usb-hid-check" \
-  --captures "$cache/sources/usb-host-1031/captures"
-```
-
-The check uses Clang 21 with address and undefined-behavior sanitizers. Unit
-cases cover modifier and key transitions, duplicate reports, rollover,
-independent report IDs, shared keys across IDs, bitmap keys, three-byte mice,
-truncated reports, invalid generations and detach releases. Descriptor cases
-cover truncation, invalid item sizes, stack underflow/overflow, mixed numbered
-and unnumbered reports and deterministic malformed-input fuzzing.
-
-A separate fixture links the actual pinned TinyUSB `hid_host.c`. It exercises
-Report protocol selection, enumeration callbacks, receive-buffer completion,
-short input and interface closure. Host control and endpoint completion are
-modeled. The transport must reject failed USB transfers before TinyUSB publishes
-a received report because the pinned HID class does not validate that result.
+The generic host check runs the TinyUSB class, descriptor decoder and xHCI
+driver against a controller model. It receives an ordinary keyboard report and
+a 67-byte report described by a descriptor over 1 KiB with nine report IDs.
+That descriptor contains more than 48 fields, 33 explicit usages in one
+input item, nested collections and five consecutive global Push items.
+The ledger check exercises allocation and initialization failures and verifies
+that the class unmount callback preserves the report buffer until device close.
 
 Public Wireshark recordings supply independent descriptor and traffic evidence:
 

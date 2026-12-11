@@ -9,6 +9,7 @@
  *      flush. No result is returned;
  *   3  the power-loss check, lifetime 2: mount (the volume is dirty, so recovery runs), read the markers and the data file back,
  *      write again, delete the test files and report.
+ *   4  time card identification and file operations with nine open files and a 278-byte path, then verify the files after remount.
  * The result is struct sfq_result (qualify.h), decoded by host.py. Rates are figures only for an image at the approved top points.
  * Its session places the two inputs in that order (bounds, at most 64 KiB, then mode, 4 KiB), a 55 s run deadline (--run-us) and
  * a 2,048-byte result (--result-bytes). */
@@ -21,7 +22,7 @@
 #define COUNTER_HZ UINT64_C(24000000)
 #define TAG UINT64_C(0x5346515445535421)                  /* "SFQTEST!" */
 #define BUFFER_BYTES (16 * MIB)                           /* one file's flush buffer: a 4 MiB unit in flight and 12 MiB behind it, 1.5 s of an 8 MB/s producer */
-#define FILES 4u                                          /* open at once: the cut writer's two, a reader, one spare */
+#define WRITE_BUFFERS 2u                                  /* the cut workload writes its log and marker concurrently */
 #define SCRATCH_BYTES (4 * MIB)                           /* the source and read-back halves of qualify.c */
 #ifndef CLOSE_RESERVE_US
 #define CLOSE_RESERVE_US UINT64_C(6000000)                /* the steps stop starting this long before the session's deadline */
@@ -33,7 +34,7 @@
 #define SYNC_EVERY MIB
 #endif
 #define PACED_BYTES_PER_SECOND UINT64_C(8000000)
-enum { OK = 0, E_BOUNDS = 1, E_REGION = 2, E_DEVICE = 3, E_MBR = 4, E_MOUNT = 5, E_UNMOUNT = 7, E_FS = 8, E_MODE = 9, E_CUT = 10, E_FUNCTIONAL = 0x20, E_RATE = 0x21 };
+enum { OK = 0, E_BOUNDS = 1, E_REGION = 2, E_DEVICE = 3, E_MBR = 4, E_MOUNT = 5, E_UNMOUNT = 7, E_FS = 8, E_MODE = 9, E_CUT = 10, E_FUNCTIONAL = 0x20, E_RATE = 0x21, E_LIMITS = 0x22, E_RETIRE = 0x23 };
 
 static union { struct sfq_result r; uint8_t raw[SFQ_RESULT_BYTES]; } out;
 #define r out.r
@@ -41,7 +42,15 @@ static int card_open, activity;
 static void finish_report(void)
 {
     if (activity) { ss_activity_end(r.status == 0); activity = 0; }
-    if (card_open) { (void)ss_storage_close(); card_open = 0; }
+    if (card_open) {
+        uint64_t start = ss_counter_ticks();
+        int closed = ss_storage_close();
+        if (r.mode == 4) {
+            r.limits.retire_ticks = ss_counter_ticks() - start;
+            if (!closed && !r.status) r.status = E_RETIRE;
+        }
+        card_open = 0;
+    }
     ss_finish(out.raw, sizeof out.raw);
 }
 
@@ -52,6 +61,8 @@ static struct fwr_volume volume;
 static struct fwr_device device;
 static struct ss_fs fs;
 static uint8_t *pool;
+static size_t file_buffer_bytes = BUFFER_BYTES;
+static unsigned file_buffers = WRITE_BUFFERS;
 static uint64_t part_base, part_sectors;
 
 static int mbr_partition(uint64_t *base, uint64_t *sectors)
@@ -76,9 +87,9 @@ static int mount_volume(void)
     c.device = device; c.base = part_base; c.sectors = part_sectors;
     c.cluster_buffer = cluster_buffer; c.cluster_buffer_bytes = sizeof cluster_buffer; c.fat_window = fat_window;
     c.recovery_bitmap = recovery_bitmap; c.recovery_bitmap_bytes = sizeof recovery_bitmap;
-    c.grow_bytes = 64 * MIB;
+    c.grow_bytes = r.mode == 4 ? SFQ_LIMIT_BYTES : 64 * MIB;
     int rc = fwr_mount(&volume, &c);
-    return rc ? rc : ss_fs_init_files(&fs, &volume, pool, BUFFER_BYTES, FILES);
+    return rc ? rc : ss_fs_init_files(&fs, &volume, pool, file_buffer_bytes, file_buffers);
 }
 static int remount(void *context)
 {
@@ -163,29 +174,58 @@ void storage_fs_main(const struct ss_grant *grant)
 {
     const struct ss_span *bounds = &grant->regions[STORAGE_FS_REGION_BOUNDS], *mode = &grant->regions[STORAGE_FS_REGION_MODE];
     const uint8_t *m = mode->base;
+    if (mode->bytes < 4) ss_fail(0x5f3);
     const uint32_t mode_id = m[0] | m[1] << 8 | m[2] << 16 | (uint32_t)m[3] << 24;
+    if (mode_id == 4) {
+        file_buffer_bytes = SFQ_LIMIT_BYTES;
+        file_buffers = SFQ_LIMIT_FILES;
+    }
+    const size_t pool_bytes = file_buffers * file_buffer_bytes;
     void *scratch;
-    if (ss_memory_acquire(FILES * BUFFER_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, (void **)&pool) != SS_MEMORY_OK) ss_fail(0x5f1);
+    if (ss_memory_acquire(pool_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, (void **)&pool) != SS_MEMORY_OK) ss_fail(0x5f1);
     if (ss_memory_acquire(SCRATCH_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &scratch) != SS_MEMORY_OK) ss_fail(0x5f2);
-    r.tag = TAG; r.mode = mode_id; r.counter_hz = COUNTER_HZ; r.buffer_bytes = BUFFER_BYTES; r.app_core = grant->main_core;
+    r.tag = TAG; r.mode = mode_id; r.counter_hz = COUNTER_HZ; r.buffer_bytes = file_buffer_bytes; r.app_core = grant->main_core;
     while (!ss_clock_ready()) ss_progress();
     r.cpu_hz = cpu_cycles_per_second();
     ss_progress();
-    if (mode_id < 1 || mode_id > 3) { r.status = E_MODE; finish_report(); }
+    if (mode_id < 1 || mode_id > 4 || (mode_id == 2 && mode->bytes < 12)) { r.status = E_MODE; finish_report(); }
     ss_activity_begin(); activity = 1;
     card_open = 1;                                          /* enabling opens the card in the owner task, even if it then refuses */
-    if (!ss_storage_enable(bounds->base, bounds->bytes)) { r.status = E_BOUNDS; (void)ss_storage_diagnostic(r.diag); finish_report(); }
-    if (!ss_storage_region(pool, FILES * BUFFER_BYTES)) { r.status = E_REGION; (void)ss_storage_diagnostic(r.diag); finish_report(); }
+    uint64_t start = ss_counter_ticks();
+    int enabled = ss_storage_enable(bounds->base, bounds->bytes);
+    if (mode_id == 4) r.limits.enable_ticks = ss_counter_ticks() - start;
+    if (!enabled) { r.status = E_BOUNDS; (void)ss_storage_diagnostic(r.diag); finish_report(); }
+    if (!ss_storage_region(pool, pool_bytes)) { r.status = E_REGION; (void)ss_storage_diagnostic(r.diag); finish_report(); }
     if (!ss_storage_device(&device)) { r.status = E_DEVICE; (void)ss_storage_diagnostic(r.diag); finish_report(); }
     r.au_sectors = device.au_sectors;
-    if (!mbr_partition(&part_base, &part_sectors)) { r.status = E_MBR; finish_report(); }
+    start = ss_counter_ticks();
+    int partition_found = mbr_partition(&part_base, &part_sectors);
+    if (mode_id == 4) r.limits.mbr_ticks = ss_counter_ticks() - start;
+    if (!partition_found) { r.status = E_MBR; finish_report(); }
     r.partition_base = part_base;
+    start = ss_counter_ticks();
     int rc = mount_volume();
+    if (mode_id == 4) r.limits.mount_ticks = ss_counter_ticks() - start;
     if (rc) { r.status = E_MOUNT; r.detail = (uint64_t)-rc; finish_report(); }
     if (mode_id == 3) { const struct fwr_wear *w = fwr_wear(&volume); r.cut_recoveries = w->recoveries; r.cut_recovered_clusters = w->recovered_clusters; }
 
     struct sfq_env env = {.fs = &fs, .ticks = ss_counter_ticks, .progress = ss_progress, .remount = remount, .buffer = scratch, .buffer_bytes = SCRATCH_BYTES};
     const uint64_t finish_by = grant->finish_by_us;
+    if (mode_id == 4) {
+        r.limits.card_sectors = device.sectors;
+        r.limits.partition_sectors = part_sectors;
+        if (sfq_limits(&env, &r.limits)) {
+            r.status = E_LIMITS;
+            r.detail = r.limits.error_operation;
+        }
+        collect();
+        (void)ss_storage_diagnostic(r.diag);
+        start = ss_counter_ticks();
+        rc = fwr_unmount(&volume);
+        r.limits.unmount_ticks = ss_counter_ticks() - start;
+        if (rc && !r.status) { r.status = E_UNMOUNT; r.detail = (uint64_t)-rc; }
+        finish_report();
+    }
     if (mode_id == 1) {
         const uint64_t deadline = finish_by > CLOSE_RESERVE_US ? (finish_by - CLOSE_RESERVE_US) * (COUNTER_HZ / 1000000u) : 0;
         sfq_functional(&env, &r);

@@ -29,20 +29,33 @@ struct ss_video_encode_caps {
     uint32_t formats;                 /* bit mask of SS_VIDEO_FORMAT_*, by value */
     uint32_t width_min, width_max, height_min, height_max;
     uint32_t quality_min, quality_max; /* the usual scale: 50 is the standard tables; the part takes 10 to 99 */
-    uint32_t max_output_bytes;        /* the largest compressed picture the part can write */
+    uint32_t max_output_bytes;        /* largest output span the JPEG bit-count register can represent */
     uint32_t max_stride, max_pixels;
     /* H.264: codecs is a bit mask of SS_VIDEO_CODEC_*, by value; a stream's width and height are even, from the minimum, and its
      * macroblocks (16 by 16 blocks) at most h264_max_macroblocks. A size outside is refused, never approximated. */
     uint32_t codecs, h264_width_min, h264_height_min, h264_max_macroblocks;
 };
 int ss_video_encode_caps(struct ss_video_encode_caps *out);
-/* Open: power, cold start and identity. */
+/* Open: reserve the declared number of submitted and unreaped pictures, power the encoder and check its identity. */
+struct ss_video_encode_stream_config {
+    uint32_t outstanding;
+    /* Maximum H.264 access unit in bytes. Zero uses the output region's
+     * capacity, limited by the encoder's bitstream size register. */
+    uint32_t h264_picture_bytes;
+};
+/* The deadline is in absolute counter microseconds. Zero uses the application's finish time.
+ * A resident application without a finish time supplies an explicit deadline. */
+int ss_video_encode_open_stream_until(const struct ss_video_encode_stream_config *config, uint64_t deadline_us);
+int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
+/* Default configuration used by ss_video_encode_open. */
+#define SS_VIDEO_ENCODE_QUEUE 4u
 int ss_video_encode_open(void);
-/* Close: module gate, bus gate, reset, then the encoder's PLL disabled; the domain stays ON. */
+/* Reap every submitted picture before close to collect all answers. An early close may abandon work that has yet to
+ * start. Published answers remain available through reap. */
 int ss_video_encode_close(void);
 /* One baseline JPEG picture (4:2:0) from input_bytes bytes at input_offset of the large region input_region, written as a
- * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes (at least 16 KiB,
- * in whole pages, and the file must fit it). input_bytes is at least the planes' extent, stride * height * 3 / 2 rounded up; both
+ * complete JFIF file at output_offset of the writable large region output_region, which must hold output_bytes in whole pages.
+ * The file must fit that span and the hardware limit in max_output_bytes. input_bytes is at least the planes' extent, stride * height * 3 / 2 rounded up; both
  * offsets are page aligned. The two
  * extents must not overlap. The owner stages the picture in memory the device reads, never lets the device see the
  * application's regions, and writes the output only after the completion interrupt, the drain and its fault scan. */
@@ -85,14 +98,19 @@ struct ss_video_encode_done {
 };
 #define SS_VIDEO_ENCODE_DONE_KEY 1u /* the picture is an IDR picture, written with the parameter sets */
 int ss_video_encode_picture(const struct ss_video_encode_job *job);
-/* A stream of pictures on one open. submit queues a picture (up to SS_VIDEO_ENCODE_QUEUE ahead of the oldest not yet reaped):
+int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
+/* A stream of pictures on one open. submit queues a picture when the number outstanding is below the declared capacity:
  * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
- * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps. ss_video_encode_jpeg is
- * one picture through the same queue. All of a stream's pictures use the same two large regions (picture and output), mapped
- * for the device whole on the first. */
-#define SS_VIDEO_ENCODE_QUEUE 4u
+ * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps.
+ * All pictures use the same two large regions, one for input and one for output. Keep each submitted input immutable and
+ * give each outstanding picture a disjoint output span until it is reaped. */
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
+/* Absolute counter microseconds for the queued picture, hardware completion
+ * and result. Zero selects the application's finish time, which also bounds an
+ * explicit deadline when present. A resident application without a finish
+ * time supplies a deadline for each picture. */
+int ss_video_encode_submit_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
 /* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 not granted. */
 int ss_video_encode_done(struct ss_video_encode_done *out);

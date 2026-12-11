@@ -1,4 +1,5 @@
 #include "snapshot.h"
+#include "../board/session.h"
 #include "a733_cpu_coherence.h"
 #include "a733_storage_digest.h"
 #include "boot.h"
@@ -30,3 +31,4 @@ int pcie_session_prepare(const struct a733_smp_contract *contract)
 }
 const struct pcie_session *pcie_admitted_session(void)
 {return admitted.ready?&admitted.session:NULL;}
+BOARD_SESSION_PCK_CLIENT(struct pcie_session, pcie_admitted_session)

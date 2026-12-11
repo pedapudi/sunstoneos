@@ -41,6 +41,7 @@ def main(argv=None):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--asset', action='append', default=[], metavar='PATH@LOAD')
     parser.add_argument('--packer', type=Path, help='Optional pinned vendor packer cross-check.')
+    parser.add_argument('--sd-status-report', type=Path, help='Read-only SD backup probe output for a schema 2 allocation.')
     parser.add_argument('--model-fixture', action='store_true')
     args = parser.parse_args(argv)
     try:

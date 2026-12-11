@@ -4,6 +4,14 @@ The VE decoder at `0x01c0e000` (JPEG, H.264 and HEVC) is an OS-image service. Th
 
 Status: open and close are implemented, host-tested by the cold-start model (`checks/video-cold.py`), and passed board stage 1 on port 3-1 (run `1794714415147688285-6b3ec3f5`, [Board stages](#board-stages)). The JPEG decode is implemented, host-tested (the cold-start model runs it on the binding and executor, and `checks/os-vdec-fault-return.py` runs the image's own decode, interrupt handler and close under emulation) and passed board stage 2 on port 3-1 at the CPU top points (run `1794742351867366265-ef057195`). H.264 has not run on a board. After a close the decoder stays closed for the rest of the board's power lifetime; a second open is refused.
 
+Applications can set an absolute job deadline with `ss_video_decode_jpeg_until`.
+Open accepts an absolute deadline through `ss_video_decode_open_until`.
+The original calls use the application run deadline. A resident application
+without a run deadline supplies one for open and each job. Returning sessions
+reserve time for device and CPU return. A return request wakes the owner
+even during an interrupt wait. An unfinished job enters the retained failure
+path so the owner can close the device before detaching its mappings.
+
 ## Vendor sequence and the native diff
 
 The reference is the vendor VE driver `cedar_ve.c` and the clock framework (`ccu_gate.c`, `ccu_common.c`, `ccu-sun60iw2.c`) in linux-orangepi 2ac08e8c, the PCK600 domain driver `pck600_domains.c`, the device tree `sun60iw2p1.dtsi` and the operating-point table `sun60iw2p1-cpu-vf.dtsi`. The [PLL design](designs/video-pll.md) and the [platform binding](video-platform.md) derive each step; this table gives the order and the difference.
@@ -29,7 +37,7 @@ The open adds checks that the vendor driver does not make, each read before the 
 1. It checks both extents against their regions (the output region must be writable), copies the input into a buffer of its own and parses that copy. The decoder reads only the owner's copy, so the application cannot change the bytes during the decode.
 2. It sizes the luma plane (stride by rows, each padded to 32) and the chroma plane (half that) from the parsed picture. Each buffer is a Normal non-cacheable allocation below the IOMMU's 34-bit limit: a poisoned guard page, the buffer's pages, and a second poisoned guard page. Its device-address range likewise has an unmapped page on each side, so an overrun faults in the IOMMU instead of reaching the next buffer.
 3. The JPEG executor (drivers/video/a733_video_jpeg_run.c) reads the identity, and the binding's preparation attaches decoder masters 6 and 7 to the OS IOMMU owner with the input read-only and both planes write-only, then makes its 18 reset and default steps.
-4. The owner polls the executor to the last programming write, enables INTID 81 at the distributor, and makes that write, the trigger. It then blocks until the interrupt handler notifies it, for at most 100 ms. That wait and every other deadline wait of the owner use notification index 2, which only the interrupt and the power row's wake give; the application's request and the quiesce give index 0, which only the owner's block between requests takes ([notifications.md](notifications.md)). Nothing polls the decoder while it runs.
+4. The owner polls the executor to the last programming write, enables INTID 81 at the distributor, and makes that write, the trigger. It then blocks until the interrupt handler notifies it or the caller's deadline expires. The interrupt, power row and quiesce request wake notification index 2. An application request uses index 0, which the owner takes only between requests ([notifications.md](notifications.md)). Nothing polls the decoder while it runs.
 5. After the interrupt, the executor reads the status word, which must show completion, clears the MPEG interrupt enables (`0x114 = 0x180`) and acknowledges completion (`0x11c`). Its finish callback is the service's drain.
 6. The owner checks every guard byte and every plane byte past the padded plane, copies the active rows into the output region, and hashes them with SHA-256 for the answer (`ss_video_decode_done`).
 

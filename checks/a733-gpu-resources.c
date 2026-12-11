@@ -105,6 +105,46 @@ static void *worker(void *unused)
     assert(acquire(0, A733_GPU_RESOURCE_ALL, &token) == A733_GPU_RESOURCE_OK);
     return 0;
 }
+static void declared_clients(void)
+{
+    struct a733_gpu_resource_client clients[20]={0};
+    uint64_t tokens[20];
+    memset(&manager,0,sizeof(manager));
+    assert(!a733_gpu_resources_init_clients(&manager,&ops,&model,clients,20));
+    assert(!manager.initialized);
+    for(unsigned i=0;i<20;++i)clients[i].id=16+15*i;
+    clients[19].id=UINT32_MAX;
+    assert(a733_gpu_resources_init_clients(&manager,&ops,&model,clients,20));
+    unsigned calls=model.calls;
+    uint64_t token=0;
+    assert(acquire(1,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_INVALID);
+    assert(acquire(16,A733_GPU_RESOURCE_PCK,&clients[0].lease.token)==A733_GPU_RESOURCE_INVALID);
+    assert(!token && model.calls==calls);
+    for(unsigned i=0;i<20;++i) {
+        assert(acquire(clients[i].id,A733_GPU_RESOURCE_PCK,&tokens[i])==A733_GPU_RESOURCE_OK);
+        struct a733_gpu_resource_lease observed=clients[i].lease;
+        assert(a733_gpu_resources_status(&manager,clients[i].id,&observed)==A733_GPU_RESOURCE_OK);
+        assert(a733_gpu_resources_status(&manager,clients[(i+1)%20].id,&observed)==A733_GPU_RESOURCE_INVALID);
+    }
+    assert(a733_gpu_resources_change(&manager,16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_BUSY);
+    struct a733_gpu_rail_guard guard={0};
+    assert(a733_gpu_rail_guard_acquire(&manager,0,&guard)==A733_GPU_RESOURCE_OK);
+    assert(guard.client==clients[0].id);
+    assert(a733_gpu_resources_release(&manager,guard.client,guard.lease.token,10000)==A733_GPU_RESOURCE_INVALID);
+    assert(a733_gpu_rail_guard_end(&manager,&guard)==A733_GPU_RESOURCE_OK);
+    for(unsigned i=0;i<20;++i)
+        assert(a733_gpu_resources_release(&manager,clients[i].id,tokens[i],10000)==A733_GPU_RESOURCE_OK);
+    assert(a733_gpu_resources_empty(&manager));
+    assert(acquire(16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_OK);
+    assert(a733_gpu_resources_release(&manager,16,tokens[0],10000)==A733_GPU_RESOURCE_INVALID);
+    assert(a733_gpu_resources_release(&manager,16,token,10000)==A733_GPU_RESOURCE_OK);
+    manager.next_token=UINT64_MAX;
+    calls=model.calls;
+    assert(acquire(16,A733_GPU_RESOURCE_PCK,&token)==A733_GPU_RESOURCE_BUSY);
+    assert(a733_gpu_rail_guard_acquire(&manager,0,&guard)==A733_GPU_RESOURCE_BUSY);
+    assert(model.calls==calls && a733_gpu_resources_empty(&manager));
+    puts("PASS PCK declared sparse IDs, twenty live clients, exact token lookup, bridge isolation and overflow refusal");
+}
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -172,6 +212,7 @@ int main(int argc, char **argv)
         puts("GPU inherited PERI0 input divisor: unchanged profile admitted, divided input retained without writes");
         return 0;
     }
+    if(!strcmp(argv[1],"--declared-clients")){declared_clients();return 0;}
     assert(!a733_gpu_resources_init(&manager, &ops, &model));
     /* With TOP5 ON the GPU owner opens closed master gates. */
     *reg(&model, 0x07065008) = 8;

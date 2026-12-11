@@ -150,6 +150,8 @@ int a733_display_handoff_init(struct a733_display_handoff *b,const struct a733_d
     const size_t sizes[]={sizeof(*b),sizeof(*c),sizeof(*m),sizeof(*p),sizeof(*m->registry),sizeof(*m->pck_manager)};
     for (unsigned i=0;i<6;++i) for (unsigned j=i+1;j<6;++j)
         if (!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j])) return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=m->registry && !a733_clock_storage_disjoint(m->registry,objects[i],sizes[i]))return 0;
     const struct display_provider *v=&c->platform;
     if (!v->now_us || !v->acquire_frame || !v->authenticate || !v->read32 || !v->write32 ||
         !v->barrier || !v->prepare_panel || !v->drain_de || !v->quiet_output ||

@@ -109,5 +109,7 @@
 /* One IDMAC descriptor (board kernel sunxi-mmc.h:335-340): addresses are
  * physical addresses shifted right by two (v5p3x, controller 0x50300 and
  * later). The SD/eMMC core and the SDIO core share the format. */
+#define SUNXI_SMHC_DMA_DESCRIPTOR_BYTES 16u
 struct sunxi_mmc_dma_descriptor { uint32_t config, size, buffer, next; };
+_Static_assert(sizeof(struct sunxi_mmc_dma_descriptor) == SUNXI_SMHC_DMA_DESCRIPTOR_BYTES, "IDMAC descriptor format");
 #endif

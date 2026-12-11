@@ -2,8 +2,8 @@
 #define SUNSTONE_OS_THERMAL_REPORT_H
 #include <stddef.h>
 #include <stdint.h>
-/* CPU-clock qualification only. Operation 7 uses the existing 64-byte USB
- * response header and at most 1024 payload bytes per request. */
+/* CPU-clock qualification only. Operation 7 uses the USB response header
+ * and the request's 16-bit page length. */
 #define OS_THERMAL_REPORT_OP 7u
 #define OS_THERMAL_REPORT_MAGIC UINT32_C(0x5448524d)
 struct os_thermal_reading {
@@ -22,6 +22,8 @@ struct os_thermal_report {
 };
 _Static_assert(sizeof(struct os_thermal_reading)==56,"thermal row geometry");
 _Static_assert(sizeof(struct os_thermal_report)==80,"thermal report geometry");
+/* Maximum report size, from the admitted row storage. */
+size_t os_thermal_report_capacity(void);
 /* First recognition only. Its header/range and rows remain immutable until
  * power removal. A zero expected generation selects that first window; later
  * requests bind its recognition generation. Pending returns 0; invalid -1. */
