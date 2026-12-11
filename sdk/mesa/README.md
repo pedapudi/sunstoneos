@@ -94,5 +94,5 @@ both compilers through profile 3 as above. Pass the four capture directories
 in this order to `checks/pvr-compute-prefetch.py`: serial mimus, overlapping
 mimus, dependent-load serial, dependent-load overlapping. The check reads the
 LD and WDF encodings from the linked USC and verifies the register lifetimes
-for the overlapping pairs in disassembled PCO IR. The dependent-load case
+for the overlapping pairs in the compiler's final PCO IR. The dependent-load case
 must have identical bytes under both compilers.

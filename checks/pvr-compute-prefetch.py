@@ -5,6 +5,9 @@ import json
 import pathlib
 import re
 
+GATE_WAIVED = ('inputs | needs the pinned mimus shader and two separately built Mesa compiler '
+               'captures. sdk/mesa/README.md gives the host reproduction commands.')
+
 
 def counters(program):
     # Mesa 86c7176d pco_isa.py:182–235,1647–1658,1768–1777,1854–1912,
