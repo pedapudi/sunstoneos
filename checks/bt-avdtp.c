@@ -476,8 +476,26 @@ static void direct_audio_delivery(void)
     }
     assert(d.packets==2 && d.frames==2 && d.gap==1 && d.sink.dropped==1 && !bt_avdtp_media(&d.sink));
 }
-int main(void)
+static void write_audio_fixture(const char *path)
 {
+    /* 48 kHz, joint stereo, 16 blocks, eight subbands, loudness. */
+    const uint8_t configuration[]={0x11,0x15,2,53};
+    uint8_t compressed[BT_L2CAP_MTU];
+    int16_t pcm[4*256];
+    size_t samples;
+    unsigned bytes=encode(configuration,35,4,compressed,sizeof(compressed),pcm,&samples);
+    assert(samples==sizeof(pcm)/sizeof(pcm[0]));
+    FILE *file=fopen(path,"wb");
+    assert(file && fwrite(configuration,1,sizeof(configuration),file)==sizeof(configuration));
+    assert(fwrite(compressed,1,bytes,file)==bytes && !fclose(file));
+}
+int main(int argc,char **argv)
+{
+    if(argc==2) {
+        write_audio_fixture(argv[1]);
+        return 0;
+    }
+    assert(argc==1);
     source_stream();
     audio_records();
     direct_audio_delivery();

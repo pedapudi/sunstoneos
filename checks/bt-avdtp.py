@@ -103,6 +103,8 @@ log+=run([cc,'-std=c11','-D_DEFAULT_SOURCE','-Wall','-Wextra','-Werror',*sanitiz
          'drivers/bluetooth/bt_l2cap.c','drivers/bluetooth/bt_sdp_server.c','drivers/bluetooth/bt_avdtp.c','checks/bt-avdtp.c',
          *[str(o) for o in objects],'-lm','-o',str(exe)])
 log+=run([str(exe)])
+fixture=a.output/'a2dp-fixture.bin'
+log+=run([str(exe),str(fixture)])
 avrcp=a.output/'bt-avrcp-model'
 log+=run([cc,'-std=c11','-Wall','-Wextra','-Werror',*sanitize,'-Iinclude','-Ichecks','-I'+str(a.output),
          'drivers/uart/a733_uart.c','drivers/bluetooth/bt_h4.c','drivers/bluetooth/bt_hci.c','drivers/bluetooth/bt_acl.c',
@@ -116,7 +118,7 @@ for name in ('bt_avdtp','bt_avrcp'):
     native.append(obj)
 (a.output/'model.log').write_text(log)
 manifest['commands']=commands
-manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,avrcp,*native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
+manifest['artifacts']={f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in [exe,avrcp,fixture,*native,*objects,a.output/'bt-ref.h',a.output/'l2cap-ref.h',a.output/'sdp-ref.h',a.output/'avdtp-l2cap-fixture.h']}
 manifest['compiler']={'path':cc,'sha256':hashlib.sha256(pathlib.Path(cc).read_bytes()).hexdigest()}
 manifest['result']='AVDTP SBC source and sink and AVRCP controller and target passed over UART/HCI/ACL/L2CAP with ASan/UBSan and freestanding AArch64 compilation. Physical interoperability remains unqualified.'
 (a.output/'results.json').write_text(json.dumps(manifest,indent=2)+'\n')

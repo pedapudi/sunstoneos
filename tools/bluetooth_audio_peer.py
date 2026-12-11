@@ -1,0 +1,469 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Emulate a Classic audio source, sink or AVRCP target through BlueZ.
+
+The board input contains a generated inquiry UUID, the profile and its
+duration. The optional private board selector is six address bytes in HCI
+order. It is never copied to the result.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import time
+
+import dbus
+import dbus.service
+
+from bluetooth_classic_peer import ClassicPeer
+from bluetooth_central import METHOD_SECONDS
+from bluetooth_hid_peer import BLUEZ, DEVICE, OBJECT_MANAGER, PROPERTIES, FixtureError, publish_input
+from bluetooth_peer import GLib, signal_add
+
+MEDIA = 'org.bluez.Media1'
+ENDPOINT = 'org.bluez.MediaEndpoint1'
+TRANSPORT = 'org.bluez.MediaTransport1'
+MPRIS = 'org.mpris.MediaPlayer2.Player'
+PATH = '/org/sunstoneos/bluetooth_audio_peer'
+SOURCE = '0000110a-0000-1000-8000-00805f9b34fb'
+SINK = '0000110b-0000-1000-8000-00805f9b34fb'
+CAPABILITIES = bytes.fromhex('3f ff 02 fa')
+RTP_HEADER = 12
+SBC_HEADER = 1
+MAX_FRAMES = 15
+
+
+def frame_length(data, offset):
+    """SBC header length and frame geometry from A2DP 1.3 §12.9."""
+    if len(data) - offset < 4 or data[offset] != 0x9c:
+        raise FixtureError('sbc-header')
+    geometry, pool = data[offset + 1:offset + 3]
+    blocks = 4 * (1 + ((geometry >> 4) & 3))
+    mode = (geometry >> 2) & 3
+    subbands = 8 if geometry & 1 else 4
+    channels = 1 if not mode else 2
+    if not 2 <= pool <= min(250, subbands * (16 if mode < 2 else 32)):
+        raise FixtureError('sbc-bitpool')
+    audio_bits = blocks * pool * (channels if mode < 2 else 1)
+    if mode == 3:
+        audio_bits += subbands
+    length = 4 + subbands * channels // 2 + (audio_bits + 7) // 8
+    if length > len(data) - offset:
+        raise FixtureError('sbc-length')
+    return length, blocks * subbands
+
+
+def split_frames(data):
+    offset = 0
+    while offset < len(data):
+        length, samples = frame_length(data, offset)
+        yield data[offset:offset + length], samples
+        offset += length
+
+
+def choose_sbc(capabilities, preference):
+    if len(capabilities) != 4 or len(preference) != 4:
+        raise FixtureError('sbc-capabilities')
+    fields = ((0, 0xf0), (0, 0x0f), (1, 0xf0), (1, 0x0c), (1, 0x03))
+    out = bytearray(4)
+    for byte, mask in fields:
+        option = capabilities[byte] & preference[byte] & mask
+        if not option:
+            raise FixtureError('sbc-format')
+        out[byte] |= option & -option
+    out[2] = max(capabilities[2], preference[2])
+    out[3] = min(capabilities[3], preference[3])
+    if not 2 <= out[2] <= out[3] <= 250:
+        raise FixtureError('sbc-bitpool')
+    return bytes(out)
+
+
+def packets(frames, mtu, timestamp, sequence, ssrc):
+    """Packetize complete frames. RTP sequence and timestamp use wire wrap."""
+    payload = bytearray()
+    samples = count = 0
+    for frame, samples_in_frame in frames:
+        if len(frame) > mtu - RTP_HEADER - SBC_HEADER:
+            raise FixtureError('media-mtu')
+        if count == MAX_FRAMES or len(payload) + len(frame) > mtu - RTP_HEADER - SBC_HEADER:
+            yield rtp_packet(payload, count, timestamp, sequence, ssrc)
+            timestamp = (timestamp + samples) & 0xffffffff
+            sequence = (sequence + 1) & 0xffff
+            payload.clear()
+            count = samples = 0
+        payload.extend(frame)
+        count += 1
+        samples += samples_in_frame
+    if count:
+        yield rtp_packet(payload, count, timestamp, sequence, ssrc)
+
+
+def rtp_packet(payload, count, timestamp, sequence, ssrc):
+    return (b'\x80\x60' + sequence.to_bytes(2, 'big') + timestamp.to_bytes(4, 'big') +
+            ssrc.to_bytes(4, 'big') + bytes([count]) + bytes(payload))
+
+
+def read_packet(packet):
+    header = RTP_HEADER + SBC_HEADER
+    if len(packet) <= header or packet[0] != 0x80 or packet[1] & 0x7f != 0x60:
+        raise FixtureError('rtp-header')
+    count = packet[RTP_HEADER]
+    if not 1 <= count <= MAX_FRAMES:
+        raise FixtureError('sbc-packet-header')
+    frames = list(split_frames(packet[header:]))
+    if len(frames) != count:
+        raise FixtureError('sbc-frame-count')
+    return packet[header:], count, sum(samples for _, samples in frames)
+
+
+class Refused(dbus.DBusException):
+    _dbus_error_name = 'org.bluez.Error.NotAuthorized'
+
+
+class Endpoint(dbus.service.Object):
+    def __init__(self, peer):
+        self.peer = peer
+        super().__init__(peer.bus, PATH + '/endpoint')
+
+    @dbus.service.method(ENDPOINT, in_signature='ay', out_signature='ay', sender_keyword='sender')
+    def SelectConfiguration(self, capabilities, sender):
+        self.peer.check_sender(sender)
+        return dbus.ByteArray(choose_sbc(bytes(capabilities), self.peer.capabilities))
+
+    @dbus.service.method(ENDPOINT, in_signature='oa{sv}', sender_keyword='sender')
+    def SetConfiguration(self, transport, properties, sender):
+        self.peer.check_sender(sender)
+        device = properties.get('Device')
+        if not device or int(properties.get('Codec', -1)) != 0:
+            raise Refused()
+        self.peer.claim(device, sender, pairing=False)
+        configuration = bytes(properties.get('Configuration', b''))
+        if choose_sbc(configuration, self.peer.capabilities) != configuration:
+            raise Refused()
+        if self.peer.transport and self.peer.transport != transport:
+            raise Refused()
+        self.peer.transport = transport
+        self.peer.state = properties.get('State', 'idle')
+        self.peer.loop.quit()
+
+    @dbus.service.method(ENDPOINT, in_signature='o', sender_keyword='sender')
+    def ClearConfiguration(self, transport, sender):
+        self.peer.check_sender(sender)
+        if self.peer.transport == transport:
+            self.peer.transport = None
+            self.peer.loop.quit()
+
+    @dbus.service.method(ENDPOINT, sender_keyword='sender')
+    def Release(self, sender):
+        self.peer.check_sender(sender)
+        self.peer.stop()
+
+
+class Player(dbus.service.Object):
+    def __init__(self, peer):
+        self.peer = peer
+        super().__init__(peer.bus, PATH + '/player')
+
+    def button(self, sender, operation):
+        self.peer.check_sender(sender)
+        if not self.peer.device or not self.peer.board_bonded:
+            raise Refused()
+        self.peer.record[operation] += 1
+        self.peer.loop.quit()
+
+    @dbus.service.method(MPRIS, sender_keyword='sender')
+    def Play(self, sender):
+        self.button(sender, 'play')
+
+    @dbus.service.method(MPRIS, sender_keyword='sender')
+    def Pause(self, sender):
+        self.button(sender, 'pause')
+
+    @dbus.service.method(MPRIS, sender_keyword='sender')
+    def Stop(self, sender):
+        self.button(sender, 'stop')
+
+
+def marker_record(uuid):
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<record><attribute id="0x0001"><sequence>'
+            f'<uuid value="{uuid}"/>'
+            '</sequence></attribute><attribute id="0x0005"><sequence>'
+            '<uuid value="0x1002"/></sequence></attribute></record>')
+
+
+class AudioPeer(ClassicPeer):
+    def __init__(self, args, record):
+        super().__init__(args, record)
+        self.transport = None
+        self.media = None
+        self.board_bonded = self.board_closed = False
+        self.endpoint_registered = self.player_registered = False
+        self.state = 'idle'
+        self.capabilities = CAPABILITIES
+        self.frames = b''
+        self.selector = None
+        self.devices = {}
+        if args.sbc:
+            fixture = args.sbc.read_bytes()
+            self.capabilities, self.frames = fixture[:4], fixture[4:]
+            if (choose_sbc(self.capabilities, CAPABILITIES) != self.capabilities or
+                    not self.frames):
+                raise FixtureError('sbc-fixture')
+        if args.peer_file:
+            selector = args.peer_file.read_bytes()
+            if len(selector) != 6 or not any(selector):
+                raise FixtureError('peer-selector')
+            self.selector = '/dev_' + '_'.join(f'{byte:02X}' for byte in reversed(selector))
+
+    def check_sender(self, sender):
+        if sender != self.bluez:
+            raise Refused()
+
+    def claim(self, device, sender, pairing):
+        self.check_sender(sender)
+        if self.selector is not None and str(device) != str(self.adapter) + self.selector:
+            raise Refused()
+        if self.device not in (None, device) or device in self.prior_bonds:
+            raise Refused()
+        properties = self.devices.get(device, {})
+        if (not properties.get('Connected') or properties.get('Trusted') or
+                'Bonded' not in properties or pairing == properties['Bonded']):
+            raise Refused()
+        if self.device is None:
+            self.device = self.created_bond = device
+        self.board_bonded = not pairing
+        self.loop.quit()
+
+    def added(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.changed(DEVICE, interfaces[DEVICE], [], path)
+
+    def changed(self, interface, changes, invalidated, path):
+        if path == self.transport and interface == TRANSPORT and 'State' in changes:
+            self.state = changes['State']
+            self.loop.quit()
+        if interface != DEVICE or not str(path).startswith(str(self.adapter) + '/'):
+            return
+        properties = self.devices.setdefault(path, {})
+        for name in ('Bonded', 'Connected', 'Trusted'):
+            if name in invalidated:
+                properties.pop(name, None)
+            if name in changes:
+                properties[name] = bool(changes[name])
+        if path == self.device:
+            self.board_bonded = properties.get('Bonded', False)
+            if 'Connected' in changes and not changes['Connected']:
+                self.board_closed = True
+            self.loop.quit()
+
+    def prepare(self):
+        self.setup()
+        self.media = self.interface(self.adapter, MEDIA)
+        self.bus.add_signal_receiver(self.changed, bus_name=BLUEZ, signal_name='PropertiesChanged',
+                                     dbus_interface=PROPERTIES, path_keyword='path')
+        self.bus.add_signal_receiver(self.added, bus_name=BLUEZ, signal_name='InterfacesAdded',
+                                     dbus_interface=OBJECT_MANAGER)
+        for path, interfaces in self.call(self.interface('/', OBJECT_MANAGER).GetManagedObjects).items():
+            self.added(path, interfaces)
+        if self.args.role != 'control':
+            self.endpoint = Endpoint(self)
+            profile_uuid = SOURCE if self.args.role == 'source' else SINK
+            self.call(self.media.RegisterEndpoint, dbus.ObjectPath(PATH + '/endpoint'),
+                      dbus.Dictionary({'UUID': profile_uuid, 'Codec': dbus.Byte(0),
+                                       'Capabilities': dbus.ByteArray(self.capabilities)}, signature='sv'))
+            self.endpoint_registered = True
+        if self.args.play:
+            self.player = Player(self)
+            self.call(self.media.RegisterPlayer, dbus.ObjectPath(PATH + '/player'),
+                      dbus.Dictionary({'PlaybackStatus': 'Stopped', 'CanControl': dbus.Boolean(True),
+                                       'CanPlay': dbus.Boolean(True), 'CanPause': dbus.Boolean(True)},
+                                      signature='sv'))
+            self.player_registered = True
+        self.register('audio_marker', self.fixture_uuid, ServiceRecord=marker_record(self.fixture_uuid))
+        self.enable('Pairable')
+        self.enable('Discoverable')
+        profile = {'source': 8, 'sink': 4, 'control': 16}[self.args.role]
+        publish_input(self.args.input, self.fixture_uuid.bytes[::-1] + bytes([profile, self.args.inquiry_periods]))
+
+    def transfer(self, sock, read_mtu, write_mtu):
+        digest = hashlib.sha256()
+        previous = None
+        next_packet = None
+        error = None
+        done = False
+        started = time.monotonic_ns()
+        source = self.args.role == 'source'
+        if source:
+            seed = int.from_bytes(os.urandom(10), 'big')
+            queue = packets(split_frames(self.frames), write_mtu, (seed >> 16) & 0xffffffff,
+                            seed & 0xffff, seed >> 48)
+
+        def advance(fd, events):
+            nonlocal done, error, previous, next_packet
+            del fd
+            try:
+                if source:
+                    if next_packet is None:
+                        next_packet = next(queue, None)
+                    if next_packet is None:
+                        done = True
+                    elif events & GLib.IO_OUT:
+                        if sock.send(next_packet) != len(next_packet):
+                            raise FixtureError('media-short-write')
+                        self.observe_packet(next_packet, digest)
+                        next_packet = None
+                elif events & GLib.IO_IN:
+                    packet = sock.recv(read_mtu)
+                    if len(packet) < RTP_HEADER + SBC_HEADER + 4:
+                        raise FixtureError('media-short-read')
+                    sequence = int.from_bytes(packet[2:4], 'big')
+                    timestamp = int.from_bytes(packet[4:8], 'big')
+                    if previous and previous != (sequence, timestamp):
+                        raise FixtureError('media-rtp-gap')
+                    samples = self.observe_packet(packet, digest)
+                    previous = ((sequence + 1) & 0xffff, (timestamp + samples) & 0xffffffff)
+                    done = self.record['packets'] == self.args.packets
+                if not done and events & (GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL):
+                    raise FixtureError('media-closed')
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            except (OSError, FixtureError) as failure:
+                error = failure
+                done = True
+            if done:
+                self.loop.quit()
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        sock.setblocking(False)
+        readiness = GLib.IO_OUT if source else GLib.IO_IN
+        watch = GLib.io_add_watch(sock.fileno(), GLib.PRIORITY_DEFAULT,
+                                  readiness | GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL, advance)
+        try:
+            self.wait(lambda: done, 'media-transfer')
+        finally:
+            if GLib.MainContext.default().find_source_by_id(watch):
+                GLib.source_remove(watch)
+        if error:
+            raise error
+        self.record['media_ns'] = time.monotonic_ns() - started
+        self.record['sbc_sha256'] = digest.hexdigest()
+        if self.args.digest and self.record['sbc_sha256'] != self.args.digest:
+            raise FixtureError('sbc-digest')
+
+    def observe_packet(self, packet, digest):
+        payload, count, samples = read_packet(packet)
+        digest.update(payload)
+        self.record['packets'] += 1
+        self.record['sbc_bytes'] += len(payload)
+        self.record['frames'] += count
+        return samples
+
+    def acquire(self, transport):
+        result = []
+
+        def completed(*reply):
+            result.append(reply)
+            self.loop.quit()
+
+        def failed(error):
+            result.append(error)
+            self.loop.quit()
+
+        transport.Acquire(reply_handler=completed, error_handler=failed, timeout=METHOD_SECONDS)
+        self.wait(lambda: result, 'acquire', min(self.deadline, time.monotonic() + METHOD_SECONDS))
+        if isinstance(result[0], dbus.DBusException):
+            raise result[0]
+        return result[0]
+
+    def run(self):
+        self.prepare()
+        self.record['stage'] = 'endpoint-registered'
+        if self.args.role in ('source', 'control'):
+            self.wait(lambda: self.device is not None, 'board-connection')
+            self.board_bonded = self.bond_present(self.properties())
+            self.wait(lambda: self.board_bonded, 'board-bond')
+        if self.args.role == 'control':
+            self.wait(lambda: self.record['play'] >= self.args.play, 'media-play')
+            self.wait(lambda: self.board_closed, 'board-disconnect')
+        else:
+            if self.args.role == 'source':
+                self.call(self.interface(self.device, DEVICE).ConnectProfile, SINK)
+            self.wait(lambda: self.transport is not None and self.board_bonded, 'media-config')
+            if self.args.role == 'sink':
+                self.state = self.call(self.interface(self.transport, PROPERTIES).Get, TRANSPORT, 'State')
+                self.wait(lambda: self.state == 'pending', 'media-start')
+            transport = self.interface(self.transport, TRANSPORT)
+            fd, read_mtu, write_mtu = self.acquire(transport)
+            self.record['stage'] = 'media-acquired'
+            try:
+                with socket.socket(fileno=fd.take()) as sock:
+                    self.transfer(sock, int(read_mtu), int(write_mtu))
+                    if self.args.play:
+                        self.wait(lambda: self.record['play'] >= self.args.play, 'media-play')
+                    self.wait(lambda: self.board_closed, 'board-disconnect')
+            finally:
+                if self.transport and not self.board_closed:
+                    self.call(transport.Release, cleanup=True)
+        self.record['bonded'] = self.board_bonded
+        self.record['stage'] = 'complete'
+
+    def close(self):
+        if self.bus is not None:
+            for registered, method, suffix in (
+                (self.endpoint_registered, 'UnregisterEndpoint', '/endpoint'),
+                (self.player_registered, 'UnregisterPlayer', '/player'),
+            ):
+                if registered:
+                    try:
+                        self.call(getattr(self.media, method), dbus.ObjectPath(PATH + suffix), cleanup=True)
+                    except (dbus.DBusException, FixtureError):
+                        self.record['cleanup_errors'].append(method)
+        super().close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--role', choices=('source', 'sink', 'control'), required=True)
+    parser.add_argument('--input', type=Path, required=True)
+    parser.add_argument('--peer-file', type=Path)
+    parser.add_argument('--inquiry-periods', type=int, default=8)
+    parser.add_argument('--sbc', type=Path)
+    parser.add_argument('--packets', type=int)
+    parser.add_argument('--play', type=int, default=0)
+    parser.add_argument('--digest')
+    parser.add_argument('--seconds', type=float, default=60)
+    parser.add_argument('--record', type=Path, required=True)
+    args = parser.parse_args()
+    if (args.seconds <= 0 or not 1 <= args.inquiry_periods <= 0x30 or args.play < 0 or
+            args.role == 'source' and not args.sbc or
+            args.role == 'sink' and (not args.packets or args.packets < 1) or
+            args.role == 'control' and not args.play):
+        parser.error('source requires SBC input, sink requires packets, and control requires plays')
+    record = {'stage': 'initial', 'packets': 0, 'frames': 0, 'sbc_bytes': 0, 'channels': 0,
+              'play': 0, 'pause': 0, 'stop': 0, 'bonded': False, 'cleanup_errors': []}
+    peer = None
+    try:
+        peer = AudioPeer(args, record)
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            signal_add(GLib.PRIORITY_DEFAULT, signum, peer.stop)
+        peer.run()
+    except FixtureError as error:
+        record['error'] = str(error)
+    except dbus.DBusException as error:
+        record['error'] = error.get_dbus_name() or 'dbus'
+    except (OSError, ValueError) as error:
+        record['error'] = type(error).__name__
+    finally:
+        if peer:
+            peer.close()
+        publish_input(args.record, (json.dumps(record, sort_keys=True) + '\n').encode())
+    return int(record['stage'] != 'complete' or bool(record['cleanup_errors']))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

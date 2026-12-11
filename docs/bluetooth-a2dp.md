@@ -179,6 +179,24 @@ specifications; those specification documents are not yet pinned in the source
 cache, so the check encodes them independently but has no pinned copy to
 compare against.
 
+## The BlueZ peer exercises both streaming roles
+
+The native audio qualification app selects a Classic peer by a generated
+inquiry UUID. Its A2DP input contains a four-byte SBC configuration followed
+by four complete frames from the pinned codec. The source sends those frames.
+The sink compares its input with the same bytes. Each role reports encryption,
+bond creation, media and a confirmed disconnect.
+[Native app](../apps/bluetooth-classic-audio-check/main.c)
+
+The host tool registers a temporary BlueZ MediaEndpoint1 and acquires the
+negotiated MediaTransport1 socket. Its source sends the fixture's SBC frames.
+Its sink checks frame geometry, successive RTP counters and the compressed
+data digest. Receipts contain media counts and timings. The fake D-Bus check
+exercises endpoint registration, transport transfer and cleanup with local
+packet sockets. The physical exchange remains unqualified.
+[Host tool](../tools/bluetooth_audio_peer.py), [fake D-Bus check](../tools/test-bluetooth-audio-peer.py),
+[BlueZ Media API](https://github.com/bluez/bluez/blob/5.85/doc/org.bluez.Media.rst)
+
 ## Remaining work
 
 - Content protection, delay reporting and fragmented signaling.
