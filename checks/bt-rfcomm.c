@@ -249,6 +249,10 @@ static void parameter_refusal(void)
     const uint8_t pn[]={14,0xf0,7,0,160,0,0,4};rexpect_mcc(&f,RFCOMM_PN,1,pn,8);
     uint8_t p[8];unsigned n=reference_frame(p,14,RFCOMM_DM|0x10,1,0,0,-1);rbytes(&f,p,n,0);
     assert(f.client.error==BT_RFCOMM_REFUSED && f.client.held_rx && f.registry.session[0]==&f.client);
+    assert(bt_rfcomm_close(&f.client,f.d.lower.f.now+1000)==1 && !f.client.held_rx);
+    l2close(&f);
+    assert(f.client.error==BT_RFCOMM_REFUSED && f.client.phase==BT_RFCOMM_CLOSED);
+    assert(bt_rfcomm_release(&f.client)==1 && !f.registry.session[0]);
 }
 int main(void)
 {

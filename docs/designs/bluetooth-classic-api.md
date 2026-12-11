@@ -46,7 +46,9 @@ profile's service discovery. After HID service discovery, the application
 receives the descriptor and the owner opens the control channel followed by
 the interrupt channel. HID input events carry the report bytes, including
 the report ID when the descriptor defines one. The SPP client discovers the
-server channel through SDP and exchanges data over RFCOMM.
+server channel through SDP and exchanges data over RFCOMM. A confirmed
+RFCOMM opening refusal closes the L2CAP channel and ACL link, then reports
+`SS_CLASSIC_PROFILE_REFUSED`.
 
 Borrow an event with `ss_classic_event` and release it with
 `ss_classic_event_release`. An application can copy the data before release

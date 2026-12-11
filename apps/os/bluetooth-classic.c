@@ -484,9 +484,18 @@ static int profiles(void)
             atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
         }
     }
-    if (classic.serial.phase != BT_RFCOMM_OFF && classic.serial.phase != BT_RFCOMM_CLOSED &&
-        bt_rfcomm_pump(&classic.serial) < 0)
+    struct bt_rfcomm *serial_link = &classic.serial;
+    if (serial_link->phase != BT_RFCOMM_OFF && serial_link->phase != BT_RFCOMM_CLOSED &&
+        bt_rfcomm_pump(serial_link) < 0 &&
+        !(classic.state == OPENING && serial_link->error == BT_RFCOMM_REFUSED))
         return -1;
+    if (classic.state == OPENING &&
+        (serial_link->error == BT_RFCOMM_REFUSED || serial_link->phase == BT_RFCOMM_CLOSED)) {
+        const unsigned status = serial_link->error == BT_RFCOMM_EXPIRED ?
+            SS_CLASSIC_OPERATION_TIMEOUT : SS_CLASSIC_PROFILE_REFUSED;
+        close_connecting(classic.acl.hci->transport.now, status);
+        return 1;
+    }
     const int serial = serial_events();
     if (serial > 0) ++classic.progress;
     return serial;
