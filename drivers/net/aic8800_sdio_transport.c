@@ -1,6 +1,7 @@
 /* Native bounded worker. Published register and protocol references are pinned
  * in docs/radio-transport.md; no Linux driver code or allocation is used. */
 #define AIC8800_SITE_FILE 4u
+#include "sunstone_stack_callbacks.h"
 #include "aic8800_sdio_transport.h"
 #include "aic8800_wire.h"
 #ifdef SUNSTONE_RADIO_CEILING
@@ -256,6 +257,7 @@ int aic8800_transport_init(struct aic8800_sdio_transport *t, struct sdio_card *c
 {
     if (aic8800_transport_init_refusals(t, c, cfg)) return 0;
     memset(t, 0, sizeof(*t));
+    SS_STACK_EMPTY_IF_DEAD(aic8800_sdio_transport.unclaimed_cb, aic8800_transport_set_unclaimed);
     t->card = c; t->config = *cfg; t->initialized = 1; return 1;
 }
 int aic8800_transport_setup(struct aic8800_sdio_transport *t, uint64_t deadline)
@@ -1002,7 +1004,7 @@ static int report_record(struct aic8800_sdio_transport *t, enum aic8800_dispatch
     uint8_t type, uint8_t has_msg, uint16_t id, const uint8_t *p, size_t record_bytes, size_t consumed)
 {
     if (t->dispatcher) {
-        if (!t->dispatch_record(t->dispatcher, kind, assoc_gen(t), type, has_msg, id, p, record_bytes)) {
+        if (!SS_STACK_LOAD(aic8800_sdio_transport.dispatch_record, t->dispatch_record)(t->dispatcher, kind, assoc_gen(t), type, has_msg, id, p, record_bytes)) {
             fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); return 0;
         }
     } else if (t->unclaimed_cb) {
@@ -1010,7 +1012,7 @@ static int report_record(struct aic8800_sdio_transport *t, enum aic8800_dispatch
             .transport_type = type, .has_message = has_msg, .message_id = id,
             .parameter_bytes = has_msg && record_bytes >= 16 ? aic8800_le16(p + 10) : 0,
             .parameters = has_msg && record_bytes >= 16 ? p + 16 : NULL };
-        t->unclaimed_cb(t->unclaimed_ctx, &ur);
+        SS_STACK_LOAD(aic8800_sdio_transport.unclaimed_cb, t->unclaimed_cb)(t->unclaimed_ctx, &ur);
     }
     return 1;
 }
@@ -1028,10 +1030,10 @@ static int deliver_data_cb(void *ctx, const struct aic8800_data_frame *frame, in
         }
 #endif
         if (t->dispatcher)
-            return t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_EAPOL, frame->generation,
+            return SS_STACK_LOAD(aic8800_sdio_transport.dispatch_event, t->dispatch_event)(t->dispatcher, AIC8800_DISPATCH_EAPOL, frame->generation,
                 NULL, frame->ethernet, frame->bytes);
     }
-    if (t->rx_cb) return t->rx_cb(t->rx_ctx, frame, has_seq, last);
+    if (t->rx_cb) return SS_STACK_LOAD(aic8800_sdio_transport.rx_cb, t->rx_cb)(t->rx_ctx, frame, has_seq, last);
     if (t->discarded_data != UINT64_MAX) ++t->discarded_data;
     return 1;
 }
@@ -1050,7 +1052,7 @@ static int drain_bootstrap_record(struct aic8800_sdio_transport *t, uint8_t *p, 
     trace_record(t, r.transport_type, r.has_message, r.message_id);
     if (t->firmware) {
         if (t->firmware->state == AIC8800_FW_FAULT) { fail(t, AIC8800_TRANSPORT_FIRMWARE_ERROR); return 0; }
-        if (t->codec_result == AIC8800_CODEC_UNRELATED && t->unclaimed_cb) t->unclaimed_cb(t->unclaimed_ctx, &r);
+        if (t->codec_result == AIC8800_CODEC_UNRELATED && t->unclaimed_cb) SS_STACK_LOAD(aic8800_sdio_transport.unclaimed_cb, t->unclaimed_cb)(t->unclaimed_ctx, &r);
     } else {
         int have = t->expected == SETUP_OPERATION ? t->setup_confirmed : t->have[t->expected];
         if (t->codec_result == AIC8800_CODEC_OK && !have) {
@@ -1064,7 +1066,7 @@ static int drain_bootstrap_record(struct aic8800_sdio_transport *t, uint8_t *p, 
                     .address = r.address, .value = r.value };
                 t->have[t->expected] = 1;
             }
-        } else if (t->unclaimed_cb) t->unclaimed_cb(t->unclaimed_ctx, &r);
+        } else if (t->unclaimed_cb) SS_STACK_LOAD(aic8800_sdio_transport.unclaimed_cb, t->unclaimed_cb)(t->unclaimed_ctx, &r);
     }
     t->cursor += r.consumed; advanced(t); return 1;
 }
@@ -1091,7 +1093,7 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
             trace_record(t, type, 0, 0);
             if (t->data) {
                 struct data_cb_ctx dctx = { .t = t, .now = now };
-                int rc = aic8800_data_rx(t->data, t, p, record_bytes, deliver_data_cb, &dctx);
+                int rc = aic8800_data_rx(t->data, t, p, record_bytes, SS_STACK_BIND(aic8800_data_rx.deliver, deliver_data_cb), &dctx);
                 if (rc == 1) goto advance;
                 if (rc == -2) { t->rx_paused = 1; break; }
                 if (rc < 0) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }
@@ -1124,7 +1126,7 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
                 diag_kind = valid ? AIC8800_DISPATCH_UNCLAIMED : AIC8800_DISPATCH_MALFORMED_UNCLAIMED;
             } else {
                 if (!valid) { t->codec_result = AIC8800_CODEC_MALFORMED; fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
-                if (taken_wi && t->dispatcher && t->dispatch_event_full(t->dispatcher) &&
+                if (taken_wi && t->dispatcher && SS_STACK_LOAD(aic8800_sdio_transport.dispatch_event_full, t->dispatch_event_full)(t->dispatcher) &&
                     (id == 0x1004 || id == 0x1802 || id == 0x1805 || (id == 0x1801 && parameters >= 1 && p[16]))) {
                     t->rx_paused = 1; break;
                 }
@@ -1146,12 +1148,12 @@ static void drain_rx(struct aic8800_sdio_transport *t, uint64_t now)
                     if (awaited && t->codec_result == AIC8800_CODEC_OK) slow_confirmation(t, now);
                     if (ev && t->dispatcher) {
                         int pushed = ev == AIC8800_WIFI_EVENT_SCAN
-                            ? t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_SCAN, assoc_gen(t),
+                            ? SS_STACK_LOAD(aic8800_sdio_transport.dispatch_event, t->dispatch_event)(t->dispatcher, AIC8800_DISPATCH_SCAN, assoc_gen(t),
                                 &t->wifi->result, t->wifi->result.frame, t->wifi->result.frame_bytes)
-                            : t->dispatch_event(t->dispatcher, AIC8800_DISPATCH_STATION, assoc_gen(t),
+                            : SS_STACK_LOAD(aic8800_sdio_transport.dispatch_event, t->dispatch_event)(t->dispatcher, AIC8800_DISPATCH_STATION, assoc_gen(t),
                                 &t->wifi->station_event, t->wifi->station_event.payload, t->wifi->station_event.bytes);
                         if (pushed <= 0) { fail(t, AIC8800_TRANSPORT_MESSAGE_ERROR); break; }
-                    } else if (ev && t->unclaimed_cb) t->unclaimed_cb(t->unclaimed_ctx, &r);
+                    } else if (ev && t->unclaimed_cb) SS_STACK_LOAD(aic8800_sdio_transport.unclaimed_cb, t->unclaimed_cb)(t->unclaimed_ctx, &r);
                     if (ev == AIC8800_WIFI_EVENT_STATION && t->data && t->data->state != AIC8800_DATA_IDLE) {
                         aic8800_data_observe(t->data, t, now);
                         if (t->data->state == AIC8800_DATA_FAULT) { fail(t, AIC8800_TRANSPORT_DATA_ERROR); break; }

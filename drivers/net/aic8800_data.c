@@ -1,5 +1,6 @@
 /* Native packet worker; source ABI and supported receive profile are documented
  * in docs/radio-data.md. No allocation, Linux code, retry loop or key handling. */
+#include "sunstone_stack_callbacks.h"
 #include "aic8800_data.h"
 #include "aic8800_wire.h"
 #include "aic8800_security.h"
@@ -334,7 +335,7 @@ int aic8800_data_rx(struct aic8800_data *d,const void *owner,uint8_t *record,siz
             const size_t length=be16(m+at+12),used=14+length,next=used==n-at?n:at+((used+3)&~(size_t)3);
             uint8_t hdr[12];memcpy(hdr,m+at,12);uint8_t *eth=m+at+8;memcpy(eth,hdr,12);
             frame.ethernet=eth;frame.bytes=(uint16_t)(length+6);
-            if(cb&&cb(ctx,&frame,at!=header,next==n)<0)return -1;
+            if(cb&&SS_STACK_CALL(aic8800_data_rx.deliver, cb)(ctx,&frame,at!=header,next==n)<0)return -1;
             at=next;
         }
         goto stats;
@@ -350,7 +351,7 @@ int aic8800_data_rx(struct aic8800_data *d,const void *owner,uint8_t *record,siz
     memcpy(eth,da,6);memcpy(eth+6,sa,6);
     frame.ethernet=eth;frame.bytes=(uint16_t)bytes;frame.eapol=(uint8_t)control;
     if(cb){
-        int rc=cb(ctx,&frame,0,1);
+        int rc=SS_STACK_CALL(aic8800_data_rx.deliver, cb)(ctx,&frame,0,1);
         if(rc==0&&control){memcpy(eth,saved,12);return -2;}
         if(rc<0)return -1;
     }

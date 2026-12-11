@@ -1,4 +1,5 @@
 #define AIC8800_SITE_FILE 2u
+#include "sunstone_stack_callbacks.h"
 #include "aic8800_supplicant_port.h"
 #include "aic8800_supplicant.h"
 #include "utils/common.h"
@@ -67,7 +68,7 @@ char *os_strdup(const char *s){size_t n=os_strlen(s)+1;char *p=os_malloc(n);if(p
 int os_get_random(unsigned char *p,size_t n)
 {
     if(!active||!active->config.entropy||!n||n>256)return -1;
-    if(active->config.entropy(active->config.entropy_context,p,n)!=1){aic8800_security_zero(p,n);aic8800_supplicant_stop(active);return -1;}return 0;
+    if(SS_STACK_LOAD(aic8800_supplicant_config.entropy, active->config.entropy)(active->config.entropy_context,p,n)!=1){aic8800_security_zero(p,n);aic8800_supplicant_stop(active);return -1;}return 0;
 }
 int os_get_reltime(struct os_reltime *t)
 {
@@ -105,7 +106,7 @@ int aic8800_supplicant_os_timer(struct aic8800_supplicant *s)
 {
     if(active!=s)return 0;
     for(unsigned i=0;i<AIC8800_SUPPLICANT_TIMERS;++i)if(s->timers[i].handler&&s->timers[i].due<=s->last_now){
-        struct aic8800_supplicant_timer t=s->timers[i];s->timers[i]=(struct aic8800_supplicant_timer){0};t.handler(t.context,t.argument);return 1;}
+        struct aic8800_supplicant_timer t=s->timers[i];s->timers[i]=(struct aic8800_supplicant_timer){0};SS_STACK_LOAD(aic8800_supplicant_timer.handler, t.handler)(t.context,t.argument);return 1;}
     return 0;
 }
 
