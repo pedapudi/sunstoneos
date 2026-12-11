@@ -21,7 +21,8 @@ from sd_status_fixture import backup_status
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/card.py', 'tools/card-boot.py', 'tools/boot-slots.py', 'tools/storage-update.py',
                 'apps/sd-backup-probe/input.py', 'checks/sd_status_fixture.py', 'tools/card_ddr_layout.py',
-                'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'drivers/clock/a733_cpu_clock.c']
+                'tools/prepare-microsd-boot.py', 'tools/sunstone-image-link.py', 'tools/session_lifetime.py',
+                'drivers/clock/a733_cpu_clock.c']
 GATE_RUNS = [[
     '--image', '{elf:card-profile}',
     '--link-check', '{build:card-profile}/os-image/sunstone-a733-os-hello/link-check.json',
@@ -273,7 +274,8 @@ def main():
     thermal_offset = card.host.session_decode(original)['offsets'][card.host.THERMAL]
     invalid = [(name, offset, fmt, value) for name, offset, fmt, value in (
         ('minimum-reload',112,'Q',1),('maximum-recovery',120,'Q',1),('guard',128,'Q',1),('reset-by',136,'Q',1),
-        ('RTC-control',144,'I',1),('RTC-divider',148,'I',1),('RTC-source',152,'I',1),('lifetime',156,'I',3601),
+        ('RTC-control',144,'I',1),('RTC-divider',148,'I',1),('RTC-source',152,'I',1),
+        ('thermal-table-size',156,'I',card.host.session_lifetime.MAX_SECONDS),
         ('deadline',160,'Q',1),('session-start',168,'Q',1),('reload-after',176,'Q',1),
         ('topology',184,'Q',0),('cold-master',192,'Q',0),('memory-authority',200,'Q',0),('recovery-authority',208,'Q',0),
         ('host-authority',408,'Q',1),('radio-authority',352,'Q',1),('prefix-reserved',582,'B',1),
@@ -289,6 +291,10 @@ def main():
         except ValueError:pass
         else:raise AssertionError('Native session invariant accepted: '+name)
     passed('cold-native-prefix-and-thermal-invariants-%d-refusals' % len(invalid))
+    extended = bytearray(original)
+    struct.pack_into('<I', extended, 156, 3601)
+    card.cold_profile(bytes(extended), base.image, linked)
+    passed('extended-cold-session-lifetime')
     # Refusals run before the model applies any plan.
     refusal(base,args.output,'model-without-explicit-flag',{'model_fixture':False})
     refusal(base,args.output,'bad-link-report',report_edit=lambda d:d.update(build_id='0'*64))
