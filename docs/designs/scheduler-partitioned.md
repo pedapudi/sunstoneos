@@ -908,6 +908,14 @@ numerical ordering, and no application header enters the OS.
 
 ## One-shot local timers replace periodic scheduler ticks
 
+After the counter epoch is published, CPU0 reads time from the architectural
+counter as the other cores do. Its periodic PPI30 still processes CPU0's
+task deadlines and equal-priority slices and wakes the idle task that
+reclaims deleted tasks. Performance fixtures also sample on that interrupt.
+An event-driven CPU0 timer needs a compare for its own deadlines and slices
+and an explicit wake when deletion leaves work for the idle task. The
+precise-wait compare on PPI27 already rearms for published CPU0 waits.
+
 Status: CPUs 1-7 arm their own timers in every partitioned-scheduler image on
 AArch64; CPU0 keeps its periodic 1 ms tick. The board run that showed this
 (entry 1794692009857062646-48facc67, `docs/evidence/scheduler.jsonl`) halved the
