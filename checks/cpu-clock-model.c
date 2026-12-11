@@ -594,6 +594,117 @@ static void top_cases(void)
     puts("PASS top operating points: step 1 at 800 mV with a flickering lock, whole-millisecond settle, "
          "CPU-B 2002 and CPU-L 1794 MHz, DSU 1274 MHz after both with no voltage write, DSU refusals");
 }
+
+static void expect_rates(unsigned little,unsigned big,unsigned dsu,unsigned l_mv,unsigned b_mv)
+{
+    assert(rate(A733_CPU_LITTLE)==(uint64_t)little*1000000);
+    assert(rate(A733_CPU_BIG)==(uint64_t)big*1000000);
+    assert(rate(A733_CPU_DSU)==(uint64_t)dsu*1000000);
+    assert(selector_uv(pm.pmic[REG_DCDC5])==l_mv*1000);
+    assert(selector_uv(pm.pmic[REG_DCDC3])==b_mv*1000);
+    assert(released());
+}
+
+static void set_rates(const struct a733_cpu_clock_grant *grant,unsigned little,unsigned big,unsigned dsu)
+{
+    board33(grant);
+    assert(settle_run(A733_CPU_BIG,big)==A733_CPU_CLOCK_COMPLETE);
+    assert(settle_run(A733_CPU_LITTLE,little)==A733_CPU_CLOCK_COMPLETE);
+    assert(settle_run(A733_CPU_DSU,dsu)==A733_CPU_CLOCK_COMPLETE);
+    cm.count=cm.writes=0;
+}
+
+static void expect_steps(const unsigned *domains,size_t count)
+{
+    for(size_t i=0;i<count;++i) {
+        assert(run(400)==A733_CPU_CLOCK_COMPLETE);
+        assert(cpu.cluster==domains[i] && released());
+        covered();
+    }
+    assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
+}
+
+static void thermal_steps(void)
+{
+    const struct a733_cpu_clock_grant top={77,3,{1794,2002},20,0};
+    static const unsigned reduce[]={A733_CPU_DSU,A733_CPU_BIG,A733_CPU_LITTLE};
+    static const unsigned restore[]={A733_CPU_LITTLE,A733_CPU_DSU,A733_CPU_BIG};
+    set_rates(&top,1794,2002,1274);
+    assert(heat(95000)==A733_THERMAL_THROTTLE);
+    expect_steps(reduce,3);
+    expect_rates(1196,1404,910,800,800);
+    assert(pmic_writes()==2 && cm.writes==15 && cpu.changes==17);
+    assert(heat(100000)==A733_THERMAL_THROTTLE);
+    cm.count=cm.writes=0;
+    expect_steps(reduce,3);
+    expect_rates(1014,1014,598,800,800);
+    assert(!pmic_writes() && cm.writes==15 && cpu.changes==17);
+    assert(heat(89000)==A733_THERMAL_THROTTLE && a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
+    assert(heat(87000)==A733_THERMAL_NORMAL);
+    expect_steps(restore,3);
+    expect_rates(1794,2002,1274,1000,1050);
+    assert(cpu.changes==14);
+
+    /* Heat arrives after the confirmed upward voltage write but before the
+     * clock switch. The existing clock stays low and the supply settles. */
+    set_rates(&top,1794,2002,1274);
+    assert(heat(95000)==A733_THERMAL_THROTTLE);
+    expect_steps(reduce,3);
+    assert(heat(87000)==A733_THERMAL_NORMAL);
+    assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_PENDING);
+    for(unsigned i=0;cpu.rail_uv[A733_CPU_LITTLE]==800000 && i<400;++i)
+        assert(run(1)==A733_CPU_CLOCK_PENDING);
+    assert(cpu.rail_uv[A733_CPU_LITTLE]==1000000);
+    assert(heat(95000)==A733_THERMAL_THROTTLE);
+    assert(run(400)==A733_CPU_CLOCK_REFUSED);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE);
+    expect_rates(1196,1404,910,800,800);
+
+    /* Heat can clear while a refusal releases its tokens. It still leaves
+     * the original rate eligible for restore in this cool interval. */
+    assert(heat(87000)==A733_THERMAL_NORMAL);
+    assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_PENDING);
+    assert(heat(95000)==A733_THERMAL_THROTTLE);
+    for(unsigned i=0;cpu.state!=12 && i<400;++i)assert(run(1)==A733_CPU_CLOCK_PENDING);
+    assert(cpu.state==12 && cpu.heat_cancelled);
+    assert(heat(87000)==A733_THERMAL_NORMAL);
+    assert(run(400)==A733_CPU_CLOCK_REFUSED && !cpu.restore_failed);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && rate(A733_CPU_LITTLE)==1794000000);
+    assert(heat(95000)==A733_THERMAL_THROTTLE);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE);
+    expect_rates(1196,1404,910,800,800);
+
+    /* A close may need a DSU change before the one reserved CPU-B change. */
+    cpu.closing=cpu.reserve_close=1;cpu.changes=1;
+    assert(a733_cpu_clock_return_big(&cpu,pm.now+120000)==A733_CPU_CLOCK_PENDING);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.changes==1 && rate(A733_CPU_DSU)==598000000);
+    assert(a733_cpu_clock_return_big(&cpu,pm.now+120000)==A733_CPU_CLOCK_PENDING);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && !cpu.changes);
+    expect_rates(1196,1014,598,800,800);
+    assert(a733_cpu_clock_return_big(&cpu,pm.now+120000)==A733_CPU_CLOCK_READY);
+
+    /* Begin with a DSU above the cap of even the intermediate CPU-B point. */
+    const struct a733_cpu_clock_grant constrained={77,3,{1404,2002},5,0};
+    set_rates(&constrained,1404,2002,1066);
+    cpu.closing=cpu.reserve_close=1;cpu.changes=1;
+    assert(a733_cpu_clock_return_big(&cpu,pm.now+120000)==A733_CPU_CLOCK_PENDING);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && cpu.changes==1 && rate(A733_CPU_DSU)==910000000);
+    assert(a733_cpu_clock_return_big(&cpu,pm.now+120000)==A733_CPU_CLOCK_PENDING);
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE && !cpu.changes);
+    expect_rates(1404,1014,910,840,800);
+
+    /* A refused DSU step still allows an independent DCDC3 reduction.
+     * DCDC5 stays high if the requested CPU-L rate would violate the ratio. */
+    set_rates(&top,1794,2002,1274);
+    *word(PLL(A733_CPU_DSU)+4)|=1u<<29;
+    assert(heat(95000)==A733_THERMAL_THROTTLE);
+    assert(run(400)==A733_CPU_CLOCK_REFUSED && released());
+    assert(run(400)==A733_CPU_CLOCK_COMPLETE);
+    assert(run(400)==A733_CPU_CLOCK_REFUSED && released());
+    expect_rates(1794,1404,1274,1000,800);
+    assert(a733_cpu_clock_poll(&cpu)==A733_CPU_CLOCK_READY);
+    puts("PASS bin-4 thermal steps, interrupted restore, independent domains and reserved return");
+}
 /* A fresh image in the same lifetime: the driver and policy start again with
  * a new grant; the clock words, the PMIC and the rail ledger keep their
  * state. */
@@ -1108,6 +1219,7 @@ int main(int argc,char **argv)
     assert(a733_cpu_clock_parked(&cpu));cm.read_ns=0;cm.stuck_update=1;
     assert(a733_cpu_clock_burst(&cpu,200)==A733_CPU_CLOCK_RETAINED && cpu.failed);
     top_cases();
+    thermal_steps();
     lifetime_cases();
     puts("PASS CPU clock: report, bins, grant records, grant and thermal-policy admission, "
          "voltage-before-frequency raise, frequency-before-voltage lowering, DSU rail share, throttle and "

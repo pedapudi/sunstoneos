@@ -1,6 +1,10 @@
 # Thermal transitions and E902 management need separate ownership proofs
 
-Status: **open**. The thermal driver is implemented (see below) and finite acquisition is board-qualified; thermal transitions, protection, top-point transitions and E902 management are a proposed qualification sequence. This document authorizes no voltage, power-domain, sleep or board operation. It is for the coordinator and the processor lifecycle owners.
+Finite thermal acquisition and the bin-4 intermediate clock step and recovery
+are board-qualified. The clock result covers real CPU heating with the fixture's
+44 °C passive threshold and the returning profile's 70 °C critical limit.
+Production trip, floor and critical shutdown qualification remain open.
+[Board status and records](../status/power-thermal.md)
 
 ## Reuse finite acquisition evidence before testing protection
 
@@ -11,7 +15,9 @@ critical status, deferred interrupt handling and stale-sample protection.
 [The thermal reference](../thermal.md) pins the five-channel layout and IRQ71.
 The OS CPU limit can lower the critical trip, and cannot raise the normal
 110 °C critical threshold. The existing qualification limit is 70 °C.
-These are implemented mechanisms; physical transitions remain unqualified.
+The real-heat fixture confirms available intermediate points, PMIC selectors,
+the return to top during the workload, and restoration of the persistent
+selectors after native retirement.
 
 Before another thermal image, compare the driver's complete startup,
 threshold, IRQ acknowledgement and configured-disable sequences against the

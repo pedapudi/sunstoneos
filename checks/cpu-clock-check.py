@@ -335,7 +335,7 @@ def main():
                  'ret = clk_set_rate(clk, freq);']:
         assert term in dsu, term
     assert 'regulator_set' not in dsu
-    assert 'cap=fast*3u/4u;' in driver and 'cap-=cap%26000000u;' in driver
+    assert 'cap=(little>big ? little : big)*3u/4u;' in driver and 'return cap-cap%26000000u;' in driver
     # The throttle ceiling needs 800 mV in every column of both clusters.
     header = read(ROOT / 'include/a733_cpu_clock.h')
     assert '#define A733_CPU_CLOCK_THROTTLE_MHZ 1014u' in header

@@ -517,31 +517,19 @@ on either side.
 - An application on the A76 cores has no real-time set yet; the board order
   holds only A55 cores.
 
-## Tickless idle needs a cross-core sleep protocol
+## Tickless idle on core 0
 
-Status: open. Enabling the upstream generic path does not work on this port. In
-the pinned upstream `tasks.c`, `prvGetExpectedIdleTime` rejects an idle ready list
-longer than one (this configuration has eight idle tasks); `vTaskSuspendAll` keeps
-the task lock until `xTaskResumeAll`, so sleeping within it extends a global lock
-hold through the sleep. In the same file, `vTaskStepTick` requires scheduler suspension when stepping
-to the next delayed-task expiry; and `xTaskGetTickCountFromISR` reads global time
-with local masking. These anchors refer to the source pinned by
-[the source lock](../../sources.lock.json) before project patches. The partitioned
-fork rejects `configUSE_TICKLESS_IDLE` at compile time.
+With local timers enabled, each core reads time from the architectural counter.
+A device IRQ can wake a secondary and its local timeout remains based on that
+counter. Core 0's periodic timer still serves time slicing, idle task reclamation
+and performance-mode timing. A one-shot timer must preserve those duties and the
+returning session's deadlines.
 
-An idle secondary can receive a device IRQ and wake a task pinned to itself without
-an SGI to CPU0, so the task could observe stale ticks and install an incorrect
-timeout while CPU0's timer is suppressed. A wake request to CPU0 alone does not
-close this race. The design needs a privileged EL1 idle entry, a generation number
-for each sleep attempt and acknowledgment from every idle core. Remote IRQ entry
-must atomically cancel admission or wake CPU0 before running callbacks. CPU0
-corrects global ticks from the generic counter, restores the periodic compare and
-publishes the awake generation before remote callbacks proceed. No kernel lock
-remains held across WFI or an acknowledgment wait. Active-idle task reclamation and
-returning-session deadlines stay live during suppression. Evidence needed:
-idle-window PPI and SGI counts per core, elapsed-counter versus global-tick
-agreement, pending-IRQ race coverage, repeated sleep and wake transitions, and
-temperature or power.
+Builds without local timers use the periodic tick as the shared time base.
+Suppressing that tick would require a secondary waking on an IRQ to reconcile
+its timeouts with the restarted time base. The partitioned scheduler refuses
+FreeRTOS's generic `configUSE_TICKLESS_IDLE` path, which assumes one idle task
+and keeps the task lock held across sleep.
 
 ## High-resolution deadlines use a separate compare consumer
 
