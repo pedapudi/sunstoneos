@@ -247,6 +247,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')
+    # The memory benchmark records the time spent in the allocator's two preparation passes.
+    public_calls.add('sunstone_memory_acquire_measured')
     # POSIX's clocks, which the OS implements over its wall clock (include/sunstone_time.h, runtime/wallclock.c).
     public_calls |= {'clock_gettime', 'clock_getres'}
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy

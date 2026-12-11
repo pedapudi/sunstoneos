@@ -27,6 +27,7 @@ struct request {
     uint64_t bytes, base;      /* base: the address to release, or for an acquire the one it must start at (0 anywhere) */
     unsigned access, release, held;   /* held: memory a device class takes and gives back (os_memory_held_acquire) */
     int status;
+    struct os_memory_prepare_times *times;
     TaskHandle_t waiter;
     struct request *next;
     atomic_int done;
@@ -54,7 +55,7 @@ static void serve(struct request *r)
     TaskHandle_t waiter = r->waiter;
     r->status = status_of(r->release ? os_large_release(r->base, r->held) :
                           r->held ? os_large_acquire_held(r->bytes, r->access, &r->base) :
-                          os_large_acquire(r->bytes, r->access, r->base, &r->base));
+                          os_large_acquire(r->bytes, r->access, r->base, &r->base, r->times));
     atomic_store_explicit(&r->done, 1, memory_order_release);
     xTaskNotifyGiveIndexed(waiter, SS_NOTIFY_REQUEST_WAIT);
     if (waiter == os_application_main_task()) os_application_wake_task(waiter);
@@ -109,14 +110,16 @@ static int post(struct request *r)
     __asm__ volatile("isb" ::: "memory");
     return r->status;
 }
-int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
+int sunstone_memory_acquire_measured(uint64_t bytes, unsigned access, void **base, struct os_memory_prepare_times *times)
 {
     if (!base) return SS_MEMORY_INVALID;
-    struct request r = {.bytes = bytes, .access = access};
+    struct request r = {.bytes = bytes, .access = access, .times = times};
     const int status = post(&r);
     if (status == SS_MEMORY_OK) *base = (void *)(uintptr_t)r.base;
     return status;
 }
+int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
+{ return sunstone_memory_acquire_measured(bytes, access, base, NULL); }
 int ss_memory_release(void *base)
 {
     struct request r = {.base = (uintptr_t)base, .release = 1};

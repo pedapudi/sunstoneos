@@ -492,7 +492,8 @@ static const struct umem_space_ops space_ops = {UMEM_SPACE_CPU, space_map, space
 #define HELD 0x80u
 _Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)),
                "the held mark is outside the access bits");
-static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, uint64_t *base)
+static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, uint64_t *base,
+                   struct os_memory_prepare_times *times)
 {
     const unsigned cpu = access & (APP_REGION_READ | APP_REGION_WRITE), uncached = access & SS_ACCESS_UNCACHED;
     /* The CPU reads all memory. Write-back GPU output is not CPU-writable, because an evicted CPU line would overwrite
@@ -507,7 +508,21 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, 
                              .flags = at ? UMEM_AT : 0, .policy = uncached ? UMEM_NC : UMEM_WB};
     int s = umem_alloc(&ledger, &r, &b);
     if (s) return s;
-    while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) {}
+    if (times) {
+        /* Each new acquire zeroes its entire extent before issuing any clean. */
+        const uint64_t blocks = b.bytes / APP_REGION_BLOCK, start = ss_counter_ticks();
+        uint64_t after_zero = 0, step = 0;
+        do {
+            s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK);
+            if (++step == blocks) after_zero = ss_counter_ticks();
+        } while (s == 0);
+        if (s == 1) *times = (struct os_memory_prepare_times){
+            .zero_ticks = after_zero - start,
+            .clean_ticks = step > blocks ? ss_counter_ticks() - after_zero : 0,
+        };
+    } else {
+        while ((s = umem_prepare_step(&ledger, &b, APP_REGION_BLOCK)) == 0) {}
+    }
     uint64_t address;
     if (s < 0 || (s = umem_map(&ledger, &b, &space_ops, &space, 0, b.bytes, cpu, &address)) != UMEM_OK) {
         (void)umem_free(&ledger, &b);
@@ -516,10 +531,11 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint64_t at, 
     *base = address;
     return UMEM_OK;
 }
-int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base)
-{ return acquire(bytes, access, 0, at, base); }
+int os_large_acquire(uint64_t bytes, unsigned access, uint64_t at, uint64_t *base,
+                     struct os_memory_prepare_times *times)
+{ return acquire(bytes, access, 0, at, base, times); }
 int os_large_acquire_held(uint64_t bytes, unsigned access, uint64_t *base)
-{ return acquire(bytes, access, 1, 0, base); }
+{ return acquire(bytes, access, 1, 0, base, NULL); }
 /* Only an extent that os_large_acquire mapped has the space's mapping record, so the stack, the regions and the NPU pool,
  * which admission placed, are refused. Memory that a device space maps, such as a GPU queue's lease, stays: the ledger
  * would refuse to free it, so the CPU mapping is left as it is. Memory a device class holds is given back only by that
