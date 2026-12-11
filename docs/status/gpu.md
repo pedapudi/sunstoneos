@@ -81,7 +81,7 @@ CPU-only placement remains selected. [Operand layout and CPU placement](../desig
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-48 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+49 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -133,4 +133,5 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1796959219180315979-11ccdc10` | 2026-12-11 | 3-1 | `35a6881b64af` | returned | passed | run_total 23.334 s, completed_jobs 194 jobs, verified_words 130 words, complete_phase_samples 96 samples, ordinary_warm_rtt_p50 130.542 µs, timed_warm_rtt_p50 136.125 µs, warm_kick_to_kccb_lower_p50 27.083 µs, warm_kick_to_kccb_upper_p50 28.75 µs, warm_kick_to_pre_p50 42.646 µs, warm_kccb_to_pre_p50 14.754 µs, warm_pre_to_post_p50 61.714 µs, idle_reissue_gap_p50 1890.75 µs, idle_kick_to_pre_p50 36.722 µs, idle_kccb_to_pre_p50 15.021 µs, switch_kick_to_pre_p50 44.929 µs, switch_kccb_to_pre_p50 14.762 µs |
 | `1797014810677471893-7e725019` | 2026-12-11 | 3-1 | `69e48a6d26e7` | returned | passed | run_total 25.729 s, serial_rtt_p50 103.1 µs, pipelined_per_job 103.8 µs, batch8_per_job 15 µs, batch64_per_job 3.72 µs, batch8_rate 66626 jobs/s, batch64_rate 268832 jobs/s, irq_to_wait_return_p50 6.708 µs, busy_retries 1 |
 | `1797014866560074186-57edbfcc` | 2026-12-11 | 3-1 | `55d6b82a9d0e` | returned | passed | run_total 23.686 s, kick_to_pre_idle_p50 36.4 µs, kick_to_pre_warm_p50 44.6 µs, pre_to_post_p50 61.6 µs, ordinary_warm_rtt_p50 102.6 µs, cdm_running_before 32 /32 |
+| `1797015642069763749-c088aef2` | 2026-12-11 | 3-1 | `98d613f839fd` | returned | passed | run_total 25.803 s, serial_rtt_p50 103.167 µs, batch8_per_job 15.009 µs, batch64_per_job 3.714 µs, batch64_rate 269265 jobs/s, busy_retries 0, irq_to_wait_return_p50 6.625 µs, submit_wall_p50 3.917 µs |
 <!-- evidence-table:end -->
