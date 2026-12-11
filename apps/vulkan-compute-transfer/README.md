@@ -44,3 +44,24 @@ for the result. The little-endian fields in `workload.h` record the Vulkan
 status, its source line when there is a failure, the submission and fence
 counts, and the comparison results. The GPU receipt accounts for the two
 completed jobs.
+
+## Filter eight RGBA images in one submission
+
+`filter.comp` applies a 32-tap horizontal filter to each 128 × 64 RGBA image.
+One invocation reads the taps in source order and accumulates four channel
+sums. The CPU rewrites the same input allocation before each round and checks
+every output channel against integer arithmetic. Each sample and weight is a
+positive integer, and the maximum sum is below 2²⁴. The resulting floats are
+exact for this input range.
+
+The fixture records one command buffer per image and submits all eight with
+one fence. It reports the total GPU KICK count and measures queue submit and
+submit-to-fence time for four rounds after a warmup. CPU preparation and
+verification are outside those intervals. Each round contributes eight jobs
+to the receipt, including the warmup. Each measured job performs 1,048,576 MACs.
+
+Compile and validate `filter.comp` for Vulkan 1.1 with `glslangValidator -V
+--target-env vulkan1.1 -S comp` and `spirv-val --target-env vulkan1.1`.
+Append `--filter` to the host command and pass the compiled filter shader.
+For the board, pass the shader and a four-byte `fir1` input in that order,
+reserve 320 result bytes, and set `--decoder apps/vulkan-compute-transfer/host.py`.
