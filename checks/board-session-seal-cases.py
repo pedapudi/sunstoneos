@@ -13,6 +13,8 @@ def load(image, kind):
     with image.open('rb') as file:
         elf=ELFFile(file);candidates=defaultdict(set);definitions=defaultdict(set);layouts={}
         for symbol in elf.get_section_by_name('.symtab').iter_symbols():
+            if symbol.name=='board' and symbol['st_info']['bind']!='STB_GLOBAL':
+                continue
             if symbol['st_value']:candidates[symbol.name].add(int(symbol['st_value']))
         for cu in elf.get_dwarf_info().iter_CUs():
             unit=cu.get_top_DIE().attributes['DW_AT_name'].value.decode()
