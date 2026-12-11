@@ -113,7 +113,12 @@ static enum os_quiesce_result clock_quiesce_step(struct os_quiesce *q)
 static struct os_quiesce clock_quiesce={.owner=OS_QUIESCE_CPU_CLOCK,
     .order=OS_QUIESCE_CLOCK,.step=clock_quiesce_step};
 int os_cpu_quiesce_register(void)
-{return !os_granted(OS_GRANT_CPU_CLOCK)||os_quiesce_register(&clock_quiesce);}
+{
+    if(!os_granted(OS_GRANT_CPU_CLOCK))return 1;
+    SS_STACK_TARGET(os_quiesce.step, clock_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    return os_quiesce_register(&clock_quiesce);
+}
 /* Emit once per change of return step, owner phase or driver state. The
  * thermal owner is the sole writer; repeated pending polls add no marker. */
 static void return_clock_progress(unsigned step)

@@ -516,6 +516,8 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
 {
     const struct os_session *s=os_session_admitted();
     if(!s||!board_live(NULL)||!allocate()||audio->handle||!configure(c))return 0;
+    SS_STACK_TARGET(os_quiesce.step, audio_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&audio_quiesce))return 0;
     const struct os_audio_session *a=&s->audio;
     uint64_t deadline=board.session.deadline_us,owner=a->dma.owner;

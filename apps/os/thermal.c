@@ -536,6 +536,8 @@ int os_thermal_start(void)
     const struct os_session *s=os_session_admitted();
     if(!s)return 0;
     thermal.cpu_pages=os_cpu_boot_point_needed();
+    SS_STACK_TARGET(os_quiesce.step, thermal_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_cpu_quiesce_register()||!os_quiesce_register(&thermal_quiesce))return 0;
     if(!readings.rows||!construct(s))return 0;
     /* A session that carries the CPU clock record, or an A76 application, starts from boot0's CPU-B point; the check is a

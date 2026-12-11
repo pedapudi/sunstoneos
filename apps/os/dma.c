@@ -141,6 +141,8 @@ int os_dma_start(void)
     uint64_t now;
     if(!s||!os_application_main_task()||!a733_counter_clock_now(&providers.shared.counter,&now)||
        now>UINT64_MAX-100000)return 0;
+    SS_STACK_TARGET(os_quiesce.step, dma_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&dma_quiesce))return 0;
     dma.handoff=s->dma.handoff;
     dma.handoff.allowed.deadline_us=now+100000;

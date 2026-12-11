@@ -3,6 +3,7 @@
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
 #include "../board/application.h"
 #include "../board/session.h"
 #include "sunstone_crumb.h"
@@ -17,7 +18,12 @@ static struct os_quiesce usb_quiesce={
 };
 /* Called before the board creates its host, Type-C and power tasks. */
 int os_usb_quiesce_start(void)
-{return !os_returning()||os_quiesce_register(&usb_quiesce);}
+{
+    if(!os_returning())return 1;
+    SS_STACK_TARGET(os_quiesce.step, usb_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
+    return os_quiesce_register(&usb_quiesce);
+}
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
 {
     if(os_quiesce_result(q)==OS_QUIESCE_DONE)return OS_QUIESCE_DONE;
