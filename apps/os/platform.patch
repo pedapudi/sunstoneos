@@ -34,7 +34,7 @@
      __asm__ volatile("msr cntp_ctl_el0,%0\n isb"::"r"(one):"memory");
 +#endif
  }
- /* CNTP_CTL_EL0.ISTATUS: the counter has reached the compare value. */
+ /* ISTATUS is defined only with ENABLE set. An interrupt must also be unmasked. */
  static inline uint64_t tick_due(void)
 @@ -179,6 +187,12 @@
      const uint64_t deadline=diagnostic_state.deadline;
