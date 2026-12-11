@@ -99,7 +99,7 @@ The native build reads the compiler's `.stack_sizes` records and traces the link
 
 Secondary idle uses 896 bytes in an image without task TLS, including 48 bytes of call frames and 816 bytes of context. The GPU lifecycle and SSH images use 3,808 bytes for primary idle.
 
-In the GPU lifecycle image, the linked paths require 15,968 bytes for the main task, 14,928 for the peer and 18,528 for the GPU worker. The peer declares a 4 KiB minimum. Admission uses the larger linked bound. The NPU client, worker and power owner use 13,088, 4,160 and 3,568 bytes. The DMA bootstrap and worker use 4,128 and 6,368 bytes. The supervisor uses 3,984 bytes, the radio client 7,520, the memory service 3,616 and each returning CPU terminal 2,384. The board power, I²C, serial, HIO and RTC tasks use 3,952, 5,280, 5,264, 5,344 and 4,448 bytes. The loader uses 4,016 bytes in this image and 5,504 in the SD-owner composition.
+In the GPU lifecycle image, the linked paths require 15,968 bytes for the main task, 14,928 for the peer and 18,544 for the GPU worker. The peer declares a 4 KiB minimum. Admission uses the larger linked bound. The NPU client, worker and power owner use 13,088, 4,160 and 3,568 bytes. The DMA bootstrap and worker use 4,128 and 6,368 bytes. The supervisor uses 3,984 bytes, the radio client 7,520, the memory service 3,616 and each returning CPU terminal 2,384. The board power, I²C, serial, HIO and RTC tasks use 3,952, 5,280, 5,264, 5,344 and 4,448 bytes. The loader uses 4,016 bytes in this image and 5,504 in the SD-owner composition.
 
 The SSH shell image with SD write support uses 37,168 bytes for its SSH task, including the ML-KEM, file-command and SFTP paths. The allocator maps ten 4 KiB pages for the stack and leaves one guard page unmapped.
 
