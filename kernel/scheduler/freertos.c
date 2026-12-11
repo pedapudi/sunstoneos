@@ -249,7 +249,7 @@ struct ssKernelCPU {
      * line (asserted below). */
     _Alignas(SS_CACHE_LINE) bool yield_tail;
     bool reschedule, irq_drained, command_finishing, control_draining, selecting;
-    bool direct_suspend, explicit_yield, idle_pull_deferred;
+    bool direct_suspend, explicit_yield, idle_pull_deferred, timer_deferred;
     unsigned preempt, object_depth, critical_depth, suspend_depth, isr_depth;
     /* The per-object lock domain (SS_OBJECT_SLOTS). o_depth counts the holds of the task-side lock (critical sections
      * and suspensions), o_critical the critical sections, o_suspend the suspensions and o_isr the interrupt-side regions.
@@ -748,6 +748,7 @@ static void ssKernelSliceRefresh(unsigned, bool, bool);
 static void ssKernelTimerRequest(unsigned, struct ssKernelCPU *);
 #else
 #define ssKernelTimerSync(c, cpu) ((void)(c), (void)(cpu), UINT64_MAX)
+#define ssKernelTimerFinish(c, cpu, idle) ((void)(c), (void)(cpu), (void)(idle))
 #define ssKernelTimerRequest(c, cpu) ((void)(c), (void)(cpu))
 #endif
 static void ssKernelRetirement(void *context, unsigned slot, unsigned coordinator)
@@ -1221,13 +1222,12 @@ static void ssKernelDefer(struct ss_kernel_pin pin)
  * The public critical sections (vTaskEnterCritical and its FromISR form) keep the two global locks of the port: lock 0
  * is the task lock, lock 1 the interrupt lock in the trace. Only the public critical sections and the timer service's
  * suspension use them. */
-static BaseType_t ssKernelLockExitTail(UBaseType_t irq, bool yield)
+static BaseType_t ssKernelLockExitTail(unsigned c, struct ssKernelCPU *cpu, UBaseType_t irq, bool yield)
 {
-    const unsigned c = ssKernelCPUId();
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     ssKernelCommandsDetach();
     const bool will_yield = yield && ssKernelCanPreempt();
-    if (!will_yield && !cpu->preempt && !ssKernelHolds(cpu))
+    if (!will_yield && __builtin_expect(cpu->timer_deferred, 0) &&
+        !cpu->preempt && !ssKernelHolds(cpu))
         ssKernelTimerRequest(c, cpu);
     portCLEAR_INTERRUPT_MASK(irq);
     ssKernelCommandsFinish(true);
@@ -1275,7 +1275,7 @@ void ssKernelObjectExit(void)
     if (--cpu->critical_depth) return;
     portRELEASE_ISR_LOCK((BaseType_t)c);
     if (!cpu->object_depth) ssGlobalTaskRelease(cpu, c);
-    (void)ssKernelLockExitTail(cpu->object_mask, !cpu->preempt && cpu->reschedule);
+    (void)ssKernelLockExitTail(c, cpu, cpu->object_mask, !cpu->preempt && cpu->reschedule);
 }
 UBaseType_t ssKernelObjectEnterFromISR(void)
 {
@@ -1317,7 +1317,7 @@ BaseType_t ssKernelObjectResume(void)
     configASSERT(cpu->suspend_depth && cpu->object_depth && !cpu->critical_depth);
     --cpu->suspend_depth;
     if (!--cpu->object_depth) ssGlobalTaskRelease(cpu, c);
-    return ssKernelLockExitTail(irq, !cpu->preempt && cpu->reschedule);
+    return ssKernelLockExitTail(c, cpu, irq, !cpu->preempt && cpu->reschedule);
 }
 
 /* ---- Object sections ------------------------------------------------------------------------------------------------
@@ -1433,7 +1433,7 @@ void ssKernelObjectLeave(void)
     if (--cpu->o_critical) return;
     if (!cpu->o_isr) ssObjectIRelease(cpu, c, 0);
     if (!cpu->o_depth) ssObjectTaskRelease(cpu, c);
-    (void)ssKernelLockExitTail(cpu->o_mask, !cpu->preempt && cpu->reschedule);
+    (void)ssKernelLockExitTail(c, cpu, cpu->o_mask, !cpu->preempt && cpu->reschedule);
 }
 /* The interrupt-side section of a slot. Also used by the owner to repair or time out a waiter on the slot's lists. */
 static UBaseType_t ssObjectIsrEnterSlot(unsigned slot, uintptr_t site)
@@ -1485,7 +1485,7 @@ BaseType_t ssKernelObjectResumeOn(void)
     configASSERT(cpu->o_suspend && cpu->o_depth && !cpu->o_critical);
     --cpu->o_suspend;
     if (!--cpu->o_depth) ssObjectTaskRelease(cpu, c);
-    return ssKernelLockExitTail(irq, !cpu->preempt && cpu->reschedule);
+    return ssKernelLockExitTail(c, cpu, irq, !cpu->preempt && cpu->reschedule);
 }
 /* The leaf lock of priority donation, taken with the mask raised. */
 static UBaseType_t ssDonationEnter(void)
@@ -1551,13 +1551,12 @@ static inline void ssKernelLocalProgram(unsigned c, struct ssKernelCPU *cpu,
     cpu->timer_armed = compare;
 }
 
-/* Enforce the local timer invariant at EL1 with IRQs or API IRQs masked:
- * hardware CNTP matches min(deadlines, slice), with ENABLE set and IMASK clear
- * when a compare exists, and ENABLE clear when neither exists. Reading the
- * real timer registers prevents any software shadow drift from leaving a
- * deadline unarmed or stale, while avoiding MSR/ISB writes when hardware
- * already matches. Returns the computed compare (UINT64_MAX when idle). */
-static uint64_t ssKernelTimerSync(unsigned c, struct ssKernelCPU *cpu)
+/* Verify and synchronize hardware CNTP registers at EL1 against
+ * min(deadlines, slice). Used on idle-bound paths (switching to idle,
+ * returning to idle from a serviced IRQ exit, and CPU0 active idle before
+ * WFI) so hardware drift cannot leave a sleeping CPU without an alarm.
+ * Returns the computed compare (UINT64_MAX when idle). */
+static __attribute__((noinline)) uint64_t ssKernelTimerSync(unsigned c, struct ssKernelCPU *cpu)
 {
     if (!ssKernelUsesLocalTimer(c)) return UINT64_MAX;
     const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
@@ -1569,6 +1568,7 @@ static uint64_t ssKernelTimerSync(unsigned c, struct ssKernelCPU *cpu)
     if (compare == UINT64_MAX) {
         if (control & 1u) ssKernelLocalProgram(c, cpu, UINT64_MAX, false);
         else if (cpu->timer_armed != UINT64_MAX) cpu->timer_armed = UINT64_MAX;
+        if (__builtin_expect(cpu->timer_deferred, 0)) cpu->timer_deferred = false;
         return UINT64_MAX;
     }
     uint64_t armed;
@@ -1576,32 +1576,68 @@ static uint64_t ssKernelTimerSync(unsigned c, struct ssKernelCPU *cpu)
     const bool enable = (control & 3u) != 1u; /* ENABLE set and IMASK clear */
     if (armed != compare || enable) ssKernelLocalProgram(c, cpu, compare, enable);
     else if (cpu->timer_armed != compare) cpu->timer_armed = compare;
+    if (__builtin_expect(cpu->timer_deferred, 0)) cpu->timer_deferred = false;
     return compare;
 }
 
+/* Non-idle EL1 timer update: uses the software shadow (cpu->timer_armed)
+ * without reading CNTP_CTL_EL0/CNTP_CVAL_EL0, since only ssKernelLocalProgram
+ * and ss_kernel_local_timer_irq write CNTP and idle-bound exits verify the
+ * hardware registers directly before WFI. */
+static __attribute__((noinline)) void ssKernelTimerArmCached(unsigned c, struct ssKernelCPU *cpu)
+{
+    if (!ssKernelUsesLocalTimer(c)) return;
+    const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
+    if (!epoch) return;
+    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);
+    if (compare != cpu->timer_armed)
+        ssKernelLocalProgram(c, cpu, compare, cpu->timer_armed == UINT64_MAX);
+    if (__builtin_expect(cpu->timer_deferred, 0)) cpu->timer_deferred = false;
+}
+
+/* EL1 exit boundary helper: verifies hardware when returning to idle, and
+ * takes a zero-call, zero-sysreg fast path when returning to a non-idle task
+ * with no pending deadline or slice and the timer already stopped. */
+static inline void ssKernelTimerFinish(unsigned c, struct ssKernelCPU *cpu, bool idle)
+{
+    if (idle) {
+        (void)ssKernelTimerSync(c, cpu);
+        return;
+    }
+    if (__builtin_expect(
+            !cpu->deadlines.count &&
+            atomic_load_explicit(&cpu->slice_deadline, memory_order_relaxed) == UINT64_MAX &&
+            cpu->timer_armed == UINT64_MAX, 1)) {
+        if (__builtin_expect(cpu->timer_deferred, 0)) cpu->timer_deferred = false;
+        return;
+    }
+    ssKernelTimerArmCached(c, cpu);
+}
+
 /* Task-context timer update for paths that do not otherwise enter EL1. EL1
- * callers sync the hardware directly; EL0 cannot read or write CNTP
+ * callers update hardware directly; EL0 cannot read or write CNTP
  * (CNTKCTL_EL1.EL0PTEN is clear), so an earlier compare (including any
  * compare while timer_armed is UINT64_MAX) forces SGI 0 whose IRQ exit
- * enforces the invariant at EL1. A later compare keeps the earlier hardware
+ * enforces the invariant at EL1. A later compare waits for the existing
  * alarm, whose interrupt finds nothing due and re-syncs. */
-static void ssKernelTimerRequest(unsigned c, struct ssKernelCPU *cpu)
+static __attribute__((noinline)) void ssKernelTimerRequest(unsigned c, struct ssKernelCPU *cpu)
 {
     if (!ssKernelUsesLocalTimer(c)) return;
     const uint64_t epoch = atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_acquire);
     if (!epoch) return;
     if ((ullPortGetTaskRegister() >> portTASK_REGISTER_EL1_BIT) & 1U) {
-        (void)ssKernelTimerSync(c, cpu);
+        ssKernelTimerArmCached(c, cpu);
         return;
     }
     const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);
     if (compare < cpu->timer_armed) ssKernelForce(c);
+    else if (__builtin_expect(cpu->timer_deferred, 0)) cpu->timer_deferred = false;
 }
 /* PPI 30 on a CPU with a local timer: stop
  * the timer. The interrupt exit's service expires the due deadline or slice
- * and syncs the next compare at EL1. When this CPU's preemption count defers
- * that service, the reschedule request makes the count's release yield (or
- * request SGI 0 if preemption is disabled on the task), restoring the timer. */
+ * and updates the next compare at EL1. When this CPU's preemption count or
+ * control drain defers that service, timer_deferred makes the hold or drain
+ * exit restore the timer (and reschedule yields when preemption is enabled). */
 void ss_kernel_local_timer_irq(void)
 {
     const unsigned c = ssKernelCPUId();
@@ -1610,7 +1646,12 @@ void ss_kernel_local_timer_irq(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
     cpu->timer_armed = UINT64_MAX;
-    if (cpu->preempt) cpu->reschedule = true;
+    if (cpu->preempt) {
+        cpu->reschedule = true;
+        cpu->timer_deferred = true;
+    } else if (cpu->control_draining) {
+        cpu->timer_deferred = true;
+    }
 }
 #endif
 static void ssKernelSliceRefresh(unsigned c, bool reset, bool arm)
@@ -1835,11 +1876,10 @@ static bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
      * taking a second exception (SGI 0). Selection runs only with preempt == 0
      * and no object or notification hold on this CPU, so event-slot I locks
      * and notification gates cannot deadlock against selection. */
-    {
+    if (cpu->deadlines.count) {
         SS_SERVICE_TRACE_BEGIN;
-        if (cpu->deadlines.count)
-            ss_deadline_expire(&cpu->deadlines, ssKernelKeyNow(), SS_DEADLINE_BATCH,
-                               ssKernelExpired, NULL);
+        ss_deadline_expire(&cpu->deadlines, ssKernelKeyNow(), SS_DEADLINE_BATCH,
+                           ssKernelExpired, NULL);
         SS_SERVICE_TRACE_END(c, 3);
     }
     {
@@ -2011,17 +2051,18 @@ static void ssKernelSwitch(unsigned c)
     configASSERT(atomic_load_explicit(&s->owner, memory_order_acquire) == c);
     atomic_store_explicit(&s->execution, SS_K_RUNNING, memory_order_release);
     s->off_cpu = false;
-    ssKernelPullIdle(c, (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
+    const bool idle = (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0;
+    ssKernelPullIdle(c, idle);
     __atomic_store_n(&portCURRENT_TCB(c), selected->context, __ATOMIC_RELEASE);
     ssKernelBandSet(c, selected->priority);
     portCURRENT_TCB(c)->xTaskRunState = (BaseType_t)c;
-    traceCURRENT_TCB_SET(c, selected->context, (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
+    traceCURRENT_TCB_SET(c, selected->context, idle);
 #ifndef SS_KERNEL_TEST_NO_IDLE_PULL
     /* The selecting pass skips the pull, and the pull takes compatibility locks the selector
      * never takes. A migratable task left waiting behind the task just selected, with an
      * allowed CPU idle, would otherwise wait for an entry that may never come: ask for one.
      * The entry serves only an idle target, so it cannot repeat without a move. */
-    if (!direct && cpu->run.ready_bitmap && !(((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) &&
+    if (!direct && cpu->run.ready_bitmap && !idle &&
         (ssKernelPullTargets(cpu, c) & atomic_load_explicit(&ssKernelIdleMask, memory_order_acquire)))
         ssKernelForce(c);
 #endif
@@ -2031,7 +2072,7 @@ static void ssKernelSwitch(unsigned c)
     ssKernelSliceRefresh(c, true, false);
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
     if (ssKernelTimesCPU(c))
-        ss_account_switch_in_masked(c, s->account, (((TCB_t *)selected->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0);
+        ss_account_switch_in_masked(c, s->account, idle);
 #endif
     traceTASK_SWITCHED_IN();
     portTASK_SWITCH_HOOK(portCURRENT_TCB(c));
@@ -2060,8 +2101,8 @@ static void ssKernelSwitch(unsigned c)
         if (ssKernelControlPending(c) || cpu->idle_pull_deferred)
             ssKernelForce(c);
     }
-    /* Enforce the local timer invariant before returning to the selected task. */
-    (void)ssKernelTimerSync(c, cpu);
+    /* Verify hardware before entering idle; non-idle switches use the cached path. */
+    ssKernelTimerFinish(c, cpu, idle);
     SS_SPMU_END(c);
     SS_LTRACE_SWITCH_END(c, selected->slot);
 }
@@ -2302,7 +2343,15 @@ BaseType_t ssKernelOwnerIRQExit(void)
      * IHI 0069G 12.1.6 makes PMR writes self-synchronizing in the CPU
      * interface. This restore requires no Redistributor observation. */
     __asm__ volatile("msr daifset, #2\n msr icc_pmr_el1, %0" :: "r"((uint64_t)previous) : "memory");
-    if (serviced && !result) (void)ssKernelTimerSync(c, cpu);
+    if (!result) {
+        if (serviced) {
+            const bool idle = !cpu->run.current ||
+                (((TCB_t *)cpu->run.current->context)->uxTaskAttributes & taskATTRIBUTE_IS_IDLE) != 0;
+            ssKernelTimerFinish(c, cpu, idle);
+        } else if (cpu->timer_armed == UINT64_MAX) {
+            cpu->timer_deferred = true;
+        }
+    }
 #ifdef SUNSTONE_LATENCY
     /* The mask was raised through portSET_INTERRUPT_MASK_FROM_ISR, which opens the latency build's masked span; this
      * restore bypasses portCLEAR_INTERRUPT_MASK_FROM_ISR, so close the span here, as that macro would. Otherwise it
@@ -2772,7 +2821,7 @@ static void SS_CONTROL_DRAIN_DEFINITION(void)
     }
     SS_LTRACE_DRAIN_END(c);
     cpu->control_draining = false;
-    if (!ssKernelControlGateCheck(cpu, c) &&
+    if (!ssKernelControlGateCheck(cpu, c) && __builtin_expect(cpu->timer_deferred, 0) &&
         !cpu->service_depth && !cpu->selecting && !cpu->preempt && !ssKernelHolds(cpu))
         ssKernelTimerRequest(c, cpu);
 #if defined(__aarch64__)
@@ -3007,9 +3056,11 @@ static void ssKernelAdoptMasked(void *context, unsigned slot, void *task,
     unsigned c = ssKernelCPUId();
     configASSERT(s->off_cpu && c == transfer->new_owner && !s->ready.queued);
     configASSERT(atomic_load_explicit(&s->execution, memory_order_acquire) == SS_K_TRANSFERRING);
-    if (transfer->deadline != UINT64_MAX)
+    if (transfer->deadline != UINT64_MAX) {
         configASSERT(ss_deadline_insert(&ssKernelCPUs[c].deadlines, &s->deadline,
                                         s, transfer->wait_generation, transfer->deadline));
+        if (!ssKernelCPUs[c].service_depth) ssKernelCPUs[c].timer_deferred = true;
+    }
     atomic_store_explicit(&s->owner, c, memory_order_release);
     atomic_store_explicit(&s->execution,
         atomic_load_explicit(&s->transfer_execution, memory_order_relaxed), memory_order_release);
@@ -3992,7 +4043,7 @@ static BaseType_t ssKernelResumeAll(void)
     --ssKernelCPUs[c].preempt;
     yield |= ssKernelCPUs[c].reschedule;
     yield &= xSchedulerRunning && ssKernelCPUs[c].preempt == 0;
-    return ssKernelLockExitTail(irq, yield);
+    return ssKernelLockExitTail(c, &ssKernelCPUs[c], irq, yield);
 }
 static uint32_t ssKernelNotifyClear(TaskHandle_t handle, UBaseType_t index,
                                     uint32_t bits, bool clear_state)

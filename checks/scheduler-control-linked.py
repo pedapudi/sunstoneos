@@ -512,8 +512,8 @@ def main():
              'FAIL idle timer: WFI reached with an overdue wait'), 'scheduler-idle-timer-qemu'),
         # Selection used to skip deadline expiry, forcing a mandatory-frame path onto idle + SGI 0.
         'mandatory-frame-due-deadline': ('adapter',
-            [('        if (cpu->deadlines.count)\n            ss_deadline_expire',
-              '        if (!cpu->selecting && cpu->deadlines.count)\n            ss_deadline_expire')],
+            [('    if (cpu->deadlines.count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire',
+              '    if (!cpu->selecting && cpu->deadlines.count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire')],
             'FAIL idle timer: mandatory-frame due deadline took extra exception', 'scheduler-idle-timer-qemu'),
         # Trusting cpu->timer_armed without checking CNTP_CTL_EL0/CNTP_CVAL_EL0 leaves desynced hardware unarmed.
         'desync-cache-before-wfi': ('adapter',
@@ -525,10 +525,15 @@ def main():
             [('    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);\n    uint64_t control;',
               '    const uint64_t compare = ssKernelLocalCompareWithEpoch(cpu, epoch);\n    if (c && compare == cpu->timer_armed) return compare;\n    uint64_t control;')],
             'FAIL idle timer: CPU1 desynchronized timer not repaired before WFI', 'scheduler-idle-timer-qemu'),
+        # Switching to idle must select the hardware-verified path, not the non-idle cached path.
+        'idle-switch-skips-verify': ('adapter',
+            [('    /* Verify hardware before entering idle; non-idle switches use the cached path. */\n    ssKernelTimerFinish(c, cpu, idle);',
+              '    /* Verify hardware before entering idle; non-idle switches use the cached path. */\n    ssKernelTimerFinish(c, cpu, false);')],
+            'FAIL idle timer: CPU1 desynchronized timer not repaired before WFI', 'scheduler-idle-timer-qemu'),
         # A deadline migrated onto a CPU selecting idle is adopted in a non-switching SGI exit that must sync CNTP.
         'remote-deadline-during-idle-select': ('adapter',
-            [('    if (serviced && !result) (void)ssKernelTimerSync(c, cpu);',
-              '    /* old: non-switching IRQ exit did not sync CNTP */')],
+            [('            ssKernelTimerFinish(c, cpu, idle);',
+              '            /* old: non-switching IRQ exit did not sync CNTP */')],
             'FAIL idle timer: remote deadline published during idle selection did not wake', 'scheduler-idle-timer-qemu'),
     })
     for name in args.case or cases:
