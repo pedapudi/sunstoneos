@@ -3,7 +3,7 @@
 """Emulate a Classic hands-free unit with a deterministic CVSD input."""
 
 import argparse
-from errno import ECONNRESET, ENOTCONN, EPIPE
+from errno import ECONNRESET, ENOPROTOOPT, ENOTCONN, EPIPE
 import json
 import math
 from pathlib import Path
@@ -24,9 +24,16 @@ SAMPLE_RATE, TONE_HZ = 8000, 500
 PERIOD = SAMPLE_RATE // TONE_HZ
 TONE = tuple(round(8192 * math.sin(2 * math.pi * i / PERIOD)) for i in range(PERIOD))
 CAPTURE_SAMPLES = 32 * PERIOD
+# Core 5.4 Vol. 4 Part B §2.1.1 Table 2.1 uses a 3 ms HCI
+# packet interval for one 8 kHz, 16-bit voice channel.
+CVSD_PACKET_MS = 3
+PCM_PACKET_SAMPLES = SAMPLE_RATE * CVSD_PACKET_MS // 1000
+PCM_PACKET_BYTES = PCM_PACKET_SAMPLES * 2
+HCI_SCO_MAX_PAYLOAD = 255
 # Linux include/net/bluetooth/{bluetooth,sco}.h. The SCO socket defaults
 # to HCI CVSD signed 16-bit PCM in net/bluetooth/sco.c.
 SOL_BLUETOOTH, BT_DEFER_SETUP, SOL_SCO, SCO_OPTIONS = 274, 7, 17, 1
+BT_VOICE, BT_VOICE_CVSD_16BIT, BT_PKT_STATUS, BT_SCM_PKT_STATUS = 11, 0x0060, 16, 3
 RX_END = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
 
 
@@ -144,6 +151,14 @@ class HandsFreePeer(ClassicPeer):
             connection.close()
         try:
             connection.setblocking(False)
+            voice, = struct.unpack('=H', connection.getsockopt(SOL_BLUETOOTH, BT_VOICE, 2))
+            if voice != BT_VOICE_CVSD_16BIT:
+                raise FixtureError('hfp-sco-voice-setting')
+            try:
+                connection.setsockopt(SOL_BLUETOOTH, BT_PKT_STATUS, 1)
+            except OSError as error:
+                if error.errno != ENOPROTOOPT:
+                    raise
             if connection.recv(1):
                 raise FixtureError('hfp-sco-defer')
             self.ready(connection, GLib.IO_OUT, lambda: None, 'hfp-sco-connected')
@@ -154,12 +169,13 @@ class HandsFreePeer(ClassicPeer):
             raise
 
     def transmit(self, connection, mtu):
-        # The HCI Synchronous Data length is one byte. Round down to a
-        # whole sample and pace the packets at the sample rate.
-        samples = min(mtu, 255) // 2
-        if not samples:
+        # SCO_OPTIONS reports a transport capacity. Each write carries one
+        # 3 ms interval of signed 16-bit samples.
+        if mtu < PCM_PACKET_BYTES:
             raise FixtureError('hfp-sco-mtu')
-        period_ns = samples * (1000000000 // SAMPLE_RATE)
+        self.record.update(pcm_bytes=0, sco_rx_packets=0, sco_rx_bytes=0,
+                           sco_rx_status={}, pcm_packet_bytes=PCM_PACKET_BYTES)
+        period_ns = CVSD_PACKET_MS * 1000000
         due = time.monotonic_ns()
         timer = None
         terminal = []
@@ -174,12 +190,14 @@ class HandsFreePeer(ClassicPeer):
             nonlocal due, timer
             timer = None
             position = self.record['pcm_samples']
-            packet = struct.pack(f'<{samples}h', *(TONE[(position + i) % PERIOD] for i in range(samples)))
+            packet = struct.pack(f'<{PCM_PACKET_SAMPLES}h',
+                                 *(TONE[(position + i) % PERIOD] for i in range(PCM_PACKET_SAMPLES)))
             try:
                 if connection.send(packet) != len(packet):
                     return stop(FixtureError('hfp-sco-short-write'))
-                self.record['pcm_samples'] += samples
+                self.record['pcm_samples'] += PCM_PACKET_SAMPLES
                 self.record['pcm_packets'] += 1
+                self.record['pcm_bytes'] += len(packet)
             except BlockingIOError:
                 pass
             except OSError as error:
@@ -192,8 +210,18 @@ class HandsFreePeer(ClassicPeer):
         def read(fd, events):
             del fd
             try:
-                if events & RX_END or not connection.recv(255):
+                if not events & GLib.IO_IN:
                     return stop(None)
+                packet, cmsgs, _, _ = connection.recvmsg(HCI_SCO_MAX_PAYLOAD, socket.CMSG_SPACE(1))
+                if not packet:
+                    return stop(None)
+                self.record['sco_rx_packets'] += 1
+                self.record['sco_rx_bytes'] += len(packet)
+                for level, kind, data in cmsgs:
+                    if level == SOL_BLUETOOTH and kind == BT_SCM_PKT_STATUS and len(data) == 1:
+                        status = self.record['sco_rx_status']
+                        key = str(data[0])
+                        status[key] = status.get(key, 0) + 1
             except BlockingIOError:
                 pass
             except OSError as error:

@@ -279,6 +279,9 @@ class BlueZ(dbus.service.Object):
             del fd, events
             try:
                 packet = peer_media.recv(255)
+                assert len(packet) == 48
+                if not self.pcm_samples:
+                    peer_media.sendall(bytes(48))
                 samples = struct.unpack(f'<{len(packet) // 2}h', packet)
                 position = self.pcm_samples
                 assert self.at_requests == len(commands)
@@ -433,7 +436,7 @@ def exercise_hfp():
         with (patch.object(hfp, 'publish_input', side_effect=publish),
               patch.object(peer, 'available_rfcomm_channel', side_effect=fake_allocate),
               patch.object(peer, 'listen_sco', return_value=nullcontext()),
-              patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 60))):
+              patch.object(peer, 'open_audio', side_effect=lambda _: (fake.hf_audio, 96))):
             peer.run()
     except hfp.FixtureError:
         if fake.error:
@@ -448,6 +451,8 @@ def exercise_hfp():
     assert fake.authorized and record['pairing_callbacks']['service-authorized'] == 1
     assert fake.at_requests == record['at_responses'] == 4 and fake.removed
     assert record['pcm_samples'] == fake.pcm_samples >= hfp.CAPTURE_SAMPLES
+    assert record['pcm_bytes'] == 2 * fake.pcm_samples == 48 * record['pcm_packets']
+    assert record['sco_rx_packets'] == 1 and record['sco_rx_bytes'] == 48
     assert fake.agent is None and not fake.profiles and not record['cleanup_errors']
 
 
