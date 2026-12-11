@@ -13,7 +13,7 @@
 enum pvr_cccb_region { PVR_CCCB_CONTROL, PVR_CCCB_COMMANDS };
 enum pvr_cccb_phase { PVR_CCCB_NEW, PVR_CCCB_FORMAT, PVR_CCCB_IDLE,
     PVR_CCCB_SPACE, PVR_CCCB_WRITE, PVR_CCCB_PUBLISH, PVR_CCCB_SUBMIT,
-    PVR_CCCB_WAIT, PVR_CCCB_FAILED, PVR_CCCB_STAGED };
+    PVR_CCCB_WAIT, PVR_CCCB_FAILED, PVR_CCCB_STAGED, PVR_CCCB_BATCH };
 enum pvr_cccb_result { PVR_CCCB_OK, PVR_CCCB_AGAIN, PVR_CCCB_INVALID,
     PVR_CCCB_FAULT };
 enum pvr_cccb_error { PVR_CCCB_NO_ERROR, PVR_CCCB_IO, PVR_CCCB_CLOCK,
@@ -83,13 +83,20 @@ int pvr_cccb_init(struct pvr_cccb *, const struct pvr_cccb_ops *, void *context,
 int pvr_cccb_begin(struct pvr_cccb *, const struct pvr_cccb_command *, unsigned count,
                    const uint32_t *cleanup_addresses, unsigned cleanup_count,
                    uint64_t deadline);
-/* Task/lock-owned immediate KICK. Samples space once, writes fixed commands
- * and publishes once. AGAIN leaves the published cursor unchanged. GPU
- * completion is tracked by the producer's timeline, without a return slot. */
-enum pvr_cccb_result pvr_cccb_try_submit(struct pvr_cccb *,const struct pvr_cccb_command *,unsigned,
-    uint64_t now,uint64_t deadline);
-/* The same with cleanup records in the KICK, as a job that retains an HWRT
- * dataset sends it (drm/imagination pvr_cccb_send_kccb_kick). */
+/* Under the same transport lock, append a complete command sequence without
+ * publishing it. A full ring leaves earlier appends ready to publish. Finish
+ * with one KICK or discard all staged commands before releasing the lock.
+ * The command payload is copied during append. A successful publish makes
+ * the entire accumulated prefix visible. AGAIN discards the prefix. On
+ * FAULT during publish, retain its resources for recovery.
+ */
+enum pvr_cccb_result pvr_cccb_try_append(struct pvr_cccb *, const struct pvr_cccb_command *,
+    unsigned, uint64_t now, uint64_t deadline);
+enum pvr_cccb_result pvr_cccb_try_publish(struct pvr_cccb *, uint64_t now, uint64_t deadline);
+void pvr_cccb_discard_batch(struct pvr_cccb *);
+/* Immediate KICK, with optional cleanup records for an HWRT dataset
+ * (drm/imagination pvr_cccb_send_kccb_kick). AGAIN preserves the published
+ * cursor. The producer tracks completion through its timeline. */
 enum pvr_cccb_result pvr_cccb_try_kick(struct pvr_cccb *,const struct pvr_cccb_command *,unsigned,
     const uint32_t *cleanup,unsigned cleanups,uint64_t now,uint64_t deadline);
 /* Geometry and partial-render fragment commands on their two rings, started by

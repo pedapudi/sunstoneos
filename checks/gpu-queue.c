@@ -62,7 +62,7 @@ static struct gpu_queue_context context;
 #define FIXTURE_OUTPUT UINT64_C(0x46000000)
 #define FIXTURE_OUTPUT_BYTES (2u << 20)
 #define FIXTURE_TAG_BYTES 65536u
-#define FIXTURE_RING_BYTES 1024u
+#define FIXTURE_RING_BYTES 4096u
 __attribute__((section("sunstone_gpu_program"),aligned(4),used))
 static const uint32_t program_code[] = {0};
 extern const unsigned char __start_sunstone_gpu_program[],__stop_sunstone_gpu_program[];

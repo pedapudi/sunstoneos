@@ -9,7 +9,7 @@ download, a connection Linux opens to us, and an echo, on a clean link and on on
 delayed by 1 to 3 ms in each direction. This TCP uses its default congestion control, BBR. Linux uses its default,
 CUBIC, for the first clean and impaired runs and its own BBR for the second pair.
 
-Each attempt boots the guest, waits for its peer to listen, and runs the bridge twice; checks/harness.py (until_booted)
+Each attempt boots the guest, waits for its peer to listen, and runs the bridge four times; checks/harness.py (until_booted)
 runs the attempt again when a hang guard stops it, and reports the claim inconclusive when that happens twice. The
 guards are the boot wait (BOOT_SECONDS), the bridge's wall-clock bound (RUN_SECONDS) and the bridge's own waits, which
 exit with harness.INCONCLUSIVE_EXIT. The harness's boot-stage marker ("FAIL boot-timeout <wait>" alone on a line)
@@ -49,7 +49,8 @@ SOURCES = ['network/tcp/tcp.c', 'network/tcp/tcp_in.c', 'network/tcp/tcp_out.c',
            'network/tcp/tcp_cc.c', 'network/tcp/tcp_rate.c', 'network/tcp/tcp_bbr.c']
 CHECK_INPUTS = ['network/tcp', 'checks/net-tcp-linux.c', 'checks/net-tcp-linux-peer.c']
 BOOT_SECONDS = 300      # Hang guard: the guest's peer listens about 2 s after QEMU starts under KVM.
-RUN_SECONDS = 1200      # Hang guard: one bridge run takes about 4 s (docs/network-tcp.md).
+RUN_SECONDS = 1200      # Hang guard for the bridge and its console reports (docs/network-tcp.md).
+REPORTS_PER_RUN = 4     # Sink, source, connect and echo each report one TCP_INFO line.
 INIT = '''#!/bin/sh
 /bin/busybox mount -t proc proc /proc
 /bin/busybox ip link set lo up
@@ -103,6 +104,7 @@ def run_once(args, initrd, bridge):
         if 'PEER-READY' in guest_log.read_text(errors='replace'):
             for name, extra, linux_cc in RUNS:
                 switch = ['--linux-cc', linux_cc] if linux_cc else []
+                deadline = time.monotonic() + RUN_SECONDS
                 done = subprocess.run([str(bridge), '--listen', str(bridge_port), '--qemu', str(qemu_port), '--mib',
                                        args.mib, *extra, *switch], capture_output=True, text=True, timeout=RUN_SECONDS)
                 (args.output / f'bridge-{name}.log').write_text(done.stdout + done.stderr)
@@ -111,13 +113,26 @@ def run_once(args, initrd, bridge):
                 if done.returncode == harness.INCONCLUSIVE_EXIT:
                     code = done.returncode
                     break
+            if len(results) == len(RUNS) and all(
+                result.returncode == 0 and 'PASS: interop' in result.stdout for result in results.values()
+            ):
+                # Each run reports sink, source, connect and echo. The bridge can
+                # finish before the guest's serial console drains the final line.
+                expected = REPORTS_PER_RUN * len(RUNS)
+                while guest.poll() is None:
+                    lines = guest_log.read_bytes().split(b'\n')[:-1]
+                    if sum(line.startswith(b'INFO ') for line in lines) >= expected:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired('guest TCP_INFO output', RUN_SECONDS)
+                    time.sleep(0.2)
     finally:
         guest.kill()
         guest.wait()
         console.close()
     log = guest_log.read_text(errors='replace')
-    return {'results': results, 'code': code,
-            'log': log + ''.join(d.stdout + d.stderr for d in results.values())}
+    return {'results': results, 'code': code, 'guest_log': log,
+            'log': log + '\n' + ''.join(d.stdout + d.stderr for d in results.values())}
 
 
 def main():
@@ -149,11 +164,14 @@ def main():
     attempt = harness.until_booted(lambda: run_once(args, initrd, bridge), lambda r: r['log'], lambda r: r['code'])
     results, log = attempt['results'], attempt['log']
     assert set(results) == {name for name, _, _ in RUNS}, 'the guest stopped before its peer listened: see guest.log'
-    print(''.join(line + '\n' for line in log.splitlines() if line.startswith(('INFO', 'PEER'))), end='')
+    guest_lines = attempt['guest_log'].split('\n')[:-1]
+    print(''.join(line + '\n' for line in guest_lines if line.startswith(('INFO ', 'PEER'))), end='')
     for name, done in results.items():
         assert done.returncode == 0 and 'PASS: interop' in done.stdout, name
-    infos = [line for line in log.splitlines() if line.startswith('INFO')]
-    assert len(infos) >= 16 and all('errors=0' in line for line in infos), 'Linux saw a corrupt byte or missed a run'
+    infos = [line for line in guest_lines if line.startswith('INFO ')]
+    assert len(infos) >= REPORTS_PER_RUN * len(RUNS) and all('errors=0' in line for line in infos), (
+        'Linux saw a corrupt byte or missed a run'
+    )
     # Linux ran CUBIC for the first two runs and its BBR for the last two; this TCP ran BBR throughout.
     assert 'PEER-FAIL' not in log, 'the guest could not load or select BBR'
     assert [' cc=bbr ' in line for line in infos] == [False] * 8 + [True] * (len(infos) - 8), 'Linux did not switch to BBR'
