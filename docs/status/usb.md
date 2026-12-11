@@ -19,7 +19,9 @@ empty, the source-disabled control, a one-second VBUS pulse and a ten-second
 VBUS hold return normally; VBUS rises within 6.8 ms and falls within 2.0 ms
 (records in the table below). Port 3-3 has passing full-speed ESP32-S3
 enumeration, CDC-ACM control and data transfer, and disconnect and
-re-enumeration after a peripheral watchdog reset.
+re-enumeration after a peripheral watchdog reset. Paired returning runs
+measure application-observed completion latency for 32 writes and 256
+receive buffers on the same full-speed endpoint pair.
 
 The empty-port inventory on 3-1 found zero devices and left xHCI stopped
 (entry `1796938843694057933-114428e9`). That inventory lacks MaxSlots
@@ -33,6 +35,7 @@ and MaxPorts because the controller was inactive.
 | Type-C source-disabled control, one-second VBUS pulse, ten-second VBUS hold (port 3-1, TYPEC24 empty) | qualified on the board | VBUS rise at most 6.8 ms, fall at most 2.0 ms | [usb.jsonl](../evidence/usb.jsonl) |
 | Host classes: HID, BOT sector reads, serial bridges, UVC, UAC1 microphone | host-tested | 640 by 480 YUYV at 30 frames/s needs 18.432 MB/s | [design](../designs/usb-host-classes.md) |
 | Full-speed CDC-ACM with attached ESP32-S3 (port 3-3) | qualified on the board for a returning lifetime | 8 SYNC replies before and after peripheral reset | `1796806484924109101-9476a4b9` |
+| Serial completion timing with 40 µs xHCI moderation (port 3-3) | measured on the attached ESP32-S3 | receive gap 473 µs p50 and 1943 µs p95. Write completion 564 µs p50 and 2037 µs p95 | [Serial timing method](../usb-serial.md#serial-completion-timing), [USB evidence](../evidence/usb.jsonl) |
 | Registered host and Type-C retirement | empty port and attached ESP32-S3 qualified on their respective boards | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
 | Physical HID, UVC, additional serial devices and higher modes | open | none | open work 1 to 6 |
 
@@ -70,7 +73,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (`docs/evidence/usb
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-usb-20261101.md).
 
 <!-- evidence-table:begin -->
-35 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+37 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -109,4 +112,6 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1796806319758883979-5cd2eb7e` | 2026-12-09 | 3-3 | `79a723fc84b8` | failure-return | passed | run_total 29.799 s |
 | `1796806484924109101-9476a4b9` | 2026-12-09 | 3-3 | `78381ab8e0b0` | returned | passed | run_total 23.774 s |
 | `1796938843694057933-114428e9` | 2026-12-10 | 3-1 | `32f9c48dcb2b` | returned | passed | run_total 30.775 s, devices 0, controller_capabilities_read 0, launch 15.8724 s |
+| `1796969311680322318-d299754f` | 2026-12-11 | 3-3 | `9b9afaa102f4` | returned | passed | run_total 28.344 s, sync_commands 32 count, sync_replies 256 count, receive_completions 256 count, write_p50 550.75 µs, write_p95 2025.21 µs, write_max 2026.29 µs, first_rx_p50 718.292 µs, first_rx_p95 2193.12 µs, first_rx_max 2195.38 µs, last_rx_p50 5825.83 µs, last_rx_p95 7350.12 µs, last_rx_max 7385.96 µs, rx_gap_p50 565.417 µs, rx_gap_p95 1962.62 µs, rx_gap_max 2080.62 µs |
+| `1796969423102935228-ba12d102` | 2026-12-11 | 3-3 | `4d635e967b34` | returned | passed | run_total 26.69 s, sync_commands 32 count, sync_replies 256 count, receive_completions 256 count, write_p50 564.083 µs, write_p95 2036.79 µs, write_max 2041.17 µs, first_rx_p50 732.583 µs, first_rx_p95 2210.46 µs, first_rx_max 2211 µs, last_rx_p50 5483.08 µs, last_rx_p95 6970.71 µs, last_rx_max 7012.83 µs, rx_gap_p50 472.917 µs, rx_gap_p95 1943.12 µs, rx_gap_max 1989.08 µs |
 <!-- evidence-table:end -->

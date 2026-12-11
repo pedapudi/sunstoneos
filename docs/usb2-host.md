@@ -375,9 +375,9 @@ After the controller enters its active state, the owner programs the primary
 interrupter's IMOD interval, then enables its IE and global interrupt
 generation. xHCI 1.2 sections 4.17.2 and 5.5.2.2 define 250 ns units and a reset
 interval of 4000 units, or 1 ms. The owner programs 160 units, or 40 µs, using
-the same interval as Linux xhci-plat. It reads back the interval before
-enabling interrupts. The owner drains any startup backlog before first GIC
-rearm. Each service clears USBSTS.EINT before IMAN.IP, with
+the same interval as the Linux platform driver. It reads back the interval
+before enabling interrupts. The owner drains any startup backlog before first
+GIC rearm. [Linux v6.12 xHCI platform driver](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-plat.c#L228-L229). Each service clears USBSTS.EINT before IMAN.IP, with
 readback, following xHCI 1.2 sections 4.17, 5.4.2 and 5.5.2 and the pinned Linux
 `xhci_irq` ordering. All event TRBs retain their existing cycle, pointer, slot,
 endpoint, residual and generation checks. Unknown events, including event-ring
