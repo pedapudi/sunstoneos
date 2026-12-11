@@ -83,3 +83,18 @@ At the same compiler and 40 KICKs, the all-bypass control measures
 consistent with reuse among overlapping source taps. Cache miss counts
 and the individual costs of instruction issue, memory stalls and
 firmware execution remain unmeasured. [Filter evidence](../evidence/gpu-slc-coherence.jsonl)
+
+The compute-to-transfer fixture checks all 100 words with the SLC enabled,
+including a copy that depends on shader output through a Vulkan binary
+semaphore. The existing off-screen render workload matches every pixel in
+its 60 llvmpipe reference frames with the same device cache flags. The
+median submit-to-fence time is 709 µs. The verified receipts count two
+and 60 jobs, respectively. [Cache regression evidence](../evidence/gpu-slc-coherence.jsonl)
+
+The Mesa context switch storage uses allocator flags. In
+`pvr_arch_job_context.c:1130–1136` the original call gave
+`pvr_bo_alloc` winsys flags, where bit 1 names GPU cache bypass. The
+allocator reads bit 1 as CPU mapping and uses bit 2 for GPU cache bypass
+(`pvr_bo.h:97–118`, `pvr_bo.c:273–286`, `winsys/pvr_winsys.h:99–116`).
+The SDK overlay uses `PVR_BO_ALLOC_FLAG_GPU_UNCACHED` to express the
+intended bypass on the resume buffer.
