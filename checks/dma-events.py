@@ -134,7 +134,7 @@ int main(int argc,char **argv){
     extract = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(extract)
     text = (ROOT / 'apps/os/dma.c').read_text()
-    stats_body = extract.function(text, 'ss_dma_owner_stats')
+    stats_body = '\n'.join(extract.function(text, name) for name in ('os_dma_stats_snapshot', 'ss_dma_owner_stats'))
     stats_prelude = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -177,7 +177,9 @@ int main(void){
         out.idle_notifications==3&&!out.idle_timeouts&&out.deadline_expiries==2&&out.irqs==5&&out.waiting&&!out.retired);
     return_ready=1;assert(ss_dma_owner_stats(&out)&&out.retired);return_ready=0;
     memset(&out,0xa5,sizeof(out));
-    current=(void *)2;refused(&out);current=(void *)1;
+    current=(void *)2;refused(&out);
+    assert(os_dma_stats_snapshot(&out)&&out.waits==11&&out.irqs==5);
+    current=(void *)1;
     dma_quiesce=1;refused(&out);dma_quiesce=0;
     main_task=current=NULL;refused(&out);main_task=current=(void *)1;
     assert(!ss_dma_owner_stats(NULL));

@@ -16,6 +16,24 @@ add_sunstone_application(${latency_name}
   SOURCES "${CMAKE_CURRENT_LIST_DIR}/../native.c" "${CMAKE_CURRENT_LIST_DIR}/../workload.c"
   INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/..")
 target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY=1 SUNSTONE_LATENCY_RUN_US=${latency_run_us})
+option(SUNSTONE_LATENCY_SYSINFO_TOP "Run the shell's top reader during the busy wake measurement" OFF)
+option(SUNSTONE_ACCOUNT_IRQ_COMPARE "Select the IRQ accounting writer in a latency session" OFF)
+if(SUNSTONE_ACCOUNT_IRQ_COMPARE)
+  if(NOT SUNSTONE_LATENCY_SYSINFO_TOP)
+    message(FATAL_ERROR "IRQ accounting comparison requires the sysinfo latency fixture")
+  endif()
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_ACCOUNT_IRQ_COMPARE=1)
+  target_compile_definitions(${latency_name} PRIVATE SUNSTONE_ACCOUNT_IRQ_COMPARE=1)
+endif()
+if(SUNSTONE_LATENCY_SYSINFO_TOP)
+  # The shell scanner retains OS registry handles. The fixture schedules it on
+  # its CPU0 worker and copies the completed report after all workers stop.
+  target_sources(sunstone-a733-os-core PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../top.c" "${SUNSTONE_SOURCE_ROOT}/apps/os/obs-view.c")
+  target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os")
+  set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../top.c" PROPERTIES
+    COMPILE_DEFINITIONS "SUNSTONE_LATENCY_SYSINFO_TOP=1;SUNSTONE_LATENCY_RUN_US=${latency_run_us}")
+  target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_SYSINFO_TOP=1)
+endif()
 if(SUNSTONE_LATENCY_CONTROL)
   target_sources(${latency_name} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../control.c")
   target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_CONTROL=1

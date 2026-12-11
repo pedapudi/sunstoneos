@@ -1,3 +1,4 @@
+#include "sunstone_accel_obs.h"
 #include "pvr_render_service.h"
 #include "pvr_compute_service.h"
 #include "a733_gpu_graphics_memory.h"
@@ -7,6 +8,7 @@
 void pvr_render_service_abort(struct pvr_render_service *s, unsigned error)
 {
     if (!s || s->phase == PVR_RENDER_SERVICE_NEW || s->phase == PVR_RENDER_SERVICE_FAILED) return;
+    os_accel_event(OS_ACCEL_RENDER, OS_ACCEL_ABORT, 0);
     s->error=error;s->phase=PVR_RENDER_SERVICE_FAILED;
 }
 static int failed(struct pvr_render_service *s,unsigned error)
@@ -472,6 +474,7 @@ int pvr_render_service_poll(struct pvr_render_service *s)
             uint32_t cleanup=s->owner->target.data_firmware[(s->sequence-1)&1]+320;
             if(!pvr_cccb_pair_begin(&s->pair,&s->geometry,&s->fragment,geom,2,frag,3,&cleanup,1,NULL,0,s->deadline))
                 return failed(s,PVR_RENDER_SERVICE_QUEUE);
+            os_accel_event(OS_ACCEL_RENDER, OS_ACCEL_SUBMIT, 0);
         } else {
             int result=pvr_cccb_pair_poll(&s->pair);
             if(result<0)return failed(s,PVR_RENDER_SERVICE_QUEUE);
@@ -494,7 +497,10 @@ int pvr_render_service_poll(struct pvr_render_service *s)
         uint32_t b=__atomic_load_n((uint32_t *)(shared+4),__ATOMIC_ACQUIRE);
         uint32_t a=__atomic_load_n((uint32_t *)shared,__ATOMIC_ACQUIRE);
         if(a>s->sequence || b>s->sequence*2u || (b && (b+1u)/2u>a))return failed(s,PVR_RENDER_SERVICE_TIMELINE);
-        if(a==s->sequence && b==s->sequence*2u){s->phase=PVR_RENDER_SERVICE_INVALIDATE;s->checked=0;}
+        if(a==s->sequence && b==s->sequence*2u){
+            os_accel_event(OS_ACCEL_RENDER, OS_ACCEL_COMPLETE, 0);
+            s->phase=PVR_RENDER_SERVICE_INVALIDATE;s->checked=0;
+        }
         break;
     }
     case PVR_RENDER_SERVICE_INVALIDATE: {

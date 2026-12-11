@@ -48,6 +48,7 @@ precise latency image.
 import argparse
 import bisect
 import collections
+import functools
 import json
 from pathlib import Path
 import re
@@ -325,15 +326,24 @@ class Image:
         return found, unresolved
 
 
-def columns(text):
-    """{row name: owners} of OS_START_ROWS, and the board's term, from the text of apps/os/os-services.h."""
-    body = re.search(r'#define OS_START_ROWS\(X\)((?:[^\n]*\\\n)*[^\n]*)', text).group(1)
-    rows = {}
-    for row in re.findall(r'\bX\(([^()]*)\)', body):
-        name, _prefix, _start, _with, owners = [a.strip() for a in row.split(',')]
-        rows[name.strip('"')] = int(owners.rstrip('u'))
-    literal = lambda name: int(re.search(r'^#define %s (\d+)u\s*$' % name, text, re.M).group(1))
-    return rows, literal('OS_BOARD_DEADLINE_OWNERS'), literal('OS_LATENCY_PRECISE_OWNERS')
+@functools.lru_cache(maxsize=None)
+def columns(text, python_linked):
+    """Expand the rows with the same interpreter selection as the linked image."""
+    declarations = text + '''
+#define COUNT_ROW(name, prefix, start, with, owners) SS_CHECK_ROW(name, owners)
+OS_START_ROWS(COUNT_ROW)
+SS_CHECK_BOARD(OS_BOARD_DEADLINE_OWNERS)
+SS_CHECK_LATENCY(OS_LATENCY_PRECISE_OWNERS)
+'''
+    flags = ['-DSUNSTONE_MICROPYTHON=1'] if python_linked else []
+    expanded = subprocess.run([harness.CLANG, '-E', '-P', '-x', 'c', *flags, '-'], input=declarations,
+                              text=True, capture_output=True, check=True).stdout
+    rows = {name: int(count.rstrip('uU')) for name, count in
+            re.findall(r'SS_CHECK_ROW\("([^"]+)",\s*([^)]+)\)', expanded)}
+    assert rows, 'no OS_START_ROWS in preprocessed service declaration'
+    def value(name):
+        return int(re.search(r'SS_CHECK_%s\((\d+)[uU]?\)' % name, expanded).group(1))
+    return rows, value('BOARD'), value('LATENCY')
 
 
 def analyse(image):
@@ -404,9 +414,11 @@ def analyse(image):
 
 def compare(results, text):
     """The refusals of the columns in text against the analysed images; an empty list proves them."""
-    rows, board, latency = columns(text)
     refusals = []
+    declared = set()
     for path, r in results.items():
+        rows, board, latency = columns(text, r['python_linked'])
+        declared.update(rows)
         image = Path(path).parent.name + '/' + Path(path).name
         for name in r['starts']:
             if name not in rows:
@@ -428,7 +440,7 @@ def compare(results, text):
         for name in r['uncovered']:
             if name not in CALLBACKS:
                 refusals.append('%s: %s registers but no registering task reaches it by direct calls' % (image, name))
-    for name in rows:
+    for name in declared:
         if not any(name in r['starts'] for r in results.values()):
             refusals.append('start entry "%s" is linked in no analysed image' % name)
     if not any('audio' in r['starts'] and 'dma' in r['starts'] for r in results.values()):
@@ -445,6 +457,7 @@ def compare(results, text):
 
 
 def summarize(image, r):
+    r['python_linked'] = 'os_python_command' in image.symbols
     names = {}
     for found in list(r['terms'].values()) + list(r['shared'].values()) + [r['excluded']]:
         for here, e in found:

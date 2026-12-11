@@ -307,7 +307,7 @@ enum a733_thermal_result a733_thermal_stop(struct a733_thermal *p,uint64_t deadl
  * (docs/designs/dram-controller.md). */
 static const struct { int32_t passive,hysteresis,critical; } trips[A733_THERMAL_SENSORS]={
     {90000,2000,110000},{85000,2000,110000},{0,0,110000},{90000,2000,110000},{90000,0,110000}};
-#define STALE_US UINT64_C(1000000) /* The zones' 1000 ms polling delay. */
+
 #define LOST_US UINT64_C(5000000)
 int a733_thermal_policy_init(struct a733_thermal_policy *p,uint64_t now,
     int (*notify)(void *,enum a733_thermal_level),void *cookie)
@@ -353,7 +353,7 @@ enum a733_thermal_level a733_thermal_policy_update(struct a733_thermal_policy *p
                 uint8_t bit=(uint8_t)BIT(i);
                 uint64_t age=now-((p->seen&bit) ? p->seen_us[i] : p->start_us);
                 int32_t t=p->millicelsius[i];
-                p->stale=(uint8_t)(age>STALE_US ? p->stale|bit : p->stale&~bit);
+                p->stale=(uint8_t)(age>A733_THERMAL_STALE_US ? p->stale|bit : p->stale&~bit);
                 int32_t critical=trips[i].critical;
                 if ((i==0||i==3) && p->cpu_critical_millicelsius<(uint32_t)critical)
                     critical=(int32_t)p->cpu_critical_millicelsius;

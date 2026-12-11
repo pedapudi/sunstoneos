@@ -12,6 +12,7 @@
  * The result: the failure count, the rounds the peer ran, and both thread
  * pointers. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdint.h>
@@ -20,7 +21,11 @@
 void thread_local_main(const struct ss_grant *grant);
 void thread_local_init(void);
 
+#ifdef QEMU_TLS_ZERO_ONLY
+#define INITIAL UINT64_C(0)
+#else
 #define INITIAL UINT64_C(0x5453544c494e4954)
+#endif
 #define ROUNDS 200u
 #define BLOCK_BYTES 192u
 
@@ -31,6 +36,7 @@ static _Thread_local uint8_t block[BLOCK_BYTES] __attribute__((aligned(64)));
 
 static StackType_t peer_stack[2048] __attribute__((aligned(16)));
 static StaticTask_t peer_state;
+SS_LINKED_TASKS(peer, peer_state);
 static volatile uint32_t peer_rounds, peer_done;
 static volatile uint32_t failures;
 static volatile uint64_t peer_pointer;
@@ -99,6 +105,6 @@ void thread_local_main(const struct ss_grant *grant)
     if (!holds(0xa1)) ++failures;
     const uintptr_t stack = (uintptr_t)peer_stack;
     if (peer_pointer < stack || peer_pointer >= stack + sizeof(peer_stack)) ++failures;
-    const uint64_t result[4] = {failures, peer_rounds, thread_pointer(), peer_pointer};
+    const uint64_t result[] = {failures, peer_rounds, thread_pointer(), peer_pointer, (uintptr_t)&value};
     ss_finish(result, sizeof(result));
 }

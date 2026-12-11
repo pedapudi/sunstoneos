@@ -4,6 +4,10 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "workload.h"
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+#include "top.h"
+#include <string.h>
+#endif
 #ifdef SUNSTONE_LATENCY_DMA
 #include "sunstone_dma.h"
 #define latency_init latency_dma_init
@@ -55,7 +59,13 @@ unsigned latency_dma_native_stop(void)
 }
 #endif
 
-static struct latency_result result;
+static struct {
+    struct latency_result latency;
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    struct latency_top_report top;
+#endif
+} result;
+_Static_assert(sizeof(result) <= LATENCY_RESULT_LIMIT, "session result capacity");
 void latency_workload_progress(void)
 {
 #ifdef SUNSTONE_LATENCY_DMA
@@ -80,6 +90,21 @@ void latency_init(void)
 #endif
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    struct {
+        uint64_t period_us;
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+        uint64_t original_irq_writer;
+#endif
+    } options;
+    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(options))
+        ss_fail(0xb10);
+    memcpy(&options, grant->regions[0].base, sizeof(options));
+    ss_latency_top_init(options.period_us);
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+    ss_latency_top_select_irq_writer(options.original_irq_writer);
+#endif
+#endif
     ss_latency_init(frequency);
     latency_workload_init();
 }
@@ -127,7 +152,10 @@ void latency_main(const struct ss_grant *grant)
 #ifdef SUNSTONE_LATENCY_CAUSE
     ss_latency_cause_arm();
 #endif
-    latency_workload_run(&result);
+    latency_workload_run(&result.latency);
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+    ss_latency_top_snapshot(&result.top);
+#endif
     if (!at_top()) ss_fail(0xb03);
     ss_activity_end(1);
     ss_finish(&result, sizeof(result));
