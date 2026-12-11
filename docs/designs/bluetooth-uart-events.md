@@ -245,31 +245,50 @@ to 1,500,000 baud and writes the configured value into the Bluetooth mode
 patch before starting the controller. [Vendor rate enumeration and default][aic-uart-rates]
 [Vendor D80 configuration][aic-d80-config] [Vendor mode patch][aic-mode-patch]
 
-The fitted module is wired to UART1, whose only clock input is APB_UART.
-The A733 manual v1.00 sections 4.1.6.69 and 18.10.6.2 specify an integer
-divider in APB_UART and a second integer divider with 16× oversampling
-in UART1. The 24 MHz, 32 kHz and 16 MHz sources are below the 52 MHz
-minimum UART input for 3,250,000 baud. The other two sources are
-integer divisions of the shared 2.4 GHz PLL_PERI0. Reaching the requested
-rate needs a multiple of 52 MHz at the UART input. The 2,400 MHz PLL has
-no factor of 13, so neither source can generate such a multiple with
-integer division. [Pinned clock driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468)
+### APB_UART selects the wire rate from its existing parents
 
-At the board's PLL rates, the closest setting is 480 MHz divided by
-nine and then by sixteen, yielding 3,333,333 baud. Its 25,641 ppm error
-exceeds the Bluetooth UART format allowance of 5,000 ppm. The radio
-owner also requires the UART rate to match the firmware configuration.
-A 2.496 GHz PLL_PERI0 could produce 52 MHz by dividing by 2, 2 and 12.
-Retuning that PLL changes the shared clock outputs that feed MBUS, AHB
-and other peripherals. The current board configuration uses
-the 24 MHz parent and divisor one for 1,500,000 baud.
-[Board clock audit](../clock-audit.md#memory-and-buses)
+UART1 takes APB_UART. A733 User Manual v1.00 §4.1.6.69 gives five mux
+selections: SYS_CLK24M, RTC_32K, RC16M, PERI0_600M_BUS and PERI0_480M_BUS.
+A five-bit field divides the selected input by 1 through 32. Section
+4.1.6.6 derives 600 MHz from the 1.2 GHz PLL_PERI0 2X output and the 480
+MHz branch from its own integer output divider. Sections 18.10.6.2 and
+18.10.9.3–4 give the UART rate as APB_UART divided by 16 times the
+16-bit integer in DLL and DLH. The register list in §18.10.8 assigns
+offset `0xc0` to RS-485 control. The list supplies no fractional baud
+divider. The BSP's UART driver also programs DLL and DLH.
+[Pinned CCU driver](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L95-L122)
+[APB_UART mux](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L465-L468)
+[UART divisor](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c#L1077-L1087)
 
-The 480 MHz parent divided by ten gives the A733 UART the 48 MHz input for
-3,000,000 baud. Selecting it would change the clock shared by UART0 through
-UART6. The D80 BSP stores a numeric `UART_BAUD` override and passes it to
-firmware. The vendor rate list and pinned D80 firmware configuration sources
-provide no controller support claim for 3,000,000 baud. [Vendor configuration parser][aic-baud-override]
+| Requested Mbaud | Parent MHz | APB divider | UART divisor | Generated Mbaud | Signed error |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.500 | 24 | 1 | 1 | 1.500 | 0 ppm |
+| 2.000 | 480 | 15 | 1 | 2.000 | 0 ppm |
+| 2.500 | 480 | 12 | 1 | 2.500 | 0 ppm |
+| 3.000 | 480 | 10 | 1 | 3.000 | 0 ppm |
+| 3.125 | 600 | 12 | 1 | 3.125 | 0 ppm |
+| 3.250 | 480 | 9 | 1 | 3.333333 | +25,641 ppm |
+| 4.000 | 600 | 9 | 1 | 4.166667 | +41,667 ppm |
+
+The last two rows are the nearest settings from the installed PLL leaves.
+Both exceed the UART driver's 5,000 ppm allowance. For each leaf, the
+baud target determines the product of the APB and UART divisors. The
+smallest products at or below the vendor's 3.25 Mbaud maximum are 10
+for 480 MHz and 12 for 600 MHz. That makes 3.125 Mbaud the highest exact
+host setting within that maximum. This calculation holds the PLL and
+its output dividers at their admitted settings. [Board clock audit](../clock-audit.md#memory-and-buses)
+
+An OS image can select an exact wire rate with
+`SUNSTONE_A733_BLUETOOTH_UART_BAUD`. The radio owner takes a shared
+PLL_PERI0 lease and exclusive APB_UART and UART1 leases for a faster rate.
+It proves the selected leaf is active in integer mode. It changes the
+mux only after checking that the seven main UARTs are gated and in reset
+and UART1's interrupt is masked. After draining, resetting and gating
+UART1, it restores the inherited mux and releases the leases. The image
+passes the same rate to the D80 startup mode record. The vendor loader
+copies a numeric `UART_BAUD` field into that record. A rate's survival of
+HCI identification and traffic still requires board evidence.
+[Vendor configuration parser][aic-baud-override]
 
 At the admitted rate, a continuous 8N1 stream carries 150,000 wire bytes per
 second. Dividing by the FIFO's 128-byte receive trigger gives about 1,172

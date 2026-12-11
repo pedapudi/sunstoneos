@@ -18,6 +18,7 @@ extern int os_radio_quiesce_fault(uint32_t,const void *) __attribute__((weak));
 extern int ss_wifi_credential(const uint8_t **,size_t *,const uint8_t **,const uint8_t **,size_t *) __attribute__((weak));
 /* The session's declared time server (apps/os/session.c), in the OS image only. */
 extern int os_time_server(uint8_t address[4],uint16_t *port) __attribute__((weak));
+extern uint32_t os_bluetooth_boot_baud(void) __attribute__((weak));
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 #ifdef SUNSTONE_A733_RADIO_IRQ
 /* The network task runs in the owner's event-driven passes and serves the local and HTTP exchanges. Without the
@@ -1988,7 +1989,8 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
             .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
             .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
-            .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1},
+            .firmware={.identity=f->radio_identity,.profile=1,.table_bursts=1,
+                .bluetooth_baud=os_bluetooth_boot_baud?os_bluetooth_boot_baud():0},
             .runtime={.binding_timeout=f->binding_timeout_us},.wifi=wifi_config(f),
             .enumeration_only=sc.enumeration_only,
             .identity_only=board_radio_profile_stage_limit(f)>=BOARD_RADIO_STAGE_IDENTITY&&

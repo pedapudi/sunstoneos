@@ -219,6 +219,7 @@ int main(int argc, char **argv)
         return 0;
     }
     struct aic8800_firmware_config c = config();
+    if (argc == 8) c.bluetooth_baud = 3125000;
     assert(aic8800_firmware_init(&firmware, &c));
     assert(!aic8800_firmware_init(&firmware, &c));
     assert(aic8800_transport_load_firmware(&transport, &firmware, m.now + 200000));
@@ -249,6 +250,15 @@ int main(int argc, char **argv)
             offset += 20 + bytes + n;
         }
         assert(matched && get32(firmware.request + 20) == 2);
+        const size_t mode_record = firmware.table_offset;
+        restore();
+        firmware.phase = 2;
+        firmware.table_offset = mode_record;
+        firmware.pair_index = 5;
+        aic8800_firmware_step(&firmware, &transport, m.now);
+        assert(firmware.state == AIC8800_FW_REQUEST);
+        assert(get32(firmware.request + 16) == get32(table + mode_record + 24 + 5 * 8));
+        assert(get32(firmware.request + 20) == c.bluetooth_baud);
         restore();
         while (!held_events && transport.state == AIC8800_TRANSPORT_FIRMWARE) step();
         assert(held_events == 1 && firmware_commands >= 1);

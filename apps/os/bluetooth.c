@@ -1,7 +1,7 @@
 /* Bluetooth controller service, linked into every radio station image and started when the session grants the bluetooth
  * device, which needs the radio device (docs/designs/bluetooth-bringup.md). The AIC8800D80's
- * Bluetooth controller is reached over UART1 with H4 framing at 1,500,000 baud and RTS/CTS; the radio's SDIO firmware
- * load already configured it (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
+ * Bluetooth controller is reached over UART1 with H4 framing and RTS/CTS. The UART rate comes from the radio's SDIO
+ * firmware configuration (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
  * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
  * os_bluetooth_next_deadline. In the open state, an IRQ, an application post or a due deadline starts a service pass.
  *
@@ -61,9 +61,8 @@
 #define CCU UINT32_C(0x02002000)
 #define OSC UINT32_C(0x07090160)
 #define PORT 1u
-#define CLOCK_HZ 24000000u
-/* aic_bsp_driver.h:415 (AICBT_UART_BAUD_1_5M); 24 MHz / 16 with divisor 1, so the rate is exact. */
-#define BAUD 1500000u
+#define APB_UART_SELECT UINT32_C(0x0700001f)
+#define APB_UART_MAX_HZ 160000000u  /* A733 User Manual 4.1.4.3. */
 #define OWNER UINT64_C(0x4254554152543100)   /* "BTUART1" */
 #define CALL_US 20000u                       /* one driver call under the critical section */
 #define SETTLE_US 50000u                     /* open and close steps that settle in microseconds */
@@ -119,7 +118,7 @@ static struct {
     _Atomic uint64_t hfp_irq_budget;
 #endif
     uint64_t mask_tag;
-    uint32_t inherited_parent;
+    uint32_t inherited_parent, selected_parent;
     atomic_uint pending, masked, live, closed, close_wanted;
     _Atomic uint32_t state;
     struct ss_bluetooth_status status;
@@ -239,6 +238,15 @@ static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
 /* The image selects the service; the session's radio grant starts it. */
 static int granted(void){const struct os_session *s=os_session_admitted();
     return s&&(s->granted&OS_GRANT_RADIO)&&(os_session_devices()&SS_DEVICE_BLUETOOTH);}
+/* Read during radio construction, before the firmware mode record is written. */
+uint32_t os_bluetooth_boot_baud(void)
+{
+#ifdef SUNSTONE_A733_BLUETOOTH_UART_BAUD
+    return granted()?SUNSTONE_A733_BLUETOOTH_UART_BAUD:0;
+#else
+    return 0;
+#endif
+}
 static int lock(uint64_t deadline)
 {return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,deadline)==1;}
 static void unlock(void){a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);}
@@ -246,6 +254,18 @@ static int update(uintptr_t a,uint32_t mask,uint32_t value)
 {
     wr(a,(rd(a)&~mask)|(value&mask));
     return (rd(a)&mask)==(value&mask);
+}
+static int restore_parent(const struct a733_uart_port_data *d,uint64_t limit)
+{
+    if(!bt.selected_parent)return 1;
+    if(!lock(limit))return 0;
+    const uint32_t current=rd(d->parent_register)&APB_UART_SELECT;
+    const uint32_t original=bt.inherited_parent&APB_UART_SELECT;
+    const int ok=current==original ||
+        (current==bt.selected_parent&&update(d->parent_register,APB_UART_SELECT,original));
+    unlock();
+    if(ok)bt.selected_parent=0;
+    return ok;
 }
 /* Controller bits that settle within microseconds and raise no interrupt: short sleeps on the precise timer. The radio
  * owner's wait takes notification index 0, which also carries the radio's own wake hints, so a hint that ends one of
@@ -387,6 +407,7 @@ static void teardown(void)
         if(r!=A733_PINS_OK){note(F_CLOSE_PINS,(uint32_t)r);bt.phase=RETAINED;return;}
     }
     if(bt.stage>=S_CLOCK){
+        if(!restore_parent(d,limit)){note(F_CLOSE_CLOCK,1);bt.phase=RETAINED;return;}
         if(a733_clock_release(&providers.shared.clocks,&bt.clock,limit)!=A733_CLOCK_OK){note(F_CLOSE_CLOCK,0);bt.phase=RETAINED;return;}
     }
     bt.stage=S_NONE;bt.phase=CLOSED;
@@ -423,29 +444,62 @@ static void record_pm2(void)
     bt.status.pm2_function=c.function;bt.status.pm2_pull=c.pull;
     bt.status.pm2_level=(uint8_t)((rd(f.mux_address+0x10)>>2)&1);
 }
-/* The parent must be what the divisor assumes: APB_UART on the normalized 24 MHz reference, no divider. */
-static int parent_valid(const struct a733_uart_port_data *d)
+/* PLL_PERI0 leaves and gate bits are from A733 UM 4.1.6.6, 4.1.6.249 and 4.1.6.258.
+ * APB_UART uses the integer divider M in 4.1.6.69. The UART then divides by 16. */
+static uint32_t faster_parent(uint32_t clock_hz)
 {
-    const uint32_t v=rd(d->parent_register);
-    bt.inherited_parent=v;
-    return !(v&UINT32_C(0x0300001f))&&(v>>24)==0&&a733_clock_ref24_valid(rd(OSC),rd(CCU));
+    if(!clock_hz||clock_hz>APB_UART_MAX_HZ)return 0;
+    const uint32_t pll=rd(CCU+0xa0);
+    if(!a733_clock_peri0_valid(pll)||(rd(CCU+0xa8)&(1u<<31))||
+       (rd(CCU+0xac)&((1u<<31)|(1u<<27)|(1u<<20))))return 0;
+    const uint32_t gates=rd(CCU+0x1908),active=rd(CCU+0x1988);
+    const unsigned n=((pll>>8)&255)+1,p2=((pll>>2)&7)+1;
+    const uint32_t gates480=(1u<<8)|(1u<<7),gates600=(1u<<11)|(1u<<9);
+    const uint32_t div480=480000000u/clock_hz,div600=600000000u/clock_hz;
+    if(24u*n==480u*p2&&(gates&(gates480|(gates480<<16)))==(gates480|(gates480<<16))&&
+       (active&(gates480<<16))==(gates480<<16)&&div480&&div480<=32&&div480*clock_hz==480000000u)
+        return (4u<<24)|(div480-1u);
+    if((gates&(gates600|(gates600<<16)))==(gates600|(gates600<<16))&&
+       (active&(gates600<<16))==(gates600<<16)&&div600&&div600<=32&&div600*clock_hz==600000000u)
+        return (3u<<24)|(div600-1u);
+    return 0;
+}
+/* The local and parent claims exclude other native clients. Hardware may
+ * still have an inherited console or other main UART with its clock enabled. */
+static unsigned parent_setup(const struct a733_uart_port_data *d,uint32_t clock_hz)
+{
+    bt.inherited_parent=rd(d->parent_register);
+    if((bt.inherited_parent&APB_UART_SELECT)||!a733_clock_ref24_valid(rd(OSC),rd(CCU)))return 1;
+    if(clock_hz==24000000u)return 0;
+    const uint32_t selection=faster_parent(clock_hz);
+    if(!selection)return 2;
+    for(unsigned i=0;i<A733_UART_PORT_COUNT;++i){
+        const struct a733_uart_port_data *port=a733_uart_port_data(i);
+        if(port->parent==A733_UART_PARENT_APB_UART&&(rd(port->bgr)&(port->gate|port->reset)))return 0x10u+i;
+    }
+    bt.selected_parent=selection;
+    return update(d->parent_register,APB_UART_SELECT,selection)?0:3;
 }
 #define ABANDON(step,detail) do{fail((step),(detail));return;}while(0)
 static void open_port(void)
 {
     const struct a733_uart_port_data *d=a733_uart_port_data(PORT);
     const uint64_t limit=lease_now()+SETTLE_US,wall=now_us()+SETTLE_US;
+    const uint32_t baud=os_board_radio()->session.firmware.config.bluetooth_baud;
+    const int faster=baud!=AIC8800_BT_UART_DEFAULT_BAUD;
+    const uint32_t clock_hz=16u*baud;
     bt.status.open_us=now_us();
     record_pm2();
-    if(!d||!parent_valid(d))ABANDON(F_PARENT,bt.inherited_parent);
+    if(!d||baud<AIC8800_BT_UART_DEFAULT_BAUD||baud>AIC8800_BT_UART_MAX_VENDOR_BAUD)ABANDON(F_PARENT,baud);
+    const a733_clock_mask_t shared=faster?A733_CLOCK_PERI0:A733_CLOCK_APB_UART;
+    const a733_clock_mask_t exclusive=A733_CLOCK_UART1|(faster?A733_CLOCK_APB_UART:0);
     enum a733_clock_result c=A733_CLOCK_BUSY;
     while(c==A733_CLOCK_BUSY&&lease_now()<limit){
-        c=a733_clock_acquire(&providers.shared.clocks,OWNER,A733_CLOCK_APB_UART,A733_CLOCK_UART1,limit,&bt.clock);
+        c=a733_clock_acquire(&providers.shared.clocks,OWNER,shared,exclusive,limit,&bt.clock);
         if(c==A733_CLOCK_BUSY)delay_us(50);
     }
     if(c!=A733_CLOCK_OK)ABANDON(F_CLOCK,(uint32_t)c);
     bt.stage=S_CLOCK;
-    if(rd(d->parent_register)!=bt.inherited_parent)ABANDON(F_PARENT,rd(d->parent_register));
     /* UART1 must be unused: gate and reset closed. An enabled controller is refused, not reset. */
     if(!lock(limit))ABANDON(F_GATE,1);
     const uint32_t bgr=rd(d->bgr),both=d->gate|d->reset;
@@ -475,8 +529,10 @@ static void open_port(void)
     bt.stage=S_PINS;
     /* Gate on with reset asserted, a hold, then reset released. */
     if(!lock(limit))ABANDON(F_GATE,2);
-    int ok=update(d->bgr,both,d->gate);
+    const unsigned parent_error=parent_setup(d,clock_hz);
+    int ok=!parent_error&&update(d->bgr,both,d->gate);
     unlock();
+    if(parent_error)ABANDON(F_PARENT,parent_error);
     bt.stage=S_GATE;
     if(!ok)ABANDON(F_GATE,3);
     delay_us(10);
@@ -485,13 +541,13 @@ static void open_port(void)
     unlock();
     bt.stage=S_RESET;
     if(!ok)ABANDON(F_RESET,rd(d->bgr));
-    const struct a733_uart_format wire={PORT,8,2,0,1,CLOCK_HZ,BAUD,5000};
+    const struct a733_uart_format wire={PORT,8,2,0,1,clock_hz,baud,5000};
     bt.uart=(struct a733_uart){0};
     int s=a733_uart_begin(&bt.uart,&uart_ops,NULL,&wire,now_us()+CALL_US*5);
     if(s<0||s==A733_UART_FAULT)ABANDON(F_BEGIN,(uint32_t)s&0xff);
     bt.stage=S_UART;
     while(bt.uart.state==A733_UART_CONFIGURING)if(!settle(configured,wall))ABANDON(F_BEGIN,0x100u);
-    if(bt.uart.state!=A733_UART_READY||bt.uart.plan.actual_baud!=BAUD)ABANDON(F_BEGIN,0x200u|(uint32_t)bt.uart.state);
+    if(bt.uart.state!=A733_UART_READY||bt.uart.plan.actual_baud!=baud)ABANDON(F_BEGIN,0x200u|(uint32_t)bt.uart.state);
     /* Whatever the controller sent before the port existed is not a frame boundary: empty the FIFOs first, as hciattach
      * does (hciattach.c:1242). */
     taskENTER_CRITICAL();
@@ -509,7 +565,7 @@ static void start_hci(void)
     for(unsigned i=0;i<BT_HCI_BOOT_RX_RECORDS;++i)
         bt.boot_records[i].storage=(struct bt_h4_storage){bt.boot_packets[i],sizeof(bt.boot_packets[i])};
     bt.binding=(struct bt_h4_binding){.uart=&bt.uart,.firmware_generation=1,.uart_generation=bt.clock.id,
-        .frame_timeout_us=COMMAND_US,.baud=BAUD,.current=binding_current,.context=NULL};
+        .frame_timeout_us=COMMAND_US,.baud=bt.uart.plan.actual_baud,.current=binding_current,.context=NULL};
     atomic_store_explicit(&bt.live,1,memory_order_release);
     bt.identify_by=now_us()+IDENTIFY_US;
     if(bt_hci_init(&bt.hci,&bt.binding,bt.boot_records,BT_HCI_BOOT_RX_RECORDS,bt.identify_by,COMMAND_US)!=1)
