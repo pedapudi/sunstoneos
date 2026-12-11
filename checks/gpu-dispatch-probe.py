@@ -73,10 +73,11 @@ bench5 = struct.pack('<40I',
     1900, 2100, 2300,
     10000, 3_600_000, 240_000, 8, 520,
     9984, 600_000, 180_000, 1,
-    0, 0, 0, 0)
+    3, 8, 8, 55)
 dec_bench5 = host.decode(bench5)
 assert len(bench5) == 160
 assert dec_bench5['version'] == 5 and dec_bench5['priority'] == 'normal'
+assert dec_bench5['busy_retries'] == 3 and dec_bench5['last_phase'] == 8 and dec_bench5['last_slot'] == 55
 assert dec_bench5['batch8_us_per_job'] == 15.0
 assert dec_bench5['batch64_us_per_job'] == 2.504
 assert dec_bench5['total_gpu_jobs'] == 40056

@@ -231,8 +231,9 @@ def decode(payload):
             total_gpu_jobs=serial + pipeline + paired + w[20] + checked_jobs)
     elif version == 5:
         b8_jobs, b8_ticks, b8_cpu, checked_jobs, checked_words, b64_jobs, b64_ticks, b64_cpu, priority = w[27:36]
-        if any(w[36:]) or priority > 2:
-            raise ValueError('GPU benchmark v5 priority or reserved fields differ')
+        busy_retries, last_phase, last_completed, last_slot = w[36:40]
+        if priority > 2 or last_phase > 10 or last_slot >= 64:
+            raise ValueError('GPU benchmark v5 priority or diagnostic fields differ')
         expected_b64 = 9984 if jobs else 0
         if ((b8_jobs, b64_jobs, checked_jobs, checked_words) !=
                 (jobs, expected_b64, 8 if jobs else 0, 520 if jobs else 0) or
@@ -242,6 +243,10 @@ def decode(payload):
         result.update(
             version=5,
             priority=('low', 'normal', 'high')[priority],
+            busy_retries=busy_retries,
+            last_phase=last_phase,
+            last_completed=last_completed,
+            last_slot=last_slot,
             submit_return_to_irq_us=us(w[24:27]),
             batch8_jobs=b8_jobs,
             batch8_jobs_per_second=round(b8_jobs * frequency / b8_ticks, 3) if b8_jobs else 0,
