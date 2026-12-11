@@ -99,6 +99,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('captures', type=pathlib.Path)
     parser.add_argument('--dense-fp32', type=pathlib.Path, help='Capture of the fully unrolled FP32 program')
+    parser.add_argument('--interleaved-fp32', type=pathlib.Path, help='Capture of the four FP32 partial chains')
     args = parser.parse_args()
     before, after = args.captures / 'fp32-baseline', args.captures / 'fp32-grouped'
     expect((before / 'kernel.spv').read_bytes(), (after / 'kernel.spv').read_bytes(), 'FP32 input')
@@ -112,6 +113,16 @@ def main():
         fmad = [int(n) for n in re.findall(r'^\s*(\d+): [^\n]*p0: fmad ', ir, re.M)]
         expect(fmad, list(range(fmad[0], fmad[0] + 257)), 'Straight-line FMAD sequence')
         print(f'PASS straight-line FP32: {len(list(groups(dense)))} groups, {len(dense) - 8} instruction bytes')
+
+    if args.interleaved_fp32:
+        interleaved = (args.interleaved_fp32 / 'program.bin').read_bytes()
+        expect(fmad_groups(interleaved), {'single': 4, 'paired': 253}, 'Interleaved FMAD groups')
+        ir = final_ir(args.interleaved_fp32, 'cs_fp32_throughput_common')
+        writes = re.findall(r'p0: fmad [^\n]*p1: fmad [^\n]*w0 = (r\d+), w1 = (r\d+)', ir)
+        expect(len(writes), 253, 'Interleaved register pairs')
+        for current, following in zip(writes, writes[1:]):
+            expect(bool(set(current) & set(following)), False, 'Adjacent pairs write different accumulators')
+        print(f'PASS interleaved FP32: {len(list(groups(interleaved)))} groups, {len(interleaved) - 8} instruction bytes')
 
     before, after = args.captures / 'isa-baseline', args.captures / 'isa-grouped'
     original = shader_array(before, 'cs_dependent_common')

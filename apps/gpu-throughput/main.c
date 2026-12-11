@@ -184,9 +184,13 @@ void gpu_throughput_main(const struct ss_grant *grant)
     const struct gpu_queue_program *const programs[VARIANTS] = {
         fp32_baseline, fp32_grouped, integer_baseline, integer_grouped,
     };
-    for (unsigned variant = 0; variant < VARIANTS; ++variant)
-        if (programs[variant]->abi != (variant < 2 ? GPU_QUEUE_ABI_GRID_INLINE : GPU_QUEUE_ABI_GRID))
+    for (unsigned variant = 0; variant < VARIANTS; ++variant) {
+        const unsigned abi = programs[variant]->abi;
+        const int supported = variant < 2 ? abi == GPU_QUEUE_ABI_GRID_INLINE :
+            abi == GPU_QUEUE_ABI_GRID || abi == GPU_QUEUE_ABI_LOCAL;
+        if (!supported)
             ss_fail_value(14, variant);
+    }
     void *in, *out;
     if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count ||
         ss_memory_acquire(sizeof(union kernel_input), SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ, &in)
