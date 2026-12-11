@@ -113,6 +113,23 @@ def gpu_peer_callbacks(image):
     return [{'table': table.label(), 'offset': offset} for offset in offsets[:count]]
 
 
+def task_init_callbacks(image):
+    """Read the constructors in the linker-defined application task array."""
+    first = '__app_task_init_start'
+    last = '__app_task_init_end'
+    if not image.names.get(first) and not image.names.get(last):
+        return []  # An image with neither weak symbol has no constructor array.
+    start, end = image.symbol(first).address, image.symbol(last).address
+    if start == end:
+        return []
+    if start > end or start % 8 or end % 8:
+        raise ValueError('invalid task constructor array extent')
+    array = image.read_only_at(start, end - start)
+    if array is None:
+        raise ValueError('task constructor array must be read-only')
+    return sorted({image.label(address) for address, in struct.iter_unpack('<Q', array)})
+
+
 def newlib_stdio(image, root, source_cache):
     """Collect linked FILE operations installed by the pinned newlib constructors."""
     lock = json.loads((root / 'sources.lock.json').read_text())['newlib']
@@ -160,6 +177,8 @@ def targets(image, caller, path, line, callbacks, application):
         if 'peer->declaration->main(' in line:
             return gpu_peer_callbacks(image)
         function = caller.split('@', 1)[0]
+        if function == 'main_entry' and '(*entry)();' in line:
+            return task_init_callbacks(image)
         if function in application:
             return application[function] or None
     elif path == 'reent.c' and caller == '_reclaim_reent':
