@@ -486,10 +486,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-layout-bench")
   if(NOT SUNSTONE_A733_OS_GPU)
     message(FATAL_ERROR "GPU layout benchmark requires SUNSTONE_A733_OS_GPU=ON")
   endif()
-  set(SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS "" CACHE PATH "Directory of eight compiled GPU layout benchmark programs")
+  set(SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS "" CACHE PATH "Directory of ten compiled GPU layout benchmark and probe programs")
   set(layout_bench_variants
     gemm-f32 gemm-i32-exact gemm-i8-f32-exact gemm-f16 gemm-f32-local
-    conv2d-f32 conv2d-i32-exact conv2d-f16)
+    conv2d-f32 conv2d-i32-exact conv2d-f16 bw-probe bw-probe-ld16)
   set(layout_bench_sources)
   foreach(variant IN LISTS layout_bench_variants)
     if(NOT EXISTS "${SUNSTONE_GPU_LAYOUT_BENCH_PROGRAMS}/${variant}/program.h")
