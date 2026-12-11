@@ -722,7 +722,11 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
     if(audio->capture_pcm)capture_task=audio->handle;
     struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=now,.read=read_reg,.write=write_reg};
     struct a733_pin_request pins[3];
-    static const unsigned pb[3]={5,6,8};
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    const uint8_t *pb=os_audio_return_pin_profile;
+#else
+    static const uint8_t pb[3]={5,6,8};
+#endif
     for(unsigned i=0;i<3;++i){
         pins[i]=(struct a733_pin_request){pb[i],
             {a->inherited[i][0],a->inherited[i][1],a->inherited[i][2]},{3,0,0}};
