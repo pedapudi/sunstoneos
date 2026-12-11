@@ -27,6 +27,8 @@ LOCAL_COMPUTE_OVERLAY={
 LOCAL_WORKLOAD_OVERLAY={
  **LOCAL_COMPUTE_OVERLAY,
  'src/imagination/pco/pco_nir.c':'470c675b5a27daf1a0113961e9048835d32a304613078ffc5c449db8c64a9ea5',
+ 'src/imagination/pco/pco_nir_io.c':'89b8bc80613bfb1302b769af566724f930c13e60cb65b9b3e8b2824bd4e411e8',
+ 'src/imagination/pco/pco_trans_nir.c':'ca0622e22f9b95c72e90c5d0092d201ea82e498c00a36f67c7d2d2f48b44429b',
 }
 CODE=4032
 # A native session program (--session) has no package: its code is linked
