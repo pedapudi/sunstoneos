@@ -246,7 +246,7 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
     set(os_lan_peer "SUNSTONE_LAN_PEER=${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${CMAKE_MATCH_4}")
   endif()
 endif()
-# The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 0 beside the radio's
+# The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 5 beside the radio's
 # interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It serves the local and HTTP
 # exchanges (apps/board/radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
 # (sources.lock.json).

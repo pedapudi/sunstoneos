@@ -4,3 +4,6 @@ sdk/mesa/**/*.patch -whitespace
 
 # Append-only evidence logs: two branches that each append a record merge without a conflict.
 docs/evidence/*.jsonl merge=union
+
+# Merge status prose normally and regenerate the table from both sides' rows.
+docs/status/*.md merge=evidence-status

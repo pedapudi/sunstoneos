@@ -1,10 +1,11 @@
 include_guard(GLOBAL)
 # Which OS units are compiled for strict alignment, and the code generation every OS unit shares.
 #
-# The kernel flags (cmake/kernel-flags.cmake) build for Armv8.0 with -mstrict-align, because the first code of a boot runs
+# The kernel flags (cmake/kernel-flags.cmake) set -mstrict-align, because the first code of a boot runs
 # with the MMU off and Device memory faults on an unaligned access. After the MMU maps DRAM as Normal write-back and
 # SCTLR_EL1.A is clear, a Cortex-A55 or A76 handles an unaligned access in hardware, and strict alignment only makes the compiler
 # assemble a halfword, word or doubleword from bytes (about a quarter of the instructions of the NPU graph inspection of admission).
+# The OS targets also receive -march=armv8.1-a+lse from cmake/scheduler-partitioned.cmake.
 #
 # Two explicit lists decide each unit of an OS image. A unit matched by SUNSTONE_RELAXED_ALIGN keeps the compiler free to use
 # unaligned accesses: it runs at EL1 or EL0 under Normal write-back memory, reads or writes only Normal memory, and is not
@@ -46,8 +47,8 @@ set(SUNSTONE_STRICT_ALIGN_DEFAULT
   "/bluetooth-msbc/"
   "/network/ssh/"
   "/monocypher-[^/]+/"
-  "/micropython-[^/]+/"
   "/tinycrypt-[^/]+/"
+  "/micropython-[^/]+/"
   "/runtime/")
 # Relaxed, and why: the unit works on Normal memory only.
 set(SUNSTONE_RELAXED_ALIGN
@@ -71,6 +72,10 @@ set(SUNSTONE_RELAXED_ALIGN
   "/network/(net|net_lwip|sockring|reorder|sntp)\\.c$"
   "/network/tcp/[^/]*\\.c$"
   "/lwip-[^/]+/"
+  # The SSH task, packet engine and primitives use the network allocator and cached application rings.
+  "/apps/os/ssh\\.c$"
+  "/network/ssh/[^/]*\\.c$"
+  "/monocypher-[^/]+/src/(monocypher|optional/monocypher-ed25519)\\.c$"
   # The supplicant.
   "/wpa_supplicant-[^/]+/")
 

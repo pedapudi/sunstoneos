@@ -7,6 +7,7 @@ One JSON Lines file per subsystem lives in docs/evidence/. See docs/evidence.md.
   evidence.py validate             check schema, queue agreement and status claims
   evidence.py sync [--check]       rewrite (or compare) the table in each status file
   evidence.py table S              print the table for one subsystem
+  evidence.py merge-driver ...     merge a status file for Git
 """
 import argparse
 import datetime
@@ -14,7 +15,9 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = 'docs/evidence'
@@ -22,6 +25,10 @@ SCHEMA = ROOT / EVIDENCE / 'schema.json'
 DEFAULT_QUEUE = Path('~/.cache/sunstoneos/board-queue').expanduser()
 ENTRY = re.compile(r'\b\d{19}-[0-9a-f]{8}\b')
 BEGIN, END = '<!-- evidence-table:begin -->', '<!-- evidence-table:end -->'
+TABLE_SLOT = f'{BEGIN}\n{END}'
+TABLE_HEADER = ('| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |\n'
+                '| --- | --- | --- | --- | --- | --- | --- |')
+ROW_KEY = re.compile(r'^\| `([^`]+)` \| ([^|]*) \| ')
 FIELD_ORDER = ('id', 'subsystem', 'date', 'entry_id', 'port', 'image_sha256', 'git_revision',
                'design', 'image', 'hypothesis', 'prediction', 'reference', 'outcome', 'verdict', 'measurements', 'conditions', 'conclusion', 'narrative', 'evidence', 'note')
 
@@ -363,21 +370,34 @@ def measurement_text(record):
                      for item in record.get('measurements', []))
 
 
-def table(records):
-    lines = ['| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |',
-             '| --- | --- | --- | --- | --- | --- | --- |']
-    for record in sorted(records, key=lambda item: (item.get('date') or '', item['id'])):
+def record_rows(records):
+    rows = []
+    for record in records:
+        date, record_id = record.get('date') or '', record['id']
         image = (record.get('image_sha256') or '')[:12]
-        lines.append(f'| `{record["id"]}` | {record.get("date") or ""} | {record.get("port") or ""} | '
-                     f'`{image}` | {record["outcome"]} | {record["verdict"]} | {measurement_text(record)} |')
-    return '\n'.join(lines)
+        line = (f'| `{record_id}` | {date} | {record.get("port") or ""} | '
+                f'`{image}` | {record["outcome"]} | {record["verdict"]} | {measurement_text(record)} |')
+        rows.append((date, record_id, line))
+    return rows
+
+
+def render_table(rows):
+    return '\n'.join([TABLE_HEADER, *(line for _, _, line in sorted(rows))])
+
+
+def table(records):
+    return render_table(record_rows(records))
+
+
+def render_rows(subsystem, rows):
+    if not rows:
+        return f'{BEGIN}\nNo board result is recorded in `docs/evidence/{subsystem}.jsonl`.\n{END}'
+    return (f'{BEGIN}\n{len(rows)} records in `docs/evidence/{subsystem}.jsonl`; '
+            f'run `tools/evidence.py sync` to regenerate this table.\n\n{render_table(rows)}\n{END}')
 
 
 def render_block(subsystem, records):
-    if not records:
-        return f'{BEGIN}\nNo board result is recorded in `docs/evidence/{subsystem}.jsonl`.\n{END}'
-    return (f'{BEGIN}\n{len(records)} records in `docs/evidence/{subsystem}.jsonl`; '
-            f'run `tools/evidence.py sync` to regenerate this table.\n\n{table(records)}\n{END}')
+    return render_rows(subsystem, record_rows(records))
 
 
 def sync_file(path, records):
@@ -438,6 +458,76 @@ def cmd_table(args):
     print(table(load_all(args.root).get(args.subsystem, [])))
 
 
+def merge_input(path, subsystem):
+    """Keep the table's position in the prose and index its rendered rows by record ID."""
+    text = path.read_bytes().decode('utf-8')
+    if BEGIN not in text and END not in text:
+        return text, {}
+    if text.count(BEGIN) != 1 or text.count(END) != 1:
+        raise ValueError('expected one pair of evidence table markers')
+    head, _, rest = text.partition(BEGIN)
+    body, end, tail = rest.partition(END)
+    rows = {}
+    for line in body.splitlines():
+        match = ROW_KEY.match(line)
+        if match:
+            record_id, date = match.groups()
+            rows[record_id] = (date, record_id, line)
+    if not end or BEGIN + body + END != render_rows(subsystem, rows.values()):
+        raise ValueError('expected a generated evidence table')
+    return head + TABLE_SLOT + tail, rows
+
+
+def merge_rows(base, current, other):
+    """Union independent additions and carry one-sided edits or deletions through."""
+    rows = []
+    for record_id in base.keys() | current.keys() | other.keys():
+        before, ours, theirs = base.get(record_id), current.get(record_id), other.get(record_id)
+        if ours == before:
+            row = theirs
+        elif theirs == before or ours == theirs:
+            row = ours
+        else:
+            raise ValueError(f'competing evidence rows for {record_id}')
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def cmd_merge_driver(args):
+    base, current, other = map(Path, (args.base, args.current, args.other))
+    subsystem = Path(args.path).stem
+    command = ['git', 'merge-file', '--stdout', '--marker-size', str(args.marker_size),
+               '-L', args.current_label, '-L', args.base_label, '-L', args.other_label, '--']
+    problem = None
+    try:
+        (base_text, base_rows), (ours_text, ours_rows), (other_text, other_rows) = [
+            merge_input(path, subsystem) for path in (base, current, other)]
+        rows = merge_rows(base_rows, ours_rows, other_rows)
+    except ValueError as error:
+        # Give Git the original contents when the generated block cannot be interpreted.
+        problem = error
+        result = subprocess.run([*command, current, base, other], stdout=subprocess.PIPE)
+        merged = result.stdout
+    else:
+        with tempfile.TemporaryDirectory(prefix='evidence-merge-', dir=current.parent) as directory:
+            paths = [Path(directory, name) for name in ('current', 'base', 'other')]
+            for path, text in zip(paths, (ours_text, base_text, other_text)):
+                path.write_bytes(text.encode('utf-8'))
+            result = subprocess.run([*command, *paths], stdout=subprocess.PIPE)
+        slot = TABLE_SLOT.encode('utf-8')
+        count = result.stdout.count(slot)
+        if count > 1 or (count == 0 and rows):
+            problem = 'could not place one generated evidence table'
+        merged = result.stdout.replace(slot, render_rows(subsystem, rows).encode('utf-8'))
+
+    if 0 <= result.returncode <= 127:
+        current.write_bytes(merged)
+    if problem:
+        print(f'{args.path}: {problem}', file=sys.stderr)
+    raise SystemExit(result.returncode or bool(problem))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--root', default=str(ROOT))
@@ -466,6 +556,13 @@ def main():
     show = commands.add_parser('table')
     show.add_argument('subsystem')
     show.set_defaults(run=cmd_table)
+    merge = commands.add_parser('merge-driver', help='merge status prose and generated rows for Git')
+    for name in ('base', 'current', 'other'):
+        merge.add_argument(name)
+    merge.add_argument('marker_size', type=int)
+    for name in ('path', 'base_label', 'current_label', 'other_label'):
+        merge.add_argument(name)
+    merge.set_defaults(run=cmd_merge_driver)
     args = parser.parse_args()
     args.run(args)
 
