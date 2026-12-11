@@ -45,17 +45,18 @@ static void check(int status, unsigned step)
     if (status != GPU_QUEUE_OK) ss_fail_value(step, status);
 }
 
-static int submit_first(struct gpu_queue_context context, const struct gpu_queue_job *job,
-    struct gpu_queue_fence *fence)
+static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job,
+    struct gpu_queue_fence *fence, int first)
 {
     const TickType_t began = xTaskGetTickCount();
-    int status;
-    while ((status = gpu_queue_submit_fence(context, job, fence)) == GPU_QUEUE_PARKED) {
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS) break;
+    for (;;) {
+        const int status = gpu_queue_submit_fence(context, job, fence);
+        if (fence->serial || (status != GPU_QUEUE_BUSY && !(first && status == GPU_QUEUE_PARKED)) ||
+            ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
+            return status;
         ss_progress();
         vTaskDelay(1);
     }
-    return status;
 }
 
 static void fill_fp(float values[FP_LANES][6])
@@ -139,8 +140,7 @@ static void measure(struct gpu_queue_context context, unsigned variant, union ke
         }
         struct gpu_queue_fence fence;
         struct gpu_queue_record record = {0};
-        int submitted = variant || n ? gpu_queue_submit_fence(context, &job, &fence) :
-            submit_first(context, &job, &fence);
+        int submitted = submit_ready(context, &job, &fence, !variant && !n);
         check(submitted, 3 + 16 * variant);
         int waited = gpu_queue_wait_fence(fence, &record, WAIT_TICKS);
         if (waited != GPU_QUEUE_OK) ss_fail_value(4 + 16 * variant, (unsigned)waited | (record.detail << 8));
