@@ -1,14 +1,22 @@
 /* Host driver of the SSH engine (network/ssh) for checks/ssh.py: serves it on a TCP socket of the loopback interface
  * so that the host's OpenSSH client can connect. One thread, poll(2), no blocking call but poll.
  *
- *   ssh-linux --port-file FILE --authorized-keys FILE [--grace-ms N] [--window BYTES] [--sftp-root DIR]
+ *   ssh-linux --port-file FILE --authorized-keys FILE [--grace-ms N] [--window BYTES] [--sftp-root DIR] [--card IMAGE]
  *
  * With --sftp-root, SFTP serves DIR through POSIX calls with the board's file service's rules: a file open for writing
  * accepts writes only at its end, and a rename may replace its target.
  *
+ * With --card, SFTP and the shell's file commands serve the one FAT32 partition of the disk image IMAGE through the
+ * board's own code: the FAT32 service (drivers/storage/fat32_rw.c), the SDK's file calls (sunstone_fs.c) and the
+ * engine's adapter (network/ssh/ssh_files.c), with the card's 4 MiB allocation unit. At SIGTERM the server ends every
+ * connection, unmounts the volume and writes "card unmounted" to standard error.
+ *
  * The listening port is written to FILE once the socket listens. The authorized keys file is read at each
  * authentication. The engine's log lines go to standard error. */
 #include "../network/ssh/ssh.h"
+#include "../network/ssh/ssh_files.h"
+#include "fat32_rw.h"
+#include "monocypher.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -19,6 +27,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,9 +49,12 @@ static int entropy(void *ctx, uint8_t out[32]) { (void)ctx; return getrandom(out
 
 static const char *keys_path;
 static uint8_t *keys;
+static bool card_identity;
+static struct ssh_files card_files;
 static int authorized_keys(void *ctx, const uint8_t **data, size_t *n)
 {
     (void)ctx;
+    if (card_identity) return ssh_files_login_keys(&card_files, data, n);
     free(keys);
     keys = NULL;
     FILE *f = fopen(keys_path, "rb");
@@ -174,6 +186,50 @@ static int fs_rename(void *ctx, const char *from, const char *to)
 static const struct ssh_fs host_fs = { fs_open, fs_read, fs_write, fs_close, fs_stat, fs_fstat, fs_opendir,
                                        fs_readdir, fs_closedir, fs_remove, fs_mkdir, fs_rmdir, fs_rename, NULL };
 
+/* --card: the image as the card, with the board's allocation unit and largest write. */
+static int card_fd = -1;
+static uint64_t card_sectors;
+static int card_read(void *c, uint64_t s, uint32_t n, uint8_t *buf)
+{
+    (void)c;
+    return pread(card_fd, buf, (size_t)n * 512, (off_t)(s * 512)) == (ssize_t)n * 512;
+}
+static int card_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
+{
+    (void)c;
+    return pwrite(card_fd, buf, (size_t)n * 512, (off_t)(s * 512)) == (ssize_t)n * 512;
+}
+#define CARD_FILES 4u
+#define CARD_BUFFER_BYTES (16u << 20)
+static struct fwr_volume card_volume;
+static struct ss_fs card_fs;
+
+static int card_mount(const char *image, const struct ssh_env *env)
+{
+    card_fd = open(image, O_RDWR);
+    if (card_fd < 0) return -errno;
+    card_sectors = (uint64_t)lseek(card_fd, 0, SEEK_END) / 512;
+    struct fwr_device d = { .read = card_read, .write = card_write, .sectors = card_sectors, .au_sectors = 8192,
+                            .max_write_sectors = 256 };
+    static uint8_t sector[512];
+    uint64_t base, sectors;
+    size_t cluster_bytes, bitmap_bytes;
+    int r = fwr_probe(&d, sector, &base, &sectors, &cluster_bytes, &bitmap_bytes);
+    if (r) return r;
+    struct fwr_config c = { .device = d, .base = base, .sectors = sectors, .cluster_buffer = aligned_alloc(64, cluster_bytes),
+                            .cluster_buffer_bytes = cluster_bytes,
+                            .fat_window = aligned_alloc(64, 2 * FWR_FAT_WINDOW_SECTORS * 512),
+                            .recovery_bitmap = malloc(bitmap_bytes), .recovery_bitmap_bytes = bitmap_bytes };
+    uint8_t *pool = aligned_alloc(64, (size_t)CARD_FILES * CARD_BUFFER_BYTES);
+    if ((r = fwr_mount(&card_volume, &c))) return r;
+    if ((r = ss_fs_init_files(&card_fs, &card_volume, pool, CARD_BUFFER_BYTES, CARD_FILES))) return r;
+    ssh_files_init(&card_files, &card_fs, env);
+    return 0;
+}
+
+static volatile sig_atomic_t stopping;
+static void on_term(int sig) { (void)sig; stopping = 1; }
+
 struct client {
     int fd;
     struct ssh_conn *conn;
@@ -219,9 +275,59 @@ static int hold(struct ssh_cmd *cmd)
 static void hold_stop(struct ssh_cmd *cmd) { (void)cmd; fprintf(stderr, "ssh: hold stopped\n"); }
 static const struct ssh_command commands[] = { { "hold", "discard input until it ends", hold, NULL, hold_stop } };
 
+static void *limited_alloc(void *ctx, size_t n)
+{
+    return n <= *(const size_t *)ctx ? calloc(1, n) : NULL;
+}
+
+static int packet_budget(void)
+{
+    size_t allocation_limit = 65536u + 4096u;
+    const struct ssh_env env = {
+        .alloc = limited_alloc, .release = release, .entropy = entropy, .ctx = &allocation_limit
+    };
+    struct ssh_config config = {.packet_bytes = 35000u - 1u};
+    struct ssh_server *server = ssh_server_create(&env, &config);
+    if (server) {
+        ssh_server_destroy(server);
+        return 1;
+    }
+    config.packet_bytes = 65536u;
+    server = ssh_server_create(&env, &config);
+    if (!server) return 1;
+
+    /* A valid plaintext SSH_MSG_IGNORE fills the declared wire packet. */
+    uint8_t *ignore = calloc(1, config.packet_bytes);
+    if (!ignore) { ssh_server_destroy(server); return 1; }
+    const uint32_t packet_length = htonl(config.packet_bytes - 4u);
+    const uint32_t string_length = htonl(config.packet_bytes - 14u);
+    memcpy(ignore, &packet_length, sizeof packet_length);
+    ignore[4] = 4;
+    ignore[5] = 2;
+    memcpy(ignore + 6, &string_length, sizeof string_length);
+    const uint8_t version[] = "SSH-2.0-packet-budget\r\n";
+    struct ssh_conn *conn = ssh_conn_open(server, 0);
+    uint32_t received = 0, sent = 0;
+    int ok = conn && ssh_conn_input(conn, version, sizeof version - 1u, 0) == sizeof version - 1u &&
+             ssh_conn_input(conn, ignore, config.packet_bytes, 0) == config.packet_bytes;
+    if (conn) {
+        ssh_conn_packets(conn, &received, &sent);
+        ok = ok && received == 1u && !ssh_conn_done(conn);
+        ssh_conn_free(conn);
+    }
+    allocation_limit = 65536u - 1u;
+    conn = ssh_conn_open(server, 0);
+    ok = ok && !conn;
+    if (conn) ssh_conn_free(conn);
+    free(ignore);
+    ssh_server_destroy(server);
+    return ok ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
-    const char *port_file = NULL;
+    if (argc == 2 && !strcmp(argv[1], "--packet-budget")) return packet_budget();
+    const char *port_file = NULL, *card_image = NULL;
     struct ssh_config config = { .commands = commands, .command_count = 1 };
     for (int i = 1; i + 1 < argc; i += 2) {
         if (!strcmp(argv[i], "--port-file")) port_file = argv[i + 1];
@@ -229,11 +335,30 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--grace-ms")) config.login_grace_us = strtoull(argv[i + 1], NULL, 10) * 1000;
         else if (!strcmp(argv[i], "--window")) config.channel_window = (uint32_t)strtoul(argv[i + 1], NULL, 10);
         else if (!strcmp(argv[i], "--sftp-root")) { root = argv[i + 1]; config.fs = &host_fs; }
+        else if (!strcmp(argv[i], "--card")) card_image = argv[i + 1];
+        else if (!strcmp(argv[i], "--card-identity")) card_identity = !strcmp(argv[i + 1], "on");
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
     }
-    if (!port_file || !keys_path) { fprintf(stderr, "usage: see the file's comment\n"); return 2; }
-    struct ssh_env env = { zalloc, release, entropy, authorized_keys, log_line, NULL };
+    if (!port_file || (card_identity ? !card_image || keys_path : !keys_path)) {
+        fprintf(stderr, "usage: see the file's comment\n");
+        return 2;
+    }
+    static struct ssh_env env = { zalloc, release, entropy, authorized_keys, log_line, NULL };
+    uint8_t seed[32] = {0};
+    if (card_image) {
+        int r = card_mount(card_image, &env);
+        if (r) { fprintf(stderr, "card mount failed: %d\n", r); return 1; }
+        config.fs = &card_files.fs;
+        if (card_identity) {
+            r = ssh_files_identity(&card_files, seed);
+            if (r) { fprintf(stderr, "card identity refused: %d\n", r); return 1; }
+            config.host_seed = seed;
+        }
+    }
+    struct sigaction term = { .sa_handler = on_term };   /* no SA_RESTART: poll returns at the signal */
+    sigaction(SIGTERM, &term, NULL);
     struct ssh_server *server = ssh_server_create(&env, &config);
+    crypto_wipe(seed, sizeof seed);
     if (!server) { fprintf(stderr, "server create failed\n"); return 1; }
 
     int lfd = socket(AF_INET, SOCK_STREAM, 0);
@@ -278,7 +403,9 @@ int main(int argc, char **argv)
             uint64_t t = now_us();
             timeout = next <= t ? 0 : (int)((next - t + 999) / 1000);
         }
+        if (stopping) break;
         if (poll(fds, nfds, timeout) < 0 && errno != EINTR) { perror("poll"); return 1; }
+        if (stopping) break;
         if (fds[0].revents & POLLIN) {
             int fd = accept(lfd, NULL, NULL);
             unsigned slot = 0;
@@ -304,4 +431,16 @@ int main(int argc, char **argv)
             }
         }
     }
+    /* SIGTERM: the connections end, which closes their files and removes unfinished replacements, then the volume is
+     * unmounted. */
+    for (unsigned i = 0; i < 64; i++)
+        if (clients[i]) { close(clients[i]->fd); ssh_conn_free(clients[i]->conn); free(clients[i]); }
+    ssh_server_destroy(server);
+    if (card_image) {
+        ssh_files_forget_keys(&card_files);
+        int r = fwr_unmount(&card_volume);
+        fprintf(stderr, r ? "card unmount failed: %d\n" : "card unmounted\n", r);
+        return r != 0;
+    }
+    return 0;
 }

@@ -5,6 +5,7 @@
 #include "sunstone_task_self.h"
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <limits.h>
 /* One slot for each registering task. Task handles remain valid for this image's lifetime. Each wait uses its owner's
  * slot even when the scheduler migrates the task to another CPU. The OS image's tables allocate the slots and give their
  * count (SUNSTONE_DEADLINE_IMAGE_SLOTS, sunstone_deadline.h); other builds size a static table by SUNSTONE_DEADLINE_SLOTS. */
@@ -12,9 +13,26 @@
 extern struct sunstone_deadline_slot sunstone_deadline_slots[];
 extern const unsigned sunstone_deadline_slot_count;
 extern atomic_uint_fast64_t sunstone_deadline_published[];
-static struct sunstone_deadline_slot *const slots=sunstone_deadline_slots;
-static atomic_uint_fast64_t *const published=sunstone_deadline_published;
-#define DEADLINE_SLOTS sunstone_deadline_slot_count
+static struct sunstone_deadline_slot *slots=sunstone_deadline_slots;
+static atomic_uint_fast64_t *published=sunstone_deadline_published;
+static unsigned extra_slots;
+#define DEADLINE_SLOTS (sunstone_deadline_slot_count + extra_slots)
+size_t sunstone_deadline_image_bytes(unsigned extra)
+{
+    if (!extra || extra > UINT_MAX - sunstone_deadline_slot_count) return 0;
+    const size_t count = (size_t)sunstone_deadline_slot_count + extra;
+    return count * sizeof(*slots) + ((count + 63) / 64) * sizeof(*published);
+}
+int sunstone_deadline_extend_image(void *storage, size_t bytes, unsigned extra)
+{
+    if (!storage || (uintptr_t)storage % _Alignof(struct sunstone_deadline_slot) ||
+        !bytes || bytes != sunstone_deadline_image_bytes(extra) || extra_slots ||
+        xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
+    slots = storage;
+    extra_slots = extra;
+    published = (void *)(slots + DEADLINE_SLOTS);
+    return 1;
+}
 #else
 static struct sunstone_deadline_slot slots[SUNSTONE_DEADLINE_SLOTS];
 static atomic_uint_fast64_t published[(SUNSTONE_DEADLINE_SLOTS+63u)/64u];

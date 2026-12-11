@@ -12,8 +12,9 @@
 #undef client
 #undef kernel_main
 void kernel_main(void);
+extern void platform_exit_privileged(unsigned) __attribute__((noreturn));
 static unsigned model_ready,stopping,isolated,frame_width,frame_height;
-static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+PVR_RENDER_TEXTURE_MAX_BYTES+256];
+static unsigned char source[PVR_RENDER_TEXTURE_GEOMETRY_BYTES+1920u*1080u*4u+256];
 /* READY is modeled: the pools are prepared directly, without the boot record
  * and table-profile checks of a733_device_memory_prepare(). */
 int a733_device_memory_ready(void){return model_ready;}
@@ -54,13 +55,14 @@ static void stream(unsigned frame)
 {
     const uint32_t *w=(const void *)(base()+8192+PVR_RENDER_BATCH_VDM_OFFSET);
     const struct pvr_render_batch *b=tables[frame-1];unsigned count=frames[frame-1]&31u;
+    unsigned ppp_offset=PVR_RENDER_BATCH_VDM_OFFSET+PVR_RENDER_BATCH_VDM_STATE_BYTES+4+count*20;
     for(unsigned i=0;i<count;++i) {
-        uint64_t block=PVR_RENDER_GENERAL_ADDRESS+PVR_RENDER_BATCH_PPP_OFFSET+i*PVR_RENDER_BATCH_PPP_STRIDE;
+        uint64_t block=PVR_RENDER_GENERAL_ADDRESS+ppp_offset+i*PVR_RENDER_BATCH_PPP_STRIDE;
         configASSERT(w[0]==(26u<<8|(uint32_t)(block>>32)) && w[1]==(uint32_t)block);w+=2;
         if(!i)w+=PVR_RENDER_BATCH_VDM_STATE_BYTES/4;
         uint64_t index=PVR_RENDER_TEXTURE_INDEX_ADDRESS+b[i].first*2u;
         configASSERT(w[0]==(0x78020600u|(uint32_t)(index>>32)) && w[1]==(uint32_t)index && w[2]==b[i].count);w+=3;
-        const uint32_t *ppp=(const void *)(base()+8192+PVR_RENDER_BATCH_PPP_OFFSET+i*PVR_RENDER_BATCH_PPP_STRIDE);
+        const uint32_t *ppp=(const void *)(base()+8192+ppp_offset+i*PVR_RENDER_BATCH_PPP_STRIDE);
         uint32_t s=b[i].state;unsigned blend=(s>>6)&7;
         configASSERT(((ppp[1]>>21)&1)==!!(s&PVR_RENDER_BATCH_NO_COLOR));
         configASSERT(((ppp[2]>>17)&7)==(s&7) && ((ppp[2]>>21)&1)==!(s&PVR_RENDER_BATCH_DEPTH_WRITE) &&
@@ -209,7 +211,7 @@ static void wait_complete(unsigned frame)
 static void refused(void)
 {
     uint64_t ticket;struct pvr_gpu_service_reply r;
-    const uint32_t bad_frames[]={0,17,5u<<6|1,1u<<13|1};
+    const uint32_t bad_frames[]={0,UINT32_MAX,5u<<6|1,6u<<13|1};
     for(unsigned i=0;i<4;++i) {
         struct pvr_render_texture_request q={.operation=PVR_TEXTURE_BEGIN,.previous=1,
             .input={frame_width,frame_height,(frame_width+1)&~1u,4,6},.state=bad_frames[i]};
@@ -295,25 +297,80 @@ static void batch_client(void *unused)
         "PASS batch: two 1080p batch frames, perspective/stencil/sampler state, presented snapshot and healthy CLOSE\n");
     platform_exit(0);
 }
+/* Exercise the real VM construction and native command encoder without
+ * generating a large synthetic image or modeling 4K rasterization. */
+static void large_surface(void)
+{
+    const struct pvr_render_texture_layout *l=&graphics.submission.texture_layout;
+    const struct pvr_gpu_mapping *maps=graphics.maps+A733_GPU_GRAPHICS_MAPS+2;
+    configASSERT(graphics.requirements.table_pages>35 &&
+        graphics.vm.tables.page_count==graphics.requirements.table_pages);
+    configASSERT(l->output_bytes==3840u*2160*4+128 && l->image_bytes==4096u*2160*4);
+    configASSERT(l->depth_bytes==4096u*4096*8 && maps[3].bytes==l->depth_bytes);
+    configASSERT(maps[0].address+maps[0].bytes<=maps[1].address &&
+        maps[1].address+maps[1].bytes<=maps[2].address &&
+        maps[2].address+maps[2].bytes<=maps[3].address);
+    configASSERT(l->image_address==maps[1].address && l->vertex_address==maps[2].address &&
+        l->depth_address==maps[3].address);
+    configASSERT(word((void *)(base()+1792+16),8)==l->vertex_address &&
+        word((void *)(base()+1792+48),8)==l->vertex_address+16);
+    struct pvr_render_texture_input in={3840,2160,4096,4,6};
+    _Alignas(8) unsigned char descriptor[80];
+    configASSERT(pvr_render_texture_descriptor(descriptor,&in,l->image_address));
+    uint64_t d=word(descriptor+8,8);
+    configASSERT((d&0x7fff)==4095 && ((d>>16)&UINT64_C(0x3fffffffff))*4==l->image_address &&
+        word(descriptor+16,4)==l->image_bytes);
+    uint32_t raw;in.width=16384;in.height=16384;in.stride=32768;
+    configASSERT(pvr_render_texture_input_bytes(&in,&raw) && raw==UINT32_C(0x80000000));
+    in.stride++;configASSERT(!pvr_render_texture_input_bytes(&in,&raw));
+    struct pvr_render_texture_layout scratch;
+    configASSERT(!pvr_render_texture_layout(8193,1,&scratch));
+    configASSERT(pvr_render_texture_layout_profile(63,17,3,&scratch) && scratch.depth_bytes==64*32*4);
+
+    uint32_t count=(PVR_RENDER_BATCH_COMMAND_BYTES-24)/(20+26*4);
+    uint32_t frame=(count&31)|((count>>5)<<13),over=count+1;
+    configASSERT(count>32 && !pvr_render_batch_frame_valid((over&31)|((over>>5)<<13)));
+    uintptr_t cs=base()+8192+PVR_RENDER_BATCH_VDM_OFFSET,border=cs+PVR_RENDER_BATCH_COMMAND_BYTES;
+    struct pvr_render_batch *records=(void *)(border-count*sizeof(*records));
+    for(uint32_t i=0;i<count;++i)records[i]=(struct pvr_render_batch){3*i,3,i%8,0};
+    uint64_t guard=word((void *)border,8);
+    uint32_t bytes=pvr_render_batch_commands((void *)base(),3840,2160,frame,records,3*count,l->vertex_address);
+    configASSERT(bytes==24+count*(20+26*4) && word((void *)border,8)==guard);
+    uint32_t ppp=24+20*count;const uint32_t *w=(const void *)cs;
+    for(uint32_t i=0;i<count;++i) {
+        uint64_t address=PVR_RENDER_BATCH_VDM_ADDRESS+ppp+104*i;
+        configASSERT(w[0]==(26u<<8|(uint32_t)(address>>32)) && w[1]==(uint32_t)address);
+        w+=2;if(!i)w+=5;
+        address=l->vertex_address+PVR_RENDER_TEXTURE_VERTEX_BYTES+6*i;
+        configASSERT(w[0]==(0x78020600u|(uint32_t)(address>>32)) && w[1]==(uint32_t)address && w[2]==3);
+        w+=3;configASSERT(((word((void *)(cs+ppp+i*104+8),4)>>17)&7)==i%8);
+    }
+    configASSERT(*w==0xc0000000u);
+    platform_puts("PASS batch: 4K VM, padded sampled image and maximal VDM/PPP stream fit their allocations\n");
+    platform_exit_privileged(0);
+}
 void kernel_main(void)
 {
-    platform_init();configASSERT(gpu_render_case<3);
+    static PVR_GPU_SERVICE_TABLE(service_table, 1);
+    platform_init();configASSERT(gpu_render_case<4);
     configASSERT(!a733_memory_reservations_init() && !a733_memory_uncached_init());
     configASSERT(a733_memory_reservations_prepare() && a733_memory_uncached_prepare());model_ready=1;
     configASSERT(a733_memory_reservations_init() && a733_memory_uncached_init());
-    const unsigned widths[]={1920,640,63},heights[]={1080,360,17};
+    const unsigned widths[]={1920,640,63,3840},heights[]={1080,360,17,2160};
     frame_width=widths[gpu_render_case];frame_height=heights[gpu_render_case];
-    const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000};
+    const struct a733_gpu_graphics_profile profile={{frame_width,frame_height,16384},1024,1024,25,5000000,
+        .sample_stride=gpu_render_case==3?4096:0,.sample_height=gpu_render_case==3?2160:0};
     configASSERT(a733_gpu_reserved_prepare(&firmware,9,gpu_firmware,(size_t)(gpu_firmware_end-gpu_firmware),400000000));
     configASSERT(a733_gpu_compute_reserved_prepare(&compute,&firmware,&service,10));
     configASSERT(a733_gpu_graphics_memory_prepare_batches(&graphics,&firmware,&compute,&service,11,&profile));
     configASSERT(a733_gpu_graphics_memory_validate(&graphics,&firmware.config,&service));
+    if(gpu_render_case==3)large_surface();
     struct pvr_gpu_service_config *c=&firmware.config;
     c->queue=(struct pvr_ccb_ops){read_queue,write_queue,barrier,batch_kick};
     c->start=(struct pvr_gpu_start_ops){now,read_reg,write_reg,started,publish};
     c->control=(struct pvr_gpu_control_ops){now,irq_read,irq_write,compat,NULL};
     c->stop=(struct pvr_gpu_stop_ops){now,batch_read_reg,write_reg,sync_write,sync_read,batch_isolate,NULL};
-    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3,1));
+    c->enable=enable;c->compute_mode=mode;configASSERT(pvr_gpu_service_init(&service,c,3, 1, &service_table, sizeof(service_table)));
     TaskHandle_t t=xTaskCreateStaticAffinitySet(batch_client,"batch-check",4096,NULL,2,client_stack,&client_state,2);
     configASSERT(t && pvr_gpu_service_bind(&service,0,t));vTaskStartScheduler();platform_panic("scheduler",0);
 }

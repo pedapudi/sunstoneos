@@ -319,8 +319,8 @@ static void compute_owner(void *unused)
             configASSERT(!pvr_gpu_service_compute_input(&service,1,next,bytes-1,100000,1,&ticket));
             /* Force the real finite queue-send failure while worker is paused. */
             vTaskSuspend(service.worker);
-            struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_CLIENTS};
-            for(unsigned i=0;i<PVR_GPU_SERVICE_CLIENTS;++i)configASSERT(xQueueSend(service.requests,&wake,0)==pdTRUE);
+            struct pvr_gpu_service_message wake={.client=PVR_GPU_SERVICE_NO_CLIENT};
+            for(unsigned i=0;i<PVR_GPU_SERVICE_REQUESTS(service.client_count);++i)configASSERT(xQueueSend(service.requests,&wake,0)==pdTRUE);
             configASSERT(!pvr_gpu_service_compute_input(&service,1,next,bytes,100000,0,&ticket));
             configASSERT(!atomic_load(&compute.input_state)&&!service.clients[0].pending);
             configASSERT(xQueueReset(service.requests)==pdPASS);vTaskResume(service.worker);
@@ -514,6 +514,7 @@ static void compute_owner(void *unused)
 }
 void kernel_main(void)
 {
+    static PVR_GPU_SERVICE_TABLE(service_table, 2);
     platform_init();first_publish=0;
     config.firmware=gpu_firmware;config.firmware_bytes=(size_t)(gpu_firmware_end-gpu_firmware);
     config.state=(struct pvr_fw_state_config){PVR_FW_A733_BVNC,123456789,1,16};
@@ -533,9 +534,9 @@ void kernel_main(void)
         byte+=n+4096;
     }
     configASSERT(a733_gpu_memory_init(&memory,config.firmware_buffers,config.resources));
-    workload();configASSERT(!pvr_gpu_service_init(&service,&config,4,1));
+    workload();configASSERT(!pvr_gpu_service_init(&service,&config,4, 1, &service_table, sizeof(service_table)));
     config.compute_mode=observed_mode;
-    configASSERT(pvr_gpu_service_init(&service,&config,4,1));
+    configASSERT(pvr_gpu_service_init(&service,&config,4, 1, &service_table, sizeof(service_table)));
     TaskHandle_t a=xTaskCreateStaticAffinitySet(compute_owner,"compute-owner",4096,NULL,5,stacks[0],&tasks[0],1);
     TaskHandle_t b=xTaskCreateStaticAffinitySet(compute_peer,"compute-peer",4096,NULL,5,stacks[1],&tasks[1],2);
     configASSERT(a&&b&&pvr_gpu_service_bind(&service,0,a)&&pvr_gpu_service_bind(&service,1,b));

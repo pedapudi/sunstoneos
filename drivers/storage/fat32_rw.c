@@ -1,4 +1,5 @@
 #include "fat32_rw.h"
+#include "fat32_dir.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -294,12 +295,6 @@ int fwr_unmount(struct fwr_volume *v)
 const struct fwr_wear *fwr_wear(const struct fwr_volume *v) { return &v->wear; }
 
 /* ---------------------------------------------------------------- directories */
-
-struct fwr_diter {
-    uint32_t first, cluster;       /* cluster 0: finished */
-    uint32_t index;                /* entry ordinal within the cluster */
-    uint32_t clusters;
-};
 
 static int dir_load(struct fwr_volume *v, uint64_t sector)
 {
@@ -956,6 +951,13 @@ static int entry_delete(struct fwr_volume *v, const struct fwr_loc *loc)
 int fwr_exists(struct fwr_volume *v, const char *path, uint64_t *size, int *is_dir)
 {
     uint32_t dir; char leaf[FWR_NAME_MAX + 1];
+    const char *p = path;
+    while (p && *p == '/') ++p;
+    if (p && !*p) {                                         /* the root directory, which has no entry of its own */
+        if (size) *size = 0;
+        if (is_dir) *is_dir = 1;
+        return FWR_OK;
+    }
     int r = resolve(v, path, &dir, leaf);
     if (r) return r;
     struct scan sc = {.name = leaf};
@@ -1536,8 +1538,6 @@ static int rename_transaction(struct fwr_volume *v, const char *from, const char
 
 /* ---------------------------------------------------------------- recovery */
 
-struct diter { uint32_t first, cluster, sec, idx, walked; unsigned lfn_n, lfn_exp; uint8_t lfn_sum; struct fwr_slot lfn[20]; };
-
 /* A cut can leave an unpublished entry set in the sectors after the end
  * marker. Clear the slots that append_entry could have staged there. */
 static int clear_append_suffix(struct fwr_volume *v, uint32_t cluster, uint32_t sec, unsigned index)
@@ -1569,7 +1569,7 @@ static int clear_append_suffix(struct fwr_volume *v, uint32_t cluster, uint32_t 
     return FWR_OK;
 }
 
-static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *loc)
+static int diter_next(struct fwr_volume *v, struct fwr_dir *it, struct fwr_loc *loc, int repair_tail)
 {
     for (;;) {
         if (!it->cluster) return 0;
@@ -1579,7 +1579,7 @@ static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *lo
         uint8_t *e = v->dir_sector + 32 * it->idx;
         unsigned idx = it->idx;
         if (!e[0]) {
-            r = clear_append_suffix(v, it->cluster, it->sec, idx);
+            r = repair_tail ? clear_append_suffix(v, it->cluster, it->sec, idx) : FWR_OK;
             it->cluster = 0;
             return r;
         }
@@ -1615,6 +1615,56 @@ static int diter_next(struct fwr_volume *v, struct diter *it, struct fwr_loc *lo
         it->lfn_n = 0; it->lfn_exp = 0;
         return 1;
     }
+}
+
+/* ---------------------------------------------------------------- listings */
+
+int fwr_opendir(struct fwr_volume *v, struct fwr_dir *d, const char *path)
+{
+    if (!v || !d || !path) return FWR_INVALID;
+    uint32_t first = v->root;
+    const char *p = path;
+    while (*p == '/') ++p;
+    if (*p) {
+        uint32_t dir; char leaf[FWR_NAME_MAX + 1];
+        int r = resolve(v, path, &dir, leaf);
+        if (r) return r;
+        struct scan sc = {.name = leaf};
+        if ((r = scan_dir(v, dir, &sc))) return r;
+        if (!sc.found) return FWR_NOT_FOUND;
+        if (!(sc.loc.entry[11] & 0x10)) return FWR_INVALID;
+        first = entry_cluster(sc.loc.entry);
+        if (!first) first = v->root;
+    }
+    *d = (struct fwr_dir){.first = first, .cluster = first};
+    return FWR_OK;
+}
+
+int fwr_readdir(struct fwr_volume *v, struct fwr_dir *d, char name[FWR_NAME_MAX + 1], uint64_t *size, int *is_directory)
+{
+    if (!v || !d || !name) return FWR_INVALID;
+    struct fwr_loc loc;
+    int r = diter_next(v, d, &loc, 0);
+    if (r != 1) return r;
+    unsigned n = 0;
+    /* The long name's slots come last part first: slot k holds characters (count - 1 - k) * 13 onwards. */
+    for (unsigned k = loc.lfn_count; k-- > 0 && n <= FWR_NAME_MAX;) {
+        if ((r = dir_load(v, loc.lfn[k].sector))) return r;
+        static const uint8_t pos[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+        const uint8_t *e = v->dir_sector + 32 * loc.lfn[k].index;
+        unsigned j = 0;
+        for (; j < 13; ++j) {
+            uint32_t ch = le16(e + pos[j]);
+            if (!ch || n == FWR_NAME_MAX) break;
+            name[n++] = ch < 0x80 ? (char)ch : '?';
+        }
+        if (j < 13) break;
+    }
+    if (n) name[n] = 0;
+    else short_display(loc.entry, name);
+    if (size) *size = le32(loc.entry + 28);
+    if (is_directory) *is_directory = (loc.entry[11] & 0x10) != 0;
+    return 1;
 }
 
 static int bm_get(const struct fwr_volume *v, uint32_t c) { return v->cfg.recovery_bitmap[c / 8] >> (c % 8) & 1; }
@@ -1666,22 +1716,22 @@ static int recover(struct fwr_volume *v)
     if (!len) return FWR_CORRUPT;
     stack[sp++] = v->root;
     while (sp) {
-        struct diter it = {.first = stack[sp - 1], .cluster = stack[sp - 1]};
+        struct fwr_dir it = {.first = stack[sp - 1], .cluster = stack[sp - 1]};
         --sp;
         struct fwr_loc loc;
-        while ((r = diter_next(v, &it, &loc)) == 1) {
+        while ((r = diter_next(v, &it, &loc, 1)) == 1) {
             const uint8_t *e = loc.entry;
             uint32_t first = entry_cluster(e), size = le32(e + 28);
             if (e[12] & 0x80) {
                 /* An interrupted rename: the tagged entry is the source. */
                 int dup = 0;
                 if (first) {
-                    struct diter scan2 = {.first = it.first, .cluster = it.first};
+                    struct fwr_dir scan2 = {.first = it.first, .cluster = it.first};
                     struct fwr_loc other;
                     uint64_t save = v->dir_cached;
                     (void)save;
                     int q;
-                    while ((q = diter_next(v, &scan2, &other)) == 1)
+                    while ((q = diter_next(v, &scan2, &other, 1)) == 1)
                         if (!(other.entry[12] & 0x80) && entry_cluster(other.entry) == first && !(other.entry[11] & 0x10)) { dup = 1; break; }
                     if (q < 0) return q;
                 }
@@ -1784,6 +1834,34 @@ static int transaction_leave(struct fwr_volume *v, int result)
     v->transaction_token = 0;
     return result;
 }
+
+int fwr_probe(const struct fwr_device *d, uint8_t b[FWR_SECTOR], uint64_t *base, uint64_t *sectors, size_t *cluster_bytes,
+              size_t *recovery_bitmap_bytes)
+{
+    if (!d || !d->read || !b || !base || !sectors || !cluster_bytes || !recovery_bitmap_bytes) return FWR_INVALID;
+    struct { uint64_t base, sectors; } part, *out = &part;
+    if (d->read(d->context, 0, 1, b) != 1) return FWR_IO;
+    if (b[510] != 0x55 || b[511] != 0xaa) return FWR_NOT_FOUND;
+    unsigned found = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *e = b + 446 + 16 * i;
+        if (e[4] == 0x0b || e[4] == 0x0c) { out->base = le32(e + 8); out->sectors = le32(e + 12); ++found; }
+    }
+    if (found != 1 || !out->sectors || out->base + out->sectors > d->sectors) return FWR_NOT_FOUND;
+    if (d->read(d->context, out->base, 1, b) != 1) return FWR_IO;
+    if (b[510] != 0x55 || b[511] != 0xaa) return FWR_BAD_VOLUME;
+    uint32_t bytes = le16(b + 11), spc = b[13], reserved = le16(b + 14), fats = b[16];
+    if (bytes != S) return FWR_UNSUPPORTED;
+    if (!spc || (spc & (spc - 1)) || spc > 128 || fats < 1 || fats > 2) return FWR_BAD_VOLUME;
+    uint32_t total = le32(b + 32), fsz = le32(b + 36);
+    uint64_t data = (uint64_t)reserved + (uint64_t)fats * fsz;
+    if (!total || data >= total) return FWR_BAD_VOLUME;
+    *base = part.base; *sectors = part.sectors;
+    *cluster_bytes = (size_t)spc * S;
+    *recovery_bitmap_bytes = (size_t)(((uint64_t)total - data) / spc + 2 + 7) / 8;   /* recover's size */
+    return FWR_OK;
+}
+
 int fwr_mount(struct fwr_volume *v, const struct fwr_config *cfg)
 {
     if (!v || !cfg || !cfg->device.read || !cfg->device.write || !cfg->cluster_buffer || !cfg->fat_window ||

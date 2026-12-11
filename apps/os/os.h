@@ -127,6 +127,7 @@ unsigned os_composition_refused(unsigned granted,unsigned lifetime);
 /* The worker cores of a main task on main_core, and the one a single extra task takes first (apps/os/grants.c). */
 uint32_t os_worker_cores(unsigned main_core);
 unsigned os_first_worker(unsigned main_core);
+unsigned os_preferred_worker(uint32_t candidate_cores);
 int os_npu_core_granted(unsigned main_core,uint32_t worker_cores,unsigned npu_core);
 const char *os_composition_reason(unsigned row);
 #define OS_SESSION_VERSION 1u
@@ -297,6 +298,7 @@ struct board_radio;
 struct board_radio *os_board_radio(void);
 void os_module_poll(void);
 #ifdef SUNSTONE_A733_OS_GPU
+void os_gpu_client_memory(void);
 #define OS_GPU_CLIENT 7u
 #define OS_GPU_FIRMWARE_OWNER UINT64_C(0x4f53475055464d31)
 #define OS_GPU_SESSION_OWNER UINT32_C(0x4f534731)

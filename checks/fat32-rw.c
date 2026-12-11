@@ -453,19 +453,50 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
         T(handles[i] >= 3 && ss_write(&fs, handles[i], buf, 1) == 1, "open and write many");
     }
     for (int i = 0; i < OPEN_COUNT; ++i) T(ss_close(&fs, handles[i]) == 0, "close many");
-    char path[sizeof "/logs/" + FWR_NAME_MAX + 1];
-    memcpy(path, "/logs/", sizeof "/logs/" - 1);
-    memset(path + sizeof "/logs/" - 1, 'A', FWR_NAME_MAX);
-    path[sizeof "/logs/" - 1 + FWR_NAME_MAX] = 0;
-    fd = ss_open(&fs, path, SS_O_WRONLY | SS_O_CREAT);
+    char long_path[sizeof "/logs/" + FWR_NAME_MAX + 1];
+    memcpy(long_path, "/logs/", sizeof "/logs/" - 1);
+    memset(long_path + sizeof "/logs/" - 1, 'A', FWR_NAME_MAX);
+    long_path[sizeof "/logs/" - 1 + FWR_NAME_MAX] = 0;
+    fd = ss_open(&fs, long_path, SS_O_WRONLY | SS_O_CREAT);
     T(fd >= 3 && ss_write(&fs, fd, buf, sizeof buf) == sizeof buf && ss_close(&fs, fd) == 0,
       "write through long path with maximal component");
-    fd = ss_open(&fs, path, SS_O_RDONLY);
+    fd = ss_open(&fs, long_path, SS_O_RDONLY);
     T(fd >= 3 && ss_read(&fs, fd, got, sizeof got) == sizeof got && !memcmp(got, buf, sizeof got) &&
       ss_close(&fs, fd) == 0, "read through long path");
-    path[sizeof path - 2] = 'A';
-    path[sizeof path - 1] = 0;
-    T(ss_open(&fs, path, SS_O_RDONLY) == -ENAMETOOLONG, "component exceeds FAT limit");
+    long_path[sizeof long_path - 2] = 'A';
+    long_path[sizeof long_path - 1] = 0;
+    T(ss_open(&fs, long_path, SS_O_RDONLY) == -ENAMETOOLONG, "component exceeds FAT limit");
+    /* A listing: long and short names, sizes and directories, across more entries than one directory sector holds, with
+     * "." and ".." left out; rmdir only of an empty directory. */
+    T(ss_mkdir(&fs, "/list") == 0 && ss_mkdir(&fs, "/list/sub") == 0, "mkdir for listing");
+    static const char *const listed[] = {"A long name for the listing.txt", "SHORT.TXT", "lower.txt", "f0", "f1", "f2", "f3", "f4",
+                                         "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15"};
+    enum { LISTED = sizeof listed / sizeof listed[0] };
+    for (unsigned i = 0; i < LISTED; ++i) {
+        char path[300]; snprintf(path, sizeof path, "/list/%s", listed[i]);
+        int d = ss_open(&fs, path, SS_O_WRONLY | SS_O_CREAT);
+        T(d >= 3 && ss_write(&fs, d, buf, i + 1) == (ssize_t)(i + 1) && ss_close(&fs, d) == 0, "create for listing");
+    }
+    struct ss_dir dir; unsigned seen = 0, sub = 0, entries = 0; char name[300]; struct ss_stat es; int rd;
+    T(ss_opendir(&fs, "/list", &dir) == 0, "opendir");
+    while ((rd = ss_readdir(&fs, &dir, name, sizeof name, &es)) == 1) {
+        ++entries;
+        if (!strcmp(name, "sub")) { sub += es.is_directory; continue; }
+        for (unsigned i = 0; i < LISTED; ++i)
+            if (!strcmp(name, listed[i]) && !es.is_directory && es.size == i + 1) seen |= 1u << i;
+    }
+    T(rd == 0 && entries == LISTED + 1 && sub == 1 && seen == (1u << LISTED) - 1, "readdir lists every entry once");
+    T(ss_stat(&fs, "/", &es) == 0 && es.is_directory && ss_rmdir(&fs, "/") == -EINVAL, "the root is a directory that stays");
+    T(ss_opendir(&fs, "/", &dir) == 0, "opendir root");
+    unsigned roots = 0;
+    while ((rd = ss_readdir(&fs, &dir, name, sizeof name, &es)) == 1) roots += !strcmp(name, "list") && es.is_directory;
+    T(rd == 0 && roots == 1, "root lists the directory");
+    T(ss_opendir(&fs, "/list/SHORT.TXT", &dir) == -ENOTDIR && ss_opendir(&fs, "/none", &dir) == -ENOENT, "opendir refusals");
+    T(ss_opendir(&fs, "/list", &dir) == 0 && ss_readdir(&fs, &dir, name, 3, &es) == -ENAMETOOLONG, "name longer than the buffer");
+    T(ss_rmdir(&fs, "/list") == -ENOTEMPTY && ss_rmdir(&fs, "/list/f0") == -ENOTDIR, "rmdir refusals");
+    for (unsigned i = 0; i < LISTED; ++i) { char path[300]; snprintf(path, sizeof path, "/list/%s", listed[i]); T(ss_unlink(&fs, path) == 0, "unlink listed"); }
+    T(ss_rmdir(&fs, "/list/sub") == 0 && ss_rmdir(&fs, "/list") == 0, "rmdir empty");
+    T(ss_opendir(&fs, "/list", &dir) == -ENOENT, "removed directory");
     assert(!fwr_unmount(&v));
     printf("posix checks done fails=%u\n", fails);
     return fails != 0;

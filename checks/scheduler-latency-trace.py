@@ -142,7 +142,7 @@ def check_symbols(source):
     spec = importlib.util.spec_from_file_location('scheduler_symbol_boundary', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    bounds = [{'name': prefix + name, 'shndx': 1, 'value': 0}
+    bounds = [{'name': prefix + name, 'shndx': 1, 'bind': 1, 'value': 0}
               for name in ('sunstone_gpu_program',)
               for prefix in ('__start_', '__stop_')]
     cases = []
@@ -151,7 +151,7 @@ def check_symbols(source):
                              ('ss_sched_trace_wake', True),
                              ('os_cpu_clock_step', False), ('eTaskPrivateProbe', False),
                              ('ss_sched_trace_lock_release', False)):
-        elf = SimpleNamespace(symbols=[*bounds, {'name': symbol, 'shndx': 1}],
+        elf = SimpleNamespace(symbols=[*bounds, {'name': symbol, 'shndx': 1, 'bind': 1}],
                               names=[], sections=[], data=b'')
         empty = SimpleNamespace(names=[], sections=[], data=b'')
 

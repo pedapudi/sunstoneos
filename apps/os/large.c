@@ -78,9 +78,13 @@ static struct app_asid_pool asids;
 static uint16_t owner_asid;
 /* The large regions a session page can list, and the view's entries: those regions, the session's inputs and outputs, and
  * five extents of the OS in the application's space (the main stack, the NPU reservation, the published result record, the
- * thermal reading table and the headset's state). */
+ * thermal reading table and the headset's state). A GPU image can also map the GPU service's client table. */
 #define LARGE_CAPACITY SS_SESSION_LARGE_MAX
-#define LEDGER_CAPACITY (SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u)
+enum { LEDGER_CAPACITY = SS_SESSION_LARGE_MAX + SS_SESSION_FACTS_MAX + 5u
+#ifdef SUNSTONE_A733_OS_GPU
+    + 1u
+#endif
+};
 static struct large_slot slots[LARGE_CAPACITY];
 static struct app_region_entry view_entries[LEDGER_CAPACITY];
 /* The ledger of the unified memory allocator (docs/designs/unified-memory.md). Its first entries come from this array;
@@ -309,6 +313,9 @@ int os_large_prepare(void)
     if (!os_npu_pool_prepare(&ledger, owner_asid)) return large_failed(9);
     /* The device owners whose memory the application's tasks reach take it now, before the tables are built
      * (owner-memory.h): the thermal reading table and the headset's state in a session that grants the headset. */
+#ifdef SUNSTONE_A733_OS_GPU
+    os_gpu_client_memory();
+#endif
     if (!os_thermal_memory() ||
         (os_headset_memory && !os_headset_memory())) return large_failed(10);
     /* Results and responses the application writes for the host (apps/os/application.c). */
@@ -478,9 +485,8 @@ int os_large_release(uint64_t base, unsigned held)
  * them after the upload. The access is the SS_ACCESS_* bits.
  *
  * The queue builds its GPU tables once, from its leases, and keeps them for the session. A lease of acquired memory is
- * therefore recorded in the ledger as a mapping in the queue's device space, which changes no table: it makes
- * os_large_release refuse the memory while the queue's map holds it. The queue asks for each lease before it checks the
- * lease's access and size, so memory that a refused queue creation named stays recorded too. */
+ * therefore recorded in the ledger as a mapping in that context's device space. The record makes
+ * os_large_release refuse the memory while the context holds it. Each context removes its own record. */
 static int queue_map(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
 {
     (void)space; (void)bytes; (void)prot;
@@ -488,7 +494,6 @@ static int queue_map(void *space, const struct umem_buf *b, uint64_t offset, uin
     return UMEM_OK;
 }
 static const struct umem_space_ops queue_space_ops = {UMEM_SPACE_DEVICE, queue_map, 0, 0, 0};
-static unsigned char queue_space;
 static int input_on_blocks(uint64_t address, uint64_t *bytes)
 {
     unsigned inputs = 0, outputs = 0;
@@ -507,9 +512,9 @@ static int input_on_blocks(uint64_t address, uint64_t *bytes)
     }
     return 0;
 }
-int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access)
+int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access)
 {
-    if (!bytes || !access) return 0;
+    if (!context || !bytes || !access) return 0;
     if (input_on_blocks(address, bytes)) {
         *access = SS_ACCESS_READ | SS_ACCESS_GPU_READ;
         return 1;
@@ -519,11 +524,20 @@ int os_large_gpu_lease(uint64_t address, uint64_t *bytes, unsigned *access)
     if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
         e.owner != owner_asid || !(e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
     uint64_t gpu;
-    if (umem_map(&ledger, &b, &queue_space_ops, &queue_space, 0, e.bytes,
+    if (umem_map(&ledger, &b, &queue_space_ops, (void *)context, 0, e.bytes,
                  UMEM_PROT_READ | (e.access & SS_ACCESS_GPU_WRITE ? UMEM_PROT_WRITE : 0), &gpu)) return 0;
     *bytes = e.bytes;
     *access = e.access & ~HELD;
     return 1;
+}
+
+int os_large_gpu_lease_drop(const void *context, uint64_t address)
+{
+    uint64_t bytes;
+    if (input_on_blocks(address, &bytes)) return 1;
+    struct umem_buf b;
+    return context && umem_lookup(&ledger, address, &b) == UMEM_OK &&
+        umem_unmap(&ledger, &b, &queue_space_ops, (void *)context, address) == UMEM_OK;
 }
 
 /* ---- The device ranges the EL3 terminal cleans (apps/os/device-ranges.h) ---- */

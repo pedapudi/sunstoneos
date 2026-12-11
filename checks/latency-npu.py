@@ -12,10 +12,9 @@
   Both must name the routed core. The first board run of this image (queue entry 1794766775350069931-da297888) had the
   route on CPU0 and the owner on CPU1, and the bind refused at startup. A mutant relinks the NPU image with the
   sunstone-a733-os-npu objects compiled without OS_NPU_CORE=0u, as that run's image was, and the check must refuse it.
-- The model. latency-npu-model runs the load against the stand-in device, whose jobs complete on CPU0's virtual timer
-  interrupt, on QEMU's multi-threaded TCG, as checks/latency-cause-model.py runs the cause model and for the same reason: the
-  cause ping is a handshake between cores that run in parallel. Its kill bound is that check's measured bound, for the same
-  target and run. The model must print its NPU and latency PASS lines; it then prints its whole result, which the board
+- The model. latency-npu-model runs the load on QEMU's multi-threaded TCG. The emulated device completes jobs through CPU0's
+  virtual timer interrupt while the other vCPUs run the CPU workload. The host kill bound uses the measured limit for the
+  multi-threaded latency model. The model must print its NPU and latency PASS lines. It then prints its result, which the board
   decoder (apps/latency/host.py) must decode with every section, the NPU section and the per-sub-phase wakes included. QEMU
   implements none of the cause profile's cache refill events, so the cause section's event decode is replaced, after the
   check has seen it refuse exactly that; and the header's model word is cleared, since the decoder admits board results only.

@@ -270,7 +270,7 @@ void frame_main(void)
     service.config.start.now = frame_clock;
     instance = &service; service.initialized = 1; /* The service clock is the real one. */
     service.queue.phase = PVR_CCB_ACTIVE; service.epoch = 1;
-    s->owner = &owner;
+    s->owner = &owner; s->texture_layout = l;
     if (!pvr_render_texture_programs_build_profile((void *)base(), PVR_RENDER_PROGRAM_BYTES, c->width, c->height,
         c->profile, &s->programs)) frame_fail(2);
     s->phase = PVR_RENDER_SERVICE_READY;

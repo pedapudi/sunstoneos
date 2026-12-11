@@ -20,6 +20,10 @@ VBUS hold return normally; VBUS rises within 6.8 ms and falls within 2.0 ms
 (records in the table below). Loaded-port operation and attached
 peripherals remain unqualified.
 
+The empty-port inventory on 3-1 found zero devices and left xHCI stopped.
+MaxSlots and MaxPorts remain unmeasured until a device is attached
+(entry `1796938843694057933-114428e9`).
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence or design |

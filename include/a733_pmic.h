@@ -125,10 +125,10 @@ int a733_pmic_bind_service(struct a733_pmic *,void (*kick)(void *),void *context
 unsigned a733_pmic_work(const struct a733_pmic *,uint64_t now,uint64_t *spin_until);
 /* identity returns READY when the metadata copy succeeds, even during startup.
  * Only live reports provider readiness. Neither performs hardware discovery.
- * live takes no lock: it compares the immutable lifetime and makes one acquire
- * load of the power-authority state word, so it never returns BUSY. A
- * provider, clock registry or rail ledger fault in that word returns
- * RETAINED; the provider task's next poll latches it. */
+ * Both read the immutable lifetime and the atomic power-authority state
+ * without taking the transaction lock. A provider fault returns RETAINED
+ * from both. live also returns RETAINED for a clock registry or rail ledger
+ * fault; the provider task's next poll latches it. */
 enum a733_pmic_status a733_pmic_identity(struct a733_pmic *,struct a733_pmic_lifetime *);
 enum a733_pmic_status a733_pmic_live(struct a733_pmic *,const struct a733_pmic_lifetime *);
 /* One designated task advances one bounded state per call. No busy waits,

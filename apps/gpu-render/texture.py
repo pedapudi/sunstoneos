@@ -6,24 +6,45 @@ import time
 
 STATUS,BEGIN,WRITE,SUBMIT,READ_FRAME,CLOSE=range(6)
 CHUNK=65536
+SCREEN_SIZE=1<<13  # BXM screen_size8K, rogue_hw_utils.h:249-255.
+TEXTURE_SIZE=1<<14  # Rogue sampled extent, rogue_hw_utils.h:276-281.
+MAX_STRIDE=1<<15     # STRIDE_IMAGE_WORD1.stride, rogue/texstate.xml:465.
 VERSIONS={2:4,3:5,4:6}
 
-def session(base,width=1920,height=1080,profile=2):
-    """Append GPU-only geometry before the coordinator authenticates the session."""
-    if profile not in (2,3,4) or len(base)!=592 or not 0<width<=1920 or not 0<height<=1080:
+def session(base,width=1920,height=1080,profile=2,*,sample_stride=None,sample_height=None):
+    """Declare output geometry and the sampled RGBA8 capacity (pitch in pixels)."""
+    if sample_stride is None:sample_stride=(width+1)&~1
+    if sample_height is None:sample_height=height
+    if (profile not in (2,3,4) or len(base)!=592 or not 0<width<=SCREEN_SIZE or not 0<height<=SCREEN_SIZE or
+            not 0<sample_stride<=MAX_STRIDE or not 0<sample_height<=TEXTURE_SIZE):
         raise ValueError('GPU texture session geometry')
-    return base+struct.pack('<5Q',0x4153373347545831,profile-1,632,width,height)
+    return base+struct.pack('<5Q',0x4153373347545831,profile+2,632,
+                            width|(sample_stride<<32),height|(sample_height<<32))
 
-def input_bytes(vertices,indices,width,height,pixels,*,profile=2,state=0,batches=()):
+def session_geometry(raw):
+    """Decode each 632-byte wire version into profile, target and source capacity."""
+    magic,version,size,width,height=struct.unpack_from('<5Q',raw,592)
+    if magic!=0x4153373347545831 or not 1<=version<=6 or size!=len(raw) or size!=632:
+        raise ValueError('Invalid GPU texture session envelope')
+    if version<=3:
+        if not 0<width<=1920 or not 0<height<=1080:raise ValueError('Invalid legacy GPU output')
+        return version+1,width,height,1920,1080
+    pitch,rows=width>>32,height>>32
+    width,height=width&0xffffffff,height&0xffffffff
+    if not 0<width<=SCREEN_SIZE or not 0<height<=SCREEN_SIZE or not 0<pitch<=MAX_STRIDE or not 0<rows<=TEXTURE_SIZE:
+        raise ValueError('Invalid GPU texture session geometry')
+    return version-2,width,height,pitch,rows
+
+def input_bytes(vertices,indices,width,height,pixels,*,profile=2,state=0,batches=(),stride=None):
     """Build position/UV vertices, uint16 indices, profile-4 batch records and
     padded linear RGBA8 texels."""
     if not 1<=len(vertices)<=65536 or not 3<=len(indices)<=65535 or len(indices)%3:
         raise ValueError('GPU indexed geometry bounds')
-    if not 0<width<=1920 or not 0<height<=1080:
+    if stride is None:stride=(width+1)&~1
+    if not 0<width<=TEXTURE_SIZE or not 0<height<=TEXTURE_SIZE or not width<=stride<=MAX_STRIDE:
         raise ValueError('GPU texture bounds')
     if not state_valid(profile,state):raise ValueError('GPU graphics state')
-    if (profile==4)!=bool(batches) or (profile==4 and len(batches)!=state&31):raise ValueError('GPU batch count')
-    stride=(width+1)&~1
+    if (profile==4)!=bool(batches) or (profile==4 and len(batches)!=batch_count(state)):raise ValueError('GPU batch count')
     if len(pixels)!=width*height*4:raise ValueError('GPU RGBA8 texture length')
     result=bytearray()
     for row in vertices:
@@ -49,13 +70,25 @@ def input_bytes(vertices,indices,width,height,pixels,*,profile=2,state=0,batches
     shape=(width,height,stride,len(vertices),len(indices))
     return (shape,bytes(result),state) if profile>=3 else (shape,bytes(result))
 
+def batch_count(state):
+    return (state&31)|((state>>13)<<5)
+
+def batch_frame(count,flags=0):
+    """Encode the split count field while keeping the original sampler bits."""
+    if type(count) is not int or count<=0 or flags&~0x1fe0:raise ValueError('GPU batch state')
+    state=(count&31)|((count>>5)<<13)|flags
+    if not state_valid(4,state):raise ValueError('GPU batch state')
+    return state
+
 def state_valid(profile,state):
     """Profile 3 takes depth/blend bits; profile 4 takes the frame state:
     batch count, linear filtering, U/V VkSamplerAddressMode and sRGB."""
     if type(state) is not int:return False
     if profile==2:return state==0
     if profile==3:return 0<=state<16 and bool(state&3 or not state&4)
-    return profile==4 and 0<=state<1<<13 and 1<=state&31<=16 and (state>>6)&7<=4 and (state>>9)&7<=4
+    # VDM stream through the border-color table in GENERAL, matching the native encoder.
+    capacity=(0x16000-0x11000-20-4)//(20+26*4)
+    return profile==4 and 0<=state<1<<32 and 1<=batch_count(state)<=capacity and (state>>6)&7<=4 and (state>>9)&7<=4
 
 def batch_valid(first,count,state,stencil,index_count):
     """One record: index range, depth/cull/blend/color/stencil state and the
@@ -127,7 +160,7 @@ def frames(write,read,epoch,inputs,timeout=50,*,profile=2):
         if h[2]!=1 or h[4]!=current:raise ValueError('GPU draw incomplete')
         h=exchange(READ_FRAME,current)
         width,height,stride,total=h[5:9]
-        if h[2]!=1 or h[4]!=current or not 0<width<=1920 or not 0<height<=1080 or stride!=(width+1)&~1 or total!=stride*height*4 or h[10]!=total:
+        if h[2]!=1 or h[4]!=current or not 0<width<=SCREEN_SIZE or not 0<height<=SCREEN_SIZE or stride!=(width+1)&~1 or total!=stride*height*4 or h[10]!=total:
             raise ValueError('GPU framebuffer geometry')
         outputs.append({'width':width,'height':height,'stride':stride,'pixels':exact(total)})
     h=exchange(CLOSE,current)

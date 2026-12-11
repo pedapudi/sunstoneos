@@ -145,6 +145,10 @@ struct a733_mmc_platform {
 /* Zero once. All managers, adapter storage and physical authority have platform
  * lifetime. Shared PMIC worker advances independently; the consumer never owns
  * its bus. Init performs no hardware operations. */
+/* Zero on success, otherwise the source line of the refused check. */
+unsigned a733_mmc_platform_init_detail(struct a733_mmc_platform *,
+    const struct a733_mmc_platform_config *,const struct a733_mmc_platform_ops *,
+    void *,struct a733_clock_leases *,struct a733_pins *,struct a733_rail_leases *,struct a733_pmic *);
 int a733_mmc_platform_init(struct a733_mmc_platform *,const struct a733_mmc_platform_config *,
     const struct a733_mmc_platform_ops *,void *,struct a733_clock_leases *,
     struct a733_pins *,struct a733_rail_leases *,struct a733_pmic *);
