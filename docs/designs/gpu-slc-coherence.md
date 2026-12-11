@@ -43,9 +43,17 @@ first mismatching word and whether it matches an earlier submission.
 Build `sunstone-a733-os-gpu-slc-coherence` with
 `SUNSTONE_APPLICATION=gpu-slc-coherence` and `SUNSTONE_A733_OS_GPU=ON`.
 Use `apps/gpu-slc-coherence/host.py` as the application decoder and a
-128-byte result record. The probe qualifies the observed data visibility
-for this program and job sequence. Identifying the firmware's cache
-operations would require separate evidence.
+128-byte result record. The shader uses normal loads and write-through
+stores. Mesa's PCO selects both modes for the raw DMA intrinsics, which
+carry no access qualifier (`src/compiler/nir/nir_intrinsics.py:3289–3293`,
+`src/imagination/pco/pco_trans_nir.c:187–225,2739–2767` in `86c7176d`).
+
+All 65,536 result words matched at 1008 MHz, including the normal-load
+input and write-through output paths with SLC enabled. Mean kick-to-done
+times were 89.062 µs with both spans bypassed and 88.328 µs with both
+cached. The timing ranges overlap. This qualifies the tested visibility
+at fixed addresses. The firmware's internal cache operations remain
+unobserved. [SLC coherence evidence](../evidence/gpu-slc-coherence.jsonl)
 
 ## Vulkan host mappings require bidirectional ownership
 
