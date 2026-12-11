@@ -487,7 +487,14 @@ int bt_acl_step(struct bt_acl *a,unsigned budget,uint64_t deadline)
         if(candidate->owner==BT_H4_OWNED && candidate->serial>a->seen_record &&
            (!r || candidate->serial<r->serial)) r=candidate;
     }
-    if(r) {a->seen_record=r->serial;if(dispatch(a,r)!=1) return -1;}
+    if (r) {
+        BT_MEASURE_BEGIN(measure);
+        a->seen_record = r->serial;
+        const int handled = dispatch(a, r);
+        bt_measure_record(measure, r->type, r->length, 1);
+        if (handled != 1)
+            return -1;
+    }
     if(a->stopping)for(unsigned i=0;i<a->link_count;++i){
         struct bt_acl_link *l=&a->links[i];
         if(l->state==BT_ACL_CONNECTING)l->state=BT_ACL_CANCEL_QUEUED;

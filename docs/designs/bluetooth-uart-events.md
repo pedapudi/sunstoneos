@@ -205,7 +205,8 @@ FIFO calls, HCI dispatch, and the radio owner's handling of each retained
 record. All timings use the 24 MHz system counter. The existing core-load
 accounting detects interrupts and task switches during a sample. Interrupted
 samples contribute to the counts, while only uninterrupted samples contribute
-to the CPU time totals.
+to the CPU time totals. For a Classic session the owner timings cover ACL
+record dispatch. The LE fixture also measures application delivery.
 
 In the measurement build the central Bluetooth fixture requests a 7.5 ms
 connection interval and reads notifications as they arrive. The scan and
