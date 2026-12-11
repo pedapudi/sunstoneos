@@ -197,6 +197,23 @@ endif()
 apply_build_patch("${os_build}/link-os.ld" "${os_link_base}" "${os_root}/apps/os/sealed-link.patch")
 list(APPEND os_patches "${os_root}/apps/os/sealed-link.patch")
 set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_build}/continue.S")
+set(os_tinyusb_sources "${TINYUSB_DIR}/src/device/usbd.c"
+    "${TINYUSB_DIR}/src/osal/osal.h" "${TINYUSB_DIR}/src/osal/osal_none.h")
+set(os_tinyusb_units "${os_build}/usbd-stack.c"
+    "${os_build}/sunstone_usbd_osal.h" "${os_build}/sunstone_usbd_osal_none.h")
+set(os_tinyusb_patches "${os_root}/patches/tinyusb-stack-usbd.patch"
+    "${os_root}/patches/tinyusb-stack-osal.patch" "${os_root}/patches/tinyusb-stack-osal-none.patch")
+foreach(index RANGE 0 2)
+  list(GET os_tinyusb_sources ${index} original)
+  list(GET os_tinyusb_units ${index} generated)
+  list(GET os_tinyusb_patches ${index} patch)
+  apply_build_patch("${generated}" "${original}" "${patch}")
+endforeach()
+list(REMOVE_ITEM os_sources "${TINYUSB_DIR}/src/device/usbd.c")
+list(APPEND os_sources "${os_build}/usbd-stack.c")
+list(APPEND os_generated ${os_tinyusb_units})
+list(APPEND os_external_inputs ${os_tinyusb_sources})
+list(APPEND os_patches ${os_tinyusb_patches})
 # The radio station is in every image: the board's own radio composition serves the radio workloads, and the session
 # grants it with the radio device (apps/os/session.c). Its owner and client report resident progress through the
 # patched main.c.

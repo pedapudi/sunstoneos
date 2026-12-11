@@ -187,6 +187,11 @@ class Image:
         self.source = None
         self.members = {}
 
+        # Application and linker-defined callbacks already have immutable
+        # declarations in the application ABI, including external applications.
+        used = {key for markers in self.callback_markers.values() for keys in markers.values() for key in keys}
+        self.callback_targets.update(linked_application_slots(self, used))
+
     def read_callback_records(self, data):
         addresses = sorted(self.functions)
         header = struct.Struct('<QQII')
@@ -1471,6 +1476,49 @@ def scheduler_debug_facts(path, unit):
     if len(commands) != 1:
         return None, False, ()
     return commands.pop(), saw_command and not inlined_command, tuple(cleanup)
+
+
+def linked_application_slots(image, used):
+    """Read the native ABI's existing constructor and peer declarations."""
+    constructors = set()
+    start_name, end_name = '__app_task_init_start', '__app_task_init_end'
+    if 'app_task_init.call' in used and (start_name in image.names or end_name in image.names):
+        start = image.symbol(start_name).address
+        end = image.symbol(end_name).address
+        if start > end or (start | end) % 8:
+            raise ValueError('invalid linked task constructor range')
+        if start != end:
+            data = image.read_only_at(start, end - start)
+            if data is None:
+                raise ValueError('task constructors are not read-only')
+            constructors.update(address for address, in struct.iter_unpack('<Q', data))
+
+    peers = set()
+    single = 'ss_gpu_share' in image.names
+    counted = 'ss_gpu_shares' in image.names
+    if 'app_gpu_peer.main' in used and single and not counted:
+        peers.update(image.targets({'table': 'ss_gpu_share', 'field': 'main'}))
+    elif 'app_gpu_peer.main' in used and counted and not single:
+        table = image.immutable_table('ss_gpu_shares')
+        if table.size != 16:
+            raise ValueError('invalid GPU peer set extent')
+        address, count = struct.unpack('<QI4x', image.read(table, 0, 16))
+        if address and count:
+            arrays = {symbol for symbols in image.names.values() for symbol in symbols
+                      if symbol.address == address and symbol.kind == 'STT_OBJECT'
+                      and symbol.section in image.read_only}
+            if len(arrays) != 1:
+                raise ValueError('expected one immutable linked GPU peer array')
+            array, = arrays
+            fields = image.field_offsets(array, 'main', True)
+            if count > len(fields):
+                raise ValueError('GPU peer declaration exceeds its linked array')
+            for offset in fields[:count]:
+                peers.update(image.targets({'table': array.label(), 'offset': offset}))
+    if not (constructors | peers) <= image.functions.keys():
+        raise ValueError('application callback is not a sized linked function')
+    return {key: targets for key, targets in (('app_task_init.call', constructors), ('app_gpu_peer.main', peers))
+            if key in used}
 
 
 def linked_task_count(image):

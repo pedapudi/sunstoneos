@@ -81,9 +81,9 @@
 /* A linked producer needs its own bindings. Absence applies only when the
  * producer cannot be inlined and the linker discards its code. */
 #define SS_STACK_EMPTY_IF_DEAD(slot, producer)                                      \
-    __asm__ volatile (SS_STACK_RECORD("%c[producer]", "6")                          \
+    __asm__ volatile (SS_STACK_RECORD("%c[address]", "6")                           \
                       SS_STACK_SLOT(slot) SS_STACK_RECORD_END                      \
-                      :: [producer] "i" ((__UINTPTR_TYPE__)(producer)))
+                      :: [address] "i" ((__UINTPTR_TYPE__)(producer)))
 
 /* Include a separately registered part of a callback table. */
 #define SS_STACK_REQUIRE(slot, prerequisite)                                        \

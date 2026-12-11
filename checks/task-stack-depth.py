@@ -47,9 +47,12 @@ unsigned entry(unsigned n)
     return apply(callbacks[n % 2], data[n % 64]) + data[n % 64];
 }
 
+extern void external_provider(void) __attribute__((weak));
 unsigned registered(unsigned n)
 {
     SS_STACK_ARRAY(fixture.run, named_callback_array, table.run);
+    SS_STACK_EMPTY_IF_DEAD(fixture.external, external_provider);
+    SS_STACK_REQUIRE(fixture.run, fixture.external);
     return SS_STACK_CALL(fixture.run, named_callback_array[n & 1 ? 2 : 0].table.run)(n) + 1;
 }
 
