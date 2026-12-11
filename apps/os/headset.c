@@ -33,6 +33,7 @@
  * authenticated module reset, and drains UART. Uncertain resources stay
  * retained and the supervisor records the owner's fault. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "cpu-return.h"
@@ -571,6 +572,8 @@ int os_headset_start(void)
 #endif
     /* The recognizer's start entry ran runtime_init, so libsbc can allocate. */
     if(p->headset.mode==3&&bluetooth_msbc_init()!=1)return 0;
+    SS_STACK_TARGET(os_quiesce.step, headset_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&headset_quiesce))return 0;
     headset.client=os_guarded_task_create(os_headset_task,"os-headset",2048,NULL,4,&memory->client_task);
     if(!headset.client)return 0;

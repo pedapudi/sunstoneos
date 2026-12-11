@@ -1,4 +1,5 @@
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
 
 extern int os_cpu_return_requested(void);
 extern int os_cpu_return_failing(void);
@@ -51,7 +52,7 @@ void os_quiesce_expire(void)
 {
     if(!sealed)return;
     for(struct os_quiesce *p=owners;p;p=p->next)
-        if(p->expired&&os_quiesce_result(p)==OS_QUIESCE_PENDING)p->expired(p);
+        if(p->expired&&os_quiesce_result(p)==OS_QUIESCE_PENDING)SS_STACK_CALL(os_quiesce.expired, p->expired)(p);
 }
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *))
 {
@@ -62,7 +63,7 @@ void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *))
         if(!p->visited&&atomic_load_explicit(&p->fault_state,memory_order_acquire)==2){
             uint32_t site=(p->site&0x80000fffu)|SUNSTONE_CRUMB_FAIL_QUIESCE<<12|
                 (uint32_t)p->owner<<16|((p->site>>12)&15u)<<24;
-            if(note)note(site,p->value,p->caller);
+            if(note)SS_STACK_CALL(os_quiesce.note, note)(site,p->value,p->caller);
             p->visited=1;
         }
 }
@@ -87,7 +88,7 @@ enum os_quiesce_result os_quiesce_step(void (*note)(uint32_t,uint32_t,const void
             if(r!=OS_QUIESCE_FAULT){
                 unsigned previous=r;
                 atomic_store_explicit(&p->requested,1,memory_order_release);
-                r=p->step(p);
+                r=SS_STACK_CALL(os_quiesce.step, p->step)(p);
                 /* An interrupt may have published a fault during this pass. */
                 if(os_quiesce_result(p)==OS_QUIESCE_FAULT&&r==OS_QUIESCE_PENDING)r=OS_QUIESCE_FAULT;
                 if(r!=OS_QUIESCE_PENDING){

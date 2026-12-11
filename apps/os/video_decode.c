@@ -8,6 +8,7 @@
  * Close masks INTID 81, detaches the masters and runs the binding's a733_video_decoder_close: module gate, bus gate,
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -695,11 +696,13 @@ int os_video_decode_start(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_VIDEO_DECODE))return 1;
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&video_decode_quiesce))return 0;
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */
     if(!a733_power_domain_row_init(&vd.row,&providers.domains,2,VD_OWNER,&vd.rail))return 0;
-    vd.row.wake=wake_owner;
+    vd.row.wake=SS_STACK_BIND(a733_power_domain_row.wake, wake_owner);
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
     /* Stage 1 only (docs/power-domains.md, "A transition record sizes the 50 us spin"): the owner reads status back to
      * back from each command to its target or the 10,000 us bound. */

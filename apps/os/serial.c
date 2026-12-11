@@ -16,6 +16,7 @@
  * as in the I2C class. A port is held by this service from open until close, and never touched otherwise. */
 #include "sunstone_stack_callbacks.h"
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -597,6 +598,8 @@ static struct os_quiesce serial_quiesce={.owner=OS_QUIESCE_SERIAL,.order=OS_QUIE
 /* Every image starts the owner: it touches no controller until an open, and sleeps on its notification until then. */
 int os_serial_start(void)
 {
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&serial_quiesce))return 0;
     for(unsigned n=0;n<A733_UART_PORT_COUNT;++n){
         if(!(offered_mask&(1u<<n)))continue;

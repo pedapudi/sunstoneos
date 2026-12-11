@@ -4,6 +4,7 @@
  * owner; the owner acknowledges the RTC, clears the pending state, restores the alarm registers and wakes the
  * application. The RTC runs from the inherited internal RC oscillator and no clock-source register is written. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -145,7 +146,7 @@ static int do_select(void)
 {
     struct a733_rtc_switch s;
     atomic_store(&rtc.switching,1);
-    const int ok=a733_rtc_select_crystal(&rtc.rtc,pause,&s);
+    const int ok=a733_rtc_select_crystal(&rtc.rtc,SS_STACK_BIND(a733_rtc_wait.pause, pause),&s);
     atomic_store(&rtc.switching,0);
     if(!ok){fail(10);return -1;}
     memcpy(&rtc.sw,&s,sizeof(s));
@@ -201,7 +202,11 @@ static int do_open(void)
     if(c!=A733_CLOCK_OK){atomic_store(&rtc.dev.phase,OS_DEVICE_CLOSED);return -1;}
     /* The alarm line stays masked and inactive until an alarm is armed. */
     if(!gic_masked()||(gic_state()&6)){fail(1);return -1;}
-    struct a733_rtc_ops ops={ops_now,ops_read,ops_write};
+    struct a733_rtc_ops ops={
+        SS_STACK_BIND(a733_rtc_ops.now_us, ops_now),
+        SS_STACK_BIND(a733_rtc_ops.read, ops_read),
+        SS_STACK_BIND(a733_rtc_ops.write, ops_write)
+    };
     if(!a733_rtc_open_rc(&rtc.rtc,&ops,&rtc,limit)){fail(2);return -1;}
     rtc.info.initial=*(struct ss_rtc_time *)&rtc.rtc.snapshot.initial;
     rtc.info.clock_control=rtc.rtc.snapshot.clock_control;rtc.info.clock_status=rtc.rtc.snapshot.clock_status;
@@ -229,7 +234,7 @@ static void serve(void)
     case SET_OP:
         /* The driver refuses an invalid day or time before any access and stays READY: a refusal, not a fault. */
         if(phase==OS_DEVICE_OPEN&&rtc.rtc.state==A733_RTC_READY)
-            r=a733_rtc_set_time(&rtc.rtc,rtc.a,rtc.b,pause)?1:rtc.rtc.state==A733_RTC_READY?-1:(fail(3),-1);
+            r=a733_rtc_set_time(&rtc.rtc,rtc.a,rtc.b,SS_STACK_BIND(a733_rtc_wait.pause, pause))?1:rtc.rtc.state==A733_RTC_READY?-1:(fail(3),-1);
         break;
     case READ_OP:
         if(phase==OS_DEVICE_OPEN&&(rtc.rtc.state==A733_RTC_READY||rtc.rtc.state==A733_RTC_ARMED||
@@ -289,7 +294,11 @@ void os_rtc_task(void *unused)
      * level line, which the CPU return could not clear (apps/os/cpu-return-spi.c). The owner disarms it before anything
      * else; the session's own alarms start from a quiet RTC, as the open requires. */
     struct a733_rtc scratch;unsigned found=0;
-    const struct a733_rtc_ops ops={ops_now,ops_read,ops_write};
+    const struct a733_rtc_ops ops={
+        SS_STACK_BIND(a733_rtc_ops.now_us, ops_now),
+        SS_STACK_BIND(a733_rtc_ops.read, ops_read),
+        SS_STACK_BIND(a733_rtc_ops.write, ops_write)
+    };
     if(!a733_rtc_quiet_alarm(&scratch,&ops,NULL,lease_now()+20000,&found))fail(8);
     for(;;){
         uint64_t next=now_us()+10000000;
@@ -316,6 +325,8 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q){return os_devic
 static struct os_quiesce rtc_quiesce={.owner=OS_QUIESCE_RTC,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
 int os_rtc_start(void)
 {
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&rtc_quiesce))return 0;
     rtc.gic=(struct gicv3_spi){GICD,228};
     owner=os_guarded_task_create_affinity(os_rtc_task,"os-rtc",2048,NULL,4, &owner_tcb,1);

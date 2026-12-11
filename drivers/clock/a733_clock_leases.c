@@ -1,4 +1,5 @@
 #include "a733_clock_leases.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include <stddef.h>
 
@@ -56,7 +57,7 @@ static enum a733_clock_result fail(struct a733_clock_leases *m)
 static enum a733_clock_result clock_check(struct a733_clock_leases *m,uint64_t deadline)
 {
     uint64_t now;
-    if(m->now(m->context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fail(m);
+    if(SS_STACK_CALL(a733_clock_leases.now, m->now)(m->context,&now)!=1 || !a733_monotonic_advance(now,&m->last_now))return fail(m);
     return now<deadline ? A733_CLOCK_OK : A733_CLOCK_EXPIRED;
 }
 static int equal(const struct a733_clock_token *a,const struct a733_clock_token *b)

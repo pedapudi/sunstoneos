@@ -9,6 +9,7 @@
  * a733_video_encoder_close: module gate, bus gate, reset, then PLL_VE1 disabled; domain 3 stays ON. The service is the
  * decoder's (apps/os/video_decode.c) with the encoder's registers and one picture geometry; the two share no state. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -1163,9 +1164,11 @@ int os_video_encode_start(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_VIDEO_ENCODE))return 1;
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&video_encode_quiesce))return 0;
     if(!a733_power_domain_row_init(&ve.row,&providers.domains,3,VE_OWNER,&ve.rail))return 0;
-    ve.row.wake=wake_owner;
+    ve.row.wake=SS_STACK_BIND(a733_power_domain_row.wake, wake_owner);
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
     /* The first board stage (docs/power-domains.md, "A transition record sizes the 50 us spin"): the owner reads status
      * back to back from each command to its target or the 10,000 us bound. */

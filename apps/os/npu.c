@@ -1035,6 +1035,8 @@ int os_npu_start(void)
     extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
     /* Not granted: no binding, task, interrupt or register access. */
     if(!os_granted(OS_GRANT_NPU))return 1;
+    SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&npu_quiesce))return REFUSE();
     if(!ss_npu_service_bind_event(SS_STACK_BIND(npu_mailbox.notify, sdk_notify),NULL))return REFUSE();
     const struct os_session *s=os_session_admitted();

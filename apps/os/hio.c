@@ -11,6 +11,7 @@
  * inherited at close (the pin manager's release). PWM0 is held as a whole while any channel is open (the clock lease reserves
  * the controller), and returned to the gate and reset state it had when the last channel closes. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -584,6 +585,8 @@ static struct os_quiesce hio_quiesce={.owner=OS_QUIESCE_HIO,.order=OS_QUIESCE_DE
 /* Every image starts the owner: it touches no pin until an open, and sleeps on its notification until then. */
 int os_hio_start(void)
 {
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&hio_quiesce))return 0;
     owner=os_guarded_task_create_affinity(os_hio_task,"os-hio",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;

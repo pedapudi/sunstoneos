@@ -15,6 +15,7 @@
  *
  * The OS source runs unmodified; this file only supplies what it calls. */
 #include "FreeRTOS.h"
+#include "sunstone_stack_callbacks.h"
 #include "task.h"
 #include "platform.h"
 #include <string.h>
@@ -429,6 +430,9 @@ const struct os_large_device *os_large_device(void)
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_DISK_ABSENT) return 0;
     static const struct os_large_device device = {{0, large_read, LARGE_DISK_SECTORS}, {0, large_submit, large_poll},
                                                   0, LARGE_DISK_SECTORS, large_buffers[0], sizeof large_buffers[0] / 512u};
+    SS_STACK_TABLE(fat32_device.read, device, sync.read);
+    SS_STACK_TABLE(fat32_async.submit, device, async.submit);
+    SS_STACK_TABLE(fat32_async.poll, device, async.poll);
     return &device;
 }
 #endif

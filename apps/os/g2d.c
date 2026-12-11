@@ -9,6 +9,7 @@
  * g2d_handle_irq (g2d.c 802-812). The engine's buffers are the application's large regions, mapped for master 10
  * through the OS image's IOMMU owner (apps/os/iommu.h) at the first operation after an open and unmapped at the close. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -843,11 +844,13 @@ int os_g2d_start(void)
 {
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_G2D))return 1;
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&g2d_quiesce))return 0;
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */
     if(!a733_power_domain_row_init(&g2d.row,&providers.domains,1,G2D_OWNER,&g2d.rail))return 0;
-    g2d.row.wake=wake_owner;
+    g2d.row.wake=SS_STACK_BIND(a733_power_domain_row.wake, wake_owner);
     g2d.gic=(struct gicv3_spi){GICD,G2D_INTID};
     /* No OS-image path changes DCDC2 or DCDC4 before the owner verifies them: DCDC2 has no writer, and the GPU
      * platform's DCDC4 raise holds an exclusive rail lease through its own settle, which the verifier's shared lease

@@ -1,6 +1,7 @@
 /* The network task (net.h): receive demultiplexing, frame building, the choice of the next frame, UDP sockets and
  * the kernel's side of the shared socket rings. */
 #include "net_internal.h"
+#include "sunstone_stack_callbacks.h"
 #ifdef SUNSTONE_RADIO_PROFILE
 #include "a733_radio_profile.h" /* the radio owner's diagnostic profile (include/a733_radio_profile.h) */
 #else
@@ -659,7 +660,7 @@ void net_notify(struct net *n, struct net_sock *s)
         atomic_store_explicit(&s->notify_next, head, memory_order_relaxed);
     while (!atomic_compare_exchange_weak_explicit(&n->notified, &head, s, memory_order_release, memory_order_relaxed));
     if (n->env.wake_task)
-        n->env.wake_task(n->env.ctx);
+        SS_STACK_CALL(NetEnv.wake_task, n->env.wake_task)(n->env.ctx);
 }
 
 /* Apply what the application published on s. */

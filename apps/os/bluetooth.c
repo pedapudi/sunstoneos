@@ -28,6 +28,7 @@
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "sunstone_stack_callbacks.h"
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "application.h"
 #include "quiesce.h"
 #include "../board/application.h"
@@ -1387,6 +1388,8 @@ int os_bluetooth_pins(struct a733_pin_handoff *pins)
 int os_bluetooth_start(void)
 {
     if(!granted())return 1;
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     return os_quiesce_register(&bluetooth_quiesce);
 }
 int ss_bluetooth_status(struct ss_bluetooth_status *status)

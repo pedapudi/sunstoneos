@@ -910,6 +910,6 @@ int a733_npu_startup_bind_task(struct a733_npu_startup *s,TaskHandle_t task)
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
     s->task=task;
     /* Before the service first runs, so its first answer already wakes. */
-    s->row.wake=row_wake;s->row.wake_context=s;
+    s->row.wake=SS_STACK_BIND(a733_power_domain_row.wake, row_wake);s->row.wake_context=s;
     return 1;
 }
