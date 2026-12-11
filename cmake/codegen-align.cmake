@@ -44,6 +44,8 @@ set(SUNSTONE_STRICT_ALIGN_DEFAULT
   "/os-image/"
   "/freertos-a733-smp-cached/"
   "/bluetooth-msbc/"
+  "/network/ssh/"
+  "/monocypher-[^/]+/"
   "/runtime/")
 # Relaxed, and why: the unit works on Normal memory only.
 set(SUNSTONE_RELAXED_ALIGN
@@ -61,7 +63,7 @@ set(SUNSTONE_RELAXED_ALIGN
   "/drivers/npu/(nbg_assembly|nbg_checksum|nbg_model|nbg_relocation|a733_npu_runtime|a733_npu_runtime_interim|npu_idle|npu_pool|npu_queue|npu_service)\\.c$"
   # The radio protocol and the file system, which parse frames and directory entries from buffers.
   "/drivers/net/(aic8800_[a-z_]*|a733_radio_result|a733_radio_session|a733_radio_platform|a733_radio_entropy)\\.c$"
-  "/drivers/storage/(fat32_ro|sdio_card)\\.c$"
+  "/drivers/storage/(fat32_ro|fat32_rw|sdio_card)\\.c$"
   # The network task, its TCP and lwIP, which work on frames and socket rings in cached memory from the ledger
   # (sunstone_net_memory, apps/os/large.c).
   "/network/(net|net_lwip|sockring|reorder|sntp)\\.c$"
@@ -138,7 +140,7 @@ endfunction()
 # Runs once, after every target and source of the directory is known (the OS image adds sources in several files).
 function(sunstone_apply_alignment)
   set(targets sunstone-a733-os-core sunstone-a733-os-sd)
-  foreach(candidate IN ITEMS audio headset gpu npu radio)
+  foreach(candidate IN ITEMS audio headset gpu npu radio ssh)
     if(TARGET sunstone-a733-os-${candidate})
       list(APPEND targets sunstone-a733-os-${candidate})
     endif()
