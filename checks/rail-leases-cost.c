@@ -79,6 +79,18 @@ int cost_setup(unsigned clock_leases,unsigned rail_leases)
     if(a733_rail_end_borrow(&cost_rails,&borrow)!=A733_RAIL_READY)return 8;
     return 0;
 }
+#ifdef A733_CLOCK_HOLDERS
+int cost_clock_capacity(void)
+{
+    struct a733_clock_token overflow={0};
+    if(a733_clock_acquire(&cost_clocks,9,A733_CLOCK_OSC,0,UINT64_MAX,&overflow)!=A733_CLOCK_BUSY || overflow.id)return 1;
+    const struct a733_clock_token stale=clocks[clock_count-1];
+    if(a733_clock_release(&cost_clocks,&stale,UINT64_MAX)!=A733_CLOCK_OK)return 2;
+    if(a733_clock_acquire(&cost_clocks,9,A733_CLOCK_OSC,0,UINT64_MAX,&overflow)!=A733_CLOCK_OK)return 3;
+    if(a733_clock_token_status(&cost_clocks,&stale)!=A733_CLOCK_INVALID)return 4;
+    return a733_clock_release(&cost_clocks,&overflow,UINT64_MAX)!=A733_CLOCK_OK ? 5 : 0;
+}
+#endif
 /* The measured tokens are the last ones granted. */
 int cost_rail_status(void){return a733_rail_status(&cost_rails,&rails[rail_count-1])!=A733_RAIL_READY;}
 int cost_clock_status(void){return a733_clock_token_status(&cost_clocks,&clocks[clock_count-1])!=A733_CLOCK_OK;}

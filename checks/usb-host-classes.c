@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 static int usb_gpu_init(struct a733_gpu_resource_manager *,const struct a733_gpu_resource_ops *,void *);
+#define PMIC_MODEL_PCK_CLIENT 2
 #define PMIC_MODEL_NO_MAIN
 #define a733_gpu_resources_init usb_gpu_init
 #include "a733-pmic.c"
@@ -34,7 +35,8 @@ static int gpu_read(void *v,uintptr_t a,uint32_t *out){*out=*pmic_model_word(v,a
 static int gpu_update(void *v,uintptr_t a,uint32_t required,uint32_t set,uint64_t d)
 {struct pmic_model *p=v;assert(a==0x070101ac&&set==1&&p->now<d);uint32_t *w=pmic_model_word(p,a);assert((*w&required)==required);*w|=set;return 1;}
 static int usb_gpu_init(struct a733_gpu_resource_manager *g,const struct a733_gpu_resource_ops *unused,void *v)
-{(void)unused;const struct a733_gpu_resource_ops o={pmic_model_now,gpu_read,gpu_update,pmic_model_gpu_rail};return a733_gpu_resources_init(g,&o,v);}
+{(void)unused;const struct a733_gpu_resource_ops o={pmic_model_now,gpu_read,gpu_update,pmic_model_gpu_rail};struct pmic_model *model=v;model->pck_client.id=PMIC_MODEL_PCK_CLIENT;
+    return a733_gpu_resources_init_clients(g,&o,v,&model->pck_client,1);}
 static int current(void *v){(void)v;return !m.worker;}
 static int admit(void *v,const struct a733_usb2_platform_config *c){assert(v==&m&&c->identity==88&&c->topology==12);return 1;}
 static int lock(void *v,uint64_t d){struct pmic_model *p=v;if(p->register_held||p->now>=d)return 0;p->register_held=1;return 1;}
