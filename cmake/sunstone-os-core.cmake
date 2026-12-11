@@ -206,7 +206,32 @@ if(SUNSTONE_A733_OS_RADIO_SCAN)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
   # It is in every radio station image; a session that declares the bluetooth device starts it.
   list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
-    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c)
+    drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c drivers/bluetooth/bt_gatts.c
+    drivers/bluetooth/bt_le_security.c drivers/bluetooth/bt_smp.c drivers/bluetooth/bt_smp_crypto.c
+    drivers/bluetooth/sunstone_ble_bonds.c drivers/bluetooth/sunstone_hogp.c)
+  # Bluetooth can pair before the Wi-Fi supplicant has an allocation context.
+  file(READ "${os_root}/sources.lock.json" os_source_lock)
+  string(JSON os_tinycrypt_dir GET "${os_source_lock}" bluetooth-tinycrypt directory)
+  string(JSON os_tinycrypt_files GET "${os_source_lock}" bluetooth-tinycrypt files)
+  string(JSON os_tinycrypt_count LENGTH "${os_tinycrypt_files}")
+  math(EXPR os_tinycrypt_last "${os_tinycrypt_count}-1")
+  set(os_tinycrypt "${SUNSTONE_SOURCE_CACHE}/${os_tinycrypt_dir}")
+  if(NOT IS_DIRECTORY "${os_tinycrypt}")
+    message(FATAL_ERROR "Fetch the Bluetooth AES backend with tools/fetch-sources.py bluetooth-tinycrypt")
+  endif()
+  foreach(index RANGE 0 ${os_tinycrypt_last})
+    string(JSON name MEMBER "${os_tinycrypt_files}" ${index})
+    string(JSON expected GET "${os_tinycrypt_files}" "${name}")
+    set(input "${os_tinycrypt}/${name}")
+    file(SHA256 "${input}" actual)
+    if(NOT actual STREQUAL expected)
+      message(FATAL_ERROR "Pinned Bluetooth AES backend differs: ${name}")
+    endif()
+    list(APPEND os_external_inputs "${input}")
+    if(name MATCHES "\\.c$")
+      list(APPEND os_sources "${input}")
+    endif()
+  endforeach()
   # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
   # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
   # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
@@ -373,6 +398,11 @@ if(SUNSTONE_A733_OS_GPU)
     list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
       drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
   endif()
+  if(SUNSTONE_GPU_VULKAN)
+    list(APPEND os_added platform/a733/gpu_vulkan.c platform/a733/gpu_vulkan_space.c
+      platform/a733/gpu_vulkan_target.c platform/a733/gpu_vulkan_engine.c platform/a733/gpu_space.c
+      drivers/gpu/pvr_gpu_vm_space.c drivers/gpu/pvr_vk_sync.c)
+  endif()
   # The GPU service's performance-mode hooks, which the OS performance service drives.
   list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
   if(SUNSTONE_ACCEL_NSI_COUNTERS)
@@ -503,8 +533,8 @@ foreach(service audio headset gpu npu radio video-core video-decode video-encode
     if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
       set(selected TRUE)
     elseif(service STREQUAL "headset" AND source MATCHES "/(apps/os/headset\\.c|apps/bluetooth/|drivers/bluetooth/|drivers/uart/a733_uart_platform|bluetooth/|sbc/)")
-      # The radio station's Bluetooth controller service keeps the H4 transport, the HCI worker, the LE links, the GATT client and the scan duplicate filter in the core.
-      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/bt_(h4|hci|le|unique|gatt)\\.c$"))
+      # The radio station's Bluetooth controller service keeps its transport and LE protocols in the core.
+      if(NOT (SUNSTONE_A733_OS_RADIO_SCAN AND source MATCHES "/drivers/bluetooth/(bt_(h4|hci|le|le_security|unique|gatts?|smp|smp_crypto)|sunstone_(ble_bonds|hogp))\\.c$"))
         set(selected TRUE)
       endif()
     elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|compute_reserved|graphics_memory|memory|vm_memory|backend)|gpu-firmware\\.S)")
@@ -673,10 +703,16 @@ if(SUNSTONE_A733_OS_GPU)
   if(SUNSTONE_GPU_RENDER)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_RENDER=1)
   endif()
+  if(SUNSTONE_GPU_VULKAN)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_VULKAN=1)
+  endif()
   set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_platform_native.c" TARGET_DIRECTORY sunstone-a733-os-core
     PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")
 endif()
 target_include_directories(sunstone-a733-os-core BEFORE PRIVATE "${os_root}/apps/os" "${os_build}")
+if(SUNSTONE_A733_OS_RADIO_SCAN)
+  target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
+endif()
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)
 endif()

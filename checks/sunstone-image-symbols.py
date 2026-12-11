@@ -79,12 +79,23 @@ def main():
         source.write_text(call)
         subprocess.run([str(CLANG), '--target=aarch64-none-elf', '-O2', '-ffreestanding',
                         '-c', str(source), '-o', str(output)], check=True, capture_output=True)
-        return lambda: kit_link.application_symbols(elf, [output], [], [], '/usr/bin/llvm-nm-21')
+        return lambda image=elf: kit_link.application_symbols(image, [output], [], [], '/usr/bin/llvm-nm-21')
     refused(kit_check('kit-private', 'int sunstone_internal_probe(void);int f(void){return sunstone_internal_probe();}\n'),
             'private OS symbols: sunstone_internal_probe', kind=AssertionError)
     cases.append('sunstone-prefixed-kit-declaration-refused')
     kit_check('kit-tlbi', 'struct s;int sunstone_tlbi_sample(struct s *);int f(void){return sunstone_tlbi_sample(0);}\n')()
     cases.append('named-measurement-call-admitted')
+    weak = kit_check('weak-dispatch', 'extern unsigned os_sealed[] __attribute__((weak));\n'
+                     'unsigned f(void){return os_sealed ? os_sealed[0] : 0;}\n')
+    refused(weak, 'private OS symbols: os_sealed', kind=AssertionError)
+    cases.append('resolved-private-weak-reference-refused')
+    local = copy.deepcopy(elf)
+    next(s for s in local.symbols if s['name'] == 'os_sealed')['bind'] = 0
+    weak(local)
+    cases.append('local-definition-does-not-resolve-weak-reference')
+    local.symbols = [s for s in local.symbols if s['name'] != 'os_sealed']
+    weak(local)
+    cases.append('absent-weak-reference-admitted')
     (args.output / 'result.json').write_text(json.dumps({'passed': True, 'cases': cases}, indent=2) + '\n')
     print(f'PASS application breadcrumb symbol: {len(cases)} cases')
 

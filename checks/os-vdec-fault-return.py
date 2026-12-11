@@ -89,7 +89,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores
 
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
 UNIT = '/apps/os/video_decode.c'
@@ -188,14 +188,10 @@ def members(image):
     return layout, enums
 
 
-def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, application_close=False, schedule=None,
+def run_case(image, layout, enums, name, stuck=None, uncertain=False, application_close=False, schedule=None,
              row_wait=False, decode=None, detach=1, inject=None, mutant=False, hints=False):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(NOTE, (0xd65f03c0).to_bytes(4, 'little'))             # ret
@@ -755,9 +751,6 @@ def main():
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, LAYOUTS)
     layout, enums = members(a.image)
-    with a.image.open('rb') as stream:
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in ELFFile(stream).iter_segments() if s['p_type'] == 'PT_LOAD']
     assert layout and enums['OS_DEVICE_CLOSED'] == 0 and enums['OS_DEVICE_FAULT'] == 4
     cases = [('quiesce-closes', {}), ('application-closes', {'application_close': True}),
              ('close-step-fails', {'stuck': {0xa8c: 0x00040004}}), ('uncertain-access', {'uncertain': True})]
@@ -775,7 +768,7 @@ def main():
                           ('deadline-waits-on-index-0', {'decode': 'timeout', 'inject': 'request', 'mutant': True}),
                           ('decode-drained-closes', {'decode': 'drained', 'application_close': True}),
                           ('decode-detach-fails', {'decode': 'timeout', 'detach': -1})):
-        row = run_case(image, parts, layout, enums, name, **options)
+        row = run_case(image, layout, enums, name, **options)
         problems = []
         if [m for m, _ in row['detaches']] != [0xc0]:
             problems.append(f"masters 6 and 7 must be detached once: {row['detaches']}")
@@ -818,24 +811,24 @@ def main():
         rows.append(row)
     # The producers that end the owner's deadline waits give the index those waits take.
     index = next(r['posted']['deadline_index'] for r in rows if r['case'] == 'request-during-close')
-    gives = run_case(image, parts, layout, enums, 'hints-reach-deadline-waits', decode='timeout', hints=True)['gives']
+    gives = run_case(image, layout, enums, 'hints-reach-deadline-waits', decode='timeout', hints=True)['gives']
     ok = index not in (None, 0) and gives == [index, index]
     rows.append({'case': 'hints-reach-deadline-waits', 'deadline_index': index, 'gives': gives, 'passed': ok,
                  'problems': [] if ok else [f'the row wake and INTID 81 must give the deadline index {index}, not '
                                             f'index 0: gave {gives}']})
     if not ok:
         failures.append('hints-reach-deadline-waits')
-    row = run_case(image, parts, layout, enums, 'decode-runs', decode='run')
+    row = run_case(image, layout, enums, 'decode-runs', decode='run')
     rows.append(row)
     if not row['passed']:
         failures.append('decode-runs')
     for name, how in (('row-wait', True), ('row-wait-deadline', 'deadline')):
-        row = run_case(image, parts, layout, enums, name, row_wait=how)
+        row = run_case(image, layout, enums, name, row_wait=how)
         rows.append(row)
         if not row['passed']:
             failures.append(name)
     for name, options in cases:
-        row = run_case(image, parts, layout, enums, name, **options)
+        row = run_case(image, layout, enums, name, **options)
         problems = []
         if name in ('close-step-fails', 'uncertain-access'):
             if row['done_within_bound'] or row['last_result'] != QUIESCE['FAULT']:
@@ -869,11 +862,11 @@ def main():
         rows.append(row)
     # The quiesce step on the supervisor's core placed at every point among the close's stores to the words it reads,
     # with its loads straddling one or more of them: no placement may report the fault of a close that succeeds.
-    writer_events = run_case(image, parts, layout, enums, 'quiesce-closes', schedule=(0, 0, 0))['events']['writer']
+    writer_events = run_case(image, layout, enums, 'quiesce-closes', schedule=(0, 0, 0))['events']['writer']
     sweep = [(w, k, b) for w in range(writer_events + 1) for k in range(4) for b in range(w, writer_events + 1)]
     races = []
     for schedule in sweep:
-        row = run_case(image, parts, layout, enums, 'quiesce-closes', schedule=schedule)
+        row = run_case(image, layout, enums, 'quiesce-closes', schedule=schedule)
         if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['OS_DEVICE_CLOSED']:
             races.append({'schedule': schedule, 'events': row['events'], 'notes': row['notes'], 'phase': row['phase']})
     rows.append({'case': 'quiesce-among-close-stores', 'writer_events': writer_events, 'schedules': len(sweep),

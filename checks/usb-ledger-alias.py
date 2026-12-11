@@ -75,6 +75,7 @@ def array_count(path, structure, member):
 def boot_tables(image, path):
     with path.open('rb') as stream:
         elf = ELFFile(stream)
+        area_tables = elf.get_section_by_name('.symtab').get_symbol_by_name('a733_cached_el1_area_l2')
         assert all(not section['sh_size'] for section in elf.iter_sections() if section.name == '.uncached_pool'), \
             'the OS still reserves an uncached link-script arena'
         assert not any('USB_NC' in section.name for section in elf.iter_sections())
@@ -88,6 +89,9 @@ def boot_tables(image, path):
     pages = {name: bytes(boot.uc.mem_read(image.address(name), length)) for name, length in (
         ('a733_cached_el1_l1', PAGE), ('a733_cached_el1_l2', PAGE),
         ('a733_cached_usb_el1_l3', ALIAS_PAGES * PAGE), ('a733_cached_table_alias_l3', PAGE))}
+    if area_tables:
+        symbol = area_tables[0]
+        pages[symbol.name] = bytes(boot.uc.mem_read(symbol['st_value'], symbol['st_size']))
     assert pages['a733_cached_usb_el1_l3'] == bytes(ALIAS_PAGES * PAGE), 'boot exposes payload before its allocation'
     return pages
 
@@ -111,6 +115,12 @@ class AliasModel(ledger.Model):
         self.u.mem_write(ledger.ALIAS + PAGE, seed['a733_cached_el1_l2'])
         self.u.mem_write(ledger.ALIAS + 2 * PAGE, seed['a733_cached_usb_el1_l3'])
         self.table_regions.append((ledger.ALIAS + 2 * PAGE, ledger.ALIAS + (2 + ALIAS_PAGES) * PAGE))
+        area = seed.get('a733_cached_el1_area_l2')
+        if area:
+            alias = ledger.ALIAS + ledger.BLOCK - len(area)
+            self.u.mem_map(alias, len(area))
+            self.u.mem_write(alias, area)
+            self.table_regions.append((alias, alias + len(area)))
         harness.hook_addresses(self.u, [self.alias_entry, self.owner_entry], self.code)
         immediate_masks = harness.instruction_sites(image.parts, lambda word:
             word & 0xfffff0ff in (0xd50340df, 0xd50340ff))

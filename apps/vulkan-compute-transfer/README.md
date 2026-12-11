@@ -1,0 +1,46 @@
+# Vulkan compute and buffer copy
+
+The test dispatches 64 invocations. Each reads a 32-bit word from a storage
+buffer and replaces it with `17 * word + 23` modulo 2³². A second submission
+waits on the first submission's binary semaphore at the transfer stage.
+It copies 24 transformed words, starting at source word 7, to destination
+word 4. The host waits on a fence for each submission. It checks all 100 words
+across the two buffers, including the guard words the GPU should leave alone.
+
+## Run on a host
+
+Set `B` to a directory under the SunstoneOS build cache. Run from the repository
+root with the cached Mesa source, SPIR-V tools and a host Vulkan ICD.
+
+```sh
+cache="$HOME/.cache/sunstoneos"
+mesa="$cache/build/gpu-vulkan/mesa-src"
+host="$cache/gpu-producer-host"
+app=apps/vulkan-compute-transfer
+mkdir -p "$B"
+LD_LIBRARY_PATH="$host/usr/lib/x86_64-linux-gnu" "$host/usr/bin/spirv-as" \
+    --target-env vulkan1.1 "$app/transform.comp.spvasm" -o "$B/transform.comp.spv"
+LD_LIBRARY_PATH="$host/usr/lib/x86_64-linux-gnu" "$host/usr/bin/spirv-val" \
+    --target-env vulkan1.1 "$B/transform.comp.spv"
+cc -std=c11 -O2 -Wall -Wextra -Werror -I "$mesa/include" \
+    "$app/workload.c" "$app/host.c" -ldl -o "$B/compute-transfer"
+"$B/compute-transfer" /usr/lib/x86_64-linux-gnu/libvulkan_lvp.so "$B/transform.comp.spv"
+```
+
+A passing result records two fence completions and zero differing words.
+Mesa's PowerVR DRM no-op shim can record the compute and transfer job streams.
+It acknowledges their fences without executing either job, so the test
+reports 64 compute differences and 24 transfer differences. Mesa
+86c7176d implements the copy in
+`src/imagination/vulkan/rogue/pvr_blit.c:1563`.
+
+## Run on SunstoneOS
+
+Follow the [static SDK build](../../sdk/mesa/README.md) with application
+`vulkan-compute-transfer` and image target
+`sunstone-a733-os-vulkan-compute-transfer`. Grant the GPU and core 6 in the
+session and pass `transform.comp.spv` as the single input. Reserve 288 bytes
+for the result. The little-endian fields in `workload.h` record the Vulkan
+status, its source line when there is a failure, the submission and fence
+counts, and the comparison results. The GPU receipt accounts for the two
+completed jobs.

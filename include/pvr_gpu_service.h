@@ -67,7 +67,7 @@ enum pvr_gpu_service_operation { PVR_GPU_SERVICE_STATUS, PVR_GPU_SERVICE_OPEN,
     PVR_GPU_SERVICE_COMPUTE_OUTPUT, PVR_GPU_SERVICE_COMPUTE_CANCEL, PVR_GPU_SERVICE_COMPUTE_INPUT,
     PVR_GPU_SERVICE_DRAW, PVR_GPU_SERVICE_TEXTURE, PVR_GPU_SERVICE_DISPOSE,
     PVR_GPU_SERVICE_PERFORMANCE, PVR_GPU_SERVICE_PARK, PVR_GPU_SERVICE_QUEUE_CREATE,
-    PVR_GPU_SERVICE_RENDER_REPLAY,
+    PVR_GPU_SERVICE_RENDER_REPLAY, PVR_GPU_SERVICE_RENDER_OPEN,
     PVR_GPU_SERVICE_QUEUE_ATTACH, PVR_GPU_SERVICE_QUEUE_DESTROY
 };
 enum pvr_gpu_service_result { PVR_GPU_SERVICE_OK, PVR_GPU_SERVICE_INVALID,
@@ -320,11 +320,12 @@ struct pvr_gpu_service {
     struct pvr_mips_object mappings[PVR_MIPS_MAX_OBJECTS];
     uint64_t epoch, deadline, last_now;
     uint64_t recovery_detected, recovery_stop_deadline, recovery_ready_deadline;
-    unsigned recovery_stage, recovery_count;
+    unsigned recovery_stage, recovery_count, restart_pending;
     enum pvr_gpu_service_phase phase;
     enum pvr_gpu_service_error error;
     atomic_uint irq_lock;
     unsigned owner, initialized, closed_owner;
+    unsigned render_only; /* This OPEN has no legacy compute context. */
     uint64_t closed_epoch;
     atomic_uint_fast64_t published_epoch;
 #ifdef SUNSTONE_A733_OS

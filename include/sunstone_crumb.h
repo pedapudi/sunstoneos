@@ -325,8 +325,9 @@ static inline void sunstone_crumb_el3(uint32_t stage, uint32_t value)
     rtc[SUNSTONE_CRUMB_TIME / 4] = (uint32_t)((mpidr >> 8) & 7) << 29 | (uint32_t)((now >> 10) & 0x1fffffff);
     __asm__ volatile("dsb sy" ::: "memory");
 }
-/* EL0 or EL1 only: the first board failure's site, value and caller. */
-static inline void sunstone_crumb_fail(uint32_t site, uint32_t value, const void *caller)
+/* EL0 or EL1 only: the first board failure's site, value and caller.
+ * The RTC stores the low 32 bits of the value. */
+static inline void sunstone_crumb_fail(uint32_t site, uint64_t value, const void *caller)
 {
     __asm__ volatile("mov x0, %0\n mov x1, %1\n mov x2, %2\n svc #0x5c0e"
         :: "r"((uint64_t)site), "r"((uint64_t)value), "r"((uint64_t)(uintptr_t)caller) : "x0", "x1", "x2", "memory");
@@ -370,7 +371,7 @@ static inline void sunstone_crumb(uint32_t stage, uint32_t value) { SUNSTONE_GPU
 static inline void sunstone_crumb_el3(uint32_t stage, uint32_t value) { (void)stage; (void)value; }
 static inline void sunstone_crumb_el3_start(uint64_t epoch) { (void)epoch; }
 static inline void sunstone_watchdog_restart(void) {}
-static inline void sunstone_crumb_fail(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; }
+static inline void sunstone_crumb_fail(uint32_t site, uint64_t value, const void *caller) { (void)site; (void)value; (void)caller; }
 static inline void sunstone_crumb_result(uint32_t word, uint32_t bytes) { (void)word; (void)bytes; }
 static inline void sunstone_crumb_el3_fail(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; }
 #endif

@@ -89,9 +89,7 @@ class Machine:
     def __init__(self, image):
         self.image = image
         self.uc = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
-        self.uc.mem_map(0x40000000, 0x08000000)
-        for address, data in image.parts:
-            self.uc.mem_write(address, data)
+        harness.map_segments(self.uc, image.segments, extra=((STACK - 0x100000, 0x200000),))
         self.model = {'currentel': 12, 'daif': 0x3c0, 'sctlr_el3': 0x30c50830, 'sctlr_el1': 0x30d00800,
                       'mpidr_el1': 0x81000000, 'ctr_el0': 4 << 16, 'cntfrq_el0': 24000000}
         self.clock = 24
@@ -101,14 +99,14 @@ class Machine:
         self.counting = False
         self.executed = []
         self.uc.hook_add(UC_HOOK_CODE, self.hook)
-        # The OS image always links the address-test decode check (cmake/a733-smp-cached.cmake), which writes and reads
-        # tokens across the upper DRAM: a page mapped on first touch holds them.
-        self.uc.hook_add(UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED, self.upper_dram)
+        # The decode probe reads across installed DRAM and writes a token at the top
+        # (drivers/dram/a733_dram_decode_probe.c). Back those physical accesses on first touch.
+        self.uc.hook_add(UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED, self.dram_probe_page)
         start, end = image.address('__tables_start'), image.address('__tables_end')
         self.uc.hook_add(UC_HOOK_MEM_WRITE, self.wrote, begin=start, end=end - 1)
 
-    def upper_dram(self, uc, access, address, size, value, unused):
-        if not 0x48000000 <= address < 0x340000000:
+    def dram_probe_page(self, uc, access, address, size, value, unused):
+        if not 0x40000000 <= address < 0x340000000:
             return False
         uc.mem_map(address & ~0xfff, 0x1000)
         return True
@@ -335,10 +333,14 @@ def measure(image_path, baseline):
         assert not m.model['sctlr_el1'] & 1
         cases['corrupt-table-alias-page-refuses-before-MMU-enable'] = True
 
-    # Core 0 publishes code and initial RAM only; the flush above already
-    # removed every table-section line, so the section is not published again.
+    # The flush above already removed every table-section line.
     assert result['table_publication_lines'] == 0 and all(a != start for a, _ in published), result
-    assert [a for a, _ in published] == [0x41000000, 0x41200000], result
+    expected = [(0x41000000, 0x200000), (0x41200000, image.address('__bss_end') - 0x41200000)]
+    if image.symbols.get('__app_image_start', set()) - {0}:
+        app_start, app_end = image.address('__app_image_start'), image.address('__app_image_end')
+        if app_end > app_start:
+            expected.append((app_start, app_end - app_start))
+    assert published == expected, result
     cases['prepare-publishes-no-table-line'] = True
 
     budgets = {'enable_el1_instructions': 2500 + 1200 * len(extra)}

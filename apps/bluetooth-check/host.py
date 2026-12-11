@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
-"""Decode the 400-byte result that bluetooth-check returns (apps/bluetooth-check/main.c).
+"""Decode the controller status and the central or peripheral Bluetooth exercise.
 
-The result is the radio station's status, struct ss_bluetooth_status (include/sunstone_app.h), a summary of the scan
-for the run's peer (tools/bluetooth_peer.py) and a summary of the LE link to it. It holds the controller's versions,
-features, supported commands and buffer sizes, the session's counts of advertising reports, L2CAP frames and ATT
-traffic, the scan's report count and SCAN_DONE's
-status; and for the link the connection parameters and ATT_MTU, each GATT operation's status and time, whether the
-read value matched (both reads), the notifications' count, order and content, the dropped notifications counted by
-the OS and reported in the events, and the second read's status. It holds no address, name or value."""
+The native applications report operation statuses, timings and match counts. The
+peripheral result pairs with the BlueZ central record for end-to-end validation.
+"""
 import struct
 
 RADIO = struct.Struct('<4I')
 BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
 SCAN = struct.Struct('<4I')
 LINK = struct.Struct('<22I4H7Q')
+PERIPHERAL = struct.Struct('<16I3Q')
+CONTROLLER_BYTES = RADIO.size + BLUETOOTH.size
 INPUT_BYTES = 96
 STATES = ('starting', 'ready', 'failed')
 # enum fault of apps/os/bluetooth.c, in order.
@@ -54,11 +52,7 @@ def inputs():
     return []
 
 
-def decode(payload):
-    """The radio status, the Bluetooth status and the scan and link summaries; ValueError if malformed."""
-    size = RADIO.size + BLUETOOTH.size + SCAN.size + LINK.size
-    if len(payload) != size:
-        raise ValueError(f'bluetooth-check result is {len(payload)} bytes, not {size}.')
+def controller(payload):
     stage, failed, done, reserved = RADIO.unpack_from(payload)
     (state, fault, detail, unsolicited, hci_version, lmp_version, address_present, sco_mtu, hci_revision,
      lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets, features, commands, pm2_function, pm2_pull,
@@ -70,10 +64,6 @@ def decode(payload):
     if (reserved or reserved1 or failed > 1 or done != 1 or state not in (1, 2) or
             fault >= len(FAULTS)):
         raise ValueError('bluetooth-check result has an invalid field.')
-    offset = RADIO.size + BLUETOOTH.size
-    reports, found, address_type, done_status = SCAN.unpack_from(payload, offset)
-    if found > 1 or address_type > 1:
-        raise ValueError('bluetooth-check scan summary has an invalid field.')
     return {'radio': {'stage': stage, 'failed': bool(failed)},
             'bluetooth': {'state': STATES[state], 'fault': FAULTS[fault], 'fault_detail': detail,
                           **({'refused': {'opcode': '0x%04x' % (detail >> 16), 'event': '0x%02x' % (detail >> 8 & 0xff),
@@ -94,13 +84,49 @@ def decode(payload):
                        'overflow': frames_overflow, 'signal_replies': signal_replies, 'smp_replies': smp_replies,
                        'att_served': att_served, 'att_unexpected': att_unexpected, 'notifications': notifications,
                        'indications': indications},
-            'events_max': events_max,
+            'events_max': events_max}
+
+
+def peripheral(values):
+    (adv_start, adv_done, connected, mtu, writes, write_matches, deferred_reads, deferred_writes,
+     deferred_matches, notify_ccc, indicate_ccc, notify_status, indicate_status, disconnect,
+     error, params_updated, advertise_us, connect_us, exchange_us) = values
+    errors = ('none', 'timeout', 'gatt-set', 'advertise', 'connect', 'param-reply', 'gatt-reply', 'update')
+    if connected > 1 or error >= len(errors) or write_matches > writes or deferred_matches > deferred_writes:
+        raise ValueError('bluetooth-check peripheral summary has an invalid field.')
+    return {'advertise_start': status(adv_start), 'advertise_done': status(adv_done),
+            'connected': bool(connected), 'initial_mtu': mtu, 'writes': writes, 'write_matches': write_matches,
+            'deferred_reads': deferred_reads, 'deferred_writes': deferred_writes,
+            'deferred_write_matches': deferred_matches, 'notify_ccc': notify_ccc, 'indicate_ccc': indicate_ccc,
+            'notify': status(notify_status), 'indicate': status(indicate_status), 'disconnect_reason': disconnect,
+            'error': errors[error], 'params_updated': params_updated,
+            'us': {'advertise': advertise_us, 'connect': connect_us, 'exchange': exchange_us}}
+
+
+def decode(payload):
+    """Decode the result based on the native mode's structure size."""
+    if len(payload) == CONTROLLER_BYTES + PERIPHERAL.size:
+        return {**controller(payload), 'peripheral': peripheral(PERIPHERAL.unpack_from(payload, CONTROLLER_BYTES))}
+    size = CONTROLLER_BYTES + SCAN.size + LINK.size
+    if len(payload) != size:
+        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {size} or '
+                         f'{CONTROLLER_BYTES + PERIPHERAL.size}.')
+    reports, found, address_type, done_status = SCAN.unpack_from(payload, CONTROLLER_BYTES)
+    if found > 1 or address_type > 1:
+        raise ValueError('bluetooth-check scan summary has an invalid field.')
+    return {**controller(payload),
             'scan': {'reports': reports, 'found': bool(found), 'address_type': ADDRESS_TYPES[address_type] if found
                      else None, 'done': status(done_status)},
-            'link': link(LINK.unpack_from(payload, offset + SCAN.size))}
+            'link': link(LINK.unpack_from(payload, CONTROLLER_BYTES + SCAN.size))}
 
 
 def expected(values):
+    if 'peripheral' in values:
+        return {'bluetooth': {'state': 'ready'},
+                'peripheral': {'advertise_start': 'ok', 'advertise_done': 'ok', 'connected': True,
+                               'writes': 1, 'write_matches': 1, 'deferred_reads': 1, 'deferred_writes': 1,
+                               'deferred_write_matches': 1, 'notify_ccc': 1, 'indicate_ccc': 2,
+                               'notify': 'ok', 'indicate': 'ok', 'disconnect_reason': 0x13, 'error': 'none'}}
     return {'bluetooth': {'state': 'ready'}, 'scan': {'found': True, 'done': 'ok'},
             'link': {'connect': 'ok', 'connected': True, 'discover': 'ok', 'read': 'ok', 'read_match': True,
                      'write': 'ok', 'subscribe': 'ok', 'reread': 'ok'}}
