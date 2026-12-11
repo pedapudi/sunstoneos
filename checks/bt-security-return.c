@@ -36,6 +36,66 @@ static void configured(struct fixture *f,struct bt_acl *a,struct bt_security *s)
     }
     assert(s->configured && !s->count && !s->pending);
 }
+static void security_command(struct fixture *f,struct bt_acl *a,struct bt_security *s,
+                    uint16_t opcode,const void *body,size_t length)
+{
+    size_t before=f->tn;
+    assert(bt_security_service(s,10000)==1 && s->pending);
+    astep(a);
+    uint8_t header[]={HCI_COMMAND_PKT,(uint8_t)opcode,(uint8_t)(opcode>>8),(uint8_t)length};
+    assert(f->tn==before+sizeof(header)+length);
+    assert(!memcmp(f->tx+before,header,sizeof(header)));
+    assert(!memcmp(f->tx+before+sizeof(header),body,length));
+}
+static void secure_bond(struct fixture *f,struct bt_acl *a,struct bt_security *s,int use_saved)
+{
+    const struct ss_classic_bond bond={.address={1,2,3,4,5,6},
+        .key={0x91,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0x9b,0x9c,0x9d,0x9e,0x9f,0xaa}};
+    if(use_saved)
+        assert(bt_security_import_bond(s,&bond)==1);
+    configured(f,a,s);
+    uint64_t gen=begin_connect(f,a,1);
+    assert(bt_security_attach(s,gen)==1);
+    connected(f,a,gen,0x23);
+    assert(bt_security_import_bond(s,&bond)==-1);
+    struct ss_classic_bond result={0};
+    unsigned restored=99;
+    assert(bt_security_bond(s,gen,&result,&restored)==0 && restored==99);
+    assert(bt_security_start(s,gen)==1);
+    const uint8_t handle[]={0x23,0};
+    security_command(f,a,s,BT_HCI_OP_AUTH_REQUESTED,handle,sizeof(handle));
+    cs(f,BT_HCI_OP_AUTH_REQUESTED,1,0);astep(a);
+
+    if(use_saved){
+        event(f,0x17,bond.address,sizeof(bond.address));astep(a);
+        struct bt_hci_cp_link_key_reply reply={0};
+        memcpy(reply.bdaddr.val,bond.address,sizeof(bond.address));
+        memcpy(reply.link_key,bond.key,sizeof(bond.key));
+        security_command(f,a,s,BT_HCI_OP_LINK_KEY_REPLY,&reply,sizeof(reply));
+        uint8_t ack[]={1,0x0b,0x04,0,1,2,3,4,5,6};
+        event(f,HCI_EV_CMD_COMPLETE,ack,sizeof(ack));astep(a);
+    }else{
+        struct bt_hci_evt_link_key_notify key={.key_type=BT_LK_UNAUTH_COMBINATION_P192};
+        memcpy(key.bdaddr.val,bond.address,sizeof(bond.address));
+        memcpy(key.link_key,bond.key,sizeof(bond.key));
+        event(f,0x18,&key,sizeof(key));astep(a);
+    }
+    assert(bt_security_bond(s,gen,&result,&restored)==0 && restored==99);
+    const uint8_t authenticated[]={0,0x23,0};
+    event(f,0x06,authenticated,sizeof(authenticated));astep(a);
+    const uint8_t enable[]={0x23,0,1};
+    security_command(f,a,s,BT_HCI_OP_SET_CONN_ENCRYPT,enable,sizeof(enable));
+    cs(f,BT_HCI_OP_SET_CONN_ENCRYPT,1,0);astep(a);
+    const uint8_t encrypted[]={0,0x23,0,1};
+    event(f,0x08,encrypted,sizeof(encrypted));astep(a);
+    security_command(f,a,s,0x1408,handle,sizeof(handle));
+    assert(bt_security_bond(s,gen,&result,&restored)==0 && restored==99);
+    const uint8_t size[]={1,0x08,0x14,0,0x23,0,SS_CLASSIC_LINK_KEY_BYTES};
+    event(f,HCI_EV_CMD_COMPLETE,size,sizeof(size));astep(a);
+    assert(bt_security_bond(s,gen,&result,&restored)==1 && restored==(unsigned)use_saved);
+    assert(!memcmp(&result,&bond,sizeof(result)));
+    assert(bt_security_bond(s,gen+1,&result,&restored)==0);
+}
 int main(int argc,char **argv)
 {
     (void)incoming_regression_main;assert(argc==2);unsigned which=(unsigned)atoi(argv[1]);
@@ -59,11 +119,22 @@ int main(int argc,char **argv)
             assert(bt_acl_stop(&a,3000)==1 && bt_security_quiescent(&s)==1);
         }
     }else if(which==7){
-        bt_addr_t addresses[KEYS+1]={0};
-        for(unsigned i=0;i<KEYS+1;++i)addresses[i].val[0]=(uint8_t)(i+1);
-        for(unsigned i=0;i<KEYS;++i)assert(bt_keys_get_link_key(&addresses[i])==&keys[i]);
-        assert(!bt_keys_get_link_key(&addresses[KEYS]));
-        for(unsigned i=0;i<KEYS;++i)assert(bt_keys_get_link_key(&addresses[i])==&keys[i]);
+        struct ss_classic_bond record={.key={0x41}};
+        for(unsigned i=0;i<KEYS;++i){
+            record.address[0]=(uint8_t)(i+1);
+            assert(bt_security_import_bond(&s,&record)==1);
+            assert(keys[i].addr.val[0]==record.address[0] && keys[i].val[0]==0x41);
+        }
+        record.address[0]=KEYS+1;
+        assert(bt_security_import_bond(&s,&record)==0);
+        record.address[0]=1;record.key[0]=0x42;
+        record.flags=SS_CLASSIC_BOND_AUTHENTICATED|SS_CLASSIC_BOND_SECURE_CONNECTIONS;
+        assert(bt_security_import_bond(&s,&record)==1);
+        assert(keys[0].val[0]==0x42 && keys[0].flags==(BT_LINK_KEY_AUTHENTICATED|BT_LINK_KEY_SC));
+        record.flags=0x80;
+        assert(bt_security_import_bond(&s,&record)==-1);
+    }else if(which==8 || which==9){
+        secure_bond(&f,&a,&s,which==9);
     }else if(which==5 || which==6){
         configured(&f,&a,&s);uint64_t gen=begin_connect(&f,&a,1);
         assert(bt_security_attach(&s,gen)==1);

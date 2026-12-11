@@ -63,6 +63,7 @@ static inline void atomic_set_bit_to(uint64_t *p,unsigned n,bool value){if(value
 struct bt_conn {
     uint64_t flags[1],acl_generation,firmware_generation,uart_generation;
     uint16_t handle;
+    uint8_t key_generated, key_restored;
     unsigned encrypt,sec_level,required_sec_level,key_size,key_verified,references,attached,authenticated;
     struct {bt_addr_t dst;struct bt_keys_link_key *link_key;uint8_t remote_io_capa,remote_auth,local_auth,pairing_method;} br;
 };

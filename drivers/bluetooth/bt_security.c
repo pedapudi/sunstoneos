@@ -1,7 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bt_security.h"
+#include "bt_bond_record.h"
 #include "bt_classic_memory.h"
 #include "a733_range.h"
+_Static_assert(sizeof(((struct bt_keys_link_key *)0)->val) == SS_CLASSIC_LINK_KEY_BYTES,
+               "SDK uses the HCI BR/EDR Link Key width");
+_Static_assert(sizeof(((struct bt_hci_evt_link_key_notify *)0)->link_key) == SS_CLASSIC_LINK_KEY_BYTES,
+               "HCI Link Key Notification width");
 static struct bt_security *active;
 const bt_addr_t bt_security_any_address={{0}};
 static int fault(struct bt_security *s)
@@ -196,9 +201,14 @@ static int event(void *ctx,const struct bt_h4_record *r)
     }
     if(e==0x06){if(p[2]||c->authenticated){bt_conn_unref(c);return fault(s);}c->authenticated=1;}
     if(e==0x18&&p[24]!=0&&p[24]!=4&&p[24]!=5&&p[24]!=7&&p[24]!=8){bt_conn_unref(c);return fault(s);}
-    bt_conn_unref(c);
-    if(s->stopping && e==0x06)return release(s,r);
+    if(s->stopping && e==0x06){bt_conn_unref(c);return release(s,r);}
+    const unsigned before=s->count;
     struct net_buf input={.data=(uint8_t *)(uintptr_t)(p+2),.len=n};consume(&input);
+    if(e==0x18 && c->br.link_key)c->key_generated=1;
+    if(e==0x17 && !c->key_generated && s->count==before+1 &&
+       s->commands[(s->first+before)%BT_SECURITY_COMMANDS].opcode==BT_HCI_OP_LINK_KEY_REPLY)
+        c->key_restored=1;
+    bt_conn_unref(c);
     if(s->fatal)return -1;return release(s,r);
 }
 static const struct bt_acl_security_ops operations={prepare,event};
@@ -235,6 +245,23 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
     if(bt_hci_security_register(a->hci,s)!=1)return -1;
     active=s;
     if(bt_acl_security_register(a,&operations,s)!=1)return fault(s);
+    return 1;
+}
+int bt_security_import_bond(struct bt_security *s,const struct ss_classic_bond *record)
+{
+    if(!live(s)||s->stopping||!record||!storage_disjoint(s,record,sizeof(*record))||
+       !bt_acl_lower_disjoint(s->acl,record,sizeof(*record))||!bt_classic_bond_valid(record))return -1;
+    for(unsigned i=0;i<s->acl->link_count;++i)
+        if(s->acl->links[i].state!=BT_ACL_UNUSED)return -1;
+
+    bt_addr_t address;
+    memcpy(address.val,record->address,sizeof(address.val));
+    struct bt_keys_link_key *key=bt_keys_get_link_key(&address);
+    if(!key)return 0;
+    const unsigned flags=record->flags;
+    key->flags=(flags&SS_CLASSIC_BOND_AUTHENTICATED ? BT_LINK_KEY_AUTHENTICATED : 0) |
+               (flags&SS_CLASSIC_BOND_SECURE_CONNECTIONS ? BT_LINK_KEY_SC : 0);
+    memcpy(key->val,record->key,sizeof(key->val));
     return 1;
 }
 int bt_security_attach(struct bt_security *s,uint64_t generation)
@@ -325,12 +352,37 @@ int bt_security_step(struct bt_security *s,unsigned budget,uint64_t deadline)
     if(bt_acl_step(s->acl,budget,deadline)!=1)return fault(s);
     return bt_security_service(s,deadline);
 }
+static struct bt_conn *verified(struct bt_security *s,uint64_t link)
+{
+    struct bt_conn *c=connection(s,link);
+    const struct bt_acl_link *l=c?actual(s,c):NULL;
+    if(!l||l->state!=BT_ACL_CONNECTED||!c->authenticated||!c->encrypt||!c->key_verified||
+        !c->br.link_key||c->sec_level<c->required_sec_level)return NULL;
+    return c;
+}
 int bt_security_authorized(struct bt_security *s,uint64_t link,uint64_t *generation,unsigned *sc)
 {
     if(!live(s)||!generation||!sc||!storage_disjoint(s,generation,sizeof(*generation))||
         !storage_disjoint(s,sc,sizeof(*sc))||!bt_range_disjoint_empty(generation,sizeof(*generation),sc,sizeof(*sc)))return -1;
-    struct bt_conn *c=connection(s,link);struct bt_acl_link *l=c?actual(s,c):NULL;
-    if(!l||l->state!=BT_ACL_CONNECTED||!c->authenticated||!c->encrypt||!c->key_verified||
-        !c->br.link_key||c->sec_level<c->required_sec_level)return 0;
+    const struct bt_conn *c=verified(s,link);
+    if(!c)return 0;
     *generation=c->acl_generation;*sc=c->encrypt==2;return 1;
+}
+int bt_security_bond(struct bt_security *s,uint64_t link,struct ss_classic_bond *record,unsigned *restored)
+{
+    if(!live(s)||s->stopping||!record||!restored||!storage_disjoint(s,record,sizeof(*record))||
+       !storage_disjoint(s,restored,sizeof(*restored))||
+       !bt_acl_lower_disjoint(s->acl,record,sizeof(*record))||
+       !bt_acl_lower_disjoint(s->acl,restored,sizeof(*restored))||
+       !bt_range_disjoint_empty(record,sizeof(*record),restored,sizeof(*restored)))return -1;
+    const struct bt_conn *c=verified(s,link);
+    if(!c||(!c->key_generated&&!c->key_restored)||atomic_test_bit(c->flags,BT_CONN_BR_NOBOND))return 0;
+    const struct bt_keys_link_key *key=c->br.link_key;
+    if(key->flags&BT_LINK_KEY_DEBUG)return 0;
+    memcpy(record->address,key->addr.val,sizeof(record->address));
+    record->flags=(key->flags&BT_LINK_KEY_AUTHENTICATED ? SS_CLASSIC_BOND_AUTHENTICATED : 0) |
+                  (key->flags&BT_LINK_KEY_SC ? SS_CLASSIC_BOND_SECURE_CONNECTIONS : 0);
+    memcpy(record->key,key->val,sizeof(record->key));
+    *restored=c->key_restored;
+    return 1;
 }

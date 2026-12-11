@@ -3,6 +3,7 @@
 #define SUNSTONE_BT_SECURITY_H
 #include "bt_acl.h"
 #include "bt_security_port.h"
+#include "sunstone_bonds.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -30,8 +31,8 @@ struct bt_security {
     unsigned pairing_complete,secure_supported,extended_pages;
     unsigned stopping;
 };
-/* One native controller, one task, fixed lifetime RAM keys; no overwrite,
- * persistence, key export, automatic retry or fallback to unencrypted service.
+/* One native controller, one owner task and application-sized RAM keys.
+ * The owner neither retries automatically nor falls back to unencrypted service.
  * Policy copies one actual admitted peer and explicit pairing consent/PIN.
  * Upstream SSP supplies pairing policy; copied command admission does not
  * establish success. Exact tagged completion, authentication, encryption and
@@ -39,6 +40,15 @@ struct bt_security {
 int bt_security_init(struct bt_security *,struct bt_acl *,TaskHandle_t,
                      atomic_uint *recovery,const struct bt_security_policy *,uint64_t timeout_us,
                      struct bt_conn *,struct bt_keys_link_key *,unsigned key_count);
+/* Apply one candidate from the application task's persistent store. Call on
+ * the owner task before reserving any ACL link. Returns 1, 0 if the declared
+ * table is full, or -1 for invalid state or input. */
+int bt_security_import_bond(struct bt_security *,const struct ss_classic_bond *);
+/* Copy a bond for this verified live ACL generation to the owner caller.
+ * 'restored' is set after a previously cached key was supplied. Returns 1,
+ * 0 when there is no verified bond, or -1 for invalid state or outputs. */
+int bt_security_bond(struct bt_security *,uint64_t acl_generation,
+                     struct ss_classic_bond *,unsigned *restored);
 /* Attach a reserved actual ACL generation before lower connection polling.
  * Handles are borrowed only from that exact connected slot. No handle reuse or
  * key-slot reclamation is admitted during the controller lifetime. The peer is
