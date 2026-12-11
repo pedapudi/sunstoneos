@@ -653,8 +653,8 @@ SERVICE_INLINE enum npu_service_result execute_shared(struct npu_service *s,
             member->state = MEMBER_NONE; --s->members; *closed = 1;
             return NPU_SERVICE_OK;
         }
-        if (c->state != A733_NPU_READY && !(s->irq_bound && c->state == A733_NPU_CLOSED))
-            return NPU_SERVICE_BUSY;
+        if (c->state != A733_NPU_READY && !(s->runtime && c->state == A733_NPU_DRAINED) &&
+            !(s->irq_bound && c->state == A733_NPU_CLOSED)) return NPU_SERVICE_BUSY;
         if (s->irq_bound && irq_mask(s) != 1)
             return c->state == A733_NPU_FAULT ? NPU_SERVICE_FAULT : SERVICE_DEFERRED;
         if (c->state == A733_NPU_CLOSED || a733_npu_close(c)) {
@@ -817,13 +817,13 @@ static void runtime_settle(struct npu_service *s)
 {
     struct a733_npu_controller *c = &s->controller;
     struct npu_service_runtime_state *rt = s->runtime;
-    if (c->state == A733_NPU_DONE && s->running != NPU_SERVICE_NONE) {
+    if ((c->state == A733_NPU_DONE || c->state == A733_NPU_CANCELED) && s->running != NPU_SERVICE_NONE) {
         void *token; int stopped;
         unsigned client = s->running;
         if(__builtin_expect(s->observe!=NULL,0))s->observe(s->observe_cookie,s,2);
-        if (a733_npu_reap(c, &token, &stopped) && !stopped) {
+        if (a733_npu_reap(c, &token, &stopped)) {
             s->running = NPU_SERVICE_NONE; s->member[client].state = MEMBER_QUEUED;
-            rt->hooks.finished(rt->context, client, 0);
+            rt->hooks.finished(rt->context, client, stopped ? NPU_SERVICE_CANCELED : NPU_SERVICE_OK);
         }
     }
     if (c->state == A733_NPU_FAULT && c->fault == A733_NPU_MMU && !rt->failed && !c->bootstrap &&
@@ -834,7 +834,7 @@ static void runtime_settle(struct npu_service *s)
          * cancelled and re-initialized and the session goes on. */
         const unsigned client = s->running;
         rt->marks |= NPU_MARK_CAPTURED | NPU_MARK_SETTLE;
-        rt->hooks.finished(rt->context, client, 2);
+        rt->hooks.finished(rt->context, client, NPU_SERVICE_JOB_FAULT);
         rt->marks |= NPU_MARK_FINISHED;
         s->running = NPU_SERVICE_NONE; s->member[client].state = MEMBER_QUEUED;
         /* The SUBMIT reply stays held, as for a finished job, until the runtime has checked the slot's read-only
@@ -852,7 +852,7 @@ static void runtime_settle(struct npu_service *s)
     }
     if (c->state != A733_NPU_FAULT || rt->failed) return;
     rt->failed = 1;
-    rt->hooks.finished(rt->context, s->running, 1);
+    rt->hooks.finished(rt->context, s->running, NPU_SERVICE_FAULT);
     for (unsigned i = 0; i < s->client_count; ++i)
         if (s->member[i].has_wait) runtime_reply(s, i, NPU_SERVICE_FAULT, A733_NPU_FAULT);
 }
@@ -886,6 +886,30 @@ static int runtime_progress(struct npu_service *s, int timed_out)
         a733_npu_check_timeout(&s->controller) != A733_NPU_FAULT) return 1;
     return irq_progress(s);
 }
+#ifdef SUNSTONE_A733_OS
+static void runtime_thermal_stop(struct npu_service *s)
+{
+    const uint64_t until = atomic_load_explicit(&s->runtime->stop_by_us, memory_order_acquire);
+    struct a733_npu_controller *c = &s->controller;
+    if (!until || c->state != A733_NPU_RUNNING || s->running == NPU_SERVICE_NONE ||
+        !s->member[s->running].wait.submit_until_us) return;
+    const uint64_t now = sunstone_deadline_now_us();
+    const uint64_t elapsed = s->ops.microseconds(s->cookie) - c->start;
+    const uint64_t remaining = now < until ? until - now : 0;
+    /* Let an admitted job finish if its deadline leaves the hardware cancel
+     * interval before STOP. A longer job starts cancellation immediately. */
+    if (remaining > A733_NPU_RECOVERY_CANCEL_US && elapsed < c->timeout &&
+        c->timeout - elapsed < remaining - A733_NPU_RECOVERY_CANCEL_US) return;
+    if (irq_mask(s) != 1) return;
+    const uint64_t masked_at = sunstone_deadline_now_us();
+    uint64_t timeout = masked_at < until ? until - masked_at : 0;
+    if (timeout > A733_NPU_RECOVERY_CANCEL_US) timeout = A733_NPU_RECOVERY_CANCEL_US;
+    if (!a733_npu_cancel(c, timeout) && c->state != A733_NPU_FAULT) {
+        c->fault = A733_NPU_TIMEOUT;
+        c->state = A733_NPU_FAULT;
+    }
+}
+#endif
 static void runtime_worker(struct npu_service *s)
 {
     for (int timed_out = 0;;) {
@@ -932,6 +956,9 @@ static void runtime_worker(struct npu_service *s)
             (void)s->ops.microseconds(s->cookie);
         if(__builtin_expect(s->observe!=NULL,0)&&s->controller.state==A733_NPU_RUNNING)s->observe(s->observe_cookie,s,0);
         int progressed = runtime_progress(s, timed_out);
+#ifdef SUNSTONE_A733_OS
+        runtime_thermal_stop(s);
+#endif
         if (s->controller.state == A733_NPU_FAULT) s->runtime->marks |= NPU_MARK_PROGRESS_DONE;
         runtime_settle(s);
         if (timed_out && idle_hint(s)) { timed_out = 0; continue; }
@@ -1260,10 +1287,12 @@ int npu_service_runtime(struct npu_service *s, const struct npu_service_runtime 
         !r->request || !r->step || !r->finished || !r->closed || r->idle_hint > 1 ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
     state.hooks = *r; state.context = context; state.loop = runtime_worker;
+    atomic_init(&state.stop_by_us, 0);
     s->runtime = &state;
     return 1;
 }
-int npu_service_start(struct npu_service *s, unsigned client, unsigned command, uint64_t timeout)
+int npu_service_start(struct npu_service *s, unsigned client, unsigned command, uint64_t timeout,
+                      int (*clock_us)(void *, uint64_t *), void *clock)
 {
     struct a733_npu_controller *c = &s->controller;
     if (!s->runtime || client >= s->client_count || !s->irq_bound ||
@@ -1274,7 +1303,22 @@ int npu_service_start(struct npu_service *s, unsigned client, unsigned command, 
         !command_allowed(s, client, command)) return -1;
     int masked = irq_mask(s);
     if (masked != 1) return masked < 0 || c->state == A733_NPU_FAULT ? -1 : 0;
-    if (!a733_npu_submit(c, &s->commands[command], timeout) && c->state != A733_NPU_FAULT) return -1;
+    uint64_t sampled = 0, available = 0;
+    const uint64_t until = s->member[client].wait.submit_until_us;
+    if (until) {
+        if (atomic_load_explicit(&s->runtime->stop_by_us, memory_order_acquire)) return 2;
+        uint64_t now;
+        /* Both clocks use the A733 counter. The native clock starts at adapter
+         * initialization. Sample it first and allow one microsecond for their
+         * different rounding phases, so the translated cutoff cannot be later. */
+        sampled = s->ops.microseconds(s->cookie);
+        if (!clock_us || !clock_us(clock, &now)) return -1;
+        if (now >= until || until - now <= 1) return 2;
+        available = until - now - 1;
+    }
+    const int started = a733_npu_submit_bounded(c, &s->commands[command], timeout, sampled, available);
+    if (started < 0) return 2;
+    if (!started && c->state != A733_NPU_FAULT) return -1;
     /* A faulted start stays attributed to its member and is retained. */
     s->member[client].state = MEMBER_RUNNING; s->running = client;
     if(__builtin_expect(s->observe!=NULL,0)&&c->state==A733_NPU_RUNNING)s->observe(s->observe_cookie,s,1);
@@ -1393,15 +1437,17 @@ static struct npu_service_client *caller(struct npu_service *s, unsigned *slot)
         if (s->clients[i].task == task) { *slot = i; return &s->clients[i]; }
     return NULL;
 }
-int npu_service_send(struct npu_service *s, const struct npu_service_request *request,
-                      TickType_t wait, uint64_t *ticket)
+int npu_service_send_until(struct npu_service *s, const struct npu_service_request *request, uint64_t until,
+                           TickType_t wait, uint64_t *ticket)
 {
-    if (!request || !ticket || wait == portMAX_DELAY) return 0;
+    if (!request || !ticket || wait == portMAX_DELAY ||
+        (until && (!s || !s->runtime || request->operation != NPU_SERVICE_SUBMIT))) return 0;
     unsigned slot;
     struct npu_service_client *c = caller(s, &slot);
     if (!c || c->pending || c->next_ticket == UINT64_MAX ||
         atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE) return 0;
-    struct npu_service_message m = {*request, c->next_ticket + 1, slot};
+    struct npu_service_message m = {.request = *request, .ticket = c->next_ticket + 1,
+                                    .submit_until_us = until, .client = slot};
     c->pending = m.ticket;
     if (xQueueSend(s->requests, &m, wait) != pdTRUE) { c->pending = 0; return 0; }
     c->next_ticket = m.ticket; *ticket = m.ticket;
@@ -1411,6 +1457,11 @@ int npu_service_send(struct npu_service *s, const struct npu_service_request *re
     if(s->irq_bound)xTaskNotifyGive(s->worker);
 #endif
     return 1;
+}
+int npu_service_send(struct npu_service *s, const struct npu_service_request *request,
+                     TickType_t wait, uint64_t *ticket)
+{
+    return npu_service_send_until(s, request, 0, wait, ticket);
 }
 int npu_service_collect(struct npu_service *s, uint64_t ticket,
                          struct npu_service_reply *reply, TickType_t wait)

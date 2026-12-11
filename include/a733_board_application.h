@@ -48,9 +48,9 @@ uint64_t a733_smp_result_magic(void);
 /* The session lifetime: the time from the launcher arming the board to the diagnostic deadline. An OS
  * session carries it in lifetime_seconds, which tools/session.py writes (tools/session_lifetime.py), so one
  * OS image runs sessions of different lifetimes. The other board images compile a fixed lifetime,
- * A733_BOARD_SUPERVISED_SECONDS, and require that field to be zero. The limit matches
- * tools/session_lifetime.py MAX_SECONDS. */
-#define A733_BOARD_LIFETIME_MAX_SECONDS 3600u
+ * A733_BOARD_SUPERVISED_SECONDS, and require that field to be zero.
+ * lifetime_seconds is a uint32_t in the board prefix. */
+#define A733_BOARD_LIFETIME_MAX_SECONDS UINT32_MAX
 #ifndef A733_BOARD_STARTUP_SECONDS
 #define A733_BOARD_STARTUP_SECONDS 1u
 #endif
@@ -58,8 +58,8 @@ uint64_t a733_smp_result_magic(void);
 #ifndef A733_BOARD_SUPERVISED_SECONDS
 #define A733_BOARD_SUPERVISED_SECONDS 60u
 #endif
-#if A733_BOARD_SUPERVISED_SECONDS < 2 || A733_BOARD_SUPERVISED_SECONDS > 3600
-#error The session lifetime is outside 2..3600 seconds
+#if A733_BOARD_SUPERVISED_SECONDS < 2 || A733_BOARD_SUPERVISED_SECONDS > A733_BOARD_LIFETIME_MAX_SECONDS
+#error The session lifetime must fit the unsigned 32-bit seconds field and outlast startup
 #endif
 #if A733_BOARD_STARTUP_SECONDS < 1 || A733_BOARD_STARTUP_SECONDS >= A733_BOARD_SUPERVISED_SECONDS
 #error Invalid supervised board startup interval

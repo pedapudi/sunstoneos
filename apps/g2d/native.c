@@ -81,7 +81,7 @@ static int iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64
 }
 static int publish(void *v,uint64_t token,const void *p,size_t n,uint64_t d)
 {
-    if(v!=&g2d||token!=g2d.session.authority||p!=g2d.table||n!=32768||d!=deadline())return -1;
+    if(v!=&g2d||token!=g2d.session.authority||p!=g2d.table||n!=g2d.tables.bytes||d!=deadline())return -1;
     __asm__ volatile("dsb sy":::"memory");return live()?1:-1;
 }
 static int admit(void *v,const struct a733_iommu_tables *t,uint64_t d,struct a733_iommu_admission *a)

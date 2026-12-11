@@ -105,6 +105,9 @@ int board_live(void *context) { assert(!context); return (int)live_value; }
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
 unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
+uint64_t os_cpu_return_cutoff(void){abort();}
+static uint64_t application_finish_us;
+uint64_t os_application_finish_by_us(void){return application_finish_us;}
 unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 int board_service_deadline_register(unsigned service)
@@ -187,6 +190,9 @@ static unsigned long_run; /* case 26: many jobs through one session, which sets 
 /* Case 34: the cycles asked for and completed, the cold refusals seen, and the results of a failed reopen. */
 static unsigned restart_cycles, restart_done, restart_cold_refused, restart_failed;
 static int restart_reopen_result = 1;
+static unsigned stop_during_job;
+static int stopped_job_result;
+static uint64_t thermal_stop_at;
 static void restart_client(void);
 static unsigned long_jobs_done;
 static unsigned fault_case; /* case 25: descriptors aimed at unmapped addresses; each such job must fail alone and the NPU recover */
@@ -247,7 +253,14 @@ static int register_write(void *cookie, unsigned offset, uint32_t value)
         if (value & 8) model.cancel_asserted = 1;
         else if (model.cancel_asserted) {
             model.cancel_asserted = 0;
-            if (!getenv("NPU_NO_CANCEL")) model.regs[0x3a8 / 4] |= 16u;
+            if (!getenv("NPU_NO_CANCEL")) {
+                model.regs[0x3a8 / 4] |= 16u;
+                if (stop_during_job) {
+                    model.running = 0;
+                    model.regs[1] = IDLE;
+                    model.regs[0x10 / 4] |= 1u; /* steady completion raced the masked cancel */
+                }
+            }
         }
     }
     if (offset == 0x3a4) {
@@ -412,6 +425,7 @@ static unsigned graphs_run;
 static int fault_result[16];
 static struct os_npu_fault_info fault_seen[16];
 static unsigned fault_jobs;
+static unsigned expected_fault_window_ms[16];
 static uint32_t canary_now(void);
 static void client_all(void)
 {
@@ -437,6 +451,7 @@ static void client_all(void)
             fclose(f);
         }
         if (fault_case) {
+            expected_fault_window_ms[fault_jobs] = (unsigned)((application_finish_us - host_time_us()) / 1000);
             const int r = os_npu_submit(1000000);
             fault_result[fault_jobs] = r;
             if (r == 2) fault_seen[fault_jobs] = os_npu_last_fault;
@@ -534,8 +549,10 @@ static void check_sequence(struct ss_npu_queue *q)
     const uint32_t before[2] = {npu_runtime_crc32c(UINT32_MAX, (const void *)first->command.cpu, first->stream_bytes),
                                 npu_runtime_crc32c(UINT32_MAX, (const void *)second->command.cpu, second->stream_bytes)};
     const struct npu_runtime_sequence *joined = &rt->sequence[0];
-    /* Reserved at prepare: one fetch, mapped readable and not writable, a guard page after it, all END pairs and unadmitted. */
-    assert(joined->command.bytes == NPU_RUNTIME_COMMAND_BYTES && !joined->stream_bytes);
+    /* Reserve from the admitted slots. The sequence is readable, guarded and empty until built. */
+    size_t command_bytes = 0;
+    for (unsigned i = 0; i < rt->slots; ++i) command_bytes += rt->slot[i].command.bytes;
+    assert(joined->command.bytes == command_bytes && !joined->stream_bytes);
     assert(walk_tables((uint32_t)joined->command.device, 0) == 1 && walk_tables((uint32_t)joined->command.device, 1) == 2);
     assert(walk_tables((uint32_t)(joined->command.device + joined->command.bytes - 1), 0) == 1);
     assert(walk_tables((uint32_t)(joined->command.device + joined->command.bytes), 0) == 0);
@@ -799,7 +816,19 @@ static void restart_client(void)
         }
         if (!cycle || (cycle & 1)) assert(os_npu_load(0) == 1);
         write_inputs();
-        assert(os_npu_submit(1000000) == 1);
+        const char *submit_us = getenv("SUBMIT_US");
+        const uint64_t before = host_time_us();
+        const int result = os_npu_submit(submit_us ? strtoull(submit_us, NULL, 10) : 1000000);
+        if (stop_during_job) {
+            stopped_job_result = result;
+            assert(thermal_stop_at && host_time_us() - thermal_stop_at <= A733_NPU_RECOVERY_CANCEL_US + 1000);
+            if (getenv("NPU_NO_CANCEL")) return;
+            assert(result == 0 && rt->service.controller.state == A733_NPU_DRAINED &&
+                   !rt->service.controller.job.token && !rt->slot[0].pending && !model.running);
+            assert(os_npu_submit(1000000) == 0 && model.triggers == 2);
+        } else {
+            assert(result == 1 && host_time_us() - before >= job_us);
+        }
         assert(os_npu_close() == 1);
         while (!os_npu_stopped()) (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
         restart_done = cycle + 1;
@@ -833,14 +862,33 @@ static uint32_t canary_now(void)
 static void verify(void *unused)
 {
     (void)unused;
-    for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited)
+    for (unsigned waited = 0; !finished && live_value && waited < (long_run ? 2000000u : fault_case ? 30000u : npu.device->runtime.slots > 40 ? 200000u : 5000u); ++waited) {
+        if (stop_during_job && !thermal_stop_at && model.running && !model.bootstrap) {
+            thermal_stop_at = host_time_us();
+            os_npu_thermal(0, 1, 0, thermal_stop_at);
+        }
         vTaskDelay(pdMS_TO_TICKS(1));
+    }
+    if (stop_during_job) {
+        const struct npu_runtime *rt = &RT;
+        assert(thermal_stop_at && model.triggers == 2 && !npu.jobs);
+        if (getenv("NPU_NO_CANCEL")) {
+            assert(stopped_job_result == -1 && board_failures && model.running &&
+                   rt->service.controller.state == A733_NPU_FAULT && rt->service.controller.job.token &&
+                   atomic_load(&npu.signals.runtime_failed) && !os_npu_stopped());
+            puts("PASS thermal STOP retains the DMA resources when the NPU never acknowledges cancellation");
+        } else {
+            assert(stopped_job_result == 0 && finished && !board_failures && os_npu_stopped() && irq_stops == 1);
+            puts("PASS thermal STOP cancels a longer SUBMIT, drains its event and buffers, and closes the NPU");
+        }
+        return;
+    }
     if (fault_case) {
         /* One line for each job and one summary; the driver (os-npu-service.py) judges them against the scenario. */
         for (unsigned i = 0; i < fault_jobs; ++i)
-            printf("job %u result %d status %u address %#x canary %#x marks %#x window %u\n", i, fault_result[i],
-                   fault_seen[i].mmu_status, fault_seen[i].mmu_address, fault_seen[i].canary_crc, fault_seen[i].marks,
-                   fault_seen[i].window_ms);
+            printf("job %u result %d status %u address %#x canary %#x marks %#x window %u expected_window %u\n",
+                   i, fault_result[i], fault_seen[i].mmu_status, fault_seen[i].mmu_address,
+                   fault_seen[i].canary_crc, fault_seen[i].marks, fault_seen[i].window_ms, expected_fault_window_ms[i]);
         printf("summary finished %u failures %u site %#x value %#x caller %#x recoveries %u runtime_failed %u controller %u "
                "faulted_jobs %llu pattern %#x canary_now %#x marks_now %#x\n", finished, board_failures, first_site,
                first_value, first_caller, npu.device->runtime.service.runtime ? npu.device->runtime.service.runtime->recoveries : 0,
@@ -888,7 +936,7 @@ static void verify(void *unused)
         assert(queue_registered == register_later);
         if (getenv("NPU_SEQUENCES")) {
             assert(queue_sequences == 1);
-            puts("PASS a joined sequence of two resident graphs registers through the ring: one fetch mapped read-only behind a guard "
+            puts("PASS a joined sequence of two resident graphs registers through the ring: command storage mapped read-only behind a guard "
                  "page, the first part without its completion then the second whole, END after, parts unchanged and admitted");
         }
         if (getenv("EXPECT_WIDE")) assert(queue_wide_inputs == 12);
@@ -1102,7 +1150,10 @@ int main(int argc, char **argv)
         printf("declarations: one slot %zu bytes, four slots %zu bytes; every refusal names its resource\n", one, many);
         return 0;
     }
-    if (mode == 34) restart_cycles = (unsigned)strtoul(getenv("CYCLES") ? getenv("CYCLES") : "20", NULL, 0);
+    if (mode == 34) {
+        restart_cycles = (unsigned)strtoul(getenv("CYCLES") ? getenv("CYCLES") : "20", NULL, 0);
+        stop_during_job = getenv("STOP_DURING_JOB") != NULL;
+    }
     assert(mode == 20 || mode == 21 || mode == 26 || mode == 27 || mode == 28 || mode == 30 || mode == 33 || mode == 34 || ((mode == 22 || mode == 25) && argc == 3));
     if (argc == 3) input_directory = argv[2];
     if (mode == 21) bootstrap_us = 30000;
@@ -1110,6 +1161,7 @@ int main(int argc, char **argv)
     if (getenv("JOB_US")) job_us = (unsigned)strtoul(getenv("JOB_US"), NULL, 0);
     if (mode == 25) {
         fault_case = 1;
+        application_finish_us = 8000000;
         if (getenv("NPU_HOOK_SLOT")) sunstone_npu_hook_slot = atoi(getenv("NPU_HOOK_SLOT"));
         if (getenv("NPU_HOOK_ADDRESS")) sunstone_npu_hook_address = (uint32_t)strtoul(getenv("NPU_HOOK_ADDRESS"), NULL, 0);
         if (getenv("NPU_GIC_DEFER")) gic_defer_left = (unsigned)atoi(getenv("NPU_GIC_DEFER"));
@@ -1121,9 +1173,11 @@ int main(int argc, char **argv)
     model.regs[0x20 / 4] = 0x9000; model.regs[0x24 / 4] = 0x9202;
     model.regs[0x30 / 4] = 0x1000003b; model.regs[0x28 / 4] = 0x20240101; model.regs[1] = IDLE;
     model.masked = 1;
-    /* NPU_BOUNDS=capacity,graph_bytes,tensor_bytes reserves for graphs registered later (case 29 sets its own). */
-    struct npu_runtime_bounds bounds = {0u, 16384, 65536};
-    if (getenv("NPU_BOUNDS")) sscanf(getenv("NPU_BOUNDS"), "%u,%zu,%zu", &bounds.capacity, &bounds.graph_bytes, &bounds.tensor_bytes);
+    /* NPU_BOUNDS=capacity,graph_bytes,tensor_bytes[,command_bytes] (case 29 sets its own). */
+    struct npu_runtime_bounds bounds = {.graph_bytes = 16384, .tensor_bytes = 65536};
+    if (getenv("NPU_BOUNDS"))
+        sscanf(getenv("NPU_BOUNDS"), "%u,%zu,%zu,%zu", &bounds.capacity, &bounds.graph_bytes, &bounds.tensor_bytes,
+               &bounds.command_bytes);
     /* Case 28: the 31 slots of the command mask. Case 30: one slot for each catalogue model, each sized by its own graph
      * (the queue image's layout); environment UNIFORM sizes every slot for the largest graph, to compare the totals. */
     /* NPU_SLOTS sets the slot count of case 30, as an application's declaration does. */
@@ -1181,6 +1235,13 @@ int main(int argc, char **argv)
     const size_t scratch_bytes = npu_runtime_scratch_bytes(run_models, run_count);
     assert(scratch_bytes);
     bounds.scratch = aligned_alloc(64, (scratch_bytes + 63) & ~(size_t)63); bounds.scratch_bytes = scratch_bytes;
+    if (bounds.command_bytes) {
+        struct npu_runtime_bounds oversized = bounds;
+        oversized.command_bytes = UINT32_MAX;
+        size_t unused;
+        assert(npu_runtime_reservation_with(run_models, linked, slots, SIZE_MAX / 4, &unused, &oversized) ==
+               NPU_DECLARATION_DEVICE_SPACE);
+    }
     const size_t need = npu_runtime_requirements_with(run_models, linked, slots, &bounds);
     const size_t meta_need = npu_runtime_meta_bytes_with(run_models, linked, slots, &bounds);
     assert(meta_need);
@@ -1220,6 +1281,15 @@ int main(int argc, char **argv)
     }
     if (!npu_runtime_prepare(&npu.device->runtime, &config)) { fprintf(stderr, "prepare refused: %s (meta %zu used %zu)\n", npu_declaration_name(npu.device->runtime.refusal), meta_need, meta_window.used); abort(); }
     check_trust(&npu.device->runtime, (uintptr_t)pool, (uintptr_t)pool + need + slack);
+    if (bounds.command_bytes) {
+        struct npu_runtime *rt = runtime_of_model;
+        assert(rt->slot[0].command.bytes == ((bounds.command_bytes + NBG_COMMAND_TAIL_BYTES + 4095u) & ~(size_t)4095u));
+        void *too_large = calloc(1, bounds.graph_bytes + 1);
+        unsigned unused;
+        assert(too_large && !npu_runtime_register(rt, too_large, bounds.graph_bytes + 1, &unused));
+        assert(rt->register_refusal == NPU_REGISTER_TOO_LARGE);
+        free(too_large);
+    }
     if (bounds.per_graph) {
         /* A pool sized exactly from its graphs has no room for another: a later registration is refused by name, and nothing
          * is taken from a slot or kept in reserve for it. */
@@ -1293,7 +1363,7 @@ int main(int argc, char **argv)
     }
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
-    npu.end = long_run ? UINT64_C(1000000000000) : 60000000;
+    npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
     npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
                                                           &npu.device->tasks[0], OS_NPU_AFFINITY);
     TaskFunction_t worker = mode == 33 ? queue_client : client;
@@ -1301,6 +1371,7 @@ int main(int argc, char **argv)
                                                       &npu.device->tasks[1], OS_NPU_AFFINITY);
     assert(npu.bootstrap && npu.client && guarded_task_stacks == 2);
     npu.device->startup.initialized = 1;
+    npu.device->startup.providers.counter = &providers.shared.counter;
     assert(a733_npu_startup_bind_task(&npu.device->startup, npu.bootstrap));
     TaskHandle_t clients[] = {npu.client};
     if (mode == 33) assert(npu_runtime_bind_resident(&npu.device->runtime, &npu.device->startup, npu.client, 4, 1));
@@ -1309,7 +1380,6 @@ int main(int argc, char **argv)
     if (mode == 34) {
         /* The startup's providers that the restart's lifetime reads (npu_runtime_restart_poll), as the image binds them. */
         static struct a733_clock_leases clocks; static struct a733_platform_locks locks;
-        npu.device->startup.providers.counter = &providers.shared.counter;
         npu.device->startup.providers.clocks = &clocks; npu.device->startup.providers.locks = &locks;
         npu.device->startup.config.deadline_us = npu.end;
         assert(npu_runtime_restart_enable(&npu.device->runtime, os_npu_irq_restart));

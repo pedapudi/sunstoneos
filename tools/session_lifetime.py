@@ -13,19 +13,14 @@ lifetime - return_reserve_us. The decoder runs in EL3 admission, so a refusal th
 no application output. This module is the one host-side statement of the rule: tools/session.py derives
 and checks the lifetime with it, and the image link check and the runner pre-flight apply it.
 
-Bounds. Nothing in the board's hardware limits a session to 60 s or to 600 s:
-  * the 24 MHz counter and the contract's deadline fields are 64 bits wide;
-  * the host-armed WDT0 interval is 16 s (mode 0xb1) and the OS supervisor restarts it
-    (apps/os/watchdog.c), so the lifetime does not depend on the watchdog interval;
-  * the DRAM backup and restore and the RTC breadcrumbs do not depend on elapsed time.
-What does scale with the lifetime is the thermal reading buffer (56 bytes per 100 ms in
-apps/os/thermal.c) and the time the runner holds the USB port. MAX_SECONDS is a policy limit
-chosen from those two: 3600 s gives a 2.0 MB buffer in the 10 MB cached image RAM and holds a
-board for one hour at most. The breadcrumb timestamp (include/sunstone_crumb.h, 29 bits of 1024
-counter ticks) wraps at 22,906 s, which is the hardware encoding limit above it. The probe
-contract's separate 600 s limit (docs/board-probe-contract.md) governs raw probe images only.
+The board prefix represents the lifetime in an unsigned 32-bit field. Contract deadlines
+are 64-bit ticks of the 24 MHz counter. The OS supervisor renews WDT0 during the session
+(apps/os/watchdog.c). Admission reserves the telemetry table from the memory ledger
+(apps/os/thermal.c) and checks that its report fits the wire format (apps/os/thermal-report.h).
+The raw probe contract has its own timeout rule (docs/board-probe-contract.md).
 """
 import argparse
+import struct
 import sys
 
 US = 1_000_000
@@ -48,10 +43,14 @@ SETUP_SECONDS = 2
 # The lifetime of a run that needs less. It leaves the services' own start and the
 # runner's failure recovery as they were; it is a floor, not a limit.
 FLOOR_SECONDS = 60
-MAX_SECONDS = 3600
-# The thermal reading buffer: 10 rows per second plus an initial and a terminal row, 56 bytes each.
-THERMAL_ROWS_PER_SECOND, THERMAL_EXTRA_ROWS, THERMAL_ROW_BYTES = 10, 2, 56
-CRUMB_WRAP_SECONDS = (1 << 29) * 1024 / 24_000_000
+UINT32_MAX = (1 << (8 * struct.calcsize('<I'))) - 1
+# a733_board_session.lifetime_seconds, include/a733_board_application.h.
+MAX_SECONDS = UINT32_MAX
+# apps/os/thermal.c allocates an initial and a terminal row plus ten rows per second.
+# apps/os/thermal-report.h specifies the 56-byte row, 80-byte header and uint32_t report size.
+THERMAL_ROWS_PER_SECOND, THERMAL_EXTRA_ROWS = 10, 2
+THERMAL_ROW_BYTES, THERMAL_HEADER_BYTES = 56, 80
+THERMAL_MAX_ROWS = (UINT32_MAX - THERMAL_HEADER_BYTES) // THERMAL_ROW_BYTES
 
 # Names of the terms, shared with tools/a733-crumbs.py through include/a733_admission_refusal.h.
 TERMS = {
@@ -80,6 +79,7 @@ def derive(run_us, reserve_us):
         raise LifetimeError('lifetime_range', 'the run needs a %d s session (startup %d s, setup %d s, run_us %d, '
                             'return_reserve_us %d); the longest session is %d s (tools/session_lifetime.py)' % (
                                 seconds, STARTUP_SECONDS, SETUP_SECONDS, run_us, reserve_us, MAX_SECONDS))
+    check_thermal(seconds)
     return seconds
 
 
@@ -87,6 +87,7 @@ def check(run_us, reserve_us, seconds):
     """Raise LifetimeError naming the term the OS session decoder would refuse, as apps/os/session.c does."""
     if not 1 <= seconds <= MAX_SECONDS:
         raise LifetimeError('lifetime_range', 'the session lifetime of %d s is outside 1..%d s' % (seconds, MAX_SECONDS))
+    check_thermal(seconds)
     lifetime_us = seconds * US
     if reserve_us >= lifetime_us:
         raise LifetimeError('return_reserve', 'return_reserve_us %d is not shorter than the %d s session lifetime' % (
@@ -102,6 +103,13 @@ def check(run_us, reserve_us, seconds):
 
 def thermal_rows(seconds):
     return seconds * THERMAL_ROWS_PER_SECOND + THERMAL_EXTRA_ROWS
+
+
+def check_thermal(seconds):
+    rows = thermal_rows(seconds)
+    if rows > THERMAL_MAX_ROWS:
+        raise LifetimeError('lifetime_range', 'the session needs %d thermal rows but its 32-bit report byte count holds %d' %
+                            (rows, THERMAL_MAX_ROWS))
 
 
 def main(argv=None):

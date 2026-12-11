@@ -6,8 +6,6 @@
 #include "a733_gpu_power.h"
 #include "a733_range.h"
 
-#define A733_GPU_RESOURCE_CLIENTS 16u
-#define A733_GPU_RESOURCE_GUARDS 16u
 #define A733_GPU_RESOURCE_OSC       (1u << 0)
 #define A733_GPU_RESOURCE_PARENT    (1u << 1)
 #define A733_GPU_RESOURCE_RAIL      (1u << 2)
@@ -62,10 +60,6 @@ struct a733_gpu_resource_client {
     unsigned id;
     struct a733_gpu_resource_lease lease;
 };
-struct a733_gpu_rail_guard {
-    struct a733_gpu_resource_lease lease;
-    unsigned client;
-};
 struct a733_gpu_resource_manager {
     struct a733_gpu_resource_ops ops;
     void *context;
@@ -73,8 +67,6 @@ struct a733_gpu_resource_manager {
     uint64_t next_token, last_now, deadline, client_index_mask;
     struct a733_gpu_resource_client *clients;
     size_t client_count;
-    struct a733_gpu_resource_lease leases[A733_GPU_RESOURCE_CLIENTS];
-    struct a733_gpu_resource_lease guards[A733_GPU_RESOURCE_GUARDS];
     enum a733_gpu_resource_error error;
     uint32_t initialized, failed, stage, last_value;
     struct a733_gpu_resource_rail rail;
@@ -91,7 +83,7 @@ static inline int a733_gpu_resources_storage_disjoint(const struct a733_gpu_reso
  * storage must remain stable; ops must not overlap manager. One manager controls
  * these resources globally. Client IDs are trusted privileged registrations.
  */
-/* Compatibility constructor for callers with an implicit registration of IDs 0–15. */
+/* Initialize a provider that serves no ordinary PCK clients. */
 int a733_gpu_resources_init(struct a733_gpu_resource_manager *,
                            const struct a733_gpu_resource_ops *, void *);
 /* Declare distinct ordinary IDs and supply one zeroed lease record per ID.
@@ -147,20 +139,4 @@ enum a733_gpu_resource_result a733_gpu_resources_release(
  * sample, hardware operation, state mutation or release occurs. */
 enum a733_gpu_resource_result a733_gpu_resources_status(
     struct a733_gpu_resource_manager *, unsigned client, const struct a733_gpu_resource_lease *);
-/* Metadata-only bridge for the common rail ledger. Allocate one free manager
- * bridge record with RAIL STABLE or CHANGE ownership. The bridge has a
- * separate token namespace and storage from ordinary clients. Existing GPU acquisitions/change
- * guards conflict normally. No clock sample, I2C/MMIO, gate enable, voltage
- * proof or power readiness occurs. The ledger owns the private returned guard.
- * Status/end authenticate client, token, mask and mode plus bridge provenance.
- * Legacy release/change_end cannot release a bridge. end requires independently
- * established quiescence; it only removes metadata. Guard storage and manager
- * must be disjoint. All operations are nonblocking and preserve refusal output.
- */
-enum a733_gpu_resource_result a733_gpu_rail_guard_acquire(
-    struct a733_gpu_resource_manager *, int change, struct a733_gpu_rail_guard *);
-enum a733_gpu_resource_result a733_gpu_rail_guard_status(
-    struct a733_gpu_resource_manager *, const struct a733_gpu_rail_guard *);
-enum a733_gpu_resource_result a733_gpu_rail_guard_end(
-    struct a733_gpu_resource_manager *, const struct a733_gpu_rail_guard *);
 #endif

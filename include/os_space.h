@@ -34,6 +34,32 @@ static inline void os_space_switch_in(const void *tag)
     if (have != want) __asm__ volatile("msr ttbr0_el1, %0" :: "r"(want) : "memory");
 }
 
+/* For an interrupt that must write to an allocation mapped read-only in an
+ * application space. Mask nested IRQs while the translation base differs
+ * from the interrupted task's. An ISB makes each change effective within
+ * the handler. Restore both before notifying the scheduler. */
+struct os_space_irq_state { uint64_t ttbr, daif; };
+
+static inline struct os_space_irq_state os_space_enter_kernel(void)
+{
+    if (!os_space_active) return (struct os_space_irq_state){0};
+    uint64_t saved;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(saved));
+    const uint64_t kernel = os_space_kernel_ttbr;
+    if (saved == kernel) return (struct os_space_irq_state){0};
+    uint64_t daif;
+    __asm__ volatile("mrs %0, daif\n msr daifset, #2\n msr ttbr0_el1, %1\n isb"
+                     : "=&r"(daif) : "r"(kernel) : "memory");
+    return (struct os_space_irq_state){saved, daif};
+}
+
+static inline void os_space_leave_kernel(struct os_space_irq_state saved)
+{
+    if (saved.ttbr)
+        __asm__ volatile("msr ttbr0_el1, %0\n isb\n msr daif, %1"
+                         :: "r"(saved.ttbr), "r"(saved.daif) : "memory");
+}
+
 /* The space of a new task is an explicit argument of the OS-side creation call (apps/os/os-task.h): os_task_create_static_affinity_set
  * and os_task_create_static take the space's tag, the kernel's callers pass null (the kernel's table), and the kit's
  * ss_task_create_static_affinity_set (include/sunstone_app.h) passes the calling application's. The creation call names the space

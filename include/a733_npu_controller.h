@@ -13,6 +13,10 @@ static inline uint32_t a733_npu_fetch_word(size_t readable)
     return UINT32_C(0x10000) | (uint32_t)(window >> 3);
 }
 #define A733_NPU_BOOTSTRAP_BYTES 208u
+/* VIPLite vipdrv_hw_cancel holds the request for one interval, then polls for at most 200 intervals. */
+#define A733_NPU_RECOVERY_CANCEL_INTERVAL_US 100u
+#define A733_NPU_RECOVERY_CANCEL_POLLS 200u
+#define A733_NPU_RECOVERY_CANCEL_US ((1u + A733_NPU_RECOVERY_CANCEL_POLLS) * A733_NPU_RECOVERY_CANCEL_INTERVAL_US)
 
 enum a733_npu_state {
     A733_NPU_COLD, A733_NPU_BOOTING, A733_NPU_READY, A733_NPU_RUNNING,
@@ -91,6 +95,10 @@ struct a733_npu_controller {
 int a733_npu_open(struct a733_npu_controller *, const struct a733_npu_ops *, void *,
                   const struct a733_npu_mmu_image *, const struct a733_npu_command *, uint64_t);
 int a733_npu_submit(struct a733_npu_controller *, const struct a733_npu_command *, uint64_t);
+/* Also bound by cutoff_us measured since sampled_us in the controller's clock. A zero cutoff is unlimited.
+ * Returns -1 if the cutoff expired before the controller borrowed the command. */
+int a733_npu_submit_bounded(struct a733_npu_controller *, const struct a733_npu_command *, uint64_t timeout_us,
+                            uint64_t sampled_us, uint64_t cutoff_us);
 enum a733_npu_state a733_npu_poll(struct a733_npu_controller *);
 /* Optional interrupt profile: only the serialized worker calls this. Sample
  * events after the owned interrupt is masked and its notification collected.

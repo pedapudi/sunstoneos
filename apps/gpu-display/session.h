@@ -4,6 +4,7 @@
 #include "../hdmi/session.h"
 #include "input.h"
 #include "usb-authority.h"
+#define GPU_DISPLAY_GPU_CLIENT 7u
 #define GPU_DISPLAY_SESSION_MAGIC UINT64_C(0x4153373347444131)
 #define GPU_DISPLAY_CONTRACT_MAGIC UINT64_C(0x4153373347444331)
 struct gpu_display_session {

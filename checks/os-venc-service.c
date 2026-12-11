@@ -44,15 +44,21 @@
 
 /* --- what the service reaches ------------------------------------------------------------------------------------------------ */
 struct board_application board;
-struct board_provider providers;
+static struct a733_gpu_resource_client encode_client={.id=16};
+struct board_provider providers={
+    .shared.gpu={.clients=&encode_client,.client_count=1,.initialized=1},
+};
 static struct os_session session;
 static int live=1,detached,model_closes,model_close_faulted,model_opens,iommu_scan_result=1;
 const struct os_session *os_session_admitted(void){return &session;}
 int os_granted(unsigned m){(void)m;return 0;}
-unsigned os_pck_media_client(enum os_pck_media_client role){assert(role==OS_PCK_VIDEO_ENCODE);return 16;}
+unsigned os_pck_media_client(enum os_pck_media_client role){assert(role==OS_PCK_VIDEO_ENCODE);return encode_client.id;}
 const struct a733_gpu_resource_lease *a733_gpu_resources_client(
     const struct a733_gpu_resource_manager *m,unsigned id)
-{assert(id==16);return &m->leases[0];}
+{
+    assert(m==&providers.shared.gpu && m->client_count==1 && m->clients[0].id==id);
+    return &m->clients[0].lease;
+}
 int board_live(void *p){(void)p;return live;}
 const struct ss_grant *ss_grant(void){
     static struct ss_grant g={.devices=SS_DEVICE_VIDEO_ENCODE,.finish_by_us=900000000u};return &g;}

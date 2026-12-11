@@ -121,6 +121,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.rf = layout.layouts['npu_runtime']
         self.service = self.rt+self.rf['service']
         self.sf = layout.layouts['npu_service']
+        self.srf = layout.layouts['npu_service_runtime_state']
         self.sig = self.n+self.nf['signals']
         self.gf = layout.layouts['npu_service_signals']
         self.slotf = layout.layouts['npu_runtime_slot']
@@ -164,6 +165,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.put64(layout.address('main_task', 'apps/os/application.c'), MAIN)
         self.put64(layout.address('grant', 'apps/os/application.c')+
                    layout.layouts['ss_grant']['finish_by_us'], 55000000)
+        self.put64(layout.address('finish_by', 'apps/os/application.c'), 55000000)
         admitted_epoch=self.u64(self.board+layout.layouts['board_application']['session']+
                                   layout.layouts['a733_board_session']['epoch'])
         self.put32(0x07090100,0x5c0d0000|(admitted_epoch&0xffff)) # modeled launcher tag
@@ -214,6 +216,7 @@ class Native(terminal.KernelPages, owners.Model):
         self.hooks[layout.address('npu_runtime_startup_poll')] = lambda: 0
         self.hooks[layout.address('npu_service_activate')] = self.activate
         self.hooks[layout.address('npu_runtime_send')] = self.send
+        self.hooks[layout.address('npu_runtime_submit_until')] = self.submit
         self.hooks[layout.address('npu_runtime_collect')] = self.collect
         self.hooks[layout.address('a733_npu_startup_stop')] = self.platform_stop
         # The plans are a table that the runtime's reservation holds and the runtime points to (npu_runtime.plans), not an
@@ -241,6 +244,7 @@ class Native(terminal.KernelPages, owners.Model):
         hooks = layout.address('hooks', 'drivers/npu/a733_npu_runtime.c')
         # Admission and the NPU start bind the runtime at EL1, before any task of the application runs.
         assert self.api('npu_service_runtime', self.service, hooks, self.rt, task=CLIENT) == 1
+        self.service_runtime = self.u64(self.service+self.sf['runtime'])
         # os_npu_start binds the SDK's event callback before the runtime: a submission notifies the client owner.
         assert self.api('ss_npu_service_bind_event', layout.address('sdk_notify', 'apps/os/npu.c'), 0, task=CLIENT) == 1
         assert self.api('os_npu_sdk_bind', self.rt, task=CLIENT) == 1
@@ -310,16 +314,29 @@ class Native(terminal.KernelPages, owners.Model):
         return 0
 
     def send(self):
+        operation = self.uc.reg_read(prior.fault.REGS[2])
+        assert operation != 2, 'the synchronous SUBMIT carries an absolute deadline'
+        if operation == 1:
+            timeout = self.uc.reg_read(prior.fault.REGS[4])
+            self.put64(self.service_runtime+self.srf['open_timeout_us'], timeout)
+        return self.publish(operation, self.uc.reg_read(prior.fault.REGS[6]))
+
+    def submit(self):
+        timeout = self.uc.reg_read(prior.fault.REGS[2])
+        cutoff = self.uc.reg_read(prior.fault.REGS[3])
+        assert 0 < timeout <= 100000 and self.time//24 + timeout <= cutoff < 55000000
+        assert bytes(self.uc.mem_read(self.input_window, self.input_bytes)) == bytes(
+            self.uc.mem_read(self.input_data, self.input_bytes))
+        self.pending_completion = self.words[80+34*self.submits+9]
+        self.delivered = False
+        return self.publish(2, self.uc.reg_read(prior.fault.REGS[5]))
+
+    def publish(self, operation, ticket):
         assert self.current_task == CLIENT
-        self.operation = self.uc.reg_read(prior.fault.REGS[2])
+        self.operation = operation
         self.ticket += 1
-        self.put64(self.uc.reg_read(prior.fault.REGS[6]), self.ticket)
+        self.put64(ticket, self.ticket)
         self.ops.append(dict(operation=self.operation, ticket=self.ticket))
-        if self.operation == 2:
-            assert bytes(self.uc.mem_read(self.input_window, self.input_bytes)) == bytes(
-                self.uc.mem_read(self.input_data, self.input_bytes))
-            self.pending_completion = self.words[80+34*self.submits+9]
-            self.delivered = False
         if self.operation == 5:
             assert self.submits == 4
             self.put32(self.service+self.sf['controller']+
@@ -722,6 +739,7 @@ def main():
     names = {'board_application', 'a733_board_session', 'board_provider', 'a733_native_usb',
         'a733_pmic', 'a733_pmic_slot', 'a733_platform_locks', 'os_thermal_service', 'os_quiesce',
         'os_npu_application', 'os_npu_device', 'os_npu_failure', 'npu_runtime', 'npu_runtime_slot', 'npu_service', 'npu_service_signals',
+        'npu_service_runtime_state',
         'a733_npu_controller', 'a733_npu_startup', 'ss_grant', 'npu_service_reply',
         'os_session', 'os_npu_session', 'nbg_assembly_layout', 'npu_runtime_tensor',
         'a733_thermal_policy', 'os_thermal_readings', 'npu_service_activation', 'a733_cached_runtime'}

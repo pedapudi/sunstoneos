@@ -1,8 +1,7 @@
 /* The regions the OS runtime gives a compiled NPU graph, from the OS's own decoder and layout (drivers/npu/nbg_model.c,
- * nbg_assembly.c): for each graph file named on the command line one line "read WRITE write WRITE constant CONSTANT", in bytes,
- * where read is the input allocations, write the memory pool and the output allocations, and constant the descriptors, the
- * coefficients and a dynamic input, as need() in drivers/npu/a733_npu_runtime.c sums them. Built and run on the host by
- * tools/npu_graph_layout.py. */
+ * nbg_assembly.c). For each graph report read, write and constant allocation bytes as need() counts them. The command
+ * field gives the stream bytes including LINK commands, before END padding and page rounding. Built and run on the host
+ * by tools/npu_graph_layout.py. */
 #include "nbg_model.h"
 #include "nbg_assembly.h"
 #include <stdio.h>
@@ -29,7 +28,8 @@ int main(int argc, char **argv)
         size_t read = 0, write = l.buffers[NBG_ALLOC_POOL].allocation_bytes;
         for (unsigned i = 0; i < l.inputs; ++i) read += l.buffers[NBG_ALLOC_INPUT + i].allocation_bytes;
         for (unsigned i = 0; i < l.outputs; ++i) write += l.buffers[NBG_ALLOC_INPUT + l.inputs + i].allocation_bytes;
-        printf("read %zu write %zu constant %zu\n", read, write, constant);
+        printf("read %zu write %zu constant %zu command %u\n", read, write, constant,
+               l.buffers[NBG_ALLOC_COMMAND].payload_bytes);
         free(l.buffers);
         free(data);
     }

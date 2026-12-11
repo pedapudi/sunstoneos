@@ -15,7 +15,8 @@ The image links no graph. The application carries both graphs and their inputs a
 `apps/npu-graphs/vectors.py` checks against the catalogue's digests at configuration, and registers the graphs at run time.
 The NPU bounds (`npu.json`) come from the OS layout of the larger graph (`tools/npu_graph_layout.py`): ShuffleNetV2 is
 964,224 bytes (`graph_bytes` 966,656, whole pages) and its write region of memory pool and output is 1,097,728 bytes
-(`tensor_bytes`).
+(`tensor_bytes`). The application declares a 520 KiB command stream budget and gives each synchronous hardware submit
+1.5 s. These values exercise admission above one fetch and a caller deadline above one second.
 
 The 1,024-byte receipt (`receipt.h`) holds, for each cycle, the time of each run (the first includes the restart), the
 time of the CLOSE and stop, the wrong output bytes of each graph, and the products the main task ran. It also holds each

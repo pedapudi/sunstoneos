@@ -7,9 +7,8 @@ session decoder (apps/os/session.c) refuses a session whose run deadline ends la
 Cases:
   rule        derive() never returns a lifetime that check() refuses, at every boundary of run_us and return_reserve_us
               (exactly at the decoder's bound, one microsecond over, a reserve of the whole lifetime, a lifetime over the limit);
-  limits      the session lifetime limit in include/a733_board_application.h and apps/board/prepare.py, the host's
-              watchdog-marker bound and the thermal decoder's row bound all come from the same MAX_SECONDS, and the thermal
-              table takes ten rows per second of the session's lifetime;
+  limits      host and board use the board prefix's lifetime field. The thermal report has its own byte count.
+              A capture must match the admitted session's row allocation;
   table       the refusal terms and sub-terms in include/a733_admission_refusal.h are the ones tools/a733-crumbs.py decodes,
               every detail fits the 12-bit breadcrumb detail, and a breadcrumb word of an EL3 stop names its term;
   sources     the OS consumers take the lifetime from the session (a733_board_session_seconds), none compiles
@@ -21,6 +20,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import struct
 import sys
 
 sys.dont_write_bytecode = True
@@ -30,7 +30,7 @@ import harness
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['tools/session_lifetime.py', 'include/a733_admission_refusal.h', 'include/a733_board_application.h',
                 'tools/a733-crumbs.py', 'apps/os/thermal-report.py', 'apps/os/host.py', 'apps/os/thermal.c', 'apps/os/session.c',
-                'apps/board/prepare.py',
+                'apps/board/prepare.py', 'apps/os/thermal-report.h', 'apps/os/cpu-return-thermal.py',
                 'apps/board/radio_profile.c', 'apps/board/admission.c', 'apps/os/cpu-return.c', 'platform/qemu-os/board.c',
                 'cmake/sunstone-image.cmake']
 
@@ -68,24 +68,38 @@ def rule(lt):
             assert exc.term == term, (exc.term, term)
         else:
             raise AssertionError(term)
-    # A five-minute test declares run_us and gets a session that holds it.
     assert lt.derive(300_000_000, 5_000_000) == 308
-    return cases + 6
+    longest = (lt.THERMAL_MAX_ROWS - lt.THERMAL_EXTRA_ROWS) // lt.THERMAL_ROWS_PER_SECOND
+    for run_us, reserve_us, seconds in ((3601 * lt.US, 5 * lt.US, 3609),
+                                        ((longest - 3) * lt.US, 0, longest)):
+        assert lt.derive(run_us, reserve_us) == seconds
+        lt.check(run_us, reserve_us, seconds)
+    harness.refused(lambda: lt.derive((longest - 2) * lt.US, 0),
+                    '32-bit report byte count', lt.LifetimeError)
+    harness.refused(lambda: lt.check(1, 0, longest + 1),
+                    '32-bit report byte count', lt.LifetimeError)
+    return cases + 10
 
 
 def limits(lt):
     header = (ROOT / 'include/a733_board_application.h').read_text()
-    assert f'#define A733_BOARD_LIFETIME_MAX_SECONDS {lt.MAX_SECONDS}u' in header, 'the header limit differs from MAX_SECONDS'
-    assert f'<=(3600 if lifetime else 0)' in (ROOT / 'apps/board/prepare.py').read_text() and lt.MAX_SECONDS == 3600
+    assert '#define A733_BOARD_LIFETIME_MAX_SECONDS UINT32_MAX' in header
+    assert re.search(r'uint32_t [^;]*\blifetime_seconds;', header) and lt.MAX_SECONDS == 2**32 - 1
     host = load('lifetime_host', ROOT / 'apps/os/host.py')
     assert host.session_lifetime.MAX_SECONDS == lt.MAX_SECONDS
-    images = (ROOT / 'tools/board_images.py').read_text()
-    assert "<= SESSION.MAX_SECONDS" in images and "<= 600" not in images, 'the runner keeps its own marker bound'
     report = load('lifetime_thermal', ROOT / 'apps/os/thermal-report.py')
-    assert report.MAX_ROWS == lt.thermal_rows(lt.MAX_SECONDS) and report.ROW_BYTES == lt.THERMAL_ROW_BYTES
-    c = (ROOT / 'apps/os/thermal.c').read_text()
-    assert 'readings.capacity=a733_board_session_seconds(&s->board)*10u+2u;' in c and lt.THERMAL_ROWS_PER_SECOND == 10 and lt.THERMAL_EXTRA_ROWS == 2
-    assert lt.CRUMB_WRAP_SECONDS > lt.MAX_SECONDS
+    assert report.ROW_BYTES == lt.THERMAL_ROW_BYTES
+    assert report.MAX_BYTES <= 2**32 - 1 < report.MAX_BYTES + report.ROW_BYTES
+    capture = load('lifetime_thermal_capture', ROOT / 'apps/os/cpu-return-thermal.py')
+    layout = {'readings': {'bytes': 16, 'members': {'rows': 0, 'capacity': 8, 'count': 12}}}
+    seconds = 3601
+    capacity = lt.thermal_rows(seconds)
+    address = 0x48000000
+    copied = {'thermal-readings': struct.pack('<QII', address, capacity, 1)}
+    assert capture.rows_capture(layout, copied, lifetime_seconds=seconds) == (
+        'thermal-rows', address, report.ROW_BYTES)
+    harness.refused(lambda: capture.rows_capture(layout, copied, lifetime_seconds=seconds + 1),
+                    'capacity differs from the admitted session', ValueError)
 
 
 def table():

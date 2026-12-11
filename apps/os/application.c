@@ -672,9 +672,11 @@ static void main_entry(void *unused)
 }
 int os_application_start(void)
 {return !ss_application.main||atomic_load_explicit(&prepared,memory_order_acquire);}
+uint64_t os_application_finish_by_us(void)
+{return atomic_load_explicit(&finish_by,memory_order_acquire);}
 int os_application_deadline(void)
 {
-    uint64_t limit=atomic_load_explicit(&finish_by,memory_order_acquire);
+    uint64_t limit=os_application_finish_by_us();
     return !limit||os_application_finished()||a733_smp_counter()/24<limit;
 }
 int os_large_prepare(void);

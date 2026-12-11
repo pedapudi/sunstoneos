@@ -101,7 +101,7 @@ void bb_power_arm_poll_window(void);
 int bb_power_init(TaskFunction_t client, const char *name);
 /* Supply observation consumer: the same provider without a domain row, so the
  * service performs no automatic supply verification or PPU access. */
-int bb_power_snapshot_init(TaskFunction_t client, const char *name);
+int bb_power_snapshot_init(TaskFunction_t client, const char *name, struct a733_gpu_resource_client *pck_client);
 /* Client task helpers. */
 uint64_t bb_power_now(void);             /* PMIC clock microseconds */
 void bb_power_pause(const char *what);   /* one tick, or FAIL at the session deadline */

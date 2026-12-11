@@ -34,12 +34,9 @@ static enum a733_gpu_resource_result enter(struct a733_gpu_resource_manager *m)
 static enum a733_gpu_resource_result leave(struct a733_gpu_resource_manager *m,
                                            enum a733_gpu_resource_result result)
 { atomic_store_explicit(&m->busy, 0, memory_order_release); return result; }
-static const struct a733_gpu_resource_lease *client_at(const struct a733_gpu_resource_manager *m,size_t i)
-{return m->clients ? &m->clients[i].lease : &m->leases[i];}
 static size_t find_client(const struct a733_gpu_resource_manager *m,unsigned client)
 {
     if(!m || !m->initialized)return SIZE_MAX;
-    if(!m->clients)return client<m->client_count ? client : SIZE_MAX;
     for(size_t i=0;i<m->client_count;++i)
         if(m->clients[i].id==client)return i;
     return SIZE_MAX;
@@ -48,24 +45,20 @@ const struct a733_gpu_resource_lease *a733_gpu_resources_client(
     const struct a733_gpu_resource_manager *m,unsigned client)
 {
     const size_t slot=find_client(m,client);
-    return slot==SIZE_MAX ? NULL : client_at(m,slot);
+    return slot==SIZE_MAX ? NULL : &m->clients[slot].lease;
 }
 static size_t client_token_slot(const struct a733_gpu_resource_manager *m,unsigned client,uint64_t token)
 {
     if(!m || !m->initialized || !token)return SIZE_MAX;
-    if(!m->clients)return client<m->client_count ? client : SIZE_MAX;
-    /* The lowest bit distinguishes ordinary leases from rail guards. The
-     * next bits encode the dense slot, followed by the token generation. */
-    const size_t slot=(token>>1)&m->client_index_mask;
-    return (token&1) && slot<m->client_count && m->clients[slot].id==client ? slot : SIZE_MAX;
+    /* The low bits encode the slot in the registered array. */
+    const size_t slot=token&m->client_index_mask;
+    return slot<m->client_count && m->clients[slot].id==client ? slot : SIZE_MAX;
 }
 int a733_gpu_resources_empty(const struct a733_gpu_resource_manager *m)
 {
     if(!m || !m->initialized)return 0;
     for(size_t i=0;i<m->client_count;++i)
-        if(client_at(m,i)->mode!=A733_GPU_RESOURCE_FREE || client_at(m,i)->token)return 0;
-    for(size_t i=0;i<A733_GPU_RESOURCE_GUARDS;++i)
-        if(m->guards[i].mode!=A733_GPU_RESOURCE_FREE || m->guards[i].token)return 0;
+        if(m->clients[i].lease.mode!=A733_GPU_RESOURCE_FREE || m->clients[i].lease.token)return 0;
     return 1;
 }
 enum a733_gpu_resource_result a733_gpu_resources_status(struct a733_gpu_resource_manager *m,
@@ -76,7 +69,7 @@ enum a733_gpu_resource_result a733_gpu_resources_status(struct a733_gpu_resource
     if(slot==SIZE_MAX)return A733_GPU_RESOURCE_INVALID;
     enum a733_gpu_resource_result r=enter(m);
     if(r!=A733_GPU_RESOURCE_OK)return r;
-    const struct a733_gpu_resource_lease *held=client_at(m,slot);
+    const struct a733_gpu_resource_lease *held=&m->clients[slot].lease;
     int exact=token->mode==A733_GPU_RESOURCE_STABLE &&
         token->token==held->token && token->mask==held->mask && token->mode==held->mode;
     return leave(m,exact ? A733_GPU_RESOURCE_OK : A733_GPU_RESOURCE_INVALID);
@@ -169,37 +162,33 @@ static int supply(struct a733_gpu_resource_manager *m, uint32_t mask,
     ready->supply_uv = A733_GPU_SUPPLY_UV;
     return 1;
 }
-static int initialize(struct a733_gpu_resource_manager *m,
-    const struct a733_gpu_resource_ops *ops,void *context,
-    struct a733_gpu_resource_client *clients,size_t count)
-{
-    if(!a733_ranges_disjoint(m,sizeof(*m),ops,sizeof(*ops)) ||
-       m->initialized || !ops->now || !ops->read32 || !ops->update32 || !ops->rail)return 0;
-    uint64_t client_index_mask=0;
-    if(clients)for(size_t bits=count-1;bits;bits>>=1)client_index_mask=(client_index_mask<<1)|1;
-    *m=(struct a733_gpu_resource_manager){.ops=*ops,.context=context,.next_token=1,
-        .clients=clients,.client_count=count,.client_index_mask=client_index_mask,.initialized=1};
-    atomic_init(&m->busy,0);
-    return 1;
-}
 int a733_gpu_resources_init(struct a733_gpu_resource_manager *m,
     const struct a733_gpu_resource_ops *ops,void *context)
-{return initialize(m,ops,context,NULL,A733_GPU_RESOURCE_CLIENTS);}
+{
+    return a733_gpu_resources_init_clients(m,ops,context,NULL,0);
+}
 int a733_gpu_resources_init_clients(struct a733_gpu_resource_manager *m,
     const struct a733_gpu_resource_ops *ops,void *context,
     struct a733_gpu_resource_client *clients,size_t count)
 {
-    if(count>UINT64_C(1)+UINT32_MAX || count>SIZE_MAX/sizeof(*clients) ||
+    if(!a733_ranges_disjoint(m,sizeof(*m),ops,sizeof(*ops)) ||
+       m->initialized || !ops->now || !ops->read32 || !ops->update32 || !ops->rail ||
+       count>UINT64_C(1)+UINT32_MAX || count>SIZE_MAX/sizeof(*clients) ||
        (count && (uintptr_t)clients%_Alignof(struct a733_gpu_resource_client)))
         return 0;
     const size_t bytes=count*sizeof(*clients);
     if(!a733_ranges_disjoint_or_empty(clients,bytes,m,sizeof(*m)) ||
        !a733_ranges_disjoint_or_empty(clients,bytes,ops,sizeof(*ops)))return 0;
+    uint64_t client_index_mask=0;
     for(size_t i=0;i<count;++i) {
         if(clients[i].lease.mode!=A733_GPU_RESOURCE_FREE || clients[i].lease.token || clients[i].lease.mask)return 0;
         for(size_t j=0;j<i;++j)if(clients[i].id==clients[j].id)return 0;
     }
-    return initialize(m,ops,context,count?clients:NULL,count);
+    if(count)for(size_t bits=count-1;bits;bits>>=1)client_index_mask=(client_index_mask<<1)|1;
+    *m=(struct a733_gpu_resource_manager){.ops=*ops,.context=context,.next_token=1,
+        .clients=count ? clients : NULL,.client_count=count,.client_index_mask=client_index_mask,.initialized=1};
+    atomic_init(&m->busy,0);
+    return 1;
 }
 static int conflicts(const struct a733_gpu_resource_lease *lease,uint32_t mask,enum a733_gpu_resource_mode mode)
 {
@@ -209,11 +198,9 @@ static int conflicts(const struct a733_gpu_resource_lease *lease,uint32_t mask,e
 }
 static uint64_t next_token(const struct a733_gpu_resource_manager *m,size_t slot)
 {
-    if(!m->next_token || !m->clients)return m->next_token;
-    const uint64_t stride=slot==SIZE_MAX ? 2 : (m->client_index_mask+1)*2;
-    const uint64_t offset=slot==SIZE_MAX ? 0 : (uint64_t)slot*2+1;
-    if(m->next_token>(UINT64_MAX-offset)/stride)return 0;
-    return m->next_token*stride+offset;
+    const uint64_t stride=m->client_index_mask+1;
+    if(!m->next_token || m->next_token>(UINT64_MAX-slot)/stride)return 0;
+    return m->next_token*stride+slot;
 }
 static enum a733_gpu_resource_result reserve(struct a733_gpu_resource_manager *m,
     struct a733_gpu_resource_lease *lease,size_t slot,uint32_t mask,enum a733_gpu_resource_mode mode,uint64_t *token)
@@ -222,9 +209,7 @@ static enum a733_gpu_resource_result reserve(struct a733_gpu_resource_manager *m
     const uint64_t issued=next_token(m,slot);
     if(!issued)return A733_GPU_RESOURCE_BUSY;
     for(size_t i=0;i<m->client_count;++i)
-        if(conflicts(client_at(m,i),mask,mode))return A733_GPU_RESOURCE_BUSY;
-    for(size_t i=0;i<A733_GPU_RESOURCE_GUARDS;++i)
-        if(conflicts(&m->guards[i],mask,mode))return A733_GPU_RESOURCE_BUSY;
+        if(conflicts(&m->clients[i].lease,mask,mode))return A733_GPU_RESOURCE_BUSY;
     ++m->next_token;
     *token=issued;
     *lease=(struct a733_gpu_resource_lease){issued,mask,mode};
@@ -241,7 +226,7 @@ enum a733_gpu_resource_result a733_gpu_resources_acquire(
     enum a733_gpu_resource_result result = enter(m);
     if (result != A733_GPU_RESOURCE_OK) return result;
     mask = expand(mask);
-    struct a733_gpu_resource_lease *lease=(struct a733_gpu_resource_lease *)client_at(m,slot);
+    struct a733_gpu_resource_lease *lease=&m->clients[slot].lease;
     result = reserve(m, lease, slot, mask, A733_GPU_RESOURCE_STABLE, token);
     if (result != A733_GPU_RESOURCE_OK) return leave(m, result);
     m->deadline = deadline; m->stage = 0;
@@ -288,7 +273,7 @@ enum a733_gpu_resource_result a733_gpu_resources_change(
         return A733_GPU_RESOURCE_INVALID;
     enum a733_gpu_resource_result result = enter(m);
     if (result != A733_GPU_RESOURCE_OK) return result;
-    struct a733_gpu_resource_lease *lease=(struct a733_gpu_resource_lease *)client_at(m,slot);
+    struct a733_gpu_resource_lease *lease=&m->clients[slot].lease;
     return leave(m, reserve(m, lease, slot, mask, A733_GPU_RESOURCE_CHANGE, token));
 }
 enum a733_gpu_resource_result a733_gpu_resources_change_end(
@@ -299,7 +284,7 @@ enum a733_gpu_resource_result a733_gpu_resources_change_end(
         return A733_GPU_RESOURCE_INVALID;
     enum a733_gpu_resource_result result = enter(m);
     if (result != A733_GPU_RESOURCE_OK) return result;
-    struct a733_gpu_resource_lease *l=(struct a733_gpu_resource_lease *)client_at(m,slot);
+    struct a733_gpu_resource_lease *l=&m->clients[slot].lease;
     if (l->mode != A733_GPU_RESOURCE_CHANGE || l->token != token)
         return leave(m, A733_GPU_RESOURCE_INVALID);
     if (!success) { l->mode = A733_GPU_RESOURCE_RETAINED; fail(m, A733_GPU_RESOURCE_IO); }
@@ -313,7 +298,7 @@ enum a733_gpu_resource_result a733_gpu_resources_release(
     if (slot==SIZE_MAX) return A733_GPU_RESOURCE_INVALID;
     enum a733_gpu_resource_result result = enter(m);
     if (result != A733_GPU_RESOURCE_OK) return result;
-    struct a733_gpu_resource_lease *l=(struct a733_gpu_resource_lease *)client_at(m,slot);
+    struct a733_gpu_resource_lease *l=&m->clients[slot].lease;
     if (l->mode != A733_GPU_RESOURCE_STABLE || l->token != token)
         return leave(m, A733_GPU_RESOURCE_INVALID);
     m->deadline = deadline; m->stage = 0;
@@ -328,50 +313,4 @@ enum a733_gpu_resource_result a733_gpu_resources_release(
     if (!ok) { l->mode = A733_GPU_RESOURCE_RETAINED; return leave(m, A733_GPU_RESOURCE_FAULT); }
     *l = (struct a733_gpu_resource_lease){0};
     return leave(m, A733_GPU_RESOURCE_OK);
-}
-
-static int exact_guard(struct a733_gpu_resource_manager *m, const struct a733_gpu_rail_guard *g)
-{
-    const unsigned i=g->client-A733_GPU_RESOURCE_CLIENTS;
-    if(i>=A733_GPU_RESOURCE_GUARDS)return 0;
-    const struct a733_gpu_resource_lease *l=&m->guards[i];
-    return g->lease.token && g->lease.token == l->token &&
-        g->lease.mask == A733_GPU_RESOURCE_RAIL && g->lease.mask == l->mask &&
-        g->lease.mode == l->mode &&
-        (l->mode == A733_GPU_RESOURCE_STABLE || l->mode == A733_GPU_RESOURCE_CHANGE);
-}
-enum a733_gpu_resource_result a733_gpu_rail_guard_acquire(
-    struct a733_gpu_resource_manager *m, int change, struct a733_gpu_rail_guard *out)
-{
-    if ((change != 0 && change != 1) || !m || !a733_gpu_resources_storage_disjoint(m,out,sizeof(*out)))
-        return A733_GPU_RESOURCE_INVALID;
-    enum a733_gpu_resource_result r = enter(m);
-    if (r != A733_GPU_RESOURCE_OK) return r;
-    unsigned i=0;
-    while(i<A733_GPU_RESOURCE_GUARDS && m->guards[i].mode!=A733_GPU_RESOURCE_FREE)++i;
-    if(i==A733_GPU_RESOURCE_GUARDS)return leave(m,A733_GPU_RESOURCE_BUSY);
-    uint64_t token;
-    r=reserve(m,&m->guards[i],SIZE_MAX,A733_GPU_RESOURCE_RAIL,
-        change ? A733_GPU_RESOURCE_CHANGE : A733_GPU_RESOURCE_STABLE,&token);
-    if(r==A733_GPU_RESOURCE_OK)
-        *out=(struct a733_gpu_rail_guard){m->guards[i],A733_GPU_RESOURCE_CLIENTS+i};
-    return leave(m,r);
-}
-enum a733_gpu_resource_result a733_gpu_rail_guard_status(
-    struct a733_gpu_resource_manager *m, const struct a733_gpu_rail_guard *g)
-{
-    if (!m || !a733_gpu_resources_storage_disjoint(m,g,sizeof(*g))) return A733_GPU_RESOURCE_INVALID;
-    enum a733_gpu_resource_result r = enter(m);
-    if (r != A733_GPU_RESOURCE_OK) return r;
-    return leave(m,exact_guard(m,g) ? A733_GPU_RESOURCE_OK : A733_GPU_RESOURCE_INVALID);
-}
-enum a733_gpu_resource_result a733_gpu_rail_guard_end(
-    struct a733_gpu_resource_manager *m, const struct a733_gpu_rail_guard *g)
-{
-    if (!m || !a733_gpu_resources_storage_disjoint(m,g,sizeof(*g))) return A733_GPU_RESOURCE_INVALID;
-    enum a733_gpu_resource_result r = enter(m);
-    if (r != A733_GPU_RESOURCE_OK) return r;
-    if (!exact_guard(m,g)) return leave(m,A733_GPU_RESOURCE_INVALID);
-    m->guards[g->client-A733_GPU_RESOURCE_CLIENTS]=(struct a733_gpu_resource_lease){0};
-    return leave(m,A733_GPU_RESOURCE_OK);
 }

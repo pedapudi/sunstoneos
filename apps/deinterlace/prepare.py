@@ -124,14 +124,23 @@ def allocation_check(proof,raw,table):
     if history:require(all(proof.get(key)==value for key,value in
         dict(input_bytes=input_bytes,input_rounded=input_rounded,md_bytes=md_bytes,md_rounded=md_rounded).items()),
         'Deinterlace temporal input/flag allocation geometry differs.')
-    require(proof.get('rounded')==rounded and proof.get('table_bytes')==32768,
-        'deinterlace allocation geometry differs.')
+    require(proof.get('rounded')==rounded,'deinterlace allocation geometry differs.')
+    mapping=[(0x10000000,rounded,1),(0x10400000,rounded,3)]
+    # Repeated jobs alternate which flag buffer DI writes.
+    if history:mapping += [(0x10800000,rounded,1),(0x10c00000,md_rounded,3 if repeats else 1),
+        (0x10c50000 if mode==3 else 0x10c20000,md_rounded,3)]
+    windows=sorted({window for iova,size,_ in mapping for window in range(iova>>22,((iova+size-1)>>22)+1)})
+    table_bytes=len(table)
+    minimum_table_bytes=16384+4096*len(windows)
+    # The sealed version 1 evidence can carry a zero-padded 32 KiB arena.
+    require(table_bytes in (minimum_table_bytes,32768) and table_bytes>=minimum_table_bytes and
+        proof.get('table_bytes')==table_bytes,'Invalid IOMMU table extent.')
     groups=proof.get('allocations',{})
     require(set(groups)=={'boot_pool','uncached_pool'} and
         len(groups['boot_pool'])==2 and len(groups['uncached_pool'])==(6 if history else 3),'Incomplete deinterlace allocations.')
     extents=[]
     for pool,low,high,sizes,state in [('boot_pool',0x48000000,0x78000000,[input_rounded,outputs],1),
-            ('uncached_pool',0x78000000,0x79000000,[32768,rounded+8192,rounded+8192]+([rounded+8192,md_rounded+8192,md_rounded+8192] if history else []),2)]:
+            ('uncached_pool',0x78000000,0x79000000,[table_bytes,rounded+8192,rounded+8192]+([rounded+8192,md_rounded+8192,md_rounded+8192] if history else []),2)]:
         for slot,(row,size) in enumerate(zip(groups[pool],sizes)):
             address=row.get('physical');alignment=16384 if pool=='uncached_pool' and slot==0 else 4096
             require(type(address) is int and row.get('slot')==slot and row.get('cpu')==address and
@@ -140,10 +149,6 @@ def allocation_check(proof,raw,table):
             require(all(address>=a+n or a>=address+size for a,n in extents),'deinterlace physical extents alias.')
             extents.append((address,size))
     nc=groups['uncached_pool'];pa=nc[0]['physical']
-    mapping=[(0x10000000,rounded,1),(0x10400000,rounded,3)]
-    # Repeated jobs alternate which flag buffer DI writes.
-    if history:mapping += [(0x10800000,rounded,1),(0x10c00000,md_rounded,3 if repeats else 1),
-        (0x10c50000 if mode==3 else 0x10c20000,md_rounded,3)]
     spans=[dict(iova=iova,physical=nc[i+1]['physical']+4096,bytes=size,access=access)
         for i,(iova,size,access) in enumerate(mapping)]
     if history:require(all(proof.get(key)==spans[index]['physical'] for key,index in
@@ -153,19 +158,14 @@ def allocation_check(proof,raw,table):
         proof.get('source_physical')==spans[0]['physical'] and
         proof.get('destination_physical')==spans[1]['physical'],
         'deinterlace guarded mapping differs.')
-    words=[0]*8192
+    words=[0]*(table_bytes//4)
     def address(value):return (value&0xfffff000)|((value>>24)&0x300)
-    windows=[]
-    for span in spans:
-        for window in range(span['iova']>>22,((span['iova']+span['bytes']-1)>>22)+1):
-            if window not in windows:windows.append(window)
-    require(len(windows)<=4,'deinterlace mapping exceeds table capacity.')
     for slot,window in enumerate(windows):words[window]=address(pa+16384+slot*4096)|1
     for span in spans:
         for offset in range(0,span['bytes'],4096):
             va=span['iova']+offset;slot=windows.index(va>>22)
             words[4096+slot*1024+((va>>12)&1023)]=address(span['physical']+offset)|2|4|(8 if span['access']&2 else 0)
-    require(table==struct.pack('<8192I',*words) and
+    require(table==struct.pack(f'<{len(words)}I',*words) and
         hashlib.sha256(table).hexdigest()==proof.get('table_sha256'),
         'deinterlace page-table bytes, permissions or unmapped guards differ.')
 

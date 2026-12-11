@@ -175,7 +175,9 @@ static void start(struct ctx *x,struct cold *c,uint32_t policy,uint32_t status,u
     c->now=0;
     assert(a733_clock_leases_init(&x->clocks,cnow,c,A733_CLOCK_HOLDERS(x->clock_holders)));
     struct a733_gpu_resource_ops po={wnow,res_read,unused_update,unused_rail};
-    assert(a733_gpu_resources_init(&x->power,&po,c));
+    static struct a733_gpu_resource_client pck_client;
+    pck_client=(struct a733_gpu_resource_client){.id=2};
+    assert(a733_gpu_resources_init_clients(&x->power,&po,c,&pck_client,1));
     struct a733_gpu_power_resources ready;uint64_t token=0;
     assert(a733_gpu_resources_acquire(&x->power,2,A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK,100000,&token,&ready)==A733_GPU_RESOURCE_OK);
     assert(a733_power_domain_row_init(&c->row,&d.owner,3,90,&c->token));

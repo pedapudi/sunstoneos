@@ -62,10 +62,11 @@ static unsigned run_dependent(void)
                 struct npu_runtime_slot *slot=&runtime->slot[i];
                 if(!slot->stream_bytes||slot->stream_bytes>sizeof dependent_sources[i])retained(64);
                 memcpy(dependent_sources[i],(const void *)slot->command.cpu,slot->stream_bytes);
-                parts[i]=(struct a733_npu_sequence_part){dependent_sources[i],slot->stream_bytes};
+                parts[i]=(struct a733_npu_sequence_part){dependent_sources[i],slot->stream_bytes,slot->command.device};
             }
             struct npu_runtime_slot *slot=&runtime->slot[0];size_t bytes;
-            if(!a733_npu_sequence_prepare((void *)slot->command.cpu,slot->command.bytes,parts,2,&bytes)||bytes>UINT32_MAX)retained(65);
+            if(!a733_npu_sequence_prepare((void *)slot->command.cpu,slot->command.device,slot->command.bytes,parts,2,&bytes))
+                retained(65);
             result->stream_bytes=bytes;slot->stream_bytes=(uint32_t)bytes;slot->end_mark=(uint32_t)slot->command.bytes;
             slot->span=0;slot->offset=0;slot->crc=UINT32_MAX;
             while(!npu_runtime_reference_step(runtime,slot))if(!live())retained(66);

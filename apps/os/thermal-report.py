@@ -15,10 +15,9 @@ lifetime = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lifetime)
 
 OP, MAGIC = 7, 0x5448524d
-LEGACY_HEADER_BYTES, HEADER_BYTES, ROW_BYTES = 72, 80, lifetime.THERMAL_ROW_BYTES
-# The reading buffer holds the rows of the image's own lifetime (apps/os/thermal.c, THERMAL_RECORDS);
-# MAX_ROWS is the host's bound for the longest session.
-MAX_ROWS = lifetime.thermal_rows(lifetime.MAX_SECONDS)
+LEGACY_HEADER_BYTES = 72
+HEADER_BYTES, ROW_BYTES = lifetime.THERMAL_HEADER_BYTES, lifetime.THERMAL_ROW_BYTES
+MAX_ROWS = lifetime.THERMAL_MAX_ROWS
 MAX_BYTES = HEADER_BYTES + ROW_BYTES * MAX_ROWS
 PERIOD_US = 125000
 # configTICK_RATE_HZ=1000: one wakeup tick and one read/publication tick.
@@ -99,8 +98,11 @@ def classify(report):
     return 'complete'
 
 
-def capture(exchange, epoch, generation):
-    """Header pages and at most 33 row pages. No retry or wait for a pending window."""
+def capture(exchange, epoch, generation, *, lifetime_seconds):
+    """Read an already published window within the session's declared table size."""
+    lifetime.check_thermal(lifetime_seconds)
+    max_extent = HEADER_BYTES + lifetime.thermal_rows(lifetime_seconds) * ROW_BYTES
+
     def page(offset, count, expected=0, total=None):
         frame = exchange(struct.pack('<BBHIQ', OP, 0, count, offset, expected))
         require(len(frame) >= 64, 'Short thermal frame.')
@@ -110,7 +112,7 @@ def capture(exchange, epoch, generation):
                 'Thermal frame identity differs.')
         require(state == 1 and size == count and len(frame) == 64 + count,
                 'Thermal window pending, refused or incomplete.')
-        require(extent <= MAX_BYTES and (total is None or extent == total), 'Thermal extent changed.')
+        require(extent <= max_extent and (total is None or extent == total), 'Thermal extent changed.')
         return extent, bytes(frame[64:])
     total, first = page(0, LEGACY_HEADER_BYTES)
     if struct.unpack_from('<I', first, 4)[0] == 2:

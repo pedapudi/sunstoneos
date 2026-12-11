@@ -339,9 +339,11 @@ int ss_npu_model_find(const char *name,unsigned *index);
  * Inputs/outputs concatenate logical tensors in model order. The caller must
  * keep both buffers alive and untouched while pending. Only one request may
  * be outstanding; a mismatched call does not cancel that request. The service
- * task bounds hardware SUBMIT to timeout_us (1..1000000). Queue, OPEN,
- * LOAD and CLOSE use the runtime request waits and session deadline; this
- * argument is not an end-to-end API deadline.
+ * task bounds hardware SUBMIT to the caller's positive timeout_us and the time
+ * remaining for the job in the session. Queue, OPEN, LOAD and CLOSE have
+ * separate waits. If no time remains for a new job, the service refuses it.
+ * After hardware completes, the service must make the output coherent and
+ * verify the graph's read-only bytes within the remaining session time.
  * A failed service permanently retains the request and buffers until session
  * teardown. Request publication wakes the owner through an EL0-safe RTOS
  * notification; completion is acquired through the mailbox atomics. */
@@ -363,6 +365,10 @@ int ss_npu_last_fault(struct ss_npu_fault_info *);
  * copy afterwards: once this returns 1 the application may reuse or free its buffer. The session must state graph_bytes
  * and tensor_bytes (its NPU bounds, tools/session.py --npu). */
 int ss_npu_register_graph(const void *graph,size_t bytes,unsigned *index);
+/* An application registering graphs at run time may define this constant to declare the largest assembled command stream,
+ * including LINK commands. An absent or zero declaration keeps the legacy reservation of one fetch rounded to a page.
+ * Admission rounds the declared size plus END padding to a page and reserves it before the application starts. */
+extern const uint32_t ss_npu_graph_command_bytes;
 /* Why the last ss_npu_register_graph was refused (-2); zero when it was not. A session that names its graph region
  * (graph_input of its NPU bounds) has its pool sized exactly from those graphs at admission and has no room for another:
  * its registration is refused with SS_NPU_REGISTER_SEALED, never by shrinking or sharing what the others hold. */

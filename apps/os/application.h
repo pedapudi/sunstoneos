@@ -56,6 +56,8 @@ void os_application_gpu_peer_memory(void);
 unsigned os_application_gpu_peer_count(void);
 int os_application_gpu_peer_capacity(unsigned *count);
 int os_application_gpu_share_bind(struct pvr_compute_queue *);
+/* The absolute application deadline, or zero when the application has no deadline of its own. */
+uint64_t os_application_finish_by_us(void);
 int os_application_deadline(void);
 /* 1 when a task was placed on a Cortex-A76 core before the scheduler started (ss_main_task and the init hook's creations). */
 int os_application_on_a76(void);

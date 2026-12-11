@@ -17,6 +17,7 @@
 #include <stdlib.h>
 
 static struct pmic_model pm;
+static struct a733_gpu_resource_client pck_client;
 static struct a733_camera_native camera;
 static struct a733_media_clock media;
 static struct a733_platform_locks locks;
@@ -303,7 +304,7 @@ static int generic_write(void *v,uintptr_t a,uint32_t x)
 static int media_auth(void *v,const struct a733_media_clock_config *c,const struct a733_clock_token *t,
     const struct a733_gpu_resource_lease *p)
 {
-    assert(v==&pm && c->handoff==boot.lease && c->owner==boot.owner && p->token==pm.gpu.leases[2].token);
+    assert(v==&pm && c->handoff==boot.lease && c->owner==boot.owner && p->token==pck_client.lease.token);
     assert(a733_clock_token_status(&pm.clocks,t)==A733_CLOCK_OK);return 1;
 }
 static void media_retain(void *v){assert(v==&pm && pm.register_held);atomic_fetch_or(&locks.retained,1);}
@@ -342,7 +343,8 @@ static void setup(void)
     static struct a733_clock_holder clock_holders[4];
     assert(a733_clock_leases_init(&pm.clocks,a733_counter_clock_now,&counter,A733_CLOCK_HOLDERS(clock_holders)));
     struct a733_gpu_resource_ops gpu={pmic_model_now,generic_read,pmic_model_gpu_write,pmic_model_gpu_rail};
-    assert(a733_gpu_resources_init(&pm.gpu,&gpu,&pm));
+    pck_client=(struct a733_gpu_resource_client){.id=2};
+    assert(a733_gpu_resources_init_clients(&pm.gpu,&gpu,&pm,&pck_client,1));
     struct a733_rail_binding binding={&pm.clocks,&pm.gpu,900,a733_counter_clock_now,&counter};
     static struct a733_rail_holder rail_holders[2];
     assert(a733_rail_leases_init(&pm.rails,&binding,A733_RAIL_HOLDERS(rail_holders)));
@@ -375,7 +377,7 @@ static void setup(void)
     while(a733_rail_poll(&pm.rails,&supply)!=A733_RAIL_READY){}
     uint64_t token;struct a733_gpu_power_resources ready;
     assert(a733_gpu_resources_acquire(&pm.gpu,2,A733_GPU_RESOURCE_PCK,boot.deadline_us,&token,&ready)==A733_GPU_RESOURCE_OK);
-    struct a733_gpu_resource_lease lease=pm.gpu.leases[2];
+    struct a733_gpu_resource_lease lease=pck_client.lease;
     struct a733_media_clock_config mc={.owner=boot.owner,.handoff=boot.lease,.deadline_us=boot.deadline_us,
         .groups=A733_MEDIA_VI|A733_MEDIA_IOMMU,.camera_mclk_mask=2u<<camera_port,
         .fabric={0x03000003,0x83000001,0x81000001},.rate_hz={150000000,300000000,300000000}};

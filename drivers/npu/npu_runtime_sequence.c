@@ -24,14 +24,13 @@ int npu_runtime_sequence_build(struct npu_runtime *rt, unsigned index, const uns
             atomic_store_explicit(&rt->service.signals->runtime_failed, 1, memory_order_release);
             return -1;
         }
-        rt->sequence_parts[i] = (struct a733_npu_sequence_part){(const void *)s->command.cpu, s->stream_bytes};
+        rt->sequence_parts[i] = (struct a733_npu_sequence_part){
+            (const void *)s->command.cpu, s->stream_bytes, s->command.device};
     }
     struct npu_runtime_sequence *q = &rt->sequence[index];
     size_t bytes = 0;
-    /* Every check precedes the first write: a refusal (a stream longer than one fetch, a part without the standard footer)
-     * leaves the allocation all END pairs. */
-    if (!a733_npu_sequence_prepare((void *)q->command.cpu, q->command.bytes, rt->sequence_parts, count, &bytes) ||
-        bytes > UINT32_MAX) return 0;
+    if (!a733_npu_sequence_prepare((void *)q->command.cpu, q->command.device, q->command.bytes,
+                                    rt->sequence_parts, count, &bytes)) return 0;
     q->crc = npu_runtime_crc32c(UINT32_MAX, (const void *)q->command.cpu, bytes);
     /* The NPU reads the allocation from memory: clean all of it (the builder rewrote the END pairs after the stream too). */
     if (!aarch64_device_cache(AARCH64_CACHE_CLEAN, q->command.cpu, q->command.bytes)) {
