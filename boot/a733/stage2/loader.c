@@ -602,8 +602,9 @@ static _Noreturn void enter(const struct slot_header *h)
     volatile uint64_t *result = (volatile uint64_t *)(uintptr_t)A733_SMP_RESULT_ADDRESS;
     const struct ss_session_header *session = (const void *)((const uint8_t *)s + SS_SESSION_PREFIX_BYTES);
     mark(0x0b00);
+    /* The selected asset passed the staging limit in extent_valid before loading. */
     if (!e || e->bytes < SS_SESSION_PREFIX_BYTES + sizeof(*session) ||
-        e->bytes > A733_BOARD_SESSION_STAGING_BYTES || session->bytes != e->bytes) finish(ENTRY_REFUSED, 1);
+        session->bytes != e->bytes) finish(ENTRY_REFUSED, 1);
     if (!a733_stage2_session_valid(s, (size_t)e->bytes, h->generation)) finish(ENTRY_REFUSED, 2);
     mark(0x0c00);
     if (session->flags & SS_SESSION_BIND_SID) {

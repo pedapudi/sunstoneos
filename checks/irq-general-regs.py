@@ -58,6 +58,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import struct
 import subprocess
@@ -90,7 +91,8 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'apps/board/FreeRTOSConfig.h', 'apps/camera/FreeRTOSConfig.h', 'apps/hdmi/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
-                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c')
+                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c',
+                'tools/os-passive-idle-stack.py')
 VECTORS = 'a733_cached_el1_vectors'
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -595,6 +597,8 @@ def relocation_image(build, target, original, scratch):
              for w in shlex.split(link.read_text())]
     words[words.index('-o') + 1] = str(audited)
     subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
+    stack_sizes = runpy.run_path(str(ROOT / 'tools/os-passive-idle-stack.py'))
+    stack_sizes['carry_linked_sizes'](original, audited)
     with audited.open('rb') as stream:
         assert harness.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
     return audited

@@ -144,6 +144,37 @@ def recorded_size(source, elf, name):
     return offset, recorded
 
 
+def linked_size_values(stream):
+    """Locate the words written by the native stack build step."""
+    elf = ELFFile(stream)
+    symbols = elf.get_section_by_name('.symtab')
+    if not symbols.get_symbol_by_name(FIXED_ENTRIES[IDLE]):
+        return {}
+    values = {}
+    for name in FIXED_ENTRIES.values():
+        value = image_symbol(symbols, name)
+        offset, size = recorded_size(stream, elf, name)
+        values[(name, value['st_value'])] = (offset, size)
+    section = elf.get_section_by_name('sunstone_os_task_stacks')
+    if section is not None:
+        if section['sh_flags'] & 7 != 2:
+            raise ValueError('task stack records must be read-only allocated data')
+        for i, (entry, declared, measured) in enumerate(TASK_RECORD.iter_unpack(section.data())):
+            values[(section['sh_addr'], i, entry, declared)] = (section['sh_offset'] + i * TASK_RECORD.size + 12, measured)
+    return values
+
+
+def carry_linked_sizes(original, relinked):
+    """Restore generated size words before checking byte identity of a relink."""
+    with original.open('rb') as source, relinked.open('r+b') as destination:
+        old, new = linked_size_values(source), linked_size_values(destination)
+        if old.keys() != new.keys() or any(size for _, size in new.values()):
+            raise ValueError('relinked task stack records differ from the linked declarations')
+        for key, (_, size) in old.items():
+            destination.seek(new[key][0])
+            destination.write(struct.pack('<I', size))
+
+
 def run(path, verify, task_report=None, *, source_cache=SCHEDULER['SOURCE_CACHE']):
     image = ANALYZER['Image'](path)
     address = image.target(IDLE)
