@@ -15,6 +15,7 @@ import sys
 
 GATE_RUNS = [['--source', '{cache}/sources/bluetooth-hci', '--output', '{output}',
               '--zephyr', '{cache}/sources/bluetooth-security-zephyr-v4.2.1']]
+CHECK_INPUTS = ['cmake/sunstone-os-core.cmake', 'include/aic8800_firmware.h']
 parser = argparse.ArgumentParser()
 parser.add_argument('--source', type=pathlib.Path, required=True)
 parser.add_argument('--output', type=pathlib.Path, required=True)
@@ -50,15 +51,37 @@ def run(command):
     return subprocess.check_output(command, cwd=root, stderr=subprocess.STDOUT, text=True)
 
 
+cmake = (root / 'cmake/sunstone-os-core.cmake').read_text()
+baud_match = re.search(r'set\(SUNSTONE_A733_BLUETOOTH_UART_BAUD\s+"([0-9]+)"', cmake)
+assert baud_match, 'SUNSTONE_A733_BLUETOOTH_UART_BAUD default missing in cmake/sunstone-os-core.cmake'
+default_baud = int(baud_match.group(1))
+baud_block = cmake[baud_match.start():cmake.index('SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud}', baud_match.start())]
+assert 'SUNSTONE_A733_OS_RADIO_SCAN' not in baud_block, 'Bluetooth UART rate selection must not require SUNSTONE_A733_OS_RADIO_SCAN'
+fw_header = (root / 'include/aic8800_firmware.h').read_text()
+fw_baud = int(re.search(r'#define\s+AIC8800_BT_UART_DEFAULT_BAUD\s+([0-9]+)u', fw_header).group(1))
+assert default_baud == fw_baud, f'OS default baud {default_baud} differs from firmware default {fw_baud}'
+
 log = ''
 for name, extra in (('bt-le-model', []), ('bt-le-measured', ['-DSUNSTONE_A733_BLUETOOTH_MEASURE=1',
                                                         'apps/os/bluetooth-measure.c'])):
     model = args.output / name
-    log += run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude',
+    log += run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g',
+                f'-DBT_TEST_UART_BAUD={default_baud}u', '-Iinclude',
                 '-Ichecks', '-I' + str(hci), *extra, 'drivers/uart/a733_uart.c', 'drivers/bluetooth/bt_h4.c',
                 'drivers/bluetooth/bt_hci.c', 'drivers/bluetooth/bt_le.c', 'drivers/bluetooth/bt_gatt.c',
                 'drivers/bluetooth/bt_gatts.c', 'drivers/bluetooth/bt_unique.c', 'checks/bt-le.c', '-o', str(model)])
     log += run([str(model)])
+# Planted mutation: reverting the default rate to 1.5 Mbaud must fail the rate check.
+mutant = args.output / 'bt-le-rate-mutant'
+run([cc, '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g',
+     '-DBT_TEST_UART_BAUD=1500000u', '-DSUNSTONE_A733_BLUETOOTH_MEASURE=1',
+     '-Iinclude', '-Ichecks', '-I' + str(hci), 'apps/os/bluetooth-measure.c',
+     'drivers/uart/a733_uart.c', 'drivers/bluetooth/bt_h4.c', 'drivers/bluetooth/bt_hci.c',
+     'drivers/bluetooth/bt_le.c', 'drivers/bluetooth/bt_gatt.c', 'drivers/bluetooth/bt_gatts.c',
+     'drivers/bluetooth/bt_unique.c', 'checks/bt-le.c', '-o', str(mutant)])
+mutant_run = subprocess.run([str(mutant)], cwd=root, capture_output=True, text=True)
+(args.output / 'rate-mutation-failure.log').write_text(mutant_run.stdout + mutant_run.stderr)
+assert mutant_run.returncode != 0, '1.5 Mbaud default mutation unexpectedly passed in bt-le'
 log += run([cc, '--target=aarch64-none-elf', '-std=c11', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin',
             '-O2', '-Iinclude', '-c', 'drivers/bluetooth/bt_le.c', '-o', str(args.output / 'bt_le.o')])
 for name in ('bt_unique', 'bt_gatt', 'bt_gatts'):

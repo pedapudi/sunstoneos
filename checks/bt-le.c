@@ -21,7 +21,7 @@ static void measures(void)
 {
     struct ss_bluetooth_measurement before, after;
     assert(bt_measure_snapshot(&before));
-    assert(before.core == 0 && before.baud == 1500000 &&
+    assert(before.core == 0 && before.baud == 3125000u &&
            before.hci_events && before.acl_packets && before.acl_payload_bytes && before.rx_bytes && before.tx_bytes);
     const unsigned path = SS_BT_MEASURE_HCI_ACL;
     const struct bt_measure_start clean = bt_measure_begin();
@@ -918,10 +918,31 @@ static void unique(void)
     bt_unique_init(&set,memory,7);assert(!set.capacity && bt_unique_add(&set,0,a)==-1);
     puts("Duplicate filter: one report per address and address type, a full table records nothing.");
 }
+/* Three client/notify ATT slots (0, 2, 3) pipeline frames in order beside reserved server slot 1. */
+static void tx_pipeline(void)
+{
+    struct fixture f;struct bt_le le;transport_setup(&f,&le);connect(&f,&le,0,0x40);
+    read_peer_features(&f,&le,0x40,0,0);
+    struct bt_le_link *l=bt_le_link(&le,0);
+    const unsigned slots[4]={0,2,3,1};
+    uint8_t frames[4][16];
+    for(unsigned k=0;k<4;++k){
+        memset(frames[k],(int)(0x30+k),sizeof(frames[k]));
+        assert(bt_le_send(&le,0,BT_LE_CID_ATT,slots[k],frames[k],sizeof(frames[k]))==1);
+        assert(bt_le_send(&le,0,BT_LE_CID_ATT,slots[k],frames[k],sizeof(frames[k]))==0);
+    }
+    assert(l->large_used==0x0fu && l->tx_head-l->tx_tail==4u);
+    for(unsigned k=0;k<4;++k){
+        const size_t at=sent(&f,&le);
+        assert(f.tn==at+9+sizeof(frames[k]) && !memcmp(f.tx+at+9,frames[k],sizeof(frames[k])));
+    }
+    assert(l->frames_out==4 && !l->large_used && l->unacked==4 && le.acl_credits==10);
+    puts("LE TX pipeline: four large ATT slots queue in order without starving server responses.");
+}
 int main(void)
 {
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-    bt_measure_setup(0,1500000);
+    bt_measure_setup(0,BT_TEST_UART_BAUD);
 #endif
     setup_refused();
     transport_properties();
@@ -929,6 +950,7 @@ int main(void)
     update_acknowledgements();
     receive_store();
     link_cases();
+    tx_pipeline();
     declared_multiple_links();
     peripheral_cases();
     peripheral_update();

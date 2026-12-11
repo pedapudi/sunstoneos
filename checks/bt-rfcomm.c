@@ -228,6 +228,43 @@ static void wide_credit_grants(void)
     expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
     assert(f.client.rx_credits==count && !f.client.reserved_credits);
 }
+static void coalesced_receive_window(void)
+{
+    struct serial_fixture f;
+    struct bt_rfcomm_rx_slot receive[32]={0};
+    rsetup_receive(&f,1019,1021,1017,receive,32);
+    negotiate_receive(&f,1,1012,7);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,25);
+    assert(f.client.rx_credits==32 && !f.client.reserved_credits && f.client.rx_window_opened);
+
+    /* Releasing 1..7 frames while the peer retains >16 credits defers the UIH grant. */
+    const unsigned before=f.d.lower.outputs;
+    for(uint8_t byte=0;byte<7;++byte) {
+        rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);
+        const struct bt_rfcomm_buffer *r=bt_rfcomm_receive(&f.client);
+        assert(r && r->bytes[0]==byte);
+        assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+        rpoll(&f);
+    }
+    assert(f.d.lower.outputs==before && f.client.rx_credits==25 && !f.client.reserved_credits);
+
+    /* The eighth released frame reaches the 32/4 = 8 batch threshold and emits one grant of 8. */
+    const uint8_t eighth=7;
+    rin(&f,14,RFCOMM_UIH,0,&eighth,1,-1);
+    const struct bt_rfcomm_buffer *r=bt_rfcomm_receive(&f.client);
+    assert(r && r->bytes[0]==eighth);
+    assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,8);
+    assert(f.client.rx_credits==32 && !f.client.reserved_credits);
+
+    /* If the application falls behind until in-flight <= 16, one release grants immediately. */
+    for(uint8_t byte=0;byte<16;++byte)rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);
+    assert(f.client.rx_credits==16 && !f.client.reserved_credits);
+    r=bt_rfcomm_receive(&f.client);assert(r && r->bytes[0]==0);
+    assert(bt_rfcomm_release_receive(&f.client,r->serial)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    assert(f.client.rx_credits==17 && !f.client.reserved_credits);
+}
 static void data_credit_and_close(void)
 {
     struct serial_fixture f;rsetup(&f);negotiate(&f,0);
@@ -378,6 +415,6 @@ int main(void)
     assert(sizeof(struct rfcomm_pn)==8 && sizeof(struct rfcomm_rpn)==8 && sizeof(struct rfcomm_msc)==2);
     data_credit_and_close();peer_close_and_collision();timeout_security_and_invalid();
     delayed_observation();grant_publication_and_close_bound();parameter_refusal();maximum_frames();
-    declared_receive_window();wide_credit_grants();
+    declared_receive_window();wide_credit_grants();coalesced_receive_window();
     puts("RFCOMM source-byte framing/FCS, actual SDP/UART/HCI/ACL/L2CAP setup, independent credits, retained ownership, close, timers, security and malformed-frame checks passed.");return 0;
 }

@@ -219,8 +219,9 @@ int main(int argc, char **argv)
         return 0;
     }
     struct aic8800_firmware_config c = config();
-    if (argc == 8) c.bluetooth_baud = 3125000;
+    if (argc == 8) c.bluetooth_baud = AIC8800_BT_UART_VENDOR_BAUD;
     assert(aic8800_firmware_init(&firmware, &c));
+    assert(firmware.config.bluetooth_baud == (argc == 8 ? AIC8800_BT_UART_VENDOR_BAUD : 3125000u));
     assert(!aic8800_firmware_init(&firmware, &c));
     assert(aic8800_transport_load_firmware(&transport, &firmware, m.now + 200000));
     assert(!aic8800_transport_load_firmware(&transport, &firmware, m.now + 200000));
@@ -324,6 +325,14 @@ int main(int argc, char **argv)
     assert(firmware.state == AIC8800_FW_FAULT && firmware.error == AIC8800_FW_HASH_ERROR);
     assert(firmware.hash_role == AIC8800_WIFI_IMAGE && m.command_count == before);
     free(late);
+
+    memset(&firmware, 0, sizeof(firmware)); c = config();
+    c.bluetooth_baud = AIC8800_BT_UART_VENDOR_BAUD - 1u;
+    assert(!aic8800_firmware_init(&firmware, &c));
+    c.bluetooth_baud = AIC8800_BT_UART_MAX_VENDOR_BAUD + 1u;
+    assert(!aic8800_firmware_init(&firmware, &c));
+    c.bluetooth_baud = AIC8800_BT_UART_VENDOR_BAUD;
+    assert(aic8800_firmware_init(&firmware, &c) && firmware.config.bluetooth_baud == AIC8800_BT_UART_VENDOR_BAUD);
 
     memset(&firmware, 0, sizeof(firmware)); c = config(); c.identity.chip_word = 0x00010000;
     assert(!aic8800_firmware_init(&firmware, &c)); /* Missing non-H U01 artifacts. */
