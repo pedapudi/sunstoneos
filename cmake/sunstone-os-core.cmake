@@ -687,6 +687,7 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   SUNSTONE_CRUMBS=1
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
+  SUNSTONE_IMAGE_TASK_COUNTS=1
   "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
   "$<$<BOOL:${os_usb_return}>:SUNSTONE_A733_USB_RETURN=1>"
   "$<$<BOOL:${os_return_only}>:SUNSTONE_A733_OS_RETURN_ONLY=1>"

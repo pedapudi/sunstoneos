@@ -1,0 +1,164 @@
+--- a/src/imagination/pco/pco_group_instrs.c
++++ b/src/imagination/pco/pco_group_instrs.c
+@@ -171,22 +171,84 @@
+    }
+ }
+ 
+-/**
+- * \brief Converts a PCO instruction to an instruction group.
+- *
+- * \param[in] b PCO builder.
+- * \param[in] instr PCO instruction.
+- * \param[out] igrp PCO instruction group.
+- * \param[in,out] offset_bytes The cumulative shader offset (in bytes).
+- */
+-static void pco_instr_to_igrp(pco_builder *b,
+-                              pco_instr *instr,
+-                              pco_igrp *igrp,
+-                              unsigned *offset_bytes)
+-{
+-   pco_map_igrp(igrp, instr);
+-   calc_lengths(igrp, offset_bytes);
+-   pco_builder_insert_igrp(b, igrp);
++static const enum pco_io fmad_phase1_srcs[] = { PCO_IO_S3, PCO_IO_S4, PCO_IO_S5 };
++
++static bool is_scalar_temp(pco_ref ref)
++{
++   return pco_ref_is_temp(ref) && pco_ref_get_bits(ref) == 32 &&
++          pco_ref_get_chans(ref) == 1;
++}
++
++static bool can_pair_fmad(const pco_instr *first, const pco_instr *second)
++{
++   if (first->op != PCO_OP_FMAD || second->op != PCO_OP_FMAD ||
++       pco_instr_get_end(first) || pco_instr_get_atom(first) ||
++       pco_instr_get_atom(second) || pco_instr_get_olchk(first) ||
++       pco_instr_get_olchk(second) || pco_instr_get_rpt(first) != 1 ||
++       pco_instr_get_rpt(second) != 1 ||
++       pco_instr_get_exec_cnd(first) != pco_instr_get_exec_cnd(second))
++      return false;
++
++   pco_ref dst0 = first->dest[0];
++   pco_ref dst1 = second->dest[0];
++   if (!is_scalar_temp(dst0) || !is_scalar_temp(dst1) ||
++       pco_refs_are_overlapping_regs(dst0, dst1))
++      return false;
++
++   /* Mesa's widest three-source upper encoding is 3B11I, 2B8I, 2B8I.
++    * Phase 0 retains its scalar source map. */
++   const unsigned bank_bits[] = { 3, 2, 2 };
++   const unsigned index_bits[] = { 11, 8, 8 };
++   for (unsigned s = 0; s < ARRAY_SIZE(fmad_phase1_srcs); ++s) {
++      pco_ref src0 = first->src[s];
++      pco_ref src1 = second->src[s];
++      if (!is_scalar_temp(src0) || !is_scalar_temp(src1) ||
++          !ref_src_map_valid(src1, fmad_phase1_srcs[s], NULL) ||
++          pco_map_reg_bank_bits(src1) > bank_bits[s] ||
++          pco_map_reg_index_bits(src1) > index_bits[s] ||
++          pco_refs_are_overlapping_regs(src0, dst1) ||
++          pco_refs_are_overlapping_regs(src1, dst0))
++         return false;
++   }
++
++   return true;
++}
++
++/* O_FMAD's phase 1 map in pco_map.py uses S3/S4/S5 and writes FT1.
++ * Use the same two-result routing as O_IADD32_ATOMIC: FT1 to W0 and FT0 to W1. */
++static void map_fmad_phase1(pco_igrp *igrp, pco_instr *instr)
++{
++   igrp->hdr.oporg = PCO_OPORG_P0_P1;
++   igrp->hdr.w1p = true;
++   igrp->hdr.end = pco_instr_get_end(instr);
++   pco_instr_set_end(instr, false);
++   pco_instr_set_exec_cnd(instr, PCO_EXEC_CND_E1_ZX);
++
++   list_del(&instr->link);
++   igrp->instrs[PCO_OP_PHASE_1] = instr;
++   instr->phase = PCO_OP_PHASE_1;
++   instr->parent_igrp = igrp;
++   ralloc_steal(igrp, instr);
++
++   for (unsigned s = 0; s < ARRAY_SIZE(fmad_phase1_srcs); ++s) {
++      enum pco_io slot = fmad_phase1_srcs[s];
++      igrp->srcs.s[slot] = instr->src[s];
++      instr->src[s] = pco_ref_io(slot);
++      pco_ref_xfer_mods(&instr->src[s], &igrp->srcs.s[slot], true);
++   }
++
++   igrp->iss.is[4] = pco_ref_io(PCO_IO_FT1);
++   igrp->iss.is[5] = pco_ref_io(PCO_IO_FT0);
++   igrp->dests.w[1] = igrp->dests.w[0];
++   igrp->dests.w[0] = instr->dest[0];
++   instr->dest[0] = pco_ref_io(PCO_IO_FT1);
++   pco_ref_xfer_mods(&instr->dest[0], &igrp->dests.w[0], true);
++
++   igrp->variant.instr[PCO_OP_PHASE_1].main = pco_fmad_variant(instr);
++   igrp->variant.hdr = pco_igrp_hdr_variant(igrp);
++   igrp->variant.upper_src = pco_igrp_src_variant(igrp, true);
++   igrp->variant.iss = pco_igrp_iss_variant(igrp);
++   igrp->variant.dest = pco_igrp_dest_variant(igrp);
+ }
+ 
+ /**
+@@ -209,9 +271,27 @@
+        */
+       pco_foreach_block_in_func (block, func) {
+          b = pco_builder_create(func, pco_cursor_before_block(block));
+-         pco_foreach_instr_in_block_safe (instr, block) {
++         /* Instructions and groups share the block list. Save the first
++          * ungrouped node before replacing the one or two consumed nodes. */
++         struct list_head *node = block->instrs.next;
++         while (node != &block->instrs) {
++            pco_instr *instr = list_entry(node, pco_instr, link);
++            pco_instr *second = NULL;
++            node = node->next;
++            if (shader->stage == MESA_SHADER_COMPUTE && node != &block->instrs) {
++               pco_instr *next = list_entry(node, pco_instr, link);
++               if (can_pair_fmad(instr, next)) {
++                  second = next;
++                  node = node->next;
++               }
++            }
++
+             igrp = pco_igrp_create(func);
+-            pco_instr_to_igrp(&b, instr, igrp, &offset_bytes);
++            pco_map_igrp(igrp, instr);
++            if (second)
++               map_fmad_phase1(igrp, second);
++            calc_lengths(igrp, &offset_bytes);
++            pco_builder_insert_igrp(&b, igrp);
+          }
+       }
+ 
+--- a/src/imagination/pco/pco_trans_nir.c
++++ b/src/imagination/pco/pco_trans_nir.c
+@@ -3994,17 +3994,18 @@
+       instr = pco_ftb(&tctx->b, dest, src[0]);
+       break;
+ 
+-   case nir_op_ibitfield_extract: {
+-      pco_ref bfe = pco_ref_new_ssa32(tctx->func);
+-      pco_ibfe(&tctx->b, bfe, src[0], src[1], src[2]);
+-      instr = pco_bcsel(&tctx->b, dest, src[2], bfe, pco_zero);
+-      break;
+-   }
+-
++   case nir_op_ibitfield_extract:
+    case nir_op_ubitfield_extract: {
+-      pco_ref bfe = pco_ref_new_ssa32(tctx->func);
+-      pco_ubfe(&tctx->b, bfe, src[0], src[1], src[2]);
+-      instr = pco_bcsel(&tctx->b, dest, src[2], bfe, pco_zero);
++      /* A known nonzero width already has the required ISA result. */
++      uint64_t width;
++      bool needs_zero_select =
++         !nir_alu_src_comp_get_uint(alu->src[2], 0, &width) || !width;
++      pco_ref bfe = needs_zero_select ? pco_ref_new_ssa32(tctx->func) : dest;
++      instr = alu->op == nir_op_ibitfield_extract
++                 ? pco_ibfe(&tctx->b, bfe, src[0], src[1], src[2])
++                 : pco_ubfe(&tctx->b, bfe, src[0], src[1], src[2]);
++      if (needs_zero_select)
++         instr = pco_bcsel(&tctx->b, dest, src[2], bfe, pco_zero);
+       break;
+    }
+ 

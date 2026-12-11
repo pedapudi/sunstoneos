@@ -1,4 +1,5 @@
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "workload.h"
@@ -86,6 +87,8 @@ void latency_workload_bind(void *buffer)
 { memory = buffer; atomic_store_explicit(&memory_bound, 1, memory_order_release); }
 #endif
 static StaticTask_t wake_state[LATENCY_CORES], load_state[LATENCY_CORES];
+SS_LINKED_TASKS(latency_wake, wake_state);
+SS_LINKED_TASKS(latency_load, load_state);
 static StackType_t wake_stack[LATENCY_CORES][1024], load_stack[LATENCY_CORES][1024];
 static TaskHandle_t wake_task[LATENCY_CORES], load_task[LATENCY_CORES];
 static atomic_uint phase, ready_mask, stop_load;
@@ -99,6 +102,8 @@ static struct latency_result *report;
 #define BAND_PROBE_PRIORITY 6U
 #define BAND_BACKGROUND_PRIORITY 2U
 static StaticTask_t probe_state[LATENCY_BAND_PROBES], background_state[LATENCY_BAND_PROBES];
+SS_LINKED_TASKS(latency_probe, probe_state);
+SS_LINKED_TASKS(latency_band_background, background_state);
 static StackType_t probe_stack[LATENCY_BAND_PROBES][1024], background_stack[LATENCY_BAND_PROBES][1024];
 static TaskHandle_t probe_task[LATENCY_BAND_PROBES], background_task[LATENCY_BAND_PROBES];
 /* armed: the probe's window is open; CPU3 notifies only into an open window.

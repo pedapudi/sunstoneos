@@ -8,6 +8,7 @@
  * Close masks INTID 81, detaches the masters and runs the binding's a733_video_decoder_close: module gate, bus gate,
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
 #include "os.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_gpu_resources.h"
@@ -98,6 +99,7 @@ static struct {
     TaskHandle_t waiter;
 } vd={.dev={.site=0x941,.owner=&owner},.gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(video_decode, owner_tcb);
 static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}

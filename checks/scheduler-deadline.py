@@ -72,8 +72,8 @@ def main():
         uc.emu_start(symbols[name], 0x400004, count=10000)
         assert uc.reg_read(UC_ARM64_REG_PC) == 0x400000, 'instruction bound exceeded'
         return uc.reg_read(UC_ARM64_REG_X0), count[0]
-    heap, entries, result = 0x100000, 0x102000, 0x108000
-    call('ss_deadline_init', heap)
+    heap, backing, entries, result = 0x100000, 0x101000, 0x102000, 0x108000
+    capacity, publication = 128, heap+64
     maxima = {}
     def sample(name, *values):
         value, instructions = call(name, *values)
@@ -82,29 +82,30 @@ def main():
     # Both insertion extremes, dense ties and every cancellation position run
     # actual compiled code; each operation must stay within 512 instructions.
     for mode in range(3):
-        call('ss_deadline_init', heap)
-        for i in range(128):
+        call('ss_deadline_init', heap, backing, capacity)
+        for i in range(capacity):
             entry = entries + 48*i
             call('ss_deadline_entry_init', entry)
-            deadline = 128-i if mode == 0 else i if mode == 1 else 5
+            deadline = capacity-i if mode == 0 else i if mode == 1 else 5
             assert sample('ss_deadline_insert', heap, entry, entry, i, deadline) == 1
-        for i in range(128):
-            assert sample('ss_deadline_snapshot', heap+1088, result) in (1, 2)
+        for i in range(capacity):
+            assert sample('ss_deadline_snapshot', publication, result) in (1, 2)
             assert sample('ss_deadline_pop_expired', heap, 2**64-1, result) == 1
-        assert sample('ss_deadline_snapshot', heap+1088, result) == 1
+        assert sample('ss_deadline_snapshot', publication, result) == 1
     # Cancellation walks each possible root/middle/leaf position in dense heaps.
-    for position in range(128):
-        call('ss_deadline_init', heap)
-        for i in range(128):
+    for position in range(capacity):
+        call('ss_deadline_init', heap, backing, capacity)
+        for i in range(capacity):
             entry = entries+48*i
             call('ss_deadline_entry_init', entry)
             assert sample('ss_deadline_insert', heap, entry, entry, i, i) == 1
-        entry = struct.unpack('<Q', uc.mem_read(heap+8*position, 8))[0]
+        entry = struct.unpack('<Q', uc.mem_read(backing+8*position, 8))[0]
         generation = struct.unpack('<Q', uc.mem_read(entry+8, 8))[0]
         assert sample('ss_deadline_cancel', heap, entry, generation) == 1
     assert max(maxima.values()) <= 512, maxima
     print('AArch64 executed instruction maxima for selected dense paths:', maxima)
-    print('Heap bound: seven parent/child levels per operation; expiry <=16 callbacks; snapshot <=4 loads, no retry.')
+    print(f'Heap bound for {capacity} entries: {capacity.bit_length()-1} parent/child levels per operation; '
+          'expiry <=16 callbacks; snapshot <=4 loads, no retry.')
 
 
 if __name__ == '__main__':

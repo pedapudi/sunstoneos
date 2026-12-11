@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "split-result.h"
@@ -14,6 +15,7 @@ static _Alignas(64) struct split_result result;
 static _Alignas(64) struct split_phase warmup;
 static _Alignas(64) uint32_t data[CAPACITY_CORES][CAPACITY_WORDS];
 static StaticTask_t states[CAPACITY_CORES];
+SS_LINKED_TASKS(workers, states);
 static StackType_t stacks[CAPACITY_CORES][1024];
 static TaskHandle_t workers[CAPACITY_CORES],controller;
 static _Atomic(struct split_phase *) current;

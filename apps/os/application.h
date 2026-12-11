@@ -54,6 +54,7 @@ int os_application_prepare(void);
 struct pvr_compute_queue;
 void os_application_gpu_peer_memory(void);
 unsigned os_application_gpu_peer_count(void);
+int os_application_gpu_peer_capacity(unsigned *count);
 int os_application_gpu_share_bind(struct pvr_compute_queue *);
 /* The absolute application deadline, or zero when the application has no deadline of its own. */
 uint64_t os_application_finish_by_us(void);

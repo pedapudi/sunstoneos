@@ -1,6 +1,7 @@
 /* Twenty cycles of NPU start, inference, CLOSE and local stop in one lifetime, across two graphs, with every CPU core busy
  * with checked float32 matrix products. Every output byte of every run is compared with the simulator's reference. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "receipt.h"
@@ -25,6 +26,7 @@ enum { STAGE_INIT = 0x610, STAGE_CLOCK, STAGE_REGISTER, STAGE_INFO, STAGE_RUN, S
 static struct npu_lifecycle_receipt receipt;
 static struct cpu_npu_matrix matrix[8];
 static StaticTask_t tasks[8];
+SS_LINKED_TASKS(workers, tasks);
 static StackType_t stacks[8][2048];
 static atomic_uint started, stopping, ack[8];
 struct counter { _Alignas(64) atomic_uint_fast64_t value; };
