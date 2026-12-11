@@ -65,7 +65,7 @@ int a733_pcie_nvme_submit_reads(struct a733_pcie_nvme *,
     const struct a733_pcie_nvme_read_request *,unsigned count);
 enum a733_pcie_result a733_pcie_nvme_copy_read(struct a733_pcie_nvme *,
     unsigned index,void *out,size_t bytes);
-/* Queue one 4096-byte diagnostic read inside the namespace. */
+/* Queue one 4096-byte diagnostic read if it contains at least one full logical block. */
 int a733_pcie_nvme_read(struct a733_pcie_nvme *,uint64_t lba);
 /* Copy a completed read out and return to READY. */
 enum a733_pcie_result a733_pcie_nvme_copy(struct a733_pcie_nvme *,uint8_t[4096]);
