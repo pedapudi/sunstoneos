@@ -70,7 +70,7 @@ struct nbg_assembly_buffer {
  * the complete ring inside that source, and the tensor address inside the ring.
  * Zero-size rings require the observed unpatched disabled-end sentinel.
  * Minimum sizes reproduce observed SDK padding; allocation sizes round to 4 KiB
- * and reserve the controller's complete command fetch. Total <= 256 MiB.
+ * and reserve the controller's complete command fetch. Buffers fit the device address space.
  * Returns 1 on success, 0 on refusal. Result must not overlap view or file.
  * Refusal leaves result unchanged. No allocation, MMIO, cache, or locking.
  *

@@ -6,6 +6,9 @@
 #include "a733_range.h"
 #include <string.h>
 
+#define VIP_SRAM_BASE 0x400000u
+#define VIP_SRAM_BYTES 0x80000u
+
 static const uint32_t state[] = {
     0x08010e4c, 0x0491e040, 0x08010e5a, 0x00451440,
     0x08010428, 1, 0x08010429, 0
@@ -25,12 +28,13 @@ static uint32_t buffer_count(const struct nbg_assembly_layout *p)
 {
     return nbg_layout_buffers(p);
 }
-static int requirement(struct nbg_allocation_requirement *r, uint32_t payload,
-                        uint64_t minimum)
+static int requirement(struct nbg_allocation_requirement *r, uint64_t payload,
+                       uint64_t minimum)
 {
-    uint64_t allocation = (minimum + 4095) & ~UINT64_C(4095);
-    if (!payload || !minimum || allocation > NBG_MODEL_MAX_BYTES) return 0;
-    *r = (struct nbg_allocation_requirement){payload, (uint32_t)minimum,
+    if (!payload || minimum < payload || minimum > UINT32_MAX) return 0;
+    uint64_t allocation = (minimum + NBG_ASSEMBLY_PAGE - 1) & ~(uint64_t)(NBG_ASSEMBLY_PAGE - 1);
+    if (allocation > UINT32_MAX) return 0;
+    *r = (struct nbg_allocation_requirement){(uint32_t)payload, (uint32_t)minimum,
                                             (uint32_t)allocation};
     return 1;
 }
@@ -120,7 +124,7 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
         h->operation_count < 2 ||
         h->pool_alignment != 64 || h->pool_base || h->axi_sram_base ||
         h->axi_sram_bytes || h->vip_sram_base || !h->vip_sram_bytes ||
-        h->vip_sram_bytes > 0x80000) return 0;
+        h->vip_sram_bytes > VIP_SRAM_BYTES) return 0;
     for (unsigned i = 0; i < NBG_SECTION_COUNT; ++i) {
         switch (i) {
         case NBG_INPUT: case NBG_OUTPUT: case NBG_LAYER: case NBG_OPERATION:
@@ -153,7 +157,7 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
         if (!nbg_model_operation(m, i, &q)) return 0;
         if (q.kind == 1) ++shaders;
     }
-    if (m->sections[NBG_NN].bytes != (p->nn_operations - shaders) * 192 ||
+    if (m->sections[NBG_NN].bytes != (uint64_t)(p->nn_operations - shaders) * 192 ||
         m->sections[NBG_LOAD_STATES_TABLE].bytes != h->operation_count * 8) return 0;
     if (shaders ? (!directory || !m->sections[NBG_SH].bytes || !m->sections[NBG_PPU_INSTR].bytes ||
                    (m->sections[NBG_PPU_INSTR].bytes & 255) || !m->sections[NBG_PPU_INSTR_TABLE].bytes ||
@@ -172,7 +176,7 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
     }
     /* The footer starts where the last operation ends, or in a segment of its own after a link. */
     body = segment_place(body, &segment, sizeof(footer));
-    if (body == UINT64_MAX || body > NBG_MODEL_MAX_BYTES) return 0;
+    if (body > UINT32_MAX - sizeof(footer)) return 0;
     p->command_body_bytes = (uint32_t)body;
     uint32_t command_bytes = p->command_body_bytes + (uint32_t)sizeof(footer);
     /* The allocation holds the stream and an END pair after it, rounded to a page. The first fetch is at most
@@ -203,17 +207,19 @@ static int profile(const struct nbg_model *m, struct nbg_assembly_layout *p, int
         /* The dynamic-input section, then the program section at a multiple of 256, in one read-only allocation. */
         uint64_t payload = m->sections[NBG_DYNA_IO].bytes;
         if (shaders) {
-            p->program_offset = (uint32_t)((payload + 255) & ~UINT64_C(255));
+            uint64_t program_offset = (payload + 255) & ~UINT64_C(255);
+            if (program_offset > UINT32_MAX) return 0;
+            p->program_offset = (uint32_t)program_offset;
             p->program_bytes = m->sections[NBG_PPU_INSTR].bytes;
-            payload = (uint64_t)p->program_offset + p->program_bytes;
+            payload = program_offset + p->program_bytes;
         }
-        if (payload > NBG_MODEL_MAX_BYTES) return 0;
         p->dynamic = 1;
-        if (!requirement(&p->buffers[nbg_layout_dynamic_index(p)], (uint32_t)payload, payload + 128)) return 0;
+        if (!requirement(&p->buffers[nbg_layout_dynamic_index(p)], payload, payload + 128)) return 0;
     }
     uint64_t total = 0;
     for (unsigned i = 0; i < buffer_count(p); ++i) total += p->buffers[i].allocation_bytes;
-    if (total > NBG_MODEL_MAX_BYTES) return 0;
+    /* Buffer placements share the 32-bit device address space with the reserved low range and VIP SRAM. */
+    if (total > (UINT64_C(1) << 32) - NBG_ASSEMBLY_LOW_RESERVED - VIP_SRAM_BYTES) return 0;
 
     struct nbg_operation op;
     struct nbg_span span;
@@ -866,7 +872,7 @@ static inline __attribute__((always_inline)) int placed(const struct nbg_model *
         if (b[i].bytes != p->buffers[i].allocation_bytes || !a733_span_excl_nonempty(b[i].cpu, b[i].bytes) ||
             ((uintptr_t)b[i].cpu & 4095) || b[i].device < NBG_ASSEMBLY_LOW_RESERVED || (b[i].device & 4095) ||
             b[i].bytes > (UINT64_C(1) << 32) - b[i].device ||
-            a733_extents_overlap_prechecked(b[i].device, b[i].bytes, 0x400000, 0x80000) ||
+            a733_extents_overlap_prechecked(b[i].device, b[i].bytes, VIP_SRAM_BASE, VIP_SRAM_BYTES) ||
             !separate(b[i].cpu, b[i].bytes, out, out_bytes) ||
             !separate(b[i].cpu, b[i].bytes, b, metadata_bytes) ||
             !separate(b[i].cpu, b[i].bytes, m, sizeof(*m)) ||

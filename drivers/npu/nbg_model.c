@@ -122,12 +122,6 @@ static enum nbg_decode_result fixed_header(struct nbg_model *m)
     return NBG_DECODE_OK;
 }
 
-/* Call only after a733_extent_within proves both ends fit within the 256 MiB file. */
-static int intersect(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
-{
-    return an && bn && a < b + bn && b < a + an;
-}
-
 static enum nbg_decode_result directory_header(struct nbg_model *m)
 {
     const unsigned char *data = m->data;
@@ -142,7 +136,7 @@ static enum nbg_decode_result directory_header(struct nbg_model *m)
     uint32_t count = u32(data + sub + 8);
     if (width != 44 || !count || count > NBG_SECTION_COUNT || directory < 48 ||
         !a733_extent_within(0, m->bytes, directory, count * 44) ||
-        intersect(sub, 12, directory, count * 44)) return NBG_DECODE_INVALID;
+        a733_extents_intersect(sub, 12, directory, count * 44)) return NBG_DECODE_INVALID;
     uint64_t seen = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const unsigned char *p = data + directory + i * 44;
@@ -156,8 +150,8 @@ static enum nbg_decode_result directory_header(struct nbg_model *m)
         if (u32(p + 8) || u32(p + 16) || !a733_extent_within(0, m->bytes, offset, bytes) ||
             !entry || bytes % entry ||
             (alignment && ((alignment & (alignment - 1)) || offset % alignment)) ||
-            intersect(offset, bytes, 0, 48) || intersect(offset, bytes, sub, 12) ||
-            intersect(offset, bytes, directory, count * 44)) return NBG_DECODE_INVALID;
+            a733_extents_intersect(offset, bytes, 0, 48) || a733_extents_intersect(offset, bytes, sub, 12) ||
+            a733_extents_intersect(offset, bytes, directory, count * 44)) return NBG_DECODE_INVALID;
         if (u32(p + 20) || u32(p + 24) || u32(p + 36) || u32(p + 40))
             return NBG_DECODE_UNSUPPORTED;
         m->sections[kind - 1] = (struct nbg_section){offset, bytes};
@@ -200,7 +194,7 @@ static enum nbg_decode_result directory_header(struct nbg_model *m)
 
 enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nbg_model *result)
 {
-    if (bytes < NBG_MODEL_DIRECTORY_HEADER_BYTES || bytes > NBG_MODEL_MAX_BYTES ||
+    if (bytes < NBG_MODEL_DIRECTORY_HEADER_BYTES ||
         !a733_span_excl_nonempty(input, bytes) || !a733_span_excl_nonempty(result, sizeof(*result)) ||
         a733_extents_overlap_prechecked((uintptr_t)input, bytes, (uintptr_t)result, sizeof(*result)))
         return NBG_DECODE_INVALID;
@@ -226,8 +220,8 @@ enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nb
             return NBG_DECODE_INVALID;
         for (unsigned j = 0; j < i; ++j) {
             const struct nbg_section *other = &m.sections[j];
-            if (s->bytes && other->bytes && s->offset < other->offset + other->bytes &&
-                other->offset < s->offset + s->bytes) return NBG_DECODE_INVALID;
+            if (a733_extents_intersect(s->offset, s->bytes, other->offset, other->bytes))
+                return NBG_DECODE_INVALID;
         }
     }
     if (m.sections[NBG_INPUT].bytes / stride(&m, NBG_INPUT) != h->input_count ||
@@ -281,7 +275,6 @@ enum nbg_decode_result nbg_model_open(const void *input, size_t bytes, struct nb
 static int output_valid(const struct nbg_model *m, void *out, size_t bytes)
 {
     return a733_span_excl_nonempty(m, sizeof(*m)) && a733_span_excl_nonempty(out, bytes) &&
-        m->bytes <= NBG_MODEL_MAX_BYTES &&
         ((m->header.version == NBG_MODEL_VERSION && m->bytes >= NBG_MODEL_HEADER_BYTES) ||
          (m->header.version == NBG_MODEL_DIRECTORY_VERSION &&
           m->bytes >= NBG_MODEL_DIRECTORY_HEADER_BYTES)) && a733_span_excl_nonempty(m->data, m->bytes) &&
