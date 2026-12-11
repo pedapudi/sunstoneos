@@ -77,3 +77,71 @@ compilers' output.
 Pass the captures' parent directory to the check. The generated queue program
 headers provide the same resource metadata and raw USC used by the board
 fixture.
+
+Compile `checks/pvr-compute-fp32-dense.cl`, `checks/pvr-compute-fp32-interleaved.cl`
+and `checks/pvr-compute-fp32-spaced.cl` with the grouping overlay and the same
+profile 3 command. Pass their capture directories as `--dense-fp32`,
+`--interleaved-fp32` and `--spaced-fp32` to check the grouped instructions
+and the dependency spacing in the allocated registers. Compile
+`checks/pvr-compute-integer-local.cl` with pristine Mesa and
+`--profile 4 --session --queue-program` for the coefficient-staged comparison.
+
+`pco-prefetch.patch` uses the two USC data-request counters to overlap
+independent cached compute loads. Register allocation keeps both addresses
+live until both waits. Post-allocation legalization checks the physical
+references and only moves the first wait across pure address operations and
+the second load when both addresses and results are available and independent.
+Each counter has one request pending. Both waits precede the first use of the
+results. See the [backend LD instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/backend-instruction.html)
+and [WDF instruction](https://docs.imgtec.com/reference-manuals/powervr-instruction-set-reference/html/topics/data-access-instructions/WDF.html).
+
+The prefetch check compares two copies of the compiler that both carry
+`pco-compute.patch`. Apply `pco-prefetch.patch` to only one of them. Compile
+the same pinned mimus source and `checks/pvr-compute-dependent-load.cl` with
+both compilers through profile 3 as above. Pass the four capture directories
+in this order to `checks/pvr-compute-prefetch.py`: serial mimus, overlapping
+mimus, dependent-load serial, dependent-load overlapping. The check reads the
+LD and WDF encodings from the linked USC and verifies the register lifetimes
+for the overlapping pairs in the compiler's final PCO IR. The dependent-load case
+must have identical bytes under both compilers.
+
+### Shader-derived recurrence and shared-memory optimizations
+
+The SDK layers four PCO patches on the compiler above. The recurrence
+pass uses Mesa's NIR loop analysis and unroller for a bounded loop with
+independent FP32 accumulator backedges. The register affinity pass prefers
+the predecessor's physical register where both do not interfere. The
+grouper encodes compatible FMAD, FADD and FMUL pairs in phases 0 and 1.
+It can pair across one independent floating instruction, within one
+basic block and without crossing an execution-condition change. The
+shared-offset pass can fold a proven byte offset into a common-store
+address and keep the previous IDX0 or IDX1 setting while its operand
+and execution condition stay valid. See `src/imagination/pco/pco_ra.c`,
+`pco_group_instrs.c`, `pco_nir.c` and `pco_legalize.c` in the pinned Mesa
+tree and the corresponding SDK patches.
+
+For a host capture, build two native Vulkan ICDs and a PowerVR no-op DRM
+shim with the producer environment in `tools/gpu-vulkan.py`. Apply
+`pco-compute.patch` and `pco-prefetch.patch` to both ICDs. Apply
+`pco-recurrence-unroll.patch`, `pco-register-affinity.patch`,
+`pco-float-groups.patch` and `pco-shared-offsets.patch` to the candidate,
+in that order. Build the [filter fixture](../../apps/vulkan-compute-transfer/README.md)
+and run its host driver with `--filter` on both ICDs. Set `LD_PRELOAD`
+to `libpowervr_noop_drm_shim.so`, `PVR_SHIM_DEVICE_BVNC=36.56.104.183`,
+`PVR_I_WANT_A_BROKEN_VULKAN_DRIVER=1`, `PCO_DEBUG_PRINT=cs,stats,nir` and
+`PCO_COLOR=0`. The shim compiles the shader and acknowledges submits.
+The captured IR is the test input, and the fixture's CPU comparison
+reports differences because the shim executes no shader work.
+
+For the explicit loop-control check, disassemble the filter SPIR-V with
+`spirv-dis`, change the `OpLoopMerge` control operand from `None` to
+`DontUnroll`, and assemble again for Vulkan 1.1. Run that input with the
+same candidate ICD. Pass the control, candidate and `DontUnroll` console
+logs to `checks/pvr-fir-pco.py` in that order.
+
+The recurrence, register preference, group encoding and shared-offset
+changes use Mesa infrastructure and can be reviewed upstream independently.
+The context allocation flag correction also applies to upstream Mesa.
+The optional compute batch hook could be shared by other winsys backends.
+The SunstoneOS queue transport, cache admission and runtime shim belong
+to this port.

@@ -72,4 +72,53 @@ These observations do not isolate a firmware lower bound. The zero-element vecto
 - The fixed GPU loops have bounded operation counts, but FreeRTOS's shared notification and scheduler locks need a bounded contention proof. The CPU timing record on `work/latency-1101` (`docs/status/latency.md`) records long waits on those locks and does not identify the origin of this run's tail samples.
 - Idle timeout and hysteresis remain an integration requirement for the lifecycle owner.
 - Host checks model delayed firmware reads, timeline writes and interrupts (coalescing, an interrupt during waiter registration, ring wrap and full, multiple clients, timeouts, retained failures) and reject a service hop or tick poll in submission and completion. Host timings do not establish board latency or speedup.
-- Open: isolate firmware and execution time within the direct-path submit-to-IRQ interval and measure application recognition against the 154-job reference.
+- The cursor and firmware timestamps divide the direct-path device interval into command intake, start of the client stream and device execution. The cause inside the command intake interval and recognition time against the 154-job reference remain open.
+
+## Measure the firmware dispatch interval
+
+Firmware consumes a kernel command circular buffer (KCCB) KICK that supplies a
+context and client buffer write cursor. The data master reads the client stream,
+where PRE and POST timestamp commands bracket the CDM command. On this firmware
+PRE has the task bit and POST has it cleared
+(`pvr_rogue_fwif.h:871–880,1523–1543` in the pinned open interface). Coherent
+observation of the kernel read cursor identifies consumption of the KICK. It
+can follow client processing, so the decoder reports PRE minus cursor
+observation with a sign. The cursor bracket starts before KCCB publication,
+which precedes the doorbell, and narrows when the host observes the old
+cursor again.
+
+The same interface defines firmware IDLE as waiting for a host handshake and
+the active-power-management delay as time before signalling IDLE
+(`pvr_rogue_fwif.h:105–110,1673–1684`). Both latency fields are zero in the
+open driver and the native initializer (`pvr_fw.c:404,441–442`,
+`drivers/gpu/pvr_fw_state.c:85–113`). The native owner retires power only after
+firmware acknowledgements and device isolation. The ordinary MTS doorbell
+writes zero (`pvr_ccb.c:278–280` in the open driver,
+`platform/a733/gpu_backend.c` in SunstoneOS). These fields and operations
+expose intake, idle signalling and local clock state. Firmware execution
+between these boundaries is opaque.
+
+The optional fast-timing image brackets the same MTS write with the CPU
+counter for instrumented jobs. It puts PRE, CDM, POST and UPDATE in one KICK,
+then observes the firmware read cursor and completed timeline for at most
+240 µs. An acquire read of the submitted serial publishes both halves of
+each 64-bit timestamp before inspection. Ordinary interrupt-based completion
+continues independently of the observation loop. The owner holds the transport
+lock and uses the retained uncached page and admitted registers. The trace
+samples firmware power state and the SIDEKICK
+CDM and USC clocks (`pvr_rogue_cr_defs.h:222–293`) without changing them. It
+uses the published counter correlation (`platform/a733/gpu_memory.c:210–230`)
+and a hardware timer read before and after the job. The decoder reports their
+clock alignment difference and a range for the kick-to-PRE estimate. The
+counter observations bound what this test can attribute to context handling,
+command intake or wake from a local clock gate.
+
+| Count-zero job at 1008 MHz | Kick to observed KCCB consumption, median bounds | Kick to PRE, median | Observed KCCB consumption to PRE, median | PRE to POST, median |
+| --- | ---: | ---: | ---: | ---: |
+| Warm, one resident context | 27.083–28.750 µs | 42.646 µs | 14.754 µs | 61.714 µs |
+| Same context after a 1.891 ms median idle gap | 21.333–22.000 µs | 36.722 µs | 15.021 µs | 61.714 µs |
+| Alternating resident contexts | 29.666–30.292 µs | 44.929 µs | 14.762 µs | 62.222 µs |
+
+The read cursor places most of the kick-to-PRE interval before command consumption. The firmware was IDLE and both sampled clocks were stopped before all 32 idle jobs. The idle comparison reduced the median kick-to-PRE interval by 5.924 µs, so idle wake does not explain the warm delay. Alternating contexts shifts the measured intake by a few microseconds, with an approximately 15 µs post-consumption interval in each case. The interface exposes cursor movement, firmware states and timestamps. It gives no visibility into a scheduler poll or other processing before cursor movement.
+
+This diagnostic image has a 130.542 µs ordinary warm round trip and a 136.125 µs instrumented warm round trip. The preceding direct serial fixture measured 102.583 µs. The same-image controls support attribution within the diagnostic run. See [GPU evidence](../evidence/gpu.jsonl), entry `1796959219180315979-11ccdc10`.

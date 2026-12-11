@@ -1,8 +1,8 @@
 # The SunstoneOS TCP
 
-**Status: implemented and host-tested; not yet linked into any image.** This is the first part of stage 3 of the
-[network stack design](designs/network-stack.md#8-stages). [The network task](network-task.md), also host-tested,
-carries it with lwIP below and shared-ring sockets above; the board's driver is not yet connected to either.
+SunstoneOS links this TCP into OS images. The A733 radio network task runs it above
+lwIP IP and shared-ring sockets give applications access to its connections.
+Board runs cover LAN transfers, HTTP downloads and SSH. [The network task](network-task.md)
 
 The TCP is in `network/tcp/`. It is about 4,000 lines of C11 that include only the C library's headers. It takes TCP
 segments with the two IPv4 addresses of the pseudo-header and a monotonic clock in microseconds, and it returns TCP

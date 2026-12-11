@@ -3,7 +3,7 @@
  * Bluetooth controller is reached over UART1 with H4 framing at 1,500,000 baud and RTS/CTS; the radio's SDIO firmware
  * load already configured it (drivers/net/aic8800_firmware.c, mode record). The module has one owner, the radio owner
  * task: this service runs on that task as the module's second client, through os_bluetooth_poll and
- * os_bluetooth_next_deadline, which the patched main.c calls on every pass of the owner loop.
+ * os_bluetooth_next_deadline. In the open state, an IRQ, an application post or a due deadline starts a service pass.
  *
  * Once the radio session reports its firmware started with the Bluetooth patch applied, the service takes the UART1
  * clock lease, the pins PG6..PG9 (UART1, function 2), PM3 (host wakes Bluetooth, output) and PM4 (Bluetooth wakes host,
@@ -27,6 +27,9 @@
  * apps/os/radio.c waits for): the links disconnected, the line masked, the FIFOs drained, UART1 in reset and gated,
  * PM3 low, the pins and the clock returned. A failure closes the port the same way and reports the first failed step. */
 #include "os.h"
+#ifdef SUNSTONE_SYSINFO_NET
+#include "net-observe.h"
+#endif
 #include "application.h"
 #include "quiesce.h"
 #include "../board/application.h"
@@ -160,6 +163,7 @@ static int data_kind(unsigned type)
          type!=SS_BLE_EVENT_ADV_STARTED&&type!=SS_BLE_EVENT_ADV_DONE);
 }
 static struct {
+    unsigned open_links;
     unsigned declared;            /* the declaration is valid and the LE setup has started */
     struct bt_le le;
     struct bt_le_security security;
@@ -1022,6 +1026,7 @@ static void link_end(unsigned i)
     atomic_store_explicit(&k->phase,L_ENDED,memory_order_release);
     if(ss_ble.security)bt_le_security_end(&ble.security,i);
     push();k->ended=1;
+    if(k->connected_queued)--ble.open_links;
 }
 /* Add a freed link's counts to the session's. */
 static void link_totals(const struct bt_le_link *l,struct ss_bluetooth_status *s)
@@ -1040,7 +1045,7 @@ static void link_connected(unsigned i)
     e->mtu=(uint16_t)k->gatt.mtu;
     atomic_store_explicit(&k->mtu,k->gatt.mtu,memory_order_release);
     atomic_store_explicit(&k->phase,L_OPEN,memory_order_release);
-    push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;
+    push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;++ble.open_links;
 }
 /* The link's requests, received PDUs, GATT client, events and timers. */
 static void link_service(unsigned i,uint64_t now)
@@ -1196,7 +1201,7 @@ static int active(void){return bt.phase==IDENTIFYING||bt.phase==CONFIGURING||bt.
  * that request, so a take between the two is not missed. */
 static void serve(void)
 {
-    atomic_store_explicit(&bt.pending,0,memory_order_release);
+    (void)atomic_exchange_explicit(&bt.pending,0,memory_order_acquire);
     atomic_store_explicit(&ble.blocked,0,memory_order_relaxed);
     /* Identification and configuration together are bounded like Linux's whole initialization (IDENTIFY_US). */
     const uint64_t bound=bt.phase==IDENTIFYING||bt.phase==CONFIGURING?bt.identify_by:board.session.deadline_us;
@@ -1273,6 +1278,13 @@ static int bluetooth_idle(void)
 {
     return links_closed()&&!ble.le.reject&&adv.step==ADV_IDLE&&!atomic_load_explicit(&adv.wanted,memory_order_acquire);
 }
+uint64_t os_bluetooth_next_deadline(uint64_t until);
+static int bluetooth_due(void)
+{
+    if(atomic_load_explicit(&bt.pending,memory_order_acquire))return 1;
+    const uint64_t deadline=os_bluetooth_next_deadline(UINT64_MAX);
+    return deadline!=UINT64_MAX&&deadline<=now_us();
+}
 void os_bluetooth_poll(void)
 {
     if(!granted())return;
@@ -1306,7 +1318,7 @@ void os_bluetooth_poll(void)
                 for(unsigned i=0;i<ble.le.count;++i)(void)bt_le_disconnect(&ble.le,i);
                 bt.close_by=now_us()+DISCONNECT_US;bt.phase=CLOSING;serve();
             }else teardown();
-        }else serve();
+        }else if(bluetooth_due())serve();
         break;
     case CLOSING:
         serve();
@@ -1321,6 +1333,9 @@ void os_bluetooth_poll(void)
         }
         atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
     }
+#ifdef SUNSTONE_SYSINFO_NET
+    os_observe_bt(bt.phase,bt.phase==CLOSED?0:ble.open_links,bt.status.fault,now_us());
+#endif
 }
 uint64_t os_bluetooth_next_deadline(uint64_t until)
 {
@@ -1395,7 +1410,11 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
 }
 
 /* --- Bluetooth LE for the application (include/sunstone_ble.h) ----------------------------------------------------- */
-static void wake_owner(void){if(board.handles[5])xTaskNotifyGive(board.handles[5]);}
+static void wake_owner(void)
+{
+    atomic_store_explicit(&bt.pending,1,memory_order_release);
+    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+}
 /* The LE service runs: a valid declaration and a ready controller. 1 ready, 0 still starting, -1 never. */
 static int ble_ready(void)
 {

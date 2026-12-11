@@ -99,7 +99,7 @@ def main():
     objects = []
     for unit in SOURCES:
         obj = args.output/(Path(unit).stem + '.o')
-        subprocess.run([harness.CLANG, '--target=aarch64-none-elf', *options, '-USUNSTONE_CRUMBS', '-DSUNSTONE_GPU_VULKAN=1', '-Werror',
+        subprocess.run([harness.CLANG, '--target=aarch64-none-elf', *options, '-USUNSTONE_CRUMBS', '-DSUNSTONE_GPU_VULKAN=1', '-DSUNSTONE_SYSINFO=1', '-Werror',
                         '-c', str(ROOT/unit), '-o', obj], check=True)
         objects.append(obj)
     image = args.output/'vulkan-service.elf'
@@ -126,7 +126,7 @@ def main():
     assert u.reg_read(UC_ARM64_REG_PC) == 0x413ffff0, 'worker did not finish'
     line = u.reg_read(UC_ARM64_REG_X0)
     assert not line, f'FAIL gpu-vulkan-service.c line {line}'
-    print('PASS native Vulkan worker, private BO mappings, shared lists, deferred render and dispatch work, transactional transfer batches, 64-bit join and retirement')
+    print('PASS native Vulkan worker, private BO mappings, shared lists, deferred render and dispatch work, batched compute, transactional transfer, 64-bit join and retirement')
 
 
 if __name__ == '__main__':

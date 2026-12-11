@@ -45,17 +45,18 @@ static void check(int status, unsigned step)
     if (status != GPU_QUEUE_OK) ss_fail_value(step, status);
 }
 
-static int submit_first(struct gpu_queue_context context, const struct gpu_queue_job *job,
-    struct gpu_queue_fence *fence)
+static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job,
+    struct gpu_queue_fence *fence, int first)
 {
     const TickType_t began = xTaskGetTickCount();
-    int status;
-    while ((status = gpu_queue_submit_fence(context, job, fence)) == GPU_QUEUE_PARKED) {
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS) break;
+    for (;;) {
+        const int status = gpu_queue_submit_fence(context, job, fence);
+        if (fence->serial || (status != GPU_QUEUE_BUSY && !(first && status == GPU_QUEUE_PARKED)) ||
+            ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
+            return status;
         ss_progress();
         vTaskDelay(1);
     }
-    return status;
 }
 
 static void fill_fp(float values[FP_LANES][6])
@@ -105,8 +106,21 @@ static unsigned verify_integer(const struct integer_input *input, const unsigned
     return TAGS + ROWS * CHANNELS * 2;
 }
 
+static uint32_t run_job(struct gpu_queue_context context, const struct gpu_queue_job *job,
+    unsigned variant, int first)
+{
+    struct gpu_queue_fence fence;
+    struct gpu_queue_record record = {0};
+    check(submit_ready(context, job, &fence, first), 3 + 16 * variant);
+    int waited = gpu_queue_wait_fence(fence, &record, WAIT_TICKS);
+    if (waited != GPU_QUEUE_OK) ss_fail_value(4 + 16 * variant, (unsigned)waited | (record.detail << 8));
+    if (record.sequence != job->sequence || record.result != GPU_QUEUE_OK || !record.kick_to_done_us)
+        ss_fail(5);
+    return record.kick_to_done_us;
+}
+
 static void measure(struct gpu_queue_context context, unsigned variant, union kernel_input *input,
-    const unsigned char *output, struct throughput_result *result)
+    const unsigned char *output, struct throughput_result *result, int full_range)
 {
     const int integer = variant >= 2;
     const unsigned offset = (variant % 2) * FP_OUTPUT_BYTES;
@@ -137,18 +151,9 @@ static void measure(struct gpu_queue_context context, unsigned variant, union ke
             arguments.tag = (variant + 1) * (WARMUP + SAMPLES) + job.sequence;
             memcpy(job.arguments, &arguments, sizeof(arguments));
         }
-        struct gpu_queue_fence fence;
-        struct gpu_queue_record record = {0};
-        int submitted = variant || n ? gpu_queue_submit_fence(context, &job, &fence) :
-            submit_first(context, &job, &fence);
-        check(submitted, 3 + 16 * variant);
-        int waited = gpu_queue_wait_fence(fence, &record, WAIT_TICKS);
-        if (waited != GPU_QUEUE_OK) ss_fail_value(4 + 16 * variant, (unsigned)waited | (record.detail << 8));
-        if (record.sequence != job.sequence || record.result != GPU_QUEUE_OK || !record.kick_to_done_us)
-            ss_fail(5);
+        const uint32_t sample = run_job(context, &job, variant, !variant && !n);
         ++result->total_jobs;
         if (n >= WARMUP) {
-            const uint32_t sample = record.kick_to_done_us;
             unsigned index = stats->measured_jobs++;
             stats->sum_us += sample;
             while (index && sample < samples[index - 1]) {
@@ -169,6 +174,22 @@ static void measure(struct gpu_queue_context context, unsigned variant, union ke
     stats->checked_words = integer ?
         verify_integer(&input->integer, output + offset, arguments.tag) :
         verify_fp(input->fp, (const void *)(output + offset));
+    if (full_range) {
+        /* Column zero has -128 weights. The 1,024-term sum for
+         * row zero is +2^32, including the full-range +2^31 boundary
+         * at each 512-term prefix. Time only the original input above. */
+        for (unsigned i = 0; i < K; ++i)
+            input->integer.activation[0][i] = INT16_MIN;
+        job.sequence += 1;
+        arguments.tag = (VARIANTS + 1) * (WARMUP + SAMPLES) + variant;
+        memcpy(job.arguments, &arguments, sizeof(arguments));
+        job.binding[2].sync_bytes = sizeof(input->integer.activation[0]);
+        run_job(context, &job, variant, 0);
+        ++result->total_jobs;
+        stats->checked_words += verify_integer(&input->integer, output + offset, arguments.tag);
+        for (unsigned i = 0; i < K; ++i)
+            input->integer.activation[0][i] = -32767;
+    }
 }
 
 void gpu_throughput_init(void);
@@ -184,9 +205,13 @@ void gpu_throughput_main(const struct ss_grant *grant)
     const struct gpu_queue_program *const programs[VARIANTS] = {
         fp32_baseline, fp32_grouped, integer_baseline, integer_grouped,
     };
-    for (unsigned variant = 0; variant < VARIANTS; ++variant)
-        if (programs[variant]->abi != (variant < 2 ? GPU_QUEUE_ABI_GRID_INLINE : GPU_QUEUE_ABI_GRID))
+    for (unsigned variant = 0; variant < VARIANTS; ++variant) {
+        const unsigned abi = programs[variant]->abi;
+        const int supported = variant < 2 ? abi == GPU_QUEUE_ABI_GRID_INLINE :
+            abi == GPU_QUEUE_ABI_GRID || abi == GPU_QUEUE_ABI_LOCAL;
+        if (!supported)
             ss_fail_value(14, variant);
+    }
     void *in, *out;
     if (!(grant->devices & SS_DEVICE_GPU) || grant->region_count ||
         ss_memory_acquire(sizeof(union kernel_input), SS_MEMORY_READ|SS_MEMORY_WRITE|SS_MEMORY_GPU_READ, &in)
@@ -200,18 +225,19 @@ void gpu_throughput_main(const struct ss_grant *grant)
         .program = programs[0],
     };
     struct throughput_result result = {
-        .magic = UINT32_C(0x31545047), .version = 1, .warmup = WARMUP,
+        .magic = UINT32_C(0x31545047), .version = 2, .warmup = WARMUP,
     };
     struct gpu_queue_context primary;
     check(gpu_queue_context_create(&config, WAIT_TICKS, &primary, NULL), 2);
     fill_fp(input->fp);
-    measure(primary, 0, input, out, &result);
+    measure(primary, 0, input, out, &result, 0);
     for (unsigned variant = 1; variant < VARIANTS; ++variant) {
         if (variant == 2) fill_integer(&input->integer);
         config.program = programs[variant];
         struct gpu_queue_context secondary;
         check(gpu_queue_context_create(&config, WAIT_TICKS, &secondary, NULL), 6);
-        measure(secondary, variant, input, out, &result);
+        measure(secondary, variant, input, out, &result,
+            programs[variant]->abi == GPU_QUEUE_ABI_LOCAL);
         check(gpu_queue_context_destroy(secondary, WAIT_TICKS), 7);
     }
     check(gpu_queue_close(primary, WAIT_TICKS), 8);

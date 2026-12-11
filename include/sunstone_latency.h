@@ -7,6 +7,18 @@
 extern "C" {
 #endif
 
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+struct latency_top_report;
+void ss_latency_top_init(uint64_t period_us);
+#ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
+void ss_latency_top_select_irq_writer(uint64_t original);
+#endif
+int ss_latency_top_enabled(void);
+void ss_latency_top_run(void);
+void ss_latency_top_stop(void);
+void ss_latency_top_snapshot(struct latency_top_report *out);
+#endif
+
 enum ss_latency_region {
     SS_LAT_IRQ, SS_LAT_MASKED, SS_LAT_LOCK_WAIT0, SS_LAT_LOCK_HOLD0,
     SS_LAT_LOCK_WAIT1, SS_LAT_LOCK_HOLD1, SS_LAT_SCHED_IDLE, SS_LAT_SCHED_BUSY,

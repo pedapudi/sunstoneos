@@ -45,6 +45,11 @@ class Model(prior.Model):
             self.hooks[layout.address(name)] = lambda: 1
         self.hooks[layout.address('xQueueGetMutexHolder')] = lambda: int(self.mutex_held)
         self.hooks[layout.address('xTaskGetCurrentTaskHandle')] = lambda: 0x3000
+        # Task handles stand in for scheduler TCBs. Native mutexes still acquire
+        # and release their queue token, using these per-task ownership counts.
+        self.mutex_counts = {}
+        self.hooks[layout.address('pvTaskIncrementMutexHeldCount')] = self.take_mutex
+        self.hooks[layout.address('xTaskPriorityDisinherit')] = self.give_mutex
         # Each modeled task's task-local pointers (the deadline runtime keeps its slot in one), keyed by the handle that
         # the model's xTaskGetCurrentTaskHandle returns at the time of the call.
         self.task_local = {}
@@ -92,6 +97,20 @@ class Model(prior.Model):
         assert self.uc.reg_read(prior.fault.REGS[7]) == 1 << core
         self.handles.append(0x2000 + core)
         return self.handles[-1]
+
+    def take_mutex(self):
+        task = self.hooks[self.layout.address('xTaskGetCurrentTaskHandle')]()
+        self.mutex_counts[task] = self.mutex_counts.get(task, 0) + 1
+        return task
+
+    def give_mutex(self):
+        holder = self.uc.reg_read(prior.fault.REGS[0])
+        if holder:  # the first give during static mutex creation has no holder
+            assert holder == self.hooks[self.layout.address('xTaskGetCurrentTaskHandle')]()
+            self.mutex_counts[holder] -= 1
+            if not self.mutex_counts[holder]:
+                del self.mutex_counts[holder]
+        return 0  # no waiter inherited priority in this owner sequence
 
     def task_local_key(self):
         task = self.uc.reg_read(prior.fault.REGS[0]) or self.hooks[self.layout.address('xTaskGetCurrentTaskHandle')]()
