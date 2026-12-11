@@ -89,6 +89,9 @@ static struct app_table_arena arena;
 static struct app_space space;
 static unsigned slot_count;
 static int admitted, ledger_ready;
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+static uint64_t scheduler_memory_base, scheduler_memory_bytes;
+#endif
 /* An EL0 translation of address in the application's own tables, for a task that is not in them (the NPU service's tasks run
  * in the kernel's table, where upper memory is EL1-only). Without an application space it is the current regime's. */
 int os_large_translate_el0(uintptr_t address, int write, struct aarch64_translation *out)
@@ -623,6 +626,58 @@ void *os_owner_memory_below(uint64_t bytes, uint64_t align, unsigned attributes,
     if ((admitted && (attributes & (OS_MEMORY_EL0_READ | OS_MEMORY_EL0_WRITE))) || !ledger_prepare()) return 0;
     return os_owner_memory_from_below(&ledger, bytes, align, attributes, physical_limit);
 }
+#ifdef SUNSTONE_IMAGE_TASK_COUNTS
+void *os_scheduler_owner_memory(uint64_t bytes, uint64_t align)
+{
+    if (scheduler_memory_base || admitted || !bytes || bytes > APP_REGION_LIMIT ||
+        (align & (align - 1)) || !ledger_prepare()) return NULL;
+    if (align < APP_REGION_BLOCK) align = APP_REGION_BLOCK;
+    struct umem_request request = {
+        .bytes = (bytes + APP_REGION_BLOCK - 1) & ~(APP_REGION_BLOCK - 1),
+        .align = align, .owner = UMEM_OWNER_KERNEL, .flags = UMEM_RAW,
+        .access = UMEM_PROT_READ | UMEM_PROT_WRITE
+    };
+    uint64_t free_base, free_bytes;
+    if (umem_largest(&ledger, &request, &free_base, &free_bytes) || free_bytes < request.bytes) return NULL;
+    /* Keep the low end of the free extent available to application regions. */
+    request.base = (free_base + free_bytes - request.bytes) & ~(align - 1);
+    request.flags |= UMEM_AT;
+    struct umem_buf backing;
+    if (request.base < free_base || umem_alloc(&ledger, &request, &backing)) return NULL;
+    void *memory = (void *)(uintptr_t)backing.base;
+    memset(memory, 0, (size_t)backing.bytes);
+    scheduler_memory_base = backing.base;
+    scheduler_memory_bytes = backing.bytes;
+    return memory;
+}
+
+static uint64_t *scheduler_kernel_block(uint64_t pa)
+{
+    unsigned slot = (unsigned)(pa / APP_REGION_GIB);
+    struct umem_policy_table *table = slot == 1 ? &kernel_table : &policy_map.split[slot - 2];
+    return table->l2 ? &table->l2[(pa - table->base) / APP_REGION_BLOCK] : NULL;
+}
+
+int os_scheduler_publish_memory(void)
+{
+    if (!scheduler_memory_base) return 0;
+    uint64_t end = scheduler_memory_base + scheduler_memory_bytes;
+    /* The app root, if built, used the ledger grant. Idle and other untagged
+     * tasks need the same access in the kernel root before they enter EL0. */
+    for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK) {
+        uint64_t *entry = scheduler_kernel_block(pa);
+        if (!entry || *entry != KERNEL_BLOCK(pa)) return 0;
+    }
+    for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK)
+        umem_cpu_el1.store(umem_cpu_el1.ctx, scheduler_kernel_block(pa), KERNEL_BLOCK(pa) | APP_PTE_AP_EL0_RW);
+    umem_cpu_el1.dsb_ish(umem_cpu_el1.ctx);
+    for (uint64_t pa = scheduler_memory_base; pa < end; pa += APP_REGION_BLOCK)
+        umem_cpu_el1.tlbi_va_all_asids(umem_cpu_el1.ctx, pa);
+    umem_cpu_el1.dsb_ish(umem_cpu_el1.ctx);
+    umem_cpu_el1.isb(umem_cpu_el1.ctx);
+    return 1;
+}
+#endif
 /* The network task's large storage (drivers/net/aic8800_netdev.c): its buffers and socket rings, taken when the radio owner
  * starts the network or a socket first needs them, so an image that never starts the network takes none. */
 void *sunstone_net_memory(size_t bytes) { return os_owner_memory(bytes, 0, OS_MEMORY_CACHED); }

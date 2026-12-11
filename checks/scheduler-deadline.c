@@ -6,9 +6,10 @@
 #include <threads.h>
 
 _Static_assert(sizeof(struct ss_deadline_entry) == 48, "measurement entry layout");
-_Static_assert(offsetof(struct ss_deadline_heap, published) == 1088, "measurement publication layout");
+_Static_assert(offsetof(struct ss_deadline_heap, published) == 64, "measurement publication layout");
 
 static struct ss_deadline_heap h, other;
+static struct ss_deadline_entry *storage[128], *other_storage[128];
 static struct ss_deadline_entry e[129];
 static uint64_t rng = 17;
 static uint64_t random64(void)
@@ -18,8 +19,27 @@ static uint64_t random64(void)
 }
 static void reset(void)
 {
-    ss_deadline_init(&h); ss_deadline_init(&other);
+    ss_deadline_init(&h, storage, sizeof storage / sizeof *storage);
+    ss_deadline_init(&other, other_storage, sizeof other_storage / sizeof *other_storage);
     for (unsigned i = 0; i < 129; ++i) ss_deadline_entry_init(&e[i]);
+}
+static void caller_capacity(void)
+{
+    struct ss_deadline_entry tasks[258], *pending[257], *destination[1];
+    const unsigned capacity = sizeof pending / sizeof *pending;
+    struct ss_deadline_heap source, target;
+    ss_deadline_init(&source, pending, capacity);
+    ss_deadline_init(&target, destination, sizeof destination / sizeof *destination);
+    for (unsigned i = 0; i <= capacity; ++i) ss_deadline_entry_init(&tasks[i]);
+    for (unsigned i = 0; i < capacity; ++i)
+        assert(ss_deadline_insert(&source, &tasks[i], &tasks[i], i, i));
+    assert(tasks[capacity-1].index == capacity-1);
+    assert(!ss_deadline_insert(&source, &tasks[capacity], NULL, 0, 0));
+    assert(ss_deadline_cancel(&source, &tasks[capacity-1], capacity-1));
+    assert(ss_deadline_insert(&target, &tasks[capacity-1], NULL, capacity-1, capacity-1));
+    assert(!ss_deadline_cancel(&source, &tasks[capacity-1], capacity-1));
+    assert(ss_deadline_insert(&source, &tasks[capacity], NULL, 0, 0));
+    assert(ss_deadline_cancel(&target, &tasks[capacity-1], capacity-1));
 }
 static void invariant(void)
 {
@@ -224,7 +244,7 @@ static void concurrent_snapshot(void)
 }
 int main(void)
 {
-    dense_and_cancel(); ties(); random_reference();
+    dense_and_cancel(); caller_capacity(); ties(); random_reference();
     bursts_and_generation(); eras_and_snapshot(); unpublished(); concurrent_snapshot();
-    puts("deadline: dense, ties, cancellation, reference order, batches, generations, eras and unpublished heaps pass");
+    puts("deadline: caller capacity, dense, ties, cancellation, reference order, batches, generations, eras and unpublished heaps pass");
 }

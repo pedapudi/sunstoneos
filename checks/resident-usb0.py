@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute grant-controlled USB0 task creation and application readiness.
 
-Session admission, task allocation, pins, PMIC/GPU binding and power-domain
+Session admission, scheduler storage and task allocation, pins, PMIC/GPU binding and power-domain
 construction are modeled. The linked board start, native provider binding,
 application readiness and service health selection execute. No hardware access.
 """
@@ -24,7 +24,7 @@ CHECK_INPUTS = ['apps/os/main.patch', 'apps/os/application.c', 'apps/os/session.
                 'apps/os/services.c', 'apps/os/os-services.h', 'apps/os/image-tables.c', 'platform/a733/native_usb.c',
                 'include/sunstone_app.h', 'include/a733_native_usb.h', 'apps/os/grants.c',
                 'tools/session.py', 'checks/resident-linked.py', 'apps/board/main.c',
-                'apps/board/application.h', 'apps/os/start.c']
+                'apps/board/application.h', 'apps/os/start.c', 'apps/os/large.c']
 spec = importlib.util.spec_from_file_location('resident_linked', ROOT / 'checks/resident-linked.py')
 linked = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(linked)
@@ -59,6 +59,8 @@ class Boot(linked.Model):
         self.lifetime(lifetime, None, lifetime)
         self.created, self.usb_initializations, self.binds = [], 0, []
         self.capacities, self.provider_initializations = capacities, 0
+        self.stack_top = self.u64(layout.address('system_stack_top', 'apps/os/large.c'))
+        self.pending_stack = None
         self.put32(layout.address('granted_word', 'apps/os/grants.c'), 0x80000000 | grant)
         self.put32(self.session + layout.layouts['os_session']['granted'], grant)
         runtime = self.s['a733_cached_runtime']
@@ -68,17 +70,31 @@ class Boot(linked.Model):
                           ('a733_smp_device_preparation_admitted', 'a733_board_session_valid',
                            'board_application_pins', 'a733_pmic_native_init', 'a733_pmic_init',
                            'a733_gpu_resources_native_use_pmic', 'a733_power_domains_native_init',
-                           'a733_power_domains_init', 'board_application_start')})
+                           'a733_power_domains_init', 'os_scheduler_tasks_prepare', 'board_application_start')})
         self.hooks[self.s['board_session_snapshot']] = lambda: self.session
         self.hooks[self.s['vTaskCoreAffinitySet']] = lambda: 0
         self.hooks[self.s['a733_native_usb_init_clients']] = self.native_init
         self.hooks[self.s['a733_usb_platform_init']] = self.usb_init
+        self.hooks[self.s['os_guarded_task_stack']] = self.stack
         self.hooks[self.s['xTaskCreateStatic']] = self.create
 
     def arg(self, n):
         return self.uc.reg_read(linked.prior.fault.REGS[n])
 
+    def stack(self):
+        words = self.arg(0)
+        assert words and self.pending_stack is None
+        # AArch64 stacks use 64-bit words and a 4 KiB guard below the mapped extent.
+        size = (words * 8 + 4095) & ~4095
+        base = self.stack_top - size
+        self.uc.mem_map(base, size)
+        self.stack_top = base - 4096
+        self.pending_stack = (words, base)
+        return base
+
     def create(self):
+        assert self.pending_stack == (self.arg(2), self.arg(5))
+        self.pending_stack = None
         p = self.arg(1)
         name = bytes(self.uc.mem_read(p, 32)).split(b'\0')[0].decode()
         self.created.append(name)
@@ -163,6 +179,7 @@ def main():
             m = Boot(image, layout, grant, lifetime, capacities)
             m.call(0, 'a733_smp_diagnostic_start', budget=500000)
             assert m.stop == 'scheduler-start'
+            assert m.pending_stack is None
             assert ('board-usb0' in m.created) == bool(grant), (lifetime, grant, m.created)
             assert {'board-pmic', 'board-watchdog'} <= set(m.created)
             assert m.provider_initializations == 1

@@ -12,6 +12,7 @@
  * is followed by DSB ISH, which is when the invalidation has completed on all cores. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -47,6 +48,7 @@ int sunstone_tlbi_sample(struct sunstone_tlbi_sample *out)
     out->form=SUNSTONE_TLBI_ISSUER;return 1;
 }
 static StaticTask_t task_state;
+SS_LINKED_TASKS(tlbi, task_state);
 
 static void issue(void)
 {

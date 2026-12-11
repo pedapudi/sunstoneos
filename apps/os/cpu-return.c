@@ -2,6 +2,7 @@
  * owners. Only the final per-core terminal stops the scheduler context. */
 #include "cpu-return.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "cpu-return-step.h"
 #include "quiesce.h"
 #include "sunstone_wifi_credential.h"
@@ -33,6 +34,7 @@ static atomic_uint_fast64_t return_since_us;
 static atomic_uint failing,prefail;
 static atomic_uint_fast64_t failing_since_us;
 static StaticTask_t terminal_state[8];
+SS_LINKED_TASKS(terminal, terminal_state);
 static TaskHandle_t terminal_handle[8];
 /* The site is the detail; the caller symbolizes the failing check. */
 __attribute__((noinline)) static _Noreturn void fail(unsigned detail)

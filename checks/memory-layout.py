@@ -16,6 +16,7 @@ import argparse
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -360,56 +361,72 @@ def check_image(path, record):
     return symbols
 
 
-# A linked test image with the application image area: the OS core's fixed records, and application text, read-only data
-# and data on their own 2 MiB blocks from 0x80000000.
-TEST_SCRIPT = """ENTRY(_start)
-SECTIONS {
-    .text 0x41000000 : { *(.text.core) }
-    .bss_core 0x41400000 (NOLOAD) : { . += 0x1000; __bss_end = .; }
-    .app_text 0x80000000 : { *(.text.app) }
-    .app_rodata ALIGN(0x200000) : { *(.rodata.app) }
-    .app_data ALIGN(0x200000) : { *(.data.app) . += 0x300000; }
-    __a733_smp_result = 0x42000000; __a733_smp_contract = 0x42004000;
-    __monitor_bss_start = 0x42005000; __tables_end = 0x42200000;
-}
+# A minimal OS input and an application with a text footprint comparable to Mesa's driver.
+CORE_SOURCE = """.section .text.a733_smp_boot,"ax"
+.global a733_smp_entry
+a733_smp_entry: b app
+.section .bss.os_sealed,"aw",%nobits
+.space 64
 """
-TEST_SOURCE = """.section .text.core,"ax"
-.global _start
-_start: b app
-.section .text.app,"ax"
+APP_SOURCE = """.section .text.app,"ax"
+.global app
 app: adrp x0, value
- b _start
+ ret
+.space 12 * 1024 * 1024 - (. - app)
 .section .rodata.app,"a"
 value: .quad 1
 .section .data.app,"aw"
 .quad 2
+.section .bss.app,"aw",%nobits
+.space 3 * 1024 * 1024
 """
 
 
 def check_app_area_image(record, directory):
-    """Link the test image and show that the tools take its application area from the program headers alone: its extents,
-    the image check, and placement around it; an area that ends above 4 GiB is refused."""
-    import subprocess
+    """Link a large application with the native script and check placement and the loader address bound."""
+    from elftools.elf.constants import P_FLAGS
+    from elftools.elf.elffile import ELFFile
+
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / 'app-area.s').write_text(TEST_SOURCE)
-    (directory / 'app-area.ld').write_text(TEST_SCRIPT)
+    for name, source in (('core', CORE_SOURCE), ('app', APP_SOURCE)):
+        (directory / f'{name}.s').write_text(source)
+        subprocess.run(['clang-21', '--target=aarch64-none-elf', '-c', directory / f'{name}.s',
+                        '-o', directory / f'{name}.o'], check=True)
+    archive = directory / 'libsunstone-app.a'
+    subprocess.run(['llvm-ar-21', 'rcs', archive, directory / 'app.o'], check=True)
+    script = ROOT / 'platform/a733-smp-cached/link.ld'
+    for patch, name in (('platform/a733-storage-maintenance/link.patch', 'storage.ld'),
+                        ('apps/os/sealed-link.patch', 'app-area.ld')):
+        output = directory / name
+        subprocess.run(['patch', '--silent', '--fuzz=0', '--reject-file=-', '--output', output, script, ROOT / patch],
+                       check=True)
+        script = output
+
     linker = Path.home() / '.cache/sunstoneos/host/usr/bin/ld.lld-21'
-    subprocess.run(['clang-21', '--target=aarch64-none-elf', '-c', str(directory / 'app-area.s'), '-o', str(directory / 'app-area.o')],
-                   check=True)
-    subprocess.run([str(linker), '-T', str(directory / 'app-area.ld'), str(directory / 'app-area.o'), '-o',
-                    str(directory / 'app-area.elf')], check=True)
-    extents = memory_layout.app_extents(directory / 'app-area.elf')
+    inputs = [directory / 'core.o', '--whole-archive', archive, '--no-whole-archive']
+    image = directory / 'app-area.elf'
+    subprocess.run([linker, '-T', script, *inputs, '-o', image], check=True)
+    extents = memory_layout.app_extents(image)
     app = record['app_area'][0]
-    require(extents == [(app, 2 * MIB), (app + 2 * MIB, 2 * MIB), (app + 4 * MIB, 4 * MIB)],
+    end = app + 18 * MIB
+    require(extents == [(app, 12 * MIB), (app + 12 * MIB, 2 * MIB), (app + 14 * MIB, 4 * MIB)],
             'application extents from the program headers: %r' % (extents,))
-    check_image(directory / 'app-area.elf', record)
+    with image.open('rb') as stream:
+        flags = [segment['p_flags'] for segment in ELFFile(stream).iter_segments(type='PT_LOAD')
+                 if segment['p_paddr'] >= app]
+    require(flags == [P_FLAGS.PF_R | P_FLAGS.PF_X, P_FLAGS.PF_R, P_FLAGS.PF_R | P_FLAGS.PF_W],
+            'expected RX, R and RW application segments: %r' % (flags,))
+    symbols = check_image(image, record)
+    require(symbols['__app_image_start'] == app and symbols['__app_image_end'] == end,
+            'the linker symbols and program headers disagree about the application area')
     abi = load_module('layout_app_area', ROOT / 'tools/sunstone_abi.py')
     area_bytes = record['slot1_area'][1] - record['slot1_area'][0]
-    require(abi.place([area_bytes - 8 * MIB, 100 * MIB], extents)[1] == app + 8 * MIB,
+    require(abi.place([area_bytes - 8 * MIB, 100 * MIB], extents)[1] == end,
             'a span in the upper memory does not follow the application area')
-    (directory / 'app-high.ld').write_text(TEST_SCRIPT.replace('.app_text 0x80000000', '.app_text 0xffe00000'))
-    subprocess.run([str(linker), '-T', str(directory / 'app-high.ld'), str(directory / 'app-area.o'), '-o',
-                    str(directory / 'app-high.elf')], check=True)
+    high = record['app_area'][1] - 2 * MIB
+    outside_script = directory / 'app-high.ld'
+    outside_script.write_text(script.read_text().replace(f'ORIGIN = {app:#x}', f'ORIGIN = {high:#x}'))
+    subprocess.run([linker, '-T', outside_script, *inputs, '-o', directory / 'app-high.elf'], check=True)
     try:
         memory_layout.app_extents(directory / 'app-high.elf')
     except ValueError:

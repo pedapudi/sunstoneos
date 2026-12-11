@@ -1,11 +1,12 @@
 --- main.c
 +++ main-os.c
-@@ -1,4 +1,15 @@
+@@ -1,4 +1,16 @@
 -#include "application.h"
 +/* Generated in the build directory, where "application.h" would name the
 + * generated application header. */
 +#include "../board/application.h"
 +#include "os.h"
++#include "os-task.h"
 +#include "supervisor-wait.h"
 +#include "cpu-return.h"
 +#include "radio-quiesce.h"
@@ -17,7 +18,7 @@
  #ifdef SUNSTONE_BOARD_USB2_IRQ
  #include "host_irq.h"
  #endif
-@@ -26,6 +36,16 @@
+@@ -26,6 +38,16 @@
  struct board_application board;
  struct board_provider providers;
  static struct board_radio radio;
@@ -34,7 +35,7 @@
  static struct board_radio_profile admitted_profile;
  #ifdef SUNSTONE_BOARD_SUPERVISED
  static struct board_radio_profile runtime_profile;
-@@ -87,7 +103,14 @@
+@@ -87,7 +109,14 @@
  }
  /* A located failure closes the session without adding another failure note. */
  __attribute__((noinline)) void board_fail_at(uint32_t site,uint32_t value,const void *caller)
@@ -50,7 +51,7 @@
  /* This hook is used by the existing cached EL1/EL3 fatal paths. It only closes
   * atomic admission; those paths record their own fault, and EL3 cannot use
   * the breadcrumb SVC. The independent watchdog owns recovery from stopped CPUs. */
-@@ -99,10 +122,28 @@
+@@ -99,10 +128,28 @@
  {
      uint64_t el;
      __asm__ volatile("mrs %0, CurrentEL":"=r"(el));
@@ -80,7 +81,7 @@
  void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
  {
      /* The EL0 fault vector abandons its task on a reserved stack, outside the task's own. */
-@@ -114,11 +155,35 @@
+@@ -114,11 +161,35 @@
   * returns; faults park it with ownership held. */
  static void pmic(void *unused)
  {
@@ -119,7 +120,7 @@
          else if(ready<0){
              const struct a733_pmic *p=providers.domains.pmic;
              const uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(PMIC),value=p&&p->rails?a733_power_authority_load(&p->rails->authority):~0u;
-@@ -126,16 +191,28 @@
+@@ -126,16 +197,28 @@
              if(!os_cpu_return_pmic_fault(site,value,SUNSTONE_CRUMB_HERE()))
  #endif
                  board_fail_at(site,value,SUNSTONE_CRUMB_HERE());
@@ -149,7 +150,7 @@
          if(!board_live(NULL)||a733_smp_counter()/24>=service_deadline())
              a733_typec_revoke(&board.typec.provider);
          if(!started&&board_live(NULL)&&atomic_load_explicit(&providers.shared.pmic_ready,memory_order_acquire)){
-@@ -143,24 +220,30 @@
+@@ -143,24 +226,30 @@
              started=1;
          }
          if(started)(void)a733_typec_poll(&board.typec.provider);
@@ -189,7 +190,7 @@
      }
  }
  static void radio_owner(void *unused)
-@@ -169,6 +252,12 @@
+@@ -169,6 +258,12 @@
  #ifdef SUNSTONE_A733_OS
          os_wifi_credential_poll(); /* EL1: the credential leaves RAM once the application has finished */
  #endif
@@ -202,7 +203,7 @@
          if(!board_live(NULL)){
              (void)board_radio_external_failure(&radio);
              atomic_store_explicit(&board.radio_result,3,memory_order_release);
-@@ -181,34 +270,109 @@
+@@ -181,34 +276,109 @@
                  atomic_store_explicit(&board.radio_result,3,memory_order_release);
                  /* A failure that left nothing powered (a guard refusal, or a completed failure shutdown) is not a
                   * board failure: the session ends normally with the record. */
@@ -317,7 +318,7 @@
      }
  }
  #ifndef SUNSTONE_BOARD_SUPERVISED
-@@ -245,8 +403,16 @@
+@@ -245,8 +415,16 @@
  #elif defined(SUNSTONE_A733_OS)
  static void supervise(void *unused)
  {
@@ -335,7 +336,7 @@
          if(resident){
              /* The armed watchdog bounds every hang. A failure, an expired
               * service window, a service still silent at the loader's first
-@@ -256,7 +422,10 @@
+@@ -256,7 +434,10 @@
               * expiry is four seconds later. */
              if(!board_live(NULL)||board_resident_renew(board.handles[7],
                 board.session.session_start_ticks+4*A733_SMP_COUNTER_HZ)!=1){
@@ -347,7 +348,7 @@
                  if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
                  /* Status 5: renewal stopped. The reason reaches this core's
                   * retained slot, and on core 0 the resident result. */
-@@ -269,7 +438,10 @@
+@@ -269,7 +450,10 @@
              board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),board_live_refusal(),SUNSTONE_CRUMB_HERE());
              if(a733_board_host_workload(board.session.workload))a733_typec_revoke(&board.typec.provider);
          }
@@ -359,7 +360,7 @@
      }
  }
  #else
-@@ -396,28 +568,15 @@
+@@ -396,28 +580,16 @@
  #ifdef SUNSTONE_BOARD_APPLICATION
      if(board_application_pins(&b.pins)!=1)platform_panic("board application pins",10);
  #endif
@@ -380,6 +381,7 @@
 -#endif
 -    if(!a733_native_usb_init_clients(&providers.shared,&b,board_live,board_fail,NULL,A733_RAIL_HOLDERS(board_rail_holders),
 -        A733_CLOCK_HOLDERS(board_clock_holders),pck_clients,pck_count))platform_panic("board shared providers",4);
++    if(!os_scheduler_tasks_prepare())platform_panic("scheduler task capacity",4);
 +    if(!os_board_providers_init(&b,board_usb0_provider_fail,
 +         A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
 +    if(a733_board_host_workload(s->workload)&&(!os_usb_quiesce_start||!os_usb_quiesce_start()))
@@ -392,7 +394,7 @@
      };
      const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
      for(unsigned i=0;i<8;++i){
-@@ -411,10 +585,19 @@
+@@ -411,10 +583,19 @@
          board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);
          if(!board.handles[i])platform_panic("board tasks",5);
  #if configNUMBER_OF_CORES > 1

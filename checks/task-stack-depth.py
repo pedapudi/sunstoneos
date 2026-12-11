@@ -104,9 +104,14 @@ independent_write:
 .type \\name,%function
 \\name:
     stp x29, x30, [sp, #-32]!
-.if \\bypass
+.if \\bypass == 1
     cbz x1, .Ldispatch\\@
 .endif
+.if \\bypass == 2
+    cbz x1, .Lcompare\\@
+    mov x0, x2
+.endif
+.Lcompare\\@:
     cmp x0, #1
     str xzr, [sp, #16]
     str xzr, [sp, #24]
@@ -140,6 +145,7 @@ independent_write:
 
 switch bounded_switch, 0, 0
 switch bypassed_switch, 1, 0
+switch joined_switch, 2, 0
 switch clobbered_switch, 0, 1
 
 .macro wide_switch name, half, skip_base, clobber_base
@@ -369,6 +375,7 @@ def check(args):
     run('independent-write', 'independent_write', error='unresolved br x8')
     switch = run('bounded-switch', 'bounded_switch')
     assert switch['bytes'] == 112 and switch['path'][-1] == ['assembly_frame', 48]
+    assert run('joined-switch', 'joined_switch')['bytes'] == switch['bytes']
     run('bypassed-switch', 'bypassed_switch', error='unresolved br x9')
     run('clobbered-switch', 'clobbered_switch', error='unresolved br x9')
     assert run('halfword-switch', 'halfword_switch')['bytes'] == 80

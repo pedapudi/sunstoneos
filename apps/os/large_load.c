@@ -5,6 +5,7 @@
  * main task is released (the application waits in ss_large_wait). */
 #include "FreeRTOS.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include "app_large.h"
 #include "a733_storage_digest.h"
@@ -14,6 +15,7 @@
 
 #define PRIORITY 2
 static StaticTask_t task_state;
+SS_LINKED_TASKS(large_load, task_state);
 static struct fat32 volume;
 static struct storage_digest digest;
 static uint64_t loaded_offset;

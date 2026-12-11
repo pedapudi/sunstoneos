@@ -8,6 +8,7 @@
  * so zeroing a large extent delays no other service. */
 #include "FreeRTOS.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include "../board/application.h"
 #include "os.h"
@@ -34,6 +35,7 @@ struct request {
 static _Atomic(struct request *) pending;
 static TaskHandle_t service;
 static StaticTask_t service_tcb;
+SS_LINKED_TASKS(memory, service_tcb);
 
 static int status_of(int umem)
 {

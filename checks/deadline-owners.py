@@ -426,7 +426,7 @@ def analyse(image):
     return {'starts': starts, 'terms': terms, 'shared': shared, 'excluded': excluded,
             'unresolved': unresolved, 'unattributed': unattributed + arrays,
             'uncovered': sorted(image.name(f) for f in callers - covered), 'counts': counts,
-            'tasks': sum(counts[t] for t in everything - excluded), 'slots': image.word('sunstone_deadline_slot_count') + peers}
+            'tasks': sum(counts[t] for t in everything - excluded), 'slots': image.word('sunstone_deadline_slot_count')}
 
 
 def compare(results, text):

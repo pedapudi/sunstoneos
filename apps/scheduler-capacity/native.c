@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "result.h"
@@ -13,6 +14,7 @@ extern int ss_cpu_observations(unsigned,struct ss_cpu_observation *);
 static struct capacity_result result;
 static _Alignas(64) uint32_t data[CAPACITY_WORDS];
 static StaticTask_t state[CAPACITY_CORES];
+SS_LINKED_TASKS(workers, state);
 static StackType_t stack[CAPACITY_CORES][1024];
 static TaskHandle_t workers[CAPACITY_CORES],controller;
 static uint64_t counter(void)

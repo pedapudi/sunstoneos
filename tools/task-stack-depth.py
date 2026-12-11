@@ -646,21 +646,28 @@ def local_switches(image, instructions):
                     block = instructions[block_start:position]
                     contiguous = all(a.address + a.size == b.address for part in (pre_guard, [*block, insn])
                                      for a, b in zip(part, part[1:]))
-                    decoded = (switch_cases(image, block, compare, index_write, index_copy, insn, carried)
-                               if contiguous and (allowed or pre_guard[-1].address + pre_guard[-1].size ==
-                                                  instructions[block_start].address) else None)
+                    decoded = None
+                    independent_index = False
+                    if contiguous and (allowed or pre_guard[-1].address + pre_guard[-1].size ==
+                                       instructions[block_start].address):
+                        decoded = switch_cases(image, block, compare, None, None, insn, carried)
+                        independent_index = decoded is not None
+                        if not independent_index:
+                            decoded = switch_cases(image, block, compare, index_write, index_copy, insn, carried)
                     if decoded is not None and decoded[0] <= addresses:
                         targets, claim = decoded
                         register = compare.operands[0].reg
                         index = register_name(compare, register)
                         indices = {index}
-                        if index_copy:
+                        if index_copy and not independent_index:
                             indices.add(register_name(index_copy, index_copy.operands[0].reg))
                         intervening = instructions[compare_index + 1:guard_index]
                         stable = not any(register_name(step, reg) in indices for step in intervening
                                          for reg in step.regs_access()[1])
                         if stable:
-                            guarded = {entry.address for entry in (*pre_guard, *block, insn)}
+                            # A jump to CMP is safe when no earlier register value was assumed.
+                            required = instructions[compare_index + 1:guard_index + 1] if independent_index else pre_guard
+                            guarded = {entry.address for entry in (*required, *block, insn)}
                             switches[insn.address] = (targets, guarded, claim, allowed)
         if CS_GRP_JUMP in groups or CS_GRP_CALL in groups or CS_GRP_RET in groups:
             block_start = position + 1

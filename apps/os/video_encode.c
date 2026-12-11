@@ -10,6 +10,7 @@
  * decoder's (apps/os/video_decode.c) with the encoder's registers and one picture geometry; the two share no state. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_gpu_resources.h"
@@ -155,6 +156,7 @@ static struct {
     TaskHandle_t waiter;
 } ve={.dev={.site=0x961,.owner=&owner},.gic={GICD,VE_INTID}};
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(video_encode, owner_tcb);
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}

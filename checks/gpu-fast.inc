@@ -2,6 +2,7 @@
  * retained native memory and GIC interrupt path. No GPU shader is executed. */
 struct fast_model_job {
     uint32_t serial, cccb, kccb;
+    int last_in_kick;
     unsigned char *page;
     struct pvr_compute_queue *queue;
     unsigned char snapshot[512];
@@ -10,7 +11,7 @@ struct fast_model_job {
 static struct fast_model_job fast_jobs[FAST_MODEL_JOBS];
 static atomic_uint fast_produced,fast_consumed;
 static atomic_uint fast_unlock_request;
-static unsigned fast_recovery_contention;
+static unsigned fast_recovery_contention, fast_doorbells;
 static unsigned fast_recovery_interleave;
 void __real_pvr_compute_fast_unlock(struct pvr_compute_queue *);
 void __wrap_pvr_compute_fast_unlock(struct pvr_compute_queue *q)
@@ -32,30 +33,58 @@ int __wrap_pvr_compute_fast_collect(struct pvr_compute_queue *q,unsigned client,
         ++fast_recovery_contention;
     return __real_pvr_compute_fast_collect(q,client,serial,sequence,record);
 }
+static const unsigned char *fast_command(struct pvr_compute_queue *queue, uint32_t *cursor,
+    uint32_t type, uint32_t bytes)
+{
+    const unsigned char *ring = queue->firmware[3].storage.cpu;
+    const unsigned char *header = ring + *cursor;
+    configASSERT(*cursor <= FIXTURE_RING_BYTES - PVR_CCCB_HEADER_BYTES);
+    if (word(header, 4) == (PVR_CCB_MAGIC | 221u)) {
+        configASSERT(word(header + 4, 4) == FIXTURE_RING_BYTES - *cursor - PVR_CCCB_HEADER_BYTES);
+        *cursor = 0;
+        header = ring;
+    }
+    configASSERT(word(header, 4) == type && word(header + 4, 4) == bytes &&
+        *cursor + PVR_CCCB_HEADER_BYTES + bytes <= FIXTURE_RING_BYTES);
+    *cursor += PVR_CCCB_HEADER_BYTES + bytes;
+    return header;
+}
 static int fast_kick(void *ctx,unsigned offset,unsigned value,unsigned char *command)
 {
     configASSERT(ctx==&config && offset==0xb00 && !value && running && level()==4);
     struct pvr_compute_queue *queue = compute;
     while (queue && queue->firmware_address[0] != word(command+8,4)) queue = pvr_compute_queue_next(queue);
     configASSERT(queue);
-    uint32_t cursor=(uint32_t)word(command+12,4);
-    configASSERT(cursor>=184 && cursor<=FIXTURE_RING_BYTES);
-    unsigned char *ring=(unsigned char *)queue->firmware[3].storage.cpu+cursor-184;
-    configASSERT(word(ring,4)==(PVR_CCB_MAGIC|PVR_CCCB_TASK|205u) && word(ring+4,4)==96 &&
-        word(ring+136,4)==(PVR_CCB_MAGIC|213u) && word(ring+176,4)==queue->firmware_address[5]);
-    uint32_t serial=(uint32_t)word(ring+180,4);
-    uint64_t cdm=word(ring+80,8);
-    configASSERT(cdm>=queue->job_gpu+PVR_COMPUTE_QUEUE_CDM);
-    uint64_t slot=cdm-queue->job_gpu-PVR_COMPUTE_QUEUE_CDM;
-    configASSERT(!(slot%queue->job_stride) && slot<queue->fast.capacity*queue->job_stride);
-    unsigned produced=atomic_load(&fast_produced);
-    configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS && (gpu_queue_case>=79 || serial==produced+1));
-    struct fast_model_job *j=&fast_jobs[produced%FAST_MODEL_JOBS];
-    *j=(struct fast_model_job){.serial=serial,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
-        .page=queue->job_cpu+slot,.queue=queue,.doorbell=now_us()};
-    configASSERT(queue->job_stride <= sizeof(j->snapshot));
-    memcpy(j->snapshot,j->page,queue->job_stride);
-    atomic_store_explicit(&fast_produced,produced+1,memory_order_release);
+    const uint32_t tail = (uint32_t)word(command+12,4);
+    configASSERT(tail < FIXTURE_RING_BYTES && word(command+16,4) == FIXTURE_RING_BYTES-1);
+    uint32_t cursor = queue->client.write;
+    uint32_t remaining = (tail - cursor) & (FIXTURE_RING_BYTES-1);
+    const uint64_t doorbell = now_us();
+    unsigned produced = atomic_load(&fast_produced);
+    ++fast_doorbells;
+    do {
+        const uint32_t first = cursor;
+        const unsigned char *cdm = fast_command(queue, &cursor, PVR_CCB_MAGIC|PVR_CCCB_TASK|205u, 96);
+        const unsigned char *update = fast_command(queue, &cursor, PVR_CCB_MAGIC|213u, 8);
+        const uint32_t used = (cursor - first) & (FIXTURE_RING_BYTES-1);
+        configASSERT(used && used <= remaining);
+        remaining -= used;
+        configASSERT(word(update+40,4) == queue->firmware_address[5]);
+        uint32_t serial = (uint32_t)word(update+44,4);
+        const uint64_t cdm_address = word(cdm+80,8);
+        configASSERT(cdm_address >= queue->job_gpu+PVR_COMPUTE_QUEUE_CDM);
+        uint64_t slot = cdm_address - queue->job_gpu - PVR_COMPUTE_QUEUE_CDM;
+        configASSERT(!(slot % queue->job_stride) && slot < queue->fast.capacity * queue->job_stride);
+        configASSERT(produced-atomic_load(&fast_consumed)<FAST_MODEL_JOBS && (gpu_queue_case>=79 || serial==produced+1));
+        struct fast_model_job *j = &fast_jobs[produced % FAST_MODEL_JOBS];
+        *j = (struct fast_model_job){.serial=serial,.cccb=cursor,.kccb=(uint32_t)word(resource(0),4),
+            .last_in_kick=!remaining,.page=queue->job_cpu+slot,.queue=queue,.doorbell=doorbell};
+        configASSERT(queue->job_stride <= sizeof(j->snapshot));
+        memcpy(j->snapshot,j->page,queue->job_stride);
+        ++produced;
+    } while (remaining);
+    configASSERT(cursor == tail);
+    atomic_store_explicit(&fast_produced,produced,memory_order_release);
     return gpu_queue_case!=61 && gpu_queue_case!=67;
 }
 static void fast_model(void *unused)
@@ -97,7 +126,7 @@ static void fast_model(void *unused)
         uint64_t published=now_us();
         while (now_us()<published+2) {}
         atomic_store_explicit(&fast_consumed,consumed+1,memory_order_release);
-        if (gpu_queue_case==56 && j->serial==1) continue;
+        if ((gpu_queue_case==56 && j->serial==1) || (gpu_queue_case==62 && !j->last_in_kick)) continue;
         set(&gpu_status,1);
         *(volatile uint32_t *)(uintptr_t)(GICD+0x200+4*(95/32))=1u<<(95%32);
         __asm__ volatile("dsb sy" ::: "memory");
@@ -301,9 +330,9 @@ static void fast_cases(unsigned c)
         struct gpu_queue_job jobs[2]={fast_job(1,0),fast_job(2,1)};
         struct gpu_queue_fence fences[2]={0};
         uint32_t accepted=0;
-        configASSERT(gpu_queue_submit_batch(context,jobs,2,fences,&accepted)==GPU_QUEUE_FAULT && accepted==1 &&
-            fences[0].serial==1 && fences[0].sequence==1 && !fences[1].serial && compute->fast.used==1 &&
-            atomic_load(&compute->clients[0].client_owed)==1);
+        configASSERT(gpu_queue_submit_batch(context,jobs,2,fences,&accepted)==GPU_QUEUE_FAULT && accepted==2 &&
+            fences[0].serial==1 && fences[0].sequence==1 && fences[1].serial==2 && fences[1].sequence==2 &&
+            compute->fast.used==2 && atomic_load(&compute->clients[0].client_owed)==2 && fast_doorbells==1);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; an uncertain doorbell retains and reports the attempted batch prefix\n");platform_exit(0);
     }
@@ -416,8 +445,18 @@ static void fast_cases(unsigned c)
             if (c==62) for (unsigned i=4;i<64;++i)
                 configASSERT(((unsigned char *)compute->firmware[5].storage.cpu)[i]==0xa5);
         }
-        configASSERT(dirty_input_cache_calls-inputs_before==32 && output_cache_calls-outputs_before==32);
+        configASSERT(fast_doorbells==8 && atomic_load(&fast_produced)==32 &&
+            dirty_input_cache_calls-inputs_before==32 && output_cache_calls-outputs_before==32);
         configASSERT(c==62?payload_cache_calls==payload_before:payload_cache_calls>payload_before);
+        struct gpu_queue_job overlap[2]={fast_job(33,0),fast_job(34,0)};
+        struct gpu_queue_fence fences[2]={0};
+        uint32_t accepted=0;
+        configASSERT(gpu_queue_submit_batch(context,overlap,2,fences,&accepted)==GPU_QUEUE_BUSY &&
+            accepted==1 && fences[0].sequence==33 && !fences[1].serial && fast_doorbells==9);
+        struct gpu_queue_record record;
+        configASSERT(gpu_queue_wait_fence(fences[0],&record,1000)==GPU_QUEUE_OK && record.sequence==33);
+        configASSERT(gpu_queue_submit(context,&overlap[1])==GPU_QUEUE_OK &&
+            gpu_queue_wait(context,&record,1000)==GPU_QUEUE_OK && record.sequence==34);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts(c==62?"; NC payload PTE, timeline guard and four slots pass with zero payload DC calls\n":
             "; eight four-job batches retain outputs and collect context-bound fences out of order\n");

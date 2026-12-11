@@ -10,6 +10,7 @@
  * ordinary capture failures preserve the lifetime's existing failure path. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "../board/application.h"
@@ -71,6 +72,10 @@ static struct os_audio_state {
     struct dma_service_reply reply;
     uint64_t return_deadline;
 } *audio;
+SS_LINKED_TASKS(audio, audio->task);
+/* The capture and RAM-copy entries share the DMA pool's one boot session. */
+SS_LINKED_TASKS(dma_boot, audio->pool.bootstrap_state);
+SS_LINKED_TASKS(dma_service, audio->pool.service.worker_state);
 /* Optional post-return telemetry, written only by the audio owner. */
 struct { uint64_t waits,wakes,idle_us,idle_notifications,idle_timeouts,deadline_expiries; }
     os_audio_wake_record;

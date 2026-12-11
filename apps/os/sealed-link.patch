@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -2,27 +2,53 @@
+@@ -2,27 +2,59 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -23,7 +23,13 @@
 +    /* Read-only data has its own 2 MiB block, which EL1 and EL0 map
 +     * read-only and execute-never (docs/memory-protection.md); text keeps
 +     * the CODE block, so each stays one level-2 block entry. */
-+    .rodata : { *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) *(.gcc_except_table*) } > RODATA
++    .rodata : {
++        *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*) *(.gcc_except_table*)
++        . = ALIGN(4);
++        __start_sunstone_task_counts = .;
++        KEEP(*(sunstone_task_counts))
++        __stop_sunstone_task_counts = .;
++    } > RODATA
      sunstone_gpu_program : ALIGN(4) {
          __start_sunstone_gpu_program = .;
          KEEP(*(sunstone_gpu_program))
@@ -60,7 +66,7 @@
      /* The thread-local template (C11 thread_local): each task copies it to the
       * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
      .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
-@@ -44,11 +70,19 @@
+@@ -44,11 +76,19 @@
      .boot_stack (NOLOAD) : ALIGN(4096) {
          . += 16384; __a733_smp_boot_stack_top = .;
      } > MONITOR
@@ -81,7 +87,7 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -98,5 +132,23 @@
+@@ -98,5 +138,23 @@
      } > RAM
      ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
      ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")

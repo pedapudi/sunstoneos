@@ -12,6 +12,7 @@ import harness  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build-dir', '{output}']]
+CHECK_INPUTS = ['checks/scheduler-owner-width.c']
 
 
 def run(command, env):
@@ -24,7 +25,10 @@ def build_and_check(build, compiler='clang-21', objdump='llvm-objdump-21'):
     binary = build / 'scheduler-owner'
     common = [compiler, '-std=c11', '-Wall', '-Wextra', '-Werror']
     sources = [str(ROOT / 'kernel/scheduler/owner.c'), str(ROOT / 'checks/scheduler-owner.c')]
-    run(common + ['-DSS_OWNER_TEST_STATS', '-O1', '-g', '-pthread', '-fsanitize=address,undefined', *sources, '-o', str(binary)], env)
+    # Exercise the highest bit and its urgent outbox hint. The AArch64
+    # code-generation check below still builds the standard image profile.
+    run(common + ['-DSS_OWNER_TEST_STATS', '-DSUNSTONE_TASK_PRIORITY_MAX=31', '-O1', '-g', '-pthread',
+                  '-fsanitize=address,undefined', *sources, '-o', str(binary)], env)
     # The threaded race model stops with the inconclusive status when the host does not schedule its owner thread (checks/scheduler-owner.c);
     # it is run once more, and a second stop is inconclusive (harness.KillInconclusive). Its claim is stated in the owner's own passes.
     done = harness.until_booted(lambda: subprocess.run([str(binary)], text=True, capture_output=True, env=env,
@@ -32,6 +36,12 @@ def build_and_check(build, compiler='clang-21', objdump='llvm-objdump-21'):
                                 lambda finished: finished.stdout + finished.stderr, lambda finished: finished.returncode)
     assert done.returncode == 0, (done.returncode, done.stdout + done.stderr)
     print(done.stdout, end='')
+    wide = build / 'scheduler-owner-wide'
+    run(common + ['-DSUNSTONE_IMAGE_TASK_COUNTS=1', '-DSUNSTONE_TASK_PRIORITY_MAX=31', '-O1',
+                  '-fsanitize=address,undefined', sources[0], str(ROOT / 'checks/scheduler-owner-width.c'),
+                  '-o', str(wide)], env)
+    run([str(wide)], env)
+    print('scheduler owner: wide outbox and spill preserve high slot indices and priorities')
     # A hint the owner loses (one slot in one round, which the owner never inspects) must fail the race model by the owner's own idle passes,
     # in seconds, with its message; the host-time guard would end the run inconclusive (status 75) and is not the claim.
     lost = build / 'scheduler-owner-lost-hint'

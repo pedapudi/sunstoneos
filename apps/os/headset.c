@@ -34,6 +34,7 @@
  * retained and the supervisor records the owner's fault. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "../board/application.h"
@@ -68,6 +69,8 @@ struct headset_memory {
     uint8_t wav[BLUETOOTH_WAV_BYTES];
 };
 static struct headset_memory *memory;
+SS_LINKED_TASKS(headset_host, memory->owner_task);
+SS_LINKED_TASKS(headset_client, memory->client_task);
 #define app (memory->app)
 /* The profile that os_headset_identity copied at EL3; its bytes field is zero until then. */
 static struct bluetooth_profile profile;

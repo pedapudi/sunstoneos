@@ -12,6 +12,7 @@
  * the controller), and returned to the gate and reset state it had when the last channel closes. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
 #include "a733_pins.h"
@@ -94,6 +95,7 @@ static struct a733_clock_token pwm_clock;
 static uint32_t pwm_initial_bgr;
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(hio, owner_tcb);
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void)

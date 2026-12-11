@@ -7,6 +7,7 @@
  * the clock token, the register mutex and the masked interrupt. */
 #include "os.h"
 #include "os-task.h"
+#include "sunstone_task_capacity.h"
 #include "application.h"
 #include "cpu-return.h"
 #include "quiesce.h"
@@ -36,6 +37,7 @@ static struct os_thermal_service {
     uint32_t cpu_critical_millicelsius;
     uint32_t critical_word;               /* the reading behind a CRITICAL stop, for the failure record (critical_reading) */
 } thermal;
+SS_LINKED_TASKS(thermal, thermal.task);
 /* The host copies this optional telemetry after the owner has stopped. All
  * fields have one writer, the thermal task; live readers need its deadline
  * certificate rather than an unsynchronized snapshot of these counters. */

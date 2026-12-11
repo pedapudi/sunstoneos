@@ -7,6 +7,7 @@
  * time to its last chunk, so the host computes a rate per core and the sum of the rates
  * of cores that read at the same time, without a tail where fast cores have finished. */
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>
@@ -21,6 +22,7 @@ _Static_assert(sizeof(struct ds_result) <= 16384, "output grant");
 _Static_assert(DS_REGION_BYTES + DS_STAGGER_WRAP <= DS_SLOT_BYTES, "a region fits its slot");
 static struct ds_result result;
 static StaticTask_t state[DS_CORES];
+SS_LINKED_TASKS(workers, state);
 static StackType_t stack[DS_CORES][1024];
 static TaskHandle_t workers[DS_CORES], controller;
 static uint64_t *buffer;

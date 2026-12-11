@@ -10,6 +10,7 @@
  * os_large_device() here replaces the read-only binding's entry for the loader (large_sd.c names its own
  * os_sd_open_owner_device in this build) and returns a proxy whose requests the owner runs. */
 #include "FreeRTOS.h"
+#include "sunstone_task_capacity.h"
 #include "task.h"
 #include "event_groups.h"
 #include "sd_hw.h"
@@ -55,6 +56,7 @@ static _Atomic(TaskHandle_t) owner;
 static StaticEventGroup_t ready_storage;
 static EventGroupHandle_t ready_group;
 static StaticTask_t owner_tcb;
+SS_LINKED_TASKS(sd_owner, owner_tcb);
 static const struct os_sd_hw *hw;
 static struct request *active_write; /* The owner alone accesses this pointer. */
 static int is_write(enum kind kind)

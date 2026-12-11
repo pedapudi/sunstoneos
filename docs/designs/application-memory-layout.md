@@ -1,10 +1,10 @@
 # Design: application memory sized from the build and the session
 
-Board qualification covers the ledger heap, session inputs and outputs in the 48 MiB window, the slot 1 area and upper memory, preserving runs of those regions, and an NPU pool in the slot 1 area. Host checks cover the layout record, scratch regions, preservation budgets and guarded stack mappings. Complete task stack bounds and board measurements remain open as listed below.
+Board qualification covers the ledger heap and main stack, session inputs and outputs, preserving runs, the NPU pool, run-time memory requests and the application image area. Host and emulator checks cover the layout record, scratch regions and preservation estimates. Host checks also cover guarded stack mappings. Complete task stack bounds and board measurements remain open as listed below.
 
 Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port, [memory-architecture.md](memory-architecture.md) and [large-app-regions.md](large-app-regions.md).
 
-An application on SunstoneOS meets memory limits that come from constants in the build, the tools and the boot tables. None comes from the hardware. This design places every kind of application memory so that the build and the session size it, and the only bounds left are the installed memory and the address widths of the bus masters. Board runs of this design are evidence records in [the evidence file](../evidence/application-memory-layout.jsonl).
+The build sizes the application image and the session sizes the allocations it declares. Placement depends on installed memory and the address widths of the devices that can access it. [Memory layout evidence](../evidence/application-memory-layout.jsonl)
 
 ## Limits
 
@@ -41,9 +41,9 @@ Physical DRAM is `0x4000_0000..0x3_4000_0000` (12 GiB). Application memory is id
 | `0x4200_0000..0x4220_0000` | monitor, result, contract, boot tables | fixed |
 | `0x4220_0000..0x4800_0000` | USB arena, boot assets and the pinned-address window | existing images |
 | `0x4800_0000..0x7900_0000` | slot 1 area: the extended layout's `dma32` and `uncached` pools when the image links them, session inputs and outputs, NPU pool, stacks, heap | the ledger and the session tool |
-| `0x8000_0000..0x3_4000_0000` | upper memory: session inputs and outputs, heap, large regions | the ledger and the session tool |
+| `0x8000_0000..0x3_4000_0000` | application image at the start of upper memory, then session inputs and outputs, heap and large regions | the linker, ledger and session tool |
 
-The planned application image area follows the image's device zone and holds, each on a 2 MiB boundary: text (read-only, executable at EL0), read-only data, data and bss, and the stack pool (the main stack and each worker stack, `stack_bytes` each, with an unmapped guard block below every stack). After those come the heap, the session's inputs and outputs in run-description order, working memory, GPU buffers and the NPU pool, and large regions (each of 1 GiB or more on a 1 GiB boundary).
+The application image area places text, read-only data, and data with BSS on 2 MiB boundaries. The ledger places the heap, stacks, working memory and device allocations in the remaining space. [Application image area](#application-image-area)
 
 The session tool places each input and output: first fit in the window, then the slot 1 area, then the upper memory (`upper_area` of the record, `0x8000_0000` to the installed 12 GiB), and admission checks that it lies in a placement area and overlaps no other. The ledger holds every placed region from `0x4800_0000` up by its address (`apps/os/large.c`), so the heap, the large records, the NPU pool and the stack take what is left.
 
@@ -234,13 +234,19 @@ The records are in [the evidence file](../evidence/application-memory-layout.jso
 
 ## Application image area
 
-Status: **design, approved**; to be built in the four landings below. It lifts limit 1, which a linked Mesa Vulkan driver (about 12 MB of text, [gpu-vulkan-on-board.md](gpu-vulkan-on-board.md)) and any other large application exceed. Follow-up: running the static constructors and the init hook at EL0, then setting PXN on application text, closes EL1's right to execute application code.
+Status: **implemented and checked on the board** for card boot and run-time memory acquisition. The application area lifts the core image's limit on application text, read-only data and writable allocations. The Mesa Vulkan driver is a consumer with about 12 MB of text ([gpu-vulkan-on-board.md](gpu-vulkan-on-board.md)). Running the static constructors and the init hook at EL0 before setting PXN on application text remains open.
 
 **Why the code cannot grow in place.** The OS core lies between addresses that the boot chain and the tools name: the entry at `0x4100_0000`, the uncached block at `0x41c0_0000`, the session at `0x41f0_0000` and the monitor at `0x4200_0000`. Code, read-only data, data, bss, heap and device pool share the 12 MiB below the uncached block. Code that is 12 MB long does not fit there with anything else, whatever the length of `CODE`.
 
 **Where it goes.** The application's text, read-only data, data and bss leave the core and form one area that starts at `0x8000_0000`, the first byte of the upper memory. Text comes first, then read-only data, then data and bss, each starting on a 2 MiB boundary, because the CPU tables give one access per 2 MiB block. The area ends at the end of the application's bss rounded up to 2 MiB; the link alone sets its size, and three partly used blocks waste less than 6 MiB. The OS, FreeRTOS and the C and C++ libraries stay in the core, which keeps its addresses. The base is fixed because the FEL upload and the card's stage-2 loader write the segments before any OS code runs, so the link must name the address. `0x8000_0000` lies above every fixed range of every image profile, including the extended pools that end at `0x7900_0000`. It lies below 4 GiB, which the FEL request and the stage-2 loader require. It lies within the 4 GiB that `ADRP` reaches from the core. Calls from the area to the OS, about 1 GiB away, exceed the 128 MiB of `BL`, so `ld.lld` inserts a range-extension thunk on each such call; calls within the application stay direct. Application memory stays identity mapped: virtual address equals physical address.
 
-**How the link places it.** `add_sunstone_application` already builds the application as an object library. The image links that library, and the libraries its `LIBRARIES` list names, as one archive, `libsunstone-app.a`. The OS link script (`apps/os/sealed-link.patch`) places the archive's input sections in three output sections: `.app_text` (`*libsunstone-app.a:*(.text .text.*)`), `.app_rodata` and `.app_data` with `.app_bss`. It defines `__app_image_start` and `__app_image_end` around them, `__app_rodata_start` and `__app_data_start` at the starts of the second and third parts, and `__app_bss_start` and `__app_bss_end` around the bss. Each output section becomes its own `PT_LOAD` segment, with flags R+X, R and RW.
+**How the link places it.** The image links the objects from the application's `SOURCES` as `libsunstone-app.a`. The core contains the OS services listed in `LIBRARIES` ([application ABI](app-abi.md)). The OS link script (`apps/os/sealed-link.patch`) places the archive's input sections in `.app_text`, `.app_rodata`, and `.app_data` with `.app_bss`. It defines `__app_image_start` and `__app_image_end` around them, `__app_rodata_start` and `__app_data_start` at the starts of the second and third parts, and `__app_bss_start` and `__app_bss_end` around the bss. The program headers describe the executable, read-only and writable spans.
+
+### Application link limit
+
+The application starts at `0x8000_0000`. Its link region ends at 4 GiB, the address ceiling of FEL and the card loader. The linker places each permission class on the next 2 MiB boundary and rounds the area end to the same boundary. The segment sizes come from the application's objects. The lower image still has a bounded address range because the entry, the uncached pool, the sealed session and the monitor occupy fixed addresses.
+
+The host check links an application archive containing 12 MiB of text through the native OS linker script. It verifies the executable, read-only and writable spans from the program headers, places a session allocation above them, and rejects a span that crosses 4 GiB. [Memory protection](../memory-protection.md#application-image-blocks)
 
 **How the loaders and the session learn the size.** No tool holds a length. Each reads the image's `PT_LOAD` segments: it uploads or copies `p_filesz` bytes to `p_paddr`, and reserves `p_memsz` bytes there.
 
@@ -257,28 +263,11 @@ Status: **design, approved**; to be built in the four landings below. It lifts l
 | Read-only data | read-only at EL1 and EL0, execute-never |
 | Data and bss | read-write at EL1 and EL0, execute-never |
 
-Two facts of the OS set this, and both hold for the application's sections in the core today. First, kernel code runs in every task, at EL0 and in that task's space: a service task that wakes an application task links that task's record, a FreeRTOS list item in the application's bss, so the data must be writable in every space, not only in the application's. Second, application code runs at EL1 before the ledger exists: the latency diagnostic's scheduler hooks run from the first task creation, and the static constructors and the init hook run at EL1 before the scheduler (`os_application_prepare` in `apps/os/application.c`). Running those at EL0, setting PXN on application text, and keeping kernel records out of application memory is separate work.
+Kernel code runs in every task at EL0 and in that task's space. A service task that wakes an application task links that task's FreeRTOS list item in the application's BSS, so every space needs write access to the data. The latency diagnostic's scheduler hooks execute application code at EL1 from the first task creation. The static constructors and init hook also run at EL1 before the scheduler (`os_application_prepare` in `apps/os/application.c`).
 
-The tables live with the other kernel tables, are aliased for EL1 at the last two pages of the alias block (`include/os_memory_tables.h`), and are flushed and summed with them by each core (`platform/a733/cpu_coherence.S`). The ledger takes the table over in place of splitting the slot (`umem_policy_adopt`), and every space keeps the kernel's descriptors there: the space builder accepts the area's blocks (`app_region_image_block`). No entry is both writable and executable, so `checks/kernel-xn.py` keeps its rule and walks the new blocks once images have the area.
+The two area tables live with the kernel tables. EL1 accesses them through the last two pages of the alias block (`include/os_memory_tables.h`). Each core flushes them and includes them in its checksum (`platform/a733/cpu_coherence.S`). The ledger adopts the tables through `umem_policy_adopt`, and the space builder keeps their application image blocks through `app_region_image_block`.
 
-**What moves.** Nothing that a tool names: the entry, the uncached block, the session and the monitor keep their addresses. Only the application's sections and the lower bound of the upper memory change. Outside `docs/` and the evidence files, `git grep -l` finds these addresses in many files: `0x41000000` in 209, `0x41f00000` in 117, `0x42200000` in 92 and `0x41c00000` in 52. Nearly all are single-purpose images (`apps/*/prepare.py`, link patches) that keep their layout. The files on the OS image's path that change are:
-
-- `tools/memory_layout.py`, with its check `checks/memory-layout.py`, which gains an `app_area` record and the `--image` placement of the new segments;
-- `apps/os/sealed-link.patch` and `cmake/sunstone-image.cmake`;
-- `apps/os/large.c`, for the ledger's ranges and the space;
-- `kernel/appmem/app_region.c`, for the executable kind;
-- `platform/a733-smp-cached/memory.c`, for the kernel's blocks;
-- `tools/board_images.py`, `tools/boot-slots.py`, `apps/os/card.py` and `apps/os/cpu-return-host.py`;
-- `checks/kernel-xn.py`, `checks/a733-image-parts.py` and `apps/board/prepare.py`, which find the build identity in the text block;
-- `checks/qemu-os-boot.py`: cases that run with 512 MiB of guest memory need at least 2 GiB plus the area.
-
-**Order of change.** Each landing leaves main bootable.
-
-1. The tools accept segments in `[0x8000_0000, 4 GiB)` from the program headers, and the session tool reads the image's application end. No image changes. Host check: `checks/memory-layout.py` with a linked test image that has such segments. Implemented: `app_area` and `app_extents` in `tools/memory_layout.py`, the image parser (`image_parts` in `tools/check-a733-smp.py`), the backup of preserving runs (`tools/board_images.py`), and placement around the area (`run_description` in `apps/os/host.py`, `apps/os/prepare.py`).
-2. The OS takes the area from the ledger when the symbols exist, and the kernel's table maps the area's blocks from boot. Images do not yet define the symbols, so nothing changes at run time. Host checks: the space walk in `checks/app-region.py` with an executable block, and the adoption case of `checks/umem-policy.py`. Implemented: `area_tables` on both boards, the bss clearing and publication, `image_area_take` and the adoption in `apps/os/large.c`, `umem_policy_adopt`, and `app_region_image_block`.
-2b. Stage 2 and the card tools accept one area extent, as described under "Card boot" above. Host checks: `checks/standalone-boot-slots.py` and `checks/standalone-boot-loader.py`, in which slot B loads an area extent and an area extent outside the area, or a second one, sends the loader to slot A; `checks/board-runner.py`, in which the boot-once manifest must name the image's area; and `checks/memory-layout.py`, which compares the loader's ranges with the record. Board check: one boot-once card boot, on port 3-1's card, of a stop-on-finish image whose application lies in the area. Implemented; the card boot has not run yet.
-3. The link script moves the application archive into the area, and the QEMU cases get their memory. Checks: `checks/qemu-os-boot.py`, and one board run of `apps/memory-acquire`, whose results must equal those of its last qualified run, with the application's text at `0x8000_0000`.
-4. Limit 1 is closed, and [memory-protection.md](../memory-protection.md) describes the new blocks.
+`checks/kernel-xn.py` walks the area's permissions and `checks/qemu-os-boot.py` exercises it through startup and allocation. The slot checks verify that stage 2 can load an area extent and that the boot runner binds it to the submitted ELF. The board evidence covers a stop-on-finish card image on port 3-1 and the relocated `apps/memory-acquire` image on port 3-3. [Card boot evidence](../evidence/card-fel-recovery.jsonl) [Application evidence](../evidence/application.jsonl)
 
 The cost is upload time: the FEL upload carries 0.55 MB/s, so 12 MB of application text adds about 22 s to every FEL run. A card boot reads it at card speed.
 
