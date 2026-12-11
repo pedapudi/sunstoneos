@@ -59,6 +59,8 @@ The current raw queue reaches 9,656 jobs/s with individual KICKs and 12,409 jobs
 
 The PCO overlay pairs independent FP32 multiply-adds, removes the zero-width select for constant nonzero integer extracts and overlaps independent loads. The board fixture reaches 20.32 GMAC/s on the eight-chain FP32 kernel, 63.0% of FP32 peak. The full-range 128 × 128 × 1,024 integer fixture reaches 2.724 GMAC/s with coefficient staging, 16.9% of the single-phase integer issue bound. [PowerVR compute throughput](../designs/gpu-compute-throughput.md#issue-and-wait-limits)
 
+The general co-issue grouper in the SDK's Mesa patches pairs float, integer, move, unpack and pack instructions across the three instruction phases. On port 3-1 it raises a register-resident FP32 kernel from 13.65 to 19.21 GMAC/s (1.41 times, 59.6% of FP32 peak) and the integer local-memory GEMM from 3.49 to 4.56 GMAC/s (1.31 times), with exact outputs. The issue model predicted 1.87 times for the FP32 kernel, so paired groups do not retire at two multiply-adds per clock. Vulkan and OpenCL FP16 vectors compile, and the unpack, pack and paired multiply-add groups they produce are bit-exact on the GPU over 163,840 binary16 results. The two-lane FP16 sum-of-products instruction stays unavailable because the pinned compiler does not encode it. [PowerVR co-issue](../designs/gpu-pco-coissue.md)
+
 The exact replay of 148 recognition grids reaches 3.199 GMAC/s with
 packed coefficients and default SLC caching. Expanding both operands and reading weights
 directly cuts the issue count from 231 to 188 groups per 64 MACs,
@@ -82,7 +84,7 @@ CPU-only placement remains selected. [Operand layout and CPU placement](../desig
 Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence and the built images with their README paths are in [the historical log](../history/status-gpu-20261101.md#built-images-approvals-and-shared-files). Design records for the GPU designs are in `gpu-recognition.jsonl`, `gpu-recognition-wait.jsonl`, `gpu-compound-followup.jsonl`, `gpu-cpu-clock.jsonl`, `gpu-eight-workers.jsonl`, `gpu-exact-sum-caller.jsonl`, `gpu-nsi-traffic.jsonl`, `gpu-performance.jsonl`, `resident-gpu.jsonl`, `os-gpu-npu.jsonl` and `recognition-dispatch.jsonl` under `docs/evidence/`.
 
 <!-- evidence-table:begin -->
-46 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+48 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -132,4 +134,6 @@ Board results are records in [gpu.jsonl](../evidence/gpu.jsonl); add one with `t
 | `1796896618589387531-fc82b0f4` | 2026-12-10 | 3-1 | `78f1c728eed2` | returned | passed | run_total 22.642 s, recoveries 1, peer_jobs 1, checksum 8840 |
 | `1796951068182903285-b2530211` | 2026-12-11 | 3-1 | `0b6d1a4a709d` | returned | passed | run_total 27.662 s, rtt_p50 102.583 µs, rtt_p99 108.625 µs, submit_wall_p50 3.833 µs, submit_return_to_irq_p50 90.792 µs, irq_to_notification_return_p50 4.875 µs, irq_to_notification_return_maximum 15.792 µs, irq_to_wait_return_p50 7.958 µs, individual_pipeline 9655.75 jobs/s, paired_pipeline 12409.2 jobs/s, paired_gain 28.516 %, individual_pipeline_submit_wall 39607.8 µs, paired_pipeline_submit_wall 28216.3 µs, completed_jobs 30066 jobs, verified_words 130 words |
 | `1796959219180315979-11ccdc10` | 2026-12-11 | 3-1 | `35a6881b64af` | returned | passed | run_total 23.334 s, completed_jobs 194 jobs, verified_words 130 words, complete_phase_samples 96 samples, ordinary_warm_rtt_p50 130.542 µs, timed_warm_rtt_p50 136.125 µs, warm_kick_to_kccb_lower_p50 27.083 µs, warm_kick_to_kccb_upper_p50 28.75 µs, warm_kick_to_pre_p50 42.646 µs, warm_kccb_to_pre_p50 14.754 µs, warm_pre_to_post_p50 61.714 µs, idle_reissue_gap_p50 1890.75 µs, idle_kick_to_pre_p50 36.722 µs, idle_kccb_to_pre_p50 15.021 µs, switch_kick_to_pre_p50 44.929 µs, switch_kccb_to_pre_p50 14.762 µs |
+| `1797016034510873158-5925725e` | 2026-12-11 | 3-1 | `941d2283404a` | returned | passed | run_total 24.314 s, fp32_alu_unpatched 13.65 GMAC/s, fp32_alu_patched 19.21 GMAC/s, fp32_alu_speedup 1.408 x, integer_local_unpatched 3.49 GMAC/s, integer_local_patched 4.56 GMAC/s, integer_local_speedup 1.307 x, exact_fp32_words 131072, exact_integer_words 67584 |
+| `1797016077016923447-8b50f9e0` | 2026-12-11 | 3-1 | `d75031859715` | returned | passed | run_total 44.083 s, verified_halfwords 163840, elapsed 1537 µs, jobs 5 |
 <!-- evidence-table:end -->
