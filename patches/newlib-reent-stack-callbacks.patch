@@ -1,0 +1,15 @@
+--- a/newlib/libc/reent/reent.c
++++ b/newlib/libc/reent/reent.c
+@@ -13,4 +13,5 @@
+ #include <stdlib.h>
+ #include <reent.h>
++#include "sunstone_stack_callbacks.h"
+ 
+ #ifdef _REENT_ONLY
+@@ -104,5 +105,5 @@
+ 	  /* cleanup won't reclaim memory 'coz usually it's run
+ 	     before the program exits, and who wants to wait for that? */
+-	  _REENT_CLEANUP(ptr) (ptr);
++	  SS_STACK_CALL(newlib.reent.cleanup, _REENT_CLEANUP(ptr))(ptr);
+ 	}
+ 

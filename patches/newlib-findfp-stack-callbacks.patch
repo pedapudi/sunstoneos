@@ -1,0 +1,15 @@
+--- a/newlib/libc/stdio/findfp.c
++++ b/newlib/libc/stdio/findfp.c
+@@ -26,4 +26,5 @@
+ #include <sys/lock.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ void (*__stdio_exit_handler) (void);
+@@ -254,5 +255,5 @@
+ 
+   /* make sure we clean up on exit */
+-  _REENT_CLEANUP(s) = cleanup_stdio;	/* conservative */
++  _REENT_CLEANUP(s) = SS_STACK_BIND(newlib.reent.cleanup, cleanup_stdio);
+ 
+   global_stdio_init ();
