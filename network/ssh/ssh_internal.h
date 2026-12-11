@@ -186,10 +186,10 @@ const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i);
 /* Channel input and output for the SFTP server: bytes taken from the input ring, and bytes sent as channel data. */
 size_t ssh_chan_read(struct ssh_chan *ch, uint8_t *out, size_t n);
 size_t ssh_chan_write(struct ssh_chan *ch, const uint8_t *data, size_t n, bool err);
-#ifndef SSH_NO_FILE_PROVIDER
 /* Paths are relative to "/", the served root: writes the absolute path with "." and ".." resolved, ".." stopping at the
  * root, and no repeated or trailing "/". False for a NUL in the path or a result longer than cap - 1 bytes. */
 bool ssh_path_normalize(const uint8_t *in, size_t n, char *out, size_t cap);
+#ifndef SSH_NO_FILE_PROVIDER
 bool ssh_sftp_start(struct ssh_chan *ch);
 bool ssh_sftp_poll(struct ssh_chan *ch);
 void ssh_sftp_free(struct ssh_chan *ch);

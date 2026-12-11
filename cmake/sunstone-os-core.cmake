@@ -582,12 +582,12 @@ list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
 set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
   set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
-    network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_drbg.c
+    network/ssh/ssh_commands.c network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c
     network/ssh/ssh_mlkem.c)
   if(SUNSTONE_A733_OS_SD_WRITE)
     # The card's files for SFTP and the file commands (struct ss_ssh files): the service runs its own FAT32 service and file
     # calls over the SD owner's device, since it never calls the application's code.
-    list(APPEND os_ssh_sources network/ssh/ssh_sftp.c network/ssh/ssh_files.c network/ssh/ssh_identity.c
+    list(APPEND os_ssh_sources network/ssh/ssh_files.c network/ssh/ssh_identity.c
       drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
   endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
