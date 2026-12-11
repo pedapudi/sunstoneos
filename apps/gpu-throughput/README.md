@@ -5,8 +5,8 @@ programs. Each program warms twice and runs sixteen measured jobs. The CPU
 checks every final output, and the GPU receipt counts all 72 jobs. See the
 [measurement design](../../docs/designs/gpu-compute-throughput.md).
 
-Use the native compiler tools from the SDK build. Build one set from Mesa
-`86c7176d` and one from the SDK's PCO overlay. Run the same command for each
+Use the [paired native compiler builds](../../sdk/mesa/README.md#powervr-compute-code-generation)
+from Mesa `86c7176d` and the SDK's PCO overlay. Run the same command for each
 combination of sources and compiler build directories.
 
 ```sh
