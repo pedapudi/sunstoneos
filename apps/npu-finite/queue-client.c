@@ -188,10 +188,11 @@ static void run_sequence(void)
     if(!slot->stream_bytes||slot->stream_bytes>sizeof sequence_source)retained(48);
     memcpy(sequence_source,(const void *)slot->command.cpu,slot->stream_bytes);
     struct a733_npu_sequence_part parts[SUNSTONE_NPU_LATENCY_SEQUENCE];
-    for(unsigned i=0;i<SUNSTONE_NPU_LATENCY_SEQUENCE;++i)parts[i]=(struct a733_npu_sequence_part){sequence_source,slot->stream_bytes};
+    for(unsigned i=0;i<SUNSTONE_NPU_LATENCY_SEQUENCE;++i)
+        parts[i]=(struct a733_npu_sequence_part){sequence_source,slot->stream_bytes,slot->command.device};
     size_t bytes;
-    if(!a733_npu_sequence_prepare((void *)slot->command.cpu,slot->command.bytes,parts,SUNSTONE_NPU_LATENCY_SEQUENCE,&bytes)||
-       bytes>UINT32_MAX||slot->command.bytes>UINT32_MAX)retained(49);
+    if(!a733_npu_sequence_prepare((void *)slot->command.cpu,slot->command.device,slot->command.bytes,
+                                  parts,SUNSTONE_NPU_LATENCY_SEQUENCE,&bytes))retained(49);
     slot->stream_bytes=(uint32_t)bytes;slot->end_mark=(uint32_t)slot->command.bytes;
     slot->span=0;slot->offset=0;slot->crc=UINT32_MAX;
     while(!npu_runtime_reference_step(runtime,slot))if(!live())retained(50);

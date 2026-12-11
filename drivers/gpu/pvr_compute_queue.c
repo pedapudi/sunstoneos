@@ -4,6 +4,7 @@
 #include "sunstone_accel_obs.h"
 #include "pvr_compute_queue.h"
 #include "pvr_gpu_service.h"
+#include "gpu_queue_dispatch_probe.h"
 #include "pvr_internal.h"
 #include "a733_gpu_queue.h"
 #include "a733_mmio.h"
@@ -402,8 +403,10 @@ void pvr_compute_fast_ready(struct pvr_compute_queue *q)
 {
     const struct pvr_gpu_service_config *c = &q->service->config;
     if (!q->transport_owner && c->job_kick) q->service->queue.direct = (struct pvr_ccb_direct){
-        c->resources[PVR_FW_HOST_CONTROL].storage.cpu, c->resources[PVR_FW_HOST_COMMANDS].storage.cpu,
-        c->resources[PVR_FW_RETURNS].storage.cpu, c->job_kick, c->context};
+        .control = c->resources[PVR_FW_HOST_CONTROL].storage.cpu,
+        .commands = c->resources[PVR_FW_HOST_COMMANDS].storage.cpu,
+        .returns = c->resources[PVR_FW_RETURNS].storage.cpu,
+        .doorbell = c->job_kick, .context = c->context};
     atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
     atomic_store_explicit(&q->fast.completed, q->timeline_serial, memory_order_release);
 #ifdef SUNSTONE_A733_OS
@@ -448,8 +451,61 @@ static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_j
     }
     return 0;
 }
+#ifdef SUNSTONE_GPU_FAST_TIMING
+static int probe_before(struct pvr_compute_queue *q, struct gpu_queue_dispatch_probe *probe)
+{
+    const struct pvr_gpu_service_config *config = &q->service->config;
+    const struct pvr_ccb *kccb = q->client.queue;
+    if (!config->job_probe_sample || q->firmware[TIMELINE].storage.bytes < 24) return GPU_QUEUE_REFUSED;
+    for (const struct pvr_compute_queue *c = pvr_compute_queue_transport(q); c; c = pvr_compute_queue_next(c))
+        if (c->fast.used) return GPU_QUEUE_BUSY;
+    if (pvr_ccb_direct_read_cursor(kccb) != kccb->host_write) return GPU_QUEUE_BUSY;
+    return config->job_probe_sample(config->context, probe, 0) ? GPU_QUEUE_OK : GPU_QUEUE_REFUSED;
+}
+static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_probe *probe,
+    struct pvr_ccb_doorbell_span span, uint32_t serial)
+{
+#if defined(__aarch64__)
+    const struct pvr_gpu_service_config *config = &q->service->config;
+    const struct pvr_ccb *kccb = q->client.queue;
+    const volatile uint64_t *timestamps =
+        (const volatile uint64_t *)((const unsigned char *)q->firmware[TIMELINE].storage.cpu + 8);
+    probe->kick_before = span.before;
+    probe->kick_after = span.after;
+    /* Firmware can read the published cursor before the doorbell. Set
+     * the initial lower bound before publication and advance it only
+     * while the old cursor remains observable. */
+    probe->kccb_last = span.publication_before;
+    if (!span.after) return;
+    /* Two p99 empty-job round trips fit in 240 us. Diagnostic reads end
+     * here even if the ordinary job is still waiting on its fence. */
+    const uint64_t until = span.after + 240u * 24u;
+    uint64_t began;
+    int completed = 0;
+    do {
+        began = gpu_dispatch_counter();
+        if (!probe->kccb_first) {
+            if (pvr_ccb_direct_read_cursor(kccb) == kccb->host_write)
+                probe->kccb_first = gpu_dispatch_counter();
+            else probe->kccb_last = began;
+        }
+        /* UPDATE publishes both halves of each MIPS-written timestamp.
+         * The lock keeps this context on its one submitted serial. */
+        if (!completed && read_nc32_acquire(q->firmware[TIMELINE].storage.cpu) == serial) {
+            probe->firmware_pre = timestamps[0];
+            probe->firmware_post = timestamps[1];
+            completed = 1;
+        }
+    } while ((!probe->kccb_first || !completed) && began < until);
+    probe->sampled_after = config->job_probe_sample(config->context, probe, 1);
+#else
+    (void)q; (void)probe; (void)span; (void)serial;
+#endif
+}
+#endif
 static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
-    const struct gpu_queue_job *job, unsigned index, uint32_t serial, uint32_t staged_sequence)
+    const struct gpu_queue_job *job, unsigned index, uint32_t serial, uint32_t staged_sequence,
+    int measured)
 {
     if (job->sequence <= staged_sequence || pvr_compute_queue_admit_job(q, client, job, 0, 1))
         return GPU_QUEUE_REFUSED;
@@ -466,7 +522,26 @@ static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
     unsigned char command[96], update[8];
     struct pvr_cccb_command commands[2];
     prepare_commands(q, gpu, job->sequence, serial, serial, command, update, commands);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    enum pvr_cccb_result written;
+    if (measured) {
+        volatile uint64_t *timestamps = (volatile uint64_t *)((unsigned char *)q->firmware[TIMELINE].storage.cpu + 8);
+        timestamps[0] = 0;
+        timestamps[1] = 0;
+        const uint32_t pre[] = {q->firmware_address[TIMELINE] + 8, 0};
+        const uint32_t post[] = {q->firmware_address[TIMELINE] + 16, 0};
+        const struct pvr_cccb_command expanded[] = {
+            {PVR_CCB_MAGIC | PVR_CCCB_TASK | 209u, 8, 0, 0, pre},
+            commands[0],
+            {PVR_CCB_MAGIC | 217u, 8, 0, 0, post},
+            commands[1],
+        };
+        written = pvr_cccb_try_append(&q->client, expanded, 4, now, deadline);
+    } else written = pvr_cccb_try_append(&q->client, commands, 2, now, deadline);
+#else
+    (void)measured;
     enum pvr_cccb_result written = pvr_cccb_try_append(&q->client, commands, 2, now, deadline);
+#endif
     if (written == PVR_CCCB_AGAIN) return GPU_QUEUE_BUSY;
     if (written == PVR_CCCB_INVALID) return GPU_QUEUE_REFUSED;
     if (written != PVR_CCCB_OK) return FAST_FAIL(q, GPU_QUEUE_SERVICE, job->sequence);
@@ -480,7 +555,7 @@ static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
 }
 static int submit_batch(struct pvr_compute_queue *q, unsigned client,
     const struct gpu_queue_job *jobs, unsigned count, struct gpu_queue_fence *fences, uint32_t *accepted,
-    uint32_t *single_serial)
+    uint32_t *single_serial, struct gpu_queue_dispatch_probe *probe)
 {
     *accepted = 0;
     if (!count || !jobs) return GPU_QUEUE_REFUSED;
@@ -495,6 +570,12 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
         atomic_load(&q->final_close) || q->service->phase != PVR_GPU_SERVICE_READY ||
         atomic_load(&pvr_compute_queue_transport(q)->final_close) || pvr_compute_queue_transport(q)->held ||
         pvr_compute_queue_attaching(pvr_compute_queue_transport(q))) goto out;
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    if (probe) {
+        result = probe_before(q, probe);
+        if (result != GPU_QUEUE_OK) goto out;
+    }
+#endif
 
     unsigned tail = q->fast.head, staged = 0;
     uint32_t last_sequence = 0;
@@ -506,7 +587,7 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
             break;
         }
         const struct gpu_queue_job job = jobs[staged];
-        result = stage_job_locked(q, client, &job, tail, q->timeline_serial + staged + 1, last_sequence);
+        result = stage_job_locked(q, client, &job, tail, q->timeline_serial + staged + 1, last_sequence, probe != NULL);
         if (result != GPU_QUEUE_OK) break;
         if (job.not_after_us && job.not_after_us < not_after) not_after = job.not_after_us;
         if (++tail == q->fast.capacity) tail = 0;
@@ -532,7 +613,17 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
     /* The IRQ can acquire the new timeline as soon as the doorbell goes out. */
     uint32_t last_serial = q->timeline_serial + staged;
     atomic_store_explicit(&q->fast.submitted, last_serial, memory_order_release);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    struct pvr_ccb_doorbell_span span = {0};
+    if (probe) q->client.queue->direct.span = &span;
+#endif
     enum pvr_cccb_result sent = pvr_cccb_try_publish(&q->client, now, deadline);
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    if (probe) {
+        q->client.queue->direct.span = NULL;
+        if (sent == PVR_CCCB_OK) probe_after(q, probe, span, last_serial);
+    }
+#endif
     if (sent == PVR_CCCB_AGAIN || sent == PVR_CCCB_INVALID) {
         atomic_store_explicit(&q->fast.submitted, q->timeline_serial, memory_order_release);
         result = sent == PVR_CCCB_AGAIN ? GPU_QUEUE_BUSY : GPU_QUEUE_REFUSED;
@@ -595,14 +686,22 @@ out:
 int pvr_compute_fast_submit_batch(struct pvr_compute_queue *q, unsigned client,
     const struct gpu_queue_job *jobs, unsigned count, struct gpu_queue_fence *fences, uint32_t *accepted)
 {
-    return submit_batch(q, client, jobs, count, fences, accepted, NULL);
+    return submit_batch(q, client, jobs, count, fences, accepted, NULL, NULL);
 }
 int pvr_compute_fast_submit(struct pvr_compute_queue *q, unsigned client,
     const struct gpu_queue_job *job, uint32_t *fence)
 {
     uint32_t accepted;
-    return submit_batch(q, client, job, 1, NULL, &accepted, fence);
+    return submit_batch(q, client, job, 1, NULL, &accepted, fence, NULL);
 }
+#ifdef SUNSTONE_GPU_FAST_TIMING
+int pvr_compute_fast_submit_probe(struct pvr_compute_queue *q, unsigned client,
+    const struct gpu_queue_job *job, uint32_t *fence, struct gpu_queue_dispatch_probe *probe)
+{
+    uint32_t accepted;
+    return submit_batch(q, client, job, 1, NULL, &accepted, fence, probe);
+}
+#endif
 int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint32_t serial,
     uint32_t sequence, struct gpu_queue_record *out)
 {

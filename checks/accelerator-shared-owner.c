@@ -10,6 +10,7 @@
  * Local stop assumes the caller already established controller quiescence;
  * neither firmware drain nor OS thermal policy is modeled here. */
 #define main npu_startup_existing_cases
+#define SHARED_GPU_PCK
 #include "npu-startup-host.c"
 #undef main
 #include "a733_pmic_consumer.h"
@@ -32,7 +33,7 @@ MODEL_UNSANITIZED static int shared_read(void *v,uintptr_t a,uint32_t *out)
 }
 static int shared_rail(void *v,struct a733_gpu_resource_rail *out,uint64_t deadline)
 {
-    assert(v==&r && atomic_load(&m.gpu.busy) && m.gpu.leases[9].token==gpu_token);
+    assert(v==&r && atomic_load(&m.gpu.busy) && a733_gpu_resources_client(&m.gpu,9)->token==gpu_token);
     return a733_pmic_consumer_take(&supply,&gpu,deadline,out);
 }
 /* As in a733_gpu_platform.c: the actual manager lease precedes controller
@@ -569,7 +570,7 @@ static void end_state(unsigned wire,uint32_t ahb,uint32_t mbus,uint32_t pck,uint
         violation("the NPU local stop left its gates or resets open",r.ccu[0xb04/4]);
     if(a733_rail_release(&m.rails,&s.rail,m.now+10000)!=A733_RAIL_BUSY)violation("the NPU rail is not pinned by its row",0);
     if(delegated || gpu.row.counted || gpu.phase!=A733_GPU_POWER_OFF)violation("the GPU row is still counted after its retirement",gpu.phase);
-    if(m.gpu.leases[9].mode!=A733_GPU_RESOURCE_FREE)violation("the GPU lease of client 9 is not released",m.gpu.leases[9].mode);
+    if(a733_gpu_resources_client(&m.gpu,9)->mode!=A733_GPU_RESOURCE_FREE)violation("the GPU lease of client 9 is not released",a733_gpu_resources_client(&m.gpu,9)->mode);
     gpu_token=0;
     if(a733_pmic_consumer_health(&supply)!=1)violation("the GPU supply consumer lost its parent token",0);
     const unsigned faults=a733_power_authority_load(&m.rails.authority);

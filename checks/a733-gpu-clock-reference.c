@@ -19,7 +19,7 @@ int main(void)
   if(loss==2)*reg(&model,0x07090160)&=~2u;
   if(loss==3)*reg(&model,0x07090160)&=~0x10000000u;
   assert(acquire(0,A733_GPU_RESOURCE_PARENT,&token)==A733_GPU_RESOURCE_FAULT&&!model.updates);
-  assert(manager.leases[0].mode==A733_GPU_RESOURCE_RETAINED);terminal();
+  assert(default_clients[0].lease.mode==A733_GPU_RESOURCE_RETAINED);terminal();
  }
  actual(0);*reg(&model,0x02002000)=0;
  assert(acquire(0,A733_GPU_RESOURCE_OSC,&token)==A733_GPU_RESOURCE_OK&&!model.updates);

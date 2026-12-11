@@ -1,5 +1,6 @@
 /* Application calls use shared slots and the service's copied ticket path. */
 #include "pvr_compute_queue.h"
+#include "gpu_queue_dispatch_probe.h"
 #include "pvr_gpu_service.h"
 #include "a733_range.h"
 #include "sunstone_latency.h"
@@ -281,7 +282,7 @@ static int context(struct pvr_compute_queue *q, struct gpu_queue_context c)
 }
 
 extern int pvr_gpu_call(unsigned, void *) __attribute__((weak));
-enum { FAST_SUBMIT = 1, FAST_COLLECT = 2, FAST_BATCH = 3, FAST_COUNTERS = 4, FAST_LEASE_INFO = 5, FAST_ATTACHED_OWED = 6 };
+enum { FAST_SUBMIT = 1, FAST_COLLECT = 2, FAST_BATCH = 3, FAST_COUNTERS = 4, FAST_LEASE_INFO = 5, FAST_ATTACHED_OWED = 6, FAST_SUBMIT_PROBE = 7 };
 struct fast_call { struct gpu_queue_context context; struct gpu_queue_job job; struct gpu_queue_record record; uint32_t fence, sequence, wait; };
 struct fast_batch_call {
     struct gpu_queue_context context;
@@ -294,6 +295,14 @@ struct fast_lease_info_call {
     struct gpu_queue_lease_info *info;
     uint32_t capacity;
 };
+#ifdef SUNSTONE_GPU_FAST_TIMING
+struct fast_probe_call {
+    struct gpu_queue_context context;
+    struct gpu_queue_job job;
+    struct gpu_queue_dispatch_probe probe;
+    uint32_t serial;
+};
+#endif
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
 struct __attribute__((aligned(8))) fast_counters_call { struct gpu_queue_context context; struct a733_nsi_counter_call call; };
 #endif
@@ -390,6 +399,14 @@ static int dispatch_context(struct pvr_compute_queue *q, unsigned operation,
         return pvr_compute_fast_submit_batch(q, identity.client,
             request.jobs, request.count, request.fences, &batch->accepted);
     }
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    if (operation == FAST_SUBMIT_PROBE) {
+        struct fast_probe_call *call = argument;
+        call->probe = (struct gpu_queue_dispatch_probe){0};
+        call->serial = 0;
+        return pvr_compute_fast_submit_probe(q, identity.client, &call->job, &call->serial, &call->probe);
+    }
+#endif
     return pvr_compute_fast_submit(q, identity.client, &a->job, &a->fence);
 }
 int pvr_gpu_call_dispatch(unsigned operation, void *argument)
@@ -400,12 +417,21 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
 #else
     const int counters = 0;
 #endif
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    const int probing = operation == FAST_SUBMIT_PROBE;
+#else
+    const int probing = 0;
+#endif
     if (operation != FAST_SUBMIT && operation != FAST_COLLECT && operation != FAST_BATCH &&
-        operation != FAST_LEASE_INFO && operation != FAST_ATTACHED_OWED && !counters) return GPU_QUEUE_REFUSED;
+        operation != FAST_LEASE_INFO && operation != FAST_ATTACHED_OWED && !counters && !probing)
+        return GPU_QUEUE_REFUSED;
     size_t bytes = operation == FAST_BATCH ? sizeof(struct fast_batch_call) : sizeof(struct fast_call);
     if (operation == FAST_LEASE_INFO) bytes = sizeof(struct fast_lease_info_call);
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
     if (counters) bytes = sizeof(struct fast_counters_call);
+#endif
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    if (probing) bytes = sizeof(struct fast_probe_call);
 #endif
     if (!argument || ((uintptr_t)argument & 7) || !a733_span_excl_nonempty(argument, bytes)) return GPU_QUEUE_REFUSED;
     struct aarch64_translation t;
@@ -640,6 +666,22 @@ int gpu_queue_submit_fence(struct gpu_queue_context c, const struct gpu_queue_jo
     r = direct_submit(c, job, &serial);
     if (serial) *out = (struct gpu_queue_fence){c, serial, job->sequence};
     return r;
+}
+int gpu_queue_submit_probe(struct gpu_queue_context c, const struct gpu_queue_job *job,
+    struct gpu_queue_fence *out, struct gpu_queue_dispatch_probe *probe)
+{
+#ifdef SUNSTONE_GPU_FAST_TIMING
+    if (job && out && probe && pvr_gpu_call) {
+        struct fast_probe_call call = {.context = c, .job = *job};
+        int r = pvr_gpu_call(FAST_SUBMIT_PROBE, &call);
+        *out = call.serial ? (struct gpu_queue_fence){c, call.serial, job->sequence} : (struct gpu_queue_fence){0};
+        *probe = call.probe;
+        return r;
+    }
+#else
+    (void)c; (void)job; (void)out; (void)probe;
+#endif
+    return GPU_QUEUE_REFUSED;
 }
 int gpu_queue_submit_batch(struct gpu_queue_context c, const struct gpu_queue_job *jobs, uint32_t count,
     struct gpu_queue_fence *out, uint32_t *accepted)

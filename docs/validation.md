@@ -692,6 +692,25 @@ Each output directory must be new; fixture repositories remain available for
 failure diagnosis. The hook places its fixture runs under `SUNSTONE_CHECK_OUTPUT`
 or the default local `build/pre-push-hook` directory.
 
+## Install the status evidence merge driver
+
+From a worktree of the clone, register the driver once:
+
+```sh
+git config --local merge.evidence-status.driver 'python3 -B tools/evidence.py merge-driver -- %O %A %B %L %P %S %X %Y'
+```
+
+Git stores the command in the shared repository configuration. All linked
+worktrees, including the board daemon's detached source checkouts, inherit it.
+Git runs the command from the worktree root when its attributes select the
+driver for a file in `docs/status/`.
+
+Both `git merge` and `git merge-tree --write-tree` combine independent evidence
+rows by record ID and recompute the count. Git merges the surrounding prose
+as ordinary text and marks any prose conflict for resolution. The evidence
+validator checks the rendered table against its JSON Lines log.
+[Evidence records](evidence.md), [Git merge driver documentation](https://git-scm.com/docs/gitattributes#_defining_a_custom_merge_driver)
+
 ## Reuse valid evidence
 
 A successful result remains valid when its relevant inputs are unchanged:

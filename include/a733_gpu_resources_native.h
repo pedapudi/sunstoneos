@@ -45,7 +45,7 @@ struct a733_gpu_resource_native {
  * GPU ownership and mappings and retains resources until whole-board power
  * removal. It does not extend the PCK-only exception to other callers.
  * I2C failures retain bus ownership and perform no later reads.
- * Pass &native.operations and &native to a733_gpu_resources_init().
+ * Pass &native.operations and &native to the resource manager constructor.
  */
 int a733_gpu_resources_native_init(struct a733_gpu_resource_native *,
                                    const struct a733_gpu_resource_locks *);

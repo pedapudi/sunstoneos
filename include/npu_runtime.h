@@ -23,10 +23,9 @@
  * declaration and the graphs (docs/designs/npu-resources.md). NPU_RUNTIME_NONE is "no slot". */
 #define NPU_RUNTIME_NONE UINT_MAX
 #define NPU_RUNTIME_DEVICE_BASE 0x10000000u
-/* The command region of a slot sized for graphs registered later (a declaration that names no graph for each slot): one
- * hardware fetch. A graph whose stream is longer is linked in segments and needs a larger region; it fits only a slot
- * sized for it. */
-#define NPU_RUNTIME_COMMAND_BYTES 524288u
+/* One hardware fetch rounded up to a page. Used by single-fetch diagnostics and as the legacy registration budget. */
+#define NPU_RUNTIME_COMMAND_BYTES \
+    ((A733_NPU_FETCH_BYTES + A733_NPU_MIN_COMMAND_BYTES - 1u) & ~(A733_NPU_MIN_COMMAND_BYTES - 1u))
 #define NPU_RUNTIME_GROUP_BYTES 0x200000u
 /* Bulk work runs in steps sized to fit 80 us at the design's worst-case rates
  * at 494 MHz: copied, hashed and checked LOAD chunks with the portable
@@ -58,7 +57,8 @@ enum { NPU_REGISTER_NONE, NPU_REGISTER_NOT_ADMISSIBLE, NPU_REGISTER_TOO_LARGE, N
  * The catalogue models stay outside it, live and unchanged for the runtime's
  * lifetime; LOAD authenticates each copy it makes. */
 /* Graphs loaded after preparation (npu_runtime_register): capacity more catalogue entries, each model at most graph_bytes
- * long with no tensor larger than tensor_bytes. The reservation covers them, so a registered graph cannot fail on memory. */
+ * long with no tensor larger than tensor_bytes. command_bytes bounds the assembled stream including its LINKs. When zero,
+ * the legacy registration allocation is one fetch rounded to a page. */
 /* per_graph: slot i holds catalogue model i for the whole run (a queue image keeps one graph resident in each slot) and its
  * regions are sized from that graph alone; 0 sizes every slot for the largest graph. It needs capacity 0, because a graph
  * registered later could go to any slot, and at most as many slots as graphs. LOAD refuses a graph that does not fit its slot. */
@@ -69,11 +69,11 @@ enum { NPU_REGISTER_NONE, NPU_REGISTER_NOT_ADMISSIBLE, NPU_REGISTER_TOO_LARGE, N
  * time (queue_links), the edges the image's constant table holds (queue_image_links) and the ring's entries, one for each
  * job the application declares in flight (queue_depth). */
 /* sequences: the joined command sequences the application may register (npu_runtime_sequence_build): one command allocation
- * of one hardware fetch each (NPU_RUNTIME_COMMAND_BYTES), mapped readable by the NPU from prepare on, and one more handle in
- * the queue's tables for each. A joined stream longer than one fetch is refused when it is built. */
+ * sized from the admitted slots, mapped readable by the NPU from prepare on, and one more handle in the queue's tables for
+ * each. A joined stream can continue through multiple hardware fetches. */
 struct npu_runtime_bounds { unsigned capacity; size_t graph_bytes, tensor_bytes; unsigned per_graph;
                             void *scratch; size_t scratch_bytes; unsigned queue, queue_links, queue_image_links, queue_depth;
-                            unsigned sequences; };
+                            unsigned sequences; size_t command_bytes; };
 struct npu_runtime_config {
     const struct npu_runtime_model *models; /* count entries; the caller keeps them alive until prepare returns */
     unsigned count, slots;
@@ -153,7 +153,7 @@ struct npu_runtime_slot {
     unsigned tensor_capacity;
     uint32_t stream_bytes, end_mark, address_crc, readonly_crc, crc;
     uint64_t timeout_us, finished;
-    unsigned faulted; /* the job failed with an NPU MMU exception: its reply is a job fault */
+    enum npu_service_result outcome; /* completion to publish after checking the read-only regions */
     /* Client-written fields stay on their own cache lines. */
     _Alignas(64) TaskHandle_t client;
     uint64_t pending;
@@ -182,6 +182,7 @@ struct npu_runtime {
     void *queue_meta; size_t queue_meta_bytes;                     /* the adapter's edge tables and command records (metadata) */
      unsigned queue_links, queue_image_links, queue_depth; /* the queue's reservation */
     void *memory_tables, *service_tables; /* the memory layer's and the service's tables, carved at prepare */
+    size_t later_graph_bytes, later_command_bytes; /* declared limits for graphs registered after prepare */
     unsigned later_entries;          /* table entries of a graph registered after prepare */
     atomic_uint count;   /* catalogue entries in use; register publishes the next one with release order */
     unsigned capacity, slots;
@@ -325,6 +326,9 @@ enum a733_npu_platform_result npu_runtime_restart_poll(struct npu_runtime *);
  * an interim integrity check or a controller fault retains every slot. */
 int npu_runtime_send(struct npu_runtime *, unsigned slot, enum npu_service_operation, unsigned model,
                      uint64_t timeout_us, TickType_t wait, uint64_t *ticket);
+/* SUBMIT also expires at the given absolute time in the runtime's checked A733 counter clock. */
+int npu_runtime_submit_until(struct npu_runtime *, unsigned slot, uint64_t timeout_us, uint64_t until_us,
+                             TickType_t wait, uint64_t *ticket);
 int npu_runtime_collect(struct npu_runtime *, unsigned slot, uint64_t ticket,
                         struct npu_service_reply *, TickType_t wait);
 /* Slot client only, while the slot is READY and no request is pending:

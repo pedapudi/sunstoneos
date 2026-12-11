@@ -156,6 +156,13 @@ static void offline_layout(void)
     spans[10].bytes=8192;
     spans[11].iova=(UINT64_C(1)<<34)-4096;
     CHECK(a733_iommu_table_bytes(spans,SPANS)==bytes);
+    struct a733_iommu_span declarations[SPANS];
+    for(unsigned i=0;i<SPANS;++i)
+        declarations[i]=(struct a733_iommu_span){.iova=spans[i].iova,.bytes=spans[i].bytes};
+    CHECK(a733_iommu_iova_table_bytes(declarations,SPANS)==bytes);
+    CHECK(!a733_iommu_table_bytes(declarations,SPANS));
+    declarations[9].iova=declarations[0].iova;
+    CHECK(!a733_iommu_iova_table_bytes(declarations,SPANS));
 
     struct a733_iommu_tables tables={0};
     words[0]=0x12345678;

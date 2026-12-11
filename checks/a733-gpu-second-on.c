@@ -29,7 +29,9 @@
  *   drivers/pinctrl/a733_pin_tables.c drivers/power/a733_power_domains.c
  *   drivers/power/a733_pmic_consumer.c drivers/gpu/a733_gpu_power.c
  *   drivers/gpu/a733_gpu_platform.c */
+#define PMIC_MODEL_PCK_CLIENT 3
 #include "power-domains-model.h"
+#undef PMIC_MODEL_PCK_CLIENT
 #include "a733_gpu_platform.h"
 #include "a733_gpu_resources_native.h"
 

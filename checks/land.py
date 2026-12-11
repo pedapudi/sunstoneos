@@ -5,7 +5,7 @@ Covers a code landing gated in affected mode and explicit full-suite opt-in, the
 in a row, the docs-only landing that
 runs the evidence and link checks and no gate, a landing after main moved during the gate, the unmerged-path,
 registry, failed-gate, protected-path, dirty-worktree, nothing-to-land and concurrent-lander refusals, the
-coordinator approval of a protected path, tools/full-gate.py, the union merge of the evidence logs, and the
+coordinator approval of a protected path, tools/full-gate.py, Git merges of evidence logs and status tables, the
 gate slots of tools/integration-gate.py, and tools/land-queue.py.
 """
 import argparse
@@ -627,33 +627,81 @@ def default_gate(root):
 
 
 def union_merge(root):
-    """Two branches that each append a record to one evidence log merge without a conflict, and the log validates."""
+    """Independent evidence additions merge with their status prose in both Git merge paths."""
     root.mkdir()
     repo = root / 'repo'
     git(root, 'init', '-q', '-b', 'main', str(repo))
+    git(repo, 'config', '--local', 'merge.evidence-status.driver',
+        'python3 -B tools/evidence.py merge-driver -- %O %A %B %L %P %S %X %Y')
     for name in ('tools/evidence.py', 'docs/evidence/schema.json', '.gitattributes'):
         Path(repo, name).parent.mkdir(parents=True, exist_ok=True)
         Path(repo, name).write_text((ROOT / name).read_text())
+
+    def evidence(*args):
+        done = subprocess.run([sys.executable, '-B', str(repo / 'tools/evidence.py'), '--root', str(repo), *args],
+                              capture_output=True, text=True, env=ENV)
+        assert done.returncode == 0, done.stdout + done.stderr
+
     record = {"id": "base", "subsystem": "gpu", "hypothesis": "h", "outcome": "returned", "verdict": "passed",
               "measurements": [], "conditions": {}, "evidence": [], "narrative": "n"}
     log = repo / 'docs/evidence/gpu.jsonl'
     log.write_text(json.dumps(record) + '\n')
+    name = 'docs/status/gpu.md'
+    status = repo / name
+    status.parent.mkdir()
+    status.write_text('# GPU\n\nThe GPU initializes.\n\n## Evidence\n\n'
+                      '<!-- evidence-table:begin -->\n<!-- evidence-table:end -->\n\n'
+                      'The GPU shuts down.\n')
+    empty_status = status.with_name('rtc.md')
+    empty_status.write_text('# RTC\n\n<!-- evidence-table:begin -->\n<!-- evidence-table:end -->\n')
+    evidence('sync')
     git(repo, 'add', '-A')
     git(repo, 'commit', '-qm', 'base')
-    for name in ('one', 'two'):
-        git(repo, 'checkout', '-qb', name, 'main')
+    for branch, date, before, after in (
+        ('one', '2026-12-11', 'The GPU initializes.', 'The GPU initializes on demand.'),
+        ('two', '2026-12-10', 'The GPU shuts down.', 'The GPU shuts down after use.'),
+    ):
+        git(repo, 'checkout', '-qb', branch, 'main')
         with open(log, 'a') as stream:
-            stream.write(json.dumps({**record, 'id': name}) + '\n')
-        git(repo, 'commit', '-qam', name)
+            stream.write(json.dumps({**record, 'id': branch, 'date': date}) + '\n')
+        (log.with_name('rtc.jsonl')).write_text(json.dumps({**record, 'subsystem': 'rtc', 'id': 'rtc-' + branch}) + '\n')
+        status.write_text(status.read_text().replace(before, after))
+        evidence('sync')
+        git(repo, 'add', 'docs')
+        git(repo, 'commit', '-qm', branch)
         git(repo, 'checkout', '-q', 'main')
-    git(repo, 'merge', '-q', '--no-edit', 'one')
-    merged = subprocess.run(['git', '-C', str(repo), 'merge', '--no-edit', 'two'], capture_output=True, text=True, env=ENV)
-    assert merged.returncode == 0, 'the evidence logs conflicted: ' + merged.stdout
-    assert [json.loads(l)['id'] for l in log.read_text().splitlines()] == ['base', 'one', 'two']
-    done = subprocess.run([sys.executable, str(repo / 'tools/evidence.py'), '--root', str(repo), 'validate'],
+
+    expected = git(repo / 'docs', 'merge-tree', '--write-tree', 'one', 'two')
+    worktree = root / 'linked worktree'
+    git(repo, 'worktree', 'add', '-q', '--detach', str(worktree), 'one')
+    git(worktree / 'docs', 'merge', '-q', '--no-edit', 'two')
+    assert git(worktree, 'rev-parse', 'HEAD^{tree}') == expected
+    assert [json.loads(l)['id'] for l in (worktree / log.relative_to(repo)).read_text().splitlines()] == ['base', 'one', 'two']
+    merged = (worktree / name).read_text()
+    assert 'The GPU initializes on demand.' in merged and 'The GPU shuts down after use.' in merged
+    assert '3 records in `docs/evidence/gpu.jsonl`' in merged
+    assert merged.index('| `base` |') < merged.index('| `two` |') < merged.index('| `one` |')
+    assert '2 records in `docs/evidence/rtc.jsonl`' in (worktree / empty_status.relative_to(repo)).read_text()
+    done = subprocess.run([sys.executable, '-B', str(worktree / 'tools/evidence.py'), 'validate'],
                           capture_output=True, text=True, env=ENV)
     assert done.returncode == 0, done.stdout + done.stderr
-    passed('union merge of two appended evidence records validates')
+    passed('Git merge-tree and a linked worktree merge produce the same valid evidence table')
+
+    git(repo, 'checkout', '-qb', 'prose', 'two')
+    status.write_text(status.read_text().replace('The GPU initializes.', 'The GPU initializes at boot.'))
+    git(repo, 'commit', '-qam', 'edit the same paragraph')
+    git(worktree, 'checkout', '-q', '--detach', 'one')
+    for cwd, command in ((repo, ('merge-tree', '--write-tree', 'one', 'prose')),
+                         (worktree, ('merge', '--no-edit', 'prose'))):
+        done = subprocess.run(['git', '-C', str(cwd), *command], capture_output=True, text=True, env=ENV)
+        assert done.returncode == 1 and 'CONFLICT' in done.stdout, (command, done.stdout, done.stderr)
+    assert git(worktree, 'diff', '--name-only', '--diff-filter=U') == name
+    conflicted = (worktree / name).read_text()
+    assert ('<<<<<<< HEAD\nThe GPU initializes on demand.\n=======\nThe GPU initializes at boot.\n>>>>>>> prose'
+            in conflicted), conflicted
+    assert conflicted.count('<<<<<<<') == 1 and '3 records in `docs/evidence/gpu.jsonl`' in conflicted
+    assert 'The GPU shuts down after use.' in conflicted
+    passed('a real status prose conflict keeps Git markers and the merged evidence table')
 
 
 if __name__ == '__main__':

@@ -124,10 +124,13 @@ def _table(layout, copied):
     return rows, capacity, count
 
 
-def rows_capture(layout, copied):
+def rows_capture(layout, copied, *, lifetime_seconds=None):
     """The second read: the published rows, in the ledger DRAM that the OS took at run time below 4 GiB, which FEL
     addresses. The capacity is the session lifetime's (ten rows per second plus two)."""
     rows, capacity, count = _table(layout, copied)
+    if lifetime_seconds is not None:
+        require(capacity == report.lifetime.thermal_rows(lifetime_seconds),
+                'Thermal table capacity differs from the admitted session.')
     require(report.lifetime.thermal_rows(2) <= capacity <= report.MAX_ROWS and 0 < count <= capacity and
             rows % 4096 == 0 and 0x42200000 <= rows and rows + capacity * report.ROW_BYTES <= 1 << 32,
             'Thermal table extent differs.')

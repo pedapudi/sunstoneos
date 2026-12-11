@@ -110,8 +110,10 @@ span match.
 
 `nbg_assembly_requirements` validates the supported profile and all relocations
 using temporary address bases. It returns payload sizes, minimum reservations,
-and allocation sizes rounded to 4 KiB. The total reservation is limited to
-256 MiB. It allocates no memory and leaves the result unchanged on refusal.
+and allocation sizes rounded to 4 KiB. Each size must fit the plan's 32-bit
+fields. The rounded allocations share the 32-bit device address space with
+the low reserved range and VIP SRAM. The function allocates no memory and
+leaves the result unchanged on refusal.
 
 `nbg_assemble` accepts six buffer slots with the calculated sizes. An empty
 working pool requires `{NULL, 0, 0}` and causes no allocation or memory access.

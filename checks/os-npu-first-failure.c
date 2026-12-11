@@ -23,6 +23,7 @@ static unsigned mode,live_value=1,send_calls,collect_calls,board_failures;
 static uint32_t first_site,first_value;
 static const void *first_caller;
 static uint64_t now_value=1000;
+static uint64_t application_finish, return_cutoff, sent_until, sent_timeout, ready_at;
 static const uint64_t sent_ticket=UINT64_C(0x123456789abc);
 static jmp_buf suspended;
 _Noreturn void __assert_func(const char *file,int line,const char *function,const char *condition)
@@ -34,7 +35,9 @@ int npu_service_runtime_parked(const struct npu_service *service)
 int board_live(void *context){assert(!context);return (int)live_value;}
 /* A supervised session: the lifetime the NPU service reads (apps/os/lifetime.c, apps/os/sealed.c); it reports no
  * resident progress. */
-unsigned board_session_lifetime(void){return A733_LIFETIME_SUPERVISED;}
+unsigned board_session_lifetime(void){return return_cutoff?A733_LIFETIME_RETURN:A733_LIFETIME_SUPERVISED;}
+uint64_t os_cpu_return_cutoff(void){assert(return_cutoff);return return_cutoff*24;}
+uint64_t os_application_finish_by_us(void){return application_finish;}
 unsigned os_lifetime(void){return A733_LIFETIME_SUPERVISED;}
 void board_service_progress(unsigned service){(void)service;}
 uint32_t board_live_refusal(void){return live_value?0:UINT32_C(1)<<28;}
@@ -56,13 +59,21 @@ int npu_runtime_send(struct npu_runtime *r,unsigned slot,enum npu_service_operat
     assert(op==NPU_SERVICE_LOAD&&model==2&&!timeout);
     ++send_calls;if(mode==1)return 0;*ticket=sent_ticket;return 1;
 }
+int npu_runtime_submit_until(struct npu_runtime *r,unsigned slot,uint64_t timeout,uint64_t until,
+                             TickType_t wait,uint64_t *ticket)
+{
+    assert(r==&npu.device->runtime&&!slot&&!wait&&mode>=20);
+    ++send_calls;sent_timeout=timeout;sent_until=until;*ticket=sent_ticket;return 1;
+}
 int npu_runtime_collect(struct npu_runtime *r,unsigned slot,uint64_t ticket,
                         struct npu_service_reply *reply,TickType_t wait)
 {
     assert(r==&npu.device->runtime&&!slot&&ticket==sent_ticket&&!wait);
-    ++collect_calls;if(mode==2||mode==10)return 0;
+    ++collect_calls;if(mode==2||mode==10||now_value<ready_at)return 0;
     *reply=(struct npu_service_reply){.ticket=ticket,.result=NPU_SERVICE_OK,
         .fault=A733_NPU_NO_FAULT,.state=A733_NPU_READY};
+    if(mode>=20)reply->state=A733_NPU_DONE;
+    if(mode==22){reply->result=NPU_SERVICE_EXPIRED;reply->state=A733_NPU_READY;}
     if(mode==3)++reply->ticket;
     if(mode==4)reply->result=NPU_SERVICE_DENIED;
     if(mode==5)reply->fault=A733_NPU_TIMEOUT;
@@ -84,7 +95,11 @@ static uint64_t last_until;
 int sunstone_deadline_register(void){return 1;}
 uint64_t sunstone_deadline_now_us(void){return now_value;}
 int sunstone_deadline_wait_until(uint64_t until)
-{assert(until>now_value);now_value=last_until=until;++deadline_waits;return 1;}
+{
+    assert(until>now_value);last_until=until;++deadline_waits;
+    if(ready_at&&ready_at<until){now_value=ready_at;return SUNSTONE_DEADLINE_NOTIFIED;}
+    now_value=until;return SUNSTONE_DEADLINE_EXPIRED;
+}
 int board_service_blocked_until(unsigned service,uint64_t until){(void)service;(void)until;return 1;}
 void vTaskSuspend(TaskHandle_t task){assert(!task);longjmp(suspended,1);}
 /* The modeled session grants no performance service (apps/os/perf.c), so a stopped bootstrap suspends. */
@@ -103,12 +118,43 @@ static void emit_record(void)
 {printf("%u %u %u %u\n",first_site,first_value,(uint32_t)os_npu_first_failure.ticket,os_npu_first_failure.operation);}
 static struct npu_runtime_slot slot_zero; /* the slot table is carved at prepare; no runtime is prepared here */
 static struct os_npu_device device; /* what a granted admission takes from the ledger */
+static void submit_deadline(void)
+{
+    static struct npu_service_runtime_state service={.open_timeout_us=1000000};
+    const uint64_t recovery=service.open_timeout_us+A733_NPU_RECOVERY_CANCEL_US;
+    RT.service.runtime=&service;
+    npu.end=10000000;
+    atomic_store(&npu.gate,(npu.end<<3)|ALLOW);
+    if(mode==20) {
+        ready_at=now_value+2500000;
+        assert(call(NPU_SERVICE_SUBMIT,0,3000000)==1);
+        assert(sent_timeout==3000000&&sent_until==npu.end-recovery);
+        assert(now_value==ready_at&&deadline_waits==1&&last_until==npu.end);
+    } else if(mode==21) {
+        application_finish=now_value+recovery;
+        assert(call(NPU_SERVICE_SUBMIT,0,1)==0&&!send_calls&&!collect_calls);
+    } else if(mode==22) {
+        application_finish=now_value+recovery+25;
+        ready_at=now_value+25;
+        assert(call(NPU_SERVICE_SUBMIT,0,UINT64_MAX)==0);
+        assert(sent_timeout==25&&sent_until==ready_at&&last_until==application_finish);
+    } else {
+        return_cutoff=5000000;
+        application_finish=6000000;
+        const uint64_t usable=return_cutoff-OS_NPU_RETIREMENT_MARGIN_TICKS/24;
+        assert(call(NPU_SERVICE_SUBMIT,0,UINT64_MAX)==1);
+        assert(sent_until==usable-recovery&&sent_timeout==sent_until-now_value);
+    }
+    assert(!board_failures&&!atomic_load(&npu.failed));
+    emit_record();
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);npu.device=&device;device.runtime.service.signals=&npu.signals;npu.device->runtime.slot=&slot_zero;mode=(unsigned)strtoul(argv[1],NULL,10);
     npu.started=1;npu.end=1000000;npu.initial_deadline=2000;
     atomic_store(&npu.gate,(UINT64_C(900000)<<3)|ALLOW);
     atomic_store(&npu.device->runtime.slot[0].state,NPU_RUNTIME_READY);
+    if(mode>=20){submit_deadline();return 0;}
     if(mode==10)npu.end=now_value+1;
         if(mode==14)live_value=0;
     if(mode==16)now_value=npu.end;

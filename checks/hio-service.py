@@ -7,6 +7,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
+CHECK_INPUTS = ['apps/os/hio.c', 'include/os_space.h']
 
 
 def main():

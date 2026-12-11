@@ -48,8 +48,11 @@ controller is trusted, as for every PCIe client in this project.
 The driver's host model also exercises a four-entry I/O pair with three
 reads, reverse completion order and queue wrap. The requests span 512 B,
 8 KiB and 12 KiB. A separate case reads 514 pages using two Physical Region
-Page list pages. The model refuses requests over the controller's transfer
-limit and a queue declaration over its entry limit.
+Page list pages. A namespace formatted with 8 KiB logical blocks supplies
+three blocks in a 24 KiB read. The model refuses a queue declaration
+above the controller's entry limit and reads outside the registered and
+controller limits. It also checks that an unlisted active format stops
+initialization before any I/O queue is created.
 
 ## Optional MSI-X wakes the existing owner task
 

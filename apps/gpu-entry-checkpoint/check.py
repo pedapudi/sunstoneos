@@ -46,7 +46,7 @@ class Machine(prior.Machine):
         self.admission_model = False; self.provider_calls = []; self.device_accesses = []
         self.admission = {image.address(n) for n in ('a733_smp_device_preparation_admitted', 'a733_device_memory_ready')}
         self.providers = {}
-        for name in ('a733_native_usb_init', 'a733_pmic_poll', 'pvr_gpu_service_init'):
+        for name in ('a733_native_usb_init', 'a733_native_usb_init_clients', 'a733_pmic_poll', 'pvr_gpu_service_init'):
             try: self.providers[image.address(name)] = name
             except AssertionError: pass  # Link-time garbage collection removed unreachable providers.
         self.events.update(self.admission); self.events.update(self.providers); self.events.add(image.address('platform_exit'))
