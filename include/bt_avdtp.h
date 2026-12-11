@@ -38,7 +38,7 @@ struct bt_avdtp {
     uint64_t next_serial, dropped, invalid, gaps;
     uint64_t source_setup_by, request_by, remote_endpoints, media_retired;
     struct bt_avdtp_rtp rtp;
-    uint8_t capabilities[4], configuration[4], response[BT_AVDTP_RESPONSE];
+    uint8_t capabilities[4], configuration[4], source_sbc_endpoint[4], response[BT_AVDTP_RESPONSE];
     unsigned response_length, int_seid, closing, sequence_valid;
     unsigned initialized, lower_checked;
     uint8_t source, incoming, source_phase, remote_seid, label, request;
@@ -72,7 +72,11 @@ int bt_avdtp_init_receiver(struct bt_avdtp *,struct bt_l2cap *,const uint8_t cap
  * the caller's RTP sequence, sample timestamp and synchronization source. */
 int bt_avdtp_init_source(struct bt_avdtp *,struct bt_l2cap *,const uint8_t capabilities[4],uint64_t response_us,
     int (*policy)(void *,uint64_t,uint16_t,unsigned),void *context);
-int bt_avdtp_connect(struct bt_avdtp *,uint64_t link,const struct bt_avdtp_rtp *,uint64_t deadline);
+/* A fixed endpoint uses one value per SBC format field and a valid bitpool
+ * range for those values. NULL leaves endpoint selection open. */
+int bt_avdtp_sbc_endpoint_valid(const uint8_t capabilities[4],const uint8_t endpoint[4]);
+int bt_avdtp_connect(struct bt_avdtp *,uint64_t link,const struct bt_avdtp_rtp *,
+                     const uint8_t endpoint[4],uint64_t deadline);
 /* Install beneath the RFCOMM registry like bt_sdp_server_admit. Incoming
  * PSM0x19 reserves the next channel generation as the signaling channel of
  * the only admitted link, then as its media channel after an accepted OPEN.

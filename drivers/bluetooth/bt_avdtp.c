@@ -70,9 +70,11 @@ int bt_avdtp_init_source(struct bt_avdtp *q,struct bt_l2cap *l,const uint8_t cap
 {
     return init(q,l,caps,response_us,policy,context,NULL,0,NULL,1);
 }
-int bt_avdtp_connect(struct bt_avdtp *q,uint64_t link,const struct bt_avdtp_rtp *rtp,uint64_t deadline)
+int bt_avdtp_connect(struct bt_avdtp *q,uint64_t link,const struct bt_avdtp_rtp *rtp,
+    const uint8_t endpoint[4],uint64_t deadline)
 {
     if(!q || !q->initialized || !q->source || !rtp || q->closing || q->error ||
+       (endpoint && !bt_avdtp_sbc_endpoint_valid(q->capabilities,endpoint)) ||
        q->l2cap->state!=BT_L2CAP_ACTIVE || !disjoint(q))return -1;
     if(q->signal)return 0;
     uint64_t id;
@@ -81,6 +83,8 @@ int bt_avdtp_connect(struct bt_avdtp *q,uint64_t link,const struct bt_avdtp_rtp 
         q->signal=id;
         q->link=link;
         q->rtp=*rtp;
+        for(unsigned i=0;i<sizeof(q->source_sbc_endpoint);++i)
+            q->source_sbc_endpoint[i]=endpoint?endpoint[i]:0;
         q->source_setup_by=deadline;
         q->source_phase=SOURCE_DISCOVER;
         q->incoming=0;
@@ -128,9 +132,8 @@ static void reject2(struct bt_avdtp *q,unsigned label,unsigned signal,unsigned f
 {const uint8_t p[]={(uint8_t)first,(uint8_t)code};reply(q,label,REJECT,signal,p,2);}
 /* One bit of each SBC field, contained in the capabilities, and an ordered
  * bitpool range inside the advertised range. Returns an A2DP error code. */
-static unsigned sbc(const struct bt_avdtp *q,const uint8_t *c)
+static unsigned sbc(const uint8_t *k,const uint8_t *c)
 {
-    const uint8_t *k=q->capabilities;
     if(!single(c[0]>>4))return INVALID_SAMPLING_FREQUENCY;
     if(!(c[0]&k[0]&0xf0))return NOT_SUPPORTED_SAMPLING_FREQUENCY;
     if(!single(c[0]&15))return INVALID_CHANNEL_MODE;
@@ -145,6 +148,16 @@ static unsigned sbc(const struct bt_avdtp *q,const uint8_t *c)
     if(c[3]>250 || c[3]<c[2])return INVALID_MAXIMUM_BITPOOL;
     if(c[3]>k[3])return NOT_SUPPORTED_MAXIMUM_BITPOOL;
     return 0;
+}
+/* SBC frame packing limits bitpool by channel mode and subband count. */
+static unsigned bitpool_limit(unsigned mode,unsigned subbands)
+{
+    return (mode&12?16u:32u)*(subbands==4?8u:4u);
+}
+int bt_avdtp_sbc_endpoint_valid(const uint8_t capabilities[4],const uint8_t endpoint[4])
+{
+    return capabilities && endpoint && !sbc(capabilities,endpoint) &&
+        endpoint[3]<=bitpool_limit(endpoint[0]&15,endpoint[1]&12);
 }
 /* Requested service capabilities: exactly media transport and an SBC codec.
  * On failure *category names the first offending category. */
@@ -162,7 +175,7 @@ static unsigned configuration(const struct bt_avdtp *q,const uint8_t *p,unsigned
         if(length<2 || v[0]!=0)return UNSUPPORTED_CONFIGURATION;
         if(v[1]!=0)return NOT_SUPPORTED_CODEC_TYPE;
         if(length!=6)return BAD_PAYLOAD_FORMAT;
-        unsigned error=sbc(q,v+2);if(error)return error;
+        unsigned error=sbc(q->capabilities,v+2);if(error)return error;
         cp(out,v+2,4);
     }
     if(!(seen&2)){*category=1;return INVALID_CAPABILITIES;}
@@ -245,19 +258,24 @@ static int choose_sbc(struct bt_avdtp *q,const uint8_t *p,unsigned n)
         i+=2+length;
     }
     if(!transport || !peer)return 0;
+    if(q->source_sbc_endpoint[0]) {
+        for(unsigned i=0;i<sizeof(q->source_sbc_endpoint);++i)
+            if(peer[i]!=q->source_sbc_endpoint[i])return 0;
+        cp(q->configuration,peer,sizeof(q->configuration));
+        return 1;
+    }
     const unsigned first=peer[0]&q->capabilities[0],second=peer[1]&q->capabilities[1];
-    const unsigned mode=lowest_bit(first&15),subbands=lowest_bit(second&12)==4?8:4;
-    /* SBC frame packing limits bitpool by channel mode and subband count. */
-    unsigned max_pool=(mode&12?16:32)*subbands;
+    const unsigned mode=lowest_bit(first&15),subbands=lowest_bit(second&12);
+    unsigned max_pool=bitpool_limit(mode,subbands);
     if(peer[3]<max_pool)max_pool=peer[3];
     if(q->capabilities[3]<max_pool)max_pool=q->capabilities[3];
     const uint8_t c[]={
         (uint8_t)(lowest_bit(first&0xf0)|mode),
-        (uint8_t)(lowest_bit(second&0xf0)|lowest_bit(second&12)|lowest_bit(second&3)),
+        (uint8_t)(lowest_bit(second&0xf0)|subbands|lowest_bit(second&3)),
         peer[2]>q->capabilities[2]?peer[2]:q->capabilities[2],
         (uint8_t)max_pool,
     };
-    if(sbc(q,c))return 0;
+    if(sbc(q->capabilities,c))return 0;
     cp(q->configuration,c,sizeof(c));
     return 1;
 }

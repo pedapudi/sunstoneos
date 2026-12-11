@@ -78,10 +78,18 @@ int bt_sdp_begin(struct bt_sdp *s, struct bt_l2cap *q, uint64_t link, uint16_t u
     return -1;
 }
 
-int os_classic_audio_begin(unsigned profile, uint64_t link, uint64_t deadline)
+int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4])
+{
+    (void)profile;
+    assert(!(endpoint[0] | endpoint[1] | endpoint[2] | endpoint[3]));
+    return 1;
+}
+
+int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline)
 {
     (void)profile;
     (void)link;
+    (void)endpoint;
     (void)deadline;
     assert(!"No audio worker may start without a live ACL");
     return -1;

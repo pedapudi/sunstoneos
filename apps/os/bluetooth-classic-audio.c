@@ -10,6 +10,9 @@
 /* Bluetooth AVRCP 1.6.3 section 6.2, T_RCP(100). */
 #define AVRCP_RESPONSE_US UINT64_C(100000)
 enum { FIRST_SERVICE_RECORD_HANDLE = 0x10000 };
+/* A2DP 1.3 mandatory SBC sink formats and bitpool bounds. Source
+ * selection intersects the same supported formats with the remote SEP. */
+static const uint8_t sbc_capabilities[] = {0x3f, 0xff, 2, 250};
 
 static struct {
     struct bt_l2cap *lower;
@@ -109,18 +112,15 @@ int os_classic_audio_init(struct bt_l2cap *lower,
     audio.context = context;
     audio.sessions = os_owner_memory((uint64_t)d->links * sizeof(*audio.sessions), 0, 0);
     if (!audio.sessions) return -1;
-    /* A2DP 1.3 SBC mandatory sink format mask and bitpool bounds. Source
-     * selection intersects the same supported formats with the remote SEP. */
-    const uint8_t capabilities[] = {0x3f, 0xff, 2, 250};
     if (d->profiles & SS_CLASSIC_A2DP_SOURCE) {
         audio.source = os_owner_memory(sizeof(*audio.source), 0, 0);
-        if (!audio.source || bt_avdtp_init_source(audio.source, lower, capabilities,
+        if (!audio.source || bt_avdtp_init_source(audio.source, lower, sbc_capabilities,
                                                   AVDTP_RESPONSE_US, policy, NULL) != 1)
             return -1;
     }
     if (d->profiles & SS_CLASSIC_A2DP_SINK) {
         audio.sink = os_owner_memory(sizeof(*audio.sink), 0, 0);
-        if (!audio.sink || bt_avdtp_init_receiver(audio.sink, lower, capabilities,
+        if (!audio.sink || bt_avdtp_init_receiver(audio.sink, lower, sbc_capabilities,
                                                   AVDTP_RESPONSE_US, policy, audio_received, NULL) != 1)
             return -1;
     }
@@ -133,7 +133,14 @@ int os_classic_audio_init(struct bt_l2cap *lower,
     return 1;
 }
 
-int os_classic_audio_begin(unsigned profile, uint64_t link, uint64_t deadline)
+int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4])
+{
+    if (!(endpoint[0] | endpoint[1] | endpoint[2] | endpoint[3]))
+        return 1;
+    return profile == SS_CLASSIC_A2DP_SOURCE && bt_avdtp_sbc_endpoint_valid(sbc_capabilities, endpoint);
+}
+
+int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline)
 {
     if (!audio.lower || !link || (audio.profile && (audio.profile != profile || audio.link != link)))
         return -1;
@@ -172,7 +179,7 @@ int os_classic_audio_begin(unsigned profile, uint64_t link, uint64_t deadline)
         const struct bt_avdtp_rtp rtp = {.ssrc = (uint32_t)seed,
                                          .timestamp = (uint32_t)(seed >> 16),
                                          .sequence = (uint16_t)seed};
-        return bt_avdtp_connect(audio.source, link, &rtp, deadline);
+        return bt_avdtp_connect(audio.source, link, &rtp, endpoint[0] ? endpoint : NULL, deadline);
     }
     if (profile == SS_CLASSIC_AVRCP)
         return audio.control->channel ? 1 : bt_avrcp_open(audio.control, link, deadline);

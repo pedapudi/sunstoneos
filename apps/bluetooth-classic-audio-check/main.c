@@ -23,10 +23,12 @@ struct fixture_result {
     uint32_t status, profile, connected, encrypted, bonded, restored, disconnected;
     uint32_t configuration, media_bytes, media_frames, transmitted, avrcp_commands;
     uint64_t elapsed_us, connected_us, media_us;
+    uint8_t sbc_configuration[CONFIGURATION_BYTES];
+    uint32_t configuration_payload;
 };
 
 _Static_assert(sizeof(struct fixture_input) == 18, "inquiry input");
-_Static_assert(sizeof(struct fixture_result) == 72, "host result");
+_Static_assert(sizeof(struct fixture_result) == 80, "host result");
 
 static uint64_t now(void)
 {
@@ -58,8 +60,11 @@ static unsigned event_status(struct fixture_result *out, const struct ss_classic
         out->connected_us = now() - started;
         break;
     case SS_CLASSIC_AUDIO_CONFIG:
+        out->configuration_payload = event->status;
+        if (event->length == CONFIGURATION_BYTES)
+            memcpy(out->sbc_configuration, event->data, CONFIGURATION_BYTES);
         if (!fixture || !out->connected || event->length != CONFIGURATION_BYTES ||
-            memcmp(event->data, fixture, CONFIGURATION_BYTES)) return 6;
+            memcmp(out->sbc_configuration, fixture, CONFIGURATION_BYTES)) return 6;
         if (out->profile == SS_CLASSIC_A2DP_SOURCE && event->status < compressed)
             return 7;
         ++out->configuration;
@@ -133,7 +138,9 @@ void bluetooth_classic_audio_check_main(const struct ss_grant *grant)
         ss_fail(2);
     }
 
-    const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
+    struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
+    if (out.profile == SS_CLASSIC_A2DP_SOURCE)
+        memcpy(peer.source_sbc_endpoint, fixture, sizeof(peer.source_sbc_endpoint));
     const uint64_t run_by = grant->finish_by_us - CLOSE_US;
     int requested = 0, closing = 0;
     unsigned submitted = 0;

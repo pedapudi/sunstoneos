@@ -371,7 +371,8 @@ static int secure_link(void)
     memset(&bond, 0, sizeof(bond));
     if (r != 1) return r;
     if (classic.profile & AUDIO_PROFILES) {
-        r = os_classic_audio_begin(classic.profile, classic.link, classic.operation_by);
+        r = os_classic_audio_begin(classic.profile, classic.link, classic.peer.source_sbc_endpoint,
+                                   classic.operation_by);
         if (r == 1) classic.state = OPENING;
         return r;
     }
@@ -837,6 +838,7 @@ static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_p
         peer->page_scan_mode > 2 || peer->role_switch > 1 || peer->allow_just_works > 1 ||
         peer->accept_hid_channels > 1 ||
         (peer->accept_hid_channels && (profile != SS_CLASSIC_HID || d->channels < 3)) ||
+        !os_classic_audio_endpoint_valid(profile, peer->source_sbc_endpoint) ||
         peer->minimum_security < 2 || peer->minimum_security > 3 || peer->pin[16])
         return -1;
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST) return 0;

@@ -2,14 +2,16 @@
 
 import struct
 
-RESULT = struct.Struct('<12I3Q')
+RESULT = struct.Struct('<12I3Q4sI')
 FIELDS = ('status', 'profile', 'connected', 'encrypted', 'bonded', 'restored', 'disconnected',
           'configuration', 'media_bytes', 'media_frames', 'transmitted', 'avrcp_commands',
-          'elapsed_us', 'connected_us', 'media_us')
+          'elapsed_us', 'connected_us', 'media_us', 'sbc_configuration', 'configuration_payload')
 
 
 def decode(payload):
-    return dict(zip(FIELDS, RESULT.unpack(payload)))
+    result = dict(zip(FIELDS, RESULT.unpack(payload)))
+    result['sbc_configuration'] = result['sbc_configuration'].hex()
+    return result
 
 
 def failures(result):

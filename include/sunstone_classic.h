@@ -116,6 +116,9 @@ struct ss_classic_peer {
     uint8_t allow_just_works, minimum_security;
     uint8_t pin[17];
     uint8_t accept_hid_channels;
+    /* A2DP Source only. Match this exact advertised SBC endpoint format.
+     * All zero selects any compatible endpoint. */
+    uint8_t source_sbc_endpoint[4];
 };
 
 /* Start an outgoing Classic ACL and select a profile on the existing radio task.

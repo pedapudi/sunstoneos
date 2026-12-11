@@ -12,7 +12,8 @@ int os_classic_audio_init(struct bt_l2cap *,
                           int (*publish)(enum ss_classic_event_type, unsigned status,
                                          unsigned restored, const void *, size_t),
                           int (*authorize)(void *, uint64_t, uint16_t, unsigned), void *context);
-int os_classic_audio_begin(unsigned profile, uint64_t link, uint64_t deadline);
+int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4]);
+int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline);
 int os_classic_audio_admit(uint64_t link, uint16_t psm, unsigned incoming);
 /* Called after L2CAP. 1 means connected and announced, 0 means waiting,
  * and -1 is an error. A peer close is observable through disconnected. */

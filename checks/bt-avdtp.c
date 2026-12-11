@@ -354,18 +354,25 @@ static void complete_source_channel(struct local *d,unsigned cid,unsigned remote
     signal_in(&d->lower,L2CAP_DISCONN_RSP,close->ident,answer,sizeof(answer));
 }
 
-static void source_stream(void)
+static void source_stream(unsigned exact)
 {
     static struct local d;
     start_role(&d,1);
     const struct bt_avdtp_rtp rtp={.ssrc=0x42878a61,.sequence=UINT16_MAX,.timestamp=UINT32_MAX-127};
-    assert(bt_avdtp_connect(&d.sink,d.lower.link,&rtp,100000)==1);
+    const uint8_t endpoint[]={0x21,0x15,2,53};
+    const uint8_t invalid_frequency[]={0x31,0x15,2,53};
+    const uint8_t invalid_pool[]={0x28,0x19,2,65}; /* Mono with four subbands. */
+    assert(!bt_avdtp_sbc_endpoint_valid(d.sink.capabilities,invalid_frequency));
+    assert(!bt_avdtp_sbc_endpoint_valid(capabilities,invalid_pool));
+    assert(bt_avdtp_connect(&d.sink,d.lower.link,&rtp,invalid_frequency,100000)==-1);
+    assert(bt_avdtp_connect(&d.sink,d.lower.link,&rtp,exact?endpoint:NULL,100000)==1);
     const unsigned signal_remote=0x72,media_remote=0x73,mtu=256;
     const unsigned signaling=accept_outgoing(&d,signal_remote,mtu);
     const uint8_t discover[]={0,1};
     source_output(&d,signal_remote,discover,sizeof(discover));
-    /* A source endpoint and an occupied sink are skipped. The first free
-     * sink offers AAC only, so discovery continues to the second free sink. */
+    /* A source endpoint and an occupied sink are skipped. Skip the first
+     * free sink if it offers AAC only, or if its generic SBC capabilities
+     * overlap the fixed endpoint configuration without matching it. */
     const uint8_t endpoints[]={2,1,4,0,10,8,12,8,16,8};
     incoming_pdu(&d.lower,signaling,endpoints,sizeof(endpoints),0);
     const uint8_t first_caps[]={0x10,2,12};
@@ -374,12 +381,14 @@ static void source_stream(void)
     incoming_pdu(&d.lower,signaling,wrong_caps,sizeof(wrong_caps),0);
     quiet(&d);
     const uint8_t aac[]={0x12,2,1,0,7,6,0,2,0,0,0,0};
-    incoming_pdu(&d.lower,signaling,aac,sizeof(aac),0);
+    const uint8_t generic[]={0x12,2,1,0,7,6,0,0,0x3f,0xff,2,53};
+    incoming_pdu(&d.lower,signaling,exact?generic:aac,sizeof(generic),0);
     const uint8_t next_caps[]={0x20,2,16};
     source_output(&d,signal_remote,next_caps,sizeof(next_caps));
     const uint8_t sbc_caps[]={0x22,2,1,0,7,6,0,0,0x3f,0xff,3,35};
-    incoming_pdu(&d.lower,signaling,sbc_caps,sizeof(sbc_caps),0);
-    const uint8_t set[]={0x30,3,16,4,1,0,7,6,0,0,0x21,0x15,3,35};
+    const uint8_t fixed_caps[]={0x22,2,1,0,7,6,0,0,endpoint[0],endpoint[1],endpoint[2],endpoint[3]};
+    incoming_pdu(&d.lower,signaling,exact?fixed_caps:sbc_caps,sizeof(sbc_caps),0);
+    const uint8_t set[]={0x30,3,16,4,1,0,7,6,0,0,0x21,0x15,exact?2:3,exact?53:35};
     source_output(&d,signal_remote,set,sizeof(set));
     const uint8_t set_ok[]={0x32,3};
     incoming_pdu(&d.lower,signaling,set_ok,sizeof(set_ok),0);
@@ -428,7 +437,8 @@ static void source_stream(void)
     complete_source_channel(&d,signaling,signal_remote);
     for(unsigned i=0;i<20 && d.sink.signal;++i)apoll(&d);
     assert(!d.sink.signal && !d.sink.media && apoll_result(&d)==0);
-    puts("AVDTP source negotiated SBC, sent two decodable RTP packets and closed both channels");
+    puts(exact ? "AVDTP source skipped an earlier compatible SBC endpoint and selected the exact endpoint" :
+                 "AVDTP source negotiated SBC, sent two decodable RTP packets and closed both channels");
 }
 
 static void audio_records(void)
@@ -496,7 +506,8 @@ int main(int argc,char **argv)
         return 0;
     }
     assert(argc==1);
-    source_stream();
+    source_stream(0);
+    source_stream(1);
     audio_records();
     direct_audio_delivery();
     signaling_and_media();local_close();refusals();
