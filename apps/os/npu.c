@@ -1,4 +1,5 @@
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
@@ -108,7 +109,8 @@ static void meta_release(struct npu_meta *m,void *block,size_t bytes)
 }
 static struct npu_meta *meta_init(struct umem *ledger)
 {
-    meta_state.meta.allocate=meta_allocate;meta_state.meta.release=meta_release;
+    meta_state.meta.allocate=SS_STACK_BIND(npu_meta.allocate, meta_allocate);
+    meta_state.meta.release=SS_STACK_BIND(npu_meta.release, meta_release);
     meta_state.ledger=ledger;meta_state.newest=NULL;
     return &meta_state.meta;
 }
@@ -989,7 +991,7 @@ int os_npu_pool_prepare(struct umem *led,uint16_t owner)
     (void)clock_now(&reserve_end);
     struct npu_runtime_config config={.models=models,.count=model_count,.slots=slots,.bounds=bounds,.cpu=(uintptr_t)base,
         .physical=base,.bytes=bytes,.register_cpu=0x03600000,
-        .register_physical=0x03600000,.fatal=fatal,.meta=meta,.now_us=prepare_clock};
+        .register_physical=0x03600000,.fatal=SS_STACK_BIND(npu_native.fatal, fatal),.meta=meta,.now_us=prepare_clock};
     uint64_t layout_begin=0,layout_end=0;
     (void)clock_now(&layout_begin);
     const int layout_ok=npu_runtime_prepare(&RT,&config);
@@ -1034,7 +1036,7 @@ int os_npu_start(void)
     /* Not granted: no binding, task, interrupt or register access. */
     if(!os_granted(OS_GRANT_NPU))return 1;
     if(!os_quiesce_register(&npu_quiesce))return REFUSE();
-    if(!ss_npu_service_bind_event(sdk_notify,NULL))return REFUSE();
+    if(!ss_npu_service_bind_event(SS_STACK_BIND(npu_mailbox.notify, sdk_notify),NULL))return REFUSE();
     const struct os_session *s=os_session_admitted();
     if(!s)return REFUSE();
     if(npu.attempted)return REFUSE();
@@ -1073,7 +1075,7 @@ int os_npu_start(void)
     if(!os_npu_irq_bind(&RT))return REFUSE();
     /* The synchronous service restarts after a CLOSE and its local stop (os_npu_reopen). The ring does not: its queue and
      * idle power owner are claimed once (docs/designs/npu-lifecycle.md). */
-    if(!os_npu_session_queued(g)&&!npu_runtime_restart_enable(&RT,os_npu_irq_restart))return REFUSE();
+    if(!os_npu_session_queued(g)&&!npu_runtime_restart_enable(&RT,SS_STACK_BIND(npu_service.restart_irq, os_npu_irq_restart)))return REFUSE();
     if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT))return REFUSE();
     if(npu.end>(UINT64_MAX>>3)-5000000||!clock_now(&now))return REFUSE();
     if(now>=npu.end)return REFUSE();

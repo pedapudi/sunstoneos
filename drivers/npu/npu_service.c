@@ -1,4 +1,5 @@
 #include "npu_arch.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_stack.h"
 #include "npu_service.h"
 #include "sunstone_crumb.h"
@@ -64,7 +65,7 @@ static int service_wait(struct npu_service *s)
     const int busy=active(c->state);
     if(busy){
         const int cancel=c->state==A733_NPU_CANCEL_ASSERTED||c->state==A733_NPU_CANCEL_WAIT;
-        const uint64_t elapsed=s->ops.microseconds(s->cookie)-(cancel?c->cancel_start:c->start);
+        const uint64_t elapsed=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie)-(cancel?c->cancel_start:c->start);
         const uint64_t budget=cancel?c->cancel_timeout:c->timeout;
         until=now+(elapsed<budget?budget-elapsed:0);
         /* After an event, full-idle/drain and cancellation acknowledgments
@@ -72,7 +73,7 @@ static int service_wait(struct npu_service *s)
         if(c->irq_seen||cancel){
             uint64_t retry=now+REGISTER_RETRY_US;
             if(c->state==A733_NPU_CANCEL_ASSERTED){
-                const uint64_t held=s->ops.microseconds(s->cookie)-c->cancel_asserted_us;
+                const uint64_t held=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie)-c->cancel_asserted_us;
                 retry=now+(held<101?101-held:0);
             }
             if(retry<until)until=retry;
@@ -120,7 +121,7 @@ static int irq_call(struct npu_service *s, unsigned which, int (*call)(void *))
         irq_fault(s);
         return -1;
     }
-    int result = call(s->irq_cookie);
+    int result = SS_STACK_CALL(npu_irq_dispatch.call, call)(s->irq_cookie);
     if (!result) {
         if (!(s->irq_waiting & bit)) {
 #ifdef SUNSTONE_A733_OS
@@ -207,33 +208,33 @@ static int diagnostic_active(struct npu_service *s)
     for(unsigned i=0;i<3;++i) {
         struct npu_service_activity_sample *sample=&d->samples[i];
         if(!diagnostic_live(s))return 0;
-        sample->time_us=s->ops.microseconds(s->cookie);
+        sample->time_us=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
         sample->job_ticket=s->job_ticket;sample->state=c->state;
         if(sample->time_us-d->trigger_us>2000)return diagnostic_fault_value(s,A733_NPU_TIMEOUT,sample->time_us-d->trigger_us,i);
-        if(!s->ops.read(s->cookie,4,&sample->idle))return diagnostic_fault_value(s,A733_NPU_IO,4,i);
-        if(!s->ops.read(s->cookie,0x660,&sample->frontend[0]))return diagnostic_fault_value(s,A733_NPU_IO,0x660,i);
-        if(!s->ops.read(s->cookie,0x660,&sample->frontend[1]))return diagnostic_fault_value(s,A733_NPU_IO,0x660,i);
-        if(!s->ops.read(s->cookie,0x664,&sample->fetch[0]))return diagnostic_fault_value(s,A733_NPU_IO,0x664,i);
-        if(!s->ops.read(s->cookie,0x664,&sample->fetch[1]))return diagnostic_fault_value(s,A733_NPU_IO,0x664,i);
+        if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,4,&sample->idle))return diagnostic_fault_value(s,A733_NPU_IO,4,i);
+        if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,0x660,&sample->frontend[0]))return diagnostic_fault_value(s,A733_NPU_IO,0x660,i);
+        if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,0x660,&sample->frontend[1]))return diagnostic_fault_value(s,A733_NPU_IO,0x660,i);
+        if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,0x664,&sample->fetch[0]))return diagnostic_fault_value(s,A733_NPU_IO,0x664,i);
+        if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,0x664,&sample->fetch[1]))return diagnostic_fault_value(s,A733_NPU_IO,0x664,i);
         if(sample->state!=A733_NPU_RUNNING)return diagnostic_fault_value(s,A733_NPU_REGISTER,sample->state,i);
         if(sample->job_ticket!=d->job_ticket)return diagnostic_fault_value(s,A733_NPU_IRQ,sample->job_ticket,i);
         if(sample->idle&1)return diagnostic_fault_value(s,A733_NPU_NOT_IDLE,sample->idle,i);
         for(unsigned j=0;j<2;++j)if((sample->fetch[j]&7) || sample->fetch[j]<command->device ||
             (uint64_t)sample->fetch[j]>=command->device+command->readable_bytes)
                 return diagnostic_fault_value(s,A733_NPU_REGISTER,sample->fetch[j],i);
-        if(i!=2)s->ops.delay(s->cookie,101);
+        if(i!=2)SS_STACK_CALL(npu_controller_ops.delay, s->ops.delay)(s->cookie,101);
     }
-    uint64_t now=s->ops.microseconds(s->cookie);
+    uint64_t now=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
     if(now-d->trigger_us>2000)return diagnostic_fault_value(s,A733_NPU_TIMEOUT,now-d->trigger_us,2);
     /* A pre-existing cancel acknowledgment cannot authorize this request. */
     uint32_t cancel;
-    if(!s->ops.read(s->cookie,0x3a8,&cancel))return diagnostic_fault_value(s,A733_NPU_IO,0x3a8,2);
+    if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,0x3a8,&cancel))return diagnostic_fault_value(s,A733_NPU_IO,0x3a8,2);
     if(cancel&16)return diagnostic_fault_value(s,A733_NPU_REGISTER,cancel,2);
     pending=atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire);
     if(pending)return diagnostic_fault_value(s,A733_NPU_IRQ,pending,2);
     receipts=atomic_load_explicit(&d->irq_receipts,memory_order_acquire);
     if(receipts!=d->accounted_receipts)return diagnostic_fault_value(s,A733_NPU_IRQ,receipts,2);
-    now=s->ops.microseconds(s->cookie);
+    now=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
     if(now-d->trigger_us>5000)return diagnostic_fault_value(s,A733_NPU_TIMEOUT,now-d->trigger_us,2);
     d->proven=1;sunstone_crumb(SUNSTONE_CRUMB_NPU_CANCEL_PROVEN,(uint32_t)d->job_ticket);return 1;
 }
@@ -316,14 +317,14 @@ SERVICE_INLINE int irq_progress(struct npu_service *s)
     a733_npu_advance(&s->controller,!!(pending&IRQ_EVENT));
 #ifdef SUNSTONE_NPU_ACTIVE_CANCEL
     if(diagnostic && before==A733_NPU_CANCEL_ASSERTED && s->controller.state==A733_NPU_CANCEL_WAIT)
-        diagnostic->cancel_released_us=s->ops.microseconds(s->cookie);
+        diagnostic->cancel_released_us=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
     if(diagnostic && s->controller.state==A733_NPU_CANCELED) {
         if(!diagnostic->proven || s->job_ticket!=diagnostic->job_ticket ||
            !diagnostic->cancel_released_us)diagnostic_fault(s,A733_NPU_IRQ);
         else if(!diagnostic->canceled) {
-            if(!s->ops.read(s->cookie,0x3a8,&diagnostic->cancel_status))diagnostic_fault(s,A733_NPU_IO);
+            if(!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie,0x3a8,&diagnostic->cancel_status))diagnostic_fault(s,A733_NPU_IO);
             diagnostic->cancel_idle=s->controller.last_idle;
-            diagnostic->cancel_done_us=s->ops.microseconds(s->cookie);
+            diagnostic->cancel_done_us=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
             if((diagnostic->cancel_status&24)!=16)
                 diagnostic_fault_value(s,A733_NPU_REGISTER,diagnostic->cancel_status,3);
             else if(diagnostic->cancel_idle!=UINT32_C(0x7fffffff))
@@ -407,7 +408,7 @@ static enum npu_service_result execute(struct npu_service *s,
             taskENTER_CRITICAL();
             int ready=!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire) &&
                 atomic_load_explicit(&s->activation_state,memory_order_acquire)==SERVICE_ACTIVE &&
-                !s->irq_retained && s->restart_ready(s->activation.context)==1;
+                !s->irq_retained && SS_STACK_CALL(npu_service.restart_ready, s->restart_ready)(s->activation.context)==1;
             s->reopening=0;
             if(ready)atomic_store_explicit(&s->signals->irq_stopped,0,memory_order_release);
             taskEXIT_CRITICAL();
@@ -457,7 +458,7 @@ static enum npu_service_result execute(struct npu_service *s,
             if(s->cancel_diagnostic && r->command==s->cancel_diagnostic->command) {
                 struct npu_service_cancel_diagnostic *d=s->cancel_diagnostic;
                 d->job_ticket=m->ticket;d->started=1;d->trigger_us=d->trigger(d->cookie);
-                uint64_t elapsed=s->ops.microseconds(s->cookie)-d->trigger_us;
+                uint64_t elapsed=SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie)-d->trigger_us;
                 if(!d->trigger_us || elapsed>2000) {
                     diagnostic_fault_value(s,A733_NPU_TIMEOUT,elapsed,3);return NPU_SERVICE_FAULT;
                 }
@@ -602,7 +603,7 @@ SERVICE_INLINE enum npu_service_result execute_shared(struct npu_service *s,
                 taskENTER_CRITICAL();
                 const int ready = !atomic_load_explicit(&s->signals->irq_pending, memory_order_acquire) &&
                     atomic_load_explicit(&s->activation_state, memory_order_acquire) == SERVICE_ACTIVE &&
-                    !s->irq_retained && s->restart_ready(s->activation.context) == 1;
+                    !s->irq_retained && SS_STACK_CALL(npu_service.restart_ready, s->restart_ready)(s->activation.context) == 1;
                 s->reopening = 0;
                 if (ready) atomic_store_explicit(&s->signals->irq_stopped, 0, memory_order_release);
                 taskEXIT_CRITICAL();
@@ -760,7 +761,7 @@ static enum npu_service_result execute_runtime(struct npu_service *s,
         unsigned canceled = 0;
         enum npu_service_result result = execute_shared(s, m, &canceled, closed);
         if (r->operation == NPU_SERVICE_CLOSE && result == NPU_SERVICE_OK)
-            rt->hooks.closed(rt->context, m->client);
+            SS_STACK_CALL(npu_runtime_hooks.closed, rt->hooks.closed)(rt->context, m->client);
         return result;
     }
     case NPU_SERVICE_LOAD: case NPU_SERVICE_SUBMIT: break;
@@ -773,7 +774,7 @@ static enum npu_service_result execute_runtime(struct npu_service *s,
         (!r->command || r->command >= s->command_count ||
          !command_allowed(s, m->client, r->command))) return NPU_SERVICE_DENIED;
     enum npu_service_result result = NPU_SERVICE_INVALID;
-    if (!rt->hooks.request(rt->context, m->client, r, &result)) return result;
+    if (!SS_STACK_CALL(npu_runtime_hooks.request, rt->hooks.request)(rt->context, m->client, r, &result)) return result;
     member->state = MEMBER_QUEUED; member->wait = *m; member->has_wait = 1;
     member->job_ticket = r->operation == NPU_SERVICE_SUBMIT ? m->ticket : 0;
     return SERVICE_HELD;
@@ -799,8 +800,8 @@ static void resume(struct npu_service *s)
     taskENTER_CRITICAL();
     unsigned expected=SERVICE_RESUMING;
     int ready=!atomic_load_explicit(&s->signals->irq_pending,memory_order_acquire) &&
-        !s->irq_retained && s->restart_ready(s->activation.context)==1 &&
-        s->restart_irq(s->irq_cookie)==1 && s->restart_ready(s->activation.context)==1;
+        !s->irq_retained && SS_STACK_CALL(npu_service.restart_ready, s->restart_ready)(s->activation.context)==1 &&
+        SS_STACK_CALL(npu_service.restart_irq, s->restart_irq)(s->irq_cookie)==1 && SS_STACK_CALL(npu_service.restart_ready, s->restart_ready)(s->activation.context)==1;
     if(ready) {
         s->restart_reaped=0;s->reopening=1;
         ready=atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,SERVICE_ACTIVE,
@@ -820,10 +821,10 @@ static void runtime_settle(struct npu_service *s)
     if ((c->state == A733_NPU_DONE || c->state == A733_NPU_CANCELED) && s->running != NPU_SERVICE_NONE) {
         void *token; int stopped;
         unsigned client = s->running;
-        if(__builtin_expect(s->observe!=NULL,0))s->observe(s->observe_cookie,s,2);
+        if(__builtin_expect(s->observe!=NULL,0))SS_STACK_CALL(npu_service.observe, s->observe)(s->observe_cookie,s,2);
         if (a733_npu_reap(c, &token, &stopped)) {
             s->running = NPU_SERVICE_NONE; s->member[client].state = MEMBER_QUEUED;
-            rt->hooks.finished(rt->context, client, stopped ? NPU_SERVICE_CANCELED : NPU_SERVICE_OK);
+            SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, client, stopped ? NPU_SERVICE_CANCELED : NPU_SERVICE_OK);
         }
     }
     if (c->state == A733_NPU_FAULT && c->fault == A733_NPU_MMU && !rt->failed && !c->bootstrap &&
@@ -834,7 +835,7 @@ static void runtime_settle(struct npu_service *s)
          * cancelled and re-initialized and the session goes on. */
         const unsigned client = s->running;
         rt->marks |= NPU_MARK_CAPTURED | NPU_MARK_SETTLE;
-        rt->hooks.finished(rt->context, client, NPU_SERVICE_JOB_FAULT);
+        SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, client, NPU_SERVICE_JOB_FAULT);
         rt->marks |= NPU_MARK_FINISHED;
         s->running = NPU_SERVICE_NONE; s->member[client].state = MEMBER_QUEUED;
         /* The SUBMIT reply stays held, as for a finished job, until the runtime has checked the slot's read-only
@@ -852,7 +853,7 @@ static void runtime_settle(struct npu_service *s)
     }
     if (c->state != A733_NPU_FAULT || rt->failed) return;
     rt->failed = 1;
-    rt->hooks.finished(rt->context, s->running, NPU_SERVICE_FAULT);
+    SS_STACK_CALL(npu_runtime_hooks.finished, rt->hooks.finished)(rt->context, s->running, NPU_SERVICE_FAULT);
     for (unsigned i = 0; i < s->client_count; ++i)
         if (s->member[i].has_wait) runtime_reply(s, i, NPU_SERVICE_FAULT, A733_NPU_FAULT);
 }
@@ -865,7 +866,7 @@ static int idle_hint(struct npu_service *s)
     uint32_t idle;
     if (!s->runtime->hooks.idle_hint || !controller_active(s) ||
         atomic_load_explicit(&s->signals->irq_pending, memory_order_acquire)) return 0;
-    if (!s->ops.read(s->cookie, 4, &idle)) {
+    if (!SS_STACK_CALL(npu_controller_ops.read, s->ops.read)(s->cookie, 4, &idle)) {
         s->controller.state = A733_NPU_FAULT; s->controller.fault = A733_NPU_IO;
         return 1;
     }
@@ -894,7 +895,7 @@ static void runtime_thermal_stop(struct npu_service *s)
     if (!until || c->state != A733_NPU_RUNNING || s->running == NPU_SERVICE_NONE ||
         !s->member[s->running].wait.submit_until_us) return;
     const uint64_t now = sunstone_deadline_now_us();
-    const uint64_t elapsed = s->ops.microseconds(s->cookie) - c->start;
+    const uint64_t elapsed = SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie) - c->start;
     const uint64_t remaining = now < until ? until - now : 0;
     /* Let an admitted job finish if its deadline leaves the hardware cancel
      * interval before STOP. A longer job starts cancellation immediately. */
@@ -953,8 +954,8 @@ static void runtime_worker(struct npu_service *s)
             for(;;)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
         }
         if (!controller_active(s) && s->controller.state != A733_NPU_FAULT)
-            (void)s->ops.microseconds(s->cookie);
-        if(__builtin_expect(s->observe!=NULL,0)&&s->controller.state==A733_NPU_RUNNING)s->observe(s->observe_cookie,s,0);
+            (void)SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
+        if(__builtin_expect(s->observe!=NULL,0)&&s->controller.state==A733_NPU_RUNNING)SS_STACK_CALL(npu_service.observe, s->observe)(s->observe_cookie,s,0);
         int progressed = runtime_progress(s, timed_out);
 #ifdef SUNSTONE_A733_OS
         runtime_thermal_stop(s);
@@ -978,7 +979,7 @@ static void runtime_worker(struct npu_service *s)
             runtime_settle(s);
         }
         int stepped = s->controller.state != A733_NPU_FAULT && !s->runtime->failed &&
-            s->runtime->hooks.step(s->runtime->context);
+            SS_STACK_CALL(npu_runtime_hooks.step, s->runtime->hooks.step)(s->runtime->context);
         runtime_settle(s);
         if (stepped) { (void)idle_hint(s); continue; }
         if (handled && !s->has_deferred) continue;
@@ -1010,7 +1011,7 @@ static void worker(void *argument)
 #else
     (void)stack;
 #endif
-    if (s->runtime) s->runtime->loop(s);
+    if (s->runtime) SS_STACK_CALL(npu_service.loop, s->runtime->loop)(s);
     for (;;) {
         if(s->restart_irq)resume(s);
         if (atomic_load_explicit(&s->activation_state,memory_order_acquire)!=SERVICE_ACTIVE) {
@@ -1020,7 +1021,7 @@ static void worker(void *argument)
         /* Keep the native counter extension current even during long idle
          * sessions. A faulted backend must not receive any further callbacks. */
         if (!active(s->controller.state) && s->controller.state != A733_NPU_FAULT)
-            (void)s->ops.microseconds(s->cookie);
+            (void)SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
         /* At most one request between polls: queued STATUS traffic cannot
          * starve device completion or controller deadlines. */
         int progressed=1;
@@ -1178,7 +1179,7 @@ enum npu_service_result npu_service_activate(struct npu_service *s)
     if(!atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,SERVICE_CHECKING,
         memory_order_acq_rel,memory_order_acquire))
         return expected==SERVICE_RETAINED ? NPU_SERVICE_FAULT : NPU_SERVICE_BUSY;
-    int ready=s->activation.prepared(s->activation.context,&s->ops,s->cookie,&s->image,s->commands,s->command_count);
+    int ready=SS_STACK_CALL(npu_service.prepared, s->activation.prepared)(s->activation.context,&s->ops,s->cookie,&s->image,s->commands,s->command_count);
     unsigned state=ready==1 ? SERVICE_ACTIVE : ready==0 ? SERVICE_WAITING : SERVICE_RETAINED;
     expected=SERVICE_CHECKING;
     if(!atomic_compare_exchange_strong_explicit(&s->activation_state,&expected,state,
@@ -1258,7 +1259,7 @@ enum npu_service_result npu_service_restart_resume(struct npu_service *s)
     if(state==SERVICE_RETAINED)return NPU_SERVICE_FAULT;
     if(state==SERVICE_RESUMING)return NPU_SERVICE_BUSY;
     if(state!=SERVICE_PREPARING)return NPU_SERVICE_INVALID;
-    int ready=s->activation.prepared(s->activation.context,&s->ops,s->cookie,&s->image,s->commands,s->command_count);
+    int ready=SS_STACK_CALL(npu_service.prepared, s->activation.prepared)(s->activation.context,&s->ops,s->cookie,&s->image,s->commands,s->command_count);
     if(ready<0){npu_service_restart_retain(s);return NPU_SERVICE_FAULT;}
     if(!ready)return NPU_SERVICE_BUSY;
     if(!atomic_compare_exchange_strong_explicit(&s->activation_state,&state,SERVICE_RESUMING,
@@ -1286,7 +1287,7 @@ int npu_service_runtime(struct npu_service *s, const struct npu_service_runtime 
     if (!s || s != instance || !s->initialized || !s->shared || s->runtime || !r ||
         !r->request || !r->step || !r->finished || !r->closed || r->idle_hint > 1 ||
         xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) return 0;
-    state.hooks = *r; state.context = context; state.loop = runtime_worker;
+    state.hooks = *r; state.context = context; state.loop = SS_STACK_BIND(npu_service.loop, runtime_worker);
     atomic_init(&state.stop_by_us, 0);
     s->runtime = &state;
     return 1;
@@ -1311,7 +1312,7 @@ int npu_service_start(struct npu_service *s, unsigned client, unsigned command, 
         /* Both clocks use the A733 counter. The native clock starts at adapter
          * initialization. Sample it first and allow one microsecond for their
          * different rounding phases, so the translated cutoff cannot be later. */
-        sampled = s->ops.microseconds(s->cookie);
+        sampled = SS_STACK_CALL(npu_controller_ops.microseconds, s->ops.microseconds)(s->cookie);
         if (!clock_us || !clock_us(clock, &now)) return -1;
         if (now >= until || until - now <= 1) return 2;
         available = until - now - 1;
@@ -1321,7 +1322,7 @@ int npu_service_start(struct npu_service *s, unsigned client, unsigned command, 
     if (!started && c->state != A733_NPU_FAULT) return -1;
     /* A faulted start stays attributed to its member and is retained. */
     s->member[client].state = MEMBER_RUNNING; s->running = client;
-    if(__builtin_expect(s->observe!=NULL,0)&&c->state==A733_NPU_RUNNING)s->observe(s->observe_cookie,s,1);
+    if(__builtin_expect(s->observe!=NULL,0)&&c->state==A733_NPU_RUNNING)SS_STACK_CALL(npu_service.observe, s->observe)(s->observe_cookie,s,1);
     return c->state == A733_NPU_FAULT ? -1 : 1;
 }
 void npu_service_release(struct npu_service *s, unsigned client, enum npu_service_result result,

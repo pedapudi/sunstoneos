@@ -5,6 +5,7 @@
  * NPU_IRQ_CORE, NPU_IRQ_PRIORITY, NPU_IRQ_HANDLER and NPU_IRQ_EXTERNAL_BIND,
  * the bind function that attaches the callbacks to an NPU runtime. */
 #include "a733_npu_irq.h"
+#include "sunstone_stack_callbacks.h"
 #include "npu_service.h"
 #include "gicv3_spi.h"
 #include "a733_mmio.h"
@@ -154,6 +155,15 @@ static int bind_ready(void)
     return !reason;
 }
 static const struct npu_service_irq_ops ops={mask,rearm,stop};
+static inline void stack_irq_bindings(void)
+{
+    SS_STACK_TABLE(npu_irq_ops.mask, ops, mask);
+    SS_STACK_TABLE(npu_irq_ops.rearm, ops, rearm);
+    SS_STACK_TABLE(npu_irq_ops.stop, ops, stop);
+    SS_STACK_TABLE(npu_irq_dispatch.call, ops, mask);
+    SS_STACK_TABLE(npu_irq_dispatch.call, ops, rearm);
+    SS_STACK_TABLE(npu_irq_dispatch.call, ops, stop);
+}
 #ifndef NPU_IRQ_EXTERNAL_BIND
 int npu_application_irq_bind(struct npu_service *service)
 {
@@ -161,6 +171,7 @@ int npu_application_irq_bind(struct npu_service *service)
     binding.masked=1;
     /* Every callback refuses off the routed core, so the service worker must
      * be pinned to that core alone. */
+    stack_irq_bindings();
     if(!npu_service_bind_irq(service,&ops,&binding,UINT32_C(1)<<NPU_IRQ_CORE))return 0;
     binding.service=service;return 1;
 }
@@ -175,6 +186,7 @@ int NPU_IRQ_EXTERNAL_BIND(struct npu_runtime *rt)
 {
     if(!rt || !bind_ready())return 0;
     binding.masked=1;
+    stack_irq_bindings();
     if(!npu_runtime_bind_irq(rt,&ops,&binding,UINT32_C(1)<<NPU_IRQ_CORE,NPU_IRQ_IDLE_HINT))return 0;
     binding.service=&rt->service;return 1;
 }

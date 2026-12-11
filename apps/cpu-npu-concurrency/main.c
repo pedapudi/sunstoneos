@@ -1,6 +1,7 @@
 /* Finite, checked float32 arithmetic on every CPU with an optional NPU peer.
  * Service and IRQ ownership remain with the common OS device path. */
 #include "sunstone_app.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_task_capacity.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -253,7 +254,7 @@ void cpu_npu_load_init(void)
     const struct ss_grant *g=ss_grant();
     require(g&&g->main_core==6&&g->worker_cores==0xbf,0x86,6);
 #ifdef CPU_NPU_WITH_NPU
-    require(ss_npu_observe(observe,NULL)==1,0x84,6);
+    require(ss_npu_observe(SS_STACK_BIND(npu_observer.callback, observe),NULL)==1,0x84,6);
 #endif
     for(unsigned c=0;c<8;++c){receipt.cpu[c].core=c;cpu_npu_matrix_init(&matrix[c],c);}
     for(unsigned c=0;c<8;++c)if(c!=6)

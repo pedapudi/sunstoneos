@@ -1,4 +1,5 @@
 #include "a733_npu_memory.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_mapping_check.h"
 
@@ -15,10 +16,10 @@ static int translated(const struct a733_npu_memory *m, uintptr_t cpu,
 {
     for (size_t offset = 0; offset < bytes; offset += PAGE) {
         struct aarch64_translation t;
-        if (!m->ops.translate(m->cookie, cpu + offset, 0, &t) ||
+        if (!SS_STACK_CALL(npu_memory_ops.translate, m->ops.translate)(m->cookie, cpu + offset, 0, &t) ||
             !a733_mapping_translation_ok(&t, pa + offset, &private_memory))
             return 0;
-        if (write && (!m->ops.translate(m->cookie, cpu + offset, 1, &t) ||
+        if (write && (!SS_STACK_CALL(npu_memory_ops.translate, m->ops.translate)(m->cookie, cpu + offset, 1, &t) ||
             !a733_mapping_translation_ok(&t, pa + offset, &private_memory)))
             return 0;
     }
@@ -246,7 +247,7 @@ int a733_npu_memory_publish(struct a733_npu_memory *m, const struct a733_npu_mmu
      * retains the complete session even if the controller never triggers.
      * Immutable tables, streams and CONSTANT data were cleaned by the
      * bootstrap publication; canonical() still checks the tables per job. */
-    if (bootstrap && !m->ops.cache(m->cookie, AARCH64_CACHE_CLEAN, m->arena, m->image.bytes))
+    if (bootstrap && !SS_STACK_CALL(npu_memory_ops.cache, m->ops.cache)(m->cookie, AARCH64_CACHE_CLEAN, m->arena, m->image.bytes))
         return fault(m);
     for (size_t i = 0; i < m->count; ++i) {
         b = &m->buffers[i];
@@ -255,9 +256,9 @@ int a733_npu_memory_publish(struct a733_npu_memory *m, const struct a733_npu_mmu
             continue;
         enum aarch64_cache_op op = device_writes(b) ?
             AARCH64_CACHE_CLEAN_INVALIDATE : AARCH64_CACHE_CLEAN;
-        if (!m->ops.cache(m->cookie, op, b->cpu, b->bytes)) return fault(m);
+        if (!SS_STACK_CALL(npu_memory_ops.cache, m->ops.cache)(m->cookie, op, b->cpu, b->bytes)) return fault(m);
     }
-    m->ops.barrier(m->cookie);
+    SS_STACK_CALL(npu_memory_ops.barrier, m->ops.barrier)(m->cookie);
     if (bootstrap) m->booted = 1;
     return 1;
 }
@@ -271,9 +272,9 @@ int a733_npu_memory_finish(struct a733_npu_memory *m, const struct a733_npu_comm
     for (size_t i = 0; i < m->count; ++i) {
         const struct a733_npu_buffer *b = &m->buffers[i];
         if (b->role == A733_NPU_BUFFER_WRITE && (bootstrap || maintained(m, i, m->active_index)) &&
-            !m->ops.cache(m->cookie, AARCH64_CACHE_INVALIDATE, b->cpu, b->bytes)) return fault(m);
+            !SS_STACK_CALL(npu_memory_ops.cache, m->ops.cache)(m->cookie, AARCH64_CACHE_INVALIDATE, b->cpu, b->bytes)) return fault(m);
     }
-    m->ops.barrier(m->cookie);
+    SS_STACK_CALL(npu_memory_ops.barrier, m->ops.barrier)(m->cookie);
     m->active = (struct a733_npu_command){0}; m->state = A733_NPU_MEMORY_IDLE;
     return 1;
 }

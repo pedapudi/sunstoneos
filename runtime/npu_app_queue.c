@@ -1,4 +1,5 @@
 #include "sunstone_npu_queue_service.h"
+#include "sunstone_stack_callbacks.h"
 #include <string.h>
 enum { UNBOUND, IDLE, OPEN_REQUEST, READY, CLOSE_REQUEST, CLOSED, FAILED };
 static struct ss_npu_queue *bound;
@@ -6,7 +7,7 @@ static struct ss_npu_queue *bound;
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) ((void)(q))
 #endif
 static int producer(struct ss_npu_queue *q)
-{return q && q == bound && q->producer == q->backend.identity(q->context) && q->backend.on_core(q->context);}
+{return q && q == bound && q->producer == SS_STACK_CALL(npu_queue_backend.identity, q->backend.identity)(q->context) && SS_STACK_CALL(npu_queue_backend.on_core, q->backend.on_core)(q->context);}
 static int ready(struct ss_npu_queue *q)
 {return producer(q) && atomic_load_explicit(&q->state,memory_order_acquire)==READY;}
 int ss_npu_queue_service_bind(struct ss_npu_queue *q,const struct ss_npu_queue_backend *b,void *ctx)
@@ -19,16 +20,16 @@ int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_n
     struct ss_npu_queue **out)
 {
     struct ss_npu_queue *q=bound;
-    if(!q||!out||!depth||depth>q->entry_capacity||!q->backend.on_core(q->context))return -1;
+    if(!q||!out||!depth||depth>q->entry_capacity||!SS_STACK_CALL(npu_queue_backend.on_core, q->backend.on_core)(q->context))return -1;
     unsigned s=atomic_load_explicit(&q->state,memory_order_acquire);
     if(s==IDLE){
         if(count>q->requested_capacity||(count&&!links))return -1;
-        q->depth=depth;q->sequences=sequences;q->producer=q->backend.identity(q->context);
+        q->depth=depth;q->sequences=sequences;q->producer=SS_STACK_CALL(npu_queue_backend.identity, q->backend.identity)(q->context);
         if(!q->producer)return -1;
         if(count)memcpy(q->requested,links,count*sizeof(*links));
         q->requested_links=count;
         atomic_store_explicit(&q->state,OPEN_REQUEST,memory_order_release);
-        q->backend.request(q->context);return 0;
+        SS_STACK_CALL(npu_queue_backend.request, q->backend.request)(q->context);return 0;
     }
     if(!producer(q)||depth!=q->depth||sequences!=q->sequences)return -1;
     if(s==READY){*out=q;return 1;}return s==OPEN_REQUEST?0:-1;
@@ -124,7 +125,7 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
 void ss_npu_queue_service_fail(struct ss_npu_queue *q,int isr)
 {
     if(q&&atomic_exchange_explicit(&q->state,FAILED,memory_order_acq_rel)!=FAILED)
-        q->backend.notify(q->context,q->producer,isr);
+        SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,isr);
 }
 /* A registered sequence is the next handle. It has no tensors; its group is the union of its parts' groups, so that a submit
  * of the sequence cleans every part's dirty tensors and acquiring any of them waits for the sequence's last use. No job has
@@ -152,12 +153,12 @@ static int register_step(struct ss_npu_queue *q)
     if(q->backend.sequence&&q->handles<q->handle_capacity&&q->sequence_count&&q->sequence_count<=q->handle_capacity){
         r=1;
         for(size_t i=0;i<q->sequence_count;++i)if(!q->sequence_parts[i]||q->sequence_parts[i]>q->handles)r=0;
-        if(r)r=q->backend.sequence(q->context,q->sequence_parts,q->sequence_count);
+        if(r)r=SS_STACK_CALL(npu_queue_backend.sequence, q->backend.sequence)(q->context,q->sequence_parts,q->sequence_count);
     }
     if(r<0){ss_npu_queue_service_fail(q,0);return -1;}
     if(r==1)add_sequence(q);
     atomic_store_explicit(&q->registration,r==1?2u:3u,memory_order_release);
-    q->backend.notify(q->context,q->producer,0);return 1;
+    SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,0);return 1;
 }
 int ss_npu_queue_service_step(struct ss_npu_queue *q)
 {
@@ -165,14 +166,14 @@ int ss_npu_queue_service_step(struct ss_npu_queue *q)
     if(s==FAILED)return -1;
     if(s==READY&&atomic_load_explicit(&q->registration,memory_order_acquire)==1)return register_step(q);
     if(s!=OPEN_REQUEST&&s!=CLOSE_REQUEST)return 0;
-    r=s==OPEN_REQUEST?q->backend.open(q->context,q->depth):q->backend.close(q->context);
+    r=s==OPEN_REQUEST?SS_STACK_CALL(npu_queue_backend.open, q->backend.open)(q->context,q->depth):SS_STACK_CALL(npu_queue_backend.close, q->backend.close)(q->context);
     if(r==0)return 0;
     if(r<0||(s==OPEN_REQUEST&&(!q->handles||(!q->edges_admitted&&!ss_npu_queue_service_edges(q,NULL,0))))){ss_npu_queue_service_fail(q,0);return -1;}
     /* A concurrent failure can never be overwritten by readiness. */
     unsigned expected=s;
     if(!atomic_compare_exchange_strong_explicit(&q->state,&expected,s==OPEN_REQUEST?READY:CLOSED,
         memory_order_release,memory_order_relaxed))return -1;
-    q->backend.notify(q->context,q->producer,0);return 1;
+    SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,0);return 1;
 }
 int ss_npu_queue_register(struct ss_npu_queue *q,unsigned entry,ss_npu_handle *out)
 {if(!ready(q)||!out||entry>=q->handles)return 0;*out=entry+1;return 1;}
@@ -186,7 +187,7 @@ int ss_npu_queue_register_sequence(struct ss_npu_queue *q,const ss_npu_handle *p
         for(size_t i=0;i<count;++i)if(!parts[i]||parts[i]>q->handles)return -1;
         memcpy(q->sequence_parts,parts,count*sizeof(*parts));q->sequence_count=count;
         atomic_store_explicit(&q->registration,1,memory_order_release);
-        q->backend.request(q->context);return 0;
+        SS_STACK_CALL(npu_queue_backend.request, q->backend.request)(q->context);return 0;
     }
     if(r==1)return 0;
     atomic_store_explicit(&q->registration,0,memory_order_relaxed);
@@ -224,7 +225,7 @@ static void clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h,uns
         struct ss_npu_dirty_range *d=&h->dirty[kind][i];
         if(!d->end)continue;
         size_t first=d->first&~(size_t)63,end=(d->end+63)&~(size_t)63;
-        q->backend.cache(q->context,(uintptr_t)t[i].data+first,end-first);
+        SS_STACK_CALL(npu_queue_backend.cache, q->backend.cache)(q->context,(uintptr_t)t[i].data+first,end-first);
         d->first=d->end=0;
     }
 }
@@ -256,7 +257,7 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
     /* SC exchanges and the consumer's SC clear/recheck forbid both sides
      * observing the pre-publication idle state. No producer syscall occurs
      * between queued jobs, including a chain published during an IRQ. */
-    if(!atomic_exchange_explicit(&q->active,1,memory_order_seq_cst)&&q->backend.doorbell(q->context)!=1){
+    if(!atomic_exchange_explicit(&q->active,1,memory_order_seq_cst)&&SS_STACK_CALL(npu_queue_backend.doorbell, q->backend.doorbell)(q->context)!=1){
         ss_npu_queue_service_fail(q,0);return -1;
     }
     return atomic_load_explicit(&q->state,memory_order_acquire)==FAILED?-1:1;
@@ -265,7 +266,7 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
 {
     if(!q||atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
     if(completed){
-        if(!q->consuming||q->backend.finish(q->context,q->consuming)!=1)goto fail;
+        if(!q->consuming||SS_STACK_CALL(npu_queue_backend.finish, q->backend.finish)(q->context,q->consuming)!=1)goto fail;
         atomic_store_explicit(&q->completed,q->consuming,memory_order_release);q->consuming=0;
     }
     if(!q->consuming){
@@ -281,13 +282,13 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
             struct ss_npu_queue_entry e=q->entry[done%q->depth];
             if(!e.handle||e.handle>q->handles||e.after>done||!e.timeout||e.timeout>1000000)goto fail;
             q->consuming=done+1;
-            if(q->backend.start(q->context,e.handle,q->consuming,e.after,e.timeout)!=1)goto fail;
+            if(SS_STACK_CALL(npu_queue_backend.start, q->backend.start)(q->context,e.handle,q->consuming,e.after,e.timeout)!=1)goto fail;
         }
     }
     uint64_t waiter=atomic_load_explicit(&q->waiter,memory_order_acquire);
     if(waiter&&atomic_load_explicit(&q->completed,memory_order_acquire)>=waiter){
         atomic_store_explicit(&q->waiter,0,memory_order_release);
-        q->backend.notify(q->context,q->producer,isr);
+        SS_STACK_CALL(npu_queue_backend.notify, q->backend.notify)(q->context,q->producer,isr);
     }
     return 1;
 fail:ss_npu_queue_service_fail(q,isr);return -1;
@@ -306,7 +307,7 @@ int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
         for(unsigned h=0;h<q->handles;++h)if(ss_npu_queue_member(q,g,h)){
             struct ss_npu_queue_handle *member=&q->handle[h];
             for(unsigned i=0;i<member->outputs;++i)
-                q->backend.cache(q->context,(uintptr_t)member->output[i].data,
+                SS_STACK_CALL(npu_queue_backend.cache, q->backend.cache)(q->context,(uintptr_t)member->output[i].data,
                     (member->output[i].bytes+63)&~(size_t)63);
         }
         g->device_owned=0;
@@ -332,7 +333,7 @@ int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
     int r=ss_npu_queue_status(q,f);if(r)return r;
     atomic_store_explicit(&q->waiter,f.value,memory_order_release);
     while(!(r=ss_npu_queue_status(q,f))){
-        q->backend.wait(q->context);
+        SS_STACK_CALL(npu_queue_backend.wait, q->backend.wait)(q->context);
 #ifdef SUNSTONE_NPU_WAKE_TIMING
         /* The waiting task runs again: the GPU's wake definition (drivers/gpu/gpu_queue.c, direct_wait), kept only for the
          * return that finds the fence complete. */
@@ -357,5 +358,5 @@ int ss_npu_queue_close(struct ss_npu_queue *q)
     for(unsigned i=0;i<q->handles;++i)if(q->group[i].device_owned)return 0;
     unsigned expected=READY;
     if(!atomic_compare_exchange_strong_explicit(&q->state,&expected,CLOSE_REQUEST,memory_order_acq_rel,memory_order_acquire))return -1;
-    q->backend.request(q->context);return 0;
+    SS_STACK_CALL(npu_queue_backend.request, q->backend.request)(q->context);return 0;
 }
