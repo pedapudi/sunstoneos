@@ -21,8 +21,8 @@ These results do not qualify every exposed bus or reset scenario.
 | Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
 | Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
 | SPI0-4 and S_SPI FIFO paths; SPI3 DMA command-response | host-tested | 4096-byte response; 65.792 ms of clocks at 500 kHz | [SPI](../spi.md), [native SPI DMA](../designs/spi-native-dma.md) |
-| Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.6 us p50, 8.3 us max under load | [design](../designs/header-gpio-pwm.md) |
-| Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for 8 waveforms from 10 us to 2 ms; the capture latch reads the low time plus 3 ticks | [design](../designs/header-gpio-pwm.md) |
+| Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.92 µs p99 and 8.04 µs maximum under load | [design](../designs/header-gpio-pwm.md) |
+| Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
 | PWM (fan, LED) and GPADC0-3 | host-tested | LRADC electrically blocked | [PWM](../pwm.md), [ADC](../adc-application.md) |
 | RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
 | RTC calendar, crystal initialization, non-waking alarms | host-tested | | [RTC](../rtc-application.md) |
@@ -107,7 +107,7 @@ Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-buses-rtc-20261101.md).
 
 <!-- evidence-table:begin -->
-29 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+30 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -140,4 +140,5 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796938570291938419-c527b382` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | inconclusive | run_total 73.422 s, host_requests 0, observed_samples 0, observed_utc_steps 0, dhcp_ack_after_discover 1715 ms, dns_responses 1, before_read_separation 1833 ns, peer_bind_after_runner_start 60.79 s |
 | `1796939418896882719-fd1d47e7` | 2026-12-10 | 3-1 | `a765f90400fb` | returned | failed | run_total 43.749 s, peer_bind_before_runner_start 4.177 s, host_requests 8, accepted_samples 8, utc_steps 1, utc_step 1.79694e+09 s, stratum 5, first_rtt 13.6308 ms, median_rtt 10.1116 ms, max_rtt 194.549 ms, first_read_after_peer_transmit 6.84124 ms, subsequent_slew 500 ppm, first_reported_utc_bound 1073.06 ms |
 | `1796956658196005835-e137f2e7` | 2026-12-11 | 3-1 | `0b5d5fbb541b` | watchdog-reset | failed | run_total 22.308 s |
+| `1796957113931353532-2e415d12` | 2026-12-11 | 3-1 | `3cbaed2f99b1` | returned | passed | run_total 25.561 s, pwm_low_count 48003 ticks, pwm_low_time 30.0019 ms, edge_events_idle 1000, edge_events_loaded 1000, edges_lost 0, edge_handler_wake_p99_idle 7.08 µs, edge_handler_wake_p99_loaded 7.92 µs |
 <!-- evidence-table:end -->
