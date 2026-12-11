@@ -115,7 +115,7 @@ size_t ss_sock_sendto(struct ss_sock *s, uint32_t addr, uint16_t port, const voi
 {
     uint8_t *p1, *p2;
     size_t n1, n2;
-    if (n > 65507 || ss_sock_tx_reserve(s, &p1, &n1, &p2, &n2) < SS_RECORD_HEADER + n)
+    if (n > SS_IPV4_UDP_MAX_BYTES || ss_sock_tx_reserve(s, &p1, &n1, &p2, &n2) < SS_RECORD_HEADER + n)
         return 0;
     uint8_t h[SS_RECORD_HEADER] = {(uint8_t)n, (uint8_t)(n >> 8), (uint8_t)port, (uint8_t)(port >> 8),
                                    (uint8_t)addr, (uint8_t)(addr >> 8), (uint8_t)(addr >> 16), (uint8_t)(addr >> 24)};

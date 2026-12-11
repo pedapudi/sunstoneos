@@ -31,7 +31,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--evidence', type=Path, required=True)
     p.add_argument('--clang', default='/usr/bin/clang-21')
-    p.add_argument('--cases', default=','.join(map(str,range(25))))
+    p.add_argument('--cases', default=','.join(map(str,[*range(25),28])))
     p.add_argument('--layout-only',action='store_true',help='Cheap mode derivation and actual IOMMU layout for all ten sizes')
     p.add_argument('--size',type=int,choices=range(10),default=3)
     p.add_argument('--skip-native', action='store_true')

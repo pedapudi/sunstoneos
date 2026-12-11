@@ -182,7 +182,7 @@ static int write32(void *cookie,uintptr_t a,uint32_t v)
 #if !defined(SUNXI_MMC_READ_ONLY) && defined(A733_MMC_BOUNDED_WRITER)
             if(n->kind!=SUNXI_MMC_SD||!n->bounds||
                !a733_storage_bounds_cmd25_ok(n->bounds,v,MMIO_LOAD(base+SUNXI_SMHC_ARG),
-                    MMIO_LOAD(base+SUNXI_SMHC_BLKSZ),MMIO_LOAD(base+SUNXI_SMHC_BCNT)))return 0;
+                    MMIO_LOAD(base+SUNXI_SMHC_BLKSZ),MMIO_LOAD(base+SUNXI_SMHC_BCNT),n->write_dma_blocks))return 0;
 #else
             return 0;          /* an image without the bounded writer (A733_MMC_BOUNDED_WRITER) never writes data through CMD25 */
 #endif
@@ -250,8 +250,9 @@ int a733_mmc_platform_native_bind_bounds(struct a733_mmc_platform_native *n,cons
     /* The card test is made here, from the platform's own identified card, so no caller can skip or misstate it:
      * an SD card addressed by sector, behind this very binding, with a verified bounds object. */
     if(!n||!n->initialized||n->bounds||n->kind!=SUNXI_MMC_SD||!b||b->state!=A733_BOUNDS_VERIFIED||!current(n)||
-       !p||p->cookie!=n||p->config.kind!=n->kind||!p->core.card.sectors||
+       !p||p->cookie!=n||p->config.kind!=n->kind||!p->core.card.sectors||!p->config.dma||!sunxi_mmc_dma_write_blocks(p->config.dma_slots,p->config.write_dma_segment)||
        !a733_storage_bounds_card_ok(b,p->config.kind==SUNXI_MMC_SD,p->core.card.sector_addressed,p->core.card.cid))return 0;
+    n->write_dma_blocks=sunxi_mmc_dma_write_blocks(p->config.dma_slots,p->config.write_dma_segment);
     n->bounds=b;return 1;
 }
 #endif

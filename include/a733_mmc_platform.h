@@ -34,9 +34,10 @@ struct a733_mmc_platform_config {
     /* NULL: reads use programmed I/O. Otherwise the IDMAC descriptor area
      * (sunxi_mmc.h): identity-mapped, non-cacheable, 64-byte aligned, outside
      * the result page [0x42000000, 0x42004000) and below 16 GiB; reads then
-     * use IDMAC, up to SUNXI_MMC_MAX_DMA_BLOCKS. An exclusive SD HIGH_SPEED4
+     * use IDMAC within the registered descriptor area. An exclusive SD HIGH_SPEED4
      * update service may bind; its writes remain authorized one-sector PIO. */
     volatile struct sunxi_mmc_dma_descriptor *dma;
+    size_t dma_slots;
     uint8_t observe_s18;       /* SD high speed only: ACMD41 carries S18R and its S18A is recorded; no CMD11 (sunxi_mmc.h) */
     /* UHS-I profile only (design: docs/sd-card.md). sdr25_only: run SDR25 at 1.8 V and never try SDR104 or tuning.
      * start_1v8: the card still signals 1.8 V from an earlier lifetime; the platform moves the bank to 1.8 V before the core opens
@@ -47,6 +48,7 @@ struct a733_mmc_platform_config {
      * (01, its reset value and the value boot0 writes) at the open's baseline when it finds it fixed at 3.3 V (00 or 10) with the bank at
      * 3.3 V, and restores the field it found at close. 0: the bank is fixed; a fixed mode is respected and the card stays at 3.3 V. */
     uint8_t pf_switchable;
+    uint16_t write_dma_segment;  /* 0 or SUNXI_MMC_BLOCK_BYTES, same as the core configuration. */
 };
 /* Fixed ROM JTAG route, not permission to take over a debugger. The caller's
  * physical authority must exclude debug clients before this exact handoff.
@@ -112,6 +114,7 @@ struct a733_mmc_platform {
     struct a733_pmic_request request;
     struct a733_pmic_snapshot snapshots[3];
     struct sunxi_mmc core;
+    uint8_t update_snapshot[SUNXI_MMC_BLOCK_BYTES]; /* One sector in the authenticated update protocol. */
     struct a733_storage_update *update; /* Exclusive permanent service binding. */
     atomic_uint busy;
     a733_clock_mask_t shared;
@@ -177,7 +180,7 @@ enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *,
 enum a733_mmc_platform_result a733_mmc_platform_card(struct a733_mmc_platform *,
     struct sunxi_mmc_card *,uint64_t deadline);
 #ifndef SUNXI_MMC_READ_ONLY
-/* One CMD25 write of 1 to 256 blocks through descriptor DMA from a 64-byte aligned source outside the platform, which
+/* One CMD25 write through the registered descriptor area from a 64-byte aligned source outside the platform, which
  * stays exclusive and cache-clean until take. Each request is put to the authority (for a bounded writer,
  * a733_storage_bounds_authority: the write is refused unless its whole range lies in one admitted write range), and the
  * native adapter must have bound the same bounds object or its register filter refuses the command. PENDING, then poll
@@ -215,7 +218,7 @@ enum a733_mmc_platform_result a733_mmc_platform_restart(struct a733_mmc_platform
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *,uint64_t deadline);
 /* The recoveries a request can use before the ladder ends: two per mode (identify again, then step down) through SDR104, SDR50 and SDR25 to SDR12 at 1.8 V, and the one at SDR12
  * that is refused. An owner's retry loop is bounded by this and by its lifetime deadline; checks/a733-mmc-uhs.c walks the ladder and requires the same count. */
-#define A733_MMC_RECOVERIES 8u
+#define A733_MMC_RECOVERIES (2u * 4u)
 /* Private service composition. A copied pointer cannot establish ownership:
  * the service authenticates its self, exact platform and complete grant. */
 int a733_mmc_platform_storage(struct a733_mmc_platform *,const void *,size_t);

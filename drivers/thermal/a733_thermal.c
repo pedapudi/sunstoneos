@@ -51,6 +51,8 @@ int a733_thermal_init(struct a733_thermal *p,const struct a733_thermal_config *c
     size_t sizes[]={sizeof(*p),sizeof(*c),sizeof(*o),sizeof(*registry),sizeof(*token)};
     for (unsigned i=0;i<5;++i) for (unsigned j=i+1;j<5;++j)
         if (!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j])) return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if(objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i]))return 0;
     unsigned parent=c->apb1>>24,div=(c->apb1&31)+1;
     uint32_t hz=parent==0 ? 24000000u : parent==3 ? 600000000u : 0;
     a733_clock_mask_t stable=A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_FABRIC|A733_CLOCK_GPADC24M;
@@ -248,7 +250,7 @@ enum a733_thermal_result a733_thermal_read(struct a733_thermal *p,uint64_t deadl
     struct a733_thermal_sample *out)
 {
     if (!p || !p->initialized || !a733_ranges_disjoint(p,sizeof(*p),out,sizeof(*out)) ||
-        !a733_ranges_disjoint(p->registry,sizeof(*p->registry),out,sizeof(*out))) return A733_THERMAL_INVALID;
+        !a733_clock_storage_disjoint(p->registry,out,sizeof(*out))) return A733_THERMAL_INVALID;
     if (!claim(p)) return A733_THERMAL_BUSY;
     if (p->stage==STOPPED) return finish(p,A733_THERMAL_STOPPED);
  if (p->stage==FAILED) return finish(p,A733_THERMAL_RETAINED);

@@ -296,7 +296,7 @@ static int h264_allocate(void)
 #else
     const uint32_t *iova=addresses[vga()];
 #endif
-    struct a733_iommu_span spans[A733_H264_BUFFERS];
+    static struct a733_iommu_span spans[A733_H264_BUFFERS];
     h264.job.input=vga()?h264_stream.input:h264.supplied.stream;
     h264.job.input_bytes=vga()?H264_STREAM_INPUT_BYTES:h264.supplied.stream_bytes;
     h264.job.profile=vga()?H264_STREAM_PROFILE:A733_H264_LEGACY;
@@ -305,7 +305,7 @@ static int h264_allocate(void)
         spans[i]=(struct a733_iommu_span){iova[i],(uintptr_t)h264.buffers[i],cap[i],
             i==A733_H264_INPUT?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};
     }
-    if(a733_iommu_build(&h264.tables,h264.table,(uintptr_t)h264.table,spans,A733_H264_BUFFERS)!=1)return 0;
+    if(a733_iommu_build(&h264.tables,h264.table,32768,(uintptr_t)h264.table,spans,A733_H264_BUFFERS)!=1)return 0;
     __asm__ volatile("dsb sy":::"memory");
     for(unsigned i=0;i<1+A733_H264_BUFFERS;++i){
         struct device_memory_allocation *a=device_memory_lookup(h264.pool,h264.leases[i]);

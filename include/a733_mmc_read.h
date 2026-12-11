@@ -18,25 +18,29 @@ static inline int a733_mmc_dma_value(uintptr_t area,uint32_t off,uint32_t value)
 }
 /* Storage and buffer spans must already be admitted, disjoint, aligned and
  * inside the controller's 34-bit physical address range. */
-static inline int a733_mmc_dma_chain(volatile const struct sunxi_mmc_dma_descriptor *area,
-                                   const void *buffer,size_t bytes,uint32_t count)
+static inline int a733_mmc_dma_chain_segment(volatile const struct sunxi_mmc_dma_descriptor *area,
+                                           size_t slots,const void *buffer,size_t bytes,uint32_t count,uint32_t segment)
 {
     uintptr_t first=(uintptr_t)buffer;
-    if(!count||count!=bytes||count>SUNXI_MMC_MAX_DMA_BLOCKS*512u)return 0;
-    unsigned n=(count+SUNXI_MMC_DMA_SEGMENT-1)/SUNXI_MMC_DMA_SEGMENT;
+    if(!count||count!=bytes||!area||slots<2||(segment!=SUNXI_MMC_DMA_SEGMENT&&segment!=SUNXI_MMC_BLOCK_BYTES))return 0;
+    unsigned n=(count-1)/segment+1;
+    if(n>=slots)return 0;
     for(unsigned i=0;i<n;++i) {
         volatile const struct sunxi_mmc_dma_descriptor *d=&area[i];
         uint32_t expected=SUNXI_SMHC_DES_OWN|SUNXI_SMHC_DES_CH|SUNXI_SMHC_DES_DIC;
         if(!i)expected|=SUNXI_SMHC_DES_FD;
         if(i==n-1)expected=(expected|SUNXI_SMHC_DES_LD)&~SUNXI_SMHC_DES_DIC;
-        uint32_t left=count-i*SUNXI_MMC_DMA_SEGMENT;
-        if(d->config!=expected||d->size!=(left<SUNXI_MMC_DMA_SEGMENT?left:SUNXI_MMC_DMA_SEGMENT)||
-           d->buffer!=(uint32_t)((first+(uintptr_t)i*SUNXI_MMC_DMA_SEGMENT)>>2)||
+        uint32_t left=count-i*segment;
+        if(d->config!=expected||d->size!=(left<segment?left:segment)||
+           d->buffer!=(uint32_t)((first+(uintptr_t)i*segment)>>2)||
            d->next!=(uint32_t)((uintptr_t)&area[i+1]>>2))return 0;
     }
     volatile const struct sunxi_mmc_dma_descriptor *spare=&area[n];
     return !spare->config&&!spare->size&&!spare->buffer&&!spare->next;
 }
+static inline int a733_mmc_dma_chain(volatile const struct sunxi_mmc_dma_descriptor *area,
+                                   size_t slots,const void *buffer,size_t bytes,uint32_t count)
+{return a733_mmc_dma_chain_segment(area,slots,buffer,bytes,count,SUNXI_MMC_DMA_SEGMENT);}
 /* Profiles 1-2 use PERI0_400M/4..32. UHS-I also uses 400M/2 or 300M/1 (SDR104 at 150 MHz, SDR50 at 100 MHz), and 400M/4..32 for SDR25, SDR12 and default speed. */
 static inline int a733_mmc_module_setting(enum sunxi_mmc_sd_profile profile,
                                         unsigned divisor,uint32_t *out)

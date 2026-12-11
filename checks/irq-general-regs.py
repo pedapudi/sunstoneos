@@ -41,8 +41,8 @@ branch is still walked and an exception path entering a VM unit fails. It then r
    These functions reach FP code; their callers are tasks, which run with their own FP context, the boot code before
    the scheduler starts, or a secondary core's power-on entry at EL3. An entry names the unit that defines the
    function, so a static name that several units define (observe, worker) excludes only that unit's function;
-4. the application's init hook and main have their addresses taken only in the image's application table
-   (apps/os/image-tables.c).
+4. the relocations that take the application init hook and main addresses belong to the image's application table
+   (apps/os/image-tables.c). A linker bound can equal a function's address without referring to that function.
 
 The walk includes the panic path (configASSERT calls platform_panic) and the fault entries, so printf, memchr and the
 other FP users of newlib are proven unreachable from them as well. Four mutations must each fail: an FP instruction
@@ -64,6 +64,7 @@ import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
@@ -75,7 +76,8 @@ GATE_RUNS = [[
     '--walk', '{build:resident-stop}', '--walk', '{build:card-profile}', '--walk', '{build:ret-npu-load}',
     '--walk', '{build:ret-gpu}', '--walk', '{build:ret-g2d}', '--walk', '{build:ret-latency}',
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
-    '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}', '--walk', '{build:ret-ssh-shell}',
+    '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}', '--walk', '{build:ret-bluetooth-hid-check}',
+    '--walk', '{build:ret-ssh-shell}',
     '--walk', '{build:ret-walks-cached}', '--walk', '{build:ret-walks-uncached}',
     '--walk', '{build:storage-read}', '--walk', '{build:storage-read-p1}', '--walk', '{build:a733-applications}',
     '--walk', '{build:cpu-reliability-model}',
@@ -90,7 +92,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 'apps/board/FreeRTOSConfig.h', 'apps/camera/FreeRTOSConfig.h', 'apps/hdmi/FreeRTOSConfig.h',
                 'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
-                'apps/os/application.h', 'apps/os/image-tables.c')
+                'apps/os/application.h', 'apps/os/image-tables.c', 'apps/bluetooth-hid-check/bond_disk.c')
 VECTORS = 'a733_cached_el1_vectors'
 # Functions that reach FP code and whose addresses only task code, boot code or the secondary cores' EL3 entry uses
 # (the application's init hook and main are excluded through ss_application, rule 4, not here):
@@ -99,7 +101,12 @@ PY_SERVICE = 'apps/os/python-service.c'
 APP = 'apps/cpu-npu-concurrency/main.c'
 FP_TASK = 'the FP-context task entry of the diagnostic, which creates one per core; check_fp_context (checks/fp-context.S) ' \
           'verifies that its own FP registers survive task switches'
+BOND_DISK = 'apps/bluetooth-hid-check/bond_disk.c'
+BOND_DISK_IO = ('an in-memory block device callback on the HID check application task’s private FAT32 volume; '
+                'only the application task uses that volume through the SDK file API')
 TASK_ONLY = {
+    ('disk_read', BOND_DISK): ((BOND_DISK,), BOND_DISK_IO),
+    ('disk_write', BOND_DISK): ((BOND_DISK,), BOND_DISK_IO),
     ('a733_cpu_secondary_continue', 'continue.S'): (
         ('platform/a733/cpu_entry_native.c',), 'the EL3 continuation that a powered-on secondary core branches to from '
         'a733_cpu_secondary_entry; it parks unless it runs at EL3, and its boot path reaches os_application_prepare'),
@@ -177,8 +184,9 @@ class Image:
                     self.symbols[symbol.name].add(value)
         self.starts = sorted(self.names)
         self.functions = set(self.sized)
-        self.units = self.read_map(map_path)
+        self.units = self.read_map(map_path, build / 'CMakeFiles' / (elf_path.stem + '-application.dir') / 'link.txt')
         self.taken = self.address_taken()
+        self.app_relocations = self.application_relocations(elf)
 
     def data_word(self, address):
         for base, data in self.data:
@@ -202,6 +210,36 @@ class Image:
 
     def in_code(self, address):
         return any(base <= address < base + len(data) for base, data in self.code)
+
+    def application_relocations(self, elf):
+        """The linked references to application entry points that take their address."""
+        from elftools.elf.enums import ENUM_RELOC_TYPE_AARCH64
+
+        entries = self.application_entries()
+        if not entries:
+            return {}
+        direct = {ENUM_RELOC_TYPE_AARCH64['R_AARCH64_' + name]
+                  for name in ('NONE', 'CALL26', 'JUMP26', 'CONDBR19', 'TSTBR14')}
+        locations = collections.defaultdict(set)
+        for section in elf.iter_sections(type='SHT_RELA'):
+            if not elf.get_section(section['sh_info'])['sh_flags'] & 2:
+                continue
+            symbols = elf.get_section(section['sh_link'])
+            for relocation in section.iter_relocations():
+                if relocation['r_info_type'] in direct:
+                    continue
+                symbol = symbols.get_symbol(relocation['r_info_sym'])
+                if symbol['st_info']['type'] not in ('STT_FUNC', 'STT_SECTION'):
+                    continue
+                address = symbol['st_value'] + relocation['r_addend']
+                if address in entries:
+                    locations[address].add(relocation['r_offset'])
+        base, _ = self.objects[APPLICATION]
+        for offset, field in APPLICATION_ENTRIES.items():
+            address = self.data_word(base + offset)
+            if address:
+                assert base + offset in locations[address], 'missing relocation for %s.%s' % (APPLICATION, field)
+        return locations
 
     def words(self, address, size):
         for base, data in self.code:
@@ -227,14 +265,25 @@ class Image:
     def name(self, address):
         return self.names.get(address, hex(address))
 
-    def read_map(self, path):
+    def read_map(self, path, archive_link):
         """Input section ranges of the linker map: (start, end, unit path or library member)."""
+        members = collections.defaultdict(set)
+        if archive_link.is_file():
+            for line in archive_link.read_text().splitlines():
+                words = shlex.split(line)
+                archive = next((w for w in words if Path(w).name == 'libsunstone-app.a'), None)
+                if archive:
+                    for unit in words[words.index(archive) + 1:]:
+                        members[f'{archive}({Path(unit).name})'].add(unit)
         ranges = []
         for line in path.read_text().splitlines():
             match = re.match(r'\s*([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s+\d+\s+(\S+?):\((\S+)\)', line)
             if match and int(match.group(2), 16):
                 start = int(match.group(1), 16)
-                ranges.append((start, start + int(match.group(2), 16), match.group(3)))
+                unit = match.group(3)
+                candidates = members.get(unit, ())
+                ranges.append((start, start + int(match.group(2), 16),
+                               next(iter(candidates)) if len(candidates) == 1 else unit))
         ranges.sort()
         self.range_starts = [r[0] for r in ranges]
         return ranges
@@ -543,7 +592,7 @@ def application_problems(image):
     """The application's init hook and main have their addresses taken only in the application table."""
     found = []
     for address, field in sorted(image.application_entries().items()):
-        for unit in image.taken.get(address, ()):
+        for unit in {image.unit(site) for site in image.app_relocations[address]}:
             if not unit or APPLICATION_TABLE not in unit:
                 found.append('%s, the application %s, has its address taken in %s' % (image.name(address), field, unit))
     return found
@@ -594,6 +643,27 @@ def linked_images(build):
         found.append((link.parent.name[:-len('.dir')], build / words[words.index('-o') + 1],
                       build / maps[0] if maps else None, values.pop()))
     return found
+
+
+def relocation_image(build, target, original, scratch):
+    """Relink for the audit and verify that the loadable code and data match."""
+    from elftools.elf.elffile import ELFFile
+
+    with original.open('rb') as stream:
+        elf = ELFFile(stream)
+        table = elf.get_section_by_name('.symtab')
+        if not table or not table.get_symbol_by_name(APPLICATION):
+            return original
+        loaded = harness.load_segments(elf)
+    audited = scratch / original.name
+    link = build / 'CMakeFiles' / (target + '.dir') / 'link.txt'
+    words = [w if not w.startswith('-Wl,-Map,') else '-Wl,-Map,' + str(scratch / 'image.map')
+             for w in shlex.split(link.read_text())]
+    words[words.index('-o') + 1] = str(audited)
+    subprocess.run([*words, '-Wl,--emit-relocs'], cwd=build, check=True)
+    with audited.open('rb') as stream:
+        assert harness.load_segments(ELFFile(stream)) == loaded, 'Relinking changed the load segments of %s' % original
+    return audited
 
 
 UNSAVED = re.compile(r'^-DSUNSTONE_IRQ_FP_UNSAVED(:BOOL)?=(ON|1|TRUE|YES|Y)$', re.I)
@@ -713,8 +783,10 @@ def main():
             if not elf.is_file():
                 continue
             assert map_path and map_path.is_file(), 'no linker map for %s' % elf
-            result = prove(build, elf, map_path)
-            results.append(dict(result, target=target, build=str(build)))
+            with tempfile.TemporaryDirectory(dir=args.output) as scratch:
+                audit = relocation_image(build, target, elf, Path(scratch).resolve())
+                result = prove(build, audit, map_path)
+            results.append(dict(result, image=str(elf), target=target, build=str(build)))
             walked.add(target)
     unwalked = sorted(set(configured) - walked)
     assert not unwalked, ('these executables link a port with configSS_IRQ_SAVES_FP 0, but no build given to the check '

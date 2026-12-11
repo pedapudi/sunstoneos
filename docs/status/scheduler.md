@@ -32,10 +32,11 @@ The cached-walk latency diagnostic measures A55 self-selection at 3 to 15.792 µ
 
 ## Known limits
 
-- **Real-time wake latency with system information.** Per-task CPU timing is off on cores 1–7. With the reader
-  idle, the largest increase in worst busy wake was 1.583 µs on CPU1, within its 2.917 µs spread across three
-  control runs. The acceptance threshold is 1 µs. With `top` reading every 10 ms on CPU0, real-time operation
-  remains **unqualified**. CPU5 increased by 6.750 µs and CPU7 by 1.917 µs, both beyond their control spreads.
+- **Real-time wake latency with system information.** Per-task CPU timing is off on cores 1–7. With no reader,
+  every increase in worst busy-phase wake latency was within that core's spread across three control runs.
+  Only CPU1 exceeded the 1 µs acceptance threshold, with a 1.583 µs increase against a 2.917 µs control spread.
+  With `top` reading every 10 ms on CPU0, real-time operation remains **unqualified**. CPU5 increased by
+  6.750 µs and CPU7 by 1.917 µs, both beyond their control spreads.
   CPU0 recorded more L2 refills while notifying its local task before releasing CPU5. CPU7 recorded more backend
   stall cycles during scheduler work. The scheduler work that remains is to isolate real-time cores from memory
   traffic on CPU0. [Interleaved board runs](../evidence/sysinfo-latency.jsonl) · [Measurement and configuration](../designs/system-information.md#cpu-time-and-interrupt-cost-on-cores-17)

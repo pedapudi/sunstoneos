@@ -27,7 +27,7 @@ int dsi_profile_valid(const struct dsi_session *s)
 {
  if(!s||s->magic!=DSI_PROFILE_MAGIC||(s->version!=1&&s->version!=2)||s->bytes!=4096||s->board.workload!=2||
  !s->owner||!s->board_id||!s->panel_id||!s->authority||!s->pll_profile_id||!s->pll_profile_generation||
- !s->reference_generation||!s->rail_generation||!s->inactive_epoch||!s->recovery_generation||s->pck_client>=16||
+ !s->reference_generation||!s->rail_generation||!s->inactive_epoch||!s->recovery_generation||s->pck_client>UINT32_MAX||
  s->owner==s->board.pmic_owner||s->owner==s->board.usb0_owner)return 0;
  for(unsigned i=0;i<4;++i)if(zero(s->facts[i],32))return 0;
  if(s->version==1){if(!zero(s->reserved,sizeof(s->reserved)))return 0;}
@@ -35,7 +35,7 @@ int dsi_profile_valid(const struct dsi_session *s)
  s->replay.frame_bytes!=dsi_frame_bytes(s)||zero(s->replay.hashes[0],32)||zero(s->replay.hashes[1],32)||
  !zero(s->replay.reserved,sizeof(s->replay.reserved)))return 0;
  const uint32_t *v=s->values;uint64_t z=dsi_bank_bytes(s);
- if(v[DSI_TIMEOUT]<1000||v[DSI_TIMEOUT]>50000000||!z||z>UINT64_C(0x1000000)-32768||
+ if(v[DSI_TIMEOUT]<1000||v[DSI_TIMEOUT]>50000000||!z||(z>UINT64_C(0x1000000) || A733_IOMMU_ALIGNED_SPAN_TABLE_BYTES(z)>UINT64_C(0x1000000)-z)||
  !v[DSI_STEP_COUNT]||v[DSI_STEP_COUNT]>DSI_STEPS||v[DSI_PAYLOAD_BYTES]>DSI_PAYLOAD||
  v[DSI_PIN_COUNT]<10||v[DSI_PIN_COUNT]>16||!v[DSI_SUPPLY_COUNT]||v[DSI_SUPPLY_COUNT]>8)return 0;
  struct display_request r;if(!dsi_request(s,&r,0x10000000,0x78008000))return 0;

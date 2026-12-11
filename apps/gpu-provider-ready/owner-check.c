@@ -24,7 +24,7 @@ int main(void)
         assert(!memcmp(supplies, m.pmic, sizeof supplies));
         assert(!unused.id && !row.counted && !atomic_load(&row.request) && !atomic_load(&row.state));
         assert(!m.rails.shared_held && !m.rails.exclusive_held && m.rails.free_slots == UINT32_MAX);
-        for (unsigned i = 0; i < A733_RAIL_CLIENTS; ++i) assert(!m.rails.slots[i].id && !m.rails.pins[i]);
+        for (unsigned i = 0; i < m.rails.holder_count; ++i) assert(!m.rails.holders[i].slot.id && !m.rails.holders[i].pins);
         for (unsigned i = 0; i < A733_RAIL_BORROWS; ++i) assert(!m.rails.borrows[i].id);
         for (unsigned i = 0; i < A733_PMIC_REQUESTS; ++i) assert(!m.provider.slots[i].state && !m.provider.slots[i].borrow.id);
         for (unsigned i = 0; i < A733_POWER_DOMAINS; ++i) assert(d.owner.domain[i].state == A733_POWER_DOMAIN_UNKNOWN && !d.owner.domain[i].count);

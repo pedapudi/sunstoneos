@@ -14,7 +14,10 @@
 
 static FILE *disk;
 static uint64_t sectors;
-static unsigned writes;
+/* Nine files exercise a declaration beyond the eight buffers of the legacy initializer. */
+enum { FILE_SLOTS = 9, FLUSH_BYTES = 8192 };
+static unsigned writes, slot_writes[FILE_SLOTS];
+static bool flight;
 static int grant;
 static const char *host_key, *public_key;
 static size_t registered, owner_bytes;
@@ -37,37 +40,63 @@ static int disk_write(void *ctx, uint64_t sector, uint32_t count, const uint8_t 
     return fwrite(in, FWR_SECTOR, count, disk) == count;
 }
 
+/* The real SD owner can issue direct data writes only from its registered
+ * region. Check every file write-behind against that range and its individual
+ * buffer, including when a closed writer's slot is reused. */
+static int disk_start(void *ctx, uint64_t sector, uint32_t count, const uint8_t *data, uint32_t token)
+{
+    (void)token;
+    assert(!flight && registered == FILE_SLOTS * FLUSH_BYTES);
+    uintptr_t base = (uintptr_t)pool, addr = (uintptr_t)data;
+    size_t bytes = (size_t)count * FWR_SECTOR;
+    assert(!(addr & 63u) && addr >= base && addr - base < registered);
+    size_t offset = addr - base;
+    assert(bytes <= FLUSH_BYTES - offset % FLUSH_BYTES);
+    ++slot_writes[offset / FLUSH_BYTES];
+    assert(disk_write(ctx, sector, count, data));
+    flight = true;
+    return 1;
+}
+
+static int disk_status(void *ctx, int wait)
+{
+    (void)ctx; (void)wait;
+    assert(flight);
+    flight = false;
+    return 1;
+}
 int ss_storage_device(struct fwr_device *d)
 {
-    *d = (struct fwr_device){.read=disk_read, .write=disk_write, .sectors=sectors, .au_sectors=8, .max_write_sectors=8};
+    *d = (struct fwr_device){.read=disk_read, .write=disk_write, .write_start=disk_start, .write_status=disk_status,
+                             .sectors=sectors, .au_sectors=8, .max_write_sectors=8};
     return 1;
 }
 int os_sd_file_writable(void) { return grant; }
 int ss_storage_region(void *base, size_t bytes)
 {
-    assert(grant && base && base == pool && !registered);
+    assert(grant && base && !pool && !registered && !((uintptr_t)base & 63u));
+    pool = base;
     registered = bytes;
     return 1;
 }
 int os_sd_release_file_region(void *base, size_t bytes)
 {
-    assert(base == pool && registered && bytes == registered);
+    assert(base == pool && registered && bytes == registered && !flight);
     registered = 0;
     return 1;
 }
-union extent_header { size_t bytes; max_align_t alignment; };
+struct extent_header { _Alignas(64) size_t bytes; };
 void *sunstone_net_memory(size_t bytes)
 {
-    union extent_header *h = malloc(sizeof *h + bytes);
+    struct extent_header *h = aligned_alloc(64, (sizeof *h + bytes + 63u) & ~(size_t)63u);
     assert(h);
     h->bytes = bytes;
     owner_bytes += bytes;
-    if (!pool) pool = h + 1;  /* mount allocates the data pool first */
     return h + 1;
 }
 void sunstone_net_memory_release(void *memory)
 {
-    union extent_header *h = (union extent_header *)memory - 1;
+    struct extent_header *h = (struct extent_header *)memory - 1;
     assert(owner_bytes >= h->bytes);
     owner_bytes -= h->bytes;
     if (memory == pool) { assert(!registered); pool = NULL; }
@@ -149,12 +178,59 @@ static void import_file(const struct ssh_fs *f, const char *path, const char *so
     free(data);
 }
 
+static void writer_capacity(const struct ssh_fs *f)
+{
+    char names[FILE_SLOTS][24];
+    int fds[FILE_SLOTS];
+    unsigned flags = SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE;
+    static const uint8_t data[FLUSH_BYTES];
+    memset(slot_writes, 0, sizeof slot_writes);
+    for (unsigned i = 0; i < FILE_SLOTS; ++i) {
+        snprintf(names[i], sizeof names[i], "/slot%u.bin", i);
+        fds[i] = f->open(f->ctx, names[i], flags);
+        assert(fds[i] >= 0 && f->write(f->ctx, fds[i], 0, data, sizeof data) == sizeof data);
+        assert(slot_writes[i]);  /* first-fit writer, backed by its registered buffer */
+    }
+    assert(f->open(f->ctx, "/overflow.bin", flags) == -EMFILE);
+    assert(f->open(f->ctx, "/script.py", SSH_FS_READ) == -EMFILE);
+    size_t hole = FILE_SLOTS / 2;
+    assert(!f->close(f->ctx, fds[hole]));
+    unsigned before = slot_writes[hole];
+    assert(f->open(f->ctx, names[hole], flags) == fds[hole]);
+    assert(f->write(f->ctx, fds[hole], 0, data, sizeof data) == sizeof data && slot_writes[hole] > before);
+    for (unsigned i = 0; i < FILE_SLOTS; ++i) {
+        assert(!f->close(f->ctx, fds[i]));
+        assert(!f->remove(f->ctx, names[i]));
+    }
+}
+
+static void login_with_full_table(const struct ssh_fs *f, const char *path)
+{
+    /* The caller holds one file and one directory. Fill the rest with readers.
+     * Identity uses a private FAT cursor without borrowing a public slot. */
+    int fds[FILE_SLOTS - 1];
+    for (unsigned i = 0; i < FILE_SLOTS - 1; ++i) {
+        fds[i] = f->open(f->ctx, path, SSH_FS_READ);
+        assert(fds[i] >= 0);
+    }
+    assert(f->open(f->ctx, path, SSH_FS_READ) == -EMFILE);
+    const uint8_t *keys;
+    size_t n;
+    assert(os_ssh_file_login_keys(&keys, &n) && n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
+    assert(f->open(f->ctx, path, SSH_FS_READ) == -EMFILE);
+    for (unsigned i = 0; i < FILE_SLOTS - 1; ++i) assert(!f->close(f->ctx, fds[i]));
+}
+
 static void run(void *unused)
 {
     struct ssh_env env = {.alloc=alloc,.release=release};
     assert(!os_ssh_file_system() && !os_ssh_file_queue());
     uint8_t seed[32];
-    assert(os_ssh_files_mount(1, 8192, &env, grant ? NULL : seed) == 1);
+    assert(os_ssh_files_mount(FILE_SLOTS, SIZE_MAX & ~(size_t)(FWR_SECTOR - 1), &env, NULL) == -(6 << 8));
+    assert(!owner_bytes && !registered && !pool);
+    assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, grant ? NULL : seed) == 1);
+    assert(registered == (grant ? FILE_SLOTS * FLUSH_BYTES : 0));
+    assert(owner_bytes == registered);
     const struct ssh_fs *f = os_ssh_file_system();
     ops = os_ssh_file_queue();
     assert(f && ops);
@@ -164,6 +240,7 @@ static void run(void *unused)
     assert(dir >= 0);
     if (grant) {
         transfer_pair(f);
+        writer_capacity(f);
         char path[] = "/script.py";
         struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE};
         void *ticket;
@@ -204,19 +281,14 @@ static void run(void *unused)
     interrupt_open = ticket;
     vTaskDelay(1);
     assert(!interrupt_open);
-    /* Cancel a completed file open before claiming its descriptor. There is exactly one file slot. */
+    /* Cancel a completed file open before claiming its descriptor. */
     r = (struct ssh_file_request){.op=SSH_FILE_OPEN,.path=name,.flags=SSH_FS_READ};
     assert(!ops->submit(ops->ctx, &r, &ticket));
     vTaskDelay(1);
     ops->cancel(ops->ctx, ticket);
     int fd = f->open(f->ctx, name, SSH_FS_READ);
     assert(fd >= 0);
-    if (!grant) {
-        const uint8_t *keys;
-        size_t n;
-        assert(os_ssh_file_login_keys(&keys, &n));
-        assert(n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
-    }
+    if (!grant) login_with_full_table(f, name);
     char bytes[32];
     r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=UINT64_MAX,.bytes=6};
     assert(!ops->submit(ops->ctx, &r, &ticket));

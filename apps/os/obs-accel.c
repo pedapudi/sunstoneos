@@ -8,7 +8,7 @@
 #include <stdatomic.h>
 
 enum engine { GPU, NPU, DECODE, ENCODE, DMA, ENGINES };
-static const enum engine engine_for[] = {GPU, GPU, GPU, NPU, DECODE, ENCODE, DMA};
+static const enum engine engine_for[] = {GPU, GPU, GPU, GPU, NPU, DECODE, ENCODE, DMA};
 static const char *const paths[] = {"accel/gpu0", "accel/npu0", "accel/video-decode0",
                                    "accel/video-encode0", "accel/dma0"};
 static const bool measures_execution[ENGINES] = {[NPU]=true,[DECODE]=true,[ENCODE]=true};

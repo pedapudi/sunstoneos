@@ -15,7 +15,7 @@ int a733_isp0_session_valid(const struct a733_isp0_session *s)
     return s&&a733_board_session_valid(&s->board,0)&&s->board.workload==2&&
         s->magic==A733_ISP0_SESSION_MAGIC&&s->version==1&&s->bytes==sizeof(*s)&&
         s->owner&&s->owner!=s->board.pmic_owner&&s->owner!=s->board.usb0_owner&&
-        s->authority&&s->pck_client<16&&s->supply_uv==800000&&s->supply_rail==A733_RAIL_DCDC2&&
+        s->authority&&s->pck_client<=UINT32_MAX&&s->supply_uv==800000&&s->supply_rail==A733_RAIL_DCDC2&&
         s->iommu_gates[0]==0x10007&&s->iommu_gates[1]==0x10007&&
         present(s->initial,32)&&present(s->memory,32)&&present(s->electrical,32)&&
         present(s->supervision,32)&&present(s->fixture,32)&&!present(s->reference,32)&&a733_isp0_geometry_valid(s);

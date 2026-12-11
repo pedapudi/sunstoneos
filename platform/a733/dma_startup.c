@@ -107,11 +107,11 @@ static int initialize(struct a733_dma_startup *b,const struct a733_dma_handoff *
     if(!privileged() || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED || !b || b->initialized ||
         !h || !clock || !registry || !locks || !clock->initialized || !registry->initialized || !locks->initialized ||
         !a733_ranges_disjoint_nonempty(b,sizeof(*b),h,sizeof(*h)) || !a733_ranges_disjoint_nonempty(b,sizeof(*b),clock,sizeof(*clock)) ||
-        !a733_ranges_disjoint_nonempty(b,sizeof(*b),registry,sizeof(*registry)) || !a733_ranges_disjoint_nonempty(b,sizeof(*b),locks,sizeof(*locks)) ||
-        !a733_ranges_disjoint_nonempty(h,sizeof(*h),clock,sizeof(*clock)) || !a733_ranges_disjoint_nonempty(h,sizeof(*h),registry,sizeof(*registry)) ||
+        !a733_clock_storage_disjoint(registry,b,sizeof(*b)) || !a733_ranges_disjoint_nonempty(b,sizeof(*b),locks,sizeof(*locks)) ||
+        !a733_ranges_disjoint_nonempty(h,sizeof(*h),clock,sizeof(*clock)) || !a733_clock_storage_disjoint(registry,h,sizeof(*h)) ||
         !a733_ranges_disjoint_nonempty(h,sizeof(*h),locks,sizeof(*locks)) ||
-        !a733_ranges_disjoint_nonempty(clock,sizeof(*clock),registry,sizeof(*registry)) || !a733_ranges_disjoint_nonempty(clock,sizeof(*clock),locks,sizeof(*locks)) ||
-        !a733_ranges_disjoint_nonempty(registry,sizeof(*registry),locks,sizeof(*locks)) ||
+        !a733_clock_storage_disjoint(registry,clock,sizeof(*clock)) || !a733_ranges_disjoint_nonempty(clock,sizeof(*clock),locks,sizeof(*locks)) ||
+        !a733_clock_storage_disjoint(registry,locks,sizeof(*locks)) ||
         registry->now!=a733_counter_clock_now || registry->context!=clock ||
         locks->now!=a733_counter_clock_now || locks->context!=clock ||
         h->controller!=0x04601000 || h->owned_channels!=0xffff || !h->service_channels ||

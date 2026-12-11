@@ -4,9 +4,15 @@
 #include "aic8800_sdio_codec.h"
 #include "radio_timeline.h"
 
-/* The largest function-1 block-mode receive report. Status values 1..112 count
- * 512-byte blocks; 113..127 select byte mode or the function-2 encoding. */
-#define AIC8800_TRANSPORT_RX_BYTES (112u * 512u)
+/* D80 aicwf_sdio_hal_irqhandler (docs/radio-transport.md). Setting bit 3
+ * above the function-1 byte-mode code selects the short function-2 count.
+ * The largest function-1 count is the byte-mode code with bit 3 cleared.
+ * Its 512-byte blocks fit in one CMD53 (SDIO Simplified Specification §5.3). */
+#define AIC8800_D80_BLOCK_BYTES 512u
+#define AIC8800_D80_RX_FUNCTION_BIT (1u << 3)
+#define AIC8800_D80_RX_BYTE_MODE 120u
+#define AIC8800_TRANSPORT_RX_BYTES \
+    ((AIC8800_D80_RX_BYTE_MODE & ~AIC8800_D80_RX_FUNCTION_BIT) * AIC8800_D80_BLOCK_BYTES)
 #define AIC8800_TRANSPORT_TX_BYTES 1536u
 struct aic8800_firmware;
 struct aic8800_runtime;

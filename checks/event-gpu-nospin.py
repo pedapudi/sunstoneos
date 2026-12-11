@@ -10,7 +10,9 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP
-from harness import Image, machine, save, skip_crumbs
+from harness import Image, machine, save, skip_crumbs, map_segments
+
+SCRATCH = 0x50000000
 
 GATE_RUNS = [['--image', '{elf:ret-gpu}', '--output', '{output}']]
 POWER = '/drivers/gpu/a733_gpu_power.c'
@@ -50,19 +52,15 @@ def main():
     class Model:
         def __init__(self):
             self.u = machine()
-            self.u.mem_map(0x41000000, 0x2000000)
-            self.u.mem_map(0x80000000, 0x40000)
-            for address, data in image.parts:
-                if data:
-                    self.u.mem_write(address, data)
+            map_segments(self.u, image.segments, extra=((SCRATCH, 0x40000),))
             skip_crumbs(self.u, image)
             self.now, self.reads, self.writes, self.clocks = 1000, [], [], 0
             self.value, self.started = 0, 0
             self.nominal, self.released, self.actions, self.domain = False, 0, [], 1
             self.complete_row = True
             self.regs = {}
-            self.hooks = {0x80000100: 'now', 0x80000110: 'read', 0x80000120: 'started',
-                          0x80000130: 'sync', 0x80000140: 'update', 0x80000150: 'release', 0x80000170: 'row_request'}
+            self.hooks = {SCRATCH + 0x100: 'now', SCRATCH + 0x110: 'read', SCRATCH + 0x120: 'started',
+                          SCRATCH + 0x130: 'sync', SCRATCH + 0x140: 'update', SCRATCH + 0x150: 'release', SCRATCH + 0x170: 'row_request'}
             for name in ('pvr_gpu_control_poll', 'pvr_gpu_crumb_fail'):
                 if name in image.symbols:
                     self.hooks[image.address(name)] = name
@@ -149,20 +147,20 @@ def main():
 
         def call(self, name, state):
             self.clocks = 0
-            self.u.reg_write(UC_ARM64_REG_SP, 0x8003f000)
-            self.u.reg_write(UC_ARM64_REG_LR, 0x80000000)
+            self.u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
+            self.u.reg_write(UC_ARM64_REG_LR, SCRATCH)
             self.u.reg_write(UC_ARM64_REG_X0, state)
-            self.u.emu_start(image.address(name), 0x80000000, count=100000)
-            assert self.u.reg_read(UC_ARM64_REG_PC) == 0x80000000, (name, 'controller did not return one bounded step')
+            self.u.emu_start(image.address(name), SCRATCH, count=100000)
+            assert self.u.reg_read(UC_ARM64_REG_PC) == SCRATCH, (name, 'controller did not return one bounded step')
             return self.u.reg_read(UC_ARM64_REG_X0)
 
         def wait(self, state, typ):
             return self.at(self.field(state, typ, 'wait'), 'a733_gpu_wait', 'next_wait_us')
 
     def power(kind, deadline=1000000):
-        m, state = Model(), 0x80001000
+        m, state = Model(), SCRATCH + 0x1000
         ops = m.field(state, 'a733_gpu_power', 'ops')
-        for name, address in (('now', 0x80000100), ('read', 0x80000110), ('update', 0x80000140)):
+        for name, address in (('now', SCRATCH + 0x100), ('read', SCRATCH + 0x110), ('update', SCRATCH + 0x140)):
             m.set(ops, 'a733_gpu_power_ops', name, address)
         m.set(state, 'a733_gpu_power', 'phase', all_enums['A733_GPU_POWER_STARTING'], 4)
         m.set(state, 'a733_gpu_power', 'lease_attempted', 1, 4)
@@ -178,11 +176,11 @@ def main():
     m.nominal = True
     m.set(s, 'a733_gpu_power', 'index', 0, 4)
     row = m.field(s, 'a733_gpu_power', 'row')
-    m.set(row, 'a733_power_domain_row', 'domains', 0x80020000)
+    m.set(row, 'a733_power_domain_row', 'domains', SCRATCH + 0x20000)
     m.set(row, 'a733_power_domain_row', 'domain', 5, 4)
-    m.set(row, 'a733_power_domain_row', 'notify', 0x80000170)
+    m.set(row, 'a733_power_domain_row', 'notify', SCRATCH + 0x170)
     m.set(row, 'a733_power_domain_row', 'notify_context', row)
-    m.set(m.field(s, 'a733_gpu_power', 'ops'), 'a733_gpu_power_ops', 'release', 0x80000150)
+    m.set(m.field(s, 'a733_gpu_power', 'ops'), 'a733_gpu_power_ops', 'release', SCRATCH + 0x150)
     ccu, rccu, core = pe['A733_GPU_CCU'], pe['A733_GPU_R_CCU'], pe['A733_GPU_CORE']
     m.regs = {(ccu, 0x5c0): 1 << 7, (ccu, 0x5e0): 1 << 16, (rccu, 0x1ac): 1,
               (ccu, 0xe0): 0x01105300, (core, 0): 8, (core, 8): 0,
@@ -190,11 +188,11 @@ def main():
     for on in (True, False):
         if not on:
             # The exact same admitted controller begins the ordinary OFF.
-            m.u.reg_write(UC_ARM64_REG_SP, 0x8003f000)
-            m.u.reg_write(UC_ARM64_REG_LR, 0x80000000)
+            m.u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
+            m.u.reg_write(UC_ARM64_REG_LR, SCRATCH)
             m.u.reg_write(UC_ARM64_REG_X0, s)
             m.u.reg_write(UC_ARM64_REG_X0 + 1, 1000000)
-            m.u.emu_start(image.address('a733_gpu_power_off'), 0x80000000, count=100000)
+            m.u.emu_start(image.address('a733_gpu_power_off'), SCRATCH, count=100000)
             assert m.u.reg_read(UC_ARM64_REG_X0) == all_enums['A733_GPU_POWER_AGAIN']
         calls = 0
         while True:
@@ -274,7 +272,7 @@ def main():
                   (ccu, 0xb20): 1 << 31, (ccu, 0xb24): 0x10001,
                   (core, 0): 8, (core, 8): 8, (core, 0x20): 0}
         row = m.field(s, 'a733_gpu_power', 'row')
-        for name, value in (('domains', 0x80020000), ('notify', 0x80000170), ('notify_context', row)):
+        for name, value in (('domains', SCRATCH + 0x20000), ('notify', SCRATCH + 0x170), ('notify_context', row)):
             m.set(row, 'a733_power_domain_row', name, value)
         m.set(row, 'a733_power_domain_row', 'domain', 5, 4)
         result = m.call('a733_gpu_power_poll', s)
@@ -313,10 +311,10 @@ def main():
     assert m.at(s, 'a733_gpu_power', 'error', 4) == all_enums['A733_GPU_POWER_TIMEOUT']
     rows.append({'case': 'operation-deadline-precedes-read-bound', 'reads': 2})
 
-    m, s = Model(), 0x80001000
+    m, s = Model(), SCRATCH + 0x1000
     ops = m.field(s, 'pvr_gpu_start', 'ops')
-    m.set(ops, 'pvr_gpu_start_ops', 'now', 0x80000100)
-    m.set(ops, 'pvr_gpu_start_ops', 'started', 0x80000120)
+    m.set(ops, 'pvr_gpu_start_ops', 'now', SCRATCH + 0x100)
+    m.set(ops, 'pvr_gpu_start_ops', 'started', SCRATCH + 0x120)
     m.set(s, 'pvr_gpu_start', 'phase', all_enums['PVR_GPU_START_RUNNING'], 4)
     m.set(s, 'pvr_gpu_start', 'deadline', 2000)
     step = m.field(s, 'pvr_gpu_start', 'steps')
@@ -343,11 +341,11 @@ def main():
     rows.append({'case': 'firmware-delay-and-started-wait', 'reads': m.reads})
 
     for register in (False, True):
-        m, s, control, queue = Model(), 0x80001000, 0x80010000, 0x80012000
+        m, s, control, queue = Model(), SCRATCH + 0x1000, SCRATCH + 0x10000, SCRATCH + 0x12000
         ops = m.field(s, 'pvr_gpu_stop', 'ops')
-        m.set(ops, 'pvr_gpu_stop_ops', 'now', 0x80000100)
-        m.set(ops, 'pvr_gpu_stop_ops', 'sync_read', 0x80000130)
-        m.set(ops, 'pvr_gpu_stop_ops', 'read', 0x80000110)
+        m.set(ops, 'pvr_gpu_stop_ops', 'now', SCRATCH + 0x100)
+        m.set(ops, 'pvr_gpu_stop_ops', 'sync_read', SCRATCH + 0x130)
+        m.set(ops, 'pvr_gpu_stop_ops', 'read', SCRATCH + 0x110)
         m.set(s, 'pvr_gpu_stop', 'control', control)
         m.set(s, 'pvr_gpu_stop', 'deadline', 1050)
         m.set(control, 'pvr_gpu_control', 'queue', queue)

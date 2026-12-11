@@ -36,8 +36,10 @@ def main():
                         help='Source checkout supplying the OS broker')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--alias', action='store_true', help='Model the real application RO alias and compile its actual TX adapter')
-    defaults = ['hid', 'serial', 'serial-nak-in', 'serial-nak-out', 'serial-cancel', 'serial-lost-control',
-                'serial-in-error', 'serial-in-error-return', 'serial-return-held', 'iso', 'bulk', 'mjpeg', 'format-refusal']
+    defaults = ['hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
+                'serial-nak-out', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
+                'serial-in-error-return', 'serial-return-held', 'iso', 'iso-depth-refused',
+                'bulk', 'mjpeg', 'format-refusal', 'address-space']
     parser.add_argument('--cases', nargs='+', default=defaults,
                         choices=defaults + ['serial-direct', 'serial-stale'])
     args = parser.parse_args()
@@ -70,6 +72,29 @@ def main():
 
     run('tinyusb', [sys.executable, ROOT / 'drivers/usb/host/superspeed.py',
                     '--source', tiny, '--output', out / 'tinyusb'])
+    host = out / 'tinyusb/host/usbh.c'
+    # Exercise the pinned stack's actual address lookup with the xHCI-reported
+    # slot count, without fabricating 126 successful physical enumerations.
+    address_check = r'''
+bool model_usb_address_space(unsigned slots) {
+  if (slots != a733_tinyusb_slot_count()) return false;
+  for (unsigned i=0; i<slots-1; ++i) _usbh_devices[i].connected=1;
+  if (enum_get_new_address(false)!=slots || enum_get_new_address(true)!=slots) return false;
+  usbh_device_t *last=get_device((uint8_t)slots);
+  if (!last || get_device(128)) return false;
+  last->desc_device.bDeviceClass=TUSB_CLASS_HUB;
+  if (!is_hub_addr((uint8_t)slots)) return false;
+  hub_close((uint8_t)slots);
+  last->desc_device.bDeviceClass=TUSB_CLASS_HID;
+  last->connected=1;
+  if (is_hub_addr((uint8_t)slots) || enum_get_new_address(false) || enum_get_new_address(true)) return false;
+  _usbh_devices[1].connected=0;
+  return enum_get_new_address(false)==2 && enum_get_new_address(true)==2;
+}
+'''
+    source = host.read_text()
+    if not source.endswith(address_check):
+        host.write_text(source + address_check)
     run('hub', ['patch', '--silent', '--output', out / 'hub.c', tiny / 'host/hub.c',
                 ROOT / 'drivers/usb/host/hub.patch'])
     run('cdc', [sys.executable, ROOT / 'drivers/usb/host/serial-source.py',
@@ -115,7 +140,8 @@ def main():
     includes = [out, out / 'tinyusb', ROOT / 'drivers/usb/host', public,
                 ROOT / 'include', ROOT / 'checks', tiny]
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-             '-Wno-unused-function', '-DSUNSTONE_USB_HOST_GENERIC=1', *SANITIZE]
+             '-Wno-unused-function', '-DSUNSTONE_USB_HOST_GENERIC=1',
+             '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
     flags += ['-I' + str(path) for path in includes]
     if args.alias:
         flags += ['-DSUNSTONE_USB_APP_ALIAS=1']

@@ -8,8 +8,9 @@ initialized by its own a733_video_platform_init from a configuration at the vend
 the stage-1 board run 1794712072331160946-bd447f26 left it, refused in hold B (cold step 4) with PLL_VE0 running and
 open, the module gate open, and reset and bus gate released. The CCU, RTC, R_CCU, GIC, PCK and decoder pages are
 plain registers, and every page the binding uses passes the image's own Device-mapping check, made once at the
-decoder's init: each case translates each of the ten pages once, there, however many registers it accesses. The clock and PCK lease
-registries answer that the decoder's leases are held. Time advances 10 ms per supervisor pass; the supervisor's
+decoder's init: each case translates each of the ten pages once, however many registers it accesses. The clock
+registry answers that its lease is held. The image checks a declared PCK client and its held lease in the modeled
+provider. Time advances 10 ms per supervisor pass; the supervisor's
 shared bound is 3 s (OS_FAILURE_RETURN_US, apps/os/cpu-return.c), after which the image stops at site 0x742 and the
 watchdog reset ends the session.
 
@@ -49,7 +50,7 @@ words and the published nonsecure boot ROM mapped:
   A733_POWER_SUPPLY_BUDGET_US + one tick, anchored at the PMIC startup deadline or now); once DCDC2 is verified,
   on the PCK600 bound plus two ticks. Past that bound the open is refused with step VD_STEP_ROW_TIMEOUT: the service
   ends CLOSED with no register written and no close, and the binding drops the open's deadline so that a reopen runs.
-- row-wait-deadline: the same open, but the call deadline (VD_CALL_US) passes during the supply wait, so the binding
+- row-wait-deadline: the same open, but the caller's open deadline passes during the supply wait, so the binding
   refuses the open at its deadline with the row still pending. The service records the same step,
   VD_STEP_ROW_TIMEOUT, and ends the same way.
 - record-layout: every member offset of the board record (struct vdec_check_record, with the binding's cold record,
@@ -89,7 +90,7 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
                                  UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3)
-from harness import machine as harness_machine, flat_members, Image, hook_addresses, save, skip_crumbs, TwoCores
+from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores
 
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
 UNIT = '/apps/os/video_decode.c'
@@ -102,7 +103,7 @@ ROM_SHA256 = '95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169'
 FEL = {0x220: 0x41305a00, 0x22c: 0x30000000, 0x580: 0x80000000, 0x588: 0x80000000, 0x5c0: 0x110103ff,
        0x5e0: 0xf1055803, 0x5e4: 0x4, 0x1b10: 0x00020000, 0x1918: 0x00030003, 0x1998: 0x00030000}
 SETTLE_US, BUDGET_US, PCK_BOUND_US, TICK_US = 5160, 100000, 10000, 1000
-CALL_US = 500000  # VD_CALL_US, the open's deadline
+OPEN_ALLOWANCE_US = 850_000  # Deadline submitted by the modeled caller.
 DCDC2_VERIFIED = 1 << 2
 BOUND_US, PASS_US = 3_000_000, 10_000
 # The pages a733_video_unit_native_map checks, once per boot from the decoder's init, each with one write
@@ -114,6 +115,8 @@ QUIESCE = {'PENDING': 0, 'DONE': 1, 'FAULT': 2}
 SITE_DECODER = 0x941
 VD_OWNER = 0x5645440000000001
 OSC_PCK, STABLE, COLD_NS_ROM = 1 | 1 << 3, 1, 1
+PCK_CLIENT_ID = 32  # A declared ID above the legacy registry’s range.
+PCK_LEASE_ID = (1 << 1) | 1  # First generation and ordinary-client tag, with no index bits for one declared slot.
 PLL_INHERITED = 1 << 24
 # The board's state after hold B refused (run bd447f26): PLL_VE0 running the vendor profile with its output open,
 # the module gate open at mux 1, reset and bus gate released, the MBUS clock gate opened with its key.
@@ -122,6 +125,7 @@ HOLD_B = {0x220: 0xf9204d00, 0xa88: 0x81000000, 0xa8c: 0x00040004, 0x5e4: 0x0004
 LAYOUTS = {'board_application', 'a733_board_session', 'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
            'ss_video_decode_done',
            'a733_video_platform_config', 'a733_clock_token', 'a733_gpu_resource_lease', 'a733_power_domain_row',
+           'a733_gpu_resource_manager', 'a733_gpu_resource_client',
            'vdec_check_record', 'board_provider', 'a733_native_usb', 'a733_rail_leases', 'a733_power_domains',
            'a733_pmic', 'a733_pmic_config', 'a733_rail_token', 'a733_video_cold_record', 'a733_power_transition',
            'a733_power_service_config', 'video_decode_check_result', 'large_slot'}
@@ -188,14 +192,10 @@ def members(image):
     return layout, enums
 
 
-def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, application_close=False, schedule=None,
+def run_case(image, layout, enums, name, stuck=None, uncertain=False, application_close=False, schedule=None,
              row_wait=False, decode=None, detach=1, inject=None, mutant=False, hints=False):
     uc = harness_machine()
-    low = min(a for a, _, _ in parts) & ~0xfff
-    high = (max(a + n for a, _, n in parts) + 0xfff) & ~0xfff
-    uc.mem_map(low, high - low)
-    for address, data, _ in parts:
-        uc.mem_write(address, data)
+    map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
     uc.mem_map(SENTINEL, 0x1000)
     uc.mem_write(NOTE, (0xd65f03c0).to_bytes(4, 'little'))             # ret
@@ -229,6 +229,7 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
 
     board = image.address('board')
     put(board + L['board_application']['session'] + L['a733_board_session']['deadline_us'], 60_000_000, 8)
+    put(vd + layout['job_deadline'], 240_000, 8)
 
     def ret(m, value=None):
         if value is not None:
@@ -339,7 +340,6 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
         'a733_platform_lock_enter': lambda m: ret(m, 1),
         'a733_platform_lock_leave': lambda m: ret(m),
         'a733_clock_token_status': lambda m: ret(m, 0),       # A733_CLOCK_OK: the decoder's clock lease is held
-        'a733_gpu_resources_status': lambda m: ret(m, 0),     # A733_GPU_RESOURCE_OK: its PCK lease is held
         'board_live': lambda m: ret(m, 1),
         'os_cpu_return_requested': lambda m: ret(m, state['requested']),
         'os_cpu_return_failing': lambda m: ret(m, 0),
@@ -369,7 +369,21 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
         return uc.reg_read(UC_ARM64_REG_X0)
 
     # The configuration tokens() builds, then the binding's own initialization.
-    put(config_field('clocks'), SCRATCH, 8); put(config_field('power'), SCRATCH, 8)
+    providers = image.address('providers')
+    shared = providers + L['board_provider']['shared']
+    power = shared + L['a733_native_usb']['gpu']
+    manager = L['a733_gpu_resource_manager']
+    client = image.address('pck_clients', '/apps/os/image-tables.c')
+    client_layout = L['a733_gpu_resource_client']
+    put(power + manager['clients'], client, 8)
+    put(power + manager['client_count'], 1, 8)
+    put(power + manager['initialized'], 1)
+    put(client + client_layout['id'], PCK_CLIENT_ID)
+    put(vd + layout['pck_client'], PCK_CLIENT_ID)
+    put(vd + layout['pck_token'], PCK_LEASE_ID, 8)
+    put(config_field('clocks'), SCRATCH, 8)
+    put(config_field('power'), power, 8)
+    put(config_field('power_client'), PCK_CLIENT_ID)
     put(config_field('owner'), VD_OWNER, 8); put(config_field('handoff'), 1, 8)
     put(config_field('module'), 0x81000000); put(config_field('module_hz'), 624_000_000)
     for i, (word, hz) in enumerate(((0, 24_000_000), (0x80000000, 24_000_000), (0x80000000, 24_000_000))):
@@ -384,8 +398,17 @@ def run_case(image, parts, layout, enums, name, stuck=None, uncertain=False, app
     clock, token = config_field('clock'), L['a733_clock_token']
     put(clock + token['id'], 1, 8); put(clock + token['owner'], VD_OWNER, 8)
     put(clock + token['shared'], shared, 16); put(clock + token['exclusive'], exclusive, 16)
-    lease, pck_layout = config_field('pck'), L['a733_gpu_resource_lease']
-    put(lease + pck_layout['token'], 1, 8); put(lease + pck_layout['mask'], OSC_PCK); put(lease + pck_layout['mode'], STABLE)
+    pck_layout = L['a733_gpu_resource_lease']
+    for lease in (config_field('pck'), client + client_layout['lease']):
+        put(lease + pck_layout['token'], PCK_LEASE_ID, 8)
+        put(lease + pck_layout['mask'], OSC_PCK)
+        put(lease + pck_layout['mode'], STABLE)
+    if name == 'decode-timeout-closes':
+        put(config_field('power_client'), PCK_CLIENT_ID + 1)
+        assert call(image.address('a733_video_platform_init'), decoder, config, image.address('platform_ops', UNIT), 0) == 0, \
+            (name, 'the binding admitted an undeclared PCK client')
+        assert state['translations'] == 0, (name, 'the refused client reached mapping admission')
+        put(config_field('power_client'), PCK_CLIENT_ID)
     assert call(image.address('a733_video_platform_init'), decoder, config, image.address('platform_ops', UNIT), 0) == 1, \
         (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
@@ -594,6 +617,9 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         base = w * h + plane * 24 * 16
         for y in range(16):
             uc.mem_write(chroma + plane * stride * 32 // 4 + y * stride // 2, reference[base + y * 24:base + (y + 1) * 24])
+    wait_until, wait_at = state['waits'][-1]
+    assert wait_until == 240_000 and wait_until - wait_at > 130_000
+    state['time'] += 130_000
     context = uc.context_save()
     call(image.address('os_video_decode_irq'), stack=STACKS + 0xc0000)
     uc.context_restore(context)
@@ -650,7 +676,6 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     L = image.layouts
     put(vd + layout['initialized'], 1)
     put(vd + layout['rail'] + L['a733_rail_token']['id'], 1, 8)
-    put(vd + layout['pck_token'], 1, 8)
     row = vd + layout['row']
     put(row + L['a733_power_domain_row']['domains'], SCRATCH, 8)
     put(row + L['a733_power_domain_row']['notify'], RET, 8)
@@ -664,6 +689,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     put(pmic + L['a733_pmic']['pmic_bus_ops'], PMIC_NOW, 8)  # its first member, now
     put(pmic + L['a733_pmic']['config'] + L['a733_pmic_config']['startup_deadline'], 0, 8)  # the provider started
     authority = shared + L['a733_native_usb']['rails'] + L['a733_rail_leases']['authority']
+    put(vd + layout['job_deadline'], state['time'] + OPEN_ALLOWANCE_US, 8)
     put(vd + layout['op'], enums['OPEN_OP']); put(vd + layout['request'], enums['POSTED'])
     rows = []
 
@@ -681,7 +707,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu
     target, at = state['waits'][-1]
     rows.append(target - at)                                   # before verification: the supply budget
     if at_deadline:
-        state['time'] += CALL_US + TICK_US
+        state['time'] += OPEN_ALLOWANCE_US + TICK_US
         resume()                                               # past the open's deadline: refused, then the idle block
     else:
         put(authority, get(authority) | DCDC2_VERIFIED)
@@ -755,9 +781,6 @@ def main():
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, LAYOUTS)
     layout, enums = members(a.image)
-    with a.image.open('rb') as stream:
-        parts = [(int(s['p_vaddr']), bytes(s.data()), int(s['p_memsz']))
-                 for s in ELFFile(stream).iter_segments() if s['p_type'] == 'PT_LOAD']
     assert layout and enums['OS_DEVICE_CLOSED'] == 0 and enums['OS_DEVICE_FAULT'] == 4
     cases = [('quiesce-closes', {}), ('application-closes', {'application_close': True}),
              ('close-step-fails', {'stuck': {0xa8c: 0x00040004}}), ('uncertain-access', {'uncertain': True})]
@@ -775,7 +798,7 @@ def main():
                           ('deadline-waits-on-index-0', {'decode': 'timeout', 'inject': 'request', 'mutant': True}),
                           ('decode-drained-closes', {'decode': 'drained', 'application_close': True}),
                           ('decode-detach-fails', {'decode': 'timeout', 'detach': -1})):
-        row = run_case(image, parts, layout, enums, name, **options)
+        row = run_case(image, layout, enums, name, **options)
         problems = []
         if [m for m, _ in row['detaches']] != [0xc0]:
             problems.append(f"masters 6 and 7 must be detached once: {row['detaches']}")
@@ -818,24 +841,24 @@ def main():
         rows.append(row)
     # The producers that end the owner's deadline waits give the index those waits take.
     index = next(r['posted']['deadline_index'] for r in rows if r['case'] == 'request-during-close')
-    gives = run_case(image, parts, layout, enums, 'hints-reach-deadline-waits', decode='timeout', hints=True)['gives']
+    gives = run_case(image, layout, enums, 'hints-reach-deadline-waits', decode='timeout', hints=True)['gives']
     ok = index not in (None, 0) and gives == [index, index]
     rows.append({'case': 'hints-reach-deadline-waits', 'deadline_index': index, 'gives': gives, 'passed': ok,
                  'problems': [] if ok else [f'the row wake and INTID 81 must give the deadline index {index}, not '
                                             f'index 0: gave {gives}']})
     if not ok:
         failures.append('hints-reach-deadline-waits')
-    row = run_case(image, parts, layout, enums, 'decode-runs', decode='run')
+    row = run_case(image, layout, enums, 'decode-runs', decode='run')
     rows.append(row)
     if not row['passed']:
         failures.append('decode-runs')
     for name, how in (('row-wait', True), ('row-wait-deadline', 'deadline')):
-        row = run_case(image, parts, layout, enums, name, row_wait=how)
+        row = run_case(image, layout, enums, name, row_wait=how)
         rows.append(row)
         if not row['passed']:
             failures.append(name)
     for name, options in cases:
-        row = run_case(image, parts, layout, enums, name, **options)
+        row = run_case(image, layout, enums, name, **options)
         problems = []
         if name in ('close-step-fails', 'uncertain-access'):
             if row['done_within_bound'] or row['last_result'] != QUIESCE['FAULT']:
@@ -869,11 +892,11 @@ def main():
         rows.append(row)
     # The quiesce step on the supervisor's core placed at every point among the close's stores to the words it reads,
     # with its loads straddling one or more of them: no placement may report the fault of a close that succeeds.
-    writer_events = run_case(image, parts, layout, enums, 'quiesce-closes', schedule=(0, 0, 0))['events']['writer']
+    writer_events = run_case(image, layout, enums, 'quiesce-closes', schedule=(0, 0, 0))['events']['writer']
     sweep = [(w, k, b) for w in range(writer_events + 1) for k in range(4) for b in range(w, writer_events + 1)]
     races = []
     for schedule in sweep:
-        row = run_case(image, parts, layout, enums, 'quiesce-closes', schedule=schedule)
+        row = run_case(image, layout, enums, 'quiesce-closes', schedule=schedule)
         if row['any_fault'] or row['notes'] or not row['done_within_bound'] or row['phase'] != enums['OS_DEVICE_CLOSED']:
             races.append({'schedule': schedule, 'events': row['events'], 'notes': row['notes'], 'phase': row['phase']})
     rows.append({'case': 'quiesce-among-close-stores', 'writer_events': writer_events, 'schedules': len(sweep),

@@ -105,12 +105,14 @@ status values select a block count or byte-length register `0x05`. The latter
 reports words of four bytes. The source's function-2 status encoding still reads
 the function-1 FIFO, and the implementation follows that published route.
 
-Receive requests use fixed FIFO address `0x0f`. Byte-mode transfers contain at
-most 512 bytes; larger transfers must be multiples of 512. Every transfer is
-whole-word aligned in length. Function-1 status values 1 to 112 report that
-many 512-byte blocks; values 113 to 127 select byte mode or the function-2
-encoding. The owned receive buffer therefore holds 57,344 bytes, the largest
-block-mode report.
+Receive requests use fixed FIFO address `0x0f` and whole-word lengths. Byte
+mode carries up to 512 bytes and a finite block-mode CMD53 carries up to 511
+blocks (SDIO Simplified Specification 3.00, section 5.3). The D80 status
+encoding in the vendor's `aicwf_sdio_hal_irqhandler` reports up to 112
+function-1 blocks. Setting bit 3 of a larger count either selects the short
+function-2 encoding or identifies the function-2 byte-mode marker. The
+function-1 byte-mode marker is 120. The buffer holds the largest chip report,
+112 × 512 = 57,344 bytes.
 
 One CMD53 reads the complete reported aggregate. The [source receive
 path][sdio] reads the reported length with a single `sdio_readsb` call, and
@@ -124,13 +126,11 @@ lease deadline still bounds every transfer. The controller itself moves at most
 16 FIFO words per poll at one bit, or one 512-byte block at four bits, and
 requires its completion events in addition to FIFO progress.
 
-Bit `0x80` of the receive status is the chip's soft interrupt. As the source's
-D80 interrupt handler does (`aicwf_sdio_hal_irqhandler`), the transport reads
-function 1 register 1, writes it back with bit 0 cleared, and then takes the
-same status as a receive status: `0x80` alone has nothing to read, and `0x80`
-with low bits set reads that many blocks. A byte-mode length
-over 512 bytes and any length beyond the receive buffer similarly fail before a
-FIFO read. These limits are explicit qualification boundaries.
+Bit `0x80` reports a separate soft interrupt. The transport reads function 1
+register 1 and writes it back with bit 0 cleared. It then decodes the low seven
+bits of the saved status to preserve the receive count or byte-mode marker
+when both events occur together. A byte-mode length over 512 bytes or a length
+beyond the receive buffer fails before a FIFO read.
 
 Card-level interrupt generation is enabled during setup, but controller/GIC
 delivery remains disabled. The transport polls status and never acknowledges the

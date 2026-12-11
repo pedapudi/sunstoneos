@@ -1,0 +1,197 @@
+/* Exercise the real header service with modeled time, registers and admission. */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "a733_clock_leases.h"
+#include "a733_counter_clock.h"
+#include "a733_pins.h"
+#include "sunstone_app.h"
+
+#define SUNSTONE_OS_H
+#define SUNSTONE_OS_APPLICATION_H
+#define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
+#define SUNSTONE_A733_PLATFORM_LOCKS_H
+#define SUNSTONE_A733_MMIO_H
+
+typedef long BaseType_t;
+typedef void *TaskHandle_t;
+typedef unsigned long StackType_t;
+typedef unsigned StaticTask_t;
+#define pdFALSE 0
+#define portYIELD_FROM_ISR(x) ((void)(x))
+#define A733_PLATFORM_REGISTER_LOCK 0
+static struct { struct { struct a733_counter_clock counter; struct a733_clock_leases clocks;
+    struct a733_pins pins; unsigned locks; } shared; } providers;
+
+void os_hio_task(void *);
+void board_fail_at(uint32_t, uint32_t, const void *);
+static uint32_t a733_mmio_read32_dsb_sy_both(uintptr_t);
+static void a733_mmio_write32_dsb_sy_both(uintptr_t, uint32_t);
+static int a733_platform_lock_enter(unsigned *p,int k,uint64_t t)
+{(void)p;(void)k;(void)t;return 1;}
+static void a733_platform_lock_leave(unsigned *p,int k){(void)p;(void)k;}
+static TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+static void xTaskNotifyGive(TaskHandle_t t){(void)t;}
+static void vTaskSuspend(TaskHandle_t t){(void)t;abort();}
+static TaskHandle_t xTaskCreateStaticAffinitySet(void (*f)(void *),const char *n,unsigned s,void *a,unsigned p,
+    StackType_t *m,StaticTask_t *t,unsigned affinity)
+{(void)f;(void)n;(void)s;(void)a;(void)p;(void)m;(void)t;assert(affinity==1);return (void *)1;}
+static int os_session_admitted(void){return 1;}
+static void os_application_wake_task(TaskHandle_t t){(void)t;}
+static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w=0;}
+static int os_application_wait_unless(uint64_t t,int (*p)(void)){(void)t;(void)p;return 1;}
+#include "../apps/os/hio.c"
+
+static struct ss_grant grant;
+static uint64_t ticks, tick_step=1000, gpio_rise=UINT64_MAX, fall_at=UINT64_MAX, rise_at=UINT64_MAX;
+static uint32_t pending, cer, cier;
+static uint64_t header_bytes, edge_bytes, available_bytes;
+static struct sunstone_header_pin header_pins[10];
+
+const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
+{
+    static const struct sunstone_board_description board={
+        .header_pins=header_pins,.header_pin_count=sizeof(header_pins)/sizeof(header_pins[0])
+    };
+    return &board;
+}
+void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes)
+{
+    assert(!align&&attributes==OS_MEMORY_EL0_READ);
+    header_bytes=bytes;
+    return calloc(1,bytes);
+}
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{
+    assert(access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
+    edge_bytes=bytes;
+    if(bytes>available_bytes)return SS_MEMORY_BUSY;
+    *base=calloc(1,bytes);
+    assert(*base);
+    return SS_MEMORY_OK;
+}
+int os_memory_held_release(void *base){free(base);return SS_MEMORY_OK;}
+uint64_t ss_counter_ticks(void){uint64_t now=ticks;ticks+=tick_step;return now;}
+uint64_t sunstone_deadline_now_us(void){return ticks/TICKS_PER_US;}
+uint64_t sunstone_deadline_counter(uint64_t until){return until*TICKS_PER_US;}
+int sunstone_deadline_wait_until(uint64_t until){ticks=sunstone_deadline_counter(until);return 1;}
+int a733_counter_clock_now(void *c,uint64_t *t)
+{assert(c==&providers.shared.counter);*t=sunstone_deadline_now_us();return 1;}
+const struct ss_grant *ss_grant(void){return &grant;}
+int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
+{(void)q;(void)site;(void)value;(void)caller;abort();}
+int gicv3_spi_mask(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);return 1;}
+int gicv3_spi_rearm(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);return 1;}
+enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *l,uint64_t owner,a733_clock_mask_t sh,
+    a733_clock_mask_t ex,uint64_t t,struct a733_clock_token *token)
+{(void)l;(void)owner;(void)sh;(void)ex;(void)t;(void)token;abort();}
+enum a733_clock_result a733_clock_release(struct a733_clock_leases *l,const struct a733_clock_token *token,uint64_t t)
+{(void)l;(void)token;(void)t;abort();}
+enum a733_pins_result a733_pins_acquire_banked(struct a733_pins *pins,uint64_t owner,
+    const struct a733_pin_request_banked *r,size_t n,struct a733_pin_lease_banked *lease,uint64_t t)
+{(void)pins;(void)owner;(void)r;(void)n;(void)lease;(void)t;return A733_PINS_OK;}
+enum a733_pins_result a733_pins_release_banked(struct a733_pins *pins,
+    struct a733_pin_lease_banked *lease,unsigned off,uint64_t t)
+{(void)pins;(void)lease;(void)off;(void)t;return A733_PINS_OK;}
+enum a733_pins_result a733_pins_irq_enable(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
+    unsigned bank,uint32_t mask,unsigned enable,uint64_t t)
+{(void)pins;(void)lease;(void)bank;(void)mask;(void)enable;(void)t;return A733_PINS_OK;}
+enum a733_pins_result a733_pins_irq_ack(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
+    unsigned bank,uint32_t mask,uint64_t t)
+{(void)pins;(void)lease;(void)bank;(void)mask;(void)t;return A733_PINS_OK;}
+enum a733_pins_result a733_pins_write_outputs(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
+    unsigned bank,uint32_t mask,uint32_t levels,uint64_t t)
+{(void)pins;(void)lease;(void)bank;(void)mask;(void)levels;(void)t;abort();}
+enum a733_pins_result a733_pins_set_pull_banked(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
+    unsigned bank,unsigned pin,unsigned pull,uint64_t t)
+{(void)pins;(void)lease;(void)bank;(void)pin;(void)pull;(void)t;abort();}
+
+static uint32_t a733_mmio_read32_dsb_sy_both(uintptr_t a)
+{
+    if(a==bank_base(A733_PIN_D)+0x54)return pending;
+    if(a==bank_base(A733_PIN_D)+0x10)return ticks>=gpio_rise?BIT(9):0;
+    if(a==CER)return cer;
+    if(a==CIER)return cier;
+    if(a==CISR)return ticks>=fall_at?BIT(1):0;
+    if(a==CCR(0))return ticks>=rise_at?BIT(4):0;
+    if(a==CRLR(0))return (uint32_t)((rise_at-fall_at)/slots[0].prescale);
+    return 0;
+}
+static void a733_mmio_write32_dsb_sy_both(uintptr_t a,uint32_t v)
+{
+    if(a==CER)cer=v;
+    else if(a==CIER)cier=v;
+    else if(a==bank_base(A733_PIN_D)+0x54)pending&=~v;
+}
+static void complete(void)
+{
+    assert(atomic_load(&command_state)==CMD_SUBMITTED);
+    command.result=run_command();
+    atomic_store(&command_state,CMD_DONE);
+}
+int main(void)
+{
+    struct a733_pin_handoff pins={0};
+    pins.authorized[A733_PIN_D]=BIT(3);
+    for(unsigned i=0;i<sizeof(header_pins)/sizeof(header_pins[0]);++i)
+        header_pins[i]=(struct sunstone_header_pin){.header=i+1,.bank=A733_PIN_D,.pin=i,.pwm_channel=UINT8_MAX};
+    header_pins[0].pwm_channel=0;
+    assert(os_hio_pins(&pins)&&slot_count==10&&header_bytes==10*sizeof(*slots));
+    assert(!slots[3].pin&&slots[9].pin==&header_pins[9]);
+
+    struct ss_gpio_config cfg={.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH,.events=65537};
+    available_bytes=(uint64_t)cfg.events*sizeof(struct ss_gpio_event);
+    assert(ss_gpio_open(10,&cfg)==0);
+    complete();
+    assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes);
+    atomic_store(&slots[9].event_count,cfg.events-1);
+    pending=BIT(9);
+    os_hio_irq();
+    struct ss_gpio_event event;
+    assert(ss_gpio_event(10,cfg.events-1,&event)==1&&event.sequence==cfg.events-1);
+    pending=BIT(9);
+    os_hio_irq();
+    uint32_t lost;
+    assert(ss_gpio_lost(10,&lost)==1&&lost==1);
+
+    struct ss_gpio_edge edges[2];
+    uint32_t taken;
+    ticks=0;gpio_rise=21*1000*TICKS_PER_US;
+    assert(ss_gpio_watch(10,edges,2,30000,&taken)==0);
+    complete();
+    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==2&&edges[1].level==1);
+    assert(edges[1].ticks>=gpio_rise);
+    ticks=0;grant.finish_by_us=20000;
+    assert(ss_gpio_watch(10,edges,2,30000,&taken)==0);
+    complete();
+    assert(ss_gpio_watch(10,edges,2,30000,&taken)==1&&taken==1);
+    grant.finish_by_us=0;
+    assert(ss_gpio_close(10)==0);
+    complete();
+    assert(ss_gpio_close(10)==1);
+    cfg.events=UINT32_MAX;
+    assert(ss_gpio_open(10,&cfg)==0);
+    complete();
+    assert(ss_gpio_open(10,&cfg)==-1&&edge_bytes==(uint64_t)cfg.events*sizeof(event));
+
+    atomic_store(&slots[0].phase,PWM_OPEN);
+    slots[0].flags=SS_PWM_CAPTURE;
+    slots[0].prescale=32;
+    ticks=0;fall_at=500000;rise_at=600000;
+    struct ss_pwm_capture result;
+    assert(ss_pwm_capture(1,&result,700000)==0);
+    complete();
+    assert(ss_pwm_capture(1,&result,700000)==1&&result.status==0&&result.low_lock==3125&&!result.cier);
+    slots[0].prescale=1;
+    ticks=0;
+    assert(ss_pwm_capture(1,&result,700000)==0);
+    complete();
+    assert(ss_pwm_capture(1,&result,700000)==1&&result.status==2&&!result.cier&&ticks<rise_at);
+    ticks=0;grant.finish_by_us=20000;
+    assert(ss_pwm_capture(1,&result,700000)==0);
+    complete();
+    assert(ss_pwm_capture(1,&result,700000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
+    free(slots);
+    puts("Header I/O: ten declared pins, 65,537 GPIO events, long watch and PWM capture, grant and timer limits passed");
+    return 0;
+}

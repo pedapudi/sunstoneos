@@ -33,6 +33,8 @@ freshness deadline carry that deadline. Readers can skip unfamiliar fields by na
 
 The GPU counts a direct compute submission when its queue returns a fence. A doorbell error can leave firmware
 execution uncertain after that point. The queue retains the job until it observes completion or records a fault.
+The Vulkan owner counts each accepted render, compute or transfer request once, including requests with several
+firmware commands. At shutdown it records completed requests before marking outstanding work as faulted.
 
 The image supplies static descriptors from its linked service/start and interrupt route tables. CPUs come from the
 boot topology, regions from the session, tasks and sockets from creation, and USB devices from enumeration.

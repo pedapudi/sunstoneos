@@ -153,6 +153,22 @@ def main():
              'actual-empty-input-bundle-and-result', 'changed-frozen-input',
              'actual-slot-generation-binder', 'assigned-slot-refused',
              'slot-binder-CPU-generation', 'slot-binder-no-cluster-preserved']
+    # The policy decoder admits a branch image's larger framing while this
+    # checkout's producer still targets an image with a 4 KiB sealed buffer.
+    large_records = b''.join(host.abi.LARGE.pack(index, 0, 0, 0, 0, b'', b'') for index in range(16))
+    large_wire = bytearray(wire + host.EXTENT.pack(host.LARGE, len(large_records)) + large_records)
+    count, = struct.unpack_from('<I', large_wire, host.PREFIX_BYTES + 20)
+    struct.pack_into('<II', large_wire, host.PREFIX_BYTES + 16, len(large_wire), count + 1)
+    assert len(large_wire) > host.MAX_BYTES
+    assert host.session_decode(large_wire, identity)['extents'][host.LARGE] == large_records
+    refused(lambda: host.session_decode(large_wire + bytes(host.STAGING_BYTES + 1 - len(large_wire))),
+            'Invalid typed session size.')
+    large_wire[-host.abi.LARGE.size] = 0
+    refused(lambda: host.session_decode(large_wire, identity), 'Malformed large-region records.')
+    refused(lambda: host.session_bytes(prefix, {**services, host.LARGE: large_records}, run_desc, 0),
+            'Invalid typed session size.')
+    cases += ['policy-session-above-4KiB', 'policy-staging-overflow-refused',
+              'policy-large-record-index-checked', 'legacy-session-producer-bound']
     image_raw = image.read_bytes()
     elf = host.image_info(image)['elf']
     table = elf.get_section_by_name('.symtab')

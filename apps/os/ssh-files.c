@@ -33,6 +33,7 @@ static void release_job(struct job *j)
 }
 
 static struct ssh_files *mount;
+static unsigned file_limit;
 static TaskHandle_t worker, stop_waiter;
 static StaticTask_t tcb;
 /* Directory operations and FAT recovery use the same call stack formerly used inside the SSH service. */
@@ -76,7 +77,12 @@ static long execute(struct ssh_file_request *r)
         }
     }
     switch (r->op) {
-    case SSH_FILE_OPEN: return f->open(ctx, r->path, r->flags);
+    case SSH_FILE_OPEN:
+        /* The worker serializes ss_open and ss_close. Each writable descriptor
+         * therefore has one of the registered flush buffers. A login reads its
+         * private FAT cursor without consuming a regular-file descriptor. */
+        if (mount->volume->open_files >= file_limit) return -EMFILE;
+        return f->open(ctx, r->path, r->flags);
     case SSH_FILE_READ: return f->read(ctx, r->fd, r->offset, r->data, r->bytes);
     case SSH_FILE_WRITE: return f->write(ctx, r->fd, r->offset, r->data, r->bytes);
     case SSH_FILE_STAT: return f->stat(ctx, r->path, &r->st);
@@ -295,10 +301,11 @@ void os_ssh_file_worker(void *unused)
     }
 }
 
-static int start(struct ssh_files *files)
+static int start(struct ssh_files *files, unsigned limit)
 {
     if (!files || worker) return 0;
     mount = files;
+    file_limit = limit;
     worker = os_task_create_static_affinity_set(NULL, os_ssh_file_worker, "os-ssh-files",
         sizeof stack / sizeof *stack, NULL, tskIDLE_PRIORITY + 2, stack, &tcb, A733_SMP_SERVICE_MASK);
     if (!worker) { mount = NULL; return 0; }
@@ -468,7 +475,7 @@ static int mount_failed(unsigned step, int status)
 
 int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, uint8_t *host_seed)
 {
-    if (worker || card.pool || !env || !files || files > SS_FS_MAX_FILES || !each ||
+    if (worker || card.pool || !env || !files || !each ||
         each % FWR_SECTOR || each > SIZE_MAX / files) return -(6 << 8);
     struct fwr_config *c = &card.config;
     card.env = env;
@@ -477,22 +484,24 @@ int os_ssh_files_mount(unsigned files, size_t each, const struct ssh_env *env, u
     uint8_t sector[FWR_SECTOR];
     int rc = fwr_probe(&c->device, sector, &c->base, &c->sectors, &c->cluster_buffer_bytes, &c->recovery_bitmap_bytes);
     if (rc) return mount_failed(4, rc);
-    if (!writable) each = FWR_SECTOR;  /* read-only descriptors need no flush workspace */
-    card.pool_bytes = files * each;
-    card.pool = sunstone_net_memory(card.pool_bytes);
+    card.pool_bytes = writable ? files * each : 0;
+    if (writable) {
+        card.pool = sunstone_net_memory(card.pool_bytes);
+        if (!card.pool) return mount_failed(1, 0);
+    }
     c->cluster_buffer = env->alloc(env->ctx, c->cluster_buffer_bytes);
     c->fat_window = env->alloc(env->ctx, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
     if (writable) c->recovery_bitmap = env->alloc(env->ctx, c->recovery_bitmap_bytes);
-    if (!card.pool || !c->cluster_buffer || !c->fat_window || (writable && !c->recovery_bitmap))
+    if (!c->cluster_buffer || !c->fat_window || (writable && !c->recovery_bitmap))
         return mount_failed(1, 0);
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     card.mounted = true;
-    if (ss_fs_init_files(&card.fs, &card.volume, card.pool, each, files)) return mount_failed(6, FWR_INVALID);
+    if (ss_fs_init_files(&card.fs, &card.volume, card.pool, each, writable ? files : 0)) return mount_failed(6, FWR_INVALID);
     if (writable) {
         if (!ss_storage_region(card.pool, card.pool_bytes)) return mount_failed(2, 0);
         card.registered = true;
     }
     ssh_files_init(&card.files, &card.fs, env);
     if (host_seed && (rc = ssh_files_identity(&card.files, host_seed)) < 0) return mount_failed(7, rc);
-    return start(&card.files) ? 1 : mount_failed(8, -ENOMEM);
+    return start(&card.files, files) ? 1 : mount_failed(8, -ENOMEM);
 }

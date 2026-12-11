@@ -60,10 +60,10 @@ def allocate(output,*extra):
     with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(errors):
         try:
             return s.main(['allocate','--backup',str(backup),'--slot-a','40960:8192','--slot-b','49152:8192',
-                           '--output',str(output),*extra])
+                           '--allocation-unit-sectors','1024','--output',str(output),*extra])
         except SystemExit as error:
             raise ValueError(errors.getvalue()) from error
-allocate(allocation,'--training-record-a','57344:8192','--training-record-b','65536:8192')
+allocate(allocation,'--training-record-a','57344:128','--training-record-b','65536:128')
 allocated=json.loads(allocation.read_text());units=allocated['training_records']
 assert allocated['backup']['sha256']==hashlib.sha256(image.read_bytes()).hexdigest()
 assert allocated['backup']['bytes']==image.stat().st_size
@@ -72,20 +72,23 @@ for name,args,message in [
     ('one-copy',['--training-record-a','57344:8192'],'both training-record'),
     ('overlap',['--training-record-a','57344:8192','--training-record-b','57344:8192'],'overlaps'),
     ('slot-overlap',['--training-record-a','49152:8192','--training-record-b','65536:8192'],'overlaps'),
-    ('unaligned',['--training-record-a','57345:8192','--training-record-b','65536:8192'],'one allocation unit'),
+    ('shared-unit',['--training-record-a','57344:128','--training-record-b','57500:128'],'reported allocation unit'),
+    ('under-sized',['--training-record-a','57344:127','--training-record-b','65536:128'],'at least 128 sectors'),
     ('partition',['--training-record-a','81920:8192','--training-record-b','65536:8192'],'Partition'),
-    ('capacity',['--training-record-a','131072:8192','--training-record-b','65536:8192'],'one allocation unit'),
+    ('capacity',['--training-record-a','131072:8192','--training-record-b','65536:8192'],'beyond the boot area'),
     ('legacy-mixed',['--training-record','73728:8192','--training-record-a','57344:8192','--training-record-b','65536:8192'],'both training-record')]:
     refused(lambda:allocate(a.output/(name+'.json'),*args),message);cases.append(name)
 
+from sd_status_fixture import backup_status
 card={'kind':1,'host':0,'cid':[0x1111,0x2222,0x3333,0x4444],'sectors':131072,'target':{'port':'model','sysfs':'model'}}
+status=backup_status(card,6,1024)
 def select(reference=one):
     raw,owned,fd,n=t.paired_image(s,allocation,image)
     try:return t.select_copies(s,fd,owned,analysis,reference)
     finally:os.close(fd)
 def plan(label,reference=two):
     return t.plan_standby(s,allocation,image,reference,analysis,a.output/label)
-def converted(label,dest):return u.plan(a.output/label/'plan.json',allocation,image,card,a.output/dest)
+def converted(label,dest):return u.plan(a.output/label/'plan.json',allocation,image,card,a.output/dest,sd_status_report=status)
 def put(copy,record):
     with image.open('r+b') as stream:
         stream.seek(units[copy]['first']*512);stream.write(bytes(0x400000))

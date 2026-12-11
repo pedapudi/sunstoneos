@@ -285,6 +285,29 @@ static void test_internal_stages(void)
     clean();
 }
 
+const struct ssh_file_ops *os_ssh_file_queue(void){return NULL;}
+const struct ssh_fs *os_ssh_file_system(void){return NULL;}
+_Noreturn void ss_fail(uint32_t detail){abort();}
+int os_application_wait_unless(uint64_t until,int (*ready)(void))
+{
+    assert(!critical&&!ready()&&atomic_load(&ssh.requested)==1u);
+    ssh.answer=1;
+    atomic_store(&ssh.requested,2u);
+    assert(ready());
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
+
+static void test_file_declaration(void)
+{
+    struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.files=9,.file_buffer_bytes=8192};
+    owner=(TaskHandle_t)(uintptr_t)READER;
+    assert(ss_ssh_serve(&config)==1&&ssh.request.files==9);
+    atomic_store(&ssh.requested,0u);
+    config.file_buffer_bytes=SIZE_MAX&~(size_t)511;
+    assert(ss_ssh_serve(&config)==0&&!atomic_load(&ssh.requested));
+    owner=NULL;
+}
+
 static unsigned restart_wakes, lifetime;
 void os_application_wake_main(void){++restart_wakes;}
 unsigned board_session_lifetime(void){return lifetime;}
@@ -348,6 +371,7 @@ static void test_ring_memory(void)
 }
 int main(void)
 {
+    test_file_declaration();
     test_restart();
     test_ring_memory();
     ssh.app_count=1;ssh.answer=1;ssh.requested=2;

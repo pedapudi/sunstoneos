@@ -241,7 +241,7 @@ int a733_cpu_clock_init(struct a733_cpu_clock *c,const struct a733_cpu_clock_con
        !pmic || pmic->self!=pmic || pmic->rails!=rails || (config->grant.clusters&~UINT32_C(3)) ||
        !policy || !policy->initialized ||
        !a733_ranges_disjoint(c,sizeof(*c),config,sizeof(*config)) || !a733_ranges_disjoint(c,sizeof(*c),ops,sizeof(*ops)) ||
-       !a733_ranges_disjoint(c,sizeof(*c),clocks,sizeof(*clocks)) || !a733_ranges_disjoint(c,sizeof(*c),rails,sizeof(*rails)) ||
+       !a733_clock_storage_disjoint(clocks,c,sizeof(*c)) || !a733_rail_storage_disjoint(rails,c,sizeof(*c)) ||
        !a733_ranges_disjoint(c,sizeof(*c),pmic,sizeof(*pmic)) ||
        !a733_ranges_disjoint(c,sizeof(*c),policy,sizeof(*policy)))return 0;
     *c=(struct a733_cpu_clock){.self=c,.config=*config,.ops=*ops,.cookie=cookie,.clocks=clocks,

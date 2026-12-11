@@ -4,7 +4,7 @@
 
 /* OS owner events. Compute and graphics share a device but can have overlapping jobs. */
 enum os_accel_source {
-    OS_ACCEL_COMPUTE, OS_ACCEL_RENDER, OS_ACCEL_REPLAY, OS_ACCEL_NPU,
+    OS_ACCEL_COMPUTE, OS_ACCEL_RENDER, OS_ACCEL_REPLAY, OS_ACCEL_VULKAN, OS_ACCEL_NPU,
     OS_ACCEL_DECODER, OS_ACCEL_ENCODER, OS_ACCEL_DMA, OS_ACCEL_SOURCES
 };
 enum os_accel_event {

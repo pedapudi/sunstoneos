@@ -278,14 +278,15 @@ int hdmi_audio_boot(void)
     struct device_memory_allocation *record=device_memory_lookup(audio.pool,audio.memory);
     if(!record)return 0;record->state=DEVICE_MEMORY_DEVICE;audio.record=*record;
 #if SUNSTONE_HDMI_AUDIO_STREAM
-    struct dma_memory_window windows[5]={{audio.extent.cpu,audio.extent.physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)}};
+    static struct dma_memory_window windows[5];
+    windows[0]=(struct dma_memory_window){audio.extent.cpu,audio.extent.physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)};
     for(unsigned i=0;i<4;++i)windows[i+1]=(struct dma_memory_window){audio.extent.cpu+4096*(i+1),audio.extent.physical+4096*(i+1),4096,DMA_MEMORY_ROLE(A733_DMA_READ)};
 #else
-    struct dma_memory_window windows[]={
-        {audio.extent.cpu,audio.extent.physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)},
-        {audio.extent.cpu+4096,audio.extent.physical+4096,audio.pcm_span,DMA_MEMORY_ROLE(A733_DMA_READ)}};
+    static struct dma_memory_window windows[2];
+    windows[0]=(struct dma_memory_window){audio.extent.cpu,audio.extent.physical,4096,DMA_MEMORY_ROLE(A733_DMA_DESCRIPTORS)};
+    windows[1]=(struct dma_memory_window){audio.extent.cpu+4096,audio.extent.physical+4096,audio.pcm_span,DMA_MEMORY_ROLE(A733_DMA_READ)};
 #endif
-    const struct dma_fifo_port port={I2S+0x20,6,1u<<2,1u<<8,A733_DMA_WRITE};
+    static const struct dma_fifo_port port={I2S+0x20,6,1u<<2,1u<<8,A733_DMA_WRITE};
     if(!a733_dma_native_init(&audio.dma,s->dma.controller,s->dma.controller,windows,sizeof(windows)/sizeof(windows[0]),&port,1,dma_fatal,NULL))return 0;
     struct a733_dma_handoff handoff=s->dma;handoff.allowed.deadline_us=app.stop_at;
     if(!a733_dma_startup_supervised_init(&audio.startup,&handoff,&app.counter,&app.clocks,&app.locks)||

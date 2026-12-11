@@ -43,12 +43,17 @@ int a733_media_clock_init(struct a733_media_clock *p,const struct a733_media_clo
         !o->now_us || !o->authorize || !o->enter || !o->leave || !o->retain || !o->read || !o->write ||
         !c->owner || !c->handoff || !c->deadline_us || !c->groups || (c->groups&~A733_MEDIA_ALL) ||
         (c->camera_mclk_mask&~6u) || (c->camera_mclk_mask && !(c->groups&VI)) ||
-        client>=A733_GPU_RESOURCE_CLIENTS || !pck->token || pck->mode!=A733_GPU_RESOURCE_STABLE ||
+        !a733_gpu_resources_client(manager,client) || !pck->token || pck->mode!=A733_GPU_RESOURCE_STABLE ||
         pck->mask!=(A733_GPU_RESOURCE_OSC|A733_GPU_RESOURCE_PCK)) return 0;
     const void *objects[]={p,c,o,registry,manager,pck};
     const size_t sizes[]={sizeof(*p),sizeof(*c),sizeof(*o),sizeof(*registry),sizeof(*manager),sizeof(*pck)};
     for (unsigned i=0;i<6;++i) for (unsigned j=i+1;j<6;++j)
         if (!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j])) return 0;
+    for(unsigned i=0;i<sizeof(objects)/sizeof(*objects);++i)
+        if ((objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i])) ||
+            (objects[i]!=manager && !a733_gpu_resources_storage_disjoint(manager,objects[i],sizes[i]))) return 0;
+    if (registry->holders && !a733_gpu_resources_storage_disjoint(manager,registry->holders,
+        sizeof(*registry->holders)*registry->holder_count)) return 0;
     a733_clock_mask_t shared=A733_CLOCK_FABRIC|A733_CLOCK_OSC|A733_POWER_DCDC2,exclusive=0;
     unsigned selected[3];
     for (unsigned i=0;i<3;++i) {

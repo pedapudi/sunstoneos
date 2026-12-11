@@ -55,7 +55,7 @@ static int authority(void *v,const struct a733_encode_platform_config *c,
  if(*token&&*token!=h264_encode.session.authority)return -1;*token=h264_encode.session.authority;
  if(!board_live(NULL)||d!=h264_encode_deadline()||memcmp(c,&h264_encode.config,sizeof(*c))||
    !h264_encode_input_ready(&h264_encode.supplied)||!h264_encode.storage.published||
-   j->frames!=h264_encode.supplied.frames)return -1;
+   j->frames!=h264_encode.supplied.frames||j->picture_bytes!=h264_encode.storage.job.picture_bytes)return -1;
  for(unsigned i=0;i<2;++i)if(j->input[i]!=h264_encode.storage.job.input[i])return -1;
  for(unsigned i=0;i<10;++i)if(j->buffers[i].iova!=h264_encode.storage.job.buffers[i].iova||j->buffers[i].bytes!=h264_encode.storage.job.buffers[i].bytes)return -1;
  struct storage_digest digest;uint8_t hash[32];storage_digest_init(&digest);
@@ -84,14 +84,16 @@ static int finished(size_t end)
 }
 static int prime(void *v,uint64_t token,unsigned ordinal,size_t cursor,uint64_t d)
 {
+ const struct a733_h264_encode_job *job=&h264_encode.storage.job;
+ const uint64_t ring_bytes=job->buffers[A733_H264_ENCODE_RING].bytes;
  if(v!=&h264_encode||token!=h264_encode.session.authority||d!=h264_encode_deadline()||
-   ordinal>=h264_encode.storage.job.frames||cursor>2097152||!board_live(NULL)||
+   ordinal>=job->frames||cursor>ring_bytes-job->picture_bytes||!board_live(NULL)||
    !h264_encode_storage_guards(&h264_encode.storage))return -1;
  /* run.end still names the previous picture, whose copy and ACK precede reuse. */
  if(ordinal){
   if(!atomic_load_explicit(&h264_encode.acked[ordinal-1],memory_order_acquire)||
     !atomic_load_explicit(&h264_encode.result[ordinal-1],memory_order_acquire)||
-    cursor!=a733_h264_encode_cursor(h264_encode.run.end)||!finished(h264_encode.run.end))return -1;
+    cursor!=a733_h264_encode_cursor(job,h264_encode.run.end)||!finished(h264_encode.run.end))return -1;
  }else if(cursor)return -1;
  if(h264_encode.prime_step[ordinal]==2)return 1;
  if(!h264_encode.prime_step[ordinal]){if(a733_iommu_scan(&h264_encode.iommu,d)!=1)return -1;h264_encode.prime_step[ordinal]=1;}
@@ -99,21 +101,22 @@ static int prime(void *v,uint64_t token,unsigned ordinal,size_t cursor,uint64_t 
  if(h264_encode.iommu.fault.scanned_masters!=8||!h264_encode_storage_guards(&h264_encode.storage)||
    (ordinal&&!finished(h264_encode.run.end)))return -1;
  uint8_t prefix[10];size_t n=a733_h264_encode_prefix(ordinal,prefix);
- if(!n||cursor+n>4194304)return -1;
+ if(!n||cursor+n>ring_bytes)return -1;
  memcpy(h264_encode.storage.buffers[A733_H264_ENCODE_RING]+cursor,prefix,n);
  __asm__ volatile("dsb sy":::"memory");h264_encode.prime_step[ordinal]=2;return board_live(NULL)?1:-1;
 }
 static int copied(void *v,uint64_t token,unsigned ordinal,size_t first,size_t end,uint64_t d)
 {
+ const struct a733_h264_encode_job *job=&h264_encode.storage.job;
  if(v!=&h264_encode||token!=h264_encode.session.authority||d!=h264_encode_deadline()||
-   ordinal>=h264_encode.storage.job.frames||first>=end||end>4194304||end-first>1048576-(ordinal?0:A733_H264_ENCODE_HEADERS_MAX)||
+   ordinal>=job->frames||first>=end||end>job->buffers[A733_H264_ENCODE_RING].bytes||end-first>job->picture_bytes||
    !board_live(NULL))return -1;
  /* Picture k overwrites the copy of picture k-2, acknowledged before k-1 started. */
  if(ordinal>1&&!atomic_load_explicit(&h264_encode.acked[ordinal-2],memory_order_acquire))return -1;
  uint8_t *copy=h264_encode.storage.copies[ordinal&1];
  uint8_t sets[A733_H264_ENCODE_HEADERS_MAX];
  size_t prefix=ordinal?0:a733_h264_encode_headers(640,480,sets),n=end-first+prefix;
- if(!ordinal&&!prefix)return -1;
+ if((!ordinal&&!prefix)||n>job->picture_bytes)return -1;
  if(h264_encode.output_bytes[ordinal]&&h264_encode.output_bytes[ordinal]!=n)return -1;
  h264_encode.output_bytes[ordinal]=n;
  if(!h264_encode.copy_step[ordinal]){

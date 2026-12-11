@@ -52,7 +52,12 @@ def main():
          str(baseline[G2D]['path']), '-o', str(previous)])
     fixture = ROOT/'checks/display-command-admission.c'
     old = args.output/'baseline-check'
-    run([*common, str(fixture), str(baseline[G2D]['path']), str(baseline[DE]['path']),
+    baseline_headers = args.output/'baseline-include'
+    baseline_headers.mkdir()
+    header = 'include/a733_display_engine.h'
+    (baseline_headers/Path(header).name).write_bytes(
+        subprocess.check_output(['git', 'show', f'{BASELINE}:{header}'], cwd=ROOT))
+    run([common[0], '-I'+str(baseline_headers), *common[1:], str(fixture), str(baseline[G2D]['path']), str(baseline[DE]['path']),
          str(previous), '-Wl,--gc-sections', '-o', str(old)])
     run([str(old), 'overlap'], expected_failure=True)
     assert 'a733_g2d_commands(commands, 4096, s)' in commands[-1]['stderr']

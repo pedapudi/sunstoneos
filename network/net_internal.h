@@ -51,6 +51,11 @@ struct net_sock {
     /* UDP. */
     uint16_t lport, rport;
     uint32_t raddr;
+    struct {
+        uint32_t src, dst;
+        uint16_t offset, bytes, id;
+        uint8_t mac[6], header[SS_UDP_HEADER_BYTES];
+    } udp_tx;                  /* Published ring record stays owned by the sender across all its fragments. */
     struct net_sock *udp_next;
     void *pcb;                  /* UDP: lwIP's PCB that holds the port, so lwIP's own clients do not take it. */
     size_t ring_bytes;          /* UDP and listener: the size of the shared block. */

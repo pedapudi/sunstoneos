@@ -37,14 +37,13 @@ struct ss_ssh {
     uint16_t announce;
     const struct ss_ssh_command *commands;
     size_t command_count;
-    /* The card's files (docs/designs/ssh.md 8). files > 0 serves the card's one FAT32 partition over SFTP and the shell's
-     * file commands (ls, cat, mv, rm, mkdir, rmdir), with at most files (up to SS_FS_MAX_FILES) open at once, each with a
-     * flush buffer of file_buffer_bytes, a multiple of 512. A buffer holds one allocation unit while the card writes the
-     * one before it, so it needs the unit (4 MiB on the boards' cards) plus what a client sends in the card's slowest
-     * unit write, 0.75 s (include/sunstone_fs.h ss_fs_init_files). The service takes files * file_buffer_bytes and the
-     * volume's own memory from the OS's memory and mounts the volume before it answers. With a read grant the service
-     * reads a clean card. Writes require SUNSTONE_A733_OS_SD_WRITE and ss_storage_enable. The application leaves the
-     * card to the service until ss_ssh_stop returns. */
+    /* The card's files (docs/designs/ssh.md 8). With files > 0 the shell and SFTP serve the card's FAT32 partition
+     * and can open up to files regular-file descriptors at once. The service mounts the volume before it answers.
+     * A writable mount reserves files * file_buffer_bytes in addition to the volume's own memory. Each flush buffer
+     * is a multiple of 512 bytes and holds one allocation unit (4 MiB on the boards' cards) plus what a client sends
+     * during the card's slowest unit write, 0.75 s (include/sunstone_fs.h ss_fs_init_files).
+     * A read-only mount serves a clean card and needs no flush pool. Writes require SUNSTONE_A733_OS_SD_WRITE
+     * and ss_storage_enable. The application leaves the card to the service until ss_ssh_stop returns. */
     unsigned files;
     size_t file_buffer_bytes;
     /* Per-channel editor history and the interval for periodic commands, in bytes and microseconds. */

@@ -3,7 +3,10 @@
 /* The radio client's requests to the network task and their replies (apps/board/radio.c task_submit and
  * task_receive), and the network's configuration with the tasks that run it. */
 #include "aic8800_netdev.h"
-#define SUNSTONE_NET_BYTES 1472u
+#include "aic8800_data.h"
+/* Inline radio diagnostic messages carry one AIC8800 frame's UDP payload.
+ * Application sockets use the lengths in the shared-ring API. */
+#define SUNSTONE_NET_BYTES (AIC8800_DATA_ETHERNET_BYTES - 14u - 20u - 8u)
 #define SUNSTONE_NET_NAME_BYTES 254u /* a resolved name, at most 253 bytes, and its terminator */
 enum sunstone_net_operation { SUNSTONE_NET_OPEN_UDP=0,SUNSTONE_NET_OPEN_TCP=1,SUNSTONE_NET_CONNECT=2,
     SUNSTONE_NET_SEND=3,SUNSTONE_NET_RECEIVE=4,SUNSTONE_NET_CLOSE=5,SUNSTONE_NET_RESOLVE=8 };

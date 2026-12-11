@@ -32,6 +32,7 @@ from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
 from harness import machine as harness_machine
+from harness import load_segments, map_segments
 from unicorn import arm64_const as reg
 GATE_RUNS = [
     ['--build', '{build:sup}', '--output', '{output}'],
@@ -63,7 +64,7 @@ def main():
     assert radio, 'every OS image links the radio station'
     with image.open('rb') as source:
         elf = ELFFile(source)
-        segments = [(s['p_vaddr'], s.data()) for s in elf.iter_segments() if s['p_type'] == 'PT_LOAD']
+        segments = load_segments(elf)
         symbols = {}
         for s in elf.get_section_by_name('.symtab').iter_symbols():
             if s['st_value'] and s['st_info']['type'] == 'STT_FUNC':
@@ -82,11 +83,8 @@ def main():
 
     def run(workload, profile_bytes=PROFILE_V3_BYTES, profile_valid=1, calls_made=1, devices=0):
         cpu = harness_machine()
-        cpu.mem_map(0x41000000, 0x7000000)
-        cpu.mem_map(0x50000000, 0x100000)
-        cpu.mem_map(0x03006000, 0x1000)
-        for address, data in segments:
-            cpu.mem_write(address, data)
+        map_segments(cpu, segments, extra=((0x50000000, 0x100000), (0x03006000, 0x1000),
+                                           (0x43008000, PROFILE_V4_BYTES)))
         session = bytearray(592)
         struct.pack_into('<I', session, WORKLOAD, workload)
         struct.pack_into('<Q', session, SID_AUTHORITY, 0x5151)

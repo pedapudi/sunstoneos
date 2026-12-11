@@ -46,14 +46,14 @@ except ImportError:  # PyGObject before GLibUnix
 BLUEZ = 'org.bluez'
 OBJECT_MANAGER = 'org.freedesktop.DBus.ObjectManager'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
+DEVICE = 'org.bluez.Device1'
 ROOT = '/org/sunstoneos/bluetooth_peer'
 # BlueZ's advertising interval bounds in milliseconds (doc/org.bluez.LEAdvertisement.rst, MinInterval and MaxInterval).
 # 100 ms is the fast connectable range's lower end that the Core Specification Supplement's GAP guidance suggests for
 # a peripheral waiting for a connection; BlueZ's own default is 1.28 s. A board scan of 10.24 s then sees about 100
 # advertising events, enough that the passive scan's channel cycling does not miss the peer.
 INTERVAL_MS = 100
-# More notifications than the board's 64 event entries, so that the board's hold leaves some under flow control; each
-# fits one ATT PDU at the board's ATT_MTU of 247.
+# More notifications than the board's 64 event entries to exercise receive overflow during its hold.
 NOTIFICATIONS = 100
 NOTIFICATION_BYTES = 200
 READ_BYTES = 300
@@ -136,7 +136,7 @@ class Characteristic(dbus.service.Object):
         GLib.timeout_add(NOTIFY_DELAY_MS, self.notify_all)
 
     def notify_all(self):
-        # Every notification at once: BlueZ queues them, and the board's flow control paces them.
+        # Give BlueZ the entire burst so the board can measure drops while its reader is paused.
         for sequence in range(NOTIFICATIONS):
             value = dbus.Array(notification(self.seed, sequence), signature='y')
             self.PropertiesChanged(CHARACTERISTIC, {'Value': value}, [])
@@ -186,27 +186,60 @@ def adapter_path(bus):
     raise SystemExit('bluetooth_peer: no adapter offers GATT and LE advertising')
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    parser.add_argument('--input', type=Path, required=True, help='where to write the run\'s 48-byte input')
-    parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
-    parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
-    args = parser.parse_args(argv)
+class Connections:
+    def __init__(self, bus, adapter, record):
+        self.adapter, self.record = adapter, record
+        self.connected = set()
+        bus.add_signal_receiver(self.added, bus_name=BLUEZ, dbus_interface=OBJECT_MANAGER,
+                                signal_name='InterfacesAdded')
+        bus.add_signal_receiver(self.removed, bus_name=BLUEZ, dbus_interface=OBJECT_MANAGER,
+                                signal_name='InterfacesRemoved')
+        bus.add_signal_receiver(self.changed, bus_name=BLUEZ, dbus_interface=PROPERTIES,
+                                signal_name='PropertiesChanged', arg0=DEVICE, path_keyword='path')
+        manager = dbus.Interface(bus.get_object(BLUEZ, '/'), OBJECT_MANAGER)
+        self.connected.update(path for path, interfaces in manager.GetManagedObjects().items()
+                              if self.on_adapter(path) and interfaces.get(DEVICE, {}).get('Connected'))
 
+    def on_adapter(self, path):
+        return path.rpartition('/')[0] == self.adapter
+
+    def update(self, path, connected):
+        if not self.on_adapter(path) or connected == (path in self.connected):
+            return
+        if connected:
+            self.connected.add(path)
+            self.record['connections'] += 1
+        else:
+            self.connected.remove(path)
+            self.record['disconnections'] += 1
+
+    def added(self, path, interfaces):
+        # BlueZ can publish a new device with Connected already true.
+        if DEVICE in interfaces:
+            self.update(path, bool(interfaces[DEVICE].get('Connected')))
+
+    def removed(self, path, interfaces):
+        if DEVICE in interfaces:
+            self.update(path, False)
+
+    def changed(self, interface, changed, invalidated, path):
+        if 'Connected' in changed:
+            self.update(path, bool(changed['Connected']))
+
+
+def serve(args, record, loop):
     service, readable, writable, notifying = (str(uuid.uuid4()) for _ in range(4))
     seed = secrets.token_bytes(16)
 
     def little(text):
         return uuid.UUID(text).bytes[::-1]
-    args.input.write_bytes(little(service) + little(readable) + seed + little(writable) + little(notifying) +
-                           NOTIFICATIONS.to_bytes(2, 'little') + NOTIFICATION_BYTES.to_bytes(2, 'little') + bytes(12))
-    record = {'reads': 0, 'writes': 0, 'writes_matching': 0, 'subscriptions': 0, 'unsubscriptions': 0,
-              'notifications_sent': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False}
+    payload = (little(service) + little(readable) + seed + little(writable) + little(notifying) +
+               NOTIFICATIONS.to_bytes(2, 'little') + NOTIFICATION_BYTES.to_bytes(2, 'little') + bytes(12))
 
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SystemBus()
     adapter = adapter_path(bus)
-    loop = GLib.MainLoop()
+    connections = Connections(bus, adapter, record)
     service_object = Service(bus, ROOT + '/service0', service)
     base = ROOT + '/service0/char'
     objects = [service_object,
@@ -219,34 +252,60 @@ def main(argv=None):
     gatt = dbus.Interface(bus.get_object(BLUEZ, adapter), 'org.bluez.GattManager1')
     advertising = dbus.Interface(bus.get_object(BLUEZ, adapter), 'org.bluez.LEAdvertisingManager1')
 
-    def connected(interface, changed, invalidated, path=None):
-        # Device paths carry the peer's address; only the count is kept.
-        if interface == 'org.bluez.Device1' and 'Connected' in changed:
-            record['connections' if changed['Connected'] else 'disconnections'] += 1
-    bus.add_signal_receiver(connected, dbus_interface=PROPERTIES, signal_name='PropertiesChanged',
-                            bus_name=BLUEZ, path_keyword='path')
-
-    failures = []
-
     def failed(error):
-        failures.append(str(error.get_dbus_name()))
+        record['errors'].append(str(error.get_dbus_name()))
         loop.quit()
-    gatt.RegisterApplication(dbus.ObjectPath(ROOT), {}, reply_handler=lambda: record.update(served=True),
-                             error_handler=failed)
-    advertising.RegisterAdvertisement(dbus.ObjectPath(advertisement.path), {},
-                                      reply_handler=lambda: record.update(advertised=True), error_handler=failed)
-    for number in (signal.SIGINT, signal.SIGTERM):
-        signal_add(GLib.PRIORITY_DEFAULT, number, lambda: (loop.quit(), False)[1])
-    GLib.timeout_add_seconds(args.seconds, lambda: (loop.quit(), False)[1])
-    loop.run()
-    for call, path in ((advertising.UnregisterAdvertisement, advertisement.path), (gatt.UnregisterApplication, ROOT)):
-        try:
-            call(dbus.ObjectPath(path))
-        except dbus.DBusException:
-            pass
-    record['errors'] = failures
-    args.record.write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
-    return 1 if failures else 0
+
+    def registered(key):
+        record[key] = True
+        if record['served'] and record['advertised']:
+            try:
+                temporary = args.input.with_name(args.input.name + '.pending')
+                temporary.write_bytes(payload)
+                temporary.replace(args.input)
+            except OSError as error:
+                record['errors'].append(type(error).__name__)
+                loop.quit()
+
+    try:
+        gatt.RegisterApplication(dbus.ObjectPath(ROOT), {}, reply_handler=lambda: registered('served'),
+                                 error_handler=failed)
+        advertising.RegisterAdvertisement(dbus.ObjectPath(advertisement.path), {},
+                                          reply_handler=lambda: registered('advertised'), error_handler=failed)
+        loop.run()
+    finally:
+        for call, path in ((advertising.UnregisterAdvertisement, advertisement.path), (gatt.UnregisterApplication, ROOT)):
+            try:
+                call(dbus.ObjectPath(path), timeout=2)
+            except dbus.DBusException:
+                pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    parser.add_argument('--input', type=Path, required=True, help='where to write the run\'s 96-byte input')
+    parser.add_argument('--record', type=Path, required=True, help='where to write the JSON counts at the end')
+    parser.add_argument('--seconds', type=int, default=1800, help='how long to serve (the run waits in the queue first)')
+    args = parser.parse_args(argv)
+    record = {'reads': 0, 'writes': 0, 'writes_matching': 0, 'subscriptions': 0, 'unsubscriptions': 0,
+              'notifications_sent': 0, 'connections': 0, 'disconnections': 0, 'advertised': False, 'served': False,
+              'errors': []}
+    loop = GLib.MainLoop()
+    try:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            signal_add(GLib.PRIORITY_DEFAULT, number, lambda: (loop.quit(), False)[1])
+        GLib.timeout_add_seconds(args.seconds, lambda: (loop.quit(), False)[1])
+        serve(args, record, loop)
+    except dbus.DBusException as error:
+        record['errors'].append(str(error.get_dbus_name()))
+    except SystemExit as error:
+        record['errors'].append(str(error))
+    except Exception as error:
+        record['errors'].append(type(error).__name__)
+        raise
+    finally:
+        args.record.write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
+    return 1 if record['errors'] or not (record['served'] and record['advertised']) else 0
 
 
 if __name__ == '__main__':

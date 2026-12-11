@@ -934,17 +934,14 @@ static int answered(void){return atomic_load_explicit(&ssh.requested,memory_orde
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
-#ifdef SSH_FILES
-    const unsigned file_limit=SS_FS_MAX_FILES;
-#else
-    const unsigned file_limit=0;
-#endif
     if(!owner||!ss_grant()||!config||!config->pending_opens||!config->tcp_buffer_bytes||
        (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
        (config->command_count&&!config->commands)||config->command_count>SIZE_MAX/sizeof(struct app_command)||
-       config->files>file_limit||
+#ifndef SSH_FILES
+       config->files||
+#endif
 #ifndef SUNSTONE_MICROPYTHON
        config->python_heap_bytes||
 #endif

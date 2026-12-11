@@ -8,6 +8,9 @@
  * which match pvr_queue.c's. */
 #include "sunstone_accel_obs.h"
 #include "a733_gpu_render.h"
+#ifdef SUNSTONE_GPU_VULKAN
+#include "a733_gpu_vulkan.h"
+#endif
 #include "a733_gpu_mapping.h"
 #include "a733_range.h"
 #include "aarch64_device_memory.h"
@@ -122,10 +125,24 @@ int a733_gpu_render_prepare(struct a733_gpu_render *r, struct a733_gpu_reserved 
     r->syncs = (struct pvr_job_sync_set){.heap = &r->heap, .queue = &s->queue, .notify = sync_notify, .context = s};
     g->config.render_queue = r;
     instance = r;
+#ifdef SUNSTONE_GPU_VULKAN
+    return a733_vk_attach(r);
+#else
     return 1;
+#endif
+}
+int a733_gpu_render_objects_live(const struct a733_gpu_render *r)
+{
+#ifdef SUNSTONE_GPU_VULKAN
+    if (a733_vk_objects_live()) return 1;
+#endif
+    return atomic_load_explicit(&r->targets_live, memory_order_acquire) != 0;
 }
 int a733_gpu_render_active(const struct a733_gpu_render *r)
 {
+#ifdef SUNSTONE_GPU_VULKAN
+    if (a733_vk_active()) return 1;
+#endif
     return atomic_load_explicit(&r->state, memory_order_acquire) == A733_GPU_RENDER_RUNNING ||
            atomic_load_explicit(&r->servicing_growth, memory_order_acquire);
 }
@@ -136,6 +153,10 @@ uint64_t a733_gpu_render_wake(const struct a733_gpu_render *r, uint64_t now)
         r->deadline : UINT64_MAX;
     if (r->fence_wake && r->fence_wake < wake) wake = r->fence_wake;
     if (r->growth && r->growth->deadline < wake) wake = r->growth->deadline;
+#ifdef SUNSTONE_GPU_VULKAN
+    const uint64_t live_wake = a733_vk_wake();
+    if (live_wake < wake) wake = live_wake;
+#endif
     return wake;
 }
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
@@ -215,7 +236,10 @@ static int refuse(struct a733_gpu_render *r, unsigned detail)
 }
 void a733_gpu_render_abort(struct a733_gpu_render *r)
 {
-    if (r && a733_gpu_render_active(r)) (void)fault(r, GPU_QUEUE_SERVICE, __LINE__);
+#ifdef SUNSTONE_GPU_VULKAN
+    a733_vk_abort();
+#endif
+    if (r && atomic_load(&r->state) == A733_GPU_RENDER_RUNNING) (void)fault(r, GPU_QUEUE_SERVICE, __LINE__);
 }
 
 static int start_build(struct a733_gpu_render *r)
@@ -234,6 +258,15 @@ static int start_build(struct a733_gpu_render *r)
 }
 int a733_gpu_render_begin(struct a733_gpu_render *r, const struct pvr_gpu_service_message *m)
 {
+#ifdef SUNSTONE_GPU_VULKAN
+    if (a733_vk_staged()) {
+        uint64_t now, deadline;
+        return r == instance && m && r->phase == IDLE && !r->targets &&
+               pvr_gpu_service_now(r->service, &now) == 1 &&
+               a733_deadline_after(now, m->request.timeout_us, &deadline) && a733_vk_begin(deadline);
+    }
+    if (a733_vk_objects_live()) return 0;
+#endif
     if (r != instance || !m || r->phase != IDLE ||
         atomic_load_explicit(&r->state, memory_order_acquire) != A733_GPU_RENDER_STAGED) return 0;
     const struct gpu_render_replay c = r->request;
@@ -315,11 +348,19 @@ int a733_gpu_render_event(struct a733_gpu_render *r, const unsigned char command
 {
     struct pvr_gpu_event e;
     if (r != instance || pvr_gpu_event_decode(command, PVR_CCB_COMMAND_BYTES, &e) != PVR_GPU_EVENT_DECODE_OK) return 0;
+#ifdef SUNSTONE_GPU_VULKAN
+    if (a733_vk_objects_live()) {
+        /* Live and replay spaces cannot coexist. An unrecognized live ID
+         * must never be interpreted as a replay list or target pointer. */
+        return a733_vk_event(&e);
+    }
+#endif
     if (e.kind == PVR_GPU_EVENT_RESET) {
         if (e.data.reset.flags & 2) {
             for (struct render_target *target = r->targets; target; target = target->next)
                 record_reset(target, &e);
-            return 0; /* The compute context also receives ALL_CTXS. */
+            /* If a legacy context is present, it also receives ALL_CTXS. */
+            return r->service->render_only ? A733_GPU_RENDER_RESET : A733_GPU_RENDER_FOREIGN;
         }
         struct pvr_fw_object *ctx = pvr_fw_heap_find(&r->heap, PVR_FW_OBJECT_CONTEXT, e.data.reset.context);
         if (!ctx) return e.data.reset.context != 1; /* Stale ID. Context 1 belongs to compute. */
@@ -582,7 +623,14 @@ static int drop_target(struct a733_gpu_render *r, struct render_target *target)
 }
 int a733_gpu_render_reset_stopped(struct a733_gpu_render *r)
 {
-    if (r != instance || !pvr_fw_heap_reset_stopped(&r->heap)) return 0;
+    if (r != instance) return 0;
+#ifdef SUNSTONE_GPU_VULKAN
+    a733_vk_account_stopped();
+#endif
+    if (!pvr_fw_heap_reset_stopped(&r->heap)) return 0;
+#ifdef SUNSTONE_GPU_VULKAN
+    if (!a733_vk_reset_stopped()) return 0;
+#endif
     if (atomic_load_explicit(&r->state, memory_order_acquire) == A733_GPU_RENDER_RUNNING)
         finish(r, GPU_QUEUE_FAULT, GPU_QUEUE_RESET, __LINE__);
     r->growth = r->growth_tail = NULL;
@@ -630,6 +678,13 @@ static int release_probe(struct a733_gpu_render *r)
 static int step(struct a733_gpu_render *r);
 int a733_gpu_render_poll(struct a733_gpu_render *r)
 {
+#ifdef SUNSTONE_GPU_VULKAN
+    if (a733_vk_active()) {
+        int result = a733_vk_poll();
+        r->waiting = result == 0;
+        return result;
+    }
+#endif
     const int result = step(r);
     if (r == instance) r->waiting = result == 0;
     return result;
@@ -806,7 +861,7 @@ static int step(struct a733_gpu_render *r)
             r->result.interrupts = atomic_load_explicit(&r->interrupts, memory_order_relaxed);
             /* The final fragment signals its Mesa binary fence and then the
              * queue timeline in the same UPDATE. Both must be visible. */
-            if (!pvr_job_sync_value(r->current->completion)) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
+            if (!pvr_job_sync_completed(&r->current->submitted)) return fault(r, GPU_QUEUE_TIMELINE, __LINE__);
             os_accel_event(OS_ACCEL_REPLAY, OS_ACCEL_COMPLETE, 0);
             pvr_job_sync_retire(&r->current->submitted);
             if (r->syncs.joins && !pvr_job_sync_progress(&r->syncs)) return fault(r, GPU_QUEUE_SERVICE, __LINE__);

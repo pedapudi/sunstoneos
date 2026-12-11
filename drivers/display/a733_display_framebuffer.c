@@ -12,8 +12,9 @@
 #include <string.h>
 #define CCU UINT32_C(0x02002000)
 #define IOVA UINT64_C(0x10000000)
-#define TABLE_BYTES 32768u
-#define FRAME_OFFSET (TABLE_BYTES+4096u)
+_Static_assert(IOVA%A733_IOMMU_WINDOW_BYTES==0,"framebuffer IOVA must start at a directory boundary");
+/* The linked GPU display upload profile places its guard page at 32 KiB. */
+#define REPLAY_FRAME_BASE 32768u
 #define EXCLUSION (A733_CLOCK_IOMMU_SYS|A733_CLOCK_VI|A733_CLOCK_VE_DEC|A733_CLOCK_VE_ENC)
 typedef struct a733_display_framebuffer fb_t;
 static fb_t *self(void *v){fb_t *f=v;return f&&f->self==f?f:NULL;}
@@ -144,7 +145,7 @@ int a733_display_framebuffer_ready(const fb_t *f)
         f->iommu.state==A733_IOMMU_ACTIVE&&f->iommu.translated_masters==0x100&&
         f->iommu.accessible_masters==0x100&&!memcmp(&f->iommu.tables,t,sizeof(*t))&&
         t->words==(void *)f->extent.cpu&&t->physical==f->extent.physical&&
-        t->count==1&&t->spans[0].iova==IOVA&&t->spans[0].physical==f->extent.physical+TABLE_BYTES&&
+        t->count==1&&t->spans==&f->span&&t->spans[0].iova==IOVA&&t->spans[0].physical==f->extent.physical+f->frame_base&&
         t->spans[0].bytes==span&&t->spans[0].access==A733_IOMMU_READ&&
         f->de_config.lease==f->media.token.id&&f->de_config.output==f->config.output&&
         f->de_config.surface.device_address==IOVA+4096&&
@@ -152,7 +153,7 @@ int a733_display_framebuffer_ready(const fb_t *f)
         f->de_config.surface.owner==f->config.owner&&f->de_config.surface.pitch==2560&&
         a733_iommu_validate(t)==1&&
         a733_iommu_translate(t,IOVA+4096,A733_IOMMU_READ,&pa)==1&&
-        pa==f->extent.physical+FRAME_OFFSET&&
+        pa==f->extent.physical+f->frame_base+4096u&&
         !memcmp(&f->de.config,&f->de_config,sizeof(f->de_config));
 }
 int a733_display_framebuffer_source(void *v,unsigned starting)
@@ -230,7 +231,7 @@ static int iommu_read(void *v,uint64_t token,uint32_t off,uint32_t *out,uint64_t
 static int iommu_write(void *v,uint64_t token,uint32_t off,uint32_t value,uint64_t d)
 {fb_t *f=self(v);return f&&token==f->config.authority&&off<0x20000&&d==f->config.deadline&&write32(f,A733_IOMMU_BASE+off,value)?1:-1;}
 static int publish(void *v,uint64_t token,const void *p,size_t bytes,uint64_t d)
-{fb_t *f=self(v);return f&&token==f->config.authority&&p==f->tables.words&&bytes==TABLE_BYTES&&d==f->config.deadline&&barrier(f)?1:-1;}
+{fb_t *f=self(v);return f&&token==f->config.authority&&p==f->tables.words&&bytes==f->table_bytes&&d==f->config.deadline&&barrier(f)?1:-1;}
 /* PCK domain 1 belongs to the power-domain owner. Before the row request the
  * exclusive DE_SYS token, borrowed output PCK lease and the media token's
  * DCDC2 share are authenticated by owns(); the isolation record supplies
@@ -247,13 +248,13 @@ static int allocate(fb_t *f,unsigned colorbars)
        e->bytes>f->pool->backing.bytes||e->cpu-f->pool->backing.cpu>f->pool->backing.bytes-e->bytes)return 0;
     memset((void *)e->cpu,0xa5,e->bytes);
     if(colorbars){
-        uint16_t *pixels=(void *)(e->cpu+FRAME_OFFSET);
+        uint16_t *pixels=(void *)(e->cpu+f->frame_base+4096u);
         static const uint16_t colors[]={0xffff,0xffe0,0x07ff,0x07e0,0xf81f,0xf800,0x001f,0};
         for(unsigned y=0;y<720;++y)for(unsigned x=0;x<1280;++x)
             pixels[y*1280+x]=(x<8||x>=1272||y<8||y>=712||x==y||x==1279-y)?0:colors[x/160];
     }
-    struct a733_iommu_span span={IOVA,e->physical+TABLE_BYTES,c->frame_span,A733_IOMMU_READ};
-    return a733_iommu_build(&f->tables,(void *)e->cpu,e->physical,&span,1)==1;
+    f->span=(struct a733_iommu_span){IOVA,e->physical+f->frame_base,c->frame_span,A733_IOMMU_READ};
+    return a733_iommu_build(&f->tables,(void *)e->cpu,f->table_bytes,e->physical,&f->span,1)==1;
 }
 int a733_display_framebuffer_publish(fb_t *f)
 {
@@ -269,9 +270,11 @@ int a733_display_framebuffer_boot(fb_t *f,const struct a733_display_framebuffer_
        !c->counter||!c->clocks||!c->locks||!c->pck||!c->pck_lease||!c->owner||!c->authority||
        !c->deadline||!c->current||!c->output_owned||!c->admit||(c->replay==NULL)!=(c->rcq_submit==NULL)||
        (c->output!=A733_DE_TV0_RGB565&&c->output!=A733_DE_TV1_RGB565)||
-       c->frame_span<4096u+1280u*720u*2u||c->parent_bytes<TABLE_BYTES||
-       c->frame_span>c->parent_bytes-TABLE_BYTES||!c->domains||!c->rail)return 0;
-    f->self=f;f->config=*c;
+       c->frame_span<4096u+1280u*720u*2u||!c->domains||!c->rail)return 0;
+    size_t table_bytes=A733_IOMMU_ALIGNED_SPAN_TABLE_BYTES(c->frame_span);
+    size_t frame_base=c->replay && table_bytes<REPLAY_FRAME_BASE?REPLAY_FRAME_BASE:table_bytes;
+    if(frame_base>c->parent_bytes || c->frame_span>c->parent_bytes-frame_base)return 0;
+    f->self=f;f->config=*c;f->table_bytes=table_bytes;f->frame_base=frame_base;
     if(!a733_power_domain_row_init(&f->row,c->domains,1,c->owner,c->rail)){a733_display_framebuffer_retain(f);return 0;}
     if(!allocate(f,colorbars)){a733_display_framebuffer_retain(f);return 0;}
     f->boot_ready=1;

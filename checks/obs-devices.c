@@ -173,10 +173,9 @@ int main(void)
     assert(!lookup("usb/1.2.3"));
     os_obs_usb_attach(&usb,1,0x32,0,0x3333,0x4444);
     assert(lookup("usb/1.2.3")!=first && field("usb/1.2.3","product").value==0x4444);
-    static _Alignas(64) uint8_t memory[SS_USB_SERIAL_SLOTS][SS_USB_SERIAL_BUFFER];
-    uint8_t *buffers[SS_USB_SERIAL_SLOTS];
-    for(unsigned i=0;i<SS_USB_SERIAL_SLOTS;++i)buffers[i]=memory[i];
-    assert(ss_usb_serial_bind(0,buffers) && ss_usb_serial_attach(0,7,64,false));
+    static _Alignas(64) uint8_t page[SS_USB_SERIAL_BUFFER];
+    uint8_t *buffers[]={page};
+    assert(ss_usb_serial_bind(0,buffers,1) && ss_usb_serial_attach(0,7,64,false));
     uint64_t cookie;
     size_t capacity;
     assert(ss_usb_serial_rx_buffer(0,&cookie,&capacity));

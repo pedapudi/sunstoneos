@@ -217,18 +217,14 @@ def native_guard_cases(path, table):
                 'board_fail_from_el0', 'os_wifi_credential_wipe'}
     if not required <= table.keys():
         return set()
-    from harness import Image, machine
+    from harness import Image, machine, map_segments
     from unicorn import UC_HOOK_CODE
     from unicorn.arm64_const import (UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC,
                                      UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
                                      UC_ARM64_REG_TPIDRRO_EL0)
     image = Image(path, layout_names={'board_application', 'a733_board_session'})
     cpu = machine()
-    cpu.mem_map(0x41000000, 0x2000000)
-    cpu.mem_map(0x50000000, 0x10000)
-    for address, data in image.parts:
-        if data:
-            cpu.mem_write(address, data)
+    map_segments(cpu, image.segments, extra=((0x50000000, 0x10000),))
     board = image.address('board', 'os-image/main.c')
     workload = board + image.layouts['board_application']['session'] + image.layouts['a733_board_session']['workload']
     fatal = board + image.layouts['board_application']['fatal']

@@ -7,8 +7,8 @@ import host_rtos
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/ssh.c', 'apps/os/python-service.h', 'apps/os/owner-memory.h', 'apps/ssh-shell/main.c',
-                'include/umem.h', 'include/sunstone_ssh.h',
+CHECK_INPUTS = ['apps/os/ssh.c', 'apps/os/ssh-files.h', 'apps/os/python-service.h', 'apps/os/owner-memory.h', 'apps/ssh-shell/main.c',
+                'include/umem.h', 'include/sunstone_ssh.h', 'include/sunstone_fs.h',
                 'network/ssh', 'network/sockring.c', 'network/sockring.h',
                 'checks/ssh-admission.c', 'checks/host_rtos.py', 'checks/host']
 
@@ -24,7 +24,7 @@ def main():
                           'ssh-admission', shim=False,
                           includes=[ROOT / 'network/ssh', ROOT / 'network', ROOT / 'apps/os',
                                     host_rtos.CACHE / 'sources/monocypher-4.0.2/src'],
-                          defines=['SUNSTONE_A733_OS=1', 'SUNSTONE_MICROPYTHON=1'],
+                          defines=['SUNSTONE_A733_OS=1', 'SUNSTONE_MICROPYTHON=1', 'SSH_FILES=1'],
                           flags=['-ffunction-sections', '-fdata-sections', '-fsanitize-address-globals-dead-stripping'],
                           link=['-Wl,--gc-sections,-z,start-stop-gc'])
     result = host_rtos.run(exe)

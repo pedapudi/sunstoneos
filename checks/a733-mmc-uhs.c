@@ -132,6 +132,7 @@ static void begin(unsigned pf_mode, unsigned fast, unsigned caps)
     struct a733_mmc_platform_config c = {.owner = 42, .handoff = 200, .topology = 201, .kind = SUNXI_MMC_SD,
         .deadline_us = 8000000, .lifetime_deadline_us = 10000000, .voltage_mask = 0x00300000,
         .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .sdr25_only = (uint8_t)cfg_sdr25, .start_1v8 = (uint8_t)cfg_start18, .dma = cfg_dma ? dma_area : NULL,
+        .dma_slots = cfg_dma ? SUNXI_MMC_DMA_SLOTS(128u * 1024u) : 0,
         .pf_switchable = (uint8_t)!cfg_pf_fixed,
         .fabric = {0, 1u << 31, 1u << 31},
         .fabric_hz = {24000000, 24000000, 24000000}};
@@ -184,11 +185,70 @@ static enum a733_mmc_platform_result failed_read(uint8_t *buffer)
 }
 static void recover_to_ready(void)
 {
+    uint8_t *borrowed=m.platform.core.borrowed;
+    size_t bytes=m.platform.core.borrowed_bytes;
     assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_PENDING);
+    assert(m.platform.core.borrowed==borrowed && m.platform.core.borrowed_bytes==bytes);
     enum a733_mmc_platform_result r = settle();
     if (r != A733_MMC_READY) fprintf(stderr, "recover: result %d platform stage %u fault line %u refused %u core state %d error %d protocol %u setup %u restart %u step %u\n", (int)r, m.platform.stage, m.platform.fault_line, m.platform.refused, (int)m.platform.core.state, (int)m.platform.core.result.error, m.platform.core.protocol, m.platform.core.setup, m.platform.core.restart, m.platform.core.command_step);
-    assert(r == A733_MMC_READY);
+    assert(r == A733_MMC_READY && !m.platform.core.borrowed && !m.platform.core.borrowed_bytes);
 }
+static int (*retention_check)(void *, uintptr_t);
+static int expire_at_retention_check(void *context, uintptr_t token)
+{
+    m.power.now = m.platform.deadline;
+    return retention_check(context, token);
+}
+
+static void attempt_timeout(uint8_t *buffer)
+{
+    begin(1, 1, 3);
+    assert(settle() == A733_MMC_READY);
+    unsigned commands;
+    for (unsigned during_poll = 0; during_poll <= 1; ++during_poll) {
+        uint64_t attempt = m.power.now + 10000u;
+        assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, attempt) == A733_MMC_PENDING);
+        commands = u.base.command_count;
+        retention_check = m.platform.core.config.ops.retained;
+        if (during_poll) m.platform.core.config.ops.retained = expire_at_retention_check;
+        else m.power.now = attempt;
+        assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_ERROR);
+        m.platform.core.config.ops.retained = retention_check;
+        assert(m.platform.core.result.error == SUNXI_MMC_TIMEOUT && m.platform.core.borrowed == buffer);
+        assert(!m.platform.fault && u.base.command_count == commands);
+        recover_to_ready();
+        assert(!m.platform.fault_why);
+        read_ok(buffer);
+    }
+
+    uint64_t caller = m.platform.config.lifetime_deadline_us;
+    assert(a733_mmc_platform_read(&m.platform, 8, 8, buffer, 4096, caller) == A733_MMC_PENDING);
+    commands = u.base.command_count;
+    m.power.now = caller;
+    assert(a733_mmc_platform_poll(&m.platform) == A733_MMC_RETAINED);
+    assert(m.platform.core.borrowed == buffer && m.platform.fault && u.base.command_count == commands);
+
+    /* An expired attempt cannot be recovered after losing the pin lease. */
+    begin(1, 1, 3); assert(settle()==A733_MMC_READY);
+    uint64_t attempt=m.power.now+10000u;
+    assert(a733_mmc_platform_read(&m.platform,8,8,buffer,4096,attempt)==A733_MMC_PENDING);
+    m.platform.pin.id^=UINT64_C(1)<<63;
+    m.power.now=attempt;commands=u.base.command_count;
+    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_RETAINED);
+    assert(m.platform.core.borrowed==buffer && m.platform.fault && u.base.command_count==commands);
+
+    /* If the recovery expires before its first reset, IDMAC still owns the buffer. */
+    begin(1, 1, 3); assert(settle()==A733_MMC_READY);
+    attempt=m.power.now+10000u;
+    assert(a733_mmc_platform_read(&m.platform,8,8,buffer,4096,attempt)==A733_MMC_PENDING);
+    m.power.now=attempt;
+    assert(a733_mmc_platform_poll(&m.platform)==A733_MMC_ERROR);
+    assert(a733_mmc_platform_recover(&m.platform,attempt+10u)==A733_MMC_PENDING);
+    assert(m.platform.core.borrowed==buffer && m.platform.core.borrowed_bytes==4096);
+    assert(uhs_step()==A733_MMC_RETAINED);
+    assert(m.platform.core.borrowed==buffer && m.platform.core.borrowed_bytes==4096);
+}
+
 /* A write that faulted: the core is in FAULT with a write running, the way the platform meets a CRC status error or a busy timeout of a bounded write. The platform
  * reports it as recoverable, with the failure record's fields intact until a restart; a restart abandons the piece and the owner writes it again. */
 static void write_fault(uint8_t *buffer, enum sunxi_mmc_error error)
@@ -376,7 +436,7 @@ int main(void)
     assert(a733_mmc_platform_native_address(SUNXI_MMC_SD, 0x04020100, 1));
     assert(!a733_mmc_platform_native_address_selected(SUNXI_MMC_EMMC, A733_MMC_EMMC_SDC2, 0x04022100, 1));
     assert(!a733_mmc_platform_native_address_selected(SUNXI_MMC_EMMC, A733_MMC_EMMC_SDC3, 0x04023100, 0));
-    runtime_recovery(buffer);
+    runtime_recovery(buffer); attempt_timeout(buffer);
     write_recovery(buffer); recovery_budget(buffer); busy_field_case();
     puts("PASS UHS-I platform: one adaptive-mode PF write, 150 MHz from PERI0_300M, 100 MHz without it, "
          "a switchable board's fixed PF field to adaptive and back at close (first open and reopen, from 00 and 10), "

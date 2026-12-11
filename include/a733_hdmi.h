@@ -3,7 +3,6 @@
 #define SUNSTONE_A733_HDMI_H
 #include "a733_tcon_tv.h"
 #include "sunstone_display.h"
-#define A733_HDMI_EDID_BYTES 512u
 enum a733_hdmi_state {
     A733_HDMI_NEW,A733_HDMI_ACQUIRE,A733_HDMI_PREFLIGHT,A733_HDMI_PHY,A733_HDMI_HPD,
     A733_HDMI_DDC_INIT,A733_HDMI_EDID,A733_HDMI_CONTROLLER,
@@ -32,19 +31,21 @@ struct a733_hdmi {
     enum a733_hdmi_state state;
     enum a733_hdmi_error error;
     uint64_t until,transaction_deadline;
-    uint8_t edid[A733_HDMI_EDID_BYTES];
+    /* Retained raw EDID for the connector adapter in freestanding images. */
+    uint8_t edid[SUNSTONE_DISPLAY_MAX_EDID];
     uint16_t edid_size,position;
     unsigned index,phase,entered,sink_seen,stop_requested,connector_invalidated;
 };
+_Static_assert(SUNSTONE_DISPLAY_MAX_EDID<=UINT16_MAX,"HDMI EDID position covers the full record");
 /* Zero private fixed-address storage once. Config and callback/context storage
  * must be disjoint from the object, live and private. No reentry or object copy.
  * Initial profile must be approved by acquire(), never synthesized defaults.
- * Only HDMI sinks with a valid complete EDID (up to3 extensions) containing
+ * Only HDMI sinks with a valid complete EDID containing
  * HDMI VSDB and the exact selected supported timing are admitted. Default limited-range output
  * uses the actual controller CSC to convert the full-range hardware colorbar.
  * Explicit full-range output additionally requires EDID RGB range selection.
  * No diagnostic override,
- * unknown/oversized EDID fallback, fractional-rate approximation or DVI mode.
+ * unknown EDID fallback, fractional-rate approximation or DVI mode.
  * Preparation programs real PHY/controller/TV0 while TV0 remains disabled.
  * start enables the selected TV0 input and then unmutes after the source50ms
  * delay. Native framebuffer admission requires the actual armed DE producer.

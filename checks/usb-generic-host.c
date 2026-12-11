@@ -10,6 +10,7 @@ static void generic_wire(void);
 #include "usb-generic-base.c"
 #undef main
 #include "sunstone_usb_service.h"
+#include "os_obs_devices.h"
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
@@ -20,16 +21,35 @@ static void generic_wire(void);
 #define MODEL_PHYSICAL UINT64_C(0x79000000)
 #endif
 
+/* Track publication ownership across removal, reattachment and a retained controller.
+ * This model enumerates one physical device. The registry tests cover sample contents. */
+static struct ss_obs_object { unsigned generation; } observed_device;
+static struct ss_obs_writer *usb_writer;
+void os_obs_usb_attach(struct ss_obs_writer *w,unsigned root_port,unsigned route,unsigned class_code,unsigned vendor,unsigned product)
+{
+    (void)class_code;(void)vendor;(void)product;
+    assert(root_port==n.core.usb2_port&&!route);
+    if(w->object){assert(w==usb_writer);return;}
+    assert(!usb_writer);
+    w->id=++observed_device.generation;w->object=&observed_device;usb_writer=w;
+}
+void ss_obs_retire(struct ss_obs_writer *w)
+{
+    assert(w==usb_writer&&w->object==&observed_device);
+    *w=(struct ss_obs_writer){0};usb_writer=NULL;
+}
+
 /* These inherited helpers belong to the legacy main, which is not run. */
 void usb2_native_mapping_check(void){assert(0);}
 void usb2_source_reference(uint32_t *p){(void)p;assert(0);}
 /* No input queue is opened: the classes reach this fixture's own input callback. */
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base){(void)bytes;(void)access;(void)base;assert(0);return -1;}
+int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)bytes;(void)align;(void)attributes;return 0;}
 static struct ss_grant application_grant;
 const struct ss_grant *ss_grant(void){return &application_grant;}
 int ss_live(void){return 1;}
-static unsigned fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
+static unsigned hid_large,hid_error,hid_alternates,fixture_class,inputs,packets,payload_bytes,control_count,serial_echoes;
 static unsigned direct_write,gate_held,gate_busy;
 static uint64_t tx_ready_at,completed_tx;
 static unsigned completed_dci,completed_slot;
@@ -38,9 +58,33 @@ static unsigned frame_sent,bulk_sent,hold_data,hold_control;
 /* Transaction errors the device causes: bulk IN TDs, and CLEAR_FEATURE(ENDPOINT_HALT) setups, it leaves unanswered
  * through all three of the controller's retries (xHCI 1.2 section 4.10.2.3: code 4, the endpoint Halted). */
 static unsigned in_errors,clear_errors,clear_halts,clear_endpoint;
-static uint64_t seen_iso[A733_XHCI_ISOCH_TDS];
+static uint64_t seen_iso[A733_XHCI_ISOCH_MAX_TDS];
 static uint8_t configuration[4096],probe[48];
 static unsigned configuration_bytes;
+static uint8_t extended_hid[2048];
+static unsigned extended_hid_bytes;
+static void hid_append(const uint8_t *bytes,size_t n)
+{
+    assert(n<=sizeof(extended_hid)-extended_hid_bytes);
+    memcpy(extended_hid+extended_hid_bytes,bytes,n);
+    extended_hid_bytes+=n;
+}
+static void make_extended_hid(void)
+{
+#define ITEM(...) hid_append((const uint8_t[]){__VA_ARGS__},sizeof((const uint8_t[]){__VA_ARGS__}))
+    ITEM(5,1,9,6,0xa1,1,5,7,0x15,0,0x25,1);
+    for(unsigned i=0;i<5;++i)ITEM(0xa4);
+    for(unsigned i=0;i<5;++i)ITEM(0xb4);
+    for(unsigned i=0;i<8;++i)ITEM(0xa1,0);
+    for(unsigned i=1;i<=9;++i)ITEM(0x85,(uint8_t)i,0x75,1,0x95,1,9,4,0x81,2);
+    for(unsigned i=0;i<33;++i)ITEM(9,(uint8_t)(4+i));
+    ITEM(0x95,33,0x81,2,0x95,1);
+    for(unsigned i=0;i<49;++i)ITEM(9,4,0x81,2);
+    ITEM(0x96,0xbd,1,0x81,1); /* Pad to 528 bits plus the ID byte. */
+    for(unsigned i=0;i<480;++i)ITEM(0x35,0); /* Physical ranges with no effect on input. */
+    for(unsigned i=0;i<9;++i)ITEM(0xc0);
+#undef ITEM
+}
 static const uint8_t keyboard_descriptor[]={
   5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
   0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,
@@ -51,8 +95,17 @@ static void make_configuration(void)
 {
     const uint8_t config[]={9,2,0,0,1,1,0,0x80,50};append(config,sizeof(config));
     if(fixture_class==1){
-        const uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(keyboard_descriptor),0,7,5,0x81,3,8,0,4};
+        unsigned bytes=hid_large?extended_hid_bytes:sizeof(keyboard_descriptor);
+        const uint8_t hid[]={9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,(uint8_t)bytes,(uint8_t)(bytes>>8),7,5,0x81,3,8,0,4};
         append(hid,sizeof(hid));
+        if(hid_alternates){
+            configuration[4]=2;
+            for(unsigned i=0;i<24;++i){
+                const uint8_t alt[]={9,4,1,(uint8_t)i,3,0xfe,0,0,0,
+                    7,5,0x82,3,8,0,4,7,5,0x83,3,8,0,4,7,5,0x84,3,8,0,4};
+                append(alt,sizeof(alt));
+            }
+        }
     }else if(fixture_class==2){
         /* Public CP2102 RPLIDAR interface facts; see usb-serial-sources.json. */
         const uint8_t serial[]={9,4,0,0,2,255,0,0,0,7,5,0x81,2,64,0,0,7,5,1,2,64,0,0};
@@ -98,8 +151,8 @@ static unsigned generic_control_data(uint8_t *p,unsigned count)
         uint8_t dev[]={18,1,0,2,0,0,0,64,0x34,0x12,0x78,0x56,0,1,0,0,0,1};
         if(fixture_class==2){dev[8]=0xc4;dev[9]=0x10;dev[10]=0x60;dev[11]=0xea;dev[16]=3;}
         const uint8_t language[]={4,3,9,4};
-        const uint8_t *src=request[3]==1?dev:request[3]==2?configuration:request[3]==0x22?keyboard_descriptor:language;
-        unsigned size=request[3]==1?sizeof(dev):request[3]==2?configuration_bytes:request[3]==0x22?sizeof(keyboard_descriptor):sizeof(language);
+        const uint8_t *src=request[3]==1?dev:request[3]==2?configuration:request[3]==0x22?(hid_large?extended_hid:keyboard_descriptor):language;
+        unsigned size=request[3]==1?sizeof(dev):request[3]==2?configuration_bytes:request[3]==0x22?(hid_large?extended_hid_bytes:sizeof(keyboard_descriptor)):sizeof(language);
         assert(count<=size);memcpy(p,src,count);
     }else if(fixture_class>=3&&request[0]==0xa1&&request[1]==0x81){
         assert(count==34);memcpy(p,probe,count);put32(p+18,614400);put32(p+22,fixture_class==4?4096:3072);
@@ -121,7 +174,7 @@ static void generic_wire(void)
 {
     struct a733_xhci *x=&n.core;
     if(x->command_kind&&x->command_pointer!=last_command){
-        unsigned j=x->command_device-1;assert(j<A733_XHCI_DEVICES);struct a733_xhci_device *d=&x->devices[j];
+        unsigned j=x->command_device-1;assert(j<a733_xhci_device_count(x));struct a733_xhci_device *d=&x->devices[j];
         if(d->detach&&(x->command_kind==10||x->command_kind==14||x->command_kind==15)){teardown_command(j);return;}
         /* A cancel's Stop Endpoint and a recovery's Reset Endpoint on a live device behave as under teardown. */
         if(x->command_kind==14||x->command_kind==15){teardown_command(j);return;}
@@ -146,19 +199,21 @@ static void generic_wire(void)
         event(33,x->command_pointer,1,0,0,j+1);return;
     }
     if((fixture_class==3||fixture_class==5)&&x->isoch.count&&!frame_sent&&!hold_data){
-        struct a733_xhci_isoch *s=&x->isoch;unsigned k=(s->head+s->done)%A733_XHCI_ISOCH_TDS;
-        if(s->state[k]==1&&seen_iso[k]!=s->trb[k]){
-            seen_iso[k]=s->trb[k];
-            uint8_t *p=dma+A733_XHCI_DATA_OFFSET+s->buffer[k]*4096;
+        struct a733_xhci_isoch *s=&x->isoch;unsigned k=(s->head+s->done)%s->depth;
+        if(s->done<s->count&&s->td[k].state==1){
+            uint8_t *p=dma+A733_XHCI_DATA_OFFSET+s->td[k].buffer*4096;
             struct a733_xhci_device *d=&x->devices[s->device-1];
-            const struct a733_xhci_endpoint *e=&d->endpoints[1];
-            const struct a733_xhci_trb *td=&e->ring[(s->trb[k]-e->ring_pa)/16];
+            const struct a733_xhci_endpoint *e=&d->endpoints[s->endpoint];
+            const struct a733_xhci_trb *td=&e->ring[(s->td[k].trb-e->ring_pa)/16];
+            const uint64_t key=s->td[k].trb|(td->control&1);
+            if(seen_iso[k]==key)return;
+            seen_iso[k]=key;
             unsigned requested=td->status&0x1ffff,count=camera_payload(p,requested);
-            event(32,s->trb[k],count==requested?1:13,requested-count,
-                  d->endpoints[1].number,d->slot);return;
+            event(32,s->td[k].trb,count==requested?1:13,requested-count,
+                  e->number,d->slot);return;
         }
     }
-    for(unsigned j=0;j<A733_XHCI_DEVICES;++j)for(unsigned i=0;i<A733_XHCI_ENDPOINTS;++i){
+    for(unsigned j=0;j<a733_xhci_device_count(x);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&x->devices[j]);++i){
         struct a733_xhci_device *d=&x->devices[j];struct a733_xhci_endpoint *e=&d->endpoints[i];
         /* A doorbell restarts a Stopped endpoint (xHCI 1.2 section 4.6.9): a new TD after a cancel. Nothing else does,
          * so a teardown's Stop holds until its completion is consumed. */
@@ -166,25 +221,31 @@ static void generic_wire(void)
             uint8_t *c=d->device+e->number*x->context_bytes;rung[d->slot][e->number]=0;
             if((get32(c)&7)==3)put32(c,(get32(c)&~7u)|1);
         }
-        if((e->pending!=2&&e->pending!=10&&e->pending!=11)||!e->pending_trb||e->pending_trb==last_transfer[j][i])continue;
+        if((e->pending!=2&&e->pending!=10&&e->pending!=11)||!e->pending_trb||transfer_key(e)==last_transfer[j][i])continue;
         /* The device NAKs a held request's status stage. */
         if(!i&&hold_control&&e->kind==4)continue;
         if(e->pending==11)continue; /* Stopping: the stop ends this TD. */
         if(i&&(hold_data||(fixture_class==1&&hid_reports)||(fixture_class==2&&bulk_sent&&e->direction)||(fixture_class==4&&frame_sent)))continue;
+        if(hid_error&&((i&&e->direction&&e->transfer_type==3&&in_errors)||
+           (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1))){
+            if(i)--in_errors;else --clear_errors;
+            uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,i?4:6,i?e->length:8,e->number,d->slot);return;
+        }
         if((i&&e->direction&&e->transfer_type==2&&in_errors)||
            (!i&&e->kind==2&&clear_errors&&d->setup[0]==2&&d->setup[1]==1)){
             if(i)--in_errors;else --clear_errors;
             uint8_t *c=d->device+e->number*x->context_bytes;put32(c,(get32(c)&~7u)|2);
-            last_transfer[j][i]=e->pending_trb;event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
+            last_transfer[j][i]=transfer_key(e);event(32,e->pending_trb,4,i?e->length:8,e->number,d->slot);return;
         }
         if(!i&&e->kind==2&&d->setup[0]==2&&d->setup[1]==1){
             /* CLEAR_FEATURE(ENDPOINT_HALT) reaches the device only once the host has reset its endpoint. */
             assert(!d->setup[2]&&!d->setup[3]&&!d->setup[5]&&!d->setup[6]&&!d->setup[7]);
             clear_endpoint=d->setup[4];++clear_halts;
-            for(unsigned k=1;k<A733_XHCI_ENDPOINTS;++k)if(d->endpoints[k].address==clear_endpoint)
+            for(unsigned k=1;k<a733_xhci_endpoint_count(d);++k)if(d->endpoints[k].address==clear_endpoint)
                 assert((get32(d->device+d->endpoints[k].number*x->context_bytes)&7)==3);
         }
-        last_transfer[j][i]=e->pending_trb;++transfers;unsigned actual=e->length;
+        last_transfer[j][i]=transfer_key(e);++transfers;unsigned actual=e->length;
         if(!i){
             if(e->kind==2){memcpy(request,d->setup,8);++control_count;}
             else if(e->kind==3&&e->direction)actual=generic_control_data(e->bounce,e->length);
@@ -194,7 +255,11 @@ static void generic_wire(void)
             uint64_t destination=td->parameter_lo|((uint64_t)td->parameter_hi<<32);
             assert(destination>=MODEL_PHYSICAL&&destination+e->length<=MODEL_PHYSICAL+sizeof(dma));
             uint8_t *p=dma+(destination-MODEL_PHYSICAL);
-            if(fixture_class==1){assert(e->length==8);memset(p,0,8);p[2]=4;++hid_reports;}
+            if(fixture_class==1){
+                assert(e->length==(hid_large?67u:8u));memset(p,0,e->length);
+                if(hid_large){p[0]=9;p[1]=1;}else p[2]=4;
+                ++hid_reports;
+            }
             else if(fixture_class==2&&e->direction){actual=64;for(unsigned k=0;k<actual;++k)p[k]=(uint8_t)(k*17+3);received_pa=destination;++bulk_sent;}
             else if(fixture_class==2){
                 if(tx_ready_at&&m.now<tx_ready_at){last_transfer[j][i]=0;return;}
@@ -213,6 +278,7 @@ static void released(void *context,unsigned device,uint64_t token)
 {(void)context;assert(device==SS_DEVICE_USB_SERIAL);os_usb_serial_native_release(token);}
 static int write_serial(void *context,uint64_t sequence,const void *data,size_t bytes)
 {if(direct_write)assert(gate_held);return usb_write(context,sequence,data,bytes);}
+extern bool model_usb_address_space(unsigned slots);
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t);
 static int client_enter(void *context)
 {(void)context;assert(!gate_held);if(gate_busy)return 0;gate_held=1;return 1;}
@@ -231,7 +297,7 @@ static void serial_step(void){poll();os_usb_serial_native_poll();os_usb_service_
 /* The serial device's bulk IN TD on the ring, or 0. */
 static uint64_t serial_in_trb(void)
 {
-    for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i){const struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
+    for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i){const struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
         if(e->direction&&e->transfer_type==2&&e->pending==2)return e->pending_trb;}
     return 0;
 }
@@ -379,7 +445,17 @@ int main(int argc,char **argv)
                     MAP_SHARED|MAP_FIXED_NOREPLACE,fd,A733_USB_MEMORY_DATA_OFFSET);
     assert(alias==(void *)A733_USB_MEMORY_APP_START);
 #endif
-    assert(argc==2);fixture_class=!strcmp(argv[1],"hid")?1:!strncmp(argv[1],"serial",6)?2:!strcmp(argv[1],"iso")?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
+    assert(argc==2);hid_large=!strcmp(argv[1],"hid-large");
+    hid_error=!strcmp(argv[1],"hid-error");
+    hid_alternates=!strcmp(argv[1],"hid-alternates");
+    if(hid_error)in_errors=clear_errors=1;
+    if(hid_large){
+        make_extended_hid();
+        struct sunstone_usb_hid state={0};
+        assert(!sunstone_usb_hid_mount(&state,1,0,1,extended_hid,extended_hid_bytes,66,input,NULL));
+        assert(!state.layout&&!state.input&&!state.mounted);
+    }
+    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     application_grant.devices=SS_DEVICE_USB_KEYBOARD|SS_DEVICE_USB_MOUSE|SS_DEVICE_USB_SERIAL|SS_DEVICE_USB_CAMERA;
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
@@ -387,6 +463,15 @@ int main(int argc,char **argv)
         .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
     make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_generic_enable(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
+    if(!strcmp(argv[1],"address-space")){
+        registers[0x440/4]=0; /* Keep the root port empty while testing admission. */
+        registers[1]=(1u<<24)|(1u<<8)|127;
+        for(unsigned i=0;i<1000&&!n.failed&&registers[0x78/4]!=127;++i)poll();
+        assert(!n.failed&&registers[0x78/4]==127&&a733_xhci_device_count(&n.core)==127);
+        assert(n.hubs&&n.descriptors&&model_usb_address_space(127));
+        puts("PASS MaxSlots enables 127 real records and functions and hubs share the highest wire address");
+        return 0;
+    }
     unsigned deferred_timers=0,ready_batches=0;
     for(unsigned k=0;k<18000&&!tuh_mounted(1)&&!n.failed;++k){
         poll();
@@ -401,10 +486,13 @@ int main(int argc,char **argv)
         }
     }
     if(n.failed||!tuh_mounted(1))fprintf(stderr,"enumeration failed class%u phase%u controls%u time%llu\n",fixture_class,n.core.phase,control_count,(unsigned long long)m.now);
-    assert(!n.failed&&tuh_mounted(1));
+    assert(!n.failed&&tuh_mounted(1)&&a733_xhci_device_count(&n.core)==1);
+    assert(usb_writer&&usb_writer->id==1);
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
     if(fixture_class==1){
         for(unsigned k=0;k<10000&&!inputs&&!n.failed;++k)poll();assert(inputs==1&&!n.failed);
+        if(hid_error)assert(!in_errors&&!clear_errors);
+        if(hid_alternates)assert(n.descriptors[0].generic.endpoints==73);
         puts("PASS generic TinyUSB HID enumeration, report parsing and IRQ completion");
     }else if(fixture_class==2){
         struct ss_usb_serial_buffer b;int got=0;
@@ -426,7 +514,7 @@ int main(int argc,char **argv)
         assert(ss_usb_serial_write(1,b.data,b.bytes)==1);
         if(direct_write){
             assert(!gate_held);unsigned on_ring=0;
-            for(unsigned i=1;i<A733_XHCI_ENDPOINTS;++i){struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
+            for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i){struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];
                 if(e->address==1&&e->pending==2)on_ring=1;}
             assert(on_ring); /* No dispatch or owner poll between caller and doorbell. */
         }
@@ -438,12 +526,14 @@ int main(int argc,char **argv)
         if(!strcmp(argv[1],"serial-stale")){
             /* Replay the hardware record only after its real callback. It must
              * retain the session, never complete another ticket or reuse DMA. */
-            event(32,completed_tx,1,0,completed_dci,completed_slot);poll();
-            assert(n.failed&&serial_echoes==1);puts("PASS stale direct TX record retains after delayed matched completion");return 0;
+            event(32,completed_tx,1,0,completed_dci,completed_slot);
+            if(m.now<imod_at)m.now=imod_at; /* The next interrupt follows the moderation interval. */
+            poll();
+            assert(n.failed&&serial_echoes==1&&!usb_writer);puts("PASS stale direct TX record retains after delayed matched completion");return 0;
         }
         hold_data=1;registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&(!removals||!disables)&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
-        assert(removals==1&&disables==1&&!n.failed);
+        assert(removals==1&&disables==1&&!n.failed&&!usb_writer);
         for(unsigned k=0;k<64;++k)assert(b.data[k]==(uint8_t)(k*17+3));
         assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching)&&!n.failed;++k)poll();
@@ -455,6 +545,7 @@ int main(int argc,char **argv)
         got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         struct ss_usb_serial_identity again;
         assert(ss_usb_serial_identity(&again)==1&&again.attachment==2&&!strcmp(again.serial,"0001"));
+        assert(usb_writer&&usb_writer->id==2);
         assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         /* A device that resets itself and returns before the port is read: CCS stays set, CSC is set and the port is
          * disabled. The host tears the old device down and enumerates the new connection. The device first stays
@@ -475,12 +566,25 @@ int main(int argc,char **argv)
         for(unsigned k=0;k<10000&&!tuh_cdc_mounted(0)&&!n.failed;++k)poll();assert(tuh_cdc_mounted(0)&&!n.failed);
         bulk_sent=0;got=0;for(unsigned k=0;k<10000&&got!=1&&!n.failed;++k){poll();os_usb_serial_native_poll();os_usb_service_dispatch();got=ss_usb_serial_acquire(&b);}
         assert(ss_usb_serial_identity(&again)==1&&again.attachment==3);
+        assert(usb_writer&&usb_writer->id==3);
         assert(got==1&&b.bytes==64&&!n.failed);assert(ss_usb_serial_release(b.token)==1);os_usb_service_dispatch();
         puts("PASS generic TinyUSB CP2102 zero-copy app echo, held detach lease and reattachment");
     }else{
         if(fixture_class==5||fixture_class==6)assert(a733_usb2_camera_select_format(&n,SUNSTONE_UVC_MJPEG));
         if(fixture_class==6){assert(a733_usb2_camera_start(&n)==-1&&!n.failed);puts("PASS explicit MJPEG selection refuses an unsupported encoding");return 0;}
-        assert(a733_usb2_camera_start(&n)==1);const struct sunstone_uvc_frame *f=NULL;
+        assert(a733_usb2_camera_start_depth(&n,A733_XHCI_ISOCH_BUFFERS)==-1);
+        const int refused=!strcmp(argv[1],"iso-depth-refused");
+        assert(a733_usb2_camera_start_depth(&n,refused?6:4)==1);
+        if(refused){
+            int r=1;
+            for(unsigned k=0;k<20000&&r==1&&!n.failed;++k){
+                poll();r=a733_usb2_camera_start_depth(&n,6);
+            }
+            assert(r==-1&&!n.failed&&!packets&&!a733_usb2_camera_mode(&n));
+            puts("PASS negotiated isochronous frame depth exceeding DMA page backing is refused");
+            return 0;
+        }
+        const struct sunstone_uvc_frame *f=NULL;
         if(fixture_class==5)assert(a733_usb2_camera_select_format(&n,SUNSTONE_UVC_MJPEG));
         for(unsigned k=0;k<20000&&!f&&!n.failed;++k){poll();f=a733_usb2_camera_acquire(&n);}
         if(!f||n.failed)fprintf(stderr,"camera failed class%u phase%u controls%u packets%u bytes%u time%llu\n",fixture_class,n.core.phase,control_count,packets,payload_bytes,(unsigned long long)m.now);

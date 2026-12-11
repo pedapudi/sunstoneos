@@ -22,6 +22,7 @@ struct display_request {
     uint64_t owner, board_id, panel_id;
     struct a733_tcon_lcd_timing timing;
     struct display_frame frame;
+    uint64_t ring_frame_bytes; /* Optional immutable replay geometry. */
 };
 struct display_resource_token {
     uint64_t id, generation, owner, board_id, panel_id, recovery_generation;

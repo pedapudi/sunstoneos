@@ -64,8 +64,8 @@ int a733_display_pll_init(struct a733_display_pll *p,const struct a733_display_p
     struct a733_display_pll_plan plan;
     if (!p || !c || p->initialized || !c->registry ||
         !a733_extents_disjoint_checked((uintptr_t)p,sizeof(*p),(uintptr_t)c,sizeof(*c)) ||
-        !a733_extents_disjoint_checked((uintptr_t)p,sizeof(*p),(uintptr_t)c->registry,sizeof(*c->registry)) ||
-        !a733_extents_disjoint_checked((uintptr_t)c,sizeof(*c),(uintptr_t)c->registry,sizeof(*c->registry)) ||
+        !a733_clock_storage_disjoint(c->registry,p,sizeof(*p)) ||
+        !a733_clock_storage_disjoint(c->registry,c,sizeof(*c)) ||
         !c->ops.now_us || !c->ops.enter || !c->ops.leave || !c->ops.retain ||
         !c->ops.authorize || !c->ops.read32 || !c->ops.write32 || !c->ops.barrier ||
         !c->deadline || !c->reservation.token.id || !c->reservation.token.owner ||

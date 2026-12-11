@@ -65,7 +65,8 @@ static void registry_cases(void)
 {
     struct a733_clock_leases registry={0};uint64_t time=1;
     struct a733_clock_token change={0},stable={0},other={0},out={0};
-    assert(a733_clock_leases_init(&registry,registry_now,&time));
+    static struct a733_clock_holder clock_holders[4];
+    assert(a733_clock_leases_init(&registry,registry_now,&time,A733_CLOCK_HOLDERS(clock_holders)));
     assert(a733_clock_acquire(&registry,1,0,A733_CLOCK_AUDIO_CHANGE,900,&change)==A733_CLOCK_OK);
     assert(a733_clock_publish_audio(&registry,&change,900,&stable)==A733_CLOCK_OK);
     const a733_clock_mask_t conflicts[]={A733_CLOCK_AUDIO1,A733_CLOCK_AUDIO2,A733_CLOCK_AUDIO5,A733_CLOCK_I2S0,A733_CLOCK_DMIC};
@@ -93,7 +94,8 @@ static void adapter_cases(void)
     struct a733_audio_operations backend={.enter=enter,.leave=leave,.now_us=time_now,.read=read_word,.write=write_word};
     struct a733_audio_token reference={0},change={0},stable={0},local={0},replacement={0};
     struct a733_clock_token other={0};
-    assert(a733_clock_leases_init(&registry,registry_now,&time));
+    static struct a733_clock_holder clock_holders[4];
+    assert(a733_clock_leases_init(&registry,registry_now,&time,A733_CLOCK_HOLDERS(clock_holders)));
     assert(a733_audio_leases_init(&leases,&registry,1,&backend,&parent));
     assert(leases.operations.acquire(&leases,A733_AUDIO_REFERENCE,&reference,900)==READY);
     assert(leases.operations.acquire(&leases,A733_AUDIO_CHANGE,&change,900)==READY);
@@ -108,7 +110,7 @@ static void adapter_cases(void)
     assert(!leases.tokens[A733_AUDIO_STABLE-1].id&&leases.tokens[A733_AUDIO_CHANGE-1].id==replacement.id);
     assert(leases.operations.release(&leases,&replacement,900)==READY);
     assert(leases.operations.release(&leases,&reference,900)==READY);
-    for(unsigned i=0;i<A733_CLOCK_CLIENTS;++i)assert(!registry.slots[i].id);
+    for(unsigned i=0;i<registry.holder_count;++i)assert(!registry.holders[i].token.id);
     assert(leases.operations.release(&leases,&stable,900)==RETAINED&&leases.failed);
     puts("PASS native audio lease adapter: exact bidirectional conversion, busy consumer, local close, parent release and stale refusal");
 }

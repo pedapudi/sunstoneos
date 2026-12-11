@@ -272,9 +272,9 @@ from the configuration the application declares, or from protocol limits:
 
 | Memory | Size | Source of the size |
 | --- | --- | --- |
-| TCP rings of a connection | The application's `tcp_buffer_bytes` per direction | The `ssh-shell` image declares 187,500 bytes, the product of 300 Mbit/s and the test link's 5 ms round trip |
-| Pending TCP opens | The application's `pending_opens` | Holds the expected burst through TCP handshake and the socket accept queue. The sequential board fixture opens one connection at a time |
-| Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | RFC 4253 section 6.1 requires at least 35,000 bytes |
+| TCP rings of a connection | The application's `tcp_buffer_bytes` per direction | `ssh-shell` declares 187,500 bytes per ring from its 300 Mbit/s target and the measured 5 ms round trip. TCP allocates both rings when the connection opens and refuses the open if either allocation fails. [Application budget](../../apps/ssh-shell/main.c), [TCP allocator](../../network/tcp/tcp.c) |
+| Pending TCP opens | The application's `pending_opens` | One for the sequential `ssh-shell` fixture. The charge lasts from the start of the TCP handshake through the socket accept queue. [Listener declaration](../../include/sunstone_ssh.h), [TCP listener](../../network/tcp/tcp.c) |
+| Input buffer of a connection | The declared `packet_bytes`, including the length field and authentication tag | 35,000 wire bytes by default, the mandatory receive capacity in [RFC 4253 section 6.1](https://www.rfc-editor.org/rfc/rfc4253.html#section-6.1). The transport guard uses the allocated capacity. [Transport](../../network/ssh/ssh_transport.c) |
 | Payload buffer of a connection | The input size plus 36 bytes | A signed authentication request can prepend a 32-byte session identifier with its four-byte string length (RFC 4252 section 7) |
 | Output queue of a connection | Declared `out_bytes`, at least two packets of the supported outgoing size | An output packet can wait while the server generates a reply |
 | Shell line | Declared `line_bytes`, default 4 KiB | The longest command line a shell takes |
@@ -283,9 +283,12 @@ from the configuration the application declares, or from protocol limits:
 | Replies held during a key exchange | One allocation per reply | RFC 4253 section 7.1 forbids other messages between the server's `KEXINIT` and its `NEWKEYS`; a reply to a request that arrives then waits |
 | Channel object | One object per channel | Holds the channel's state and its command |
 
-The channel's advertised packet size fits its window and the declared receive budget after transport and
-extended-data overhead. Outgoing packets stay within the payload size that RFC 4253 section 6.1 requires peers to
-receive.
+The channel advertises the smaller of its receive window and the transport
+receive buffer minus 289 bytes. This reserves four length bytes, one padding
+count byte, up to 255 padding bytes, a 16-byte authentication tag and 13
+extended-data header bytes. Outgoing packets stay within the 32,768-byte
+payload size that RFC 4253 section 6.1 requires peers to receive.
+[Channel sizing](../../network/ssh/ssh_channel.c), [Transport framing](../../network/ssh/ssh_internal.h)
 
 - **Copies.** An outgoing payload is built in the payload buffer, framed and encrypted in place in the output queue,
   and copied once into the TCP TX ring. Incoming bytes are copied once from the TCP RX ring into the input buffer and
@@ -441,16 +444,17 @@ directory listing, remove, mkdir, rmdir and rename, with POSIX meanings and nega
 without one refuses the subsystem. The host check serves a directory through POSIX calls with the board's rules, and
 a FAT32 disk image through the board's own file code (`checks/ssh-linux.c --card`).
 
-On the board the application gives the service the card in its declaration (`struct ss_ssh` `files` and
-`file_buffer_bytes`, `include/sunstone_ssh.h`), after it has enabled the card's writes with the runner's bounds. The
-service never runs the application's code, so it links its own FAT32 service and file calls; `network/ssh/ssh_files.c`
-maps the interface onto them. Before it answers `ss_ssh_serve`, it takes the files' flush buffers from the OS's memory
-and registers them with the SD owner so that the owner writes file data from them without a copy, finds the card's one
-FAT32 partition and sizes the volume's own memory from its boot sector (`fwr_probe`), and mounts the volume, recovering
-it if its dirty flag is set. The file calls run in the SSH task and every card request goes to the SD owner task
-(`apps/os/sd_owner.c`), which stays the card's one writer; the SSH task sleeps until each request is done, so the other
-connections wait for that request, at most one unit write of 0.35 to 0.75 s in the common case. `ss_ssh_stop` ends the
-connections, which closes their files, and unmounts the volume before the application closes the card:
+The application declares how many regular files can be open and how many bytes each write buffer holds
+(`files` and `file_buffer_bytes` in `include/sunstone_ssh.h`). Before `ss_ssh_serve` answers, the service
+finds the card's FAT32 partition and sizes its mount from the boot sector. A writable mount reserves one
+flush buffer per declared file, registers the buffers with the SD owner for direct writes, and recovers a
+dirty volume. A read-only mount serves a clean volume without allocating flush buffers.
+
+The file worker serializes requests from SFTP, shell commands and Python. When the declared number of regular
+files is open, another open returns `EMFILE` until a client closes a file. Login can still read the private
+key policy through a separate FAT cursor. The SD owner carries out each card request. A common allocation-unit
+write takes 0.35 to 0.75 s. `ss_ssh_stop` closes the connections, drains the file worker and unmounts the
+volume before the application closes the card.
 
 | SFTP | Board file service | Gap |
 | --- | --- | --- |

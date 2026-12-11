@@ -52,8 +52,11 @@ int a733_ce_session_bind(struct a733_ce_session *s,struct device_memory_pool *po
     const size_t sizes[]={sizeof(*s),sizeof(*pool),sizeof(*c),sizeof(*o),sizeof(*registry),sizeof(*token)};
     for (unsigned i=0;i<6;++i) {
         if (i!=1 && !outside(pool,objects[i],sizes[i])) return 0;
+        if (objects[i]!=registry && !a733_clock_storage_disjoint(registry,objects[i],sizes[i])) return 0;
         for (unsigned j=i+1;j<6;++j) if (!a733_ranges_disjoint(objects[i],sizes[i],objects[j],sizes[j])) return 0;
     }
+    if (registry->holder_count && !outside(pool,registry->holders,
+        sizeof(*registry->holders)*registry->holder_count)) return 0;
     struct device_memory_extent e;enum device_memory_state state;
     if (!device_memory_describe(pool,lease,&e,&state) || state!=DEVICE_MEMORY_CPU || e.bytes!=DEVICE_MEMORY_PAGE) return 0;
     struct a733_ce_config config=*c;
@@ -69,7 +72,7 @@ int a733_ce_session_bind(struct a733_ce_session *s,struct device_memory_pool *po
 
 int a733_ce_session_outside(const struct a733_ce_session *s,const void *p,size_t n)
 {return s && s->initialized && a733_ranges_disjoint(s,sizeof(*s),p,n) && outside(s->binding.pool,p,n) &&
-    a733_ranges_disjoint(s->binding.registry,sizeof(*s->binding.registry),p,n);}
+    a733_clock_storage_disjoint(s->binding.registry,p,n);}
 enum a733_ce_result a733_ce_session_retain(struct a733_ce_session *s)
 {
     if (!s || !s->initialized) return A733_CE_INVALID;
