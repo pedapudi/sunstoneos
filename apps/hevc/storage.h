@@ -13,6 +13,7 @@ struct hevc_storage {
  struct device_memory_pool *wb,*nc;
  struct device_memory_lease wb_leases[3],nc_leases[9];
  uint8_t *upload,*copies[2],*buffers[HEVC_BUFFERS];uint32_t *table;
+ struct a733_iommu_span spans[HEVC_BUFFERS];
  struct a733_iommu_tables tables;struct a733_hevc_job job;
  unsigned initialized,published;
 };

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run only the GPU actual-provider cases for detected DCXO and REF24.
+"""Check the GPU provider clock reference and declared PCK clients.
 
 The NPU reference-clock cases run in checks/npu-startup-host.c and, on the
 linked images, checks/npu-application-clock-reference.py."""
@@ -26,4 +26,4 @@ for name in a.providers:
  results.append({'provider':name,'passed':True,'command':command,'sources':[ref(ROOT/s) for s in sources]})
  (a.output/'completed.json').write_text(json.dumps(results,indent=2)+'\n')
  print((a.output/(name+'-run.log')).read_text(),end='')
-(a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'providers':results,'reference_header':ref(ROOT/'include/a733_clock_reference.h'),'fixture':ref(fixture),'scope':'Only changed normalized clock cases using actual providers and established modeled callbacks; preserved fixture mains compile but never execute. No native image build or SD replay.'},indent=2)+'\n')
+(a.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'providers':results,'reference_header':ref(ROOT/'include/a733_clock_reference.h'),'fixture':ref(fixture),'scope':'Clock reference and declared PCK client cases use the actual provider with the established callbacks.'},indent=2)+'\n')

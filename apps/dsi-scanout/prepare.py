@@ -18,7 +18,7 @@ def session_check(raw):
     require(struct.unpack_from('<Q',raw,592)[0]==profile.MAGIC and struct.unpack_from('<Q',raw,600)[0] in (1,2) and struct.unpack_from('<Q',raw,608)[0]==4096,'Wrong DSI profile page')
     require(any(raw[704:832]),'Missing DSI facts')
     if struct.unpack_from('<Q',raw,600)[0]==1:require(raw[3584:]==bytes(512),'Nonzero reserved bytes')
-    else:require(struct.unpack_from('<4Q',raw,3584)==(profile.REPLAY_MAGIC,1,2,profile.frame_bytes(raw)) and any(raw[3616:3648]) and any(raw[3648:3680]) and raw[3680:]==bytes(416) and 32768+2*profile.frame_bytes(raw)+8192<=0x1000000,'Replay bank geometry/hash differs')
+    else:require(struct.unpack_from('<4Q',raw,3584)==(profile.REPLAY_MAGIC,1,2,profile.frame_bytes(raw)) and any(raw[3616:3648]) and any(raw[3648:3680]) and raw[3680:]==bytes(416) and profile.bank_fits(2*profile.frame_bytes(raw)+8192),'Replay bank geometry/hash differs')
     # The linked C validator performs exact real timing/PLL/pin/packet planning before providers.
     v=struct.unpack_from('<32I',raw,832);require(0<v[28]<=48 and v[29]<=1536 and 10<=v[30]<=16 and 0<v[31]<=8,'Profile exceeds capacities')
     profile.frame_digest(raw)

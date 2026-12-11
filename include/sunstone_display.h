@@ -38,26 +38,40 @@ static inline int sunstone_display_refresh(const struct sunstone_display_mode *m
     *denominator=((uint32_t)m->width+m->hfront+m->hsync+m->hback)*
         ((uint32_t)m->height+m->vfront+m->vsync+m->vback);return 1;
 }
-#define SUNSTONE_DISPLAY_MAX_EDID 1024u
-#define SUNSTONE_DISPLAY_MAX_MODES 64u
+/* VESA E-EDID Release A Rev. 2, section 2.2 and table 3.1.
+ * One base block plus an 8-bit count of extension blocks. */
+#define SUNSTONE_EDID_BLOCK_BYTES 128u
+#define SUNSTONE_DISPLAY_MAX_EDID ((UINT8_MAX + 1u) * SUNSTONE_EDID_BLOCK_BYTES)
+struct sunstone_edid_info {
+    size_t mode_count; /* Advertised timing entries, including duplicates. */
+    unsigned hdmi, rgb_range_selectable;
+    uint32_t max_tmds_hz;
+    unsigned skipped_timings, unknown_extensions;
+};
 struct sunstone_display_port;
 struct sunstone_display_modes {
     const struct sunstone_display_port *source_port;
     uint64_t generation;
-    struct sunstone_display_mode modes[SUNSTONE_DISPLAY_MAX_MODES];
-    size_t count;
-    unsigned hdmi, rgb_range_selectable;
-    uint32_t max_tmds_hz;
-    /* Unsupported timing encodings and capacity loss are visible to callers. */
-    unsigned skipped_timings, unknown_extensions, truncated;
+    const struct sunstone_display_mode *panel_modes;
+    const uint8_t *edid;
+    size_t edid_bytes;
+    struct sunstone_edid_info info;
 };
 enum sunstone_edid_result { SUNSTONE_EDID_OK=1, SUNSTONE_EDID_ARGUMENT=-1,
     SUNSTONE_EDID_HEADER=-2, SUNSTONE_EDID_LENGTH=-3, SUNSTONE_EDID_CHECKSUM=-4,
     SUNSTONE_EDID_BLOCK=-5, SUNSTONE_EDID_TIMING=-6 };
-/* Complete EDID only: advertised block count and every checksum must match.
- * Parses base/CTA detailed timings, common CTA VICs and DisplayID I/VII.
- * Unknown encodings are counted. Failure leaves output unchanged. */
-int sunstone_display_edid_parse(const uint8_t *,size_t,struct sunstone_display_modes *);
+typedef void (*sunstone_display_mode_visit)(void *, const struct sunstone_display_mode *);
+/* Check a full base block and return its advertised total block count. */
+int sunstone_display_edid_blocks(const uint8_t *, unsigned *blocks);
+/* Parse one checksummed block in acquisition order. Start with zeroed info.
+ * The visitor borrows each timing for the call. Use its observations and info
+ * only after every advertised block succeeds. */
+int sunstone_display_edid_block(const uint8_t *, unsigned block, struct sunstone_edid_info *,
+                                sunstone_display_mode_visit, void *);
+/* Scan complete EDID. The output stays unchanged on failure. The visitor
+ * may see timings before a later block fails. */
+int sunstone_display_edid_scan(const uint8_t *, size_t, struct sunstone_edid_info *,
+                               sunstone_display_mode_visit, void *);
 
 enum sunstone_display_connector { SUNSTONE_DISPLAY_HDMI, SUNSTONE_DISPLAY_DP, SUNSTONE_DISPLAY_DSI, SUNSTONE_DISPLAY_PARALLEL };
 enum sunstone_display_mode_status { SUNSTONE_MODE_OK, SUNSTONE_MODE_INVALID,
@@ -91,8 +105,12 @@ struct sunstone_display_connector_state {
 /* Caller owns serialization and resource lifetime. These functions allocate
  * nothing, program no clocks and perform no retries. Hotplug is explicit. */
 int sunstone_display_detect(struct sunstone_display_connector_state *,uint64_t);
+/* Keep a successful inventory's EDID scratch bytes unchanged until done.
+ * A fixed panel inventory borrows timing entries from the panel description. */
 int sunstone_display_get_modes(struct sunstone_display_connector_state *,uint64_t,
                               uint8_t *scratch,size_t,struct sunstone_display_modes *);
+int sunstone_display_visit_modes(const struct sunstone_display_modes *,
+                                 sunstone_display_mode_visit, void *);
 enum sunstone_display_mode_status sunstone_display_choose(struct sunstone_display_connector_state *,
     const struct sunstone_display_modes *,const struct sunstone_display_mode *requested,
     struct sunstone_display_mode *selected);

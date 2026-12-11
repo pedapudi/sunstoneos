@@ -3,7 +3,8 @@
  * returns, an empty port gets the owners' wake count for one second, which the launcher fails with (usb_empty_measure in
  * apps/os/application.c); an attached port gets the descriptors of the devices the host mounted, which the launcher
  * finishes with (usb_port_report). Its session grants the USB keyboard (--device usb-keyboard), a 10 s run deadline
- * (--run-us) and a 256-byte result (--result-bytes) for the port report. */
+ * (--run-us) and a 256-byte result (--result-bytes) for the port report. A four-byte little-endian input declares
+ * an inventory observation period in microseconds. The host then finishes with an inventory even if the port is empty. */
 #include "sunstone_app.h"
 
 void usb_empty_fail_main(const struct ss_grant *grant);
@@ -16,5 +17,6 @@ void usb_empty_fail_init(void)
 }
 void usb_empty_fail_main(const struct ss_grant *grant)
 {
-    if (grant->devices != SS_DEVICE_USB_KEYBOARD || grant->region_count) ss_fail(0x791);
+    if (grant->devices != SS_DEVICE_USB_KEYBOARD || grant->region_count > 1 ||
+        (grant->region_count && (!grant->regions || grant->regions[0].bytes != sizeof(uint32_t)))) ss_fail(0x791);
 }

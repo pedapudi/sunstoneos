@@ -65,7 +65,6 @@ static int aux(struct a733_dp *d,unsigned cmd,unsigned address,uint8_t *data,uns
 static int dpcd_read(struct a733_dp *d,unsigned a,uint8_t *p,unsigned n){return aux(d,TR_DP_CMD_REQUEST_READ,a,p,n);}
 static int dpcd_write(struct a733_dp *d,unsigned a,const uint8_t *p,unsigned n)
 {uint8_t b[16];if(n>16)return 0;memcpy(b,p,n);return aux(d,TR_DP_CMD_REQUEST_WRITE,a,b,n);}
-static int checksum(const uint8_t *p){unsigned s=0;for(unsigned i=0;i<128;i++)s+=p[i];return !(s&255);}
 enum sunstone_display_mode_status a733_dp_mode_valid(const struct sunstone_display_mode *m)
 {
  if(!sunstone_display_mode_valid(m))return SUNSTONE_MODE_INVALID;
@@ -74,26 +73,38 @@ enum sunstone_display_mode_status a733_dp_mode_valid(const struct sunstone_displ
      SUNSTONE_MODE_HSYNC_POSITIVE|SUNSTONE_MODE_VSYNC_POSITIVE};
  return sunstone_display_mode_equal(m,&supported)?SUNSTONE_MODE_OK:SUNSTONE_MODE_UNSUPPORTED_PROFILE;
 }
+static void match_mode(void *context,const struct sunstone_display_mode *m)
+{
+ int *found=context;
+ if(!*found&&a733_dp_mode_valid(m)==SUNSTONE_MODE_OK)*found=1;
+}
 static int edid(struct a733_dp *d)
 {
+ struct sunstone_edid_info info={0};
  unsigned blocks=1;
+ int found=0;
  for(unsigned block=0;block<blocks;block++){
-  uint8_t offset=(uint8_t)(block*128);if(!aux(d,TR_DP_CMD_REQUEST_I2C_WRITE,0x50,&offset,1))return 0;
-  for(unsigned i=0;i<128;i+=16)if(!aux(d,TR_DP_CMD_REQUEST_I2C_READ,0x50,d->result.edid+block*128+i,16))return 0;
-  const uint8_t *p=d->result.edid+block*128;if(!checksum(p))return a733_dp_fault(d,A733_DP_EDID);
-  d->result.edid_bytes+=128;
-  if(!block){
-   /* The current captured-result ABI holds two blocks. Refuse a longer EDID
-    * before reading it; partial EDID never establishes mode support. */
-   if(p[126]>1)return a733_dp_fault(d,A733_DP_EDID);
-   blocks=1u+p[126];
+  uint8_t data[SUNSTONE_EDID_BLOCK_BYTES];
+  uint8_t segment=(uint8_t)(block/2),offset=(uint8_t)(block*SUNSTONE_EDID_BLOCK_BYTES);
+  /* E-DDC segment and offset belong to one I2C transaction. Segment zero
+   * also works with sinks that have no segment pointer. The final AUX read
+   * ends the transaction after the block's last byte. */
+  if(segment&&!aux(d,TR_DP_CMD_REQUEST_I2C_WRITE_MOT,0x30,&segment,1))return 0;
+  if(!aux(d,TR_DP_CMD_REQUEST_I2C_WRITE_MOT,0x50,&offset,1))return 0;
+  for(unsigned i=0;i<sizeof(data);i+=16){
+   unsigned cmd=i+16==sizeof(data)?TR_DP_CMD_REQUEST_I2C_READ:TR_DP_CMD_REQUEST_I2C_READ_MOT;
+   if(!aux(d,cmd,0x50,data+i,16))return 0;
+  }
+  if(!block&&sunstone_display_edid_blocks(data,&blocks)!=SUNSTONE_EDID_OK)
+   return a733_dp_fault(d,A733_DP_EDID);
+  if(sunstone_display_edid_block(data,block,&info,match_mode,&found)!=SUNSTONE_EDID_OK)
+   return a733_dp_fault(d,A733_DP_EDID);
+  if(d->result.edid_bytes<sizeof(d->result.edid)){
+   memcpy(d->result.edid+d->result.edid_bytes,data,sizeof(data));
+   d->result.edid_bytes+=sizeof(data);
   }
  }
- struct sunstone_display_modes modes;
- if(sunstone_display_edid_parse(d->result.edid,d->result.edid_bytes,&modes)!=SUNSTONE_EDID_OK)
-  return a733_dp_fault(d,A733_DP_EDID);
- for(size_t i=0;i<modes.count;++i)if(a733_dp_mode_valid(&modes.modes[i])==SUNSTONE_MODE_OK)return 1;
- return a733_dp_fault(d,A733_DP_EDID);
+ return found?1:a733_dp_fault(d,A733_DP_EDID);
 }
 static int trained(const uint8_t *s,unsigned eq)
 {for(unsigned i=0;i<4;i++)if(((s[i/2]>>((i&1)*4))&(eq?7:1))!=(eq?7:1))return 0;return !eq||(s[2]&1);}

@@ -123,22 +123,18 @@ adapter uses the shared provider's ownership check; the monitoring adapter
 checks its native task binding and register-mutex holder. Both drivers retain
 their clock authority and stop healthy register access after either fault.
 
-The registry has 128 fixed slots and a nonblocking atomic lock. A busy
-call returns immediately. A token identifier is never reused and names its
-slot, (id − 1) mod 128: acquisition takes the smallest unused identifier whose
-slot is free, so status, release and retain compare one slot. Acquisition still
-scans all slots for conflicts. Token status is 45 AArch64 instructions with
-any number of holders (`checks/rail-leases-cost.py`). The owner must poll against its own deadline; a
-conflicting acquisition does not call the clock callback. Successful metadata
-changes require a monotonic microsecond observation before their deadline.
-Callbacks must be bounded and non-reentrant.
+Each image declares one holder record for every simultaneous reservation it
+supports. The registry takes a record from a free list and scans the holder
+table for conflicts. The token identifier encodes the record index and a
+generation. Status, release and retention compare one record. Publication
+keeps the record and issues a new generation in the same operation.
 
-Scope masks are 128-bit unsigned integers. Tokens occupy 48 bytes with
-16-byte alignment; the fixed array of 128 tokens occupies 6144 bytes. The
-native registry occupies 6208 bytes with 16-byte alignment. Its 32-bit atomic
-lock serializes mask operations; no 128-bit atomic or dynamic allocation is
-required. The 128 reservation slots count active tokens, independently of the
-number of scope bits.
+The registry occupies 80 bytes, and each holder occupies one 64-byte cache
+line. The nonblocking registry lock serializes the 128-bit scope comparisons.
+Status takes 49 AArch64 instructions with either 42 or 129 active holders in
+the lease cost model (`checks/rail-leases-cost.py`). Successful metadata changes
+require a monotonic clock sample before the caller's deadline. Callbacks must
+be bounded and non-reentrant.
 
 Images adopting the 128-bit mask ABI must rebuild their producers and consumers
 together because it changes token size, alignment, containing structures and

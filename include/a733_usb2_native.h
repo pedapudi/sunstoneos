@@ -11,9 +11,7 @@ struct sunstone_uvc_mode;
 typedef void (*a733_usb2_input_emit)(void *,const struct sunstone_hid_event *);
 struct a733_platform_locks;
 #define A733_USB2_HID_REPORT_BYTES 64u
-#if SUNSTONE_USB_HOST_GENERIC
-#define A733_USB2_HUBS A733_XHCI_DEVICES /* Any device record can be a hub. */
-#else
+#if !SUNSTONE_USB_HOST_GENERIC
 #define A733_USB2_HUBS 2u /* Hub states: the root-port hub and one hub below it. */
 #endif
 #define A733_USB2_AUDIO_ALTERNATES 4u
@@ -40,7 +38,6 @@ struct a733_usb2_ss {
     unsigned ss_u1,ss_u2,ss_burst[2];
     uint8_t ss_bos[256];
 };
-#define A733_USB2_GENERIC_ENDPOINTS 64u
 struct a733_usb2_generic_endpoint {
     uint8_t address,type,interval,interface,alternate;
     uint16_t packet;
@@ -50,7 +47,7 @@ struct a733_usb2_generic {
     uint32_t interfaces,alternates[32];
     uint8_t classes[32];
     uint16_t reports[32];
-    struct a733_usb2_generic_endpoint endpoint[A733_USB2_GENERIC_ENDPOINTS];
+    struct a733_usb2_generic_endpoint *endpoint;
     unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
 struct a733_usb2_descriptor {
@@ -65,7 +62,9 @@ struct a733_usb2_hub {
     unsigned present,record,bus_powered,max_power_ma;
     unsigned address,protocol,endpoint,packet,interval,ports,ttt,power_good_2ms;
     unsigned mark_pending,mark_address,configure_pending;
-    unsigned device_power,local_power,alt_selected,powered_mask,selected_port,connected_mask;
+    unsigned device_power,local_power,alt_selected,powered_ports,selected_port,connected_ports;
+    uint8_t descriptor_prefix[9],descriptor_bytes;
+    uint8_t *port_bits; /* Status, powered and connected bitmaps, in that order. */
     unsigned status_deferred,status_requested,status_bytes;
     unsigned depth_set,hdr_latency,delay_ns,u1_disabled,u2_disabled;
     uint64_t power_good_deadline;
@@ -123,9 +122,14 @@ struct a733_usb2_native {
     uint64_t mount_deadline,mount_budget;
     enum a733_usb2_device_kind kind;
     struct a733_usb2_hid hid;
-    struct a733_usb2_hub hubs[A733_USB2_HUBS];
     struct a733_usb2_audio audio;
+#if SUNSTONE_USB_HOST_GENERIC
+    struct a733_usb2_hub *hubs;
+    struct a733_usb2_descriptor *descriptors;
+#else
+    struct a733_usb2_hub hubs[A733_USB2_HUBS];
     struct a733_usb2_descriptor descriptors[A733_XHCI_DEVICES];
+#endif
     /* Admission options set before the first poll. hub_tiers N (at most
      * A733_XHCI_HUB_TIERS) admits USB2 high-speed hubs nested down to tier N-1
      * below the root-port hub; bus_powered_hubs admits USB2 hubs
@@ -140,6 +144,7 @@ struct a733_usb2_native {
     unsigned stop_phase;
     uint64_t stop_deadline;
     uint32_t blocks,block_bytes,bot_tag,bot_total,bot_received;
+    unsigned msc_luns,read_lun;
     unsigned bot_phase,bot_opcode,bot_stage,bot_endpoint,bot_requested,bot_status;
     unsigned bot_recovery,bot_retried; /* One reset/retry per mounted READ10. */
     uint8_t *bot_buffer,*control_buffer;
@@ -180,9 +185,15 @@ void a733_usb2_native_leave(struct a733_usb2_native *);
  * Zero means invalid. A deadline does not establish hardware completion. */
 uint64_t a733_usb2_host_deadline(struct a733_usb2_native *);
 int a733_usb2_host_work_pending(struct a733_usb2_native *);
-/* Read one logical512-byte sector from LUN0. Driver-owned backing persists;
+/* Number of reported logical units. Capacity is zero for an unavailable unit
+ * or a unit with a block size other than 512 bytes. Owner task only. */
+unsigned a733_usb2_luns(struct a733_usb2_native *);
+uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *,unsigned lun);
+/* Read one logical 512-byte sector. Driver-owned backing persists;
  * no caller address reaches DMA. Result copies only after successful READ10
  * data plus command status and a fresh live attachment observation. */
+int a733_usb2_read_lun_sector(struct a733_usb2_native *,unsigned lun,uint32_t lba,uint64_t deadline);
+/* Compatibility entry for LUN 0. */
 int a733_usb2_read_sector(struct a733_usb2_native *,uint32_t lba,uint64_t deadline);
 int a733_usb2_read_result(struct a733_usb2_native *,uint8_t out[512]);
 /* Same actual owner task. One interrupt IN request at a time; caller storage
@@ -202,6 +213,7 @@ int a733_usb2_audio_start(struct a733_usb2_native *,uint32_t rate,unsigned chann
 int a733_usb2_audio_read(struct a733_usb2_native *,struct a733_usb2_audio_block *);
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);
 int a733_usb2_camera_start(struct a733_usb2_native *);
+int a733_usb2_camera_start_depth(struct a733_usb2_native *,unsigned retained);
 /* Select a UVC format before starting. A requested format has no fallback
  * to another encoding; zero restores the default YUYV preference. */
 int a733_usb2_camera_select_format(struct a733_usb2_native *,unsigned format);

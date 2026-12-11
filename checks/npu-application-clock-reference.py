@@ -20,7 +20,8 @@ GATE_RUNS = [['--image', '{elf:sup}', '--output', '{output}']]
 sys.path.insert(0,str(ROOT/'checks'))
 import harness
 LAYOUTS=('a733_npu_startup','a733_npu_startup_config','a733_npu_platform_config','a733_npu_startup_providers','a733_power_domain_row',
-    'a733_counter_clock','a733_clock_leases','a733_platform_locks','a733_power_domains','a733_pmic','a733_pmic_config')
+    'a733_counter_clock','a733_clock_leases','a733_platform_locks','a733_power_domains','a733_pmic','a733_pmic_config',
+    'a733_gpu_resource_client','a733_gpu_resource_ops')
 CCU=0x02002000
 CASES=[('26MHz-normalized24',0x10008002,0xf8675f00,0xff126310,True),('24MHz-normalized24',0x10000002,0xf8636300,0xff126310,True),
        ('26MHz-wrong-equal-factors',0x10008002,0xf8636300,0xff126310,False),('26MHz-unstable',0x00008002,0xf8675f00,0xff126310,False),
@@ -41,7 +42,8 @@ def main():
             if data:u.mem_write(at,data)
         harness.skip_crumbs(u,e)   # the startup's breadcrumb SVCs return as the EL1 vector would
         base=0x43000000;s=base;counter=base+0x8000;clocks=base+0x9000;locks=base+0xa000;domains=base+0xb000;pmic=base+0xc000
-        cfg=base+0xd000;prov=base+0xd800;ret=0x43fff000
+        cfg=base+0xd000;prov=base+0xd800;pck=base+0xe000;rails=base+0xf000
+        pck_ops=base+0xe800;pck_client=base+0xe900;ret=0x43fff000;unexpected_pck_io=ret+4
         def put(at,v,n=8):u.mem_write(at,int(v).to_bytes(n,'little'))
         def get(at,n=8):return int.from_bytes(u.mem_read(at,n),'little')
         put(counter+L['a733_counter_clock']['initialized'],1,4);put(clocks+L['a733_clock_leases']['initialized'],1,4)
@@ -54,8 +56,12 @@ def main():
         for i in range(3):
             put(f+L['a733_npu_platform_config']['fabric']+4*i,FABRIC[i],4);put(f+L['a733_npu_platform_config']['rate_hz']+4*i,RATES[i],4)
         put(cfg+L['a733_npu_startup_config']['owner'],31);put(cfg+L['a733_npu_startup_config']['deadline_us'],10**9)
-        put(cfg+L['a733_npu_startup_config']['pck_client'],4,4)
-        for name,value in [('counter',counter),('clocks',clocks),('locks',locks),('pck',base+0xe000),('rails',base+0xf000),('domains',domains)]:
+        client_id=4
+        put(cfg+L['a733_npu_startup_config']['pck_client'],client_id,4)
+        put(pck_client+L['a733_gpu_resource_client']['id'],client_id,4)
+        for callback in ('now','read32','update32','rail'):
+            put(pck_ops+L['a733_gpu_resource_ops'][callback],unexpected_pck_io)
+        for name,value in [('counter',counter),('clocks',clocks),('locks',locks),('pck',pck),('rails',rails),('domains',domains)]:
             put(prov+L['a733_npu_startup_providers'][name],value)
         words={0x07090160:osc,CCU:ref,CCU+0xa0:peri0,CCU+0xac:0x30000000,CCU+0x1908:0x8fff0fff,CCU+0x1988:0x0fff0000,
                CCU+0x500:FABRIC[0],CCU+0x580:FABRIC[1],CCU+0x588:FABRIC[2],CCU+0xb04:1<<19,CCU+0xc00:1<<31,CCU+0xc0c:1<<16,
@@ -69,13 +75,14 @@ def main():
         hooks={e.address(n):n for n in ('xTaskGetSchedulerState','xTaskGetCurrentTaskHandle','a733_counter_clock_now',
             'a733_platform_lock_enter','a733_platform_lock_leave','a733_platform_lock_retain','a733_power_domain_check',
             'a733_clock_release','a733_rail_release','a733_gpu_resources_release')}
-        sites=set(hooks)|{ret}
+        sites=set(hooks)|{ret,unexpected_pck_io}
         for at,data in e.parts:
             for off in range(0,len(data)-3,4):
                 w=int.from_bytes(data[off:off+4],'little')
                 if w&0xffffffe0 in (0xd5384240,0xd53be020):sites.add(at+off)
         def hook(c,at,size,x):
             if at==ret:state['done']=True;c.emu_stop();return
+            assert at!=unexpected_pck_io, 'PCK callbacks are outside the register-pass fixture'
             w=get(at,4)
             if at not in hooks:
                 if w&0xffffffe0==0xd5384240:c.reg_write(UC_ARM64_REG_X0+(w&31),4)        # CurrentEL: EL1
@@ -93,6 +100,8 @@ def main():
             state['done']=False;u.reg_write(UC_ARM64_REG_SP,0x43ffeff0);u.reg_write(UC_ARM64_REG_LR,ret)
             for i,v in enumerate(args):u.reg_write(UC_ARM64_REG_X0+i,v)
             u.emu_start(e.address(name),0,count=20000000);assert state['done'],name;return u.reg_read(UC_ARM64_REG_X0)&0xffffffff
+        assert call('a733_gpu_resources_init_clients',pck,pck_ops,0,pck_client,1)==1
+        assert call('a733_gpu_resources_client',pck,client_id)==pck_client+L['a733_gpu_resource_client']['lease']
         assert call('a733_npu_startup_init',s,cfg,prov,0,0)==1 and call('a733_npu_startup_bind_task',s,task)==1
         put(s+L['a733_npu_startup']['stage'],2,4)   # A733_NPU_STARTUP_PASS: tokens and supply admitted
         state['running']=True;writes.clear()

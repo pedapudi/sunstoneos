@@ -10,7 +10,7 @@ int pcie_session_valid(const struct pcie_session *s)
 {
  if(!s||!a733_board_session_valid(&s->board,0)||s->board.workload!=2||
  s->magic!=A733_PCIE_SESSION_MAGIC||s->version!=2||s->bytes!=sizeof(*s)||!s->owner||!s->authority||
- s->owner==s->board.pmic_owner||s->owner==s->board.usb0_owner||s->pck_client>=16||
+ s->owner==s->board.pmic_owner||s->owner==s->board.usb0_owner||s->pck_client>UINT32_MAX||
  s->link_timeout_us<PCIE_LINK_TIMEOUT_MIN_US||s->link_timeout_us>10000000||!s->vendor||s->vendor==65535||
  !s->device||s->device==65535||s->bar>5||s->test_timeout_us<1000||s->test_timeout_us>5000000||
  !present(s->endpoint_test,32)||!present(s->initial,32)||!present(s->electrical,32)||!present(s->clocks,32)||!present(s->supervision,32))return 0;

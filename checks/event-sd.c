@@ -4,6 +4,7 @@
 #include "event_groups.h"
 #include "sunstone_deadline.h"
 #include "a733_mmc_platform.h"
+#include "device_memory_pool.h"
 #include "sunstone_notify.h"
 #include "sunstone_storage.h"
 #include <assert.h>
@@ -33,6 +34,8 @@ static struct { struct { atomic_uint pmic_ready; } shared; } providers;
 static _Atomic(TaskHandle_t) pmic_waiter;
 static struct a733_mmc_platform platform;
 static uint64_t deadline;
+static struct {uint64_t lifetime_deadline_us;} config={UINT64_MAX};
+static uint64_t sd_deadline(uint64_t value){return value;}
 static unsigned polls,retained,events,served;
 static int completed;
 static uint64_t now_us(void){return host_time_us();}
@@ -43,6 +46,7 @@ unsigned sunstone_deadline_notify_index(void)
 enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
 {
     assert(p==&platform);++polls;
+    if(mode==4 && now_us()>=deadline)return a733_mmc_platform_retain(p);
     return completed?A733_MMC_COMPLETE:A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform *p)
@@ -90,6 +94,8 @@ static uint32_t unit_sectors;
 static _Atomic(struct request *) loader_slot,writer_slot;
 static struct request loader_async;
 static void finish(struct request *,int);
+static struct request *active_write;
+static void model_write(struct request *r);
 /* How long the owner holds each request it serves in the request-bound cases, in the order it serves them. */
 static uint64_t hold_us[2];
 static void serve(struct request *r)
@@ -105,6 +111,7 @@ static void serve(struct request *r)
         uint64_t until=now_us()+hold_us[index];
         while(now_us()<until)assert(sunstone_deadline_wait_until(until)!=SUNSTONE_DEADLINE_ERROR);
     }
+    if(mode==20||mode==21)model_write(r);
     finish(r,1);
     if(mode==0)xTaskNotifyGiveIndexed(test_task,SS_NOTIFY_DEADLINE);
 }
@@ -116,6 +123,7 @@ static int lock(struct a733_mmc_platform *p){(void)p;return 1;}
 static int running(struct a733_mmc_platform *p){(void)p;return 1;}
 static int timely(struct a733_mmc_platform *p){(void)p;return 1;}
 static enum a733_mmc_platform_result fail(struct a733_mmc_platform *p){(void)p;assert(0);return A733_MMC_RETAINED;}
+static enum a733_mmc_platform_result attempt_failure(struct a733_mmc_platform *p){return fail(p);}
 int sunxi_mmc_open(struct sunxi_mmc *p,uint64_t until){(void)p;(void)until;assert(0);return 0;}
 void sunxi_mmc_poll(struct sunxi_mmc *p){(void)p;++core_polls;}
 int sunxi_mmc_recoverable(const struct sunxi_mmc *p){(void)p;return 0;}
@@ -131,7 +139,8 @@ const struct os_service os_services[OS_SERVICES]={
     {"usb2",1000000},{"application",1000000},OS_SERVICE_TABLE};
 struct os_session { struct { unsigned workload; uint64_t deadline_us; } board; unsigned granted; };
 static const struct os_session test_session={{0,0},OS_GRANT_USB0};
-uint64_t board_runtime_deadline_us(void){return 100000000u;}
+static struct { struct { uint64_t deadline_us; } session; } board={{100000000u}};
+uint64_t board_runtime_deadline_us(void){return board.session.deadline_us;}
 static const struct os_session *os_session_admitted(void){return &test_session;}
 static int a733_board_host_workload(unsigned workload){(void)workload;return 1;}
 static int os_application_finished(void){return 0;}
@@ -146,8 +155,22 @@ extern uint64_t os_application_window_us;     /* apps/os/os.h; services.c define
  * the test task in the progress cases and no task in the others. */
 static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
-static struct { struct { uint64_t deadline_us; } session; } board={{100000000u}};
 #include "event-sd-production.h"
+
+static void model_write(struct request *r)
+{
+    assert(sunstone_deadline_register());
+    active_write=r;
+    if(mode==21){
+        os_sd_write_progress(OS_SD_BOUND_WRITE_US);
+        assert(sunstone_deadline_wait_until(now_us()+2000000u)==SUNSTONE_DEADLINE_EXPIRED);
+    }
+    for(unsigned block=0;mode==20&&block<10;++block){
+        os_sd_write_progress(OS_SD_WRITE_PROGRESS_US);
+        assert(sunstone_deadline_wait_until(now_us()+250000u)==SUNSTONE_DEADLINE_EXPIRED);
+    }
+    active_write=NULL;
+}
 /* The supervisor's verdict on the application while its main task waits: a sample in the shim's script task, where every
  * other service reports progress first. */
 static unsigned healthy_samples;
@@ -196,12 +219,11 @@ static uint64_t expected_bound(enum kind kind,uint32_t units,int loader_term)
     uint64_t us=0;
     switch(kind){
     case K_READ: case K_ASYNC_READ: us=OS_SD_STEP_US+OS_SD_READ_WORST_US;break;
-    case K_WRITE: case K_CLASSIFIED_WRITE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US;break;
+    case K_WRITE: case K_CLASSIFIED_WRITE: case K_WRITE_RANGE:
+        us=OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+SUNXI_SD_WRITE_BUSY_US/2u+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);break;
     /* One ladder walk for the first backup sector and one progress path for each further one: the verify stops at its first failed read. */
     case K_ENABLE: us=OS_SD_STEP_US+(units?OS_SD_READ_WORST_US+(uint64_t)(units-1)*OS_SD_PROGRESS_READ_US:0);break;
-    /* A piece's bound and one progress path, then a progress path's share for each sector. */
-    case K_WRITE_RANGE: us=OS_SD_STEP_US+OS_SD_WRITE_WORST_US+OS_SD_PROGRESS_WRITE_US+(uint64_t)units*((OS_SD_PROGRESS_WRITE_US+OS_SD_WRITE_PIECE_SECTORS-1u)/OS_SD_WRITE_PIECE_SECTORS);break;
-    case K_UNIT: us=OS_SD_STEP_US+OS_SD_READ_US+OS_SD_PAUSE_US;break;
+    case K_UNIT: us=OS_SD_STEP_US+SUNXI_SD_READ_ACCESS_US+OS_SD_WIRE_BLOCK_MAX_US+2u*OS_SD_PAUSE_US;break;
     case K_REGION: case K_TRANSACTION: us=OS_SD_STEP_US;break;
     case K_CLOSE: us=OS_SD_STEP_US+OS_SD_GIC_TRIES*OS_SD_PAUSE_US+OS_SD_CLOSE_WORST_US;break;
     }
@@ -233,6 +255,7 @@ static void event(void *p)
     BaseType_t woken=pdFALSE;
     if(mode==2)vTaskNotifyGiveIndexedFromISR(test_task,WAIT_INDEX,&woken);   /* a stray hint on the waiting index */
     else if(mode==3||mode==5){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
+    else if(mode==19)completed=1;
     else if(mode==6){atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);os_sd_pmic_ready();}
     else if(mode==10)completed=1;
     else if(mode==8){completed=1;vTaskNotifyGiveFromISR(owner_task,&woken);}
@@ -243,10 +266,10 @@ static void worker(void *unused)
     (void)unused;owner_task=xTaskGetCurrentTaskHandle();assert(sunstone_deadline_register());
     deadline=now_us()+500000u;
     enum a733_mmc_platform_result r=read_drive(deadline);
-    if(mode==3||mode==5||mode==10)assert(r==A733_MMC_COMPLETE&&polls==(mode==5?1u:mode==10?4u:2u)&&!retained);
-    else assert(r==A733_MMC_RETAINED&&retained==1&&polls==2);
-    assert(read_wakes==(mode==5?0u:mode==10?3u:1u));
-    assert(read_irq_recheck==(mode==4?1u:0u));
+    if(mode==3||mode==5||mode==10||mode==19)assert(r==A733_MMC_COMPLETE&&polls==(mode==5?1u:mode==10?4u:2u)&&!retained);
+    else assert(r==A733_MMC_RETAINED&&retained==1&&polls==3);
+    assert(read_wakes==(mode==5?0u:mode==10?3u:mode==4?2u:1u));
+    assert(read_irq_recheck==(mode==4?2u:mode==19?1u:0u));
     xTaskNotifyGiveIndexed(test_task,SS_NOTIFY_DEADLINE);vTaskSuspend(NULL);
 }
 /* The owner's publication of the open's result, as a task at a scripted time (modes 1 and 2). */
@@ -300,13 +323,13 @@ static void test(void *unused)
         assert(wait_ready()==1);assert(now_us()==123456u);
         assert(host_switches()-initial<=switch_bound(1,mode==2)); /* Finite tick waits exceed this before the publication. */
         puts(mode==1?"PASS ready publication wakes its waiter once":"PASS a stray hint on the waiting index leaves the wait for the open");
-    } else if(mode==3||mode==4||mode==5||mode==10){
+    } else if(mode==3||mode==4||mode==5||mode==10||mode==19){
         owner_task=host_task_create("sd-read",worker,NULL,3);
         if(mode==10)host_irq_at(now_us()+250,event,NULL);
         else if(mode!=4)host_irq_at(now_us()+123456,event,NULL);
         if(mode==5){/* A hint precedes the owner's predicate check. */completed=1;}
         assert(sunstone_deadline_wait_until(now_us()+600000)==SUNSTONE_DEADLINE_NOTIFIED);
-        assert(mode==4?now_us()==500000:mode==5?now_us()==0:mode==10?now_us()==300:now_us()==123456);
+        assert(mode==4?now_us()==500000:mode==5?now_us()==0:mode==10?now_us()==300:mode==19?now_us()==500000-OS_SD_PAUSE_US:now_us()==123456);
         if(mode==5)assert(polls==1);
         puts("PASS read IRQ completion or retained absolute-deadline fault");
     } else if(mode==6||mode==7){
@@ -394,6 +417,7 @@ static void test(void *unused)
         assert(start()==1&&ready==1);
         if(loader_reads==2){loader_reads=1;os_large_device_close();}
         const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,0),from=now_us();
+        board.session.deadline_us = from + bound + 2u * PROGRESS_WINDOW_US;
         hold_us[0]=mode==16?bound-1u:bound+PROGRESS_WINDOW_US+500000u;
         /* The last healthy sample: just before the finish inside the bound, 1 ms before the window ends past it. */
         const uint64_t last=mode==16?hold_us[0]-1u:bound+PROGRESS_WINDOW_US-1000u;
@@ -416,6 +440,7 @@ static void test(void *unused)
         const uint64_t read=OS_SD_STEP_US+OS_SD_PROGRESS_READ_US,own=expected_bound((enum kind)bound_kind,bound_units,0);
         const uint64_t bound=expected_bound((enum kind)bound_kind,bound_units,1);
         assert(bound==own+read);
+        board.session.deadline_us = now_us() + bound + 2u * PROGRESS_WINDOW_US;
         hold_us[0]=read-1000u;hold_us[1]=own-1u;
         host_task_create("loader",loader_caller,NULL,3);
         assert(sunstone_deadline_wait_until(now_us()+1000u)==SUNSTONE_DEADLINE_EXPIRED);
@@ -429,6 +454,20 @@ static void test(void *unused)
         assert(healthy_samples==samples);
         board_service_progress(OS_SERVICE_APPLICATION);assert(os_services_healthy(now_us())==1);
         printf("PASS kind %u behind a loader read: the main task's bound of %llu us covers both\n",bound_kind,(unsigned long long)bound);
+    } else if(mode==20||mode==21){
+        loader_reads=mode==21;
+        main_task_setup();
+        assert(start()==1&&ready==1);
+        const uint64_t from=now_us();
+        board.session.deadline_us=from+3000000u;
+        const uint64_t hold=mode==20?2500000u:2000000u;
+        const unsigned samples=healthy_every(from+250000u,from+(mode==20?hold:OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US));
+        if(mode==21)host_run_at(from+OS_SD_BOUND_WRITE_US+PROGRESS_WINDOW_US+1000u,stale_now,NULL);
+        struct request r={.kind=K_WRITE_RANGE,.count=2040};
+        assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold);
+        assert(healthy_samples==samples&&stale_samples==(mode==21));
+        puts(mode==20?"PASS observed write progress renews supervision across a long write":
+             "PASS a stalled writer shortens the queued-loader allowance to a single progress interval");
     } else if(mode==8){
         xTaskNotifyGive(test_task); /* The application's index zero remains owned by it. */
         owner=owner_task=host_task_create("sd-async",owner_main,NULL,2);

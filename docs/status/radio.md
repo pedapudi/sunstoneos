@@ -63,7 +63,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-37 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+39 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -100,6 +100,8 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796919001405714410-6eddf6f0` | 2026-12-10 | 3-1 | `730f9b1aa28f` | returned | passed | run_total 22.878 s, connect_ms 217.7 ms, discover_ms 548.9 ms, read_ms 200.8 ms, write_ms 99.2 ms, subscribe_ms 100 ms, notify_ms 1307.5 ms, close_ms 49.2 ms, interval_ms 50 ms, att_mtu 247, characteristics 3, descriptors 1, read_length 300, read_match 1, notifications_received 65, notifications_dropped 35, dropped_reported 35, notifications_in_order 65, content_ok 65, events_max 64, frames_dropped 0, frames_in 80, frames_out 15, disconnect_reason 22, peer_writes_matching 1, normal_return 1 |
 | `1796933763101959819-cbfcfdbf` | 2026-12-10 | 3-1 | `c41ffe44b2aa` | returned | failed | run_total 20.997 s, bluetooth_ready 1.16835e+07 us, advertising_start 36 us, connections 0 |
 | `1796933909321172563-ef1228c2` | 2026-12-10 | 3-1 | `ddf86e29300e` | returned | passed | run_total 26.989 s, bluetooth_ready 1.16253e+07 us, advertising_start 19012 us, connection 338431 us, application_exchange 4.69654e+06 us, host_exchange 2221.23 ms, characteristics 5, read 300 bytes, matching_writes 2, notification 16 bytes, indication 16 bytes, att_responses 21, frame_drops 0 |
+| `1796938710179093978-5cd5a30a` | 2026-12-10 | 3-1 | `0ebfa9dd12ce` | returned | failed | run_total 39.628 s, launch 21.0237 s, board_udp_sent 2048 bytes, board_udp_validated 0 bytes, post_tx_sdio_reads_512 34 reads, post_tx_sdio_reads_1024 1 reads, post_tx_sdio_largest_read 1024 bytes, post_tx_sdio_largest_read_delay 5.02534 s, normal_rom_return 1 |
+| `1796942129429942993-86b898b0` | 2026-12-10 | 3-1 | `2b6ced482c5f` | returned | passed | run_total 30.155 s, board_to_peer 2048 bytes, peer_to_board 2048 bytes, peer_route_mtu 1500 bytes, board_exchange 48.324 ms, peer_ack 7.211 ms, sdio_receive 2560 bytes |
 | `1796943677383116620-1f49b499` | 2026-12-10 | 3-3 | `f4d0d8b1b70e` | returned | failed | run_total 23.604 s, central_links 1, first_link 1.37568e+06 us, smp_error 8, keyboard_reports 0, mouse_reports 0 |
 | `1796944009533518998-9a421631` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.277 s, first_link 3.06518e+06 us, restored_link 2.34997e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944171947072133-03bafe1c` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.875 s, first_link 3.86216e+06 us, restored_link 2.59998e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |

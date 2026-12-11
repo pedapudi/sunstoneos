@@ -24,4 +24,5 @@ int main(void)
  actual(0);*reg(&model,0x02002000)=0;
  assert(acquire(0,A733_GPU_RESOURCE_OSC,&token)==A733_GPU_RESOURCE_OK&&!model.updates);
  puts("PASS GPU normalized26/19.2 parent, reserved24, enabled/stable OSC-only, retained ratio/lock/enable/stability loss");
+ fresh();declared_clients();
 }

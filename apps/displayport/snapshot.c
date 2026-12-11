@@ -38,3 +38,4 @@ int displayport_board_prepare(const struct a733_smp_contract *contract)
     memcpy(&board_view.reserved[2],record->session_digest,32);
     return board_session_prepare(&board_view);
 }
+BOARD_SESSION_PCK_CLIENT(struct a733_displayport_session, displayport_admitted_session)

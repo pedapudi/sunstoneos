@@ -41,7 +41,7 @@ def encode(board,profile,facts):
 def replay_session(session,frames):
     require(len(session)==4096 and struct.unpack_from('<3Q',session,592)==(MAGIC,1,4096),'Original sealed DSI value profile required')
     require(len(frames)==2 and all(len(v)==frame_bytes(session) for v in frames),'Two complete padded copied frames required')
-    require(32768+2*frame_bytes(session)+8192<=0x1000000,'Two padded frames and RCQ pages exceed NC pool')
+    require(bank_fits(2*frame_bytes(session)+8192),'Two padded frames and RCQ pages exceed NC pool')
     raw=bytearray(session);struct.pack_into('<Q',raw,600,2)
     struct.pack_into('<4Q',raw,3584,REPLAY_MAGIC,1,2,frame_bytes(session));raw[3616:3680]=b''.join(hashlib.sha256(v).digest() for v in frames)
     return bytes(raw)
@@ -57,9 +57,14 @@ def value_digest(session):return hashlib.sha256(session[592:704]+session[832:]).
 def frame_bytes(session):
     v=struct.unpack_from('<32I',session,832);return (v[15]*v[4]+v[27]+4095)&~4095
 
+def bank_fits(bank):
+    window = 1 << 22
+    tables = 16384 + 4096 * ((bank + window - 1) // window)
+    return 0 < bank and bank + tables <= 0x1000000
+
 def frame_digest(session):
     v=struct.unpack_from('<32I',session,832);w,h,pitch,seed=v[3],v[4],v[15],v[26]
-    require(0<w<=1920 and 0<h<=1080 and pitch>=w*4 and frame_bytes(session)<=0x1000000-32768,'Frame exceeds native capacity')
+    require(0<w<=1920 and 0<h<=1080 and pitch>=w*4 and bank_fits(frame_bytes(session)),'Frame exceeds native capacity')
     colors=(0xffffff,0xffff00,0xffff,0xff00,0xff00ff,0xff0000,0xff,0)
     row=b''.join(struct.pack('<I',colors[(x*8//w+seed)&7]) for x in range(w))+bytes(pitch-w*4)
     digest=hashlib.sha256()

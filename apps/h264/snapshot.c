@@ -58,3 +58,4 @@ int h264_fullhd_board_prepare(const struct a733_smp_contract *contract)
     return board_session_prepare(&board_view);
 }
 #endif
+BOARD_SESSION_PCK_CLIENT(struct a733_h264_session, h264_admitted_session)

@@ -19,8 +19,8 @@ static const uint32_t parent_mhz[3][8]={
 };
 int a733_pcie_output_outside(const struct a733_pcie *p,const void *v,size_t n)
 {
-    return a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_ranges_disjoint(p->clocks,sizeof(*p->clocks),v,n)&&
-        a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_ranges_disjoint(p->rails,sizeof(*p->rails),v,n)&&
+    return a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_clock_storage_disjoint(p->clocks,v,n)&&
+        a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_rail_storage_disjoint(p->rails,v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&a733_ranges_disjoint(p->pck,sizeof(*p->pck),v,n)&&
         p->ops.outside(p->cookie,v,n)==1&&a733_pmic_outside(p->pmic,v,n)==1;
 }
@@ -28,7 +28,7 @@ static int config_valid(const struct a733_pcie_config *c)
 {
     if(!c->owner||!c->identity||!c->topology||!c->deadline||
         c->lifetime_deadline<c->deadline||c->lifetime_deadline>UINT64_MAX-100000||
-        c->pck_client>=A733_GPU_RESOURCE_CLIENTS||c->link_speed<1||c->link_speed>3)return 0;
+        c->link_speed<1||c->link_speed>3)return 0;
     for(unsigned i=0;i<4;++i) {
         if(!a733_pin_config_valid_banked(A733_PIN_D,20+i,c->inherited[i]))return 0;
         if(i==2 ? c->inherited[i].function!=1 :
@@ -48,13 +48,13 @@ int a733_pcie_init(struct a733_pcie *p,const struct a733_pcie_config *c,
 {
     if(!p||p->self||!c||!o||!clocks||!pins||!rails||!pmic||!pck||
         !clocks->initialized||!pins->initialized||rails->self!=rails||pmic->self!=pmic||
-        !pck->initialized||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
+        !a733_gpu_resources_client(pck,c->pck_client)||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||pmic->pins!=pins||
         !o->now||!o->current||!o->admit||!o->enter||!o->leave||!o->retain||
         !o->read||!o->write||!o->outside||!config_valid(c)||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
-        !a733_ranges_disjoint(p,sizeof(*p),clocks,sizeof(*clocks))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
-        !a733_ranges_disjoint(p,sizeof(*p),rails,sizeof(*rails))||!a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
+        !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||
+        !a733_rail_storage_disjoint(rails,p,sizeof(*p))||!a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
         !a733_ranges_disjoint(p,sizeof(*p),pck,sizeof(*pck))||o->outside(cookie,p,sizeof(*p))!=1||
         a733_pmic_outside(pmic,p,sizeof(*p))!=1)return 0;
     *p=(struct a733_pcie){.self=p,.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,

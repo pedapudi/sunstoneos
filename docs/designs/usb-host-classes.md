@@ -79,9 +79,10 @@ empty-ring race check. Host checks exercise the interrupt-selected build. Physic
 measures sustained completion latency and data continuity with the actual hub,
 cable and peripheral.
 
-Eight queued isochronous transfers at one transfer per 125 microsecond
-microframe require replenishment within 1 ms, including owner execution.
-A longer queue increases that scheduling margin. Serial backpressure uses the
+The isochronous queue holds up to one negotiated frame of service
+intervals within the transfer ring and the page budget remaining after
+reserving the requested frames. The queue depth multiplied by the endpoint
+service interval is the time available to replenish the ring. Serial backpressure uses the
 bridge's supported flow control or an application hold-time bound; finite
 receive memory cannot preserve an indefinitely stalled UART source.
 

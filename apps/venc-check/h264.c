@@ -54,6 +54,11 @@ struct venc_h264_result {
 _Static_assert(sizeof(struct venc_h264_result) <= 4194304, "the result fits the session's result bytes");
 _Static_assert(VENC_H264_PICTURES == 36u && VENC_H264_FILES == 3145728u, "apps/venc-check/host_h264.py reads this layout");
 
+static int open_stream(void)
+{
+    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=VE_H264_QUEUE,.h264_picture_bytes=VENC_H264_SLOT_OUT});
+}
+
 static int finish_call(int (*call)(void))
 {
     for (;;) {
@@ -126,7 +131,7 @@ void venc_h264_main(const struct ss_grant *grant)
     result.clock_ticks = ss_counter_ticks() - began;
     result.clock_ready = ss_clock_ready() == 1 && !ss_throttled();
     clock_words(result.clock);
-    result.open_result = (uint32_t)finish_call(ss_video_encode_open);
+    result.open_result = (uint32_t)finish_call(open_stream);
     if ((int)result.open_result == 1) {
         (void)ss_video_encode_caps(&result.caps);
         uint8_t *frame = region(VE_H264_REGION_FRAME, (size_t)VENC_H264_PICTURES * VENC_H264_SLOT_IN);

@@ -59,13 +59,13 @@ write-back gigabyte retains its level-1 application mapping. These regions stay
 allocated until session end; the hook refuses conversion while such a mapping
 exists. Runtime splitting of an application level-1 block is not implemented.
 
-## USB backing follows the build setting
+## USB DMA backing and slot admission
 
-The OS build setting `SUNSTONE_USB_HOST_DEVICES` (`cmake/usb-host-devices.cmake`)
-sets 1 to 127 device records, defaulting to 24. The limit is the address count
-of a USB bus; controller admission also checks its actual slot capability. The
-OS core, the TinyUSB objects and the application settings take the same value
-from that one setting.
+The OS reserves DMA memory before the controller is enabled. The default
+reservation covers the 127 nonzero wire addresses defined in USB 2.0 section
+4.1.1. `SUNSTONE_USB_HOST_DEVICES` can declare a smaller DMA memory budget.
+Once the controller reports its slot capacity, the host limits device and hub
+admission to the slot count backed by that reservation.
 
 The parent lease contains context pages, endpoint rings, copy buffers and the
 4 MiB payload window. Its geometry follows the device and endpoint counts in
@@ -74,8 +74,8 @@ JPEG leases and rounds to complete 2 MiB chunks:
 
 | Device records, four endpoints each | Parent bytes | Ledger backing |
 | --- | --- | --- |
-| 24 | `0x4fe000` | 8 MiB |
-| 127 | `0x904000` | 14 MiB |
+| 24 | `0x508000` | 10 MiB |
+| 127 | `0x90e000` | 14 MiB |
 
 The boot constructor obtains NC backing below 4 GiB and validates its identity
 translations. It then binds only the payload pages at
@@ -84,9 +84,9 @@ guard pages and retained JPEG buffers have no EL0 alias. The alias update uses
 break-before-make and all-ASID invalidation before publication of the typed
 pool. A constructor refusal retains the allocation and prevents another attempt.
 
-HID parser state is CPU-only and comes from cached kernel ledger memory when
-the generic host stack binds. Its size follows the device and HID-instance
-counts. Zeroing completes before host publication and TinyUSB initialization.
+HID parser state is CPU-only and comes from cached kernel ledger memory.
+Its size follows the admitted slot count and the HID-instance count. The
+owner initializes it before enabling the controller.
 Allocation failure prevents initialization; later failure retains the state.
 The linked symbol is one pointer, including in the 127-device image.
 
@@ -104,7 +104,7 @@ cache maintenance or translation invalidation and must fail the model.
 `checks/usb-ledger-memory.py` checks USB counts, shared CMake composition,
 typed parent leases and refusal paths at 24 and 127 records.
 `checks/usb-hid-ledger.py` checks cached parser allocation, callback readiness
-and retained failure paths at both counts.
+and failure paths at one and 127 enabled slots.
 `checks/usb-ledger-alias.py` executes the cold table builder, OS constructor,
 translation readbacks and alias update in a linked USB image. It verifies
 payload-only permissions and the absence of a linked NC arena.

@@ -47,31 +47,6 @@ walks = load('usb_alias_boot', ROOT / 'checks/cpu-table-walks.py')
 walks.Uc = lambda *_: harness.machine()
 
 
-def array_count(path, structure, member):
-    counts = set()
-    with path.open('rb') as stream:
-        dwarf = ELFFile(stream).get_dwarf_info()
-        for unit in dwarf.iter_CUs():
-            if not unit.get_top_DIE().attributes['DW_AT_name'].value.decode().endswith('drivers/usb/a733_usb2_native.c'):
-                continue
-            for die in unit.iter_DIEs():
-                label = die.attributes.get('DW_AT_name')
-                if die.tag != 'DW_TAG_structure_type' or label is None or label.value.decode() != structure:
-                    continue
-                for field in die.iter_children():
-                    name = field.attributes.get('DW_AT_name')
-                    if field.tag != 'DW_TAG_member' or name is None or name.value.decode() != member:
-                        continue
-                    array = field.get_DIE_from_attribute('DW_AT_type')
-                    assert array.tag == 'DW_TAG_array_type'
-                    for bounds in array.iter_children():
-                        if bounds.tag == 'DW_TAG_subrange_type':
-                            count = bounds.attributes.get('DW_AT_count')
-                            counts.add(int(count.value) if count else int(bounds.attributes['DW_AT_upper_bound'].value) + 1)
-    assert len(counts) == 1, (structure, member, counts)
-    return counts.pop()
-
-
 def boot_tables(image, path):
     with path.open('rb') as stream:
         elf = ELFFile(stream)
@@ -307,7 +282,7 @@ class AliasModel(ledger.Model):
         return dict(at_pages=state['ats'], alias_stores=0, tlbi=0)
 
 
-def prepare_image(path):
+def prepare_image(path, devices, endpoints):
     layouts = ('umem', 'umem_request', 'umem_buf', 'umem_extent', 'umem_el1_map', 'umem_policy_table',
                'app_space', 'device_memory_pool', 'device_memory_extent')
     image = harness.Image(path, layout_names=layouts)
@@ -315,11 +290,16 @@ def prepare_image(path):
     assert image.tcr == ledger.a733_tcr.CACHED_WALK, 'USB ledger cases require cacheable table walks'
     image.sizes = ledger.structure_sizes(path, ('umem_policy_table',))
     image.admitted_storage = ledger.variable_storage(path, 'apps/os/large.c', 'admitted')
-    image.devices = array_count(path, 'a733_xhci', 'devices')
-    image.endpoints = array_count(path, 'a733_xhci_device', 'endpoints')
-    assert 1 <= image.devices <= 127 and 2 <= image.endpoints <= 31
-    record_bytes = PAGE * (2 + image.endpoints * 2)
-    head_records = (DATA_OFFSET - (16384 + 8 * PAGE)) // record_bytes
+    assert 1 <= devices <= 127 and 2 <= endpoints <= 31
+    image.devices, image.endpoints = devices, endpoints
+    record_bytes = PAGE * (2 + endpoints * 2)
+    # Each address can use backed endpoints. The remaining sources are
+    # root ports, a page of isochronous entries, and command/stop/overrun.
+    isochronous_tds = PAGE // 16 - 2
+    event_bytes = (127 * endpoints + 255 + isochronous_tds + 3) * 16
+    event_backing = (event_bytes + min(event_bytes, 65536) + PAGE - 1) & ~(PAGE - 1)
+    controller_bytes = 3 * PAGE + event_backing + 8 * PAGE
+    head_records = (DATA_OFFSET - controller_bytes) // record_bytes
     image.parent_bytes = DATA_OFFSET + DATA_BYTES + max(0, image.devices - head_records) * record_bytes
     image.backing_bytes = (image.parent_bytes + 0x300000 + BLOCK - 1) & ~(BLOCK - 1)
     return image
@@ -338,10 +318,12 @@ def main():
     parser.add_argument('--image', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--binding-only', action='store_true', help='check construction and payload exclusion for another compiled device count')
+    parser.add_argument('--devices', type=int, default=127, help='DMA-backed device count declared in the image')
+    parser.add_argument('--endpoints', type=int, default=4, help='DMA endpoint pairs per reservation record')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(args.image.read_bytes()).hexdigest()
-    image = prepare_image(args.image)
+    image = prepare_image(args.image, args.devices, args.endpoints)
     seed = boot_tables(image, args.image)
     cases = {'boot-link-shape': dict(initial_alias_entries=ALIAS_PAGES * 512, nonzero_entries=0, static_nc_bytes=0)}
 

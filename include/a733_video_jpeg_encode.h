@@ -5,9 +5,10 @@
 #include <stdint.h>
 #define A733_JPEG_ENCODE_RAW_BYTES 460800u
 #define A733_JPEG_ENCODE_DMA_INPUT_BYTES 462848u
-#define A733_JPEG_ENCODE_CAPACITY 1048576u /* the largest output capacity of a job */
-#define A733_JPEG_ENCODE_MIN_CAPACITY 16384u /* the smallest: the header and a bounded file; a part that stops at the capacity fails the job */
 #define A733_JPEG_ENCODE_HEADER_BYTES 623u
+/* ENC STMVSIZE at 0xb8c takes the capacity in bits. Device mappings contain whole 4 KiB pages. */
+#define A733_JPEG_ENCODE_MAX_CAPACITY (UINT32_MAX / 8u & ~4095u)
+int a733_jpeg_encode_output_valid(uint32_t capacity);
 /* Picture formats the part takes as 4:2:0 input (the library's VENC_PIXEL_FMT values; the code that ENCPP+0x08 carries is
  * a733_jpeg_encode_format_code). */
 enum { A733_JPEG_FORMAT_NV12 = 0, A733_JPEG_FORMAT_NV21 = 1, A733_JPEG_FORMAT_I420 = 2, A733_JPEG_FORMAT_YV12 = 3 };

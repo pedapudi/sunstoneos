@@ -62,7 +62,8 @@ static enum sntp_reply_result exchange_twisted(struct sntp *s, uint64_t up_us, u
     const int64_t t2 = server_ns((t1 + up_us) * 1000u), t3 = t2 + 50000;
     r[0] = w && w->first ? w->first : 0x24;
     r[1] = w && w->kiss ? 0 : w && w->stratum ? w->stratum : 2;
-    r[2] = (uint8_t)(int8_t)-20;
+    r[2] = 6;                         /* poll exponent, 64 s */
+    r[3] = (uint8_t)(int8_t)-20;       /* precision exponent, 954 ns rounded up */
     put32(r + 4, w ? w->root_delay : 0x00000400u);     /* 15.6 ms */
     put32(r + 8, w ? w->root_dispersion : 0x00000100u);
     memcpy(r + 12, w && w->kiss ? w->kiss : "GPS ", 4);
@@ -168,7 +169,10 @@ static void discipline(struct sntp *s)
     assert(st.steps == steps + 1 && st.synchronized && st.source == SS_TIME_SOURCE_DECLARED && st.stratum == 3);
     assert(mag(error_now() - 1000000) <= 2000);
     assert(st.max_error_ns >= mag(error_now()) && st.est_error_ns >= mag(error_now()));
-    assert(st.max_error_ns < 25000000);
+    /* Half of the 4 ms round trip, the 1 us client resolution and the server's 2^-20 s precision. */
+    assert(st.est_error_ns == 2000000u + 1000u + 954u);
+    /* Half of the encoded root delay (1/64 s) plus the root dispersion (1/256 s). */
+    assert(st.max_error_ns == st.est_error_ns + 7812500u + 3906250u);
     /* The filter starts over after a step: the next sample is followed, here by a slew of +1.5 ms (an asymmetry of
      * 2.5 ms less the clock's 1 ms ahead), within its half delay of 3.5 ms. */
     assert(exchange(s, 6000, 1000) == SNTP_FOLLOWED);

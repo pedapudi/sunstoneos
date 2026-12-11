@@ -37,6 +37,13 @@ static int empty_banked(const struct a733_pin_lease_banked *h)
     for (unsigned b=0;b<A733_PIN_BANKS;++b) if (h->masks[b]) return 0;
     return 1;
 }
+static size_t pin_count(const uint32_t masks[A733_PIN_BANKS])
+{
+    size_t count=0;
+    for (unsigned b=1;b<A733_PIN_BANKS;++b)
+        for (uint32_t mask=masks[b];mask;mask&=mask-1) ++count;
+    return count;
+}
 int a733_pins_init_banks(struct a733_pins *m,const struct a733_pins_operations *ops,
     void *cookie,const struct a733_pin_handoff *h)
 {
@@ -62,6 +69,7 @@ int a733_pins_init_banks(struct a733_pins *m,const struct a733_pins_operations *
         m->banks[A733_PIN_L+i].latch=h->latch[i].value;
         if (h->latch[i].known_mask) m->established_latches|=1u<<(A733_PIN_L+i);
     }
+    m->authorized_count=(unsigned)pin_count(h->authorized);
     m->next_id=1; m->initialized=1;
     return 1;
 }
@@ -207,9 +215,9 @@ static enum a733_pins_result checked(struct a733_pins *m,enum a733_pins_result r
 { return r==A733_PINS_OK || r==A733_PINS_BUSY ? r : fault(m); }
 /* Plan records are private to the call and carry everything needed for restore. */
 struct expanded_plan {
-    unsigned b,p;
+    uint8_t b,p;
     struct a733_pin_config old,target;
-    uint8_t output,old_irq,irq;
+    uint8_t output,old_irq,irq,old_output;
 };
 static enum a733_pins_result apply_expanded(struct a733_pins *m,const struct expanded_plan *plan,
     size_t count,const uint32_t *deb_old,const uint32_t *deb_new,uint32_t deb_banks,
@@ -266,7 +274,7 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
     const struct a733_pin_output_condition *condition,
     struct a733_pin_lease_banked *out,uint64_t deadline,unsigned banked)
 {
-    if (!m || !r || !out || !owner || !count || count>A733_PIN_MAX_REQUESTS || !empty_banked(out) ||
+    if (!m || !m->initialized || !r || !out || !owner || !count || count>m->authorized_count || !empty_banked(out) ||
         a733_ranges_overlap_or_wrap(m,sizeof(*m),r,count*sizeof(*r)) || a733_ranges_overlap_or_wrap(m,sizeof(*m),out,sizeof(*out)) ||
         a733_ranges_overlap_or_wrap(out,sizeof(*out),r,count*sizeof(*r))) return A733_PINS_INVALID;
     struct a733_pin_output_condition expected={0};
@@ -282,7 +290,8 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
         }
         if (!any) return A733_PINS_INVALID;
     }
-    struct expanded_plan plan[A733_PIN_MAX_REQUESTS];
+    /* One compact record per request, bounded by the authorized hardware pins. */
+    struct expanded_plan plan[count];
     uint32_t masks[A733_PIN_BANKS]={0},irqs[A733_PIN_BANKS]={0};
     uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
     uint16_t routes=0;
@@ -290,6 +299,7 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
     for (size_t i=0;i<count;++i) {
         unsigned b=r[i].bank,p=r[i].pin;
         if (!a733_pin_config_valid_banked(b,p,r[i].expected) ||
+            !(m->handoff.authorized[b]&(1u<<p)) ||
             !a733_pin_config_valid_banked(b,p,r[i].desired) || r[i].expected.function==14 ||
             (masks[b]&(1u<<p)) || r[i].output_value>1 ||
             (r[i].desired.function!=1 && r[i].output_value) ||
@@ -301,7 +311,8 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
             (r[i].expected.function!=1 || r[i].desired.function!=1)) return A733_PINS_INVALID;
         masks[b]|=1u<<p;
         routes|=uart_routes(b,p,r[i].expected)|uart_routes(b,p,r[i].desired);
-        plan[i]=(struct expanded_plan){b,p,r[i].expected,r[i].desired,r[i].output_value,0,r[i].irq_mode};
+        plan[i]=(struct expanded_plan){.b=b,.p=p,.old=r[i].expected,.target=r[i].desired,
+            .output=r[i].output_value,.irq=r[i].irq_mode};
         if (r[i].desired.function==14) {
             if (irqs[b] && deb_new[b]!=r[i].debounce) return A733_PINS_INVALID;
             irqs[b]|=1u<<p; deb_new[b]=r[i].debounce;
@@ -314,7 +325,6 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
     if (m->failed) return leave(m,A733_PINS_RECOVERY);
     if (!m->next_id) return leave(m,A733_PINS_INVALID);
     for (unsigned b=1;b<A733_PIN_BANKS;++b) {
-        if (masks[b]&~m->handoff.authorized[b]) return leave(m,A733_PINS_INVALID);
         if (irqs[b] && !(m->handoff.irq_banks&(1u<<b))) return leave(m,A733_PINS_INVALID);
         for (unsigned p=0;p<32;++p) if (m->pins[b][p].id) {
             struct a733_pin_state *s=&m->pins[b][p];
@@ -337,7 +347,6 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
             } else { deb_old[b]=deb&DEBOUNCE_MASK; deb_banks|=1u<<b; }
         }
     }
-    uint8_t old_output[A733_PIN_MAX_REQUESTS]={0};
     for (size_t i=0;i<count;++i) {
         struct expanded_plan *q=&plan[i];
         if (q->b>=A733_PIN_L && (q->old.function==1 || q->target.function==1) &&
@@ -347,11 +356,11 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
         uint32_t value;
         if (q->old.function==1) {
             if (!rd(m,bank_base(q->b)+0x10,&value)) return leave(m,fault(m));
-            old_output[i]=(value>>q->p)&1;
+            q->old_output=(value>>q->p)&1;
             if (q->b>=A733_PIN_L && (m->established_latches&(1u<<q->b)) &&
-                old_output[i]!=((m->banks[q->b].latch>>q->p)&1)) return leave(m,fault(m));
+                q->old_output!=((m->banks[q->b].latch>>q->p)&1)) return leave(m,fault(m));
             if ((expected.masks[q->b]&(1u<<q->p)) &&
-                old_output[i]!=((expected.levels[q->b]>>q->p)&1)) return leave(m,A733_PINS_CONFLICT);
+                q->old_output!=((expected.levels[q->b]>>q->p)&1)) return leave(m,A733_PINS_CONFLICT);
         }
         if (q->target.function==14) {
             if (!rd(m,irq_base(q->b)+(q->p/8)*4,&value)) return leave(m,fault(m));
@@ -364,7 +373,7 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
     for (size_t i=0;i<count;++i) {
         struct expanded_plan *q=&plan[i];
         m->pins[q->b][q->p]=(struct a733_pin_state){.id=out->id,.owner=owner,
-            .initial=q->old,.current=q->target,.initial_output=old_output[i],.current_output=q->output,
+            .initial=q->old,.current=q->target,.initial_output=q->old_output,.current_output=q->output,
             .initial_irq=q->old_irq,.current_irq=q->irq,.banked=(uint8_t)banked};
     }
     unsigned attempted=0;
@@ -423,15 +432,16 @@ static enum a733_pins_result release(struct a733_pins *m,
     if (result!=A733_PINS_OK) return result;
     if (!match_kind(m,h,banked)) return leave(m,A733_PINS_CONFLICT);
     if (m->failed) return leave(m,A733_PINS_RECOVERY);
-    struct expanded_plan plan[A733_PIN_MAX_REQUESTS]; size_t count=0;
+    struct expanded_plan plan[pin_count(h->masks)];
+    size_t count=0;
     uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
     uint32_t irqs[A733_PIN_BANKS]={0},enabled[A733_PIN_BANKS]={0};
     for (unsigned b=1;b<A733_PIN_BANKS;++b) for (unsigned p=0;p<32;++p) if (h->masks[b]&(1u<<p)) {
-        if (count==A733_PIN_MAX_REQUESTS) return leave(m,A733_PINS_INVALID);
         result=verify_pin(m,b,p,deadline);
         if (result!=A733_PINS_OK) return leave(m,checked(m,result));
         struct a733_pin_state *s=&m->pins[b][p];
-        plan[count++]=(struct expanded_plan){b,p,s->current,s->initial,s->initial_output,s->current_irq,s->initial_irq};
+        plan[count++]=(struct expanded_plan){.b=b,.p=p,.old=s->current,.target=s->initial,
+            .output=s->initial_output,.old_irq=s->current_irq,.irq=s->initial_irq};
         if (s->current.function==14) {
             irqs[b]|=1u<<p;
             if (s->irq_enabled) enabled[b]|=1u<<p;
@@ -600,7 +610,7 @@ enum a733_pins_result a733_pins_pwm0_fan_low(struct a733_pins *m,
     r=verify_pin(m,A733_PIN_D,5,deadline);
     if(r!=A733_PINS_OK)return leave(m,checked(m,r));
     if(s->current.function==1)return leave(m,A733_PINS_OK);
-    struct expanded_plan plan={A733_PIN_D,5,s->current,{1,s->current.pull,s->current.drive},0,0,0};
+    struct expanded_plan plan={.b=A733_PIN_D,.p=5,.old=s->current,.target={1,s->current.pull,s->current.drive}};
     uint32_t empty[A733_PIN_BANKS]={0};unsigned attempted=0;
     r=apply_expanded(m,&plan,1,empty,empty,0,deadline,&attempted);
     if(r!=A733_PINS_OK)return leave(m,r==A733_PINS_BUSY&&!attempted?r:fault(m));
@@ -621,7 +631,7 @@ enum a733_pins_result a733_pins_pwm0_fan_resume(struct a733_pins *m,
     if(s->current.function!=1||s->current_output)return leave(m,A733_PINS_INVALID);
     r=verify_pin(m,A733_PIN_D,5,deadline);
     if(r!=A733_PINS_OK)return leave(m,checked(m,r));
-    struct expanded_plan plan={A733_PIN_D,5,s->current,{7,s->current.pull,s->current.drive},0,0,0};
+    struct expanded_plan plan={.b=A733_PIN_D,.p=5,.old=s->current,.target={7,s->current.pull,s->current.drive}};
     uint32_t empty[A733_PIN_BANKS]={0};unsigned attempted=0;
     r=apply_expanded(m,&plan,1,empty,empty,0,deadline,&attempted);
     if(r!=A733_PINS_OK)return leave(m,r==A733_PINS_BUSY&&!attempted?r:fault(m));
