@@ -6,19 +6,10 @@ of the NPU. The runtime drives the OS NPU service and the
 listed at the end are open. Section numbers refer to
 [docs/performance-architecture.md](../performance-architecture.md).
 
-The runtime, `drivers/npu/a733_npu_runtime.c` with the interface
-`include/npu_runtime.h`, loads compiled models into **slots**. Each slot has a
-client task, fixed memory and a command-table entry that hold one model at a
-time. The number of slots is `NPU_RUNTIME_SLOTS` (the service's client limit)
-and an image configures how many it uses. A client switches its slot's model
-while other slots run jobs, which share the NPU with round-robin starts. Each
-slot has a **read-only region** (NN descriptors, coefficients, shader
-instructions and a 524,288-byte command allocation), a **read window** (inputs)
-and a **write window** (working pool and outputs). The image fixes the slot
-count and region sizes. The finite session code in
-[npu_session.c](../../drivers/npu/npu_session.c) remains for the finite
-session images and its host check. Times are estimated worst cases at Boot0's
-494 MHz core 0 clock ([docs/cpu-clock.md](../cpu-clock.md)).
+The runtime loads compiled models into slots. The session declares the slot count, and the admitted graphs determine the
+storage for commands, descriptors, coefficients, shader programs, inputs and outputs. A synchronous client can switch its
+slot's model while other slots run. The resident queue keeps one model per slot. The standalone
+[session code](../../drivers/npu/npu_session.c) supplies the comparison used by the host measurements below.
 
 ## Data flow and ownership
 
@@ -28,15 +19,8 @@ session images and its host check. Times are estimated worst cases at Boot0's
 2. **LOAD** carries a catalogue index. The worker accepts it only when the slot
    has no job and holds the reply until the slot is READY or the load is
    refused. Only the worker, at EL1, writes the read-only region.
-3. **Staged single read.** The decoder and assembler need the whole file in
-   contiguous memory, so a LOAD copies the catalogue model into a CPU-only
-   staging area in the read-only group, 1 KiB per step, and hashes each chunk
-   after copying it against the catalogue's whole-file SHA-256. A source byte
-   changed before its chunk is copied fails the digest. Coefficients and shader
-   instructions are then copied from staging into the slot, and the CRC32C
-   references for the interim checks are computed over the destination bytes.
-   The staging area has the size of the largest catalogue model (964,224 bytes
-   for ShuffleNetV2).
+3. **Graph ownership.** The OS admits models from private copies. LOAD assembles directly from the admitted copy,
+   populates the slot's descriptors and coefficients, and computes CRC32C references over the resulting bytes.
 4. **Assembly** builds the command stream from load-state records that must
    match an accepted template, so the stream cannot program the NPU MMU or a
    register outside the template set. The assembler places each allocation
@@ -45,9 +29,8 @@ session images and its host check. Times are estimated worst cases at Boot0's
    (kind 1); kind-3 records are refused. The worker writes END pairs from the
    stream end up to the END mark and moves the mark to the stream end; a
    refused LOAD sets it to the highest offset it wrote, if larger. The
-   controller fetches 524,280 bytes from the command address at every trigger
-   ([docs/npu-controller.md](../npu-controller.md)), so every byte after the
-   stream must be an END pair.
+   trigger fetches the readable command region up to the 524,280-byte hardware count limit.
+   A longer command stream continues through LINK commands. Padding after the stream contains END pairs.
 5. **Job.** The client writes inputs in place and sends SUBMIT. The reply is
    held until DONE or FAULT, and the read and write windows are device-owned in
    between. Outputs then stay client-owned until the next SUBMIT, LOAD or CLOSE.
@@ -73,17 +56,11 @@ the controller requires clear event status before each trigger and an event
 read after it, so the stale notification cannot complete the next job. With the
 hint off, completion comes from the interrupt and the job deadline alone.
 
-While a job runs, interrupt progress reads the configuration registers
-`0x3b4`, `0x388` and `0x14`. The worker runs it only after a notification or
-hint, while INTID 97 is masked or its rearm is deferred (after each start),
-after a tick timeout, or once the job deadline has expired; other passes read
-only the generic timer. A step that overlaps a running job costs one register
-read, the idle read. On the native path every register access also makes one
-`AT S1E1R` translation with an `ISB` and ends with a `DSB SY`. A job costs at
-most 16 further register accesses: 5 reads and 2 writes at the trigger, 3 reads
-at the rearm and 6 at completion. With no step left, the worker blocks on its
-queue and the notification, with a one-tick timeout while a job runs
-(section 1.3); each timeout costs four register reads.
+The native adapter checks the register page's translation once at initialization. The controller starts a job with
+the two doorbell writes and reads the event, idle and configuration registers at the protocol points in
+[the controller design](../npu-controller.md). An idle worker waits on a notification with the job's absolute deadline.
+A resident slot's owner gives the worker one notification and waits for the worker to publish READY or EMPTY. The
+wait uses the caller's application, session and thermal stop bounds.
 
 Steps run in this order:
 
@@ -94,20 +71,9 @@ Steps run in this order:
 4. preparing the next job while the NPU runs, then pool preparation;
 5. LOAD steps.
 
-G, the pre-trigger work, runs as one unsplit block with no queue poll or idle
-read: the NPU is idle while it runs, and new requests only queue. Each other
-step size is the largest power of two that fits 80 µs at the worst-case rates
-below: a LOAD chunk copied, hashed and checksummed in one pass (1 KiB with
-portable SHA-256, 4 KiB with the SHA-2 instructions), 32 KiB of CRC32C or END
-compare, and 16 KiB of maintenance or of pool zeroing with its clean and
-invalidate. The portable SHA-256 runs until `ID_AA64ISAR0_EL1` is recorded on
-the board. The worker handles every completion on the pass after its
-notification, so a completion is handled between the steps of a running
-post-job check; only the next start and the next check wait for that check.
-
-On core 0 the worker runs at priority 3, below the USB0 loop at 4 and above the
-single-core client at 2. USB0 preempts the worker for at most one 200 µs burst
-per 1 ms tick, so worker terms take a factor of 1.25 where USB0 shares core 0.
+G, the pre-trigger work, runs without a queue poll. The worker assembles a group of operations per step. Coefficient
+copies and cache maintenance use at most 16 KiB per step, and read-only CRC32C checks use at most 32 KiB. Completion
+notifications can be handled between steps.
 
 ## Memory placement and cache policy
 
@@ -152,7 +118,6 @@ deletes.
 | T: every NPU table word, after each completion and before a trigger that does not follow one | 20,480 per scan, one or two scans | 0.04 ms per scan | Table arena in the read-only group |
 | A, before each trigger: CRC32C of the slot's address-bearing bytes and a word compare of its END tail | 27,056 and 521,224 | 1.11 ms, 1.06 ms of it the tail | Read-only group |
 | H, while the next job runs: CRC32C of the slot's read-only bytes; the SUBMIT reply waits for H | About 920,000 | 1.86 ms | Read-only group |
-| S, per LOAD: CRC32C of each staged chunk as it is hashed, recomputed over the staging area after the coefficient copy; a mismatch refuses the LOAD | 964,224 per ShuffleNetV2 LOAD | 1.95 ms in 30 steps | Staging area in the read-only group |
 | Output clean and invalidate at preparation | 64 | Under 1 µs | Write group read-only |
 
 H does not compare the END tail. The controller fetches the command span only
@@ -189,10 +154,8 @@ busy slots, the wait before a start is at most
 
 and a held reply arrives within that wait plus
 max(D, H + C) + P + G + H + 2C. H is the check time of the largest read-only
-region of any slot, because any catalogue model can be loaded. A LOAD with n
-steps completes within n × (G + max(D, W)) under steady load; for ShuffleNetV2
-with W > D that is about 1,030 steps and 7.6 s portable, or 320 steps and 2.4 s
-with the SHA-2 instructions. With one slot, a load runs on an idle worker.
+region of any slot that may be loaded. A LOAD with n steps completes within
+n × (G + max(D, W)) under steady load. With one slot, a load runs on an idle worker.
 `checks/npu-runtime-bounds.py` computes the three bounds for each image and
 refuses an image whose client collect timeout is shorter than the reply bound.
 
@@ -214,7 +177,7 @@ own design and applying while the measured W / D exceeds 1:
 
 | Failure | Class | Retained |
 | --- | --- | --- |
-| LOAD refused: format, digest, staging checksum, template, role or size | 1 | Nothing; slot EMPTY |
+| LOAD refused: format, checksum, template, role or size | 1 | Nothing; slot EMPTY |
 | SUBMIT refused: slot not READY, wrong input count or length | 1 | Nothing |
 | *Interim:* T, A or H mismatch | 3 | Every slot and the controller |
 | Job deadline or controller fault | 3 | Every slot and the controller until a verified quiesce exists |
@@ -224,8 +187,8 @@ interim, so the writer and the extent of the damage are unknown.
 
 ## Qualified figures
 
-Per ShuffleNetV2 inference in QEMU with two Cortex-A55 cores. The session code
-is the baseline. All rows are in `docs/evidence/npu-breadth.jsonl`.
+The historical ShuffleNetV2 comparison uses QEMU with two Cortex-A55 cores. The session code is the baseline. The rows
+record the build under test in `docs/evidence/npu-breadth.jsonl`.
 
 | Quantity | Session code | Runtime | Record |
 | --- | --- | --- | --- |
@@ -244,22 +207,13 @@ Images that link the service but not the runtime keep their section sizes
 `struct npu_service`, and the worker reaches the runtime loop through a
 function pointer, so `--gc-sections` removes the loop from them.
 
-Interim figures above the plan, each with its cause: H is bounded by the model
-file size rather than the counted read-only bytes. W carries that H and the
-longest step L = 0.235 ms (the LOAD step that decodes the staged copy runs
-about 58,000 instructions, against C = 0.1 ms). A LOAD takes 65.2 ms against
-about 58 ms because of the staging copy. D for ShuffleNetV2 is unmeasured and
-W > D is likely.
+On the board, ShuffleNetV2 device execution takes 2.91 ms at 852 MHz. That is the interval from doorbell to interrupt.
+D in the bounds above is the caller's deadline allowance.
 
 ## Limitations and open work
 
-- **Fixed mappings** with the EL1 alias, per-buffer mapping checks at
-  initialization, and the native adapter checking the register mapping once at
-  initialization rather than at each access (one `AT` translation each) are
-  requested from the primary platform owner; none is built. They would remove
-  the interim checks and the pool clear, bringing P, H and G to 0.46, 0 and 0 ms.
-- **Section-order decoder.** It would remove the staging copy and its memory and
-  split the 58,000-instruction decode step.
+- **CPU mappings.** Protect the immutable regions with read-only EL0 and EL1 mappings and a private loader alias
+  before removing the interim integrity checks.
 - **Kind-3 and software operations** are refused by the assembler.
 - **A76 admission** for clients, a verified quiesce after controller faults
   (making them class 2), and the pool comparison are owned elsewhere.

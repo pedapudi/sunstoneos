@@ -28,9 +28,7 @@
     ((A733_NPU_FETCH_BYTES + A733_NPU_MIN_COMMAND_BYTES - 1u) & ~(A733_NPU_MIN_COMMAND_BYTES - 1u))
 #define NPU_RUNTIME_GROUP_BYTES 0x200000u
 /* Bulk work runs in steps sized to fit 80 us at the design's worst-case rates
- * at 494 MHz: copied, hashed and checked LOAD chunks with the portable
- * SHA-256; streaming CRC32C and END compares; cache maintenance, END filling
- * and pool zeroing with its clean and invalidate; assembled operations. */
+ * at 494 MHz: coefficient copies, streaming CRC32C, END checks, cache maintenance, pool clearing and operation assembly. */
 #define NPU_RUNTIME_LOAD_CHUNK 1024u
 #define NPU_RUNTIME_READ_CHUNK 32768u
 #define NPU_RUNTIME_CACHE_CHUNK 16384u
@@ -236,9 +234,8 @@ struct npu_runtime {
 enum npu_declaration_result npu_runtime_reservation_with(const struct npu_runtime_model *models, unsigned count,
                                                         unsigned slots, size_t pool_bytes, size_t *bytes,
                                                         const struct npu_runtime_bounds *);
-/* Add a graph after preparation: any task that owns the runtime, one at a time. The model must stay alive and unchanged;
- * it is admitted like the linked ones (structure and addresses), must fit the bounds the reservation was made for, and
- * its SHA-256 taken here is the reference for LOAD's copy. Returns 1 and its catalogue index, or 0. */
+/* The runtime owner copies a graph into private storage before admitting it. The graph must fit the declaration.
+ * The caller can reuse its input after return. Returns 1 and the catalogue index on success, or 0. */
 int npu_runtime_register(struct npu_runtime *, const void *model, size_t bytes, unsigned *index);
 enum npu_declaration_result npu_runtime_reservation(const struct npu_runtime_model *models, unsigned count, unsigned slots, size_t pool_bytes,
                             size_t *bytes);
@@ -246,7 +243,7 @@ enum npu_declaration_result npu_runtime_reservation(const struct npu_runtime_mod
  * (0 when a model is not admissible). */
 size_t npu_runtime_scratch_bytes(const struct npu_runtime_model *models, unsigned count);
 /* The bytes at the start of a reservation for the fixed tables of count graphs and slots slots: the catalogue, the plans and
- * digests, the slot records (a multiple of 64). The variable tables (layouts, tensors, service, buffers) follow them and
+ * the slot records (a multiple of 64). The variable tables (layouts, tensors, service, buffers) follow them and
  * are sized by the graphs. */
 size_t npu_runtime_tables_bytes(unsigned count, unsigned slots);
 /* The bytes of EL1-private metadata prepare takes from config.meta for the same arguments (0 when a graph is refused). */
@@ -256,9 +253,9 @@ size_t npu_runtime_requirements_with(const struct npu_runtime_model *, unsigned 
                                     const struct npu_runtime_bounds *);
 size_t npu_runtime_requirements(const struct npu_runtime_model *, unsigned count, unsigned slots);
 
-/* EL1, before scheduling, zero storage once. Authenticates and plans every
+/* EL1, before scheduling, zero storage once. Admits and plans every
  * catalogue model, places the three groups (read-only regions with the NPU
- * table arena, bootstrap stream and load staging; read windows; write
+ * table arena and bootstrap stream; read windows; write
  * windows), each starting and ending on a 2 MiB boundary, builds the NPU page
  * tables with 4 KiB entries and one unmapped page after every allocation,
  * fills every command allocation with END pairs and records the table and
