@@ -25,6 +25,12 @@ Boot with the option off requires Arm's SSBS feature on every core because
 task frames can migrate across cores. The A733 Cortex-A55 r2p0 and Cortex-A76
 r4p1 cores report this feature. [A733 hardware facts](../hardware/a733-facts.json)
 
+In three interleaved runs per setting with CPU0 periodic and four memory
+streams, disabling the mitigations increased CPU6 and CPU7 read/write
+throughput by 9.2% and 11.7%. Their mean busy wakes fell by about 4 µs
+each. CPUs 4 and 5 exceeded the loaded wake allowance.
+[Scheduler board records](../evidence/scheduler.jsonl)
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |

@@ -21,8 +21,13 @@ The `ret-latency-bar` gate recipe uses one L3 way group for CPUs 0–3
 and three for CPUs 4–7, and omits IRQ FP saves. A comparison of the
 shipped exception settings uses `SUNSTONE_LATENCY_L3_PARTITION=OFF`
 and `SUNSTONE_IRQ_FP_UNSAVED=OFF`. In the `top` workload, CPU0 scans
-the registry every 10 ms. Both comparisons keep the release and stream
-masks above. The evidence records name the configuration of each result.
+the registry every 10 ms. A comparison that includes CPU0's timer sets
+the release mask to `0x00` and keeps the stream mask at `0xf0`. All eight
+wake tasks then use the same one-tick delay in both timer modes. The
+report times the CPU6 and CPU7 streams from their first sweep to their
+last complete sweep. After the load stops, it counts CPU0 timer interrupts
+and samples CPU0's scheduler-accounted idle time over 100 ms. The evidence
+records name the timer mode and speculation setting for each result.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
 ## The reference sequence preserves task ownership and interrupt ordering
