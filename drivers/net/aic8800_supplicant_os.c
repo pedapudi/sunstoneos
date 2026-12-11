@@ -78,7 +78,7 @@ int os_get_reltime(struct os_reltime *t)
     t->sec=(long)seconds;t->usec=(long)((active->last_now%hz)*1000000/hz);return 0;
 }
 int os_get_time(struct os_time *t){struct os_reltime r;if(os_get_reltime(&r))return -1;t->sec=r.sec;t->usec=r.usec;return 0;}
-int eloop_register_timeout(unsigned int sec,unsigned int usec,eloop_timeout_handler handler,void *ctx,void *arg)
+int (eloop_register_timeout)(unsigned int sec,unsigned int usec,eloop_timeout_handler handler,void *ctx,void *arg)
 {
     if(!active||!handler||usec>=1000000)return -1;
     uint64_t hz=active->config.ticks_per_second;
