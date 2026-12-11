@@ -13,7 +13,7 @@ static int load_file(struct ssh_files *f, const char *path, uint8_t **data, size
     if (rc < 0) return rc;
     if (st.is_directory || !st.size || st.size > PTRDIFF_MAX) return -EINVAL;
     const size_t size = (size_t)st.size;
-    uint8_t *p = f->env->alloc(f->env->ctx, size);
+    uint8_t *p = SS_STACK_CALL(ssh_env.alloc, f->env->alloc)(f->env->ctx, size);
     if (!p) return -ENOMEM;
     /* The security metadata has its own read cursor on the same mounted volume. Clients may hold every
      * public file descriptor during a transfer. */
@@ -21,7 +21,7 @@ static int load_file(struct ssh_files *f, const char *path, uint8_t **data, size
     size_t got = 0;
     if (fwr_read_cursor(f->volume->volume, &cursor, path, 0, p, size, &got) || got != size) {
         crypto_wipe(p, size);
-        f->env->release(f->env->ctx, p, size);
+        SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, p, size);
         return -EIO;
     }
     *data = p;
@@ -110,12 +110,12 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32])
     const long decoded = unarmor(raw, n);
     const bool valid = decoded > 0 && private_seed(raw, (size_t)decoded, seed, pub);
     crypto_wipe(raw, n);
-    f->env->release(f->env->ctx, raw, n);
+    SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, raw, n);
     if (!valid) return -EINVAL;
     rc = load_file(f, "/ssh/host_ed25519.pub", &raw, &n);
     if (!rc) {
         if (!public_matches(raw, n, pub)) rc = -EINVAL;
-        f->env->release(f->env->ctx, raw, n);
+        SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, raw, n);
     }
     if (rc < 0) {
         crypto_wipe(seed, 32u);
@@ -128,7 +128,7 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32])
 void ssh_files_forget_keys(struct ssh_files *f)
 {
     if (!f->login_keys) return;
-    f->env->release(f->env->ctx, f->login_keys, f->login_keys_bytes);
+    SS_STACK_CALL(ssh_env.release, f->env->release)(f->env->ctx, f->login_keys, f->login_keys_bytes);
     f->login_keys = NULL;
     f->login_keys_bytes = 0;
 }

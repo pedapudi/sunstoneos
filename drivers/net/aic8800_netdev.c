@@ -1,4 +1,5 @@
 /* The AIC8800 as the network task's device (include/aic8800_netdev.h). */
+#include <sunstone_stack_callbacks.h>
 #include "aic8800_netdev.h"
 #include "a733_range.h"
 #include "aic8800_data.h"
@@ -190,7 +191,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
     n->expired_base=t->data->frames_expired;
-    struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};
+    struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=SS_STACK_BIND(NetEnv.wake_task, wake_task),.ctx=n};
     for(unsigned i=0;i<4u;++i){
         uint32_t w;
         if(c->random32(c->entropy_context,&w)!=1){memset(&env,0,sizeof env);return 0;}

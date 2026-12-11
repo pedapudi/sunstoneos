@@ -1,4 +1,5 @@
 #define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE 1
+#include <sunstone_stack_callbacks.h>
 #include "radio.h"
 #include "a733_ce_native.h"
 #include "a733_range.h"
@@ -1452,7 +1453,7 @@ static int task_receive(struct board_radio *r,struct sunstone_net_reply *y)
         if(q->operation==SUNSTONE_NET_RESOLVE){if(y->result==SUNSTONE_NET_OK)network_order(r->net_answer,y->address);r->net_answer=0;return 1;}
         if(q->operation==SUNSTONE_NET_CLOSE||y->result!=SUNSTONE_NET_OK)return 1;
         uint8_t *tx,*rx;struct ss_shared *sh=net_sock_shared(r->net_socket,&tx,&rx);
-        ss_sock_attach(&r->net_sock,sh,tx,rx,client_kernel_call,r);r->net_open=1;
+        ss_sock_attach(&r->net_sock,sh,tx,rx,SS_STACK_BIND(ss_sock.kernel_call, client_kernel_call),r);r->net_open=1;
         if(q->operation==SUNSTONE_NET_OPEN_UDP)return 1;
     }
     if(q->operation==SUNSTONE_NET_OPEN_TCP||q->operation==SUNSTONE_NET_CLOSE){y->result=SUNSTONE_NET_OK;return 1;}

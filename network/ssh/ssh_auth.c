@@ -68,7 +68,7 @@ static bool authorized(struct ssh_conn *c, const uint8_t *blob, size_t blob_len)
     const struct ssh_env *env = &c->server->env;
     const uint8_t *data = NULL;
     size_t n = 0;
-    if (!env->authorized_keys || !env->authorized_keys(env->ctx, &data, &n) || !data) return false;
+    if (!env->authorized_keys || !SS_STACK_CALL(ssh_env.authorized_keys, env->authorized_keys)(env->ctx, &data, &n) || !data) return false;
     size_t start = 0;
     for (size_t i = 0; i <= n; i++) {
         if (i < n && data[i] != '\n') continue;

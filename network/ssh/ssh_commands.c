@@ -121,7 +121,7 @@ static int ls(struct ssh_cmd *cmd)
     if (!st[0]) {
         char path[PATH_BYTES];
         if (!arg_path(cmd, 1, path)) return fail(cmd, ssh_cmd_arg(cmd, 1), -ENAMETOOLONG);
-        int rc = fs->stat(fs->ctx, path, &s);
+        int rc = SS_STACK_CALL(ssh_fs.stat, fs->stat)(fs->ctx, path, &s);
         if (rc < 0) return fail(cmd, path, rc);
         if (!s.directory) {
             if (ssh_cmd_room(cmd) < LS_LINE_BYTES) return SSH_CMD_MORE;
@@ -130,30 +130,30 @@ static int ls(struct ssh_cmd *cmd)
             ls_line(cmd, path + leaf, &s);
             return 0;
         }
-        if ((rc = fs->opendir(fs->ctx, path)) < 0) return fail(cmd, path, rc);
+        if ((rc = SS_STACK_CALL(ssh_fs.opendir, fs->opendir)(fs->ctx, path)) < 0) return fail(cmd, path, rc);
         st[0] = (uint64_t)rc + 1;
     }
     char name[256];
     /* An entry is taken only when its line surely fits, since a listing is not rewound. */
     while (ssh_cmd_room(cmd) >= LS_LINE_BYTES) {
         if (ssh_cmd_interrupted(cmd)) break;
-        int rc = fs->readdir(fs->ctx, (int)st[0] - 1, name, sizeof name, &s);
+        int rc = SS_STACK_CALL(ssh_fs.readdir, fs->readdir)(fs->ctx, (int)st[0] - 1, name, sizeof name, &s);
         if (rc <= 0) {
-            fs->closedir(fs->ctx, (int)st[0] - 1);
+            SS_STACK_CALL(ssh_fs.closedir, fs->closedir)(fs->ctx, (int)st[0] - 1);
             st[0] = 0;
             return rc < 0 ? fail(cmd, NULL, rc) : 0;
         }
         ls_line(cmd, name, &s);
     }
     if (!ssh_cmd_interrupted(cmd)) return SSH_CMD_MORE;
-    fs->closedir(fs->ctx, (int)st[0] - 1);
+    SS_STACK_CALL(ssh_fs.closedir, fs->closedir)(fs->ctx, (int)st[0] - 1);
     st[0] = 0;
     return 130;
 }
 static void ls_stop(struct ssh_cmd *cmd)
 {
     const uint64_t *st = ssh_cmd_state(cmd);
-    if (st[0]) files(cmd)->closedir(files(cmd)->ctx, (int)st[0] - 1);
+    if (st[0]) SS_STACK_CALL(ssh_fs.closedir, files(cmd)->closedir)(files(cmd)->ctx, (int)st[0] - 1);
 }
 
 /* rm, mkdir and rmdir PATH...: each path in turn; status 1 when any failed. */
@@ -171,7 +171,7 @@ static int each_path(struct ssh_cmd *cmd, int (*op)(void *ctx, const char *path)
     int status = 0;
     for (int i = 1; i < ssh_cmd_argc(cmd); i++) {
         char path[PATH_BYTES];
-        int rc = arg_path(cmd, i, path) ? op(files(cmd)->ctx, path) : -ENAMETOOLONG;
+        int rc = arg_path(cmd, i, path) ? SS_STACK_CALL(ssh_fs.path, op)(files(cmd)->ctx, path) : -ENAMETOOLONG;
         if (rc < 0) status = fail(cmd, ssh_cmd_arg(cmd, i), rc);
     }
     return status;
@@ -186,7 +186,7 @@ static int mv(struct ssh_cmd *cmd)
     if (ssh_cmd_argc(cmd) != 3) return usage(cmd, "usage: mv FROM TO\n");
     char from[PATH_BYTES], to[PATH_BYTES];
     if (!arg_path(cmd, 1, from) || !arg_path(cmd, 2, to)) return fail(cmd, NULL, -ENAMETOOLONG);
-    int rc = files(cmd)->rename(files(cmd)->ctx, from, to);
+    int rc = SS_STACK_CALL(ssh_fs.rename, files(cmd)->rename)(files(cmd)->ctx, from, to);
     return rc < 0 ? fail(cmd, from, rc) : 0;
 }
 
@@ -200,7 +200,7 @@ static int cat_files(struct ssh_cmd *cmd)
     if (!st[0]) st[0] = 1;
     for (;;) {
         if (ssh_cmd_interrupted(cmd)) {
-            if (st[1]) fs->close(fs->ctx, (int)st[1] - 1);
+            if (st[1]) SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, (int)st[1] - 1);
             st[1] = 0;
             return 130;
         }
@@ -208,7 +208,7 @@ static int cat_files(struct ssh_cmd *cmd)
             if ((int)st[0] >= ssh_cmd_argc(cmd)) return (int)st[3];
             char path[PATH_BYTES];
             const int i = (int)st[0]++;
-            int fd = arg_path(cmd, i, path) ? fs->open(fs->ctx, path, SSH_FS_READ) : -ENAMETOOLONG;
+            int fd = arg_path(cmd, i, path) ? SS_STACK_CALL(ssh_fs.open, fs->open)(fs->ctx, path, SSH_FS_READ) : -ENAMETOOLONG;
             if (fd < 0) { st[3] = (uint64_t)fail(cmd, ssh_cmd_arg(cmd, i), fd); continue; }
             st[1] = (uint64_t)fd + 1;
             st[2] = 0;
@@ -216,9 +216,9 @@ static int cat_files(struct ssh_cmd *cmd)
         uint8_t buf[8192];
         size_t room = ssh_cmd_room(cmd);
         if (!room) return SSH_CMD_MORE;
-        long got = fs->read(fs->ctx, (int)st[1] - 1, st[2], buf, room < sizeof buf ? room : sizeof buf);
+        long got = SS_STACK_CALL(ssh_fs.read, fs->read)(fs->ctx, (int)st[1] - 1, st[2], buf, room < sizeof buf ? room : sizeof buf);
         if (got <= 0) {
-            fs->close(fs->ctx, (int)st[1] - 1);
+            SS_STACK_CALL(ssh_fs.close, fs->close)(fs->ctx, (int)st[1] - 1);
             st[1] = 0;
             if (got < 0) st[3] = (uint64_t)fail(cmd, ssh_cmd_arg(cmd, (int)st[0] - 1), (int)got);
             continue;
@@ -230,7 +230,7 @@ static int cat_files(struct ssh_cmd *cmd)
 static void cat_stop(struct ssh_cmd *cmd)
 {
     const uint64_t *st = ssh_cmd_state(cmd);
-    if (ssh_cmd_argc(cmd) > 1 && st[1]) files(cmd)->close(files(cmd)->ctx, (int)st[1] - 1);
+    if (ssh_cmd_argc(cmd) > 1 && st[1]) SS_STACK_CALL(ssh_fs.close, files(cmd)->close)(files(cmd)->ctx, (int)st[1] - 1);
 }
 
 /* cat: copies standard input to standard output until the input ends; cat FILE... writes the files. */
@@ -304,6 +304,12 @@ static const struct ssh_command file_commands[] = {
 
 const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i)
 {
+    SS_STACK_ARRAY(ssh_command.step, general, step);
+    SS_STACK_ARRAY(ssh_command.stop, general, stop);
+#if defined(SSH_FILES) || !defined(SUNSTONE_A733_OS)
+    SS_STACK_ARRAY(ssh_command.step, file_commands, step);
+    SS_STACK_ARRAY(ssh_command.stop, file_commands, stop);
+#endif
     const size_t n = sizeof general / sizeof general[0];
     if (i < n) return &general[i];
     i -= n;

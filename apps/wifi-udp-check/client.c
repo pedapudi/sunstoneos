@@ -1,5 +1,6 @@
 /* Runs on the existing EL1 radio client, beside its DNS exchange. The
  * network owner allocates socket rings in the kernel's space. */
+#include <sunstone_stack_callbacks.h>
 #include "check.h"
 #include "../board/radio.h"
 #include "../os/application.h"
@@ -104,7 +105,7 @@ static void run_check(void)
         return;
     }
     check.result.open_ticks = ss_counter_ticks() - start;
-    ss_sock_attach(&socket, call.shared, call.tx, call.rx, notify_network, call.sock);
+    ss_sock_attach(&socket, call.shared, call.tx, call.rx, SS_STACK_BIND(ss_sock.kernel_call, notify_network), call.sock);
     check.result.status = exchange(&socket, until);
     start = ss_counter_ticks();
     if (!socket_call(SUNSTONE_NET_CALL_CLOSE, bounded(sunstone_deadline_now_us() + CLOSE_US)) &&

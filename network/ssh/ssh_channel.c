@@ -13,8 +13,11 @@ static inline void ssh_sftp_free(struct ssh_chan *ch) { (void)ch; }
 #define EXT_HEADER 13u          /* the same with the data type code */
 static const char PROMPT[] = "sunstone> ";
 
-static void *zalloc(struct ssh_conn *c, size_t n) { return c->server->env.alloc(c->server->env.ctx, n); }
-static void release(struct ssh_conn *c, void *p, size_t n) { if (p) c->server->env.release(c->server->env.ctx, p, n); }
+static void *zalloc(struct ssh_conn *c, size_t n) { return SS_STACK_CALL(ssh_env.alloc, c->server->env.alloc)(c->server->env.ctx, n); }
+static void release(struct ssh_conn *c, void *p, size_t n)
+{
+    if (p) SS_STACK_CALL(ssh_env.release, c->server->env.release)(c->server->env.ctx, p, n);
+}
 
 static struct ssh_chan *find(struct ssh_conn *c, uint32_t id)
 {
@@ -34,7 +37,7 @@ static void end_command(struct ssh_chan *ch)
 static void free_chan(struct ssh_chan *ch)
 {
     struct ssh_conn *c = ch->conn;
-    if (ch->cmd.running && ch->cmd.def->stop) ch->cmd.def->stop(&ch->cmd);
+    if (ch->cmd.running && ch->cmd.def->stop) SS_STACK_CALL(ssh_command.stop, ch->cmd.def->stop)(&ch->cmd);
     end_command(ch);
     ssh_sftp_free(ch);
     for (struct ssh_chan **p = &c->chans; *p; p = &(*p)->next)
@@ -299,7 +302,7 @@ void ssh_channels_poll(struct ssh_conn *c, uint64_t *deadline)
         if (ch->cmd.running) {
             struct ssh_cmd *cmd = &ch->cmd;
             if (cmd->wake_us <= c->now) cmd->wake_us = UINT64_MAX;
-            int status = cmd->def->step(cmd);
+            int status = SS_STACK_CALL(ssh_command.step, cmd->def->step)(cmd);
             if (status != SSH_CMD_MORE) {
                 bool exit_shell = ch->shell_exit;
                 end_command(ch);
