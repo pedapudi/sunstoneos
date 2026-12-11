@@ -43,10 +43,9 @@ struct npu_idle_counters {
         resume_max_ticks, resume_over_budget, owner_cpu_ticks, owner_wakes,
         value_deviations; /* cycles with a register value other than the one expected */
 };
-/* The register values one gate and resume cycle read. Values that differ from
- * the expectation are recorded and do not refuse: the vendor reads and writes
- * whatever it finds. The first cycle with a deviation is kept (deviation 1);
- * until then the latest cycle is kept. */
+/* The register values of one gate and resume cycle. A busy unit after
+ * resume is recorded even if it becomes idle before the deadline. The first
+ * completed cycle with a deviation is kept. Until then the latest cycle is kept. */
 struct npu_idle_observed {
     uint32_t gate_clock, gate_shader, gate_status;
     uint32_t resume_entry_clock, resume_clock, resume_shader, resume_clock_after, resume_shader_after,
@@ -69,8 +68,8 @@ struct npu_idle {
     struct npu_idle_observed observed, first_deviation;
 };
 /* enabled 0 performs every decision and no register write (the control).
- * strict retains the queue when a resume exceeds the part's budget; otherwise
- * the overrun is only counted. The elapsed time is recorded in both modes. */
+ * strict retains the queue when a resume exceeds the part's budget. Both
+ * modes require full idle and use the remaining budget to wait for busy units. */
 int npu_idle_init(struct npu_idle *, const struct npu_idle_part *, const struct npu_idle_ops *,
                   void *, uint64_t frequency, unsigned enabled, unsigned strict);
 /* Serialize these calls with the queue's raw local IRQ lock. idle_since is

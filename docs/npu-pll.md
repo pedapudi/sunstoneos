@@ -4,9 +4,9 @@ The [startup sequencer](../drivers/npu/a733_npu_startup.c) holds the PLL_NPU
 method-2 enable table and its predicates over the control word as statics. It
 runs the table under the register lock after domain 4 is ON, samples LOCK,
 and opens the output gate at the start of its open stage
-([npu-platform.md](npu-platform.md)). Physical PLL qualification is outstanding.
+([npu-platform.md](npu-platform.md)). Both boards passed native startup and inference at the default point in the [NPU status record](status/npu.md).
 
-The initial NPU operating point is 492 MHz at 800 mV. That voltage belongs to
+Both boards select 852 MHz at 800 mV for their speed bin. That voltage belongs to
 the NPU domain's DCDC2 supply, which the [power-domain owner](power-domains.md)
 verifies. The PLL's internal LDO is a separate control.
 
