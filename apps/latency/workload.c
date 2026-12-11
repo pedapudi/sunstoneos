@@ -105,6 +105,29 @@ static atomic_uint phase, ready_mask, stop_load;
 static TickType_t began;
 static struct latency_result *report;
 
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+/* Spread the read/write traffic across the sweep. Each 4 KiB block moves
+ * twice its size, and the fractional counter period preserves the rate. */
+enum { STREAM_CHUNK_BYTES = 4096, STREAM_TICK_FRACTION_BITS = 16 };
+_Static_assert(LATENCY_BYTES_PER_CORE % STREAM_CHUNK_BYTES == 0, "whole stream blocks");
+static uint64_t a76_stream_rate[2], a76_stream_period[2];
+
+void latency_workload_pace_a76(const uint64_t bytes_per_second[2], uint64_t counter_hz)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        uint64_t rate = bytes_per_second[i];
+        if (!rate) continue;
+        uint64_t period = ((2 * STREAM_CHUNK_BYTES * counter_hz) << STREAM_TICK_FRACTION_BITS) / rate;
+        if (!LATENCY_STREAMS(6 + i) ||
+            period < (UINT64_C(1) << STREAM_TICK_FRACTION_BITS) ||
+            period > ((counter_hz / configTICK_RATE_HZ) << STREAM_TICK_FRACTION_BITS))
+            ss_fail(0xb18);
+        a76_stream_rate[i] = rate;
+        a76_stream_period[i] = period;
+    }
+}
+#endif
+
 #ifndef SUNSTONE_LATENCY_MODEL
 void latency_workload_bind(void *buffer)
 {
@@ -541,16 +564,31 @@ static void load_worker(void *argument)
     /* Every sweep reads and rewrites every word in a private 1 MiB extent.
      * Volatile accesses preserve that traffic even in optimized builds. */
     uint64_t digest = 0, sweep = 0;
+    const unsigned words = LATENCY_BYTES_PER_CORE / sizeof(uint64_t);
+    unsigned chunk_words = words;
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
     load[c].stream_begin = ss_latency_now();
+    const uint64_t period = c >= 6 ? a76_stream_period[c - 6] : 0;
+    uint64_t scheduled = 0;
+    if (period) chunk_words = STREAM_CHUNK_BYTES / sizeof(uint64_t);
 #endif
     while (!atomic_load_explicit(&stop_load, memory_order_acquire)) {
         configASSERT(portGET_CORE_ID() == c);
-        for (unsigned i = 0; i < LATENCY_BYTES_PER_CORE / 8; ++i) {
-            uint64_t old = memory[c][i];
-            configASSERT(old == sweep);
-            digest += old ^ ((uint64_t)c << 32) ^ i;
-            memory[c][i] = sweep + 1;
+        for (unsigned begin = 0; begin < words; begin += chunk_words) {
+            for (unsigned i = begin; i < begin + chunk_words; ++i) {
+                uint64_t old = memory[c][i];
+                configASSERT(old == sweep);
+                digest += old ^ ((uint64_t)c << 32) ^ i;
+                memory[c][i] = sweep + 1;
+            }
+#ifdef SUNSTONE_LATENCY_SYSINFO_TOP
+            if (period) {
+                scheduled += period;
+                while (ss_latency_now() - load[c].stream_begin <
+                       (scheduled >> STREAM_TICK_FRACTION_BITS))
+                    __asm__ volatile("yield");
+            }
+#endif
         }
         ++sweep;
         atomic_store_explicit(&load[c].sweeps, sweep, memory_order_release);
@@ -575,6 +613,7 @@ void latency_workload_snapshot(struct latency_workload_report *out)
             {load[7].stream_begin, load[7].stream_end},
         },
         .quiet_cpu0 = {quiet_cpu0[0], quiet_cpu0[1]},
+        .a76_bytes_per_second = {a76_stream_rate[0], a76_stream_rate[1]},
     };
 #ifdef SUNSTONE_LATENCY_CLOCK_PARK
     ss_latency_clock_park_snapshot(out->clock_park);

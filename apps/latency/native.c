@@ -6,6 +6,7 @@
 #include "workload.h"
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 #include "top.h"
+#include <stddef.h>
 #include <string.h>
 #endif
 #ifdef SUNSTONE_LATENCY_DMA
@@ -92,19 +93,23 @@ void latency_init(void)
     uint64_t frequency;
     __asm__ volatile("mrs %0,cntfrq_el0" : "=r"(frequency));
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
-    struct {
+    struct latency_top_options {
         uint64_t period_us;
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
         uint64_t original_irq_writer;
 #endif
-    } options;
-    if (grant->region_count != 1 || grant->regions[0].bytes != sizeof(options))
+        uint64_t a76_bytes_per_second[2];
+    } options = {0};
+    if (grant->region_count != 1 ||
+        (grant->regions[0].bytes != offsetof(struct latency_top_options, a76_bytes_per_second) &&
+         grant->regions[0].bytes != sizeof(options)))
         ss_fail(0xb10);
-    memcpy(&options, grant->regions[0].base, sizeof(options));
+    memcpy(&options, grant->regions[0].base, grant->regions[0].bytes);
     ss_latency_top_init(options.period_us);
 #ifdef SUNSTONE_ACCOUNT_IRQ_COMPARE
     ss_latency_top_select_irq_writer(options.original_irq_writer);
 #endif
+    latency_workload_pace_a76(options.a76_bytes_per_second, frequency);
 #endif
     ss_latency_init(frequency);
     latency_workload_init();

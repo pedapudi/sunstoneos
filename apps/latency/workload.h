@@ -248,9 +248,10 @@ struct latency_workload_report {
     struct { uint64_t begin, end; } a76[2];
     struct latency_idle_sample quiet_cpu0[2];
     /* Little, big and DSU: inclusive begin and exclusive end. */
-    uint64_t clock_park[3][2], unused[4];
+    uint64_t clock_park[3][2], a76_bytes_per_second[2], unused[2];
 };
 _Static_assert(sizeof(struct latency_workload_report) == 192, "workload report trailer");
+void latency_workload_pace_a76(const uint64_t bytes_per_second[2], uint64_t counter_hz);
 void latency_workload_snapshot(struct latency_workload_report *);
 #endif
 void latency_workload_progress(void);

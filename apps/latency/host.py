@@ -1580,7 +1580,7 @@ def peel_workload_report(payload):
     if len(payload) >= WORKLOAD_REPORT.size:
         words = WORKLOAD_REPORT.unpack_from(payload, len(payload) - WORKLOAD_REPORT.size)
         if words[0] == WORKLOAD_MAGIC:
-            if not 0 < words[1] < 0x100 or words[1] & 1 or words[2] >= 0x100 or words[3] or any(words[20:]):
+            if not 0 < words[1] < 0x100 or words[1] & 1 or words[2] >= 0x100 or words[3] or any(words[22:]):
                 raise ValueError('invalid workload report masks or reserved fields')
             return payload[:-WORKLOAD_REPORT.size], words
     return payload, None
@@ -1590,14 +1590,17 @@ def decode_a76_streams(words, cores, bounds, frequency):
     result = []
     for core, begin, end in ((6, words[4], words[5]), (7, words[6], words[7])):
         if not words[1] >> core & 1:
-            if begin or end:
-                raise ValueError('stream timestamps on a core outside the stream mask')
+            if begin or end or words[20 + core - 6]:
+                raise ValueError('stream data on a core outside the stream mask')
             continue
         if not 0 < begin <= bounds[0] < bounds[1] <= end:
             raise ValueError('timed stream does not cover the busy phase')
         traffic = cores[core]['bytes_read'] + cores[core]['bytes_written']
         result.append(dict(core=core, begin=begin, end=end, bytes=traffic,
                            bytes_per_second=traffic * frequency / (end - begin)))
+        rate = words[20 + core - 6]
+        if rate:
+            result[-1]['target_bytes_per_second'] = rate
     return result
 
 
