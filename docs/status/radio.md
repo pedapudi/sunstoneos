@@ -33,13 +33,13 @@ Every OS image links the radio station, and it starts in a session that grants t
 ## The local-network download rate is the access point's forwarding limit
 
 The Linux host's wireless sending path limited the local TCP download to
-36.5 Mbit/s in entry 1796969511746730357-58e30eed. The sender recorded 354
+36.5 Mbit/s. The sender recorded 354
 retransmissions and a median congestion window of 23 segments. At its median
 6.407 ms round-trip time, 23 segments of about 1,448 bytes allow about 42 Mbit/s.
 It recorded zero time limited by the board's receive window or its own send buffer.
 Earlier frame traces located missing segments before their transmission to the board.
 A path through a second access point delivered 201 Mbit/s with zero retransmissions.
-[Radio data](../radio-data.md) · [Radio evidence](../evidence/radio.jsonl)
+[Radio data](../radio-data.md) · [Linux sender measurements](../evidence/radio.jsonl)
 
 The board received a 90 MB public HTTP response in 2.843 s, or 253.2 Mbit/s,
 with zero drops reported by the board's receive path. Both downloads used the
@@ -107,6 +107,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796944009533518998-9a421631` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.277 s, first_link 3.06518e+06 us, restored_link 2.34997e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944171947072133-03bafe1c` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | failed | run_total 60.875 s, first_link 3.86216e+06 us, restored_link 2.59998e+06 us, bonds_saved 1, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 0 |
 | `1796944506265424915-fd9f5b90` | 2026-12-10 | 3-3 | `ab65bd0f8403` | returned | passed | run_total 31.876 s, first_link 3.06133e+06 us, restored_link 2.34998e+06 us, peripheral_link 4.73518e+06 us, application_elapsed 1.06691e+07 us, fresh_bonds 2, bonds_restored 1, keyboard_reports 2, mouse_reports 2, peripheral_links 1, protected_reads 1, protected_writes 1 |
-| `1796969511746730357-58e30eed` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 59.084 s, lan_upload_reference 180.347 [Mbit/s], lan_upload_current 133.091 [Mbit/s], lan_download 36.479 [Mbit/s], tx_mcs 9, owner_up_reference 14.1 [%], owner_up_current 10.4 [%], owner_down 7.8 [%] |
 | `1796974807383920394-e66335a3` | 2026-12-11 | 3-1 | `62ba0961a294` | returned | passed | run_total 36.745 s, http_body 9e+07 B, http_body_time 2843.09 ms, http_rate 253.245 Mbit/s, rx_dropped 0, tcp_out_of_order 13, owner_share 38.4 %, sdio_blocks_per_read 13.58 |
+| `radio-lan-sender-window` | 2026-12-11 |  | `` | not-run | passed | lan_download 36.479 Mbit/s, sender_retransmissions 354, sender_data_segments 19732, sender_median_cwnd 23 segments, sender_median_rtt 6407 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs |
 <!-- evidence-table:end -->
