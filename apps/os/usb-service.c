@@ -9,21 +9,21 @@
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
 #include "owner-memory.h"
-/* Lease tables follow the drivers that fill them: every receive buffer of
- * every serial port can be leased at once, and the camera holds its frame ring
- * plus the frame being assembled. A frame has at most SUNSTONE_UVC_SLICES
- * pages, one per shared data page. The input queue is a depth, not a format
- * limit: the application gives it at ss_input_open, from its report rate and
- * the longest it can be away from ss_input_event. */
-#define serial_SLOTS (SS_USB_SERIAL_PORTS*SS_USB_SERIAL_SLOTS)
-#define camera_SLOTS (SUNSTONE_UVC_FRAMES+1u)
-struct lease { atomic_uint state; uint64_t token; }; /* free, ready, held, release */
-static struct { struct lease lease; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];
-static struct { struct lease lease; struct ss_usb_camera_frame value;
+/* The serial class publishes one view at a time, including a view borrowed
+ * by TX. The camera publishes up to its client's declared frame count. */
+#define serial_SLOTS 1u
+/* State values are free, ready, held and release. The camera also pins at 4. */
+static struct { atomic_uint state; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];
+static struct { struct ss_usb_camera_frame value;
 #ifdef SUNSTONE_USB_APP_ALIAS
     struct ss_usb_frame_slice slices[SUNSTONE_UVC_SLICES];
 #endif
-} camera[camera_SLOTS];
+} *camera;
+static atomic_uint *camera_states;
+static atomic_uint camera_slots,camera_opening;
+enum { SERIAL_OPEN_IDLE,SERIAL_OPEN_CLAIMED,SERIAL_OPEN_PENDING,SERIAL_OPEN_DONE,SERIAL_OPEN_FAILED };
+static atomic_uint serial_open;
+static unsigned serial_retained;
 /* The queue's events and their epochs, which ss_input_open takes from the ledger. value is published last: the USB task
  * reads mask and epoch only after it sees value. mask is the depth less one. */
 static struct { atomic_uint write,read,opening; unsigned mask; _Atomic(struct ss_input_event *) value; } input;
@@ -62,6 +62,47 @@ int ss_input_open(uint32_t events)
     atomic_store_explicit(&input.value,(struct ss_input_event *)m,memory_order_release);return 1;
 }
 static void wake(void){if(ops.wake)ops.wake(context);}
+int ss_usb_serial_open(unsigned retained)
+{
+    if(!retained||retained>=A733_XHCI_ISOCH_BUFFERS||!allowed(SS_DEVICE_USB_SERIAL))return -1;
+    unsigned state=SERIAL_OPEN_IDLE;
+    if(atomic_compare_exchange_strong_explicit(&serial_open,&state,SERIAL_OPEN_CLAIMED,
+        memory_order_acq_rel,memory_order_acquire)){
+        serial_retained=retained;
+        atomic_store_explicit(&serial_open,SERIAL_OPEN_PENDING,memory_order_release);
+        wake();return 0;
+    }
+    if(state==SERIAL_OPEN_CLAIMED)return 0;
+    if(serial_retained!=retained||state==SERIAL_OPEN_FAILED)return -1;
+    return state==SERIAL_OPEN_DONE?1:0;
+}
+unsigned os_usb_service_camera_depth(void)
+{return atomic_load_explicit(&camera_slots,memory_order_acquire);}
+int ss_usb_camera_open(unsigned frames)
+{
+    /* Even a one-packet frame needs one retained controller data page. */
+    if(!frames||frames>=A733_XHCI_ISOCH_BUFFERS||!allowed(SS_DEVICE_USB_CAMERA))return -1;
+    unsigned idle=0;
+    if(!atomic_compare_exchange_strong_explicit(&camera_opening,&idle,1,memory_order_acq_rel,memory_order_acquire))
+        return os_usb_service_camera_depth()==frames?1:-1;
+    /* Clients write only lease states. Frame bounds and slice pointers remain
+     * owner-written, including while the JPEG service gathers a held frame. */
+    void *views,*states;
+    if(os_memory_held_acquire((uint64_t)frames*sizeof(*camera),SS_MEMORY_READ,&views)!=SS_MEMORY_OK){
+        atomic_store_explicit(&camera_opening,0,memory_order_release);return -1;
+    }
+    if(os_memory_held_acquire((uint64_t)frames*sizeof(*camera_states),SS_MEMORY_READ|SS_MEMORY_WRITE,&states)!=SS_MEMORY_OK){
+        (void)os_memory_held_release(views);
+        atomic_store_explicit(&camera_opening,0,memory_order_release);return -1;
+    }
+    camera=views;camera_states=states;
+    atomic_store_explicit(&camera_slots,frames,memory_order_release);
+    wake();return 1;
+}
+static int camera_consumer_ready(void)
+{return os_usb_service_camera_depth()||ss_usb_camera_open(1)==1;}
+static int serial_consumer_ready(void){return 1;}
+#define camera_SLOTS os_usb_service_camera_depth()
 static void changed(void){if(ops.changed)ops.changed(context);}
 void os_usb_service_init(const struct os_usb_service_ops *o,void *c)
 {if(o)ops=*o;else memset(&ops,0,sizeof(ops));if(!ops.leave)ops.enter=NULL;context=c;}
@@ -74,9 +115,9 @@ void os_usb_service_disconnected(unsigned devices)
     if(devices&SS_DEVICE_USB_KEYBOARD)atomic_fetch_add_explicit(&input_epoch[0],1,memory_order_release);
     if(devices&SS_DEVICE_USB_MOUSE)atomic_fetch_add_explicit(&input_epoch[1],1,memory_order_release);
     for(unsigned i=0;devices&SS_DEVICE_USB_SERIAL&&i<serial_SLOTS;++i){unsigned ready=1;
-        atomic_compare_exchange_strong_explicit(&serial[i].lease.state,&ready,3,memory_order_acq_rel,memory_order_acquire);}
+        atomic_compare_exchange_strong_explicit(&serial[i].state,&ready,3,memory_order_acq_rel,memory_order_acquire);}
     for(unsigned i=0;devices&SS_DEVICE_USB_CAMERA&&i<camera_SLOTS;++i){unsigned ready=1;
-        atomic_compare_exchange_strong_explicit(&camera[i].lease.state,&ready,3,memory_order_acq_rel,memory_order_acquire);}
+        atomic_compare_exchange_strong_explicit(&camera_states[i],&ready,3,memory_order_acq_rel,memory_order_acquire);}
     changed();
 }
 int os_usb_service_input(const struct ss_input_event *e)
@@ -133,29 +174,30 @@ static int camera_prepare(unsigned i)
 #endif
     return 1;
 }
+#define serial_state(i) serial[i].state
+#define camera_state(i) camera_states[i]
 #define LEASE_FUNCTIONS(name,type,device) \
 int os_usb_service_##name(const struct type *v) \
 { \
     if(atomic_load_explicit(&retiring,memory_order_acquire))return 0; \
     if(!v||!v->token||v->token<=name##_token||!(atomic_load_explicit(&connected,memory_order_acquire)&device))return -1; \
-    for(unsigned i=0;i<name##_SLOTS;++i)if(atomic_load_explicit(&name[i].lease.state,memory_order_acquire)&&name[i].lease.token==v->token)return -1; \
-    for(unsigned i=0;i<name##_SLOTS;++i)if(!atomic_load_explicit(&name[i].lease.state,memory_order_acquire)){ \
-        name[i].value=*v;if(!name##_prepare(i))return -1;name##_token=v->token;name[i].lease.token=v->token;atomic_store_explicit(&name[i].lease.state,1,memory_order_release);changed();return 1;} \
+    for(unsigned i=0;i<name##_SLOTS;++i)if(!atomic_load_explicit(&name##_state(i),memory_order_acquire)){ \
+        name[i].value=*v;if(!name##_prepare(i))return -1;name##_token=v->token;atomic_store_explicit(&name##_state(i),1,memory_order_release);changed();return 1;} \
     return 0; \
 } \
 int ss_usb_##name##_acquire(struct type *v) \
 { \
-    if(!v||!allowed(device))return -1; \
+    if(!v||!allowed(device)||!name##_consumer_ready())return -1; \
     if(!(atomic_load_explicit(&connected,memory_order_acquire)&device))return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:0; \
-    for(unsigned i=0;i<name##_SLOTS;++i){unsigned ready=1;if(atomic_compare_exchange_strong_explicit(&name[i].lease.state,&ready,2,memory_order_acq_rel,memory_order_acquire)){ \
+    for(unsigned i=0;i<name##_SLOTS;++i){unsigned ready=1;if(atomic_compare_exchange_strong_explicit(&name##_state(i),&ready,2,memory_order_acq_rel,memory_order_acquire)){ \
         *v=name[i].value;return 1;}} \
     return 0; \
 } \
 int ss_usb_##name##_release(uint64_t token) \
 { \
     const struct ss_grant *g=ss_grant();if(!token||!g||!(g->devices&device))return -1; \
-    for(unsigned i=0;i<name##_SLOTS;++i)if(atomic_load_explicit(&name[i].lease.state,memory_order_acquire)==2&&name[i].lease.token==token){ \
-        atomic_store_explicit(&name[i].lease.state,3,memory_order_release);wake();return 1;} \
+    for(unsigned i=0;i<name##_SLOTS;++i)if(atomic_load_explicit(&name##_state(i),memory_order_acquire)==2&&name[i].value.token==token){ \
+        atomic_store_explicit(&name##_state(i),3,memory_order_release);wake();return 1;} \
     return -1; \
 }
 LEASE_FUNCTIONS(serial,ss_usb_serial_buffer,SS_DEVICE_USB_SERIAL)
@@ -165,14 +207,16 @@ int os_usb_service_camera_pin(uint64_t token,struct ss_usb_camera_frame *frame)
 {
     if(!frame||!token)return 0;
     for(unsigned i=0;i<camera_SLOTS;++i){unsigned held=2;
-        if(camera[i].lease.token==token&&atomic_compare_exchange_strong_explicit(&camera[i].lease.state,&held,4,memory_order_acq_rel,memory_order_acquire)){
+        if(atomic_load_explicit(&camera_states[i],memory_order_acquire)==held&&
+           camera[i].value.token==token&&
+           atomic_compare_exchange_strong_explicit(&camera_states[i],&held,4,memory_order_acq_rel,memory_order_acquire)){
             *frame=camera[i].value;return 1;}}
     return 0;
 }
 void os_usb_service_camera_unpin(uint64_t token)
 {
-    for(unsigned i=0;i<camera_SLOTS;++i)if(camera[i].lease.token==token&&atomic_load_explicit(&camera[i].lease.state,memory_order_acquire)==4)
-        atomic_store_explicit(&camera[i].lease.state,2,memory_order_release);
+    for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera_states[i],memory_order_acquire)==4&&camera[i].value.token==token)
+        atomic_store_explicit(&camera_states[i],2,memory_order_release);
 }
 int ss_usb_serial_write(uint64_t sequence,const void *data,size_t bytes)
 {
@@ -299,19 +343,25 @@ int os_usb_service_idle(void)
     unsigned state=atomic_load_explicit(&tx.state,memory_order_acquire);
     if(state==1||state==2)return 0;
     state=atomic_load_explicit(&config.state,memory_order_acquire);if(state==1||state==2)return 0;
-    for(unsigned i=0;i<serial_SLOTS;++i)if(atomic_load_explicit(&serial[i].lease.state,memory_order_acquire))return 0;
-    for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera[i].lease.state,memory_order_acquire))return 0;
+    for(unsigned i=0;i<serial_SLOTS;++i)if(atomic_load_explicit(&serial[i].state,memory_order_acquire))return 0;
+    for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera_states[i],memory_order_acquire))return 0;
     return 1;
 }
 unsigned os_usb_service_busy(void)
 {
     unsigned v=(atomic_load_explicit(&tx.state,memory_order_acquire)&3u)|(atomic_load_explicit(&config.state,memory_order_acquire)&3u)<<2;
-    for(unsigned i=0;i<serial_SLOTS;++i)if(atomic_load_explicit(&serial[i].lease.state,memory_order_acquire))v|=16u;
-    for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera[i].lease.state,memory_order_acquire))v|=32u;
+    for(unsigned i=0;i<serial_SLOTS;++i)if(atomic_load_explicit(&serial[i].state,memory_order_acquire))v|=16u;
+    for(unsigned i=0;i<camera_SLOTS;++i)if(atomic_load_explicit(&camera_states[i],memory_order_acquire))v|=32u;
     return v;
 }
 void os_usb_service_dispatch(void)
 {
+    if(atomic_load_explicit(&serial_open,memory_order_acquire)==SERIAL_OPEN_PENDING){
+        int r=!atomic_load_explicit(&retiring,memory_order_acquire)&&ops.serial_depth?
+            ops.serial_depth(context,serial_retained):-1;
+        atomic_store_explicit(&serial_open,r==1?SERIAL_OPEN_DONE:SERIAL_OPEN_FAILED,memory_order_release);
+        changed();
+    }
     if(atomic_load_explicit(&retiring,memory_order_acquire)){
         unsigned cfg=atomic_load_explicit(&config.state,memory_order_acquire);
         if(cfg==1){config.result=-1;atomic_store_explicit(&config.state,3,memory_order_release);changed();}
@@ -320,24 +370,26 @@ void os_usb_service_dispatch(void)
         /* A borrowed receive buffer may also be the pending transmit buffer. */
         if(state!=2){
             for(unsigned i=0;i<serial_SLOTS;++i){
-                unsigned held=atomic_load_explicit(&serial[i].lease.state,memory_order_acquire);
-                if(held==1||held==2)atomic_store_explicit(&serial[i].lease.state,3,memory_order_release);
+                unsigned held=atomic_load_explicit(&serial[i].state,memory_order_acquire);
+                if(held==1||held==2)atomic_store_explicit(&serial[i].state,3,memory_order_release);
             }
             for(unsigned i=0;i<camera_SLOTS;++i){
-                unsigned held=atomic_load_explicit(&camera[i].lease.state,memory_order_acquire);
-                if(held==1||held==2)atomic_store_explicit(&camera[i].lease.state,3,memory_order_release);
+                unsigned held=atomic_load_explicit(&camera_states[i],memory_order_acquire);
+                if(held==1||held==2)atomic_store_explicit(&camera_states[i],3,memory_order_release);
             }
         }
     }
     for(unsigned i=0;i<serial_SLOTS;++i){
-        if(atomic_load_explicit(&serial[i].lease.state,memory_order_acquire)==3){
-            if(ops.release)ops.release(context,SS_DEVICE_USB_SERIAL,serial[i].lease.token);
-            atomic_store_explicit(&serial[i].lease.state,0,memory_order_release);}
+        if(atomic_load_explicit(&serial[i].state,memory_order_acquire)==3){
+            const uint64_t token=serial[i].value.token;
+            /* Releasing the native view may immediately publish the next one. */
+            atomic_store_explicit(&serial[i].state,0,memory_order_release);
+            if(ops.release)ops.release(context,SS_DEVICE_USB_SERIAL,token);}
     }
     for(unsigned i=0;i<camera_SLOTS;++i){
-        if(atomic_load_explicit(&camera[i].lease.state,memory_order_acquire)==3){
-            if(ops.release)ops.release(context,SS_DEVICE_USB_CAMERA,camera[i].lease.token);
-            atomic_store_explicit(&camera[i].lease.state,0,memory_order_release);}
+        if(atomic_load_explicit(&camera_states[i],memory_order_acquire)==3){
+            if(ops.release)ops.release(context,SS_DEVICE_USB_CAMERA,camera[i].value.token);
+            atomic_store_explicit(&camera_states[i],0,memory_order_release);}
     }
     /* A queued request is claimed (1 to 2) before it reaches the host, so an application cancel that races the claim
      * either completes it unsent or finds it with the host. */

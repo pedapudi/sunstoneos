@@ -36,21 +36,21 @@ The source allocation contains the IOMMU tables, 8192 parameter bytes, and two
 guarded slots for still capture or four for the two-slot stream. The parameter
 allocation keeps its parameter page and 4096-byte guard. A separate CPU-owned
 allocation holds 2 * P output bytes, rounded to complete pages by the
-allocator. The table arena is 32768 bytes except for the largest mode, whose
-layout reserves 36864 bytes for five second-level tables.
+allocator. The arena contains a 16 KiB root and a 4 KiB leaf for each distinct 4 MiB
+window covered by the parameters and source slots.
 
 | Size | Plane payload | Slot including padding and guard | Still total | Stream total |
 | --- | ---: | ---: | ---: | ---: |
-| 160 by 120 | 19,200 | 24,576 | 131,072 | 180,224 |
-| 176 by 144 | 25,344 | 32,768 | 159,744 | 225,280 |
-| 320 by 240 | 76,800 | 81,920 | 360,448 | 524,288 |
-| 640 by 480 | 307,200 | 311,296 | 1,277,952 | 1,900,544 |
-| 720 by 480 | 345,600 | 352,256 | 1,437,696 | 2,142,208 |
-| 720 by 576 | 414,720 | 421,888 | 1,716,224 | 2,560,000 |
-| 1024 by 768 | 786,432 | 790,528 | 3,194,880 | 4,775,936 |
-| 1280 by 720 | 921,600 | 925,696 | 3,735,552 | 5,586,944 |
-| 1920 by 1080 | 2,073,600 | 2,080,768 | 8,351,744 | 12,513,280 |
-| 2592 by 1944 | 5,038,848 | 5,046,272 | 20,217,856 | 30,310,400 |
+| 160 by 120 | 19,200 | 24,576 | 118,784 | 167,936 |
+| 176 by 144 | 25,344 | 32,768 | 147,456 | 212,992 |
+| 320 by 240 | 76,800 | 81,920 | 348,160 | 512,000 |
+| 640 by 480 | 307,200 | 311,296 | 1,265,664 | 1,888,256 |
+| 720 by 480 | 345,600 | 352,256 | 1,425,408 | 2,129,920 |
+| 720 by 576 | 414,720 | 421,888 | 1,703,936 | 2,547,712 |
+| 1024 by 768 | 786,432 | 790,528 | 3,182,592 | 4,763,648 |
+| 1280 by 720 | 921,600 | 925,696 | 3,723,264 | 5,574,656 |
+| 1920 by 1080 | 2,073,600 | 2,080,768 | 8,339,456 | 12,505,088 |
+| 2592 by 1944 | 5,038,848 | 5,046,272 | 20,209,664 | 30,310,400 |
 
 Totals include tables, parameters, source slots, and page-rounded output. A
 compact pool may lose up to 12288 bytes more to the source allocation's 16 KiB
@@ -92,21 +92,13 @@ allocated physical spans with write-back attributes.
 
 ## IOMMU capacity
 
-`a733_iommu_build_sized` accepts only 32768 or 36864 bytes
-(`A733_IOMMU_LARGE_TABLE_BYTES`); `a733_iommu_build` is the 32768-byte,
-four-window wrapper. The arena length is recorded in the internal table
-binding, and validation, overlap checks, publication, and controller admission
-use that admitted length.
-
-Five fixed scratch slots bound window collection. A fifth window is a refusal
-through the wrapper; a sixth is a refusal through either API. Capacity, page
-and 16 KiB directory alignment, physical and IOVA overflow, aliases, table
-overlap, and output overlap are validated before the arena or binding changes.
-Canonical validation checks every directory and leaf word, including unused
-entries. The camera capture configuration carries the selected table capacity
-(32768 bytes when none is given), and the native publication callback requires
-that capacity and the allocated table address. Other IOMMU clients allocate and
-publish 32768 bytes.
+The camera mode starts on a 4 MiB IOVA boundary. Its table size is the
+16 KiB root plus 4 KiB for each window covered by the contiguous parameter
+and plane spans. Capture passes that reservation to `a733_iommu_build`.
+The builder checks addresses, span aliases and arena capacity before modifying
+the output or table memory. Validation checks every directory and leaf entry
+against the admitted spans. The native publication callback uses the admitted
+address and length.
 
 The reference is the Allwinner IOMMU v2 page-table implementation at Linux
 revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`: 34-bit IOVAs, a 22-bit
@@ -193,10 +185,9 @@ Compiled native still and stream paths run every size with the actual mode
 derivation, plane and slot layout, table builder and provider callbacks. They
 check complete output lengths and first and last payload bytes, including page
 tails, guard exclusion, a held slot, and refusal after an overdue DMA interval.
-The IOMMU fixture covers a fifth window, sixth-window refusal, table and span
-aliases, corrupted metadata and leaf entries, exact publication length and no
-output modification on refusal, and checks that representative camera, codec and
-display callers keep 32 KiB. The CPU memory fixture compares every EL1 and EL3
+The IOMMU fixture covers twelve spans in twelve windows, a span crossing a
+window boundary, high physical addresses, aliases and corrupted leaf entries.
+A short arena leaves the output unchanged. The CPU memory fixture compares every EL1 and EL3
 entry, permissions and exact pool preparation, and refuses a missing session
 admission or wrong endpoints. The default VGA, maximum still and maximum stream
 ELFs run profile, image and session admission, DDR-range binding, loader

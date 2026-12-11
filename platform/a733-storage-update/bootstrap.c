@@ -51,7 +51,7 @@ static int mmc_admit(void *p,const struct a733_mmc_platform_config *c,const stru
     const struct a733_mmc_platform_config *b=&n->boot.mmc;
     if(!a733_storage_native_live(n)||c!=&n->mmc.config||c->owner!=b->owner||c->handoff!=b->handoff||
        c->topology!=b->topology||c->deadline_us!=b->deadline_us||c->lifetime_deadline_us!=b->lifetime_deadline_us||
-       c->dma!=b->dma||c->kind!=b->kind||c->emmc_host!=b->emmc_host||c->sd_profile!=b->sd_profile||c->voltage_mask!=b->voltage_mask||
+       c->dma!=b->dma||c->dma_slots!=b->dma_slots||c->kind!=b->kind||c->emmc_host!=b->emmc_host||c->sd_profile!=b->sd_profile||c->voltage_mask!=b->voltage_mask||
        memcmp(c->fabric,b->fabric,sizeof(c->fabric))||memcmp(c->fabric_hz,b->fabric_hz,sizeof(c->fabric_hz))||
        memcmp(c->expected,b->expected,sizeof(c->expected))||memcmp(c->desired,b->desired,sizeof(c->desired))||
        t->owner!=c->owner)return -1;
@@ -61,7 +61,7 @@ static int mmc_admit(void *p,const struct a733_mmc_platform_config *c,const stru
     if(c->dma&&(c->dma!=(volatile struct sunxi_mmc_dma_descriptor *)__uncached_pool_start||
        (uintptr_t)__uncached_pool_start!=UINT32_C(0x41c00000)||
        (uintptr_t)__uncached_pool_end!=UINT32_C(0x41e00000)||
-       !dma_span((uintptr_t)c->dma,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(*c->dma),0x44)||
+       !dma_span((uintptr_t)c->dma,c->dma_slots*sizeof(*c->dma),0x44)||
        !dma_span((uintptr_t)n->service.readback,sizeof(n->service.readback),0xff)))return -1;
     return 1;
 }
@@ -95,15 +95,17 @@ int a733_storage_native_start(const struct a733_storage_native_boot *b,struct a7
        b->mmc.lifetime_deadline_us!=b->grant.deadline_us||
        b->mmc.deadline_us>b->grant.deadline_us||b->usb.deadline_us>b->grant.deadline_us||
        b->pmic.startup_deadline>b->grant.deadline_us||
-       b->mmc.dma||!b->mmc.owner||!b->usb.owner||!b->pmic.owner||b->mmc.owner==b->usb.owner||
+       b->mmc.dma||b->mmc.dma_slots||!b->mmc.owner||!b->usb.owner||!b->pmic.owner||b->mmc.owner==b->usb.owner||
        b->mmc.owner==b->pmic.owner||b->usb.owner==b->pmic.owner)return 0;
     if(b->usb_supply_uv[0]!=3300000||b->usb_supply_uv[1]!=3300000||
        b->usb_supply_uv[2]<500000||b->usb_supply_uv[2]>1820000||
        b->usb_supply_uv[3]<500000||b->usb_supply_uv[3]>1500000||
        b->usb_supply_uv[2]<=b->usb_supply_uv[3])return 0;
     n->boot=*b;n->maintenance=maintenance;
-    if(b->mmc.kind==SUNXI_MMC_SD&&b->mmc.sd_profile==SUNXI_MMC_SD_HIGH_SPEED4)
+    if(b->mmc.kind==SUNXI_MMC_SD&&b->mmc.sd_profile==SUNXI_MMC_SD_HIGH_SPEED4) {
         n->boot.mmc.dma=(volatile struct sunxi_mmc_dma_descriptor *)__uncached_pool_start;
+        n->boot.mmc.dma_slots=SUNXI_MMC_DMA_SLOTS(sizeof n->service.readback);
+    }
     n->transfer=*transfer;n->transfer.storage=&n->boot.grant;
     atomic_init(&n->active,0);atomic_init(&n->failed,0);
     atomic_init(&n->service_ready,0);
@@ -116,7 +118,11 @@ int a733_storage_native_start(const struct a733_storage_native_boot *b,struct a7
     for(unsigned i=0;i<4;++i)atomic_init(&n->transport.accepted_hash[i],0);
     struct a733_native_usb_config providers={.identity=b->identity,.pmic=b->pmic,.pins=b->pins,.usb=b->usb};
     memcpy(providers.usb_supply_uv,b->usb_supply_uv,sizeof(providers.usb_supply_uv));
-    if(!a733_native_usb_init(&n->providers,&providers,providers_live,providers_fail,n))return 0;
+    /* USB0 and SD host supplies. */
+    static struct a733_rail_holder rail_holders[2];
+    /* PMIC, USB0 and SD host. */
+    static struct a733_clock_holder clock_holders[3];
+    if(!a733_native_usb_init(&n->providers,&providers,providers_live,providers_fail,n,A733_RAIL_HOLDERS(rail_holders),A733_CLOCK_HOLDERS(clock_holders)))return 0;
     TaskFunction_t functions[3]={a733_storage_native_pmic_task,a733_storage_native_worker_task,a733_storage_native_usb_task};
     const char *names[3]={"storage-pmic","storage","storage-usb"};
     for(unsigned i=0;i<3;++i) {

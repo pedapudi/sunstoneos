@@ -20,10 +20,9 @@ int hevc_storage_init(struct hevc_storage *s,struct device_memory_pool *wb,struc
   if(!i){s->table=(void *)e.cpu;table=e.physical;}
   else{memset((void *)e.cpu,0xa5,n);s->buffers[i-1]=(void *)(e.cpu+4096);physical[i-1]=e.physical+4096;}
  }
- struct a733_iommu_span spans[HEVC_BUFFERS];
  for(unsigned i=0;i<HEVC_BUFFERS;++i){s->job.buffers[i]=(struct a733_hevc_span){iova[i],capacity[i]};
-  spans[i]=(struct a733_iommu_span){iova[i],physical[i],capacity[i],i<2?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};}
- return a733_iommu_build(&s->tables,s->table,table,spans,HEVC_BUFFERS)==1;
+  s->spans[i]=(struct a733_iommu_span){iova[i],physical[i],capacity[i],i<2?A733_IOMMU_READ:A733_IOMMU_READ|A733_IOMMU_WRITE};}
+ return a733_iommu_build(&s->tables,s->table,32768,table,s->spans,HEVC_BUFFERS)==1;
 }
 int hevc_storage_guards(const struct hevc_storage *s)
 {

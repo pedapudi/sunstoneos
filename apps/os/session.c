@@ -212,10 +212,14 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     size_t jpeg_bytes=0;const struct a733_jpeg_session *jpeg=os_session_extent(raw,SS_EXTENT_JPEG,&jpeg_bytes);
     if(!jpeg||jpeg_bytes!=sizeof(*jpeg)||memcmp(&jpeg->board,&out->board,sizeof(out->board))||
        jpeg->magic!=A733_JPEG_SESSION_MAGIC||jpeg->version!=4||jpeg->bytes!=sizeof(*jpeg)||
-       !jpeg->owner||!jpeg->authority||jpeg->pck_client>=16||jpeg->pck_client==out->board.pck_client||
+       !jpeg->owner||!jpeg->authority||jpeg->pck_client>UINT32_MAX||jpeg->pck_client==out->board.pck_client||
        jpeg->module!=A733_VIDEO_VENDOR_MODULE||jpeg->module_hz!=A733_VIDEO_VENDOR_HZ||
        jpeg->supply_uv!=800000||jpeg->supply_rail!=A733_RAIL_DCDC2||
        jpeg->iommu_gates[0]!=0x10007||jpeg->iommu_gates[1]!=0x10007)REFUSE(A733_DECODE_EXTENT);
+    if((out->granted&OS_GRANT_NPU)&&jpeg->pck_client==out->npu.pck_client)REFUSE(A733_DECODE_EXTENT);
+#ifdef SUNSTONE_A733_OS_GPU
+    if(jpeg->pck_client==OS_GPU_CLIENT)REFUSE(A733_DECODE_EXTENT);
+#endif
     const uint64_t owners[]={out->board.pmic_owner,out->board.usb0_owner,out->board.typec_owner,
         out->board.usb2_owner,out->thermal_owner,out->board.latch_owner,out->board.latch_m_owner};
     for(unsigned i=0;i<sizeof(owners)/sizeof(owners[0]);++i)if(jpeg->owner==owners[i])REFUSE(A733_DECODE_EXTENT);

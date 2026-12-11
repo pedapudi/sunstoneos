@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 void de_reference(const struct a733_de_config *, const uint32_t *, const uint32_t *, unsigned);
+enum { MODEL_RING_SLOTS = 7 };
 static struct model {
     uint32_t regs[0x2ac000/4], initial[0x8200/4];
     struct a733_de *driver;
@@ -19,7 +20,7 @@ static struct model {
     unsigned replay, status_reads, frame_period, stuck_clear, polls, races4, races17;
     /* Ring model: each slot has an immutable content stamp and
      * the stamp of the slot the RCQ selected. */
-    uint32_t stamp[A733_DE_RING_SLOTS], shown;
+    uint32_t stamp[MODEL_RING_SLOTS], shown;
     /* Published command pages that admission checks before START. */
     const void *ring_pages;
 } m;
@@ -88,7 +89,7 @@ static int rcq_submit(void *ctx)
      * UCH3 layer0 low address and latches RCQ_FINISH. */
     uint64_t header=*reg(A733_DE_BASE+0x8154),base=m.driver->config.surface.device_address;
     uint64_t f=m.driver->replay_frame_bytes,n=m.driver->replay_slots;
-    assert(n>=2 && n<=A733_DE_RING_SLOTS && header>=base+n*f && (header-base-n*f)%4096==0);
+    assert(n>=2 && n<=MODEL_RING_SLOTS && header>=base+n*f && (header-base-n*f)%4096==0);
     unsigned slot=(unsigned)((header-base-n*f)/4096);assert(slot<n && slot==m.driver->replay_slot);
     *reg(A733_DE_BASE+0x221010)=(uint32_t)(base+slot*f);m.shown=m.stamp[slot];
     *reg(A733_DE_BASE+0x8144)|=4;return op();
@@ -215,7 +216,7 @@ static void ready_readback(void)
     assert(m.regs[0x8140/4]==0 && d.config.surface.owner==97);
     puts("PASS DE unreadable/timed READY, checked stable fields and configuration-only ARMED");
 }
-static _Alignas(4096) uint8_t ring_pages[A733_DE_RING_SLOTS*4096];
+static _Alignas(4096) uint8_t ring_pages[MODEL_RING_SLOTS*4096];
 /* TV0 initialization over a mapping with a declared ring frame size, or the
  * two-slot bank when frame is zero. A declared ring publishes its pages. */
 static int ring_init(struct a733_de *d,uint64_t mapped,uint64_t frame,int (*submit)(void *))
@@ -225,14 +226,14 @@ static int ring_init(struct a733_de *d,uint64_t mapped,uint64_t frame,int (*subm
         .surface={.device_address=0x50000000,.mapped_bytes=mapped,.owner=97,.pitch=2560},
         .output=A733_DE_TV0_RGB565,.ring_frame_bytes=frame};
     memset(ring_pages,0x5a,sizeof(ring_pages));m.ring_pages=ring_pages;
-    if(frame && mapped%(frame+4096)==0 && mapped/(frame+4096)<=A733_DE_RING_SLOTS)
+    if(frame && mapped%(frame+4096)==0 && mapped/(frame+4096)<=MODEL_RING_SLOTS)
         (void)a733_de_ring_build(ring_pages,0x50000000,frame,(unsigned)(mapped/(frame+4096)));
     return a733_de_init(d,&c,100000);
 }
 static void ring_setup(struct a733_de *d,uint64_t mapped,uint64_t frame)
 {
     assert(ring_init(d,mapped,frame,rcq_submit));drive(d);assert(d->state==A733_DE_READY);
-    for(unsigned slot=0;slot<A733_DE_RING_SLOTS;slot++)m.stamp[slot]=slot+1;
+    for(unsigned slot=0;slot<MODEL_RING_SLOTS;slot++)m.stamp[slot]=slot+1;
     assert(a733_de_request(d,A733_DE_START,m.now+10000));drive(d);assert(d->state==A733_DE_ARMED);
     m.inactive=0;m.replay=1;
 }
@@ -271,7 +272,7 @@ static void replays(void)
 static unsigned writable(const struct a733_de *d,uint64_t f)
 {
     unsigned mask=0;
-    for(unsigned slot=0;slot<=A733_DE_RING_SLOTS;slot++)mask|=(unsigned)a733_de_replay_writable(d,slot,f)<<slot;
+    for(unsigned slot=0;slot<=MODEL_RING_SLOTS;slot++)mask|=(unsigned)a733_de_replay_writable(d,slot,f)<<slot;
     return mask;
 }
 static void rings(void)
@@ -279,7 +280,7 @@ static void rings(void)
     /* f is the page-rounded 1280x720 RGB565 frame. */
     const uint64_t f=1843200,base=0x50000000;
     uint8_t *pages=ring_pages;
-    for(unsigned n=2;n<=A733_DE_RING_SLOTS;n++){
+    for(unsigned n=2;n<=MODEL_RING_SLOTS;n++){
         memset(pages,0x5a,sizeof(ring_pages));
         assert(a733_de_ring_build(pages,base,f,n) && a733_de_ring_valid(pages,base,f,n));
         const uint32_t *w=(const uint32_t *)(pages+(n-1)*4096);
@@ -290,7 +291,7 @@ static void rings(void)
     assert(a733_de_replay_build(pages,base,f) && a733_de_ring_valid(pages,base,f,2) && a733_de_replay_valid(pages,base,f));
     /* Slot counts, alignment and the 4 GiB queue boundary are refused. */
     memset(pages,0x5a,sizeof(ring_pages));
-    assert(!a733_de_ring_build(pages,base,f,1) && !a733_de_ring_build(pages,base,f,A733_DE_RING_SLOTS+1));
+    assert(!a733_de_ring_build(pages,base,f,1) && !a733_de_ring_build(pages,base,f,1u << 20));
     assert(!a733_de_ring_build(pages,base+4,f,3) && !a733_de_ring_build(pages,base,f+4,3));
     assert(!a733_de_ring_build(pages+64,base,f,3) && !a733_de_ring_build(pages,0,f,3));
     assert(!a733_de_ring_build(pages,UINT64_C(0x100000000)-3*(f+4096)+4096,f,3));
@@ -298,9 +299,9 @@ static void rings(void)
 
     struct a733_de d={0};
     assert(!a733_de_replay_writable(NULL,0,f) && !a733_de_replay_writable(&d,0,f));
-    /* The two-slot bank fixed by its mapping, and declared rings of two to
-     * four slots. */
-    for(unsigned k=1;k<=A733_DE_RING_SLOTS;k++){
+    /* The two-slot bank fixed by its mapping, and declared rings of two through
+     * seven slots. */
+    for(unsigned k=1;k<=MODEL_RING_SLOTS;k++){
         unsigned n=k<2?2:k;
         ring_setup(&d,n*(f+4096),k<2?0:f);m.frame_period=3;
         /* START selects slot 0. No published slot may be rewritten. */
@@ -337,10 +338,10 @@ static void rings(void)
         assert(a733_de_request(&d,A733_DE_STOP,m.now+10000));drive(&d);
         assert(d.state==A733_DE_DISABLED_RETAINED && !writable(&d,f) && !a733_de_replay_request(&d,0,f,m.now+10000));
     }
-    /* Initialization refuses a declared ring with one or five slots, a
+    /* Initialization refuses a declared ring with one slot or a ring crossing 4 GiB, a
      * mapping that is not a whole ring, a frame smaller than the padded
      * surface, a frame that is not page aligned, or no RCQ submission. */
-    assert(!ring_init(&d,f+4096,f,rcq_submit) && !ring_init(&d,5*(f+4096),f,rcq_submit));
+    assert(!ring_init(&d,f+4096,f,rcq_submit) && !ring_init(&d,(UINT64_C(1)<<32),f,rcq_submit));
     assert(!ring_init(&d,3*(f+4096)+4096,f,rcq_submit) && !ring_init(&d,3*f,f-4096,rcq_submit));
     assert(!ring_init(&d,3*(f+4100),f+4,rcq_submit) && !ring_init(&d,3*(f+4096),f,0));
     /* Admission refuses START over command pages that do not match the
@@ -383,6 +384,6 @@ int main(void)
     images();puts("four full source image/lifecycle comparisons and address/timing rejection cases passed");
     faults();puts("ownership, active RCQ, bypass, uncertain write, readback, deadline and reentry cases passed");
     replays();puts("replay with free-running frame-end, persistent frame-end, ignored clear and stale RCQ_FINISH cases passed");
-    rings();puts("two- to four-slot immutable replay, rewrite refusal, configured ring geometry, alternative-reading and fault/stop refusal cases passed");
+    rings();puts("two- to seven-slot immutable replay, rewrite refusal, configured ring geometry, alternative-reading and fault/stop refusal cases passed");
     return 0;
 }

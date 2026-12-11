@@ -146,7 +146,7 @@ int a733_ce_entropy_native_init(struct a733_ce_entropy *s,const struct a733_ce_c
     if (!s || s->initialized || !c || !platform || !registry || !token ||
         !(a733_ce_capabilities(c->profile)&A733_CE_CAP_TRNG) ||
         !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c)) || !a733_ranges_disjoint(s,sizeof(*s),platform,sizeof(*platform)) ||
-        !a733_ranges_disjoint(s,sizeof(*s),registry,sizeof(*registry)) || !a733_ranges_disjoint(s,sizeof(*s),token,sizeof(*token))) return 0;
+        !a733_clock_storage_disjoint(registry,s,sizeof(*s)) || !a733_ranges_disjoint(s,sizeof(*s),token,sizeof(*token))) return 0;
     /* Check attach's pool placement first, so a refusal binds nothing. */
     struct device_memory_pool *pool=a733_memory_reservations_init();
     if (!pool || !a733_ranges_disjoint(s,sizeof(*s),pool,sizeof(*pool)) ||

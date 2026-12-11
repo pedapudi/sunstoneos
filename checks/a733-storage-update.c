@@ -30,7 +30,7 @@ static unsigned sd_profile,sd_width;
 static uint8_t sd_scr[8]={2,5},sd_switch[64];
 /* This model adds only the maintenance composition's DMA path; descriptor
  * completion/reset/error qualification belongs to storage-read-idmac.py. */
-static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_DESCRIPTORS];
+static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_SLOTS(A733_STORAGE_CHUNK)];
 static unsigned dma_enabled,dma_pending,dma_completed,dma_reads,dma_before,dma_after,dma_failure;
 static uint64_t dma_first,write_deadline;
 static unsigned dma_bytes;
@@ -40,7 +40,7 @@ static int update_sync(void *v,uint8_t *buffer,size_t bytes,unsigned phase)
     assert(m.platform.core.borrowed==buffer&&m.platform.core.borrowed_bytes==bytes);
     if(phase==SUNXI_MMC_DMA_BEFORE) {
         assert(!dma_pending&&!m.card.reg[0x80/4]);++dma_before;
-        assert(a733_mmc_dma_chain(descriptors,buffer,bytes,(uint32_t)bytes));
+        assert(a733_mmc_dma_chain(descriptors,sizeof descriptors / sizeof *descriptors,buffer,bytes,(uint32_t)bytes));
         if(dma_failure==1)return 0;
     } else {
         assert(phase==SUNXI_MMC_DMA_AFTER&&dma_pending&&dma_completed);
@@ -128,7 +128,7 @@ static int update_write(void *v,uintptr_t address,uint32_t value)
         assert((c->reg[0]&(1u<<5))&&!(c->reg[0]&(1u<<31))&&c->reg[0x80/4]==0x82);
         assert(c->reg[0x84/4]==(uint32_t)((uintptr_t)descriptors>>2));
         dma_bytes=c->reg[0x14/4];dma_first=(uint64_t)c->reg[0x1c/4]*512;
-        assert(a733_mmc_dma_chain(descriptors,service.readback,dma_bytes,dma_bytes));
+        assert(a733_mmc_dma_chain(descriptors,sizeof descriptors / sizeof *descriptors,service.readback,dma_bytes,dma_bytes));
         if(service.state==A733_STORAGE_VERIFY_WAIT)assert(write_deadline==service.operation_deadline);
         assert(dma_before==dma_reads+1&&!dma_pending);++dma_reads;dma_pending=1;dma_completed=0;
         c->reg[0x18/4]=value&~(1u<<31);c->reg[0x38/4]=4;c->reg[0x20/4]=0x900;
@@ -223,7 +223,8 @@ int main(int argc,char **argv)
     field(m.card.csd,48,22,(uint32_t)(g.sectors/1024-1));
     dma_enabled=!strncmp(argv[4],"dma",3);
     dma_failure=!strcmp(argv[4],"dma-before")?1:!strcmp(argv[4],"dma-after")?2:!strcmp(argv[4],"dma-loss")?3:!strcmp(argv[4],"dma-deadline")?4:0;
-    sd_profile=(dma_enabled||!strcmp(argv[4],"hs"))?SUNXI_MMC_SD_HIGH_SPEED4:SUNXI_MMC_SD_LEGACY;
+    int short_budget=!strcmp(argv[4],"pio-short")||!strcmp(argv[4],"hs-short");
+    sd_profile=(dma_enabled||!strncmp(argv[4],"hs",2))?SUNXI_MMC_SD_HIGH_SPEED4:SUNXI_MMC_SD_LEGACY;
     if(sd_profile) {
         /* Switch class, 25 MHz TRAN_SPEED, PERI0 400 MHz output and PF0-5 routing. */
         field(m.card.csd,84,12,21|(1u<<10));field(m.card.csd,96,8,0x32);
@@ -233,7 +234,7 @@ int main(int argc,char **argv)
         struct a733_mmc_platform_config c=m.platform.config;c.sd_profile=SUNXI_MMC_SD_HIGH_SPEED4;
         for(unsigned i=0;i<7;++i)c.desired[i].function=i<6?2:0;
         struct a733_mmc_platform_ops ops=m.platform.ops;
-        if(dma_enabled){c.dma=descriptors;ops.dma_sync=update_sync;}
+        if(dma_enabled){c.dma=descriptors;c.dma_slots=sizeof descriptors / sizeof *descriptors;ops.dma_sync=update_sync;}
         memset(&m.platform,0,sizeof(m.platform));
         assert(a733_mmc_platform_init(&m.platform,&c,&ops,&m,&m.power.clocks,&m.power.pins,&m.power.rails,&m.power.provider));
     }
@@ -276,6 +277,8 @@ int main(int argc,char **argv)
             n=(uint32_t)bytes;assert(fwrite(&n,1,4,stdout)==4&&fwrite(response,1,bytes,stdout)==bytes&&!fflush(stdout));
             continue;
         }
+        if(short_budget&&operation==A733_STORAGE_BACKUP&&service.read_blocks==0)
+            m.power.now=g.deadline_us-850000u;
         assert(a733_storage_channel_submit(&channel,request,n));
         for(unsigned i=0;i<30000&&!atomic_load(&channel.lost);++i) {
             progress();if(a733_storage_channel_response(&channel,response,sizeof(response),&bytes))break;
@@ -292,7 +295,7 @@ int main(int argc,char **argv)
         assert(bytes);n=(uint32_t)bytes;assert(fwrite(&n,1,4,stdout)==4&&fwrite(response,1,bytes,stdout)==bytes&&!fflush(stdout));
     }
     if(dma_enabled&&!dma_failure)assert(dma_before==dma_reads&&dma_reads==dma_after&&!dma_pending);
-    fprintf(stderr,"dma_reads=%u clean=%u invalidate=%u stride=%u\n",dma_reads,dma_before,dma_after,dma_enabled?64u:8u);
+    fprintf(stderr,"dma_reads=%u clean=%u invalidate=%u stride=%u\n",dma_reads,dma_before,dma_after,64u);
     save_file(argv[3],card_media,media_bytes);fprintf(stderr,"commands=%u fifo_words=%u programming_polls=%u retained=%u model_us=%llu\n",issued,fifo_writes,
         programming_polls,service.state==A733_STORAGE_RETAINED,(unsigned long long)m.power.now);
     return 0;

@@ -89,7 +89,8 @@ static int wrapping(void)
 
 static int rings(int wrapped_only)
 {
-    _Alignas(4096) uint8_t pages[4*4096], saved[sizeof(pages)];
+    enum { tested_slots = 7 };
+    _Alignas(4096) uint8_t pages[tested_slots*4096], saved[sizeof(pages)];
     const uint64_t base=0x10000000, frame=16384;
     void *wrapped=(void *)(UINTPTR_MAX-(uintptr_t)4095);
     for (unsigned n=2; n<=4; ++n) {
@@ -99,7 +100,7 @@ static int rings(int wrapped_only)
     REQUIRE(!a733_de_replay_build(wrapped, base, frame));
     REQUIRE(!a733_de_replay_valid(wrapped, base, frame));
     if (wrapped_only) return 0;
-    for (unsigned n=2; n<=4; ++n) {
+    for (unsigned n=2; n<=tested_slots; ++n) {
         memset(pages, 0xa5, sizeof(pages));
         REQUIRE(a733_de_ring_build(pages, base, frame, n));
         for (unsigned slot=0; slot<n; ++slot) {
@@ -119,13 +120,15 @@ static int rings(int wrapped_only)
     }
     REQUIRE(a733_de_replay_build(pages, base, frame));
     REQUIRE(a733_de_replay_valid(pages, base, frame));
-    for (unsigned n=0; n<=5; ++n) if (n<2 || n>4) {
+    const unsigned refused[] = {0, 1, (UINT64_C(0x100000000) - base)/(frame+4096)+1};
+    for (unsigned i=0; i<sizeof(refused)/sizeof(refused[0]); ++i) {
+        unsigned n = refused[i];
         memcpy(saved, pages, sizeof(pages));
         REQUIRE(!a733_de_ring_build(pages, base, frame, n));
         REQUIRE(!a733_de_ring_valid(pages, base, frame, n));
         REQUIRE(!memcmp(pages, saved, sizeof(pages)));
     }
-    puts("PASS display rings: two to four slots, legacy wrappers, bounds and immutable validation");
+    puts("PASS display rings: two to seven slots, legacy wrappers, bounds and immutable validation");
     return 0;
 }
 

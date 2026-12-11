@@ -76,9 +76,7 @@ static int start(void *context,const struct sunstone_camera_mode *mode,uint64_t 
     if(s->fault || s->stopping || !mode || !before_deadline(s,deadline))return -1;
     if(s->started)return matches(&s->active,mode)?1:-1;
     if(s->starting && (!matches(&s->active,mode) || deadline!=s->start_deadline))return -1;
-    /* Mode search is setup-only. Frame acquire/release inspect at most the
-     * three fixed lease slots and never search modes or USB descriptors. */
-    for(unsigned i=0;i<SUNSTONE_UVC_FRAMES;i++)if(s->held[i].frame)return -1;
+    for(unsigned i=0;i<s->stream->frames;i++)if(s->stream->frame[i].state==2)return -1;
     for(unsigned i=0;i<s->catalog->modes;i++){
         struct sunstone_uvc_mode selected;
         if(!select_interval(s->catalog,i,mode,&selected))continue;
@@ -96,15 +94,10 @@ static int next(void *context,struct sunstone_camera_frame *view,uint64_t deadli
     if(s->fault || s->stopping || !view || !s->started || !s->stream->connected ||
        !before_deadline(s,deadline))return -1;
     if(s->token==UINT64_MAX){s->fault=1;return -1;}
-    unsigned slot;
-    for(slot=0;slot<SUNSTONE_UVC_FRAMES;slot++)if(!s->held[slot].frame)break;
-    if(slot==SUNSTONE_UVC_FRAMES)return 0;
-    const struct sunstone_uvc_frame *frame=sunstone_uvc_acquire(s->stream);
+    struct sunstone_uvc_frame *frame=sunstone_uvc_acquire(s->stream);
     if(!frame)return 0;
-    s->held[slot].frame=frame;
-    s->held[slot].generation=frame->generation;s->held[slot].sequence=frame->sequence;
-    s->held[slot].token=++s->token;
-    if(sunstone_uvc_camera_view(frame,&s->active,s->token,view)!=1){s->fault=1;return -1;}
+    frame->ticket=++s->token;
+    if(sunstone_uvc_camera_view(frame,&s->active,frame->ticket,view)!=1){s->fault=1;return -1;}
     return 1;
 }
 static int release(void *context,uint64_t token,uint64_t deadline)
@@ -113,10 +106,12 @@ static int release(void *context,uint64_t token,uint64_t deadline)
     if(!token || !before_deadline(s,deadline))return -1;
     /* Release remains available after detach/stop/fault. A stale ticket never
      * releases a later frame at the same address. */
-    for(unsigned i=0;i<SUNSTONE_UVC_FRAMES;i++)if(s->held[i].frame && s->held[i].token==token){
-        if(sunstone_uvc_release_ticket(s->stream,s->held[i].frame,
-            s->held[i].generation,s->held[i].sequence)!=0){s->fault=1;return -1;}
-        s->held[i].frame=NULL;return 1;
+    for(unsigned i=0;i<s->stream->frames;i++){
+        struct sunstone_uvc_frame *f=&s->stream->frame[i];
+        if(f->state==2&&f->ticket==token){
+            if(sunstone_uvc_release(s->stream,f)!=0){s->fault=1;return -1;}
+            return 1;
+        }
     }
     return -1;
 }

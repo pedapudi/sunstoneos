@@ -14,8 +14,8 @@
 #include "fat32_rw.h"
 #include "fat32_dir.h"
 
+/* Number of buffers supplied to the legacy ss_fs_init entry point. */
 #define SS_FS_MAX_FILES 8u
-#define SS_FS_PATH_MAX 256u
 
 /* open flags (the values newlib uses on AArch64 bare metal) */
 #define SS_O_RDONLY 0x0000
@@ -29,36 +29,38 @@
 #define SS_SEEK_CUR 1
 #define SS_SEEK_END 2
 
-struct ss_fs_file {
-    struct fwr_file file;
-    struct fwr_cursor cursor;    /* the read position: sequential reads do not rescan the directory or the chain */
-    char path[SS_FS_PATH_MAX];
-    uint64_t position;
-    uint8_t *buffer;
-    uint8_t used, writable, readable;
-};
+struct ss_fs_file;
 
 struct ss_fs {
     struct fwr_volume *volume;
-    struct ss_fs_file files[SS_FS_MAX_FILES];
-    uint8_t *pool;               /* SS_FS_MAX_FILES buffers of buffer_bytes each */
+    struct ss_fs_file **files;
+    struct ss_fs_file *writers;
+    size_t file_slots, open_files;
+    uint8_t *pool;
+    size_t pool_buffers;
     size_t buffer_bytes;
-    unsigned file_limit;         /* descriptors that can be open at once: SS_FS_MAX_FILES, or fewer to need fewer buffers */
     uint64_t prealloc_default;   /* clusters reserved when a file is created, in bytes; 0: none */
 };
 
 struct ss_stat { uint64_t size; int is_directory; };
 
-/* pool holds SS_FS_MAX_FILES buffers of buffer_bytes (a multiple of 512, two allocation units advised). */
+/* Legacy initializer for a pool of SS_FS_MAX_FILES buffers. */
 int ss_fs_init(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes);
-/* The same for a pool of `files` buffers (1 to SS_FS_MAX_FILES): at most that many descriptors are open at once, and a descriptor opened
- * only for reading takes one too. Size buffer_bytes so that the caller never fills it while the card writes the run before it: a
- * flush run is one allocation unit, the card takes 0.35 to 0.75 s for a 4 MiB unit (measured, docs/sd-card.md section 11), so
- * buffer_bytes >= unit + producer_rate * 0.75 s; 16 MiB holds an 8 MB/s producer through the slowest run measured. */
-int ss_fs_init_files(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes, unsigned files);
+/* Supply an optional pool of pool_buffers write buffers, each buffer_bytes long.
+ * Write opens use the pool first, then allocate from the heap. Read-only opens
+ * allocate only their descriptor and path. Close all descriptors before
+ * reinitializing the filesystem. The buffer size is a multiple of 512.
+ * To sustain a producer while a flush is in flight, allow one allocation unit
+ * plus the bytes produced during its slowest write. See docs/sd-card.md §11. */
+int ss_fs_init_files(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes, unsigned pool_buffers);
 
+/* The FAT directory format stores up to 255 UTF-16 units per long component.
+ * The path is walked one component at a time and retained in the open record.
+ * See Microsoft FAT Specification, p. 33.
+ * https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf#page=33 */
 int ss_open(struct ss_fs *, const char *path, int flags);
-/* Blocking write for a task that may wait for the card: accepts all n bytes, flushing as the buffer fills. */
+/* Blocking write that flushes as the buffer fills. Returns a short write if the
+ * FAT file size field can represent only part of the request. */
 ssize_t ss_write(struct ss_fs *, int fd, const void *data, size_t n);
 /* Real-time write: copies into the buffer and returns the number accepted (0 when full, which a
  * caller treats as would-block). It never touches the card. */

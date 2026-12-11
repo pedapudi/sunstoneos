@@ -119,7 +119,8 @@ int main(int argc,char**argv)
         uint64_t version=ids[test<3?test:0];
         struct model m={.fail=fail};setup(&m,version);
         if(test==17){m.osc=0x983fb0f7;m.ccu[0]=0xf8675f00;} /* N=96, M=104. */
-        struct a733_clock_leases clocks={0};assert(a733_clock_leases_init(&clocks,now,&m));
+        static struct a733_clock_holder clock_holders[2];
+        struct a733_clock_leases clocks={0};assert(a733_clock_leases_init(&clocks,now,&m,A733_CLOCK_HOLDERS(clock_holders)));
         struct a733_gpu_resource_manager power={0};struct a733_gpu_resource_ops po={now,read_any,unused_update,unused_rail};
         assert(a733_gpu_resources_init(&power,&po,&m));
         struct a733_gpu_power_resources ready;uint64_t power_token=0;
@@ -184,7 +185,7 @@ int main(int argc,char**argv)
             unsigned accesses=m.reads+m.writes;
             assert(a733_video_jpeg_poll(&run)==-1&&m.reads+m.writes==accesses);
         }
-        assert(clocks.slots[0].id==c.clock.id&&power.leases[2].token==power_token);
+        assert(clocks.holders[0].token.id==c.clock.id&&power.leases[2].token==power_token);
     }
     free(bytes);puts("PASS: native VE binding model, real token authentication, identity-before-reset, reset delay, retained faults and independent drain, 24/26MHz DCXO reference admission and DCXO/reference refusals, transient registry contention and retained persistent contention. No devices accessed.");
 }

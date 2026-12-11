@@ -879,7 +879,7 @@ int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_start
 {
     a733_clock_mask_t shared;
     if(!privileged() || xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED || !s || s->initialized ||
-       !c || !p || !c->owner || !c->deadline_us || c->pck_client>=A733_GPU_RESOURCE_CLIENTS ||
+       !c || !p || !c->owner || !c->deadline_us || !a733_gpu_resources_client(p->pck,c->pck_client) ||
        !a733_npu_platform_scopes(&c->fabric,&shared) ||
        !p->counter || !p->counter->initialized || !p->clocks || !p->clocks->initialized ||
        !p->locks || !p->locks->initialized || !p->pck || !p->rails || !p->domains ||

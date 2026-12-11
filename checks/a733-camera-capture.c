@@ -288,7 +288,7 @@ static void setup(unsigned port){
     struct a733_camera_capture_config c={
         .ops={now,global_acquire,handoff,packet_quiet},.context=&model,
         .memory={{parameters,0x48000000,0x50000000,4096},{y_cpu,0x48010000,0x50100000,SPAN},{uv_cpu,0x48080000,0x50200000,SPAN}},
-        .table_words=table,.table_physical=0x4f000000,.frame_id=19,
+        .table_words=table,.table_bytes=sizeof(table),.table_physical=0x4f000000,.frame_id=19,
         .receiver={(uint8_t)port,(uint8_t)port,42,(uint8_t)(port?7:2),324000000},.mode=ov5640_vga_mode,
         .sensor_bus=&bus,.sensor_drivers=camera_sensor_drivers,.sensor_driver_count=camera_sensor_driver_count,
         .color_bars=(int)port,

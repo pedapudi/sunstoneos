@@ -42,7 +42,7 @@ static int mappings(void)
  if(!memory(0x04020000,0x304,0,2))return 0;
  if(dma_profile()&&((uintptr_t)__uncached_pool_start!=UINT32_C(0x41c00000)||
     (uintptr_t)__uncached_pool_end!=UINT32_C(0x41e00000)||
-    !memory((uintptr_t)__uncached_pool_start,SUNXI_MMC_DMA_DESCRIPTORS*sizeof(struct sunxi_mmc_dma_descriptor),0x44,3)))return 0;
+    !memory((uintptr_t)__uncached_pool_start,SUNXI_MMC_DMA_SLOTS(STORAGE_READ_OUTPUT)*sizeof(struct sunxi_mmc_dma_descriptor),0x44,3)))return 0;
 #endif
  static const uintptr_t a[]={0x02002d00,0x02002d0c,0x02002500,0x02002580,0x02002588,
  0x020000f0,0x02000344,0x03400118,0x03400218,0x03400318};
@@ -70,6 +70,7 @@ static int construct(void)
 #else
  .kind=SUNXI_MMC_SD,.sd_profile=storage_read.session.sd_profile,
  .dma=dma_profile()?(volatile struct sunxi_mmc_dma_descriptor *)__uncached_pool_start:NULL,
+ .dma_slots=dma_profile()?SUNXI_MMC_DMA_SLOTS(STORAGE_READ_OUTPUT):0,
 #endif
  .voltage_mask=storage_read.session.voltage_mask};
  memcpy(storage_read.config.fabric,board.session.fabric,sizeof(storage_read.config.fabric));

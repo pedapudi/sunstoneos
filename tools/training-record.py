@@ -26,8 +26,11 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from card_ddr_layout import (HELPER_FIRST, HELPER_LIMIT, RECORD_HEADER_BYTES,
+                             RECORD_LIMIT, SECTOR)
 MAGIC = b"AS73DTRN"
-VERSION, HEADER_SIZE, SECTOR = 1, 128, 512
+VERSION, HEADER_SIZE = 1, RECORD_HEADER_BYTES
 PLAN_KIND = "a733-training-record-plan"
 BOOT0_SHA256 = "829ea8e3b65d71a02f2d0e094bc073de3a10869f948f62db49dbf023d07fabe3"
 # restore-set-v5.json is the reviewed analysis whose register profile (kind_diff) the restore builds and the records pin;
@@ -37,7 +40,6 @@ RESTORE_SET_SHA256 = "7c8ae56d522515bc50acce99793436dfaed75805a33b6b87aa7c8e4681
 PROFILE_SHA256 = "03b5a2880bfc3a68c8ae006c92e9b4543b7b3a2a5851e7159cf1e313d6705ac1"
 CAPTURE_LAYOUT_SHA256 = "c7a012ca80a27eb6c666d4db0f9e5e10dbfefa23b1ba30ff08eac3206f594b2d"
 PARAMETERS = 0x831f8
-RECORD_LIMIT = 0x6000
 
 
 def restore_set(path):
@@ -406,7 +408,7 @@ def validate_standby_plan(slots, plan, units, fd, directory):
 def validate_helper_plan(slots, plan, units, directory):
     """Admit only identical helper copies in the reserved subextents."""
     size = plan.get('helper_bytes')
-    if set(units) != {'A', 'B'} or type(size) is not int or not 0 < size <= 32768:
+    if set(units) != {'A', 'B'} or type(size) is not int or not 0 < size <= HELPER_LIMIT:
         raise ValueError('Helper plan requires paired units and a bounded image')
     writes = plan['writes']
     if [w['name'] for w in writes] != ['helper-A', 'helper-B']:
@@ -414,7 +416,7 @@ def validate_helper_plan(slots, plan, units, directory):
     copies = []
     for name, write in zip('AB', writes):
         data = Path(directory, write['file']).read_bytes()
-        if (write['first_sector'] != units[name]['first']+64
+        if (write['first_sector'] != units[name]['first']+HELPER_FIRST
                 or write['sectors'] != (size+511)//512 or len(data) != write['sectors']*512
                 or slots.sha(data[:size]) != plan.get('helper_sha256') or any(data[size:])):
             raise ValueError('Helper plan violates its identity or reserved extent')

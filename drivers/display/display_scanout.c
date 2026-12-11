@@ -177,7 +177,8 @@ static int begin_leaf(struct display_scanout *s)
     case DISPLAY_PREPARE_DE: {
         struct a733_de_config c = {.ops={de_admit,read32,write32,barrier,clock_read,rcq_submit},.context=s,.lease=id,
             .timing=s->request.timing,.surface={s->ownership.frame.device_address,s->ownership.frame.mapped_bytes,
-                                             s->ownership.frame.id,s->ownership.frame.pitch}};
+                                             s->ownership.frame.id,s->ownership.frame.pitch},
+            .ring_frame_bytes=s->request.ring_frame_bytes};
         return a733_de_init(&s->de,&c,s->deadline);
     }
     case DISPLAY_START_DE: return a733_de_request(&s->de,A733_DE_START,s->deadline);

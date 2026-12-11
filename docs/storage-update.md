@@ -45,7 +45,12 @@ changes several ranges needs one backup and one write session for each.
 - a plan from `boot-slots.py plan` or `boot-slots.py rollback`, with its files;
 - the boot-slot allocation record that assigns the slot regions;
 - an ordinary-file image of the card's current contents;
-- a card record that identifies the card and the board that holds it.
+- a card record that identifies the card and the board that holds it;
+- for schema 2, the read-only SD backup probe's `run/output.bin`, supplied
+  as `--sd-status-report`. The planner checks the report's CID and sector
+  capacity against the card record. It compares the larger default or UHS
+  allocation unit in the raw ACMD13 response with the allocation and records
+  the report's SHA-256. [Read-only SD backup probe](../apps/sd-backup-probe/README.md)
 
 The card record is a JSON object with `kind` 1 (SD), `host` 0 (SDC0), `cid`
 as four 32-bit words, `sectors` equal to the image size, and `target` with the
@@ -62,7 +67,7 @@ SunstoneOS owns these regions of a microSD boot card:
 | 16384 | Slot B header | Fixed layout |
 | 32800..40959 | Monitor TOC1 package | Fixed layout |
 | Slot A and slot B regions, at or beyond 40960 | Slot payloads | Boot-slot allocation record |
-| One or two separate 4 MiB units at or beyond 40960, when allocated | DRAM training record copies | Boot-slot allocation record, legacy `training_record` or paired `training_records` |
+| One or two separate extents at or beyond 40960, when allocated | DRAM training record copies | Boot-slot allocation record, single `training_record` or paired `training_records` |
 
 No session writes any other sector. In particular, sectors 0..15 hold the
 partition table, and the 4 MiB unit at sectors 24576..32767 holds the backup
@@ -75,9 +80,11 @@ writes `record-payload`, `record-header` and `record-invalidate` must lie in
 the allocation's training-record unit; an allocation without that unit
 refuses them. The record plan lists the payload before the header, so its
 sessions update the header last
-([restore design](designs/dram-training-restore.md#the-record-has-its-own-4-mib-unit-on-the-card)).
-The unit shares no 4 MiB unit with a slot header, so a record session never
-endangers slot fallback. `checks/training-record.py` covers these plans.
+([restore design](designs/dram-training-restore.md#card-training-records-have-reserved-extents)).
+For schema 2, the planner checks that the target card's reported allocation
+units place each record apart from slot and partition writes. Historical
+schema 1 records use their fixed 4 MiB layout. `checks/training-record.py`
+covers these plans.
 
 Paired allocations use `training_records` with exactly copies A and B and
 cannot also contain the legacy field. `training-record.py plan-standby`
@@ -133,8 +140,9 @@ again.
 ## Backup bytes precede write admission
 
 The service reads the granted range through the actual MMC platform in chunks
-of at most 64 sectors (32 KiB) with SD high-speed DMA, or eight sectors with
-PIO. It hashes the complete stream while the platform retains
+of up to 64 sectors (32 KiB), the payload capacity of the BACKUP response.
+The DMA profile also checks its registered descriptor capacity. The service
+hashes the complete stream while the platform retains
 exclusive controller ownership. Each response binds its sequence and range
 offset and includes a chunk digest.
 
@@ -200,24 +208,20 @@ Profile two uses DMA for the readback after its one-sector PIO write, sharing
 the original write deadline. No profile has
 been used with physical media.
 
-The native maintenance image uses descriptor DMA for reads at SD profile two,
-with BACKUP batches of up to 64 sectors. Other profiles retain eight-sector
-PIO reads; at profile zero their bus time is about 85 ms, within the one-second
-request deadline. INFO carries the encoded grant followed by the admitted
-sector count as a little-endian 32-bit word. The host uses that stride and
-refuses a missing or zero count, or one above 64. The existing USB stream sends
-each response through its 2 KiB FIFO. A response includes 72 bytes of framing,
-so it ends with a short packet.
+The native maintenance image uses descriptor DMA for reads at SD profile two.
+Other profiles use PIO. At 400 kHz on one data line, a sector takes 10.285 ms
+on the wire. The PIO stride budgets the 100 ms access interval before each
+sector, the transfer at the active clock and width, and command traffic for
+read, stop and end-of-card status. At that clock the command budget is 2.693 ms,
+so nine sectors fit the one-second request. INFO carries the encoded grant
+and the stride as a little-endian 32-bit word. The host uses the same stride
+throughout the backup. The service refuses a chunk whose time would exceed the
+remaining session time. The USB stream sends each response through its 2 KiB
+FIFO. A response includes 72 bytes of framing, so it ends with a short packet.
+[SD Physical Layer Simplified Specification 9.10 §§4.4 and 4.6.2.1](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
 
-A 1 MiB backup needs 32 read requests at the DMA stride instead of 256 at the
-PIO stride. Four permanent read/response buffers grow by 112 KiB in total;
-limiting the two request buffers to their unchanged 632-byte maximum saves
-7,040 bytes. The USB task streams responses through the same 2 KiB FIFO in
-bounded progress bursts. Using the core's full 256-sector capacity would
-quadruple those four buffers; the 64-sector batch reduces host round trips
-without that allocation. These are source and model operation counts, not
-measured card or USB throughput. Hashing and three payload copies per response
-remain unchanged.
+A 1 MiB backup requires 32 requests at the full response capacity. The DMA
+profile registers descriptors for that capacity and one terminator.
 
 A WRITE request carries one sector at every profile. A conforming SDXC card may
 stay busy programming one block for 500 ms, and the maintenance watchdog fixes
@@ -286,14 +290,15 @@ card model that stays in programming state for 500 ms after each CMD24 completes
 a two-sector update; one that stays busy for one second retains the first write
 as uncertain.
 A PIO profile-two case extends the card model with the SD capability and switch
-commands. It runs a 20-sector backup in chunks of eight, eight and four
-sectors, then an update and a restoration of the same range. Host cases check
+commands. It runs a 20-sector backup in three commands, then an update and a
+restoration of the same range. Host cases check
 that the BACKUP stride comes from INFO and that a zero, oversized or missing
 count refuses.
 The focused `checks/a733-storage-update.py --dma-only` selection runs a
 67-sector DMA backup in batches of 64 and three, followed by 67 one-sector PIO
 writes with DMA readback. It checks cache failure, transport loss and deadline
-retention, and preserves the eight-sector PIO stride. The linked maintenance
+retention, the same 67-sector read with PIO, and an eight-sector PIO tail with
+850 ms remaining at the legacy and high-speed bus rates. The linked maintenance
 image's private DMA admission/cache adapter and USB task (mapped pages,
 supplied-pointer refusal, both request bounds, a 32 KiB streamed response and
 final-IN progress publication) have no retained image check. These checks

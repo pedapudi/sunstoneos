@@ -2,7 +2,7 @@
 #define SUNSTONE_A733_STORAGE_UPDATE_H
 #include "a733_mmc_platform.h"
 #include "a733_storage_digest.h"
-/* INFO selects 64 sectors for admitted SD DMA, eight for PIO. */
+/* Maximum response data for a BACKUP request. */
 #define A733_STORAGE_READ_BLOCKS 64u
 #define A733_STORAGE_CHUNK (A733_STORAGE_READ_BLOCKS*512u)
 #define A733_STORAGE_WRITE_BYTES 512u /* WRITE carries exactly one sector. */

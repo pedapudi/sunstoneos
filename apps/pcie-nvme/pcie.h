@@ -11,6 +11,7 @@ struct pcie_application {
  struct a733_pcie_config config;
  struct a733_pcie_ops operations;
  struct a733_pcie_nvme nvme;
+ struct a733_pcie_nvme_read_state read;
  struct a733_pcie_nvme_identity identity;
  uint8_t data[A733_PCIE_NVME_BYTES];
  StaticTask_t task;StackType_t stack[2048];TaskHandle_t handle;

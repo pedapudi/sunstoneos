@@ -223,6 +223,133 @@ void sfq_functional(struct sfq_env *e, struct sfq_result *r)
     tick(e);
 }
 
+static int64_t limit_result(struct sfq_env *e, struct sfq_limit_result *r,
+                            enum sfq_limit_operation op, uint64_t start, int64_t rc)
+{
+    uint64_t elapsed = e->ticks() - start;
+    struct sfq_limit_timing *timing = &r->timing[op];
+    ++timing->calls;
+    timing->ticks += elapsed;
+    if (elapsed > timing->max_ticks) timing->max_ticks = elapsed;
+    tick(e);
+    return rc;
+}
+
+static int io_size(ssize_t actual, size_t expected)
+{
+    return actual < 0 ? (int)actual : (size_t)actual != expected ? -EIO : 0;
+}
+
+#define TIMED(op, call) (start = e->ticks(), limit_result(e, r, op, start, (call)))
+#define TRY(op, call) do { \
+    rc = (int)TIMED(op, call); \
+    if (rc < 0) { r->error_operation = (op) + 1; goto cleanup; } \
+} while (0)
+
+int sfq_limits(struct sfq_env *e, struct sfq_limit_result *r)
+{
+    static const char root[] = "/sdk-limit-check";
+    static const char file[] = "/a.bin";
+    enum { COMPONENT_BYTES = 255 };
+    char path[sizeof root + COMPONENT_BYTES + sizeof file];
+    char *suffix = path + sizeof root + COMPONENT_BYTES;
+    memcpy(path, root, sizeof root - 1);
+    path[sizeof root - 1] = '/';
+    memset(path + sizeof root, 'd', COMPONENT_BYTES);
+    memcpy(suffix, file, sizeof file);
+    r->path_bytes = strlen(path);
+    _Static_assert(sizeof path - 1 > 256, "exercise a path beyond the old SDK limit");
+
+    int fd[SFQ_LIMIT_FILES];
+    for (unsigned j = 0; j < SFQ_LIMIT_FILES; ++j) fd[j] = -1;
+    unsigned i = 0;
+    int root_created = 0, child_created = 0, rc;
+    uint64_t start;
+    TRY(SFQ_LIMIT_MKDIR, ss_mkdir(e->fs, root));
+    root_created = 1;
+    *suffix = '\0';
+    TRY(SFQ_LIMIT_MKDIR, ss_mkdir(e->fs, path));
+    child_created = 1;
+    *suffix = '/';
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
+        suffix[1] = (char)('a' + i);
+        TRY(SFQ_LIMIT_OPEN, ss_open(e->fs, path, SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL));
+        fd[i] = rc;
+        ++r->writers;
+    }
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
+        size_t n = i ? FWR_SECTOR : SFQ_LIMIT_BYTES;
+        sfq_fill(src(e), i, 0, n);
+        TRY(SFQ_LIMIT_WRITE, io_size(ss_write(e->fs, fd[i], src(e), n), n));
+        r->written_bytes += n;
+        TRY(SFQ_LIMIT_SYNC, ss_fsync(e->fs, fd[i]));
+    }
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
+        int closing = fd[i];
+        fd[i] = -1;
+        TRY(SFQ_LIMIT_CLOSE, ss_close(e->fs, closing));
+    }
+    TRY(SFQ_LIMIT_REMOUNT, remount(e));
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
+        suffix[1] = (char)('a' + i);
+        TRY(SFQ_LIMIT_REOPEN, ss_open(e->fs, path, SS_O_RDONLY));
+        fd[i] = rc;
+        ++r->readers;
+    }
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
+        size_t n = i ? FWR_SECTOR : SFQ_LIMIT_BYTES;
+        TRY(SFQ_LIMIT_READ, io_size(ss_read(e->fs, fd[i], dst(e), n), n));
+        sfq_fill(src(e), i, 0, n);
+        if (memcmp(src(e), dst(e), n)) {
+            r->error_operation = SFQ_LIMIT_READ + 1;
+            rc = -EIO;
+            goto cleanup;
+        }
+        r->read_bytes += n;
+        TRY(SFQ_LIMIT_EOF, io_size(ss_read(e->fs, fd[i], dst(e), 1), 0));
+    }
+    rc = 0;
+cleanup:
+    if (rc) {
+        r->error_file = i;
+        r->error_errno = (uint64_t)-rc;
+        if (r->error_operation == SFQ_LIMIT_REMOUNT + 1) return rc;
+    }
+    for (i = 0; i < SFQ_LIMIT_FILES; ++i) {
+        if (fd[i] < 0) continue;
+        int closed = (int)TIMED(SFQ_LIMIT_READ_CLOSE, ss_close(e->fs, fd[i]));
+        if (!rc && closed < 0) {
+            r->error_operation = SFQ_LIMIT_READ_CLOSE + 1;
+            r->error_file = i;
+            r->error_errno = (uint64_t)-closed;
+            rc = closed;
+        }
+    }
+    int unlink_error = 0;
+    for (i = 0; i < r->writers; ++i) {
+        suffix[1] = (char)('a' + i);
+        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_unlink(e->fs, path));
+        if (!unlink_error && unlinked < 0) unlink_error = unlinked;
+    }
+    *suffix = '\0';
+    if (child_created) {
+        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_unlink(e->fs, path));
+        if (!unlink_error && unlinked < 0) unlink_error = unlinked;
+    }
+    if (root_created) {
+        int unlinked = (int)TIMED(SFQ_LIMIT_UNLINK, ss_unlink(e->fs, root));
+        if (!unlink_error && unlinked < 0) unlink_error = unlinked;
+    }
+    if (!rc && unlink_error) {
+        r->error_operation = SFQ_LIMIT_UNLINK + 1;
+        r->error_errno = (uint64_t)-unlink_error;
+        rc = unlink_error;
+    }
+    return rc;
+}
+#undef TRY
+#undef TIMED
+
 /* --- throughput -------------------------------------------------------------------------------------------------------------- */
 static uint32_t latency[SFQ_MAX_REQUESTS];
 static void sort_ticks(uint32_t *v, unsigned n)

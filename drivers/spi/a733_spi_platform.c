@@ -150,7 +150,7 @@ int a733_spi_platform_init(struct a733_spi_platform *s,const struct a733_spi_pla
        c->format.lanes>2||c->format.dma>1||(c->format.dma&&!a733_spi_dma_request(c->format.port))||
        a733_spi_plan(c->format.port,c->format.max_hz,&plan)||
        !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c))||!a733_ranges_disjoint(s,sizeof(*s),o,sizeof(*o))||
-       !a733_ranges_disjoint(s,sizeof(*s),registry,sizeof(*registry))||!a733_ranges_disjoint(s,sizeof(*s),pins,sizeof(*pins)))return 0;
+       !a733_clock_storage_disjoint(registry,s,sizeof(*s))||!a733_ranges_disjoint(s,sizeof(*s),pins,sizeof(*pins)))return 0;
     unsigned numbers[]={route.clock,route.mosi,route.miso,route.cs};
     for(unsigned i=0;i<4;i++) {
         if((c->expected[i].function!=0&&c->expected[i].function!=15)||c->desired[i].function!=route.function||
@@ -347,7 +347,7 @@ enum a733_spi_platform_result a733_spi_platform_submit(struct a733_spi_platform 
     const void *buffers[]={t->tx,t->rx};size_t lengths[]={t->tx_bytes,t->rx_bytes};
     for(unsigned i=0;i<2;i++)if(lengths[i]&&!t->dma&&
         (!a733_ranges_disjoint(s,sizeof(*s),buffers[i],lengths[i])||
-         !a733_ranges_disjoint(s->registry,sizeof(*s->registry),buffers[i],lengths[i])||
+         !a733_clock_storage_disjoint(s->registry,buffers[i],lengths[i])||
          !a733_ranges_disjoint(s->pins,sizeof(*s->pins),buffers[i],lengths[i])))return INVALID;
     return command(s,t,deadline,0);
 }
