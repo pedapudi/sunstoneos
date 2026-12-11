@@ -220,7 +220,7 @@ void NPU_IRQ_HANDLER(void)
      * directly notifies its waiting client. Errors mask this same source. */
     if(binding.service && binding.service->direct) {
         BaseType_t woken=pdFALSE;
-        binding.service->direct->irq(binding.service->direct->context,&woken);
+        SS_STACK_CALL(npu_service_direct.irq, binding.service->direct->irq)(binding.service->direct->context, &woken);
         if(atomic_load_explicit(&binding.service->signals->irq_pending,memory_order_acquire)) {
             if(!gicv3_spi_mask(&source))binding.fault=1;
             binding.masked=1;

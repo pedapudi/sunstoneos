@@ -1,4 +1,5 @@
 #include "npu_idle.h"
+#include "sunstone_stack_callbacks.h"
 #include <stddef.h>
 
 static uint64_t us_ticks(const struct npu_idle *p, uint64_t us)
@@ -12,21 +13,21 @@ void npu_idle_retain(struct npu_idle *p, unsigned site, uint32_t offset, uint32_
 static int health(struct npu_idle *p)
 {
     if (p->phase == NPU_IDLE_RETAINED) return 0;
-    if (p->ops.health(p->context) == 1) return 1;
+    if (SS_STACK_CALL(npu_idle_ops.health, p->ops.health)(p->context) == 1) return 1;
     npu_idle_retain(p, NPU_IDLE_HEALTH, 0, 0, 1); return 0;
 }
 static int read_reg(struct npu_idle *p, uint32_t offset, uint32_t *value)
 {
     *value = 0;
     if (!health(p)) return 0;
-    if (p->ops.read(p->context, offset, value) == 1) return 1;
+    if (SS_STACK_CALL(npu_idle_ops.read, p->ops.read)(p->context, offset, value) == 1) return 1;
     npu_idle_retain(p, NPU_IDLE_READ, offset, *value, 0); return 0;
 }
 static int write_reg(struct npu_idle *p, uint32_t offset, uint32_t value)
 {
     if (!health(p)) return 0;
     ++p->counters.writes;
-    if (p->ops.write(p->context, offset, value) == 1) return 1;
+    if (SS_STACK_CALL(npu_idle_ops.write, p->ops.write)(p->context, offset, value) == 1) return 1;
     npu_idle_retain(p, NPU_IDLE_WRITE, offset, value, 0); return 0;
 }
 /* The vendor's delay begins after the completed pulse-low write. Ceiling
@@ -38,11 +39,12 @@ static int settle(struct npu_idle *p, uint64_t start, uint64_t budget_start)
     const uint64_t hold = us_ticks(p, 1),
         limit = us_ticks(p, p->strict ? p->part->resume_us : p->part->hard_us);
     for (unsigned i = 0; i < 100000; ++i) {
-        const uint64_t now = p->ops.now(p->context);
+        const uint64_t now = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context);
         if (now - budget_start > limit) break;
         if (now - start >= hold) return health(p);
     }
-    npu_idle_retain(p, NPU_IDLE_SETTLE, 0, (uint32_t)(p->ops.now(p->context) - start), (uint32_t)hold);
+    const uint64_t now = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context);
+    npu_idle_retain(p, NPU_IDLE_SETTLE, 0, (uint32_t)(now - start), (uint32_t)hold);
     return 0;
 }
 /* The vendor's idle test (vip_drv_hardware.c:1045-1076): every unit's bit set
@@ -63,7 +65,7 @@ int npu_idle_init(struct npu_idle *p, const struct npu_idle_part *part, const st
     p->ops = *ops; p->part = part; p->context = context; p->frequency = frequency;
     p->enabled = enabled; p->strict = strict; p->phase = NPU_IDLE_ON;
     p->step = NPU_IDLE_STEP_NONE; p->initialized = 1;
-    p->idle_since = p->ops.now(context);
+    p->idle_since = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(context);
     return health(p) ? 1 : -1;
 }
 void npu_idle_completed(struct npu_idle *p, uint64_t now)
@@ -84,7 +86,7 @@ int npu_idle_eligible(const struct npu_idle *p, uint64_t now)
 int npu_idle_gate(struct npu_idle *p)
 {
     if (!p || !p->initialized || p->phase == NPU_IDLE_RETAINED) return -1;
-    if (!npu_idle_eligible(p, p->ops.now(p->context))) return 0;
+    if (!npu_idle_eligible(p, SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context))) return 0;
     if (!health(p)) return -1;
     if (!p->enabled) {
         ++p->counters.controls; return 0;
@@ -107,13 +109,13 @@ int npu_idle_gate(struct npu_idle *p)
     if (!idle_mask(p, part->status, part->full_idle, NPU_IDLE_FULL_IDLE, &status)) return -1;
     p->observed.gate_status = status;
     p->gate_value = value & ~held; p->shader_value = shader & ~part->shader_pulse;
-    const uint64_t began = p->ops.now(p->context);
+    const uint64_t began = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context);
     if (!write_reg(p, part->clock, p->gate_value | held) ||
         !write_reg(p, part->clock, p->gate_value | part->clock_gate)) return -1;
-    const uint64_t completed = p->ops.now(p->context);
+    const uint64_t completed = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context);
     if (!settle(p, completed, began)) return -1;
     p->phase = NPU_IDLE_SUSPENDED; p->step = NPU_IDLE_STEP_NONE;
-    p->gated_since = p->ops.now(p->context);
+    p->gated_since = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context);
     ++p->counters.gates; return 1;
 }
 static void deviation(struct npu_idle *p)
@@ -127,7 +129,7 @@ int npu_idle_resume(struct npu_idle *p)
     if (!p || !p->initialized || p->phase == NPU_IDLE_RETAINED) return -1;
     if (p->phase == NPU_IDLE_ON) return 1;
     const struct npu_idle_part *part = p->part;
-    const uint64_t began = p->ops.now(p->context);
+    const uint64_t began = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context);
     p->step = NPU_IDLE_STEP_RESUME;
     if (!health(p)) return -1;
     /* The vendor reads +0x000 (the only read while the clocks are suspended),
@@ -139,7 +141,7 @@ int npu_idle_resume(struct npu_idle *p)
     if (entry != (p->gate_value | part->clock_gate)) p->observed.deviation |= NPU_IDLE_DEV_RESUME_ENTRY;
     const uint32_t base = entry & ~(part->clock_pulse | part->clock_gate);
     if (!write_reg(p, part->clock, base | part->clock_pulse) || !write_reg(p, part->clock, base)) return -1;
-    if (!settle(p, p->ops.now(p->context), began)) return -1;
+    if (!settle(p, SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context), began)) return -1;
     uint32_t clock, shader;
     if (!read_reg(p, part->clock, &clock)) return -1;
     p->observed.resume_clock = clock;
@@ -162,7 +164,7 @@ int npu_idle_resume(struct npu_idle *p)
     if ((status & part->full_idle) != part->full_idle) p->observed.deviation |= NPU_IDLE_DEV_RESUME_STATUS;
     if (clock_after != clock || shader_after != (shader & ~part->shader_pulse))
         p->observed.deviation |= NPU_IDLE_DEV_RESUME_CLOCK | NPU_IDLE_DEV_RESUME_SHADER;
-    const uint64_t now = p->ops.now(p->context), elapsed = now - began,
+    const uint64_t now = SS_STACK_CALL(npu_idle_ops.now, p->ops.now)(p->context), elapsed = now - began,
         budget = us_ticks(p, part->resume_us);
     p->counters.gated_ticks += began - p->gated_since;
     p->counters.resume_ticks += elapsed;
