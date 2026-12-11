@@ -5,18 +5,27 @@
 #include "task.h"
 #include <string.h>
 
-extern const struct gpu_queue_program *const control, *const tiled_pristine;
-extern const struct gpu_queue_program *const tiled_overlay, *const tiled_predicated, *const tiled_indexed;
-
 enum {
     OUTPUT, WEIGHTS0, WEIGHTS1, ACTIVATION, LEASES,
     TILE = 16, LANES = 32, TAG_BYTES = 131072,
     REGION_WEIGHTS0 = 0, REGION_WEIGHTS1 = 1, REGION_CASES = 2,
     JOB_US = 60000,
 };
+#ifdef SUNSTONE_GPU_LINEAR_REPLAY_LAYOUT
+extern const struct gpu_queue_program *const tiled_indexed, *const unpacked_moves, *const unpacked_forwarded;
+static const struct gpu_queue_program *const *const programs[] = {
+    &tiled_indexed, &unpacked_moves, &unpacked_forwarded,
+};
+static const char result_magic[] = "GLR2";
+#else
+extern const struct gpu_queue_program *const control, *const tiled_pristine;
+extern const struct gpu_queue_program *const tiled_overlay, *const tiled_predicated, *const tiled_indexed;
+
 static const struct gpu_queue_program *const *const programs[] = {
     &control, &tiled_pristine, &tiled_overlay, &tiled_predicated, &tiled_indexed,
 };
+static const char result_magic[] = "GLR1";
+#endif
 #define WAIT pdMS_TO_TICKS(1000)
 
 struct replay_case {
@@ -56,9 +65,9 @@ static unsigned tags(const struct replay_case *c)
     return groups(c->rows) * groups(c->channels) * c->projections * LANES;
 }
 
-static unsigned width(const struct replay_case *c, unsigned variant)
+static unsigned width(const struct replay_case *c, int full_range)
 {
-    return c->depth > 512 || (variant && c->depth == 512) ? 8 : 4;
+    return c->depth > 512 || (full_range && c->depth == 512) ? 8 : 4;
 }
 
 static int submit(struct gpu_queue_context context, const struct gpu_queue_job *job,
@@ -169,7 +178,7 @@ void gpu_linear_replay_main(const struct ss_grant *grant)
     const unsigned char *output = output_mem;
     int16_t *activation = input_mem;
     struct replay_result *result = result_mem;
-    memcpy(result->magic, "GLR1", 4);
+    memcpy(result->magic, result_magic, sizeof(result->magic));
     result->programs = variants;
     result->shapes = trace->shapes;
 
@@ -187,10 +196,11 @@ void gpu_linear_replay_main(const struct ss_grant *grant)
             config.program = *programs[variant];
             check(gpu_queue_context_create(&config, WAIT, &context, NULL), 8);
         }
+        const int full_range = config.program->abi == GPU_QUEUE_ABI_LOCAL;
         for (unsigned i = 0; i < trace->jobs; ++i) {
             const struct replay_case *c = &trace->case_data[i];
             const unsigned count = c->rows * c->channels * c->projections;
-            const unsigned sum_bytes = width(c, variant);
+            const unsigned sum_bytes = width(c, full_range);
             const unsigned tag_count = tags(c);
             struct shape_result *row = &result->row[variant * trace->shapes + c->shape];
             if (row->rows && (row->rows != c->rows || row->depth != c->depth ||
@@ -200,7 +210,7 @@ void gpu_linear_replay_main(const struct ss_grant *grant)
             row->depth = c->depth;
             row->channels = c->channels;
             row->projections = c->projections;
-            if (i == trace->boundary && !variant)
+            if (i == trace->boundary && !full_range)
                 continue;
             for (unsigned r = 0; r < c->rows; ++r)
                 for (unsigned k = 0; k < c->depth; ++k)

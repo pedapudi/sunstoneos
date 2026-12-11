@@ -104,6 +104,7 @@ int os_npu_queued(void);
 int os_npu_observed(void);
 struct npu_runtime *os_npu_queue_runtime(void);
 int os_npu_queue_begin(void);
+int os_npu_queue_load_wait(void);
 void os_npu_queue_end(void);
 int os_npu_queue_sdk_bind(void);
 int os_npu_queue_prepare_edges(struct npu_runtime *);

@@ -124,6 +124,11 @@ static int query(const struct sunstone_uvc_ops *o, uint8_t iface,
                       (uint8_t)(n >> 8)};
   return o->control(o->context, setup, p, n) == (int)n ? 0 : -1;
 }
+/* SET_CONFIGURATION selects alternate zero. USB 2.0 section 9.4.10
+ * permits a default-only interface to STALL SET_INTERFACE. */
+static int select_alternate(const struct sunstone_uvc_alt *alt) {
+  return alt->type != 2 || alt->alt != 0;
+}
 int sunstone_uvc_negotiate(const struct sunstone_uvc_ops *o,
                            const struct sunstone_uvc_catalog *c,
                            const struct sunstone_uvc_mode *m,
@@ -159,7 +164,7 @@ int sunstone_uvc_negotiate(const struct sunstone_uvc_ops *o,
   if (query(o, m->interface, 1, 2, p, n))
     return -1;
   uint8_t setup[8] = {1, 11, a->alt, 0, m->interface, 0, 0, 0};
-  if (o->control(o->context, setup, 0, 0) != 0)
+  if (select_alternate(a) && o->control(o->context, setup, 0, 0) != 0)
     return -1;
   *maximum = bytes;
   return 0;
@@ -409,7 +414,7 @@ int sunstone_uvc_negotiate_complete(struct sunstone_uvc_negotiation *n,
     async_setup(n, 1, 2);
     return 1;
   }
-  if (n->phase == 3) {
+  if (n->phase == 3 && select_alternate(&n->alt)) {
     uint8_t setup[8] = {1, 11, n->alt.alt, 0, n->mode.interface, 0, 0, 0};
     memcpy(n->setup, setup, 8);
     n->length = 0;

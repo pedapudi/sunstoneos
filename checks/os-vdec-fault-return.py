@@ -413,9 +413,9 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
-    if decode == 'run':
+    if decode in ('run', 'attach-retained'):
         return decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder,
-                               unit_field)
+                               unit_field, attach_result=-2 if decode == 'attach-retained' else 1)
     if row_wait:
         return row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call=lambda: call(
             image.address('os_video_decode_task', UNIT), 0, stack=STACKS + 0x40000), ccu=ccu, others=others, vd=vd,
@@ -439,7 +439,6 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         # Masters 6 and 7 attached; the executor waiting for completion (timeout) or done (drained).
         put(vd + layout['attached'], 1)
         put(vd + layout['run.state'], enums['A733_VIDEO_JPEG_DONE' if decode == 'drained' else 'A733_VIDEO_JPEG_WAIT'])
-        put(vd + layout['decoded'], 1)
     if decode == 'drained':
         put(vd + layout['dev.phase'], enums['OS_DEVICE_OPEN'])
     else:
@@ -528,7 +527,8 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     }
 
 
-def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field):
+def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field,
+                    attach_result=1):
     """The service's decode, from an OPEN service whose decoder is started (as after run 6b3ec3f5's open), through
     the image's own do_decode, executor, binding and INTID 81 handler, then the application's close. The IOMMU owner
     and the allocator are answered by hooks; the decoder model completes at the trigger, and the planes are filled
@@ -557,7 +557,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     put(decoder + L['a733_video_decoder']['version'], VERSION_E0 << 32 | VERSION_E4, 8)
     put(vd + layout['initialized'], 1)
     put(vd + layout['dev.phase'], enums['OS_DEVICE_OPEN'])
-    alloc = {'next': ARENA, 'iova': IOVA_BASE, 'spans': [], 'scans': []}
+    alloc = {'next': ARENA, 'iova': IOVA_BASE, 'spans': [], 'scans': [], 'cache': [], 'events': []}
 
     def owner_memory(m):
         n, align = m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1)
@@ -576,6 +576,30 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         masters, spans, count = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         alloc['spans'] = [(masters, *(get(spans + 32 * i + 8 * k, 8) for k in range(3)), get(spans + 32 * i + 24))
                           for i in range(count)]
+        ret(m, attach_result)
+
+    def span_arg(m):
+        address = m.reg_read(UC_ARM64_REG_X0)
+        return (0xc0, *(get(address + 8 * k, 8) for k in range(3)), get(address + 24))
+
+    def unmap(m):
+        span = span_arg(m)
+        alloc['events'].append('unmap')
+        alloc['spans'].remove(span)
+        ret(m, 1)
+
+    def remap(m):
+        span = span_arg(m)
+        alloc['events'].append('map')
+        alloc['spans'][:] = sorted([*alloc['spans'], span], key=lambda item: item[1])
+        ret(m, 1)
+
+    def release(m):
+        alloc['events'].append('release')
+        ret(m, 1)
+
+    def cache(m):
+        alloc['cache'].append(tuple(m.reg_read(x) for x in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)))
         ret(m, 1)
 
     def scan(m):
@@ -585,76 +609,108 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
 
     for symbol, callback in (('os_large_slot', lambda m: ret(m, slots + 0x80 * m.reg_read(UC_ARM64_REG_X0))),
                              ('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
-                             ('os_iommu_attach', attach), ('os_iommu_scan', scan)):
+                             ('os_iommu_attach', attach), ('os_iommu_scan', scan),
+                             ('os_iommu_unmap', unmap), ('os_iommu_map', remap),
+                             ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
     job = vd + layout['job']
     for field, value, n in (('input_region', 0, 4), ('output_region', 1, 4), ('input_offset', 0, 8),
                             ('output_offset', 0, 8), ('input_bytes', len(jpeg), 4), ('output_bytes', host.PIXELS, 4)):
         put(job + layout['job.' + field] - layout['job'], value, n)
-    put(vd + layout['op'], enums['DECODE_OP']); put(vd + layout['request'], enums['POSTED'])
     task = image.address('os_video_decode_task', UNIT)
     problems = []
+    put(vd + layout['job.output_bytes'], 1)
+    put(vd + layout['op'], enums['DECODE_OP']); put(vd + layout['request'], enums['POSTED'])
     state['slice_done'] = False
     call(task, 0, stack=STACKS + 0x40000)
+    if get(vd + layout['result']) != 0xffffffff or get(vd + layout['request']) != enums['DONE'] or alloc['spans']:
+        problems.append('a short output must be refused before the masters attach')
+    put(vd + layout['job.output_bytes'], host.PIXELS)
+    # An APP1 payload gives the second frame a larger input span with identical pixels.
+    expanded = jpeg[:2] + b'\xff\xe1\x10\x02' + bytes(4096) + jpeg[2:]
     ve, gic = others['ve'], others['gic']
-    if not getattr(ve, 'triggered', False) or get(vd + layout['request']) == enums['DONE']:
-        problems.append('the decode must block for INTID 81 after the trigger')
-        return {'case': 'decode-runs', 'passed': False, 'problems': problems,
-                'result': get(vd + layout['result']), 'request': get(vd + layout['request']),
-                'run': (get(vd + layout['run.state']), get(vd + layout['run.index'])), 'waits': state['waits'][-3:],
-                'pc': hex(uc.reg_read(UC_ARM64_REG_PC)), 'lr': hex(uc.reg_read(UC_ARM64_REG_LR)),
-                've_writes': len(ve.writes), 'fault': (hex(get(vd + layout['dev.fault_step'])),
-                                                                hex(get(vd + layout['dev.fault_value'])))}
-    if not gic.words.get(0x108, 0) & 1 << 17:
-        problems.append('INTID 81 must be enabled for the trigger')
-    # The decoder's output: the reference planes at the programmed stride (luma), and Cb then Cr at half of it.
-    spans = alloc['spans']
-    luma, chroma = spans[1][2], spans[2][2]
-    w, h, stride = 48, 32, 64
-    for y in range(h):
-        uc.mem_write(luma + y * stride, reference[y * w:(y + 1) * w])
-    for plane in range(2):
-        base = w * h + plane * 24 * 16
-        for y in range(16):
-            uc.mem_write(chroma + plane * stride * 32 // 4 + y * stride // 2, reference[base + y * 24:base + (y + 1) * 24])
-    wait_until, wait_at = state['waits'][-1]
-    assert wait_until == 240_000 and wait_until - wait_at > 130_000
-    state['time'] += 130_000
-    context = uc.context_save()
-    call(image.address('os_video_decode_irq'), stack=STACKS + 0xc0000)
-    uc.context_restore(context)
-    state['slice_done'] = False
-    ret(uc, 0)
-    uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), SENTINEL, count=5_000_000)
-    output = bytes(uc.mem_read(REGIONS + 0x100000, host.PIXELS))
-    done = {k: get(vd + layout['done.' + k]) for k in ('magic', 'width', 'height', 'output_bytes')}
-    done_sha = bytes(uc.mem_read(vd + layout['done.sha256'], 32)).hex()
-    result = get(vd + layout['result'])
-    if get(vd + layout['request']) != enums['DONE'] or result != 1:
-        problems.append(f"the decode must be answered 1: {result:#x}, fault "
-                        f"{get(vd + layout['dev.fault_step']):#x} {get(vd + layout['dev.fault_value']):#x}")
-    if hashlib.sha256(output).hexdigest() != host.REFERENCE_SHA256 or done_sha != host.REFERENCE_SHA256:
-        problems.append('the copied active pixels must equal the reference, as must the answer\'s hash')
-    if done != {'magic': host.DONE_MAGIC, 'width': 48, 'height': 32, 'output_bytes': host.PIXELS}:
-        problems.append(f'answer {done}')
-    want_spans = [(0xc0, a, None, 4096, access) for a, access in zip(host.IOVAS, (1, 2, 2))]
-    if [(m_, i, n, a) for m_, i, _, n, a in spans] != [(m_, i, n, a) for m_, i, _, n, a in want_spans]:
-        problems.append(f'masters 6 and 7 must map the three buffers at the predicted addresses: {spans}')
-    if sorted(alloc['scans']) != [6, 7]:
-        problems.append(f"the drain must scan masters 6 and 7 once each: {alloc['scans']}")
-    if gic.words.get(0x108, 0) & 1 << 17:
-        problems.append('the handler must mask INTID 81')
-    info = vd + layout['info.decode']
-    rec = {k: get(info + L['vdec_check_decode'][k]) for k in ('state', 'writes', 'irq_count', 'stray', 'seen', 'guard')}
-    if rec != {'state': enums['A733_VIDEO_JPEG_DONE'], 'writes': 661, 'irq_count': 1, 'stray': 0, 'seen': 1, 'guard': 0}:
-        problems.append(f'record {rec}')
-    log = [(get(info + L['vdec_check_decode']['log'] + 8 * i), get(info + L['vdec_check_decode']['log'] + 8 * i + 4))
-           for i in range(661)]
-    decoder_writes = [(o, v) for o, v in ve.writes if o >= 0x100 and o not in (0x118,)]
-    # The executor's writes as the decoder saw them: the trigger byte, then the disable and acknowledgment.
-    if [o & 0xffffff for o, _ in log][-3:] != [0x118, 0x114, 0x11c]:
-        problems.append('the log must end with the trigger, the disable and the acknowledgment')
-    log_sha = hashlib.sha256(b''.join(struct.pack('<2I', o, v) for o, v in log)).hexdigest()
+    records = []
+    for frame, source in enumerate((jpeg, expanded, jpeg), 1):
+        uc.mem_write(REGIONS, source)
+        uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
+        put(vd + layout['job.input_bytes'], len(source))
+        deadline = state['time'] + 240_000
+        put(vd + layout['job_deadline'], deadline, 8)
+        put(vd + layout['request'], enums['POSTED'])
+        state['slice_done'] = False
+        call(task, 0, stack=STACKS + 0x40000)
+        if attach_result == -2:
+            if not alloc['spans'] or getattr(ve, 'triggered', False) or get(vd + layout['result']) != 0xffffffff:
+                problems.append('an attach that retains ownership must fault before starting the decoder')
+            put(vd + layout['op'], enums['CLOSE_OP']); put(vd + layout['request'], enums['POSTED'])
+            state['slice_done'] = False
+            call(task, 0, stack=STACKS + 0x40000)
+            if not (len(state['detaches']) == 1 and state['detaches'][0][0] == 0xc0 and state['detaches'][0][1] > 0):
+                problems.append(f'fault close must retire both retained masters after closing VE0: {state["detaches"]}')
+            return {'case': 'decode-attach-retained', 'passed': not problems, 'problems': problems}
+        if not getattr(ve, 'triggered', False) or get(vd + layout['request']) == enums['DONE']:
+            problems.append(f'frame {frame} must block for INTID 81 after the trigger; '
+                            f"fault {get(vd + layout['dev.fault_step']):#x} "
+                            f"{get(vd + layout['dev.fault_value']):#x}")
+            return {'case': 'decode-runs', 'passed': False, 'problems': problems}
+        if not gic.words.get(0x108, 0) & 1 << 17:
+            problems.append('INTID 81 must be enabled for the trigger')
+        spans = alloc['spans']
+        luma, chroma = spans[1][2], spans[2][2]
+        w, h, stride = 48, 32, 64
+        for y in range(h):
+            uc.mem_write(luma + y * stride, reference[y * w:(y + 1) * w])
+        for plane in range(2):
+            base = w * h + plane * 24 * 16
+            for y in range(16):
+                uc.mem_write(chroma + plane * stride * 32 // 4 + y * stride // 2,
+                             reference[base + y * 24:base + (y + 1) * 24])
+        wait_until, wait_at = state['waits'][-1]
+        assert wait_until == deadline and wait_until - wait_at > 130_000
+        state['time'] += 130_000
+        context = uc.context_save()
+        call(image.address('os_video_decode_irq'), stack=STACKS + 0xc0000)
+        uc.context_restore(context)
+        state['slice_done'] = False
+        ret(uc, 0)
+        uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), SENTINEL, count=5_000_000)
+        output = bytes(uc.mem_read(REGIONS + 0x100000, host.PIXELS))
+        done = {k: get(vd + layout['done.' + k]) for k in ('magic', 'width', 'height', 'output_bytes')}
+        done_sha = bytes(uc.mem_read(vd + layout['done.sha256'], 32)).hex()
+        result = get(vd + layout['result'])
+        if get(vd + layout['request']) != enums['DONE'] or result != 1:
+            problems.append(f"frame {frame} must be answered 1: {result:#x}, fault "
+                            f"{get(vd + layout['dev.fault_step']):#x} {get(vd + layout['dev.fault_value']):#x}")
+        if output != reference or done_sha != host.REFERENCE_SHA256:
+            problems.append(f'frame {frame} pixels or their hash differ from the reference')
+        if done != {'magic': host.DONE_MAGIC, 'width': 48, 'height': 32, 'output_bytes': host.PIXELS}:
+            problems.append(f'frame {frame} answer {done}')
+        want_spans = [(0xc0, a, n, access) for a, n, access in
+                      zip(host.STREAM_IOVAS, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
+        if [(m_, i, n, a) for m_, i, _, n, a in spans] != want_spans:
+            problems.append(f'frame {frame} IOMMU spans {spans}')
+        if alloc['scans'][-2:] != [6, 7] or len(alloc['scans']) != 2 * frame:
+            problems.append(f'frame {frame} fault scans {alloc["scans"]}')
+        expected_cache = [(0, spans[0][2], 8192 if frame == 2 else 4096),
+                          (1, luma, 4096), (1, chroma, 4096), (2, luma, 4096), (2, chroma, 4096)]
+        if alloc['cache'][-5:] != expected_cache or len(alloc['cache']) != 5 * frame:
+            problems.append(f'frame {frame} cache operations {alloc["cache"]}')
+        if gic.words.get(0x108, 0) & 1 << 17:
+            problems.append('the handler must mask INTID 81')
+        info = vd + layout['info.decode']
+        rec = {k: get(info + L['vdec_check_decode'][k])
+               for k in ('state', 'writes', 'irq_count', 'stray', 'seen', 'guard')}
+        if rec != {'state': enums['A733_VIDEO_JPEG_DONE'], 'writes': 661, 'irq_count': frame,
+                   'stray': 0, 'seen': 1, 'guard': 0}:
+            problems.append(f'frame {frame} record {rec}')
+        log = [(get(info + L['vdec_check_decode']['log'] + 8 * i), get(info + L['vdec_check_decode']['log'] + 8 * i + 4))
+               for i in range(661)]
+        if [o & 0xffffff for o, _ in log][-3:] != [0x118, 0x114, 0x11c]:
+            problems.append('the log must end with the trigger, the disable and the acknowledgment')
+        records.append({'spans': spans.copy(), 'log_sha256': hashlib.sha256(
+                        b''.join(struct.pack('<2I', o, v) for o, v in log)).hexdigest()})
+    if alloc['events'] != ['unmap', 'release', 'map']:
+        problems.append(f'the second request must retire and replace only the input mapping: {alloc["events"]}')
     # Then the application's close: the masters detached before the binding's close.
     detaches = state['detaches']
     put(vd + layout['op'], enums['CLOSE_OP']); put(vd + layout['request'], enums['POSTED'])
@@ -664,10 +720,9 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         problems.append('the close after the decode must be answered 1 and end CLOSED')
     if [m_ for m_, _ in detaches] != [0xc0] or detaches[0][1] != 0:
         problems.append(f'the close must detach masters 6 and 7 before any CCU write: {detaches}')
-    return {'case': 'decode-runs', 'passed': not problems, 'problems': problems, 'spans': [
-        [hex(x) for x in s_] for s_ in spans], 'log_sha256': log_sha, 'decoder_writes': len(decoder_writes),
-        'log': [[o & 0xffffff, o >> 24, v] for o, v in log],
-        'output_sha256': hashlib.sha256(output).hexdigest(), 'ccu_writes': [(hex(a), hex(v)) for a, v in ccu.writes]}
+    return {'case': 'decode-runs', 'passed': not problems, 'problems': problems, 'frames': records,
+            'output_sha256': hashlib.sha256(output).hexdigest(), 'ccu_writes': [(hex(a), hex(v)) for a, v in ccu.writes]}
+
 
 
 def row_wait_case(uc, image, layout, enums, state, put, get, ret, task_call, ccu, others, vd, at_deadline=False):
@@ -852,6 +907,10 @@ def main():
     rows.append(row)
     if not row['passed']:
         failures.append('decode-runs')
+    row = run_case(image, layout, enums, 'decode-attach-retained', decode='attach-retained')
+    rows.append(row)
+    if not row['passed']:
+        failures.append('decode-attach-retained')
     for name, how in (('row-wait', True), ('row-wait-deadline', 'deadline')):
         row = run_case(image, layout, enums, name, row_wait=how)
         rows.append(row)

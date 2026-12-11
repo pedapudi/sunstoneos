@@ -15,7 +15,7 @@
 struct access { unsigned write; uint32_t offset, value; uint64_t at; };
 struct device {
     struct npu_idle idle;
-    uint64_t ticks, frequency, quantum, settle, low_at;
+    uint64_t ticks, frequency, quantum, settle, low_at, idle_ready_at;
     uint32_t clock, shader, status, high_value;
     unsigned gated, pulse, health, calls, fail_at, failed, accesses;
     unsigned failed_kind;
@@ -79,7 +79,7 @@ static uint64_t shader_read(struct strict_reg *r)
 static uint64_t status_read(struct strict_reg *r)
 {
     struct device *d=r->context;
-    return d->bad_idle?0:d->status;
+    return d->bad_idle || d->ticks < d->idle_ready_at ? d->status & ~UINT32_C(8) : d->status;
 }
 static int clock_write(struct strict_reg *r,uint64_t word)
 {
@@ -267,19 +267,16 @@ static void failures(void)
     }
     printf("injected every callback failure: %u suspend, %u resume\n",gate_calls,resume_calls);
 }
-/* Values other than the expected ones are recorded and do not refuse; only a lost ungate
- * (the gate bit still set after the pulse), an idle word below the vendor's mask before
- * gating and the strict budget retain the queue. */
+/* Scaler deviations are recorded. A stuck gate bit or missing full-idle proof retains the queue. */
 static void readback(void)
 {
 #ifdef NPU_IDLE_VALUE_RECORDING
-    const unsigned dev[]={NPU_IDLE_DEV_RESUME_CLOCK,NPU_IDLE_DEV_RESUME_SHADER,NPU_IDLE_DEV_RESUME_STATUS};
+    const unsigned dev[]={NPU_IDLE_DEV_RESUME_CLOCK,NPU_IDLE_DEV_RESUME_SHADER};
 #endif
-    for(unsigned at=0;at<3;++at){
+    for(unsigned at=0;at<2;++at){
         struct device d;fresh(&d,24000000,1);suspend(&d);
         if(at==0)d.bad_clock=1;
         if(at==1)d.bad_shader=1;
-        if(at==2)d.bad_idle=1;
         assert(npu_idle_resume(&d.idle)==1&&d.idle.phase==NPU_IDLE_ON);
         assert(d.idle.counters.resumes==1);
 #ifdef NPU_IDLE_VALUE_RECORDING
@@ -339,6 +336,35 @@ static void budget(void)
     assert(d.idle.counters.resumes==1&&!d.gated);
     strict_mode=1;
 }
+static void resume_idle(void)
+{
+    struct device d;fresh(&d,24000000,1);suspend(&d);
+    d.quantum=d.frequency/1000000;
+    const unsigned before=d.accesses;
+    d.idle_ready_at=d.ticks+12*d.quantum;
+    assert(npu_idle_resume(&d.idle)==1 && d.ticks>=d.idle_ready_at);
+    assert(d.idle.phase==NPU_IDLE_ON && d.idle.counters.resumes==1);
+    assert(d.idle.first_deviation.deviation&NPU_IDLE_DEV_RESUME_STATUS);
+    assert(d.idle.first_deviation.resume_status==(FULL_IDLE&~UINT32_C(8)));
+    unsigned status_reads=0;
+    for(unsigned i=before;i<d.accesses;++i)status_reads+=d.trace[i].offset==0x004;
+    assert(status_reads>1);
+
+    for(strict_mode=0;strict_mode<=1;++strict_mode){
+        fresh(&d,24000000,1);suspend(&d);
+        d.quantum=d.frequency/1000000;d.bad_idle=1;
+        const uint64_t began=d.ticks;
+        const uint64_t budget=a733_npu_idle_part.resume_us*d.quantum;
+        assert(npu_idle_resume(&d.idle)==-1 && !d.gated && !d.idle.counters.resumes);
+        /* The entry and final clock samples can each advance one model quantum. */
+        assert(d.ticks-began>=budget && d.ticks-began<=budget+2*d.quantum);
+        assert(d.idle.failure.site==NPU_IDLE_FULL_IDLE && d.idle.failure.step==NPU_IDLE_STEP_RESUME);
+        assert(d.idle.failure.offset==0x004 && d.idle.failure.expected==FULL_IDLE);
+        assert(d.idle.failure.value==(FULL_IDLE&~UINT32_C(8)));
+        retained(&d);
+    }
+    strict_mode=1;
+}
 /* Bit 31 of the idle word is outside the vendor's mask and does not prevent gating. */
 static void idle_mask(void)
 {
@@ -378,6 +404,7 @@ int main(int argc,char **argv)
     else if(!strcmp(argv[1],"readback"))readback();
     else if(!strcmp(argv[1],"retention"))retention();
     else if(!strcmp(argv[1],"budget"))budget();
+    else if(!strcmp(argv[1],"resume-idle"))resume_idle();
     else if(!strcmp(argv[1],"idle-mask"))idle_mask();
     else if(!strcmp(argv[1],"unmodeled"))unmodeled();
     else assert(!"unknown case");

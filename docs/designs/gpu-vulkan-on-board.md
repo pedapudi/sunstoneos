@@ -123,12 +123,50 @@ between fenced rounds to check visibility at the same addresses.
 
 All configurations pass 1,310,720 exact output comparisons. With all
 three changes, mean time per measured image is 0.783 ms. The ideal issue
-time is 0.106 ms, and the 0.677 ms remainder includes data service, shader
-stalls and dispatch. The shader requests 5.37 MB per image across all
-lanes, with 294 KB of distinct bytes. At the 16.32 GB/s DRAM pin rate
-those endpoints take 0.329 ms and 0.018 ms respectively. These are traffic
-models. Effective memory service and actual occupancy were not measured.
-[Vulkan compute evidence](../evidence/gpu-vulkan-on-board.jsonl)
+time is 0.106 ms. The following controls isolate changes to its 0.677 ms
+remainder.
+
+**Submission and firmware framing.** Across 32 timed images, eight
+individual queue calls per round take 32.395 ms and one call per round
+takes 25.045 ms. The paired test uses the same recorded command buffers.
+Each of the 28 removed submission boundaries saves an average 262.5 µs,
+including the scheduling and backpressure induced by the extra boundaries.
+With one call and one KICK in both conditions, recording the eight
+dispatches into one command buffer reduces 25.102 ms to 23.569 ms.
+The resulting single CDM task avoids seven stream terminations and
+firmware UPDATEs per round. This saves 47.9 µs per image. Host
+`vkQueueSubmit` wall time changes by 67 µs across the 32 images. The
+combined stream still takes 0.737 ms per image.
+
+**Data service.** The shader requests 5.37 MB per image across all lanes,
+with 294 KB of distinct bytes. At the 16.32 GB/s DRAM pin rate, the
+corresponding ideal transfer times are 0.329 ms and 0.018 ms. Cache and
+coefficient reuse determine how often the GPU transfers those bytes and
+how the resulting waits overlap instruction issue. An address-mask
+control uses one binary and identical output values. Restricting the
+source to four rows reduces unique source bytes per image from 162,816
+to 10,176 and time from 0.781 to 0.711 ms. The 70.8 µs saving is greater
+than the 9.35 µs change in the ideal transfer time for one read of each
+source byte. The timing is sensitive to repeated data requests and
+their service latency. The test gives no direct count of cache misses
+or transfers at the DRAM pins.
+
+**Register residency.** The same 216-group shader uses 35 temporary
+words per lane. Mesa rounds the allocation to 36 and requests four
+attribute words. The BXM compute store has 28,672 usable words, giving a
+register-capacity upper bound of 22 concurrent 32-lane tasks. A diagnostic
+changes only the DOUTU reservation to 76 temporary words, lowering that
+upper bound to 11. The ordinary reservation takes 0.780 ms per image and
+the larger one takes 0.768 ms. Lowering the cap gives no slowdown in this
+pair. The actual number of resident tasks and any stall cost at that
+residency remain unmeasured. See pinned Mesa
+`src/imagination/include/hwdef/rogue_hw_utils.h:369–409` and
+`src/imagination/vulkan/pvr_arch_pipeline.c:751–755`.
+
+The locality control still takes 0.601 ms per image above its own issue
+floor. The controlled differences share GPU resources and cannot be summed
+into a cycle breakdown. [Source locality and residency evidence](../evidence/gpu-fir-locality.jsonl)
+[Vulkan submission evidence](../evidence/gpu-vulkan-on-board.jsonl)
 
 ## The compiler runs on the board
 

@@ -81,8 +81,10 @@ void a733_smp_diagnostic_start(void)
 #else
  int constructed=a733_camera_native_init(&app.camera,&config);
 #endif
- if(!constructed||
-    !device_memory_acquire(app.camera.pool,s->camera.owner,CAMERA_FRAME_BYTES,&app.output,&app.pixels))
-  platform_panic("camera reservation",7);
+ if(!constructed)platform_panic("camera reservation",7);
+#ifndef SUNSTONE_CAMERA_STREAM
+ if(!device_memory_acquire(app.camera.pool,s->camera.owner,CAMERA_FRAME_BYTES,&app.output,&app.pixels))
+  platform_panic("camera output reservation",7);
+#endif
  vTaskStartScheduler();platform_panic("camera scheduler returned",7);
 }

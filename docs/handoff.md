@@ -40,11 +40,11 @@ in their subsystem file; host evidence establishes no physical qualification.
 - [Power/thermal](status/power-thermal.md): implemented; finite observations and rail normalization pass, while transitions and protection remain unqualified.
 - [GPU](status/gpu.md): implemented; six finite queue workloads, restart, injected-timeout recovery and exact recognition pass on port 3-3. Recognition takes 327.476 ms against 135.474 ms CPU-only. Graphics and thermal recovery remain unqualified.
 - [NPU](status/npu.md): implemented; startup, inference, model switching, SDK access, a 200-job sustained run, local restart and the resident queue (10.25 µs p50 per job, 26,925 jobs/s) pass. Eight-core concurrency, idle gating and repeated lifecycle remain open.
-- [USB](status/usb.md): implemented; returning USB0 exchange passes. With TYPEC24 empty, the source-disabled control, a one-second 5 V pulse and a ten-second hold return normally on port 3-1 (rise 6.8 ms, fall under 2 ms). No USB peripheral is attached.
+- [USB](status/usb.md) records returning USB0 exchange and empty TYPEC24 source-power controls on port 3-1. On port 3-3, the attached ESP32-S3 passes CDC-ACM SYNC traffic and returning host retirement. No physical HID, webcam or lidar timing is available.
 - [Storage](status/storage.md): implemented; scoped PIO/DMA reads pass, while SDR104, writes and autonomous card boot remain unqualified.
 - [Radio](status/radio.md): implemented; fitted wiring, top-rate SDIO, returning shutdown and physical interoperability remain blocked.
-- [Display/G2D](status/display-g2d.md): implemented; physical output, watchdog return and recovery remain unqualified.
-- [Video](status/video.md): implemented; codec/deinterlace output, drain and numerical device behavior remain unqualified.
+- [Display/G2D](status/display-g2d.md) records returning G2D fill, copy, rotate and conversion. Display scanout and flip timing still need an admitted sink and a supported physical lifetime.
+- [Video](status/video.md) records a returning 64-frame JPEG decode stream and measured JPEG and H.264 encoding. Standalone H.264 and HEVC decode and DI301 still need physical frame and retirement evidence.
 - [Audio](status/audio.md): implemented; internal I2S0 loopback, cyclic cancellation and drain, and raw-ring overrun pass on port 3-3. External microphone and headset operation remain unqualified.
 - [Camera/ISP](status/camera-isp.md): implemented; no camera is attached. The ISP control with the 324 MHz video PLL passes; IRQ replay and the pixel comparison remain open. Sensors sit behind a class interface (`include/camera_sensor.h`).
 - [Buses/RTC](status/buses-rtc.md): implemented; exposed I2C empty-bus scans, PMIC reads, RTC progression and watchdog records pass. The public serial service is board-qualified in internal loopback (UART2, S_UART0); external UART, I2C and other peripheral qualification remains open.
@@ -94,4 +94,4 @@ Three focused workstreams remain active:
 
 The [source-preservation inventory](history/worktree-preservation-20261204.md) records original branches, named detached tips, ten source checkpoints and the verified backup bundle. Intermediate scheduler and shutdown work remains available even when its checkout is retired. The [previous branch assignments](history/branch-handoff-20261204.md) are historical.
 
-Use the [landing workflow](landing.md) and its affected checks and evidence reuse. A full suite requires an explicit milestone or shared-dependency reason. Board work remains paused; establish live admission and recovery state before any future run.
+Use the [landing workflow](landing.md) and its affected checks and evidence reuse. A full suite requires an explicit milestone or shared-dependency reason. Establish live admission and recovery state before each board run.

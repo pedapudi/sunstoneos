@@ -38,11 +38,15 @@ reserves `ceil((system_words + local_words) / 16)` units and leaves
 three system words and 96 local words, it reserves seven units, or 448 bytes.
 384 bytes hold local data; the rest covers system values and alignment.
 
-The XML encoding permits 256 units, or 4,096 words. This is an encoding ceiling;
-it does not prove every word is available under every hardware configuration.
-The implementation admits at most 240 local words, or 960 bytes. Including
-seven system words, its largest allocation is sixteen units, or 1,024 bytes.
-Increasing that software limit requires a separate hardware resource audit.
+The A733 BXM row (36.56.104.183) has 19,456 common-store words, one
+phantom, and six pixel tiles in flight. Mesa's allocation model subtracts
+1,024 reserved words and 6,144 partition words. BRN44079 caps the resulting
+region at 11,264 words. The six pixel tiles reserve 1,024 words each, and
+vertex shared registers reserve another 1,024. ERN38748 clears the pending
+shared-register reserve. The row has compute overlap and neither BRN48492 nor
+ERN38020, leaving 4,096 coefficient words. This equals the CDM encoding ceiling
+of 256 64-byte units. The raw queue admits a total of 4,096 words and subtracts
+the program's actual system words to bound local memory.
 
 Mesa's command-stream generator excludes coefficients from firmware shared
 register preservation. Its context-switch contract prevents a switch during
@@ -62,8 +66,9 @@ pass, which would otherwise allocate the variables twice. Other address spaces
 retain the existing frontend lowering.
 
 The usclib tool normally supplies a zero runtime local-memory limit. The
-adapter supplies the 4,096-word CDM encoding ceiling for compiler selection.
-Admission independently enforces the smaller 240-word limit. It also refuses
+adapter supplies the 4,096-word hardware limit for compiler selection. The
+offline compiler profile bounds the total at 4,095 words because the PCO
+precompiled header stores the coefficient count in 12 bits. It also refuses
 compiler-selected global backing, zero initialization, spilling, scratch,
 atomics, library calls, samplers, and a nonzero entry offset.
 
@@ -73,7 +78,7 @@ The generated descriptor carries:
 | --- | --- |
 | `abi` | `GPU_QUEUE_ABI_LOCAL` |
 | `coefficients` | Three system words, or seven when group counts are read |
-| `local_words` | Compiler-derived local range count, from one to 240 words |
+| `local_words` | Compiler-derived local range, at most 4,095 words minus system words |
 | `barriers` | Zero, or `GPU_QUEUE_BARRIER_TASK` |
 | `local_size` | Two dimensions with product 32; third dimension one |
 
@@ -143,10 +148,11 @@ application performance result.
 
 ## Host checks and the returning image have different evidence scopes
 
-no host check (evidence: docs/evidence/gpu-compute-local-memory.jsonl) checks the real compiler product and reproduces its
-tracked descriptor. It refuses malformed compiler metadata and compares every
-supported common-store allocation against the pinned Mesa CDM generator. It
-checks legacy command bytes and preservation of output on resource refusal.
+`checks/gpu-local/resources.c` checks the allocation count for each admitted
+size, the legacy command bytes, and that the encoder leaves the stream intact
+on refusal. With the pinned Mesa CDM generator, it compares every admitted
+allocation byte for byte. The local-memory evidence records the earlier
+compiler and descriptor validation. [gpu-compute-local-memory.jsonl](../evidence/gpu-compute-local-memory.jsonl)
 
 The same OpenCL source compiles for the host and runs on 32 threads sharing
 its actual local arrays. A pthread barrier synchronizes every work item.
@@ -188,6 +194,10 @@ The relevant source files are:
 - `src/imagination/vulkan/pvr_arch_pipeline.c` for system and local allocation.
 - `src/imagination/vulkan/pvr_arch_cmd_buffer.c` for allocation encoding and
   the workgroup context-switch contract.
+- `src/imagination/common/device_info/bxm-4-64.h:133–240` and
+  `src/imagination/drm-shim/pvr_noop.c:55–136` for the exact BVNC row and
+  common-store allocation model, also used by the SunstoneOS winsys.
+- `src/imagination/pco/pco_data.h:250–263` for the precompiled count field.
 - `src/imagination/csbgen/rogue/cdm.xml` and
   `src/imagination/include/hwdef/rogue_hw_defs.h` for units and encoding limits.
 

@@ -25,6 +25,7 @@ int board_application_start(void)
        a733_hevc_parser_bytes()>sizeof(hevc_parser))return 0;
     if(!hevc_storage_init(&hevc.storage,a733_memory_reservations_init(),a733_memory_uncached_init(),hevc.session.owner)||
        !hevc_input_bind(&hevc.supplied,hevc.storage.upload,A733_HEVC_INPUT_CAPACITY,hevc_parser,sizeof(hevc_parser)))return 0;
+    if(!a733_power_domain_row_init(&hevc.row,&providers.domains,2,hevc.session.owner,&hevc.rail))return 0;
     hevc.handle=xTaskCreateStatic(hevc_task,"hevc",4096,NULL,4,hevc.stack,&hevc.task);
     return hevc.handle!=NULL;
 }

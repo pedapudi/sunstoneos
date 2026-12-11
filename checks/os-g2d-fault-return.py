@@ -202,6 +202,11 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         state['notes'].append((m.reg_read(UC_ARM64_REG_X0), m.reg_read(UC_ARM64_REG_X1)))
         ret(m)
 
+    def critical(m, entering):
+        assert entering != state.get('owner_critical', False)
+        state['owner_critical'] = entering
+        ret(m)
+
     hooks = {
         'sunstone_deadline_register': lambda m: register(m, 0),
         'sunstone_deadline_now_us': now,
@@ -209,6 +214,8 @@ def run_case(image, layout, steps, name, fault_step, ccu_words, stuck=None, sche
         'ulTaskGenericNotifyTake': block,  # the owner task's block with no timeout
         'xTaskGenericNotify': give,
         'vTaskGenericNotifyGiveFromISR': give,
+        'vTaskEnterCritical': lambda m: critical(m, True),
+        'vTaskExitCritical': lambda m: critical(m, False),
         'a733_counter_clock_now': counter_now,
         'ss_counter_ticks': lambda m: ret(m, state['time'] * 24),
         'aarch64_device_translate': translate,

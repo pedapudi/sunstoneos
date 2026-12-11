@@ -1,9 +1,20 @@
 /* SPDX-License-Identifier: MIT */
-int fixed_fixture_main(int,char **);
-#define main fixed_fixture_main
-#include "../pvr-compute-job.c"
-#undef main
 #include "gpu_queue.h"
+#include "pvr_compute_job.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#ifdef UPSTREAM
+#include "reference.h"
+#endif
+
+static uint32_t get(const void *p, size_t offset)
+{
+    const unsigned char *b=p;
+    return (uint32_t)b[offset] | (uint32_t)b[offset+1]<<8 |
+           (uint32_t)b[offset+2]<<16 | (uint32_t)b[offset+3]<<24;
+}
+
 int main(void)
 {
     struct gpu_queue_program p={.abi=GPU_QUEUE_ABI_GRID,.coefficients=3,.local_size={4,8,1}};
@@ -14,8 +25,14 @@ int main(void)
     p.abi=GPU_QUEUE_ABI_LOCAL;assert(!pvr_compute_job_common_words(&p));
     p.local_words=96;p.barriers=1;assert(pvr_compute_job_common_words(&p)==103);
     p.coefficients=3;assert(pvr_compute_job_common_words(&p)==99);
-    p.local_words=240;assert(pvr_compute_job_common_words(&p)==243);
-    p.local_words=241;assert(!pvr_compute_job_common_words(&p));p.local_words=96;
+    p.local_words=256;assert(pvr_compute_job_common_words(&p)==259);
+    for(unsigned system=3;system<=7;system+=4) {
+        p.coefficients=system;
+        p.local_words=GPU_QUEUE_COMMON_WORDS-system;
+        assert(pvr_compute_job_common_words(&p)==4096);
+        ++p.local_words;assert(!pvr_compute_job_common_words(&p));
+    }
+    p.coefficients=3;p.local_words=96;
     p.barriers=2;assert(!pvr_compute_job_common_words(&p));p.barriers=1;
     p.coefficients=4;assert(!pvr_compute_job_common_words(&p));p.coefficients=3;
     p.local_size[2]=2;assert(!pvr_compute_job_common_words(&p));p.local_size[2]=1;
@@ -25,14 +42,15 @@ int main(void)
     memset(stream,0xa5,sizeof(stream));memcpy(saved,stream,sizeof(stream));
     assert(!pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,0));
     assert(!memcmp(stream,saved,sizeof(stream)));
-    assert(!pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,248));
+    assert(!pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,GPU_QUEUE_COMMON_WORDS+1));
     assert(!memcmp(stream,saved,sizeof(stream)));
     memset(stream,0,sizeof(stream));memset(legacy,0,sizeof(legacy));
     pvr_compute_job_grid_cdm(legacy,0x8000,0x8400,groups);
     assert(pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,3));
     assert(!memcmp(stream,legacy,sizeof(stream)));
-    for(unsigned common=1;common<=247;++common) {
+    for(unsigned common=1;common<=GPU_QUEUE_COMMON_WORDS;++common) {
         memset(stream,0,sizeof(stream));assert(pvr_compute_job_grid_cdm_resources(stream,0x8000,0x8400,groups,common));
+        assert(((get(stream,0)>>18)&0x1ffu)==(common+15)/16);
         assert(!(get(stream,4)&2)); /* Coefficient bank, per workgroup. */
 #ifdef UPSTREAM
         uint32_t expected[16]={0};

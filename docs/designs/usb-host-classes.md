@@ -103,5 +103,6 @@ run and is listed in the handoff; host checks do not supply that authority.
 
 ## Open work
 
-The class images (input, serial, camera, camera JPEG) have not run with
-physical devices; the list is in [the USB status](../status/usb.md#open-work).
+The returning serial probe has qualified the attached full-speed ESP32-S3
+on port 3-3. HID, UVC and the UVC JPEG path need runs with their matching
+accessories. See [USB status](../status/usb.md#open-work).

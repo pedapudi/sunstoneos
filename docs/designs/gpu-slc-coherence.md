@@ -21,14 +21,14 @@ The firmware interface also defines a separate SLC flush and invalidate
 command (`pvr_rogue_fwif.h:957–968,1159–1162`). The command formats do
 not expose the internal cache operations of an ordinary job.
 
-SunstoneOS's raw compute queue keeps the coherent bit clear and maps
-each lease writable by the CPU or GPU with SLC bypass
-(`platform/a733/gpu_queue.c`, `a733_gpu_queue_create`). The native driver
-cleans CPU-written lines before the kick. It cleans and invalidates CPU
-lines that cover the GPU output when it collects the finished fence
-(`drivers/gpu/pvr_compute_queue.c:155–176`). These are CPU cache operations.
-The CPU output mapping is read-only to prevent an evicted CPU store from
-overwriting GPU results. [Queue cache contract](gpu-compute-queue.md#a-job-binds-leases-in-place)
+The raw compute queue enables the SLC for application data leases and keeps
+the coherent bit clear (`platform/a733/gpu_queue.c`, `a733_gpu_queue_create`).
+The queue cleans CPU-written input lines to the point of coherency before
+publishing the job. Firmware completes each job before its UPDATE. The
+collector acquires the UPDATE and cleans and invalidates the CPU lines that
+cover the output (`drivers/gpu/pvr_compute_queue.c`, `finish_job_output`).
+The CPU output mapping is read-only, so these lines cannot contain dirty
+CPU stores. [Queue cache contract](gpu-compute-queue.md#a-job-binds-leases-in-place)
 
 The optional `gpu-slc-coherence` image creates two lease pairs in one
 address space. The first pair retains SLC bypass. The second can populate
@@ -125,34 +125,24 @@ frequency of memory requests or the firmware's cache operations.
 
 ## Publication requires an acquired fence and a cleaned input range
 
-For a serial queue that issues one KICK per job, the pinned driver's
-per-job cache contract supports a producer waiting on the previous job's
-fence before writing again. The next job starts after the CPU has cleaned
-the written range to the point of coherency. GPU read-only mappings
-keep the device from dirtying that range. This is the pattern the
-recognition activation test exercises. Establishing an opt-in for that
-pattern also requires preserving the read-only ownership across aliases
-and excluding in-flight access during CPU writes. The generic raw lease
-policy retains its original bypass.
+The caller acquires the preceding job's fence before writing its input range
+again. The pinned driver's memory cache contract applies to each job. In a
+batch the queue appends a separate compute command and UPDATE for each job
+before one KICK. GPU read-only input mappings prevent device writes to the
+CPU producer's range. The same allocation has one cache policy and one
+identity address across contexts. A retained job prevents incompatible use
+of its output range until collection. Reset retains mappings and discards
+in-flight work until the hardware is isolated. New jobs publish and collect
+their ranges through the same cache operations after restart.
 
-The optional flush command describes either a data-master context
-or a range. The public wire definition leaves the range's address
-domain, alignment and invalidation completion guarantee unspecified.
-The pinned driver's generic KCCB wait reads the command's executed
-bit (`pvr_ccb.c:394–415`). That acknowledges the control command,
-while the workload's own UPDATE marks its completion. The board
-vendor's alternate host driver uses command 104 for a compute context
-flush without invalidation and waits for the slot result
-(`services/server/devices/rgxcompute.c:1272–1337`, command number in
-`include/rogue/rgx_fwif_km.h:901`). The active open interface assigns
-105 to the SLC request, and its pinned job path has no explicit flush
-command. The alternate path supplies no guarantee for invalidating
-an input range with the active firmware.
+The context fixture checks both aliases, rejects overlapping writes and
+reuses the two ranges after destroying and replacing a context. The recovery
+fixture checks the guilty timeout, peer reset, and both new jobs after
+restart. [Raw cache qualification](../evidence/gpu-slc-coherence.jsonl)
 
-A separate invalidate and completion wait could consume 317.8 µs per
-job before eliminating the original shader's measured cache gain of
-47.030 ms over 148 jobs. The tiled predicated variant's 2.302 ms gain
-leaves only 15.6 µs per job. The measured warm KCCB intake alone is
-about 28 µs. The comparison does not measure an SLC command's time,
-and invalidating a whole context could evict reused weights as well.
-[Dispatch timing](gpu-fast-path.md)
+The firmware interface exposes a separate SLC flush and invalidate
+command for a data-master context or GPU virtual range
+(`pvr_rogue_fwif.h:957–968,1159–1162`, `pvr_rogue_fwif_sf.h:439–440`).
+The ordinary queue uses the documented per-job cache boundary and does
+not add a control command. The separate command's range alignment and
+context selection remain unspecified in the published interface.

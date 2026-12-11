@@ -199,7 +199,7 @@ static int jpeg_setup(void)
     struct a733_video_platform_config *c=&jpeg.config;
     if(!c->owner)*c=(struct a733_video_platform_config){.clocks=&providers.shared.clocks,.power=&providers.shared.gpu,
         .power_client=(unsigned)jpeg.session.pck_client,.owner=jpeg.session.owner,.handoff=jpeg.session.board.generation,
-        .module=jpeg.session.module|0x80000000,.module_hz=jpeg.session.module_hz,.start=A733_VIDEO_COLD_NS_ROM};
+        .module=jpeg.session.module|0x80000000,.module_hz=jpeg.session.module_hz,.start=A733_VIDEO_COLD_NS_ROM,.row=&jpeg.row};
     memcpy(c->fabric,jpeg.session.board.fabric,sizeof(c->fabric));memcpy(c->fabric_hz,jpeg.session.board.fabric_hz,sizeof(c->fabric_hz));
     enum a733_rail_result rr;
     if(!jpeg.rail.id)rr=a733_rail_acquire(&providers.shared.rails,c->owner,

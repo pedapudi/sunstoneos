@@ -241,30 +241,21 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
     if (bounds && bounds->per_graph && (capacity || slots > count)) return NPU_DECLARATION_MODEL;
     if (capacity > UINT32_MAX - count) return NPU_DECLARATION_MODEL;
     const size_t entries_all = (size_t)count + capacity;
-    /* The graphs' tensor counts, from their headers. */
-    unsigned max_entries = 0;
     const uint64_t lay_begin = parts_now(rt);
-    uint64_t decode_pass = 0;
-    for (unsigned m = 0; m < count; ++m) {
-        struct nbg_model view;
-        if (models[m].shares) {
-            /* A copy names an earlier graph of its own, holds the same graph, and keeps its slot (per_graph): it is laid out
-             * once, as that graph. */
-            const unsigned o = models[m].shares - 1;
-            if (!bounds || !bounds->per_graph || o >= m || models[o].shares || models[o].data != models[m].data ||
-                models[o].bytes != models[m].bytes) return NPU_DECLARATION_MODEL;
-            continue;
-        }
-        if (!a733_span_incl_nonempty(models[m].data, models[m].bytes) ||
-            nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
-        const size_t e = nbg_assembly_layout_entries(&view);
-        if (!e || e > UINT_MAX) return NPU_DECLARATION_MODEL;
-        if (e > max_entries) max_entries = (unsigned)e;
-    }
-    if (rt) { decode_pass = parts_now(rt) - lay_begin; rt->parts.decode_us += decode_pass; }
+    unsigned max_entries = 0;
     struct record *records = NULL;
     struct nbg_allocation_requirement *one_table = NULL;
     if (!rt) {
+        /* The counting pass reuses one layout table. Size it before writing any layout. Native prepare allocates
+         * each table as it decodes its model, so it can open and admit each graph in the same pass. */
+        for (unsigned m = 0; m < count; ++m) {
+            if (models[m].shares) continue;
+            struct nbg_model view;
+            if (nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
+            const size_t entries = nbg_assembly_layout_entries(&view);
+            if (!entries || entries > UINT_MAX) return NPU_DECLARATION_MODEL;
+            if (entries > max_entries) max_entries = (unsigned)entries;
+        }
         if (!bounds || !bounds->scratch || bounds->scratch_bytes < scratch_need(count, max_entries) ||
             ((uintptr_t)bounds->scratch & 7)) return NPU_DECLARATION_MEMORY;
         one_table = bounds->scratch;
@@ -290,6 +281,8 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
         if (models[m].shares) {
             /* The original's plan, table included; no region of the copy exceeds the original's, so z is unchanged. */
             const unsigned o = models[m].shares - 1;
+            if (!bounds || !bounds->per_graph || o >= m || models[o].shares || models[o].data != models[m].data ||
+                models[o].bytes != models[m].bytes) return NPU_DECLARATION_MODEL;
             if (rt) plans[m] = plans[o];
             if (records) {
                 records[m] = records[o];
@@ -298,10 +291,15 @@ static enum npu_declaration_result lay_out(struct npu_runtime *rt, struct bump *
             continue;
         }
         const uint64_t o0 = parts_now(rt);
-        (void)nbg_model_open(models[m].data, models[m].bytes, &view);
+        if (nbg_model_open(models[m].data, models[m].bytes, &view) != NBG_DECODE_OK) return NPU_DECLARATION_MODEL;
+        const size_t entries = nbg_assembly_layout_entries(&view);
+        if (!entries || entries > UINT_MAX) return NPU_DECLARATION_MODEL;
+        if (entries > max_entries) {
+            if (!rt) return NPU_DECLARATION_MODEL;
+            max_entries = (unsigned)entries;
+        }
         open_us += parts_now(rt) - o0;
-        const unsigned entries = (unsigned)nbg_assembly_layout_entries(&view);
-        struct nbg_assembly_layout one = {.buffers = one_table, .capacity = entries}, *plan = &one;
+        struct nbg_assembly_layout one = {.buffers = one_table, .capacity = (unsigned)entries}, *plan = &one;
         if (rt) {
             plans[m].buffers = take_meta(b, (size_t)entries * sizeof(struct nbg_allocation_requirement));
             plans[m].capacity = entries;
@@ -777,19 +775,21 @@ static int same_plan(const struct nbg_assembly_layout *a, const struct nbg_assem
 static void load_end(struct npu_runtime *rt, struct npu_runtime_slot *s, int loaded)
 {
     unsigned index = (unsigned)(s - rt->slot);
-    const unsigned silent = s->resident_load; /* read before the state changes: the owner clears it once the slot is READY */
+    const unsigned resident = s->resident_load;
+    s->resident_load = 0;
     if (loaded) {
         s->end_mark = s->stream_bytes;
         ++rt->counters.loads;
-        set_state(s, NPU_RUNTIME_READY);
     } else {
         if (s->phase >= LOAD_ASSEMBLE && rt->cursor.offset > s->end_mark) s->end_mark = rt->cursor.offset;
         s->model = UINT32_MAX;
         ++rt->counters.refused_loads;
-        set_state(s, NPU_RUNTIME_EMPTY);
     }
     rt->loading = NPU_RUNTIME_NONE;
-    if (rt->bound && !silent)
+    set_state(s, loaded ? NPU_RUNTIME_READY : NPU_RUNTIME_EMPTY);
+    if (resident)
+        xTaskNotifyGive(s->client);
+    else if (rt->bound)
         npu_service_release(&rt->service, index, loaded ? NPU_SERVICE_OK : NPU_SERVICE_INVALID, A733_NPU_READY);
 }
 /* A failed native adapter treats any further time read as fatal; a retained
@@ -807,7 +807,11 @@ static int load_step(struct npu_runtime *rt)
 {
     uint64_t since = clock_us(rt);
     int worked = load_work(rt);
-    if (worked) timed(rt, NPU_RUNTIME_STEP_LOAD, since);
+    if (worked) {
+        timed(rt, NPU_RUNTIME_STEP_LOAD, since);
+        if (!good(rt) && rt->loading < rt->slots && rt->slot[rt->loading].resident_load)
+            xTaskNotifyGive(rt->slot[rt->loading].client);
+    }
     return worked;
 }
 static int load_work(struct npu_runtime *rt)
@@ -1239,14 +1243,12 @@ int npu_runtime_preload(struct npu_runtime *rt, unsigned slot, unsigned model)
     return maintain(rt, AARCH64_CACHE_CLEAN_INVALIDATE, s->read.cpu, s->read.bytes) &&
         maintain(rt, AARCH64_CACHE_CLEAN_INVALIDATE, s->write.cpu, s->write.bytes);
 }
-/* Load the graph of a slot after the scheduler has started, for a resident client (a queue image keeps one graph in each
- * slot). The owner marks the slot LOADING like a LOAD request and wakes the service worker, which stages, hashes and
- * assembles it in its steps, as for any LOAD; the owner waits and then initializes the slot's windows as preload does. A
- * graph whose copy does not hash to its declared digest leaves the slot EMPTY and returns 0. This keeps the megabytes of
- * hashing and copying out of the start-up that the secondary cores wait for (one second). */
-int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned model)
+/* The resident owner publishes the request once. The worker assembles the graph and publishes completion before
+ * notifying the owner. The owner then initializes the slot's tensor windows before claiming the device queue. */
+int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned model, int (*wait)(void))
 {
-    if (!good(rt) || !rt->bound || !rt->resident || slot >= rt->slots || model >= atomic_load_explicit(&rt->count, memory_order_acquire) ||
+    if (!good(rt) || !rt->bound || !rt->resident || !wait || slot >= rt->slots ||
+        model >= atomic_load_explicit(&rt->count, memory_order_acquire) ||
         xTaskGetSchedulerState() != taskSCHEDULER_RUNNING || xTaskGetCurrentTaskHandle() != rt->slot[0].client) return -1;
     /* The NPU start-up is not finished, or a direct queue owns the runtime: not yet. */
     if (rt->service.direct || rt->service.direct_request || rt->service.has_deferred ||
@@ -1255,12 +1257,9 @@ int npu_runtime_load_resident(struct npu_runtime *rt, unsigned slot, unsigned mo
     if (state(s) == NPU_RUNTIME_READY) return s->model == model ? 1 : -1;
     if (state(s) != NPU_RUNTIME_EMPTY) return -1;
     s->model = model; s->resident_load = 1; set_state(s, NPU_RUNTIME_LOADING);
-    for (unsigned waited = 0; state(s) == NPU_RUNTIME_LOADING && good(rt); ++waited) {
-        if (waited > 20000) return -1;          /* a graph takes about 15 ms; 20 s is a stuck worker */
-        xTaskNotifyGive(rt->service.worker);
-        vTaskDelay(1);
-    }
-    s->resident_load = 0;
+    xTaskNotifyGive(rt->service.worker);
+    while (state(s) == NPU_RUNTIME_LOADING && good(rt))
+        if (!wait()) return -1;
     if (state(s) != NPU_RUNTIME_READY || !good(rt)) return -1;
     /* Workspace and padding initialize once, before any device can use them. */
     memset((void *)s->read.cpu, 0, s->read.bytes);
