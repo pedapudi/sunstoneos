@@ -58,6 +58,24 @@ VHT is the default. An HE retest delivered a faster local download and slower up
 on both tested TCP flows. A higher PHY rate alone did not improve both directions.
 [Radio evidence](../evidence/radio.jsonl)
 
+## Local TCP runs below the tested pacing caps
+
+Two LAN downloads used the same board image and peer workload. Only the Linux
+download socket's pacing cap changed. Both transfers had a median sender congestion
+window of eight segments. The sender recorded zero time limited by the receiver's
+advertised window or its own send buffer. The board recorded zero receive drops.
+[Radio evidence](../evidence/radio.jsonl)
+
+| Socket cap (Mbit/s) | Delivered (Mbit/s) | Median and maximum sampled TCP pacing (Mbit/s) | Sender retransmissions / data segments |
+| --- | --- | --- | --- |
+| 240 | 16.44 | 22.1 / 127.3 | 149 / 9,070 |
+| 320 | 16.25 | 21.7 / 93.5 | 143 / 8,794 |
+
+Linux reported both configured caps. In samples taken every 10 ms, TCP pacing
+stayed below the caps. The sender retransmitted about 1.6% of data segments in
+each run. The forwarding loss threshold and the effect of individual bursts
+remain unmeasured. [Radio evidence](../evidence/radio.jsonl)
+
 ## Open work
 
 1. Qualify the wake from the card interrupt after an empty status read on the board. In two of four runs that reached the pairwise key add (entries 1794738427185556712-c450b701 and 1794762013628333724-64b494b3), the status read after the write found nothing pending and no latch reached the host within 6 s; in the passing runs every confirmation was already pending at that first read. The transport acknowledged the controller's SDIO latch after the empty read, so a confirmation raised between the read and the acknowledgement was cleared if the controller does not set the bit again while the card holds its interrupt (the manual does not say). The transport now acknowledges immediately before each status read, the reference driver's order ([network owner events](../designs/network-owner-events.md#native-sdio-retains-the-images-interrupt-ownership)). The `--transport-only` case of `checks/event-misc-sdio.py` raises the interrupt between the empty read and the old acknowledgement and fails with the old order. Host-tested. The first run with the fix (entry 1796716914027862158-52097eff) confirmed both keys, but each confirmation was pending at its first read, so the wake after an empty read is still not shown on the board. The address-stage runs that passed (entries 1796718133588131154-15a019fc and 1796718877831321940-0dfae5ac) were the same: every confirmation pending at its first read, no interrupt taken.
@@ -76,7 +94,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-59 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+61 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -139,4 +157,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796969400363628146-487a6781` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 38.713 s, http_body 9e+07 [B], http_body_time 2825.88 [ms], http_rate 254.787 [Mbit/s], owner_running 1133.62 [ms], owner_share 39.2 [%], owner_passes 25784, owner_running_per_pass 43.97 [µs] |
 | `1796969511746730357-58e30eed` | 2026-12-11 | 3-1 | `212053730892` | returned | passed | run_total 59.084 s, lan_upload_reference 180.347 [Mbit/s], lan_upload_current 133.091 [Mbit/s], lan_download 36.479 [Mbit/s], tx_mcs 9, owner_up_reference 14.1 [%], owner_up_current 10.4 [%], owner_down 7.8 [%] |
 | `1796969580876597935-7a461226` | 2026-12-11 | 3-1 | `cdf28bdb6331` | returned | passed | run_total 57.796 s, lan_upload_reference 164.436 [Mbit/s], lan_upload_current 114.076 [Mbit/s], lan_download 45.286 [Mbit/s], tx_mcs 11, owner_up_reference 13.4 [%], owner_up_current 8.9 [%], owner_down 7.5 [%] |
+| `1796976620027470008-28db460e` | 2026-12-11 | 3-1 | `3cc26bec999f` | returned | failed | run_total 59.848 s, socket_cap 240 Mbit/s, lan_download 16.438 Mbit/s, lan_steady_download 16.357 Mbit/s, body_bytes 1.29162e+07 B, kernel_pacing_median 22.093 Mbit/s, kernel_pacing_max_sample 127.281 Mbit/s, sender_retransmissions 149, sender_data_segments 9070, sender_median_cwnd 8 segments, sender_median_rtt 5327 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs, board_rx_drops 0 |
+| `1796976702543184366-64a017bb` | 2026-12-11 | 3-1 | `3cc26bec999f` | returned | inconclusive | run_total 68.841 s, socket_cap 320 Mbit/s, lan_download 16.25 Mbit/s, lan_steady_download 16.289 Mbit/s, body_bytes 1.25252e+07 B, kernel_pacing_median 21.722 Mbit/s, kernel_pacing_max_sample 93.547 Mbit/s, sender_retransmissions 143, sender_data_segments 8794, sender_median_cwnd 8 segments, sender_median_rtt 5514 µs, receiver_window_limited 0 µs, sender_buffer_limited 0 µs, board_rx_drops 0 |
 <!-- evidence-table:end -->
