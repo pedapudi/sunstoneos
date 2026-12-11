@@ -1350,6 +1350,8 @@ static void owner_serve(struct board_radio *r)
  * posting order, and its service waits for the notification. */
 static void call_done(struct sunstone_net_call *c,int result)
 {
+    extern void os_ssh_query_release(struct sunstone_net_query *) __attribute__((weak));
+    SS_STACK_EMPTY_IF_DEAD(sunstone_net_query.release_owner, os_ssh_query_release);
     c->result=result;
     TaskHandle_t task=c->task;
     struct sunstone_net_query *query=c->query;
