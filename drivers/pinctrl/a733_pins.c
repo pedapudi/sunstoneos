@@ -219,6 +219,9 @@ struct expanded_plan {
     struct a733_pin_config old,target;
     uint8_t output,old_irq,irq,old_output;
 };
+/* The handoff carries one 32-bit mask per bank. Bank A is absent.
+ * Using that extent gives the compiler a bound for native task stacks. */
+enum { EXPANDED_PIN_CAPACITY = (A733_PIN_BANKS - 1u) * 32u };
 static enum a733_pins_result apply_expanded(struct a733_pins *m,const struct expanded_plan *plan,
     size_t count,const uint32_t *deb_old,const uint32_t *deb_new,uint32_t deb_banks,
     uint64_t deadline,unsigned *attempted)
@@ -290,8 +293,7 @@ static enum a733_pins_result acquire_banked(struct a733_pins *m,uint64_t owner,
         }
         if (!any) return A733_PINS_INVALID;
     }
-    /* One compact record per request, bounded by the authorized hardware pins. */
-    struct expanded_plan plan[count];
+    struct expanded_plan plan[EXPANDED_PIN_CAPACITY];
     uint32_t masks[A733_PIN_BANKS]={0},irqs[A733_PIN_BANKS]={0};
     uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
     uint16_t routes=0;
@@ -432,7 +434,7 @@ static enum a733_pins_result release(struct a733_pins *m,
     if (result!=A733_PINS_OK) return result;
     if (!match_kind(m,h,banked)) return leave(m,A733_PINS_CONFLICT);
     if (m->failed) return leave(m,A733_PINS_RECOVERY);
-    struct expanded_plan plan[pin_count(h->masks)];
+    struct expanded_plan plan[EXPANDED_PIN_CAPACITY];
     size_t count=0;
     uint32_t deb_old[A733_PIN_BANKS]={0},deb_new[A733_PIN_BANKS]={0},deb_banks=0;
     uint32_t irqs[A733_PIN_BANKS]={0},enabled[A733_PIN_BANKS]={0};
