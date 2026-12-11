@@ -103,52 +103,11 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
 {
     TickType_t began = xTaskGetTickCount();
     int r;
-    while ((r = gpu_queue_submit(context, job)) == GPU_QUEUE_PARKED || r == GPU_QUEUE_BUSY) {
+    while ((r = gpu_queue_submit(context, job)) == GPU_QUEUE_PARKED) {
         if (ss_live() < 0 || xTaskGetTickCount() - began >= 500) return r;
         ss_progress(); vTaskDelay(1);
     }
     return r;
-}
-static int submit_retry(struct gpu_queue_context context, const struct gpu_queue_job *job,
-    uint32_t *busy_retries, uint64_t *attempt_began, uint64_t *attempt_end)
-{
-    TickType_t began = xTaskGetTickCount();
-    unsigned spins = 0;
-    for (;;) {
-        uint64_t s = counter();
-        int r = gpu_queue_submit(context, job);
-        uint64_t e = counter();
-        if (r != GPU_QUEUE_BUSY) {
-            if (attempt_began) *attempt_began = s;
-            if (attempt_end) *attempt_end = e;
-            return r;
-        }
-        if (busy_retries) ++*busy_retries;
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= pdMS_TO_TICKS(500)) return r;
-        if (spins < 32) { ++spins; taskYIELD(); }
-        else { ss_progress(); vTaskDelay(1); }
-    }
-}
-static int submit_batch_retry(struct gpu_queue_context context, const struct gpu_queue_job *jobs,
-    unsigned width, struct gpu_queue_fence *fences, uint32_t *accepted, uint32_t *busy_retries,
-    uint64_t *submit_ticks)
-{
-    TickType_t began = xTaskGetTickCount();
-    unsigned spins = 0;
-    for (;;) {
-        *accepted = 0;
-        uint64_t s = counter();
-        int r = gpu_queue_submit_batch(context, jobs, width, fences, accepted);
-        uint64_t e = counter();
-        if (r != GPU_QUEUE_BUSY || *accepted) {
-            if (submit_ticks) *submit_ticks += e - s;
-            return r;
-        }
-        if (busy_retries) ++*busy_retries;
-        if (ss_live() < 0 || xTaskGetTickCount() - began >= pdMS_TO_TICKS(500)) return r;
-        if (spins < 32) { ++spins; taskYIELD(); }
-        else { ss_progress(); vTaskDelay(1); }
-    }
 }
 static void pipeline_single(struct gpu_queue_context context, const struct gpu_queue_job *prototype,
     unsigned count, uint32_t *sequence, struct bench_result *result)
@@ -160,9 +119,9 @@ static void pipeline_single(struct gpu_queue_context context, const struct gpu_q
     while (queued < PIPELINE_DEPTH) {
         struct gpu_queue_job job = *prototype;
         job.sequence = ++*sequence;
-        uint64_t s = 0, e = 0;
-        int r = submit_retry(context, &job, &result->busy_retries, &s, &e);
-        cpu += e - s;
+        uint64_t s = counter();
+        int r = gpu_queue_submit(context, &job);
+        cpu += counter() - s;
         if (r != GPU_QUEUE_OK)
             fail_diag(PHASE_PIPELINE, 7, 1, (*sequence - 1u) & 63u, r, result->pipeline_jobs);
         ++queued;
@@ -178,9 +137,9 @@ static void pipeline_single(struct gpu_queue_context context, const struct gpu_q
         if (queued < count) {
             struct gpu_queue_job job = *prototype;
             job.sequence = ++*sequence;
-            uint64_t s = 0, e = 0;
-            int r = submit_retry(context, &job, &result->busy_retries, &s, &e);
-            cpu += e - s;
+            uint64_t s = counter();
+            int r = gpu_queue_submit(context, &job);
+            cpu += counter() - s;
             if (r != GPU_QUEUE_OK)
                 fail_diag(PHASE_PIPELINE, 7, 1, (*sequence - 1u) & 63u, r, result->pipeline_jobs);
             ++queued;
@@ -211,7 +170,9 @@ static void run_batched(struct gpu_queue_context context, const struct gpu_queue
             jobs[i].sequence = ++*sequence;
         }
         uint32_t accepted = 0;
-        int r = submit_batch_retry(context, jobs, width, fences, &accepted, &result->busy_retries, &cpu);
+        uint64_t s = counter();
+        int r = gpu_queue_submit_batch(context, jobs, width, fences, &accepted);
+        cpu += counter() - s;
         if (r != GPU_QUEUE_OK || accepted != width)
             fail_diag(phase, accepted != width && r == GPU_QUEUE_OK ? 19 : 7, width, start_slot,
                 r == GPU_QUEUE_OK ? (int)accepted : r, *completed);
@@ -233,8 +194,7 @@ static void run_batched(struct gpu_queue_context context, const struct gpu_queue
     *submit_ticks = (uint32_t)cpu;
 }
 static void verify_batch(struct gpu_queue_context context, void *input, const void *output,
-    uint32_t sequence, unsigned width, uint32_t *verified_jobs, uint32_t *verified_words,
-    uint32_t *busy_retries)
+    uint32_t sequence, unsigned width, uint32_t *verified_jobs, uint32_t *verified_words)
 {
     static struct gpu_queue_job jobs[VERIFY_BATCH];
     static struct gpu_queue_fence fences[VERIFY_BATCH];
@@ -255,7 +215,7 @@ static void verify_batch(struct gpu_queue_context context, void *input, const vo
         };
     }
     uint32_t accepted = 0;
-    int r = submit_batch_retry(context, jobs, width, fences, &accepted, busy_retries, NULL);
+    int r = gpu_queue_submit_batch(context, jobs, width, fences, &accepted);
     if (r != GPU_QUEUE_OK || accepted != width)
         fail_diag(PHASE_VERIFY, 11, width, sequence & 63u, r == GPU_QUEUE_OK ? (int)accepted : r, *verified_jobs);
     for (unsigned j = width; j-- > 0;) {
@@ -315,7 +275,7 @@ static void measure_dispatch(struct gpu_queue_context primary, const struct gpu_
                 r = mode == ORDINARY_WARM ? gpu_queue_submit(context[c], &prototype) :
                     gpu_queue_submit_probe(context[c], &prototype, &fence, &sample->probe);
                 sample->submit_return = counter();
-                if (r != GPU_QUEUE_BUSY && r != GPU_QUEUE_PARKED) break;
+                if (r != GPU_QUEUE_PARKED) break;
                 ss_progress();
                 vTaskDelay(1);
             } while (ss_live() >= 0 && xTaskGetTickCount() - began < pdMS_TO_TICKS(500));
@@ -335,7 +295,7 @@ static void measure_dispatch(struct gpu_queue_context primary, const struct gpu_
         fail_diag(PHASE_DISPATCH, 18, 0, 0, 0, sequence);
 
     verify_batch(primary, input_words, output_words, sequence, VERIFY_BATCH,
-        &result->verified_jobs, &result->verified_words, NULL);
+        &result->verified_jobs, &result->verified_words);
     if (gpu_queue_close(primary, 4000) != GPU_QUEUE_OK)
         fail_diag(PHASE_CLOSE, 10, 0, 0, 0, sequence);
     ss_finish(result, sizeof(*result));
@@ -405,8 +365,9 @@ void gpu_fast_main(const struct ss_grant *grant)
         uint32_t wake_samples = 0;
         for (unsigned i = 0; i < input.jobs; ++i) {
             job.sequence = ++sequence;
-            uint64_t began = 0, kicked = 0;
-            int r = submit_retry(context, &job, &result.busy_retries, &began, &kicked);
+            uint64_t began = counter();
+            int r = gpu_queue_submit(context, &job);
+            uint64_t kicked = counter();
             if (r != GPU_QUEUE_OK) fail_diag(PHASE_SERIAL, 7, 1, (sequence - 1u) & 63u, r, i);
             int wr = gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER);
             if (wr != GPU_QUEUE_OK || record.sequence != sequence)
@@ -442,8 +403,7 @@ void gpu_fast_main(const struct ss_grant *grant)
         run_batched(context, &job, PHASE_BATCH64, BATCH_LARGE_JOBS, BATCH_LARGE, &sequence, &result.batch64_jobs,
             &result.batch64_ticks, &result.batch64_submit_ticks, &result);
         result.last_phase = PHASE_VERIFY;
-        verify_batch(context, in, out, sequence, VERIFY_BATCH, &result.verified_jobs, &result.verified_words,
-            &result.busy_retries);
+        verify_batch(context, in, out, sequence, VERIFY_BATCH, &result.verified_jobs, &result.verified_words);
         result.last_completed = result.verified_jobs;
         result.last_slot = (sequence + VERIFY_BATCH - 1u) & 63u;
     }

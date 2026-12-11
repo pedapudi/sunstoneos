@@ -694,7 +694,7 @@ static void gpu_submit(void)
     atomic_fetch_add_explicit(&gpu_outstanding, 1, memory_order_release);
     const TickType_t began = xTaskGetTickCount();
     int r;
-    while ((r = gpu_queue_submit(context, &gpu_job)) == GPU_QUEUE_PARKED || r == GPU_QUEUE_BUSY) {
+    while ((r = gpu_queue_submit(context, &gpu_job)) == GPU_QUEUE_PARKED) {
         if (ss_live() < 0 || xTaskGetTickCount() - began >= GPU_WAIT_TICKS) break;
         ss_progress(); vTaskDelay(1);
     }

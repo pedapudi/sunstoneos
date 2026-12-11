@@ -51,7 +51,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
     const TickType_t began = xTaskGetTickCount();
     for (;;) {
         const int status = gpu_queue_submit_fence(context, job, fence);
-        if (fence->serial || (status != GPU_QUEUE_BUSY && !(first && status == GPU_QUEUE_PARKED)) ||
+        if (fence->serial || !(first && status == GPU_QUEUE_PARKED) ||
             ss_live() < 0 || xTaskGetTickCount() - began >= WAIT_TICKS)
             return status;
         ss_progress();
