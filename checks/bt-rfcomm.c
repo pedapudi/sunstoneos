@@ -88,14 +88,15 @@ static void discovery_setup(struct serial_fixture *f)
     struct encoded e=service();srsp(&f->d,1,e.bytes,e.n,0,0);assert(f->d.client.status==BT_SDP_COMPLETE);
     peer_close(&f->d);assert(f->d.client.phase==BT_SDP_CLOSED);
 }
-static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remote,uint16_t receive_mtu)
+static void rsetup_receive(struct serial_fixture *f,uint16_t requested,unsigned remote,uint16_t receive_mtu,
+                           struct bt_rfcomm_rx_slot *receive,unsigned count)
 {
     discovery_setup(f);struct simulation *s=&f->d.lower;
     f->allowed=0;assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,0,160,100000000)==-1);
     assert(!f->client.channel && !f->registry.session[0]);f->allowed=1;
     assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,1,160,100000000)==-1);
-    assert(bt_rfcomm_begin_with_receive_mtu(&f->client,&f->registry,&f->d.client,
-                                          0,0,requested,receive_mtu,100000000)==1);
+    assert(bt_rfcomm_begin_with_receive(&f->client,&f->registry,&f->d.client,
+                                      0,0,requested,receive_mtu,receive,count,100000000)==1);
     uint64_t second=0;assert(bt_l2cap_open(&s->q,1,3,100000000,&second)==-1 && !second);
     struct bt_rfcomm other={0};assert(bt_rfcomm_begin(&other,&f->registry,&f->d.client,0,0,160,100000000)==-1);
     assert(bt_rfcomm_admit(&f->registry,1,1,1)==1 && bt_rfcomm_admit(&f->registry,1,3,1)==0);
@@ -111,14 +112,19 @@ static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remo
     command_out(s,rout(f),L2CAP_CONF_RSP);
     expected_frame(f,rout(f),0,RFCOMM_SABM|0x10,1,0,0,-1);
 }
+static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remote,uint16_t receive_mtu)
+{
+    rsetup_receive(f,requested,remote,receive_mtu,NULL,0);
+}
 static void rsetup(struct serial_fixture *f)
 {
     rsetup_mtu(f,160,672,0);
 }
-static void negotiate_mtu(struct serial_fixture *f,unsigned credits,unsigned n1)
+static void negotiate_receive(struct serial_fixture *f,unsigned credits,unsigned n1,uint8_t initial)
 {
     rin(f,0,RFCOMM_UA|0x10,1,0,0,-1);
-    const uint8_t pn[]={14,0xf0,7,0,(uint8_t)n1,(uint8_t)(n1>>8),0,4};rexpect_mcc(f,RFCOMM_PN,1,pn,8);
+    const uint8_t pn[]={14,0xf0,7,0,(uint8_t)n1,(uint8_t)(n1>>8),0,initial};rexpect_mcc(f,RFCOMM_PN,1,pn,8);
+    assert(f->client.rx_credits==initial && !f->client.reserved_credits);
     uint8_t answer[]={14,0xef,7,99,(uint8_t)n1,(uint8_t)(n1>>8),88,(uint8_t)credits};
     minput(f,RFCOMM_PN,0,answer,8);
     expected_frame(f,rout(f),14,RFCOMM_SABM|0x10,1,0,0,-1);
@@ -126,7 +132,12 @@ static void negotiate_mtu(struct serial_fixture *f,unsigned credits,unsigned n1)
     const uint8_t msc[]={59,0x8d};rexpect_mcc(f,RFCOMM_MSC,1,msc,2);
     minput(f,RFCOMM_MSC,0,msc,2);assert(f->client.phase==BT_RFCOMM_NEGOTIATING);
     minput(f,RFCOMM_MSC,1,msc,2);rexpect_mcc(f,RFCOMM_MSC,0,msc,2);rpoll(f);
-    assert(f->client.phase==BT_RFCOMM_OPEN && f->client.tx_credits==credits && f->client.rx_credits==4);
+    assert(f->client.phase==BT_RFCOMM_OPEN && f->client.tx_credits==credits);
+}
+static void negotiate_mtu(struct serial_fixture *f,unsigned credits,unsigned n1)
+{
+    negotiate_receive(f,credits,n1,4);
+    assert(f->client.rx_credits==4);
 }
 static void negotiate(struct serial_fixture *f,unsigned credits)
 {
@@ -160,6 +171,62 @@ static void l2close(struct serial_fixture *f)
     struct l2cap_disconn_req pair={0x61,0x41};assert(!memcmp(req+1,&pair,4));
     signal_in(s,L2CAP_DISCONN_RSP,req->ident,&pair,4);
     for(unsigned i=0;i<30 && f->client.phase!=BT_RFCOMM_CLOSED;++i)rpoll(f);
+}
+static void declared_receive_window(void)
+{
+    struct serial_fixture f;
+    struct bt_rfcomm_rx_slot receive[8]={0};
+    rsetup_receive(&f,1019,1021,1017,receive,8);
+    negotiate_receive(&f,1,1012,7);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    assert(f.client.rx_credits==8 && !f.client.reserved_credits);
+
+    /* A full application ring retains these frames. Every credit it spent
+     * already has a slot, and no additional grant can be published. */
+    const unsigned before=f.d.lower.outputs;
+    for(uint8_t byte=0;byte<8;++byte)rin(&f,14,RFCOMM_UIH,0,&byte,1,-1);
+    assert(!f.client.rx_credits && !f.client.reserved_credits && f.d.lower.outputs==before);
+    const struct bt_rfcomm_buffer *first=bt_rfcomm_receive(&f.client);
+    assert(first && first->length==1 && first->bytes[0]==0);
+    assert(bt_rfcomm_release_receive(&f.client,first->serial)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    const uint8_t last=8;rin(&f,14,RFCOMM_UIH,0,&last,1,-1);
+    assert(!f.client.rx_credits && !f.client.reserved_credits);
+
+    assert(bt_rfcomm_close(&f.client,100000000)==1);
+    expected_frame(&f,rout(&f),14,RFCOMM_DISC|0x10,1,0,0,-1);
+    rin(&f,14,RFCOMM_UA|0x10,1,0,0,-1);l2close(&f);
+    for(uint8_t byte=1;byte<=last;++byte) {
+        assert(bt_rfcomm_release(&f.client)==0);
+        first=bt_rfcomm_receive(&f.client);
+        assert(first && first->length==1 && first->bytes[0]==byte);
+        assert(bt_rfcomm_release_receive(&f.client,first->serial)==1);
+    }
+    const uint64_t old_generation=f.client.channel;
+    assert(bt_rfcomm_release(&f.client)==1 && !f.client.receive && !f.registry.session[0]);
+    const unsigned cid=f.d.lower.q.next_cid;
+    f.d.lower.q.next_cid=UINT16_MAX+1u;
+    receive[0].credit_after=123;
+    assert(bt_rfcomm_begin_with_receive(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                        receive,8,100000000)==BT_L2CAP_EXHAUSTED);
+    assert(!f.client.receive && !f.registry.session[0] && receive[0].credit_after==123);
+    f.d.lower.q.next_cid=cid;
+    assert(bt_rfcomm_begin_with_receive(&f.client,&f.registry,&f.d.client,0,0,1019,1017,
+                                        receive,8,100000000)==1);
+    assert(f.client.channel!=old_generation && f.client.receive==receive && f.client.receive_count==8 &&
+           !receive[0].credit_after && !f.client.rx_credits && !bt_rfcomm_receive(&f.client));
+}
+static void wide_credit_grants(void)
+{
+    struct serial_fixture f;
+    /* More free slots than PN and one UIH grant can encode together. */
+    static struct bt_rfcomm_rx_slot receive[7+UINT8_MAX+1];
+    const unsigned count=sizeof(receive)/sizeof(*receive);
+    rsetup_receive(&f,1019,1021,1017,receive,count);
+    negotiate_receive(&f,1,1012,7);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,UINT8_MAX);
+    expected_frame(&f,rout(&f),14,RFCOMM_UIH|0x10,1,0,0,1);
+    assert(f.client.rx_credits==count && !f.client.reserved_credits);
 }
 static void data_credit_and_close(void)
 {
@@ -311,5 +378,6 @@ int main(void)
     assert(sizeof(struct rfcomm_pn)==8 && sizeof(struct rfcomm_rpn)==8 && sizeof(struct rfcomm_msc)==2);
     data_credit_and_close();peer_close_and_collision();timeout_security_and_invalid();
     delayed_observation();grant_publication_and_close_bound();parameter_refusal();maximum_frames();
+    declared_receive_window();wide_credit_grants();
     puts("RFCOMM source-byte framing/FCS, actual SDP/UART/HCI/ACL/L2CAP setup, independent credits, retained ownership, close, timers, security and malformed-frame checks passed.");return 0;
 }

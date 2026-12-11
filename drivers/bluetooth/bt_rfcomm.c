@@ -3,6 +3,7 @@
 #include "bt_rfcomm.h"
 #include "bt_classic_memory.h"
 enum action { OTHER, MUX, PN, DLC, MSC, DISC, PEER_MSC, PEER_CLOSE, CREDIT, DATA, MUX_ACCEPT, PN_ACCEPT, DLC_ACCEPT };
+enum { PN_MAX_CREDITS = 7 };
 static void copy(uint8_t *d,const uint8_t *s,size_t n){for(size_t i=0;i<n;++i)d[i]=s[i];}
 static unsigned le16(const uint8_t *p){return p[0]|((unsigned)p[1]<<8);}
 static uint64_t clock_now(const struct bt_rfcomm *q){return q->l2cap->acl->hci->transport.now;}
@@ -12,13 +13,18 @@ static int lower_disjoint(const struct bt_l2cap *l,const void *p,size_t n)
     if(l->state==BT_L2CAP_OFF)return 1;
     return bt_acl_lower_disjoint(l->acl,p,n);
 }
+static int session_disjoint(const struct bt_rfcomm *q,const void *p,size_t n)
+{
+    return bt_range_disjoint_empty(p,n,q,sizeof(*q)) &&
+        bt_range_disjoint_empty(p,n,q->receive,(size_t)q->receive_count*sizeof(*q->receive));
+}
 static int external(const struct bt_rfcomm *q,const void *p,size_t n)
 {
-    if(!p || !bt_range_disjoint_empty(p,n,q,sizeof(*q)) || !bt_range_disjoint_empty(p,n,q->registry,sizeof(*q->registry)) ||
+    if(!p || !session_disjoint(q,p,n) || !bt_range_disjoint_empty(p,n,q->registry,sizeof(*q->registry)) ||
        !bt_range_disjoint_empty(p,n,q->registry->session,q->registry->sessions*sizeof(*q->registry->session))||
        !lower_disjoint(q->l2cap,p,n))return 0;
     for(unsigned i=0;i<q->registry->sessions;++i)if(q->registry->session[i] &&
-        !bt_range_disjoint_empty(p,n,q->registry->session[i],sizeof(*q)))return 0;
+        !session_disjoint(q->registry->session[i],p,n))return 0;
     return 1;
 }
 static const struct bt_l2cap_channel *channel(const struct bt_rfcomm *q)
@@ -75,8 +81,9 @@ int bt_rfcomm_admit(void *p,uint64_t link,uint16_t psm,unsigned incoming)
     }
     return incoming ? 0 : -1;
 }
-int bt_rfcomm_begin_with_receive_mtu(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
-    unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,uint64_t bound)
+int bt_rfcomm_begin_with_receive(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
+    unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
+    struct bt_rfcomm_rx_slot *receive,unsigned receive_count,uint64_t bound)
 {
     if(!q || !r || !s || !r->l2cap || q->phase!=BT_RFCOMM_OFF || r->l2cap->state!=BT_L2CAP_ACTIVE ||
        r->l2cap->authorize!=bt_rfcomm_admit || r->l2cap->context!=r || s->l2cap!=r->l2cap ||
@@ -84,6 +91,13 @@ int bt_rfcomm_begin_with_receive_mtu(struct bt_rfcomm *q,struct bt_rfcomm_regist
        !bt_range_disjoint_empty(q,sizeof(*q),r,sizeof(*r)) ||
        !bt_range_disjoint_empty(q,sizeof(*q),r->session,r->sessions*sizeof(*r->session)) || !bt_range_disjoint_empty(q,sizeof(*q),s,sizeof(*s)) ||
        !lower_disjoint(r->l2cap,q,sizeof(*q)) || !registry_disjoint(r))return -1;
+    if((receive != NULL) != (receive_count != 0))return -1;
+    const size_t bytes=(size_t)receive_count*sizeof(*receive);
+    if(receive && (!bt_classic_span(receive,receive_count,struct bt_rfcomm_rx_slot) ||
+       !bt_range_disjoint(receive,bytes,q,sizeof(*q)) || !bt_range_disjoint(receive,bytes,s,sizeof(*s)) ||
+       !bt_range_disjoint(receive,bytes,r,sizeof(*r)) ||
+       !bt_range_disjoint(receive,bytes,r->session,r->sessions*sizeof(*r->session)) ||
+       !lower_disjoint(r->l2cap,receive,bytes)))return -1;
     const struct bt_sdp_record *rec=bt_sdp_record(s,record);
     if(!rec || !rec->matches_class || endpoint>=rec->endpoints)return -1;
     const struct bt_sdp_endpoint *ep=&rec->endpoint[endpoint];
@@ -92,23 +106,26 @@ int bt_rfcomm_begin_with_receive_mtu(struct bt_rfcomm *q,struct bt_rfcomm_regist
     unsigned slot=r->sessions;
     for(unsigned i=0;i<r->sessions;++i) {
         if(!r->session[i]){if(slot==r->sessions)slot=i;continue;}
-        if(r->session[i]->link==s->link || !bt_range_disjoint_empty(q,sizeof(*q),r->session[i],sizeof(*q)))return -1;
+        if(r->session[i]->link==s->link || !session_disjoint(r->session[i],q,sizeof(*q)) ||
+           (receive && !session_disjoint(r->session[i],receive,bytes)))return -1;
     }
     if(slot==r->sessions)return 0;
     for(unsigned i=0;i<r->l2cap->channel_count;++i)if(r->l2cap->channels[i].state!=BT_L2CAP_UNUSED &&
        r->l2cap->channels[i].link==s->link && r->l2cap->channels[i].psm==3)return -1;
     *q=(struct bt_rfcomm){.registry=r,.l2cap=r->l2cap,.link=s->link,.deadline=bound,.mtu=mtu,
-        .server=ep->rfcomm_channel,.dlci=(uint8_t)(ep->rfcomm_channel*2),.service_uuid=s->service_uuid,.next_serial=1};
+        .server=ep->rfcomm_channel,.dlci=(uint8_t)(ep->rfcomm_channel*2),.service_uuid=s->service_uuid,.next_serial=1,
+        .receive=receive ? receive : q->default_receive,.receive_count=receive ? receive_count : BT_RFCOMM_DATA};
     r->session[slot]=q;
     uint64_t identity;
     if(!receive_mtu)receive_mtu=r->l2cap->local_mtu;
     int result=bt_l2cap_open_with_mtu(r->l2cap,q->link,3,receive_mtu,bound,&identity);
     if(result!=1){r->session[slot]=0;*q=(struct bt_rfcomm){0};return result;}
+    for(unsigned i=0;i<receive_count;++i)receive[i]=(struct bt_rfcomm_rx_slot){0};
     q->channel=identity;q->phase=BT_RFCOMM_OPENING;return 1;
 }
 int bt_rfcomm_begin(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
     unsigned record,unsigned endpoint,uint16_t mtu,uint64_t bound)
-{return bt_rfcomm_begin_with_receive_mtu(q,r,s,record,endpoint,mtu,0,bound);}
+{return bt_rfcomm_begin_with_receive(q,r,s,record,endpoint,mtu,0,NULL,0,bound);}
 int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t link,
     uint16_t uuid,uint8_t server,uint16_t mtu,uint64_t bound)
 {
@@ -121,7 +138,7 @@ int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t l
     unsigned slot=r->sessions;
     for(unsigned i=0;i<r->sessions;++i) {
         if(!r->session[i]){if(slot==r->sessions)slot=i;continue;}
-        if(r->session[i]->link==link || !bt_range_disjoint_empty(q,sizeof(*q),r->session[i],sizeof(*q)))return -1;
+        if(r->session[i]->link==link || !session_disjoint(r->session[i],q,sizeof(*q)))return -1;
     }
     if(!live_link(r->l2cap,link) || r->authorize_service(r->context,link,uuid,server)!=1)return -1;
     if(slot==r->sessions)return 0;
@@ -129,6 +146,7 @@ int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t l
         r->l2cap->channels[i].link==link && r->l2cap->channels[i].psm==3)return -1;
     *q=(struct bt_rfcomm){.registry=r,.l2cap=r->l2cap,.link=link,.deadline=bound,.mtu=mtu,
         .server=server,.dlci=(uint8_t)(server*2),.service_uuid=uuid,.next_serial=1,
+        .receive=q->default_receive,.receive_count=BT_RFCOMM_DATA,
         .incoming=1,.phase=BT_RFCOMM_LISTENING};r->session[slot]=q;return 1;
 }
 static int adopt(struct bt_rfcomm *q)
@@ -181,6 +199,8 @@ static int mcc(struct bt_rfcomm *q,unsigned type,unsigned command,const uint8_t 
     unsigned at=1+length_put(bytes+1,n);copy(bytes+at,p,n);
     return frame(q,0,0xef,!q->incoming,bytes,at+n,0,action,a733_deadline_after_saturating(clock_now(q),q->l2cap->ertx_us),0);
 }
+static uint8_t initial_credits(const struct bt_rfcomm *q)
+{return q->receive_count<PN_MAX_CREDITS ? (uint8_t)q->receive_count : PN_MAX_CREDITS;}
 static int start(struct bt_rfcomm *q)
 {
     unsigned a=q->next_action;if(!a)return 1;
@@ -189,8 +209,9 @@ static int start(struct bt_rfcomm *q)
     if(a==MUX || a==DLC || a==DISC)
         result=frame(q,a==MUX ? 0 : q->dlci,a==DISC ? 0x53 : 0x3f,!q->incoming,0,0,0,a,a733_deadline_after_saturating(clock_now(q),q->l2cap->ertx_us),0);
     else if(a==PN) {
-        uint8_t p[8]={q->dlci,0xf0,7,0,(uint8_t)q->mtu,(uint8_t)(q->mtu>>8),0,BT_RFCOMM_DATA};
-        result=mcc(q,0x80,1,p,8,a);if(result==1){b->grant=BT_RFCOMM_DATA;q->reserved_credits+=BT_RFCOMM_DATA;}
+        const uint8_t grant=initial_credits(q);
+        uint8_t p[8]={q->dlci,0xf0,7,0,(uint8_t)q->mtu,(uint8_t)(q->mtu>>8),0,grant};
+        result=mcc(q,0x80,1,p,8,a);if(result==1){b->grant=grant;q->reserved_credits+=grant;}
     } else {
         uint8_t p[2]={(uint8_t)((q->dlci<<2)|3),0x8d};result=mcc(q,0xe0,1,p,2,a);
     }
@@ -235,12 +256,12 @@ static int transmit_results(struct bt_rfcomm *q)
         if(!p || p->channel!=q->channel)return fault(q,BT_RFCOMM_LOWER);
         if(!b->accepted && p->accepted==p->length) {
             b->accepted=1;
-            if(b->grant>q->reserved_credits || b->grant>BT_RFCOMM_DATA-q->rx_credits)return fault(q,BT_RFCOMM_PROTOCOL);
+            if(b->grant>q->reserved_credits || b->grant>q->receive_count-q->rx_credits)return fault(q,BT_RFCOMM_PROTOCOL);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
             if(b->action==CREDIT)measure_grant(q,b->grant,p->accepted_at);
 #endif
             q->reserved_credits-=b->grant;
-            for(unsigned g=0;g<b->grant;++g)q->credit_after[q->rx_credits++]=p->accepted_after;
+            for(unsigned g=0;g<b->grant;++g)q->receive[q->rx_credits++].credit_after=p->accepted_after;
             if(q->request==b->serial){q->request_sent=1;q->request_after=p->accepted_after;
                 q->timer=a733_deadline_after_saturating(p->accepted_at,b->action==DLC ? 60000000 : 20000000);}
             if(b->action==PEER_MSC)q->peer_msc=1;
@@ -297,10 +318,11 @@ static int control(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx,const uint8
                 unsigned mtu=le16(v+4);if(mtu<23)return fault(q,BT_RFCOMM_PROTOCOL);
                 if(mtu>q->mtu)mtu=q->mtu;
                 struct bt_rfcomm_buffer *b=free_tx(q,0);if(!b)return 0;
-                uint8_t answer[8]={(uint8_t)dlci,0xe0,(uint8_t)(v[2]&63),0,(uint8_t)mtu,(uint8_t)(mtu>>8),0,BT_RFCOMM_DATA};
+                const uint8_t grant=initial_credits(q);
+                uint8_t answer[8]={(uint8_t)dlci,0xe0,(uint8_t)(v[2]&63),0,(uint8_t)mtu,(uint8_t)(mtu>>8),0,grant};
                 int result=mcc(q,type,0,answer,8,PN_ACCEPT);
                 if(result==1){q->mtu=(uint16_t)mtu;q->tx_credits=v[7]&7;q->pn_pending=1;
-                    b->grant=BT_RFCOMM_DATA;q->reserved_credits+=BT_RFCOMM_DATA;}return result;
+                    b->grant=grant;q->reserved_credits+=grant;}return result;
             }
             /* Renegotiation cannot reset credit ownership or increase N1. */
             if(q->phase!=BT_RFCOMM_OPEN || (v[1]&0xf0) || le16(v+4)<23)return refuse_dlc(q,dlci,1);
@@ -403,14 +425,14 @@ static int receive_frame(struct bt_rfcomm *q,const struct bt_l2cap_pdu *rx)
     struct bt_rfcomm_buffer *b=0;
     if(length) {
         unsigned credit_index=q->rx_credits;
-        for(unsigned i=0;i<q->rx_credits;++i)if(rx->first_record>q->credit_after[i]){credit_index=i;break;}
+        for(unsigned i=0;i<q->rx_credits;++i)if(rx->first_record>q->receive[i].credit_after){credit_index=i;break;}
         if(credit_index==q->rx_credits)return fault(q,BT_RFCOMM_PROTOCOL);
-        for(unsigned i=0;i<BT_RFCOMM_DATA;++i)if(q->rx[i].state==BT_RFCOMM_FREE){b=&q->rx[i];break;}
+        for(unsigned i=0;i<q->receive_count;++i)if(q->receive[i].frame.state==BT_RFCOMM_FREE){b=&q->receive[i].frame;break;}
         if(!b)return fault(q,BT_RFCOMM_PROTOCOL);
         if(q->next_serial==UINT64_MAX)return fault(q,BT_RFCOMM_EXHAUSTED);
         *b=(struct bt_rfcomm_buffer){.serial=q->next_serial++,.length=length,.state=BT_RFCOMM_RECEIVED};
         copy(b->bytes,p+at,length);--q->rx_credits;
-        for(unsigned i=credit_index;i<q->rx_credits;++i)q->credit_after[i]=q->credit_after[i+1];
+        for(unsigned i=credit_index;i<q->rx_credits;++i)q->receive[i].credit_after=q->receive[i+1].credit_after;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         measure_receive(q);
 #endif
@@ -490,9 +512,10 @@ int bt_rfcomm_pump(struct bt_rfcomm *q)
     if(c->state==BT_L2CAP_CLOSED && q->phase!=BT_RFCOMM_CLOSING)enter_close(q,a733_deadline_after_saturating(now,20000000));
     if(q->phase==BT_RFCOMM_CLOSING && (q->wire_closed || q->closing_lower || c->state==BT_L2CAP_CLOSED))return close_lower(q,c);
     if(q->phase==BT_RFCOMM_OPEN) {
-        unsigned free=0;for(unsigned i=0;i<BT_RFCOMM_DATA;++i)free+=q->rx[i].state==BT_RFCOMM_FREE;
+        unsigned free=0;for(unsigned i=0;i<q->receive_count;++i)free+=q->receive[i].frame.state==BT_RFCOMM_FREE;
         if(free>q->rx_credits+q->reserved_credits) {
             unsigned grant=free-q->rx_credits-q->reserved_credits;
+            if(grant>UINT8_MAX)grant=UINT8_MAX;
             int result=frame(q,q->dlci,0xff,!q->incoming,0,0,grant,CREDIT,a733_deadline_after_saturating(now,q->l2cap->ertx_us),0);
             if(result<0)return -1;if(result==1)q->reserved_credits+=grant;
         }
@@ -506,22 +529,32 @@ int bt_rfcomm_send(struct bt_rfcomm *q,const uint8_t *p,size_t n,uint64_t bound,
        !external(q,p,n) || !external(q,serial,sizeof(*serial)) || !bt_range_disjoint_empty(p,n,serial,sizeof(*serial)) || !authorized(q))return -1;
     return frame(q,q->dlci,0xef,!q->incoming,p,(unsigned)n,0,DATA,bound,serial);
 }
-static const struct bt_rfcomm_buffer *oldest(const struct bt_rfcomm_buffer *p,unsigned n,unsigned received)
-{
-    const struct bt_rfcomm_buffer *b=0;
-    for(unsigned i=0;i<n;++i)if((received ? p[i].state==BT_RFCOMM_RECEIVED :
-       (p[i].state==BT_RFCOMM_RETIRED || p[i].state==BT_RFCOMM_CANCELLED)) && (!b || p[i].serial<b->serial))b=&p[i];
-    return b;
-}
 const struct bt_rfcomm_buffer *bt_rfcomm_receive(const struct bt_rfcomm *q)
-{return q ? oldest(q->rx,BT_RFCOMM_DATA,1) : 0;}
+{
+    const struct bt_rfcomm_buffer *first=NULL;
+    if(q)for(unsigned i=0;i<q->receive_count;++i) {
+        const struct bt_rfcomm_buffer *frame=&q->receive[i].frame;
+        if(frame->state==BT_RFCOMM_RECEIVED && (!first || frame->serial<first->serial))first=frame;
+    }
+    return first;
+}
 const struct bt_rfcomm_buffer *bt_rfcomm_result(const struct bt_rfcomm *q)
-{return q ? oldest(q->tx,BT_RFCOMM_DATA,0) : 0;}
+{
+    const struct bt_rfcomm_buffer *first=NULL;
+    if(q)for(unsigned i=0;i<BT_RFCOMM_DATA;++i) {
+        const struct bt_rfcomm_buffer *frame=&q->tx[i];
+        if((frame->state==BT_RFCOMM_RETIRED || frame->state==BT_RFCOMM_CANCELLED) &&
+           (!first || frame->serial<first->serial))first=frame;
+    }
+    return first;
+}
 int bt_rfcomm_release_receive(struct bt_rfcomm *q,uint64_t serial)
 {
     if(!q || !serial)return -1;
-    for(unsigned i=0;i<BT_RFCOMM_DATA;++i)if(q->rx[i].serial==serial && q->rx[i].state==BT_RFCOMM_RECEIVED)
-        {q->rx[i]=(struct bt_rfcomm_buffer){0};return 1;}
+    for(unsigned i=0;i<q->receive_count;++i) {
+        struct bt_rfcomm_buffer *frame=&q->receive[i].frame;
+        if(frame->serial==serial && frame->state==BT_RFCOMM_RECEIVED){*frame=(struct bt_rfcomm_buffer){0};return 1;}
+    }
     return -1;
 }
 int bt_rfcomm_release_result(struct bt_rfcomm *q,uint64_t serial)
@@ -546,7 +579,7 @@ int bt_rfcomm_release(struct bt_rfcomm *q)
 {
     if(!q || q->phase!=BT_RFCOMM_CLOSED)return -1;
     for(unsigned i=0;i<BT_RFCOMM_SLOTS;++i)if(q->tx[i].state!=BT_RFCOMM_FREE)return 0;
-    for(unsigned i=0;i<BT_RFCOMM_DATA;++i)if(q->rx[i].state!=BT_RFCOMM_FREE)return 0;
+    for(unsigned i=0;i<q->receive_count;++i)if(q->receive[i].frame.state!=BT_RFCOMM_FREE)return 0;
     for(unsigned i=0;i<q->registry->sessions;++i)if(q->registry->session[i]==q) {
         q->registry->session[i]=0;*q=(struct bt_rfcomm){0};return 1;
     }

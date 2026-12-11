@@ -40,6 +40,7 @@ static struct {
     struct bt_rfcomm_registry registry;
     struct bt_sdp discovery;
     struct bt_rfcomm serial;
+    struct bt_rfcomm_rx_slot *spp_receive;
     struct bt_hid_host hid;
     struct bt_classic_inquiry inquiry;
     struct bt_conn *connections;
@@ -219,6 +220,10 @@ int os_classic_init(struct bt_hci *hci, uint64_t deadline)
     if (!links || !l2links || !channels || !sessions || !classic.connections ||
         (d->pairings && !classic.keys))
         return -1;
+    if (d->profiles & SS_CLASSIC_SPP) {
+        classic.spp_receive = os_owner_memory((uint64_t)d->events * sizeof(*classic.spp_receive), 0, 0);
+        if (!classic.spp_receive) return -1;
+    }
     uint32_t mtu = SS_CLASSIC_L2CAP_MTU;
     if ((d->profiles & SS_CLASSIC_A2DP_SINK) && d->payload_bytes < SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_AUDIO_HEADER)
         mtu = d->payload_bytes + SS_CLASSIC_AUDIO_HEADER;
@@ -451,7 +456,8 @@ static int open_profile(void)
     } else {
         const unsigned room = ss_bluetooth_classic.payload_bytes;
         const uint16_t mtu = room < BT_RFCOMM_MTU ? (uint16_t)room : BT_RFCOMM_MTU;
-        r = bt_spp_begin(&classic.serial, &classic.registry, s, mtu, classic.operation_by);
+        r = bt_spp_begin(&classic.serial, &classic.registry, s, mtu, classic.spp_receive,
+                         ss_bluetooth_classic.events, classic.operation_by);
     }
     if (r != 1) return r;
     if (bt_sdp_release(s) != 1) return -1;
@@ -473,7 +479,7 @@ static int serial_events(void)
             break;
         }
         classic.spp_measurement.rfcomm_mtu = s->mtu;
-        classic.spp_measurement.rfcomm_receive_slots = BT_RFCOMM_DATA;
+        classic.spp_measurement.rfcomm_receive_slots = s->receive_count;
         classic.spp_measurement.hci_acl_tx_mtu = classic.acl.mtu;
         classic.spp_measurement.hci_acl_tx_slots = classic.acl.capacity;
 #endif

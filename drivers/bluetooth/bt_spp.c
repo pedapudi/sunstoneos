@@ -36,7 +36,8 @@ static uint16_t receive_mtu(const struct bt_l2cap *l2cap, uint16_t n1)
 }
 
 int bt_spp_begin(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry,
-                 const struct bt_sdp *discovery, uint16_t mtu, uint64_t deadline)
+                 const struct bt_sdp *discovery, uint16_t mtu,
+                 struct bt_rfcomm_rx_slot *receive, unsigned receive_count, uint64_t deadline)
 {
     if (!registry || !discovery || discovery->status != BT_SDP_COMPLETE ||
         discovery->service_uuid != BT_SPP_SERVICE)
@@ -49,8 +50,8 @@ int bt_spp_begin(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry,
             const struct bt_sdp_endpoint *endpoint = &record->endpoint[j];
             if ((!endpoint->l2cap_psm || endpoint->l2cap_psm == 3) &&
                 endpoint->rfcomm_channel && endpoint->rfcomm_channel <= 30)
-                return bt_rfcomm_begin_with_receive_mtu(serial, registry, discovery, i, j, mtu,
-                                                       l2cap_mtu, deadline);
+                return bt_rfcomm_begin_with_receive(serial, registry, discovery, i, j, mtu,
+                                                   l2cap_mtu, receive, receive_count, deadline);
         }
     }
     return -1;

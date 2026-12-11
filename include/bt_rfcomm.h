@@ -32,6 +32,10 @@ struct bt_rfcomm_buffer {
     enum bt_rfcomm_buffer_state state;
     uint8_t bytes[BT_RFCOMM_MTU+SS_CLASSIC_RFCOMM_UIH_OVERHEAD];
 };
+struct bt_rfcomm_rx_slot {
+    struct bt_rfcomm_buffer frame;
+    uint64_t credit_after;
+};
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
 struct bt_rfcomm_receive_measurement {
     uint64_t frames, grant_frames, credits_granted;
@@ -44,7 +48,6 @@ struct bt_rfcomm {
     struct bt_l2cap *l2cap;
     uint64_t link, channel, deadline, close_deadline, next_serial;
     uint64_t request, request_after, timer, held_rx;
-    uint64_t credit_after[BT_RFCOMM_DATA];
     uint64_t admission, mux_after, pn_after, dlc_after;
     uint32_t tx_credits;
     unsigned rx_credits, reserved_credits, next_action, waiting, request_sent;
@@ -54,7 +57,10 @@ struct bt_rfcomm {
     uint8_t server, dlci, modem_status, line_status;
     enum bt_rfcomm_phase phase;
     enum bt_rfcomm_error error;
-    struct bt_rfcomm_buffer tx[BT_RFCOMM_SLOTS],rx[BT_RFCOMM_DATA];
+    struct bt_rfcomm_buffer tx[BT_RFCOMM_SLOTS];
+    struct bt_rfcomm_rx_slot *receive;
+    unsigned receive_count;
+    struct bt_rfcomm_rx_slot default_receive[BT_RFCOMM_DATA];
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     struct bt_rfcomm_receive_measurement receive_measurement;
 #endif
@@ -80,10 +86,12 @@ int bt_rfcomm_admit(void *,uint64_t,uint16_t,unsigned);
  * Exact1 accepted,0 capacity,-1 refusal,-2 exhausted lower identity. */
 int bt_rfcomm_begin(struct bt_rfcomm *,struct bt_rfcomm_registry *,
     const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint64_t deadline);
-/* As above with a per-channel Basic L2CAP receive MTU. Zero uses the
- * L2CAP owner's default. The caller supplies the verified geometry. */
-int bt_rfcomm_begin_with_receive_mtu(struct bt_rfcomm *,struct bt_rfcomm_registry *,
-    const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,uint64_t deadline);
+/* As above with a verified per-channel Basic L2CAP receive MTU. Zero uses
+ * the L2CAP owner's default. Optional receive slots carry the advertised
+ * credits and must stay disjoint and owned until bt_rfcomm_release succeeds. */
+int bt_rfcomm_begin_with_receive(struct bt_rfcomm *,struct bt_rfcomm_registry *,
+    const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,
+    struct bt_rfcomm_rx_slot *,unsigned receive_count,uint64_t deadline);
 /* Reserves one incoming server on an already connected link. The application
  * must publish a matching SDP record separately. Local service authorization is
  * mandatory before listener reservation and each incoming admission. Only the
