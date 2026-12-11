@@ -592,7 +592,7 @@ static void peer_entry(void *context)
         if(sunstone_deadline_task_wait_until(board.session.deadline_us,SS_NOTIFY_DEADLINE)==SUNSTONE_DEADLINE_ERROR)
             ss_fail(0x758);
     }
-    peer->declaration->main(&peer->grant);
+    SS_STACK_CALL(app_gpu_peer.main,peer->declaration->main)(&peer->grant);
     /* Returning from the entry does not release a GPU-owned buffer. */
     if (!peer_queue || !peer->client) ss_fail(0x75a);
     while (atomic_load(&peer_queue->clients[peer->client].client_owed)) {
@@ -651,7 +651,7 @@ static void main_entry(void *unused)
     atomic_store_explicit(&finish_by,grant.finish_by_us,memory_order_release);
     /* Opted-in constructors run with the same task, TLS and grant as main. */
     for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
-        (*entry)();
+        SS_STACK_CALL(app_task_init.call,*entry)();
 #ifdef SUNSTONE_A733_OS_GPU
     for (unsigned i = 0; i < gpu_peer_count; ++i) gpu_peers[i].grant.finish_by_us = grant.finish_by_us;
     atomic_store_explicit(&peer_ready, 1, memory_order_release);
