@@ -83,9 +83,13 @@ directly. It does not copy the Linux FCS table into runtime code.
 
 The initiator and responder limit N1 by the caller's declared payload capacity
 and both L2CAP directions before parameter negotiation. A UIH frame consumes
-four bytes outside N1 through 127 data bytes and five beyond that. The Classic
-owner's 672-byte Basic L2CAP MTU therefore permits up to 667 data bytes per
-frame. A smaller peer MTU reduces that limit. The
+four bytes outside N1 through 127 data bytes and five beyond that. The SPP
+client may increase its outgoing channel's receive MTU within the declared
+payload capacity, the existing L2CAP PDU buffer and the ACL geometry that
+fits every installed H4 record. A controller reporting a 1,021-byte ACL
+limit permits a 1,017-byte Basic L2CAP MTU and N1 of 1,012 if the peer
+accepts them. A smaller peer MTU reduces N1. The general L2CAP default
+remains 672 bytes. The
 initial component requires credit flow; a legacy flow negotiation is reported as
 unsupported. Extra data channels receive the Disconnected Mode response DM, leaving the selected
 channel operational. Full legacy flow, multiple data channels
@@ -101,7 +105,7 @@ legacy flow commands are unsupported in the negotiated credit mode.
 
 ## Credits reserve buffers independently at each layer
 
-Four receive records each retain up to 667 data bytes. Initial parameter
+Four receive records each hold one data frame. Initial parameter
 negotiation grants four credits. A nonempty peer data frame consumes one credit;
 releasing its record permits a replacement grant. Queued grants reserve
 available records. They become issued credits only after

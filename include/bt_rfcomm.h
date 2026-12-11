@@ -80,6 +80,10 @@ int bt_rfcomm_admit(void *,uint64_t,uint16_t,unsigned);
  * Exact1 accepted,0 capacity,-1 refusal,-2 exhausted lower identity. */
 int bt_rfcomm_begin(struct bt_rfcomm *,struct bt_rfcomm_registry *,
     const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint64_t deadline);
+/* As above with a per-channel Basic L2CAP receive MTU. Zero uses the
+ * L2CAP owner's default. The caller supplies the verified geometry. */
+int bt_rfcomm_begin_with_receive_mtu(struct bt_rfcomm *,struct bt_rfcomm_registry *,
+    const struct bt_sdp *,unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,uint64_t deadline);
 /* Reserves one incoming server on an already connected link. The application
  * must publish a matching SDP record separately. Local service authorization is
  * mandatory before listener reservation and each incoming admission. Only the

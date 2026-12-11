@@ -75,8 +75,8 @@ int bt_rfcomm_admit(void *p,uint64_t link,uint16_t psm,unsigned incoming)
     }
     return incoming ? 0 : -1;
 }
-int bt_rfcomm_begin(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
-    unsigned record,unsigned endpoint,uint16_t mtu,uint64_t bound)
+int bt_rfcomm_begin_with_receive_mtu(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
+    unsigned record,unsigned endpoint,uint16_t mtu,uint16_t receive_mtu,uint64_t bound)
 {
     if(!q || !r || !s || !r->l2cap || q->phase!=BT_RFCOMM_OFF || r->l2cap->state!=BT_L2CAP_ACTIVE ||
        r->l2cap->authorize!=bt_rfcomm_admit || r->l2cap->context!=r || s->l2cap!=r->l2cap ||
@@ -100,10 +100,15 @@ int bt_rfcomm_begin(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struc
     *q=(struct bt_rfcomm){.registry=r,.l2cap=r->l2cap,.link=s->link,.deadline=bound,.mtu=mtu,
         .server=ep->rfcomm_channel,.dlci=(uint8_t)(ep->rfcomm_channel*2),.service_uuid=s->service_uuid,.next_serial=1};
     r->session[slot]=q;
-    uint64_t identity;int result=bt_l2cap_open(r->l2cap,q->link,3,bound,&identity);
+    uint64_t identity;
+    if(!receive_mtu)receive_mtu=r->l2cap->local_mtu;
+    int result=bt_l2cap_open_with_mtu(r->l2cap,q->link,3,receive_mtu,bound,&identity);
     if(result!=1){r->session[slot]=0;*q=(struct bt_rfcomm){0};return result;}
     q->channel=identity;q->phase=BT_RFCOMM_OPENING;return 1;
 }
+int bt_rfcomm_begin(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,const struct bt_sdp *s,
+    unsigned record,unsigned endpoint,uint16_t mtu,uint64_t bound)
+{return bt_rfcomm_begin_with_receive_mtu(q,r,s,record,endpoint,mtu,0,bound);}
 int bt_rfcomm_listen(struct bt_rfcomm *q,struct bt_rfcomm_registry *r,uint64_t link,
     uint16_t uuid,uint8_t server,uint16_t mtu,uint64_t bound)
 {

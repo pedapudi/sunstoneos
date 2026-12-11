@@ -126,6 +126,9 @@ and close, and selection of an RFCOMM server channel.
 The SPP fixture can measure an ordered receive stream from BlueZ and
 the HCI and ACL dispatch costs on core 0. It declares
 `SS_CLASSIC_SPP_FRAME_MAX` payload bytes and checks the transferred content.
+SPP derives its receive MTU from the application's payload declaration,
+the L2CAP PDU store, the controller's reported ACL limit and the installed
+H4 record capacity. SDP, HID and audio use their existing channel limits.
 The peer submits bulk socket writes and Linux forms RFCOMM frames at the
 negotiated maximum. The fixture reports that maximum, both L2CAP MTUs,
 controller transmit buffer limits, receive-credit availability, and UART

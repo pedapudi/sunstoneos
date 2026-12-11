@@ -1,10 +1,11 @@
 #ifndef SUNSTONE_BT_L2CAP_H
 #define SUNSTONE_BT_L2CAP_H
 #include "bt_acl.h"
+#include "sunstone_classic.h"
 /* Core 5.4 Vol 3 Part A 2.1: BR/EDR dynamic CIDs 0x0040 through 0xffff. */
 #define BT_L2CAP_DYNAMIC_CIDS 0xffc0u
 #define BT_L2CAP_PDUS 8u
-#define BT_L2CAP_MTU 1024u
+#define BT_L2CAP_MTU SS_CLASSIC_L2CAP_MTU_MAX
 #define BT_L2CAP_SIGNAL_MTU 64u
 #define BT_L2CAP_IDENTIFIERS 255u
 #define BT_L2CAP_EXHAUSTED (-2)
@@ -104,6 +105,10 @@ int bt_l2cap_init_bootstrap(struct bt_l2cap *,struct bt_acl *,uint16_t mtu,uint6
     int (*authorize)(void *,uint64_t,uint16_t,unsigned),void *context,const struct bt_h4_binding *,
     struct bt_l2cap_link *,struct bt_l2cap_channel *,unsigned channel_count);
 int bt_l2cap_open(struct bt_l2cap *,uint64_t link,uint16_t psm,uint64_t deadline,uint64_t *channel);
+/* Select the receive MTU for this outgoing Basic channel only. The
+ * caller must bound it by its receiving protocol and H4 storage. */
+int bt_l2cap_open_with_mtu(struct bt_l2cap *,uint64_t link,uint16_t psm,uint16_t receive_mtu,
+                          uint64_t deadline,uint64_t *channel);
 int bt_l2cap_close(struct bt_l2cap *,uint64_t channel,uint64_t deadline);
 /* Release a confirmed closed channel only after all its RX/TX backing and
  * partial reassembly are released. Expired/uncertain channels remain quarantined.

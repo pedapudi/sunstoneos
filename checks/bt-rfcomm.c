@@ -80,19 +80,22 @@ static void discovery_setup(struct serial_fixture *f)
     unsigned out=doutput(&f->d);const struct l2cap_cmd_hdr *req=command_out(s,out,L2CAP_CONN_REQ);
     struct l2cap_conn_rsp accepted={0x60,0x40,0,0};signal_in(s,L2CAP_CONN_RSP,req->ident,&accepted,8);
     out=doutput(&f->d);req=command_out(s,out,L2CAP_CONF_REQ);
+    const uint8_t default_mtu[]={0x60,0,0,0,1,2,0xa0,2};
+    assert(!memcmp(req+1,default_mtu,sizeof(default_mtu)));
     const uint8_t ok[]={0x40,0,0,0,0,0},peer[]={0x40,0,0,0,1,2,0xa0,2};
     signal_in(s,L2CAP_CONF_RSP,req->ident,ok,6);dpoll(&f->d);signal_in(s,L2CAP_CONF_REQ,40,peer,8);
     command_out(s,doutput(&f->d),L2CAP_CONF_RSP);srequest(&f->d,1,0,0);
     struct encoded e=service();srsp(&f->d,1,e.bytes,e.n,0,0);assert(f->d.client.status==BT_SDP_COMPLETE);
     peer_close(&f->d);assert(f->d.client.phase==BT_SDP_CLOSED);
 }
-static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remote)
+static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remote,uint16_t receive_mtu)
 {
     discovery_setup(f);struct simulation *s=&f->d.lower;
     f->allowed=0;assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,0,160,100000000)==-1);
     assert(!f->client.channel && !f->registry.session[0]);f->allowed=1;
     assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,1,160,100000000)==-1);
-    assert(bt_rfcomm_begin(&f->client,&f->registry,&f->d.client,0,0,requested,100000000)==1);
+    assert(bt_rfcomm_begin_with_receive_mtu(&f->client,&f->registry,&f->d.client,
+                                          0,0,requested,receive_mtu,100000000)==1);
     uint64_t second=0;assert(bt_l2cap_open(&s->q,1,3,100000000,&second)==-1 && !second);
     struct bt_rfcomm other={0};assert(bt_rfcomm_begin(&other,&f->registry,&f->d.client,0,0,160,100000000)==-1);
     assert(bt_rfcomm_admit(&f->registry,1,1,1)==1 && bt_rfcomm_admit(&f->registry,1,3,1)==0);
@@ -100,6 +103,9 @@ static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remo
     struct l2cap_conn_req reference={L2CAP_PSM_RFCOMM,0x41};assert(!memcmp(req+1,&reference,4));
     struct l2cap_conn_rsp accepted={0x61,0x41,0,0};signal_in(s,L2CAP_CONN_RSP,req->ident,&accepted,8);
     out=rout(f);req=command_out(s,out,L2CAP_CONF_REQ);
+    const uint16_t expected_mtu=receive_mtu ? receive_mtu : 672;
+    const uint8_t config[]={0x61,0,0,0,1,2,(uint8_t)expected_mtu,(uint8_t)(expected_mtu>>8)};
+    assert(!memcmp(req+1,config,sizeof(config)));
     const uint8_t ok[]={0x41,0,0,0,0,0},peer[]={0x41,0,0,0,1,2,(uint8_t)remote,(uint8_t)(remote>>8)};
     signal_in(s,L2CAP_CONF_RSP,req->ident,ok,6);rpoll(f);signal_in(s,L2CAP_CONF_REQ,41,peer,8);
     command_out(s,rout(f),L2CAP_CONF_RSP);
@@ -107,7 +113,7 @@ static void rsetup_mtu(struct serial_fixture *f,uint16_t requested,unsigned remo
 }
 static void rsetup(struct serial_fixture *f)
 {
-    rsetup_mtu(f,160,672);
+    rsetup_mtu(f,160,672,0);
 }
 static void negotiate_mtu(struct serial_fixture *f,unsigned credits,unsigned n1)
 {
@@ -129,13 +135,13 @@ static void negotiate(struct serial_fixture *f,unsigned credits)
 static void maximum_frames(void)
 {
     struct serial_fixture f;
-    const unsigned remote_mtu[]={132,133,672};
-    const unsigned expected_n1[]={127,128,667};
-    uint8_t data[667];
+    const unsigned remote_mtu[]={132,133,672,1021};
+    const unsigned expected_n1[]={127,128,667,1012};
+    uint8_t data[1012];
     for(unsigned i=0;i<sizeof(data);++i)data[i]=(uint8_t)i;
     for(unsigned i=0;i<sizeof(remote_mtu)/sizeof(*remote_mtu);++i) {
         const unsigned n1=expected_n1[i];
-        rsetup_mtu(&f,667,remote_mtu[i]);negotiate_mtu(&f,1,n1);
+        rsetup_mtu(&f,1019,remote_mtu[i],1017);negotiate_mtu(&f,1,n1);
         assert(f.client.mtu==n1);
         rin(&f,14,RFCOMM_UIH,0,data,n1,-1);
         const struct bt_rfcomm_buffer *r=bt_rfcomm_receive(&f.client);

@@ -6,12 +6,13 @@
 #include <stdint.h>
 #include "sunstone_bonds.h"
 
-/* The Classic owner advertises the Basic L2CAP default. A long RFCOMM UIH
- * frame uses address, control, two length bytes and an FCS. N1 includes
- * the room occupied by a credit octet when present (RFCOMM 1.2 section 6). */
+/* Basic L2CAP default and the bound of the native PDU store. A long
+ * RFCOMM UIH frame uses five bytes outside N1. The live controller,
+ * transport, and peer may reduce the usable SPP frame size. */
 #define SS_CLASSIC_L2CAP_MTU 672u
+#define SS_CLASSIC_L2CAP_MTU_MAX 1024u
 #define SS_CLASSIC_RFCOMM_UIH_OVERHEAD 5u
-#define SS_CLASSIC_SPP_FRAME_MAX (SS_CLASSIC_L2CAP_MTU - SS_CLASSIC_RFCOMM_UIH_OVERHEAD)
+#define SS_CLASSIC_SPP_FRAME_MAX (SS_CLASSIC_L2CAP_MTU_MAX - SS_CLASSIC_RFCOMM_UIH_OVERHEAD)
 
 enum ss_classic_profile {
     SS_CLASSIC_HID = 1u, SS_CLASSIC_SPP = 2u, SS_CLASSIC_A2DP_SOURCE = 4u,
