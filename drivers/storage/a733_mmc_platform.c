@@ -379,13 +379,16 @@ static int core_retained(void *v,uintptr_t token)
 }
 static int core_admit(void *v,uintptr_t token,enum sunxi_mmc_kind kind,uint32_t hz)
 {struct a733_mmc_platform *p=v;return kind==p->config.kind&&hz==800000&&core_retained(v,token);}
-/* Profiles 1-2 use PERI0_400M/4..32. UHS-I adds 400M/2 (100 MHz card clock)
- * and PERI0_300M/1 (150 MHz, the board tree's SDC0 limit). */
+/* The qualified SDR104 point uses PERI0_300M/1 for 150 MHz at the card.
+ * The 200 MHz trial uses PERI0_400M/1 (A733 Datasheet V0.93 Table 5-16,
+ * User Manual V1.00 section 4.1.6.128). The core stops the card clock before
+ * each change, and profile() verifies the parent. */
 static int core_sd_module(void *v,uintptr_t token,unsigned divisor)
 {
     struct a733_mmc_platform *p=v;uint32_t ctrl,command,status,next=0;
     if(token!=(uintptr_t)p||p->config.kind!=SUNXI_MMC_SD||!p->config.sd_profile||
        !a733_mmc_module_setting(p->config.sd_profile,divisor,&next)||(((next>>24)&7)==2&&peri300(p)!=1)||
+       (divisor==SUNXI_MMC_DIVISOR_SDR104_200&&(p->signal!=2||!p->core.card.signal_1v8||p->core.card.timing!=3))||
        !core_guard(p)||!profile(p)||!voltage(p,0)||masked(p)!=1||
        atomic_load_explicit(&p->clocks->failed,memory_order_acquire)||p->pins->failed||
        !rd(p,p->base+4,&ctrl)||ctrl||!rd(p,p->base+0x18,&command)||(command&BIT(31))||
@@ -415,6 +418,7 @@ static int core_sd_signal(void *v,uintptr_t token,unsigned operation,unsigned *s
         if(fast<0||!core_guard(p))goto fault;
         *state=(!p->signal&&p->voltage_mode==1&&p->snapshots[2].programmed_uv==1800000u?SUNXI_MMC_SIGNAL_1V8:0u)|
             (fast?SUNXI_MMC_SIGNAL_300M:0u);
+        if (fast && SUNSTONE_A733_OS_SD_SDR104_200) *state |= SUNXI_MMC_SIGNAL_SDR104_200;
         return 1;
     }
     if(operation==SUNXI_MMC_SIGNAL_SET) {

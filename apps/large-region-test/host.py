@@ -48,7 +48,8 @@ def decode(payload):
     flags, hz, tune = struct.unpack_from('<3Q', payload, len(payload) - 24)
     card = dict(hz=hz, timing=flags >> 4 & 15, signal_1v8=bool(flags & 256), outcome=flags >> 12 & 15,
                 steps=flags >> 20 & 15, restarts=flags >> 40 & 255, sample_delay=tune & 255,
-                window_start=tune >> 8 & 255, window_width=tune >> 16 & 255, group1_support=tune >> 24 & 255)
+                window_start=tune >> 8 & 255, window_width=tune >> 16 & 255, group1_support=tune >> 24 & 255,
+                sdr104_200_window={'start': tune >> 48 & 255, 'width': tune >> 56 & 127} if tune >> 63 else None)
     return dict(tag=words[0], state=words[1], error=words[2], file_bytes=words[3], load_us=words[4], card=card,
                 load_rate_mb_s=words[3] / words[4] if words[4] else 0,
                 switch_rounds=words[5], switch_same_ticks=words[6], switch_different_ticks=words[7],

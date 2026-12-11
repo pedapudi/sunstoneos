@@ -32,7 +32,15 @@ struct a733_storage_bounds;
 #define OS_SD_CLOCK_US UINT64_C(250000)
 #define OS_SD_BANK_US UINT64_C(10000)
 
-/* An identification can try SDR104 and SDR50. Each delay can take twenty
+#if defined(SUNSTONE_A733_OS_SD_SDR104_200) && SUNSTONE_A733_OS_SD_SDR104_200
+#define OS_SD_SDR104_200 1u
+#else
+#define OS_SD_SDR104_200 0u
+#endif
+
+/* An identification can try SDR104 and SDR50. The 200 MHz qualification
+ * allows a third sweep and one more stopped-clock change to retune SDR104
+ * at 150 MHz. Each delay can take twenty
  * CMD19 attempts, then a reset and clock update per recovery attempt. The
  * software checks their timeouts on the next owner wake. The controller
  * budget uses the vendor's 250 ms controller clock limit for two waits
@@ -41,7 +49,7 @@ struct a733_storage_bounds;
  * through SDR104, SDR25, SDR50 and back to SDR25. */
 #define OS_SD_TUNE_COMMAND_US (SUNXI_MMC_TUNING_COMMAND_US + OS_SD_PAUSE_US)
 #define OS_SD_SWEEP_US (SUNXI_MMC_TUNING_DELAYS * (SUNXI_MMC_TUNING_REPEATS + 2u * SUNXI_MMC_TUNING_RESET_TRIES) * OS_SD_TUNE_COMMAND_US)
-#define OS_SD_RECOVER_US (SUNXI_SD_INIT_US + SUNXI_SD_INIT_POLL_US + 2u * OS_SD_SWEEP_US + (2u + 3u + 2u * 4u) * OS_SD_CLOCK_US)
+#define OS_SD_RECOVER_US (SUNXI_SD_INIT_US + SUNXI_SD_INIT_POLL_US + (2u + OS_SD_SDR104_200) * OS_SD_SWEEP_US + (2u + 3u + 2u * (4u + OS_SD_SDR104_200)) * OS_SD_CLOCK_US)
 #define OS_SD_IDENTIFY_US (OS_SD_RECOVER_US + OS_SD_BANK_US + OS_SD_CLOCK_US)
 #define OS_SD_RECOVERY_US (OS_SD_GIC_TRIES * OS_SD_PAUSE_US + OS_SD_RECOVER_US + OS_SD_PAUSE_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US)
 #define OS_SD_REFUSED_US (OS_SD_GIC_TRIES * OS_SD_PAUSE_US)
@@ -60,7 +68,7 @@ struct a733_storage_bounds;
 #define OS_SD_MEASURED_FLUSH_BYTES (4u * 1024u * 1024u)
 #define OS_SD_MEASURED_FLUSH_US UINT64_C(803000)
 #define OS_SD_MEASURED_IDENTIFY_US UINT64_C(893000)
-#define OS_SD_SESSION_LADDER_US (OS_SD_RECOVERIES * SUNXI_SD_WRITE_BUSY_US + (OS_SD_RECOVERIES - 1u) * (SUNXI_SD_INIT_US + OS_SD_MEASURED_IDENTIFY_US))
+#define OS_SD_SESSION_LADDER_US (OS_SD_RECOVERIES * SUNXI_SD_WRITE_BUSY_US + (OS_SD_RECOVERIES - 1u) * (SUNXI_SD_INIT_US + (1u + OS_SD_SDR104_200) * OS_SD_MEASURED_IDENTIFY_US))
 
 #define OS_SD_BOUND_READ_US (OS_SD_STEP_US + OS_SD_READ_WORST_US)
 #define OS_SD_WRITE_RECHECK_US (SUNXI_SD_WRITE_BUSY_US / 2u)
