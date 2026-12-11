@@ -219,13 +219,12 @@ const struct a733_irq_route a733_irq_routes[] = {
     {194,A733_SMP_NETWORK_CORE,0xd8,os_radio_irq},
 #endif
     /* DMA0's one line: in an image with the RAM-copy service the handler of whichever of the two the session granted.
-     * Without that service, the I2S stream's line in resident images only: the returning lifetime refuses the audio grant
-     * (apps/os/grants.c), so a returning image has no owner to clear it before the CPU return. The hardware-facts probe
-     * takes the line itself. */
+     * The I2S stream owns the line in resident images and in the returning audio fixture. The hardware-facts
+     * probe takes the line itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
 #ifdef SUNSTONE_A733_OS_DMA
     {143,0,0xd8,os_dma0_irq},
-#elif defined(SUNSTONE_IMAGE_RESIDENT)
+#elif defined(SUNSTONE_IMAGE_RESIDENT) || defined(SUNSTONE_A733_OS_AUDIO_RETURN)
     {143,0,0xd8,os_audio_irq},
 #endif
 #endif
