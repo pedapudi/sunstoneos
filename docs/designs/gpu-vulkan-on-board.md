@@ -160,8 +160,8 @@ upper bound to 11. The ordinary reservation takes 0.780 ms per image and
 the larger one takes 0.768 ms. Lowering the cap gives no slowdown in this
 pair. The actual number of resident tasks and any stall cost at that
 residency remain unmeasured. See pinned Mesa
-`src/imagination/vulkan/rogue/rogue_hw_utils.h` and
-`src/imagination/vulkan/pvr_arch_pipeline.c`.
+`src/imagination/include/hwdef/rogue_hw_utils.h:369–409` and
+`src/imagination/vulkan/pvr_arch_pipeline.c:751–755`.
 
 The locality control still takes 0.601 ms per image above its own issue
 floor. The controlled differences share GPU resources and cannot be summed
