@@ -86,7 +86,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`. Earlier prose evidence is in [the historical log](../history/status-radio-20261101.md).
 
 <!-- evidence-table:begin -->
-97 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+99 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -187,4 +187,6 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1796976562151652591-a0343b83` | 2026-12-11 | 3-1 | `fe9ae247131a` | failure-return | inconclusive | run_total 23.758 s, result_capacity 712 B, required_stream_result 776 B |
 | `1796976692889828909-92f8f932` | 2026-12-11 | 3-1 | `fe9ae247131a` | returned | passed | run_total 23.008 s, rx_phy 2, tx_phy 2, link_layer_octets 251 B, board_received 65536 B, peer_received 65536 B, board_payload_rate 76482.9 B/s, peer_payload_rate 83590.4 B/s, hci_event_cpu 0.104552 us, hci_acl_cpu 0.098305 us, owner_event_cpu 0.406151 us, owner_acl_cpu 0.973023 us, app_latency_mean 14.5767 us, app_latency_max 15.375 us, dropped 0, normal_return 1 |
 | `1796981362451654746-ee590f71` | 2026-12-11 | 3-1 | `c95b06521c79` | returned | passed | run_total 28.095 s, configured_baud 3.125e+06 baud, uart_source 5e+07 Hz, hci_ready_from_open 59589 us, notifications 100, payload_bytes 20000 B, payload_rate 157222 B/s, uart_interrupts 324, uart_rx 22923 B, uart_tx 872 B, normal_return 1 |
+| `1796981730829328184-24858bd6` | 2026-12-11 | 3-3 | `6a3040d35a96` | returned | inconclusive | run_total 35.951 s, first_serial_bytes 667 B, fixture_status 11 |
+| `1796981821897474743-2cf29d6f` | 2026-12-11 | 3-3 | `6a3040d35a96` | returned | passed | run_total 36.778 s, configured_baud 1.5e+06 baud, verified_payload 32768 B, payload_rate 85552.9 B/s, l2cap_rx_mtu 672 B, l2cap_tx_mtu 1021 B, rfcomm_n1 667 B, rfcomm_rx_frames 50, rfcomm_credit_window 4, rfcomm_grants 50, empty_credit_us 866 us, max_empty_credit_us 80 us, hci_tx_acl_limit 1021 B, hci_tx_acl_credits 9, hci_tx_acl_sampled_peak 4, uart_rx_wire 33865 B, uart_rx_wire_busy 57.43 %, peer_enqueue 125122 us, peer_would_block 0, normal_return 1 |
 <!-- evidence-table:end -->
