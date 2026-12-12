@@ -16,10 +16,7 @@
  * x2. That function claims the failure return as ss_fail does and suspends the
  * task. SPSR_EL1 selects EL0t and opens interrupts. On acceptance the routine
  * does not return. Otherwise, including when all stacks are claimed, it
- * returns to its caller and changes only x16, x17 and x4 to x6.
- *
- * The branch history clearing loop is the one in
- * platform/a733-smp-cached/continue.S. */
+ * returns to its caller and changes only x16, x17 and x4 to x6. */
 .section .text.os_cpu_return_el0_try, "ax", %progbits
 .balign 4
 .global os_cpu_return_el0_try
@@ -44,16 +41,6 @@ os_cpu_return_el0_try:
     cmp x16, #0x26
     b.ne .Lrefuse
 .Laccept:
-#ifndef SUNSTONE_A733_SPECULATION_OFF
-    mov x16, #24
-.Lhistory:
-    b .Lhistory_next
-.Lhistory_next:
-    subs x16, x16, #1
-    b.ne .Lhistory
-    dsb sy
-    isb
-#endif
     adrp x16, os_cpu_return_el0_slots
     add x16, x16, :lo12:os_cpu_return_el0_slots
 .Lslot:
@@ -73,12 +60,8 @@ os_cpu_return_el0_try:
     adrp x3, os_cpu_return_el0_fault
     add x3, x3, :lo12:os_cpu_return_el0_fault
     msr elr_el1, x3
-#ifdef SUNSTONE_A733_SPECULATION_OFF
     mov x3, #(1 << 12) // SSBS in the replacement EL0 frame.
     msr spsr_el1, x3
-#else
-    msr spsr_el1, xzr
-#endif
     eret
 .Lrefuse:
     ret

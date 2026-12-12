@@ -77,7 +77,8 @@ class Machine:
             self.symbols={s.name:s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
             self.sizes={s.name:s['st_size'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
             segments=[(s['p_vaddr'],s['p_memsz'],s['p_flags'],s.data()) for s in elf.iter_segments() if s['p_type']=='PT_LOAD']
-        self.speculation_mitigations = self.symbols.get('a733_speculation_mitigations', 1)
+        assert 'a733_speculation_mitigations' not in self.symbols
+        assert 'a733_cached_el1_bhb_vectors' not in self.symbols
         assert self.symbols['a733_smp_entry']==0x41000000
         for addr,size,flags,data in segments:
             assert 0x41000000<=addr and addr+size<=0x42200000 and flags&3!=3
@@ -339,9 +340,9 @@ class Machine:
             m['daif']=spsr&0x3c0;m['ssbs']=spsr&(1<<12);u.reg_write(UC_ARM64_REG_NZCV,spsr&0xf0000000)
             u.reg_write(UC_ARM64_REG_SP,m[self.spname(c)]);u.reg_write(UC_ARM64_REG_PC,target)
             if not m['currentel'] and c not in self.first_task:
-                assert bool(m['ssbs']) == (not self.speculation_mitigations), ('initial task SSBS', c)
-                assert bool(m['sctlr_el1'] & (1 << 44)) == (not self.speculation_mitigations), ('DSSBS', c)
-                assert bool(m['s3_0_c15_c1_1'] & (1 << 16)) == (c >= 6 and bool(self.speculation_mitigations)), ('static SSBD', c)
+                assert m['ssbs'] == (1 << 12), ('initial task SSBS', c)
+                assert bool(m['sctlr_el1'] & (1 << 44)), ('DSSBS', c)
+                assert not (m['s3_0_c15_c1_1'] & (1 << 16)), ('CPUACTLR2 bit 16 clear', c)
                 self.first_task.add(c)
             return
         if skip:u.reg_write(UC_ARM64_REG_PC,a+4)

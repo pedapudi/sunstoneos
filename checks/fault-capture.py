@@ -4,7 +4,7 @@
 Runs the linked image's own EL1 vectors, EL3 fault handler, capture leaf and
 boot rotation under Unicorn with modeled system registers, on every core and
 for every kind of park: a vector fault (EL1h, EL1t, EL0 and a direct fault
-vector in each EL1 table), a deliberate exit with a stale x2, an exception
+vector in the EL1 table), a deliberate exit with a stale x2, an exception
 taken at EL3, a failed state check and an MPIDR that names no core. It checks
 the pending byte, the decoded slot, the memory-write log and the instruction
 counts against the budgets of docs/designs/cpu-fault-reset.md, and the
@@ -64,9 +64,8 @@ class Image:
                 if s.name and s['st_info']['bind'] == 'STB_GLOBAL':
                     self.symbols[s.name] = s['st_value']
                     self.sizes[s.name] = s['st_size']
-        self.speculation_mitigations = self.symbols.get('a733_speculation_mitigations', 1)
-        assert self.speculation_mitigations in (0, 1)
-        assert ('a733_cached_el1_bhb_vectors' in self.symbols) == bool(self.speculation_mitigations)
+        assert 'a733_speculation_mitigations' not in self.symbols
+        assert 'a733_cached_el1_bhb_vectors' not in self.symbols
         self.path = Path(path)
         self.decoder = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
         self.decoded = {}
@@ -174,20 +173,17 @@ def prepare(image, uc, core, state=3, name=b'app-worker\0'):
 
 
 def active_vector(image, core, slot):
-    table = ('a733_cached_el1_bhb_vectors' if core >= 6 and image.speculation_mitigations
-             else 'a733_cached_el1_vectors')
-    return image.symbols[table] + slot * 128
+    return image.symbols['a733_cached_el1_vectors'] + slot * 128
 
 
-def check_el1_bhb(image, core, slot, r):
-    """A76 lower-EL entries complete 24 iterations before dispatch or SMC."""
-    mitigated = image.speculation_mitigations and core >= 6 and slot >= 8
+def check_el1_entry(image, core, slot, r):
+    """EL1 entries dispatch directly with no branch-history loop or barrier."""
     trace = r['trace'][:r['smc_at']]
     steps = [image.decoded[pc] for pc in trace]
-    assert sum(i.mnemonic == 'subs' and i.op_str == 'x16, x16, #1' for i in steps) == (24 if mitigated else 0)
+    assert not any(i.mnemonic == 'subs' and i.op_str == 'x16, x16, #1' for i in steps), (core, slot)
     barriers = [name.strip() for i, name in r['events']
                 if i < len(trace) and name.startswith(('dsb', 'isb'))]
-    assert barriers == (['dsb nsh', 'isb'] if mitigated else []), (core, slot, barriers)
+    assert not barriers, (core, slot, barriers)
 
 
 def cases(image):
@@ -217,7 +213,7 @@ def cases(image):
                 regs[UC_ARM64_REG_X0] = 0x11
             r = run(image, uc, pc, regs, model, ['a733_smp_stop', 'a733_storage_maintenance_stop'])
             if kind in ('vector-el1h', 'vector-el0', 'vector-el1t', 'vector-direct'):
-                check_el1_bhb(image, core, marker & 0xff, r)
+                check_el1_entry(image, core, marker & 0xff, r)
             r.update(core=core, kind=kind, marker=marker, epoch=epoch, model=model,
                      slot=bytes(uc.mem_read(SLOTS + core * 128, 128)),
                      record=bytes(uc.mem_read(s['a733_cached_records'] + core * 128, 128)))
@@ -320,7 +316,7 @@ def synchronous_entry(image, faults=True):
                 registers = {reg: 0x1020304050600000 + n for n, reg in enumerate(REGS)}
                 registers[UC_ARM64_REG_SP] = EL1_STACK
                 r = run(image, uc, active_vector(image, core, vector), registers, model, [stop])
-                check_el1_bhb(image, core, vector, r)
+                check_el1_entry(image, core, vector, r)
                 assert r['stop'] == stop, r['stop']
                 for reg, value in registers.items():
                     assert uc.reg_read(reg) == value, ('SVC register', core, vector, immediate, reg)
@@ -342,12 +338,11 @@ def irq_entry(image):
             registers = {reg: 0x1020304050600000 + n for n, reg in enumerate(REGS)}
             registers[UC_ARM64_REG_SP] = EL1_STACK
             r = run(image, uc, active_vector(image, core, vector), registers, model, ['FreeRTOS_IRQ_Handler'])
-            check_el1_bhb(image, core, vector, r)
+            check_el1_entry(image, core, vector, r)
             assert r['stop'] == 'FreeRTOS_IRQ_Handler' and model['tpidr_el1'] == core
             assert all(uc.reg_read(reg) == value for reg, value in registers.items()), (core, vector)
-            stack_accesses = 1 if image.speculation_mitigations and core >= 6 and mode == 0 else 0
-            assert len(r['reads']) == len(r['writes']) == stack_accesses, (core, vector, r)
-            rows.append(dict(core=core, vector=vector, instructions=len(r['trace']), stack_accesses=2 * stack_accesses))
+            assert not r['reads'] and not r['writes'], (core, vector, r)
+            rows.append(dict(core=core, vector=vector, instructions=len(r['trace']), stack_accesses=0))
     return rows
 
 

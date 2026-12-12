@@ -66,7 +66,7 @@
 +    mov sp, x2
      adrp x2, a733_cached_el1_vectors
      add x2, x2, :lo12:a733_cached_el1_vectors
- #ifndef SUNSTONE_A733_SPECULATION_OFF
+     msr vbar_el1, x2
 @@ -253,4 +305,5 @@
      ret
  .global a733_cached_smc

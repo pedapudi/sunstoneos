@@ -32,8 +32,7 @@ The handler uses the trusted EL1 stack and preserves x0–x18, x30, ELR and SPSR
 The C calling convention preserves x19–x29. Every reachable C source, including
 TinyUSB, compiles with `-mgeneral-regs-only`; the service cannot overwrite task FP
 registers. IRQ remains masked during the service call. ERET restores the task's
-original interrupt masks and condition flags. The existing branch-history
-workaround runs before the new branch.
+original interrupt masks and condition flags.
 
 Each call handles at most four TinyUSB events and one bounded request or response
 step. It does not call blocking scheduler APIs. Initial USB preparation includes

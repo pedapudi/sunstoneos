@@ -2,12 +2,6 @@
 #include "a733_cpu_coherence.h"
 .section .text.a733_cpu_continue,"ax"
 .balign 4
-.global a733_speculation_mitigations
-#ifdef SUNSTONE_A733_SPECULATION_OFF
-.equ a733_speculation_mitigations, 0
-#else
-.equ a733_speculation_mitigations, 1
-#endif
 .global a733_cpu_secondary_continue
 .type a733_cpu_secondary_continue,%function
 a733_cpu_secondary_continue:
@@ -146,13 +140,11 @@ a733_cached_enter_el1:
     // waits without an EL1 trap (EC=0x01).
     orr x25, x2, #(1 << 18)
     orr x25, x25, #(1 << 16)
-#ifdef SUNSTONE_A733_SPECULATION_OFF
     // Task frames can migrate, so require FEAT_SSBS on every core.
     mrs x2, id_aa64pfr1_el1
     tst x2, #(0xf << 4)
     b.eq a733_cached_el3_fault
     orr x25, x25, #(1 << 44) // DSSBS supplies SSBS on exceptions to EL1.
-#endif
     msr tpidr_el1, x20
     // TPIDRRO_EL0 is UNKNOWN at reset. A zero task field makes the FreeRTOS
     // port read the core index through SVC until it first resumes a task.
@@ -172,9 +164,7 @@ a733_cached_enter_el1:
     adr x2, .Lel1
     msr elr_el3, x2
     mov x2, #0x3c5
-#ifdef SUNSTONE_A733_SPECULATION_OFF
     orr x2, x2, #(1 << 12) // The first EL1 entry also runs with SSBS set.
-#endif
     msr spsr_el3, x2
     dsb sy
     isb
@@ -201,14 +191,6 @@ a733_cached_enter_el1:
 #endif
     adrp x2, a733_cached_el1_vectors
     add x2, x2, :lo12:a733_cached_el1_vectors
-#ifndef SUNSTONE_A733_SPECULATION_OFF
-    // The coherence plan admitted this core's MPIDR and MIDR as a pair.
-    // The A76 cores use the table with BHB clearing on lower-EL entry.
-    adrp x3, a733_cached_el1_bhb_vectors
-    add x3, x3, :lo12:a733_cached_el1_bhb_vectors
-    cmp x20, #6
-    csel x2, x2, x3, lo
-#endif
     msr vbar_el1, x2
     isb
     msr icc_ctlr_el1, xzr
@@ -229,7 +211,7 @@ a733_cached_enter_el1:
     b a733_cached_el1_fault
 .size a733_cached_enter_el1,.-a733_cached_enter_el1
 
-/* Workaround ordering and BHB loop adapted from Trusted Firmware-A.
+/* Workaround ordering adapted from Trusted Firmware-A.
  * Copyright (c) 2017-2026, Arm Limited and Contributors. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -242,14 +224,6 @@ a733_cached_enter_el1:
     mrs x16, sctlr_el1
     orr x16, x16, #1
     msr sctlr_el1, x16
-    isb
-.endm
-.macro clear_bhb scope=sy
-    mov x16, #24
-1:  b 2f
-2:  subs x16, x16, #1
-    b.ne 1b
-    dsb \scope
     isb
 .endm
 // Secure instruction fetches from NS-mapped immutable code require SIF=0.
@@ -288,7 +262,7 @@ a733_cached_smc:
 .global a733_cached_cold_fault
 a733_cached_cold_fault:
     // Both pre-enable and uncertain post-enable failures use no EL1 memory.
-    // This path enters the mitigated EL3 handler before any indirect branch.
+    // This path enters the EL3 handler before any indirect branch.
     msr daifset, #15
     mov x0, #4
     mrs x1, esr_el1
@@ -317,7 +291,6 @@ a733_cached_el3_fault:
 #ifdef SUNSTONE_A733_FAULT_PAGE
     mov x22, x2
 #endif
-    clear_bhb
     block_walks
     mrs x0, mpidr_el1
     mov x1, #0xc1000000
@@ -422,13 +395,8 @@ a733_cached_cold_vectors:
 #endif
 .set slot, slot+1
 .endr
-.macro el1_vector handler, mitigate=0
+.macro el1_vector handler
 .Lvector\@:
-    .if \mitigate
-    // These slots enter the terminal fault path. It records ESR and the
-    // vector slot and never resumes the interrupted x16.
-    clear_bhb nsh
-    .endif
 #ifdef SUNSTONE_A733_FAULT_PAGE
     .ifc \handler, a733_cached_cold_fault
     mov x2, #(0x100 + vector_slot)
@@ -438,7 +406,10 @@ a733_cached_cold_vectors:
     .org .Lvector\@ + 128
     .set vector_slot, vector_slot+1
 .endm
-.macro el1_vector_table mitigate_el0
+.balign 2048
+.global a733_cached_el1_vectors
+.type a733_cached_el1_vectors,%object
+a733_cached_el1_vectors:
 .set vector_slot, 0
 // Current EL with SP0 is never an admitted runtime context.
 .rept 4
@@ -448,46 +419,17 @@ a733_cached_cold_vectors:
     el1_vector FreeRTOS_IRQ_Handler
     el1_vector a733_cached_cold_fault
     el1_vector a733_cached_cold_fault
-    .if \mitigate_el0
-    el1_vector .Lsync_bhb
-    el1_vector .Lirq_bhb
-    .else
     el1_vector .Lsync
     el1_vector FreeRTOS_IRQ_Handler
-    .endif
 .rept 6
-    el1_vector a733_cached_cold_fault, \mitigate_el0
+    el1_vector a733_cached_cold_fault
 .endr
-.endm
-.balign 2048
-.global a733_cached_el1_vectors
-.type a733_cached_el1_vectors,%object
-a733_cached_el1_vectors:
-    el1_vector_table 0
 .size a733_cached_el1_vectors,.-a733_cached_el1_vectors
-#ifndef SUNSTONE_A733_SPECULATION_OFF
-.balign 2048
-.global a733_cached_el1_bhb_vectors
-.type a733_cached_el1_bhb_vectors,%object
-a733_cached_el1_bhb_vectors:
-    el1_vector_table 1
-.size a733_cached_el1_bhb_vectors,.-a733_cached_el1_bhb_vectors
-.Lirq_bhb:
-    str x16, [sp, #-16]!
-    clear_bhb nsh
-    ldr x16, [sp], #16
-    b FreeRTOS_IRQ_Handler
-.Lsync_bhb:
-    msr tpidr_el1, x16
-    clear_bhb nsh
-    b .Lsync_classify
-#endif
 .Lsync:
     // Classify without touching a possibly invalid SP. Exception entry masks
     // DAIF. TPIDR_EL1 holds only the core index, recoverable from MPIDR, so it
     // can preserve x16 until an SVC takes the normal stack-using path.
     msr tpidr_el1, x16
-.Lsync_classify:
     mrs x16, esr_el1
     lsr x16, x16, #26
     cmp x16, #0x15

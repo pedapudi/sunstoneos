@@ -432,19 +432,22 @@ for a 10 mV step. No board run until a voltage-raising change.
 
 ### 14. Measure the A76 load-pass-store control
 
-**Finding.** SunstoneOS sets CPUACTLR2_EL1 bit 16 on the A76, a static
-CVE-2018-3639 mitigation that disables store-to-load forwarding. Upstream
+**Finding.** Setting CPUACTLR2_EL1 bit 16 on Cortex-A76 disables
+store-to-load forwarding as a static CVE-2018-3639 mitigation. Upstream
 TF-A and the vendor BL31 leave it clear on r4p1 because the core implements
 SSBS ([TF-A monitor](tf-a-monitor.md#cpu-errata-and-implementation-defined-registers)).
 
-**SunstoneOS today.** Set (`platform/a733/cpu_coherence.c:35`).
+**SunstoneOS today.** Clears inherited CPUACTLR2_EL1 bit 16 on Cortex-A76
+(`platform/a733/cpu_coherence.c`), requires `FEAT_SSBS`, and omits Spectre
+mitigations under the single trusted-application model
+([Security settings](../status/security.md)).
 
-**Change.** Measure A76 cycles for the recognition workload with the bit set
-and clear. The security review decides whether the gain justifies clearing it.
+**Change.** Done: board measurements in the unpaced four-stream fixture at
+equal load showed no gain from the mitigations, and the owner removed them.
 
-**Verification.** Board: a timed A76 workload, both settings in one lifetime.
-Prediction: identical results; the cycle count falls by the share of
-store-to-load forwarding in the workload.
+**Verification.** Board: measured in [scheduler.jsonl](../evidence/scheduler.jsonl).
+Host: `checks/a733-cpu-coherence.py` checks that inherited bit 16 is cleared
+on Cortex-A76.
 
 ### 15. Write the CPUIDLE policy words only if they differ from the vendor value
 
