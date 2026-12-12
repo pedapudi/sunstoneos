@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+from importlib.util import find_spec
 import json
 import math
 import os
@@ -25,6 +26,7 @@ DEFAULT_MINUTES = 5
 DEFAULT_KEY = Path.home() / '.ssh/id_ed25519'
 STARTUP_SECONDS = 50  # Returning radio's startup bound, apps/board/radio_profile.c.
 FENCE_SECONDS = 1  # Radio's ADDRESS_FENCE_BOUND_US, apps/board/radio.c.
+RADIO_CLEANUP_SECONDS = 3  # Radio's FAILURE_SHUTDOWN_BOUND_US, apps/board/radio.c.
 RETURN_SECONDS = 5  # The typed session's default return reserve, apps/os/host.py.
 REFERENCE = 'docs/designs/board-setup.md#stages'
 
@@ -123,7 +125,7 @@ def submit(image, args, authorized, seconds):
 
     # Budget radio startup and its address fence around the requested login
     # interval. The session builder adds OS startup/setup and return reserve.
-    run_s = STARTUP_SECONDS + seconds + FENCE_SECONDS
+    run_s = STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS
     reserve = RETURN_SECONDS * US
     lifetime = derive(run_s * US, reserve)
     run(tool('session.py', 'build', image, '--out', work / 'session', '--input', keys, '--input', mode,
@@ -137,7 +139,8 @@ def submit(image, args, authorized, seconds):
 
     hypothesis = (f'Expect one SSH service for the queued epoch and a clean return after the last login ends. '
                   f'Budget {STARTUP_SECONDS} s for radio startup, {seconds} s for login, '
-                  f'{FENCE_SECONDS} s to fence the radio address and {RETURN_SECONDS} s for return. '
+                  f'{FENCE_SECONDS} s to fence the network, {RADIO_CLEANUP_SECONDS} s for radio cleanup '
+                  f'and {RETURN_SECONDS} s for return. '
                   f'The typed session sets the watchdog lifetime to {lifetime} s, including OS setup.')
     (work / 'hypothesis.txt').write_text(hypothesis + '\n')
     result = run(tool('board.py', 'submit', *plan, '--worker', 'sunstone-ssh', '--hypothesis', hypothesis, '--no-wait'),
@@ -157,7 +160,7 @@ def ssh(args):
     authorized = public_key(private)
     # Validate the session's supported bound before starting a build.
     seconds = args.minutes * 60
-    derive((STARTUP_SECONDS + seconds + FENCE_SECONDS) * US, RETURN_SECONDS * US)
+    derive((STARTUP_SECONDS + seconds + FENCE_SECONDS + RADIO_CLEANUP_SECONDS) * US, RETURN_SECONDS * US)
     with bench_image(args.image) as image:
         entry = submit(image, args, authorized, seconds)
     print(f'Queued run {entry.id} on port {args.port}. Waiting for its SSH service.', file=sys.stderr)
@@ -189,6 +192,9 @@ def main(argv=None):
     login.add_argument('--image', type=Path, help='use a built returning ssh-shell ELF')
     login.add_argument('--state', type=Path, help='use this saved board runner capture for offline admission')
     login.set_defaults(action=ssh)
+    if find_spec('sunstone_card') is not None:
+        import sunstone_card
+        sunstone_card.add_parser(sub)
     args = p.parse_args(argv)
     try:
         args.action(args)

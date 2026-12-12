@@ -144,7 +144,7 @@ class CLI(unittest.TestCase):
         self.assertEqual(build[3], 'build')
         self.assertEqual(Path(build[build.index('--input') + 1]).read_bytes(), self.authorized)
         self.assertEqual(Path(build[build.index('--input', build.index('--input') + 1) + 1]).read_bytes(), b'bench-v1')
-        self.assertEqual(build[build.index('--run-us') + 1], str((50 + 120 + 1) * 1_000_000))
+        self.assertEqual(build[build.index('--run-us') + 1], str((50 + 120 + 1 + 3) * 1_000_000))
         self.assertEqual(check[3], 'check')
         self.assertEqual(submit[3], 'submit')
         self.assertEqual(submit[submit.index('--port') + 1], '3-3')
