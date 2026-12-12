@@ -28,6 +28,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'checks'))
+import harness  # noqa: E402
 CACHE = Path.home() / '.cache/sunstoneos'
 PLUGIN_HEADER = CACHE / 'host/qemu-plugin-10.2.1/qemu-plugin.h'
 PLUGIN_HEADER_SHA256 = 'aebc639d01685893a9d71b9ef3afa7ea67e0be6a8959781c4057bd4974d05d4d'
@@ -280,6 +282,15 @@ def run_trace(elf: Path, plugin: Path, qemu: Path, out: Path, path_name: str, co
         '-plugin', ','.join([str(plugin)] + plugin_args),
     ]
     log_path = out / f'qemu-{path_name}.log'
+    # The guest is stopped once the plugin has written every window, so it runs under the harness, which runs it again after
+    # a boot-stage failure or a kill.
+    harness.until_booted(lambda: launch(command, trace, log_path, windows, timeout_s), lambda log: log)
+    return trace
+
+
+def launch(command, trace: Path, log_path: Path, windows: int, timeout_s: float) -> str:
+    """One QEMU run that ends when the trace holds `windows` windows; returns the console log."""
+    trace.unlink(missing_ok=True)
     with log_path.open('w') as log:
         proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, text=True)
         started = time.monotonic()
@@ -300,7 +311,7 @@ def run_trace(elf: Path, plugin: Path, qemu: Path, out: Path, path_name: str, co
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
-    return trace
+    return log_path.read_text()
 
 
 def analyze_wake_trace(tf, elf: Path, trace: Path, core: int, expected_intids: set):
