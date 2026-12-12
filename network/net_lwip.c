@@ -112,10 +112,8 @@ void *net_lwip_malloc(size_t size)
 
 void *net_lwip_calloc(size_t count, size_t size)
 {
-    if (size && count > SIZE_MAX / size)
-        return NULL;
-    void *p = net_lwip_malloc(count * size);
-    return p ? memset(p, 0, count * size) : NULL;
+    /* net_env.alloc supplies zeroed memory for both lwIP entry points. */
+    return size && count > SIZE_MAX / size ? NULL : net_lwip_malloc(count * size);
 }
 
 void net_lwip_free(void *q)
