@@ -3,6 +3,7 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_hci.h"
+#include "sunstone_stack_callbacks.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define HCI_OP_RESET 0x0c03u
@@ -67,6 +68,7 @@ int bt_hci_init(struct bt_hci *h, const struct bt_h4_binding *b,
     int result=bt_h4_init(&h->transport,b,records,count,deadline);
     if(result!=1) return h->transport.state==BT_H4_FAULT ? fail(h) : -1;
     h->self=h;h->acl_owner=0;h->synchronous_owner=0;h->incoming_config=(struct bt_hci_incoming_config){0};
+    SS_STACK_TARGET(bt_hci_incoming_config.current, 0);
     h->configuration_deadline=0;h->configuration_stage=0;h->configured=0;h->synchronous_ready=0;h->outgoing_audio=0;
     h->identity=(struct bt_hci_identity){0};h->initialization_deadline=deadline;
     h->command_timeout_us=timeout;h->command_deadline=0;h->command_tag=0;
@@ -107,7 +109,7 @@ int bt_hci_configuration_complete(const struct bt_hci *h)
 static int config_authority(struct bt_hci *h)
 {
     const struct bt_hci_incoming_config *c=&h->incoming_config;
-    if(c->current(c->context,&h->transport.binding,c->service_generation,c->receive_latency_us)==1)return 1;
+    if(SS_STACK_LOAD(bt_hci_incoming_config.current, c->current)(c->context,&h->transport.binding,c->service_generation,c->receive_latency_us)==1)return 1;
     h->authority_fault=1;
     return fail(h);
 }
@@ -137,7 +139,7 @@ static int configure_classic(struct bt_hci *h,const struct bt_hci_incoming_confi
     for(unsigned i=0;i<h->transport.count;++i)
         if(h->transport.records[i].owner!=BT_H4_FREE)return -1;
     struct bt_hci_incoming_config copied=*c;
-    if(copied.current(copied.context,&h->transport.binding,copied.service_generation,copied.receive_latency_us)!=1) return -1;
+    if(SS_STACK_CALL(bt_hci_incoming_config.current, copied.current)(copied.context,&h->transport.binding,copied.service_generation,copied.receive_latency_us)!=1) return -1;
     h->incoming_config=copied;h->configuration_deadline=deadline;h->outgoing_audio=outgoing_audio;
     h->state=BT_HCI_CONFIGURING;return 1;
 }

@@ -1,4 +1,5 @@
 #include "a733_dma_controller.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_dma_regs.h"
 #include <string.h>
 
@@ -12,16 +13,16 @@ enum { BUSY = A733_DMA_REG_BUSY, CPU_ROUTE = A733_DMA_REG_CPU_ROUTE, MCU_ROUTE =
 enum { CYCLIC_EVENTS = 10, FINITE_EVENTS = 12 };
 
 static uint32_t read_global(struct a733_dma_controller *c, unsigned offset)
-{ return c->operations.read(c->cookie, c->base + offset); }
+{ return SS_STACK_CALL(a733_dma_operations.read, c->operations.read)(c->cookie, c->base + offset); }
 static uint32_t read_channel(struct a733_dma_controller *c, unsigned channel, unsigned offset)
 { return read_global(c, A733_DMA_REG_CHANNELS + channel * A733_DMA_REG_CHANNEL_STRIDE + offset); }
 static void write_channel(struct a733_dma_controller *c, unsigned channel,
                           unsigned offset, uint32_t value)
-{ c->operations.write(c->cookie, c->base + A733_DMA_REG_CHANNELS + channel * A733_DMA_REG_CHANNEL_STRIDE + offset, value); }
+{ SS_STACK_CALL(a733_dma_operations.write, c->operations.write)(c->cookie, c->base + A733_DMA_REG_CHANNELS + channel * A733_DMA_REG_CHANNEL_STRIDE + offset, value); }
 static void barrier(struct a733_dma_controller *c)
-{ c->operations.barrier(c->cookie); }
+{ SS_STACK_CALL(a733_dma_operations.barrier, c->operations.barrier)(c->cookie); }
 static uint64_t ticks(struct a733_dma_controller *c)
-{ return c->operations.ticks(c->cookie); }
+{ return SS_STACK_CALL(a733_dma_operations.ticks, c->operations.ticks)(c->cookie); }
 static int valid_channel(const struct a733_dma_controller *c, unsigned channel)
 { return c && c->initialized && channel < A733_DMA_CHANNELS; }
 
@@ -41,7 +42,7 @@ static int valid_mapping(struct a733_dma_controller *c, const struct a733_dma_ma
     if (m->access != A733_DMA_READ && m->access != A733_DMA_WRITE &&
         m->access != A733_DMA_DESCRIPTORS) return 0;
     if (cpu_overlap(m, c, sizeof(*c))) return 0;
-    return c->operations.validate_mapping(c->cookie, m);
+    return SS_STACK_CALL(a733_dma_operations.validate_mapping, c->operations.validate_mapping)(c->cookie, m);
 }
 
 static int endpoint_mapped(const struct a733_dma_transfer *t,
@@ -122,7 +123,7 @@ static enum a733_dma_control_status validate_transfer(
                 (ends[e]->width != 1 && ends[e]->width != 2 && ends[e]->width != 4) ||
                 ends[e]->address >= A733_DMA0_DATA_LIMIT ||
                 ends[e]->width > A733_DMA0_DATA_LIMIT - ends[e]->address ||
-                !c->operations.validate_fifo(c->cookie, ends[e], e ? A733_DMA_WRITE : A733_DMA_READ))
+                !SS_STACK_CALL(a733_dma_operations.validate_fifo, c->operations.validate_fifo)(c->cookie, ends[e], e ? A733_DMA_WRITE : A733_DMA_READ))
                 return A733_DMA_INVALID;
             if (fifo_memory_conflict(ends[e], t)) return A733_DMA_CONFLICT;
         }
@@ -266,10 +267,10 @@ static enum a733_dma_control_status submit(
     s->status = A733_DMA_ACTIVE;
     for (size_t i = 0; i < t->mapping_count; ++i) {
         const struct a733_dma_mapping *m = &t->mappings[i];
-        c->operations.cache(c->cookie, m->access == A733_DMA_READ ?
+        SS_STACK_CALL(a733_dma_operations.cache, c->operations.cache)(c->cookie, m->access == A733_DMA_READ ?
                             A733_DMA_CLEAN : A733_DMA_CLEAN_INVALIDATE, m->cpu, m->bytes);
     }
-    c->operations.cache(c->cookie, A733_DMA_CLEAN, t->descriptors.cpu, t->descriptors.bytes);
+    SS_STACK_CALL(a733_dma_operations.cache, c->operations.cache)(c->cookie, A733_DMA_CLEAN, t->descriptors.cpu, t->descriptors.bytes);
     barrier(c);
     write_channel(c, channel, DESCRIPTOR, (uint32_t)t->descriptors.bus);
     uint32_t irq=cyclic?CYCLIC_EVENTS:FINITE_EVENTS;
@@ -379,7 +380,7 @@ int a733_dma_cyclic_rx_copy(struct a733_dma_controller *c,unsigned channel,uint6
      * misses cannot reach the staging copy. The CPU only reads the raw range
      * and never dirties it; the next copy of this period invalidates it again,
      * so no maintenance follows the copy. */
-    c->operations.cache(c->cookie,A733_DMA_INVALIDATE,m->cpu,m->bytes);barrier(c);
+    SS_STACK_CALL(a733_dma_operations.cache, c->operations.cache)(c->cookie,A733_DMA_INVALIDATE,m->cpu,m->bytes);barrier(c);
     memcpy(out,m->cpu,bytes);barrier(c);
     if(!cyclic_progress(c,channel) || s->packages>period+t->count-2 ||
        !rx_position(c,channel) || (read_channel(c,channel,PENDING)&~3u))return -1;
@@ -447,7 +448,7 @@ enum a733_dma_control_status a733_dma_poll(struct a733_dma_controller *c, unsign
             for (size_t i = 0; i < t->mapping_count; ++i) {
                 const struct a733_dma_mapping *m = &t->mappings[i];
                 if (m->access == A733_DMA_WRITE)
-                    c->operations.cache(c->cookie, A733_DMA_INVALIDATE, m->cpu, m->bytes);
+                    SS_STACK_CALL(a733_dma_operations.cache, c->operations.cache)(c->cookie, A733_DMA_INVALIDATE, m->cpu, m->bytes);
             }
             barrier(c);
             s->transfer = NULL;

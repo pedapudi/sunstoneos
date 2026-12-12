@@ -1,5 +1,6 @@
 /* Native bounded controller implementation. Register/protocol references and
  * source identities are documented in docs/sdio.md. */
+#include "sunstone_stack_callbacks.h"
 #include "sunxi_sdio.h"
 #include "sunxi_smhc.h"
 #include "a733_range.h"
@@ -92,18 +93,18 @@ void sunxi_sdio_stop(struct sunxi_sdio *h, enum sunxi_sdio_error error)
 static int rd(struct sunxi_sdio *h, uint32_t offset, uint32_t *value)
 {
     if (h->state == SUNXI_SDIO_FAULT) return 0;
-    if (h->config.ops.read32(h->config.context, offset, value)) return 1;
+    if (SS_STACK_LOAD(sunxi_sdio_ops.read32, h->config.ops.read32)(h->config.context, offset, value)) return 1;
     sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
 }
 static int wr(struct sunxi_sdio *h, uint32_t offset, uint32_t value)
 {
     if (h->state == SUNXI_SDIO_FAULT) return 0;
-    if (h->config.ops.write32(h->config.context, offset, value)) return 1;
+    if (SS_STACK_LOAD(sunxi_sdio_ops.write32, h->config.ops.write32)(h->config.context, offset, value)) return 1;
     sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
 }
 static int barrier(struct sunxi_sdio *h)
 {
-    if (h->config.ops.barrier(h->config.context)) return 1;
+    if (SS_STACK_LOAD(sunxi_sdio_ops.barrier, h->config.ops.barrier)(h->config.context)) return 1;
     sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
 }
 int sunxi_sdio_time(struct sunxi_sdio *h, uint64_t *out)
@@ -112,7 +113,7 @@ int sunxi_sdio_time(struct sunxi_sdio *h, uint64_t *out)
     if (!h || !a733_span_excl(out, sizeof(*out)) ||
         a733_extents_overlap_prechecked((uintptr_t)h, sizeof(*h), (uintptr_t)out, sizeof(*out)) ||
         h->state == SUNXI_SDIO_FAULT) return 0;
-    if (!h->config.ops.now(h->config.context, &now)) {
+    if (!SS_STACK_LOAD(sunxi_sdio_ops.now, h->config.ops.now)(h->config.context, &now)) {
         sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
     }
     if (!a733_monotonic_advance(now, &h->last_now)) { sunxi_sdio_stop(h, SUNXI_SDIO_CLOCK_ERROR); return 0; }
@@ -303,7 +304,7 @@ static int sdio_dma_start(struct sunxi_sdio *h)
     }
     d[n].config = 0; d[n].size = 0; d[n].buffer = 0; d[n].next = 0;
     if (!sunxi_sdio_time(h, &began)) return 0;
-    if (h->config.ops.dma_sync(h->config.context, h->request.data, bytes, SUNXI_SDIO_DMA_BEFORE) != 1) {
+    if (SS_STACK_LOAD(sunxi_sdio_ops.dma_sync, h->config.ops.dma_sync)(h->config.context, h->request.data, bytes, SUNXI_SDIO_DMA_BEFORE) != 1) {
         sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
     }
     if (!sunxi_sdio_time(h, &ended)) return 0;
@@ -329,7 +330,7 @@ static int sdio_dma_step(struct sunxi_sdio *h)
     if (!write) {
         uint64_t began, ended;
         if (!sunxi_sdio_time(h, &began)) return 0;
-        if (h->config.ops.dma_sync(h->config.context, h->request.data, h->request.bytes, SUNXI_SDIO_DMA_AFTER) != 1) {
+        if (SS_STACK_LOAD(sunxi_sdio_ops.dma_sync, h->config.ops.dma_sync)(h->config.context, h->request.data, h->request.bytes, SUNXI_SDIO_DMA_AFTER) != 1) {
             sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return 0;
         }
         if (!sunxi_sdio_time(h, &ended)) return 0;
@@ -490,7 +491,7 @@ static void retime_step(struct sunxi_sdio *h)
         if (h->module_change) {
             /* Fresh deadline observations surround the platform's module change. */
             if (!time_limit(h)) return;
-            if (h->config.ops.module(h->config.context, h->divisor) != 1) { sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return; }
+            if (SS_STACK_LOAD(sunxi_sdio_ops.module, h->config.ops.module)(h->config.context, h->divisor) != 1) { sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return; }
             if (!time_limit(h)) return;
             h->module_change = 0;
         }
@@ -569,7 +570,7 @@ static void widen_step(struct sunxi_sdio *h)
         if (value) { sunxi_sdio_stop(h, SUNXI_SDIO_SETUP_ERROR); return; }
         /* Fresh deadline observations surround the platform's module change. */
         if (!time_limit(h)) return;
-        if (h->config.ops.module(h->config.context, divisor) != 1) { sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return; }
+        if (SS_STACK_LOAD(sunxi_sdio_ops.module, h->config.ops.module)(h->config.context, divisor) != 1) { sunxi_sdio_stop(h, SUNXI_SDIO_IO_ERROR); return; }
         if (!time_limit(h)) return;
         h->step = 2; return;
     case 2:

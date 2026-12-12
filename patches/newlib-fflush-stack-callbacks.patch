@@ -1,0 +1,37 @@
+--- a/newlib/libc/stdio/fflush.c
++++ b/newlib/libc/stdio/fflush.c
+@@ -89,4 +89,5 @@
+ #include <errno.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #ifdef __IMPL_UNLOCKED__
+@@ -149,8 +150,8 @@
+ #ifdef __LARGE64_FILES
+ 	      if (fp->_flags & __SL64)
+-		curoff = fp->_seek64 (ptr, fp->_cookie, 0, SEEK_CUR);
++		curoff = SS_STACK_CALL(newlib.file.seek64, fp->_seek64) (ptr, fp->_cookie, 0, SEEK_CUR);
+ 	      else
+ #endif
+-		curoff = fp->_seek (ptr, fp->_cookie, 0, SEEK_CUR);
++		curoff = SS_STACK_CALL(newlib.file.seek, fp->_seek) (ptr, fp->_cookie, 0, SEEK_CUR);
+ 	      if (curoff == -1L && _REENT_ERRNO(ptr) != 0)
+ 		{
+@@ -177,8 +178,8 @@
+ #ifdef __LARGE64_FILES
+ 	  if (fp->_flags & __SL64)
+-	    curoff = fp->_seek64 (ptr, fp->_cookie, curoff, SEEK_SET);
++	    curoff = SS_STACK_CALL(newlib.file.seek64, fp->_seek64) (ptr, fp->_cookie, curoff, SEEK_SET);
+ 	  else
+ #endif
+-	    curoff = fp->_seek (ptr, fp->_cookie, curoff, SEEK_SET);
++	    curoff = SS_STACK_CALL(newlib.file.seek, fp->_seek) (ptr, fp->_cookie, curoff, SEEK_SET);
+ 	  if (curoff != -1 || _REENT_ERRNO(ptr) == 0
+ 	      || _REENT_ERRNO(ptr) == ESPIPE || _REENT_ERRNO(ptr) == EINVAL)
+@@ -222,5 +223,5 @@
+   while (n > 0)
+     {
+-      t = fp->_write (ptr, fp->_cookie, (char *) p, n);
++      t = SS_STACK_CALL(newlib.file.write, fp->_write) (ptr, fp->_cookie, (char *) p, n);
+       if (t <= 0)
+ 	{

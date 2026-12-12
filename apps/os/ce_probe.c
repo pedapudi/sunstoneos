@@ -13,6 +13,7 @@
 #include "aarch64_device_memory.h"
 #include "os_radio_result.h"
 #include "sunstone_crumb.h"
+#include "sunstone_stack_callbacks.h"
 #include "umem.h"
 #include <string.h>
 
@@ -113,7 +114,14 @@ static int op_bring_up(void *v)
         .profile=A733_CE_TRNG_ONLY};
     memcpy(ce.config.fabric,board.session.fabric,sizeof(ce.config.fabric));
     memcpy(ce.config.fabric_hz,board.session.fabric_hz,sizeof(ce.config.fabric_hz));
-    const struct a733_ce_clock_ops clocks={clock_authorize,now,enter,leave,retain_lock,a733_ce_native_read,a733_ce_clock_native_write};
+    const struct a733_ce_clock_ops clocks={
+        .authorize=SS_STACK_BIND(a733_ce_clock_ops.authorize, clock_authorize),
+        .now_us=SS_STACK_BIND(a733_ce_clock_ops.now_us, now),
+        .enter=SS_STACK_BIND(a733_ce_clock_ops.enter, enter),
+        .leave=SS_STACK_BIND(a733_ce_clock_ops.leave, leave),
+        .retain=SS_STACK_BIND(a733_ce_clock_ops.retain, retain_lock),
+        .read=SS_STACK_BIND(a733_ce_clock_ops.read, a733_ce_native_read),
+        .write=SS_STACK_BIND(a733_ce_clock_ops.write, a733_ce_clock_native_write)};
     /* Found enabled at entry, the CE is taken down by the reverse of the bring-up first (drivers/crypto/a733_ce_clock.c). */
     if(!a733_ce_clock_provision(&ce.clock,&ce.config,&clocks,&ce,&providers.shared.clocks,&ce.token))
         {ce.detail=(ce.clock.fail_line&0xfffu)|(ce.denied&0x1ffu)<<12;return -1;} /* a write-free refusal keeps the token and the lock; after a write the provision retained them */
@@ -158,8 +166,15 @@ static int op_configure(void *v)
 {
     (void)v;
     ce.config.descriptor_physical=ce.physical;ce.config.output_physical=ce.physical+256;
-    const struct a733_ce_ops ops={.now_us=now,.authorize=authorize,.enter=enter,.leave=leave,.retain=retain_lock,
-        .read=a733_ce_native_read,.write=a733_ce_native_write,.sync=a733_ce_native_sync};
+    const struct a733_ce_ops ops={
+        .now_us=SS_STACK_BIND(a733_ce_ops.now_us, now),
+        .authorize=SS_STACK_BIND(a733_ce_ops.authorize, authorize),
+        .enter=SS_STACK_BIND(a733_ce_ops.enter, enter),
+        .leave=SS_STACK_BIND(a733_ce_ops.leave, leave),
+        .retain=SS_STACK_BIND(a733_ce_ops.retain, retain_lock),
+        .read=SS_STACK_BIND(a733_ce_ops.read, a733_ce_native_read),
+        .write=SS_STACK_BIND(a733_ce_ops.write, a733_ce_native_write),
+        .sync=SS_STACK_BIND(a733_ce_ops.sync, a733_ce_native_sync)};
     return a733_ce_init(&ce.engine,&ce.config,&ops,&ce,&providers.shared.clocks,&ce.token,ce.memory)?1:-1;
 }
 static int op_request(void *v,uint64_t deadline)
@@ -228,7 +243,16 @@ void os_ce_probe_start(void)
 {
     if(ce.started)return;
     ce.started=1;
-    const struct a733_ce_probe_ops ops={&ce,now,a733_ce_native_read,op_bring_up,op_alloc,op_configure,op_request,op_poll,op_retain,op_detail};
+    const struct a733_ce_probe_ops ops={.ctx=&ce,
+        .now_us=SS_STACK_BIND(a733_ce_probe_ops.now_us, now),
+        .read=SS_STACK_BIND(a733_ce_probe_ops.read, a733_ce_native_read),
+        .bring_up=SS_STACK_BIND(a733_ce_probe_ops.bring_up, op_bring_up),
+        .alloc=SS_STACK_BIND(a733_ce_probe_ops.alloc, op_alloc),
+        .configure=SS_STACK_BIND(a733_ce_probe_ops.configure, op_configure),
+        .request=SS_STACK_BIND(a733_ce_probe_ops.request, op_request),
+        .poll=SS_STACK_BIND(a733_ce_probe_ops.poll, op_poll),
+        .retain=SS_STACK_BIND(a733_ce_probe_ops.retain, op_retain),
+        .detail=SS_STACK_BIND(a733_ce_probe_ops.detail, op_detail)};
     a733_ce_probe_init(&ce.probe,&ops);
 }
 void os_ce_probe_step(void)

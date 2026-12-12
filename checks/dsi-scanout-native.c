@@ -10,6 +10,7 @@ static struct pmic_model pm;
 struct board_application board;struct board_provider providers;
 static struct dsi_session input;
 static struct device_memory_pool memory_pool;
+static struct device_memory_allocation pool_records[2];
 static void *backing;
 static uint32_t iommu_words[0x20000/4];
 static unsigned owner_token,calls,fail_mode,injected,pll_yields,pll_ticks;
@@ -102,7 +103,7 @@ static void application_setup(void)
  assert(a733_pmic_init(&providers.shared.pmic,&pc,&ops,&pm,&providers.shared.clocks,&providers.shared.rails,&providers.shared.pins));
  for(unsigned i=0;i<100;++i){pm.worker=1;enum a733_pmic_status r=a733_pmic_poll(&providers.shared.pmic);pm.worker=0;pm.now+=10;if(r==A733_PMIC_READY)break;assert(r!=A733_PMIC_RETAINED);}
  atomic_store(&providers.shared.pmic_ready,1);assert(board_application_start());
- assert(posix_memalign(&backing,16384,0x1000000)==0);assert(device_memory_pool_init(&memory_pool,(uintptr_t)backing,0x78000000,0x1000000));
+ assert(posix_memalign(&backing,16384,0x1000000)==0);assert(device_memory_pool_init(&memory_pool,(uintptr_t)backing,0x78000000,0x1000000, pool_records, sizeof(pool_records) / sizeof(pool_records[0])));
 }
 
 #ifndef DSI_NATIVE_REUSE

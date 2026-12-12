@@ -125,10 +125,10 @@ void kernel_main(void)
         --compute.compute.client.serial;
         configASSERT(compute.job.admit(compute.job.admission_context,&compute.job));
         unsigned wb_pages = 0, nc_pages = 0;
-        for (unsigned i = 0; i < DEVICE_MEMORY_MAX_ALLOCATIONS; ++i) {
+        for (unsigned i = 0; i < wb->issued; ++i)
             if (wb->allocations[i].state != DEVICE_MEMORY_FREE) wb_pages += wb->allocations[i].pages;
+        for (unsigned i = 0; i < nc->issued; ++i)
             if (nc->allocations[i].state != DEVICE_MEMORY_FREE) nc_pages += nc->allocations[i].pages;
-        }
         configASSERT(wb_pages == 400 && nc_pages == 51);
         kept(wb, compute.payload_lease, compute.payload_extent, DEVICE_MEMORY_DEVICE);
         kept(nc, compute.firmware_lease, compute.firmware_extent, DEVICE_MEMORY_DEVICE);

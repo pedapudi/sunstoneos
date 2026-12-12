@@ -41,7 +41,7 @@ class Model(trace.Trace):
         self.put64(board + bf['live_until'], ((1 << 64) - 1) // 24)
         self.put64(board + bf['session'] + sf['deadline_us'], ((1 << 64) - 1) // 24)
         self.put32(board + bf['session'] + sf['workload'], 2)
-        self.session = self.s['os_sealed']
+        self.session = self.s['__os_sealed_payload']
         self.put32(self.session + layout.layouts['os_session']['board'] + sf['workload'], 2)
         self.put32(self.session + layout.layouts['os_session']['granted'], 0)
         self.put32(layout.address('granted_word', 'apps/os/grants.c'), 0x80000000)

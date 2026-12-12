@@ -17,8 +17,6 @@ static struct a733_radio_session session;
 static TaskHandle_t session_task,client_task;
 static StaticTask_t session_task_storage,client_task_storage;
 static StackType_t session_stack[8192],client_stack[4096];
-/* The kernel heap (heap_4.c) owns this arena; the radio model links no network allocator. */
-_Alignas(16) uint8_t ucHeap[configTOTAL_HEAP_SIZE];
 static atomic_uint phase_late,inject_fault,client_checked;
 static unsigned open_authorized;
 static uint64_t clock_bias,renewed_from;

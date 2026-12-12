@@ -1,6 +1,6 @@
 --- input
 +++ output
-@@ -2,32 +2,61 @@
+@@ -2,27 +2,59 @@
  PROVIDE(_freertos_vector_table = a733_cached_el1_vectors);
  MEMORY {
      CODE (rx) : ORIGIN = 0x41000000, LENGTH = 2M
@@ -37,15 +37,18 @@
 -    } > CODE
 +    } > RODATA
 +    /* The sealed session (apps/os/sealed.c), last in RODATA: the 2 MiB block
-+     * that EL1 and EL0 map read-only and execute-never. NOLOAD, so no loader
-+     * writes or zeroes it; EL3 zeroes it before the copy. The one-byte gap
-+     * keeps the sealed page apart from the bounds of the empty sections above
-+     * when read-only data ends on a page boundary. */
++     * that EL1 and EL0 map read-only and execute-never. EL3 writes the
++     * header and the authenticated session bytes. The one-byte gap keeps
++     * the sealed range apart from empty sections at a page boundary. */
++    sunstone_os_task_stacks : { *(sunstone_os_task_stacks) } > RODATA
 +    .sealed_gap (NOLOAD) : { . += 1; } > RODATA
 +    .sealed (NOLOAD) : ALIGN(4096) {
 +        __os_sealed_start = .;
 +        *(.bss.os_sealed)
 +        . = ALIGN(64);
++        __os_sealed_payload = .;
++        . = MIN(ORIGIN(RODATA) + LENGTH(RODATA),
++                __os_sealed_payload + (__a733_smp_result - __storage_session_start));
 +        __os_sealed_end = .;
 +    } > RODATA
 +    ASSERT(__os_sealed_end > __os_sealed_start && __os_sealed_end <= ORIGIN(RODATA) + LENGTH(RODATA),
@@ -63,12 +66,19 @@
      /* The thread-local template (C11 thread_local): each task copies it to the
       * top of its stack at creation (pxPortInitialiseStack, freertos-smp-c.patch). */
      .tdata : ALIGN(ALIGNOF(.tbss)) { __tdata_start = .; *(.tdata .tdata.*) __tdata_end = .; } > RAM
-     .tbss : { *(.tbss .tbss.*) *(.tcommon) __tbss_end = .; } > RAM
-     __tls_align = MAX(ALIGNOF(.tdata), ALIGNOF(.tbss));
-     .result 0x42000000 (NOLOAD) : {
-         __a733_smp_result = .; . += 0x4000; __a733_smp_result_end = .;
+@@ -44,11 +76,19 @@
+     .boot_stack (NOLOAD) : ALIGN(4096) {
+         . += 16384; __a733_smp_boot_stack_top = .;
      } > MONITOR
-@@ -48,7 +77,7 @@
++    /* The EL1 stacks are outside both initial bss clears. Only their
++     * guarded Nonsecure aliases are mapped after the cache transition. */
++    .os_el1_stacks (NOLOAD) : ALIGN(4096) {
++        KEEP(*(.bss.a733_os_el1_stacks))
++    } > MONITOR
++    ASSERT(ADDR(.os_el1_stacks) >= __a733_smp_boot_stack_top &&
++           ADDR(.os_el1_stacks) + SIZEOF(.os_el1_stacks) <= ADDR(.tables),
++           "EL1 stack backing overlaps monitor stacks or tables")
+     .tables 0x421f0000 (NOLOAD) : ALIGN(4096) {
          __tables_start = .; *(.bss.a733_cached_tables) __tables_end = .;
      } > MONITOR
      .bss (NOLOAD) : ALIGN(4096) {
@@ -77,7 +87,7 @@
          . = ALIGN(16); __bss_end = .;
      } > RAM
      /* The newlib heap (runtime/newlib.c). A C++ application sets its size
-@@ -93,5 +122,23 @@
+@@ -98,5 +138,24 @@
      } > RAM
      ASSERT(__a733_smp_boot_stack_top <= 0x421f0000, "monitor allocations exceed RAM")
      ASSERT(__tables_end <= 0x42200000, "tables exceed reservation")
@@ -99,5 +109,6 @@
 +        __app_bss_start = .; *libsunstone-app.a:*(.bss .bss.* COMMON) __app_bss_end = .;
 +        . = ALIGN(0x200000); __app_image_end = .;
 +    } > APP
++    .sunstone_callbacks 0 : { *(.sunstone_callbacks) } :NONE
      /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
  }

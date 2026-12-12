@@ -1,0 +1,220 @@
+--- host/usbh.c
++++ host/usbh.c
+@@ -13,6 +13,7 @@
+ #include "tusb.h"
+ #include "usbh_pvt.h"
+ #include "hub.h"
++#include "sunstone_stack_callbacks.h"
+
+ //--------------------------------------------------------------------+
+ // Configuration
+@@ -165,16 +166,19 @@
+ #define _usbh_mutex   NULL
+ #endif
+
++// The same handler is installed in the spinlock and both queues.
++#define USBH_INTERRUPT_SET usbh_int_set
++
+ // Spinlock for interrupt handler
+-static OSAL_SPINLOCK_DEF(_usbh_spin, usbh_int_set);
++static OSAL_SPINLOCK_DEF(_usbh_spin, USBH_INTERRUPT_SET);
+
+ // Event queue: usbh_int_set() is used as mutex in OS NONE config
+-OSAL_QUEUE_DEF(usbh_int_set, _usbh_qdef, CFG_TUH_TASK_QUEUE_SZ, hcd_event_t);
++OSAL_QUEUE_DEF(USBH_INTERRUPT_SET, _usbh_qdef, CFG_TUH_TASK_QUEUE_SZ, hcd_event_t);
+ static osal_queue_t _usbh_q;
+
+ #if CFG_TUH_HUB
+ // Deferred attachment queue, only needed when using hub
+-OSAL_QUEUE_DEF(usbh_int_set, _usbh_daqdef, CFG_TUH_HUB, hcd_event_t);
++OSAL_QUEUE_DEF(USBH_INTERRUPT_SET, _usbh_daqdef, CFG_TUH_HUB, hcd_event_t);
+ static osal_queue_t _usbh_daq;
+ #endif
+
+@@ -590,6 +594,18 @@
+
+     // Get application driver if available
+     _app_driver = usbh_app_driver_get_cb(&_app_driver_count);
++#if CFG_TUSB_OS == OPT_OS_NONE
++    SS_STACK_TARGET(tinyusb_host.interrupt, USBH_INTERRUPT_SET);
++#endif
++    SS_STACK_EMPTY_IF_DEAD(tinyusb_host.deferred, usbh_defer_func);
++    if (_builtin_driver_count) {
++      SS_STACK_ARRAY(tinyusb_host.class.init, usbh_class_drivers, init);
++      SS_STACK_ARRAY(tinyusb_host.class.deinit, usbh_class_drivers, deinit);
++      SS_STACK_ARRAY(tinyusb_host.class.open, usbh_class_drivers, open);
++      SS_STACK_ARRAY(tinyusb_host.class.set_config, usbh_class_drivers, set_config);
++      SS_STACK_ARRAY(tinyusb_host.class.xfer_cb, usbh_class_drivers, xfer_cb);
++      SS_STACK_ARRAY(tinyusb_host.class.close, usbh_class_drivers, close);
++    }
+     TU_ASSERT(_app_driver_count + _builtin_driver_count <= UINT8_MAX);
+
+     // Device
+@@ -608,7 +624,7 @@
+       usbh_class_driver_t const* driver = get_driver(drv_id);
+       if (driver != NULL) {
+         TU_LOG_USBH("%s init\r\n", driver->name);
+-        driver->init();
++        SS_STACK_CALL(tinyusb_host.class.init, driver->init)();
+       }
+     }
+   }
+@@ -641,7 +657,7 @@
+       usbh_class_driver_t const* driver = get_driver(drv_id);
+       if (driver && driver->deinit) {
+         TU_LOG_USBH("%s deinit\r\n", driver->name);
+-        driver->deinit();
++        SS_STACK_CALL(tinyusb_host.class.deinit, driver->deinit)();
+       }
+     }
+
+@@ -780,7 +796,7 @@
+         // delay expired, run callback now
+         TU_LOG_USBH("USBH invoke scheduled function\r\n");
+         _usbh_data.call_after.func = NULL;
+-        after_cb(_usbh_data.call_after.arg);
++        SS_STACK_CALL(tinyusb_host.timer, after_cb)(_usbh_data.call_after.arg);
+       }
+
+       // above after_cb() can re-schedule another function, we need to re-check and reduce timeout of
+@@ -896,7 +912,7 @@
+                   .complete_cb = complete_cb,
+                   .user_data   = dev->ep_callback[epnum][ep_dir].user_data
+               };
+-              complete_cb(&xfer);
++              USBH_STACK_CALL(endpoint_complete, complete_cb)(&xfer);
+             }else
+             #endif
+             {
+@@ -909,7 +925,7 @@
+               usbh_class_driver_t const* driver = get_driver(drv_id);
+               if (driver != NULL) {
+                 TU_LOG_USBH("  %s xfer callback\r\n", driver->name);
+-                driver->xfer_cb(event.dev_addr, ep_addr, (xfer_result_t) event.xfer_complete.result,
++                SS_STACK_CALL(tinyusb_host.class.xfer_cb, driver->xfer_cb)(event.dev_addr, ep_addr, (xfer_result_t) event.xfer_complete.result,
+                                 event.xfer_complete.len);
+               } else {
+                 // no driver/callback responsible for this transfer
+@@ -923,7 +939,7 @@
+
+       case USBH_EVENT_FUNC_CALL:
+         if (event.func_call.func != NULL) {
+-          event.func_call.func(event.func_call.param);
++          SS_STACK_CALL(tinyusb_host.deferred, event.func_call.func)(event.func_call.param);
+         }
+         break;
+
+@@ -1050,7 +1066,7 @@
+
+ #if CFG_TUSB_OS_HAS_SCHEDULER
+   if (osal_task_get_current_handle() != _usbh_data.task_hdl) {
+-    usbh_defer_func(NULL, NULL, false); // a host task blocked in its queue wait has not seen this deadline
++    usbh_defer_func(SS_STACK_BIND(tinyusb_host.deferred, NULL), NULL, false); // a host task blocked in its queue wait has not seen this deadline
+   }
+ #endif
+
+@@ -1324,6 +1340,7 @@
+   osal_spin_unlock(&_usbh_spin, in_isr);
+ }
+
++__attribute__((noinline))
+ void usbh_defer_func(osal_task_func_t func, void *param, bool in_isr) {
+   hcd_event_t event = { 0 };
+   event.event_id = USBH_EVENT_FUNC_CALL;
+@@ -1722,7 +1739,7 @@
+         for (uint8_t drv_id = 0; drv_id < TOTAL_DRIVER_COUNT; drv_id++) {
+           usbh_class_driver_t const* driver = get_driver(drv_id);
+           if (driver != NULL) {
+-            driver->close(daddr);
++            SS_STACK_CALL(tinyusb_host.class.close, driver->close)(daddr);
+           }
+         }
+
+@@ -1837,13 +1854,13 @@
+           return;
+         }
+         hcd_port_reset(dev0_bus->rhport); // reset port
+-        usbh_defer_func_ms_async(ENUM_RESET_ROOT_DELAY_MS, enum_delay_async, ENUM_AFTER_RESET_ROOT_DELAY);
++        usbh_defer_func_ms_async(ENUM_RESET_ROOT_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_RESET_ROOT_DELAY);
+       }
+       break;
+
+     case ENUM_AFTER_RESET_ROOT_DELAY:
+       hcd_port_reset_end(dev0_bus->rhport);
+-      usbh_defer_func_ms_async(ENUM_RESET_ROOT_POST_DELAY_MS, enum_delay_async, ENUM_AFTER_RESET_ROOT_POST_DELAY);
++      usbh_defer_func_ms_async(ENUM_RESET_ROOT_POST_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_RESET_ROOT_POST_DELAY);
+       break;
+
+     case ENUM_AFTER_RESET_ROOT_POST_DELAY:
+@@ -1919,7 +1936,7 @@
+   dev0_bus->hub_addr       = event->connection.hub_addr;
+   dev0_bus->hub_port       = event->connection.hub_port;
+   _usbh_data.enum_attempt  = 0;
+-  usbh_defer_func_ms_async(ENUM_DEBOUNCING_DELAY_MS, enum_delay_async, ENUM_AFTER_DEBOUNCING_DELAY);
++  usbh_defer_func_ms_async(ENUM_DEBOUNCING_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_DEBOUNCING_DELAY);
+ }
+
+ // process device enumeration
+@@ -1963,7 +1980,7 @@
+
+     case ENUM_HUB_RESET_COMPLETE:
+       // wait for reset to take effect
+-      usbh_defer_func_ms_async(ENUM_RESET_HUB_DELAY_MS, enum_delay_async, ENUM_AFTER_RESET_HUB_DELAY);
++      usbh_defer_func_ms_async(ENUM_RESET_HUB_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_RESET_HUB_DELAY);
+       break;
+
+     case ENUM_HUB_CLEAR_RESET:
+@@ -1981,7 +1998,7 @@
+                                                        ENUM_HUB_CLEAR_RESET_COMPLETE);
+       } else if (state == ENUM_HUB_CLEAR_RESET) {
+         // retry one more time if reset change not set yet
+-        usbh_defer_func_ms_async(ENUM_RESET_HUB_DELAY_MS, enum_delay_async, ENUM_AFTER_RESET_HUB_DELAY_RETRY);
++        usbh_defer_func_ms_async(ENUM_RESET_HUB_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_RESET_HUB_DELAY_RETRY);
+       } else {
+         // retry but still not set --> failed
+         is_enum_failed = true;
+@@ -2007,7 +2024,7 @@
+   #endif
+
+     case ENUM_ADDR0_DEVICE_DESC:
+-      usbh_defer_func_ms_async(ENUM_RESET_RECOVERY_DELAY_MS, enum_delay_async, ENUM_AFTER_RESET_RECOVERY_DELAY);
++      usbh_defer_func_ms_async(ENUM_RESET_RECOVERY_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_RESET_RECOVERY_DELAY);
+       break;
+
+     case ENUM_SET_ADDR: {
+@@ -2042,7 +2059,7 @@
+       _usbh_data.enumerating_daddr = new_addr;
+
+       usbh_device_close(dev0_bus->rhport, 0); // close dev0
+-      usbh_defer_func_ms_async(ENUM_SET_ADDRESS_RECOVERY_DELAY_MS, enum_delay_async, ENUM_AFTER_SET_ADDRESS_RECOVERY_DELAY);
++      usbh_defer_func_ms_async(ENUM_SET_ADDRESS_RECOVERY_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_SET_ADDRESS_RECOVERY_DELAY);
+       break;
+     }
+
+@@ -2289,7 +2306,7 @@
+     for (drv_id = 0; drv_id < TOTAL_DRIVER_COUNT; drv_id++) {
+       const usbh_class_driver_t *driver = get_driver(drv_id);
+       if (driver) {
+-        const uint16_t drv_len = driver->open(dev->bus_info.rhport, dev_addr, desc_itf, remaining_len);
++        const uint16_t drv_len = SS_STACK_CALL(tinyusb_host.class.open, driver->open)(dev->bus_info.rhport, dev_addr, desc_itf, remaining_len);
+         if ((sizeof(tusb_desc_interface_t) <= drv_len) && (drv_len <= remaining_len)) {
+           // open successfully
+           TU_LOG_USBH("  %s opened\r\n", driver->name);
+@@ -2327,7 +2344,7 @@
+     usbh_class_driver_t const * driver = get_driver(drv_id);
+     if (driver != NULL) {
+       TU_LOG_USBH("%s set config: itf = %u\r\n", driver->name, itf_num);
+-      driver->set_config(dev_addr, itf_num);
++      SS_STACK_CALL(tinyusb_host.class.set_config, driver->set_config)(dev_addr, itf_num);
+       break;
+     }
+   }
+@@ -2405,7 +2422,7 @@
+   _usbh_data.enum_attempt++;
+   TU_LOG_USBH("Enumeration failed, retry attempt %u/%u\r\n", _usbh_data.enum_attempt + 1, CFG_TUH_ENUM_ATTEMPT_MAX);
+   _usbh_data.enumerating_daddr = 0;
+-  usbh_defer_func_ms_async(ENUM_DEBOUNCING_DELAY_MS, enum_delay_async, ENUM_AFTER_DEBOUNCING_DELAY);
++  usbh_defer_func_ms_async(ENUM_DEBOUNCING_DELAY_MS, SS_STACK_BIND(tinyusb_host.timer, enum_delay_async), ENUM_AFTER_DEBOUNCING_DELAY);
+   return true;
+ #else
+   return false;

@@ -200,9 +200,22 @@ int a733_video_unit_native_write(uintptr_t a,unsigned w,uint32_t owned,uint32_t 
 int a733_video_unit_native_write_batch(uintptr_t base,const uint32_t (*p)[2],unsigned n){for(unsigned i=0;i<n;++i)put((uint32_t)(base-0x01c10000u+p[i][0]),p[i][1]);return 1;}
 int a733_video_unit_native_map(void){return 1;}
 
-static TaskHandle_t create_static(TaskFunction_t entry,const char *name,uint32_t stack,void *argument,UBaseType_t priority,
-    StackType_t *memory,StaticTask_t *task,UBaseType_t affinity){(void)affinity;return xTaskCreateStatic(entry,name,stack,argument,priority,memory,task);}
-#define xTaskCreateStaticAffinitySet create_static
+static StackType_t *modeled_stack;
+
+void *os_guarded_task_stack(uint32_t words)
+{
+    assert(!modeled_stack);
+    modeled_stack=calloc(words,sizeof(*modeled_stack));
+    return modeled_stack;
+}
+
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t stack,
+    void *argument,UBaseType_t priority,StackType_t *memory,StaticTask_t *task,UBaseType_t affinity)
+{
+    assert(!space && memory==modeled_stack);
+    (void)affinity;
+    return xTaskCreateStatic(entry,name,stack,argument,priority,memory,task);
+}
 #ifndef VENC_SERVICE_SOURCE
 #define VENC_SERVICE_SOURCE "../apps/os/video_encode.c"
 #endif

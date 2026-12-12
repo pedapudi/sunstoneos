@@ -9,6 +9,8 @@
  * reset, then PLL_VE0 disabled; domain 2 stays ON. */
 #include "sunstone_accel_obs.h"
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
@@ -116,7 +118,6 @@ static struct {
 } vd={.dev={.site=0x941,.owner=&owner},.gic={GICD,VD_INTID}};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_decode, owner_tcb);
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void){uint64_t t=0;return a733_counter_clock_now(&providers.shared.counter,&t)==1?t:0;}
@@ -218,7 +219,8 @@ static int drain(void *cookie,uint64_t token,uint64_t d)
 /* The executor's write, logged: every decoder write of the picture, in order. */
 static int logged_write(void *v,uint64_t token,uint32_t off,unsigned width,uint32_t value,uint64_t d)
 {
-    const int r=a733_video_platform_jpeg_ops()->write(v,token,off,width,value,d);
+    const int r=SS_STACK_CALL(a733_video_platform_jpeg_ops.write, a733_video_platform_jpeg_ops()->write)
+        (v,token,off,width,value,d);
     if(r==1){
         RECORD(if(vd.writes<VDEC_CHECK_LOG){vd.info.decode.log[vd.writes][0]=off|(uint32_t)width<<24;
             vd.info.decode.log[vd.writes][1]=value;})
@@ -317,6 +319,16 @@ static int tokens(void)
 #else
         static const struct a733_video_platform_ops platform_ops={op_now,admit,memory,drain,op_enter,op_leave,
             a733_video_platform_native_read,a733_video_platform_native_write,op_spin_now,a733_video_platform_native_write_batch};
+        SS_STACK_TABLE(a733_video_unit_ops.now_us, platform_ops, now_us);
+        SS_STACK_TABLE(a733_video_unit_ops.enter, platform_ops, enter);
+        SS_STACK_TABLE(a733_video_unit_ops.leave, platform_ops, leave);
+        SS_STACK_TABLE(a733_video_unit_ops.read, platform_ops, read);
+        SS_STACK_TABLE(a733_video_unit_ops.write, platform_ops, write);
+        SS_STACK_TABLE(a733_video_unit_ops.spin_now_us, platform_ops, spin_now_us);
+        SS_STACK_TABLE(a733_video_unit_ops.write_batch, platform_ops, write_batch);
+        SS_STACK_TABLE(a733_video_platform_ops.admit, platform_ops, admit);
+        SS_STACK_TABLE(a733_video_platform_ops.memory, platform_ops, memory);
+        SS_STACK_TABLE(a733_video_platform_ops.drain, platform_ops, drain);
         if(!a733_video_platform_init(&vd.platform,c,&platform_ops,NULL))return refuse(VD_STEP_CONFIG,2);
 #endif
         vd.initialized=1;
@@ -611,8 +623,13 @@ static int do_decode(void)
             return decode_fault(VD_STEP_DECODE_MEMORY,i);
     }
     struct a733_video_jpeg_ops ops=*a733_video_platform_jpeg_ops();
-    ops.write_many=a733_video_platform_jpeg_write_many;
-    RECORD(ops.write=logged_write;ops.write_many=logged_many;)
+#ifdef SUNSTONE_VIDEO_DECODE_MEASURE
+    ops.write=SS_STACK_BIND(a733_video_jpeg_ops.write, logged_write);
+    ops.write_many=SS_STACK_BIND(a733_video_jpeg_ops.write_many, logged_many);
+#else
+    SS_STACK_REQUIRE(a733_video_jpeg_ops.write, a733_video_platform_jpeg_ops.write);
+    ops.write_many=SS_STACK_BIND(a733_video_jpeg_ops.write_many, a733_video_platform_jpeg_write_many);
+#endif
     const struct a733_video_jpeg_job job={b[0].cpu,j->input_bytes,b[0].iova,input_bytes,b[1].iova,b[1].mapped,
         b[2].iova,b[2].mapped};
     memset(&vd.run,0,sizeof(vd.run));vd.writes=0;vd.drain_step=0;vd.drain_value=0;
@@ -810,18 +827,20 @@ int os_video_decode_start(void)
     const struct ss_grant *grant=ss_grant();
     if(!grant||!(grant->devices&SS_DEVICE_VIDEO_DECODE))return 1;
     os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_ADMIT, 0);
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&video_decode_quiesce))return 0;
     /* The row is registered before the power service first runs; the rail token is acquired by the owner task before
      * the first request. */
     if(!a733_power_domain_row_init(&vd.row,&providers.domains,2,VD_OWNER,&vd.rail))return 0;
-    vd.row.wake=wake_owner;
+    vd.row.wake=SS_STACK_BIND(a733_power_domain_row.wake, wake_owner);
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
     /* Stage 1 only (docs/power-domains.md, "A transition record sizes the 50 us spin"): the owner reads status back to
      * back from each command to its target or the 10,000 us bound. */
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
-    owner=xTaskCreateStaticAffinitySet(os_video_decode_task,"os-video-decode",sizeof(owner_stack)/sizeof(owner_stack[0]),
-        NULL,VD_PRIORITY,owner_stack,&owner_tcb,a733_rt_driver_affinity(VD_CPU));
+    owner=os_guarded_task_create_affinity(os_video_decode_task,"os-video-decode",2048,
+        NULL,VD_PRIORITY, &owner_tcb,a733_rt_driver_affinity(VD_CPU));
     return owner!=NULL;
 }
 

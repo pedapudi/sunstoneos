@@ -480,7 +480,19 @@
     AND x0, x0, 255
  #endif
  BL vTaskSwitchContext
-@@ -993,7 +1073,13 @@
+@@ -949,10 +1029,11 @@
+    LDP X4, X5, [SP], #0x10
+    LDP X2, X3, [SP], #0x10
+    LDP X0, X1, [SP], #0x10
+    portRESTORE_CONTEXT
+    ERET
++   .size FreeRTOS_SWI_Handler, .-FreeRTOS_SWI_Handler
+
+ /******************************************************************************
+  * vPortSaveTaskContext is used to save the task's context into its stack.
+  *****************************************************************************/
+    .align 8
+@@ -993,7 +1074,13 @@
  FreeRTOS_IRQ_Handler:
  /* Save volatile registers. */
  saveallgpregisters
@@ -600,7 +612,7 @@
     AND x0, x0, 255
  #endif
  savefuncontextgpregs
-@@ -1108,15 +1194,18 @@
+@@ -1108,18 +1195,22 @@
  ERET
  
  Exit_IRQ_No_Context_Switch:
@@ -622,3 +634,7 @@
  restoreallgpregisters
  
  ERET
++   .size FreeRTOS_IRQ_Handler, .-FreeRTOS_IRQ_Handler
+ 
+ /******************************************************************************
+  * If the application provides an implementation of vApplicationIRQHandler(),

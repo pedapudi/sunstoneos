@@ -1,4 +1,5 @@
 #include "a733_clock_reference.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_twi.h"
 #include "a733_platform_locks.h"
 #include "a733_counter_clock.h"
@@ -26,7 +27,7 @@ static int current(struct a733_twi_native *n)
 static int now(void *v,uint64_t *out)
 {
     struct a733_twi_native *n=v;
-    return n->config.locks->now(n->config.locks->context,out);
+    return SS_STACK_CALL(a733_platform_locks.now, n->config.locks->now)(n->config.locks->context,out);
 }
 static int pin_health(struct a733_twi_native *n)
 {
@@ -163,7 +164,16 @@ int a733_twi_native_init(struct a733_twi_native *n,const struct a733_twi_native_
     if(!a733_twi_divider(c->apb1_hz,&divider,&rate))return 0;
     *n=(struct a733_twi_native){.self=n,.config=*c,.base=nine?A733_TWI9_BASE:A733_TWI11_BASE,
         .bgr=nine?A733_TWI9_BGR:A733_TWI11_BGR,.first_pin=first,.divider=divider,.rate_hz=rate};
-    n->operations=(struct a733_twi_ops){now,authenticate,enter,leave,retain,read32,write32,current_task};
+    n->operations=(struct a733_twi_ops){
+        .now=SS_STACK_BIND(a733_twi_ops.now, now),
+        .authenticate=SS_STACK_BIND(a733_twi_ops.authenticate, authenticate),
+        .enter=SS_STACK_BIND(a733_twi_ops.enter, enter),
+        .leave=SS_STACK_BIND(a733_twi_ops.leave, leave),
+        .retain=SS_STACK_BIND(a733_twi_ops.retain, retain),
+        .read=SS_STACK_BIND(a733_twi_ops.read, read32),
+        .write=SS_STACK_BIND(a733_twi_ops.write, write32),
+        .current=SS_STACK_BIND(a733_twi_ops.current, current_task),
+    };
     instance=n;return 1;
 }
 /* Before the first store, BUSY makes prepare leave the register mutex and

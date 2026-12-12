@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_h264_encode.h"
 #include "a733_range.h"
 #include "a733_video_jpeg_encode.h"
@@ -104,11 +105,11 @@ size_t a733_h264_encode_cursor(const struct a733_h264_encode_job *job,size_t end
 }
 static int fail(struct a733_h264_encode_run *s){s->state=A733_H264_ENCODE_FAULT;return -1;}
 static int tick(struct a733_h264_encode_run *s)
-{uint64_t n;if(s->ops.now_us(s->context,&n)!=1||!a733_deadline_admit(n,&s->last_now,s->deadline))return fail(s);return 1;}
+{uint64_t n;if(SS_STACK_CALL(a733_h264_encode_ops.now_us, s->ops.now_us)(s->context,&n)!=1||!a733_deadline_admit(n,&s->last_now,s->deadline))return fail(s);return 1;}
 static int rd(struct a733_h264_encode_run *s,uint32_t o,uint32_t *v)
-{return s->ops.read(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
+{return SS_STACK_CALL(a733_h264_encode_ops.read, s->ops.read)(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
 static int wr(struct a733_h264_encode_run *s,uint32_t o,uint32_t v)
-{return s->ops.write(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
+{return SS_STACK_CALL(a733_h264_encode_ops.write, s->ops.write)(s->context,s->token,o,v,s->deadline)==1&&tick(s)==1?1:fail(s);}
 static int valid(const struct a733_h264_encode_job *j)
 {
  struct a733_h264_encode_sizes z;
@@ -277,19 +278,19 @@ int a733_h264_encode_poll(struct a733_h264_encode_run *s)
  int r;uint64_t old;uint32_t o,v;
  switch(s->state){
  case A733_H264_ENCODE_ACQUIRE:
-  old=s->token;r=s->ops.acquire(s->context,&s->job,s->deadline,&s->token);
+  old=s->token;r=SS_STACK_CALL(a733_h264_encode_ops.acquire, s->ops.acquire)(s->context,&s->job,s->deadline,&s->token);
   if(tick(s)!=1||r<0||r>1||!s->token||(old&&old!=s->token))return fail(s);
   if(r==1)s->state=A733_H264_ENCODE_PREPARE;break;
  case A733_H264_ENCODE_PREPARE:
-  r=s->ops.prepare(s->context,s->token,&s->job,s->deadline);if(tick(s)!=1||r<0||r>1)return fail(s);
+  r=SS_STACK_CALL(a733_h264_encode_ops.prepare, s->ops.prepare)(s->context,s->token,&s->job,s->deadline);if(tick(s)!=1||r<0||r>1)return fail(s);
   if(r==1)s->state=A733_H264_ENCODE_PRIME;break;
  case A733_H264_ENCODE_PRIME:
-  r=s->ops.prime(s->context,s->token,s->ordinal,s->cursor,s->deadline);if(tick(s)!=1||r<0||r>1)return fail(s);
+  r=SS_STACK_CALL(a733_h264_encode_ops.prime, s->ops.prime)(s->context,s->token,s->ordinal,s->cursor,s->deadline);if(tick(s)!=1||r<0||r>1)return fail(s);
   if(r==1)s->state=s->fast?A733_H264_ENCODE_FAST:A733_H264_ENCODE_RESET_READ;break;
  case A733_H264_ENCODE_FAST: {
   uint32_t pairs[A733_H264_ENCODE_FAST_PAIRS][2];
   a733_h264_encode_fast_pairs(&s->job,s->ordinal,s->cursor,pairs);
-  r=s->ops.write_many(s->context,s->token,pairs,A733_H264_ENCODE_FAST_PAIRS,s->deadline);
+  r=SS_STACK_CALL(a733_h264_encode_ops.write_many, s->ops.write_many)(s->context,s->token,pairs,A733_H264_ENCODE_FAST_PAIRS,s->deadline);
   if(r!=1||tick(s)!=1)return fail(s);
   s->state=A733_H264_ENCODE_HEADER_READY;break;
  }
@@ -339,7 +340,7 @@ int a733_h264_encode_poll(struct a733_h264_encode_run *s)
      v/8-s->cursor>s->job.picture_bytes-(s->ordinal?0:s->headers))return fail(s);
   s->end=v/8;s->state=A733_H264_ENCODE_COPY;break;
  case A733_H264_ENCODE_COPY:
-  r=s->ops.copied(s->context,s->token,s->ordinal,s->cursor,s->end,s->deadline);
+  r=SS_STACK_CALL(a733_h264_encode_ops.copied, s->ops.copied)(s->context,s->token,s->ordinal,s->cursor,s->end,s->deadline);
   if(tick(s)!=1||r<0||r>1)return fail(s);if(r==1){s->state=A733_H264_ENCODE_COPIED;return 1;}break;
  default:return fail(s);
  }

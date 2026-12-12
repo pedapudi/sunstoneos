@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "bond_disk.h"
 #include "sunstone_app.h"
+#include <sunstone_stack_callbacks.h>
 #include <string.h>
 
 /* A minimum-cluster-count FAT32 volume, with one sector per cluster.
@@ -93,8 +94,16 @@ static void format(uint8_t *boot)
 
 static int mount(void)
 {
+    SS_STACK_TARGET(fwr_config.now, 0);
+    SS_STACK_TARGET(fwr_device.yield, 0);
+    SS_STACK_TARGET(fwr_device.transaction, 0);
+    SS_STACK_TARGET(fwr_device.write_classified, 0);
+    SS_STACK_TARGET(fwr_device.write_start, 0);
+    SS_STACK_TARGET(fwr_device.write_status, 0);
     struct fwr_config config = {
-        .device = { .context = disk, .read = disk_read, .write = disk_write,
+        .device = { .context = disk,
+                    .read = SS_STACK_BIND(fwr_device.read, disk_read),
+                    .write = SS_STACK_BIND(fwr_device.write, disk_write),
                     .sectors = SECTORS, .au_sectors = 1 },
         .sectors = SECTORS, .cluster_buffer = cluster, .cluster_buffer_bytes = sizeof(cluster),
         .fat_window = fat_window, .grow_bytes = FWR_SECTOR,

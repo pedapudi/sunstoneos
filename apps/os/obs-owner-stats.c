@@ -1,5 +1,6 @@
 /* Advisory counters are sampled independently by the existing storage and DMA owners.
  * The SD loader publishes only after its close proof. Both snapshots perform no I/O. */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_obs_owner.h"
 #include "sunstone_storage.h"
 #include "sunstone_dma.h"
@@ -76,8 +77,8 @@ static int dma_stats(void *unused, struct os_obs_output *out)
 int os_obs_owner_stats_start(void)
 {
     static struct ss_obs_writer sd,dma;
-    const struct ss_obs_def s={"diag/sd0",{sd_fields,sizeof sd_fields/sizeof *sd_fields},sd_stats,NULL,NULL};
-    const struct ss_obs_def d={"diag/dma0",{dma_fields,sizeof dma_fields/sizeof *dma_fields},dma_stats,NULL,NULL};
+    const struct ss_obs_def s={"diag/sd0",{sd_fields,sizeof sd_fields/sizeof *sd_fields},SS_STACK_BIND(ss_obs_def.read, sd_stats),NULL,NULL};
+    const struct ss_obs_def d={"diag/dma0",{dma_fields,sizeof dma_fields/sizeof *dma_fields},SS_STACK_BIND(ss_obs_def.read, dma_stats),NULL,NULL};
     return (!ss_storage_owner_stats || !os_obs_register(&s,&sd)) &&
            (!os_dma_stats_snapshot || !os_obs_register(&d,&dma));
 }

@@ -147,7 +147,7 @@ static int update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 static int parent_memory(void)
 {
-    if(!audio.pool||!audio.pool->initialized||audio.memory.slot>=DEVICE_MEMORY_MAX_ALLOCATIONS||
+    if(!audio.pool||!audio.pool->initialized||audio.memory.slot>=audio.pool->allocation_capacity||
        audio.pool->backing.cpu!=0x41c00000||audio.pool->backing.physical!=0x41c00000||
        audio.pool->backing.bytes!=2097152)return 0;
     struct device_memory_allocation *r=&audio.pool->allocations[audio.memory.slot];

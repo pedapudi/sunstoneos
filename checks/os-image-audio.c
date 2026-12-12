@@ -50,6 +50,7 @@ int __wrap_os_audio_stream_open(const struct os_audio_stream_config *c)
 {++stream_opens;capture_task=audio->handle;grant.capture_frames=session.audio.capture_samples;return configure(c);}
 void os_application_wake_task(TaskHandle_t task)
 {check(task==audio->handle||task==(TaskHandle_t)(uintptr_t)2,235);}
+#undef os_application_wait_unless
 int os_application_wait_unless(uint64_t until,int (*done)(void))
 {
     check(until>model_ticks/24,236);

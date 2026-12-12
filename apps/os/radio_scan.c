@@ -10,6 +10,7 @@
 #include "os_radio_result.h"
 #include "radio_timeline.h"
 #include "sunstone_crumb.h"
+#include "sunstone_net_memory.h"
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
 #endif
@@ -47,16 +48,20 @@ static void clean(const void *base, size_t bytes)
         __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
 }
-/* One heap block sized to the encoded record: the scan list decides its length. The host reads the
- * block from DRAM, so the lines are cleaned before the descriptor that names them. */
+/* FEL reads the scan record from DRAM below 4 GiB. Clean the encoded bytes
+ * before publishing their address. */
 static void publish(struct board_radio *r)
 {
     const struct a733_radio_report *report = board_radio_report(r);
     if (published || !report) return;
     published = 1;
     size_t bytes = a733_radio_report_bytes(report);
-    uint8_t *block = pvPortMalloc(bytes);
-    if (!block || a733_radio_report_encode(report, block, bytes) != bytes) return;
+    uint8_t *block = os_owner_memory_below(bytes, 0, OS_MEMORY_CACHED, UINT64_C(1) << 32);
+    if (!block) return;
+    if (a733_radio_report_encode(report, block, bytes) != bytes) {
+        sunstone_net_memory_release(block);
+        return;
+    }
     clean(block, bytes);
     os_radio_result_descriptor.address = (uint64_t)(uintptr_t)block;
     os_radio_result_descriptor.bytes = bytes;

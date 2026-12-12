@@ -10,6 +10,7 @@ GATE_WAIVED = ('inputs | needs pristine and patched Mesa compiler captures. '
                'sdk/mesa/README.md gives the host reproduction commands.')
 
 COMMON_RE = re.compile(r'\bs[0-5] = (?:(?:cf|sh|po)\d+|[^\s,]+\[idx[01]\])')
+INT32_64_OPS = frozenset(('imadd32', 'iadd32', 'imul32', 'add64_32', 'imadd64'))
 
 
 def final_ir(path, shader_name=None):
@@ -48,6 +49,13 @@ def check_group_safety(ir, label):
         if 'p0:' not in line:
             continue
         sources = line.split(' p0: ', 1)[0]
+        # INT32_64 Phase 0 ops drive FTE in hardware; IMADD32 has no logical FTE output.
+        m_p0 = re.search(r'\bp0:\s*([a-z0-9_.]+)\s+([^;]+);', line)
+        if m_p0 and m_p0.group(1).split('.')[0] in INT32_64_OPS and not re.search(r'\bfte\b', m_p0.group(2)):
+            assert not re.search(r'\bis0\s*=', sources), f'{label}: INT32_64 Phase 0 clobbers IS0 in {line.strip()}'
+            assert not re.search(r'\bis[1-5]\s*=\s*fte\b', sources), f'{label}: INT32_64 Phase 0 clobbers FTE in {line.strip()}'
+            assert not re.search(r'\b(?:p2_pck|p2_tst|p2_mov):[^;]*\bfte\b', line), \
+                f'{label}: INT32_64 Phase 0 clobbers Phase 2 FTE in {line.strip()}'
         # Only inspect multi-phase groups we formed (p0+p1 or p0+p2_pck without p2_tst/mov).
         is_multi = ('p1:' in line) or ('p2_pck:' in line and 'p2_tst:' not in line and 'p2_mov:' not in line)
         if not is_multi:

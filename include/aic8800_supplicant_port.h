@@ -77,4 +77,14 @@ void os_free(void *);
 _Noreturn void aic8800_supplicant_abort(void);
 #define abort() aic8800_supplicant_abort()
 int isspace(int);
+
+#ifdef SUNSTONE_STACK_CALLBACK_METADATA
+#include "sunstone_stack_callbacks.h"
+#include "utils/eloop.h"
+/* Record the callback where the pinned supplicant registers it. The timer
+ * adapter stores that pointer and invokes it when the timeout expires. */
+#define eloop_register_timeout(sec, usec, callback, context, argument) \
+    (eloop_register_timeout)((sec), (usec), \
+        SS_STACK_BIND(aic8800_supplicant_timer.handler, callback), (context), (argument))
+#endif
 #endif

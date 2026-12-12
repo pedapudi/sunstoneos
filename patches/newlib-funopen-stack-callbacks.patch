@@ -1,0 +1,50 @@
+--- a/newlib/libc/stdio/funopen.c
++++ b/newlib/libc/stdio/funopen.c
+@@ -85,4 +85,5 @@
+ #include <sys/lock.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ typedef int (*funread)(void *_cookie, char *_buf, _READ_WRITE_BUFSIZE_TYPE _n);
+@@ -226,10 +227,10 @@
+     {
+       c->readfn = readfn;
+-      fp->_read = funreader;
++      fp->_read = SS_STACK_BIND(newlib.file.read, funreader);
+       if (writefn)
+ 	{
+ 	  fp->_flags = __SRW;
+ 	  c->writefn = writefn;
+-	  fp->_write = funwriter;
++	  fp->_write = SS_STACK_BIND(newlib.file.write, funwriter);
+ 	}
+       else
+@@ -237,5 +238,5 @@
+ 	  fp->_flags = __SRD;
+ 	  c->writefn = NULL;
+-	  fp->_write = NULL;
++	  fp->_write = SS_STACK_BIND(newlib.file.write, NULL);
+ 	}
+     }
+@@ -244,16 +245,16 @@
+       fp->_flags = __SWR;
+       c->writefn = writefn;
+-      fp->_write = funwriter;
++      fp->_write = SS_STACK_BIND(newlib.file.write, funwriter);
+       c->readfn = NULL;
+-      fp->_read = NULL;
++      fp->_read = SS_STACK_BIND(newlib.file.read, NULL);
+     }
+   c->seekfn = seekfn;
+-  fp->_seek = seekfn ? funseeker : NULL;
++  fp->_seek = seekfn ? SS_STACK_BIND(newlib.file.seek, funseeker) : NULL;
+ #ifdef __LARGE64_FILES
+-  fp->_seek64 = seekfn ? funseeker64 : NULL;
++  fp->_seek64 = seekfn ? SS_STACK_BIND(newlib.file.seek64, funseeker64) : NULL;
+   fp->_flags |= __SL64;
+ #endif
+   c->closefn = closefn;
+-  fp->_close = funcloser;
++  fp->_close = SS_STACK_BIND(newlib.file.close, funcloser);
+   _newlib_flockfile_end (fp);
+   return fp;

@@ -3,6 +3,7 @@
  * Protocol values and field lengths are checked against separately retained
  * Linux reference structures; no Linux implementation code is included. */
 #include "bt_h4.h"
+#include "sunstone_stack_callbacks.h"
 #include "bt_memory.h"
 #include "a733_range.h"
 #define H4_ACL 2u
@@ -26,9 +27,9 @@ static int valid(struct bt_h4 *q, uint64_t deadline)
         u->plan.actual_baud!=q->uart_plan.actual_baud ||
         (q->deferred_irq && (u->plan.fcr!=q->uart_plan.fcr || u->dma_owned || u->dma_released ||
                             u->mode!=A733_UART_MODE_UART)) ||
-        q->binding.current(q->binding.context,q->binding.firmware_generation,
+        SS_STACK_LOAD(bt_h4_binding.current, q->binding.current)(q->binding.context,q->binding.firmware_generation,
                            q->binding.uart_generation)!=1) {fault_reason(q,BT_H4_ERROR_BINDING);return 0;}
-    if(u->ops.now_us(u->context,&now)!=1 || now<q->now || now<u->last_now) {
+    if(SS_STACK_LOAD(a733_uart_ops.now_us, u->ops.now_us)(u->context,&now)!=1 || now<q->now || now<u->last_now) {
         fault_reason(q,BT_H4_ERROR_CLOCK);return 0;
     }
     if(now>=deadline || (q->partial_deadline && now>=q->partial_deadline) ||
@@ -231,6 +232,17 @@ static int tx_eligible(const struct bt_h4 *q)
     return q->tx_offset<q->tx_length && !q->staged && q->assembling==q->count &&
         !bt_h4_next(q,BT_H4_COMPLETE) && free_slot(q)<q->count;
 }
+static int data_tx(const struct bt_h4 *q)
+{
+    return q->tx_offset<q->tx_length && (q->tx[0]==H4_ACL || q->tx[0]==H4_SCO);
+}
+static int staged_inside_partial(const struct bt_h4 *q)
+{
+    if(!q->staged)return 1;
+    if(q->assembling>=q->count)return 0;
+    const struct bt_h4_record *r=&q->records[q->assembling];
+    return r->length>=r->header && q->staged-q->stage_offset<=r->expected-r->length;
+}
 static void tx_span(const struct bt_h4 *q,const uint8_t **bytes,size_t *remaining)
 {
     if(q->tx_offset<q->tx_header){
@@ -247,36 +259,54 @@ static int interrupt_step(struct bt_h4 *q,unsigned budget,uint64_t tag,uint64_t 
      * slices to preserve the upper layers' per-step record bounds. */
     size_t room=!q->staged && (q->assembling<q->count || free_slot(q)<q->count) ? BT_H4_FIFO_BYTES : 0;
     const uint8_t *bytes=NULL;size_t remaining=0;
-    if(tx_eligible(q))tx_span(q,&bytes,&remaining);
-    BT_MEASURE_BEGIN(measure);
-    int state=a733_uart_interrupt_rx_first(u,room?q->staging:NULL,room,bytes,remaining,budget,deadline,&result);
-    size_t transmitted=result.transmitted;
-    q->tx_offset+=result.transmitted;
-    if(room){q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;}
-    if(state==A733_UART_READY && !result.errors && result.cause==2 &&
-       q->tx_offset==q->tx_header && q->tx_offset<q->tx_length &&
-       result.transmitted<BT_H4_FIFO_BYTES && tx_eligible(q)){
-        struct a733_uart_result more={0};
-        tx_span(q,&bytes,&remaining);
-        state=a733_uart_exchange(u,NULL,0,bytes,remaining,
-                                 (unsigned)(BT_H4_FIFO_BYTES-result.transmitted),deadline,&more);
-        transmitted+=more.transmitted;
-        q->tx_offset+=more.transmitted;
-        result.errors|=more.errors;
+    const int command_tx=q->tx_offset<q->tx_length && q->tx[0]==1;
+    if(command_tx && tx_eligible(q))tx_span(q,&bytes,&remaining);
+    int state=A733_UART_READY;
+    size_t transmitted=0;
+    if(room || !q->staged || (u->ier&2u)){
+        BT_MEASURE_BEGIN(measure);
+        state=a733_uart_interrupt_rx_first(u,room?q->staging:NULL,room,bytes,remaining,budget,deadline,&result);
+        transmitted=result.transmitted;
+        q->tx_offset+=result.transmitted;
+        if(room){q->staged=result.received;q->stage_offset=0;q->stage_tag=tag;}
+        bt_measure_fifo(measure,result.received,result.transmitted);
     }
-    bt_measure_fifo(measure,result.received,transmitted);
-    (void)transmitted;
     if(state!=A733_UART_READY || result.errors){fault_reason(q,BT_H4_ERROR_UART);return -1;}
     if(!valid(q,deadline) || !parse(q,budget) || !valid(q,deadline))return -1;
+    /* ACL and SCO data use UART1's independent TX FIFO without waiting for an
+     * idle RX line. Parse drained RX first so any already-arrived frame keeps
+     * its earlier record serial before TX completion is observed. */
+    if(data_tx(q) && staged_inside_partial(q) && transmitted<BT_H4_FIFO_BYTES){
+        size_t data_sent=0;
+        BT_MEASURE_BEGIN(tx_measure);
+        while(q->tx_offset<q->tx_length && transmitted<BT_H4_FIFO_BYTES){
+            struct a733_uart_result more={0};
+            tx_span(q,&bytes,&remaining);
+            state=a733_uart_exchange(u,NULL,0,bytes,remaining,
+                                     (unsigned)(BT_H4_FIFO_BYTES-transmitted),deadline,&more);
+            data_sent+=more.transmitted;
+            transmitted+=more.transmitted;
+            q->tx_offset+=more.transmitted;
+            result.errors|=more.errors;
+            if(state!=A733_UART_READY || result.errors || !more.transmitted)break;
+        }
+        bt_measure_fifo(tx_measure,0,data_sent);
+        (void)data_sent;
+        if(state!=A733_UART_READY || result.errors){fault_reason(q,BT_H4_ERROR_UART);return -1;}
+        if(!valid(q,deadline))return -1;
+    }
+    (void)transmitted;
     unsigned arm=0;
-    if(tx_eligible(q)){
+    if(data_tx(q)){
+        arm=1;
+    }else if(tx_eligible(q)){
         int empty=a733_uart_rx_empty(u,deadline);
         if(empty<0){fault_reason(q,BT_H4_ERROR_UART);return -1;}
         arm=(unsigned)empty;
     }
     /* A header can consume its whole span while its payload remains. Arm
-     * the next suffix; RX below the threshold instead waits for its timeout
-     * interrupt, so THRE cannot repeatedly wake a blocked transmitter. */
+     * the next suffix; command TX with RX below the threshold instead waits
+     * for its timeout interrupt, so THRE cannot wake a blocked command. */
     return tx_irq(q,arm,deadline);
 }
 int bt_h4_step(struct bt_h4 *q, unsigned budget, uint64_t tag, uint64_t deadline)

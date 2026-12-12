@@ -1,3 +1,6 @@
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+#include "a733_cpu_entry.h"
+#endif
 .section .text.a733_smp_boot,"ax"
 #if defined(SUNSTONE_A733_OS)
 .weak __app_bss_start
@@ -60,6 +63,19 @@ a733_smp_entry:
     str xzr, [x0], #8
     b .Lclear_monitor
 .Lboot:
+#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
+    ldr x0, =__monitor_bss_end
+    add x0, x0, #4095
+    and x0, x0, #-4096
+    mov x1, sp
+    ldr x2, =A733_ENTRY_STACK_WATERMARK
+.Lpaint:
+    cmp x0, x1
+    b.hs .Lboot_c
+    str x2, [x0], #8
+    b .Lpaint
+.Lboot_c:
+#endif
     bl a733_smp_boot
 .Lpark:
     wfe

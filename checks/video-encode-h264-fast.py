@@ -47,7 +47,8 @@ MUTANTS = [
     ('the chroma source address left out', '{0xa78,0xa7c,0xa80,', '{0xa78,0xa78,0xa80,'),
     ('a fast start after the IDR picture', 's->ordinal>=2', 's->ordinal>=1'),
     ('a fast start for every picture', 's->ordinal>=2', 's->ordinal>=0'),
-    ('the fast words not written', 'r=s->ops.write_many(s->context,s->token,pairs,A733_H264_ENCODE_FAST_PAIRS,s->deadline);',
+    ('the fast words not written', 'r=SS_STACK_CALL(a733_h264_encode_ops.write_many, s->ops.write_many)'
+     '(s->context,s->token,pairs,A733_H264_ENCODE_FAST_PAIRS,s->deadline);',
      'r=1;(void)pairs;'),
 ]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

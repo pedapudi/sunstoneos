@@ -3,6 +3,7 @@
 #include "os.h"
 #include "cpu-return.h"
 #include "quiesce.h"
+#include "sunstone_stack_callbacks.h"
 #include "application.h"
 #include "../board/application.h"
 #include "../board/session.h"
@@ -189,6 +190,8 @@ void board_usb0_task(void *unused)
 {
     (void)unused;
     if(!os_granted(OS_GRANT_USB0))for(;;)vTaskSuspend(NULL);
+    SS_STACK_TARGET(os_quiesce.step, usb0_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_quiesce_register(&usb0_quiesce))stop(USB0_STOP_REGISTRATION,0);
     if(!usb0_claim_start())for(;;)vTaskSuspend(NULL);
     if(!usb0_wait_bind())stop(USB0_STOP_REGISTRATION,1);

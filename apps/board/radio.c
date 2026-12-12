@@ -1,10 +1,12 @@
 #define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE 1
+#include <sunstone_stack_callbacks.h>
 #include "radio.h"
 #include "a733_ce_native.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
 #include "sunstone_wifi_credential.h"
 #include "sunstone_wifi.h"
+#include "sunstone_net_memory.h"
 #include <string.h>
 #include "a733_radio_profile.h"
 /* Present in the OS image only (apps/os); the association stage fails cleanly without them. */
@@ -88,8 +90,7 @@ static int platform_id(void *context,uint8_t id[16])
         id[4*i+j]=(uint8_t)(source->words[i]>>(8*j));
     return 1;
 }
-/* The report's scan list comes from the FreeRTOS heap that the network stack already uses. */
-static void *report_allocate(void *context,size_t bytes){(void)context;return pvPortMalloc(bytes);}
+static void *report_allocate(void *context,size_t bytes){(void)context;return sunstone_net_memory(bytes);}
 /* The address stage's network random numbers, which the network task takes for its secret when it starts
  * (aic8800_netdev_activate). The owner fills the words from the CE reservoir (address_refill); a missing word refuses
  * the start. */
@@ -118,7 +119,7 @@ static void address_refill(struct board_radio *r)
         r->net_random[put%16u]=word;++put;atomic_store_explicit(&r->net_random_put,put,memory_order_release);
     }
 }
-static void report_release(void *context,void *memory){(void)context;vPortFree(memory);}
+static void report_release(void *context,void *memory){(void)context;sunstone_net_memory_release(memory);}
 int board_radio_init(struct board_radio *r,const struct board_radio_config *input)
 {
     if(!r||r->self||!input||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||
@@ -168,11 +169,12 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     atomic_init(&r->net_random_put,0);atomic_init(&r->net_random_take,0);atomic_init(&r->net_random_short,0);
     atomic_init(&r->address_result,0);atomic_init(&r->address_resolved,0);
     struct board_radio_config *p=&r->config;
-    p->session.runtime.read_platform_id=platform_id;
+    p->session.runtime.read_platform_id=SS_STACK_BIND(aic8800_runtime_config.read_platform_id, platform_id);
     p->session.runtime.context=(void *)p->chip_id;
     /* The association stage brings its own (unqualified) entropy callback in the configuration. */
-    if(!p->associate){p->security.entropy=a733_radio_entropy_bytes;p->security.entropy_context=&r->entropy;}
-    p->network.network.random32=p->address?address_random32:a733_radio_entropy_random32;
+    if(!p->associate){p->security.entropy=SS_STACK_BIND(aic8800_supplicant_config.entropy, a733_radio_entropy_bytes);p->security.entropy_context=&r->entropy;}
+    p->network.network.random32=p->address?SS_STACK_BIND(aic8800_network_config.random32, address_random32):
+        SS_STACK_BIND(aic8800_network_config.random32, a733_radio_entropy_random32);
     p->network.network.entropy_context=p->address?(void *)r:(void *)&r->entropy;
     p->network.network.transport=&r->session.transport;
     p->network.network.dispatcher=&r->session.dispatcher;
@@ -580,7 +582,7 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
             NETWORK_DEPTH?3u:0u;
         const uint64_t blocked=sunstone_deadline_now_us();
         if(!r->timeline&&board_radio_timeline&&(r->timeline=board_radio_timeline())){
-            radio_timeline_start(r->timeline,sunstone_deadline_now_us);
+            radio_timeline_start(r->timeline,SS_STACK_BIND(radio_timeline.now_us, sunstone_deadline_now_us));
             load_follow(r,0); /* the load from here is the first phase's */
             r->session.transport.timeline=r->timeline;
         }
@@ -1371,7 +1373,7 @@ static void owner_serve(struct board_radio *r)
     switch(op&255u){
     case NET_OP_RESOLVE:
         r->net_resolving=number;++r->net_resolves;
-        net_resolve(d->net,r->net_name,owner_resolved,r,now);
+        net_resolve(d->net,r->net_name,SS_STACK_BIND(net_resolve.done, owner_resolved),r,now);
         break;
     case NET_OP_UDP:case NET_OP_TCP:{
         /* The exchange's rings hold the bandwidth-delay product of the slowest link and a 134 ms round trip,
@@ -1392,12 +1394,14 @@ static void owner_serve(struct board_radio *r)
  * posting order, and its service waits for the notification. */
 static void call_done(struct sunstone_net_call *c,int result)
 {
+    extern void os_ssh_query_release(struct sunstone_net_query *) __attribute__((weak));
+    SS_STACK_EMPTY_IF_DEAD(sunstone_net_query.release_owner, os_ssh_query_release);
     c->result=result;
     TaskHandle_t task=c->task;
     struct sunstone_net_query *query=c->query;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_DONE,memory_order_release); /* the caller may reuse c from here */
     xTaskNotifyGive(task);
-    if(query)query->release_owner(query);
+    if(query)SS_STACK_LOAD(sunstone_net_query.release_owner, query->release_owner)(query);
 }
 enum { QUERY_NEW, QUERY_DNS, QUERY_ADDRESSED, QUERY_ECHO, QUERY_ANSWERED };
 static void query_resolved(void *ctx,uint32_t addr)
@@ -1425,13 +1429,13 @@ static int serve_query(struct sunstone_net_call *c,struct aic8800_netdev *d,int 
         if(q->phase==QUERY_NEW){
             q->phase=QUERY_DNS;
             if(c->op==SUNSTONE_NET_CALL_PING&&!strcmp(q->name,"gateway"))query_resolved(q,net_gateway(d->net));
-            else net_resolve(d->net,q->name,query_resolved,q,now);
+            else net_resolve(d->net,q->name,SS_STACK_BIND(net_resolve.done, query_resolved),q,now);
             d->next=0;
         }
         if(q->phase==QUERY_ADDRESSED){
             if(q->address&&c->op==SUNSTONE_NET_CALL_PING){
                 q->phase=QUERY_ECHO;q->sent=now;
-                net_echo(d->net,q->address,query_echoed,q,now);
+                net_echo(d->net,q->address,SS_STACK_BIND(net_echo.done, query_echoed),q,now);
                 d->next=0;
             }else q->phase=QUERY_ANSWERED;
         }
@@ -1575,7 +1579,7 @@ static int task_receive(struct board_radio *r,struct sunstone_net_reply *y)
         if(q->operation==SUNSTONE_NET_RESOLVE){if(y->result==SUNSTONE_NET_OK)network_order(r->net_answer,y->address);r->net_answer=0;return 1;}
         if(q->operation==SUNSTONE_NET_CLOSE||y->result!=SUNSTONE_NET_OK)return 1;
         uint8_t *tx,*rx;struct ss_shared *sh=net_sock_shared(r->net_socket,&tx,&rx);
-        ss_sock_attach(&r->net_sock,sh,tx,rx,client_kernel_call,r);r->net_open=1;
+        ss_sock_attach(&r->net_sock,sh,tx,rx,SS_STACK_BIND(ss_sock.kernel_call, client_kernel_call),r);r->net_open=1;
         if(q->operation==SUNSTONE_NET_OPEN_UDP)return 1;
     }
     if(q->operation==SUNSTONE_NET_OPEN_TCP||q->operation==SUNSTONE_NET_CLOSE){y->result=SUNSTONE_NET_OK;return 1;}
@@ -2267,7 +2271,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         p->used=1;p->shared=shared;p->profile=f;
         struct board_radio_config sc={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
             .network={.bootstrap=owner,.clients={client}},
-            .admit=radio_authorize,.admission_context=p,.startup_deadline_us=f->startup_deadline_us,
+            .admit=SS_STACK_BIND(a733_radio_platform_native.admit, radio_authorize),.admission_context=p,.startup_deadline_us=f->startup_deadline_us,
             .scan_only=1,.first_run_guard=1,.scan_timeout_us=f->association_timeout_us,
             .associate=board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .connect_timeout_us=f->refill_timeout_us,.security_timeout_us=f->security_timeout_us,
@@ -2281,11 +2285,12 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
             .resolve_timeout=(TickType_t)f->client_timeout_ticks,
             .enumeration_only=board_radio_profile_stage_limit(f)!=BOARD_RADIO_STAGE_SCAN&&
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
-            .security={.entropy=os_ce_entropy_bytes,.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
+            .security={.entropy=SS_STACK_BIND(aic8800_supplicant_config.entropy, os_ce_entropy_bytes),.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
                 .ticks_per_second=1000000,.command_timeout=f->command_timeout_us,.key_mgmt=AIC8800_SUPPLICANT_PSK},
             .entropy_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_ENTROPY,
             .four_bit=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
-            .report_memory={report_allocate,report_release,NULL}};
+            .report_memory={SS_STACK_BIND(a733_radio_allocator.allocate, report_allocate),
+                SS_STACK_BIND(a733_radio_allocator.release, report_release),NULL}};
         sc.session=(struct a733_radio_session_config){.owner_task=owner,.owner=f->session_owner,
             .bootstrap_deadline=f->bootstrap_deadline_us,.runtime_lease_us=f->runtime_lease_us,
             .renew_margin_us=f->renew_margin_us,.proof_us=BOARD_RADIO_POLL_BUDGET_US,.transport=f->transport,.bootstrap=f->bootstrap,
@@ -2316,14 +2321,14 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
     if(!p->pool_mutex)return 0;
     a733_clock_mask_t stable=A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC|A733_CLOCK_RC16M;
     if(a733_clock_acquire(&shared->clocks,f->ce.owner,stable,A733_CLOCK_CE,f->ce.deadline_us,&p->token)!=A733_CLOCK_OK)return 0;
-    struct a733_ce_ops ops={.now_us=ce_now,.authorize=ce_authorize,.enter=ce_enter,.leave=ce_leave,.retain=ce_retain,
+    struct a733_ce_ops ops={.now_us=SS_STACK_BIND(a733_ce_ops.now_us, ce_now),.authorize=SS_STACK_BIND(a733_ce_ops.authorize, ce_authorize),.enter=SS_STACK_BIND(a733_ce_ops.enter, ce_enter),.leave=SS_STACK_BIND(a733_ce_ops.leave, ce_leave),.retain=SS_STACK_BIND(a733_ce_ops.retain, ce_retain),
         .read=a733_ce_native_read,.write=a733_ce_native_write,.sync=a733_ce_native_sync};
     if(xSemaphoreTake(p->pool_mutex,0)!=pdTRUE)return 0;
     int bound=a733_ce_entropy_native_init(&r->ce_source,&f->ce,&ops,p,&shared->clocks,&p->token);
     BaseType_t released=xSemaphoreGive(p->pool_mutex);
     if(!bound||released!=pdTRUE)return 0;
     struct board_radio_config c={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
-        .admit=radio_authorize,.admission_context=p,
+        .admit=SS_STACK_BIND(a733_radio_platform_native.admit, radio_authorize),.admission_context=p,
         .entropy={.source=&r->ce_source,.owner=owner,.pool_mutex=p->pool_mutex,.clock=&shared->counter,
             .qualification_record=f->entropy_record,.request_timeout_us=f->refill_timeout_us,
             .provider_state=providers,.provider_bytes=provider_bytes,.qualified=entropy_qualified,

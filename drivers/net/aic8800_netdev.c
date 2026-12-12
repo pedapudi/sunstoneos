@@ -1,17 +1,17 @@
 /* The AIC8800 as the network task's device (include/aic8800_netdev.h). */
+#include <sunstone_stack_callbacks.h>
 #include "aic8800_netdev.h"
 #include "a733_range.h"
 #include "aic8800_data.h"
 #include "aic8800_supplicant.h"
 #include "sunstone_deadline.h"
+#include "sunstone_net_memory.h"
 #include "task.h"
 #include "a733_radio_profile.h"
 #include <string.h>
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 #endif
-void *sunstone_net_memory(size_t bytes);
-void sunstone_net_memory_release(void *memory);
 /* The network task asks for zeroed memory; the image's allocator may hand out used pages. */
 static void *zeroed(void *ctx,size_t bytes)
 {
@@ -192,12 +192,18 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     n->dhcp=c->dhcp;memcpy(n->address,c->address,4);memcpy(n->netmask,c->netmask,4);memcpy(n->gateway,c->gateway,4);
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
     n->expired_base=t->data->frames_expired;
-    struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};
+    struct net_env env={.alloc=SS_STACK_BIND(net_env.alloc, zeroed),.release=SS_STACK_BIND(net_env.release, release),.wake_app=SS_STACK_BIND(net_env.wake_app, wake_app),.wake_task=SS_STACK_BIND(NetEnv.wake_task, wake_task),.ctx=n};
     for(unsigned i=0;i<4u;++i){
         uint32_t w;
-        if(c->random32(c->entropy_context,&w)!=1){memset(&env,0,sizeof env);return 0;}
+        if(SS_STACK_LOAD(aic8800_network_config.random32, c->random32)(c->entropy_context,&w)!=1){memset(&env,0,sizeof env);return 0;}
         memcpy(env.secret+4u*i,&w,4);
     }
+    SS_STACK_TARGET(net_env.shared_alloc, 0);
+    SS_STACK_TARGET(net_env.shared_release, 0);
+    SS_STACK_TABLE(net_dev_ops.tx_room, ops, tx_room);
+    SS_STACK_TABLE(net_dev_ops.tx_reserve, ops, tx_reserve);
+    SS_STACK_TABLE(net_dev_ops.tx_commit, ops, tx_commit);
+    SS_STACK_TABLE(net_dev_ops.tx_flush, ops, tx_flush);
     n->dev=(struct net_dev){.ops=&ops,.ctx=n,.mtu=1500,
         /* The most one receive transfer carries (network/net.h rx_burst). */
         .rx_burst=57344};
@@ -207,7 +213,8 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
      * ME_CONFIG, VHT capabilities bits 1:0 = 2; HT's 7,935-byte A-MSDU is smaller). An A-MSDU subframe kept as an
      * Ethernet frame with its 2-byte length takes no more than it did in the MPDU (a 14-byte subframe header and an
      * 8-byte SNAP header become a 14-byte Ethernet header). The store, 64 of them per TID, is about 733 KB. */
-    reorder_init(&n->reorder,50000,AIC8800_MPDU_BYTES,deliver,n,zeroed,release);
+    reorder_init(&n->reorder,50000,AIC8800_MPDU_BYTES,SS_STACK_BIND(reorder.deliver, deliver),n,
+        SS_STACK_BIND(reorder.alloc, zeroed),SS_STACK_BIND(reorder.release, release));
     aic8800_address_trace_start(&n->address_trace,t->wifi->mac,t->card->host->last_now);
     n->net=net_create(&env,&n->dev,NULL);
     memset(env.secret,0,sizeof env.secret);
@@ -226,7 +233,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     /* Data frames carry host id 0, as the vendor's do (rwnx_tx.c:665-667): a confirmation asked on each transfer made
      * the access point re-send (docs/radio-data.md). The chip's count of free buffers, read before every transfer,
      * tells the transport when frames have left (aic8800_sdio_transport.c). */
-    aic8800_transport_set_rx(t,rx_frame,n);
+    aic8800_transport_set_rx(t,SS_STACK_BIND(aic8800_sdio_transport.rx_cb, rx_frame),n);
     n->initialized=1;return 1;
 }
 /* Hands each data MPDU from the transport's single receive loop to reordering,

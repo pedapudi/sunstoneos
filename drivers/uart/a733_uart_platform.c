@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_uart_platform.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
@@ -269,7 +270,8 @@ static enum a733_uart_platform_result registers(struct a733_uart_platform *s)
     } else if (s->stage==S_CONFIGURE || s->stage==S_CONFIGURING) {
         ok=rd(s,bus(s),&v) && (v&(g|reset))==(g|reset);
         if (ok) {
-            struct a733_uart_ops ops={uart_read,uart_write,uart_now};
+            struct a733_uart_ops ops={SS_STACK_BIND(a733_uart_ops.read32,uart_read),
+                SS_STACK_BIND(a733_uart_ops.write32,uart_write),SS_STACK_BIND(a733_uart_ops.now_us,uart_now)};
             s->core_call=1;
             int r=s->stage==S_CONFIGURE ? a733_uart_begin(&s->uart,&ops,s,&s->config.format,s->deadline) :
                                        a733_uart_poll(&s->uart);

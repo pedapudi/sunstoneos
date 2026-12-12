@@ -13,14 +13,13 @@
 #endif
 #endif
 
-/* The session page: the 592-byte board prefix (struct a733_board_session),
+/* The typed session starts with the 592-byte board prefix (struct a733_board_session),
  * this header, then `extents` typed extents, each padded to 8 bytes. The
  * stage-2 loader checks `bytes` and the prefix identity, stamps the prefix
  * epoch and binds the SHA-256 of the first `bytes` bytes into the contract;
  * it bounds every extent and requires zero persisted board and CPU-grant
  * epochs before watchdog arming. OS admission validates service policy. */
 #define SS_SESSION_PREFIX_BYTES 592u
-#define SS_SESSION_MAX_BYTES 4096u
 #define SS_SESSION_MAGIC UINT64_C(0x324e4f4953534553) /* "SESSION2" */
 #define SS_SESSION_VERSION 1u
 /* The loader compares the four SID words' digest with the prefix
@@ -88,10 +87,6 @@ struct ss_output_fact {
 struct ss_run_fact {
     uint64_t run_us, return_reserve_us, result_bytes;
 };
-/* The most input and output facts one session page can hold, each at least 16 bytes: the size of the grant's span table. */
-#define SS_SESSION_FACTS_MAX ((SS_SESSION_MAX_BYTES - SS_SESSION_PREFIX_BYTES - 64u) / 16u)
-/* The most large-region records one session page can hold, 320 bytes each: the size of the loader's tables. */
-#define SS_SESSION_LARGE_MAX ((SS_SESSION_MAX_BYTES - SS_SESSION_PREFIX_BYTES - 64u) / 320u)
 SS_STATIC_ASSERT(sizeof(struct ss_session_header) == 64 && offsetof(struct ss_session_header, devices) == 24 &&
     offsetof(struct ss_session_header, image_sha256) == 32, "ss_session_header layout");
 SS_STATIC_ASSERT(sizeof(struct ss_extent) == 8 && sizeof(struct ss_input_fact) == 48 && sizeof(struct ss_output_fact) == 16 &&

@@ -141,12 +141,22 @@ def planted_mutation_case(wf, tf, elf, trace, out, budget):
                     break
     assert len(first_win) > 10 and first_win[-1] == 'E', 'could not extract matching timer_expiry window for mutation test'
 
+    # Evaluate the +1-line mutations against the tighter of the stored budget and
+    # the unmutated window, so an improvement below budget still exercises the gate.
+    base_path = out / 'mutation-base.txt'
+    base_path.write_text('\n'.join(first_win) + '\n')
+    base_summary = summarize_path(wf.analyze_wake_trace(tf, elf, base_path, cfg['core'], cfg['expected_intids']))
+    mut_limit = dict(budget['timer_expiry'])
+    mut_limit['data_lines_prod'] = min(mut_limit['data_lines_prod'], base_summary['data_lines_prod'])
+    mut_limit['code_lines_rel_prod'] = min(mut_limit['code_lines_rel_prod'], base_summary['code_lines_rel_prod'])
+    mut_budget = dict(budget, timer_expiry=mut_limit)
+
     # Mutation 1: one extra read of ssKernelControl on an existing production PC.
     data_mut = out / 'mutation-extra-data.txt'
     mut_lines = first_win[:-1] + [f'R {switch_addr:x} {ctrl_addr:x} 8', 'E']
     data_mut.write_text('\n'.join(mut_lines) + '\n')
     res_data = wf.analyze_wake_trace(tf, elf, data_mut, cfg['core'], cfg['expected_intids'])
-    over_data, _, _ = evaluate_budget({'timer_expiry': summarize_path(res_data)}, budget)
+    over_data, _, _ = evaluate_budget({'timer_expiry': summarize_path(res_data)}, mut_budget)
     metrics_data = {r['metric'] for r in over_data}
     assert 'data ssKernelControl' in metrics_data and 'data_lines_prod' in metrics_data, (
         f'data mutation did not trigger expected budget failure: {over_data}'
@@ -157,16 +167,16 @@ def planted_mutation_case(wf, tf, elf, trace, out, budget):
     mut_lines = first_win[:-1] + [f'I {cold_pc:x}', 'E']
     code_mut.write_text('\n'.join(mut_lines) + '\n')
     res_code = wf.analyze_wake_trace(tf, elf, code_mut, cfg['core'], cfg['expected_intids'])
-    over_code, _, _ = evaluate_budget({'timer_expiry': summarize_path(res_code)}, budget)
+    over_code, _, _ = evaluate_budget({'timer_expiry': summarize_path(res_code)}, mut_budget)
     metrics_code = {r['metric'] for r in over_code}
     assert 'code_lines_rel_prod' in metrics_code, (
         f'code mutation did not trigger expected budget failure: {over_code}'
     )
     print(
         f"PASS planted mutation: extra data line (ssKernelControl, "
-        f"{res_data['data_lines']['prod_max']}>{budget['timer_expiry']['data_lines_prod']}) and "
+        f"{res_data['data_lines']['prod_max']}>{mut_limit['data_lines_prod']}) and "
         f"extra code line ({cold_fn}, "
-        f"{res_code['code_lines']['prod_rel_max']}>{budget['timer_expiry']['code_lines_rel_prod']}) both failed budget"
+        f"{res_code['code_lines']['prod_rel_max']}>{mut_limit['code_lines_rel_prod']}) both failed budget"
     )
 
 

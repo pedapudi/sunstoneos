@@ -1,0 +1,35 @@
+--- a/newlib/libc/stdio/freopen.c
++++ b/newlib/libc/stdio/freopen.c
+@@ -70,4 +70,5 @@
+ #include <sys/lock.h>
+ #include "local.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ /*
+@@ -127,5 +128,5 @@
+        */
+       if (fp->_close != NULL && file != NULL)
+-	fp->_close (ptr, fp->_cookie);
++	SS_STACK_CALL(newlib.file.close, fp->_close) (ptr, fp->_cookie);
+     }
+ 
+@@ -173,5 +174,5 @@
+ 	  e = EBADF;
+ 	  if (fp->_close != NULL)
+-	    fp->_close (ptr, fp->_cookie);
++	    SS_STACK_CALL(newlib.file.close, fp->_close) (ptr, fp->_cookie);
+ 	}
+     }
+@@ -222,8 +223,8 @@
+   fp->_file = f;
+   fp->_cookie = (void *) fp;
+-  fp->_read = __sread;
+-  fp->_write = __swrite;
+-  fp->_seek = __sseek;
+-  fp->_close = __sclose;
++  fp->_read = SS_STACK_BIND(newlib.file.read, __sread);
++  fp->_write = SS_STACK_BIND(newlib.file.write, __swrite);
++  fp->_seek = SS_STACK_BIND(newlib.file.seek, __sseek);
++  fp->_close = SS_STACK_BIND(newlib.file.close, __sclose);
+ 
+ #ifdef __SCLE

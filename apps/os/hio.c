@@ -15,6 +15,8 @@
 #include "ss_obs_path.h"
 #endif
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -103,7 +105,6 @@ static uint32_t pwm_initial_bgr;
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(hio, owner_tcb);
-static StackType_t owner_stack[2048];
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 static uint64_t lease_now(void)
@@ -625,8 +626,10 @@ static struct os_quiesce hio_quiesce={.owner=OS_QUIESCE_HIO,.order=OS_QUIESCE_DE
 /* Every image starts the owner: it touches no pin until an open, and sleeps on its notification until then. */
 int os_hio_start(void)
 {
+    SS_STACK_TARGET(os_quiesce.step, quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, 0);
     if(!os_session_admitted()||!os_quiesce_register(&hio_quiesce))return 0;
-    owner=xTaskCreateStaticAffinitySet(os_hio_task,"os-hio",sizeof(owner_stack)/sizeof(owner_stack[0]),NULL,4,owner_stack,&owner_tcb,1);
+    owner=os_guarded_task_create_affinity(os_hio_task,"os-hio",2048,NULL,4, &owner_tcb,1);
     return owner!=NULL;
 }
 

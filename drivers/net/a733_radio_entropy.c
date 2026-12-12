@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_radio_entropy.h"
 #include "a733_range.h"
 
@@ -109,7 +110,7 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
         xSemaphoreTake(s->config.pool_mutex,0)!=pdTRUE)return finish(s,A733_RADIO_ENTROPY_BUSY);
     unsigned failed=0;
     if(!a733_ce_session_bound(s->engine) || s->config.source->engine!=s->engine ||
-        s->engine->binding.ops.now_us(s->engine->binding.cookie,&now)!=1 || !a733_monotonic_advance(now,&s->last_now))failed=1;
+        SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)!=1 || !a733_monotonic_advance(now,&s->last_now))failed=1;
     else {
         if(!s->deadline && !a733_deadline_after(now,s->config.request_timeout_us,&s->deadline))failed=1;
         if(now>=s->deadline)failed=1;
@@ -133,7 +134,7 @@ enum a733_radio_entropy_result a733_radio_entropy_poll(struct a733_radio_entropy
      * revoke already buffered bytes before that retention can finish. */
     if(s->config.source->fault || s->engine->fault || s->engine->controller.fault)failed=1;
     if(!failed && s->staged) {
-        if(s->engine->binding.ops.now_us(s->engine->binding.cookie,&now)!=1 ||
+        if(SS_STACK_LOAD(a733_ce_ops.now_us, s->engine->binding.ops.now_us)(s->engine->binding.cookie,&now)!=1 ||
             !a733_deadline_admit(now,&s->last_now,s->deadline))failed=1;
         else {
             enum a733_clock_result r=a733_clock_token_status(s->engine->binding.registry,&s->engine->binding.token);

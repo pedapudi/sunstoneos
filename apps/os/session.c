@@ -14,13 +14,14 @@
 #include "a733_video_platform.h"
 #include "a733_rail_leases.h"
 #endif
-const void *os_session_extent(const void *raw,uint32_t type,size_t *bytes)
+static const void *session_extent(const void *raw,size_t length,uint32_t type,size_t *bytes)
 {
-    if(!raw)return NULL;
+    if(bytes)*bytes=0;
+    if(!raw||length<SS_SESSION_PREFIX_BYTES+sizeof(struct ss_session_header))return NULL;
     const uint8_t *p=raw;
     const struct ss_session_header *h=(const void *)(p+SS_SESSION_PREFIX_BYTES);
     if(h->magic!=SS_SESSION_MAGIC||h->version!=SS_SESSION_VERSION||
-       h->bytes<SS_SESSION_PREFIX_BYTES+sizeof(*h)||h->bytes>SS_SESSION_MAX_BYTES)return NULL;
+       h->bytes!=length)return NULL;
     size_t off=SS_SESSION_PREFIX_BYTES+sizeof(*h);
     const void *found=NULL;size_t found_bytes=0;
     uint32_t seen=0;
@@ -54,26 +55,45 @@ static int placed(uint64_t address,uint64_t bytes,uint64_t *low,uint64_t *high)
     }
     return 0;
 }
-/* Every input and output lies in an area, and none overlaps another. */
+static int fact_span(const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,
+                     unsigned index,uint64_t *low,uint64_t *high)
+{
+    if(index<inputs)return placed(in[index].address,in[index].bytes,low,high);
+    index-=inputs;
+    return placed(out[index].address,out[index].bytes,low,high);
+}
+/* The session tool places inputs and then outputs in ascending addresses.
+ * One pass checks those runs. Preserve arbitrary placement order in existing
+ * sessions, including zero-length input facts. */
 static int run_placed(const struct ss_input_fact *in,unsigned inputs,const struct ss_output_fact *out,unsigned outputs)
 {
     const unsigned n=inputs+outputs;
-    for(unsigned i=0;i<n;++i){
+    uint64_t previous_low=0,previous_high=0;
+    unsigned i=0;
+    for(;i<n;++i){
         uint64_t low,high;
-        if(!placed(i<inputs?in[i].address:out[i-inputs].address,i<inputs?in[i].bytes:out[i-inputs].bytes,&low,&high))return 0;
+        if(!fact_span(in,inputs,out,i,&low,&high))return 0;
+        if(low<previous_low)break;
+        if(low<previous_high&&previous_low<high)return 0;
+        if(high>=previous_high){previous_low=low;previous_high=high;}
+    }
+    for(;i<n;++i){
+        uint64_t low,high;
+        if(!fact_span(in,inputs,out,i,&low,&high))return 0;
         for(unsigned j=0;j<i;++j){
-            uint64_t a,b;(void)placed(j<inputs?in[j].address:out[j-inputs].address,j<inputs?in[j].bytes:out[j-inputs].bytes,&a,&b);
+            uint64_t a,b;
+            (void)fact_span(in,inputs,out,j,&a,&b);
             if(low<b&&a<high)return 0;
         }
     }
     return 1;
 }
-static int extent_copy(const void *raw,uint32_t type,void *target,size_t expected)
-{size_t bytes=0;const void *p=os_session_extent(raw,type,&bytes);if(!p||bytes!=expected)return 0;memcpy(target,p,bytes);return 1;}
+static int extent_copy(const void *raw,size_t length,uint32_t type,void *target,size_t expected)
+{size_t bytes=0;const void *p=session_extent(raw,length,type,&bytes);if(!p||bytes!=expected)return 0;memcpy(target,p,bytes);return 1;}
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
-static int usb_memory_extent_valid(const void *raw)
+static int usb_memory_extent_valid(const void *raw,size_t length)
 {
-    size_t bytes=0;const struct ss_usb_memory_extent *m=os_session_extent(raw,SS_EXTENT_USB_MEMORY,&bytes);
+    size_t bytes=0;const struct ss_usb_memory_extent *m=session_extent(raw,length,SS_EXTENT_USB_MEMORY,&bytes);
 #if defined(SUNSTONE_USB_LEDGER_MEMORY) && SUNSTONE_USB_LEDGER_MEMORY
     /* Ledger backing is allocated after admission; a linked-reservation
      * extent cannot describe it. */
@@ -89,19 +109,20 @@ static int usb_memory_extent_valid(const void *raw)
 #endif
 /* The declared time server: a unicast address (not 0, broadcast, loopback or multicast), a port, zero padding, and a
  * session that grants the radio. */
-static int time_server_valid(const void *raw,uint32_t devices)
+static int time_server_valid(const void *raw,size_t length,uint32_t devices)
 {
-    size_t bytes=0;const struct ss_time_server_fact *t=os_session_extent(raw,SS_EXTENT_TIME,&bytes);
+    size_t bytes=0;const struct ss_time_server_fact *t=session_extent(raw,length,SS_EXTENT_TIME,&bytes);
     if(!t)return 1;
+    if(bytes!=sizeof(*t))return 0;
     const uint8_t first=t->address[0];
     const int zero=!(t->address[0]|t->address[1]|t->address[2]|t->address[3]);
     const int broadcast=(t->address[0]&t->address[1]&t->address[2]&t->address[3])==0xff;
-    return bytes==sizeof(*t)&&(devices&SS_DEVICE_RADIO)&&t->port&&!t->reserved&&!zero&&!broadcast&&
+    return (devices&SS_DEVICE_RADIO)&&t->port&&!t->reserved&&!zero&&!broadcast&&
         first!=127&&(first<224||first>239);
 }
 int os_time_server(uint8_t address[4],uint16_t *port)
 {
-    size_t bytes=0;const struct ss_time_server_fact *t=os_session_extent(board_session_sealed(),SS_EXTENT_TIME,&bytes);
+    size_t bytes=0;const struct ss_time_server_fact *t=os_session_extent(SS_EXTENT_TIME,&bytes);
     if(!t||bytes!=sizeof(*t))return 0;
     memcpy(address,t->address,4);*port=t->port;return 1;
 }
@@ -114,7 +135,8 @@ extern int os_video_encode_start(void) __attribute__((weak));
 int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,unsigned *why)
 {
     if(why)*why=0;
-    if(!raw||!out||bytes<SS_SESSION_PREFIX_BYTES+sizeof(struct ss_session_header)||bytes>SS_SESSION_MAX_BYTES)REFUSE(A733_DECODE_FRAMING);
+    if(!raw||((uintptr_t)raw&7)||!out||bytes<SS_SESSION_PREFIX_BYTES+sizeof(struct ss_session_header))
+        REFUSE(A733_DECODE_FRAMING);
     const uint8_t *p=raw;const struct ss_session_header *h=(const void *)(p+SS_SESSION_PREFIX_BYTES);
     if(h->magic!=SS_SESSION_MAGIC||h->version!=SS_SESSION_VERSION||h->bytes!=bytes||
        h->flags&~SS_SESSION_BIND_SID||h->devices&~SS_DEVICE_ALL)REFUSE(A733_DECODE_FRAMING);
@@ -124,11 +146,11 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
      * images, and the returning lifetime refuses its grant (apps/os/grants.c). */
     if(memcmp(h->image_sha256,a733_smp_build_id,32))REFUSE(A733_DECODE_IMAGE);
 #ifdef SUNSTONE_A733_OS_USB_CLASSES
-    if(!usb_memory_extent_valid(raw))REFUSE(A733_DECODE_EXTENT);
+    if(!usb_memory_extent_valid(raw,bytes))REFUSE(A733_DECODE_EXTENT);
 #else
-    if(os_session_extent(raw,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
+    if(session_extent(raw,bytes,SS_EXTENT_USB_MEMORY,NULL))REFUSE(A733_DECODE_EXTENT);
 #endif
-    if(!time_server_valid(raw,h->devices))REFUSE(A733_DECODE_EXTENT);
+    if(!time_server_valid(raw,bytes,h->devices))REFUSE(A733_DECODE_EXTENT);
     uint32_t capture=h->devices&(SS_DEVICE_AUDIO_I2S|SS_DEVICE_AUDIO_HEADSET);
     if(capture&&(capture&(capture-1)))REFUSE(A733_DECODE_DEVICES);
 #ifndef SUNSTONE_A733_OS_USB_CLASSES
@@ -174,7 +196,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
         workload=out->board.workload;
     }
     if(out->board.workload!=workload)REFUSE(A733_DECODE_WORKLOAD);
-    if(!extent_copy(raw,SS_EXTENT_THERMAL,&out->magic,A733_OS_SESSION_BYTES-SS_SESSION_PREFIX_BYTES))REFUSE(A733_DECODE_EXTENT);
+    if(!extent_copy(raw,bytes,SS_EXTENT_THERMAL,&out->magic,A733_OS_SESSION_BYTES-SS_SESSION_PREFIX_BYTES))REFUSE(A733_DECODE_EXTENT);
     /* Each service extent that the session carries is copied and grants its service. A service is granted only when
      * the image has it, and the I2S receive record only with the I2S device. An absent record grants nothing. */
     if(radio)out->granted|=OS_GRANT_RADIO;
@@ -190,12 +212,12 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
 #undef RECORD
         for(unsigned i=0;i<sizeof(services)/sizeof(services[0]);++i){
             const uint32_t need=services[i].need;
-            const int present=os_session_extent(raw,services[i].type,NULL)!=NULL;
+            const int present=session_extent(raw,bytes,services[i].type,NULL)!=NULL;
             const int required=need==OS_RECORD_LINKED?services[i].linked:need?!!(h->devices&need):0;
             if(present&&!services[i].linked)REFUSE(A733_DECODE_EXTENT);
             if(required&&!present)REFUSE(A733_DECODE_EXTENT);
             if(present){
-                if(!extent_copy(raw,services[i].type,services[i].target,services[i].bytes))REFUSE(A733_DECODE_EXTENT);
+                if(!extent_copy(raw,bytes,services[i].type,services[i].target,services[i].bytes))REFUSE(A733_DECODE_EXTENT);
                 out->granted|=services[i].grant;
                 /* A record that needs a device bit is refused without it. */
                 if(need&&need!=OS_RECORD_LINKED&&!(h->devices&need))REFUSE(A733_DECODE_DEVICES);
@@ -213,7 +235,7 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
      * the existing service validator sees its layout. */
     if(out->bytes!=os_session_wire_bytes(out->granted))REFUSE(A733_DECODE_EXTENT);
 #ifdef SUNSTONE_A733_OS_USB_JPEG
-    size_t jpeg_bytes=0;const struct a733_jpeg_session *jpeg=os_session_extent(raw,SS_EXTENT_JPEG,&jpeg_bytes);
+    size_t jpeg_bytes=0;const struct a733_jpeg_session *jpeg=session_extent(raw,bytes,SS_EXTENT_JPEG,&jpeg_bytes);
     if(!jpeg||jpeg_bytes!=sizeof(*jpeg)||memcmp(&jpeg->board,&out->board,sizeof(out->board))||
        jpeg->magic!=A733_JPEG_SESSION_MAGIC||jpeg->version!=4||jpeg->bytes!=sizeof(*jpeg)||
        !jpeg->owner||!jpeg->authority||jpeg->pck_client>UINT32_MAX||jpeg->pck_client==out->board.pck_client||
@@ -231,22 +253,21 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     for(unsigned i=0;i<4;++i){uint8_t present=0;for(unsigned j=0;j<32;++j)present|=facts[i][j];if(!present)REFUSE(A733_DECODE_EXTENT);}
     for(unsigned j=0;j<32;++j)if(jpeg->fixture[j]||jpeg->reference[j])REFUSE(A733_DECODE_EXTENT);
 #else
-    if(os_session_extent(raw,SS_EXTENT_JPEG,NULL))REFUSE(A733_DECODE_EXTENT);
+    if(session_extent(raw,bytes,SS_EXTENT_JPEG,NULL))REFUSE(A733_DECODE_EXTENT);
 #endif
     /* The run description: the inputs and outputs the host placed, and the run fact. Scanning the extents also validates
      * the complete framing and the duplicate-type rule. */
     size_t input_bytes=0,output_bytes=0,run_bytes=0;
-    const struct ss_input_fact *inputs=os_session_extent(raw,SS_EXTENT_INPUTS,&input_bytes);
-    const struct ss_output_fact *outputs=os_session_extent(raw,SS_EXTENT_OUTPUTS,&output_bytes);
-    const struct ss_run_fact *run=os_session_extent(raw,SS_EXTENT_RUN,&run_bytes);
+    const struct ss_input_fact *inputs=session_extent(raw,bytes,SS_EXTENT_INPUTS,&input_bytes);
+    const struct ss_output_fact *outputs=session_extent(raw,bytes,SS_EXTENT_OUTPUTS,&output_bytes);
+    const struct ss_run_fact *run=session_extent(raw,bytes,SS_EXTENT_RUN,&run_bytes);
     if(input_bytes%sizeof(*inputs)||output_bytes%sizeof(*outputs)||
        !run_placed(inputs,(unsigned)(input_bytes/sizeof(*inputs)),outputs,(unsigned)(output_bytes/sizeof(*outputs))))
         REFUSE(A733_DECODE_INPUT);
-    /* The large regions (sunstone_large.h): whole records, at most a page's worth. The ledger checks each record when it
-     * admits them at start (large_admit, which runs at EL1 under the MMU), so the EL3 decoder checks only the framing. */
+    /* The ledger admits each large-region record at EL1. The EL3 decoder checks its framing. */
     size_t large_bytes=0;
-    const struct ss_large_region *large=os_session_extent(raw,SS_EXTENT_LARGE,&large_bytes);
-    if(large&&(large_bytes%sizeof(*large)||large_bytes/sizeof(*large)>SS_SESSION_LARGE_MAX))REFUSE(A733_DECODE_EXTENT);
+    const struct ss_large_region *large=session_extent(raw,bytes,SS_EXTENT_LARGE,&large_bytes);
+    if(large&&large_bytes%sizeof(*large))REFUSE(A733_DECODE_EXTENT);
     if(!run||run_bytes!=sizeof(*run))REFUSE(A733_DECODE_RUN_DEADLINE);
 #ifdef SUNSTONE_A733_OS_AUDIO_RETURN
     if(os_lifetime()==A733_LIFETIME_RETURN&&(out->granted&OS_GRANT_AUDIO)&&
@@ -270,15 +291,20 @@ const struct os_session *os_session(void)
 {
     static struct os_session decoded;static int ready;
     if(!ready){const void *raw=board_session_sealed();if(!raw)return NULL;
-        const struct ss_session_header *h=(const void *)((const uint8_t *)raw+SS_SESSION_PREFIX_BYTES);
-        if(!os_session_decode(raw,h->bytes,&decoded))return NULL;ready=1;}
+        if(!os_session_decode(raw,os_session_sealed_bytes(),&decoded))return NULL;ready=1;}
     return &decoded;
 }
 uint32_t os_session_devices(void)
-{const uint8_t *raw=board_session_sealed();return raw?((const struct ss_session_header *)(raw+SS_SESSION_PREFIX_BYTES))->devices:0;}
+{
+    const uint8_t *raw=board_session_sealed();
+    return raw&&os_session_sealed_bytes()>=SS_SESSION_PREFIX_BYTES+sizeof(struct ss_session_header)?
+        ((const struct ss_session_header *)(raw+SS_SESSION_PREFIX_BYTES))->devices:0;
+}
+const void *os_session_extent(uint32_t type,size_t *bytes)
+{return session_extent(board_session_sealed(),os_session_sealed_bytes(),type,bytes);}
 const struct ss_input_fact *os_session_inputs(unsigned *count)
-{size_t bytes=0;const void *p=os_session_extent(board_session_sealed(),SS_EXTENT_INPUTS,&bytes);if(count)*count=bytes/sizeof(struct ss_input_fact);return p;}
+{size_t bytes=0;const void *p=os_session_extent(SS_EXTENT_INPUTS,&bytes);if(count)*count=bytes/sizeof(struct ss_input_fact);return p;}
 const struct ss_output_fact *os_session_outputs(unsigned *count)
-{size_t bytes=0;const void *p=os_session_extent(board_session_sealed(),SS_EXTENT_OUTPUTS,&bytes);if(count)*count=bytes/sizeof(struct ss_output_fact);return p;}
+{size_t bytes=0;const void *p=os_session_extent(SS_EXTENT_OUTPUTS,&bytes);if(count)*count=bytes/sizeof(struct ss_output_fact);return p;}
 const struct ss_run_fact *os_session_run(void)
-{size_t bytes=0;const void *p=os_session_extent(board_session_sealed(),SS_EXTENT_RUN,&bytes);return bytes==sizeof(struct ss_run_fact)?p:NULL;}
+{size_t bytes=0;const void *p=os_session_extent(SS_EXTENT_RUN,&bytes);return bytes==sizeof(struct ss_run_fact)?p:NULL;}

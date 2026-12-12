@@ -3,6 +3,7 @@
  * and pvr_rogue_fwif.h. Copyright (c) 2023 Imagination Technologies Ltd.
  * See LICENSE.pvr.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_free_list.h"
 #include "pvr_internal.h"
 #include <string.h>
@@ -150,9 +151,9 @@ static int write_publish(struct pvr_free_lists *s,enum pvr_free_list_memory memo
                          unsigned offset,const void *data,size_t bytes)
 {
     uint64_t token=s->lists[s->list].config.resource.token;
-    if(s->ops.write(s->context,token,memory,offset,data,bytes)!=1) { fail(s,PVR_FREE_LIST_MEMORY_ERROR); return 0; }
+    if(SS_STACK_CALL(pvr_free_list_ops.write, s->ops.write)(s->context,token,memory,offset,data,bytes)!=1) { fail(s,PVR_FREE_LIST_MEMORY_ERROR); return 0; }
     if(s->phase==PVR_FREE_LIST_FAILED)return 0;
-    if(s->ops.publish(s->context,token,memory,offset,bytes)!=1) { fail(s,PVR_FREE_LIST_PUBLICATION); return 0; }
+    if(SS_STACK_CALL(pvr_free_list_ops.publish, s->ops.publish)(s->context,token,memory,offset,bytes)!=1) { fail(s,PVR_FREE_LIST_PUBLICATION); return 0; }
     return s->phase!=PVR_FREE_LIST_FAILED;
 }
 static int page_valid(struct pvr_free_lists *s,unsigned index)
@@ -228,7 +229,7 @@ static enum pvr_free_list_result step(struct pvr_free_lists *s,uint64_t now)
         if(l->acquired>=s->goal) { s->cursor=l->active; s->stage=INSERT; break; }
         unsigned slot=l->acquired;
         struct pvr_free_list_page page={0};
-        int result=s->ops.allocate(s->context,s->epoch,l->config.resource.owner,l->config.resource.token,slot,&page);
+        int result=SS_STACK_CALL(pvr_free_list_ops.allocate, s->ops.allocate)(s->context,s->epoch,l->config.resource.owner,l->config.resource.token,slot,&page);
         /* Preserve returned ownership before inspecting result or making any
          * other callback. The current list/slot also identify a failed attempt. */
         l->config.pages[slot]=page;
@@ -244,7 +245,7 @@ static enum pvr_free_list_result step(struct pvr_free_lists *s,uint64_t now)
     case ZERO_PAGE:
         memset(l->config.pages[l->acquired-1].cpu,0,4096); s->stage=PUBLISH_PAGE; break;
     case PUBLISH_PAGE:
-        if(s->ops.publish_page(s->context,&l->config.pages[l->acquired-1])!=1)return fail(s,PVR_FREE_LIST_PUBLICATION);
+        if(SS_STACK_CALL(pvr_free_list_ops.publish_page, s->ops.publish_page)(s->context,&l->config.pages[l->acquired-1])!=1)return fail(s,PVR_FREE_LIST_PUBLICATION);
         if(s->phase==PVR_FREE_LIST_FAILED)return PVR_FREE_LIST_FAULT;
         s->stage=ALLOCATE; break;
     case INSERT: {
@@ -280,7 +281,7 @@ static enum pvr_free_list_result step(struct pvr_free_lists *s,uint64_t now)
         s->cursor+=n; break;
     }
     case READ_CURRENT:
-        if(s->ops.read(s->context,l->config.resource.token,PVR_FREE_LIST_FIRMWARE,28,data,4)!=1)
+        if(SS_STACK_CALL(pvr_free_list_ops.read, s->ops.read)(s->context,l->config.resource.token,PVR_FREE_LIST_FIRMWARE,28,data,4)!=1)
             return fail(s,PVR_FREE_LIST_MEMORY_ERROR);
         if(s->phase==PVR_FREE_LIST_FAILED)return PVR_FREE_LIST_FAULT;
         s->firmware_current=get(data);
@@ -294,7 +295,7 @@ static enum pvr_free_list_result step(struct pvr_free_lists *s,uint64_t now)
         if(!write_publish(s,PVR_FREE_LIST_FIRMWARE,32,data,8))return PVR_FREE_LIST_FAULT;
         s->stage=RECOVER_TARGETS; break;
     case RECOVER_TARGETS: {
-        if(s->ops.recover_targets(s->context,l->config.resource.token)!=1)return fail(s,PVR_FREE_LIST_RECOVERY);
+        if(SS_STACK_CALL(pvr_free_list_ops.recover_targets, s->ops.recover_targets)(s->context,l->config.resource.token)!=1)return fail(s,PVR_FREE_LIST_RECOVERY);
         if(s->phase==PVR_FREE_LIST_FAILED)return PVR_FREE_LIST_FAULT;
         const struct pvr_free_list_request *r=&s->requests[s->request_head];
         if(++s->request_index==r->count)response_reconstruct(s);

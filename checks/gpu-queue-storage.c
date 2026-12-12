@@ -18,6 +18,8 @@ static struct a733_gpu_reserved firmware;
 static struct pvr_gpu_service service;
 static struct umem ledger;
 static struct device_memory_pool nc;
+/* Only the bootstrap context acquires a lease from this pool. */
+static struct device_memory_allocation nc_record;
 static _Alignas(64) unsigned char cells[8192], policy[4];
 static size_t cleaned, leased, dropped;
 static const uint32_t code[3072] __attribute__((section("sunstone_gpu_program"),used)) =
@@ -161,7 +163,7 @@ int exercise(void)
     CHECK(umem_init(&ledger, &hooks, cells, sizeof(cells)/umem_cell_bytes(), policy, range.offset,
                     sizeof(policy), &range, 1) == UMEM_OK);
     CHECK(device_memory_pool_init_typed(&nc, 0x54000000, 0x54000000, UMEM_CHUNK,
-                                        DEVICE_MEMORY_CLASS_NONE, DEVICE_MEMORY_NON_CACHEABLE));
+                                        DEVICE_MEMORY_CLASS_NONE, DEVICE_MEMORY_NON_CACHEABLE, &nc_record, 1));
     session.ledger = &ledger;
     firmware.nc_pool = &nc; firmware.prepared = 1; firmware.memory.phase = A733_GPU_MEMORY_OFFLINE;
     struct pvr_compute_queue *q = a733_gpu_queue_prepare(&session, &firmware, &service, 1, grant, drop);

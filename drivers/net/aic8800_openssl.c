@@ -2,6 +2,7 @@
  * operating-system seed source in this build, so a small built-in provider
  * named sunstone-seed supplies the seed and nonce for its DRBG hierarchy. */
 #include "aic8800_openssl.h"
+#include "sunstone_net_memory.h"
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
@@ -10,8 +11,6 @@
 #include <openssl/rand.h>
 #include <stdint.h>
 #include <string.h>
-void *pvPortMalloc(size_t);
-void vPortFree(void *);
 int os_get_random(unsigned char *,size_t);
 /* Every block carries its size in a 16-byte prefix for realloc and wiping. */
 #define PREFIX 16u
@@ -21,7 +20,7 @@ static void *heap_malloc(size_t n,const char *file,int line)
 {
     (void)file;(void)line;
     if(!n||n>SIZE_MAX-PREFIX)return 0;
-    uint8_t *p=pvPortMalloc(PREFIX+n);if(!p)return 0;
+    uint8_t *p=sunstone_net_memory(PREFIX+n);if(!p)return 0;
     memcpy(p,&n,sizeof(n));held+=n;if(held>peak)peak=held;return p+PREFIX;
 }
 static void heap_free(void *a,const char *file,int line)
@@ -29,7 +28,7 @@ static void heap_free(void *a,const char *file,int line)
     (void)file;(void)line;
     if(!a)return;
     uint8_t *p=(uint8_t *)a-PREFIX;size_t n;memcpy(&n,p,sizeof(n));
-    OPENSSL_cleanse(p,PREFIX+n);held-=n;vPortFree(p);
+    OPENSSL_cleanse(p,PREFIX+n);held-=n;sunstone_net_memory_release(p);
 }
 static void *heap_realloc(void *a,size_t n,const char *file,int line)
 {

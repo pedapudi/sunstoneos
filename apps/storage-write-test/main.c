@@ -39,6 +39,7 @@
  * time, and the measured CPU clock. Rates are figures only for an image at the approved top operating points. */
 #include "sunstone_app.h"
 #include "fat32_rw.h"
+#include <sunstone_stack_callbacks.h>
 #include "../os/sd_hw.h"                          /* the owner's ladder walk (OS_SD_SESSION_LADDER_US), for the time guard */
 #include <string.h>
 
@@ -254,7 +255,7 @@ static uint8_t check[CHUNK] __attribute__((aligned(64)));
 static int mbr_partition(uint64_t *base, uint64_t *sectors)
 {
     static uint8_t mbr[512] __attribute__((aligned(64)));
-    if (device.read(device.context, 0, 1, mbr) != 1 || mbr[510] != 0x55 || mbr[511] != 0xaa) return 0;
+    if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, 0, 1, mbr) != 1 || mbr[510] != 0x55 || mbr[511] != 0xaa) return 0;
     unsigned found = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t *e = mbr + 446 + 16 * i;
@@ -274,6 +275,7 @@ static int mount(uint64_t base, uint64_t sectors)
     c.cluster_buffer = cluster_buffer; c.cluster_buffer_bytes = sizeof cluster_buffer; c.fat_window = fat_window;
     c.recovery_bitmap = recovery_bitmap; c.recovery_bitmap_bytes = sizeof recovery_bitmap;
     c.grow_bytes = 64 * MIB;
+    SS_STACK_TARGET(fwr_config.now, 0);
     return fwr_mount(&volume, &c);
 }
 
@@ -343,7 +345,7 @@ static int zero_sectors(uint64_t first, uint64_t count)
     memset(scratch, 0, (size_t)piece * 512u);
     for (uint64_t done = 0; done < count; ) {
         uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
-        if (device.write(device.context, first + done, n, scratch) != 1) return 0;
+        if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, first + done, n, scratch) != 1) return 0;
         done += n; ss_progress();
     }
     return 1;
@@ -380,7 +382,7 @@ static int format_partition(uint64_t base, uint64_t sectors, int fresh)
 {
     static uint8_t boot[512] __attribute__((aligned(64)));
     if (fresh) { int bad = fresh_boot_sector(boot, base, sectors); if (bad) { r.detail = (uint64_t)bad; return E_EXTENT; } }
-    else if (device.read(device.context, base, 1, boot) != 1 || boot[510] != 0x55 || boot[511] != 0xaa) return E_MOUNT;
+    else if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, base, 1, boot) != 1 || boot[510] != 0x55 || boot[511] != 0xaa) return E_MOUNT;
     uint32_t bps = boot[11] | boot[12] << 8, spc = boot[13], reserved = boot[14] | boot[15] << 8, nfats = boot[16], fat16 = boot[22] | boot[23] << 8;
     uint32_t fatsz = le32(boot + 36), root = le32(boot + 44), fsinfo = boot[48] | boot[49] << 8;
     uint64_t data = (uint64_t)reserved + (uint64_t)nfats * fatsz;
@@ -394,19 +396,19 @@ static int format_partition(uint64_t base, uint64_t sectors, int fresh)
     memset(scratch, 0, 512);
     put32(scratch, 0x0ffffff8u); put32(scratch + 4, 0x0fffffffu); put32(scratch + 4 * root, 0x0fffffffu);   /* the media entry, the clean flag, the root cluster's end */
     for (uint32_t f = 0; f < nfats; ++f)
-        if (device.write(device.context, base + reserved + (uint64_t)f * fatsz, 1, scratch) != 1) { r.detail = 8 + f; return E_WRITE; }
+        if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, base + reserved + (uint64_t)f * fatsz, 1, scratch) != 1) { r.detail = 8 + f; return E_WRITE; }
     if (!zero_sectors(base + data + (uint64_t)(root - 2) * spc, spc)) { r.detail = 16; return E_WRITE; }
     zeroed += (uint64_t)spc * 512u;
     if (fsinfo) {
         memset(scratch, 0, 512);
         uint32_t total = le32(boot + 32), clusters = total > data ? (uint32_t)((total - data) / spc) : 0;
         put32(scratch, 0x41615252u); put32(scratch + 484, 0x61417272u); put32(scratch + 488, clusters - 1); put32(scratch + 492, 3); put32(scratch + 508, 0xaa550000u);   /* the root cluster is the only one in use */
-        if (device.write(device.context, base + fsinfo, 1, scratch) != 1) { r.detail = 17; return E_WRITE; }
-        if (fresh && device.write(device.context, base + FRESH_BACKUP_BOOT + 1, 1, scratch) != 1) { r.detail = 19; return E_WRITE; }
+        if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, base + fsinfo, 1, scratch) != 1) { r.detail = 17; return E_WRITE; }
+        if (fresh && SS_STACK_LOAD(fwr_device.write, device.write)(device.context, base + FRESH_BACKUP_BOOT + 1, 1, scratch) != 1) { r.detail = 19; return E_WRITE; }
     }
-    if (fresh && device.write(device.context, base + FRESH_BACKUP_BOOT, 1, boot) != 1) { r.detail = 20; return E_WRITE; }
+    if (fresh && SS_STACK_LOAD(fwr_device.write, device.write)(device.context, base + FRESH_BACKUP_BOOT, 1, boot) != 1) { r.detail = 20; return E_WRITE; }
     memcpy(boot + 71, "NO NAME    ", 11);                           /* the volume label entry went with the root cluster */
-    if (device.write(device.context, base, 1, boot) != 1) { r.detail = 18; return E_WRITE; }
+    if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, base, 1, boot) != 1) { r.detail = 18; return E_WRITE; }
     r.written_bytes = zeroed;
     return OK;
 }
@@ -429,7 +431,7 @@ static int write_range(const uint8_t *src, uint64_t first, uint64_t from, uint64
         uint32_t n = to - done < piece ? (uint32_t)(to - done) : piece;
         if (src) memcpy(scratch, src + done * 512u, (size_t)n * 512u);     /* the owner writes from the registered flush region */
         else memset(scratch, 0, (size_t)n * 512u);
-        if (device.write(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_WRITE; }
+        if (SS_STACK_LOAD(fwr_device.write, device.write)(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_WRITE; }
         done += n; r.written_bytes += (uint64_t)n * 512u; ++r.flushes; ss_progress();
     }
     return OK;
@@ -441,7 +443,7 @@ static int read_range(const uint8_t *want, uint64_t first, uint64_t from, uint64
 {
     for (uint64_t done = from; done < to; ) {
         uint32_t n = to - done < piece ? (uint32_t)(to - done) : piece;
-        if (device.read(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_READ; }
+        if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, first + done, n, scratch) != 1) { r.detail = first + done; return E_READ; }
         if (got) sha256_add(got, scratch, (size_t)n * 512u);
         for (size_t i = 0; i < (size_t)n * 512u; ++i)
             if (scratch[i] != (want ? want[done * 512u + i] : 0)) { if (!r.mismatches++) r.first_mismatch = done * 512u + i; }
@@ -463,7 +465,7 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
     uint32_t piece = device.max_write_sectors ? device.max_write_sectors : 256u;
     if (piece > scratch_bytes / 512u) piece = (uint32_t)(scratch_bytes / 512u);
     if (piece > 256u) piece = 256u;                                    /* one read request carries at most 256 blocks (docs/sd-card.md section 5) */
-    if (!piece || device.read(device.context, 0, 1, sector0[0]) != 1) { r.detail = 0; return E_READ; }
+    if (!piece || SS_STACK_LOAD(fwr_device.read, device.read)(device.context, 0, 1, sector0[0]) != 1) { r.detail = 0; return E_READ; }
     struct sha256 want, got;
     sha256_init(&want); sha256_add(&want, candidate, (size_t)count * 512u); sha256_end(&want, (uint8_t *)r.histogram + 32);
     uint64_t staged = first != 0 && count > 1;                         /* 1: the first sector goes last */
@@ -494,7 +496,7 @@ static int write_extent(const uint8_t *candidate, uint64_t first, uint64_t count
         r.mismatches = seen; r.first_mismatch = at;
     }
     if (e) return e;
-    if (device.read(device.context, 0, 1, sector0[1]) != 1) { r.detail = 0; return E_READ; }
+    if (SS_STACK_LOAD(fwr_device.read, device.read)(device.context, 0, 1, sector0[1]) != 1) { r.detail = 0; return E_READ; }
     r.volume_size = !memcmp(first == 0 ? candidate : sector0[0], sector0[1], 512);      /* an MBR write must leave the candidate's first sector there */
     if (r.mismatches) return E_MISMATCH;
     return r.volume_size ? OK : E_SECTOR0;

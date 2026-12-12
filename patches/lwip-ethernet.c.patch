@@ -1,0 +1,19 @@
+--- ethernet.c
++++ ethernet.c
+@@ -39,6 +39,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #if LWIP_ARP || LWIP_ETHERNET
+ 
+@@ -317,7 +318,7 @@
+               ("ethernet_output: sending packet %p\n", (void *)p));
+ 
+   /* send the packet */
+-  return netif->linkoutput(netif, p);
++  return SS_STACK_CALL(lwip_netif.linkoutput, netif->linkoutput)(netif, p);
+ 
+ pbuf_header_failed:
+   LWIP_DEBUGF(ETHARP_DEBUG | LWIP_DBG_TRACE | LWIP_DBG_LEVEL_SERIOUS,

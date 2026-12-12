@@ -1,5 +1,6 @@
 /* Owner events carry no buffer references. A reader copies counters under the engine's
  * sequence number, including the open interval at the instant it reads the system counter. */
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_accel_obs.h"
 #include "sunstone_obs_owner.h"
 #include "sunstone_app.h"
@@ -171,7 +172,7 @@ int os_obs_owner_stats_start(void);
 int os_obs_accels_start(void)
 {
     for (unsigned i=0;i<ENGINES;++i) {
-        struct ss_obs_def d={paths[i],{fields,sizeof fields/sizeof *fields},read_engine,&engines[i],NULL};
+        struct ss_obs_def d={paths[i],{fields,sizeof fields/sizeof *fields},SS_STACK_BIND(ss_obs_def.read, read_engine),&engines[i],NULL};
         if (os_obs_register(&d,&engines[i].owner)) return 0;
     }
     return os_obs_owner_stats_start();

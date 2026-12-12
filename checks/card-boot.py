@@ -263,6 +263,17 @@ def main():
     try:card.flat_runtime(bytes(changed))
     except ValueError:pass
     else:raise AssertionError('Uninitialized or nonexecutable entry accepted')
+    elf, _, _ = card.runtime_elf(runtime)
+    stack = next(index for index, section in enumerate(elf.iter_sections()) if section.name == '.os_el1_stacks')
+    section_header = elf['e_shoff'] + stack * elf['e_shentsize']
+    changed = bytearray(runtime)
+    struct.pack_into('<I', changed, section_header + 4, 1)  # SHT_PROGBITS
+    try:
+        card.flat_runtime(bytes(changed))
+    except ValueError as error:
+        assert str(error) == 'Invalid fixed runtime reservation: .os_el1_stacks'
+    else:
+        raise AssertionError('EL1 stack backing with initialized bytes accepted')
     package=card.module('monitor_entry_package','tools/prepare-microsd-boot.py')
     changed=bytearray(args.stage2_elf.read_bytes());struct.pack_into('<Q',changed,24,0x47000004)
     try:card.monitor_check(bytes(changed),args.stage2.read_bytes(),package)

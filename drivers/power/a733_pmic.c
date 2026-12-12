@@ -4,6 +4,7 @@ struct a733_pmic_snapshot;
 extern void os_obs_pmic(const struct a733_pmic_snapshot *) __attribute__((weak));
 #endif
 #include "a733_pmic.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_gpu_opp.h"
 #include "a733_range.h"
@@ -69,7 +70,7 @@ static int outside(struct a733_pmic *p,const void *v,size_t n)
 {
     return a733_ranges_disjoint(v,n,p,sizeof(*p)) && a733_clock_storage_disjoint(p->clocks,v,n) &&
         a733_rail_storage_disjoint(p->rails,v,n) && a733_ranges_disjoint(v,n,p->pins,sizeof(*p->pins)) &&
-        a733_gpu_resources_storage_disjoint(p->rails->binding.gpu,v,n) && p->pmic_bus_ops.outside(p->cookie,v,n)==1;
+        a733_gpu_resources_storage_disjoint(p->rails->binding.gpu,v,n) && SS_STACK_CALL(a733_pmic_ops.outside, p->pmic_bus_ops.outside)(p->cookie,v,n)==1;
 }
 static int enter(struct a733_pmic *p)
 {
@@ -81,8 +82,8 @@ static enum a733_pmic_status leave(struct a733_pmic *p,enum a733_pmic_status r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
 static enum a733_pmic_status fault(struct a733_pmic *p)
 {
-    if(p->held && !p->retained && p->pmic_bus_ops.current(p->cookie)==1) {
-        p->pmic_bus_ops.retain(p->cookie);p->retained=1;
+    if(p->held && !p->retained && SS_STACK_CALL(a733_pmic_ops.current, p->pmic_bus_ops.current)(p->cookie)==1) {
+        SS_STACK_CALL(a733_pmic_ops.retain, p->pmic_bus_ops.retain)(p->cookie);p->retained=1;
     }
     p->failed=1;a733_power_authority_set(&p->rails->authority,A733_POWER_PROVIDER_FAULT);
     return A733_PMIC_RETAINED;
@@ -97,7 +98,7 @@ static int authorized(const struct a733_pmic *p)
 static int time_now(struct a733_pmic *p)
 {
     uint64_t now;
-    if(p->pmic_bus_ops.now(p->cookie,&now)!=1 || !a733_monotonic_advance(now,&p->last_now)){fault(p);return 0;}
+    if(SS_STACK_CALL(a733_pmic_ops.now, p->pmic_bus_ops.now)(p->cookie,&now)!=1 || !a733_monotonic_advance(now,&p->last_now)){fault(p);return 0;}
     return 1;
 }
 static int timely(struct a733_pmic *p)
@@ -105,9 +106,9 @@ static int timely(struct a733_pmic *p)
 /* Register accesses make no time read: transfer() checks the deadline once
  * per bus phase, and admission and startup once after their reads. */
 static int rd(struct a733_pmic *p,uintptr_t a,uint32_t *v)
-{return p->pmic_bus_ops.read(p->cookie,a,v)==1;}
+{return SS_STACK_CALL(a733_pmic_ops.read, p->pmic_bus_ops.read)(p->cookie,a,v)==1;}
 static int wr(struct a733_pmic *p,uintptr_t a,uint32_t v)
-{return p->pmic_bus_ops.write(p->cookie,a,v)==1;}
+{return SS_STACK_CALL(a733_pmic_ops.write, p->pmic_bus_ops.write)(p->cookie,a,v)==1;}
 static int match(struct a733_pmic *p,uintptr_t a,uint32_t mask,uint32_t expected)
 {uint32_t v;return rd(p,a,&v) && (v&mask)==expected;}
 static struct a733_pmic_lifetime identity(struct a733_pmic *p)
@@ -192,7 +193,7 @@ int a733_pmic_init(struct a733_pmic *p,const struct a733_pmic_config *c,
        !a733_clock_storage_disjoint(clocks,p,sizeof(*p)) || !a733_rail_storage_disjoint(rails,p,sizeof(*p)) ||
        !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins)) ||
        !a733_gpu_resources_storage_disjoint(rails->binding.gpu,p,sizeof(*p)) ||
-       o->outside(cookie,p,sizeof(*p))!=1)return 0;
+       SS_STACK_CALL(a733_pmic_ops.outside, o->outside)(cookie,p,sizeof(*p))!=1)return 0;
     for(unsigned i=0;i<2;++i)if(c->pins[i].function!=2 ||
         !a733_pin_config_valid_banked(A733_PIN_L,i,c->pins[i]))return 0;
     *p=(struct a733_pmic){.self=p,.config=*c,.pmic_bus_ops=*o,.cookie=cookie,.clocks=clocks,.rails=rails,
@@ -286,7 +287,7 @@ static enum a733_pmic_status submit(struct a733_pmic *p,uint64_t owner,
     s->write=write;s->expected=expected;s->target=target;
     atomic_fetch_add_explicit(&p->queued,1,memory_order_release);
     *out=s->request;leave(p,A733_PMIC_PENDING);
-    if(p->kick)p->kick(p->kick_context);
+    if(p->kick)SS_STACK_CALL(a733_power_domain_ops.notify, p->kick)(p->kick_context);
     return A733_PMIC_PENDING;
 }
 enum a733_pmic_status a733_pmic_submit(struct a733_pmic *p,uint64_t owner,
@@ -418,7 +419,7 @@ static enum a733_pmic_status phase(struct a733_pmic *p)
         a733_pmic_decode(s->snapshot.rail,p->values[s->write==REQUEST_POWER_ON||s->write==REQUEST_POWER_OFF ? 9 : 3],
             p->values[s->write ? 7 : 4],&snapshot);
         snapshot.page_before=p->values[0];snapshot.chip=p->values[1];snapshot.revision=p->values[2];snapshot.page_after=p->values[5];
-        p->pmic_bus_ops.leave(p->cookie);p->held=0;
+        SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);p->held=0;
         if(!timely(p))return fault(p);
 #ifdef SUNSTONE_SYSINFO
         if(os_obs_pmic)os_obs_pmic(&snapshot);
@@ -460,7 +461,7 @@ static enum a733_pmic_status transfer(struct a733_pmic *p)
 }
 enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
 {
-    if(!p || p->self!=p || p->pmic_bus_ops.current(p->cookie)!=1)return A733_PMIC_INVALID;
+    if(!p || p->self!=p || SS_STACK_CALL(a733_pmic_ops.current, p->pmic_bus_ops.current)(p->cookie)!=1)return A733_PMIC_INVALID;
     if(!enter(p))return A733_PMIC_BUSY;
     p->waiting=0;
     if(p->failed)return leave(p,fault(p));
@@ -486,9 +487,9 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
         if(r!=A733_PINS_OK)return leave(p,fault(p));p->stage=S_VERIFY;return leave(p,A733_PMIC_PENDING);
     }
     if(p->stage==S_BASELINE || p->stage==S_VERIFY) {
-        if(p->pmic_bus_ops.enter(p->cookie,p->deadline)!=1)return leave(p,A733_PMIC_BUSY);p->held=1;
+        if(SS_STACK_CALL(a733_pmic_ops.enter, p->pmic_bus_ops.enter)(p->cookie,p->deadline)!=1)return leave(p,A733_PMIC_BUSY);p->held=1;
         if(!baseline(p))return leave(p,fault(p));
-        p->pmic_bus_ops.leave(p->cookie);p->held=0;
+        SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);p->held=0;
         if(!timely(p))return leave(p,fault(p));
         p->stage=p->stage==S_BASELINE ? S_PINS : S_READY;
         if(p->stage==S_READY)a733_power_authority_set(&p->rails->authority,A733_POWER_PROVIDER_READY);
@@ -516,9 +517,9 @@ enum a733_pmic_status a733_pmic_poll(struct a733_pmic *p)
      * poll releases the untouched mutex and returns BUSY. */
     const uint64_t deadline=p->deadline;leave(p,A733_PMIC_BUSY);
     int held=0;enum a733_pins_result pins=a733_pins_held_banked(p->pins,&p->pin,&held,deadline);
-    int bus=pins==A733_PINS_OK && held && p->pmic_bus_ops.enter(p->cookie,deadline)==1;
-    if(!enter(p)){if(bus)p->pmic_bus_ops.leave(p->cookie);return A733_PMIC_BUSY;}
-    if(bus && !authorized(p)){p->pmic_bus_ops.leave(p->cookie);bus=0;}
+    int bus=pins==A733_PINS_OK && held && SS_STACK_CALL(a733_pmic_ops.enter, p->pmic_bus_ops.enter)(p->cookie,deadline)==1;
+    if(!enter(p)){if(bus)SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);return A733_PMIC_BUSY;}
+    if(bus && !authorized(p)){SS_STACK_CALL(a733_pmic_ops.leave, p->pmic_bus_ops.leave)(p->cookie);bus=0;}
     if(!authorized(p))return leave(p,fault(p));
     if(pins==A733_PINS_BUSY)return leave(p,A733_PMIC_BUSY);
     if(pins!=A733_PINS_OK || !held)return leave(p,fault(p));

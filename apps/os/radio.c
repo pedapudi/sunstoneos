@@ -6,6 +6,7 @@
  * the OS session adds. This entry refuses those collisions before any
  * provider is constructed. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "cpu-return.h"
 #include "quiesce.h"
 #include "radio-quiesce.h"
@@ -230,5 +231,7 @@ int os_radio_start(void)
     const struct os_session *s=os_session_admitted();
     if(s&&!(s->granted&OS_GRANT_RADIO))return 1;
     if(!s||s->board.workload!=OS_RADIO_WORKLOAD||!board.handles[5]||!board.handles[6])return 0;
+    SS_STACK_TARGET(os_quiesce.step, radio_quiesce_step);
+    SS_STACK_TARGET(os_quiesce.expired, radio_quiesce_expired);
     return !os_returning()||os_quiesce_register(&radio_quiesce);
 }

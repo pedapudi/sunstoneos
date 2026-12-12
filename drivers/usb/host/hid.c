@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_usb_hid.h"
 #include <string.h>
 #include <limits.h>
@@ -71,7 +72,7 @@ static void event(struct sunstone_usb_hid *h,unsigned type,unsigned id,unsigned 
     struct sunstone_hid_event e={.generation=h->generation,.address=h->address,
         .instance=h->instance,.type=(uint8_t)type,.report_id=(uint8_t)id,
         .usage=(uint16_t)usage,.value=value,.x=x,.y=y,.wheel=wheel};
-    h->emit(h->context,&e);
+    SS_STACK_LOAD(sunstone_usb_hid.emit, h->emit)(h->context,&e);
 }
 static int parse(struct sunstone_usb_hid *h,const uint8_t *p,size_t bytes,size_t input_limit)
 {

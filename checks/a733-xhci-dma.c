@@ -11,7 +11,7 @@ static void init_dma(const char *which)
 #if SUNSTONE_USB_HOST_GENERIC
     if(segments)physical+=0xf000u-A733_USB_EVENT_OFFSET;
 #endif
-    assert(device_memory_pool_init(&pool,(uintptr_t)dma,physical,sizeof(dma))&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
+    assert(device_memory_pool_init(&pool,(uintptr_t)dma,physical,sizeof(dma),&pool_record,1)&&device_memory_acquire(&pool,99,sizeof(dma),&lease,&extent));
     reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     if(segments){
         reg[1]=(112u<<24)|(1u<<8)|3;

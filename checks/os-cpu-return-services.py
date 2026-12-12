@@ -57,7 +57,10 @@ class Model(prior.Model):
         self.hooks[layout.address('vTaskSetThreadLocalStoragePointer')] = self.task_local_set
         self.hooks[layout.address('a733_thermal_stop')] = self.thermal_stop
         self.hooks[layout.address('xTaskGenericNotify')] = self.notify
-        self.hooks[layout.address('xTaskCreateStaticAffinitySet')] = self.create
+        self.hooks[layout.address('os_task_create_static_affinity_set')] = self.create
+        self.hooks[layout.address('os_guarded_task_stack')] = self.task_stack
+        self.stack_end = 0x500000000
+        self.last_stack = 0
         self.hooks[layout.address('vTaskDelay')] = self.delay
         # The thermal owner blocks on its precise deadline (apps/os/thermal.c);
         # the modeled wait returns as a notification and yields like a delay.
@@ -91,10 +94,24 @@ class Model(prior.Model):
         self.put64(self.thermal + tf['irq'], 0x03400000)
         self.put32(self.thermal + tf['irq'] + 8, 71)
 
+    def task_stack(self):
+        # This model starts after ledger admission. Supply the constructor
+        # with new stack backing and leave the page below it unmapped.
+        words = self.uc.reg_read(prior.fault.REGS[0])
+        assert words > 0
+        size = (words * 8 + 0xfff) & ~0xfff
+        self.last_stack = self.stack_end + 0x1000
+        self.uc.mem_map(self.last_stack, size)
+        self.stack_end = self.last_stack + size
+        return self.last_stack
+
     def create(self):
-        core = self.uc.reg_read(prior.fault.REGS[3])
+        # Model admission at the OS wrapper, which also takes a space tag.
+        assert self.uc.reg_read(prior.fault.REGS[0]) == 0
+        core = self.uc.reg_read(prior.fault.REGS[4])
         assert core == len(self.handles)
-        assert self.uc.reg_read(prior.fault.REGS[7]) == 1 << core
+        assert self.u32(self.uc.reg_read(UC_ARM64_REG_SP)) == 1 << core
+        assert self.uc.reg_read(prior.fault.REGS[6]) == self.last_stack
         self.handles.append(0x2000 + core)
         return self.handles[-1]
 
@@ -144,7 +161,7 @@ class Model(prior.Model):
         # Native constructors register the PMIC and terminals; the modeled
         # completed clock and constructed thermal owner register their actual
         # descriptors before any return request.
-        assert self.call(0, 'os_cpu_return_start') == 1
+        assert self.call(0, 'os_cpu_return_start') == 1 and self.stop == 'return'
         names = ['thermal']
         if self.grants & terminal.GRANTS['CPU_CLOCK']:
             names.append('clock')

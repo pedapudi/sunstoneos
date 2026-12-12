@@ -154,8 +154,11 @@ def configured_sources(work):
     done = run([CACHE / 'bin/cfg.sh', ROOT, work / 'build', '-DPython3_EXECUTABLE=' + PYTHON, *IMAGE_CONFIGURE],
                work / 'configure.log')
     assert done.returncode == 0, 'the OS image configure failed:\n' + done.stdout[-2000:] + done.stderr[-2000:]
-    files = work / 'build/CMakeFiles'
-    objects = [w for w in image_link_args(work) if w.endswith('.obj')]
+    build = work / 'build'
+    files = build / 'CMakeFiles'
+    # Objects from an entire CMake object library can have absolute paths.
+    # Match their build rules by the same relative paths as local objects.
+    objects = [str((build / w).relative_to(build)) for w in image_link_args(work) if w.endswith('.obj')]
     source_of = {}
     for library in sorted({o.split('/')[1] for o in objects}):
         for line in (files / library / 'build.make').read_text().splitlines():
@@ -332,7 +335,7 @@ class Image:
         units += app_units + self.extra_units
         units += [(k / 'tasks.c', ()), (k / 'port.c', ('-Dnpu_service_task_privileged=a733_storage_native_task_privileged',)),
                   (k / 'portASM.S', ()), (k / 'queue.c', ()),
-                  (self.kernel / 'list.c', ()), (self.kernel / 'portable/MemMang/heap_4.c', ())]
+                  (self.kernel / 'list.c', ())]
         units += [(k / name, ()) for name in ('event_groups.c', 'stream_buffer.c', 'timers.c')]
         units += [(ROOT / 'kernel/scheduler' / name, ()) for name in
                   ('owner.c', 'notification.c', 'deadline.c', 'freertos_registry.c', 'freertos_control.c')]
@@ -354,6 +357,7 @@ class Image:
         elf = self.work / 'os.elf'
         # Every image counts its deadline registrations (platform/qemu-os/board.c, DEADLINE-OWNERS).
         done = run([LLD, '--error-limit=0', '-nostdlib', '-static', '--gc-sections', wrap, '--wrap=sunstone_deadline_register',
+                    '--wrap=vApplicationGetPassiveIdleTaskMemory',
                     *['--wrap=' + w for w in wraps],
                     *(['--wrap=vApplicationIRQHandler'] if self.latency else []),
                     '-T', linker or ROOT / 'platform/qemu-os/link.ld', '-Map', self.work / 'os.map',
@@ -426,7 +430,7 @@ def thermal_service(total, cpu_critical=0, apb1=(0, 24000000)):
     return record
 
 
-def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000)):
+def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 24000000), output_base=None):
     """The complete sealed session of the image's application, its launch contract and the run description. The
     application's session options (Image.application) give its devices, run and return-reserve times, result size, outputs
     and large regions; the inputs come from the case, and the host places them (tools/sunstone_abi.py place). The session
@@ -435,6 +439,10 @@ def session_for(elf, input_bytes, cpu_critical=0, lifetime=None, apb1=(0, 240000
     given = input_bytes if isinstance(input_bytes, list) else [input_bytes] if input_bytes is not None else []
     run = host.run_description(given, options['outputs'], options['run_us'], options['return_reserve_us'],
                                options['result_bytes'], taken=host.memory_layout.app_extents(elf))
+    if output_base is not None:
+        # The virtual board keeps the first 128 MiB of slot 1 for its RAM disk
+        # and other fixtures. Place these pinned blocks after that interval.
+        run['outputs'] = [(output_base+i*host.abi.BLOCK, count) for i, (_, count) in enumerate(run['outputs'])]
     lifetime = lifetime or host.session_lifetime.derive(run['run_us'], run['return_reserve_us'])
     identity = elf_bytes(elf, 'a733_smp_build_id', 32)
     services = {host.THERMAL: thermal_service(host.PREFIX_BYTES + host.SERVICE_BYTES[host.THERMAL], cpu_critical, apb1)}
@@ -638,7 +646,7 @@ def a55_board(work):
     affinity ran before the service core became the default (include/os_space.h). Its vTaskCoreAffinitySet to core 0
     before the start is then a change, which the unguarded scheduler above turns into a yield."""
     source = (ROOT / 'apps/board/main.c').read_text()
-    create = '        board.handles[i]=xTaskCreateStatic(functions[i],names[i],2048,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);\n'
+    create = '        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,!i?3:i==2||i==3?5:4,board.stacks[i],&board.tasks[i]);\n'
     assert source.count(create) == 1, 'apps/board/main.c no longer creates its tasks without an affinity'
     source = source.replace(create, create.replace('xTaskCreateStatic(', 'xTaskCreateStaticAffinitySet(').replace(
         '&board.tasks[i]);', '&board.tasks[i],A733_SMP_A55_MASK);'))
@@ -825,6 +833,12 @@ def main():
         application = image.application('slot1-test', ['checks/qemu-os/slot1-main.c'])
         return image.build(application)
 
+    def build_many_session_records():
+        image = Image(out / 'build-many-records', extra_defines=['-DQEMU_OS_UPPER=1'])
+        application = image.application('hello-compute', ['apps/hello-compute/main.c'], devices=['usb-device'],
+                                        outputs=[1] * 224, large=[{'bytes': host.abi.BLOCK} for _ in range(11)])
+        return image.build(application)
+
     def build_facts():
         image = Image(out / 'build-hw-facts', extra_defines=['-DSUNSTONE_A733_HW_FACTS=1'],
                       extra_sources=['platform/a733/hw_facts.c'])
@@ -853,6 +867,7 @@ def main():
         tls_unrestored_elf = pool.submit(build_thread_local, 'build-thread-local-unrestored', False)
         facts_elf = pool.submit(build_facts)
         large_elf = pool.submit(build_large, 'build-large', large_region(LARGE_FILE, LARGE_DIGEST))
+        many_records_elf = pool.submit(build_many_session_records)
         large_nodigest_elf = pool.submit(build_large, 'build-large-nodigest', large_region(LARGE_FILE))
         # Three regions of 1.5, 1.5 and 1 GiB, more than the board's upper memory holds.
         too_big = [{'name': n, 'bytes': b, 'source_bytes': 1 << 20, 'file': '/%s.bin' % n, 'sha256': LARGE_DIGEST}
@@ -892,8 +907,8 @@ def main():
     tls_elf, tls_unrestored_elf = tls_elf.result(), tls_unrestored_elf.result()
 
     def run_case(name, elf, scenario_bytes, input_bytes=data, memory=MEMORY, extra_inputs=(), cpu_critical=0, lifetime=None,
-                 apb1=(0, 24000000)):
-        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1)
+                 apb1=(0, 24000000), output_base=None):
+        raw, contract, run = session_for(elf, input_bytes, cpu_critical, lifetime, apb1, output_base)
         inputs = list(run['inputs'])
         inputs += list(extra_inputs)
         output, status, seconds = boot(elf, raw, contract, scenario_bytes, inputs, out / (name + '.log'), memory=memory)
@@ -909,6 +924,13 @@ def main():
     c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected,
               'the application without USB0 did not complete')
     c.require('USB0-START' not in c.output, 'an ungranted USB0 task started')
+    c = run_case('many-session-records', many_records_elf.result(), scenario(usb_ready_ms=usb_delay_ms),
+                 memory='4G', output_base=0x50000000)
+    c.clean()
+    c.require(c.main is not None and c.main['regions'] == '225', 'all input and output spans are granted')
+    c.require(len(lines(c.output, 'LARGE-ADMITTED')) == 11, 'all eleven large regions are admitted')
+    c.require(c.finished is not None and bytes.fromhex(c.finished['result']) == expected, 'application returns checksum')
+
     # 1. Normal start: the OS reports live, the application's main entry runs, and it finishes.
     c = run_case('normal-start', os_elf, scenario(usb_ready_ms=usb_delay_ms))
     c.clean()
@@ -1306,16 +1328,17 @@ def main():
     c.require(int(c.failure['value'], 16) == address + size,
               'the byte after the upper memory faults at %s, expected %#x' % (c.failure['value'], address + size))
 
-    # Admission gives the main stack an unmapped guard immediately below its
-    # 2 MiB block. Derive the guard from the stack address before the overflow.
+    # The main stack's virtual span starts above installed DRAM and leaves its first page unmapped.
     c = run_case('main-stack-overflow-hits-guard', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(2), '4G')
     c.failed_with('APPLICATION', 0xe24)
     guard = int(c.failure['value'], 16)
-    c.require(c.main is not None, 'the application did not enter on its ledger stack')
-    block = 2 << 20
-    stack = int(c.main['stack'], 16) & ~(block - 1)
-    c.require(0x50000000 <= stack - block <= guard < stack < 0x79000000,
-              'the overflow faulted at %#x outside the guard below stack block %#x' % (guard, stack))
+    guard_base = host.memory_layout.record()['upper_area'][1]
+    c.require(guard_base <= guard < guard_base + 4096, 'FAR %#x is outside the stack guard page' % guard)
+    c = run_case('main-stack-exceeds-one-block', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(4), '4G')
+    c.clean()
+    c = run_case('main-stack-exceeds-free-memory', slot1_elf, scenario(usb_ready_ms=usb_delay_ms), heap_input(5), '4G')
+    c.require(c.status == 2 and c.failure is not None and c.failure['group'] == 'BOARD' and
+              int(c.failure['value'], 16) == 0x200c, 'admission did not report stack backing exhaustion')
 
     # A task that the application creates in its init hook, which the OS calls before the scheduler where no task creates
     # anything, runs in the application's space: it stores to the main task's ledger stack and to a region, and the main

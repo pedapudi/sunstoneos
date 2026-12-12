@@ -19,7 +19,7 @@ static struct a733_smp_contract contract(uint64_t now)
 #include <stdio.h>
 #define CHECK(x) assert(x)
 /* The pool is compiled with DEVICE_MEMORY_POOL_TRACE: count placement
- * attempts (each compares against all 32 slots), bytes cleaned and the
+ * attempts (each visits one occupied extent or the end of the list), bytes cleaned and the
  * critical-section nesting. Event numbers are those of the pool source. */
 enum{TRACE_ENTER,TRACE_EXIT,TRACE_ATTEMPT,TRACE_CLEAN};
 static unsigned attempts,depth,max_depth;
@@ -38,7 +38,7 @@ static unsigned largest_free(const struct device_memory_pool *p)
     unsigned total=(unsigned)(p->backing.bytes/4096),best=0,run=0;
     for(unsigned page=0;page<total;) {
         unsigned next=page+1,busy=0;
-        for(unsigned i=0;i<32;++i){const struct device_memory_allocation *a=&p->allocations[i];
+        for(unsigned i=0;i<p->issued;++i){const struct device_memory_allocation *a=&p->allocations[i];
             if(a->state && page>=a->first && page<a->first+a->pages){busy=1;next=a->first+a->pages;}}
         if(busy)run=0;else{run+=1;if(run>best)best=run;}
         page=busy?next:page+1;
@@ -82,9 +82,11 @@ static void replay(const struct order *o)
 {
     static const uint64_t gpu_pages[]={2u<<20,64u<<10,4096};
     struct device_memory_pool cls={0},plain={0};
+    struct device_memory_allocation class_records[8], plain_records[8];
     CHECK(device_memory_pool_init_typed(&cls,0x48000000,0x48000000,768u<<20,DEVICE_MEMORY_CLASS_DMA32,
-        DEVICE_MEMORY_WRITE_BACK));
-    CHECK(device_memory_pool_init(&plain,0x48000000,0x48000000,768u<<20));
+        DEVICE_MEMORY_WRITE_BACK,class_records,sizeof(class_records)/sizeof(class_records[0])));
+    CHECK(device_memory_pool_init(&plain,0x48000000,0x48000000,768u<<20,
+        plain_records,sizeof(plain_records)/sizeof(plain_records[0])));
     struct device_memory_lease leases[8],l;struct device_memory_extent e,f;
     unsigned worst=0,entries=0,entries_4k=0;size_t first_use=0;
     long long smallest_delta=0;
@@ -99,9 +101,9 @@ static void replay(const struct order *o)
         /* Only the part below the watermark is cleaned. A page there that was
          * never handed out, such as one in an alignment gap, is cleaned too. */
         size_t offset=(size_t)(e.physical-0x48000000);
-        CHECK(attempts*32<=33*32 && cleaned==(offset>=watermark?0:watermark-offset<e.bytes?watermark-offset:e.bytes));
+        CHECK(attempts<=i+1 && cleaned==(offset>=watermark?0:watermark-offset<e.bytes?watermark-offset:e.bytes));
         first_use+=cleaned;
-        if(attempts*32>worst)worst=attempts*32;
+        if(attempts>worst)worst=attempts;
         CHECK(!(e.physical&(device_memory_class_alignment(DEVICE_MEMORY_CLASS_DMA32,o->bytes[i])-1)));
         entries+=mmu_entries(e.physical,e.bytes,gpu_pages,3);entries_4k+=(unsigned)(e.bytes/4096);
         CHECK(device_memory_acquire(&plain,1,o->bytes[i],&l,&f));
@@ -134,9 +136,11 @@ static void gpu_finite(void)
     static const unsigned pages[]={34,88,12};
     static const uint64_t plain_at[]={0x48000000,0x48022000,0x4807a000},class_at[]={0x48000000,0x48030000,0x48022000};
     struct device_memory_pool cls={0},plain={0};
+    struct device_memory_allocation class_records[8], plain_records[8];
     CHECK(device_memory_pool_init_typed(&cls,0x48000000,0x48000000,768u<<20,DEVICE_MEMORY_CLASS_DMA32,
-        DEVICE_MEMORY_WRITE_BACK));
-    CHECK(device_memory_pool_init(&plain,0x48000000,0x48000000,768u<<20));
+        DEVICE_MEMORY_WRITE_BACK,class_records,sizeof(class_records)/sizeof(class_records[0])));
+    CHECK(device_memory_pool_init(&plain,0x48000000,0x48000000,768u<<20,
+        plain_records,sizeof(plain_records)/sizeof(plain_records[0])));
     uint64_t plain_end=0,class_end=0;
     for(unsigned i=0;i<3;++i) {
         struct device_memory_lease l;struct device_memory_extent e;
@@ -156,22 +160,22 @@ static unsigned oracle(const struct device_memory_pool *p,unsigned pages,unsigne
     for(unsigned first=0;first+pages<=total;++first) {
         if((p->backing.physical+(uint64_t)first*4096)&(alignment-1))continue;
         unsigned i;
-        for(i=0;i<32;++i) {
+        for(i=0;i<p->issued;++i) {
             const struct device_memory_allocation *a=&p->allocations[i];
             if(a->state && first<a->first+a->pages && a->first<first+pages)break;
         }
-        if(i==32)return first;
+        if(i==p->issued)return first;
     }
     return UINT32_MAX;
 }
 int main(void)
 {
-    struct device_memory_pool p={0};struct device_memory_lease leases[32],l;
+    enum { LIVE_LEASES = 48 };
+    struct device_memory_pool p={0};struct device_memory_lease leases[LIVE_LEASES],l;
+    struct device_memory_allocation records[LIVE_LEASES], lone_record;
     struct device_memory_extent e;
-    CHECK(sizeof(p)==sizeof(struct device_memory_extent)+sizeof(uint64_t)+
-        32*sizeof(struct device_memory_allocation)+16); /* Fixed ledger, no per-page growth. */
-    CHECK(device_memory_pool_init(&p,0x48000000,0x48000000,768u<<20));
-    for(unsigned i=0;i<32;++i) {
+    CHECK(device_memory_pool_init(&p,0x48000000,0x48000000,768u<<20,records,LIVE_LEASES));
+    for(unsigned i=0;i<LIVE_LEASES;++i) {
         unsigned bytes=(i%7+1)*1024*1024+17,align=4096u<<(i%5);
         unsigned expected=oracle(&p,(bytes+4095)/4096,align);
         CHECK(expected!=UINT32_MAX);
@@ -179,8 +183,8 @@ int main(void)
         CHECK(e.physical==0x48000000+(uint64_t)expected*4096 && !(e.physical&(align-1)));
     }
     CHECK(!device_memory_acquire(&p,99,4096,&l,&e));
-    for(unsigned i=0;i<32;i+=2)CHECK(device_memory_release(&p,leases[i]));
-    for(unsigned i=0;i<16;++i) {
+    for(unsigned i=0;i<LIVE_LEASES;i+=2)CHECK(device_memory_release(&p,leases[i]));
+    for(unsigned i=0;i<LIVE_LEASES/2;++i) {
         unsigned bytes=(i%4+1)*1024*1024,align=16384;
         unsigned expected=oracle(&p,(bytes+4095)/4096,align);
         CHECK(device_memory_acquire_aligned(&p,100+i,bytes,align,&l,&e));
@@ -194,7 +198,7 @@ int main(void)
     CHECK(device_memory_acquire(&p,1,4096,&l,&e) && l.generation==UINT64_MAX);
     CHECK(device_memory_release(&p,l) && !device_memory_acquire(&p,1,4096,&l,&e));
     struct device_memory_pool q={0};
-    CHECK(device_memory_pool_init(&q,0x48001000,0x48001000,(768u<<20)-4096));
+    CHECK(device_memory_pool_init(&q,0x48001000,0x48001000,(768u<<20)-4096,&lone_record,1));
     CHECK(device_memory_acquire_aligned(&q,1,4096,16384,&l,&e) && e.physical==0x48004000);
     CHECK(device_memory_release(&q,l));
     CHECK(device_memory_acquire(&q,1,q.backing.bytes,&l,&e));

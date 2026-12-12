@@ -33,6 +33,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import runpy
 import shlex
 import struct
 import subprocess
@@ -48,7 +49,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--model', '{build:latency-npu-model}', '--image', '{elf:ret-latency-npu}', '--image-build', '{build:ret-latency-npu}',
               '--default-image', '{elf:ret-latency-bar}', '--graphs', '{fixture:npu-graphs}', '--output', '{output}']]
 CHECK_INPUTS = ('apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.json', 'apps/latency/npu.h',
-                'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py')
+                'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py',
+                'apps/os/npu.c', 'apps/os/os-task.h', 'checks/service-placement.py')
 TARGET = 'latency-partitioned-pmu-model'
 NPU_INTID = 97
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
@@ -125,25 +127,16 @@ def immediate(text):
 
 
 def owner_affinities(elf):
-    """The affinity argument (w7) of each xTaskCreateStaticAffinitySet call in os_npu_start."""
-    rows = disassemble(elf, 'os_npu_start')
-    found = []
-    for i, (_, op, args) in enumerate(rows):
-        if op == 'bl' and args.endswith('<xTaskCreateStaticAffinitySet>'):
-            value = None
-            for _, back_op, back_args in reversed(rows[:i]):
-                if back_op in ('bl', 'blr', 'ret', 'b'):
-                    break
-                parts = [a.strip() for a in back_args.split(',')]
-                if parts and parts[0] in ('w7', 'x7'):
-                    assert back_op == 'mov' and parts[1].startswith('#'), ('os_npu_start sets the affinity by %s %s, '
-                                                                          'which the check does not resolve' % (back_op, back_args))
-                    value = immediate(parts[1])
-                    break
-            assert value is not None, 'a task creation in os_npu_start at %#x has no resolvable affinity' % rows[i][0]
-            found.append(value)
-    assert len(found) >= 2, ('os_npu_start creates %d tasks; the check expects the boot and client tasks' % len(found))
-    return found
+    """Read both calls through their shared guarded-task constructor."""
+    creator = 'os_guarded_task_create_affinity_words'
+    calls = [at for at, op, args in disassemble(elf, 'os_npu_start')
+             if op == 'bl' and args.endswith(f'<{creator}>')]
+    assert len(calls) == 2, ('os_npu_start should create its boot and client tasks through the guarded constructor', calls)
+    # The linked helper specializes their common affinity. The OS creation
+    # call passes it as its ninth argument, at the caller's stack pointer.
+    creation_affinities = runpy.run_path(str(ROOT / 'checks/service-placement.py'))['creation_affinities']
+    affinity, = creation_affinities(elf, creator)
+    return [affinity] * len(calls)
 
 
 def route_compare(elf):

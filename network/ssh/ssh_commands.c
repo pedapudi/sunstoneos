@@ -2,6 +2,7 @@
  * a server that serves files (struct ssh_config fs). The OS adds its own, such as the network's counters and core load,
  * through the server's command table. */
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 
 #include "ssh_file_commands.h"
 #include <stdlib.h>
@@ -148,6 +149,8 @@ static const struct ssh_command general[] = {
 };
 const struct ssh_command *ssh_builtin(const struct ssh_server *s, size_t i)
 {
+    SS_STACK_ARRAY(ssh_command.step, general, step);
+    SS_STACK_ARRAY(ssh_command.stop, general, stop);
     const size_t n = sizeof general / sizeof general[0];
     if (i < n) return &general[i];
     return ssh_file_builtin(s, i - n);

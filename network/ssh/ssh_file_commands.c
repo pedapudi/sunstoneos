@@ -1,4 +1,5 @@
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 #include "ssh_file_commands.h"
 #include "fat32_rw.h"
 #include <errno.h>
@@ -9,19 +10,19 @@ static long sync_file_call(const struct ssh_fs *fs, struct ssh_file_request *r)
     if (!fs) return -ENODEV;
     void *ctx = fs->ctx;
     switch (r->op) {
-    case SSH_FILE_OPEN:     return fs->open(ctx, r->path, r->flags);
-    case SSH_FILE_READ:     return fs->read(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_WRITE:    return fs->write(ctx, r->fd, r->offset, r->data, r->bytes);
-    case SSH_FILE_CLOSE:    return fs->close(ctx, r->fd);
-    case SSH_FILE_STAT:     return fs->stat(ctx, r->path, &r->st);
-    case SSH_FILE_FSTAT:    return fs->fstat(ctx, r->fd, &r->st);
-    case SSH_FILE_OPENDIR:  return fs->opendir(ctx, r->path);
-    case SSH_FILE_READDIR:  return fs->readdir(ctx, r->fd, r->data, r->bytes, &r->st);
-    case SSH_FILE_CLOSEDIR: return fs->closedir(ctx, r->fd);
-    case SSH_FILE_REMOVE:   return fs->remove(ctx, r->path);
-    case SSH_FILE_MKDIR:    return fs->mkdir(ctx, r->path);
-    case SSH_FILE_RMDIR:    return fs->rmdir(ctx, r->path);
-    case SSH_FILE_RENAME:   return fs->rename(ctx, r->path, r->path2);
+    case SSH_FILE_OPEN:     return SS_STACK_LOAD(ssh_fs.open, fs->open)(ctx, r->path, r->flags);
+    case SSH_FILE_READ:     return SS_STACK_LOAD(ssh_fs.read, fs->read)(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_WRITE:    return SS_STACK_LOAD(ssh_fs.write, fs->write)(ctx, r->fd, r->offset, r->data, r->bytes);
+    case SSH_FILE_CLOSE:    return SS_STACK_LOAD(ssh_fs.close, fs->close)(ctx, r->fd);
+    case SSH_FILE_STAT:     return SS_STACK_LOAD(ssh_fs.stat, fs->stat)(ctx, r->path, &r->st);
+    case SSH_FILE_FSTAT:    return SS_STACK_LOAD(ssh_fs.fstat, fs->fstat)(ctx, r->fd, &r->st);
+    case SSH_FILE_OPENDIR:  return SS_STACK_LOAD(ssh_fs.opendir, fs->opendir)(ctx, r->path);
+    case SSH_FILE_READDIR:  return SS_STACK_LOAD(ssh_fs.readdir, fs->readdir)(ctx, r->fd, r->data, r->bytes, &r->st);
+    case SSH_FILE_CLOSEDIR: return SS_STACK_LOAD(ssh_fs.closedir, fs->closedir)(ctx, r->fd);
+    case SSH_FILE_REMOVE:   return SS_STACK_LOAD(ssh_fs.remove, fs->remove)(ctx, r->path);
+    case SSH_FILE_MKDIR:    return SS_STACK_LOAD(ssh_fs.mkdir, fs->mkdir)(ctx, r->path);
+    case SSH_FILE_RMDIR:    return SS_STACK_LOAD(ssh_fs.rmdir, fs->rmdir)(ctx, r->path);
+    case SSH_FILE_RENAME:   return SS_STACK_LOAD(ssh_fs.rename, fs->rename)(ctx, r->path, r->path2);
     case SSH_FILE_SYNC:     return -ENOSYS;
     }
     return -EINVAL;
@@ -30,7 +31,7 @@ static long sync_file_call(const struct ssh_fs *fs, struct ssh_file_request *r)
 void ssh_file_abandon(struct ssh_chan *ch, int fd, bool directory)
 {
     const struct ssh_config *config = &ch->conn->server->config;
-    if (config->files) config->files->abandon(config->files->ctx, fd, directory);
+    if (config->files) SS_STACK_CALL(ssh_file_ops.abandon, config->files->abandon)(config->files->ctx, fd, directory);
     else {
         struct ssh_file_request r = { .fd = fd, .op = directory ? SSH_FILE_CLOSEDIR : SSH_FILE_CLOSE };
         (void)sync_file_call(config->fs, &r);
@@ -46,7 +47,7 @@ int ssh_file_call(struct ssh_chan *ch, void **ticket, struct ssh_file_request *r
         return 1;
     }
     if (!*ticket) {
-        int rc = ops->submit(ops->ctx, r, ticket);
+        int rc = SS_STACK_CALL(ssh_file_ops.submit, ops->submit)(ops->ctx, r, ticket);
         if (rc < 0) {
             if (r->op == SSH_FILE_CLOSE || r->op == SSH_FILE_CLOSEDIR)
                 ssh_file_abandon(ch, r->fd, r->op == SSH_FILE_CLOSEDIR);
@@ -54,7 +55,7 @@ int ssh_file_call(struct ssh_chan *ch, void **ticket, struct ssh_file_request *r
             return 1;
         }
     }
-    if (!ops->poll(ops->ctx, *ticket, r, result)) return 0;
+    if (!SS_STACK_CALL(ssh_file_ops.poll, ops->poll)(ops->ctx, *ticket, r, result)) return 0;
     *ticket = NULL;
     return 1;
 }
@@ -63,7 +64,7 @@ void ssh_file_cancel(struct ssh_chan *ch, void **ticket)
 {
     if (*ticket) {
         const struct ssh_file_ops *ops = ch->conn->server->config.files;
-        ops->cancel(ops->ctx, *ticket);
+        SS_STACK_CALL(ssh_file_ops.cancel, ops->cancel)(ops->ctx, *ticket);
         *ticket = NULL;
     }
 }
@@ -106,8 +107,8 @@ void ssh_file_stop(struct ssh_cmd *cmd)
     if (s->fd >= 0 && !closing) ssh_file_abandon(cmd->chan, s->fd, s->directory);
     clear_paths(cmd, s);
     const struct ssh_env *env = &ssh_cmd_server(cmd)->env;
-    if (s->buffer) env->release(env->ctx, s->buffer, s->capacity);
-    env->release(env->ctx, s, sizeof *s);
+    if (s->buffer) SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, s->buffer, s->capacity);
+    SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, s, sizeof *s);
     ssh_cmd_state(cmd)[0] = 0;
 }
 
@@ -165,7 +166,7 @@ static struct file_state *start(struct ssh_cmd *cmd, enum file_action action)
     struct file_state *s = (void *)(uintptr_t)ssh_cmd_state(cmd)[0];
     if (s) return s;
     const struct ssh_env *env = &ssh_cmd_server(cmd)->env;
-    s = env->alloc(env->ctx, sizeof *s);
+    s = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *s);
     if (!s) return NULL;
     ssh_cmd_state(cmd)[0] = (uintptr_t)s;
     s->fd = -1;
@@ -227,12 +228,12 @@ static bool file_buffer(struct ssh_cmd *cmd, struct file_state *s, size_t need)
 {
     if (need <= s->capacity) return true;
     const struct ssh_env *env = &ssh_cmd_server(cmd)->env;
-    uint8_t *buf = env->alloc(env->ctx, need);
+    uint8_t *buf = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, need);
     if (!buf) {
         failure(cmd, s, -ENOMEM);
         return false;
     }
-    if (s->buffer) env->release(env->ctx, s->buffer, s->capacity);
+    if (s->buffer) SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, s->buffer, s->capacity);
     s->buffer = buf;
     s->capacity = need;
     return true;
@@ -456,6 +457,8 @@ const struct ssh_command *ssh_file_builtin(const struct ssh_server *server, size
         { "mkdir", "make directories: mkdir PATH...", make_dir, NULL, ssh_file_stop },
         { "rmdir", "remove empty directories: rmdir PATH...", remove_dir, NULL, ssh_file_stop },
     };
+    SS_STACK_ARRAY(ssh_command.step, commands, step);
+    SS_STACK_ARRAY(ssh_command.stop, commands, stop);
     if (index && !server->config.files && !server->config.fs) return NULL;
     return index < sizeof commands / sizeof commands[0] ? &commands[index] : NULL;
 }

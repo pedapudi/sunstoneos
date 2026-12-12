@@ -31,12 +31,12 @@ def build(out):
 typedef uint64_t StackType_t;
 typedef void *TaskHandle_t;
 typedef struct { uint64_t word; } StaticTask_t;
-void *pvPortMalloc(size_t);
 unsigned test_core(void);
 #define portGET_CORE_ID() test_core()
 #endif
 ''')
     (out / 'task.h').write_text('void vTaskDelay(unsigned);\nTaskHandle_t xTaskGetCurrentTaskHandle(void);\n')
+    (out / 'stdlib.h').write_text('#include <stddef.h>\nvoid *malloc(size_t);\n')
     (out / 'stubs.c').write_text('''#include "FreeRTOS.h"
 #include "sunstone_app.h"
 #include "application.h"
@@ -56,7 +56,7 @@ void __real_ss_activity_end(int success) { (void)success; }
 int ss_live(void) { return 1; }
 void ss_progress(void) {}
 void vTaskDelay(unsigned ticks) { (void)ticks; }
-void *pvPortMalloc(size_t n) { (void)n; return (void *)0x41500000; }
+void *malloc(size_t n) { (void)n; return (void *)0x41500000; }
 _Noreturn void ss_fail(unsigned detail) { (void)detail; for (;;) {} }
 _Noreturn void __real_ss_finish(const void *data, size_t n) { (void)data; (void)n; for (;;) {} }
 void *memcpy(void *d, const void *s, size_t n) { char *p=d; const char *q=s; while (n--) *p++=*q++; return d; }
@@ -108,7 +108,7 @@ class Machine:
             self.regs['pmceid0_el0'] &= ~(1 << 30)
         self.decoder, self.instructions = Cs(CS_ARCH_ARM64, CS_MODE_ARM), {}
         self.writes, self.failed, self.result, self.allocations, self.barriers = [], None, None, [], 0
-        self.hooks = {image.address(n): n for n in ('ss_fail', '__real_ss_finish', 'pvPortMalloc')}
+        self.hooks = {image.address(n): n for n in ('ss_fail', '__real_ss_finish', 'malloc')}
         self.u.hook_add(UC_HOOK_CODE, self.code)
         self.u.hook_add(UC_HOOK_MEM_WRITE, self.memory)
 
@@ -136,7 +136,7 @@ class Machine:
             self.result = bytes(u.mem_read(data, length))
             u.emu_stop()
             return
-        if name == 'pvPortMalloc':
+        if name == 'malloc':
             self.allocations.append(u.reg_read(UC_ARM64_REG_X0))
             u.reg_write(UC_ARM64_REG_X0, 0 if self.variant == 'no-memory' else 0x41500000)
             u.reg_write(UC_ARM64_REG_PC, u.reg_read(UC_ARM64_REG_LR))

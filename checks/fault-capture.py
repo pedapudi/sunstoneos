@@ -297,7 +297,7 @@ def synchronous_entry(image, faults=True):
                 # The one EL1 load is the sealed lifetime copy (apps/os/sealed-lifetime.h), which selects the returning
                 # lifetime's EL0 failure return. It is in the CODE block that the vector executes from, so it cannot
                 # fault where the instruction fetch did not; any other EL1 load fails.
-                copy = image.symbols['os_sealed'] + 4100 if 'os_sealed' in image.symbols else None
+                copy = image.symbols.get('os_crumb_lifetime')
                 assert not [v for v in r['reads'] if v[3] == 1 and (v[1], v[2]) != (copy, 4)], ('EL1 load', core, vector, stack)
                 slot = decode.decode_slot(bytes(uc.mem_read(SLOTS + core * 128, 128)))
                 assert slot['state'] == 'valid' and slot['kind'] == 'vector fault', slot

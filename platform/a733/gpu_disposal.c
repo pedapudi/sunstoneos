@@ -34,7 +34,7 @@ static int ledger(struct a733_gpu_disposal *d)
            state!=DEVICE_MEMORY_DEVICE || !extent_equal(actual,ext[i]))return 0;
     }
     struct device_memory_pool *pools[]={f->wb_pool,f->nc_pool};
-    for(unsigned p=0;p<2;++p)for(unsigned slot=0;slot<DEVICE_MEMORY_MAX_ALLOCATIONS;++slot) {
+    for(unsigned p=0;p<2;++p)for(unsigned slot=0;slot<pools[p]->issued;++slot) {
         const struct device_memory_allocation *a=&pools[p]->allocations[slot];
         if(a->state==DEVICE_MEMORY_FREE)continue;
         unsigned found=0;

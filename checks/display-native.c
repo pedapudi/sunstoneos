@@ -3,6 +3,7 @@
 #include "a733_display_native.h"
 static struct a733_display_native native;
 static struct device_memory_pool pool;
+static struct device_memory_allocation pool_records[2];
 static struct a733_iommu iommu;
 static unsigned allowed=1, map_ok=1, owner_ok=1, walks, accesses, frame_pages, table_pages;
 static void *pool_storage;
@@ -45,7 +46,7 @@ static struct a733_display_native_config fixture(void)
     }
     unsigned pool_bytes=replay_fixture?16*1024*1024:4*1024*1024;
     free(pool_storage);pool_storage=aligned_alloc(16384,pool_bytes);assert(pool_storage);
-    assert(device_memory_pool_init(&pool,(uintptr_t)pool_storage,0x60000000,pool_bytes));
+    assert(device_memory_pool_init(&pool,(uintptr_t)pool_storage,0x60000000,pool_bytes, pool_records, sizeof(pool_records) / sizeof(pool_records[0])));
     uint64_t replay_bytes=replay_fixture?request_image.frame.mapped_bytes:0;
     if(replay_bytes)request_image.frame.mapped_bytes=replay_fixture*(replay_bytes+4096);
     struct device_memory_lease frame_lease,table_lease;struct device_memory_extent f,t;

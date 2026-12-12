@@ -1,6 +1,7 @@
 /* The OS side of the application's NPU service. The image links no graph: the application registers each one
  * (ss_npu_register_graph) and the runtime admits it by its structure. */
 #include "os.h"
+#include "sunstone_stack_callbacks.h"
 #include "npu.h"
 #include "application.h"
 #include "sunstone_npu_service.h"
@@ -122,9 +123,14 @@ int os_npu_sdk_bind(const struct npu_runtime *runtime)
 {
     if(!runtime)return 0;
     /* The graphs admission took from the declared region are models 0 to count - 1; those registered later follow them. */
-    const struct ss_npu_backend backend={sdk_run,sdk_close,NULL,atomic_load_explicit(&runtime->count,memory_order_acquire),sdk_info};
+    const struct ss_npu_backend backend={SS_STACK_BIND(npu_mailbox.run, sdk_run),
+        SS_STACK_BIND(npu_mailbox.close, sdk_close),NULL,atomic_load_explicit(&runtime->count,memory_order_acquire),
+        SS_STACK_BIND(npu_mailbox.info, sdk_info)};
     os_npu_runtime_for_sdk=runtime;
-    return ss_npu_service_bind_fault(sdk_fault)&&ss_npu_service_bind_register(sdk_register)&&ss_npu_service_bind_register_refusal(sdk_register_refusal)&&ss_npu_service_bind(&backend);
+    return ss_npu_service_bind_fault(SS_STACK_BIND(npu_mailbox.describe_fault, sdk_fault))&&
+        ss_npu_service_bind_register(SS_STACK_BIND(npu_mailbox.register_graph, sdk_register))&&
+        ss_npu_service_bind_register_refusal(SS_STACK_BIND(npu_mailbox.register_refusal, sdk_register_refusal))&&
+        ss_npu_service_bind(&backend);
 }
 /* Every path that retains the NPU resources names its reason: a record with only "retained" cannot be diagnosed. The site
  * carries the line and the detail a number that is unique to the statement. */

@@ -5,6 +5,7 @@
  *          Sebastian Andrzej Siewior <bigeasy@linutronix.de>
  */
 #include "a733_clock_reference.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_range.h"
 #include "a733_usb2_platform.h"
 #include "a733_usb3_phy.h"
@@ -32,9 +33,9 @@ int a733_usb2_platform_outside(struct a733_usb2_platform *p,const void *v,size_t
     return p&&p->self==p&&a733_ranges_disjoint(p,sizeof(*p),v,n)&&
         a733_clock_storage_disjoint(p->clocks,v,n)&&a733_rail_storage_disjoint(p->rails,v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&a733_ranges_disjoint(p->pck,sizeof(*p->pck),v,n)&&
-        a733_ranges_disjoint(p->typec,sizeof(*p->typec),v,n)&&p->ops.outside(p->cookie,v,n)==1&&
+        a733_ranges_disjoint(p->typec,sizeof(*p->typec),v,n)&&SS_STACK_CALL(a733_usb2_platform.outside, p->ops.outside)(p->cookie,v,n)==1&&
         a733_pmic_outside(p->pmic,v,n)==1&&
-        p->typec->config.ops.outside(p->typec->config.context,v,n)==1;
+        SS_STACK_CALL(a733_typec_ops.outside, p->typec->config.ops.outside)(p->typec->config.context,v,n)==1;
 }
 /* The DWC_usb31 releases whose global programming follows the pinned dwc3 core (VER_NUMBER, "1.10a" to "2.00a"). */
 static int supported(uint32_t revision)
@@ -67,9 +68,9 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
         !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_rail_storage_disjoint(rails,p,sizeof(*p))||
         !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||!a733_ranges_disjoint(p,sizeof(*p),pck,sizeof(*pck))||
-        !a733_ranges_disjoint(p,sizeof(*p),typec,sizeof(*typec))||o->outside(cookie,p,sizeof(*p))!=1||
+        !a733_ranges_disjoint(p,sizeof(*p),typec,sizeof(*typec))||SS_STACK_CALL(a733_usb2_platform.outside, o->outside)(cookie,p,sizeof(*p))!=1||
         a733_pmic_outside(pmic,p,sizeof(*p))!=1||
-        typec->config.ops.outside(typec->config.context,p,sizeof(*p))!=1)return 0;
+        SS_STACK_CALL(a733_typec_ops.outside, typec->config.ops.outside)(typec->config.context,p,sizeof(*p))!=1)return 0;
     *p=(struct a733_usb2_platform){.self=p,.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,
         .rails=rails,.pmic=pmic,.pck=pck,.typec=typec,.deadline=c->deadline};
     atomic_init(&p->busy,0);return 1;
@@ -77,7 +78,7 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
 int a733_usb2_platform_attaching(const struct a733_usb2_platform *p)
 {return p&&p->self==p&&!p->failed&&!p->stop_phase&&p->phase==ATTACH;}
 static int timely(struct a733_usb2_platform *p)
-{uint64_t n;if(p->ops.now(p->cookie,&n)!=1||!a733_monotonic_advance(n,&p->last_now))return 0;return n<p->deadline&&n<p->config.lifetime_deadline;}
+{uint64_t n;if(SS_STACK_CALL(a733_usb2_platform.now, p->ops.now)(p->cookie,&n)!=1||!a733_monotonic_advance(n,&p->last_now))return 0;return n<p->deadline&&n<p->config.lifetime_deadline;}
 static int health(struct a733_usb2_platform *);
 static int attachment(struct a733_usb2_platform *);
 /* Each access needs a fresh observation. Provider or publication BUSY is
@@ -99,7 +100,7 @@ static int observe(struct a733_usb2_platform *p)
 }
 static int permitted(struct a733_usb2_platform *p){return observe(p)==1;}
 static int rd(struct a733_usb2_platform *p,uintptr_t a,uint32_t *v)
-{return permitted(p)&&p->ops.read(p->cookie,a,v)==1&&permitted(p);}
+{return permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1&&permitted(p);}
 static int bad(struct a733_usb2_platform *p,uintptr_t a,uint32_t r)
 {if(!p->check_address){p->check_address=(uint32_t)a;p->check_value=r;}return 0;}
 static int ck(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
@@ -107,16 +108,16 @@ static int ck(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
 static int update(struct a733_usb2_platform *p,uintptr_t a,uint32_t m,uint32_t v)
 {
     uint32_t r,got;if(!rd(p,a,&r))return 0;uint32_t next=(r&~m)|v;
-    return (next==r||(permitted(p)&&p->ops.write(p->cookie,a,next)==1&&permitted(p)))&&rd(p,a,&got)&&got==next;
+    return (next==r||(permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,next)==1&&permitted(p)))&&rd(p,a,&got)&&got==next;
 }
 int a733_usb3_read32(struct a733_usb2_platform *p,uintptr_t a,uint32_t *v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&p->ops.read(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read, p->ops.read)(p->cookie,a,v)==1&&permitted(p);}
 int a733_usb3_write32(struct a733_usb2_platform *p,uintptr_t a,uint32_t v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&p->ops.write(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write, p->ops.write)(p->cookie,a,v)==1&&permitted(p);}
 int a733_usb3_read16(struct a733_usb2_platform *p,uintptr_t a,uint16_t *v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&p->ops.read16(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.read16, p->ops.read16)(p->cookie,a,v)==1&&permitted(p);}
 int a733_usb3_write16(struct a733_usb2_platform *p,uintptr_t a,uint16_t v)
-{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&p->ops.write16(p->cookie,a,v)==1&&permitted(p);}
+{return p->config.superspeed&&p->held&&!p->ss_failed&&a733_usb3_address16(a)&&permitted(p)&&SS_STACK_CALL(a733_usb2_platform.write16, p->ops.write16)(p->cookie,a,v)==1&&permitted(p);}
 static int health(struct a733_usb2_platform *p)
 {
     if(p->clock.id){enum a733_clock_result r=a733_clock_token_status(p->clocks,&p->clock);
@@ -141,16 +142,16 @@ static enum a733_usb2_result fault_at(struct a733_usb2_platform *p,unsigned line
 {
     if(!p->failed){p->fault_line=line;p->fault_revoked=atomic_load_explicit(&p->typec->revoked,memory_order_acquire)!=0;}
     p->failed=1;a733_typec_revoke(p->typec);
-    if(p->held){p->ops.retain(p->cookie);p->held=0;}
+    if(p->held){SS_STACK_CALL(a733_usb2_platform.retain, p->ops.retain)(p->cookie);p->held=0;}
     if(p->clock.id&&!p->clock_retained&&a733_clock_retain(p->clocks,&p->clock)!=A733_CLOCK_BUSY)p->clock_retained=1;
     if(p->rail.id&&!p->rail_retained&&a733_rail_retain(p->rails,&p->rail)!=A733_RAIL_BUSY)p->rail_retained=1;
     return A733_USB2_RETAINED;
 }
 #define fault(p) fault_at(p,__LINE__)
 static enum a733_usb2_result finish(struct a733_usb2_platform *p,enum a733_usb2_result r)
-{if(p->held){p->ops.leave(p->cookie);p->held=0;}atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
+{if(p->held){SS_STACK_CALL(a733_usb2_platform.leave, p->ops.leave)(p->cookie);p->held=0;}atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
 static int enter(struct a733_usb2_platform *p)
-{if(!p||p->self!=p||p->ops.current(p->cookie)!=1)return 0;unsigned z=0;return atomic_compare_exchange_strong_explicit(&p->busy,&z,1,memory_order_acquire,memory_order_relaxed);}
+{if(!p||p->self!=p||SS_STACK_CALL(a733_usb2_platform.current, p->ops.current)(p->cookie)!=1)return 0;unsigned z=0;return atomic_compare_exchange_strong_explicit(&p->busy,&z,1,memory_order_acquire,memory_order_relaxed);}
 /* The clock token: SERDES_COMMON shared to adopt the common SERDES clock and reset, or, with cold set, SERDES_COMMON
  * and COMB0 exclusive to configure them, which excludes every other SERDES user (each holds SERDES_COMMON) and the
  * COMB0 USB3/DisplayPort lane users while the global reset changes. Either way the selected parent PERI0 and FABRIC are
@@ -172,8 +173,8 @@ static enum a733_clock_result acquire(struct a733_usb2_platform *p,unsigned cold
  * shared stable state. Returns 1 when done, 0 to continue, -1 on a fault. */
 static int serdes_window(struct a733_usb2_platform *p)
 {
-    int l=p->ops.enter(p->cookie,p->deadline);if(l!=1)return l;p->held=1;
-    int o=observe(p);if(o!=1){p->ops.leave(p->cookie);p->held=0;return o;}
+    int l=SS_STACK_CALL(a733_usb2_platform.enter, p->ops.enter)(p->cookie,p->deadline);if(l!=1)return l;p->held=1;
+    int o=observe(p);if(o!=1){SS_STACK_CALL(a733_usb2_platform.leave, p->ops.leave)(p->cookie);p->held=0;return o;}
     return 1;
 }
 static int serdes(struct a733_usb2_platform *p)
@@ -184,16 +185,16 @@ static int serdes(struct a733_usb2_platform *p)
         r=serdes_window(p);if(r!=1)return r;
         if(!rd(p,CCU+0x13c0,&cfg)||!rd(p,CCU+0x13c4,&reset))return -1;
         if((cfg&SERDES_CFG_MASK)==SERDES_CFG&&(reset&SERDES_RESET)){
-            p->ops.leave(p->cookie);p->held=0;
+            SS_STACK_CALL(a733_usb2_platform.leave, p->ops.leave)(p->cookie);p->held=0;
             if(!p->serdes_step)return 1;
             p->serdes_step=4;return 0;
         }
-        if(!p->serdes_step){p->ops.leave(p->cookie);p->held=0;p->serdes_step=1;return 0;}
+        if(!p->serdes_step){SS_STACK_CALL(a733_usb2_platform.leave, p->ops.leave)(p->cookie);p->held=0;p->serdes_step=1;return 0;}
         if(!(reset&SERDES_RESET)&&!update(p,CCU+0x13c4,SERDES_RESET,SERDES_RESET))return -1;
         /* Mux and divider with the gate off, then the gate, as the clock framework sets a rate and enables. */
         if((cfg&SERDES_CFG_MASK)!=(SERDES_CFG&~B(31))&&!update(p,CCU+0x13c0,SERDES_CFG_MASK,SERDES_CFG&~B(31)))return -1;
         if(!update(p,CCU+0x13c0,SERDES_CFG_MASK,SERDES_CFG)||!ck(p,CCU+0x13c4,SERDES_RESET,SERDES_RESET))return -1;
-        p->ops.leave(p->cookie);p->held=0;p->serdes_step=4;return 0;
+        SS_STACK_CALL(a733_usb2_platform.leave, p->ops.leave)(p->cookie);p->held=0;p->serdes_step=4;return 0;
     case 1:case 4:
         c=a733_clock_release(p->clocks,&p->clock,p->deadline);
         if(c==A733_CLOCK_BUSY)return 0;if(c!=A733_CLOCK_OK)return -1;
@@ -269,7 +270,7 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
         if(r==A733_RAIL_BUSY)break;if(r!=A733_RAIL_PENDING)return finish(p,fault(p));++p->phase;break;}
     case RAIL_WAIT:{enum a733_rail_result r=a733_rail_poll(p->rails,&p->rail);
         if(r==A733_RAIL_BUSY||r==A733_RAIL_PENDING)break;if(r!=A733_RAIL_READY)return finish(p,fault(p));++p->phase;break;}
-    case ADMIT:{if(p->ops.admit(p->cookie,&p->config)!=1||!timely(p))return finish(p,fault(p));
+    case ADMIT:{if(SS_STACK_CALL(a733_usb2_platform.admit, p->ops.admit)(p->cookie,&p->config)!=1||!timely(p))return finish(p,fault(p));
         enum a733_pmic_status r=a733_pmic_identity(p->pmic,&p->pmic_lifetime);
         if(r==A733_PMIC_BUSY)break;if(r!=A733_PMIC_READY)return finish(p,fault(p));++p->phase;break;}
     case PCK:{struct a733_gpu_power_resources ready;
@@ -290,7 +291,7 @@ enum a733_usb2_result a733_usb2_platform_poll(struct a733_usb2_platform *p)
             if(++p->supply_index==A733_USB2_SUPPLIES+(p->config.superspeed?1u:0u))++p->phase;}break;}
     case ATTACH:h=attachment(p);if(h<0)return finish(p,fault(p));if(h==1)++p->phase;break;
     case READY:return finish(p,A733_USB2_READY);
-    default:{int l=p->ops.enter(p->cookie,p->deadline);if(!l)break;
+    default:{int l=SS_STACK_CALL(a733_usb2_platform.enter, p->ops.enter)(p->cookie,p->deadline);if(!l)break;
         if(l!=1)return finish(p,fault(p));p->held=1;
         /* No register has been touched in this poll, so a BUSY that lasts the
          * whole budget releases the lock and the phase is retried. */
@@ -351,7 +352,7 @@ int a733_usb2_platform_stop(struct a733_usb2_platform *p,uint64_t deadline)
     }
     if(p->stop_phase==STOPPED){finish(p,A733_USB2_READY);return 1;}
     /* The native stop adapter makes a nonblocking mutex attempt. */
-    int lock=p->ops.enter(p->cookie,p->deadline);
+    int lock=SS_STACK_CALL(a733_usb2_platform.enter, p->ops.enter)(p->cookie,p->deadline);
     if(!lock)goto pending;if(lock!=1)goto failed;p->held=1;
     h=observe(p);if(h<0)goto failed;if(!h)goto pending;
     int ok=1;

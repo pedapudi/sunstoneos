@@ -118,15 +118,24 @@ def main():
         library,identity,_=sae.host_library(tree,out,a.cc);result["openssl_identity"]=identity
         native,external=sae.NATIVE,[n for n in EXTERNAL if n not in sae.INTERNAL]+sae.SAE
         flags+=["-DSUNSTONE_AIC8800_SAE","-I",str(library.parent/"include"),"-I",str(tree/"include")]
+    overlay = out / "radio-rsn-stack"
+    subprocess.run(["cmake", "-DRSN_SOURCE=" + str(up), "-DRSN_OVERLAY=" + str(overlay),
+                    "-P", str(ROOT / "cmake/radio-security.cmake")], check=True)
+    result["overlay_sha256"] = {p.name: digest(p) for p in overlay.iterdir() if p.is_file()}
     objects=[];result["source_sha256"]={str(n.relative_to(ROOT)):digest(n) for n in ROOT.glob("include/*") if n.is_file()}
     # The window case owns the receive with the real dispatcher, as the session does.
     source_list=[ROOT/n for n in native]+[ROOT/"drivers/net/aic8800_dispatch.c",ROOT/"checks/aic8800-supplicant.c"]+[up/"src"/n for n in external]
     for source in source_list:
         obj=out/(str(source.relative_to(up if source.is_relative_to(up) else ROOT)).replace("/","_")+".o")
         cmd=[a.cc]+flags
-        if source.is_relative_to(up):cmd += ["-include",str(ROOT/"include/aic8800_supplicant_port.h"),"-Wno-unused-parameter"]
+        path = source
+        if source.is_relative_to(up):
+            cmd += ["-include", str(ROOT / "include/aic8800_supplicant_port.h"), "-Wno-unused-parameter"]
+            if source.parent == up / "src/rsn_supp":
+                path = overlay / source.name
+                cmd += ["-I", str(source.parent)]
         else:cmd += ["-Wall","-Wextra","-Werror","-Wno-unused-parameter"]
-        cmd += ["-c",str(source),"-o",str(obj)]
+        cmd += ["-c",str(path),"-o",str(obj)]
         run=subprocess.run(cmd,capture_output=True,text=True)
         result["commands"].append({"command":cmd,"exit_code":run.returncode,"stderr":run.stderr})
         if not source.is_relative_to(up):result["source_sha256"][str(source.relative_to(ROOT))]=digest(source)

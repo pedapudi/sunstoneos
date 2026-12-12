@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "pvr_compute_service.h"
 #include "pvr_render_service.h"
 #include "pvr_internal.h"
@@ -208,7 +209,7 @@ static int validate(struct pvr_compute_service *s,struct pvr_gpu_service *g,
     if(data_pages!=c->map_count||c->vm->context_physical!=c->firmware[4].pages[0])return 0;
     /* The admitted builder proves exact table bytes and excludes unlisted
      * platform reservations, including opaque callback contexts. */
-    return c->job->admit(c->job->admission_context,c->job)==1;
+    return SS_STACK_CALL(pvr_compute_job_config.admit, c->job->admit)(c->job->admission_context,c->job)==1;
 }
 void pvr_compute_service_abort(struct pvr_compute_service *s,unsigned error)
 {
@@ -248,7 +249,7 @@ int pvr_compute_service_prepare(struct pvr_compute_service *s,uint64_t deadline)
     if(!s||s->phase!=PVR_COMPUTE_SERVICE_BOUND||!s->service->epoch)return 0;
     s->deadline=deadline;s->epoch=s->service->epoch;
     if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
-    if(s->config->job->admit(s->config->job->admission_context,s->config->job)!=1)
+    if(SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1)
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
     s->buffer=0;s->page=0;s->phase=PVR_COMPUTE_SERVICE_DATA;return 1;
@@ -322,7 +323,7 @@ int pvr_compute_service_admit_mode(struct pvr_compute_service *s)
 {
     if(!s||(s->phase!=PVR_COMPUTE_SERVICE_READY&&s->phase!=PVR_COMPUTE_SERVICE_COMPLETE)||s->epoch!=s->service->epoch)return 0;
     if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
-    if(!s->service->config.compute_mode||s->service->config.compute_mode(s->service->config.context)!=1)
+    if(!s->service->config.compute_mode||SS_STACK_CALL(pvr_gpu_service_config.compute_mode, s->service->config.compute_mode)(s->service->config.context)!=1)
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
     return 1;
@@ -333,14 +334,18 @@ int pvr_compute_service_begin(struct pvr_compute_service *s,uint64_t deadline)
        s->epoch!=s->service->epoch)return 0;
     s->deadline=deadline;
     if(pvr_compute_service_admit_mode(s)!=1)return 0;
-    if(s->config->job->admit(s->config->job->admission_context,s->config->job)!=1)
+    if(SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1)
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     if(!timely(s))return fail(s,PVR_COMPUTE_SERVICE_CLOCK);
     if(s->phase==PVR_COMPUTE_SERVICE_COMPLETE) {
         if(!pvr_compute_job_repeat(&s->job,deadline))return fail(s,PVR_COMPUTE_SERVICE_JOB);
         s->phase=PVR_COMPUTE_SERVICE_RUNNING;return 1;
     }
-    const struct pvr_cccb_ops ops={clock_now,read_client,write_client,barrier};
+    const struct pvr_cccb_ops ops = {
+        SS_STACK_BIND(pvr_cccb_ops.now, clock_now),
+        SS_STACK_BIND(pvr_cccb_ops.read, read_client),
+        SS_STACK_BIND(pvr_cccb_ops.write, write_client),
+        SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
     if(!pvr_cccb_init(&s->client,&ops,s,&s->service->queue,
         (uint32_t)s->config->job->programs->excluded[3].bytes,s->config->firmware_address[0],deadline))
         return fail(s,PVR_COMPUTE_SERVICE_QUEUE);
@@ -359,7 +364,7 @@ int pvr_compute_service_replace(struct pvr_compute_service *s,uint32_t sequence,
     /* Admission reads the actual native owner/epoch/serial and acquired NC
      * timeline. Recheck at consumption, before modifying any device backing. */
     if(pvr_compute_service_admit_mode(s)!=1)return -1;
-    if(s->config->job->admit(s->config->job->admission_context,s->config->job)!=1)
+    if(SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1)
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION),-1;
     uint32_t completed;
     if(!read_fence(s,&completed)||completed!=sequence||!timely(s))
@@ -384,7 +389,7 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
        atomic_load_explicit(&s->input_state,memory_order_acquire))return 0;
     s->deadline=deadline;
     if(deadline!=s->service->deadline||pvr_compute_service_admit_mode(s)!=1||
-       s->config->job->admit(s->config->job->admission_context,s->config->job)!=1||
+       SS_STACK_CALL(pvr_compute_job_config.admit, s->config->job->admit)(s->config->job->admission_context,s->config->job)!=1||
        !timely(s))return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     uint32_t expected=0,completed;
     if(s->phase==PVR_COMPUTE_SERVICE_COMPLETE) {
@@ -400,7 +405,11 @@ int pvr_compute_service_cleanup_begin(struct pvr_compute_service *s,uint64_t dea
        !io_span(s,0,0,PVR_COMPUTE_CONTEXT_BYTES,1)||!read_fence(s,&completed)||completed!=expected||!timely(s))
         return fail(s,PVR_COMPUTE_SERVICE_ADMISSION);
     if(s->client.phase==PVR_CCCB_NEW) {
-        const struct pvr_cccb_ops ops={clock_now,read_client,write_client,barrier};
+        const struct pvr_cccb_ops ops = {
+            SS_STACK_BIND(pvr_cccb_ops.now, clock_now),
+            SS_STACK_BIND(pvr_cccb_ops.read, read_client),
+            SS_STACK_BIND(pvr_cccb_ops.write, write_client),
+            SS_STACK_BIND(pvr_cccb_ops.barrier, barrier)};
         if(!pvr_cccb_init(&s->client,&ops,s,&s->service->queue,
             (uint32_t)s->config->job->programs->excluded[3].bytes,s->config->firmware_address[0],deadline))
             return fail(s,PVR_COMPUTE_SERVICE_QUEUE);
@@ -468,7 +477,11 @@ int pvr_compute_service_poll(struct pvr_compute_service *s)
     case PVR_COMPUTE_SERVICE_FORMAT: {
         enum pvr_cccb_result r=pvr_cccb_poll(&s->client);
         if(r==PVR_CCCB_OK) {
-            const struct pvr_compute_job_ops ops={clock_now,published,read_fence,read_output};
+            const struct pvr_compute_job_ops ops={
+                SS_STACK_BIND(pvr_compute_job_ops.now, clock_now),
+                SS_STACK_BIND(pvr_compute_job_ops.publish, published),
+                SS_STACK_BIND(pvr_compute_job_ops.read_fence, read_fence),
+                SS_STACK_BIND(pvr_compute_job_ops.read_output, read_output)};
             if(!pvr_compute_job_init(&s->job,c->job,c->image,&ops,s,&s->client,s->deadline))
                 return fail(s,PVR_COMPUTE_SERVICE_JOB);
             s->phase=PVR_COMPUTE_SERVICE_RUNNING;

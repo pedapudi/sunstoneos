@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_graphics_memory.h"
 #include "a733_range.h"
 #include "a733_gpu_disposal.h"
@@ -216,7 +217,8 @@ static int recover(void *ctx, uint64_t token)
     }
     __asm__ volatile("dsb sy" ::: "memory"); return 1;
 }
-static const struct pvr_free_list_ops operations = {allocate, publish_page, read_memory, write_memory, publish, recover};
+static const struct pvr_free_list_ops operations = {
+    allocate, publish_page, read_memory, write_memory, publish, recover};
 
 int a733_gpu_graphics_memory_validate(struct a733_gpu_graphics_memory *s,
     const struct pvr_gpu_service_config *c, const struct pvr_gpu_service *service)
@@ -481,6 +483,12 @@ static int prepare(struct a733_gpu_graphics_memory *s,
     struct pvr_mips_boot boot;
     if (!pvr_mips_prepare(g->config.firmware, g->config.firmware_bytes, g->config.firmware_buffers,
                           objects, objects_count, &boot)) return construction_failed(s);
+    SS_STACK_TABLE(a733_gpu_backend.free_list_ops.allocate, operations, allocate);
+    SS_STACK_TABLE(a733_gpu_backend.free_list_ops.publish_page, operations, publish_page);
+    SS_STACK_TABLE(a733_gpu_backend.free_list_ops.read, operations, read);
+    SS_STACK_TABLE(a733_gpu_backend.free_list_ops.write, operations, write);
+    SS_STACK_TABLE(a733_gpu_backend.free_list_ops.publish, operations, publish);
+    SS_STACK_TABLE(a733_gpu_backend.free_list_ops.recover_targets, operations, recover_targets);
     g->config.free_lists = (struct pvr_gpu_service_free_list_config){s->lists, 2, 28, profile->operation_timeout_us, operations,
         {s->list_states, s->list_requests}};
     g->config.context = s; g->config.graphics = s; s->phase = A733_GPU_GRAPHICS_BOUND;

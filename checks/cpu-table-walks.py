@@ -209,12 +209,18 @@ def measure(image_path, baseline):
     pages = {n: image.address(n) for n in ('a733_cached_el3_l1', 'a733_cached_el3_l2', 'a733_cached_el3_l3',
                                             'a733_cached_el1_l1', 'a733_cached_el1_l2')}
     extra = []
+    stack_backing = None
     alias_targets = {0: pages['a733_cached_el1_l1'], 1: pages['a733_cached_el1_l2']}
     if 'a733_cached_table_alias_l3' in image.symbols:
         pages['a733_cached_table_alias_l3'] = image.address('a733_cached_table_alias_l3')
         extra.append(pages['a733_cached_table_alias_l3'])
     with image_path.open('rb') as stream:
-        symbols = ELFFile(stream).get_section_by_name('.symtab')
+        elf = ELFFile(stream)
+        symbols = elf.get_section_by_name('.symtab')
+        backing = elf.get_section_by_name('.os_el1_stacks')
+        if backing is not None:
+            assert backing['sh_type'] == 'SHT_NOBITS'
+            stack_backing = (int(backing['sh_addr']), int(backing['sh_size']))
         for name in ('a733_cached_usb_el1_l3', 'a733_cached_el1_area_l2'):
             matches = symbols.get_symbol_by_name(name)
             if not matches:
@@ -271,7 +277,12 @@ def measure(image_path, baseline):
     m = prepared(image)
     flush = [i for i, x in enumerate(m.trace) if x[:2] == ('dc', 'civac')]
     writes = [i for i, x in enumerate(m.trace) if x[0] == 'write']
-    assert [m.trace[i][2] for i in flush] == list(range(start, end, 64))
+    flush_ranges = []
+    if stack_backing is not None:
+        base, size = stack_backing
+        flush_ranges.extend(range(base, base + size, 64))
+    flush_ranges.extend(range(start, end, 64))
+    assert [m.trace[i][2] for i in flush] == flush_ranges
     assert flush[-1] < writes[0] and ('dsb', 'sy', 0) in m.trace[flush[-1]:writes[0]]
     words = [m.read(a) for p in (root, level2, *extra) for a in range(p, p + 4096, 8)]
     assert m.read(total) == sum(words) % (1 << 64)
@@ -280,6 +291,32 @@ def measure(image_path, baseline):
     cases['el3-flush-precedes-descriptors-and-checksum-is-last'] = True
     if 'a733_cached_table_alias_l3' in pages:
         alias = pages['a733_cached_table_alias_l3']
+        with image_path.open('rb') as stream:
+            symbols = ELFFile(stream).get_section_by_name('.symtab')
+            stacks, = symbols.get_symbol_by_name('a733_cpu_el1_stacks')
+            stack_base, stack_bytes = int(stacks['st_value']), int(stacks['st_size'])
+        assert stack_base % 4096 == stack_bytes % (8 * 4096) == 0 and stack_bytes > 0
+        assert stack_backing == (stack_base, stack_bytes)
+        assert image.address('__a733_smp_boot_stack_top') <= stack_base < stack_base + stack_bytes <= start
+        el3_l3 = pages['a733_cached_el3_l3']
+        for page in range(stack_base, stack_base + stack_bytes, 4096):
+            assert m.read(el3_l3 + (page - 0x42000000) // 4096 * 8) == 0
+        assert m.read(level2 + (stack_base - 0x40000000) // 0x200000 * 8) == 0
+        enter = calls(functions['a733_cached_enter_el1'])
+        assert enter[:enter.index('a733_cpu_coherence_enable_el1')].count('a733_cpu_coherence_flush') == 3
+        cases['stack-backing-is-in-the-monitor-hole-and-flushed-in-both-security-states'] = True
+        stack_pages = stack_bytes // 4096
+        pages_per_core = stack_pages // 8
+        first = 510 - stack_pages - 8
+        for c in range(8):
+            guard = first + c * (pages_per_core + 1)
+            assert m.read(alias + 8 * guard) == 0
+            for p in range(pages_per_core):
+                index = guard + p + 1
+                assert index not in alias_targets
+                alias_targets[index] = stack_base + (c * pages_per_core + p) * 4096
+        assert m.read(level2 + ((0x79e00000 - 0x40000000) // 0x200000) * 8) == alias | 3
+        cases['each-el1-stack-has-a-guard-and-a-write-back-el1-only-alias'] = True
         for i in range(512):
             d = m.read(alias + i * 8)
             if i not in alias_targets:

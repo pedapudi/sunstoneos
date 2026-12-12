@@ -126,6 +126,9 @@ extern int fixture_camera_memory_owned(void);
 #define POOL_PAGES 256u
 static unsigned char backing[POOL_PAGES * DEVICE_MEMORY_PAGE] __attribute__((aligned(1 << 21)));
 static struct device_memory_pool pool;
+#ifndef DEVICE_MEMORY_MAX_ALLOCATIONS /* The --compare fixture also builds with historical pool headers. */
+static struct device_memory_allocation pool_records[POOL_PAGES];
+#endif
 
 /* Instructions retired by `call`, less the reading overhead; the least of
  * eight runs. */
@@ -196,11 +199,11 @@ static void ledger_consistent(void)
 {
     probe[core()].op = OP_OTHER;
     taskENTER_CRITICAL();
-    for (unsigned i = 0; i < DEVICE_MEMORY_MAX_ALLOCATIONS; ++i) {
+    for (unsigned i = 0; i < pool.issued; ++i) {
         const struct device_memory_allocation *a = &pool.allocations[i];
         if (a->state == DEVICE_MEMORY_FREE) continue;
         CHECK(a->generation && a->pages && a->first + a->pages <= POOL_PAGES);
-        for (unsigned j = i + 1; j < DEVICE_MEMORY_MAX_ALLOCATIONS; ++j) {
+        for (unsigned j = i + 1; j < pool.issued; ++j) {
             const struct device_memory_allocation *b = &pool.allocations[j];
             CHECK(b->state == DEVICE_MEMORY_FREE || a->generation != b->generation);
             CHECK(b->state == DEVICE_MEMORY_FREE || a->first + a->pages <= b->first ||
@@ -240,12 +243,13 @@ static int empty_pair(void *unused) { (void)unused; taskENTER_CRITICAL(); taskEX
  * the getter makes one acquire load of that pointer. */
 static int getter_result;
 static struct device_memory_pool getter_pool, *getter_published;
+static struct device_memory_allocation getter_record;
 static unsigned char getter_backing[4 * DEVICE_MEMORY_PAGE] __attribute__((aligned(DEVICE_MEMORY_PAGE)));
 static int getter_check(void) { return 1; }
 static int getter_init(void)
 {
     if (!device_memory_pool_init(&getter_pool, (uintptr_t)getter_backing, (uintptr_t)getter_backing,
-                                 sizeof(getter_backing))) return 0;
+                                 sizeof(getter_backing), &getter_record, 1)) return 0;
     __atomic_store_n(&getter_published, &getter_pool, __ATOMIC_RELEASE);
     return 1;
 }
@@ -485,7 +489,12 @@ static void main_task(void *unused)
     uint64_t t = pmu_read();
     read_overhead = pmu_read() - t;
     CHECK(fixture_mode <= 2);
+#ifdef DEVICE_MEMORY_MAX_ALLOCATIONS
     CHECK(device_memory_pool_init(&pool, (uintptr_t)backing, (uintptr_t)backing, sizeof(backing)));
+#else
+    CHECK(device_memory_pool_init(&pool, (uintptr_t)backing, (uintptr_t)backing,
+                                 sizeof(backing), pool_records, POOL_PAGES));
+#endif
     if (fixture_mode != 1) access_measurements();
 #if defined(FIXTURE_LEDGER)
     if (fixture_mode != 1) {

@@ -1,5 +1,6 @@
 /* Hardware owners publish completed observations. Shell, application and Python
  * reads never start a bus transaction or enter the allocator critical section. */
+#include "sunstone_stack_callbacks.h"
 #include "os_obs_devices.h"
 #include "sunstone_obs_owner.h"
 #include "a733_counter_time.h"
@@ -407,9 +408,9 @@ int os_obs_devices_start(void)
     os_cpu_obs_publish();
     for (size_t i=0;i<COUNT(rails);++i)
         if (rail_names[i] && !create(rail_names[i],rail_fields,COUNT(rail_fields),&rails[i])) return 0;
-    struct ss_obs_def def={.path="mem/heap", .schema={heap_fields,COUNT(heap_fields)}, .read=read_heap};
+    struct ss_obs_def def={.path="mem/heap", .schema={heap_fields,COUNT(heap_fields)}, .read=SS_STACK_BIND(ss_obs_def.read, read_heap)};
     if (os_obs_register(&def,&heap)) return 0;
-    def=(struct ss_obs_def){.path="mem/ledger", .schema={ledger_fields,COUNT(ledger_fields)}, .read=read_ledger, .ctx=&ledger_sample};
+    def=(struct ss_obs_def){.path="mem/ledger", .schema={ledger_fields,COUNT(ledger_fields)}, .read=SS_STACK_BIND(ss_obs_def.read, read_ledger), .ctx=&ledger_sample};
     if (os_obs_register(&def,&ledger)) return 0;
     if (os_large_count()) {
         regions=os_obs_calloc(os_large_count(),sizeof(*regions));
@@ -424,7 +425,7 @@ int os_obs_devices_start(void)
     for (unsigned i=0;i<COUNT(cpus);++i) {
         char path[sizeof("cpu/4294967295")]="cpu/";
         os_obs_append_u64(path+sizeof("cpu/")-1,i);
-        def=(struct ss_obs_def){.path=path, .schema={cpu_fields,COUNT(cpu_fields)}, .read=read_cpu, .ctx=(void *)(uintptr_t)i};
+        def=(struct ss_obs_def){.path=path, .schema={cpu_fields,COUNT(cpu_fields)}, .read=SS_STACK_BIND(ss_obs_def.read, read_cpu), .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&cpus[i])) return 0;
     }
     if (!rt_obs_start()) return 0;

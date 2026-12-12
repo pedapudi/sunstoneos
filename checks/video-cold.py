@@ -47,8 +47,10 @@ CHECK_INPUTS = ['drivers/video/a733_video_platform.c', 'drivers/video/a733_video
                 'apps/jpeg/fixtures.json']
 LOG_SHA256 = '58ebb5de9912c5c19c82363f51375300ea653df9cf3381721612971ccf233707'
 MUTANTS = [
-    ('drivers/video/a733_video_unit.c', 'if(u->ops.read(u->cookie,a,v)!=1){u->uncertain=1;return -1;}',
-     'if(u->ops.read(u->cookie,a,v)!=1)return -1;', 'unlocked read failure not uncertain'),
+    ('drivers/video/a733_video_unit.c',
+     'if(SS_STACK_CALL(a733_video_unit_ops.read, u->ops.read)(u->cookie,a,v)!=1){u->uncertain=1;return -1;}',
+     'if(SS_STACK_CALL(a733_video_unit_ops.read, u->ops.read)(u->cookie,a,v)!=1)return -1;',
+     'unlocked read failure not uncertain'),
     ('drivers/video/a733_video_unit.c', '    if(u->failed||u->locked)return 0;\n    u->last_address=a;\n',
      '    u->last_address=a;\n    if(u->failed||u->locked)return 0;\n', 'refused unlocked read touches the record'),
     ('drivers/video/a733_video_unit.c', '    if(u->failed||u->locked)return 0;\n', '    if(u->locked)return 0;\n',

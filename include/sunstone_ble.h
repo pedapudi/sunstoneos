@@ -273,6 +273,11 @@ struct ss_bluetooth_measurement {
 /* Try to copy one consistent radio owner snapshot. Returns 1 on success or
  * 0 when unavailable or an update overlaps the copy. */
 int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result);
+struct ss_ble_tx_pacing {
+    uint32_t nocp_events, nocp_packets;
+    uint32_t credit_stalls, slot_stalls;
+};
+int ss_ble_tx_pacing(struct ss_ble_tx_pacing *result);
 #endif
 
 /* --- declaration ------------------------------------------------------------------------------------------------- */

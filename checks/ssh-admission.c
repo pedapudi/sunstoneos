@@ -22,7 +22,7 @@ static int critical;
 enum { READER = 1, WRITER };
 /* The ssh-shell board fixture declares 256 KiB per relay or interpreter ring. */
 #define BOARD_RING_BYTES (256u << 10)
-enum pool { KERNEL_HEAP, OWNER_LEDGER, APP_LEDGER, POOLS };
+enum pool { SHARED_HEAP, OWNER_LEDGER, APP_LEDGER, POOLS };
 struct allocation { _Alignas(max_align_t) size_t bytes; enum pool pool; };
 static size_t charged[POOLS];
 static unsigned live[POOLS];
@@ -37,7 +37,6 @@ static void *take(enum pool pool,size_t n,size_t unit)
 {
     assert(!critical&&n&&!(unit&(unit-1)));
     size_t bytes=(n+unit-1)&~(unit-1);
-    if(pool==KERNEL_HEAP&&bytes>configTOTAL_HEAP_SIZE-charged[pool])return NULL;
     struct allocation *header=malloc(sizeof *header+bytes);
     assert(header);
     header->pool=pool;
@@ -56,8 +55,8 @@ static void give(enum pool pool,void *base)
     --live[pool];
     free(header);
 }
-void *pvPortMalloc(size_t n){return take(KERNEL_HEAP,n,sizeof(uintptr_t));}
-void vPortFree(void *p){give(KERNEL_HEAP,p);}
+void *pvPortMalloc(size_t n){return take(SHARED_HEAP,n,_Alignof(max_align_t));}
+void vPortFree(void *p){give(SHARED_HEAP,p);}
 void *sunstone_net_memory(size_t n){return take(OWNER_LEDGER,n,UMEM_PAGE);}
 void sunstone_net_memory_release(void *p){give(OWNER_LEDGER,p);}
 int os_memory_held_acquire(uint64_t n,unsigned access,void **base)
@@ -355,7 +354,7 @@ static void test_ring_memory(void)
     release(NULL,ssh.table,server.config.command_count*sizeof *ssh.table);
     ssh.table=NULL;server.config.commands=NULL;server.config.command_count=0;
     struct ssh_pipe *in=ssh_pipe_open(&server,BOARD_RING_BYTES),*out=ssh_pipe_open(&server,BOARD_RING_BYTES);
-    assert(in&&out&&live[OWNER_LEDGER]==2&&!live[APP_LEDGER]&&!live[KERNEL_HEAP]);
+    assert(in&&out&&live[OWNER_LEDGER]==2&&!live[APP_LEDGER]&&!live[SHARED_HEAP]);
     assert(charged[OWNER_LEDGER]==2*(BOARD_RING_BYTES+UMEM_PAGE));
     ssh_pipe_retain(in);
     ssh_pipe_release(in);assert(live[OWNER_LEDGER]==2);

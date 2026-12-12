@@ -43,11 +43,12 @@ static struct a733_npu_session_reserved reserved;
 #define sessions (reserved.sessions)
 #define POOL_BASE 0x44000000u
 static struct device_memory_pool pool;
+static struct device_memory_allocation pool_record;
 /* Stand-in for the platform pool: 48 MiB of identity-mapped QEMU RAM. */
 struct device_memory_pool *a733_memory_reservations_init(void)
 {
     if (!pool.initialized)
-        configASSERT(device_memory_pool_init(&pool, POOL_BASE, POOL_BASE, npu_case == 3 ? WINDOW_BYTES : 48u << 20));
+        configASSERT(device_memory_pool_init(&pool, POOL_BASE, POOL_BASE, npu_case == 3 ? WINDOW_BYTES : 48u << 20, &pool_record, 1));
     return &pool;
 }
 #define PARENT_CPU (reserved.extent.cpu)
@@ -549,8 +550,7 @@ void kernel_main(void)
     if (npu_case == 3) {
         /* The parent does not fit: nothing is admitted or allocated. */
         configASSERT(!prepared && !reserved.admitted && !sessions.prepared && !atomic_load(&sessions.failed));
-        for (unsigned i = 0; i < DEVICE_MEMORY_MAX_ALLOCATIONS; ++i)
-            configASSERT(pool.allocations[i].state == DEVICE_MEMORY_FREE);
+        configASSERT(!pool.issued && !pool.active && !pool.available);
         platform_puts("PASS NPU sessions: a reservation larger than the pool is refused with the pool unchanged\n");
         platform_exit(0);
     }

@@ -170,10 +170,16 @@ Phase 0 (`FADD`, `FMUL`, `FMAD`, `MBYP`, `UNPCK`, `FDS*`, `IMADD32`,
 operations across a 16-instruction dependency-safe lookahead window, swaps
 Phase 0 and Phase 1 when a Phase 0-only operation follows a Phase 1-capable
 one, attaches dependent or independent Phase 2 `PCK` operations (`p0_p2` and
-three-phase `p0_p1_p2`), and caps each group at one common-store or indexed
-source read. Run `checks/pvr-pco-coissue.py` on pristine and patched compiler
-captures to check group counts, writeback non-aliasing and the single
-common-store port invariant.
+three-phase `p0_p1_p2`, excluding `INT32_64` Phase 0 operations from
+`S3 -> IS0 -> FTE` independent `PCK` co-issue because the hardware integer
+unit drives `FTE`), validates that `IMADD32` Phase 0 groups never set `IS0`
+or read `FTE` in `pco_validate.c`, and caps each group at one common-store
+or indexed source read. Run `checks/pvr-pco-fte-invariant.py` to check the
+`INT32_64` `FTE`/co-issue invariants across both PCO IR and encoded USC
+binaries of all GPU layout and conformance compute programs, and run
+`checks/pvr-pco-coissue.py` on pristine and patched compiler captures to
+check group counts, writeback non-aliasing and the single common-store port
+invariant.
 
 `pco-fp16.patch` enables 16-bit floating-point storage and vector arithmetic
 for OpenCL C (`half2`, `half4`) and Vulkan (`VK_KHR_16bit_storage` and

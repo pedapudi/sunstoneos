@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "sunstone_stack_callbacks.h"
 /* Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved. */
 /* Register/descriptor definitions adapted from the A733 CE v5 source.
  *
@@ -58,12 +59,12 @@ int a733_ce_init(struct a733_ce *p,const struct a733_ce_config *c,const struct a
 static int timely(struct a733_ce *p)
 {
     uint64_t now;
-    return p->ops.now_us(p->cookie,&now)==1 && a733_deadline_admit(now,&p->last_now,p->config.deadline_us);
+    return SS_STACK_LOAD(a733_ce_ops.now_us, p->ops.now_us)(p->cookie,&now)==1 && a733_deadline_admit(now,&p->last_now,p->config.deadline_us);
 }
 static int rd(struct a733_ce *p,uintptr_t a,uint32_t *v)
-{return timely(p) && p->ops.read(p->cookie,a,v)==1 && timely(p);}
+{return timely(p) && SS_STACK_LOAD(a733_ce_ops.read, p->ops.read)(p->cookie,a,v)==1 && timely(p);}
 static int wr(struct a733_ce *p,uintptr_t a,uint32_t v)
-{return timely(p) && p->ops.write(p->cookie,a,v)==1 && timely(p);}
+{return timely(p) && SS_STACK_LOAD(a733_ce_ops.write, p->ops.write)(p->cookie,a,v)==1 && timely(p);}
 static int bits(struct a733_ce *p,uintptr_t a,uint32_t mask,uint32_t value)
 {uint32_t v;return rd(p,a,&v) && (v&mask)==value;}
 static int update(struct a733_ce *p,uintptr_t a,uint32_t mask,uint32_t value)
@@ -124,7 +125,7 @@ static int prepare(struct a733_ce *p)
         little(p->memory->descriptor+41,p->config.descriptor_physical+2432,5);
         little(p->memory->descriptor+48,p->cipher_bytes,4);
         little(p->memory->descriptor+52,p->cipher_bytes,4);
-        return timely(p) && p->ops.sync(p->cookie,p->memory,A733_CE_CIPHER_PUBLISH)==1 && timely(p);
+        return timely(p) && SS_STACK_LOAD(a733_ce_ops.sync, p->ops.sync)(p->cookie,p->memory,A733_CE_CIPHER_PUBLISH)==1 && timely(p);
     }
     little(p->memory->descriptor,p->operation ? (0x10002u|(p->hash_continue<<8)):0x11002u,4);
     little(p->memory->descriptor+4,p->operation ? p->hash_method:0x203,4);
@@ -138,7 +139,7 @@ static int prepare(struct a733_ce *p)
     }
     little(p->memory->descriptor+29,p->config.output_physical,5);
     little(p->memory->descriptor+40,p->result_bytes,4);
-    return timely(p) && p->ops.sync(p->cookie,p->memory,A733_CE_PUBLISH)==1 && timely(p);
+    return timely(p) && SS_STACK_LOAD(a733_ce_ops.sync, p->ops.sync)(p->cookie,p->memory,A733_CE_PUBLISH)==1 && timely(p);
 }
 static enum a733_ce_result finish(struct a733_ce *p,enum a733_ce_result r)
 {atomic_store_explicit(&p->busy,0,memory_order_release);return r;}
@@ -149,7 +150,7 @@ static enum a733_ce_result fail_at(struct a733_ce *p,unsigned line,const void *h
     if (!p->fail_line) p->fail_line=line;
     if (!p->fault) a733_ce_retained_note(p,line,here);
     p->fault=1;
-    if (p->held) {p->ops.retain(p->cookie);p->held=0;}
+    if (p->held) {SS_STACK_LOAD(a733_ce_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     p->stage=FAILED;return finish(p,A733_CE_RETAINED);
 }
@@ -169,12 +170,12 @@ static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_
     if (token==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     if (token!=A733_CLOCK_OK) return failed(p);
     if (p->stage==ADMIT) {
-        int ok=p->ops.authorize(p->cookie,&p->config,&p->token,p->memory);
+        int ok=SS_STACK_LOAD(a733_ce_ops.authorize, p->ops.authorize)(p->cookie,&p->config,&p->token,p->memory);
         if (!timely(p) || (ok!=0 && ok!=1)) return failed(p);
         if (ok==0) return finish(p,A733_CE_PENDING);
         p->stage=PREPARE;return finish(p,A733_CE_PENDING);
     }
-    int lock=p->ops.enter(p->cookie,p->config.deadline_us);
+    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
     if (!lock) {if (!timely(p)) return failed(p);return finish(p,A733_CE_BUSY);}
     p->held=1;
     if (lock!=1 || !timely(p)) return failed(p);
@@ -197,7 +198,7 @@ static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_
         if (status>1) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
         if (status==1) {
             if (!clocks(p) || !task_health(p) ||
-                p->ops.sync(p->cookie,p->memory,p->operation==2?A733_CE_CIPHER_ACQUIRE:A733_CE_ACQUIRE)!=1 || !timely(p)) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
+                SS_STACK_LOAD(a733_ce_ops.sync, p->ops.sync)(p->cookie,p->memory,p->operation==2?A733_CE_CIPHER_ACQUIRE:A733_CE_ACQUIRE)!=1 || !timely(p)) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
             if (p->operation!=2) for (unsigned i=0;i<p->result_bytes;++i) bytes[i]=p->memory->output[i];
             if (!wr(p,NS+12,0x30) || !update(p,NS+8,4,0) || !bits(p,NS+8,15,0)) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
             /* The task completed and its result is copied. Do not leave the
@@ -209,14 +210,14 @@ static enum a733_ce_result poll(struct a733_ce *p,uint8_t *output,size_t output_
                     zero(p->memory->iv,sizeof(p->memory->iv));
                     zero(p->memory->input,sizeof(p->memory->input));
                 }
-                if (p->ops.sync(p->cookie,p->memory,p->operation==1?A733_CE_SCRUB:A733_CE_RANDOM_SCRUB)!=1 ||
+                if (SS_STACK_LOAD(a733_ce_ops.sync, p->ops.sync)(p->cookie,p->memory,p->operation==1?A733_CE_SCRUB:A733_CE_RANDOM_SCRUB)!=1 ||
                     !timely(p)) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
             }
             ready=1;next=DONE;
         }
     }
     if (!timely(p)) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
-    p->ops.leave(p->cookie);p->held=0;
+    SS_STACK_LOAD(a733_ce_ops.leave, p->ops.leave)(p->cookie);p->held=0;
     if (!timely(p)) {if (!p->fail_line) p->fail_line=(unsigned)__LINE__;goto fail;}
     p->stage=next;
     if (ready) {
@@ -264,7 +265,7 @@ static enum a733_ce_result request(struct a733_ce *p,uint64_t deadline,unsigned 
     if (p->fault) return failed(p);
     if (p->key_dirty || (p->stage!=DONE && p->stage!=ADMIT)) return finish(p,A733_CE_BUSY);
     uint64_t now;
-    if (p->ops.now_us(p->cookie,&now)!=1 || now<p->last_now) return failed(p);
+    if (SS_STACK_LOAD(a733_ce_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1 || now<p->last_now) return failed(p);
     p->last_now=now;
     if (deadline<=now) return finish(p,A733_CE_INVALID);
     enum a733_clock_result token=a733_clock_token_status(p->registry,&p->token);
@@ -272,7 +273,7 @@ static enum a733_ce_result request(struct a733_ce *p,uint64_t deadline,unsigned 
     if (token!=A733_CLOCK_OK) return failed(p);
     p->config.deadline_us=deadline;
     if (p->stage==ADMIT) goto configure;
-    int lock=p->ops.enter(p->cookie,deadline);
+    int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,deadline);
     if (!lock) {if (!timely(p)) return failed(p);return finish(p,A733_CE_BUSY);}
     p->held=1;
     if (lock!=1 || !timely(p) || !clocks(p) || !task_health(p) ||
@@ -281,7 +282,7 @@ static enum a733_ce_result request(struct a733_ce *p,uint64_t deadline,unsigned 
         !bits(p,NS+0x18,UINT32_MAX,0) ||
         !bits(p,NS+0x10,0x8421,0)) return failed(p);
     if (!timely(p)) return failed(p);
-    p->ops.leave(p->cookie);p->held=0;
+    SS_STACK_LOAD(a733_ce_ops.leave, p->ops.leave)(p->cookie);p->held=0;
     if (!timely(p)) return failed(p);
     p->stage=PREPARE;
 configure:
@@ -354,7 +355,7 @@ enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *p)
     if (token==A733_CLOCK_BUSY) return finish(p,A733_CE_BUSY);
     if (token!=A733_CLOCK_OK) return failed(p);
     if (!p->key_clean_complete) {
-        int lock=p->ops.enter(p->cookie,p->config.deadline_us);
+        int lock=SS_STACK_LOAD(a733_ce_ops.enter, p->ops.enter)(p->cookie,p->config.deadline_us);
         if (!lock) {if (!timely(p)) return failed(p);return finish(p,A733_CE_BUSY);}
         p->held=1;
         if (lock!=1 || !timely(p)) return failed(p);
@@ -363,8 +364,8 @@ enum a733_ce_result a733_ce_cipher_clear_key(struct a733_ce *p)
         zero(p->memory->iv,sizeof(p->memory->iv));
         zero(p->memory->input,sizeof(p->memory->input));
         zero(p->memory->cipher_output,sizeof(p->memory->cipher_output));
-        if (p->ops.sync(p->cookie,p->memory,A733_CE_KEY_CLEAN)!=1 || !timely(p)) return failed(p);
-        p->ops.leave(p->cookie);p->held=0;
+        if (SS_STACK_LOAD(a733_ce_ops.sync, p->ops.sync)(p->cookie,p->memory,A733_CE_KEY_CLEAN)!=1 || !timely(p)) return failed(p);
+        SS_STACK_LOAD(a733_ce_ops.leave, p->ops.leave)(p->cookie);p->held=0;
         if (!timely(p)) return failed(p);
         p->key_clean_complete=1;
         token=a733_clock_token_status(p->registry,&p->token);

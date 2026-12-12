@@ -23,7 +23,7 @@ GATE_RUNS = [['--build', '{build:headset}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/cpu-return-spi.c', 'apps/os/cpu-return.h', 'apps/os/cpu-return-spi.h', 'apps/os/image-tables.c',
                 'checks/cpu-return-spi-table.py', 'platform/a733-smp-cached/irq_table.h',
                 'platform/a733-smp-cached/irq_table.c', 'platform/a733-smp-cached/memory.c',
-                'platform/a733-smp-cached/link.ld']
+                'platform/a733-smp-cached/link.ld', 'include/a733_cpu_continue.h']
 GIC, MONITOR, TABLES = 0x03400000, 0x42000000, 0x421f0000
 
 
@@ -42,9 +42,12 @@ def compile_image(args, profile, mutant=None):
     memory = (args.tree/'platform/a733-smp-cached/memory.c').read_text()
     start = memory.index('    for (unsigned i = 0; i < 512; ++i) {\n        uintptr_t a = 0x42000000')
     end_mapping = memory.index(';', memory.index('    a733_cached_el1_l2[16] = 0;', start))+1
-    mapping = memory[start:end_mapping]
+    backing_start = memory.index('    const uintptr_t stack_backing = ')
+    backing_end = memory.index('    if (a733_cpu_coherence_flush(stack_backing,', backing_start)
+    mapping = memory[backing_start:backing_end] + memory[start:end_mapping]
     handlers = sorted(set(re.findall(r',\s*([A-Za-z_]\w*)\s*}', declaration)))
-    fixture = '#include "os.h"\n#include "irq_table.h"\n#include "a733_smp_placement.h"\n#include "cpu-return-runtime.h"\n'
+    fixture = ('#include "os.h"\n#include "irq_table.h"\n#include "a733_smp_placement.h"\n'
+               '#include "cpu-return-runtime.h"\n#include "a733_cpu_continue.h"\n')
     fixture += '\n'.join('void '+name+'(void){}' for name in handlers) + '\n' + declaration + '\n'
     fixture += '''
 #define MONITOR_DATA __attribute__((section(".bss.a733_smp_monitor")))
@@ -55,6 +58,8 @@ uint64_t a733_smp_counter(void){return ++fixture_time;}
 #define TABLE __attribute__((section(".bss.a733_cached_tables"),aligned(4096)))
 uint64_t a733_cached_el3_l2[512] TABLE,a733_cached_el3_l3[512] TABLE;
 uint64_t a733_cached_el1_l1[512] TABLE,a733_cached_el1_l2[512] TABLE;
+unsigned char a733_cpu_el1_stacks[8*A733_CONTINUE_STACK_BYTES]
+    __attribute__((section(".bss.a733_os_el1_stacks"), aligned(4096)));
 extern unsigned char __tables_start[],__tables_end[];
 #define BIT(n) (UINT64_C(1)<<(n))
 void fixture_monitor_mapping(void){
@@ -100,6 +105,7 @@ SECTIONS {
  . = 0x41000000; .text : { *(.text*) }
  . = ALIGN(4096); .rodata : { *(.rodata*) }
  .monitor_bss 0x42005000 (NOLOAD) : ALIGN(128) { *(.bss.a733_smp_monitor) }
+ .os_el1_stacks (NOLOAD) : ALIGN(4096) { *(.bss.a733_os_el1_stacks) }
  .tables 0x421f0000 (NOLOAD) : ALIGN(4096) { __tables_start = .; *(.bss.a733_cached_tables) __tables_end = .; }
  .bss 0x41200000 (NOLOAD) : { *(.bss*) *(COMMON) }
  /DISCARD/ : { *(.comment) *(.note*) }
@@ -137,6 +143,9 @@ def run(path, profile, case):
         assert section['sh_type'] == 'SHT_NOBITS' and section['sh_flags'] & 3 == 3
         assert MONITOR <= snapshot['st_value'] < snapshot['st_value']+snapshot['st_size'] < TABLES
         assert not elf.get_section(symbols['os_return_irq_capacity']['st_shndx'])['sh_flags'] & 1
+        stack = symbols['a733_cpu_el1_stacks']
+        stack_start, stack_end = stack['st_value'], stack['st_value'] + stack['st_size']
+        assert MONITOR < stack_start < stack_end < TABLES and (stack_start | stack_end) % 4096 == 0
     u = machine()
     u.mem_map(0x41000000, 0x1400000)
     u.mem_map(GIC, 0x10000)
@@ -177,11 +186,17 @@ def run(path, profile, case):
         assert u.reg_read(UC_ARM64_REG_PC) == 0x423ff000, (case, 'instruction budget')
         return u.reg_read(UC_ARM64_REG_X0)
     invoke('fixture_monitor_mapping')
+    def monitor_pte(address):
+        return get(image.address('a733_cached_el3_l3')+(address-MONITOR)//4096*8, 8)
+
     def device(address):
         if not MONITOR <= address < TABLES:
             return False
-        pte = get(image.address('a733_cached_el3_l3')+(address-MONITOR)//4096*8, 8)
+        pte = monitor_pte(address)
         return pte & 3 == 3 and pte & ((7<<2)|(1<<5)) == 0
+
+    assert all(not monitor_pte(address) for address in range(stack_start, stack_end, 4096))
+    assert device(stack_start-1) and device(stack_end)
     assert all(device(address) for address in (snapshot['st_value'], snapshot['st_value']+snapshot['st_size']-1,
                                                image.address('saved_count'), 0x420dfff0))
     assert not get(image.address('a733_cached_el1_l2')+16*8, 8)

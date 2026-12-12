@@ -1,25 +1,92 @@
 --- continue.S
 +++ continue-os.S
-@@ -173,6 +173,22 @@
+@@ -173,6 +173,41 @@
      eret
  .Lel1:
-     // No stack or ordinary RAM access until enable and readback succeed.
+-    // No stack or ordinary RAM access until enable and readback succeed.
++    // Read only the uncached header before enable and readback. Keep the stack untouched.
 +    // The sealed session (apps/os/sealed.c): flush its Nonsecure alias with
 +    // translation off, so that the first cached read misses to DRAM. The
 +    // flush is stackless and keeps x20 to x25.
-+    adrp x0, __os_sealed_start
-+    add x0, x0, :lo12:__os_sealed_start
-+    adrp x1, __os_sealed_end
-+    add x1, x1, :lo12:__os_sealed_end
-+    sub x1, x1, x0
++    adrp x0, os_sealed
++    add x0, x0, :lo12:os_sealed
++    mov x1, #8
 +    mov x2, x22
 +    bl a733_cpu_coherence_flush
 +    cmp w0, #1
++    b.ne .Lsealed_flush_refused
++    adrp x1, os_sealed
++    ldr x1, [x1, :lo12:os_sealed]
++    adrp x0, __os_sealed_payload
++    add x0, x0, :lo12:__os_sealed_payload
++    mov x2, x22
++    bl a733_cpu_coherence_flush
++    cmp w0, #1
++    b.eq .Lsealed_flush_done
++.Lsealed_flush_refused:
 +#ifdef SUNSTONE_A733_FAULT_PAGE
-+    b.ne a733_cached_el1_fault
++    b a733_cached_el1_fault
 +#else
-+    b.ne a733_cached_cold_fault
++    b a733_cached_cold_fault
 +#endif
++.Lsealed_flush_done:
++    // The stack backing has no identity mapping once translation is on.
++    // Clean this continuation's Nonsecure physical slice before using it.
++    adrp x0, a733_cpu_el1_stacks
++    add x0, x0, :lo12:a733_cpu_el1_stacks
++    ldr x1, =A733_CONTINUE_STACK_BYTES
++    madd x0, x20, x1, x0
++    mov x2, x22
++    bl a733_cpu_coherence_flush
++    cmp w0, #1
++    b.ne .Lsealed_flush_refused
      adrp x0, a733_cached_el1_l1
      add x0, x0, :lo12:a733_cached_el1_l1
      mov x1, x22
+@@ -183,6 +218,23 @@
+ #else
+     b.ne a733_cached_cold_fault
+ #endif
++#include "os_memory_tables.h"
++    // Enable installed the alias tables. Neither the cold vectors nor any
++    // work above has accessed SP. Switch to the guarded alias before C.
++    ldr x2, =OS_EL1_STACK_BASE
++    ldr x3, =OS_EL1_STACK_STRIDE
++    add x4, x20, #1
++    madd x2, x3, x4, x2
++#ifdef SUNSTONE_A733_OS_STACK_WATERMARK
++    // Fill only the mapped stack, before the first access through SP.
++    ldr x5, =A733_CONTINUE_STACK_BYTES
++    sub x3, x2, x5
++    ldr x5, =OS_EL1_STACK_WATERMARK
++1:  str x5, [x3], #8
++    cmp x3, x2
++    b.lo 1b
++#endif
++    mov sp, x2
+     adrp x2, a733_cached_el1_vectors
+     add x2, x2, :lo12:a733_cached_el1_vectors
+     msr vbar_el1, x2
+@@ -253,4 +305,5 @@
+     ret
+ .global a733_cached_smc
++.type a733_cached_smc,%function
+ a733_cached_smc:
+     msr daifset, #15
+@@ -261,4 +314,5 @@
+     smc #0
+     b .Lpark
++.size a733_cached_smc,.-a733_cached_smc
+ // In fault-page builds every EL1 vector entry sets x2 = 0x100 | slot first.
+ .global a733_cached_cold_fault
+@@ -421,7 +475,10 @@
+     mov x1, x21
+     bl a733_smp_stop
++.type a733_cached_park,%function
++a733_cached_park:
+ .Lpark:
+     wfe
+     b .Lpark
++.size a733_cached_park,.-a733_cached_park
+ .Ldead:
+     b .Ldead

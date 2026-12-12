@@ -53,6 +53,7 @@ class Start:
         self.sealed = e.address('__os_sealed_start')
         assert self.sealed + len(session) <= e.address('__os_sealed_end')
         u.mem_write(self.sealed, session)
+        harness.seal_lifetime(u, e)
         self.calls = []
         self.names = {}
         for name, addrs in e.symbols.items():
@@ -125,6 +126,7 @@ class Start:
         reg('a733_counter_clock_now', lambda: (self.put(self.arg(1), NOW_US), self.returned(1)))
         reg('aarch64_device_translate', self.translate)
         reg('board_session_sealed', lambda: self.returned(self.sealed))
+        reg('os_session_sealed_bytes', lambda: self.returned(len(self.session)))
         reg('board_session_snapshot', lambda: self.returned(self.sealed))
         reg('platform_panic', self.panic)
         reg('board_fail_note', self.note)

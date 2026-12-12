@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "bt_hfp_ag.h"
 #include "bt_classic_memory.h"
 static uint64_t stamp(const struct bt_hfp_ag *q){return q->rfcomm->l2cap->acl->hci->transport.now;}
@@ -38,7 +39,7 @@ int bt_hfp_ag_init_calls(struct bt_hfp_ag *q,struct bt_rfcomm *r,const uint8_t *
         .phase=BT_HFP_AG_INITIALIZING};
     if(!external(&temp,p,7) || !external(&temp,q,sizeof(*q)))return -1;
     for(unsigned i=0;i<BT_RFCOMM_DATA;++i)if(r->tx[i].state!=BT_RFCOMM_FREE)return -1;
-    if(r->registry->authorize_service(r->registry->context,r->link,r->service_uuid,r->server)!=1)return -1;
+    if(SS_STACK_LOAD(bt_rfcomm_registry.authorize_service, r->registry->authorize_service)(r->registry->context,r->link,r->service_uuid,r->server)!=1)return -1;
     for(unsigned i=0;i<7;++i)temp.indicators[i]=temp.notified[i]=p[i];
     *q=temp;return 1;
 }

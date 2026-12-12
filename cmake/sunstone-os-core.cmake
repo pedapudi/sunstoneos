@@ -55,6 +55,7 @@ endif()
 option(SUNSTONE_A733_OS_CORE "Build the OS core without an application" OFF)
 option(SUNSTONE_A733_CPU_TOPOLOGY "Expose read-only topology and per-core architectural observations" OFF)
 option(SUNSTONE_A733_OS_HELLO "Build the hello-compute OS image" OFF)
+option(SUNSTONE_A733_OS_STACK_WATERMARK "Measure native EL1 stack writes and verify task guard translations" OFF)
 option(SUNSTONE_A733_OS_RESIDENT_STOP_ON_FINISH
   "Diagnostic resident image: stop watchdog renewal when the application finishes" OFF)
 option(SUNSTONE_A733_HW_FACTS "Record the hardware facts table on every core before the scheduler (docs/hardware/a733-facts-probe.md)" OFF)
@@ -165,6 +166,8 @@ set(os_build "${CMAKE_CURRENT_BINARY_DIR}/os-image")
 file(MAKE_DIRECTORY "${os_build}")
 get_target_property(os_sources sunstone-a733-board SOURCES)
 list(REMOVE_ITEM os_sources "$<TARGET_OBJECTS:a733-board-usb2-host>"
+  "${os_root}/network/allocator.c" "${FREERTOS_DIR}/portable/MemMang/heap_5.c"
+  "${os_root}/platform/a733/memory_reservations.c" "${os_root}/platform/a733/memory_uncached.c"
   "${board_build}/boot-host-irq.c" "${board_build}/boot-supervised.c" "${board_build}/boot.c" "${board_build}/build-id.c"
   "${os_root}/apps/board/admission.c" "${os_root}/apps/board/identity.c"
   "${os_root}/apps/board/client.c" "${os_root}/apps/board/usb0.c" "${os_root}/apps/board/session.c")
@@ -180,12 +183,12 @@ list(REMOVE_ITEM os_sources "${storage_build}/continue.S")
 list(APPEND os_sources "${os_build}/continue.S")
 # Retained per-core fault records and their previous-boot report
 # (docs/fault-capture.md); SUNSTONE_A733_FAULT_PAGE enables them.
-set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c
+set(os_added apps/os/admission.c apps/os/lifetime.c apps/os/sealed.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
   runtime/obs.c runtime/obs-account.c runtime/obs-log.c apps/os/obs-registry.c apps/os/obs-devices.c
   apps/os/obs-accel.c apps/os/obs-owner-stats.c apps/os/obs-log.c apps/os/net-observe.c
   kernel/umem/umem_policy.c arch/aarch64/umem_cpu.c
   runtime/cpu_topology_app.c
-  apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
+  apps/os/usb-service.c apps/os/large.c apps/os/large_load.c apps/os/memory.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/appmem/app_region.c kernel/appmem/large_admit.c kernel/umem/umem.c apps/os/application.c apps/os/session.c apps/os/grants.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
   apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
@@ -197,13 +200,29 @@ endif()
 set(os_patches "${os_root}/apps/os/boot.patch" "${os_root}/apps/os/continue-sealed.patch" "${os_root}/apps/os/vectors.patch")
 set(os_link_base "${storage_build}/link.ld")
 if(SUNSTONE_A733_OS_USB_CLASSES)
-  list(REMOVE_ITEM os_sources "${os_root}/platform/a733/memory_uncached.c")
   list(APPEND os_added apps/os/usb-memory.c)
 endif()
 # The sealed session's section, last in the read-only CODE block (apps/os/sealed.c).
 apply_build_patch("${os_build}/link-os.ld" "${os_link_base}" "${os_root}/apps/os/sealed-link.patch")
 list(APPEND os_patches "${os_root}/apps/os/sealed-link.patch")
 set(os_generated "${os_build}/boot.c" "${os_build}/continue-sealed.S" "${os_build}/continue.S")
+set(os_tinyusb_sources "${TINYUSB_DIR}/src/device/usbd.c"
+    "${TINYUSB_DIR}/src/osal/osal.h" "${TINYUSB_DIR}/src/osal/osal_none.h")
+set(os_tinyusb_units "${os_build}/usbd-stack.c"
+    "${os_build}/sunstone_usbd_osal.h" "${os_build}/sunstone_usbd_osal_none.h")
+set(os_tinyusb_patches "${os_root}/patches/tinyusb-stack-usbd.patch"
+    "${os_root}/patches/tinyusb-stack-osal.patch" "${os_root}/patches/tinyusb-stack-osal-none.patch")
+foreach(index RANGE 0 2)
+  list(GET os_tinyusb_sources ${index} original)
+  list(GET os_tinyusb_units ${index} generated)
+  list(GET os_tinyusb_patches ${index} patch)
+  apply_build_patch("${generated}" "${original}" "${patch}")
+endforeach()
+list(REMOVE_ITEM os_sources "${TINYUSB_DIR}/src/device/usbd.c")
+list(APPEND os_sources "${os_build}/usbd-stack.c")
+list(APPEND os_generated ${os_tinyusb_units})
+list(APPEND os_external_inputs ${os_tinyusb_sources})
+list(APPEND os_patches ${os_tinyusb_patches})
 # The radio station is in every image: the board's own radio composition serves the radio workloads, and the session
 # grants it with the radio device (apps/os/session.c). Its owner and client report resident progress through the
 # patched main.c.
@@ -270,7 +289,8 @@ list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wal
   network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
   network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
   drivers/net/aic8800_frame_trace.c)
-set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c)
+set(lwip_patched_sources core/dns.c core/netif.c core/pbuf.c core/raw.c core/udp.c
+  core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c netif/ethernet.c)
 foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
     core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
     core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c netif/ethernet.c)
@@ -682,6 +702,8 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   endif()
   if(SUNSTONE_A733_OS_SD_WRITE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_FILES=1)
+  else()
+    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SSH_NO_FILE_PROVIDER=1)
   endif()
   if(SUNSTONE_SSH_PROFILE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_PROFILE=1)
@@ -691,17 +713,16 @@ endif()
 add_library(sunstone-os-settings INTERFACE)
 foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_FEATURES LINK_OPTIONS LINK_LIBRARIES)
   get_target_property(value sunstone-a733-board ${property})
+  if(property STREQUAL "COMPILE_DEFINITIONS")
+    list(REMOVE_ITEM value SUNSTONE_BOARD_RADIO_HEAP=1)
+  endif()
   if(NOT value STREQUAL "value-NOTFOUND")
     set_property(TARGET sunstone-a733-os-core PROPERTY ${property} "${value}")
   endif()
 endforeach()
 get_target_property(os_links sunstone-a733-os-core LINK_OPTIONS)
-if(SUNSTONE_A733_OS_USB_CLASSES)
-  list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,|__uncached_pool_size")
-else()
-  list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,")
-endif()
-list(APPEND os_links "-Wl,-T,${os_build}/link-os.ld")
+list(FILTER os_links EXCLUDE REGEX "^-Wl,-T,|__uncached_pool_size|__device_pool_size")
+list(APPEND os_links "-Wl,-T,${os_build}/link-os.ld" -Wl,--discard-locals)
 set_property(TARGET sunstone-a733-os-core PROPERTY LINK_OPTIONS "${os_links}")
 get_target_property(os_includes sunstone-a733-os-core INCLUDE_DIRECTORIES)
 list(REMOVE_ITEM os_includes "${os_root}/runtime/include" "${SUNSTONE_NETWORK_C_HEADERS}")
@@ -734,9 +755,12 @@ if(SUNSTONE_A733_OS_USB_CLASSES)
     target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
   endif()
 endif()
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
+target_compile_options(sunstone-a733-os-core PRIVATE "$<$<COMPILE_LANGUAGE:C>:-fstack-size-section>")
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_NATIVE_PASSIVE_IDLE_STACK=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
+  SUNSTONE_STACK_CALLBACK_METADATA=1
   SUNSTONE_A733_OS_HEADSET_IRQ=1
   SUNSTONE_CRUMBS=1
+  "$<$<BOOL:${SUNSTONE_A733_OS_STACK_WATERMARK}>:SUNSTONE_A733_OS_STACK_WATERMARK=1>"
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
   SUNSTONE_DEADLINE_IMAGE_SLOTS=1
   SUNSTONE_IMAGE_TASK_COUNTS=1
@@ -781,7 +805,8 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_SYSINFO_LOG=1
   SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
   "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
-target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
+target_compile_definitions(a733-board-usb2-host PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_STACK_CALLBACK_METADATA=1)
+target_compile_options(a733-board-usb2-host PRIVATE -fstack-size-section)
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
 endif()

@@ -104,8 +104,8 @@
 +    // in RTC words, interrupts masked by the exception, all registers kept.
 +    // Stored only under the returning lifetime (the sealed copy).
 +    stp x2, x3, [sp, #-16]!
-+    adrp x2, os_sealed+OS_SEALED_LIFETIME_OFFSET
-+    ldr w2, [x2, :lo12:os_sealed+OS_SEALED_LIFETIME_OFFSET]
++    adrp x2, os_crumb_lifetime
++    ldr w2, [x2, :lo12:os_crumb_lifetime]
 +    cmp w2, #OS_LIFETIME_RETURN_WORD
 +    b.ne 1f
 +    ldp x0, x1, [sp, #16]
@@ -129,8 +129,8 @@
 +    // under the returning and resident lifetimes (the sealed copy).
 +    stp x2, x3, [sp, #-16]!
 +    stp x4, x5, [sp, #-16]!
-+    adrp x3, os_sealed+OS_SEALED_LIFETIME_OFFSET
-+    ldr w3, [x3, :lo12:os_sealed+OS_SEALED_LIFETIME_OFFSET]
++    adrp x3, os_crumb_lifetime
++    ldr w3, [x3, :lo12:os_crumb_lifetime]
 +    cmp w3, #OS_LIFETIME_RETURN_WORD
 +    b.eq .Lfail_lifetime
 +    cmp w3, #OS_LIFETIME_RESIDENT_WORD
@@ -188,8 +188,8 @@
 +    // reason, only while FAULT is clear (a fault keeps its record): ESR the payload bytes, FAR its first word, then ELR
 +    // the marker. Stored under the returning and resident lifetimes (the sealed copy).
 +    stp x2, x3, [sp, #-16]!
-+    adrp x3, os_sealed+OS_SEALED_LIFETIME_OFFSET
-+    ldr w3, [x3, :lo12:os_sealed+OS_SEALED_LIFETIME_OFFSET]
++    adrp x3, os_crumb_lifetime
++    ldr w3, [x3, :lo12:os_crumb_lifetime]
 +    cmp w3, #OS_LIFETIME_RETURN_WORD
 +    b.eq 3f
 +    cmp w3, #OS_LIFETIME_RESIDENT_WORD
@@ -211,8 +211,8 @@
 +.Lqualification:
 +    // The returning lifetime's terminal. In any other lifetime the call is
 +    // not one of these and goes on to the kernel's handler.
-+    adrp x0, os_sealed+OS_SEALED_LIFETIME_OFFSET
-+    ldr w0, [x0, :lo12:os_sealed+OS_SEALED_LIFETIME_OFFSET]
++    adrp x0, os_crumb_lifetime
++    ldr w0, [x0, :lo12:os_crumb_lifetime]
 +    cmp w0, #OS_LIFETIME_RETURN_WORD
 +    ldp x0, x1, [sp], #16
 +    b.ne FreeRTOS_SWI_Handler
@@ -227,8 +227,8 @@
 +    // from an EL0 task that was open to the scheduler and returns the task
 +    // to EL0 on a reserved stack (apps/os/cpu-return-el0.S); it returns here
 +    // for any other exception. Any other lifetime goes on to the fault record.
-+    adrp x16, os_sealed+OS_SEALED_LIFETIME_OFFSET
-+    ldr w16, [x16, :lo12:os_sealed+OS_SEALED_LIFETIME_OFFSET]
++    adrp x16, os_crumb_lifetime
++    ldr w16, [x16, :lo12:os_crumb_lifetime]
 +    cmp w16, #OS_LIFETIME_RETURN_WORD
 +    b.ne .Lsync_fault_record
 +    mrs x3, mpidr_el1

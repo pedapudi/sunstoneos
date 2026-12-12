@@ -1,4 +1,5 @@
 #include "fat32_ro.h"
+#include "sunstone_stack_callbacks.h"
 #include <string.h>
 
 #define SECTOR 512u
@@ -14,7 +15,7 @@ static uint32_t le32(const uint8_t *p) { return le16(p) | le16(p + 2) << 16; }
 static int rd(struct fat32 *f, uint64_t sector, uint32_t count, uint8_t *buffer)
 {
     if (!count || sector > f->device.sectors || count > f->device.sectors - sector) return 0;
-    return f->device.read(f->device.context, sector, count, buffer) == 1;
+    return SS_STACK_CALL(fat32_device.read, f->device.read)(f->device.context, sector, count, buffer) == 1;
 }
 
 int fat32_mount(struct fat32 *f, const struct fat32_device *d, uint64_t base, uint64_t sectors)
@@ -294,17 +295,17 @@ int fat32_stream(struct fat32 *f, const struct fat32_file *file, const struct fa
     int r = fat32_cursor_next(f, &cursor, buffer_sectors, &sector, &sectors, &bytes);
     if (r <= 0) return r;
     unsigned k = 0;
-    if (a->submit(a->context, sector, sectors, buffers[0]) != 1) return FAT32_IO;
+    if (SS_STACK_CALL(fat32_async.submit, a->submit)(a->context, sector, sectors, buffers[0]) != 1) return FAT32_IO;
     for (;;) {
         int p;
-        while ((p = a->poll(a->context)) == 0) {}
+        while ((p = SS_STACK_CALL(fat32_async.poll, a->poll)(a->context)) == 0) {}
         if (p < 0) return FAT32_IO;
         uint64_t done_bytes = bytes;
         /* The device is idle: look up the next extent, then start it before consuming this buffer. */
         r = fat32_cursor_next(f, &cursor, buffer_sectors, &sector, &sectors, &bytes);
         if (r < 0) return r;
-        if (r == 1 && a->submit(a->context, sector, sectors, buffers[k ^ 1]) != 1) return FAT32_IO;
-        if (sink->consume(sink->context, buffers[k], done_bytes, offset) != 1) return FAT32_IO;
+        if (r == 1 && SS_STACK_CALL(fat32_async.submit, a->submit)(a->context, sector, sectors, buffers[k ^ 1]) != 1) return FAT32_IO;
+        if (SS_STACK_CALL(fat32_sink.consume, sink->consume)(sink->context, buffers[k], done_bytes, offset) != 1) return FAT32_IO;
         offset += done_bytes;
         if (r == 0) return offset == file->size ? FAT32_OK : FAT32_TRUNCATED;
         k ^= 1;

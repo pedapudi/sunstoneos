@@ -1,5 +1,6 @@
 #ifndef SUNSTONE_RADIO_TIMELINE_H
 #define SUNSTONE_RADIO_TIMELINE_H
+#include "sunstone_stack_callbacks.h"
 #include <stdint.h>
 #include <string.h>
 /* The radio data path's event timeline, kept permanently so a long gap can be read from the events around it rather
@@ -157,9 +158,9 @@ struct radio_timeline {
 };
 static inline void radio_timeline_start(struct radio_timeline *t,uint64_t (*now_us)(void))
 {
-    memset(t,0,sizeof(*t));t->now_us=now_us;t->origin_us=now_us();t->stream_origin_us=UINT32_MAX;t->started=1;
+    memset(t,0,sizeof(*t));t->now_us=now_us;t->origin_us=SS_STACK_CALL(radio_timeline.now_us, now_us)();t->stream_origin_us=UINT32_MAX;t->started=1;
 }
-static inline uint32_t radio_timeline_us(const struct radio_timeline *t){return (uint32_t)(t->now_us()-t->origin_us);}
+static inline uint32_t radio_timeline_us(const struct radio_timeline *t){return (uint32_t)(SS_STACK_LOAD(radio_timeline.now_us, t->now_us)()-t->origin_us);}
 /* The oldest event the ring still holds whole. */
 static inline uint32_t radio_timeline_oldest(uint32_t head)
 { return head>RADIO_TIMELINE_EVENTS-RADIO_TIMELINE_MARGIN?head-(RADIO_TIMELINE_EVENTS-RADIO_TIMELINE_MARGIN):0u; }

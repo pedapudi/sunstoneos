@@ -312,6 +312,7 @@ def flat_runtime(image):
                     '.contract': (0x42004000, 0x42005000),
                     '.monitor_bss': (0x42005000, 0x421f0000),
                     '.boot_stack': (0x42005000, 0x421f0000),
+                    '.os_el1_stacks': (0x42005000, 0x421f0000),
                     '.tables': (0x421f0000, 0x42200000)}
     occupied = []
     for section in allocated:
@@ -326,6 +327,8 @@ def flat_runtime(image):
                 valid = valid and low == start
             elif section.name == '.boot_stack':
                 valid = valid and low % 4096 == 0 and high - low == 16384
+            elif section.name == '.os_el1_stacks':
+                valid = valid and low % 4096 == 0 and high % 4096 == 0
             elif section.name == '.tables':
                 valid = valid and low == start
             require(valid, 'Invalid fixed runtime reservation: ' + section.name)

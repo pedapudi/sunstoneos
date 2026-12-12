@@ -1,3 +1,4 @@
+#include <sunstone_stack_callbacks.h>
 #include "a733_mmc_platform.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
@@ -33,7 +34,7 @@ static int outside(const struct a733_mmc_platform *p,const void *v,size_t n)
         p->config.dma_slots*sizeof(*p->config.dma),v,n))&&a733_ranges_disjoint(p,sizeof(*p),v,n)&&a733_clock_storage_disjoint(p->clocks,v,n)&&
         a733_ranges_disjoint(p->pins,sizeof(*p->pins),v,n)&&a733_rail_storage_disjoint(p->rails,v,n)&&
         a733_ranges_disjoint(p->pmic,sizeof(*p->pmic),v,n)&&
-        a733_gpu_resources_storage_disjoint(p->rails->binding.gpu,v,n)&&p->ops.outside(p->cookie,v,n)==1&&a733_pmic_outside(p->pmic,v,n)==1;
+        a733_gpu_resources_storage_disjoint(p->rails->binding.gpu,v,n)&&SS_STACK_CALL(a733_mmc_platform_ops.outside, p->ops.outside)(p->cookie,v,n)==1&&a733_pmic_outside(p->pmic,v,n)==1;
 }
 int a733_mmc_platform_scopes(const struct a733_mmc_platform_config *c,a733_clock_mask_t *out)
 {
@@ -58,7 +59,7 @@ static enum a733_mmc_platform_result fail_at(struct a733_mmc_platform *p,unsigne
 {
     if(!p->fault_line)p->fault_line=(uint16_t)line;
     p->fault=1;
-    if(p->held){p->ops.retain(p->cookie);p->held=0;}
+    if(p->held){SS_STACK_CALL(a733_mmc_platform_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if(p->clock.id&&!p->clock_retained) {
         /* This controller's fault retains this controller's clock token, not the shared registry: the thermal service and every other
          * owner keep their tokens. The controller's pins, rail and the register lock are retained below as before. */
@@ -79,7 +80,7 @@ static enum a733_mmc_platform_result fail_at(struct a733_mmc_platform *p,unsigne
 static int timely_until(struct a733_mmc_platform *p,uint64_t deadline)
 {
     uint64_t now;
-    if((p->update&&!UPDATE_ALIVE(p->update))||p->ops.now_us(p->cookie,&now)!=1||
+    if((p->update&&!UPDATE_ALIVE(p->update))||SS_STACK_CALL(a733_mmc_platform_ops.now_us, p->ops.now_us)(p->cookie,&now)!=1||
        !a733_monotonic_advance(now,&p->last_now)){if(!p->fault_why)p->fault_why=3;return 0;}
     if(now>=p->config.lifetime_deadline_us){if(!p->fault_why)p->fault_why=2;return 0;}
     if(now>=deadline){if(!p->fault_why)p->fault_why=1;return 0;}
@@ -111,13 +112,13 @@ static void core_failure(struct a733_mmc_platform *p)
 
 static enum a733_mmc_platform_result finish(struct a733_mmc_platform *p,enum a733_mmc_platform_result r)
 {
-    if(p->held){p->ops.leave(p->cookie);p->held=0;}
+    if(p->held){SS_STACK_CALL(a733_mmc_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
     atomic_store_explicit(&p->busy,0,memory_order_release);return r;
 }
 static int lock(struct a733_mmc_platform *p)
 {
     if(!timely(p))return -1;
-    int r=p->ops.enter(p->cookie,p->deadline);
+    int r=SS_STACK_CALL(a733_mmc_platform_ops.enter, p->ops.enter)(p->cookie,p->deadline);
     if(!r)return timely(p)?0:-1;
     if(r!=1)return -1;
     p->held=1;return timely(p)?1:-1;
@@ -125,13 +126,19 @@ static int lock(struct a733_mmc_platform *p)
 static int rd(struct a733_mmc_platform *p,uintptr_t a,uint32_t *v)
 {
     if(!timely(p))return 0;
-    if(p->ops.read(p->cookie,a,v)!=1){if(!p->refused)p->refused=a>=p->base&&a<=p->base+0x300?(uint16_t)(((a-p->base)>>2)+1):0xff;return 0;}
+    if(SS_STACK_CALL(a733_mmc_platform_ops.read, p->ops.read)(p->cookie,a,v)!=1){
+        if(!p->refused)p->refused=a>=p->base&&a<=p->base+0x300?(uint16_t)(((a-p->base)>>2)+1):0xff;
+        return 0;
+    }
     return timely(p);
 }
 static int wr(struct a733_mmc_platform *p,uintptr_t a,uint32_t v)
 {
     if(!timely(p))return 0;
-    if(p->ops.write(p->cookie,a,v)!=1){if(!p->refused)p->refused=a>=p->base&&a<=p->base+0x300?(uint16_t)(((a-p->base)>>2)+1):0xff;return 0;}
+    if(SS_STACK_CALL(a733_mmc_platform_ops.write, p->ops.write)(p->cookie,a,v)!=1){
+        if(!p->refused)p->refused=a>=p->base&&a<=p->base+0x300?(uint16_t)(((a-p->base)>>2)+1):0xff;
+        return 0;
+    }
     return timely(p);
 }
 static int update(struct a733_mmc_platform *p,uintptr_t a,uint32_t mask,uint32_t expected,uint32_t bits)
@@ -271,7 +278,7 @@ static enum a733_mmc_platform_result attempt_failure(struct a733_mmc_platform *p
     /* Pin admission takes the same register lock as the core. Check all
      * providers under the caller lifetime before offering a restart.
      * The expired attempt remains closed to hardware access. */
-    if(p->held){p->ops.leave(p->cookie);p->held=0;}
+    if(p->held){SS_STACK_CALL(a733_mmc_platform_ops.leave, p->ops.leave)(p->cookie);p->held=0;}
     int r=live_until(p,p->config.lifetime_deadline_us);
     if(!r)return A733_MMC_BUSY;
     return r>0&&expire_attempt(p)?A733_MMC_ERROR:fail(p);
@@ -309,7 +316,7 @@ static int supply_poll(struct a733_mmc_platform *p)
 /* Core callbacks execute only within one admitted, mutex-held poll. Pin and
  * shared-manager methods are never called recursively through these callbacks. */
 static int core_guard(struct a733_mmc_platform *p)
-{return p->core_call&&p->held&&!p->fault&&!atomic_load_explicit(&p->clocks->failed,memory_order_acquire)&&(!p->update||UPDATE_ALIVE(p->update))&&p->ops.current(p->cookie)==1&&timely(p);}
+{return p->core_call&&p->held&&!p->fault&&!atomic_load_explicit(&p->clocks->failed,memory_order_acquire)&&(!p->update||UPDATE_ALIVE(p->update))&&SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)==1&&timely(p);}
 static int core_read(void *v,uint32_t off,uint32_t *out)
 {struct a733_mmc_platform *p=v;int ok=core_guard(p)&&rd(p,p->base+off,out);if(!ok)core_failure(p);return ok;}
 /* The IDMAC registers take only the values of a DMA read, and only with a
@@ -348,23 +355,23 @@ static int core_dma_sync(void *v,uint8_t *buffer,size_t bytes,unsigned phase)
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&p->config.dma&&buffer==p->core.borrowed&&bytes==p->core.borrowed_bytes&&
         (phase==SUNXI_MMC_DMA_BEFORE||phase==SUNXI_MMC_DMA_AFTER)&&
-        p->ops.dma_sync(p->cookie,buffer,bytes,phase)==1&&timely(p);
+        SS_STACK_CALL(a733_mmc_platform_ops.dma_sync, p->ops.dma_sync)(p->cookie,buffer,bytes,phase)==1&&timely(p);
     if(!ok)core_failure(p);return ok;
 }
 static int core_barrier(void *v)
-{struct a733_mmc_platform *p=v;int ok=core_guard(p)&&p->ops.barrier(p->cookie)==1&&timely(p);if(!ok)core_failure(p);return ok;}
+{struct a733_mmc_platform *p=v;int ok=core_guard(p)&&SS_STACK_CALL(a733_mmc_platform_ops.barrier, p->ops.barrier)(p->cookie)==1&&timely(p);if(!ok)core_failure(p);return ok;}
 static int core_read_fifo(void *v,uint32_t *words,unsigned n)
 {
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&n&&n<=SUNXI_MMC_FIFO_WORDS&&
-        p->ops.read_fifo(p->cookie,p->base+SUNXI_SMHC_FIFO,words,n)==1&&timely(p);
+        SS_STACK_CALL(a733_mmc_platform_ops.read_fifo, p->ops.read_fifo)(p->cookie,p->base+SUNXI_SMHC_FIFO,words,n)==1&&timely(p);
     if(!ok)core_failure(p);return ok;
 }
 static int core_write_fifo(void *v,const uint32_t *words,unsigned n)
 {
     struct a733_mmc_platform *p=v;
     int ok=core_guard(p)&&n&&n<=SUNXI_MMC_FIFO_WORDS&&
-        p->ops.write_fifo(p->cookie,p->base+SUNXI_SMHC_FIFO,words,n)==1&&timely(p);
+        SS_STACK_CALL(a733_mmc_platform_ops.write_fifo, p->ops.write_fifo)(p->cookie,p->base+SUNXI_SMHC_FIFO,words,n)==1&&timely(p);
     if(!ok)core_failure(p);return ok;
 }
 static int core_now(void *v,uint64_t *out)
@@ -454,7 +461,7 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
        !a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||!a733_clock_storage_disjoint(clocks,p,sizeof(*p))||
        !a733_ranges_disjoint(p,sizeof(*p),pins,sizeof(*pins))||!a733_rail_storage_disjoint(rails,p,sizeof(*p))||
        !a733_ranges_disjoint(p,sizeof(*p),pmic,sizeof(*pmic))||
-       !a733_gpu_resources_storage_disjoint(rails->binding.gpu,p,sizeof(*p))||o->outside(cookie,p,sizeof(*p))!=1)
+       !a733_gpu_resources_storage_disjoint(rails->binding.gpu,p,sizeof(*p))||SS_STACK_CALL(a733_mmc_platform_ops.outside, o->outside)(cookie,p,sizeof(*p))!=1)
         return INIT_REFUSAL(A733_MMC_INIT_ALIAS);
     if(c->dma) {
         uintptr_t a=(uintptr_t)c->dma;
@@ -467,7 +474,7 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
            !a733_rail_storage_disjoint(rails,(const void *)a,n)||
            !a733_ranges_disjoint(pmic,sizeof(*pmic),(const void *)a,n)||
            !a733_gpu_resources_storage_disjoint(rails->binding.gpu,(const void *)a,n)||
-           a733_pmic_outside(pmic,(const void *)a,n)!=1||o->outside(cookie,(const void *)a,n)!=1)
+           a733_pmic_outside(pmic,(const void *)a,n)!=1||SS_STACK_CALL(a733_mmc_platform_ops.outside, o->outside)(cookie,(const void *)a,n)!=1)
             return INIT_REFUSAL(A733_MMC_INIT_DMA_ALIAS);
     }else if(c->dma_slots)return INIT_REFUSAL(A733_MMC_INIT_DMA_ADDRESS);
     unsigned sd=c->kind==SUNXI_MMC_SD,count=sd?7:12,bank=sd?A733_PIN_F:A733_PIN_C;
@@ -491,9 +498,14 @@ uint64_t a733_mmc_platform_init_report(struct a733_mmc_platform *p,const struct 
     *p=(struct a733_mmc_platform){.config=*c,.ops=*o,.cookie=cookie,.clocks=clocks,.pins=pins,
         .rails=rails,.pmic=pmic,.power=identity,.shared=shared,.deadline=c->deadline_us,
         .base=A733_MMC_BASE(slot),.module=A733_MMC_MODULE(slot),.bus=A733_MMC_BUS(slot),.running_module=0x8000001d};
-    struct sunxi_mmc_config cfg={{core_read,core_write,core_barrier,core_now,core_admit,core_retained,core_sd_module,
-        core_read_fifo,core_write_fifo,c->sd_profile==SUNXI_MMC_SD_UHS_SDR104?core_sd_signal:NULL,
-        c->dma?core_dma_sync:NULL},
+    struct sunxi_mmc_config cfg={{
+        SS_STACK_BIND(sunxi_mmc_ops.read32, core_read), SS_STACK_BIND(sunxi_mmc_ops.write32, core_write),
+        SS_STACK_BIND(sunxi_mmc_ops.barrier, core_barrier), SS_STACK_BIND(sunxi_mmc_ops.now_us, core_now),
+        SS_STACK_BIND(sunxi_mmc_ops.admit, core_admit), SS_STACK_BIND(sunxi_mmc_ops.retained, core_retained),
+        SS_STACK_BIND(sunxi_mmc_ops.sd_module, core_sd_module), SS_STACK_BIND(sunxi_mmc_ops.read_fifo, core_read_fifo),
+        SS_STACK_BIND(sunxi_mmc_ops.write_fifo, core_write_fifo),
+        c->sd_profile==SUNXI_MMC_SD_UHS_SDR104?SS_STACK_BIND(sunxi_mmc_ops.sd_signal, core_sd_signal):NULL,
+        c->dma?SS_STACK_BIND(sunxi_mmc_ops.dma_sync, core_dma_sync):NULL},
         p,(uintptr_t)p,c->kind,800000,c->voltage_mask,c->sd_profile,c->dma,c->dma_slots,
 #ifndef SUNXI_MMC_READ_ONLY
         p->update_snapshot,sizeof p->update_snapshot,
@@ -552,7 +564,7 @@ static enum a733_mmc_platform_result metadata(struct a733_mmc_platform *p)
         p->stage=ADMIT;return A733_MMC_PENDING;
     }
     if(p->stage==ADMIT) {
-        int r=p->ops.admit(p->cookie,&p->config,&p->clock);
+        int r=SS_STACK_CALL(a733_mmc_platform_ops.admit, p->ops.admit)(p->cookie,&p->config,&p->clock);
         if((r!=0&&r!=1)||!timely(p))return fail(p);
         if(r==1)p->stage=SUPPLIES;
         return A733_MMC_PENDING;
@@ -675,7 +687,7 @@ static enum a733_mmc_platform_result poll_owned(struct a733_mmc_platform *p,stru
     if(!p||!p->initialized||p->update!=owner)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
-    if(p->ops.current(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
+    if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
     if(p->stage>READY)return finish(p,A733_MMC_INVALID);
     if(p->stage==READY&&p->core.state==SUNXI_MMC_READY)return finish(p,A733_MMC_READY);
     if(p->stage==READY&&p->core.state==SUNXI_MMC_DONE)return finish(p,A733_MMC_COMPLETE);
@@ -707,7 +719,7 @@ static enum a733_mmc_platform_result command(struct a733_mmc_platform *p,unsigne
     if(!p||!p->initialized||p->update!=owner||!out||!outside(p,out,bytes)||!deadline||deadline>p->config.lifetime_deadline_us)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
-    if(p->ops.current(p->cookie)!=1||p->stage!=READY||
+    if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1||p->stage!=READY||
        (operation==1?p->core.state!=SUNXI_MMC_DONE:p->core.state!=SUNXI_MMC_READY)||
        (p->core.borrowed&&!a733_ranges_disjoint(out,bytes,p->core.borrowed,p->core.borrowed_bytes)))return finish(p,A733_MMC_INVALID);
     if(operation==0||operation==3||operation==5) {
@@ -799,7 +811,7 @@ int a733_mmc_platform_update_bind(struct a733_mmc_platform *p,struct a733_storag
     int dma_ok=!p->config.dma||(p->config.kind==SUNXI_MMC_SD&&
         p->config.sd_profile==SUNXI_MMC_SD_HIGH_SPEED4&&!((uintptr_t)u->readback&63u)&&
         (uint64_t)(uintptr_t)u->readback<=(UINT64_C(1)<<34)-sizeof(u->readback));
-    int ok=!p->update&&dma_ok&&!p->fault&&p->stage==READY&&p->core.state==SUNXI_MMC_READY&&p->ops.current(p->cookie)==1;
+    int ok=!p->update&&dma_ok&&!p->fault&&p->stage==READY&&p->core.state==SUNXI_MMC_READY&&SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)==1;
     if(ok)p->update=u;
     atomic_store_explicit(&p->busy,0,memory_order_release);return ok;
 }
@@ -832,7 +844,7 @@ enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform 
 {
     if(!p||!p->initialized)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
-    if(p->update||p->ops.current(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
+    if(p->update||SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return finish(p,A733_MMC_INVALID);
     (void)fail(p);
     enum a733_mmc_platform_result r=
         ((p->clock.id&&!p->clock_retained)||(p->rail.id&&!p->rail_retained))?
@@ -858,7 +870,7 @@ int a733_mmc_platform_irq(struct a733_mmc_platform *p,int enable)
      * refuses while the mode is on (the third write session on 3-3 stopped there: its owner could not clear the mode with the core faulted). */
     if(p&&p->initialized&&!enable){p->irq_mode=0;return 1;}
     if(!p||!p->initialized||p->update||p->config.kind!=SUNXI_MMC_SD||p->stage!=READY||p->fault||
-       p->core.state!=SUNXI_MMC_READY||p->core.borrowed||p->ops.current(p->cookie)!=1)return 0;
+       p->core.state!=SUNXI_MMC_READY||p->core.borrowed||SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1)return 0;
     p->irq_mode=enable?1u:0u;return 1;
 }
 enum a733_mmc_platform_result a733_mmc_platform_restart(struct a733_mmc_platform *p,uint64_t deadline,unsigned ceiling,enum sunxi_mmc_mode_reason why)
@@ -867,7 +879,7 @@ enum a733_mmc_platform_result a733_mmc_platform_restart(struct a733_mmc_platform
        deadline>p->config.lifetime_deadline_us)return A733_MMC_INVALID;
     if(!enter_api(p))return A733_MMC_BUSY;
     if(p->fault)return finish(p,fail(p));
-    if(p->irq_mode||p->ops.current(p->cookie)!=1||p->stage!=READY||p->signal==1||p->signal==3||(p->core.borrowed&&p->core.state!=SUNXI_MMC_FAULT)||
+    if(p->irq_mode||SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1||p->stage!=READY||p->signal==1||p->signal==3||(p->core.borrowed&&p->core.state!=SUNXI_MMC_FAULT)||
        (p->core.state!=SUNXI_MMC_READY&&!sunxi_mmc_recoverable(&p->core)))return finish(p,A733_MMC_INVALID);
     p->deadline=deadline;
     p->core_call=1;int ok=sunxi_mmc_restart(&p->core,ceiling,why,deadline);p->core_call=0;
@@ -911,7 +923,7 @@ enum a733_mmc_platform_result a733_mmc_platform_close(struct a733_mmc_platform *
     if(p->fault)return finish(p,fail(p));
     if(p->irq_mode)return finish(p,A733_MMC_INVALID);          /* the owner masks the interrupt and clears irq mode first */
     /* A UHS-I lifetime closes with the bank put back at 3.3 V (stage CLOSE_WAIT, after the card clock is off); the card stays at 1.8 V. */
-    if(p->ops.current(p->cookie)!=1||p->signal==1||p->stage<READY||p->stage==CLOSED||
+    if(SS_STACK_CALL(a733_mmc_platform_ops.current, p->ops.current)(p->cookie)!=1||p->signal==1||p->stage<READY||p->stage==CLOSED||
        !close_ready(p)||(p->stage>READY&&p->deadline!=deadline))return finish(p,A733_MMC_INVALID);
     if(p->stage==READY){p->deadline=deadline;p->stage=CLOSE_CLOCK;}
     if(!timely(p))return finish(p,fail(p));

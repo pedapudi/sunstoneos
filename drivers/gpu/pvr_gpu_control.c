@@ -3,6 +3,7 @@
  * pvr_rogue_fwif.h, pvr_fw_mips.c, pvr_device.c, pvr_power.c and pvr_ccb.c.
  * Copyright (c) 2023 Imagination Technologies Ltd. See LICENSE.pvr.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_gpu_control.h"
 #include "pvr_gpu_crumb.h"
 #include "a733_range.h"
@@ -51,7 +52,7 @@ static enum pvr_gpu_control_result fail_at(struct pvr_gpu_control *s, unsigned r
 }
 static int clock_now(struct pvr_gpu_control *s, uint64_t *now)
 {
-    if (!s->ops.now(s->context, now)) { fail(s, PVR_GPU_CONTROL_IO); return 0; }
+    if (!SS_STACK_CALL(pvr_gpu_control_ops.now, s->ops.now)(s->context, now)) { fail(s, PVR_GPU_CONTROL_IO); return 0; }
     if (*now < s->last_now) { fail(s, PVR_GPU_CONTROL_CLOCK); return 0; }
     s->last_now = *now;
     if (s->phase != PVR_GPU_CONTROL_READY && *now >= s->deadline) {
@@ -86,7 +87,7 @@ static int compatible(const unsigned char *b)
 }
 static int pending(struct pvr_gpu_control *s, uint32_t *value)
 {
-    if (!s->ops.read32(s->context, 0x8a8, value) || *value & ~1u) {
+    if (!SS_STACK_CALL(pvr_gpu_control_ops.read32, s->ops.read32)(s->context, 0x8a8, value) || *value & ~1u) {
         fail(s, PVR_GPU_CONTROL_IO); return 0;
     }
     return 1;
@@ -107,10 +108,10 @@ enum pvr_gpu_control_result pvr_gpu_control_poll(struct pvr_gpu_control *s, unsi
     if (!clock_now(s, &now)) return PVR_GPU_CONTROL_FAULT;
     if (s->phase == PVR_GPU_CONTROL_COMPAT) {
         unsigned char updated = 0;
-        if (!s->ops.compat(s->context, 56, &updated, 1)) return fail(s, PVR_GPU_CONTROL_IO);
+        if (!SS_STACK_CALL(pvr_gpu_control_ops.compat, s->ops.compat)(s->context, 56, &updated, 1)) return fail(s, PVR_GPU_CONTROL_IO);
         if (!updated) return PVR_GPU_CONTROL_AGAIN;
         if (updated != 1) return fail(s, PVR_GPU_CONTROL_INCOMPATIBLE);
-        if (!s->ops.compat(s->context, 0, s->compatibility, sizeof(s->compatibility)))
+        if (!SS_STACK_CALL(pvr_gpu_control_ops.compat, s->ops.compat)(s->context, 0, s->compatibility, sizeof(s->compatibility)))
             return fail(s, PVR_GPU_CONTROL_IO);
         if (!compatible(s->compatibility)) return fail(s, PVR_GPU_CONTROL_INCOMPATIBLE);
         if (!clock_now(s, &now)) return PVR_GPU_CONTROL_FAULT;
@@ -121,7 +122,7 @@ enum pvr_gpu_control_result pvr_gpu_control_poll(struct pvr_gpu_control *s, unsi
     }
     uint32_t irq;
     if (!pending(s, &irq)) return PVR_GPU_CONTROL_FAULT;
-    if (irq && !s->ops.write32(s->context, 0x8b0, 1)) return fail(s, PVR_GPU_CONTROL_IO);
+    if (irq && !SS_STACK_CALL(pvr_gpu_control_ops.write32, s->ops.write32)(s->context, 0x8b0, 1)) return fail(s, PVR_GPU_CONTROL_IO);
     int more = 1;
     for (unsigned i = 0; i < budget; ++i) {
         if (s->event_pending && *s->event_pending >= s->event_capacity) break;
@@ -130,7 +131,7 @@ enum pvr_gpu_control_result pvr_gpu_control_poll(struct pvr_gpu_control *s, unsi
         if (result == PVR_CCB_RESTART) return fail(s, PVR_GPU_CONTROL_RESTART);
         if (result != PVR_CCB_OK) return fail(s, PVR_GPU_CONTROL_QUEUE);
         if (!known_event((uint32_t)le(s->last_event, 4)) || !s->ops.event ||
-            !s->ops.event(s->context, s->last_event)) return fail(s, PVR_GPU_CONTROL_EVENT);
+            !SS_STACK_CALL(pvr_gpu_control_ops.event, s->ops.event)(s->context, s->last_event)) return fail(s, PVR_GPU_CONTROL_EVENT);
     }
     if (!clock_now(s, &now)) return PVR_GPU_CONTROL_FAULT;
     if (pvr_ccb_poll(s->queue, now) != PVR_CCB_OK) return fail(s, PVR_GPU_CONTROL_QUEUE);
@@ -141,7 +142,7 @@ enum pvr_gpu_control_result pvr_gpu_control_poll(struct pvr_gpu_control *s, unsi
         uint32_t type = PVR_CCB_HEALTH;
         for (unsigned i = 0; i < 4; ++i) command[i] = (unsigned char)(type >> (8 * i));
         if (!clock_now(s, &now)) return PVR_GPU_CONTROL_FAULT;
-        if (s->executed && !s->executed(s->context, &s->executed_before))
+        if (s->executed && !SS_STACK_CALL(pvr_gpu_service_config.executed, s->executed)(s->context, &s->executed_before))
             return fail(s, PVR_GPU_CONTROL_IO);
         enum pvr_ccb_result result = pvr_ccb_submit(s->queue, command, now, s->deadline, &s->health_token);
         if (result == PVR_CCB_AGAIN) return PVR_GPU_CONTROL_AGAIN;
@@ -152,7 +153,7 @@ enum pvr_gpu_control_result pvr_gpu_control_poll(struct pvr_gpu_control *s, unsi
         if (!s->health_done && s->executed) {
             /* The firmware counts the command executed; its return word is
              * optional (pvr_power.c sends the health check without a slot). */
-            if (!s->executed(s->context, &s->executed_after)) return fail(s, PVR_GPU_CONTROL_IO);
+            if (!SS_STACK_CALL(pvr_gpu_service_config.executed, s->executed)(s->context, &s->executed_after)) return fail(s, PVR_GPU_CONTROL_IO);
             const uint32_t done = s->executed_after - s->executed_before;
             if (done > 1) return fail(s, PVR_GPU_CONTROL_HEALTH);
             if (!done) return PVR_GPU_CONTROL_AGAIN;

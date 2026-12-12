@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "sunstone_stack_callbacks.h"
 #include "bluetooth-classic-hfp.h"
 #include "bt_sco.h"
 #include "bt_sdp.h"
@@ -20,7 +21,7 @@ static int current(void *context, const struct bt_h4_binding *binding, uint64_t 
     const struct bt_hci *hci = context;
     const struct bt_hci_incoming_config *configuration = &hci->incoming_config;
     return binding == &hci->transport.binding &&
-        configuration->current(configuration->context, binding, generation, latency);
+        SS_STACK_LOAD(bt_hci_incoming_config.current, configuration->current)(configuration->context, binding, generation, latency);
 }
 
 static int authorized(void *context, const struct bt_hfp_ag *ag, struct bt_sco_security *proof)
@@ -46,7 +47,8 @@ int os_classic_hfp_init(struct bt_acl *acl, struct bt_security *security,
         .scheduling_generation = hci->incoming_config.service_generation,
         .service_latency_us = hci->incoming_config.receive_latency_us,
         .response_timeout_us = hci->command_timeout_us,
-        .current = current, .security = authorized, .context = hci,
+        .current = SS_STACK_BIND(bt_sco_binding.current, current),
+        .security = SS_STACK_BIND(bt_sco_binding.security, authorized), .context = hci,
     };
     if (bt_sco_init(&worker->sco, acl, &binding, storage, links, held) != 1) return -1;
     hfp = worker;
@@ -79,7 +81,7 @@ static int receive(void)
     if (!packet) return 0;
     if (packet->link != hfp->stream) return -1;
     if (!hfp->closing) {
-        const int sent = hfp->publish(SS_CLASSIC_HFP_PCM, packet->status, 0,
+        const int sent = SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(SS_CLASSIC_HFP_PCM, packet->status, 0,
                                       packet->bytes, packet->length);
         if (sent != 1) return sent;
     }
@@ -121,7 +123,7 @@ int os_classic_hfp_pump(struct bt_rfcomm *serial)
     if (stream->phase == BT_SCO_CLOSED || stream->phase == BT_SCO_RETAINED) return -1;
     if (stream->phase != BT_SCO_OPEN) return 0;
     if (!hfp->connected) {
-        const int announced = hfp->publish(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
+        const int announced = SS_STACK_LOAD(classic_hfp.publish, hfp->publish)(SS_CLASSIC_CONNECTED, 0, 0, NULL, 0);
         if (announced != 1) return announced;
         hfp->connected = 1;
         ++hfp->progress;

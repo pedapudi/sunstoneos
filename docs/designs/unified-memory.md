@@ -19,11 +19,11 @@ Each row gives the value, where the code sets it, the reason the code or its doc
 | C1 | OS code and read-only data | 2 MiB at `0x4100_0000` | `CODE` in `platform/a733-smp-cached/link.ld`, `apps/board-single-core/link.ld` | The OS and the application share the block; the OS uses 0.75 MB | Software. The entry address `0x4100_0000` comes from the boot chain; the length does not |
 | C2 | OS data, bss, stacks, heap | 14 MiB at `0x4120_0000`, `ASSERT(__bss_end <= 0x42000000)` | `RAM` in `link.ld`; `__heap_end <= 0x41c00000` in `apps/os/cpu-return-host.py` | Image placement | Software |
 | C3 | Monitor, result, contract, boot tables | `0x4200_0000`..`0x4220_0000`, tables at `0x421f_0000` | `MONITOR` in `link.ld` | The EL3 monitor, boot record and translation tables live there | Software, fixed by the boot chain ([application-memory-layout.md](application-memory-layout.md), "What stays fixed") |
-| C4 | Local write-back device pool | 2 MiB (4 MiB with the large NPU graph) below `0x41f0_0000` | `__device_pool_size` in `cmake/a733-board.cmake` and 12 more cmake files; `ASSERT(<= 2097152)` in `link.ld`; `A733_LOCAL_DEVICE_POOL_BYTES` in `include/a733_device_memory_layout.h` | "allocation registry capacity"; pool inside image RAM | Software |
+| C4 | Local write-back device pool | Linked, page-aligned writable RAM below the uploaded session | `__device_pool_size` in the platform build, placement assertions in `link.ld` and translation checks in `platform/a733/memory_reservations.c` | Excludes image state, the session and the non-cacheable block | Linked reservation. Several build profiles still declare 2 MiB. |
 | C5 | Local uncached block | one 2 MiB block at `0x41c0_0000` | `__uncached_pool_size`, `ASSERT(== 2097152)` in `link.ld`; `a733_memory_boot_uncached()` | "never share cached and uncached aliases", so one complete level-2 block | Software |
 | C6 | Extended `dma32` pool | `0x4800_0000`..`0x7800_0000`, 768 MiB | `A733_DEVICE_WB_START/END` in `include/a733_device_memory_layout.h` | Pool below 4 GiB, in 2 MiB blocks | Software |
 | C7 | Extended `uncached` pool | `0x7800_0000`..`0x7900_0000`, 16 MiB, Normal non-cacheable | `A733_DEVICE_NC_START/END` | Same | Software |
-| C8 | Pool ledger size | 32 allocations, 196,608 pages (768 MiB) | `DEVICE_MEMORY_MAX_ALLOCATIONS`, `DEVICE_MEMORY_MAX_PAGES` in `include/device_memory_pool.h` | Array size; "ledger size is independent" of the pool | Software |
+| C8 | Device pool admission | Supplied lease records and backing pages | `device_memory_pool_init_typed` in `runtime/device_memory_pool.c` | Each admitted lease takes one supplied record and at least one backing page | Declaration |
 | C9 | Boot-table DRAM end | `0x3_4000_0000` (12 GiB) | `A733_DRAM_MAP_END` in `include/a733_device_memory_layout.h` | Installed memory | Hardware: training reports 12,288 MiB on both boards ([status/memory-dma.md](../status/memory-dma.md)); the address test passes over `0x4400_0000`..`0x3_4000_0000` (record `1793600664425885881-a871e54d`) |
 | C10 | EL1 map above the image is conditional | no mapping above `0x7900_0000` unless the decode check passes; the check is off by default for other cached images and always on in the OS image | `SUNSTONE_A733_DRAM_DECODE_PROBE` (default OFF) in `cmake/a733-smp-cached.cmake`; weak `a733_dram_decode_check()` returns 0 | No pinned source documents the controller and firewall registers | Software. The address-test definition passed on the board |
 | C11 | Unowned hole | `0x7900_0000`..`0x8000_0000`, 112 MiB, invalid at EL1 | `platform/a733-smp-cached/memory.c`; `include/a733_device_memory_layout.h` | "no owner, and the boot0 secure region is not located" | Unproven hardware fact. The secure region has no pinned source |
@@ -204,6 +204,26 @@ JPEG backing occupies an 8 MiB NC extent at 24 devices or 14 MiB at 127, below
 comes from cached ledger memory. OS images reserve no fixed USB link arena;
 legacy diagnostics retain their separate profile. This path is host-tested and
 awaits one empty-port board run ([design](ledger-nc.md)).
+
+OS images take their write-back and non-cacheable device backing from the
+ledger. Crypto Engine entropy needs one write-back descriptor page. The
+non-generic xHCI path needs one controller arena below 4 GiB. SD0 and the radio's
+SDIO controller size descriptor storage from their descriptor formats and
+counts. GPU firmware and its compute queue use at most three write-back and
+two non-cacheable leases, sized from the linked firmware layout and the
+queue's payload and page-table declarations. The firmware pools stay below
+4 GiB, the qualified firmware placement. DMA0 copies take one private
+descriptor page and two application-visible data pages per admitted channel.
+I2S takes one private descriptor page and one page per admitted period per
+channel. The allocator rounds the DMA0 data to the application table's
+2 MiB mapping granularity, so descriptors and data have separate permissions.
+
+Standalone images keep linker reservations because they start the device
+without OS application admission or its ledger. This includes cached memory
+diagnostics and standalone board, GPU, NPU, DMA, I2S, camera, display, G2D, ISP,
+JPEG, video codec, deinterlacer, SPI, UART, PCIe and storage profiles.
+The reservation symbols also remain available to the boot code, with empty
+ranges in OS images.
 
 The application's own task runs some OS code at EL0 (an SDK call that waits, for example). A word that such code reads must stay where EL0 can read it. The NPU owner keeps its four such words in the image and the rest in an EL1-only extent ([one OS image](one-os-image.md), NPU memory).
 
@@ -412,7 +432,11 @@ A run that returns a different result changes the device-width table of "Each de
 
 ### Step 3: the device and uncached pools
 
-**Scope.** `device_memory_pool` becomes a thin adapter over the ledger, then each consumer moves to `umem_alloc`: display, camera, DMA services, crypto, the USB host, xHCI, NVMe, G2D, deinterlacer, the video codecs, ISP and the audio services. Rows C4 to C8, C10 (for pool consumers), D2, D4, D6 and D10 fall. `__device_pool_size`, `__uncached_pool_size`, `a733_memory_boot_uncached()`, the 2 MiB block at `0x41c0_0000` and the extended pools go away; `NC` chunks come from the policy conversion. The IOMMU builder takes the span count from its caller, and an IOVA allocator replaces the fixed camera IOVA. The adapter is deleted when its last user moves, and a check forbids new users.
+**Scope.** OS device owners use the ledger as described under Device owners.
+Standalone images require admission before they can use the ledger in place of
+their linked reservations. The remaining design work includes providing an
+IOVA allocator for the camera and letting the IOMMU builder take the span
+count from its caller.
 
 **Host checks.**
 
@@ -420,7 +444,7 @@ A run that returns a different result changes the device-width table of "Each de
 - The IOMMU table walker (`a733_iommu_translate`) over tables built for 100 spans in 40 windows, including a span at physical `0x1_8000_0000`, which the existing check does not cover ([dma-high-memory.md](dma-high-memory.md)).
 - The DMA0 model of `checks/dma-address-width.c` extended with descriptors above 4 GiB and with the derived segment limits.
 - The extended-layout boot comparison in `checks/device-memory-capacity.py` becomes a comparison of the boot table with the ledger's initial state (all `WB`, 1 GiB blocks).
-- A grep check that no image defines `__device_pool_size`.
+- Check that the write-back and non-cacheable linker reservations have zero length in OS images.
 
 **Board run.** One image runs four tests with ledger buffers above 4 GiB:
 

@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_gpu_platform.h"
 #include "a733_power_domains.h"
 #include "a733_range.h"
@@ -14,13 +15,13 @@ static int fail(struct a733_gpu_platform *p)
 static int clock_ok(struct a733_gpu_platform *p)
 {
     uint64_t now;
-    if (!p->ops.now(p->context, &now) || now < p->last_now || now < p->power.last_now || now >= p->deadline)
+    if (!SS_STACK_CALL(a733_gpu_platform_ops.now, p->ops.now)(p->context, &now) || now < p->last_now || now < p->power.last_now || now >= p->deadline)
         return fail(p), 0;
     p->last_now = now;
     return 1;
 }
 static int clock_read(void *context, uint64_t *out)
-{ struct a733_gpu_platform *p = context; return p->ops.now(p->context, out); }
+{ struct a733_gpu_platform *p = context; return SS_STACK_CALL(a733_gpu_platform_ops.now, p->ops.now)(p->context, out); }
 static int acquire(void *context, struct a733_gpu_power_resources *out)
 {
     struct a733_gpu_platform *p = context;
@@ -40,14 +41,14 @@ static int release(void *context)
 static int read_reg(void *context, enum a733_gpu_power_bank bank, uint32_t off, uint32_t *out)
 {
     struct a733_gpu_platform *p = context;
-    return p->token && p->delegated && p->ops.read(p->context, bank, off, out);
+    return p->token && p->delegated && SS_STACK_CALL(a733_gpu_platform_ops.read, p->ops.read)(p->context, bank, off, out);
 }
 static int update_reg(void *context, enum a733_gpu_power_bank bank, uint32_t off,
                        uint32_t clear, uint32_t set)
 {
     struct a733_gpu_platform *p = context;
     return p->token && p->delegated &&
-        p->ops.update(p->context, bank, off, clear, set, p->deadline);
+        SS_STACK_CALL(a733_gpu_platform_ops.update, p->ops.update)(p->context, bank, off, clear, set, p->deadline);
 }
 int a733_gpu_platform_init(struct a733_gpu_platform *p, struct a733_gpu_resource_manager *m,
     unsigned client, const struct a733_gpu_platform_ops *ops, void *context)
@@ -58,7 +59,12 @@ int a733_gpu_platform_init(struct a733_gpu_platform *p, struct a733_gpu_resource
         !a733_extents_disjoint_checked((uintptr_t)p, sizeof(*p), (uintptr_t)ops, sizeof(*ops))) return 0;
     *p = (struct a733_gpu_platform){.manager = m, .ops = *ops, .context = context,
                                    .client = client, .initialized = 1};
-    const struct a733_gpu_power_ops power_ops = {clock_read, acquire, release, read_reg, update_reg};
+    const struct a733_gpu_power_ops power_ops = {
+        SS_STACK_BIND(a733_gpu_power_ops.now, clock_read),
+        SS_STACK_BIND(a733_gpu_power_ops.acquire, acquire),
+        SS_STACK_BIND(a733_gpu_power_ops.release, release),
+        SS_STACK_BIND(a733_gpu_power_ops.read, read_reg),
+        SS_STACK_BIND(a733_gpu_power_ops.update, update_reg)};
     return a733_gpu_power_init(&p->power, &power_ops, p);
 }
 int a733_gpu_platform_begin(void *context, uint64_t deadline)

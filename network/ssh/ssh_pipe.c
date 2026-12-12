@@ -1,5 +1,6 @@
 /* One byte ring connects adjacent pipeline stages, including workers on other cores. */
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -34,7 +35,7 @@ static struct ssh_pipe *open_pipe(struct ssh_server *s, size_t bytes, bool appli
     void *(*alloc)(void *, size_t) = application_io ? s->config.app_pipe_alloc : s->env.alloc;
     void (*release)(void *, void *, size_t) = application_io ? s->config.app_pipe_release : s->env.release;
     if (!alloc || !release) return NULL;
-    void *base = alloc(s->env.ctx, total);
+    void *base = SS_STACK_CALL(ssh_pipe.alloc, alloc)(s->env.ctx, total);
     if (!base) return NULL;
     struct ssh_pipe *p = (void *)(((uintptr_t)base + align - 1) & ~(uintptr_t)(align - 1));
     *p = (struct ssh_pipe){ .capacity = bytes, .base = base, .release = release,
@@ -76,9 +77,9 @@ void ssh_pipe_retain(struct ssh_pipe *p) { atomic_fetch_add_explicit(&p->refs, 1
 void ssh_pipe_release(struct ssh_pipe *p)
 {
     if (!p || atomic_fetch_sub_explicit(&p->refs, 1, memory_order_acq_rel) != 1) return;
-    if (p->read.release_ctx) p->read.release_ctx(p->read.ctx);
-    if (p->write.release_ctx) p->write.release_ctx(p->write.ctx);
-    p->release(p->env_ctx, p->base, sizeof *p + p->capacity + _Alignof(struct ssh_pipe) - 1);
+    if (p->read.release_ctx) SS_STACK_CALL(ssh_pipe.release_ctx, p->read.release_ctx)(p->read.ctx);
+    if (p->write.release_ctx) SS_STACK_CALL(ssh_pipe.release_ctx, p->write.release_ctx)(p->write.ctx);
+    SS_STACK_CALL(ssh_pipe.release, p->release)(p->env_ctx, p->base, sizeof *p + p->capacity + _Alignof(struct ssh_pipe) - 1);
 }
 
 size_t ssh_pipe_capacity(const struct ssh_pipe *p) { return p->capacity; }
@@ -177,8 +178,8 @@ static void notify(struct ssh_pipe *p, struct pipe_side *peer)
     atomic_thread_fence(memory_order_seq_cst);
     if (!atomic_load_explicit(&peer->waiting, memory_order_relaxed)) return;
     void (*wake)(void *) = atomic_load_explicit(&peer->wake, memory_order_acquire);
-    if (wake) wake(peer->ctx);
-    else if (p->wake_shell) p->wake_shell(p->env_ctx);
+    if (wake) SS_STACK_CALL(ssh_pipe.wake, wake)(peer->ctx);
+    else if (p->wake_shell) SS_STACK_CALL(ssh_config.wake_shell, p->wake_shell)(p->env_ctx);
 }
 
 static void advance(struct ssh_pipe *p, bool output, size_t n)

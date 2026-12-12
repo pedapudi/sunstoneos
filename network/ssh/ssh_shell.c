@@ -1,5 +1,6 @@
 /* A parsed line owns its words. Only the currently executing pipeline owns stream endpoints. */
 #include "ssh_internal.h"
+#include <sunstone_stack_callbacks.h>
 #include "ssh_file_commands.h"
 
 #include <errno.h>
@@ -8,12 +9,12 @@
 static void *alloc(struct ssh_chan *ch, size_t n)
 {
     struct ssh_env *e = &ch->conn->server->env;
-    return e->alloc(e->ctx, n);
+    return SS_STACK_CALL(ssh_env.alloc, e->alloc)(e->ctx, n);
 }
 static void drop(struct ssh_chan *ch, void *p, size_t n)
 {
     struct ssh_env *e = &ch->conn->server->env;
-    if (p) e->release(e->ctx, p, n);
+    if (p) SS_STACK_CALL(ssh_env.release, e->release)(e->ctx, p, n);
 }
 
 const char *ssh_shell_cwd(const struct ssh_chan *ch) { return ch->cwd ? ch->cwd : "/"; }
@@ -100,7 +101,7 @@ struct ssh_program {
 
 static void stop_stage(struct ssh_cmd *cmd)
 {
-    if ((cmd->started || cmd->admitted) && cmd->def && cmd->def->stop) cmd->def->stop(cmd);
+    if ((cmd->started || cmd->admitted) && cmd->def && cmd->def->stop) SS_STACK_CALL(ssh_command.stop, cmd->def->stop)(cmd);
     cmd->admitted = cmd->started = false;
 }
 
@@ -185,8 +186,17 @@ static int parse(struct ssh_chan *ch, const char *line, size_t len)
             file->argv[0] = t == SSH_TOKEN_IN ? "<" : t == SSH_TOKEN_OUT ? ">" : ">>";
             file->argv[1] = word;
             file->argv[2] = NULL;
-            if (t == SSH_TOKEN_IN) { file->def = &ssh_file_source; source = file; }
-            else { file->def = &ssh_file_sink; sink = file; }
+            if (t == SSH_TOKEN_IN) {
+                SS_STACK_TABLE(ssh_command.step, ssh_file_source, step);
+                SS_STACK_TABLE(ssh_command.stop, ssh_file_source, stop);
+                file->def = &ssh_file_source;
+                source = file;
+            } else {
+                SS_STACK_TABLE(ssh_command.step, ssh_file_sink, step);
+                SS_STACK_TABLE(ssh_command.stop, ssh_file_sink, stop);
+                file->def = &ssh_file_sink;
+                sink = file;
+            }
         } else {
             if (!cmd) return t == SSH_TOKEN_END && last == SSH_TOKEN_SEMI ? 0 : 2;
             p->argv[front++] = NULL;
@@ -297,12 +307,15 @@ static int admit(struct ssh_chan *ch, struct pipeline *j)
             name = cmd->argv[0];
         }
         cmd->def = ssh_find_command(s, name);
-        if (!cmd->def) cmd->def = &missing;
+        if (!cmd->def) {
+            SS_STACK_TABLE(ssh_command.step, missing, step);
+            cmd->def = &missing;
+        }
         if (users > 1 && (!strcmp(name, "cd") || !strcmp(name, "exit") || !strcmp(name, "reboot")))
             return error(p, name, ": requires a single command\n", 2);
     }
     if (j->count > 1 && s->config.admit_pipeline) {
-        if (s->config.admit_pipeline(s->env.ctx, cmds, j->count)) return error(p, NULL, "pipeline busy\n", 1);
+        if (SS_STACK_CALL(ssh_config.admit_pipeline, s->config.admit_pipeline)(s->env.ctx, cmds, j->count)) return error(p, NULL, "pipeline busy\n", 1);
         for (size_t i = 0; i < j->count; ++i) cmds[i]->admitted = true;
     }
     size_t default_bytes = s->config.pipe_bytes ? s->config.pipe_bytes : ch->window;
@@ -326,7 +339,7 @@ static void run_stage(struct ssh_cmd *cmd, uint64_t *deadline)
     if (!cmd->started && cmd->period_us && !cmd->next_us) cmd->next_us = now;
     cmd->started = true;
     if (cmd->wake_us <= now) cmd->wake_us = UINT64_MAX;
-    int rc = cmd->def->step(cmd);
+    int rc = SS_STACK_CALL(ssh_command.step, cmd->def->step)(cmd);
     if (rc != SSH_CMD_MORE && cmd->period_us && !cmd->chan->shell_exit) {
         memset(cmd->state, 0, sizeof cmd->state);
         cmd->admitted = cmd->started = false;
@@ -385,7 +398,7 @@ void ssh_shell_poll(struct ssh_chan *ch, uint64_t *deadline)
         ++j->prepared;
     }
     if (!j->bound) {
-        if (j->count > 1 && s->config.bind_pipeline && s->config.bind_pipeline(s->env.ctx, cmds, j->count)) {
+        if (j->count > 1 && s->config.bind_pipeline && SS_STACK_CALL(ssh_config.bind_pipeline, s->config.bind_pipeline)(s->env.ctx, cmds, j->count)) {
             p->status = error(p, NULL, "pipeline busy\n", 1);
             goto advance;
         }

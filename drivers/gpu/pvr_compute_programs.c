@@ -20,6 +20,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
+#include "sunstone_stack_callbacks.h"
 #include "pvr_compute_programs.h"
 #include "pvr_internal.h"
 #include "a733_range.h"
@@ -109,7 +110,7 @@ int pvr_compute_programs_build(const struct pvr_compute_program_config *c,
         }
     }
     /* All validation, including the external proof, precedes output mutation. */
-    if (c->admit(c->admission_context, c) != 1) return 0;
+    if (SS_STACK_CALL(pvr_compute_program_config.admit, c->admit)(c->admission_context, c) != 1) return 0;
     for (unsigned i = 0; i < PVR_PROGRAM_REGIONS; ++i) {
         unsigned char *d = c->buffers[i].cpu;
         for (size_t j = 0; j < c->buffers[i].bytes; ++j) d[j] = 0;

@@ -12,11 +12,13 @@ import subprocess
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 import harness  # noqa: E402
+import gpu_model_linker
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--tinyusb', '{cache}/sources/tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973', '--firmware', '{cache}/evidence/gpu-render-20261017/native1/fixtures/gpu.fw', '--qemu', '{cache}/host/usr/bin/qemu-system-aarch64', '--lld', '{cache}/host/usr/lib/llvm-21/bin/ld.lld'],
 ]
+CHECK_INPUTS = ['checks/gpu_model_linker.py']
 
 
 def sha(path):
@@ -68,11 +70,7 @@ def main():
     # Only the accepted architecture admission is modeled. Actual GPU code
     # consumes native singleton pool commits and real EL1 translations below.
     linker=project/'link.ld'
-    text=(ROOT/'platform/qemu-smp/link.ld').read_text()
-    text=text.replace('    RAM (rw) : ORIGIN = 0x41200000, LENGTH = 14M',
-        '    RAM (rw) : ORIGIN = 0x41200000, LENGTH = 14M\n    DEVICE_WB (rw) : ORIGIN = 0x48000000, LENGTH = 768M\n    DEVICE_NC (rw) : ORIGIN = 0x78000000, LENGTH = 16M')
-    text=text.replace('    /DISCARD/', '    .got : { *(.got*) } > RAM\n    __heap_end = .;\n    .device_pool (NOLOAD) : { __device_pool_start = .; . += LENGTH(DEVICE_WB); __device_pool_end = .; } > DEVICE_WB\n    .uncached_pool (NOLOAD) : { __uncached_pool_start = .; . += LENGTH(DEVICE_NC); __uncached_pool_end = .; } > DEVICE_NC\n    /DISCARD/')
-    write(linker,text)
+    write(linker,gpu_model_linker.script(ROOT/'platform/qemu-smp/link.ld'))
     platform = project / 'platform.c'
     platform_text = (ROOT / 'platform/qemu-smp/platform.c').read_text()
     platform_text = platform_text.replace('uint64_t mair = 0xff00', 'uint64_t mair = 0x44ff00')
@@ -139,6 +137,7 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
         with binary.open('rb') as stream:
             elf = ELFFile(stream)
             symbols = {s.name: s['st_value'] for s in elf.get_section_by_name('.symtab').iter_symbols()}
+            gpu_model_linker.check_records(elf,symbols)
             selector = symbols['gpu_render_case']
             section = next(s for s in elf.iter_sections() if s['sh_addr'] <= selector < s['sh_addr'] + s['sh_size'])
             selector_offset = section['sh_offset'] + selector - section['sh_addr']
@@ -166,7 +165,7 @@ set_property(TARGET gpu-service-model PROPERTY LINK_DEPENDS "{linker}")
         for path in build.rglob('*.obj.d'):
             data = path.read_text().replace('\\\n', ' ')
             dependencies.update(Path(p) for p in shlex.split(data.split(':', 1)[1]))
-        dependencies.update([ROOT / 'checks/gpu-batch.py', ROOT / 'platform/a733/link.ld',
+        dependencies.update([ROOT / 'checks/gpu-batch.py', Path(gpu_model_linker.__file__), ROOT / 'platform/a733/link.ld',
             ROOT / 'platform/qemu-smp/platform.c', ROOT / 'platform/qemu-smp/link.ld',
             ROOT / 'cmake/gpu.cmake', ROOT / 'CMakeLists.txt',
             project / 'CMakeLists.txt', linker, platform, fixtures / 'gpu.fw', build / 'compile_commands.json'])

@@ -1,0 +1,51 @@
+--- class/msc/msc_host.c
++++ class/msc/msc_host.c
+@@ -384,5 +384,5 @@
+             .user_arg = p_msc->complete_arg
+         };
+-        (void) p_msc->complete_cb(dev_addr, &cb_data);
++        (void) USBH_STACK_CALL(msc_complete, p_msc->complete_cb)(dev_addr, &cb_data);
+       }
+       break;
+@@ -464,5 +464,5 @@
+       .setup       = &request,
+       .buffer      = enum_buf,
+-      .complete_cb = config_get_maxlun_complete,
++      .complete_cb = USBH_STACK_BIND(control_complete, config_get_maxlun_complete),
+       .user_data    = 0
+   };
+@@ -492,5 +492,5 @@
+   TU_LOG_DRV("SCSI Test Unit Ready\r\n");
+   uint8_t const lun = 0;
+-  tuh_msc_test_unit_ready(daddr, lun, config_test_unit_ready_complete, 0);
++  tuh_msc_test_unit_ready(daddr, lun, USBH_STACK_BIND(msc_complete, config_test_unit_ready_complete), 0);
+ }
+
+@@ -498,5 +498,5 @@
+   msch_interface_t* p_msc = get_itf(dev_addr);
+   if (++lun < p_msc->max_lun)
+-    return tuh_msc_test_unit_ready(dev_addr,lun,config_test_unit_ready_complete,0);
++    return tuh_msc_test_unit_ready(dev_addr,lun,USBH_STACK_BIND(msc_complete, config_test_unit_ready_complete),0);
+   p_msc->mounted = true;
+   tuh_msc_mount_cb(dev_addr);
+@@ -514,5 +514,5 @@
+     TU_LOG_DRV("SCSI Read Capacity\r\n");
+     tuh_msc_read_capacity(dev_addr, cbw->lun, (scsi_read_capacity10_resp_t*) (uintptr_t) enum_buf,
+-                          config_read_capacity_complete, 0);
++                          USBH_STACK_BIND(msc_complete, config_read_capacity_complete), 0);
+   } else {
+     // Note: During enumeration, some device fails Test Unit Ready and require a few retries
+@@ -520,5 +520,5 @@
+     // The adapter bounds selection by the attachment deadline.
+     TU_LOG_DRV("SCSI Request Sense\r\n");
+-    TU_ASSERT(tuh_msc_request_sense(dev_addr, cbw->lun, enum_buf, config_request_sense_complete, 0));
++    TU_ASSERT(tuh_msc_request_sense(dev_addr, cbw->lun, enum_buf, USBH_STACK_BIND(msc_complete, config_request_sense_complete), 0));
+   }
+
+@@ -537,5 +537,5 @@
+   if (key!=SCSI_SENSE_UNIT_ATTENTION && !(key==SCSI_SENSE_NOT_READY && sense[12]==4 && sense[13]==1))
+     return config_next_lun(dev_addr,cbw->lun);
+-  TU_ASSERT(tuh_msc_test_unit_ready(dev_addr, cbw->lun, config_test_unit_ready_complete, 0));
++  TU_ASSERT(tuh_msc_test_unit_ready(dev_addr, cbw->lun, USBH_STACK_BIND(msc_complete, config_test_unit_ready_complete), 0));
+   return true;
+ }

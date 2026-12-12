@@ -2,6 +2,7 @@
 /* Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved. */
 /* Copyright (C) 2019 frank@allwinnertech.com */
 #include "a733_thermal.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
 #include <stddef.h>
@@ -73,10 +74,10 @@ int a733_thermal_init(struct a733_thermal *p,const struct a733_thermal_config *c
 static int timely(struct a733_thermal *p)
 {
     uint64_t now;
-    return p->ops.now_us(p->cookie,&now)==1 && a733_deadline_admit(now,&p->last_now,p->deadline);
+    return SS_STACK_CALL(a733_thermal_ops.now_us, p->ops.now_us)(p->cookie,&now)==1 && a733_deadline_admit(now,&p->last_now,p->deadline);
 }
 static int rd(struct a733_thermal *p,uintptr_t a,uint32_t *v)
-{return timely(p) && p->ops.read(p->cookie,a,v)==1 && timely(p);}
+{return timely(p) && SS_STACK_CALL(a733_thermal_ops.read, p->ops.read)(p->cookie,a,v)==1 && timely(p);}
 static int bits(struct a733_thermal *p,uintptr_t a,uint32_t mask,uint32_t value)
 {uint32_t v;return rd(p,a,&v) && (v&mask)==value;}
 static int update(struct a733_thermal *p,uintptr_t a,uint32_t mask,uint32_t value)
@@ -85,12 +86,12 @@ static int update(struct a733_thermal *p,uintptr_t a,uint32_t mask,uint32_t valu
     if (!rd(p,a,&old)) return 0;
     uint32_t next=(old&~mask)|(value&mask);
     if (old==next) return 1;
-    return timely(p) && p->ops.write(p->cookie,a,next)==1 && timely(p) && rd(p,a,&actual) && actual==next;
+    return timely(p) && SS_STACK_CALL(a733_thermal_ops.write, p->ops.write)(p->cookie,a,next)==1 && timely(p) && rd(p,a,&actual) && actual==next;
 }
 static int clear(struct a733_thermal *p,unsigned offset,uint32_t value)
 {
     if (!value) return 1;
-    return timely(p) && p->ops.write(p->cookie,THS+offset,value&MASK)==1 && timely(p);
+    return timely(p) && SS_STACK_CALL(a733_thermal_ops.write, p->ops.write)(p->cookie,THS+offset,value&MASK)==1 && timely(p);
 }
 /* need(p,x): x, and when it fails, the first failing check's line in p->step for the fault site. Startup and the clock
  * checks put one check on each line, so a fault at start names the register or condition that refused. */
@@ -188,7 +189,7 @@ static enum a733_thermal_result fault_at(struct a733_thermal *p,unsigned line)
 {
     if (!p->fault) p->fault_site=p->stage<<16|((p->step?p->step:line)&0xffffu);
     p->fault=1;
-    if (p->held) {p->ops.retain(p->cookie);p->held=0;}
+    if (p->held) {SS_STACK_CALL(a733_thermal_ops.retain, p->ops.retain)(p->cookie);p->held=0;}
     if (a733_clock_retain(p->registry,&p->token)==A733_CLOCK_BUSY) return finish(p,A733_THERMAL_BUSY);
     p->stage=FAILED;return finish(p,A733_THERMAL_RETAINED);
 }
@@ -203,7 +204,7 @@ static enum a733_thermal_result lock(struct a733_thermal *p)
     enum a733_clock_result r=a733_clock_token_status(p->registry,&p->token);
     if (r==A733_CLOCK_BUSY) return finish(p,A733_THERMAL_BUSY);
     if (r!=A733_CLOCK_OK) return fault(p);
-    int entered=p->ops.enter(p->cookie,p->deadline);
+    int entered=SS_STACK_CALL(a733_thermal_ops.enter, p->ops.enter)(p->cookie,p->deadline);
     if (entered!=0) p->held=1;
     if (entered!=1) return entered==0 && timely(p) ? finish(p,A733_THERMAL_BUSY) : fault(p);
     if (!timely(p)) return fault(p);
@@ -211,7 +212,7 @@ static enum a733_thermal_result lock(struct a733_thermal *p)
      * before any controller access; registry contention has made no changes. */
     r=a733_clock_token_status(p->registry,&p->token);
     if (r==A733_CLOCK_BUSY) {
-        p->ops.leave(p->cookie);p->held=0;
+        SS_STACK_CALL(a733_thermal_ops.leave, p->ops.leave)(p->cookie);p->held=0;
         return timely(p) ? finish(p,A733_THERMAL_BUSY) : fault(p);
     }
     if (r!=A733_CLOCK_OK || !timely(p)) return fault(p);
@@ -220,7 +221,7 @@ static enum a733_thermal_result lock(struct a733_thermal *p)
 static int unlock(struct a733_thermal *p)
 {
     if (!timely(p)) return 0;
-    p->ops.leave(p->cookie);p->held=0;
+    SS_STACK_CALL(a733_thermal_ops.leave, p->ops.leave)(p->cookie);p->held=0;
     return timely(p);
 }
 enum a733_thermal_result a733_thermal_poll(struct a733_thermal *p)
@@ -236,7 +237,7 @@ enum a733_thermal_result a733_thermal_poll(struct a733_thermal *p)
         enum a733_clock_result r=a733_clock_token_status(p->registry,&p->token);
         if (r==A733_CLOCK_BUSY) return finish(p,A733_THERMAL_BUSY);
         if (r!=A733_CLOCK_OK) return fault(p);
-        int ok=p->ops.authorize(p->cookie,&p->config,&p->token);
+        int ok=SS_STACK_CALL(a733_thermal_ops.authorize, p->ops.authorize)(p->cookie,&p->config,&p->token);
         if (!timely(p) || (ok!=0 && ok!=1)) return fault(p);
         if (ok==1) p->stage=START;
         return finish(p,A733_THERMAL_PENDING);
@@ -393,12 +394,12 @@ enum a733_thermal_level a733_thermal_policy_update(struct a733_thermal_policy *p
         atomic_store_explicit(&p->published_seen,p->seen,memory_order_release);
         if (level==old) return (enum a733_thermal_level)level;
         if (level!=A733_THERMAL_CRITICAL) {
-            (void)p->notify(p->cookie,(enum a733_thermal_level)level);return (enum a733_thermal_level)level;
+            (void)SS_STACK_CALL(a733_thermal_policy.notify, p->notify)(p->cookie,(enum a733_thermal_level)level);return (enum a733_thermal_level)level;
         }
         p->request=1;
     }
     if (p->request==1) {
-        int ok=p->notify(p->cookie,A733_THERMAL_CRITICAL);
+        int ok=SS_STACK_CALL(a733_thermal_policy.notify, p->notify)(p->cookie,A733_THERMAL_CRITICAL);
         p->request=ok==1 ? 2 : ok==0 ? 1 : 3;
     }
     return A733_THERMAL_CRITICAL;

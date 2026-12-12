@@ -1,0 +1,28 @@
+--- netif.c
++++ netif.c
+@@ -49,6 +49,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #include <string.h> /* memset */
+ #include <stdlib.h> /* atoi */
+@@ -94,7 +95,7 @@
+ #endif
+ 
+ #if LWIP_NETIF_STATUS_CALLBACK
+-#define NETIF_STATUS_CALLBACK(n) do{ if (n->status_callback) { (n->status_callback)(n); }}while(0)
++#define NETIF_STATUS_CALLBACK(n) do{ if (n->status_callback) { SS_STACK_CALL(lwip_netif.status, n->status_callback)(n); }}while(0)
+ #else
+ #define NETIF_STATUS_CALLBACK(n)
+ #endif /* LWIP_NETIF_STATUS_CALLBACK */
+@@ -385,7 +386,7 @@
+ #endif /* LWIP_IPV4 */
+ 
+   /* call user specified initialization function for netif */
+-  if (init(netif) != ERR_OK) {
++  if (SS_STACK_CALL(lwip_netif.init, init)(netif) != ERR_OK) {
+     return NULL;
+   }
+   LWIP_ASSERT("netif->hwaddr_len <= NETIF_MAX_HWADDR_LEN",

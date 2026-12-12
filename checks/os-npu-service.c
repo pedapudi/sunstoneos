@@ -46,16 +46,38 @@ const struct ss_input_fact *os_session_inputs(unsigned *count){if(count)*count=0
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
-/* The kernel here has no core affinity (one core). */
-static TaskHandle_t create_static(TaskFunction_t entry, const char *name, uint32_t stack, void *argument,
-                                  UBaseType_t priority, StackType_t *stack_memory, StaticTask_t *task,
-                                  UBaseType_t affinity)
+static unsigned guarded_task_stacks;
+
+/* The kernel initializes its task frames in these guarded mappings. The host
+ * port executes the task functions on separate fiber stacks. */
+void *os_guarded_task_stack(uint32_t words)
 {
+    const long host_page = sysconf(_SC_PAGESIZE);
+    assert(host_page > 0 && words);
+    const size_t page = (size_t)host_page;
+    const size_t bytes = (size_t)words * sizeof(StackType_t);
+    const size_t mapped = (bytes + page - 1) / page * page;
+    unsigned char *base = mmap(NULL, page + mapped, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED) return NULL;
+    if (mprotect(base + page, mapped, PROT_READ | PROT_WRITE)) {
+        munmap(base, page + mapped);
+        return NULL;
+    }
+    ++guarded_task_stacks;
+    return base + page;
+}
+
+/* The fixture uses a single-core kernel and creates both workers in its OS space. */
+TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_t entry, const char *name,
+    uint32_t stack, void *argument, UBaseType_t priority, StackType_t *stack_memory, StaticTask_t *task,
+    UBaseType_t affinity)
+{
+    assert(!space);
     (void)affinity;
     return xTaskCreateStatic(entry, name, stack, argument, priority, stack_memory, task);
 }
-#define xTaskCreateStaticAffinitySet create_static
 
 #ifndef OS_NPU_SOURCE
 #define OS_NPU_SOURCE "../apps/os/npu.c"
@@ -1052,7 +1074,7 @@ int main(int argc, char **argv)
          * range or guard extent. The ledger is never initialized, so any use of it would also show. */
         static uint64_t unused_ledger[64];
         assert(os_npu_pool_prepare((struct umem *)unused_ledger, 1) == 1 && !npu.prepared && !npu.device && !start_reached);
-        assert(os_npu_start() == 1 && !npu.started && !npu.attempted && !start_reached);
+        assert(os_npu_start() == 1 && !npu.started && !npu.attempted && !start_reached && !guarded_task_stacks);
         os_npu_thermal(1, 0, 1000000, 1);
         assert(!npu.started && os_npu_retirement_check() == 1);
         printf("PASS case 32: an ungranted NPU service touches nothing\n");
@@ -1342,8 +1364,12 @@ int main(int argc, char **argv)
     check_low_range_unmapped(&npu.device->runtime);
     check_constant_region_read_only();
     npu.end = long_run ? UINT64_C(1000000000000) : UINT64_C(60000000);
-    npu.bootstrap = xTaskCreateStatic(bootstrap, "os-npu-boot", STACK, NULL, 4, npu.device->stacks[0], &npu.device->tasks[0]);
-    npu.client = xTaskCreateStatic(mode == 33 ? queue_client : client, "os-npu-app", STACK, NULL, 3, npu.device->stacks[1], &npu.device->tasks[1]);
+    npu.bootstrap = os_guarded_task_create_affinity_words(bootstrap, "os-npu-boot", STACK, NULL, 4,
+                                                          &npu.device->tasks[0], OS_NPU_AFFINITY);
+    TaskFunction_t worker = mode == 33 ? queue_client : client;
+    npu.client = os_guarded_task_create_affinity_words(worker, "os-npu-app", STACK, NULL, 3,
+                                                      &npu.device->tasks[1], OS_NPU_AFFINITY);
+    assert(npu.bootstrap && npu.client && guarded_task_stacks == 2);
     npu.device->startup.initialized = 1;
     npu.device->startup.providers.counter = &providers.shared.counter;
     assert(a733_npu_startup_bind_task(&npu.device->startup, npu.bootstrap));

@@ -1,3 +1,4 @@
+#include "sunstone_stack_callbacks.h"
 #include "a733_radio_events.h"
 #include "sunstone_deadline.h"
 #include "sunxi_smhc.h"
@@ -27,13 +28,13 @@ int a733_radio_events_init(struct a733_radio_events *e,struct a733_radio_platfor
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||!sunxi_sdio_bind_events(&p->host))return 0;
     e->platform=p;e->owner=owner;e->irq=(struct gicv3_spi){GIC,194};e->masked=1;
     atomic_init(&e->pending,0);atomic_init(&e->failed,0);atomic_init(&e->interrupts,0);
-    p->interrupt_retire=a733_radio_events_retire;p->interrupt_context=e;
+    p->interrupt_retire=SS_STACK_BIND(a733_radio_platform.interrupt_retire, a733_radio_events_retire);p->interrupt_context=e;
     e->initialized=1;return 1;
 }
 int a733_radio_events_begin(struct a733_radio_events *e)
 {
     if(!e||!e->initialized||e->owner!=xTaskGetCurrentTaskHandle()||
-       e->platform->ops.current(e->platform->cookie)!=1||atomic_load(&e->failed))return 0;
+       SS_STACK_LOAD(a733_radio_platform_ops.current, e->platform->ops.current)(e->platform->cookie)!=1||atomic_load(&e->failed))return 0;
     if(e->started)return portGET_CORE_ID()==e->core;
     /* With the distributor's security extension enabled, the stored
      * priority reads as its Nonsecure view. */
@@ -140,11 +141,11 @@ int a733_radio_events_retire(void *cookie)
         /* Direct retained platform callbacks remain usable after a core
          * fault. They authenticate the sole EL1 owner and accessible aperture. */
         uint32_t control,got;
-        if(p->ops.current(p->cookie)!=1||!p->ops.write(p->cookie,SDC+SUNXI_SMHC_IMASK,0)||
-           !p->ops.read(p->cookie,SDC+SUNXI_SMHC_GCTRL,&control)||
-           !p->ops.write(p->cookie,SDC+SUNXI_SMHC_GCTRL,control&~SUNXI_SMHC_GCTRL_INT_ENABLE)||
-           !p->ops.barrier(p->cookie)||!p->ops.read(p->cookie,SDC+SUNXI_SMHC_IMASK,&got)||got||
-           !p->ops.read(p->cookie,SDC+SUNXI_SMHC_GCTRL,&got)||(got&SUNXI_SMHC_GCTRL_INT_ENABLE))return -1;
+        if(SS_STACK_LOAD(a733_radio_platform_ops.current, p->ops.current)(p->cookie)!=1||!SS_STACK_LOAD(a733_radio_platform_ops.write, p->ops.write)(p->cookie,SDC+SUNXI_SMHC_IMASK,0)||
+           !SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+SUNXI_SMHC_GCTRL,&control)||
+           !SS_STACK_LOAD(a733_radio_platform_ops.write, p->ops.write)(p->cookie,SDC+SUNXI_SMHC_GCTRL,control&~SUNXI_SMHC_GCTRL_INT_ENABLE)||
+           !SS_STACK_LOAD(a733_radio_platform_ops.barrier, p->ops.barrier)(p->cookie)||!SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+SUNXI_SMHC_IMASK,&got)||got||
+           !SS_STACK_LOAD(a733_radio_platform_ops.read, p->ops.read)(p->cookie,SDC+SUNXI_SMHC_GCTRL,&got)||(got&SUNXI_SMHC_GCTRL_INT_ENABLE))return -1;
     }
     int disabled=gicv3_spi_masked(&e->irq);
     if(disabled<0)return -1;

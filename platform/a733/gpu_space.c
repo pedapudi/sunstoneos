@@ -1,5 +1,6 @@
 /* A GPU address space as a device space of the memory ledger (include/a733_gpu_space.h). */
 #include "a733_gpu_space.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_app.h"
 
 /* The ledger calls map outside its lock with the span that a733_gpu_space_map stored; the table edit happens here, so
@@ -39,6 +40,8 @@ static int map_owned(struct a733_gpu_space *s, uint16_t owner, const struct umem
         return UMEM_INVALID;
     s->address = address; s->page_shift = page_shift; s->flags = flags;
     uint64_t mapped;
+    SS_STACK_TABLE(umem_space_map.map, ops, map);
+    SS_STACK_TABLE(umem_space_map.unmap, ops, unmap);
     const int r = umem_map(s->ledger, b, &ops, s, offset, bytes, UMEM_PROT_READ | (write ? UMEM_PROT_WRITE : 0), &mapped);
     /* The buffer was freed while the tables were edited: no kick has run since, so clearing the entries suffices. */
     if (r == UMEM_NOT_OWNED && !pvr_gpu_vm_unmap(&s->vm, address, bytes)) return UMEM_HW;
@@ -69,5 +72,8 @@ int a733_gpu_space_unmap_end(struct a733_gpu_space *s, const struct umem_buf *b,
 {
     if (!s || !s->ledger || !b) return UMEM_INVALID;
     if (s->unflushed) return UMEM_BUSY;
+    SS_STACK_TABLE(umem_space_unmap.unmap, ops, unmap);
+    SS_STACK_TABLE(umem_space_unmap.flush, ops, flush);
+    SS_STACK_TABLE(umem_space_unmap.quiesced, ops, quiesced);
     return umem_unmap(s->ledger, b, &ops, s, address);
 }

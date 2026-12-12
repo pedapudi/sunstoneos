@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sunstone_stack_callbacks.h"
 #include "a733_video_unit.h"
 #include "a733_clock_reference.h"
 #include "a733_range.h"
@@ -100,7 +101,7 @@ int a733_video_unit_fail(struct a733_video_unit *u) {u->failed=1;return -1;}
 int a733_video_unit_now(struct a733_video_unit *u,uint64_t *out)
 {
     uint64_t n;
-    if(!u||!u->initialized||u->failed||!out||u->ops.now_us(u->cookie,&n)!=1||
+    if(!u||!u->initialized||u->failed||!out||SS_STACK_CALL(a733_video_unit_ops.now_us, u->ops.now_us)(u->cookie,&n)!=1||
        !a733_monotonic_advance(n,&u->last_now))
         return u?a733_video_unit_fail(u):-1;
     *out=n;return 1;
@@ -137,7 +138,7 @@ int a733_video_unit_lock(struct a733_video_unit *u)
     if(u->failed||!a733_video_unit_timely(u))return a733_video_unit_fail(u);
     int h=a733_video_unit_held(u);if(h!=1)return h;
     if(u->locked)return a733_video_unit_fail(u);
-    int r=u->ops.enter(u->cookie,u->deadline);
+    int r=SS_STACK_CALL(a733_video_unit_ops.enter, u->ops.enter)(u->cookie,u->deadline);
     if(r==1)u->locked=1;
     if(r!=0&&r!=1)u->uncertain=1;
     if((r!=0&&r!=1)||!a733_video_unit_timely(u))return a733_video_unit_fail(u);
@@ -146,7 +147,7 @@ int a733_video_unit_lock(struct a733_video_unit *u)
 int a733_video_unit_unlock(struct a733_video_unit *u)
 {
     if(u->failed||!u->locked||!a733_video_unit_timely(u))return a733_video_unit_fail(u);
-    if(u->ops.leave(u->cookie)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
+    if(SS_STACK_CALL(a733_video_unit_ops.leave, u->ops.leave)(u->cookie)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
     u->locked=0;
     return a733_video_unit_timely(u)?1:a733_video_unit_fail(u);
 }
@@ -161,7 +162,7 @@ int a733_video_unit_read(struct a733_video_unit *u,uintptr_t a,uint32_t *v)
 {
     if(u->failed||!u->locked)return a733_video_unit_fail(u);
     u->last_address=a;
-    if(u->ops.read(u->cookie,a,v)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
+    if(SS_STACK_CALL(a733_video_unit_ops.read, u->ops.read)(u->cookie,a,v)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
     u->last_word=*v;
     return 1;
 }
@@ -169,14 +170,14 @@ int a733_video_unit_read_unlocked(struct a733_video_unit *u,uintptr_t a,uint32_t
 {
     if(u->failed||u->locked)return 0;
     u->last_address=a;
-    if(u->ops.read(u->cookie,a,v)!=1){u->uncertain=1;return -1;}
+    if(SS_STACK_CALL(a733_video_unit_ops.read, u->ops.read)(u->cookie,a,v)!=1){u->uncertain=1;return -1;}
     u->last_word=*v;
     return 1;
 }
 int a733_video_unit_write(struct a733_video_unit *u,uintptr_t a,unsigned width,uint32_t v)
 {
     if(u->failed||!u->locked)return a733_video_unit_fail(u);
-    if(u->ops.write(u->cookie,a,width,v)!=1){u->uncertain=1;u->last_address=a;return a733_video_unit_fail(u);}
+    if(SS_STACK_CALL(a733_video_unit_ops.write, u->ops.write)(u->cookie,a,width,v)!=1){u->uncertain=1;u->last_address=a;return a733_video_unit_fail(u);}
     return 1;
 }
 int a733_video_unit_write_batch(struct a733_video_unit *u,uintptr_t base,const uint32_t (*pairs)[2],unsigned n)
@@ -187,7 +188,7 @@ int a733_video_unit_write_batch(struct a733_video_unit *u,uintptr_t base,const u
         return 1;
     }
     u->last_address=base+pairs[n-1][0];
-    if(u->ops.write_batch(u->cookie,base,pairs,n)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
+    if(SS_STACK_CALL(a733_video_unit_ops.write_batch, u->ops.write_batch)(u->cookie,base,pairs,n)!=1){u->uncertain=1;return a733_video_unit_fail(u);}
     return 1;
 }
 int a733_video_unit_check(struct a733_video_unit *u,uintptr_t a,uint32_t mask,uint32_t expected)
@@ -342,7 +343,8 @@ static int unlocked_read(void *v,uint32_t *out)
 static int unit_now(void *v,uint64_t *out)
 {
     struct a733_video_unit *u=v;
-    if(u->ops.spin_now_us)return u->ops.spin_now_us(u->cookie,out)==1;
+    int (*spin_now)(void *,uint64_t *)=SS_STACK_LOAD(a733_video_unit_ops.spin_now_us, u->ops.spin_now_us);
+    if(spin_now)return spin_now(u->cookie,out)==1;
     return a733_video_unit_now(u,out)==1&&*out<u->deadline;
 }
 int a733_video_unit_pll_wait(struct a733_video_unit *u)

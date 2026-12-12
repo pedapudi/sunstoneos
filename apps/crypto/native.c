@@ -1,4 +1,5 @@
 #include "crypto.h"
+#include "sunstone_stack_callbacks.h"
 #include "boot.h"
 #include "snapshot.h"
 #include "a733_ce_native.h"
@@ -76,15 +77,23 @@ int crypto_construct(void)
  memcpy(crypto.config.fabric_hz,board.session.fabric_hz,sizeof(crypto.config.fabric_hz));
  if(a733_clock_acquire(&providers.shared.clocks,crypto.session.owner,
  A733_CLOCK_PERI0|A733_CLOCK_REF|A733_CLOCK_OSC|A733_CLOCK_FABRIC,A733_CLOCK_CE,deadline(),&crypto.token)!=A733_CLOCK_OK)return 0;
- struct a733_ce_ops ops={.now_us=now,.authorize=authorize,.enter=enter,.leave=leave,.retain=retain};
+ struct a733_ce_ops ops={.now_us=SS_STACK_BIND(a733_ce_ops.now_us, now),
+  .authorize=SS_STACK_BIND(a733_ce_ops.authorize, authorize),
+  .enter=SS_STACK_BIND(a733_ce_ops.enter, enter),.leave=SS_STACK_BIND(a733_ce_ops.leave, leave),
+  .retain=SS_STACK_BIND(a733_ce_ops.retain, retain)};
  if(xSemaphoreTake(crypto.mutex,0)!=pdTRUE){
   if(crypto.session.version==3)(void)a733_clock_retain(&providers.shared.clocks,&crypto.token);
   return 0;
  }
  int cold=1;
  if(crypto.session.version==3){
-  const struct a733_ce_clock_ops clocks={clock_authorize,now,enter,leave,retain,
-   a733_ce_native_read,a733_ce_clock_native_write};
+  const struct a733_ce_clock_ops clocks={
+   .authorize=SS_STACK_BIND(a733_ce_clock_ops.authorize, clock_authorize),
+   .now_us=SS_STACK_BIND(a733_ce_clock_ops.now_us, now),
+   .enter=SS_STACK_BIND(a733_ce_clock_ops.enter, enter),.leave=SS_STACK_BIND(a733_ce_clock_ops.leave, leave),
+   .retain=SS_STACK_BIND(a733_ce_clock_ops.retain, retain),
+   .read=SS_STACK_BIND(a733_ce_clock_ops.read, a733_ce_native_read),
+   .write=SS_STACK_BIND(a733_ce_clock_ops.write, a733_ce_clock_native_write)};
   cold=a733_ce_clock_provision(&crypto.clock,&crypto.config,&clocks,&crypto,
    &providers.shared.clocks,&crypto.token);
  }

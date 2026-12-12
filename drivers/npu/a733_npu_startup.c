@@ -1,4 +1,5 @@
 #include "a733_npu_startup.h"
+#include "sunstone_stack_callbacks.h"
 #include "a733_clock_reference.h"
 #include "a733_pll_lock.h"
 #include "a733_gpu_spin.h"
@@ -170,7 +171,7 @@ static void native_retain(void *v)
 static void native_wake(void *v)
 {struct a733_npu_startup *s=v;if(s->task)xTaskNotifyGive(s->task);}
 static void row_wake(void *v)
-{struct a733_npu_startup *s=v;if(s->ops.wake)s->ops.wake(s->cookie);}
+{struct a733_npu_startup *s=v;if(s->ops.wake)SS_STACK_CALL(npu_startup_ops.wake, s->ops.wake)(s->cookie);}
 
 /* First failure only: the shared SVC handler preserves a previous record.
  * Register aux is 0x4000 | (address & 0xffff) / 4; the caller identifies the
@@ -196,7 +197,7 @@ static void row_wake(void *v)
 static int before(struct a733_npu_startup *s,uint64_t *out,uint64_t deadline)
 {
     uint64_t t;
-    int result=s->ops.now(s->cookie,&t);
+    int result=SS_STACK_CALL(npu_startup_ops.now, s->ops.now)(s->cookie,&t);
     if(!state_ok(s,result==1,(uint32_t)result) ||
        !state_ok(s,a733_deadline_admit(t,&s->last_now,deadline),(uint32_t)t))return 0;
     if(out)*out=t;
@@ -206,7 +207,7 @@ static int now(struct a733_npu_startup *s,uint64_t *out)
 {return before(s,out,s->config.deadline_us);}
 static int read_at(struct a733_npu_startup *s,uintptr_t a,uint32_t *v,uint32_t site,const void *where)
 {
-    int result=s->ops.registers.read(s->cookie,a,v);
+    int result=SS_STACK_CALL(npu_startup_registers.read, s->ops.registers.read)(s->cookie,a,v);
     if(result==1)return 1;
     STARTUP_REGISTER_FAIL(s,a,(uint32_t)result,site,where);
     (void)site;(void)where;return 0;
@@ -215,7 +216,7 @@ static int read_at(struct a733_npu_startup *s,uintptr_t a,uint32_t *v,uint32_t s
 static int write_at(struct a733_npu_startup *s,uintptr_t a,uint32_t v,uint32_t site,const void *where)
 {
     if(a==SRAM_ROUTING)sunstone_crumb((v&SRAM_TO_CPU) ? SUNSTONE_CRUMB_NPU_SRAM_TO_CPU : SUNSTONE_CRUMB_NPU_SRAM_TO_NPU,0);
-    int result=s->ops.registers.write(s->cookie,a,v);
+    int result=SS_STACK_CALL(npu_startup_registers.write, s->ops.registers.write)(s->cookie,a,v);
     if(result==1)return 1;
     STARTUP_REGISTER_FAIL(s,a,(uint32_t)result,site,where);
     (void)site;(void)where;return 0;
@@ -259,7 +260,7 @@ static enum a733_npu_platform_result fault_at(struct a733_npu_startup *s,uint32_
     STARTUP_STATE_FAIL(s,s->stage,site,where);(void)site;(void)where;
     atomic_store_explicit(&s->window_open,0,memory_order_release);
     s->failed=1;
-    if(s->register_held)s->ops.retain(s->cookie);
+    if(s->register_held)SS_STACK_CALL(npu_startup_ops.retain, s->ops.retain)(s->cookie);
     return RETAINED;
 }
 /* Before local PLL/NPU writes: release tokens. Established shared gates
@@ -277,14 +278,14 @@ static enum a733_npu_platform_result refuse_at(struct a733_npu_startup *s,uint32
 #define refuse(s) refuse_at(s,SUNSTONE_CRUMB_FAIL_SITE(NPU),SUNSTONE_CRUMB_HERE())
 static int enter(struct a733_npu_startup *s)
 {
-    int held=s->ops.enter(s->cookie,s->config.deadline_us);
+    int held=SS_STACK_CALL(npu_startup_ops.enter, s->ops.enter)(s->cookie,s->config.deadline_us);
     if(held==1)s->register_held=1;
     else if(held)STATE_FAIL(s,(uint32_t)held);
     return held;
 }
 static int leave(struct a733_npu_startup *s)
 {
-    s->ops.leave(s->cookie);s->register_held=0;
+    SS_STACK_CALL(npu_startup_ops.leave, s->ops.leave)(s->cookie);s->register_held=0;
     return now(s,0);
 }
 
@@ -422,12 +423,12 @@ struct startup_lock_sample { struct a733_npu_startup *startup; uint32_t last; };
 static int pll_pause(int (*now)(void *,uint64_t *),void *cookie,uint64_t next)
 {
     uint64_t t;
-    if(now(cookie,&t)!=1)return 0;
+    if(SS_STACK_CALL(npu_pll_wait.now, now)(cookie,&t)!=1)return 0;
     if(t>=next)return 1;
     const uint64_t until=sunstone_deadline_now_us()+next-t;
     do {
         const int result=sunstone_deadline_wait_until(until);
-        if(result==SUNSTONE_DEADLINE_ERROR||now(cookie,&t)!=1)return 0;
+        if(result==SUNSTONE_DEADLINE_ERROR||SS_STACK_CALL(npu_pll_wait.now, now)(cookie,&t)!=1)return 0;
         if(t>=next)return 1;
         if(result==SUNSTONE_DEADLINE_EXPIRED)return 0;
     }while(1);
@@ -437,8 +438,8 @@ static int pll_wait(int (*read)(void *,uint32_t *),int (*now)(void *,uint64_t *)
     struct a733_pll_lock lock={0};
     uint64_t t,next=0;uint32_t value;
     for(unsigned reads=0;reads<A733_PLL_LOCK_MAX_READS;++reads){
-        if(!pll_pause(now,cookie,next)||read(cookie,&value)!=1||
-           (value&~A733_PLL_LOCK_BIT)!=word||now(cookie,&t)!=1)return 0;
+        if(!pll_pause(now,cookie,next)||SS_STACK_CALL(npu_pll_wait.read, read)(cookie,&value)!=1||
+           (value&~A733_PLL_LOCK_BIT)!=word||SS_STACK_CALL(npu_pll_wait.now, now)(cookie,&t)!=1)return 0;
         next=t+A733_PLL_LOCK_GAP_US+1u;
         if(a733_pll_lock_count(&lock,t,(value&A733_PLL_LOCK_BIT)!=0))
             return pll_pause(now,cookie,a733_pll_lock_settled(&lock));
@@ -460,12 +461,13 @@ static int lock_now(void *v,uint64_t *out)
 #ifdef SUNSTONE_A733_OS
     if(!now(s,0))return 0;
 #endif
-    *out=s->ops.spin_us(s->cookie);return 1;
+    *out=SS_STACK_CALL(npu_startup_ops.spin_us, s->ops.spin_us)(s->cookie);return 1;
 }
 static int lock_wait(struct a733_npu_startup *s)
 {
     struct startup_lock_sample sample={s,0};
-    if(!pll_wait(lock_read,lock_now,&sample,pll_word(s))) {
+    if(!pll_wait(SS_STACK_BIND(npu_pll_wait.read, lock_read),
+                 SS_STACK_BIND(npu_pll_wait.now, lock_now),&sample,pll_word(s))) {
         REGISTER_FAIL(s,PLL,sample.last);return 0;
     }
     return now(s,0);
@@ -648,12 +650,12 @@ enum a733_npu_platform_result a733_npu_startup_step(struct a733_npu_startup *s)
 #else
             const uint64_t left=s->wait_until-t;
             if(left>TICK_US)return PENDING;
-            uint64_t raw=s->ops.spin_us(s->cookie),until;
+            uint64_t raw=SS_STACK_CALL(npu_startup_ops.spin_us, s->ops.spin_us)(s->cookie),until;
             if(!a733_deadline_after(raw,left,&until))return fault(s);
             struct a733_gpu_spin spin={0};
             while(raw<until) {
                 if(!a733_gpu_spin_advancing(&spin,raw))return PENDING;
-                raw=s->ops.spin_us(s->cookie);
+                raw=SS_STACK_CALL(npu_startup_ops.spin_us, s->ops.spin_us)(s->cookie);
             }
             if(!now(s,&t))return fault(s);
             if(t<s->wait_until)return PENDING;
@@ -773,7 +775,7 @@ static int retune_read(void *v,uint32_t *out)
 static int retune_now(void *v,uint64_t *out)
 {
     struct retune_wait *w=v;
-    *out=w->startup->ops.spin_us(w->startup->cookie);return *out<w->spin_until;
+    *out=SS_STACK_CALL(npu_startup_ops.spin_us, w->startup->ops.spin_us)(w->startup->cookie);return *out<w->spin_until;
 }
 static int retune_apply(struct a733_npu_startup *s,const struct step *steps,unsigned count,uint64_t deadline)
 {
@@ -782,7 +784,7 @@ static int retune_apply(struct a733_npu_startup *s,const struct step *steps,unsi
     return 1;
 }
 static void retune_leave(struct a733_npu_startup *s)
-{s->ops.leave(s->cookie);s->register_held=0;}
+{SS_STACK_CALL(npu_startup_ops.leave, s->ops.leave)(s->cookie);s->register_held=0;}
 int a733_npu_startup_retune_until(struct a733_npu_startup *s,unsigned mhz,uint64_t deadline)
 {
     if(!owner_task(s) || s->stage!=A733_NPU_STARTUP_STOPPED || (mhz!=492 && mhz!=852) ||
@@ -802,7 +804,7 @@ int a733_npu_startup_retune_until(struct a733_npu_startup *s,unsigned mhz,uint64
     uint32_t sid;
     if(target==FACTORS_852 && !(rd(s,SID_DVFS,&sid) && (bin_allows_852(sid) || (REGISTER_FAIL(s,SID_DVFS,sid),0))))return 0;
     if(!before(s,0,deadline))return 0;
-    int held=s->ops.enter(s->cookie,deadline);
+    int held=SS_STACK_CALL(npu_startup_ops.enter, s->ops.enter)(s->cookie,deadline);
     if(held!=1){if(held)(void)fault(s);return held ? -1 : 0;}
     s->register_held=1;
     unsigned domain=0;
@@ -816,7 +818,7 @@ int a733_npu_startup_retune_until(struct a733_npu_startup *s,unsigned mhz,uint64
      * Keep the established raw-counter PLL loop, without wrapped time reads
      * for each 3 us lock sample. */
     struct retune_wait wait={s,0};
-    const uint64_t spin=s->ops.spin_us(s->cookie);uint64_t t;
+    const uint64_t spin=SS_STACK_CALL(npu_startup_ops.spin_us, s->ops.spin_us)(s->cookie);uint64_t t;
     if(!before(s,&t,deadline) || !a733_deadline_after(spin,deadline-t,&wait.spin_until)){
         retune_leave(s);return 0;
     }
@@ -826,10 +828,11 @@ int a733_npu_startup_retune_until(struct a733_npu_startup *s,unsigned mhz,uint64
     s->pll_factors=target;s->pll_adopted=0;
     if(!apply(s,steps,1) || !retune_apply(s,steps+1,STEPS(steps)-1,deadline)){(void)fault(s);return -1;}
     retune_leave(s);
-    if(!pll_wait(retune_read,retune_now,&wait,pll_word(s)) || !before(s,0,deadline)){
+    if(!pll_wait(SS_STACK_BIND(npu_pll_wait.read, retune_read),
+                 SS_STACK_BIND(npu_pll_wait.now, retune_now),&wait,pll_word(s)) || !before(s,0,deadline)){
         (void)fault(s);return -1;
     }
-    held=s->ops.enter(s->cookie,deadline);
+    held=SS_STACK_CALL(npu_startup_ops.enter, s->ops.enter)(s->cookie,deadline);
     if(held!=1){(void)fault(s);return -1;}
     s->register_held=1;
     if(!retune_apply(s,pll_open,STEPS(pll_open),deadline) || !stopped(s)){
@@ -887,8 +890,12 @@ int a733_npu_startup_init(struct a733_npu_startup *s,const struct a733_npu_start
        (o && (!o->registers.read || !o->registers.write || !o->now || !o->spin_us || !o->enter ||
               !o->leave || !o->retain)) ||
        !a733_ranges_disjoint(s,sizeof(*s),c,sizeof(*c)) || !a733_ranges_disjoint(s,sizeof(*s),p,sizeof(*p)))return 0;
-    const struct a733_npu_startup_ops native={{native_read,native_write},native_now,native_spin_us,
-        native_enter,native_leave,native_retain,native_wake};
+    const struct a733_npu_startup_ops native={
+        {SS_STACK_BIND(npu_startup_registers.read, native_read), SS_STACK_BIND(npu_startup_registers.write, native_write)},
+        SS_STACK_BIND(npu_startup_ops.now, native_now), SS_STACK_BIND(npu_startup_ops.spin_us, native_spin_us),
+        SS_STACK_BIND(npu_startup_ops.enter, native_enter), SS_STACK_BIND(npu_startup_ops.leave, native_leave),
+        SS_STACK_BIND(npu_startup_ops.retain, native_retain), SS_STACK_BIND(npu_startup_ops.wake, native_wake)
+    };
     s->config=*c;s->providers=*p;s->ops=o ? *o : native;s->cookie=o ? cookie : s;s->shared=shared;
     s->pll_factors=0; /* The vendor's point for the speed bin, resolved by the register pass. */
     /* No NPU image makes a supply transition, so the owner verifies DCDC2 at
@@ -903,6 +910,6 @@ int a733_npu_startup_bind_task(struct a733_npu_startup *s,TaskHandle_t task)
        xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED)return 0;
     s->task=task;
     /* Before the service first runs, so its first answer already wakes. */
-    s->row.wake=row_wake;s->row.wake_context=s;
+    s->row.wake=SS_STACK_BIND(a733_power_domain_row.wake, row_wake);s->row.wake_context=s;
     return 1;
 }

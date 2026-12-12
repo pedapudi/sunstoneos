@@ -27,16 +27,16 @@ static const char MAC_NAME[] = "hmac-sha2-256";
 
 void ssh_log(struct ssh_conn *c, const char *line)
 {
-    if (c->server->env.log) c->server->env.log(c->server->env.ctx, line);
+    if (c->server->env.log) SS_STACK_CALL(ssh_env.log, c->server->env.log)(c->server->env.ctx, line);
 }
 
-static void *zalloc(struct ssh_server *s, size_t n) { return s->env.alloc(s->env.ctx, n); }
-static void release(struct ssh_server *s, void *p, size_t n) { if (p) s->env.release(s->env.ctx, p, n); }
+static void *zalloc(struct ssh_server *s, size_t n) { return SS_STACK_CALL(ssh_env.alloc, s->env.alloc)(s->env.ctx, n); }
+static void release(struct ssh_server *s, void *p, size_t n) { if (p) SS_STACK_CALL(ssh_env.release, s->env.release)(s->env.ctx, p, n); }
 
 static bool reseed(struct ssh_server *s)
 {
     uint8_t seed[32];
-    if (s->env.entropy(s->env.ctx, seed) != 1) return false;
+    if (SS_STACK_CALL(ssh_env.entropy, s->env.entropy)(s->env.ctx, seed) != 1) return false;
     ssh_rng_mix(&s->rng, seed);
     crypto_wipe(seed, sizeof seed);
     return true;
@@ -48,7 +48,7 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     const uint32_t packet = config->packet_bytes ? config->packet_bytes : SSH_MIN_PACKET_BYTES;
     if (packet < SSH_MIN_PACKET_BYTES || (uint64_t)packet + SSH_AUTH_PREFIX_BYTES > SIZE_MAX) return NULL;
     const uint32_t output_minimum = 2u * SSH_WIRE(SSH_MIN_PAYLOAD_BYTES);
-    struct ssh_server *s = env->alloc(env->ctx, sizeof *s);
+    struct ssh_server *s = SS_STACK_CALL(ssh_env.alloc, env->alloc)(env->ctx, sizeof *s);
     if (!s) return NULL;
     s->env = *env;
     s->config = *config;
@@ -59,7 +59,7 @@ struct ssh_server *ssh_server_create(const struct ssh_env *env, const struct ssh
     if (s->config.out_bytes < output_minimum) s->config.out_bytes = output_minimum;
     if (!s->config.login_grace_us) s->config.login_grace_us = 120000000;
     if (!s->config.max_auth_tries) s->config.max_auth_tries = 6;
-    if (!reseed(s)) { env->release(env->ctx, s, sizeof *s); return NULL; }
+    if (!reseed(s)) { SS_STACK_CALL(ssh_env.release, env->release)(env->ctx, s, sizeof *s); return NULL; }
     uint8_t seed[32];
     if (config->host_seed) memcpy(seed, config->host_seed, 32);
     else ssh_rng_bytes(&s->rng, seed, 32);
@@ -73,7 +73,7 @@ void ssh_server_destroy(struct ssh_server *s)
     if (!s) return;
     struct ssh_env env = s->env;
     crypto_wipe(s, sizeof *s);
-    env.release(env.ctx, s, sizeof *s);
+    SS_STACK_CALL(ssh_env.release, env.release)(env.ctx, s, sizeof *s);
 }
 
 void ssh_server_host_key(const struct ssh_server *s, uint8_t public_key[32]) { memcpy(public_key, s->host_public, 32); }

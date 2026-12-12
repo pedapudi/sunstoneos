@@ -10,6 +10,7 @@
 #include "common/wpa_common.h"
 #include "common/ieee802_11_defs.h"
 #include "aic8800_supplicant_rsn.h"
+#include "sunstone_stack_callbacks.h"
 static const uint8_t own_rsn[]={48,20,1,0,0,15,172,4,1,0,0,15,172,4,1,0,0,15,172,2,0,0};
 void aic8800_supplicant_stop_at(struct aic8800_supplicant *s,unsigned site)
 {
@@ -119,10 +120,63 @@ int aic8800_supplicant_claim(struct aic8800_supplicant *s,struct aic8800_sdio_tr
     s->last_now=now;s->deadline=deadline;s->state=AIC8800_SUPPLICANT_HANDSHAKE;s->rsn_state=WPA_ASSOCIATED;
     if(!aic8800_supplicant_os_enter(s))goto fail;
     struct wpa_sm_ctx *ctx=os_zalloc(sizeof(*ctx));if(!ctx)goto leave_fail;
-    *ctx=(struct wpa_sm_ctx){.ctx=s,.msg_ctx=s,.set_state=set_state,.get_state=get_state,.deauthenticate=deauth,
-        .reconnect=reconnect,.set_key=set_key,.get_network_ctx=network,.get_bssid=bssid,.ether_send=ether_send,
-        .get_beacon_ie=beacon,.cancel_auth_timeout=cancel_auth,.alloc_eapol=alloc_eapol,.add_pmkid=add_pmkid,
-        .remove_pmkid=remove_pmkid,.mlme_setprotection=protection};
+    static const struct wpa_sm_ctx callbacks = {
+        .set_state = set_state,
+        .get_state = get_state,
+        .deauthenticate = deauth,
+        .reconnect = reconnect,
+        .set_key = set_key,
+        .get_network_ctx = network,
+        .get_bssid = bssid,
+        .ether_send = ether_send,
+        .get_beacon_ie = beacon,
+        .cancel_auth_timeout = cancel_auth,
+        .alloc_eapol = alloc_eapol,
+        .add_pmkid = add_pmkid,
+        .remove_pmkid = remove_pmkid,
+        .mlme_setprotection = protection,
+    };
+    *ctx = callbacks;
+    ctx->ctx = ctx->msg_ctx = s;
+#define RSN_CALLBACK(field) SS_STACK_TABLE(wpa_sm_ctx.field, callbacks, field)
+    RSN_CALLBACK(set_state);
+    RSN_CALLBACK(get_state);
+    RSN_CALLBACK(deauthenticate);
+    RSN_CALLBACK(reconnect);
+    RSN_CALLBACK(set_key);
+    RSN_CALLBACK(get_network_ctx);
+    RSN_CALLBACK(get_bssid);
+    RSN_CALLBACK(ether_send);
+    RSN_CALLBACK(get_beacon_ie);
+    RSN_CALLBACK(cancel_auth_timeout);
+    RSN_CALLBACK(alloc_eapol);
+    RSN_CALLBACK(add_pmkid);
+    RSN_CALLBACK(remove_pmkid);
+    RSN_CALLBACK(mlme_setprotection);
+    RSN_CALLBACK(channel_info);
+    RSN_CALLBACK(fils_hlp_rx);
+    RSN_CALLBACK(key_mgmt_set_pmk);
+    RSN_CALLBACK(mark_authenticated);
+    RSN_CALLBACK(notify_pmksa_cache_entry);
+    RSN_CALLBACK(sae_pw_id_change);
+    RSN_CALLBACK(send_ft_action);
+    RSN_CALLBACK(set_rekey_offload);
+    RSN_CALLBACK(ssid_verified);
+    RSN_CALLBACK(store_ptk);
+    RSN_CALLBACK(transition_disable);
+    RSN_CALLBACK(update_ft_ies);
+#ifdef CONFIG_TDLS
+    RSN_CALLBACK(send_tdls_mgmt);
+    RSN_CALLBACK(tdls_disable_channel_switch);
+    RSN_CALLBACK(tdls_enable_channel_switch);
+    RSN_CALLBACK(tdls_get_capa);
+    RSN_CALLBACK(tdls_oper);
+    RSN_CALLBACK(tdls_peer_addset);
+#endif
+#ifdef CONFIG_PASN
+    RSN_CALLBACK(set_ltf_keyseed);
+#endif
+#undef RSN_CALLBACK
     s->rsn=wpa_sm_init(ctx);if(!s->rsn)goto leave_fail;
     struct rsn_supp_config config={.network_ctx=s,.allowed_pairwise_cipher=WPA_CIPHER_CCMP,
         .ssid=s->wifi->target.ssid,.ssid_len=s->wifi->target.ssid_bytes};

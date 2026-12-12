@@ -1,4 +1,5 @@
 #include "sunstone_app.h"
+#include "sunstone_stack_callbacks.h"
 #include "sunstone_npu_service.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -33,7 +34,7 @@ static struct {
 } box;
 static unsigned after(void){return box.keep_closed?CLOSED:IDLE;}
 static void notify_owner(void)
-{if(box.notify)box.notify(box.event_context);}
+{if(box.notify)SS_STACK_CALL(npu_mailbox.notify, box.notify)(box.event_context);}
 #ifndef SS_NPU_BEFORE_TRANSITION
 #define SS_NPU_BEFORE_TRANSITION() ((void)0)
 #endif
@@ -192,18 +193,18 @@ int ss_npu_service_step(void)
     int result;
     if(state==RUN&&box.operation==REGISTER_OPERATION){
         unsigned index=0;
-        result=box.register_graph(box.input,box.input_bytes,&index);
-        box.refusal=result==1||!box.register_refusal?0:box.register_refusal();
+        result=SS_STACK_CALL(npu_mailbox.register_graph, box.register_graph)(box.input,box.input_bytes,&index);
+        box.refusal=result==1||!box.register_refusal?0:SS_STACK_CALL(npu_mailbox.register_refusal, box.register_refusal)();
         if(result==1){*(unsigned *)box.output=index;++box.registered;}
     } else if(state==RUN&&box.operation==INFO_OPERATION){
         memset(box.output,0,sizeof(struct ss_npu_model));
-        result=box.backend.info(box.model,box.output)?1:0;
-    } else result=state==RUN?box.backend.run(box.model,box.input,box.input_bytes,
-        box.output,box.output_bytes,box.timeout):box.backend.close();
+        result=SS_STACK_CALL(npu_mailbox.info, box.backend.info)(box.model,box.output)?1:0;
+    } else result=state==RUN?SS_STACK_CALL(npu_mailbox.run, box.backend.run)(box.model,box.input,box.input_bytes,
+        box.output,box.output_bytes,box.timeout):SS_STACK_CALL(npu_mailbox.close, box.backend.close)();
     if(result<0){ss_npu_service_fail();return -1;}
     /* Public completion distinguishes a rejected operation from pending. */
     box.result=result==1?1:result==2?-3:-2;
-    if(result==2){memset(&box.fault,0,sizeof(box.fault));if(box.describe_fault)box.describe_fault(&box.fault);box.fault_valid=1;}
+    if(result==2){memset(&box.fault,0,sizeof(box.fault));if(box.describe_fault)SS_STACK_CALL(npu_mailbox.describe_fault, box.describe_fault)(&box.fault);box.fault_valid=1;}
     unsigned expected=state;
     if(!atomic_compare_exchange_strong_explicit(&box.state,&expected,DONE,memory_order_release,memory_order_relaxed))return -1;
     return 1;

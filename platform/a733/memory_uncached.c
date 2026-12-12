@@ -10,6 +10,21 @@
 extern unsigned char __uncached_pool_start[], __uncached_pool_end[];
 extern unsigned char __device_pool_end[];
 static struct device_memory_pool uncached_pool;
+#if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
+static struct device_memory_allocation uncached_pool_records[(A733_DEVICE_NC_END - A733_DEVICE_NC_START) / DEVICE_MEMORY_PAGE];
+#elif defined(SUNSTONE_USB_HOST_GENERIC) && SUNSTONE_USB_HOST_GENERIC
+static struct device_memory_allocation uncached_pool_records[A733_USB_MEMORY_BYTES / DEVICE_MEMORY_PAGE];
+#else
+/* The compact NC mapping occupies one 2 MiB translation block. */
+static struct device_memory_allocation uncached_pool_records[A733_DEVICE_MEMORY_BLOCK / DEVICE_MEMORY_PAGE];
+#endif
+static int init_pool(uintptr_t start, uintptr_t end)
+{
+    const size_t count = device_memory_record_count(end - start);
+    return count <= sizeof(uncached_pool_records) / sizeof(uncached_pool_records[0]) &&
+        device_memory_pool_init_typed(&uncached_pool, start, start, end - start, DEVICE_MEMORY_CLASS_NONE,
+                                      DEVICE_MEMORY_NON_CACHEABLE, uncached_pool_records, count);
+}
 
 #if defined(SUNSTONE_A733_EXTENDED_DEVICE_MEMORY)
 int a733_memory_uncached_prepare(void)
@@ -22,8 +37,7 @@ int a733_memory_uncached_prepare(void)
     return start == A733_DEVICE_NC_START && end == A733_DEVICE_NC_END &&
         a733_mapping_check_stride(aarch64_device_translate, start, start, end - start,
                                   A733_DEVICE_MEMORY_BLOCK, &nc) &&
-        device_memory_pool_init_typed(&uncached_pool, start, start, end - start, DEVICE_MEMORY_CLASS_NONE,
-                                      DEVICE_MEMORY_NON_CACHEABLE);
+        init_pool(start, end);
 }
 
 struct device_memory_pool *a733_memory_uncached_init(void)
@@ -59,8 +73,7 @@ static int init_local(void)
 {
     uintptr_t start = (uintptr_t)__uncached_pool_start, end = (uintptr_t)__uncached_pool_end;
     if (start == end) return 1;
-    if (!device_memory_pool_init_typed(&uncached_pool, start, start, end - start, DEVICE_MEMORY_CLASS_NONE,
-                                       DEVICE_MEMORY_NON_CACHEABLE)) return 0;
+    if (!init_pool(start, end)) return 0;
     __atomic_store_n(&published, &uncached_pool, __ATOMIC_RELEASE);
     return 1;
 }

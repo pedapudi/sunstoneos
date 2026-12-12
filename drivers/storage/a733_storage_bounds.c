@@ -1,3 +1,4 @@
+#include <sunstone_stack_callbacks.h>
 #include "a733_storage_bounds.h"
 #include "a733_storage_digest.h"
 #include <string.h>
@@ -70,7 +71,7 @@ int a733_storage_bounds_verify(struct a733_storage_bounds *b, int (*read)(void *
         uint64_t first = le64(backup_range(b, i)), count = le64(backup_range(b, i) + 8);
         for (uint64_t s = first; ok && s < first + count; ++s) {
             for (unsigned k = 0; k < 8; ++k) record[k] = (uint8_t)(s >> (8 * k));
-            ok = read(context, s, record + 8) == 1 && storage_digest_add(&d, record, sizeof record) == 1;
+            ok = SS_STACK_CALL(a733_storage_bounds.read, read)(context, s, record + 8) == 1 && storage_digest_add(&d, record, sizeof record) == 1;
         }
     }
     uint8_t digest[32];
@@ -115,4 +116,4 @@ static int authorize(void *context, const struct sunxi_mmc_write_identity *ident
     return request->policy_token == A733_BOUNDED_WRITE_TOKEN && a733_storage_bounds_allows(context, request->first_sector, request->blocks);
 }
 void a733_storage_bounds_authority(const struct a733_storage_bounds *b, struct sunxi_mmc_write_authority *out)
-{ *out = (struct sunxi_mmc_write_authority){(void *)b, authorize}; }
+{ *out = (struct sunxi_mmc_write_authority){(void *)b, SS_STACK_BIND(sunxi_mmc_write_authority.admit, authorize)}; }

@@ -1,6 +1,14 @@
 --- dhcp.c
 +++ dhcp.c
-@@ -77,6 +77,7 @@
+@@ -64,6 +64,7 @@
+  */
+ 
+ #include "lwip/opt.h"
++#include "sunstone_stack_callbacks.h"
+ 
+ #if LWIP_IPV4 && LWIP_DHCP /* don't build if not configured for use in lwipopts.h */
+ 
+@@ -77,6 +78,7 @@
  #include "lwip/autoip.h"
  #include "lwip/acd.h"
  #include "lwip/dns.h"
@@ -8,7 +16,7 @@
  #include "lwip/etharp.h"
  #include "lwip/prot/dhcp.h"
  #include "lwip/prot/iana.h"
-@@ -210,9 +211,7 @@
+@@ -210,9 +212,7 @@
    DHCP_OPTION_SUBNET_MASK,
    DHCP_OPTION_ROUTER,
    DHCP_OPTION_BROADCAST
@@ -18,7 +26,16 @@
  #if LWIP_DHCP_GET_NTP_SRV
    , DHCP_OPTION_NTP
  #endif /* LWIP_DHCP_GET_NTP_SRV */
-@@ -1596,16 +1595,13 @@
+@@ -287,7 +287,7 @@
+     /* set up local and remote port for the pcb -> listen on all interfaces on all src/dest IPs */
+     udp_bind(dhcp_pcb, IP4_ADDR_ANY, LWIP_IANA_PORT_DHCP_CLIENT);
+     udp_connect(dhcp_pcb, IP4_ADDR_ANY, LWIP_IANA_PORT_DHCP_SERVER);
+-    udp_recv(dhcp_pcb, dhcp_recv, NULL);
++    udp_recv(dhcp_pcb, SS_STACK_BIND(lwip_udp.recv, dhcp_recv), NULL);
+   }
+ 
+   dhcp_pcb_refcount++;
+@@ -1596,16 +1596,13 @@
          LWIP_DHCP_INPUT_ERROR("len >= decode_len", len >= decode_len, return ERR_VAL;);
          decode_idx = DHCP_OPTION_IDX_ROUTER;
          break;
@@ -40,7 +57,7 @@
        case (DHCP_OPTION_LEASE_TIME):
          LWIP_DHCP_INPUT_ERROR("len == 4", len == 4, return ERR_VAL;);
          decode_idx = DHCP_OPTION_IDX_LEASE_TIME;
-@@ -1832,6 +1828,9 @@
+@@ -1832,6 +1829,9 @@
      /* in requesting state or just reconnected to the network? */
      if ((dhcp->state == DHCP_STATE_REQUESTING) ||
          (dhcp->state == DHCP_STATE_REBOOTING)) {
@@ -50,7 +67,7 @@
        dhcp_handle_ack(netif, msg_in);
  #if LWIP_DHCP_DOES_ACD_CHECK
        if ((netif->flags & NETIF_FLAG_ETHARP) != 0) {
-@@ -1847,6 +1846,9 @@
+@@ -1847,6 +1847,9 @@
      /* already bound to the given lease address and using it? */
      else if ((dhcp->state == DHCP_STATE_REBINDING) ||
               (dhcp->state == DHCP_STATE_RENEWING)) {
@@ -60,7 +77,7 @@
        dhcp_handle_ack(netif, msg_in);
  #if LWIP_DHCP_DOES_ACD_CHECK
        if (((netif->flags & NETIF_FLAG_ETHARP) != 0) &&
-@@ -1880,6 +1882,7 @@
+@@ -1880,6 +1883,7 @@
    }
  
  free_pbuf_and_return:

@@ -1,0 +1,234 @@
+--- device/usbd.c
++++ usbd-stack.c
+@@ -9,6 +9,8 @@
+
+ #if CFG_TUD_ENABLED
+
++#include "sunstone_stack_callbacks.h"
++#include "sunstone_usbd_osal.h"
+ #include "device/dcd.h"
+ #include "tusb.h"
+ #include "common/tusb_private.h"
+@@ -442,6 +444,14 @@
+ // Weak stubs: invoked if no strong implementation is available
+ //--------------------------------------------------------------------+
+ TU_ATTR_WEAK usbd_class_driver_t const* usbd_app_driver_get_cb(uint8_t* driver_count) {
++  SS_STACK_TARGET(usbd_app_class_driver_t.init, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.deinit, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.reset, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.open, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.control_xfer_cb, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.xfer_cb, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.xfer_isr, 0);
++  SS_STACK_TARGET(usbd_app_class_driver_t.sof, 0);
+   *driver_count = 0;
+   return NULL;
+ }
+@@ -564,6 +574,33 @@
+   TU_ASSERT(_usbd_mutex);
+ #endif
+
++  SS_STACK_ARRAY(usbd_class_driver_t.init, _usbd_driver, init);
++  SS_STACK_ARRAY(usbd_class_driver_t.deinit, _usbd_driver, deinit);
++  SS_STACK_ARRAY(usbd_class_driver_t.reset, _usbd_driver, reset);
++  SS_STACK_ARRAY(usbd_class_driver_t.open, _usbd_driver, open);
++  SS_STACK_ARRAY(usbd_class_driver_t.control_xfer_cb, _usbd_driver, control_xfer_cb);
++  SS_STACK_ARRAY(usbd_class_driver_t.xfer_cb, _usbd_driver, xfer_cb);
++  SS_STACK_ARRAY(usbd_class_driver_t.xfer_isr, _usbd_driver, xfer_isr);
++  SS_STACK_ARRAY(usbd_class_driver_t.sof, _usbd_driver, sof);
++  SS_STACK_ARRAY(usbd_control_xfer_t.complete_cb, _usbd_driver, control_xfer_cb);
++  SS_STACK_REQUIRE(usbd_class_driver_t.init, usbd_app_class_driver_t.init);
++  SS_STACK_REQUIRE(usbd_class_driver_t.deinit, usbd_app_class_driver_t.deinit);
++  SS_STACK_REQUIRE(usbd_class_driver_t.reset, usbd_app_class_driver_t.reset);
++  SS_STACK_REQUIRE(usbd_class_driver_t.open, usbd_app_class_driver_t.open);
++  SS_STACK_REQUIRE(usbd_class_driver_t.control_xfer_cb, usbd_app_class_driver_t.control_xfer_cb);
++  SS_STACK_REQUIRE(usbd_class_driver_t.xfer_cb, usbd_app_class_driver_t.xfer_cb);
++  SS_STACK_REQUIRE(usbd_class_driver_t.xfer_isr, usbd_app_class_driver_t.xfer_isr);
++  SS_STACK_REQUIRE(usbd_class_driver_t.sof, usbd_app_class_driver_t.sof);
++  SS_STACK_REQUIRE(usbd_control_xfer_t.complete_cb, usbd_app_class_driver_t.control_xfer_cb);
++#ifdef SUNSTONE_A733_OS
++  SS_STACK_EMPTY_IF_DEAD(usbd_deferred_event.func, usbd_defer_func);
++#endif
++  SS_STACK_EMPTY_IF_DEAD(usbd_after_queue.func, usbd_defer_func_after_queue);
++#if CFG_TUSB_OS == OPT_OS_NONE
++  SS_STACK_TARGET(osal_queue_def_t.interrupt_set, usbd_int_set);
++  SS_STACK_TARGET(osal_spinlock_t.interrupt_set, usbd_int_set);
++#endif
++
+   // Init device queue & task
+   _usbd_q = osal_queue_create(&_usbd_qdef);
+   TU_ASSERT(_usbd_q);
+@@ -577,7 +614,7 @@
+     usbd_class_driver_t const* driver = get_driver(i);
+     TU_ASSERT(driver && driver->init);
+     TU_LOG_USBD("%s init\r\n", driver->name);
+-    driver->init();
++    SS_STACK_CALL(usbd_class_driver_t.init, driver->init)();
+   }
+
+   _usbd_rhport = rhport;
+@@ -608,7 +645,7 @@
+     usbd_class_driver_t const* driver = get_driver(i);
+     if(driver && driver->deinit) {
+       TU_LOG_USBD("%s deinit\r\n", driver->name);
+-      driver->deinit();
++      SS_STACK_CALL(usbd_class_driver_t.deinit, driver->deinit)();
+     }
+   }
+
+@@ -640,7 +677,7 @@
+   for (uint8_t i = 0; i < TOTAL_DRIVER_COUNT; i++) {
+     usbd_class_driver_t const* driver = get_driver(i);
+     TU_ASSERT(driver,);
+-    driver->reset(rhport);
++    SS_STACK_CALL(usbd_class_driver_t.reset, driver->reset)(rhport);
+   }
+
+   tu_varclr(&_usbd_dev);
+@@ -666,7 +703,7 @@
+     return false;
+   }
+   _usbd_after_queue.func = NULL;
+-  func(_usbd_after_queue.param);
++  SS_STACK_CALL(usbd_after_queue.func, func)(_usbd_after_queue.param);
+   return true;
+ }
+
+@@ -802,7 +839,7 @@
+           }
+         } else {
+           TU_LOG_USBD("  %s xfer callback\r\n", driver->name);
+-          driver->xfer_cb(event.rhport, ep_addr, (xfer_result_t) event.xfer_complete.result, event.xfer_complete.len);
++          SS_STACK_CALL(usbd_class_driver_t.xfer_cb, driver->xfer_cb)(event.rhport, ep_addr, (xfer_result_t) event.xfer_complete.result, event.xfer_complete.len);
+         }
+         break;
+       }
+@@ -831,7 +868,7 @@
+       case USBD_EVENT_FUNC_CALL:
+         TU_LOG_USBD("\r\n");
+         if (event.func_call.func != NULL) {
+-          event.func_call.func(event.func_call.param);
++          SS_STACK_CALL(usbd_deferred_event.func, event.func_call.func)(event.func_call.param);
+         }
+         break;
+
+@@ -944,7 +981,7 @@
+     dcd_edpt0_status_complete(rhport, &ctrl_xfer->request);
+
+     if (NULL != ctrl_xfer->complete_cb) {
+-      ctrl_xfer->complete_cb(rhport, CONTROL_STAGE_ACK, &ctrl_xfer->request);
++      SS_STACK_CALL(usbd_control_xfer_t.complete_cb, ctrl_xfer->complete_cb)(rhport, CONTROL_STAGE_ACK, &ctrl_xfer->request);
+     }
+
+     return true;
+@@ -971,7 +1008,7 @@
+
+     if (NULL != ctrl_xfer->complete_cb) {
+       // Callback can still stall control in status phase, e.g. OUT data doesn't make sense
+-      is_ok = ctrl_xfer->complete_cb(rhport, CONTROL_STAGE_DATA, &ctrl_xfer->request);
++      is_ok = SS_STACK_CALL(usbd_control_xfer_t.complete_cb, ctrl_xfer->complete_cb)(rhport, CONTROL_STAGE_DATA, &ctrl_xfer->request);
+     }
+
+     if (is_ok) {
+@@ -997,7 +1034,7 @@
+ static bool invoke_class_control(uint8_t rhport, usbd_class_driver_t const * driver, tusb_control_request_t const * request) {
+   _usbd_dev.ctrl_xfer.complete_cb = driver->control_xfer_cb;
+   TU_LOG_USBD("  %s control request\r\n", driver->name);
+-  return driver->control_xfer_cb(rhport, CONTROL_STAGE_SETUP, request);
++  return SS_STACK_CALL(usbd_class_driver_t.control_xfer_cb, driver->control_xfer_cb)(rhport, CONTROL_STAGE_SETUP, request);
+ }
+
+ // Process a standard request to the device recipient.
+@@ -1074,7 +1111,7 @@
+           uint8_t const selector = tu_u16_high(p_request->wIndex);
+           TU_VERIFY(TUSB_FEATURE_TEST_J <= selector && selector <= TUSB_FEATURE_TEST_FORCE_ENABLE);
+
+-          _usbd_dev.ctrl_xfer.complete_cb = process_test_mode_cb;
++          _usbd_dev.ctrl_xfer.complete_cb = SS_STACK_BIND(usbd_control_xfer_t.complete_cb, process_test_mode_cb);
+           tud_control_status(rhport, p_request);
+           return true;
+         }
+@@ -1134,7 +1171,7 @@
+
+   // Vendor request
+   if ( p_request->bmRequestType_bit.type == TUSB_REQ_TYPE_VENDOR ) {
+-    ctrl_xfer->complete_cb = tud_vendor_control_xfer_cb;
++    ctrl_xfer->complete_cb = SS_STACK_BIND(usbd_control_xfer_t.complete_cb, tud_vendor_control_xfer_cb);
+     return tud_vendor_control_xfer_cb(rhport, CONTROL_STAGE_SETUP, p_request);
+   }
+
+@@ -1328,7 +1365,7 @@
+     for (drv_id = 0; drv_id < TOTAL_DRIVER_COUNT; drv_id++) {
+       const usbd_class_driver_t *driver = get_driver(drv_id);
+       TU_ASSERT(driver);
+-      const uint16_t drv_len = driver->open(rhport, desc_itf, remaining_len);
++      const uint16_t drv_len = SS_STACK_CALL(usbd_class_driver_t.open, driver->open)(rhport, desc_itf, remaining_len);
+
+       if ((sizeof(tusb_desc_interface_t) <= drv_len) && (drv_len <= remaining_len)) {
+         // Open successfully
+@@ -1442,6 +1479,12 @@
+ TU_ATTR_FAST_FUNC void dcd_event_handler(dcd_event_t const* event, bool in_isr) {
+   bool send = false;
+   switch (event->event_id) {
++#ifdef SUNSTONE_A733_OS
++    case USBD_EVENT_FUNC_CALL:
++      // The Sunxi DCD emits hardware events. Only usbd_defer_func queues this one.
++      return;
++#endif
++
+     case DCD_EVENT_UNPLUGGED:
+       _usbd_dev.connected = 0;
+       _usbd_dev.addressed = 0;
+@@ -1474,7 +1517,7 @@
+       for (uint8_t i = 0; i < TOTAL_DRIVER_COUNT; i++) {
+         usbd_class_driver_t const* driver = get_driver(i);
+         if (driver && driver->sof) {
+-          driver->sof(event->rhport, event->sof.frame_count);
++          SS_STACK_CALL(usbd_class_driver_t.sof, driver->sof)(event->rhport, event->sof.frame_count);
+         }
+       }
+
+@@ -1512,7 +1555,7 @@
+           // Clear busy + claimed
+           _usbd_dev.ep_status[epnum][ep_dir] &= (uint8_t) ~(TU_EDPT_STATE_BUSY | TU_EDPT_STATE_CLAIMED);
+
+-          send = !driver->xfer_isr(event->rhport, ep_addr, (xfer_result_t) event->xfer_complete.result, event->xfer_complete.len);
++          send = !SS_STACK_CALL(usbd_class_driver_t.xfer_isr, driver->xfer_isr)(event->rhport, ep_addr, (xfer_result_t) event->xfer_complete.result, event->xfer_complete.len);
+
+           // xfer_isr() is deferred to xfer_cb(), revert busy/claimed status
+           if (send) {
+@@ -1584,8 +1627,15 @@
+   return true;
+ }
+
++// Keep linked setters visible to the stack metadata even when callers inline.
++#ifdef SUNSTONE_STACK_CALLBACK_METADATA
++  #define USBD_STACK_DEFER_SETTER __attribute__((noinline))
++#else
++  #define USBD_STACK_DEFER_SETTER
++#endif
++
+ // Helper to defer an isr function
+-void usbd_defer_func(osal_task_func_t func, void* param, bool in_isr) {
++USBD_STACK_DEFER_SETTER void usbd_defer_func(osal_task_func_t func, void* param, bool in_isr) {
+   dcd_event_t event = {
+       .rhport   = 0,
+       .event_id = USBD_EVENT_FUNC_CALL,
+@@ -1596,7 +1646,7 @@
+   queue_event(&event, in_isr);
+ }
+
+-bool usbd_defer_func_after_queue(osal_task_func_t func, void* param) {
++USBD_STACK_DEFER_SETTER bool usbd_defer_func_after_queue(osal_task_func_t func, void* param) {
+   if (_usbd_after_queue.func != NULL) {
+     return _usbd_after_queue.func == func && _usbd_after_queue.param == param;
+   }
+@@ -1604,6 +1654,8 @@
+   _usbd_after_queue.param = param;
+   return true;
+ }
++
++#undef USBD_STACK_DEFER_SETTER
+
+ //--------------------------------------------------------------------+
+ // USBD Endpoint API

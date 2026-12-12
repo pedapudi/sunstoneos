@@ -7,6 +7,7 @@
  * length limit: a request is a node of its own caller's stack. The service runs on the service cores at a low priority,
  * so zeroing a large extent delays no other service. */
 #include "FreeRTOS.h"
+#include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "task.h"
 #include "../board/application.h"
@@ -26,7 +27,7 @@
 
 struct request {
     uint64_t bytes, base;      /* base is the address to release, or the current heap end when growing the heap */
-    unsigned access, release, held;   /* held: memory a device class takes and gives back (os_memory_held_acquire) */
+    unsigned access, release, held, shared; /* held: memory a device class takes and gives back (os_memory_held_acquire) */
     int status;
     struct os_memory_prepare_times *times;
     TaskHandle_t waiter;
@@ -37,7 +38,6 @@ static _Atomic(struct request *) pending;
 static TaskHandle_t service;
 static StaticTask_t service_tcb;
 SS_LINKED_TASKS(memory, service_tcb);
-static StackType_t service_stack[SERVICE_STACK_WORDS];
 
 static int status_of(int umem)
 {
@@ -51,12 +51,18 @@ static int status_of(int umem)
     }
 }
 /* The waiter is read before `done` is stored: the request lives on the waiter's stack and is gone once it sees `done`. */
+static int execute(struct request *r)
+{
+    if (r->shared)
+        return r->release ? os_large_shared_release(r->base) : os_large_shared_acquire(r->bytes, &r->base);
+    if (r->release) return os_large_release(r->base, r->held);
+    if (r->held) return os_large_acquire_held(r->bytes, r->access, &r->base);
+    return os_large_acquire(r->bytes, r->access, r->base, &r->base, r->times);
+}
 static void serve(struct request *r)
 {
     TaskHandle_t waiter = r->waiter;
-    r->status = status_of(r->release ? os_large_release(r->base, r->held) :
-                          r->held ? os_large_acquire_held(r->bytes, r->access, &r->base) :
-                          os_large_acquire(r->bytes, r->access, r->base, &r->base, r->times));
+    r->status = status_of(execute(r));
     atomic_store_explicit(&r->done, 1, memory_order_release);
     xTaskNotifyGiveIndexed(waiter, SS_NOTIFY_REQUEST_WAIT);
     if (waiter == os_application_main_task()) os_application_wake_task(waiter);
@@ -73,8 +79,7 @@ static void service_main(void *unused)
 int os_memory_task_privileged(void (*entry)(void *)) { return entry == service_main; }
 int os_memory_start(void)
 {
-    service = xTaskCreateStaticAffinitySet(service_main, "memory", SERVICE_STACK_WORDS, NULL, SERVICE_PRIORITY,
-                                           service_stack, &service_tcb, a733_rt_effective_service_mask());
+    service = os_guarded_task_create_affinity(service_main, "memory", SERVICE_STACK_WORDS, NULL, SERVICE_PRIORITY, &service_tcb, a733_rt_effective_service_mask());
     return service != NULL;
 }
 
@@ -89,7 +94,7 @@ static int main_request_done(void)
 }
 static int post(struct request *r)
 {
-    if (!service || os_cpu_return_requested()) return SS_MEMORY_FAILED;
+    if (!service || (os_cpu_return_requested() && !(r->shared && r->release))) return SS_MEMORY_FAILED;
     r->waiter = xTaskGetCurrentTaskHandle();
     atomic_init(&r->done, 0);
     struct request *head = atomic_load(&pending);
@@ -110,6 +115,18 @@ static int post(struct request *r)
      * follow an ISB. */
     __asm__ volatile("isb" ::: "memory");
     return r->status;
+}
+void *os_memory_shared_acquire(size_t bytes)
+{
+    struct request r = {.bytes = bytes, .shared = 1};
+    const int status = os_task_at_el1() ? status_of(execute(&r)) : post(&r);
+    return status == SS_MEMORY_OK ? (void *)(uintptr_t)r.base : NULL;
+}
+void os_memory_shared_release(void *base)
+{
+    struct request r = {.base = (uintptr_t)base, .release = 1, .shared = 1};
+    if (os_task_at_el1()) (void)execute(&r);
+    else (void)post(&r);
 }
 int sunstone_memory_acquire_measured(uint64_t bytes, unsigned access, void **base, struct os_memory_prepare_times *times)
 {
