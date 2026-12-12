@@ -34,6 +34,8 @@ static void check(int condition, unsigned line)
 #define CHECK(x) check(!!(x), __LINE__)
 void __wrap_platform_panic(const char *file, unsigned line)
 { (void)file; check(0, line); __builtin_unreachable(); }
+void vApplicationStackOverflowHook(TaskHandle_t task, char *name)
+{ (void)task; (void)name; fixture_exit(1, 0x57ac); }
 static void fatal(void *cookie)
 { (void)cookie; fixture_exit(1, 0xfafa); }
 const struct a733_cached_device_inputs a733_cached_device_inputs = {
