@@ -23,6 +23,11 @@
 #endif
 #ifdef SSH_SHELL_FILES
 #include "sunstone_storage.h"
+#include "sunstone_board_name.h"
+#include "wifi-settings.h"
+#ifdef SSH_SHELL_BLUETOOTH
+#include "bluetooth-settings.h"
+#endif
 #endif
 #include "FreeRTOS.h"
 #include "task.h"
@@ -62,8 +67,24 @@ struct ssh_shell_result {
 };
 _Static_assert(sizeof(struct ssh_shell_result) == 48, "ssh-shell result size is the --result-bytes of its session");
 
+enum shell_command { RELAY,
+#ifdef SSH_SHELL_FILES
+    WIFI, HOSTNAME,
+#ifdef SSH_SHELL_BLUETOOTH
+    BLUETOOTH,
+#endif
+#endif
+};
 static const struct ss_ssh_command commands[] = {
-    {"relay", "copy input to output in the application; exit with STATUS"},
+    [RELAY] = {.name="relay", .help="copy input to output in the application; exit with STATUS"},
+#ifdef SSH_SHELL_FILES
+    [WIFI] = {.name="wifi", .help="scan, join, forget or list Wi-Fi networks",
+              .private_input_subcommand="join"},
+    [HOSTNAME] = {.name="hostname", .help="show or change the board name"},
+#ifdef SSH_SHELL_BLUETOOTH
+    [BLUETOOTH] = {.name="bt", .help="scan, pair, forget or list Bluetooth devices"},
+#endif
+#endif
 };
 static struct ssh_shell_result result;
 static uint64_t relay_until;
@@ -149,8 +170,34 @@ static void relay_task(void *unused)
         struct ss_ssh_run *run = ss_ssh_accept(memory, RELAY_RING_BYTES, RELAY_RING_BYTES, relay_until, &command,
                                                &argc, &argv);
         if (!run) break;  /* the session's work has ended */
-        ++result.runs;
-        ss_ssh_exit(run, relay(run, argc > 1 ? atoi(argv[1]) & 255 : 0));
+        int status = 1;
+        switch (command) {
+        case RELAY:
+            ++result.runs;
+            status = relay(run, argc > 1 ? atoi(argv[1]) & 255 : 0);
+            break;
+#ifdef SSH_SHELL_FILES
+        case WIFI:
+            status = shell_wifi(run, argc, argv, relay_until);
+            break;
+        case HOSTNAME:
+            if (argc > 2) shell_write(run, "usage: hostname [NAME]\n", relay_until);
+            else {
+                char name[64];
+                if (os_ssh_hostname(name, argc == 2 ? argv[1] : NULL))
+                    shell_write(run, "Hostname operation failed.\n", relay_until);
+                else status = shell_write(run, name, relay_until) &&
+                              shell_write(run, "\n", relay_until) ? 0 : 1;
+            }
+            break;
+#ifdef SSH_SHELL_BLUETOOTH
+        case BLUETOOTH:
+            status = shell_bluetooth(run, argc, argv, relay_until);
+            break;
+#endif
+#endif
+        }
+        ss_ssh_exit(run, status);
     }
     for (;;) vTaskSuspend(NULL);
 }
@@ -191,12 +238,10 @@ void ssh_shell_main(const struct ss_grant *grant)
     } else {
         ssh.card_identity = true;
     }
-#ifndef SSH_SHELL_FILES
     static const char bench[] = "bench-v1";
-    ssh.finish_on_logout = grant->region_count > 1 &&
-        grant->regions[1].bytes == sizeof bench - 1 &&
-        !memcmp(grant->regions[1].base, bench, sizeof bench - 1);
-#endif
+    ssh.finish_on_logout = grant->region_count > keys + 1 &&
+        grant->regions[keys + 1].bytes == sizeof bench - 1 &&
+        !memcmp(grant->regions[keys + 1].base, bench, sizeof bench - 1);
 #ifdef SUNSTONE_MICROPYTHON
     /* The script retains 16 KiB of objects across GC. The rest of the heap holds the compiler,
      * module dictionaries, registry snapshots and collection temporaries. */

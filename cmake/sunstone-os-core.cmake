@@ -235,7 +235,7 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
 endif()
 if(SUNSTONE_A733_OS_RADIO_SCAN)
   if(SUNSTONE_A733_OS_SD_WRITE)
-    list(APPEND os_added apps/os/wifi_card.c)
+    list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c)
   endif()
   list(APPEND os_added apps/os/radio_scan.c apps/os/ce_probe.c drivers/crypto/a733_ce_events.c)
   # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).

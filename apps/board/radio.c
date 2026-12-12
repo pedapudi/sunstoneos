@@ -40,6 +40,10 @@ enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN }
  * radio's interrupt there is no network: a full station refuses its client (board_radio_client_poll). */
 static int task_ready(struct board_radio *r);
 #ifdef SUNSTONE_A733_RADIO_IRQ
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+static struct os_wifi_scan *live_survey;
+static int wifi_update(struct board_radio *, const struct os_wifi_update *);
+#endif
 static void owner_calls(struct board_radio *,int);
 static struct sunstone_net_call closed_calls;
 static struct board_radio *call_radio; /* the one radio whose owner performs the services' calls (owner_calls) */
@@ -1506,6 +1510,9 @@ static void owner_calls(struct board_radio *r,int live)
 {
     /* Terminal state closes producer admission in the same exchange that takes
      * the last list. A producer racing teardown either joins it or is refused. */
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+    if(live<0)live_survey=NULL;
+#endif
     if(atomic_load_explicit(&r->call_head,memory_order_relaxed)==&closed_calls)return;
     struct sunstone_net_call *taken=atomic_exchange_explicit(&r->call_head,live<0?&closed_calls:NULL,memory_order_acq_rel),*order=NULL;
     while(taken){struct sunstone_net_call *next=taken->next;taken->next=order;order=taken;taken=next;}
@@ -1520,6 +1527,32 @@ static void owner_calls(struct board_radio *r,int live)
             done=serve_query(c,d,network);
             result=done&&c->query->status==SUNSTONE_NET_OK;
         }else if(live<0)done=1;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
+        else if(c->op==SUNSTONE_NET_CALL_WIFI_SCAN){
+            struct aic8800_wifi_scan_summary summary;
+            if(live_survey==c->wifi_scan){
+                if(a733_radio_session_take_scan(&r->session,&summary)){
+                    live_survey=NULL;
+                    done=result=1;
+                }
+            }else if(!network||!r->config.serve||live_survey)done=1;
+            else {
+                const uint64_t now=sunstone_deadline_now_us();
+                uint64_t deadline=now+r->config.scan_timeout_us;
+                if(deadline>r->session.deadline)deadline=r->session.deadline;
+                if(r->operation_deadline&&deadline>r->operation_deadline)deadline=r->operation_deadline;
+                if(a733_radio_session_scan(&r->session,deadline)){
+                    live_survey=c->wifi_scan;
+                    r->event_ready=1;
+                }else if(r->session.wifi.state!=AIC8800_WIFI_READY||deadline<=now)done=1;
+                else r->event_ready=1; /* The current transport turn has to finish first. */
+            }
+        }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
+            done=1;
+            if(r->config.serve&&r->session.netdev.initialized)
+                result=wifi_update(r,c->wifi_update);
+        }
+#endif
         else if(c->op==SUNSTONE_NET_CALL_ENTROPY){
             while(c->entropy_done<c->entropy_bytes&&os_ce_entropy_bytes){
                 size_t n=c->entropy_bytes-c->entropy_done;if(n>4u)n=4u;
@@ -1735,6 +1768,46 @@ static void recover_begin(struct board_radio *r,uint64_t now)
     r->station_asking=0;r->sample_due=0;
     r->recover=RECOVER_PARK;r->stage=CONNECTING;
 }
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+static int wifi_update(struct board_radio *r, const struct os_wifi_update *update)
+{
+    int reconnect=os_wifi_card_update(update);
+    if(reconnect>0){
+        if(!r->recover){
+            (void)a733_radio_session_link_down(&r->session);
+            recover_begin(r,sunstone_deadline_now_us());
+        }
+        r->recover_rescan=1;
+        r->event_ready=1;
+    }
+    return reconnect>=0;
+}
+
+static void survey_result(struct os_wifi_scan *survey,const struct aic8800_dispatch_event *e)
+{
+    const struct aic8800_wifi_scan_result *sc=&e->metadata.scan;
+    if(!sc->ssid_bytes||e->bytes<36)return;
+    struct os_wifi_scan_row row={.bytes=sc->ssid_bytes,.dbm=sc->rssi_dbm,
+        .security=(e->payload[34]&0x10)?WIFI_PROTECTED:WIFI_OPEN};
+    memcpy(row.ssid,sc->ssid,row.bytes);
+    for(size_t i=36;i+2u<=e->bytes&&i+2u+e->payload[i+1]<=e->bytes;i+=2u+e->payload[i+1]){
+        if(e->payload[i]!=48)continue;
+        struct a733_radio_rsn rsn;
+        a733_radio_rsn_summarize(&rsn,e->payload+i,2u+e->payload[i+1]);
+        if(a733_radio_rsn_classify(&rsn)==A733_RADIO_RSN_PASSED)row.security=WIFI_WPA2_PSK;
+        break;
+    }
+    for(unsigned i=0;i<survey->count;++i){
+        struct os_wifi_scan_row *previous=&survey->rows[i];
+        if(previous->bytes==row.bytes&&previous->security==row.security&&!memcmp(previous->ssid,row.ssid,row.bytes)){
+            if(row.dbm>previous->dbm)previous->dbm=row.dbm;
+            return;
+        }
+    }
+    if(survey->count==OS_WIFI_SCAN_ROWS)survey->overflow=1;
+    else survey->rows[survey->count++]=row;
+}
+#endif
 static void recover_retry_if_idle(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_RADIO_IRQ
@@ -2033,9 +2106,19 @@ static enum board_radio_result poll_once(struct board_radio *r)
         /* A staged owner records every scan result as it arrives: the queue holds one result at a time and applies
          * backpressure, so none is lost. */
         unsigned taken=0;
-        while(r->stage!=ONLINE&&
+        int collect=r->stage!=ONLINE;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+        collect|=live_survey!=NULL;
+#endif
+        while(collect&&
             a733_radio_session_take_event(&r->session,&r->startup_event)){
             taken=1;
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+            if(live_survey){
+                if(r->startup_event.kind==AIC8800_DISPATCH_SCAN)survey_result(live_survey,&r->startup_event);
+                continue;
+            }
+#endif
             if(r->stage!=ONLINE&&r->startup_events!=UINT64_MAX)++r->startup_events;
             if(r->startup_event.kind==AIC8800_DISPATCH_SCAN&&r->config.report_memory.allocate){
                 /* Only a survey returns a list of access points. Joining a network reports the count. */
@@ -2059,6 +2142,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #ifdef SUNSTONE_A733_RADIO_IRQ
     if(r->session.netdev.initialized&&!r->session.netdev.failed)owner_serve(r);
     owner_calls(r,r->stage==ONLINE&&result==A733_SESSION_NETWORK&&!r->session.netdev.link_lost);
+#endif
+#if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN) && defined(SUNSTONE_A733_RADIO_IRQ)
+    if(live_survey)return publish(r,BOARD_RADIO_PENDING);
 #endif
     if(r->recover)return recover_poll(r,now,result);
     if(r->stage==ONLINE&&!r->address_offline){

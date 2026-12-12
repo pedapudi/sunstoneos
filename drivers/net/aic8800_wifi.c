@@ -61,7 +61,8 @@ int aic8800_wifi_claim(struct aic8800_wifi *w,const void *owner,uint64_t now,uin
 }
 int aic8800_wifi_scan(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
 {
-    if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||w->link!=AIC8800_WIFI_LINK_DOWN||
+    if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||
+        (w->link!=AIC8800_WIFI_LINK_DOWN&&w->link!=AIC8800_WIFI_SECURED&&w->link!=AIC8800_WIFI_ASSOCIATED_OPEN)||
         now<w->last_now||deadline<=now)return 0;
     w->last_now=now;w->deadline=deadline;w->command_deadline=0;w->phase=SCAN;w->scan_done=0;
     w->summary=(struct aic8800_wifi_scan_summary){.vif=w->vif};w->state=AIC8800_WIFI_PREPARING;return 1;
