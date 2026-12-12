@@ -1368,3 +1368,26 @@ Physical failure injection through scan awaits reviewed USB launch admission
 facts. Existing normal scan returns do not qualify this failure path. Association,
 full-station CE retirement, the Bluetooth reset route and physical headset
 closure remain separate qualification requirements.
+
+## Link loss and reassociation
+
+When an active station loses its wireless link, the radio owner tears down IPv4 and key state, fails open sockets immediately, and rejoins the stored network inside the session's deadlines.
+
+### Detection and vendor reference diff
+
+In the vendor FullMAC driver (`aic8800_fdrv/rwnx_msg_rx.c`), deauthentication, disassociation and firmware-detected beacon loss arrive as `SM_DISCONNECT_IND` (`0x1805`, with `reason_code == 0` for beacon loss); LMAC connection loss arrives as `MM_CONNECTION_LOSS_IND` (`0x0043`); continuous transmit packet loss arrives as `MM_PKTLOSS_IND` (`0x0060`). On disconnect, the firmware removes the station and its pairwise key while the host deletes interface group keys (`MM_KEY_DEL_REQ`, `0x0026`) and clears receive reorder buffers.
+
+SunstoneOS adds two checks beyond the vendor handler:
+
+1. **Ordinary-frame discard vs. EAPOL fault:** When `SM_DISCONNECT_IND` or `MM_CONNECTION_LOSS_IND` drops the link cleanly (`AIC8800_WIFI_LINK_DOWN`), `aic8800_data_observe` discards unsent or unconfirmed ordinary Ethernet frames and returns the data worker to idle so recovery can run. An EAPOL transmit interrupted by disconnect or an unsupported roam (`AIC8800_WIFI_LINK_UNRESOLVED`) still faults and retains the session.
+2. **Data-path stall classification:** When a held data frame expires after the stall probe (`AIC8800_PROBE_AFTER_MS`), if the firmware answered `MM_GET_STA_INFO_REQ` (`0x0075`) during that hold, the SDIO transport sets `data_link_lost` rather than faulting permanently. A chip that does not answer the probe still fails with `AIC8800_TRANSPORT_DATA_ERROR`.
+
+### Teardown, application notification and recovery sequence
+
+1. **Network teardown (`aic8800_netdev_link_down`, `net_link_down`):** Drops all receive-reordering windows (`reorder_reset`), stops DHCP without transmitting `DHCPRELEASE`, clears IPv4 address, netmask, gateway, DNS servers, pending DNS lookups, pending ICMP echoes, ARP entries (including queued packets), IPv4 reassembly buffers and control-ring frames. Open TCP and UDP sockets receive `SS_ST_ERROR` with `STCP_ERR_LINK_LOST` and wake their application tasks immediately; `task_receive` maps this code to `SUNSTONE_NET_LINK_LOST`. TCP listeners stay bound across recovery while unaccepted connections are closed. Socket close operations (`SUNSTONE_NET_CALL_CLOSE`, `NET_OP_CLOSE`) remain admitted while recovering; new socket or query operations fail fast with `SUNSTONE_NET_LINK_LOST`. `os_observe_wifi` publishes the `connecting`, `securing`, `online`, `link` and `addressed` state changes on `net/wifi0`.
+2. **Disconnect and key retirement (`board_radio` `recover_poll`):** Parks the network back to `MANAGEMENT`. If the firmware link is still up (data-path stall, `MM_PKTLOSS_IND` or self-triggered test), the owner issues `SM_DISCONNECT_REQ` (`0x1803`, reason 3) and waits for `AIC8800_WIFI_LINK_DOWN`. It then calls `a733_radio_session_retire_security` (skipping port close and pairwise key delete because the firmware station is gone, deleting every valid group key with `MM_KEY_DEL_REQ`, running `wpa_sm_deinit`, and zeroing PMK and supplicant memory) followed by `a733_radio_session_finish_security`.
+3. **Backoff and rejoin:** Backoff starts at one IEEE 802.11 beacon interval (`100 TU = 102.4 ms`) and doubles on each failed attempt (`102.4 ms`, `204.8 ms`, `409.6 ms`, ...), capped by the connect timeout and always bounded by the session and stage deadlines. The owner sleeps on `recover_backoff_until` in `event_work` with zero tick polling. The first attempt connects directly to the last BSSID and channel. If refused, timed out or interrupted mid-handshake, the next attempt runs a passive scan to rediscover the stored SSID and RSN element (handling channel changes or another AP in the ESS), rebuilds target and security parameters from `ss_wifi_credential()`, rearms the supplicant (`a733_radio_session_rearm_security`), immediately zeroes the owner PMK copy, completes the four-way handshake, and resumes the network (`a733_radio_session_resume_network`) to acquire a fresh DHCP lease or restore the static address.
+
+### Self-caused disconnect test option
+
+Building `sunstone-a733-os-radio-scan` with `-DSUNSTONE_RADIO_TEST_REASSOCIATE=ON` exercises the full recovery path on stage 7: after receiving 64 KiB of the first HTTP transfer, the client requests a self-caused disconnect, receives `SUNSTONE_NET_LINK_LOST`, closes the failed socket, waits for reassociation and a fresh DHCP lease, resolves the host again, and runs a second HTTP transfer while measuring elapsed time from disconnect to TCP connect (`us_connect`) and first recovered response byte (`us_first`). Normal builds leave this option off.
