@@ -29,7 +29,16 @@ static unsigned current;
 #include "os.h"
 #include "../board/application.h"
 #include "wifi-card.h"
+#include "event_groups.h"
 static int load_wifi;
+static StaticEventGroup_t wifi_read_state;
+static EventGroupHandle_t wifi_read_done;
+/* The writable mount can recover a dirty FAT. Wait until the read-only
+ * configuration pass has finished touching the volume before permitting it. */
+int os_wifi_card_wait(void)
+{
+    return !wifi_read_done || (xEventGroupWaitBits(wifi_read_done, 1, pdFALSE, pdTRUE, portMAX_DELAY) & 1);
+}
 #endif
 /* Microseconds from the architectural counter (24 MHz on the board), which the loader's EL1 can read. The FreeRTOS tick
  * has a 1 ms step and produced loads that agreed to the microsecond. */
@@ -180,6 +189,7 @@ static void loader(void *unused)
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     if (load_wifi) {
         os_wifi_card_load(mounted ? &volume : NULL, d);
+        xEventGroupSetBits(wifi_read_done, 1);
         xTaskNotifyGive(board.handles[5]);
     }
 #endif
@@ -208,6 +218,7 @@ int os_large_start(void)
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     const struct board_radio_profile *profile = os_radio_profile();
     load_wifi = profile && board_radio_stage_associates(board_radio_profile_stage_limit(profile)) && os_wifi_card_begin();
+    if (load_wifi) wifi_read_done = xEventGroupCreateStatic(&wifi_read_state);
     if (!load_wifi && !os_large_count()) return 1;
 #else
     if (!os_large_count()) return 1;

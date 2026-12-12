@@ -39,6 +39,7 @@ static void entry(uint8_t *p, const char *name, unsigned cluster, unsigned size)
     p[26] = cluster;
     put32(p + 28, size);
 }
+static int dirty_volume;
 static int read_sector(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)ctx;
@@ -49,6 +50,7 @@ static int read_sector(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
         put32(out+32, SECTORS); put32(out+36, 512); put32(out+44, 2);
     } else if (sector == 2) {
         for (int i = 1; i <= 10; ++i) put32(out+i*4, 0x0fffffff);
+        if (dirty_volume) put32(out+4, 0x07ffffff);
     } else if (sector == DATA) entry(out, "SUNSTONE", 3, 0);
     else if (sector == DATA+1) entry(out, "WIFI", 4, 0);
     else if (sector == DATA+2) {
@@ -77,6 +79,9 @@ int main(void)
     memset((void *)buffer,0,sizeof buffer);
     struct fat32_device d = { NULL, read_sector, SECTORS };
     struct fat32 v;
+    dirty_volume=1;
+    assert(fat32_mount(&v, &d, 0, SECTORS) == FAT32_BAD_BOOT);
+    dirty_volume=0;
     assert(fat32_mount(&v, &d, 0, SECTORS) == FAT32_OK);
     fail_data=1;
     assert(os_wifi_card_begin()); os_wifi_card_load(&v,&sd);
