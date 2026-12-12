@@ -4,7 +4,11 @@ Names, discovery and bench login are board-qualified. The write-capable radio
 image joins from the card and creates its SSH host key on first boot. The
 [stage 3 evidence](../evidence/board-setup.jsonl) records the public fingerprint
 for the repeat-boot check. The writable shell supports Wi-Fi, Bluetooth LE and
-hostname settings. Card setup uses
+hostname settings. On the board, joining with a hidden 64-hex-digit key,
+forgetting a network, renaming the board and pairing an LE peer persist across
+a fresh start. Two defects are open: `wifi scan` while associated stops SSH
+traffic after the scan, and `wifi join` of the associated network while
+connected ends the link with a radio failure. Card setup uses
 the SSH server ([ssh.md](ssh.md)), the Wi-Fi credential record
 ([wifi-credentials.md](../wifi-credentials.md)), Bluetooth bond files
 ([include/sunstone_bonds.h](../../include/sunstone_bonds.h)) and autonomous
