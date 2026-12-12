@@ -25,7 +25,7 @@ _Static_assert(CORES == 8, "the check needs the eight-core configuration");
 
 extern uint64_t ss_wake_period;
 volatile unsigned ss_wake_stop;
-extern uint64_t ullPortYieldRequired[];
+/* Per-core yield flags live in xPortCoreStates (portmacro.h). */
 static StaticTask_t high_tasks[CORES], busy_tasks[CORES], control_task;
 static StackType_t high_stacks[CORES][1024], busy_stacks[CORES][1024], control_stack[2048];
 static TaskHandle_t high[CORES];
@@ -151,9 +151,9 @@ static void control(void *argument) {
         platform_puts(" max-ticks="); platform_hex(stat[c].max);
         platform_puts(" normal-samples="); platform_hex(stat[c].samples);
         platform_puts(" mean-ticks="); platform_hex(stat[c].samples ? stat[c].sum / stat[c].samples : 0);
-        platform_puts(" pending="); platform_hex(ullPortYieldRequired[c]); platform_puts("\n");
+        platform_puts(" pending="); platform_hex(xPortCoreStates[c].ullPortYieldRequired); platform_puts("\n");
         configASSERT(stat[c].raised == stat[c].served);
-        configASSERT(ullPortYieldRequired[c] == 0);
+        configASSERT(xPortCoreStates[c].ullPortYieldRequired == 0);
 #ifdef SS_KERNEL_TEST_IRQ_EXIT
         configASSERT(irq_cases[c] == 5);
         for (unsigned kind = 1; kind < 5; ++kind) {

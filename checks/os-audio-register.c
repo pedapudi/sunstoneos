@@ -4,7 +4,7 @@
 struct board_application board;
 struct board_provider providers;
 volatile unsigned os_check_result;
-volatile uint64_t ullPortInterruptNestings[8],ullCriticalNestings[8];
+PortCoreState_t xPortCoreStates[8];
 static uint64_t ticks,limit,observed_deadline;
 static unsigned locked,accesses;
 int board_live(void *v){(void)v;return 1;}

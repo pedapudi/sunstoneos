@@ -2322,7 +2322,6 @@ bool ss_latency_task_suspended(void *task)
 static struct {
     _Alignas(SS_CACHE_LINE) uint64_t exit_work, exit_skipped, tick_work, service_run, skip_pending, fast_switch;
 } ssOwnerCounters[configNUMBER_OF_CORES];
-extern uint64_t ullPortYieldRequired[];
 uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which)
 {
     if (cpu >= configNUMBER_OF_CORES) return 0;
@@ -2339,7 +2338,7 @@ uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which)
 }
 #define SS_OWNER_COUNT(field) (++ssOwnerCounters[ssKernelCPUId()].field)
 /* A skipped exit that leaves a switch request pending: the outer exit must find it still set. */
-#define SS_OWNER_PENDING() do { if (ullPortYieldRequired[ssKernelCPUId()]) SS_OWNER_COUNT(skip_pending); } while (0)
+#define SS_OWNER_PENDING() do { if (xPortCoreStates[ssKernelCPUId()].ullPortYieldRequired) SS_OWNER_COUNT(skip_pending); } while (0)
 #else
 #define SS_OWNER_COUNT(field) ((void)0)
 #define SS_OWNER_PENDING() ((void)0)

@@ -368,7 +368,7 @@ def main():
         # The SGI handler requests a switch, as the global FreeRTOS scheduler's port did.
         'empty-sgi': ('port', [('         * interrupt requests no switch. */\n',
                                 '         * interrupt requests no switch. */\n'
-                                '        ullPortYieldRequired[ portGET_CORE_ID_FROM_ISR() ] = pdTRUE;\n')],
+                                '        xPortCoreStates[ portGET_CORE_ID_FROM_ISR() ].ullPortYieldRequired = pdTRUE;\n')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(__atomic_load_n(&switches[0], __ATOMIC_ACQUIRE) == before);'))),
         'freeze-after-mark': ('adapter',

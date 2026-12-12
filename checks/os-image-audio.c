@@ -93,7 +93,7 @@ int gicv3_spi_masked(const struct gicv3_spi *spi)
     if(mask_mode==5){check(!model_critical,210);model_critical=1;audio->irq.masked=1;model_critical=0;++late_irqs;}
     return mask_mode==2?-1:1;
 }
-volatile uint64_t ullPortInterruptNestings[8],ullCriticalNestings[8];
+PortCoreState_t xPortCoreStates[8];
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return current_task?current_task:audio->handle;}
 BaseType_t xTaskGetSchedulerState(void){return taskSCHEDULER_RUNNING;}
 TaskHandle_t xQueueGetMutexHolder(QueueHandle_t q){(void)q;return mutex_owner;}
