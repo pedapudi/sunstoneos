@@ -7,10 +7,12 @@ _Static_assert(ATOMIC_POINTER_LOCK_FREE == 2, "native handle-key loads required"
 
 static unsigned handle_hash(uintptr_t handle)
 {
-    /* Task control blocks are equally spaced in static arrays and share their
-     * low alignment bits. A multiplicative hash takes the home slot from the
-     * product's top bits, which depend on every address bit. */
-    uint64_t mixed = (uint64_t)handle * UINT64_C(0x9e3779b97f4a7c15);
+    /* Task control blocks are line-aligned and equally spaced in static arrays.
+     * Rotate off the cache-line alignment bits before multiplying by the golden
+     * ratio so the top bits see unit steps across every base address. */
+    uint64_t key = (uint64_t)handle;
+    uint64_t rotated = (key >> 6) | (key << 58);
+    uint64_t mixed = rotated * UINT64_C(0x9e3779b97f4a7c15);
     return SS_OWNER_SHIFT ? (unsigned)(mixed >> (64u - SS_OWNER_SHIFT)) : 0;
 }
 

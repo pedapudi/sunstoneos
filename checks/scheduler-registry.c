@@ -108,18 +108,13 @@ static void full_table(void)
     ss_kernel_registry_init(&r, NULL);
     unsigned used[SS_OWNER_SLOTS] = {0}, homes = 0;
     for (unsigned i = 0; i < SS_OWNER_SLOTS; ++i) {
-        /* The registry never dereferences a handle. Use line-spaced keys
-         * starting one line above zero so ASLR cannot change the hash test. */
-        void *handle = (void *)(uintptr_t)((i + 1) * sizeof(tasks[0]));
-        unsigned slot = ss_kernel_handle_register(&r, handle, NULL, NULL);
+        unsigned slot = ss_kernel_handle_register(&r, tasks[i], NULL, NULL);
         assert(slot < SS_OWNER_SLOTS && !used[slot]++);
-        homes += slot == home(handle);
+        homes += slot == home(tasks[i]);
     }
-    void *extra = (void *)(uintptr_t)((SS_OWNER_SLOTS + 1) * sizeof(tasks[0]));
-    assert(ss_kernel_handle_register(&r, extra, NULL, NULL) == SS_KERNEL_NO_SLOT);
-    assert(pin_slot(extra) == SS_KERNEL_NO_SLOT);
-    for (unsigned i = 0; i < SS_OWNER_SLOTS; ++i)
-        assert(pin_slot((void *)(uintptr_t)((i + 1) * sizeof(tasks[0]))) < SS_OWNER_SLOTS);
+    assert(ss_kernel_handle_register(&r, tasks[SS_OWNER_SLOTS], NULL, NULL) == SS_KERNEL_NO_SLOT);
+    assert(pin_slot(tasks[SS_OWNER_SLOTS]) == SS_KERNEL_NO_SLOT);
+    for (unsigned i = 0; i < SS_OWNER_SLOTS; ++i) assert(pin_slot(tasks[i]) < SS_OWNER_SLOTS);
     printf("scheduler registry: %u of %u handles in a full table sit in their home slot\n",
            homes, SS_OWNER_SLOTS);
     /* Line-spaced handles must spread: a hash of the low address bits alone

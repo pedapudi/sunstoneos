@@ -29,7 +29,7 @@ def main():
                     '-DSS_KERNEL_TEST_METADATA_REUSE', str(ROOT / 'kernel/scheduler/owner.c'),
                     str(ROOT / 'kernel/scheduler/freertos_registry.c'),
                     str(ROOT / 'checks/scheduler-registry.c'), '-o', str(binary)], check=True, env=env)
-    subprocess.run([str(binary)], check=True, env=env)
+    print(subprocess.run([str(binary)], check=True, text=True, capture_output=True, env=env).stdout, end='')
 
 
 if __name__ == '__main__':
