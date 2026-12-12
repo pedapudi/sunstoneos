@@ -72,7 +72,6 @@ struct board_radio_config {
     /* Stop after enumeration (no four-bit widening, no transport, no firmware), for the smallest
      * probe; the owner then reports BOARD_RADIO_SCANNED with the report at stage enumerated. */
     unsigned enumeration_only;
-    unsigned entropy_only; /* The entropy stage: the radio platform and session are never polled, nothing is powered. */
     unsigned four_bit; /* With enumeration_only: still widen to four bits at 25 MHz (the firmware upload needs it). */
 };
 enum board_radio_result { BOARD_RADIO_PENDING,BOARD_RADIO_NETWORK,
@@ -315,9 +314,7 @@ struct board_radio_profile {
 #define BOARD_RADIO_STAGE_ENUMERATE 1u
 #define BOARD_RADIO_STAGE_IDENTITY 2u
 #define BOARD_RADIO_STAGE_FIRMWARE 3u
-/* 4: the CE entropy stage alone (apps/os/ce_probe.c): the reset-and-gate cycle, one 32-byte TRNG task and its record. The
- * radio module is not powered and the platform is not polled. Association will follow it in the stage order. */
-#define BOARD_RADIO_STAGE_ENTROPY 4u
+/* Stage 4 (standalone CE entropy-only probe) is removed; stages 5 to 8 exercise CE bring-up, refills and retirement. */
 /* 5: the full radio run through association with the stored credential's network and the four-way handshake (profile byte
  * network_reserved[1] must be 1: the entropy is unqualified, for bring-up only). Scan profiles use association_timeout_us for
  * the scan, refill_timeout_us for the authentication and association exchange, security_timeout_us for the handshake and
@@ -350,8 +347,8 @@ static inline int board_radio_profile_network_valid(const struct board_radio_pro
     if(p->network_reserved[1]!=(board_radio_stage_associates(p->network_reserved[0])?1u:0u))return 0;
     /* Only scan profiles (7, and 8 as the supervised upload) are admitted; versions 3 to 6 are refused. */
     if(p->version!=BOARD_RADIO_PROFILE_SCAN_VERSION&&p->version!=BOARD_RADIO_PROFILE_SCAN_SUPERVISED_VERSION)return 0;
-    /* Byte 0 is the stage limit. */
-    if(p->network_reserved[0]>BOARD_RADIO_STAGE_SERVE)return 0;
+    /* Byte 0 is the stage limit (stage 4 is unassigned). */
+    if(p->network_reserved[0]>BOARD_RADIO_STAGE_SERVE||p->network_reserved[0]==4u)return 0;
     /* A profile asks for an address on the address, data and serve stages only, and then always through DHCP. */
     if(p->network_dhcp!=(board_radio_stage_addresses(p->network_reserved[0])?1u:0u))return 0;
     /* The scanning station runs no TCP exchange of its own: the peer fields stay unused. */

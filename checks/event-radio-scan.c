@@ -39,7 +39,7 @@ struct a733_radio_assoc {
     uint32_t stage,link,status,supplicant,rsn,eapol_rx,eapol_tx,flags,candidates,frequency_rssi,ms_connect,ms_authorized;
 };
 struct board_radio {
-    struct {unsigned entropy_only,associate;} config;
+    struct {unsigned associate;} config;
     struct {uint32_t fail_line,fail_stage;} platform,session;
     struct a733_radio_assoc assoc;
     unsigned address_started;
@@ -48,21 +48,16 @@ struct board_radio {
 static struct board_radio radio;
 static uint32_t board_radio_trail(const struct board_radio *r){return r->trail;}
 static struct a733_radio_report report;
-static unsigned entropy_done,entropy_failed,quiescing,publications,faults;
+static unsigned publications,faults;
 static const struct a733_radio_report *board_radio_report(struct board_radio *r)
 {assert(r==&radio);return &report;}
 static void publish(struct board_radio *r){assert(r==&radio);++publications;}
-static int os_radio_quiesce_requested(void){return quiescing;}
 static uint32_t fault_value;
 static int os_radio_quiesce_fault(uint32_t value,const void *here)
 {(void)here;fault_value=value;++faults;return 1;}
 static int os_radio_failure_closed(const struct board_radio *r){(void)r;return 0;}
 static void board_fail_note(uint32_t site,uint32_t value,const void *here)
 {(void)site;(void)value;(void)here;assert(0);}
-static void os_ce_probe_start(void){}
-static void os_ce_probe_step(void){}
-static int os_ce_probe_done(void){return entropy_done;}
-static int os_ce_probe_failed(void){return entropy_failed;}
 #define SUNSTONE_CRUMB_FAIL_SITE(group) 0u
 #define SUNSTONE_CRUMB_FAIL_RETURN 1u
 #include "event-radio-producer.h"
@@ -151,17 +146,6 @@ static void producer_cases(void)
     assert(faults==4&&fault_value==0x8a307f45u&&atomic_exchange(&main_wake_pending,0));
     radio.address_started=0;radio.trail=0;
     radio.config.associate=0;radio.assoc=(struct a733_radio_assoc){0};
-    radio.config.entropy_only=1;entropy_done=1;
-    for(unsigned failed=0;failed<2;++failed){
-        atomic_store(&state,RUNNING);entropy_failed=failed;
-        os_radio_scan_step(&radio,BOARD_RADIO_PENDING);ss_radio_status(&status);
-        assert(status.done&&status.failed==failed&&atomic_exchange(&main_wake_pending,0));
-        os_radio_scan_step(&radio,BOARD_RADIO_PENDING);assert(!atomic_load(&main_wake_pending));
-    }
-    atomic_store(&state,RUNNING);quiescing=1;
-    os_radio_scan_step(&radio,BOARD_RADIO_INVALID);ss_radio_status(&status);
-    assert(status.done&&status.failed&&atomic_exchange(&main_wake_pending,0));
-    os_radio_scan_step(&radio,BOARD_RADIO_INVALID);assert(!atomic_load(&main_wake_pending));
 }
 static void test(void *unused)
 {

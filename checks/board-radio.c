@@ -1473,15 +1473,10 @@ int main(void)
         assert(app.report.head.stage==A733_RADIO_STAGE_FIRMWARE); /* Not lowered by a repeat. */
         a733_radio_report_release(&app.report);
     }
-    /* The CE entropy stage: the radio platform and session are never polled, so nothing is powered. */
+    /* Removed stage 4 is refused by profile validation. */
     {
-        memset(&app,0,sizeof(app));scheduler=taskSCHEDULER_NOT_STARTED;atomic_store(&recovery_state,1);report_used=0;
-        struct board_radio_config probe=scan_only;probe.enumeration_only=1;probe.entropy_only=1;probe.session.enumeration_only=1;
-        assert(board_radio_init(&app,&probe));scheduler=taskSCHEDULER_RUNNING;time_us=100;
-        unsigned calls=session_calls,steps=platform_steps,fast=fast_requests;
-        assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED);
-        assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&session_calls==calls&&platform_steps==steps&&fast_requests==fast);
-        a733_radio_report_release(&app.report);
+        struct board_radio_profile bad={.version=BOARD_RADIO_PROFILE_SCAN_VERSION,.network_reserved={4u,0,0}};
+        assert(!board_radio_profile_network_valid(&bad));
     }
     /* A failure with the failure shutdown running: each retain drives it, the failure is final (the board's failure
      * bit set, the session's site in the record) only when it is done, and a shutdown that never finishes is

@@ -253,16 +253,10 @@ static int event_work(void *cookie)
     /* An in-flight CE TRNG task is driven by its completion interrupt (INTID 200); prepare returns
      * 1 when software work or a completed block is ready now, 0 with until bounded by the 2 s CE
      * deadline while waiting on hardware, or -1 on a GIC/engine fault. */
-    if(!stopping&&(r->config.associate||r->config.entropy_only)&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
+    if(!stopping&&r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN&&
        os_ce_entropy_prepare){
         const int ce_ready=os_ce_entropy_prepare(&until);
         if(ce_ready){r->wake_cause=12;return ce_ready;}
-    }
-    if(!stopping&&r->config.entropy_only&&os_ce_entropy_waiting&&os_ce_entropy_waiting()){
-        if(until<=now){r->wake_cause=6;return 1;}
-        r->event_until=until;
-        {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=4;return c>0?1:-1;}}
-        return 0;
     }
     if(stopping&&r->stage!=DOWN&&!a733_radio_platform_clean(p))until=event_min(until,p->deadline);
     /* The publisher always knows this immutable owner handle. Registering
@@ -1960,9 +1954,6 @@ static enum board_radio_result poll_once(struct board_radio *r)
             atomic_load_explicit(&r->entropy.fault,memory_order_acquire)||
             atomic_load_explicit(&r->config.entropy.source->engine->fault,memory_order_acquire))return retain(r);
     }
-    /* The entropy stage runs outside the radio platform and session (apps/os/ce_probe.c): nothing is polled, so the
-     * module stays unpowered. */
-    if(r->config.entropy_only){r->stage=SCANNED;return BOARD_RADIO_SCANNED;}
     if(r->config.associate&&r->stage!=SHUTTING_DOWN&&r->stage!=DOWN){
         /* The unqualified CE entropy of the association stage runs in this task beside the radio. A failure ends the stage
          * as a clean radio failure with the record. */
@@ -2361,7 +2352,6 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
                 !board_radio_stage_associates(board_radio_profile_stage_limit(f)),
             .security={.entropy=SS_STACK_BIND(aic8800_supplicant_config.entropy, os_ce_entropy_bytes),.entropy_record=f->platform_authority,.beacon_record=f->platform_authority,
                 .ticks_per_second=1000000,.command_timeout=f->command_timeout_us,.key_mgmt=AIC8800_SUPPLICANT_PSK},
-            .entropy_only=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_ENTROPY,
             .four_bit=board_radio_profile_stage_limit(f)==BOARD_RADIO_STAGE_FIRMWARE, /* the firmware upload needs 4 bits at 25 MHz */
             .report_memory={SS_STACK_BIND(a733_radio_allocator.allocate, report_allocate),
                 SS_STACK_BIND(a733_radio_allocator.release, report_release),NULL}};
