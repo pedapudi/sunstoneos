@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 """Log in to a board's SSH server over Wi-Fi for one queued ssh-shell run (docs/designs/ssh.md, stage 2).
 
-Submit the run with `board.py submit ... --no-wait`, its session input the public half of KEY (the board's
-authorized_keys), then start this tool with --entry set to the entry ID and wait with `board.py watch ID`. The board's
-SSH service broadcasts an announce each second while no connection is open (include/sunstone_ssh.h struct ss_ssh
-announce): SS_SSH_ANNOUNCE_MAGIC, the run's session epoch (8 bytes), the SSH port (2 bytes) and the host key's Ed25519
-public key (32 bytes), integers little-endian. The tool takes the first announce that names its entry's epoch, which the
-runner writes to the entry's run/bundle/prepared.json before the board starts (tools/lan_peer.py entry_epoch), so it
-never logs in to another run's board. It pins the announced host key under an alias, so OpenSSH checks the key strictly
-and no address reaches known_hosts. Then:
+Submit the run with `board.py submit ... --no-wait` and the public half of KEY as the authorized_keys input.
+Pass the printed entry ID or result path to this tool. It matches the run identity in the SSH DNS-SD record,
+checks the public key against the advertised SHA-256 fingerprint and pins that key for each connection. Then:
 
 1. a shell session through a terminal at a human pace: help, echo with a quoted argument, uptime, exit 3;
 2. exec requests: echo (status 0 and its output, with the negotiated key exchange read from ssh -v), an unknown command
@@ -32,30 +27,21 @@ and no address reaches known_hosts. Then:
    input is taken and output arrives; then the board's stats command reports where the service's time went in that
    connection (apps/os/ssh.c struct conn_stats).
 
-The output holds results, counts and durations only: no address, name or MAC. The board's address is replaced in any
-text the tool keeps.
+The output holds check results, counts and durations.
 """
 import argparse
-import base64
 import hashlib
 import json
 import os
 import re
-import select
-import socket
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lan_peer import entry_epoch  # noqa: E402
+from sunstone_ssh import Entry, SSHError, WAIT_SECONDS, ssh_command
 
-PORT = 41731  # apps/ssh-shell/main.c ANNOUNCE_PORT
-MAGIC = b'sunstone-ssh'
-ANNOUNCE_BYTES = len(MAGIC) + 8 + 2 + 32
-ALIAS = 'sunstone-board'
 CAT_BYTES = 1 << 20
 # The relay's transfer checks correctness, not rate: 8 MiB each way takes about 4.5 s at the 15.6 Mbit/s each way
 # measured on this link (docs/status/ssh.md).
@@ -76,50 +62,15 @@ SS_FIELDS = ('rtt', 'minrtt', 'ato', 'mss', 'cwnd', 'ssthresh', 'snd_wnd', 'rcv_
 PROFILE_BYTES = (1 << 20, 8 << 20)
 
 
-def discover(entry, wait_s):
-    """The board's address, SSH port and host key from the first announce naming entry's epoch."""
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    udp.bind(('', PORT))
-    start = time.monotonic()
-    other = 0
-    try:
-        while time.monotonic() - start < wait_s:
-            ready, _, _ = select.select([udp], [], [], max(0.0, wait_s - (time.monotonic() - start)))
-            if not ready:
-                break
-            data, source = udp.recvfrom(2048)
-            if len(data) != ANNOUNCE_BYTES or not data.startswith(MAGIC) or source[0] == '0.0.0.0':
-                continue
-            run = int.from_bytes(data[len(MAGIC):len(MAGIC) + 8], 'little')
-            if run != entry_epoch(entry):
-                other += 1
-                continue
-            port = int.from_bytes(data[len(MAGIC) + 8:len(MAGIC) + 10], 'little')
-            return source[0], port, data[len(MAGIC) + 10:], time.monotonic() - start, other
-        raise TimeoutError('no announce named the run within %.0f s (%d named another)' % (wait_s, other))
-    finally:
-        udp.close()
-
-
-def host_key_line(key):
-    def string(b):
-        return len(b).to_bytes(4, 'big') + b
-    return '%s ssh-ed25519 %s\n' % (ALIAS, base64.b64encode(string(b'ssh-ed25519') + string(key)).decode())
-
-
 class Board:
-    def __init__(self, address, port, key, known_hosts):
-        self.address = address
-        self.base = ['ssh', '-F', '/dev/null', '-o', 'UserKnownHostsFile=' + str(known_hosts),
-                     '-o', 'StrictHostKeyChecking=yes', '-o', 'HostKeyAlias=' + ALIAS, '-o', 'IdentitiesOnly=yes',
-                     '-o', 'BatchMode=yes', '-o', 'WarnWeakCrypto=no', '-o', 'ConnectTimeout=10',
-                     '-i', str(key), '-p', str(port), 'board@' + address]
+    def __init__(self, record, key):
+        self.port = record.port
+        self.address, self.base = ssh_command(record, key, batch=True)
 
     def profile(self, data):
         """cat with the host's view of the transfer: TCP samples and the times input is taken and output arrives."""
         proc = subprocess.Popen([*self.base, 'cat'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE)
+                                stderr=subprocess.DEVNULL)
         start = time.monotonic()
         taken, arrived, samples, received = [], [], [], bytearray()
 
@@ -141,9 +92,8 @@ class Board:
                 arrived.append((ms(), len(received)))
 
         def sampler():
-            port = self.base[self.base.index('-p') + 1]
             while proc.poll() is None:
-                out = subprocess.run(['ss', '-tinH', 'dst', self.address, 'dport', '=', ':' + port],
+                out = subprocess.run(['ss', '-tinH', 'dst', self.address, 'dport', '=', ':' + str(self.port)],
                                      capture_output=True, text=True).stdout
                 sample = {'ms': ms()}
                 tokens = out.split()
@@ -160,15 +110,10 @@ class Board:
         threads = [threading.Thread(target=f, daemon=True) for f in (writer, reader, sampler)]
         for t in threads:
             t.start()
-        stderr = proc.stderr.read()
         proc.wait(timeout=60)
         for t in threads:
             t.join(timeout=5)
-        return proc.returncode, bytes(received), self.clean(stderr), taken, arrived, samples, ms()
-
-    def clean(self, data):
-        text = data.decode(errors='replace') if isinstance(data, bytes) else data
-        return text.replace(self.address, '<board>')
+        return proc.returncode, bytes(received), taken, arrived, samples, ms()
 
     def run(self, command, data=b'', timeout=30, verbose=False):
         start = time.monotonic()
@@ -185,39 +130,35 @@ class Board:
             time.sleep(0.4)
             proc.stdin.write(k)
             proc.stdin.flush()
-        stdout, stderr = proc.communicate(timeout=20)
-        return proc.returncode, self.clean(stdout), self.clean(stderr), time.monotonic() - start
+        stdout, _ = proc.communicate(timeout=20)
+        return proc.returncode, stdout, time.monotonic() - start
 
 
 def serve(entry, key, wait_s, result, profile, files, sysinfo=False, mpremote=None):
     def check(name, ok, detail=''):
         result['checks'].append({'name': name, 'passed': bool(ok), 'detail': detail})
 
-    address, port, host_key, waited, other = discover(entry, wait_s)
-    result.update(announce_wait_s=round(waited, 3), announces_for_other_runs=other, ssh_port=port)
-    known_hosts = Path(key).parent / 'known_hosts'
-    known_hosts.write_text(host_key_line(host_key))
-    board = Board(address, port, key, known_hosts)
+    start = time.monotonic()
+    record = entry.discover(wait_s)
+    result.update(discovery_wait_s=round(time.monotonic() - start, 3), ssh_port=record.port)
+    board = Board(record, key)
     if sysinfo:
         from ssh_sysinfo import exercises
-        exercises(board, entry_epoch(entry), mpremote, result, check)
+        exercises(board, record.run, mpremote, result, check)
         return
-    try:
-        tests(board, check, result, relay=not files)
-        if files:
-            file_tests(board, check, result, '/ssh-stage5-%08x' % (entry_epoch(entry) & 0xffffffff), Path(key).parent)
-        if profile:
-            profiles(board, check, result)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        result['error'] = board.clean(type(error).__name__ + ': ' + str(error))
+    tests(board, check, result, relay=not files)
+    if files:
+        file_tests(board, check, result, '/ssh-stage5-%08x' % (record.run & 0xffffffff), Path(key).parent)
+    if profile:
+        profiles(board, check, result)
 
 
 def tests(board, check, result, relay=True):
-    code, out, err, took = board.shell()
-    result['shell'] = {'status': code, 'seconds': round(took, 3), 'output': out, 'stderr': err}
-    check('shell lists the commands', 'uptime     time since the board started\r\n' in out)
-    check('shell groups quoted words', 'a  b c\r\n' in out)
-    up = re.search(r'up (\d+) s\r\n', out)
+    code, out, took = board.shell()
+    result['shell'] = {'status': code, 'seconds': round(took, 3)}
+    check('shell lists the commands', b'uptime     time since the board started\r\n' in out)
+    check('shell groups quoted words', b'a  b c\r\n' in out)
+    up = re.search(rb'up (\d+) s\r\n', out)
     check('shell reports the uptime', up is not None)
     result['board_uptime_s'] = int(up.group(1)) if up else None
     check('exit ends the shell with its status', code == 3, str(code))
@@ -226,14 +167,14 @@ def tests(board, check, result, relay=True):
     r, took = board.run(['echo', 'one', 'two'], verbose=True)
     exec_times.append(took)
     check('exec echo exits 0 with its output', r.returncode == 0 and r.stdout == b'one two\n',
-          '%d %r' % (r.returncode, board.clean(r.stdout)))
+          str(r.returncode))
     kex = re.search(rb'kex: algorithm: (\S+)', r.stderr)
-    result['kex'] = kex.group(1).decode() if kex else None
+    result['kex'] = 'mlkem768x25519-sha256' if kex and kex[1] == b'mlkem768x25519-sha256' else None
     check('the key exchange is mlkem768x25519-sha256', result['kex'] == 'mlkem768x25519-sha256', str(result['kex']))
     r, took = board.run(['no-such-command'])
     exec_times.append(took)
     check('an unknown command exits 127', r.returncode == 127 and b'no-such-command: unknown command' in r.stderr,
-          '%d %r' % (r.returncode, board.clean(r.stderr)))
+          str(r.returncode))
     r, took = board.run(['exit', '5'])
     exec_times.append(took)
     check('exec exit 5 exits 5', r.returncode == 5, str(r.returncode))
@@ -265,9 +206,9 @@ def relay_tests(board, check, result):
     time.sleep(0.5)
     proc.stdin.write(b'\x03')
     proc.stdin.flush()
-    out, _ = proc.communicate(timeout=20)
+    proc.communicate(timeout=20)
     check('Ctrl-C through a terminal ends the relay with 130', proc.returncode == 130,
-          '%s %r' % (proc.returncode, board.clean(out)[-80:]))
+          str(proc.returncode))
 
     proc = subprocess.Popen([*board.base, 'relay'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
@@ -298,12 +239,11 @@ def file_tests(board, check, result, d, work):
     start = time.monotonic()
     r = subprocess.run(['sftp', *options, '-b', str(batch), board.base[-1]], capture_output=True, timeout=120)
     took = time.monotonic() - start
-    out = board.clean(r.stdout)
+    out = r.stdout.decode(errors='replace')
     listed = [line for line in out.splitlines() if not line.startswith('sftp>')]
     sized = {name: any(re.search(r'\s%d\s.*%s$' % (size, re.escape(name)), line) for line in listed)
              for name, size in (('up.bin', FILE_BYTES), ('new.bin', 1000))}
-    result['files'] = {'directory': d, 'sftp_status': r.returncode, 'sftp_seconds': round(took, 3),
-                       'sftp_output': out[-1500:], 'sftp_stderr': board.clean(r.stderr)[-600:]}
+    result['files'] = {'directory': d, 'sftp_status': r.returncode, 'sftp_seconds': round(took, 3)}
     check('files: sftp makes a directory, uploads 8 MiB and 1000 bytes and lists both with their sizes',
           r.returncode == 0 and all(sized.values()), '%d %r' % (r.returncode, sized))
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else None  # noqa: E731
@@ -321,7 +261,7 @@ def file_tests(board, check, result, d, work):
           'no partial file is left)',
           first.returncode == 0 and second.returncode == 0 and back.stdout == small2.read_bytes() and
           listing.stdout == b'- %12d  f.bin\n' % 1000,
-          '%d %d %d bytes %r' % (first.returncode, second.returncode, len(back.stdout), board.clean(listing.stdout)))
+          '%d %d %d bytes' % (first.returncode, second.returncode, len(back.stdout)))
     subdir = d + '/subdir'
     steps = [(['mv', d + '/f.bin', d + '/g.bin'], 0), (['rm', d + '/nope'], 1), (['rm', d + '/g.bin'], 0),
              (['ls', d], 0), (['mkdir', subdir], 0), (['rmdir', subdir, d], 0), (['ls', '/'], 0)]
@@ -332,20 +272,20 @@ def file_tests(board, check, result, d, work):
           'creates a subdirectory and removes both directories',
           statuses == [want for _, want in steps] and runs[1][0].stderr.startswith(('rm: %s/nope: ' % d).encode()) and
           runs[3][0].stdout == b'' and ('%s/' % d[1:]).encode() not in runs[5][0].stdout,
-          '%r %r' % (statuses, board.clean(runs[1][0].stderr)))
+          repr(statuses))
 
 
 def profiles(board, check, result):
     result['profile'], details = [], []
     for size in PROFILE_BYTES:
         data = os.urandom(size)
-        code, out, err, taken, arrived, samples, total_ms = board.profile(data)
+        code, out, taken, arrived, samples, total_ms = board.profile(data)
         r, _ = board.run(['stats'])
         stats = parse_stats(r.stdout.decode(errors='replace'))
         details.append(code == 0 and out == data and stats.get('bytes-in', 0) > size and stats.get('bytes-out', 0) > size)
         result['profile'].append({'bytes': size, 'status': code, 'intact': out == data, 'total_ms': total_ms,
                                   'input_taken': summary(taken), 'output_arrived': summary(arrived),
-                                  'tcp_samples': samples, 'board': stats, 'stderr': err[-400:]})
+                                  'tcp_samples': samples, 'board': stats})
     check('the profiled transfers arrive intact and stats reports them', all(details), repr(details))
 
 
@@ -369,7 +309,7 @@ def parse_stats(text):
         prefix = '' if words and words[0] == 'us' else (words[0] + '.' if words else '')
         words = words if not prefix else words[1:]
         for key, value in zip(words[::2], words[1::2]):
-            if value.isdigit():
+            if re.fullmatch(r'[a-z_.-]+', prefix + key) and value.isdigit():
                 stats[prefix + key] = int(value)
     return stats
 
@@ -379,7 +319,7 @@ def main():
     p.add_argument('--entry', required=True, help="the run's board queue entry ID or a path inside it")
     p.add_argument('--key', required=True, help='the Ed25519 private key whose public half the session carries')
     p.add_argument('--out', required=True, help='JSON file for the results')
-    p.add_argument('--wait', type=float, default=900, help='seconds to wait for the announce')
+    p.add_argument('--wait', type=float, default=WAIT_SECONDS, help='seconds to wait for the run and its DNS-SD record')
     p.add_argument('--profile', action='store_true', help='profile 1 and 8 MiB transfers (a SUNSTONE_SSH_PROFILE image)')
     p.add_argument('--files', action='store_true', help="the card's file checks in place of the relay's (stage 5)")
     p.add_argument('--sysinfo', action='store_true', help='run the registry, streams and embedded Python checks')
@@ -387,12 +327,13 @@ def main():
     a = p.parse_args()
     if a.sysinfo and (a.profile or a.files):
         p.error('--sysinfo is a separate workload from --profile and --files')
-    entry_epoch(a.entry)  # refuses an entry that is not in the queue before waiting
     result = {'checks': []}
     try:
-        serve(a.entry, a.key, a.wait, result, a.profile, a.files, a.sysinfo, a.mpremote)
-    except (OSError, TimeoutError) as error:
-        result['error'] = type(error).__name__ + ': ' + str(error)
+        serve(Entry(a.entry), a.key, a.wait, result, a.profile, a.files, a.sysinfo, a.mpremote)
+    except SSHError as error:
+        result['error'] = str(error)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        result['error'] = type(error).__name__
     expected = 10 if a.sysinfo else BASE_CHECKS + (FILE_CHECKS if a.files else RELAY_CHECKS) + a.profile
     result['passed'] = 'error' not in result and len(result['checks']) == expected and \
         all(c['passed'] for c in result['checks'])

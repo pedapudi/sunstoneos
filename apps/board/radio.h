@@ -136,6 +136,7 @@ struct board_radio {
     /* The client's resolve outcome (enum sunstone_net_result + 1, 0 while pending), whether it returned an address, and
      * the owner's progress: network started, offline requested. */
     atomic_uint address_result,address_resolved;
+    uint64_t serve_fence_by; /* extended bound after the address stage succeeds */
     bool serve_ended; /* the drained SSH service requested the normal address-stage fence early */
     unsigned address_started,address_offline;
     /* The data stage's client state: the step, the resolved peer (zeroed when the exchange ends), the request bytes sent,

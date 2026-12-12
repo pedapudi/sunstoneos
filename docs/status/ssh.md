@@ -19,6 +19,11 @@ key. Replacing the card's authorization file changes which key can log in on the
 volume and the SD owner closes the card before a normal return. The ephemeral host key in the test profile uses the
 CE TRNG, whose qualification is still open ([radio status](radio.md)).
 
+The paired bench fixture confirms that two boards with the same configured
+label advertise distinct names and accept fingerprint-pinned logins. A
+terminal remained usable after one minute idle. Both boards returned after
+logout. [Board setup evidence](../evidence/board-setup.jsonl)
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence or design |
@@ -40,7 +45,6 @@ CE TRNG, whose qualification is still open ([radio status](radio.md)).
    correct for this host and access point. Volume and rate checks wait for the network's receive-loss work.
 2. Stage 6 adds AES-256-GCM on the AES and PMULL instructions and measures real-time service during SFTP.
 3. Stage 7 adds `direct-tcpip` to the board's listening sockets after application sockets exist.
-4. Use mDNS for host discovery ([design](../designs/ssh.md#2-layers-and-placement)).
 
 ## Evidence
 

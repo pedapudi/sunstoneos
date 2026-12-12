@@ -29,12 +29,8 @@ struct ss_ssh {
      * grant. The server copies them during the call, so a session input (ss_grant()->regions) serves. */
     const void *authorized_keys;
     size_t authorized_keys_bytes;
-    /* 0: no announce. Otherwise, while no connection is open the service broadcasts one UDP datagram a second to this
-     * port, so that a host on the network learns the board's address (it has no name service). The datagram is
-     * SS_SSH_ANNOUNCE_MAGIC, the session's run identity (8 bytes), the SSH port (2 bytes) and the host key's Ed25519
-     * public key (32 bytes), integers little-endian (tools/ssh_board.py). The datagram is not authenticated: the host
-     * key in it serves a host's known_hosts only as far as the network is trusted. */
-    uint16_t announce;
+    /* Finish a returning run when its last authenticated connection closes. */
+    bool finish_on_logout;
     const struct ss_ssh_command *commands;
     size_t command_count;
     /* The card's files (docs/designs/ssh.md 8). With files > 0 the shell and SFTP serve the card's FAT32 partition
@@ -57,8 +53,6 @@ struct ss_ssh {
      * authentication. Requires files and an empty in-memory authorized_keys declaration. */
     bool card_identity;
 };
-#define SS_SSH_ANNOUNCE_MAGIC "sunstone-ssh"
-#define SS_SSH_ANNOUNCE_BYTES (sizeof(SS_SSH_ANNOUNCE_MAGIC) - 1u + 8u + 2u + 32u)
 
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
  * ss_ssh_stop or the session's end. 0 when the image lacks the service, the call repeats, or the arguments are refused.
@@ -71,8 +65,8 @@ int ss_ssh_serve(const struct ss_ssh *config);
  * mounted volume is unmounted, its free-space hint and clean flag written. 1 when that succeeded, 0 when the unmount
  * failed or nothing was served. An application that gave the service the card calls it before ss_storage_close. */
 int ss_ssh_stop(void);
-/* True after an authenticated reboot command requests the returning application's normal finish path. */
-int ss_ssh_restart_requested(void);
+/* True once logout or an authenticated reboot command requests the returning application's finish path. */
+int ss_ssh_finish_requested(void);
 
 /* One run of an application command. Its bytes move on two rings in the memory the accepting task gives: the input
  * ring holds what the client sent and the command has not read, the output ring what the command wrote and the client

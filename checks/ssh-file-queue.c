@@ -6,6 +6,7 @@
 #include "ssh_internal.h"
 #include "sd-file-region.h"
 #include "sunstone_storage.h"
+#include "sunstone_board_name.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -233,9 +234,11 @@ static void run(void *unused)
     struct ssh_env env = {.alloc=alloc,.release=release};
     assert(!os_ssh_file_system() && !os_ssh_file_queue());
     uint8_t seed[32];
-    assert(os_ssh_files_mount(FILE_SLOTS, SIZE_MAX & ~(size_t)(FWR_SECTOR - 1), &env, NULL) == -(6 << 8));
+    char board_name[SS_BOARD_NAME_MAX + 1] = {0};
+    assert(os_ssh_files_mount(FILE_SLOTS, SIZE_MAX & ~(size_t)(FWR_SECTOR - 1), &env, NULL, board_name) == -(6 << 8));
     assert(!owner_bytes && !registered && !pool);
-    assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, grant ? NULL : seed) == 1);
+    assert(os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, grant ? NULL : seed, board_name) == 1);
+    assert(!board_name[0]);
     assert(registered == (grant ? FILE_SLOTS * FLUSH_BYTES : 0));
     assert(owner_bytes == registered);
     const struct ssh_fs *f = os_ssh_file_system();

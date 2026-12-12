@@ -1,0 +1,18 @@
+--- apps/mdns/mdns_domain.c
++++ apps/mdns/mdns_domain.c
+@@ -38,6 +38,7 @@
+ 
+ #include "lwip/apps/mdns.h"
+ #include "lwip/apps/mdns_domain.h"
++#include "sunstone_stack_callbacks.h"
+ #include "lwip/apps/mdns_priv.h"
+ #include "lwip/prot/dns.h"
+ 
+@@ -226,6 +227,7 @@
+       if (jumpaddr >= SIZEOF_DNS_HDR && jumpaddr < p->tot_len) {
+         u16_t res;
+         /* Recursive call, maximum depth will be checked */
++        SS_STACK_BOUND_CALLS(mdns_readname_loop, mdns_readname_loop, 6);
+         res = mdns_readname_loop(p, jumpaddr, domain, depth + 1);
+         /* Don't return offset since new bytes were not read (jumped to somewhere in packet) */
+         if (res == MDNS_READNAME_ERROR) {

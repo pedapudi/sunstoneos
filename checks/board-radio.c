@@ -417,6 +417,20 @@ uint64_t aic8800_netdev_deadline(const struct aic8800_netdev *n)
 {assert(n==&app.session.netdev);return n->initialized&&!n->failed&&!n->parked?n->next:UINT64_MAX;}
 unsigned aic8800_netdev_tx_depth(const struct aic8800_netdev *n){assert(n==&app.session.netdev);return trail_depth;}
 uint64_t aic8800_netdev_sent(const struct aic8800_netdev *n){assert(n==&app.session.netdev);return n->initialized?net_sent:0u;}
+static bool discovery_active, goodbye_pending;
+bool net_ssh_discovery(struct net *n,const char *name,uint16_t port,uint64_t run,const uint8_t fingerprint[32])
+{
+    assert(n==&fake_net&&!strcmp(name,"bench")&&port==22&&run==app.config.lan_run&&fingerprint[0]==1);
+    discovery_active=true;
+    return true;
+}
+void net_ssh_discovery_stop(struct net *n)
+{
+    assert(n==&fake_net);
+    if (discovery_active) goodbye_pending=true;
+    discovery_active=false;
+}
+bool net_control_pending(const struct net *n){assert(n==&fake_net);return goodbye_pending;}
 uint32_t net_address(const struct net *n){assert(n==&fake_net);return net_has_address?0x0a000002u:0u;}
 void net_resolve(struct net *n,const char *name,void (*done)(void *,uint32_t),void *ctx,uint64_t now)
 {
@@ -1217,11 +1231,21 @@ int main(void)
                 resolver=1;assert(board_radio_poll(&app)==BOARD_RADIO_PENDING);
                 assert(client_poll()==0&&!app.client_pending&&atomic_load(&app.address_result)==SUNSTONE_NET_OK+1u);
                 /* Resolved: the network stays up, with no fence, until the serve stage's end. */
-                const uint64_t end=serve.startup_deadline_us-ADDRESS_FENCE_BOUND_US;
-                time_us=end-1;
+                const uint64_t legacy_end=serve.startup_deadline_us-ADDRESS_FENCE_BOUND_US;
+                time_us=legacy_end-1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks&&!app.address_offline);
-                /* Its end: the fence parks the network, inside the stage's bound. */
+                struct sunstone_net_call discovery={.op=SUNSTONE_NET_CALL_DISCOVER_SSH,.task=task,
+                    .name="bench",.port=22,.fingerprint={1},.serve_until=serve.platform.lifetime_deadline_us};
+                atomic_store(&app.call_head,&discovery);
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&discovery_active&&
+                    discovery.result==1&&atomic_load(&discovery.state)==SUNSTONE_NET_CALL_DONE);
+                const uint64_t end=discovery.serve_until-FAILURE_SHUTDOWN_BOUND_US-ADDRESS_FENCE_BOUND_US;
+                time_us=end-1;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks);
+                /* The owner leaves the network running until the goodbye has left its control queue. */
                 time_us=end;park_ok=0;
+                assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&goodbye_pending&&park_calls==parks);
+                goodbye_pending=false;
                 assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.stage==ONLINE&&park_calls==parks+1);
                 park_ok=1;session_result=A733_SESSION_MANAGEMENT;time_us=end+1;
                 assert(board_radio_poll(&app)==BOARD_RADIO_SCANNED&&app.stage==SCANNED&&park_calls==parks+2);

@@ -676,16 +676,17 @@ adapter now polls the dispatcher until the transport's request and its own frame
 The board has run the serve stage with the SSH shell and SFTP. [SSH evidence](../evidence/ssh.jsonl)
 
 `--radio-stage-limit 8` (`BOARD_RADIO_STAGE_SERVE`) runs the address stage with the same profile and bounds. Once its
-resolve has replied, the network stays up for the OS services' calls (`struct sunstone_net_call` in
-`include/sunstone_net.h`) until one fence bound (1 s, `ADDRESS_FENCE_BOUND_US`) before the startup deadline, instead
-of parking at once. That point ends the stage normally: the network parks without a DHCP release inside the stage's
-bound, the session returns to the management layer, and the module shuts down in order, as at the end of the address
-stage. (Ending at the deadline itself would leave the fence no time: the owner's stage bound would fire first and fail
-the stage.) A resolve that has not replied by the deadline fails the stage as it does
-in the address stage. The SSH server is the first service that uses it ([the SSH design](ssh.md#2-layers-and-placement)):
-its listening socket, accepts, closes, its announce's UDP socket and TRNG bytes are calls that the radio owner
-performs at its next pass (`apps/board/radio.c` `owner_calls`), and the sockets wake the service's own task
-(`net_sock_set_app`). Each completed call returns the session's run identity, which the SSH announce carries.
+resolve has replied, the network stays up for the OS services until one
+fence interval (1 second) before the startup deadline. A bench SSH run
+extends only this serve interval using the application's finish deadline
+and reserves three seconds for radio cleanup. The address stage keeps
+its original bound if the resolve has yet to reply.
+
+The radio owner handles the SSH listener, accepted sockets, entropy and
+DNS-SD registration on its network task. After the serve interval or a stop
+request, the owner withdraws the DNS-SD records and drains the control
+frames before parking the network. The module then shuts down in order.
+[SSH design](ssh.md#2-layers-and-placement)
 
 ## Entropy and credentials gate association only
 

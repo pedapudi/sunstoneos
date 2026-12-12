@@ -16,6 +16,7 @@
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
 #include "application.h"
+#include "sunstone_board_name.h"
 #include <string.h>
 
 #define PRIORITY 2
@@ -157,8 +158,21 @@ static void unfilled(unsigned index)
     os_large_finish(index, SS_LARGE_READY, 0);
 }
 
-/* The task exists when the image has a large region (os_large_start). A region with no source needs no card: when every region
- * is like that the device is never opened. */
+extern void os_ssh_card_name_ready(const uint8_t *, size_t) __attribute__((weak));
+
+/* The longest valid name file fits in a single sector. */
+static size_t read_card_name(const struct os_large_device *d, uint8_t sector[512])
+{
+    struct fat32_entry entry;
+    struct fat32_file file;
+    if (fat32_lookup(&volume, SS_BOARD_NAME_PATH, &entry) || !entry.size ||
+        entry.size >= SS_BOARD_NAME_READ_BYTES || fat32_open(&volume, &entry, &file)) return 0;
+    if (SS_STACK_CALL(fat32_device.read, d->sync.read)(d->sync.context,
+            fat32_cluster_sector(&volume, file.first_cluster), 1, sector) != 1) return 0;
+    return entry.size;
+}
+
+/* Only filled large regions require a card source. */
 int os_large_reads_card(void)
 {
     int card = 0;
@@ -176,7 +190,7 @@ static void loader(void *unused)
     uint64_t isar0;
     __asm__ volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
     (void)storage_digest_use_extensions(((isar0 >> 12) & 15u) != 0);
-    const int needing = os_large_reads_card();
+    const int needing = os_large_reads_card() || os_ssh_card_name_ready;
     const struct os_large_device *d = needing ? os_large_device() : 0;
     int mounted = 0;
     if (d) {
@@ -186,6 +200,8 @@ static void loader(void *unused)
             mounted = fat32_mount(&volume, &dev, first, sectors) == FAT32_OK;
         }
     }
+    uint8_t name_sector[512];
+    size_t name_bytes = mounted && os_ssh_card_name_ready ? read_card_name(d, name_sector) : 0;
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     if (load_wifi) {
         os_wifi_card_load(mounted ? &volume : NULL, d);
@@ -199,6 +215,7 @@ static void loader(void *unused)
         load(i, d, mounted);
     }
     if (needing) os_large_device_close();
+    if (os_ssh_card_name_ready) os_ssh_card_name_ready(name_sector, name_bytes);
     /* A card wait can register this handle with the deadline facility. */
     vTaskSuspend(NULL);
 }
@@ -215,14 +232,16 @@ int os_large_start(void)
     if(os_sd_quiesce_register&&!os_sd_quiesce_register())return 0;
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
+    int need_loader = os_large_count() || os_ssh_card_name_ready;
 #if defined(SUNSTONE_A733_OS_SD_WRITE) && defined(SUNSTONE_A733_OS_RADIO_SCAN)
     const struct board_radio_profile *profile = os_radio_profile();
     load_wifi = profile && board_radio_stage_associates(board_radio_profile_stage_limit(profile)) && os_wifi_card_begin();
-    if (load_wifi) wifi_read_done = xEventGroupCreateStatic(&wifi_read_state);
-    if (!load_wifi && !os_large_count()) return 1;
-#else
-    if (!os_large_count()) return 1;
+    if (load_wifi) {
+        wifi_read_done = xEventGroupCreateStatic(&wifi_read_state);
+        need_loader = 1;
+    }
 #endif
+    if (!need_loader) return 1;
     return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, a733_rt_effective_service_mask()) != NULL;
 }
 
