@@ -6,6 +6,7 @@
 /* Optional OS catalogue runtime. The board owns every power/clock provider;
  * this consumer owns one fixed RAM reservation, startup row and client slot. */
 #include "os.h"
+#include "a733_rt_partition.h"
 #include "perf.h"
 #include "npu.h"
 #include "../board/application.h"
@@ -1043,6 +1044,8 @@ int os_npu_start(void)
     extern int os_npu_diagnostic_bind(struct npu_runtime *) __attribute__((weak));
     /* Not granted: no binding, task, interrupt or register access. */
     if(!os_granted(OS_GRANT_NPU))return 1;
+    /* Refuse a granted NPU service if its fixed interrupt/owner core is declared real-time. */
+    if(a733_rt_effective_rt_mask() & OS_NPU_AFFINITY)return REFUSE();
     os_accel_event(OS_ACCEL_NPU, OS_ACCEL_ADMIT, 0);
     SS_STACK_TARGET(os_quiesce.step, npu_quiesce_step);
     SS_STACK_TARGET(os_quiesce.expired, 0);

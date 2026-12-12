@@ -247,3 +247,30 @@ control bit, or that copied output implies drained device transactions.
   processing, B pictures, more references and compressed output.
 
 Results of host checks that no longer exist are kept in the evidence record [hevc-native.jsonl](evidence/hevc-native.jsonl).
+
+## The returning fixture verifies both pictures before retirement
+
+The returning OS image uses the existing two-picture 640-by-480 Main 8-bit
+fixture. Its typed input carries the byte offset of the P picture followed by
+the immutable Annex B clip. The existing parser checks the picture ranges and
+bitstream before DMA allocation. The profile retains both frame and motion
+vector slots, both zero-padded slice slots, neighbor storage and the entry
+point table. The OS IOMMU owner maps only those spans. It maps encoded input
+read-only and leaves unmapped gaps between spans.
+
+The register order matches the sequence above. Cedrus checks the H.265
+success and error bits, disables the interrupt and clears the latched status
+in `cedrus_h265.c:57–86`. SunstoneOS arms INTID 81 immediately before the
+final slice trigger. The interrupt wakes the owner through its precise
+deadline wait. The owner checks the decoded count of 80 coding tree blocks,
+acknowledges the status and disables the interrupt. Idle status and both IOMMU
+master scans must pass before and after the cache invalidate and pixel copy.
+The IDR's frame and motion vectors remain mapped while the P picture uses
+them.
+
+After both frames, close masks INTID 81 and shuts down the decoder before
+detaching the IOMMU mappings. A timeout or uncertain DMA operation retains the
+mappings and prevents normal return. The host verifies both returned 460,800-byte
+NV12 pictures against the independent FFmpeg reference. Trigger-to-interrupt
+times measure engine work and interrupt delivery. Request times also include
+owner setup and pixel copying.

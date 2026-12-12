@@ -193,7 +193,8 @@ def members(image):
 
 
 def run_case(image, layout, enums, name, stuck=None, uncertain=False, application_close=False, schedule=None,
-             row_wait=False, decode=None, detach=1, inject=None, mutant=False, hints=False):
+             row_wait=False, decode=None, detach=1, inject=None, mutant=False, hints=False,
+             codec=None, decoder_model=None, exercise=None):
     uc = harness_machine()
     map_segments(uc, image.segments)
     uc.mem_map(STACKS, 0x100000)
@@ -209,7 +210,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         uc.mem_write(ROM_BASE, rom)
     others = {'rtc': Registers(RTC, 0x1000, {0x160: 0x983fb0f7}), 'r_ccu': Registers(R_CCU, 0x1000, {0x1ac: 1}),
               'gic': Distributor(GIC, 0x1000, {}), 'pck': Registers(PCK, 0x1000, {0: 8, 8: 8}),
-              've': Decoder(VE, 0x1000, {0xe0: VERSION_E0, 0xe4: VERSION_E4})}
+              've': decoder_model or Decoder(VE, 0x1000, {0xe0: VERSION_E0, 0xe4: VERSION_E4})}
     ccu.words[0] = 0xf8675f00
     for regs in (ccu, *others.values()):
         uc.mmio_map(regs.base, regs.size, regs.read, None, regs.write, None)
@@ -412,10 +413,13 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
             (name, 'the binding admitted an undeclared PCK client')
         assert state['translations'] == 0, (name, 'the refused client reached mapping admission')
         put(config_field('power_client'), PCK_CLIENT_ID)
-    assert call(image.address('a733_video_platform_init'), decoder, config, image.address('platform_ops', UNIT), 0) == 1, \
-        (name, 'the binding refused its configuration')
+    init = 'a733_video_platform_init' if codec is None else f'a733_{codec}_platform_init'
+    ops = image.address('platform_ops', UNIT) if codec is None else image.address('initialize_sequence.ops')
+    assert call(image.address(init), decoder, config, ops, 0) == 1, (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
+    if exercise:
+        return exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field)
     if decode in ('run', 'attach-retained'):
         return decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder,
                                unit_field, attach_result=-2 if decode == 'attach-retained' else 1)

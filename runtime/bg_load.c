@@ -15,6 +15,7 @@
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
 #include "sunstone_bg.h"
+#include "a733_rt_partition.h"
 #include <stdatomic.h>
 #include <stdint.h>
 
@@ -82,8 +83,9 @@ void vSunstoneBgStart(void)
     if (created) return;
     created = 1;
     phase = 1;
+    const uint32_t bg_affinity = 0x3fu & ~a733_rt_effective_rt_mask();
     for (unsigned i = 0; i < TASKS; ++i)
-        task_handle[i]=xTaskCreateStaticAffinitySet(load, "bg-load", 512, (void *)(uintptr_t)i, 1, task_stack[i], &task_state[i], 0x3f);
+        task_handle[i]=xTaskCreateStaticAffinitySet(load, "bg-load", 512, (void *)(uintptr_t)i, 1, task_stack[i], &task_state[i], bg_affinity);
 }
 void vSunstoneBgPhase(unsigned next) { phase = next; }
 void vSunstoneBgStop(void)

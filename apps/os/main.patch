@@ -1,6 +1,6 @@
 --- main.c
 +++ main-os.c
-@@ -1,4 +1,17 @@
+@@ -1,4 +1,18 @@
 -#include "application.h"
 +/* Generated in the build directory, where "application.h" would name the
 + * generated application header. */
@@ -12,6 +12,7 @@
 +#include "radio-quiesce.h"
 +#include "a733_smp_placement.h"
 +#include "sunstone_stack_callbacks.h"
++#include "a733_rt_partition.h"
 +extern int os_usb_quiesce_start(void) __attribute__((weak));
 +#ifdef SUNSTONE_A733_USB_FAILURE_TEST
 +extern void os_usb_failure_checkpoint(unsigned);
@@ -419,7 +420,7 @@
 +        if(i!=4)
 +#endif
 +        vTaskCoreAffinitySet(board.handles[i],i==5?1u<<A733_SMP_NETWORK_CORE:1u);
-+        if(i==6)vTaskCoreAffinitySet(board.handles[i],A733_SMP_APPLICATION_MASK);
++        if(i==6)vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());
  #endif
      }
      if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);

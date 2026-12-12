@@ -1,7 +1,7 @@
 {
  "cross_core": {
-  "code_lines_prod": 99,
-  "code_lines_rel_prod": 93,
+  "code_lines_prod": 97,
+  "code_lines_rel_prod": 92,
   "data_by_struct": {
    "exception stack": 19,
    "load_stack": 14,
@@ -10,18 +10,15 @@
    "ssKernelCPUs": 6,
    "ssKernelTasks": 4,
    "task control block": 5,
-   "ullCriticalNestings": 1,
-   "ullPortInterruptNestings": 1,
-   "ullPortYieldRequired": 1,
    "wake_stack": 14,
    "xPortCoreStates": 1
   },
-  "data_lines_prod": 68,
-  "insns_prod": 1245
+  "data_lines_prod": 65,
+  "insns_prod": 1225
  },
  "idle_exit": {
-  "code_lines_prod": 97,
-  "code_lines_rel_prod": 92,
+  "code_lines_prod": 96,
+  "code_lines_rel_prod": 91,
   "data_by_struct": {
    "exception stack": 17,
    "pxCurrentTCBs": 1,
@@ -30,19 +27,16 @@
    "ssKernelTasks": 5,
    "ssKernelTimebase": 1,
    "task control block": 5,
-   "ullCriticalNestings": 1,
-   "ullPortInterruptNestings": 1,
-   "ullPortYieldRequired": 1,
    "uxIdleTaskStacks": 14,
    "wake_stack": 13,
    "xPortCoreStates": 1
   },
-  "data_lines_prod": 66,
-  "insns_prod": 1257
+  "data_lines_prod": 63,
+  "insns_prod": 1237
  },
  "timer_expiry": {
-  "code_lines_prod": 96,
-  "code_lines_rel_prod": 91,
+  "code_lines_prod": 95,
+  "code_lines_rel_prod": 90,
   "data_by_struct": {
    "exception stack": 17,
    "load_stack": 14,
@@ -51,13 +45,10 @@
    "ssKernelTasks": 5,
    "ssKernelTimebase": 1,
    "task control block": 4,
-   "ullCriticalNestings": 1,
-   "ullPortInterruptNestings": 1,
-   "ullPortYieldRequired": 1,
    "wake_stack": 13,
    "xPortCoreStates": 1
   },
-  "data_lines_prod": 64,
-  "insns_prod": 1250
+  "data_lines_prod": 61,
+  "insns_prod": 1230
  }
 }

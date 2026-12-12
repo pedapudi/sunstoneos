@@ -119,8 +119,8 @@ int a733_hevc_poll(struct a733_hevc_run *r)
   if(value&256)return 0;r->flushed+=r->flush_bits;r->state=HEVC_FLUSH;return 0;
  case HEVC_PROGRAM:return program(r);
  case HEVC_TRIGGER:if(write_reg(r,0x534,8)<0)return -1;r->state=HEVC_WAIT;return 0;
- case HEVC_WAIT:if(read_reg(r,0x538,&value)<0)return -1;if(value&14)return fail(r);
-  if(!(value&1)||(value&A733_HEVC_BUSY_MASK))return 0;r->status=value;r->state=HEVC_COUNT;return 0;
+ case HEVC_WAIT:if(read_reg(r,0x538,&r->status)<0)return -1;if(r->status&14)return fail(r);
+  if(!(r->status&1)||(r->status&A733_HEVC_BUSY_MASK))return 0;r->state=HEVC_COUNT;return 0;
  case HEVC_COUNT:if(read_reg(r,0x53c,&value)<0)return -1;if(value!=80)return fail(r);r->state=HEVC_DISABLE;return 0;
  case HEVC_DISABLE:if(write_reg(r,0x530,UINT32_C(0x80000000))<0)return -1;r->state=HEVC_ACK_STATUS;return 0;
  case HEVC_ACK_STATUS:if(write_reg(r,0x538,r->status&7)<0)return -1;r->state=HEVC_COPY;return 0;

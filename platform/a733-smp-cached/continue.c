@@ -11,6 +11,7 @@
 #include "FreeRTOS.h"
 #include "a733_gic_priority.h"
 #include "../../kernel/scheduler/bands.h"
+#include "a733_rt_partition.h"
 #ifdef SUNSTONE_LATENCY_CAUSE
 #include "latency_cause.h"
 #endif
@@ -20,6 +21,11 @@ volatile struct a733_cached_record a733_cached_records[8] MONITOR;
 static struct a733_cpu_coherence coherence[8] MONITOR;
 /* Explicit section placement is required for every mutable pre-cache object. */
 static uint64_t boot_values[4] MONITOR;
+/* Set to 1 before any EL3 write to CLUSTERTHREADSID_EL1 or CLUSTERPARTCR_EL1
+ * so a733_cached_el3_fault (continue.S) and failed() clear the partition only
+ * when this boot enabled one. Non-declared images keep both zero. */
+volatile uint32_t a733_l3_partition_active MONITOR;
+static volatile uint32_t a733_l3_partition_ready MONITOR;
 struct a733_cached_runtime a733_cached_runtime[8] __attribute__((aligned(128)));
 unsigned char a733_cpu_el1_stacks[8*A733_CONTINUE_STACK_BYTES]
 #if defined(SUNSTONE_A733_OS)
@@ -46,6 +52,9 @@ static unsigned native_core(void)
 static _Noreturn void park(void) {for(;;)__asm__ volatile("wfe");}
 static void failed(unsigned c,unsigned error)
 {
+    if(a733_l3_partition_active) {
+        __asm__ volatile("msr S3_0_C15_C4_3,xzr\n msr S3_0_C15_C4_0,xzr\n isb":::"memory");
+    }
     if(c<8) {a733_cached_records[c].error=error;sync_memory();a733_cached_records[c].state=6;sync_memory();}
     park();
 }
@@ -181,6 +190,22 @@ static void local_boot(unsigned c,uint64_t epoch)
     uint64_t sctlr,ttbr;
     __asm__ volatile("mrs %0,sctlr_el3\n mrs %1,ttbr0_el3":"=r"(sctlr),"=r"(ttbr));
     a733_cached_records[c].sctlr3=sctlr;a733_cached_records[c].ttbr3=ttbr;
+    struct a733_rt_plan rt_plan;
+    if(a733_rt_plan_image(&rt_plan)!=A733_RT_PLAN_OK)failed(c,0x73d);
+    /* Program DSU L3 partitioning when the linked application declares
+     * ss_rt_cores, or when the legacy SUNSTONE_LATENCY_L3_PARTITION option
+     * requests a measurement partition. Non-declared images execute no DSU
+     * partition register writes (Arm DSU TRM 100453_0300_00_en, A5.3/B1.12/B1.18). */
+    int l3_enable=rt_plan.active;
+    uint64_t l3_threadsid=rt_plan.active?rt_plan.threadsid[c]:0u;
+    uint64_t l3_partcr=rt_plan.active?rt_plan.clusterpartcr:0u;
+#ifdef SUNSTONE_LATENCY_L3_PARTITION
+    if(!l3_enable) {
+        l3_enable=1;
+        l3_threadsid=(SUNSTONE_LATENCY_STREAM_MASK>>c&1u)?0u:1u;
+        l3_partcr=SS_LATENCY_CAUSE_L3_PARTCR;
+    }
+#endif
 #ifdef SUNSTONE_LATENCY_CAUSE
     {
         /* Read only; S3_0_C15_C4_3 is CLUSTERPARTCR_EL1 and S3_0_C15_C4_0 is
@@ -191,46 +216,70 @@ static void local_boot(unsigned c,uint64_t epoch)
                          :"=&r"(d->clusteridr),"=&r"(d->clustercfr),"=&r"(d->clusterpartcr),
                           "=&r"(d->clusterthreadsid),"=r"(d->actlr_el3)::"memory");
         /* CLUSTERPWRSTAT_EL1, CLUSTERACPSID_EL1, CLUSTERSTASHSID_EL1 and
-         * CLUSTERTHREADSIDOVR_EL1 (DSU TRM 100453_0401, chapter 11). */
+         * CLUSTERTHREADSIDOVR_EL1 (DSU TRM 100453_0300, chapter B1). */
         __asm__ volatile("mrs %0,S3_0_C15_C3_7\n mrs %1,S3_0_C15_C4_1\n mrs %2,S3_0_C15_C4_2\n"
                          " mrs %3,S3_0_C15_C4_7"
                          :"=&r"(d->clusterpwrstat),"=&r"(d->clusteracpsid),"=&r"(d->clusterstashsid),
                           "=r"(d->clusterthreadsidovr)::"memory");
-#ifdef SUNSTONE_LATENCY_L3_PARTITION
-        /* This core's scheme ID: 1 outside the stream mask, else 0. The
-         * scheme takes effect once CPU0 writes CLUSTERPARTCR_EL1 below. */
-        d->threadsid_set=(SUNSTONE_LATENCY_STREAM_MASK>>c&1u)?0:1;
-        __asm__ volatile("msr S3_0_C15_C4_0,%1\n isb\n mrs %0,S3_0_C15_C4_0"
-                         :"=r"(d->threadsid_after):"r"(d->threadsid_set):"memory");
-        if((d->threadsid_after&7u)!=d->threadsid_set) {
-            __asm__ volatile("msr S3_0_C15_C4_0,xzr\n isb":::"memory");
-            failed(c,0x738);
-        }
-#endif
         d->captured=1;
     }
 #endif
+    if(l3_enable) {
+        uint64_t boot_partcr,boot_sid;
+        __asm__ volatile("mrs %0,S3_0_C15_C4_3\n mrs %1,S3_0_C15_C4_0"
+                         :"=&r"(boot_partcr),"=r"(boot_sid)::"memory");
+        if(boot_partcr||boot_sid) {
+            __asm__ volatile("msr S3_0_C15_C4_3,xzr\n msr S3_0_C15_C4_0,xzr\n isb":::"memory");
+            failed(c,0x73b);
+        }
+        a733_l3_partition_active=1u;
+        sync_memory();
+        uint64_t sid_after;
+        __asm__ volatile("msr S3_0_C15_C4_0,%1\n isb\n mrs %0,S3_0_C15_C4_0"
+                         :"=r"(sid_after):"r"(l3_threadsid):"memory");
+#ifdef SUNSTONE_LATENCY_CAUSE
+        ss_latency_cause_dsu_boot[c].threadsid_set=l3_threadsid;
+        ss_latency_cause_dsu_boot[c].threadsid_after=sid_after;
+#endif
+        if((sid_after&7u)!=l3_threadsid)failed(c,0x738);
+    }
     sync_memory();a733_cached_records[c].state=3;sync_memory();
     for(unsigned i=0;i<8;++i)for(;;) {
         sync_memory();uint64_t state=a733_cached_records[i].state,now=a733_smp_counter();
         if(state==6 || now<last || now>=boot_values[1])failed(c,7);
         last=now;if(state==3)break;
     }
-#ifdef SUNSTONE_LATENCY_L3_PARTITION
-    /* Every core has captured and set its scheme ID. CPU0 writes the cluster
-     * partition once; any later entry to EL3 clears it (continue.S). */
-    if(!c) {
-        struct ss_latency_cause_dsu *d=&ss_latency_cause_dsu_boot[0];
-        d->partition=SS_LATENCY_CAUSE_L3_PARTCR;
-        __asm__ volatile("msr S3_0_C15_C4_3,%1\n isb\n mrs %0,S3_0_C15_C4_3"
-                         :"=r"(d->partcr_after):"r"(d->partition):"memory");
-        if(d->partcr_after!=d->partition) {
-            __asm__ volatile("msr S3_0_C15_C4_3,xzr\n isb":::"memory");
-            failed(c,0x739);
-        }
-        sync_memory();
-    }
+    if(l3_enable) {
+        /* Every core has verified reset state and set its CLUSTERTHREADSID_EL1.
+         * CPU0 checks L3 presence (CLUSTERCFR_EL1[4]) and portion power status
+         * (CLUSTERPWRSTAT_EL1[7:4] == 0b1111) before writing CLUSTERPARTCR_EL1;
+         * secondaries wait until the partition is live before entering EL1. */
+        if(!c) {
+            uint64_t cfr,pwrstat,partcr_after;
+            __asm__ volatile("mrs %0,S3_0_C15_C3_0\n mrs %1,S3_0_C15_C3_7"
+                             :"=&r"(cfr),"=r"(pwrstat)::"memory");
+            if(!(cfr&A733_DSU_CFR_L3_PRESENT)||
+               (pwrstat&A733_DSU_PWRSTAT_PORTIONS_MASK)!=A733_DSU_PWRSTAT_ALL_PORTIONS)
+                failed(c,0x73c);
+            __asm__ volatile("msr S3_0_C15_C4_3,%1\n isb\n mrs %0,S3_0_C15_C4_3"
+                             :"=r"(partcr_after):"r"(l3_partcr):"memory");
+#ifdef SUNSTONE_LATENCY_CAUSE
+            ss_latency_cause_dsu_boot[0].partition=l3_partcr;
+            ss_latency_cause_dsu_boot[0].partcr_after=partcr_after;
 #endif
+            if(partcr_after!=l3_partcr)failed(c,0x739);
+            a733_l3_partition_ready=1u;
+            sync_memory();
+        } else {
+            for(;;) {
+                sync_memory();
+                uint64_t state0=a733_cached_records[0].state,now=a733_smp_counter();
+                if(state0==6 || now<last || now>=boot_values[1])failed(c,7);
+                last=now;
+                if(a733_l3_partition_ready)break;
+            }
+        }
+    }
     a733_cached_enter_el1(c,epoch,boot_values[1],boot_values[2],s.redistributor);
 }
 void a733_cpu_continue_primary_boot(uint64_t epoch) {local_boot(0,epoch);}

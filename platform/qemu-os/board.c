@@ -23,6 +23,7 @@
 #include "qemu_os.h"
 #include "sunstone_deadline.h"
 #include "sunstone_task_capacity.h"
+#include "a733_rt_partition.h"
 #include "cached.h"
 #include "sunstone_crumb.h"
 #include "../../apps/board/session.h"
@@ -268,8 +269,8 @@ static void monitor(void *unused)
     struct line l = {.used = 0};
     int cleared = 0;
     if (s->fault == QEMU_OS_FAULT_SERVICES_OFF_CORE0) {
-        /* The service mask without core 0 (include/a733_smp_placement.h). */
-        const UBaseType_t away = A733_SMP_SERVICE_MASK & ~(1u << A733_SMP_SERVICE_CORE);
+        /* The effective service mask without core 0 (include/a733_rt_partition.h). */
+        const UBaseType_t away = a733_rt_effective_service_mask() & ~(1u << A733_SMP_SERVICE_CORE);
         if (os_sd_owner_task && os_sd_owner_task()) vTaskCoreAffinitySet(os_sd_owner_task(), away);
         vTaskCoreAffinitySet(os_thermal_task_handle(), away);
     }

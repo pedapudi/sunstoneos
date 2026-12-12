@@ -113,7 +113,10 @@ static int baseline(struct a733_dma_platform *p)
         if (!rd(p,CCU+fabric_offsets[i],&v) || (v&fabric_masks[i])!=p->config.fabric[i]) return 0;
     if (!parents_stable(p) || !rd(p,BUS,&v) ||
         (v&UINT32_C(0x10001))!=(p->config.cold ? 0u : UINT32_C(0x10001))) return 0;
-    if (!rd(p,MBUS_GATE,&v) || (v&CRITICAL)!=CRITICAL || (v&1)!=(p->config.cold ? 0u : 1u)) return 0;
+    /* Cold EL1 startup writes the gate using the inherited key fields.
+     * Adoption only reads the dedicated DMA0 gate already set by EL3. */
+    if (!rd(p,MBUS_GATE,&v) || (v&1)!=(p->config.cold ? 0u : 1u) ||
+        (p->config.cold && (v&CRITICAL)!=CRITICAL)) return 0;
     return 1;
 }
 static int quiet(struct a733_dma_platform *p)
@@ -212,7 +215,7 @@ static int retired_baseline(struct a733_dma_platform *p)
     for(unsigned i=0;i<3;++i)
         if(!rd(p,CCU+fabric_offsets[i],&v)||(v&fabric_masks[i])!=p->config.fabric[i])return 0;
     return parents_stable(p)&&rd(p,BUS,&v)&&(v&UINT32_C(0x10001))==UINT32_C(0x10001)&&
-        rd(p,MBUS_GATE,&v)&&(v&CRITICAL)==CRITICAL&&(v&1);
+        rd(p,MBUS_GATE,&v)&&(v&1)&&(!p->config.cold||(v&CRITICAL)==CRITICAL);
 }
 static int retired_controller(struct a733_dma_platform *p)
 {

@@ -66,9 +66,9 @@ struct os_audio_session {
 };
 /* The handoff's established facts follow the lifetime (enum a733_lifetime):
  * in the supervised lifetime manual power removal owns recovery
- * (A733_DMA_HANDOFF_SUPERVISED); in the resident lifetime the watchdog reset
- * does (A733_DMA_HANDOFF_REQUIRED). */
-#define OS_AUDIO_DMA_ESTABLISHED(lifetime) ((lifetime)==A733_LIFETIME_RESIDENT?UINT32_C(0x3f):UINT32_C(0x5f))
+ * (A733_DMA_HANDOFF_SUPERVISED); in the resident and returning lifetimes the
+ * watchdog does (A733_DMA_HANDOFF_REQUIRED). */
+#define OS_AUDIO_DMA_ESTABLISHED(lifetime) ((lifetime)==A733_LIFETIME_SUPERVISED?UINT32_C(0x5f):UINT32_C(0x3f))
 /* The admitted lifetime (enum a733_lifetime) at EL3 or EL1, 0 before admission (apps/os/lifetime.c). */
 unsigned os_lifetime(void);
 _Static_assert(sizeof(struct os_audio_session)==OS_AUDIO_SESSION_BYTES&&

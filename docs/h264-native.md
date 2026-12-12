@@ -882,3 +882,33 @@ unavailable for recovery; no physical attempt is authorized by this evidence.
 The coordinator owns any later supervised board attempt.
 
 Results of host checks that no longer exist are kept in the evidence record [h264-native.jsonl](evidence/h264-native.jsonl).
+
+## The returning fixture verifies both pictures before retirement
+
+The returning OS image selects the two-picture Baseline decoder and accepts
+the existing 48-by-32 Annex B fixture through a typed input extent.
+The parser validates the sequence before DMA allocation. Both frame slots,
+the bitstream slots and the decoder's scratch spans keep the retained
+profile's geometry. The OS IOMMU owner gives the stream read-only access
+to the compressed input and read/write access to frame and scratch spans.
+It leaves unmapped gaps between the spans.
+
+The owner programs the registers in the order specified above. The
+[Cedrus H.264 interrupt handling](https://github.com/torvalds/linux/blob/70dd4ee72eb2d5793c62e71c14e3aba78e5a4e56/drivers/staging/media/sunxi/cedrus/cedrus_h264.c#L486) checks the slice decode,
+decode error and data-request bits, disables the source and clears the
+latched status. SunstoneOS arms INTID 81 before the final decode trigger.
+The interrupt wakes the owner through its precise deadline wait.
+The owner checks the completion count of six macroblocks, disables the codec
+interrupt and acknowledges the status. An idle read and two master fault scans
+at each side of the cache invalidate and pixel copy establish the frame's DMA
+completion and confinement. The reference picture remains mapped for decoding
+the P picture.
+
+On success, close verifies INTID 81 masked and shuts down the decoder clock
+and reset path in vendor order. The IOMMU mappings remain until the status
+scans after shutdown. The returning kernel then uses its watchdog-covered ROM
+return. A timeout or uncertain DMA operation keeps the mappings and prevents
+normal return. The run records trigger-to-interrupt time and owner request
+time for each picture. Its host decoder compares the two packed YU12 pictures
+with the independent FFmpeg reference. The frame size and reference graph are
+the physical qualification scope of this diagnostic.

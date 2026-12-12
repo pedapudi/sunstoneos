@@ -14,6 +14,7 @@
 #include "app_large.h"
 #include "a733_storage_digest.h"
 #include "a733_smp_placement.h"
+#include "a733_rt_partition.h"
 #include "application.h"
 #include <string.h>
 
@@ -190,7 +191,7 @@ int os_large_start(void)
     /* The service of the application's run-time memory requests (apps/os/memory.c). */
     if(!os_memory_start())return 0;
     if (!os_large_count()) return 1;
-    return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, A733_SMP_SERVICE_MASK) != NULL;
+    return os_guarded_task_create_affinity(loader, "large-load", 2048, NULL, PRIORITY, &task_state, a733_rt_effective_service_mask()) != NULL;
 }
 
 __attribute__((weak)) const struct os_large_device *os_large_device(void)

@@ -11,6 +11,7 @@
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
+#include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -79,14 +80,22 @@ enum {
 /* One decoder buffer: an allocation of a guard page, the mapped pages and a guard page, and its device addresses,
  * likewise reserved with an unmapped page on each side. */
 struct vd_buffer {uint8_t *cpu;uint64_t iova;uint32_t mapped;struct os_iommu_iova range;};
+#ifndef SUNSTONE_VDEC_CODEC
 static const uint32_t capacity[3]={VD_MAX_INPUT,VD_MAX_LUMA,VD_MAX_LUMA/2u};
+#endif
 const struct large_slot *os_large_slot(unsigned index);
 static TaskHandle_t owner;
 static struct {
     struct a733_power_domain_row row;
     struct a733_rail_token rail;
     struct a733_video_platform_config config;
+#if defined(SUNSTONE_VDEC_CODEC) && SUNSTONE_VDEC_CODEC == 264
+    struct a733_h264_platform platform;
+#elif defined(SUNSTONE_VDEC_CODEC) && SUNSTONE_VDEC_CODEC == 265
+    struct a733_hevc_platform platform;
+#else
     struct a733_video_platform platform;
+#endif
     struct a733_video_jpeg_run run;
     struct ss_video_decode_jpeg job;
     struct ss_video_decode_done done;
@@ -138,19 +147,26 @@ static uint64_t row_bound(uint64_t *supply,uint64_t *verified)
 static int op_now(void *cookie,uint64_t *out){(void)cookie;*out=lease_now();return *out?1:-1;}
 /* The PLL lock-wait gaps: this core's counter, read without the shared clock's compare-and-swap. The task is pinned
  * to one core, so the reads are monotonic. */
+#ifndef SUNSTONE_VDEC_CODEC
 static int op_spin_now(void *cookie,uint64_t *out){(void)cookie;*out=now_us();return 1;}
+#endif
 static int op_enter(void *cookie,uint64_t d)
 {(void)cookie;return a733_platform_lock_enter(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK,d)==1?1:0;}
 static int op_leave(void *cookie){(void)cookie;a733_platform_lock_leave(&providers.shared.locks,A733_PLATFORM_REGISTER_LOCK);return 1;}
 
 /* --- the binding's decode callbacks (include/a733_video_platform.h) ------------------------------------------------ */
+static int admit_decoder(const struct a733_video_platform_config *c,uint64_t *token)
+{
+    if(!token||(*token&&*token!=VD_TOKEN)||c->owner!=VD_OWNER||!os_session_admitted()||!board_live(NULL))return -1;
+    *token=VD_TOKEN;
+    return 1;
+}
+#ifndef SUNSTONE_VDEC_CODEC
 static int admit(void *cookie,const struct a733_video_platform_config *c,const struct a733_video_jpeg_job *j,
     uint64_t d,uint64_t *token)
 {
     (void)cookie;(void)j;(void)d;
-    if(!token||(*token&&*token!=VD_TOKEN)||c->owner!=VD_OWNER||!os_session_admitted()||!board_live(NULL))return -1;
-    *token=VD_TOKEN;
-    return 1;
+    return admit_decoder(c,token);
 }
 /* Both masters attached with the three buffers, input read-only and the planes write-only, once the executor has
  * parsed the picture the service sized them from. */
@@ -245,6 +261,9 @@ static int read_words(uint32_t *out)
 }
 
 #endif
+#else
+static int initialize_sequence(const struct a733_video_platform_config *);
+#endif
 static int tokens(void)
 {
     while(!vd.rail.id){
@@ -292,11 +311,14 @@ static int tokens(void)
         /* The decoder's authority is the session's grant of the device to this owner (admit). The supply is the
          * power-domain owner's: it answers the domain-2 row ON only with DCDC2 verified at 800 mV and this task's
          * rail token pinned. The masters reach only the decode's three buffers (memory). */
-        static const struct a733_video_platform_ops platform_ops={op_now,admit,memory,drain,op_enter,op_leave,
-            a733_video_platform_native_read,a733_video_platform_native_write,op_spin_now,a733_video_platform_native_write_batch};
         /* The binding's init checks the pages once, outside every hold; a page that fails the check refuses the
          * service here, before any access. */
         if(!a733_video_unit_native_map())return refuse(VD_STEP_CONFIG,3);
+#ifdef SUNSTONE_VDEC_CODEC
+        if(!initialize_sequence(c))return refuse(VD_STEP_CONFIG,2);
+#else
+        static const struct a733_video_platform_ops platform_ops={op_now,admit,memory,drain,op_enter,op_leave,
+            a733_video_platform_native_read,a733_video_platform_native_write,op_spin_now,a733_video_platform_native_write_batch};
         SS_STACK_TABLE(a733_video_unit_ops.now_us, platform_ops, now_us);
         SS_STACK_TABLE(a733_video_unit_ops.enter, platform_ops, enter);
         SS_STACK_TABLE(a733_video_unit_ops.leave, platform_ops, leave);
@@ -308,6 +330,7 @@ static int tokens(void)
         SS_STACK_TABLE(a733_video_platform_ops.memory, platform_ops, memory);
         SS_STACK_TABLE(a733_video_platform_ops.drain, platform_ops, drain);
         if(!a733_video_platform_init(&vd.platform,c,&platform_ops,NULL))return refuse(VD_STEP_CONFIG,2);
+#endif
         vd.initialized=1;
     }
     return 1;
@@ -416,6 +439,7 @@ refused:
 /* --- the decode --------------------------------------------------------------------------------------------------- */
 #define VD_INTID_BIT (1u<<(VD_INTID%32u))
 /* An application large region holding bytes at offset, writable for the output. */
+#ifndef SUNSTONE_VDEC_CODEC
 static const struct large_slot *region(uint32_t index,uint64_t offset,uint32_t bytes,int write)
 {
     const struct large_slot *l=os_large_slot(index);
@@ -489,6 +513,7 @@ static uint32_t guards(const uint32_t used[3])
     return 0;
 }
 #endif
+#endif
 /* INTID 81's enable, pending and active words, read under the register lock. */
 static int gic_words(uint32_t w[3])
 {
@@ -498,6 +523,7 @@ static int gic_words(uint32_t w[3])
     (void)op_leave(NULL);
     return ok;
 }
+#ifndef SUNSTONE_VDEC_CODEC
 static uint32_t decoder_status(void)
 {
     uint32_t v=0;
@@ -667,6 +693,9 @@ static int do_decode(void)
         memcpy(vd.info.decode.output_sha256,o->sha256,32);)
     return now_us()<vd.limit?1:refuse(VD_STEP_DECODE_TIMEOUT,0);
 }
+#else
+#include "video_decode_sequence.h"
+#endif
 /* The close of an open service, and the one close of a FAULT service
  * (docs/designs/failure-return-audit.md, "A faulted device service closes before it reports"): INTID 81 masked and
  * observed masked, then the binding's vendor order, module gate, bus gate, reset, then PLL_VE0, each write read back.
@@ -685,11 +714,12 @@ static int do_close(void)
         const int r=os_gic_mask_wait(&vd.gic);
         if(r!=1){copy_record();return fail(VD_STEP_CLOSE_GIC,(uint32_t)r&0xffffffu);}
     }
-    const unsigned drained=!faulted;
-    if(vd.attached&&drained){
+#ifndef SUNSTONE_VDEC_CODEC
+    if(vd.attached&&!faulted){
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();return fail(VD_STEP_CLOSE_DETACH,0);}
         vd.attached=0;
     }
+#endif
     for(;;){
         const int r=a733_video_decoder_close(&vd.platform.decoder,vd.limit,faulted);
         if(r==1)break;
@@ -699,7 +729,13 @@ static int do_close(void)
         }
         if(faulted)pause_us(VD_BUSY_US);
     }
+#ifdef SUNSTONE_VDEC_CODEC
+    if(vd.attached||sequence_has_ranges()){
+        /* Preserve sequence mappings through hardware shutdown. */
+        if(vd.attached&&!sequence_faults_clear())return fail(VD_STEP_CLOSE_DETACH,2);
+#else
     if(vd.attached||vd.buffer[0].range.masters||vd.buffer[1].range.masters||vd.buffer[2].range.masters){
+#endif
         if(os_iommu_detach(A733_VIDEO_DEC_MASTERS)!=1){copy_record();RECORD(if(faulted)vd.info.failed=at_fault;)
             return fail(VD_STEP_CLOSE_DETACH,1);}
         vd.attached=0;
@@ -753,12 +789,23 @@ static void os_video_decode_task(void *unused)
 void os_video_decode_irq(void)
 {
     BaseType_t woken=pdFALSE;
+#ifdef SUNSTONE_VDEC_CODEC
+    const uint64_t entered=ss_counter_ticks();
+    const int masked=gicv3_spi_mask(&vd.gic);
+#else
     (void)gicv3_spi_mask(&vd.gic);
+#endif
     atomic_fetch_add_explicit(&vd.irq_count,1,memory_order_relaxed);
     if(atomic_exchange_explicit(&vd.armed,0,memory_order_acq_rel)){
+#ifdef SUNSTONE_VDEC_CODEC
+        vd.irq_ticks=masked==1?entered:0;
+        if(masked==1)os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_SIGNAL, 0);
+        atomic_store_explicit(&vd.irq_seen,masked==1?1:2,memory_order_release);
+#else
         vd.irq_ticks=ss_counter_ticks();
         os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_SIGNAL, 0);
         atomic_store_explicit(&vd.irq_seen,1,memory_order_release);
+#endif
     } else atomic_fetch_add_explicit(&vd.stray,1,memory_order_relaxed);
     if(owner)vTaskNotifyGiveIndexedFromISR(owner,SS_NOTIFY_DEADLINE,&woken);
     portYIELD_FROM_ISR(woken);
@@ -793,7 +840,7 @@ int os_video_decode_start(void)
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
     owner=os_guarded_task_create_affinity(os_video_decode_task,"os-video-decode",2048,
-        NULL,VD_PRIORITY, &owner_tcb,1u<<VD_CPU);
+        NULL,VD_PRIORITY, &owner_tcb,a733_rt_driver_affinity(VD_CPU));
     return owner!=NULL;
 }
 
@@ -810,7 +857,11 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
         return r;
     }
     if(state==POSTED)return vd.op==op?0:-1;
-    if(op==OPEN_OP)vd.job_deadline=os_media_job_deadline(ss_grant(),deadline_us);
+    if(op==OPEN_OP
+#ifdef SUNSTONE_VDEC_CODEC
+       ||op==DECODE_OP
+#endif
+      )vd.job_deadline=os_media_job_deadline(ss_grant(),deadline_us);
     if(job){
         uint64_t deadline=os_media_job_deadline(ss_grant(),deadline_us);
         if(deadline<=now_us())return -1;
@@ -824,6 +875,9 @@ static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t dead
 int ss_video_decode_open_until(uint64_t deadline_us){return call(OPEN_OP,NULL,deadline_us);}
 int ss_video_decode_open(void){return ss_video_decode_open_until(0);}
 int ss_video_decode_close(void){return call(CLOSE_OP,NULL,0);}
+#ifdef SUNSTONE_VDEC_CODEC
+int vdec_check_sequence(void){return call(DECODE_OP,NULL,0);}
+#else
 int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
 {return job?call(DECODE_OP,job,deadline_us):-1;}
 int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job)
@@ -841,6 +895,7 @@ int vdec_check_record(struct vdec_check_record *out)
     if(atomic_load(&vd.request)==POSTED||vd.info.magic!=VDEC_CHECK_INFO_MAGIC)return 0;
     *out=vd.info;return 1;
 }
+#endif
 #endif
 int ss_video_decode_fault(uint32_t *step,uint32_t *value)
 {

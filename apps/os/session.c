@@ -158,7 +158,11 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     if((h->devices&SS_DEVICE_USB_KEYBOARD)&&!(h->devices&SS_DEVICE_USB_STORAGE))REFUSE(A733_DECODE_DEVICES);
 #endif
     if(!(h->devices&SS_DEVICE_USB_STORAGE)){
-        if(capture||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
+        int audio_return=0;
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+        audio_return=os_lifetime()==A733_LIFETIME_RETURN&&h->devices==SS_DEVICE_AUDIO_I2S;
+#endif
+        if((capture&&!audio_return)||!(h->flags&SS_SESSION_BIND_SID))REFUSE(A733_DECODE_DEVICES);
     }
     /* The headset and the video decoder are linked only into an image whose application lists them in LIBRARIES, the GPU
      * service only into a GPU image and the radio station only into its own build. */
@@ -265,6 +269,10 @@ int os_session_decode_why(const void *raw,size_t bytes,struct os_session *out,un
     const struct ss_large_region *large=session_extent(raw,bytes,SS_EXTENT_LARGE,&large_bytes);
     if(large&&large_bytes%sizeof(*large))REFUSE(A733_DECODE_EXTENT);
     if(!run||run_bytes!=sizeof(*run))REFUSE(A733_DECODE_RUN_DEADLINE);
+#ifdef SUNSTONE_A733_OS_AUDIO_RETURN
+    if(os_lifetime()==A733_LIFETIME_RETURN&&(out->granted&OS_GRANT_AUDIO)&&
+       (h->devices!=SS_DEVICE_AUDIO_I2S||inputs||outputs||large))REFUSE(A733_DECODE_DEVICES);
+#endif
     /* The immutable supervised board prefix has zero time fields and carries
      * the session's lifetime. Contract admission binds the run to armed_at
      * plus that lifetime; main.c derives the absolute runtime deadline only

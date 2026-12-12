@@ -235,8 +235,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     header = ''.join((kit / name).read_text() for name in
                      ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h',
-                       'sunstone_ble.h', 'sunstone_bonds.h', 'sunstone_hogp.h', 'sunstone_obs.h',
-                       'sunstone_log.h', 'sunstone_time.h'))
+                      'sunstone_ble.h', 'sunstone_bonds.h', 'sunstone_hogp.h', 'sunstone_obs.h',
+                      'sunstone_log.h', 'sunstone_time.h', 'sunstone_rt.h'))
     # As services arrive, read their public headers when present in the checkout.
     header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h',
                                                          'sunstone_ssh.h', 'sunstone_gpu_vulkan.h', 'sunstone_classic.h')
@@ -254,7 +254,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     public_calls |= {'clock_gettime', 'clock_getres'}
     # Likewise an image built with SUNSTONE_VIDEO_DECODE_MEASURE links the video decoder's stage-1 record copy
     # (apps/vdec-check/record.h), which the vdec-check application reads.
-    public_calls.add('vdec_check_record')
+    public_calls |= {'vdec_check_record', 'vdec_check_sequence'}
     # And the video encoder's (apps/venc-check/record.h), which the venc-check application reads.
     public_calls.add('venc_check_record')
     # Object inventories include references in discarded sections. A public
@@ -268,7 +268,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     allowed |= {name for name in linked if re.match(r'^(?:[xv]|ux|ul|uc|pv|pc)[A-Z]', name)
                 or name == 'eTaskGetState'}
     # FreeRTOS configASSERT is a board-supplied kernel callback.
-    allowed.update(('vApplicationAssert', 'platform_panic', 'ullPortYieldRequired'))
+    allowed.update(('vApplicationAssert', 'platform_panic', 'ullPortYieldRequired', 'xPortCoreStates'))
     forbidden = sorted(external - allowed)
     assert not forbidden, 'application references private OS symbols: ' + ', '.join(forbidden)
     # Application registration and program bytes enter immutable image

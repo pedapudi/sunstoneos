@@ -184,5 +184,9 @@ int main(void)
     ss_usb_serial_detach(0);
     assert(field("diag/usb-serial-0","dropped").value==7 && !field("diag/usb-serial-0","attached").value);
     assert(ss_usb_serial_attach(0,8,64,false) && field("diag/usb-serial-0","generation").value==8);
+    assert(!field("rt/partition","active").value && field("rt/partition","l3_ways_bulk").value==16);
+    assert(!field("rt/class/quiet-a55","wake_mean_ns").present && !field("rt/class/quiet-a55","wake_max_ns").present);
+    assert(field("rt/class/streaming-a55","wake_mean_ns").value==30000 && field("rt/class/streaming-a55","wake_max_ns").value==37000);
+    assert(field("rt/class/service","wake_mean_ns").value==137000 && field("rt/class/service","wake_max_ns").value==244800);
     return 0;
 }

@@ -14,6 +14,7 @@
 #include "ss_account.h"
 #include "umem.h"
 #include "os.h"
+#include "a733_rt_partition.h"
 #include "application.h"
 #include <string.h>
 #include "FreeRTOS.h"
@@ -340,6 +341,64 @@ static int controllers(void)
            && os_i2c_obs_start() && os_serial_obs_start() && os_hio_obs_start() && os_rtc_obs_start() && os_g2d_obs_start();
 }
 
+static const struct ss_obs_field rt_partition_fields[] = {
+    B("active","DSU L3 partition active for declared real-time cores"),
+    U("rt_cores",NULL,"Bitmask of declared real-time cores"),
+    U("quiet_cores",NULL,"Bitmask of cores in the quiet L3 scheme"),
+    U("bulk_cores",NULL,"Bitmask of cores available for bulk and streaming work"),
+    U("l3_way_groups_rt","groups","DSU L3 four-way groups private to the quiet scheme"),
+    U("l3_ways_rt","ways","L3 ways private to the quiet scheme"),
+    U("l3_ways_bulk","ways","L3 ways available to the bulk scheme"),
+    U("clusterpartcr",NULL,"Programmed CLUSTERPARTCR_EL1 value"),
+    U("wake_footprint_bytes","B","Measured wake working set across quiet cores"),
+    U("working_set_bytes","B","Declared real-time application working set")
+};
+static struct ss_obs_writer rt_partition;
+
+static const struct ss_obs_field rt_class_fields[] = {
+    U("cores",NULL,"Bitmask of cores assigned to this class"),
+    B("l3_partitioned","DSU L3 partition active for this bound"),
+    U("l3_scheme",NULL,"DSU L3 partition scheme ID for this class"),
+    U("l3_ways","ways","L3 ways allocated to this class"),
+    U("wake_mean_ns","ns","Measured busy-phase mean ready-to-running wake latency"),
+    {"wake_max_ns",SS_OBS_U64,"ns",SS_OBS_MAXIMUM,"Measured busy-phase maximum ready-to-running wake latency"},
+    U("wake_lines","lines","Measured wake-path cache-line footprint per core"),
+    {"conditions",SS_OBS_STRING,NULL,SS_OBS_GAUGE,"Board measurement conditions for this bound",64}
+};
+static struct ss_obs_writer rt_classes[A733_RT_CLASS_COUNT];
+
+static int rt_obs_start(void)
+{
+    struct a733_rt_plan plan;
+    if (a733_rt_plan_image(&plan) != A733_RT_PLAN_OK) return 0;
+    if (!create("rt/partition", rt_partition_fields, COUNT(rt_partition_fields), &rt_partition)) return 0;
+    struct ss_obs_value pvals[] = {
+        BOOL(plan.active), VALUE(plan.rt_mask), VALUE(plan.quiet_mask), VALUE(plan.bulk_mask),
+        VALUE(plan.rt_groups), VALUE(plan.rt_ways), VALUE(plan.bulk_ways), VALUE(plan.clusterpartcr),
+        VALUE(plan.wake_footprint_bytes), VALUE(plan.working_set_bytes)
+    };
+    publish(&rt_partition, pvals, COUNT(pvals));
+
+    struct a733_rt_class_bound bounds[A733_RT_CLASS_COUNT];
+    a733_rt_class_bounds(&plan, bounds);
+    for (unsigned i = 0; i < A733_RT_CLASS_COUNT; ++i) {
+        char path[sizeof("rt/class/streaming-a55")];
+        const size_t n = strlen(bounds[i].name);
+        if (sizeof("rt/class/") - 1 + n >= sizeof(path)) return 0;
+        memcpy(path, "rt/class/", sizeof("rt/class/") - 1);
+        memcpy(path + sizeof("rt/class/") - 1, bounds[i].name, n + 1);
+        if (!create(path, rt_class_fields, COUNT(rt_class_fields), &rt_classes[i])) return 0;
+        struct ss_obs_value cvals[] = {
+            VALUE(bounds[i].cores), BOOL(bounds[i].l3_partitioned), VALUE(bounds[i].l3_scheme),
+            VALUE(bounds[i].l3_ways), MAYBE(bounds[i].wake_mean_ns, bounds[i].wake_mean_ns),
+            MAYBE(bounds[i].wake_max_ns, bounds[i].wake_max_ns), VALUE(bounds[i].wake_lines),
+            {.present=true, .as.string={bounds[i].conditions, strlen(bounds[i].conditions)}}
+        };
+        publish(&rt_classes[i], cvals, COUNT(cvals));
+    }
+    return 1;
+}
+
 int os_obs_devices_start(void)
 {
     for (size_t i=0;i<COUNT(sensors);++i)
@@ -369,5 +428,6 @@ int os_obs_devices_start(void)
         def=(struct ss_obs_def){.path=path, .schema={cpu_fields,COUNT(cpu_fields)}, .read=SS_STACK_BIND(ss_obs_def.read, read_cpu), .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&cpus[i])) return 0;
     }
+    if (!rt_obs_start()) return 0;
     return controllers();
 }

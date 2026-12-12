@@ -16,6 +16,7 @@ static struct ss_obs_writer observed_clock;
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
+#include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -949,7 +950,7 @@ int os_g2d_start(void)
      * waits out (docs/g2d-os.md#the-supply-verification-wait). The NPU startup marks the supply settled on the same
      * grounds. The call takes effect only before the power service first runs. */
     settled_supply=(unsigned)a733_power_domains_settled_supply(&providers.domains);
-    owner=os_guarded_task_create_affinity(os_g2d_task,"os-g2d",2048,NULL,4, &owner_tcb,A733_SMP_SERVICE_MASK);
+    owner=os_guarded_task_create_affinity(os_g2d_task,"os-g2d",2048,NULL,4, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }
 

@@ -11,6 +11,7 @@
 #include "sunstone_net_memory.h"
 #include "sunstone_deadline.h"
 #include "a733_smp_placement.h"
+#include "a733_rt_partition.h"
 #include "sockring.h"
 #ifdef SUNSTONE_SSH_PROFILE
 #include "a733_counter_time.h"
@@ -969,7 +970,7 @@ int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     if(!os_session_admitted())return 0;
-    owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,A733_SMP_SERVICE_MASK);
+    owner=os_guarded_task_create_affinity(task,"os-ssh",48u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,a733_rt_effective_service_mask());
     return owner!=NULL;
 }
 

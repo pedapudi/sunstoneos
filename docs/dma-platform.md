@@ -122,11 +122,12 @@ the baseline and performs verified updates in source order:
 6. Remove old CPU/MCU interrupt destinations before adding the requested routes.
 7. Recheck channel quietness before reporting ready.
 
-The MBUS source helper ORs `0x40302` into the shared word. Those bits also
-represent critical VE decoder, ISP, CSI, and VE gates. This implementation
-requires all of them already set and preserves them. Missing bits cause a
-retained refusal; startup does not enable unrelated blocks. Other fields survive
-read-modify-write under the same mutex, including changes between polls.
+The MBUS source helper ORs `0x40302` into the shared word. Those bits represent
+critical VE decoder, ISP, CSI and VE gates. Cold startup at EL1 requires them
+already set so its write preserves those unrelated clocks. The read-only
+adoption and retirement of a Secure handoff check the DMA0 leaf gate (bit 0).
+The [returning I2S profile](designs/os-i2s-return.md) establishes that gate at
+Secure EL3 and restores it after retirement.
 
 CPU and MCU route registers are `0x04601034` and `0x04601038`. Startup compares
 their low 16 bits with expected values, preserves upper bits, and permits only

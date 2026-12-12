@@ -73,9 +73,10 @@ Register readback checks configured consistency, not electrical qualification.
 The path reuses the G2D board/provider composition and existing exclusive
 DE_SYS, IOMMU and related master-exclusion scopes. Before common GIC writes,
 the root-owned boot guard rejects inherited INTID 84 enable, pending or active
-state. The controller interrupt remains disabled; the sole task polls status.
-The CPU's existing low Device mapping covers DI, but does not isolate DMA.
-Native callbacks also verify translation and whitelist each DI word.
+state. Boot routes the level-sensitive interrupt to CPU0 and leaves it
+disabled until the owner submits a job. The CPU's low Device mapping covers
+DI register access. DMA isolation uses the IOMMU. Native callbacks verify
+translation and whitelist each DI word.
 
 Two private WB allocations of 462,848 bytes hold the authenticated upload and
 copied result. The WB pool has class `dma32`, so the second starts at the
@@ -95,35 +96,32 @@ fixture flags and idle registers do not establish those facts.
 
 ## Completion and immutable output
 
-Before start, the task disables the controller interrupt, rejects busy/start
-state, clears only stale finish, and verifies it cleared. It publishes the
-whitelisted configuration under the common register mutex and arms exactly one
-job. DI301 source defines processing finish at status bit 0, acknowledged
-with W1C, and busy at bit 8. Linux's processing path consumes finish before
-returning its DMA buffers. The native path requires its matched finish with
-busy clear, then scans the retained IOMMU state and guards before copying.
-It repeats those checks around each bounded copy chunk and hashes the copied
-output before publication. Partial copies are never exposed as healthy output.
+The USB owner wakes the DI task when the complete upload authenticates.
+The DI task configures clocks and programs the whitelisted job registers
+under the common register mutex. It clears stale finish, requires START and
+BUSY clear, enables the device's finish source and re-arms INTID 84 before
+writing START. The task waits on that interrupt with an absolute counter
+deadline.
+
+The interrupt masks its SPI and wakes the task. The task requires status
+bit 0 (finish) and checks that BUSY and START have cleared. It disables the
+device's finish source, acknowledges bit 0 with W1C and verifies that the
+SPI is masked, inactive and clear of pending state. GIC propagation has
+a 100 ms bound, matching the monitor's RWP limit. IOMMU scans and guard
+checks bracket one full copy to the private result. The task hashes the
+copied output before USB publication.
 
 In pinned Linux revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`,
-`drv_div3x/di_driver.c:894–920` acknowledges successful finish, reads result
-history and wakes the caller. Reset occurs only on error or timeout
-(`di_driver.c:803,914`), with no successful-job stop or reset before buffer
-return. The native path keeps IRQs masked and preserves each job's matched
-finish latch while it copies that job's output. The launch of a following job
-acknowledges the latch with W1C before it publishes any register, which takes
-the place of the source's interrupt-time acknowledgment. The pinned source does
-not make finish acknowledgment a condition for output reads or DMA visibility.
-The source-only audit, including exact source hashes and anchors, is preserved
-in `deinterlace-motion-20261020/completion-source-audit.json`.
-
-This is processing-completion evidence, not an independent fabric-drain
-mechanism. Neither finish, nonbusy nor a CPU barrier authorizes release of a
-buffer to another owner. Within a sequence, a completed job's buffers stay
-owned by the session and mapped only for master 9; the session refills them as
-described below. Timeout, stale status, IOMMU/guard faults or uncertain accesses
-retain every resource; there is no reset, retry, release, unmap or further job.
-Physical completion and write visibility remain unqualified.
+`drv_div3x/di_driver.c:894–920` acknowledges finish, reads result history and
+wakes the caller. `drv_div3x/di_client.c:645–676` then returns the job's DMA
+buffers. In the supervised application, the session keeps its allocations
+and IOMMU mapping after completion. A matched finish allows that owner to
+refill them for the next job. Missing or invalid finish, an IOMMU fault,
+a guard failure or uncertain hardware access masks the SPI and stops the DI
+task with allocations, leases and mappings held. The returning WEAVE probe
+below demonstrates a complete
+hardware job and releases its own separate fixture. Supervised multi-job
+motion and TNR still await physical qualification.
 
 The 888-byte session and 192-byte copied-result header are documented by their
 actual C layouts and the linked `deinterlace_geometry` marker. USB replies bind
@@ -140,6 +138,62 @@ the acknowledged header. There is one result slot and no replacement, queue or
 drop policy. The 20-second session deadline bounds upload, execution and USB
 service; expiry stops service and retains memory, even if delivery is incomplete.
 The host workflow is described in [deinterlace preparation](deinterlace-preparation.md).
+
+## The returning WEAVE probe measures one completed frame
+
+`sunstone-a733-deinterlace-probe` accepts one 640 × 480 NV12 frame through the
+native watchdog probe contract. It reuses the DI301 WEAVE program from the
+retained application. On an idle board with the IOMMU clocks open, it requires
+DE_SYS already on and its shared reset released. It reads page 0 of the AXP717
+to check DCDC2 is enabled and programmed to 800 mV. No rail or PCK policy is
+changed. The clock selector and divider choose PERI0_600M ÷ 2. The probe checks
+the PERI0 factors and ignores the PLL register's reserved bits. Port 3-1
+records these inherited prerequisites in the [G2D result](evidence/display-g2d.jsonl)
+for entry `1796969668721552047-b4090851`.
+
+The selected vendor `di_clk_enable` releases DE_SYS and DI reset, sets the
+module rate, then opens the bus and module gates. The probe adopts the released
+DE_SYS reset and applies that order to DI after checking the other media master
+clocks are closed. It allocates guarded non-cacheable image pages from the
+native memory pool and uses the shared IOMMU owner to map master 9. The input
+is read-only and the output is read/write. The probe keeps the original IOMMU
+configuration words for restoration after the banks are disabled.
+
+The device tree names level-high SPI 52, which is GIC INTID 84. The monitor
+requires its inherited enable, pending and active bits clear. It saves the
+route and configures a Group 1 nonsecure level interrupt on CPU0. The task
+clears stale finish and publishes the WEAVE words while DI is idle. It enables
+the finish source, arms ownership and writes START. The interrupt handler
+requires a fresh finish with BUSY clear, acknowledges bit 0 and wakes the
+waiting task. A two-second secure compare set by the probe monitor immediately
+before START provides an independent deadline. Missing or invalid completion
+leaves translation and buffers owned and the host-armed watchdog running.
+
+In the pinned vendor code, `di_driver.c:894–920` acknowledges finish and wakes
+the processing caller. `di_client.c:646` waits for that operation and the same
+function unmaps its frame buffers through `di_client_put_fbs` at line 676.
+`common/di_utils.c:184–198` passes the DMA direction to the dma-buf unmap and
+releases the attachment. The successful path therefore uses completion to
+end the device's frame access before handing the buffer back. The returning
+probe additionally checks START and BUSY clear, the source disabled, the SPI
+masked, no IOMMU fault and intact guards. Non-cacheable output has no CPU
+cache lines to invalidate. It copies the frame, confirms the source is intact,
+then detaches master 9. A final flush and disable stop both banks before it
+restores their original configuration and checks fault and walk status again.
+It closes the DI module gate, closes the bus gate and asserts the previously
+held DI reset in the order used by `di_clk_disable`. The monitor restores the
+original interrupt configuration before ordinary ROM return.
+
+The payload identifies the configured rate, the IRQ and mask results, and the
+copied output. Counter stamps cover task start, start of job programming,
+START, interrupt entry, end of output copy and end of retirement. The host
+compares the full output digest against the generated input and checks the
+completion and restoration fields. Program-to-copy measures the work spanned
+by the retained implementation's former 34 register passes and 15 copy
+passes. Trigger-to-interrupt measures the engine, fabric and IRQ delivery.
+Owner time includes clock, power and IOMMU admission, buffer preparation,
+completion checks and retirement. The probe supplies one sample for this
+input. It does not establish throughput for motion-adaptive or TNR jobs.
 
 ## Initial motion-adaptive operation
 
@@ -250,20 +304,21 @@ read/write as well. WEAVE keeps every frame in its one input allocation.
 
 A job proceeds as follows:
 
-- **Launch:** acknowledge the previous finish, publish the whitelisted
-  registers and start, as for a single job.
-- **Finish:** require the matched finish with busy clear. If another job
-  follows, read the statistics that pinned `di_dev_get_proc_result` collects:
+- **Launch.** Clear any stale finish, publish the whitelisted registers,
+  enable INTID 84 and start.
+- **Finish.** Require the interrupt with a fresh finish, acknowledge it
+  and verify the device and SPI have cleared. If another job follows, read
+  the statistics that pinned `di_dev_get_proc_result` collects:
   15 FMD/FOD/ITD counters at `0x300c`–`0x306c` and the nine TNR accumulators
   at `0x402c`–`0x404c`. These registers are only read, through the same
   whitelist, translation and liveness checks as every other access.
-- **Copy:** scan the IOMMU, copy the output into the job's slot of the private
+- **Copy.** Scan the IOMMU, copy the output into the job's slot of the private
   result and recheck that both DMA inputs still equal their uploaded frames.
-- **Next plan:** store the statistics in the CPU register image and call
+- **Next plan.** Store the statistics in the CPU register image and call
   `a733_deinterlace_next()`. It runs the source's finish-time collection,
   increments the sequence number and calls `di_dev_apply_para`, which runs
   `di_alg` and generates the next job's registers.
-- **Retire and refill:** move the oldest input allocation and the output from
+- **Retire and refill.** Move the oldest input allocation and the output from
   DEVICE to CPU ownership, copy the next frame into the input, zero the output,
   issue a barrier and return both to DEVICE ownership. Guards are checked
   before and after.

@@ -177,6 +177,8 @@ color processing, compression, dual outputs, HDMI/eDP routes, writeback, and
 other supported display modes. The immutable RGB plane is one implemented
 component of full board support.
 
+<a id="de352-replay-over-a-ring-of-two-to-four-frames"></a>
+
 ## DE352 replay over an immutable frame ring
 
 The optional replay operation uses a fixed ring of at least two page-rounded

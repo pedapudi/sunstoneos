@@ -64,7 +64,7 @@
  
  /* Disable interrupts. The FromISR mask functions can have cleared PSTATE.I.
   * A DAIFSet write masks IRQs from the next instruction; Linux kernel_exit
-@@ -1216,8 +1238,23 @@
+@@ -1216,8 +1238,24 @@
  /* Has interrupt nesting unwound? */
  CMP X1, # 0
  B.NE Exit_IRQ_No_Context_Switch
@@ -76,18 +76,19 @@
 +CMP X0, #2
 +B.EQ Exit_IRQ_No_Context_Switch
 +CBZ X0, 90f
-+adrp X0, ullPortYieldRequired
-+add X0, X0, :lo12:ullPortYieldRequired
++adrp X0, xPortCoreStates
++add X0, X0, :lo12:xPortCoreStates
 +MRS X1, tpidr_el1
 +AND X1, X1, #0xff
++ADD X0, X0, X1, LSL #6
 +MOV X2, #1
-+STR X2, [X0, X1, LSL #3]
++STR X2, [X0, #portYIELD_REQUIRED_OFFSET]
 +90:
 +
  /* Is a context switch required? */
- adrp    X0, ullPortYieldRequired
- add     X0, X0, :lo12:ullPortYieldRequired  /* X0 = &ullPortYieldRequired */
- #if ( configNUMBER_OF_CORES > 1 )
+ #if ( configNUMBER_OF_CORES == 1 )
+    adrp    X0, ullPortYieldRequired
+    add     X0, X0, :lo12:ullPortYieldRequired  /* X0 = &ullPortYieldRequired */
 @@ -1265,7 +1290,7 @@
     AND x0, x0, 255
  #endif

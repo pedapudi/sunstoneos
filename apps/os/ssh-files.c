@@ -4,6 +4,7 @@
 #include "ssh_files.h"
 #include "os-task.h"
 #include "a733_smp_placement.h"
+#include "a733_rt_partition.h"
 #include "sunstone_notify.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_storage.h"
@@ -308,7 +309,7 @@ static int start(struct ssh_files *files, unsigned limit)
     mount = files;
     file_limit = limit;
     worker = os_guarded_task_create_affinity(os_ssh_file_worker, "os-ssh-files",
-        48u * 1024u / sizeof(StackType_t), NULL, tskIDLE_PRIORITY + 2, &tcb, A733_SMP_SERVICE_MASK);
+        48u * 1024u / sizeof(StackType_t), NULL, tskIDLE_PRIORITY + 2, &tcb, a733_rt_effective_service_mask());
     if (!worker) { mount = NULL; return 0; }
     taskENTER_CRITICAL();
     admitting = clean = true;

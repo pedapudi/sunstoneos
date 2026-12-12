@@ -14,6 +14,7 @@
 #include "sunstone_cpu_observation.h"
 #include "sunstone_large.h"
 #include "sunstone_storage.h"
+#include "sunstone_rt.h"
 #ifdef __cplusplus
 #define SS_STATIC_ASSERT static_assert
 #define SS_ALIGNAS alignas
@@ -242,19 +243,16 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Open capture in a format, once per session. rate_hz 8000 to 192000, channels
- * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames. The OS
- * takes a buffer from the memory ledger for SS_CAPTURE_HEADROOM bytes,
- * max_frames frames and the period padding and records required by I2S.
- * The application's tasks can read and write its PCM and headroom. The
- * capture service holds the allocation until the session ends and
- * ss_memory_release refuses it. With the I2S device, bits must be 16 (the
- * DMA descriptors fix the sample width before the scheduler starts, and only
- * 16-bit capture has board evidence), the rate must divide the 24.576 MHz
- * module clock, and the session's capture length must lie within
- * min_frames..max_frames. With the headset, the format must be 16 kHz mono
- * 16-bit and max_frames at least grant->capture_frames; it takes no buffer.
- * The call waits for the memory service. 1: opened, or the same format
- * opened before; -1: refused, a different format opened before, or no memory. */
+ * 1 or 2, bits 16, 24 or 32, 1 <= min_frames <= max_frames.
+ * For I2S, the OS reserves PCM for the session's exact frame count, up to two
+ * 16-bit channels, with period padding and SS_CAPTURE_HEADROOM. Open waits for
+ * the I2S owner. The sample width must be 16, the hardware must support the
+ * rate, and the session's capture length must lie within min_frames..max_frames.
+ * With no device, open waits for a ledger buffer of max_frames for replay.
+ * The application's tasks can read and write the PCM and headroom. The capture
+ * service retains the allocation for the session. The headset uses 16 kHz mono
+ * 16-bit PCM with max_frames at least grant->capture_frames and its own storage.
+ * 1 opened or previously opened in the same format, -1 refused. */
 int ss_capture_open(const struct ss_audio_format *format);
 /* Capture grant->capture_frames frames (up to that bound for a headset
  * segment, which may end early) for sequence number `sequence` in the

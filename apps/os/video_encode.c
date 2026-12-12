@@ -10,6 +10,7 @@
 #include "os.h"
 #include "sunstone_stack_callbacks.h"
 #include "os-task.h"
+#include "a733_rt_partition.h"
 #include "sunstone_task_capacity.h"
 #include "application.h"
 #include "../board/application.h"
@@ -1234,7 +1235,7 @@ int os_video_encode_start(void)
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
     owner=os_guarded_task_create_affinity(os_video_encode_task,"os-video-encode",2048,
-        NULL,VE_PRIORITY, &owner_tcb,1u<<VE_CPU);
+        NULL,VE_PRIORITY, &owner_tcb,a733_rt_driver_affinity(VE_CPU));
     return owner!=NULL;
 }
 
