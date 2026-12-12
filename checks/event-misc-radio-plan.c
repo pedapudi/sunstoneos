@@ -9,8 +9,10 @@
 enum { STARTING,CONNECTING,SECURING,ONLINE,SCANNING,SCANNED,SHUTTING_DOWN,DOWN };
 static struct board_radio radio;
 static struct a733_native_usb shared;
-static unsigned ready,certificates,late;
+static unsigned ready,certificates,late,entropy_pending;
 int os_radio_owner_blocked_until(uint64_t until) __attribute__((weak));
+int os_ce_entropy_pending(void) __attribute__((weak));
+int os_ce_entropy_pending(void){return (int)entropy_pending;}
 /* late: the owner's timer matures while it prepares the wait, and the OS certificate (board_service_blocked_until)
  * refuses a deadline that is no longer in the future. */
 int os_radio_owner_blocked_until(uint64_t until)
@@ -56,6 +58,17 @@ static void owner(void *unused)
     /* A matured timer is work, not a refusal: -1 here parked the owner silently (runs 3d0af815 to 49022362). */
     radio.session.transport.deadline=host_time_us()+123;late=1;assert(event_work(&radio)==1);late=0;
     radio.session.transport.deadline=4000000;
+    /* An in-flight CE TRNG refill must wake the owner on a short cadence instead of sleeping past its 2 s bound. */
+    radio.config.associate=1;entropy_pending=1;
+    assert(!event_work(&radio)&&radio.event_until==host_time_us()+50);
+    entropy_pending=0;radio.config.associate=0;
+    /* During link-loss recovery the owner must still wake for the operation deadline and recovery step deadline. */
+    radio.stage=CONNECTING;radio.recover=1;radio.config.address=1;
+    radio.operation_deadline=2500000;radio.recover_step_deadline=3000000;
+    assert(!event_work(&radio)&&radio.event_until==2500000);
+    radio.recover_step_deadline=1500000;
+    assert(!event_work(&radio)&&radio.event_until==1500000);
+    radio.stage=ONLINE;radio.recover=0;radio.config.address=0;radio.operation_deadline=0;radio.recover_step_deadline=0;
     radio.session.transport.state=AIC8800_TRANSPORT_START_CONFIRMED;
     assert(!aic8800_transport_event_deadline(&radio.session.transport,host_time_us()));
     radio.session.transport.initialized=0;radio.platform.host.state=SUNXI_SDIO_UNPREPARED;

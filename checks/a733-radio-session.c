@@ -25,6 +25,7 @@ static uint64_t clock_bias,renewed_from;
 static unsigned firmware_checkpoint,association_checkpoint,renewed,io_at_fault,contended,contention_done;
 static unsigned stop_case,stop_started,stop_commands,stop_extra,stop_transport_state;
 static unsigned firmware_hold,firmware_held,firmware_hold_commands;
+static unsigned recover_case,recover_phase;
 static uint64_t stop_deadline,stop_hash;
 extern const uint8_t session_blob0[],session_blob1[],session_blob2[],session_blob3[];
 static uint8_t receive[4096];
@@ -155,12 +156,37 @@ static int session_read(void *context,uintptr_t a,uint32_t *out)
     if(a>=0x04021000&&a<=0x04021300){host_accessible(context);return transport_read(&m,a-0x04021000,out);}
     return radio_read(context,a,out);
 }
+static void runtime_tx_done(void)
+{
+    if(!recover_case||m.transmitted[2]!=0x11)return;
+    uint16_t id=(uint16_t)m.transmitted[8]|((uint16_t)m.transmitted[9]<<8);
+    memset(receive,0,sizeof(receive));
+    if(id==0x1803){ /* SM_DISCONNECT_REQ -> SM_DISCONNECT_CFM + SM_DISCONNECT_IND */
+        assert(m.transmitted[16]==3&&m.transmitted[17]==0&&m.transmitted[18]==1);
+        receive[0]=12;receive[2]=0x11;receive[4]=0x04;receive[5]=0x18;receive[10]=0;
+        receive[16]=17;receive[18]=0x11;receive[20]=0x05;receive[21]=0x18;receive[26]=5;
+        receive[32]=3;receive[33]=0;receive[34]=1;receive[35]=0;receive[36]=0;
+        m.card[1][4]=1;
+    }else if(id==0x1800){ /* SM_CONNECT_REQ -> SM_CONNECT_CFM + SM_CONNECT_IND */
+        receive[0]=13;receive[2]=0x11;receive[4]=0x01;receive[5]=0x18;receive[10]=1;receive[16]=0;
+        unsigned at=20;
+        receive[at]=864&0xff;receive[at+1]=864>>8;receive[at+2]=0x11;
+        receive[at+4]=0x02;receive[at+5]=0x18;receive[at+10]=852&0xff;receive[at+11]=852>>8;
+        uint8_t *p=receive+at+16;
+        memcpy(p+2,peer_mac,6);p[9]=1;p[10]=3;p[822]=0;p[824]=2412&0xff;p[825]=2412>>8;
+        m.card[1][4]=(uint8_t)((at+4+864+511)/512);
+    }
+}
 static int session_write(void *context,uintptr_t a,uint32_t value)
 {
     if(a>=0x04021000&&a<=0x04021300){
         host_accessible(context);
-        return session.transport.state==AIC8800_TRANSPORT_RUNTIME ?
-            write_cb(&m,a-0x04021000,value):transport_write(&m,a-0x04021000,value);
+        if(session.transport.state==AIC8800_TRANSPORT_RUNTIME){
+            int ok=write_cb(&m,a-0x04021000,value);
+            if(ok&&a-0x04021000==0x200&&m.write&&m.position==m.bytes)runtime_tx_done();
+            return ok;
+        }
+        return transport_write(&m,a-0x04021000,value);
     }
     return radio_write(context,a,value);
 }
@@ -333,6 +359,23 @@ static void session_worker(void *unused)
         if(renewed_from&&session.deadline>renewed_from&&!session.renew_pending){
             assert(session.deadline==r.radio.deadline&&session.deadline==session.transport.deadline);renewed=1;
         }
+        if(status==A733_SESSION_MANAGEMENT&&renewed&&recover_case){
+            if(recover_phase==0&&a733_radio_session_disconnect(&session,3u,r.power.now+2000000)){
+                recover_phase=1;
+            }else if(recover_phase==1&&session.wifi.state==AIC8800_WIFI_READY&&session.wifi.link==AIC8800_WIFI_LINK_DOWN){
+                struct aic8800_wifi_target target={.connection_authority=92,.beacon_evidence=92,
+                    .channel_index=0,.security=AIC8800_WIFI_OPEN,.ssid={'t','e','s','t'},.ssid_bytes=4};
+                memcpy(target.bssid,peer_mac,6);
+                if(a733_radio_session_connect(&session,&target,r.power.now+2000000))recover_phase=2;
+            }else if(recover_phase==2&&session.wifi.state==AIC8800_WIFI_READY&&session.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN){
+                assert(session.wifi.association_generation==2&&!session.fault&&!r.radio.fault);
+                assert(a733_clock_token_status(&r.power.clocks,&r.radio.clock)==A733_CLOCK_OK);
+                assert(a733_radio_session_authorize_open(&session,92));
+                platform_puts("PASS self-caused SM_DISCONNECT_REQ and reconnect keep session, platform and clocks healthy\n");
+                platform_exit(0);
+            }
+            vTaskDelay(1);continue;
+        }
         if(status==A733_SESSION_MANAGEMENT&&renewed&&!atomic_load(&phase_late)){
             if(!open_authorized&&a733_radio_session_authorize_open(&session,91)){
                 /* A broadcast received after port authorization but before
@@ -384,6 +427,9 @@ void kernel_main(void)
         const char mode[]="firmware-hold";
         for(size_t i=0;i+sizeof(mode)<=sizeof(command);++i)
             if(!memcmp(command+i,mode,sizeof(mode)))firmware_hold=1;
+        const char rmode[]="recover";
+        for(size_t i=0;i+sizeof(rmode)<=sizeof(command);++i)
+            if(!memcmp(command+i,rmode,sizeof(rmode)))recover_case=1;
     }
     if(stop_case==5)add_unrelated=1;
     session_task=xTaskCreateStatic(session_worker,"radio-session",8192,NULL,4,session_stack,&session_task_storage);assert(session_task);

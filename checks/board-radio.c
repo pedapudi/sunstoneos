@@ -169,9 +169,9 @@ static uint32_t start_words[ADDRESS_START_WORDS];
 struct net {unsigned unused;}; /* opaque to radio.c */
 static struct net fake_net;
 #endif
-static unsigned disconnect_calls,retire_sec_calls,finish_sec_calls,rearm_sec_calls,resume_net_calls,authorize_open_calls;
+static unsigned disconnect_calls,disconnect_busy,retire_sec_calls,finish_sec_calls,rearm_sec_calls,resume_net_calls,authorize_open_calls;
 int a733_radio_session_disconnect(struct a733_radio_session *s,uint16_t reason,uint64_t deadline)
-{assert(s==&app.session&&reason&&deadline);++disconnect_calls;s->wifi.link=AIC8800_WIFI_DISCONNECTING;return 1;}
+{assert(s==&app.session&&reason&&deadline);if(disconnect_busy)return 0;++disconnect_calls;s->wifi.link=AIC8800_WIFI_DISCONNECTING;return 1;}
 int a733_radio_session_authorize_open(struct a733_radio_session *s,uint64_t record)
 {assert(s==&app.session&&record);++authorize_open_calls;return 1;}
 int a733_radio_session_retire_security(struct a733_radio_session *s,uint64_t deadline)
@@ -1577,11 +1577,18 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
         assert(resume_net_calls==1&&app.recover_count==1&&!app.session.netdev.link_lost);
-        /* Data-path loss while wifi.link is still SECURED: owner issues explicit SM_DISCONNECT_REQ before retiring. */
+        /* Data-path loss while wifi.link is still SECURED: BUSY refusal with an idle transport sets event_ready so
+         * the owner retries immediately, then issues explicit SM_DISCONNECT_REQ before retiring. */
         session_result=A733_SESSION_NETWORK;
+        app.session.transport.state=AIC8800_TRANSPORT_RUNTIME;
+        app.session.data.state=AIC8800_DATA_IDLE;
+        app.session.wifi.state=AIC8800_WIFI_READY;
+        app.session.security.state=AIC8800_SECURITY_IDLE;
         app.session.netdev.link_lost=1;app.session.netdev.parked=1;
+        disconnect_busy=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_PARK&&!disconnect_calls&&app.event_ready);
+        disconnect_busy=0;session_result=A733_SESSION_MANAGEMENT;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_DISCONNECT&&disconnect_calls==1);
-        session_result=A733_SESSION_MANAGEMENT;
         app.session.wifi.link=AIC8800_WIFI_LINK_DOWN;app.session.wifi.state=AIC8800_WIFI_READY;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE);
         a733_radio_report_release(&app.report);

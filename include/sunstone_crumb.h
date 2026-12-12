@@ -118,11 +118,24 @@
 #define SUNSTONE_CRUMB_QUIESCE_HIO 0x13u
 #define SUNSTONE_CRUMB_QUIESCE_BLUETOOTH 0x14u
 #define SUNSTONE_CRUMB_FAIL_USB0 0xbu       /* USB0 guard; layout in sunstone_usb0_stop.h */
-/* CE clock bring-up failure (apps/os/ce_probe.c, drivers/crypto/a733_ce_clock.c). The site's line field is the failing
- * line of a733_ce_clock.c and its aux is a733_ce_clock_fail_aux(): bits 3:0 the last CE_BGR read (bits 0, 1, 16, 17),
- * bits 12:4 the last CE_CLK read (bits 4:0, 26:24, 31), bit 13 the last write was refused. FAR holds the last CCU 0x5e4
- * read and ELR the 0x5e4 word read at entry: both are register words, not addresses (ESR bit 31 clear). */
+/* CE clock bring-up failure (apps/os/ce_probe.c, drivers/crypto/a733_ce_clock.c) and CE engine retention
+ * (drivers/crypto/a733_ce.c, aux bit 14 set via SUNSTONE_CRUMB_CE_ENGINE).
+ * When SUNSTONE_CRUMB_CE_ENGINE is clear (clock bring-up): the site's line field is the failing line of
+ * a733_ce_clock.c and aux is a733_ce_clock_fail_aux() (bits 3:0 CE_BGR, bits 12:4 CE_CLK, bit 13 write refused);
+ * FAR holds the last CCU 0x5e4 read and ELR the 0x5e4 word read at entry (register words, not addresses).
+ * When SUNSTONE_CRUMB_CE_ENGINE is set (engine retention): the site's line field is the failing line of a733_ce.c
+ * (or ce_probe.c); aux holds stage[2:0], operation[4:3], pool.requested[5], expired[6], pool blocks[10:7],
+ * ce.retired[11], clocks.failed[12], ce.finished[13], marker[14]=1; FAR holds status_ns[15:0] | error_ns[15:0]<<16;
+ * ELR holds the failing statement address. */
 #define SUNSTONE_CRUMB_FAIL_CE 0xdu
+#define SUNSTONE_CRUMB_CE_ENGINE 0x40000000u
+/* Radio platform retention (apps/os/radio.c, drivers/net/a733_radio_platform.c): recorded before a733_clock_retain()
+ * sets the shared clock registry failed, so thermal liveness does not mask the radio fault.
+ * Site's line field: platform fail_line (or failing line of a733_radio_platform.c; 0 for an outside retain whose abort
+ * failed). aux: platform stage[5:0], board recover state[9:6], board stage[12:10], stop_requested[13],
+ * deadline expired[14]. FAR: session fail_line[11:0], session fail_stage[15:12], transport error[19:16],
+ * wifi error[22:20], wifi link[25:23], abort_flags[30:26], pre-retention clocks.failed[31]. ELR: failing statement. */
+#define SUNSTONE_CRUMB_FAIL_RADIO 0xeu
 /* Frozen finite NPU images use group 8. The host distinguishes their defined
  * finite return producers from CPU retention using the launched image ELF. */
 /* NPU first-failure layouts, independent of progress stages. Register offsets
