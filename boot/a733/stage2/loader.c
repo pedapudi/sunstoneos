@@ -16,6 +16,8 @@
 #include "a733_board_application.h"
 #include "../../../platform/a733-smp-cached/boot.h"
 #include "sunstone_session.h"
+#include "sunstone_app.h"
+#include "sunstone_wifi_credential.h"
 #include "session.h"
 #include "marks.h"
 #include <stddef.h>
@@ -587,6 +589,31 @@ static const struct slot_extent *session_extent(const struct slot_header *h)
         if (h->extent[i].load == A733_BOARD_SESSION_ADDRESS) return &h->extent[i];
     return 0;
 }
+#ifndef A733_STAGE2_STOP_ARMED
+/* A card boot has no independent runner upload. The authenticated profile
+ * asset can span the reserved record if that part of the asset is all zero. */
+static int prepare_card_wifi(const struct slot_header *h, const struct a733_board_session *s)
+{
+    const uint64_t profile = UINT64_C(0x43000000);
+    const uint64_t address = SS_WIFI_CREDENTIAL_ADDRESS;
+    const size_t bytes = SS_WIFI_CREDENTIAL_RECORD_BYTES;
+    uint8_t *record = (void *)(uintptr_t)address;
+    if (s->radio_profile_address != profile || !s->radio_profile_bytes ||
+        s->radio_profile_bytes > address - profile) return 0;
+    int profile_loaded = 0;
+    for (unsigned i = 0; i < h->count; ++i) {
+        const struct slot_extent *e = &h->extent[i];
+        int owns_profile = e->kind == EXTENT_ASSET && e->load == profile && e->bytes >= s->radio_profile_bytes;
+        profile_loaded |= owns_profile;
+        if (disjoint(address, bytes, e->load, e->bytes)) continue;
+        if (!owns_profile || e->bytes < address - profile + bytes) return 0;
+        for (size_t j = 0; j < bytes; ++j) if (record[j]) return 0;
+    }
+    if (!profile_loaded) return 0;
+    memset(record, 0, bytes);
+    return 1;
+}
+#endif
 /* Resident contract for the integrated OS image (docs/os-image.md). The slot
  * supplies the session as an asset authenticated by the slot's extent digest.
  * Framing and persisted epochs are checked before the watchdog restart. The loader
@@ -660,6 +687,8 @@ static _Noreturn void enter(const struct slot_header *h)
      * to FEL through ROM 0x20 (detail 0xb1), as in the stopping build. */
     if (!gated || !((a733_stage2_report.reserved1[22] & 0x1000u) || (h->flags & SLOT_FLAG_AUTONOMOUS)))
         finish(WATCHDOG, 0xb1);
+    if ((session->devices & SS_DEVICE_RADIO) && a733_board_radio_workload(s->workload) &&
+        !prepare_card_wifi(h, s)) finish(ENTRY_REFUSED, 5);
     if (!(armed = keep())) finish(WATCHDOG, 0);
     mark(0x0f00);
 #endif

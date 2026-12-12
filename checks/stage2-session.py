@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:stage2}', '--output', '{output}'],
              ['--build', '{build:stage2-armed-stop}', '--variant', 'armed-stop', '--output', '{output}'],
              ['--build', '{build:stage2-expiry-stop}', '--variant', 'expiry-stop', '--output', '{output}']]
-SESSION, CONTRACT, RESULT, SLOT = 0x41f00000, 0x42004000, 0x42000000, 0x43000000
+SESSION, CONTRACT, RESULT, SLOT = 0x41f00000, 0x42004000, 0x42000000, 0x44000000
 ENTRY, GENERATION = 0x41000000, 37
 
 
@@ -38,7 +38,7 @@ GATE_STATE = {0x02050014: 0xb1, 0x02050010: 1, 0x02050018: 2}
 
 
 def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, restarted=None, srst_resets=True, retained=False,
-                 dmac=None, expiry=None, flags=0):
+                 dmac=None, expiry=None, flags=0, assets=(), stale=None):
     """Run actual enter() through refusal or image entry; model only MMIO/counter.
 
     SD loading/hashing and CPU ownership precede this boundary. No SD operation
@@ -68,7 +68,12 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     cpu.mem_write(image.address('a733_stage2_report') + 368, record.to_bytes(8, 'little'))
     header = bytearray(512)
     struct.pack_into('<Q', header, 16, GENERATION)
-    struct.pack_into('<2I', header, 32, 2, flags)
+    struct.pack_into('<2I', header, 32, 2 + len(assets), flags)
+    if stale is not None:
+        cpu.mem_write(0x43003fff, stale)
+    for index, (address, data) in enumerate(assets, 2):
+        struct.pack_into('<3QI', header, 64 + 64 * index, 50000, len(data), address, 2)
+        cpu.mem_write(address, data)
     struct.pack_into('<Q', header, 40, ENTRY)
     struct.pack_into('<3Q', header, 128, 40960, len(raw), SESSION)
     cpu.mem_write(SLOT, bytes(header))
@@ -133,6 +138,7 @@ def native_entry(image, raw, initial=None, consumed=False, record=0, tick=24, re
     assert len(terminal) == 1, 'entry did not terminate within instruction budget'
     return dict(terminal=terminal[0], writes=writes, marks=marks, ticks=ticks[0], registers=registers,
                 session=bytes(cpu.mem_read(SESSION, len(raw))),
+                wifi_span=bytes(cpu.mem_read(0x43003fff, 258)) if stale else None,
                 contract=bytes(cpu.mem_read(CONTRACT, image.layouts['a733_smp_contract']['reserved'] + 48)),
                 result=bytes(cpu.mem_read(RESULT, 128)),
                 report=bytes(cpu.mem_read(image.address('a733_stage2_report'), 512)))
@@ -377,6 +383,27 @@ def main():
     results.append(dict(name='mark-word-writes-last', accepted=True, linked=True))
     if args.variant in ('armed-stop', 'expiry-stop'):
         return armed_stop(args, image, plain, results)
+    radio = bytearray(plain)
+    struct.pack_into('<2Q', radio, 352, 0x43000000, 1872)
+    struct.pack_into('<I', radio, 400, 3)
+    struct.pack_into('<I', radio, host.PREFIX_BYTES + 24, 1 << 8)
+    stale = bytes([0x7b]) * 258
+    clean = stale[:1] + bytes(256) + stale[-1:]
+    profile = (0x43000000, bytes(1872))
+    span = bytes(0x3fff) + clean
+    for name, template, assets, expected, memory in [
+        ('nonradio-retains-range', plain, [], 'entered', stale),
+        ('radio-clears-reserved-record', radio, [profile], 'entered', clean),
+        ('bundled-zero-radio-record', radio, [(profile[0], span)], 'entered', clean),
+        ('refuse-nonzero-bundled-record', radio, [(profile[0], bytes(0x3fff) + stale)], 'refused', stale),
+        ('refuse-partial-bundled-record', radio, [(profile[0], span[:0x4001])], 'refused', stale[:1] + b'\x00' + stale[2:]),
+        ('refuse-unrelated-overlapping-asset', radio, [profile, (0x43004000, b'x')], 'refused', stale[:1] + b'x' + stale[2:]),
+        ('refuse-absent-radio-asset', radio, [], 'refused', stale),
+    ]:
+        result = native_entry(image, bytes(template), GATE_STATE, consumed=True, record=0x0c029041,
+                              assets=assets, stale=stale)
+        assert result['terminal'] == expected and result['wifi_span'] == memory, name
+        results.append(dict(name=name, accepted=expected == 'entered', linked=True))
     for name, raw, expected in cases:
         path = args.output / (name + '.bin')
         path.write_bytes(raw)
