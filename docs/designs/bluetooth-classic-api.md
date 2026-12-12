@@ -60,11 +60,13 @@ Borrow an event with `ss_classic_event` and release it with
 `ss_classic_event_release`. An application can copy the data before release
 if it needs to retain a report. Releasing a bond event clears its key from
 the queue. The application submits a HID output report or an SPP frame with
-`ss_classic_send`. For SPP, once the owner copies the frame into an RFCOMM
-transmit slot, `ss_classic_send` accepts the next frame while earlier frames
-remain in flight (up to `BT_RFCOMM_DATA` frames concurrently), and the owner
-publishes `SS_CLASSIC_TRANSMITTED` in order as the controller retires each
-frame. Disconnect waits for channel and ACL retirement.
+`ss_classic_send`, sizing frames to the negotiated maximum returned by
+`ss_classic_tx_mtu()` once `SS_CLASSIC_CONNECTED` arrives. For SPP, once the
+owner copies the frame into an RFCOMM transmit slot, `ss_classic_send` accepts
+the next frame while earlier frames remain in flight (up to `BT_RFCOMM_DATA`
+frames concurrently), and the owner publishes `SS_CLASSIC_TRANSMITTED` in
+order as the controller retires each frame. Disconnect waits for channel and
+ACL retirement.
 
 The HID adaptation uses ESP-IDF v5.5.1 Bluedroid's HIDP dispatch and connection
 order. The assigned channels and their connection order follow HID Profile

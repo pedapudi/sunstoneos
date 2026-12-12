@@ -85,7 +85,7 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
     uint32_t expected_serial = sizeof(serial_payload);
     uint32_t expected_tx = sizeof(serial_payload);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-    uint32_t tx_stream = 0, tx_queued = 0;
+    uint32_t tx_stream = 0, tx_queued = 0, tx_mtu = 0;
     uint32_t tx_inflight[8] = {0};
     unsigned tx_head = 0, tx_tail = 0;
     static uint8_t tx_frame[SS_CLASSIC_SPP_FRAME_MAX];
@@ -173,7 +173,11 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
 #endif
                 if (result.profile == SS_CLASSIC_SPP) {
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-                    if (!tx_stream)
+                    if (tx_stream) {
+                        const size_t mtu = ss_classic_tx_mtu();
+                        if (!mtu || mtu > sizeof(tx_frame)) result.status = 9;
+                        else tx_mtu = (uint32_t)mtu;
+                    } else
 #endif
                         if (ss_classic_send(serial_payload, sizeof(serial_payload), deadline - now()) != 1)
                             result.status = 9;
@@ -251,12 +255,12 @@ void bluetooth_classic_check_main(const struct ss_grant *grant)
             if (result.status) break;
         }
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-        while (!result.status && tx_stream && result.connected && !closing &&
+        while (!result.status && tx_stream && tx_mtu && result.connected && !closing &&
                tx_queued < tx_stream && tx_head - tx_tail < 8u) {
             const uint64_t at = now();
             if (at >= deadline) { result.status = 9; break; }
             const uint32_t remaining = tx_stream - tx_queued;
-            const uint32_t chunk = remaining < SS_CLASSIC_SPP_FRAME_MAX ? remaining : SS_CLASSIC_SPP_FRAME_MAX;
+            const uint32_t chunk = remaining < tx_mtu ? remaining : tx_mtu;
             stream_fill(tx_frame, tx_queued, chunk);
             const int sent = ss_classic_send(tx_frame, chunk, deadline - at);
             if (sent < 0) { result.status = 9; break; }
