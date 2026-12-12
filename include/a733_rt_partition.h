@@ -279,8 +279,12 @@ static inline void a733_rt_class_bounds(const struct a733_rt_plan *plan,
     const uint32_t bulk_a55 = part ? (plan->bulk_mask & A733_RT_A55_MASK) : A733_RT_APP_MASK;
     const uint32_t bulk_a76 = part ? (plan->bulk_mask & 0xc0u) : 0xc0u;
     const uint32_t svc_mask = part ? plan->effective_service_mask : A733_RT_SERVICE_MASK;
-    const char *cond_part = "a733 top opp 128 busy wakes, l3 partitioned";
-    const char *cond_base = "a733 top opp 128 busy wakes, unpartitioned";
+    /* Busy-phase ready-to-running wake latency on the A733 at the top CPU points, 128 wakes per core, 1 MiB memory
+     * streams on the bulk cores (docs/designs/scheduler-realtime.md, "Board measurement"). Declared: largest mean and
+     * largest max of three runs with cores 1, 6 and 7 declared. Undeclared: one run with streams on every core, so every
+     * core may share its time with bulk work. */
+    const char *cond_part = "top opp, 128 wakes/core, streams on bulk cores, max of 3 runs";
+    const char *cond_base = "top opp, 128 wakes/core, streams on all cores, 1 run";
 
     out[A733_RT_CLASS_QUIET_A55] = (struct a733_rt_class_bound){
         .name = "quiet-a55",
@@ -288,8 +292,8 @@ static inline void a733_rt_class_bounds(const struct a733_rt_plan *plan,
         .l3_partitioned = part,
         .l3_scheme = (uint8_t)(part ? A733_DSU_SCHEME_RT : A733_DSU_SCHEME_BULK),
         .l3_ways = rt_ways,
-        .wake_mean_ns = part ? 5800u : 6900u,
-        .wake_max_ns = part ? 8700u : 11600u,
+        .wake_mean_ns = part ? 4900u : 0u,
+        .wake_max_ns = part ? 7200u : 0u,
         .wake_lines = lines,
         .conditions = part ? cond_part : cond_base,
     };
@@ -299,8 +303,8 @@ static inline void a733_rt_class_bounds(const struct a733_rt_plan *plan,
         .l3_partitioned = part,
         .l3_scheme = (uint8_t)(part ? A733_DSU_SCHEME_RT : A733_DSU_SCHEME_BULK),
         .l3_ways = rt_ways,
-        .wake_mean_ns = part ? 5100u : 0u,
-        .wake_max_ns = part ? 7400u : 0u,
+        .wake_mean_ns = part ? 3800u : 0u,
+        .wake_max_ns = part ? 6400u : 0u,
         .wake_lines = lines,
         .conditions = part ? cond_part : cond_base,
     };
@@ -310,8 +314,8 @@ static inline void a733_rt_class_bounds(const struct a733_rt_plan *plan,
         .l3_partitioned = part,
         .l3_scheme = (uint8_t)A733_DSU_SCHEME_BULK,
         .l3_ways = bulk_ways,
-        .wake_mean_ns = part ? 20600u : 24300u,
-        .wake_max_ns = part ? 25900u : 34300u,
+        .wake_mean_ns = part ? 19400u : 30000u,
+        .wake_max_ns = part ? 24500u : 37000u,
         .wake_lines = lines,
         .conditions = part ? cond_part : cond_base,
     };
@@ -321,8 +325,8 @@ static inline void a733_rt_class_bounds(const struct a733_rt_plan *plan,
         .l3_partitioned = part,
         .l3_scheme = (uint8_t)A733_DSU_SCHEME_BULK,
         .l3_ways = bulk_ways,
-        .wake_mean_ns = part ? 0u : 9400u,
-        .wake_max_ns = 0u,
+        .wake_mean_ns = part ? 0u : 17000u,
+        .wake_max_ns = part ? 0u : 21200u,
         .wake_lines = lines,
         .conditions = part ? cond_part : cond_base,
     };
@@ -332,8 +336,8 @@ static inline void a733_rt_class_bounds(const struct a733_rt_plan *plan,
         .l3_partitioned = part,
         .l3_scheme = (uint8_t)(part ? A733_DSU_SCHEME_RT : A733_DSU_SCHEME_BULK),
         .l3_ways = rt_ways,
-        .wake_mean_ns = 0u,
-        .wake_max_ns = part ? 18100u : 73600u,
+        .wake_mean_ns = part ? 10300u : 137000u,
+        .wake_max_ns = part ? 20600u : 244800u,
         .wake_lines = lines,
         .conditions = part ? cond_part : cond_base,
     };

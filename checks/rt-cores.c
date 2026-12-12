@@ -198,21 +198,20 @@ static void check_shell_rt_view(bool expect_active)
     if (expect_active) {
         assert(strstr(all, "active=true") != NULL);
         assert(strstr(all, "clusterpartcr=30") != NULL);
-        assert(strstr(all, "wake_mean_ns=5800 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=8700 ns") != NULL);
-        assert(strstr(all, "wake_mean_ns=5100 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=7400 ns") != NULL);
-        assert(strstr(all, "wake_mean_ns=20600 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=25900 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=18100 ns") != NULL);
+        assert(strstr(all, "wake_mean_ns=4900 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=7200 ns") != NULL);
+        assert(strstr(all, "wake_mean_ns=3800 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=6400 ns") != NULL);
+        assert(strstr(all, "wake_mean_ns=19400 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=24500 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=20600 ns") != NULL);
     } else {
         assert(strstr(all, "active=false") != NULL);
         assert(strstr(all, "clusterpartcr=0") != NULL);
-        assert(strstr(all, "wake_mean_ns=6900 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=11600 ns") != NULL);
-        assert(strstr(all, "wake_mean_ns=24300 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=34300 ns") != NULL);
-        assert(strstr(all, "wake_max_ns=73600 ns") != NULL);
+        assert(strstr(all, "wake_mean_ns=30000 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=37000 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=21200 ns") != NULL);
+        assert(strstr(all, "wake_max_ns=244800 ns") != NULL);
     }
 }
 
@@ -249,19 +248,19 @@ int main(void)
     assert(read_field("rt/class/quiet-a55", "l3_partitioned").value == 1);
     assert(read_field("rt/class/quiet-a55", "l3_scheme").value == 1);
     assert(read_field("rt/class/quiet-a55", "l3_ways").value == 4);
-    assert(read_field("rt/class/quiet-a55", "wake_mean_ns").value == 5800);
-    assert(read_field("rt/class/quiet-a55", "wake_max_ns").value == 8700);
+    assert(read_field("rt/class/quiet-a55", "wake_mean_ns").value == 4900);
+    assert(read_field("rt/class/quiet-a55", "wake_max_ns").value == 7200);
     assert(read_field("rt/class/quiet-a55", "wake_lines").value == 162);
 
     assert(read_field("rt/class/quiet-a76", "cores").value == 0xc0u);
-    assert(read_field("rt/class/quiet-a76", "wake_mean_ns").value == 5100);
-    assert(read_field("rt/class/quiet-a76", "wake_max_ns").value == 7400);
+    assert(read_field("rt/class/quiet-a76", "wake_mean_ns").value == 3800);
+    assert(read_field("rt/class/quiet-a76", "wake_max_ns").value == 6400);
 
     assert(read_field("rt/class/streaming-a55", "cores").value == 0x3cu);
     assert(read_field("rt/class/streaming-a55", "l3_scheme").value == 0);
     assert(read_field("rt/class/streaming-a55", "l3_ways").value == 12);
-    assert(read_field("rt/class/streaming-a55", "wake_mean_ns").value == 20600);
-    assert(read_field("rt/class/streaming-a55", "wake_max_ns").value == 25900);
+    assert(read_field("rt/class/streaming-a55", "wake_mean_ns").value == 19400);
+    assert(read_field("rt/class/streaming-a55", "wake_max_ns").value == 24500);
 
     assert(read_field("rt/class/streaming-a76", "cores").value == 0x00u);
     assert(!read_field("rt/class/streaming-a76", "wake_mean_ns").present);
@@ -270,8 +269,8 @@ int main(void)
     assert(read_field("rt/class/service", "cores").value == 0x01u);
     assert(read_field("rt/class/service", "l3_scheme").value == 1);
     assert(read_field("rt/class/service", "l3_ways").value == 4);
-    assert(!read_field("rt/class/service", "wake_mean_ns").present);
-    assert(read_field("rt/class/service", "wake_max_ns").value == 18100);
+    assert(read_field("rt/class/service", "wake_mean_ns").value == 10300);
+    assert(read_field("rt/class/service", "wake_max_ns").value == 20600);
 
     check_shell_rt_view(true);
     puts("PASS rt-cores host (declared 0xc2)");
@@ -293,14 +292,15 @@ int main(void)
 
     assert(read_field("rt/class/quiet-a55", "cores").value == 0);
     assert(read_field("rt/class/quiet-a55", "l3_partitioned").value == 0);
-    assert(read_field("rt/class/quiet-a55", "wake_mean_ns").value == 6900);
-    assert(read_field("rt/class/quiet-a55", "wake_max_ns").value == 11600);
+    assert(!read_field("rt/class/quiet-a55", "wake_mean_ns").present);
+    assert(!read_field("rt/class/quiet-a55", "wake_max_ns").present);
     assert(!read_field("rt/class/quiet-a76", "wake_mean_ns").present);
-    assert(read_field("rt/class/streaming-a55", "wake_mean_ns").value == 24300);
-    assert(read_field("rt/class/streaming-a55", "wake_max_ns").value == 34300);
-    assert(read_field("rt/class/streaming-a76", "wake_mean_ns").value == 9400);
-    assert(!read_field("rt/class/streaming-a76", "wake_max_ns").present);
-    assert(read_field("rt/class/service", "wake_max_ns").value == 73600);
+    assert(read_field("rt/class/streaming-a55", "wake_mean_ns").value == 30000);
+    assert(read_field("rt/class/streaming-a55", "wake_max_ns").value == 37000);
+    assert(read_field("rt/class/streaming-a76", "wake_mean_ns").value == 17000);
+    assert(read_field("rt/class/streaming-a76", "wake_max_ns").value == 21200);
+    assert(read_field("rt/class/service", "wake_mean_ns").value == 137000);
+    assert(read_field("rt/class/service", "wake_max_ns").value == 244800);
 
     check_shell_rt_view(false);
     puts("PASS rt-cores host (undeclared baseline)");

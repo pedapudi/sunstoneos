@@ -1149,16 +1149,10 @@ bulk workers onto disjoint cores
 - **Registry reporting** exposes `rt/partition` and
   `rt/class/{quiet-a55,quiet-a76,streaming-a55,streaming-a76,service}` through
   `apps/os/obs-devices.c` so applications, MicroPython, and the shell (`rt`)
-  read the active partition state and measured bounds below (top OPP, 128 busy
-  wakes per core):
+  read the active partition state and measured per-class bounds.
 
-| Core class | Placement condition | Mean busy wake (unpartitioned / L3 partitioned) | Max busy wake (unpartitioned / L3 partitioned) |
-| --- | --- | ---: | ---: |
-| Quiet Cortex-A55 | Declared RT A55 core; no streams on core | 6.9 / 5.8 µs | 11.6 / 8.7 µs |
-| Quiet Cortex-A76 | Declared RT A76 core; no streams on core | unmeasured / 5.1 µs | unmeasured / 7.4 µs |
-| Streaming Cortex-A55 | Bulk A55 core sharing core with 1 MiB stream | 24.3 / 20.6 µs | 34.3 / 25.9 µs |
-| Streaming Cortex-A76 | Bulk A76 core sharing core with 1 MiB stream | 9.4 µs / unmeasured | unmeasured / unmeasured |
-| Service (core 0) | Core 0 OS services and shared peripheral IRQs | unmeasured | 73.6 / 18.1 µs |
+The measured values are in
+[the real-time scheduler design](scheduler-realtime.md#board-measurement).
 
 ## EDF/CBS is a second-stage policy with explicit admission
 

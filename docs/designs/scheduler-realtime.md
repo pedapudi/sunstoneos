@@ -368,8 +368,7 @@ more than in the idle phase.
 
 ### A declared real-time core set keeps a private L3 way group
 
-Status: **implemented** (host- and QEMU-verified; A733 A/B board verification
-queued). Applications declare real-time cores through `ss_rt_cores`
+Status: **qualified** on the A733 (board measurement below). Applications declare real-time cores through `ss_rt_cores`
 ([include/sunstone_rt.h](../../include/sunstone_rt.h)), and the OS derives the
 DSU L3 way split, programs the partition at EL3 boot, keeps bulk work and
 services off the declared cores, and reports the active state and per-class
@@ -475,15 +474,50 @@ partition parameters and measured per-class wake bounds.
 - **QEMU check (`checks/qemu-os-boot.py`):** boots declared (`0xc2`), declared
   with spread service mask (`0x1f` -> `0x1d`), undeclared, and invalid (`0x03`)
   eight-core OS images and verifies runtime affinities and EL0 `ss_obs_*` reads.
-- **Board A/B:** latency app with memory streams comparing unpartitioned base
-  against `ss_rt_cores = { .mask = 0xc2 }` (see `BOARD-RUNS.md`).
+- **Board measurement:** the latency application with 1 MiB memory streams,
+  described in the next section.
+
+#### Board measurement
+
+Conditions: port 3-1, returning latency images at the top CPU points, 128
+busy-phase wakes per core, values in µs (mean / max over each class's wakes).
+Three images: no declaration with streams on every core; cores 1, 6 and 7
+declared (partition 0x1E, streams on cores 2 to 5); and the same placement with
+no partition, built with the measurement-only stream mask. The declared and
+placement-only images ran three times each, alternating; the table gives the
+largest mean and largest max of the three.
+
+| Class | No declaration (1 run) | Placement only (3 runs) | Declared, with partition (3 runs) |
+| --- | --- | --- | --- |
+| Quiet A55, core 1 | 28.4 / 37.0 (streams too) | 4.8 / 7.8 | 4.9 / 7.2 |
+| Quiet A76, cores 6 and 7 | 17.0 / 21.2 (streams too) | 3.9 / 6.8 | 3.8 / 6.4 |
+| Streaming A55, cores 2 to 5 | 30.0 / 37.0 | 19.2 / 26.7 | 19.4 / 24.5 |
+| Service, core 0 | 137 / 244.8 | 11.6 / 29.5 | 10.3 / 20.6 |
+| Stream total, cores 2 to 5 (MiB) | 181 | 490 to 504 | 474 to 476 |
+
+Every run read back `CLUSTERPARTCR_EL1` 0x1E and scheme IDs 1, 1, 0, 0, 0, 0,
+1, 1 when declared, and both registers as 0 at the next undeclared boot.
+
+- **Placement gives the declared cores their latency.** A declared core runs no
+  stream, so its wake path stays in its private L2 between wakes; the partition
+  changes its largest wake by less than 1 µs, inside the run-to-run spread.
+- **The partition protects cores whose own L2 is churned.** Core 0 runs services
+  between wakes and refills its wake path from L3; its largest wake per run is
+  27.4 to 29.5 µs without the partition and 18.1 to 20.6 µs with it, and the
+  ranges do not overlap. A declared core that runs real work between wakes is in
+  the same position, which is why a declaration reserves a way group.
+- **Cost:** the bulk cores stream about 4 percent less (475 against 497 MiB on
+  average).
+
+The registry's `rt/class/*` bounds are the "declared" column when a declaration
+is active and the "no declaration" column otherwise; an undeclared image has no
+quiet class.
 
 #### What the streaming side loses
 
 With `rt_groups` reserved for scheme 1, bulk cores keep `16 - 4 * rt_groups`
-ways (12, 8, or 4). In the one-group board measurement (`1794605350026314973-495cffbe`),
-streaming sweeps dropped by 3.6 percent (479 against 497 sweeps of 1 MiB)
-because 4 MiB of streaming traffic rarely reuses L3 lines. Workloads with a
+ways (12, 8, or 4). In the board measurement above, streaming fell by about 4 percent because
+streaming traffic rarely reuses L3 lines. Workloads with a
 768 KiB to 1 MiB L3-resident working set lose more and have not been measured
 with partitioning; two- and three-group splits remain unmeasured on the board.
 

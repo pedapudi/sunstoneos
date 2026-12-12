@@ -240,13 +240,18 @@ the vendor top operating points (CPU-L 1794 MHz, CPU-B 2002 MHz, DSU 1274 MHz,
 further in
 [wake-path cache footprint and core-class placement](designs/scheduler-partitioned.md#wake-path-cache-footprint-and-core-class-placement)):
 
-| Core class | Placement rule | Wake working set residency | Mean busy wake (unpartitioned / L3 partitioned) | Max busy wake (unpartitioned / L3 partitioned) |
-| --- | --- | --- | ---: | ---: |
-| Quiet Cortex-A55 | Declared RT A55 cores; no streams on core | Private L1/L2 warm; L3 protected when partitioned | 6.9 / 5.8 µs | 11.6 / 8.7 µs |
-| Quiet Cortex-A76 | Declared RT A76 cores; no streams on core | Private 256 KiB L2 warm; L3 protected when partitioned | unmeasured / 5.1 µs | unmeasured / 7.4 µs |
-| Streaming Cortex-A55 | Bulk A55 cores (`ss_bulk_core_mask()`) | Private L2 cold on every wake; refills from L3/DRAM | 24.3 / 20.6 µs | 34.3 / 25.9 µs |
-| Streaming Cortex-A76 | Bulk A76 cores sharing core with memory streams | Private L2 cold on every wake; wider out-of-order refill window | 9.4 µs / unmeasured | unmeasured / unmeasured |
-| Service (core 0) | Core 0 OS services and shared peripheral interrupts | Core 0 L1/L2; scheme 1 when RT cores are declared | unmeasured | 73.6 / 18.1 µs |
+| Core class | Cores when cores 1, 6 and 7 are declared | Mean / max busy wake, largest of three runs |
+| --- | --- | ---: |
+| Quiet Cortex-A55 | Declared A55 cores; no bulk work | 4.9 / 7.2 µs |
+| Quiet Cortex-A76 | Declared A76 cores; no bulk work | 3.8 / 6.4 µs |
+| Streaming Cortex-A55 | `ss_bulk_core_mask()` cores running 1 MiB memory streams | 19.4 / 24.5 µs |
+| Service (core 0) | OS services and shared peripheral interrupts | 10.3 / 20.6 µs |
+
+Without a declaration any core may share its time with bulk work; with streams on every core the A55 cores measured
+30.0 / 37.0 µs and core 0 137 / 244.8 µs. A declared core gets its latency from running no bulk work; the reserved L3
+way group protects the wake path of a core that also runs other work between wakes, and costs the bulk cores about
+4 percent of stream throughput
+([board measurement](designs/scheduler-realtime.md#board-measurement)).
 
 ## Each need is stated in the init hook, the session or the linked code
 
