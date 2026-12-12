@@ -1,4 +1,4 @@
-#include "bluetooth-settings.h"
+#include "ssh-bluetooth-settings.h"
 #include "ssh-files.h"
 #include "sunstone_app.h"
 #include "sunstone_ble.h"
@@ -89,7 +89,7 @@ int ss_ble_bond_import(const struct ss_ble_bond_record *r)
     return 1;
 }
 
-long os_ssh_file_call(struct ssh_file_request *r)
+long os_ssh_settings_file_call(struct ssh_file_request *r)
 {
     switch (r->op) {
     case SSH_FILE_MKDIR: return -EEXIST;

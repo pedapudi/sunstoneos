@@ -9,11 +9,11 @@ import host_rtos
 
 SOURCES = [
     'checks/bt-shell-settings.c',
-    'apps/ssh-shell/bluetooth-settings.c',
+    'apps/os/ssh-bluetooth-settings.c',
     'drivers/bluetooth/sunstone_ble_bonds.c',
 ]
 CHECK_INPUTS = SOURCES + [
-    'apps/ssh-shell/bluetooth-settings.h',
+    'apps/os/ssh-bluetooth-settings.h',
     'apps/os/ssh-files.h',
     'network/ssh/ssh_file_request.h',
     'include/sunstone_ble.h',
@@ -29,7 +29,7 @@ def main():
     root = host_rtos.ROOT
     test = host_rtos.build(out, SOURCES, 'bt-shell-settings',
                            defines=['SUNSTONE_COUNTER_MODEL'],
-                           includes=[root / 'apps/ssh-shell', root / 'apps/os', root / 'network/ssh'],
+                           includes=[root / 'apps/os', root / 'network/ssh'],
                            flags=['-ffunction-sections', '-fdata-sections', '-fsanitize-address-globals-dead-stripping'],
                            shim=False, link=['-Wl,--gc-sections'])
     subprocess.run([test], check=True, env=host_rtos.environment())

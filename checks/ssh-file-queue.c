@@ -345,6 +345,13 @@ static void card_config(void *mode)
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
             assert(os_ssh_file_replace("/sunstone/ssh", temp, "unused", 6) < 0);
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
+            assert(!os_ssh_settings_file_call(&(struct ssh_file_request){
+                .op=SSH_FILE_MKDIR, .path="/sunstone/wifi"}));
+            const char *path = "/sunstone/wifi/fixture";
+            assert(!os_ssh_file_replace(path, "/sunstone/wifi/.new", "fixture bytes", 13));
+            assert(f->open(f->ctx, "/SUNSTONE/WIFI/FIXTURE", SSH_FS_READ) == -EACCES);
+            assert(f->opendir(f->ctx, "/sunstone/wifi") == -EACCES);
+            assert(f->remove(f->ctx, path) == -EACCES);
         }
         import_file(f, "/sunstone/ssh/authorized_keys", public_key);
         assert(!f->mkdir(f->ctx, "/ssh"));
@@ -361,6 +368,16 @@ static void card_config(void *mode)
         assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);
         assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY.TMP", SSH_FS_READ) == -EACCES);
         assert(!key_draws);
+        const char *path = "/sunstone/wifi/fixture";
+        assert(f->open(f->ctx, path, SSH_FS_READ) == -EACCES);
+        long fd = os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,
+            .path=path, .flags=SSH_FS_READ});
+        assert(fd >= 0);
+        char profile[13];
+        assert(os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ,
+            .fd=(int)fd, .data=profile, .bytes=sizeof profile}) == sizeof profile);
+        assert(!memcmp(profile, "fixture bytes", sizeof profile));
+        assert(!os_ssh_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE, .fd=(int)fd}));
     } else {
         int rc = os_ssh_files_mount(FILE_SLOTS, FLUSH_BYTES, &env, seed, board_name);
         if (!strcmp(phase, "invalid")) {

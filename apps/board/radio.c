@@ -1544,8 +1544,7 @@ static void owner_calls(struct board_radio *r,int live)
                 if(a733_radio_session_scan(&r->session,deadline)){
                     live_survey=c->wifi_scan;
                     r->event_ready=1;
-                }else if(r->session.wifi.state!=AIC8800_WIFI_READY||deadline<=now)done=1;
-                else r->event_ready=1; /* The current transport turn has to finish first. */
+                }else done=1;
             }
         }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
             done=1;
