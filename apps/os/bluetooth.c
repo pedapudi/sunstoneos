@@ -193,6 +193,10 @@ static struct {
     struct ss_bluetooth_status totals;
     struct bt_gatts_result response;
     struct server_request set;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    uint32_t slot_stalls;
+    _Atomic uint32_t pacing_nocp_events, pacing_nocp_packets, pacing_credit_stalls, pacing_slot_stalls;
+#endif
     uint32_t next_token;
 } ble;
 static struct link *link_at(unsigned i)
@@ -1015,6 +1019,9 @@ static int send_att_client(unsigned i,const uint8_t *p,size_t n)
         const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,slots[k],p,n);
         if(sent)return sent;
     }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    ++ble.slot_stalls;
+#endif
     return 0;
 }
 static void server_confirmation(unsigned i,struct link *k)
@@ -1369,6 +1376,12 @@ static void publish_counts(void)
     s->frames_overflow=t->frames_overflow;s->signal_replies=t->signal_replies;s->smp_replies=t->smp_replies;
     for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,s);
     s->le_acl_length=ble.le.acl_length;s->le_acl_packets=(uint16_t)ble.le.acl_capacity;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    atomic_store_explicit(&ble.pacing_nocp_events,ble.le.nocp_events,memory_order_relaxed);
+    atomic_store_explicit(&ble.pacing_nocp_packets,ble.le.nocp_packets,memory_order_relaxed);
+    atomic_store_explicit(&ble.pacing_credit_stalls,ble.le.credit_stalls,memory_order_relaxed);
+    atomic_store_explicit(&ble.pacing_slot_stalls,ble.slot_stalls,memory_order_release);
+#endif
 }
 
 /* --- service ------------------------------------------------------------------------------------------------------- */
@@ -2027,3 +2040,14 @@ int ss_ble_event(struct ss_ble_event *e)
     if(atomic_exchange_explicit(&ble.blocked,0,memory_order_seq_cst))wake_owner();
     return 1;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+int ss_ble_tx_pacing(struct ss_ble_tx_pacing *out)
+{
+    if(!out||!granted()||!&ss_ble||!ble.declared)return 0;
+    out->slot_stalls=atomic_load_explicit(&ble.pacing_slot_stalls,memory_order_acquire);
+    out->nocp_events=atomic_load_explicit(&ble.pacing_nocp_events,memory_order_relaxed);
+    out->nocp_packets=atomic_load_explicit(&ble.pacing_nocp_packets,memory_order_relaxed);
+    out->credit_stalls=atomic_load_explicit(&ble.pacing_credit_stalls,memory_order_relaxed);
+    return 1;
+}
+#endif
