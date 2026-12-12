@@ -31,7 +31,6 @@
 #define A733_CPU_COHERENCE_MONITOR A733_CPU_COHERENCE_U64(0x42000000)
 #define A733_CPU_COHERENCE_MONITOR_END A733_CPU_COHERENCE_U64(0x42200000)
 #define A733_CPU_COHERENCE_AT 1u
-#define A733_CPU_COHERENCE_BHB 2u
 #define A733_CPU_COHERENCE_POWER_DSB 4u
 #define A733_CPU_COHERENCE_TLBI 8u
 
@@ -142,7 +141,7 @@ int a733_cpu_coherence_check_el1(uint64_t ttbr, uint64_t deadline_ticks);
  * Invalidate local I-cache and TLB, install profile, enable M/C/I, read back.
  * After any attempted enable, failure retains ownership; never turn caches off
  * or reuse memory automatically. Exceptions require separately integrated
- * speculative-AT/BHB hooks. This helper alone is not production readiness.
+ * speculative-AT hooks. This helper alone is not production readiness.
  */
 int a733_cpu_coherence_enable_el1(uint64_t ttbr, uint64_t deadline_ticks);
 /* Equivalent cold EL3 transition using the separately built EL3 tables.

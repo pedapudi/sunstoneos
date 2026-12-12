@@ -17,7 +17,7 @@
 +    ASSERT(ORIGIN(RODATA) % 0x200000 == 0 && LENGTH(RODATA) == 0x200000, "RODATA must be one 2 MiB block")
      .text : {
 -        KEEP(*(.text.a733_smp_boot)) *(.text*)
-+        KEEP(*(.text.a733_smp_boot)) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*)
++        KEEP(*(.text.a733_smp_boot)) . = ALIGN(64); *(EXCLUDE_FILE(*libsunstone-app.a:*) .text.wake) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*)
      } > CODE
 -    .rodata : { *(.rodata*) } > CODE
 +    /* Read-only data has its own 2 MiB block, which EL1 and EL0 map

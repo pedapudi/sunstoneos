@@ -10,26 +10,30 @@ CE cryptographic and entropy operations have no physical qualification; read-onl
 
 ## A733 builds trust one application per image
 
-The image owner builds and trusts the application, including the code that
-runs at EL0. The operating system enforces architectural memory permissions
-through CPU page tables and device MMUs.
+Each SunstoneOS image runs one application that the owner builds and trusts,
+including the code that runs at EL0. The operating system enforces
+architectural memory permissions through CPU page tables and device MMUs, and
+carries no Spectre or speculative-execution mitigations by design. If untrusted
+code ever shares a CPU with protected state, mitigations must be added as a
+deliberate design for that boundary.
 
-Cached eight-core A733 images default to `SUNSTONE_SPECULATION_MITIGATIONS=ON`.
-The Cortex-A76 cores disable speculative store bypass and clear branch
-history on lower-level exceptions to EL1. An owner who trusts the application
-can set `SUNSTONE_SPECULATION_MITIGATIONS=OFF` after measuring a benefit
-on their workload. OFF allows speculative store bypass and uses the ordinary
-vector table on Cortex-A76. [CPU coherence setup](../../platform/a733/cpu_coherence.c)
+Cached eight-core A733 images clear inherited `CPUACTLR2_EL1` bit 16 on
+Cortex-A76 during CPU coherence setup so store-to-load forwarding stays
+enabled. Boot requires Arm's Speculative Store Bypass Safe (`FEAT_SSBS`)
+feature on every core because task frames can migrate across cores. EL1 entry
+sets `SCTLR_EL1.DSSBS` so exceptions enter EL1 with `SSBS=1`, and sets `SSBS`
+in the initial EL1 state and in task frames. Every core shares the single EL1
+vector table with no branch-history clearing loop. The A733 Cortex-A55 r2p0 and
+Cortex-A76 r4p1 cores report `FEAT_SSBS`.
+[CPU coherence setup](../../platform/a733/cpu_coherence.c),
+[A733 hardware facts](../hardware/a733-facts.json)
 
-Boot with the option off requires Arm's SSBS feature on every core because
-task frames can migrate across cores. The A733 Cortex-A55 r2p0 and Cortex-A76
-r4p1 cores report this feature. [A733 hardware facts](../hardware/a733-facts.json)
-
-The same unpaced four-stream fixture showed no A76 wake or throughput
-gain from the OFF one-shot profile. Relative to ON with periodic CPU0,
-CPU6 and CPU7 maximum wakes rose from 12.833 and 12.333 µs to 13.000 and
-13.708 µs. CPU4 and CPU5 maxima rose by 1.958 and 3.375 µs. Both profiles
-used the same fixture build and similar A76 stream rates.
+Board measurements in the unpaced four-stream fixture at equal load showed no
+Cortex-A76 wake or throughput gain from the removed mitigations. Relative to
+the mitigated periodic-CPU0 build, unmitigated one-shot CPU6 and CPU7 maximum
+wakes moved from 12.833 and 12.333 µs to 13.000 and 13.708 µs, while stream
+rates stayed close (2.301 and 2.652 GB/s versus 2.320 and 2.600 GB/s). CPU4 and
+CPU5 maxima rose by 1.958 and 3.375 µs.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
 ## Capabilities

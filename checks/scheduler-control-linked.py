@@ -372,8 +372,8 @@ def main():
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(__atomic_load_n(&switches[0], __ATOMIC_ACQUIRE) == before);'))),
         'freeze-after-mark': ('adapter',
-            [('if (cpu->preempt || (!mandatory && ss_control_checkpoint(&ssKernelControl, c))) {',
-              'if (cpu->preempt || ss_control_checkpoint(&ssKernelControl, c)) {')],
+            [('if (cpu->preempt || (!mandatory && ssKernelCheckpoint(&ssKernelControl, c))) {',
+              'if (cpu->preempt || ssKernelCheckpoint(&ssKernelControl, c)) {')],
             # Two detections of one defect: the selection hook sees the early acknowledgement, or the yield
             # returns without a selection and the suspending task finds itself not running. Which comes first
             # depends on the image layout's interleaving.
@@ -382,8 +382,8 @@ def main():
              failure('freertos.c', line(adapter,
                 '        configASSERT(atomic_load_explicit(&s->execution, memory_order_acquire) == SS_K_RUNNING);')))),
         'freeze-after-remote': ('adapter',
-            [('if (cpu->preempt || (!mandatory && ss_control_checkpoint(&ssKernelControl, c))) {',
-              'if (!direct && (cpu->preempt || ss_control_checkpoint(&ssKernelControl, c))) {')],
+            [('if (cpu->preempt || (!mandatory && ssKernelCheckpoint(&ssKernelControl, c))) {',
+              'if (!direct && (cpu->preempt || ssKernelCheckpoint(&ssKernelControl, c))) {')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(mandatory && ss_kernel_test_freeze_unacked(cpu));'))),
         'drain-during-freeze': ('adapter',
@@ -410,7 +410,7 @@ def main():
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(!queued);'))),
         'ineligible-adoption': ('adapter',
-            [('(atomic_load_explicit(&ssKernelControl.slot[s->ready.slot].affinity, memory_order_acquire) & (UINT64_C(1) << c))', 'true'),
+            [('(!ssKernelControlPending(c) ? ((s->ready.affinity & cpu->run.cpu_mask) != 0) :\n         ((atomic_load_explicit(&ssKernelControl.slot[s->ready.slot].affinity, memory_order_acquire) & (UINT64_C(1) << c)) != 0))', 'true'),
              ('s->detach_pending = !eligible;', 's->detach_pending = false;'),
              ('if (!eligible && s->ready.queued) configASSERT(ss_owner_remove(&cpu->run, &s->ready));',
               'if (false && s->ready.queued) configASSERT(ss_owner_remove(&cpu->run, &s->ready));')],
@@ -477,13 +477,13 @@ def main():
         # A timed notification wait's timeout is finished by its expiry (ssKernelExpired), so the woken task takes no
         # second masked section.
         'expiry-skips-finish': ('adapter',
-            [('        if (!won) {\n            /* The timeout is finished here', '        if (!won && false) {\n            /* The timeout is finished here')],
+            [('    if (!won) {\n        /* The timeout is finished here', '    if (!won && false) {\n        /* The timeout is finished here')],
             ('FAIL precise own-cpu ', 'FAIL precise own-cpu-resume ', 'FAIL precise expiry-finish ', 'FAIL precise timeout-finish '),
             'scheduler-precise-qemu'),
         # The expiry decides timeout against a notification under the gate: a won wait is the notification's, not a timeout.
         'expiry-overrides-notify': ('adapter',
-            [('        if (!won) {\n            /* The timeout is finished here', '        if (true) {\n            /* The timeout is finished here')],
-            (failure('freertos.c', line(adapter, '            configASSERT(f.matched && !f.condition);')), 'FAIL precise expiry-won ',
+            [('    if (!won) {\n        /* The timeout is finished here', '    if (true) {\n        /* The timeout is finished here')],
+            (failure('freertos.c', line(adapter, '        configASSERT(f.matched && !f.condition);')), 'FAIL precise expiry-won ',
              'FAIL precise timeout-won '), 'scheduler-precise-qemu'),
         # A tick-timeout wait that its expiry finished returns the expiry's result without masking again.
         'timeout-return-masks': ('adapter',
@@ -512,8 +512,8 @@ def main():
              'FAIL idle timer: WFI reached with an overdue wait'), 'scheduler-idle-timer-qemu'),
         # Selection used to skip deadline expiry, forcing a mandatory-frame path onto idle + SGI 0.
         'mandatory-frame-due-deadline': ('adapter',
-            [('    if (cpu->deadlines.count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire',
-              '    if (!cpu->selecting && cpu->deadlines.count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire')],
+            [('    if (cpu->deadline_count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire',
+              '    if (!cpu->selecting && cpu->deadline_count) {\n        SS_SERVICE_TRACE_BEGIN;\n        ss_deadline_expire')],
             'FAIL idle timer: mandatory-frame due deadline took extra exception', 'scheduler-idle-timer-qemu'),
         # Trusting cpu->timer_armed without checking CNTP_CTL_EL0/CNTP_CVAL_EL0 leaves desynced hardware unarmed.
         'desync-cache-before-wfi': ('adapter',

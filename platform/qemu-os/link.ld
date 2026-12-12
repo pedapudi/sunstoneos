@@ -10,7 +10,7 @@ MEMORY {
     APP (rwx) : ORIGIN = 0x80000000, LENGTH = 0x80000000
 }
 SECTIONS {
-    .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*) } > CODE
+    .text : { KEEP(*(.text.boot)) KEEP(*(.text.vectors)) . = ALIGN(64); *(.text.wake) *(EXCLUDE_FILE(*libsunstone-app.a:*) .text*) } > CODE
     .rodata : {
         *(EXCLUDE_FILE(*libsunstone-app.a:*) .rodata*)
         . = ALIGN(4);

@@ -167,6 +167,65 @@ that uses the network.
 `ss_main_task` refuses a main-task priority of 0 or 8 or more. Most applications
 use 2; the GPU owner runs at 4 (`OS_GPU_PRIORITY`).
 
+### Separating real-time tasks from bulk memory work
+
+Each A733 core has private L1 and L2 caches (128 KiB L2 on Cortex-A55 cores 0 to
+5; 256 KiB L2 on Cortex-A76 cores 6 and 7) and shares a 1 MiB DynamIQ Shared
+Unit (DSU) L3 cache. A task that streams buffers larger than its core's L2
+evicts the scheduler's code and data lines between wakes. The next interrupt on
+that core then stalls while refilling those lines from L3 or DRAM.
+
+To give real-time tasks a bounded wake latency independent of bulk memory
+traffic, separate the two classes onto disjoint cores using the partitioned
+scheduler's affinity masks:
+
+1. **Pin real-time tasks to quiet cores.** Create each real-time task with
+   `ss_task_create_static_affinity_set` and a single-core mask such as
+   `SS_CORE(1)` (quiet Cortex-A55) or `SS_CORE(6)` (quiet Cortex-A76), at a
+   priority above background work on that core. Do not place any memory-streaming
+   task on those cores.
+2. **Pin bulk memory workers to separate cores.** Give every streaming or
+   large-buffer worker an explicit affinity mask that excludes both core 0 and
+   all real-time cores (for example, `SS_CORE(2) | SS_CORE(3) | SS_CORE(4) | SS_CORE(5)`).
+   Do not leave a streaming task on the default mask (`SS_CORES_A55 & ~SS_CORE(0)`),
+   because idle pull can migrate any multi-core runnable task onto an idle
+   real-time core and evict its private caches.
+3. **Keep application work off core 0.** Core 0 runs OS service tasks and shared
+   peripheral interrupts; treat it as the service core rather than a quiet
+   real-time core or a streaming core.
+
+```c
+#define RT_A55_MASK   SS_CORE(1)
+#define RT_A76_MASK   SS_CORE(6)
+#define BULK_MASK     (SS_CORE(2) | SS_CORE(3) | SS_CORE(4) | SS_CORE(5))
+
+void my_app_init(void)
+{
+    /* Run the main coordinator on a quiet A76 core, away from core 0 and bulk traffic. */
+    ss_main_task(3, 8192, RT_A76_MASK);
+
+    /* Pin a periodic control loop to a quiet A55 core with no streaming peers. */
+    ss_task_create_static_affinity_set(
+        control_task, "control", 1024, NULL, 6,
+        control_stack, &control_tcb, RT_A55_MASK);
+
+    /* Confine bulk memory workers to separate cores so they cannot evict RT L2 caches. */
+    ss_task_create_static_affinity_set(
+        stream_task, "bulk-stream", 1024, NULL, 1,
+        stream_stack, &stream_tcb, BULK_MASK);
+}
+```
+
+Each core class carries a different wake-latency contract, described further in
+[wake-path cache footprint and core-class placement](designs/scheduler-partitioned.md#wake-path-cache-footprint-and-core-class-placement):
+
+| Core class | Placement rule | Wake working set residency | Mean busy wake (no L3 partition / L3 partition) | Max busy wake (no L3 partition / L3 partition) |
+| --- | --- | --- | --- | --- |
+| Quiet Cortex-A55 | Pinned RT tasks only; no streams on core | Private L1/L2 warm; L3 protected when partitioned | TBD (board measurement) | TBD (board measurement) |
+| Quiet Cortex-A76 | Pinned RT tasks only; no streams on core | Private 256 KiB L2 warm; L3 protected when partitioned | TBD (board measurement) | TBD (board measurement) |
+| Streaming Cortex-A55 | Shares core with bulk memory streams | Private L2 cold on every wake; refills from L3/DRAM | TBD (board measurement) | TBD (board measurement) |
+| Streaming Cortex-A76 | Shares core with bulk memory streams | Private L2 cold on every wake; wider out-of-order refill window | TBD (board measurement) | TBD (board measurement) |
+
 ## Each need is stated in the init hook, the session or the linked code
 
 An application carries no manifest or other description file: no `manifest.json`, no generated header and no build
