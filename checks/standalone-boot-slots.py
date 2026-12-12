@@ -285,7 +285,7 @@ def main():
     refused(lambda: tool('plan', '--allocation', allocation, '--card-image', working,
                          '--image', '%s@0x41000000' % (out / 'image1'), '--entry', '0x41000000',
                          *sum((['--asset', '%s@%#x' % (out / 'asset1', 0x44000000 + i * 0x100000)]
-                               for i in range(4)), []), '--output', out / 'plan-too-many'))
+                               for i in range(6)), []), '--output', out / 'plan-too-many'))
     big = out / 'big.bin'
     big.write_bytes(bytes(8192 * 512 + 1))
     refused(lambda: tool('plan', '--allocation', allocation, '--card-image', working,

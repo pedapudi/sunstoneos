@@ -370,7 +370,7 @@ def main():
     payloads = {}
     # area2: slot B's application image area extent, several requests long with a partial last sector.
     for name, size, seed in (('image1', 6000, 1), ('asset1', 3000, 2), ('image2', 131600 if args.sd_only else 7000, 3), ('asset2', 513 if args.sd_only else 2500, 4),
-                             ('area2', 300001, 5)):
+                             ('area2', 300001, 5), ('asset2b', 1200, 6), ('asset2c', 4097, 7), ('asset2d', 77, 8)):
         data = bytes((i * 131 + seed * 17 + i // 251) & 255 for i in range(size))
         payloads[name] = data
         (work / name).write_bytes(data)
@@ -380,13 +380,16 @@ def main():
         shutil.copyfile(source, target)
         return target
 
-    # The default cases give slot B an application image area extent (kind 3) at the area's base.
+    # The default cases give slot B an application image area extent (kind 3) at the area's base and three more assets,
+    # so its header uses all six extents (a radio station slot: image, session, radio profile and firmware, input, area).
     number_area = None if args.sd_only else 2
+    more = ['--asset', '%s@0x44100000' % (work / 'asset2b'), '--asset', '%s@0x44200000' % (work / 'asset2c'),
+            '--asset', '%s@0x44300000' % (work / 'asset2d')]
     def plan(source, number, name):
         tool(['plan', '--allocation', str(allocation), '--card-image', str(source),
                     '--image', '%s@0x41000000' % (work / ('image%d' % number)),
                     '--entry', '0x41000000', '--asset', '%s@0x%x' % (work / ('asset%d' % number), 0x44000001 if args.sd_only else 0x44000000),
-                    *(['--area', '%s@0x%x' % (work / 'area2', slots.AREA_BASE)] if number == number_area else []),
+                    *(['--area', '%s@0x%x' % (work / 'area2', slots.AREA_BASE)] + more if number == number_area else []),
                     '--output', str(work / name)])
         return work / name / 'plan.json'
 
@@ -719,7 +722,8 @@ def main():
                                                       for e in plan_data['extents']]),
                               ('slot-b-area-below', [dict(e, load=slots.AREA_BASE - 4096) if e['kind'] == slots.AREA else e
                                                      for e in plan_data['extents']]),
-                              ('slot-b-second-area', plan_data['extents'] + [dict(area[0], load=slots.AREA_BASE + (2 << 20),
+                              ('slot-b-second-area', [e for e in plan_data['extents'] if e['name'] != 'asset2d'] +
+                                                     [dict(area[0], load=slots.AREA_BASE + (2 << 20),
                                                                                   first_sector=area[0]['first_sector'] + 1024)])):
             forged = image(both)
             forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, changed)

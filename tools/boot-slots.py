@@ -27,7 +27,10 @@ LEGACY_ALLOCATION_UNIT = 8192  # Historical schema 1 extent granularity.
 SD_ALLOCATION_UNITS = (32, 64, 128, 256, 512, 1024, 2048, 4096, 8192,
                        16384, 24576, 32768, 49152, 65536, 131072)
 SLOT_MAGIC = int.from_bytes(b'AS73SLOT', 'big')
-VERSION, EXTENTS, IMAGE, ASSET = 1, 4, 1, 2
+# Six extents fill the 512-byte header up to its last 32 reserved bytes (boot/a733/stage2/loader.c, SLOT_EXTENTS); a
+# header written for four extents reads the same.
+VERSION, EXTENTS, IMAGE, ASSET = 1, 6, 1, 2
+RESERVED = 480 - 64 - 64 * EXTENTS
 # The application image area's extent: the image's load segments from app_area[0], copied as one span
 # (docs/designs/application-memory-layout.md). A header holds at most one, after extent 0.
 AREA = 3
@@ -76,7 +79,7 @@ def pack_header(slot, generation, entry, extents, flags=0):
     for e in extents:
         body += EXTENT.pack(e['first_sector'], e['bytes'], e['load'], e['kind'], 0,
                             bytes.fromhex(e['sha256']))
-    body += bytes(EXTENT.size * (EXTENTS - len(extents)) + 160)
+    body += bytes(EXTENT.size * (EXTENTS - len(extents)) + RESERVED)
     return body + hashlib.sha256(body).digest()
 
 
@@ -89,7 +92,7 @@ def check_header(raw, slot, card_sectors):
         return 'digest', None
     if (version != VERSION or index != 'AB'.index(slot) or not generation
             or inverse != ~generation & MASK64 or not 1 <= count <= EXTENTS or flags & ~AUTONOMOUS
-            or any(raw[48:64]) or any(raw[320:480])):
+            or any(raw[48:64]) or any(raw[480 - RESERVED:480])):
         return 'fields', None
     extents = []
     for i in range(EXTENTS):
@@ -397,7 +400,7 @@ def plan(args):
         if getattr(args, 'area', None):
             loads.append((parse_load(args.area), AREA))
         if len(loads) > EXTENTS:
-            raise ValueError('A slot holds one image and at most three assets or area extents')
+            raise ValueError('A slot holds one image and at most %d assets or area extents' % (EXTENTS - 1))
         payload, extents, sector = bytearray(), [], region['first']
         for (path, load), kind in loads:
             data = bound_session if session_path and load == 0x41f00000 and Path(path) == Path(session_path) else Path(path).read_bytes()
